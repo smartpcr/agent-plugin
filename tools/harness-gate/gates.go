@@ -95,6 +95,10 @@ type Config struct {
 	// cCompilerPreflight. A lane where it fails fails the test gate (QG-4).
 	RacePreflight func(ctx context.Context, c *Config) error
 
+	// ArchRules is the modules gate's architecture-rules step on a repository root;
+	// nil selects archRulesStep (M5-TC-57).
+	ArchRules func(ctx context.Context, c *Config, w io.Writer) error
+
 	// CrossOut, when set, keeps the cross-compiled binaries there; otherwise they go
 	// to a temporary directory that is removed afterwards.
 	CrossOut string
@@ -279,8 +283,8 @@ func (c *Config) singleModule() bool {
 // without the go command: on a repository root modcheck.CheckToolchain11 (RM-1..RM-4,
 // src/go standard-library only) and modcheck.CheckRepoReasons, on a single-module root
 // modcheck.CheckReasons of its go.mod. On a repository root it also runs
-// archRulesStep, the architecture rules per build tag (M5-TC-57). Every failure is
-// reported.
+// ArchRules (archRulesStep), the architecture rules per build tag (M5-TC-57). Every
+// failure is reported.
 func (c *Config) modulesGate(ctx context.Context, w io.Writer) error {
 	env := c.env("GOFLAGS=")
 	var errs []error
@@ -314,7 +318,11 @@ func (c *Config) modulesGate(ctx context.Context, w io.Writer) error {
 	if err := modcheck.CheckRepoReasons(repo); err != nil {
 		errs = append(errs, err)
 	}
-	if err := c.archRulesStep(ctx, w); err != nil {
+	arch := c.ArchRules
+	if arch == nil {
+		arch = func(ctx context.Context, c *Config, w io.Writer) error { return c.archRulesStep(ctx, w) }
+	}
+	if err := arch(ctx, c, w); err != nil {
 		errs = append(errs, err)
 	}
 	fmt.Fprintf(w, "modules: %d product, %d test and %d tools modules checked\n", len(repo.Mods), len(repo.Tests), len(repo.Tools))

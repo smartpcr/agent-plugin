@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -68,7 +69,12 @@ func goSumLines(t *testing.T, module string) string {
 
 // TestModulesGatePassesOnRepository runs the modules gate on the checkout: every
 // product, test and tools module is tidy and verified, the module rules hold and every
-// pin has a reason (M1-G-TOOL-2, M1-G-TOOL-10; DH-T-TOOLCHAIN-11).
+// pin has a reason (M1-G-TOOL-2, M1-G-TOOL-10; DH-T-TOOLCHAIN-11). It is also the
+// M5-TC-57 driver on the checkout: the gate's real archRulesStep passes the dsh graph,
+// read surface and run-time routes of the default build and of each build tag through
+// the architecture and surface rules, each evaluated in its own step. This is the one
+// test that runs the real step on the repository (five builds, each with a live web
+// boot): the other modules-gate tests replace it with Config.ArchRules.
 func TestModulesGatePassesOnRepository(t *testing.T) {
 	cfg := newTestConfig(t, filepath.Join("..", ".."))
 	var out bytes.Buffer
@@ -85,6 +91,31 @@ func TestModulesGatePassesOnRepository(t *testing.T) {
 			t.Errorf("output lacks %q:\n%s", want, out.String())
 		}
 	}
+	for _, tag := range ArchTags {
+		build := "the default build"
+		if tag != "" {
+			build = "-tags=" + tag
+		}
+		if want := "ok   src/harness: architecture rules over " + build + " (archcheck -tag=" + tag + " -graph -surface -routes)"; !strings.Contains(out.String(), want) {
+			t.Errorf("output lacks %q:\n%s", want, out.String())
+		}
+		// P-28: ui/gallery is linked only into testhook builds.
+		if want := "registrar github.com/smartpcr/agent-plugin/src/harness/internal/ui/gallery: not linked into cmd/dsh (-tags=" + tag + "), not checked"; !strings.Contains(out.String(), want) {
+			t.Errorf("output lacks %q:\n%s", want, out.String())
+		}
+	}
+}
+
+// stubArchRules replaces cfg's architecture-rules step with one that counts its
+// calls and passes: a scratch root's module rules are under test, not the dsh
+// architecture rules TestModulesGatePassesOnRepository runs on the checkout.
+func stubArchRules(cfg *Config) *int {
+	calls := new(int)
+	cfg.ArchRules = func(context.Context, *Config, io.Writer) error {
+		*calls++
+		return nil
+	}
+	return calls
 }
 
 // TestModulesGateNamesRM4 is the "broken module rule fails the main gate" scenario of
@@ -105,9 +136,13 @@ func TestModulesGateNamesRM4(t *testing.T) {
 	writeFiles(t, root, map[string]string{"go.work": string(work)})
 
 	cfg := newTestConfig(t, root)
+	archCalls := stubArchRules(cfg)
 	var out bytes.Buffer
 	if err := cfg.modulesGate(context.Background(), &out); err != nil {
 		t.Fatalf("unchanged copy: modules gate = %v\n%s", err, out.String())
+	}
+	if *archCalls != 1 {
+		t.Errorf("unchanged copy: the modules gate ran its architecture-rules step %d times, want 1", *archCalls)
 	}
 
 	harnessMod := filepath.Join(root, "src", "harness", "go.mod")
@@ -136,6 +171,9 @@ func TestModulesGateNamesRM4(t *testing.T) {
 	}
 	if strings.Contains(out.String(), "FAIL ") {
 		t.Errorf("a go command step failed too; only the RM-4 rule should:\n%s", out.String())
+	}
+	if *archCalls != 2 {
+		t.Errorf("with a replace: the modules gate ran its architecture-rules step %d times in all, want 2", *archCalls)
 	}
 }
 
@@ -231,29 +269,5 @@ func TestToolPinsResolveOffline(t *testing.T) {
 	out, err = cfg.command(context.Background(), ".", env, cfg.Go, "list", "-m", "golang.org/x/vuln")
 	if err != nil || strings.TrimSpace(out) != "golang.org/x/vuln v1.10.0" {
 		t.Errorf("go list -m golang.org/x/vuln = %v, %q; want v1.10.0", err, out)
-	}
-}
-
-// TestArchRulesStepPassesOnRepository is the M5-TC-57 driver on the checkout: the
-// dsh graph, read surface and run-time routes of the default build and of each
-// build tag pass the architecture and surface rules, each evaluated in its own step.
-func TestArchRulesStepPassesOnRepository(t *testing.T) {
-	cfg := newTestConfig(t, filepath.Join("..", ".."))
-	var out bytes.Buffer
-	if err := cfg.archRulesStep(context.Background(), &out); err != nil {
-		t.Fatalf("architecture rules: %v\n%s", err, out.String())
-	}
-	for _, tag := range ArchTags {
-		build := "the default build"
-		if tag != "" {
-			build = "-tags=" + tag
-		}
-		if want := "ok   src/harness: architecture rules over " + build + " (archcheck -tag=" + tag + " -graph -surface -routes)"; !strings.Contains(out.String(), want) {
-			t.Errorf("output lacks %q:\n%s", want, out.String())
-		}
-		// P-28: ui/gallery is linked only into testhook builds.
-		if want := "registrar github.com/smartpcr/agent-plugin/src/harness/internal/ui/gallery: not linked into cmd/dsh (-tags=" + tag + "), not checked"; !strings.Contains(out.String(), want) {
-			t.Errorf("output lacks %q:\n%s", want, out.String())
-		}
 	}
 }
