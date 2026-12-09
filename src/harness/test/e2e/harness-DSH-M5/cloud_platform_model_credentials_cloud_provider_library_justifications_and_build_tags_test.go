@@ -33,12 +33,16 @@ import (
 // m5clOuterT is the suite's *testing.T: fixtures and built binaries live in its temp dirs.
 var m5clOuterT *testing.T
 
-// m5clGate is the harness-gate binary, built once per suite run.
-var m5clGate struct {
+// m5clGateBuild is the harness-gate binary, built at most once per suite run.
+type m5clGateBuild struct {
 	once sync.Once
 	path string
 	err  error
 }
+
+// m5clGate is replaced at the start of each suite run: the binary lives in that run's
+// m5clOuterT temp dir, which is removed when the run ends (e.g. between -count=2 runs).
+var m5clGate *m5clGateBuild
 
 // m5clVendor is one entry of modcheck.CloudVendors as the gate's source declares it.
 type m5clVendor struct {
@@ -192,19 +196,20 @@ func m5clGo(dir string, extra []string, args ...string) (string, string, int, er
 
 // m5clGateBinary builds tools/harness-gate once per suite run.
 func m5clGateBinary(repo string) (string, error) {
-	m5clGate.once.Do(func() {
+	g := m5clGate
+	g.once.Do(func() {
 		out := filepath.Join(m5clOuterT.TempDir(), m5clExe("harness-gate"))
 		_, stderr, exit, err := m5clGo(filepath.Join(repo, "tools", "harness-gate"), nil, "build", "-o", out, ".")
 		switch {
 		case err != nil:
-			m5clGate.err = err
+			g.err = err
 		case exit != 0:
-			m5clGate.err = fmt.Errorf("go build tools/harness-gate: exit %d\n%s", exit, stderr)
+			g.err = fmt.Errorf("go build tools/harness-gate: exit %d\n%s", exit, stderr)
 		default:
-			m5clGate.path = out
+			g.path = out
 		}
 	})
-	return m5clGate.path, m5clGate.err
+	return g.path, g.err
 }
 
 // ---- Scenario: Tagged builds compile, default excludes them ----
@@ -701,6 +706,7 @@ func InitializeScenario_cloud_platform_model_credentials_cloud_provider_library_
 
 func TestE2E_cloud_platform_model_credentials_cloud_provider_library_justifications_and_build_tags(t *testing.T) {
 	m5clOuterT = t
+	m5clGate = &m5clGateBuild{}
 	suite := godog.TestSuite{
 		Name:                "cloud_platform_model_credentials_cloud_provider_library_justifications_and_build_tags",
 		ScenarioInitializer: InitializeScenario_cloud_platform_model_credentials_cloud_provider_library_justifications_and_build_tags,
