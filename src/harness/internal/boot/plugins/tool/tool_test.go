@@ -55,6 +55,15 @@ func (fake) Detach(_ context.Context, a agent.Ref, id plugin.ID) error {
 	return nil
 }
 
+// Attachments holds a stub of its own attached to ag's session: the same id as
+// the installed stub, listed as a row of its own.
+func (fake) Attachments(a agent.Ref) []plugin.Descriptor {
+	if a.Session != ag.Session {
+		return nil
+	}
+	return []plugin.Descriptor{{ID: "stub", Version: "2.0.0", Trust: "model-authored", Status: plugin.Status{State: plugin.StateRunning}}}
+}
+
 // live is a profile whose plugins group holds stub, running, and off, disabled.
 type live struct{}
 
@@ -167,6 +176,8 @@ func TestPluginManagerToolReadsAndAsksNothing(t *testing.T) {
 		{`{"action": "list"}`, `{"id":"off","entry":"plugins:off","layer":"user","disabled":true,"state":"disabled"}`},
 		// DH-E-EXT-1 (4): the running plugin's row reports its confinement.
 		{`{"action": "list"}`, `"tools":["plugin__stub__greet"],"confinement":"partial"}`},
+		// An attachment of the same id is a row of its own; the installed row above is intact.
+		{`{"action": "list"}`, `{"id":"stub","attached":true,"version":"2.0.0","state":"running","trust":"model-authored"}`},
 		{string(args), `"nextStep"`},
 	} {
 		res, err := svc.ExecuteBatch(context.Background(), tools.Batch{View: v, Log: discard{},

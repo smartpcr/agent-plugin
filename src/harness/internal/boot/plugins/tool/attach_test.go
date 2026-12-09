@@ -241,14 +241,32 @@ func TestAttachOnAFreshHomeLeavesTheProfileUnchanged(t *testing.T) {
 	if n := ask.asks.Load(); n != 1 {
 		t.Fatalf("the owner was asked %d times, want one consent", n)
 	}
+	// Attach returns once the plugin runs, its tools already filed.
 	greet := host.ToolName("stub", "greet")
-	for deadline := time.Now().Add(30 * time.Second); !slices.Contains(declared(caller), greet); time.Sleep(20 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatalf("the caller's scope never declared %s: %v", greet, declared(caller))
-		}
+	if !slices.Contains(declared(caller), greet) {
+		t.Fatalf("the caller's scope does not declare %s: %v", greet, declared(caller))
 	}
 	if slices.Contains(declared(other), greet) {
 		t.Fatalf("another session's agent sees %s", greet)
+	}
+	// list shows the attachment to its own session only, apart from installed entries.
+	for _, c := range []struct {
+		who  *member
+		want bool
+	}{{caller, true}, {other, false}} {
+		v, err := ts.Resolve(ctx, tools.Target{Agent: c.who.ref, Scope: c.who.ScopeKey()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := ts.ExecuteBatch(ctx, tools.Batch{View: v, Log: discard{},
+			Calls: []tools.CallRequest{{ID: "l1", Name: tool.ToolName, Arguments: `{"action": "list"}`}}})
+		v.Release()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Contains(res.Results[0].Text, `{"id":"stub","attached":true,`); got != c.want {
+			t.Fatalf("list by %s shows the attachment %v, want %v: %s", c.who.ref, got, c.want, res.Results[0].Text)
+		}
 	}
 	if n := cs.applied.Load(); n != 0 {
 		t.Fatalf("attach applied %d config edits", n)

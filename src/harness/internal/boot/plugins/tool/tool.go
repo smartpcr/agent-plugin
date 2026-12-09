@@ -49,9 +49,11 @@ type In struct {
 }
 
 // Plugin is one row of list: an installed plugin entry of the composed tree,
-// joined with what the host runs for it.
+// joined with what the host runs for it, or (Attached) a plugin attached to the
+// calling agent's session, which no entry holds.
 type Plugin struct {
 	ID       string   `json:"id"`
+	Attached bool     `json:"attached,omitempty"`
 	Entry    string   `json:"entry,omitempty"`
 	Layer    string   `json:"layer,omitempty"`
 	Disabled bool     `json:"disabled,omitempty"`
@@ -120,7 +122,8 @@ func declare(host func() (plugin.Service, bool), live func() (plugins.Live, bool
 			}
 			out := Out{Done: true, Plugins: []Plugin{}}
 			var held []plugin.Descriptor
-			if svc, ok := host(); ok {
+			svc, hosted := host()
+			if hosted {
 				held = svc.Plugins()
 			}
 			l, ok := live()
@@ -128,7 +131,7 @@ func declare(host func() (plugin.Service, bool), live func() (plugins.Live, bool
 				for _, d := range held {
 					out.Plugins = append(out.Plugins, row(Plugin{ID: string(d.ID)}, &d))
 				}
-				return Out{Plugins: out.Plugins, NextStep: listStep}, nil
+				return Out{Plugins: append(out.Plugins, attachedRows(svc, hosted, run)...), NextStep: listStep}, nil
 			}
 			for _, info := range plugins.List(l.Config, held, l.Required) {
 				if info.Name != plugins.EntryName {
@@ -144,9 +147,24 @@ func declare(host func() (plugin.Service, bool), live func() (plugins.Live, bool
 				}
 				out.Plugins = append(out.Plugins, row(p, info.Plugin))
 			}
+			out.Plugins = append(out.Plugins, attachedRows(svc, hosted, run)...)
 			return out, nil
 		},
 	})
+}
+
+// attachedRows are the rows of the plugins attached to the calling agent's
+// session, apart from the installed entries: another session's are never shown.
+func attachedRows(svc plugin.Service, hosted bool, run tools.Run) []Plugin {
+	lister, ok := svc.(plugin.AttachmentLister)
+	if !hosted || !ok || run.Agent.IsZero() {
+		return nil
+	}
+	var out []Plugin
+	for _, d := range lister.Attachments(run.Agent) {
+		out = append(out, row(Plugin{ID: string(d.ID), Attached: true}, &d))
+	}
+	return out
 }
 
 // attach forwards attach or detach to the plugin.Service with the calling

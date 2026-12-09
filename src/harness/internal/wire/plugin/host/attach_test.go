@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -26,16 +27,36 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin/manifest"
 )
 
-// owner answers every consent with outcome and counts the asks.
+// owner answers every consent with outcome, counts the asks and keeps the
+// last consent's display.
 type owner struct {
 	human.Registry
 	outcome human.Outcome
 	asks    atomic.Int32
+	display atomic.Value
 }
 
-func (o *owner) Ask(context.Context, human.Item) (human.Answer, human.Actor, error) {
+func (o *owner) Ask(_ context.Context, it human.Item) (human.Answer, human.Actor, error) {
 	o.asks.Add(1)
+	if p, ok := it.Payload.(approval.Prompt); ok {
+		o.display.Store(p.Display)
+	}
 	return human.Answer{Outcome: o.outcome}, human.Actor{Channel: "tui", Name: "ana"}, nil
+}
+
+// held answers each consent with outcome once release closes, after telling
+// entered that it was asked.
+type held struct {
+	human.Registry
+	outcome human.Outcome
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (h *held) Ask(context.Context, human.Item) (human.Answer, human.Actor, error) {
+	h.entered <- struct{}{}
+	<-h.release
+	return human.Answer{Outcome: h.outcome}, human.Actor{Channel: "tui", Name: "ana"}, nil
 }
 
 // bare is an agent with a scope and nothing else.
@@ -54,17 +75,35 @@ func (a *bare) State() agent.State           { return agent.StateLive }
 func (a *bare) Close(context.Context) error  { return a.sc.Close() }
 
 type attachRig struct {
-	m    *host.Manager
-	svc  tools.Service
-	ag   *bare
-	log  session.Session
-	home string
+	m        *host.Manager
+	svc      tools.Service
+	ag       *bare
+	log      session.Session
+	home     string
+	sessions session.Service
+	host     *cordis.Fiber // plugin.host's own fiber, with rigOpts.child
+}
+
+// rigOpts shapes rigWith: ask answers the consents (nil: no answerer, as
+// headless has); pre writes into the session's log before the agent is
+// created; stop replaces the tree stop; child binds plugin.host to a fiber of
+// its own that the test can unload while the agent lives on.
+type rigOpts struct {
+	ask   human.Registry
+	safe  bool
+	pre   func(session.Session)
+	stop  host.StopTree
+	child bool
 }
 
 // rigAttach is plugin.host bound to a tree with sessions, one agent and an
-// approval service answered by ask (nil: no answerer, as headless has); pre
-// writes into the session's log before the agent is created.
+// approval service answered by ask.
 func rigAttach(t *testing.T, ask human.Registry, safe bool, pre func(session.Session)) *attachRig {
+	t.Helper()
+	return rigWith(t, rigOpts{ask: ask, safe: safe, pre: pre})
+}
+
+func rigWith(t *testing.T, o rigOpts) *attachRig {
 	t.Helper()
 	root, svc, _ := scoped(t, nil)
 	tab, err := scope.TableKey.Get(root)
@@ -74,13 +113,28 @@ func rigAttach(t *testing.T, ask human.Registry, safe bool, pre func(session.Ses
 	sessions := session.NewService(root, memstore.New(), session.Config{})
 	reg := agent.NewRegistry(root)
 	home := t.TempDir()
-	m := host.NewManager(home, safe, "0.0.0-test")
+	m := host.NewManager(home, o.safe, "0.0.0-test")
+	if o.stop != nil {
+		m = host.NewManagerWithStop(home, "0.0.0-test", o.stop)
+	}
+	r := &attachRig{m: m, svc: svc, home: home, sessions: sessions}
+	bind := func() error { return m.Bind(root) }
+	if o.child {
+		bind = func() error {
+			f, err := root.Use(cordis.Define("test.plugin-host", func(ctx *cordis.Context, _ cordis.None) error { return m.Bind(ctx) }), cordis.None{})
+			if err == nil {
+				err = f.Wait()
+			}
+			r.host = f
+			return err
+		}
+	}
 	for _, err := range []error{
 		second(session.Key.Provide(root, sessions)),
 		second(agent.Agents.Provide(root, reg)),
-		second(approval.Key.Provide(root, approval.New(approval.Config{Registry: ask}))),
+		second(approval.Key.Provide(root, approval.New(approval.Config{Registry: o.ask}))),
 		second(plugin.Key.Provide(root, plugin.Service(m))),
-		m.Bind(root),
+		bind(),
 	} {
 		if err != nil {
 			t.Fatal(err)
@@ -92,10 +146,10 @@ func rigAttach(t *testing.T, ask human.Registry, safe bool, pre func(session.Ses
 		t.Fatal(err)
 	}
 	log, _ := sessions.Get(s.ID())
-	if pre != nil {
-		pre(log)
+	if o.pre != nil {
+		o.pre(log)
 	}
-	r := &attachRig{m: m, svc: svc, log: log, home: home}
+	r.log = log
 	if _, err := reg.SetFactory(root, agent.FactoryFunc(func(o *cordis.Context, c agent.CreateOptions, ref agent.Ref) (agent.Instance, error) {
 		sc, err := tab.New(o, string(c.Session))
 		if err != nil {
@@ -168,12 +222,17 @@ func TestAttachConsentedRunsInTheAgentScopeOnly(t *testing.T) {
 	}
 	greet := host.ToolName("stub", "greet")
 	mine := tools.Target{Agent: r.ag.ref, Scope: r.ag.ScopeKey()}
-	eventually(t, "greet in the agent's scope", func() bool { return slices.Contains(r.declared(t, mine), greet) })
+	if !slices.Contains(r.declared(t, mine), greet) {
+		t.Fatal("Attach returned before the plugin's tools reached the agent's scope")
+	}
 	if slices.Contains(r.declared(t, tools.Target{}), greet) {
 		t.Fatal("an attached plugin's tool reached the root layer")
 	}
-	if !slices.ContainsFunc(r.m.Plugins(), func(p plugin.Descriptor) bool { return p.ID == "stub" && p.Trust == host.TrustModelAuthored }) {
-		t.Fatalf("plugins %+v omit the attachment", r.m.Plugins())
+	if got := r.m.Attachments(r.ag.ref); len(got) != 1 || got[0].ID != "stub" || got[0].Trust != host.TrustModelAuthored {
+		t.Fatalf("attachments %+v, want the stub", got)
+	}
+	if slices.ContainsFunc(r.m.Plugins(), func(p plugin.Descriptor) bool { return p.ID == "stub" }) {
+		t.Fatalf("plugins %+v hold the attachment as if installed", r.m.Plugins())
 	}
 
 	other := r.ag.ref
@@ -184,7 +243,9 @@ func TestAttachConsentedRunsInTheAgentScopeOnly(t *testing.T) {
 	if err := r.m.Detach(ctx, r.ag.ref, "stub"); err != nil {
 		t.Fatal(err)
 	}
-	eventually(t, "the copy removed", func() bool { _, err := os.Stat(copyDir); return errors.Is(err, os.ErrNotExist) })
+	if _, err := os.Stat(copyDir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("Detach returned with the copy still there: %v", err)
+	}
 	if slices.Contains(r.declared(t, mine), greet) {
 		t.Fatal("the detached plugin's tool is still declared")
 	}
@@ -284,6 +345,262 @@ func TestResumeClosesOpenAttachments(t *testing.T) {
 func isReason(err error, reason string) bool {
 	var pe *plugin.Error
 	return errors.As(err, &pe) && pe.Reason() == reason
+}
+
+// lastDetached is the last event of r's log as plugin-host/detached.
+func (r *attachRig) lastDetached(t *testing.T) host.Detached {
+	t.Helper()
+	evs, err := r.log.Read(context.Background(), 0, 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := host.DetachedType.As(evs[len(evs)-1])
+	if err != nil {
+		t.Fatalf("last event %s: %v", evs[len(evs)-1].Type(), err)
+	}
+	return d
+}
+
+// copyDir is where r's session holds id's approved copy.
+func (r *attachRig) copyDir(id string) string {
+	return filepath.Join(r.home, "plugins", "attached", string(r.ag.ref.Session), id)
+}
+
+// editManifest rewrites the manifest in dir with edit.
+func editManifest(t *testing.T, dir string, edit func(*plugin.Manifest)) {
+	t.Helper()
+	file := filepath.Join(dir, plugin.ManifestFile)
+	raw, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m plugin.Manifest
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatal(err)
+	}
+	edit(&m)
+	if raw, err = json.Marshal(m); err == nil {
+		err = os.WriteFile(file, raw, 0o644)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// DH-D-EXT-7: a consented plugin that fails after the start returned -- here
+// its handshake names another version -- is the attach's error: the model is
+// told, the copy is removed, detached{start-failed} follows the attached, and
+// nothing stays attached or declared.
+func TestAttachThatCannotStartIsDetached(t *testing.T) {
+	r := rigAttach(t, &owner{outcome: human.OutcomeAllowedOnce}, false, nil)
+	src := source(t, stubplugin.Options{Name: "stub", Version: "1.0.0", TextFile: "greeting.txt"}, nil, nil)
+	editManifest(t, src.Dir, func(m *plugin.Manifest) { m.Version = "9.9.9" })
+	_, err := r.m.Attach(context.Background(), plugin.AttachRequest{Agent: r.ag.ref, Dir: src.Dir})
+	if !isReason(err, plugin.ReasonIdentityMismatch) || !strings.Contains(err.Error(), "did not start") {
+		t.Fatalf("attach err %v, want the failed start", err)
+	}
+	if got := r.lastDetached(t); got != (host.Detached{ID: "stub", Reason: host.DetachStartFailed}) {
+		t.Fatalf("last event %+v, want detached{start-failed}", got)
+	}
+	if !slices.Contains(r.types(t), host.AttachedType.Name()) {
+		t.Fatal("no plugin-host/attached precedes the detached")
+	}
+	if _, err := os.Stat(r.copyDir("stub")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the failed attach left its copy: %v", err)
+	}
+	if got := r.m.Attachments(r.ag.ref); len(got) != 0 {
+		t.Fatalf("a failed attach stays attached: %+v", got)
+	}
+	if slices.Contains(r.declared(t, tools.Target{Agent: r.ag.ref, Scope: r.ag.ScopeKey()}), host.ToolName("stub", "greet")) {
+		t.Fatal("a failed attach declared a tool")
+	}
+}
+
+// DH-D-EXT-7: the id and the per-session room are reserved before the owner is
+// asked. While four attaches wait for consent, the same id again is refused as
+// already attached and a fifth plugin as past the cap, without asking; the
+// refusals then release every reservation, so the fifth reaches the owner.
+func TestAttachReservesItsIDAndRoomBeforeTheConsent(t *testing.T) {
+	o := &held{outcome: human.OutcomeDenied, entered: make(chan struct{}, 8), release: make(chan struct{})}
+	r := rigAttach(t, o, false, nil)
+	ctx := context.Background()
+	dir := map[string]string{}
+	for _, n := range []string{"s1", "s2", "s3", "s4", "s5"} {
+		dir[n] = source(t, stubplugin.Options{Name: n, Version: "1.0.0", TextFile: "greeting.txt"}, nil, nil).Dir
+	}
+	var wg sync.WaitGroup
+	var once sync.Once
+	t.Cleanup(func() {
+		once.Do(func() { close(o.release) })
+		wg.Wait()
+	})
+	errs := make(chan error, 5)
+	attach := func(n string) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, err := r.m.Attach(ctx, plugin.AttachRequest{Agent: r.ag.ref, Dir: dir[n]})
+			errs <- err
+		}()
+	}
+	for _, n := range []string{"s1", "s2", "s3", "s4"} {
+		attach(n)
+	}
+	for range 4 {
+		<-o.entered
+	}
+	if _, err := r.m.Attach(ctx, plugin.AttachRequest{Agent: r.ag.ref, Dir: dir["s1"]}); !isReason(err, plugin.ReasonUnavailable) ||
+		!strings.Contains(err.Error(), "already attached") {
+		t.Fatalf("the same id while its consent is pending: %v", err)
+	}
+	if _, err := r.m.Attach(ctx, plugin.AttachRequest{Agent: r.ag.ref, Dir: dir["s5"]}); !isReason(err, plugin.ReasonOverloaded) {
+		t.Fatalf("a fifth plugin while four consents are pending: %v", err)
+	}
+	once.Do(func() { close(o.release) })
+	for range 4 {
+		if err := <-errs; !isReason(err, plugin.ReasonConsentRefused) {
+			t.Fatalf("a held attach ended %v, want consent-refused", err)
+		}
+	}
+	attach("s5")
+	<-o.entered
+	if err := <-errs; !isReason(err, plugin.ReasonConsentRefused) {
+		t.Fatalf("after the refusals the fifth ended %v, want it asked and refused", err)
+	}
+}
+
+// extensions.md §6.2: the consent displays each capability's parameters --
+// the exact tools a tools.call may call and the event types a
+// session.events.read may read -- since the attach grants exactly those.
+func TestAttachConsentShowsCapabilityParameters(t *testing.T) {
+	o := &owner{outcome: human.OutcomeDenied}
+	r := rigAttach(t, o, false, nil)
+	src := source(t, stubplugin.Options{Name: "stub", Version: "1.0.0", TextFile: "greeting.txt", Subscribe: []string{"plugin:writer/note"}}, nil, nil)
+	editManifest(t, src.Dir, func(m *plugin.Manifest) {
+		m.Capabilities = append(m.Capabilities, plugin.Capability{Name: plugin.CapToolsCall, Reason: "reads files",
+			Parameters: &plugin.Parameters{Tools: []string{"read_file", "glob"}}})
+	})
+	if _, err := r.m.Attach(context.Background(), plugin.AttachRequest{Agent: r.ag.ref, Dir: src.Dir}); !isReason(err, plugin.ReasonConsentRefused) {
+		t.Fatal(err)
+	}
+	shown, _ := o.display.Load().(string)
+	for _, want := range []string{
+		"capability " + plugin.CapEventsRead + " [event types plugin:writer/note]",
+		"capability " + plugin.CapToolsCall + " [tools read_file, glob]: reads files",
+	} {
+		if !strings.Contains(shown, want) {
+			t.Errorf("the consent's display lacks %q:\n%s", want, shown)
+		}
+	}
+}
+
+// extensions.md §6.2: an attachment granted session.events.read is sent the
+// subscribed events of its own session only; another session's never arrive.
+func TestAttachedPluginReadsOnlyItsSessionEvents(t *testing.T) {
+	r := rigAttach(t, &owner{outcome: human.OutcomeAllowedOnce}, false, nil)
+	file := filepath.Join(t.TempDir(), "events.jsonl")
+	src := source(t, stubplugin.Options{Name: "stub", Version: "1.0.0", TextFile: "greeting.txt",
+		Subscribe: []string{"plugin:writer/note"}, EventsFile: file}, nil, nil)
+	ctx := context.Background()
+	if _, err := r.m.Attach(ctx, plugin.AttachRequest{Agent: r.ag.ref, Dir: src.Dir}); err != nil {
+		t.Fatal(err)
+	}
+	if l := awaitLines(t, file, func(ls []map[string]any) bool { return len(ls) >= 1 })[0]; l["request"] != plugin.MethodSubscribe || l["outcome"] != "ok" {
+		t.Fatalf("subscribe: %v", l)
+	}
+	other, err := r.sessions.Create(ctx, nil, session.CreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close(ctx)
+	// Another session's event first: delivered in order, it would arrive first.
+	if _, err := other.AppendPluginRecord(ctx, "plugin:writer/note", json.RawMessage(`{"n":1}`)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.log.AppendPluginRecord(ctx, "plugin:writer/note", json.RawMessage(`{"n":2}`)); err != nil {
+		t.Fatal(err)
+	}
+	lines := awaitLines(t, file, func(ls []map[string]any) bool { return count(ls, "method", plugin.MethodEventsNotify) >= 1 })
+	for _, l := range lines {
+		if l["method"] != plugin.MethodEventsNotify {
+			continue
+		}
+		var ev struct{ Session string }
+		b, _ := json.Marshal(l["params"])
+		_ = json.Unmarshal(b, &ev)
+		if ev.Session != string(r.log.ID()) {
+			t.Fatalf("event of session %q reached a plugin attached to %q", ev.Session, r.log.ID())
+		}
+	}
+}
+
+// extensions.md §6.2 ownership: unloading plugin.host ends its attachments
+// while their agent lives on -- the process stops, its tools leave the agent's
+// scope, its copy is removed and detached{host-unloaded} is appended -- and no
+// attach starts after.
+func TestHostUnloadEndsAttachmentsButNotTheAgent(t *testing.T) {
+	r := rigWith(t, rigOpts{ask: &owner{outcome: human.OutcomeAllowedOnce}, child: true})
+	src := source(t, stubplugin.Options{Name: "stub", Version: "1.0.0", TextFile: "greeting.txt"}, nil, nil)
+	ctx := context.Background()
+	if _, err := r.m.Attach(ctx, plugin.AttachRequest{Agent: r.ag.ref, Dir: src.Dir}); err != nil {
+		t.Fatal(err)
+	}
+	r.host.Dispose()
+	if got := r.lastDetached(t); got != (host.Detached{ID: "stub", Reason: host.DetachHostUnloaded}) {
+		t.Fatalf("last event %+v, want detached{host-unloaded}", got)
+	}
+	if got := r.m.Attachments(r.ag.ref); len(got) != 0 {
+		t.Fatalf("attachments after the unload: %+v", got)
+	}
+	if _, err := os.Stat(r.copyDir("stub")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the unload left the copy: %v", err)
+	}
+	// The agent's scope still resolves; the plugin's tool is gone from it.
+	if slices.Contains(r.declared(t, tools.Target{Agent: r.ag.ref, Scope: r.ag.ScopeKey()}), host.ToolName("stub", "greet")) {
+		t.Fatal("the unloaded host's attached tool is still declared")
+	}
+	if _, err := r.m.Attach(ctx, plugin.AttachRequest{Agent: r.ag.ref, Dir: src.Dir}); !isReason(err, plugin.ReasonUnavailable) {
+		t.Fatalf("attach after the unload: %v", err)
+	}
+}
+
+// A detach whose stop cannot confirm the tree gone is an error, not a success:
+// the attachment, its copy and its retry stay, and no detached is appended.
+// The next detach confirms the stop and ends it.
+func TestDetachThatCannotConfirmTheStopKeepsTheAttachment(t *testing.T) {
+	stop := &flakyStop{}
+	r := rigWith(t, rigOpts{ask: &owner{outcome: human.OutcomeAllowedOnce}, stop: stop.stop})
+	src := source(t, stubplugin.Options{Name: "stub", Version: "1.0.0", TextFile: "greeting.txt"}, nil, nil)
+	ctx := context.Background()
+	if _, err := r.m.Attach(ctx, plugin.AttachRequest{Agent: r.ag.ref, Dir: src.Dir}); err != nil {
+		t.Fatal(err)
+	}
+	stop.failing.Store(-1)
+	if err := r.m.Detach(ctx, r.ag.ref, "stub"); err == nil || !strings.Contains(err.Error(), "not confirmed") {
+		t.Fatalf("detach with an unconfirmed stop: %v", err)
+	}
+	if got := r.m.Attachments(r.ag.ref); len(got) != 1 || got[0].Status.State != plugin.StateStoppingUnconfirmed {
+		t.Fatalf("after the unconfirmed stop: %+v", got)
+	}
+	if _, err := os.Stat(r.copyDir("stub")); err != nil {
+		t.Fatalf("the copy of a surviving process was removed: %v", err)
+	}
+	if slices.Contains(r.types(t), host.DetachedType.Name()) {
+		t.Fatal("an unconfirmed stop appended detached")
+	}
+	stop.failing.Store(0)
+	if err := r.m.Detach(ctx, r.ag.ref, "stub"); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.lastDetached(t); got != (host.Detached{ID: "stub", Reason: host.DetachDetached}) {
+		t.Fatalf("last event %+v after the retry", got)
+	}
+	if got := r.m.Attachments(r.ag.ref); len(got) != 0 {
+		t.Fatalf("after the confirmed stop: %+v", got)
+	}
+	if _, err := os.Stat(r.copyDir("stub")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the confirmed stop left the copy: %v", err)
+	}
 }
 
 // P-29: plugin.host's config resolves an empty config to modelAuthored ask and

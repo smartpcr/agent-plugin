@@ -21,10 +21,18 @@ type Service interface {
 	// Attach runs the plugin in r.Dir for r.Agent's session only, after one
 	// owner consent (DH-D-EXT-7): nothing is copied or started without it, and
 	// the attachment is never written to a config layer nor restored on resume.
+	// It returns once the plugin runs; a start that fails is its error.
 	Attach(ctx context.Context, r AttachRequest) (Descriptor, error)
 	// Detach stops plugin id attached to agent's session; only that agent's own
 	// attachment is found.
 	Detach(ctx context.Context, agent agent.Ref, id ID) error
+}
+
+// AttachmentLister is implemented by a Service that attaches plugins: the
+// plugins attached to agent's session, by id. Service.Plugins never holds them,
+// so an attachment cannot pass for an installed plugin of the same id.
+type AttachmentLister interface {
+	Attachments(agent agent.Ref) []Descriptor
 }
 
 // AttachRequest is one model-asked attach (DH-D-EXT-7).

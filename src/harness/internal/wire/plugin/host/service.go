@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -115,6 +114,8 @@ type Manager struct {
 	// session and id.
 	root     *cordis.Context
 	attached map[attachKey]*attachment
+	// unbound is set once plugin.host's context unloads: no attach starts after.
+	unbound bool
 	// attachOff is Config.ModelAuthored == off, read by each Attach.
 	attachOff atomic.Bool
 }
@@ -162,11 +163,6 @@ func (m *Manager) Plugins() []plugin.Descriptor {
 		} else {
 			out = append(out, r.d.Clone())
 		}
-	}
-	for _, k := range slices.SortedFunc(maps.Keys(m.attached), func(a, b attachKey) int {
-		return strings.Compare(string(a.id)+"\x00"+string(a.sess), string(b.id)+"\x00"+string(b.sess))
-	}) {
-		out = append(out, m.attached[k].descriptor())
 	}
 	return out
 }
