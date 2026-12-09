@@ -98,7 +98,7 @@ require (
 	// The cordis port (packages cordis, loader, timer) the harness is built on
 	// (design.md sec. 4.2, DH-ADR-26, RM-4): pinned to a committed revision, never
 	// replaced, so a GOWORK=off release build resolves it from this go.mod and go.sum.
-	github.com/smartpcr/agent-plugin/src/go v0.1.5-0.20261203113005-95e86469926c
+	github.com/smartpcr/agent-plugin/src/go v0.1.5
 	// The SDK module (jsonrpc codec, protocol message types and schema) the harness
 	// serves (design.md sec. 4.2, DH-ADR-26, RM-4): pinned the same way.
 	github.com/smartpcr/agent-plugin/src/sdk v0.0.0-20261203110653-1fc3ec8610ce
