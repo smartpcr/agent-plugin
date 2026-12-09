@@ -843,12 +843,25 @@ func (s *rwtState) renderedMessage(name, server, text string) error {
 
 // rwtEventually polls ok every 10ms for rwtWait.
 func rwtEventually(what string, ok func() bool) error {
-	for deadline := time.Now().Add(rwtWait); !ok(); time.Sleep(10 * time.Millisecond) {
-		if time.Now().After(deadline) {
+	if ok() {
+		return nil
+	}
+	tick := time.NewTicker(10 * time.Millisecond)
+	defer tick.Stop()
+	deadline := time.After(rwtWait)
+	for {
+		select {
+		case <-tick.C:
+			if ok() {
+				return nil
+			}
+		case <-deadline:
+			if ok() {
+				return nil
+			}
 			return fmt.Errorf("timed out waiting for %s", what)
 		}
 	}
-	return nil
 }
 
 func InitializeScenario_later_framework_pieces_and_small_tools_remote_watch_terminal_location_and_prompt_commands(ctx *godog.ScenarioContext) {
