@@ -14,6 +14,7 @@ import (
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/inspect"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/approval"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
@@ -561,6 +562,99 @@ func TestHostUnloadEndsAttachmentsButNotTheAgent(t *testing.T) {
 	}
 	if _, err := r.m.Attach(ctx, plugin.AttachRequest{Agent: r.ag.ref, Dir: src.Dir}); !isReason(err, plugin.ReasonUnavailable) {
 		t.Fatalf("attach after the unload: %v", err)
+	}
+}
+
+// A plugin.host unload that begins while an attach is between its unbound
+// check and its start waits for that start to publish, then ends it like any
+// other attachment: nothing is left running, declared or on disk, and the log
+// ends detached{host-unloaded}.
+func TestHostUnloadDuringAStartEndsTheAttachment(t *testing.T) {
+	r := rigWith(t, rigOpts{ask: &owner{outcome: human.OutcomeAllowedOnce}, child: true})
+	src := source(t, stubplugin.Options{Name: "stub", Version: "1.0.0", TextFile: "greeting.txt"}, nil, nil)
+	entered, release := make(chan struct{}), make(chan struct{})
+	host.SetBeforeStart(r.m, func() { close(entered); <-release })
+	var wg sync.WaitGroup
+	var once sync.Once
+	t.Cleanup(func() {
+		once.Do(func() { close(release) })
+		wg.Wait()
+	})
+	attached, unloaded := make(chan error, 1), make(chan struct{})
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		_, err := r.m.Attach(context.Background(), plugin.AttachRequest{Agent: r.ag.ref, Dir: src.Dir})
+		attached <- err
+	}()
+	<-entered
+	go func() {
+		defer wg.Done()
+		r.host.Dispose()
+		close(unloaded)
+	}()
+	eventually(t, "the unload to begin", func() bool { return host.Unbound(r.m) })
+	once.Do(func() { close(release) })
+	<-unloaded
+	// Whether the attach saw running before the unload stopped it is timing;
+	// either way the unload must have ended it.
+	<-attached
+	if got := r.m.Attachments(r.ag.ref); len(got) != 0 {
+		t.Fatalf("attachments after the unload: %+v", got)
+	}
+	if got := r.lastDetached(t); got != (host.Detached{ID: "stub", Reason: host.DetachHostUnloaded}) {
+		t.Fatalf("last event %+v, want detached{host-unloaded}", got)
+	}
+	if _, err := os.Stat(r.copyDir("stub")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the unload left the copy: %v", err)
+	}
+	if slices.Contains(r.declared(t, tools.Target{Agent: r.ag.ref, Scope: r.ag.ScopeKey()}), host.ToolName("stub", "greet")) {
+		t.Fatal("the attachment started during the unload is still declared")
+	}
+}
+
+// The host's plugins inspection keeps installed and attached apart without
+// hiding either: list and get read the installed plugins, attachments lists
+// every session's attachments with its agent and model-authored trust, and
+// get with a session reads that session's attachment.
+func TestInspectionListsAttachmentsApartFromInstalled(t *testing.T) {
+	r := rigAttach(t, &owner{outcome: human.OutcomeAllowedOnce}, false, nil)
+	src := source(t, stubplugin.Options{Name: "stub", Version: "1.0.0", TextFile: "greeting.txt"}, nil, nil)
+	if _, err := r.m.Attach(context.Background(), plugin.AttachRequest{Agent: r.ag.ref, Dir: src.Dir}); err != nil {
+		t.Fatal(err)
+	}
+	var pv inspect.Provider
+	for _, p := range inspect.Builtin(inspect.Sources{Plugins: func() (plugin.Service, bool) { return r.m, true }}) {
+		if p.Name == "Plugins" {
+			pv = p
+		}
+	}
+	read := func(method, input string) (any, error) {
+		for _, m := range pv.Methods {
+			if m.Name == method {
+				return m.Read(inspect.Request{Provider: pv.Name, Method: method, Input: json.RawMessage(input)})
+			}
+		}
+		t.Fatalf("plugins has no method %q", method)
+		return nil, nil
+	}
+	got, err := read("attachments", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	as, _ := got.([]plugin.Attachment)
+	if len(as) != 1 || as[0].ID != "stub" || as[0].Agent != r.ag.ref || as[0].Trust != host.TrustModelAuthored {
+		t.Fatalf("attachments %+v, want the stub attached by the agent", got)
+	}
+	got, err = read("get", `{"id":"stub","session":"`+string(r.ag.ref.Session)+`"}`)
+	if a, ok := got.(plugin.Attachment); err != nil || !ok || a.ID != "stub" || a.Status.State != plugin.StateRunning {
+		t.Fatalf("get in the session: %+v %v", got, err)
+	}
+	if got, err := read("list", ""); err != nil || slices.ContainsFunc(got.([]plugin.Descriptor), func(d plugin.Descriptor) bool { return d.ID == "stub" }) {
+		t.Fatalf("list %+v %v holds the attachment as installed", got, err)
+	}
+	if _, err := read("get", `{"id":"stub"}`); err == nil {
+		t.Fatal("get without a session found the attachment as an installed plugin")
 	}
 }
 

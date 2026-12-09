@@ -116,6 +116,11 @@ type Manager struct {
 	attached map[attachKey]*attachment
 	// unbound is set once plugin.host's context unloads: no attach starts after.
 	unbound bool
+	// starting counts the attaches past the unbound check that have not yet
+	// published (or failed) their start; the unload waits for them.
+	starting sync.WaitGroup
+	// beforeStart, set only by tests, runs just before an attach starts.
+	beforeStart func()
 	// attachOff is Config.ModelAuthored == off, read by each Attach.
 	attachOff atomic.Bool
 }

@@ -532,6 +532,8 @@
   "settings.field.host.sharing.config.off.help": "设置后拒绝所有类型的外发数据。",
   "settings.field.host.sharing.config.kinds": "按类型共享",
   "settings.field.host.sharing.config.kinds.help": "harness 可发送的每类数据，开启前均为关闭。",
+  "settings.field.plugin.host.config.modelAuthored": "模型编写的插件",
+  "settings.field.plugin.host.config.modelAuthored.help": "ask 表示会话经你同意后可附加插件；off 拒绝所有附加。",
   "gallery.title": "组件库",
   "gallery.intro": "每个控件与部件的全部状态。",
   "gallery.sample.action": "运行",

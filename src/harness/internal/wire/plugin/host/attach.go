@@ -90,6 +90,9 @@ type attachment struct {
 	stop    func() error
 	stopMu  sync.Mutex
 	stopped bool
+	// live is set, under Manager.mu, once stop and h are both published: only
+	// a live attachment is detached, listed or ended by plugin.host's unload.
+	live bool
 }
 
 func (a *attachment) descriptor() plugin.Descriptor {
@@ -279,6 +282,11 @@ func (m *Manager) Attach(ctx context.Context, r plugin.AttachRequest) (plugin.De
 	}
 	m.mu.Lock()
 	unbound := m.unbound
+	if !unbound {
+		// plugin.host's unload waits for this start to publish (or fail)
+		// before it collects the attachments it ends.
+		m.starting.Add(1)
+	}
 	a.root = root
 	a.d = plugin.Descriptor{ID: id, Title: man.Title, Version: man.Version, Dir: r.Dir, Digest: rep.Digest,
 		Trust: TrustModelAuthored, Protocol: man.Protocol, Status: plugin.Status{State: plugin.StateStarting}}
@@ -288,7 +296,12 @@ func (m *Manager) Attach(ctx context.Context, r plugin.AttachRequest) (plugin.De
 		return plugin.Descriptor{}, errors.Join(plugin.Errorf(plugin.ReasonUnavailable, "plugin.host unloaded during the consent"),
 			appendDetached(ctx, log, id, DetachHostUnloaded))
 	}
-	if err := m.startAttached(ag.Scope(), key, a, man, e, code, log); err != nil {
+	if m.beforeStart != nil {
+		m.beforeStart()
+	}
+	err = m.startAttached(ag.Scope(), key, a, man, e, code, log)
+	m.starting.Done()
+	if err != nil {
 		_ = os.RemoveAll(root)
 		return plugin.Descriptor{}, errors.Join(err, appendDetached(ctx, log, id, DetachStartFailed))
 	}
@@ -517,6 +530,8 @@ func (m *Manager) startAttached(scope *cordis.Context, key attachKey, a *attachm
 				delete(m.attached, key)
 			}
 			m.mu.Unlock()
+			// An attach still waiting for the first report learns of the stop.
+			settle(p.Descriptor())
 			return errors.Join(removeSoon(a.root), appendDetached(ctx, log, key.id, reason))
 		}
 		m.mu.Lock()
@@ -528,7 +543,7 @@ func (m *Manager) startAttached(scope *cordis.Context, key attachKey, a *attachm
 		return err
 	}
 	m.mu.Lock()
-	a.h = h
+	a.h, a.live = h, true
 	m.mu.Unlock()
 	return nil
 }
@@ -553,7 +568,7 @@ func removeSoon(dir string) error {
 func (m *Manager) Detach(_ context.Context, ag agent.Ref, id plugin.ID) error {
 	m.mu.Lock()
 	a, ok := m.attached[attachKey{sess: ag.Session, id: id}]
-	if ok && (a.agent != ag || a.stop == nil || a.h == nil) {
+	if ok && (a.agent != ag || !a.live) {
 		ok = false
 	}
 	if ok {
@@ -578,7 +593,7 @@ func (m *Manager) Attachments(ag agent.Ref) []plugin.Descriptor {
 	var out []plugin.Descriptor
 	for _, id := range slices.Sorted(func(yield func(plugin.ID) bool) {
 		for k, a := range m.attached {
-			if k.sess == ag.Session && a.stop != nil && !yield(k.id) {
+			if k.sess == ag.Session && a.live && !yield(k.id) {
 				return
 			}
 		}
@@ -588,14 +603,39 @@ func (m *Manager) Attachments(ag agent.Ref) []plugin.Descriptor {
 	return out
 }
 
+// EveryAttachment implements plugin.AttachmentInspector: every session's
+// attachments, by session then id, for the host's inspection.
+func (m *Manager) EveryAttachment() []plugin.Attachment {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := []plugin.Attachment{}
+	for _, a := range m.attached {
+		if a.live {
+			out = append(out, plugin.Attachment{Agent: a.agent, Descriptor: a.descriptor()})
+		}
+	}
+	slices.SortFunc(out, func(x, y plugin.Attachment) int {
+		if c := strings.Compare(string(x.Agent.Session), string(y.Agent.Session)); c != 0 {
+			return c
+		}
+		return strings.Compare(string(x.ID), string(y.ID))
+	})
+	return out
+}
+
 // unloadAttached stops every attachment as plugin.host unloads; a stop that is
-// not confirmed keeps its attachment (and its error is logged).
+// not confirmed keeps its attachment (and its error is logged). No attach
+// starts once unbound is set, and unload waits for the starts already past
+// that check to publish, so none is left running unseen.
 func (m *Manager) unloadAttached() error {
 	m.mu.Lock()
 	m.unbound = true
+	m.mu.Unlock()
+	m.starting.Wait()
+	m.mu.Lock()
 	var all []*attachment
 	for _, a := range m.attached {
-		if a.stop != nil {
+		if a.live {
 			a.reason = DetachHostUnloaded
 			all = append(all, a)
 		}

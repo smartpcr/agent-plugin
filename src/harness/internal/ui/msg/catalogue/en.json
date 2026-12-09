@@ -529,6 +529,8 @@
   "settings.field.host.sharing.config.off.help": "Denies every kind of outbound data while set.",
   "settings.field.host.sharing.config.kinds": "Sharing by kind",
   "settings.field.host.sharing.config.kinds.help": "Each kind of data the harness can send, off until turned on.",
+  "settings.field.plugin.host.config.modelAuthored": "Model-authored plugins",
+  "settings.field.plugin.host.config.modelAuthored.help": "ask lets a session attach a plugin after your consent; off refuses every attach.",
   "gallery.title": "Kit gallery",
   "gallery.intro": "Every kit control and widget, in every state.",
   "gallery.sample.action": "Run",

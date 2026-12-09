@@ -14,3 +14,13 @@ func NewManagerWithStop(home, version string, stop StopTree) *Manager {
 	m.stopTree = stop
 	return m
 }
+
+// SetBeforeStart makes m run f just before each attach starts its plugin.
+func SetBeforeStart(m *Manager, f func()) { m.beforeStart = f }
+
+// Unbound reports whether plugin.host's unload has begun for m.
+func Unbound(m *Manager) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.unbound
+}

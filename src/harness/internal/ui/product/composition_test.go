@@ -141,18 +141,19 @@ func TestCompositionEqualsInventory(t *testing.T) {
 			t.Errorf("the inventory lists %s (%s), which the web composition does not hold", l.id, l.name)
 		}
 	}
-	// H-9: the assembled product's plugin part reads "not available yet" in every
-	// language, never an empty section.
-	if inv.Plugins().Available {
-		t.Error("the inventory's plugin part is available before EXT-4 (H-9)")
+	// H-9 is closed (step 34.8) and base mounts plugin.host (P-25): the
+	// assembled product's plugin part is available and, on a fresh home with no
+	// plugin installed, lists no row, never the "not available yet" key.
+	if p := inv.Plugins(); !p.Available || len(p.Rows) != 0 {
+		t.Errorf("the inventory's plugin part is %+v, want available with no row (P-25)", p)
 	}
 	for _, lang := range ui.Langs {
 		html, err := inventory.PluginsView.HTML(ui.Req{Lang: lang}, inv.Plugins())
 		if err != nil {
 			t.Fatal(err)
 		}
-		if text := msg.Table(lang)[msg.InventoryPluginsNotAvailableYet]; text == "" || !strings.Contains(html.String(), text) {
-			t.Errorf("%s: the plugin part does not read %q:\n%s", lang, text, html)
+		if text := msg.Table(lang)[msg.InventoryPluginsNotAvailableYet]; text == "" || strings.Contains(html.String(), text) {
+			t.Errorf("%s: the available plugin part reads %q:\n%s", lang, text, html)
 		}
 	}
 	if t.Failed() {
@@ -162,8 +163,9 @@ func TestCompositionEqualsInventory(t *testing.T) {
 
 // Tech-spec sec. 4.6: what M3 builds but holds open is visibly disabled with
 // the "not available yet" catalogue key, never silently absent. H-9 (the
-// inventory's plugin rows) is drawn with the inventory's key; the booted
-// product draws H-9 in TestCompositionEqualsInventory. H-22 is closed (step
+// inventory's plugin rows) is closed (step 34.8) and, with plugin.host in base
+// (P-25), the booted product draws an available plugin part in
+// TestCompositionEqualsInventory. H-22 is closed (step
 // 43.2): the appearance menu links the General settings section, which TC-14s
 // reads on the real product's pages. H-8 is closed (step 41.10: the transcript's
 // TestSentTextMasksCredentials). H-5 is closed (step 23.13): a model the catalogue does
@@ -248,19 +250,25 @@ func webSection(t *testing.T) string {
 // sorted.
 func entriesOf(tree []loader.EntryOptions) []webEntry {
 	var out []webEntry
-	var walk func([]loader.EntryOptions)
-	walk = func(es []loader.EntryOptions) {
+	var walk func(string, []loader.EntryOptions)
+	walk = func(parent string, es []loader.EntryOptions) {
 		for _, e := range es {
 			if e.Disabled {
 				continue
 			}
-			if !e.Group {
-				out = append(out, webEntry{e.ID, e.Name})
+			// A nested entry's tree id is qualified by its parent's, as the
+			// loader (and so the inventory) names it.
+			id := e.ID
+			if parent != "" {
+				id = parent + loader.Separator + e.ID
 			}
-			walk(e.Children)
+			if !e.Group {
+				out = append(out, webEntry{id, e.Name})
+			}
+			walk(id, e.Children)
 		}
 	}
-	walk(tree)
+	walk("", tree)
 	sortEntries(out)
 	return out
 }

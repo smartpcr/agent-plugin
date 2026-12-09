@@ -954,6 +954,8 @@ const (
 	SettingsFieldSearchProviderHelp Key = "settings.field.web.service.config.searchProvider.help"
 	SettingsFieldFetchProvider      Key = "settings.field.web.service.config.fetchProvider"
 	SettingsFieldFetchProviderHelp  Key = "settings.field.web.service.config.fetchProvider.help"
+	SettingsFieldModelAuthored      Key = "settings.field.plugin.host.config.modelAuthored"
+	SettingsFieldModelAuthoredHelp  Key = "settings.field.plugin.host.config.modelAuthored.help"
 )
 
 // The kit gallery (Stage 3.13, C75): its title and introduction, and the sample
@@ -1207,6 +1209,7 @@ var keys = []Key{
 	SettingsPluginsSourceChanged, SettingsPluginsExit, SettingsPluginsRestarts,
 	SettingsConnectionsWebProv, SettingsConnectionsWebAutoC, SettingsConnectionsWebSave, SettingsConnectionsWebSaved, SettingsConnectionsWebFailed,
 	SettingsFieldSearchProvider, SettingsFieldSearchProviderHelp, SettingsFieldFetchProvider, SettingsFieldFetchProviderHelp,
+	SettingsFieldModelAuthored, SettingsFieldModelAuthoredHelp,
 	SettingsPermissions, SettingsPermissionsOff, SettingsPermissionsDefault, SettingsPermissionsDefaultHelp,
 	SettingsPermissionsDefaultRO, SettingsPermissionsSave, SettingsPermissionsSessions, SettingsPermissionsNoSessions,
 	SettingsPermissionsCurrent, SettingsPermissionsGrants, SettingsPermissionsSwitch, SettingsPermissionsSwitched,

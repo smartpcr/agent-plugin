@@ -63,7 +63,7 @@ office.service              A16   core.Config               office.service      
 office.tools                A16   tools.Config              -                                                                   -     all
 permission.presets          A17   permission.Config         permission.presets                                                  -     all
 plugin.entry                A21   plugin.Entry              -                                                                   -     all
-plugin.host                 A21   -                         plugin                                                              -     all
+plugin.host                 A21   host.Config               plugin                                                              -     all
 program.mode                A11   program.Config            -                                                                   -     all
 sandbox.local               A10   local.Config              sandbox                                                             -     all
 sandbox.policy              A10   policy.Config             sandbox.policy                                                      -     all

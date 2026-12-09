@@ -35,6 +35,19 @@ type AttachmentLister interface {
 	Attachments(agent agent.Ref) []Descriptor
 }
 
+// Attachment is one plugin attached to one agent's session, as the host's
+// inspection lists it apart from the installed plugins.
+type Attachment struct {
+	Agent agent.Ref `json:"agent"`
+	Descriptor
+}
+
+// AttachmentInspector is implemented by a Service that attaches plugins: every
+// session's attachments, by session then id, for the host's inspection.
+type AttachmentInspector interface {
+	EveryAttachment() []Attachment
+}
+
 // AttachRequest is one model-asked attach (DH-D-EXT-7).
 type AttachRequest struct {
 	// Agent is the asking agent: the plugin runs in its session's scope only.
