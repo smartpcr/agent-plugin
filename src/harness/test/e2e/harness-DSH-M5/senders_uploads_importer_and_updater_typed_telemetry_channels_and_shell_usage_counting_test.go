@@ -564,7 +564,10 @@ func (s *ttcState) prepareEveryProfile() error {
 			got := make(chan auth.Service, 1)
 			cmds := make(chan conversation.Commands, 1)
 			p.l.items = append(p.l.items, ttcHandOver("x.browse", auth.Key, got), ttcHandOver("x.turn", conversation.Key, cmds))
-			p.l.layer += "    - id: browse\n      name: x.browse\n    - id: turn\n      name: x.turn\n" +
+			// ui.usage counts the pages ttcSignIn opens, so opening the page
+			// passes through the shell's usage counter too.
+			p.l.layer += "    - id: usage\n      name: " + usage.Name + "\n" +
+				"    - id: browse\n      name: x.browse\n    - id: turn\n      name: x.turn\n" +
 				"- id: host.conversation\n  name: host.conversation\n  merge:\n    route: " + ttcFakeRoute + "\n    models: [" + fakemodel.ModelName + "]\n"
 			p.turn = func() error {
 				a, err := ttcReceive(got, "the sign-in service")
@@ -738,8 +741,14 @@ func (s *ttcState) reportersSentNothing() error {
 			bad = append(bad, r.name+": no reporter mounted")
 			continue
 		}
-		if r.stats.Sent != 0 || r.stats.Dropped < 2 || r.stats.Refused != 0 {
-			bad = append(bad, fmt.Sprintf("%s: stats %+v, want nothing sent and both events dropped", r.name, r.stats))
+		// Both directly recorded events; on web also ui.usage's two page views
+		// from ttcSignIn opening the page twice.
+		want, what := 2, "both events"
+		if r.name == profile.Web {
+			want, what = 4, "both events and both page views"
+		}
+		if r.stats.Sent != 0 || r.stats.Dropped < want || r.stats.Refused != 0 {
+			bad = append(bad, fmt.Sprintf("%s: stats %+v, want nothing sent and %s dropped", r.name, r.stats, what))
 		}
 	}
 	if len(bad) > 0 {
