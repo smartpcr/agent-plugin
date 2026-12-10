@@ -12,6 +12,7 @@ import (
 // Check reads a command line as Main does and refuses with Main's usage error, but
 // never runs the command or launches the profile.
 func TestCheckParsesWithoutRunning(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	out := filepath.Join(home, "s.dshx.gz")
 	for _, args := range [][]string{

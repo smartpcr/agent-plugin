@@ -118,11 +118,52 @@ func goListDeps(t *testing.T, dir, pattern string, env ...string) []Package {
 	return pkgs
 }
 
+// harnessSource reads, once per test binary, every file of the harness module the
+// source rules parse: each non-test Go file outside testdata and hidden
+// directories, at its slash-separated path. Every rule walks it as it would
+// os.DirFS of the module, so each file is read from disk once, not once per rule.
+var harnessSource = sync.OnceValues(func() (fs.FS, error) {
+	root := os.DirFS(moduleDirs[HarnessModule])
+	tree := fstest.MapFS{}
+	err := fs.WalkDir(root, ".", func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			if d.Name() == "testdata" || (p != "." && strings.HasPrefix(d.Name(), ".")) {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(p, ".go") || strings.HasSuffix(p, "_test.go") {
+			return nil
+		}
+		data, err := fs.ReadFile(root, p)
+		if err != nil {
+			return err
+		}
+		tree[p] = &fstest.MapFile{Data: data}
+		return nil
+	})
+	return tree, err
+})
+
+// harnessTree is the harness module tree the source rules check.
+func harnessTree(t *testing.T) fs.FS {
+	t.Helper()
+	tree, err := harnessSource()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tree
+}
+
 // TestImportDirection runs every rule against the real modules. The src/sdk rule is
 // the stage scenario "src/sdk imports nothing of the product" (DH-S-4 exit evidence).
 //
 //dsh:test DH-T-UTIL-11, DH-T-LLM-1, DH-T-YAML-1, DH-T-CONTEXT-25
 func TestImportDirection(t *testing.T) {
+	t.Parallel()
 	listed := map[string][]Package{}
 	for _, r := range Rules {
 		t.Run(r.Name, func(t *testing.T) {
@@ -192,6 +233,7 @@ func rule9(t *testing.T) Rule {
 // module: the product's dependency list has no chromedp path, and the browser
 // test kit, which does import chromedp, is the only importer (M3-C-5).
 func TestDshDependsOnNoChromedp(t *testing.T) {
+	t.Parallel()
 	dir := moduleDirs[HarnessModule]
 	deps := goListDeps(t, dir, "./cmd/dsh")
 	if !slices.ContainsFunc(deps, func(p Package) bool { return p.ImportPath == DshCommand }) {
@@ -245,6 +287,7 @@ func TestSeededTreeFailsRule9(t *testing.T) {
 //
 //dsh:test DH-T-UICONV-8
 func TestOnlyRenderImportsTheSanitizer(t *testing.T) {
+	t.Parallel()
 	all := goList(t, HarnessModule)
 	i := slices.IndexFunc(all, func(p Package) bool { return p.ImportPath == RenderPackage })
 	if i < 0 {
@@ -296,6 +339,7 @@ func TestSeededTreeFailsRule1(t *testing.T) {
 // imports internal/ui, so the rule guards an edge that exists, and its import graph
 // holds no internal/ui/<feature> package (TC-10s).
 func TestStreamImportsOnlyTheRootUIContract(t *testing.T) {
+	t.Parallel()
 	all := goList(t, HarnessModule)
 	i := slices.IndexFunc(all, func(p Package) bool { return p.ImportPath == StreamPackage })
 	if i < 0 || !slices.Contains(all[i].Imports, UIPackage) {
@@ -454,6 +498,7 @@ func hugoRule(t *testing.T) Rule {
 // real module: it passes, while the goldmark extension module of the same owner
 // (github.com/gohugoio/hugo-goldmark-extensions) is not mistaken for Hugo.
 func TestDshDependsOnNoHugo(t *testing.T) {
+	t.Parallel()
 	deps := goListDeps(t, moduleDirs[HarnessModule], "./cmd/dsh")
 	if !slices.ContainsFunc(deps, func(p Package) bool { return p.ImportPath == DshCommand }) {
 		t.Fatalf("go list -deps ./cmd/dsh did not list %s", DshCommand)
@@ -769,7 +814,8 @@ func TestRequestTypes(t *testing.T) {
 //
 //dsh:test DH-T-EXEC-1, DH-T-NODEPROC-10
 func TestNoSpawnOutsideSubprocess(t *testing.T) {
-	found, err := Spawns(os.DirFS(moduleDirs[HarnessModule]))
+	t.Parallel()
+	found, err := Spawns(harnessTree(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -818,7 +864,8 @@ func TestSpawns(t *testing.T) {
 //
 //dsh:test DH-T-UNDICI-8, DH-T-HOST-19
 func TestNoHTTPClientOutsideEgress(t *testing.T) {
-	found, err := HTTPClients(os.DirFS(moduleDirs[HarnessModule]))
+	t.Parallel()
+	found, err := HTTPClients(harnessTree(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -833,7 +880,8 @@ func TestNoHTTPClientOutsideEgress(t *testing.T) {
 //
 //dsh:test DH-T-HOST-19
 func TestNoTestSeamOutsideTests(t *testing.T) {
-	found, err := SeamCalls(os.DirFS(moduleDirs[HarnessModule]))
+	t.Parallel()
+	found, err := SeamCalls(harnessTree(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -968,7 +1016,8 @@ func TestEgressRulesExemptions(t *testing.T) {
 //
 //dsh:test DH-T-API-2
 func TestOnlyWebWritesSecurityHeaders(t *testing.T) {
-	found, err := SecurityHeaderWrites(os.DirFS(moduleDirs[HarnessModule]))
+	t.Parallel()
+	found, err := SecurityHeaderWrites(harnessTree(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -982,7 +1031,8 @@ func TestOnlyWebWritesSecurityHeaders(t *testing.T) {
 //
 //dsh:test DH-T-API-1
 func TestEveryRouteLiteralHasAccess(t *testing.T) {
-	found, err := RoutesWithoutAccess(os.DirFS(moduleDirs[HarnessModule]))
+	t.Parallel()
+	found, err := RoutesWithoutAccess(harnessTree(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1055,6 +1105,7 @@ func goLoad(t *testing.T, dir string, patterns ...string) []Loaded {
 //
 //dsh:test DH-T-UICORE-1
 func TestNoHTMLConversionOutsideUI(t *testing.T) {
+	t.Parallel()
 	dir := moduleDirs[HarnessModule]
 	found, err := SafeHTMLForgeries(dir, goLoad(t, dir, "./..."))
 	if err != nil {

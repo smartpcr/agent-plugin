@@ -97,10 +97,12 @@ func ping(n int) string {
 //
 //dsh:test DH-T-CLI-12
 func TestSDKLauncherBoundedEndings(t *testing.T) {
+	t.Parallel()
 	bin := buildTestDsh(t)
 	m := newFakeModel(t, "hello", false)
 
 	t.Run("input closed is 0", func(t *testing.T) {
+		t.Parallel()
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
 		p := startSDK(t, ctx, bin, sdkHome(t, m, "", ""))
@@ -116,6 +118,7 @@ func TestSDKLauncherBoundedEndings(t *testing.T) {
 	})
 
 	t.Run("a client that stops reading is 125", func(t *testing.T) {
+		t.Parallel()
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
 		p := startSDK(t, ctx, bin, sdkHome(t, m, "", "- id: wire.stdio\n  name: wire.stdio\n  merge:\n    writeStall: 1s\n"))
@@ -133,6 +136,7 @@ func TestSDKLauncherBoundedEndings(t *testing.T) {
 	})
 
 	t.Run("the forced deadline is 124", func(t *testing.T) {
+		t.Parallel()
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
 		p := startSDK(t, ctx, bin, sdkHome(t, m, "        holdStop: true\n", ""))
@@ -159,6 +163,7 @@ func TestSDKLauncherBoundedEndings(t *testing.T) {
 		"a refused configuration is 78": {"- id: wire.stdio\n  name: wire.stdio\n  merge:\n    writeStall: soon\n", output.Config},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 			defer cancel()
 			p := startSDK(t, ctx, bin, sdkHome(t, m, "", c.extra))

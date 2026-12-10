@@ -135,6 +135,7 @@ func waitRun(t *testing.T, p *proc) run {
 //
 //dsh:test DH-T-CLI-12
 func TestHeadlessPrintsTheLastAssistantText(t *testing.T) {
+	t.Parallel()
 	bin := buildTestDsh(t)
 	root := modelHome(t, newFakeModel(t, "hello", false))
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
@@ -153,6 +154,7 @@ func TestHeadlessPrintsTheLastAssistantText(t *testing.T) {
 //
 //dsh:test DH-T-CLI-12
 func TestHeadlessJSONWritesExportLines(t *testing.T) {
+	t.Parallel()
 	bin := buildTestDsh(t)
 	root := modelHome(t, newFakeModel(t, "hello", false))
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
@@ -194,6 +196,7 @@ func TestHeadlessJSONWritesExportLines(t *testing.T) {
 //
 //dsh:test DH-T-CLI-16
 func TestAdminCommandBesideALiveHeadlessRun(t *testing.T) {
+	t.Parallel()
 	bin := buildTestDsh(t)
 	m := newFakeModel(t, "hello", true)
 	root := modelHome(t, m)
@@ -227,6 +230,7 @@ func TestAdminCommandBesideALiveHeadlessRun(t *testing.T) {
 //
 //dsh:test DH-T-CLI-13
 func TestHeadlessBindsThePresetAndPolicy(t *testing.T) {
+	t.Parallel()
 	bin := buildTestDsh(t)
 	root := modelHome(t, newFakeModel(t, "hello", false))
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
@@ -266,6 +270,7 @@ func TestHeadlessBindsThePresetAndPolicy(t *testing.T) {
 //
 //dsh:test DH-T-CLI-12
 func TestHeadlessRunsACommand(t *testing.T) {
+	t.Parallel()
 	bin := buildTestDsh(t)
 	m := newFakeModel(t, "hello", false)
 	root := modelHome(t, m, "    - id: echo\n      name: human.testkit-command\n")
@@ -289,6 +294,7 @@ func TestHeadlessRunsACommand(t *testing.T) {
 // An --agent-preset the registry does not hold is refused with status 5 before
 // any model request.
 func TestHeadlessRefusesAnUnknownPreset(t *testing.T) {
+	t.Parallel()
 	bin := buildTestDsh(t)
 	m := newFakeModel(t, "hello", false)
 	root := modelHome(t, m)
@@ -309,6 +315,7 @@ func TestHeadlessRefusesAnUnknownPreset(t *testing.T) {
 //
 //dsh:test DH-T-CLI-12
 func TestHeadlessRunsACommandWithoutARoute(t *testing.T) {
+	t.Parallel()
 	bin := buildTestDsh(t)
 	root := temphome.New(t).Root()
 	temphome.Layer(t, root, profile.Headless, "- insert:\n    - id: echo\n      name: human.testkit-command\n")
@@ -335,6 +342,7 @@ func lastResult(t *testing.T, r run) (res struct{ Type, Session, Reason, Text st
 //
 //dsh:test DH-T-CLI-12
 func TestHeadlessResumesASession(t *testing.T) {
+	t.Parallel()
 	bin := buildTestDsh(t)
 	root := modelHome(t, newFakeModel(t, "one", false))
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
@@ -364,6 +372,7 @@ func TestHeadlessResumesASession(t *testing.T) {
 //
 //dsh:test DH-T-CLI-13
 func TestHeadlessResumeRefusesARemovedPreset(t *testing.T) {
+	t.Parallel()
 	bin := buildTestDsh(t)
 	m := newFakeModel(t, "one", false)
 	extra := "    - id: preset.extra\n      name: agent.preset\n      config:\n        id: extra\n        name: Extra\n"

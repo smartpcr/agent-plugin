@@ -83,6 +83,7 @@ func holdSession(t *testing.T, root, id string, events int) func() {
 // holder lets go the same command deletes it, and a second delete finds nothing
 // (status 5). `dsh session list` and `dsh store check` see the store as it is.
 func TestSessionDeleteKeepsTheLeaseRule(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	release := holdSession(t, root, "S1", 0)
 
@@ -133,6 +134,7 @@ func TestSessionDeleteKeepsTheLeaseRule(t *testing.T) {
 // The admin session commands work on a home no process has used: an empty list,
 // a not-found delete and a usage error for a missing id.
 func TestSessionCommandsOnAFreshHome(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	if r := adminRun(t, "", "--home", root, "session", "list", "--json"); r.status != output.OK || strings.TrimSpace(r.stdout) != "[]" {
 		t.Errorf("list: %+v", r)
@@ -172,6 +174,7 @@ func sessionEvents(t *testing.T, root, id string) int64 {
 // id the home holds is refused session/exists (6), --id stores a copy, a file
 // that is no export is refused store/invalid-export (5).
 func TestSessionExportImportRoundTrip(t *testing.T) {
+	t.Parallel()
 	src, dst, dir := t.TempDir(), t.TempDir(), t.TempDir()
 	holdSession(t, src, "A", 3)()
 	holdSession(t, src, "B", 2) // stays held: export reads its durable events
@@ -308,6 +311,7 @@ func TestStoreCheckChangesNothing(t *testing.T) {
 // store/busy, status 6, whether the writing mount or the command meets it; the
 // read-only commands are not blocked by it.
 func TestSessionCommandsOnABusyStore(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	holdSession(t, root, "S1", 1)()
 	db, err := sql.Open("sqlite", home.New(root).DB())
@@ -337,6 +341,7 @@ func TestSessionCommandsOnABusyStore(t *testing.T) {
 // storeErr gives a store code its reason however deep the code sits and
 // whatever reason an outer layer wrapped around it.
 func TestStoreErrMapsTheStoreCode(t *testing.T) {
+	t.Parallel()
 	for code, want := range storeReasons {
 		inner := fmt.Errorf("write: %w", &store.Error{Code: code, Msg: "append"})
 		err := storeErr(herr.Wrap("boot/required", inner, "mount the admin tree"))
@@ -365,6 +370,7 @@ func TestStoreErrMapsTheStoreCode(t *testing.T) {
 // `dsh store rebuild` refolds it from the events so a second verify is clean, and
 // an unknown --session is session/not-found (status 5).
 func TestStoreRebuildRefoldsTheCoreCheckpoint(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	holdSession(t, root, "S1", 3)()
 	coreState := func() string {

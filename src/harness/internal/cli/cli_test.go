@@ -40,6 +40,7 @@ func dispatch(t *testing.T, launchFn LaunchFunc, args ...string) run {
 //
 //dsh:test DH-T-CLI-1, DH-T-COMMANDER-1
 func TestUsageErrorExits64(t *testing.T) {
+	t.Parallel()
 	r := dispatch(t, nil, "--no-such-flag")
 	if r.status != 64 || output.Usage != 64 {
 		t.Errorf("status = %d (output.Usage %d), want 64", r.status, output.Usage)
@@ -60,6 +61,7 @@ func TestUsageErrorExits64(t *testing.T) {
 //
 //dsh:test DH-T-CLI-6
 func TestNoCommandPathReturns2(t *testing.T) {
+	t.Parallel()
 	var paths [][]string
 	newTree().walk(func(c *command) { paths = append(paths, strings.Fields(c.spec.Name)[1:]) })
 	if len(paths) == 0 {
@@ -95,6 +97,7 @@ func TestNoCommandPathReturns2(t *testing.T) {
 
 //dsh:test DH-T-COMMANDER-3
 func TestUsageErrorsOfCommands(t *testing.T) {
+	t.Parallel()
 	for _, args := range [][]string{
 		{},
 		{"version", "--nope"},
@@ -116,6 +119,7 @@ func TestUsageErrorsOfCommands(t *testing.T) {
 
 //dsh:test DH-T-CLI-5
 func TestVersion(t *testing.T) {
+	t.Parallel()
 	for _, args := range [][]string{{"--version"}, {"-V"}, {"version"}} {
 		r := dispatch(t, nil, args...)
 		if r.status != 0 || !strings.HasPrefix(r.stdout, "dsh v1.2.3 (abc123; go1.26.0; ") || r.stderr != "" {
@@ -131,6 +135,7 @@ func TestVersion(t *testing.T) {
 
 //dsh:test DH-T-COMMANDER-3
 func TestHelpIsStatus0OnStdout(t *testing.T) {
+	t.Parallel()
 	for _, args := range [][]string{{"--help"}, {"-h"}, {"help"}, {"help", "catalog", "commands"}, {"catalog", "commands", "-h"},
 		{"catalog", "--help"}, {"help", "web"}} {
 		r := dispatch(t, nil, args...)
@@ -145,6 +150,7 @@ func TestHelpIsStatus0OnStdout(t *testing.T) {
 
 //dsh:test DH-T-CLI-1, DH-T-COMMANDER-1
 func TestProfileLaunch(t *testing.T) {
+	t.Parallel()
 	var got Launch
 	fn := func(_ context.Context, l Launch) error { got = l; return l.Result.Line("launched") }
 	r := dispatch(t, fn, "--home", "h", "--layer", "a.yml", "--layer", "b.yml", "--safe", "headless", "run it", "--help", "--layer", "inner")
@@ -168,6 +174,7 @@ func TestProfileLaunch(t *testing.T) {
 //
 //dsh:test DH-T-CLI-1
 func TestExplicitProfileEndsLauncherOptions(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		args  []string
 		home  string
@@ -201,6 +208,7 @@ func TestExplicitProfileEndsLauncherOptions(t *testing.T) {
 //
 //dsh:test DH-T-CLI-5
 func TestJSONUsageErrorWritesErrorDocument(t *testing.T) {
+	t.Parallel()
 	for _, args := range [][]string{{"version", "--json", "--nope"}, {"version", "--nope", "--json=true"}, {"catalog", "commands", "--json", "extra"}} {
 		r := dispatch(t, nil, args...)
 		var doc struct {
@@ -223,6 +231,7 @@ func TestJSONUsageErrorWritesErrorDocument(t *testing.T) {
 //
 //dsh:test DH-T-COMMANDER-3
 func TestBareGroupIsUsageError(t *testing.T) {
+	t.Parallel()
 	r := dispatch(t, nil, "catalog")
 	if r.status != output.Usage || r.stdout != "" {
 		t.Fatalf("dsh catalog = %+v", r)
@@ -242,6 +251,7 @@ func (closedWriter) Write([]byte) (int, error) { return 0, io.ErrClosedPipe }
 //
 //dsh:test DH-T-CLI-5
 func TestHelpToClosedStdoutFails(t *testing.T) {
+	t.Parallel()
 	for _, args := range [][]string{{"--help"}, {"help"}, {"help", "web"}, {"catalog", "--help"}, {"catalog", "commands", "-h"}, {"help", "catalog"}} {
 		var errOut bytes.Buffer
 		env := Env{Request: launch.Request{Args: append([]string{"dsh"}, args...)}, Stdout: closedWriter{}, Stderr: &errOut}
@@ -254,6 +264,7 @@ func TestHelpToClosedStdoutFails(t *testing.T) {
 
 //dsh:test DH-T-CLI-2
 func TestUnknownProfileAndUnwiredLaunch(t *testing.T) {
+	t.Parallel()
 	r := dispatch(t, nil, "no-such-profile")
 	if r.status != output.Invalid || !strings.HasPrefix(r.stderr, "dsh no-such-profile: profile/unknown: ") {
 		t.Errorf("unknown profile = %+v", r)
@@ -270,6 +281,7 @@ func TestUnknownProfileAndUnwiredLaunch(t *testing.T) {
 
 //dsh:test DH-T-CLI-6
 func TestLaunchErrorIsMapped(t *testing.T) {
+	t.Parallel()
 	fn := func(context.Context, Launch) error { return context.Canceled }
 	if r := dispatch(t, fn, "web"); r.status != output.Cancelled {
 		t.Errorf("cancelled launch = %+v", r)
@@ -277,6 +289,7 @@ func TestLaunchErrorIsMapped(t *testing.T) {
 }
 
 func TestCompletion(t *testing.T) {
+	t.Parallel()
 	for _, shell := range []string{"bash", "zsh", "fish", "powershell"} {
 		r := dispatch(t, nil, "completion", shell)
 		if r.status != 0 || !strings.Contains(r.stdout, "dsh") || r.stderr != "" {
@@ -287,6 +300,7 @@ func TestCompletion(t *testing.T) {
 
 //dsh:test DH-T-CLI-2
 func TestReservedWordsAreNoProfiles(t *testing.T) {
+	t.Parallel()
 	reserved := Reserved()
 	for _, w := range []string{"help", "version", "catalog", "completion", "sandbox-launch", "ssh-helper"} {
 		if !slices.Contains(reserved, w) {
@@ -304,6 +318,7 @@ func TestReservedWordsAreNoProfiles(t *testing.T) {
 //
 //dsh:test DH-T-CLI-3, DH-T-COMMANDER-4
 func TestReferenceIsCurrent(t *testing.T) {
+	t.Parallel()
 	golden.Assert(t, "reference", Reference())
 	r := dispatch(t, nil, "catalog", "commands")
 	if r.status != 0 || r.stdout != Reference() {
@@ -333,6 +348,7 @@ func processRun(t *testing.T, ctx context.Context, args ...string) run {
 //
 //dsh:test DH-T-CLI-5
 func TestProcessLaunchRunsBoot(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	r := processRun(t, context.Background(), "--home", home, "--layer", filepath.Join(home, "missing.yml"), "web")
 	if r.status != output.Config {
@@ -348,6 +364,7 @@ func TestProcessLaunchRunsBoot(t *testing.T) {
 //
 //dsh:test DH-T-BOOT-12
 func TestProcessLaunchInterrupted(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()

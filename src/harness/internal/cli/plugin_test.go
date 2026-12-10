@@ -30,6 +30,7 @@ import (
 //
 //dsh:test DH-T-BOOT-20
 func TestPluginCommandsManageAProfile(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	src := t.TempDir()
 	manifestText := `{"manifest": 1, "name": "hello", "version": "1.0.0", "protocol": "plugin", "protocolVersions": [1],
@@ -165,6 +166,7 @@ func TestPluginCommandsManageAProfile(t *testing.T) {
 //
 //dsh:test DH-T-BOOT-20
 func TestPluginListShowsASafeLaunchOff(t *testing.T) {
+	t.Parallel()
 	// A short home, so the control socket's path fits the system's limit.
 	root, err := os.MkdirTemp("", "dsh")
 	if err != nil {
