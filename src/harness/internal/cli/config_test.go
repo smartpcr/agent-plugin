@@ -24,7 +24,6 @@ const ghostLayer = "- insert:\n    - id: permissions\n      name: permission.pre
 //
 //dsh:test DH-T-BOOT-14
 func TestConfigShowConstructsNothing(t *testing.T) {
-	t.Parallel()
 	root := t.TempDir()
 	temphome.UserLayer(t, root, "- id: logging\n  merge:\n    level: debug\n")
 	before := homeFiles(t, root)
@@ -90,7 +89,6 @@ func TestConfigShowConstructsNothing(t *testing.T) {
 //
 //dsh:test DH-T-BOOT-14
 func TestConfigValidateRejectsBadConfig(t *testing.T) {
-	t.Parallel()
 	root := t.TempDir()
 	r := adminRun(t, "", "--home", root, "config", "validate")
 	if r.status != output.OK || r.stdout != "valid: web, headless, sdk, sdk-minimal, acp\n" || traceLine(t, r.stderr) != "none" {
@@ -118,7 +116,6 @@ func TestConfigValidateRejectsBadConfig(t *testing.T) {
 //
 //dsh:test DH-T-BOOT-14
 func TestConfigValidateRejectsLayerFaults(t *testing.T) {
-	t.Parallel()
 	root := t.TempDir()
 	cases := []struct{ name, file, text, want string }{
 		{"bundle-again", "", "", `insert: entry "cli.headless" already exists`},
@@ -150,7 +147,6 @@ func TestConfigValidateRejectsLayerFaults(t *testing.T) {
 //
 //dsh:test DH-T-BOOT-14
 func TestConfigShowKeepsEveryValue(t *testing.T) {
-	t.Parallel()
 	root := t.TempDir()
 	temphome.UserLayer(t, root, "- id: logging\n  disabled: !expr 'env.QUIET == \"1\"'\n"+
 		"- id: session.core\n  inject: [session.store]\n  isolate:\n    util.egress: true\n  intercept:\n    util.egress:\n      mode: deny\n")
@@ -247,7 +243,6 @@ func assertGhost(t *testing.T, r run, profiles int) {
 //
 //dsh:test DH-T-BOOT-14
 func TestConfigCommandsProcess(t *testing.T) {
-	t.Parallel()
 	bin := buildDsh(t)
 	root := t.TempDir()
 	temphome.UserLayer(t, root, "- id: logging\n  merge:\n    level: debug\n")

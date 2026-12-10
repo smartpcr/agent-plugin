@@ -87,7 +87,6 @@ func forgetKey(t *testing.T, root string) {
 //
 //dsh:test DH-T-CLI-16
 func TestSecretSetReadsStandardInputOnly(t *testing.T) {
-	t.Parallel()
 	root := t.TempDir()
 	forgetKey(t, root)
 	ref := secret.MustParse("secret://test/k")
@@ -131,7 +130,6 @@ func TestSecretSetReadsStandardInputOnly(t *testing.T) {
 // Reaching the store: the reference, its path and its environment name name one
 // secret.
 func TestSecretNames(t *testing.T) {
-	t.Parallel()
 	for name, want := range map[string]string{
 		"DEEPSEEK_API_KEY":          "secret://deepseek/api-key",
 		"deepseek/api-key":          "secret://deepseek/api-key",
@@ -194,7 +192,6 @@ func headEffects(report, key string) []string {
 // and ends with the not-audited statement verbatim; a Full report says it has
 // no exposures and still carries the statement.
 func TestSandboxReportListsExposuresAndTheStatement(t *testing.T) {
-	t.Parallel()
 	partial := sandboxReport(sandboxStatusDoc{State: sandbox.StatePartial, Backend: "restricted-token",
 		Missing: []sandbox.Effect{sandbox.EffectNetwork, sandbox.EffectHarnessHome, sandbox.EffectDelegatedExecution},
 		Exposed: []sandbox.Effect{}, Statement: sandbox.Unaudited})
@@ -233,7 +230,6 @@ func TestSandboxReportListsExposuresAndTheStatement(t *testing.T) {
 //
 //dsh:test DH-T-CLI-16
 func TestAdminTreeBuildsNoAgent(t *testing.T) {
-	t.Parallel()
 	bin := buildDsh(t)
 	root := filepath.Join(t.TempDir(), "home")
 	forgetKey(t, root)
@@ -356,7 +352,6 @@ func TestReadOnlyViewWritesNothing(t *testing.T) {
 //
 //dsh:test DH-T-CLI-16
 func TestReadViewRedirectsConfiguredWrites(t *testing.T) {
-	t.Parallel()
 	composed := []loader.EntryOptions{
 		{ID: "logging", Name: logging.Name, Config: json.RawMessage(`{"destination":"FILE","path":"/h/logs/dsh.log","level":"debug"}`)},
 		{ID: "group", Name: "x.group", Children: []loader.EntryOptions{

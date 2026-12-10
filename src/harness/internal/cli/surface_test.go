@@ -29,7 +29,6 @@ func surfaceJSON(t *testing.T) string {
 // INV-12: the published command surface is the tree's, and the committed golden
 // holds it; regenerate with -update.
 func TestSurfaceIsCurrent(t *testing.T) {
-	t.Parallel()
 	got := surfaceJSON(t)
 	golden.Assert(t, "cli/surface", got)
 
@@ -61,7 +60,6 @@ func TestSurfaceIsCurrent(t *testing.T) {
 // `dsh help --all` in text lists every command once; --all with a command and
 // --json without --all are usage errors.
 func TestHelpAll(t *testing.T) {
-	t.Parallel()
 	r := dispatch(t, nil, "help", "--all")
 	if r.status != output.OK {
 		t.Fatalf("help --all: %+v", r)
@@ -86,7 +84,6 @@ func TestHelpAll(t *testing.T) {
 //
 //dsh:test DH-T-CLI-3
 func TestBinarySurfaceEqualsGolden(t *testing.T) {
-	t.Parallel()
 	if testing.Short() {
 		t.Skip("builds the dsh binary")
 	}
@@ -106,7 +103,6 @@ func TestBinarySurfaceEqualsGolden(t *testing.T) {
 // Every command's published usage is the usage line its own help prints, a
 // group's with the command path it requires.
 func TestSurfaceUsageIsTheHelpUsage(t *testing.T) {
-	t.Parallel()
 	doc := SurfaceDoc()
 	i := 1 // doc.Commands[0] is the launcher
 	newTree().walk(func(c *command) {
@@ -129,7 +125,6 @@ func TestSurfaceUsageIsTheHelpUsage(t *testing.T) {
 // with their admin class, written out here rather than read from the tree, so a
 // command dropped from the tree fails this test instead of leaving the golden.
 func TestSurfaceHasTheStoreAdminCommands(t *testing.T) {
-	t.Parallel()
 	want := map[string]string{
 		"dsh session list": "read", "dsh session show": "read", "dsh session export": "read",
 		"dsh session import": "write", "dsh session delete": "write",
