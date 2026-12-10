@@ -100,6 +100,7 @@ func traceGateFixture(t *testing.T, files map[string]string) *Config {
 // even though harness-trace verify passes; every ID tagged, or deferred to a later
 // stage that names it, passes.
 func TestTraceGateRunsTraceTests(t *testing.T) {
+	requireSelfGate(t)
 	tests := []struct {
 		name  string
 		files map[string]string

@@ -70,6 +70,7 @@ func goSumLines(t *testing.T, module string) string {
 // product, test and tools module is tidy and verified, the module rules hold and every
 // pin has a reason (M1-G-TOOL-2, M1-G-TOOL-10; DH-T-TOOLCHAIN-11).
 func TestModulesGatePassesOnRepository(t *testing.T) {
+	requireSelfGate(t)
 	cfg := newTestConfig(t, filepath.Join("..", ".."))
 	var out bytes.Buffer
 	if err := cfg.modulesGate(context.Background(), &out); err != nil {

@@ -134,6 +134,7 @@ func assertStoppedAt(t *testing.T, out string, code int, gate string) {
 //
 //dsh:test DH-T-TOOLCHAIN-2, DH-T-TOOLCHAIN-7
 func TestSeededViolationFailsNamedGate(t *testing.T) {
+	requireSelfGate(t)
 	tests := []struct {
 		module, gate, detail string
 	}{
@@ -445,6 +446,7 @@ func TestRepositoryPassesEveryGate(t *testing.T) {
 //
 //dsh:test DH-T-AWSSDK-1, DH-T-GOOGLEADC-1, DH-T-AZIDENTITY-1
 func TestCrossCompileBuildsSixTargets(t *testing.T) {
+	requireSelfGate(t)
 	cfg := newTestConfig(t, filepath.Join("..", ".."))
 	cfg.CrossOut = t.TempDir()
 	var out bytes.Buffer

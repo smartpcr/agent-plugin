@@ -127,6 +127,7 @@ func TestVetBaselineRoundTrip(t *testing.T) {
 // in the baseline it passes, and with a second sleep added to the same file it fails
 // again and names the file (DH-ADR-42).
 func TestVetGateHonoursTheBaselineOnlyForKnownFindings(t *testing.T) {
+	requireSelfGate(t)
 	root := t.TempDir()
 	test := "package x\n\nimport (\n\t\"testing\"\n\t\"time\"\n)\n\nfunc TestX(t *testing.T) {\n\ttime.Sleep(1)\n}\n"
 	files := map[string]string{

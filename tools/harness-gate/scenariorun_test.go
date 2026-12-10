@@ -91,6 +91,7 @@ func TestScenarioGatesStopWhenSignedOut(t *testing.T) {
 // run under -tags scenario with their output in the record; a skip fails the run
 // (DH-ADR-TOOLCHAIN-6), and a stage of none entries probes nothing.
 func TestScenarioGatesRunThePlan(t *testing.T) {
+	requireSelfGate(t)
 	if testing.Short() {
 		t.Skip("runs go test on a scratch module")
 	}
