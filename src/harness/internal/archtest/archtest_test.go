@@ -2,6 +2,7 @@ package archtest
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"go/parser"
 	"go/token"
@@ -9,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -1107,13 +1109,50 @@ func goLoad(t *testing.T, dir string, patterns ...string) []Loaded {
 func TestNoHTMLConversionOutsideUI(t *testing.T) {
 	t.Parallel()
 	dir := moduleDirs[HarnessModule]
-	found, err := SafeHTMLForgeries(dir, goLoad(t, dir, "./..."))
+	found, err := forgeriesSharded(dir, goLoad(t, dir, "./..."))
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, f := range found {
 		t.Error(f)
 	}
+}
+
+// forgeriesSharded is SafeHTMLForgeries over the real module, type-checked in
+// parallel shards: each shard checks its share of the listed packages and sees
+// the rest as dependencies only. A finding belongs to the one package it is in,
+// and the real internal/ui is a sanitizer in every shard (uiPath), so the
+// sorted union is what one call over pkgs reports.
+func forgeriesSharded(base string, pkgs []Loaded) ([]string, error) {
+	var listed []int
+	for i, p := range pkgs {
+		if !p.DepOnly && len(p.GoFiles) > 0 {
+			listed = append(listed, i)
+		}
+	}
+	n := min(runtime.GOMAXPROCS(0), len(listed))
+	if n <= 1 {
+		return SafeHTMLForgeries(base, pkgs)
+	}
+	results := make([][]string, n)
+	errs := make([]error, n)
+	var wg sync.WaitGroup
+	for s := range n {
+		shard := slices.Clone(pkgs)
+		for k, i := range listed {
+			if k%n != s {
+				shard[i].DepOnly = true
+			}
+		}
+		wg.Go(func() { results[s], errs[s] = SafeHTMLForgeries(base, shard) })
+	}
+	wg.Wait()
+	if err := errors.Join(errs...); err != nil {
+		return nil, err
+	}
+	found := slices.Concat(results...)
+	slices.Sort(found)
+	return found, nil
 }
 
 // TestSeededTreeFailsRule2 is the stage scenario "SafeHTML cannot be forged": the

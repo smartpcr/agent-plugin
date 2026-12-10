@@ -12,9 +12,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
-	"sync"
 )
 
 // UIOwner is the directory, relative to the harness module root, of the only
@@ -92,135 +90,100 @@ func SafeHTMLForgeries(base string, pkgs []Loaded) ([]string, error) {
 			sanitizers = append(sanitizers, p.ImportPath)
 		}
 	}
-	var todo []Loaded
-	for _, p := range pkgs {
-		if !p.DepOnly && len(p.GoFiles) > 0 {
-			todo = append(todo, p)
-		}
-	}
-	if len(todo) == 0 {
-		return nil, fmt.Errorf("archtest: no Go package to check")
-	}
-	// Each package is type-checked on its own, against export data only, so the
-	// packages are checked side by side. The first error in package order is
-	// returned, as a one-by-one walk would.
-	type result struct {
-		found []string
-		err   error
-	}
 	fset := token.NewFileSet()
-	results := make([]result, len(todo))
-	next := make(chan int)
-	var wg sync.WaitGroup
-	for range min(runtime.GOMAXPROCS(0), len(todo)) {
-		wg.Go(func() {
-			for i := range next {
-				found, err := forgeriesIn(base, fset, todo[i], exports, sanitizers)
-				results[i] = result{found, err}
-			}
-		})
-	}
-	for i := range todo {
-		next <- i
-	}
-	close(next)
-	wg.Wait()
 	var found []string
-	for _, r := range results {
-		if r.err != nil {
-			return nil, r.err
+	checked := 0
+	for _, p := range pkgs {
+		if p.DepOnly || len(p.GoFiles) == 0 {
+			continue
 		}
-		found = append(found, r.found...)
-	}
-	slices.Sort(found)
-	return found, nil
-}
-
-// forgeriesIn is SafeHTMLForgeries over one listed package: it type-checks p's
-// non-test files and names each finding in them.
-func forgeriesIn(base string, fset *token.FileSet, p Loaded, exports map[string]string, sanitizers []string) ([]string, error) {
-	rel, err := filepath.Rel(base, p.Dir)
-	if err != nil {
-		return nil, err
-	}
-	var found []string
-	// internal/ui may make trusted HTML, but it is not exempt from rule 1:
-	// it is type-checked for FromSanitizer uses only.
-	owner := filepath.ToSlash(rel) == UIOwner
-	files := make([]*ast.File, 0, len(p.GoFiles))
-	for _, name := range p.GoFiles {
-		f, err := parser.ParseFile(fset, filepath.Join(p.Dir, name), nil, parser.SkipObjectResolution)
+		rel, err := filepath.Rel(base, p.Dir)
 		if err != nil {
 			return nil, err
 		}
-		files = append(files, f)
-	}
-	imp := importer.ForCompiler(fset, "gc", func(path string) (io.ReadCloser, error) {
-		if m, ok := p.ImportMap[path]; ok {
-			path = m
-		}
-		file, ok := exports[path]
-		if !ok {
-			return nil, fmt.Errorf("archtest: no export data for %s", path)
-		}
-		return os.Open(file)
-	})
-	info := &types.Info{Types: map[ast.Expr]types.TypeAndValue{}, Instances: map[*ast.Ident]types.Instance{}, Uses: map[*ast.Ident]types.Object{}}
-	if _, err := (&types.Config{Importer: imp}).Check(p.ImportPath, fset, files, info); err != nil {
-		return nil, fmt.Errorf("archtest: type-check %s: %w", p.ImportPath, err)
-	}
-	where := func(pos token.Pos) string {
-		at := fset.Position(pos)
-		if r, err := filepath.Rel(base, at.Filename); err == nil {
-			at.Filename = filepath.ToSlash(r)
-		}
-		return at.String()
-	}
-	for _, f := range files {
-		if owner {
-			break
-		}
-		ast.Inspect(f, func(n ast.Node) bool {
-			e, ok := n.(ast.Expr)
-			if !ok {
-				return true
+		checked++
+		// internal/ui may make trusted HTML, but it is not exempt from rule 1:
+		// it is type-checked for FromSanitizer uses only.
+		owner := filepath.ToSlash(rel) == UIOwner
+		files := make([]*ast.File, 0, len(p.GoFiles))
+		for _, name := range p.GoFiles {
+			f, err := parser.ParseFile(fset, filepath.Join(p.Dir, name), nil, parser.SkipObjectResolution)
+			if err != nil {
+				return nil, err
 			}
-			if call, ok := e.(*ast.CallExpr); ok && len(call.Args) == 1 {
-				if tv, ok := info.Types[call.Fun]; ok && tv.IsType() {
-					if name, bad := guarded(tv.Type); bad {
-						found = append(found, fmt.Sprintf("%s: a conversion to %s is made only in %s", where(call.Pos()), name, UIOwner))
+			files = append(files, f)
+		}
+		imp := importer.ForCompiler(fset, "gc", func(path string) (io.ReadCloser, error) {
+			if m, ok := p.ImportMap[path]; ok {
+				path = m
+			}
+			file, ok := exports[path]
+			if !ok {
+				return nil, fmt.Errorf("archtest: no export data for %s", path)
+			}
+			return os.Open(file)
+		})
+		info := &types.Info{Types: map[ast.Expr]types.TypeAndValue{}, Instances: map[*ast.Ident]types.Instance{}, Uses: map[*ast.Ident]types.Object{}}
+		if _, err := (&types.Config{Importer: imp}).Check(p.ImportPath, fset, files, info); err != nil {
+			return nil, fmt.Errorf("archtest: type-check %s: %w", p.ImportPath, err)
+		}
+		where := func(pos token.Pos) string {
+			at := fset.Position(pos)
+			if r, err := filepath.Rel(base, at.Filename); err == nil {
+				at.Filename = filepath.ToSlash(r)
+			}
+			return at.String()
+		}
+		for _, f := range files {
+			if owner {
+				break
+			}
+			ast.Inspect(f, func(n ast.Node) bool {
+				e, ok := n.(ast.Expr)
+				if !ok {
+					return true
+				}
+				if call, ok := e.(*ast.CallExpr); ok && len(call.Args) == 1 {
+					if tv, ok := info.Types[call.Fun]; ok && tv.IsType() {
+						if name, bad := guarded(tv.Type); bad {
+							found = append(found, fmt.Sprintf("%s: a conversion to %s is made only in %s", where(call.Pos()), name, UIOwner))
+							return false
+						}
+					}
+				}
+				// An untyped constant takes a guarded type by assignment alone
+				// (var, return, field, argument, operand): no conversion is spelled.
+				if tv, ok := info.Types[e]; ok && tv.Value != nil {
+					if name, bad := guarded(tv.Type); bad && !typedConst(info, e) {
+						found = append(found, fmt.Sprintf("%s: a constant of type %s is made only in %s", where(e.Pos()), name, UIOwner))
 						return false
 					}
 				}
-			}
-			// An untyped constant takes a guarded type by assignment alone
-			// (var, return, field, argument, operand): no conversion is spelled.
-			if tv, ok := info.Types[e]; ok && tv.Value != nil {
-				if name, bad := guarded(tv.Type); bad && !typedConst(info, e) {
-					found = append(found, fmt.Sprintf("%s: a constant of type %s is made only in %s", where(e.Pos()), name, UIOwner))
-					return false
+				return true
+			})
+		}
+		if filepath.ToSlash(rel) != SanitizerOwner {
+			for id, obj := range info.Uses {
+				if fn, ok := obj.(*types.Func); ok && fn.Pkg() != nil && slices.Contains(sanitizers, fn.Pkg().Path()) && fn.Name() == "FromSanitizer" {
+					found = append(found, fmt.Sprintf("%s: ui.FromSanitizer is called only from %s", where(id.Pos()), SanitizerOwner))
 				}
 			}
-			return true
-		})
-	}
-	if filepath.ToSlash(rel) != SanitizerOwner {
-		for id, obj := range info.Uses {
-			if fn, ok := obj.(*types.Func); ok && fn.Pkg() != nil && slices.Contains(sanitizers, fn.Pkg().Path()) && fn.Name() == "FromSanitizer" {
-				found = append(found, fmt.Sprintf("%s: ui.FromSanitizer is called only from %s", where(id.Pos()), SanitizerOwner))
+		}
+		for id, inst := range info.Instances {
+			if owner {
+				break
+			}
+			for i := 0; i < inst.TypeArgs.Len(); i++ {
+				if name, bad := guarded(inst.TypeArgs.At(i)); bad {
+					found = append(found, fmt.Sprintf("%s: %s instantiated at %s may convert to it outside %s", where(id.Pos()), id.Name, name, UIOwner))
+				}
 			}
 		}
 	}
-	for id, inst := range info.Instances {
-		if owner {
-			break
-		}
-		for i := 0; i < inst.TypeArgs.Len(); i++ {
-			if name, bad := guarded(inst.TypeArgs.At(i)); bad {
-				found = append(found, fmt.Sprintf("%s: %s instantiated at %s may convert to it outside %s", where(id.Pos()), id.Name, name, UIOwner))
-			}
-		}
+	if checked == 0 {
+		return nil, fmt.Errorf("archtest: no Go package to check")
 	}
+	slices.Sort(found)
 	return found, nil
 }
 
