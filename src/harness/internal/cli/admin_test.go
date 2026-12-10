@@ -25,7 +25,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/secret/file"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/secret/keychain"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/launcher"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/dshbin"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/temphome"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/local"
@@ -147,13 +147,14 @@ func TestSecretNames(t *testing.T) {
 	}
 }
 
-// buildDsh builds cmd/dsh from this checkout (testkit/launcher.Build).
+// buildDsh returns cmd/dsh built from this checkout, once per test binary and
+// shared (testkit/dshbin; TestMain runs dshbin.Main).
 func buildDsh(t *testing.T) string {
 	t.Helper()
 	if testing.Short() {
 		t.Skip("builds the dsh binary")
 	}
-	return launcher.Build(t, filepath.Join("..", ".."), "./cmd/dsh")
+	return dshbin.Path(t)
 }
 
 // dshProcess runs bin with args and stdin in its own process with the trace

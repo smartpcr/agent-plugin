@@ -414,6 +414,147 @@ func TestRaceUnavailableFailsTheTestGate(t *testing.T) {
 	}
 }
 
+// recordedCall is one child command an injected Config.Runner saw.
+type recordedCall struct {
+	dir  string
+	args []string
+}
+
+// recordingConfig is a Config over modules whose Runner records every command and
+// answers it with reply, and whose race preflight passes.
+func recordingConfig(root string, modules []string, reply func(dir string) (string, error)) (*Config, func() []recordedCall) {
+	var (
+		mu    sync.Mutex
+		calls []recordedCall
+	)
+	cfg := &Config{
+		Root:          root,
+		Modules:       modules,
+		Go:            "go",
+		Environ:       []string{"PATH=" + os.Getenv("PATH")},
+		RacePreflight: func(context.Context, *Config) error { return nil },
+		Runner: func(_ context.Context, dir string, _ []string, name string, args ...string) (string, error) {
+			mu.Lock()
+			calls = append(calls, recordedCall{dir: dir, args: append([]string{name}, args...)})
+			mu.Unlock()
+			return reply(dir)
+		},
+	}
+	return cfg, func() []recordedCall {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(calls)
+	}
+}
+
+// timeoutArg returns the value of the -timeout flag in args, if any.
+func timeoutArg(args []string) (string, bool) {
+	for i, a := range args {
+		if a == "-timeout" && i+1 < len(args) {
+			return args[i+1], true
+		}
+		if v, ok := strings.CutPrefix(a, "-timeout="); ok {
+			return v, true
+		}
+	}
+	return "", false
+}
+
+// TestTestGateGivesEachPackage30Minutes: with the race preflight stubbed and every
+// command recorded, the test gate runs go test once per module with -race,
+// -shuffle=on, -count=1 and a -timeout of exactly 30 minutes, and no other gate's
+// command carries that timeout (P-40 (7) (c)).
+func TestTestGateGivesEachPackage30Minutes(t *testing.T) {
+	root := t.TempDir()
+	writeFiles(t, root, map[string]string{
+		"go.mod":                  "module example.com/seed\n\ngo 1.27.4\n",
+		"p.go":                    "// Package p is seeded for the gate list.\npackage p\n",
+		"b/go.mod":                "module example.com/seedb\n\ngo 1.27.4\n",
+		"b/b.go":                  "// Package b is a second seeded module.\npackage b\n",
+		SelfModule + "/go.mod":    "module example.com/selfseed\n\ngo 1.27.4\n",
+		SelfModule + "/s.go":      "// Package s is seeded for the self gate.\npackage s\n",
+		SelfModule + "/s_test.go": "package s\n",
+	})
+	modules := []string{root, filepath.Join(root, "b")}
+	cfg, calls := recordingConfig(root, modules, func(string) (string, error) { return "", nil })
+
+	if err := gateNamed(t, cfg, "test").Run(context.Background(), &bytes.Buffer{}); err != nil {
+		t.Fatalf("test gate: %v", err)
+	}
+	testCalls := calls()
+	if len(testCalls) != len(modules) {
+		t.Fatalf("test gate ran %d commands, want one per module (%d): %v", len(testCalls), len(modules), testCalls)
+	}
+	for i, c := range testCalls {
+		if c.dir != modules[i] || len(c.args) < 2 || c.args[1] != "test" {
+			t.Errorf("command %d = %v in %s, want go test in %s", i, c.args, c.dir, modules[i])
+			continue
+		}
+		for _, flag := range []string{"-race", "-shuffle=on", "-count=1"} {
+			if !slices.Contains(c.args, flag) {
+				t.Errorf("go test in %s has no %s: %v", c.dir, flag, c.args)
+			}
+		}
+		v, ok := timeoutArg(c.args)
+		if d, err := time.ParseDuration(v); !ok || err != nil || d != 30*time.Minute {
+			t.Errorf("go test in %s: -timeout %q, want exactly 30 minutes: %v", c.dir, v, c.args)
+		}
+	}
+
+	for _, g := range Gates(cfg) {
+		if g.Name != "test" {
+			_ = g.Run(context.Background(), &bytes.Buffer{})
+		}
+	}
+	others := calls()[len(testCalls):]
+	if len(others) == 0 {
+		t.Fatal("the other gates ran no command")
+	}
+	for _, c := range others {
+		if v, ok := timeoutArg(c.args); ok {
+			if d, err := time.ParseDuration(v); err == nil && d == 30*time.Minute {
+				t.Errorf("a command outside the test gate carries -timeout %s: %v in %s", v, c.args, c.dir)
+			}
+		}
+	}
+}
+
+// TestTestGatePrintsPassingPackageDurations: a passing module's go test ok lines
+// follow its own ok line unchanged and in order, a package with no test files
+// prints nothing, and a failing module's output is still printed whole, once
+// (P-40 (7) (d)).
+func TestTestGatePrintsPassingPackageDurations(t *testing.T) {
+	root := t.TempDir()
+	pass, fail := filepath.Join(root, "m"), filepath.Join(root, "n")
+	passOut := "ok  \texample.com/m/a\t12.345s\n?   \texample.com/m/b\t[no test files]\r\nok\texample.com/m/c\t0.5s\n"
+	failOut := "ok  \texample.com/n/ok\t1.000s\n--- FAIL: TestBroken (0.00s)\nFAIL\nFAIL\texample.com/n/x\t0.100s\nFAIL\n"
+	cfg, _ := recordingConfig(root, []string{pass, fail}, func(dir string) (string, error) {
+		if dir == fail {
+			return failOut, errors.New("exit status 1")
+		}
+		return passOut, nil
+	})
+	var out bytes.Buffer
+	if err := gateNamed(t, cfg, "test").Run(context.Background(), &out); err == nil {
+		t.Fatal("the test gate passed with a failing module")
+	}
+	got := out.String()
+	step := "go test -tags= -race -shuffle=on -count=1 -timeout 30m ./..."
+	want := "ok   " + cfg.rel(pass) + ": " + step + "\nok  \texample.com/m/a\t12.345s\nok\texample.com/m/c\t0.5s\n"
+	if !strings.Contains(got, want) {
+		t.Errorf("output does not hold the passing module's ok lines in order:\n%s\nwant:\n%s", got, want)
+	}
+	if strings.Contains(got, "[no test files]") {
+		t.Errorf("output holds a [no test files] line:\n%s", got)
+	}
+	if wantFail := "FAIL " + cfg.rel(fail) + ": " + step + "\n" + failOut; !strings.Contains(got, wantFail) {
+		t.Errorf("output does not hold the failing module's output whole:\n%s", got)
+	}
+	if n := strings.Count(got, "example.com/n/ok"); n != 1 {
+		t.Errorf("the failing module's ok line is printed %d times, want once:\n%s", n, got)
+	}
+}
+
 func TestCCompilerPreflightNamesMissingCompiler(t *testing.T) {
 	cfg := newTestConfig(t, scratch(t, "race-seeded"))
 	cfg.Environ = setEnv(cfg.Environ, "CC=no-such-c-compiler-for-harness-gate")

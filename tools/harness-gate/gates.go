@@ -482,9 +482,15 @@ func (c *Config) printExceptions(w io.Writer) error {
 	return nil
 }
 
+// testTimeout is the per-package -timeout the test gate gives go test, in place of
+// go's default 10 minutes, which killed slow packages on the Windows lane (P-40 (7)).
+const testTimeout = "30m"
+
 // testGate runs every test package with the race detector, in shuffled order, once
-// (QG-4), without the replay and scenario layers (LayerTags). A lane where -race
-// cannot run fails here; it is never skipped.
+// (QG-4), without the replay and scenario layers (LayerTags), each package within
+// testTimeout. A lane where -race cannot run fails here; it is never skipped. For a
+// passing module it prints each package's ok line with its duration after the
+// module's own ok line, so the lane record shows how long each package took.
 func (c *Config) testGate(ctx context.Context, w io.Writer) error {
 	preflight := c.RacePreflight
 	if preflight == nil {
@@ -493,14 +499,34 @@ func (c *Config) testGate(ctx context.Context, w io.Writer) error {
 	if err := preflight(ctx, c); err != nil {
 		return err
 	}
+	args := []string{"test", noTags, "-race", "-shuffle=on", "-count=1", "-timeout", testTimeout, "./..."}
 	var errs []error
 	for _, mod := range c.Modules {
-		err := c.goStep(ctx, w, mod, c.env("CGO_ENABLED=1"), "test", noTags, "-race", "-shuffle=on", "-count=1", "./...")
-		if err != nil {
+		out, err := c.command(ctx, mod, c.env("CGO_ENABLED=1"), c.Go, args...)
+		if err := c.report(ctx, w, mod, "go "+strings.Join(args, " "), out, err); err != nil {
 			errs = append(errs, err)
+			continue
+		}
+		for _, line := range packageOKLines(out) {
+			fmt.Fprintln(w, line)
 		}
 	}
 	return errors.Join(errs...)
+}
+
+var packageOKPattern = regexp.MustCompile(`^ok\s+\S+\t[0-9.]+s(\s.*)?$`)
+
+// packageOKLines returns go test's `ok<TAB><import path><TAB><d>s` package result
+// lines of out, unchanged and in order; a package with no test files has none.
+func packageOKLines(out string) []string {
+	var lines []string
+	for _, line := range strings.Split(out, "\n") {
+		line = strings.TrimSuffix(line, "\r")
+		if packageOKPattern.MatchString(line) {
+			lines = append(lines, line)
+		}
+	}
+	return lines
 }
 
 // cCompilerPreflight fails when the C compiler that cgo, and so -race, needs is not

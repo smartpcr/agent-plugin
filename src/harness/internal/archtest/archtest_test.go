@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"testing/fstest"
 )
@@ -36,25 +37,80 @@ func goListDir(t *testing.T, dir string, env ...string) []Package {
 	return goListDeps(t, dir, "./...", env...)
 }
 
-// goListDeps runs `go list -deps -json pattern` in dir, with env added to the
-// environment.
-func goListDeps(t *testing.T, dir, pattern string, env ...string) []Package {
+// packageFields and loadedFields name the `go list -json` fields Parse and
+// ParseLoaded read: the fields of Package and Loaded. Asking for no others keeps
+// their output identical and spares the go tool the rest.
+const (
+	packageFields = "-json=ImportPath,Name,Standard,DepOnly,GoFiles,Imports,TestImports,XTestImports,Module"
+	loadedFields  = "-json=ImportPath,Dir,DepOnly,GoFiles,Export,ImportMap"
+)
+
+// goQueryKey identifies one go-tool query: its directory, its arguments and the
+// environment it adds.
+type goQueryKey struct {
+	dir, args, env string
+}
+
+// goQueryResult is the output of one query, or its first error.
+type goQueryResult struct {
+	once sync.Once
+	out  []byte
+	err  error
+}
+
+var (
+	goQueriesMu sync.Mutex
+	goQueries   = map[goQueryKey]*goQueryResult{}
+)
+
+// runGo runs `go args...` in dir, with env added to the environment, once per
+// test binary: every later asker of the same query gets the same output, or
+// fails with the first run's error. Callers parse the bytes, so each gets its
+// own copy.
+func runGo(t *testing.T, dir string, env []string, args ...string) []byte {
 	t.Helper()
 	tool, err := exec.LookPath("go")
 	if err != nil {
 		t.Fatalf("the go tool is required: %v", err)
 	}
-	cmd := exec.Command(tool, "list", "-deps", "-json", pattern)
-	cmd.Dir = dir
-	if len(env) > 0 {
-		cmd.Env = append(os.Environ(), env...)
-	}
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	out, err := cmd.Output()
+	abs, err := filepath.Abs(dir)
 	if err != nil {
-		t.Fatalf("go list in %s: %v\n%s", cmd.Dir, err, stderr.String())
+		t.Fatal(err)
 	}
+	key := goQueryKey{dir: abs, args: strings.Join(args, "\x00"), env: strings.Join(env, "\x00")}
+	goQueriesMu.Lock()
+	r, ok := goQueries[key]
+	if !ok {
+		r = &goQueryResult{}
+		goQueries[key] = r
+	}
+	goQueriesMu.Unlock()
+	r.once.Do(func() {
+		cmd := exec.Command(tool, args...)
+		cmd.Dir = dir
+		if len(env) > 0 {
+			cmd.Env = append(os.Environ(), env...)
+		}
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		out, err := cmd.Output()
+		if err != nil {
+			r.err = fmt.Errorf("go list in %s: %v\n%s", cmd.Dir, err, stderr.String())
+			return
+		}
+		r.out = out
+	})
+	if r.err != nil {
+		t.Fatal(r.err)
+	}
+	return r.out
+}
+
+// goListDeps runs `go list -deps -json pattern` in dir, with env added to the
+// environment.
+func goListDeps(t *testing.T, dir, pattern string, env ...string) []Package {
+	t.Helper()
+	out := runGo(t, dir, env, "list", "-deps", packageFields, pattern)
 	pkgs, err := Parse(bytes.NewReader(out))
 	if err != nil {
 		t.Fatal(err)
@@ -985,18 +1041,7 @@ func TestSeededTreeFailsTheWebRules(t *testing.T) {
 // loader rule 2 type-checks over, with every dependency's export data built.
 func goLoad(t *testing.T, dir string, patterns ...string) []Loaded {
 	t.Helper()
-	tool, err := exec.LookPath("go")
-	if err != nil {
-		t.Fatalf("the go tool is required: %v", err)
-	}
-	cmd := exec.Command(tool, append([]string{"list", "-export", "-deps", "-json"}, patterns...)...)
-	cmd.Dir = dir
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	out, err := cmd.Output()
-	if err != nil {
-		t.Fatalf("go list in %s: %v\n%s", dir, err, stderr.String())
-	}
+	out := runGo(t, dir, nil, append([]string{"list", "-export", "-deps", loadedFields}, patterns...)...)
 	pkgs, err := ParseLoaded(bytes.NewReader(out))
 	if err != nil {
 		t.Fatal(err)
