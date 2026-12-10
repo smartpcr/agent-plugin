@@ -247,8 +247,10 @@ const selfSkip = "^TestRepositoryPassesEveryGate$"
 const SelfGateEnv = "DSH_GATE_SELF"
 
 // selfTimeout bounds the self gate's go test; the main package's tests run the gate
-// on seeded modules and cross-compile cmd/dsh.
-const selfTimeout = 30 * time.Minute
+// on seeded modules and cross-compile cmd/dsh. P-41 (7): the smallest whole multiple
+// of 10 minutes at least 1.5 x T, where T = 1983.737 s is the root package's time
+// under the self gate's command on the shared Windows lane machine at 777e4c60.
+const selfTimeout = 50 * time.Minute
 
 // testModules are the nested test-only modules (<module>/test/e2e/go.mod) of the
 // gated modules, such as src/go/test/e2e (M1-D-TOOL-4 (A)).
