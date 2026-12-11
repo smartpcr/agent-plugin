@@ -1387,20 +1387,26 @@ go -C tools/harness-gate run . lanediag --record <runs>/win-<sha7>-<stamp>.txt \
 gate failed (its last output line `harness-gate: FAILED at gate test`) with at
 least one package timeout: a `FAIL` result after `panic: test timed out after
 30m0s`, with the `-test.shuffle` seed printed for that package (or `none`). The
-record, the head worktree's commit and the base being its ancestor are checked
-first. For each timeout in record order it runs, under `harness-gate lanerun
+record and both worktrees (below) are checked first. For each timeout in record
+order it runs, under `harness-gate lanerun
 --lock C:\ProgramData\dsh-lanes\lanes.lock --wait 480m --hold 45m`,
 `GOWORK=off go -C <module> test -tags= -race -shuffle=<seed> -count=1 -timeout
 30m <pkg>`:
 
-- on the commit (skipped when the seed is `none`): a pass that ended on its own
-  within 900 s with the package's `ok` line classes it `load`;
+- on the commit, always (with `-shuffle=on` when the seed is `none`): a pass
+  that ended on its own within 900 s with the package's `ok` line, the lock's
+  `lanerun: acquired after` line and a record seed classes it `load`;
 - otherwise on the base (with `-shuffle=on` when there is no seed): a timeout of
-  the same package classes it `main`, anything else (a pass, a failure, a kill at
-  the hold) `own`;
+  the same package that was not killed classes it `main`, anything else (a pass,
+  a failure, a kill at the hold, even after timeout output) `own`;
 - lanerun's exit 121 (the lock not acquired) classes it and every later timeout
-  `undiagnosed` without running them; exit 120 or 123 stops the attempt with exit
-  1, `lanediag: stopped:` and no class file.
+  `undiagnosed` without running them; exit 120 or 123, or a lanerun log that is
+  not sealed or names an outcome other than lanerun's own exit (a log failure),
+  stops the attempt with exit 1, `lanediag: stopped:` and no class file.
+
+`--head` must be a clean worktree of the record's commit and `--base` a clean
+worktree of `git merge-base origin/main <commit>` (untracked files count);
+otherwise `lanediag` exits 2 before any run.
 
 Each run is written as `diag-<lane>-<sha7>-<stamp>-a<n>-<k>[-base].txt`: commit,
 lane record, attempt, package, seed, `base:` (`-` or the base SHA), lanerun's log
@@ -1421,8 +1427,21 @@ attempt); 3 the bound (`lanediag: bound reached: <files>`): three attempts of th
 lane on the commit, counting undiagnosed class files, a load-interrupted current
 class file, and `lanerun-<lane>-<sha7>-<stamp>.txt` logs that were killed or not
 acquired. `--timeout`, `--pass-within`, `--hold` and `--lock` exist for tests.
-This build diagnoses the Windows lane only (`--lane wsl` exits 2); the WSL host,
-`--check` and the order-dependence fixture follow.
+This build diagnoses the Windows lane only (`--lane wsl` exits 2); the WSL host
+and the order-dependence fixture follow.
+
+`harness-gate lanediag --check --out <runs dir>` recomputes every committed
+attempt instead of running one: each `diag-` and class file must be sealed;
+each gate record's attempts are numbered 1..N with every earlier one
+`run undiagnosed`; each class line names the record's timeouts in order and
+exactly the attempt's `diag-` files, whose headers (commit, lane record,
+attempt, package, seed, base, `-shuffle=<seed or on>`) match; each class
+follows from those files by the rules above (with the default `--timeout` and
+`--pass-within`); the verdict follows from the classes and the diff from the
+`base:` of a merge-base diagnosis (else `git merge-base origin/main <commit>`);
+and no lane on a commit has more than three attempts. Exit 0 prints
+`lanediag: check: N records, every class recomputes`; exit 1 prints one
+`lanediag: check:` line for each failure; 2 is a usage error.
 
 ### The go floor (M1-G-TOOL-14)
 

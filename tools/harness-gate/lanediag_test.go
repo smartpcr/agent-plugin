@@ -44,6 +44,7 @@ func diagRepo(t *testing.T) (head, base, headSHA, baseSHA string) {
 	git(head, "commit", "-q", "-m", "base")
 	baseSHA = git(head, "rev-parse", "HEAD")
 	git(head, "worktree", "add", "-q", "--detach", base, baseSHA)
+	git(head, "update-ref", "refs/remotes/origin/main", baseSHA)
 	write("src/m/q/q.go", "package q\n")
 	git(head, "add", "-A")
 	git(head, "commit", "-q", "-m", "head")
@@ -70,9 +71,22 @@ func timedOut(pkg, seed string) []string {
 	return append(out, "panic: test timed out after 30m0s", "FAIL\t"+pkg+"\t1800.2s", "FAIL")
 }
 
-// ran is a diagnosis run whose lanerun log ends with outcome after elapsed.
+// ran is a diagnosis run whose sealed lanerun log ends with outcome after
+// elapsed, and whose lanerun exit is that outcome.
 func ran(outcome, output string, elapsed time.Duration) diagResult {
-	return diagResult{lanerun: []string{"lanerun: lock x", outcome}, output: []byte(output), elapsed: elapsed, started: time.Unix(0, 0)}
+	lines := []string{"lanerun: lock x", "lanerun: acquired after 0.0 s", outcome}
+	if strings.HasPrefix(outcome, "lanerun: not acquired") {
+		lines = []string{"lanerun: lock x", outcome}
+	}
+	code, _ := laneLogOutcome(lines)
+	return diagResult{lanerun: lines, exit: code, sealed: true, output: []byte(output), elapsed: elapsed, started: time.Unix(0, 0)}
+}
+
+// with returns r changed by f.
+func with(r diagResult, f func(*diagResult)) diagResult {
+	r.lanerun = slices.Clone(r.lanerun)
+	f(&r)
+	return r
 }
 
 var (
@@ -159,8 +173,16 @@ func TestLanediagClassesEveryTimeout(t *testing.T) {
 			[]string{"own 2"}, verdictNot, nil},
 		{"a kill at the hold deadline on the base is own", timedOut(diagPkg, "42"), []diagResult{failedRun}, []diagResult{ran("lanerun: killed at hold deadline 45m0s", "", time.Hour)},
 			[]string{"own 2"}, verdictNot, nil},
-		{"no seed runs only the base, with -shuffle=on", timedOut(diagPkg, ""), nil, []diagResult{reproduce},
-			[]string{"main 1"}, verdictNot, []string{"base test -tags= -race -shuffle=on -count=1 -timeout 30m0s ./p"}},
+		{"a timeout on the base that is then killed at the hold is own", timedOut(diagPkg, "42"), []diagResult{failedRun},
+			[]diagResult{ran("lanerun: killed at hold deadline 45m0s", string(reproduce.output), time.Hour)},
+			[]string{"own 2"}, verdictNot, nil},
+		{"a pass on the commit without the lock acquired is not load", timedOut(diagPkg, "42"),
+			[]diagResult{with(passed, func(r *diagResult) { r.lanerun = slices.Delete(r.lanerun, 1, 2) })}, []diagResult{passed},
+			[]string{"own 2"}, verdictNot, nil},
+		{"no seed runs the commit with -shuffle=on and is never load", timedOut(diagPkg, ""), []diagResult{passed}, []diagResult{reproduce},
+			[]string{"main 2"}, verdictNot, []string{"head test -tags= -race -shuffle=on -count=1 -timeout 30m0s ./p", "base test -tags= -race -shuffle=on -count=1 -timeout 30m0s ./p"}},
+		{"no seed, a pass on the commit and a pass on the base is own", timedOut(diagPkg, ""), []diagResult{passed}, []diagResult{passed},
+			[]string{"own 2"}, verdictNot, nil},
 		{"a wait expiry leaves that package and every later one undiagnosed", append(timedOut(diagPkg, "1"), timedOut(diagPkg, "2")...), []diagResult{waitOver}, nil,
 			[]string{"undiagnosed 1", "undiagnosed 0"}, verdictUndiag, nil},
 		{"an own class before the expiry decides the verdict", append(timedOut(diagPkg, "1"), timedOut(diagPkg, "2")...), []diagResult{failedRun, waitOver}, []diagResult{passed},
@@ -193,6 +215,10 @@ func TestLanediagClassesEveryTimeout(t *testing.T) {
 			if c.calls != nil && !slices.Equal(calls, c.calls) {
 				t.Errorf("runs %q, want %q", calls, c.calls)
 			}
+			stdout.Reset()
+			if code := checkIn(d, out, head).check(context.Background(), out, &stdout, &stderr); code != 0 {
+				t.Errorf("--check exit %d: %s", code, stderr.String())
+			}
 			first := fmt.Sprintf("diag-win-%s-20261211T0811Z-a1-1.txt", headSHA[:7])
 			wantBase := "-"
 			if len(c.headRuns) == 0 {
@@ -211,20 +237,75 @@ func TestLanediagClassesEveryTimeout(t *testing.T) {
 	}
 }
 
-// TestLanediagStopsOnALockOrTreeError (P-44 (5) (c)): lanerun exit 123 ends the
-// attempt with no class file.
+// TestLanediagStopsOnALockOrTreeError (P-44 (2), (5) (c)): lanerun exit 123, or a
+// run whose lanerun log is unsealed or disagrees with lanerun's own exit (a log
+// failure), ends the attempt with no class file, however the log reads.
 func TestLanediagStopsOnALockOrTreeError(t *testing.T) {
-	head, base, headSHA, _ := diagRepo(t)
-	out := t.TempDir()
-	record := diagRecord(t, out, headSHA, append(timedOut(diagPkg, "1"), testGateFailed)...)
-	var calls []string
-	var stdout, stderr bytes.Buffer
-	code := fakeDiag(head, []diagResult{notEmpty}, nil, &calls).attempt(context.Background(), record, "win", head, base, out, &stdout, &stderr)
-	if code != 1 || !strings.Contains(stderr.String(), "lanediag: stopped: ") {
-		t.Errorf("exit %d, stderr %s", code, stderr.String())
+	for name, run := range map[string]diagResult{
+		"tree not emptied":                  notEmpty,
+		"an unsealed log saying exit 0":     with(passed, func(r *diagResult) { r.sealed = false }),
+		"exit 0 in the log, lanerun exit 2": with(passed, func(r *diagResult) { r.exit = laneExitLog }),
+	} {
+		t.Run(name, func(t *testing.T) {
+			head, base, headSHA, _ := diagRepo(t)
+			out := t.TempDir()
+			record := diagRecord(t, out, headSHA, append(timedOut(diagPkg, "1"), testGateFailed)...)
+			var calls []string
+			var stdout, stderr bytes.Buffer
+			code := fakeDiag(head, []diagResult{run}, nil, &calls).attempt(context.Background(), record, "win", head, base, out, &stdout, &stderr)
+			if code != 1 || !strings.Contains(stderr.String(), "lanediag: stopped: ") {
+				t.Errorf("exit %d, stderr %s", code, stderr.String())
+			}
+			if ms, _ := filepath.Glob(filepath.Join(out, "class-*")); len(ms) != 0 {
+				t.Errorf("class files %v after a stop", ms)
+			}
+		})
 	}
-	if ms, _ := filepath.Glob(filepath.Join(out, "class-*")); len(ms) != 0 {
-		t.Errorf("class files %v after a stop", ms)
+}
+
+// TestLanediagChecksItsWorktrees (P-33 (4), P-44 (5) (b)): the base must be the
+// merge base of origin/main and the commit, and both worktrees clean; otherwise
+// nothing runs and no file is written.
+func TestLanediagChecksItsWorktrees(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		setup func(t *testing.T, head, base, headSHA string) (string, string)
+	}{
+		{"the base is the commit", func(t *testing.T, head, base, headSHA string) (string, string) { return head, head }},
+		{"origin/main is not the base's", func(t *testing.T, head, base, headSHA string) (string, string) {
+			if out, err := exec.Command("git", "-C", head, "update-ref", "refs/remotes/origin/main", headSHA).CombinedOutput(); err != nil {
+				t.Fatalf("%v %s", err, out)
+			}
+			return head, base
+		}},
+		{"a changed file in the head", func(t *testing.T, head, base, headSHA string) (string, string) {
+			if err := os.WriteFile(filepath.Join(head, "src", "m", "p", "p.go"), []byte("package p // changed\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			return head, base
+		}},
+		{"an untracked file in the base", func(t *testing.T, head, base, headSHA string) (string, string) {
+			if err := os.WriteFile(filepath.Join(base, "src", "m", "p", "x.go"), []byte("package p\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			return head, base
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			head, base, headSHA, _ := diagRepo(t)
+			out := t.TempDir()
+			record := diagRecord(t, out, headSHA, append(timedOut(diagPkg, "1"), testGateFailed)...)
+			h, b := c.setup(t, head, base, headSHA)
+			var calls []string
+			var stdout, stderr bytes.Buffer
+			code := fakeDiag(head, []diagResult{passed}, nil, &calls).attempt(context.Background(), record, "win", h, b, out, &stdout, &stderr)
+			if code != 2 || len(calls) != 0 {
+				t.Errorf("exit %d, runs %q, stderr %s", code, calls, stderr.String())
+			}
+			if ms, _ := filepath.Glob(filepath.Join(out, "*-a1*")); len(ms) != 0 {
+				t.Errorf("files %v after a rejected worktree", ms)
+			}
+		})
 	}
 }
 
@@ -304,5 +385,89 @@ func TestLanediagRunsEachDiagnosisUnderLanerun(t *testing.T) {
 		if !strings.Contains(string(diag), want) {
 			t.Errorf("diagnosis lacks %q:\n%s", want, diag)
 		}
+	}
+}
+
+// checkIn is d with the runs directory out read as the repository at head.
+func checkIn(d *lanediag, out, head string) *lanediag {
+	c := *d
+	c.git = func(ctx context.Context, dir string, args ...string) (string, error) {
+		if dir == out {
+			dir = head
+		}
+		return gitOut(ctx, dir, args...)
+	}
+	return &c
+}
+
+// TestLanediagCheckRecomputesEveryClass (P-44 (5), (6), (10)): --check fails when
+// a class, a verdict, a file list or a seal does not follow from the files.
+func TestLanediagCheckRecomputesEveryClass(t *testing.T) {
+	head, base, headSHA, _ := diagRepo(t)
+	sha7 := headSHA[:7]
+	classFile := fmt.Sprintf("class-win-%s-20261211T0811Z-a1.txt", sha7)
+	reseal := func(t *testing.T, file string, edit func(string) string) {
+		t.Helper()
+		b, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body := string(b[:strings.LastIndex(strings.TrimSuffix(string(b), "\n"), "\n")+1])
+		if err := os.Remove(file); err != nil {
+			t.Fatal(err)
+		}
+		if err := writeSealed(file, []byte(edit(body))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, c := range []struct {
+		name   string
+		tamper func(t *testing.T, out string)
+		want   string
+	}{
+		{"untouched", func(*testing.T, string) {}, ""},
+		{"a class the files do not give", func(t *testing.T, out string) {
+			reseal(t, filepath.Join(out, classFile), func(s string) string { return strings.Replace(s, " main ", " own ", 1) })
+		}, "is classed own, its diagnosis files say main"},
+		{"a verdict the classes do not give", func(t *testing.T, out string) {
+			reseal(t, filepath.Join(out, classFile), func(s string) string { return strings.Replace(s, verdictLoad, verdictNot, 1) })
+		}, "verdict"},
+		{"a diagnosis exit changed and resealed", func(t *testing.T, out string) {
+			reseal(t, filepath.Join(out, fmt.Sprintf("diag-win-%s-20261211T0811Z-a1-1.txt", sha7)), func(s string) string { return strings.Replace(s, "\nexit: 0\n", "\nexit: 1\n", 1) })
+		}, "no merge-base diagnosis"},
+		{"a diagnosis file removed", func(t *testing.T, out string) {
+			if err := os.Remove(filepath.Join(out, fmt.Sprintf("diag-win-%s-20261211T0811Z-a1-2-base.txt", sha7))); err != nil {
+				t.Fatal(err)
+			}
+		}, "-base.txt"},
+		{"a diagnosis file not named by its class file", func(t *testing.T, out string) {
+			if err := writeSealed(filepath.Join(out, fmt.Sprintf("diag-win-%s-20261211T0811Z-a1-3.txt", sha7)), []byte("x\n")); err != nil {
+				t.Fatal(err)
+			}
+		}, "the attempt's diagnosis files are"},
+		{"a broken seal", func(t *testing.T, out string) {
+			file := filepath.Join(out, fmt.Sprintf("diag-win-%s-20261211T0811Z-a1-2.txt", sha7))
+			b, _ := os.ReadFile(file)
+			if err := os.WriteFile(file, bytes.Replace(b, []byte("seed: 2"), []byte("seed: 3"), 1), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}, "does not match"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			out := t.TempDir()
+			record := diagRecord(t, out, headSHA, append(append(timedOut(diagPkg, "1"), timedOut(diagPkg, "2")...), "harness-gate: FAIL test (31m)", testGateFailed)...)
+			var calls []string
+			d := fakeDiag(head, []diagResult{passed, failedRun}, []diagResult{reproduce}, &calls)
+			var stdout, stderr bytes.Buffer
+			if code := d.attempt(context.Background(), record, "win", head, base, out, &stdout, &stderr); code != 0 {
+				t.Fatalf("attempt exit %d: %s", code, stderr.String())
+			}
+			c.tamper(t, out)
+			stderr.Reset()
+			code := checkIn(d, out, head).check(context.Background(), out, &stdout, &stderr)
+			if c.want == "" && code != 0 || c.want != "" && (code != 1 || !strings.Contains(stderr.String(), c.want)) {
+				t.Errorf("--check exit %d, want %q:\n%s", code, c.want, stderr.String())
+			}
+		})
 	}
 }
