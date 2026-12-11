@@ -3,6 +3,7 @@ package archtest
 import (
 	"bytes"
 	"errors"
+	"flag"
 	"fmt"
 	"go/parser"
 	"go/token"
@@ -47,6 +48,34 @@ const (
 	loadedFields  = "-json=ImportPath,Dir,DepOnly,GoFiles,Export,ImportMap"
 )
 
+// harnessListing is the one query over every package of the harness module, with
+// the fields of Package and Loaded together. goListDeps and goLoad both read the
+// module's ./... from it, Parse and ParseLoaded each decoding only their own
+// fields, so the whole tree is listed once, not by two go processes side by side.
+var harnessListing = []string{"list", "-export", "-deps", "-json=ImportPath,Name,Standard,DepOnly,Dir,GoFiles,Imports,TestImports,XTestImports,Module,Export,ImportMap", "./..."}
+
+// isHarnessListing reports whether a query of patterns in dir with env added is the
+// harness module's ./... in the default environment, which harnessListing answers.
+func isHarnessListing(dir string, env []string, patterns ...string) bool {
+	if len(env) > 0 || !slices.Equal(patterns, []string{"./..."}) {
+		return false
+	}
+	a, errA := filepath.Abs(dir)
+	b, errB := filepath.Abs(moduleDirs[HarnessModule])
+	return errA == nil && errB == nil && a == b
+}
+
+// TestMain starts the harness tree query when the binary starts, while the
+// sequential tests run, so the parallel tests that read it do not start it only
+// after them. A run narrowed by -run may need none of it, so it starts nothing.
+func TestMain(m *testing.M) {
+	flag.Parse()
+	if flag.Lookup("test.run").Value.String() == "" && flag.Lookup("test.list").Value.String() == "" {
+		go goQuery(moduleDirs[HarnessModule], nil, harnessListing...)
+	}
+	os.Exit(m.Run())
+}
+
 // goQueryKey identifies one go-tool query: its directory, its arguments and the
 // environment it adds.
 type goQueryKey struct {
@@ -71,13 +100,19 @@ var (
 // own copy.
 func runGo(t *testing.T, dir string, env []string, args ...string) []byte {
 	t.Helper()
-	tool, err := exec.LookPath("go")
-	if err != nil {
-		t.Fatalf("the go tool is required: %v", err)
+	r := goQuery(dir, env, args...)
+	if r.err != nil {
+		t.Fatal(r.err)
 	}
+	return r.out
+}
+
+// goQuery runs `go args...` in dir, with env added to the environment, the first
+// time it is asked, and returns that run's result to every asker.
+func goQuery(dir string, env []string, args ...string) *goQueryResult {
 	abs, err := filepath.Abs(dir)
 	if err != nil {
-		t.Fatal(err)
+		return &goQueryResult{err: err}
 	}
 	key := goQueryKey{dir: abs, args: strings.Join(args, "\x00"), env: strings.Join(env, "\x00")}
 	goQueriesMu.Lock()
@@ -88,6 +123,11 @@ func runGo(t *testing.T, dir string, env []string, args ...string) []byte {
 	}
 	goQueriesMu.Unlock()
 	r.once.Do(func() {
+		tool, err := exec.LookPath("go")
+		if err != nil {
+			r.err = fmt.Errorf("the go tool is required: %v", err)
+			return
+		}
 		cmd := exec.Command(tool, args...)
 		cmd.Dir = dir
 		if len(env) > 0 {
@@ -102,17 +142,18 @@ func runGo(t *testing.T, dir string, env []string, args ...string) []byte {
 		}
 		r.out = out
 	})
-	if r.err != nil {
-		t.Fatal(r.err)
-	}
-	return r.out
+	return r
 }
 
 // goListDeps runs `go list -deps -json pattern` in dir, with env added to the
-// environment.
+// environment. The harness module's ./... is read from harnessListing.
 func goListDeps(t *testing.T, dir, pattern string, env ...string) []Package {
 	t.Helper()
-	out := runGo(t, dir, env, "list", "-deps", packageFields, pattern)
+	args := []string{"list", "-deps", packageFields, pattern}
+	if isHarnessListing(dir, env, pattern) {
+		args = harnessListing
+	}
+	out := runGo(t, dir, env, args...)
 	pkgs, err := Parse(bytes.NewReader(out))
 	if err != nil {
 		t.Fatal(err)
@@ -1090,10 +1131,15 @@ func TestSeededTreeFailsTheWebRules(t *testing.T) {
 }
 
 // goLoad runs `go list -export -deps -json patterns` in dir: the ephemeral package
-// loader rule 2 type-checks over, with every dependency's export data built.
+// loader rule 2 type-checks over, with every dependency's export data built. The
+// harness module's ./... is read from harnessListing.
 func goLoad(t *testing.T, dir string, patterns ...string) []Loaded {
 	t.Helper()
-	out := runGo(t, dir, nil, append([]string{"list", "-export", "-deps", loadedFields}, patterns...)...)
+	args := append([]string{"list", "-export", "-deps", loadedFields}, patterns...)
+	if isHarnessListing(dir, nil, patterns...) {
+		args = harnessListing
+	}
+	out := runGo(t, dir, nil, args...)
 	pkgs, err := ParseLoaded(bytes.NewReader(out))
 	if err != nil {
 		t.Fatal(err)
