@@ -45,12 +45,22 @@ type laneSupervisor struct {
 	endOnEOF  bool
 }
 
+// laneExitLog is lanerun's exit when its own log could not be created, written or
+// sealed: the log is the evidence of the run, so a run without a whole log fails
+// whatever the command's own exit was.
+const laneExitLog = 2
+
 // laneLog is lanerun's log: every line is also hashed, so close can end it with
-// the sha256: line of the preceding bytes, as a gate record ends.
+// the sha256: line of the preceding bytes, as a gate record ends. The first write
+// error is kept and returned by close.
 type laneLog struct {
-	f *os.File
-	h hash.Hash
+	f   *os.File
+	h   hash.Hash
+	err error
 }
+
+// openLaneLog creates lanerun's log; the tests replace it to make writes fail.
+var openLaneLog = createLaneLog
 
 func createLaneLog(path string) (*laneLog, error) {
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
@@ -63,12 +73,19 @@ func createLaneLog(path string) (*laneLog, error) {
 func (l *laneLog) printf(format string, args ...any) {
 	line := fmt.Sprintf(format, args...) + "\n"
 	l.h.Write([]byte(line))
-	_, _ = l.f.WriteString(line)
+	if _, err := l.f.WriteString(line); err != nil && l.err == nil {
+		l.err = fmt.Errorf("write: %w", err)
+	}
 }
 
+// close seals and closes the log. It fails if any line, the seal or the close
+// failed, so a log with a missing line is never reported whole.
 func (l *laneLog) close() error {
 	_, err := l.f.WriteString("sha256: " + hex.EncodeToString(l.h.Sum(nil)) + "\n")
-	return errors.Join(err, l.f.Close())
+	if err != nil {
+		err = fmt.Errorf("seal: %w", err)
+	}
+	return errors.Join(l.err, err, l.f.Close())
 }
 
 // runLanerun is `harness-gate lanerun`: with --lock, it takes the lane lock (at
@@ -97,10 +114,10 @@ func runLanerun(ctx context.Context, args []string, stdout, stderr io.Writer) in
 		fmt.Fprintln(stderr, "harness-gate lanerun: --tree-state and --end-on-stdin-eof belong to the supervisor, which takes no --lock")
 		return 2
 	}
-	l, err := createLaneLog(*logPath)
+	l, err := openLaneLog(*logPath)
 	if err != nil {
 		fmt.Fprintf(stderr, "harness-gate lanerun: log: %v\n", err)
-		return 2
+		return laneExitLog
 	}
 	var code int
 	if *lock == "" {
@@ -109,7 +126,8 @@ func runLanerun(ctx context.Context, args []string, stdout, stderr io.Writer) in
 		code = lockedLane(ctx, l, *lock, *wait, *hold, command, stdout, stderr)
 	}
 	if err := l.close(); err != nil {
-		fmt.Fprintf(stderr, "harness-gate lanerun: log: %v\n", err)
+		fmt.Fprintf(stderr, "harness-gate lanerun: log: %v (the run's exit was %d)\n", err, code)
+		return laneExitLog
 	}
 	return code
 }

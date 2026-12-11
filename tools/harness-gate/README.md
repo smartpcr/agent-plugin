@@ -1334,7 +1334,38 @@ GOWORK=off go -C <worktree>/tools/harness-gate run . lanerun --lock C:\ProgramDa
 The log (created new; an existing file is refused) holds `lanerun: lock`,
 `lanerun: acquired after <s> s`, `lanerun: command`, `lanerun: hold`, the
 outcome line, and last `sha256: <hex>` of the bytes before it, as an evidence
-file ends.
+file ends. A log that cannot be created, or a line, the seal or the close that
+cannot be written, ends `lanerun` with exit 2 and
+`harness-gate lanerun: log: <error>` on standard error, whatever the command's
+own exit: a run is never reported whole with an incomplete log.
+
+**Linux supervisor** (P-44 (2) (e)). Without `--lock`, `lanerun` takes no lock
+and only contains the command's Linux tree (`lanetree_linux.go`; elsewhere this
+mode is a set-up error, exit 120). The WSL lane runs it inside the distribution,
+under the Windows `lanerun` around `wsl.exe`:
+
+```sh
+GOWORK=off go -C tools/harness-gate run . lanerun --hold 235m --end-on-stdin-eof \
+  [--tree-state <file>] --log <inner log> -- tools/harness-gate/lanes/wsl.sh
+```
+
+At set-up it makes itself child subreaper (`PR_SET_CHILD_SUBREAPER`), reads the
+tree-state file (default `~/.cache/dsh-lanes/tree-state`, lines `<pid> <start>`)
+and kills each listed process still running with the same start time (field 22
+of `/proc/<pid>/stat`), logging `lanerun: killed leftover <pid>`; any error here
+is exit 120 and the command never starts. It starts the command with `Setpgid`
+and `Pdeathsig: SIGKILL`, and every second rewrites the tree-state file with its
+descendants: every process whose chain of parents in `/proc` reaches it, so a
+`setsid` child or an orphan re-parented to it stays one. It sweeps when the
+command exits, at `--hold`, on an interrupt and, with `--end-on-stdin-eof`, at
+end of standard input: `SIGKILL` (through a pidfd, after checking the start time)
+to every live descendant and `wait4` until none is left, for at most 60 seconds,
+then it empties the tree-state file and logs `lanerun: swept <n> processes`. The
+outcome is the command's exit when it ended on its own, exit 122 with
+`lanerun: killed at hold deadline <h>`, `lanerun: killed at end of input` or
+`lanerun: killed on interrupt`, and exit 123 with `lanerun: tree not emptied:
+<pids>` if a descendant outlives the sweep. It signals no process that is not its
+descendant or, at set-up, not listed with the same start time.
 
 ### The go floor (M1-G-TOOL-14)
 

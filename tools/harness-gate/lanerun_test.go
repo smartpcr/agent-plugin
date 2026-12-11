@@ -175,6 +175,35 @@ func TestLanerunGivesUpABusyLockAtTheWait(t *testing.T) {
 	}
 }
 
+// TestLanerunFailsWhenItsLogCannotBeWritten: a log whose lines or seal cannot be
+// written makes lanerun fail even though the command passed, so a run never
+// reports success with incomplete evidence.
+func TestLanerunFailsWhenItsLogCannotBeWritten(t *testing.T) {
+	dir := t.TempDir()
+	logPath, marker := filepath.Join(dir, "log"), filepath.Join(dir, "marker")
+	defer func(open func(string) (*laneLog, error)) { openLaneLog = open }(openLaneLog)
+	openLaneLog = func(path string) (*laneLog, error) {
+		l, err := createLaneLog(path)
+		if err != nil {
+			return nil, err
+		}
+		l.f.Close()
+		// A read-only handle: every write fails, as on a full or vanished disk.
+		l.f, err = os.Open(path)
+		return l, err
+	}
+	t.Setenv(laneHelperEnv, "1")
+	var out, errb bytes.Buffer
+	args := append([]string{"lanerun", "--log", logPath, "--lock", filepath.Join(dir, "lanes.lock"), "--wait", "5s", "--hold", "60s", "--"}, laneHelper("marker", marker)...)
+	code := run(context.Background(), args, &out, &errb)
+	if !exists(marker) {
+		t.Fatal("the command did not run")
+	}
+	if code != laneExitLog || !strings.Contains(errb.String(), "harness-gate lanerun: log: write: ") || !strings.Contains(errb.String(), "seal: ") || !strings.Contains(errb.String(), "the run's exit was 0") {
+		t.Errorf("exit %d, want %d naming the write and seal errors; stderr:\n%s", code, laneExitLog, errb.String())
+	}
+}
+
 // readPID waits up to a minute for the PID file a "grandchild" helper writes.
 func readPID(t *testing.T, path string) int {
 	t.Helper()
