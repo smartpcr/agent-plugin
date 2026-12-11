@@ -163,6 +163,7 @@ func TestSeededViolationFailsNamedGate(t *testing.T) {
 //
 //dsh:test DH-T-TOOLCHAIN-7
 func TestCoverageMergesChildProcesses(t *testing.T) {
+	requireSelfGate(t)
 	tests := []struct {
 		name, env, fail string
 	}{
@@ -217,6 +218,7 @@ func TestCoverageBinaryIsBounded(t *testing.T) {
 // exemption file listing p next to the under-floor module; the gate still fails p
 // (QG-2; DH-T-TOOLCHAIN-8).
 func TestNoExemptionFileIsHonoured(t *testing.T) {
+	requireSelfGate(t)
 	root := scratch(t, "coverage-40pct")
 	exempt := "example.com/cov40/p\np\n"
 	for _, name := range []string{
@@ -279,6 +281,7 @@ func newTestConfig(t *testing.T, root string) *Config {
 // for the tags; built with -tags scenario (or replay) they fail (DH-ADR-TOOLCHAIN-4;
 // DH-T-TOOLCHAIN-4).
 func TestLayerTaggedTestsAreExcludedFromDefaultGate(t *testing.T) {
+	requireSelfGate(t)
 	root := scratch(t, "layer-tagged")
 	for _, goflags := range []string{"", "-tags=" + strings.Join(LayerTags, ",")} {
 		t.Run("GOFLAGS="+goflags, func(t *testing.T) {
@@ -650,6 +653,7 @@ func TestCloudPackagesNamesVendorPaths(t *testing.T) {
 // M4-C-2). The parent environment disables cgo, so the listing must enable it
 // itself.
 func TestCrossCompileRejectsAHiddenCgoDependency(t *testing.T) {
+	requireSelfGate(t)
 	cfg := newTestConfig(t, scratch(t, "cross-cgo"))
 	cfg.Environ = setEnv(cfg.Environ, "CGO_ENABLED=0")
 	cfg.CrossOut = t.TempDir()

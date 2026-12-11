@@ -94,6 +94,7 @@ func TestModulesGatePassesOnRepository(t *testing.T) {
 // verify still pass) fails the modules gate naming RM-4 (M1-G-TOOL-2;
 // DH-T-TOOLCHAIN-11).
 func TestModulesGateNamesRM4(t *testing.T) {
+	requireSelfGate(t)
 	root := t.TempDir()
 	repo := filepath.Join("..", "..")
 	for _, dir := range []string{"src/go", "src/sdk", "src/harness"} {

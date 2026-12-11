@@ -193,6 +193,7 @@ func TestS48IdentityComesFromThePassingCheck(t *testing.T) {
 // one requirement, names it in the record and runs the scenario test, while a
 // DH-S-39 run of the same row is still refused before any test starts.
 func TestS48RunnerAdmitsItsOwnStageRequirement(t *testing.T) {
+	requireSelfGate(t)
 	if testing.Short() {
 		t.Skip("runs go test on a scratch module")
 	}
