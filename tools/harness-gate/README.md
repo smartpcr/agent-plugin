@@ -20,6 +20,12 @@ gate `NAME` (an unknown name exits 2 listing the gates). It is a partial run, ne
 a full pass: it is refused with `--evidence`, and a passing run ends with
 `--through NAME ran N of M gates; this is not a full gate pass`. The `gofmt-vet`
 job of `ci.yml` runs `--through vet` as a fast check meant to be required on main.
+`--keep-going` runs every gate even after one failed, so one run shows each gate's
+result; the lanes pass it (see [Lanes](#lanes)). The run still exits 1 when any gate
+failed. Its output ends with `--keep-going: ran N of M gates, failed K: <names>`
+and then the line a stopped run ends with, `FAILED at gate <first failed gate>`,
+so a reader of that last line classifies both runs alike. A cancelled run starts
+no further gate.
 
 The module has its own `go.mod` and is not part of the root `go.work`; run it with
 `GOWORK=off` (RM-2).
@@ -1360,14 +1366,16 @@ Each script checks its lane and stops at the first check not met, naming it
 | `TMPDIR` | on ext4 | (WSL only) |
 | `pwsh` | (Windows only) | `pwsh` resolves on `PATH` to an absolute path and runs (architecture.md "Shells": the pwsh executor rows run here and fail, never skip, without it) |
 
-Then each runs `GOWORK=off go -C tools/harness-gate run . --root ../.. --evidence
-<file>`, with the record at
+Then each runs `GOWORK=off go -C tools/harness-gate run . --root ../.. --keep-going
+--evidence <file>`, with the record at
 `docs/stories/harness-DSH-M1/evidence/runs/<lane>-<sha7>-<UTC yyyymmddThhmmZ>.txt`
 (`<lane>` is `wsl` or `win`). `wsl.sh` also runs `rehearse`, first, while the tree
 is still clean (an untracked record would make every binary `vcs.modified=true`),
 and writes its output next to the record as `...-rehearse.txt`, ending with the
 same kind of `sha256` line. The script exits with the gate's status, else the
-rehearsal's.
+rehearsal's. With `--keep-going` a record whose `test` gate failed still holds the
+result of every gate after it, so a failure outside the stage's diff can be weighed
+with every other gate proved in the same run.
 
 ### Guarded preflights
 
