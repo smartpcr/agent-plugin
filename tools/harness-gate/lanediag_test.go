@@ -3,10 +3,14 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -38,7 +42,9 @@ func diagRepo(t *testing.T) (head, base, headSHA, baseSHA string) {
 		}
 	}
 	write("src/m/go.mod", "module "+repoImportPrefix+"src/m\n")
+	write("src/harness/go.mod", "module "+repoImportPrefix+"src/harness\n")
 	write("src/m/p/p.go", "package p\n")
+	write("src/m/p/p_test.go", "package p\n\nimport \"testing\"\n\nfunc TestP(t *testing.T) {}\n")
 	git(head, "init", "-q")
 	git(head, "add", "-A")
 	git(head, "commit", "-q", "-m", "base")
@@ -467,6 +473,315 @@ func TestLanediagCheckRecomputesEveryClass(t *testing.T) {
 			code := checkIn(d, out, head).check(context.Background(), out, &stdout, &stderr)
 			if c.want == "" && code != 0 || c.want != "" && (code != 1 || !strings.Contains(stderr.String(), c.want)) {
 				t.Errorf("--check exit %d, want %q:\n%s", code, c.want, stderr.String())
+			}
+		})
+	}
+}
+
+// sealedLog is a lanerun log of lines with its sha256: line.
+func sealedLog(lines ...string) []byte {
+	body := strings.Join(lines, "\n") + "\n"
+	sum := sha256.Sum256([]byte(body))
+	return []byte(body + "sha256: " + hex.EncodeToString(sum[:]) + "\n")
+}
+
+// TestLanediagWSLDiagnosisCommand (P-44 (2) (e), (3)): on the WSL lane the
+// lane-locked lanerun starts wsl.exe, which runs the Linux supervisor around go
+// test in the distribution's worktree; the Windows lane runs go directly.
+func TestLanediagWSLDiagnosisCommand(t *testing.T) {
+	goArgs := []string{"test", "-tags=", "-race", "-shuffle=7", "./p"}
+	d := &lanediag{lane: "wsl", distro: "Ubuntu-24.04", wslGate: "/home/dsh/src/hg"}
+	moduleDir := d.moduleDir("/home/dsh/src/c", "src/m")
+	cmd, inner := d.diagCommand(moduleDir, goArgs, 45*time.Minute, `C:\T\lanediag-1`)
+	want := []string{"wsl.exe", "-d", "Ubuntu-24.04", "-e", "bash", "-lc", diagWSLEnv + ` && exec '/home/dsh/src/hg' lanerun --hold 40m30s --end-on-stdin-eof --log '/mnt/c/T/lanediag-1/inner.log' -- env GOWORK=off go -C '/home/dsh/src/c/src/m' 'test' '-tags=' '-race' '-shuffle=7' './p'`}
+	if !slices.Equal(cmd, want) || inner != filepath.Join(`C:\T\lanediag-1`, "inner.log") {
+		t.Errorf("wsl command\n%q, %q\nwant\n%q", cmd, inner, want)
+	}
+	d.lane = "win"
+	if cmd, inner := d.diagCommand(`E:\w\src\m`, goArgs, time.Hour, `C:\T`); !slices.Equal(cmd, append([]string{"go", "-C", `E:\w\src\m`}, goArgs...)) || inner != "" {
+		t.Errorf("win command %q, %q", cmd, inner)
+	}
+}
+
+// TestLanediagMergesBothLanerunLogs (P-44 (2), (5)): a WSL diagnosis is evidence
+// only when both lanerun logs are sealed; the supervisor's kill or exit is the
+// command's outcome, and the lock line comes from the lane-locked lanerun.
+func TestLanediagMergesBothLanerunLogs(t *testing.T) {
+	acquired := []string{"lanerun: lock x", "lanerun: acquired after 0.0 s"}
+	missing := errors.New("no inner log")
+	for _, c := range []struct {
+		name         string
+		outer, inner []byte
+		innerErr     error
+		code         int
+		killed       bool
+		sealed, lock bool
+	}{
+		{"both exit 0", sealedLog(append(acquired, "lanerun: exit 0")...), sealedLog("lanerun: hold 40m30s", "lanerun: exit 0"), nil, 0, false, true, true},
+		{"the supervisor killed the tree", sealedLog(append(acquired, "lanerun: exit 122")...), sealedLog("lanerun: killed at hold deadline 40m30s"), nil, laneExitKilled, true, true, true},
+		{"not acquired, so no inner log", sealedLog("lanerun: lock x", "lanerun: not acquired within 480m0s"), nil, missing, laneExitNotAcquired, false, true, false},
+		{"started, but no inner log", sealedLog(append(acquired, "lanerun: exit 0")...), nil, missing, 0, false, false, true},
+		{"an unsealed inner log", sealedLog(append(acquired, "lanerun: exit 0")...), []byte("lanerun: exit 0\n"), nil, 0, false, false, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			lines, sealed := mergeLaneLogs(c.outer, c.inner, c.innerErr)
+			r := diagResult{lanerun: lines}
+			code, killed := laneLogOutcome(lines)
+			if code != c.code || killed != c.killed || sealed != c.sealed || r.acquired() != c.lock {
+				t.Errorf("%q: code %d killed %v sealed %v acquired %v", lines, code, killed, sealed, r.acquired())
+			}
+		})
+	}
+}
+
+// TestLanediagRunsAWSLDiagnosisUnderBothLanerun (P-44 (2) (e), (3), (5)): inside
+// Linux, with wsl.exe standing in as `sh` and the test binary as harness-gate, a
+// diagnosis runs go test under the Linux supervisor under the lane-locked lanerun,
+// and its file holds both logs.
+func TestLanediagRunsAWSLDiagnosisUnderBothLanerun(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the WSL host's Linux half runs on the WSL lane")
+	}
+	head, base, headSHA, _ := diagRepo(t)
+	out := t.TempDir()
+	winRecord := diagRecord(t, out, headSHA, append(timedOut(diagPkg, "7"), testGateFailed)...)
+	record := filepath.Join(out, "wsl-"+strings.TrimPrefix(filepath.Base(winRecord), "win-"))
+	if err := os.Rename(winRecord, record); err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range []string{"GOCACHE", "GOMODCACHE", "GOPATH"} {
+		got, err := exec.Command("go", "env", v).Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv(v, strings.TrimSpace(string(got)))
+	}
+	t.Setenv("HOME", t.TempDir()) // the supervisor's default tree-state file
+	t.Setenv(laneHelperEnv, "1")
+	gate := filepath.Join(t.TempDir(), "harness-gate")
+	if err := os.WriteFile(gate, []byte("#!/bin/sh\nexec "+shq(os.Args[0])+" '-test.run=^TestLanerunHelperProcess$' -- \"$@\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	defer func(self func() ([]string, error), wsl []string) { diagSelf, diagWSL = self, wsl }(diagSelf, diagWSL)
+	diagSelf = func() ([]string, error) { return laneHelper(), nil }
+	diagWSL = []string{"sh", "-c", `shift 3; exec "$@"`, "wsl.exe"}
+	d := &lanediag{lane: "wsl", distro: "test", wslGate: gate, timeout: diagTimeout, passWithin: diagPassWithin, hold: diagHold,
+		lock: filepath.Join(t.TempDir(), "lanes.lock"), git: gitOut}
+	d.run = d.localDiagRun
+	var stdout, stderr bytes.Buffer
+	if code := d.attempt(context.Background(), record, "wsl", head, base, out, &stdout, &stderr); code != 0 || !strings.Contains(stdout.String(), verdictLoad) {
+		t.Fatalf("exit %d: %s%s", code, stdout.String(), stderr.String())
+	}
+	diag, err := os.ReadFile(filepath.Join(out, fmt.Sprintf("diag-wsl-%s-20261211T0811Z-a1-1.txt", headSHA[:7])))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"lanerun: hold 40m30s\n", "lanerun: acquired after ", "lanerun: hold 45m0s\n", "ok  \t" + diagPkg + "\t", "--- end of output ---\nexit: 0\n"} {
+		if !strings.Contains(string(diag), want) {
+			t.Errorf("diagnosis lacks %q:\n%s", want, diag)
+		}
+	}
+	if n := strings.Count(string(diag), "lanerun: exit 0\n"); n != 2 {
+		t.Errorf("diagnosis holds %d lanerun exit lines, want the supervisor's and the locked lanerun's:\n%s", n, diag)
+	}
+}
+
+// TestLanediagKeepsAnOrderDependentDeadlockOwn diagnoses the orderdep fixture,
+// whose TestB blocks unless TestA ran first, with real go test runs: replaying
+// the seed that ran TestB first times out again (own), and the seed that ran
+// TestA first passes (load), so only the seed differs between the outcomes.
+func TestLanediagKeepsAnOrderDependentDeadlockOwn(t *testing.T) {
+	if testing.Short() {
+		t.Skip("runs go test with a 20 s timeout")
+	}
+	fixture, err := filepath.Abs(filepath.Join("testdata", "lanediag", "orderdep"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	head, base := filepath.Join(root, "head"), filepath.Join(root, "base")
+	git := func(dir string, args ...string) string {
+		out, err := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.com"}, args...)...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	mod := filepath.Join(head, "src", "m")
+	if err := os.MkdirAll(filepath.Join(mod, "keep"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(mod, "keep", "keep.go"), []byte("package keep\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.CopyFS(mod, os.DirFS(fixture)); err != nil {
+		t.Fatal(err)
+	}
+	git(head, "init", "-q")
+	git(head, "add", "src/m/go.mod", "src/m/keep")
+	git(head, "commit", "-q", "-m", "base without the package")
+	baseSHA := git(head, "rev-parse", "HEAD")
+	git(head, "worktree", "add", "-q", "--detach", base, baseSHA)
+	git(head, "update-ref", "refs/remotes/origin/main", baseSHA)
+	git(head, "add", "-A")
+	git(head, "commit", "-q", "-m", "head adds the package")
+	headSHA := git(head, "rev-parse", "HEAD")
+
+	pkg := repoImportPrefix + "src/m/p"
+	var sBA, sAB string
+	for s := 1; s <= 20 && (sBA == "" || sAB == ""); s++ {
+		probe := exec.Command("go", "-C", mod, "test", "-v", "-count=1", fmt.Sprintf("-shuffle=%d", s), "./p")
+		probe.Env = append(os.Environ(), "GOWORK=off", "ORDERDEP_PROBE=1")
+		out, err := probe.CombinedOutput()
+		switch {
+		case err != nil:
+			t.Fatalf("probe -shuffle=%d: %v\n%s", s, err, out)
+		case strings.Contains(string(out), "orderdep: TestA ran first: false") && sBA == "":
+			sBA = fmt.Sprint(s)
+		case strings.Contains(string(out), "orderdep: TestA ran first: true") && sAB == "":
+			sAB = fmt.Sprint(s)
+		}
+	}
+	if sBA == "" || sAB == "" {
+		t.Fatalf("no seed for both orders in 1..20: s_ba %q s_ab %q", sBA, sAB)
+	}
+
+	t.Setenv(laneHelperEnv, "1")
+	defer func(self func() ([]string, error)) { diagSelf = self }(diagSelf)
+	diagSelf = func() ([]string, error) { return laneHelper(), nil }
+	for _, c := range []struct{ seed, class, verdict string }{{sBA, classOwn, verdictNot}, {sAB, classLoad, verdictLoad}} {
+		out := t.TempDir()
+		record := diagRecord(t, out, headSHA, "-test.shuffle "+c.seed, "panic: test timed out after 20s", "FAIL\t"+pkg+"\t20.1s", "FAIL", testGateFailed)
+		var stdout, stderr bytes.Buffer
+		code := run(context.Background(), []string{"lanediag", "--record", record, "--lane", "win", "--head", head, "--base", base, "--out", out,
+			"--lock", filepath.Join(t.TempDir(), "lanes.lock"), "--timeout", "20s", "--pass-within", "15s"}, &stdout, &stderr)
+		if code != 0 {
+			t.Fatalf("seed %s: exit %d: %s%s", c.seed, code, stdout.String(), stderr.String())
+		}
+		lines := readClass(t, filepath.Join(out, fmt.Sprintf("class-win-%s-20261211T0811Z-a1.txt", headSHA[:7])))
+		if want := "class " + pkg + " " + c.class; len(lines) != 3 || !strings.HasPrefix(lines[1], want) || lines[2] != c.verdict {
+			t.Errorf("seed %s: class file:\n%s\nwant %q and %s", c.seed, strings.Join(lines, "\n"), want, c.verdict)
+		}
+		same, err := os.ReadFile(filepath.Join(out, fmt.Sprintf("diag-win-%s-20261211T0811Z-a1-1.txt", headSHA[:7])))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := "-shuffle=" + c.seed + " -count=1 -timeout 20s ./p\n"; !strings.Contains(string(same), want) {
+			t.Errorf("seed %s: same-commit diagnosis lacks %q:\n%s", c.seed, want, same)
+		}
+		if timedOutAgain := strings.Contains(string(same), "panic: test timed out after 20s"); timedOutAgain != (c.class == classOwn) {
+			t.Errorf("seed %s: same-commit diagnosis timed out again: %t:\n%s", c.seed, timedOutAgain, same)
+		}
+	}
+}
+
+// fixtureOutput is the output section of the committed gate-record fixture name.
+func fixtureOutput(t *testing.T, name string) []string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join("testdata", "lanediag", name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.Split(strings.TrimSuffix(strings.ReplaceAll(string(b), "\r\n", "\n"), "\n"), "\n")
+}
+
+// TestLanediagClassesTheCommittedTwoTimeoutRecord (P-44 (4), (5), (6), (10))
+// classifies the committed fixture whose test gate timed out in stdio (seed
+// 1765432101) and then archtest (seed 1765432177), replaying each seed.
+func TestLanediagClassesTheCommittedTwoTimeoutRecord(t *testing.T) {
+	head, base, headSHA, _ := diagRepo(t)
+	const internal = repoImportPrefix + "src/harness/internal/"
+	stdio, archtest := internal+"connect/lsp/stdio", internal+"archtest"
+	fixture := fixtureOutput(t, "two-timeouts.txt")
+	third := func(pkg string) []string {
+		end := len(fixture) - 3
+		return append(append(slices.Clone(fixture[:end]), "--- FAIL: TestO", "FAIL\t"+pkg+"\t2.0s"), fixture[end:]...)
+	}
+	stdioAgain := ran("lanerun: exit 1", "panic: test timed out after 30m0s\nFAIL\t"+stdio+"\t1800.1s", 1800*time.Second)
+	stdioPasses := ran("lanerun: exit 0", "ok  \t"+stdio+"\t3.0s", 10*time.Second)
+	archtestPasses := ran("lanerun: exit 0", "ok  \t"+archtest+"\t300.0s", 300*time.Second)
+	stdioCmd := "test -tags= -race -shuffle=1765432101 -count=1 -timeout 30m0s ./internal/connect/lsp/stdio"
+	archtestCmd := "test -tags= -race -shuffle=1765432177 -count=1 -timeout 30m0s ./internal/archtest"
+	for _, c := range []struct {
+		name               string
+		output             []string
+		headRuns, baseRuns []diagResult
+		want               []string // class lines without their files, then the verdict
+		calls              []string
+	}{
+		{"one own timeout makes the run not load-interrupted", fixture, []diagResult{stdioAgain, archtestPasses}, []diagResult{passed},
+			[]string{"class " + stdio + " own", "class " + archtest + " load", verdictNot},
+			[]string{"head " + stdioCmd, "base " + stdioCmd, "head " + archtestCmd}},
+		{"a wait expiry on the first leaves the run undiagnosed", fixture, []diagResult{waitOver}, nil,
+			[]string{"class " + stdio + " undiagnosed", "class " + archtest + " undiagnosed", verdictUndiag},
+			[]string{"head " + stdioCmd}},
+		{"both load with a third failure outside the diff", third(repoImportPrefix + "src/m/o"), []diagResult{stdioPasses, archtestPasses}, nil,
+			[]string{"class " + stdio + " load", "class " + archtest + " load", verdictLoad}, nil},
+		{"both load with a third failure inside the diff", third(repoImportPrefix + "src/m/q"), []diagResult{stdioPasses, archtestPasses}, nil,
+			[]string{"class " + stdio + " load", "class " + archtest + " load", verdictNot}, nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			out := t.TempDir()
+			record := diagRecord(t, out, headSHA, c.output...)
+			var calls []string
+			d := fakeDiag(head, c.headRuns, c.baseRuns, &calls)
+			var stdout, stderr bytes.Buffer
+			if code := d.attempt(context.Background(), record, "win", head, base, out, &stdout, &stderr); code != 0 {
+				t.Fatalf("exit %d: %s", code, stderr.String())
+			}
+			var got []string
+			for _, l := range readClass(t, filepath.Join(out, fmt.Sprintf("class-win-%s-20261211T0811Z-a1.txt", headSHA[:7])))[1:] {
+				if f := strings.Fields(l); f[0] == "class" {
+					l = strings.Join(f[:3], " ")
+				}
+				got = append(got, l)
+			}
+			if !slices.Equal(got, c.want) {
+				t.Errorf("class file %q, want %q", got, c.want)
+			}
+			if c.calls != nil && !slices.Equal(calls, c.calls) {
+				t.Errorf("runs %q, want %q", calls, c.calls)
+			}
+			if code := checkIn(d, out, head).check(context.Background(), out, &stdout, &stderr); code != 0 {
+				t.Errorf("--check exit %d: %s", code, stderr.String())
+			}
+		})
+	}
+
+	// Committed-style files that claim more than their diagnoses give fail --check.
+	for _, c := range []struct{ name, file, from, to string }{
+		{"a same-commit command with another seed", "diag-win-%s-20261211T0811Z-a1-1.txt", "-shuffle=1765432101 ", "-shuffle=222 "},
+		{"a same-commit command with -shuffle=on for a record seed", "diag-win-%s-20261211T0811Z-a1-1.txt", "-shuffle=1765432101 ", "-shuffle=on "},
+		{"load-interrupted over an own class", "class-win-%s-20261211T0811Z-a1.txt", verdictNot, verdictLoad},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			out := t.TempDir()
+			record := diagRecord(t, out, headSHA, fixture...)
+			var calls []string
+			d := fakeDiag(head, []diagResult{stdioAgain, archtestPasses}, []diagResult{passed}, &calls)
+			var stdout, stderr bytes.Buffer
+			if code := d.attempt(context.Background(), record, "win", head, base, out, &stdout, &stderr); code != 0 {
+				t.Fatalf("exit %d: %s", code, stderr.String())
+			}
+			file := filepath.Join(out, fmt.Sprintf(c.file, headSHA[:7]))
+			b, err := os.ReadFile(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			body := string(b[:strings.LastIndex(strings.TrimSuffix(string(b), "\n"), "\n")+1])
+			if !strings.Contains(body, c.from) {
+				t.Fatalf("%s lacks %q:\n%s", c.file, c.from, body)
+			}
+			if err := os.Remove(file); err != nil {
+				t.Fatal(err)
+			}
+			if err := writeSealed(file, []byte(strings.Replace(body, c.from, c.to, 1))); err != nil {
+				t.Fatal(err)
+			}
+			stderr.Reset()
+			code := checkIn(d, out, head).check(context.Background(), out, &stdout, &stderr)
+			if code != 1 || !strings.Contains(stderr.String(), filepath.Base(file)) || strings.Contains(stderr.String(), " load ") {
+				t.Errorf("--check exit %d, want 1 naming %s:\n%s", code, filepath.Base(file), stderr.String())
 			}
 		})
 	}

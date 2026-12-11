@@ -1427,8 +1427,33 @@ attempt); 3 the bound (`lanediag: bound reached: <files>`): three attempts of th
 lane on the commit, counting undiagnosed class files, a load-interrupted current
 class file, and `lanerun-<lane>-<sha7>-<stamp>.txt` logs that were killed or not
 acquired. `--timeout`, `--pass-within`, `--hold` and `--lock` exist for tests.
-This build diagnoses the Windows lane only (`--lane wsl` exits 2); the WSL host
-and the order-dependence fixture follow.
+
+`--lane wsl` diagnoses a WSL record from Windows and needs `--wsl-gate <path of
+a harness-gate built in the distribution>` (else exit 2) and `--distro`
+(default `Ubuntu-24.04`). `--head` and `--base` are then paths inside that
+distribution (a clone whose `origin/main` must equal the one the record's lane
+used; lanediag runs git there through `wsl.exe`). Each diagnosis is the same
+Windows `lanerun` holding the shared lock, whose command is `wsl.exe -d <distro>
+-e bash -lc` running the distribution's `harness-gate lanerun --hold <hold minus
+min(5m, hold/10)> --end-on-stdin-eof --log <inner log>` over `env GOWORK=off go
+-C <module> test ...`, with the lane's PATH and `DSH_PYTHON`. The inner
+supervisor ends the tree inside the distribution before the Windows hold
+expires, and ends it when the Windows `lanerun` goes away. The `diag-` file
+holds the supervisor's log lines first and the Windows `lanerun`'s second; it
+is sealed only when both logs are (a missing inner log is sealed only when the
+Windows `lanerun` never acquired the lock).
+
+`testdata/lanediag/orderdep/` is a module of its own whose `TestB` waits for
+ever unless `TestA` ran first (`ORDERDEP_PROBE=1` prints the order instead).
+`TestLanediagKeepsAnOrderDependentDeadlockOwn` probes seeds for both orders,
+and with real `go test` runs under `lanerun` shows that replaying the seed
+that ran `TestB` first times out again (`own`, `run not-load-interrupted`)
+while the seed that ran `TestA` first passes (`load`).
+`testdata/lanediag/two-timeouts.txt` is the output of a test gate that timed
+out in `connect/lsp/stdio` and then `archtest`, each with its seed;
+`TestLanediagClassesTheCommittedTwoTimeoutRecord` classifies it with injected
+runs and shows that `--check` rejects a same-commit command with another seed
+or `-shuffle=on`, and a `run load-interrupted` over an `own` class.
 
 `harness-gate lanediag --check --out <runs dir>` recomputes every committed
 attempt instead of running one: each `diag-` and class file must be sealed;

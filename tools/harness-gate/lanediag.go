@@ -15,6 +15,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -260,6 +261,7 @@ func laneLogOutcome(lines []string) (code int, killed bool) {
 type lanediag struct {
 	timeout, passWithin, hold time.Duration
 	lock                      string
+	lane, distro, wslGate     string // the WSL lane's distribution and the Linux harness-gate inside it
 	run                       func(ctx context.Context, moduleDir string, goArgs []string, hold time.Duration) (diagResult, error)
 	git                       func(ctx context.Context, dir string, args ...string) (string, error)
 }
@@ -269,7 +271,89 @@ type lanediag struct {
 var (
 	diagSelf = func() ([]string, error) { exe, err := os.Executable(); return []string{exe}, err }
 	diagGo   = []string{"go"}
+	diagWSL  = []string{"wsl.exe"}
 )
+
+// diagWSLEnv is the environment the WSL lane's runner gives wsl.sh.
+const diagWSLEnv = `export PATH=/usr/local/go/bin:$PATH DSH_PYTHON=$HOME/opt/cpython-3.12.16/bin/python3`
+
+// shq quotes s for bash.
+func shq(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
+
+// mntPath is a Windows path as the WSL distribution sees it (C:\a\b is /mnt/c/a/b).
+func mntPath(p string) string {
+	if len(p) < 3 || p[1] != ':' {
+		return filepath.ToSlash(p)
+	}
+	return "/mnt/" + strings.ToLower(p[:1]) + strings.ReplaceAll(p[2:], `\`, "/")
+}
+
+// diagCommand is the command the lane-locked lanerun starts for one diagnosis.
+// On the WSL lane it is wsl.exe running the Linux supervisor (`lanerun` without
+// a lock, ending on standard input's end of file), whose log is innerLog, around
+// go test in the distribution (P-44 (2) (e), (3), (5)).
+func (d *lanediag) diagCommand(moduleDir string, goArgs []string, hold time.Duration, tmp string) (cmd []string, innerLog string) {
+	if d.lane != "wsl" {
+		return append(append(slices.Clone(diagGo), "-C", moduleDir), goArgs...), ""
+	}
+	innerLog = filepath.Join(tmp, "inner.log")
+	inner := hold - min(5*time.Minute, hold/10)
+	script := []string{diagWSLEnv, "&&", "exec", shq(d.wslGate), "lanerun", "--hold", inner.String(), "--end-on-stdin-eof", "--log", shq(mntPath(innerLog)), "--", "env", "GOWORK=off", "go", "-C", shq(moduleDir)}
+	for _, a := range goArgs {
+		script = append(script, shq(a))
+	}
+	return append(slices.Clone(diagWSL), "-d", d.distro, "-e", "bash", "-lc", strings.Join(script, " ")), innerLog
+}
+
+// laneLogLines is a lanerun log's lines without its sha256: line, and whether
+// the seal holds.
+func laneLogLines(b []byte) (lines []string, sealed bool) {
+	for _, l := range strings.Split(strings.TrimSuffix(string(b), "\n"), "\n") {
+		if l != "" && !strings.HasPrefix(l, "sha256: ") {
+			lines = append(lines, l)
+		}
+	}
+	return lines, checkSeal(b) == nil
+}
+
+// mergeLaneLogs joins the Linux supervisor's log (first, so its kill or exit is
+// the command's outcome) and the lane-locked lanerun's log. A missing inner log
+// is evidence only when the outer lanerun never started the command.
+func mergeLaneLogs(outer, inner []byte, innerErr error) ([]string, bool) {
+	o, sealed := laneLogLines(outer)
+	if innerErr != nil {
+		started := diagResult{lanerun: o}.acquired()
+		return o, sealed && !started
+	}
+	i, innerSealed := laneLogLines(inner)
+	return append(i, o...), sealed && innerSealed
+}
+
+// moduleDir is a module directory of worktree, in the lane's own path form.
+func (d *lanediag) moduleDir(worktree, module string) string {
+	if d.lane == "wsl" {
+		return path.Join(worktree, module)
+	}
+	return filepath.Join(worktree, filepath.FromSlash(module))
+}
+
+// local is a worktree path this process can read: a WSL path through \\wsl.localhost.
+func (d *lanediag) local(worktree string) string {
+	if d.lane == "wsl" && runtime.GOOS == "windows" {
+		return `\\wsl.localhost\` + d.distro + strings.ReplaceAll(worktree, "/", `\`)
+	}
+	return worktree
+}
+
+// wslGit runs git inside the WSL distribution.
+func (d *lanediag) wslGit(ctx context.Context, dir string, args ...string) (string, error) {
+	cmd := append(slices.Clone(diagWSL), "-d", d.distro, "-e", "git", "-C", dir)
+	out, err := exec.CommandContext(ctx, cmd[0], append(cmd[1:], args...)...).Output()
+	if err != nil {
+		return "", fmt.Errorf("wsl git -C %s %s: %w", dir, strings.Join(args, " "), err)
+	}
+	return strings.TrimSpace(string(out)), nil
+}
 
 // localDiagRun runs go with goArgs in moduleDir under `harness-gate lanerun`
 // with the lane lock, as the Windows lane's diagnosis does (P-44 (3), (5)).
@@ -285,7 +369,8 @@ func (d *lanediag) localDiagRun(ctx context.Context, moduleDir string, goArgs []
 	defer os.RemoveAll(tmp)
 	log := filepath.Join(tmp, "lanerun.log")
 	args := append(slices.Clone(self[1:]), "lanerun", "--lock", d.lock, "--wait", diagLockWait.String(), "--hold", hold.String(), "--log", log, "--")
-	args = append(append(append(args, diagGo...), "-C", moduleDir), goArgs...)
+	command, innerLog := d.diagCommand(moduleDir, goArgs, hold, tmp)
+	args = append(args, command...)
 	cmd := exec.CommandContext(ctx, self[0], args...)
 	cmd.Env = append(os.Environ(), "GOWORK=off")
 	var out bytes.Buffer
@@ -304,12 +389,12 @@ func (d *lanediag) localDiagRun(ctx context.Context, moduleDir string, goArgs []
 	if err != nil {
 		return res, nil // no log: not sealed, so broken
 	}
-	res.sealed = checkSeal(b) == nil
-	for _, l := range strings.Split(strings.TrimSuffix(string(b), "\n"), "\n") {
-		if !strings.HasPrefix(l, "sha256: ") {
-			res.lanerun = append(res.lanerun, l)
-		}
+	if innerLog == "" {
+		res.lanerun, res.sealed = laneLogLines(b)
+		return res, nil
 	}
+	inner, innerErr := os.ReadFile(innerLog)
+	res.lanerun, res.sealed = mergeLaneLogs(b, inner, innerErr)
 	return res, nil
 }
 
@@ -391,6 +476,8 @@ func runLanediag(ctx context.Context, args []string, stdout, stderr io.Writer) i
 	flags.DurationVar(&d.passWithin, "pass-within", diagPassWithin, "test only: the longest same-commit pass that is load")
 	flags.DurationVar(&d.hold, "hold", diagHold, "test only: lanerun's --hold for a diagnosis")
 	flags.StringVar(&d.lock, "lock", diagLock, "test only: the lane lock")
+	flags.StringVar(&d.distro, "distro", "Ubuntu-24.04", "--lane wsl: the WSL distribution of the lane")
+	flags.StringVar(&d.wslGate, "wsl-gate", "", "--lane wsl: the Linux harness-gate binary inside the distribution")
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
@@ -405,9 +492,15 @@ func runLanediag(ctx context.Context, args []string, stdout, stderr io.Writer) i
 		fmt.Fprintln(stderr, "usage: harness-gate lanediag --record <gate record> --lane win|wsl --head <worktree> --base <worktree> --out <runs dir>")
 		return 2
 	}
+	d.lane = *lane
 	if *lane == "wsl" {
-		fmt.Fprintln(stderr, "harness-gate lanediag: --lane wsl runs inside the distribution and is not supported by this build yet")
-		return 2
+		// --head and --base are worktrees inside the distribution; each diagnosis
+		// still takes the Windows lane lock (P-44 (3)).
+		if d.wslGate == "" {
+			fmt.Fprintln(stderr, "harness-gate lanediag: --lane wsl needs --wsl-gate <Linux harness-gate binary>")
+			return 2
+		}
+		d.git = d.wslGit
 	}
 	return d.attempt(ctx, *record, *lane, *head, *base, *out, stdout, stderr)
 }
@@ -506,13 +599,13 @@ func (d *lanediag) attempt(ctx context.Context, record, lane, head, base, out st
 // diagnose classes one package timeout (P-44 (5) (a), (b)) and returns its class
 // ("" when lanerun's lock or tree failed) and the diagnosis files it wrote.
 func (d *lanediag) diagnose(ctx context.Context, r gateRecord, t pkgResult, n, k int, head, base, baseSHA, out string) (string, []string, error) {
-	module, pkg, err := moduleOf(head, t.path)
+	module, pkg, err := moduleOf(d.local(head), t.path)
 	if err != nil {
 		return "", nil, err
 	}
 	var files []string
 	runOne := func(worktree, shuffle, baseLine, suffix string) (diagResult, int, bool, bool, error) {
-		moduleDir := filepath.Join(worktree, filepath.FromSlash(module))
+		moduleDir := d.moduleDir(worktree, module)
 		goArgs := []string{"test", "-tags=", "-race", "-shuffle=" + shuffle, "-count=1", "-timeout", d.timeout.String(), pkg}
 		res, err := d.run(ctx, moduleDir, goArgs, d.hold)
 		if err != nil {
