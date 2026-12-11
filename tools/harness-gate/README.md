@@ -1429,8 +1429,12 @@ Exits: 0 the class file was written (its verdict printed); 1 an error or a stop;
 final verdict (`lanediag: verdict final:`; only `run undiagnosed` takes another
 attempt); 3 the bound (`lanediag: bound reached: <files>`): three attempts of the
 lane on the commit, counting undiagnosed class files, a load-interrupted current
-class file, and `lanerun-<lane>-<sha7>-<stamp>.txt` logs that were killed or not
-acquired. `--timeout`, `--pass-within`, `--hold` and `--lock` exist for tests.
+class file, and `lanerun-<lane>-<sha7>-<stamp>.txt` logs whose outcome (the
+first `lanerun:` outcome line) is 122 killed, including a WSL supervisor's 122
+the Windows `lanerun` passed on as `lanerun: exit 122`, or 121 not acquired. A
+WSL lane run also leaves the Linux supervisor's log,
+`lanerun-wsl-<sha7>-<stamp>-inner.txt`; it is the same attempt and never counts
+again. `--timeout`, `--pass-within`, `--hold` and `--lock` exist for tests.
 
 `--lane wsl` diagnoses a WSL record from Windows and needs `--wsl-gate <path of
 a harness-gate built in the distribution>` (else exit 2) and `--distro`
@@ -1470,14 +1474,18 @@ follows from those files by the rules above (with the default `--timeout` and
 `base:` of a merge-base diagnosis (else `git merge-base origin/main <commit>`);
 each classed `diag-` file's lanerun logs name one outcome (both lanerun of a
 WSL diagnosis agree), never a lock error or a tree not emptied, and its
-`exit:` line is that outcome; no package after a wait expiry has a `diag-`
-file; every `lanerun-*.txt` log is sealed; every gate record stamped from
+`exit:` line is that outcome; a WSL diagnosis whose Windows `lanerun` acquired
+the lock holds both layers, each with one outcome; no package after a wait
+expiry has a `diag-` file; every `lanerun-*.txt` log is sealed, each `-inner`
+log has its Windows `lanerun` log of the same stamp, and a WSL lane's Windows
+`lanerun` log that acquired the lock has its `-inner` log; every gate record stamped from
 `20261211T0811Z` on (the first run lanediag classifies) whose test gate failed
 with timeouts has a class file; no lane on a commit has more than three
-attempts; and, ordering that lane's records and lanerun logs by their stamps,
-`diag-` files by `started:` and class files after their last diagnosis,
-nothing comes after its third attempt or after a lock error or tree not
-emptied. Exit 0 prints
+attempts; and, ordering only that lane's and commit's records and lanerun
+logs (both layers) by their stamps, `diag-` files by `started:` and class
+files after their last diagnosis, nothing comes after its third attempt or
+after a lock error or tree not emptied in any layer (a supervisor's exit 0
+followed by the Windows `lanerun`'s tree not emptied is still terminal). Exit 0 prints
 `lanediag: check: N records, every class recomputes`; exit 1 prints one
 `lanediag: check:` line for each failure; 2 is a usage error.
 

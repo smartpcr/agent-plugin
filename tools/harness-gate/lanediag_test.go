@@ -255,6 +255,10 @@ func TestLanediagStopsOnALockOrTreeError(t *testing.T) {
 		"tree not emptied":                  notEmpty,
 		"an unsealed log saying exit 0":     with(passed, func(r *diagResult) { r.sealed = false }),
 		"exit 0 in the log, lanerun exit 2": with(passed, func(r *diagResult) { r.exit = laneExitLog }),
+		"the supervisor's exit 0, then the Windows lanerun's tree not emptied": with(passed, func(r *diagResult) {
+			r.lanerun = []string{"lanerun: hold 44m0s", "lanerun: exit 0", "lanerun: lock x", "lanerun: acquired after 0.0 s", "lanerun: tree not emptied: [7]", "lanerun: exit 123"}
+			r.exit = laneExitNotEmptied
+		}),
 	} {
 		t.Run(name, func(t *testing.T) {
 			head, base, headSHA, _ := diagRepo(t)
@@ -272,7 +276,7 @@ func TestLanediagStopsOnALockOrTreeError(t *testing.T) {
 			// A tree not emptied ends the lane on the commit for good (P-44 (7)).
 			stderr.Reset()
 			code = fakeDiag(head, []diagResult{passed}, nil, &calls).attempt(context.Background(), record, "win", head, base, out, &stdout, &stderr)
-			if stop := run.lanerun[len(run.lanerun)-1] == notEmpty.lanerun[len(notEmpty.lanerun)-1]; stop != (code == 3 && strings.Contains(stderr.String(), "lanediag: stopped for good: diag-win-")) {
+			if stop := slices.ContainsFunc(run.lanerun, func(l string) bool { return strings.HasPrefix(l, "lanerun: tree not emptied") }); stop != (code == 3 && strings.Contains(stderr.String(), "lanediag: stopped for good: diag-win-")) {
 				t.Errorf("attempt after the stop: exit %d, stderr %s", code, stderr.String())
 			}
 		})
@@ -374,6 +378,50 @@ func TestLanediagNumbersAttemptsAndKeepsItsBound(t *testing.T) {
 	// Two undiagnosed attempts and a load-interrupted current class are three.
 	if code, msg := attempt(passed); code != 3 || !strings.Contains(msg, "-a3.txt") {
 		t.Errorf("after the third attempt: %d %s", code, msg)
+	}
+}
+
+// TestLanediagCountsAPropagatedExit122 (P-44 (7)): the Windows lanerun log of a
+// WSL run whose Linux supervisor hit its deadline says `lanerun: exit 122`, not
+// `killed at`; three such logs are three attempts.
+func TestLanediagCountsAPropagatedExit122(t *testing.T) {
+	head, base, headSHA, _ := diagRepo(t)
+	out := t.TempDir()
+	record := diagRecord(t, out, headSHA, append(timedOut(diagPkg, "1"), testGateFailed)...)
+	for _, at := range []string{"0100", "0200", "0300"} {
+		if err := writeSealed(filepath.Join(out, fmt.Sprintf("lanerun-win-%s-20261211T%sZ.txt", headSHA[:7], at)), []byte("lanerun: lock x\nlanerun: acquired after 0.0 s\nlanerun: hold 240m0s\nlanerun: exit 122\n")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var calls []string
+	var stdout, stderr bytes.Buffer
+	if code := fakeDiag(head, []diagResult{passed}, nil, &calls).attempt(context.Background(), record, "win", head, base, out, &stdout, &stderr); code != 3 || len(calls) != 0 || !strings.Contains(stderr.String(), "lanediag: bound reached: ") {
+		t.Errorf("exit %d, runs %q, stderr %s", code, calls, stderr.String())
+	}
+}
+
+// TestLanediagWSLDiagnosisNeedsBothLogs (P-44 (2) (e), (3)): a WSL diagnosis
+// whose Windows lanerun acquired the lock is evidence only with the Linux
+// supervisor's log too; one that never acquired it needs none.
+func TestLanediagWSLDiagnosisNeedsBothLogs(t *testing.T) {
+	outer := []string{"lanerun: lock x", "lanerun: acquired after 0.0 s", "lanerun: hold 45m0s", "lanerun: exit 0"}
+	for _, c := range []struct {
+		name    string
+		lane    string
+		lanerun []string
+		exit    string
+		ok      bool
+	}{
+		{"both logs", "wsl", append([]string{"lanerun: hold 44m0s", "lanerun: exit 0"}, outer...), "0", true},
+		{"the outer log only", "wsl", outer, "0", false},
+		{"an inner log with no outcome", "wsl", append([]string{"lanerun: hold 44m0s"}, outer...), "0", false},
+		{"never acquired", "wsl", []string{"lanerun: lock x", "lanerun: not acquired within 480m0s"}, "121", true},
+		{"the Windows lane", "win", outer, "0", true},
+	} {
+		err := checkDiagOutcome(c.lane, diagFile{lanerun: c.lanerun, field: map[string]string{"exit": c.exit}})
+		if (err == nil) != c.ok {
+			t.Errorf("%s: %v", c.name, err)
+		}
 	}
 }
 
@@ -483,6 +531,45 @@ func TestLanediagCheckRecomputesEveryClass(t *testing.T) {
 				t.Fatal(err)
 			}
 		}, fmt.Sprintf("win-%s-20261211T0811Z.txt: after lanerun-win-%s-20261211T0700Z.txt", sha7, sha7)},
+		{"another lane's or commit's third attempt stops nothing", func(t *testing.T, out string) {
+			for _, at := range []string{"0100", "0200", "0300"} {
+				for _, n := range []string{"lanerun-wsl-" + sha7, "lanerun-win-1234567"} {
+					if err := writeSealed(filepath.Join(out, fmt.Sprintf("%s-20261211T%sZ.txt", n, at)), []byte("lanerun: killed at hold deadline 240m0s\nlanerun: exit 122\n")); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+		}, ""},
+		{"an unsealed inner log", func(t *testing.T, out string) {
+			if err := writeSealed(filepath.Join(out, fmt.Sprintf("lanerun-wsl-%s-20261211T0700Z.txt", sha7)), []byte("lanerun: lock x\nlanerun: acquired after 0.0 s\nlanerun: exit 0\n")); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(out, fmt.Sprintf("lanerun-wsl-%s-20261211T0700Z-inner.txt", sha7)), []byte("lanerun: exit 0\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}, "-inner.txt: no sha256: line"},
+		{"an inner log with no outer log", func(t *testing.T, out string) {
+			if err := writeSealed(filepath.Join(out, fmt.Sprintf("lanerun-wsl-%s-20261211T0700Z-inner.txt", sha7)), []byte("lanerun: exit 0\n")); err != nil {
+				t.Fatal(err)
+			}
+		}, "no outer lanerun log"},
+		{"a started WSL run with no inner log", func(t *testing.T, out string) {
+			if err := writeSealed(filepath.Join(out, fmt.Sprintf("lanerun-wsl-%s-20261211T0700Z.txt", sha7)), []byte("lanerun: lock x\nlanerun: acquired after 0.0 s\nlanerun: exit 0\n")); err != nil {
+				t.Fatal(err)
+			}
+		}, "there is no inner log"},
+		{"a run after an inner tree not emptied", func(t *testing.T, out string) {
+			if err := writeSealed(filepath.Join(out, fmt.Sprintf("lanerun-wsl-%s-20261211T0700Z.txt", sha7)), []byte("lanerun: lock x\nlanerun: acquired after 0.0 s\nlanerun: exit 0\n")); err != nil {
+				t.Fatal(err)
+			}
+			if err := writeSealed(filepath.Join(out, fmt.Sprintf("lanerun-wsl-%s-20261211T0700Z-inner.txt", sha7)), []byte("lanerun: hold 235m0s\nlanerun: tree not emptied: [9]\nlanerun: exit 123\n")); err != nil {
+				t.Fatal(err)
+			}
+			body := "commit: " + headSHA + "\n--- output ---\nharness-gate: PASSED all 14 gates\n--- end of output ---\nexit: 0\n"
+			if err := writeSealed(filepath.Join(out, fmt.Sprintf("wsl-%s-20261211T0900Z.txt", sha7)), []byte(body)); err != nil {
+				t.Fatal(err)
+			}
+		}, fmt.Sprintf("wsl-%s-20261211T0900Z.txt: after lanerun-wsl-%s-20261211T0700Z-inner.txt", sha7, sha7)},
 		{"a run after the third attempt", func(t *testing.T, out string) {
 			for _, at := range []string{"0100", "0200", "0300"} {
 				if err := writeSealed(filepath.Join(out, fmt.Sprintf("lanerun-win-%s-20261211T%sZ.txt", sha7, at)), []byte("lanerun: killed at hold deadline 240m0s\nlanerun: exit 122\n")); err != nil {

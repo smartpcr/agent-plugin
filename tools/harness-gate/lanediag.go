@@ -48,9 +48,8 @@ const (
 var (
 	gateRecordName = regexp.MustCompile(`^(win|wsl)-([0-9a-f]{7})-(\d{8}T\d{4}Z)\.txt$`)
 	classFileName  = regexp.MustCompile(`^class-(win|wsl)-([0-9a-f]{7})-(\d{8}T\d{4}Z)-a(\d+)\.txt$`)
-	laneLogName    = regexp.MustCompile(`^lanerun-(win|wsl)-([0-9a-f]{7})-(\d{8}T\d{4}Z)\.txt$`)
+	laneLogName    = regexp.MustCompile(`^lanerun-(win|wsl)-([0-9a-f]{7})-(\d{8}T\d{4}Z)(-inner)?\.txt$`) // -inner: the WSL lane's Linux supervisor
 	pkgResultLine  = regexp.MustCompile(`^(ok|FAIL|\?) *\t(\S+)(.*)$`)
-	laneAttemptLog = regexp.MustCompile(`(?m)^lanerun: (killed at |killed on interrupt|not acquired within )`)
 )
 
 // pkgResult is one go test package result line (`ok`, `FAIL` or `?`) with the
@@ -194,12 +193,15 @@ func laneAttempts(dir, lane, sha7 string) (attempts []string, current map[string
 			if n, _ := strconv.Atoi(m[4]); n > current[m[3]] {
 				current[m[3]], verdicts[m[3]] = n, v
 			}
-		} else if m := laneLogName.FindStringSubmatch(name); m != nil && m[1] == lane && m[2] == sha7 {
+		} else if m := laneLogName.FindStringSubmatch(name); m != nil && m[1] == lane && m[2] == sha7 && m[4] == "" {
+			// The lane's own (lock-holding) lanerun log; an -inner log is the same
+			// run seen from inside the distribution and never counts twice.
 			b, err := os.ReadFile(filepath.Join(dir, name))
 			if err != nil {
 				return nil, nil, err
 			}
-			if laneAttemptLog.Match(b) { // exit 122 or 121
+			lines, _ := laneLogLines(b)
+			if code, _ := laneLogOutcome(lines); code == laneExitKilled || code == laneExitNotAcquired {
 				attempts = append(attempts, name)
 			}
 		}
@@ -766,7 +768,7 @@ func (d *lanediag) checkClass(out string, r gateRecord, t pkgResult, n int, base
 		if !strings.Contains(f.field["command"]+" ", " -shuffle="+shuffle+" ") {
 			return "", fmt.Errorf("%s: command %q does not hold -shuffle=%s", name, f.field["command"], shuffle)
 		}
-		if err := checkDiagOutcome(f); err != nil {
+		if err := checkDiagOutcome(r.lane, f); err != nil {
 			return "", fmt.Errorf("%s: %w", name, err)
 		}
 		dfs = append(dfs, f)
@@ -907,6 +909,7 @@ func (d *lanediag) check(ctx context.Context, out string, stdout, stderr io.Writ
 		}
 		if lm != nil {
 			commits[[2]string{lm[1], lm[2]}] = true
+			bad = append(bad, checkLaneLogPair(out, name, lm, b)...)
 		} else if cm != nil {
 			n, _ := strconv.Atoi(cm[4])
 			k := key{cm[1], cm[2], cm[3]}
@@ -980,7 +983,17 @@ func laneOutcomes(lines []string) []int {
 // its lanerun logs name one outcome, agreeing between both lanerun of a WSL
 // diagnosis, that is not a lock error or a tree not emptied, and its exit: line
 // is that outcome (P-44 (2), (5) (c)).
-func checkDiagOutcome(f diagFile) error {
+//
+// A WSL diagnosis whose Windows lanerun acquired the lock started the command
+// under the Linux supervisor, so it must hold both logs: the supervisor's lines
+// before the Windows lanerun's `lanerun: lock` line, each with one outcome.
+func checkDiagOutcome(lane string, f diagFile) error {
+	if lane == "wsl" && (diagResult{lanerun: f.lanerun}).acquired() {
+		i := slices.IndexFunc(f.lanerun, func(l string) bool { return strings.HasPrefix(l, "lanerun: lock ") })
+		if i <= 0 || len(laneOutcomes(f.lanerun[:i])) != 1 || len(laneOutcomes(f.lanerun[i:])) != 1 {
+			return fmt.Errorf("a started WSL diagnosis needs the Linux supervisor's log and the Windows lanerun's, each with one outcome")
+		}
+	}
 	codes := laneOutcomes(f.lanerun)
 	code, killed := laneLogOutcome(f.lanerun)
 	switch {
@@ -1028,11 +1041,23 @@ func laneTerminal(dir, lane, sha7 string) ([]string, error) {
 		} else {
 			continue
 		}
-		if code, _ := laneLogOutcome(lines); code == laneExitSetup || code == laneExitNotEmptied {
+		if terminalOutcome(lines) {
 			term = append(term, name)
 		}
 	}
 	return term, nil
+}
+
+// terminalOutcome reports a lock error or a tree not emptied in any lanerun
+// layer of lines (a WSL diagnosis holds the supervisor's and the Windows
+// lanerun's), or lines that name no outcome at all.
+func terminalOutcome(lines []string) bool {
+	code, _ := laneLogOutcome(lines)
+	return code == laneExitSetup || code == laneExitNotEmptied ||
+		slices.ContainsFunc(laneOutcomes(lines), func(c int) bool { return c == laneExitSetup || c == laneExitNotEmptied }) ||
+		slices.ContainsFunc(lines, func(l string) bool {
+			return strings.HasPrefix(l, "lanerun: lock error") || strings.HasPrefix(l, "lanerun: tree not emptied")
+		})
 }
 
 // diagFrom is the stamp of the first lane run whose package timeouts P-44 (5)
@@ -1065,7 +1090,7 @@ func checkChronology(dir, lane, sha7 string, names []string) []string {
 	var events []laneEvent
 	started := map[string]time.Time{} // the latest diagnosis start of each attempt
 	for _, name := range names {
-		if m := diagFileName.FindStringSubmatch(name); m != nil {
+		if m := diagFileName.FindStringSubmatch(name); m != nil && m[1] == lane && m[2] == sha7 {
 			f, err := readDiagFile(filepath.Join(dir, name))
 			if err != nil {
 				bad = append(bad, err.Error())
@@ -1084,14 +1109,14 @@ func checkChronology(dir, lane, sha7 string, names []string) []string {
 	}
 	for _, name := range names {
 		var at time.Time
-		if m := classFileName.FindStringSubmatch(name); m != nil {
+		if m := classFileName.FindStringSubmatch(name); m != nil && m[1] == lane && m[2] == sha7 {
 			at, _ = time.Parse(stampLayout, m[3]) // an undiagnosed attempt: its record's start
 			if d := started[m[3]+"-a"+m[4]]; d.After(at) {
 				at = d.Add(time.Nanosecond) // written after its last diagnosis
 			}
-		} else if m := gateRecordName.FindStringSubmatch(name); m != nil {
+		} else if m := gateRecordName.FindStringSubmatch(name); m != nil && m[1] == lane && m[2] == sha7 {
 			at, _ = time.Parse(stampLayout, m[3])
-		} else if m := laneLogName.FindStringSubmatch(name); m != nil {
+		} else if m := laneLogName.FindStringSubmatch(name); m != nil && m[1] == lane && m[2] == sha7 {
 			at, _ = time.Parse(stampLayout, m[3])
 		} else {
 			continue
@@ -1114,4 +1139,25 @@ func checkChronology(dir, lane, sha7 string, names []string) []string {
 		}
 	}
 	return bad
+}
+
+// checkLaneLogPair checks that a WSL lane run's two lanerun logs belong
+// together (P-44 (2) (e), (10)): an -inner log (the Linux supervisor's) has the
+// lane-locked Windows lanerun log of the same stamp beside it, and a Windows
+// lanerun log of the WSL lane that started its command has its -inner log.
+func checkLaneLogPair(dir, name string, m []string, b []byte) []string {
+	outer := fmt.Sprintf("lanerun-%s-%s-%s.txt", m[1], m[2], m[3])
+	inner := fmt.Sprintf("lanerun-%s-%s-%s-inner.txt", m[1], m[2], m[3])
+	exists := func(n string) bool { _, err := os.Stat(filepath.Join(dir, n)); return err == nil }
+	switch {
+	case m[4] != "" && m[1] != "wsl":
+		return []string{fmt.Sprintf("%s: an -inner log belongs to the WSL lane only", name)}
+	case m[4] != "" && !exists(outer):
+		return []string{fmt.Sprintf("%s: no outer lanerun log %s", name, outer)}
+	case m[4] == "" && m[1] == "wsl":
+		if lines, _ := laneLogLines(b); (diagResult{lanerun: lines}).acquired() && !exists(inner) {
+			return []string{fmt.Sprintf("%s: the WSL lane started its command and there is no inner log %s", name, inner)}
+		}
+	}
+	return nil
 }
