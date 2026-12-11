@@ -28,12 +28,22 @@ func supervisorHelper(args ...string) []string {
 // TestSupervisorHelperProcess is the supervised command: "detach <pid file>
 // exit|block" starts a sleeper in a session of its own (setsid, as
 // subprocesstest/detach_unix.go does), writes its PID, then exits 0 at once or
-// blocks.
+// blocks; "lockdir <dir> exit|block" makes dir read-only, then exits 0 or blocks.
 func TestSupervisorHelperProcess(t *testing.T) {
 	if os.Getenv(supervisorHelperEnv) != "1" {
 		t.Skip("helper process of the supervisor tests")
 	}
 	args := os.Args[slices.Index(os.Args, "--")+1:]
+	if args[0] == "lockdir" {
+		if os.Chmod(args[1], 0o555) != nil {
+			os.Exit(3)
+		}
+		if args[2] == "exit" {
+			os.Exit(0)
+		}
+		<-time.After(10 * time.Minute)
+		os.Exit(0)
+	}
 	if args[0] != "detach" {
 		os.Exit(4)
 	}
@@ -201,6 +211,80 @@ func TestSupervisorKillsOnlyMatchingLeftovers(t *testing.T) {
 	}
 	if exists(marker) {
 		t.Error("the command ran after a set-up error")
+	}
+}
+
+// stateDir is a directory for the tree-state file that the helper may make
+// read-only; it is made writable again before t.TempDir is removed.
+func stateDir(t *testing.T) string {
+	t.Helper()
+	if os.Geteuid() == 0 {
+		t.Skip("root writes into a read-only directory")
+	}
+	d := filepath.Join(t.TempDir(), "state")
+	if err := os.Mkdir(d, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(d, 0o755) })
+	return d
+}
+
+// TestSupervisorStopsWhenItCannotTrackTheTree (P-44 (2) (e)): once the
+// tree-state file cannot be rewritten, the supervisor stops the command at once
+// (not at the hold deadline), sweeps it and fails with 120, not 122.
+func TestSupervisorStopsWhenItCannotTrackTheTree(t *testing.T) {
+	sd := stateDir(t)
+	log := filepath.Join(filepath.Dir(sd), "log")
+	start := time.Now()
+	cmd := startSupervisor(t, log, nil, append([]string{"--hold", "10m", "--tree-state", filepath.Join(sd, "state"), "--"}, supervisorHelper("lockdir", sd, "block")...)...)
+	code, out := supervisorResult(t, cmd, log)
+	if code != laneExitSetup || !strings.Contains(out, "lanerun: killed on tree-state error\n") || !strings.Contains(out, "lanerun: tree-state error: ") || !strings.Contains(out, "lanerun: swept 1 processes\n") {
+		t.Errorf("exit %d, want 120 after sweeping the command on a tree-state error:\n%s", code, out)
+	}
+	if strings.Contains(out, "lanerun: exit ") {
+		t.Errorf("the log reports the command's exit as the outcome:\n%s", out)
+	}
+	if d := time.Since(start); d > time.Minute {
+		t.Errorf("the supervisor ended after %s, want a stop well before the hold deadline", d)
+	}
+}
+
+// TestSupervisorFailsWhenItCannotClearTheState (P-44 (2) (e)): a command that
+// exits 0 does not make the run pass when the tree-state file cannot be
+// rewritten or emptied afterwards.
+func TestSupervisorFailsWhenItCannotClearTheState(t *testing.T) {
+	sd := stateDir(t)
+	log := filepath.Join(filepath.Dir(sd), "log")
+	cmd := startSupervisor(t, log, nil, append([]string{"--hold", "60s", "--tree-state", filepath.Join(sd, "state"), "--"}, supervisorHelper("lockdir", sd, "exit")...)...)
+	code, out := supervisorResult(t, cmd, log)
+	if code != laneExitSetup || !strings.Contains(out, "lanerun: tree-state error: ") || strings.Contains(out, "lanerun: exit 0\n") {
+		t.Errorf("exit %d, want 120 when the tree state cannot be cleared:\n%s", code, out)
+	}
+}
+
+// TestSupervisedExitOrder: a tree not emptied outranks a tree-state error, which
+// outranks a stop, which outranks the command's own exit.
+func TestSupervisedExitOrder(t *testing.T) {
+	bad := errors.New("read-only")
+	for _, c := range []struct {
+		left     []int
+		stateErr error
+		stopped  bool
+		code     int
+		want     int
+	}{
+		{[]int{7}, bad, true, 0, laneExitNotEmptied},
+		{[]int{-1}, nil, false, 0, laneExitNotEmptied},
+		{nil, bad, true, 0, laneExitSetup},
+		{nil, bad, false, 0, laneExitSetup},
+		{nil, bad, false, 1, laneExitSetup},
+		{nil, nil, true, 0, laneExitKilled},
+		{nil, nil, false, 0, 0},
+		{nil, nil, false, 137, 137},
+	} {
+		if got := supervisedExit(c.left, c.stateErr, c.stopped, c.code); got != c.want {
+			t.Errorf("supervisedExit(%v, %v, %v, %d) = %d, want %d", c.left, c.stateErr, c.stopped, c.code, got, c.want)
+		}
 	}
 }
 

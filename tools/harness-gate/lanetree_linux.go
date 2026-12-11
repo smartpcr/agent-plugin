@@ -326,18 +326,22 @@ func superviseLane(ctx context.Context, l *laneLog, sup laneSupervisor, command 
 			}
 		}
 	}
-	trackErr := false
-	track := func() {
+	// A tree the state file no longer lists could outlive a killed supervisor, so
+	// the first tracking error stops the command; the run then fails (120).
+	var stateErr error
+	const stateStop = "lanerun: killed on tree-state error"
+	track := func() string {
 		ds, err := descendants(self)
 		if err == nil {
 			err = writeTreeState(state, ds)
 		}
-		if err != nil && !trackErr {
-			trackErr = true
-			l.printf("lanerun: tree-state: %v", err)
+		if err != nil {
+			stateErr = err
+			return stateStop
 		}
+		return ""
 	}
-	track()
+	stopped := track()
 	eof := make(chan struct{})
 	if sup.endOnEOF {
 		go func() { _, _ = io.Copy(io.Discard, os.Stdin); close(eof) }()
@@ -346,7 +350,6 @@ func superviseLane(ctx context.Context, l *laneLog, sup laneSupervisor, command 
 	defer deadline.Stop()
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
-	stopped := ""
 	for stopped == "" {
 		if reap(); exited {
 			break
@@ -354,7 +357,7 @@ func superviseLane(ctx context.Context, l *laneLog, sup laneSupervisor, command 
 		select {
 		case <-children:
 		case <-tick.C:
-			track()
+			stopped = track()
 		case <-deadline.C:
 			stopped = fmt.Sprintf("lanerun: killed at hold deadline %s", sup.hold)
 		case <-eof:
@@ -366,8 +369,8 @@ func superviseLane(ctx context.Context, l *laneLog, sup laneSupervisor, command 
 	swept, left, sweepErr := sweepTree(self, reap, laneKillWait)
 	outDone()
 	errDone()
-	if err := writeTreeState(state, nil); err != nil {
-		l.printf("lanerun: tree-state: %v", err)
+	if err := writeTreeState(state, nil); err != nil && stateErr == nil {
+		stateErr = err
 	}
 	l.printf("lanerun: swept %d processes", swept)
 	if sweepErr != nil {
@@ -375,17 +378,35 @@ func superviseLane(ctx context.Context, l *laneLog, sup laneSupervisor, command 
 	}
 	if len(left) > 0 {
 		l.printf("lanerun: tree not emptied: %v", left)
-		return laneExitNotEmptied
+	}
+	if stateErr != nil {
+		l.printf("lanerun: tree-state error: %v", stateErr)
 	}
 	if stopped != "" {
 		l.printf("%s", stopped)
-		return laneExitKilled
 	}
 	code := status.ExitStatus()
 	if status.Signaled() {
 		code = 128 + int(status.Signal())
 	}
-	l.printf("lanerun: exit %d", code)
+	if stopped == "" && len(left) == 0 && stateErr == nil {
+		l.printf("lanerun: exit %d", code)
+	}
+	return supervisedExit(left, stateErr, stopped != "", code)
+}
+
+// supervisedExit is the supervisor's outcome, most serious first: a tree not
+// emptied (123), a tree state it could not keep or clear (120), a stop at the
+// hold deadline, end of input or an interrupt (122), else the command's exit.
+func supervisedExit(left []int, stateErr error, stopped bool, code int) int {
+	switch {
+	case len(left) > 0:
+		return laneExitNotEmptied
+	case stateErr != nil:
+		return laneExitSetup
+	case stopped:
+		return laneExitKilled
+	}
 	return code
 }
 

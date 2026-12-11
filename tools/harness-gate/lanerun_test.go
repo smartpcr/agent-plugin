@@ -27,7 +27,8 @@ func laneHelper(args ...string) []string {
 }
 
 // TestLanerunHelperProcess is the child of the lanerun tests: "marker <file>"
-// writes the file, "exit <n>" exits n, "grandchild <pid file>" starts a sleeping
+// writes the file, "exit <n>" exits n, "say <line> <n>" prints the line and exits
+// n, "grandchild <pid file>" starts a sleeping
 // grandchild, writes its PID and blocks, "sleep" blocks for 10 minutes, and
 // "lanerun <args...>" is harness-gate lanerun.
 func TestLanerunHelperProcess(t *testing.T) {
@@ -43,6 +44,10 @@ func TestLanerunHelperProcess(t *testing.T) {
 		os.Exit(0)
 	case "exit":
 		n, _ := strconv.Atoi(args[1])
+		os.Exit(n)
+	case "say":
+		fmt.Println(args[1])
+		n, _ := strconv.Atoi(args[2])
 		os.Exit(n)
 	case "grandchild":
 		h := laneHelper("sleep")

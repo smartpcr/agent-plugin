@@ -1375,6 +1375,55 @@ the tree is still there, exit 123), and only a `/proc` entry that is gone counts
 as an ended process; a stat it cannot read or parse fails set-up (120) or the
 sweep (`lanerun: sweep error:` and exit 123 with `tree not emptied: [-1]`).
 
+### Package-timeout diagnosis (`lanediag`, P-44 (4) to (7), (10))
+
+```
+go -C tools/harness-gate run . lanediag --record <runs>/win-<sha7>-<stamp>.txt \
+    --lane win --head <worktree at the commit> --base <worktree at the merge base> \
+    --out <runs dir>
+```
+
+`lanediag` makes one diagnosis attempt of a sealed lane gate record whose test
+gate failed (its last output line `harness-gate: FAILED at gate test`) with at
+least one package timeout: a `FAIL` result after `panic: test timed out after
+30m0s`, with the `-test.shuffle` seed printed for that package (or `none`). The
+record, the head worktree's commit and the base being its ancestor are checked
+first. For each timeout in record order it runs, under `harness-gate lanerun
+--lock C:\ProgramData\dsh-lanes\lanes.lock --wait 480m --hold 45m`,
+`GOWORK=off go -C <module> test -tags= -race -shuffle=<seed> -count=1 -timeout
+30m <pkg>`:
+
+- on the commit (skipped when the seed is `none`): a pass that ended on its own
+  within 900 s with the package's `ok` line classes it `load`;
+- otherwise on the base (with `-shuffle=on` when there is no seed): a timeout of
+  the same package classes it `main`, anything else (a pass, a failure, a kill at
+  the hold) `own`;
+- lanerun's exit 121 (the lock not acquired) classes it and every later timeout
+  `undiagnosed` without running them; exit 120 or 123 stops the attempt with exit
+  1, `lanediag: stopped:` and no class file.
+
+Each run is written as `diag-<lane>-<sha7>-<stamp>-a<n>-<k>[-base].txt`: commit,
+lane record, attempt, package, seed, `base:` (`-` or the base SHA), lanerun's log
+lines, the command, its output, `exit:` (or `killed`) and `elapsed:`. The attempt
+ends in `class-<lane>-<sha7>-<stamp>-a<n>.txt`: one `class <pkg> <class> <diag
+files>` line per timeout and the verdict, one rule over all classes:
+`run load-interrupted` when every class is `load` or `main` with at least one
+`load` and every other failed package is outside the diff from the base (it
+builds and its directory and `testdata/` hold no changed path; a failure that is
+not a timeout is never taken as main), else `run undiagnosed` when some class is
+`undiagnosed` and none is `own`, else `run not-load-interrupted`. Every file is
+created new and ends in a `sha256:` line.
+
+Exits: 0 the class file was written (its verdict printed); 1 an error or a stop;
+2 a usage or record error, an existing `diag-` or class file of the attempt, or a
+final verdict (`lanediag: verdict final:`; only `run undiagnosed` takes another
+attempt); 3 the bound (`lanediag: bound reached: <files>`): three attempts of the
+lane on the commit, counting undiagnosed class files, a load-interrupted current
+class file, and `lanerun-<lane>-<sha7>-<stamp>.txt` logs that were killed or not
+acquired. `--timeout`, `--pass-within`, `--hold` and `--lock` exist for tests.
+This build diagnoses the Windows lane only (`--lane wsl` exits 2); the WSL host,
+`--check` and the order-dependence fixture follow.
+
 ### The go floor (M1-G-TOOL-14)
 
 The gate reads the floor from the `go` line of `src/harness/go.mod` (a
