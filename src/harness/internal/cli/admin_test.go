@@ -346,6 +346,30 @@ func TestReadOnlyViewWritesNothing(t *testing.T) {
 	}
 }
 
+// A writing admin command leaves its home as it returns: the owner record ends
+// with the tree, so a tree the command started (the sandbox probe stage) that is
+// released after the unload writes nothing into run/. That late write held
+// run/owners.lock and left .dsh-stage files while a caller removed the home
+// (harness:DSH-M5 stage 1.4, 2026-12-10).
+//
+//dsh:test DH-T-CLI-16
+func TestAdminCommandWritesNothingAfterItReturns(t *testing.T) {
+	for range 3 {
+		root := t.TempDir()
+		forgetKey(t, root)
+		if r := adminRun(t, "v\n", "--home", root, "secret", "set", "TEST_K"); r.status != output.OK {
+			t.Fatalf("secret set: %+v", r)
+		}
+		run := home.New(root).Run()
+		before := homeFiles(t, run)
+		for end := time.Now().Add(2 * time.Second); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+			if after := homeFiles(t, run); !maps.Equal(before, after) {
+				t.Fatalf("run/ changed after the command returned:\nbefore %v\nafter  %v", before, after)
+			}
+		}
+	}
+}
+
 // readView keeps configured writes out of the read-only tree: a file log
 // becomes standard error, a configured canary directory a fresh temporary one,
 // a nested entry included, while the settings that name no path stay.
