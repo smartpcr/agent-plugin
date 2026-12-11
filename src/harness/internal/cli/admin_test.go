@@ -362,10 +362,23 @@ func TestAdminCommandWritesNothingAfterItReturns(t *testing.T) {
 		}
 		run := home.New(root).Run()
 		before := homeFiles(t, run)
-		for end := time.Now().Add(2 * time.Second); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+		tick := time.NewTicker(20 * time.Millisecond)
+		deadline := time.After(2 * time.Second)
+	watch:
+		for {
 			if after := homeFiles(t, run); !maps.Equal(before, after) {
+				tick.Stop()
 				t.Fatalf("run/ changed after the command returned:\nbefore %v\nafter  %v", before, after)
 			}
+			select {
+			case <-deadline:
+				break watch
+			case <-tick.C:
+			}
+		}
+		tick.Stop()
+		if after := homeFiles(t, run); !maps.Equal(before, after) {
+			t.Fatalf("run/ changed after the command returned:\nbefore %v\nafter  %v", before, after)
 		}
 	}
 }
