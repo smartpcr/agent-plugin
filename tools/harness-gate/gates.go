@@ -94,6 +94,10 @@ type Config struct {
 	// cCompilerPreflight. A lane where it fails fails the test gate (QG-4).
 	RacePreflight func(ctx context.Context, c *Config) error
 
+	// KeepGoing runs an evidence record's gates with RunKeepGoing instead of Run
+	// (harness-gate --keep-going): every gate runs even after one failed.
+	KeepGoing bool
+
 	// CrossOut, when set, keeps the cross-compiled binaries there; otherwise they go
 	// to a temporary directory that is removed afterwards.
 	CrossOut string
@@ -116,10 +120,6 @@ type Config struct {
 	// (DSH_SCENARIO_ROUTES), with no recorded leg: the DH-S-32 runner's --route.
 	// Empty is the default split, claude-code required and copilot-cli recorded.
 	RequiredLeg string
-
-	// KeepGoing runs an evidence record's gates with RunKeepGoing instead of Run
-	// (harness-gate --keep-going): every gate runs even after one failed.
-	KeepGoing bool
 }
 
 // DefaultTestTimeout is the per-binary timeout of the coverage gate when
