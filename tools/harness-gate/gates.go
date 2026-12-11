@@ -94,6 +94,10 @@ type Config struct {
 	// cCompilerPreflight. A lane where it fails fails the test gate (QG-4).
 	RacePreflight func(ctx context.Context, c *Config) error
 
+	// KeepGoing runs an evidence record's gates with RunKeepGoing instead of Run
+	// (harness-gate --keep-going): every gate runs even after one failed.
+	KeepGoing bool
+
 	// CrossOut, when set, keeps the cross-compiled binaries there; otherwise they go
 	// to a temporary directory that is removed afterwards.
 	CrossOut string

@@ -172,7 +172,11 @@ func (c *Config) runEvidence(ctx context.Context, path, commit string, args []st
 	io.WriteString(out, c.evidenceHeader(ctx, commit, start, args))
 	io.WriteString(out, "--- output ---\n")
 	printToolchain(out, c)
-	code := ExitCode(Run(ctx, out, gates(c)))
+	run := Run
+	if c.KeepGoing {
+		run = RunKeepGoing
+	}
+	code := ExitCode(run(ctx, out, gates(c)))
 	if final != nil && final(out) != nil {
 		code = max(code, 1)
 	}

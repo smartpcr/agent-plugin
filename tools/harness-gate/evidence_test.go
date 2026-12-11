@@ -181,6 +181,45 @@ func TestEvidenceChildrenRunWithCI(t *testing.T) {
 	}
 }
 
+// TestEvidenceKeepGoingRecordsEveryGate: an evidence run with KeepGoing (harness-gate
+// --keep-going, as the lanes run it) records every gate after a failure, exits 1, and
+// still ends its output with the first failed gate, so the record's last output line
+// classifies it as a run that stopped there would.
+func TestEvidenceKeepGoingRecordsEveryGate(t *testing.T) {
+	root, head := gitScratch(t, "race-seeded")
+	cfg := newTestConfig(t, root)
+	cfg.KeepGoing = true
+	record := filepath.Join(t.TempDir(), "run.txt")
+	gates := func(*Config) []Gate {
+		return []Gate{
+			{Name: "test", Title: "fails", Run: func(context.Context, io.Writer) error { return errors.New("FAIL\tpkg/flaky\t1.0s") }},
+			{Name: "coverage", Title: "passes", Run: func(ctx context.Context, w io.Writer) error {
+				_, err := io.WriteString(w, "coverage ran\n")
+				return err
+			}},
+		}
+	}
+	if code := cfg.RunEvidence(context.Background(), record, head, []string{"--root", root, "--keep-going"}, gates, io.Discard, io.Discard); code != 1 {
+		t.Fatalf("exit = %d, want 1", code)
+	}
+	data, err := os.ReadFile(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fields := checkRecord(t, string(data))
+	if fields["exit"] != "1" || !strings.HasSuffix(fields["command"], "--keep-going") {
+		t.Errorf("exit %q, command %q; want 1 and the --keep-going command", fields["exit"], fields["command"])
+	}
+	for _, want := range []string{
+		"coverage ran\nharness-gate: PASS coverage (",
+		"harness-gate: --keep-going: ran 2 of 2 gates, failed 1: test\nharness-gate: FAILED at gate test\n--- end of output ---\n",
+	} {
+		if !strings.Contains(string(data), want) {
+			t.Errorf("record lacks %q:\n%s", want, data)
+		}
+	}
+}
+
 // checkRecord verifies the final sha256 line of an evidence record and returns its
 // "key: value" lines outside the output section.
 func checkRecord(t *testing.T, text string) map[string]string {
