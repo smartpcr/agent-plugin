@@ -297,7 +297,7 @@ func (d *lanediag) diagCommand(moduleDir string, goArgs []string, hold time.Dura
 		return append(append(slices.Clone(diagGo), "-C", moduleDir), goArgs...), ""
 	}
 	innerLog = filepath.Join(tmp, "inner.log")
-	inner := hold - min(5*time.Minute, hold/10)
+	inner := hold - min(time.Minute, hold/10) // 44m for the lane hold of 45m (P-44 (3))
 	script := []string{diagWSLEnv, "&&", "exec", shq(d.wslGate), "lanerun", "--hold", inner.String(), "--end-on-stdin-eof", "--log", shq(mntPath(innerLog)), "--", "env", "GOWORK=off", "go", "-C", shq(moduleDir)}
 	for _, a := range goArgs {
 		script = append(script, shq(a))
@@ -524,6 +524,11 @@ func (d *lanediag) attempt(ctx context.Context, record, lane, head, base, out st
 	if len(attempts) >= diagBound {
 		return fail(3, "bound reached: %s", strings.Join(attempts, " "))
 	}
+	if term, err := laneTerminal(out, r.lane, r.sha7); err != nil {
+		return fail(1, "%v", err)
+	} else if len(term) > 0 { // a lock error or a tree not emptied ends the lane on the commit (P-44 (7))
+		return fail(3, "stopped for good: %s", strings.Join(term, " "))
+	}
 	n := current[r.stamp] + 1
 	if n > 1 {
 		v, err := classVerdict(filepath.Join(out, fmt.Sprintf("class-%s-%s-%s-a%d.txt", r.lane, r.sha7, r.stamp, n-1)))
@@ -620,7 +625,11 @@ func (d *lanediag) diagnose(ctx context.Context, r gateRecord, t pkgResult, n, k
 			exit = "killed"
 		}
 		var b bytes.Buffer
-		fmt.Fprintf(&b, "commit: %s\nlane record: %s\nattempt: %d\npackage: %s\nseed: %s\nbase: %s\n", r.commit, r.name, n, t.path, t.seed, baseLine)
+		commit := r.commit // the SHA this command ran: the merge base for a -base run
+		if baseLine != "-" {
+			commit = baseLine
+		}
+		fmt.Fprintf(&b, "commit: %s\nlane record: %s\nattempt: %d\npackage: %s\nseed: %s\nbase: %s\n", commit, r.name, n, t.path, t.seed, baseLine)
 		for _, l := range res.lanerun {
 			b.WriteString(l + "\n")
 		}
@@ -725,6 +734,9 @@ func (d *lanediag) checkClass(out string, r gateRecord, t pkgResult, n int, base
 		}
 		return classUndiag, nil
 	}
+	if undiagBefore { // P-44 (5) (c): no run after the first wait expiry
+		return "", fmt.Errorf("%s: diagnosed after an earlier wait expiry: %v", t.path, files)
+	}
 	if len(files) > 2 {
 		return "", fmt.Errorf("%s: %d diagnosis files", t.path, len(files))
 	}
@@ -734,9 +746,9 @@ func (d *lanediag) checkClass(out string, r gateRecord, t pkgResult, n int, base
 	}
 	var dfs []diagFile
 	for i, name := range files {
-		suffix, baseLine := "", "-"
+		suffix, baseLine, commit := "", "-", r.commit
 		if i == 1 {
-			suffix, baseLine = "-base", baseSHA
+			suffix, baseLine, commit = "-base", baseSHA, baseSHA
 		}
 		m := diagFileName.FindStringSubmatch(name)
 		if m == nil || m[1] != r.lane || m[2] != r.sha7 || m[3] != r.stamp || m[4] != strconv.Itoa(n) || m[6] != suffix {
@@ -746,13 +758,16 @@ func (d *lanediag) checkClass(out string, r gateRecord, t pkgResult, n int, base
 		if err != nil {
 			return "", err
 		}
-		for k, want := range map[string]string{"commit": r.commit, "lane record": r.name, "attempt": strconv.Itoa(n), "package": t.path, "seed": t.seed, "base": baseLine} {
+		for k, want := range map[string]string{"commit": commit, "lane record": r.name, "attempt": strconv.Itoa(n), "package": t.path, "seed": t.seed, "base": baseLine} {
 			if f.field[k] != want {
 				return "", fmt.Errorf("%s: %s: %q, want %q", name, k, f.field[k], want)
 			}
 		}
 		if !strings.Contains(f.field["command"]+" ", " -shuffle="+shuffle+" ") {
 			return "", fmt.Errorf("%s: command %q does not hold -shuffle=%s", name, f.field["command"], shuffle)
+		}
+		if err := checkDiagOutcome(f); err != nil {
+			return "", fmt.Errorf("%s: %w", name, err)
 		}
 		dfs = append(dfs, f)
 	}
@@ -868,10 +883,18 @@ func (d *lanediag) check(ctx context.Context, out string, stdout, stderr io.Writ
 	type key struct{ lane, sha7, stamp string }
 	attempts, diags := map[key][]int{}, map[key]map[int][]string{}
 	commits := map[[2]string]bool{}
+	var names []string
+	var records []string // the gate records P-44 (5) applies to
 	for _, e := range ents {
 		name := e.Name()
-		cm, dm := classFileName.FindStringSubmatch(name), diagFileName.FindStringSubmatch(name)
-		if cm == nil && dm == nil {
+		names = append(names, name)
+		if m := gateRecordName.FindStringSubmatch(name); m != nil && m[3] >= diagFrom {
+			records = append(records, name)
+			commits[[2]string{m[1], m[2]}] = true
+			continue
+		}
+		cm, dm, lm := classFileName.FindStringSubmatch(name), diagFileName.FindStringSubmatch(name), laneLogName.FindStringSubmatch(name)
+		if cm == nil && dm == nil && lm == nil {
 			continue
 		}
 		b, err := os.ReadFile(filepath.Join(out, name))
@@ -882,7 +905,9 @@ func (d *lanediag) check(ctx context.Context, out string, stdout, stderr io.Writ
 			bad = append(bad, fmt.Sprintf("%s: %v", name, err))
 			continue
 		}
-		if cm != nil {
+		if lm != nil {
+			commits[[2]string{lm[1], lm[2]}] = true
+		} else if cm != nil {
 			n, _ := strconv.Atoi(cm[4])
 			k := key{cm[1], cm[2], cm[3]}
 			attempts[k] = append(attempts[k], n)
@@ -894,6 +919,17 @@ func (d *lanediag) check(ctx context.Context, out string, stdout, stderr io.Writ
 				diags[k] = map[int][]string{}
 			}
 			diags[k][n] = append(diags[k][n], name)
+			commits[[2]string{dm[1], dm[2]}] = true
+		}
+	}
+	for _, name := range records { // P-44 (5): every test-gate timeout is classed
+		r, err := readGateRecord(filepath.Join(out, name), d.timeout)
+		if err != nil {
+			bad = append(bad, err.Error())
+			continue
+		}
+		if _, ok := attempts[key{r.lane, r.sha7, r.stamp}]; !ok && r.lastLine == testGateFailed && len(r.timeouts()) > 0 {
+			bad = append(bad, fmt.Sprintf("%s: %d package timeouts and no class file", name, len(r.timeouts())))
 		}
 	}
 	for k := range diags {
@@ -914,6 +950,7 @@ func (d *lanediag) check(ctx context.Context, out string, stdout, stderr io.Writ
 		if a, _, err := laneAttempts(out, c[0], c[1]); err != nil || len(a) > diagBound {
 			bad = append(bad, fmt.Sprintf("%s lane on %s: %d attempts, more than %d: %v (%v)", c[0], c[1], len(a), diagBound, a, err))
 		}
+		bad = append(bad, checkChronology(out, c[0], c[1], names)...)
 	}
 	slices.Sort(bad)
 	for _, b := range bad {
@@ -924,4 +961,157 @@ func (d *lanediag) check(ctx context.Context, out string, stdout, stderr io.Writ
 	}
 	fmt.Fprintf(stdout, "lanediag: check: %d records, every class recomputes\n", len(attempts))
 	return 0
+}
+
+// laneOutcomes is the outcome of every line of lanerun's log lines that names
+// one: one for a Windows diagnosis, the supervisor's and the Windows lanerun's
+// for a WSL diagnosis.
+func laneOutcomes(lines []string) []int {
+	var codes []int
+	for _, l := range lines {
+		if code, _ := laneLogOutcome([]string{l}); code != laneExitSetup || strings.HasPrefix(l, "lanerun: exit ") {
+			codes = append(codes, code)
+		}
+	}
+	return codes
+}
+
+// checkDiagOutcome checks that a classed diagnosis file is evidence of a class:
+// its lanerun logs name one outcome, agreeing between both lanerun of a WSL
+// diagnosis, that is not a lock error or a tree not emptied, and its exit: line
+// is that outcome (P-44 (2), (5) (c)).
+func checkDiagOutcome(f diagFile) error {
+	codes := laneOutcomes(f.lanerun)
+	code, killed := laneLogOutcome(f.lanerun)
+	switch {
+	case len(codes) == 0 || code == laneExitSetup:
+		return fmt.Errorf("lanerun's log names a lock error or no outcome, which classes nothing")
+	case code == laneExitNotEmptied || slices.Contains(codes, laneExitNotEmptied):
+		return fmt.Errorf("lanerun's log names a tree not emptied, which classes nothing")
+	case slices.ContainsFunc(codes, func(c int) bool { return c != code }):
+		return fmt.Errorf("lanerun's logs name different outcomes %v", codes)
+	}
+	want := strconv.Itoa(code)
+	if killed {
+		want = "killed"
+	}
+	if f.field["exit"] != want {
+		return fmt.Errorf("exit: %q, lanerun's log says %q", f.field["exit"], want)
+	}
+	return nil
+}
+
+// laneTerminal lists the lanerun logs and diagnosis files of lane on the commit
+// sha7 in dir whose lanerun ended in a lock error (120) or a tree not emptied
+// (123): after one, no run or diagnosis of that lane on that commit is made.
+func laneTerminal(dir, lane, sha7 string) ([]string, error) {
+	ents, err := os.ReadDir(dir)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
+	}
+	var term []string
+	for _, e := range ents {
+		name := e.Name()
+		var lines []string
+		if m := laneLogName.FindStringSubmatch(name); m != nil && m[1] == lane && m[2] == sha7 {
+			b, err := os.ReadFile(filepath.Join(dir, name))
+			if err != nil {
+				return nil, err
+			}
+			lines, _ = laneLogLines(b)
+		} else if m := diagFileName.FindStringSubmatch(name); m != nil && m[1] == lane && m[2] == sha7 {
+			f, err := readDiagFile(filepath.Join(dir, name))
+			if err != nil {
+				continue // no evidence of anything; --check reports it
+			}
+			lines = f.lanerun
+		} else {
+			continue
+		}
+		if code, _ := laneLogOutcome(lines); code == laneExitSetup || code == laneExitNotEmptied {
+			term = append(term, name)
+		}
+	}
+	return term, nil
+}
+
+// diagFrom is the stamp of the first lane run whose package timeouts P-44 (5)
+// classifies (win-cdea0ec-20261211T0811Z.txt); earlier records predate lanediag.
+const diagFrom = "20261211T0811Z"
+
+const stampLayout = "20060102T1504Z"
+
+// laneEvent is one file of a lane on a commit, at the time its run started.
+type laneEvent struct {
+	name     string
+	at       time.Time
+	counts   bool // an attempt of P-44 (7)
+	terminal bool // a lanerun exit 120 or 123
+}
+
+// checkChronology orders every gate record, lanerun log, diagnosis file and
+// class file of lane on sha7 by start and reports any after the third attempt
+// or after a lock error or tree not emptied (P-44 (7), (10)).
+func checkChronology(dir, lane, sha7 string, names []string) []string {
+	attempts, _, err := laneAttempts(dir, lane, sha7)
+	if err != nil {
+		return []string{err.Error()}
+	}
+	term, err := laneTerminal(dir, lane, sha7)
+	if err != nil {
+		return []string{err.Error()}
+	}
+	var bad []string
+	var events []laneEvent
+	started := map[string]time.Time{} // the latest diagnosis start of each attempt
+	for _, name := range names {
+		if m := diagFileName.FindStringSubmatch(name); m != nil {
+			f, err := readDiagFile(filepath.Join(dir, name))
+			if err != nil {
+				bad = append(bad, err.Error())
+				continue
+			}
+			at, err := time.Parse(time.RFC3339, f.field["started"])
+			if err != nil {
+				bad = append(bad, fmt.Sprintf("%s: started: %v", name, err))
+				continue
+			}
+			events = append(events, laneEvent{name: name, at: at, terminal: slices.Contains(term, name)})
+			if k := m[3] + "-a" + m[4]; at.After(started[k]) {
+				started[k] = at
+			}
+		}
+	}
+	for _, name := range names {
+		var at time.Time
+		if m := classFileName.FindStringSubmatch(name); m != nil {
+			at, _ = time.Parse(stampLayout, m[3]) // an undiagnosed attempt: its record's start
+			if d := started[m[3]+"-a"+m[4]]; d.After(at) {
+				at = d.Add(time.Nanosecond) // written after its last diagnosis
+			}
+		} else if m := gateRecordName.FindStringSubmatch(name); m != nil {
+			at, _ = time.Parse(stampLayout, m[3])
+		} else if m := laneLogName.FindStringSubmatch(name); m != nil {
+			at, _ = time.Parse(stampLayout, m[3])
+		} else {
+			continue
+		}
+		events = append(events, laneEvent{name: name, at: at, counts: slices.Contains(attempts, name), terminal: slices.Contains(term, name)})
+	}
+	slices.SortStableFunc(events, func(a, b laneEvent) int { return a.at.Compare(b.at) })
+	counted, stop := 0, ""
+	var stopAt time.Time
+	for _, e := range events {
+		if stop != "" && e.at.After(stopAt) {
+			bad = append(bad, fmt.Sprintf("%s: after %s", e.name, stop))
+			continue
+		}
+		if e.counts {
+			counted++
+		}
+		if stop == "" && (e.terminal || counted == diagBound) {
+			stop, stopAt = e.name, e.at
+		}
+	}
+	return bad
 }

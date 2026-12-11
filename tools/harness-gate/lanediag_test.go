@@ -239,6 +239,10 @@ func TestLanediagClassesEveryTimeout(t *testing.T) {
 					t.Errorf("diagnosis 1 lacks %q:\n%s", want, diag)
 				}
 			}
+			// A merge-base run records the SHA it ran (P-44 (5) (b)).
+			if b, err := os.ReadFile(filepath.Join(out, strings.Replace(first, ".txt", "-base.txt", 1))); err == nil && !strings.HasPrefix(string(b), "commit: "+baseSHA+"\n") {
+				t.Errorf("merge-base diagnosis does not name the base:\n%s", b)
+			}
 		})
 	}
 }
@@ -264,6 +268,12 @@ func TestLanediagStopsOnALockOrTreeError(t *testing.T) {
 			}
 			if ms, _ := filepath.Glob(filepath.Join(out, "class-*")); len(ms) != 0 {
 				t.Errorf("class files %v after a stop", ms)
+			}
+			// A tree not emptied ends the lane on the commit for good (P-44 (7)).
+			stderr.Reset()
+			code = fakeDiag(head, []diagResult{passed}, nil, &calls).attempt(context.Background(), record, "win", head, base, out, &stdout, &stderr)
+			if stop := run.lanerun[len(run.lanerun)-1] == notEmpty.lanerun[len(notEmpty.lanerun)-1]; stop != (code == 3 && strings.Contains(stderr.String(), "lanediag: stopped for good: diag-win-")) {
+				t.Errorf("attempt after the stop: exit %d, stderr %s", code, stderr.String())
 			}
 		})
 	}
@@ -439,8 +449,47 @@ func TestLanediagCheckRecomputesEveryClass(t *testing.T) {
 			reseal(t, filepath.Join(out, classFile), func(s string) string { return strings.Replace(s, verdictLoad, verdictNot, 1) })
 		}, "verdict"},
 		{"a diagnosis exit changed and resealed", func(t *testing.T, out string) {
-			reseal(t, filepath.Join(out, fmt.Sprintf("diag-win-%s-20261211T0811Z-a1-1.txt", sha7)), func(s string) string { return strings.Replace(s, "\nexit: 0\n", "\nexit: 1\n", 1) })
+			reseal(t, filepath.Join(out, fmt.Sprintf("diag-win-%s-20261211T0811Z-a1-1.txt", sha7)), func(s string) string {
+				return strings.Replace(strings.Replace(s, "\nexit: 0\n", "\nexit: 1\n", 1), "lanerun: exit 0\n", "lanerun: exit 1\n", 1)
+			})
 		}, "no merge-base diagnosis"},
+		{"an exit: line lanerun's log does not give", func(t *testing.T, out string) {
+			reseal(t, filepath.Join(out, fmt.Sprintf("diag-win-%s-20261211T0811Z-a1-1.txt", sha7)), func(s string) string { return strings.Replace(s, "\nexit: 0\n", "\nexit: 1\n", 1) })
+		}, `exit: "1", lanerun's log says "0"`},
+		{"a classed diagnosis whose tree was not emptied", func(t *testing.T, out string) {
+			reseal(t, filepath.Join(out, fmt.Sprintf("diag-win-%s-20261211T0811Z-a1-1.txt", sha7)), func(s string) string {
+				return strings.Replace(s, "lanerun: exit 0\n", "lanerun: tree not emptied: [7]\nlanerun: exit 0\n", 1)
+			})
+		}, "tree not emptied, which classes nothing"},
+		{"a diagnosis after a wait expiry", func(t *testing.T, out string) {
+			reseal(t, filepath.Join(out, fmt.Sprintf("diag-win-%s-20261211T0811Z-a1-1.txt", sha7)), func(s string) string {
+				return strings.Replace(strings.Replace(s, "lanerun: acquired after 0.0 s\nlanerun: exit 0\n", "lanerun: not acquired within 480m0s\n", 1), "\nexit: 0\n", "\nexit: 121\n", 1)
+			})
+			reseal(t, filepath.Join(out, classFile), func(s string) string { return strings.Replace(s, " load ", " undiagnosed ", 1) })
+		}, "diagnosed after an earlier wait expiry"},
+		{"a later gate record with timeouts and no class file", func(t *testing.T, out string) {
+			body := "commit: " + headSHA + "\n--- output ---\n" + strings.Join(append(timedOut(diagPkg, "1"), testGateFailed), "\n") + "\n--- end of output ---\nexit: 1\n"
+			if err := writeSealed(filepath.Join(out, fmt.Sprintf("wsl-%s-20261211T0900Z.txt", sha7)), []byte(body)); err != nil {
+				t.Fatal(err)
+			}
+		}, "1 package timeouts and no class file"},
+		{"an unsealed lanerun log", func(t *testing.T, out string) {
+			if err := os.WriteFile(filepath.Join(out, fmt.Sprintf("lanerun-win-%s-20261211T0700Z.txt", sha7)), []byte("lanerun: exit 0\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}, "no sha256: line"},
+		{"a run after a tree not emptied", func(t *testing.T, out string) {
+			if err := writeSealed(filepath.Join(out, fmt.Sprintf("lanerun-win-%s-20261211T0700Z.txt", sha7)), []byte("lanerun: tree not emptied: [7]\nlanerun: exit 123\n")); err != nil {
+				t.Fatal(err)
+			}
+		}, fmt.Sprintf("win-%s-20261211T0811Z.txt: after lanerun-win-%s-20261211T0700Z.txt", sha7, sha7)},
+		{"a run after the third attempt", func(t *testing.T, out string) {
+			for _, at := range []string{"0100", "0200", "0300"} {
+				if err := writeSealed(filepath.Join(out, fmt.Sprintf("lanerun-win-%s-20261211T%sZ.txt", sha7, at)), []byte("lanerun: killed at hold deadline 240m0s\nlanerun: exit 122\n")); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}, fmt.Sprintf("win-%s-20261211T0811Z.txt: after lanerun-win-%s-20261211T0300Z.txt", sha7, sha7)},
 		{"a diagnosis file removed", func(t *testing.T, out string) {
 			if err := os.Remove(filepath.Join(out, fmt.Sprintf("diag-win-%s-20261211T0811Z-a1-2-base.txt", sha7))); err != nil {
 				t.Fatal(err)
@@ -493,7 +542,7 @@ func TestLanediagWSLDiagnosisCommand(t *testing.T) {
 	d := &lanediag{lane: "wsl", distro: "Ubuntu-24.04", wslGate: "/home/dsh/src/hg"}
 	moduleDir := d.moduleDir("/home/dsh/src/c", "src/m")
 	cmd, inner := d.diagCommand(moduleDir, goArgs, 45*time.Minute, `C:\T\lanediag-1`)
-	want := []string{"wsl.exe", "-d", "Ubuntu-24.04", "-e", "bash", "-lc", diagWSLEnv + ` && exec '/home/dsh/src/hg' lanerun --hold 40m30s --end-on-stdin-eof --log '/mnt/c/T/lanediag-1/inner.log' -- env GOWORK=off go -C '/home/dsh/src/c/src/m' 'test' '-tags=' '-race' '-shuffle=7' './p'`}
+	want := []string{"wsl.exe", "-d", "Ubuntu-24.04", "-e", "bash", "-lc", diagWSLEnv + ` && exec '/home/dsh/src/hg' lanerun --hold 44m0s --end-on-stdin-eof --log '/mnt/c/T/lanediag-1/inner.log' -- env GOWORK=off go -C '/home/dsh/src/c/src/m' 'test' '-tags=' '-race' '-shuffle=7' './p'`}
 	if !slices.Equal(cmd, want) || inner != filepath.Join(`C:\T\lanediag-1`, "inner.log") {
 		t.Errorf("wsl command\n%q, %q\nwant\n%q", cmd, inner, want)
 	}
@@ -576,7 +625,7 @@ func TestLanediagRunsAWSLDiagnosisUnderBothLanerun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"lanerun: hold 40m30s\n", "lanerun: acquired after ", "lanerun: hold 45m0s\n", "ok  \t" + diagPkg + "\t", "--- end of output ---\nexit: 0\n"} {
+	for _, want := range []string{"lanerun: hold 44m0s\n", "lanerun: acquired after ", "lanerun: hold 45m0s\n", "ok  \t" + diagPkg + "\t", "--- end of output ---\nexit: 0\n"} {
 		if !strings.Contains(string(diag), want) {
 			t.Errorf("diagnosis lacks %q:\n%s", want, diag)
 		}

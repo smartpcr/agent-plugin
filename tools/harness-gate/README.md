@@ -1402,14 +1402,18 @@ order it runs, under `harness-gate lanerun
 - lanerun's exit 121 (the lock not acquired) classes it and every later timeout
   `undiagnosed` without running them; exit 120 or 123, or a lanerun log that is
   not sealed or names an outcome other than lanerun's own exit (a log failure),
-  stops the attempt with exit 1, `lanediag: stopped:` and no class file.
+  stops the attempt with exit 1, `lanediag: stopped:` and no class file. A
+  lock error or a tree not emptied (in a `diag-` file or a lanerun log of the
+  lane on the commit) ends that lane on that commit for good: every later
+  attempt exits 3 with `lanediag: stopped for good: <files>` before any run.
 
 `--head` must be a clean worktree of the record's commit and `--base` a clean
 worktree of `git merge-base origin/main <commit>` (untracked files count);
 otherwise `lanediag` exits 2 before any run.
 
 Each run is written as `diag-<lane>-<sha7>-<stamp>-a<n>-<k>[-base].txt`: commit,
-lane record, attempt, package, seed, `base:` (`-` or the base SHA), lanerun's log
+lane record, attempt, package, seed, `base:` (`-` or the base SHA; a `-base`
+run's `commit:` is that base SHA), lanerun's log
 lines, the command, its output, `exit:` (or `killed`) and `elapsed:`. The attempt
 ends in `class-<lane>-<sha7>-<stamp>-a<n>.txt`: one `class <pkg> <class> <diag
 files>` line per timeout and the verdict, one rule over all classes:
@@ -1435,7 +1439,7 @@ distribution (a clone whose `origin/main` must equal the one the record's lane
 used; lanediag runs git there through `wsl.exe`). Each diagnosis is the same
 Windows `lanerun` holding the shared lock, whose command is `wsl.exe -d <distro>
 -e bash -lc` running the distribution's `harness-gate lanerun --hold <hold minus
-min(5m, hold/10)> --end-on-stdin-eof --log <inner log>` over `env GOWORK=off go
+min(1m, hold/10)> (44m for the default 45m) --end-on-stdin-eof --log <inner log>` over `env GOWORK=off go
 -C <module> test ...`, with the lane's PATH and `DSH_PYTHON`. The inner
 supervisor ends the tree inside the distribution before the Windows hold
 expires, and ends it when the Windows `lanerun` goes away. The `diag-` file
@@ -1464,7 +1468,16 @@ attempt, package, seed, base, `-shuffle=<seed or on>`) match; each class
 follows from those files by the rules above (with the default `--timeout` and
 `--pass-within`); the verdict follows from the classes and the diff from the
 `base:` of a merge-base diagnosis (else `git merge-base origin/main <commit>`);
-and no lane on a commit has more than three attempts. Exit 0 prints
+each classed `diag-` file's lanerun logs name one outcome (both lanerun of a
+WSL diagnosis agree), never a lock error or a tree not emptied, and its
+`exit:` line is that outcome; no package after a wait expiry has a `diag-`
+file; every `lanerun-*.txt` log is sealed; every gate record stamped from
+`20261211T0811Z` on (the first run lanediag classifies) whose test gate failed
+with timeouts has a class file; no lane on a commit has more than three
+attempts; and, ordering that lane's records and lanerun logs by their stamps,
+`diag-` files by `started:` and class files after their last diagnosis,
+nothing comes after its third attempt or after a lock error or tree not
+emptied. Exit 0 prints
 `lanediag: check: N records, every class recomputes`; exit 1 prints one
 `lanediag: check:` line for each failure; 2 is a usage error.
 
