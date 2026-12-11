@@ -139,7 +139,10 @@ if ($Guarded) {
     exit $code
 }
 
-& go -C tools/harness-gate run . --root ../.. --evidence $record
+# --keep-going: a record whose test gate failed still shows every later gate's
+# result, so a failure outside the stage's diff can be weighed with every other
+# gate proved in the same run (docs/stories/harness-DSH-M5 implementation-plan, P-45).
+& go -C tools/harness-gate run . --root ../.. --keep-going --evidence $record
 $gate = $LASTEXITCODE
 Write-Output "win lane: gate exit $gate, record $record"
 exit $gate
