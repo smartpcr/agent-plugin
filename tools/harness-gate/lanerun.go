@@ -47,7 +47,8 @@ type laneSupervisor struct {
 
 // laneExitLog is lanerun's exit when its own log could not be created, written or
 // sealed: the log is the evidence of the run, so a run without a whole log fails
-// whatever the command's own exit was.
+// whatever the command's own exit was. lanerun's own exits 120 to 123 are kept
+// (logFailedExit).
 const laneExitLog = 2
 
 // laneLog is lanerun's log: every line is also hashed, so close can end it with
@@ -127,9 +128,20 @@ func runLanerun(ctx context.Context, args []string, stdout, stderr io.Writer) in
 	}
 	if err := l.close(); err != nil {
 		fmt.Fprintf(stderr, "harness-gate lanerun: log: %v (the run's exit was %d)\n", err, code)
-		return laneExitLog
+		return logFailedExit(code)
 	}
 	return code
+}
+
+// logFailedExit is lanerun's exit when its log failed after the run gave code.
+// lanerun's own exits 120 to 123 each already stop the caller, and 120 and 123
+// say the tree may not be gone, so they are kept; any other exit (the command's
+// own, 0 included) becomes laneExitLog.
+func logFailedExit(code int) int {
+	if code >= laneExitSetup && code <= laneExitNotEmptied {
+		return code
+	}
+	return laneExitLog
 }
 
 // lockedLane takes the lock at path and runs command under it.

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -51,18 +52,32 @@ func parseProcStat(s string) (procEntry, error) {
 }
 
 func readProcStat(pid int) (procEntry, error) {
-	b, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
+	b, err := os.ReadFile(filepath.Join(procRoot, strconv.Itoa(pid), "stat"))
 	if err != nil {
 		return procEntry{}, err
 	}
 	return parseProcStat(string(b))
 }
 
+// procRoot and pidfdOpen are /proc and pidfd_open(2); the tests replace them.
+var (
+	procRoot  = "/proc"
+	pidfdOpen = unix.PidfdOpen
+)
+
+// vanished reports whether err, from reading a process's /proc entry, says only
+// that the process has ended. Any other error (permission, I/O, a stat line that
+// does not parse) means the process could not be checked.
+func vanished(err error) bool {
+	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, unix.ESRCH)
+}
+
 // descendants lists the processes whose chain of parents reaches root. A setsid
 // child keeps its parent and an orphan is re-parented to the subreaper root, so
-// both stay in the list (P-44 (2) (e)).
+// both stay in the list (P-44 (2) (e)). A process it cannot read, other than one
+// that ended meanwhile, fails the list: an unread process might belong to the tree.
 func descendants(root int) ([]procEntry, error) {
-	ents, err := os.ReadDir("/proc")
+	ents, err := os.ReadDir(procRoot)
 	if err != nil {
 		return nil, err
 	}
@@ -72,9 +87,14 @@ func descendants(root int) ([]procEntry, error) {
 		if err != nil {
 			continue
 		}
-		if p, err := readProcStat(pid); err == nil { // a process that ended meanwhile has no stat
-			all[pid] = p
+		p, err := readProcStat(pid)
+		if vanished(err) {
+			continue
 		}
+		if err != nil {
+			return nil, fmt.Errorf("process %d: %w", pid, err)
+		}
+		all[pid] = p
 	}
 	var out []procEntry
 	for _, p := range all {
@@ -96,27 +116,29 @@ func descendants(root int) ([]procEntry, error) {
 
 // killIfSame sends SIGKILL to pid only while it is the process that started at
 // start and has not exited. The pidfd pins the process, so the start time read
-// after opening it is that process's, not a later one's with the same PID.
+// after opening it is that process's, not a later one's with the same PID. Without
+// a pidfd (ENOSYS on a kernel before 5.3, or any other open error) it fails closed:
+// kill(2) by PID after a /proc check could hit a process that reused the PID.
 func killIfSame(pid int, start uint64) (bool, error) {
-	fd, err := unix.PidfdOpen(pid, 0)
-	pinned := err == nil
-	switch {
-	case errors.Is(err, unix.ESRCH):
+	fd, err := pidfdOpen(pid, 0)
+	if errors.Is(err, unix.ESRCH) {
 		return false, nil
-	case pinned:
-		defer unix.Close(fd)
-	case !errors.Is(err, unix.ENOSYS):
+	}
+	if err != nil {
+		return false, fmt.Errorf("pidfd_open %d: %w", pid, err)
+	}
+	defer unix.Close(fd)
+	p, err := readProcStat(pid)
+	if vanished(err) {
+		return false, nil
+	}
+	if err != nil {
 		return false, err
 	}
-	p, err := readProcStat(pid)
-	if err != nil || p.start != start || p.zombie {
+	if p.start != start || p.zombie {
 		return false, nil
 	}
-	if pinned {
-		err = unix.PidfdSendSignal(fd, unix.SIGKILL, nil, 0)
-	} else {
-		err = unix.Kill(pid, unix.SIGKILL)
-	}
+	err = unix.PidfdSendSignal(fd, unix.SIGKILL, nil, 0)
 	if errors.Is(err, unix.ESRCH) {
 		return false, nil
 	}
@@ -181,10 +203,20 @@ func killLeftovers(l *laneLog, path string) error {
 		}
 	}
 	for end := time.Now().Add(laneKillWait); ; time.Sleep(100 * time.Millisecond) {
+		var checkErr error
 		killed = slices.DeleteFunc(killed, func(e procEntry) bool {
 			p, err := readProcStat(e.pid)
-			return err != nil || p.start != e.start || p.zombie
+			if vanished(err) {
+				return true
+			}
+			if err != nil && checkErr == nil {
+				checkErr = fmt.Errorf("leftover %d: %w", e.pid, err)
+			}
+			return err == nil && (p.start != e.start || p.zombie)
 		})
+		if checkErr != nil {
+			return checkErr
+		}
 		if len(killed) == 0 {
 			break
 		}
@@ -331,13 +363,16 @@ func superviseLane(ctx context.Context, l *laneLog, sup laneSupervisor, command 
 			stopped = "lanerun: killed on interrupt"
 		}
 	}
-	swept, left := sweepTree(self, reap, laneKillWait)
+	swept, left, sweepErr := sweepTree(self, reap, laneKillWait)
 	outDone()
 	errDone()
 	if err := writeTreeState(state, nil); err != nil {
 		l.printf("lanerun: tree-state: %v", err)
 	}
 	l.printf("lanerun: swept %d processes", swept)
+	if sweepErr != nil {
+		l.printf("lanerun: sweep error: %v", sweepErr)
+	}
 	if len(left) > 0 {
 		l.printf("lanerun: tree not emptied: %v", left)
 		return laneExitNotEmptied
@@ -355,28 +390,34 @@ func superviseLane(ctx context.Context, l *laneLog, sup laneSupervisor, command 
 }
 
 // sweepTree sends SIGKILL to every live descendant of root and reaps them until
-// none is left, for at most wait. It returns how many processes it killed and
-// the PIDs still there at the end (-1 when /proc could not be read).
-func sweepTree(root int, reap func(), wait time.Duration) (int, []int) {
+// none is left, for at most wait. It returns how many processes it killed, the
+// PIDs still there at the end, and the first error. A tree it cannot list is
+// reported at once as not emptied ([-1]): it cannot be shown gone.
+func sweepTree(root int, reap func(), wait time.Duration) (int, []int, error) {
 	killed := map[int]bool{}
+	var killErr error
 	for end := time.Now().Add(wait); ; time.Sleep(100 * time.Millisecond) {
 		reap()
 		ds, err := descendants(root)
-		if err == nil && len(ds) == 0 {
-			return len(killed), nil
+		if err != nil {
+			return len(killed), []int{-1}, err
+		}
+		if len(ds) == 0 {
+			return len(killed), nil, nil
 		}
 		if time.Now().After(end) {
-			if err != nil {
-				return len(killed), []int{-1}
-			}
 			left := make([]int, len(ds))
 			for i, d := range ds {
 				left[i] = d.pid
 			}
-			return len(killed), left
+			return len(killed), left, killErr
 		}
 		for _, d := range ds {
-			if ok, _ := killIfSame(d.pid, d.start); ok {
+			ok, err := killIfSame(d.pid, d.start)
+			if err != nil && killErr == nil {
+				killErr = fmt.Errorf("kill %d: %w", d.pid, err)
+			}
+			if ok {
 				killed[d.pid] = true
 			}
 		}

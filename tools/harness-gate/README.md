@@ -1336,8 +1336,11 @@ The log (created new; an existing file is refused) holds `lanerun: lock`,
 outcome line, and last `sha256: <hex>` of the bytes before it, as an evidence
 file ends. A log that cannot be created, or a line, the seal or the close that
 cannot be written, ends `lanerun` with exit 2 and
-`harness-gate lanerun: log: <error>` on standard error, whatever the command's
-own exit: a run is never reported whole with an incomplete log.
+`harness-gate lanerun: log: <error> (the run's exit was <n>)` on standard error
+when the run would otherwise have given the command's own exit (0 included): a
+run is never reported whole with an incomplete log. `lanerun`'s own exits 120 to
+123 are kept, with the same message, because each already stops the caller and
+120 and 123 say the tree may not be gone.
 
 **Linux supervisor** (P-44 (2) (e)). Without `--lock`, `lanerun` takes no lock
 and only contains the command's Linux tree (`lanetree_linux.go`; elsewhere this
@@ -1365,7 +1368,12 @@ outcome is the command's exit when it ended on its own, exit 122 with
 `lanerun: killed at hold deadline <h>`, `lanerun: killed at end of input` or
 `lanerun: killed on interrupt`, and exit 123 with `lanerun: tree not emptied:
 <pids>` if a descendant outlives the sweep. It signals no process that is not its
-descendant or, at set-up, not listed with the same start time.
+descendant or, at set-up, not listed with the same start time. It fails closed:
+without `pidfd_open` (a kernel before 5.3) it kills nothing by PID and returns the
+error (exit 120 at set-up; at the sweep `lanerun: sweep error: <error>` and, if
+the tree is still there, exit 123), and only a `/proc` entry that is gone counts
+as an ended process; a stat it cannot read or parse fails set-up (120) or the
+sweep (`lanerun: sweep error:` and exit 123 with `tree not emptied: [-1]`).
 
 ### The go floor (M1-G-TOOL-14)
 

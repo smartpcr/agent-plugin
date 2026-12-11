@@ -14,6 +14,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // supervisorHelperEnv makes the test binary act as TestSupervisorHelperProcess.
@@ -213,4 +215,84 @@ func TestParseProcStatCountsFieldsAfterTheCommand(t *testing.T) {
 	if p, err := parseProcStat(strings.Replace(line, " S ", " Z ", 1)); err != nil || !p.zombie {
 		t.Errorf("zombie: %+v, %v", p, err)
 	}
+}
+
+// TestKillIfSameFailsClosedWithoutPidfd (P-44 (2) (e)): without pidfd_open (a
+// kernel before 5.3) nothing is killed by PID, the error is returned, and a
+// leftover in the tree-state file fails set-up instead of being skipped.
+func TestKillIfSameFailsClosedWithoutPidfd(t *testing.T) {
+	_, p := startSleeper(t, false)
+	defer func(open func(int, int) (int, error)) { pidfdOpen = open }(pidfdOpen)
+	pidfdOpen = func(int, int) (int, error) { return -1, unix.ENOSYS }
+	if ok, err := killIfSame(p.pid, p.start); ok || !errors.Is(err, unix.ENOSYS) {
+		t.Errorf("killIfSame = %v, %v; want false and ENOSYS", ok, err)
+	}
+	dir := t.TempDir()
+	state := filepath.Join(dir, "tree-state")
+	if err := writeTreeState(state, []procEntry{p}); err != nil {
+		t.Fatal(err)
+	}
+	l, err := createLaneLog(filepath.Join(dir, "log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.close()
+	if err := killLeftovers(l, state); !errors.Is(err, unix.ENOSYS) {
+		t.Errorf("killLeftovers = %v, want ENOSYS", err)
+	}
+	time.Sleep(200 * time.Millisecond)
+	running(t, "sleeper", p)
+}
+
+// fakeProc points procRoot at a directory of stat files for the test.
+func fakeProc(t *testing.T, stats map[int]string) string {
+	t.Helper()
+	dir := t.TempDir()
+	for pid, stat := range stats {
+		d := filepath.Join(dir, strconv.Itoa(pid))
+		if err := os.Mkdir(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if stat != "" {
+			if err := os.WriteFile(filepath.Join(d, "stat"), []byte(stat), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	old := procRoot
+	procRoot = dir
+	t.Cleanup(func() { procRoot = old })
+	return dir
+}
+
+func statLine(pid, ppid int, start uint64) string {
+	return fmt.Sprintf("%d (a b) S %d %s%d\n", pid, ppid, strings.Repeat("0 ", 17), start)
+}
+
+// TestProcErrorsAreNotTakenForVanished (P-44 (2) (e)): only a process whose
+// /proc entry is gone counts as ended; a stat that cannot be read or parsed
+// fails the listing, the kill and the sweep, which then reports the tree not
+// emptied.
+func TestProcErrorsAreNotTakenForVanished(t *testing.T) {
+	_, p := startSleeper(t, false)
+	fakeProc(t, map[int]string{10: statLine(10, 1, 5), 11: "", 12: statLine(12, 10, 6)})
+	ds, err := descendants(1)
+	if err != nil || len(ds) != 2 || ds[0].pid != 10 || ds[1].pid != 12 {
+		t.Errorf("descendants = %+v, %v; want 10 and 12 (11 ended)", ds, err)
+	}
+	if ok, err := killIfSame(p.pid, p.start); ok || err != nil {
+		t.Errorf("killIfSame of a process without a /proc entry = %v, %v; want false, nil", ok, err)
+	}
+	fakeProc(t, map[int]string{10: statLine(10, 1, 5), p.pid: "garbage"})
+	if _, err := descendants(1); err == nil || !strings.Contains(err.Error(), "process "+strconv.Itoa(p.pid)) {
+		t.Errorf("descendants with an unparsable stat = %v, want its error", err)
+	}
+	if ok, err := killIfSame(p.pid, p.start); ok || err == nil {
+		t.Errorf("killIfSame with an unparsable stat = %v, %v; want an error", ok, err)
+	}
+	if _, left, err := sweepTree(1, func() {}, time.Minute); err == nil || !slices.Equal(left, []int{-1}) {
+		t.Errorf("sweepTree = %v, %v; want [-1] and the error", left, err)
+	}
+	procRoot = "/proc"
+	running(t, "sleeper", p)
 }

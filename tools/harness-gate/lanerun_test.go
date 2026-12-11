@@ -180,7 +180,7 @@ func TestLanerunGivesUpABusyLockAtTheWait(t *testing.T) {
 // reports success with incomplete evidence.
 func TestLanerunFailsWhenItsLogCannotBeWritten(t *testing.T) {
 	dir := t.TempDir()
-	logPath, marker := filepath.Join(dir, "log"), filepath.Join(dir, "marker")
+	marker := filepath.Join(dir, "marker")
 	defer func(open func(string) (*laneLog, error)) { openLaneLog = open }(openLaneLog)
 	openLaneLog = func(path string) (*laneLog, error) {
 		l, err := createLaneLog(path)
@@ -193,14 +193,35 @@ func TestLanerunFailsWhenItsLogCannotBeWritten(t *testing.T) {
 		return l, err
 	}
 	t.Setenv(laneHelperEnv, "1")
-	var out, errb bytes.Buffer
-	args := append([]string{"lanerun", "--log", logPath, "--lock", filepath.Join(dir, "lanes.lock"), "--wait", "5s", "--hold", "60s", "--"}, laneHelper("marker", marker)...)
-	code := run(context.Background(), args, &out, &errb)
-	if !exists(marker) {
-		t.Fatal("the command did not run")
+	blocker := filepath.Join(dir, "file")
+	if err := os.WriteFile(blocker, nil, 0o644); err != nil {
+		t.Fatal(err)
 	}
-	if code != laneExitLog || !strings.Contains(errb.String(), "harness-gate lanerun: log: write: ") || !strings.Contains(errb.String(), "seal: ") || !strings.Contains(errb.String(), "the run's exit was 0") {
-		t.Errorf("exit %d, want %d naming the write and seal errors; stderr:\n%s", code, laneExitLog, errb.String())
+	for _, c := range []struct {
+		name, lock, hold string
+		command          []string
+		want, was        int
+	}{
+		// The command's own exit 0 is not reported as a whole run.
+		{"command exit", filepath.Join(dir, "lanes.lock"), "60s", laneHelper("marker", marker), laneExitLog, 0},
+		// lanerun's own exits are kept: the caller must still stop.
+		{"set-up error", filepath.Join(blocker, "lanes.lock"), "60s", laneHelper("marker", marker+"2"), laneExitSetup, laneExitSetup},
+		{"hold deadline", filepath.Join(dir, "lanes.lock"), "2s", laneHelper("sleep"), laneExitKilled, laneExitKilled},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var out, errb bytes.Buffer
+			args := append([]string{"lanerun", "--log", filepath.Join(t.TempDir(), "log"), "--lock", c.lock, "--wait", "5s", "--hold", c.hold, "--"}, c.command...)
+			code := run(context.Background(), args, &out, &errb)
+			if code != c.want || !strings.Contains(errb.String(), "harness-gate lanerun: log: write: ") || !strings.Contains(errb.String(), "seal: ") || !strings.Contains(errb.String(), fmt.Sprintf("the run's exit was %d", c.was)) {
+				t.Errorf("exit %d, want %d naming the write and seal errors and exit %d; stderr:\n%s", code, c.want, c.was, errb.String())
+			}
+		})
+	}
+	if !exists(marker) {
+		t.Error("the command did not run")
+	}
+	if exists(marker + "2") {
+		t.Error("the command ran although the lock was not set up")
 	}
 }
 
