@@ -40,9 +40,14 @@ func (w *wire) raw() string {
 	return strings.ReplaceAll(w.buf.String(), "\ndata: ", "\n")
 }
 
+// redrawWait bounds every wait on the stream. Alone the package runs in seconds,
+// but in a whole-module -race run on a loaded machine it took 60-85s, and a 5s
+// bound failed tests whose redraw was only late.
+const redrawWait = 30 * time.Second
+
 func eventually(t *testing.T, what string, w *wire, cond func(string) bool) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(redrawWait)
 	for !cond(w.raw()) {
 		if time.Now().After(deadline) {
 			t.Fatalf("timed out waiting for %s; the stream wrote:\n%s", what, w.raw())
@@ -85,17 +90,28 @@ func follow(t *testing.T, dir string, kind preview.Kind, p string) *wire {
 // until cond holds of what the stream wrote: the watch takes its baseline
 // after the subscription opens, so a single early write could be missed, and
 // a growing size is a change the poll sees even within one mtime tick.
+//
+// Each write waits twice as long as the one before for the redraw (20ms up to
+// 1s) before the next. The preview refuses a read during which the file
+// changed, and on a loaded machine one read took as long as the 20ms between
+// rewrites, so every retry straddled a write and the redraw never came
+// ("kept changing while it was read"). The growing pause leaves the reader a
+// quiet window.
 func edit(t *testing.T, what string, w *wire, p, body string, cond func(string) bool) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for i := 0; !cond(w.raw()); i++ {
-		if time.Now().After(deadline) {
+	deadline := time.Now().Add(redrawWait)
+	quiet, next, pad := 20*time.Millisecond, time.Time{}, 0
+	for !cond(w.raw()) {
+		now := time.Now()
+		if now.After(deadline) {
 			t.Fatalf("timed out waiting for %s; the stream wrote:\n%s", what, w.raw())
 		}
-		if i%20 == 0 {
-			if err := os.WriteFile(p, []byte(body+strings.Repeat("\n", i/20)), 0o644); err != nil {
+		if !now.Before(next) {
+			if err := os.WriteFile(p, []byte(body+strings.Repeat("\n", pad)), 0o644); err != nil {
 				t.Fatal(err)
 			}
+			pad++
+			next, quiet = now.Add(quiet), min(2*quiet, time.Second)
 		}
 		time.Sleep(time.Millisecond)
 	}
