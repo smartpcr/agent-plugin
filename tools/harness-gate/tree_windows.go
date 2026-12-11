@@ -3,12 +3,17 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os/exec"
 	"sync"
 	"syscall"
-	//lint:ignore typeassert Thread32First and Thread32Next take a THREADENTRY32 pointer, passed as unsafe.Pointer
+
+	"golang.org/x/sys/windows"
+
+	//lint:ignore typeassert Thread32First and Thread32Next take a THREADENTRY32 pointer, and the job queries their structures, passed as unsafe.Pointer
 	"unsafe"
 )
 
@@ -44,35 +49,109 @@ func ownTree(cmd *exec.Cmd) {
 
 // holdTree puts the started, still suspended child of cmd in a new job object,
 // which every process it starts joins, then resumes it, and returns the kill of
-// the whole job; the first call also closes the job.
+// the whole job; the first call also closes the job. The job is kill-on-close, so
+// the tree also dies if this process dies before calling the kill.
 func holdTree(cmd *exec.Cmd) (kill func() error, err error) {
+	j, err := newJobTree(cmd)
+	if err != nil {
+		return nil, err
+	}
+	var once sync.Once
+	return func() (err error) {
+		once.Do(func() { err = errors.Join(j.kill(), j.close()) })
+		return err
+	}, nil
+}
+
+// holdLaneTree is holdTree for lanerun, which also asks which processes of the
+// job are still alive before it closes it (P-44 (2) (c)).
+func holdLaneTree(cmd *exec.Cmd) (laneTree, error) {
+	return newJobTree(cmd)
+}
+
+// jobTree is a kill-on-close job object holding a child and every process it
+// starts.
+type jobTree struct {
+	job  windows.Handle
+	once sync.Once
+}
+
+// newJobTree creates a kill-on-close job, assigns the started, still suspended
+// child of cmd to it and resumes the child.
+func newJobTree(cmd *exec.Cmd) (*jobTree, error) {
 	job, _, cerr := procCreateJobObjectW.Call(0, 0)
 	if job == 0 {
 		return nil, fmt.Errorf("CreateJobObject: %w", cerr)
 	}
-	var once sync.Once
-	kill = func() (err error) {
-		once.Do(func() {
-			if ok, _, terr := procTerminateJobObject.Call(job, 1); ok == 0 {
-				err = fmt.Errorf("TerminateJobObject: %w", terr)
-			}
-			syscall.CloseHandle(syscall.Handle(job))
-		})
-		return err
+	j := &jobTree{job: windows.Handle(job)}
+	fail := func(err error) (*jobTree, error) {
+		return nil, errors.Join(err, j.kill(), j.close())
+	}
+	limit := windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION{}
+	limit.BasicLimitInformation.LimitFlags = windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+	if _, err := windows.SetInformationJobObject(j.job, windows.JobObjectExtendedLimitInformation, uintptr(unsafe.Pointer(&limit)), uint32(unsafe.Sizeof(limit))); err != nil {
+		return fail(fmt.Errorf("SetInformationJobObject: %w", err))
 	}
 	const access = 0x0001 | 0x0100 // PROCESS_TERMINATE | PROCESS_SET_QUOTA
 	p, err := syscall.OpenProcess(access, false, uint32(cmd.Process.Pid))
 	if err != nil {
-		return nil, errors.Join(fmt.Errorf("OpenProcess: %w", err), kill())
+		return fail(fmt.Errorf("OpenProcess: %w", err))
 	}
 	defer syscall.CloseHandle(p)
-	if ok, _, aerr := procAssignProcessToJobObject.Call(job, uintptr(p)); ok == 0 {
-		return nil, errors.Join(fmt.Errorf("AssignProcessToJobObject: %w", aerr), kill())
+	if ok, _, aerr := procAssignProcessToJobObject.Call(uintptr(j.job), uintptr(p)); ok == 0 {
+		return fail(fmt.Errorf("AssignProcessToJobObject: %w", aerr))
 	}
 	if err := resumeThreads(uint32(cmd.Process.Pid)); err != nil {
-		return nil, errors.Join(err, kill())
+		return fail(err)
 	}
-	return kill, nil
+	return j, nil
+}
+
+// kill terminates every process of the job.
+func (j *jobTree) kill() error {
+	if ok, _, terr := procTerminateJobObject.Call(uintptr(j.job), 1); ok == 0 {
+		return fmt.Errorf("TerminateJobObject: %w", terr)
+	}
+	return nil
+}
+
+// alive lists the processes still in the job.
+func (j *jobTree) alive() ([]int, error) {
+	var list struct {
+		Assigned, InList uint32
+		IDs              [512]uintptr
+	}
+	err := windows.QueryInformationJobObject(j.job, windows.JobObjectBasicProcessIdList, uintptr(unsafe.Pointer(&list)), uint32(unsafe.Sizeof(list)), nil)
+	if err != nil && !errors.Is(err, windows.ERROR_MORE_DATA) {
+		return nil, fmt.Errorf("QueryInformationJobObject: %w", err)
+	}
+	pids := make([]int, 0, list.InList)
+	for _, id := range list.IDs[:min(int(list.InList), len(list.IDs))] {
+		pids = append(pids, int(id))
+	}
+	return pids, nil
+}
+
+// close closes the job, which kills whatever is left in it; later calls do
+// nothing.
+func (j *jobTree) close() (err error) {
+	j.once.Do(func() { err = windows.CloseHandle(j.job) })
+	return err
+}
+
+// processAlive reports whether a process with pid exists and has not exited.
+func processAlive(pid int) bool {
+	h, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, uint32(pid))
+	if err != nil {
+		return false
+	}
+	defer windows.CloseHandle(h)
+	var code uint32
+	if err := windows.GetExitCodeProcess(h, &code); err != nil {
+		return false
+	}
+	const stillActive = 259
+	return code == stillActive
 }
 
 // resumeThreads resumes every thread of the suspended process pid.
@@ -107,4 +186,11 @@ func resumeThreads(pid uint32) error {
 		return errors.New("no thread of the suspended child was found")
 	}
 	return nil
+}
+
+// superviseLane is lanerun without --lock, the Linux supervisor of P-44 (2) (e);
+// on Windows it is a set-up error, since the Windows side always takes the lock.
+func superviseLane(_ context.Context, l *laneLog, _ laneSupervisor, _ []string, _, _ io.Writer) int {
+	l.printf("lanerun: set-up error: supervisor: lanerun without --lock runs only inside a Linux distribution")
+	return laneExitSetup
 }

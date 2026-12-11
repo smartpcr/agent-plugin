@@ -1303,6 +1303,39 @@ signals; the evidence of record is a lane run's evidence file.
 pwsh -File tools/harness-gate/lanes/win.ps1             # on the Windows host
 ```
 
+### The lane lock (`lanerun`, P-44 (2), (3))
+
+The lanes of every stage share one Windows machine, so every lane run, first
+run or rerun, runs under the lane lock:
+
+```sh
+GOWORK=off go -C <worktree>/tools/harness-gate run . lanerun --lock C:\ProgramData\dsh-lanes\lanes.lock \
+  --wait 480m --hold 240m --log <lanerun log> -- <lane command...>
+```
+
+1. **Set-up.** It makes the lock's parent directory and opens the lock file for
+   reading, creating it if missing. Any error ends it at once with exit 120 and
+   `lanerun: lock error: <operation>: <error>`; the command never starts.
+2. **Acquire.** It tries an exclusive, non-blocking `LockFileEx` (`flock` on
+   Unix) at once and every 30 seconds. A busy lock is the only error retried; a
+   lock still busy after `--wait` ends it with exit 121 and
+   `lanerun: not acquired within <w>`, and the command never starts.
+3. **Hold.** The command runs with every process it starts in one tree: a job
+   object marked kill-on-close on Windows (`tree_windows.go`), so the tree dies
+   if `lanerun` itself dies; a process group on Unix. Its standard input is a
+   pipe `lanerun` keeps open, and its output is `lanerun`'s. At `--hold`, or on an
+   interrupt, the tree is killed and `lanerun` ends with exit 122 and
+   `lanerun: killed at hold deadline <h>` (`lanerun: killed on interrupt`);
+   otherwise with the command's exit. In both cases what is left of the tree is
+   killed, and a process still alive 60 seconds after the kill ends it with
+   exit 123 and `lanerun: tree not emptied: <pids>`.
+4. **Release.** The lock is closed only after the tree is gone.
+
+The log (created new; an existing file is refused) holds `lanerun: lock`,
+`lanerun: acquired after <s> s`, `lanerun: command`, `lanerun: hold`, the
+outcome line, and last `sha256: <hex>` of the bytes before it, as an evidence
+file ends.
+
 ### The go floor (M1-G-TOOL-14)
 
 The gate reads the floor from the `go` line of `src/harness/go.mod` (a
