@@ -194,15 +194,22 @@ func laneAttempts(dir, lane, sha7 string) (attempts []string, current map[string
 				current[m[3]], verdicts[m[3]] = n, v
 			}
 		} else if m := laneLogName.FindStringSubmatch(name); m != nil && m[1] == lane && m[2] == sha7 && m[4] == "" {
-			// The lane's own (lock-holding) lanerun log; an -inner log is the same
-			// run seen from inside the distribution and never counts twice.
-			b, err := os.ReadFile(filepath.Join(dir, name))
-			if err != nil {
-				return nil, nil, err
-			}
-			lines, _ := laneLogLines(b)
-			if code, _ := laneLogOutcome(lines); code == laneExitKilled || code == laneExitNotAcquired {
-				attempts = append(attempts, name)
+			// The lane's own (lock-holding) lanerun log, counted once for the run
+			// with its -inner log (the same run seen from inside the
+			// distribution): an attempt when either layer was killed or not
+			// acquired, so a supervisor's 122 counts even if a wrapper hid it.
+			counted := false
+			for _, n := range []string{name, strings.TrimSuffix(name, ".txt") + "-inner.txt"} {
+				b, err := os.ReadFile(filepath.Join(dir, n))
+				if errors.Is(err, fs.ErrNotExist) && n != name {
+					continue
+				} else if err != nil {
+					return nil, nil, err
+				}
+				lines, _ := laneLogLines(b)
+				if code, _ := laneLogOutcome(lines); !counted && (code == laneExitKilled || code == laneExitNotAcquired) {
+					attempts, counted = append(attempts, name), true
+				}
 			}
 		}
 	}
@@ -1144,7 +1151,9 @@ func checkChronology(dir, lane, sha7 string, names []string) []string {
 // checkLaneLogPair checks that a WSL lane run's two lanerun logs belong
 // together (P-44 (2) (e), (10)): an -inner log (the Linux supervisor's) has the
 // lane-locked Windows lanerun log of the same stamp beside it, and a Windows
-// lanerun log of the WSL lane that started its command has its -inner log.
+// lanerun log of the WSL lane that started its command has its -inner log. When
+// the Windows lanerun reports its command's own exit (not one of its 120-123),
+// that exit is the supervisor's: a wrapper between them must not hide it.
 func checkLaneLogPair(dir, name string, m []string, b []byte) []string {
 	outer := fmt.Sprintf("lanerun-%s-%s-%s.txt", m[1], m[2], m[3])
 	inner := fmt.Sprintf("lanerun-%s-%s-%s-inner.txt", m[1], m[2], m[3])
@@ -1155,8 +1164,18 @@ func checkLaneLogPair(dir, name string, m []string, b []byte) []string {
 	case m[4] != "" && !exists(outer):
 		return []string{fmt.Sprintf("%s: no outer lanerun log %s", name, outer)}
 	case m[4] == "" && m[1] == "wsl":
-		if lines, _ := laneLogLines(b); (diagResult{lanerun: lines}).acquired() && !exists(inner) {
+		lines, _ := laneLogLines(b)
+		if !(diagResult{lanerun: lines}).acquired() {
+			return nil
+		}
+		ib, err := os.ReadFile(filepath.Join(dir, inner))
+		if err != nil {
 			return []string{fmt.Sprintf("%s: the WSL lane started its command and there is no inner log %s", name, inner)}
+		}
+		il, _ := laneLogLines(ib)
+		code, _ := laneLogOutcome(lines)
+		if ic, _ := laneLogOutcome(il); (code < laneExitSetup || code > laneExitNotEmptied) && ic != code {
+			return []string{fmt.Sprintf("%s: exit %d hides the Linux supervisor's exit %d in %s", name, code, ic, inner)}
 		}
 	}
 	return nil

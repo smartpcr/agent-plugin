@@ -1433,8 +1433,8 @@ class file, and `lanerun-<lane>-<sha7>-<stamp>.txt` logs whose outcome (the
 first `lanerun:` outcome line) is 122 killed, including a WSL supervisor's 122
 the Windows `lanerun` passed on as `lanerun: exit 122`, or 121 not acquired. A
 WSL lane run also leaves the Linux supervisor's log,
-`lanerun-wsl-<sha7>-<stamp>-inner.txt`; it is the same attempt and never counts
-again. `--timeout`, `--pass-within`, `--hold` and `--lock` exist for tests.
+`lanerun-wsl-<sha7>-<stamp>-inner.txt`; it is the same attempt, counted once
+when either log's outcome is 121 or 122. `--timeout`, `--pass-within`, `--hold` and `--lock` exist for tests.
 
 `--lane wsl` diagnoses a WSL record from Windows and needs `--wsl-gate <path of
 a harness-gate built in the distribution>` (else exit 2) and `--distro`
@@ -1478,7 +1478,9 @@ WSL diagnosis agree), never a lock error or a tree not emptied, and its
 the lock holds both layers, each with one outcome; no package after a wait
 expiry has a `diag-` file; every `lanerun-*.txt` log is sealed, each `-inner`
 log has its Windows `lanerun` log of the same stamp, and a WSL lane's Windows
-`lanerun` log that acquired the lock has its `-inner` log; every gate record stamped from
+`lanerun` log that acquired the lock has its `-inner` log, whose outcome equals
+the Windows `lanerun`'s whenever that is the command's own exit (not 120 to
+123), so no wrapper between them hides the supervisor's exit; every gate record stamped from
 `20261211T0811Z` on (the first run lanediag classifies) whose test gate failed
 with timeouts has a class file; no lane on a commit has more than three
 attempts; and, ordering only that lane's and commit's records and lanerun
