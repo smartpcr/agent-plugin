@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -227,6 +228,73 @@ func TestLockWaitIsBounded(t *testing.T) {
 	}
 }
 
+// DH-T-HUMAN-11: LockWait is counted against a holder that publishes nothing, not
+// against a busy store. The lock stays held, as a waiter finds it at every try
+// while another process writes one entry after another, and a write is
+// published before each of the waiter's first two waits is judged: the waiter
+// keeps waiting, takes its turn when the lock is released, and writes on top of
+// what was published. It used to be refused with store-busy after the first
+// wait, which is how one of two processes on a loaded host lost its turn.
+//
+//dsh:test DH-T-HUMAN-11
+func TestLockWaitStartsAgainWhileWritesArePublished(t *testing.T) {
+	ctx := context.Background()
+	dir := tempSecrets(t)
+	s := New(dir, Options{LockWait: 50 * time.Millisecond})
+	if _, err := s.Set(ctx, ref, secret.NewValue(fakeStored), ""); err != nil {
+		t.Fatal(err)
+	}
+	key, ok, err := KeyFile(dir).Load(ctx)
+	if err != nil || !ok {
+		t.Fatalf("the store's key: %v %v", ok, err)
+	}
+	held, err := fsx.TryLock(filepath.Join(dir, LockFileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = held.Unlock() })
+
+	// The other writer, played by the hook: at the end of each wait it publishes
+	// the next generation as the lock's holder, and after the second it lets go.
+	entries := []entry{{Ref: ref.String(), Value: fakeStored, Revision: 1}}
+	waits := 0
+	lockWaitEnded = func() {
+		waits++
+		generation := uint64(1 + waits)
+		entries = append(entries, entry{Ref: fmt.Sprintf("secret://other/key-%d", waits), Value: fakeEnv, Revision: generation})
+		data, err := seal(key, ProtectionFile, generation, entries)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = fsx.Replace(filepath.Join(dir, StoreFileName), func(w io.Writer) error {
+			_, err := w.Write(data)
+			return err
+		}, fsx.Options{Perm: 0o600})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if waits == 2 {
+			if err := held.Unlock(); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	t.Cleanup(func() { lockWaitEnded = func() {} })
+
+	mine := secret.MustParse("secret://waiter/key")
+	rev, err := s.Set(ctx, mine, secret.NewValue(fakeRotated), secret.RevisionAbsent)
+	if err != nil || waits != 2 || rev != "4" {
+		t.Fatalf("Set while the other writer published: revision %q after %d waits: %v", rev, waits, err)
+	}
+	refs, err := s.Stored(ctx)
+	if err != nil || len(refs) != 4 {
+		t.Fatalf("Stored = %v, %v; want the first entry, the other writer's two and the waiter's", refs, err)
+	}
+	if v, ok, err := s.Lookup(ctx, mine); err != nil || !ok || v.Reveal() != fakeRotated {
+		t.Fatalf("the waiter's write: %v %v", ok, err)
+	}
+}
+
 // --- re-exec children (service:filesystem) ---
 
 // roleEnv selects a child role of the re-executed test binary.
@@ -240,7 +308,9 @@ func TestMain(m *testing.M) {
 	os.Exit(child(role, os.Args[1:]))
 }
 
-// child runs one role. It prints revisions and reasons, never a value.
+// child runs one role. It prints revisions and reasons, never a value; a
+// failed write's message goes to stderr, since the store's errors hold no value
+// and the reason alone does not tell why a write was refused.
 func child(role string, args []string) int {
 	ctx := context.Background()
 	switch role {
@@ -250,6 +320,7 @@ func child(role string, args []string) int {
 		for i := range count {
 			r := secret.MustParse(fmt.Sprintf("secret://%s/key-%d", args[1], i))
 			if _, err := s.Set(ctx, r, secret.NewValue(fmt.Sprintf("sk-%s-FAKE-%d", args[1], i)), secret.RevisionAbsent); err != nil {
+				fmt.Fprintf(os.Stderr, "set-many %s: write %d: %v\n", args[1], i, err)
 				fmt.Println("error", herr.Kind(err))
 				return 1
 			}
