@@ -372,7 +372,13 @@ func lookup(ctx context.Context, r fs.Ref, noFollowFinal bool) (string, iofs.Fil
 		return p, nil, nil
 	}
 	if err != nil {
-		return "", nil, mapErr(err, p)
+		e := mapErr(err, p)
+		if busy(err) {
+			// As in resolve: the path just resolved is being renamed or
+			// removed under this Lstat, so a mutation resolves it again.
+			return "", nil, changed{e}
+		}
+		return "", nil, e
 	}
 	return p, fi, nil
 }
