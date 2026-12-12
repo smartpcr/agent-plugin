@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite"
@@ -36,7 +37,15 @@ func TestComponentGrantsWithDatabaseProvidedAfterLoad(t *testing.T) {
 
 	root := cordis.New()
 	t.Cleanup(root.Dispose)
-	f, err := root.Use(local.Component, local.Config{})
+	// The probe's limit here only bounds a hang: this test is about the grant
+	// journal, not about how fast the host starts a stage. The probe starts
+	// this binary again under the restricted token, which takes 0.07-0.2 s on
+	// an idle host; during a full `go test ./...` the 5 s default ran out, the
+	// backend was reported unavailable and Prepare was refused. Prepare now
+	// asks again after a probe cut short
+	// (TestPrepareAsksAgainAfterAProbeCutShort); this limit keeps the test from
+	// needing that second probe to fit in another 5 s.
+	f, err := root.Use(local.Component, local.Config{ProbeTimeout: time.Minute})
 	if err != nil {
 		t.Fatal(err)
 	}

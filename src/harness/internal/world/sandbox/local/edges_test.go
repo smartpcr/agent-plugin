@@ -307,6 +307,98 @@ func TestProbeAbandonedOrPastItsLimit(t *testing.T) {
 	}
 }
 
+// stalled is a backend whose probe ends with an error only once its context
+// ends, as the real stage does when the host is too busy to start it within
+// the probe's time limit.
+type stalled struct{}
+
+func (stalled) Name() sandbox.Backend { return sandbox.BackendBwrap }
+func (stalled) Custom() bool          { return false }
+func (stalled) Probe(ctx context.Context, _ string) (local.Probe, error) {
+	<-ctx.Done()
+	return local.Probe{}, herr.Wrap(sandbox.CodeUnavailable, ctx.Err(), "the probe stage ended before ready")
+}
+
+// TestPrepareAsksAgainAfterAProbeCutShort: a start-up probe that was cut short,
+// by its caller's end or by its time limit, is no verdict on the backend, and
+// nothing but Prepare would ask again. So Prepare probes once more before it
+// refuses, and a backend that works is selected from then on; callers that
+// arrive together share that round. A probe that ended with a verdict is not
+// repeated. Either refusal names why the backend is unavailable, and the one
+// for a probe past its limit says so rather than "ended before ready" alone.
+//
+//dsh:test DH-T-SANDBOX-7
+func TestPrepareAsksAgainAfterAProbeCutShort(t *testing.T) {
+	bg := context.Background()
+	policy, argv := sandboxtest.Policy(sandbox.ReadOnly), command(t)
+	abandoned := func(b local.Backend) *local.Service {
+		t.Helper()
+		ctx, cancel := context.WithCancel(bg)
+		cancel()
+		s, err := local.New(ctx, local.Config{}, []local.Backend{b})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = s.Close() })
+		if st := s.Describe(bg); len(st) != 1 || st[0].Available {
+			t.Fatalf("Describe after a cancelled New = %+v; want the probe abandoned", st)
+		}
+		return s
+	}
+
+	works := passing(sandbox.BackendBwrap, sandbox.Effects...)
+	s := abandoned(works)
+	for i := range 2 {
+		if l, err := s.Prepare(bg, policy, argv); err != nil || !l.Valid() {
+			t.Fatalf("Prepare %d after an abandoned start-up probe = %v, %v; want a plan", i, l, err)
+		}
+	}
+	if st := s.Describe(bg); !st[0].Available || s.Probes() != 2 || works.calls != 2 {
+		t.Fatalf("Describe = %+v after %d rounds, %d probes; want the backend available after one more round", st, s.Probes(), works.calls)
+	}
+
+	shared := abandoned(passing(sandbox.BackendBwrap, sandbox.Effects...))
+	errs := make(chan error, 8)
+	for range cap(errs) {
+		go func() {
+			_, err := shared.Prepare(bg, policy, argv)
+			errs <- err
+		}()
+	}
+	for range cap(errs) {
+		if err := <-errs; err != nil {
+			t.Errorf("a Prepare among several after an abandoned start-up probe = %v; want a plan", err)
+		}
+	}
+	if n := shared.Probes(); n != 2 {
+		t.Errorf("%d rounds for Prepares that arrived together; want the start-up round and one more", n)
+	}
+
+	broken := &fake{name: sandbox.BackendBwrap, err: errors.New("bwrap not found")}
+	v := newService(t, broken)
+	for range 2 {
+		if _, err := v.Prepare(bg, policy, argv); !herr.Has(err, sandbox.CodeUnavailable) || !strings.Contains(err.Error(), "bwrap: bwrap not found") {
+			t.Fatalf("Prepare with a backend that failed its probe = %v; want %s naming the reason", err, sandbox.CodeUnavailable)
+		}
+	}
+	if v.Probes() != 1 || broken.calls != 1 {
+		t.Fatalf("%d rounds, %d probes of a backend that failed its probe; want the verdict kept", v.Probes(), broken.calls)
+	}
+
+	slow, err := local.New(bg, local.Config{ProbeTimeout: time.Millisecond}, []local.Backend{stalled{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = slow.Close() })
+	_, err = slow.Prepare(bg, policy, argv)
+	if !herr.Has(err, sandbox.CodeUnavailable) || !strings.Contains(err.Error(), "bwrap: the probe passed its time limit of 1ms: ") {
+		t.Fatalf("Prepare with a probe past its limit = %v; want %s naming the time limit", err, sandbox.CodeUnavailable)
+	}
+	if n := slow.Probes(); n != 2 {
+		t.Fatalf("%d rounds with a probe past its limit; want Prepare to have asked once more", n)
+	}
+}
+
 // TestPrepareRefusesAnEndedContext: Prepare under a context that has already
 // ended prepares nothing and fails sandbox/unavailable.
 //
