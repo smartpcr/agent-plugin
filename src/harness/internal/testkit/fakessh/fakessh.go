@@ -98,6 +98,8 @@ type Options struct {
 	OldHelper bool
 	// Drop, when set, is a file whose appearance drops the connection once: the
 	// fake that removes it ends abruptly (exit 255), and a redial is served.
+	// The fake records "cut" before it ends and serves until then, so the
+	// record does not say the connection is gone; the connection's state does.
 	Drop string
 	// Hold, when set, is a file whose presence keeps a starting fake waiting,
 	// before it records "start" or serves anything, until the file is removed

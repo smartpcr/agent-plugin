@@ -50,8 +50,14 @@ func newWorld(t *testing.T) world {
 
 func (w world) open(t *testing.T, o fakessh.Options) *ssh.Connection {
 	t.Helper()
+	return w.openTold(t, o, nil)
+}
+
+// openTold is open with the connection's state changes told to onState.
+func (w world) openTold(t *testing.T, o fakessh.Options, onState func(ssh.State, error)) *ssh.Connection {
+	t.Helper()
 	o.Record = w.rec
-	c, err := ssh.Open(ssh.Config{Host: "scratch", HelperPath: "/opt/dsh/bin/dsh", Workspace: w.ws, Program: w.fake, Env: o.Env(), Lease: 5 * time.Second}, nil)
+	c, err := ssh.Open(ssh.Config{Host: "scratch", HelperPath: "/opt/dsh/bin/dsh", Workspace: w.ws, Program: w.fake, Env: o.Env(), Lease: 5 * time.Second}, onState)
 	if err != nil {
 		t.Fatal(err)
 	}

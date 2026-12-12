@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -33,19 +35,42 @@ func firstMode(t *testing.T, events <-chan ssh.WatchEvent, ended <-chan error) s
 	return ""
 }
 
-// cut drops the connection through the fake's Drop file and waits until it is
-// gone.
-func cut(t *testing.T, ctx context.Context, w world, drop string) {
+// droppable opens a connection on a fake that drops it once the file drop
+// appears. gone is closed when the connection itself says that its first link
+// has ended: its first state after ready, which is lost, or connecting when a
+// caller redialled before the loss was told.
+func droppable(t *testing.T, w world, o fakessh.Options) (c *ssh.Connection, drop string, gone <-chan struct{}) {
+	t.Helper()
+	o.Drop = filepath.Join(t.TempDir(), "drop")
+	ended := make(chan struct{})
+	var ready atomic.Bool
+	var once sync.Once
+	c = w.openTold(t, o, func(s ssh.State, _ error) {
+		switch {
+		case s == ssh.StateReady:
+			ready.Store(true)
+		case ready.Load():
+			once.Do(func() { close(ended) })
+		}
+	})
+	return c, o.Drop, ended
+}
+
+// cut drops the connection through the fake's Drop file and waits until the
+// connection reports that it is gone, after which nothing more arrives over
+// the first link. The fake's "cut" record does not say that: the fake writes
+// it while it still serves, and a helper that outlives the record for a moment
+// lists a file made meanwhile over the first link, as a plain create that no
+// resync precedes because nothing was lost yet.
+func cut(t *testing.T, ctx context.Context, drop string, gone <-chan struct{}) {
 	t.Helper()
 	if err := os.WriteFile(drop, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	for w.count(t, "cut") == 0 {
-		select {
-		case <-ctx.Done():
-			t.Fatal("the connection was not dropped")
-		case <-time.After(20 * time.Millisecond):
-		}
+	select {
+	case <-gone:
+	case <-ctx.Done():
+		t.Fatal("the connection was not dropped")
 	}
 }
 
@@ -83,8 +108,7 @@ func next(t *testing.T, ctx context.Context, events <-chan ssh.WatchEvent, ended
 //dsh:test DH-T-SANDBOX-16
 func TestRemoteWatchResyncsAfterReconnect(t *testing.T) {
 	w := newWorld(t)
-	drop := filepath.Join(t.TempDir(), "drop")
-	c := w.open(t, fakessh.Options{Drop: drop})
+	c, drop, gone := droppable(t, w, fakessh.Options{})
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
 	events, ended := watchOf(ctx, c, ssh.WatchOptions{})
@@ -94,7 +118,7 @@ func TestRemoteWatchResyncsAfterReconnect(t *testing.T) {
 	if e := next(t, ctx, events, ended); e != (ssh.WatchEvent{Kind: ssh.WatchCreate, Name: "one"}) {
 		t.Fatalf("got %+v, want create one", e)
 	}
-	cut(t, ctx, w, drop)
+	cut(t, ctx, drop, gone)
 	w.file(t, "two", 10)
 	for _, want := range []ssh.WatchEvent{{Kind: ssh.WatchResync}, {Kind: ssh.WatchCreate, Name: "two"}} {
 		if e := next(t, ctx, events, ended); e != want {
@@ -209,8 +233,7 @@ func TestRemoteWatchPollsWhenTheHelperCannotWatch(t *testing.T) {
 //dsh:test DH-T-SANDBOX-16
 func TestRemoteWatchPollResyncsAfterADropBetweenPolls(t *testing.T) {
 	w := newWorld(t)
-	drop := filepath.Join(t.TempDir(), "drop")
-	c := w.open(t, fakessh.Options{NoWatch: true, Drop: drop})
+	c, drop, gone := droppable(t, w, fakessh.Options{NoWatch: true})
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
 	m := clock.NewManual(time.Date(2026, 3, 8, 7, 0, 0, 0, time.UTC))
@@ -224,7 +247,7 @@ func TestRemoteWatchPollResyncsAfterADropBetweenPolls(t *testing.T) {
 	if !m.BlockUntil(1, 30*time.Second) {
 		t.Fatal("the poller is not waiting on the clock")
 	}
-	cut(t, ctx, w, drop)
+	cut(t, ctx, drop, gone)
 	w.file(t, "two", 10)
 	two := ssh.WatchEvent{Kind: ssh.WatchCreate, Name: "two"}
 	var got []ssh.WatchEvent
