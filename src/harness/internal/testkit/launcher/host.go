@@ -33,6 +33,8 @@ type Host struct {
 // (DSH_* names included; later entries win); p.RPC is unused. When the test ends,
 // a tree still running is logged and force-stopped, and the stop and the wait for
 // the program are bounded by 3*Grace; a tree that outlives them fails the test.
+// A tree the test's body starts after its trees were stopped at its deadline
+// (Expire) is stopped before Spawn returns.
 func Spawn(t testing.TB, p Program) *Host {
 	t.Helper()
 	if len(p.Argv) == 0 {
