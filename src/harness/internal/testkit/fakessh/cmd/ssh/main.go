@@ -263,6 +263,7 @@ func lockAndWait(path, mark string) int {
 	}
 	defer l.Unlock()
 	if err := os.WriteFile(mark, nil, 0o600); err != nil {
+		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}
 	time.Sleep(time.Minute)
