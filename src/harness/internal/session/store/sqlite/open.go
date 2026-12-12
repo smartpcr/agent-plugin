@@ -613,6 +613,10 @@ func (s *Store) endRead() {
 	}
 }
 
+// awaitingReads, when set, runs each time a Close starts to wait for reads in
+// flight, after it stopped admitting new ones. Tests use it as their signal.
+var awaitingReads func()
+
 // awaitReads returns once no read is in flight. Close calls it after it set
 // closed, so no read is admitted while it waits. When ctx ends first it reports
 // how many reads are left.
@@ -627,6 +631,9 @@ func (s *Store) awaitReads(ctx context.Context) error {
 	}
 	idle := s.idle
 	s.mu.Unlock()
+	if awaitingReads != nil {
+		awaitingReads()
+	}
 	select {
 	case <-idle:
 		return nil

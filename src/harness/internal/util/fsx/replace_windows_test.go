@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -291,15 +292,15 @@ func TestOpenWaitsOutAPublicationInFlight(t *testing.T) {
 		t.Fatalf("gave up after %v, before openWait", waited)
 	}
 
+	// The publication ends while Open waits: the hook runs after Open found the
+	// name missing beside the staged file, so the order needs no timing.
 	openWait = time.Minute
-	renamed := make(chan error, 1)
-	go func() {
-		time.Sleep(30 * time.Millisecond) // let ReadFile find the name missing first
-		renamed <- os.Rename(stage, path)
-	}()
+	var renamed error
+	t.Cleanup(func() { openWaiting = nil })
+	openWaiting = sync.OnceFunc(func() { renamed = os.Rename(stage, path) })
 	got, err := ReadFile(path)
-	if rerr := <-renamed; rerr != nil {
-		t.Fatal(rerr)
+	if renamed != nil {
+		t.Fatal(renamed)
 	}
 	if err != nil || string(got) != "new" {
 		t.Fatalf("read during the gap: %q, %v", got, err)

@@ -48,6 +48,11 @@ func openShared(p *uint16) (windows.Handle, error) {
 // killed process, or a first publication still being written. Tests shorten it.
 var openWait = 2 * time.Second
 
+// openWaiting, when set, runs before each wait of Open for a publication in
+// flight: the name was just found missing beside a staged file. Tests use it to
+// finish the publication at exactly that point.
+var openWaiting func()
+
 // openPublished opens a name that was just found missing (notFound), waiting for
 // the publication that may be replacing it.
 func openPublished(path string, p *uint16, notFound error) (windows.Handle, error) {
@@ -64,6 +69,9 @@ func openPublished(path string, p *uint16, notFound error) (windows.Handle, erro
 		}
 		if !time.Now().Before(deadline) {
 			return windows.InvalidHandle, notFound
+		}
+		if openWaiting != nil {
+			openWaiting()
 		}
 		time.Sleep(wait)
 		h, err := openShared(p)

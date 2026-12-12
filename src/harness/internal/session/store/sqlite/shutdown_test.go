@@ -154,19 +154,30 @@ func TestCloseWaitsForAReadInFlight(t *testing.T) {
 		t.Fatal(err)
 	}
 	release := readInFlight(t, s)
+	// Close says when it stopped admitting reads and began to wait for the one
+	// in flight, so nothing below depends on how fast its goroutine runs.
+	waiting := make(chan struct{})
+	t.Cleanup(sqlite.SetAwaitingReads(sync.OnceFunc(func() { close(waiting) })))
 	closed := make(chan error, 1)
 	go func() { closed <- s.Close(bg) }()
-	deadline := time.Now().Add(10 * time.Second)
-	for codeOf(s.ReadTx(bg, func(*sql.Tx) error { return nil })) != store.CodeClosed {
-		if time.Now().After(deadline) {
-			t.Fatal("reads were still admitted 10 s after Close began")
-		}
-		time.Sleep(time.Millisecond)
+	t.Cleanup(func() {
+		// A failure above leaves Close waiting: end the read so it can return.
+		_ = release()
+	})
+	select {
+	case <-waiting:
+	case err := <-closed:
+		t.Fatalf("Close returned (%v) while a read was in flight", err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("Close did not begin to wait for the read in flight")
+	}
+	if err := s.ReadTx(bg, func(*sql.Tx) error { return nil }); codeOf(err) != store.CodeClosed {
+		t.Fatalf("a read while Close waits = %v, want %s", err, store.CodeClosed)
 	}
 	select {
 	case err := <-closed:
 		t.Fatalf("Close returned (%v) while a read was in flight", err)
-	case <-time.After(100 * time.Millisecond):
+	default:
 	}
 	if err := release(); err != nil {
 		t.Fatalf("the read in flight: %v", err)
