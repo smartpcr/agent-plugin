@@ -82,6 +82,9 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 	if err != nil {
 		return err
 	}
+	// The feedback routes check the message a form names against this
+	// service's transcript; without the check they refuse every change.
+	fb.Message = s.AssistantText
 	_, err = routes.Handle(ctx, feedbackui.Routes(fb)...)
 	if err != nil {
 		return err

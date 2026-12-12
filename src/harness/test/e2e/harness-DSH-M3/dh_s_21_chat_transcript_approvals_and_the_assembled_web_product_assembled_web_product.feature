@@ -22,6 +22,11 @@ Feature: Assembled web product (Stage 4.12, C84 ui/product, TC-14g, TC-14a, TC-1
   Scenario: URL only after readiness
     Given the dsh binary built from this checkout into a temp dir
     And a temp home holding session "wp-held-open" with the user message "list the sources" and the answer "two sources"
+    # DH-D-WEBAPP-3: until a model can be called the root route answers 303 to
+    # /setup, so the home is one whose first run is done: its "web" profile
+    # layer switches model requests on to a loopback endpoint and names a
+    # provider there, and the launch environment supplies that key.
+    And that home's "web" profile layer holds provider "openai-chat-1" serving model "m-1", its key supplied by the launch environment
     When "dsh web --port 0 --no-open" is started by testkit/launcher on that home
     And the launch link is printed
     Then an immediate GET through the printed link, with no retry, answers 200 at "/"

@@ -143,6 +143,9 @@ type Deps struct {
 	// nor deferred the home page sends the browser to setup. nil, or a lookup
 	// that finds nothing, never redirects.
 	Setup func() (setup.Readiness, bool)
+	// Sessions closes the turn a dead writer left open before session.open
+	// draws it; nil, or a lookup that finds nothing, closes nothing.
+	Sessions func() (session.Service, bool)
 	// Log reports a failure answered 500, and what the routes' own transcript
 	// could not fold or draw (with its cause).
 	Log func(format string, args ...any)
@@ -603,12 +606,32 @@ func (h *handlers) open(rq *web.Request) web.Response {
 		return bad
 	}
 	id := sessionOf(rq)
+	h.closeInterrupted(rq.Context(), id)
 	p, err := h.transcript().Page(rq.Context(), rq.Env(), id)
 	if err != nil {
 		return h.fail(rq, err)
 	}
 	page := ui.Page{Title: rq.Env().T(msg.SessionsTitleSession, string(id)), Session: string(id), Cursor: uint64(p.Cursor)}
 	return web.PageView(transcript.Main(), transcript.Drawn{Body: p.Main}, page)
+}
+
+// closeInterrupted closes the turn a writer that died left open in id before
+// its page is drawn (architecture.md F5 step 3): a tool call that was running
+// then gets its outcome-unknown closer in the log, so its card reads
+// outcome-unknown rather than running for ever. A session live in this process
+// or held by a live writer elsewhere is its holder's; a failure is logged and
+// the page still draws what is stored.
+func (h *handlers) closeInterrupted(ctx context.Context, id session.ID) {
+	if h.d.Sessions == nil {
+		return
+	}
+	svc, ok := h.d.Sessions()
+	if !ok || svc == nil {
+		return
+	}
+	if err := svc.CloseInterrupted(ctx, id); err != nil && !errors.Is(err, store.ErrNotFound) {
+		h.log("routes/sessions: closing the interrupted turn of %s: %v", id, err)
+	}
 }
 
 // history is a window of the session's transcript nodes by their start seq:

@@ -606,6 +606,21 @@ jobs:
             "$chrome" --version
           fi
           echo "DSH_BROWSER=$chrome" >> "$GITHUB_ENV"
+      # The hosted runner's disk is cold on a fresh VM: the first Chrome start
+      # pages in its install and system libraries and has taken 6-10+ s, past
+      # browser.Preflight's 10 s headless-start bound (M3-C-15), while a warm
+      # start takes 1-2 s. One untimed headless start here pays that cost, so
+      # the preflight times a warm browser, as on the lane machines. A failure
+      # here only warns: the preflight still judges the browser.
+      - name: Warm the browser with one untimed headless start
+        run: |
+          profile="$(mktemp -d)"
+          start=$SECONDS
+          timeout 120 "$DSH_BROWSER" --headless --disable-gpu --no-first-run --no-default-browser-check \
+            --user-data-dir="$profile" --dump-dom about:blank >/dev/null \
+            || echo "::warning::the browser warm-up exited $?; browser.Preflight judges the browser"
+          echo "browser warm-up took $((SECONDS - start)) s"
+          rm -rf "$profile" || true
       - name: Keyless browser lane (must run and pass)
         run: |
           set -o pipefail

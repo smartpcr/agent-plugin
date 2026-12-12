@@ -1,10 +1,16 @@
 // Package feedbackui is the answer-feedback control (DH-D-UICHAT-8, C152 over
-// area A17's human.feedback, C141): under each assistant message, a rating pair
-// with an optional note and a remark form citing the message. Both post to
-// routes over feedback.Service carrying the item's version; a change made
-// elsewhere first is a 409 that redraws the control, an over-long field a 422
-// beside the field. Recording is local only: the control offers no send or
-// upload exit and the package reaches no network (H-15 holds "send" open).
+// area A17's human.feedback, C141): under each assistant message, a small
+// control showing the message's rating and a "Rate or remark" link. The link
+// fetches the feedback forms in place (feedback.form; without script it opens
+// them as a page): a rating pair with an optional note and a remark form citing
+// the message. The forms are not drawn under every message because a browser's
+// form autofill re-reads every form on the page whenever forms are added, so a
+// long session's "load earlier" pages would cost more the more were loaded.
+// Both forms post to routes over feedback.Service carrying the item's version;
+// a change made elsewhere first is a 409 that redraws the forms, an over-long
+// field a 422 beside the field. Recording is local only: the control offers no
+// send or upload exit and the package reaches no network (H-15 holds "send"
+// open).
 package feedbackui
 
 import (
@@ -27,8 +33,10 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 )
 
-// The routes: rate a message, and leave a remark citing it.
+// The routes: the feedback forms of a message, rate a message, and leave a
+// remark citing it.
 const (
+	RouteForm   = "feedback.form"
 	RouteRate   = "feedback.rate"
 	RouteRemark = "feedback.remark"
 )
@@ -76,11 +84,16 @@ type (
 		TextError          msg.Key
 		Status             msg.Key
 		OOB                bool
+		// Back is the session a page of the forms (no script) links back to.
+		Back string
 	}
 )
 
 var views = template.Must(kit.Template("feedbackui").Parse(
 	`{{define "feedback/control"}}<div id="{{.ID}}" class="fb-control"{{if .OOB}} hx-swap-oob="true"{{end}}>` +
+		`{{with .Rating}}<span class="fb-rated" data-rating="{{.}}">{{if eq . "up"}}{{t "feedback.up"}}{{else}}{{t "feedback.down"}}{{end}}</span> {{end}}` +
+		`<a class="fb-open" href="/sessions/{{.Session}}/feedback?seq={{.Seq}}" hx-get="/sessions/{{.Session}}/feedback?seq={{.Seq}}" hx-target="#{{.ID}}" hx-swap="outerHTML">{{t "feedback.open"}}</a></div>{{end}}` +
+		`{{define "feedback/form"}}<div id="{{.ID}}" class="fb-control" data-open="true"{{if .OOB}} hx-swap-oob="true"{{end}}>` +
 		`{{if .CanRate}}<form class="fb-rate" method="post" action="/sessions/{{.Session}}/feedback/ratings" hx-post="/sessions/{{.Session}}/feedback/ratings" hx-target="#{{.ID}}" hx-swap="outerHTML">` +
 		`<input type="hidden" name="_token" value="{{.Token}}"><input type="hidden" name="seq" value="{{.Seq}}"><input type="hidden" name="version" value="{{.Version}}">` +
 		`<button type="submit" name="rating" value="up" aria-pressed="{{eq .Rating "up"}}">{{t "feedback.up"}}</button>` +
@@ -95,15 +108,30 @@ var views = template.Must(kit.Template("feedbackui").Parse(
 		`<textarea name="text" required maxlength="{{.MaxText}}"{{if .TextError}} aria-invalid="true"{{end}}>{{.Text}}</textarea>` +
 		`{{with .TextError}}<p class="fb-error" role="alert">{{t . $.MaxText}}</p>{{end}}` +
 		`<button type="submit">{{t "feedback.save"}}</button></form></details>{{end}}` +
-		`{{with .Status}}<p class="fb-status" role="status">{{t .}}</p>{{end}}</div>{{end}}`))
+		`{{with .Status}}<p class="fb-status" role="status">{{t .}}</p>{{end}}` +
+		`{{with .Back}}<p><a class="fb-back" href="/sessions/{{.}}">{{t "feedback.back"}}</a></p>{{end}}</div>{{end}}`))
 
-var controlView = ui.Register[controlData]("feedback/control", views)
+var (
+	controlView = ui.Register[controlData]("feedback/control", views)
+	formView    = ui.Register[controlData]("feedback/form", views)
+)
 
 // Control is the feedback control of the assistant message at seq in sid for
-// env's principal; empty when no feedback service is loaded or the principal
-// may neither rate nor remark.
+// env's principal: its rating and the link to its forms; empty when no
+// feedback service is loaded or the principal may neither rate nor remark.
 func (d Deps) Control(ctx context.Context, env ui.Req, sid string, seq int64) (ui.SafeHTML, error) {
 	return d.Controls(ctx, env, sid)(seq)
+}
+
+// Form is the feedback forms of the assistant message at seq in sid for env's
+// principal, as feedback.form answers them in place of the control; empty as
+// Control is.
+func (d Deps) Form(ctx context.Context, env ui.Req, sid string, seq int64) (ui.SafeHTML, error) {
+	c, ok, err := d.control(ctx, env.Principal, env.FormToken, sid, seq, listed(ctx, sid))
+	if err != nil || !ok {
+		return ui.SafeHTML{}, err
+	}
+	return formView.HTML(env, c)
 }
 
 // Controls draws Control of each assistant message of sid it is given, for
@@ -139,7 +167,8 @@ func listed(ctx context.Context, sid string) func(*feedback.Service) ([]feedback
 // Redraw is the control a committed rating record of sid redraws out of band
 // in a connection following the session (another tab, or the submitter's
 // stream once a queued rating is applied): the control of the message the
-// record rates, as the log now holds it. Any other record redraws nothing.
+// record rates, as the log now holds it, with its forms closed. Any other
+// record redraws nothing.
 func (d Deps) Redraw(ctx context.Context, env ui.Req, sid string, ev event.Event) (ui.SafeHTML, error) {
 	var seq event.Seq
 	switch ev.Type() {
@@ -212,17 +241,69 @@ type remarkForm struct {
 	Text     string `json:"text,omitempty"`
 }
 
-// Routes are feedback.rate and feedback.remark, both on the session.
+// Routes are feedback.form, feedback.rate and feedback.remark, all on the
+// session.
 func Routes(d Deps) []web.Route {
 	if d.Log == nil {
 		d.Log = func(string, ...any) {}
 	}
 	return []web.Route{
+		{Name: RouteForm, Method: http.MethodGet, Pattern: "/sessions/{sid}/feedback", Kind: web.Page,
+			Access: access.On(access.Session("sid")), Handle: d.form},
 		{Name: RouteRate, Method: http.MethodPost, Pattern: "/sessions/{sid}/feedback/ratings", Kind: web.Action,
 			Access: access.On(access.Session("sid")), Form: &rateForm{}, Handle: d.rate},
 		{Name: RouteRemark, Method: http.MethodPost, Pattern: "/sessions/{sid}/feedback/remarks", Kind: web.Action,
 			Access: access.On(access.Session("sid")), Form: &remarkForm{}, Handle: d.remark},
 	}
+}
+
+// form answers the feedback forms of the assistant message ?seq= names: in
+// place of its control for htmx, or as a page that links back to the session
+// without script. A seq that names no assistant message is a 404, as a post
+// naming it is; so is a principal who may neither rate nor remark.
+func (d Deps) form(rq *web.Request) web.Response {
+	ctx, sid := rq.Context(), rq.Session("sid")
+	if svc, ok := d.Service(); !ok || svc == nil {
+		return &web.Problem{Status: http.StatusServiceUnavailable, RetryAfter: 5}
+	}
+	u := rq.URL()
+	seq, err := strconv.ParseInt(u.Query().Get("seq"), 10, 64)
+	if err != nil || seq < 0 {
+		return &web.Problem{Status: http.StatusBadRequest, Code: web.CodeBadRequest, Detail: "seq is a message's seq"}
+	}
+	if bad := d.message(rq, seq); bad != nil {
+		return bad
+	}
+	c, ok, err := d.control(ctx, rq.Env().Principal, rq.Env().FormToken, sid, seq, listed(ctx, sid))
+	if err != nil {
+		d.Log("feedbackui: reading %s: %v", sid, err)
+		return &web.Problem{Status: http.StatusInternalServerError, Code: web.CodeInternal}
+	}
+	if !ok {
+		return &web.Problem{Status: http.StatusNotFound}
+	}
+	if rq.Header("HX-Request") == "" {
+		c.Back = sid
+	}
+	return web.PageView(formView, c, ui.Page{Title: rq.Env().T(msg.FeedbackTitle)})
+}
+
+// message refuses a seq of sid that names no assistant message: 404, or 500
+// when the check is not wired or fails.
+func (d Deps) message(rq *web.Request, seq int64) web.Response {
+	ctx, sid := rq.Context(), rq.Session("sid")
+	if d.Message == nil {
+		d.Log("feedbackui: no assistant-message check wired; refusing %s", sid)
+		return &web.Problem{Status: http.StatusInternalServerError, Code: web.CodeInternal}
+	}
+	if _, err := d.Message(ctx, session.ID(sid), event.Seq(seq)); err != nil {
+		if errors.Is(err, remoteimage.ErrNoMessage) {
+			return &web.Problem{Status: http.StatusNotFound}
+		}
+		d.Log("feedbackui: reading message %d of %s: %v", seq, sid, err)
+		return &web.Problem{Status: http.StatusInternalServerError, Code: web.CodeInternal}
+	}
+	return nil
 }
 
 // by attributes a change to the request's principal, through the web.
@@ -296,16 +377,8 @@ func (d Deps) change(rq *web.Request, seq int64, do func(context.Context, *feedb
 	if !ok || svc == nil {
 		return &web.Problem{Status: http.StatusServiceUnavailable, RetryAfter: 5}
 	}
-	if d.Message == nil {
-		d.Log("feedbackui: no assistant-message check wired; refusing a change to %s", sid)
-		return &web.Problem{Status: http.StatusInternalServerError, Code: web.CodeInternal}
-	}
-	if _, err := d.Message(ctx, session.ID(sid), event.Seq(seq)); err != nil {
-		if errors.Is(err, remoteimage.ErrNoMessage) {
-			return &web.Problem{Status: http.StatusNotFound}
-		}
-		d.Log("feedbackui: reading message %d of %s: %v", seq, sid, err)
-		return &web.Problem{Status: http.StatusInternalServerError, Code: web.CodeInternal}
+	if bad := d.message(rq, seq); bad != nil {
+		return bad
 	}
 	res, err := do(ctx, svc, session.ID(sid))
 	c, _, cerr := d.control(ctx, rq.Env().Principal, rq.Env().FormToken, sid, seq, listed(ctx, sid))
@@ -323,7 +396,7 @@ func (d Deps) change(rq *web.Request, seq int64, do func(context.Context, *feedb
 		if res.Outcome == feedback.Pending {
 			c.Status = msg.FeedbackQueued
 		}
-		return web.View(controlView, c)
+		return web.View(formView, c)
 	case feedback.ReasonInvalid:
 		if !invalid(&c) {
 			d.Log("feedbackui: %s: %v", sid, err)
@@ -338,7 +411,7 @@ func (d Deps) change(rq *web.Request, seq int64, do func(context.Context, *feedb
 }
 
 func (d Deps) oob(rq *web.Request, c controlData) ui.SafeHTML {
-	h, err := controlView.HTML(rq.Env(), c)
+	h, err := formView.HTML(rq.Env(), c)
 	if err != nil {
 		d.Log("feedbackui: drawing the control: %v", err)
 	}

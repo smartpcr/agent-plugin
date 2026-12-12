@@ -1028,7 +1028,12 @@ func (w *gsmWorld) labGuardedPassed(list string) error {
 func (w *gsmWorld) labRow(id, want string) error {
 	for _, line := range strings.Split(w.recordText, "\n") {
 		if strings.HasPrefix(line, "row: | "+id+" | ") {
-			if !strings.Contains(line, "| guarded | required | scratch home |") || !strings.HasSuffix(strings.TrimSpace(line), "| "+want+" | |") {
+			// A harness:DSH-M3 run prints the M3 Scenarios shape: the Evidence
+			// cell after Leg is the index entry's (DH-E-STORAGE-1: real-model)
+			// and the Artifacts cell is RECORD, a temp file outside the
+			// repository, so cited by its absolute slash path.
+			if !strings.Contains(line, "| guarded | required | real-model | scratch home |") ||
+				!strings.HasSuffix(strings.TrimSpace(line), "| "+want+" | "+filepath.ToSlash(w.record)+" |") {
 				return fmt.Errorf("the record's row for %s reads %q, want a guarded required %s row", id, line, want)
 			}
 			gsmOuterT.Logf("%s", line)

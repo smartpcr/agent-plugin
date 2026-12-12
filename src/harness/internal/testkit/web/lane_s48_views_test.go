@@ -19,6 +19,8 @@ import (
 
 	//lint:ignore scenarioimport R3 component scenario (architecture.md sec. 6.5, P-1a): internal/storage/home names the database file of the home the lane reads its session's log from
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
+	//lint:ignore scenarioimport R3 component scenario (architecture.md sec. 6.5, P-1a): internal/testkit/dshbin builds the release dsh the preset lock lane runs when no release candidate is named
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/dshbin"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
 )
 
@@ -291,9 +293,18 @@ func laneFirstTools(t *testing.T, requests string) []string {
 // agentpreset/locked; the session's log holds one agent-preset/selected with
 // cause select, for minimal, and none after it. The first request the model
 // was sent carries minimal's tool schemas alone. No tripwire fires on the
-// lane's page.
+// lane's page. It runs on the release build.
 func TestLaneS48PresetLock(t *testing.T) {
 	const answer = "The lane answers on minimal."
+	if os.Getenv(LaneBinEnv) == "" {
+		// The testhook lane's layer inserts a top-level fs.tools, whose file
+		// tools reach every preset through the global tool layer, so minimal
+		// would be offered read, write, edit, apply_patch, glob and grep beside
+		// its own children. The release web profile mounts fs.tools only as a
+		// preset child, so the lane drives the release build, as the acceptance
+		// does.
+		t.Setenv(LaneBinEnv, dshbin.Path(t))
+	}
 	r := startLaneWith(t, laneS48MinimalInsert, laneText("m1", answer))
 	r.dock(t)
 	sec := `#preset-` + laneSession

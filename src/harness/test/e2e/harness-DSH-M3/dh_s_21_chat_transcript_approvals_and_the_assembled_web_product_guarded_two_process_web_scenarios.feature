@@ -58,12 +58,15 @@ Feature: Guarded two-process web scenarios (DH-S-21 Stage 4.14)
       | real-model | recorded | refused: not run counts as open (M2-C-2)                       |
       | real-model | passed   | accepted                                                        |
     # For a harness:DSH-M3 stage the batch prints each row in the M3 Scenarios
-    # shape, its Evidence cell taken from the acceptance index entry, so the row
-    # a healthy lab run writes is the one the reader accepts.
-    And for a "passed" result the batch prints rows in the M3 Scenarios shape, Evidence from the acceptance index:
-      | id           | row                                                                                                      |
-      | DH-E-HUMAN-2 | \| DH-E-HUMAN-2 \| Linux (WSL) \| guarded \| required \| real-model \| scratch home \| 0123abc \| passed \| \| |
-      | DH-E-BOOT-2  | \| DH-E-BOOT-2 \| Linux (WSL) \| guarded \| required \| no-model \| scratch home \| 0123abc \| passed \| \|    |
+    # shape, its Evidence cell taken from the acceptance index entry and its
+    # Artifacts cell the --evidence RECORD it writes (relative to the repository
+    # root when RECORD is under it), so the row a healthy lab run writes is the
+    # one the reader accepts. A row with no record keeps Artifacts empty and is
+    # refused as evidence (last reader row below).
+    And for a "passed" result recorded with --evidence "artifacts/harness/DH-S-21-guarded-wsl.txt" the batch prints rows in the M3 Scenarios shape, Evidence from the acceptance index and Artifacts the record:
+      | id           | row                                                                                                                                       |
+      | DH-E-HUMAN-2 | \| DH-E-HUMAN-2 \| Linux (WSL) \| guarded \| required \| real-model \| scratch home \| 0123abc \| passed \| artifacts/harness/DH-S-21-guarded-wsl.txt \| |
+      | DH-E-BOOT-2  | \| DH-E-BOOT-2 \| Linux (WSL) \| guarded \| required \| no-model \| scratch home \| 0123abc \| passed \| artifacts/harness/DH-S-21-guarded-wsl.txt \|    |
     And the row the batch printed for "DH-E-HUMAN-2" is accepted as evidence "real-model", result "passed" by the reader of RECORD's rows
     And the row the batch printed for "DH-E-BOOT-2" is accepted as evidence "no-model", result "passed" by the reader of RECORD's rows
     And the harness-gate test "TestGuardedM3RowsCarryIndexEvidence" passes
@@ -73,6 +76,7 @@ Feature: Guarded two-process web scenarios (DH-S-21 Stage 4.14)
       | \| DH-E-HUMAN-2 \| Linux (WSL) \| guarded \| required \| replay \| scratch home \| 0123abc \| passed \| run.txt \|     | real-model | passed | refused: evidence "replay"           |
       | \| DH-E-HUMAN-2 \| Linux (WSL) \| guarded \| required \| real-model \| scratch home \| 0123abc \| not run (setup) \| \| | real-model | passed | refused: result "not run (setup)"    |
       | \| DH-E-HUMAN-2 \| Linux (WSL) \| guarded \| required \| real-model \| scratch home \| 0123abc \| passed \| run.txt \| | real-model | passed | accepted                             |
+      | \| DH-E-HUMAN-2 \| Linux (WSL) \| guarded \| required \| real-model \| scratch home \| 0123abc \| passed \| \|         | real-model | passed | refused: records no artifacts        |
     And the scenario tests "TestHuman2LegsCountOnlyCompletedBodies, TestHuman2SetupFailureNamesEveryLegNotRun, TestHuman2EventsFileIsReadStrictly, TestHuman2BodyMarkMayTrailTheDecision, TestHuman2AnswerIsTheWebInputsLastLine, TestHuman2SecondFirstTurnAskIsNotTurnTwo, TestHuman2UnusableBinNamesEveryLegNotRun" pass
     And the scenario driver tests "TestHuman2LayersProvisionEveryProfile, TestHuman2AnswerNamesOnlyTheInteractionRefusals, TestHuman2TurnsReplyByTurnNotByCount" pass
     And the harness-gate test "TestGuardedRowNamesLegsNotRun" passes
@@ -89,7 +93,8 @@ Feature: Guarded two-process web scenarios (DH-S-21 Stage 4.14)
   # selected, a missing input
   # fails it and nothing skips. Off the lab it is not run, and the suite says
   # so; it is never reported as passed. RECORD's rows are read verbatim under the
-  # M3 Scenarios header, Evidence a cell of its own: no cell is inferred. The
+  # M3 Scenarios header, Evidence a cell of its own and Artifacts the RECORD the
+  # batch wrote: no cell is inferred. The
   # batch prints them in that shape (gate scenario above,
   # TestGuardedM3RowsCarryIndexEvidence); the lab job is enabled only once that
   # gate test passes, so the M2-shaped row can never reach a lab run.

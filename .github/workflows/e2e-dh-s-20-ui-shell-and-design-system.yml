@@ -210,6 +210,21 @@ jobs:
         with:
           go-version-file: src/harness/go.mod
           cache-dependency-path: src/harness/go.sum
+      # The first launch of the runner's preinstalled Chrome reads it from a cold
+      # disk (and on Windows scans it) and has taken 6 to over 10 s, past the
+      # preflight's 10 s start bound for a hung browser (M3-C-15), while the warm
+      # launch the scenario makes next starts in a few seconds. One headless launch
+      # here warms it; its result is ignored, and browser.Preflight in the test
+      # still decides whether the browser is present, new enough and starts.
+      - name: Warm the browser's first launch
+        run: |
+          if [ -n "${DSH_BROWSER:-}" ]; then chrome="$DSH_BROWSER"
+          elif [ "$RUNNER_OS" = "Windows" ]; then chrome='C:\Program Files\Google\Chrome\Application\chrome.exe'
+          else chrome="$(command -v google-chrome-stable || command -v google-chrome || true)"; fi
+          start=$(date +%s)
+          timeout 60 "$chrome" --headless --no-first-run --disable-gpu --user-data-dir="$RUNNER_TEMP/chrome-warm" --dump-dom about:blank >/dev/null 2>&1 \
+            || echo "the warm-up launch of '$chrome' exited $?"
+          echo "the warm-up launch took $(( $(date +%s) - start ))s"
       - name: Asset tree, stream script and connection state (must run and pass)
         run: |
           set -o pipefail

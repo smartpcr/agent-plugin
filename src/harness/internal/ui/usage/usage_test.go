@@ -30,6 +30,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/composer"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/dirpick"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/feedbackui"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/gallery"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/keyhelp"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/keys"
@@ -57,6 +58,7 @@ func TestEveryBuiltinPageHasAView(t *testing.T) {
 		"ui/side.RoutePage":            side.RoutePage,
 		"ui/keyhelp.KeymapRouteName":   keyhelp.KeymapRouteName,
 		"ui/settings.RouteName":        settings.RouteName,
+		"ui/feedbackui.RouteForm":      feedbackui.RouteForm,
 		"ui/gallery.OverlayRoute(e)":   "",
 	}
 	root := filepath.Join("..", "..")

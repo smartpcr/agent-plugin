@@ -371,6 +371,72 @@ func TestBudgetGateClearsOverrides(t *testing.T) {
 	}
 }
 
+// TestBudgetGateRunsBudgetsAlone: the budget gate builds only the packages whose
+// test files declare a test -run ^TestBudget selects (an external test package
+// counts, and so does TestBudgeting, as for go test) and runs them with -p=1, so
+// no other package's build, link or test shares the host with a timed budget; a
+// module without one runs no go test at all.
+func TestBudgetGateRunsBudgetsAlone(t *testing.T) {
+	root := t.TempDir()
+	files := map[string]string{
+		"a/a_test.go":     "package a\n\nfunc TestBudgetA(t *testing.T) {}\n",
+		"b/b_test.go":     "package b\n\nfunc TestOther(t *testing.T) {}\n\n// func TestBudgetInComment(t *testing.T) {}\n",
+		"c/c_x_test.go":   "package c_test\n\nfunc TestBudgetC(t *testing.T) {}\n",
+		"d/d_test.go":     "package d\n\nfunc TestBudgeting(t *testing.T) {}\n",
+		"e/e_test.go":     "package e\n",
+		"none/none.go":    "package none\n",
+		"other/x_test.go": "package x\n\nfunc TestX(t *testing.T) {}\n",
+	}
+	for name, body := range files {
+		p := filepath.Join(root, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mod, other := filepath.Join(root, "mod"), filepath.Join(root, "othermod")
+	lists := map[string]string{
+		mod: strings.Join([]string{
+			"m/a\t" + filepath.Join(root, "a") + "\ta_test.go",
+			"m/b\t" + filepath.Join(root, "b") + "\tb_test.go",
+			"m/c\t" + filepath.Join(root, "c") + "\tc_x_test.go",
+			"m/d\t" + filepath.Join(root, "d") + "\td_test.go",
+			"m/e\t" + filepath.Join(root, "e") + "\te_test.go",
+			"m/none\t" + filepath.Join(root, "none"),
+		}, "\n") + "\n",
+		other: "o/x\t" + filepath.Join(root, "other") + "\tx_test.go\n",
+	}
+	var tests [][]string
+	cfg := &Config{
+		Root:    root,
+		Modules: []string{mod, other},
+		Go:      "go",
+		Environ: []string{"PATH=" + os.Getenv("PATH")},
+		Runner: func(_ context.Context, dir string, _ []string, name string, args ...string) (string, error) {
+			switch args[0] {
+			case "list":
+				return lists[dir], nil
+			case "test":
+				tests = append(tests, append([]string{dir}, args...))
+			}
+			return "", nil
+		},
+	}
+	var out bytes.Buffer
+	if err := cfg.budgetGate(context.Background(), &out); err != nil {
+		t.Fatalf("budget gate: %v\n%s", err, out.String())
+	}
+	want := [][]string{{mod, "test", "-count=1", "-p=1", "-run", budgetPattern, "m/a", "m/c", "m/d"}}
+	if !slices.EqualFunc(tests, want, slices.Equal) {
+		t.Errorf("go test calls = %q, want %q", tests, want)
+	}
+	if !strings.Contains(out.String(), "no "+budgetPattern+" tests") {
+		t.Errorf("the module without budget tests is not reported:\n%s", out.String())
+	}
+}
+
 // TestBudgetEnv: the budget child's environment drops every DSH_* and tuning GO*
 // variable of the parent, so no override can change a compiled-in budget.
 //
