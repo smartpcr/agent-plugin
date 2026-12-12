@@ -153,7 +153,7 @@ func TestFollowerStopsWithItsSubscription(t *testing.T) {
 			// The follower is held in its first comparison while the next falls
 			// due; then its subscription ends.
 			synctest.Wait()
-			time.Sleep(2 * time.Second)
+			<-time.After(2 * time.Second) // on the bubble's clock
 			cancel()
 			close(release)
 			synctest.Wait()
