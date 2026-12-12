@@ -19,6 +19,7 @@ import (
 	"strings"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/fsx"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/homedir"
 )
@@ -216,6 +217,11 @@ func Build(req Request) (Data, *Snapshot, error) {
 // Probe fills a request from the running process: argv, working directory, OS,
 // user, build identity, environment and a file reader. The launcher sets the
 // options it parsed (Home, Profile, TTY, Safe, Overlays, Words, SystemProxy).
+//
+// The file reader is fsx.ReadFile, not os.ReadFile: boot reads the layer files
+// with it for as long as the harness runs, and on Windows a read that does not
+// share delete access holds a layer against the rename that publishes an edit of
+// it.
 func Probe() (Request, error) {
 	cwd, err := os.Getwd()
 	if err != nil {
@@ -228,7 +234,7 @@ func Probe() (Request, error) {
 		User:         currentUser(),
 		Build:        buildIdentity(),
 		Environ:      os.Environ(),
-		ReadFile:     os.ReadFile,
+		ReadFile:     fsx.ReadFile,
 		CheckPrivate: home.CheckPrivate,
 	}, nil
 }

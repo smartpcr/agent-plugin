@@ -114,6 +114,13 @@ func (l *Live) follow(sub stream.Subscription) {
 	var last formData
 	drawn := false
 	for {
+		// The select below takes any ready case, so a comparison due when the
+		// subscription ended could be taken instead of the end, and again each
+		// time one is: the layer files would be read, and held open, for a stream
+		// that has closed.
+		if ctx.Err() != nil {
+			return
+		}
 		changed := l.changed()
 		if d, desc, ok := l.model(sub.Key()); ok && (!drawn || !reflect.DeepEqual(last, d)) {
 			last, drawn = d, true
