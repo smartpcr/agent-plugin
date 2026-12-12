@@ -94,8 +94,9 @@ type Grant struct {
 	State    State     `json:"state"`
 	Owner    Owner     `json:"owner"`
 	At       time.Time `json:"at"`
-	// Holder is the preparing process (pid and a per-journal nonce). An intent
-	// row whose holder still runs is mid-grant and cleanup leaves it.
+	// Holder is the preparing process: its pid, a per-journal nonce and, where
+	// the system gives one, its start time. An intent row whose holder
+	// still runs is mid-grant and cleanup leaves it.
 	Holder string `json:"holder,omitempty"`
 }
 
@@ -104,6 +105,17 @@ func (g Grant) PID() int {
 	pid, _, _ := strings.Cut(g.Holder, ":")
 	n, _ := strconv.Atoi(pid)
 	return n
+}
+
+// holderStart is the start time of the process in g's Holder, "" when the row
+// has none: one written before holders carried it, or on a system that gives
+// none.
+func (g Grant) holderStart() string {
+	f := strings.SplitN(g.Holder, ":", 3)
+	if len(f) < 3 {
+		return ""
+	}
+	return f[2]
 }
 
 // Key is the row's key in the namespace.
@@ -163,7 +175,9 @@ type Journal struct {
 	acl    ACL
 	now    func() time.Time
 	holder string
-	alive  func(pid int) bool
+	// alive reports whether the process pid that started at start still runs
+	// (processAlive); an empty start is a holder with no start time.
+	alive func(pid int, start string) bool
 }
 
 // Open opens the journal in db, with acl making the changes.
@@ -174,8 +188,22 @@ func Open(ctx context.Context, db kv.DB, acl ACL) (*Journal, error) {
 	}
 	var nonce [8]byte
 	_, _ = rand.Read(nonce[:])
-	holder := strconv.Itoa(os.Getpid()) + ":" + hex.EncodeToString(nonce[:])
+	holder := holderOf(os.Getpid(), hex.EncodeToString(nonce[:]), processStart(os.Getpid()))
 	return &Journal{ns: ns, acl: acl, now: time.Now, holder: holder, alive: processAlive}, nil
+}
+
+// holderOf is the Holder of the process pid that started at start. The pid
+// alone does not name the process for long: once it has died the system gives
+// its pid to a later one (Windows within seconds on a busy machine, and to
+// anything after a restart), and a row that named only the pid would be left as
+// mid-grant for as long as that other process runs, its directory refused to
+// every start and to cleanup. The start time settles which process is meant.
+func holderOf(pid int, nonce, start string) string {
+	h := strconv.Itoa(pid) + ":" + nonce
+	if start != "" {
+		h += ":" + start
+	}
+	return h
 }
 
 // Rows are the journal's rows, oldest first, read fresh from the database.
@@ -476,7 +504,7 @@ func (j *Journal) Cleanup(ctx context.Context) (Report, error) {
 	var todo, busy []Grant
 	var left []string
 	for _, g := range rows {
-		if (g.State == Intent || g.State == Revoking) && g.PID() != 0 && j.alive(g.PID()) {
+		if (g.State == Intent || g.State == Revoking) && g.PID() != 0 && j.alive(g.PID(), g.holderStart()) {
 			busy = append(busy, g)
 			verb := "granted"
 			if g.State == Revoking {

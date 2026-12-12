@@ -50,8 +50,14 @@ func newWorld(t *testing.T) world {
 
 func (w world) open(t *testing.T, o fakessh.Options) *ssh.Connection {
 	t.Helper()
+	return w.openTold(t, o, nil)
+}
+
+// openTold is open with the connection's state changes told to onState.
+func (w world) openTold(t *testing.T, o fakessh.Options, onState func(ssh.State, error)) *ssh.Connection {
+	t.Helper()
 	o.Record = w.rec
-	c, err := ssh.Open(ssh.Config{Host: "scratch", HelperPath: "/opt/dsh/bin/dsh", Workspace: w.ws, Program: w.fake, Env: o.Env(), Lease: 5 * time.Second}, nil)
+	c, err := ssh.Open(ssh.Config{Host: "scratch", HelperPath: "/opt/dsh/bin/dsh", Workspace: w.ws, Program: w.fake, Env: o.Env(), Lease: 5 * time.Second}, onState)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -920,7 +926,15 @@ func TestNextConnectionReportsTheLostInstance(t *testing.T) {
 	if got == nil || got.Stopped != 1 || !got.Clean || got.Why != "close" {
 		t.Fatalf("lost %+v, want instance %s with one program stopped cleanly on close", lost, h1.Instance)
 	}
-	if b, _ := os.ReadFile(count); len(b) == 0 {
+	// The count must be there and readable, or the check below proves nothing:
+	// to stopsCounting a missing or unreadable file is as still as a stopped one.
+	// The read's own error is reported, so a failed read is not taken for a
+	// program that never wrote.
+	b, err := os.ReadFile(count)
+	if err != nil {
+		t.Fatalf("read the hold program's count: %v", err)
+	}
+	if len(b) == 0 {
 		t.Fatal("the hold program never counted")
 	}
 	if stopsCounting(ctx, count) == false {
@@ -952,6 +966,30 @@ func stopsCounting(ctx context.Context, path string) bool {
 		time.Sleep(20 * time.Millisecond)
 	}
 	return false
+}
+
+// Close gives a helper that acknowledged it the time to finish its cleanup: the
+// receipt of an instance that is slow to write it is on the remote host when
+// Close returns. The delay is longer than the three seconds after which the
+// host used to stop the ssh child whatever the helper was doing, which took the
+// helper down before its receipt, so this does not depend on how fast the
+// machine is (DH-ADR-SANDBOX-10).
+func TestCloseWaitsForASlowHelpersReceipt(t *testing.T) {
+	w := newWorld(t)
+	receipts := t.TempDir()
+	c := w.open(t, fakessh.Options{Receipts: receipts, ReceiptDelay: 4 * time.Second})
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	if err := c.Connect(ctx); err != nil {
+		t.Fatal(err)
+	}
+	h, _ := c.Hello()
+	if err := c.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(receipts, "scratch~"+h.Instance+".json")); err != nil {
+		t.Fatalf("Close returned before the helper had written its receipt: %v", err)
+	}
 }
 
 // lateFail holds its first write until the program has surely ended, then fails.

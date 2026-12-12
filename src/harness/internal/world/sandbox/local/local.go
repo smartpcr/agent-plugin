@@ -117,7 +117,10 @@ type Service struct {
 
 	mu       sync.Mutex
 	statuses []sandbox.Status
-	probes   int
+	// cut marks, per status, a probe that was cut short: it says nothing about
+	// its backend, so Prepare asks again before it refuses (settle).
+	cut    []bool
+	probes int
 }
 
 var _ sandbox.Service = (*Service)(nil)
@@ -192,23 +195,66 @@ func (s *Service) Describe(context.Context) []sandbox.Status {
 // Reprobe implements sandbox.Service: every backend is probed again, in chain
 // order, each bounded by ProbeTimeout. Concurrent calls run one round at a
 // time, so the stored statuses are always those of the last round to run;
-// Describe and Prepare do not wait for a round in progress.
+// Describe does not wait for a round in progress, and Prepare waits for one
+// only when it would otherwise refuse on a probe that was cut short (settle).
 func (s *Service) Reprobe(ctx context.Context) []sandbox.Status {
 	s.probeMu.Lock()
 	defer s.probeMu.Unlock()
+	return s.round(ctx)
+}
+
+// round probes the chain once and stores what it found. The caller holds
+// probeMu.
+func (s *Service) round(ctx context.Context) []sandbox.Status {
 	out := make([]sandbox.Status, 0, len(s.chain))
+	cut := make([]bool, 0, len(s.chain))
 	for _, b := range s.chain {
-		out = append(out, s.probe(ctx, b))
+		st, c := s.probe(ctx, b)
+		out, cut = append(out, st), append(cut, c)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.statuses = out
+	s.statuses, s.cut = out, cut
 	s.probes++
 	return cloneStatuses(out)
 }
 
+// settle is what Prepare does before it refuses for want of a backend: when a
+// probe of the last round was cut short, by its time limit (a host too busy to
+// start the stage in time) or by the end of its caller, it probes the chain
+// again and returns the selection of that round. A probe that was cut short
+// showed nothing about its backend, and nothing else asks again: a failed
+// start re-probes, but with no backend selected no confined start is made, so
+// one slow probe at start-up would refuse every confined command until the
+// service was rebuilt. A probe that ended with a verdict (an error, a canary
+// that was not refused) is not repeated. The round runs under the caller's ctx
+// and is bounded as every round is; callers that arrive together share one
+// round, since a round that ran while a caller waited for its turn answers for
+// it. While the backend keeps outliving its limit, each confined Prepare waits
+// up to one round before it is refused.
+func (s *Service) settle(ctx context.Context) (sandbox.Status, bool) {
+	s.mu.Lock()
+	seen, cut := s.probes, slices.Contains(s.cut, true)
+	s.mu.Unlock()
+	if !cut {
+		// Nothing to ask again; a round that ended since the caller looked may
+		// still have selected a backend.
+		return s.selected()
+	}
+	s.probeMu.Lock()
+	s.mu.Lock()
+	stale := s.probes == seen
+	s.mu.Unlock()
+	if stale {
+		s.round(ctx)
+	}
+	s.probeMu.Unlock()
+	return s.selected()
+}
+
 // Probes is the number of times the chain was probed: once by New, once per
-// Reprobe, and once after each failed confinement. It first waits for the
+// Reprobe, once after each failed confinement, and once by a Prepare that found
+// no backend selected and a probe cut short. It first waits for the
 // re-probes failed starts handed off, so a count taken after a failed start
 // includes that start's re-probe.
 func (s *Service) Probes() int {
@@ -228,13 +274,15 @@ func cloneStatuses(in []sandbox.Status) []sandbox.Status {
 
 // probe runs b's probe against a fresh canary and turns the result into a
 // Status: available only with no error, within the time limit, and the canary
-// refused.
-func (s *Service) probe(ctx context.Context, b Backend) sandbox.Status {
+// refused. It also reports whether the probe was cut short, by its time limit
+// or by the end of its caller: such a probe is unavailable like a failed one,
+// but it is no verdict on the backend (settle).
+func (s *Service) probe(ctx context.Context, b Backend) (sandbox.Status, bool) {
 	st := sandbox.Status{Backend: b.Name(), Custom: b.Custom()}
 	canary, release, err := s.newCanary("probe-" + string(b.Name()))
 	if err != nil {
 		st.Reason = err.Error()
-		return st
+		return st, false
 	}
 	defer release()
 	parent := ctx
@@ -247,15 +295,23 @@ func (s *Service) probe(ctx context.Context, b Backend) sandbox.Status {
 		p, err = b.Probe(ctx, canary)
 	}
 	st.Canary = string(p.Canary)
+	// Read once: the limit may pass while the result is being judged, and the
+	// reason and the cut-short report must agree.
+	gone, ended := parent.Err(), ctx.Err()
+	limit := gone == nil && errors.Is(ended, context.DeadlineExceeded)
 	switch {
+	case err != nil && limit:
+		// A stage stopped at the limit ends with an error of its own ("ended
+		// before ready"), which reads as a backend that does not work.
+		st.Reason = fmt.Sprintf("the probe passed its time limit of %v: %v", s.cfg.ProbeTimeout, err)
 	case err != nil:
 		st.Reason = err.Error()
-	case parent.Err() != nil:
-		st.Reason = fmt.Sprintf("the probe was abandoned: %v", parent.Err())
-	case errors.Is(ctx.Err(), context.DeadlineExceeded):
-		st.Reason = "the probe passed its time limit"
-	case ctx.Err() != nil:
-		st.Reason = fmt.Sprintf("the probe was abandoned: %v", ctx.Err())
+	case gone != nil:
+		st.Reason = fmt.Sprintf("the probe was abandoned: %v", gone)
+	case limit:
+		st.Reason = fmt.Sprintf("the probe passed its time limit of %v", s.cfg.ProbeTimeout)
+	case ended != nil:
+		st.Reason = fmt.Sprintf("the probe was abandoned: %v", ended)
 	case p.Canary != launch.CanaryRefused:
 		st.Reason = fmt.Sprintf("the probe stage reports canary %q; confinement failed", p.Canary)
 	default:
@@ -263,7 +319,7 @@ func (s *Service) probe(ctx context.Context, b Backend) sandbox.Status {
 		st.Governed = slices.Clone(p.Governed)
 		st.Exposed = slices.Clone(p.Exposed)
 	}
-	return st
+	return st, ended != nil
 }
 
 // newCanary creates an empty file in the canary directory and returns its path
@@ -291,6 +347,24 @@ func (s *Service) selected() (sandbox.Status, bool) {
 		}
 	}
 	return sandbox.Status{}, false
+}
+
+// reasons is why each backend of the last round is unavailable, for the
+// refusal of a confined start: without it the refusal names no cause, and the
+// statuses that hold one may have been replaced by the time anyone looks.
+func (s *Service) reasons() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []string
+	for _, st := range s.statuses {
+		if !st.Available {
+			out = append(out, string(st.Backend)+": "+st.Reason)
+		}
+	}
+	if len(out) == 0 {
+		return "the chain has no backend"
+	}
+	return strings.Join(out, "; ")
 }
 
 // Prepare implements sandbox.Service. The plan it returns executes one start of
@@ -326,8 +400,11 @@ func (s *Service) prepare(ctx context.Context, p sandbox.Policy, argv []string) 
 	}
 	st, ok := s.selected()
 	if !ok {
+		st, ok = s.settle(ctx)
+	}
+	if !ok {
 		return launch.Plan{}, nil, herr.Newf(sandbox.CodeUnavailable,
-			"no sandbox backend passed the start-up probe on %s; a %s command cannot be confined and was not started", runtime.GOOS, p.Mode())
+			"no sandbox backend passed the start-up probe on %s (%s); a %s command cannot be confined and was not started", runtime.GOOS, s.reasons(), p.Mode())
 	}
 	for _, r := range p.WriteRoots() {
 		if within(r.Path, s.canaryDir) {

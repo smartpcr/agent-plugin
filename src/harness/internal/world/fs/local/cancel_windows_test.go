@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"golang.org/x/sys/windows"
@@ -26,6 +27,14 @@ import (
 // cancelled (or its deadline passes). The retry would now succeed, but the
 // re-check before it observes the context: fs/aborted or fs/timeout, the old
 // bytes in place and no staged file left.
+//
+// Each case runs in a synctest bubble so that the deadline can pass only in that
+// wait. On the real clock the deadline also runs while the write stages its file
+// (create, sync, copy the access-control list), and on a loaded machine that
+// takes longer than any deadline short enough to wait out: the check before the
+// first rename then already fails fs/timeout and no rename is ever tried. The
+// bubble's clock stands still during file I/O; it moves only when fsx sleeps
+// before the retry and when the hook waits for the deadline.
 func TestCancellationDuringPublishRetryPublishesNothing(t *testing.T) {
 	for _, end := range []struct {
 		name string
@@ -47,50 +56,52 @@ func TestCancellationDuringPublishRetryPublishesNothing(t *testing.T) {
 				name = end.name + "/replace-if-version"
 			}
 			t.Run(name, func(t *testing.T) {
-				dir := t.TempDir()
-				p := sandboxtest.Policy(sandbox.WorkspaceWrite, dir)
-				f := filepath.Join(dir, "f")
-				l := local.New()
-				writeFile(t, f, "old")
-				var guard fs.Guard = fs.NoGuard
-				if versioned {
-					v, _ := readVersion(t, l, f)
-					guard = fs.ReplaceIfVersion{Version: v}
-				}
-				h := holdOpen(t, f)
-				released := false
-				t.Cleanup(func() {
-					if !released {
-						_ = windows.CloseHandle(h)
+				synctest.Test(t, func(t *testing.T) {
+					dir := t.TempDir()
+					p := sandboxtest.Policy(sandbox.WorkspaceWrite, dir)
+					f := filepath.Join(dir, "f")
+					l := local.New()
+					writeFile(t, f, "old")
+					var guard fs.Guard = fs.NoGuard
+					if versioned {
+						v, _ := readVersion(t, l, f)
+						guard = fs.ReplaceIfVersion{Version: v}
+					}
+					h := holdOpen(t, f)
+					released := false
+					t.Cleanup(func() {
+						if !released {
+							_ = windows.CloseHandle(h)
+						}
+					})
+					ctx, stop, cancel := end.ctx()
+					defer cancel()
+					checks := 0
+					t.Cleanup(local.AroundRecheck(func(n int) {
+						checks = n + 1
+						if n == 1 {
+							// The first rename was refused while the handle was held:
+							// release it and end the call before the retry.
+							released = true
+							_ = windows.CloseHandle(h)
+							stop()
+						}
+					}))
+
+					_, err := l.Write(ctx, fs.Ref{Path: f}, []byte("new"), guard, p)
+					wantCode(t, "write ended during the publication retry", err, end.code)
+					if checks < 2 {
+						t.Fatalf("BeforePublish ran %d times; the first rename was not blocked and retried", checks)
+					}
+					if b, rerr := os.ReadFile(f); string(b) != "old" {
+						t.Fatalf("file holds %q, %v; want the old bytes", b, rerr)
+					}
+					for _, e := range entries(t, dir) {
+						if strings.HasPrefix(filepath.Base(e), fsx.StagePrefix) {
+							t.Fatalf("staged file left behind: %s", e)
+						}
 					}
 				})
-				ctx, stop, cancel := end.ctx()
-				defer cancel()
-				checks := 0
-				t.Cleanup(local.AroundRecheck(func(n int) {
-					checks = n + 1
-					if n == 1 {
-						// The first rename was refused while the handle was held:
-						// release it and end the call before the retry.
-						released = true
-						_ = windows.CloseHandle(h)
-						stop()
-					}
-				}))
-
-				_, err := l.Write(ctx, fs.Ref{Path: f}, []byte("new"), guard, p)
-				wantCode(t, "write ended during the publication retry", err, end.code)
-				if checks < 2 {
-					t.Fatalf("BeforePublish ran %d times; the first rename was not blocked and retried", checks)
-				}
-				if b, rerr := os.ReadFile(f); string(b) != "old" {
-					t.Fatalf("file holds %q, %v; want the old bytes", b, rerr)
-				}
-				for _, e := range entries(t, dir) {
-					if strings.HasPrefix(filepath.Base(e), fsx.StagePrefix) {
-						t.Fatalf("staged file left behind: %s", e)
-					}
-				}
 			})
 		}
 	}

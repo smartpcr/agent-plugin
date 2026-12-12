@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/launcher"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
@@ -98,12 +99,18 @@ type Options struct {
 	OldHelper bool
 	// Drop, when set, is a file whose appearance drops the connection once: the
 	// fake that removes it ends abruptly (exit 255), and a redial is served.
+	// The fake records "cut" before it ends and serves until then, so the
+	// record does not say the connection is gone; the connection's state does.
 	Drop string
 	// Hold, when set, is a file whose presence keeps a starting fake waiting,
 	// before it records "start" or serves anything, until the file is removed
 	// (at most a minute): a remote that cannot be reached yet. A fake already
 	// running is not affected.
 	Hold string
+	// ReceiptDelay, when positive, makes an ending helper wait that long
+	// between stopping its programs and writing its cleanup receipt: a remote
+	// that is slow to finish its cleanup.
+	ReceiptDelay time.Duration
 }
 
 // Env is the switches as KEY=VALUE entries for the ssh child's environment.
@@ -129,6 +136,9 @@ func (o Options) Env() []string {
 	}
 	if o.StopFault != "" {
 		env = append(env, "FAKE_SSH_STOP_FAULT="+o.StopFault)
+	}
+	if o.ReceiptDelay > 0 {
+		env = append(env, "FAKE_SSH_RECEIPT_DELAY="+o.ReceiptDelay.String())
 	}
 	if o.Digest != "" {
 		env = append(env, "FAKE_SSH_DIGEST="+o.Digest)

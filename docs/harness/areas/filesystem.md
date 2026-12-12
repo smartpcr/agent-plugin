@@ -296,6 +296,7 @@ Both terminal results of the mutation retry loop (any other failure, and the las
 
 | Windows error during a call | Re-resolution finds | Code returned |
 |---|---|---|
+| 5 while a directory above the target of a captured side is being deleted: Windows reports `STATUS_DELETE_PENDING` as 5, not 303, for that directory and for everything below it until the last handle on it closes, so the directory is opened again for its NT status (`pending_windows.go`) | -- (settled before the rows below; the side need not be recorded) | `fs/not-found` |
 | 32, 303, 1920, 1921, 4390, or 5 on a captured reparse point | path now leaves the root | `fs/sandbox-denied` |
 | same | a component is missing | `fs/not-found` |
 | same | a parent is not a directory | `fs/not-directory` |
@@ -303,7 +304,7 @@ Both terminal results of the mutation retry loop (any other failure, and the las
 | same | a different canonical path or one no longer within the captured write root, a different parent ID, a parent or target where none was, or a different target ID | `fs/not-found` |
 | same | the side cannot be measured (re-opening it fails with a sharing violation, an access denial or any other error that shows no change) | the unchanged mapping |
 | same, but no side was recorded for the attempt | -- (not re-resolved) | the unchanged mapping |
-| 5 where no recorded side is a reparse point | -- (not transient) | the unchanged mapping |
+| 5 where no recorded side is a reparse point and no directory above a captured target is being deleted | -- (not transient) | the unchanged mapping |
 
 For a move the table is applied per side (`source`, then `destination`): the first side that leaves the root, misses a component or meets a non-directory parent decides; otherwise any swapped side gives `fs/not-found`. A genuine error on a path nobody swapped is never rewritten. Off Windows nothing is captured and the mapping is unchanged.
 
