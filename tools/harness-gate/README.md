@@ -1396,8 +1396,13 @@ least one package timeout: a `FAIL` result after `panic: test timed out after
 record and both worktrees (below) are checked first. For each timeout in record
 order it runs, under `harness-gate lanerun
 --lock C:\ProgramData\dsh-lanes\lanes.lock --wait 480m --hold 45m`,
-`GOWORK=off go -C <module> test -tags= -race -shuffle=<seed> -count=1 -timeout
-30m <pkg>`:
+`GOTOOLCHAIN=go<floor> CGO_ENABLED=1 GOFLAGS= GOWORK=off go -C <module> test
+-tags= -race -shuffle=<seed> -count=1 -timeout 30m <pkg>`, in the test gate's
+environment: the floor is the go line of `src/harness/go.mod` in `--head`,
+checked with `go version` before any run as the gate's setup checks it (on
+Windows its GOROOT is set and its `bin` put first on PATH, as
+`Toolchain.Environ` does), and every `DSH_*` variable of the calling shell is
+dropped (an off-floor toolchain exits 2 with `lanediag: toolchain:`):
 
 - on the commit, always (with `-shuffle=on` when the seed is `none`): a pass
   that ended on its own within 900 s with the package's `ok` line, the lock's
@@ -1420,7 +1425,7 @@ otherwise `lanediag` exits 2 before any run.
 Each run is written as `diag-<lane>-<sha7>-<stamp>-a<n>-<k>[-base].txt`: commit,
 lane record, attempt, package, seed, `base:` (`-` or the base SHA; a `-base`
 run's `commit:` is that base SHA), lanerun's log
-lines, the command, its output, `exit:` (or `killed`) and `elapsed:`. The attempt
+lines, `go version:` (the floor's `go version` line), the command, its output, `exit:` (or `killed`) and `elapsed:`. The attempt
 ends in `class-<lane>-<sha7>-<stamp>-a<n>.txt`: one `class <pkg> <class> <diag
 files>` line per timeout and the verdict, one rule over all classes:
 `run load-interrupted` when every class is `load` or `main` with at least one
@@ -1431,7 +1436,7 @@ not a timeout is never taken as main), else `run undiagnosed` when some class is
 created new and ends in a `sha256:` line.
 
 Exits: 0 the class file was written (its verdict printed); 1 an error or a stop;
-2 a usage or record error, an existing `diag-` or class file of the attempt, or a
+2 a usage or record error, a toolchain that is not the floor, an existing `diag-` or class file of the attempt, or a
 final verdict (`lanediag: verdict final:`; only `run undiagnosed` takes another
 attempt); 3 the bound (`lanediag: bound reached: <files>`): three attempts of the
 lane on the commit, counting undiagnosed class files, a load-interrupted current
@@ -1449,8 +1454,10 @@ distribution (a clone whose `origin/main` must equal the one the record's lane
 used; lanediag runs git there through `wsl.exe`). Each diagnosis is the same
 Windows `lanerun` holding the shared lock, whose command is `wsl.exe -d <distro>
 -e bash -lc` running the distribution's `harness-gate lanerun --hold <hold minus
-min(1m, hold/10)> (44m for the default 45m) --end-on-stdin-eof --log <inner log>` over `env GOWORK=off go
--C <module> test ...`, with the lane's PATH and `DSH_PYTHON`. The inner
+min(1m, hold/10)> (44m for the default 45m) --end-on-stdin-eof --log <inner log>` over `env
+GOTOOLCHAIN=go<floor> CGO_ENABLED=1 GOFLAGS= GOWORK=off go -C <module> test ...`,
+with the lane's PATH and `DSH_PYTHON` and no other `DSH_*` variable; the floor's
+`go version` is checked there the same way before any run. The inner
 supervisor ends the tree inside the distribution before the Windows hold
 expires, and ends it when the Windows `lanerun` goes away. The `diag-` file
 holds the supervisor's log lines first and the Windows `lanerun`'s second; it

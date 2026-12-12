@@ -273,6 +273,88 @@ type lanediag struct {
 	lane, distro, wslGate     string // the WSL lane's distribution and the Linux harness-gate inside it
 	run                       func(ctx context.Context, moduleDir string, goArgs []string, hold time.Duration) (diagResult, error)
 	git                       func(ctx context.Context, dir string, args ...string) (string, error)
+	// toolchain selects the go floor before the first diagnosis (selectToolchain);
+	// nil leaves floor, environ and goVersion as they are.
+	toolchain func(ctx context.Context, head string) error
+	floor     string   // the go floor every diagnosis runs on, e.g. "1.27.5"
+	environ   []string // the Windows lane's environment before pins: the floor's (Toolchain.Environ); nil is os.Environ()
+	goVersion string   // the "go version" line of the toolchain the diagnoses run
+}
+
+// pins are the variables every diagnosis command sets, as the test gate's
+// children have them (Config.env("CGO_ENABLED=1") over Toolchain.Environ): the
+// floor through GOTOOLCHAIN, cgo on for -race, no go flags from the shell
+// lanediag runs in, and the workspace off.
+func (d *lanediag) pins() []string {
+	var p []string
+	if d.floor != "" {
+		p = append(p, "GOTOOLCHAIN=go"+d.floor)
+	}
+	return append(p, "CGO_ENABLED=1", "GOFLAGS=", "GOWORK=off")
+}
+
+// diagEnviron is environ without any DSH_* variable (no lane gives the test gate
+// one) and with pins set.
+func diagEnviron(environ []string, pins ...string) []string {
+	env := slices.DeleteFunc(slices.Clone(environ), func(kv string) bool { return strings.HasPrefix(envKey(kv), "DSH_") })
+	return setEnv(env, pins...)
+}
+
+// wslGoScript is the bash script that runs the distribution's go with args in
+// the WSL lane's environment, the pins set and no DSH_* variable but the lane's
+// DSH_PYTHON; prefix comes before the env command (e.g. the Linux supervisor).
+func (d *lanediag) wslGoScript(prefix []string, args ...string) string {
+	script := append([]string{diagWSLUnset, "&&", diagWSLEnv, "&&", "exec"}, prefix...)
+	script = append(script, "env")
+	for _, p := range d.pins() {
+		script = append(script, shq(p))
+	}
+	script = append(script, "go")
+	for _, a := range args {
+		script = append(script, shq(a))
+	}
+	return strings.Join(script, " ")
+}
+
+// selectToolchain reads the go floor of the record's commit (FloorModule in
+// --head) and checks that "go version" reports it where the diagnoses run, as
+// the gate's setup does: on Windows through ResolveToolchain, whose floor GOROOT
+// and PATH (Toolchain.Environ) every diagnosis then runs with; in the
+// distribution with the pins of wslGoScript. Any other version is a
+// *FloorError, and no diagnosis runs.
+func (d *lanediag) selectToolchain(ctx context.Context, head string) error {
+	floor, err := ReadFloor(filepath.Join(d.local(head), filepath.FromSlash(FloorModule)))
+	if err != nil {
+		return err
+	}
+	d.floor = floor
+	if d.lane == "wsl" {
+		cmd := append(slices.Clone(diagWSL), "-d", d.distro, "-e", "bash", "-lc", d.wslGoScript(nil, "version"))
+		out, err := exec.CommandContext(ctx, cmd[0], cmd[1:]...).Output()
+		if err != nil {
+			return fmt.Errorf("go version in %s: %w", d.distro, err)
+		}
+		line := strings.TrimSpace(string(out))
+		if i := strings.LastIndex(line, "\n"); i >= 0 {
+			line = strings.TrimSpace(line[i+1:])
+		}
+		if v := VersionOf(line); v != "go"+floor {
+			return &FloorError{Floor: "go" + floor, Got: v, Source: FloorModule, Go: "go in " + d.distro}
+		}
+		d.goVersion = line
+		return nil
+	}
+	gobin, err := exec.LookPath("go")
+	if err != nil {
+		return fmt.Errorf("the go command is required: %w", err)
+	}
+	environ := diagEnviron(os.Environ(), "GOFLAGS=")
+	tc, err := ResolveToolchain(ctx, gobin, d.local(head), environ, floor, FloorModule)
+	if err != nil {
+		return err
+	}
+	d.environ, d.goVersion = tc.Environ(environ), tc.Line
+	return nil
 }
 
 // diagSelf and diagGo start harness-gate and go for a diagnosis; the tests
@@ -283,8 +365,12 @@ var (
 	diagWSL  = []string{"wsl.exe"}
 )
 
-// diagWSLEnv is the environment the WSL lane's runner gives wsl.sh.
-const diagWSLEnv = `export PATH=/usr/local/go/bin:$PATH DSH_PYTHON=$HOME/opt/cpython-3.12.16/bin/python3`
+// diagWSLEnv is the environment the WSL lane's runner gives wsl.sh;
+// diagWSLUnset drops every other DSH_* variable a login shell exported first.
+const (
+	diagWSLEnv   = `export PATH=/usr/local/go/bin:$PATH DSH_PYTHON=$HOME/opt/cpython-3.12.16/bin/python3`
+	diagWSLUnset = `unset $(compgen -e DSH_)`
+)
 
 // shq quotes s for bash.
 func shq(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
@@ -307,11 +393,9 @@ func (d *lanediag) diagCommand(moduleDir string, goArgs []string, hold time.Dura
 	}
 	innerLog = filepath.Join(tmp, "inner.log")
 	inner := hold - min(time.Minute, hold/10) // 44m for the lane hold of 45m (P-44 (3))
-	script := []string{diagWSLEnv, "&&", "exec", shq(d.wslGate), "lanerun", "--hold", inner.String(), "--end-on-stdin-eof", "--log", shq(mntPath(innerLog)), "--", "env", "GOWORK=off", "go", "-C", shq(moduleDir)}
-	for _, a := range goArgs {
-		script = append(script, shq(a))
-	}
-	return append(slices.Clone(diagWSL), "-d", d.distro, "-e", "bash", "-lc", strings.Join(script, " ")), innerLog
+	supervisor := []string{shq(d.wslGate), "lanerun", "--hold", inner.String(), "--end-on-stdin-eof", "--log", shq(mntPath(innerLog)), "--"}
+	script := d.wslGoScript(supervisor, append([]string{"-C", moduleDir}, goArgs...)...)
+	return append(slices.Clone(diagWSL), "-d", d.distro, "-e", "bash", "-lc", script), innerLog
 }
 
 // laneLogLines is a lanerun log's lines without its sha256: line, and whether
@@ -365,7 +449,8 @@ func (d *lanediag) wslGit(ctx context.Context, dir string, args ...string) (stri
 }
 
 // localDiagRun runs go with goArgs in moduleDir under `harness-gate lanerun`
-// with the lane lock, as the Windows lane's diagnosis does (P-44 (3), (5)).
+// with the lane lock, as the Windows lane's diagnosis does (P-44 (3), (5)), in
+// the test gate's environment: the floor's (environ), no DSH_* and the pins.
 func (d *lanediag) localDiagRun(ctx context.Context, moduleDir string, goArgs []string, hold time.Duration) (diagResult, error) {
 	self, err := diagSelf()
 	if err != nil {
@@ -381,7 +466,11 @@ func (d *lanediag) localDiagRun(ctx context.Context, moduleDir string, goArgs []
 	command, innerLog := d.diagCommand(moduleDir, goArgs, hold, tmp)
 	args = append(args, command...)
 	cmd := exec.CommandContext(ctx, self[0], args...)
-	cmd.Env = append(os.Environ(), "GOWORK=off")
+	environ := d.environ
+	if environ == nil {
+		environ = os.Environ()
+	}
+	cmd.Env = diagEnviron(environ, d.pins()...)
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
 	res := diagResult{started: time.Now()}
@@ -480,7 +569,7 @@ func runLanediag(ctx context.Context, args []string, stdout, stderr io.Writer) i
 	out := flags.String("out", "", "the runs directory the attempt's files are written to")
 	check := flags.Bool("check", false, "check every diagnosis and class file in --out instead of running an attempt")
 	d := &lanediag{git: gitOut}
-	d.run = d.localDiagRun
+	d.run, d.toolchain = d.localDiagRun, d.selectToolchain
 	flags.DurationVar(&d.timeout, "timeout", diagTimeout, "test only: the go test -timeout of a diagnosis")
 	flags.DurationVar(&d.passWithin, "pass-within", diagPassWithin, "test only: the longest same-commit pass that is load")
 	flags.DurationVar(&d.hold, "hold", diagHold, "test only: lanerun's --hold for a diagnosis")
@@ -580,6 +669,13 @@ func (d *lanediag) attempt(ctx context.Context, record, lane, head, base, out st
 	if err != nil {
 		return fail(1, "%v", err)
 	}
+	// Every diagnosis, the merge-base one too, runs on the floor of the record's
+	// commit, the toolchain its test gate ran on.
+	if d.toolchain != nil {
+		if err := d.toolchain(ctx, head); err != nil {
+			return fail(2, "toolchain: %v", err)
+		}
+	}
 	var classes, lines []string
 	stopped := false
 	for k, t := range timeouts {
@@ -642,7 +738,7 @@ func (d *lanediag) diagnose(ctx context.Context, r gateRecord, t pkgResult, n, k
 		for _, l := range res.lanerun {
 			b.WriteString(l + "\n")
 		}
-		fmt.Fprintf(&b, "command: GOWORK=off go -C %s %s\nstarted: %s\n--- output ---\n", moduleDir, strings.Join(goArgs, " "), res.started.UTC().Format(time.RFC3339))
+		fmt.Fprintf(&b, "go version: %s\ncommand: %s go -C %s %s\nstarted: %s\n--- output ---\n", d.goVersion, strings.Join(d.pins(), " "), moduleDir, strings.Join(goArgs, " "), res.started.UTC().Format(time.RFC3339))
 		b.Write(res.output)
 		if len(res.output) > 0 && !bytes.HasSuffix(res.output, []byte("\n")) {
 			b.WriteString("\n")
@@ -696,7 +792,7 @@ func (d *lanediag) diagnose(ctx context.Context, r gateRecord, t pkgResult, n, k
 var diagFileName = regexp.MustCompile(`^diag-(win|wsl)-([0-9a-f]{7})-(\d{8}T\d{4}Z)-a(\d+)-(\d+)(-base)?\.txt$`)
 
 // diagFile is a committed diagnosis file: its header fields (commit, lane record,
-// attempt, package, seed, base, command, exit, elapsed), lanerun's log lines and
+// attempt, package, seed, base, go version, command, exit, elapsed), lanerun's log lines and
 // the command's output.
 type diagFile struct {
 	field   map[string]string

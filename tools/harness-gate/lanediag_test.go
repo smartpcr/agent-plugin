@@ -15,6 +15,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/smartpcr/agent-plugin/tools/harness-gate/modcheck"
 )
 
 const diagPkg = repoImportPrefix + "src/m/p"
@@ -42,7 +44,7 @@ func diagRepo(t *testing.T) (head, base, headSHA, baseSHA string) {
 		}
 	}
 	write("src/m/go.mod", "module "+repoImportPrefix+"src/m\n")
-	write("src/harness/go.mod", "module "+repoImportPrefix+"src/harness\n")
+	write("src/harness/go.mod", "module "+repoImportPrefix+"src/harness\n\ngo "+modcheck.Floor+"\n")
 	write("src/m/p/p.go", "package p\n")
 	write("src/m/p/p_test.go", "package p\n\nimport \"testing\"\n\nfunc TestP(t *testing.T) {}\n")
 	git(head, "init", "-q")
@@ -234,7 +236,7 @@ func TestLanediagClassesEveryTimeout(t *testing.T) {
 			if err != nil || checkSeal(diag) != nil {
 				t.Fatalf("diagnosis 1: %v", err)
 			}
-			for _, want := range []string{"commit: " + headSHA + "\n", "lane record: " + filepath.Base(record) + "\n", "attempt: 1\n", "package: " + diagPkg + "\n", "base: " + wantBase + "\n", "lanerun: lock x\n", "command: GOWORK=off go -C ", "--- end of output ---\nexit: "} {
+			for _, want := range []string{"commit: " + headSHA + "\n", "lane record: " + filepath.Base(record) + "\n", "attempt: 1\n", "package: " + diagPkg + "\n", "base: " + wantBase + "\n", "lanerun: lock x\n", "command: CGO_ENABLED=1 GOFLAGS= GOWORK=off go -C ", "--- end of output ---\nexit: "} {
 				if !strings.Contains(string(diag), want) {
 					t.Errorf("diagnosis 1 lacks %q:\n%s", want, diag)
 				}
@@ -482,6 +484,87 @@ func TestLanediagRunsEachDiagnosisUnderLanerun(t *testing.T) {
 	}
 }
 
+// diagEnvHelperEnv makes TestLanediagEnvHelperProcess the stand-in go of a
+// diagnosis.
+const diagEnvHelperEnv = "HARNESS_GATE_LANEDIAG_ENV_HELPER"
+
+// TestLanediagEnvHelperProcess is the go of TestLanediagRunsOnTheGatesEnvironment:
+// it prints the environment the diagnosis command got, then a pass of diagPkg.
+func TestLanediagEnvHelperProcess(t *testing.T) {
+	if os.Getenv(diagEnvHelperEnv) != "1" {
+		t.Skip("helper process of the lanediag environment test")
+	}
+	for _, k := range []string{"GOTOOLCHAIN", "CGO_ENABLED", "GOFLAGS", "GOWORK", "GOROOT"} {
+		fmt.Printf("env %s=%s\n", k, os.Getenv(k))
+	}
+	fmt.Printf("env PATH0=%s\n", filepath.SplitList(os.Getenv("PATH"))[0])
+	for _, kv := range os.Environ() {
+		if strings.HasPrefix(strings.ToUpper(kv), "DSH_") {
+			fmt.Printf("env %s\n", kv)
+		}
+	}
+	fmt.Printf("ok  \t%s\t0.1s\n", diagPkg)
+	os.Exit(0)
+}
+
+// TestLanediagRunsOnTheGatesEnvironment: whatever the shell lanediag runs in
+// sets (another toolchain, cgo off, go flags, DSH_* variables), a diagnosis
+// command runs with the test gate's environment: GOTOOLCHAIN=go<floor> of
+// src/harness/go.mod with the floor's GOROOT first on PATH (Toolchain.Environ),
+// CGO_ENABLED=1, GOFLAGS empty, GOWORK=off and no DSH_* variable; and its file
+// names the go version that ran and that environment in its command.
+func TestLanediagRunsOnTheGatesEnvironment(t *testing.T) {
+	head, base, headSHA, _ := diagRepo(t)
+	out := t.TempDir()
+	record := diagRecord(t, out, headSHA, append(timedOut(diagPkg, "7"), testGateFailed)...)
+	t.Setenv(laneHelperEnv, "1")
+	t.Setenv(diagEnvHelperEnv, "1")
+	t.Setenv("GOTOOLCHAIN", "local")
+	t.Setenv("CGO_ENABLED", "0")
+	t.Setenv("GOFLAGS", "-count=2")
+	t.Setenv("GOWORK", filepath.Join(t.TempDir(), "go.work"))
+	t.Setenv("DSH_STRAY", "1")
+	defer func(self func() ([]string, error), goCmd []string) { diagSelf, diagGo = self, goCmd }(diagSelf, diagGo)
+	diagSelf = func() ([]string, error) { return laneHelper(), nil }
+	diagGo = []string{os.Args[0], "-test.run=^TestLanediagEnvHelperProcess$", "--"}
+	var stdout, stderr bytes.Buffer
+	code := run(context.Background(), []string{"lanediag", "--record", record, "--lane", "win", "--head", head, "--base", base, "--out", out, "--lock", filepath.Join(t.TempDir(), "lanes.lock")}, &stdout, &stderr)
+	if code != 0 || !strings.Contains(stdout.String(), verdictLoad) {
+		t.Fatalf("exit %d: %s%s", code, stdout.String(), stderr.String())
+	}
+	b, err := os.ReadFile(filepath.Join(out, fmt.Sprintf("diag-win-%s-20261211T0811Z-a1-1.txt", headSHA[:7])))
+	if err != nil {
+		t.Fatal(err)
+	}
+	diag := string(b)
+	floor := "go" + modcheck.Floor
+	goroot := ""
+	for _, l := range strings.Split(diag, "\n") {
+		if v, ok := strings.CutPrefix(l, "env GOROOT="); ok {
+			goroot = v
+		}
+	}
+	if goroot == "" {
+		t.Fatalf("the diagnosis command got no GOROOT:\n%s", diag)
+	}
+	for _, want := range []string{
+		"go version: go version " + floor + " ",
+		"command: GOTOOLCHAIN=" + floor + " CGO_ENABLED=1 GOFLAGS= GOWORK=off go -C ",
+		"env GOTOOLCHAIN=" + floor + "\n", "env CGO_ENABLED=1\n", "env GOFLAGS=\n", "env GOWORK=off\n",
+		"env PATH0=" + filepath.Join(goroot, "bin") + "\n",
+	} {
+		if !strings.Contains(diag, want) {
+			t.Errorf("diagnosis lacks %q:\n%s", want, diag)
+		}
+	}
+	if strings.Contains(strings.ToUpper(diag), "ENV DSH_") {
+		t.Errorf("a DSH_* variable reached the diagnosis command:\n%s", diag)
+	}
+	if got, err := exec.Command(filepath.Join(goroot, "bin", "go"), "version").Output(); err != nil || VersionOf(string(got)) != floor {
+		t.Errorf("the diagnosis GOROOT %s holds %q (%v), not the floor %s", goroot, got, err, floor)
+	}
+}
+
 // checkIn is d with the runs directory out read as the repository at head.
 func checkIn(d *lanediag, out, head string) *lanediag {
 	c := *d
@@ -664,10 +747,10 @@ func sealedLog(lines ...string) []byte {
 // test in the distribution's worktree; the Windows lane runs go directly.
 func TestLanediagWSLDiagnosisCommand(t *testing.T) {
 	goArgs := []string{"test", "-tags=", "-race", "-shuffle=7", "./p"}
-	d := &lanediag{lane: "wsl", distro: "Ubuntu-24.04", wslGate: "/home/dsh/src/hg"}
+	d := &lanediag{lane: "wsl", distro: "Ubuntu-24.04", wslGate: "/home/dsh/src/hg", floor: "1.27.5"}
 	moduleDir := d.moduleDir("/home/dsh/src/c", "src/m")
 	cmd, inner := d.diagCommand(moduleDir, goArgs, 45*time.Minute, `C:\T\lanediag-1`)
-	want := []string{"wsl.exe", "-d", "Ubuntu-24.04", "-e", "bash", "-lc", diagWSLEnv + ` && exec '/home/dsh/src/hg' lanerun --hold 44m0s --end-on-stdin-eof --log '/mnt/c/T/lanediag-1/inner.log' -- env GOWORK=off go -C '/home/dsh/src/c/src/m' 'test' '-tags=' '-race' '-shuffle=7' './p'`}
+	want := []string{"wsl.exe", "-d", "Ubuntu-24.04", "-e", "bash", "-lc", diagWSLUnset + " && " + diagWSLEnv + ` && exec '/home/dsh/src/hg' lanerun --hold 44m0s --end-on-stdin-eof --log '/mnt/c/T/lanediag-1/inner.log' -- env 'GOTOOLCHAIN=go1.27.5' 'CGO_ENABLED=1' 'GOFLAGS=' 'GOWORK=off' go '-C' '/home/dsh/src/c/src/m' 'test' '-tags=' '-race' '-shuffle=7' './p'`}
 	if !slices.Equal(cmd, want) || inner != filepath.Join(`C:\T\lanediag-1`, "inner.log") {
 		t.Errorf("wsl command\n%q, %q\nwant\n%q", cmd, inner, want)
 	}
@@ -791,8 +874,15 @@ func TestLanediagKeepsAnOrderDependentDeadlockOwn(t *testing.T) {
 	if err := os.CopyFS(mod, os.DirFS(fixture)); err != nil {
 		t.Fatal(err)
 	}
+	floorMod := filepath.Join(head, "src", "harness", "go.mod")
+	if err := os.MkdirAll(filepath.Dir(floorMod), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(floorMod, []byte("module "+repoImportPrefix+"src/harness\n\ngo "+modcheck.Floor+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	git(head, "init", "-q")
-	git(head, "add", "src/m/go.mod", "src/m/keep")
+	git(head, "add", "src/m/go.mod", "src/m/keep", "src/harness/go.mod")
 	git(head, "commit", "-q", "-m", "base without the package")
 	baseSHA := git(head, "rev-parse", "HEAD")
 	git(head, "worktree", "add", "-q", "--detach", base, baseSHA)
