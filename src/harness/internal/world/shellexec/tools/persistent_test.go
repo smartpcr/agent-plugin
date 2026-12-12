@@ -90,6 +90,9 @@ func newPersistentWith(t *testing.T, sh script, mode sandbox.Mode, opts terminal
 	if sb == nil {
 		sb = localSandbox(t)
 	}
+	if opts.OpenTimeout == 0 {
+		opts.OpenTimeout = openHangBound
+	}
 	terms := terminal.New(nil, opts)
 	t.Cleanup(func() { _ = terms.Shutdown(context.Background()) })
 	wd := dirs{t.TempDir()}
@@ -98,7 +101,7 @@ func newPersistentWith(t *testing.T, sh script, mode sandbox.Mode, opts terminal
 		Resolver:  &sandboxtest.Resolver{Default: mode, Workdir: wd},
 		Sandbox:   sb,
 		Workdir:   wd,
-	}, shelltools.PersistentConfig{Backend: sh.backend, Path: sh.path, Grace: 5 * time.Second})
+	}, shelltools.PersistentConfig{Backend: sh.backend, Path: sh.path, Grace: 5 * time.Second, OpenTimeout: openHangBound})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -286,7 +289,7 @@ func TestPersistentPromptRedefinitionStillCompletes(t *testing.T) {
 //dsh:test DH-T-EXEC-11
 func TestPersistentShellsEndWithTheirOwner(t *testing.T) {
 	sh := persistentShell(t)
-	terms := terminal.New(nil, terminal.Options{})
+	terms := terminal.New(nil, terminal.Options{OpenTimeout: openHangBound})
 	t.Cleanup(func() { _ = terms.Shutdown(context.Background()) })
 	var root *cordis.Context
 	var p *shelltools.Persistent
@@ -294,7 +297,7 @@ func TestPersistentShellsEndWithTheirOwner(t *testing.T) {
 		var err error
 		root = c
 		p, err = shelltools.MountPersistent(c, svc, shelltools.PersistentDeps{Terminals: terms, Resolver: deps.Resolver, Sandbox: localSandbox(t), Workdir: deps.Workdir},
-			shelltools.PersistentConfig{Backend: sh.backend, Path: sh.path})
+			shelltools.PersistentConfig{Backend: sh.backend, Path: sh.path, OpenTimeout: openHangBound})
 		return err
 	})
 	res, _ := r.run(sh.backend, map[string]any{"command": sh.echo("x")})
@@ -684,11 +687,11 @@ func TestPersistentWithoutASessionIsUnavailable(t *testing.T) {
 func TestPersistentMasksTheToken(t *testing.T) {
 	const tok = "tok-under-test"
 	sh := persistentShell(t)
-	terms := terminal.New(nil, terminal.Options{})
+	terms := terminal.New(nil, terminal.Options{OpenTimeout: openHangBound})
 	t.Cleanup(func() { _ = terms.Shutdown(context.Background()) })
 	r := newRigMounted(t, shellexec.NewRegistry(), sandbox.DangerFullAccess, func(c *cordis.Context, svc htools.Service, deps shelltools.Deps) error {
 		p, err := shelltools.MountPersistent(c, svc, shelltools.PersistentDeps{Terminals: terms, Resolver: deps.Resolver, Sandbox: localSandbox(t), Workdir: deps.Workdir},
-			shelltools.PersistentConfig{Backend: sh.backend, Path: sh.path})
+			shelltools.PersistentConfig{Backend: sh.backend, Path: sh.path, OpenTimeout: openHangBound})
 		if err == nil {
 			_, err = svc.SetScriptHost(c, "test", &fakeHost{})
 		}
@@ -775,6 +778,18 @@ func (r *rig) runAgain(name string, args map[string]any) (htools.Result, []strin
 	return res.Results[0], all
 }
 
+// openHangBound is how long the tests of this file let a shell's start take, in
+// place of the product's 30 s defaults (the tool's OpenTimeout and the terminal
+// service's wait for the first prompt). None of them is about how fast a shell
+// starts, and every rig here sets it. It bounds a hang, not a speed: a start
+// takes one to two and a half seconds on an idle host, most of it pwsh's own
+// start-up, and took more than 30 s once on a lane host that ran everything
+// about twenty times slower than idle, which failed a test of token masking.
+// Five minutes is over a hundred idle starts, so only a shell that never
+// prompts reaches it; that still fails the test, and the error says how far
+// the start got.
+const openHangBound = 5 * time.Minute
+
 // Scenario: An earlier call's token stays masked (tools.md: a token is never
 // written to the session log). Given two calls of one agent through the real
 // pipeline, each minted its own token, When call 1 keeps its token in a shell
@@ -784,12 +799,12 @@ func (r *rig) runAgain(name string, args map[string]any) (htools.Result, []strin
 //dsh:test DH-T-TOOLS-10
 func TestPersistentMasksEarlierCallsTokens(t *testing.T) {
 	sh := persistentShell(t)
-	terms := terminal.New(nil, terminal.Options{})
+	terms := terminal.New(nil, terminal.Options{OpenTimeout: openHangBound})
 	t.Cleanup(func() { _ = terms.Shutdown(context.Background()) })
 	host := &mintHost{}
 	r := newRigMounted(t, shellexec.NewRegistry(), sandbox.DangerFullAccess, func(c *cordis.Context, svc htools.Service, deps shelltools.Deps) error {
 		p, err := shelltools.MountPersistent(c, svc, shelltools.PersistentDeps{Terminals: terms, Resolver: deps.Resolver, Sandbox: localSandbox(t), Workdir: deps.Workdir},
-			shelltools.PersistentConfig{Backend: sh.backend, Path: sh.path})
+			shelltools.PersistentConfig{Backend: sh.backend, Path: sh.path, OpenTimeout: openHangBound})
 		if err == nil {
 			_, err = svc.SetScriptHost(c, "test", host)
 		}
