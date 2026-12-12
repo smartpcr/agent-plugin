@@ -588,20 +588,66 @@ func awaitOutput(t *testing.T, att *terminal.Attachment, ended <-chan struct{}, 
 // program the interrupt cannot recover, When closing its shell fails, Then the
 // call reports the reset and the failure, the next call is refused rather than
 // sent to that shell, and once the close succeeds a fresh shell starts.
+// The interrupt comes once the program printed that it ignores it: an
+// interrupt before that ends the program, the shell then rightly keeps and its
+// close is never tried. A timeout counted from the call cannot promise that
+// order, because how long the shell takes to reach the program is the host's
+// to decide, so the call is cancelled instead; a cancelled call and a
+// timed-out one take the same recovery.
 //
 //dsh:test DH-T-EXEC-11
 func TestPersistentFailedResetIsNotReused(t *testing.T) {
 	sh := persistentShell(t)
-	p, _ := newPersistent(t, sh)
+	p, terms := newPersistent(t, sh)
 	cmd := map[string]string{
-		"bash": "bash <<'EOF'\ntrap 'printf \"\\033]133;D\\007dsh$ \"' INT\nwhile :; do sleep 0.1; done\nEOF",
-		"pwsh": "[Console]::TreatControlCAsInput = $true; while ($true) { if ([Console]::KeyAvailable) { [void][Console]::ReadKey($true); [Console]::Write([char]27 + ']133;D' + [char]7 + 'dsh> ') }; Start-Sleep -Milliseconds 50 }",
+		"bash": "bash <<'EOF'\ntrap 'printf \"\\033]133;D\\007dsh$ \"' INT\necho dsh-''armed\nwhile :; do sleep 0.1; done\nEOF",
+		"pwsh": "[Console]::TreatControlCAsInput = $true; 'dsh-' + 'armed'; while ($true) { if ([Console]::KeyAvailable) { [void][Console]::ReadKey($true); [Console]::Write([char]27 + ']133;D' + [char]7 + 'dsh> ') }; Start-Sleep -Milliseconds 50 }",
 	}[sh.backend]
 	a := call("s-doomed", 1)
+	// The shell is opened by a call of its own, so its screen is watched from
+	// before the program starts.
+	runP(t, p, a, shelltools.PersistentIn{Command: sh.echo("open")})
+	owner := terminal.Owner(a.Agent.String())
+	att, err := terms.Attach(owner, shellOf(t, terms, owner), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer att.Close()
 	restore := p.FailCloses(errors.New("close refused by the test"))
-	res := runP(t, p, a, shelltools.PersistentIn{Command: cmd, TimeoutMs: 1500})
-	if res.ShellState != shelltools.ShellReset || !strings.Contains(res.Notice, "close refused by the test") {
-		t.Fatalf("reset with a failed close = %+v", res)
+	// A run that fails below still lets the cleanup close the shell.
+	defer restore()
+	ctx, cancel := context.WithCancel(context.Background())
+	type ran struct {
+		res shelltools.PersistentResult
+		err error
+	}
+	got, done := make(chan ran, 1), make(chan struct{})
+	t.Cleanup(func() { cancel(); joinWithin(t, done) })
+	go func() {
+		defer close(done)
+		res, err := p.Run(ctx, shelltools.PersistentIn{Command: cmd, TimeoutMs: 60_000}, a)
+		got <- ran{res, err}
+	}()
+	var seen strings.Builder
+	for armed := time.After(30 * time.Second); !strings.Contains(seen.String(), "dsh-armed"); {
+		select {
+		case ev, open := <-att.C:
+			if !open {
+				t.Fatalf("the terminal stopped reporting before the program armed; it printed %q", seen.String())
+			}
+			seen.Write(ev.Bytes)
+			att.Ack(len(ev.Bytes))
+		case r := <-got:
+			t.Fatalf("the call ended before the program armed = %+v, %v; the terminal printed %q", r.res, r.err, seen.String())
+		case <-armed:
+			t.Fatalf("the program never armed; the terminal printed %q", seen.String())
+		}
+	}
+	cancel()
+	r := <-got
+	res := r.res
+	if r.err != nil || res.ShellState != shelltools.ShellReset || !strings.Contains(res.Notice, "close refused by the test") {
+		t.Fatalf("reset with a failed close = %+v, %v", res, r.err)
 	}
 	if next, err := p.Run(context.Background(), shelltools.PersistentIn{Command: sh.echo("z")}, a); !herr.Has(err, terminal.ReasonSetupFailed) {
 		t.Fatalf("the call after a failed reset = %+v, %v; want %s, not the old shell", next, err, terminal.ReasonSetupFailed)
