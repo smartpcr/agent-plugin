@@ -401,9 +401,25 @@ func TestPwshToolThroughThePipeline(t *testing.T) {
 	runReal(t, e, shelltools.PwshName, []realCase{{"Write-Output hi; exit 3", 3, "hi"}})
 }
 
+// stageLaunchLimit is the launch limit of the sandbox service these tests share
+// (localSandbox). It only bounds a stage that hangs: none of these tests is
+// about how fast a stage starts. The stage here is this test binary started
+// again, and it reports ready only once the binary has loaded and every package
+// it links has initialised: 0.04-0.06 s on an idle host, 0.2-0.7 s under -race.
+// During a full `go test -race ./...` on a busy host that start once outlasted
+// the product's 5 s default (local.DefaultLaunchTimeout), and the first call of
+// a persistent-shell test failed with "sandbox/launch-failed: wait for the
+// stage: context deadline exceeded" before any shell ran. With this limit a
+// start that is slow but alive is left to its caller's bound (the persistent
+// tool allows 30 s for opening a shell), and a stage that never reports still
+// fails its test within a minute.
+const stageLaunchLimit = time.Minute
+
+// localSandbox is a sandbox service with no confining backend, whose launch
+// limit is stageLaunchLimit.
 func localSandbox(t *testing.T) sandbox.Service {
 	t.Helper()
-	s, err := local.New(bg, local.Config{}, nil)
+	s, err := local.New(bg, local.Config{LaunchTimeout: stageLaunchLimit}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
