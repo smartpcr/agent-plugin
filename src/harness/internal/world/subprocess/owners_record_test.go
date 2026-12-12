@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/procwait"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/fsx"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess/subprocesstest"
@@ -174,13 +175,28 @@ type recordEntry struct {
 	Started string `json:"started"`
 }
 
+// openRecordFile opens run/owners.json the way every read in these tests does:
+// through fsx, which shares delete access. On Windows os.Open and os.ReadFile
+// do not, and while such a handle is open the rename that publishes the
+// registry's next change fails with a sharing violation. These tests poll the
+// record while the registry rewrites it; read with os.ReadFile, each poll
+// blocked the rename for as long as the read took, and a run in which every
+// attempt of the publish met a read kept the entry of a tree that was gone.
+func openRecordFile(runDir string) (*os.File, error) {
+	return fsx.Open(filepath.Join(runDir, subprocess.OwnersFile))
+}
+
 func readRecord(t *testing.T, runDir string) []recordEntry {
 	t.Helper()
 	// On Windows a read can meet the moment the record is renamed into place.
 	var b []byte
 	err := procwait.Poll(context.Background(), func() bool {
-		var rerr error
-		b, rerr = os.ReadFile(filepath.Join(runDir, subprocess.OwnersFile))
+		f, rerr := openRecordFile(runDir)
+		if rerr != nil {
+			return false
+		}
+		defer f.Close()
+		b, rerr = io.ReadAll(f)
 		return rerr == nil
 	})
 	if err != nil {
@@ -243,6 +259,42 @@ func TestOwnerRecordFollowsTheRegistry(t *testing.T) {
 	}
 	if err := reg.OwnerRecordErr(); err != nil {
 		t.Fatalf("record: %v", err)
+	}
+}
+
+// A reader that has the record open does not stop the registry rewriting it:
+// with run/owners.json held open the way these tests read it, for the whole of
+// the change, the entry of a tree that left is still removed. Held open without
+// delete sharing instead (os.Open), the publish fails on Windows every time
+// with "being used by another process" and the entry stays.
+//
+//dsh:test DH-T-EXEC-5
+func TestOwnerRecordIsRewrittenWhileAReaderHoldsIt(t *testing.T) {
+	runDir := t.TempDir()
+	reg, _ := openAsNextHost(t, runDir)
+	p := subprocesstest.Start(t, subprocesstest.Spec(t, subprocesstest.RoleStubborn))
+	remove := reg.Add(p)
+	defer remove()
+	if err := reg.OwnerRecordErr(); err != nil {
+		t.Fatalf("record: %v", err)
+	}
+	held, err := openRecordFile(runDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = held.Close() })
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if err := p.StopTree(ctx, 0); err != nil {
+		t.Fatal(err)
+	}
+	// The wait also ends once the registry gave up on the change, so a publish
+	// the reader blocked fails the test with its error, not at the deadline.
+	if err := procwait.Poll(ctx, func() bool { return reg.OwnerRecordErr() != nil || len(readRecord(t, runDir)) == 0 }); err != nil {
+		t.Fatalf("record after the tree left = %+v: %v", readRecord(t, runDir), err)
+	}
+	if err := reg.OwnerRecordErr(); err != nil {
+		t.Fatalf("record after the tree left = %+v (record error %v)", readRecord(t, runDir), err)
 	}
 }
 

@@ -23,6 +23,13 @@ import (
 // crashed one left behind. Every change takes run/owners.lock, reads the file,
 // replaces this host's entries and publishes the result durably (fsx), so hosts
 // that share a home keep each other's entries.
+//
+// The read inside a change is made under the lock, when no other host
+// publishes. A reader outside the lock opens the file through fsx (Open,
+// ReadFile), which shares delete access: on Windows a handle opened any other
+// way makes the rename that publishes a change fail with a sharing violation
+// for as long as it is held, and a publish that fails leaves the record as it
+// was until this host's next change or its close.
 const (
 	OwnersFile = "owners.json"
 	ownersLock = "owners.lock"
