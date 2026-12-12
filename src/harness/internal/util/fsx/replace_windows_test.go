@@ -246,3 +246,62 @@ func TestRefusalDuringRetryPublishesNothing(t *testing.T) {
 		})
 	}
 }
+
+// TestOpenWaitsOutAPublicationInFlight: inside one replacing rename Windows can
+// show the staged file and no target, which a reader looping over the name under
+// load caught as a missing file (DH-T-NODEFS-1). Open on a name in that state waits
+// for the staged file to take the name. A missing name with no staged file beside
+// it, or with one that never takes the name, is still fs.ErrNotExist.
+func TestOpenWaitsOutAPublicationInFlight(t *testing.T) {
+	saved := openWait
+	t.Cleanup(func() { openWait = saved })
+	openWait = time.Minute
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "state.json")
+	// A directory is not a staged file, whatever its name.
+	if err := os.Mkdir(filepath.Join(dir, StagePrefix+"dir"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	pattern, err := windows.UTF16PtrFromString(filepath.Join(dir, StagePrefix+"*"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hasStaged(pattern) {
+		t.Fatal("a directory counts as a staged file")
+	}
+	if _, err := Open(path); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("a name nobody is publishing: %v", err)
+	}
+
+	// The gap as it was observed: the staged file is there, the target is not.
+	stage := filepath.Join(dir, StagePrefix+"1")
+	if err := os.WriteFile(stage, []byte("new"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if !hasStaged(pattern) {
+		t.Fatal("the staged file was not seen")
+	}
+	openWait = 50 * time.Millisecond
+	start := time.Now()
+	if _, err := Open(path); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("a staged file that never takes the name: %v", err)
+	}
+	if waited := time.Since(start); waited < openWait {
+		t.Fatalf("gave up after %v, before openWait", waited)
+	}
+
+	openWait = time.Minute
+	renamed := make(chan error, 1)
+	go func() {
+		time.Sleep(30 * time.Millisecond) // let ReadFile find the name missing first
+		renamed <- os.Rename(stage, path)
+	}()
+	got, err := ReadFile(path)
+	if rerr := <-renamed; rerr != nil {
+		t.Fatal(rerr)
+	}
+	if err != nil || string(got) != "new" {
+		t.Fatalf("read during the gap: %q, %v", got, err)
+	}
+}

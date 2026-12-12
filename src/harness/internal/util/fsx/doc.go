@@ -11,7 +11,10 @@
 //     never a mix. On Windows the rename is MoveFileEx (with MOVEFILE_WRITE_THROUGH
 //     when Durable) and is retried for a bounded time while another program holds the
 //     target open; on POSIX it is rename(2) followed, when Durable, by a sync of the
-//     directory.
+//     directory. On Windows the rename is not one step to an opener: for a moment
+//     the name can be missing while the staged file is still beside it. Open and
+//     ReadFile wait that moment out; a reader that opens the name any other way
+//     can see it missing.
 //   - CreateIfAbsent publishes the staged file only if no file has the name: Linux
 //     renameat2(RENAME_NOREPLACE), Windows MoveFileEx without the replace flag,
 //     elsewhere a hard link followed by removing the staged name.
