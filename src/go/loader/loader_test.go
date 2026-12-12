@@ -101,6 +101,20 @@ func useFile(t *testing.T, h *harness, options loader.ConfigFileOptions) *loader
 	return fiber.Instance().(*loader.ConfigFile)
 }
 
+// writtenBack returns the text of file once the write-back that a runtime Update
+// scheduled is done. The signal is Reload (P-S): it returns when the file's serial
+// loop is idle, so after that write, and re-reading a file nobody else edited writes
+// nothing, so an update that scheduled no write-back of its own still fails the
+// caller (Save would write for it). Polling the file instead opens it while the
+// write-back's rename replaces it: until that rename closes its own handle, which
+// has delete access that os.ReadFile does not share, Windows refuses the open with
+// a sharing violation (M1-G-GATE-15.3).
+func writtenBack(t *testing.T, file *loader.ConfigFile) string {
+	t.Helper()
+	Within(t, "write-back", file.Reload)
+	return readFile(t, file.Path())
+}
+
 // ---------------------------------------------------------------- loader
 
 func TestLoaderMaterialisesAnEntryTree(t *testing.T) {
@@ -199,12 +213,12 @@ func TestConfigFileReadsAndRewritesAJSONFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "cordis.json")
 	writeFile(t, path, echoFile([2]string{"echo", "file"}))
 	h := start(t)
-	useFile(t, h, loader.ConfigFileOptions{Path: path})
+	file := useFile(t, h, loader.ConfigFileOptions{Path: path})
 	True(t, h.active("echo"), "entry from file is not active")
 	Equal(t, "+file", h.echo.String())
 
 	Within(t, "update", func() { NoError(t, h.fiber("echo").Update(EchoOptions{Times: 2, Text: "file"}, false)) })
-	Eventually(t, func() bool { return strings.Contains(readFile(t, path), `"times": 2`) }, "config was not written back")
+	True(t, strings.Contains(writtenBack(t, file), `"times": 2`), "config was not written back")
 }
 
 func TestConfigFileARuntimeSaveKeepsAConcurrentFileEdit(t *testing.T) {
