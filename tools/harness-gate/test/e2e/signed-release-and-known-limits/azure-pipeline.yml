@@ -40,7 +40,7 @@ jobs:
       - checkout: self
       - task: GoTool@0
         inputs:
-          version: "1.27.4"
+          version: "1.27.5"
       # An undefined variable-group macro stays as its literal text, e.g.
       # "$(GH_TOKEN)", so a value of that form counts as unset too.
       - pwsh: |

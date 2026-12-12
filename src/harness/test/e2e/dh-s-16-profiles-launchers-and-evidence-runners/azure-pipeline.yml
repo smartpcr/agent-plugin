@@ -54,7 +54,7 @@ jobs:
       - checkout: self
       - task: GoTool@0
         inputs:
-          version: "1.27.4"
+          version: "1.27.5"
       - bash: |
           set -o pipefail
           go -C src/harness test -tags e2e -count=1 -v -timeout 30m -run "$SUITE" ./test/e2e/harness-DSH-M2/ 2>&1 | tee e2e.log
@@ -84,7 +84,7 @@ jobs:
       - checkout: self
       - task: GoTool@0
         inputs:
-          version: "1.27.4"
+          version: "1.27.5"
       - bash: |
           for n in DSH_SCENARIO_STORE2_START DSH_SCENARIO_STORE2_PROMPT DSH_SCENARIO_STORE2_RESUME DSH_SCENARIO_STORE2_REQUEST \
                    DSH_SCENARIO_STORE2_KILL DSH_SCENARIO_STORE2_DELETE DSH_SCENARIO_CLAUDE_CODE_MODEL; do

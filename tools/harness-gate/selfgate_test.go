@@ -36,9 +36,9 @@ func TestSelfGateSetsItsVariableForItsGoTestOnly(t *testing.T) {
 	)
 	root := t.TempDir()
 	writeFiles(t, root, map[string]string{
-		"go.mod":                  "module example.com/seed\n\ngo 1.27.4\n",
+		"go.mod":                  "module example.com/seed\n\ngo 1.27.5\n",
 		"p.go":                    "// Package p is seeded for the gate list.\npackage p\n",
-		SelfModule + "/go.mod":    "module example.com/selfseed\n\ngo 1.27.4\n",
+		SelfModule + "/go.mod":    "module example.com/selfseed\n\ngo 1.27.5\n",
 		SelfModule + "/s.go":      "// Package s is seeded for the self gate.\npackage s\n",
 		SelfModule + "/s_test.go": "package s\n",
 	})

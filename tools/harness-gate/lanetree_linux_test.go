@@ -328,6 +328,35 @@ func TestKillIfSameFailsClosedWithoutPidfd(t *testing.T) {
 	running(t, "sleeper", p)
 }
 
+// TestKillLeftoversSkipsAPidThatNoLongerExists: a tree-state file left by a stopped
+// run outlives a WSL VM restart, and on that kernel pidfd_open answers ENOENT, not
+// ESRCH, for a PID that does not exist. Such a leftover has nothing to kill, so
+// set-up succeeds and empties the file instead of failing closed with exit 120.
+func TestKillLeftoversSkipsAPidThatNoLongerExists(t *testing.T) {
+	defer func(open func(int, int) (int, error)) { pidfdOpen = open }(pidfdOpen)
+	pidfdOpen = func(int, int) (int, error) { return -1, unix.ENOENT }
+	gone := procEntry{pid: 871, start: 12345}
+	if ok, err := killIfSame(gone.pid, gone.start); ok || err != nil {
+		t.Errorf("killIfSame = %v, %v; want false, nil", ok, err)
+	}
+	dir := t.TempDir()
+	state := filepath.Join(dir, "tree-state")
+	if err := writeTreeState(state, []procEntry{gone, {pid: 1904, start: 678}}); err != nil {
+		t.Fatal(err)
+	}
+	l, err := createLaneLog(filepath.Join(dir, "log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.close()
+	if err := killLeftovers(l, state); err != nil {
+		t.Fatalf("killLeftovers = %v, want nil", err)
+	}
+	if ents, err := readTreeState(state); err != nil || len(ents) != 0 {
+		t.Errorf("tree-state after set-up = %v, %v; want empty", ents, err)
+	}
+}
+
 // fakeProc points procRoot at a directory of stat files for the test.
 func fakeProc(t *testing.T, stats map[int]string) string {
 	t.Helper()

@@ -1508,7 +1508,7 @@ floor's own `go` binary, its `GOROOT`, its `bin` first on `PATH` and
 runs the floor. It prints the toolchain before the first gate:
 
 ```text
-harness-gate: toolchain go1.27.4 (the go floor of src/harness/go.mod; children run with GOTOOLCHAIN=go1.27.4, GOROOT=...)
+harness-gate: toolchain go1.27.5 (the go floor of src/harness/go.mod; children run with GOTOOLCHAIN=go1.27.5, GOROOT=...)
 ```
 
 When `go version` is not the floor (a `go` older than 1.21 that ignores
@@ -1548,7 +1548,7 @@ Each script checks its lane and stops at the first check not met, naming it
 |-------|----------|-----------|
 | checkout file system | ext4 (`stat -f -c %T .` prints `ext2/ext3`); `9p`/`v9fs` is refused as "checkout on 9p", `drvfs` or any `/mnt/<drive>` path as drvfs | a local fixed NTFS or ReFS volume |
 | user | `id -u` is not 0 | not elevated (Administrator) |
-| go floor | `GOTOOLCHAIN=local go version` is the floor, and `go` is not a `/mnt/` Windows binary | `GOTOOLCHAIN=go<floor>` set (go1.27.4), then `go version` is the floor |
+| go floor | `GOTOOLCHAIN=local go version` is the floor, and `go` is not a `/mnt/` Windows binary | `GOTOOLCHAIN=go<floor>` set (go1.27.5), then `go version` is the floor |
 | C compiler | `go env CC` resolves | `go env CC` resolves (MSYS2 UCRT64 `gcc`) |
 | tree | clean, `core.autocrlf` unset or `false` | clean, `core.autocrlf` unset or `false` |
 | `TMPDIR` | on ext4 | (WSL only) |
@@ -1649,7 +1649,7 @@ Exit 0 only when every planned scenario passed.
 - `wsl --install -d Ubuntu-24.04` under WSL2, with a **non-root** default user:
   root bypasses the permission tests (`storage/home/private_unix_test.go`,
   `loosen_unix_test.go`).
-- Go **1.27.4 exactly** (decision `go-floor-1-27-4`), from the go.dev
+- Go **1.27.5 exactly** (decision `go-floor-1-27-4`, raised to 1.27.5 for the go1.27.5 standard-library fixes), from the go.dev
   `linux/amd64` tarball into `/usr/local/go`, first on `PATH` (`~/.profile`;
   `wsl.sh` prepends `/usr/local/go/bin` itself for a non-login shell). In
   `/etc/wsl.conf`, set `[interop] appendWindowsPath=false`, so the Windows
@@ -1687,7 +1687,7 @@ Why:
 
 ### Provisioning the Windows lane
 
-- The floor toolchain is selected with `GOTOOLCHAIN=go1.27.4`. The host default
+- The floor toolchain is selected with `GOTOOLCHAIN=go1.27.5`. The host default
   may be another release; `win.ps1` sets the variable from `src/harness/go.mod`,
   and the gate pins every child to the floor itself.
 - MSYS2 UCRT64 `gcc` on `PATH` (for `-race`), as in `.github/workflows/ci.yml`.

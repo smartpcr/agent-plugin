@@ -5,7 +5,7 @@
 // downloaded.
 module github.com/smartpcr/agent-plugin/src/harness
 
-go 1.27.4
+go 1.27.5
 
 require (
 	github.com/microcosm-cc/bluemonday v1.0.27

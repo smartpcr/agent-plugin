@@ -131,7 +131,7 @@ func TestVetGateHonoursTheBaselineOnlyForKnownFindings(t *testing.T) {
 	root := t.TempDir()
 	test := "package x\n\nimport (\n\t\"testing\"\n\t\"time\"\n)\n\nfunc TestX(t *testing.T) {\n\ttime.Sleep(1)\n}\n"
 	files := map[string]string{
-		"go.mod":    "module example.com/vetbaseline\n\ngo 1.27.4\n",
+		"go.mod":    "module example.com/vetbaseline\n\ngo 1.27.5\n",
 		"x.go":      "// Package x is seeded for the vet baseline.\npackage x\n",
 		"x_test.go": test,
 	}

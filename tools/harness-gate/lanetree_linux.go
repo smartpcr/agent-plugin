@@ -119,9 +119,11 @@ func descendants(root int) ([]procEntry, error) {
 // after opening it is that process's, not a later one's with the same PID. Without
 // a pidfd (ENOSYS on a kernel before 5.3, or any other open error) it fails closed:
 // kill(2) by PID after a /proc check could hit a process that reused the PID.
+// A PID that does not exist has nothing to kill: some kernels (WSL2 6.18) answer
+// ENOENT rather than ESRCH for it, so both count as ended (vanished).
 func killIfSame(pid int, start uint64) (bool, error) {
 	fd, err := pidfdOpen(pid, 0)
-	if errors.Is(err, unix.ESRCH) {
+	if vanished(err) {
 		return false, nil
 	}
 	if err != nil {

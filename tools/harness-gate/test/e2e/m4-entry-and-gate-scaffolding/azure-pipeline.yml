@@ -38,7 +38,7 @@ jobs:
       - checkout: self
       - task: GoTool@0
         inputs:
-          version: "1.27.4"
+          version: "1.27.5"
       - bash: go -C tools/harness-gate test -race -count=1 ./closure/... ./acceptance/...
         displayName: Entry and index unit tests
       - bash: |
