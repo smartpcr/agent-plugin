@@ -284,8 +284,15 @@ func (t *adminTree) close(stderr io.Writer) {
 	t.unload()
 }
 
+// unload unloads the tree, then ends its owner record as boot's shutdown does.
+// A tree the admin tree started (the sandbox probe stage) can be released after
+// the unload; with the record still open, that release rewrote run/owners.json
+// after the command returned, into a home its caller may be removing.
 func (t *adminTree) unload() {
 	if t.state.Host != nil {
+		if reg := t.state.Host.Processes(); reg != nil {
+			defer reg.Close()
+		}
 		t.state.Host.Unload()
 		t.state.Host = nil
 	}

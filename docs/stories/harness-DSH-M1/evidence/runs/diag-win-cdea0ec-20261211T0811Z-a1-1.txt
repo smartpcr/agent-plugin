@@ -1,0 +1,19 @@
+commit: cdea0eca20cfa85738432a62d8b4278aa9cda19d
+lane record: win-cdea0ec-20261211T0811Z.txt
+attempt: 1
+package: github.com/smartpcr/agent-plugin/src/harness/internal/archtest
+seed: 1796982472799187800
+base: -
+lanerun: lock C:\ProgramData\dsh-lanes\lanes.lock
+lanerun: acquired after 0.0 s
+lanerun: command go -C E:\work\lanes\dhs14m5-diag-cdea0ec-head\src\harness test -tags= -race -shuffle=1796982472799187800 -count=1 -timeout 30m0s ./internal/archtest
+lanerun: hold 45m0s
+lanerun: exit 0
+command: GOWORK=off go -C E:\work\lanes\dhs14m5-diag-cdea0ec-head\src\harness test -tags= -race -shuffle=1796982472799187800 -count=1 -timeout 30m0s ./internal/archtest
+started: 2026-12-11T20:28:58Z
+--- output ---
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/archtest	22.925s
+--- end of output ---
+exit: 0
+elapsed: 25.698
+sha256: 0f34faf0facefdd9c2fb0995bded5a2473a164357d830d515e5352aec5079e95

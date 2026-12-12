@@ -9,7 +9,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -20,18 +19,19 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/launcher"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/dshbin"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/temphome"
 )
 
-// buildTestDsh builds cmd/dsh with the testhook tag, which adds the keyless
-// fake route item llm.testkit-route (boot/builtin/testhook.go).
+// buildTestDsh returns cmd/dsh built with the testhook tag, which adds the keyless
+// fake route item llm.testkit-route (boot/builtin/testhook.go). It is built once
+// per test binary and shared (testkit/dshbin; TestMain runs dshbin.Main).
 func buildTestDsh(t *testing.T) string {
 	t.Helper()
 	if testing.Short() {
 		t.Skip("builds the dsh binary")
 	}
-	return launcher.Build(t, filepath.Join("..", ".."), "./cmd/dsh", "testhook")
+	return dshbin.Path(t, "testhook")
 }
 
 // fakeModel serves the kit's SSE dialect on loopback: every attempt answers

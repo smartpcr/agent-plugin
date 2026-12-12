@@ -12,7 +12,7 @@
 //
 // The operator's procedure is docs/stories/harness-DSH-M1/evidence/DH-S-9-manual-runbook.md:
 //
-//	$env:DSH_MANUAL_SIGNEDIN='1'; $env:GOTOOLCHAIN='go1.27.4'; go -C src/harness test -tags manual -count=1 -v -run TestManualSignedIn ./internal/llm/
+//	$env:DSH_MANUAL_SIGNEDIN='1'; $env:GOTOOLCHAIN='go1.27.5'; go -C src/harness test -tags manual -count=1 -v -run TestManualSignedIn ./internal/llm/
 //
 // Each case prints one line, "DH-S-9 <client> <case>: ...", masked through
 // secret.Store.Mask and the token-shape filter (signedin_mask_test.go), and

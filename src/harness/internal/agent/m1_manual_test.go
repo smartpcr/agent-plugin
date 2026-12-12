@@ -21,7 +21,7 @@
 // (M1-D-LOOP-6 A). The operator's procedure is
 // docs/stories/harness-DSH-M1/evidence/DH-S-11-manual-runbook.md:
 //
-//	$env:DSH_M1_ROUTE='claude'; $env:GOTOOLCHAIN='go1.27.4'; go -C src/harness test -tags manual -count=1 -v -run 'TestManualM1OneTurn|TestManualM1CancelMidStream' ./internal/agent/
+//	$env:DSH_M1_ROUTE='claude'; $env:GOTOOLCHAIN='go1.27.5'; go -C src/harness test -tags manual -count=1 -v -run 'TestManualM1OneTurn|TestManualM1CancelMidStream' ./internal/agent/
 //
 // Both tests skip, sending nothing, when DSH_M1_ROUTE is unset or when the
 // selected client is not installed at or above its version floor: the skip

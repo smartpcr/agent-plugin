@@ -1,0 +1,752 @@
+harness-gate evidence record
+commit: 08a65b8f741199357f4aaed7353b91ac6574ed2f
+tree: clean (git status --porcelain --untracked-files=all is empty)
+command: harness-gate --root ../.. --evidence E:\work\lanes\dhs14m5-08a65b8-win\docs\stories\harness-DSH-M1\evidence\runs\win-08a65b8-20261210T0959Z.txt
+goos/goarch: windows/amd64
+go version: go version go1.27.4 windows/amd64
+go floor: go1.27.4 (src/harness/go.mod); children run with GOTOOLCHAIN=go1.27.4
+goroot: C:\Program Files\Go
+cc: gcc
+cc --version: gcc (Rev5, Built by MSYS2 project) 16.1.0
+host os: Microsoft Windows [Version 10.0.28000.3779]
+children: CI=1
+started: 2026-12-10T09:59:52Z
+--- output ---
+harness-gate: toolchain go1.27.4 (the go floor of src/harness/go.mod; children run with GOTOOLCHAIN=go1.27.4, GOROOT=C:\Program Files\Go)
+harness-gate: gate 1/14 gofmt -- every Go file is gofmt-formatted
+gofmt: 2825 files checked
+harness-gate: PASS gofmt (3.264s)
+harness-gate: gate 2/14 vet -- go vet and the project's own analyzers (nosleep, onespawn, cleanup, fuzzcheck, rootcall, typeassert, scenarioimport, lintignore), also on the e2e layer; prints the //lint:ignore exception total
+ok   src/go: go vet -tags= ./...
+ok   src/go: go vet -tags=replay,scenario,bench ./...
+ok   src/go: go vet -tags=e2e ./...
+ok   src/sdk: go vet -tags= ./...
+ok   src/sdk: go vet -tags=replay,scenario,bench ./...
+ok   src/sdk: go vet -tags=e2e ./...
+ok   src/harness: go vet -tags= ./...
+ok   src/harness: go vet -tags=replay,scenario,bench ./...
+ok   src/harness: go vet -tags=e2e ./...
+ok   src/go: go vet -tags= -vettool=C:\Users\xiaodoli.REDMOND\AppData\Local\go-build\ad\ad01ac019d93274e34ecda6347f44cd29565c9ee44810676210ee0a8436f502a-d\harness-gate.exe ./...: 2 findings, checked against the vet baseline below
+ok   src/go: go vet -tags=replay,scenario,bench -vettool=C:\Users\xiaodoli.REDMOND\AppData\Local\go-build\ad\ad01ac019d93274e34ecda6347f44cd29565c9ee44810676210ee0a8436f502a-d\harness-gate.exe ./...: 2 findings, checked against the vet baseline below
+ok   src/go: go vet -tags=e2e -vettool=C:\Users\xiaodoli.REDMOND\AppData\Local\go-build\ad\ad01ac019d93274e34ecda6347f44cd29565c9ee44810676210ee0a8436f502a-d\harness-gate.exe ./...: 2 findings, checked against the vet baseline below
+ok   src/sdk: go vet -tags= -vettool=C:\Users\xiaodoli.REDMOND\AppData\Local\go-build\ad\ad01ac019d93274e34ecda6347f44cd29565c9ee44810676210ee0a8436f502a-d\harness-gate.exe ./...
+ok   src/sdk: go vet -tags=replay,scenario,bench -vettool=C:\Users\xiaodoli.REDMOND\AppData\Local\go-build\ad\ad01ac019d93274e34ecda6347f44cd29565c9ee44810676210ee0a8436f502a-d\harness-gate.exe ./...
+ok   src/sdk: go vet -tags=e2e -vettool=C:\Users\xiaodoli.REDMOND\AppData\Local\go-build\ad\ad01ac019d93274e34ecda6347f44cd29565c9ee44810676210ee0a8436f502a-d\harness-gate.exe ./...
+ok   src/harness: go vet -tags= -vettool=C:\Users\xiaodoli.REDMOND\AppData\Local\go-build\ad\ad01ac019d93274e34ecda6347f44cd29565c9ee44810676210ee0a8436f502a-d\harness-gate.exe ./...: 133 findings, checked against the vet baseline below
+ok   src/harness: go vet -tags=replay,scenario,bench -vettool=C:\Users\xiaodoli.REDMOND\AppData\Local\go-build\ad\ad01ac019d93274e34ecda6347f44cd29565c9ee44810676210ee0a8436f502a-d\harness-gate.exe ./...: 156 findings, checked against the vet baseline below
+ok   src/harness: go vet -tags=e2e -vettool=C:\Users\xiaodoli.REDMOND\AppData\Local\go-build\ad\ad01ac019d93274e34ecda6347f44cd29565c9ee44810676210ee0a8436f502a-d\harness-gate.exe ./...: 156 findings, checked against the vet baseline below
+vet baseline: 0 new, 181 known (tools/harness-gate/vet-baseline.txt), 13 fixed and removable
+vet baseline: remove the fixed entries with: harness-gate vet-baseline
+exceptions: 201 (SA1019 3, SA2001 1, U1000 2, cleanup 2, errdiscard 3, onespawn 1, scenarioimport 128, typeassert 61)
+harness-gate: PASS vet (19m18.543s)
+harness-gate: gate 3/14 staticcheck -- the pinned staticcheck per module, with -tags= and -tags=replay,scenario,bench
+ok   src/go: staticcheck -tags= ./...
+ok   src/go: staticcheck -tags=replay,scenario,bench ./...
+ok   src/sdk: staticcheck -tags= ./...
+ok   src/sdk: staticcheck -tags=replay,scenario,bench ./...
+ok   src/harness: staticcheck -tags= ./...
+ok   src/harness: staticcheck -tags=replay,scenario,bench ./...
+harness-gate: PASS staticcheck (55.698s)
+harness-gate: gate 4/14 modules -- go mod tidy -diff and go mod verify per module, the module rules (RM-1..RM-4) and a reason on every pin (RM-10)
+ok   src/go: go mod tidy -diff
+ok   src/go: go mod verify
+ok   src/sdk: go mod tidy -diff
+ok   src/sdk: go mod verify
+ok   src/harness: go mod tidy -diff
+ok   src/harness: go mod verify
+ok   src/go/test/e2e: go mod tidy -diff
+ok   src/go/test/e2e: go mod verify
+ok   tools/goreleaser: go mod tidy -diff
+ok   tools/goreleaser: go mod verify
+ok   tools/harness-gate: go mod tidy -diff
+ok   tools/harness-gate: go mod verify
+ok   tools/harness-trace: go mod tidy -diff
+ok   tools/harness-trace: go mod verify
+ok   tools/hugo: go mod tidy -diff
+ok   tools/hugo: go mod verify
+modules: 3 product, 1 test and 4 tools modules checked
+harness-gate: PASS modules (9m57.146s)
+harness-gate: gate 5/14 test -- go test -race -shuffle=on -count=1 per module, CGO_ENABLED=1
+ok   src/go: go test -tags= -race -shuffle=on -count=1 ./...
+ok   src/sdk: go test -tags= -race -shuffle=on -count=1 ./...
+FAIL src/harness: go test -tags= -race -shuffle=on -count=1 ./...
+ok  	github.com/smartpcr/agent-plugin/src/harness/cmd/dsh	2.133s
+?   	github.com/smartpcr/agent-plugin/src/harness/internal	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/agent	18.689s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/agent/driver	40.186s
+-test.shuffle 1796898792470167000
+panic: test timed out after 10m0s
+	running tests:
+		TestOnlyRenderImportsTheSanitizer (4m26s)
+
+goroutine 67 [running]:
+testing.(*M).startAlarm.func1()
+	C:/Program Files/Go/src/testing/testing.go:2961 +0x605
+created by time.goFunc
+	C:/Program Files/Go/src/time/sleep.go:182 +0x45
+
+goroutine 1 [chan receive, 4 minutes]:
+testing.(*T).Run(0xc000002400, {0x1405cfc38, 0x21}, 0x140963ca0)
+	C:/Program Files/Go/src/testing/testing.go:2268 +0xb56
+testing.runTests.func1(0xc000002400)
+	C:/Program Files/Go/src/testing/testing.go:2744 +0x85
+testing.tRunner(0xc000002400, 0xc000039a40)
+	C:/Program Files/Go/src/testing/testing.go:2195 +0x1cb
+testing.runTests({0x1405d59aa, 0x2c}, {0x1405db704, 0x3e}, 0xc00000a270, {0x1405b54d0, 0x20, 0x20}, {0xc2bebe701c062dd8, 0x8bb2d99661, ...})
+	C:/Program Files/Go/src/testing/testing.go:2742 +0x9f8
+testing.(*M).Run(0xc0000e65a0)
+	C:/Program Files/Go/src/testing/testing.go:2602 +0xf45
+main.main()
+	_testmain.go:108 +0x165
+
+goroutine 130 [syscall, 4 minutes]:
+syscall.syscalln(0x1400949a9?, 0x0?, {0xc0008078a8?, 0xc0008136e8?, 0x200000001?})
+	C:/Program Files/Go/src/runtime/syscall_windows.go:427 +0x48
+syscall.SyscallN(0x7ffb250c23c0, {0xc0008078a8, 0x2, 0x2})
+	C:/Program Files/Go/src/syscall/dll_windows.go:99 +0x45
+syscall.WaitForSingleObject(0x32c, 0xffffffff)
+	C:/Program Files/Go/src/syscall/zsyscall_windows.go:1159 +0xe5
+os.(*Process).wait(0xc0009501c0)
+	C:/Program Files/Go/src/os/exec_windows.go:28 +0xdb
+os.(*Process).Wait(...)
+	C:/Program Files/Go/src/os/exec.go:347
+os/exec.(*Cmd).Wait(0xc00045e820)
+	C:/Program Files/Go/src/os/exec/exec.go:944 +0xb0
+os/exec.(*Cmd).Run(0xc00045e820)
+	C:/Program Files/Go/src/os/exec/exec.go:643 +0x55
+os/exec.(*Cmd).Output(0xc00045e820)
+	C:/Program Files/Go/src/os/exec/exec.go:1040 +0x21c
+github.com/smartpcr/agent-plugin/src/harness/internal/archtest.goListDeps(0xc00047e000, {0xc00000cae8, 0x5}, {0x1405c0788, 0x5}, {0x0, 0x0, 0x140901690?})
+	E:/work/lanes/dhs14m5-08a65b8-win/src/harness/internal/archtest/archtest_test.go:54 +0x417
+github.com/smartpcr/agent-plugin/src/harness/internal/archtest.goListDir(0xc00047e000, {0xc00000cae8, 0x5}, {0x0, 0x0, 0x0})
+	E:/work/lanes/dhs14m5-08a65b8-win/src/harness/internal/archtest/archtest_test.go:36 +0x89
+github.com/smartpcr/agent-plugin/src/harness/internal/archtest.goList(0xc00047e000, {0x1405d59aa, 0x2c})
+	E:/work/lanes/dhs14m5-08a65b8-win/src/harness/internal/archtest/archtest_test.go:29 +0x8c
+github.com/smartpcr/agent-plugin/src/harness/internal/archtest.TestOnlyRenderImportsTheSanitizer(0xc00047e000)
+	E:/work/lanes/dhs14m5-08a65b8-win/src/harness/internal/archtest/archtest_test.go:192 +0x4b
+testing.tRunner(0xc00047e000, 0x140963ca0)
+	C:/Program Files/Go/src/testing/testing.go:2195 +0x1cb
+created by testing.(*T).Run in goroutine 1
+	C:/Program Files/Go/src/testing/testing.go:2260 +0xb2b
+
+goroutine 132 [syscall, 4 minutes]:
+syscall.syscalln(0x3?, 0x0?, {0xc00068d738?, 0x0?, 0xc0004c3aa0?})
+	C:/Program Files/Go/src/runtime/syscall_windows.go:427 +0x48
+syscall.SyscallN(0x7ffb250c2840, {0xc00068d738, 0x5, 0x5})
+	C:/Program Files/Go/src/syscall/dll_windows.go:99 +0x45
+syscall.readFile(0x30c, {0xc0003c9a00, 0x200, 0xc0004f97e8?}, 0xc0004f9828, 0x0)
+	C:/Program Files/Go/src/syscall/zsyscall_windows.go:1030 +0x1ad
+syscall.ReadFile(0x30c, {0xc0003c9a00, 0x200, 0x200}, 0xc00068d828, 0x0)
+	C:/Program Files/Go/src/syscall/syscall_windows.go:510 +0x5d
+internal/poll.(*FD).Read.func1(0xc00030c1b0)
+	C:/Program Files/Go/src/internal/poll/fd_windows.go:619 +0xb6
+internal/poll.(*FD).execIO(0xc0004e0240, 0x72, 0xc0004f9ba0, {0xc0004f9b70, 0x1, 0x14004bdd3?})
+	C:/Program Files/Go/src/internal/poll/fd_windows.go:303 +0x445
+internal/poll.(*FD).Read(0xc0004e0240, {0xc0003c9a00, 0x200, 0x200})
+	C:/Program Files/Go/src/internal/poll/fd_windows.go:618 +0x51c
+os.(*File).read(...)
+	C:/Program Files/Go/src/os/file_posix.go:30
+os.(*File).Read(0xc000582070, {0xc0003c9a00, 0x200, 0x200})
+	C:/Program Files/Go/src/os/file.go:144 +0xad
+bytes.(*Buffer).ReadFrom(0xc00081c1b0, {0x14095fb68, 0xc000582070})
+	C:/Program Files/Go/src/bytes/buffer.go:229 +0x10e
+io.copyBuffer({0x14095fcc8, 0xc00081c1b0}, {0x14095fb68, 0xc000582070}, {0x0, 0x0, 0x0})
+	C:/Program Files/Go/src/io/io.go:415 +0x20f
+io.Copy(...)
+	C:/Program Files/Go/src/io/io.go:388
+os.genericWriteTo(0xc000582070, {0x14095fcc8, 0xc00081c1b0})
+	C:/Program Files/Go/src/os/file.go:295 +0x4a
+os.(*File).WriteTo(0xc000582070, {0x14095fcc8, 0xc00081c1b0})
+	C:/Program Files/Go/src/os/file.go:273 +0x90
+io.copyBuffer({0x14095fcc8, 0xc00081c1b0}, {0x14095fc28, 0xc000582070}, {0x0, 0x0, 0x0})
+	C:/Program Files/Go/src/io/io.go:411 +0xd4
+io.Copy(...)
+	C:/Program Files/Go/src/io/io.go:388
+os/exec.(*Cmd).writerDescriptor.func1()
+	C:/Program Files/Go/src/os/exec/exec.go:613 +0x5b
+os/exec.(*Cmd).Start.func2(0xc00086a2c0)
+	C:/Program Files/Go/src/os/exec/exec.go:768 +0x3d
+created by os/exec.(*Cmd).Start in goroutine 130
+	C:/Program Files/Go/src/os/exec/exec.go:767 +0x1232
+
+goroutine 131 [syscall, 4 minutes]:
+syscall.syscalln(0x14003a8e7?, 0x0?, {0xc000803738?, 0x2?, 0xc00012f6f8?})
+	C:/Program Files/Go/src/runtime/syscall_windows.go:427 +0x48
+syscall.SyscallN(0x7ffb250c2840, {0xc000803738, 0x5, 0x5})
+	C:/Program Files/Go/src/syscall/dll_windows.go:99 +0x45
+syscall.readFile(0x2f0, {0xc0002dc400, 0x200, 0xc00012f7e8?}, 0xc00012f828, 0x0)
+	C:/Program Files/Go/src/syscall/zsyscall_windows.go:1030 +0x1ad
+syscall.ReadFile(0x2f0, {0xc0002dc400, 0x200, 0x200}, 0xc000803828, 0x0)
+	C:/Program Files/Go/src/syscall/syscall_windows.go:510 +0x5d
+internal/poll.(*FD).Read.func1(0xc000aa6480)
+	C:/Program Files/Go/src/internal/poll/fd_windows.go:619 +0xb6
+internal/poll.(*FD).execIO(0xc0004e00c0, 0x72, 0xc00012fba0, {0xc00012fb70, 0x1, 0x14004bdd3?})
+	C:/Program Files/Go/src/internal/poll/fd_windows.go:303 +0x445
+internal/poll.(*FD).Read(0xc0004e00c0, {0xc0002dc400, 0x200, 0x200})
+	C:/Program Files/Go/src/internal/poll/fd_windows.go:618 +0x51c
+os.(*File).read(...)
+	C:/Program Files/Go/src/os/file_posix.go:30
+os.(*File).Read(0xc000582058, {0xc0002dc400, 0x200, 0x200})
+	C:/Program Files/Go/src/os/file.go:144 +0xad
+bytes.(*Buffer).ReadFrom(0xc00081c1e0, {0x14095fb68, 0xc000582058})
+	C:/Program Files/Go/src/bytes/buffer.go:229 +0x10e
+io.copyBuffer({0x14095fcc8, 0xc00081c1e0}, {0x14095fb68, 0xc000582058}, {0x0, 0x0, 0x0})
+	C:/Program Files/Go/src/io/io.go:415 +0x20f
+io.Copy(...)
+	C:/Program Files/Go/src/io/io.go:388
+os.genericWriteTo(0xc000582058, {0x14095fcc8, 0xc00081c1e0})
+	C:/Program Files/Go/src/os/file.go:295 +0x4a
+os.(*File).WriteTo(0xc000582058, {0x14095fcc8, 0xc00081c1e0})
+	C:/Program Files/Go/src/os/file.go:273 +0x90
+io.copyBuffer({0x14095fcc8, 0xc00081c1e0}, {0x14095fc28, 0xc000582058}, {0x0, 0x0, 0x0})
+	C:/Program Files/Go/src/io/io.go:411 +0xd4
+io.Copy(...)
+	C:/Program Files/Go/src/io/io.go:388
+os/exec.(*Cmd).writerDescriptor.func1()
+	C:/Program Files/Go/src/os/exec/exec.go:613 +0x5b
+os/exec.(*Cmd).Start.func2(0xc00086a280)
+	C:/Program Files/Go/src/os/exec/exec.go:768 +0x3d
+created by os/exec.(*Cmd).Start in goroutine 130
+	C:/Program Files/Go/src/os/exec/exec.go:767 +0x1232
+FAIL	github.com/smartpcr/agent-plugin/src/harness/internal/archtest	601.198s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/boot	113.261s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/boot/agentpreset	7.856s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/boot/agentpreset/persona	2.432s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/boot/builtin	353.729s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/boot/catalog	27.699s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/boot/config	20.988s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/boot/expr	2.358s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/boot/launch	3.342s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/boot/logging	3.389s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/boot/plugins	23.185s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/boot/plugins/tool	4.627s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/boot/profile	55.794s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/boot/watchdog	2.367s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/boot/yamlx	2.528s
+-test.shuffle 1796898803906401100
+panic: test timed out after 10m0s
+	running tests:
+		TestBinarySurfaceEqualsGolden (17s)
+
+goroutine 8393 [running]:
+testing.(*M).startAlarm.func1()
+	C:/Program Files/Go/src/testing/testing.go:2961 +0x605
+created by time.goFunc
+	C:/Program Files/Go/src/time/sleep.go:182 +0x45
+
+goroutine 1 [chan receive]:
+testing.(*T).Run(0xc000aeba00, {0x142e257a8, 0x1d}, 0x144a48500)
+	C:/Program Files/Go/src/testing/testing.go:2268 +0xb56
+testing.runTests.func1(0xc000aeba00)
+	C:/Program Files/Go/src/testing/testing.go:2744 +0x85
+testing.tRunner(0xc000aeba00, 0xc000d278e0)
+	C:/Program Files/Go/src/testing/testing.go:2195 +0x1cb
+testing.runTests({0x142e4af5d, 0x2c}, {0x142e61b17, 0x39}, 0xc0005ee1f8, {0x142dc2318, 0x43, 0x43}, {0xc2bebe72f60e9a08, 0x8bc6d10eb5, ...})
+	C:/Program Files/Go/src/testing/testing.go:2742 +0x9f8
+testing.(*M).Run(0xc000b81220)
+	C:/Program Files/Go/src/testing/testing.go:2602 +0xf45
+github.com/smartpcr/agent-plugin/src/harness/internal/testkit/dshbin.Run(0xc000b81220)
+	E:/work/lanes/dhs14m5-08a65b8-win/src/harness/internal/testkit/dshbin/dshbin.go:99 +0x545
+github.com/smartpcr/agent-plugin/src/harness/internal/testkit/dshbin.Main(0xc000b81220)
+	E:/work/lanes/dhs14m5-08a65b8-win/src/harness/internal/testkit/dshbin/dshbin.go:81 +0x27
+github.com/smartpcr/agent-plugin/src/harness/internal/cli.TestMain(...)
+	E:/work/lanes/dhs14m5-08a65b8-win/src/harness/internal/cli/surface_test.go:17
+main.main()
+	_testmain.go:180 +0x173
+
+goroutine 8391 [syscall]:
+syscall.syscalln(0x1?, 0x0?, {0xc000e73d90?, 0xc000742318?, 0x200000001?})
+	C:/Program Files/Go/src/runtime/syscall_windows.go:427 +0x48
+syscall.SyscallN(0x7ffb250c23c0, {0xc000e73d90, 0x2, 0x2})
+	C:/Program Files/Go/src/syscall/dll_windows.go:99 +0x45
+syscall.WaitForSingleObject(0x614, 0xffffffff)
+	C:/Program Files/Go/src/syscall/zsyscall_windows.go:1159 +0xe5
+os.(*Process).wait(0xc000a60a40)
+	C:/Program Files/Go/src/os/exec_windows.go:28 +0xdb
+os.(*Process).Wait(...)
+	C:/Program Files/Go/src/os/exec.go:347
+os/exec.(*Cmd).Wait(0xc00141ad00)
+	C:/Program Files/Go/src/os/exec/exec.go:944 +0xb0
+github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess.startCommand.func2()
+	E:/work/lanes/dhs14m5-08a65b8-win/src/harness/internal/world/subprocess/subprocess.go:411 +0x4f
+created by github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess.startCommand in goroutine 8456
+	E:/work/lanes/dhs14m5-08a65b8-win/src/harness/internal/world/subprocess/subprocess.go:410 +0x180b
+
+goroutine 1591 [syscall, 6 minutes]:
+os/signal.signal_recv()
+	C:/Program Files/Go/src/runtime/sigqueue.go:152 +0x98
+os/signal.loop()
+	C:/Program Files/Go/src/os/signal/signal_unix.go:23 +0x1d
+created by os/signal.Notify.func2.1 in goroutine 1602
+	C:/Program Files/Go/src/os/signal/signal.go:164 +0x47
+
+goroutine 8457 [syscall]:
+syscall.syscalln(0x3?, 0x0?, {0xc0012937a0?, 0xc000c697a8?, 0x14000d3a5?})
+	C:/Program Files/Go/src/runtime/syscall_windows.go:427 +0x48
+syscall.SyscallN(0x7ffb250c2840, {0xc0012937a0, 0x5, 0x5})
+	C:/Program Files/Go/src/syscall/dll_windows.go:99 +0x45
+syscall.readFile(0x764, {0xc00142c000, 0x8000, 0xc000c69850?}, 0xc000c69890, 0x0)
+	C:/Program Files/Go/src/syscall/zsyscall_windows.go:1030 +0x1ad
+syscall.ReadFile(0x764, {0xc00142c000, 0x8000, 0x8000}, 0xc001293890, 0x0)
+	C:/Program Files/Go/src/syscall/syscall_windows.go:510 +0x5d
+internal/poll.(*FD).Read.func1(0xc000e10ed0)
+	C:/Program Files/Go/src/internal/poll/fd_windows.go:619 +0xb6
+internal/poll.(*FD).execIO(0xc001302c00, 0x72, 0xc000c69c08, {0xc000c69bd8, 0x1, 0x0?})
+	C:/Program Files/Go/src/internal/poll/fd_windows.go:303 +0x445
+internal/poll.(*FD).Read(0xc001302c00, {0xc00142c000, 0x8000, 0x8000})
+	C:/Program Files/Go/src/internal/poll/fd_windows.go:618 +0x51c
+os.(*File).read(...)
+	C:/Program Files/Go/src/os/file_posix.go:30
+os.(*File).Read(0xc000d2e878, {0xc00142c000, 0x8000, 0x8000})
+	C:/Program Files/Go/src/os/file.go:144 +0xad
+io.copyBuffer({0x144a35ac0, 0xc000a609c0}, {0x144a35920, 0xc000d2e878}, {0x0, 0x0, 0x0})
+	C:/Program Files/Go/src/io/io.go:429 +0x26e
+io.Copy(...)
+	C:/Program Files/Go/src/io/io.go:388
+os.genericWriteTo(0xc000d2e878, {0x144a35ac0, 0xc000a609c0})
+	C:/Program Files/Go/src/os/file.go:295 +0x4a
+os.(*File).WriteTo(0xc000d2e878, {0x144a35ac0, 0xc000a609c0})
+	C:/Program Files/Go/src/os/file.go:273 +0x90
+io.copyBuffer({0x144a35ac0, 0xc000a609c0}, {0x144a359e0, 0xc000d2e878}, {0x0, 0x0, 0x0})
+	C:/Program Files/Go/src/io/io.go:411 +0xd4
+io.Copy(...)
+	C:/Program Files/Go/src/io/io.go:388
+github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess.childEnd.func2()
+	E:/work/lanes/dhs14m5-08a65b8-win/src/harness/internal/world/subprocess/create_windows.go:305 +0x5b
+github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess.(*childStreams).start.func1()
+	E:/work/lanes/dhs14m5-08a65b8-win/src/harness/internal/world/subprocess/create_windows.go:56 +0xac
+created by github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess.(*childStreams).start in goroutine 8456
+	E:/work/lanes/dhs14m5-08a65b8-win/src/harness/internal/world/subprocess/create_windows.go:54 +0xdd
+
+goroutine 8456 [chan receive]:
+github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess.(*Process).Wait(...)
+	E:/work/lanes/dhs14m5-08a65b8-win/src/harness/internal/world/subprocess/subprocess.go:558
+github.com/smartpcr/agent-plugin/src/harness/internal/testkit/launcher.Build({0x144a45de8, 0xc00138a2d0}, {0xc000efe840, 0x2d}, {0x142df2c5a, 0x9}, {0x0, 0x0, 0x0})
+	E:/work/lanes/dhs14m5-08a65b8-win/src/harness/internal/testkit/launcher/launcher.go:80 +0xa6f
+github.com/smartpcr/agent-plugin/src/harness/internal/testkit/dshbin.Program({0x144a45d10, 0xc000d78e00}, {0x142df2c5a, 0x9}, {0x0, 0x0, 0x0})
+	E:/work/lanes/dhs14m5-08a65b8-win/src/harness/internal/testkit/dshbin/dshbin.go:161 +0xaa7
+github.com/smartpcr/agent-plugin/src/harness/internal/testkit/dshbin.Path({0x144a45d10, 0xc000d78e00}, {0x0, 0x0, 0x0})
+	E:/work/lanes/dhs14m5-08a65b8-win/src/harness/internal/testkit/dshbin/dshbin.go:120 +0x6f
+github.com/smartpcr/agent-plugin/src/harness/internal/cli.TestBinarySurfaceEqualsGolden(0xc000d78e00)
+	E:/work/lanes/dhs14m5-08a65b8-win/src/harness/internal/cli/surface_test.go:90 +0x125
+testing.tRunner(0xc000d78e00, 0x144a48500)
+	C:/Program Files/Go/src/testing/testing.go:2195 +0x1cb
+created by testing.(*T).Run in goroutine 1
+	C:/Program Files/Go/src/testing/testing.go:2260 +0xb2b
+
+goroutine 8392 [select]:
+github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess.(*Process).watch(0xc000e37340, {0x144a40d00, 0xc000f333b0})
+	E:/work/lanes/dhs14m5-08a65b8-win/src/harness/internal/world/subprocess/subprocess.go:480 +0x16a
+created by github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess.startCommand in goroutine 8456
+	E:/work/lanes/dhs14m5-08a65b8-win/src/harness/internal/world/subprocess/subprocess.go:430 +0x1917
+FAIL	github.com/smartpcr/agent-plugin/src/harness/internal/cli	602.729s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/cli/cmdline	2.029s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/cli/headless	8.582s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/cli/hostclient	4.499s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/cli/lifecycle	2.531s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/cli/output	27.854s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/cli/toolcmd	3.778s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/connect/lsp	4.421s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/connect/lsp/stdio	185.944s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/connect/lsp/tool	16.351s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp	274.011s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp/conn	2.952s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp/fleet	101.635s
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp/resources	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/connect/web	2.625s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/connect/web/deepseekapi	22.427s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/connect/web/guard	11.751s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/connect/web/httpfetch	4.993s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/connect/web/tools	3.449s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/context/clock	3.192s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/context/compact	2.320s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/context/compact/basic	4.210s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/context/compact/command	2.439s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/context/compact/imageoffload	2.405s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/context/compact/prune	2.292s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/context/fileref	2.325s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/context/instructions	6.263s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/context/request	2.663s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/context/sessionref	4.010s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/context/skill	2.156s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/context/skill/fsprovider	5.269s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/context/skill/office	3.093s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/context/skill/tool	3.291s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/context/tmux	6.671s
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/authority	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/goal	4.304s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/goal/command	2.990s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/goal/rounds	21.999s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/goal/tools	4.344s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/jobs	2.277s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/jobs/local	2.652s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/jobs/tools	5.076s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/plan	11.303s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/schedule	61.213s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/schedule/tools	9.960s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/steer	2.326s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent	75.025s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent/acp	13.894s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent/external	16.651s
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent/local	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent/sdkchild	19.063s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent/tools	2.955s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/team	2.476s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/team/tools	2.694s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/workflow	2.710s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/workflow/engine	16.184s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/workflow/tools	55.051s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/access	9.681s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/assets	3.469s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/auth	15.923s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/conversation	31.315s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/diag	10.712s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/diag/crashtest	68.557s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/dirbrowse	2.226s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/dirbrowse/local	4.612s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/inspect	4.140s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/inspect/inspecttest	2.661s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/inspect/tool	13.166s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/inventory	2.727s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/launch	15.814s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/listen	6.944s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/files	7.467s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/jobs	7.262s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/sessions	40.576s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/settings	9.778s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/terminals	2.837s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/workspaces	15.728s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/sharing	31.690s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/stream	25.064s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/telemetry/otlplog	2.900s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/telemetry/report	15.548s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/userterm	2.047s
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/host/userterm/usertermtest	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/web	14.532s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/wsconn	8.177s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/wsfiles	11.484s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/human	2.153s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/human/account	4.496s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/human/approval	6.436s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/human/command	1.663s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/human/feedback	12.361s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/human/identity	6.541s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/human/permission	2.989s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/human/question	4.233s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/human/question/tool	8.304s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/human/secret	14.656s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/human/secret/file	35.908s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/human/secret/keychain	4.463s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/human/secret/redact	3.036s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm	6.593s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/meter	2.828s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/claudecode	52.578s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/clientroute	16.377s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/clientroute/listing	3.567s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/copilot	60.163s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/deepseek	3.325s
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/gemini	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/keyed	2.734s
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/openaichat	[no test files]
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/openairesp	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/replay	3.651s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/retry	2.252s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/titlemodel	2.763s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/transport	4.465s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab	3.324s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/wire/anthropic	3.346s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/wire/gemini	2.453s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/wire/jsontext	3.006s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/wire/openaichat	2.213s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/wire/openairesp	3.640s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/media/browser	4.824s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/media/browser/conformance	2.544s
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/media/browser/fake	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/media/browser/tools	3.202s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/media/computer	6.475s
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/media/computer/fake	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/media/computer/tools	5.576s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/media/office	2.573s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/media/office/core	37.239s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/media/office/raster	9.063s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/media/office/soffice	175.549s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/media/office/tools	198.294s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/program	3.866s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/release/catalogs	5.882s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/release/lifecycle	6.053s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/release/pywheel	562.465s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/release/pywheel/cmd/pywheel	6.809s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/schema	2.460s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session	58.807s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/checkpoint	8.391s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/event	2.759s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/query	92.496s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/query/tools	13.439s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/scope	2.562s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/search	2.540s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/store	2.586s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/store/allevents	23.230s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/store/memstore	2.183s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite	402.559s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/store/storetest	12.469s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/surface	5.621s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/title	6.153s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/transcript	570.612s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/views	73.485s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/workdir	10.086s
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/session/workdir/workdirtest	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/storage/attachments	50.146s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/storage/blob	56.017s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/storage/home	58.899s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/storage/kv	13.468s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/storage/retention	18.712s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/storage/settings	12.753s
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/storage/spill	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/storage/spill/local	20.623s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/storage/spill/policy	18.825s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/storage/spill/tool	11.260s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/storage/workspace	30.331s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit	3.160s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/answerer	2.598s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/bench	94.882s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/browser	40.288s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/claudestandin	12.806s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/claudestandin/standin	10.605s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/clock	4.270s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/cloudcred	3.891s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/compose	9.413s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/corpus	390.225s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/corpus/cmd/gentree	2.482s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/corpus/corpussqlite	13.661s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/dshbin	307.286s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/egresstest	3.324s
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/fakesoffice	[no test files]
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/fakesoffice/cmd/soffice	[no test files]
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/fakessh	[no test files]
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/fakessh/cmd/ssh	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/faultserver	2.176s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/fixture	3.666s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/golden	2.571s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/launcher	298.321s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/layercheck	1.664s
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/logonlyrole	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/model	3.645s
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/otlpsink	[no test files]
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/permit	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/probe	2.577s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/procwait	2.242s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/redact	2.403s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario	191.058s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenariodriver	3.736s
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenarios	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/stubacp	5.494s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/stublsp	5.286s
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/stublsp/cmd/stub-lsp	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/stubmcp	2.292s
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/stubmcp/cmd/stub-mcp	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/stubplugin	32.607s
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/stubplugin/cmd/stub-plugin	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/temphome	6.659s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/uploadsink	3.089s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/web	138.643s
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/widen	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/tools	2.633s
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/tools/conform	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/tools/core	12.721s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/tools/discover	2.632s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/tools/endpoint	5.930s
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/tools/guard/repeat	[no test files]
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/tools/internal/body	[no test files]
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/tools/items	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/tools/items/todo	5.611s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/tools/prompt	2.484s
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/tools/scriptwire	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui	1.973s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/assets	2.117s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/brand	3.481s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/chat	2.739s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/complete	2.691s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/composer	13.989s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/dirpick	9.121s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/dock	1.539s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/docks	28.402s
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/ui/entries	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/feedbackui	17.050s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/frame	1.840s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/gallery	6.210s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/interaction	78.358s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/keyhelp	3.465s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/keys	3.927s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/kit	3.024s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/kit/dock	5.219s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/mask	2.769s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/menu	2.531s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/modelpicker	2.213s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/msg	2.221s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/nav	46.161s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/nav/reading	9.967s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/prefs	18.787s
+-test.shuffle 1796899216401383700
+--- FAIL: TestALightPreviewRedrawsWhenItsFileChanges (10.68s)
+    --- FAIL: TestALightPreviewRedrawsWhenItsFileChanges/text (5.00s)
+        live_test.go:119: timed out waiting for the redrawn preview; the stream wrote:
+            event: view
+            <p class="pv-changed" id="pv-changed" role="status" hx-swap-oob="true" data-problem="fs/io">This file changed. <a class="pv-reload" id="pv-reload" href="/sessions/s1/preview?as=text&amp;path=notes.txt" hx-get="/sessions/s1/preview?as=text&amp;path=notes.txt" hx-target="#pv" hx-swap="outerHTML">Reload</a></p>
+            
+            event: view
+            <p class="pv-changed" id="pv-changed" role="status" hx-swap-oob="true" data-problem="fs/io">This file changed. <a class="pv-reload" id="pv-reload" href="/sessions/s1/preview?as=text&amp;path=notes.txt" hx-get="/sessions/s1/preview?as=text&amp;path=notes.txt" hx-target="#pv" hx-swap="outerHTML">Reload</a></p>
+            
+            event: view
+            <p class="pv-changed" id="pv-changed" role="status" hx-swap-oob="true" data-problem="fs/io">This file changed. <a class="pv-reload" id="pv-reload" href="/sessions/s1/preview?as=text&amp;path=notes.txt" hx-get="/sessions/s1/preview?as=text&amp;path=notes.txt" hx-target="#pv" hx-swap="outerHTML">Reload</a></p>
+            
+    --- FAIL: TestALightPreviewRedrawsWhenItsFileChanges/markdown (5.05s)
+        live_test.go:119: timed out waiting for the redrawn preview; the stream wrote:
+            event: view
+            <p class="pv-changed" id="pv-changed" role="status" hx-swap-oob="true" data-problem="fs/io">This file changed. <a class="pv-reload" id="pv-reload" href="/sessions/s1/preview?as=markdown&amp;path=README.md" hx-get="/sessions/s1/preview?as=markdown&amp;path=README.md" hx-target="#pv" hx-swap="outerHTML">Reload</a></p>
+            
+            event: view
+            <section class="pv" id="pv" data-kind="markdown" hx-swap-oob="true"><header class="pv-head"><h2 class="pv-title">README.md</h2><a class="pv-download" id="pv-download" href="/api/files/s1/download?path=README.md" download>Download</a><p class="pv-changed" id="pv-changed" role="status" hidden></p></header><div class="pv-body"><div class="pv-markdown"><div class="sanitized" hx-disable></div></div></div></section>
+            
+            event: view
+            <section class="pv" id="pv" data-kind="markdown" hx-swap-oob="true"><header class="pv-head"><h2 class="pv-title">README.md</h2><a class="pv-download" id="pv-download" href="/api/files/s1/download?path=README.md" download>Download</a><p class="pv-changed" id="pv-changed" role="status" hidden></p></header><div class="pv-body"><div class="pv-markdown"><div class="sanitized" hx-disable></div></div></div></section>
+            
+--- FAIL: TestSwitchingPreviewsFollowsOnlyTheShownFile (14.59s)
+    live_test.go:245: timed out waiting for the notes redraw after switching back; the stream wrote:
+        event: view
+        <section class="pv" id="pv" data-kind="text" hx-swap-oob="true"><header class="pv-head"><h2 class="pv-title">notes.txt</h2><a class="pv-download" id="pv-download" href="/api/files/s1/download?path=notes.txt" download>Download</a><p class="pv-changed" id="pv-changed" role="status" hidden></p></header><div class="pv-body"><ol class="pv-lines" start="1"><li value="1">first edit of notes</li></ol></div></section>
+        
+        event: view
+        <section class="pv" id="pv" data-kind="text" hx-swap-oob="true"><header class="pv-head"><h2 class="pv-title">notes.txt</h2><a class="pv-download" id="pv-download" href="/api/files/s1/download?path=notes.txt" download>Download</a><p class="pv-changed" id="pv-changed" role="status" hidden></p></header><div class="pv-body"><ol class="pv-lines" start="1"><li value="1">first edit of notes</li><li value="2"></li></ol></div></section>
+        
+        event: view
+        <p class="pv-changed" id="pv-changed" role="status" hx-swap-oob="true" data-problem="fs/io">This file changed. <a class="pv-reload" id="pv-reload" href="/sessions/s1/preview?as=markdown&amp;path=README.md" hx-get="/sessions/s1/preview?as=markdown&amp;path=README.md" hx-target="#pv" hx-swap="outerHTML">Reload</a></p>
+        
+        event: view
+        <section class="pv" id="pv" data-kind="text" hx-swap-oob="true"><header class="pv-head"><h2 class="pv-title">README.md</h2><a class="pv-download" id="pv-download" href="/api/files/s1/download?path=README.md" download>Download</a><p class="pv-changed" id="pv-changed" role="status" hidden></p></header><div class="pv-body"><ol class="pv-lines" start="1"><li value="1"># README edited after the switch</li><li value="2"></li><li value="3"></li></ol><a class="pv-more" id="pv-more" href="/sessions/s1/preview?as=text&amp;line=4&amp;path=README.md" hx-get="/sessions/s1/preview?as=text&amp;line=4&amp;path=README.md" hx-target="#pv" hx-swap="outerHTML">Next lines</a></div></section>
+        
+        event: view
+        <section class="pv" id="pv" data-kind="markdown" hx-swap-oob="true"><header class="pv-head"><h2 class="pv-title">README.md</h2><a class="pv-download" id="pv-download" href="/api/files/s1/download?path=README.md" download>Download</a><p class="pv-changed" id="pv-changed" role="status" hidden></p></header><div class="pv-body"><div class="pv-markdown"><div class="sanitized" hx-disable><h1>README edited after the switch</h1>
+        </div></div></div></section>
+        
+        event: view
+        <section class="pv" id="pv" data-kind="markdown" hx-swap-oob="true"><header class="pv-head"><h2 class="pv-title">README.md</h2><a class="pv-download" id="pv-download" href="/api/files/s1/download?path=README.md" download>Download</a><p class="pv-changed" id="pv-changed" role="status" hidden></p></header><div class="pv-body"><div class="pv-markdown"><div class="sanitized" hx-disable><h1>README edited after the switch</h1>
+        </div></div></div></section>
+        
+        event: view
+        <section class="pv" id="pv" data-kind="markdown" hx-swap-oob="true"><header class="pv-head"><h2 class="pv-title">README.md</h2><a class="pv-download" id="pv-download" href="/api/files/s1/download?path=README.md" download>Download</a><p class="pv-changed" id="pv-changed" role="status" hidden></p></header><div class="pv-body"><div class="pv-markdown"><div class="sanitized" hx-disable><h1>README edited after the switch</h1>
+        </div></div></div></section>
+        
+        event: view
+        <p class="pv-changed" id="pv-changed" role="status" hx-swap-oob="true" data-problem="fs/io">This file changed. <a class="pv-reload" id="pv-reload" href="/sessions/s1/preview?as=text&amp;path=notes.txt" hx-get="/sessions/s1/preview?as=text&amp;path=notes.txt" hx-target="#pv" hx-swap="outerHTML">Reload</a></p>
+        
+        event: view
+        <p class="pv-changed" id="pv-changed" role="status" hx-swap-oob="true" data-problem="fs/io">This file changed. <a class="pv-reload" id="pv-reload" href="/sessions/s1/preview?as=text&amp;path=notes.txt" hx-get="/sessions/s1/preview?as=text&amp;path=notes.txt" hx-target="#pv" hx-swap="outerHTML">Reload</a></p>
+        
+        event: view
+        <p class="pv-changed" id="pv-changed" role="status" hx-swap-oob="true" data-problem="fs/io">This file changed. <a class="pv-reload" id="pv-reload" href="/sessions/s1/preview?as=text&amp;path=notes.txt" hx-get="/sessions/s1/preview?as=text&amp;path=notes.txt" hx-target="#pv" hx-swap="outerHTML">Reload</a></p>
+        
+FAIL
+FAIL	github.com/smartpcr/agent-plugin/src/harness/internal/ui/preview	59.488s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/product	9.586s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/remoteimage	3.896s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/render	4.391s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/sessionpanel	3.384s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/settings	95.498s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/setup	18.570s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/shell	2.343s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/side	26.983s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/term	3.950s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/theme	5.230s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/toolcard	10.582s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/transcript	68.647s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/transcript/live	1.812s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/usage	19.514s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/usertext	2.541s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/vendor	2.741s
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/ui/work	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/board	3.285s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/files	35.019s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/jobs	2.038s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/preset	1.831s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/run	6.766s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/schedules	20.752s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/trajectory	32.528s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/tree	4.091s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/caltime	2.615s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/egress	7.460s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/fsx	94.924s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/glob	2.001s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/herr	1.474s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/homedir	2.517s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/ident	9.387s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/jsonscan	1.775s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/mediatype	1.669s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/recur	3.441s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/retain	1.534s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/search	244.761s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/textdiff	2.472s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/textdiff/patch	1.476s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/textsearch	1.459s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/version	2.697s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/watch	238.801s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/watch/watchfiber	8.968s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/watch/watchtest	2.967s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/wire/acpserver	80.963s
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/wire/acpwire	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin	3.219s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin/entry	116.374s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin/host	248.641s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin/kit	3.875s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin/manifest	25.241s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin/proto	1.618s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/wire/protoschema	2.821s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/wire/protoschema/cmd/genref	5.618s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/wire/sdkserver	12.495s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/wire/stdio	13.421s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/deliver/present	13.011s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/fs	2.348s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/changes	99.357s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/fstest	4.613s
+-test.shuffle 1796899408957767900
+--- FAIL: TestCancellationDuringPublishRetryPublishesNothing (2.85s)
+    --- FAIL: TestCancellationDuringPublishRetryPublishesNothing/deadline/replace-if-version (1.01s)
+        cancel_windows_test.go:84: BeforePublish ran 1 times; the first rename was not blocked and retried
+FAIL
+FAIL	github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/local	168.351s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/observe	40.155s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/ops	5.690s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/tools	134.180s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/proc	5.120s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox	2.958s
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/internal/mint	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/launch	20.047s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/local	83.747s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/policy	7.943s
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/remote	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/sandboxtest	2.905s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/winacl	43.290s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/shellexec	13.414s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/shellexec/bash	15.794s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/shellexec/env	7.001s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/shellexec/pwsh	26.268s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/shellexec/tools	188.604s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/ssh	86.367s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/ssh/helper	71.661s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/ssh/install	83.585s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/ssh/remoteexec	50.883s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/ssh/remotefs	102.147s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess	121.427s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess/subprocesstest	9.554s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/terminal	5.751s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/terminal/screen	2.570s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/terminal/shellpty	5.861s
+ok  	github.com/smartpcr/agent-plugin/src/harness/test/bench/web	70.002s
+ok  	github.com/smartpcr/agent-plugin/src/harness/tools/catalog	29.532s
+FAIL
+harness-gate: FAIL test (17m14.436s)
+src/harness: go test -tags= -race -shuffle=on -count=1 ./...: exit status 1; failing tests: TestALightPreviewRedrawsWhenItsFileChanges, TestALightPreviewRedrawsWhenItsFileChanges/text, TestALightPreviewRedrawsWhenItsFileChanges/markdown, TestSwitchingPreviewsFollowsOnlyTheShownFile, TestCancellationDuringPublishRetryPublishesNothing, TestCancellationDuringPublishRetryPublishesNothing/deadline/replace-if-version; test timed out: TestOnlyRenderImportsTheSanitizer, TestBinarySurfaceEqualsGolden
+harness-gate: FAILED at gate test
+--- end of output ---
+ended: 2026-12-10T10:47:21Z
+exit: 1
+sha256: 879bd1e13c615bea0af57a9ec5292b02a55d18af20ca59fe3f8e7e2a2b8f1596

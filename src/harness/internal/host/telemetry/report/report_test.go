@@ -18,7 +18,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 )
 
-var pageView = report.Declare(report.Product, report.Event("test.page_view", report.EnumField("view", "chat", "settings")))
+var _ = report.Declare(report.Product, report.Event("test.page_view", report.EnumField("view", "chat", "settings")))
 
 var bg = context.Background()
 

@@ -15,6 +15,7 @@ import (
 //
 //dsh:test DH-T-UTIL-22
 func TestEgressCensus(t *testing.T) {
+	t.Parallel()
 	var pkgs []Package
 	for _, goos := range CensusOS {
 		pkgs = append(pkgs, goListDeps(t, moduleDirs[HarnessModule], "./cmd/dsh", "GOOS="+goos, "CGO_ENABLED=0")...)

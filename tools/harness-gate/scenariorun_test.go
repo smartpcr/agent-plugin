@@ -91,6 +91,7 @@ func TestScenarioGatesStopWhenSignedOut(t *testing.T) {
 // run under -tags scenario with their output in the record; a skip fails the run
 // (DH-ADR-TOOLCHAIN-6), and a stage of none entries probes nothing.
 func TestScenarioGatesRunThePlan(t *testing.T) {
+	requireSelfGate(t)
 	if testing.Short() {
 		t.Skip("runs go test on a scratch module")
 	}
@@ -241,6 +242,7 @@ func budgetFree(out string) string {
 // copilot-cli leg in a recorded run of its own, so a copilot-cli failure passes the
 // gate with the failure in the record (M2-DEC-4).
 func TestScenarioGatesS17OrderAndRecordedLeg(t *testing.T) {
+	requireSelfGate(t)
 	if testing.Short() {
 		t.Skip("runs go test on a scratch module")
 	}
@@ -559,6 +561,7 @@ func variantPlan(t *testing.T, c *Config, ids string) acceptance.Plan {
 // TOOLCHAIN-2 runs on the binary a rehearsing run verified in --rehearsal, and
 // with no verified rehearsal there it runs nothing (impl.md 18.1).
 func TestVariantRunS18Handoff(t *testing.T) {
+	requireSelfGate(t)
 	if testing.Short() {
 		t.Skip("runs go test on a scratch module")
 	}
