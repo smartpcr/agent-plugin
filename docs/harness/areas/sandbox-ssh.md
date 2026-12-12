@@ -299,7 +299,7 @@ conformance suite. A03: per backend, the rule that lets a confined command reach
 | A registered write root | Access | The registering component's fiber | That fiber unloads; running processes keep what they started with |
 | Windows entries on a write root | Adopted | The user owns the directory; the journal owns the entries | Only by `dsh sandbox cleanup`; never silently |
 | The Low label where another grant remains | Shared | Nobody exclusively | Left in place and reported as uncertain |
-| The `ssh` child process and the mux session | Created | `ssh.world` fiber | Unload: close request, close input, terminate, kill, each bounded |
+| The `ssh` child process and the mux session | Created | `ssh.world` fiber | Unload: close request, close input, a wait for the helper to finish its cleanup and leave, then terminate and kill only if the child is still there, each bounded |
 | The SSH host, its `known_hosts` entry, the operator's keys | Shared | The operator | Never touched |
 | Remote processes, the helper's runtime directory | Created by the helper | The helper | Close, end of input, signal or lease expiry |
 | The installed remote `dsh` | Created by `dsh ssh install` | The operator after install | `dsh ssh uninstall`; never automatically |
@@ -309,6 +309,7 @@ conformance suite. A03: per backend, the rule that lets a confined command reach
 - **Windows preparation fails half-way.** Each change is journalled as `intent` first. On failure the attempt's changes are reverted in reverse order and the rows removed; a row that cannot be reverted stays `intent` for the sweep and is reported.
 - **Retry.** A launch failure triggers one re-probe, never an automatic second start of the same command. A `Prepare` that finds no backend selected and a probe cut short (its time limit, or its caller's end) probes once more before it refuses; each such `Prepare` waits at most one round (`ProbeTimeout` per backend), and those that arrive together share it. SSH reconnects for new work under a budget.
 - **SSH connection lost.** Pending reads fail with `ssh/lost`. Pending changes and starts fail with `ssh/lost` and `outcome unknown`, which the tool pipeline logs ([design.md §5](../design.md)). Nothing is replayed.
+- **SSH close.** A helper that acknowledges the close request stops its programs, writes its receipt last and exits, and the `ssh` child exits with it. The host waits for that exit for the helper's own end budget (1 s for the host to hang up, 2 s to flush replies, 30 s for the programs to stop) plus 5 s for the receipt's write and the two exits on a slow host, and never past the caller's deadline. Both ends take the budget from the same constants, so the forced stop that follows only meets a helper that is past its own bounds; a child stopped sooner could take the helper down before its receipt and lose the record that a program was running and was stopped ([DH-ADR-SANDBOX-10](#dh-adr-sandbox-10)). A link the host gave up on (a lost link, a failed or refused `hello`, a close request nobody answered) is waited for 2 s only: a remote helper ends on end of input or lease expiry without the local child, and writes its receipt either way.
 - **Uncertain.** Whether a lost remote change happened, until a receipt is read; what a Low-integrity process of another product did inside a labelled workspace.
 
 ## 7. Decisions

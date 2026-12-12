@@ -968,6 +968,30 @@ func stopsCounting(ctx context.Context, path string) bool {
 	return false
 }
 
+// Close gives a helper that acknowledged it the time to finish its cleanup: the
+// receipt of an instance that is slow to write it is on the remote host when
+// Close returns. The delay is longer than the three seconds after which the
+// host used to stop the ssh child whatever the helper was doing, which took the
+// helper down before its receipt, so this does not depend on how fast the
+// machine is (DH-ADR-SANDBOX-10).
+func TestCloseWaitsForASlowHelpersReceipt(t *testing.T) {
+	w := newWorld(t)
+	receipts := t.TempDir()
+	c := w.open(t, fakessh.Options{Receipts: receipts, ReceiptDelay: 4 * time.Second})
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	if err := c.Connect(ctx); err != nil {
+		t.Fatal(err)
+	}
+	h, _ := c.Hello()
+	if err := c.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(receipts, "scratch~"+h.Instance+".json")); err != nil {
+		t.Fatalf("Close returned before the helper had written its receipt: %v", err)
+	}
+}
+
 // lateFail holds its first write until the program has surely ended, then fails.
 type lateFail struct{ hold time.Duration }
 
