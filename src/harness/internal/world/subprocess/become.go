@@ -19,8 +19,9 @@ import (
 // child of the process with the same standard streams and the handles keep
 // lists (under the same values), calls started once the
 // program exists (the stage closes its channel there), waits for it and returns
-// its exit code. A program that cannot be started is an error and started is not
-// called.
+// its exit code. While it waits it shares the program's console, and a console
+// interrupt is left to the program: the waiting process does not end on it. A
+// program that cannot be started is an error and started is not called.
 func Become(argv, env []string, keep []uintptr, started func()) (int, error) {
 	if len(argv) == 0 || argv[0] == "" {
 		return 0, herr.New(ReasonEmptyArgv, "no program to become")
