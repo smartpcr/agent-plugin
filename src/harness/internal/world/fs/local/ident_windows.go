@@ -91,6 +91,24 @@ func fileID(h windows.Handle) (objectID, error) {
 // for its attributes only, the reparse point itself rather than its target. A
 // missing name is iofs.ErrNotExist; another NT status is its Win32 errno.
 func openRelative(dir windows.Handle, base string) (windows.Handle, error) {
+	h, err := ntOpenRelative(dir, base)
+	if err != nil {
+		var st windows.NTStatus
+		if errors.As(err, &st) {
+			switch st {
+			case windows.STATUS_OBJECT_NAME_NOT_FOUND, windows.STATUS_OBJECT_PATH_NOT_FOUND:
+				return 0, &os.PathError{Op: "open", Path: base, Err: iofs.ErrNotExist}
+			}
+			return 0, &os.PathError{Op: "open", Path: base, Err: st.Errno()}
+		}
+		return 0, err
+	}
+	return h, nil
+}
+
+// ntOpenRelative is openRelative's open with its failure left as the NT status:
+// the Win32 errno folds statuses a caller may need apart (beingDeleted).
+func ntOpenRelative(dir windows.Handle, base string) (windows.Handle, error) {
 	us, err := windows.NewNTUnicodeString(base)
 	if err != nil {
 		return 0, err
@@ -107,14 +125,6 @@ func openRelative(dir windows.Handle, base string) (windows.Handle, error) {
 		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, windows.FILE_OPEN,
 		windows.FILE_OPEN_REPARSE_POINT|windows.FILE_OPEN_FOR_BACKUP_INTENT|windows.FILE_SYNCHRONOUS_IO_NONALERT, 0, 0)
 	if err != nil {
-		var st windows.NTStatus
-		if errors.As(err, &st) {
-			switch st {
-			case windows.STATUS_OBJECT_NAME_NOT_FOUND, windows.STATUS_OBJECT_PATH_NOT_FOUND:
-				return 0, &os.PathError{Op: "open", Path: base, Err: iofs.ErrNotExist}
-			}
-			return 0, &os.PathError{Op: "open", Path: base, Err: st.Errno()}
-		}
 		return 0, err
 	}
 	return h, nil
