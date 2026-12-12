@@ -253,8 +253,6 @@ func echo() int {
 	return 0
 }
 
-// hold says ready, then writes a rising count to path until it is stopped or a
-// minute passes.
 // lockAndWait takes the kernel lock on path (fsx.Lock), writes mark and waits
 // to be killed: a lock holder that dies.
 func lockAndWait(path, mark string) int {

@@ -926,7 +926,15 @@ func TestNextConnectionReportsTheLostInstance(t *testing.T) {
 	if got == nil || got.Stopped != 1 || !got.Clean || got.Why != "close" {
 		t.Fatalf("lost %+v, want instance %s with one program stopped cleanly on close", lost, h1.Instance)
 	}
-	if b, _ := os.ReadFile(count); len(b) == 0 {
+	// The count must be there and readable, or the check below proves nothing:
+	// to stopsCounting a missing or unreadable file is as still as a stopped one.
+	// The read's own error is reported, so a failed read is not taken for a
+	// program that never wrote.
+	b, err := os.ReadFile(count)
+	if err != nil {
+		t.Fatalf("read the hold program's count: %v", err)
+	}
+	if len(b) == 0 {
 		t.Fatal("the hold program never counted")
 	}
 	if stopsCounting(ctx, count) == false {
