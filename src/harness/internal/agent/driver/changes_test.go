@@ -2,9 +2,11 @@ package driver_test
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -39,11 +41,58 @@ func (d fixedDir) Current() (workdir.WorkingDirectory, error) {
 func (d fixedDir) Path() (string, error) { return string(d), nil }
 func (d fixedDir) Root() (string, error) { return string(d), nil }
 
-// startsUnconfined stands in for a probed sandbox backend.
-type startsUnconfined struct{ sandbox.Service }
+// startsUnconfined stands in for a probed sandbox backend. Every git process
+// of the recorder is planned through it just before it starts, so it also
+// keeps what was started and when: these tests wait on real process starts,
+// whose cost is the host's and not the product's, and a wait that ran out
+// must be able to say which git command the turn was on.
+type startsUnconfined struct {
+	sandbox.Service
+	mu     sync.Mutex
+	starts []gitStart
+}
 
-func (startsUnconfined) Prepare(context.Context, sandbox.Policy, []string) (sandbox.Launch, error) {
+// gitStart is one planned git process: its arguments and when it was planned.
+type gitStart struct {
+	args string
+	at   time.Time
+}
+
+func (s *startsUnconfined) Prepare(_ context.Context, _ sandbox.Policy, argv []string) (sandbox.Launch, error) {
+	// The recorder's own switches (the binary, then "-c name=value" pairs) are
+	// the same on every start; the command and its arguments tell them apart.
+	args := argv[min(1, len(argv)):]
+	for len(args) > 1 && args[0] == "-c" {
+		args = args[2:]
+	}
+	s.mu.Lock()
+	s.starts = append(s.starts, gitStart{args: strings.Join(args, " "), at: time.Now()})
+	s.mu.Unlock()
 	return sandbox.Untrusted("driver test: the probed backend's stand-in"), nil
+}
+
+// waitingOn lists the git processes started so far, each with the time until
+// the next one started (its run time, to within the recorder's own work), and
+// how long ago the last one started: the one the turn is on if it has not
+// finished. It is a rig's waitingOn.
+func (s *startsUnconfined) waitingOn() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.starts) == 0 {
+		return "the change recorder has started no git process"
+	}
+	var b strings.Builder
+	last := s.starts[len(s.starts)-1]
+	fmt.Fprintf(&b, "the change recorder has started %d git processes, the last %s ago (git %s); each with the time to the next start:",
+		len(s.starts), time.Since(last.at).Round(time.Millisecond), last.args)
+	for i, g := range s.starts {
+		took := "not followed by another"
+		if i+1 < len(s.starts) {
+			took = s.starts[i+1].at.Sub(g.at).Round(time.Millisecond).String()
+		}
+		fmt.Fprintf(&b, "\n\t%2d. git %s (%s)", i+1, g.args, took)
+	}
+	return b.String()
 }
 
 // DH-D-FS-9 wired to the agent loop: a mounted recorder snapshots the working
@@ -67,14 +116,16 @@ func TestTurnRecordsChangedFiles(t *testing.T) {
 	recorded := changesCommitted(t, root)
 	var r *rig
 	res := &sandboxtest.Resolver{}
-	rec := &changes.Recorder{Git: g, Resolver: res, Sandbox: startsUnconfined{}}
+	seam := &startsUnconfined{}
+	rec := &changes.Recorder{Git: g, Resolver: res, Sandbox: seam}
 	must(0, rec.Mount(root, rigSessions{&r}, fixedDir(dir), t.Logf))
 	r = newRig(t, rigOptions{root: root, svc: svc, turns: []fakemodel.Turn{
 		fakemodel.Calls(fakemodel.Tool("c1", "touch", `{"text":"made.txt"}`)), fakemodel.Reply("done"),
 	}})
+	r.waitingOn = seam.waitingOn
 	r.send(agent.ListNextTurn, "make a file")
 	r.idle()
-	waitFor(t, recorded, 1)
+	waitFor(t, recorded, 1, seam.waitingOn)
 	ps := recordedChanges(r)
 	want := []changes.File{{Path: "made.txt", Status: "A", Source: "other", Added: 1}}
 	if len(ps) != 1 || ps[0].Turn != 1 || ps[0].Coverage != changes.CoverageGit || !reflect.DeepEqual(ps[0].Files, want) {
@@ -91,6 +142,12 @@ func TestTurnRecordsChangedFiles(t *testing.T) {
 // listener mounted before the recorder holds that delivery until the second
 // turn's tool has run, so the second turn begins while the first is still open
 // and unended; both turns are still recorded, each with its own file.
+//
+// The second turn is the slowest of the package: before its tool runs, its
+// first step ends the first turn (five git processes) and takes its own start
+// snapshot (five more), one after the other, and five more follow its
+// turn/end. Every wait here is therefore on a fact (the driver parked, the
+// tool ran, the event was committed) and bounded only by hangBound.
 func TestTurnChangesSurviveLaggingDelivery(t *testing.T) {
 	g, err := changes.LookupGit()
 	if err != nil {
@@ -111,30 +168,36 @@ func TestTurnChangesSurviveLaggingDelivery(t *testing.T) {
 		Overlap: func(textIn) tools.Overlap { return tools.Free },
 	})))
 	held := false
+	over := t.Context().Done()
 	must(session.Committed.On(root, func(_ *cordis.Context, a session.CommittedArgs) error {
 		if a.Event.Type() == event.TurnEndType.Name() && !held {
 			held = true
+			// Held until the second turn's tool has run, however long the git
+			// processes before it take. The test's end is the other way out, so
+			// that a run that failed (its wait below has said where the second
+			// turn was) does not leave the deliverer held while the rig closes.
 			select {
 			case <-release:
-			case <-time.After(30 * time.Second):
-				t.Error("the second turn's tool never ran while the first turn/end was held")
+			case <-over:
 			}
 		}
 		return nil
 	}))
 	recorded := changesCommitted(t, root)
 	var r *rig
-	rec := &changes.Recorder{Git: g, Resolver: &sandboxtest.Resolver{}, Sandbox: startsUnconfined{}}
+	seam := &startsUnconfined{}
+	rec := &changes.Recorder{Git: g, Resolver: &sandboxtest.Resolver{}, Sandbox: seam}
 	must(0, rec.Mount(root, rigSessions{&r}, fixedDir(dir), t.Logf))
 	r = newRig(t, rigOptions{root: root, svc: svc, turns: []fakemodel.Turn{
 		fakemodel.Calls(fakemodel.Tool("c1", "touch", `{"text":"a.txt"}`)), fakemodel.Reply("one"),
 		fakemodel.Calls(fakemodel.Tool("c2", "touch", `{"text":"b.txt"}`)), fakemodel.Reply("two"),
 	}})
+	r.waitingOn = seam.waitingOn
 	r.send(agent.ListNextTurn, "first")
 	r.idle()
 	r.send(agent.ListNextTurn, "second")
 	r.idle()
-	waitFor(t, recorded, 2)
+	waitFor(t, recorded, 2, seam.waitingOn)
 	ps := recordedChanges(r)
 	got := map[int][]changes.File{}
 	for _, p := range ps {
@@ -165,15 +228,18 @@ func changesCommitted(t *testing.T, root *cordis.Context) <-chan struct{} {
 	return ch
 }
 
-// waitFor waits for n signals of ch, failing the test after 30 seconds.
-func waitFor(t *testing.T, ch <-chan struct{}, n int) {
+// waitFor waits for n signals of ch. The end of a turn is recorded after the
+// turn, by more git processes, so the wait is bounded only by hangBound, as
+// idle is; one that ran out says how many events came and what waitingOn knows.
+func waitFor(t *testing.T, ch <-chan struct{}, n int, waitingOn func() string) {
 	t.Helper()
-	timeout := time.After(30 * time.Second)
-	for range n {
+	timeout := time.After(hangBound)
+	for got := range n {
 		select {
 		case <-ch:
 		case <-timeout:
-			t.Fatalf("fewer than %d workspace/changes events were committed", n)
+			t.Fatalf("%d of %d workspace/changes events were committed within %s (a hang bound, not a speed limit): %s",
+				got, n, hangBound, waitingOn())
 		}
 	}
 }

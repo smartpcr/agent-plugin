@@ -445,35 +445,34 @@ func hidden(path string, ignored []string) bool {
 	return false
 }
 
-// Diff lists the paths that differ between trees a and b of scratch, by path.
+// Diff lists the paths that differ between trees a and b of scratch, by path,
+// each with its added and deleted line counts; a file git counts no lines of
+// is Binary.
+//
+// One git start answers both questions, since every start costs the turn a
+// process: --raw prints each path's status and --numstat its counts, all the
+// status records first. A status record is a field starting with a colon and
+// ending in the status letter, followed by the path as the next field; a
+// count record is "added, tab, deleted, tab, path" and starts with a digit or
+// a dash, so the two are told apart by their first byte.
 func (g Git) Diff(ctx context.Context, scratch, dir, a, b string) ([]File, error) {
-	out, err := g.run(ctx, scratch, dir, "diff-tree", "-r", "-z", "--no-renames", "--name-status", a, b)
+	out, err := g.run(ctx, scratch, dir, "diff-tree", "-r", "-z", "--no-renames", "--raw", "--numstat", a, b)
 	if err != nil {
 		return nil, err
 	}
 	files := []File{}
-	if fields := bytes.Split(bytes.TrimSuffix(out, []byte{0}), []byte{0}); len(out) > 0 {
-		for i := 0; i+1 < len(fields); i += 2 {
-			files = append(files, File{Status: string(fields[i]), Path: string(fields[i+1])})
-		}
-	}
-	slices.SortFunc(files, func(x, y File) int { return strings.Compare(x.Path, y.Path) })
-	return files, nil
-}
-
-// numstat sets the added and deleted line counts of files between trees a and
-// b; a file git counts no lines of is Binary.
-func (g Git) numstat(ctx context.Context, scratch, dir, a, b string, files []File) error {
-	out, err := g.run(ctx, scratch, dir, "diff-tree", "-r", "-z", "--no-renames", "--numstat", a, b)
-	if err != nil {
-		return err
-	}
 	at := map[string]int{}
-	for i, f := range files {
-		at[f.Path] = i
-	}
-	for _, rec := range bytes.Split(bytes.TrimSuffix(out, []byte{0}), []byte{0}) {
-		parts := strings.SplitN(string(rec), "\t", 3)
+	fields := bytes.Split(bytes.TrimSuffix(out, []byte{0}), []byte{0})
+	for n := 0; n < len(fields); n++ {
+		rec := string(fields[n])
+		if strings.HasPrefix(rec, ":") {
+			if n++; n < len(fields) {
+				at[string(fields[n])] = len(files)
+				files = append(files, File{Status: rec[strings.LastIndexByte(rec, ' ')+1:], Path: string(fields[n])})
+			}
+			continue
+		}
+		parts := strings.SplitN(rec, "\t", 3)
 		i, ok := 0, len(parts) == 3
 		if ok {
 			i, ok = at[parts[2]]
@@ -488,7 +487,8 @@ func (g Git) numstat(ctx context.Context, scratch, dir, a, b string, files []Fil
 		files[i].Added, _ = strconv.Atoi(parts[0])
 		files[i].Deleted, _ = strconv.Atoi(parts[1])
 	}
-	return nil
+	slices.SortFunc(files, func(x, y File) int { return strings.Compare(x.Path, y.Path) })
+	return files, nil
 }
 
 // patch is the unified diff of trees a and b, of paths only when any are
@@ -938,9 +938,6 @@ func (r *Recorder) fromGit(ctx context.Context, t *turn, p *Payload) error {
 	}
 	if len(p.Files) == 0 {
 		return nil
-	}
-	if err = t.git.numstat(ctx, t.scratch, t.dir, start, end, p.Files); err != nil {
-		return err
 	}
 	if r.Blobs == nil {
 		p.HunksReason = "no blob store is mounted; the files are listed without hunks"

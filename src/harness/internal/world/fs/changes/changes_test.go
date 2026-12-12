@@ -95,7 +95,10 @@ func records(t *testing.T, st *sqlite.Store, id string) []sstore.Record {
 // turn's workspace/changes lists exactly those two paths, M and A, leaves the
 // user's repository (index and status) as it was, and survives a store reopen
 // unchanged. A tracked file a .gitignore matches is still seen; an ignored
-// untracked one is not. Every git start is a confined helper.
+// untracked one is not. A file added with bytes git counts no lines of is
+// listed as binary: a path's status and its counts come from one git start,
+// so the scenario holds a path of each kind. Every git start is a confined
+// helper.
 func TestChangedFilesFromRealGitSurviveReopen(t *testing.T) {
 	g, err := changes.LookupGit()
 	if err != nil {
@@ -131,13 +134,15 @@ func TestChangedFilesFromRealGitSurviveReopen(t *testing.T) {
 	rec.Begin(bg, h.ID(), 1, dir) // the second step of the turn keeps the start
 	must(t, os.WriteFile(filepath.Join(dir, "a.txt"), []byte("two\n"), 0o644))
 	must(t, os.WriteFile(filepath.Join(dir, "b.txt"), []byte("new\n"), 0o644))
+	must(t, os.WriteFile(filepath.Join(dir, "bin.dat"), []byte{0, 1, 2}, 0o644))
 	must(t, os.WriteFile(filepath.Join(dir, "gen.txt"), []byte("v2\n"), 0o644))
 	must(t, os.WriteFile(filepath.Join(dir, "x.log"), []byte("noise\n"), 0o644))
 	must(t, rec.End(bg, h, 1))
 	must(t, rec.End(bg, h, 1)) // an ended turn is not recorded twice
 	helperOnly(t, res, sb, dir)
 
-	want := []changes.File{{Path: "a.txt", Status: "M", Source: "other", Added: 1, Deleted: 1}, {Path: "b.txt", Status: "A", Source: "other", Added: 1}, {Path: "gen.txt", Status: "M", Source: "other", Added: 1, Deleted: 1}}
+	want := []changes.File{{Path: "a.txt", Status: "M", Source: "other", Added: 1, Deleted: 1}, {Path: "b.txt", Status: "A", Source: "other", Added: 1},
+		{Path: "bin.dat", Status: "A", Source: "other", Binary: true}, {Path: "gen.txt", Status: "M", Source: "other", Added: 1, Deleted: 1}}
 	got := func(recs []sstore.Record) []changes.Payload {
 		var out []changes.Payload
 		for _, r := range recs {
@@ -159,8 +164,8 @@ func TestChangedFilesFromRealGitSurviveReopen(t *testing.T) {
 	if !bytes.Equal(index(), indexBefore) {
 		t.Fatal("the recorder wrote the user's index")
 	}
-	if s := gitIn(t, g, dir, "status", "--porcelain"); s != " M a.txt\n M gen.txt\n?? b.txt\n" {
-		t.Fatalf("user's status %q, want a.txt and gen.txt modified and b.txt untracked", s)
+	if s := gitIn(t, g, dir, "status", "--porcelain"); s != " M a.txt\n M gen.txt\n?? b.txt\n?? bin.dat\n" {
+		t.Fatalf("user's status %q, want a.txt and gen.txt modified and b.txt and bin.dat untracked", s)
 	}
 
 	must(t, st.Close(bg))
