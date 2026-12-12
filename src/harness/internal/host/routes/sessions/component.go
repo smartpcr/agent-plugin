@@ -64,7 +64,6 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ Config) error {
 		Store:      func() (store.Store, bool) { return session.StoreKey.Lookup(ctx) },
 		Titles:     func() (*title.Service, bool) { return title.Key.Lookup(ctx) },
 		Agents:     func() (agent.Registry, bool) { return agent.Agents.Lookup(ctx) },
-		Sessions:   func() (session.Service, bool) { return session.Key.Lookup(ctx) },
 		Workspaces: t.workspaces,
 		Files:      func() (FileSource, bool) { return FilesKey.Lookup(ctx) },
 		Skills:     treeSkills(ctx),

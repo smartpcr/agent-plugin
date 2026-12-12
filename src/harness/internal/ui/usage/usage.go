@@ -41,7 +41,6 @@ const (
 var views = map[string]string{
 	"home":            "home",
 	"session.open":    "session",
-	"feedback.form":   "session", // an answer's feedback forms, opened as a page without script
 	"dirpick.view":    "directory",
 	"gallery":         "gallery",
 	"ui.keymap":       "keymap",

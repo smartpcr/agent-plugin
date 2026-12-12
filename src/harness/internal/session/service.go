@@ -35,10 +35,6 @@ type Service interface {
 	// OpenRead folds what is committed, without the lease; an interrupted turn's
 	// closers are folded in memory and written nowhere. The func releases it.
 	OpenRead(ctx context.Context, id ID) (ReadSession, func(), error)
-	// CloseInterrupted appends, under a maintenance lease, the closers of a
-	// turn a dead writer left open, as Open does, without publishing the
-	// session; a session live here or held elsewhere is left to its holder.
-	CloseInterrupted(ctx context.Context, id ID) error
 	// Get is a session live in this process.
 	Get(id ID) (Session, bool)
 	// Live is every live session, in creation order; a copy.

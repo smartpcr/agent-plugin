@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
-	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -654,55 +653,5 @@ func TestLogOnlyFiledWhileMaintenanceReleasesApplies(t *testing.T) {
 	}
 	if got := feedbacks(t, rows(t, stB, "S")); len(got) != 2 || got[0] != 1 || got[1] != 2 {
 		t.Fatalf("the log holds changes %v, want [1 2]", got)
-	}
-}
-
-// CloseInterrupted closes the turn a dead writer left open in a free session,
-// as Open does and without publishing it; a second call writes nothing, and
-// neither does a call on a session live here or held by another process.
-func TestCloseInterruptedClosesOnlyAFreeSession(t *testing.T) {
-	e := newEnv(t, session.Config{})
-	var created int
-	must(session.Created.On(e.root, func(*cordis.Context, session.CreatedArgs) error { created++; return nil }))
-
-	free := e.create(t, scope.Key{})
-	must(free.AppendGroup(bg, []event.Draft{turnStart(t, 1), stepStart(t, 1, 1), userDraft(t, "u1", "hi")}))
-	if err := free.Close(bg); err != nil {
-		t.Fatal(err)
-	}
-	stored := len(rows(t, e.st, string(free.ID())))
-	before := created
-	if err := e.svc.CloseInterrupted(bg, free.ID()); err != nil {
-		t.Fatalf("CloseInterrupted(free) = %v", err)
-	}
-	if created != before {
-		t.Fatalf("CloseInterrupted published the session (%d Created)", created-before)
-	}
-	if _, ok := e.svc.Get(free.ID()); ok {
-		t.Fatal("CloseInterrupted left the session live")
-	}
-	got := rows(t, e.st, string(free.ID()))
-	var tail []string
-	for _, r := range got[stored:] {
-		tail = append(tail, r.Type)
-	}
-	if want := []string{event.StepEndType.Name(), event.TurnEndType.Name(), event.EndSeed.Name()}; !slices.Equal(tail, want) {
-		t.Fatalf("appended %v, want the closers %v", tail, want)
-	}
-	if err := e.svc.CloseInterrupted(bg, free.ID()); err != nil || len(rows(t, e.st, string(free.ID()))) != len(got) {
-		t.Fatalf("a second CloseInterrupted = %v, or it wrote", err)
-	}
-
-	held := e.create(t, scope.Key{})
-	must(held.AppendGroup(bg, []event.Draft{turnStart(t, 1), stepStart(t, 1, 1)}))
-	n := held.Len()
-	other := session.NewService(newRoot(t), e.st, session.Config{})
-	for name, svc := range map[string]session.Service{"live here": e.svc, "held elsewhere": other} {
-		if err := svc.CloseInterrupted(bg, held.ID()); err != nil || held.Len() != n || len(rows(t, e.st, string(held.ID()))) != int(n) {
-			t.Fatalf("CloseInterrupted of a session %s = %v, or it wrote", name, err)
-		}
-	}
-	if err := held.Close(bg); err != nil {
-		t.Fatal(err)
 	}
 }

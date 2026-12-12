@@ -54,7 +54,6 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/temphome"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/interaction"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/shell"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/transcript"
 )
 
@@ -227,9 +226,8 @@ func lqcrStart(path string) (_ *lqcrHost, err error) {
 	}{
 		{access.Component, cordis.None{}}, {web.Component, web.Config{}}, {stream.Component, stream.Config{}},
 		{transcript.Component, transcript.Config{}}, {sessions.Component, sessions.Config{}},
-		{workspaces.Component, workspaces.Config{}}, {shell.Component, cordis.None{}},
-		{interaction.Component, cordis.None{}}, {interaction.GrantsComponent, cordis.None{}},
-		{interaction.QuestionsComponent, cordis.None{}},
+		{workspaces.Component, workspaces.Config{}}, {interaction.Component, cordis.None{}},
+		{interaction.GrantsComponent, cordis.None{}}, {interaction.QuestionsComponent, cordis.None{}},
 	} {
 		if err := use(c.c, c.cfg); err != nil {
 			return nil, err

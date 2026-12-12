@@ -23,7 +23,6 @@ package e2e
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -49,7 +48,6 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/profile"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/cli/output"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/inventory"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/human/secret"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
@@ -109,7 +107,6 @@ type awpState struct {
 	// Scenario 2.
 	bin    string
 	root   string
-	env    []string
 	host   *launcher.Host
 	out    string
 	link   string
@@ -361,56 +358,6 @@ func (s *awpState) seedHomeAnswered(sid, text, answer string) error {
 	return st.Close(ctx)
 }
 
-// awpProviderLayer is the "web" profile layer a finished first run leaves
-// behind: model requests switched on in Data sharing to the provider's
-// endpoint (setup refuses a key while they are off, and a keyed route takes no
-// permit without them), and one keyed llm.openai-chat route
-// (settings.Service.AddFirstProvider) whose id is also its route id, naming its
-// key only by reference. The endpoint is the loopback discard port, and the
-// scenario sends no turn, so nothing reaches a model.
-const awpProviderLayer = `- insert:
-    - id: %[1]s
-      name: llm.openai-chat
-      config:
-        route: %[1]s
-        baseURL: %[3]q
-        key: "secret://%[1]s/api-key"
-        models: [%[2]q]
-- id: sharing
-  name: host.sharing
-  merge:
-    kinds:
-      model-request:
-        enabled: true
-        endpoint: %[3]q
-`
-
-// awpProviderEndpoint is the provider's base address: the loopback discard port.
-const awpProviderEndpoint = "http://127.0.0.1:9/v1"
-
-// seedProvider makes the home one whose first run is done (DH-D-WEBAPP-3): a
-// model can be called, so the root route serves the shell instead of answering
-// 303 to /setup. The key reaches the secret store through the launch
-// environment snapshot (secret.EnvSource), never through a file of the home.
-func (s *awpState) seedProvider(name, id, model string) error {
-	if s.root == "" {
-		return errors.New("no temp home yet")
-	}
-	path := profile.LayerPath(s.root, name)
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
-	}
-	if err := os.WriteFile(path, []byte(fmt.Sprintf(awpProviderLayer, id, model, awpProviderEndpoint)), 0o600); err != nil {
-		return err
-	}
-	ref, err := secret.Parse("secret://" + id + "/api-key")
-	if err != nil {
-		return err
-	}
-	s.env = append(s.env, ref.EnvName()+"=sk-e2e-assembled-web-product")
-	return nil
-}
-
 func (s *awpState) startDsh(cmdline string) error {
 	args := strings.Fields(cmdline)
 	if len(args) == 0 || args[0] != "dsh" {
@@ -423,7 +370,7 @@ func (s *awpState) startDsh(cmdline string) error {
 	argv := append([]string{self, "--home", s.root}, args[1:]...)
 	s.host = launcher.Spawn(s.t, launcher.Program{
 		Argv: argv,
-		Env:  append([]string{tchTerminalEnv + "=" + s.bin, "DSH_HOME=" + s.root}, s.env...),
+		Env:  []string{tchTerminalEnv + "=" + s.bin, "DSH_HOME=" + s.root},
 	})
 	h := s.host
 	s.t.Cleanup(func() { _ = h.Stop() })
@@ -535,30 +482,11 @@ func (s *awpState) sessionPageChips(sid, text string) error {
 
 // ---- The answer-feedback control in the shipped product (DH-S-41 step 41.6) ----
 
-// awpControl is an answer's feedback control as the session page draws it: its
-// rating and the link to its forms, no form (the forms are fetched on use, so
-// a long transcript holds no form per answer).
-var awpControl = regexp.MustCompile(`(?s)<div id="fb-(\d+)" class="fb-control">(.*?)</div>`)
-
-// awpFormsLink is the control's link to its forms (feedback.form).
-var awpFormsLink = regexp.MustCompile(`<a class="fb-open" href="([^"]+)"`)
+var awpControl = regexp.MustCompile(`(?s)<div id="fb-(\d+)" class="fb-control">(.*?)</details>`)
 
 // sessionPage is the body of GET /sessions/<sid> through the launched client.
 func (s *awpState) sessionPage(sid string) (string, error) {
-	return s.getPage("/sessions/"+sid, false)
-}
-
-// getPage is the body of GET path through the launched client: as htmx asks
-// it when hx is set, else as a navigation without script.
-func (s *awpState) getPage(path string, hx bool) (string, error) {
-	req, err := http.NewRequest(http.MethodGet, s.base()+path, nil)
-	if err != nil {
-		return "", err
-	}
-	if hx {
-		req.Header.Set("HX-Request", "true")
-	}
-	resp, err := s.client.Do(req)
+	resp, err := s.client.Get(s.base() + "/sessions/" + sid)
 	if err != nil {
 		return "", err
 	}
@@ -568,18 +496,9 @@ func (s *awpState) getPage(path string, hx bool) (string, error) {
 		return "", err
 	}
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("GET %s answered %d:\n%s", path, resp.StatusCode, page)
+		return "", fmt.Errorf("GET /sessions/%s answered %d:\n%s", sid, resp.StatusCode, page)
 	}
 	return string(page), nil
-}
-
-// awpField is the value of the hidden field name in html, or "".
-func awpField(html, name string) string {
-	f := regexp.MustCompile(`name="` + name + `" value="([^"]*)"`).FindStringSubmatch(html)
-	if f == nil {
-		return ""
-	}
-	return f[1]
 }
 
 func (s *awpState) base() string { return strings.TrimSuffix(s.resp.Request.URL.String(), "/") }
@@ -595,32 +514,22 @@ func (s *awpState) answerCarriesControl(answer, sid string) error {
 		return fmt.Errorf("the answer %q is not followed by a feedback control:\n%s", answer, page)
 	}
 	control := page[m[0]:m[1]]
-	s.fbSeq = page[m[2]:m[3]]
-	link := awpFormsLink.FindStringSubmatch(control)
-	if link == nil || strings.Contains(control, "<form") {
-		return fmt.Errorf("the feedback control holds a form or no link to its forms:\n%s", control)
-	}
-	// The forms open as a page without script (the control's plain link).
-	page, err = s.getPage(strings.ReplaceAll(link[1], "&amp;", "&"), false)
-	if err != nil {
-		return err
-	}
-	// The forms are the opened control in the page's main region; the shell
-	// around them is not the control's.
-	open := `<div id="fb-` + s.fbSeq + `" class="fb-control" data-open="true">`
-	from, to := strings.Index(page, open), strings.Index(page, `<a class="fb-back"`)
-	if from < 0 || to < from {
-		return fmt.Errorf("the forms page draws no opened control fb-%s linking back to the session:\n%s", s.fbSeq, page)
-	}
-	forms := page[from:to]
 	for _, exit := range []string{"upload", "export", "/send"} {
-		if strings.Contains(control, exit) || strings.Contains(forms, exit) {
-			return fmt.Errorf("the feedback control offers a %s exit:\n%s\n%s", exit, control, forms)
+		if strings.Contains(control, exit) {
+			return fmt.Errorf("the feedback control offers a %s exit:\n%s", exit, control)
 		}
 	}
-	s.fbVersion, s.fbToken = awpField(forms, "version"), awpField(forms, "_token")
-	if s.fbToken == "" || s.fbVersion != "0" || awpField(forms, "seq") != s.fbSeq {
-		return fmt.Errorf("the rating form has token %q, version %q, seq %q (control fb-%s):\n%s", s.fbToken, s.fbVersion, awpField(forms, "seq"), s.fbSeq, forms)
+	s.fbSeq = page[m[2]:m[3]]
+	field := func(name string) string {
+		f := regexp.MustCompile(`name="` + name + `" value="([^"]*)"`).FindStringSubmatch(control)
+		if f == nil {
+			return ""
+		}
+		return f[1]
+	}
+	s.fbVersion, s.fbToken = field("version"), field("_token")
+	if s.fbToken == "" || s.fbVersion != "0" || field("seq") != s.fbSeq {
+		return fmt.Errorf("the rating form has token %q, version %q, seq %q (control fb-%s):\n%s", s.fbToken, s.fbVersion, field("seq"), s.fbSeq, control)
 	}
 	return nil
 }
@@ -654,20 +563,8 @@ func (s *awpState) ratedOnPage(sid, rating string) error {
 		return err
 	}
 	m := awpControl.FindStringSubmatch(page)
-	if m == nil || m[1] != s.fbSeq || !strings.Contains(m[0], `data-rating="`+rating+`"`) {
-		return fmt.Errorf("the reloaded page does not draw the answer rated %q:\n%s", rating, page)
-	}
-	link := awpFormsLink.FindStringSubmatch(m[0])
-	if link == nil {
-		return fmt.Errorf("the reloaded control links to no forms:\n%s", m[0])
-	}
-	// The forms open in place for htmx, at the rating's version.
-	forms, err := s.getPage(strings.ReplaceAll(link[1], "&amp;", "&"), true)
-	if err != nil {
-		return err
-	}
-	if !strings.Contains(forms, pressed) || awpField(forms, "version") != "1" {
-		return fmt.Errorf("the reloaded answer's forms are not rated %q at version 1:\n%s", rating, forms)
+	if m == nil || m[1] != s.fbSeq || !strings.Contains(m[0], pressed) || !strings.Contains(m[0], `name="version" value="1"`) {
+		return fmt.Errorf("the reloaded page does not draw the answer rated %q at version 1:\n%s", rating, page)
 	}
 	return nil
 }
@@ -750,9 +647,6 @@ func InitializeScenario_dh_s_21_chat_transcript_approvals_and_the_assembled_web_
 	g2 := func(f func(string, string) error) func(string, string) error {
 		return func(a, b string) error { return dcaGuard(func() error { return f(a, b) }) }
 	}
-	g3 := func(f func(string, string, string) error) func(string, string, string) error {
-		return func(a, b, c string) error { return dcaGuard(func() error { return f(a, b, c) }) }
-	}
 
 	ctx.Step(`^the shipped "([^"]+)" profile composed from its bundle layers$`, g1(s.composeProfile))
 	ctx.Step(`^the composition is listed$`, g0(s.listComposition))
@@ -769,7 +663,6 @@ func InitializeScenario_dh_s_21_chat_transcript_approvals_and_the_assembled_web_
 		func(sid, text, answer string) error {
 			return dcaGuard(func() error { return s.seedHomeAnswered(sid, text, answer) })
 		})
-	ctx.Step(`^that home's "([^"]+)" profile layer holds provider "([^"]+)" serving model "([^"]+)", its key supplied by the launch environment$`, g3(s.seedProvider))
 	ctx.Step(`^"([^"]+)" is started by testkit/launcher on that home$`, g1(s.startDsh))
 	ctx.Step(`^the launch link is printed$`, g0(s.linkPrinted))
 	ctx.Step(`^an immediate GET through the printed link, with no retry, answers 200 at "([^"]+)"$`, g1(s.immediateGet))

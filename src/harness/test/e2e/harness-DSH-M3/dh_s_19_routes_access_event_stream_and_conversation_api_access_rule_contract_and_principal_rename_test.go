@@ -65,7 +65,6 @@ type s21State struct {
 	modPath  string
 	loopback string
 	wantPkgs []string
-	noTests  map[string]bool
 	pkgEnd   map[string]string
 	testEnd  map[string]string
 	failOut  map[string]*strings.Builder
@@ -247,23 +246,12 @@ func (s *s21State) givenTreeAndLoopback() error {
 	}
 
 	s.modPath = s21ModPath
-	// Each line is "<import path> <test files>": a helper package with no test
-	// files (a test double such as userterm/usertermtest) has nothing to run, and
-	// go test -json ends it with a package-level "skip".
-	out, err := s21Go(mod, "list", "-f", "{{.ImportPath}} {{len .TestGoFiles}}{{len .XTestGoFiles}}", "./internal/host/...")
+	out, err := s21Go(mod, "list", "./internal/host/...")
 	if err != nil {
 		return err
 	}
-	s.noTests = map[string]bool{}
-	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
-		f := strings.Fields(line)
-		if len(f) != 2 {
-			return fmt.Errorf("go list ./internal/host/...: unexpected line %q", line)
-		}
-		s.wantPkgs = append(s.wantPkgs, f[0])
-		if f[1] == "00" {
-			s.noTests[f[0]] = true
-		}
+	for _, p := range strings.Fields(out) {
+		s.wantPkgs = append(s.wantPkgs, p)
 	}
 	for _, need := range []string{"access", "auth", "listen", "web"} {
 		if !containsString(s.wantPkgs, s.modPath+"/internal/host/"+need) {
@@ -358,18 +346,13 @@ func (s *s21State) whenHostTestsRun() error {
 func (s *s21State) thenEveryHostPackagePasses() error {
 	var bad []string
 	for _, p := range s.wantPkgs {
-		got := s.pkgEnd[p]
-		detail := ""
-		if b := s.failOut[p]; b != nil {
-			detail = b.String()
+		if got := s.pkgEnd[p]; got != "pass" {
+			detail := ""
+			if b := s.failOut[p]; b != nil {
+				detail = b.String()
+			}
+			bad = append(bad, fmt.Sprintf("%s: %q\n%s", p, got, detail))
 		}
-		// A package go list reports with no test files ends "skip" with
-		// "[no test files]"; it has nothing to fail. Any other skip, or a skip of
-		// a package that does have tests, is not a pass.
-		if got == "pass" || (got == "skip" && s.noTests[p] && strings.Contains(detail, "[no test files]")) {
-			continue
-		}
-		bad = append(bad, fmt.Sprintf("%s: %q\n%s", p, got, detail))
 	}
 	var failedTests []string
 	for k, v := range s.testEnd {

@@ -320,32 +320,6 @@ func (s *eaaState) everyFileReferenced() error {
 			}
 		}
 	}
-	// A web app manifest a drawn page links (<link rel="manifest">) makes the
-	// browser load its icons, by addresses relative to the manifest's own; an
-	// icon no row names fails here rather than passing unreferenced.
-	for _, r := range s.rows {
-		if !referenced[r.Path] || path.Ext(r.Path) != ".webmanifest" {
-			continue
-		}
-		var m struct {
-			Icons []struct {
-				Src string `json:"src"`
-			} `json:"icons"`
-		}
-		if err := json.Unmarshal(files[r.Path], &m); err != nil {
-			return fmt.Errorf("web app manifest %s: %w", r.Path, err)
-		}
-		if len(m.Icons) == 0 {
-			return fmt.Errorf("web app manifest %s names no icons", r.Path)
-		}
-		for _, icon := range m.Icons {
-			p, ok := byURL[path.Join(path.Dir(r.URL()), icon.Src)]
-			if !ok {
-				return fmt.Errorf("web app manifest %s loads %s, which no manifest row names", r.Path, icon.Src)
-			}
-			referenced[p] = true
-		}
-	}
 	vendoredDirs := map[string]bool{}
 	for _, r := range s.rows {
 		if r.Source != "dsh" && !strings.HasPrefix(r.Source, "dsh:") && !eaaIsLicence(r.Path) {

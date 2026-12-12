@@ -781,68 +781,15 @@ func (c *Config) acceptance() (*acceptance.Index, []acceptance.Scenario, error) 
 // budgetGate runs the performance-budget tests. Their budgets are compiled in; the
 // child environment has every DSH_* and GO* variable removed, so no override can
 // relax them (QG-7).
-//
-// They run alone. Only the packages that declare a budget test are built, and
-// -p=1 runs one build or test binary at a time, so no compile, link or other
-// package's test shares the host with a timed budget. "go test ./..." ran a
-// package's tests while it was still building and linking the others: on a
-// 4-vCPU windows-latest runner TestBudgetDirSourceFirstMatches's first timed
-// search ("TODO", a whole-tree scan) took 3.2-3.4 s there and failed its 3 s
-// budget, while the same search later in the run met it.
 func (c *Config) budgetGate(ctx context.Context, w io.Writer) error {
 	env := BudgetEnv(c.Environ)
 	var errs []error
 	for _, mod := range c.Modules {
-		pkgs, err := c.budgetPackages(ctx, mod, env)
-		if err != nil {
-			errs = append(errs, err)
-			continue
-		}
-		if len(pkgs) == 0 {
-			fmt.Fprintf(w, "ok   %s: no %s tests\n", c.rel(mod), budgetPattern)
-			continue
-		}
-		args := append([]string{"test", "-count=1", "-p=1", "-run", budgetPattern}, pkgs...)
-		if err := c.goStep(ctx, w, mod, env, args...); err != nil {
+		if err := c.goStep(ctx, w, mod, env, "test", "-count=1", "-run", budgetPattern, "./..."); err != nil {
 			errs = append(errs, err)
 		}
 	}
 	return errors.Join(errs...)
-}
-
-// budgetFunc matches the declaration of a test budgetPattern selects.
-var budgetFunc = regexp.MustCompile(`(?m)^func TestBudget\w*\(`)
-
-// budgetPackages returns the import paths of mod's packages whose test files,
-// as go list selects them in the budget child's environment env (build
-// constraints applied), declare a test budgetPattern selects.
-func (c *Config) budgetPackages(ctx context.Context, mod string, env []string) ([]string, error) {
-	const format = `{{.ImportPath}}{{"\t"}}{{.Dir}}{{range .TestGoFiles}}{{"\t"}}{{.}}{{end}}{{range .XTestGoFiles}}{{"\t"}}{{.}}{{end}}`
-	out, err := c.command(ctx, mod, env, c.Go, "list", "-f", format, "./...")
-	if err != nil {
-		return nil, fmt.Errorf("%s: go list: %w\n%s", c.rel(mod), err, out)
-	}
-	var pkgs []string
-	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
-		if strings.TrimSpace(line) == "" {
-			continue
-		}
-		f := strings.Split(strings.TrimSpace(line), "\t")
-		if len(f) < 2 {
-			return nil, fmt.Errorf("%s: go list: unexpected line %q", c.rel(mod), line)
-		}
-		for _, name := range f[2:] {
-			src, err := os.ReadFile(filepath.Join(f[1], name))
-			if err != nil {
-				return nil, err
-			}
-			if budgetFunc.Match(src) {
-				pkgs = append(pkgs, f[0])
-				break
-			}
-		}
-	}
-	return pkgs, nil
 }
 
 // keptGoVars are the GO* variables a budget child keeps: where the toolchain and
