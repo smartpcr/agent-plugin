@@ -439,3 +439,12 @@
   reason: >-
     Page-view and shortcut events through host.report; analytics is off by
     default, so only a layer the user adds inserts it.
+# Session-log contribution (DH-D-STORE-9, C177) sends bounded export lines under
+# the session-log-contribution permit; the kind and the setting are off by
+# default and no vendor key exists (D-M5-3, DH-E-STORE-4 open), so no shipped
+# profile mounts it.
+- name: session.logupload
+  owner: A01
+  reason: >-
+    Session-log contribution to the vendor under its sharing permit; off by
+    default with no endpoint, so only a layer the user adds inserts it.

@@ -76,6 +76,7 @@ program.mode                A11   program.Config            -                   
 sandbox.local               A10   local.Config              sandbox                                                             -     all
 sandbox.policy              A10   policy.Config             sandbox.policy                                                      -     all
 session.core                A01   -                         session.core                                                        -     all
+session.logupload           A01   logupload.Config          session.logupload                                                   -     all
 session.scope               A01   -                         session.scope                                                       -     all
 session.store               A01   -                         session.store                                                       -     all
 session.title               A01   title.ComponentConfig     session.title                                                       -     all
