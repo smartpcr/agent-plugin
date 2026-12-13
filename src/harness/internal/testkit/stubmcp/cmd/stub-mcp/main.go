@@ -5,6 +5,13 @@
 //	-crash-from N   exit (code 3) on the N-th tool call and every later one
 //	-count-file F   count tool calls in F, across restarts
 //	-tools-file F   add the tools named in F (one per line, F relative to the cwd)
+//
+// The browser recipe takes Playwright MCP's own options, so x.browser.mcp's
+// playwright recipe can launch it in the server's place:
+//
+//	--browser B          add the browser tools (any B)
+//	--proxy-server URL   fetch every page through the proxy at URL
+//	--isolated, --headless, --executable-path P   accepted and ignored
 package main
 
 import (
@@ -23,6 +30,11 @@ func main() {
 	flag.IntVar(&o.CrashFrom, "crash-from", 0, "tool call from which the process exits")
 	flag.StringVar(&o.CountFile, "count-file", "", "file counting tool calls across restarts")
 	flag.StringVar(&o.ToolsFile, "tools-file", "", "file naming more tools, one per line")
+	flag.StringVar(&o.Browser, "browser", "", "add the browser recipe's tools")
+	flag.StringVar(&o.Proxy, "proxy-server", "", "proxy the browser recipe fetches pages through")
+	flag.Bool("isolated", false, "ignored")
+	flag.Bool("headless", false, "ignored")
+	flag.String("executable-path", "", "ignored")
 	flag.Parse()
 	if o.ToolsFile != "" {
 		b, err := os.ReadFile(o.ToolsFile)

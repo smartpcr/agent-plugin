@@ -1,0 +1,441 @@
+package browsermcp
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"image"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp/conn"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/media/browser"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/attachments"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/tools"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
+)
+
+// call is one server tool call.
+type call struct {
+	tool string
+	args map[string]any
+}
+
+// dialect maps the browser.Browser methods to one server's tools and reads its
+// answers. A nil func or an empty tool is a method the server has no tool for.
+type dialect struct {
+	navigate   func(url string) call
+	snapshot   call
+	click      func(ref string) call
+	typeText   func(ref, text string, submit bool) []call
+	pressKey   func(key string) call
+	screenshot func(full bool) call
+	listTabs   call
+	newTab     call
+	selectTab  func(i int) call
+	closeTab   func(i int) call
+	waitFor    func(c browser.Condition) (call, error)
+	scroll     func(ref string, dx, dy int) call
+	// credential asks whether ref is a password or one-time-code field; the
+	// answer's value is true when it is.
+	credential func(ref string) call
+	// closeAll closes the server's browser; empty when stopping the server does.
+	closeAll call
+	// parse reads a snapshot; tabs reads a tab listing, in the server's order.
+	parse func(text string) parsed
+	tabs  func(text string) []browser.Tab
+	// value is a script's result in an evaluate answer.
+	value func(text string) string
+}
+
+// parsed is a snapshot as the adapter reads it.
+type parsed struct {
+	url, title string
+	nodes      []node
+}
+
+// node is one line of a snapshot; field says it is a text field, which may be
+// a credential field.
+type node struct {
+	line, ref string
+	field     bool
+}
+
+// tools are the tools the adapter maps to, for the start-up check.
+func (d dialect) tools() []string {
+	cs := []call{d.navigate(""), d.snapshot, d.click(""), d.pressKey(""), d.screenshot(false), d.listTabs, d.newTab,
+		d.selectTab(0), d.closeTab(0), d.scroll("", 0, 0), d.credential(""), d.closeAll}
+	cs = append(cs, d.typeText("", "", true)...)
+	if w, err := d.waitFor(browser.Condition{Text: "x"}); err == nil {
+		cs = append(cs, w)
+	}
+	var names []string
+	for _, c := range cs {
+		if c.tool != "" && !slices.Contains(names, c.tool) {
+			names = append(names, c.tool)
+		}
+	}
+	slices.Sort(names)
+	return names
+}
+
+// missing are the mapped tools have does not list.
+func (d dialect) missing(have []conn.Tool) []string {
+	var miss []string
+	for _, n := range d.tools() {
+		if !slices.ContainsFunc(have, func(t conn.Tool) bool { return t.Name == n }) {
+			miss = append(miss, n)
+		}
+	}
+	return miss
+}
+
+// session is one session's browser: its server, its proxy and its tabs. The
+// adapter names the tabs; the server knows them by position.
+type session struct {
+	p       *Provider
+	d       dialect
+	name    string
+	px      *proxy
+	version string
+
+	mu     sync.Mutex
+	tabs   []string
+	active string
+	next   int
+	closed bool
+	lost   bool
+	// stopped says the server and the proxy are confirmed stopped.
+	stopped bool
+	// cred caches whether a page's ref is a credential field, by URL and ref.
+	cred map[string]bool
+}
+
+func (s *session) lostErr() error {
+	return herr.New(browser.ReasonLost, "the "+s.p.r.name+" browser was closed or lost; the next call opens a fresh one, without earlier pages or logins")
+}
+
+// do makes one tool call. A document request the proxy refused during it
+// fails it with the guard's reason, whatever the server answered; a server that
+// ended loses the browser.
+func (s *session) do(ctx context.Context, c call) (conn.Result, error) {
+	if s.closed || s.lost {
+		return conn.Result{}, s.lostErr()
+	}
+	args, err := json.Marshal(c.args)
+	if err != nil {
+		return conn.Result{}, err
+	}
+	if c.args == nil {
+		args = []byte("{}")
+	}
+	s.px.reset()
+	res, err := s.p.fleet.Call(ctx, s.name, c.tool, args)
+	if r := s.px.take(); r != nil {
+		return res, r
+	}
+	if err == nil {
+		return res, nil
+	}
+	if ctx.Err() != nil {
+		return res, ctx.Err()
+	}
+	switch conn.KindOf(err) {
+	case conn.ConnectionClosed, conn.ServerUnavailable, conn.ServerRestarted:
+		s.lost = true
+		return res, herr.Wrap(browser.ReasonLost, err, "the "+s.p.r.name+" server ended; the next call opens a fresh browser, without earlier pages or logins")
+	}
+	msg := text(res)
+	if msg == "" {
+		msg = err.Error()
+	}
+	return res, fmt.Errorf("%s %s: %s", s.p.r.name, c.tool, msg)
+}
+
+func text(r conn.Result) string {
+	var b strings.Builder
+	for _, bl := range r.Blocks {
+		if bl.Type == "text" {
+			if b.Len() > 0 {
+				b.WriteByte('\n')
+			}
+			b.WriteString(bl.Text)
+		}
+	}
+	return b.String()
+}
+
+// on runs f with tab selected on the server ("" is the active tab), selecting
+// the active tab again afterwards.
+func (s *session) on(ctx context.Context, tab string, f func(id string) error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || s.lost {
+		return s.lostErr()
+	}
+	if tab == "" {
+		tab = s.active
+	}
+	i := slices.Index(s.tabs, tab)
+	if i < 0 {
+		return herr.Newf(browser.ReasonUnknownTab, "no tab %q", tab)
+	}
+	if tab != s.active {
+		if _, err := s.do(ctx, s.d.selectTab(i)); err != nil {
+			return err
+		}
+		defer func() {
+			if j := slices.Index(s.tabs, s.active); j >= 0 && !s.lost {
+				_, _ = s.do(ctx, s.d.selectTab(j))
+			}
+		}()
+	}
+	return f(tab)
+}
+
+// look snapshots the selected tab and reads its page facts.
+func (s *session) look(ctx context.Context, id string) (browser.Page, parsed, error) {
+	res, err := s.do(ctx, s.d.snapshot)
+	if err != nil {
+		return browser.Page{}, parsed{}, err
+	}
+	ps := s.d.parse(text(res))
+	p := browser.Page{Tab: id, URL: ps.url, Title: ps.title}
+	p.Origin, _ = tools.WebOrigin(ps.url)
+	for _, n := range ps.nodes {
+		if n.field && n.ref != "" {
+			c, err := s.credential(ctx, ps.url, n.ref)
+			if err != nil {
+				return browser.Page{}, parsed{}, err
+			}
+			p.HasCredentialField = p.HasCredentialField || c
+		}
+	}
+	return p, ps, nil
+}
+
+func (s *session) credential(ctx context.Context, url, ref string) (bool, error) {
+	key := url + "\x00" + ref
+	if c, ok := s.cred[key]; ok {
+		return c, nil
+	}
+	res, err := s.do(ctx, s.d.credential(ref))
+	if err != nil {
+		return false, err
+	}
+	c := s.d.value(text(res)) == "true"
+	s.cred[key] = c
+	return c, nil
+}
+
+func (s *session) Tabs(ctx context.Context, op browser.TabOp) ([]browser.Tab, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || s.lost {
+		return nil, s.lostErr()
+	}
+	i := slices.Index(s.tabs, op.Tab)
+	if (op.Action == browser.TabSelect || op.Action == browser.TabClose) && i < 0 {
+		return nil, herr.Newf(browser.ReasonUnknownTab, "no tab %q", op.Tab)
+	}
+	switch op.Action {
+	case browser.TabNew:
+		if _, err := s.do(ctx, s.d.newTab); err != nil {
+			return nil, err
+		}
+		id := "t" + strconv.Itoa(s.next)
+		s.next++
+		s.tabs, s.active = append(s.tabs, id), id
+	case browser.TabSelect:
+		if _, err := s.do(ctx, s.d.selectTab(i)); err != nil {
+			return nil, err
+		}
+		s.active = op.Tab
+	case browser.TabClose:
+		if _, err := s.do(ctx, s.d.closeTab(i)); err != nil {
+			return nil, err
+		}
+		s.tabs = slices.Delete(s.tabs, i, i+1)
+		if j := slices.Index(s.tabs, s.active); j < 0 && len(s.tabs) > 0 {
+			s.active = s.tabs[0]
+			if _, err := s.do(ctx, s.d.selectTab(0)); err != nil {
+				return nil, err
+			}
+		}
+	}
+	res, err := s.do(ctx, s.d.listTabs)
+	if err != nil {
+		return nil, err
+	}
+	listed := s.d.tabs(text(res))
+	out := make([]browser.Tab, len(s.tabs))
+	for k, id := range s.tabs {
+		out[k] = browser.Tab{ID: id, Active: id == s.active}
+		if k < len(listed) {
+			out[k].URL, out[k].Title = listed[k].URL, listed[k].Title
+		}
+	}
+	return out, nil
+}
+
+func (s *session) Page(ctx context.Context, tab string) (p browser.Page, err error) {
+	err = s.on(ctx, tab, func(id string) error {
+		p, _, err = s.look(ctx, id)
+		return err
+	})
+	return p, err
+}
+
+// Navigate asks the guard before the server receives the call, then loads url;
+// the proxy asks again about every hop.
+func (s *session) Navigate(ctx context.Context, tab, url string) (p browser.Page, err error) {
+	if err := s.px.check(ctx, browser.DocumentRequest{URL: url}); err != nil {
+		return browser.Page{}, err
+	}
+	err = s.on(ctx, tab, func(id string) error {
+		if _, err := s.do(ctx, s.d.navigate(url)); err != nil {
+			return err
+		}
+		p, _, err = s.look(ctx, id)
+		return err
+	})
+	return p, err
+}
+
+func (s *session) Snapshot(ctx context.Context, tab string, o browser.SnapshotOptions) (sn browser.Snapshot, err error) {
+	err = s.on(ctx, tab, func(id string) error {
+		p, ps, err := s.look(ctx, id)
+		if err != nil {
+			return err
+		}
+		nodes := ps.nodes
+		if o.MaxNodes > 0 && len(nodes) > o.MaxNodes {
+			nodes, sn.Truncated = nodes[:o.MaxNodes], true
+		}
+		lines := make([]string, 0, len(nodes))
+		for _, n := range nodes {
+			lines = append(lines, n.line)
+			if n.ref == "" {
+				continue
+			}
+			sn.Refs = append(sn.Refs, n.ref)
+			if n.field && s.cred[ps.url+"\x00"+n.ref] {
+				sn.Credential = append(sn.Credential, n.ref)
+			}
+		}
+		sn.Page, sn.Text = p, strings.Join(lines, "\n")
+		if sn.Text == "" {
+			sn.Text = p.Title
+		}
+		return nil
+	})
+	return sn, err
+}
+
+func (s *session) Screenshot(ctx context.Context, tab string, o browser.ShotOptions) (img browser.Image, err error) {
+	err = s.on(ctx, tab, func(string) error {
+		res, err := s.do(ctx, s.d.screenshot(o.FullPage))
+		if err != nil {
+			return err
+		}
+		for _, b := range res.Blocks {
+			if b.Type != "image" {
+				continue
+			}
+			data, err := base64.StdEncoding.DecodeString(b.Data)
+			if err != nil {
+				return fmt.Errorf("%s screenshot: %w", s.p.r.name, err)
+			}
+			// The attachments package is the one decoder of untrusted images; its
+			// admission reads the size the stored image will be reported at.
+			a, err := attachments.AdmitImage(ctx, data, attachments.DefaultImageLimits)
+			if err != nil {
+				return fmt.Errorf("%s screenshot: %w", s.p.r.name, err)
+			}
+			w, h := a.Width, a.Height
+			if a.DownscaledFrom != (image.Point{}) {
+				w, h = a.DownscaledFrom.X, a.DownscaledFrom.Y
+			}
+			img = browser.Image{MIME: http.DetectContentType(data), Data: data, Width: w, Height: h}
+			return nil
+		}
+		return fmt.Errorf("%s screenshot: the server answered with no image", s.p.r.name)
+	})
+	return img, err
+}
+
+// input runs the calls of one input on tab.
+func (s *session) input(ctx context.Context, tab string, cs ...call) error {
+	return s.on(ctx, tab, func(string) error {
+		for _, c := range cs {
+			if _, err := s.do(ctx, c); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+func (s *session) Click(ctx context.Context, tab string, t browser.Target) error {
+	if t.Ref == "" {
+		if err := s.on(ctx, tab, func(string) error { return nil }); err != nil {
+			return err
+		}
+		return fmt.Errorf("the %s provider clicks an element by its ref only; take a snapshot and use a ref from it", s.p.r.name)
+	}
+	return s.input(ctx, tab, s.d.click(t.Ref))
+}
+
+func (s *session) Type(ctx context.Context, tab string, t browser.Target, txt string, submit bool) error {
+	return s.input(ctx, tab, s.d.typeText(t.Ref, txt, submit)...)
+}
+
+func (s *session) PressKey(ctx context.Context, tab, key string) error {
+	return s.input(ctx, tab, s.d.pressKey(key))
+}
+
+func (s *session) Scroll(ctx context.Context, tab string, t browser.Target, dx, dy int) error {
+	return s.input(ctx, tab, s.d.scroll(t.Ref, dx, dy))
+}
+
+func (s *session) WaitFor(ctx context.Context, tab string, c browser.Condition) error {
+	w, err := s.d.waitFor(c)
+	if err != nil {
+		return err
+	}
+	return s.input(ctx, tab, w)
+}
+
+// Close closes the browser and stops the session's server and proxy. A stop
+// the fleet cannot confirm is returned, and a later Close retries it.
+func (s *session) Close(ctx context.Context) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.closed && !s.lost && s.d.closeAll.tool != "" {
+		cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		_, _ = s.do(cctx, s.d.closeAll)
+		cancel()
+	}
+	s.closed = true
+	return s.stop(ctx)
+}
+
+func (s *session) stop(ctx context.Context) error {
+	if s.stopped {
+		return nil
+	}
+	var err error
+	if _, ok := s.p.fleet.Status(s.name); ok {
+		err = s.p.fleet.Remove(ctx, s.name)
+	}
+	if perr := s.px.close(); err == nil {
+		err = perr
+	}
+	s.stopped = err == nil
+	return err
+}

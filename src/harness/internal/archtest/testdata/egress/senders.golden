@@ -9,3 +9,4 @@
 # tagged graph without a line here, a line naming no kind, a line for a package
 # dsh now links and a line for a package that stopped being such a sender fail
 # TestSendersHoldAKindInEveryGraph.
+github.com/smartpcr/agent-plugin/src/harness/internal/x/browsermcp	supplied by egress: the per-session guard proxy sends what the navigation guard allows through egress.Service.Client under a per-origin permit:web-fetch sharing permit (GatePermits), with the browser seam's dial guard; it builds no client of its own, offers no CONNECT tunnel, and listens on loopback for its server's browser only
