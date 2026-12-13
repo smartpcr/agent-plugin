@@ -501,9 +501,16 @@ func CLI() []catalog.Item {
 // extra is the items a testhook build adds (testhook.go); empty otherwise.
 var extra []catalog.Item
 
+// cloud is the cloud provider items a dsh_bedrock, dsh_vertex or dsh_azure build
+// adds (cloud_*.go, DH-D-LLM-7 to -9); empty in the default build (D-M5-3).
+var cloud []catalog.Item
+
 // Sets is every family's items.
 func Sets() [][]catalog.Item {
 	sets := [][]catalog.Item{Boot(), Host(), Util(), Session(), Agent(), Jobs(), Subagent(), Team(), Workflow(), Context(), Skill(), Compact(), LLM(), Tools(), FS(), Sandbox(), Human(), Tool(), MCP(), LSP(), Plugin(), Web(), Program(), Office(), Browser(), Computer(), Permission(), Wire(), CLI(), Storage(), UI(), Dirbrowse(), Terminal(), Shellexec()}
+	if len(cloud) > 0 {
+		sets = append(sets, cloud)
+	}
 	if len(extra) > 0 {
 		sets = append(sets, extra)
 	}

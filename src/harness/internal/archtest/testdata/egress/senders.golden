@@ -9,3 +9,4 @@
 # tagged graph without a line here, a line naming no kind, a line for a package
 # dsh now links and a line for a package that stopped being such a sender fail
 # TestSendersHoldAKindInEveryGraph.
+github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/bedrock	supplied by egress through llm/transport.New under permit:model-request (the Bedrock runtime endpoint; the AWS chain's own credential endpoints are reached by the SDK, DH-LIB-AWSSDK-R4)

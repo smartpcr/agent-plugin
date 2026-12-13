@@ -1,0 +1,201 @@
+//go:build dsh_bedrock
+
+package bedrock_test
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"net/http"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/bedrock"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/transport"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/wire/anthropic"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/scope"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/memstore"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/cloudcred"
+)
+
+const model = "anthropic.claude-test-v1:0"
+
+func must[T any](v T, err error) T {
+	if err != nil {
+		panic(err)
+	}
+	return v
+}
+
+// request is a one-user-message request on a fresh session of a kit tree.
+func request(t *testing.T) session.Request {
+	t.Helper()
+	ctx := context.Background()
+	svc := session.NewService(testkit.Tree(t), memstore.New(), session.Config{})
+	h := must(svc.Create(ctx, nil, session.CreateOptions{Scope: scope.Key{}}))
+	t.Cleanup(func() { _ = h.Close(ctx) })
+	user := must(vocab.RestoreMessage("u1", vocab.RoleUser, nil, vocab.TextBlock("hello")))
+	must(h.AppendGroup(ctx, []event.Draft{
+		must(event.TurnStartType.Draft(event.TurnStart{Turn: 1})),
+		must(event.StepStartType.Draft(event.StepStart{Turn: 1, Step: 1})),
+		must(event.RequestHeader.Draft(event.RequestHeaderPayload{Route: "bedrock"})),
+		must(event.UserMessage.Draft(event.Append(), event.UserMessagePayload{Message: user})),
+	}))
+	return must(h.NextRequest())
+}
+
+// emptyChain clears every source of the AWS standard chain: no environment keys,
+// no shared files, no web identity, no container endpoint, instance metadata off.
+func emptyChain(t *testing.T) {
+	dir := t.TempDir()
+	for _, k := range []string{"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_PROFILE",
+		"AWS_DEFAULT_PROFILE", "AWS_WEB_IDENTITY_TOKEN_FILE", "AWS_ROLE_ARN", "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI",
+		"AWS_CONTAINER_CREDENTIALS_FULL_URI", "AWS_CONTAINER_AUTHORIZATION_TOKEN", "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE",
+		"AWS_EC2_METADATA_SERVICE_ENDPOINT", "AWS_ENDPOINT_URL", "AWS_ENDPOINT_URL_BEDROCK_RUNTIME", "AWS_ENDPOINT_URL_STS"} {
+		t.Setenv(k, "")
+	}
+	t.Setenv("AWS_CONFIG_FILE", filepath.Join(dir, "config"))
+	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", filepath.Join(dir, "credentials"))
+	t.Setenv("AWS_EC2_METADATA_DISABLED", "true")
+	t.Setenv("AWS_REGION", "us-east-1")
+}
+
+// fakeChain points the chain at cloudcred: its container endpoint issues the
+// session credentials and its Bedrock runtime verifies the signature.
+func fakeChain(t *testing.T, srv *cloudcred.Server) {
+	emptyChain(t)
+	for _, kv := range srv.Env() {
+		k, v, _ := strings.Cut(kv, "=")
+		t.Setenv(k, v)
+	}
+}
+
+// trap counts the requests that reach it and answers none.
+type trap struct{ n atomic.Int32 }
+
+func (r *trap) RoundTrip(*http.Request) (*http.Response, error) {
+	r.n.Add(1)
+	return nil, errors.New("trap: no request may be sent")
+}
+
+func route(t *testing.T, rt http.RoundTripper) llm.Route {
+	t.Helper()
+	r, err := bedrock.Route(bedrock.Config{Transport: transport.Over(rt, transport.Options{}), Models: []llm.Model{{Name: model}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+// run is one attempt's text, finish and error.
+func run(t *testing.T, r llm.Route, req session.Request) (string, vocab.Finish, error) {
+	t.Helper()
+	call, err := r.Adapter.Prepare(context.Background(), r.ID, model, vocab.CallConfig{Controls: vocab.Controls{MaxOutputTokens: 64}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var text strings.Builder
+	var fin vocab.Finish
+	for ch, err := range call.Attempt(context.Background(), req) {
+		if err != nil {
+			return text.String(), fin, err
+		}
+		switch c := ch.(type) {
+		case vocab.TextDelta:
+			text.WriteString(c.Text)
+		case vocab.Finish:
+			fin = c
+		}
+	}
+	return text.String(), fin, nil
+}
+
+// A Bedrock turn signed with credentials from the chain (cloudcred's container
+// endpoint) is accepted by the SigV4-verifying fake and streams the scripted reply
+// through the Messages decoder (DH-T-LLM-17, DH-LIB-AWSSDK-R2, -R4).
+func TestSignedTurnWithChainCredentials(t *testing.T) {
+	srv := cloudcred.New(t, cloudcred.Options{Region: "eu-west-1", Reply: "signed ok"})
+	fakeChain(t, srv)
+	text, fin, err := run(t, route(t, http.DefaultTransport), request(t))
+	if err != nil {
+		t.Fatalf("attempt: %v", err)
+	}
+	if text != "signed ok" || fin.Failure != nil || fin.Reason != vocab.FinishStop {
+		t.Fatalf("reply %q, finish %+v; want the scripted reply and a stop", text, fin)
+	}
+	if n := srv.Requests(cloudcred.Bedrock); n != 1 {
+		t.Errorf("Bedrock requests = %d, want 1", n)
+	}
+	if n := srv.Requests(cloudcred.Container); n != 1 {
+		t.Errorf("container credential requests = %d, want 1", n)
+	}
+}
+
+// An empty chain fails the attempt with llm/missing-credential and sends no model
+// request (DH-LIB-AWSSDK-R1).
+func TestMissingCredentialFailsBeforeIO(t *testing.T) {
+	emptyChain(t)
+	tr := &trap{}
+	_, _, err := run(t, route(t, tr), request(t))
+	var f *vocab.Failure
+	if !errors.As(err, &f) || f.Code != vocab.CodeMissingCredential {
+		t.Fatalf("attempt error = %v, want %s", err, vocab.CodeMissingCredential)
+	}
+	if n := tr.n.Load(); n != 0 {
+		t.Fatalf("the trap saw %d requests, want 0", n)
+	}
+}
+
+// The body carries anthropic_version and no model or stream field; the same
+// request gives the same bytes.
+func TestBodyIsBedrockMessages(t *testing.T) {
+	req := request(t)
+	cfg := vocab.CallConfig{Controls: vocab.Controls{MaxOutputTokens: 64}}
+	a := must(bedrock.Body(req, model, cfg, nil))
+	b := must(bedrock.Body(req, model, cfg, nil))
+	if string(a) != string(b) {
+		t.Fatalf("Body is not deterministic:\n%s\n%s", a, b)
+	}
+	s := string(a)
+	if !strings.Contains(s, `"anthropic_version":"`+bedrock.AnthropicVersion+`"`) || strings.Contains(s, `"model"`) || strings.Contains(s, `"stream"`) {
+		t.Fatalf("Body = %s, want anthropic_version and no model or stream", s)
+	}
+}
+
+// Error responses classify by x-amzn-ErrorType; in-stream exceptions end the
+// attempt with the mapped failure.
+func TestErrorsClassify(t *testing.T) {
+	for kind, want := range map[string]vocab.Code{
+		"ThrottlingException":         vocab.CodeRateLimit,
+		"InvalidSignatureException":   vocab.CodeInvalidCredential,
+		"AccessDeniedException":       vocab.CodeAuth,
+		"ValidationException":         vocab.CodeInvalidRequest,
+		"ServiceUnavailableException": vocab.CodeServer,
+	} {
+		h := http.Header{}
+		h.Set("x-amzn-ErrorType", kind+":http://internal.amazon.com/coral/")
+		if f := bedrock.ErrorFailure(400, h, []byte(`{"message":"m"}`)); f.Code != want {
+			t.Errorf("ErrorFailure(%s) = %s, want %s", kind, f.Code, want)
+		}
+	}
+	frame := cloudcred.Frame([][2]string{{":message-type", "exception"}, {":exception-type", "throttlingException"}}, []byte(`{"message":"slow down"}`))
+	var got *vocab.Failure
+	for ch, err := range anthropic.Decode(bedrock.Frames(bytes.NewReader(frame)), nil) {
+		if fin, ok := ch.(vocab.Finish); ok && fin.Failure != nil {
+			got = fin.Failure
+		}
+		if err != nil {
+			errors.As(err, &got)
+		}
+	}
+	if got == nil || got.Code != vocab.CodeRateLimit {
+		t.Fatalf("in-stream throttlingException = %+v, want %s", got, vocab.CodeRateLimit)
+	}
+}

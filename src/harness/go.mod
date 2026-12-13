@@ -7,6 +7,16 @@ require (
 	// docs/harness/libs/semver.md DH-ADR-SEMVER-1 for npm-style ranges with
 	// prereleases on request; MIT, no dependencies (RM-10).
 	github.com/Masterminds/semver/v3 v3.5.0
+	// The Bedrock route's authentication, internal/llm/provider/bedrock (DH-D-LLM-7, C184):
+	// chosen by docs/harness/libs/aws-sdk-go-v2.md for the standard credential chain
+	// (config), SigV4 (aws/signer/v4) and the response framing (aws/protocol/eventstream);
+	// no service client. Linked only under the dsh_bedrock tag (D-M5-3, INV-M5-6) and
+	// imported only by that package (archtest CloudModules rule 4); Apache-2.0, no cgo.
+	github.com/aws/aws-sdk-go-v2 v1.49.0
+	// The vnd.amazon.eventstream decoder of the Bedrock route (DH-D-LLM-7); as above.
+	github.com/aws/aws-sdk-go-v2/aws/protocol/eventstream v1.7.29
+	// The AWS standard credential chain of the Bedrock route (DH-D-LLM-7); as above.
+	github.com/aws/aws-sdk-go-v2/config v1.33.27
 	// Line diffs for internal/util/textdiff (DH-D-FS-2): chosen by
 	// docs/harness/libs/diff.md; BSD-3-Clause and MIT, no requirements.
 	github.com/aymanbagabas/go-udiff v0.4.2
@@ -161,6 +171,18 @@ require (
 )
 
 require (
+	github.com/aws/aws-sdk-go-v2/credentials v1.21.8 // indirect
+	github.com/aws/aws-sdk-go-v2/feature/ec2/imds v1.20.12 // indirect
+	github.com/aws/aws-sdk-go-v2/internal/configsources v1.5.15 // indirect
+	github.com/aws/aws-sdk-go-v2/internal/endpoints/v2 v2.8.15 // indirect
+	github.com/aws/aws-sdk-go-v2/internal/v4a v1.5.15 // indirect
+	github.com/aws/aws-sdk-go-v2/service/internal/accept-encoding v1.13.27 // indirect
+	github.com/aws/aws-sdk-go-v2/service/internal/presigned-url v1.14.15 // indirect
+	github.com/aws/aws-sdk-go-v2/service/signin v1.14.3 // indirect
+	github.com/aws/aws-sdk-go-v2/service/sso v1.39.8 // indirect
+	github.com/aws/aws-sdk-go-v2/service/ssooidc v1.44.8 // indirect
+	github.com/aws/aws-sdk-go-v2/service/sts v1.55.0 // indirect
+	github.com/aws/smithy-go v1.28.11 // indirect
 	// CSS parsing bluemonday links; the render policy allows no style, so it parses nothing
 	// (DH-D-UICONV-2); MIT.
 	github.com/aymerick/douceur v0.2.0 // indirect
