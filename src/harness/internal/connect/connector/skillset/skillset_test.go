@@ -78,6 +78,11 @@ func newService(t *testing.T, root string) *skillset.Service {
 	return s
 }
 
+// installed is where root keeps the version digest of set name.
+func installed(root, name, digest string) string {
+	return filepath.Join(root, name, strings.TrimPrefix(digest, "sha256:"))
+}
+
 var good = []entry{
 	{name: "vendor-skills-abc/", typ: tar.TypeDir},
 	{name: "vendor-skills-abc/guide/SKILL.md", body: "# Guide\n"},
@@ -164,7 +169,7 @@ func TestTamperedManifestIsRefused(t *testing.T) {
 			if _, err := s.Install(ctx, "vendor"); err != nil {
 				t.Fatal(err)
 			}
-			p := filepath.Join(root, "vendor", skillset.ManifestName)
+			p := filepath.Join(installed(root, "vendor", in.Digest), skillset.ManifestName)
 			b, err := os.ReadFile(p)
 			if err != nil {
 				t.Fatal(err)
@@ -226,6 +231,9 @@ func TestDigestMismatchWritesNothing(t *testing.T) {
 	entries = slices.DeleteFunc(entries, func(e os.DirEntry) bool { return e.Name() == ".refs" })
 	if len(entries) != 1 || entries[0].Name() != "vendor" {
 		t.Fatalf("root holds %v, want only the installed set", entries)
+	}
+	if vers, _ := os.ReadDir(filepath.Join(root, "vendor")); len(vers) != 1 || vers[0].Name() != filepath.Base(installed(root, "vendor", m.Digest)) {
+		t.Fatalf("the set holds %v, want only the pinned version", vers)
 	}
 }
 
@@ -304,7 +312,7 @@ func TestRegistrantLoadsCheckedSkills(t *testing.T) {
 	if err != nil || !strings.Contains(d.Body.Text, "Read the guide.") {
 		t.Fatalf("load = %+v, %v", d, err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "vendor", "guide", "SKILL.md"), []byte("---\ndescription: x\n---\ntampered\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(installed(dir, "vendor", in.Digest), "guide", "SKILL.md"), []byte("---\ndescription: x\n---\ntampered\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if d, err := reg.Load(ctx, skill.View{}, "guide", skill.ByModel); err == nil {
@@ -362,10 +370,11 @@ func runsStep(t *testing.T, c *retention.Collector, step string, loaded <-chan s
 	}
 }
 
-// writeManifest makes dir look like publish wrote it for set.
-func writeManifest(t *testing.T, dir, set string) {
+// writeManifest makes dir look like publish wrote it for version digest of
+// set.
+func writeManifest(t *testing.T, dir, set, digest string) {
 	t.Helper()
-	b, err := json.Marshal(skillset.Manifest{Name: set})
+	b, err := json.Marshal(skillset.Manifest{Name: set, Digest: digest})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -395,15 +404,30 @@ func TestRetentionSweepsUnconfiguredSets(t *testing.T) {
 		t.Fatal(err)
 	}
 	dir := filepath.Join(t.TempDir(), "skills")
-	for _, d := range []string{"gone", ".vendor-123", ".vendor-456.old", "fresh", "Foreign", "notes", "mislabelled"} {
+	hx, other := strings.TrimPrefix(in.Digest, "sha256:"), strings.Repeat("a", 64)
+	pinned := "sha256:" + other
+	// By set: an unconfigured set, an interrupted install's two staging
+	// copies, a pin vendor no longer has, a recent set, and three that
+	// publish did not write: an upper-case name, a version without a
+	// manifest beside a person's notes, and a manifest naming another set.
+	fixtures := map[string][2]string{
+		"gone/" + other:              {"gone", pinned},
+		"vendor/." + hx + "-123":     {"vendor", in.Digest},
+		"vendor/." + hx + "-456.old": {},
+		"vendor/" + other:            {"vendor", pinned},
+		"fresh/" + other:             {"fresh", pinned},
+		"Foreign/" + other:           {"Foreign", pinned},
+		"notes/" + other:             {},
+		"mislabelled/" + other:       {"other", pinned},
+	}
+	for d, m := range fixtures {
 		if err := os.MkdirAll(filepath.Join(dir, d), 0o755); err != nil {
 			t.Fatal(err)
 		}
+		if m[0] != "" {
+			writeManifest(t, filepath.Join(dir, d), m[0], m[1])
+		}
 	}
-	writeManifest(t, filepath.Join(dir, "gone"), "gone")
-	writeManifest(t, filepath.Join(dir, ".vendor-123"), "vendor")
-	writeManifest(t, filepath.Join(dir, "fresh"), "fresh")
-	writeManifest(t, filepath.Join(dir, "mislabelled"), "other")
 	if err := os.WriteFile(filepath.Join(dir, "notes", "todo.md"), []byte("mine"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -438,20 +462,29 @@ func TestRetentionSweepsUnconfiguredSets(t *testing.T) {
 	}
 
 	stale := time.Now().Add(-2 * skillset.StaleAfter)
-	for _, d := range []string{"vendor", "gone", ".vendor-123", ".vendor-456.old", "Foreign", "notes", "mislabelled"} {
-		if err := os.Chtimes(filepath.Join(dir, d), stale, stale); err != nil {
-			t.Fatal(err)
+	for d := range fixtures {
+		if !strings.HasPrefix(d, "fresh/") {
+			if err := os.Chtimes(filepath.Join(dir, d), stale, stale); err != nil {
+				t.Fatal(err)
+			}
 		}
+	}
+	if err := os.Chtimes(installed(dir, "vendor", in.Digest), stale, stale); err != nil {
+		t.Fatal(err)
 	}
 	if !runsStep(t, second, step, loaded) {
 		t.Fatal("the step did not run")
 	}
 	var left []string
-	ents, _ := os.ReadDir(dir)
-	for _, e := range ents {
-		left = append(left, e.Name())
+	all, _ := filepath.Glob(filepath.Join(dir, "*", "*"))
+	for _, p := range all {
+		if rel, _ := filepath.Rel(dir, p); !strings.HasPrefix(rel, ".refs") {
+			left = append(left, filepath.ToSlash(rel))
+		}
 	}
-	if want := []string{".refs", "Foreign", "fresh", "mislabelled", "notes", "vendor"}; !slices.Equal(left, want) {
+	slices.Sort(left)
+	want := []string{"Foreign/" + other, "fresh/" + other, "mislabelled/" + other, "notes/" + other, "notes/todo.md", "vendor/" + hx}
+	if !slices.Equal(left, want) {
 		t.Fatalf("left %v; want %v", left, want)
 	}
 	if b, err := os.ReadFile(filepath.Join(dir, "notes", "todo.md")); err != nil || string(b) != "mine" {
@@ -486,9 +519,9 @@ func TestSweepSparesAnotherSessionsSet(t *testing.T) {
 	if err := os.Remove(src); err != nil {
 		t.Fatal(err)
 	}
-	installed := filepath.Join(root, "vendor")
+	inst := installed(root, "vendor", in.Digest)
 	stale := time.Now().Add(-2 * skillset.StaleAfter)
-	if err := os.Chtimes(installed, stale, stale); err != nil {
+	if err := os.Chtimes(inst, stale, stale); err != nil {
 		t.Fatal(err)
 	}
 	cutoff := time.Now().Add(-skillset.StaleAfter)
@@ -502,13 +535,86 @@ func TestSweepSparesAnotherSessionsSet(t *testing.T) {
 	if err := user.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chtimes(installed, stale, stale); err != nil {
+	if err := os.Chtimes(inst, stale, stale); err != nil {
 		t.Fatal(err)
 	}
 	if n, err := sweeper.Sweep(ctx, cutoff); err != nil || n != 1 {
 		t.Fatalf("sweep of a set no service references removed %d, %v; want 1", n, err)
 	}
-	if _, err := os.Stat(installed); !os.IsNotExist(err) {
+	if _, err := os.Stat(inst); !os.IsNotExist(err) {
 		t.Fatalf("the unreferenced set is still installed: %v", err)
 	}
+}
+
+// Two live services on one home pin one name to different versions. Each
+// installs its own copy; neither install disturbs the other's, a sweep keeps
+// both while they are referenced, and a service that moves to a new pin
+// releases the old one.
+func TestTwoPinsOfOneNameCoexist(t *testing.T) {
+	ctx := context.Background()
+	srcA := archive(t, t.TempDir(), entry{name: "set/guide/SKILL.md", body: "# A\n"})
+	srcB := archive(t, t.TempDir(), entry{name: "set/guide/SKILL.md", body: "# B\n"})
+	inA, err := skillset.Inspect(ctx, srcA, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inB, err := skillset.Inspect(ctx, srcB, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(t.TempDir(), "skills")
+	a, b, sweeper := newService(t, root), newService(t, root), newService(t, root)
+	if err := a.Register(skillset.Set{Name: "vendor", Source: srcA, Digest: inA.Digest}); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Register(skillset.Set{Name: "vendor", Source: srcB, Digest: inB.Digest}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Install(ctx, "vendor"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.Install(ctx, "vendor"); err != nil {
+		t.Fatal(err)
+	}
+	read := func(s *skillset.Service, want string) {
+		t.Helper()
+		dir, _, err := s.Load(ctx, "vendor")
+		if err != nil {
+			t.Fatalf("load of the %s pin = %v", want, err)
+		}
+		if got, err := os.ReadFile(filepath.Join(dir, "guide", "SKILL.md")); err != nil || string(got) != want {
+			t.Fatalf("loaded %q, %v; want %q", got, err, want)
+		}
+	}
+	read(a, "# A\n")
+	read(b, "# B\n")
+
+	stale := time.Now().Add(-2 * skillset.StaleAfter)
+	for _, d := range []string{inA.Digest, inB.Digest} {
+		if err := os.Chtimes(installed(root, "vendor", d), stale, stale); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cutoff := time.Now().Add(-skillset.StaleAfter)
+	if n, err := sweeper.Sweep(ctx, cutoff); err != nil || n != 0 {
+		t.Fatalf("sweep of two referenced pins removed %d, %v; want both kept", n, err)
+	}
+	read(a, "# A\n")
+	read(b, "# B\n")
+
+	// a moves to b's pin: its old version is no one's and goes.
+	if err := a.Register(skillset.Set{Name: "vendor", Source: srcB, Digest: inB.Digest}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Install(ctx, "vendor"); err != nil {
+		t.Fatal(err)
+	}
+	read(a, "# B\n")
+	if n, err := sweeper.Sweep(ctx, cutoff); err != nil || n != 1 {
+		t.Fatalf("sweep after a left its pin removed %d, %v; want 1", n, err)
+	}
+	if _, err := os.Stat(installed(root, "vendor", inA.Digest)); !os.IsNotExist(err) {
+		t.Fatalf("the released pin is still installed: %v", err)
+	}
+	read(b, "# B\n")
 }

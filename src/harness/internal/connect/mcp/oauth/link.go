@@ -304,8 +304,9 @@ func serverForm(a *account, field string, v secret.Value, extra ...string) url.V
 	return form
 }
 
-// Unlink tries to revoke the grant at the authorization server, then deletes
-// the saved grant whatever the revocation's outcome: the grant record first,
+// Unlink tries to revoke the grant at the authorization server (an offline
+// manager does not), then deletes the saved grant whatever the revocation's
+// outcome: the grant record first,
 // so a partial failure leaves no usable grant, then every token of the
 // credential. Open link attempts end with it.
 func (m *Manager) Unlink(ctx context.Context, server string) error {
@@ -328,11 +329,16 @@ func (m *Manager) Unlink(ctx context.Context, server string) error {
 		if g.HasRefresh {
 			part = "refresh"
 		}
-		if v, _, err := m.o.Secrets.Resolve(ctx, a.tokenRef(g.Gen, part)); err == nil {
-			if err := m.revoke(ctx, a.cfg, g.RevokeURL, serverForm(a, "token", v, "token_type_hint", part+"_token")); err != nil {
-				m.o.Log.WarnContext(ctx, "mcp account revocation failed; the local grant is deleted anyway",
-					"server", server, "reason", string(herr.Kind(err)))
+		err := m.offline()
+		if err == nil {
+			var v secret.Value
+			if v, _, err = m.o.Secrets.Resolve(ctx, a.tokenRef(g.Gen, part)); err == nil {
+				err = m.revoke(ctx, a.cfg, g.RevokeURL, serverForm(a, "token", v, "token_type_hint", part+"_token"))
 			}
+		}
+		if err != nil {
+			m.o.Log.WarnContext(ctx, "mcp account revocation failed; the local grant is deleted anyway",
+				"server", server, "reason", string(herr.Kind(err)))
 		}
 	}
 	errs := []error{m.o.Secrets.Unset(ctx, a.grantRef())}
@@ -443,6 +449,9 @@ func (m *Manager) metadata(ctx context.Context, s Server) (metadata, error) {
 	if err != nil {
 		return meta, err
 	}
+	if err := m.offline(); err != nil {
+		return meta, err
+	}
 	ctx, cancel := context.WithTimeout(ctx, s.RequestTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.JoinPath("/.well-known/oauth-authorization-server").String(), nil)
@@ -498,6 +507,14 @@ func (m *Manager) post(ctx context.Context, s Server, to string, form url.Values
 	return tr, nil
 }
 
+// offline refuses a request of a manager built without a client.
+func (m *Manager) offline() error {
+	if m.client == nil {
+		return herr.New(ReasonAuthorizationRequired, "no client reaches the authorization server; nothing is sent")
+	}
+	return nil
+}
+
 // revoke sends one RFC 7009 revocation request.
 func (m *Manager) revoke(ctx context.Context, s Server, to string, form url.Values) error {
 	status, _, err := m.send(ctx, s, to, form)
@@ -513,6 +530,9 @@ func (m *Manager) revoke(ctx context.Context, s Server, to string, form url.Valu
 func (m *Manager) send(ctx context.Context, s Server, to string, form url.Values) (int, []byte, error) {
 	u, err := endpoint(to)
 	if err != nil {
+		return 0, nil, err
+	}
+	if err := m.offline(); err != nil {
 		return 0, nil, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, s.RequestTimeout)

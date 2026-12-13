@@ -83,15 +83,30 @@ func (a *Accounts) Link(ctx context.Context, server string) (string, error) {
 }
 
 // Unlink revokes and forgets server's grant; the server is reached again,
-// without it.
+// without it. Forgetting needs only the secret store: while the sharing gate
+// or the egress service withholds the issuer client, the revocation is not
+// sent and the grant is deleted anyway.
 func (a *Accounts) Unlink(ctx context.Context, server string) error {
 	m, err := a.manager()
 	if err != nil {
-		return err
+		if m, err = a.offline(); err != nil {
+			return err
+		}
 	}
 	err = m.Unlink(ctx, server)
 	a.changed(server)
 	return err
+}
+
+// offline is a manager over the secret store without a client (it sends
+// nothing), for an Unlink without the issuer client. It is not kept: Link and
+// the transport still wait for open.
+func (a *Accounts) offline() (*oauth.Manager, error) {
+	store := a.store.Load()
+	if store == nil {
+		return nil, herr.New(oauth.ReasonAuthorizationRequired, "no secret store is mounted")
+	}
+	return oauth.New(oauth.Options{Secrets: store, Origin: a.callbackOrigin}, a.servers...)
 }
 
 // Accounts is the token-free view of every oauth server's account.

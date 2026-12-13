@@ -7,7 +7,9 @@
 // cap, and a SHA-256 digest over the sorted files that must equal the pin.
 // Nothing is written until the whole set is read and its digest matches; the
 // set is then written beside its destination with a manifest and renamed
-// into place.
+// into place. Each pinned version has its own directory, <root>/<name>/<hex>,
+// so sessions on one home that pin one name differently never replace each
+// other's copy.
 package skillset
 
 import (
@@ -99,8 +101,8 @@ type Service struct {
 	pub sync.Mutex
 	// heal makes one Load reinstall a removed copy.
 	heal sync.Mutex
-	// refs are the shared locks this service holds, one per set it
-	// installed, under mu.
+	// refs are the shared locks this service holds, one per version it
+	// installed, by refKey, under mu.
 	refs map[string]*fsx.FileLock
 }
 
@@ -109,19 +111,30 @@ func New(root string) *Service {
 	return &Service{root: root, sets: map[string]Set{}, refs: map[string]*fsx.FileLock{}}
 }
 
-// refsDir, under root, holds one lock file per set name. Sessions on one home
-// share root, so a set one of them no longer configures may be another's: a
-// live Service holds a shared lock on each set it installed until Close (the
-// kernel drops it when the process ends), and Sweep removes an installed set
-// only while it holds that lock exclusively.
+// refsDir, under root, holds one lock file per installed version. Sessions on
+// one home share root, so a version one of them no longer configures may be
+// another's: a live Service holds a shared lock on each version it installed
+// until it installs another pin of that name or closes (the kernel drops it
+// when the process ends), and Sweep removes an installed version only while
+// it holds that lock exclusively.
 const refsDir = ".refs"
 
-func (s *Service) refPath(name string) string { return filepath.Join(s.root, refsDir, name+".lock") }
+// hexOf is the directory of pin "sha256:<hex>" under its set's.
+func hexOf(digest string) string { return strings.TrimPrefix(digest, "sha256:") }
 
-// reference holds the shared lock of set name, waiting while a sweep holds it.
-func (s *Service) reference(ctx context.Context, name string) error {
+// dir is where the version digest of set name is installed.
+func (s *Service) dir(name, digest string) string { return filepath.Join(s.root, name, hexOf(digest)) }
+
+func refKey(name, digest string) string { return name + "@" + hexOf(digest) }
+
+func (s *Service) refPath(key string) string { return filepath.Join(s.root, refsDir, key+".lock") }
+
+// reference holds the shared lock of version digest of set name, waiting
+// while a sweep holds it.
+func (s *Service) reference(ctx context.Context, name, digest string) error {
+	key := refKey(name, digest)
 	s.mu.Lock()
-	_, held := s.refs[name]
+	_, held := s.refs[key]
 	s.mu.Unlock()
 	if held {
 		return nil
@@ -129,17 +142,37 @@ func (s *Service) reference(ctx context.Context, name string) error {
 	if err := os.MkdirAll(filepath.Join(s.root, refsDir), 0o700); err != nil {
 		return err
 	}
-	l, err := fsx.LockShared(ctx, s.refPath(name))
+	l, err := fsx.LockShared(ctx, s.refPath(key))
 	if err != nil {
 		return err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if _, held := s.refs[name]; held {
+	if _, held := s.refs[key]; held {
 		return l.Unlock()
 	}
-	s.refs[name] = l
+	s.refs[key] = l
 	return nil
+}
+
+// release drops the service's references to the versions of set name other
+// than digest: the service no longer loads them.
+func (s *Service) release(name, digest string) error {
+	keep := refKey(name, digest)
+	s.mu.Lock()
+	var drop []*fsx.FileLock
+	for k, l := range s.refs {
+		if k != keep && strings.HasPrefix(k, name+"@") {
+			drop = append(drop, l)
+			delete(s.refs, k)
+		}
+	}
+	s.mu.Unlock()
+	var errs []error
+	for _, l := range drop {
+		errs = append(errs, l.Unlock())
+	}
+	return errors.Join(errs...)
 }
 
 // Close releases the service's references to the sets it installed; a later
@@ -209,7 +242,8 @@ func Inspect(ctx context.Context, source string, maxBytes int64) (Manifest, erro
 }
 
 // Install reads the registered set name, checks it against its pin, and
-// replaces its directory under root with it.
+// installs it as that version's directory under root, unless an intact copy
+// of the version is there already. No other version is touched.
 func (s *Service) Install(ctx context.Context, name string) (Manifest, error) {
 	set, err := s.get(name)
 	if err != nil {
@@ -223,21 +257,30 @@ func (s *Service) Install(ctx context.Context, name string) (Manifest, error) {
 		return Manifest{}, herr.Newf(ReasonDigestMismatch, "skill set %s: digest %s is not the pinned %s", name, m.Digest, set.Digest)
 	}
 	m.Name = name
-	if err := s.reference(ctx, name); err != nil {
+	if err := s.reference(ctx, name, m.Digest); err != nil {
 		return Manifest{}, err
 	}
-	return m, s.publish(m)
+	if err := s.publish(ctx, m, set.MaxBytes); err != nil {
+		return Manifest{}, err
+	}
+	return m, s.release(name, m.Digest)
 }
 
-// publish writes m's files into a new directory beside the destination and
-// renames it into place; a failure leaves the previous set untouched.
-func (s *Service) publish(m Manifest) (err error) {
+// publish writes m's files into a new directory beside the version's
+// destination and renames it into place. An intact copy there (another
+// session's install of the same pin) is kept as it is; only a damaged one is
+// replaced, and a failure leaves it as it was.
+func (s *Service) publish(ctx context.Context, m Manifest, max int64) (err error) {
 	s.pub.Lock()
 	defer s.pub.Unlock()
-	if err := os.MkdirAll(s.root, 0o700); err != nil {
+	dest := s.dir(m.Name, m.Digest)
+	if _, err := s.intact(ctx, dest, m.Name, m.Digest, max); err == nil {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(dest), 0o700); err != nil {
 		return err
 	}
-	tmp, err := os.MkdirTemp(s.root, "."+m.Name+"-*")
+	tmp, err := os.MkdirTemp(filepath.Dir(dest), "."+hexOf(m.Digest)+"-*")
 	if err != nil {
 		return err
 	}
@@ -265,7 +308,14 @@ func (s *Service) publish(m Manifest) (err error) {
 			return err
 		}
 	}
-	dest := filepath.Join(s.root, m.Name)
+	if err := os.Rename(tmp, dest); err == nil {
+		return nil
+	}
+	// The destination exists: another process published this version since
+	// the check above, or it is damaged.
+	if _, err := s.intact(ctx, dest, m.Name, m.Digest, max); err == nil {
+		return os.RemoveAll(tmp)
+	}
 	old := tmp + ".old"
 	// A rename keeps the time, so the copy being replaced is touched first: a
 	// sweep in another process then judges .old by this publication.
@@ -281,16 +331,20 @@ func (s *Service) publish(m Manifest) (err error) {
 	return os.RemoveAll(old)
 }
 
-// staging matches what publish leaves when it is interrupted: a new copy
-// being written (.<name>-<n>) and a previous copy being replaced (.old).
-var staging = regexp.MustCompile(`^\.[a-z0-9][a-z0-9-]*-[0-9]+(\.old)?$`)
+// version matches an installed version's directory under its set's, and
+// staging what publish leaves there when it is interrupted: a new copy being
+// written (.<hex>-<n>) and a damaged copy being replaced (.old).
+var (
+	version = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	staging = regexp.MustCompile(`^\.([0-9a-f]{64})-[0-9]+(\.old)?$`)
+)
 
-// Sweep is the retention step: under root it removes each directory last
-// changed before cutoff that publish wrote (its manifest names the set; an
-// empty staging copy too) and that is either an abandoned staging copy or an
-// installed set no service on the home still references: not registered
-// here, and its reference lock free (see refsDir). Anything else is left
-// alone. It returns the number removed.
+// Sweep is the retention step: under each set's directory it removes each
+// directory last changed before cutoff that publish wrote (its manifest names
+// the set and version; an empty staging copy too) and that is either an
+// abandoned staging copy or an installed version no service on the home
+// still references: not the pin registered here, and its reference lock free
+// (see refsDir). Anything else is left alone. It returns the number removed.
 func (s *Service) Sweep(ctx context.Context, cutoff time.Time) (int, error) {
 	s.pub.Lock()
 	defer s.pub.Unlock()
@@ -306,101 +360,119 @@ func (s *Service) Sweep(ctx context.Context, cutoff time.Time) (int, error) {
 	}
 	n := 0
 	for _, e := range ents {
-		if err := ctx.Err(); err != nil {
-			return n, err
-		}
-		set, staged := owner(e.Name())
-		if !e.IsDir() || set == "" {
+		if !e.IsDir() || !setName.MatchString(e.Name()) {
 			continue
 		}
-		if _, err := s.get(set); err == nil && !staged {
+		set := e.Name()
+		vers, err := os.ReadDir(filepath.Join(s.root, set))
+		if err != nil {
 			continue
 		}
-		dir := filepath.Join(s.root, e.Name())
-		if info, err := e.Info(); err != nil || !info.ModTime().Before(cutoff) || !written(dir, set, staged) {
-			continue
-		}
-		var held *fsx.FileLock
-		if !staged {
-			l, err := fsx.TryLock(s.refPath(set))
-			if errors.Is(err, fsx.ErrLocked) {
+		for _, v := range vers {
+			if err := ctx.Err(); err != nil {
+				return n, err
+			}
+			digest, staged := owner(v.Name())
+			if !v.IsDir() || digest == "" {
 				continue
+			}
+			if r, err := s.get(set); err == nil && r.Digest == digest && !staged {
+				continue
+			}
+			dir := filepath.Join(s.root, set, v.Name())
+			if info, err := v.Info(); err != nil || !info.ModTime().Before(cutoff) || !written(dir, set, digest, staged) {
+				continue
+			}
+			var held *fsx.FileLock
+			if !staged {
+				l, err := fsx.TryLock(s.refPath(refKey(set, digest)))
+				if errors.Is(err, fsx.ErrLocked) {
+					continue
+				}
+				if err != nil {
+					return n, err
+				}
+				held = l
+			}
+			err := os.RemoveAll(dir)
+			if held != nil {
+				err = errors.Join(err, held.Unlock())
 			}
 			if err != nil {
 				return n, err
 			}
-			held = l
+			n++
 		}
-		err := os.RemoveAll(dir)
-		if held != nil {
-			err = errors.Join(err, held.Unlock())
-		}
-		if err != nil {
-			return n, err
-		}
-		n++
 	}
 	return n, nil
 }
 
-// owner is the set an entry of root belongs to, and whether it is a staging
-// copy; "" for an entry publish never names.
+// owner is the version an entry of a set's directory holds, and whether it is
+// a staging copy; "" for an entry publish never names.
 func owner(name string) (string, bool) {
-	if staging.MatchString(name) {
-		base := strings.TrimSuffix(name[1:], ".old")
-		return base[:strings.LastIndex(base, "-")], true
+	if m := staging.FindStringSubmatch(name); m != nil {
+		return "sha256:" + m[1], true
 	}
-	if setName.MatchString(name) {
-		return name, false
+	if version.MatchString(name) {
+		return "sha256:" + name, false
 	}
 	return "", false
 }
 
-// written reports whether publish wrote dir for set: its manifest names set,
-// or it is a staging copy still empty.
-func written(dir, set string, staged bool) bool {
+// written reports whether publish wrote dir for version digest of set: its
+// manifest names both, or it is a staging copy still empty.
+func written(dir, set, digest string, staged bool) bool {
 	b, err := os.ReadFile(filepath.Join(dir, ManifestName))
 	if errors.Is(err, fs.ErrNotExist) && staged {
 		ents, err := os.ReadDir(dir)
 		return err == nil && len(ents) == 0
 	}
 	var m Manifest
-	return err == nil && json.Unmarshal(b, &m) == nil && m.Name == set
+	return err == nil && json.Unmarshal(b, &m) == nil && m.Name == set && m.Digest == digest
 }
 
 // Load verifies the installed set name and returns its directory, for the
 // skills registry. It reads only the local disk. A copy that is gone (an
 // interrupted publication, say) is reinstalled from the pinned source first.
 func (s *Service) Load(ctx context.Context, name string) (string, Manifest, error) {
-	dir := filepath.Join(s.root, name)
+	set, err := s.get(name)
+	if err != nil {
+		return "", Manifest{}, err
+	}
+	dir := s.dir(name, set.Digest)
 	if _, err := os.Stat(filepath.Join(dir, ManifestName)); errors.Is(err, fs.ErrNotExist) {
-		if err := s.reinstall(ctx, name); err != nil {
+		if err := s.reinstall(ctx, set); err != nil {
 			return dir, Manifest{}, err
 		}
 	}
-	m, err := s.Verify(ctx, name)
+	m, err := s.intact(ctx, dir, name, set.Digest, set.MaxBytes)
 	return dir, m, err
 }
 
-// reinstall installs name unless a concurrent Load already has.
-func (s *Service) reinstall(ctx context.Context, name string) error {
+// reinstall installs set unless a concurrent Load already has.
+func (s *Service) reinstall(ctx context.Context, set Set) error {
 	s.heal.Lock()
 	defer s.heal.Unlock()
-	if _, err := os.Stat(filepath.Join(s.root, name, ManifestName)); !errors.Is(err, fs.ErrNotExist) {
+	if _, err := os.Stat(filepath.Join(s.dir(set.Name, set.Digest), ManifestName)); !errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
-	_, err := s.Install(ctx, name)
+	_, err := s.Install(ctx, set.Name)
 	return err
 }
 
-// Verify checks that the installed set name still has its pinned digest and
-// its manifest's files.
+// Verify checks that the installed copy of set name's pin still has that
+// digest and its manifest's files.
 func (s *Service) Verify(ctx context.Context, name string) (Manifest, error) {
 	set, err := s.get(name)
 	if err != nil {
 		return Manifest{}, err
 	}
-	dir := filepath.Join(s.root, name)
+	return s.intact(ctx, s.dir(name, set.Digest), name, set.Digest, set.MaxBytes)
+}
+
+// intact checks that dir holds version want of set name: its files have that
+// digest and its manifest names the set and describes them.
+func (s *Service) intact(ctx context.Context, dir, name, want string, max int64) (Manifest, error) {
 	b, err := os.ReadFile(filepath.Join(dir, ManifestName))
 	if err != nil {
 		return Manifest{}, herr.Newf(ReasonBadSkillset, "skill set %s is not installed", name)
@@ -409,13 +481,13 @@ func (s *Service) Verify(ctx context.Context, name string) (Manifest, error) {
 	if err := json.Unmarshal(b, &m); err != nil {
 		return Manifest{}, herr.Newf(ReasonBadSkillset, "skill set %s has an unreadable manifest", name)
 	}
-	files, err := readDir(ctx, dir, set.MaxBytes, ManifestName)
+	files, err := readDir(ctx, dir, max, ManifestName)
 	if err != nil {
 		return Manifest{}, err
 	}
 	got := digest(files)
-	if got != set.Digest || m.Digest != set.Digest {
-		return Manifest{}, herr.Newf(ReasonDigestMismatch, "installed skill set %s has digest %s, not the pinned %s", name, got, set.Digest)
+	if got != want || m.Digest != want {
+		return Manifest{}, herr.Newf(ReasonDigestMismatch, "installed skill set %s has digest %s, not the pinned %s", name, got, want)
 	}
 	if p, ok := sameFiles(m, files); m.Name != name || !ok {
 		return Manifest{}, herr.Newf(ReasonDigestMismatch, "the manifest of installed skill set %s does not describe its files (%s)", name, p)
@@ -448,12 +520,13 @@ func sameFiles(m Manifest, files []File) (string, bool) {
 func (s *Service) Accounts(ctx context.Context) []connector.AccountView {
 	s.mu.Lock()
 	names := slices.Sorted(maps.Keys(s.sets))
+	pins := maps.Clone(s.sets)
 	s.mu.Unlock()
 	var out []connector.AccountView
 	for _, n := range names {
 		v := connector.AccountView{Connector: n, Kind: connector.SkillSet, Phase: connector.Connected,
 			Actions: []connector.Action{connector.Install, connector.Verify}}
-		if _, err := os.Stat(filepath.Join(s.root, n, ManifestName)); err != nil {
+		if _, err := os.Stat(filepath.Join(s.dir(n, pins[n].Digest), ManifestName)); err != nil {
 			v.Phase, v.Actions = connector.Off, []connector.Action{connector.Install}
 		} else if _, err := s.Verify(ctx, n); err != nil {
 			v.Phase, v.Problem = connector.Failed, string(herr.Kind(err))

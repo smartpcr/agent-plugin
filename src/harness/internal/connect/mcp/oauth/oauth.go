@@ -88,7 +88,9 @@ type Options struct {
 	// Secrets holds the grants; it must have a writable store.
 	Secrets *secret.Store
 	// Client reaches authorization servers (an egress client). Redirects are
-	// refused whatever its CheckRedirect says.
+	// refused whatever its CheckRedirect says. Nil makes the manager offline:
+	// it sends nothing, so Link and refresh fail ReasonAuthorizationRequired,
+	// and Unlink deletes the grant without revoking it.
 	Client *http.Client
 	// Origin is the host listener's origin ("http://127.0.0.1:7777"). The
 	// redirect URI is Origin() + CallbackPath(server).
@@ -170,8 +172,8 @@ var segmentRun = regexp.MustCompile(`[^a-z0-9]+`)
 // New returns a Manager over servers. Two servers cannot share a credential,
 // nor hold one under the other's (secret://mcp/a and secret://mcp/a/b).
 func New(o Options, servers ...Server) (*Manager, error) {
-	if o.Secrets == nil || o.Client == nil || o.Origin == nil {
-		return nil, errors.New("oauth: Secrets, Client and Origin are required")
+	if o.Secrets == nil || o.Origin == nil {
+		return nil, errors.New("oauth: Secrets and Origin are required")
 	}
 	if o.Now == nil {
 		o.Now = time.Now
@@ -179,11 +181,15 @@ func New(o Options, servers ...Server) (*Manager, error) {
 	if o.Log == nil {
 		o.Log = slog.New(slog.DiscardHandler)
 	}
-	c := *o.Client
-	c.CheckRedirect = func(*http.Request, []*http.Request) error {
-		return herr.New(ReasonIssuer, "the authorization server redirected; redirects are refused")
+	var c *http.Client
+	if o.Client != nil {
+		cc := *o.Client
+		cc.CheckRedirect = func(*http.Request, []*http.Request) error {
+			return herr.New(ReasonIssuer, "the authorization server redirected; redirects are refused")
+		}
+		c = &cc
 	}
-	m := &Manager{o: o, client: &c, accounts: map[string]*account{}, attempts: map[string]*attempt{}}
+	m := &Manager{o: o, client: c, accounts: map[string]*account{}, attempts: map[string]*attempt{}}
 	taken := map[string]string{}
 	for _, s := range servers {
 		if s.RequestTimeout <= 0 {

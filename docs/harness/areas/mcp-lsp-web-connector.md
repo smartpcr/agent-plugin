@@ -278,7 +278,7 @@ type Service interface {
 | An authorisation attempt and its callback state | The attempt, an effect of the fleet fiber; ends on success, cancel, timeout or entry change | The one redirect that carries the right state value |
 | A language-server process | The `lsp.stdio` fiber, per provider, world and workspace root; stopped when idle | Queries in flight, counted |
 | A remote MCP server or web service | Nobody here: it is shared | The harness, through a connection |
-| An installed skill set | The home; each live session that installs a set holds a shared reference lock on its name (under `.refs`, released at unload or process exit), and retention removes a stale directory only when its manifest names that set and it takes the lock exclusively, so a set another session still registers is kept and a directory the installer did not write is never removed | The skills registry, read-only |
+| An installed skill set | The home; each pinned version has its own directory `<name>/<digest hex>`, so sessions pinning one name differently never replace each other's copy. Each live session that installs a version holds a shared reference lock on it (under `.refs`, released when it moves to another pin, at unload or at process exit), and retention removes a stale version only when its manifest names that set and version and it takes the lock exclusively, so a version another session still registers is kept and a directory the installer did not write is never removed | The skills registry, read-only |
 
 | Situation | What happens | Undone, and what stays uncertain |
 |---|---|---|

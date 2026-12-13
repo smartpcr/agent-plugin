@@ -27,12 +27,21 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 )
 
-// The production path of a linked account: mcp.fleet with an oauth server is
-// refused mcp/authorization-required until a person links it; Link's redirect
-// names the listener's origin, the browser's return goes through the host
-// listener to the /connect/ callback route, and the server is then reached
-// with the linked token. A replayed callback is refused; Unlink revokes.
-func TestLinkedAccountThroughTheHostListener(t *testing.T) {
+// linkedWeb is mcp.fleet with the oauth server "web" behind the host listener,
+// its account linked through the /connect/ callback.
+type linkedWeb struct {
+	root  *cordis.Context
+	svc   tools.Service
+	iss   *fakeoauth.Issuer
+	store *secret.Store
+	gate  *sharing.Gate
+	accts *mcp.Accounts
+	// callback replays the browser's return and answers its status.
+	callback func() int
+}
+
+func linkWeb(t *testing.T) linkedWeb {
+	t.Helper()
 	iss := fakeoauth.New(t, fakeoauth.Options{ClientID: "dsh"})
 	srv := stubmcp.HTTPOAuth(t, stubmcp.Options{}, iss.URL, iss.Valid).HTTP.URL
 	root, svc, _ := promptEnv(t)
@@ -118,10 +127,25 @@ func TestLinkedAccountThroughTheHostListener(t *testing.T) {
 	if a := accts.Accounts(ctx); len(a) != 1 || a[0].Phase != oauth.Linked {
 		t.Fatalf("accounts %+v; want web linked", a)
 	}
+	return linkedWeb{root: root, svc: svc, iss: iss, store: store, gate: gate, accts: accts, callback: get}
+}
+
+// The production path of a linked account: mcp.fleet with an oauth server is
+// refused mcp/authorization-required until a person links it; Link's redirect
+// names the listener's origin, the browser's return goes through the host
+// listener to the /connect/ callback route, and the server is then reached
+// with the linked token. A replayed callback is refused; Unlink revokes.
+func TestLinkedAccountThroughTheHostListener(t *testing.T) {
+	w := linkWeb(t)
+	root, svc, iss, accts, get := w.root, w.svc, w.iss, w.accts, w.callback
+	ctx := context.Background()
 	eventually(t, "the linked server's tools", func() bool { full, _ := declared(t, svc); return slices.Contains(full, "mcp__web__echo") })
-	if res := call(t, svc, &log{}, "mcp__web__echo", `{"text":"linked"}`); res.IsError || !strings.Contains(res.Text, "linked") {
-		t.Fatalf("echo %+v; want the linked server to answer", res)
-	}
+	// The link reconnects the server; a call during that reconnect answers
+	// mcp/server-unavailable, so the answer is awaited.
+	eventually(t, "the linked server's answer", func() bool {
+		res := call(t, svc, &log{}, "mcp__web__echo", `{"text":"linked"}`)
+		return !res.IsError && strings.Contains(res.Text, "linked")
+	})
 	if code := get(); code != http.StatusBadRequest {
 		t.Fatalf("replayed callback answered %d; want 400", code)
 	}
@@ -137,6 +161,45 @@ func TestLinkedAccountThroughTheHostListener(t *testing.T) {
 		s := health(t, root).Servers()
 		return !slices.Contains(full, "mcp__web__echo") && len(s) == 1 && s[0].Err != nil
 	})
+}
+
+// P-37 (4): a linked account is forgotten while MCP sharing is off. The gate
+// withdraws the issuer client, so the revocation is not sent, and the grant
+// and every token are deleted anyway.
+func TestUnlinkWhileSharingIsOff(t *testing.T) {
+	w := linkWeb(t)
+	ctx := context.Background()
+	saved := func() []string {
+		t.Helper()
+		stored, err := w.store.Stored(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for _, r := range stored {
+			if strings.HasPrefix(r.String(), "secret://mcp/web/") {
+				out = append(out, r.String())
+			}
+		}
+		return out
+	}
+	if len(saved()) == 0 {
+		t.Fatal("the linked account saved nothing under secret://mcp/web")
+	}
+	w.gate.Configure(sharing.Config{Kinds: map[sharing.Kind]sharing.Setting{sharing.MCP: {Enabled: false, Endpoint: "127.0.0.1"}}})
+	eventually(t, "the account service without its issuer client", func() bool {
+		a := w.accts.Accounts(ctx)
+		return len(a) == 1 && a[0].Phase == oauth.Unavailable
+	})
+	if err := w.accts.Unlink(ctx, "web"); err != nil {
+		t.Fatalf("unlink while sharing is off = %v; want the grant deleted", err)
+	}
+	if left := saved(); len(left) != 0 {
+		t.Fatalf("unlink left %v", left)
+	}
+	if c := w.iss.Counts(); c.Revocations != 0 {
+		t.Fatalf("issuer counts %+v; want no revocation while sharing is off", c)
+	}
 }
 
 // A server without oauth never waits for the secret store: in a mixed fleet it
