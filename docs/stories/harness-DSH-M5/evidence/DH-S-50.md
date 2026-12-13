@@ -75,8 +75,34 @@ Measurement commands, run once each in this order on the shared Windows lane mac
    `GOWORK=off go -C tools/harness-gate test -count=1 -timeout 30m -p=8 -skip '^(TestBudget|TestStageFailureBeforeReadyReprobesOnce$|TestRepositoryPassesEveryGate$)' ./...`
 3. P-41 (7) self-gate time T:
    `DSH_GATE_SELF=1 GOWORK=off go -C tools/harness-gate test -tags= -count=1 -timeout 120m -skip '^TestRepositoryPassesEveryGate$' ./...`
+4. Guarded-test contract, once with `DSH_GATE_SELF` unset (each test must report `--- SKIP` naming `DSH_GATE_SELF`) and
+   once with `DSH_GATE_SELF=1` (each must report `--- PASS`, none `--- SKIP`):
+   `GOWORK=off go -C tools/harness-gate test -count=1 -v -run '<guarded>' .`, where `<guarded>` is the anchored
+   alternation of the guarded tests below.
 
-The measured table, the plain run's root-package time, T and the resulting `selfTimeout` are added under Results when
-the runs end.
+Tests that call `requireSelfGate(t)` as their first line at `0ae24709`, all guarded by Stage 1.4 (P-41 (3)); found by
+listing the call sites in the root package's `_test.go` files. `TestRequireSelfGateSkipsOutsideTheSelfGate`
+(`selfgate_test.go`) calls it only inside its subtests to test the helper, so it is not a guarded test.
+
+| Test | File | Guarded by |
+| --- | --- | --- |
+| `TestSeededViolationFailsNamedGate` | `gates_test.go` | Stage 1.4 |
+| `TestCoverageMergesChildProcesses` | `gates_test.go` | Stage 1.4 |
+| `TestNoExemptionFileIsHonoured` | `gates_test.go` | Stage 1.4 |
+| `TestLayerTaggedTestsAreExcludedFromDefaultGate` | `gates_test.go` | Stage 1.4 |
+| `TestCrossCompileBuildsSixTargets` | `gates_test.go` | Stage 1.4 |
+| `TestCrossCompileRejectsAHiddenCgoDependency` | `gates_test.go` | Stage 1.4 |
+| `TestModulesGatePassesOnRepository` | `modules_gate_test.go` | Stage 1.4 |
+| `TestModulesGateNamesRM4` | `modules_gate_test.go` | Stage 1.4 |
+| `TestRehearseSnapshotSixArchives` | `rehearse_test.go` | Stage 1.4 |
+| `TestS48RunnerAdmitsItsOwnStageRequirement` | `s48run_test.go` | Stage 1.4 |
+| `TestScenarioGatesRunThePlan` | `scenariorun_test.go` | Stage 1.4 |
+| `TestScenarioGatesS17OrderAndRecordedLeg` | `scenariorun_test.go` | Stage 1.4 |
+| `TestVariantRunS18Handoff` | `scenariorun_test.go` | Stage 1.4 |
+| `TestTraceGateRunsTraceTests` | `tracetests_test.go` | Stage 1.4 |
+| `TestVetGateHonoursTheBaselineOnlyForKnownFindings` | `vetbaseline_test.go` | Stage 1.4 |
+
+The measured times, the plain run's root-package time, T, the resulting `selfTimeout` and the contract outcomes are
+added under Results when the runs end.
 
 ## ClosureRecord
