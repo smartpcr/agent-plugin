@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/go/loader"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/archtest"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/builtin"
@@ -44,7 +45,8 @@ var shipped = []struct {
 }
 
 // ExperimentalProfile is the record of the web profile with every x. item of
-// the catalogue inserted.
+// the catalogue inserted, and every default-off route item (experimentalItems),
+// so P-28's registrar check finds each registrar linked into cmd/dsh composed.
 const ExperimentalProfile = "experimental"
 
 // TestRouteSurface writes one record per shipped profile and one for the
@@ -54,8 +56,12 @@ const ExperimentalProfile = "experimental"
 func TestRouteSurface(t *testing.T) {
 	start := boots.Load()
 	var records []Record
+	composed := map[string]bool{}
 	for _, s := range shipped {
 		names := composedNames(t, s.name, s.bundles)
+		for _, n := range names {
+			composed[n] = true
+		}
 		if !slices.Contains(names, web.Name) {
 			records = append(records, Record{Profile: s.name, Routes: []Route{}, Components: names})
 			continue
@@ -65,14 +71,7 @@ func TestRouteSurface(t *testing.T) {
 		}
 		records = append(records, collect(t, s.name, nil, nil))
 	}
-	var xs []string
-	for _, set := range builtin.Sets() {
-		for _, item := range set {
-			if strings.HasPrefix(item.Name, "x.") {
-				xs = append(xs, item.Name)
-			}
-		}
-	}
+	xs := experimentalItems(builtin.Sets(), composed)
 	var overlays []string
 	if len(xs) > 0 {
 		overlays = []string{writeLayer(t, "experimental.yml", insertLayer(xs...))}
@@ -267,4 +266,40 @@ func writeLayer(t *testing.T, name, yaml string) string {
 		t.Fatal(err)
 	}
 	return file
+}
+
+// experimentalItems returns the items the experimental composition inserts into
+// the web profile: every x. item, and every default-off item (composed by no
+// shipped profile) that injects host.web's routes, so its routes are read, with
+// each default-off item providing another service such a route item injects.
+func experimentalItems(sets [][]catalog.Item, composed map[string]bool) []string {
+	var names []string
+	providers := map[string]string{}
+	var routeItems []catalog.Item
+	for _, set := range sets {
+		for _, item := range set {
+			for _, p := range item.Provides {
+				providers[p] = item.Name
+			}
+			if strings.HasPrefix(item.Name, "x.") {
+				names = append(names, item.Name)
+				continue
+			}
+			if composed[item.Name] || item.Component == nil {
+				continue
+			}
+			if slices.ContainsFunc(item.Component.Inject(), func(d cordis.Dependency) bool { return d.Name == web.Key.Name() }) {
+				routeItems = append(routeItems, item)
+			}
+		}
+	}
+	for _, item := range routeItems {
+		names = append(names, item.Name)
+		for _, d := range item.Component.Inject() {
+			if p, ok := providers[d.Name]; ok && !composed[p] && !slices.Contains(names, p) && !strings.HasPrefix(p, "x.") {
+				names = append(names, p)
+			}
+		}
+	}
+	return names
 }
