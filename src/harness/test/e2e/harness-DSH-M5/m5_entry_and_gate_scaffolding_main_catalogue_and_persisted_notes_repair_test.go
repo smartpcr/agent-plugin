@@ -133,12 +133,14 @@ func m5cnEnv(assign []string) []string {
 	for _, kv := range os.Environ() {
 		k, _, _ := strings.Cut(kv, "=")
 		switch strings.ToUpper(k) {
-		case "GOWORK", "GOFLAGS", "DSH_GATE_SELF":
+		case "GOWORK", "GOFLAGS", "DSH_GATE_SELF", "GOTOOLCHAIN":
 			continue
 		}
 		env = append(env, kv)
 	}
-	return append(append(env, "GOWORK=off"), assign...)
+	// Every go child runs the lane's floor, as win.ps1 and wsl.sh export it;
+	// tools/harness-gate/go.mod alone would select the host's older default.
+	return append(append(env, "GOWORK=off", "GOTOOLCHAIN="+m5cnLaneGo), assign...)
 }
 
 func m5cnExec(dir string, env []string, need time.Duration, name string, args ...string) (m5cnOut, error) {
@@ -379,7 +381,7 @@ func (s *m5cnState) runIn(dir, line string, onLinux bool) (m5cnOut, error) {
 			return p, fmt.Errorf("fail (preflight: linux-wsl): wslpath %s: %v %s", dir, err, p.out)
 		}
 		q := func(a string) string { return "'" + strings.ReplaceAll(a, "'", `'\''`) + "'" }
-		script := "cd " + q(strings.TrimSpace(p.out)) + " && export PATH=/usr/local/go/bin:$PATH && env -u GOFLAGS -u DSH_GATE_SELF GOWORK=off"
+		script := "cd " + q(strings.TrimSpace(p.out)) + " && export PATH=/usr/local/go/bin:$PATH && env -u GOFLAGS -u DSH_GATE_SELF GOWORK=off GOTOOLCHAIN=" + m5cnLaneGo
 		for _, a := range append(assign, argv...) {
 			script += " " + q(a)
 		}
@@ -480,8 +482,15 @@ func (s *m5cnState) replay(dir, line string, why error) (m5cnOut, error) {
 	if got := strings.TrimSpace(text[i+len("sha256: "):]); got != hex.EncodeToString(sum[:]) {
 		return m5cnOut{}, fmt.Errorf("%s: sha256 %s does not seal its bytes (%x)", path, got, sum)
 	}
+	// The recorded output may itself hold these markers (lane-record fixtures),
+	// so the header ends at the first and the output at the last.
 	hdr, rest, ok := strings.Cut(text[:i], "--- output ---\n")
-	out, _, ok2 := strings.Cut(rest, "--- end of output ---\n")
+	j := strings.LastIndex(rest, "--- end of output ---\n")
+	ok2 := j >= 0 && j+len("--- end of output ---\n") == len(rest)
+	out := ""
+	if ok2 {
+		out = rest[:j]
+	}
 	if !ok || !ok2 {
 		return m5cnOut{}, fmt.Errorf("%s: no output section", path)
 	}
