@@ -42,8 +42,15 @@ export default class Composer extends HTMLElement {
     document.addEventListener('visibilitychange', this.onHide);
     window.addEventListener('pagehide', this.onLeave);
     this.restore();
-    this.dataset.ready = 'yes';
-    this.mount(form);
+    // Ready for input (data-ready, what a driver waits for) only once the
+    // editor is laid, or cannot be: laying it puts a box of another height in
+    // the textarea's place, so everything under it in the form moves, Send
+    // too. A click aimed at Send before that would land where it no longer is.
+    this.mount(form).finally(() => {
+      if (this.form !== form) return;
+      this.laid = true;
+      if (!this.sending) this.dataset.ready = 'yes';
+    });
   }
 
   // mount lays the Lexical editor (DH-ADR-21) over the form's textarea, which
@@ -74,6 +81,8 @@ export default class Composer extends HTMLElement {
     if (this.editor) this.editor.close();
     this.editor = null;
     this.form = null;
+    this.laid = false;
+    delete this.dataset.ready;
   }
 
   // keep records the latest edit: the text, the host revision it was made
@@ -148,7 +157,7 @@ export default class Composer extends HTMLElement {
       if (own && this.unsynced) {
         // The revision is still unknown: nothing is sent, the text stays.
         this.say('unsynced');
-        this.dataset.ready = 'yes';
+        if (this.laid) this.dataset.ready = 'yes';
         return;
       }
       let r;
