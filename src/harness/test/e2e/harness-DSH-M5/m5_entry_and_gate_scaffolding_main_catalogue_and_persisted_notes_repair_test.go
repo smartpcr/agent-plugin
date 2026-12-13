@@ -43,8 +43,8 @@ const (
 	m5cnP46Win   = "win-e3ae6ff-20261212T0051Z.txt"
 )
 
-// m5cnP49 is P-49 part 2's tree check: outside lane records and plan text the
-// head's tree must equal the final evidence commit's.
+// m5cnP49 holds P-49 part 2's exclusions (lane records and plan text), which
+// P-51 part 2's review-fix check reuses.
 var m5cnP49 = []string{".", ":(exclude)" + m5cnRuns,
 	":(exclude)docs/stories/harness-DSH-M5/implementation-plan.md",
 	":(exclude)docs/stories/harness-DSH-M5/architecture.md",
@@ -109,6 +109,7 @@ type m5cnState struct {
 	block   string
 	lr      struct{ dir, lock, marker, log string }
 	lrOut   m5cnOut
+	cond    error
 }
 
 func (s *m5cnState) tracef(format string, a ...any) { fmt.Printf("    | "+format+"\n", a...) }
@@ -769,27 +770,6 @@ func (s *m5cnState) everyBaseTestOnHead() error {
 	return nil
 }
 
-func (s *m5cnState) listsOnlyTestFilesAnd(line, kind, extra string) error {
-	files, err := s.gitLines(line)
-	if err != nil {
-		return err
-	}
-	dirs := map[string]bool{}
-	if _, after, ok := strings.Cut(line, " -- "); ok {
-		for _, d := range strings.Fields(after) {
-			dirs[d] = true
-		}
-	}
-	for _, f := range files {
-		dir := f[:max(strings.LastIndex(f, "/"), 0)]
-		if f != extra && !(dirs[dir] && strings.HasSuffix(f, kind)) {
-			return fmt.Errorf("%s is neither a %s file directly in %v nor %s", f, kind, dirs, extra)
-		}
-	}
-	s.tracef("%d files: %v", len(files), files)
-	return nil
-}
-
 func (s *m5cnState) hunksInsideFunc(line, fn string) error {
 	path := line[strings.LastIndex(line, " ")+1:]
 	b, err := os.ReadFile(filepath.Join(s.tree, filepath.FromSlash(path)))
@@ -1089,17 +1069,6 @@ func (s *m5cnState) recordEnds(name, want string) error {
 	return nil
 }
 
-func (s *m5cnState) p49TreeCheck(rev string) error {
-	out, err := m5cnGit(s.tree, append([]string{"diff", "--name-only", rev, "HEAD", "--"}, m5cnP49...)...)
-	if err != nil {
-		return err
-	}
-	if out != "" {
-		return fmt.Errorf("P-49 part 2: the tree at HEAD differs from %s outside lane records and plan text:\n%s", rev, out)
-	}
-	return nil
-}
-
 func (s *m5cnState) absentFromTree(path string) error {
 	if _, err := os.Stat(filepath.Join(s.tree, filepath.FromSlash(path))); err == nil {
 		return fmt.Errorf("%s exists in the tree", path)
@@ -1123,6 +1092,197 @@ func (s *m5cnState) holdsTheLine(line, want string) error {
 	}
 	return fmt.Errorf("%s holds no line %q", line, want)
 }
+
+// P-51: the review fix 1807d9cc made after the final evidence commit.
+
+var (
+	m5cnReviewFix      = []string{"tools/harness-gate/README.md", "tools/harness-gate/lanediag.go", "tools/harness-gate/lanediag_test.go"}
+	m5cnReviewFixRuns  = []string{"GOWORK=off go -C tools/harness-gate test -count=1 -run '^TestLanediag' .", "GOWORK=off go -C tools/harness-gate run . lanediag --check --out ../../docs/stories/harness-DSH-M1/evidence/runs"}
+	m5cnReviewFixBlock = "Review fix (P-51)"
+)
+
+// reviewFixCheck is P-51 part 2's check: P-49 part 2's exclusions, from the
+// final evidence commit to the PR head, both named by SHA.
+func (s *m5cnState) reviewFixCheck() (m5cnOut, error) {
+	args := append([]string{"diff", "--name-only", m5cnEvidence, m5cnPRHead, "--"}, m5cnP49...)
+	out, err := m5cnGit(s.tree, args...)
+	return m5cnOut{cmd: "git " + strings.Join(args, " "), out: out}, err
+}
+
+func (s *m5cnState) reviewFixCheckRuns() (err error) {
+	s.last, err = s.reviewFixCheck()
+	s.tracef("%s", s.last.cmd)
+	return err
+}
+
+func (s *m5cnState) itPrintsExactly(a, b, c string) error {
+	got, want := m5cnLines(s.last.out), []string{a, b, c}
+	sort.Strings(got)
+	sort.Strings(want)
+	if s.last.code != 0 || strings.Join(got, "\n") != strings.Join(want, "\n") {
+		return fmt.Errorf("%s exited %d and printed %q, want exactly %q", s.last.cmd, s.last.code, got, want)
+	}
+	s.tracef("prints %v", got)
+	return nil
+}
+
+func (s *m5cnState) itPrintsNothingOrOnly(only string) error {
+	got := m5cnLines(s.last.out)
+	if s.last.code != 0 || len(got) > 1 || (len(got) == 1 && got[0] != only) {
+		return fmt.Errorf("%s exited %d and printed:\n%s", s.last.cmd, s.last.code, s.last.out)
+	}
+	s.tracef("prints %q", got)
+	return nil
+}
+
+func m5cnPlusLines(diff string) map[string]bool {
+	set := map[string]bool{}
+	for _, l := range m5cnLines(diff) {
+		if strings.HasPrefix(l, "+") && !strings.HasPrefix(l, "+++ ") {
+			set[l] = true
+		}
+	}
+	return set
+}
+
+func (s *m5cnState) noPlusLinesOf(line, other string) error {
+	a, err := s.runIn(s.tree, line, false)
+	if err == nil && a.code != 0 {
+		err = fmt.Errorf("%s exited %d: %s", a.cmd, a.code, a.out)
+	}
+	if err != nil {
+		return err
+	}
+	b, err := s.runIn(s.tree, other, false)
+	if err == nil && b.code != 0 {
+		err = fmt.Errorf("%s exited %d: %s", b.cmd, b.code, b.out)
+	}
+	if err != nil {
+		return err
+	}
+	mine, theirs := m5cnPlusLines(a.out), m5cnPlusLines(b.out)
+	var shared []string
+	for l := range theirs {
+		if mine[l] {
+			shared = append(shared, l)
+		}
+	}
+	s.tracef("%d added lines on HEAD, %d in the operator's commit, %d shared", len(mine), len(theirs), len(shared))
+	if len(shared) > 0 {
+		sort.Strings(shared)
+		return fmt.Errorf("%s holds %d of the operator's added lines:\n%s", line, len(shared), strings.Join(shared, "\n"))
+	}
+	return nil
+}
+
+func (s *m5cnState) listsOnlyTestFilesAndUnder(line, kind, extra, kind2, dir string) error {
+	files, err := s.gitLines(line)
+	if err != nil {
+		return err
+	}
+	dirs := map[string]bool{}
+	if _, after, ok := strings.Cut(line, " -- "); ok {
+		for _, d := range strings.Fields(after) {
+			dirs[d] = true
+		}
+	}
+	n := 0
+	for _, f := range files {
+		parent := f[:max(strings.LastIndex(f, "/"), 0)]
+		under := strings.HasPrefix(f, dir) && f[strings.LastIndex(f, "/")+1:] == kind2
+		if under {
+			n++
+		}
+		if f != extra && !(dirs[parent] && strings.HasSuffix(f, kind)) && !under {
+			return fmt.Errorf("%s is neither a %s file directly in %v, nor %s, nor a %s file under %s", f, kind, dirs, extra, kind2, dir)
+		}
+	}
+	s.tracef("%d files, %d %s files under %s: %v", len(files), n, kind2, dir, files)
+	return nil
+}
+
+func (s *m5cnState) onlyChangedLines(line, minus, plus string) error {
+	lines, err := s.gitLines(line)
+	if err != nil {
+		return err
+	}
+	n := 0
+	for _, l := range lines {
+		switch {
+		case strings.HasPrefix(l, "diff "), strings.HasPrefix(l, "index "), strings.HasPrefix(l, "--- "),
+			strings.HasPrefix(l, "+++ "), strings.HasPrefix(l, "@@"):
+		case strings.HasPrefix(l, "+") || strings.HasPrefix(l, "-"):
+			if l != minus && l != plus {
+				return fmt.Errorf("%s adds or removes %q", line, l)
+			}
+			n++
+		}
+	}
+	s.tracef("%d changed lines, each %q or %q", n, minus, plus)
+	return nil
+}
+
+// headCondition is P-51 part 1's head condition: the Review fix (P-51) block is
+// in PR #680's description, both its runs exit 0, and the review-fix check
+// prints exactly the three paths.
+func (s *m5cnState) headCondition(rev string) error {
+	if !strings.HasPrefix(m5cnPRHead, rev) {
+		return fmt.Errorf("%s is not the PR head %s", rev, m5cnPRHead)
+	}
+	pr, err := m5cnPRBody()
+	if err != nil {
+		return err
+	}
+	if pr.head != m5cnPRHead {
+		return fmt.Errorf("PR #%s's head is %s, not %s", m5cnPR, pr.head, m5cnPRHead)
+	}
+	if err := s.blockRead(m5cnReviewFixBlock); err != nil {
+		return err
+	}
+	if !strings.Contains(s.block, m5cnPRHead) {
+		return fmt.Errorf("the %q block does not name %s", m5cnReviewFixBlock, m5cnPRHead)
+	}
+	lines := m5cnLines(s.block)
+	for _, want := range m5cnReviewFixRuns {
+		exit := ""
+		for i, l := range lines {
+			if strings.TrimSpace(l) != "command: "+want {
+				continue
+			}
+			for _, k := range lines[i+1:] {
+				k = strings.TrimSpace(k)
+				if strings.HasPrefix(k, "command: ") {
+					break
+				}
+				if v, ok := strings.CutPrefix(k, "exit: "); ok {
+					exit = v
+					break
+				}
+			}
+		}
+		s.tracef("block: %s -> exit %q", want, exit)
+		if exit != "0" {
+			return fmt.Errorf("the %q block shows %q exit %q, want 0", m5cnReviewFixBlock, want, exit)
+		}
+	}
+	for _, p := range m5cnReviewFix {
+		if !strings.Contains(s.block, p) {
+			return fmt.Errorf("the %q block does not show the review-fix check's path %s", m5cnReviewFixBlock, p)
+		}
+	}
+	if err := s.reviewFixCheckRuns(); err != nil {
+		return err
+	}
+	return s.itPrintsExactly(m5cnReviewFix[0], m5cnReviewFix[1], m5cnReviewFix[2])
+}
+
+func (s *m5cnState) headConditionChecked(rev string) error {
+	s.cond = s.headCondition(rev)
+	s.tracef("head condition for %s: %v", rev, s.cond)
+	return nil
+}
+
+func (s *m5cnState) headConditionHolds() error { return s.cond }
 
 // Lane-file grouping (P-44 (7)).
 
@@ -1742,7 +1902,8 @@ func InitializeScenario_m5_entry_and_gate_scaffolding_main_catalogue_and_persist
 	ctx.Step(`^"([^"]+)" exists with no "([^"]+)" line$`, s.existsWithNoLine)
 	ctx.Step(`^"([^"]+)" sits directly above "([^"]+)" under "([^"]+)"$`, s.sitsDirectlyAbove)
 	ctx.Step(`^every test name listed on the merge base is listed on the head$`, s.everyBaseTestOnHead)
-	ctx.Step("^`([^`]+)` lists only \"([^\"]+)\" files directly in those directories and \"([^\"]+)\"$", s.listsOnlyTestFilesAnd)
+	ctx.Step("^`([^`]+)` lists only \"([^\"]+)\" files directly in those directories, \"([^\"]+)\" and \"([^\"]+)\" files under \"([^\"]+)\"$", s.listsOnlyTestFilesAndUnder)
+	ctx.Step("^`([^`]+)` holds no added or removed line other than \"([^\"]+)\" and \"([^\"]+)\"$", s.onlyChangedLines)
 	ctx.Step("^every hunk of `([^`]+)` falls inside \"([^\"]+)\" or its doc comment$", s.hunksInsideFunc)
 
 	ctx.Step(`^this stage's committed "([^"]+)" record of its final evidence commit$`, s.committedRecord)
@@ -1761,7 +1922,13 @@ func InitializeScenario_m5_entry_and_gate_scaffolding_main_catalogue_and_persist
 	ctx.Step(`^its "([^"]+)" and "([^"]+)" gate failures name only "([^"]+)"$`, s.twoGatesFailOnly)
 	ctx.Step(`^its "([^"]+)" gate failure names only "([^"]+)"$`, s.gateFailsOnly)
 	ctx.Step(`^the committed "([^"]+)" record ends "([^"]+)"$`, s.recordEnds)
-	ctx.Step(`^P-49 part 2's tree check against "([^"]+)" prints nothing$`, s.p49TreeCheck)
+	ctx.Step(`^P-51 part 1's head condition holds for the PR head "([^"]+)"$`, s.headCondition)
+	ctx.Step(`^P-51 part 1's head condition is checked for the PR head "([^"]+)"$`, s.headConditionChecked)
+	ctx.Step(`^the head condition holds$`, s.headConditionHolds)
+	ctx.Step(`^P-51 part 2's review-fix check runs$`, s.reviewFixCheckRuns)
+	ctx.Step(`^it prints exactly "([^"]+)", "([^"]+)" and "([^"]+)"$`, s.itPrintsExactly)
+	ctx.Step(`^it prints nothing or only "([^"]+)"$`, s.itPrintsNothingOrOnly)
+	ctx.Step("^in that case `([^`]+)` holds none of the \"\\+\" lines of `([^`]+)`$", s.noPlusLinesOf)
 	ctx.Step(`^"([^"]+)" is absent from the tree$`, s.absentFromTree)
 	ctx.Step("^`([^`]+)` holds the line \"(.+)\"$", s.holdsTheLine)
 

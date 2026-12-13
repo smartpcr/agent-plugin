@@ -136,7 +136,8 @@ Feature: Main Catalogue and Persisted Notes Repair (Stage 1.4)
     Then every test name listed on the merge base is listed on the head
     When `GOWORK=off go -C tools/harness-gate test -list .* .` runs on both
     Then every test name listed on the merge base is listed on the head
-    And `git diff --name-only origin/main...HEAD -- src/harness/internal/archtest src/harness/internal/cli` lists only "_test.go" files directly in those directories and "src/harness/internal/cli/admin.go"
+    And `git diff --name-only origin/main...HEAD -- src/harness/internal/archtest src/harness/internal/cli` lists only "_test.go" files directly in those directories, "src/harness/internal/cli/admin.go" and "go.mod" files under "src/harness/internal/archtest/testdata/"
+    And `git diff -U0 origin/main...HEAD -- src/harness/internal/archtest/testdata` holds no added or removed line other than "-go 1.27.4" and "+go 1.27.5"
 
   @service-go-toolchain
   Scenario: An admin command writes nothing after it returns
@@ -302,14 +303,16 @@ Feature: Main Catalogue and Persisted Notes Repair (Stage 1.4)
     When the "Accepted failures (P-45, P-46)" block of the description is read
     Then the block shows "TestPersistentTimeoutInterruptsAndKeepsTheShell" run alone on "e3ae6ff8" with "-count=3" and 3 passes out of 3
     And the block shows "TestBudgetStoreAppend" run alone on "e3ae6ff8" with "-count=3" and 3 passes out of 3
-    And P-49 part 2's tree check against "e3ae6ff8" prints nothing
+    And P-51 part 1's head condition holds for the PR head "1807d9cc"
 
   @service-repo-files
   Scenario: The operator's commit is off this stage's branch
     Given this stage's branch head
     When `git diff --name-only 7f7840a4 HEAD -- $(git diff --name-only 7f7840a4 52cbb5cc)` runs
-    Then it prints nothing
-    And P-49 part 2's tree check against "e3ae6ff8" prints nothing
+    Then it prints nothing or only "tools/harness-gate/README.md"
+    And in that case `git diff 7f7840a4 HEAD -- tools/harness-gate/README.md` holds none of the "+" lines of `git diff 7f7840a4 52cbb5cc -- tools/harness-gate/README.md`
+    When P-51 part 2's review-fix check runs
+    Then it prints exactly "tools/harness-gate/README.md", "tools/harness-gate/lanediag.go" and "tools/harness-gate/lanediag_test.go"
     And "src/harness/internal/ui/feedbackui/testdata/form.golden" is absent from the tree
     And `git log --format=%s 52cbb5cc..HEAD` holds the line "Revert "fix test gate""
 
@@ -326,4 +329,5 @@ Feature: Main Catalogue and Persisted Notes Repair (Stage 1.4)
     And the block holds "exit: 0"
     And the block holds "panic-lines: 0"
     And `git diff --name-only origin/main...HEAD -- src/harness/internal/wire` prints nothing
-    And P-49 part 2's tree check against "e3ae6ff8" prints nothing
+    When P-51 part 1's head condition is checked for the PR head "1807d9cc"
+    Then the head condition holds
