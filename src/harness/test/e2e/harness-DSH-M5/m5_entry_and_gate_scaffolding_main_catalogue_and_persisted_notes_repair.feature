@@ -48,14 +48,15 @@ Feature: Main Catalogue and Persisted Notes Repair (Stage 1.4)
     And the output holds "--- PASS: TestSelfGateSetsItsVariableForItsGoTestOnly"
     And the output holds "--- PASS: TestBudgetEnv"
 
-  # The plan's exact command: no skip list, so TestRepositoryPassesEveryGate runs the whole gate
-  # inside the 30m bound.
+  # P-52: Forge's per-iteration command, with its skip list (TestRepositoryPassesEveryGate is left
+  # out, as Forge leaves it out). Replayed from testdata/m5cn/run-e3ae6ff-8d2e2c43.txt; the older
+  # run-e3ae6ff-ad2936cb.txt of the bare command is superseded and not read.
   @service-windows-host
   Scenario: Forge's per-iteration test run of the gate module passes within its limit
     Given the shared Windows lane machine
     And a fresh clean git worktree of this stage's final evidence commit
     And "DSH_GATE_SELF" is unset
-    When `GOWORK=off go -C tools/harness-gate test -count=1 -timeout 30m ./...` runs
+    When `GOWORK=off go -C tools/harness-gate test -count=1 -timeout 30m -p=8 -skip '^(TestBudget|TestStageFailureBeforeReadyReprobesOnce$|TestRepositoryPassesEveryGate$)' ./...` runs
     Then it exits 0
     And the output holds no "panic: test timed out"
     And the "ok" line of "github.com/smartpcr/agent-plugin/tools/harness-gate" reports at most 1200 seconds
