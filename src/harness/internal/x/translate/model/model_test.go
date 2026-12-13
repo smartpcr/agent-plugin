@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"iter"
+	"slices"
 	"strings"
 	"testing"
 
@@ -198,6 +199,62 @@ func TestRequestCommittedBeforeDispatchOutcomePersisted(t *testing.T) {
 	}
 	if u := msgs[1].Blocks()[0].Text.Text; u != "Second paragraph." {
 		t.Errorf("dispatched user text %q", u)
+	}
+}
+
+// A session nobody holds is translated by the model provider: the request is
+// committed by a maintenance append before dispatch, the model request is
+// rebuilt from it, its outcome follows, and no session is made live (U-K2-13).
+//
+//dsh:test DH-T-XMISC-2
+func TestAFreeSessionIsTranslatedFromItsCommittedRequest(t *testing.T) {
+	path := temphome.New(t).DB()
+	scripted := tkmodel.NewScripted(t, tkmodel.Answer("段落。"))
+	var id session.ID
+	committed := false
+	p := boot(t, path, probe{inner: scripted, check: func() {
+		for _, rec := range must(sqliteReader(t, path, id)) {
+			committed = committed || rec.Type == translate.RequestType.Name()
+		}
+	}})
+	defer p.stop()
+	h := must(p.svc.Create(bg, nil, session.CreateOptions{Scope: scope.Key{}}))
+	id = h.ID()
+	asst := must(vocab.RestoreMessage("a1", vocab.RoleAssistant, nil, vocab.ReasoningBlock("A paragraph.", "", false)))
+	rs := must(h.AppendGroup(bg, []event.Draft{
+		must(event.RequestHeader.Draft(event.RequestHeaderPayload{Route: route})),
+		must(event.AssistantMessage.Draft(event.Append(), event.AssistantMessagePayload{Message: asst})),
+	}))
+	must(h.Flush(bg))
+	if err := h.Close(bg); err != nil {
+		t.Fatal(err)
+	}
+	f := translate.Fragment{Seq: rs[1].Seq}
+	sp := must(translate.ParseSpec(model.ID, "", "zh"))
+	if got, err := p.tr.TranslateIn(bg, p.svc, id, f, sp); err != nil || got != "段落。" {
+		t.Fatalf("TranslateIn = %q, %v", got, err)
+	}
+	if !committed {
+		t.Error("the request was not committed when the model was called")
+	}
+	if n := len(p.svc.Live()); n != 0 {
+		t.Errorf("%d sessions made live", n)
+	}
+	at := scripted.Attempts()
+	if len(at) != 1 {
+		t.Fatalf("%d attempts, want 1", len(at))
+	}
+	if msgs := must(at[0].Request.Messages()); len(msgs) != 2 || msgs[1].Blocks()[0].Text.Text != "A paragraph." {
+		t.Errorf("the rebuilt request sent %d messages", len(msgs))
+	}
+	var order []string
+	for _, rec := range must(sqliteReader(t, path, id)) {
+		if rec.Type == translate.RequestType.Name() || rec.Type == translate.OutcomeType.Name() {
+			order = append(order, rec.Type)
+		}
+	}
+	if !slices.Equal(order, []string{translate.RequestType.Name(), translate.OutcomeType.Name()}) {
+		t.Errorf("the log holds %q, want the request then its outcome", order)
 	}
 }
 

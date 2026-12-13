@@ -32,12 +32,14 @@ import (
 // When (1) a prompt produces English reasoning and its block is translated
 // through translate.view's routes; (2) the viewer switches to the original and
 // back; (3) the block is drawn again; (4) a second turn leaves one block
-// untranslated, the host is stopped and started, and both blocks are drawn
-// without the session being resumed,
+// untranslated, the host is stopped and started, both blocks are drawn
+// without the session being resumed, and the second is then translated,
 // Then (1) each paragraph has exactly one translation/request, holding the
 // instruction and that paragraph only, committed before its translation/outcome,
 // and no assistant/message changed; (2) and (3) add no request; (4) the saved
-// translation shows and the untranslated block says it is not writable.
+// translation shows, the untranslated block is offered for translation, and
+// translating it in the session nobody drives (U-K2-13) files its requests
+// before their outcomes and changes no assistant/message.
 //
 // Preflight (TEC-3): one tiny completion on the route on a home of its own; a
 // failure is the row's reason "preflight: service:model-route-claude-code: ...".
@@ -120,11 +122,30 @@ func TestModelTranslatesReasoning(t *testing.T) {
 		if d := xmiscBlock(e, http.MethodGet, first, ""); d.State != "translated" {
 			t.Errorf("(4) the translated block drew %+v after the restart, want translated", d)
 		}
-		if d := xmiscBlock(e, http.MethodGet, second, ""); d.State != "unwritable" || !strings.Contains(d.HTML, "not open for writing") {
-			t.Errorf("(4) the untranslated block drew %+v, want unwritable naming the reason", d)
+		if d := xmiscBlock(e, http.MethodGet, second, ""); d.State != "idle" || d.Show != "original" {
+			t.Errorf("(4) the untranslated block drew %+v, want idle showing the original", d)
 		}
-		if n := len(xmiscRequests(t, storedHistory(t, s, s.Home, e.session), first)); n != len(reqs) {
+		idle := storedHistory(t, s, s.Home, e.session)
+		if n := len(xmiscRequests(t, idle, first)); n != len(reqs) {
 			t.Errorf("(4) drawing after the restart made %d requests, want none", n-len(reqs))
+		}
+		if n := len(xmiscRequests(t, idle, second)); n != 0 {
+			t.Errorf("(4) drawing the untranslated block made %d requests, want none", n)
+		}
+		if d := xmiscBlock(e, http.MethodPost, second, "translation"); d.State != "translated" || d.Show != "translation" {
+			t.Errorf("(4) translating block %v in the idle session drew %+v, want translated and shown", second, d)
+		}
+		last := storedHistory(t, s, s.Home, e.session)
+		for _, r := range xmiscRequests(t, last, second) {
+			if r.outcome == 0 || r.outcome < r.seq || r.result != "ok" {
+				t.Errorf("(4) request %d settled %q at %d, want ok after it", r.seq, r.result, r.outcome)
+			}
+		}
+		if len(xmiscRequests(t, last, second)) == 0 {
+			t.Errorf("(4) no translation/request for block %v", second)
+		}
+		if xmiscMessages(idle) != xmiscMessages(last) {
+			t.Error("(4) translating the idle session changed an assistant/message")
 		}
 		t.Logf("evidence: session %s, block %v, %d requests", e.session, first, len(reqs))
 	})
@@ -314,7 +335,7 @@ func xmiscCleanup(t *testing.T, s *scenario.S, session string, files ...string) 
 }
 
 // xmiscRestart starts the web host again on s's home with layers and env and
-// signs in, opening no session: a session it did not resume stays unwritable.
+// signs in, opening no session: a session it did not resume is not live here.
 func xmiscRestart(t *testing.T, s *scenario.S, env []string, layers ...string) (*dshHost, *storageClient) {
 	t.Helper()
 	args := []string{"--home", s.Home}

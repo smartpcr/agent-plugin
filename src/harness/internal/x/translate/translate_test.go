@@ -2,6 +2,7 @@ package translate_test
 
 import (
 	"context"
+	"errors"
 	"runtime"
 	"slices"
 	"sync"
@@ -159,6 +160,118 @@ func TestOneIdentitySharesOneAttempt(t *testing.T) {
 	if reqs, outs := outcomes(t, h); reqs != 3 || len(outs) != 3 {
 		t.Errorf("%d requests and %d outcomes, want 3 each", reqs, len(outs))
 	}
+}
+
+// A session nobody holds is translated by maintenance appends, request before
+// outcome, with no agent made live; one another process holds is refused with
+// session/held-elsewhere before anything is logged or sent (U-K2-13).
+//
+//dsh:test DH-T-XMISC-2
+func TestAFreeSessionIsTranslatedAndAHeldOneRefused(t *testing.T) {
+	root := cordis.New()
+	t.Cleanup(root.Dispose)
+	st := memstore.New()
+	reg := views.New()
+	s := must(translate.New(reg, translate.Config{}))
+	t.Cleanup(s.Close)
+	f := &fake{}
+	must(s.Registry().Register(f))
+	here := session.NewService(root, st, session.Config{Folder: reg})
+	h := must(here.Create(bg, nil, session.CreateOptions{Scope: scope.Key{}}))
+	m := must(vocab.RestoreMessage("a1", vocab.RoleAssistant, nil, vocab.ReasoningBlock("Hello.", "", false)))
+	seq := must(h.Append(bg, must(event.AssistantMessage.Draft(event.Append(), event.AssistantMessagePayload{Message: m})))).Seq
+	must(h.Flush(bg))
+	id := h.ID()
+	sp := must(translate.ParseSpec("fake", "", "fr"))
+	frag := translate.Fragment{Seq: seq}
+
+	other := session.NewService(root, st, session.Config{Folder: reg})
+	if _, err := s.TranslateIn(bg, other, id, frag, sp); !errors.Is(err, session.ErrHeldElsewhere) {
+		t.Fatalf("TranslateIn on a session another service holds = %v, want held-elsewhere", err)
+	}
+	if reqs, _ := outcomes(t, h); reqs != 0 || f.sends.Load() != 0 {
+		t.Fatalf("a held session: %d requests logged, %d sent", reqs, f.sends.Load())
+	}
+
+	if err := h.Close(bg); err != nil {
+		t.Fatal(err)
+	}
+	if got := must(s.TranslateIn(bg, other, id, frag, sp)); got != "[Hello.]" || f.sends.Load() != 1 {
+		t.Fatalf("TranslateIn on a free session = %q after %d sends", got, f.sends.Load())
+	}
+	if n := len(other.Live()) + len(here.Live()); n != 0 {
+		t.Errorf("translating a free session made %d sessions live", n)
+	}
+	rs, done := must2(other.OpenRead(bg, id))
+	defer done()
+	var order []string
+	for _, ev := range must(rs.Read(bg, 0, 0)) {
+		if _, err := translate.RequestType.As(ev); err == nil {
+			order = append(order, "request")
+		}
+		if o, err := translate.OutcomeType.As(ev); err == nil {
+			order = append(order, string(o.Outcome))
+		}
+	}
+	if !slices.Equal(order, []string{"request", string(translate.OutcomeOK)}) {
+		t.Errorf("the free session's log holds %q, want the request then its ok outcome", order)
+	}
+	if again := must(s.TranslateIn(bg, other, id, frag, sp)); again != "[Hello.]" || f.sends.Load() != 1 {
+		t.Errorf("the saved result was sent again: %q, %d sends", again, f.sends.Load())
+	}
+}
+
+// gated is fake behind a switch that can turn off.
+type gated struct {
+	*fake
+	off atomic.Bool
+}
+
+func (g *gated) Available(context.Context) (bool, string) {
+	if g.off.Load() {
+		return false, "off"
+	}
+	return true, ""
+}
+
+// A saved result is returned after the provider turns off, with no request and
+// no send; a paragraph not saved is refused unavailable and nothing is logged.
+//
+//dsh:test DH-T-XMISC-2
+func TestASavedResultIsReturnedWhileTheProviderIsOff(t *testing.T) {
+	root := cordis.New()
+	t.Cleanup(root.Dispose)
+	reg := views.New()
+	s := must(translate.New(reg, translate.Config{}))
+	t.Cleanup(s.Close)
+	g := &gated{fake: &fake{}}
+	must(s.Registry().Register(g))
+	h := must(session.NewService(root, memstore.New(), session.Config{Folder: reg}).Create(bg, nil, session.CreateOptions{Scope: scope.Key{}}))
+	t.Cleanup(func() { _ = h.Close(bg) })
+	m := must(vocab.RestoreMessage("a1", vocab.RoleAssistant, nil, vocab.ReasoningBlock("One.\n\nTwo.", "", false)))
+	seq := must(h.Append(bg, must(event.AssistantMessage.Draft(event.Append(), event.AssistantMessagePayload{Message: m})))).Seq
+	must(h.Flush(bg))
+	sp := must(translate.ParseSpec("fake", "", "fr"))
+	if got := must(s.Translate(bg, h, translate.Fragment{Seq: seq}, sp)); got != "[One.]" {
+		t.Fatalf("Translate = %q", got)
+	}
+	g.off.Store(true)
+	if got := must(s.Translate(bg, h, translate.Fragment{Seq: seq}, sp)); got != "[One.]" || g.sends.Load() != 1 {
+		t.Errorf("the saved result with the provider off = %q after %d sends", got, g.sends.Load())
+	}
+	if _, err := s.Translate(bg, h, translate.Fragment{Seq: seq, Para: 1}, sp); herr.Kind(err) != translate.CodeUnavailable {
+		t.Errorf("an unsaved paragraph with the provider off = %v, want unavailable", err)
+	}
+	if reqs, outs := outcomes(t, h); reqs != 1 || len(outs) != 1 || g.sends.Load() != 1 {
+		t.Errorf("%d requests, %d outcomes, %d sends; want 1 each", reqs, len(outs), g.sends.Load())
+	}
+}
+
+func must2[A, B any](a A, b B, err error) (A, B) {
+	if err != nil {
+		panic(err)
+	}
+	return a, b
 }
 
 // A request the host died before settling is settled interrupted by the next

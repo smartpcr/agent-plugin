@@ -177,7 +177,7 @@
   "translate.failed": "翻译失败（%s）。",
   "translate.translating": "正在翻译…",
   "translate.translated": "由 %s 翻译。",
-  "translate.unwritable": "此会话未在此处以可写方式打开，无法翻译。",
+  "translate.unwritable": "另一个 dsh 进程持有此会话，无法在此翻译。",
   "translate.idle": "尚未翻译。",
   "translate.view-original": "查看原文",
   "translate.view-translation": "查看译文",

@@ -33,6 +33,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/prefs"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/shell"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/transcript"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/translate"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/translate/view"
 )
@@ -216,24 +217,72 @@ func TestFailedOffersRetry(t *testing.T) {
 	}
 }
 
-// TestUnavailableAndUnwritable: a provider that is off says why; a session
-// this host does not hold for writing is read from the store and sends nothing.
-func TestUnavailableAndUnwritable(t *testing.T) {
+// TestUnavailableKeepsSavedResults: a provider that is off says why, before a
+// change and after one it refused, which is unavailable rather than failed and
+// sends nothing; a translation saved before the switch went off still shows,
+// and switching back to it sends nothing.
+func TestUnavailableKeepsSavedResults(t *testing.T) {
 	f := &fake{}
 	f.off.Store(true)
 	r := setup(t, "fake", f)
 	if b := r.draw(t, owner, nil); b.State != view.StateUnavailable || !strings.Contains(b.Status, "sender off") || b.Switch != "" {
 		t.Fatalf("off: %+v", b)
 	}
+	err := r.v.Change(bg, en, owner, r.h.ID(), r.seq, 0, view.ShowTranslation)
+	if herr.Kind(err) != translate.CodeUnavailable {
+		t.Fatalf("a change with the provider off = %v, want unavailable", err)
+	}
+	if b := r.draw(t, owner, err); b.State != view.StateUnavailable || b.Retry || !strings.Contains(b.Status, "sender off") || f.sends.Load() != 0 {
+		t.Fatalf("refused: %+v, sends %d", b, f.sends.Load())
+	}
 	f.off.Store(false)
+	if err := r.v.Change(bg, en, owner, r.h.ID(), r.seq, 0, view.ShowTranslation); err != nil {
+		t.Fatal(err)
+	}
+	f.off.Store(true)
+	for _, action := range []string{view.ShowOriginal, view.ShowTranslation} {
+		if err := r.v.Change(bg, en, owner, r.h.ID(), r.seq, 0, action); err != nil {
+			t.Fatalf("%s with the provider off: %v", action, err)
+		}
+	}
+	if b := r.draw(t, owner, nil); b.State != view.StateTranslated || b.Show != view.ShowTranslation || f.sends.Load() != 2 {
+		t.Fatalf("saved, provider off: %+v, sends %d", b, f.sends.Load())
+	}
+}
+
+// TestIdleSessionIsTranslated: a session nobody holds is offered and
+// translated (U-K2-13) without being made live; while another process holds
+// it, a change is refused as not writable here and sends nothing.
+func TestIdleSessionIsTranslated(t *testing.T) {
+	f := &fake{}
+	r := setup(t, "fake", f)
 	if err := r.h.Close(bg); err != nil {
+		t.Fatal(err)
+	}
+	if b := r.draw(t, owner, nil); b.State != view.StateIdle || b.Action != view.ShowTranslation || b.Switch == "" {
+		t.Fatalf("idle session: %+v", b)
+	}
+	other := cordis.New()
+	defer other.Dispose()
+	held, _, err := session.NewService(other, r.st, session.Config{}).Open(bg, nil, r.h.ID(), session.OpenOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = r.v.Change(bg, en, owner, r.h.ID(), r.seq, 0, view.ShowTranslation)
+	if !errors.Is(err, session.ErrHeldElsewhere) {
+		t.Fatalf("a change while another holds the session = %v", err)
+	}
+	if b := r.draw(t, owner, err); b.State != view.StateUnwritable || b.Retry || f.sends.Load() != 0 {
+		t.Fatalf("held elsewhere: %+v, sends %d", b, f.sends.Load())
+	}
+	if err := held.Close(bg); err != nil {
 		t.Fatal(err)
 	}
 	if err := r.v.Change(bg, en, owner, r.h.ID(), r.seq, 0, view.ShowTranslation); err != nil {
 		t.Fatal(err)
 	}
-	if b := r.draw(t, owner, nil); b.State != view.StateUnwritable || f.sends.Load() != 0 {
-		t.Fatalf("closed: %+v, sends %d", b, f.sends.Load())
+	if b := r.draw(t, owner, nil); b.State != view.StateTranslated || f.sends.Load() != 2 || len(r.svcs.Live()) != 0 {
+		t.Fatalf("translated idle: %+v, sends %d, live %d", b, f.sends.Load(), len(r.svcs.Live()))
 	}
 }
 
@@ -370,6 +419,12 @@ func TestRoutes(t *testing.T) {
 	if rec := serve(http.MethodGet, "0", ""); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `data-state="idle"`) || r.f.sends.Load() != 0 {
 		t.Fatalf("GET: %d %s, sends %d", rec.Code, rec.Body, r.f.sends.Load())
 	}
+	r.f.off.Store(true)
+	if rec := serve(http.MethodPost, "0", "translation"); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `data-state="unavailable"`) ||
+		!strings.Contains(rec.Body.String(), "sender off") || r.f.sends.Load() != 0 {
+		t.Fatalf("POST translation, switch off: %d %s, sends %d", rec.Code, rec.Body, r.f.sends.Load())
+	}
+	r.f.off.Store(false)
 	if rec := serve(http.MethodPost, "0", "translation"); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `data-state="translated"`) || !strings.Contains(rec.Body.String(), "[Second thought.]") {
 		t.Fatalf("POST translation: %d %s", rec.Code, rec.Body)
 	}

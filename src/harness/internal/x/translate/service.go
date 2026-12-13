@@ -178,6 +178,29 @@ func (s *Service) pieces(ctx context.Context, rs session.ReadSession, f Fragment
 // outcome. A failed send is translate/failed (or the provider's error); the
 // original stays and nothing else is tried.
 func (s *Service) Translate(ctx context.Context, sess session.Session, f Fragment, sp Spec) (string, error) {
+	return s.translate(ctx, liveLog{sess}, f, sp)
+}
+
+// TranslateIn is Translate for session id whether this process drives it or
+// nobody does (U-K2-13): a session live here is written as Translate writes
+// it; a session nobody holds is read committed and written by RecordLogOnly's
+// maintenance append, which creates no agent and runs no hook, so its request
+// is durable before the send and its outcome follows it. A session another
+// process holds is refused with session/held-elsewhere before anything is
+// logged or sent.
+func (s *Service) TranslateIn(ctx context.Context, sessions session.Service, id session.ID, f Fragment, sp Spec) (string, error) {
+	if sess, ok := sessions.Get(id); ok {
+		return s.Translate(ctx, sess, f, sp)
+	}
+	rs, done, err := sessions.OpenRead(ctx, id)
+	if err != nil {
+		return "", err
+	}
+	defer done()
+	return s.translate(ctx, &freeLog{ReadSession: rs, sessions: sessions}, f, sp)
+}
+
+func (s *Service) translate(ctx context.Context, lg sessionLog, f Fragment, sp Spec) (string, error) {
 	p, err := s.providers.Get(sp.Provider)
 	if err != nil {
 		return "", err
@@ -185,28 +208,94 @@ func (s *Service) Translate(ctx context.Context, sess session.Session, f Fragmen
 	if sp.Target == language.Und {
 		return "", herr.New(CodeInvalid, "translate: the target language is required")
 	}
+	// A saved result needs no send, so neither availability nor permit gates it.
+	if text, ok, err := s.Lookup(ctx, lg, f, sp); err != nil || ok {
+		return text, err
+	}
 	if c, ok := p.(Checker); ok {
 		if ok, why := c.Available(ctx); !ok {
 			return "", herr.Newf(CodeUnavailable, "translate: provider %q is not available: %s", p.ID(), why)
 		}
 	}
-	pieces, err := s.pieces(ctx, sess, f)
+	pieces, err := s.pieces(ctx, lg, f)
 	if err != nil {
 		return "", err
 	}
 	out := make([]string, len(pieces))
 	for i, piece := range pieces {
 		rq := Request{Provider: p.ID(), Recipe: p.Recipe(), Source: tag(sp.Source), Target: tag(sp.Target), Fragment: f, Piece: i, Text: piece}
-		if out[i], err = s.once(ctx, sess, p, rq, sp); err != nil {
+		if out[i], err = s.once(ctx, lg, p, rq, sp); err != nil {
 			return "", err
 		}
 	}
 	return strings.Join(out, " "), nil
 }
 
+// sessionLog is where a translation is written.
+type sessionLog interface {
+	session.ReadSession
+	// record appends ds and makes them durable; appended reports whether the
+	// first one is in the log (at seq), also when err is a failed flush.
+	record(ctx context.Context, ds ...event.Draft) (seq event.Seq, appended bool, err error)
+	// requestFrom rebuilds the model request the committed event at seq describes.
+	requestFrom(seq event.Seq) (session.Request, error)
+}
+
+// liveLog is a session this process holds.
+type liveLog struct{ session.Session }
+
+func (l liveLog) record(ctx context.Context, ds ...event.Draft) (event.Seq, bool, error) {
+	var first event.Seq
+	for i, d := range ds {
+		r, err := l.Append(ctx, d)
+		if err != nil {
+			return first, i > 0, err
+		}
+		if i == 0 {
+			first = r.Seq
+		}
+	}
+	_, err := l.Flush(ctx)
+	return first, true, err
+}
+
+func (l liveLog) requestFrom(seq event.Seq) (session.Request, error) { return l.RequestFrom(seq) }
+
+// freeLog is a session nobody held when it was read: each record is one
+// maintenance append (DH-D-SESSION-9) and a request is rebuilt from a fresh
+// committed read.
+type freeLog struct {
+	session.ReadSession
+	sessions session.Service
+}
+
+func (l *freeLog) record(ctx context.Context, ds ...event.Draft) (event.Seq, bool, error) {
+	out, err := l.sessions.RecordLogOnly(ctx, l.ID(), ds, session.LogOnlyOptions{})
+	if err != nil {
+		return 0, false, err
+	}
+	if out.Route != session.LogOnlyApplied || len(out.Receipts) == 0 {
+		return 0, false, herr.Newf(CodeFailed, "translate: session %s took the change as %q, not applied", l.ID(), out.Route)
+	}
+	return out.Receipts[0].Seq, true, nil
+}
+
+func (l *freeLog) requestFrom(seq event.Seq) (session.Request, error) {
+	rs, done, err := l.sessions.OpenRead(context.Background(), l.ID())
+	if err != nil {
+		return session.Request{}, err
+	}
+	defer done()
+	rb, ok := rs.(session.RequestRebuilder)
+	if !ok {
+		return session.Request{}, herr.Newf(CodeFailed, "translate: session %s cannot rebuild a request from its log", l.ID())
+	}
+	return rb.RequestFrom(seq)
+}
+
 // once is one piece: the saved result, a send in flight for the same identity,
 // or a new send.
-func (s *Service) once(ctx context.Context, sess session.Session, p Provider, rq Request, sp Spec) (string, error) {
+func (s *Service) once(ctx context.Context, sess sessionLog, p Provider, rq Request, sp Spec) (string, error) {
 	key := flightKey{id: sess.ID(), identity: rq.identity()}
 	s.mu.Lock()
 	if s.closed {
@@ -247,7 +336,7 @@ func (s *Service) once(ctx context.Context, sess session.Session, p Provider, rq
 }
 
 // send logs rq, flushes it, sends it and settles it.
-func (s *Service) send(ctx context.Context, sess session.Session, p Provider, base Request, sp Spec) (string, error) {
+func (s *Service) send(ctx context.Context, sess sessionLog, p Provider, base Request, sp Spec) (string, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	defer context.AfterFunc(s.life, cancel)()
@@ -265,16 +354,15 @@ func (s *Service) send(ctx context.Context, sess session.Session, p Provider, ba
 	if err != nil {
 		return "", err
 	}
-	r, err := sess.Append(ctx, d)
-	if err != nil {
+	seq, appended, err := sess.record(ctx, d)
+	if !appended {
 		return "", err
 	}
 	start := time.Now()
-	o := OutcomePayload{RequestSeq: r.Seq}
-	_, err = sess.Flush(ctx)
-	rq.Seq = r.Seq
+	o := OutcomePayload{RequestSeq: seq}
+	rq.Seq = seq
 	if err == nil && rq.Route != "" {
-		rq.Committed, err = sess.RequestFrom(r.Seq)
+		rq.Committed, err = sess.requestFrom(seq)
 	}
 	var text string
 	var u Usage
@@ -314,17 +402,16 @@ func (s *Service) send(ctx context.Context, sess session.Session, p Provider, ba
 	return text, out
 }
 
-func (s *Service) settle(ctx context.Context, sess session.Session, os ...OutcomePayload) error {
-	for _, o := range os {
+func (s *Service) settle(ctx context.Context, sess sessionLog, os ...OutcomePayload) error {
+	ds := make([]event.Draft, len(os))
+	for i, o := range os {
 		d, err := OutcomeType.Draft(o)
 		if err != nil {
 			return err
 		}
-		if _, err := sess.Append(ctx, d); err != nil {
-			return err
-		}
+		ds[i] = d
 	}
-	_, err := sess.Flush(ctx)
+	_, _, err := sess.record(ctx, ds...)
 	return err
 }
 
@@ -356,5 +443,5 @@ func (s *Service) Recover(ctx context.Context, sess session.Session) error {
 		os = append(os, OutcomePayload{RequestSeq: seq, Outcome: OutcomeInterrupted})
 	}
 	slices.SortFunc(os, func(a, b OutcomePayload) int { return cmp.Compare(a.RequestSeq, b.RequestSeq) })
-	return s.settle(ctx, sess, os...)
+	return s.settle(ctx, liveLog{sess}, os...)
 }

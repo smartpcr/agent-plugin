@@ -174,7 +174,7 @@
   "translate.failed": "The translation failed (%s).",
   "translate.translating": "Translating…",
   "translate.translated": "Translated by %s.",
-  "translate.unwritable": "This session is not open for writing here, so it cannot be translated.",
+  "translate.unwritable": "Another dsh process holds this session, so it cannot be translated here.",
   "translate.idle": "Not translated yet.",
   "translate.view-original": "View original",
   "translate.view-translation": "View translation",

@@ -232,9 +232,9 @@ func para(env ui.Req, text string) ui.SafeHTML {
 
 // Change applies action for who: original or translation sets reasoning.view;
 // translation and retry then translate, in order, each settled paragraph not
-// yet saved. It stops at the first failure and returns it; nothing else is
-// tried. It sends nothing when no provider is chosen or the session is not
-// held here for writing.
+// yet saved, in a session live here or one nobody holds (U-K2-13). It stops at
+// the first failure and returns it; nothing else is tried. It sends nothing
+// when no provider is chosen.
 func (v *View) Change(ctx context.Context, env ui.Req, who access.Principal, sid session.ID, seq event.Seq, block int, action string) error {
 	show := ShowTranslation
 	if action == ShowOriginal {
@@ -246,11 +246,12 @@ func (v *View) Change(ctx context.Context, env ui.Req, who access.Principal, sid
 	if show == ShowOriginal || v.Config.Provider == "" {
 		return nil
 	}
-	sess, ok := v.Sessions.Get(sid)
-	if !ok {
-		return nil
+	rs, done, err := v.read(ctx, sid)
+	if err != nil {
+		return errors.Join(ErrNoBlock, err)
 	}
-	ps, err := reasoning(ctx, sess, seq, block)
+	ps, err := reasoning(ctx, rs, seq, block)
+	done()
 	if err != nil {
 		return err
 	}
@@ -276,28 +277,29 @@ func (v *View) Change(ctx context.Context, env ui.Req, who access.Principal, sid
 		if p.Skip {
 			continue
 		}
-		if _, err := v.Service.Translate(ctx, sess, translate.Fragment{Seq: seq, Block: block, Para: i}, sp); err != nil {
+		if _, err := v.Service.TranslateIn(ctx, v.Sessions, sid, translate.Fragment{Seq: seq, Block: block, Para: i}, sp); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
+// read is session sid as live here, or as committed when it is not.
+func (v *View) read(ctx context.Context, sid session.ID) (session.ReadSession, func(), error) {
+	if held, ok := v.Sessions.Get(sid); ok {
+		return held, func() {}, nil
+	}
+	return v.Sessions.OpenRead(ctx, sid)
+}
+
 // Draw is the block for who, from saved results only: it sends nothing.
 // failed is the error of the change that preceded it, if any.
 func (v *View) Draw(ctx context.Context, env ui.Req, who access.Principal, sid session.ID, seq event.Seq, block int, failed error) (Block, error) {
-	var rs session.ReadSession
-	held, live := v.Sessions.Get(sid)
-	if live {
-		rs = held
-	} else {
-		r, done, err := v.Sessions.OpenRead(ctx, sid)
-		if err != nil {
-			return Block{}, errors.Join(ErrNoBlock, err)
-		}
-		defer done()
-		rs = r
+	rs, done, err := v.read(ctx, sid)
+	if err != nil {
+		return Block{}, errors.Join(ErrNoBlock, err)
 	}
+	defer done()
 	ps, err := reasoning(ctx, rs, seq, block)
 	if err != nil {
 		return Block{}, err
@@ -361,6 +363,14 @@ func (v *View) Draw(ctx context.Context, env ui.Req, who access.Principal, sid s
 	busy := v.inflight[flight(sid, seq, block)] > 0
 	v.mu.Unlock()
 	switch {
+	case failed != nil && errors.Is(failed, session.ErrHeldElsewhere):
+		b.State, b.Status = StateUnwritable, env.T(msg.TranslateUnwritable)
+	case failed != nil && herr.Kind(failed) == translate.CodeUnavailable:
+		why := st.Reason
+		if st.Available || why == "" {
+			why = reason(failed)
+		}
+		b.State, b.Status = StateUnavailable, env.T(msg.TranslateUnavailable, why)
 	case failed != nil:
 		b.State, b.Retry = StateFailed, true
 		b.Status = env.T(msg.TranslateFailed, reason(failed))
@@ -370,8 +380,6 @@ func (v *View) Draw(ctx context.Context, env ui.Req, who access.Principal, sid s
 		b.State, b.Status = StateTranslated, env.T(msg.TranslateTranslated, st.ID)
 	case !st.Available:
 		b.State, b.Status = StateUnavailable, env.T(msg.TranslateUnavailable, st.Reason)
-	case !live:
-		b.State, b.Status = StateUnwritable, env.T(msg.TranslateUnwritable)
 	default:
 		b.State, b.Status = StateIdle, env.T(msg.TranslateIdle)
 	}

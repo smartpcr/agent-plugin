@@ -386,7 +386,7 @@ func (v *service) OpenRead(ctx context.Context, id ID) (ReadSession, func(), err
 		release()
 		return nil, nil, err
 	}
-	rs := &readSession{id: id, header: r.Header(), r: r, st: st, stored: sum.NextSeq, durable: sum.Durable}
+	rs := &readSession{id: id, header: r.Header(), r: r, st: st, stored: sum.NextSeq, durable: sum.Durable, reg: v.cfg.Registry}
 	if b := st.Open(); b.IsOpen() {
 		drafts, err := surface.Closers(b, surface.CauseInterrupted, st.Len())
 		if err == nil {
