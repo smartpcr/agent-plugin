@@ -102,20 +102,20 @@ func (r *rig) service(t *testing.T, reds *Registry, c Config) *Service {
 	return svc
 }
 
-// waitEnded polls the fold until the upload ended.
+// waitEnded waits until session id's reservation is released (the uploader
+// recorded its end), then reads the fold.
 func waitEnded(t *testing.T, svc *Service, id session.ID) State {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		st, err := svc.Status(bg, id)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if st.Phase == PhaseEnded || time.Now().After(deadline) {
-			return st
-		}
-		time.Sleep(10 * time.Millisecond)
+	select {
+	case <-svc.idle(id):
+	case <-time.After(10 * time.Second):
+		t.Fatal("the uploader did not stop")
 	}
+	st, err := svc.Status(bg, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return st
 }
 
 // received is every record body the sink got, in arrival order.

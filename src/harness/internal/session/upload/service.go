@@ -12,6 +12,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/views"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/egress"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 )
 
@@ -78,18 +79,24 @@ type Service struct {
 
 	mu      sync.Mutex
 	running map[session.ID]*run
+	pending map[session.ID]EndReason
 	closed  bool
 	cache   *computed
 	wg      sync.WaitGroup
 
 	// afterDelivered, when set (tests), runs after each delivered event.
 	afterDelivered func(ctx context.Context, through event.Seq)
+	// authorising, when set (tests), runs once Authorise holds the slot.
+	authorising func()
 }
 
-// run is one session's running uploader.
+// run is one session's reservation: an Authorise, Resume or Cancel in
+// progress, or a running uploader. err is its end's persistence error.
 type run struct {
+	ctx  context.Context
 	stop context.CancelCauseFunc
 	done chan struct{}
+	err  error
 }
 
 // computed is the last preview's records, so Records pages them without
@@ -123,7 +130,7 @@ func New(o Options) (*Service, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Service{o: o, c: o.Config.withDefaults(), h: h, running: map[session.ID]*run{}}, nil
+	return &Service{o: o, c: o.Config.withDefaults(), h: h, running: map[session.ID]*run{}, pending: map[session.ID]EndReason{}}, nil
 }
 
 // Status is the session's latest upload.
@@ -285,15 +292,21 @@ func (s *Service) fold(ctx context.Context, r session.ReadSession) (State, error
 // and (upload/busy) while another upload of the session runs. Nothing is sent
 // before session-upload/authorised is appended.
 func (s *Service) Authorise(ctx context.Context, p Preview) (State, error) {
-	s.mu.Lock()
-	busy := s.running[p.Session] != nil
-	closed := s.closed
-	s.mu.Unlock()
-	if closed {
-		return State{}, herr.New(ReasonUnavailable, "upload: the service is closed")
+	r, err := s.reserve(p.Session)
+	if err != nil {
+		return State{}, err
 	}
-	if busy {
-		return State{}, herr.Newf(ReasonBusy, "upload: an upload of %s is running", p.Session)
+	started := false
+	defer func() {
+		if !started {
+			s.release(p.Session, r, nil)
+		}
+	}()
+	if s.authorising != nil {
+		s.authorising()
+	}
+	if why, ok := s.pendingEnd(p.Session); ok {
+		return State{}, herr.Newf(ReasonBusy, "upload: the %s end of %s's last upload is not recorded yet", why, p.Session)
 	}
 	st, err := s.Status(ctx, p.Session)
 	if err != nil {
@@ -314,6 +327,10 @@ func (s *Service) Authorise(ctx context.Context, p Preview) (State, error) {
 	if err != nil {
 		return State{}, herr.Wrap(ReasonUnavailable, err, "upload: the session-upload sender is not on")
 	}
+	if permit.Destination() != p.Destination {
+		permit.Release()
+		return State{}, herr.Newf(ReasonChanged, "upload: the destination is now %q, not the %q the preview showed; preview again", permit.Destination(), p.Destination)
+	}
 	d, err := AuthorisedType.Draft(Authorised{Through: p.Through, Consent: head, Destination: permit.Destination(),
 		Fingerprint: c.fingerprint, Digest: c.digest, Count: len(c.records)})
 	if err == nil {
@@ -323,9 +340,10 @@ func (s *Service) Authorise(ctx context.Context, p Preview) (State, error) {
 		permit.Release()
 		return State{}, err
 	}
-	if err := s.start(p.Session, permit, c.records, 0); err != nil {
+	if err := s.start(p.Session, r, permit, c.records, 0); err != nil {
 		return State{}, err
 	}
+	started = true
 	return s.Status(ctx, p.Session)
 }
 
@@ -336,18 +354,32 @@ func (s *Service) Authorise(ctx context.Context, p Preview) (State, error) {
 // off-switch set it ends cancelled; with the sender off otherwise, unavailable.
 // A session with no upload to resume, or one running here, is returned as is.
 func (s *Service) Resume(ctx context.Context, id session.ID) (State, error) {
-	s.mu.Lock()
-	busy := s.running[id] != nil
-	s.mu.Unlock()
-	st, err := s.Status(ctx, id)
-	if err != nil || busy || !st.Active() {
-		return st, err
+	r, err := s.reserve(id)
+	if herr.Has(err, ReasonBusy) {
+		return s.Status(ctx, id)
 	}
+	if err != nil {
+		return State{}, err
+	}
+	started := false
+	var endErr error
+	defer func() {
+		if !started {
+			s.release(id, r, endErr)
+		}
+	}()
 	end := func(why EndReason) (State, error) {
-		if err := s.end(id, why); err != nil {
-			return st, err
+		if endErr = s.end(id, why); endErr != nil {
+			return State{}, endErr
 		}
 		return s.Status(ctx, id)
+	}
+	if why, ok := s.pendingEnd(id); ok {
+		return end(why)
+	}
+	st, err := s.Status(ctx, id)
+	if err != nil || !st.Active() {
+		return st, err
 	}
 	rules := s.o.Redactors.rules()
 	var c *computed
@@ -373,31 +405,52 @@ func (s *Service) Resume(ctx context.Context, id session.ID) (State, error) {
 		permit.Release()
 		return end(NeedsReconfirmation)
 	}
-	if err := s.start(id, permit, c.records, st.Next); err != nil {
+	if err := s.start(id, r, permit, c.records, st.Next); err != nil {
 		return st, err
 	}
+	started = true
 	return st, nil
 }
 
 // Cancel ends the session's upload cancelled: a running uploader stops and
-// sends nothing more; an authorised upload not running here is ended.
+// sends nothing more; an authorised upload not running here is ended. It
+// returns nil only once the end is recorded: when the end cannot be appended
+// it is upload/unrecorded, the upload stays authorised in the log, and this
+// service records the end at the next Cancel or Resume instead of resuming.
 func (s *Service) Cancel(ctx context.Context, id session.ID) error {
 	s.mu.Lock()
 	r := s.running[id]
 	s.mu.Unlock()
+	waited := r != nil
 	if r != nil {
 		r.stop(errCancelled)
 		<-r.done
-		return nil
+		if r.err != nil {
+			return r.err
+		}
 	}
-	st, err := s.Status(ctx, id)
+	r, err := s.reserve(id)
 	if err != nil {
 		return err
 	}
-	if !st.Active() {
-		return herr.Newf(ReasonNone, "upload: %s has no upload to cancel", id)
+	var endErr error
+	defer func() { s.release(id, r, endErr) }()
+	why, ok := s.pendingEnd(id)
+	if !ok {
+		st, err := s.Status(ctx, id)
+		if err != nil {
+			return err
+		}
+		if !st.Active() {
+			if waited {
+				return nil
+			}
+			return herr.Newf(ReasonNone, "upload: %s has no upload to cancel", id)
+		}
+		why = Cancelled
 	}
-	return s.end(id, Cancelled)
+	endErr = s.end(id, why)
+	return endErr
 }
 
 // Close stops every uploader without ending its upload, as a kill would: the
@@ -412,33 +465,87 @@ func (s *Service) Close() {
 	s.wg.Wait()
 }
 
-// start runs the uploader of records from the first with a seq of at least
-// next.
-func (s *Service) start(id session.ID, permit *sharing.Permit, records []Record, next event.Seq) error {
+// reserve claims session id's one lifecycle slot: Authorise, Resume, Cancel
+// and the uploader run one at a time per session, from before their first
+// check until their terminal event is recorded.
+func (s *Service) reserve(id session.ID) (*run, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.closed || s.running[id] != nil {
-		permit.Release()
-		return herr.Newf(ReasonBusy, "upload: %s cannot start an uploader now", id)
+	if s.closed {
+		return nil, herr.New(ReasonUnavailable, "upload: the service is closed")
 	}
-	ctx, stop := context.WithCancelCause(permit.Context())
-	r := &run{stop: stop, done: make(chan struct{})}
+	if s.running[id] != nil {
+		return nil, herr.Newf(ReasonBusy, "upload: an upload of %s is running", id)
+	}
+	ctx, stop := context.WithCancelCause(s.o.Owner)
+	r := &run{ctx: ctx, stop: stop, done: make(chan struct{})}
 	s.running[id] = r
+	return r, nil
+}
+
+// release frees r's slot; err is its terminal end's persistence error.
+func (s *Service) release(id session.ID, r *run, err error) {
+	s.mu.Lock()
+	if s.running[id] == r {
+		delete(s.running, id)
+	}
+	s.mu.Unlock()
+	r.err = err
+	r.stop(nil)
+	close(r.done)
+}
+
+// idle is closed once session id has no reservation (tests wait on it).
+func (s *Service) idle(id session.ID) <-chan struct{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if r := s.running[id]; r != nil {
+		return r.done
+	}
+	done := make(chan struct{})
+	close(done)
+	return done
+}
+
+// pendingEnd is the end an earlier stop of id could not record.
+func (s *Service) pendingEnd(id session.ID) (EndReason, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	why, ok := s.pending[id]
+	return why, ok
+}
+
+// runPermit is the permit the exporter channel holds: its context ends when
+// the sharing permit is withdrawn and when the run is stopped (Cancel,
+// Close), so a stopped uploader's queued records are discarded at once.
+type runPermit struct {
+	*sharing.Permit
+	ctx context.Context
+}
+
+func (p runPermit) Context() context.Context { return p.ctx }
+
+// start runs the uploader of records from the first with a seq of at least
+// next under r, which it releases once the upload's end is recorded.
+func (s *Service) start(id session.ID, r *run, permit *sharing.Permit, records []Record, next event.Seq) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		permit.Release()
+		return herr.Newf(ReasonUnavailable, "upload: the service closed before %s's uploader started", id)
+	}
+	unwatch := context.AfterFunc(permit.Context(), func() { r.stop(context.Cause(permit.Context())) })
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
-		defer close(r.done)
-		defer permit.Release()
-		why := s.upload(ctx, id, permit, records, next)
-		s.mu.Lock()
-		delete(s.running, id)
-		s.mu.Unlock()
+		why := s.upload(r.ctx, id, runPermit{Permit: permit, ctx: r.ctx}, records, next)
+		unwatch()
+		permit.Release()
+		var err error
 		if why != "" {
-			if err := s.end(id, why); err != nil {
-				s.o.Logger.Warn("upload: the end was not recorded", "session", string(id), "reason", string(why), "err", err)
-			}
+			err = s.end(id, why)
 		}
-		stop(nil)
+		s.release(id, r, err)
 	}()
 	return nil
 }
@@ -449,7 +556,7 @@ func (s *Service) start(id session.ID, permit *sharing.Permit, records []Record,
 // retries what was not delivered after RetryBackoff, at most MaxAttempts
 // windows in a row. It returns the reason to end with, or "" when Close
 // stopped it.
-func (s *Service) upload(ctx context.Context, id session.ID, permit *sharing.Permit, records []Record, next event.Seq) EndReason {
+func (s *Service) upload(ctx context.Context, id session.ID, permit egress.Permit, records []Record, next event.Seq) EndReason {
 	i := 0
 	for i < len(records) && records[i].Seq < next {
 		i++
@@ -487,6 +594,9 @@ func (s *Service) upload(ctx context.Context, id session.ID, permit *sharing.Per
 		end := min(len(records), i+s.c.MaxBatchRecords)
 		pos := map[uint64]int{}
 		for j := i; j < end; j++ {
+			if ctx.Err() != nil {
+				return s.stopped(ctx, Cancelled)
+			}
 			r := records[j]
 			seq, ok := ch.Emit(otlplog.Record{EventName: "session-upload/record", Body: string(r.Canonical()), Time: time.UnixMilli(r.Time)})
 			if seq == 0 {
@@ -560,9 +670,18 @@ func (s *Service) stopped(ctx context.Context, why EndReason) EndReason {
 	return Cancelled
 }
 
-// end appends session-upload/ended{why}.
+// end appends session-upload/ended{why}. When the append fails the end is
+// kept pending, so this service records it before anything else for id.
 func (s *Service) end(id session.ID, why EndReason) error {
-	return s.append(id, mustDraft(EndedType.Draft(Ended{Reason: why})))
+	err := s.append(id, mustDraft(EndedType.Draft(Ended{Reason: why})))
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err != nil {
+		s.pending[id] = why
+		return herr.Wrap(ReasonUnrecorded, err, "upload: the upload's end ("+string(why)+") was not recorded")
+	}
+	delete(s.pending, id)
+	return nil
 }
 
 // append records d in session id's log and flushes it: an upload event is

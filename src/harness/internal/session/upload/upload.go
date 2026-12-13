@@ -55,6 +55,9 @@ const (
 	ReasonNone herr.Reason = "upload/none"
 	// ReasonUnavailable: the sender has no permit (off, disabled, no endpoint).
 	ReasonUnavailable herr.Reason = "upload/unavailable"
+	// ReasonUnrecorded: an upload's end could not be appended; the upload
+	// stays authorised in the log and the service retries the end first.
+	ReasonUnrecorded herr.Reason = "upload/unrecorded"
 )
 
 // EndReason is why an upload ended.
