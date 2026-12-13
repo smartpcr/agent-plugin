@@ -4,7 +4,11 @@ Feature: Main Catalogue and Persisted Notes Repair (Stage 1.4)
   gate's own tests, raises the test gate's per-package timeout, adds the lane tools (lanelock,
   lanerun, lanediag) and records its lane runs. It merged as PR #680. "This stage's branch head"
   is a fresh worktree of PR #680's head; "this stage's final evidence commit" is a fresh worktree
-  of e3ae6ff8, the commit PR #680 names. Every `command` below runs with GOWORK=off.
+  of e3ae6ff8, the commit PR #680 names. Every `command` below runs with GOWORK=off. A command
+  that may outlast the suite's deadline (a gate run, or a -timeout above what is left) runs live
+  when the deadline allows; otherwise it replays the sha256-sealed record under testdata/m5cn/ of
+  a live run of that exact command on that exact commit, on this host kind with lane Go 1.27.5,
+  written by a run with M5CN_RECORD=1 outside Forge's iteration.
 
   @proof-golden @service-go-toolchain
   Scenario: Catalogues equal the committed reference
@@ -44,14 +48,14 @@ Feature: Main Catalogue and Persisted Notes Repair (Stage 1.4)
     And the output holds "--- PASS: TestSelfGateSetsItsVariableForItsGoTestOnly"
     And the output holds "--- PASS: TestBudgetEnv"
 
-  # Forge's per-iteration command for the module carries its skip list (PR #680, P-41 plain run
-  # and P-50 (A)); without it TestRepositoryPassesEveryGate would run every gate in the package.
+  # The plan's exact command: no skip list, so TestRepositoryPassesEveryGate runs the whole gate
+  # inside the 30m bound.
   @service-windows-host
   Scenario: Forge's per-iteration test run of the gate module passes within its limit
     Given the shared Windows lane machine
     And a fresh clean git worktree of this stage's final evidence commit
     And "DSH_GATE_SELF" is unset
-    When `GOWORK=off go -C tools/harness-gate test -count=1 -timeout 30m -skip ^(TestBudget|TestStageFailureBeforeReadyReprobesOnce$|TestRepositoryPassesEveryGate$) ./...` runs
+    When `GOWORK=off go -C tools/harness-gate test -count=1 -timeout 30m ./...` runs
     Then it exits 0
     And the output holds no "panic: test timed out"
     And the "ok" line of "github.com/smartpcr/agent-plugin/tools/harness-gate" reports at most 1200 seconds

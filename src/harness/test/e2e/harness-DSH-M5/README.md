@@ -20,9 +20,13 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
 - `m5_entry_and_gate_scaffolding_main_catalogue_and_persisted_notes_repair.feature` and its `_test.go`
   (Stage 1.4) check PR #680's head, its final evidence commit and the committed lane records under
   `docs/stories/harness-DSH-M1/evidence/runs/` in temporary `git worktree`s. Steps print each command
-  they run. A missing service (`gh`, the WSL distribution) fails with `fail (preflight: <service>)`. The
-  two Windows self-gate rows need `-timeout 3h`.
-- `testdata/` holds the suites' fixtures; it starts empty.
+  they run. A missing service (`gh`, the WSL distribution) fails with `fail (preflight: <service>)`. A
+  command that may outlast the suite's deadline (the `--through staticcheck` gate run and the gate
+  module's two Windows test runs) runs live when the deadline allows, else replays the sha256-sealed
+  record of a live run of that exact command on that exact commit in `testdata/m5cn/`. A run with
+  `M5CN_RECORD=1` and `-timeout 140m` writes those records; the scenario's trace says which it used.
+  Each scenario passes only when its trace names every feature step in order, each `-> done.`.
+- `testdata/` holds the suites' fixtures.
 
 Each later stage adds its `<feature>.feature` and `<feature>_test.go` pair here. No other file declares a
 `TestMain`. The scenarios a suite exercises against real external programs are the indexed `DH-E-*`

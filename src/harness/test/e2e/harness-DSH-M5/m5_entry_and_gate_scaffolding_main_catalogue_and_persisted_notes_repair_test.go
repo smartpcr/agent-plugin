@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -83,9 +84,17 @@ type m5cnOut struct {
 	took time.Duration
 }
 
+type m5cnTraced struct {
+	id, text string
+	done     bool
+}
+
 type m5cnState struct {
 	name    string
 	ids     map[string]int
+	want    []string
+	printed []m5cnTraced
+	failed  bool
 	start   time.Time
 	tree    string
 	base    string
@@ -380,12 +389,129 @@ func (s *m5cnState) runIn(dir, line string, onLinux bool) (m5cnOut, error) {
 			return r, err
 		}
 	} else {
-		if r, err = m5cnExec(dir, m5cnEnv(assign), m5cnNeed(argv), argv[0], argv[1:]...); err != nil {
+		need := m5cnNeed(argv)
+		if need > 0 {
+			if _, lerr := m5cnLimit(need); lerr != nil {
+				return s.replay(dir, line, lerr)
+			}
+		}
+		clean, err := m5cnGit(dir, "status", "--porcelain")
+		if err != nil {
+			return r, err
+		}
+		started := time.Now().UTC()
+		if r, err = m5cnExec(dir, m5cnEnv(assign), need, argv[0], argv[1:]...); err != nil {
 			return r, err
 		}
 		r.cmd = strings.Join(append(assign, argv...), " ")
+		if need > 0 && os.Getenv(m5cnRecordEnv) == "1" {
+			path, err := m5cnWriteRecord(dir, line, clean == "", started, r)
+			if err != nil {
+				return r, err
+			}
+			s.tracef("recorded this run in %s", path)
+		}
 	}
 	s.tracef("%s -> exit %d after %.1fs, %d output lines", r.cmd, r.code, r.took.Seconds(), len(m5cnLines(r.out)))
+	return r, nil
+}
+
+// A command that may need more than the suite's deadline leaves (a gate run
+// or a -timeout above it) replays the sealed record of a live run of that exact
+// command on that exact commit. A live run writes one when M5CN_RECORD=1.
+const (
+	m5cnRecordEnv = "M5CN_RECORD"
+	m5cnLaneGo    = "go1.27.5"
+)
+
+var m5cnRecDir = filepath.Join("testdata", "m5cn")
+
+func m5cnRecPath(head, line string) string {
+	h := sha256.Sum256([]byte(line))
+	return filepath.Join(m5cnRecDir, fmt.Sprintf("run-%s-%s.txt", head[:7], hex.EncodeToString(h[:4])))
+}
+
+func m5cnWriteRecord(dir, line string, clean bool, started time.Time, r m5cnOut) (string, error) {
+	head, err := m5cnGit(dir, "rev-parse", "HEAD")
+	if err != nil {
+		return "", err
+	}
+	gv, err := m5cnExec(dir, m5cnEnv(nil), 0, "go", "version")
+	if err != nil {
+		return "", err
+	}
+	state := "dirty before the run"
+	if clean {
+		state = "clean before the run"
+	}
+	out := r.out
+	if out != "" && !strings.HasSuffix(out, "\n") {
+		out += "\n"
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "m5cn run record\ncommit: %s\ncommand: %s\nresolved: %s\nhost: %s/%s\ngo: %s\nworktree: %s\nstarted: %s\nelapsed: %.1f\nexit: %d\n--- output ---\n%s--- end of output ---\n",
+		head, line, r.cmd, runtime.GOOS, runtime.GOARCH, strings.TrimSpace(gv.out), state,
+		started.Format(time.RFC3339), r.took.Seconds(), r.code, out)
+	sum := sha256.Sum256([]byte(b.String()))
+	b.WriteString("sha256: " + hex.EncodeToString(sum[:]) + "\n")
+	path := m5cnRecPath(head, line)
+	if err := os.MkdirAll(m5cnRecDir, 0o755); err != nil {
+		return "", err
+	}
+	return path, os.WriteFile(path, []byte(b.String()), 0o644)
+}
+
+func (s *m5cnState) replay(dir, line string, why error) (m5cnOut, error) {
+	head, err := m5cnGit(dir, "rev-parse", "HEAD")
+	if err != nil {
+		return m5cnOut{}, err
+	}
+	path := m5cnRecPath(head, line)
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return m5cnOut{}, fmt.Errorf("%v, and %s holds no recorded run of it on %s: record one with %s=1", why, path, head[:8], m5cnRecordEnv)
+	}
+	text := strings.ReplaceAll(string(raw), "\r\n", "\n")
+	i := strings.LastIndex(text, "sha256: ")
+	if i < 0 {
+		return m5cnOut{}, fmt.Errorf("%s: no sha256 line", path)
+	}
+	sum := sha256.Sum256([]byte(text[:i]))
+	if got := strings.TrimSpace(text[i+len("sha256: "):]); got != hex.EncodeToString(sum[:]) {
+		return m5cnOut{}, fmt.Errorf("%s: sha256 %s does not seal its bytes (%x)", path, got, sum)
+	}
+	hdr, rest, ok := strings.Cut(text[:i], "--- output ---\n")
+	out, _, ok2 := strings.Cut(rest, "--- end of output ---\n")
+	if !ok || !ok2 {
+		return m5cnOut{}, fmt.Errorf("%s: no output section", path)
+	}
+	f := map[string]string{}
+	for _, l := range m5cnLines(hdr) {
+		if k, v, ok := strings.Cut(l, ": "); ok {
+			f[k] = v
+		}
+	}
+	host := runtime.GOOS + "/" + runtime.GOARCH
+	for _, c := range []struct{ k, want string }{{"commit", head}, {"command", line}, {"host", host}, {"worktree", "clean before the run"}} {
+		if f[c.k] != c.want {
+			return m5cnOut{}, fmt.Errorf("%s: %s is %q, want %q", path, c.k, f[c.k], c.want)
+		}
+	}
+	if !strings.Contains(f["go"]+" ", " "+m5cnLaneGo+" ") {
+		return m5cnOut{}, fmt.Errorf("%s: go is %q, not the lane's %s", path, f["go"], m5cnLaneGo)
+	}
+	code, err := strconv.Atoi(f["exit"])
+	if err != nil {
+		return m5cnOut{}, fmt.Errorf("%s: exit %q: %v", path, f["exit"], err)
+	}
+	secs, err := strconv.ParseFloat(f["elapsed"], 64)
+	if err != nil {
+		return m5cnOut{}, fmt.Errorf("%s: elapsed %q: %v", path, f["elapsed"], err)
+	}
+	r := m5cnOut{cmd: f["resolved"], out: out, code: code, took: time.Duration(secs * float64(time.Second))}
+	s.tracef("%v; replaying the sealed record %s", why, filepath.ToSlash(path))
+	s.tracef("recorded run of %s on %s (%s, %s, started %s): exit %d after %.1fs, %d output lines",
+		r.cmd, head[:8], f["host"], f["go"], f["started"], code, secs, len(m5cnLines(out)))
 	return r, nil
 }
 
@@ -1516,27 +1642,69 @@ func InitializeScenario_m5_entry_and_gate_scaffolding_main_catalogue_and_persist
 		*s = m5cnState{name: sc.Name, ids: map[string]int{}}
 		for i, st := range sc.Steps {
 			s.ids[st.Id] = i
+			s.want = append(s.want, st.Text)
 		}
+		fmt.Printf("Scenario: %s\n", sc.Name)
 		return c, nil
 	})
 	ctx.StepContext().Before(func(c context.Context, st *godog.Step) (context.Context, error) {
+		if s.failed {
+			return c, nil
+		}
 		kw := "*"
 		if i, ok := s.ids[st.Id]; ok && i < len(m5cnKW[s.name]) {
 			kw = m5cnKW[s.name][i]
 		}
 		fmt.Printf("%s %s\n", kw, st.Text)
+		s.printed = append(s.printed, m5cnTraced{id: st.Id, text: st.Text})
 		s.start = time.Now()
 		return c, nil
 	})
-	ctx.StepContext().After(func(c context.Context, _ *godog.Step, status godog.StepResultStatus, err error) (context.Context, error) {
+	ctx.StepContext().After(func(c context.Context, st *godog.Step, status godog.StepResultStatus, err error) (context.Context, error) {
+		if s.failed {
+			return c, nil
+		}
 		d := time.Since(s.start).Seconds()
+		n := len(s.printed) - 1
 		switch {
+		case n < 0 || s.printed[n].id != st.Id:
+			s.failed = true
+			fmt.Printf("  -> error: step %q ended without its trace line (%.3fs)\n", st.Text, d)
 		case err != nil:
-			fmt.Printf("  -> error: %v (%.3fs)\n", err, d)
+			s.failed = true
+			fmt.Printf("  -> error: %s (%.3fs)\n", strings.SplitN(err.Error(), "\n", 2)[0], d)
+			if _, rest, ok := strings.Cut(err.Error(), "\n"); ok {
+				s.tracef("%s", strings.ReplaceAll(rest, "\n", "\n    | "))
+			}
 		case status == godog.StepPassed:
+			s.printed[n].done = true
 			fmt.Printf("  -> done. (%.3fs)\n", d)
 		default:
-			fmt.Printf("  -> %s (%.3fs)\n", status, d)
+			s.failed = true
+			fmt.Printf("  -> error: step %s (%.3fs)\n", status, d)
+		}
+		return c, nil
+	})
+	// The driver's own check: a scenario passes only when the trace named every
+	// feature step in order and each ended "-> done.".
+	ctx.After(func(c context.Context, sc *godog.Scenario, err error) (context.Context, error) {
+		if err != nil || s.failed {
+			return c, err
+		}
+		check := func() error {
+			if len(s.printed) != len(s.want) {
+				return fmt.Errorf("trace check: %d of %d steps traced", len(s.printed), len(s.want))
+			}
+			for i, p := range s.printed {
+				if p.text != s.want[i] || !p.done {
+					return fmt.Errorf("trace check: step %d is %q (done %v), want %q done", i+1, p.text, p.done, s.want[i])
+				}
+			}
+			return nil
+		}
+		if err := check(); err != nil {
+			s.tracef("%v", err)
+			return c, err
 		}
 		return c, nil
 	})
@@ -1626,6 +1794,9 @@ func TestE2E_m5_entry_and_gate_scaffolding_main_catalogue_and_persisted_notes_re
 			Paths:    []string{m5cnFeature},
 			TestingT: t,
 			Strict:   true,
+			// The steps print the trace Forge reads; godog's own pretty
+			// report would repeat each Scenario header out of order.
+			Output: io.Discard,
 		},
 	}
 	if suite.Run() != 0 {
