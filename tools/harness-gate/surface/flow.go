@@ -127,9 +127,14 @@ func (f *flow) scan(instr ssa.Instruction) {
 		fn := x.Fn.(*ssa.Function)
 		f.closures[fn] = append(f.closures[fn], x)
 	}
-	// A package variable whose address goes anywhere but a store to it, a
-	// load of it, or a field address only stored to and loaded from, may be
-	// written through that address: its own stores are not all of its values.
+	escapedGlobals(instr, func(g *ssa.Global) { f.escaped[g] = true })
+}
+
+// escapedGlobals calls mark for each package variable instr uses other than as
+// the address of a store to it, a load of it, or a field address only stored
+// to and loaded from. Such a variable may be written through that address:
+// its own stores are not all of its values.
+func escapedGlobals(instr ssa.Instruction, mark func(*ssa.Global)) {
 	var ops []*ssa.Value
 	for _, op := range instr.Operands(ops) {
 		g, ok := (*op).(*ssa.Global)
@@ -152,7 +157,7 @@ func (f *flow) scan(instr ssa.Instruction) {
 		case *ssa.DebugRef:
 			continue
 		}
-		f.escaped[g] = true
+		mark(g)
 	}
 }
 

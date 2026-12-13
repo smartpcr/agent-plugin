@@ -104,13 +104,22 @@ func TestFileReadsThePlantedFixture(t *testing.T) {
 // (testdata/argv): a[3:] of {gh pr view gh pr merge} runs gh pr merge, never
 // the whole array's gh pr view; a bound that is not a constant, and a caller
 // whose recursion changes the arguments, keep a verb that fails rule 5 rather
-// than none.
+// than none. So does a write the stores of a literal, a field or a package
+// variable do not show: an element overwritten through a slice, an append or
+// a callee (alias...), a program stored through an address taken of the
+// variable or field holding it (escape...).
 func TestFileReadsArgvThroughBoundsAndRecursion(t *testing.T) {
 	f := loadFixture(t, "argv").File()
 	forge := harness + "/internal/x/forge/"
 	want := []Verb{
+		{Package: forge + "alias", Program: "gh", Args: []string{"pr", NonConstant}},
+		{Package: forge + "alias", Program: "gh", Args: []string{"pr", "view"}},
+		{Package: forge + "aliasappend", Program: "gh", Args: []string{"pr", NonConstant}},
+		{Package: forge + "aliascall", Program: "gh", Args: []string{"pr", NonConstant}},
 		{Package: forge + "cycle", Program: "gh", Args: []string{NonConstant}},
 		{Package: forge + "cycle", Program: "gh", Args: []string{"pr", "view"}},
+		{Package: forge + "escape", Program: Unresolved, Args: []string{"pr", "merge"}},
+		{Package: forge + "escapefield", Program: Unresolved, Args: []string{"pr", "merge"}},
 		{Package: forge + "lone", Program: "gh", Args: []string{NonConstant}},
 		{Package: forge + "selfrec", Program: "gh", Args: []string{NonConstant}},
 		{Package: forge + "selfrec", Program: "gh", Args: []string{"pr", "view"}},
@@ -121,6 +130,28 @@ func TestFileReadsArgvThroughBoundsAndRecursion(t *testing.T) {
 	if !reflect.DeepEqual(f.Verbs, want) {
 		t.Errorf("Verbs =\n%v\nwant\n%v", f.Verbs, want)
 	}
+
+	// The real rule 5 refuses each hidden write; alias.View's read passes.
+	// The one route the helper's route file names needs its component.
+	f.Components["host.files"] = harness + "/internal/host/routes/files"
+	_, violations, out := archcheck(t, f)
+	refused := map[string]bool{}
+	for _, v := range violations {
+		if !strings.HasPrefix(v, "M5 rule 5:") {
+			continue
+		}
+		for _, pkg := range []string{"alias", "aliasappend", "aliascall", "escape", "escapefield"} {
+			if strings.Contains(v, forge+pkg+" runs ") {
+				refused[pkg] = true
+			}
+		}
+		if strings.Contains(v, forge+"alias runs \"gh pr view\"") {
+			t.Errorf("rule 5 refuses the read %q", v)
+		}
+	}
+	if len(refused) != 5 {
+		t.Errorf("rule 5 refuses %v, want alias, aliasappend, aliascall, escape and escapefield; archcheck:\n%s", refused, out)
+	}
 }
 
 // TestPlantedFixtureFailsTheSurfaceRules is the stage 1.3 scenario "Reader
@@ -130,7 +161,29 @@ func TestFileReadsArgvThroughBoundsAndRecursion(t *testing.T) {
 // reads (gh pr view, glab mr view, the pair's gh pr list and gh repo view)
 // pass.
 func TestPlantedFixtureFailsTheSurfaceRules(t *testing.T) {
-	f := loadFixture(t, "fixture").File()
+	code, violations, out := archcheck(t, loadFixture(t, "fixture").File())
+	tool := harness + "/internal/boot/plugins/tool"
+	want := []struct{ rule, names string }{
+		{"M5 rule 5:", harness + "/internal/x/forge/github runs \"gh pr merge"},
+		{"M5 rule 5:", harness + "/internal/x/forge/raw runs \"" + Unresolved + " pr view\""},
+		{"M5 rule 9:", "llm.fake-signin"},
+		{"M5 rule 10:", tool + ".Run -> " + tool + ".applier.Apply -> " + harness + "/internal/boot/config.Service.Apply"},
+	}
+	if code != 1 || len(violations) != len(want) {
+		t.Fatalf("archcheck: exit %d, violations\n%s\nwant exit 1 and exactly %d", code, out, len(want))
+	}
+	for i, w := range want {
+		if !strings.HasPrefix(violations[i], w.rule) || !strings.Contains(violations[i], w.names) {
+			t.Errorf("violation %d = %q, want %s naming %q", i, violations[i], w.rule, w.names)
+		}
+	}
+}
+
+// archcheck evaluates f by the real archtest.SurfaceRules in the built
+// archcheck: its exit code, the violations other than registrars not linked
+// into cmd/dsh, and its output. Its route file is one web route of host.files.
+func archcheck(t *testing.T, f File) (int, []string, string) {
+	t.Helper()
 	dir := t.TempDir()
 	write := func(name string, data []byte) string {
 		file := filepath.Join(dir, name)
@@ -149,7 +202,7 @@ func TestPlantedFixtureFailsTheSurfaceRules(t *testing.T) {
 	graph := write("deps.json", []byte(`{"ImportPath": "`+harness+`/cmd/dsh", "Imports": ["time/tzdata"]}
 {"ImportPath": "time/tzdata", "Standard": true}
 `))
-	routes := write("routes.json", []byte(`[{"profile": "web", "hostWeb": true, "components": ["host.files"],
+	routeFile := write("routes.json", []byte(`[{"profile": "web", "hostWeb": true, "components": ["host.files"],
   "routes": [{"component": "host.files", "method": "GET", "pattern": "/api/files", "name": "file.list"}]}]`))
 
 	bin := filepath.Join(dir, "archcheck")
@@ -166,7 +219,7 @@ func TestPlantedFixtureFailsTheSurfaceRules(t *testing.T) {
 		t.Fatalf("go build archcheck: %v\n%s", err, out)
 	}
 	var stdout, stderr strings.Builder
-	cmd := exec.Command(bin, "-graph="+graph, "-surface="+surf, "-routes="+routes)
+	cmd := exec.Command(bin, "-graph="+graph, "-surface="+surf, "-routes="+routeFile)
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	code := 0
 	if err := cmd.Run(); err != nil {
@@ -178,23 +231,9 @@ func TestPlantedFixtureFailsTheSurfaceRules(t *testing.T) {
 	}
 	var violations []string
 	for _, line := range strings.Split(strings.TrimSpace(stdout.String()), "\n") {
-		if !strings.Contains(line, ": not linked into cmd/dsh") {
+		if line != "" && !strings.Contains(line, ": not linked into cmd/dsh") {
 			violations = append(violations, line)
 		}
 	}
-	tool := harness + "/internal/boot/plugins/tool"
-	want := []struct{ rule, names string }{
-		{"M5 rule 5:", harness + "/internal/x/forge/github runs \"gh pr merge"},
-		{"M5 rule 5:", harness + "/internal/x/forge/raw runs \"" + Unresolved + " pr view\""},
-		{"M5 rule 9:", "llm.fake-signin"},
-		{"M5 rule 10:", tool + ".Run -> " + tool + ".applier.Apply -> " + harness + "/internal/boot/config.Service.Apply"},
-	}
-	if code != 1 || len(violations) != len(want) {
-		t.Fatalf("archcheck: exit %d, violations\n%s\nstderr %s\nwant exit 1 and exactly %d", code, stdout.String(), stderr.String(), len(want))
-	}
-	for i, w := range want {
-		if !strings.HasPrefix(violations[i], w.rule) || !strings.Contains(violations[i], w.names) {
-			t.Errorf("violation %d = %q, want %s naming %q", i, violations[i], w.rule, w.names)
-		}
-	}
+	return code, violations, stdout.String() + "\nstderr " + stderr.String()
 }

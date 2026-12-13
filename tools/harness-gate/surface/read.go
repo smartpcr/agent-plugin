@@ -72,6 +72,14 @@ type reader struct {
 	subprocess   string
 	argv         fieldKey
 
+	// The loads of a field (by struct type) and of a package variable, and
+	// the fields and package variables whose address goes elsewhere, so their
+	// stores are not all of their values.
+	fieldReads     map[fieldKey][]ssa.Value
+	globalReads    map[*ssa.Global][]ssa.Value
+	escapedFields  map[fieldKey]bool
+	escapedGlobals map[*ssa.Global]bool
+
 	// One Spec read: cur binds the parameters of the functions on its chain to
 	// one call site each; frontier is the function whose parameters the next
 	// context would bind; expand is set when the read reached one of them;
@@ -117,7 +125,8 @@ func (b *binding) holds(fn *ssa.Function) bool {
 }
 
 func newReader(p *Program) *reader {
-	r := &reader{p: p, fieldStores: map[fieldKey][]ssa.Value{}, globalStores: map[*ssa.Global][]ssa.Value{}, subprocess: p.Module + "/internal/world/subprocess"}
+	r := &reader{p: p, fieldStores: map[fieldKey][]ssa.Value{}, globalStores: map[*ssa.Global][]ssa.Value{}, subprocess: p.Module + "/internal/world/subprocess",
+		fieldReads: map[fieldKey][]ssa.Value{}, globalReads: map[*ssa.Global][]ssa.Value{}, escapedFields: map[fieldKey]bool{}, escapedGlobals: map[*ssa.Global]bool{}}
 	r.argv = fieldKey{r.subprocess + ".Spec", -1}
 	for fn := range ssautil.AllFunctions(p.SSA) {
 		if fn.Blocks != nil && p.inModule(fn) {
@@ -126,6 +135,27 @@ func newReader(p *Program) *reader {
 	}
 	slices.SortFunc(r.fns, func(a, b *ssa.Function) int { return strings.Compare(a.String(), b.String()) })
 	r.each(func(_ *ssa.Function, instr ssa.Instruction) {
+		escapedGlobals(instr, func(g *ssa.Global) { r.escapedGlobals[g] = true })
+		switch x := instr.(type) {
+		case *ssa.FieldAddr:
+			if escapes(x) {
+				r.escapedFields[keyOf(x)] = true
+			}
+		case *ssa.Field:
+			k := fieldKeyAt(x.X.Type(), x.Field)
+			r.fieldReads[k] = append(r.fieldReads[k], x)
+		case *ssa.UnOp:
+			if x.Op != token.MUL {
+				return
+			}
+			switch a := x.X.(type) {
+			case *ssa.FieldAddr:
+				k := keyOf(a)
+				r.fieldReads[k] = append(r.fieldReads[k], x)
+			case *ssa.Global:
+				r.globalReads[a] = append(r.globalReads[a], x)
+			}
+		}
 		st, ok := instr.(*ssa.Store)
 		if !ok {
 			return
@@ -152,12 +182,17 @@ func (r *reader) each(f func(*ssa.Function, ssa.Instruction)) {
 }
 
 func keyOf(fa *ssa.FieldAddr) fieldKey {
-	t := deref(fa.X.Type())
-	if st, ok := t.Underlying().(*types.Struct); ok && st.Field(fa.Field).Name() == "Argv" {
+	return fieldKeyAt(fa.X.Type(), fa.Field)
+}
+
+// fieldKeyAt keys field of the struct t is or points to by its type.
+func fieldKeyAt(t types.Type, field int) fieldKey {
+	t = deref(t)
+	if st, ok := t.Underlying().(*types.Struct); ok && st.Field(field).Name() == "Argv" {
 		// Spec.Argv is keyed by name so the reader can tell it apart.
 		return fieldKey{types.TypeString(t, nil), -1}
 	}
-	return fieldKey{types.TypeString(t, nil), fa.Field}
+	return fieldKey{types.TypeString(t, nil), field}
 }
 
 func deref(t types.Type) types.Type {
@@ -316,30 +351,96 @@ func (r *reader) sources(v ssa.Value, depth int, seen map[ssa.Value]bool) []ssa.
 }
 
 // stores are the values stored to addr: a package variable, a field (of a
-// local struct: its own stores; else every store of that field), a local.
+// local struct only stored to field by field: its own stores; else every store
+// of that field), a local. False when they are not all known: the address of
+// the variable or field goes elsewhere, so a write through it is no store the
+// reader sees.
 func (r *reader) stores(addr ssa.Value) ([]ssa.Value, bool) {
 	switch a := addr.(type) {
 	case *ssa.Global:
+		if r.escapedGlobals[a] {
+			return nil, false
+		}
 		return r.globalStores[a], true
 	case *ssa.FieldAddr:
 		k := keyOf(a)
-		if k == r.argv {
+		if k == r.argv || r.escapedFields[k] {
 			return nil, false
 		}
 		if alloc, ok := a.X.(*ssa.Alloc); ok {
-			var out []ssa.Value
-			for _, ref := range *alloc.Referrers() {
-				if fa, ok := ref.(*ssa.FieldAddr); ok && fa.Field == a.Field {
-					out = append(out, storedTo(fa)...)
-				}
+			only, whole := fieldsOnly(alloc)
+			if whole {
+				// Stored whole: the field's values are not stores of it.
+				return nil, false
 			}
-			return out, true
+			if only {
+				var out []ssa.Value
+				for _, ref := range *alloc.Referrers() {
+					if fa, ok := ref.(*ssa.FieldAddr); ok && fa.Field == a.Field {
+						out = append(out, storedTo(fa)...)
+					}
+				}
+				return out, true
+			}
 		}
 		return r.fieldStores[k], true
 	case *ssa.Alloc:
+		if escapes(a) {
+			return nil, false
+		}
 		return storedTo(a), true
 	}
 	return nil, false
+}
+
+// fieldsOnly reports whether the struct alloc is only written field by field
+// (no whole store, no address that goes elsewhere: a callee taking it may
+// still write its fields, through stores of the field) and whether it is
+// stored whole.
+func fieldsOnly(alloc *ssa.Alloc) (only, whole bool) {
+	only = true
+	for _, ref := range *alloc.Referrers() {
+		switch x := ref.(type) {
+		case *ssa.FieldAddr, *ssa.DebugRef:
+		case *ssa.Store:
+			if x.Addr == ssa.Value(alloc) {
+				whole = true
+			}
+			only = false
+		case *ssa.UnOp:
+			if x.Op != token.MUL {
+				only = false
+			}
+		default:
+			only = false
+		}
+	}
+	return only, whole
+}
+
+// wholeOnly reports whether the struct alloc is written only whole: every
+// field address of it is only loaded, and nothing else takes its address.
+func wholeOnly(alloc *ssa.Alloc) bool {
+	for _, ref := range *alloc.Referrers() {
+		switch x := ref.(type) {
+		case *ssa.Store:
+			if x.Addr != ssa.Value(alloc) || x.Val == ssa.Value(alloc) {
+				return false
+			}
+		case *ssa.UnOp:
+			if x.Op != token.MUL {
+				return false
+			}
+		case *ssa.FieldAddr:
+			if escapes(x) || len(storedTo(x)) > 0 {
+				return false
+			}
+		case *ssa.DebugRef:
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 func storedTo(addr ssa.Value) []ssa.Value {
@@ -392,7 +493,7 @@ func (r *reader) vectors(v ssa.Value, depth int, stack map[ssa.Value]bool) [][]s
 					lo, okLo := sliceBound(x.Low, 0)
 					hi, okHi := sliceBound(x.High, n)
 					if okLo && okHi && 0 <= lo && lo <= hi && hi <= n {
-						out = append(out, arrayElems(alloc, n)[lo:hi])
+						out = append(out, r.arrayElems(alloc, n)[lo:hi])
 						continue
 					}
 				}
@@ -448,19 +549,20 @@ func sliceBound(v ssa.Value, def int) (int, bool) {
 // arrayElems are the values the n elements of the array alloc holds, nil for
 // one the trace cannot see: each element's single store, or the elements of
 // the one array copied whole into alloc (a literal built in a temporary).
-// An element stored more than once, both whole and by index, or through an
-// index that is not a constant, is not seen.
-func arrayElems(alloc *ssa.Alloc, n int) []ssa.Value {
-	return arrayElemsAt(alloc, n, 0)
+// An element stored more than once, both whole and by index, through an
+// index that is not a constant, or that may be written through an alias
+// (aliasWritten), is not seen.
+func (r *reader) arrayElems(alloc *ssa.Alloc, n int) []ssa.Value {
+	return r.arrayElemsAt(alloc, n, 0)
 }
 
-func arrayElemsAt(alloc *ssa.Alloc, n, depth int) []ssa.Value {
+func (r *reader) arrayElemsAt(alloc *ssa.Alloc, n, depth int) []ssa.Value {
 	elems := make([]ssa.Value, n)
 	whole := storedTo(alloc)
 	if len(whole) == 1 && depth < maxCallDepth {
 		if load, ok := whole[0].(*ssa.UnOp); ok && load.Op == token.MUL {
 			if src, ok := load.X.(*ssa.Alloc); ok {
-				elems = arrayElemsAt(src, n, depth+1)
+				elems = r.arrayElemsAt(src, n, depth+1)
 			}
 		}
 	}
@@ -482,6 +584,11 @@ func arrayElemsAt(alloc *ssa.Alloc, n, depth int) []ssa.Value {
 			if len(vals) == 1 && len(whole) == 0 {
 				elems[i] = vals[0]
 			}
+		}
+	}
+	for i, w := range r.aliasWritten(alloc, n) {
+		if w {
+			elems[i] = nil
 		}
 	}
 	return elems
@@ -507,10 +614,11 @@ func (r *reader) program(v ssa.Value) []string {
 			}
 		case *ssa.UnOp:
 			// p.Path of a local p the function takes the address of: a load
-			// of &p.Path after a store of the whole Program.
+			// of &p.Path after a store of the whole Program, when nothing
+			// else can write p.
 			if fa, ok := x.X.(*ssa.FieldAddr); ok && x.Op == token.MUL {
 				st, ok := deref(fa.X.Type()).Underlying().(*types.Struct)
-				if alloc, isAlloc := fa.X.(*ssa.Alloc); ok && isAlloc && st.Field(fa.Field).Name() == "Path" {
+				if alloc, isAlloc := fa.X.(*ssa.Alloc); ok && isAlloc && st.Field(fa.Field).Name() == "Path" && wholeOnly(alloc) {
 					name = r.programPath(storedTo(alloc))
 				}
 			}
