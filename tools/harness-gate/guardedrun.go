@@ -136,7 +136,8 @@ func runGuarded(ctx context.Context, args []string, stdout, stderr io.Writer) in
 		return 2
 	}
 	record := append([]string{"guarded"}, args...)
-	run := &guardedRun{story: story, lane: lane, stage: stage, batch: batch, commit: commit, scratch: scratch, probe: signInProbe}
+	run := &guardedRun{story: story, lane: lane, stage: stage, batch: batch, commit: commit, scratch: scratch, probe: signInProbe,
+		record: citeRecord(abs, evidence)}
 	var scan func(io.Writer) error
 	if batch != nil && batch.SecretScan {
 		scan = guardedSecretScan(evidence, os.LookupEnv)
@@ -230,9 +231,16 @@ type guardedRun struct {
 	goTest func(ctx context.Context, c *Config, dir string, env, args []string, w io.Writer) (string, error)
 
 	plan acceptance.Plan
-	out  []guarded.Excluded
-	bin  string
-	sum  string
+	// index is the acceptance index the require gate read: a harness:DSH-M3
+	// run's rows take each ID's Evidence cell from its entry.
+	index *acceptance.Index
+	// record is the --evidence record as a stage record cites it (citeRecord):
+	// the Artifacts cell of a harness:DSH-M3 run's rows, "" when no record is
+	// written.
+	record string
+	out    []guarded.Excluded
+	bin    string
+	sum    string
 	// driver is the built dsh-scenario-driver, in a bin directory of its own
 	// that the scenario child's PATH starts with (the STORE templates name it
 	// without a path).
@@ -317,6 +325,7 @@ func (g *guardedRun) require(c *Config, w io.Writer) error {
 	if err != nil {
 		return err
 	}
+	g.index = x
 	ids, err := x.Required(g.stage)
 	if err != nil {
 		return err
@@ -963,6 +972,13 @@ func (g *guardedRun) compareACLs(ctx context.Context, w io.Writer, before map[st
 // report's result of each planned one ("not run (no report row)" when it wrote
 // none) and the decision of each excluded one; a batch that impl.md runs on macOS
 // also prints each ID's macOS row, excluded by D-2 (M4-C-3).
+//
+// A harness:DSH-M3 run prints the M3 Scenarios shape: an Evidence cell of its
+// own after Leg, the evidence of the ID's acceptance index entry (empty when the
+// index states none), and the Artifacts cell g.record, the --evidence record the
+// rows are written into. No cell is inferred: a row without a record (a run
+// that writes none) keeps its Artifacts cell empty, and the M3 closure refuses
+// such a row as evidence ("ran but records no artifacts", M2-DEC-5).
 func (g *guardedRun) rows(w io.Writer, got map[string]string) {
 	sha7 := g.commit
 	if len(sha7) > 7 {
@@ -973,6 +989,10 @@ func (g *guardedRun) rows(w io.Writer, got map[string]string) {
 		env = g.batch.Environment
 	}
 	row := func(id, variant, environment, commit, result string) {
+		if g.story == m3Story {
+			fmt.Fprintf(w, "row: | %s | %s | guarded | required | %s | %s | %s | %s | %s |\n", id, variant, g.evidence(id), environment, commit, result, g.record)
+			return
+		}
 		fmt.Fprintf(w, "row: | %s | %s | guarded | required | %s | %s | %s | |\n", id, variant, environment, commit, result)
 	}
 	for _, id := range planIDs(g.plan) {
@@ -990,6 +1010,33 @@ func (g *guardedRun) rows(w io.Writer, got map[string]string) {
 			row(id, "macOS", "", "", closure.ResultMacOSReturnStage)
 		}
 	}
+}
+
+// m3Story is harness:DSH-M3, whose stage records carry an Evidence column.
+const m3Story = "harness:DSH-M3"
+
+// evidence is the evidence kind of id's acceptance index entry, "" when the
+// require gate read no index or the entry states none.
+func (g *guardedRun) evidence(id string) string {
+	if g.index == nil {
+		return ""
+	}
+	e, _ := g.index.Entry(id)
+	return string(e.Evidence)
+}
+
+// citeRecord is the evidence record path as a stage record's Artifacts cell
+// cites it: slash-separated and relative to the repository root when the record
+// is under root (as artifacts/harness/<stage>-<run>.txt is), else the absolute
+// slash path; a "|" is escaped so the cell stays one cell. "" stays "".
+func citeRecord(root, path string) string {
+	if path == "" {
+		return ""
+	}
+	if r, err := filepath.Rel(root, path); err == nil && r != ".." && !strings.HasPrefix(r, ".."+string(filepath.Separator)) && !filepath.IsAbs(r) {
+		path = r
+	}
+	return strings.ReplaceAll(filepath.ToSlash(path), "|", `\|`)
 }
 
 // evidenceLines picks the scenarios' "evidence:" log lines out of `go test -v`

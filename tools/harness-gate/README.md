@@ -1273,7 +1273,13 @@ path). The `coverage` gate leaves them out. The `budget` gate runs them alone,
 uninstrumented, with every `DSH_*` and `GO*` variable removed from the child
 environment (only the locations `GOROOT`, `GOPATH`, `GOMODCACHE`, `GOCACHE`,
 `GOTMPDIR` are kept, and `GOWORK=off`, `GOTOOLCHAIN=local` are set), so no
-override can relax a budget.
+override can relax a budget. "Alone" also means alone on the host: the gate
+builds only the packages whose test files declare a test `-run '^TestBudget'`
+selects, and runs `go test -count=1 -p=1 -run '^TestBudget' <those packages>`,
+so no other package's compile, link or test runs while a budget is timed. With
+`./...` and the default `-p`, a 4-vCPU `windows-latest` runner was still linking
+other test binaries during `TestBudgetDirSourceFirstMatches`'s first search,
+which then missed its 3 s budget by 0.2-0.4 s.
 
 ## Seeded-violation modules (`testdata/`)
 
