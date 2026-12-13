@@ -487,6 +487,9 @@ func m5arCommandEvidence(r *m5arLaneRecord) string {
 func m5arCheckLanerun(name, blob string, command *regexp.Regexp, exit int) error {
 	body := strings.TrimSuffix(blob, "\n")
 	i := strings.LastIndexByte(body, '\n')
+	if i < 0 {
+		return fmt.Errorf("%s: no content before the sha256 trailer", name)
+	}
 	hexsum, ok := strings.CutPrefix(body[i+1:], "sha256: ")
 	if !ok {
 		return fmt.Errorf("%s: last line %q is no sha256 trailer", name, body[i+1:])
