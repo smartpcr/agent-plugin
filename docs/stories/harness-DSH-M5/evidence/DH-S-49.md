@@ -172,20 +172,67 @@ Attribution, checked against `origin/main` at `cc3363ae` (which still pins
 None of the seven package directories holds a file of this stage's diff (`src/harness/go.mod`,
 `src/harness/go.sum`, this record).
 
+### Gate run on the merged head (P-40 (2))
+
+Stage 1.4 ("Main Catalogue and Persisted Notes Repair", squash `b5ac8439`, #680) repairs `main`'s
+`tools/catalog` and `allevents` failures (P-40 (1)). Forge's merger brought it into this branch with
+its clean merge of `origin/main` at `0ae247097a05a344853cc3a89de9717be9196940`, giving the merged head
+`6aa343b38d9e10ef6e43e1ee42928d021470489e`. That merge came after the earlier commit (b)
+(`b1a3b6de`, then `ff3d6c97`), so this record is the new commit (b) on that head, touching this file
+only (P-40 (2)). The checks below ran on 2026-12-13 in the stage worktree at that head (Windows host,
+`go version go1.27.4 windows/amd64`, `GOWORK=off`):
+
+```text
+$ git merge-base --is-ancestor b5ac8439 HEAD          (exit 0: the head holds Stage 1.4's squash)
+$ git merge-base --is-ancestor origin/main HEAD       (exit 0)
+$ git merge-tree --write-tree --name-only origin/main HEAD
+c6f9515e108572c08b6aca1889ba384c17e52066             (exit 0: no conflict, P-38 (2))
+$ GOWORK=off go -C tools/harness-gate test -count=1 -v -run TestPinsResolveToCommittedModules ./modcheck
+--- PASS: TestPinsResolveToCommittedModules (0.74s)
+ok  	github.com/smartpcr/agent-plugin/tools/harness-gate/modcheck	0.829s
+$ GOWORK=off go -C src/harness list -m github.com/smartpcr/agent-plugin/src/go
+github.com/smartpcr/agent-plugin/src/go v0.1.5
+$ GOWORK=off go -C src/harness mod tidy -diff
+(no output, exit 0)
+$ GOWORK=off go -C src/harness mod verify
+all modules verified
+$ GOWORK=off go -C src/harness build ./...
+(exit 0)
+$ GOWORK=off go -C src/harness doc github.com/smartpcr/agent-plugin/src/go/cordis Context.OnFiber
+func (c *Context) OnFiber(fn func(fiber *Fiber)) (*EffectHandle, error)
+$ GOWORK=off go -C src/harness test -count=1 -timeout 30m -skip '^(TestBudget|TestStageFailureBeforeReadyReprobesOnce$|TestRepositoryPassesEveryGate$)' \
+    ./tools/catalog ./internal/session/store/allevents ./internal/session/store/sqlite ./internal/ui/preview \
+    ./internal/util/fsx ./internal/world/shellexec/tools ./internal/testkit/browser
+ok  	github.com/smartpcr/agent-plugin/src/harness/tools/catalog	20.064s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/store/allevents	6.392s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite	85.603s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/preview	28.386s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/fsx	56.591s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/shellexec/tools	206.613s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/browser	35.761s
+(exit 0)
+```
+
+The test command is Forge's per-push test gate (its current `-skip`), limited to the seven packages
+that failed on the earlier heads. Forge's per-push build gate (`--through vet`) and test gate over
+`./...` run on this commit after it is pushed. Every gate on both lanes is the P-1 run on this
+commit, recorded under `docs/stories/harness-DSH-M1/evidence/runs/` by commit (c).
+
 ### Results
 
-- Build gate and the three scenario commands: exit 0. The pin names a revision on the base branch
-  (M, through the peeled tag). A `GOWORK=off` release build resolves the pinned module from `go.mod`
-  and `go.sum` alone, `tidy` leaves both files unchanged, and the pinned module carries the S49 API
-  (`Context.OnFiber`).
-- Test gate: exit 1, red. The deterministic failures (`tools/catalog`, `allevents`) are on `main`
-  without this stage's pin. The others are timing failures that pass on commit (a) or on `main`.
-  The re-pin causes none of them.
+- Commit (a) and the merged head: the three scenario commands exit 0. The pin names a revision on
+  the base branch (M, through the peeled tag). A `GOWORK=off` release build resolves the pinned
+  module from `go.mod` and `go.sum` alone, `tidy` leaves both files unchanged, and the pinned module
+  carries the S49 API (`Context.OnFiber`). The build gate passed on commit (a).
+- Test gate on the pre-repair heads (commit (a), `b1a3b6de`): exit 1. The deterministic failures
+  (`tools/catalog`, `allevents`) were `main`'s, without this stage's pin. The others were timing
+  failures that passed on commit (a) or on `main`. The re-pin caused none of them.
+- On the merged head, which holds Stage 1.4's repair, all seven of those packages pass.
 
 ### Open items
 
-- The P-1 lane run (commit (c)) cannot pass while `main` fails `tools/catalog` and `allevents`: the
-  lane's `test` gate would fail them on every run of this stage's final evidence commit. This
-  stage's PR may change only P-9's files, so the fix is not this stage's to make.
+- Commit (c): one P-1 run each of `win.ps1` and `wsl.sh` (both with `--keep-going`, P-45) on this
+  commit (b), under `harness-gate lanerun` and the lane lock (P-44 (3)), judged under P-1, P-33,
+  P-44 and P-45.
 
 ## ClosureRecord
