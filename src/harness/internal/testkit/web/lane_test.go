@@ -955,8 +955,9 @@ func TestLaneHostileOutputIsInert(t *testing.T) {
 // TestLaneWorkspaceAndSessionLifecycle is TC-16s over F6: a folder is made and
 // added as a workspace from the directory chooser, a session is created from
 // the workspace's "new session" button in #nav, and that session is archived
-// and unarchived from an open page (the product mounts no archive control yet,
-// so the page sends the routes' own requests with its form token): #nav drops
+// and unarchived from an open page (the page sends the routes' own htmx
+// requests with its form token, so each is answered with the drawn notice, 200,
+// as ui-sidebar-workspace.md "Session and workspace actions" sets): #nav drops
 // the row and brings it back live, on the same document, and no tripwire fires.
 func TestLaneWorkspaceAndSessionLifecycle(t *testing.T) {
 	r := startLane(t)
@@ -998,12 +999,12 @@ func TestLaneWorkspaceAndSessionLifecycle(t *testing.T) {
 	if _, err := scenario.Eval[bool](r.b, `window.laneKept = true`); err != nil {
 		t.Fatal(err)
 	}
-	if st := r.request(t, "POST", path+"/archive"); st != http.StatusNoContent {
-		t.Fatalf("archive: status %d, want 204", st)
+	if st := r.request(t, "POST", path+"/archive"); st != http.StatusOK {
+		t.Fatalf("archive: status %d, want 200 (the undo notice)", st)
 	}
 	r.waitFor(t, "the archived session to leave #nav", `!`+row)
-	if st := r.request(t, "DELETE", path+"/archive"); st != http.StatusNoContent {
-		t.Fatalf("unarchive: status %d, want 204", st)
+	if st := r.request(t, "DELETE", path+"/archive"); st != http.StatusOK {
+		t.Fatalf("unarchive: status %d, want 200 (the restored notice)", st)
 	}
 	r.waitFor(t, "the unarchived session back in #nav", row)
 	if kept, err := scenario.Eval[bool](r.b, `window.laneKept === true`); err != nil || !kept {

@@ -93,7 +93,10 @@ func TestLaneS48TerminalSync(t *testing.T) {
 	if err := r.b.Click("#aside form.side-new button"); err != nil {
 		t.Fatalf("new terminal: %v", err)
 	}
-	r.waitFor(t, "the attached terminal", `/[?&]side=term(%3A|:)/.test(location.search) && !!`+laneTermFrame)
+	// The island shows connected as its socket opens, but takes input only
+	// once the host's control frame makes it the owner; keys typed before
+	// that are dropped.
+	r.waitFor(t, "the attached terminal", `/[?&]side=term(%3A|:)/.test(location.search) && !!`+laneTermFrame+` && `+laneS48Island+`?.dataset.owner === 'true'`)
 	laneS48Type(t, r.b, laneS48Line(filepath.Join(r.work, "lane-sync.txt"))+"\r")
 	r.waitFor(t, "the line's output", laneScreenCount("lane42secret")+` >= 1 && `+laneS48Red)
 
@@ -124,6 +127,9 @@ func TestLaneS48TerminalSync(t *testing.T) {
 	r.waitFor(t, "the terminal reattached", `!!`+laneTermFrame+` && `+laneS48Island+`?.dataset.owner === 'true' && `+laneS48Red)
 	same("after the reload")
 
+	// The comparison's attach took input for its moment: the island takes
+	// it back once the host says so.
+	r.waitFor(t, "the island back in control", laneS48Island+`?.dataset.owner === 'true'`)
 	laneS48Type(t, r.b, laneS48CursorQuery()+"\r")
 	counted, cancel := context.WithTimeout(t.Context(), laneWait)
 	defer cancel()
