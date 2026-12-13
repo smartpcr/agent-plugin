@@ -131,6 +131,13 @@ No fields.
 | `maxReferences` | integer |  |  |  |
 | `maxReferenceBytes` | integer |  |  |  |
 
+## context.tmux
+
+| Field | Kind | Required | Live | Secret |
+|---|---|---|---|---|
+| `refreshInterval` | string |  |  |  |
+| `timeout` | string |  |  |  |
+
 ## dirbrowse.local
 
 | Field | Kind | Required | Live | Secret |

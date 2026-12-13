@@ -175,6 +175,12 @@ type Spec struct {
 	// job. Stdin, Stdout and Stderr must then be nil and Detach false. The caller
 	// keeps the PTY: it reads and writes it and closes it after the tree has gone.
 	Terminal *proc.PTY
+	// IgnoreCtrlC starts the program with Ctrl+C ignored, in a process group of
+	// its own (CREATE_NEW_PROCESS_GROUP), on Windows; the program clears the
+	// flag itself when it takes the interrupt. Without it the program inherits
+	// the host's flag, which depends on how the host itself was started. Other
+	// systems ignore it.
+	IgnoreCtrlC bool
 
 	// waitDelay bounds how long Wait waits for the standard streams once the
 	// direct child has exited (exec.Cmd.WaitDelay); Run sets it so a descendant
@@ -375,6 +381,9 @@ func startCommand(ctx context.Context, spec Spec) (*Process, error) {
 		setToken(cmd, spec.token)
 		if spec.Terminal != nil {
 			attachTerminal(cmd, term)
+		}
+		if spec.IgnoreCtrlC {
+			ignoreCtrlC(cmd)
 		}
 		return cmd
 	}

@@ -42,6 +42,10 @@ func bindTerminal(o treeOwner, console termEnd) error {
 	return nil
 }
 
+// ignoreCtrlC starts the program in a process group of its own, which Windows
+// starts with Ctrl+C ignored (Spec.IgnoreCtrlC).
+func ignoreCtrlC(cmd *exec.Cmd) { setFlags(cmd, windows.CREATE_NEW_PROCESS_GROUP) }
+
 // signalTerminal sends the Ctrl-C byte for an interrupt; the console turns it
 // into CTRL_C_EVENT for every program attached to it. Windows has no terminate or
 // hang-up to send through a console.
