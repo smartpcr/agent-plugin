@@ -269,6 +269,39 @@ func m5cnTree(rev string) (string, error) {
 	return dir, err
 }
 
+// m5cnRestore returns the cached worktrees a scenario used to their commit,
+// so a scenario that writes into one (go generate, a failed gate) cannot
+// leave later scenarios, or their M5CN_RECORD records, on a dirty tree.
+// Ignored files (build output) are kept; git status does not report them.
+func m5cnRestore(dirs ...string) error {
+	m5cnMu.Lock()
+	cached := map[string]bool{}
+	for _, d := range m5cnTrees {
+		cached[d] = true
+	}
+	m5cnMu.Unlock()
+	var errs []error
+	seen := map[string]bool{}
+	for _, d := range dirs {
+		if d == "" || !cached[d] || seen[d] {
+			continue
+		}
+		seen[d] = true
+		if _, err := m5cnGit(d, "reset", "-q", "--hard", "HEAD"); err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		if _, err := m5cnGit(d, "clean", "-fdq"); err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		if st, err := m5cnGit(d, "status", "--porcelain"); err != nil || st != "" {
+			errs = append(errs, fmt.Errorf("worktree %s is still dirty after restore: %v %s", d, err, st))
+		}
+	}
+	return errors.Join(errs...)
+}
+
 func (s *m5cnState) branchHead() error {
 	var err error
 	s.tree, err = m5cnTree(m5cnPRHead)
@@ -1884,6 +1917,13 @@ func InitializeScenario_m5_entry_and_gate_scaffolding_main_catalogue_and_persist
 	// The driver's own check: a scenario passes only when the trace named every
 	// feature step in order and each ended "-> done.".
 	ctx.After(func(c context.Context, sc *godog.Scenario, err error) (context.Context, error) {
+		// Runs whether the scenario passed or failed, before the trace check.
+		if rerr := m5cnRestore(s.tree, s.base); rerr != nil {
+			s.tracef("restore: %v", rerr)
+			if err == nil {
+				err = rerr
+			}
+		}
 		if err != nil || s.failed {
 			return c, err
 		}
