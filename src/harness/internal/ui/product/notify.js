@@ -157,8 +157,13 @@ export default class extends HTMLElement {
         });
       })).catch(() => {});
     };
-    this.lead = lead;
-    lead();
+    // Only an element still connected once the task's work is done asks: a
+    // swap draws an instance it removes again within the same task (htmx's
+    // hx-preserve keeps the old one), and a request aborted that soon after
+    // it was made can stay queued in the browser (Chrome), a waiter no
+    // element owns that the holder's lock is never free of.
+    this.lead = () => queueMicrotask(() => this.isConnected && lead());
+    this.lead();
     addEventListener('pageshow', (e) => e.persisted && this.isConnected && lead());
   }
 
