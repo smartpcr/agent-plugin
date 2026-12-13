@@ -217,8 +217,19 @@ func TestLaneS48HostilePreview(t *testing.T) {
 	// title (from its first prompt) is drawn in the navigation when the host
 	// has set it; the requests that count are those made once all that is
 	// done: every custom element defined, every image and font loaded, the
-	// title drawn, and every request the page sent answered.
-	loaded := `({ready: document.readyState === 'complete', defined: !document.querySelector(':not(:defined)'), images: [...document.images].every((i) => i.complete), fonts: document.fonts.status === 'loaded', title: document.querySelector('#sess-` + laneSession + ` > a')?.textContent === 'Are you ready?', settled: ` + settled + `})`
+	// title drawn, and every request the page sent answered. Two more things
+	// happen by themselves after that, when the browser gets to them, and are
+	// waited for too. The attention island marks itself the tab that listens
+	// (data-leading, outside the preview) once the browser grants it the
+	// dsh-attention lock, which the session page held until it was left. And
+	// the browser fetches the manifest the page links and then an icon the
+	// manifest names: a request of the page, beside the previews' own.
+	icons, err := scenario.Eval[[]string](r.b, `(async () => { const l = document.querySelector('link[rel="manifest"]'); if (!l) return []; const m = await (await fetch(l.href, {credentials: 'same-origin'})).json(); return (m.icons || []).map((i) => new URL(i.src, l.href).href); })()`)
+	if err != nil {
+		t.Fatalf("the icons of the page's manifest: %v", err)
+	}
+	named, _ := json.Marshal(icons)
+	loaded := `({ready: document.readyState === 'complete', defined: !document.querySelector(':not(:defined)'), images: [...document.images].every((i) => i.complete), fonts: document.fonts.status === 'loaded', title: document.querySelector('#sess-` + laneSession + ` > a')?.textContent === 'Are you ready?', settled: ` + settled + `, leads: !!document.querySelector('dsh-notify[data-leading]'), icon: ((named) => !named.length || performance.getEntriesByType('resource').some((e) => named.includes(e.name)))(` + string(named) + ` || [])})`
 	var page map[string]bool
 	look, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
