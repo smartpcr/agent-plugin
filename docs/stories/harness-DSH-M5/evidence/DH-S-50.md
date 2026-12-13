@@ -126,8 +126,8 @@ Measured commit: `0ae247097a05a344853cc3a89de9717be9196940`, go1.27.5 (windows/a
 machine. The runs started at 2026-12-13T20:54:38Z under the lane lock. About 20 other workstreams' gate processes were
 running on the machine at the start. Logs (outside the repository, in `E:\work\lanes\`):
 
-- Commands 1 to 3: `s39-0ae2470-measure.out` (progress, with each step's exit code and wall time),
-  `s39-0ae2470-plain-json.log`, `s39-0ae2470-forge.log`, `s39-0ae2470-self.log`, and `s39-0ae2470-lanerun.log`.
+- Commands 1 to 3 at `0ae24709`: `s39-0ae2470-measure.out` (progress, with each step's exit code and wall time),
+  `s39-0ae2470-plain-json.log`, `s39-0ae2470-forge.log`, and `s39-0ae2470-lanerun.log`.
 - Commands 4a and 4b at `0ae24709` were queued but cancelled before they started, once this stage guarded three more
   tests. The guarding commit's run replaces them.
 - Re-measure on the guarding commit `b5d95a4961ba52a54b92419dc2eb75c758f75871`, in the clean worktree
@@ -135,6 +135,12 @@ running on the machine at the start. Logs (outside the repository, in `E:\work\l
   4a and 4b with the 18 names, then command 3 (`-timeout 120m`). Logs: `s39-b5d95a4-remeasure.out` (progress),
   `s39-b5d95a4-forge.log`, `s39-b5d95a4-guarded-unset.log`, `s39-b5d95a4-guarded-self.log`, `s39-b5d95a4-self.log`,
   and `s39-b5d95a4-lanerun.log`.
+- Command 3 at `0ae24709` is cut before it runs. That frees the lane lock for the `b5d95a49` run about an hour sooner:
+  - A watcher (`s39-0ae2470-cutself.ps1`, log `s39-0ae2470-cutself.out`) started at 2026-12-13T21:41Z.
+  - When `s39-0ae2470-measure.out` shows `start self`, it stops the 0ae24709 job's process tree.
+  - Commands 1 and 2 at `0ae24709` still run to the end. Command 2 there gives P-52's time before this stage's guards.
+  - Command 3 at `0ae24709` would duplicate command 3 at `b5d95a49`. With `DSH_GATE_SELF=1`, `requireSelfGate` does not
+    skip, so both commits run the same tests and T does not depend on the guards. T is taken at `b5d95a49`.
 
 Results that are final now:
 
@@ -149,7 +155,7 @@ Results that are final now:
 | Check | Threshold | Result |
 | --- | --- | --- |
 | Command 2 (P-52), root package's `ok` line, and exit code | at most 1200 s, exit 0 | pending: not measured yet. Command 1's partial times estimate it above 1200 s at `0ae24709` (see "Guarding decision"), which is only the provisional reason for the guards. The result is P-52's own `ok` line and exit code at `b5d95a49`, queued |
-| Command 3, T from the root package's `ok` line | at most 4400 s keeps `selfTimeout` at 110 min | pending: queued at `0ae24709` after its command 2, and at `b5d95a49` after its 4b; guards do not change T, because the self gate runs every test |
+| Command 3, T from the root package's `ok` line | at most 4400 s keeps `selfTimeout` at 110 min | pending: taken at `b5d95a49` after its 4b (command 3 at `0ae24709` is cut, see above); guards do not change T, because the self gate runs every test |
 | Command 4a, the guarded tests | each `--- SKIP` naming `DSH_GATE_SELF` | the 15: met at `01cc50f4` (see below); all 18: queued at `b5d95a49` |
 | Command 4b, the guarded tests | each `--- PASS`, none `--- SKIP` | all 18: queued at `b5d95a49`, after its command 2 |
 
