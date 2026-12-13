@@ -107,6 +107,10 @@ type Config struct {
 	// coverage gate, named, instead of hanging the runner.
 	TestTimeout time.Duration
 
+	// ArchRules is the modules gate's architecture-rules step on a repository root;
+	// nil selects archRulesStep (M5-TC-57).
+	ArchRules func(ctx context.Context, c *Config, w io.Writer) error
+
 	// ToolsDir is the tools module whose pinned linters the staticcheck and vulncheck
 	// gates run ("go tool -n"); empty selects toolsModuleDir.
 	ToolsDir string
@@ -200,7 +204,7 @@ func Gates(c *Config) []Gate {
 		{Name: "gofmt", Title: "every Go file is gofmt-formatted", Run: c.gofmtGate},
 		{Name: "vet", Title: "go vet and the project's own analyzers (nosleep, onespawn, cleanup, fuzzcheck, rootcall, typeassert, scenarioimport, lintignore), also on the e2e layer; prints the //lint:ignore exception total", Run: c.vetGate},
 		{Name: "staticcheck", Title: "the pinned staticcheck per module, with " + noTags + " and " + layerTags, Run: c.staticcheckGate},
-		{Name: "modules", Title: "go mod tidy -diff and go mod verify per module, the module rules (RM-1..RM-4) and a reason on every pin (RM-10)", Run: c.modulesGate},
+		{Name: "modules", Title: "go mod tidy -diff and go mod verify per module, the module rules (RM-1..RM-4), a reason on every pin (RM-10) and the architecture rules of each build tag over the dsh graph (M5-TC-57) and, through archcheck -surface -routes, over the surface the reader extracts from the source (surface.Read) merged with the routes TestRouteSurface reads from the live web compositions (C242 rules 5, 6, 9 and 10)", Run: c.modulesGate},
 		{Name: "test", Title: "go test -race -shuffle=on -count=1 per module, CGO_ENABLED=1", Run: c.testGate},
 		{Name: "coverage", Title: fmt.Sprintf("coverage merged across processes, %d%% of statements per package", CoverageFloor), Run: c.coverageGate},
 		{Name: "trace", Title: "tools/harness-trace verify, and trace-tests: every DH-T ID of DH-S-1..built-through named by a test or validly deferred", Run: c.traceGate},
@@ -293,7 +297,9 @@ func (c *Config) singleModule() bool {
 // must print nothing and "go mod verify" must pass. Then the module files are checked
 // without the go command: on a repository root modcheck.CheckToolchain11 (RM-1..RM-4,
 // src/go standard-library only) and modcheck.CheckRepoReasons, on a single-module root
-// modcheck.CheckReasons of its go.mod. Every failure is reported.
+// modcheck.CheckReasons of its go.mod. On a repository root it also runs
+// ArchRules (archRulesStep), the architecture rules per build tag (M5-TC-57). Every
+// failure is reported.
 func (c *Config) modulesGate(ctx context.Context, w io.Writer) error {
 	env := c.env("GOFLAGS=")
 	var errs []error
@@ -320,6 +326,13 @@ func (c *Config) modulesGate(ctx context.Context, w io.Writer) error {
 	repo, err := modcheck.Load(c.Root)
 	if err != nil {
 		return errors.Join(append(errs, err)...)
+	}
+	arch := c.ArchRules
+	if arch == nil {
+		arch = func(ctx context.Context, c *Config, w io.Writer) error { return c.archRulesStep(ctx, w) }
+	}
+	if err := arch(ctx, c, w); err != nil {
+		errs = append(errs, err)
 	}
 	if err := modcheck.CheckToolchain11(repo); err != nil {
 		errs = append(errs, err)
