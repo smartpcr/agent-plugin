@@ -49,4 +49,34 @@ A `later` row is authored by this stage and runs at its DH-S-58 step; its result
 | Default | Raised in | Confirmed | By | Commit |
 | --- | --- | --- | --- | --- |
 
+## Evidence record (impl.md sec. 7.3)
+
+### Exact tests and commands
+
+Gate test timing of `tools/harness-gate` (implementation-plan Stage 3.9; P-41 (3), (6), (7); P-52).
+
+P-41 (6) check, on this stage's branch from `main` at `0ae247097a05a344853cc3a89de9717be9196940`:
+
+- `git merge-base --is-ancestor b5ac8439 HEAD` exits 0: Stage 1.4's squash commit
+  `b5ac84396f3245633546cd3ba1b2888e7f41f247` ("[impl] Main Catalogue and Persisted Notes Repair (#680)") is an ancestor.
+- P-41 (1) is present: `tools/harness-gate/gates.go` declares `SelfGateEnv = "DSH_GATE_SELF"`, and the `self` gate's
+  `go test` runs with `c.env(SelfGateEnv+"=1")`.
+- P-41 (2) is present: `tools/harness-gate/selfgate_test.go` declares `requireSelfGate(t *testing.T)`, which calls
+  `t.Skipf` naming `DSH_GATE_SELF` unless that variable is `1`.
+- This stage edits neither. The `selfTimeout` Stage 1.4 left is `110 * time.Minute`, from T = 4108.394 s at `e1da8767`.
+
+Measurement commands, run once each in this order on the shared Windows lane machine, in a fresh clean `git worktree` of
+`0ae24709` under the lane lock (`harness-gate lanerun --lock C:\ProgramData\dsh-lanes\lanes.lock`), with
+`GOTOOLCHAIN=go1.27.5` (the floor of `src/harness/go.mod`, as `win.ps1` selects it):
+
+1. P-41 (3) listing, `DSH_GATE_SELF` unset:
+   `GOWORK=off go -C tools/harness-gate test -count=1 -json -timeout 120m -skip '^TestRepositoryPassesEveryGate$' .`
+2. Forge's per-iteration command (P-52), `DSH_GATE_SELF` unset:
+   `GOWORK=off go -C tools/harness-gate test -count=1 -timeout 30m -p=8 -skip '^(TestBudget|TestStageFailureBeforeReadyReprobesOnce$|TestRepositoryPassesEveryGate$)' ./...`
+3. P-41 (7) self-gate time T:
+   `DSH_GATE_SELF=1 GOWORK=off go -C tools/harness-gate test -tags= -count=1 -timeout 120m -skip '^TestRepositoryPassesEveryGate$' ./...`
+
+The measured table, the plain run's root-package time, T and the resulting `selfTimeout` are added under Results when
+the runs end.
+
 ## ClosureRecord
