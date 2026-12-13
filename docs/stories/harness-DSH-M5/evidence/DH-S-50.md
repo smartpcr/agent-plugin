@@ -75,10 +75,18 @@ Measurement commands, run once each in this order on the shared Windows lane mac
    `GOWORK=off go -C tools/harness-gate test -count=1 -timeout 30m -p=8 -skip '^(TestBudget|TestStageFailureBeforeReadyReprobesOnce$|TestRepositoryPassesEveryGate$)' ./...`
 3. P-41 (7) self-gate time T:
    `DSH_GATE_SELF=1 GOWORK=off go -C tools/harness-gate test -tags= -count=1 -timeout 120m -skip '^TestRepositoryPassesEveryGate$' ./...`
-4. Guarded-test contract, once with `DSH_GATE_SELF` unset (each test must report `--- SKIP` naming `DSH_GATE_SELF`) and
-   once with `DSH_GATE_SELF=1` (each must report `--- PASS`, none `--- SKIP`):
-   `GOWORK=off go -C tools/harness-gate test -count=1 -v -run '<guarded>' .`, where `<guarded>` is the anchored
-   alternation of the guarded tests below.
+4. Guarded-test contract, run as two commands, where `<guarded>` is the anchored alternation
+   `^(<name>|<name>|...)$` of the guarded tests below:
+   - 4a, `DSH_GATE_SELF` unset (each test must report `--- SKIP` naming `DSH_GATE_SELF`):
+     `GOWORK=off go -C tools/harness-gate test -count=1 -v -run '<guarded>' .`
+   - 4b, `DSH_GATE_SELF=1` (each must report `--- PASS`, none `--- SKIP`):
+     `DSH_GATE_SELF=1 GOWORK=off go -C tools/harness-gate test -count=1 -v -timeout 120m -run '<guarded>' .`
+
+   4b adds `-timeout 120m`, the bound of commands 1 and 3. Without it `go test` applies its default of 10 minutes, and
+   the 15 guarded tests run back to back cannot finish in that: P-41's facts record one root-package test at 364 s on
+   this machine, and Stage 1.4's T was 4108.394 s. 4a needs no timeout because every test skips at once. The `-timeout` flag changes only the
+   package's deadline. It changes no test or assertion, and the test names and `--- PASS` / `--- SKIP` lines are the
+   same with or without it.
 
 Tests that call `requireSelfGate(t)` as their first line at `0ae24709`, all guarded by Stage 1.4 (P-41 (3)); found by
 listing the call sites in the root package's `_test.go` files. `TestRequireSelfGateSkipsOutsideTheSelfGate`
