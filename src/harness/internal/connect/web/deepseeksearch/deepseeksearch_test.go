@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -289,5 +290,146 @@ func TestComponentServesThroughEgress(t *testing.T) {
 	fiber.Dispose()
 	if _, err := svc.Search(ctx, web.SearchRequest{Query: "q"}); err == nil {
 		t.Error("search succeeded after web.vendor.search was disposed")
+	}
+	for _, cfg := range []deepseeksearch.Config{{Credential: keyValue}, {BaseURL: "relative/path"}} {
+		f, err := root.Use(deepseeksearch.Item().Component, cfg)
+		if err == nil {
+			err = f.Wait()
+		}
+		if err == nil || strings.Contains(err.Error(), keyValue) {
+			t.Errorf("config %+v: err = %v, want a refusal that names no key", cfg, err)
+		}
+	}
+}
+
+// rawProvider builds the provider, with the key stored, over a loopback server
+// answering with h; follow is the client's redirect policy.
+func rawProvider(t *testing.T, h http.HandlerFunc, follow func(*http.Request, []*http.Request) error) *deepseeksearch.Search {
+	t.Helper()
+	srv := httptest.NewServer(h)
+	t.Cleanup(srv.Close)
+	st := storeWithKey(t)
+	auth := account.NewAuthorizer(account.Config{APIKey: deepseekapi.DefaultCredential, InferenceOrigin: srv.URL}, st, nil)
+	clients := func(_ context.Context, _ string, redirect func(*http.Request, []*http.Request) error) (*http.Client, func(), error) {
+		if follow != nil {
+			redirect = follow
+		}
+		return &http.Client{CheckRedirect: redirect}, func() {}, nil
+	}
+	s, err := deepseeksearch.New(deepseeksearch.Config{}, deepseeksearch.Options{Auth: auth, Clients: clients, InferenceOrigin: srv.URL, Mask: st.MaskString})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+// TestVendorFailuresAreTyped: each failing answer is a typed error that names
+// no key, and a redirect is never followed.
+func TestVendorFailuresAreTyped(t *testing.T) {
+	reply := func(status int, body string) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			if status >= 300 && status < 400 {
+				w.Header().Set("Location", "/elsewhere")
+			}
+			w.WriteHeader(status)
+			_, _ = w.Write([]byte(body))
+		}
+	}
+	noFollow := func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	cases := []struct {
+		name   string
+		h      http.HandlerFunc
+		follow func(*http.Request, []*http.Request) error
+		reason herr.Reason
+		detail string
+	}{
+		{"401", reply(http.StatusUnauthorized, `{}`), nil, deepseekapi.ReasonCredentialRejected, "HTTP 401"},
+		{"429", reply(http.StatusTooManyRequests, `{}`), nil, deepseekapi.ReasonRateLimited, "HTTP 429"},
+		{"redirect refused by the client", reply(http.StatusFound, ``), nil, account.ReasonRedirectRefused, ""},
+		{"redirect answered to a non-following client", reply(http.StatusFound, ``), noFollow, account.ReasonRedirectRefused, "HTTP 302"},
+		{"connection dropped", func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }, nil, web.ReasonProviderError, deepseeksearch.ID},
+		{"invalid body", reply(http.StatusOK, `not json`), nil, web.ReasonProviderError, "invalid response body"},
+		{"no content", reply(http.StatusOK, `{}`), nil, web.ReasonProviderError, "invalid response body"},
+		{"search tool failed", reply(http.StatusOK, `{"content":[{"type":"web_search_tool_result","content":{"type":"web_search_tool_result_error","error_code":"max_uses_exceeded"}}]}`), nil, web.ReasonProviderError, "max_uses_exceeded"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			s := rawProvider(t, c.h, c.follow)
+			_, err := s.Search(web.WithLog(bg, &stepLog{tick: func() int64 { return 0 }}), web.SearchRequest{Query: "q"})
+			if !herr.Has(err, c.reason) || !strings.Contains(err.Error(), c.detail) {
+				t.Fatalf("err = %v, want %s naming %q", err, c.reason, c.detail)
+			}
+			if strings.Contains(err.Error(), keyValue) {
+				t.Errorf("error carries the key: %v", err)
+			}
+		})
+	}
+}
+
+// TestEmptyAnswerIsNeitherSourcedNorUnsourced: an answer with no text and no
+// source is an empty result, not an unsourced one, and does not extend a run.
+func TestEmptyAnswerIsNeitherSourcedNorUnsourced(t *testing.T) {
+	s := rawProvider(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{"content":[]}`)) }, nil)
+	res, err := s.Search(web.WithLog(bg, &stepLog{tick: func() int64 { return 0 }}), web.SearchRequest{Query: "q"})
+	if err != nil || res.Unsourced || len(res.Sources) != 0 || res.Answer != "" || res.Warning != "" {
+		t.Fatalf("result = %+v, %v", res, err)
+	}
+}
+
+// TestClientSourceFailureSendsNothing: when no client can be had for the
+// vendor's origin the search fails with that error after logging.
+func TestClientSourceFailureSendsNothing(t *testing.T) {
+	f := setup(t, vendorsearch.Sourced, true)
+	refused := errors.New("egress refused the origin")
+	auth := account.NewAuthorizer(account.Config{APIKey: deepseekapi.DefaultCredential, InferenceOrigin: f.fake.URL()}, storeWithKey(t), nil)
+	s, err := deepseeksearch.New(deepseeksearch.Config{}, deepseeksearch.Options{
+		Auth: auth, InferenceOrigin: f.fake.URL(),
+		Clients: func(context.Context, string, func(*http.Request, []*http.Request) error) (*http.Client, func(), error) {
+			return nil, nil, refused
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Search(f.ctx, web.SearchRequest{Query: "q"}); !errors.Is(err, refused) {
+		t.Fatalf("err = %v, want %v", err, refused)
+	}
+	if n := len(f.fake.Requests()); n != 0 {
+		t.Errorf("fake received %d requests", n)
+	}
+}
+
+func storeWithKey(t *testing.T) *secret.Store {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), "secrets")
+	st := secret.NewStore(file.New(dir, file.Options{Keys: file.KeyFile(dir)}))
+	if _, err := st.Set(bg, deepseekapi.DefaultCredential, secret.NewValue(keyValue), secret.AnyRevision); err != nil {
+		t.Fatal(err)
+	}
+	return st
+}
+
+// TestNewAndRequestRefuseIncompleteInput: New needs an authorizer, a client
+// source and an absolute base URL; search/request needs its four names.
+func TestNewAndRequestRefuseIncompleteInput(t *testing.T) {
+	auth := account.NewAuthorizer(account.Config{APIKey: deepseekapi.DefaultCredential, InferenceOrigin: "https://vendor.invalid"}, storeWithKey(t), nil)
+	clients := func(context.Context, string, func(*http.Request, []*http.Request) error) (*http.Client, func(), error) {
+		return http.DefaultClient, func() {}, nil
+	}
+	for name, c := range map[string]struct {
+		cfg deepseeksearch.Config
+		o   deepseeksearch.Options
+	}{
+		"no authorizer":     {deepseeksearch.Config{}, deepseeksearch.Options{Clients: clients, InferenceOrigin: "https://vendor.invalid"}},
+		"no client source":  {deepseeksearch.Config{}, deepseeksearch.Options{Auth: auth, InferenceOrigin: "https://vendor.invalid"}},
+		"relative base URL": {deepseeksearch.Config{BaseURL: "vendor/v1"}, deepseeksearch.Options{Auth: auth, Clients: clients}},
+	} {
+		if _, err := deepseeksearch.New(c.cfg, c.o); err == nil {
+			t.Errorf("%s: New succeeded", name)
+		}
+	}
+	if _, err := deepseeksearch.RequestType.Draft(deepseeksearch.Request{Provider: deepseeksearch.ID, Query: "q"}); err == nil {
+		t.Error("a search/request without endpoint, model and credential kind was accepted")
 	}
 }

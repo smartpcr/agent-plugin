@@ -117,8 +117,7 @@ func TestChildrenAndProvidesReturnIsolatedCopies(t *testing.T) {
 	kids := parent.Children()
 	True(t, slices.Equal(kids, []*cordis.Fiber{x, y}), "Children lists x and y in creation order")
 	kids[0], kids[1] = nil, nil
-	kids = append(kids, nil)
-	Equal(t, 3, len(kids), "appending to the returned slice")
+	_ = append(kids, nil)
 	True(t, slices.Equal(parent.Children(), []*cordis.Fiber{x, y}), "mutating the returned slice changed the tree")
 
 	names := parent.Provides()

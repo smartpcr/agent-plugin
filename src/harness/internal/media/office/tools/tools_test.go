@@ -560,3 +560,61 @@ func TestRenderRangeKeepsToTheImageLimits(t *testing.T) {
 		t.Fatalf("the range image is %d bytes as a PNG; the decoded-bytes case needs it under the limit", n)
 	}
 }
+
+// A range request that cannot be served is refused before LibreOffice starts:
+// a dpi out of bounds, a model without image input, a missing workbook, or no
+// office service.
+func TestRenderRangeRefusalsStartNoSoffice(t *testing.T) {
+	r, record := rangeRig(t, office.ImageLimits{})
+	for name, c := range map[string]struct {
+		in    officetools.RenderIn
+		route vocab.RouteID
+		want  herr.Reason
+	}{
+		"dpi":            {officetools.RenderIn{Input: "book.xlsx", Range: "Data!A1:B2", DPI: MaxDPIPlusOne}, "v/eyes", office.ReasonInvalidRequest},
+		"text model":     {officetools.RenderIn{Input: "book.xlsx", Range: "Data!A1:B2"}, "v/text", office.ReasonNoImageInput},
+		"missing source": {officetools.RenderIn{Input: "absent.xlsx", Range: "Data!A1:B2"}, "v/eyes", ""},
+	} {
+		_, err := r.set.Render(t.Context(), c.in, run(c.route))
+		if err == nil || (c.want != "" && herr.Kind(err) != c.want) {
+			t.Errorf("%s: err = %v, want %s", name, err, c.want)
+		}
+	}
+	if recs := fakesoffice.Records(t, record); len(recs) != 0 {
+		t.Fatalf("a refused range started soffice: %q", recs)
+	}
+	none := newRig(t, nil)
+	workbook(t, filepath.Join(none.ws, "book.xlsx"))
+	if _, err := none.set.Render(t.Context(), officetools.RenderIn{Input: "book.xlsx", Range: "Data!A1:B2"}, run("v/eyes")); err == nil {
+		t.Fatal("a range rendered with no office service")
+	}
+	if _, err := r.set.Render(t.Context(), officetools.RenderIn{Input: "book.xlsx", Range: "Data!A1:B2"}, htools.Run{}); herr.Kind(err) != office.ReasonNoImageInput {
+		t.Errorf("a range for a call with no step target = %v, want %s", err, office.ReasonNoImageInput)
+	}
+	cat, err := llm.NewCatalogue("v/eyes", llm.Entry{ID: "v/eyes", Route: "v", Model: "eyes", Wire: llm.WireOpenAIChat, DisplayName: "Eyes",
+		ContextWindow: 1000, Images: llm.ImageBudget{MaxImages: 8, MaxBytes: 1 << 20, MaxEdge: 2048}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	storeless := officetools.New(officetools.Options{Catalogue: func() *llm.Catalogue { return cat }})
+	if _, err := storeless.Render(t.Context(), officetools.RenderIn{Input: "book.xlsx", Range: "Data!A1:B2"}, run("v/eyes")); herr.Kind(err) != office.ReasonNoImageInput {
+		t.Errorf("a range with no attachment store = %v, want %s", err, office.ReasonNoImageInput)
+	}
+	if it := officetools.Item(); it.Name != officetools.Name || it.Component == nil {
+		t.Errorf("catalogue item = %+v", it)
+	}
+	for _, d := range r.set.Declarations() {
+		if d.Name() != officetools.RenderName {
+			continue
+		}
+		if o := d.Classify(json.RawMessage(`{"input":"book.xlsx","range":"A1:B2"}`)); !o.IsFree() {
+			t.Errorf("a range render without save_dir is %+v, want free", o)
+		}
+		if o := d.Classify(json.RawMessage(`{"input":"book.xlsx","range":"A1:B2","save_dir":"out"}`)); !slices.Equal(o.WriteKeys(), htools.Writes("out").WriteKeys()) {
+			t.Errorf("a range render saving to out writes %q", o.WriteKeys())
+		}
+	}
+}
+
+// MaxDPIPlusOne is just over office_render's dpi bound.
+const MaxDPIPlusOne = officetools.MaxDPI + 1
