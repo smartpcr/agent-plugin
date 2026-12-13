@@ -279,8 +279,7 @@ func (m *Manager) token(ctx context.Context, a *account) (secret.Value, error) {
 	if err != nil {
 		return secret.Value{}, err
 	}
-	tr, err := m.post(ctx, a.cfg, g.TokenURL, url.Values{"grant_type": {"refresh_token"},
-		"refresh_token": {rt.Reveal()}, "client_id": {a.cfg.ClientID}})
+	tr, err := m.post(ctx, a.cfg, g.TokenURL, serverForm(a, "refresh_token", rt, "grant_type", "refresh_token"))
 	if err != nil {
 		if herr.Has(err, ReasonAuthorizationRequired) {
 			a.expired = true
@@ -292,6 +291,17 @@ func (m *Manager) token(ctx context.Context, a *account) (secret.Value, error) {
 	}
 	m.o.Log.InfoContext(ctx, "mcp account token refreshed", "server", a.cfg.Name)
 	return secret.NewValue(tr.Access), nil
+}
+
+// serverForm is a form for the authorization server's own token or revocation
+// endpoint that carries v, a token of a, as field, with the pairs of extra. It
+// is the one place a token is put into such a request.
+func serverForm(a *account, field string, v secret.Value, extra ...string) url.Values {
+	form := url.Values{field: {v.Reveal()}, "client_id": {a.cfg.ClientID}}
+	for i := 0; i+1 < len(extra); i += 2 {
+		form.Set(extra[i], extra[i+1])
+	}
+	return form
 }
 
 // Unlink tries to revoke the grant at the authorization server, then deletes
@@ -319,8 +329,7 @@ func (m *Manager) Unlink(ctx context.Context, server string) error {
 			part = "refresh"
 		}
 		if v, _, err := m.o.Secrets.Resolve(ctx, a.tokenRef(g.Gen, part)); err == nil {
-			form := url.Values{"token": {v.Reveal()}, "token_type_hint": {part + "_token"}, "client_id": {a.cfg.ClientID}}
-			if err := m.revoke(ctx, a.cfg, g.RevokeURL, form); err != nil {
+			if err := m.revoke(ctx, a.cfg, g.RevokeURL, serverForm(a, "token", v, "token_type_hint", part+"_token")); err != nil {
 				m.o.Log.WarnContext(ctx, "mcp account revocation failed; the local grant is deleted anyway",
 					"server", server, "reason", string(herr.Kind(err)))
 			}

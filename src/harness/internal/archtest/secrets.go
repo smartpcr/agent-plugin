@@ -31,11 +31,12 @@ var RevealCallers = []string{
 	// Authorization header of a request to the configured inference origin only.
 	"internal/human/account",
 	// MCP account linking (DH-D-CONNECT-4): Reveal() is called on a lease-free
-	// Resolve of the account's own tokens only, in three places. Transport puts
-	// the access token into the Authorization header of a request to the linked
-	// server. The refresh grant and the revocation request send the refresh
-	// token to the authorization server's own endpoint. The grant record (no
-	// token) is decoded.
+	// Resolve of the account's own records only, in three places. Transport
+	// puts the access token into the Authorization header of a request to the
+	// linked server. serverForm puts a token into the form of the authorization
+	// server's own endpoints: the refresh token for the refresh grant, and for
+	// revocation the refresh token, or the access token when the grant has
+	// none. load decodes the grant record, which holds no token.
 	"internal/connect/mcp/oauth",
 }
 
