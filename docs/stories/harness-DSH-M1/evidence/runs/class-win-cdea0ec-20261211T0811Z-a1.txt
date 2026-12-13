@@ -1,0 +1,7 @@
+attempt: 1
+class github.com/smartpcr/agent-plugin/src/harness/internal/archtest load diag-win-cdea0ec-20261211T0811Z-a1-1.txt
+class github.com/smartpcr/agent-plugin/src/harness/internal/connect/lsp/stdio load diag-win-cdea0ec-20261211T0811Z-a1-2.txt
+class github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp load diag-win-cdea0ec-20261211T0811Z-a1-3.txt
+class github.com/smartpcr/agent-plugin/src/harness/internal/release/pywheel load diag-win-cdea0ec-20261211T0811Z-a1-4.txt
+run load-interrupted
+sha256: 26b4511b81571bd9493c1dde001a4bcfb4b70253c39d18babf90fc9941c6c697
