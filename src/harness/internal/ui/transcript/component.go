@@ -22,6 +22,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/feedbackui"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/remoteimage"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/shell"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/egress"
 )
 
@@ -51,9 +52,19 @@ var Key = cordis.NewServiceKey[*Service]("ui.transcript")
 // host.stream, so host.routes.sessions finds Key in the assembled host.
 var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error {
 	t := &tree{ctx: ctx}
+	// The shell is composed before the transcript in the web bundle; a build
+	// without one declares no region and draws no settled reasoning.
+	sh, _ := shell.Key.Lookup(ctx)
+	if sh != nil {
+		if err := sh.Declare(ctx, shell.Region{Name: RegionReasoningBody, Kind: shell.Wrap,
+			Doc: "Each settled reasoning block's body; scope key <seq>:<block>, data transcript.ReasoningBlock, inner the reasoning partial."}); err != nil {
+			return err
+		}
+	}
 	fb := feedbackui.Deps{Service: func() (*feedback.Service, bool) { return feedback.Key.Lookup(ctx) },
 		Can: feedbackui.AccessCan(func() (access.Service, bool) { return access.Key.Lookup(ctx) }), Log: ctx.Logger().Warnf}
 	s := New(Options{Query: t.query, DB: func() (kv.DB, bool) { return kv.DBKey.Lookup(ctx) }, Page: cfg.page(), Warn: ctx.Logger().Warnf, Known: t.known,
+		Shell: sh,
 		Footer: func(env ui.Req, sid string) func(int64) (ui.SafeHTML, error) {
 			return fb.Controls(context.Background(), env, sid)
 		},

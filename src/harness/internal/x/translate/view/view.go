@@ -5,8 +5,11 @@
 // route draws saved results only and sends nothing; the POST route switches
 // the view, and "View translation" or Retry translates the settled paragraphs
 // not yet saved, in order, through the seam. Every paragraph, original or
-// translated, is drawn by the Markdown pipeline (render.Markdown) as untrusted
-// text; code, math and tables always show the original.
+// translated, is drawn by the transcript's reasoning partial
+// (transcript.Reasoning, the one sanitizer) as untrusted text; code, math and
+// tables always show the original. On a session page the block replaces each
+// settled reasoning body through the transcript's conversation.reasoning-body
+// region (P-43); the routes redraw it in place.
 package view
 
 import (
@@ -29,7 +32,8 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/kit"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/msg"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/prefs"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/render"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/shell"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/transcript"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/translate"
 )
@@ -201,6 +205,31 @@ func (v *View) Render(ctx context.Context, env ui.Req, who access.Principal, sid
 	return blockView.HTML(env, b)
 }
 
+// Contribution places the block around each settled reasoning body of the
+// transcript (transcript.RegionReasoningBody): Render for the viewer, in place
+// of the original body it wraps. A block it cannot draw fails, so the shell
+// skips the layer and the original body shows.
+func (v *View) Contribution() shell.Contribution {
+	return shell.Contribution{Region: transcript.RegionReasoningBody, ID: Name,
+		Render: func(ctx context.Context, rq ui.Req, sc shell.Scope, _ ui.SafeHTML) (ui.SafeHTML, error) {
+			rb, ok := sc.Data.(transcript.ReasoningBlock)
+			if !ok || rb.Seq < 0 {
+				return ui.SafeHTML{}, ErrNoBlock
+			}
+			who := access.Principal{Kind: rq.Principal.Kind, ID: rq.Principal.ID}
+			return v.Render(ctx, rq, who, session.ID(rb.Session), event.Seq(rb.Seq), rb.Block)
+		}}
+}
+
+// para is one paragraph's text drawn by the reasoning partial.
+func para(env ui.Req, text string) ui.SafeHTML {
+	h, err := transcript.Reasoning(env, text)
+	if err != nil {
+		panic(err)
+	}
+	return h
+}
+
 // Change applies action for who: original or translation sets reasoning.view;
 // translation and retry then translate, in order, each settled paragraph not
 // yet saved. It stops at the first failure and returns it; nothing else is
@@ -278,7 +307,7 @@ func (v *View) Draw(ctx context.Context, env ui.Req, who access.Principal, sid s
 	original := func() {
 		b.Paras = make([]Para, len(ps))
 		for i, p := range ps {
-			b.Paras[i] = Para{HTML: render.Markdown(env, p.Text)}
+			b.Paras[i] = Para{HTML: para(env, p.Text)}
 		}
 	}
 	if v.Config.Provider == "" {
@@ -306,7 +335,7 @@ func (v *View) Draw(ctx context.Context, env ui.Req, who access.Principal, sid s
 	b.Paras = make([]Para, len(ps))
 	saved, missing := 0, 0
 	for i, p := range ps {
-		b.Paras[i] = Para{HTML: render.Markdown(env, p.Text)}
+		b.Paras[i] = Para{HTML: para(env, p.Text)}
 		if p.Skip {
 			continue
 		}
@@ -320,7 +349,7 @@ func (v *View) Draw(ctx context.Context, env ui.Req, who access.Principal, sid s
 		}
 		saved++
 		if show == ShowTranslation {
-			b.Paras[i] = Para{HTML: render.Markdown(env, text), Translated: true}
+			b.Paras[i] = Para{HTML: para(env, text), Translated: true}
 		}
 	}
 	if show == ShowTranslation && saved > 0 {
@@ -403,8 +432,10 @@ func reasoning(ctx context.Context, rs session.ReadSession, seq event.Seq, block
 	return translate.Paragraphs(bs[block].Reasoning.Text), nil
 }
 
-// Component is translate.view: it declares reasoning.view and registers the two
-// routes, all as effects of its fiber, so unloading it removes them.
+// Component is translate.view: it declares reasoning.view, registers the two
+// routes and, when the shell has the transcript's region, contributes the
+// block to conversation.reasoning-body, all as effects of its fiber, so
+// unloading it removes them.
 var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error {
 	if err := cfg.Validate(); err != nil {
 		return err
@@ -426,6 +457,21 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 		return err
 	}
 	v := &View{Config: cfg, Service: svc, Sessions: sessions, Pref: pref}
+	if sh, ok := shell.Key.Lookup(ctx); ok && sh != nil && declared(sh) {
+		if err := sh.Contribute(ctx, v.Contribution()); err != nil {
+			return err
+		}
+	}
 	_, err = routes.Handle(ctx, v.Routes()...)
 	return err
 }, cordis.WithInject(translate.Key.Name(), session.Key.Name(), web.Key.Name(), prefs.Key.Name()))
+
+// declared reports whether the transcript declared its reasoning region on sh.
+func declared(sh shell.Shell) bool {
+	for _, d := range sh.Regions() {
+		if d.Name == transcript.RegionReasoningBody {
+			return true
+		}
+	}
+	return false
+}

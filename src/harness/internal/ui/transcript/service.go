@@ -21,6 +21,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/mask"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/remoteimage"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/render"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/shell"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/transcript/live"
 )
 
@@ -51,6 +52,10 @@ type Options struct {
 	// changes outside the transcript's nodes (a footer whose state it
 	// records) for env's connection; nil, or an error, draws nothing more.
 	Redraw func(env ui.Req, sid string, ev event.Event) (ui.SafeHTML, error)
+	// Shell is where conversation.reasoning-body is drawn; nil, or a shell
+	// where nothing contributes to it, draws no settled reasoning, so the
+	// transcript is then exactly as without the region.
+	Shell shell.Shell
 }
 
 // ErrUnavailable is a call made while the session query is not loaded.
@@ -74,6 +79,8 @@ type Service struct {
 	// redraws are the components' Redraw funcs (AddRedraw), after o.Redraw.
 	redrawMu sync.Mutex
 	redraws  []*RedrawFunc
+	// region is conversation.reasoning-body on o.Shell.
+	region *region
 }
 
 // RedrawFunc draws the out-of-band fragments a committed record of sid changes
@@ -116,7 +123,8 @@ var _ stream.Renderer = (*Service)(nil)
 
 // New is a Service over o with the built-in node kinds registered.
 func New(o Options) *Service {
-	s := &Service{reg: newRegistry(), o: o, page: o.Page.WithDefaults(), mem: newMemBackend(), tails: &live.Tails{}, locks: map[string]*sync.Mutex{}}
+	s := &Service{reg: newRegistry(), o: o, page: o.Page.WithDefaults(), mem: newMemBackend(), tails: &live.Tails{}, locks: map[string]*sync.Mutex{},
+		region: &region{sh: o.Shell}}
 	for _, d := range builtins(mask.New(o.Known)) {
 		if _, err := s.reg.define(d); err != nil {
 			panic(err)

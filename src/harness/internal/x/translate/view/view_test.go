@@ -15,12 +15,15 @@ import (
 	"testing"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/listen"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/stream"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/query"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/scope"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/memstore"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/views"
@@ -28,6 +31,8 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/golden"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/prefs"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/shell"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/transcript"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/translate"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/translate/view"
 )
@@ -83,6 +88,7 @@ func (f *fake) Send(ctx context.Context, rq translate.Request) (string, translat
 }
 
 type rig struct {
+	st   *memstore.Store
 	v    *view.View
 	f    *fake
 	h    session.Handle
@@ -102,7 +108,8 @@ func setup(t *testing.T, provider string, f *fake) *rig {
 	s := must(translate.New(reg, translate.Config{}))
 	t.Cleanup(s.Close)
 	must(s.Registry().Register(f))
-	svcs := session.NewService(root, memstore.New(), session.Config{Folder: reg})
+	st := memstore.New()
+	svcs := session.NewService(root, st, session.Config{Folder: reg})
 	h := must(svcs.Create(bg, nil, session.CreateOptions{Scope: scope.Key{}}))
 	t.Cleanup(func() { _ = h.Close(bg) })
 	m := must(vocab.RestoreMessage("a1", vocab.RoleAssistant, nil, vocab.ReasoningBlock(reasoning, "", false)))
@@ -110,7 +117,7 @@ func setup(t *testing.T, provider string, f *fake) *rig {
 	must(h.Flush(bg))
 	pref := must(prefs.Define(prefs.NewMemory(), view.PrefName, view.ShowTranslation))
 	v := &view.View{Config: view.Config{Provider: provider, TargetLanguage: "zh"}, Service: s, Sessions: svcs, Pref: pref}
-	return &rig{v: v, f: f, h: h, seq: r.Seq, svcs: svcs}
+	return &rig{st: st, v: v, f: f, h: h, seq: r.Seq, svcs: svcs}
 }
 
 var en = ui.Req{Lang: "en", FormToken: "tok"}
@@ -270,6 +277,57 @@ func TestTranslationRenderedAsText(t *testing.T) {
 			t.Fatalf("%s: markup survived:\n%s", lang, html)
 		}
 		golden.Assert(t, "block-"+lang, strings.ReplaceAll(html, string(r.h.ID()), "SID"))
+	}
+}
+
+// TestReasoningRegionComposed (P-43): the transcript drawn without
+// translate.view shows no reasoning block; with the view contributing to
+// conversation.reasoning-body and a translation chosen, the settled block's
+// body is the view's switch and the translation drawn by the reasoning
+// partial, escaped, equal to the committed golden; the live tail stays
+// original.
+func TestReasoningRegionComposed(t *testing.T) {
+	r := setup(t, "fake", &fake{out: `<script>alert("x")</script> 思考`})
+	root := cordis.New()
+	root.Loggers().ClearExporters()
+	t.Cleanup(root.Dispose)
+	sh := shell.New()
+	apply := func(name string, fn func(*cordis.Context) error) {
+		t.Helper()
+		f, err := root.Apply(name, fn)
+		if err == nil {
+			err = f.Wait()
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	apply(transcript.Name, func(c *cordis.Context) error {
+		return sh.Declare(c, shell.Region{Name: transcript.RegionReasoningBody, Kind: shell.Wrap})
+	})
+	tr := transcript.New(transcript.Options{Query: func() (*query.Service, bool) { return query.New(r.st), true }, Shell: sh})
+	page := func() string {
+		return strings.ReplaceAll(must(tr.Page(bg, en, r.h.ID())).Main.String(), string(r.h.ID()), "SID")
+	}
+	if got := page(); strings.Contains(got, "t-reasoning") || strings.Contains(got, "First thought") {
+		t.Fatalf("a reasoning body was drawn with nothing in the region:\n%s", got)
+	}
+	apply(view.Name, func(c *cordis.Context) error { return sh.Contribute(c, r.v.Contribution()) })
+	if err := r.v.Change(bg, en, owner, r.h.ID(), r.seq, 0, view.ShowTranslation); err != nil {
+		t.Fatal(err)
+	}
+	got := page()
+	if low := strings.ToLower(got); strings.Contains(low, "<script") || !strings.Contains(got, `data-show="translation"`) ||
+		!strings.Contains(got, `name="action" value="original"`) || strings.Count(got, `class="t-reasoning-text"`) != 3 {
+		t.Fatalf("the region is not the view's block over the partial:\n%s", got)
+	}
+	golden.Assert(t, "reasoning_region", strings.ReplaceAll(got, "</div></section>", "</div></section>\n"))
+	fs := []agent.StreamFrame{{Kind: agent.FrameStart}, {Kind: agent.FrameChunk, Seq: 1, Reasoning: "still thinking"}}
+	for i := range fs {
+		fs[i].Session, fs[i].Turn, fs[i].Step, fs[i].Attempt = r.h.ID(), 1, 1, 1
+	}
+	if tail := tr.Live(ui.Req{Tab: "t1"}, r.h.ID(), stream.LiveTail{Session: r.h.ID(), Turn: 1, Step: 1, Attempt: 1, Frames: fs, Baseline: true}).String(); !strings.Contains(tail, "still thinking") || strings.Contains(tail, "rt-") {
+		t.Fatalf("live tail %s", tail)
 	}
 }
 

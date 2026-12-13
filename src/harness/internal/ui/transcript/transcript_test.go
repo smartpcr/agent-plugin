@@ -22,6 +22,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/golden"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/temphome"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/shell"
 )
 
 var bg = context.Background()
@@ -39,6 +40,7 @@ type recorded struct {
 	st    *sqlite.Store
 	h     session.Handle
 	q     *query.Service
+	sh    shell.Shell
 	warns []string
 }
 
@@ -91,6 +93,7 @@ func (r *recorded) svc(db kv.DB, defs ...NodeDef) *Service {
 	o := Options{
 		Query: func() (*query.Service, bool) { return r.q, true },
 		Warn:  func(format string, args ...any) { r.warns = append(r.warns, fmt.Sprintf(format, args...)) },
+		Shell: r.sh,
 	}
 	if db != nil {
 		o.DB = func() (kv.DB, bool) { return db, true }
@@ -199,7 +202,14 @@ func (d *dom) render(t *testing.T, id string) string {
 // script, both with defs defined; it returns the #transcript markup.
 func agree(t *testing.T, script func(*recorded, *testing.T), defs ...NodeDef) string {
 	t.Helper()
+	return agreeOn(t, nil, script, defs...)
+}
+
+// agreeOn is agree with the services drawing regions on sh.
+func agreeOn(t *testing.T, sh shell.Shell, script func(*recorded, *testing.T), defs ...NodeDef) string {
+	t.Helper()
 	r := record(t)
+	r.sh = sh
 	live := r.svc(nil, defs...)
 	first := ok(live.Page(bg, ui.Req{}, "s1"))
 	if first.Cursor != 0 {
