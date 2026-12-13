@@ -1831,8 +1831,11 @@ func (s *m5cnState) browserLaneRun() error {
 		if err := json.Unmarshal([]byte(r.out), &v); err != nil {
 			return err
 		}
-		seen = append(seen, fmt.Sprintf("%s: %s head %s %s", m[1], v.WorkflowName, v.HeadSha, v.Conclusion))
-		if v.WorkflowName == "harness-browser-lane" && v.HeadSha == pr.head && strings.Contains(s.block, v.Conclusion) && strings.Contains(s.block, "failed:") {
+		seen = append(seen, fmt.Sprintf("%s: %s head %s conclusion %q", m[1], v.WorkflowName, v.HeadSha, v.Conclusion))
+		// A queued or in-progress run has an empty conclusion; the block must
+		// state the run's actual conclusion on the line that names the run.
+		runLine := regexp.MustCompile(`(?m)^.*actions/runs/` + m[1] + `\b.*$`).FindString(s.block)
+		if v.WorkflowName == "harness-browser-lane" && v.HeadSha == pr.head && v.Conclusion != "" && strings.Contains(runLine, v.Conclusion) && strings.Contains(s.block, "failed:") {
 			s.tracef("run %s on the PR head %s: %s", m[1], pr.head, v.Conclusion)
 			return nil
 		}
