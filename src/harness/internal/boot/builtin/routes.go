@@ -242,6 +242,8 @@ var deepSeek = cordis.Define(DeepSeekName, func(ctx *cordis.Context, cfg DeepSee
 		return fmt.Errorf("%s: %w", DeepSeekName, err)
 	}
 	base := deepseek.Config{BaseURL: cfg.BaseURL, Key: key, Secrets: secrets, Transport: tr, MaxConcurrent: cfg.MaxConcurrent}
+	// llm.runtime, injected above, provides the registry beside the runtime.
+	base.Contributions, _ = transport.ContributionsKey.Lookup(ctx)
 	base.Images = mountedImages(ctx)
 	lister, reg, err := deepSeekLister(ctx, cfg, &base)
 	if err != nil {

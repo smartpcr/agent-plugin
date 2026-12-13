@@ -62,7 +62,7 @@ llm.gemini                  A04   builtin.KeyedConfig       -                   
 llm.openai-chat             A04   builtin.KeyedConfig       -                                                                   -     all
 llm.openai-responses        A04   builtin.KeyedConfig       -                                                                   -     all
 llm.replay                  A04   replay.Config             -                                                                   -     all
-llm.runtime                 A04   -                         llm.runtime                                                         -     all
+llm.runtime                 A04   -                         llm.runtime,llm.contributions                                       -     all
 lsp.service                 A15   lsp.Config                lsp                                                                 -     all
 lsp.stdio                   A15   stdio.Config              -                                                                   -     all
 mcp.fleet                   A15   mcp.Config                mcp.fleet.health,mcp.fleet.service                                  -     all

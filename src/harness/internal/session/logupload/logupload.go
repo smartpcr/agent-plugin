@@ -1,18 +1,25 @@
 // Package logupload is session-log contribution (C177, DH-D-STORE-9,
-// DH-ADR-STORE-10): with the setting on and the session-log-contribution
-// sharing kind permitted, each turn's end sends the session's export lines the
-// vendor has not yet accepted to the kind's endpoint, bounded by MaxBytes.
+// DH-ADR-STORE-10): a request contribution (transport.ContributionsKey) that
+// attaches the session's export lines the vendor has not yet accepted to the
+// session's own model requests, as the top-level field Field.
 //
-// Per request the service reads Enabled and the permit, skips every event
-// whose type an exclusion matches (its own logupload/* types always), starts
-// after the highest seq a logupload/accepted event of the session records,
-// and attaches the longest run of lines that fits in MaxBytes. An event whose
-// line alone is above MaxBytes is sent as an elision record (its seq, time,
-// type, size and SHA-256, marked omitted) and the upload continues past it. A
-// 2xx appends logupload/elided for each elision and logupload/accepted{seq}.
-// A 4xx (413 included) is a rejection: it opens the session's breaker, appends
-// logupload/breaker-open, and nothing more is sent for the session until the
-// next one. The breaker lives in memory only.
+// Per request the service reads Enabled and the session-log-contribution
+// sharing permit (the one off-switch), and contributes only for a session this
+// process holds: a request not attributed to such a session carries no field
+// and records nothing. It skips every event whose type an exclusion matches
+// (its own logupload/* types always), starts after the highest seq a
+// logupload/accepted event of the session records, and attaches the longest
+// run of lines whose field fits in MaxBytes. An event whose line alone cannot
+// fit is sent as an elision record (its seq, time, type, size and SHA-256,
+// marked omitted) and the contribution continues past it.
+//
+// The transport settles the field: an HTTP 2xx appends logupload/elided for
+// each elision and logupload/accepted{seq}; a rejection opens the session's
+// breaker, appends logupload/breaker-open, and no field is attached for the
+// session until the next one (the transport resends that request once
+// without contributions). The breaker lives in memory only. A record that
+// cannot be appended is kept and appended again before anything more is
+// contributed for its session.
 //
 // The setting is off by default and in every shipped profile, and no profile
 // mounts the component (D-M5-3: no vendor key, DH-E-STORE-4 open).
@@ -29,34 +36,32 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/sharing"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/util/egress"
 )
 
-// DefaultMaxBytes bounds one contribution's body when MaxBytes is 0.
+// Field is the top-level request field the contribution fills.
+const Field = "session_log"
+
+// DefaultMaxBytes bounds the field when MaxBytes is 0.
 const DefaultMaxBytes = 8 << 20
 
-// SessionHeader names the contributed session on each request.
-const SessionHeader = "Dsh-Session"
-
-// RequestTimeout bounds one contribution request.
-const RequestTimeout = 30 * time.Second
-
-// readPage is how many events one read of the log takes.
-const readPage = 64
+// MinMaxBytes is the smallest MaxBytes: room for the field's envelope and an
+// elision record, so an oversized event can always be elided.
+const MinMaxBytes = 4 << 10
 
 // Config is the component's configuration (`logupload.Config`).
 type Config struct {
 	// Enabled turns contribution on; off by default. It is read on each
 	// request, beside the session-log-contribution sharing kind.
 	Enabled bool `json:"enabled,omitempty"`
-	// MaxBytes bounds one request's body; 0 is DefaultMaxBytes, else at least 1.
+	// MaxBytes bounds the field's bytes; 0 is DefaultMaxBytes, else at least
+	// MinMaxBytes.
 	MaxBytes int `json:"maxBytes,omitempty"`
 }
 
-// Validate refuses a negative MaxBytes.
+// Validate refuses a MaxBytes that is neither 0 nor at least MinMaxBytes.
 func (c Config) Validate() error {
-	if c.MaxBytes < 0 {
-		return fmt.Errorf("logupload: maxBytes %d is below 1", c.MaxBytes)
+	if c.MaxBytes != 0 && c.MaxBytes < MinMaxBytes {
+		return fmt.Errorf("logupload: maxBytes %d is below %d", c.MaxBytes, MinMaxBytes)
 	}
 	return nil
 }
@@ -82,7 +87,6 @@ type Elided struct {
 
 // BreakerOpen records the rejection that opened the session's breaker.
 type BreakerOpen struct {
-	Status int    `json:"status"`
 	Reason string `json:"reason"`
 }
 
@@ -97,43 +101,9 @@ var (
 // ownTypes is the exclusion every service holds: its own records never leave.
 const ownTypes = "logupload/*"
 
-// Outcome is what one Contribute did.
-type Outcome string
-
-// The outcomes.
-const (
-	// Off: the setting or the sharing kind is off; nothing was read or sent.
-	Off Outcome = "off"
-	// Open: the session's breaker is open; nothing was sent.
-	Open Outcome = "breaker-open"
-	// Nothing: no line after the accepted seq is to be sent.
-	Nothing Outcome = "nothing"
-	// Sent: the vendor accepted the request.
-	Sent Outcome = "accepted"
-	// Rejected: the vendor answered 4xx and the breaker opened.
-	Rejected Outcome = "rejected"
-	// Failed: the request failed or answered another status; the lines are
-	// sent again on the next turn.
-	Failed Outcome = "failed"
-)
-
-// Result is one Contribute's report.
-type Result struct {
-	Outcome Outcome
-	// Lines is the number of lines sent, elision records included.
-	Lines int
-	// Elided are the seqs sent as elision records.
-	Elided []event.Seq
-	// Through is the highest seq the request covered.
-	Through event.Seq
-	// Status is the vendor's answer, 0 when nothing was sent.
-	Status int
-}
-
 // Breaker is a session's open breaker.
 type Breaker struct {
 	OpenedAt time.Time
-	Status   int
 	Reason   string
 }
 
@@ -145,11 +115,10 @@ type Gate interface {
 // Key is the service key of the contribution service.
 var Key = cordis.NewServiceKey[*Service](Name)
 
-// Service contributes session logs. It is safe for concurrent use.
+// Service is the session-log contributor. It is safe for concurrent use.
 type Service struct {
 	cfg      Config
 	gate     Gate
-	eg       *egress.Service
 	sessions session.Service
 	now      func() time.Time
 
@@ -157,27 +126,32 @@ type Service struct {
 	excl     map[int]string
 	nextExcl int
 	state    map[session.ID]*sessionState
-	closed   bool
-	wg       sync.WaitGroup
 }
 
-// sessionState is one session's position and breaker; mu serializes its
-// contributions.
+// sessionState is one session's position, unrecorded records and breaker; mu
+// serializes its preparations and settlements.
 type sessionState struct {
-	mu       sync.Mutex
-	folded   bool
-	accepted event.Seq
-	any      bool
-	breaker  *Breaker
+	mu      sync.Mutex
+	folded  bool
+	through event.Seq
+	any     bool
+	pending []group
+	breaker *Breaker
 }
 
-// New returns the service over gate, the egress service and the session
-// service.
-func New(cfg Config, gate Gate, eg *egress.Service, sessions session.Service) (*Service, error) {
+// group is one settlement's records, appended under one request id so that a
+// retry after an append that failed midway records them at most once.
+type group struct {
+	req    string
+	drafts []event.Draft
+}
+
+// New returns the contributor over gate and the session service.
+func New(cfg Config, gate Gate, sessions session.Service) (*Service, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
-	return &Service{cfg: cfg, gate: gate, eg: eg, sessions: sessions, now: time.Now,
+	return &Service{cfg: cfg, gate: gate, sessions: sessions, now: time.Now,
 		excl: map[int]string{-1: ownTypes}, state: map[session.ID]*sessionState{}}, nil
 }
 
@@ -224,32 +198,6 @@ func (s *Service) Forget(id session.ID) {
 	s.mu.Unlock()
 }
 
-// Kick contributes for session id in the background; Wait and Close wait for it.
-func (s *Service) Kick(id session.ID) {
-	s.mu.Lock()
-	if s.closed {
-		s.mu.Unlock()
-		return
-	}
-	s.wg.Add(1)
-	s.mu.Unlock()
-	go func() {
-		defer s.wg.Done()
-		_, _ = s.Contribute(context.Background(), id)
-	}()
-}
-
-// Wait waits for every contribution Kick started.
-func (s *Service) Wait() { s.wg.Wait() }
-
-// Close stops Kick and waits for the contributions in flight.
-func (s *Service) Close() {
-	s.mu.Lock()
-	s.closed = true
-	s.mu.Unlock()
-	s.wg.Wait()
-}
-
 func (s *Service) session(id session.ID, create bool) *sessionState {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -259,4 +207,14 @@ func (s *Service) session(id session.ID, create bool) *sessionState {
 		s.state[id] = st
 	}
 	return st
+}
+
+func (s *Service) patterns() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]string, 0, len(s.excl))
+	for _, p := range s.excl {
+		out = append(out, p)
+	}
+	return out
 }

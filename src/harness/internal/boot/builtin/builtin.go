@@ -73,6 +73,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/replay"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/titlemodel"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/transport"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/media/browser"
 	browsertools "github.com/smartpcr/agent-plugin/src/harness/internal/media/browser/tools"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/media/computer"
@@ -364,7 +365,7 @@ func Workflow() []catalog.Item {
 // which `dsh headless --replay` inserts; no shipped profile mounts any of them.
 func LLM() []catalog.Item {
 	items := []catalog.Item{
-		{Name: llm.Name, Component: llm.Component, Provides: []string{llm.RuntimeKey.Name()}},
+		{Name: llm.Name, Component: llm.Component, Provides: []string{llm.RuntimeKey.Name(), transport.ContributionsKey.Name()}},
 		catalogueItem(),
 		claudeCodeItem(),
 		deepSeekItem(),

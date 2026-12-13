@@ -1,29 +1,29 @@
 // Package vendorlog is the test kit's fake vendor session-log endpoint (C241,
 // M5 TEC-2 service:loopback-http): one httptest server on the loopback that
-// session/logupload contributes to. It keeps every request whole, parses its
-// newline-delimited export lines, and answers 2xx by default, the statuses a
-// test scripts with Answer (a 4xx once, say), or 413 for a body above the limit
-// SetLimit sets.
+// serves DeepSeek's Anthropic-compatible Messages endpoint and reads the
+// session-log field (logupload.Field) a model request carries. It keeps every
+// request whole and answers a request that carries the field with the status a
+// test scripts with Answer (a 4xx once, say), 413 when the field is above the
+// limit SetLimit sets, and otherwise, like every request without the field, a
+// one-text-block event stream (2xx).
 package vendorlog
 
 import (
-	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"sync"
 	"testing"
-	"time"
+
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/logupload"
 )
 
-// Path is the endpoint's path under Origin.
-const Path = "/v1/session-log"
+// Path is the Messages endpoint's path under URL.
+const Path = "/v1/messages"
 
-// SessionHeader is the request header naming the contributed session.
-const SessionHeader = "Dsh-Session"
-
-// Line is one export line of a contribution: an event, or an elision record
+// Line is one export line of the field: an event, or an elision record
 // (Omitted) carrying the event's size and SHA-256 instead of its data.
 type Line struct {
 	Seq     uint64 `json:"seq"`
@@ -37,149 +37,140 @@ type Line struct {
 	SHA256  string `json:"sha256"`
 }
 
-// Request is one received contribution and the status it was answered.
+// Request is one received model request and the status it was answered.
 type Request struct {
-	At      time.Time
-	Method  string
-	Path    string
+	Body []byte
+	// Field is the session-log field's bytes, nil when the request carried none.
+	Field   []byte
 	Session string
-	Header  http.Header
-	Body    []byte
-	Lines   []Line
-	Status  int
-	Err     string
+	// Raw are the field's lines as sent; Lines are the same, parsed.
+	Raw    []json.RawMessage
+	Lines  []Line
+	Status int
 }
+
+// Contributed reports whether the request carried the field.
+func (r Request) Contributed() bool { return r.Field != nil }
 
 // Vendor is the fake endpoint. It is safe for concurrent use.
 type Vendor struct {
 	srv *httptest.Server
 
-	mu      sync.Mutex
-	status  int
-	script  []int
-	limit   int64
-	reqs    []Request
-	changed chan struct{}
+	mu     sync.Mutex
+	script []int
+	limit  int
+	reqs   []Request
 }
 
-// New starts the endpoint on the loopback, answering 202; it is closed at the
-// test's cleanup.
+// New starts the fake; the test's cleanup stops it.
 func New(t testing.TB) *Vendor {
 	t.Helper()
-	v := &Vendor{status: http.StatusAccepted, changed: make(chan struct{})}
+	v := &Vendor{}
 	v.srv = httptest.NewServer(http.HandlerFunc(v.serve))
 	t.Cleanup(v.srv.Close)
 	return v
 }
 
-// Origin is the endpoint's scheme://host:port.
-func (v *Vendor) Origin() string { return v.srv.URL }
+// URL is the base URL a route's BaseURL takes.
+func (v *Vendor) URL() string { return v.srv.URL }
 
-// URL is the endpoint a sharing setting names: Origin + Path.
-func (v *Vendor) URL() string { return v.srv.URL + Path }
-
-// SetStatus makes every request no script covers answer status.
-func (v *Vendor) SetStatus(status int) {
-	v.mu.Lock()
-	v.status = status
-	v.mu.Unlock()
-}
-
-// Answer queues statuses for the next requests, one each, before the default
-// applies again: Answer(400) rejects the next request only.
+// Answer answers the next len(statuses) requests that carry the field, one
+// status each.
 func (v *Vendor) Answer(statuses ...int) {
 	v.mu.Lock()
 	v.script = append(v.script, statuses...)
 	v.mu.Unlock()
 }
 
-// SetLimit makes a body above n bytes answer 413 whatever is scripted; 0 is
-// no limit.
-func (v *Vendor) SetLimit(n int64) {
+// SetLimit answers 413 to a field above n bytes; 0 sets no limit.
+func (v *Vendor) SetLimit(n int) {
 	v.mu.Lock()
 	v.limit = n
 	v.mu.Unlock()
 }
 
-// Requests returns every request received so far, in arrival order.
+// Requests are the received requests, in order.
 func (v *Vendor) Requests() []Request {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	return append([]Request(nil), v.reqs...)
 }
 
-// Count is the number of requests received so far.
-func (v *Vendor) Count() int {
-	v.mu.Lock()
-	defer v.mu.Unlock()
-	return len(v.reqs)
-}
-
-// Lines returns the lines of every request answered 2xx, in arrival order.
-func (v *Vendor) Lines() []Line {
-	var out []Line
+// Contributions are the received requests that carried the field.
+func (v *Vendor) Contributions() []Request {
+	var out []Request
 	for _, r := range v.Requests() {
-		if r.Status/100 == 2 {
-			out = append(out, r.Lines...)
+		if r.Contributed() {
+			out = append(out, r)
 		}
 	}
 	return out
 }
 
-// Wait blocks until done reports true over the requests received, or within
-// passes; it reports whether done became true.
-func (v *Vendor) Wait(within time.Duration, done func([]Request) bool) bool {
-	deadline := time.NewTimer(within)
-	defer deadline.Stop()
-	for {
-		v.mu.Lock()
-		ok := done(append([]Request(nil), v.reqs...))
-		ch := v.changed
-		v.mu.Unlock()
-		if ok {
-			return true
-		}
-		select {
-		case <-ch:
-		case <-deadline.C:
-			return false
-		}
-	}
-}
-
 func (v *Vendor) serve(w http.ResponseWriter, r *http.Request) {
-	body, err := io.ReadAll(r.Body)
-	req := Request{At: time.Now(), Method: r.Method, Path: r.URL.Path, Session: r.Header.Get(SessionHeader),
-		Header: r.Header.Clone(), Body: body}
-	if err != nil {
-		req.Err = "read: " + err.Error()
-	}
-	for _, raw := range bytes.Split(bytes.TrimSuffix(body, []byte("\n")), []byte("\n")) {
-		if len(raw) == 0 {
-			continue
+	body, _ := io.ReadAll(r.Body)
+	q := Request{Body: body, Status: http.StatusOK}
+	var top map[string]json.RawMessage
+	if r.URL.Path != Path || json.Unmarshal(body, &top) != nil {
+		q.Status = http.StatusBadRequest
+	} else if f, ok := top[logupload.Field]; ok {
+		q.Field = f
+		var field struct {
+			Session string            `json:"session"`
+			Lines   []json.RawMessage `json:"lines"`
 		}
-		var l Line
-		if jerr := json.Unmarshal(raw, &l); jerr != nil && req.Err == "" {
-			req.Err = "line: " + jerr.Error()
+		if err := json.Unmarshal(f, &field); err != nil {
+			q.Status = http.StatusBadRequest
 		}
-		req.Lines = append(req.Lines, l)
+		q.Session, q.Raw = field.Session, field.Lines
+		for _, raw := range field.Lines {
+			var l Line
+			_ = json.Unmarshal(raw, &l)
+			q.Lines = append(q.Lines, l)
+		}
 	}
 	v.mu.Lock()
-	req.Status = v.status
-	if len(v.script) > 0 {
-		req.Status, v.script = v.script[0], v.script[1:]
+	if q.Contributed() && q.Status == http.StatusOK {
+		switch {
+		case len(v.script) > 0:
+			q.Status, v.script = v.script[0], v.script[1:]
+		case v.limit > 0 && len(q.Field) > v.limit:
+			q.Status = http.StatusRequestEntityTooLarge
+		}
 	}
-	switch {
-	case v.limit > 0 && int64(len(body)) > v.limit:
-		req.Status = http.StatusRequestEntityTooLarge
-	case r.Method != http.MethodPost || r.URL.Path != Path:
-		req.Status = http.StatusNotFound
-	}
-	v.reqs = append(v.reqs, req)
-	close(v.changed)
-	v.changed = make(chan struct{})
+	v.reqs = append(v.reqs, q)
 	v.mu.Unlock()
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(req.Status)
-	_, _ = w.Write([]byte("{}"))
+	if q.Status != http.StatusOK {
+		typ := "invalid_request_error"
+		if q.Status >= 500 {
+			typ = "api_error"
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(q.Status)
+		fmt.Fprintf(w, `{"error":{"type":%q,"message":"status %d"}}`, typ, q.Status)
+		return
+	}
+	w.Header().Set("Content-Type", "text/event-stream")
+	_, _ = io.WriteString(w, stream)
 }
+
+// stream is a one-text-block Messages reply.
+const stream = `event: message_start
+data: {"type":"message_start","message":{"id":"msg_vendorlog","type":"message","role":"assistant","model":"deepseek-chat","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":1,"output_tokens":1}}}
+
+event: content_block_start
+data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"ok"}}
+
+event: content_block_stop
+data: {"type":"content_block_stop","index":0}
+
+event: message_delta
+data: {"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":1}}
+
+event: message_stop
+data: {"type":"message_stop"}
+
+`
