@@ -144,6 +144,29 @@ func m5cnEnv(assign []string) []string {
 	return append(append(env, "GOWORK=off", "GOTOOLCHAIN="+m5cnLaneGo), assign...)
 }
 
+// m5cnWithout drops inherited variables named in unset; explicit assignments
+// on the scenario's command line follow and still apply.
+func m5cnWithout(env, unset []string) []string {
+	if len(unset) == 0 {
+		return env
+	}
+	var out []string
+	for _, kv := range env {
+		k, _, _ := strings.Cut(kv, "=")
+		drop := false
+		for _, u := range unset {
+			if strings.EqualFold(k, u) {
+				drop = true
+				break
+			}
+		}
+		if !drop {
+			out = append(out, kv)
+		}
+	}
+	return out
+}
+
 func m5cnExec(dir string, env []string, need time.Duration, name string, args ...string) (m5cnOut, error) {
 	r := m5cnOut{cmd: strings.TrimSpace(name + " " + strings.Join(args, " "))}
 	limit, err := m5cnLimit(need)
@@ -382,11 +405,15 @@ func (s *m5cnState) runIn(dir, line string, onLinux bool) (m5cnOut, error) {
 			return p, fmt.Errorf("fail (preflight: linux-wsl): wslpath %s: %v %s", dir, err, p.out)
 		}
 		q := func(a string) string { return "'" + strings.ReplaceAll(a, "'", `'\''`) + "'" }
-		script := "cd " + q(strings.TrimSpace(p.out)) + " && export PATH=/usr/local/go/bin:$PATH && env -u GOFLAGS -u DSH_GATE_SELF GOWORK=off GOTOOLCHAIN=" + m5cnLaneGo
+		script := "cd " + q(strings.TrimSpace(p.out)) + " && export PATH=/usr/local/go/bin:$PATH && env -u GOFLAGS -u DSH_GATE_SELF"
+		for _, u := range s.unset {
+			script += " -u " + q(u)
+		}
+		script += " GOWORK=off GOTOOLCHAIN=" + m5cnLaneGo
 		for _, a := range append(assign, argv...) {
 			script += " " + q(a)
 		}
-		r, err = m5cnExec("", m5cnEnv(nil), m5cnNeed(argv), "wsl.exe", "-d", m5cnDistro, "--", "bash", "-lc", script)
+		r, err = m5cnExec("", m5cnWithout(m5cnEnv(nil), s.unset), m5cnNeed(argv), "wsl.exe", "-d", m5cnDistro, "--", "bash", "-lc", script)
 		r.cmd = "[" + m5cnDistro + "] " + strings.Join(append(assign, argv...), " ")
 		if err != nil {
 			return r, err
@@ -403,7 +430,7 @@ func (s *m5cnState) runIn(dir, line string, onLinux bool) (m5cnOut, error) {
 			return r, err
 		}
 		started := time.Now().UTC()
-		if r, err = m5cnExec(dir, m5cnEnv(assign), need, argv[0], argv[1:]...); err != nil {
+		if r, err = m5cnExec(dir, append(m5cnWithout(m5cnEnv(nil), s.unset), assign...), need, argv[0], argv[1:]...); err != nil {
 			return r, err
 		}
 		r.cmd = strings.Join(append(assign, argv...), " ")
