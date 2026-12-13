@@ -135,9 +135,20 @@ running on the machine at the start. Logs (outside the repository, in `E:\work\l
   4a and 4b with the 18 names, then command 3 (`-timeout 120m`). Logs: `s39-b5d95a4-remeasure.out` (progress),
   `s39-b5d95a4-forge.log`, `s39-b5d95a4-guarded-unset.log`, `s39-b5d95a4-guarded-self.log`, `s39-b5d95a4-self.log`,
   and `s39-b5d95a4-lanerun.log`.
-- Command 3 at `0ae24709` is cut before it runs. That frees the lane lock for the `b5d95a49` run about an hour sooner:
-  - A watcher (`s39-0ae2470-cutself.ps1`, log `s39-0ae2470-cutself.out`) started at 2026-12-13T21:41Z.
-  - When `s39-0ae2470-measure.out` shows `start self`, it stops the 0ae24709 job's process tree.
+- Planned, not yet confirmed: command 3 at `0ae24709` is to be stopped shortly after it starts. That frees the lane
+  lock for the `b5d95a49` run about an hour sooner.
+  - The first watcher (`s39-0ae2470-cutself.ps1`, started 21:41Z) was stopped before it acted, at 21:44Z. It would have
+    force-killed lanerun itself, bypassing lanerun's cleanup.
+  - Its replacement is `s39-0ae2470-cutself2.ps1`, log `s39-0ae2470-cutself2.out`, started 21:44:48Z. It first checks
+    that pid 14672 is lanerun 95100's `measure.ps1` pwsh. It polls every 2 s.
+  - When `s39-0ae2470-measure.out` shows `start self`, it stops only that pwsh. lanerun then does its own cleanup
+    (`holdLane` in `lanerun.go`): it kills the rest of the job-object tree, checks the tree is empty, and only then
+    releases the lock.
+  - The watcher verifies each step: the pwsh is gone, lanerun is gone, lanerun's log has its `lanerun: exit` line and no
+    `tree not emptied`, and `s39-0ae2470-self.log` has no result line. It reports every error and ends
+    `status=ok` or `status=failed` with the reason.
+  - Command 3 starts within milliseconds of `start self`, so it may run for up to a few seconds before it is stopped.
+    The outcome is recorded here once the watcher's log ends.
   - Commands 1 and 2 at `0ae24709` still run to the end. Command 2 there gives P-52's time before this stage's guards.
   - Command 3 at `0ae24709` would duplicate command 3 at `b5d95a49`. With `DSH_GATE_SELF=1`, `requireSelfGate` does not
     skip, so both commits run the same tests and T does not depend on the guards. T is taken at `b5d95a49`.
@@ -155,7 +166,7 @@ Results that are final now:
 | Check | Threshold | Result |
 | --- | --- | --- |
 | Command 2 (P-52), root package's `ok` line, and exit code | at most 1200 s, exit 0 | pending: not measured yet. Command 1's partial times estimate it above 1200 s at `0ae24709` (see "Guarding decision"), which is only the provisional reason for the guards. The result is P-52's own `ok` line and exit code at `b5d95a49`, queued |
-| Command 3, T from the root package's `ok` line | at most 4400 s keeps `selfTimeout` at 110 min | pending: taken at `b5d95a49` after its 4b (command 3 at `0ae24709` is cut, see above); guards do not change T, because the self gate runs every test |
+| Command 3, T from the root package's `ok` line | at most 4400 s keeps `selfTimeout` at 110 min | pending: taken at `b5d95a49` after its 4b (command 3 at `0ae24709` is planned to be stopped, see above); guards do not change T, because the self gate runs every test |
 | Command 4a, the guarded tests | each `--- SKIP` naming `DSH_GATE_SELF` | the 15: met at `01cc50f4` (see below); all 18: queued at `b5d95a49` |
 | Command 4b, the guarded tests | each `--- PASS`, none `--- SKIP` | all 18: queued at `b5d95a49`, after its command 2 |
 
