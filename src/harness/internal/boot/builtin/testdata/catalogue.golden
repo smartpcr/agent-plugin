@@ -34,5 +34,6 @@ web: web.fetch.http web.service web.vendor.api
 wire: wire.acp wire.sdk wire.stdio
 workflow: workflow.agent workflow.engine workflow.tools
 # cloud routes: tag: component added to the default build
+dsh_azure: llm.azure-entra
 dsh_bedrock: llm.bedrock
 dsh_vertex: llm.vertex

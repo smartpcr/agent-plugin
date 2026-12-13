@@ -13,8 +13,9 @@ import (
 // cloudTagged names each build-tagged cloud route (DH-ADR-25) and the tag that
 // adds it to the catalogue.
 var cloudTagged = map[string]string{
-	"llm.bedrock": "dsh_bedrock",
-	"llm.vertex":  "dsh_vertex",
+	"llm.azure-entra": "dsh_azure",
+	"llm.bedrock":     "dsh_bedrock",
+	"llm.vertex":      "dsh_vertex",
 }
 
 // builtTags are the cloud tags of this test build; each tagged

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"reflect"
 
+	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/catalog"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/vertex"
@@ -39,7 +40,7 @@ func init() {
 	cloud = append(cloud, catalog.Item{
 		Name:   VertexName,
 		Config: reflect.TypeFor[VertexConfig](),
-		Component: cloudComponent(VertexName, func(cfg VertexConfig, tr *transport.Transport) (llm.Route, error) {
+		Component: cloudComponent(VertexName, func(_ *cordis.Context, cfg VertexConfig, tr *transport.Transport) (llm.Route, error) {
 			if cfg.MaxConcurrent < 0 {
 				return llm.Route{}, fmt.Errorf("maxConcurrent %d is negative", cfg.MaxConcurrent)
 			}

@@ -37,7 +37,7 @@ func cloudModels(name string, names []string) ([]llm.Model, error) {
 // cloudComponent is the component of the cloud route item name: it asks for the
 // model-request permit, builds the transport under it, builds the route with
 // build and registers it with the runtime until the item unloads.
-func cloudComponent[C any](name string, build func(cfg C, tr *transport.Transport) (llm.Route, error)) *cordis.Component {
+func cloudComponent[C any](name string, build func(ctx *cordis.Context, cfg C, tr *transport.Transport) (llm.Route, error)) *cordis.Component {
 	return cordis.Define(name, func(ctx *cordis.Context, cfg C) error {
 		rt, err := llm.RuntimeKey.Get(ctx)
 		if err != nil {
@@ -60,7 +60,7 @@ func cloudComponent[C any](name string, build func(cfg C, tr *transport.Transpor
 			permit.Release()
 			return fmt.Errorf("%s: %w", name, err)
 		}
-		route, err := build(cfg, tr)
+		route, err := build(ctx, cfg, tr)
 		if err != nil {
 			permit.Release()
 			return fmt.Errorf("%s: %w", name, err)

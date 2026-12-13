@@ -12,7 +12,7 @@ Steps 51.4, 51.5 and 51.6 are withdrawn by DH-ADR-41 and owe no row: no build re
 | --- | --- | --- | --- |
 | 51.1 | DH-D-LLM-7 |  | Built on the branch, not merged: `internal/llm/provider/bedrock` under `dsh_bedrock`, component `llm.bedrock` (optional row under the tag only). Fake-tested: SigV4 turn against `cloudcred`, and an empty chain fails `llm/missing-credential` with zero requests. |
 | 51.2 | DH-D-LLM-8 |  | Built on the branch, not merged: `internal/llm/provider/vertex` under `dsh_vertex` (Gemini and Messages drivers; project and location are inputs), component `llm.vertex`. Fake-tested: ADC token from `cloudcred`'s metadata server, and no credential fails `llm/missing-credential` with zero requests. |
-| 51.3 | DH-D-LLM-9 |  | Not built yet. |
+| 51.3 | DH-D-LLM-9 |  | Built on the branch, not merged: `internal/llm/provider/azureentra` under `dsh_azure` (Chat Completions and Responses drivers; non-interactive identities only, instance discovery disabled), component `llm.azure-entra`. The token is shared through the home's secrets directory and refreshed under the secret store's lock (`store.lock`). Fake-tested against `cloudcred`'s Entra authority: two test-binary processes on one home made one token request and used the same token; no identity fails `llm/missing-credential` with zero requests. |
 
 ## Scenarios
 

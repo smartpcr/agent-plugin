@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"reflect"
 
+	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/catalog"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/bedrock"
@@ -38,7 +39,7 @@ func init() {
 	cloud = append(cloud, catalog.Item{
 		Name:   BedrockName,
 		Config: reflect.TypeFor[BedrockConfig](),
-		Component: cloudComponent(BedrockName, func(cfg BedrockConfig, tr *transport.Transport) (llm.Route, error) {
+		Component: cloudComponent(BedrockName, func(_ *cordis.Context, cfg BedrockConfig, tr *transport.Transport) (llm.Route, error) {
 			if cfg.MaxConcurrent < 0 {
 				return llm.Route{}, fmt.Errorf("maxConcurrent %d is negative", cfg.MaxConcurrent)
 			}
