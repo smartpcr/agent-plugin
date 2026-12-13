@@ -361,6 +361,32 @@ func (v *service) settled(ctx context.Context, id ID, rq store.Requests, rid str
 	}
 }
 
+// CloseInterrupted closes the turn a dead writer left open in session id, as
+// Open would, without publishing the session: under a maintenance lease it
+// appends the closers and the end-seed, applies any log-only change still
+// pending, and makes them durable. A session live in this process, or held by
+// a live writer elsewhere, is left to its holder and nothing is written; so is
+// one with nothing open, apart from its pending changes.
+func (v *service) CloseInterrupted(ctx context.Context, id ID) error {
+	if _, ok := v.Get(id); ok {
+		return nil
+	}
+	w, err := v.store.OpenWrite(ctx, string(id), store.OpenOptions{Takeover: store.IfFree})
+	if owned := (*store.OwnedError)(nil); errors.As(err, &owned) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer v.release(context.WithoutCancel(ctx), id, w)
+	m, err := v.maintain(ctx, id, w)
+	if err != nil {
+		return err
+	}
+	_, err = m.Flush(ctx)
+	return err
+}
+
 // maintain folds a free session under the lease w took, closes an interrupted
 // turn as Open does and applies every request still pending from earlier
 // filings, without publishing the session: no Created, no deliverer, no agent.
