@@ -311,6 +311,7 @@ func TestLayerTaggedTestsAreExcludedFromDefaultGate(t *testing.T) {
 // marked package whose test files go vet analyzes with it: seeded, it passes;
 // without seeds_test.go, the fuzzcheck finding fails the gate.
 func TestFuzzCheckRunsInVetGate(t *testing.T) {
+	requireSelfGate(t)
 	root := t.TempDir()
 	files := map[string]string{
 		"go.mod":        "module example.com/fuzzseeded\n\ngo 1.27.5\n",
@@ -685,6 +686,7 @@ func TestCrossCompileRejectsAHiddenCgoDependency(t *testing.T) {
 //
 //dsh:test DH-T-AWSSDK-1
 func TestCrossCompileRejectsACloudImportBehindNotCgo(t *testing.T) {
+	requireSelfGate(t)
 	cfg := newTestConfig(t, scratch(t, "cross-cloud"))
 	cfg.CrossOut = t.TempDir()
 	var out bytes.Buffer
@@ -744,6 +746,7 @@ func TestCrossCompileEnvironments(t *testing.T) {
 }
 
 func TestCrossCompileNamesFailingTarget(t *testing.T) {
+	requireSelfGate(t)
 	cfg := newTestConfig(t, scratch(t, "cross-broken"))
 	err := cfg.crossCompileGate(context.Background(), &bytes.Buffer{})
 	if err == nil {
