@@ -91,5 +91,34 @@ function rig(answer) {
   assert.deepEqual(lines, []);
 }
 
+// A reply that cannot be written, sync or async, closes the transport with the
+// write's failure: pending requests reject with it, nothing is left unhandled,
+// and later requests fail at once.
+for (const method of ["throws", "async", "nobody"]) {
+  let broken = false;
+  const lines = [];
+  const t = new LineTransport(
+    (l) => {
+      if (broken) throw new Error("pipe closed");
+      lines.push(JSON.parse(l));
+    },
+    (m) => {
+      if (m === "throws") throw new Error("handler failed");
+      return m === "async" ? Promise.resolve(2) : undefined;
+    },
+  );
+  const pending = t.request("waiting", {}).then(
+    () => assert.fail(`${method}: pending request resolved`),
+    (e) => e,
+  );
+  broken = true;
+  t.receive(JSON.stringify({ jsonrpc: "2.0", id: 7, method, params: {} }));
+  await settle();
+  assert.equal(t.closed, "pipe closed", `${method}: transport still open after a failed reply`);
+  assert.equal((await pending).message, "pipe closed", `${method}: pending request not settled`);
+  await assert.rejects(t.request("after", {}), { message: "pipe closed" });
+  assert.equal(lines.length, 1, `${method}: frames ${JSON.stringify(lines)}`);
+}
+
 assert.deepEqual(unhandled, []);
 console.log("ok");

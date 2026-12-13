@@ -130,9 +130,19 @@ export class LineTransport implements Transport {
     this.pending.clear();
   }
 
-  /** Answers a host request unless the transport closed while it was handled. */
+  /**
+   * Answers a host request unless the transport closed while it was handled. A
+   * reply that cannot be written means the host's input is gone: the transport
+   * closes with that failure, so every call still waiting fails with it, instead
+   * of the error escaping a handler's continuation.
+   */
   private reply(frame: Frame): void {
-    if (this.closedBy === undefined) this.send(frame);
+    if (this.closedBy !== undefined) return;
+    try {
+      this.send(frame);
+    } catch (e) {
+      this.close(e instanceof Error ? e.message : String(e));
+    }
   }
 
   private send(frame: Frame): void {
