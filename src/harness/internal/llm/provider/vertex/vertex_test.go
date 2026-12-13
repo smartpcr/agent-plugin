@@ -1,0 +1,249 @@
+//go:build dsh_vertex
+
+package vertex_test
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+
+	"golang.org/x/oauth2"
+
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/vertex"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/transport"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/scope"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/memstore"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/cloudcred"
+)
+
+const (
+	project  = "cloudcred-project"
+	location = "us-central1"
+)
+
+func must[T any](v T, err error) T {
+	if err != nil {
+		panic(err)
+	}
+	return v
+}
+
+// request is a one-user-message request on a fresh session of a kit tree.
+func request(t *testing.T) session.Request {
+	t.Helper()
+	ctx := context.Background()
+	svc := session.NewService(testkit.Tree(t), memstore.New(), session.Config{})
+	h := must(svc.Create(ctx, nil, session.CreateOptions{Scope: scope.Key{}}))
+	t.Cleanup(func() { _ = h.Close(ctx) })
+	user := must(vocab.RestoreMessage("u1", vocab.RoleUser, nil, vocab.TextBlock("hello")))
+	must(h.AppendGroup(ctx, []event.Draft{
+		must(event.TurnStartType.Draft(event.TurnStart{Turn: 1})),
+		must(event.StepStartType.Draft(event.StepStart{Turn: 1, Step: 1})),
+		must(event.RequestHeader.Draft(event.RequestHeaderPayload{Route: "vertex"})),
+		must(event.UserMessage.Draft(event.Append(), event.UserMessagePayload{Message: user})),
+	}))
+	return must(h.NextRequest())
+}
+
+// emptyADC clears every source of the application-default credentials: no
+// credential file, no gcloud well-known file, no metadata host.
+func emptyADC(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", "")
+	t.Setenv("GCE_METADATA_HOST", "")
+	t.Setenv("APPDATA", dir)
+	t.Setenv("HOME", dir)
+	t.Setenv("CLOUDSDK_CONFIG", filepath.Join(dir, "gcloud"))
+}
+
+// trap counts the requests that reach it and answers none.
+type trap struct{ n atomic.Int32 }
+
+func (r *trap) RoundTrip(*http.Request) (*http.Response, error) {
+	r.n.Add(1)
+	return nil, errors.New("trap: no request may be sent")
+}
+
+// noTokens is an empty chain's token source.
+type noTokens struct{}
+
+func (noTokens) Token() (*oauth2.Token, error) {
+	return nil, errors.New("no application-default credentials")
+}
+
+func route(t *testing.T, cfg vertex.Config, rt http.RoundTripper) llm.Route {
+	t.Helper()
+	cfg.Project, cfg.Location = project, location
+	cfg.Transport = transport.Over(rt, transport.Options{})
+	cfg.Models = []llm.Model{{Name: "m"}}
+	r, err := vertex.Route(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+// run is one attempt's text, finish and error.
+func run(t *testing.T, r llm.Route, req session.Request) (string, vocab.Finish, error) {
+	t.Helper()
+	call, err := r.Adapter.Prepare(context.Background(), r.ID, "m", vocab.CallConfig{Controls: vocab.Controls{MaxOutputTokens: 64}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var text strings.Builder
+	var fin vocab.Finish
+	for ch, err := range call.Attempt(context.Background(), req) {
+		if err != nil {
+			return text.String(), fin, err
+		}
+		switch c := ch.(type) {
+		case vocab.TextDelta:
+			text.WriteString(c.Text)
+		case vocab.Finish:
+			fin = c
+		}
+	}
+	return text.String(), fin, nil
+}
+
+// fakeVertex is a Vertex endpoint that records each request's path and bearer
+// token and streams a one-text reply in the wire's framing.
+type fakeVertex struct {
+	srv *httptest.Server
+
+	mu     sync.Mutex
+	paths  []string
+	tokens []string
+	bodies []string
+}
+
+func newFakeVertex(t *testing.T, reply string) *fakeVertex {
+	f := &fakeVertex{}
+	f.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		f.mu.Lock()
+		f.paths = append(f.paths, r.URL.Path+"?"+r.URL.RawQuery)
+		f.tokens = append(f.tokens, strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
+		f.bodies = append(f.bodies, string(body))
+		f.mu.Unlock()
+		w.Header().Set("Content-Type", "text/event-stream")
+		if strings.HasSuffix(r.URL.Path, ":streamRawPredict") {
+			for _, ev := range [][2]string{
+				{"message_start", `{"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","model":"m","content":[],"stop_reason":null,"usage":{"input_tokens":3,"output_tokens":0}}}`},
+				{"content_block_start", `{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}`},
+				{"content_block_delta", `{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"` + reply + `"}}`},
+				{"content_block_stop", `{"type":"content_block_stop","index":0}`},
+				{"message_delta", `{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":2}}`},
+				{"message_stop", `{"type":"message_stop"}`},
+			} {
+				_, _ = io.WriteString(w, "event: "+ev[0]+"\ndata: "+ev[1]+"\n\n")
+			}
+			return
+		}
+		_, _ = io.WriteString(w, `data: {"candidates":[{"content":{"role":"model","parts":[{"text":"`+reply+`"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":3,"candidatesTokenCount":2}}`+"\n\n")
+	}))
+	t.Cleanup(f.srv.Close)
+	return f
+}
+
+// Two Vertex turns on the Gemini driver find the application-default credentials
+// on the metadata server (cloudcred at GCE_METADATA_HOST), carry its bearer token
+// to the project's and location's endpoint, and reuse the token until it nears
+// expiry: one token request for both (DH-LIB-GOOGLEADC-R2, -R4).
+func TestADCTurnCarriesMetadataToken(t *testing.T) {
+	emptyADC(t)
+	srv := cloudcred.New(t, cloudcred.Options{})
+	for _, kv := range srv.Env() {
+		if k, v, _ := strings.Cut(kv, "="); k == "GCE_METADATA_HOST" {
+			t.Setenv(k, v)
+		}
+	}
+	fake := newFakeVertex(t, "vertex ok")
+	r := route(t, vertex.Config{Endpoint: fake.srv.URL + "/v1"}, http.DefaultTransport)
+	for range 2 {
+		text, fin, err := run(t, r, request(t))
+		if err != nil {
+			t.Fatalf("attempt: %v", err)
+		}
+		if text != "vertex ok" || fin.Failure != nil || fin.Reason != vocab.FinishStop {
+			t.Fatalf("reply %q, finish %+v; want the scripted reply and a stop", text, fin)
+		}
+	}
+	want := "/v1/projects/" + project + "/locations/" + location + "/publishers/google/models/m:streamGenerateContent?alt=sse"
+	if len(fake.paths) != 2 || fake.paths[0] != want {
+		t.Fatalf("paths = %q, want twice %q", fake.paths, want)
+	}
+	if !strings.HasPrefix(fake.tokens[0], "ya29.cloudcred-") || fake.tokens[1] != fake.tokens[0] {
+		t.Fatalf("bearer tokens = %q, want the metadata server's token twice", fake.tokens)
+	}
+	if n := srv.Requests(cloudcred.Google); n != 1 {
+		t.Fatalf("metadata token requests = %d, want 1", n)
+	}
+}
+
+// The Messages driver posts to streamRawPredict with anthropic_version in the body
+// and no model field, and decodes the Messages stream.
+func TestMessagesDriverTurn(t *testing.T) {
+	fake := newFakeVertex(t, "claude ok")
+	r := route(t, vertex.Config{Wire: llm.WireAnthropic, Endpoint: fake.srv.URL + "/v1",
+		Tokens: oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "static"})}, http.DefaultTransport)
+	text, fin, err := run(t, r, request(t))
+	if err != nil {
+		t.Fatalf("attempt: %v", err)
+	}
+	if text != "claude ok" || fin.Failure != nil {
+		t.Fatalf("reply %q, finish %+v; want the scripted reply", text, fin)
+	}
+	want := "/v1/projects/" + project + "/locations/" + location + "/publishers/anthropic/models/m:streamRawPredict?"
+	if len(fake.paths) != 1 || fake.paths[0] != want || fake.tokens[0] != "static" {
+		t.Fatalf("paths %q, tokens %q; want %q with the static token", fake.paths, fake.tokens, want)
+	}
+	if b := fake.bodies[0]; !strings.Contains(b, `"anthropic_version":"`+vertex.AnthropicVersion+`"`) || strings.Contains(b, `"model"`) {
+		t.Fatalf("body = %s, want anthropic_version and no model", b)
+	}
+}
+
+// With no credential, from an empty token source or from no application-default
+// credentials at all, the attempt fails llm/missing-credential and the trap saw
+// zero requests (DH-LIB-GOOGLEADC-R1).
+func TestMissingCredentialFailsBeforeIO(t *testing.T) {
+	emptyADC(t)
+	t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", filepath.Join(t.TempDir(), "absent.json"))
+	for name, cfg := range map[string]vertex.Config{
+		"empty token source": {Tokens: noTokens{}},
+		"no ADC file":        {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tr := &trap{}
+			_, _, err := run(t, route(t, cfg, tr), request(t))
+			var f *vocab.Failure
+			if !errors.As(err, &f) || f.Code != vocab.CodeMissingCredential {
+				t.Fatalf("attempt error = %v, want %s", err, vocab.CodeMissingCredential)
+			}
+			if n := tr.n.Load(); n != 0 {
+				t.Fatalf("the trap saw %d requests, want 0", n)
+			}
+		})
+	}
+}
+
+// Error responses classify with the wire's table.
+func TestErrorsClassify(t *testing.T) {
+	gem := vertex.ErrorFailure(llm.WireGemini)(429, http.Header{}, []byte(`{"error":{"code":429,"message":"quota","status":"RESOURCE_EXHAUSTED"}}`))
+	msg := vertex.ErrorFailure(llm.WireAnthropic)(401, http.Header{}, []byte(`{"type":"error","error":{"type":"authentication_error","message":"bad"}}`))
+	if gem.Code != vocab.CodeRateLimit || msg.Code != vocab.CodeAuth || !strings.HasPrefix(gem.Message, "vertex: ") {
+		t.Fatalf("classified %+v and %+v; want %s and %s labelled vertex", gem, msg, vocab.CodeRateLimit, vocab.CodeAuth)
+	}
+}

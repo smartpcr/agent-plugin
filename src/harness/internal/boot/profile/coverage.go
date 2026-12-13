@@ -56,14 +56,25 @@ type OptionalItem struct {
 	Reason string `json:"reason"`
 }
 
-// Optional returns the embedded optional list, in file order.
+// cloudOptional is the optional rows of the cloud routes a dsh_bedrock, dsh_vertex
+// or dsh_azure build compiles in (optional_*.go, DH-D-LLM-7 to -9): no shipped
+// layer mounts them (INV-M5-11). Empty in the default build, whose catalogue has no
+// cloud route, so optional.yml carries no row for them (D-M5-3).
+var cloudOptional []OptionalItem
+
+// Optional returns the embedded optional list, in file order, then the rows of the
+// cloud routes this build compiles in (cloudOptional).
 func Optional() ([]OptionalItem, error) {
 	file := "bundles/" + OptionalName + ".yml"
 	data, err := bundles.ReadFile(file)
 	if err != nil {
 		return nil, herr.Wrap(ReasonBadOptional, err, "optional list")
 	}
-	return ParseOptional(file, data)
+	items, err := ParseOptional(file, data)
+	if err != nil {
+		return nil, err
+	}
+	return append(items, cloudOptional...), nil
 }
 
 // ParseOptional decodes an optional list: a YAML sequence of rows, each with a

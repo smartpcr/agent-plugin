@@ -10,3 +10,4 @@
 # dsh now links and a line for a package that stopped being such a sender fail
 # TestSendersHoldAKindInEveryGraph.
 github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/bedrock	supplied by egress through llm/transport.New under permit:model-request (the Bedrock runtime endpoint; the AWS chain's own credential endpoints are reached by the SDK, DH-LIB-AWSSDK-R4)
+github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/vertex	supplied by egress through llm/transport.New under permit:model-request (the Vertex AI endpoint; the application-default credentials' token endpoints are reached by golang.org/x/oauth2, DH-LIB-GOOGLEADC-R4)

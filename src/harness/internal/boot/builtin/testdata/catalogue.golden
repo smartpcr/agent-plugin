@@ -1,0 +1,38 @@
+# default build: family: components
+agent: agent.driver agent.persona agent.preset agent.presets agent.registry
+boot: boot.logging boot.plugins.tool
+browser: browser.service browser.tools
+cli: cli.headless
+compact: compact.basic
+computer: computer.service computer.tools
+context: context.clock context.fileref context.instructions context.sessionref context.tmux
+dirbrowse: dirbrowse.local
+fs: fs.changes fs.local fs.observe fs.ops fs.ssh fs.tools
+host: host.access host.assets host.auth host.conversation host.inspect host.inspect.route host.inventory host.launch host.listen host.otlplog host.report host.routes.files host.routes.jobs host.routes.sessions host.routes.settings host.routes.terminals host.routes.workspaces host.sharing host.stream host.userterm host.web host.wsfiles
+human: human.approval human.feedback human.interactions human.secrets
+jobs: jobs.goal jobs.goal-rounds jobs.plan-mode jobs.registry jobs.schedule
+llm: llm.catalogue llm.claude-code llm.deepseek llm.gemini llm.openai-chat llm.openai-responses llm.replay llm.runtime
+lsp: lsp.service lsp.stdio
+mcp: mcp.fleet
+office: office.libreoffice office.service office.tools
+permission: permission.presets
+plugin: plugin.entry plugin.host
+program: program.mode
+sandbox: sandbox.local sandbox.policy
+session: session.core session.scope session.store session.title session.title.llm session.tools session.views session.workdir
+shellexec: shellexec.ssh shellexec.tools-persistent
+skill: skill.filesystem skill.office skill.registry skill.tool
+storage: storage.attachments storage.db storage.default-model storage.retention storage.spill storage.spill.policy
+subagent: subagent.manager subagent.tools
+team: team.board team.tools
+terminal: terminal.service
+tool: tool.ask-user tool.goal tool.inspect tool.jobs tool.lsp tool.present tool.schedule tool.subagent tool.todo tool.web
+tools: tools.endpoint tools.prompt tools.registry tools.repeat-guard
+ui: ui.brand ui.composer ui.dirpick ui.docks ui.files ui.interaction ui.interaction.grants ui.interaction.questions ui.jobs ui.keyhelp ui.keys ui.menu ui.nav ui.prefs ui.preset ui.preview ui.product ui.schedule ui.sessionpanel ui.settings ui.setup ui.shell ui.side ui.subagents ui.team ui.term ui.theme ui.toolcard ui.trajectory ui.transcript ui.usage ui.workflow-run
+util: util.egress util.watch
+web: web.fetch.http web.service web.vendor.api
+wire: wire.acp wire.sdk wire.stdio
+workflow: workflow.agent workflow.engine workflow.tools
+# cloud routes: tag: component added to the default build
+dsh_bedrock: llm.bedrock
+dsh_vertex: llm.vertex

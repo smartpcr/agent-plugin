@@ -4,15 +4,15 @@ Closure status: open
 
 Evidence record of [impl.md DH-S-51](../../../harness/impl.md#dh-s-51), a build stage of story `harness:DSH-M5`; it closes with `--built`. Skeleton opened by implementation-plan Stage 1.2: no step is built, no scenario has run, and nothing below is a record of a run. Format and outcome vocabulary: [README.md](README.md). Closure waits for DH-S-48 to close (D-M5-1).
 
-Steps 51.4..51.6 are withdrawn by DH-ADR-41 and owe no row.
+Steps 51.4, 51.5 and 51.6 are withdrawn by DH-ADR-41 and owe no row: no build registers a sign-in flow, a callback route or an account credential kind (INV-M5-11). The M5-TC-14 catalogue golden, `internal/boot/builtin/testdata/catalogue.golden` (`TestCatalogueGolden`), renders the default catalogue and the component each cloud tag adds. Every build, untagged or tagged, must match it, and the test fails on any component or service named as a sign-in, callback or account credential. Each cloud route reads only a credential the platform's own chain already holds on the machine.
 
 ## Steps
 
 | Step | Deliverable | Commit | Notes |
 | --- | --- | --- | --- |
-| 51.1 | DH-D-LLM-7 |  |  |
-| 51.2 | DH-D-LLM-8 |  |  |
-| 51.3 | DH-D-LLM-9 |  |  |
+| 51.1 | DH-D-LLM-7 |  | Built on the branch, not merged: `internal/llm/provider/bedrock` under `dsh_bedrock`, component `llm.bedrock` (optional row under the tag only). Fake-tested: SigV4 turn against `cloudcred`, and an empty chain fails `llm/missing-credential` with zero requests. |
+| 51.2 | DH-D-LLM-8 |  | Built on the branch, not merged: `internal/llm/provider/vertex` under `dsh_vertex` (Gemini and Messages drivers; project and location are inputs), component `llm.vertex`. Fake-tested: ADC token from `cloudcred`'s metadata server, and no credential fails `llm/missing-credential` with zero requests. |
+| 51.3 | DH-D-LLM-9 |  | Not built yet. |
 
 ## Scenarios
 
@@ -25,6 +25,8 @@ A `later` row is authored by this stage and runs at its DH-S-58 step; its result
 | DH-E-LLM-9 | 58.1 | -- | later |  |  | pending |  |  |  |
 
 ## Manual checks register
+
+Not performed: the manual check of steps 51.1, 51.2 and 51.3 (one turn per component, `llm.bedrock`, `llm.vertex` and `llm.azure-entra`, with real cloud credentials) is `open (credential policy)` under D-M5-3. No cloud account or credential is supplied, so nobody ran it and it has no row below. It is carried as an open ledger row with the `DH-D-LLM-7`, `-8` and `-9` rows of [enabling-table.md](enabling-table.md), which stay `disabled (open (credential policy), D-M5-3)`.
 
 | Step | Check | Seen | Operator | Commit | Label |
 | --- | --- | --- | --- | --- | --- |

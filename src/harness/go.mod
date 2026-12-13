@@ -153,6 +153,13 @@ require (
 	// v0.64.0 fixes GO-2026-7052, which govulncheck reported against v0.63.0; it
 	// requires golang.org/x/crypto v0.60.0, pinned above.
 	golang.org/x/net v0.64.0
+	// The Vertex route's authentication, internal/llm/provider/vertex (DH-D-LLM-8, C185):
+	// chosen by docs/harness/libs/golang-oauth2-google.md for the Google
+	// application-default credentials (oauth2/google) and their refreshing token
+	// source; it requires cloud.google.com/go/compute/metadata v0.3.0. Linked only under
+	// the dsh_vertex tag (D-M5-3, INV-M5-6) and imported only by that package (archtest
+	// CloudModules rule 4); BSD-3-Clause, no cgo.
+	golang.org/x/oauth2 v0.38.0
 	// File identity, locks, POSIX rename and filesystem type for internal/util/fsx
 	// (DH-D-FS-1): docs/harness/libs/node-fs-path-os-zlib.md; BSD-3-Clause.
 	golang.org/x/sys v0.50.0
@@ -171,6 +178,7 @@ require (
 )
 
 require (
+	cloud.google.com/go/compute/metadata v0.3.0 // indirect
 	github.com/aws/aws-sdk-go-v2/credentials v1.21.8 // indirect
 	github.com/aws/aws-sdk-go-v2/feature/ec2/imds v1.20.12 // indirect
 	github.com/aws/aws-sdk-go-v2/internal/configsources v1.5.15 // indirect
