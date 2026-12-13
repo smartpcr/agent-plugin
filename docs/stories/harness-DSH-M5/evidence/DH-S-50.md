@@ -128,8 +128,13 @@ running on the machine at the start. Logs (outside the repository, in `E:\work\l
 
 - Commands 1 to 3: `s39-0ae2470-measure.out` (progress, with each step's exit code and wall time),
   `s39-0ae2470-plain-json.log`, `s39-0ae2470-forge.log`, `s39-0ae2470-self.log`, and `s39-0ae2470-lanerun.log`.
-- Commands 4a and 4b: `s39-0ae2470-guarded.out`, `s39-0ae2470-guarded-unset.log`, `s39-0ae2470-guarded-self.log`, and
-  `s39-0ae2470-guarded-lanerun.log`.
+- Commands 4a and 4b at `0ae24709` were queued but cancelled before they started, once this stage guarded three more
+  tests. The guarding commit's run replaces them.
+- Re-measure on the guarding commit `b5d95a4961ba52a54b92419dc2eb75c758f75871`, in the clean worktree
+  `E:\work\lanes\s39-measure-b5d95a4`, queued under the lane lock at 2026-12-13T21:33Z. It runs command 2 (P-52), then
+  4a and 4b with the 18 names, then command 3 (`-timeout 120m`). Logs: `s39-b5d95a4-remeasure.out` (progress),
+  `s39-b5d95a4-forge.log`, `s39-b5d95a4-guarded-unset.log`, `s39-b5d95a4-guarded-self.log`, `s39-b5d95a4-self.log`,
+  and `s39-b5d95a4-lanerun.log`.
 
 Results that are final now:
 
@@ -141,12 +146,12 @@ Results that are final now:
   - Raise rule: `selfTimeout` stays 110 min while 1.5 x T is at most 6600 s, that is T is at most 4400 s.
   - Scenario bound: two thirds of 110 min is 4400 s.
 
-| Check | Threshold | Result at `0ae24709` |
+| Check | Threshold | Result |
 | --- | --- | --- |
 | Command 2 (P-52), root package's `ok` line, and exit code | at most 1200 s, exit 0 | exceeded at `0ae24709` by the sum below, so guarding is needed; the time is judged again on the guarding commit |
-| Command 3, T from the root package's `ok` line | at most 4400 s keeps `selfTimeout` at 110 min | pending: queued after command 2 |
-| Command 4a, the 15 guarded tests | each `--- SKIP` naming `DSH_GATE_SELF` | met at `01cc50f4` (see below); the run at `0ae24709` is queued behind commands 1 to 3 on the lock |
-| Command 4b, the 15 guarded tests | each `--- PASS`, none `--- SKIP` | pending: queued after 4a |
+| Command 3, T from the root package's `ok` line | at most 4400 s keeps `selfTimeout` at 110 min | pending: queued at `0ae24709` after its command 2, and at `b5d95a49` after its 4b; guards do not change T, because the self gate runs every test |
+| Command 4a, the guarded tests | each `--- SKIP` naming `DSH_GATE_SELF` | the 15: met at `01cc50f4` (see below); all 18: queued at `b5d95a49` |
+| Command 4b, the guarded tests | each `--- PASS`, none `--- SKIP` | all 18: queued at `b5d95a49`, after its command 2 |
 
 Command 4a outcome, the 15 guarded tests with `DSH_GATE_SELF` unset:
 
