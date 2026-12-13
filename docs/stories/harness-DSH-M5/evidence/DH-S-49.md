@@ -17,7 +17,7 @@ Evidence record of [impl.md DH-S-49](../../../harness/impl.md#dh-s-49), a build 
 | 49.7 | DH-D-STORAGE-10 |  | Branch commits (Stage 2.2, unmerged): 357c4dfc (forge iter 3); request path forge iter 4; read-back retry forge iter 5. `storage/attachments/quarantine`: `Resolve`, `Quarantine`, `Recover`, `Sweep`, `attachment/quarantined` (rewrite to placeholder) and `attachment/recovered`; DH-T-STORAGE-22; `storage.attachments` raises `llm/attachment-unreadable` when a request image cannot be copied and its `agent.AttemptFailed` listener quarantines and retries once per step, also when the reread succeeds and nothing is quarantined (`TestReleaseDeletedAttachmentIsQuarantined`, `TestAttachmentRepairRetriesAReadThatRecovers`) |
 | 49.8 | DH-D-SANDBOX-10 |  |  |
 | 49.9 | DH-D-CONTEXT-11 |  |  |
-| 49.10 | DH-D-CONTEXT-12 |  | Branch commit (Stage 2.2, unmerged): 945a611c (forge iter 2). `sessionref.BodyMatches` feeding `@` completions below title matches; DH-T-CONTEXT-26 |
+| 49.10 | DH-D-CONTEXT-12 |  | Branch commit (Stage 2.2, unmerged): 945a611c (forge iter 2). `sessionref.BodyMatches` feeding `@` completions below title matches; DH-T-CONTEXT-26. Forge iter 11: it follows the search's pages, so sessions the caller skips never hide a later eligible match (`TestBodyMatchesFollowPagesPastSkippedSessions`) |
 | 49.11 | DH-D-CONNECT-10 |  |  |
 | 49.12 | DH-D-CONNECT-11 |  |  |
 | 49.13 | DH-D-MEDIA-7 |  |  |
@@ -51,22 +51,30 @@ Only the lane fields are filled while the stage is open; the other fields are wr
 
 ### Run identifiers
 
-Lane runs (implementation-plan P-1, P-33) of Stage 2.2's code commit `e4485580`. The records are committed unchanged under `docs/stories/harness-DSH-M1/evidence/runs/`:
+No lane has passed on this stage's code. No passing Windows and WSL pair exists, and no record below is closure evidence. Records are committed unchanged under `docs/stories/harness-DSH-M1/evidence/runs/`. The latest runs come first.
 
-- `win-e448558-20261209T0139Z.txt` and `win-e448558-20261209T0233Z.txt`: interrupted (the lane host's session ended; no `exit:` or `sha256:` line).
-- `wsl-e448558-20261209T0237Z.txt`: interrupted (no `exit:` or `sha256:` line; its `-rehearse` record was never written). The record of an earlier WSL run of the same commit was lost when its clone was recreated.
-- `win-e448558-20261209T0948Z.txt`: complete, `tree: clean`, `exit: 1` (line 742), `sha256: 2370de0764a28d9c862cfe9dde777968532bf117e7a792e8717506e2f6977d5a`.
-- `wsl-e448558-20261209T0948Z.txt`: complete, `tree: clean`, `exit: 1` (line 570), `sha256: f4724507ce1b4858e81f09fc7b2250c45726046e83c12d80b9e91088c82fc7db`; `wsl-e448558-20261209T0948Z-rehearse.txt`: `exit: 0`.
+Commit `b9cc089b` (latest runs; superseded, see Open items):
+
+- `win-b9cc089-20261209T1127Z.txt`: complete, `tree: clean`, **`exit: 1`** (line 437), `sha256: def69d913aa2571a1234883c6d1653d5f850cafe021f7dd2a33eb5fc7090f666`. Failed in gate `test`: `TestUnconfirmedCleanupBlocksReplacement` (`internal/connect/mcp/fleet`, line 102), `TestConnectionsBounded` (`internal/tools/endpoint`, line 298) and `TestFenceHoldsThroughASwappedLink` (`internal/world/fs/local`, line 395).
+- `win-b9cc089-20261209T1145Z.txt`: incomplete. It stops during gate `vet` with no `exit:` or `sha256:` line (the lane host's session ended).
+- `wsl-b9cc089-20261209T1127Z.txt`: incomplete. It ends at lines 381-383, after the `internal/host/sharing` coverage test binary failed, with no `exit:` or `sha256:` line and no `-rehearse` record (the WSL VM was terminated).
+
+Commit `e4485580` (earlier runs; superseded):
+
+- `win-e448558-20261209T0139Z.txt` and `win-e448558-20261209T0233Z.txt`: incomplete (no `exit:` or `sha256:` line).
+- `wsl-e448558-20261209T0237Z.txt`: incomplete (no `exit:` or `sha256:` line; no `-rehearse` record).
+- `win-e448558-20261209T0948Z.txt`: complete, `tree: clean`, **`exit: 1`** (line 742).
+- `wsl-e448558-20261209T0948Z.txt`: complete, `tree: clean`, **`exit: 1`** (line 570); `wsl-e448558-20261209T0948Z-rehearse.txt`: `exit: 0`.
 
 ### Results
 
-- **WSL, `exit: 1`: lane environment, not code.** After the WSL VM restarted, user 1000 had no login session, so `XDG_RUNTIME_DIR=/run/user/1000` named a directory that did not exist. `internal/tools/endpoint` (`endpoint.go`) places its socket under `XDG_RUNTIME_DIR` and fails `stat /run/user/1000`. Seven packages failed through it: `boot/builtin`, `delegate/subagent`, `delegate/workflow/tools`, `program`, `tools/endpoint`, `ui/product`, `world/shellexec/tools`. `boot/builtin` is in this stage's diff, so the run is not eligible under P-33 (2), and `e4485580` cannot be the final evidence commit. Fix: lingering is enabled for the lane user (`loginctl enable-linger dsh`), so `/run/user/1000` exists after every VM restart. With that, the seven packages pass in the same clone with `GOWORK=off go test -race`.
-- **Windows, `exit: 1`: failures outside this stage's diff.** Gate `test` only; gofmt, vet, staticcheck and modules passed. The failing packages are `internal/cli` (`TestHeadlessJSONWritesExportLines` hit the 10m test timeout), `internal/session/transcript` (`TestWriteTranscriptSurfaceMemoryIsBounded` hit the 10m test timeout) and `internal/ui/preview` (`TestALightPreviewRedrawsWhenItsFileChanges`, `TestSwitchingPreviewsFollowsOnlyTheShownFile`). None of these three package directories holds a file of `git diff --name-only $(git merge-base origin/main e4485580) e4485580`; `internal/cli/output`, which the stage does change, is a separate package. The two timeouts ran while about 30 gate and test processes of other workstreams shared the 32-core lane host. The `ui/preview` test is the one P-33 already records as failing outside every M5 diff.
-- **Stage record shape.** `TestCommittedM5SkeletonRecords` (`tools/harness-gate/closure`) failed because the Steps rows of 49.5, 49.6, 49.7 and 49.10 carried branch commits in the Commit column. The Commit column takes the merge commit; the branch commits now sit in Notes.
+- **Every complete run failed** (`exit: 1`), and every other run is incomplete. A nonzero or incomplete run does not close the stage.
+- `e4485580` WSL: `XDG_RUNTIME_DIR=/run/user/1000` named a directory that did not exist after a VM restart, so `internal/tools/endpoint` failed `stat /run/user/1000` in seven packages, among them `boot/builtin`, which this stage changes. The lane user now lingers (`loginctl enable-linger dsh`), and `/run/user/1000` exists after a restart.
+- `e4485580` Windows: `internal/cli` and `internal/session/transcript` hit the 10m package timeout, and `internal/ui/preview` failed.
+- **Stage record shape.** `TestCommittedM5SkeletonRecords` (`tools/harness-gate/closure`) failed while the Steps rows carried branch commits in the Commit column. The Commit column takes the merge commit, so branch commits now sit in Notes.
 
 ### Open items
 
-- **Lanes not yet green on the final evidence commit (P-1).** The final evidence commit is the one holding this record. Both lanes run once on it, detached, in fresh checkouts.
-- **External dependencies of the Windows lane.** No stage owns these tests and M5 does not change them (P-33). A run that fails only in `internal/cli`, `internal/session/transcript` or `internal/ui/preview` is eligible under P-33 (2), and the Windows lane alone is run again on the same commit, at most twice. Such a run still needs a lane host free of other workstreams' gate runs, so that the 10m package timeouts are not reached. A third failure of the same test on one commit makes it this stage's to fix under P-33.
-
+- **No final evidence commit yet.** The branch conflicts with `main` (`e64b5901`): `git merge-tree --write-tree --name-only origin/main HEAD` exits 1 in nine files (`docs/reference/{configuration,events,persisted-types,services}.md`, `src/go/cordis/subscribe_test.go`, `boot/catalog/testdata/catalog.golden`, `host/telemetry/report/report_test.go`, `session/store/allevents/allevents_test.go`, `allevents/testdata/persisted.golden`). `internal/cli/output/status.go` merges without a reported conflict but does not compile, because both sides add the same five `report/*` codes. The resolution of each file is stated in the stage's iteration summary.
+- **Lane rule this stage follows.** The rule is P-1 and P-38 of `docs/stories/harness-DSH-M5/implementation-plan.md` as on `main`. This branch's copy of the plan predates them and arrives with the merge. Lane records count only on a head that merges into `main` without conflict. Forge's merger merges `main` into this branch with the stated resolution, and the head after that merge and its fix becomes the final evidence commit. Both lanes then run once on it, and their unchanged records go into a records-only commit. Until then, neither `b9cc089b` nor `e4485580` is the final evidence commit, and no further lane runs on either.
 ## ClosureRecord

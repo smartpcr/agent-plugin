@@ -32,37 +32,46 @@ type BodyMatch struct {
 // already offered (a title match, the citing session, one the menu filters
 // out); it is skipped, so a caller that lists these after its title matches
 // ranks every title match above every body match and offers each session once.
+// Skipped sessions never hide later ones: the search's pages are followed until
+// MaxBodyMatches sessions are found or the ranked candidates (at most
+// search.MaxCandidates) run out.
 // A store without a search index (the memory store) offers none.
 func BodyMatches(ctx context.Context, svc *query.Service, text string, offered func(session.ID) bool) ([]BodyMatch, error) {
 	if svc == nil || strings.TrimSpace(text) == "" {
 		return nil, nil
 	}
-	p, err := svc.Search(ctx, search.Query{Text: text, Mode: search.Ranked, Limit: search.MaxLimit})
-	if errors.Is(err, &store.Error{Code: search.CodeUnsupported}) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
 	var out []BodyMatch
 	seen := map[session.ID]bool{}
-	for _, h := range p.Hits {
-		id := session.ID(h.Session)
-		if seen[id] || (offered != nil && offered(id)) {
-			continue
-		}
-		seen[id] = true
-		o, err := svc.Observe(ctx, id, query.Window{Limit: 1})
-		if errors.Is(err, &store.Error{Code: store.CodeNotFound}) {
-			continue // deleted or hidden since the search
+	q := search.Query{Text: text, Mode: search.Ranked, Limit: search.MaxLimit}
+	for {
+		p, err := svc.Search(ctx, q)
+		if errors.Is(err, &store.Error{Code: search.CodeUnsupported}) {
+			return nil, nil
 		}
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, BodyMatch{ID: id, Title: o.Views.Summary.Preview, Snippet: h.Snippet})
-		if len(out) == MaxBodyMatches {
-			break
+		for _, h := range p.Hits {
+			id := session.ID(h.Session)
+			if seen[id] || (offered != nil && offered(id)) {
+				continue
+			}
+			seen[id] = true
+			o, err := svc.Observe(ctx, id, query.Window{Limit: 1})
+			if errors.Is(err, &store.Error{Code: store.CodeNotFound}) {
+				continue // deleted or hidden since the search
+			}
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, BodyMatch{ID: id, Title: o.Views.Summary.Preview, Snippet: h.Snippet})
+			if len(out) == MaxBodyMatches {
+				return out, nil
+			}
 		}
+		if p.Next == "" || p.Next == q.Cursor {
+			return out, nil
+		}
+		q.Cursor = p.Next
 	}
-	return out, nil
 }

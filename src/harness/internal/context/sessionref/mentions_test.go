@@ -3,6 +3,7 @@ package sessionref_test
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
@@ -11,6 +12,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/query"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/search"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/memstore"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/workspace"
@@ -148,5 +150,55 @@ func TestBodyMatchesAreBounded(t *testing.T) {
 	ms, err := sessionref.BodyMatches(ctx, q, "deploy", nil)
 	if err != nil || len(ms) != sessionref.MaxBodyMatches {
 		t.Fatalf("%d body matches, %v; want %d of %d", len(ms), err, sessionref.MaxBodyMatches, sessionref.MaxBodyMatches+2)
+	}
+}
+
+// Sessions the caller skips (offered by title, or refused by the menu's access
+// check) never hide an eligible body match: one ranked below a whole search
+// page of skipped sessions is still offered, from the next page.
+//
+//dsh:test DH-T-CONTEXT-26
+func TestBodyMatchesFollowPagesPastSkippedSessions(t *testing.T) {
+	ctx := context.Background()
+	root := cordis.New()
+	root.Loggers().ClearExporters()
+	root.Loggers().AddExporter(&cordis.MemoryExporter{})
+	t.Cleanup(root.Dispose)
+	st, err := sqlite.OpenHome(ctx, temphome.New(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close(context.Background()) })
+	svc := session.NewService(root, st, session.Config{})
+	say := func(id, text string) {
+		t.Helper()
+		h, err := svc.Create(ctx, nil, session.CreateOptions{Header: session.Header{ID: id}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		d, err := event.UserMessage.Draft(event.Append(), event.UserMessagePayload{Message: userMsg(t, id+"-u0", "cli", text)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := h.Append(ctx, d); err != nil {
+			t.Fatal(err)
+		}
+		if err := h.Close(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Two occurrences rank every skipped session above the eligible one.
+	const skipped = search.MaxLimit + 1
+	for i := range skipped {
+		say(fmt.Sprintf("x%03d", i), "deploy deploy")
+	}
+	say("ok", "deploy once")
+	refused := func(id session.ID) bool { return strings.HasPrefix(string(id), "x") }
+	ms, err := sessionref.BodyMatches(ctx, query.New(st).As(query.Viewer()), "deploy", refused)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ms) != 1 || ms[0].ID != "ok" || ms[0].Title != "deploy once" {
+		t.Fatalf("body matches %+v; want only ok, ranked below %d skipped sessions", ms, skipped)
 	}
 }
