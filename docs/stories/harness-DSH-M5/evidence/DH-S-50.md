@@ -135,22 +135,40 @@ Results that are final now:
 | --- | --- | --- |
 | Command 2 (P-52), root package's `ok` line, and exit code | at most 1200 s, exit 0 | pending: command 1 still running |
 | Command 3, T from the root package's `ok` line | at most 4400 s keeps `selfTimeout` at 110 min | pending: queued after command 2 |
-| Command 4a, the 15 guarded tests | each `--- SKIP` naming `DSH_GATE_SELF` | pending: queued behind commands 1 to 3 on the lock |
+| Command 4a, the 15 guarded tests | each `--- SKIP` naming `DSH_GATE_SELF` | met at `01cc50f4` (see below); the run at `0ae24709` is queued behind commands 1 to 3 on the lock |
 | Command 4b, the 15 guarded tests | each `--- PASS`, none `--- SKIP` | pending: queued after 4a |
+
+Command 4a outcome, the 15 guarded tests with `DSH_GATE_SELF` unset:
+
+- Run at `01cc50f424a525caa92b3353b55bde269bbc4f0d` with go1.27.5, in this stage's worktree. That commit differs from
+  `0ae24709` only in this record (`git diff --quiet 0ae24709 01cc50f4 -- tools/ src/` exits 0), so the package and its
+  tests are the same.
+- The command, with `<guarded>` the anchored alternation of the 15 names in the table above:
+  `GOWORK=off go -C tools/harness-gate test -count=1 -v -run '<guarded>' .`
+- It exits 0 with `ok  github.com/smartpcr/agent-plugin/tools/harness-gate 0.175s` (27 s including the build).
+- The log has 15 `=== RUN` lines and 15 `--- SKIP` lines, one per listed test, and no `--- PASS` or `--- FAIL`.
+- Each skip prints `slow gate test: runs only under the self gate (DSH_GATE_SELF=1)` (for example `gates_test.go:137`
+  for `TestSeededViolationFailsNamedGate`), so each names `DSH_GATE_SELF`.
+- Log: `E:\work\lanes\s39-01cc50f4-guarded-unset-fg.log`.
+- Each test skips at its first line, so this run starts no gate, `go` subprocess or scratch module. That is why it ran
+  in the iteration and not under the lane lock.
 
 Guard candidates, used only if command 2's root-package time exceeds 1200 s (P-41 (3)):
 
-- These are the slowest unguarded tests command 1 had finished by 2026-12-13T21:13Z, with 42 of the root package's
-  roughly 300 tests done.
+- These are the slowest unguarded tests command 1 had finished by 2026-12-13T21:19Z, with 80 of the root package's
+  roughly 300 tests done (sum of their `Elapsed`: 1379.41 s).
 - The seconds are interim `Elapsed` values from `-json`. The full elapsed-time listing replaces this list when command 1
   ends.
-- Each test spawns `go` or the built gate on a scratch module, so each may be guarded.
+- Each test spawns `go` or the built gate, most of them on a scratch module, so each may be guarded.
 
-| Test (`gates_test.go`) | Interim s | What it spawns |
-| --- | --- | --- |
-| `TestFuzzCheckRunsInVetGate` | 358.27 | `buildGate` (`go build` of the gate) and the vet gate's `go vet` on a scratch module |
-| `TestOwnAnalyzersRunInVetGate` | 109.42 | the built gate (`runGate`) on a scratch module |
-| `TestCoverageBinaryIsBounded` | 62.60 | the coverage gate's `go test` on the scratch module `coverage-blocked` |
+| Test | File | Interim s | What it spawns |
+| --- | --- | --- | --- |
+| `TestFuzzCheckRunsInVetGate` | `gates_test.go` | 358.27 | `buildGate` (`go build` of the gate) and the vet gate's `go vet` on a scratch module |
+| `TestCrossCompileNamesFailingTarget` | `gates_test.go` | 260.39 | the cross-compile gate's `go build` for every target on the scratch module `cross-broken` |
+| `TestCrossCompileRejectsACloudImportBehindNotCgo` | `gates_test.go` | 256.79 | the cross-compile gate's `go build` for every target on the scratch module `cross-cloud` |
+| `TestGuardedBuildLoadsReplay` | `guardedrun_test.go` | 143.03 | `go build` of `dsh` from the repository |
+| `TestOwnAnalyzersRunInVetGate` | `gates_test.go` | 109.42 | the built gate (`runGate`) on a scratch module |
+| `TestCoverageBinaryIsBounded` | `gates_test.go` | 62.60 | the coverage gate's `go test` on the scratch module `coverage-blocked` |
 
 `buildGate` builds the gate once per test binary, so whichever caller runs first also pays for the build. If one of
 these tests is guarded, the build moves to the next caller. The re-measure on the guarding commit therefore decides
