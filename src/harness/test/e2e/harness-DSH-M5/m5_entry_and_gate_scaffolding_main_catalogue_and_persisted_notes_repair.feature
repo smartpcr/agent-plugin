@@ -49,8 +49,7 @@ Feature: Main Catalogue and Persisted Notes Repair (Stage 1.4)
     And the output holds "--- PASS: TestBudgetEnv"
 
   # P-52: Forge's per-iteration command, with its skip list (TestRepositoryPassesEveryGate is left
-  # out, as Forge leaves it out). Replayed from testdata/m5cn/run-e3ae6ff-8d2e2c43.txt; the older
-  # run-e3ae6ff-ad2936cb.txt of the bare command is superseded and not read.
+  # out, as Forge leaves it out). Replayed from testdata/m5cn/run-e3ae6ff-8d2e2c43.txt.
   @service-windows-host
   Scenario: Forge's per-iteration test run of the gate module passes within its limit
     Given the shared Windows lane machine
