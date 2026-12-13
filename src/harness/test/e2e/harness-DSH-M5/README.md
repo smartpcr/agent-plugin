@@ -17,6 +17,11 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   registers them with `m5SharedSteps(sc, w)`: `a temporary dsh home`, `the dsh home has the user layer:`
   (a doc string), `the dsh binary is built`, `the dsh binary is built with tags "<tags>"`, `dsh is started
   with "<args>"`, `dsh exits with code <n>` and `dsh is killed`.
+- `m5_entry_and_gate_scaffolding_main_catalogue_and_persisted_notes_repair.feature` and its `_test.go`
+  (Stage 1.4) check PR #680's head, its final evidence commit and the committed lane records under
+  `docs/stories/harness-DSH-M1/evidence/runs/` in temporary `git worktree`s. Steps print each command
+  they run. A missing service (`gh`, the WSL distribution) fails with `fail (preflight: <service>)`. The
+  two Windows self-gate rows need `-timeout 3h`.
 - `testdata/` holds the suites' fixtures; it starts empty.
 
 Each later stage adds its `<feature>.feature` and `<feature>_test.go` pair here. No other file declares a
