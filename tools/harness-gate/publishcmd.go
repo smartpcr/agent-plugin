@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/smartpcr/agent-plugin/tools/harness-gate/publish"
 )
@@ -17,7 +18,8 @@ import (
 // The release job's commands (harness:DSH-M4 Stage 9.2, impl.md 46.4/46.6, M4-C-12):
 //
 //	harness-gate publish --root dir --version X.Y.Z[-pre] --commit sha --out dir
-//	                     [--dist dir] [--repo owner/name]
+//	                     [--dist dir] [--repo owner/name] [--release-kind public|test-key]
+//	                     [--channel stable] [--evidence dir]
 //	harness-gate retire-draft --root dir --version X.Y.Z[-pre] --draft tag [--repo owner/name]
 //
 // publish is the only step of .github/workflows/release.yml that publishes dsh. It
@@ -31,6 +33,15 @@ import (
 // publishing skipped and no publishing token. Last it runs publish.Step.Release with
 // the step-37.5 wheel tool and govulncheck. retire-draft deletes the acceptance-wheel
 // draft once the committed DH-S-46 record ticks 46.4 (publish.Step.RetireDraft).
+//
+// --release-kind (C243, D-M5-6, tech-spec M5-I-14) is public for every public M5
+// release: the update-metadata step is never called, none of update.json,
+// update.json.sig, SHA256SUMS and SHA256SUMS.sig is attached, and the release
+// evidence (--evidence, default --out) records "update metadata: none (D-M5-6)". Only
+// test-key calls the step for --channel; it fails closed when DSH_UPDATE_KEY, the
+// Ed25519 update key kept apart from the Authenticode certificate, is not set, and it
+// accepts only the test key, on a harness-gate built with -tags dsh_testupdatekey. The
+// test key is refused for a public release (publish/test-key-public).
 //
 // Both exit 0 on success, 1 when the release is refused or fails, 2 on a usage error.
 
@@ -58,18 +69,27 @@ var (
 		}
 		return s, nil
 	}
+	// publishUpdateMetadata is the update-metadata step handed to publish.Step; only a
+	// test-key release calls it.
+	publishUpdateMetadata = func(u publish.UpdateMetadata) func(context.Context, string, *publish.Candidate) ([]publish.Asset, error) {
+		return u.Write
+	}
+	publishNow = func() time.Time { return time.Now().UTC().Truncate(time.Second) }
 )
 
 // runPublish is "harness-gate publish".
 func runPublish(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	var o publish.Options
-	var repo string
+	var repo, kindFlag, channel, evidence string
 	root, ok := subcommandFlags("publish", args, stderr, func(f *flag.FlagSet) {
 		f.StringVar(&o.Version, "version", "", "the release version X.Y.Z[-pre], without the v")
 		f.StringVar(&o.Commit, "commit", "", "the release commit (full SHA): HEAD of --root and the commit vX.Y.Z points at")
 		f.StringVar(&o.Out, "out", "", "the directory the candidate is written into")
 		f.StringVar(&o.Dist, "dist", "", "GoReleaser's dist directory; empty builds .goreleaser.dsh.yaml into <out>/dist")
 		f.StringVar(&repo, "repo", os.Getenv("GITHUB_REPOSITORY"), "the GitHub repository owner/name")
+		f.StringVar(&kindFlag, "release-kind", string(publish.ReleasePublic), "public (no update metadata, D-M5-6) or test-key (runs the update-metadata step with "+publish.UpdateKeyEnv+")")
+		f.StringVar(&channel, "channel", publish.DefaultUpdateChannel, "the update channel of a test-key release's update.json")
+		f.StringVar(&evidence, "evidence", "", "the directory the release evidence ("+publish.ReleaseEvidenceFile+") is written into; empty is --out")
 	})
 	if !ok {
 		return 2
@@ -77,6 +97,21 @@ func runPublish(ctx context.Context, args []string, stdout, stderr io.Writer) in
 	if o.Version == "" || len(o.Commit) != 40 || o.Out == "" || repo == "" {
 		fmt.Fprintln(stderr, "harness-gate publish: --version, --commit (a full SHA), --out and --repo (or GITHUB_REPOSITORY) are required")
 		return 2
+	}
+	kind, err := publish.ParseReleaseKind(kindFlag)
+	if err != nil {
+		fmt.Fprintf(stderr, "harness-gate publish: --release-kind: %v\n", err)
+		return 2
+	}
+	// The release-kind check comes before any file is opened: a test-key release
+	// without its key fails closed, and the test key never signs a public release.
+	key, err := publish.ParseUpdateKey(os.Getenv(publish.UpdateKeyEnv))
+	if err == nil {
+		err = publish.CheckReleaseKind(kind, key, publish.TestUpdateKeyBuild)
+	}
+	if err != nil {
+		fmt.Fprintf(stdout, "harness-gate publish: FAILED: %v\n", err)
+		return 1
 	}
 	signer, err := publishSigner()
 	if err != nil {
@@ -95,7 +130,11 @@ func runPublish(ctx context.Context, args []string, stdout, stderr io.Writer) in
 	if build {
 		o.Dist = filepath.Join(o.Out, "dist")
 	}
-	step := publish.Step{Signer: signer, Client: publishClient(repo), Wheels: publishWheels(o.Root), Log: stdout}
+	if evidence == "" {
+		evidence = o.Out
+	}
+	um := publish.UpdateMetadata{Kind: kind, Key: key, Channel: channel, PublishedAt: publishNow(), TestKeyBuild: publish.TestUpdateKeyBuild}
+	step := publish.Step{Signer: signer, Client: publishClient(repo), Wheels: publishWheels(o.Root), Kind: kind, UpdateMetadata: publishUpdateMetadata(um), Log: stdout}
 	a, err := step.Admit(ctx, o)
 	if err != nil {
 		fmt.Fprintf(stdout, "harness-gate publish: FAILED: %v\n", err)
@@ -112,7 +151,14 @@ func runPublish(ctx context.Context, args []string, stdout, stderr io.Writer) in
 		fmt.Fprintf(stdout, "harness-gate publish: FAILED: %v\n", err)
 		return 1
 	}
-	fmt.Fprintf(stdout, "harness-gate publish: %s at %s, %d assets; commit the DH-S-46 release wheels with the 46.4 row\n", c.Tag, c.Commit, len(c.Assets))
+	if err := os.MkdirAll(evidence, 0o755); err == nil {
+		err = os.WriteFile(filepath.Join(evidence, publish.ReleaseEvidenceFile), []byte(c.ReleaseEvidence()), 0o644)
+	}
+	if err != nil {
+		fmt.Fprintf(stdout, "harness-gate publish: FAILED: %s published, but its release evidence is not written: %v\n", c.Tag, err)
+		return 1
+	}
+	fmt.Fprintf(stdout, "harness-gate publish: %s at %s, %d assets, %s; commit the DH-S-46 release wheels with the 46.4 row\n", c.Tag, c.Commit, len(c.Assets), c.UpdateMetadata)
 	return 0
 }
 

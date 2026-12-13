@@ -16,6 +16,7 @@ from .errors import (
 )
 from .client import Harness, RunResult, Session
 from .runtime import runtime_path, verify_runtime
+from .tools import Tool, tool
 from .wire import ERROR_CODES, PROTOCOL_VERSION
 
 __all__ = [
@@ -29,8 +30,10 @@ __all__ = [
     "RuntimeNotFoundError",
     "Session",
     "SlowConsumerError",
+    "Tool",
     "TransportClosedError",
     "VersionMismatchError",
     "runtime_path",
+    "tool",
     "verify_runtime",
 ]

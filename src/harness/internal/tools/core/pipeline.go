@@ -365,7 +365,7 @@ func (r *registry) prepare(ctx context.Context, b tools.Batch, ag agent.Ref, ls 
 			display = req.Arguments
 		}
 		ad, err := requestApproval(ctx, r.approvalService(), b.Log, approval.Request{Agent: ag, Tool: d.Name(), Call: req.ID,
-			Parent: b.Parent, Origin: string(b.Origin), Reason: dec.Reason, Display: display, Subject: approvalSubject(dec.Subject), Mode: dec.Mode})
+			Parent: b.Parent, Origin: string(b.Origin), Reason: dec.Reason, Display: display, Subject: toolSubject(d.Name(), dec.Subject), Mode: dec.Mode})
 		outcome, grant = string(ad.Outcome), ad.Grant
 		// A wait ended by the turn's context is an abort, settled below, not the
 		// approver's refusal.
@@ -436,7 +436,20 @@ func approvalSubject(s *tools.Subject) *approval.Subject {
 		p, a, _ := strings.Cut(s.Name, ":")
 		return &approval.Subject{Kind: approval.ScopeApplication, Provider: p, App: a, Label: s.Label}
 	}
+	if s.Kind == tools.SubjectWebsite {
+		return &approval.Subject{Kind: approval.ScopeWebsite, Origin: s.Name, Label: s.Label}
+	}
 	return &approval.Subject{Kind: approval.ScopeDirectory, Path: s.Name, Label: s.Label}
+}
+
+// toolSubject is approvalSubject for a call of tool: a website subject only
+// for a browser tool (DH-ADR-33: the asker of a website grant is the browser
+// service), so no other tool can offer or spend one; it then asks with none.
+func toolSubject(tool string, s *tools.Subject) *approval.Subject {
+	if s != nil && s.Kind == tools.SubjectWebsite && !strings.HasPrefix(tool, tools.BrowserToolPrefix) {
+		return nil
+	}
+	return approvalSubject(s)
 }
 
 // registered reports whether any layer holds a tool of that name.

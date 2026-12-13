@@ -46,6 +46,8 @@ const (
 	PurposeInstallation Purpose = "installation"
 	// PurposeTelemetry is telemetry (A18).
 	PurposeTelemetry Purpose = "telemetry"
+	// PurposeAnalytics is product analytics (DH-D-HOST-6).
+	PurposeAnalytics Purpose = "analytics"
 )
 
 // Gate says whether a purpose may create the identifier.
@@ -146,8 +148,8 @@ func newUUID(r io.Reader) (string, error) {
 	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16]), nil
 }
 
-// SharingGate is the Gate over the sharing gate g: session upload and telemetry
-// follow their sharing kinds, the Installation purpose follows installation (a
+// SharingGate is the Gate over the sharing gate g: session upload, telemetry
+// and analytics follow their sharing kinds, the Installation purpose follows installation (a
 // route's switch; nil is off), and the off-switch is g's.
 func SharingGate(g *sharing.Gate, installation func() bool) Gate {
 	return sharingGate{g: g, installation: installation}
@@ -172,6 +174,8 @@ func (s sharingGate) Enabled(p Purpose) bool {
 		k = sharing.SessionUpload
 	case PurposeTelemetry:
 		k = sharing.Telemetry
+	case PurposeAnalytics:
+		k = sharing.Analytics
 	default:
 		return false
 	}

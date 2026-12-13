@@ -20,6 +20,12 @@ gate `NAME` (an unknown name exits 2 listing the gates). It is a partial run, ne
 a full pass: it is refused with `--evidence`, and a passing run ends with
 `--through NAME ran N of M gates; this is not a full gate pass`. The `gofmt-vet`
 job of `ci.yml` runs `--through vet` as a fast check meant to be required on main.
+`--keep-going` runs every gate even after one failed, so one run shows each gate's
+result; the lanes pass it (see [Lanes](#lanes)). The run still exits 1 when any gate
+failed. Its output ends with `--keep-going: ran N of M gates, failed K: <names>`
+and then the line a stopped run ends with, `FAILED at gate <first failed gate>`,
+so a reader of that last line classifies both runs alike. A cancelled run starts
+no further gate.
 
 The module has its own `go.mod` and is not part of the root `go.work`; run it with
 `GOWORK=off` (RM-2).
@@ -31,7 +37,7 @@ The module has its own `go.mod` and is not part of the root `go.work`; run it wi
 | 1 | `gofmt` | any `.go` file not `gofmt`-formatted (`testdata/`, `vendor/`, nested modules skipped) |
 | 2 | `vet` | `go vet ./...`, then the own analyzers through `go vet -vettool=<harness-gate>` (QG-2), each with `-tags=`, `-tags=replay,scenario,bench` and `-tags=e2e` (the e2e layer and the `bench` files are vetted, never run: M1-D-GATE-25 A). A standard `go vet` finding always fails; an own-analyzer finding fails only when it is beyond the [vet baseline](#vet-baseline) (DH-ADR-42). Then it prints `exceptions: N`, the accepted `//lint:ignore` directives of the modules (see [Site exceptions](#site-exceptions-lintignore)) |
 | 3 | `staticcheck` | any finding of the pinned staticcheck (default checks), run per module with `-tags=` and `-tags=replay,scenario,bench` from the binary of the tools module's `tool` line (`go tool -n staticcheck`); the output names the check, for example `SA4000` (M1-G-TOOL-1) |
-| 4 | `modules` | in every product, test and tools module: `go mod tidy -diff` prints anything, or `go mod verify` fails; then a module rule of `modcheck` (RM-1 to RM-4, `src/go` requiring anything) or a pin without a reason comment (RM-10). See [Modules](#modules-modcheck) |
+| 4 | `modules` | in every product, test and tools module: `go mod tidy -diff` prints anything, or `go mod verify` fails; then a module rule of `modcheck` (RM-1 to RM-4, `src/go` requiring anything) or a pin without a reason comment (RM-10), or a cloud module required by a product or test module that its `docs/harness/libs` record does not choose (M5-C-3). See [Modules](#modules-modcheck) |
 | 5 | `test` | `go test -tags= -race -shuffle=on -count=1 ./...` per module with `CGO_ENABLED=1` (QG-4); the `replay` and `scenario` layers are excluded |
 | 6 | `coverage` | any package under 85% of statements, profiles merged across processes (QG-3); the packages of `CoverageDebt` are held to their pinned floor until they reach 85% |
 | 7 | `trace` | `tools/harness-trace verify` (QG-9), then the [`trace-tests`](#test-traceability-dshtest-trace-tests-m1-g-close-9) check for DH-S-1 through the index's `built-through`: a required `DH-T` ID that no test names and no backed deferral defers, a deferral impl.md does not back, a misplaced directive or a broken deliverable link (step 18.1.4). Both checks run and both failures are named; a root without the tool, impl.md or the index fails |
@@ -39,7 +45,7 @@ The module has its own `go.mod` and is not part of the root `go.work`; run it wi
 | 9 | `policy-text` | a file under `src/harness/internal/world/sandbox/policy/text/` without a passed `DH-E-SANDBOX-7` row of `DH-S-17.md` recording that file's SHA-256 (M2-C-6); see [Sandbox policy text](#sandbox-policy-text-m2-c-6) |
 | 10 | `budget` | a `TestBudget*` test over its compiled-in budget (QG-7) |
 | 11 | `harness-replay` | `go test -count=1 -tags=replay ./test/replay/...` in the dsh module: a committed recording of `src/harness/test/replay/testdata` that the built `dsh` (testhook tag) replays without a key to a different normalised log, workspace or model requests, or two replays that differ (`DH-T-TOOLCHAIN-1`, `-5`; decision `replay-gate-step-dh-s-16`). `DSH_REPLAY_REFRESH` is never passed on; a dsh module without `test/replay` fails |
-| 12 | `cross-compile` | `GOWORK=off CGO_ENABLED=0 go build ./cmd/dsh` for linux, darwin, windows × amd64, arm64 (QG-8); per target, `CGO_ENABLED=1 go list -deps -f '{{if not .Standard}}{{.ImportPath}} {{.CgoFiles}}{{end}}' ./cmd/dsh` fails the gate, naming the package, when a package outside the reviewed `CgoFallbacks` list in `gates.go` has cgo files. The listing enables cgo because the go tool drops cgo files from a `CGO_ENABLED=0` listing, so a dependency with a pure-Go fallback would hide (INV-13, M4-C-2, fact F-3) |
+| 12 | `cross-compile` | `GOWORK=off CGO_ENABLED=0 go build ./cmd/dsh` for linux, darwin, windows × amd64, arm64 (QG-8); per target, `CGO_ENABLED=1 go list -deps -f '{{if not .Standard}}{{.ImportPath}} {{.CgoFiles}}{{end}}' ./cmd/dsh` fails the gate, naming the package, when a package outside the reviewed `CgoFallbacks` list in `gates.go` has cgo files. The listing enables cgo because the go tool drops cgo files from a `CGO_ENABLED=0` listing, so a dependency with a pure-Go fallback would hide (INV-13, M4-C-2, fact F-3). A second listing per target, with `CGO_ENABLED=0` (the graph the release binary links), and the cgo listing both fail the gate when a package of a cloud vendor (`modcheck.CloudVendorOf`) is in the untagged graph, naming the package and the listing (D-M5-3, INV-M5-6), so a vendor import behind a `!cgo` or a `cgo` constraint is caught. Then, for the host only, `go build -tags=<tags> ./cmd/dsh` of each tagged build in `variants.Builds` (`dsh_bedrock`, `dsh_vertex`, `dsh_azure`, and all three) into a scratch directory, and each release configuration (`variants.ReleaseConfigs`) must set no build tags (`variants.CheckReleaseUntagged`) |
 | 13 | `vulncheck` | `govulncheck ./...` per module reports a vulnerability the code reaches (exit 3), or the vulnerability database cannot be read or reached (exit 1): it fails and is re-run, it never skips. `Config.VulnDB` selects `-db`; the default is `https://vuln.go.dev`. It is the one gate that needs the network, so it runs after every local check (M1-G-TOOL-4, M1-D-TOOL-1 (a)) |
 | 14 | `self` | the gate's own tests: `GOWORK=off go test -tags= -count=1 -skip '^TestRepositoryPassesEveryGate$' ./...` in `tools/harness-gate`, without the `e2e` tag (that test runs this list and would recurse); a root without the module fails (M1-G-TOOL-3) |
 
@@ -74,6 +80,27 @@ the entries inside (RM-10, DH-ADR-TOOLCHAIN-11). The `modules` gate runs
 `go mod tidy -diff` and `go mod verify` in each module, then `CheckToolchain11` and
 `CheckRepoReasons` on the checkout (a single-module root: `CheckReasons` on its
 `go.mod`). `TestCordisModuleIsStandardLibraryOnly` is the `src/go` rule.
+
+**Cloud modules (M5-C-3, `cloud.go`).** `CloudVendors` registers the three cloud
+platforms the model providers may reach, each with the build tag that alone may link
+its modules (`dsh_bedrock`, `dsh_vertex`, `dsh_azure`; `variants.CloudTags`), its
+justification record in `docs/harness/libs/` and its module path prefixes:
+
+| vendor | tag | record | prefixes |
+|--------|-----|--------|----------|
+| AWS | `dsh_bedrock` | `aws-sdk-go-v2.md` | `github.com/aws` |
+| Google | `dsh_vertex` | `golang-oauth2-google.md` | `cloud.google.com`, `google.golang.org/api`, `github.com/googleapis`, `golang.org/x/oauth2` |
+| Azure | `dsh_azure` | `azure-sdk-for-go-azidentity.md` | `github.com/Azure`, `github.com/AzureAD` |
+
+The `modules` gate runs `CheckCloudJustifications`: a `require` (direct or indirect)
+of a product or test module under one of these prefixes fails, naming the file and
+line, unless the module path is a row of the record's chosen-module table (the first
+`| Module | Version |` table under `## 5. Go choice`; `ChosenModules`). A module the
+record names elsewhere, such as a rejected alternative in its option table, is not
+approved; a record without that table approves nothing. The record is written before
+the import. Tools modules are not checked: they are never linked into
+a shipped binary, and `tools/hugo` and `tools/goreleaser` require cloud modules of
+their own.
 
 The pins' git checks are `TestPinsResolveToCommittedModules` (the `self` gate): each
 pinned commit, or the `<dir>/<version>` tag of a release pin, is in the checkout, has
@@ -1282,6 +1309,201 @@ signals; the evidence of record is a lane run's evidence file.
 pwsh -File tools/harness-gate/lanes/win.ps1             # on the Windows host
 ```
 
+### The lane lock (`lanerun`, P-44 (2), (3))
+
+The lanes of every stage share one Windows machine, so every lane run, first
+run or rerun, runs under the lane lock:
+
+```sh
+GOWORK=off go -C <worktree>/tools/harness-gate run . lanerun --lock C:\ProgramData\dsh-lanes\lanes.lock \
+  --wait 480m --hold 240m --log <lanerun log> -- <lane command...>
+```
+
+1. **Set-up.** It makes the lock's parent directory and opens the lock file for
+   reading, creating it if missing. Any error ends it at once with exit 120 and
+   `lanerun: lock error: <operation>: <error>`; the command never starts.
+2. **Acquire.** It tries an exclusive, non-blocking `LockFileEx` (`flock` on
+   Unix) at once and every 30 seconds. A busy lock is the only error retried; a
+   lock still busy after `--wait` ends it with exit 121 and
+   `lanerun: not acquired within <w>`, and the command never starts.
+3. **Hold.** The command runs with every process it starts in one tree: a job
+   object marked kill-on-close on Windows (`tree_windows.go`), so the tree dies
+   if `lanerun` itself dies; a process group on Unix. Its standard input is a
+   pipe `lanerun` keeps open, and its output is `lanerun`'s. At `--hold`, or on an
+   interrupt, the tree is killed and `lanerun` ends with exit 122 and
+   `lanerun: killed at hold deadline <h>` (`lanerun: killed on interrupt`);
+   otherwise with the command's exit. In both cases what is left of the tree is
+   killed, and a process still alive 60 seconds after the kill ends it with
+   exit 123 and `lanerun: tree not emptied: <pids>`.
+4. **Release.** The lock is closed only after the tree is gone.
+
+The log (created new; an existing file is refused) holds `lanerun: lock`,
+`lanerun: acquired after <s> s`, `lanerun: command`, `lanerun: hold`, the
+outcome line, and last `sha256: <hex>` of the bytes before it, as an evidence
+file ends. A log that cannot be created, or a line, the seal or the close that
+cannot be written, ends `lanerun` with exit 2 and
+`harness-gate lanerun: log: <error> (the run's exit was <n>)` on standard error
+when the run would otherwise have given the command's own exit (0 included): a
+run is never reported whole with an incomplete log. `lanerun`'s own exits 120 to
+123 are kept, with the same message, because each already stops the caller and
+120 and 123 say the tree may not be gone.
+
+**Linux supervisor** (P-44 (2) (e)). Without `--lock`, `lanerun` takes no lock
+and only contains the command's Linux tree (`lanetree_linux.go`; elsewhere this
+mode is a set-up error, exit 120). The WSL lane runs it inside the distribution,
+under the Windows `lanerun` around `wsl.exe`:
+
+```sh
+GOWORK=off go -C tools/harness-gate run . lanerun --hold 235m --end-on-stdin-eof \
+  [--tree-state <file>] --log <inner log> -- tools/harness-gate/lanes/wsl.sh
+```
+
+At set-up it makes itself child subreaper (`PR_SET_CHILD_SUBREAPER`), reads the
+tree-state file (default `~/.cache/dsh-lanes/tree-state`, lines `<pid> <start>`)
+and kills each listed process still running with the same start time (field 22
+of `/proc/<pid>/stat`), logging `lanerun: killed leftover <pid>`; any error here
+is exit 120 and the command never starts. It starts the command with `Setpgid`
+and `Pdeathsig: SIGKILL`, and every second rewrites the tree-state file with its
+descendants: every process whose chain of parents in `/proc` reaches it, so a
+`setsid` child or an orphan re-parented to it stays one. It sweeps when the
+command exits, at `--hold`, on an interrupt and, with `--end-on-stdin-eof`, at
+end of standard input: `SIGKILL` (through a pidfd, after checking the start time)
+to every live descendant and `wait4` until none is left, for at most 60 seconds,
+then it empties the tree-state file and logs `lanerun: swept <n> processes`. The
+outcome is the command's exit when it ended on its own, exit 122 with
+`lanerun: killed at hold deadline <h>`, `lanerun: killed at end of input` or
+`lanerun: killed on interrupt`, and exit 123 with `lanerun: tree not emptied:
+<pids>` if a descendant outlives the sweep. It signals no process that is not its
+descendant or, at set-up, not listed with the same start time. It fails closed:
+without `pidfd_open` (a kernel before 5.3) it kills nothing by PID and returns the
+error (exit 120 at set-up; at the sweep `lanerun: sweep error: <error>` and, if
+the tree is still there, exit 123), and only a `/proc` entry that is gone counts
+as an ended process; a stat it cannot read or parse fails set-up (120) or the
+sweep (`lanerun: sweep error:` and exit 123 with `tree not emptied: [-1]`).
+
+### Package-timeout diagnosis (`lanediag`, P-44 (4) to (7), (10))
+
+```
+go -C tools/harness-gate run . lanediag --record <runs>/win-<sha7>-<stamp>.txt \
+    --lane win --head <worktree at the commit> --base <worktree at the merge base> \
+    --out <runs dir>
+```
+
+`lanediag` makes one diagnosis attempt of a sealed lane gate record whose test
+gate failed (its last output line `harness-gate: FAILED at gate test`) with at
+least one package timeout: a `FAIL` result after `panic: test timed out after
+30m0s`, with the `-test.shuffle` seed printed for that package (or `none`). The
+record and both worktrees (below) are checked first. For each timeout in record
+order it runs, under `harness-gate lanerun
+--lock C:\ProgramData\dsh-lanes\lanes.lock --wait 480m --hold 45m`,
+`GOTOOLCHAIN=go<floor> CGO_ENABLED=1 GOFLAGS= GOWORK=off go -C <module> test
+-tags= -race -shuffle=<seed> -count=1 -timeout 30m <pkg>`, in the test gate's
+environment: the floor is the go line of `src/harness/go.mod` in `--head`,
+checked with `go version` before any run as the gate's setup checks it (on
+Windows its GOROOT is set and its `bin` put first on PATH, as
+`Toolchain.Environ` does), and every `DSH_*` variable of the calling shell is
+dropped (an off-floor toolchain exits 2 with `lanediag: toolchain:`):
+
+- on the commit, always (with `-shuffle=on` when the seed is `none`): a pass
+  that ended on its own within 900 s with the package's `ok` line, the lock's
+  `lanerun: acquired after` line and a record seed classes it `load`;
+- otherwise on the base (with `-shuffle=on` when there is no seed): a timeout of
+  the same package that was not killed classes it `main`, anything else (a pass,
+  a failure, a kill at the hold, even after timeout output) `own`;
+- lanerun's exit 121 (the lock not acquired) classes it and every later timeout
+  `undiagnosed` without running them; exit 120 or 123, or a lanerun log that is
+  not sealed or names an outcome other than lanerun's own exit (a log failure),
+  stops the attempt with exit 1, `lanediag: stopped:` and no class file. A
+  lock error or a tree not emptied (in a `diag-` file or a lanerun log of the
+  lane on the commit) ends that lane on that commit for good: every later
+  attempt exits 3 with `lanediag: stopped for good: <files>` before any run.
+
+`--head` must be a clean worktree of the record's commit and `--base` a clean
+worktree of `git merge-base origin/main <commit>` (untracked files count);
+otherwise `lanediag` exits 2 before any run.
+
+Each run is written as `diag-<lane>-<sha7>-<stamp>-a<n>-<k>[-base].txt`: commit,
+lane record, attempt, package, seed, `base:` (`-` or the base SHA; a `-base`
+run's `commit:` is that base SHA), lanerun's log
+lines, `go version:` (the floor's `go version` line), the command, its output, `exit:` (or `killed`) and `elapsed:`. The attempt
+ends in `class-<lane>-<sha7>-<stamp>-a<n>.txt`: one `class <pkg> <class> <diag
+files>` line per timeout and the verdict, one rule over all classes:
+`run load-interrupted` when every class is `load` or `main` with at least one
+`load` and every other failed package is outside the diff from the base (it
+builds and its directory and `testdata/` hold no changed path; a failure that is
+not a timeout is never taken as main), else `run undiagnosed` when some class is
+`undiagnosed` and none is `own`, else `run not-load-interrupted`. Every file is
+created new and ends in a `sha256:` line.
+
+Exits: 0 the class file was written (its verdict printed); 1 an error or a stop;
+2 a usage or record error, a toolchain that is not the floor, an existing `diag-` or class file of the attempt, or a
+final verdict (`lanediag: verdict final:`; only `run undiagnosed` takes another
+attempt); 3 the bound (`lanediag: bound reached: <files>`): three attempts of the
+lane on the commit, counting undiagnosed class files, a load-interrupted current
+class file, and `lanerun-<lane>-<sha7>-<stamp>.txt` logs whose outcome (the
+first `lanerun:` outcome line) is 122 killed, including a WSL supervisor's 122
+the Windows `lanerun` passed on as `lanerun: exit 122`, or 121 not acquired. A
+WSL lane run also leaves the Linux supervisor's log,
+`lanerun-wsl-<sha7>-<stamp>-inner.txt`; it is the same attempt, counted once
+when either log's outcome is 121 or 122. `--timeout`, `--pass-within`, `--hold` and `--lock` exist for tests.
+
+`--lane wsl` diagnoses a WSL record from Windows and needs `--wsl-gate <path of
+a harness-gate built in the distribution>` (else exit 2) and `--distro`
+(default `Ubuntu-24.04`). `--head` and `--base` are then paths inside that
+distribution (a clone whose `origin/main` must equal the one the record's lane
+used; lanediag runs git there through `wsl.exe`). Each diagnosis is the same
+Windows `lanerun` holding the shared lock, whose command is `wsl.exe -d <distro>
+-e bash -lc` running the distribution's `harness-gate lanerun --hold <hold minus
+min(1m, hold/10)> (44m for the default 45m) --end-on-stdin-eof --log <inner log>` over `env
+GOTOOLCHAIN=go<floor> CGO_ENABLED=1 GOFLAGS= GOWORK=off go -C <module> test ...`,
+with the lane's PATH and `DSH_PYTHON` and no other `DSH_*` variable; the floor's
+`go version` is checked there the same way before any run. The inner
+supervisor ends the tree inside the distribution before the Windows hold
+expires, and ends it when the Windows `lanerun` goes away. The `diag-` file
+holds the supervisor's log lines first and the Windows `lanerun`'s second; it
+is sealed only when both logs are (a missing inner log is sealed only when the
+Windows `lanerun` never acquired the lock).
+
+`testdata/lanediag/orderdep/` is a module of its own whose `TestB` waits for
+ever unless `TestA` ran first (`ORDERDEP_PROBE=1` prints the order instead).
+`TestLanediagKeepsAnOrderDependentDeadlockOwn` probes seeds for both orders,
+and with real `go test` runs under `lanerun` shows that replaying the seed
+that ran `TestB` first times out again (`own`, `run not-load-interrupted`)
+while the seed that ran `TestA` first passes (`load`).
+`testdata/lanediag/two-timeouts.txt` is the output of a test gate that timed
+out in `connect/lsp/stdio` and then `archtest`, each with its seed;
+`TestLanediagClassesTheCommittedTwoTimeoutRecord` classifies it with injected
+runs and shows that `--check` rejects a same-commit command with another seed
+or `-shuffle=on`, and a `run load-interrupted` over an `own` class.
+
+`harness-gate lanediag --check --out <runs dir>` recomputes every committed
+attempt instead of running one: each `diag-` and class file must be sealed;
+each gate record's attempts are numbered 1..N with every earlier one
+`run undiagnosed`; each class line names the record's timeouts in order and
+exactly the attempt's `diag-` files, whose headers (commit, lane record,
+attempt, package, seed, base, `-shuffle=<seed or on>`) match; each class
+follows from those files by the rules above (with the default `--timeout` and
+`--pass-within`); the verdict follows from the classes and the diff from the
+`base:` of a merge-base diagnosis (else `git merge-base origin/main <commit>`);
+each classed `diag-` file's lanerun logs name one outcome (both lanerun of a
+WSL diagnosis agree), never a lock error or a tree not emptied, and its
+`exit:` line is that outcome; a WSL diagnosis whose Windows `lanerun` acquired
+the lock holds both layers, each with one outcome; no package after a wait
+expiry has a `diag-` file; every `lanerun-*.txt` log is sealed, each `-inner`
+log has its Windows `lanerun` log of the same stamp, and a WSL lane's Windows
+`lanerun` log that acquired the lock has its `-inner` log, whose outcome equals
+the Windows `lanerun`'s whenever that is the command's own exit (not 120 to
+123), so no wrapper between them hides the supervisor's exit; every gate record stamped from
+`20261211T0811Z` on (the first run lanediag classifies) whose test gate failed
+with timeouts has a class file; no lane on a commit has more than three
+attempts; and, ordering only that lane's and commit's records and lanerun
+logs (both layers) by their stamps, `diag-` files by `started:` and class
+files after their last diagnosis, nothing comes after its third attempt or
+after a lock error or tree not emptied in any layer (a supervisor's exit 0
+followed by the Windows `lanerun`'s tree not emptied is still terminal). Exit 0 prints
+`lanediag: check: N records, every class recomputes`; exit 1 prints one
+`lanediag: check:` line for each failure; 2 is a usage error.
+
 ### The go floor (M1-G-TOOL-14)
 
 The gate reads the floor from the `go` line of `src/harness/go.mod` (a
@@ -1293,7 +1515,7 @@ floor's own `go` binary, its `GOROOT`, its `bin` first on `PATH` and
 runs the floor. It prints the toolchain before the first gate:
 
 ```text
-harness-gate: toolchain go1.27.4 (the go floor of src/harness/go.mod; children run with GOTOOLCHAIN=go1.27.4, GOROOT=...)
+harness-gate: toolchain go1.27.5 (the go floor of src/harness/go.mod; children run with GOTOOLCHAIN=go1.27.5, GOROOT=...)
 ```
 
 When `go version` is not the floor (a `go` older than 1.21 that ignores
@@ -1333,20 +1555,22 @@ Each script checks its lane and stops at the first check not met, naming it
 |-------|----------|-----------|
 | checkout file system | ext4 (`stat -f -c %T .` prints `ext2/ext3`); `9p`/`v9fs` is refused as "checkout on 9p", `drvfs` or any `/mnt/<drive>` path as drvfs | a local fixed NTFS or ReFS volume |
 | user | `id -u` is not 0 | not elevated (Administrator) |
-| go floor | `GOTOOLCHAIN=local go version` is the floor, and `go` is not a `/mnt/` Windows binary | `GOTOOLCHAIN=go<floor>` set (go1.27.4), then `go version` is the floor |
+| go floor | `GOTOOLCHAIN=local go version` is the floor, and `go` is not a `/mnt/` Windows binary | `GOTOOLCHAIN=go<floor>` set (go1.27.5), then `go version` is the floor |
 | C compiler | `go env CC` resolves | `go env CC` resolves (MSYS2 UCRT64 `gcc`) |
 | tree | clean, `core.autocrlf` unset or `false` | clean, `core.autocrlf` unset or `false` |
 | `TMPDIR` | on ext4 | (WSL only) |
 | `pwsh` | (Windows only) | `pwsh` resolves on `PATH` to an absolute path and runs (architecture.md "Shells": the pwsh executor rows run here and fail, never skip, without it) |
 
-Then each runs `GOWORK=off go -C tools/harness-gate run . --root ../.. --evidence
-<file>`, with the record at
+Then each runs `GOWORK=off go -C tools/harness-gate run . --root ../.. --keep-going
+--evidence <file>`, with the record at
 `docs/stories/harness-DSH-M1/evidence/runs/<lane>-<sha7>-<UTC yyyymmddThhmmZ>.txt`
 (`<lane>` is `wsl` or `win`). `wsl.sh` also runs `rehearse`, first, while the tree
 is still clean (an untracked record would make every binary `vcs.modified=true`),
 and writes its output next to the record as `...-rehearse.txt`, ending with the
 same kind of `sha256` line. The script exits with the gate's status, else the
-rehearsal's.
+rehearsal's. With `--keep-going` a record whose `test` gate failed still holds the
+result of every gate after it, so a failure outside the stage's diff can be weighed
+with every other gate proved in the same run.
 
 ### Guarded preflights
 
@@ -1432,7 +1656,7 @@ Exit 0 only when every planned scenario passed.
 - `wsl --install -d Ubuntu-24.04` under WSL2, with a **non-root** default user:
   root bypasses the permission tests (`storage/home/private_unix_test.go`,
   `loosen_unix_test.go`).
-- Go **1.27.4 exactly** (decision `go-floor-1-27-4`), from the go.dev
+- Go **1.27.5 exactly** (decision `go-floor-1-27-4`, raised to 1.27.5 for the go1.27.5 standard-library fixes), from the go.dev
   `linux/amd64` tarball into `/usr/local/go`, first on `PATH` (`~/.profile`;
   `wsl.sh` prepends `/usr/local/go/bin` itself for a non-login shell). In
   `/etc/wsl.conf`, set `[interop] appendWindowsPath=false`, so the Windows
@@ -1470,7 +1694,7 @@ Why:
 
 ### Provisioning the Windows lane
 
-- The floor toolchain is selected with `GOTOOLCHAIN=go1.27.4`. The host default
+- The floor toolchain is selected with `GOTOOLCHAIN=go1.27.5`. The host default
   may be another release; `win.ps1` sets the variable from `src/harness/go.mod`,
   and the gate pins every child to the floor itself.
 - MSYS2 UCRT64 `gcc` on `PATH` (for `-race`), as in `.github/workflows/ci.yml`.

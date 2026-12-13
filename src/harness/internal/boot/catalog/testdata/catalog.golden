@@ -6,12 +6,17 @@ agent.presets               A02   agentpreset.Config        agent.presets       
 agent.registry              A02   -                         agent.agents                                                        -     all
 boot.logging                A21   logging.Config            -                                                                   -     all
 boot.plugins.tool           A21   -                         -                                                                   -     all
+browser.service             A16   browser.Config            browser.service                                                     -     all
+browser.tools               A16   struct {}                 -                                                                   -     all
 cli.headless                A24   headless.Config           human.interactions,human.approval,human.command                     -     all
 compact.basic               A14   builtin.CompactConfig     -                                                                   -     all
+computer.service            A16   computer.Config           computer.service                                                    -     all
+computer.tools              A16   -                         -                                                                   -     all
 context.clock               A14   builtin.ClockConfig       -                                                                   -     all
 context.fileref             A14   fileref.Config            context.fileref                                                     -     all
 context.instructions        A14   instructions.Config       context.request                                                     -     all
 context.sessionref          A14   sessionref.Config         -                                                                   -     all
+context.tmux                A14   tmux.Config               -                                                                   -     all
 dirbrowse.local             A18   dirbrowse.Config          dirbrowse                                                           -     all
 fs.changes                  A08   changes.Config            fs.changes                                                          -     all
 fs.local                    A08   local.Options             fs                                                                  -     all
@@ -23,10 +28,13 @@ host.access                 A18   -                         host.access         
 host.assets                 A18   -                         -                                                                   -     all
 host.auth                   A18   auth.Config               host.auth                                                           -     all
 host.conversation           A18   conversation.Config       host.conversation                                                   -     all
+host.inspect                A18   -                         host.inspect                                                        -     all
+host.inspect.route          A18   -                         -                                                                   -     all
 host.inventory              A18   -                         host.inventory                                                      -     all
 host.launch                 A18   launch.Config             host.launch                                                         -     all
 host.listen                 A18   listen.Config             host.listen                                                         -     all
 host.otlplog                A18   struct {}                 host.otlplog                                                        -     all
+host.report                 A18   report.Config             host.report                                                         -     all
 host.routes.files           A18   -                         -                                                                   -     all
 host.routes.jobs            A18   jobs.Config               -                                                                   -     all
 host.routes.sessions        A18   sessions.Config           -                                                                   -     all
@@ -55,6 +63,8 @@ llm.openai-chat             A04   builtin.KeyedConfig       -                   
 llm.openai-responses        A04   builtin.KeyedConfig       -                                                                   -     all
 llm.replay                  A04   replay.Config             -                                                                   -     all
 llm.runtime                 A04   -                         llm.runtime                                                         -     all
+lsp.service                 A15   lsp.Config                lsp                                                                 -     all
+lsp.stdio                   A15   stdio.Config              -                                                                   -     all
 mcp.fleet                   A15   mcp.Config                mcp.fleet.health,mcp.fleet.service                                  -     all
 office.libreoffice          A16   soffice.Config            office.engine                                                       -     all
 office.service              A16   core.Config               office.service                                                      -     all
@@ -92,7 +102,9 @@ team.tools                  A12   struct {}                 -                   
 terminal.service            A09   terminal.Config           world.terminal                                                      -     all
 tool.ask-user               A03   struct {}                 -                                                                   -     all
 tool.goal                   A03   -                         -                                                                   -     all
+tool.inspect                A03   -                         -                                                                   -     all
 tool.jobs                   A03   jobtools.Config           -                                                                   -     all
+tool.lsp                    A03   lsptool.Config            -                                                                   -     all
 tool.present                A03   present.Config            -                                                                   -     all
 tool.schedule               A03   -                         -                                                                   -     all
 tool.subagent               A03   subagenttools.Config      -                                                                   -     all
@@ -132,6 +144,7 @@ ui.theme                    C1    theme.Config              ui.theme            
 ui.toolcard                 C1    -                         -                                                                   -     all
 ui.trajectory               C1    -                         -                                                                   -     all
 ui.transcript               C1    transcript.Config         ui.transcript                                                       -     all
+ui.usage                    C1    -                         -                                                                   -     all
 ui.workflow-run             C1    -                         -                                                                   -     all
 util.egress                 A23   egress.Config             egress                                                              -     all
 util.watch                  A23   watch.Options             watch                                                               -     all

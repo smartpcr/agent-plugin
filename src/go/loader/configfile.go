@@ -45,8 +45,8 @@ var ConfigFileComponent = cordis.Construct("ConfigFile", newConfigFile, cordis.W
 // ConfigFile keeps the loader's tree and a JSON file in sync.
 //
 // All reads and writes run on one serial loop. File edits and runtime edits are
-// merged per entry against the content last synced with the file; if both sides
-// changed the same entry differently, the file wins and the conflict is logged.
+// merged per entry field against the content last synced with the file; if both
+// sides changed the same field differently, the file wins and the conflict is logged.
 // Writes go through a temporary file renamed over the config, retried while it is
 // locked, and never replace a file that changed since it was last read. A missing
 // file is seeded from Initial only at startup; a file that later disappears or stops
@@ -277,8 +277,8 @@ func (f *ConfigFile) readStep() error {
 
 	assignStableIDs(theirs, "", base)
 	merged, conflicts := merge(base, f.loader.Snapshot(), theirs)
-	for _, id := range conflicts {
-		f.ctx.Logger().Errorf("entry %q was changed both in %q and at runtime; the file wins", id, f.path)
+	for _, c := range conflicts {
+		f.ctx.Logger().Errorf("%s", c.describe(fmt.Sprintf("%q", f.path)))
 	}
 	publish, err := f.loader.applyDeferred(merged, nil)
 	if err != nil {

@@ -20,6 +20,7 @@ import (
 	"github.com/smartpcr/agent-plugin/tools/harness-gate/acceptance"
 	"github.com/smartpcr/agent-plugin/tools/harness-gate/analyzers"
 	"github.com/smartpcr/agent-plugin/tools/harness-gate/modcheck"
+	"github.com/smartpcr/agent-plugin/tools/harness-gate/variants"
 )
 
 // vetToolEnv, set to "1" in the environment of "go vet -vettool", makes this binary
@@ -93,6 +94,10 @@ type Config struct {
 	// cCompilerPreflight. A lane where it fails fails the test gate (QG-4).
 	RacePreflight func(ctx context.Context, c *Config) error
 
+	// KeepGoing runs an evidence record's gates with RunKeepGoing instead of Run
+	// (harness-gate --keep-going): every gate runs even after one failed.
+	KeepGoing bool
+
 	// CrossOut, when set, keeps the cross-compiled binaries there; otherwise they go
 	// to a temporary directory that is removed afterwards.
 	CrossOut string
@@ -119,6 +124,10 @@ type Config struct {
 	// (DSH_SCENARIO_ROUTES), with no recorded leg: the DH-S-32 runner's --route.
 	// Empty is the default split, claude-code required and copilot-cli recorded.
 	RequiredLeg string
+
+	// Runner runs every child command of a gate step (Config.command); nil selects
+	// runCommand. Tests inject one to see each step's arguments and environment.
+	Runner func(ctx context.Context, dir string, env []string, name string, args ...string) (string, error)
 }
 
 // DefaultTestTimeout is the per-binary timeout of the coverage gate when
@@ -203,7 +212,7 @@ func Gates(c *Config) []Gate {
 		{Name: "policy-text", Title: "M2-C-6: no file under " + PolicyTextDir + "/ without a passed " + PolicyTextScenario + " row of " + PolicyTextStage + ".md recording its SHA-256", Run: c.policyTextGate},
 		{Name: "budget", Title: "performance budgets (TestBudget*) with DSH_* and GO* overrides cleared", Run: c.budgetGate},
 		{Name: "harness-replay", Title: "go test -count=1 -tags=" + ReplayTag + " ./" + ReplayDir + "/... in the dsh module: the committed recordings replayed by the built binary without a key (DH-T-TOOLCHAIN-1, -5)", Run: c.replayGate},
-		{Name: "cross-compile", Title: "cmd/dsh for linux, darwin, windows on amd64 and arm64 with CGO_ENABLED=0 and no unreviewed cgo file in its graph", Run: c.crossCompileGate},
+		{Name: "cross-compile", Title: "cmd/dsh for linux, darwin, windows on amd64 and arm64 with CGO_ENABLED=0, no unreviewed cgo file and no cloud vendor package in its untagged graph, and the dsh_bedrock, dsh_vertex and dsh_azure builds for the host", Run: c.crossCompileGate},
 		{Name: "vulncheck", Title: "govulncheck ./... per module against the vulnerability database; an unreachable database fails", Run: c.vulncheckGate},
 		{Name: "self", Title: "the gate's own tests: go test -count=1 ./... in " + SelfModule + ", without the e2e tag", Run: c.selfGate},
 	}
@@ -239,9 +248,17 @@ const SelfModule = "tools/harness-gate"
 // repository, so inside the self gate it would recurse.
 const selfSkip = "^TestRepositoryPassesEveryGate$"
 
+// SelfGateEnv is set to 1 in the environment of the self gate's go test, and only
+// there: the gate module's slowest tests (requireSelfGate) run only under it, so a
+// plain go test of the module fits a 30-minute limit while the gate still runs every
+// test (P-41). BudgetEnv still drops it, with every DSH_* variable.
+const SelfGateEnv = "DSH_GATE_SELF"
+
 // selfTimeout bounds the self gate's go test; the main package's tests run the gate
-// on seeded modules and cross-compile cmd/dsh.
-const selfTimeout = 30 * time.Minute
+// on seeded modules and cross-compile cmd/dsh. P-41 (7): the smallest whole multiple
+// of 10 minutes at least 1.5 x T, where T = 4108.394 s is the root package's time
+// under the self gate's command on the shared Windows lane machine at e1da8767.
+const selfTimeout = 110 * time.Minute
 
 // testModules are the nested test-only modules (<module>/test/e2e/go.mod) of the
 // gated modules, such as src/go/test/e2e (M1-D-TOOL-4 (A)).
@@ -323,6 +340,9 @@ func (c *Config) modulesGate(ctx context.Context, w io.Writer) error {
 	if err := modcheck.CheckRepoReasons(repo); err != nil {
 		errs = append(errs, err)
 	}
+	if err := modcheck.CheckCloudJustifications(repo, os.DirFS(filepath.Join(c.Root, filepath.FromSlash(modcheck.LibsDir)))); err != nil {
+		errs = append(errs, err)
+	}
 	fmt.Fprintf(w, "modules: %d product, %d test and %d tools modules checked\n", len(repo.Mods), len(repo.Tests), len(repo.Tools))
 	return errors.Join(errs...)
 }
@@ -352,14 +372,14 @@ func (c *Config) tidyStep(ctx context.Context, w io.Writer, dir string, env []st
 // selfGate runs the gate's own tests -- modcheck, the analyzers, the runner, the
 // acceptance index -- so a module or analyzer rule cannot regress unseen (M1-G-TOOL-3;
 // DH-T-TOOLCHAIN-9). It runs "go test -tags= -count=1 -skip <selfSkip> ./..." in
-// SelfModule on the floor toolchain, without the e2e tag. A root without the module
-// fails: the check cannot be skipped.
+// SelfModule on the floor toolchain, without the e2e tag, with SelfGateEnv=1 so the
+// guarded tests run too. A root without the module fails: the check cannot be skipped.
 func (c *Config) selfGate(ctx context.Context, w io.Writer) error {
 	dir := filepath.Join(c.Root, filepath.FromSlash(SelfModule))
 	if !isFile(filepath.Join(dir, "go.mod")) {
 		return fmt.Errorf("%s not found under %s: the gate's own tests cannot run (M1-G-TOOL-3)", SelfModule, c.Root)
 	}
-	return c.goStep(ctx, w, dir, c.env(), "test", noTags, "-count=1", "-timeout="+selfTimeout.String(), "-skip", selfSkip, "./...")
+	return c.goStep(ctx, w, dir, c.env(SelfGateEnv+"=1"), "test", noTags, "-count=1", "-timeout="+selfTimeout.String(), "-skip", selfSkip, "./...")
 }
 
 // gofmtGate fails when any Go file of a module, or of its test module
@@ -479,9 +499,15 @@ func (c *Config) printExceptions(w io.Writer) error {
 	return nil
 }
 
+// testTimeout is the per-package -timeout the test gate gives go test, in place of
+// go's default 10 minutes, which killed slow packages on the Windows lane (P-40 (7)).
+const testTimeout = "30m"
+
 // testGate runs every test package with the race detector, in shuffled order, once
-// (QG-4), without the replay and scenario layers (LayerTags). A lane where -race
-// cannot run fails here; it is never skipped.
+// (QG-4), without the replay and scenario layers (LayerTags), each package within
+// testTimeout. A lane where -race cannot run fails here; it is never skipped. For a
+// passing module it prints each package's ok line with its duration after the
+// module's own ok line, so the lane record shows how long each package took.
 func (c *Config) testGate(ctx context.Context, w io.Writer) error {
 	preflight := c.RacePreflight
 	if preflight == nil {
@@ -490,14 +516,34 @@ func (c *Config) testGate(ctx context.Context, w io.Writer) error {
 	if err := preflight(ctx, c); err != nil {
 		return err
 	}
+	args := []string{"test", noTags, "-race", "-shuffle=on", "-count=1", "-timeout", testTimeout, "./..."}
 	var errs []error
 	for _, mod := range c.Modules {
-		err := c.goStep(ctx, w, mod, c.env("CGO_ENABLED=1"), "test", noTags, "-race", "-shuffle=on", "-count=1", "./...")
-		if err != nil {
+		out, err := c.command(ctx, mod, c.env("CGO_ENABLED=1"), c.Go, args...)
+		if err := c.report(ctx, w, mod, "go "+strings.Join(args, " "), out, err); err != nil {
 			errs = append(errs, err)
+			continue
+		}
+		for _, line := range packageOKLines(out) {
+			fmt.Fprintln(w, line)
 		}
 	}
 	return errors.Join(errs...)
+}
+
+var packageOKPattern = regexp.MustCompile(`^ok\s+\S+\t[0-9.]+s(\s.*)?$`)
+
+// packageOKLines returns go test's `ok<TAB><import path><TAB><d>s` package result
+// lines of out, unchanged and in order; a package with no test files has none.
+func packageOKLines(out string) []string {
+	var lines []string
+	for _, line := range strings.Split(out, "\n") {
+		line = strings.TrimSuffix(line, "\r")
+		if packageOKPattern.MatchString(line) {
+			lines = append(lines, line)
+		}
+	}
+	return lines
 }
 
 // cCompilerPreflight fails when the C compiler that cgo, and so -race, needs is not
@@ -858,8 +904,10 @@ func cgoPackages(listing string, allowed map[string]string) []string {
 // crossCompileGate builds cmd/dsh for every target with CGO_ENABLED=0 and the
 // workspace off (QG-8). Then, per target, it lists dsh's graph with cgo enabled
 // (see cgoListEnv) and fails, naming the package, when a package outside
-// CgoFallbacks reports a cgo file (INV-13, M4-C-2, fact F-3). Every target is
-// attempted; each failure names its target.
+// CgoFallbacks reports a cgo file (INV-13, M4-C-2, fact F-3). It also lists the
+// graph with CGO_ENABLED=0, the one the release binary links, and fails when either
+// listing holds a cloud vendor package (D-M5-3). Every target is attempted; each
+// failure names its target.
 func (c *Config) crossCompileGate(ctx context.Context, w io.Writer) error {
 	mod, err := c.dshModule()
 	if err != nil {
@@ -896,9 +944,91 @@ func (c *Config) crossCompileGate(ctx context.Context, w io.Writer) error {
 		if bad := cgoPackages(listing, CgoFallbacks); len(bad) > 0 {
 			fmt.Fprintf(w, "FAIL %s: cgo files in cmd/dsh's graph (%s)\n", c.rel(mod), listed)
 			errs = append(errs, fmt.Errorf("%s/%s: cmd/dsh must build without cgo: %s", t.GOOS, t.GOARCH, strings.Join(bad, "; ")))
+		} else {
+			fmt.Fprintf(w, "ok   %s: no unreviewed cgo file in cmd/dsh's graph (%s)\n", c.rel(mod), listed)
+		}
+		// The cloud check reads the graph the release binary links (CGO_ENABLED=0) as
+		// well as the cgo listing, so a vendor import behind either build constraint fails.
+		built, err := c.command(ctx, mod, env, c.Go, "list", "-deps", "-f", cgoListFormat, "./cmd/dsh")
+		if err != nil {
+			fmt.Fprintf(w, "FAIL %s: go list -deps (%s/%s, listed with CGO_ENABLED=0)\n%s", c.rel(mod), t.GOOS, t.GOARCH, built)
+			errs = append(errs, fmt.Errorf("%s/%s: go list -deps ./cmd/dsh with CGO_ENABLED=0: %w", t.GOOS, t.GOARCH, err))
 			continue
 		}
-		fmt.Fprintf(w, "ok   %s: no unreviewed cgo file in cmd/dsh's graph (%s)\n", c.rel(mod), listed)
+		var cloud []string
+		for _, g := range []struct{ cgo, listing string }{{"0", built}, {"1", listing}} {
+			for _, p := range cloudPackages(g.listing) {
+				cloud = append(cloud, p+" (CGO_ENABLED="+g.cgo+")")
+			}
+		}
+		graphs := fmt.Sprintf("%s/%s, listed with CGO_ENABLED=0 and 1", t.GOOS, t.GOARCH)
+		if len(cloud) > 0 {
+			fmt.Fprintf(w, "FAIL %s: cloud vendor packages in the untagged cmd/dsh's graph (%s)\n", c.rel(mod), graphs)
+			errs = append(errs, fmt.Errorf("%s/%s: the untagged cmd/dsh links cloud vendor packages, allowed only under %s (D-M5-3): %s", t.GOOS, t.GOARCH, strings.Join(variants.CloudTags, ", "), strings.Join(cloud, ", ")))
+			continue
+		}
+		fmt.Fprintf(w, "ok   %s: no cloud vendor package in the untagged cmd/dsh's graph (%s)\n", c.rel(mod), graphs)
+	}
+	if err := c.cloudBuilds(ctx, w, mod); err != nil {
+		errs = append(errs, err)
+	}
+	return errors.Join(errs...)
+}
+
+// cloudPackages returns the packages of a cgoListFormat listing that belong to a cloud
+// vendor (modcheck.CloudVendorOf).
+func cloudPackages(listing string) []string {
+	var out []string
+	for _, line := range strings.Split(listing, "\n") {
+		path, _, ok := strings.Cut(strings.TrimSpace(line), " [")
+		if !ok {
+			continue
+		}
+		if _, cloud := modcheck.CloudVendorOf(path); cloud {
+			out = append(out, path)
+		}
+	}
+	return out
+}
+
+// cloudBuilds compiles each tagged build of variants.Builds for the host with
+// CGO_ENABLED=0, so every lane proves the cloud providers compile (M5 Stage 4.1), and
+// checks that no release configuration under the root sets build tags (D-M5-3). The
+// binaries go to a scratch directory, never to CrossOut, which holds the release
+// targets only.
+func (c *Config) cloudBuilds(ctx context.Context, w io.Writer, mod string) error {
+	var errs []error
+	for _, name := range variants.ReleaseConfigs {
+		data, err := os.ReadFile(filepath.Join(c.Root, name))
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err == nil {
+			err = variants.CheckReleaseUntagged(name, data)
+		}
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		fmt.Fprintf(w, "ok   %s: untagged release build\n", name)
+	}
+	tmp, err := os.MkdirTemp("", "harness-gate-tagged-")
+	if err != nil {
+		return errors.Join(append(errs, err)...)
+	}
+	defer os.RemoveAll(tmp)
+	env := c.env(crossBuildEnv(crossTarget{GOOS: runtime.GOOS, GOARCH: runtime.GOARCH})...)
+	for _, b := range variants.Builds {
+		if b.Release {
+			continue
+		}
+		bin := filepath.Join(tmp, "dsh-"+b.Name)
+		if runtime.GOOS == "windows" {
+			bin += ".exe"
+		}
+		if err := c.goStep(ctx, w, mod, env, "build", b.TagsFlag(), "-o", bin, "./cmd/dsh"); err != nil {
+			errs = append(errs, fmt.Errorf("%s build: %w", b.Name, err))
+		}
 	}
 	return errors.Join(errs...)
 }
@@ -967,6 +1097,9 @@ func timedOutTests(out string) []string {
 
 // command runs name with args in dir and env and returns its combined output.
 func (c *Config) command(ctx context.Context, dir string, env []string, name string, args ...string) (string, error) {
+	if c.Runner != nil {
+		return c.Runner(ctx, dir, env, name, args...)
+	}
 	return runCommand(ctx, dir, env, name, args...)
 }
 

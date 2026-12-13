@@ -421,13 +421,29 @@ func (x *Index) own(id, field, label string, deleted bool) {
 // index of which layer supplied each value, and the issues found: an operation that
 // is invalid or matches nothing is reported with its layer label and position and
 // skipped. A later layer wins over an earlier one. The layers are not modified, so
-// a preview composes with the same function as the running system.
+// a preview composes with the same function as the running system. Compose reads no
+// file: a group with a mount has no children here; a LayerSet mounts them.
 func Compose(layers []Layer) (tree []EntryOptions, index *Index, issues []Issue) {
+	return composeMounting(layers, nil)
+}
+
+// mounter gives each mounted group among entries, the entries an insert adds under
+// the group parentID, its children, and returns the issues of doing so.
+type mounter func(entries []EntryOptions, parentID string) []Issue
+
+// composeMounting is Compose that, when mount is not nil, has it give every group an
+// insert adds with a mount its children before the insert applies, so a later
+// operation can name a mounted child by its tree id.
+func composeMounting(layers []Layer, mount mounter) (tree []EntryOptions, index *Index, issues []Issue) {
 	tree = []EntryOptions{}
 	index = newIndex()
 	for _, layer := range layers {
 		for _, op := range layer.Ops {
-			if issue := applyOp(&tree, index, layer.Label, op.clone()); issue != nil {
+			op = op.clone()
+			if mount != nil && op.Kind == OpInsert && op.Valid() {
+				issues = append(issues, mount(op.Entries, op.ID)...)
+			}
+			if issue := applyOp(&tree, index, layer.Label, op); issue != nil {
 				issues = append(issues, *issue)
 			}
 		}

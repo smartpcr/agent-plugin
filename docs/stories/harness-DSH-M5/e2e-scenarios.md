@@ -1062,7 +1062,9 @@ build reports "no update source".
   @M5-TC-11 @proof:service:sqlite-embedded @venue:gate @edge
   Given a directory with one good format-4 file and one format-2 file
   When "dsh import upstream --dry-run" runs, then the real import
-  Then the dry run lists one import and one refusal (upstream/format-unsupported) and the database hash is unchanged
+  Then the dry run exits non-zero naming upstream/format-unsupported, as the real import would
+  And under --json its first stdout value is the plan, listing one import and one refusal (upstream/format-unsupported), followed by at most the {"error":...} document
+  And the database hash is unchanged
   And the real import writes one session and refuses the other whole
   ```
 - **Scenario:** A crash mid-import leaves no partial session
