@@ -684,7 +684,9 @@ var gwsWalkChanges = map[string]func(string) string{
 		return gwsRowEdit(s, "chrom", func(c []string) { c[3] = " passed " })
 	},
 	"chromium version cleared": func(s string) string { return gwsRowEdit(s, "chrom", func(c []string) { c[2] = "  " }) },
+	"chromium seen cleared":    func(s string) string { return gwsRowEdit(s, "chrom", func(c []string) { c[4] = "  " }) },
 	"firefox row removed":      func(s string) string { return gwsRowEdit(s, "firefox", nil) },
+	"firefox seen cleared":     func(s string) string { return gwsRowEdit(s, "firefox", func(c []string) { c[4] = "  " }) },
 	"safari reason cleared":    func(s string) string { return gwsRowEdit(s, "safari", func(c []string) { c[4] = "  " }) },
 	"safari label reads passed": func(s string) string {
 		return gwsRowEdit(s, "safari", func(c []string) { c[3] = " passed " })
