@@ -148,7 +148,7 @@ Results that are final now:
 
 | Check | Threshold | Result |
 | --- | --- | --- |
-| Command 2 (P-52), root package's `ok` line, and exit code | at most 1200 s, exit 0 | exceeded at `0ae24709` by the sum below, so guarding is needed; the time is judged again on the guarding commit |
+| Command 2 (P-52), root package's `ok` line, and exit code | at most 1200 s, exit 0 | pending: not measured yet. Command 1's partial times estimate it above 1200 s at `0ae24709` (see "Guarding decision"), which is only the provisional reason for the guards. The result is P-52's own `ok` line and exit code at `b5d95a49`, queued |
 | Command 3, T from the root package's `ok` line | at most 4400 s keeps `selfTimeout` at 110 min | pending: queued at `0ae24709` after its command 2, and at `b5d95a49` after its 4b; guards do not change T, because the self gate runs every test |
 | Command 4a, the guarded tests | each `--- SKIP` naming `DSH_GATE_SELF` | the 15: met at `01cc50f4` (see below); all 18: queued at `b5d95a49` |
 | Command 4b, the guarded tests | each `--- PASS`, none `--- SKIP` | all 18: queued at `b5d95a49`, after its command 2 |
@@ -168,39 +168,55 @@ Command 4a outcome, the 15 guarded tests with `DSH_GATE_SELF` unset:
 - Each test skips at its first line, so this run starts no gate, `go` subprocess or scratch module. That is why it ran
   in the iteration and not under the lane lock.
 
-Guarding decision (P-41 (3)), from command 1's log at 2026-12-13T21:27Z:
+Guarding decision (P-41 (3)). This is a provisional estimate from command 1's log at 2026-12-13T21:27Z, not a
+measurement of command 2. It is why the guards were added before command 2 had run. Whether command 2 fits 1200 s, and
+whether all three guards are needed, is decided only by command 2's own `ok` line and exit code at `b5d95a49`. The
+message of commit `b5d95a49` says command 1 "shows" command 2 runs at least 1831 s. Read that as this estimate.
 
 - Command 1 had finished 97 of the root package's roughly 300 tests. The sum of their `Elapsed` was 1838.67 s.
-- Command 1's log has no `pause` or `cont` event, so no root-package test runs in parallel. The package's time is
-  therefore at least the sum of its tests' `Elapsed`.
+- Command 1's log has no `pause` or `cont` event, so within that run the root package's tests ran one after another.
 - Command 2 skips only `TestBudget*`, `TestStageFailureBeforeReadyReprobesOnce` and `TestRepositoryPassesEveryGate`.
   Of the 97 finished tests, those it skips sum to 7.35 s (`TestBudgetGateClearsOverrides`).
-- So command 2's root package runs at least 1831.32 s of these tests alone. That is more than 1200 s, so P-41 (3) applies.
-  At least 631.32 s must be guarded away, plus whatever the remaining ~200 tests add.
-- Longest first, the three slowest tests in the table below together took 875.45 s (358.27 + 260.39 + 256.79). The two
-  slowest took 618.66 s, which is less than 631.32 s, so all three are needed.
-- This stage guards those three. Both cross-compile tests call `crossCompileGate` directly, not `buildGate`, so guarding
-  them removes their whole time. `TestFuzzCheckRunsInVetGate` saves less than its 358.27 s, because the gate build it
-  paid for moves to the next `buildGate` caller (see the last paragraph).
-- Whether a fourth test is needed is decided from command 1's full listing and the re-measure on the guarding commit.
-  The next candidate is `TestGuardedBuildLoadsReplay`.
+- So, at command 1's times, command 2's root package would spend about 1831.32 s in those tests alone. That is above
+  1200 s by 631.32 s, before the remaining ~200 tests are counted.
+- This is an estimate. Command 2 is a separate run, with `-p=8` building other packages alongside, a different build
+  cache state and a different machine load. Its root-package time can differ from command 1's sum either way.
+- Longest first, the three slowest unguarded tests together took 875.45 s in command 1 (358.27 + 260.39 + 256.79). The
+  two slowest took 618.66 s, short of the estimated 631.32 s, so the estimate called for three. Measuring command 2 at
+  `b5d95a49` decides whether that holds.
+- Each of the three spends its time in its own `go` work, not in the shared gate build (see the last paragraph), so
+  guarding one removes about its own time and moves no cost to another test.
+- If command 2 at `b5d95a49` still exceeds 1200 s, the next candidate is `TestGuardedBuildLoadsReplay`.
 
-The slowest unguarded tests command 1 had finished by 21:27Z. The seconds are interim `Elapsed` values from `-json`, at
-`0ae24709`. Each test spawns `go` or the built gate, most of them on a scratch module, so each may be guarded. The full
-elapsed-time listing replaces this table when command 1 ends.
+The slowest tests command 1 had finished by 2026-12-13T21:36Z (126 tests and subtests, `Elapsed` sum 2407.46 s), with
+this stage's three guards shown. The seconds are interim `Elapsed` values from `-json`, at `0ae24709`. Only tests that
+spawn `go`, the built gate or a scratch module may be guarded (P-41 (3)). The full elapsed-time listing replaces this
+table when command 1 ends.
 
-| Test | File | Interim s | What it spawns |
-| --- | --- | --- | --- |
-| `TestFuzzCheckRunsInVetGate` | `gates_test.go` | 358.27 | `buildGate` (`go build` of the gate) and the vet gate's `go vet` on a scratch module |
-| `TestCrossCompileNamesFailingTarget` | `gates_test.go` | 260.39 | the cross-compile gate's `go build` for every target on the scratch module `cross-broken` |
-| `TestCrossCompileRejectsACloudImportBehindNotCgo` | `gates_test.go` | 256.79 | the cross-compile gate's `go build` for every target on the scratch module `cross-cloud` |
-| `TestGuardedBuildLoadsReplay` | `guardedrun_test.go` | 143.03 | `go build` of `dsh` from the repository |
-| `TestOwnAnalyzersRunInVetGate` | `gates_test.go` | 109.42 | the built gate (`runGate`) on a scratch module |
-| `TestCoverageBinaryIsBounded` | `gates_test.go` | 62.60 | the coverage gate's `go test` on the scratch module `coverage-blocked` |
+| Test | File | Interim s | What it spawns | Guarded |
+| --- | --- | --- | --- | --- |
+| `TestFuzzCheckRunsInVetGate` | `gates_test.go` | 358.27 | the vet gate's `go vet` on a scratch module, with the gate (already built, from `buildGate`) as vet tool | Stage 3.9 |
+| `TestCrossCompileNamesFailingTarget` | `gates_test.go` | 260.39 | the cross-compile gate's `go build` for every target on the scratch module `cross-broken` | Stage 3.9 |
+| `TestCrossCompileRejectsACloudImportBehindNotCgo` | `gates_test.go` | 256.79 | the cross-compile gate's `go build` for every target on the scratch module `cross-cloud` | Stage 3.9 |
+| `TestGuardedBuildLoadsReplay` | `guardedrun_test.go` | 143.03 | `go build` of `dsh` from the repository | no; next candidate |
+| `TestM3S21ReadyNamesEachBlocker` | `m3s21close_test.go` | 133.18 | nothing: it calls the gate's `run` in process (`runClosureGate`) over fixture trees | no; not eligible |
+| `TestOwnAnalyzersRunInVetGate` | `gates_test.go` | 109.42 | `buildGate` (`go build` of the gate, paid here) and the built gate (`runGate`) on a scratch module | no |
+| `TestLanediagKeepsAnOrderDependentDeadlockOwn` | `lanediag_test.go` | 104.42 (FAIL) | `git` and a lane diagnosis over a scratch module | no; failing, see below |
+| `TestBrokenBenchFileFailsVet` | `linters_test.go` | 96.87 | the built gate (`runGate`) on a scratch module | no |
+| `TestStaticcheckFindingStopsTheGate` | `linters_test.go` | 89.53 | the built gate (`runGate`) on the scratch module `staticcheck-seeded` | no |
+| `TestStaticcheckChecksBenchFiles` | `linters_test.go` | 77.56 | the staticcheck gate's `staticcheck` binary on a scratch module | no |
+| `TestBrokenE2EFileFailsVet` | `linters_test.go` | 64.18 | the built gate (`runGate`) on a scratch module | no |
+| `TestCoverageBinaryIsBounded` | `gates_test.go` | 62.60 | the coverage gate's `go test` on the scratch module `coverage-blocked` | no |
 
-`buildGate` builds the gate once per test binary, so whichever caller runs first also pays for the build. If one of
-these tests is guarded, the build moves to the next caller. The re-measure on the guarding commit therefore decides
-whether one more test is needed.
+`buildGate` (`gates_test.go:37`) builds the gate once per test binary, so the first caller that runs pays for the
+build. In command 1 that was `TestOwnAnalyzersRunInVetGate` (`runGate` at `gates_test.go:251`):
+- It ran from 12:57:45 to 12:59:34 (log lines 191 to 194).
+- `TestFuzzCheckRunsInVetGate` (`buildGate` at `gates_test.go:328`) ran after it, from 12:59:34 to 13:05:32 (lines 200
+  to 203), so the build was already done.
+- The earlier `runGate` callers in file order, `TestSeededViolationFailsNamedGate` (line 149) and
+  `TestNoExemptionFileIsHonoured` (line 232), are guarded by Stage 1.4 and skip in the plain run.
+
+So guarding `TestFuzzCheckRunsInVetGate` moves no build cost. Its 358.27 s is its own `go vet` work.
 
 A failure in code this stage does not touch, recorded and not investigated (open question):
 
