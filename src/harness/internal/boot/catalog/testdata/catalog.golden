@@ -157,3 +157,4 @@ wire.stdio                  A20   stdio.Settings            wire.stdio          
 workflow.agent              A11   struct {}                 -                                                                   -     all
 workflow.engine             A11   engine.Config             workflow.engine                                                     -     all
 workflow.tools              A11   tools.Config              -                                                                   -     all
+x.computer.mcp              X     computermcp.Config        -                                                                   -     all

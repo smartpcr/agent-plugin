@@ -65,6 +65,8 @@ func TestMissingRecipeToolNamed(t *testing.T) {
 	}{
 		{"get_window_state.max_image_dimension", []string{"screenshot", "get_window_state has no argument max_image_dimension", "Cua Driver 0.28.0"}},
 		{"click", []string{"lacks what click needs: it has no tool click"}},
+		{"check_permissions", []string{"cannot report its operating-system permissions: it has no tool check_permissions"}},
+		{"check_permissions.prompt", []string{"without prompting: check_permissions has no argument prompt"}},
 	} {
 		log := &stubmcp.ComputerLog{}
 		a := computermcp.New(computermcp.CuaDriver, computermcp.Options{})
@@ -226,13 +228,16 @@ type fake struct{ err error }
 
 func (f fake) Tools() []conn.Tool {
 	var out []conn.Tool
-	for _, n := range []string{"list_apps", "list_windows", "get_window_state", "click", "type_text", "press_key", "hotkey", "scroll"} {
-		out = append(out, conn.Tool{Name: n, InputSchema: json.RawMessage(`{"properties":{"pid":{},"window_id":{},"element_token":{},"x":{},"y":{},"text":{},"key":{},"keys":{},"direction":{},"amount":{},"delivery_mode":{},"include_screenshot":{},"max_elements":{},"max_depth":{},"max_image_dimension":{}}}`)})
+	for _, n := range []string{"list_apps", "list_windows", "get_window_state", "click", "type_text", "press_key", "hotkey", "scroll", "check_permissions"} {
+		out = append(out, conn.Tool{Name: n, InputSchema: json.RawMessage(`{"properties":{"pid":{},"window_id":{},"element_token":{},"x":{},"y":{},"text":{},"key":{},"keys":{},"direction":{},"amount":{},"delivery_mode":{},"include_screenshot":{},"max_elements":{},"max_depth":{},"max_image_dimension":{},"prompt":{}}}`)})
 	}
 	return out
 }
 func (fake) Server() conn.ServerInfo { return conn.ServerInfo{Name: "cua-driver", Version: "0.28.0"} }
-func (f fake) Call(context.Context, string, json.RawMessage) (conn.Result, error) {
+func (f fake) Call(_ context.Context, tool string, _ json.RawMessage) (conn.Result, error) {
+	if tool == "check_permissions" {
+		return conn.Result{Structured: json.RawMessage(`{"accessibility":true}`)}, nil
+	}
 	return conn.Result{}, f.err
 }
 
@@ -275,5 +280,83 @@ func TestDriverFailuresMap(t *testing.T) {
 	}
 	if err := a.Key(ctx, w, "a"); herr.Kind(err) != computer.ReasonUnavailable {
 		t.Fatalf("after close: %v", err)
+	}
+}
+
+// The seam's public status is the adapter's own: unavailable naming a missing
+// tool until Start passes, then available with the driver's version and its
+// permission line, each change published.
+//
+//dsh:test DH-T-XCUA-2
+func TestServiceStatusFollowsAdapter(t *testing.T) {
+	pub := make(chan computer.Status, 16)
+	s, err := computer.New(computer.Options{Publish: func(st computer.Status) { pub <- st }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := computermcp.New(computermcp.CuaDriver, computermcp.Options{})
+	if _, err := s.Register(a); err != nil {
+		t.Fatal(err)
+	}
+	if st := s.Status(); st.State != computer.StateUnavailable || st.Reason == "" {
+		t.Fatalf("before start: %+v", st)
+	}
+	_ = a.Start(ctx, driver(t, &stubmcp.Computer{Omit: []string{"get_window_state.max_image_dimension"}}))
+	if st := s.Status(); st.State != computer.StateUnavailable || !strings.Contains(st.Reason, "screenshot") {
+		t.Fatalf("without screenshot: %+v", st)
+	}
+	if err := a.Start(ctx, driver(t, &stubmcp.Computer{})); err != nil {
+		t.Fatal(err)
+	}
+	st := s.Status()
+	if st.State != computer.StateAvailable || st.Version != "0.28.0" || !strings.Contains(st.Reason, "permissions granted") {
+		t.Fatalf("started: %+v", st)
+	}
+	for {
+		select {
+		case p := <-pub:
+			if p.State == computer.StateAvailable && p.Version == "0.28.0" {
+				return
+			}
+		default:
+			t.Fatal("the start was not published")
+		}
+	}
+}
+
+// Closing stops the driver first: an unconfirmed stop keeps the slot held, so
+// nothing else registers over a driver that may still run; releasing again
+// retries the stop and frees the slot.
+//
+//dsh:test DH-T-XCUA-3
+func TestUnconfirmedStopKeepsSlot(t *testing.T) {
+	s, err := computer.New(computer.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stops := 0
+	a := computermcp.New(computermcp.CuaDriver, computermcp.Options{Stop: func(context.Context) error {
+		if stops++; stops == 1 {
+			return errors.New("the driver did not exit")
+		}
+		return nil
+	}})
+	if err := a.Start(ctx, fake{}); err != nil {
+		t.Fatal(err)
+	}
+	release, err := s.Register(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	release()
+	if st := s.Status(); !strings.Contains(st.Reason, "could not be closed") || !strings.Contains(st.Reason, "did not exit") {
+		t.Fatalf("after a failed stop: %+v", st)
+	}
+	if _, err := s.Register(computermcp.New(computermcp.CuaDriver, computermcp.Options{})); err == nil {
+		t.Fatal("a provider registered over an unconfirmed stop")
+	}
+	release()
+	if st := s.Status(); stops != 2 || st.Reason != computer.NoProvider {
+		t.Fatalf("after the retried stop (%d stops): %+v", stops, st)
 	}
 }

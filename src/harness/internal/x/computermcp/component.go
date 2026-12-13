@@ -77,7 +77,9 @@ func (d fleetDriver) Call(ctx context.Context, tool string, args json.RawMessage
 // first, then starts the driver as the one entry of a private fleet, so the
 // driver's own tools are never bridged to the model (expose: none). A driver
 // program that is not there leaves the adapter unavailable naming it, and no
-// process is started. Unloading releases the slot, then stops the driver.
+// process is started. Unloading ends the start, then releases the slot: the
+// seam closes the adapter, which stops the driver and confirms it ended before
+// the slot is freed; an unconfirmed stop keeps the slot and fails the unload.
 var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error {
 	seam, err := computer.Key.Get(ctx)
 	if err != nil {
@@ -87,13 +89,20 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 	if err != nil {
 		return err
 	}
-	a := New(r, Options{SnapshotMaxNodes: cfg.SnapshotMaxNodes, SnapshotMaxDepth: cfg.SnapshotMaxDepth})
 	_, err = ctx.Effect(Name, func() (cordis.Disposer, error) {
+		f := fleet.New(fleet.Options{Version: "dsh"})
+		var stopErr error
+		a := New(r, Options{SnapshotMaxNodes: cfg.SnapshotMaxNodes, SnapshotMaxDepth: cfg.SnapshotMaxDepth,
+			Stop: func(c context.Context) error {
+				sctx, stop := context.WithTimeout(c, stopTimeout)
+				defer stop()
+				stopErr = f.Close(sctx)
+				return stopErr
+			}})
 		release, err := seam.Register(a)
 		if err != nil {
 			return nil, err
 		}
-		f := fleet.New(fleet.Options{Version: "dsh"})
 		start, cancel := context.WithCancel(context.Background())
 		var wg sync.WaitGroup
 		wg.Add(1)
@@ -110,9 +119,7 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 			cancel()
 			wg.Wait()
 			release()
-			sctx, stop := context.WithTimeout(context.Background(), stopTimeout)
-			defer stop()
-			return f.Close(sctx)
+			return stopErr
 		}, nil
 	})
 	return err

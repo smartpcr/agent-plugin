@@ -193,6 +193,16 @@ type Provider interface {
 	Close(ctx context.Context) error
 }
 
+// Reporter is a provider that registers before it can serve, such as one over
+// a program it starts: while its own Status is unavailable the seam's is too,
+// with its reason, and its version and status line are the seam's. Register
+// calls Watch once with a function to call after each change of that Status,
+// which publishes StatusChanged.
+type Reporter interface {
+	Status() Status
+	Watch(changed func())
+}
+
 // Desktop is one session's access to the desktop through the seam: listings
 // are recorded, a window or ref not in the session's latest listing or
 // snapshot is computer/stale-reference, a refused target is

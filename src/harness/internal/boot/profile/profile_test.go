@@ -329,12 +329,18 @@ func TestBundlesParseAndResolve(t *testing.T) {
 		}
 	}
 	for _, name := range BundleNames() {
-		if !used[name] {
-			t.Errorf("bundle %s is used by no profile", name)
-		}
 		layer, err := Bundle(name)
 		if err != nil {
 			t.Fatal(err)
+		}
+		// An optional bundle ("x.<feature>") is stacked by an operator's layer,
+		// never by a shipped profile (M5-OPT-1, bundles/composed_test.go).
+		if optional := len(OptionalGroups(layer)) > 0; used[name] == optional {
+			if optional {
+				t.Errorf("optional bundle %s is stacked by a shipped profile", name)
+			} else {
+				t.Errorf("bundle %s is used by no profile", name)
+			}
 		}
 		tree, _, issues := loader.Compose([]loader.Layer{insertsOf(layer)})
 		if len(issues) > 0 {

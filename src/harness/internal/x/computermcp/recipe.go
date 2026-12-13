@@ -9,6 +9,7 @@ package computermcp
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -104,6 +105,20 @@ func (r Recipe) Missing(tools []conn.Tool, version string) string {
 				if !props[a] {
 					return fmt.Sprintf("%s lacks what %s needs: %s has no argument %s", who, c, n.Tool, a)
 				}
+			}
+		}
+	}
+	if r.Permissions != "" {
+		t, ok := byName[r.Permissions]
+		if !ok {
+			return fmt.Sprintf("%s cannot report its operating-system permissions: it has no tool %s", who, r.Permissions)
+		}
+		var args map[string]json.RawMessage
+		_ = json.Unmarshal(r.PermissionArgs, &args)
+		props := properties(t.InputSchema)
+		for _, a := range slices.Sorted(maps.Keys(args)) {
+			if !props[a] {
+				return fmt.Sprintf("%s cannot report its permissions without prompting: %s has no argument %s", who, r.Permissions, a)
 			}
 		}
 	}

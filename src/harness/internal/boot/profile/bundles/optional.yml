@@ -395,6 +395,15 @@
   reason: >-
     The eight exclusive computer_* tools over computer.service; off by default
     with the seam it drives.
+# The computer-use adapter (X4, DH-D-XCUA-1, C203) starts the operator's
+# computer-use MCP server and drives the desktop; only the default-off optional
+# bundle x.computermcp mounts it, which no shipped profile stacks.
+- name: x.computer.mcp
+  owner: X4
+  reason: >-
+    One computer-use provider over the operator's computer-use MCP server (the
+    Cua Driver recipe); mounted only by the optional bundle x.computermcp,
+    disabled by default and stacked by no shipped profile.
 # The OTLP log exporter (DH-D-HOST-5, C140) sends records off the machine to an
 # endpoint the user names; it has no default destination (NG-M4-8), so no
 # shipped profile mounts it and a layer that configures an endpoint inserts it.

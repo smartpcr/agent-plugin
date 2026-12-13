@@ -30,13 +30,15 @@ type Options struct {
 	// SnapshotMaxNodes and SnapshotMaxDepth bound a snapshot when the call
 	// does not (2,000 and 25).
 	SnapshotMaxNodes, SnapshotMaxDepth int
-	// OnStatus, when set, is called after every change of Status.
-	OnStatus func(computer.Status)
+	// Stop stops the driver and confirms it ended; Close returns its error, so
+	// the seam keeps the slot while a stop is unconfirmed. Nil stops nothing.
+	Stop func(ctx context.Context) error
 }
 
 // Adapter is the computer.Provider over one driver through one recipe. It is
 // registered before its driver connects; until Start's check passes, and after
-// Fail, every method answers computer/unavailable with the reason.
+// Fail, every method answers computer/unavailable with the reason. It is a
+// computer.Reporter, so the seam's status carries that reason.
 type Adapter struct {
 	r Recipe
 	o Options
@@ -45,6 +47,7 @@ type Adapter struct {
 	d        Driver
 	status   computer.Status
 	warnings []string
+	changed  func()
 }
 
 // New returns an adapter that is unavailable until Start.
@@ -86,11 +89,18 @@ func (a *Adapter) set(d Driver, st computer.Status) {
 		st.Version = a.status.Version
 	}
 	a.d, a.status = d, st
-	notify := a.o.OnStatus
+	notify := a.changed
 	a.mu.Unlock()
 	if notify != nil {
-		notify(st)
+		notify()
 	}
+}
+
+// Watch implements computer.Reporter: changed is called after each change of Status.
+func (a *Adapter) Watch(changed func()) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.changed = changed
 }
 
 // Start checks the connected driver against the recipe: every tool each
@@ -114,7 +124,7 @@ func (a *Adapter) Start(ctx context.Context, d Driver) error {
 		return computer.Unavailable(miss)
 	}
 	line := ""
-	if a.r.Permissions != "" && slices.ContainsFunc(d.Tools(), func(t conn.Tool) bool { return t.Name == a.r.Permissions }) {
+	if a.r.Permissions != "" {
 		var perms map[string]any
 		if err := a.callOn(ctx, d, a.r.Permissions, a.r.PermissionArgs, &perms); err != nil {
 			reason := fmt.Sprintf("%s could not report its permissions: %v", a.r.Driver, err)
@@ -309,9 +319,19 @@ func (a *Adapter) Scroll(ctx context.Context, w computer.WindowRef, t computer.T
 	return nil
 }
 
-// Close calls nothing: the component's fleet entry stops the driver process.
-func (a *Adapter) Close(context.Context) error {
+// Close makes the adapter unavailable, then stops the driver through
+// Options.Stop. A stop that is not confirmed is returned, so the seam keeps the
+// slot held; releasing again retries it.
+func (a *Adapter) Close(ctx context.Context) error {
 	a.Fail(a.r.Driver + " was unloaded")
+	if a.o.Stop == nil {
+		return nil
+	}
+	if err := a.o.Stop(ctx); err != nil {
+		reason := fmt.Sprintf("%s was unloaded but its stop is not confirmed: %v", a.r.Driver, err)
+		a.Fail(reason)
+		return errors.New(reason)
+	}
 	return nil
 }
 

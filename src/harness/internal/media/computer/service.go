@@ -144,6 +144,15 @@ func (s *Seam) Register(p Provider) (func(), error) {
 	if info.Targeting != TargetingWindow && info.Targeting != TargetingNone {
 		return nil, herr.Newf(ReasonUnsupported, "computer: provider %q targets %q, not window or none", info.Name, info.Targeting)
 	}
+	if r, ok := p.(Reporter); ok {
+		r.Watch(func() {
+			s.mu.Lock()
+			if s.slot != nil && s.slot.p == p {
+				s.changed = true
+			}
+			s.unlock()
+		})
+	}
 	s.mu.Lock()
 	defer s.unlock()
 	if s.slot != nil {
@@ -218,6 +227,13 @@ func (s *Seam) status() Status {
 	if !s.lease.IsZero() {
 		st.LeaseHolder = s.lease.String()
 	}
+	var own *Status
+	if s.slot != nil {
+		if r, ok := s.slot.p.(Reporter); ok {
+			ps := r.Status()
+			own = &ps
+		}
+	}
 	switch {
 	case s.slot == nil:
 		st.Reason = NoProvider
@@ -227,11 +243,19 @@ func (s *Seam) status() Status {
 		st.Reason = fmt.Sprintf("the provider %q is closing", s.slot.info.Name)
 	case s.leaseErr != nil:
 		st.Reason = leaseUnset(s.leaseErr).Error()
+	case own != nil && own.State != StateAvailable:
+		st.Reason = own.Reason
 	default:
 		st.State, st.Unconfined = StateAvailable, true
+		if own != nil {
+			st.Reason = own.Reason
+		}
 	}
 	if s.slot != nil {
 		st.Provider, st.Version, st.Targeting = s.slot.info.Name, s.slot.info.Version, s.slot.info.Targeting
+		if own != nil && own.Version != "" {
+			st.Version = own.Version
+		}
 	}
 	return st
 }

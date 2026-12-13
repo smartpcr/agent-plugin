@@ -1,0 +1,20 @@
+# x.computermcp: the computer-use adapter (X4, DH-D-XCUA-1, C203), an optional
+# bundle (DH-ADR-BUNDLE-1): one group, disabled by default, that no shipped
+# profile stacks. A layer that stacks it and sets `disabled: false` on
+# x.computermcp mounts the computer-use seam, its eight computer_* tools and the
+# adapter, which starts the operator's computer-use MCP server (the Cua Driver
+# recipe) as a private fleet entry whose own tools never reach the model. The
+# adapter checks the recipe's tools and the operating-system permissions at
+# start and names what is missing; until then every computer_* tool answers
+# computer/unavailable.
+- insert:
+    - id: x.computermcp
+      group: true
+      disabled: true
+      children:
+        - id: service
+          name: computer.service
+        - id: tools
+          name: computer.tools
+        - id: driver
+          name: x.computer.mcp
