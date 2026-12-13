@@ -423,7 +423,7 @@ This section is not a phase. It lists what the stages need that this repository'
     - `TestRepositoryPassesEveryGate` stays in the repository, unguarded and unchanged. The committed lane records prove what it checks.
     - *A new sealed record is a prerequisite of the corrected scenario. Stage 1.4's e2e agent captures it once, outside its iteration.*
       - **Why a new record.** The e2e suite (`src/harness/test/e2e/harness-DSH-M5/m5_entry_and_gate_scaffolding_main_catalogue_and_persisted_notes_repair_test.go`, on the e2e branch at `f83b8da0`) replays any command that may outlast its deadline. It reads the run from `testdata/m5cn/run-<first 7 of the commit>-<first 4 bytes, hex, of the SHA-256 of the command text>.txt` (`m5cnRecPath`).
-        - The existing `run-e3ae6ff-ad2936cb.txt`, committed in `f83b8da0`, is keyed by the bare command. It stays committed as the superseded record of that command, and the corrected scenario does not read it.
+        - The existing `run-e3ae6ff-ad2936cb.txt`, committed in `f83b8da0`, is keyed by the bare command. No scenario reads it once the command is corrected, so it is deleted from `testdata/m5cn/` and only replayed evidence stays there.
         - The corrected command, written exactly as in the scenario (with its single quotes), keys to `run-e3ae6ff-8d2e2c43.txt`. That file does not exist yet.
       - **The capture.** First the e2e agent changes the scenario's feature step and step code to the corrected command. Then it makes one live run, the way it took `run-e3ae6ff-ad2936cb.txt` (`f83b8da0`) and the self-gate headroom record (`9065b672`):
         - Where: on the shared Windows lane machine, with no lane running.
