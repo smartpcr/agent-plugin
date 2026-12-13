@@ -25,6 +25,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess"
@@ -36,7 +37,7 @@ const (
 	RecordEnv  = "STANDIN_RECORD"  // the directory it records what it saw in; unset records nothing
 	FixtureEnv = "STANDIN_FIXTURE" // the recorded lines it replays
 	VersionEnv = "STANDIN_VERSION" // its --version line; unset is DefaultVersion
-	ModeEnv    = "STANDIN_MODE"    // "hang": stall after the lines; "call": ask the listing server to run a tool
+	ModeEnv    = "STANDIN_MODE"    // "hang": stall after the lines; "call": ask the listing server to run a tool; "sleep": sleep after the lines until stopped
 	StderrEnv  = "STANDIN_STDERR"  // its standard error
 	ExitEnv    = "STANDIN_EXIT"    // its exit status
 )
@@ -172,11 +173,25 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		// unasked, so this read lasts until the tree is stopped.
 		_, _ = srv.out.ReadBytes('\n')
 	}
+	if os.Getenv(ModeEnv) == "sleep" {
+		// Mid-answer with no listing server: a client waiting on its model,
+		// which only the stop ladder ends. A sleep, not a blocked select, so
+		// the runtime's deadlock check does not end it first.
+		record("sleeping", os.Getpid())
+		sleepUntilStopped()
+	}
 	if srv != nil {
 		srv.close()
 	}
 	code, _ := strconv.Atoi(os.Getenv(ExitEnv))
 	return code
+}
+
+// sleepUntilStopped returns never: only a signal or the kill ends the process.
+func sleepUntilStopped() {
+	for {
+		time.Sleep(time.Hour)
+	}
 }
 
 // server is the listing server the stand-in started.

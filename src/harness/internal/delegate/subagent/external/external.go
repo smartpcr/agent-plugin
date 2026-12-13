@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess"
 )
 
@@ -74,6 +75,10 @@ type Conn struct {
 	// OnStop sets the protocol request to stop (the ladder's ask rung), such
 	// as an ACP session/cancel; the last one set is used.
 	OnStop func(ask func(ctx context.Context) error)
+	// Usage records the tokens the child's product reports for the task so
+	// far; the last one recorded is the result's Usage, whatever the stop
+	// (DH-D-SUBAGENT-8).
+	Usage func(u vocab.Usage)
 }
 
 // Drive runs the child's task over c and returns its final text. It returns
@@ -94,6 +99,7 @@ type Run struct {
 	stderr *subprocess.Collector
 	done   chan struct{}
 	result subagent.Result
+	usage  atomic.Pointer[vocab.Usage]
 }
 
 var _ subagent.Running = (*Run)(nil)
@@ -163,7 +169,8 @@ func Start(ctx context.Context, o Options, drive Drive) (*Run, error) {
 	if o.Registry != nil {
 		remove = o.Registry.Add(p)
 	}
-	conn := Conn{In: inW, Out: outR, Pid: p.Pid(), OnStop: func(f func(context.Context) error) { ask.Store(&f) }}
+	conn := Conn{In: inW, Out: outR, Pid: p.Pid(), OnStop: func(f func(context.Context) error) { ask.Store(&f) },
+		Usage: func(u vocab.Usage) { r.usage.Store(&u) }}
 	go func() {
 		defer close(r.done)
 		defer limit.Stop()
@@ -221,7 +228,7 @@ func (r *Run) run(ctx context.Context, cancel context.CancelCauseFunc, drive Dri
 		case <-time.After(cfg.StopGrace):
 		}
 	}
-	out := subagent.Result{Cleanup: subagent.CleanupOK, Output: d.out}
+	out := subagent.Result{Cleanup: subagent.CleanupOK, Output: d.out, Usage: r.usage.Load()}
 	var ended *Ended
 	switch {
 	case aborted:

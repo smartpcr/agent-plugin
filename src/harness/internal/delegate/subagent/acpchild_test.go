@@ -10,6 +10,8 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent/acp"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/approval"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/claudestandin/standin"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/codexstandin"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/dshbin"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/stubacp"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/acpwire"
@@ -18,11 +20,18 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess/subprocesstest"
 )
 
-// TestMain serves the stub ACP agent when re-executed as one; otherwise it runs
-// the tests through dshbin, which builds the real dsh some of them start.
+// TestMain serves the stub ACP agent, the Codex stand-in or the Claude Code
+// stand-in when re-executed as one; otherwise it runs the tests through
+// dshbin, which builds the real dsh some of them start.
 func TestMain(m *testing.M) {
 	if _, ok := os.LookupEnv(stubacp.Env); ok {
 		stubacp.Main(m)
+	}
+	if _, ok := os.LookupEnv(codexstandin.Env); ok {
+		codexstandin.Main(m)
+	}
+	if standin.Selected() {
+		os.Exit(standin.Main())
 	}
 	dshbin.Main(m)
 }

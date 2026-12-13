@@ -8,6 +8,7 @@ import (
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
@@ -205,6 +206,10 @@ type Result struct {
 	// Diagnostic explains an error, an abort's cause or a failed cleanup.
 	Diagnostic string
 	Cleanup    CleanupState
+	// Usage is the tokens an external child's product reported for the run
+	// (DH-D-SUBAGENT-8), copied into subagent/settled; nil when it reported
+	// none. A local child's usage is in its own session.
+	Usage *vocab.Usage
 }
 
 // Activation is one child run.
@@ -296,6 +301,10 @@ const (
 	// follow-up run a host that exited left open: whether the child took it
 	// is unknown, so it is neither acknowledged nor sent again.
 	CodeDeliveryUnknown Code = "subagent/delivery-unknown"
+	// CodeUnavailable: an external provider's product is missing, cannot be
+	// started directly or is older than its minimum version; refused before
+	// any task text is sent (DH-D-SUBAGENT-8).
+	CodeUnavailable Code = "subagent/unavailable"
 )
 
 // Error is a subagent error with a closed code.
@@ -339,6 +348,9 @@ var (
 	ErrNotAncestor    = &Error{Code: CodeNotAncestor}
 	ErrTargetInactive = &Error{Code: CodeTargetInactive}
 	ErrUnsupported    = &Error{Code: CodeUnsupported}
+	// ErrUnavailable is wrapped by a Runner's start error for a product that
+	// is not there; the start then fails with CodeUnavailable.
+	ErrUnavailable = &Error{Code: CodeUnavailable}
 )
 
 func errorf(c Code, err error, format string, args ...any) error {

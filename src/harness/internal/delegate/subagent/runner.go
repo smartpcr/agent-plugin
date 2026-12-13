@@ -172,7 +172,11 @@ func (m *manager) startExternal(a *activation, s Spec) (Activation, error) {
 		unlink()
 		if err != nil {
 			cancel(err)
-			err = errorf(CodePrepare, err, "starting child %q", a.child)
+			code := CodePrepare
+			if errors.Is(err, ErrUnavailable) {
+				code = CodeUnavailable
+			}
+			err = errorf(code, err, "starting child %q", a.child)
 			// Recorded before the acquisition returns: a release already
 			// waiting for it settles the run as soon as it does.
 			a.mu.Lock()
@@ -303,7 +307,7 @@ func (a *activation) releaseExternal(cancel context.CancelCauseFunc) error {
 	}
 	<-run.Done()
 	r := run.Result()
-	c := Result{Stop: r.Stop, Output: r.Output, Diagnostic: bound(r.Diagnostic, maxDiagnostic)}
+	c := Result{Stop: r.Stop, Output: r.Output, Diagnostic: bound(r.Diagnostic, maxDiagnostic), Usage: r.Usage}
 	if c.Stop == StopCompleted && a.schema != nil {
 		if bad := invalid(a.schema, c.Output); bad != "" {
 			c.Stop, c.Diagnostic = StopError, bound("the answer does not satisfy the output schema: "+bad, maxDiagnostic)
