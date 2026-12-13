@@ -1,0 +1,279 @@
+package computermcp_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp/conn"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp/fleet"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/media/computer"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/stubmcp"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/tools"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/x/computermcp"
+)
+
+var (
+	ctx = context.Background()
+	one = agent.Ref{Session: "s1", Incarnation: 1}
+)
+
+// driver serves the stub's computer recipe and connects a private fleet to it.
+func driver(t *testing.T, c *stubmcp.Computer) computermcp.Driver {
+	t.Helper()
+	spec := stubmcp.HTTP(t, stubmcp.Options{Computer: c})
+	f := fleet.New(fleet.Options{Version: "dsh"})
+	if err := f.Add(ctx, fleet.Entry{Name: computermcp.CuaDriver.Name, HTTP: spec.HTTP}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		c, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		_ = f.Close(c)
+	})
+	return computermcp.FleetDriver(f, computermcp.CuaDriver.Name)
+}
+
+// started is an adapter started over the stub's computer recipe.
+func started(t *testing.T, c *stubmcp.Computer) *computermcp.Adapter {
+	t.Helper()
+	a := computermcp.New(computermcp.CuaDriver, computermcp.Options{})
+	if err := a.Start(ctx, driver(t, c)); err != nil {
+		t.Fatal(err)
+	}
+	return a
+}
+
+func call(name, args string) tools.Call {
+	return tools.NewCall("c", name, []byte(args), tools.OriginModel, "", one, nil, nil)
+}
+
+// Scenario "Missing recipe tool named": a driver without a tool or argument the
+// recipe needs leaves the provider unavailable naming it, and nothing is called.
+//
+//dsh:test DH-T-XCUA-2
+func TestMissingRecipeToolNamed(t *testing.T) {
+	for _, tc := range []struct {
+		omit string
+		want []string
+	}{
+		{"get_window_state.max_image_dimension", []string{"screenshot", "get_window_state has no argument max_image_dimension", "Cua Driver 0.28.0"}},
+		{"click", []string{"lacks what click needs: it has no tool click"}},
+	} {
+		log := &stubmcp.ComputerLog{}
+		a := computermcp.New(computermcp.CuaDriver, computermcp.Options{})
+		err := a.Start(ctx, driver(t, &stubmcp.Computer{Omit: []string{tc.omit}, Log: log}))
+		st := a.Status()
+		if herr.Kind(err) != computer.ReasonUnavailable || st.State != computer.StateUnavailable {
+			t.Fatalf("without %s: %v, %+v", tc.omit, err, st)
+		}
+		for _, w := range tc.want {
+			if !strings.Contains(st.Reason, w) || !strings.Contains(err.Error(), w) {
+				t.Errorf("without %s the reason %q does not say %q", tc.omit, st.Reason, w)
+			}
+		}
+		if _, err := a.Apps(ctx); herr.Kind(err) != computer.ReasonUnavailable || !strings.Contains(err.Error(), tc.want[0]) {
+			t.Errorf("a call on an unavailable adapter: %v", err)
+		}
+		if calls := log.Calls(); len(calls) != 0 {
+			t.Errorf("an unavailable adapter called the driver: %+v", calls)
+		}
+	}
+}
+
+// A denied operating-system permission is named; a granted set is the status
+// line; a version other than the tested one is a warning, never a failure.
+//
+//dsh:test DH-T-XCUA-2
+func TestPermissionsAndVersion(t *testing.T) {
+	a := computermcp.New(computermcp.CuaDriver, computermcp.Options{})
+	err := a.Start(ctx, driver(t, &stubmcp.Computer{Denied: []string{"screen_recording"}}))
+	if herr.Kind(err) != computer.ReasonUnavailable || !strings.Contains(a.Status().Reason, "permission screen_recording") {
+		t.Fatalf("denied screen recording: %v, %+v", err, a.Status())
+	}
+	a = started(t, &stubmcp.Computer{Version: "0.29.1"})
+	st := a.Status()
+	if st.State != computer.StateAvailable || st.Version != "0.29.1" || st.Provider != "cua-driver" ||
+		st.Reason != "permissions granted: accessibility, screen_recording" {
+		t.Fatalf("status: %+v", st)
+	}
+	if w := a.Warnings(); len(w) != 1 || !strings.Contains(w[0], `"0.29.1"`) || !strings.Contains(w[0], "0.28.0") {
+		t.Fatalf("warnings: %v", w)
+	}
+	if a.Info().Version != "0.29.1" || a.Info().Targeting != computer.TargetingWindow {
+		t.Fatalf("info: %+v", a.Info())
+	}
+}
+
+// Scenario "Window grant enforced": with Notes pre-granted, a click in Terminal
+// asks for an application grant before anything reaches the driver; a click in
+// Notes is delivered in the background.
+//
+//dsh:test DH-T-XCUA-1
+func TestWindowGrantEnforced(t *testing.T) {
+	log := &stubmcp.ComputerLog{}
+	a := started(t, &stubmcp.Computer{Log: log})
+	s, err := computer.New(computer.Options{Config: computer.Config{
+		PreGrantedApps: []string{"com.apple.Notes"}, AllowedSensitiveTargets: []string{"com.apple.Terminal"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	release, err := s.Register(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(release)
+	d, err := s.For(ctx, one)
+	if err != nil {
+		t.Fatal(err)
+	}
+	apps, err := d.Apps(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(apps) != 2 || apps[0].ID != "101" || apps[0].Identity != "com.apple.Notes" || apps[1].Identity != "com.apple.Terminal" {
+		t.Fatalf("only running applications, by pid: %+v", apps)
+	}
+	for _, app := range apps {
+		if _, err := d.Windows(ctx, app.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	terminal := call(computer.ToolClick, `{"app":"202","window":"21","x":5,"y":5}`)
+	ask := s.Policy(ctx, terminal)
+	want := tools.Subject{Kind: tools.SubjectApplication, Name: "cua-driver:com.apple.Terminal", Label: "app:com.apple.Terminal"}
+	if ask.Verdict != tools.VerdictAsk || ask.Subject == nil || *ask.Subject != want {
+		t.Fatalf("a click in Terminal without a grant is not offered an approval: %+v", ask)
+	}
+	if g := s.Guard(ctx, terminal); g != nil {
+		t.Fatalf("the allowed terminal was refused before the prompt: %+v", g)
+	}
+	if d := s.Policy(ctx, call(computer.ToolClick, `{"app":"101","window":"11"}`)); d.Verdict != tools.VerdictAllow {
+		t.Fatalf("the granted Notes: %+v", d)
+	}
+	if err := d.Click(ctx, computer.WindowRef{App: "101", Window: "11"}, computer.Target{X: 3, Y: 2}); err != nil {
+		t.Fatal(err)
+	}
+	var clicks []stubmcp.ComputerCall
+	for _, c := range log.Calls() {
+		if c.Tool == "click" {
+			clicks = append(clicks, c)
+		}
+	}
+	if len(clicks) != 1 || clicks[0].Args["pid"] != json.Number("101") || clicks[0].Args["window_id"] != json.Number("11") ||
+		clicks[0].Args["delivery_mode"] != "background" {
+		t.Fatalf("the clicks the driver got: %+v", clicks)
+	}
+}
+
+// Each method sends the recipe's tool and arguments, always in the background,
+// and an element token from the snapshot is the ref the seam checks.
+//
+//dsh:test DH-T-XCUA-1
+func TestRecipeMapping(t *testing.T) {
+	log := &stubmcp.ComputerLog{}
+	a := started(t, &stubmcp.Computer{Log: log})
+	w := computer.WindowRef{App: "101", Window: "11"}
+	tree, err := a.Snapshot(ctx, w, computer.SnapshotOptions{})
+	if err != nil || len(tree.Refs) != 2 || !strings.Contains(tree.Text, `button "Save"`) {
+		t.Fatalf("snapshot: %+v, %v", tree, err)
+	}
+	img, err := a.Screenshot(ctx, w)
+	if err != nil || img.MIME != "image/png" || img.Width != 4 || img.Height != 3 || len(img.Data) == 0 {
+		t.Fatalf("screenshot: %+v, %v", img, err)
+	}
+	ref := computer.Target{Ref: tree.Refs[0]}
+	for _, err := range []error{
+		a.Type(ctx, w, ref, "milk"), a.Key(ctx, w, "return"), a.Key(ctx, w, "cmd+s"), a.Scroll(ctx, w, ref, 0, -3),
+	} {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	var got []string
+	for _, c := range log.Calls() {
+		if c.Tool == "check_permissions" {
+			continue
+		}
+		got = append(got, c.Tool)
+		if c.Tool != "get_window_state" && c.Args["delivery_mode"] != "background" {
+			t.Errorf("%s was not background: %v", c.Tool, c.Args)
+		}
+		if c.Tool == "scroll" && (c.Args["direction"] != "up" || c.Args["amount"] != json.Number("3")) {
+			t.Errorf("scroll: %v", c.Args)
+		}
+		if c.Tool == "hotkey" && !slices.Equal(c.Args["keys"].([]any), []any{"cmd", "s"}) {
+			t.Errorf("hotkey: %v", c.Args)
+		}
+	}
+	if want := []string{"get_window_state", "get_window_state", "type_text", "press_key", "hotkey", "scroll"}; !slices.Equal(got, want) {
+		t.Fatalf("driver tools %v, want %v", got, want)
+	}
+	if snap := log.Calls()[1].Args; snap["include_screenshot"] != false || snap["max_elements"] != json.Number("2000") {
+		t.Fatalf("snapshot arguments: %v", snap)
+	}
+}
+
+// fake is a Driver that answers every call with err.
+type fake struct{ err error }
+
+func (f fake) Tools() []conn.Tool {
+	var out []conn.Tool
+	for _, n := range []string{"list_apps", "list_windows", "get_window_state", "click", "type_text", "press_key", "hotkey", "scroll"} {
+		out = append(out, conn.Tool{Name: n, InputSchema: json.RawMessage(`{"properties":{"pid":{},"window_id":{},"element_token":{},"x":{},"y":{},"text":{},"key":{},"keys":{},"direction":{},"amount":{},"delivery_mode":{},"include_screenshot":{},"max_elements":{},"max_depth":{},"max_image_dimension":{}}}`)})
+	}
+	return out
+}
+func (fake) Server() conn.ServerInfo { return conn.ServerInfo{Name: "cua-driver", Version: "0.28.0"} }
+func (f fake) Call(context.Context, string, json.RawMessage) (conn.Result, error) {
+	return conn.Result{}, f.err
+}
+
+// Driver failures map to the seam's codes: an ended driver is computer/lost
+// with the outcome unknown, a stale token or a vanished window is
+// computer/stale-reference, a cancelled call says to observe first.
+//
+//dsh:test DH-T-XCUA-3
+func TestDriverFailuresMap(t *testing.T) {
+	w := computer.WindowRef{App: "101", Window: "11"}
+	for _, tc := range []struct {
+		err  error
+		want herr.Reason
+		say  string
+	}{
+		{&conn.Error{Kind: conn.ServerRestarted, Message: "exited"}, computer.ReasonLost, "unknown"},
+		{&conn.Error{Kind: conn.ConnectionClosed, Message: "eof"}, computer.ReasonLost, "observe before retrying"},
+		{&conn.Error{Kind: conn.ToolError, Message: "stale element_token e1-1"}, computer.ReasonStaleReference, "new snapshot"},
+		{&conn.Error{Kind: conn.ToolError, Message: "no window 11 for pid 101"}, computer.ReasonStaleReference, "no longer valid"},
+		{context.Canceled, "", "observe before retrying"},
+	} {
+		a := computermcp.New(computermcp.CuaDriver, computermcp.Options{})
+		if err := a.Start(ctx, fake{tc.err}); err != nil {
+			t.Fatal(err)
+		}
+		err := a.Click(ctx, w, computer.Target{Ref: "e1-1"})
+		if herr.Kind(err) != tc.want || !strings.Contains(err.Error(), tc.say) {
+			t.Errorf("%v: got %v", tc.err, err)
+		}
+		if tc.want == "" && !errors.Is(err, context.Canceled) {
+			t.Errorf("a cancelled call lost its cause: %v", err)
+		}
+	}
+	a := computermcp.New(computermcp.CuaDriver, computermcp.Options{})
+	if err := a.Start(ctx, fake{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Close(ctx); err != nil || a.Status().State != computer.StateUnavailable {
+		t.Fatalf("close: %v, %+v", err, a.Status())
+	}
+	if err := a.Key(ctx, w, "a"); herr.Kind(err) != computer.ReasonUnavailable {
+		t.Fatalf("after close: %v", err)
+	}
+}

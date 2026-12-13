@@ -58,6 +58,9 @@ type Options struct {
 	// Crash is what a crashing call does; the program exits the process. Nil
 	// makes the call hang until its context ends.
 	Crash func()
+	// Computer, when set, adds the computer-use recipe and names the server
+	// cua-driver at the recipe's version.
+	Computer *Computer
 }
 
 // Flags renders o as the program's command-line arguments.
@@ -80,7 +83,16 @@ func (o Options) Flags() []string {
 
 // New builds the stub server.
 func New(o Options) *conn.Server {
-	name := o.Name
+	name, version := o.Name, "1.0.0"
+	if o.Computer != nil {
+		version = o.Computer.Version
+		if version == "" {
+			version = ComputerVersion
+		}
+		if name == "" {
+			name = "cua-driver"
+		}
+	}
 	if name == "" {
 		name = "stub"
 	}
@@ -88,7 +100,10 @@ func New(o Options) *conn.Server {
 	if instr == "" {
 		instr = Instructions
 	}
-	srv := conn.NewServer(name, "1.0.0", instr)
+	srv := conn.NewServer(name, version, instr)
+	if o.Computer != nil {
+		addComputer(srv, o.Computer)
+	}
 	c := &counter{file: o.CountFile}
 	crashed := func(ctx context.Context) bool {
 		if o.CrashFrom <= 0 || c.next() < o.CrashFrom {
