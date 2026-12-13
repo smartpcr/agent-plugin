@@ -65,8 +65,8 @@ P-41 (6) check, on this stage's branch from `main` at `0ae247097a05a344853cc3a89
   `t.Skipf` naming `DSH_GATE_SELF` unless that variable is `1`.
 - This stage edits neither. The `selfTimeout` Stage 1.4 left is `110 * time.Minute`, from T = 4108.394 s at `e1da8767`.
 
-Measurement commands, run once each in this order on the shared Windows lane machine, in a fresh clean `git worktree` of
-`0ae24709` under the lane lock (`harness-gate lanerun --lock C:\ProgramData\dsh-lanes\lanes.lock`), with
+Measurement commands. Each run under "Results" used the shared Windows lane machine, a fresh clean `git worktree` of
+the commit it names, the lane lock (`harness-gate lanerun --lock C:\ProgramData\dsh-lanes\lanes.lock`) and
 `GOTOOLCHAIN=go1.27.5` (the floor of `src/harness/go.mod`, as `win.ps1` selects it):
 
 1. P-41 (3) listing, `DSH_GATE_SELF` unset:
@@ -83,7 +83,7 @@ Measurement commands, run once each in this order on the shared Windows lane mac
      `DSH_GATE_SELF=1 GOWORK=off go -C tools/harness-gate test -count=1 -v -timeout 120m -run '<guarded>' .`
 
    4b adds `-timeout 120m`, the bound of commands 1 and 3. Without it `go test` applies its default of 10 minutes, and
-   the 15 guarded tests run back to back cannot finish in that: P-41's facts record one root-package test at 364 s on
+   the 18 guarded tests run back to back cannot finish in that: P-41's facts record one root-package test at 364 s on
    this machine, and Stage 1.4's T was 4108.394 s. 4a needs no timeout because every test skips at once. The `-timeout` flag changes only the
    package's deadline. It changes no test or assertion, and the test names and `--- PASS` / `--- SKIP` lines are the
    same with or without it.
@@ -110,153 +110,457 @@ listing the call sites in the root package's `_test.go` files. `TestRequireSelfG
 | `TestTraceGateRunsTraceTests` | `tracetests_test.go` | Stage 1.4 |
 | `TestVetGateHonoursTheBaselineOnlyForKnownFindings` | `vetbaseline_test.go` | Stage 1.4 |
 
-Tests this stage guards, by adding `requireSelfGate(t)` as their first line and changing nothing else (P-41 (3)). They
-are not in the code at `0ae24709`, so commands 1 to 4 there run them. The reasons are under "Guarding decision" below.
-Commands 4a and 4b on the re-measure commit use all 18 names.
+Tests this stage guards, by adding `requireSelfGate(t)` as their first line and changing nothing else (P-41 (3)): the
+three slowest tests of listing B that spawn `go` and are not guarded by Stage 1.4 (see "Guarding decision"). Commands
+4a and 4b use all 18 names of the two tables.
 
 | Test | File | Guarded by |
 | --- | --- | --- |
 | `TestFuzzCheckRunsInVetGate` | `gates_test.go` | Stage 3.9 |
+| `TestAuthoredScenariosAreIndexedAndCompileButDoNotRun` | `scenarios_test.go` | Stage 3.9 |
 | `TestCrossCompileNamesFailingTarget` | `gates_test.go` | Stage 3.9 |
-| `TestCrossCompileRejectsACloudImportBehindNotCgo` | `gates_test.go` | Stage 3.9 |
 
 ### Results
 
-Measured commit: `0ae247097a05a344853cc3a89de9717be9196940`, go1.27.5 (windows/amd64), on the shared Windows lane
-machine. The runs started at 2026-12-13T20:54:38Z under the lane lock. About 20 other workstreams' gate processes were
-running on the machine at the start. Logs (outside the repository, in `E:\work\lanes\`):
+Every run below was on the shared Windows lane machine with go1.27.5 (windows/amd64). Each used a fresh `git worktree`
+that had no dirty line before or after, and ran under the lane lock. Logs are in `E:\work\lanes\`, outside the
+repository.
 
-- Commands 1 to 3 at `0ae24709`: `s39-0ae2470-measure.out` (progress, with each step's exit code and wall time),
-  `s39-0ae2470-plain-json.log`, `s39-0ae2470-forge.log`, and `s39-0ae2470-lanerun.log`.
-- Commands 4a and 4b at `0ae24709` were queued but cancelled before they started, once this stage guarded three more
-  tests. The guarding commit's run replaces them.
-- Re-measure on the guarding commit `b5d95a4961ba52a54b92419dc2eb75c758f75871`, in the clean worktree
-  `E:\work\lanes\s39-measure-b5d95a4`, queued under the lane lock at 2026-12-13T21:33Z. It runs command 2 (P-52), then
-  4a and 4b with the 18 names, then command 3 (`-timeout 120m`). Logs: `s39-b5d95a4-remeasure.out` (progress),
-  `s39-b5d95a4-forge.log`, `s39-b5d95a4-guarded-unset.log`, `s39-b5d95a4-guarded-self.log`, `s39-b5d95a4-self.log`,
-  and `s39-b5d95a4-lanerun.log`.
-- Planned, not yet confirmed: command 3 at `0ae24709` is to be stopped shortly after it starts. That frees the lane
-  lock for the `b5d95a49` run about an hour sooner.
-  - The first watcher (`s39-0ae2470-cutself.ps1`, started 21:41Z) was stopped before it acted, at 21:44Z. It would have
-    force-killed lanerun itself, bypassing lanerun's cleanup.
-  - Its replacement is `s39-0ae2470-cutself2.ps1`, log `s39-0ae2470-cutself2.out`, started 21:44:48Z. It first checks
-    that pid 14672 is lanerun 95100's `measure.ps1` pwsh. It polls every 2 s.
-  - When `s39-0ae2470-measure.out` shows `start self`, it stops only that pwsh. lanerun then does its own cleanup
-    (`holdLane` in `lanerun.go`): it kills the rest of the job-object tree, checks the tree is empty, and only then
-    releases the lock.
-  - The watcher verifies each step: the pwsh is gone, lanerun is gone, lanerun's log has its `lanerun: exit` line and no
-    `tree not emptied`, and `s39-0ae2470-self.log` has no result line. It reports every error and ends
-    `status=ok` or `status=failed` with the reason.
-  - Command 3 starts within milliseconds of `start self`, so it may run for up to a few seconds before it is stopped.
-    The outcome is recorded here once the watcher's log ends.
-  - Commands 1 and 2 at `0ae24709` still run to the end. Command 2 there gives P-52's time before this stage's guards.
-  - Command 3 at `0ae24709` would duplicate command 3 at `b5d95a49`. With `DSH_GATE_SELF=1`, `requireSelfGate` does not
-    skip, so both commits run the same tests and T does not depend on the guards. T is taken at `b5d95a49`.
+| Run | Commit | Window (UTC, 2026-12-13) | Commands, in order | Logs | lanerun |
+| --- | --- | --- | --- | --- | --- |
+| A | `0ae247097a05a344853cc3a89de9717be9196940`, no guard of this stage | 19:48 to 20:49 | 2, 1, 3 (3 with `-json`) | `dhs39m5-0ae2470-plain.log`, `-list.json`, `-list.log`, `-self.json`, `-self.log`, `-watch.log` | `dhs39m5-0ae2470-lanerun.txt`: `exit 0` |
+| B | `0ae24709`, no guard of this stage | 20:54 to 22:07 | 1, 2; command 3 stopped, see below | `s39-0ae2470-measure.out`, `-plain-json.log`, `-forge.log`, `-cutself2.out` | `s39-0ae2470-lanerun.log`: `exit 4294967295`, see below |
+| C | `b5d95a4961ba52a54b92419dc2eb75c758f75871`, guards `TestFuzzCheckRunsInVetGate`, `TestCrossCompileNamesFailingTarget`, `TestCrossCompileRejectsACloudImportBehindNotCgo` | 22:08 to 22:47, after 2190.1 s in the lock queue | 2, 4a, 4b, 3 | `s39-b5d95a4-remeasure.out`, `-forge.log`, `-guarded-unset.log`, `-guarded-self.log`, `-self.log` | `s39-b5d95a4-lanerun.log`: `exit 0` |
 
-Results that are final now:
-
-- The bound Stage 1.4 left (P-41 (7); the last clause of the scenario "The self gate fits its own bound"):
-  - Stage 1.4's T = 4108.394 s, so 1.5 x T = 6162.591 s = 102.71 min.
-  - The smallest whole multiple of 10 minutes at least that is 110 min.
-  - `selfTimeout` at `0ae24709` is `110 * time.Minute`, so it is at least that bound.
-- The two thresholds this stage's T is judged by are the same number:
-  - Raise rule: `selfTimeout` stays 110 min while 1.5 x T is at most 6600 s, that is T is at most 4400 s.
-  - Scenario bound: two thirds of 110 min is 4400 s.
-
-| Check | Threshold | Result |
-| --- | --- | --- |
-| Command 2 (P-52), root package's `ok` line, and exit code | at most 1200 s, exit 0 | pending: not measured yet. Command 1's partial times estimate it above 1200 s at `0ae24709` (see "Guarding decision"), which is only the provisional reason for the guards. The result is P-52's own `ok` line and exit code at `b5d95a49`, queued |
-| Command 3, T from the root package's `ok` line | at most 4400 s keeps `selfTimeout` at 110 min | pending: taken at `b5d95a49` after its 4b (command 3 at `0ae24709` is planned to be stopped, see above); guards do not change T, because the self gate runs every test |
-| Command 4a, the guarded tests | each `--- SKIP` naming `DSH_GATE_SELF` | all 18: met at `0dcd1dba`, whose `tools/` and `src/` equal `b5d95a49` (see below); the 15: met earlier at `01cc50f4`. The queued lane-lock 4a at `b5d95a49` repeats it |
-| Command 4b, the guarded tests | each `--- PASS`, none `--- SKIP` | all 18: queued at `b5d95a49`, after its command 2 |
-
-Command 4a outcome, all 18 guarded tests with `DSH_GATE_SELF` unset:
-
-- Run at `0dcd1dba` with go1.27.5 (windows/amd64), in this stage's worktree, at 2026-12-13T21:49Z.
-  `git diff --quiet b5d95a49 0dcd1dba -- tools/ src/` exits 0, so the package and its tests are those of the guarding
-  commit `b5d95a49`.
-- The command, with `<guarded>` the anchored alternation of the 18 names in the two tables above:
-  `GOWORK=off go -C tools/harness-gate test -count=1 -v -run '<guarded>' .`
-- It exits 0 with `ok  github.com/smartpcr/agent-plugin/tools/harness-gate 0.156s` (10 s including the build).
-- The log has 18 `=== RUN` lines and 18 `--- SKIP` lines, one per listed test. It has no `--- PASS` or `--- FAIL`.
-- Each skip prints `slow gate test: runs only under the self gate (DSH_GATE_SELF=1)`, so each names `DSH_GATE_SELF`.
-  The three this stage guards skip at `gates_test.go:314` (`TestFuzzCheckRunsInVetGate`), `gates_test.go:689`
-  (`TestCrossCompileRejectsACloudImportBehindNotCgo`) and `gates_test.go:749` (`TestCrossCompileNamesFailingTarget`).
-- Log: `E:\work\lanes\s39-0dcd1dba-guarded-unset-fg.log`.
-- As below, each test skips at its first line and starts no gate, `go` subprocess or scratch module. So this check ran
-  in the iteration and not under the lane lock. 4b, which runs the 18 for real, stays queued under the lock.
-
-Command 4a outcome, the 15 guarded tests with `DSH_GATE_SELF` unset (earlier run):
-
-- Run at `01cc50f424a525caa92b3353b55bde269bbc4f0d` with go1.27.5, in this stage's worktree. That commit differs from
-  `0ae24709` only in this record (`git diff --quiet 0ae24709 01cc50f4 -- tools/ src/` exits 0), so the package and its
-  tests are the same.
-- The command, with `<guarded>` the anchored alternation of the 15 names in the table above:
-  `GOWORK=off go -C tools/harness-gate test -count=1 -v -run '<guarded>' .`
-- It exits 0 with `ok  github.com/smartpcr/agent-plugin/tools/harness-gate 0.175s` (27 s including the build).
-- The log has 15 `=== RUN` lines and 15 `--- SKIP` lines, one per listed test, and no `--- PASS` or `--- FAIL`.
-- Each skip prints `slow gate test: runs only under the self gate (DSH_GATE_SELF=1)` (for example `gates_test.go:137`
-  for `TestSeededViolationFailsNamedGate`), so each names `DSH_GATE_SELF`.
-- Log: `E:\work\lanes\s39-01cc50f4-guarded-unset-fg.log`.
-- Each test skips at its first line, so this run starts no gate, `go` subprocess or scratch module. That is why it ran
-  in the iteration and not under the lane lock.
-
-Guarding decision (P-41 (3)). This is a provisional estimate from command 1's log at 2026-12-13T21:27Z, not a
-measurement of command 2. It is why the guards were added before command 2 had run. Whether command 2 fits 1200 s, and
-whether all three guards are needed, is decided only by command 2's own `ok` line and exit code at `b5d95a49`. The
-message of commit `b5d95a49` says command 1 "shows" command 2 runs at least 1831 s. Read that as this estimate.
-
-- Command 1 had finished 97 of the root package's roughly 300 tests. The sum of their `Elapsed` was 1838.67 s.
-- Command 1's log has no `pause` or `cont` event, so within that run the root package's tests ran one after another.
-- Command 2 skips only `TestBudget*`, `TestStageFailureBeforeReadyReprobesOnce` and `TestRepositoryPassesEveryGate`.
-  Of the 97 finished tests, those it skips sum to 7.35 s (`TestBudgetGateClearsOverrides`).
-- So, at command 1's times, command 2's root package would spend about 1831.32 s in those tests alone. That is above
-  1200 s by 631.32 s, before the remaining ~200 tests are counted.
-- This is an estimate. Command 2 is a separate run, with `-p=8` building other packages alongside, a different build
-  cache state and a different machine load. Its root-package time can differ from command 1's sum either way.
-- Longest first, the three slowest unguarded tests together took 875.45 s in command 1 (358.27 + 260.39 + 256.79). The
-  two slowest took 618.66 s, short of the estimated 631.32 s, so the estimate called for three. Measuring command 2 at
-  `b5d95a49` decides whether that holds.
-- Each of the three spends its time in its own `go` work, not in the shared gate build (see the last paragraph), so
-  guarding one removes about its own time and moves no cost to another test.
-- If command 2 at `b5d95a49` still exceeds 1200 s, the next candidate is `TestGuardedBuildLoadsReplay`.
-
-The slowest tests command 1 had finished by 2026-12-13T21:36Z (126 tests and subtests, `Elapsed` sum 2407.46 s), with
-this stage's three guards shown. The seconds are interim `Elapsed` values from `-json`, at `0ae24709`. Only tests that
-spawn `go`, the built gate or a scratch module may be guarded (P-41 (3)). The full elapsed-time listing replaces this
-table when command 1 ends.
-
-| Test | File | Interim s | What it spawns | Guarded |
+| Command | Run | Root package line | Exit | Wall |
 | --- | --- | --- | --- | --- |
-| `TestFuzzCheckRunsInVetGate` | `gates_test.go` | 358.27 | the vet gate's `go vet` on a scratch module, with the gate (already built, from `buildGate`) as vet tool | Stage 3.9 |
-| `TestCrossCompileNamesFailingTarget` | `gates_test.go` | 260.39 | the cross-compile gate's `go build` for every target on the scratch module `cross-broken` | Stage 3.9 |
-| `TestCrossCompileRejectsACloudImportBehindNotCgo` | `gates_test.go` | 256.79 | the cross-compile gate's `go build` for every target on the scratch module `cross-cloud` | Stage 3.9 |
-| `TestGuardedBuildLoadsReplay` | `guardedrun_test.go` | 143.03 | `go build` of `dsh` from the repository | no; next candidate |
-| `TestM3S21ReadyNamesEachBlocker` | `m3s21close_test.go` | 133.18 | nothing: it calls the gate's `run` in process (`runClosureGate`) over fixture trees | no; not eligible |
-| `TestOwnAnalyzersRunInVetGate` | `gates_test.go` | 109.42 | `buildGate` (`go build` of the gate, paid here) and the built gate (`runGate`) on a scratch module | no |
-| `TestLanediagKeepsAnOrderDependentDeadlockOwn` | `lanediag_test.go` | 104.42 (FAIL) | `git` and a lane diagnosis over a scratch module | no; failing, see below |
-| `TestBrokenBenchFileFailsVet` | `linters_test.go` | 96.87 | the built gate (`runGate`) on a scratch module | no |
-| `TestStaticcheckFindingStopsTheGate` | `linters_test.go` | 89.53 | the built gate (`runGate`) on the scratch module `staticcheck-seeded` | no |
-| `TestStaticcheckChecksBenchFiles` | `linters_test.go` | 77.56 | the staticcheck gate's `staticcheck` binary on a scratch module | no |
-| `TestBrokenE2EFileFailsVet` | `linters_test.go` | 64.18 | the built gate (`runGate`) on a scratch module | no |
-| `TestCoverageBinaryIsBounded` | `gates_test.go` | 62.60 | the coverage gate's `go test` on the scratch module `coverage-blocked` | no |
+| 1, listing, `DSH_GATE_SELF` unset | A | `ok` 660.427 s (289 tests: 270 pass, 19 skip) | 0 | 666.0 s |
+| 1, listing, `DSH_GATE_SELF` unset | B | `FAIL` 3707.313 s (289 tests: 269 pass, 19 skip, 1 fail) | 1 | 3787 s |
+| 2, P-52, `DSH_GATE_SELF` unset | A | `FAIL` 1800.562 s after `panic: test timed out after 30m0s`, while `TestReplayCheckRunsTheRehearsalKeyless` had run 1 s | 1 | 1821.7 s |
+| 2, P-52, `DSH_GATE_SELF` unset | B | `FAIL` 582.442 s | 1 | 611 s |
+| 2, P-52, `DSH_GATE_SELF` unset | C | `ok` 450.410 s | 0 | 460 s |
+| 3, self gate, `-timeout 120m` | A | `ok` 1124.967 s | 0 | 1127.7 s |
+| 3, self gate, `-timeout 120m` | C | `ok` 988.009 s | 0 | 991 s |
+| 4a, 18 names of run C, unset | C | `ok`; 18 `--- SKIP` naming `DSH_GATE_SELF` | 0 | 3 s |
+| 4b, 18 names of run C, `DSH_GATE_SELF=1` | C | `ok` 869.135 s; 18 `--- PASS`, no `--- SKIP` | 0 | 873 s |
 
-`buildGate` (`gates_test.go:37`) builds the gate once per test binary, so the first caller that runs pays for the
-build. In command 1 that was `TestOwnAnalyzersRunInVetGate` (`runGate` at `gates_test.go:251`):
-- It ran from 12:57:45 to 12:59:34 (log lines 191 to 194).
-- `TestFuzzCheckRunsInVetGate` (`buildGate` at `gates_test.go:328`) ran after it, from 12:59:34 to 13:05:32 (lines 200
-  to 203), so the build was already done.
-- The earlier `runGate` callers in file order, `TestSeededViolationFailsNamedGate` (line 149) and
-  `TestNoExemptionFileIsHonoured` (line 232), are guarded by Stage 1.4 and skip in the plain run.
+- In every run of commands 2 and 3, the module's other 11 packages report `ok`.
+- The failing test in command 1 of run B, and in command 2 of runs A and B, is `TestLanediagKeepsAnOrderDependentDeadlockOwn`
+  (see the last paragraph). The test passed in command 1 of run A and command 2 of run C.
+- Run A's command 2 timed out in the root package after 30 minutes. The running test had started 1 s earlier, so no
+  single test hung: the package's tests, run one after another, did not finish in 30 minutes.
+- The 19 skips of command 1 are the 15 Stage 1.4 guards and four tests that skip for other reasons, named in the table
+  below. Neither listing has a `pause` or `cont` event, so the root package's tests ran one after another.
+- Run B's command 3 was cut by the watcher `s39-0ae2470-cutself2.ps1`. Its log `s39-0ae2470-cutself2.out` ends
+  `S39 CUTSELF END status=ok`:
+  - It saw `start self` and stopped pid 14672, the `measure.ps1` pwsh, at 22:07:58.14Z, 1.6 s after `start self`.
+  - It then checked that pid 14672 and lanerun 95100 were gone.
+  - It checked that `s39-0ae2470-self.log` was 0 bytes, with no result line.
+  - lanerun's log ends `lanerun: exit 4294967295`, the stopped pwsh's exit code, and has no `tree not emptied`.
+  - lanerun had emptied its tree and released the lock; run C acquired it at 22:08:28Z.
+- All three runs and the watcher have ended. Their worktrees (`dhs39m5-0ae2470-meas`, `s39-measure-0ae2470`,
+  `s39-measure-b5d95a4`) were removed with `git worktree remove` at 2026-12-13T23:42Z, and no job of this stage is
+  registered as running.
 
-So guarding `TestFuzzCheckRunsInVetGate` moves no build cost. Its 358.27 s is its own `go vet` work.
+#### P-41 (3): P-52 and the guards
+
+- Before this stage's guards (`0ae24709`), P-52's root package took 1800.562 s and timed out in run A, and 582.442 s in
+  run B. Run A is above 1200 s, so P-41 (3) applies.
+- Run A is the only measurement above 1200 s, and the two runs differ by more than a factor of three. Command 1 varied
+  the same way, from 660.427 s (A) to 3707.313 s (B). About 20 other workstreams' gate processes were running at the
+  start of run B. These are load observations, not a cause this stage measured.
+- With three guards (`b5d95a49`, run C), P-52 exits 0 and its root package takes 450.410 s, at most 1200 s.
+
+Guarding decision:
+
+- The rule is to guard the next slowest tests that spawn `go`, the built gate or a scratch module, longest first, until
+  P-52 takes at most 1200 s.
+- The guards at `b5d95a49` were chosen at 21:27Z from run B's listing while it was still running. At that point
+  `TestAuthoredScenariosAreIndexedAndCompileButDoNotRun` had not finished.
+- The complete listing B ranks the eligible unguarded tests like this:
+  1. `TestFuzzCheckRunsInVetGate`, 358.27 s
+  2. `TestAuthoredScenariosAreIndexedAndCompileButDoNotRun`, 276.46 s. It runs `go vet -tags scenario ./...` on
+     `src/harness` (`scenarios_test.go:101`).
+  3. `TestCrossCompileNamesFailingTarget`, 260.39 s
+  4. `TestCrossCompileRejectsACloudImportBehindNotCgo`, 256.79 s
+- Taking each test's larger time of listings A and B gives the same four in the same order.
+- Longest first, three guards are ranks 1 to 3. So this stage's head guards
+  `TestAuthoredScenariosAreIndexedAndCompileButDoNotRun` and no longer guards
+  `TestCrossCompileRejectsACloudImportBehindNotCgo`, which is back to its code at `0ae24709`.
+- `git diff 0ae24709 -- tools/ src/` is now three added `requireSelfGate(t)` lines and nothing else.
+- The number stays three, the count P-52 measured within the limit in run C. Whether two would do was not measured.
+  P-52 at a single commit ranged from 582 s to over 1800 s, so one run with two guards would not settle that either.
+- The rank-4 test the head gives back took 256.79 s in listing B and 95.38 s in listing A. The rank-2 test it guards
+  took 276.46 s and 58.83 s.
+- P-52 on the final evidence commit decides that the head fits 1200 s (scenario "Plain go test fits the
+  per-iteration limit", below).
+- With `DSH_GATE_SELF` unset, `go test -run '^TestAuthoredScenariosAreIndexedAndCompileButDoNotRun$' .`, which older
+  M1 and M4 records cite as a check, now reports `--- SKIP` naming `DSH_GATE_SELF`. To run it, set `DSH_GATE_SELF=1`.
+- The full gate still checks what that test checks:
+  - its `scenario-index` gate runs `scenarioIndexGate`;
+  - its `vet` gate runs `go vet` with `-tags=replay,scenario,bench` (`vetTagSets`, `gates.go:72`);
+  - its `self` gate, and so both lanes, run the test itself.
+- The gate build is not moved by the guards:
+  - `buildGate` (`gates_test.go:37`) builds the gate once per test binary, and the first `runGate` caller that runs
+    pays for it. In run B that was `TestOwnAnalyzersRunInVetGate`, from 12:57:45 to 12:59:34 Pacific (log lines 191 to
+    194). It is not guarded.
+  - `TestFuzzCheckRunsInVetGate` ran after it, from 12:59:34 to 13:05:32 (lines 200 to 203).
+
+#### P-41 (7): T and `selfTimeout`
+
+- T at `0ae24709` (run A) is 1124.967 s. T at `b5d95a49` (run C) is 988.009 s.
+- The guards do not change what the self gate runs. With `DSH_GATE_SELF=1`, `requireSelfGate` returns at once, so the
+  self gate runs every test, at either commit and at this stage's head.
+- The larger T is 1124.967 s. 1.5 x T = 1687.45 s = 28.12 min, and the smallest whole multiple of 10 minutes at
+  least that is 30 min. For 988.009 s it is also 30 min (1482.01 s = 24.70 min).
+- 30 min does not exceed `selfTimeout` at `0ae24709`, `110 * time.Minute` (`gates.go:261`), so `selfTimeout` stays
+  110 min. P-41 (7) never lowers it, so no commit changes it.
+- The bound Stage 1.4 left:
+  - Stage 1.4's T was 4108.394 s at `e1da8767`, so 1.5 x T = 6162.591 s = 102.71 min, which rounds up to 110 min.
+  - `selfTimeout` is 110 min, so it is at least that bound.
+- Scenario bound: two thirds of 110 min is 4400 s. Both measured T are below it, with `-timeout 120m`. The scenario
+  itself runs with `-timeout 110m` on the final evidence commit.
+
+#### Guarded-test contract (command 4)
+
+- Run C, the 18 names of `b5d95a49`:
+  - 4a: 18 `--- SKIP` lines naming `DSH_GATE_SELF`.
+  - 4b: 18 `--- PASS` lines, no `--- SKIP`, `ok` 869.135 s.
+  - 15 of those names are Stage 1.4's, and two are this head's `TestFuzzCheckRunsInVetGate` and
+    `TestCrossCompileNamesFailingTarget`.
+  - Each 4b time is in the table's "Guarded" rows (log `s39-b5d95a4-guarded-self.log`).
+- 4a on this stage's head, the 18 names of the two tables above:
+  - Run in this stage's worktree, go1.27.5, at 2026-12-13T23:39Z. It starts no gate, `go` subprocess or scratch
+    module, because each test skips at its first line.
+  - It exits 0 with `ok ... 0.150s`. There are 18 `=== RUN` and 18 `--- SKIP` lines and no `--- PASS` or `--- FAIL`.
+    Each skip prints `slow gate test: runs only under the self gate (DSH_GATE_SELF=1)`.
+  - The new guard skips at `scenarios_test.go:25`. Log: `s39-wt-guarded-unset.log`.
+- The two tests the head changes, run with `DSH_GATE_SELF=1` in this stage's worktree:
+  `GOWORK=off go -C tools/harness-gate test -count=1 -v -timeout 20m -run '^(TestAuthoredScenariosAreIndexedAndCompileButDoNotRun|TestCrossCompileRejectsACloudImportBehindNotCgo)$' .`
+  It exits 0 with `ok ... 100.913s`: `--- PASS` for `TestAuthoredScenariosAreIndexedAndCompileButDoNotRun` (83.72 s) and
+  `TestCrossCompileRejectsACloudImportBehindNotCgo` (16.99 s), and no `--- SKIP`.
+  Log: `s39-wt-changed-self.log`.
+- 4b with this head's 18 names runs on the final evidence commit (scenario "Guarded tests run under the self gate",
+  below).
+
+#### Full listing of the root package's tests
+
+Sorted by listing B's seconds, longest first. Listing A and listing B are command 1 of runs A and B, with
+`DSH_GATE_SELF` unset. "Self gate A" is command 3 of run A, with `DSH_GATE_SELF=1`, where every test runs. All three
+are at `0ae24709`, where no test is guarded by this stage. The seconds are `Elapsed` of each top-level test's
+`pass`/`skip`/`fail` event; subtests are inside their parent's time. Only tests that spawn `go`, the built gate or a
+scratch module may be guarded (P-41 (3)). "Guarded" is the state at this stage's head.
+
+| # | Test | File | Listing A s | Listing B s | Self gate A s | Guarded |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | `TestFuzzCheckRunsInVetGate` | `gates_test.go` | 101.06 | 358.27 | 12.77 | Stage 3.9 |
+| 2 | `TestAuthoredScenariosAreIndexedAndCompileButDoNotRun` | `scenarios_test.go` | 58.83 | 276.46 | 13.62 | Stage 3.9 |
+| 3 | `TestCrossCompileNamesFailingTarget` | `gates_test.go` | 43.66 | 260.39 | 9.23 | Stage 3.9 |
+| 4 | `TestCrossCompileRejectsACloudImportBehindNotCgo` | `gates_test.go` | 95.38 | 256.79 | 11.21 | no; guarded at `b5d95a49`, removed |
+| 5 | `TestScenarioGatesS18RehearsalHandoff` | `scenariorun_test.go` | 7.58 | 168.66 | 5.25 | no |
+| 6 | `TestGuardedBuildLoadsReplay` | `guardedrun_test.go` | 10.38 | 143.03 | 6.70 | no |
+| 7 | `TestM3S21ReadyNamesEachBlocker` | `m3s21close_test.go` | 3.74 | 133.18 | 2.93 | no |
+| 8 | `TestS32ScenariosRunTheSelectedRoute` | `s32run_test.go` | 2.86 | 123.81 | 5.69 | no |
+| 9 | `TestOwnAnalyzersRunInVetGate` | `gates_test.go` | 62.04 | 109.42 | 4.35 | no |
+| 10 | `TestScenarioGatesS17RecordedLegNeverRan` | `scenariorun_test.go` | 2.87 | 105.77 | 2.54 | no |
+| 11 | `TestLanediagKeepsAnOrderDependentDeadlockOwn` | `lanediag_test.go` | 34.54 | 104.42 FAIL | 34.14 | no |
+| 12 | `TestBrokenBenchFileFailsVet` | `linters_test.go` | 3.33 | 96.87 | 4.60 | no |
+| 13 | `TestStaticcheckFindingStopsTheGate` | `linters_test.go` | 4.71 | 89.53 | 5.63 | no |
+| 14 | `TestStaticcheckChecksBenchFiles` | `linters_test.go` | 3.74 | 77.56 | 3.63 | no |
+| 15 | `TestModulesGateNamesUnreasonedPin` | `modules_gate_test.go` | 5.41 | 75.39 | 3.74 | no |
+| 16 | `TestBrokenE2EFileFailsVet` | `linters_test.go` | 3.73 | 64.18 | 4.54 | no |
+| 17 | `TestM3S20ReadyNamesEachBlocker` | `m3close_test.go` | 1.36 | 64.02 | 0.86 | no |
+| 18 | `TestM3ClosureGolden` | `m3close_test.go` | 2.54 | 63.98 | 5.30 | no |
+| 19 | `TestCoverageBinaryIsBounded` | `gates_test.go` | 10.93 | 62.60 | 6.06 | no |
+| 20 | `TestVulncheckGateUsesTheDatabase` | `linters_test.go` | 4.89 | 60.54 | 6.88 | no |
+| 21 | `TestVetGatePrintsExceptions` | `linters_test.go` | 7.77 | 55.27 | 6.78 | no |
+| 22 | `TestSelfGateRunsTheGateTests` | `modules_gate_test.go` | 2.73 | 51.76 | 2.65 | no |
+| 23 | `TestLanediagCheckRecomputesEveryClass` | `lanediag_test.go` | 14.93 | 42.91 | 15.36 | no |
+| 24 | `TestLanediagClassesEveryTimeout` | `lanediag_test.go` | 10.61 | 39.80 | 9.46 | no |
+| 25 | `TestScenarioGatesS17ParentFailureWithRecordedLeg` | `scenariorun_test.go` | 3.69 | 38.65 | 3.15 | no |
+| 26 | `TestS17InputsValueShapes` | `s17shapes_test.go` | 2.41 | 38.05 | 2.05 | no |
+| 27 | `TestM3ClosureExitCodes` | `m3close_test.go` | 0.93 | 33.81 | 0.79 | no |
+| 28 | `TestReplayGateRunsTheReplayLayer` | `replaygate_test.go` | 2.80 | 33.75 | 2.30 | no |
+| 29 | `TestThroughVetStopsBeforeStaticcheck` | `through_test.go` | 3.90 | 29.45 | 5.35 | no |
+| 30 | `TestStaticcheckGateNamesTheCheck` | `linters_test.go` | 3.68 | 27.20 | 6.02 | no |
+| 31 | `TestM3S22OpenStepsFollowEvidenceRules` | `m3s22close_test.go` | 0.73 | 26.78 | 0.27 | no |
+| 32 | `TestM3EntryOracleOverFixtures` | `m3entry_test.go` | 0.32 | 24.88 | 0.26 | no |
+| 33 | `TestToolPinsResolveOffline` | `modules_gate_test.go` | 2.18 | 24.82 | 2.63 | no |
+| 34 | `TestM3S22IndexNotAheadOfEvidence` | `m3s22close_test.go` | 0.26 | 23.68 | 0.29 | no |
+| 35 | `TestReleaseCheckRefuses` | `release_test.go` | 5.87 | 21.73 | 6.40 | no |
+| 36 | `TestM3EntryOracleOverDamagedMilestone` | `m3entry_test.go` | 0.47 | 21.70 | 0.35 | no |
+| 37 | `TestM3ReadyBuiltOracleOverFixtures` | `m3close_test.go` | 1.39 | 20.38 | 1.35 | no |
+| 38 | `TestM3S21OracleOverFixtures` | `m3s21close_test.go` | 0.96 | 20.24 | 0.95 | no |
+| 39 | `TestM3S22Webapp5NeedsBothOSRows` | `m3s22webapp5_test.go` | 0.63 | 19.80 | 0.26 | no |
+| 40 | `TestM3S22Step12StaysOpen` | `m3s22step12_test.go` | 0.39 | 19.30 | 0.26 | no |
+| 41 | `TestLanediagClassesTheCommittedTwoTimeoutRecord` | `lanediag_test.go` | 6.05 | 14.87 | 5.53 | no |
+| 42 | `TestOffFloorToolchainFailsSetup` | `toolchain_test.go` | 2.51 | 14.04 | 1.09 | no |
+| 43 | `TestWorkflowsLint` | `workflow_lint_test.go` | 4.28 | 12.97 | 3.41 | no |
+| 44 | `TestReplayCheckStopsTheTree` | `replaycheck_test.go` | 12.01 | 12.06 | 12.12 | no |
+| 45 | `TestEntryOracleOverOtherStates` | `entry_test.go` | 1.28 | 11.35 | 0.99 | no |
+| 46 | `TestLanediagStopsOnALockOrTreeError` | `lanediag_test.go` | 6.48 | 10.57 | 6.04 | no |
+| 47 | `TestM5RecordsRefuseLateStageRunsWhileDHS48Open` | `m5stage_test.go` | 0.15 | 10.34 | 0.19 | no |
+| 48 | `TestLanediagChecksItsWorktrees` | `lanediag_test.go` | 5.05 | 10.24 | 6.02 | no |
+| 49 | `TestVerifySnapshotRefusesATestHookBinary` | `rehearse_test.go` | 3.23 | 10.07 | 1.30 | no |
+| 50 | `TestSandbox7RecordReadsShardReports` | `policytext_test.go` | 3.82 | 9.68 | 3.42 | no |
+| 51 | `TestM3S22Boot1NeedsBothLegs` | `m3s22boot1_test.go` | 0.49 | 9.36 | 0.35 | no |
+| 52 | `TestGateRunsChildrenOnTheFloor` | `toolchain_test.go` | 2.66 | 9.29 | 2.59 | no |
+| 53 | `TestM3EntryNamesAMissingIndex` | `m3entry_test.go` | 0.32 | 8.65 | 0.14 | no |
+| 54 | `TestPolicyTextRunProvenance` | `policytext_test.go` | 2.87 | 8.46 | 3.07 | no |
+| 55 | `TestVerifySnapshotNamesEachBadArchive` | `rehearse_test.go` | 0.24 | 8.23 | 0.25 | no |
+| 56 | `TestM5CountedBatchesApplyTheEvidenceLint` | `m5stage_test.go` | 0.14 | 7.86 | 0.11 | no |
+| 57 | `TestGuardedM3RefusesBeforeEntry` | `guardedrun_test.go` | 1.15 | 7.59 | 0.73 | no |
+| 58 | `TestM5UnmappedExcludedRowIsJudgedAlike` | `m5stage_test.go` | 0.16 | 7.49 | 0.17 | no |
+| 59 | `TestSandbox7RecordFlows` | `policytext_test.go` | 4.37 | 7.39 | 4.17 | no |
+| 60 | `TestBudgetGateClearsOverrides` | `gates_test.go` | 4.51 | 7.35 | 1.26 | no |
+| 61 | `TestM3S22EntryRefusalProblem` | `m3s22webapp5_test.go` | 0.14 | 7.17 | 0.04 | no |
+| 62 | `TestS32RunnerSecretScanFailsALeakedKey` | `s32run_test.go` | 2.08 | 7.11 | 2.38 | no |
+| 63 | `TestPublishReleaseKind` | `publishcmd_test.go` | 3.24 | 6.92 | 2.99 | no |
+| 64 | `TestLanediagRunsEachDiagnosisUnderLanerun` | `lanediag_test.go` | 3.39 | 6.65 | 2.46 | no |
+| 65 | `TestHoldTreeOwnsAnImmediateGrandchild` | `tree_windows_test.go` | 5.86 | 6.43 | 5.81 | no |
+| 66 | `TestEntryGolden` | `entry_test.go` | 0.43 | 6.36 | 0.84 | no |
+| 67 | `TestM5MilestoneAppliesTheEvidenceLint` | `m5stage_test.go` | 0.06 | 5.90 | 0.06 | no |
+| 68 | `TestLanediagNumbersAttemptsAndKeepsItsBound` | `lanediag_test.go` | 2.84 | 5.69 | 3.77 | no |
+| 69 | `TestAckProbeJoinsTheSender` | `ackprobe_test.go` | 4.20 | 5.55 | 4.82 | no |
+| 70 | `TestEvidenceRecordsHeaderOutputAndDigest` | `evidence_test.go` | 5.66 | 5.31 | 1.58 | no |
+| 71 | `TestM3S20CloseProtocol` | `m3close_test.go` | 0.10 | 5.31 | 0.11 | no |
+| 72 | `TestM4EntryRefusesScoredRunBeforeM3Closes` | `m4entry_test.go` | 0.06 | 5.28 | 0.05 | no |
+| 73 | `TestM3S21CloseProtocol` | `m3s21close_test.go` | 0.19 | 5.25 | 0.09 | no |
+| 74 | `TestEntryUsage` | `entry_test.go` | 0.23 | 5.01 | 0.21 | no |
+| 75 | `TestM3S22MilestoneNamesOpenSteps` | `m3s22close_test.go` | 0.54 | 4.91 | 0.14 | no |
+| 76 | `TestPolicyTextGolden` | `policytext_test.go` | 3.29 | 4.91 | 2.95 | no |
+| 77 | `TestLanediagRunsOnTheGatesEnvironment` | `lanediag_test.go` | 1.85 | 4.27 | 2.53 | no |
+| 78 | `TestEvidenceKeepGoingRecordsEveryGate` | `evidence_test.go` | 2.68 | 4.26 | 1.47 | no |
+| 79 | `TestEvidenceChildrenRunWithCI` | `evidence_test.go` | 2.94 | 4.13 | 1.44 | no |
+| 80 | `TestM5RecordsRefuseCountedWhileDHS48Open` | `m5stage_test.go` | 0.06 | 4.13 | 0.09 | no |
+| 81 | `TestLanerunKillsTheWholeTreeBeforeReleasingTheLock` | `lanerun_test.go` | 3.51 | 4.01 | 3.81 | no |
+| 82 | `TestPolicyTextRefusals` | `policytext_test.go` | 1.47 | 3.24 | 1.57 | no |
+| 83 | `TestM5EntryInfersBuiltFromOpenRecords` | `m5stage_test.go` | 0.05 | 2.72 | 0.04 | no |
+| 84 | `TestLanerunFailsWhenItsLogCannotBeWritten` | `lanerun_test.go` | 2.47 | 2.60 | 2.34 | no |
+| 85 | `TestM5EntryDHS59NeedsDHS58ClosedByClose` | `m5stage_test.go` | 0.05 | 2.58 | 0.06 | no |
+| 86 | `TestM3StageEntryGolden` | `m3entry_test.go` | 0.24 | 2.50 | 0.27 | no |
+| 87 | `TestM3S22ClosureLineFollowsRecord` | `m3s22close_test.go` | 0.20 | 2.39 | 0.10 | no |
+| 88 | `TestS32LoggingProxyPreflight` | `s32run_test.go` | 0.14 | 2.36 | 0.39 | no |
+| 89 | `TestLanerunGivesUpABusyLockAtTheWait` | `lanerun_test.go` | 2.03 | 2.28 | 2.02 | no |
+| 90 | `TestM4ScenarioGatesRefuseBeforeM3Closes` | `m4entry_test.go` | 0.02 | 2.25 | 0.03 | no |
+| 91 | `TestScenariosRefusesDirtyTree` | `scenariorun_test.go` | 0.79 | 2.06 | 0.76 | no |
+| 92 | `TestCloseCommandDHS48` | `s48close_test.go` | 0.02 | 2.04 | 0.20 | no |
+| 93 | `TestNothingPublished` | `release_test.go` | 0.87 | 2.02 | 0.85 | no |
+| 94 | `TestM3EntryUsage` | `m3entry_test.go` | 0.06 | 1.83 | 0.02 | no |
+| 95 | `TestS17InputsLoadBeforeFirstReader` | `s17inputs_test.go` | 0.47 | 1.74 | 0.34 | no |
+| 96 | `TestLanediagCountsAPropagatedExit122` | `lanediag_test.go` | 1.05 | 1.73 | 0.97 | no |
+| 97 | `TestM3RecordsRefusedBeforeEntry` | `m3entry_test.go` | 0.18 | 1.73 | 0.06 | no |
+| 98 | `TestS48RunnerRecordsCleanVMPreflightFailure` | `s48run_test.go` | 0.03 | 1.42 | 0.12 | no |
+| 99 | `TestEvidenceRefusesDirtyTree` | `evidence_test.go` | 2.20 | 1.34 | 0.87 | no |
+| 100 | `TestRCPreflightCleanVM` | `rcpreflight_test.go` | 0.04 | 1.28 | 0.05 | no |
+| 101 | `TestScenarioGatesStopWhenSignedOut` | `scenariorun_test.go` | 0.02 | 1.26 | 0.03 | no |
+| 102 | `TestReplayCheckRunsTheRehearsalKeyless` | `replaycheck_test.go` | 0.53 | 1.23 | 0.66 | no |
+| 103 | `TestSelfGateFailsWithoutModule` | `modules_gate_test.go` | 0.22 | 1.23 | 0.30 | no |
+| 104 | `TestM3S22Step12LiveRecord` | `m3s22step12_test.go` | 0.04 | 1.22 | 0.01 | no |
+| 105 | `TestS32Util4RecordsTheMacOSHalf` | `s32run_test.go` | 0.01 | 1.17 | 0.02 | no |
+| 106 | `TestRCPreflight` | `rcpreflight_test.go` | 0.19 | 1.16 | 0.06 | no |
+| 107 | `TestModcheckCommandPassesOnRepository` | `modcheckcmd_test.go` | 0.07 | 1.14 | 0.04 | no |
+| 108 | `TestM3S22Boot1RunFiles` | `m3s22boot1_test.go` | 0.09 | 1.13 | 0.05 | no |
+| 109 | `TestLanerunSetsUpTheLockInAFreshDirectory` | `lanerun_test.go` | 0.44 | 1.11 | 0.50 | no |
+| 110 | `TestTestGateGivesEachPackage30Minutes` | `gates_test.go` | 0.23 | 1.10 | 0.06 | no |
+| 111 | `TestS17CopilotLegKept` | `stageclose_test.go` | 0.29 | 1.04 | 0.16 | no |
+| 112 | `TestScenarioIndexGateFailsWithoutIndex` | `scenarios_test.go` | 0.32 | 1.01 | 0.25 | no |
+| 113 | `TestTraceGateFailsWithoutTool` | `gates_test.go` | 0.47 | 1.01 | 0.18 | no |
+| 114 | `TestGuardedInputsResolveTheCommittedEditorWithoutAHostInstall` | `guardedrun_test.go` | 0.01 | 0.99 | 0.05 | no |
+| 115 | `TestM4EntryCitesClosureCommits` | `m4entry_test.go` | 0.01 | 0.98 | 0.03 | no |
+| 116 | `TestM3CloseAfterStatusLineCloses` | `m3close_test.go` | 0.18 | 0.95 | 0.20 | no |
+| 117 | `TestPublishCommands` | `publishcmd_test.go` | 0.79 | 0.94 | 0.84 | no |
+| 118 | `TestS32RunnerEntryRefusesBeforeAnyScenario` | `s32run_test.go` | 0.07 | 0.92 | 0.06 | no |
+| 119 | `TestThroughVetStillFailsOnGofmt` | `through_test.go` | 0.56 | 0.92 | 0.39 | no |
+| 120 | `TestTraceTestsSubcommand` | `tracetests_test.go` | 0.06 | 0.90 | 0.13 | no |
+| 121 | `TestRCPreflightTempDirCleanup` | `rcpreflight_test.go` | 0.02 | 0.86 | 0.04 | no |
+| 122 | `TestStageClosureExitCodes` | `stageclose_test.go` | 0.30 | 0.84 | 0.09 | no |
+| 123 | `TestRehearseWithoutDshModuleFails` | `rehearse_test.go` | 0.25 | 0.83 | 0.35 | no |
+| 124 | `TestStageClosureS18ExitCodes` | `stageclose_test.go` | 0.33 | 0.83 | 0.19 | no |
+| 125 | `TestStageClosureS17ExitCodes` | `stageclose_test.go` | 0.19 | 0.81 | 0.08 | no |
+| 126 | `TestScenarioIndexGateNamesUnindexedScenario` | `scenarios_test.go` | 0.43 | 0.78 | 0.40 | no |
+| 127 | `TestM3EntryStatusOnlyGolden` | `m3entry_test.go` | 0.09 | 0.74 | 0.05 | no |
+| 128 | `TestRehearseRefusesConfigWithDist` | `rehearse_test.go` | 0.96 | 0.73 | 0.41 | no |
+| 129 | `TestAckProbeRecordsAndReadsBack` | `ackprobe_test.go` | 0.38 | 0.72 | 0.31 | no |
+| 130 | `TestExecRunner` | `scenariorun_test.go` | 0.33 | 0.72 | 0.14 | no |
+| 131 | `TestStageClosureS17Golden` | `stageclose_test.go` | 0.16 | 0.71 | 0.10 | no |
+| 132 | `TestGuardedBatch357KeychainPreflightAndSecretScan` | `guardedrun_test.go` | 0.07 | 0.70 | 0.02 | no |
+| 133 | `TestS48RunnerRecordsCandidateAndReferenceRunner` | `s48run_test.go` | 0.01 | 0.63 | 0.09 | no |
+| 134 | `TestM5EvidenceLint` | `m5stage_test.go` | 0.03 | 0.61 | 0.01 | no |
+| 135 | `TestPreflightSubcommand` | `scenarios_test.go` | 0.72 | 0.59 | 0.65 | no |
+| 136 | `TestLanediagCountsASupervisorExit122OncePerRun` | `lanediag_test.go` | 0.02 | 0.58 | 0.01 | no |
+| 137 | `TestEntryLiveAgreesWithRecords` | `entry_test.go` | 0.08 | 0.57 | 0.06 | no |
+| 138 | `TestStageClosureS18Golden` | `stageclose_test.go` | 0.43 | 0.56 | 1.08 | no |
+| 139 | `TestGuardedBuildInstallsTheEditorScript` | `guardedrun_test.go` | 0.00 | 0.53 | 0.01 | no |
+| 140 | `TestInputsGitHubEnvKeepsRunnerOverrides` | `s17inputs_test.go` | 0.07 | 0.53 | 0.06 | no |
+| 141 | `TestRCPreflightRunsInstalledCandidate` | `rcpreflight_test.go` | 0.01 | 0.52 | 0.01 | no |
+| 142 | `TestStageClosureGolden` | `stageclose_test.go` | 0.27 | 0.51 | 0.07 | no |
+| 143 | `TestS39RunnerRecordsPreflightFailure` | `s39run_test.go` | 0.01 | 0.50 | 0.10 | no |
+| 144 | `TestGuardedRowNamesLegsNotRun` | `guardedrun_test.go` | 0.01 | 0.49 | 0.01 | no |
+| 145 | `TestModcheckCommandNamesUnjustifiedCloudModule` | `modcheckcmd_test.go` | 0.03 | 0.48 | 0.02 | no |
+| 146 | `TestS48ChatRowsRunOnlyTheReleaseCandidate` | `s48candidate_test.go` | 0.01 | 0.46 | 0.02 | no |
+| 147 | `TestCCompilerPreflightNamesMissingCompiler` | `gates_test.go` | 0.55 | 0.45 | 0.25 | no |
+| 148 | `TestS32RunnerMissingOwnerKeyFailsTheRow` | `s32run_test.go` | 0.01 | 0.44 | 0.02 | no |
+| 149 | `TestGuardedM4EntryReadsTheStep` | `guardedrun_test.go` | 0.03 | 0.43 | 0.04 | no |
+| 150 | `TestGuardedRows` | `guardedrun_test.go` | 0.01 | 0.43 | 0.01 | no |
+| 151 | `TestGuardedStorage2RefusesReplayInputs` | `guarded_storage2_test.go` | 0.10 | 0.38 | 0.02 | no |
+| 152 | `TestM4EntryUsage` | `m4entry_test.go` | 0.00 | 0.36 | 0.00 | no |
+| 153 | `TestLaneLockBusyGivesUpAtTheWait` | `lanelock_test.go` | 0.31 | 0.35 | 0.37 | no |
+| 154 | `TestSnapshotVersion` | `rehearse_test.go` | 0.07 | 0.34 | 0.13 | no |
+| 155 | `TestAckProbeReleasesAnOpenConnection` | `ackprobe_test.go` | 0.30 | 0.33 | 0.30 | no |
+| 156 | `TestVetBaselineRoundTrip` | `vetbaseline_test.go` | 0.06 | 0.32 | 0.07 | no |
+| 157 | `TestS32ChromeFloorIsTheBrowserFloor` | `s32run_test.go` | 0.01 | 0.29 | 0.02 | no |
+| 158 | `TestM5ReadyReportsBuiltNotDone` | `m5stage_test.go` | 0.00 | 0.27 | 0.00 | no |
+| 159 | `TestM3S22Webapp5LiveRows` | `m3s22webapp5_test.go` | 0.09 | 0.26 | 0.01 | no |
+| 160 | `TestFloorErrorsNameBothVersions` | `toolchain_test.go` | 0.09 | 0.25 | 0.08 | no |
+| 161 | `TestM5RecordsAndReadyOnSkeletons` | `m5stage_test.go` | 0.02 | 0.25 | 0.02 | no |
+| 162 | `TestSandbox7RecordReadsTheScenarioDetailReport` | `policytext_test.go` | 0.00 | 0.24 | 0.00 | no |
+| 163 | `TestRecordsCreated` | `stageclose_test.go` | 0.15 | 0.23 | 0.13 | no |
+| 164 | `TestS18JobRunsVariantsThroughVariantRun` | `scenariorun_test.go` | 0.02 | 0.20 | 0.00 | no |
+| 165 | `TestInputsFilesNameNoModelKey` | `s17inputs_test.go` | 0.03 | 0.15 | 0.01 | no |
+| 166 | `TestS17JobIsDispatchOnly` | `s17inputs_test.go` | 0.00 | 0.14 | 0.00 | no |
+| 167 | `TestReadChecksumsRejectsMalformedLines` | `rehearse_test.go` | 0.12 | 0.11 | 0.08 | no |
+| 168 | `TestSelfGateSetsItsVariableForItsGoTestOnly` | `selfgate_test.go` | 0.02 | 0.10 | 0.02 | no |
+| 169 | `TestGoReleaserDshConfig` | `rehearse_test.go` | 0.02 | 0.09 | 0.08 | no |
+| 170 | `TestLaneLockSetsItselfUpInAFreshDirectory` | `lanelock_test.go` | 0.00 | 0.09 | 0.02 | no |
+| 171 | `TestS18EveryVariantHasARow` | `stageclose_test.go` | 0.10 | 0.09 | 0.04 | no |
+| 172 | `TestRehearsalBinary` | `scenariorun_test.go` | 0.03 | 0.08 | 0.03 | no |
+| 173 | `TestStageClosureUsage` | `stageclose_test.go` | 0.01 | 0.08 | 0.01 | no |
+| 174 | `TestLanerunLockSetUpFailureStartsNothing` | `lanerun_test.go` | 0.02 | 0.07 | 0.03 | no |
+| 175 | `TestM3EntryLiveAgreesWithRecords` | `m3entry_test.go` | 0.10 | 0.06 | 0.02 | no |
+| 176 | `TestM5EntryWaitsForDHS48` | `m5stage_test.go` | 0.02 | 0.06 | 0.03 | no |
+| 177 | `TestScenariosSubcommandUsage` | `scenariorun_test.go` | 0.06 | 0.06 | 0.06 | no |
+| 178 | `TestGuardedPreflightGatesStorage1` | `guardedrun_test.go` | 0.05 | 0.05 | 0.08 | no |
+| 179 | `TestLaneLockSetUpErrorsAreNotRetried` | `lanelock_test.go` | 0.00 | 0.05 | 0.00 | no |
+| 180 | `TestS48RecordShellRowsAndChecklist` | `s48run_test.go` | 0.00 | 0.05 | 0.00 | no |
+| 181 | `TestM3S22ClosureLiveRecord` | `m3s22close_test.go` | 0.01 SKIP | 0.03 SKIP | 0.01 SKIP | no; skips: Stage 5.12 open |
+| 182 | `TestS39AcceptanceCommandSelectsRows` | `s39run_test.go` | 0.00 | 0.03 | 0.00 | no |
+| 183 | `TestS39WorkflowRows` | `s39run_test.go` | 0.00 | 0.03 | 0.00 | no |
+| 184 | `TestGuardedScenariosFindTheDriverOnPath` | `guardedrun_test.go` | 0.00 | 0.02 | 0.00 | no |
+| 185 | `TestM3ReadyBuiltLiveRecordS21` | `m3s21close_test.go` | 0.00 | 0.02 | 0.00 | no |
+| 186 | `TestM3S22Boot1LiveRows` | `m3s22boot1_test.go` | 0.05 | 0.02 | 0.01 | no |
+| 187 | `TestSubcommandUsageErrors` | `scenarios_test.go` | 0.00 | 0.02 | 0.00 | no |
+| 188 | `TestGuardedBatch279PreflightAndACL` | `guardedrun_test.go` | 0.01 | 0.01 | 0.01 | no |
+| 189 | `TestGuardedBatch283PreflightAndRemoteListing` | `guardedrun_test.go` | 0.00 | 0.01 | 0.00 | no |
+| 190 | `TestHarnessJobRunsTheGateOnTwoSystems` | `scenarios_test.go` | 0.01 | 0.01 | 0.01 | no |
+| 191 | `TestM3ReadyBuiltLiveRecordS20` | `m3close_test.go` | 0.00 | 0.01 | 0.00 | no |
+| 192 | `TestPolicyTextFixtureRecordIsProduced` | `policytext_test.go` | 0.00 | 0.01 | 0.00 | no |
+| 193 | `TestRecordLiveS17` | `stageclose_test.go` | 0.00 | 0.01 | 0.02 | no |
+| 194 | `TestRecordLiveS18` | `stageclose_test.go` | 0.01 | 0.01 | 0.01 | no |
+| 195 | `TestRecordsLive` | `stageclose_test.go` | 0.01 | 0.01 | 0.01 | no |
+| 196 | `TestRequireSubcommand` | `scenarios_test.go` | 0.01 | 0.01 | 0.01 | no |
+| 197 | `TestS17JobIsKeylessAndSelfHosted` | `scenarios_test.go` | 0.04 | 0.01 | 0.01 | no |
+| 198 | `TestS32ServiceProbe` | `s32run_test.go` | 0.01 | 0.01 | 0.01 | no |
+| 199 | `TestThroughRefusedWithEvidence` | `through_test.go` | 0.00 | 0.01 | 0.00 | no |
+| 200 | `TestThroughUnknownGateExits2` | `through_test.go` | 0.00 | 0.01 | 0.00 | no |
+| 201 | `TestAcceptanceIndexLiveM2Keys` | `stageclose_test.go` | 0.00 | 0.00 | 0.00 | no |
+| 202 | `TestAckProbeHelperProcess` | `ackprobe_test.go` | 0.00 | 0.00 | 0.00 | no |
+| 203 | `TestAckProbeUsage` | `ackprobe_test.go` | 0.00 | 0.00 | 0.00 | no |
+| 204 | `TestBudgetEnv` | `gates_test.go` | 0.00 | 0.00 | 0.00 | no |
+| 205 | `TestBudgetEnvMeasuresOnTheRunnerTemp` | `gates_test.go` | 0.00 | 0.00 | 0.00 | no |
+| 206 | `TestCgoPackagesNamesThePackage` | `gates_test.go` | 0.00 | 0.00 | 0.00 | no |
+| 207 | `TestCheckFloorEdges` | `coverage_test.go` | 0.00 | 0.00 | 0.00 | no |
+| 208 | `TestCloudPackagesNamesVendorPaths` | `gates_test.go` | 0.00 | 0.00 | 0.00 | no |
+| 209 | `TestCoverageDebt` | `coverage_test.go` | 0.00 | 0.00 | 0.00 | no |
+| 210 | `TestCoverageDebtEntriesArePinsUnderTheFloor` | `coverage_test.go` | 0.00 | 0.00 | 0.00 | no |
+| 211 | `TestCoverageDebtPerPlatform` | `coverage_test.go` | 0.00 | 0.00 | 0.00 | no |
+| 212 | `TestCoverageDeduplicatesAcrossPackagesAndKeepsEachPackage` | `coverage_test.go` | 0.00 | 0.00 | 0.00 | no |
+| 213 | `TestCoverageFloorOverMergedProfiles` | `coverage_test.go` | 0.00 | 0.00 | 0.00 | no |
+| 214 | `TestCoverageMergesChildProcesses` | `gates_test.go` | 0.00 SKIP | 0.00 SKIP | 25.78 | Stage 1.4 |
+| 215 | `TestCrossCompileBuildsSixTargets` | `gates_test.go` | 0.00 SKIP | 0.00 SKIP | 141.48 | Stage 1.4 |
+| 216 | `TestCrossCompileEnvironments` | `gates_test.go` | 0.00 | 0.00 | 0.00 | no |
+| 217 | `TestCrossCompileRejectsAHiddenCgoDependency` | `gates_test.go` | 0.00 SKIP | 0.00 SKIP | 9.65 | Stage 1.4 |
+| 218 | `TestEntryNamesEveryMissingInput` | `entry_test.go` | 0.00 | 0.00 | 0.00 | no |
+| 219 | `TestFileURL` | `linters_test.go` | 0.00 | 0.00 | 0.00 | no |
+| 220 | `TestGateListIsFixed` | `runner_test.go` | 0.00 | 0.00 | 0.00 | no |
+| 221 | `TestGatesThroughIsAPrefixOfTheFixedList` | `through_test.go` | 0.00 | 0.00 | 0.00 | no |
+| 222 | `TestGofmtSkipsTestdataAndNestedModules` | `gates_test.go` | 0.00 | 0.00 | 0.00 | no |
+| 223 | `TestGuardedBatch439RequiresUISET4OnWSLOnly` | `guardedrun_test.go` | 0.00 | 0.00 | 0.00 | no |
+| 224 | `TestGuardedBatch467StandardUserCleanMachine` | `guardedrun_test.go` | 0.00 | 0.00 | 0.00 | no |
+| 225 | `TestGuardedBatchRowsExcludeMacOS` | `guardedrun_test.go` | 0.00 | 0.00 | 0.00 | no |
+| 226 | `TestGuardedBatchUsage` | `guardedrun_test.go` | 0.00 | 0.00 | 0.00 | no |
+| 227 | `TestGuardedEntryGateReadsStory` | `guardedrun_test.go` | 0.00 | 0.00 | 0.00 | no |
+| 228 | `TestGuardedEvidenceLines` | `guardedrun_test.go` | 0.00 | 0.00 | 0.00 | no |
+| 229 | `TestGuardedUsage` | `guardedrun_test.go` | 0.00 | 0.00 | 0.00 | no |
+| 230 | `TestLanediagEnvHelperProcess` | `lanediag_test.go` | 0.00 SKIP | 0.00 SKIP | 0.00 SKIP | no; skips as a helper process |
+| 231 | `TestLanediagMergesBothLanerunLogs` | `lanediag_test.go` | 0.00 | 0.00 | 0.00 | no |
+| 232 | `TestLanediagRunsAWSLDiagnosisUnderBothLanerun` | `lanediag_test.go` | 0.00 SKIP | 0.00 SKIP | 0.00 SKIP | no; skips: runs on the WSL lane |
+| 233 | `TestLanediagWSLDiagnosisCommand` | `lanediag_test.go` | 0.00 | 0.00 | 0.00 | no |
+| 234 | `TestLanediagWSLDiagnosisNeedsBothLogs` | `lanediag_test.go` | 0.00 | 0.00 | 0.00 | no |
+| 235 | `TestLanerunHelperProcess` | `lanerun_test.go` | 0.00 SKIP | 0.00 SKIP | 0.00 SKIP | no; skips as a helper process |
+| 236 | `TestLayerTaggedTestsAreExcludedFromDefaultGate` | `gates_test.go` | 0.00 SKIP | 0.00 SKIP | 16.96 | Stage 1.4 |
+| 237 | `TestM3ReadyBuiltLiveRecordS19` | `m3close_test.go` | 0.00 | 0.00 | 0.00 | no |
+| 238 | `TestM3S20RecordOracleOverFixture` | `m3close_test.go` | 0.00 | 0.00 | 0.00 | no |
+| 239 | `TestM3S22Boot1RowOracle` | `m3s22boot1_test.go` | 0.00 | 0.00 | 0.00 | no |
+| 240 | `TestM3S22Step12RowOracle` | `m3s22step12_test.go` | 0.00 | 0.00 | 0.00 | no |
+| 241 | `TestM3S22Webapp5RowOracle` | `m3s22webapp5_test.go` | 0.00 | 0.00 | 0.00 | no |
+| 242 | `TestM5StoryEntryIsDHS48Closed` | `m5stage_test.go` | 0.00 | 0.00 | 0.00 | no |
+| 243 | `TestModelKeyRefsFindsSeededKeys` | `scenarios_test.go` | 0.00 | 0.00 | 0.00 | no |
+| 244 | `TestModulesGateNamesRM4` | `modules_gate_test.go` | 0.00 SKIP | 0.00 SKIP | 23.68 | Stage 1.4 |
+| 245 | `TestModulesGatePassesOnRepository` | `modules_gate_test.go` | 0.00 SKIP | 0.00 SKIP | 418.70 | Stage 1.4 |
+| 246 | `TestNoExemptionFileIsHonoured` | `gates_test.go` | 0.00 SKIP | 0.00 SKIP | 17.95 | Stage 1.4 |
+| 247 | `TestOfPackagesKeepsTheListedPackages` | `coverage_test.go` | 0.00 | 0.00 | 0.00 | no |
+| 248 | `TestParsePackageResultsTakesTheSeedAndTimeoutOfEachPackage` | `lanediag_test.go` | 0.00 | 0.00 | 0.00 | no |
+| 249 | `TestParseProfileRejectsGarbage` | `coverage_test.go` | 0.00 | 0.00 | 0.00 | no |
+| 250 | `TestParseVetOutput` | `vetbaseline_test.go` | 0.00 | 0.00 | 0.00 | no |
+| 251 | `TestPhasesOrderDHS17` | `scenariorun_test.go` | 0.00 | 0.00 | 0.00 | no |
+| 252 | `TestPhasesOrderDHS18` | `scenariorun_test.go` | 0.00 | 0.00 | 0.00 | no |
+| 253 | `TestProbeEnvRemovesCredentials` | `scenariorun_test.go` | 0.00 | 0.00 | 0.00 | no |
+| 254 | `TestRaceUnavailableFailsTheTestGate` | `gates_test.go` | 0.00 | 0.00 | 0.00 | no |
+| 255 | `TestRecordedLegs` | `scenariorun_test.go` | 0.00 | 0.00 | 0.00 | no |
+| 256 | `TestRehearseReplaySeam` | `rehearse_test.go` | 0.00 | 0.00 | 0.00 | no |
+| 257 | `TestRehearseSnapshotSixArchives` | `rehearse_test.go` | 0.00 SKIP | 0.00 SKIP | 32.11 | Stage 1.4 |
+| 258 | `TestRequireDHS17Golden` | `scenarios_test.go` | 0.00 | 0.00 | 0.00 | no |
+| 259 | `TestRequireM5Unauthored` | `scenarios_test.go` | 0.00 | 0.00 | 0.00 | no |
+| 260 | `TestRequireSelfGateSkipsOutsideTheSelfGate` | `selfgate_test.go` | 0.00 | 0.00 | 0.00 | no |
+| 261 | `TestRunDoesNotStartAGateAfterCancellation` | `runner_test.go` | 0.00 | 0.00 | 0.00 | no |
+| 262 | `TestRunKeepGoingPassesLikeRun` | `runner_test.go` | 0.00 | 0.00 | 0.00 | no |
+| 263 | `TestRunKeepGoingRunsEveryGateAfterAFailure` | `runner_test.go` | 0.00 | 0.00 | 0.00 | no |
+| 264 | `TestRunKeepGoingStopsWhenCancelled` | `runner_test.go` | 0.00 | 0.00 | 0.00 | no |
+| 265 | `TestRunPassesEveryGateInOrder` | `runner_test.go` | 0.00 | 0.00 | 0.00 | no |
+| 266 | `TestRunStopsAtFirstFailingGate` | `runner_test.go` | 0.00 | 0.00 | 0.00 | no |
+| 267 | `TestS32SystemProxyPreflight` | `s32run_test.go` | 0.00 | 0.00 | 0.00 | no |
+| 268 | `TestS32WorkflowRows` | `s32run_test.go` | 0.00 | 0.00 | 0.00 | no |
+| 269 | `TestS39CleanVMTargetBesideControllerGo` | `s39run_test.go` | 0.00 | 0.00 | 0.01 | no |
+| 270 | `TestS39RecordShapeAndRows` | `s39run_test.go` | 0.00 | 0.00 | 0.00 | no |
+| 271 | `TestS48AcceptanceCommandSelectsChatRows` | `s48run_test.go` | 0.00 | 0.00 | 0.00 | no |
+| 272 | `TestS48AcceptanceCommandSelectsStep` | `s48run_test.go` | 0.00 | 0.00 | 0.01 | no |
+| 273 | `TestS48IdentityComesFromThePassingCheck` | `s48run_test.go` | 0.00 | 0.00 | 0.00 | no |
+| 274 | `TestS48RecordHasChatRunnerRows` | `s48run_test.go` | 0.00 | 0.00 | 0.00 | no |
+| 275 | `TestS48RowResult` | `s48run_test.go` | 0.00 | 0.00 | 0.00 | no |
+| 276 | `TestS48RunnerAdmitsItsOwnStageRequirement` | `s48run_test.go` | 0.00 SKIP | 0.00 SKIP | 2.82 | Stage 1.4 |
+| 277 | `TestS48RunnerRecordsPreflightFailure` | `s48run_test.go` | 0.00 | 0.00 | 0.00 | no |
+| 278 | `TestScenarioGatesRunThePlan` | `scenariorun_test.go` | 0.00 SKIP | 0.00 SKIP | 3.94 | Stage 1.4 |
+| 279 | `TestScenarioGatesS17OrderAndRecordedLeg` | `scenariorun_test.go` | 0.00 SKIP | 0.00 SKIP | 5.66 | Stage 1.4 |
+| 280 | `TestScenarioVerdict` | `scenariorun_test.go` | 0.00 | 0.00 | 0.00 | no |
+| 281 | `TestSeededViolationFailsNamedGate` | `gates_test.go` | 0.00 SKIP | 0.00 SKIP | 59.67 | Stage 1.4 |
+| 282 | `TestSynctestTimerFinishesWithoutRealWaiting` | `virtualtime_test.go` | 0.00 | 0.00 | 0.00 | no |
+| 283 | `TestTestGatePrintsPassingPackageDurations` | `gates_test.go` | 0.00 | 0.00 | 0.00 | no |
+| 284 | `TestTraceGateRunsTraceTests` | `tracetests_test.go` | 0.00 SKIP | 0.00 SKIP | 3.87 | Stage 1.4 |
+| 285 | `TestVariantRunS18Handoff` | `scenariorun_test.go` | 0.00 SKIP | 0.00 SKIP | 9.18 | Stage 1.4 |
+| 286 | `TestVariantRunUsage` | `scenariorun_test.go` | 0.00 | 0.00 | 0.00 | no |
+| 287 | `TestVetBaselineCheck` | `vetbaseline_test.go` | 0.00 | 0.00 | 0.00 | no |
+| 288 | `TestVetBaselineShrinkNeverGrows` | `vetbaseline_test.go` | 0.00 | 0.00 | 0.00 | no |
+| 289 | `TestVetGateHonoursTheBaselineOnlyForKnownFindings` | `vetbaseline_test.go` | 0.00 SKIP | 0.00 SKIP | 24.41 | Stage 1.4 |
+
+#### Scenarios on the final evidence commit
+
+These run on the final evidence commit Forge pushes from this head, each once, outside the iteration:
+
+| Scenario | Command | Threshold | Result |
+| --- | --- | --- | --- |
+| Plain go test fits the per-iteration limit | 2 (P-52), fresh clean worktree, unset | exit 0, root `ok` at most 1200 s | pending |
+| Guarded tests run under the self gate | 4b, then 4a, with the 18 names above | 18 `--- PASS`, no `--- SKIP`; unset: 18 `--- SKIP` naming `DSH_GATE_SELF` | pending; 4a met on this head's tree (above) |
+| The self gate fits its own bound | 3 with `-timeout 110m`, fresh clean worktree | exit 0, no `panic: test timed out`, root `ok` at most 4400 s | pending |
+| Lanes (P-1, P-38) | `win.ps1` and `wsl.sh` | records added byte for byte under `docs/stories/harness-DSH-M1/evidence/runs/` in a commit that adds nothing else | pending |
 
 A failure in code this stage does not touch, recorded and not investigated (open question):
 
-- Command 1 at `0ae24709`: `--- FAIL: TestLanediagKeepsAnOrderDependentDeadlockOwn (104.42s)`.
-- Its log line (`s39-0ae2470-plain-json.log`, line 634 and on) reads `lanediag_test.go:927: seed 1: class file: ...
-  run not-load-interrupted`. It wants `class github.com/smartpcr/agent-plugin/src/m/p load` and run `load-interrupted`.
-- The test classes a diagnosis by the machine's load, and the machine was heavily loaded. Scenario 1 needs command 2 to
-  exit 0 on the final evidence commit, so this stays open until that run.
+- `--- FAIL: TestLanediagKeepsAnOrderDependentDeadlockOwn` in run B's command 1 (104.42 s), run B's command 2 (50.91 s)
+  and run A's command 2 (108.73 s). It passed in run A's command 1 and run C's command 2.
+- Each failure reads `lanediag_test.go:927: seed 1: class file: ... run not-load-interrupted`, where the test wants
+  `class github.com/smartpcr/agent-plugin/src/m/p load` and run `load-interrupted`.
+- `lanediag_test.go` is outside this stage's diff. Scenario 1 needs command 2 to exit 0 on the final evidence commit, so
+  this stays open until that run.
 
 ## ClosureRecord

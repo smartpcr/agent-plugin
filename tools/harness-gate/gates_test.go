@@ -686,7 +686,6 @@ func TestCrossCompileRejectsAHiddenCgoDependency(t *testing.T) {
 //
 //dsh:test DH-T-AWSSDK-1
 func TestCrossCompileRejectsACloudImportBehindNotCgo(t *testing.T) {
-	requireSelfGate(t)
 	cfg := newTestConfig(t, scratch(t, "cross-cloud"))
 	cfg.CrossOut = t.TempDir()
 	var out bytes.Buffer

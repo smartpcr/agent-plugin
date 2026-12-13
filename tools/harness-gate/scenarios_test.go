@@ -22,6 +22,7 @@ import (
 // file written by Stage 11.4); "go vet -tags scenario" compiles the scenario
 // files; and the default test run of the gate (-tags=) lists no scenario test.
 func TestAuthoredScenariosAreIndexedAndCompileButDoNotRun(t *testing.T) {
+	requireSelfGate(t)
 	cfg := newTestConfig(t, filepath.Join("..", ".."))
 	var out bytes.Buffer
 	if err := cfg.scenarioIndexGate(context.Background(), &out); err != nil {
