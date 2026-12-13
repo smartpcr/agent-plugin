@@ -165,7 +165,8 @@ func noVendorSignIn(s Surface) []string {
 // does not pass through tools.Define, tools.Dynamic or their closures: the
 // graph has one node for each, holding every body any declaration hands it, so
 // a path through it would join a declaring caller to every other tool's body;
-// each body is a root of its own instead.
+// each body is a root of its own instead. A package's initialiser is never a
+// root: it runs at startup, not on a model turn.
 func noModelPathToApply(s Surface) []string {
 	wraps := func(fn string) bool {
 		return fn == ToolDefine || fn == ToolDynamic || strings.HasPrefix(fn, ToolDefine+"$") || strings.HasPrefix(fn, ToolDynamic+"$")
@@ -189,7 +190,7 @@ func noModelPathToApply(s Surface) []string {
 	}
 	var roots []string
 	root := func(fn string) {
-		if fn != ConfigApply && !wraps(fn) && reaches[fn] && !slices.Contains(roots, fn) {
+		if fn != ConfigApply && !wraps(fn) && !initialiser(fn) && reaches[fn] && !slices.Contains(roots, fn) {
 			roots = append(roots, fn)
 		}
 	}
@@ -235,6 +236,15 @@ func modelReachable(pkg string) bool {
 	}
 	last := pkg[strings.LastIndex(pkg, "/")+1:]
 	return last == "tool" || last == "tools"
+}
+
+// initialiser reports a package's initialiser, "import/path.init": its package
+// variables and init functions run once at startup, on no model turn, so it is
+// not a root (a tool body it declares is one through tools.Define); a
+// package-level closure ("import/path.init$1") is a function value a root may
+// still call, and stays on its path.
+func initialiser(sym string) bool {
+	return sym == symbolPackage(sym)+".init"
 }
 
 // symbolPackage returns the import path of "import/path.Func" or

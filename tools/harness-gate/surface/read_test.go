@@ -106,7 +106,7 @@ func TestFileReadsThePlantedFixture(t *testing.T) {
 // whose recursion changes the arguments, keep a verb that fails rule 5 rather
 // than none. So does a write the stores of a literal, a field or a package
 // variable do not show: an element overwritten through a slice, an append or
-// a callee (alias...), a program stored through an address taken of the
+// a callee (alias...), an element stored again on one branch (cond), a program stored through an address taken of the
 // variable or field holding it (escape...).
 func TestFileReadsArgvThroughBoundsAndRecursion(t *testing.T) {
 	f := loadFixture(t, "argv").File()
@@ -116,6 +116,7 @@ func TestFileReadsArgvThroughBoundsAndRecursion(t *testing.T) {
 		{Package: forge + "alias", Program: "gh", Args: []string{"pr", "view"}},
 		{Package: forge + "aliasappend", Program: "gh", Args: []string{"pr", NonConstant}},
 		{Package: forge + "aliascall", Program: "gh", Args: []string{"pr", NonConstant}},
+		{Package: forge + "cond", Program: "gh", Args: []string{"pr", NonConstant}},
 		{Package: forge + "cycle", Program: "gh", Args: []string{NonConstant}},
 		{Package: forge + "cycle", Program: "gh", Args: []string{"pr", "view"}},
 		{Package: forge + "escape", Program: Unresolved, Args: []string{"pr", "merge"}},
@@ -140,7 +141,7 @@ func TestFileReadsArgvThroughBoundsAndRecursion(t *testing.T) {
 		if !strings.HasPrefix(v, "M5 rule 5:") {
 			continue
 		}
-		for _, pkg := range []string{"alias", "aliasappend", "aliascall", "escape", "escapefield"} {
+		for _, pkg := range []string{"alias", "aliasappend", "aliascall", "cond", "escape", "escapefield"} {
 			if strings.Contains(v, forge+pkg+" runs ") {
 				refused[pkg] = true
 			}
@@ -149,8 +150,8 @@ func TestFileReadsArgvThroughBoundsAndRecursion(t *testing.T) {
 			t.Errorf("rule 5 refuses the read %q", v)
 		}
 	}
-	if len(refused) != 5 {
-		t.Errorf("rule 5 refuses %v, want alias, aliasappend, aliascall, escape and escapefield; archcheck:\n%s", refused, out)
+	if len(refused) != 6 {
+		t.Errorf("rule 5 refuses %v, want alias, aliasappend, aliascall, cond, escape and escapefield; archcheck:\n%s", refused, out)
 	}
 }
 

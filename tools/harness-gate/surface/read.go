@@ -566,6 +566,10 @@ func (r *reader) arrayElemsAt(alloc *ssa.Alloc, n, depth int) []ssa.Value {
 			}
 		}
 	}
+	// Stores are counted per element across every IndexAddr of alloc: each
+	// a[i] = v in the source is its own IndexAddr, so an element written on
+	// one branch and initialised on another has one store per address.
+	stored := make([][]ssa.Value, n)
 	for _, ref := range *alloc.Referrers() {
 		ia, ok := ref.(*ssa.IndexAddr)
 		if !ok {
@@ -580,10 +584,16 @@ func (r *reader) arrayElemsAt(alloc *ssa.Alloc, n, depth int) []ssa.Value {
 			return make([]ssa.Value, n)
 		}
 		if i, ok := constant.Int64Val(k.Value); ok && 0 <= i && int(i) < n {
-			elems[i] = nil
-			if len(vals) == 1 && len(whole) == 0 {
-				elems[i] = vals[0]
-			}
+			stored[i] = append(stored[i], vals...)
+		}
+	}
+	for i, vals := range stored {
+		if len(vals) == 0 {
+			continue
+		}
+		elems[i] = nil
+		if len(vals) == 1 && len(whole) == 0 {
+			elems[i] = vals[0]
 		}
 	}
 	for i, w := range r.aliasWritten(alloc, n) {

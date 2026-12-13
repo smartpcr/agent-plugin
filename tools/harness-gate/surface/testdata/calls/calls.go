@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"slices"
 	"sync"
+
+	_ "example.com/calls/startup"
 )
 
 type Service struct{}

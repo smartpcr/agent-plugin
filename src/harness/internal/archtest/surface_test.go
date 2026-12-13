@@ -181,3 +181,35 @@ func TestRule10RootsEveryToolBody(t *testing.T) {
 		}
 	}
 }
+
+// Rule 10 roots no package initialiser: x/featureguide's init reaches Apply
+// only through the import initialisation of boot/profile, once at startup, so
+// it is no violation. The tool body a tools package's init declares, and a
+// package-level closure (init$1) a featureguide function calls, still are.
+func TestRule10SkipsInitialisers(t *testing.T) {
+	m := HarnessModule + "/internal/"
+	s := cleanSurface()
+	s.Calls = append(s.Calls,
+		Call{FeatureGuidePackage + ".init", m + "boot/profile.init"},
+		Call{m + "boot/profile.init", m + "boot/profile.Save"},
+		Call{m + "boot/profile.Save", ConfigApply},
+		Call{m + "connect/web/tools.init", ToolDefine},
+		Call{ToolDefine, m + "delegate/plan.exitBody"},
+		Call{m + "delegate/plan.exitBody", m + "boot/profile.Save"},
+		Call{FeatureGuidePackage + ".Enable", FeatureGuidePackage + ".init$1"},
+		Call{FeatureGuidePackage + ".init$1", ConfigApply},
+	)
+	got := checkSurface(s)["10"]
+	want := []string{
+		m + "delegate/plan reaches config.Service.Apply: " + m + "delegate/plan.exitBody -> " + m + "boot/profile.Save -> " + ConfigApply,
+		FeatureGuidePackage + " reaches config.Service.Apply: " + FeatureGuidePackage + ".Enable -> " + FeatureGuidePackage + ".init$1 -> " + ConfigApply,
+	}
+	if len(got) != len(want) {
+		t.Fatalf("rule 10 = %q, want %d violations", got, len(want))
+	}
+	for i, w := range want {
+		if !strings.HasPrefix(got[i], w) {
+			t.Errorf("rule 10[%d] = %q, want %q", i, got[i], w)
+		}
+	}
+}

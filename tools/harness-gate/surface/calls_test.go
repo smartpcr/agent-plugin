@@ -106,12 +106,21 @@ func TestCallsResolveEveryCallShape(t *testing.T) {
 	if slices.Contains(calls, Call{fixture + ".viaInterface", fixture + ".Other.Apply"}) {
 		t.Error("viaInterface -> Other.Apply: VTA must keep only the types flowing to the interface")
 	}
+	// An import-initialisation edge is dropped; the initialiser's own body
+	// stays, so a path still starts there but never at the importer.
+	startup := fixture + "/startup"
+	if slices.Contains(calls, Call{fixture + ".init", startup + ".init"}) {
+		t.Errorf("edge %s.init -> %s.init: an import initialises once, for no caller", fixture, startup)
+	}
+	if got, want := path(calls, startup+".init", startup+".Store.Apply"), []string{startup + ".init", startup + ".seed", startup + ".Store.Apply"}; !slices.Equal(got, want) {
+		t.Errorf("startup.init: path to Store.Apply = %v, want %v", got, want)
+	}
 	for _, c := range calls {
 		if c.From == c.To {
 			t.Errorf("self-edge %s", c.From)
 		}
 		for _, end := range []string{c.From, c.To} {
-			if p := packageOf(end); p != fixture {
+			if p := packageOf(end); p != fixture && p != startup {
 				t.Errorf("edge %s -> %s leaves the module (%s)", c.From, c.To, p)
 			}
 		}

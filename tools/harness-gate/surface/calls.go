@@ -38,6 +38,9 @@ func (p *Program) Calls() []Call {
 		}
 		external := map[ssa.CallInstruction]bool{}
 		for _, e := range n.Out {
+			if importInit(fn, e.Callee.Func) {
+				continue
+			}
 			if p.inModule(e.Callee.Func) {
 				add(fn, e.Callee.Func)
 			} else if e.Site != nil {
@@ -77,6 +80,19 @@ func (p *Program) Calls() []Call {
 func (p *Program) inModule(fn *ssa.Function) bool {
 	path := packagePath(fn)
 	return path == p.Module || strings.HasPrefix(path, p.Module+"/")
+}
+
+// importInit reports an import-initialisation edge: the synthetic initialiser
+// of one package calling that of a package it imports. The program runs it
+// once at startup, never on behalf of a caller of the importing package, so a
+// path through it would make a tool package reach whatever its imports do
+// while initialising. The initialiser's own edges (package variables, init
+// functions) stay.
+func importInit(from, to *ssa.Function) bool {
+	initialiser := func(fn *ssa.Function) bool {
+		return fn != nil && fn.Parent() == nil && fn.Name() == "init" && fn.Synthetic != ""
+	}
+	return initialiser(from) && initialiser(to) && from.Pkg != to.Pkg
 }
 
 // funcValue is the module function v holds when v is a function, a closure or
