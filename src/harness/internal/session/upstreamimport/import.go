@@ -27,8 +27,9 @@ type Session struct {
 	Upstream int `json:"upstreamEvents"`
 	Events   int `json:"events"`
 	Blobs    int `json:"blobs"`
-	// Parent is the session this one was delegated from, imported before it
-	// from the same root, so the import keeps the link (KeepCreator).
+	// Parent is the session this one was delegated from, stored from the same
+	// root before it (by this run or an earlier one), so the import keeps the
+	// link (KeepCreator).
 	Parent string `json:"parent,omitempty"`
 	// Unlinked is a parent the header names that this import does not store
 	// with it: the link is dropped, as the export importer drops a creator,
@@ -60,13 +61,24 @@ type Plan struct {
 // Result is what Run did (ImportResult).
 type Result struct {
 	Imported []Session `json:"imported"`
+	// Existing are the sessions an earlier import already stored under their
+	// id, left as they are: a rerun resumes an interrupted import, or adds the
+	// sessions a root gained, without refusing the ones it holds.
+	Existing []Session `json:"alreadyImported"`
 	Refusals []Refusal `json:"refusals"`
 }
 
+// ReasonExists: the home holds a session of the id that no import stored under
+// it (a native session, or one imported under another id). The file is
+// refused, never written over it or bound to it as a parent.
+const ReasonExists = herr.Reason(store.CodeExists)
+
 // Target is the store the sessions are written to: the export importer, which
-// writes one session in one transaction.
+// writes one session in one transaction, and the provenance of a session the
+// home already holds (imported_from).
 type Target interface {
 	Import(ctx context.Context, r io.Reader, o sqlite.ImportOptions) (store.Header, error)
+	Provenance(ctx context.Context, id string) (held bool, from string, err error)
 }
 
 // Scan translates every session under root and returns the plan. It writes
@@ -138,12 +150,33 @@ func lineage(ss []Session) []Session {
 
 // Run imports the sessions of p, each one's attachments first and then its
 // events in one transaction (INV-M5-4). A file that changed since the scan so
-// that it is now refused is added to the refusals and skipped. It stops at the
-// first write the target refuses, returning what it imported before it.
+// that it is now refused is added to the refusals and skipped. A session an
+// earlier import stored under its id is left as it is and listed as existing,
+// and its children still link to it; one whose id a session not imported
+// under it holds is refused (ReasonExists). Either way Run goes on with the
+// next session, so it can be run again over the same root after a crash or
+// after the root gained sessions. It stops at the first other write the target
+// refuses, returning what it imported before it.
 func Run(ctx context.Context, p Plan, reg *event.Registry, blobs *blob.Store, dst Target) (Result, error) {
-	res := Result{Imported: []Session{}, Refusals: append([]Refusal{}, p.Refusals...)}
-	imported := map[string]bool{}
+	res := Result{Imported: []Session{}, Existing: []Session{}, Refusals: append([]Refusal{}, p.Refusals...)}
+	// stored holds the sessions of this root the home has under their id, by
+	// this run or an earlier one: the parents a child keeps its link to.
+	stored := map[string]bool{}
 	for _, s := range p.Sessions {
+		held, from, err := dst.Provenance(ctx, s.ID)
+		if err != nil {
+			return res, fmt.Errorf("import %s: %w", s.File, err)
+		}
+		if held && from == s.ID {
+			stored[s.ID] = true
+			res.Existing = append(res.Existing, Session{File: s.File, ID: s.ID, Format: s.Format})
+			continue
+		}
+		if held {
+			res.Refusals = append(res.Refusals, Refusal{File: s.File, Reason: ReasonExists,
+				Message: fmt.Sprintf("the home holds a session %q that was not imported under that id", s.ID)})
+			continue
+		}
 		f := sessionFile{path: s.File, format: s.Format}
 		tr, err := translateFile(p.Root, f, reg)
 		if rf := (*refusal)(nil); errors.As(err, &rf) {
@@ -161,16 +194,17 @@ func Run(ctx context.Context, p Plan, reg *event.Registry, blobs *blob.Store, ds
 		if afterBlobs != nil {
 			afterBlobs(tr.header.ID)
 		}
-		// The link is kept only to a parent this run stored from the same root.
+		// The link is kept only to a parent of the same root the home holds
+		// under its id, stored by this run or an earlier one.
 		done := tr.summary(f)
-		if parent := tr.header.Creator; parent != "" && !imported[parent] {
+		if parent := tr.header.Creator; parent != "" && !stored[parent] {
 			tr.header.Creator = ""
 			done.Parent, done.Unlinked = "", parent
 		}
 		if err := tr.importInto(ctx, dst, sqlite.ImportOptions{Limit: sessionLimit, KeepCreator: tr.header.Creator != ""}); err != nil {
 			return res, fmt.Errorf("import %s: %w", s.File, err)
 		}
-		imported[tr.header.ID] = true
+		stored[tr.header.ID] = true
 		res.Imported = append(res.Imported, done)
 	}
 	return res, nil

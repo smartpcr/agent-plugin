@@ -30,10 +30,13 @@ func importCommand() *command {
 				Description: "Translates every session under <dir> whole: a file of a format other than 4,\n" +
 					"or with an event, field or attachment the translation does not map, is refused\n" +
 					"whole and writes nothing. Each other session is stored, unheld, with its\n" +
-					"attachments first and its events in one transaction. A refusal exits non-zero\n" +
-					"with its reason, after the other sessions are stored. --dry-run lists the\n" +
-					"imports and the refusals, writes nothing to the home, and exits as the\n" +
-					"import would.",
+					"attachments first and its events in one transaction. A session an earlier\n" +
+					"import of <dir> stored is listed as already imported and left as it is, so the\n" +
+					"command can be run again to resume or to add new sessions; a session whose id\n" +
+					"the home holds otherwise is refused. A refusal exits non-zero with its reason,\n" +
+					"after the other sessions are stored. --dry-run lists the imports and the\n" +
+					"refusals the files alone decide, writes nothing to the home, and exits as the\n" +
+					"import of them would.",
 				Options: []cmdline.Option{{Name: "dry-run", Kind: cmdline.Bool, Help: "List what would be imported and refused, writing nothing"}, jsonOption()},
 				Args:    cmdline.Args{Name: "dir", Help: "The upstream sessions directory", Min: 1, Max: 1},
 				Examples: []cmdline.Example{{Command: "dsh import upstream ~/.upstream/sessions --dry-run"},
@@ -49,6 +52,9 @@ type importUpstreamDoc struct {
 	Root     string                   `json:"root"`
 	DryRun   bool                     `json:"dryRun"`
 	Sessions []upstreamimport.Session `json:"sessions"`
+	// Existing are the sessions an earlier import stored, left as they are; a
+	// dry run, which reads no database, lists none.
+	Existing []upstreamimport.Session `json:"alreadyImported"`
 	Refusals []upstreamimport.Refusal `json:"refusals"`
 }
 
@@ -74,7 +80,7 @@ func runImportUpstream(st *state, v *cmdline.Values) error {
 		if err != nil {
 			return err
 		}
-		doc = importUpstreamDoc{Root: root, DryRun: true, Sessions: plan.Sessions, Refusals: plan.Refusals}
+		doc = importUpstreamDoc{Root: root, DryRun: true, Sessions: plan.Sessions, Existing: []upstreamimport.Session{}, Refusals: plan.Refusals}
 	} else {
 		plan, err := upstreamimport.Scan(st.ctx, root, reg)
 		if err != nil {
@@ -95,7 +101,7 @@ func runImportUpstream(st *state, v *cmdline.Values) error {
 		}
 		res, err := upstreamimport.Run(st.ctx, plan, reg, blobs, dst)
 		runErr = storeErr(err)
-		doc = importUpstreamDoc{Root: root, Sessions: res.Imported, Refusals: res.Refusals}
+		doc = importUpstreamDoc{Root: root, Sessions: res.Imported, Existing: res.Existing, Refusals: res.Refusals}
 	}
 	if err := writeImportUpstream(st, doc); err != nil {
 		return err
@@ -141,6 +147,9 @@ func writeImportUpstream(st *state, doc importUpstreamDoc) error {
 			fmt.Fprintf(&b, "; parent %s is not imported with it, so the link is dropped", s.Unlinked)
 		}
 		b.WriteString("\n")
+	}
+	for _, s := range doc.Existing {
+		fmt.Fprintf(&b, "already imported %s from %s\n", s.ID, s.File)
 	}
 	for _, r := range doc.Refusals {
 		fmt.Fprintf(&b, "refused %s: %s: %s\n", r.File, r.Reason, r.Message)

@@ -284,6 +284,25 @@ func (s *Store) Import(ctx context.Context, r io.Reader, o ImportOptions) (store
 	return h, nil
 }
 
+// Provenance reports whether the home holds session id and, when it does, the
+// id it was imported under (imported_from): "" for a native session. An
+// importer reads it to tell a session it stored before from a native one that
+// only shares the id.
+func (s *Store) Provenance(ctx context.Context, id string) (held bool, from string, err error) {
+	err = s.read(ctx, func(tx *sql.Tx) error {
+		err := tx.QueryRowContext(ctx, `SELECT imported_from FROM sessions WHERE id = ?`, id).Scan(&from)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		held = err == nil
+		return err
+	})
+	if err != nil {
+		return false, "", err
+	}
+	return held, from, nil
+}
+
 // importedCreator checks a kept creator: a session of this home imported under
 // that very id, so the link cannot bind to an unrelated native session.
 func importedCreator(ctx context.Context, tx *sql.Tx, creator string) error {

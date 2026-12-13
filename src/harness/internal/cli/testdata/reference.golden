@@ -911,10 +911,13 @@ Import the format-4 sessions of an upstream directory
 Translates every session under <dir> whole: a file of a format other than 4,
 or with an event, field or attachment the translation does not map, is refused
 whole and writes nothing. Each other session is stored, unheld, with its
-attachments first and its events in one transaction. A refusal exits non-zero
-with its reason, after the other sessions are stored. --dry-run lists the
-imports and the refusals, writes nothing to the home, and exits as the
-import would.
+attachments first and its events in one transaction. A session an earlier
+import of <dir> stored is listed as already imported and left as it is, so the
+command can be run again to resume or to add new sessions; a session whose id
+the home holds otherwise is refused. A refusal exits non-zero with its reason,
+after the other sessions are stored. --dry-run lists the imports and the
+refusals the files alone decide, writes nothing to the home, and exits as the
+import of them would.
 
 Arguments:
   dir  The upstream sessions directory

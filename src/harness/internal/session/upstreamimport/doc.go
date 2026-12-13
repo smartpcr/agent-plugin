@@ -58,10 +58,18 @@
 // importer), so its records pass the same admission as any import.
 //
 // A header's parentSession is kept as the creator only when that parent is
-// imported from the same root in the same run, before its child (Run orders the
-// plan so, and the store checks it, sqlite.ImportOptions.KeepCreator); a parent
-// the run does not store is listed as the session's unlinked parent and the link
-// is dropped, as the export importer drops a creator.
+// stored from the same root under its id before its child: in the same run
+// (Run orders the plan so) or by an earlier import of the root. The store
+// checks it, sqlite.ImportOptions.KeepCreator; a parent the home does not hold
+// so is listed as the session's unlinked parent and the link is dropped, as
+// the export importer drops a creator.
+//
+// Run can be run again over the same root. A session the home already holds
+// under its id with that id as its provenance (imported_from) was stored by an
+// earlier import: it is listed as already imported and left as it is, so a
+// rerun resumes an import a crash interrupted or adds the sessions the root
+// gained since. A session whose id the home holds otherwise (a native session)
+// is refused (session/exists) and the import goes on.
 //
 // The seq map is kept only when the translation changes the number of events: a
 // type upstream retired (schedule/change, working-directory/change,

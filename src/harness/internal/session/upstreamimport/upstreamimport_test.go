@@ -489,6 +489,67 @@ func TestParentLinkBindsOnlyToTheImportedParent(t *testing.T) {
 	}
 }
 
+// A run after one that stored only the parent (a crash before the child, or a
+// root that gained the child since) leaves the parent as it is, imports the
+// child linked to it, and ends with the dump of one whole import; a further
+// run imports nothing and refuses nothing.
+func TestRerunImportsTheChildOfAParentStoredBefore(t *testing.T) {
+	_, s, blobs := openHome(t)
+	plan, err := Scan(bg, fixture, event.Default())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan.Sessions[0].ID != "sess-a" || plan.Sessions[1].Parent != "sess-a" {
+		t.Fatalf("plan = %+v, want sess-a then its child sess-b", plan.Sessions)
+	}
+	first := Plan{Root: fixture, Sessions: plan.Sessions[:1], Refusals: []Refusal{}}
+	if _, err := Run(bg, first, event.Default(), blobs, s); err != nil {
+		t.Fatal(err)
+	}
+	res, err := Run(bg, plan, event.Default(), blobs, s)
+	if err != nil {
+		t.Fatalf("the rerun stopped: %v", err)
+	}
+	if len(res.Existing) != 1 || res.Existing[0].ID != "sess-a" || len(res.Refusals) != 0 ||
+		len(res.Imported) != 1 || res.Imported[0].ID != "sess-b" || res.Imported[0].Parent != "sess-a" || res.Imported[0].Unlinked != "" {
+		t.Fatalf("rerun = %+v, want sess-a already imported and sess-b imported linked to it", res)
+	}
+	if h := storedHeader(t, s, "sess-b"); h.Creator != "sess-a" {
+		t.Fatalf("sess-b creator = %q, want sess-a", h.Creator)
+	}
+	golden.Assert(t, "format4/expected", dump(t, s))
+
+	res, err = Run(bg, plan, event.Default(), blobs, s)
+	if err != nil || len(res.Imported) != 0 || len(res.Existing) != 2 || len(res.Refusals) != 0 {
+		t.Fatalf("third run = %+v, %v; want both sessions already imported", res, err)
+	}
+}
+
+// A native session holding a planned id refuses that file (session/exists)
+// without stopping the run: the next session is still imported, its link to
+// the refused id dropped.
+func TestNativeSessionOfThePlannedIDIsRefusedAndTheRunGoesOn(t *testing.T) {
+	_, s, blobs := openHome(t)
+	if _, err := s.Create(bg, store.Header{ID: "sess-a", CreatedAt: time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)}, store.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	plan, err := Scan(bg, fixture, event.Default())
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := Run(bg, plan, event.Default(), blobs, s)
+	if err != nil {
+		t.Fatalf("Run stopped at the native sess-a: %v", err)
+	}
+	if len(res.Refusals) != 1 || res.Refusals[0].Reason != ReasonExists || !strings.HasSuffix(filepath.ToSlash(res.Refusals[0].File), "sess-a/session.v4.jsonl") ||
+		len(res.Existing) != 0 || len(res.Imported) != 1 || res.Imported[0].ID != "sess-b" || res.Imported[0].Unlinked != "sess-a" {
+		t.Fatalf("result = %+v, want sess-a refused and sess-b imported unlinked", res)
+	}
+	if h := storedHeader(t, s, "sess-b"); h.Creator != "" {
+		t.Fatalf("sess-b bound to the native sess-a (creator %q)", h.Creator)
+	}
+}
+
 func storedHeader(t *testing.T, s *sqlite.Store, id string) store.Header {
 	t.Helper()
 	for _, sum := range list(t, s) {

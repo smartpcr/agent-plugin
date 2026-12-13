@@ -246,20 +246,37 @@ func oneJSONValue(t *testing.T, stdout string) importUpstreamDoc {
 	return doc
 }
 
-// A write the store refuses (here session/exists, importing the fixture
-// twice) fails the command after the result: under --json stdout is still the
-// one result document, listing what was stored, and the error goes to stderr.
-func TestImportUpstreamWriteFailureKeepsOneJSONValue(t *testing.T) {
+// Importing the fixture again stores nothing and fails nothing: both sessions
+// are listed as already imported and the dump is the golden's.
+func TestImportUpstreamRerunListsTheSessionsAlreadyImported(t *testing.T) {
 	root, fixture := t.TempDir(), absFixture(t)
 	if r := adminRun(t, "", "--home", root, "import", "upstream", fixture, "--json"); r.status != output.OK {
 		t.Fatalf("first import: %+v", r)
 	}
 	r := adminRun(t, "", "--home", root, "import", "upstream", fixture, "--json")
 	doc := oneJSONValue(t, r.stdout)
-	if r.status == output.OK || len(doc.Sessions) != 0 || !strings.Contains(r.stderr, "session/exists") {
+	if r.status != output.OK || len(doc.Sessions) != 0 || len(doc.Existing) != 2 || len(doc.Refusals) != 0 {
 		t.Fatalf("second import: %+v", r)
 	}
+	r = adminRun(t, "", "--home", root, "import", "upstream", fixture)
+	if r.status != output.OK || strings.Count(r.stdout, "already imported ") != 2 {
+		t.Fatalf("third import: %+v", r)
+	}
 	wantUpstreamGolden(t, upstreamDump(t, root))
+}
+
+// A native session holding a planned id refuses that file with session/exists
+// after the other session is stored: under --json stdout is still the one
+// result document, listing what was stored, and the failure goes to stderr.
+func TestImportUpstreamNativeIDIsRefusedAndKeepsOneJSONValue(t *testing.T) {
+	root, fixture := t.TempDir(), absFixture(t)
+	holdSession(t, root, "sess-a", 1)()
+	r := adminRun(t, "", "--home", root, "import", "upstream", fixture, "--json")
+	doc := oneJSONValue(t, r.stdout)
+	if r.status != output.Busy || len(doc.Sessions) != 1 || doc.Sessions[0].ID != "sess-b" || doc.Sessions[0].Unlinked != "sess-a" ||
+		len(doc.Refusals) != 1 || doc.Refusals[0].Reason != upstreamimport.ReasonExists || !strings.Contains(r.stderr, "session/exists") {
+		t.Fatalf("import over a native sess-a: %+v", r)
+	}
 }
 
 func hashFileBytes(t *testing.T, p string) [32]byte {
@@ -281,84 +298,96 @@ func hashFileBytes(t *testing.T, p string) [32]byte {
 	return [32]byte(h.Sum(nil))
 }
 
-// INV-M5-4: a two-session import killed by launcher after the first session's
-// attachments leaves the store with zero sessions or exactly the first one
-// whole, and no event without its session; the attachment it stored is only an
-// unreferenced object, and the import run again stores the golden's dump.
+// INV-M5-4: a two-session import killed by launcher after a session's
+// attachments leaves no event without its session and no session short of its
+// events: killed at the first session, the store holds no session (the
+// attachment it stored is only an unreferenced object); killed at the second,
+// it holds exactly the first one whole. The import run again resumes, listing
+// what the killed run stored as already imported, and stores the golden's dump.
 func TestImportUpstreamCrashLeavesNoPartialSession(t *testing.T) {
 	bin := dshbin.Path(t, "testhook")
 	fixture := absFixture(t)
-	shared := launcher.SharedHome(t)
-	root := shared.Home.Root()
-	h := shared.Spawn(t, launcher.Program{
-		Argv: []string{bin, "--home", root, "import", "upstream", fixture},
-		Env:  []string{upstreamimport.CrashAfterBlobsEnv + "=sess-a"},
-	})
-	const mark = "upstreamimport: testhook crash after blobs sess-a"
-	deadline := time.Now().Add(2 * time.Minute)
-	for !strings.Contains(h.Stderr.String(), mark) {
-		select {
-		case <-h.Process.Exited():
-			t.Fatalf("dsh exited (status %d) before the first session's attachments:\n%s%s", h.Process.ExitCode(), h.Stdout.String(), h.Stderr.String())
-		case <-time.After(50 * time.Millisecond):
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("dsh never reached the first session's attachments:\n%s", h.Stderr.String())
-		}
-	}
-	if err := h.Stop(); err != nil {
-		t.Fatalf("killing dsh: %v", err)
-	}
+	for _, c := range []struct {
+		at   string
+		want []string
+	}{{"sess-a", nil}, {"sess-b", []string{"sess-a"}}} {
+		t.Run(c.at, func(t *testing.T) {
+			shared := launcher.SharedHome(t)
+			root := shared.Home.Root()
+			h := shared.Spawn(t, launcher.Program{
+				Argv: []string{bin, "--home", root, "import", "upstream", fixture},
+				Env:  []string{upstreamimport.CrashAfterBlobsEnv + "=" + c.at},
+			})
+			mark := "upstreamimport: testhook crash after blobs " + c.at
+			deadline := time.Now().Add(2 * time.Minute)
+			for !strings.Contains(h.Stderr.String(), mark) {
+				select {
+				case <-h.Process.Exited():
+					t.Fatalf("dsh exited (status %d) before %s's attachments:\n%s%s", h.Process.ExitCode(), c.at, h.Stdout.String(), h.Stderr.String())
+				case <-time.After(50 * time.Millisecond):
+				}
+				if time.Now().After(deadline) {
+					t.Fatalf("dsh never reached %s's attachments:\n%s", c.at, h.Stderr.String())
+				}
+			}
+			if err := h.Stop(); err != nil {
+				t.Fatalf("killing dsh: %v", err)
+			}
 
-	ctx := context.Background()
-	blobs, err := blob.New(shared.Home)
-	if err != nil {
-		t.Fatal(err)
-	}
-	rc, err := blobs.Open(ctx, upstreamAttachment)
-	if err != nil {
-		t.Fatalf("the kill came before the first session's attachment was stored: %v", err)
-	}
-	_ = rc.Close()
+			ctx := context.Background()
+			blobs, err := blob.New(shared.Home)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rc, err := blobs.Open(ctx, upstreamAttachment)
+			if err != nil {
+				t.Fatalf("the kill came before the first session's attachment was stored: %v", err)
+			}
+			_ = rc.Close()
 
-	db, err := sql.Open("sqlite", "file:"+filepath.ToSlash(shared.Home.DB())+"?mode=ro&_pragma=busy_timeout(5000)")
-	if err != nil {
-		t.Fatal(err)
+			db, err := sql.Open("sqlite", "file:"+filepath.ToSlash(shared.Home.DB())+"?mode=ro&_pragma=busy_timeout(5000)")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			var ids []string
+			rows, err := db.QueryContext(ctx, `SELECT id FROM sessions ORDER BY id`)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for rows.Next() {
+				var id string
+				if err := rows.Scan(&id); err != nil {
+					t.Fatal(err)
+				}
+				ids = append(ids, id)
+			}
+			if err := rows.Close(); err != nil {
+				t.Fatal(err)
+			}
+			var orphans, short int
+			if err := db.QueryRowContext(ctx, `SELECT count(*) FROM events WHERE session NOT IN (SELECT uid FROM sessions)`).Scan(&orphans); err != nil {
+				t.Fatal(err)
+			}
+			if err := db.QueryRowContext(ctx, `SELECT count(*) FROM sessions s WHERE s.next_seq <> (SELECT count(*) FROM events e WHERE e.session = s.uid)`).Scan(&short); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(ids, c.want) || orphans != 0 || short != 0 {
+				t.Fatalf("after the kill: sessions %v, %d orphan events, %d sessions short of events; want %v whole", ids, orphans, short, c.want)
+			}
+			if err := db.Close(); err != nil {
+				t.Fatal(err)
+			}
+			r := adminRun(t, "", "--home", root, "import", "upstream", fixture, "--json")
+			doc := oneJSONValue(t, r.stdout)
+			var existing []string
+			for _, s := range doc.Existing {
+				existing = append(existing, s.ID)
+			}
+			if r.status != output.OK || !slices.Equal(existing, c.want) || len(doc.Sessions) != 2-len(c.want) {
+				t.Fatalf("the import run again: %+v", r)
+			}
+			wantUpstreamGolden(t, upstreamDump(t, root))
+		})
 	}
-	defer db.Close()
-	var ids []string
-	rows, err := db.QueryContext(ctx, `SELECT id FROM sessions ORDER BY id`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			t.Fatal(err)
-		}
-		ids = append(ids, id)
-	}
-	if err := rows.Close(); err != nil {
-		t.Fatal(err)
-	}
-	var orphans, short int
-	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM events WHERE session NOT IN (SELECT uid FROM sessions)`).Scan(&orphans); err != nil {
-		t.Fatal(err)
-	}
-	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM sessions s WHERE s.next_seq <> (SELECT count(*) FROM events e WHERE e.session = s.uid)`).Scan(&short); err != nil {
-		t.Fatal(err)
-	}
-	if len(ids) > 1 || (len(ids) == 1 && ids[0] != "sess-a") || orphans != 0 || short != 0 {
-		t.Fatalf("after the kill: sessions %v, %d orphan events, %d sessions short of events; want none or sess-a whole", ids, orphans, short)
-	}
-	if err := db.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if len(ids) == 1 {
-		return
-	}
-	if r := adminRun(t, "", "--home", root, "import", "upstream", fixture); r.status != output.OK {
-		t.Fatalf("the import run again: %+v", r)
-	}
-	wantUpstreamGolden(t, upstreamDump(t, root))
 }
