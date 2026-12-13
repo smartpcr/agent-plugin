@@ -47,11 +47,14 @@ type m5arLaneRecord struct {
 type m5arLaneState struct {
 	dir        string
 	squash, pr string
-	added      []string
-	records    map[string]*m5arLaneRecord
-	commit     string
-	win, wsl   *m5arLaneRecord
-	rehearse   *m5arLaneRecord
+	// head is the stage PR's head commit, fetched once the gate records name
+	// the final evidence commit, which only that head reaches after the squash.
+	head     string
+	added    []string
+	records  map[string]*m5arLaneRecord
+	commit   string
+	win, wsl *m5arLaneRecord
+	rehearse *m5arLaneRecord
 	// The P-54 scenario: the operator's recorded answer, the stage PR's
 	// description and each accepted test's package (relative to src/harness).
 	answer string
@@ -212,9 +215,18 @@ func (s *m5arState) oneGateRecordEach(_, _ string) error {
 	if s.lanes.win == nil || s.lanes.wsl == nil {
 		return fmt.Errorf("gate records: win %v, wsl %v; want one each", s.lanes.win != nil, s.lanes.wsl != nil)
 	}
-	// The final evidence commit is part of the stage's branch.
+	// The final evidence commit is part of the stage's branch. The stage was
+	// squash-merged, so only the PR head reaches it; fetch that head first.
+	head, err := s.m5arPRHead()
+	if err != nil {
+		return err
+	}
+	s.lanes.head = head
 	if _, err := m5arGit("cat-file", "-e", s.lanes.commit+"^{commit}"); err != nil {
-		return fmt.Errorf("the final evidence commit %s is not in this clone: %w", s.lanes.commit, err)
+		return fmt.Errorf("the final evidence commit %s is not in this clone after fetching the PR head %s: %w", s.lanes.commit, head, err)
+	}
+	if _, err := m5arGit("merge-base", "--is-ancestor", s.lanes.commit, head); err != nil {
+		return fmt.Errorf("the final evidence commit %s is not on the PR head %s: %w", s.lanes.commit, head, err)
 	}
 	fmt.Printf("    | final evidence commit %s: %s, %s\n", s.lanes.commit, s.lanes.win.name, s.lanes.wsl.name)
 	return nil
@@ -338,12 +350,9 @@ func (s *m5arState) m5arPRHead() (string, error) {
 }
 
 func (s *m5arState) addingCommitChangesOnlyRunRecords() error {
-	head, err := s.m5arPRHead()
-	if err != nil {
-		return err
-	}
-	if _, err := m5arGit("merge-base", "--is-ancestor", s.lanes.commit, head); err != nil {
-		return fmt.Errorf("the final evidence commit %s is not on the PR head %s: %w", s.lanes.commit, head, err)
+	head := s.lanes.head
+	if head == "" {
+		return errors.New("the stage's PR head was not fetched")
 	}
 	paths := []string{s.lanes.win.rel, s.lanes.wsl.rel, s.lanes.rehearse.rel}
 	adders := map[string]bool{}
