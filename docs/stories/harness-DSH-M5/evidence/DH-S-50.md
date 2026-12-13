@@ -110,7 +110,50 @@ listing the call sites in the root package's `_test.go` files. `TestRequireSelfG
 | `TestTraceGateRunsTraceTests` | `tracetests_test.go` | Stage 1.4 |
 | `TestVetGateHonoursTheBaselineOnlyForKnownFindings` | `vetbaseline_test.go` | Stage 1.4 |
 
-The measured times, the plain run's root-package time, T, the resulting `selfTimeout` and the contract outcomes are
-added under Results when the runs end.
+### Results
+
+Measured commit: `0ae247097a05a344853cc3a89de9717be9196940`, go1.27.5 (windows/amd64), on the shared Windows lane
+machine. The runs started at 2026-12-13T20:54:38Z under the lane lock. About 20 other workstreams' gate processes were
+running on the machine at the start. Logs (outside the repository, in `E:\work\lanes\`):
+
+- Commands 1 to 3: `s39-0ae2470-measure.out` (progress, with each step's exit code and wall time),
+  `s39-0ae2470-plain-json.log`, `s39-0ae2470-forge.log`, `s39-0ae2470-self.log`, and `s39-0ae2470-lanerun.log`.
+- Commands 4a and 4b: `s39-0ae2470-guarded.out`, `s39-0ae2470-guarded-unset.log`, `s39-0ae2470-guarded-self.log`, and
+  `s39-0ae2470-guarded-lanerun.log`.
+
+Results that are final now:
+
+- The bound Stage 1.4 left (P-41 (7); the last clause of the scenario "The self gate fits its own bound"):
+  - Stage 1.4's T = 4108.394 s, so 1.5 x T = 6162.591 s = 102.71 min.
+  - The smallest whole multiple of 10 minutes at least that is 110 min.
+  - `selfTimeout` at `0ae24709` is `110 * time.Minute`, so it is at least that bound.
+- The two thresholds this stage's T is judged by are the same number:
+  - Raise rule: `selfTimeout` stays 110 min while 1.5 x T is at most 6600 s, that is T is at most 4400 s.
+  - Scenario bound: two thirds of 110 min is 4400 s.
+
+| Check | Threshold | Result at `0ae24709` |
+| --- | --- | --- |
+| Command 2 (P-52), root package's `ok` line, and exit code | at most 1200 s, exit 0 | pending: command 1 still running |
+| Command 3, T from the root package's `ok` line | at most 4400 s keeps `selfTimeout` at 110 min | pending: queued after command 2 |
+| Command 4a, the 15 guarded tests | each `--- SKIP` naming `DSH_GATE_SELF` | pending: queued behind commands 1 to 3 on the lock |
+| Command 4b, the 15 guarded tests | each `--- PASS`, none `--- SKIP` | pending: queued after 4a |
+
+Guard candidates, used only if command 2's root-package time exceeds 1200 s (P-41 (3)):
+
+- These are the slowest unguarded tests command 1 had finished by 2026-12-13T21:13Z, with 42 of the root package's
+  roughly 300 tests done.
+- The seconds are interim `Elapsed` values from `-json`. The full elapsed-time listing replaces this list when command 1
+  ends.
+- Each test spawns `go` or the built gate on a scratch module, so each may be guarded.
+
+| Test (`gates_test.go`) | Interim s | What it spawns |
+| --- | --- | --- |
+| `TestFuzzCheckRunsInVetGate` | 358.27 | `buildGate` (`go build` of the gate) and the vet gate's `go vet` on a scratch module |
+| `TestOwnAnalyzersRunInVetGate` | 109.42 | the built gate (`runGate`) on a scratch module |
+| `TestCoverageBinaryIsBounded` | 62.60 | the coverage gate's `go test` on the scratch module `coverage-blocked` |
+
+`buildGate` builds the gate once per test binary, so whichever caller runs first also pays for the build. If one of
+these tests is guarded, the build moves to the next caller. The re-measure on the guarding commit therefore decides
+whether one more test is needed.
 
 ## ClosureRecord
