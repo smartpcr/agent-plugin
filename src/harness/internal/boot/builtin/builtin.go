@@ -32,6 +32,8 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/schedule"
 	scheduletools "github.com/smartpcr/agent-plugin/src/harness/internal/delegate/schedule/tools"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent/claudecode"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent/codex"
 	subagenttools "github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent/tools"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/team"
 	teamtools "github.com/smartpcr/agent-plugin/src/harness/internal/delegate/team/tools"
@@ -334,11 +336,15 @@ func Jobs() []catalog.Item {
 
 // Subagent is the subagent family's items (A12): the delegation manager and the
 // control tools over a tree (send_message, wait_agent, interrupt_agent,
-// list_agents); optional.yml covers them until a shipped preset mounts them.
+// list_agents) and the external providers a target names as its runner,
+// subagent.claude-code and subagent.codex (DH-D-SUBAGENT-8); optional.yml
+// covers them until a shipped preset mounts them.
 func Subagent() []catalog.Item {
 	return []catalog.Item{
 		{Name: subagent.Name, Component: subagent.Component, Config: reflect.TypeFor[subagent.Config](), Provides: []string{subagent.Key.Name()}},
 		subagenttools.ControlItem(),
+		claudecode.Item(),
+		codex.Item(),
 	}
 }
 

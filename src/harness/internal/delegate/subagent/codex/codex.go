@@ -21,7 +21,6 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent/external"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/clientroute"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess"
 )
 
@@ -46,28 +45,28 @@ var versionLine = regexp.MustCompile(`^codex-cli (\d+)\.(\d+)\.(\d+)\S*$`)
 // Config is one configured Codex provider (UP-CFG-dsh-subagent-codex).
 type Config struct {
 	// Name is the provider name in subagent/started; "codex" when empty.
-	Name string
+	Name string `json:"name,omitempty"`
 	// Command is the absolute path of the codex executable; "" finds codex
 	// on the PATH of the child's environment.
-	Command string
+	Command string `json:"command,omitempty"`
 	// Model is sent in thread/start only when set.
-	Model string
+	Model string `json:"model,omitempty"`
 	// Mode is never when empty.
-	Mode Mode
+	Mode Mode `json:"mode,omitempty"`
 	// Env are KEY=VALUE entries added to the child's environment: the host's,
 	// less its DSH_* and secret names (subprocess.BuildEnv).
-	Env []string
+	Env []string `json:"env,omitempty"`
 	// MaxDuration and StopGrace are the lifecycle's (external.Config).
-	MaxDuration time.Duration
-	StopGrace   time.Duration
+	MaxDuration time.Duration `json:"maxDuration,omitempty"`
+	StopGrace   time.Duration `json:"stopGrace,omitempty"`
 }
 
 // Options are a Runner's configuration and the host seams it starts through.
 type Options struct {
 	Config Config
-	// Prepare plans argv under the host's sandbox at mode, the run's
+	// Prepare plans argv of a run under the host's sandbox at the run's
 	// RunRequest.Sandbox; required.
-	Prepare func(ctx context.Context, mode sandbox.Mode, argv []string) (sandbox.Launch, error)
+	Prepare external.Prepare
 	// Registry holds every child's tree while it runs; nil for none.
 	Registry *subprocess.Registry
 	// Secrets names the host's secret variables, which no child inherits.
@@ -107,7 +106,9 @@ func (r *Runner) Capabilities() subagent.Capabilities {
 
 // Start finds Codex and checks its version, both before any task text is
 // sent, then starts `codex app-server --stdio` in the child's working
-// directory and drives its one turn.
+// directory and drives its one turn. It returns once the handshake is done and
+// Codex started an unsaved thread; a failure before then is its error, after
+// the process tree is gone.
 func (r *Runner) Start(ctx context.Context, req subagent.RunRequest) (subagent.Running, error) {
 	c := r.o.Config
 	env := subprocess.BuildEnv(os.Environ(), subprocess.EnvOptions{Secrets: r.o.Secrets, Entries: c.Env})
@@ -124,7 +125,7 @@ func (r *Runner) Start(ctx context.Context, req subagent.RunRequest) (subagent.R
 		}
 	}
 	probe := []string{prog.Path, "--version"}
-	plan, err := r.o.Prepare(ctx, req.Sandbox, probe)
+	plan, err := r.o.Prepare(ctx, req, probe)
 	if err != nil {
 		return nil, fmt.Errorf("codex: sandbox: %w", err)
 	}
@@ -136,13 +137,17 @@ func (r *Runner) Start(ctx context.Context, req subagent.RunRequest) (subagent.R
 		return nil, fmt.Errorf("%w: %w", subagent.ErrUnavailable, err)
 	}
 	argv := []string{prog.Path, "app-server", "--stdio"}
-	launch, err := r.o.Prepare(ctx, req.Sandbox, argv)
+	launch, err := r.o.Prepare(ctx, req, argv)
 	if err != nil {
 		return nil, fmt.Errorf("codex: sandbox: %w", err)
 	}
 	spec := subprocess.Spec{Argv: argv, Dir: req.Cwd, Env: env, Launch: launch}
-	return external.Start(ctx, external.Options{Spec: spec, Registry: r.o.Registry,
+	run, err := external.Start(ctx, external.Options{Spec: spec, Registry: r.o.Registry, AwaitReady: true,
 		Config: external.Config{MaxDuration: c.MaxDuration, StopGrace: c.StopGrace}}, r.drive(req))
+	if err != nil {
+		return nil, fmt.Errorf("codex: %w", err)
+	}
+	return run, nil
 }
 
 // threadStart is thread/start's params: an unsaved thread in the child's

@@ -49,6 +49,11 @@ type Config struct {
 	Routes []vocab.RouteID `json:"routes,omitempty"`
 	// NoticeMaxBytes bounds the answer a wait returns.
 	NoticeMaxBytes int `json:"noticeMaxBytes,omitempty"`
+	// Runner names the external provider the target's children run as
+	// ("codex", "claude-code": the name a subagent.codex or
+	// subagent.claude-code entry publishes), looked up at each call; "" runs
+	// them in process. Such a target takes no fork.
+	Runner string `json:"runner,omitempty"`
 }
 
 var instanceRE = regexp.MustCompile(`^[a-z0-9]+(?:[-_][a-z0-9]+)*$`)
@@ -75,6 +80,14 @@ type Target struct {
 	cat    Catalogue
 	prep   subagent.Preparer
 	spills func() spill.Store
+	runner func(provider string) subagent.Runner
+}
+
+// WithRunners is t whose external provider, Config.Runner, is the runner r
+// returns for it as of the call (nil when none is published).
+func (t *Target) WithRunners(r func(provider string) subagent.Runner) *Target {
+	t.runner = r
+	return t
 }
 
 // WithSpill is t whose cut answers are saved whole through the spill store s
@@ -177,10 +190,22 @@ func (t *Target) Delegate(ctx context.Context, in DelegateIn, run tools.Run) (De
 		}
 		preset = in.AgentPreset
 	}
-	act, err := t.rt.Start(t.owner, subagent.Spec{
+	spec := subagent.Spec{
 		Name: in.Name, Preset: preset, Creator: run.Agent, Prompt: in.Prompt, Model: model,
 		ToolCall: run.CallID, Provider: t.prep, Notify: !in.Wait,
-	})
+	}
+	if t.cfg.Runner != "" {
+		var r subagent.Runner
+		if t.runner != nil {
+			r = t.runner(t.cfg.Runner)
+		}
+		if r == nil {
+			return DelegateOut{}, &subagent.Error{Code: subagent.CodeUnavailable,
+				Msg: fmt.Sprintf("provider %q is not loaded (no layer mounts it, or --safe turned it off)", t.cfg.Runner)}
+		}
+		spec.Runner, spec.Provider = r, nil
+	}
+	act, err := t.rt.Start(t.owner, spec)
 	if err != nil {
 		return DelegateOut{}, err
 	}

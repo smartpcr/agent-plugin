@@ -51,6 +51,10 @@ func (s *server) handle(line []byte) {
 	switch m.Method {
 	case "initialized":
 	case "initialize":
+		if s.s.Break == "initialize" {
+			s.raw([]byte("{not json\n"))
+			break
+		}
 		s.send(obj{"id": m.ID, "result": obj{"userAgent": "codex-standin"}})
 	case "thread/start":
 		s.mu.Lock()
@@ -90,6 +94,9 @@ func (s *server) turn() {
 	if s.s.Command != "" {
 		s.send(obj{"id": "approval-1", "method": "item/commandExecution/requestApproval", "params": obj{
 			"threadId": Thread, "turnId": Turn, "itemId": "cmd-1", "command": s.s.Command, "cwd": s.rec.Cwd, "reason": "the task runs it"}})
+		if s.s.Break == "ask" {
+			s.send(obj{"id": "unknown-1", "method": "item/future/request", "params": obj{"threadId": Thread, "turnId": Turn}})
+		}
 		select {
 		case res := <-s.approval:
 			var d struct{ Decision string }
@@ -154,6 +161,12 @@ func (s *server) send(m obj) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	_, _ = s.w.Write(append(b, '\n'))
+}
+
+func (s *server) raw(b []byte) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, _ = s.w.Write(b)
 }
 
 func (s *server) save() {

@@ -58,6 +58,11 @@ type Script struct {
 	Status string `json:"status,omitempty"`
 	// NotEphemeral answers thread/start with a thread not marked ephemeral.
 	NotEphemeral bool `json:"notEphemeral,omitempty"`
+	// Break makes the stand-in break the protocol and then stay up until its
+	// input ends: "initialize" answers initialize with a line that is not
+	// JSON; "ask" sends an unknown request while its approval request (of
+	// Command) waits.
+	Break string `json:"break,omitempty"`
 	// Record is the file the run's Record is written to; "" records nothing.
 	Record string `json:"record,omitempty"`
 }

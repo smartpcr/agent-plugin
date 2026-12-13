@@ -1,6 +1,7 @@
 package views
 
 import (
+	"encoding/json"
 	"maps"
 	"slices"
 	"strings"
@@ -237,32 +238,36 @@ func TurnIndexView() Definition[TurnIndex] {
 // started and not yet ended, its output so far in OpenVisible: an entered but
 // unsettled step is not counted as closed.
 type Stats struct {
-	Events            int            `json:"events"`
-	Turns             int            `json:"turns"`
-	Steps             int            `json:"steps"`
-	VisibleSteps      int            `json:"visible_steps"`
-	OpenStep          bool           `json:"open_step,omitempty"`
-	OpenVisible       bool           `json:"open_visible,omitempty"`
-	UserMessages      int            `json:"user_messages"`
-	AssistantMessages int            `json:"assistant_messages"`
-	Attempts          int            `json:"attempts"`
-	FailedAttempts    int            `json:"failed_attempts"`
-	Timed             int            `json:"timed"`
-	ModelMillis       int64          `json:"model_ms"`
-	FirstTokenMillis  int64          `json:"first_token_ms"`
-	ToolCalls         int            `json:"tool_calls"`
-	ToolResults       int            `json:"tool_results"`
-	ToolErrors        int            `json:"tool_errors"`
-	Spilled           int            `json:"spilled"`
-	Replacements      int            `json:"replacements"`
-	Usage             vocab.Usage    `json:"usage"`
-	Outcomes          map[string]int `json:"outcomes"` // turn/end reason kind -> turns
+	Events            int         `json:"events"`
+	Turns             int         `json:"turns"`
+	Steps             int         `json:"steps"`
+	VisibleSteps      int         `json:"visible_steps"`
+	OpenStep          bool        `json:"open_step,omitempty"`
+	OpenVisible       bool        `json:"open_visible,omitempty"`
+	UserMessages      int         `json:"user_messages"`
+	AssistantMessages int         `json:"assistant_messages"`
+	Attempts          int         `json:"attempts"`
+	FailedAttempts    int         `json:"failed_attempts"`
+	Timed             int         `json:"timed"`
+	ModelMillis       int64       `json:"model_ms"`
+	FirstTokenMillis  int64       `json:"first_token_ms"`
+	ToolCalls         int         `json:"tool_calls"`
+	ToolResults       int         `json:"tool_results"`
+	ToolErrors        int         `json:"tool_errors"`
+	Spilled           int         `json:"spilled"`
+	Replacements      int         `json:"replacements"`
+	Usage             vocab.Usage `json:"usage"`
+	// Delegated is the part of Usage external children's products billed
+	// for the session's delegated tasks (subagent/settled, DH-D-SUBAGENT-8);
+	// nil until one reports any.
+	Delegated *vocab.Usage   `json:"delegated,omitempty"`
+	Outcomes  map[string]int `json:"outcomes"` // turn/end reason kind -> turns
 }
 
 // StatsView is the statistics fold.
 func StatsView() Definition[Stats] {
 	return Definition[Stats]{
-		Key: StatsKey, Version: 2, Stored: true,
+		Key: StatsKey, Version: 3, Stored: true,
 		Init: func(session.Header) Stats { return Stats{} },
 		Apply: func(s Stats, ev event.Event) (Stats, bool) {
 			s.Events++
@@ -322,6 +327,16 @@ func StatsView() Definition[Stats] {
 				} else {
 					s.Attempts++
 				}
+			case SubagentSettled:
+				if u := DelegatedUsage(ev); u != nil {
+					s.Usage = addUsage(s.Usage, *u)
+					var d vocab.Usage
+					if s.Delegated != nil {
+						d = *s.Delegated
+					}
+					d = addUsage(d, *u)
+					s.Delegated = &d
+				}
 			case event.ToolCall.Name():
 				s.ToolCalls++
 			case event.ToolResult.Name():
@@ -338,6 +353,26 @@ func StatsView() Definition[Stats] {
 			return s, true
 		},
 	}
+}
+
+// SubagentSettled is the type of a delegated run's one settlement, defined by
+// delegate/subagent: an external child's carries the usage its product billed
+// for the task (DH-D-SUBAGENT-8), which counts once toward the session's.
+const SubagentSettled = "subagent/settled"
+
+// DelegatedUsage is the usage a subagent/settled event carries; nil for any
+// other event, or a settlement with none.
+func DelegatedUsage(ev event.Event) *vocab.Usage {
+	if ev.Type() != SubagentSettled {
+		return nil
+	}
+	var p struct {
+		Usage *vocab.Usage `json:"usage"`
+	}
+	if json.Unmarshal([]byte(ev.Raw()), &p) != nil {
+		return nil
+	}
+	return p.Usage
 }
 
 func addUsage(a, b vocab.Usage) vocab.Usage {

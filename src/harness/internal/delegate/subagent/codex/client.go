@@ -57,15 +57,33 @@ type client struct {
 	ended        chan struct{} // closed at turn/completed or a failure
 	endOnce      sync.Once
 	asks         sync.WaitGroup
+	closed       bool // no new question is taken, under mu
+	// ctx is the client's: it ends with the turn, so a failure releases the
+	// calls and the questions still waiting.
+	ctx    context.Context
+	cancel context.CancelCauseFunc
 }
+
+// errTurnEnded ends the client's context once the turn has ended.
+var errTurnEnded = errors.New("codex: the turn ended")
 
 // drive runs the handshake, the thread and the one turn; the answer is the
 // best-ranked agent message of the turn.
 func (r *Runner) drive(req subagent.RunRequest) external.Drive {
 	return func(ctx context.Context, c external.Conn) (string, error) {
 		cl := &client{c: c, r: r, req: req, wait: map[string]chan message{}, gone: make(chan struct{}), ended: make(chan struct{})}
-		go cl.read(ctx)
-		defer cl.asks.Wait()
+		cl.ctx, cl.cancel = context.WithCancelCause(ctx)
+		go cl.read()
+		// The questions still open are cancelled before they are waited for,
+		// and no new one is taken.
+		defer func() {
+			cl.finish(errTurnEnded)
+			cl.mu.Lock()
+			cl.closed = true
+			cl.mu.Unlock()
+			cl.asks.Wait()
+		}()
+		ctx = cl.ctx
 		if _, err := cl.call(ctx, "initialize", obj{"clientInfo": obj{"name": "dsh", "title": "dsh", "version": "1"}}); err != nil {
 			return "", fmt.Errorf("%w: initialize: %w", external.ErrProtocol, err)
 		}
@@ -88,6 +106,9 @@ func (r *Runner) drive(req subagent.RunRequest) external.Drive {
 		cl.mu.Lock()
 		cl.thread = ts.Thread.ID
 		cl.mu.Unlock()
+		// The run is its owner's only now: handshaken, with an unsaved thread
+		// (DH-LIB-CODEX-R1); a failure before is Start's.
+		c.Ready()
 		raw, err = cl.call(ctx, "turn/start", obj{"threadId": ts.Thread.ID, "input": []obj{{"type": "text", "text": req.Prompt}}})
 		if err != nil {
 			return "", fmt.Errorf("%w: turn/start: %w", external.ErrProtocol, err)
@@ -103,10 +124,11 @@ func (r *Runner) drive(req subagent.RunRequest) external.Drive {
 		// The interrupt is sent and not waited for (DH-LIB-CODEX-R8), and only
 		// to a turn still running.
 		c.OnStop(func(context.Context) error {
-			select {
-			case <-cl.ended:
+			cl.mu.Lock()
+			completed := cl.status != ""
+			cl.mu.Unlock()
+			if completed {
 				return nil
-			default:
 			}
 			return cl.send(obj{"id": "interrupt", "method": "turn/interrupt", "params": obj{"threadId": ts.Thread.ID, "turnId": tr.Turn.ID}})
 		})
@@ -118,12 +140,13 @@ func (r *Runner) drive(req subagent.RunRequest) external.Drive {
 			cl.apply(m)
 		}
 		cl.mu.Unlock()
+		<-ctx.Done()
 		select {
 		case <-cl.ended:
-		case <-ctx.Done():
+			return cl.result()
+		default:
 			return "", context.Cause(ctx)
 		}
-		return cl.result()
 	}
 }
 
@@ -156,12 +179,18 @@ func (cl *client) end(err error) {
 		cl.err = err
 	}
 	cl.mu.Unlock()
+	cl.finish(err)
+}
+
+// finish ends the turn and the client's context with cause.
+func (cl *client) finish(cause error) {
 	cl.endOnce.Do(func() { close(cl.ended) })
+	cl.cancel(cause)
 }
 
 // read owns Codex's output: replies to the calls, its own requests and the
 // turn's notifications, in arrival order.
-func (cl *client) read(ctx context.Context) {
+func (cl *client) read() {
 	defer close(cl.gone)
 	defer cl.end(errors.New("codex: the process ended before the turn completed (process)"))
 	rd := jsonrpc.NewReader(cl.c.Out, maxLine)
@@ -183,8 +212,15 @@ func (cl *client) read(ctx context.Context) {
 					ch <- m
 				}
 			case m.Method != "" && len(m.ID) > 0:
-				cl.asks.Add(1)
-				go func() { defer cl.asks.Done(); cl.answerRequest(ctx, m) }()
+				cl.mu.Lock()
+				open := !cl.closed
+				if open {
+					cl.asks.Add(1)
+				}
+				cl.mu.Unlock()
+				if open {
+					go func() { defer cl.asks.Done(); cl.answerRequest(cl.ctx, m) }()
+				}
 			case m.Method != "":
 				cl.mu.Lock()
 				cl.apply(m)
@@ -248,13 +284,13 @@ func (cl *client) apply(m message) {
 			if cl.err == nil {
 				cl.err = fmt.Errorf("%w: unknown message phase", external.ErrProtocol)
 			}
-			cl.endOnce.Do(func() { close(cl.ended) })
+			cl.finish(cl.err)
 		}
 	case "turn/completed":
 		if cl.status == "" {
 			cl.status = p.Turn.Status
 		}
-		cl.endOnce.Do(func() { close(cl.ended) })
+		cl.finish(errTurnEnded)
 	}
 }
 

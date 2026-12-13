@@ -62,7 +62,15 @@ type Options struct {
 	// host's shutdown stops it with every other tree it owns.
 	Registry *subprocess.Registry
 	Config   Config
+	// AwaitReady makes Start return only once the driver called Conn.Ready:
+	// a run that ends first is a failed start, returned after its tree is
+	// gone (DH-LIB-CODEX-R1, DH-LIB-CLAUDEAGENTSDK-R9).
+	AwaitReady bool
 }
+
+// ErrNotReady is the start error of a run that ended before its driver
+// called Conn.Ready.
+var ErrNotReady = errors.New("the external child ended before it was ready")
 
 // Conn is the driver's end of the child's standard streams.
 type Conn struct {
@@ -79,6 +87,9 @@ type Conn struct {
 	// far; the last one recorded is the result's Usage, whatever the stop
 	// (DH-D-SUBAGENT-8).
 	Usage func(u vocab.Usage)
+	// Ready hands the run to its owner, under Options.AwaitReady; later calls
+	// do nothing.
+	Ready func()
 }
 
 // Drive runs the child's task over c and returns its final text. It returns
@@ -100,12 +111,16 @@ type Run struct {
 	done   chan struct{}
 	result subagent.Result
 	usage  atomic.Pointer[vocab.Usage]
+	ready  chan struct{}
+	// startErr is why a run that never became ready ended, set before done
+	// is closed.
+	startErr error
 }
 
 var _ subagent.Running = (*Run)(nil)
 
 // Start starts the child of o, hands drive its streams and returns once the
-// process is started. ctx is the run's lifetime and bounds its start too: a
+// process is started, or under o.AwaitReady once the driver called Ready. ctx is the run's lifetime and bounds its start too: a
 // start still waiting (a staged launch's Confirm) when ctx ends or the time
 // limit passes fails with that cause. Once started, the run is stopped when ctx
 // ends, with context.Cause(ctx), and settles aborted.
@@ -169,8 +184,11 @@ func Start(ctx context.Context, o Options, drive Drive) (*Run, error) {
 	if o.Registry != nil {
 		remove = o.Registry.Add(p)
 	}
+	r.ready = make(chan struct{})
+	var readyOnce sync.Once
 	conn := Conn{In: inW, Out: outR, Pid: p.Pid(), OnStop: func(f func(context.Context) error) { ask.Store(&f) },
-		Usage: func(u vocab.Usage) { r.usage.Store(&u) }}
+		Usage: func(u vocab.Usage) { r.usage.Store(&u) },
+		Ready: func() { readyOnce.Do(func() { close(r.ready) }) }}
 	go func() {
 		defer close(r.done)
 		defer limit.Stop()
@@ -184,7 +202,30 @@ func Start(ctx context.Context, o Options, drive Drive) (*Run, error) {
 		endInput()
 		_ = outR.Close()
 	}()
-	return r, nil
+	if !o.AwaitReady {
+		return r, nil
+	}
+	select {
+	case <-r.ready:
+		return r, nil
+	case <-r.done:
+	}
+	// Ready and the end may race: a run that became ready is the owner's.
+	select {
+	case <-r.ready:
+		return r, nil
+	default:
+	}
+	err = r.startErr
+	if err == nil {
+		err = ErrNotReady
+	} else {
+		err = fmt.Errorf("%w: %w", ErrNotReady, err)
+	}
+	if r.result.Cleanup == subagent.CleanupFailed {
+		err = fmt.Errorf("%w (its process tree outlived its stop, pid %d)", err, r.p.Pid())
+	}
+	return nil, err
 }
 
 type driven struct {
@@ -229,6 +270,10 @@ func (r *Run) run(ctx context.Context, cancel context.CancelCauseFunc, drive Dri
 		}
 	}
 	out := subagent.Result{Cleanup: subagent.CleanupOK, Output: d.out, Usage: r.usage.Load()}
+	r.startErr = d.err
+	if aborted {
+		r.startErr = cause
+	}
 	var ended *Ended
 	switch {
 	case aborted:

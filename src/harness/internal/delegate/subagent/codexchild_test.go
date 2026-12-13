@@ -11,9 +11,13 @@ import (
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent/codex"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent/external"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/approval"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/meter"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/views"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/codexstandin"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/procwait"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
@@ -28,7 +32,7 @@ func codexRunner(t *testing.T, s *codexstandin.Script, mode codex.Mode) *codex.R
 	exe, env := codexstandin.Command(t, *s)
 	return must(codex.New(codex.Options{
 		Config: codex.Config{Command: exe, Env: []string{env}, Mode: mode},
-		Prepare: func(context.Context, sandbox.Mode, []string) (sandbox.Launch, error) {
+		Prepare: func(context.Context, subagent.RunRequest, []string) (sandbox.Launch, error) {
 			return subprocesstest.Launch, nil
 		},
 	}))
@@ -60,6 +64,17 @@ func TestCodexUsageSettlesIntoTheParent(t *testing.T) {
 	}
 	if got := l.Usage(); got.Total != 160 || got.Input != 120 || got.Output != 40 {
 		t.Fatalf("the root's usage rose to %+v, want 160", got)
+	}
+	// The parent's own totals, which had no model call: the token meter's
+	// billed usage and the statistics strip count the settlement once.
+	if views.SubagentSettled != subagent.SettledType.Name() {
+		t.Fatalf("the folds read %q, the settlement is %q", views.SubagentSettled, subagent.SettledType.Name())
+	}
+	if u := foldOf(e, "lead", meter.UsageView()); meter.Total(u.Billed) != 160 || u.Delegated != want || u.Attempts != 0 {
+		t.Fatalf("the parent's token usage %+v, want 160 delegated", u)
+	}
+	if st := foldOf(e, "lead", views.StatsView()); st.Usage.Total != 160 || meter.Total(st.Usage) != 160 || st.Delegated == nil || *st.Delegated != want {
+		t.Fatalf("the parent's statistics %+v, want 160 delegated", st)
 	}
 	rec := codexstandin.Read(t, s)
 	if !slices.Equal(rec.Methods, []string{"initialize", "initialized", "thread/start", "turn/start"}) || rec.Prompt != spec.Prompt {
@@ -149,8 +164,8 @@ func TestCodexChildStopInterruptsTheTurn(t *testing.T) {
 }
 
 // DH-LIB-CODEX-R2 and R3, DH-E-SUBAGENT-5 locally: a missing or too old
-// Codex is subagent/unavailable before any task text is sent, and a thread
-// not marked unsaved or a turn that fails settles StopError.
+// Codex is subagent/unavailable before any task text is sent, and a turn
+// that fails or names an unknown phase settles StopError.
 func TestCodexChildRefusals(t *testing.T) {
 	t.Run("too old", func(t *testing.T) {
 		e := newEnv(t)
@@ -171,7 +186,7 @@ func TestCodexChildRefusals(t *testing.T) {
 		lead := e.rootAgent("lead")
 		_, c := e.component("C")
 		r := must(codex.New(codex.Options{Config: codex.Config{Command: filepath.Join(t.TempDir(), "codex")},
-			Prepare: func(context.Context, sandbox.Mode, []string) (sandbox.Launch, error) {
+			Prepare: func(context.Context, subagent.RunRequest, []string) (sandbox.Launch, error) {
 				return subprocesstest.Launch, nil
 			}}))
 		spec := e.childOf("x", lead)
@@ -185,7 +200,6 @@ func TestCodexChildRefusals(t *testing.T) {
 		s    codexstandin.Script
 		diag string
 	}{
-		{"saved thread", codexstandin.Script{NotEphemeral: true}, "broke its protocol"},
 		{"failed turn", codexstandin.Script{Status: "failed"}, "codex: the turn failed (product-error)"},
 		{"unknown phase", codexstandin.Script{Phase: "aside"}, "broke its protocol"},
 	} {
@@ -201,4 +215,90 @@ func TestCodexChildRefusals(t *testing.T) {
 			}
 		})
 	}
+}
+
+// DH-LIB-CODEX-R1 and DH-LIB-CLAUDEAGENTSDK-R9 for Codex: the run is handed
+// to its owner only after the handshake and an unsaved thread. A thread not
+// marked unsaved, or a reply to initialize that is not JSON from a Codex that
+// then stays up, fails Start itself, promptly, and only once the app-server
+// is gone; no task text was sent.
+func TestCodexChildStartFailsBeforeReady(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		s       codexstandin.Script
+		methods []string
+	}{
+		{"saved thread", codexstandin.Script{NotEphemeral: true}, []string{"initialize", "initialized", "thread/start"}},
+		{"initialize not JSON", codexstandin.Script{Break: "initialize"}, []string{"initialize"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newEnv(t)
+			lead := e.rootAgent("lead")
+			_, c := e.component("C")
+			spec := e.childOf("x", lead)
+			spec.Model, spec.Runner = nil, codexRunner(t, &tc.s, "")
+			began := time.Now()
+			_, err := e.rt.Start(c, spec)
+			if !errors.Is(err, external.ErrNotReady) || !errors.Is(err, external.ErrProtocol) {
+				t.Fatalf("start = %v, want %v of %v", err, external.ErrNotReady, external.ErrProtocol)
+			}
+			if took := time.Since(began); took > 20*time.Second {
+				t.Fatalf("the failed start took %s", took)
+			}
+			rec := codexstandin.Read(t, tc.s)
+			if !subprocesstest.Exited(rec.Pid) {
+				t.Fatalf("the app-server %d outlived the failed start", rec.Pid)
+			}
+			if !slices.Equal(rec.Methods, tc.methods) || rec.Prompt != "" {
+				t.Fatalf("the stand-in saw %+v", rec)
+			}
+		})
+	}
+}
+
+// silentPerson is asked and never answers.
+type silentPerson struct{ seen chan human.Item }
+
+func (p *silentPerson) Deliver(_ context.Context, it human.Item) error { p.seen <- it; return nil }
+func (p *silentPerson) Withdraw(human.ID, human.Reason)                {}
+
+// A protocol failure while the person is still asked (an unknown server
+// request) cancels the question: the run settles StopError at once, not
+// when the person answers or the time limit passes, and the stand-in's
+// command is declined and never run.
+func TestCodexProtocolFailureCancelsTheQuestion(t *testing.T) {
+	e := newEnv(t)
+	hr := human.New()
+	e.with(subagent.Config{}, subagent.WithInteractions(hr))
+	lead := e.rootAgent("lead")
+	p := &silentPerson{seen: make(chan human.Item, 2)}
+	must(hr.RegisterAnswerer(e.root, "ui", p))
+	must(hr.Bind(e.root, lead, human.Binding{Channel: "ui"}))
+	_, c := e.component("C")
+	s := codexstandin.Script{Command: "make clean", Break: "ask"}
+	spec := e.childOf("x", lead)
+	spec.Model, spec.Runner = nil, codexRunner(t, &s, codex.ModeAsk)
+	res := settled(t, must(e.rt.Start(c, spec)))
+	if res.Stop != subagent.StopError || !strings.Contains(res.Diagnostic, "broke its protocol") {
+		t.Fatalf("result %+v", res)
+	}
+	if len(p.seen) != 1 {
+		t.Fatalf("the person was asked %d times, want 1", len(p.seen))
+	}
+	wctx, done := context.WithTimeout(t.Context(), 20*time.Second)
+	defer done()
+	rec := codexstandin.Read(t, s)
+	procwait.Until(wctx, t, func() bool { return subprocesstest.Exited(rec.Pid) })
+	if rec = codexstandin.Read(t, s); len(rec.Ran) != 0 || (rec.Decision != "" && rec.Decision != "decline") {
+		t.Fatalf("the stand-in got decision %q and ran %q", rec.Decision, rec.Ran)
+	}
+}
+
+// foldOf folds d over the whole stored log of root.
+func foldOf[S any](e *env, root session.ID, d views.Definition[S]) S {
+	e.t.Helper()
+	r, done := must2(e.sess.OpenRead(bg, root))
+	defer done()
+	evs := must(r.Read(bg, 0, int(r.Len())))
+	return views.FoldFrom(d, d.Init(r.Header()), evs)
 }

@@ -261,6 +261,13 @@ type Runtime interface {
 // Key is the delegation runtime's service key.
 var Key = cordis.NewServiceKey[Runtime]("subagent.manager")
 
+// RunnerKey is the key a provider component publishes its Runner under,
+// "subagent.runner." + its provider name; a delegation target naming the
+// provider looks it up at each call.
+func RunnerKey(provider string) cordis.ServiceKey[Runner] {
+	return cordis.NewServiceKey[Runner]("subagent.runner." + provider)
+}
+
 // Code is a closed subagent error code.
 type Code string
 

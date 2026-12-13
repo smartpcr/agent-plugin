@@ -9,8 +9,7 @@
 #
 # Rows of design (bundle-preset.md §6.2) join as their components are built:
 # the per-host, per-server and per-connector
-# components, and subagent.sdk-child, subagent.acp, subagent.claude-code and
-# subagent.codex.
+# components, and subagent.sdk-child and subagent.acp.
 #
 # The rows below are the title model (C56) and the permission table (C34). Each
 # belongs to base.yml; the title model's layer entry lands with its own follow-up
@@ -106,6 +105,20 @@
   reason: >-
     Preset child, one per delegation target, over subagent.manager; mounted
     once the shipped presets layer lands.
+# subagent.claude-code and subagent.codex (DH-D-SUBAGENT-8) run the user's
+# installed Claude Code and Codex as owned children of a target whose runner
+# names them; both send the task off the machine, so only a layer the user adds
+# inserts them, and --safe turns them off.
+- name: subagent.claude-code
+  owner: A12
+  reason: >-
+    External provider over the user's installed, signed-in Claude Code; only a
+    layer the user adds inserts it, with a tool.subagent target naming it.
+- name: subagent.codex
+  owner: A12
+  reason: >-
+    External provider over the user's installed, signed-in Codex; only a layer
+    the user adds inserts it, with a tool.subagent target naming it.
 # team.board (DH-D-SUBAGENT-9) keeps a delegation tree's task board in its root's
 # log; team.tools are the four task tools and the team policy, shown only while
 # the root's team mode is on. A layer mounts them with delegation.
