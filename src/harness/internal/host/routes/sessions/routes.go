@@ -620,7 +620,9 @@ func (h *handlers) open(rq *web.Request) web.Response {
 // then gets its outcome-unknown closer in the log, so its card reads
 // outcome-unknown rather than running for ever. A session live in this process
 // or held by a live writer elsewhere is its holder's; a failure is logged and
-// the page still draws what is stored.
+// the page still draws what is stored. A completed session takes no lease:
+// CloseInterrupted folds its log at most once per process, until a record is
+// appended to that log or a log-only change is filed for it.
 func (h *handlers) closeInterrupted(ctx context.Context, id session.ID) {
 	if h.d.Sessions == nil {
 		return

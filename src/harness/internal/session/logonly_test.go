@@ -706,3 +706,105 @@ func TestCloseInterruptedClosesOnlyAFreeSession(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// CloseInterrupted skips a session it settled while that session's log has not
+// grown and no log-only change is pending, so a completed session's page open
+// takes no write lease; a new open turn or a pending change takes the leased
+// path once more.
+func TestCloseInterruptedSkipsASettledSession(t *testing.T) {
+	var c *openCounter
+	e := newEnv(t, session.Config{}, func(s store.Store) store.Store {
+		c = &openCounter{Store: s, requestTable: s.(store.Requests)}
+		return c
+	})
+	h := e.create(t, scope.Key{})
+	id := h.ID()
+	must(h.AppendGroup(bg, []event.Draft{turnStart(t, 1), stepStart(t, 1, 1), userDraft(t, "u1", "hi")}))
+	if err := h.Close(bg); err != nil {
+		t.Fatal(err)
+	}
+
+	// call is one CloseInterrupted: the leases it took and the types it appended.
+	call := func(what string) (int, []string) {
+		t.Helper()
+		before, n := c.opened(), len(rows(t, e.st, string(id)))
+		if err := e.svc.CloseInterrupted(bg, id); err != nil {
+			t.Fatalf("CloseInterrupted %s = %v", what, err)
+		}
+		var added []string
+		for _, r := range rows(t, e.st, string(id))[n:] {
+			added = append(added, r.Type)
+		}
+		return c.opened() - before, added
+	}
+	turnEnd, seed := event.TurnEndType.Name(), event.EndSeed.Name()
+
+	if opens, added := call("on the interrupted session"); opens != 1 || !slices.Equal(added, []string{event.StepEndType.Name(), turnEnd, seed}) {
+		t.Fatalf("the first call opened %d times and appended %v, want once and the closers", opens, added)
+	}
+	for _, what := range []string{"a second time", "a third time"} {
+		if opens, added := call(what); opens != 0 || len(added) != 0 {
+			t.Fatalf("CloseInterrupted %s opened %d times and appended %v, want neither", what, opens, added)
+		}
+	}
+
+	// A writer reopens the session and leaves a new turn open.
+	re, _, err := e.svc.Open(bg, nil, id, session.OpenOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	must(re.AppendGroup(bg, []event.Draft{turnStart(t, 2)}))
+	if err := re.Close(bg); err != nil {
+		t.Fatal(err)
+	}
+	if opens, added := call("after a new open turn"); opens != 1 || !slices.Equal(added, []string{turnEnd, seed}) {
+		t.Fatalf("after a new open turn it opened %d times and appended %v, want once and the closers", opens, added)
+	}
+	if opens, _ := call("once the new turn is closed"); opens != 0 {
+		t.Fatalf("once the new turn is closed it opened %d times, want none", opens)
+	}
+
+	// A change filed while a bare lease holds the session stays pending once
+	// that lease is released, since no live session drains it.
+	w := must(e.ms.OpenWrite(bg, string(id), store.OpenOptions{Takeover: store.IfFree}))
+	if out := must(e.svc.RecordLogOnly(bg, id, []event.Draft{feedback(t, 7)}, session.LogOnlyOptions{Request: "R"})); out.Route != session.LogOnlyQueued {
+		t.Fatalf("a change filed while held = %+v, want queued", out)
+	}
+	if err := w.Close(bg); err != nil {
+		t.Fatal(err)
+	}
+	if r := must(c.Request(bg, "R")); r.State != store.RequestPending {
+		t.Fatalf("R once the lease is released = %+v, want pending", r)
+	}
+	if opens, added := call("with a change pending"); opens != 1 || !slices.Equal(added, []string{feedbackType.Name()}) {
+		t.Fatalf("with a change pending it opened %d times and appended %v, want once and the change", opens, added)
+	}
+	if r := must(c.Request(bg, "R")); r.State != store.RequestApplied {
+		t.Fatalf("R after CloseInterrupted = %+v, want applied", r)
+	}
+	if opens, _ := call("once the change is applied"); opens != 0 {
+		t.Fatalf("once the change is applied it opened %d times, want none", opens)
+	}
+}
+
+// openCounter is a store that counts its OpenWrite calls and keeps the
+// wrapped store's request table.
+type openCounter struct {
+	store.Store
+	requestTable
+	mu    sync.Mutex
+	opens int
+}
+
+func (c *openCounter) OpenWrite(ctx context.Context, id string, o store.OpenOptions) (store.Writer, error) {
+	c.mu.Lock()
+	c.opens++
+	c.mu.Unlock()
+	return c.Store.OpenWrite(ctx, id, o)
+}
+
+func (c *openCounter) opened() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.opens
+}

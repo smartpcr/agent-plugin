@@ -367,8 +367,17 @@ func (v *service) settled(ctx context.Context, id ID, rq store.Requests, rid str
 // pending, and makes them durable. A session live in this process, or held by
 // a live writer elsewhere, is left to its holder and nothing is written; so is
 // one with nothing open, apart from its pending changes.
+//
+// A session this service already left with no open turn and no pending
+// request is skipped without a lease, a replay or a checkpoint restore while
+// its log's NextSeq is the one recorded then and no log-only change is
+// pending: so a completed session is folded at most once per process until a
+// record is appended to its log or a log-only change is filed for it.
 func (v *service) CloseInterrupted(ctx context.Context, id ID) error {
 	if _, ok := v.Get(id); ok {
+		return nil
+	}
+	if v.unchangedSince(ctx, id) {
 		return nil
 	}
 	w, err := v.store.OpenWrite(ctx, string(id), store.OpenOptions{Takeover: store.IfFree})
@@ -383,8 +392,57 @@ func (v *service) CloseInterrupted(ctx context.Context, id ID) error {
 	if err != nil {
 		return err
 	}
-	_, err = m.Flush(ctx)
-	return err
+	if _, err := m.Flush(ctx); err != nil {
+		return err
+	}
+	v.recordSettled(ctx, id, m)
+	return nil
+}
+
+// unchangedSince reports whether session id is as CloseInterrupted last left
+// it: settled at a NextSeq that its log still has, with no log-only change
+// pending. Any failure to tell answers false, which takes the leased path.
+func (v *service) unchangedSince(ctx context.Context, id ID) bool {
+	v.settledMu.Lock()
+	at, ok := v.settledAt[id]
+	v.settledMu.Unlock()
+	if !ok {
+		return false
+	}
+	sum, err := v.store.Stat(ctx, string(id))
+	if err != nil || sum.NextSeq != at {
+		return false
+	}
+	return !v.hasPending(ctx, id)
+}
+
+// recordSettled records the NextSeq at which m, folded and flushed under the
+// lease it still holds, leaves session id with no open turn and no pending
+// request; otherwise it forgets any earlier record.
+func (v *service) recordSettled(ctx context.Context, id ID, m *live) {
+	m.mu.Lock()
+	open := m.st.Open().IsOpen()
+	m.mu.Unlock()
+	sum, err := v.store.Stat(ctx, string(id))
+	settled := err == nil && !open && !v.hasPending(ctx, id)
+	v.settledMu.Lock()
+	defer v.settledMu.Unlock()
+	if settled {
+		v.settledAt[id] = sum.NextSeq
+	} else {
+		delete(v.settledAt, id)
+	}
+}
+
+// hasPending reports whether session id has a pending log-only request, or
+// whether the request table cannot say.
+func (v *service) hasPending(ctx context.Context, id ID) bool {
+	rq, ok := v.store.(store.Requests)
+	if !ok {
+		return false
+	}
+	rows, err := rq.Requests(ctx, string(id), store.RequestPending)
+	return err != nil || len(rows) > 0
 }
 
 // maintain folds a free session under the lease w took, closes an interrupted
