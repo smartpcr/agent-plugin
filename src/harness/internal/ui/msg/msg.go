@@ -229,6 +229,7 @@ const (
 	InventoryEmpty                  Key = "inventory.empty"
 	InventoryPlugins                Key = "inventory.plugins"
 	InventoryPluginsNotAvailableYet Key = "inventory.plugins.not-available-yet"
+	InventoryPluginsAttached        Key = "inventory.plugins.attached"
 )
 
 // The connection indicator #ui-state (Stage 3.3): its name, each state's label
@@ -1127,6 +1128,7 @@ var keys = []Key{
 	InventoryTitle, InventoryComponents, InventoryColumnComponent, InventoryColumnKind, InventoryColumnName,
 	InventoryColumnBundle, InventoryKindComponent, InventoryKindRoute, InventoryKindRegion, InventoryKindSource,
 	InventoryKindIsland, InventoryKindContribution, InventoryEmpty, InventoryPlugins, InventoryPluginsNotAvailableYet,
+	InventoryPluginsAttached,
 	StateLabel, StateConnecting, StateLive, StateReconnecting, StateStalled, StateParked, StateReset,
 	StateOffline, StateStopped, StateRetry,
 	TranscriptFailed, TranscriptEarlier, UsertextMasked, RemoteimageLoad, RemoteimageFailed, RemoteimageRefused,

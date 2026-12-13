@@ -157,6 +157,7 @@
   "inventory.empty": "尚未组合任何内容。主机一片安静。",
   "inventory.plugins": "插件",
   "inventory.plugins.not-available-yet": "插件暂不可用。",
+  "inventory.plugins.attached": "已附加到会话",
   "ui.state.label": "连接状态",
   "ui.state.connecting": "正在连接",
   "ui.state.live": "实时",

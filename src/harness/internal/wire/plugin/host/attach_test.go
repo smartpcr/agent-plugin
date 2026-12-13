@@ -15,6 +15,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/inspect"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/inventory"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/approval"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
@@ -23,6 +24,8 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/memstore"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/stubplugin"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/msg"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin/host"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin/manifest"
@@ -82,6 +85,7 @@ type attachRig struct {
 	log      session.Session
 	home     string
 	sessions session.Service
+	root     *cordis.Context
 	host     *cordis.Fiber // plugin.host's own fiber, with rigOpts.child
 }
 
@@ -118,7 +122,7 @@ func rigWith(t *testing.T, o rigOpts) *attachRig {
 	if o.stop != nil {
 		m = host.NewManagerWithStop(home, "0.0.0-test", o.stop)
 	}
-	r := &attachRig{m: m, svc: svc, home: home, sessions: sessions}
+	r := &attachRig{m: m, svc: svc, home: home, sessions: sessions, root: root}
 	bind := func() error { return m.Bind(root) }
 	if o.child {
 		bind = func() error {
@@ -655,6 +659,48 @@ func TestInspectionListsAttachmentsApartFromInstalled(t *testing.T) {
 	}
 	if _, err := read("get", `{"id":"stub"}`); err == nil {
 		t.Fatal("get without a session found the attachment as an installed plugin")
+	}
+}
+
+// The owner inventory (A18, DH-D-HOST-10) shows an attached plugin beside the
+// installed ones, its row naming the session it runs in, and drops it on
+// detach; the page draws it as attached to that session in every language.
+func TestInventoryListsAttachmentsWithTheirSession(t *testing.T) {
+	r := rigAttach(t, &owner{outcome: human.OutcomeAllowedOnce}, false, nil)
+	installed, err := r.m.Run(r.root, source(t, stubplugin.Options{Name: "kept", Version: "2.0.0"}, nil, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(installed.Dispose)
+	src := source(t, stubplugin.Options{Name: "stub", Version: "1.0.0", TextFile: "greeting.txt"}, nil, nil)
+	if _, err := r.m.Attach(context.Background(), plugin.AttachRequest{Agent: r.ag.ref, Dir: src.Dir}); err != nil {
+		t.Fatal(err)
+	}
+	inv := inventory.New(r.root)
+	ps := inv.Plugins()
+	sid := string(r.ag.ref.Session)
+	i := slices.IndexFunc(ps.Rows, func(p inventory.Plugin) bool { return p.Name == "stub" })
+	if !ps.Available || i < 0 || ps.Rows[i].Session != sid || ps.Rows[i].State != string(plugin.StateRunning) || ps.Rows[i].Version != "1.0.0" {
+		t.Fatalf("inventory plugins %+v, want the stub running attached to %s", ps, sid)
+	}
+	if !slices.ContainsFunc(ps.Rows, func(p inventory.Plugin) bool { return p.Name == "kept" && p.Session == "" }) {
+		t.Fatalf("inventory plugins %+v lack the installed plugin as host scope", ps)
+	}
+	for _, lang := range ui.Langs {
+		html, err := inventory.PluginsView.HTML(ui.Req{Lang: lang}, ps)
+		if err != nil {
+			t.Fatal(err)
+		}
+		label := msg.Table(lang)[msg.InventoryPluginsAttached]
+		if label == "" || !strings.Contains(html.String(), `data-session="`+sid+`"`) || !strings.Contains(html.String(), label+" "+sid) {
+			t.Errorf("%s: the plugin section does not draw the attachment's session: %s", lang, html)
+		}
+	}
+	if err := r.m.Detach(context.Background(), r.ag.ref, "stub"); err != nil {
+		t.Fatal(err)
+	}
+	if slices.ContainsFunc(inv.Plugins().Rows, func(p inventory.Plugin) bool { return p.Name == "stub" }) {
+		t.Fatalf("inventory plugins %+v still hold the detached plugin", inv.Plugins())
 	}
 }
 
