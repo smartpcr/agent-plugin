@@ -625,11 +625,19 @@ func (s *laneStream) read(p []byte) (int, error) {
 
 func (s *laneStream) Close() error { return s.rc.Close() }
 
-// composerReady is the expression true when the composer island is upgraded
-// and the live stream is open. It scrolls the composer into view first, as a
-// person does before typing: an island upgrades only once it is on screen, and
-// a long transcript puts the composer below the fold.
-const composerReady = `(document.querySelector('dsh-composer')?.scrollIntoView({block: 'end'}), !!document.querySelector('dsh-composer[data-ready="yes"] #composer-text') && document.querySelector('#ui-state')?.dataset.state === 'live')`
+// composerReady is the expression true when the composer island is upgraded,
+// its editor laid over the form's textarea, and the live stream is open. The
+// island marks itself ready as it connects, before its editor's modules have
+// loaded, and the form's textarea stays until the editor has started
+// (ui-chat.md, "How it degrades"). The editor is shorter than the textarea, so
+// laying it over moves the Send button up by 21 px of its 36: a click whose
+// place was read before that lands under the button, on the model picker, and
+// nothing is sent. So the composer is ready only with its editor in place. It
+// scrolls the composer into view first, as a person does before typing: an
+// island upgrades only once it is on screen, and a long transcript puts the
+// composer below the fold. The evaluation that finds the editor has scrolled
+// over the editor's layout, so the form is where a click then reads it.
+const composerReady = `(document.querySelector('dsh-composer')?.scrollIntoView({block: 'end'}), !!document.querySelector('dsh-composer[data-ready="yes"] #composer-text') && !!document.querySelector('dsh-composer #composer-editor') && document.querySelector('#ui-state')?.dataset.state === 'live')`
 
 // open navigates to the lane session's page and waits for its composer.
 func (r *laneRun) open(t *testing.T) {
