@@ -167,10 +167,26 @@ Results that are final now:
 | --- | --- | --- |
 | Command 2 (P-52), root package's `ok` line, and exit code | at most 1200 s, exit 0 | pending: not measured yet. Command 1's partial times estimate it above 1200 s at `0ae24709` (see "Guarding decision"), which is only the provisional reason for the guards. The result is P-52's own `ok` line and exit code at `b5d95a49`, queued |
 | Command 3, T from the root package's `ok` line | at most 4400 s keeps `selfTimeout` at 110 min | pending: taken at `b5d95a49` after its 4b (command 3 at `0ae24709` is planned to be stopped, see above); guards do not change T, because the self gate runs every test |
-| Command 4a, the guarded tests | each `--- SKIP` naming `DSH_GATE_SELF` | the 15: met at `01cc50f4` (see below); all 18: queued at `b5d95a49` |
+| Command 4a, the guarded tests | each `--- SKIP` naming `DSH_GATE_SELF` | all 18: met at `0dcd1dba`, whose `tools/` and `src/` equal `b5d95a49` (see below); the 15: met earlier at `01cc50f4`. The queued lane-lock 4a at `b5d95a49` repeats it |
 | Command 4b, the guarded tests | each `--- PASS`, none `--- SKIP` | all 18: queued at `b5d95a49`, after its command 2 |
 
-Command 4a outcome, the 15 guarded tests with `DSH_GATE_SELF` unset:
+Command 4a outcome, all 18 guarded tests with `DSH_GATE_SELF` unset:
+
+- Run at `0dcd1dba` with go1.27.5 (windows/amd64), in this stage's worktree, at 2026-12-13T21:49Z.
+  `git diff --quiet b5d95a49 0dcd1dba -- tools/ src/` exits 0, so the package and its tests are those of the guarding
+  commit `b5d95a49`.
+- The command, with `<guarded>` the anchored alternation of the 18 names in the two tables above:
+  `GOWORK=off go -C tools/harness-gate test -count=1 -v -run '<guarded>' .`
+- It exits 0 with `ok  github.com/smartpcr/agent-plugin/tools/harness-gate 0.156s` (10 s including the build).
+- The log has 18 `=== RUN` lines and 18 `--- SKIP` lines, one per listed test. It has no `--- PASS` or `--- FAIL`.
+- Each skip prints `slow gate test: runs only under the self gate (DSH_GATE_SELF=1)`, so each names `DSH_GATE_SELF`.
+  The three this stage guards skip at `gates_test.go:314` (`TestFuzzCheckRunsInVetGate`), `gates_test.go:689`
+  (`TestCrossCompileRejectsACloudImportBehindNotCgo`) and `gates_test.go:749` (`TestCrossCompileNamesFailingTarget`).
+- Log: `E:\work\lanes\s39-0dcd1dba-guarded-unset-fg.log`.
+- As below, each test skips at its first line and starts no gate, `go` subprocess or scratch module. So this check ran
+  in the iteration and not under the lane lock. 4b, which runs the 18 for real, stays queued under the lock.
+
+Command 4a outcome, the 15 guarded tests with `DSH_GATE_SELF` unset (earlier run):
 
 - Run at `01cc50f424a525caa92b3353b55bde269bbc4f0d` with go1.27.5, in this stage's worktree. That commit differs from
   `0ae24709` only in this record (`git diff --quiet 0ae24709 01cc50f4 -- tools/ src/` exits 0), so the package and its
