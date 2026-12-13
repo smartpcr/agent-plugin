@@ -2,13 +2,16 @@ package browsermcp
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/sharing"
@@ -74,6 +77,99 @@ func TestStubBrowserServer(t *testing.T) {
 	t.Run("guard-proxy-refuses-ungranted-origin", func(t *testing.T) { refusesUngrantedOrigin(t, bin) })
 	t.Run("one-server-per-session", func(t *testing.T) { oneServerPerSession(t, bin) })
 	t.Run("origin-without-permit", func(t *testing.T) { originWithoutPermit(t, bin) })
+	t.Run("session-state", func(t *testing.T) { sessionState(t, bin) })
+	t.Run("unconfirmed-stop-is-kept-and-retried", func(t *testing.T) { unconfirmedStop(t, bin) })
+}
+
+// open opens one session's browser on the stub, closed at the test's end.
+func open(t *testing.T, p *Provider) browser.Browser {
+	t.Helper()
+	b, err := p.Open(t.Context(), browser.OpenRequest{Session: agent.Ref{Session: "s1", Incarnation: 1}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = b.Close(context.Background()) })
+	return b
+}
+
+// What the adapter reports follows the server as it is now: the handshake's
+// version, a field that turned into a password field under the same ref, the
+// blank tab the server opens when the last one closes, and a wait cut off at
+// its own timeout rather than the server's.
+func sessionState(t *testing.T, bin string) {
+	_, eg := fixture(t)
+	b := open(t, newProvider(t, stubOptions(t, bin, eg)))
+	ctx := t.Context()
+	if v, ok := b.(browser.Versioned); !ok || v.Version() != "1.0.0" {
+		t.Errorf("browser version %v, want the stub's handshake version 1.0.0", b)
+	}
+
+	for i, want := range []bool{false, true} {
+		pg, err := b.Navigate(ctx, "", stubmcp.SiteCode)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sn, err := b.Snapshot(ctx, "", browser.SnapshotOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if pg.HasCredentialField != want || (len(sn.Credential) == 1) != want || sn.Page.HasCredentialField != want {
+			t.Fatalf("load %d: page %v, snapshot credential %v; want credential %v", i+1, pg.HasCredentialField, sn.Credential, want)
+		}
+	}
+
+	tabs, err := b.Tabs(ctx, browser.TabOp{Action: browser.TabClose, Tab: "t1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tabs) != 1 || tabs[0].ID == "t1" || !tabs[0].Active || tabs[0].URL != "about:blank" {
+		t.Fatalf("after closing the last tab: %+v, want the server's new blank tab under a new id", tabs)
+	}
+	if _, err := b.Navigate(ctx, "", stubmcp.SitePublic); err != nil {
+		t.Fatalf("navigate in the replacement tab: %v", err)
+	}
+
+	start := time.Now()
+	err = b.WaitFor(ctx, "", browser.Condition{Text: "never on the page", Timeout: 300 * time.Millisecond})
+	if err == nil || !strings.Contains(err.Error(), "within 300ms") {
+		t.Fatalf("wait for missing text: %v, want the 300ms timeout", err)
+	}
+	if d := time.Since(start); d >= stubmcp.WaitLimit {
+		t.Fatalf("the wait took %v, the server's own bound", d)
+	}
+	if err := b.WaitFor(ctx, "", browser.Condition{Text: "More about A", Timeout: 5 * time.Second}); err != nil {
+		t.Fatalf("wait for present text: %v", err)
+	}
+}
+
+// A server that fails to start and whose stop is not confirmed is reported in
+// Open's error and kept: Close retries it until confirmed.
+func unconfirmedStop(t *testing.T, bin string) {
+	_, eg := fixture(t)
+	o := stubOptions(t, bin, eg)
+	o.Config.Args = []string{"-tools-file", filepath.Join(t.TempDir(), "missing")}
+	p := newProvider(t, o)
+	real, failed := p.remove, false
+	p.remove = func(ctx context.Context, name string) error {
+		if !failed {
+			failed = true
+			return errors.New("test: stop not confirmed")
+		}
+		return real(ctx, name)
+	}
+	_, err := p.Open(t.Context(), browser.OpenRequest{Session: agent.Ref{Session: "s1", Incarnation: 1}})
+	if !herr.Has(err, browser.ReasonUnavailable) || !strings.Contains(err.Error(), "not confirmed") {
+		t.Fatalf("open: %v, want unavailable naming the unconfirmed stop", err)
+	}
+	if len(p.stranded) != 1 {
+		t.Fatalf("%d sessions kept after the unconfirmed stop, want 1", len(p.stranded))
+	}
+	if err := p.Close(context.Background()); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	if len(p.stranded) != 0 || p.Running() != 0 {
+		t.Fatalf("after close: %d kept, %d running", len(p.stranded), p.Running())
+	}
 }
 
 // The stub browser MCP in the slot passes the browser conformance suite: the

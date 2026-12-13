@@ -98,7 +98,7 @@ func tabsDevTools(text string) []browser.Tab {
 	var out []browser.Tab
 	for _, l := range strings.Split(text, "\n") {
 		if m := cdPage.FindStringSubmatch(strings.TrimSpace(l)); m != nil {
-			out = append(out, browser.Tab{URL: m[2]})
+			out = append(out, browser.Tab{URL: m[2], Active: strings.Contains(l, "[selected]")})
 		}
 	}
 	return out

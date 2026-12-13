@@ -290,19 +290,22 @@ func TestDefaultProfilesSendNothing(t *testing.T) {
 	}
 
 	// The per-origin web-fetch kind's setting is on by default, so it is in the set
-	// as soon as the tree mounts its sender, and out of it when its setting turns it off.
-	gate := loader.EntryOptions{ID: "sharing", Name: sharing.Name, Config: json.RawMessage(`{}`)}
-	fetch := loader.EntryOptions{ID: "fetch", Name: perOriginSenders[sharing.WebFetch]}
-	if got, err := Egress([]loader.EntryOptions{gate, fetch}); err != nil || len(got) != 1 || got[0].Kind != sharing.WebFetch {
-		t.Fatalf("web fetch mounted: %+v, %v; want only %s", got, err, sharing.WebFetch)
-	}
-	fetch.Disabled = true
-	if got, err := Egress([]loader.EntryOptions{gate, fetch}); err != nil || len(got) != 0 {
-		t.Fatalf("web fetch disabled: %+v, %v; want empty", got, err)
-	}
-	fetch.Disabled = false
-	gate.Config = json.RawMessage(`{"kinds":{"web-fetch":{"enabled":false}}}`)
-	if got, err := Egress([]loader.EntryOptions{gate, fetch}); err != nil || len(got) != 0 {
-		t.Fatalf("web fetch turned off: %+v, %v; want empty", got, err)
+	// as soon as the tree mounts one of its senders (the fetch provider, the
+	// browser MCP), and out of it when its setting turns it off.
+	for _, sender := range []string{"web.fetch.http", "x.browser.mcp"} {
+		gate := loader.EntryOptions{ID: "sharing", Name: sharing.Name, Config: json.RawMessage(`{}`)}
+		fetch := loader.EntryOptions{ID: "fetch", Name: sender}
+		if got, err := Egress([]loader.EntryOptions{gate, fetch}); err != nil || len(got) != 1 || got[0].Kind != sharing.WebFetch {
+			t.Fatalf("%s mounted: %+v, %v; want only %s", sender, got, err, sharing.WebFetch)
+		}
+		fetch.Disabled = true
+		if got, err := Egress([]loader.EntryOptions{gate, fetch}); err != nil || len(got) != 0 {
+			t.Fatalf("%s disabled: %+v, %v; want empty", sender, got, err)
+		}
+		fetch.Disabled = false
+		gate.Config = json.RawMessage(`{"kinds":{"web-fetch":{"enabled":false}}}`)
+		if got, err := Egress([]loader.EntryOptions{gate, fetch}); err != nil || len(got) != 0 {
+			t.Fatalf("%s with web fetch turned off: %+v, %v; want empty", sender, got, err)
+		}
 	}
 }

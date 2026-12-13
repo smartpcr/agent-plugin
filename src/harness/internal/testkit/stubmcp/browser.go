@@ -29,6 +29,9 @@ var BrowserTools = []string{
 	"browser_take_screenshot", "browser_tabs", "browser_wait_for", "browser_evaluate", "browser_close",
 }
 
+// WaitLimit is how long browser_wait_for waits for text that is not there.
+const WaitLimit = 10 * time.Second
+
 // The size of the browser recipe's screenshots.
 const (
 	ShotWidth  = 64
@@ -152,12 +155,29 @@ func addBrowser(srv *conn.Server, proxy string) {
 		}
 		return s.String(), nil
 	})
-	tool("browser_wait_for", func(_ context.Context, a browserArgs) (string, error) {
-		p := b.snapshot()
-		if (a.Text != "" && !strings.Contains(p, a.Text)) || (a.TextGone != "" && strings.Contains(p, a.TextGone)) {
-			return "", fmt.Errorf("Timed out waiting for the text")
+	tool("browser_wait_for", func(ctx context.Context, a browserArgs) (string, error) {
+		met := func() bool {
+			p := b.snapshot()
+			return (a.Text == "" || strings.Contains(p, a.Text)) && (a.TextGone == "" || !strings.Contains(p, a.TextGone))
 		}
-		return "Waited", nil
+		if met() {
+			return "Waited", nil
+		}
+		// Nothing changes a stub page while it waits, so it waits out its own
+		// bound, as the real server does, unless the call is cancelled. Other
+		// calls (a close) are served meanwhile.
+		b.mu.Unlock()
+		tm := time.NewTimer(WaitLimit)
+		select {
+		case <-ctx.Done():
+		case <-tm.C:
+		}
+		tm.Stop()
+		b.mu.Lock()
+		if met() {
+			return "Waited", nil
+		}
+		return "", fmt.Errorf("Timed out after %v waiting for the text", WaitLimit)
 	})
 	tool("browser_evaluate", func(_ context.Context, a browserArgs) (string, error) {
 		// The stub runs no script: on an element it answers whether the element

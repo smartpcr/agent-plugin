@@ -79,7 +79,7 @@ var (
 	pwTitle = regexp.MustCompile(`(?m)^- Page Title: (.*)$`)
 	pwRef   = regexp.MustCompile(`\[ref=([^\]]+)\]`)
 	pwField = regexp.MustCompile(`^\s*- (textbox|searchbox|combobox)\b`)
-	pwTab   = regexp.MustCompile(`^- (\d+):(?: \(current\))? \[(.*)\] \((.*)\)$`)
+	pwTab   = regexp.MustCompile(`^- (\d+):( \(current\))? \[(.*)\] \((.*)\)$`)
 )
 
 // parsePlaywright reads a snapshot answer: the page URL and title lines, and
@@ -115,7 +115,7 @@ func tabsPlaywright(text string) []browser.Tab {
 	var out []browser.Tab
 	for _, l := range strings.Split(text, "\n") {
 		if m := pwTab.FindStringSubmatch(strings.TrimSpace(l)); m != nil {
-			out = append(out, browser.Tab{Title: m[2], URL: m[3]})
+			out = append(out, browser.Tab{Title: m[3], URL: m[4], Active: m[2] != ""})
 		}
 	}
 	return out

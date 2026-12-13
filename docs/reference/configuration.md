@@ -906,3 +906,16 @@ No fields.
 |---|---|---|---|---|
 | `toolName` | string |  |  |  |
 | `maxResultBytes` | integer |  |  |  |
+
+## x.browser.mcp
+
+| Field | Kind | Required | Live | Secret |
+|---|---|---|---|---|
+| `recipe` | string | yes |  |  |
+| `command` | string |  |  |  |
+| `args` | array or null |  |  |  |
+| `serverEntry` | string |  |  |  |
+| `headless` | boolean or null |  |  |  |
+| `executablePath` | string |  |  |  |
+| `callTimeout` | string |  |  |  |
+| `allowPrivateAddresses` | boolean |  |  |  |

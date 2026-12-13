@@ -7,6 +7,7 @@ import (
 	"maps"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/smartpcr/agent-plugin/src/go/loader"
@@ -329,12 +330,26 @@ func TestBundlesParseAndResolve(t *testing.T) {
 		}
 	}
 	for _, name := range BundleNames() {
-		if !used[name] {
+		optional := strings.HasPrefix(name, OptionalPrefix)
+		if !used[name] && !optional {
 			t.Errorf("bundle %s is used by no profile", name)
 		}
 		layer, err := Bundle(name)
 		if err != nil {
 			t.Fatal(err)
+		}
+		// An x.*.yml bundle is stacked by no shipped profile (M5-TC-56), so it is
+		// held to the optional shape here: one insert of one "x." group, disabled.
+		if optional {
+			if used[name] {
+				t.Errorf("optional bundle %s is stacked by a profile", name)
+			}
+			if len(layer.Ops) == 0 || len(layer.Ops[0].Entries) == 0 || !strings.HasPrefix(layer.Ops[0].Entries[0].ID, OptionalPrefix) {
+				t.Errorf("optional bundle %s inserts no %s group", name, OptionalPrefix)
+			}
+			for _, p := range bundleProblems(layer) {
+				t.Errorf("bundle %s: %s", name, p)
+			}
 		}
 		tree, _, issues := loader.Compose([]loader.Layer{insertsOf(layer)})
 		if len(issues) > 0 {

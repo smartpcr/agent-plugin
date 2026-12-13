@@ -15,14 +15,18 @@ const (
 	SiteRedirect = "http://c.example/"
 	SiteDownload = "http://a.example/files"
 	SiteOther    = "http://b.example/"
+	// SiteCode's field "code" is a text field on the first load and a password
+	// field on every later one, under the same ref.
+	SiteCode     = "http://a.example/code"
 	SiteMetadata = "http://169.254.169.254/latest/meta-data"
 )
 
 // Site serves the fixture by host and path and counts the requests each host
 // received. Serve it on a test listener and route the fixture's hosts there.
 type Site struct {
-	mu   sync.Mutex
-	hits map[string]int
+	mu        sync.Mutex
+	hits      map[string]int
+	codeLoads int
 }
 
 // Hits is how many requests host received.
@@ -42,6 +46,12 @@ func (s *Site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.hits = map[string]int{}
 	}
 	s.hits[host]++
+	codeType := "text"
+	if host+r.URL.Path == "a.example/code" {
+		if s.codeLoads++; s.codeLoads > 1 {
+			codeType = "password"
+		}
+	}
 	s.mu.Unlock()
 	page := func(title, body string) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -52,6 +62,8 @@ func (s *Site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		page("A", `<a id="more" href="/">More about A</a><a id="other" href="http://b.example/">To B</a>`)
 	case "a.example/login":
 		page("Sign in", `<form action="http://b.example/" method="post"><input id="user" name="user" type="text"><input id="pw" name="pw" type="password"><button type="submit">Sign in</button></form>`)
+	case "a.example/code":
+		page("Code", `<input id="code" name="code" type="`+codeType+`">`)
 	case "a.example/files":
 		page("Files", `<a id="get" href="/files/report.zip">report.zip</a>`)
 	case "a.example/files/report.zip":

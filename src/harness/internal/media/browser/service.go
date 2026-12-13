@@ -398,7 +398,8 @@ func (s *Seam) For(ctx context.Context, session agent.Ref) (Browser, error) {
 		}
 		return nil, Unavailable(why)
 	}
-	e := newEntry(session, sl.info, b)
+	e := newEntry(session, versioned(sl.info, b), b)
+	sl.info.Version = e.info.Version
 	e.notice = notice
 	finish(e)
 	s.mu.Unlock()
@@ -544,6 +545,14 @@ type entry struct {
 	refs     map[string]map[string]bool
 	cred     map[string]map[string]bool
 	signedIn map[string]bool
+}
+
+// versioned is info with the version b reports, when it reports one (Versioned).
+func versioned(info Info, b Browser) Info {
+	if v, ok := b.(Versioned); ok && v.Version() != "" {
+		info.Version = v.Version()
+	}
+	return info
 }
 
 func newEntry(ref agent.Ref, info Info, b Browser) *entry {

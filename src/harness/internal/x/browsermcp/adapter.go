@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"image"
 	"net/http"
@@ -110,11 +111,16 @@ type session struct {
 	next   int
 	closed bool
 	lost   bool
-	// stopped says the server and the proxy are confirmed stopped.
-	stopped bool
-	// cred caches whether a page's ref is a credential field, by URL and ref.
-	cred map[string]bool
+	// stopped says the server and the proxy are confirmed stopped; pxClosed,
+	// the proxy alone.
+	stopped, pxClosed bool
 }
+
+var _ browser.Versioned = (*session)(nil)
+
+// Version is the server's version from its handshake, which the seam records
+// as the version the session's browser ran under.
+func (s *session) Version() string { return s.version }
 
 func (s *session) lostErr() error {
 	return herr.New(browser.ReasonLost, "the "+s.p.r.name+" browser was closed or lost; the next call opens a fresh one, without earlier pages or logins")
@@ -191,46 +197,60 @@ func (s *session) on(ctx context.Context, tab string, f func(id string) error) e
 		}
 		defer func() {
 			if j := slices.Index(s.tabs, s.active); j >= 0 && !s.lost {
-				_, _ = s.do(ctx, s.d.selectTab(j))
+				_, _ = s.do(context.WithoutCancel(ctx), s.d.selectTab(j))
 			}
 		}()
 	}
 	return f(tab)
 }
 
-// look snapshots the selected tab and reads its page facts.
-func (s *session) look(ctx context.Context, id string) (browser.Page, parsed, error) {
+// look snapshots the selected tab and reads its page facts and its credential
+// fields. Every text field is asked afresh: a script can turn a field into a
+// password field with neither its ref nor the URL changing.
+func (s *session) look(ctx context.Context, id string) (browser.Page, parsed, []string, error) {
 	res, err := s.do(ctx, s.d.snapshot)
 	if err != nil {
-		return browser.Page{}, parsed{}, err
+		return browser.Page{}, parsed{}, nil, err
 	}
 	ps := s.d.parse(text(res))
 	p := browser.Page{Tab: id, URL: ps.url, Title: ps.title}
 	p.Origin, _ = tools.WebOrigin(ps.url)
+	var creds []string
 	for _, n := range ps.nodes {
-		if n.field && n.ref != "" {
-			c, err := s.credential(ctx, ps.url, n.ref)
-			if err != nil {
-				return browser.Page{}, parsed{}, err
-			}
-			p.HasCredentialField = p.HasCredentialField || c
+		if !n.field || n.ref == "" {
+			continue
+		}
+		res, err := s.do(ctx, s.d.credential(n.ref))
+		if err != nil {
+			return browser.Page{}, parsed{}, nil, err
+		}
+		if s.d.value(text(res)) == "true" {
+			creds = append(creds, n.ref)
 		}
 	}
-	return p, ps, nil
+	p.HasCredentialField = len(creds) > 0
+	return p, ps, creds, nil
 }
 
-func (s *session) credential(ctx context.Context, url, ref string) (bool, error) {
-	key := url + "\x00" + ref
-	if c, ok := s.cred[key]; ok {
-		return c, nil
+// reconcile matches the adapter's tab IDs to the server's listing: a tab the
+// server opened itself (a popup, the blank tab replacing the last one closed)
+// gets a fresh ID, a tab gone from the listing loses its own, and the server's
+// current tab is the active one. An empty listing is unreadable and changes
+// nothing.
+func (s *session) reconcile(listed []browser.Tab) {
+	if len(listed) == 0 {
+		return
 	}
-	res, err := s.do(ctx, s.d.credential(ref))
-	if err != nil {
-		return false, err
+	for len(s.tabs) < len(listed) {
+		s.tabs = append(s.tabs, "t"+strconv.Itoa(s.next))
+		s.next++
 	}
-	c := s.d.value(text(res)) == "true"
-	s.cred[key] = c
-	return c, nil
+	s.tabs = s.tabs[:len(listed)]
+	if i := slices.IndexFunc(listed, func(t browser.Tab) bool { return t.Active }); i >= 0 {
+		s.active = s.tabs[i]
+	} else if !slices.Contains(s.tabs, s.active) {
+		s.active = s.tabs[0]
+	}
 }
 
 func (s *session) Tabs(ctx context.Context, op browser.TabOp) ([]browser.Tab, error) {
@@ -273,6 +293,7 @@ func (s *session) Tabs(ctx context.Context, op browser.TabOp) ([]browser.Tab, er
 		return nil, err
 	}
 	listed := s.d.tabs(text(res))
+	s.reconcile(listed)
 	out := make([]browser.Tab, len(s.tabs))
 	for k, id := range s.tabs {
 		out[k] = browser.Tab{ID: id, Active: id == s.active}
@@ -285,7 +306,7 @@ func (s *session) Tabs(ctx context.Context, op browser.TabOp) ([]browser.Tab, er
 
 func (s *session) Page(ctx context.Context, tab string) (p browser.Page, err error) {
 	err = s.on(ctx, tab, func(id string) error {
-		p, _, err = s.look(ctx, id)
+		p, _, _, err = s.look(ctx, id)
 		return err
 	})
 	return p, err
@@ -301,7 +322,7 @@ func (s *session) Navigate(ctx context.Context, tab, url string) (p browser.Page
 		if _, err := s.do(ctx, s.d.navigate(url)); err != nil {
 			return err
 		}
-		p, _, err = s.look(ctx, id)
+		p, _, _, err = s.look(ctx, id)
 		return err
 	})
 	return p, err
@@ -309,7 +330,7 @@ func (s *session) Navigate(ctx context.Context, tab, url string) (p browser.Page
 
 func (s *session) Snapshot(ctx context.Context, tab string, o browser.SnapshotOptions) (sn browser.Snapshot, err error) {
 	err = s.on(ctx, tab, func(id string) error {
-		p, ps, err := s.look(ctx, id)
+		p, ps, creds, err := s.look(ctx, id)
 		if err != nil {
 			return err
 		}
@@ -324,7 +345,7 @@ func (s *session) Snapshot(ctx context.Context, tab string, o browser.SnapshotOp
 				continue
 			}
 			sn.Refs = append(sn.Refs, n.ref)
-			if n.field && s.cred[ps.url+"\x00"+n.ref] {
+			if slices.Contains(creds, n.ref) {
 				sn.Credential = append(sn.Credential, n.ref)
 			}
 		}
@@ -403,12 +424,27 @@ func (s *session) Scroll(ctx context.Context, tab string, t browser.Target, dx, 
 	return s.input(ctx, tab, s.d.scroll(t.Ref, dx, dy))
 }
 
+// WaitFor waits within c.Timeout, whatever the server's own wait bound: the
+// call is cancelled at the deadline and fails naming it.
 func (s *session) WaitFor(ctx context.Context, tab string, c browser.Condition) error {
 	w, err := s.d.waitFor(c)
 	if err != nil {
 		return err
 	}
-	return s.input(ctx, tab, w)
+	if c.Timeout <= 0 {
+		return s.input(ctx, tab, w)
+	}
+	wctx, cancel := context.WithTimeout(ctx, c.Timeout)
+	defer cancel()
+	err = s.input(wctx, tab, w)
+	if err != nil && ctx.Err() == nil && errors.Is(wctx.Err(), context.DeadlineExceeded) {
+		what := "appear"
+		if c.Gone {
+			what = "disappear"
+		}
+		return fmt.Errorf("the text %q did not %s within %v", c.Text, what, c.Timeout)
+	}
+	return err
 }
 
 // Close closes the browser and stops the session's server and proxy. A stop
@@ -431,10 +467,12 @@ func (s *session) stop(ctx context.Context) error {
 	}
 	var err error
 	if _, ok := s.p.fleet.Status(s.name); ok {
-		err = s.p.fleet.Remove(ctx, s.name)
+		err = s.p.remove(ctx, s.name)
 	}
-	if perr := s.px.close(); err == nil {
-		err = perr
+	if !s.pxClosed {
+		perr := s.px.close()
+		s.pxClosed = perr == nil
+		err = errors.Join(err, perr)
 	}
 	s.stopped = err == nil
 	return err

@@ -20,6 +20,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -48,6 +49,9 @@ type Config struct {
 	ExecutablePath string `json:"executablePath,omitempty"`
 	// CallTimeout bounds one tool call (the fleet's default when zero).
 	CallTimeout time.Duration `json:"callTimeout,omitempty"`
+	// AllowPrivateAddresses lets the guard proxy connect to a private or loopback
+	// address a site's name resolves to; set it with browser.service's own.
+	AllowPrivateAddresses bool `json:"allowPrivateAddresses,omitempty"`
 }
 
 type configJSON Config
@@ -148,6 +152,13 @@ type Provider struct {
 	r     recipe
 	fleet *fleet.Fleet
 	n     atomic.Int64
+	// remove stops one server (the fleet's Remove; a test makes it fail).
+	remove func(ctx context.Context, name string) error
+
+	mu sync.Mutex
+	// stranded are the sessions of a failed Open whose stop is unconfirmed;
+	// the provider still owns them, and the next Open and Close retry them.
+	stranded []*session
 }
 
 var _ browser.Provider = (*Provider)(nil)
@@ -163,10 +174,14 @@ func New(o Options) (*Provider, error) {
 	if !o.Launch.Valid() {
 		o.Launch = sandbox.Untrusted("x.browser.mcp: the browser server loads pages the model chooses")
 	}
-	return &Provider{o: o, r: recipes[o.Config.Recipe], fleet: fleet.New(fleet.Options{})}, nil
+	p := &Provider{o: o, r: recipes[o.Config.Recipe], fleet: fleet.New(fleet.Options{})}
+	p.remove = p.fleet.Remove
+	return p, nil
 }
 
-// Info names the provider after its recipe.
+// Info names the provider after its recipe. The server's version is known only
+// once one has started: each session's browser reports its own
+// (browser.Versioned), and the seam records that.
 func (p *Provider) Info() browser.Info { return browser.Info{Name: p.r.name} }
 
 // Check finds the program before any session depends on it: nil, or the
@@ -198,8 +213,10 @@ func (p *Provider) program() ([]string, error) {
 }
 
 // Open starts the session's server behind a fresh guard proxy and checks its
-// tool list. On an error nothing is left running.
+// tool list. On an error nothing is left running, or the error says what could
+// not be confirmed stopped, and the provider keeps it to retry (Close).
 func (p *Provider) Open(ctx context.Context, req browser.OpenRequest) (browser.Browser, error) {
+	_ = p.retry(ctx)
 	if req.Mode == browser.ModeAttach {
 		return nil, browser.Unavailable("the " + p.r.name + " recipe offers launch mode only; attach mode is not offered through a Node server")
 	}
@@ -221,14 +238,12 @@ func (p *Provider) Open(ctx context.Context, req browser.OpenRequest) (browser.B
 	if p.o.WorkDir != nil {
 		e.Dir = p.o.WorkDir(req.Session)
 	}
-	s := &session{p: p, d: p.r.dialect, name: e.Name, px: px, tabs: []string{"t1"}, active: "t1", next: 2, cred: map[string]bool{}}
+	s := &session{p: p, d: p.r.dialect, name: e.Name, px: px, tabs: []string{"t1"}, active: "t1", next: 2}
 	if err := p.fleet.Add(ctx, e); err != nil {
-		_ = s.stop(context.Background())
-		return nil, browser.Unavailable(fmt.Sprintf("the %s server did not start: %v", p.r.name, err))
+		return nil, p.abandon(ctx, s, fmt.Sprintf("the %s server did not start: %v", p.r.name, err))
 	}
 	if miss := p.r.dialect.missing(p.fleet.Tools(e.Name)); len(miss) > 0 {
-		_ = s.stop(context.Background())
-		return nil, browser.Unavailable(fmt.Sprintf("the %s server lacks the tools %s the adapter maps to; install %s", p.r.name, strings.Join(miss, ", "), p.r.install))
+		return nil, p.abandon(ctx, s, fmt.Sprintf("the %s server lacks the tools %s the adapter maps to; install %s", p.r.name, strings.Join(miss, ", "), p.r.install))
 	}
 	if sess := p.fleet.Session(e.Name); sess != nil {
 		s.version = sess.Server().Version
@@ -236,7 +251,43 @@ func (p *Provider) Open(ctx context.Context, req browser.OpenRequest) (browser.B
 	return s, nil
 }
 
-// Running is how many session servers are running now.
+// abandon stops the session of a failed Open and returns the unavailable error
+// why. A stop it cannot confirm is added to the error and kept for a retry.
+func (p *Provider) abandon(ctx context.Context, s *session, why string) error {
+	if err := s.stop(context.WithoutCancel(ctx)); err != nil {
+		p.mu.Lock()
+		p.stranded = append(p.stranded, s)
+		p.mu.Unlock()
+		why += fmt.Sprintf("; stopping it was not confirmed (%v), and the provider retries it", err)
+	}
+	return browser.Unavailable(why)
+}
+
+// retry stops the stranded sessions again, keeping those still unconfirmed.
+func (p *Provider) retry(ctx context.Context) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var errs []error
+	kept := p.stranded[:0]
+	for _, s := range p.stranded {
+		if err := s.stop(ctx); err != nil {
+			errs = append(errs, err)
+			kept = append(kept, s)
+		}
+	}
+	p.stranded = kept
+	return errors.Join(errs...)
+}
+
+// Close stops what the provider still owns: the servers of failed Opens whose
+// stop was unconfirmed, then any server left in its fleet. An error names what
+// is still unconfirmed; a later Close retries it.
+func (p *Provider) Close(ctx context.Context) error {
+	return errors.Join(p.retry(ctx), p.fleet.Close(ctx))
+}
+
+// Running is how many session servers are running now, those whose stop is
+// unconfirmed included.
 func (p *Provider) Running() int { return len(p.fleet.Names()) }
 
 // dropPrefix scrubs every inherited name with prefix (DH-LIB-PLAYWRIGHTMCP-R2)
