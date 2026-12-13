@@ -250,9 +250,12 @@ func (l *m5arLiveState) restoreEnv() error {
 }
 
 // cleanup stops the tree, restores the environment and removes the short
-// directories (retrying while Windows releases the stopped tree's handles).
+// directories (retrying on a ticker while Windows releases the stopped tree's
+// handles).
 func (l *m5arLiveState) cleanup() error {
 	errs := []error{l.stop(), l.restoreEnv()}
+	retry := time.NewTicker(50 * time.Millisecond)
+	defer retry.Stop()
 	for _, d := range []string{l.rt, l.tmp, l.homeParent} {
 		if d == "" {
 			continue
@@ -262,7 +265,7 @@ func (l *m5arLiveState) cleanup() error {
 			if err = os.RemoveAll(d); err == nil {
 				break
 			}
-			time.Sleep(50 * time.Millisecond)
+			<-retry.C
 		}
 		errs = append(errs, err)
 	}
