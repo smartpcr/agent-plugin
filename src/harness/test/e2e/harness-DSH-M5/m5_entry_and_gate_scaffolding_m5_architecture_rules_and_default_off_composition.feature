@@ -31,7 +31,7 @@ Feature: M5 architecture rules and default-off composition (harness:DSH-M5 Stage
     Then each profile's entry list equals its committed "testdata/composed/<profile>.golden"
     And no composed profile holds an "x." entry, "llm.bedrock", "llm.vertex", "llm.azure-entra" or a web translation provider
 
-  # proof: service:go-toolchain; deps: the lane's Go 1.27.4 toolchain on win.ps1 and wsl.sh
+  # proof: service:go-toolchain; deps: the lane's Go 1.27.5 toolchain on win.ps1 and wsl.sh
   Scenario: Default build links no cloud module
     Given the repository at HEAD
     When "go list -deps ./cmd/dsh" runs without build tags
@@ -46,7 +46,7 @@ Feature: M5 architecture rules and default-off composition (harness:DSH-M5 Stage
     Then exactly one rule 4 violation names "internal/llm/route" in the default graph
     And rule 4 reports no violation over the "dsh_bedrock" graph
 
-  # proof: service:go-toolchain; deps: the lane's Go 1.27.4 toolchain loads the committed fixture through go/packages (an overlay-only probe in tools/harness-gate runs surface.Read; archtest.SurfaceRules run in process)
+  # proof: service:go-toolchain; deps: the lane's Go 1.27.5 toolchain loads the committed fixture through go/packages (an overlay-only probe in tools/harness-gate runs surface.Read; archtest.SurfaceRules run in process)
   Scenario: Reader finds planted surface violations in source
     Given the committed surface fixture module "tools/harness-gate/surface/testdata/fixture"
     When surface.Read runs on it and the four surface rules evaluate the result
@@ -57,7 +57,7 @@ Feature: M5 architecture rules and default-off composition (harness:DSH-M5 Stage
     And a "M5 rule 10" violation names the path "internal/boot/plugins/tool.Run -> internal/boot/plugins/tool.applier.Apply -> internal/boot/config.Service.Apply"
     And the read surface holds the Lookup-resolved verbs "gh pr view" and "glab mr view" and no violation names them
 
-  # proof: service:go-toolchain; deps: the lane's Go 1.27.4 toolchain loads the committed fixture through go/packages with GOWORK=off
+  # proof: service:go-toolchain; deps: the lane's Go 1.27.5 toolchain loads the committed fixture through go/packages with GOWORK=off
   Scenario: Closures stay their own call-graph nodes (P-17)
     Given the committed call-graph fixture module "tools/harness-gate/surface/testdata/calls"
     When surface.Load and Calls run on it
@@ -96,7 +96,7 @@ Feature: M5 architecture rules and default-off composition (harness:DSH-M5 Stage
     Then "rt" holds no "dsh-*" directory
     And XDG_RUNTIME_DIR is back to its value before the boot
 
-  # proof: service:sqlite-embedded; deps: modernc.org/sqlite in-process on temp homes, loopback TCP and Unix sockets for the two live boots; the lane's Go 1.27.4 toolchain builds and runs TestRouteSurface and archcheck
+  # proof: service:sqlite-embedded; deps: modernc.org/sqlite in-process on temp homes, loopback TCP and Unix sockets for the two live boots; the lane's Go 1.27.5 toolchain builds and runs TestRouteSurface and archcheck
   Scenario: Profiles without host.web are recorded empty, not booted
     Given TestRouteSurface at HEAD
     When it runs for the default build
@@ -107,7 +107,7 @@ Feature: M5 architecture rules and default-off composition (harness:DSH-M5 Stage
     Then it exits with status 2
     And its stderr names "the web record has hostWeb false"
 
-  # proof: service:go-toolchain; deps: the lane's Go 1.27.4 toolchain builds archcheck; committed fixture files, read-only
+  # proof: service:go-toolchain; deps: the lane's Go 1.27.5 toolchain builds archcheck; committed fixture files, read-only
   Scenario: Unattributed route and unmounted registrar rejected
     Given in the committed graph "graph-linked.json" cmd/dsh links "internal/x/forge/status"
     And no record of the committed routes file "routes-valid.json" composes "forge.status"
@@ -119,7 +119,7 @@ Feature: M5 architecture rules and default-off composition (harness:DSH-M5 Stage
     Then it exits with status 2
     And its stderr names "registrar github.com/smartpcr/agent-plugin/src/harness/internal/x/forge/status"
 
-  # proof: service:go-toolchain; deps: the lane's Go 1.27.4 toolchain on win.ps1 and wsl.sh -- per build tag, go list -deps -json, surface.Read (overlay-only probe), TestRouteSurface and the built archcheck, as archRulesStep runs them; one more live web boot counts (*web.Routes).List()
+  # proof: service:go-toolchain; deps: the lane's Go 1.27.5 toolchain on win.ps1 and wsl.sh -- per build tag, go list -deps -json, surface.Read (overlay-only probe), TestRouteSurface and the built archcheck, as archRulesStep runs them; one more live web boot counts (*web.Routes).List()
   Scenario: Reader reads the real routes and access table at HEAD
     Given the repository at HEAD
     When the modules gate's archRulesStep runs the reader, TestRouteSurface and the built archcheck for each of the five ArchTags builds
@@ -129,7 +129,7 @@ Feature: M5 architecture rules and default-off composition (harness:DSH-M5 Stage
     And in each build the access table archcheck merged has a "reader" role equal to access.SessionRole("reader") and that merged surface passes the four surface rules
     And for each ArchTags build archcheck prints "registrar github.com/smartpcr/agent-plugin/src/harness/internal/ui/gallery: not linked into cmd/dsh" and exits 0 with no violation
 
-  # proof: service:go-toolchain; deps: the lane's Go 1.27.4 toolchain builds archcheck; committed fixture files, read-only
+  # proof: service:go-toolchain; deps: the lane's Go 1.27.5 toolchain builds archcheck; committed fixture files, read-only
   Scenario: Registrar coverage limited to cmd/dsh (P-28)
     Given in the committed graph "graph-linked.json" cmd/dsh links "internal/host/routes/files" but not "internal/ui/gallery"
     And the committed graph "graph-nodsh.json" lists no "cmd/dsh"
@@ -147,7 +147,7 @@ Feature: M5 architecture rules and default-off composition (harness:DSH-M5 Stage
     Then it exits with status 2
     And its stderr names "cmd/dsh"
 
-  # proof: service:go-toolchain; deps: the lane's Go 1.27.4 toolchain builds archcheck; committed fixture files, read-only
+  # proof: service:go-toolchain; deps: the lane's Go 1.27.5 toolchain builds archcheck; committed fixture files, read-only
   Scenario: An empty surface fails closed
     Given the committed archcheck fixtures "surface-empty.json" and "routes-empty.json" hold no route
     When "go build -o <tmp>/archcheck ./internal/testkit/archcheck" runs
