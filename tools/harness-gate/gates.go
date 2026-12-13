@@ -120,6 +120,10 @@ type Config struct {
 	// (DSH_SCENARIO_ROUTES), with no recorded leg: the DH-S-32 runner's --route.
 	// Empty is the default split, claude-code required and copilot-cli recorded.
 	RequiredLeg string
+
+	// Runner runs every child command of a gate step (Config.command); nil selects
+	// runCommand. Tests inject one to see each step's arguments and environment.
+	Runner func(ctx context.Context, dir string, env []string, name string, args ...string) (string, error)
 }
 
 // DefaultTestTimeout is the per-binary timeout of the coverage gate when
@@ -240,9 +244,17 @@ const SelfModule = "tools/harness-gate"
 // repository, so inside the self gate it would recurse.
 const selfSkip = "^TestRepositoryPassesEveryGate$"
 
+// SelfGateEnv is set to 1 in the environment of the self gate's go test, and only
+// there: the gate module's slowest tests (requireSelfGate) run only under it, so a
+// plain go test of the module fits a 30-minute limit while the gate still runs every
+// test (P-41). BudgetEnv still drops it, with every DSH_* variable.
+const SelfGateEnv = "DSH_GATE_SELF"
+
 // selfTimeout bounds the self gate's go test; the main package's tests run the gate
-// on seeded modules and cross-compile cmd/dsh.
-const selfTimeout = 30 * time.Minute
+// on seeded modules and cross-compile cmd/dsh. P-41 (7): the smallest whole multiple
+// of 10 minutes at least 1.5 x T, where T = 4108.394 s is the root package's time
+// under the self gate's command on the shared Windows lane machine at e1da8767.
+const selfTimeout = 110 * time.Minute
 
 // testModules are the nested test-only modules (<module>/test/e2e/go.mod) of the
 // gated modules, such as src/go/test/e2e (M1-D-TOOL-4 (A)).
@@ -347,14 +359,14 @@ func (c *Config) tidyStep(ctx context.Context, w io.Writer, dir string, env []st
 // selfGate runs the gate's own tests -- modcheck, the analyzers, the runner, the
 // acceptance index -- so a module or analyzer rule cannot regress unseen (M1-G-TOOL-3;
 // DH-T-TOOLCHAIN-9). It runs "go test -tags= -count=1 -skip <selfSkip> ./..." in
-// SelfModule on the floor toolchain, without the e2e tag. A root without the module
-// fails: the check cannot be skipped.
+// SelfModule on the floor toolchain, without the e2e tag, with SelfGateEnv=1 so the
+// guarded tests run too. A root without the module fails: the check cannot be skipped.
 func (c *Config) selfGate(ctx context.Context, w io.Writer) error {
 	dir := filepath.Join(c.Root, filepath.FromSlash(SelfModule))
 	if !isFile(filepath.Join(dir, "go.mod")) {
 		return fmt.Errorf("%s not found under %s: the gate's own tests cannot run (M1-G-TOOL-3)", SelfModule, c.Root)
 	}
-	return c.goStep(ctx, w, dir, c.env(), "test", noTags, "-count=1", "-timeout="+selfTimeout.String(), "-skip", selfSkip, "./...")
+	return c.goStep(ctx, w, dir, c.env(SelfGateEnv+"=1"), "test", noTags, "-count=1", "-timeout="+selfTimeout.String(), "-skip", selfSkip, "./...")
 }
 
 // gofmtGate fails when any Go file of a module, or of its test module
@@ -474,9 +486,15 @@ func (c *Config) printExceptions(w io.Writer) error {
 	return nil
 }
 
+// testTimeout is the per-package -timeout the test gate gives go test, in place of
+// go's default 10 minutes, which killed slow packages on the Windows lane (P-40 (7)).
+const testTimeout = "30m"
+
 // testGate runs every test package with the race detector, in shuffled order, once
-// (QG-4), without the replay and scenario layers (LayerTags). A lane where -race
-// cannot run fails here; it is never skipped.
+// (QG-4), without the replay and scenario layers (LayerTags), each package within
+// testTimeout. A lane where -race cannot run fails here; it is never skipped. For a
+// passing module it prints each package's ok line with its duration after the
+// module's own ok line, so the lane record shows how long each package took.
 func (c *Config) testGate(ctx context.Context, w io.Writer) error {
 	preflight := c.RacePreflight
 	if preflight == nil {
@@ -485,14 +503,34 @@ func (c *Config) testGate(ctx context.Context, w io.Writer) error {
 	if err := preflight(ctx, c); err != nil {
 		return err
 	}
+	args := []string{"test", noTags, "-race", "-shuffle=on", "-count=1", "-timeout", testTimeout, "./..."}
 	var errs []error
 	for _, mod := range c.Modules {
-		err := c.goStep(ctx, w, mod, c.env("CGO_ENABLED=1"), "test", noTags, "-race", "-shuffle=on", "-count=1", "./...")
-		if err != nil {
+		out, err := c.command(ctx, mod, c.env("CGO_ENABLED=1"), c.Go, args...)
+		if err := c.report(ctx, w, mod, "go "+strings.Join(args, " "), out, err); err != nil {
 			errs = append(errs, err)
+			continue
+		}
+		for _, line := range packageOKLines(out) {
+			fmt.Fprintln(w, line)
 		}
 	}
 	return errors.Join(errs...)
+}
+
+var packageOKPattern = regexp.MustCompile(`^ok\s+\S+\t[0-9.]+s(\s.*)?$`)
+
+// packageOKLines returns go test's `ok<TAB><import path><TAB><d>s` package result
+// lines of out, unchanged and in order; a package with no test files has none.
+func packageOKLines(out string) []string {
+	var lines []string
+	for _, line := range strings.Split(out, "\n") {
+		line = strings.TrimSuffix(line, "\r")
+		if packageOKPattern.MatchString(line) {
+			lines = append(lines, line)
+		}
+	}
+	return lines
 }
 
 // cCompilerPreflight fails when the C compiler that cgo, and so -race, needs is not
@@ -1046,6 +1084,9 @@ func timedOutTests(out string) []string {
 
 // command runs name with args in dir and env and returns its combined output.
 func (c *Config) command(ctx context.Context, dir string, env []string, name string, args ...string) (string, error) {
+	if c.Runner != nil {
+		return c.Runner(ctx, dir, env, name, args...)
+	}
 	return runCommand(ctx, dir, env, name, args...)
 }
 

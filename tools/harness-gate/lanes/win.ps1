@@ -78,7 +78,7 @@ if ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator))
 $floorLine = Select-String -LiteralPath (Join-Path $root 'src/harness/go.mod') -Pattern '^go\s+(\S+)' | Select-Object -First 1
 if (-not $floorLine) { Fail 'no go line in src/harness/go.mod' }
 $floor = $floorLine.Matches[0].Groups[1].Value
-$env:GOTOOLCHAIN = "go$floor"   # go1.27.4 at the time of writing (go-floor-1-27-4)
+$env:GOTOOLCHAIN = "go$floor"   # go1.27.5 at the time of writing (go-floor-1-27-4, raised by operator directive 8)
 if (-not (Get-Command go -ErrorAction SilentlyContinue)) { Fail 'go is not on PATH' }
 $version = (& go version 2>&1 | Select-Object -Last 1)
 if ($LASTEXITCODE -ne 0) { Fail "go version with GOTOOLCHAIN=go${floor}: $version" }

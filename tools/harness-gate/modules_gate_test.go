@@ -70,6 +70,7 @@ func goSumLines(t *testing.T, module string) string {
 // product, test and tools module is tidy and verified, the module rules hold and every
 // pin has a reason (M1-G-TOOL-2, M1-G-TOOL-10; DH-T-TOOLCHAIN-11).
 func TestModulesGatePassesOnRepository(t *testing.T) {
+	requireSelfGate(t)
 	cfg := newTestConfig(t, filepath.Join("..", ".."))
 	var out bytes.Buffer
 	if err := cfg.modulesGate(context.Background(), &out); err != nil {
@@ -93,6 +94,7 @@ func TestModulesGatePassesOnRepository(t *testing.T) {
 // verify still pass) fails the modules gate naming RM-4 (M1-G-TOOL-2;
 // DH-T-TOOLCHAIN-11).
 func TestModulesGateNamesRM4(t *testing.T) {
+	requireSelfGate(t)
 	root := t.TempDir()
 	repo := filepath.Join("..", "..")
 	for _, dir := range []string{"src/go", "src/sdk", "src/harness"} {
@@ -144,7 +146,7 @@ func TestModulesGateNamesRM4(t *testing.T) {
 // DH-T-TOOLCHAIN-11).
 func TestModulesGateNamesUnreasonedPin(t *testing.T) {
 	root := t.TempDir()
-	mod := "module example.com/unreasoned\n\ngo 1.27.4\n\nrequire golang.org/x/mod v0.43.0\n"
+	mod := "module example.com/unreasoned\n\ngo 1.27.5\n\nrequire golang.org/x/mod v0.43.0\n"
 	writeFiles(t, root, map[string]string{
 		"go.mod": mod,
 		"go.sum": goSumLines(t, "golang.org/x/mod"),
@@ -171,7 +173,7 @@ func selfRoot(t *testing.T, test string) *Config {
 	cfg := newTestConfig(t, scratch(t, "race-seeded"))
 	cfg.Root = t.TempDir()
 	writeFiles(t, cfg.Root, map[string]string{
-		SelfModule + "/go.mod":    "module example.com/selfseed\n\ngo 1.27.4\n",
+		SelfModule + "/go.mod":    "module example.com/selfseed\n\ngo 1.27.5\n",
 		SelfModule + "/s.go":      "// Package s is seeded for the self gate.\npackage s\n",
 		SelfModule + "/s_test.go": test,
 	})

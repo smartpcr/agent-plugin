@@ -1,6 +1,6 @@
 module github.com/smartpcr/agent-plugin/src/harness
 
-go 1.27.4
+go 1.27.5
 
 require (
 	// One semantic-version dialect for internal/util/version (DH-D-UTIL-4): chosen by
@@ -129,7 +129,7 @@ require (
 	// test/e2e/harness-DSH-M4 only): the operator's OpenSSH client reaches it on loopback.
 	// Test code only, never linked into dsh, whose ssh world runs OpenSSH (DH-ADR-SANDBOX-7);
 	// BSD-3-Clause, requires golang.org/x/sys at the version pinned here.
-	golang.org/x/crypto v0.59.0
+	golang.org/x/crypto v0.60.0
 	// The HTML tokenizer bluemonday sanitizes with, held at a current release so its
 	// parser fixes reach the sanitizer; the render tests parse the output with its html
 	// package (DH-T-UICONV-8); BSD-3-Clause.
@@ -140,7 +140,9 @@ require (
 	golang.org/x/image v0.48.0
 	// Also the charset decoding of fetched pages in internal/connect/web/httpfetch
 	// (golang.org/x/net/html/charset, DH-ADR-CONNECT-9, DH-LIB-CONNECT); BSD-3-Clause.
-	golang.org/x/net v0.63.0
+	// v0.64.0 fixes GO-2026-7052, which govulncheck reported against v0.63.0; it
+	// requires golang.org/x/crypto v0.60.0, pinned above.
+	golang.org/x/net v0.64.0
 	// File identity, locks, POSIX rename and filesystem type for internal/util/fsx
 	// (DH-D-FS-1): docs/harness/libs/node-fs-path-os-zlib.md; BSD-3-Clause.
 	golang.org/x/sys v0.50.0
