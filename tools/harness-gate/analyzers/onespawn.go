@@ -22,7 +22,9 @@ const SpawnPackage = "internal/world/subprocess"
 
 // DetachAllowed are the package directories whose non-test files may set
 // subprocess.Spec.Detach (C242 rule 7, INV-M5-17): the browser opener, the "open
-// in" launcher and the two test packages. Every other start is owned.
+// in" launcher and the two test packages. Every other start is owned. It must
+// equal archtest.DetachAllowed (src/harness/internal/archtest/spawn.go), which
+// feeds the rule 7 detector; TestDetachAllowedIsTheArchtestList enforces that.
 var DetachAllowed = []string{
 	"internal/host/launch",
 	"internal/host/openpath",
