@@ -24,3 +24,6 @@ func Unbound(m *Manager) bool {
 	defer m.mu.Unlock()
 	return m.unbound
 }
+
+// RunningVersion is the version m checks requires.dsh against.
+func RunningVersion(m *Manager) string { return m.dsh.String() }

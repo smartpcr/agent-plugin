@@ -21,6 +21,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/fsx"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/version"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin/manifest"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess"
@@ -104,8 +105,11 @@ func Item() catalog.Item {
 // Manager is plugin.Service over a harness home.
 type Manager struct {
 	home, version string
-	safe          bool
-	stopTree      StopTree
+	// dsh is version parsed for requires.dsh (extensions.md §6.2); zero for a
+	// build with no release version (a "(devel)" build), which skips the range.
+	dsh      version.Version
+	safe     bool
+	stopTree StopTree
 
 	mu  sync.Mutex
 	run map[plugin.ID]*running
@@ -149,9 +153,26 @@ type running struct {
 	mcp    *mcpEntry // a protocol-mcp plugin's fleet entry (p is nil)
 }
 
+// runningVersion is the build's version as requires.dsh reads it: the Go
+// module's "v" prefix dropped. A build without a release version (launch's
+// "(devel)") is the zero version, against which no range is checked.
+func runningVersion(s string) version.Version {
+	if s == "" || s == launch.DevelVersion {
+		return version.Version{}
+	}
+	if len(s) > 1 && s[0] == 'v' && s[1] >= '0' && s[1] <= '9' {
+		s = s[1:]
+	}
+	v, err := version.Parse(s)
+	if err != nil {
+		return version.Version{}
+	}
+	return v
+}
+
 // NewManager runs plugins from home; with safe (--safe) every one is disabled.
 func NewManager(home string, safe bool, version string) *Manager {
-	return &Manager{home: home, safe: safe, version: version, run: map[plugin.ID]*running{}, attached: map[attachKey]*attachment{},
+	return &Manager{home: home, safe: safe, version: version, dsh: runningVersion(version), run: map[plugin.ID]*running{}, attached: map[attachKey]*attachment{},
 		stopTree: func(ctx context.Context, p *subprocess.Process, grace time.Duration) error {
 			return p.StopTree(ctx, grace)
 		}}

@@ -264,25 +264,29 @@ func TestAttachConsentedRunsInTheAgentScopeOnly(t *testing.T) {
 // DH-T-EXT-11: with no answerer (headless) the attach is
 // plugin/consent-unavailable; a no is plugin/consent-refused; a manifest asking
 // skills.provide is refused before anyone is asked; safe mode attaches nothing;
-// modelAuthored off (P-29) refuses after the inspection, asking nothing.
+// modelAuthored off (P-29) refuses after the inspection, asking nothing; a
+// plugin whose requires.dsh excludes the running version is refused by the
+// inspection, before anyone is asked.
 // None of them copies anything or appends plugin-host/attached.
 func TestAttachRefusesBeforeCopying(t *testing.T) {
 	plain := stubplugin.Options{Name: "stub", Version: "1.0.0", TextFile: "greeting.txt"}
 	for _, c := range []struct {
-		name   string
-		ask    *owner
-		safe   bool
-		o      stubplugin.Options
-		reason string
-		asks   int32
-		off    bool
+		name     string
+		ask      *owner
+		safe     bool
+		o        stubplugin.Options
+		reason   string
+		asks     int32
+		off      bool
+		requires string
 	}{
-		{"headless", nil, false, plain, plugin.ReasonConsentUnavailable, 0, false},
-		{"owner says no", &owner{outcome: human.OutcomeDenied}, false, plain, plugin.ReasonConsentRefused, 1, false},
+		{"headless", nil, false, plain, plugin.ReasonConsentUnavailable, 0, false, ""},
+		{"owner says no", &owner{outcome: human.OutcomeDenied}, false, plain, plugin.ReasonConsentRefused, 1, false, ""},
 		{"skills.provide", &owner{outcome: human.OutcomeAllowedOnce}, false,
-			stubplugin.Options{Name: "stub", Version: "1.0.0", TextFile: "greeting.txt", Skill: "deploy"}, plugin.ReasonCapabilityDenied, 0, false},
-		{"safe mode", &owner{outcome: human.OutcomeAllowedOnce}, true, plain, plugin.ReasonSafeMode, 0, false},
-		{"modelAuthored off", &owner{outcome: human.OutcomeAllowedOnce}, false, plain, plugin.ReasonModelAuthoredOff, 0, true},
+			stubplugin.Options{Name: "stub", Version: "1.0.0", TextFile: "greeting.txt", Skill: "deploy"}, plugin.ReasonCapabilityDenied, 0, false, ""},
+		{"safe mode", &owner{outcome: human.OutcomeAllowedOnce}, true, plain, plugin.ReasonSafeMode, 0, false, ""},
+		{"modelAuthored off", &owner{outcome: human.OutcomeAllowedOnce}, false, plain, plugin.ReasonModelAuthoredOff, 0, true, ""},
+		{"requires a newer dsh", &owner{outcome: human.OutcomeAllowedOnce}, false, plain, plugin.ReasonVersionUnsupported, 0, false, ">=0.4.0"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			var ask human.Registry
@@ -294,6 +298,9 @@ func TestAttachRefusesBeforeCopying(t *testing.T) {
 				r.m.Configure(host.Config{ModelAuthored: host.ModelAuthoredOff})
 			}
 			src := source(t, c.o, nil, nil)
+			if c.requires != "" {
+				requireDSH(t, src.Dir, c.requires)
+			}
 			_, err := r.m.Attach(context.Background(), plugin.AttachRequest{Agent: r.ag.ref, Dir: src.Dir})
 			if !isReason(err, c.reason) {
 				t.Fatalf("err %v, want %s", err, c.reason)
@@ -308,6 +315,37 @@ func TestAttachRefusesBeforeCopying(t *testing.T) {
 				t.Fatal("a refused attach appended plugin-host/attached")
 			}
 		})
+	}
+}
+
+// The requires.dsh check reads the build's version as a release spells it: a
+// Go module version's "v" is dropped, and a build with none checks no range.
+func TestAttachChecksTheRunningVersion(t *testing.T) {
+	for in, want := range map[string]string{"v0.4.2": "0.4.2", "0.5.0-rc.1": "0.5.0-rc.1", "(devel)": "", "": "", "dev": ""} {
+		if got := host.RunningVersion(host.NewManager(t.TempDir(), false, in)); got != want {
+			t.Errorf("running version of %q is %q, want %q", in, got, want)
+		}
+	}
+}
+
+// requireDSH rewrites dir's manifest to require dsh rng.
+func requireDSH(t *testing.T, dir, rng string) {
+	t.Helper()
+	p := filepath.Join(dir, plugin.ManifestFile)
+	raw, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m plugin.Manifest
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatal(err)
+	}
+	m.Requires = &plugin.Requires{DSH: rng}
+	if raw, err = json.Marshal(m); err == nil {
+		err = os.WriteFile(p, raw, 0o644)
+	}
+	if err != nil {
+		t.Fatal(err)
 	}
 }
 

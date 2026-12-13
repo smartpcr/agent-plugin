@@ -205,7 +205,7 @@ func (m *Manager) Attach(ctx context.Context, r plugin.AttachRequest) (plugin.De
 	if r.Agent.IsZero() {
 		return plugin.Descriptor{}, plugin.Errorf(plugin.ReasonUnavailable, "an attach needs the asking agent")
 	}
-	rep := manifest.Inspect(r.Dir, manifest.Host{})
+	rep := manifest.Inspect(r.Dir, manifest.Host{DSH: m.dsh})
 	if !rep.OK() {
 		return plugin.Descriptor{}, rep.Err()
 	}
