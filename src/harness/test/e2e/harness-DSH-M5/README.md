@@ -77,7 +77,10 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   (P-72)* block with `gh pr view` and check the commits after E against P-57 and P-71 (5). Each lane's
   runs of E (a WSL run is its gate and rehearsal records) are judged by P-33 and P-45: an unsealed or
   unpaired run is interrupted, every complete run must name E with a clean tree, and a failed latest run
-  stands only when its records meet P-45 (2) (a) to (e). Until Stage 2.7 merges, both scenarios fail at its fetch step. Each scenario
+  stands only when its records meet P-45 (2) (a) to (e). For (d), the PR's *Accepted failures (P-45)*
+  block must show each failed test's `-count=3` command passing (`ok`, no FAIL, and three PASS lines
+  with `-v`) in a worktree of E on that run's lane host. An earlier failed run is tried under P-33 and
+  then under P-45. Until Stage 2.7 merges, both scenarios fail at its fetch step. Each scenario
   passes only when its trace names every feature step in order, each `-> done.`.
 - `testdata/` holds the suites' fixtures.
 

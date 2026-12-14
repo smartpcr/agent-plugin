@@ -240,6 +240,7 @@ type vsrState struct {
 	runs        map[string][]*vsrLaneRun
 	body        string
 	diff        []string
+	mods        []string
 }
 
 type vsrRun struct {
@@ -1540,8 +1541,144 @@ func (s *vsrState) p33Eligible(r *vsrLaneRun) ([]vsrFailure, error) {
 	return fs, nil
 }
 
+// modDir is the module directory holding a repository directory, from the
+// go.mod files of E's tree outside testdata/.
+func (s *vsrState) modDir(dir string) (string, error) {
+	if s.mods == nil {
+		ls, err := vsrGit(vsrSuite.repo, "ls-tree", "-r", "--name-only", s.fec)
+		if err != nil {
+			return "", err
+		}
+		s.mods = []string{}
+		for _, p := range strings.Fields(ls) {
+			if path.Base(p) == "go.mod" && !strings.Contains("/"+p, "/testdata/") {
+				s.mods = append(s.mods, path.Dir(p))
+			}
+		}
+	}
+	best := ""
+	for _, m := range s.mods {
+		if (dir == m || strings.HasPrefix(dir, m+"/")) && len(m) > len(best) {
+			best = m
+		}
+	}
+	if best == "" {
+		return "", fmt.Errorf("no module of E %s holds %s", s.fec[:12], dir)
+	}
+	return best, nil
+}
+
+var (
+	vsrP45Head  = regexp.MustCompile(`^(#+) .*Accepted failures \(P-45`)
+	vsrAloneCmd = regexp.MustCompile(`^(?:== |\$ )?GOWORK=off go -C (\S+) test -tags= -race -count=3 (-v )?-run '\^([A-Za-z0-9_]+)\$' (\.(?:/\S*)?)$`)
+	vsrExitLine = regexp.MustCompile(`^== exit (\d+)`)
+)
+
+// p45Block is the PR description's "Accepted failures (P-45)" block (P-45
+// (4)): its heading up to the next heading of the same or a higher level
+// outside a fenced block.
+func (s *vsrState) p45Block() []string {
+	lines := strings.Split(strings.ReplaceAll(s.body, "\r\n", "\n"), "\n")
+	for i, l := range lines {
+		m := vsrP45Head.FindStringSubmatch(l)
+		if m == nil {
+			continue
+		}
+		fence := false
+		for j := i + 1; j < len(lines); j++ {
+			if strings.HasPrefix(strings.TrimSpace(lines[j]), "```") {
+				fence = !fence
+				continue
+			}
+			t := strings.TrimLeft(lines[j], "#")
+			if h := len(lines[j]) - len(t); !fence && h > 0 && h <= len(m[1]) && strings.HasPrefix(t, " ") {
+				return lines[i:j]
+			}
+		}
+		return lines[i:]
+	}
+	return nil
+}
+
+// vsrAloneRun is one P-45 (2) (d) command shown in the block and the output
+// shown after it, on the lane host of the last "where" line before it.
+type vsrAloneRun struct {
+	lane, mod, rel, test string
+	verbose              bool
+	out                  []string
+}
+
+// aloneRuns reads the block's runs alone. A "where" line names a worktree at
+// E's full hash and the lane host ("Windows" or "WSL"); a command's output
+// ends at the next command, "where" line or fence.
+func (s *vsrState) aloneRuns(block []string) []*vsrAloneRun {
+	var out []*vsrAloneRun
+	var cur *vsrAloneRun
+	lane := ""
+	for _, raw := range block {
+		l := strings.TrimSpace(raw)
+		if strings.Contains(l, "worktree") && strings.Contains(l, s.fec) && strings.Contains(l, "lane host") {
+			switch {
+			case strings.Contains(l, "WSL"):
+				lane = "wsl"
+			case strings.Contains(l, "Windows"):
+				lane = "win"
+			default:
+				lane = ""
+			}
+			cur = nil
+			continue
+		}
+		if m := vsrAloneCmd.FindStringSubmatch(l); m != nil {
+			rel := strings.TrimPrefix(strings.TrimPrefix(m[4], "."), "/")
+			cur = &vsrAloneRun{lane: lane, mod: m[1], verbose: m[2] != "", test: m[3], rel: rel}
+			out = append(out, cur)
+			continue
+		}
+		if strings.HasPrefix(l, "```") {
+			cur = nil
+			continue
+		}
+		if cur != nil {
+			cur.out = append(cur.out, l)
+		}
+	}
+	return out
+}
+
+// passed3 is the output of three passing runs: the package's ok line, no
+// failure, panic or non-zero exit and, with -v, three PASS lines of the test.
+func (a *vsrAloneRun) passed3() error {
+	pkg := "github.com/smartpcr/agent-plugin/" + path.Join(a.mod, a.rel)
+	ok, passes := false, 0
+	for _, l := range a.out {
+		f := strings.Fields(l)
+		switch {
+		case len(f) >= 2 && f[0] == "ok" && f[1] == pkg:
+			ok = true
+		case strings.HasPrefix(l, "FAIL") || strings.HasPrefix(l, "--- FAIL") || strings.HasPrefix(l, "panic:"):
+			return fmt.Errorf("its output holds %q", l)
+		case strings.HasPrefix(l, "--- PASS: "+a.test+" "):
+			passes++
+		}
+		if m := vsrExitLine.FindStringSubmatch(l); m != nil && m[1] != "0" {
+			return fmt.Errorf("its output holds %q", l)
+		}
+	}
+	if !ok {
+		return fmt.Errorf("its output holds no \"ok  %s\" line", pkg)
+	}
+	if a.verbose && passes != 3 {
+		return fmt.Errorf("its -v output lists %d \"--- PASS: %s\" lines, not 3", passes, a.test)
+	}
+	return nil
+}
+
 // p45Accepted is P-45 (2) (a) to (e) for a failed complete run of E, with the
-// block naming it under P-45 and the command of (d) for each failed test.
+// block naming it under P-45, and the PR description's "Accepted failures
+// (P-45)" block (P-45 (4)) naming the record and each failed package result,
+// and showing, for each failed test, the command of (d) passing three of three
+// in a worktree of E on the run's lane host.
 func (s *vsrState) p45Accepted(r *vsrLaneRun) error {
 	out := r.gate.output()
 	if !strings.Contains(r.gate.command, " --keep-going ") {
@@ -1557,14 +1694,36 @@ func (s *vsrState) p45Accepted(r *vsrLaneRun) error {
 	if !s.blockLine(r.gate.name, "P-45") {
 		return fmt.Errorf("the block names no P-45 acceptance of %s", r.gate.name)
 	}
+	p45 := s.p45Block()
+	if !slices.ContainsFunc(p45, func(l string) bool { return strings.Contains(l, r.gate.name) }) {
+		return fmt.Errorf("the PR description has no \"Accepted failures (P-45)\" block naming %s (P-45 (4))", r.gate.name)
+	}
+	alone := s.aloneRuns(p45)
 	for _, f := range fs {
+		pkg := "github.com/smartpcr/agent-plugin/" + f.dir
+		if !slices.ContainsFunc(p45, func(l string) bool {
+			return strings.Contains(l, "FAIL") && slices.Contains(strings.Fields(strings.ReplaceAll(l, "`", " ")), pkg)
+		}) {
+			return fmt.Errorf("the \"Accepted failures (P-45)\" block shows no package result line FAIL %s of %s (P-45 (4))", pkg, r.gate.name)
+		}
+		mod, err := s.modDir(f.dir)
+		if err != nil {
+			return err
+		}
+		rel := strings.TrimPrefix(strings.TrimPrefix(f.dir, mod), "/")
 		for _, t := range f.tests {
-			rel := f.dir
-			for _, mod := range []string{"src/harness/", "src/go/", "src/sdk/", "tools/harness-gate/", "tools/harness-trace/"} {
-				rel = strings.TrimPrefix(rel, mod)
+			proved := 0
+			for _, a := range alone {
+				if a.mod != mod || a.rel != rel || a.test != t || a.lane != r.lane {
+					continue
+				}
+				if err := a.passed3(); err != nil {
+					return fmt.Errorf("the run alone of %s in %s on the %s lane host does not pass three of three: %v (P-45 (2) (d))", t, f.dir, r.lane, err)
+				}
+				proved++
 			}
-			if !strings.Contains(s.block, "-count=3 -run '^"+t+"$' ./"+rel) {
-				return fmt.Errorf("the block shows no three-of-three run alone of %s in %s (P-45 (2) (d))", t, f.dir)
+			if proved == 0 {
+				return fmt.Errorf("the \"Accepted failures (P-45)\" block shows no passing GOWORK=off go -C %s test -tags= -race -count=3 -run '^%s$' ./%s in a worktree of E %s on the %s lane host (P-45 (2) (d))", mod, t, rel, s.fec[:12], r.lane)
 			}
 			n := 0
 			for _, lane := range []string{"win", "wsl"} {
@@ -1663,55 +1822,67 @@ func (s *vsrState) afterAndRuns() error {
 // the block names, with at most two counted under P-33 (2).
 func (s *vsrState) lanesProven() error {
 	for _, lane := range []string{"win", "wsl"} {
-		var complete []*vsrLaneRun
-		for _, r := range s.runs[lane] {
-			if why := r.interrupted(); why != "" {
-				if !slices.ContainsFunc(strings.Split(s.body, "\n"), func(l string) bool {
-					return strings.Contains(l, r.label()) && strings.Contains(l, "interrupted")
-				}) {
-					return fmt.Errorf("the run %s is interrupted (%s), and the PR description does not name it as interrupted (P-33 (1))", r.label(), why)
-				}
-				fmt.Printf("    | %s: interrupted (%s), named in the PR description\n", r.label(), why)
-				continue
-			}
-			if err := r.identity(s.fec); err != nil {
-				return err
-			}
-			complete = append(complete, r)
+		if err := s.lanesProvenLane(lane); err != nil {
+			return err
 		}
-		if len(complete) == 0 {
-			return fmt.Errorf("PR #%d's head %s holds no complete %s run of E %s", s.proof, s.proofHead[:12], lane, s.fec[:12])
-		}
-		latest := complete[len(complete)-1]
-		if err := latest.passed(); err == nil {
-			fmt.Printf("    | %s: latest complete run, commit %s, exit 0, tree %s\n", latest.label(), latest.gate.commit[:12], latest.gate.tree)
-		} else if aerr := s.p45Accepted(latest); aerr != nil {
-			return fmt.Errorf("the latest complete %s run of E: %v; not accepted under P-45: %v", lane, err, aerr)
-		} else {
-			fmt.Printf("    | %s: latest complete run, %v; accepted under P-45 (2) (a) to (e)\n", latest.label(), err)
-		}
-		under2 := 0
-		for _, r := range complete[:len(complete)-1] {
-			if r.passed() == nil {
-				continue
+	}
+	return nil
+}
+
+func (s *vsrState) lanesProvenLane(lane string) error {
+	var complete []*vsrLaneRun
+	for _, r := range s.runs[lane] {
+		if why := r.interrupted(); why != "" {
+			if !slices.ContainsFunc(strings.Split(s.body, "\n"), func(l string) bool {
+				return strings.Contains(l, r.label()) && strings.Contains(l, "interrupted")
+			}) {
+				return fmt.Errorf("the run %s is interrupted (%s), and the PR description does not name it as interrupted (P-33 (1))", r.label(), why)
 			}
-			if _, err := s.p33Eligible(r); err != nil {
-				if aerr := s.p45Accepted(r); aerr != nil {
-					return fmt.Errorf("the earlier run %s is neither eligible under P-33 (2) or (3) (%v) nor accepted under P-45 (%v)", r.label(), err, aerr)
-				}
-				continue
-			}
+			fmt.Printf("    | %s: interrupted (%s), named in the PR description\n", r.label(), why)
+			continue
+		}
+		if err := r.identity(s.fec); err != nil {
+			return err
+		}
+		complete = append(complete, r)
+	}
+	if len(complete) == 0 {
+		return fmt.Errorf("PR #%d's head %s holds no complete %s run of E %s", s.proof, s.proofHead[:12], lane, s.fec[:12])
+	}
+	latest := complete[len(complete)-1]
+	if err := latest.passed(); err == nil {
+		fmt.Printf("    | %s: latest complete run, commit %s, exit 0, tree %s\n", latest.label(), latest.gate.commit[:12], latest.gate.tree)
+	} else if aerr := s.p45Accepted(latest); aerr != nil {
+		return fmt.Errorf("the latest complete %s run of E: %v; not accepted under P-45: %v", lane, err, aerr)
+	} else {
+		fmt.Printf("    | %s: latest complete run, %v; accepted under P-45 (2) (a) to (e)\n", latest.label(), err)
+	}
+	under2 := 0
+	for _, r := range complete[:len(complete)-1] {
+		if r.passed() == nil {
+			continue
+		}
+		// The block names P-33 or P-45 for the run; each alternative is
+		// judged before the run is refused.
+		_, perr := s.p33Eligible(r)
+		if perr == nil {
 			switch {
 			case s.blockLine(r.label(), "P-33 (3)"):
+				continue
 			case s.blockLine(r.label(), "P-33"):
 				under2++
+				continue
 			default:
-				return fmt.Errorf("the block names no P-33 case for the earlier failed run %s", r.label())
+				perr = fmt.Errorf("the block names no P-33 case for it")
 			}
 		}
-		if under2 > 2 {
-			return fmt.Errorf("%d earlier %s runs of E are counted under P-33 (2), at most 2", under2, lane)
+		if aerr := s.p45Accepted(r); aerr != nil {
+			return fmt.Errorf("the earlier failed run %s is neither eligible under P-33 (2) or (3) (%v) nor accepted under P-45 (%v)", r.label(), perr, aerr)
 		}
+		fmt.Printf("    | %s: earlier failed run, accepted under P-45 (2) (a) to (e)\n", r.label())
+	}
+	if under2 > 2 {
+		return fmt.Errorf("%d earlier %s runs of E are counted under P-33 (2), at most 2", under2, lane)
 	}
 	return nil
 }
