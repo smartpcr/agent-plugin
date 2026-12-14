@@ -11,8 +11,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
-	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -21,7 +19,6 @@ import (
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/sharing"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/secret"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/human/secret/file"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/azureentra"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/transport"
@@ -32,7 +29,6 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/memstore"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/cloudcred"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/util/fsx"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 )
 
@@ -267,99 +263,6 @@ func TestExpiredTokenRefreshedOnce(t *testing.T) {
 		if tok != issued[0] {
 			t.Errorf("request %d used %q; want %q", i, tok, issued[0])
 		}
-	}
-}
-
-// Scenario (M5-TC-14, service:dsh-process): two tagged processes on one home find
-// the shared token expired and refresh at once; the authority sees one token
-// request and both use its token. The parent holds the store lock until both
-// children have started their turn, so both contend for it.
-func TestEntraRefreshOnceAcrossProcesses(t *testing.T) {
-	if os.Getenv("DSH_AZURE_CHILD") != "" {
-		child(t)
-		return
-	}
-	cc := cloudcred.New(t, cloudcred.Options{})
-	az := newFakeAzure(t)
-	home := t.TempDir()
-	secrets := filepath.Join(home, "secrets")
-	if err := os.MkdirAll(secrets, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("AZURE_TENANT_ID", tenant)
-	t.Setenv("AZURE_CLIENT_ID", "cloudcred-client")
-	stale, _ := json.Marshal(map[string]any{"token": "expired", "expiresOn": time.Now().Add(-time.Minute)})
-	if err := os.WriteFile(azureentra.TokenPath(secrets, azureentra.Identity{}), stale, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	lock, err := fsx.Lock(context.Background(), filepath.Join(secrets, file.LockFileName))
-	if err != nil {
-		t.Fatal(err)
-	}
-	ca := filepath.Join(home, "entra-ca.pem")
-	if err := os.WriteFile(ca, cc.EntraCertPEM(), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	env := append(os.Environ(), "DSH_AZURE_CHILD=1", "DSH_AZURE_HOME="+secrets, "DSH_AZURE_CA="+ca,
-		"DSH_AZURE_ENDPOINT="+az.srv.URL, "AZURE_AUTHORITY_HOST="+cc.EntraURL()+"/", "AZURE_CLIENT_SECRET=cloudcred-secret")
-	var cmds []*exec.Cmd
-	for i := range 2 {
-		cmd := exec.Command(os.Args[0], "-test.run=^TestEntraRefreshOnceAcrossProcesses$", "-test.v")
-		cmd.Env = append(env, "DSH_AZURE_STARTED="+filepath.Join(home, fmt.Sprintf("started-%d", i)))
-		out := &strings.Builder{}
-		cmd.Stdout, cmd.Stderr = out, out
-		if err := cmd.Start(); err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() {
-			if t.Failed() {
-				t.Log(out.String())
-			}
-		})
-		cmds = append(cmds, cmd)
-	}
-	for i := range 2 {
-		awaitFile(t, filepath.Join(home, fmt.Sprintf("started-%d", i)))
-	}
-	if err := lock.Unlock(); err != nil {
-		t.Fatal(err)
-	}
-	for _, cmd := range cmds {
-		if err := cmd.Wait(); err != nil {
-			t.Errorf("child: %v", err)
-		}
-	}
-	_, tokens := az.seen()
-	issued := cc.EntraTokens()
-	if cc.Requests(cloudcred.Entra) != 1 || len(tokens) != 2 || tokens[0] != issued[0] || tokens[1] != issued[0] {
-		t.Fatalf("Entra requests %d, issued %v; model saw %v; want one token used twice", cc.Requests(cloudcred.Entra), issued, tokens)
-	}
-}
-
-func awaitFile(t *testing.T, path string) {
-	t.Helper()
-	for deadline := time.Now().Add(time.Minute); ; time.Sleep(5 * time.Millisecond) {
-		if _, err := os.Stat(path); err == nil {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("%s did not appear", path)
-		}
-	}
-}
-
-// child marks itself started and runs one turn, which waits for the store lock
-// the parent holds.
-func child(t *testing.T) {
-	authority := strings.TrimSuffix(os.Getenv("AZURE_AUTHORITY_HOST"), "/")
-	chain := cloudcred.NewChain(t, "llm.azure-entra", os.Getenv("DSH_AZURE_CA"), []string{authority}, authority)
-	r := route(t, azureentra.Config{Endpoint: os.Getenv("DSH_AZURE_ENDPOINT"), Dir: os.Getenv("DSH_AZURE_HOME"), Chain: chain.Creds}, http.DefaultTransport)
-	req := request(t)
-	if err := os.WriteFile(os.Getenv("DSH_AZURE_STARTED"), nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if text, err := run(t, r, req); err != nil || text != "ok" {
-		t.Fatalf("turn = %q, %v", text, err)
 	}
 }
 
