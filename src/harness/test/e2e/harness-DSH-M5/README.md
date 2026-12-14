@@ -59,7 +59,8 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   - The P-37 row reads the last `P-37` line of `evidence/DH-S-52.md`. It runs `git diff --name-only` from
     that line's reviewed commit to `HEAD` over the P-37 files and needs each of the five items to be
     `pass`. A shallow clone fails with `fail (preflight: full-history checkout)`, and a missing row fails
-    the scenario.
+    the scenario. Go's test cache does not see that file, which lies outside the module, or git's
+    output, so run this row with `-count=1`.
   Each scenario passes only when its trace names every feature step in order, each `-> done.`.
 - `browser_use_computer_use_and_voice_browser_mcp_swap.feature` and its `_test.go` (Stage 6.3,
   `x.browser.mcp`) build `testkit/stubmcp` (`service:stub-mcp`) and run it as the playwright recipe's
