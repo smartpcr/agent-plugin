@@ -41,13 +41,18 @@ type linkedWeb struct {
 	accts *mcp.Accounts
 	// callback replays the browser's return and answers its status.
 	callback func() int
+	// logs holds the host log's messages.
+	logs *cordis.MemoryExporter
 }
 
-func linkWeb(t *testing.T) linkedWeb {
+func linkWeb(t *testing.T, o fakeoauth.Options) linkedWeb {
 	t.Helper()
-	iss := fakeoauth.New(t, fakeoauth.Options{ClientID: "dsh"})
+	o.ClientID = "dsh"
+	iss := fakeoauth.New(t, o)
 	srv := stubmcp.HTTPOAuth(t, stubmcp.Options{}, iss.URL, iss.Valid).HTTP.URL
 	root, svc, _ := promptEnv(t)
+	logs := &cordis.MemoryExporter{}
+	root.Loggers().AddExporter(logs)
 	confine(t, root, &approver{}, nil)
 	use := func(c *cordis.Component, cfg any) *cordis.Fiber {
 		t.Helper()
@@ -131,7 +136,7 @@ func linkWeb(t *testing.T) linkedWeb {
 	if a := accts.Accounts(ctx); len(a) != 1 || a[0].Phase != oauth.Linked {
 		t.Fatalf("accounts %+v; want web linked", a)
 	}
-	return linkedWeb{root: root, svc: svc, iss: iss, store: store, pause: pause, gate: gate, accts: accts, callback: get}
+	return linkedWeb{root: root, svc: svc, iss: iss, store: store, pause: pause, gate: gate, accts: accts, callback: get, logs: logs}
 }
 
 // pausing is the file store whose next write of an access token, once armed,
@@ -202,7 +207,7 @@ func (w linkedWeb) sharingOff(t *testing.T) {
 // listener to the /connect/ callback route, and the server is then reached
 // with the linked token. A replayed callback is refused; Unlink revokes.
 func TestLinkedAccountThroughTheHostListener(t *testing.T) {
-	w := linkWeb(t)
+	w := linkWeb(t, fakeoauth.Options{})
 	root, svc, iss, accts, get := w.root, w.svc, w.iss, w.accts, w.callback
 	ctx := context.Background()
 	eventually(t, "the linked server's tools", func() bool { full, _ := declared(t, svc); return slices.Contains(full, "mcp__web__echo") })
@@ -233,7 +238,7 @@ func TestLinkedAccountThroughTheHostListener(t *testing.T) {
 // withdraws the issuer client, so the revocation is not sent, and the grant
 // and every token are deleted anyway.
 func TestUnlinkWhileSharingIsOff(t *testing.T) {
-	w := linkWeb(t)
+	w := linkWeb(t, fakeoauth.Options{})
 	ctx := context.Background()
 	if len(w.saved(t)) == 0 {
 		t.Fatal("the linked account saved nothing under secret://mcp/web")
@@ -248,6 +253,53 @@ func TestUnlinkWhileSharingIsOff(t *testing.T) {
 	if c := w.iss.Counts(); c.Revocations != 0 {
 		t.Fatalf("issuer counts %+v; want no revocation while sharing is off", c)
 	}
+	w.revokeWarning(t, string(oauth.ReasonAuthorizationRequired))
+}
+
+// P-37 (4) on the production path: the issuer refuses the revocation. The
+// failure reaches the host log as one warning that names the server and the
+// reason only, no token is in any log message, and the grant and every token
+// are deleted anyway.
+func TestFailedRevokeIsLoggedByReason(t *testing.T) {
+	w := linkWeb(t, fakeoauth.Options{AccessTokens: []string{"tok-XYZ"}, RevokeStatus: http.StatusServiceUnavailable})
+	if err := w.accts.Unlink(context.Background(), "web"); err != nil {
+		t.Fatalf("unlink after a refused revocation = %v; want the grant deleted", err)
+	}
+	if c := w.iss.Counts(); c.Revocations != 1 {
+		t.Fatalf("issuer counts %+v; want one revocation", c)
+	}
+	if left := w.saved(t); len(left) != 0 {
+		t.Fatalf("unlink left %v", left)
+	}
+	w.revokeWarning(t, string(oauth.ReasonIssuer))
+}
+
+// revokeWarning checks the host log: exactly one revocation warning, naming
+// server web and one of reasons, and no issued token in any message.
+func (w linkedWeb) revokeWarning(t *testing.T, reasons ...string) {
+	t.Helper()
+	var warned []string
+	for _, m := range w.logs.Messages() {
+		for _, tok := range []string{"tok-XYZ", "access-", "refresh-"} {
+			if strings.Contains(m.Text, tok) {
+				t.Fatalf("the host log holds a token (%q): %s", tok, m.Text)
+			}
+		}
+		if strings.Contains(m.Text, "revocation failed") {
+			warned = append(warned, m.Text)
+			if m.Level != cordis.LevelWarn {
+				t.Fatalf("revocation failure logged at %v; want a warning: %s", m.Level, m.Text)
+			}
+		}
+	}
+	if len(warned) != 1 {
+		t.Fatalf("revocation warnings %q; want one in the host log", warned)
+	}
+	if !strings.Contains(warned[0], "server=web") || !slices.ContainsFunc(reasons, func(r string) bool {
+		return strings.Contains(warned[0], "reason="+r)
+	}) {
+		t.Fatalf("revocation warning %q; want server=web and a reason of %q", warned[0], reasons)
+	}
 }
 
 // P-37 (4): a link the sharing gate withdrew cannot outlive an Unlink. A
@@ -257,7 +309,7 @@ func TestUnlinkWhileSharingIsOff(t *testing.T) {
 // same account as the withdrawn manager, so it waits for the save and deletes
 // it: nothing is left, and nothing more is sent to the issuer.
 func TestUnlinkWaitsForAWithdrawnLink(t *testing.T) {
-	w := linkWeb(t)
+	w := linkWeb(t, fakeoauth.Options{})
 	ctx := context.Background()
 	eventually(t, "the linked server's tools", func() bool { full, _ := declared(t, w.svc); return slices.Contains(full, "mcp__web__echo") })
 	authURL, err := w.accts.Link(ctx, "web")

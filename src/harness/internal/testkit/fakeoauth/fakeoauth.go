@@ -43,6 +43,9 @@ type Options struct {
 	AccessTokens []string
 	// ClientID, when set, is the only client the issuer accepts.
 	ClientID string
+	// RevokeStatus, when set, answers every revocation with that status and
+	// revokes nothing: a revocation endpoint that fails.
+	RevokeStatus int
 }
 
 type token struct {
@@ -238,6 +241,10 @@ func (i *Issuer) revoke(w http.ResponseWriter, r *http.Request) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	i.counts.Revocations++
+	if i.o.RevokeStatus != 0 {
+		w.WriteHeader(i.o.RevokeStatus)
+		return
+	}
 	tok := r.PostForm.Get("token")
 	t, ok := i.refresh[tok]
 	if !ok {

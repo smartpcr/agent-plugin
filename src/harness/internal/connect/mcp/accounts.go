@@ -2,7 +2,9 @@ package mcp
 
 import (
 	"context"
+	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"sync/atomic"
 
@@ -43,6 +45,8 @@ type Accounts struct {
 	// account lock and see one unlink count, so a withdrawn manager's
 	// in-flight link or refresh cannot save after an Unlink.
 	ledger *oauth.Ledger
+	// log is the host log of every manager's account events.
+	log    *slog.Logger
 	m      atomic.Pointer[oauth.Manager]
 	origin atomic.Pointer[string]
 	store  atomic.Pointer[secret.Store]
@@ -60,8 +64,36 @@ type Accounts struct {
 	release func()
 }
 
-func newAccounts(servers []oauth.Server) *Accounts {
-	return &Accounts{servers: servers, ledger: oauth.NewLedger(), linked: make(chan string, len(servers)+1), stores: make(chan struct{}, 1)}
+func newAccounts(servers []oauth.Server, log *cordis.Logger) *Accounts {
+	return &Accounts{servers: servers, ledger: oauth.NewLedger(), log: slog.New(logHandler{l: log}),
+		linked: make(chan string, len(servers)+1), stores: make(chan struct{}, 1)}
+}
+
+// logHandler writes the managers' account events (server names and reason
+// codes, never a token) to the mcp.fleet fiber's logger, so they reach the
+// host log.
+type logHandler struct {
+	l     *cordis.Logger
+	attrs []slog.Attr
+}
+
+func (h logHandler) Enabled(context.Context, slog.Level) bool { return true }
+func (h logHandler) WithGroup(string) slog.Handler            { return h }
+func (h logHandler) WithAttrs(as []slog.Attr) slog.Handler {
+	return logHandler{l: h.l, attrs: append(slices.Clone(h.attrs), as...)}
+}
+func (h logHandler) Handle(_ context.Context, r slog.Record) error {
+	msg := r.Message
+	for _, a := range h.attrs {
+		msg += " " + a.String()
+	}
+	r.Attrs(func(a slog.Attr) bool { msg += " " + a.String(); return true })
+	if r.Level >= slog.LevelWarn {
+		h.l.Warnf("%s", msg)
+	} else {
+		h.l.Infof("%s", msg)
+	}
+	return nil
 }
 
 func (a *Accounts) manager() (*oauth.Manager, error) {
@@ -112,7 +144,7 @@ func (a *Accounts) offline() (*oauth.Manager, error) {
 	if store == nil {
 		return nil, herr.New(oauth.ReasonAuthorizationRequired, "no secret store is mounted")
 	}
-	return oauth.New(oauth.Options{Secrets: store, Origin: a.callbackOrigin, Ledger: a.ledger}, a.servers...)
+	return oauth.New(oauth.Options{Secrets: store, Origin: a.callbackOrigin, Ledger: a.ledger, Log: a.log}, a.servers...)
 }
 
 // Accounts is the token-free view of every oauth server's account.
@@ -274,7 +306,7 @@ func (a *Accounts) build(c *cordis.Context, owner context.Context) (*oauth.Manag
 	if err != nil {
 		return nil, err
 	}
-	m, err := oauth.New(oauth.Options{Secrets: store, Client: client, Origin: a.callbackOrigin, Ledger: a.ledger}, a.servers...)
+	m, err := oauth.New(oauth.Options{Secrets: store, Client: client, Origin: a.callbackOrigin, Ledger: a.ledger, Log: a.log}, a.servers...)
 	if err != nil {
 		release()
 		return nil, err

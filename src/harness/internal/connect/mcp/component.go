@@ -410,7 +410,7 @@ var Component = cordis.Define(ComponentName, func(ctx *cordis.Context, cfg Confi
 		b.Close()
 		return err
 	}
-	accts := newAccounts(oauthServers(remote))
+	accts := newAccounts(oauthServers(remote), ctx.Logger())
 	if _, err := AccountsKey.Provide(ctx, accts); err != nil {
 		return err
 	}
