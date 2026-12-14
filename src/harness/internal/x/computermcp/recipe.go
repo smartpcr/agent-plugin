@@ -61,8 +61,10 @@ type Recipe struct {
 	Permissions    string
 	PermissionArgs json.RawMessage
 	// RequiredPermissions are the permissions the report must name, each as a
-	// boolean that is true; a report naming none of them, or any with another
-	// value, leaves the adapter unavailable.
+	// boolean that is true; a report missing any of them, or giving one of them
+	// another value, leaves the adapter unavailable. Other keys in the report are
+	// ignored, except that one reported false is a warning. When empty, every
+	// boolean in the report is required and the report must hold at least one.
 	RequiredPermissions []string
 }
 

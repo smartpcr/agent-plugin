@@ -117,8 +117,9 @@ func (a *Adapter) Watch(changed func()) {
 // one, the permission tool, called once without prompting; availability is
 // withdrawn while it runs. A mismatch, a denied permission or a report that does
 // not establish every required permission as granted leaves the adapter
-// unavailable and is returned as computer/unavailable naming each one; a version
-// other than the tested one is a warning.
+// unavailable and is returned as computer/unavailable naming each one; other
+// keys in the report are ignored. A version other than the tested one, or an
+// optional permission reported false, is a warning.
 func (a *Adapter) Start(ctx context.Context, d Driver) error {
 	// Nothing is dispatched while a driver is being checked, a replacement too.
 	a.Fail(a.r.Driver + " is being checked")
@@ -151,23 +152,43 @@ func (a *Adapter) Start(ctx context.Context, d Driver) error {
 			a.Fail(reason)
 			return computer.Unavailable(reason)
 		}
-		var granted, denied, unclear []string
-		for _, k := range slices.Sorted(maps.Keys(perms)) {
-			switch v := perms[k].(type) {
-			case bool:
-				if v {
-					granted = append(granted, k)
-				} else {
-					denied = append(denied, k)
+		// Only the required permissions decide; with none named, every boolean
+		// in the report is one. Other keys (a message, a version) are ignored,
+		// and an optional permission reported false is a warning.
+		required := slices.Clone(a.r.RequiredPermissions)
+		if len(required) == 0 {
+			for k, v := range perms {
+				if _, ok := v.(bool); ok {
+					required = append(required, k)
 				}
-			default:
-				unclear = append(unclear, fmt.Sprintf("%s (%v)", k, v))
 			}
 		}
-		for _, k := range a.r.RequiredPermissions {
-			if _, ok := perms[k]; !ok {
+		slices.Sort(required)
+		var granted, denied, unclear []string
+		for _, k := range required {
+			v, ok := perms[k]
+			switch b, isBool := v.(bool); {
+			case !ok:
 				unclear = append(unclear, k+" (not reported)")
+			case !isBool:
+				unclear = append(unclear, fmt.Sprintf("%s (%v)", k, v))
+			case b:
+				granted = append(granted, k)
+			default:
+				denied = append(denied, k)
 			}
+		}
+		var optional []string
+		for _, k := range slices.Sorted(maps.Keys(perms)) {
+			if v, ok := perms[k].(bool); ok && !v && !slices.Contains(required, k) {
+				optional = append(optional, k)
+			}
+		}
+		if len(optional) > 0 {
+			a.mu.Lock()
+			a.warnings = append(a.warnings, fmt.Sprintf("%s reports the optional operating-system permissions %s as not granted",
+				a.r.Driver, strings.Join(optional, ", ")))
+			a.mu.Unlock()
 		}
 		if len(unclear) > 0 || len(granted)+len(denied) == 0 {
 			reason := fmt.Sprintf("%s's %s does not say whether its operating-system permissions are granted", a.r.Driver, a.r.Permissions)

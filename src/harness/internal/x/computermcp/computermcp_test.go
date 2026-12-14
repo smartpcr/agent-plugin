@@ -289,6 +289,23 @@ func TestUnclearPermissionsRefused(t *testing.T) {
 	}
 }
 
+// Keys other than the required permissions do not decide availability: a
+// non-boolean metadata field is ignored and an optional permission reported
+// false is only a warning.
+//
+//dsh:test DH-T-XCUA-2
+func TestExtraPermissionKeysIgnored(t *testing.T) {
+	a := computermcp.New(computermcp.CuaDriver, computermcp.Options{})
+	err := a.Start(ctx, fake{perms: `{"accessibility":true,"screen_recording":true,"message":"ok","version":2,"automation":false}`})
+	if st := a.Status(); err != nil || st.State != computer.StateAvailable ||
+		st.Reason != "permissions granted: accessibility, screen_recording" {
+		t.Fatalf("start: %v, %+v", err, st)
+	}
+	if w := a.Warnings(); !slices.ContainsFunc(w, func(s string) bool { return strings.Contains(s, "optional operating-system permissions automation") }) {
+		t.Fatalf("warnings %q do not name the optional permission", w)
+	}
+}
+
 // While a driver is being checked again (a replacement connection), the
 // adapter is unavailable and refuses calls; it is available once the check passes.
 //
