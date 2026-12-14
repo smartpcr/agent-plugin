@@ -308,7 +308,8 @@
   owner: A14
   reason: >-
     history_read and history_search over the caller's compacted span (Stage 2.2,
-    plan 49.6); a layer adds it to a preset beside compact.basic.# The clock contributor (DH-D-CONTEXT-3, C101) adds the time and zone to a step;
+    plan 49.6); a layer adds it to a preset beside compact.basic.
+# The clock contributor (DH-D-CONTEXT-3, C101) adds the time and zone to a step;
 # it changes every request's bytes over time, so the shipped presets wait on the
 # owner's call on recorded scenarios before carrying it.
 - name: context.clock
