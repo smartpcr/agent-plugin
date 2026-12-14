@@ -4,17 +4,17 @@
 // Gemini driver, or Anthropic models with the Messages driver, on Google Cloud's
 // Vertex AI in the configured project and location, reached through the shared
 // model transport. Every request carries a bearer token from the Google
-// application-default credentials already on the machine (the
-// GOOGLE_APPLICATION_CREDENTIALS file, gcloud's well-known file, or the metadata
-// server); the harness starts no sign-in (DH-ADR-41). No credential fails the
-// attempt with llm/missing-credential before the model request is sent.
+// application-default credentials file already on the machine (the
+// GOOGLE_APPLICATION_CREDENTIALS file, else gcloud's well-known file); the harness
+// starts no sign-in (DH-ADR-41). The metadata server source is not supported: no
+// file fails the attempt with llm/missing-credential before any request is sent.
 //
 // The package is built only under the dsh_vertex tag (D-M5-3, INV-M5-6) and is the
 // one importer of golang.org/x/oauth2 (archtest CloudModules rule 4;
-// docs/harness/libs/golang-oauth2-google.md). The token endpoints are reached by
-// the library's own client, the metadata server at GCE_METADATA_HOST when set
-// (DH-LIB-GOOGLEADC-R4); the model request goes only through the egress-permitted
-// transport.
+// docs/harness/libs/golang-oauth2-google.md). The file's token endpoint (its
+// token_uri) is reached through Config.Chain, the egress client the sharing gate
+// permits for that origin under model-request (P-60 (b)); the model request goes
+// only through the egress-permitted transport.
 package vertex
 
 import (
@@ -25,6 +25,9 @@ import (
 	"iter"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 
@@ -64,9 +67,12 @@ type Config struct {
 	// Endpoint is the API root up to the version ("https://host/v1"); empty is
 	// Location's endpoint (RegionalEndpoint).
 	Endpoint string
-	// Tokens replaces the application-default credentials; nil finds them on the
-	// first attempt.
+	// Tokens replaces the application-default credentials; nil reads the file on
+	// the first attempt.
 	Tokens oauth2.TokenSource
+	// Chain sends the file's token requests through egress under the gate's
+	// permit for the token_uri origin (P-60); nil refuses every such request.
+	Chain *transport.Credentials
 	// Transport sends the requests; required.
 	Transport *transport.Transport
 	// Models is the route's model list (Vertex model ids); required.
@@ -117,7 +123,7 @@ func Route(cfg Config) (llm.Route, error) {
 		Defaults:      cfg.Defaults,
 		MaxConcurrent: cfg.MaxConcurrent,
 		Retry:         cfg.Retry,
-		Adapter:       &adapter{cfg: cfg, tokens: cfg.Tokens},
+		Adapter:       &adapter{cfg: cfg},
 	}, nil
 }
 
@@ -146,6 +152,7 @@ type adapter struct {
 
 	mu     sync.Mutex
 	tokens oauth2.TokenSource
+	client *http.Client
 }
 
 func (a *adapter) Prepare(_ context.Context, route vocab.RouteID, model string, cfg vocab.CallConfig) (llm.Call, error) {
@@ -155,22 +162,100 @@ func (a *adapter) Prepare(_ context.Context, route vocab.RouteID, model string, 
 	return &call{a: a, model: model, call: cfg}, nil
 }
 
-// source is the route's token source: Config.Tokens, else the application-default
-// credentials, found once and kept. The kept source refreshes its token on later
-// attempts with the context it was found with, so it is found without the
-// first attempt's cancellation (its values, an HTTP client for one, are kept).
-func (a *adapter) source(ctx context.Context) (oauth2.TokenSource, error) {
+// DefaultTokenURI is the token endpoint of a file that names none.
+const DefaultTokenURI = "https://oauth2.googleapis.com/token"
+
+// ADCFile is the application-default credentials file: GOOGLE_APPLICATION_CREDENTIALS,
+// else gcloud's well-known file under CLOUDSDK_CONFIG, %APPDATA%\gcloud on
+// Windows or ~/.config/gcloud.
+func ADCFile() string {
+	if p := os.Getenv("GOOGLE_APPLICATION_CREDENTIALS"); p != "" {
+		return p
+	}
+	const name = "application_default_credentials.json"
+	if d := os.Getenv("CLOUDSDK_CONFIG"); d != "" {
+		return filepath.Join(d, name)
+	}
+	if runtime.GOOS == "windows" {
+		return filepath.Join(os.Getenv("APPDATA"), "gcloud", name)
+	}
+	home, _ := os.UserHomeDir()
+	return filepath.Join(home, ".config", "gcloud", name)
+}
+
+// source is the route's token source: Config.Tokens, else the source of the
+// application-default credentials file, read once and kept while the chain's
+// client for its token origin is the same. The kept source's requests carry
+// no attempt's context (each attempt bounds its wait in token), so a later
+// attempt still refreshes after the first one ended.
+func (a *adapter) source() (oauth2.TokenSource, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.tokens != nil {
+	if a.cfg.Tokens != nil {
+		return a.cfg.Tokens, nil
+	}
+	missing := func(format string, args ...any) error {
+		return transport.Fail(vocab.CodeMissingCredential, "vertex: "+format, args...)
+	}
+	path := ADCFile()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, missing("no application-default credentials file (%s): %s; the metadata server source is not supported", path, clip(err.Error()))
+	}
+	var f struct {
+		Type     string `json:"type"`
+		TokenURI string `json:"token_uri"`
+	}
+	if err := json.Unmarshal(data, &f); err != nil {
+		return nil, missing("the application-default credentials file does not parse: %s", clip(err.Error()))
+	}
+	if f.Type != "service_account" && f.Type != "authorized_user" {
+		return nil, missing("application-default credentials of type %q are not supported (service_account, authorized_user)", f.Type)
+	}
+	if f.TokenURI == "" {
+		f.TokenURI = DefaultTokenURI
+	}
+	u, err := url.Parse(f.TokenURI)
+	if err != nil {
+		return nil, missing("the token_uri does not parse: %s", clip(err.Error()))
+	}
+	if err := a.cfg.Chain.Ready(); err != nil {
+		return nil, err
+	}
+	client, err := a.cfg.Chain.Client(u.Scheme + "://" + u.Host)
+	if err != nil {
+		return nil, err
+	}
+	if a.tokens != nil && client == a.client {
 		return a.tokens, nil
 	}
-	creds, err := google.FindDefaultCredentialsWithParams(context.WithoutCancel(ctx), google.CredentialsParams{Scopes: []string{Scope}})
+	ctx := context.WithValue(context.Background(), oauth2.HTTPClient, client)
+	creds, err := google.CredentialsFromJSONWithParams(ctx, data, google.CredentialsParams{Scopes: []string{Scope}})
 	if err != nil {
-		return nil, transport.Fail(vocab.CodeMissingCredential, "vertex: no Google application-default credentials: %s", clip(err.Error()))
+		return nil, missing("the application-default credentials file: %s", clip(err.Error()))
 	}
-	a.tokens = creds.TokenSource
+	a.tokens, a.client = creds.TokenSource, client
 	return a.tokens, nil
+}
+
+// token is ts's current token, waited for no longer than ctx: a refresh the
+// attempt gave up on finishes in the background and the kept source keeps it.
+func token(ctx context.Context, ts oauth2.TokenSource) (*oauth2.Token, error) {
+	type result struct {
+		tok *oauth2.Token
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		tok, err := ts.Token()
+		done <- result{tok, err}
+	}()
+	select {
+	case r := <-done:
+		return r.tok, r.err
+	case <-ctx.Done():
+		return nil, context.Cause(ctx)
+	}
 }
 
 type call struct {
@@ -195,12 +280,12 @@ func (c *call) attempt(ctx context.Context, req session.Request, red *keyed.Reda
 			yield(nil, err)
 			return
 		}
-		ts, err := a.source(ctx)
+		ts, err := a.source()
 		if err != nil {
 			yield(nil, err)
 			return
 		}
-		tok, err := ts.Token()
+		tok, err := token(ctx, ts)
 		if tok != nil {
 			red.Add(tok.AccessToken, tok.RefreshToken)
 		}

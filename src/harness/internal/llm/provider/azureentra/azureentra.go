@@ -19,8 +19,9 @@
 // one importer of the Azure modules (archtest CloudModules rule 4;
 // docs/harness/libs/azure-sdk-for-go-azidentity.md). The authority is reached by the
 // library's own client, at AZURE_AUTHORITY_HOST when set, with instance discovery
-// disabled (DH-LIB-AZIDENTITY-R4); the model request goes only through the
-// egress-permitted transport.
+// disabled (DH-LIB-AZIDENTITY-R4), and that client is Config.Chain: an egress
+// client per credential origin the sharing gate lists under model-request
+// (P-60 (b)). The model request goes only through the egress-permitted transport.
 package azureentra
 
 import (
@@ -105,9 +106,10 @@ type Config struct {
 	// Credential replaces Identity's credential (tests); nil constructs it on the
 	// first attempt.
 	Credential azcore.TokenCredential
-	// AuthClient sends the credential's own requests to the authority; nil is the
-	// library's default client.
-	AuthClient policy.Transporter
+	// Chain sends the credential's own requests to the authority through egress
+	// under the gate's permits for the route's credential origins (P-60); nil
+	// refuses every such request.
+	Chain *transport.Credentials
 	// Dir holds the shared token and the store lock: the home's secrets
 	// directory; required.
 	Dir string
@@ -241,7 +243,7 @@ func (a *adapter) credential() (azcore.TokenCredential, error) {
 	}
 	id := a.cfg.Identity
 	tenant, client := id.TenantID, id.ClientID
-	co := azcore.ClientOptions{Transport: a.cfg.AuthClient}
+	co := azcore.ClientOptions{Transport: a.cfg.Chain}
 	missing := func(what string) error {
 		return transport.Fail(vocab.CodeMissingCredential, "azure-entra: %s identity: %s is not set", id.Kind, what)
 	}
@@ -336,6 +338,10 @@ func (a *adapter) bearer(ctx context.Context) (string, error) {
 	if s := a.read(); s.fresh(time.Now()) {
 		a.token = s
 		return s.Token, nil
+	}
+	// A credential origin the gate does not list fails here, before any request.
+	if err := a.cfg.Chain.Ready(); err != nil {
+		return "", err
 	}
 	tok, err := cred.GetToken(wait, policy.TokenRequestOptions{Scopes: []string{Scope}})
 	if err != nil || tok.Token == "" {

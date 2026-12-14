@@ -39,6 +39,10 @@ type AzureEntraConfig struct {
 	ClientID string `json:"clientId,omitempty"`
 	// Models are the deployment names; at least one is required.
 	Models []string `json:"models"`
+	// CredentialOrigins are the origins (scheme://host[:port]) the credential chain
+	// reaches; each must be listed under sharing.kinds.model-request.origins (P-60).
+	// None by default: a chain request to an unlisted origin is refused.
+	CredentialOrigins []string `json:"credentialOrigins,omitempty"`
 	// MaxConcurrent caps the route's concurrent attempts; zero is uncapped.
 	MaxConcurrent int `json:"maxConcurrent,omitempty"`
 }
@@ -47,21 +51,22 @@ func init() {
 	cloud = append(cloud, catalog.Item{
 		Name:   AzureEntraName,
 		Config: reflect.TypeFor[AzureEntraConfig](),
-		Component: cloudComponent(AzureEntraName, func(ctx *cordis.Context, cfg AzureEntraConfig, tr *transport.Transport) (llm.Route, error) {
-			layout, ok := home.Key.Lookup(ctx)
-			if !ok {
-				return llm.Route{}, fmt.Errorf("mounted without the launch's home (%s), which holds the shared token", home.Key.Name())
-			}
-			if cfg.MaxConcurrent < 0 {
-				return llm.Route{}, fmt.Errorf("maxConcurrent %d is negative", cfg.MaxConcurrent)
-			}
-			models, err := cloudModels(AzureEntraName, cfg.Models)
-			if err != nil {
-				return llm.Route{}, err
-			}
-			return azureentra.Route(azureentra.Config{ID: vocab.RouteID(cfg.Route), Endpoint: cfg.Endpoint, Wire: llm.Wire(cfg.Wire),
-				APIVersion: cfg.APIVersion, Identity: azureentra.Identity{Kind: cfg.Identity, TenantID: cfg.TenantID, ClientID: cfg.ClientID},
-				Dir: layout.Secrets(), Transport: tr, Models: models, MaxConcurrent: cfg.MaxConcurrent})
-		}),
+		Component: cloudComponent(AzureEntraName, func(cfg AzureEntraConfig) []string { return cfg.CredentialOrigins },
+			func(ctx *cordis.Context, cfg AzureEntraConfig, tr *transport.Transport, chain *transport.Credentials) (llm.Route, error) {
+				layout, ok := home.Key.Lookup(ctx)
+				if !ok {
+					return llm.Route{}, fmt.Errorf("mounted without the launch's home (%s), which holds the shared token", home.Key.Name())
+				}
+				if cfg.MaxConcurrent < 0 {
+					return llm.Route{}, fmt.Errorf("maxConcurrent %d is negative", cfg.MaxConcurrent)
+				}
+				models, err := cloudModels(AzureEntraName, cfg.Models)
+				if err != nil {
+					return llm.Route{}, err
+				}
+				return azureentra.Route(azureentra.Config{ID: vocab.RouteID(cfg.Route), Endpoint: cfg.Endpoint, Wire: llm.Wire(cfg.Wire),
+					APIVersion: cfg.APIVersion, Identity: azureentra.Identity{Kind: cfg.Identity, TenantID: cfg.TenantID, ClientID: cfg.ClientID},
+					Dir: layout.Secrets(), Chain: chain, Transport: tr, Models: models, MaxConcurrent: cfg.MaxConcurrent})
+			}),
 	})
 }

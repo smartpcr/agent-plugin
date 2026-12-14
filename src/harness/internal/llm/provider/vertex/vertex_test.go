@@ -15,6 +15,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"golang.org/x/oauth2"
 
@@ -166,38 +167,23 @@ func newFakeVertex(t *testing.T, reply string) *fakeVertex {
 	return f
 }
 
-// Two Vertex turns on the Gemini driver find the application-default credentials
-// on the metadata server (cloudcred at GCE_METADATA_HOST), carry its bearer token
-// to the project's and location's endpoint, and reuse the token until it nears
-// expiry: one token request for both (DH-LIB-GOOGLEADC-R2, -R4).
-func TestADCTurnCarriesMetadataToken(t *testing.T) {
+// With no credentials file the attempt fails llm/missing-credential naming the
+// metadata server source as unsupported, even with GCE_METADATA_HOST pointed at
+// cloudcred: neither the metadata server, egress nor the model endpoint sees a
+// request (P-60).
+func TestMetadataSourceRefusedBeforeIO(t *testing.T) {
 	emptyADC(t)
 	srv := cloudcred.New(t, cloudcred.Options{})
-	for _, kv := range srv.Env() {
-		if k, v, _ := strings.Cut(kv, "="); k == "GCE_METADATA_HOST" {
-			t.Setenv(k, v)
-		}
+	t.Setenv("GCE_METADATA_HOST", strings.TrimPrefix(srv.URL(), "http://"))
+	chain := srv.Chain(t, "llm.vertex", []string{srv.URL()}, srv.URL())
+	tr := &trap{}
+	_, _, err := run(t, route(t, vertex.Config{Chain: chain.Creds}, tr), request(t))
+	var f *vocab.Failure
+	if !errors.As(err, &f) || f.Code != vocab.CodeMissingCredential || !strings.Contains(f.Message, "metadata server source is not supported") {
+		t.Fatalf("attempt error = %v, want %s naming the metadata source", err, vocab.CodeMissingCredential)
 	}
-	fake := newFakeVertex(t, "vertex ok")
-	r := route(t, vertex.Config{Endpoint: fake.srv.URL + "/v1"}, http.DefaultTransport)
-	for range 2 {
-		text, fin, err := run(t, r, request(t))
-		if err != nil {
-			t.Fatalf("attempt: %v", err)
-		}
-		if text != "vertex ok" || fin.Failure != nil || fin.Reason != vocab.FinishStop {
-			t.Fatalf("reply %q, finish %+v; want the scripted reply and a stop", text, fin)
-		}
-	}
-	want := "/v1/projects/" + project + "/locations/" + location + "/publishers/google/models/m:streamGenerateContent?alt=sse"
-	if len(fake.paths) != 2 || fake.paths[0] != want {
-		t.Fatalf("paths = %q, want twice %q", fake.paths, want)
-	}
-	if !strings.HasPrefix(fake.tokens[0], "ya29.cloudcred-") || fake.tokens[1] != fake.tokens[0] {
-		t.Fatalf("bearer tokens = %q, want the metadata server's token twice", fake.tokens)
-	}
-	if n := srv.Requests(cloudcred.Google); n != 1 {
-		t.Fatalf("metadata token requests = %d, want 1", n)
+	if n := srv.Requests(cloudcred.Google); n != 0 || tr.n.Load() != 0 || len(chain.Observed()) != 0 {
+		t.Fatalf("metadata %d, model %d, observed %q; want none", n, tr.n.Load(), chain.Observed())
 	}
 }
 
@@ -275,7 +261,8 @@ func TestADCFileRefreshOutlivesFirstAttempt(t *testing.T) {
 	}
 	t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", adc)
 	fake := newFakeVertex(t, "vertex ok")
-	r := route(t, vertex.Config{Endpoint: fake.srv.URL + "/v1"}, http.DefaultTransport)
+	chain := cloudcred.NewChain(t, "llm.vertex", "", []string{tokens.URL}, tokens.URL)
+	r := route(t, vertex.Config{Endpoint: fake.srv.URL + "/v1", Chain: chain.Creds}, http.DefaultTransport)
 	first, cancel := context.WithCancel(context.Background())
 	if _, _, err := runCtx(t, first, r, request(t)); err != nil {
 		t.Fatalf("first attempt: %v", err)
@@ -288,6 +275,54 @@ func TestADCFileRefreshOutlivesFirstAttempt(t *testing.T) {
 	defer fake.mu.Unlock()
 	if issued.Load() != 2 || len(fake.tokens) != 2 || fake.tokens[0] != "file-token-1" || fake.tokens[1] != "file-token-2" {
 		t.Fatalf("token requests %d, bearer tokens %q; want file-token-1 then file-token-2", issued.Load(), fake.tokens)
+	}
+	if got := chain.Observed(); len(got) != 2 || got[0] != tokens.URL || got[1] != tokens.URL {
+		t.Fatalf("egress observed %q, want both token requests to %s", got, tokens.URL)
+	}
+	if h := chain.Handed("llm.vertex"); len(h) != 1 || h[0].Kind != "model-request" || h[0].Destination != tokens.URL {
+		t.Fatalf("Handed = %+v, want one model-request client to %s", h, tokens.URL)
+	}
+}
+
+// An attempt whose context ends while the token endpoint has not answered
+// returns at once with the context's cause and sends no model request; the
+// refresh it left finishes and the next attempt uses its token.
+func TestTokenWaitBoundedByAttempt(t *testing.T) {
+	emptyADC(t)
+	release := make(chan struct{})
+	tokens := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		<-release
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"access_token":"slow-token","expires_in":3600,"token_type":"Bearer"}`)
+	}))
+	t.Cleanup(tokens.Close)
+	unblock := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(unblock)
+	adc := filepath.Join(t.TempDir(), "adc.json")
+	if err := os.WriteFile(adc, []byte(`{"type":"authorized_user","client_id":"c","client_secret":"s","refresh_token":"r","token_uri":"`+tokens.URL+`"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", adc)
+	fake := newFakeVertex(t, "vertex ok")
+	chain := cloudcred.NewChain(t, "llm.vertex", "", []string{tokens.URL}, tokens.URL)
+	r := route(t, vertex.Config{Endpoint: fake.srv.URL + "/v1", Chain: chain.Creds}, http.DefaultTransport)
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	if _, _, err := runCtx(t, ctx, r, request(t)); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("attempt error = %v, want the deadline", err)
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Fatalf("the attempt waited %s for the token", d)
+	}
+	unblock()
+	if text, _, err := run(t, r, request(t)); err != nil || text != "vertex ok" {
+		t.Fatalf("second attempt = %q, %v; want the reply", text, err)
+	}
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	if len(fake.tokens) != 1 || fake.tokens[0] != "slow-token" {
+		t.Fatalf("bearer tokens %q, want one slow-token request", fake.tokens)
 	}
 }
 

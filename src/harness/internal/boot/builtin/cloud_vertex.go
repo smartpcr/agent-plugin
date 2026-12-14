@@ -32,6 +32,10 @@ type VertexConfig struct {
 	Endpoint string `json:"endpoint,omitempty"`
 	// Models are the Vertex model ids; at least one is required.
 	Models []string `json:"models"`
+	// CredentialOrigins are the origins (scheme://host[:port]) the credential chain
+	// reaches; each must be listed under sharing.kinds.model-request.origins (P-60).
+	// None by default: a chain request to an unlisted origin is refused.
+	CredentialOrigins []string `json:"credentialOrigins,omitempty"`
 	// MaxConcurrent caps the route's concurrent attempts; zero is uncapped.
 	MaxConcurrent int `json:"maxConcurrent,omitempty"`
 }
@@ -40,16 +44,17 @@ func init() {
 	cloud = append(cloud, catalog.Item{
 		Name:   VertexName,
 		Config: reflect.TypeFor[VertexConfig](),
-		Component: cloudComponent(VertexName, func(_ *cordis.Context, cfg VertexConfig, tr *transport.Transport) (llm.Route, error) {
-			if cfg.MaxConcurrent < 0 {
-				return llm.Route{}, fmt.Errorf("maxConcurrent %d is negative", cfg.MaxConcurrent)
-			}
-			models, err := cloudModels(VertexName, cfg.Models)
-			if err != nil {
-				return llm.Route{}, err
-			}
-			return vertex.Route(vertex.Config{ID: vocab.RouteID(cfg.Route), Project: cfg.Project, Location: cfg.Location,
-				Wire: llm.Wire(cfg.Wire), Endpoint: cfg.Endpoint, Transport: tr, Models: models, MaxConcurrent: cfg.MaxConcurrent})
-		}),
+		Component: cloudComponent(VertexName, func(cfg VertexConfig) []string { return cfg.CredentialOrigins },
+			func(_ *cordis.Context, cfg VertexConfig, tr *transport.Transport, chain *transport.Credentials) (llm.Route, error) {
+				if cfg.MaxConcurrent < 0 {
+					return llm.Route{}, fmt.Errorf("maxConcurrent %d is negative", cfg.MaxConcurrent)
+				}
+				models, err := cloudModels(VertexName, cfg.Models)
+				if err != nil {
+					return llm.Route{}, err
+				}
+				return vertex.Route(vertex.Config{ID: vocab.RouteID(cfg.Route), Project: cfg.Project, Location: cfg.Location,
+					Wire: llm.Wire(cfg.Wire), Endpoint: cfg.Endpoint, Chain: chain, Transport: tr, Models: models, MaxConcurrent: cfg.MaxConcurrent})
+			}),
 	})
 }

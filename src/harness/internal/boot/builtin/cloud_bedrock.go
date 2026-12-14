@@ -31,6 +31,10 @@ type BedrockConfig struct {
 	Profile string `json:"profile,omitempty"`
 	// Models are the Bedrock model ids; at least one is required.
 	Models []string `json:"models"`
+	// CredentialOrigins are the origins (scheme://host[:port]) the credential chain
+	// reaches; each must be listed under sharing.kinds.model-request.origins (P-60).
+	// None by default: a chain request to an unlisted origin is refused.
+	CredentialOrigins []string `json:"credentialOrigins,omitempty"`
 	// MaxConcurrent caps the route's concurrent attempts; zero is uncapped.
 	MaxConcurrent int `json:"maxConcurrent,omitempty"`
 }
@@ -39,16 +43,17 @@ func init() {
 	cloud = append(cloud, catalog.Item{
 		Name:   BedrockName,
 		Config: reflect.TypeFor[BedrockConfig](),
-		Component: cloudComponent(BedrockName, func(_ *cordis.Context, cfg BedrockConfig, tr *transport.Transport) (llm.Route, error) {
-			if cfg.MaxConcurrent < 0 {
-				return llm.Route{}, fmt.Errorf("maxConcurrent %d is negative", cfg.MaxConcurrent)
-			}
-			models, err := cloudModels(BedrockName, cfg.Models)
-			if err != nil {
-				return llm.Route{}, err
-			}
-			return bedrock.Route(bedrock.Config{ID: vocab.RouteID(cfg.Route), Region: cfg.Region, Endpoint: cfg.Endpoint,
-				Profile: cfg.Profile, Transport: tr, Models: models, MaxConcurrent: cfg.MaxConcurrent})
-		}),
+		Component: cloudComponent(BedrockName, func(cfg BedrockConfig) []string { return cfg.CredentialOrigins },
+			func(_ *cordis.Context, cfg BedrockConfig, tr *transport.Transport, chain *transport.Credentials) (llm.Route, error) {
+				if cfg.MaxConcurrent < 0 {
+					return llm.Route{}, fmt.Errorf("maxConcurrent %d is negative", cfg.MaxConcurrent)
+				}
+				models, err := cloudModels(BedrockName, cfg.Models)
+				if err != nil {
+					return llm.Route{}, err
+				}
+				return bedrock.Route(bedrock.Config{ID: vocab.RouteID(cfg.Route), Region: cfg.Region, Endpoint: cfg.Endpoint,
+					Profile: cfg.Profile, Chain: chain, Transport: tr, Models: models, MaxConcurrent: cfg.MaxConcurrent})
+			}),
 	})
 }

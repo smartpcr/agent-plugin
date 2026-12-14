@@ -35,9 +35,11 @@ func cloudModels(name string, names []string) ([]llm.Model, error) {
 }
 
 // cloudComponent is the component of the cloud route item name: it asks for the
-// model-request permit, builds the transport under it, builds the route with
-// build and registers it with the runtime until the item unloads.
-func cloudComponent[C any](name string, build func(ctx *cordis.Context, cfg C, tr *transport.Transport) (llm.Route, error)) *cordis.Component {
+// model-request permit, builds the transport under it, builds the credential
+// clients of the configured credential origins (each asks the gate for a
+// model-request permit to its origin, P-60 (b)), builds the route with build and
+// registers it with the runtime until the item unloads.
+func cloudComponent[C any](name string, origins func(C) []string, build func(ctx *cordis.Context, cfg C, tr *transport.Transport, chain *transport.Credentials) (llm.Route, error)) *cordis.Component {
 	return cordis.Define(name, func(ctx *cordis.Context, cfg C) error {
 		rt, err := llm.RuntimeKey.Get(ctx)
 		if err != nil {
@@ -60,7 +62,19 @@ func cloudComponent[C any](name string, build func(ctx *cordis.Context, cfg C, t
 			permit.Release()
 			return fmt.Errorf("%s: %w", name, err)
 		}
-		route, err := build(ctx, cfg, tr)
+		ask := func(origin string) (egress.Permit, error) {
+			p, err := gate.PermitTo(ctx.Lifetime(), sharing.ModelRequest, origin)
+			if err != nil {
+				return nil, err
+			}
+			return p, nil
+		}
+		chain, err := transport.NewCredentials(svc, ask, origins(cfg), transport.Options{Label: name, Owner: ctx.Lifetime()})
+		if err != nil {
+			permit.Release()
+			return fmt.Errorf("%s: %w", name, err)
+		}
+		route, err := build(ctx, cfg, tr, chain)
 		if err != nil {
 			permit.Release()
 			return fmt.Errorf("%s: %w", name, err)

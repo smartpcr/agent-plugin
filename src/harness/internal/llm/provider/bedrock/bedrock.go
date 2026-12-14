@@ -13,8 +13,9 @@
 // aws/config, aws/signer/v4 and aws/protocol/eventstream are used
 // (docs/harness/libs/aws-sdk-go-v2.md): no service client, no SDK retryer. The
 // chain's own credential endpoints (STS, container, instance metadata) are reached
-// by the SDK's client, as DH-LIB-AWSSDK-R4 requires; the model request goes only
-// through the egress-permitted transport.
+// through Config.Chain, an egress client per credential origin the sharing gate
+// lists under model-request (P-60 (b)); the model request goes only through the
+// egress-permitted transport.
 package bedrock
 
 import (
@@ -72,6 +73,10 @@ type Config struct {
 	Profile string
 	// Credentials replaces the standard chain; nil loads it.
 	Credentials aws.CredentialsProvider
+	// Chain sends the chain's own requests (STS, the container endpoint) through
+	// egress under the gate's permits for the route's credential origins (P-60);
+	// nil refuses every such request.
+	Chain *transport.Credentials
 	// Transport sends the requests; required.
 	Transport *transport.Transport
 	// Models is the route's model list (Bedrock model ids); required.
@@ -150,7 +155,7 @@ func (a *adapter) load(ctx context.Context) (*chain, error) {
 	if a.chain != nil {
 		return a.chain, nil
 	}
-	var opts []func(*config.LoadOptions) error
+	opts := []func(*config.LoadOptions) error{config.WithHTTPClient(a.cfg.Chain)}
 	if a.cfg.Region != "" {
 		opts = append(opts, config.WithRegion(a.cfg.Region))
 	}
@@ -218,6 +223,11 @@ func (c *call) attempt(ctx context.Context, req session.Request, red *keyed.Reda
 	return func(yield func(vocab.Chunk, error) bool) {
 		body, err := Body(req, c.model, c.call, a.cfg.Diagnose)
 		if err != nil {
+			yield(nil, err)
+			return
+		}
+		// A credential origin the gate does not list fails here, before any request.
+		if err := a.cfg.Chain.Ready(); err != nil {
 			yield(nil, err)
 			return
 		}

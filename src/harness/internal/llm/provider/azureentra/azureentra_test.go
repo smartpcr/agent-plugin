@@ -4,8 +4,6 @@ package azureentra_test
 
 import (
 	"context"
-	"crypto/tls"
-	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -138,7 +136,8 @@ func TestEntraTurn(t *testing.T) {
 	t.Setenv("AZURE_AUTHORITY_HOST", cc.EntraURL()+"/")
 	identityEnv(t, true)
 	az := newFakeAzure(t)
-	r := route(t, azureentra.Config{Endpoint: az.srv.URL, Dir: t.TempDir(), AuthClient: cc.EntraClient()}, http.DefaultTransport)
+	chain := cc.Chain(t, "llm.azure-entra", []string{cc.EntraURL()}, cc.EntraURL())
+	r := route(t, azureentra.Config{Endpoint: az.srv.URL, Dir: t.TempDir(), Chain: chain.Creds}, http.DefaultTransport)
 	req := request(t)
 	for range 2 {
 		if text, err := run(t, r, req); err != nil || text != "ok" {
@@ -149,6 +148,17 @@ func TestEntraTurn(t *testing.T) {
 	issued := cc.EntraTokens()
 	if len(issued) != 1 || cc.Requests(cloudcred.Entra) != 1 {
 		t.Fatalf("Entra issued %d tokens on %d requests; want 1", len(issued), cc.Requests(cloudcred.Entra))
+	}
+	for _, o := range chain.Observed() {
+		if o != cc.EntraURL() {
+			t.Errorf("egress observed a request to %s, want only %s", o, cc.EntraURL())
+		}
+	}
+	if len(chain.Observed()) < cc.Requests(cloudcred.Entra) {
+		t.Errorf("egress observed %q, fewer than the authority's %d token requests", chain.Observed(), cc.Requests(cloudcred.Entra))
+	}
+	if h := chain.Handed("llm.azure-entra"); len(h) != 1 || h[0].Kind != "model-request" || h[0].Destination != cc.EntraURL() {
+		t.Errorf("Handed = %+v, want one model-request client to %s", h, cc.EntraURL())
 	}
 	want := "/openai/deployments/" + deployment + "/chat/completions?api-version=" + azureentra.ChatAPIVersion
 	for i := range paths {
@@ -176,7 +186,7 @@ func TestMissingCredentialBeforeIO(t *testing.T) {
 		t.Setenv("AZURE_CLIENT_CERTIFICATE_PATH", "")
 		t.Setenv("AZURE_FEDERATED_TOKEN_FILE", "")
 		r := route(t, azureentra.Config{Endpoint: "https://res.openai.azure.com", Dir: t.TempDir(),
-			Identity: azureentra.Identity{Kind: kind}, AuthClient: cc.EntraClient()}, tr)
+			Identity: azureentra.Identity{Kind: kind}, Chain: cc.Chain(t, "llm.azure-entra", []string{cc.EntraURL()}, cc.EntraURL()).Creds}, tr)
 		_, err := run(t, r, request(t))
 		var f *vocab.Failure
 		if !errors.As(err, &f) || f.Code != vocab.CodeMissingCredential {
@@ -200,9 +210,10 @@ func TestExpiredTokenRefreshedOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	req := request(t)
+	chain := cc.Chain(t, "llm.azure-entra", []string{cc.EntraURL()}, cc.EntraURL())
 	var wg sync.WaitGroup
 	for range 4 {
-		r := route(t, azureentra.Config{Endpoint: az.srv.URL, Dir: dir, AuthClient: cc.EntraClient()}, http.DefaultTransport)
+		r := route(t, azureentra.Config{Endpoint: az.srv.URL, Dir: dir, Chain: chain.Creds}, http.DefaultTransport)
 		wg.Go(func() {
 			if _, err := run(t, r, req); err != nil {
 				t.Error(err)
@@ -303,12 +314,9 @@ func awaitFile(t *testing.T, path string) {
 // child marks itself started and runs one turn, which waits for the store lock
 // the parent holds.
 func child(t *testing.T) {
-	pool := x509.NewCertPool()
-	if !pool.AppendCertsFromPEM(must(os.ReadFile(os.Getenv("DSH_AZURE_CA")))) {
-		t.Fatal("no CA")
-	}
-	client := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}}}
-	r := route(t, azureentra.Config{Endpoint: os.Getenv("DSH_AZURE_ENDPOINT"), Dir: os.Getenv("DSH_AZURE_HOME"), AuthClient: client}, http.DefaultTransport)
+	authority := strings.TrimSuffix(os.Getenv("AZURE_AUTHORITY_HOST"), "/")
+	chain := cloudcred.NewChain(t, "llm.azure-entra", os.Getenv("DSH_AZURE_CA"), []string{authority}, authority)
+	r := route(t, azureentra.Config{Endpoint: os.Getenv("DSH_AZURE_ENDPOINT"), Dir: os.Getenv("DSH_AZURE_HOME"), Chain: chain.Creds}, http.DefaultTransport)
 	req := request(t)
 	if err := os.WriteFile(os.Getenv("DSH_AZURE_STARTED"), nil, 0o600); err != nil {
 		t.Fatal(err)
@@ -340,7 +348,8 @@ func TestManagedIdentityResolvesClientIDFromEnv(t *testing.T) {
 	t.Setenv("IDENTITY_HEADER", "cloudcred-header")
 	az := newFakeAzure(t)
 	dir := t.TempDir()
-	r := route(t, azureentra.Config{Endpoint: az.srv.URL, Dir: dir, Identity: azureentra.Identity{Kind: azureentra.ManagedIdentity}}, http.DefaultTransport)
+	chain := cloudcred.NewChain(t, "llm.azure-entra", "", []string{mi.URL}, mi.URL)
+	r := route(t, azureentra.Config{Endpoint: az.srv.URL, Dir: dir, Identity: azureentra.Identity{Kind: azureentra.ManagedIdentity}, Chain: chain.Creds}, http.DefaultTransport)
 	if text, err := run(t, r, request(t)); err != nil || text != "ok" {
 		t.Fatalf("turn = %q, %v; want ok", text, err)
 	}
@@ -368,7 +377,7 @@ func TestFailuresMaskCredentials(t *testing.T) {
 		_, _ = fmt.Fprintf(w, `{"error":{"type":"invalid_request_error","message":"token %s of secret cloudcred-secret is refused"}}`, tok)
 	}))
 	t.Cleanup(echo.Close)
-	r := route(t, azureentra.Config{Endpoint: echo.URL, Dir: t.TempDir(), AuthClient: cc.EntraClient()}, http.DefaultTransport)
+	r := route(t, azureentra.Config{Endpoint: echo.URL, Dir: t.TempDir(), Chain: cc.Chain(t, "llm.azure-entra", []string{cc.EntraURL()}, cc.EntraURL()).Creds}, http.DefaultTransport)
 	_, err := run(t, r, request(t))
 	var f *vocab.Failure
 	if !errors.As(err, &f) {

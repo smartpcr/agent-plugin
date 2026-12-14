@@ -9,11 +9,13 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
 
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/sharing"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/secret"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/bedrock"
@@ -26,6 +28,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/memstore"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/cloudcred"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 )
 
 const model = "anthropic.claude-test-v1:0"
@@ -70,14 +73,21 @@ func emptyChain(t *testing.T) {
 	t.Setenv("AWS_REGION", "us-east-1")
 }
 
-// fakeChain points the chain at cloudcred: its container endpoint issues the
-// session credentials and its Bedrock runtime verifies the signature.
-func fakeChain(t *testing.T, srv *cloudcred.Server) {
+// fakeChain points the chain at cloudcred: its STS assumes a role with a web
+// identity token and its Bedrock runtime verifies the signature. The chain's
+// requests go through egress under the gate's permits for the origins listed.
+func fakeChain(t *testing.T, srv *cloudcred.Server, listed ...string) *cloudcred.Chain {
 	emptyChain(t)
-	for _, kv := range srv.Env() {
-		k, v, _ := strings.Cut(kv, "=")
-		t.Setenv(k, v)
+	tok := filepath.Join(t.TempDir(), "web-identity")
+	if err := os.WriteFile(tok, []byte("cloudcred-web-identity"), 0o600); err != nil {
+		t.Fatal(err)
 	}
+	t.Setenv("AWS_WEB_IDENTITY_TOKEN_FILE", tok)
+	t.Setenv("AWS_ROLE_ARN", "arn:aws:iam::123456789012:role/cloudcred")
+	t.Setenv("AWS_ENDPOINT_URL_STS", srv.URL()+"/sts")
+	t.Setenv("AWS_ENDPOINT_URL_BEDROCK_RUNTIME", srv.URL())
+	t.Setenv("AWS_REGION", srv.Region())
+	return srv.Chain(t, "llm.bedrock", listed, srv.URL())
 }
 
 // trap counts the requests that reach it and answers none.
@@ -88,9 +98,9 @@ func (r *trap) RoundTrip(*http.Request) (*http.Response, error) {
 	return nil, errors.New("trap: no request may be sent")
 }
 
-func route(t *testing.T, rt http.RoundTripper) llm.Route {
+func route(t *testing.T, rt http.RoundTripper, chain *transport.Credentials) llm.Route {
 	t.Helper()
-	r, err := bedrock.Route(bedrock.Config{Transport: transport.Over(rt, transport.Options{}), Models: []llm.Model{{Name: model}}})
+	r, err := bedrock.Route(bedrock.Config{Chain: chain, Transport: transport.Over(rt, transport.Options{}), Models: []llm.Model{{Name: model}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -125,8 +135,8 @@ func run(t *testing.T, r llm.Route, req session.Request) (string, vocab.Finish, 
 // through the Messages decoder (DH-T-LLM-17, DH-LIB-AWSSDK-R2, -R4).
 func TestSignedTurnWithChainCredentials(t *testing.T) {
 	srv := cloudcred.New(t, cloudcred.Options{Region: "eu-west-1", Reply: "signed ok"})
-	fakeChain(t, srv)
-	text, fin, err := run(t, route(t, http.DefaultTransport), request(t))
+	chain := fakeChain(t, srv, srv.URL())
+	text, fin, err := run(t, route(t, http.DefaultTransport, chain.Creds), request(t))
 	if err != nil {
 		t.Fatalf("attempt: %v", err)
 	}
@@ -136,8 +146,29 @@ func TestSignedTurnWithChainCredentials(t *testing.T) {
 	if n := srv.Requests(cloudcred.Bedrock); n != 1 {
 		t.Errorf("Bedrock requests = %d, want 1", n)
 	}
-	if n := srv.Requests(cloudcred.Container); n != 1 {
-		t.Errorf("container credential requests = %d, want 1", n)
+	if n := srv.Requests(cloudcred.STS); n != 1 {
+		t.Errorf("STS requests = %d, want 1", n)
+	}
+	if got := chain.Observed(); len(got) != 1 || got[0] != srv.URL() {
+		t.Errorf("egress observed %q, want the one STS request to %s", got, srv.URL())
+	}
+	if h := chain.Handed("llm.bedrock"); len(h) != 1 || h[0].Kind != "model-request" || h[0].Destination != srv.URL() {
+		t.Errorf("Handed = %+v, want one model-request client to %s", h, srv.URL())
+	}
+}
+
+// A Bedrock turn whose STS origin the gate does not list fails
+// sharing/origin-not-allowed and sends nothing: no STS, no model request
+// (P-60 (b)).
+func TestUnlistedSTSOriginRefusedBeforeIO(t *testing.T) {
+	srv := cloudcred.New(t, cloudcred.Options{Region: "eu-west-1"})
+	chain := fakeChain(t, srv)
+	_, _, err := run(t, route(t, http.DefaultTransport, chain.Creds), request(t))
+	if herr.Kind(err) != sharing.ReasonOriginNotAllowed {
+		t.Fatalf("attempt error = %v, want %s", err, sharing.ReasonOriginNotAllowed)
+	}
+	if n, b := srv.Requests(cloudcred.STS), srv.Requests(cloudcred.Bedrock); n != 0 || b != 0 || len(chain.Observed()) != 0 {
+		t.Fatalf("STS %d, Bedrock %d, observed %q; want none", n, b, chain.Observed())
 	}
 }
 
@@ -146,7 +177,7 @@ func TestSignedTurnWithChainCredentials(t *testing.T) {
 func TestMissingCredentialFailsBeforeIO(t *testing.T) {
 	emptyChain(t)
 	tr := &trap{}
-	_, _, err := run(t, route(t, tr), request(t))
+	_, _, err := run(t, route(t, tr, nil), request(t))
 	var f *vocab.Failure
 	if !errors.As(err, &f) || f.Code != vocab.CodeMissingCredential {
 		t.Fatalf("attempt error = %v, want %s", err, vocab.CodeMissingCredential)
@@ -207,7 +238,7 @@ func TestErrorsClassify(t *testing.T) {
 // message and its request id, reaches the caller with both masked.
 func TestFailuresMaskCredentials(t *testing.T) {
 	srv := cloudcred.New(t, cloudcred.Options{})
-	fakeChain(t, srv)
+	chain := fakeChain(t, srv, srv.URL())
 	echo := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		tok := r.Header.Get("X-Amz-Security-Token")
 		w.Header().Set("Content-Type", "application/json")
@@ -218,7 +249,7 @@ func TestFailuresMaskCredentials(t *testing.T) {
 	}))
 	t.Cleanup(echo.Close)
 	t.Setenv("AWS_ENDPOINT_URL_BEDROCK_RUNTIME", echo.URL)
-	_, _, err := run(t, route(t, http.DefaultTransport), request(t))
+	_, _, err := run(t, route(t, http.DefaultTransport, chain.Creds), request(t))
 	var f *vocab.Failure
 	if !errors.As(err, &f) {
 		t.Fatalf("err = %v; want a failure", err)
