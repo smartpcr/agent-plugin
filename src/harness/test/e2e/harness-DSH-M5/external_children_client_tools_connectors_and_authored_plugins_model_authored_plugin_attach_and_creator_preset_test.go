@@ -42,6 +42,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/secret"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/secret/file"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/checkpoint"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
@@ -1385,22 +1386,53 @@ func (s *mapcState) resumedDeclaresNoStub() {
 }
 
 func (s *mapcState) listShowsNoAttachment() {
-	listed := false
+	var results []event.ToolResultPayload
 	for _, ev := range s.rel.evs {
-		data := string(ev.Data)
-		if !strings.Contains(data, "call_list") || ev.Type == "assistant/message" {
+		if ev.Type != event.ToolResult.Name() {
 			continue
 		}
-		if strings.Contains(data, "plugins") {
-			listed = true
-		}
-		if strings.Contains(data, "stub") {
-			s.tb.Fatalf("the list result shows the attachment: %s %s", ev.Type, data)
+		var p event.ToolResultPayload
+		mapcPayload(s.tb, ev, &p)
+		if p.CallID == "call_list" {
+			results = append(results, p)
 		}
 	}
-	if !listed {
-		s.tb.Fatal("the history holds no plugin_manager list result")
+	if len(results) != 1 {
+		s.tb.Fatalf("the history holds %d tool/result events for call_list, want 1", len(results))
 	}
+	res := results[0]
+	if res.IsError {
+		s.tb.Fatalf("the plugin_manager list result is an error: %s", mapcResultText(s.tb, res))
+	}
+	var out pluginstool.Out
+	text := mapcResultText(s.tb, res)
+	if err := json.Unmarshal([]byte(text), &out); err != nil {
+		s.tb.Fatalf("the plugin_manager list result is not a %s Out: %v: %s", pluginstool.ToolName, err, text)
+	}
+	for _, p := range out.Plugins {
+		if p.ID == "stub" || p.Attached {
+			s.tb.Fatalf("the list result shows the attachment %+v: %s", p, text)
+		}
+	}
+}
+
+// mapcResultText is the text of the tool_result block a tool/result payload
+// carries for its call.
+func mapcResultText(tb *mapcTB, p event.ToolResultPayload) string {
+	for _, b := range p.Message.Blocks() {
+		if b.Kind != vocab.KindToolResult || b.ToolResult == nil || b.ToolResult.CallID != p.CallID {
+			continue
+		}
+		var sb strings.Builder
+		for _, part := range b.ToolResult.Parts {
+			if part.Text != nil {
+				sb.WriteString(part.Text.Text)
+			}
+		}
+		return sb.String()
+	}
+	tb.Fatalf("the tool/result for %s carries no tool_result block", p.CallID)
+	return ""
 }
 
 func (s *mapcState) closedAndResumed() {
