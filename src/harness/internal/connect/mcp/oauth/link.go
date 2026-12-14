@@ -194,13 +194,16 @@ var afterTake func()
 // grant record, which names the generation, last: that single write is the
 // commit. A failure before it removes what was written and leaves prev
 // intact; after it, prev's tokens are removed. When g.HasRefresh is set and tr
-// carries no refresh token, prev's refresh token is carried over. The caller
-// holds a.mu.
+// carries no refresh token, prev's refresh token is carried over. The expiry
+// always comes from tr: a response without expires_in, which RFC 6749 §5.1
+// allows, saves no expiry rather than keeping g's past one, which would make
+// every later request refresh. The caller holds a.mu.
 func (m *Manager) save(ctx context.Context, a *account, prev, g grant, tr tokenResponse) error {
 	g.Gen = prev.Gen + 1
 	if tr.Scope != "" {
 		g.Scope = tr.Scope
 	}
+	g.Expires = time.Time{}
 	if tr.ExpiresIn > 0 {
 		g.Expires = m.o.Now().Add(time.Duration(tr.ExpiresIn) * time.Second)
 	}

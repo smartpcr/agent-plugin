@@ -50,8 +50,16 @@ type rig struct {
 // level into a buffer.
 func newRig(t *testing.T, tokens ...string) *rig {
 	t.Helper()
+	return newRigWith(t, fakeoauth.Options{AccessTokens: tokens})
+}
+
+// newRigWith is newRig with the issuer configured by o; its clock, TTL and
+// client are the rig's.
+func newRigWith(t *testing.T, o fakeoauth.Options) *rig {
+	t.Helper()
 	r := &rig{clk: clock.NewManual(time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)), log: &bytes.Buffer{}}
-	r.iss = fakeoauth.New(t, fakeoauth.Options{Now: r.clk.Now, TTL: time.Hour, ClientID: "dsh", AccessTokens: tokens})
+	o.Now, o.TTL, o.ClientID = r.clk.Now, time.Hour, "dsh"
+	r.iss = fakeoauth.New(t, o)
 	r.spec = stubmcp.HTTPOAuth(t, stubmcp.Options{}, r.iss.URL, r.iss.Valid)
 	r.direct = r.spec.HTTP.Client.Transport
 	dir := filepath.Join(t.TempDir(), "secrets")
@@ -233,6 +241,26 @@ func TestTokenNeverInLogOrPage(t *testing.T) {
 		if strings.Contains(text, tok) {
 			t.Errorf("the %s contains the token:\n%s", name, text)
 		}
+	}
+}
+
+// A refresh response without expires_in (RFC 6749 §5.1 makes it optional)
+// must not keep the grant's past expiry: the refreshed token is used until the
+// server refuses it, not refreshed again on every request.
+func TestRefreshWithoutExpiresInIsNotRepeated(t *testing.T) {
+	r := newRigWith(t, fakeoauth.Options{NoRefreshExpiry: true})
+	r.link(t)
+	r.clk.Advance(2 * time.Hour)
+	for range 3 {
+		if err := r.reach(); err != nil {
+			t.Fatalf("after the token expired: %v", err)
+		}
+	}
+	if c := r.iss.Counts(); c.Refreshes != 1 {
+		t.Fatalf("refreshes = %d, want exactly one", c.Refreshes)
+	}
+	if p := phase(r.m); p != oauth.Linked {
+		t.Fatalf("phase = %s, want linked", p)
 	}
 }
 

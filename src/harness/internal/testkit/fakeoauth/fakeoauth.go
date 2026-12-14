@@ -46,6 +46,9 @@ type Options struct {
 	// RevokeStatus, when set, answers every revocation with that status and
 	// revokes nothing: a revocation endpoint that fails.
 	RevokeStatus int
+	// NoRefreshExpiry leaves expires_in out of refresh responses, which RFC
+	// 6749 §5.1 allows. The issued token still expires after TTL.
+	NoRefreshExpiry bool
 }
 
 type token struct {
@@ -197,7 +200,7 @@ func (i *Issuer) token(w http.ResponseWriter, r *http.Request) {
 		}
 		i.counts.Exchanges++
 		i.grants++
-		i.issue(w, i.grants)
+		i.issue(w, i.grants, true)
 	case "refresh_token":
 		rt, ok := i.refresh[f.Get("refresh_token")]
 		if !ok || rt.revoked {
@@ -206,14 +209,15 @@ func (i *Issuer) token(w http.ResponseWriter, r *http.Request) {
 		}
 		rt.revoked = true
 		i.counts.Refreshes++
-		i.issue(w, rt.grant)
+		i.issue(w, rt.grant, !i.o.NoRefreshExpiry)
 	default:
 		oauthError(w, "unsupported_grant_type")
 	}
 }
 
-// issue writes a token response for grant. The caller holds i.mu.
-func (i *Issuer) issue(w http.ResponseWriter, grant int) {
+// issue writes a token response for grant, with expires_in when expiry is
+// set. The caller holds i.mu.
+func (i *Issuer) issue(w http.ResponseWriter, grant int, expiry bool) {
 	i.n++
 	access := "access-" + strconv.Itoa(i.n)
 	if len(i.o.AccessTokens) > 0 {
@@ -222,12 +226,15 @@ func (i *Issuer) issue(w http.ResponseWriter, grant int) {
 	refresh := "refresh-" + strconv.Itoa(i.n)
 	i.access[access] = &token{grant: grant, expires: i.o.Now().Add(i.o.TTL)}
 	i.refresh[refresh] = &token{grant: grant}
-	writeJSON(w, http.StatusOK, map[string]any{
+	body := map[string]any{
 		"access_token":  access,
 		"token_type":    "Bearer",
-		"expires_in":    int(i.o.TTL / time.Second),
 		"refresh_token": refresh,
-	})
+	}
+	if expiry {
+		body["expires_in"] = int(i.o.TTL / time.Second)
+	}
+	writeJSON(w, http.StatusOK, body)
 }
 
 // revoke ends the whole grant that the presented token belongs to, which
