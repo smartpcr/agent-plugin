@@ -32,6 +32,7 @@ import (
 	"golang.org/x/oauth2/google"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/keyed"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/transport"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/wire/anthropic"
@@ -155,14 +156,16 @@ func (a *adapter) Prepare(_ context.Context, route vocab.RouteID, model string, 
 }
 
 // source is the route's token source: Config.Tokens, else the application-default
-// credentials, found once and kept.
+// credentials, found once and kept. The kept source refreshes its token on later
+// attempts with the context it was found with, so it is found without the
+// first attempt's cancellation (its values, an HTTP client for one, are kept).
 func (a *adapter) source(ctx context.Context) (oauth2.TokenSource, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.tokens != nil {
 		return a.tokens, nil
 	}
-	creds, err := google.FindDefaultCredentialsWithParams(ctx, google.CredentialsParams{Scopes: []string{Scope}})
+	creds, err := google.FindDefaultCredentialsWithParams(context.WithoutCancel(ctx), google.CredentialsParams{Scopes: []string{Scope}})
 	if err != nil {
 		return nil, transport.Fail(vocab.CodeMissingCredential, "vertex: no Google application-default credentials: %s", clip(err.Error()))
 	}
@@ -177,8 +180,14 @@ type call struct {
 }
 
 // Attempt encodes req, takes a current token, posts and decodes the stream. No
-// model request is sent unless a token was taken.
+// model request is sent unless a token was taken; the token is masked out of
+// every failure text the attempt returns.
 func (c *call) Attempt(ctx context.Context, req session.Request) iter.Seq2[vocab.Chunk, error] {
+	var red keyed.Redactor
+	return keyed.Masked("vertex", c.attempt(ctx, req, &red), red.Mask)
+}
+
+func (c *call) attempt(ctx context.Context, req session.Request, red *keyed.Redactor) iter.Seq2[vocab.Chunk, error] {
 	a := c.a
 	return func(yield func(vocab.Chunk, error) bool) {
 		body, err := Body(req, c.model, a.cfg.Wire, c.call, a.cfg.Diagnose)
@@ -192,6 +201,9 @@ func (c *call) Attempt(ctx context.Context, req session.Request) iter.Seq2[vocab
 			return
 		}
 		tok, err := ts.Token()
+		if tok != nil {
+			red.Add(tok.AccessToken, tok.RefreshToken)
+		}
 		if err != nil || tok.AccessToken == "" {
 			if ctx.Err() != nil {
 				yield(nil, context.Cause(ctx))

@@ -144,12 +144,11 @@ func Route(cfg Config) (llm.Route, error) {
 		return llm.Route{}, errors.New("azure-entra: wire " + string(cfg.Wire) + " is neither " + string(llm.WireOpenAIChat) + " nor " + string(llm.WireOpenAIResponses))
 	}
 	switch cfg.Identity.Kind {
-	case "":
-		cfg.Identity.Kind = ClientSecret
-	case ClientSecret, ClientCertificate, WorkloadIdentity, ManagedIdentity, AzureCLI:
+	case ClientSecret, ClientCertificate, WorkloadIdentity, ManagedIdentity, AzureCLI, "":
 	default:
 		return llm.Route{}, errors.New("azure-entra: identity kind " + cfg.Identity.Kind + " is unknown")
 	}
+	cfg.Identity = cfg.Identity.resolved()
 	if cfg.ID == "" {
 		cfg.ID = DefaultRouteID
 	}
@@ -188,15 +187,24 @@ func URL(endpoint string, wire llm.Wire, apiVersion, deployment string) string {
 	return strings.TrimSuffix(endpoint, "/") + "/openai/deployments/" + url.PathEscape(deployment) + "/chat/completions" + q
 }
 
-// TokenPath is the shared token of identity in dir: one file per identity and
-// scope, beside the store lock.
+// TokenPath is the shared token of identity in dir: one file per resolved
+// identity and scope, beside the store lock.
 func TokenPath(dir string, id Identity) string {
+	id = id.resolved()
+	key := id.Kind + "\x00" + id.TenantID + "\x00" + id.ClientID + "\x00" + Scope
+	sum := sha256.Sum256([]byte(key))
+	return filepath.Join(dir, "azure-entra-"+hex.EncodeToString(sum[:8])+".json")
+}
+
+// resolved is id with its kind defaulted and its empty ids taken from
+// AZURE_TENANT_ID and AZURE_CLIENT_ID: the one identity both the credential is
+// constructed from and the shared token is kept under.
+func (id Identity) resolved() Identity {
 	if id.Kind == "" {
 		id.Kind = ClientSecret
 	}
-	key := id.Kind + "\x00" + or(id.TenantID, "AZURE_TENANT_ID") + "\x00" + or(id.ClientID, "AZURE_CLIENT_ID") + "\x00" + Scope
-	sum := sha256.Sum256([]byte(key))
-	return filepath.Join(dir, "azure-entra-"+hex.EncodeToString(sum[:8])+".json")
+	id.TenantID, id.ClientID = or(id.TenantID, "AZURE_TENANT_ID"), or(id.ClientID, "AZURE_CLIENT_ID")
+	return id
 }
 
 type adapter struct {
@@ -232,7 +240,7 @@ func (a *adapter) credential() (azcore.TokenCredential, error) {
 		return a.cred, nil
 	}
 	id := a.cfg.Identity
-	tenant, client := or(id.TenantID, "AZURE_TENANT_ID"), or(id.ClientID, "AZURE_CLIENT_ID")
+	tenant, client := id.TenantID, id.ClientID
 	co := azcore.ClientOptions{Transport: a.cfg.AuthClient}
 	missing := func(what string) error {
 		return transport.Fail(vocab.CodeMissingCredential, "azure-entra: %s identity: %s is not set", id.Kind, what)
@@ -272,12 +280,12 @@ func (a *adapter) credential() (azcore.TokenCredential, error) {
 			ClientOptions: co, TenantID: tenant, ClientID: client, DisableInstanceDiscovery: true})
 	case ManagedIdentity:
 		o := &azidentity.ManagedIdentityCredentialOptions{ClientOptions: co}
-		if id.ClientID != "" {
-			o.ID = azidentity.ClientID(id.ClientID)
+		if client != "" {
+			o.ID = azidentity.ClientID(client)
 		}
 		cred, err = azidentity.NewManagedIdentityCredential(o)
 	case AzureCLI:
-		cred, err = azidentity.NewAzureCLICredential(&azidentity.AzureCLICredentialOptions{TenantID: id.TenantID})
+		cred, err = azidentity.NewAzureCLICredential(&azidentity.AzureCLICredentialOptions{TenantID: tenant})
 	}
 	if err != nil {
 		return nil, transport.Fail(vocab.CodeMissingCredential, "azure-entra: %s identity: %s", id.Kind, clip(err.Error()))
@@ -362,8 +370,15 @@ type call struct {
 }
 
 // Attempt encodes req, takes a fresh token, posts and decodes the stream. No
-// model request is sent unless a token was taken.
+// model request is sent unless a token was taken; the token and the identity's
+// secret material are masked out of every failure text the attempt returns.
 func (c *call) Attempt(ctx context.Context, req session.Request) iter.Seq2[vocab.Chunk, error] {
+	var red keyed.Redactor
+	red.Add(os.Getenv("AZURE_CLIENT_SECRET"), os.Getenv("AZURE_CLIENT_CERTIFICATE_PASSWORD"))
+	return keyed.Masked("azure-entra", c.attempt(ctx, req, &red), red.Mask)
+}
+
+func (c *call) attempt(ctx context.Context, req session.Request, red *keyed.Redactor) iter.Seq2[vocab.Chunk, error] {
 	a := c.a
 	return func(yield func(vocab.Chunk, error) bool) {
 		body, diags, err := a.w.Encode(req, c.model, c.call)
@@ -381,6 +396,7 @@ func (c *call) Attempt(ctx context.Context, req session.Request) iter.Seq2[vocab
 			yield(nil, err)
 			return
 		}
+		red.Add(tok)
 		h := a.w.Header.Clone()
 		h.Set("Authorization", "Bearer "+tok)
 		classify := func(status int, hd http.Header, b []byte) *vocab.Failure {

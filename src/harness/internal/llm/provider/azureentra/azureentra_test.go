@@ -8,6 +8,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -20,6 +21,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/smartpcr/agent-plugin/src/harness/internal/human/secret"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/human/secret/file"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/azureentra"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/transport"
@@ -30,6 +33,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/memstore"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/cloudcred"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/fsx"
 )
 
 const (
@@ -218,8 +222,10 @@ func TestExpiredTokenRefreshedOnce(t *testing.T) {
 	}
 }
 
-// Scenario (M5-TC-14, service:dsh-process): two tagged processes on one home
-// refresh at once; the authority sees one token request and both use its token.
+// Scenario (M5-TC-14, service:dsh-process): two tagged processes on one home find
+// the shared token expired and refresh at once; the authority sees one token
+// request and both use its token. The parent holds the store lock until both
+// children have started their turn, so both contend for it.
 func TestEntraRefreshOnceAcrossProcesses(t *testing.T) {
 	if os.Getenv("DSH_AZURE_CHILD") != "" {
 		child(t)
@@ -228,18 +234,30 @@ func TestEntraRefreshOnceAcrossProcesses(t *testing.T) {
 	cc := cloudcred.New(t, cloudcred.Options{})
 	az := newFakeAzure(t)
 	home := t.TempDir()
+	secrets := filepath.Join(home, "secrets")
+	if err := os.MkdirAll(secrets, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AZURE_TENANT_ID", tenant)
+	t.Setenv("AZURE_CLIENT_ID", "cloudcred-client")
+	stale, _ := json.Marshal(map[string]any{"token": "expired", "expiresOn": time.Now().Add(-time.Minute)})
+	if err := os.WriteFile(azureentra.TokenPath(secrets, azureentra.Identity{}), stale, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	lock, err := fsx.Lock(context.Background(), filepath.Join(secrets, file.LockFileName))
+	if err != nil {
+		t.Fatal(err)
+	}
 	ca := filepath.Join(home, "entra-ca.pem")
 	if err := os.WriteFile(ca, cc.EntraCertPEM(), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	gate := filepath.Join(home, "go")
-	env := append(os.Environ(), "DSH_AZURE_CHILD=1", "DSH_AZURE_HOME="+filepath.Join(home, "secrets"), "DSH_AZURE_CA="+ca,
-		"DSH_AZURE_GATE="+gate, "DSH_AZURE_ENDPOINT="+az.srv.URL, "AZURE_AUTHORITY_HOST="+cc.EntraURL()+"/",
-		"AZURE_TENANT_ID="+tenant, "AZURE_CLIENT_ID=cloudcred-client", "AZURE_CLIENT_SECRET=cloudcred-secret")
+	env := append(os.Environ(), "DSH_AZURE_CHILD=1", "DSH_AZURE_HOME="+secrets, "DSH_AZURE_CA="+ca,
+		"DSH_AZURE_ENDPOINT="+az.srv.URL, "AZURE_AUTHORITY_HOST="+cc.EntraURL()+"/", "AZURE_CLIENT_SECRET=cloudcred-secret")
 	var cmds []*exec.Cmd
-	for range 2 {
+	for i := range 2 {
 		cmd := exec.Command(os.Args[0], "-test.run=^TestEntraRefreshOnceAcrossProcesses$", "-test.v")
-		cmd.Env = env
+		cmd.Env = append(env, "DSH_AZURE_STARTED="+filepath.Join(home, fmt.Sprintf("started-%d", i)))
 		out := &strings.Builder{}
 		cmd.Stdout, cmd.Stderr = out, out
 		if err := cmd.Start(); err != nil {
@@ -252,7 +270,10 @@ func TestEntraRefreshOnceAcrossProcesses(t *testing.T) {
 		})
 		cmds = append(cmds, cmd)
 	}
-	if err := os.WriteFile(gate, nil, 0o600); err != nil {
+	for i := range 2 {
+		awaitFile(t, filepath.Join(home, fmt.Sprintf("started-%d", i)))
+	}
+	if err := lock.Unlock(); err != nil {
 		t.Fatal(err)
 	}
 	for _, cmd := range cmds {
@@ -267,20 +288,94 @@ func TestEntraRefreshOnceAcrossProcesses(t *testing.T) {
 	}
 }
 
-// child runs one turn once the parent opens the gate, so both refresh at once.
+func awaitFile(t *testing.T, path string) {
+	t.Helper()
+	for deadline := time.Now().Add(time.Minute); ; time.Sleep(5 * time.Millisecond) {
+		if _, err := os.Stat(path); err == nil {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%s did not appear", path)
+		}
+	}
+}
+
+// child marks itself started and runs one turn, which waits for the store lock
+// the parent holds.
 func child(t *testing.T) {
 	pool := x509.NewCertPool()
 	if !pool.AppendCertsFromPEM(must(os.ReadFile(os.Getenv("DSH_AZURE_CA")))) {
 		t.Fatal("no CA")
 	}
 	client := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}}}
-	for deadline := time.Now().Add(time.Minute); ; time.Sleep(5 * time.Millisecond) {
-		if _, err := os.Stat(os.Getenv("DSH_AZURE_GATE")); err == nil || time.Now().After(deadline) {
-			break
-		}
-	}
 	r := route(t, azureentra.Config{Endpoint: os.Getenv("DSH_AZURE_ENDPOINT"), Dir: os.Getenv("DSH_AZURE_HOME"), AuthClient: client}, http.DefaultTransport)
-	if text, err := run(t, r, request(t)); err != nil || text != "ok" {
+	req := request(t)
+	if err := os.WriteFile(os.Getenv("DSH_AZURE_STARTED"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if text, err := run(t, r, req); err != nil || text != "ok" {
 		t.Fatalf("turn = %q, %v", text, err)
+	}
+}
+
+// A managed identity with no configured client id takes AZURE_CLIENT_ID as its
+// user-assigned identity: the token is asked for that identity and kept under it.
+func TestManagedIdentityResolvesClientIDFromEnv(t *testing.T) {
+	identityEnv(t, false)
+	t.Setenv("AZURE_CLIENT_ID", "mi-client")
+	for _, k := range []string{"IDENTITY_SERVER_THUMBPRINT", "MSI_ENDPOINT", "IMDS_ENDPOINT", "MSI_SECRET"} {
+		t.Setenv(k, "")
+	}
+	var mu sync.Mutex
+	var asked []string
+	mi := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		asked = append(asked, r.URL.Query().Get("client_id"))
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(w, `{"access_token":"mi-token","expires_on":"%d","resource":"https://cognitiveservices.azure.com","token_type":"Bearer"}`, time.Now().Add(time.Hour).Unix())
+	}))
+	t.Cleanup(mi.Close)
+	t.Setenv("IDENTITY_ENDPOINT", mi.URL)
+	t.Setenv("IDENTITY_HEADER", "cloudcred-header")
+	az := newFakeAzure(t)
+	dir := t.TempDir()
+	r := route(t, azureentra.Config{Endpoint: az.srv.URL, Dir: dir, Identity: azureentra.Identity{Kind: azureentra.ManagedIdentity}}, http.DefaultTransport)
+	if text, err := run(t, r, request(t)); err != nil || text != "ok" {
+		t.Fatalf("turn = %q, %v; want ok", text, err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(asked) != 1 || asked[0] != "mi-client" {
+		t.Fatalf("managed identity asked for client ids %q; want [mi-client]", asked)
+	}
+	if _, err := os.Stat(azureentra.TokenPath(dir, azureentra.Identity{Kind: azureentra.ManagedIdentity, ClientID: "mi-client"})); err != nil {
+		t.Fatalf("token not kept under the resolved identity: %v", err)
+	}
+}
+
+// A model error that echoes the bearer token and the client secret reaches the
+// caller with both masked.
+func TestFailuresMaskCredentials(t *testing.T) {
+	cc := cloudcred.New(t, cloudcred.Options{})
+	t.Setenv("AZURE_AUTHORITY_HOST", cc.EntraURL()+"/")
+	identityEnv(t, true)
+	echo := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		tok := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("X-Request-Id", "req-"+tok)
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = fmt.Fprintf(w, `{"error":{"type":"invalid_request_error","message":"token %s of secret cloudcred-secret is refused"}}`, tok)
+	}))
+	t.Cleanup(echo.Close)
+	r := route(t, azureentra.Config{Endpoint: echo.URL, Dir: t.TempDir(), AuthClient: cc.EntraClient()}, http.DefaultTransport)
+	_, err := run(t, r, request(t))
+	var f *vocab.Failure
+	if !errors.As(err, &f) {
+		t.Fatalf("err = %v; want a failure", err)
+	}
+	issued := cc.EntraTokens()
+	if len(issued) != 1 || strings.Contains(f.Error()+f.RequestID, issued[0]) || strings.Contains(f.Error(), "cloudcred-secret") || !strings.Contains(f.Message, secret.Redacted) {
+		t.Fatalf("failure %q (request %q); want the token and the secret masked", f.Message, f.RequestID)
 	}
 }

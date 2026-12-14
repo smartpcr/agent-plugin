@@ -6,12 +6,15 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
 
+	"github.com/smartpcr/agent-plugin/src/harness/internal/human/secret"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/bedrock"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/transport"
@@ -197,5 +200,36 @@ func TestErrorsClassify(t *testing.T) {
 	}
 	if got == nil || got.Code != vocab.CodeRateLimit {
 		t.Fatalf("in-stream throttlingException = %+v, want %s", got, vocab.CodeRateLimit)
+	}
+}
+
+// A Bedrock error that echoes the chain's session token and access key, in its
+// message and its request id, reaches the caller with both masked.
+func TestFailuresMaskCredentials(t *testing.T) {
+	srv := cloudcred.New(t, cloudcred.Options{})
+	fakeChain(t, srv)
+	echo := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		tok := r.Header.Get("X-Amz-Security-Token")
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("X-Amzn-ErrorType", "UnrecognizedClientException:http://internal.amazon.com/coral/")
+		w.Header().Set("X-Amzn-Requestid", "req-"+tok)
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = fmt.Fprintf(w, `{"message":"token %s with %s is refused"}`, tok, r.Header.Get("Authorization"))
+	}))
+	t.Cleanup(echo.Close)
+	t.Setenv("AWS_ENDPOINT_URL_BEDROCK_RUNTIME", echo.URL)
+	_, _, err := run(t, route(t, http.DefaultTransport), request(t))
+	var f *vocab.Failure
+	if !errors.As(err, &f) {
+		t.Fatalf("err = %v; want a failure", err)
+	}
+	creds := srv.Credentials()
+	for _, v := range []string{creds.SessionToken, creds.AccessKeyID, creds.SecretAccessKey} {
+		if strings.Contains(f.Error()+f.RequestID, v) {
+			t.Fatalf("failure %q (request %q) carries a credential value", f.Message, f.RequestID)
+		}
+	}
+	if !strings.Contains(f.Message, secret.Redacted) {
+		t.Fatalf("failure %q; want the echoed credentials masked", f.Message)
 	}
 }

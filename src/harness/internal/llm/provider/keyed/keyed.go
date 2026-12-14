@@ -184,6 +184,53 @@ func (c *call) Attempt(ctx context.Context, req session.Request) iter.Seq2[vocab
 	}
 }
 
+// Redactor masks the credential values one attempt acquired (a bearer token,
+// session keys, a client secret) for routes whose credential the secret store
+// does not hold. Its zero value masks nothing; it is used by one goroutine.
+type Redactor struct{ values []string }
+
+// Add records values to mask; empty ones are ignored.
+func (r *Redactor) Add(values ...string) {
+	for _, v := range values {
+		if v != "" {
+			r.values = append(r.values, v)
+		}
+	}
+}
+
+// Mask replaces every recorded value in s with secret.Redacted.
+func (r *Redactor) Mask(s string) string {
+	for _, v := range r.values {
+		s = strings.ReplaceAll(s, v, secret.Redacted)
+	}
+	return s
+}
+
+// Masked is seq with every failure text a settlement persists passed through
+// mask: each failure error, each Finish failure, and any other error whose text
+// mask changes (it becomes an llm/transport failure labelled name). An error
+// mask leaves unchanged, a cancellation's cause for one, passes as it is.
+func Masked(name string, seq iter.Seq2[vocab.Chunk, error], mask func(string) string) iter.Seq2[vocab.Chunk, error] {
+	return func(yield func(vocab.Chunk, error) bool) {
+		for ch, err := range seq {
+			var f *vocab.Failure
+			switch {
+			case err == nil:
+			case errors.As(err, &f):
+				scrub(f, mask)
+			case mask(err.Error()) != err.Error():
+				err = transport.Fail(vocab.CodeTransport, "%s: %s", name, mask(err.Error()))
+			}
+			if fin, ok := ch.(vocab.Finish); ok && fin.Failure != nil {
+				scrub(fin.Failure, mask)
+			}
+			if !yield(ch, err) {
+				return
+			}
+		}
+	}
+}
+
 // scrub masks every textual field of f a settlement persists.
 func scrub(f *vocab.Failure, mask func(string) string) {
 	f.Message = mask(f.Message)

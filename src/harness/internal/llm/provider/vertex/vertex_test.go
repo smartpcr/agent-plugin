@@ -5,9 +5,11 @@ package vertex_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -16,6 +18,7 @@ import (
 
 	"golang.org/x/oauth2"
 
+	"github.com/smartpcr/agent-plugin/src/harness/internal/human/secret"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/vertex"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/transport"
@@ -98,13 +101,18 @@ func route(t *testing.T, cfg vertex.Config, rt http.RoundTripper) llm.Route {
 // run is one attempt's text, finish and error.
 func run(t *testing.T, r llm.Route, req session.Request) (string, vocab.Finish, error) {
 	t.Helper()
-	call, err := r.Adapter.Prepare(context.Background(), r.ID, "m", vocab.CallConfig{Controls: vocab.Controls{MaxOutputTokens: 64}})
+	return runCtx(t, context.Background(), r, req)
+}
+
+func runCtx(t *testing.T, ctx context.Context, r llm.Route, req session.Request) (string, vocab.Finish, error) {
+	t.Helper()
+	call, err := r.Adapter.Prepare(ctx, r.ID, "m", vocab.CallConfig{Controls: vocab.Controls{MaxOutputTokens: 64}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	var text strings.Builder
 	var fin vocab.Finish
-	for ch, err := range call.Attempt(context.Background(), req) {
+	for ch, err := range call.Attempt(ctx, req) {
 		if err != nil {
 			return text.String(), fin, err
 		}
@@ -245,5 +253,63 @@ func TestErrorsClassify(t *testing.T) {
 	msg := vertex.ErrorFailure(llm.WireAnthropic)(401, http.Header{}, []byte(`{"type":"error","error":{"type":"authentication_error","message":"bad"}}`))
 	if gem.Code != vocab.CodeRateLimit || msg.Code != vocab.CodeAuth || !strings.HasPrefix(gem.Message, "vertex: ") {
 		t.Fatalf("classified %+v and %+v; want %s and %s labelled vertex", gem, msg, vocab.CodeRateLimit, vocab.CodeAuth)
+	}
+}
+
+// A file-backed source (an authorized_user GOOGLE_APPLICATION_CREDENTIALS file)
+// found on an attempt whose context then ends still refreshes its token on the
+// next attempt: the kept source does not hold the first attempt's cancellation.
+func TestADCFileRefreshOutlivesFirstAttempt(t *testing.T) {
+	emptyADC(t)
+	var issued atomic.Int32
+	tokens := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := issued.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		// expires_in 1 is inside oauth2's expiry margin: every Token() refreshes.
+		_, _ = fmt.Fprintf(w, `{"access_token":"file-token-%d","expires_in":1,"token_type":"Bearer"}`, n)
+	}))
+	t.Cleanup(tokens.Close)
+	adc := filepath.Join(t.TempDir(), "adc.json")
+	if err := os.WriteFile(adc, []byte(`{"type":"authorized_user","client_id":"c","client_secret":"s","refresh_token":"r","token_uri":"`+tokens.URL+`"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", adc)
+	fake := newFakeVertex(t, "vertex ok")
+	r := route(t, vertex.Config{Endpoint: fake.srv.URL + "/v1"}, http.DefaultTransport)
+	first, cancel := context.WithCancel(context.Background())
+	if _, _, err := runCtx(t, first, r, request(t)); err != nil {
+		t.Fatalf("first attempt: %v", err)
+	}
+	cancel()
+	if text, _, err := run(t, r, request(t)); err != nil || text != "vertex ok" {
+		t.Fatalf("second attempt = %q, %v; want the reply on a refreshed token", text, err)
+	}
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	if issued.Load() != 2 || len(fake.tokens) != 2 || fake.tokens[0] != "file-token-1" || fake.tokens[1] != "file-token-2" {
+		t.Fatalf("token requests %d, bearer tokens %q; want file-token-1 then file-token-2", issued.Load(), fake.tokens)
+	}
+}
+
+// A model error that echoes the bearer token, in its message and its request id,
+// reaches the caller with the token masked.
+func TestFailuresMaskToken(t *testing.T) {
+	const tok = "ya29.vertex-secret-token"
+	echo := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("X-Request-Id", "req-"+got)
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = fmt.Fprintf(w, `{"error":{"code":401,"message":"token %s is refused","status":"UNAUTHENTICATED"}}`, got)
+	}))
+	t.Cleanup(echo.Close)
+	r := route(t, vertex.Config{Endpoint: echo.URL + "/v1", Tokens: oauth2.StaticTokenSource(&oauth2.Token{AccessToken: tok})}, http.DefaultTransport)
+	_, _, err := run(t, r, request(t))
+	var f *vocab.Failure
+	if !errors.As(err, &f) {
+		t.Fatalf("err = %v; want a failure", err)
+	}
+	if strings.Contains(f.Error()+f.RequestID, tok) || !strings.Contains(f.Message, secret.Redacted) {
+		t.Fatalf("failure %v (request %q); want the token masked", err, f.RequestID)
 	}
 }

@@ -38,6 +38,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/config"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/keyed"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/transport"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/wire/anthropic"
@@ -205,8 +206,14 @@ type call struct {
 
 // Attempt encodes req, retrieves the chain's credentials, signs, posts and
 // decodes the event stream. No model request is sent unless a credential was
-// retrieved.
+// retrieved; the credential's keys are masked out of every failure text the
+// attempt returns.
 func (c *call) Attempt(ctx context.Context, req session.Request) iter.Seq2[vocab.Chunk, error] {
+	var red keyed.Redactor
+	return keyed.Masked("bedrock", c.attempt(ctx, req, &red), red.Mask)
+}
+
+func (c *call) attempt(ctx context.Context, req session.Request, red *keyed.Redactor) iter.Seq2[vocab.Chunk, error] {
 	a := c.a
 	return func(yield func(vocab.Chunk, error) bool) {
 		body, err := Body(req, c.model, c.call, a.cfg.Diagnose)
@@ -220,6 +227,7 @@ func (c *call) Attempt(ctx context.Context, req session.Request) iter.Seq2[vocab
 			return
 		}
 		creds, err := ch.creds.Retrieve(ctx)
+		red.Add(creds.SecretAccessKey, creds.SessionToken, creds.AccessKeyID)
 		if err != nil || !creds.HasKeys() {
 			if ctx.Err() != nil {
 				yield(nil, context.Cause(ctx))

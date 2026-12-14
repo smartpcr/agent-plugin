@@ -38,11 +38,20 @@ func TestCatalogueGolden(t *testing.T) {
 	}
 	families := map[string][]string{}
 	var cloudGot, cloudWant []string
+	hooks := map[string]bool{}
+	for _, it := range extra {
+		hooks[it.Name] = true
+	}
 	for _, it := range c.Items() {
 		for _, s := range append([]string{it.Name}, it.Provides...) {
 			if signIn.MatchString(s) {
 				t.Errorf("%s: %q reads as a sign-in, callback or account credential (INV-M5-11)", it.Name, s)
 			}
+		}
+		// A testhook build's own items (testhook*.go) are test seams, not part
+		// of any shipped catalogue; they are checked above but not rendered.
+		if hooks[it.Name] {
+			continue
 		}
 		if _, ok := cloudTagged[it.Name]; ok {
 			cloudGot = append(cloudGot, it.Name)
