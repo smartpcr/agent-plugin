@@ -103,9 +103,10 @@ type malState struct {
 	prevLog  *slog.Logger
 	callback *httptest.Server
 	origin   string
-	refused  error
-	expired  error
-	page     string
+	// health is the fleet's health of the server after the revocation, then
+	// after the refused refresh; pages are the connections page drawn from each.
+	health []mcp.ServerHealth
+	pages  []string
 
 	// The skill-set row.
 	cordis   *cordis.Context
@@ -499,7 +500,10 @@ func (s *malState) noSecretLeft() error {
 }
 
 // tokenRevoked revokes tok at the issuer, as a person would at the vendor: the
-// server then refuses it, and once it expires the refresh is refused too.
+// server then refuses it, and once it expires the refresh is refused too. After
+// each refusal a real fleet reaches the server through the account's
+// transport, as mcp.fleet's admission does, so the page draws the fleet's own
+// failure text rather than one the test composed.
 func (s *malState) tokenRevoked(tok string) error {
 	if !s.iss.Valid(tok) {
 		return fmt.Errorf("the issuer did not issue %s", tok)
@@ -509,35 +513,62 @@ func (s *malState) tokenRevoked(tok string) error {
 		return err
 	}
 	resp.Body.Close()
-	if s.refused = s.reach(); s.refused == nil {
+	if err := s.reach(); err == nil {
 		return errors.New("a revoked token was accepted")
 	}
-	s.clk.Advance(2 * time.Hour)
-	s.expired = s.reach()
-	if !herr.Has(s.expired, oauth.ReasonAuthorizationRequired) && !strings.Contains(fmt.Sprint(s.expired), string(oauth.ReasonAuthorizationRequired)) {
-		return fmt.Errorf("the refused refresh = %v, want %s", s.expired, oauth.ReasonAuthorizationRequired)
+	if err := s.admit(); err != nil {
+		return fmt.Errorf("after the revocation: %w", err)
 	}
-	// The session logs what failed, as the fleet does for a server.
-	slog.Warn("mcp server unreachable", "server", s.server, "err", s.refused)
-	slog.Warn("mcp server unreachable", "server", s.server, "err", s.expired)
+	s.clk.Advance(2 * time.Hour)
+	expired := s.reach()
+	if !herr.Has(expired, oauth.ReasonAuthorizationRequired) && !strings.Contains(fmt.Sprint(expired), string(oauth.ReasonAuthorizationRequired)) {
+		return fmt.Errorf("the refused refresh = %v, want %s", expired, oauth.ReasonAuthorizationRequired)
+	}
+	if err := s.admit(); err != nil {
+		return fmt.Errorf("after the refused refresh: %w", err)
+	}
 	return nil
 }
 
-// searched renders the connections page with the server's failure and its
-// account view, then unlinks so the log also holds the revocation's events.
+// admit adds the server to a fleet over the account's transport, as
+// mcp.admit does for an oauth server, and keeps the health mcp.Health reports
+// for it: the fleet's status cell and the add's error.
+func (s *malState) admit() error {
+	ctx, cancel := context.WithTimeout(context.Background(), malWait)
+	defer cancel()
+	f := fleet.New(fleet.Options{})
+	defer func() { _ = f.Close(ctx) }()
+	client := *s.spec.HTTP.Client
+	client.Transport = s.m.Transport(s.server, s.direct)
+	err := f.Add(ctx, fleet.Entry{Name: s.server, StartupTimeout: malWait,
+		HTTP: &conn.HTTP{URL: s.spec.HTTP.URL, Headers: s.spec.HTTP.Headers, Client: &client}})
+	if err == nil {
+		return errors.New("the fleet connected with a revoked account")
+	}
+	st, listed := f.Status(s.server)
+	if !listed || st.State != fleet.Failed || st.Message == "" {
+		return fmt.Errorf("the fleet's status = %+v (listed %v), want failed with its reason", st, listed)
+	}
+	s.health = append(s.health, mcp.ServerHealth{Name: s.server, Listed: listed, Status: st, Err: err})
+	return nil
+}
+
+// searched renders the connections page from each health the fleet reported,
+// then unlinks so the log also holds the revocation's events.
 func (s *malState) searched() error {
 	ctx := context.Background()
-	accounts := s.m.Accounts(ctx)
-	page, err := settings.ConnectionCards(ctx, ui.Req{Lang: "en"}, settings.Deps{
-		MCP: func() ([]mcp.ServerHealth, bool) {
-			return []mcp.ServerHealth{{Name: s.server, Listed: true, Err: errors.Join(s.refused, s.expired),
-				Status: fleet.Status{State: fleet.Failed, Message: fmt.Sprintf("%v %+v", s.refused, accounts)}}}, true
-		},
-	})
-	if err != nil {
-		return err
+	for _, h := range s.health {
+		page, err := settings.ConnectionCards(ctx, ui.Req{Lang: "en"}, settings.Deps{
+			MCP: func() ([]mcp.ServerHealth, bool) { return []mcp.ServerHealth{h}, true },
+		})
+		if err != nil {
+			return err
+		}
+		s.pages = append(s.pages, page.String())
 	}
-	s.page = page.String()
+	if len(s.pages) == 0 {
+		return errors.New("no fleet health to draw: the revocation step did not run")
+	}
 	if err := s.unlink(); err != nil {
 		return err
 	}
@@ -549,12 +580,16 @@ func (s *malState) sessionLog() (string, error) {
 	return string(b), err
 }
 
+// logRecordsEvents checks the oauth manager's own account events. No harness
+// component logs a server's failure to reach it (the fleet keeps it in its
+// status cell, which the page draws), so the log's token check covers only
+// the manager's lines; the test writes none of its own.
 func (s *malState) logRecordsEvents() error {
 	text, err := s.sessionLog()
 	if err != nil {
 		return err
 	}
-	for _, ev := range []string{"mcp account link started", "mcp account linked", "mcp account unlinked", "mcp server unreachable"} {
+	for _, ev := range []string{"mcp account link started", "mcp account linked", "mcp account unlinked"} {
 		if !strings.Contains(text, ev) {
 			return fmt.Errorf("the session log has no %q event:\n%s", ev, text)
 		}
@@ -562,9 +597,16 @@ func (s *malState) logRecordsEvents() error {
 	return nil
 }
 
+// pageDraws checks the page drawn after the revocation, when the server itself
+// refuses the token. The page after the refused refresh is searched for the
+// token too, but its reason is whatever the fleet classified the transport's
+// refusal as.
 func (s *malState) pageDraws(server, reason string) error {
-	if !strings.Contains(s.page, `id="mcp-`+server+`"`) || !strings.Contains(s.page, reason) {
-		return fmt.Errorf("the connections page does not draw %s's failure %s:\n%s", server, reason, s.page)
+	if len(s.pages) == 0 {
+		return errors.New("no connections page was drawn")
+	}
+	if page := s.pages[0]; !strings.Contains(page, `id="mcp-`+server+`"`) || !strings.Contains(page, reason) {
+		return fmt.Errorf("the connections page does not draw %s's failure %s:\n%s", server, reason, page)
 	}
 	return nil
 }
@@ -574,7 +616,11 @@ func (s *malState) neitherContains(tok string) error {
 	if err != nil {
 		return err
 	}
-	for name, body := range map[string]string{"session log": text, "connections page": s.page} {
+	bodies := map[string]string{"session log": text}
+	for i, p := range s.pages {
+		bodies[fmt.Sprintf("connections page %d", i+1)] = p
+	}
+	for name, body := range bodies {
 		if strings.Contains(body, tok) {
 			return fmt.Errorf("the %s contains %s:\n%s", name, tok, body)
 		}

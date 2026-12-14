@@ -52,8 +52,11 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   - The account rows run `connect/mcp/oauth` against `testkit/stubmcp`'s `HTTPOAuth` mode and
     `testkit/fakeoauth` on loopback. They use a manual clock and a file secret store under `t.TempDir()`,
     keyed by an in-memory keychain. Their PKCE redirect arrives on a loopback callback listener.
-  - The token row searches the session log (a slog JSON file) and the `ui/settings` connection cards for
-    the issued token.
+  - The token row adds the server to a real `mcp/fleet` over the account's transport after the revocation
+    and after the refused refresh, as `mcp.fleet`'s admission does, and draws the `ui/settings` connection
+    cards from each failed entry. It searches those pages and the session log (a slog JSON file) for the
+    issued token. The test writes no log line itself: the log holds only the oauth manager's account
+    events, since no harness component logs a server's failure to reach it.
   - The skill-set row turns on `connector/skillset` for an `https://` source, which must be refused, and
     for a temp dir archive, which must be checked and loaded.
   - The P-37 row reads the last `P-37` line of `evidence/DH-S-52.md`. It runs `git diff --name-only` from
