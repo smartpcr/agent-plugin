@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"io"
 	"os"
+	"strings"
 	"sync"
 )
 
@@ -145,7 +146,11 @@ func (s *server) turn() {
 func (s *server) complete(status string) {
 	turn := obj{"id": Turn, "status": status}
 	if status == "failed" && s.s.ErrorInfo != "" {
-		turn["error"] = obj{"message": "the turn failed", "codexErrorInfo": s.s.ErrorInfo}
+		var info any = s.s.ErrorInfo
+		if strings.HasPrefix(s.s.ErrorInfo, "{") {
+			info = json.RawMessage(s.s.ErrorInfo)
+		}
+		turn["error"] = obj{"message": "the turn failed: " + PlantedSecret, "codexErrorInfo": info}
 	}
 	s.notify("turn/completed", obj{"turn": turn})
 }

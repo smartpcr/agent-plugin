@@ -25,6 +25,10 @@ const Env = "CODEXSTANDIN_SCRIPT"
 // release the provider supports.
 const DefaultVersion = "codex-cli 0.153.4"
 
+// PlantedSecret is in every turn error's message; it must never reach a
+// result (DH-T-CODEX-2).
+const PlantedSecret = "sk-codexstandin-planted-secret"
+
 // The stand-in's thread and turn ids.
 const (
 	Thread = "thr_standin"
@@ -56,8 +60,10 @@ type Script struct {
 	Sleep bool `json:"sleep,omitempty"`
 	// Status is turn/completed's status; "" is completed.
 	Status string `json:"status,omitempty"`
-	// ErrorInfo, with Status "failed", is the turn error's codexErrorInfo,
-	// such as "contextWindowExceeded".
+	// ErrorInfo, with Status "failed", is the turn error's codexErrorInfo:
+	// a bare name such as "contextWindowExceeded", or, starting with "{", the
+	// JSON object form such as {"httpConnectionFailed":{"httpStatusCode":503}}.
+	// The error's message carries PlantedSecret.
 	ErrorInfo string `json:"errorInfo,omitempty"`
 	// NotEphemeral answers thread/start with a thread not marked ephemeral.
 	NotEphemeral bool `json:"notEphemeral,omitempty"`

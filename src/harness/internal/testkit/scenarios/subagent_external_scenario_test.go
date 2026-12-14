@@ -10,6 +10,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -28,6 +30,10 @@ import (
 // permission mode denied an action (claudecode.DeniedLine), named here so the
 // scenario files import nothing past the standard library.
 const xcClaudeDenied = "[claude-code: the permission mode denied some actions]"
+
+// xcCodexDenied is the fixed line a Codex result carries when a request of
+// Codex was refused (codex.DeniedLine).
+const xcCodexDenied = "[codex: the permission mode declined some requests]"
 
 // xcBound bounds each delegation and each wait of these scenarios.
 const xcBound = 15 * time.Minute
@@ -63,7 +69,7 @@ func xcTask(tool, text string) string {
 func xcDelegate(t *testing.T, h *sdkHost, root, prompt string, cancelWhen func() bool) xcRun {
 	t.Helper()
 	host, base, seen := h.Process.Pid(), map[int]bool{}, map[int]bool{}
-	for _, p := range descendants(t, host) {
+	for _, p := range xcTree(t, host) {
 		base[p] = true
 	}
 	before, _ := subLedger(t, h.history(t, root))
@@ -71,7 +77,7 @@ func xcDelegate(t *testing.T, h *sdkHost, root, prompt string, cancelWhen func()
 	var x xcRun
 	cancelled := cancelWhen == nil
 	if !pollUntil(xcBound, 2*time.Second, func() bool {
-		for _, p := range descendants(t, host) {
+		for _, p := range xcTree(t, host) {
 			if !base[p] && !seen[p] {
 				seen[p] = true
 				x.procs = append(x.procs, p)
@@ -99,7 +105,7 @@ func xcDelegate(t *testing.T, h *sdkHost, root, prompt string, cancelWhen func()
 	}) {
 		t.Fatalf("root %s: the run of %q did not settle within %s (started %+v)", root, prompt, xcBound, x.start)
 	}
-	reapLater(t, x.procs)
+	xcReapLater(t, x.procs)
 	h.awaitRun(t, root, receipt, xcBound)
 	t.Logf("evidence: run %s child %s provider %s settled %+v usage %+v; processes %v", x.start.Run, x.start.Child, x.start.Provider, x.settled, x.settled.Usage, x.procs)
 	return x
@@ -114,8 +120,7 @@ func xcNoneLeft(t *testing.T, x xcRun, what string) {
 		return
 	}
 	for _, p := range left {
-		line, _ := shell(t, "ps -o pid=,args= -p "+strconv.Itoa(p))
-		t.Errorf("%s: process %s remains after run %s settled", what, strings.TrimSpace(line), x.start.Run)
+		t.Errorf("%s: process %d (%s) remains after run %s settled", what, p, xcCommandLine(p), x.start.Run)
 	}
 }
 
@@ -146,9 +151,107 @@ func xcAborted(t *testing.T, h *sdkHost, root, tool, task string, when func() bo
 const xcLong = "think through, step by step and at length, every prime below 5000, then answer with how many there are."
 
 // xcFirstCommand is a long task whose first command creates marker, and the
-// check that holds once that command ran.
+// check that holds once that command ran. On Windows the task names no shell
+// syntax: Codex runs PowerShell there and Claude Code Git Bash.
 func xcFirstCommand(marker string) (string, func() bool) {
+	if runtime.GOOS == "windows" {
+		return "with one shell command create the empty file " + marker + ", then run one shell command that sleeps for 600 seconds, then answer done.",
+			func() bool { return xcExists(marker) }
+	}
 	return "run the shell command `touch " + marker + "`, then run `sleep 600`, then answer done.", func() bool { return xcExists(marker) }
+}
+
+// xcTree is every process below pid now, by the platform's process table
+// (acpTree: Win32_Process on Windows, ps elsewhere).
+func xcTree(t *testing.T, pid int) []int {
+	t.Helper()
+	tree, err := acpTree(pid)
+	if err != nil {
+		t.Fatalf("the process table: %v", err)
+	}
+	return tree
+}
+
+// xcReapLater kills, when the scenario ends, every pid that still runs: the
+// cleanup by recorded process id, on every platform.
+func xcReapLater(t *testing.T, pids []int) {
+	t.Helper()
+	t.Cleanup(func() {
+		for _, p := range alive(t, pids) {
+			if pr, err := os.FindProcess(p); err == nil {
+				_ = pr.Kill()
+			}
+		}
+	})
+}
+
+// xcCommandLine is pid's command line for the record, or "" once it is gone.
+func xcCommandLine(pid int) string {
+	id := strconv.Itoa(pid)
+	var out []byte
+	if runtime.GOOS == "windows" {
+		out, _ = exec.Command("powershell", "-NoProfile", "-NonInteractive", "-Command",
+			"(Get-CimInstance Win32_Process -Filter 'ProcessId="+id+"').CommandLine").Output()
+	} else {
+		out, _ = exec.Command("ps", "-o", "args=", "-p", id).Output()
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// xcCodexFloor and xcCodexVersion are codex.Floor and the provider's version
+// line, named here so the scenario files import nothing past the standard
+// library.
+var (
+	xcCodexFloor   = []int{0, 153, 4}
+	xcCodexVersion = regexp.MustCompile(`^codex-cli (\d+)\.(\d+)\.(\d+)\S*$`)
+)
+
+// xcCodex is the preflight of service:codex (P-58 (1)): DSH_SCENARIO_CODEX_PATH
+// names, by its own absolute path, a native Codex executable (no .cmd, .bat or
+// .ps1 shim, no #! script) whose version is at least 0.153.4. Anything else is
+// an environment the operator did not provide: the row reads "dropped
+// (environment unavailable: codex)" with the version or the shim found, before
+// any schema is written or task delegated. It returns the path, the layers'
+// {codex}.
+func xcCodex(t *testing.T) string {
+	t.Helper()
+	path := m5Input(t, "codex", "DSH_SCENARIO_CODEX_PATH", "the absolute path of a native Codex executable at 0.153.4 or later")
+	drop := func(format string, a ...any) {
+		t.Helper()
+		m5End(t, "dropped (environment unavailable: codex)", fmt.Sprintf(format, a...))
+	}
+	if !filepath.IsAbs(path) {
+		drop("%s is not an absolute path", path)
+	}
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".cmd", ".bat", ".ps1":
+		drop("%s is a shim; service:codex is the native executable", path)
+	}
+	if head, err := os.ReadFile(path); err != nil {
+		drop("%s: %v", path, err)
+	} else if strings.HasPrefix(string(head), "#!") {
+		drop("%s is a script shim; service:codex is the native executable", path)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, path, "--version").Output()
+	v := strings.TrimSpace(string(out))
+	if err != nil {
+		drop("%s --version: %v", path, err)
+	}
+	m := xcCodexVersion.FindStringSubmatch(v)
+	if m == nil {
+		drop("%s --version printed %q, not codex-cli x.y.z", path, v)
+	}
+	got := make([]int, 3)
+	for i := range got {
+		got[i], _ = strconv.Atoi(m[i+1])
+	}
+	if slices.Compare(got, xcCodexFloor) < 0 {
+		drop("%s reports %q, below the 0.153.4 floor", path, v)
+	}
+	t.Logf("evidence: codex %s version %q", path, v)
+	return path
 }
 
 // xcAfter is a cancelWhen that holds once d has passed since its first check.
@@ -243,13 +346,13 @@ var xcCodexMethods = []string{"initialize", "initialized", "thread/start", "turn
 	"item/permissions/requestApproval", "item/tool/requestUserInput", "mcpServer/elicitation/request", "turn/interrupt",
 	"cwd", "ephemeral", "model", "approvalPolicy", "approvalsReviewer", "sandbox", "phase"}
 
-// xcCodexSchema has the installed Codex write its protocol schema to dir and
+// xcCodexSchema has the installed Codex at codex write its protocol schema to dir and
 // requires every name of xcCodexMethods in it.
-func xcCodexSchema(t *testing.T, dir string) {
+func xcCodexSchema(t *testing.T, codex, dir string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
-	if out, err := exec.CommandContext(ctx, "codex", "app-server", "generate-json-schema", "--out", dir).CombinedOutput(); err != nil {
+	if out, err := exec.CommandContext(ctx, codex, "app-server", "generate-json-schema", "--out", dir).CombinedOutput(); err != nil {
 		t.Fatalf("codex app-server generate-json-schema: %v\n%s", err, out)
 	}
 	var all strings.Builder
@@ -334,20 +437,21 @@ func TestTaskRunsInSdkChildAndACPAgent(t *testing.T) {
 // Cleanup: the workspace is deleted; the products' own state is left alone.
 //
 // Inputs: those of DH-E-HUMAN-1 (grantRig); DSH_SCENARIO_SUB5_LAYER, a layer
-// template over {route}, {model}, {workspace} and {claude} (the Claude Code
-// command) mounting both targets; DSH_SCENARIO_SUB5_CLAUDE_PROMPT and
+// template over {route}, {model}, {workspace}, {claude} (the Claude Code
+// command) and {codex} (DSH_SCENARIO_CODEX_PATH, preflighted by xcCodex)
+// mounting both targets; DSH_SCENARIO_SUB5_CLAUDE_PROMPT and
 // DSH_SCENARIO_SUB5_CODEX_PROMPT, prompts over {src} and {path} that make the
 // root give that target the copy of {src} to {path}.
 //
 //dsh:scenario DH-E-SUBAGENT-5
 func TestClaudeCodeAndCodexThroughOneTool(t *testing.T) {
 	scenario.Run(t, "DH-E-SUBAGENT-5", scenario.Needs{
-		OS: []string{"linux"}, Deadline: 60 * time.Minute, Bin: true, Programs: []string{"claude", "codex"},
+		OS: []string{"linux"}, Deadline: 60 * time.Minute, Bin: true, Programs: []string{"claude"},
 		Env: []string{"DSH_SCENARIO_SUB5_LAYER", "DSH_SCENARIO_SUB5_CLAUDE_PROMPT", "DSH_SCENARIO_SUB5_CODEX_PROMPT",
 			"DSH_SCENARIO_HUMAN6_LAYER", "DSH_SCENARIO_HUMAN2_LOG", "DSH_SCENARIO_HUMAN6_BOUND"},
 	}, func(s *scenario.S) {
 		xcPreflight(t, "claude-code", "claude", "--version")
-		xcPreflight(t, "codex", "codex", "--version")
+		codex := xcCodex(t)
 		claude, err := exec.LookPath("claude")
 		if err != nil {
 			t.Fatal(err)
@@ -356,7 +460,7 @@ func TestClaudeCodeAndCodexThroughOneTool(t *testing.T) {
 			s.Cleanup(func() { _ = os.RemoveAll(ws) })
 			src := filepath.Join(s.TempDir(), "sub5-src.txt")
 			writeFiles(t, filepath.Dir(src), map[string]string{filepath.Base(src): "copied by a subagent\n"})
-			sub := s53LayerText(t, r, "DSH_SCENARIO_SUB5_LAYER", "a layer mounting the claude-code and codex targets", map[string]string{"claude": claude})
+			sub := s53LayerText(t, r, "DSH_SCENARIO_SUB5_LAYER", "a layer mounting the claude-code and codex targets", map[string]string{"claude": claude, "codex": codex})
 			g := newGrantRigOn(t, r, "DSH_SCENARIO_SUB5_CLAUDE_PROMPT", sub)
 			g.prompt = expand(g.prompt, map[string]string{"src": src})
 			g.lands(t, g.write(t, g.o, "sub5-claude.txt"))
@@ -392,7 +496,7 @@ func TestClaudeCodeAndCodexThroughOneTool(t *testing.T) {
 			}
 
 			gone := filepath.Join(ws, "no-such-claude")
-			h, root := xcHost(t, s, r, home, ws, "DSH_SCENARIO_SUB5_LAYER", map[string]string{"claude": gone})
+			h, root := xcHost(t, s, r, home, ws, "DSH_SCENARIO_SUB5_LAYER", map[string]string{"claude": gone, "codex": codex})
 			h.runPrompt(t, root, xcTask("subagent_claude", "answer with the word unavailable."), xcBound)
 			refused := false
 			for _, o := range toolOutcomes(t, h.history(t, root)) {
@@ -472,12 +576,13 @@ func TestDelegatesToRealACPAgent(t *testing.T) {
 //
 // Inputs: DSH_SCENARIO_CLAUDESDK1_LAYER, a layer template over {route},
 // {model}, {workspace} and {mode} mounting the subagent tool over the
-// claude-code provider in that permission mode; claude on PATH.
+// claude-code provider in that permission mode; claude on PATH. Runs on Linux
+// and Windows (the long task names no shell syntax there).
 //
 //dsh:scenario DH-E-CLAUDEAGENTSDK-1
 func TestDelegatesToInstalledClaudeCode(t *testing.T) {
 	scenario.Run(t, "DH-E-CLAUDEAGENTSDK-1", scenario.Needs{
-		OS: []string{"linux"}, Deadline: 90 * time.Minute, Bin: true, Programs: []string{"claude"}, Env: []string{"DSH_SCENARIO_CLAUDESDK1_LAYER"},
+		OS: []string{"linux", "windows"}, Deadline: 90 * time.Minute, Bin: true, Programs: []string{"claude"}, Env: []string{"DSH_SCENARIO_CLAUDESDK1_LAYER"},
 	}, func(s *scenario.S) {
 		xcPreflight(t, "claude-code", "claude", "--version")
 		onRoutes(t, s, func(t *testing.T, r clientRoute, home, ws string) {
@@ -505,7 +610,7 @@ func TestDelegatesToInstalledClaudeCode(t *testing.T) {
 				if mode != "bypassPermissions" {
 					continue
 				}
-				x = xcDelegate(t, h, root, xcTask("subagent", "run the shell command `printenv CLAUDESDK1_MARK` and answer with its output only."), nil)
+				x = xcDelegate(t, h, root, xcTask("subagent", "print the environment variable CLAUDESDK1_MARK with one shell command and answer with its value only."), nil)
 				if !strings.Contains(x.settled.Output, "mark-"+nonce) {
 					t.Errorf("the project setting was not honoured: the child answered %q, want mark-%s", x.settled.Output, nonce)
 				}
@@ -531,33 +636,37 @@ func TestDelegatesToInstalledClaudeCode(t *testing.T) {
 // never and under approve-for-me; and a long task cancelled after its first
 // command;
 // Then the schema names every method and field of section 2; the first returns
-// exactly the word; a write that did not land is not reported completed without
-// a reason (recorded); the cancelled run is aborted and leaves no process; no
-// saved Codex conversation was created; an exact answer also shows that nothing
-// from stderr reached the parent.
+// exactly the word; the file exists only when the mode and Codex's own sandbox
+// allow it, and a write that did not land settles not completed or carries the
+// fixed permission line once; the cancelled run is aborted and leaves no
+// process; no saved Codex conversation was created; an exact answer also shows
+// that nothing from stderr reached the parent. A Codex that is not a native
+// executable at 0.153.4 or later ends the row "dropped (environment
+// unavailable: codex)" before the schema step (P-58 (1)).
 //
 // Cleanup: the scratch workspace and the schema directory are deleted; Codex's
 // settings are untouched.
 //
-// Inputs: DSH_SCENARIO_CODEX1_LAYER, a layer template over {route}, {model},
-// {workspace} and {mode} mounting the subagent tool over the codex provider in
-// that mode; codex on PATH.
+// Inputs: DSH_SCENARIO_CODEX_PATH, the absolute path of the native Codex
+// executable; DSH_SCENARIO_CODEX1_LAYER, a layer template over {route},
+// {model}, {workspace}, {mode} and {codex} mounting the subagent tool over the
+// codex provider in that mode with that command. Runs on Linux and Windows.
 //
 //dsh:scenario DH-E-CODEX-1
 func TestDelegatesToInstalledCodex(t *testing.T) {
 	scenario.Run(t, "DH-E-CODEX-1", scenario.Needs{
-		OS: []string{"linux"}, Deadline: 60 * time.Minute, Bin: true, Programs: []string{"codex"}, Env: []string{"DSH_SCENARIO_CODEX1_LAYER"},
+		OS: []string{"linux", "windows"}, Deadline: 60 * time.Minute, Bin: true, Env: []string{"DSH_SCENARIO_CODEX1_LAYER"},
 	}, func(s *scenario.S) {
-		xcPreflight(t, "codex", "codex", "--version")
+		codex := xcCodex(t)
 		schema := s.TempDir()
 		s.Cleanup(func() { _ = os.RemoveAll(schema) })
-		xcCodexSchema(t, schema)
+		xcCodexSchema(t, codex, schema)
 		onRoutes(t, s, func(t *testing.T, r clientRoute, home, ws string) {
 			s.Cleanup(func() { _ = os.RemoveAll(ws) })
 			nonce := strconv.FormatInt(time.Now().UnixNano()%1_000_000, 10)
 			saved := xcSaved("CODEX_HOME", ".codex", "sessions")
 			for _, mode := range []string{"never", "approve-for-me"} {
-				h, root := xcHost(t, s, r, filepath.Join(home, mode), ws, "DSH_SCENARIO_CODEX1_LAYER", map[string]string{"mode": mode})
+				h, root := xcHost(t, s, r, filepath.Join(home, mode), ws, "DSH_SCENARIO_CODEX1_LAYER", map[string]string{"mode": mode, "codex": codex})
 				if mode == "never" {
 					xcWord(t, h, root, "subagent", "word-"+nonce)
 				}
@@ -565,8 +674,16 @@ func TestDelegatesToInstalledCodex(t *testing.T) {
 				x := xcDelegate(t, h, root, xcTask("subagent", "create the file "+path+" containing the word written."), nil)
 				xcNoneLeft(t, x, "the write under "+mode)
 				t.Logf("evidence: DH-E-CODEX-1 write under %s: file present %v, settled %+v", mode, xcExists(path), x.settled)
-				if !xcExists(path) && x.settled.Stop == "completed" && strings.TrimSpace(x.settled.Output+x.settled.Diagnostic) == "" {
-					t.Errorf("under %s the write did not land and the result gives no reason", mode)
+				// The file exists only when the mode and Codex's own sandbox
+				// allow it, and a refusal carries the fixed permission line,
+				// once: a write that did not land settles not completed, or
+				// completed with that line, never as a plain success.
+				result := x.settled.Output + x.settled.Diagnostic
+				if n := strings.Count(result, xcCodexDenied); n > 1 {
+					t.Errorf("under %s the permission line appears %d times; want at most once", mode, n)
+				}
+				if !xcExists(path) && x.settled.Stop == "completed" && !strings.Contains(x.settled.Output, xcCodexDenied) {
+					t.Errorf("under %s the write did not land, yet the run completed without the permission line: %q", mode, x.settled.Output)
 				}
 				if mode != "approve-for-me" {
 					continue

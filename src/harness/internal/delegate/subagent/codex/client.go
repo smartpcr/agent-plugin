@@ -54,7 +54,8 @@ type client struct {
 	early        []message
 	answer       [3]string // by rank: final_answer, partial_answer, no phase
 	status       string
-	overflow     bool          // the failed turn ran out of context
+	failure      failure       // the failed turn's category
+	refused      bool          // a request of Codex was refused, under mu
 	ended        chan struct{} // closed at turn/completed or a failure
 	endOnce      sync.Once
 	asks         sync.WaitGroup
@@ -151,26 +152,41 @@ func (r *Runner) drive(req subagent.RunRequest) external.Drive {
 	}
 }
 
-// result is the ended turn's answer or failure (DH-LIB-CODEX-R4, -R6).
+// DeniedLine is the one fixed line added to the result when Codex asked for
+// something the mode or the person refused (DH-LIB-CODEX-R7, DH-T-CODEX-4).
+const DeniedLine = "[codex: the permission mode declined some requests]"
+
+// result is the ended turn's answer or failure (DH-LIB-CODEX-R4, -R6, -R7):
+// the chosen answer, or a failure line of fixed words, the category and an
+// HTTP status; never Codex's own message.
 func (cl *client) result() (string, error) {
 	cl.mu.Lock()
 	defer cl.mu.Unlock()
 	if cl.err != nil {
 		return "", cl.err
 	}
+	line := ""
+	if cl.refused {
+		line = "\n\n" + DeniedLine
+	}
 	switch cl.status {
 	case "completed":
 		if a := cl.best(); a != "" {
-			return a, nil
+			return a + line, nil
 		}
-		return "", &external.Ended{Stop: subagent.StopError, Diagnostic: "codex: the turn completed with no answer (invalid-result)"}
+		return "", &external.Ended{Stop: subagent.StopError, Diagnostic: "codex: the turn completed with no answer (invalid-result)" + line}
 	case "failed":
-		if cl.overflow {
-			return "", &external.Ended{Stop: subagent.StopMaxTokens, Diagnostic: "codex: the context window was exceeded (max-tokens)", Output: cl.best()}
+		f := cl.failure
+		if f.overflow {
+			return "", &external.Ended{Stop: subagent.StopMaxTokens, Diagnostic: "codex: the context window was exceeded (max-tokens)" + line, Output: cl.best()}
 		}
-		return "", &external.Ended{Stop: subagent.StopError, Diagnostic: "codex: the turn failed (product-error)"}
+		cat := f.category
+		if f.status != 0 {
+			cat += ", HTTP " + strconv.Itoa(f.status)
+		}
+		return "", &external.Ended{Stop: subagent.StopError, Diagnostic: "codex: the turn failed (" + cat + ")" + line}
 	case "interrupted":
-		return "", &external.Ended{Stop: subagent.StopError, Diagnostic: "codex: the turn was interrupted (product-error)"}
+		return "", &external.Ended{Stop: subagent.StopError, Diagnostic: "codex: the turn was interrupted (product-error)" + line}
 	}
 	return "", fmt.Errorf("%w: unknown turn status", external.ErrProtocol)
 }
@@ -304,7 +320,7 @@ func (cl *client) apply(m message) {
 	case "turn/completed":
 		if cl.status == "" {
 			cl.status = p.Turn.Status
-			cl.overflow = contextExceeded(p.Turn.Error)
+			cl.failure = classify(p.Turn.Error)
 		}
 		cl.finish(errTurnEnded)
 	}
@@ -316,23 +332,62 @@ type turnError struct {
 	CodexErrorInfo json.RawMessage `json:"codexErrorInfo"`
 }
 
-// contextExceeded reports whether a failed turn's error is Codex's "context
-// window exceeded": its codexErrorInfo, a bare name or an object keyed by it.
-func contextExceeded(e *turnError) bool {
-	if e == nil {
-		return false
+// failure is a failed turn's category (DH-LIB-CODEX-R6), the HTTP status
+// Codex reported with it, and whether the context window was exceeded.
+type failure struct {
+	category string
+	status   int
+	overflow bool
+}
+
+// categories maps Codex's codexErrorInfo names to the failure categories.
+var categories = map[string]string{
+	"contextWindowExceeded":          "limit",
+	"usageLimitExceeded":             "limit",
+	"unauthorized":                   "access-policy",
+	"sandboxError":                   "access-policy",
+	"serverOverloaded":               "service",
+	"internalServerError":            "service",
+	"responseTooManyFailedAttempts":  "service",
+	"httpConnectionFailed":           "transport",
+	"responseStreamConnectionFailed": "transport",
+	"responseStreamDisconnected":     "transport",
+	"badRequest":                     "product-error",
+	"threadRollbackFailed":           "product-error",
+	"other":                          "product-error",
+}
+
+// classify reads a failed turn's codexErrorInfo, a bare name or an object
+// keyed by it whose value may carry httpStatusCode. A turn with no error is a
+// product-error; a name not in the table is unknown. The message is never
+// read: it is the vendor's text.
+func classify(e *turnError) failure {
+	if e == nil || len(e.CodexErrorInfo) == 0 || string(e.CodexErrorInfo) == "null" {
+		return failure{category: "product-error"}
 	}
 	var name string
+	var detail struct {
+		HTTPStatusCode int `json:"httpStatusCode"`
+	}
 	if json.Unmarshal(e.CodexErrorInfo, &name) != nil {
 		var keyed map[string]json.RawMessage
 		if json.Unmarshal(e.CodexErrorInfo, &keyed) != nil || len(keyed) != 1 {
-			return false
+			return failure{category: "unknown"}
 		}
-		for k := range keyed {
+		for k, v := range keyed {
 			name = k
+			_ = json.Unmarshal(v, &detail)
 		}
 	}
-	return name == "contextWindowExceeded"
+	cat, ok := categories[name]
+	if !ok {
+		return failure{category: "unknown"}
+	}
+	status := detail.HTTPStatusCode
+	if status < 100 || status > 599 {
+		status = 0
+	}
+	return failure{category: cat, status: status, overflow: name == "contextWindowExceeded"}
 }
 
 // call sends one request and waits for its reply.
@@ -375,9 +430,12 @@ func (cl *client) send(m obj) error {
 // ask mode's person allowed it.
 func (cl *client) answerRequest(ctx context.Context, m message) {
 	var result any
+	refused := true
 	switch m.Method {
 	case "item/commandExecution/requestApproval", "item/fileChange/requestApproval":
-		result = obj{"decision": cl.approve(ctx, m)}
+		d := cl.approve(ctx, m)
+		refused = d == "decline"
+		result = obj{"decision": d}
 	case "item/permissions/requestApproval":
 		result = obj{"decision": "decline"}
 	case "item/tool/requestUserInput":
@@ -388,6 +446,11 @@ func (cl *client) answerRequest(ctx context.Context, m message) {
 		_ = cl.send(obj{"id": m.ID, "error": obj{"code": -32601, "message": "method not found"}})
 		cl.end(fmt.Errorf("%w: unknown server request", external.ErrProtocol))
 		return
+	}
+	if refused {
+		cl.mu.Lock()
+		cl.refused = true
+		cl.mu.Unlock()
 	}
 	_ = cl.send(obj{"id": m.ID, "result": result})
 }

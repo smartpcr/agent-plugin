@@ -124,8 +124,14 @@ func TestCodexApprovalReachesThePerson(t *testing.T) {
 			r := codexRunner(t, &s, tc.mode)
 			spec := e.childOf("x", lead)
 			spec.Model, spec.Runner = nil, r
-			if res := settled(t, must(e.rt.Start(c, spec))); res.Stop != subagent.StopCompleted {
-				t.Fatalf("result %+v", res)
+			res := settled(t, must(e.rt.Start(c, spec)))
+			// DH-T-CODEX-4: a refusal leaves the one fixed permission line.
+			want := "done"
+			if tc.decision == "decline" {
+				want += "\n\n" + codex.DeniedLine
+			}
+			if res.Stop != subagent.StopCompleted || res.Output != want {
+				t.Fatalf("result %+v, want completed %q", res, want)
 			}
 			if len(ans.seen) != tc.asked {
 				t.Fatalf("the person was asked %d times, want %d", len(ans.seen), tc.asked)
@@ -210,6 +216,19 @@ func TestCodexChildRefusals(t *testing.T) {
 	}{
 		{"failed turn", codexstandin.Script{Status: "failed"}, "codex: the turn failed (product-error)"},
 		{"unknown phase", codexstandin.Script{Phase: "aside"}, "broke its protocol"},
+		// DH-T-CODEX-2: each failure kind maps to its category, with the
+		// HTTP status Codex reported and never its message.
+		{"usage limit", codexstandin.Script{Status: "failed", ErrorInfo: "usageLimitExceeded"}, "codex: the turn failed (limit)"},
+		{"unauthorized", codexstandin.Script{Status: "failed", ErrorInfo: "unauthorized"}, "codex: the turn failed (access-policy)"},
+		{"sandbox", codexstandin.Script{Status: "failed", ErrorInfo: "sandboxError"}, "codex: the turn failed (access-policy)"},
+		{"overloaded", codexstandin.Script{Status: "failed", ErrorInfo: "serverOverloaded"}, "codex: the turn failed (service)"},
+		{"retries", codexstandin.Script{Status: "failed", ErrorInfo: `{"responseTooManyFailedAttempts":{"httpStatusCode":500}}`}, "codex: the turn failed (service, HTTP 500)"},
+		{"connection", codexstandin.Script{Status: "failed", ErrorInfo: `{"httpConnectionFailed":{"httpStatusCode":503}}`}, "codex: the turn failed (transport, HTTP 503)"},
+		{"stream", codexstandin.Script{Status: "failed", ErrorInfo: `{"responseStreamDisconnected":{"httpStatusCode":null}}`}, "codex: the turn failed (transport)"},
+		{"bad request", codexstandin.Script{Status: "failed", ErrorInfo: "badRequest"}, "codex: the turn failed (product-error)"},
+		{"other", codexstandin.Script{Status: "failed", ErrorInfo: "other"}, "codex: the turn failed (product-error)"},
+		{"unknown kind", codexstandin.Script{Status: "failed", ErrorInfo: "somethingNew"}, "codex: the turn failed (unknown)"},
+		{"no answer", codexstandin.Script{Phase: "commentary"}, "codex: the turn completed with no answer (invalid-result)"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newEnv(t)
@@ -220,6 +239,9 @@ func TestCodexChildRefusals(t *testing.T) {
 			res := settled(t, must(e.rt.Start(c, spec)))
 			if res.Stop != subagent.StopError || !strings.Contains(res.Diagnostic, tc.diag) || res.Output != "" {
 				t.Fatalf("result %+v, want error %q", res, tc.diag)
+			}
+			if strings.Contains(res.Diagnostic, codexstandin.PlantedSecret) || strings.Contains(res.Diagnostic, "the turn failed:") {
+				t.Fatalf("Codex's own message reached the result: %q", res.Diagnostic)
 			}
 		})
 	}

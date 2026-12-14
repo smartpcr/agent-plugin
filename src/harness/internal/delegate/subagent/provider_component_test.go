@@ -10,11 +10,13 @@ import (
 	"os"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/builtin"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/launch"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/profile"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent"
@@ -22,13 +24,14 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent/claudecode"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent/codex"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent/external"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent/local"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent/sdkchild"
 	subagenttools "github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent/tools"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/dshbin"
+	fakemodel "github.com/smartpcr/agent-plugin/src/harness/internal/testkit/model"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/stubacp"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/temphome"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/tools"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/sandboxtest"
@@ -131,15 +134,25 @@ func TestConfinedPlansUnderTheCreatorsPolicy(t *testing.T) {
 	}
 }
 
-// Stage 5.2 scenario "ACP and dsh-sdk children mount from a layer":
-// subagent.acp over stubacp and subagent.sdk-child over the real dsh
-// (testkit/dshbin), loaded with the host's sandbox seams, publish the runners
-// two targets name; each run plans its start through the seam and settles
-// completed under its provider. Under --safe neither publishes a runner, so
-// a target naming one is refused subagent/unavailable and no start is planned.
+// Stage 5.2 scenario "ACP and dsh-sdk children mount from a layer": the
+// binary's catalogue items -- the manager, subagent.acp over stubacp,
+// subagent.sdk-child over the real dsh (testkit/dshbin) and two tool.subagent
+// targets naming their runners -- mounted with the host's sandbox seams; a
+// lead whose model calls both tools gets each child's answer, each start is
+// planned through the seam and each run settles completed under its provider.
+// The same layer under --safe publishes neither runner: both tool calls are
+// refused subagent/unavailable and no start is planned.
 func TestACPAndDshSDKChildrenMountFromALayer(t *testing.T) {
 	if testing.Short() {
 		t.Skip("builds and runs the dsh binary")
+	}
+	cat := must(builtin.Catalog())
+	item := func(name string) *cordis.Component {
+		it, err := cat.Lookup(name)
+		if err != nil {
+			t.Fatalf("the binary's catalogue: %v", err)
+		}
+		return it.Component
 	}
 	home := temphome.New(t)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -153,57 +166,83 @@ func TestACPAndDshSDKChildrenMountFromALayer(t *testing.T) {
 	acpCfg := acp.Config{Command: must(os.Executable()),
 		Env: []string{stubacp.Env + "=" + string(must(json.Marshal(stubacp.Script{Replies: []string{"acp done"}})))}}
 	sdkCfg := sdkchild.Config{Binary: dshbin.Path(t, "testhook"), Home: home.Root(), StopGrace: 5 * time.Second}
-	mount := func(t *testing.T, safe bool) (*cordis.Context, *recordingSeam) {
-		root, seam := cordis.New(), &recordingSeam{launch: subprocesstest.Launch}
-		must(launch.DataKey.Provide(root, launch.Data{Safe: safe}))
-		must(sandbox.ResolverKey.Provide(root, sandbox.Resolver(&sandboxtest.Resolver{Default: sandbox.WorkspaceWrite})))
-		must(sandbox.ServiceKey.Provide(root, sandbox.Service(seam)))
+	// A target starts its child in the caller's directory: a scratch one.
+	t.Chdir(t.TempDir())
+	routes := must(llm.NewCatalogue("fake", llm.Entry{ID: "fake", Route: "fake", Model: fakemodel.ModelName,
+		Wire: llm.WireOpenAIChat, DisplayName: "fake", ContextWindow: 1000}))
+	acpCall := `{"description":"acp","prompt":"go","wait":true}`
+	sdkCall := `{"description":"sdk","prompt":"go","provider":"fake","wait":true}`
+	layer := func(t *testing.T, safe bool) (*env, *recordingSeam) {
+		e := newEnv(t,
+			fakemodel.Calls(fakemodel.Tool("c1", "subagent_acpkid", acpCall)),
+			fakemodel.Calls(fakemodel.Tool("c2", "subagent_sdkkid", sdkCall)),
+			fakemodel.Reply("done"))
+		seam := &recordingSeam{launch: subprocesstest.Launch}
+		must(launch.DataKey.Provide(e.root, launch.Data{Safe: safe}))
+		must(sandbox.ServiceKey.Provide(e.root, sandbox.Service(seam)))
+		must(llm.CatalogueKey.Provide(e.root, routes))
+		must(agent.Agents.Provide(e.root, e.reg))
+		e.mountBoundary()
 		for _, u := range []struct {
-			c   *cordis.Component
-			cfg any
-		}{{acp.Component, acpCfg}, {sdkchild.Component, sdkCfg}} {
-			f := must(root.Use(u.c, u.cfg))
+			name string
+			cfg  any
+		}{
+			{subagent.Name, subagent.Config{MaxDepth: 2}},
+			{acp.ComponentName, acpCfg},
+			{sdkchild.ComponentName, sdkCfg},
+			{subagenttools.TargetName, subagenttools.Config{Instance: "acpkid", Runner: "acp"}},
+			{subagenttools.TargetName, subagenttools.Config{Instance: "sdkkid", Runner: "dsh-sdk", Routes: []vocab.RouteID{"fake"}}},
+		} {
+			f := must(e.root.Use(item(u.name), u.cfg))
 			must(0, f.Wait())
 			t.Cleanup(f.Dispose)
 		}
-		return root, seam
+		return e, seam
+	}
+	lead := func(e *env) {
+		var rt subagent.Runtime
+		var owner *cordis.Context
+		must(0, must(e.root.Inject([]string{subagent.Key.Name()}, func(ctx *cordis.Context) (err error) {
+			owner = ctx
+			rt, err = subagent.Key.Get(ctx)
+			return err
+		})).Wait())
+		if r := settled(t, must(rt.Start(owner, e.spec("lead")))); r.Stop != subagent.StopCompleted || r.Output != "done" {
+			t.Fatalf("lead settled %+v; tool results %v", r, e.toolResults("lead"))
+		}
 	}
 
-	root, seam := mount(t, false)
-	e := newEnv(t)
-	lead := e.rootAgent("lead")
-	_, c := e.component("C")
+	e, seam := layer(t, false)
+	lead(e)
+	res := e.toolResults("lead")
+	if len(res) != 2 {
+		t.Fatalf("lead's tool results %v", res)
+	}
+	runs := e.ledgerOf("lead").Runs
 	for i, tc := range []struct{ provider, answer string }{{"acp", "acp done"}, {"dsh-sdk", "sdk done"}} {
-		r, ok := subagent.RunnerKey(tc.provider).Lookup(root)
-		if !ok {
-			t.Fatalf("no %s runner", tc.provider)
+		if !strings.Contains(res[i], `\"kind\":\"settled\"`) || !strings.Contains(res[i], tc.answer) {
+			t.Fatalf("the %s target answered %s", tc.provider, res[i])
 		}
-		if tc.provider == "dsh-sdk" {
-			r = inHome{Runner: r, dir: t.TempDir()}
-		}
-		spec := e.childOf(tc.provider, lead)
-		spec.Model, spec.Runner = nil, r
-		if res := settled(t, must(e.rt.Start(c, spec))); res.Stop != subagent.StopCompleted || res.Output != tc.answer {
-			t.Fatalf("%s result %+v", tc.provider, res)
-		}
-		if run := e.ledgerOf("lead").Runs[i]; run.Provider != tc.provider || run.Stop != subagent.StopCompleted {
-			t.Fatalf("%s settled %+v", tc.provider, run)
+		if len(runs) != 2 || runs[i].Provider != tc.provider || runs[i].Stop != subagent.StopCompleted {
+			t.Fatalf("%s settled %+v", tc.provider, runs)
 		}
 	}
 	if len(seam.argv) != 2 {
 		t.Fatalf("the seam planned %q", seam.argv)
 	}
 
-	root, seam = mount(t, true)
-	caller := tools.Run{CallID: "call-1", Agent: lead}
-	for _, p := range []string{"acp", "dsh-sdk"} {
-		tg := subagenttools.NewTarget(e.rt, nil, subagenttools.Config{Instance: p, Runner: p}, nil, local.Spawn()).
-			WithRunners(func(p string) subagent.Runner { r, _ := subagent.RunnerKey(p).Lookup(root); return r })
-		if _, err := tg.Delegate(context.Background(), subagenttools.DelegateIn{Description: "x", Prompt: "x"}, caller); !errors.Is(err, subagent.ErrUnavailable) {
-			t.Fatalf("%s under --safe = %v", p, err)
+	e, seam = layer(t, true)
+	lead(e)
+	res = e.toolResults("lead")
+	if len(res) != 2 {
+		t.Fatalf("lead's tool results under --safe %v", res)
+	}
+	for _, r := range res {
+		if !strings.Contains(r, string(subagent.CodeUnavailable)) {
+			t.Fatalf("under --safe a target answered %s", r)
 		}
 	}
-	if len(seam.argv) != 0 || len(e.ledgerOf("lead").Runs) != 2 {
-		t.Fatalf("--safe planned %q", seam.argv)
+	if len(seam.argv) != 0 || len(e.ledgerOf("lead").Runs) != 0 {
+		t.Fatalf("--safe planned %q, ran %+v", seam.argv, e.ledgerOf("lead").Runs)
 	}
 }
