@@ -99,8 +99,14 @@ func TestMissingRecipeToolNamed(t *testing.T) {
 func TestPermissionsAndVersion(t *testing.T) {
 	a := computermcp.New(computermcp.CuaDriver, computermcp.Options{})
 	err := a.Start(ctx, driver(t, &stubmcp.Computer{Denied: []string{"screen_recording"}}))
-	if herr.Kind(err) != computer.ReasonUnavailable || !strings.Contains(a.Status().Reason, "permission screen_recording") {
+	if herr.Kind(err) != computer.ReasonUnavailable || !strings.Contains(a.Status().Reason, "permission screen_recording; grant it ") {
 		t.Fatalf("denied screen recording: %v, %+v", err, a.Status())
+	}
+	a = computermcp.New(computermcp.CuaDriver, computermcp.Options{})
+	err = a.Start(ctx, driver(t, &stubmcp.Computer{Denied: []string{"screen_recording", "accessibility"}}))
+	if want := "permissions accessibility and screen_recording; grant them "; herr.Kind(err) != computer.ReasonUnavailable ||
+		!strings.Contains(a.Status().Reason, want) || !strings.Contains(err.Error(), want) {
+		t.Fatalf("both denied: %v, %+v", err, a.Status())
 	}
 	a = started(t, &stubmcp.Computer{Version: "0.29.1"})
 	st := a.Status()

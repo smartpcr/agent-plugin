@@ -110,9 +110,9 @@ func (a *Adapter) Watch(changed func()) {
 // capability calls with every argument it sends, then, when the recipe names
 // one, the permission tool, called once without prompting; availability is
 // withdrawn while it runs. A mismatch, a denied permission or a report that does
-// not establish every required permission as granted leaves the adapter unavailable and is returned as
-// computer/unavailable naming it; a version other than the tested one is a
-// warning.
+// not establish every required permission as granted leaves the adapter
+// unavailable and is returned as computer/unavailable naming each one; a version
+// other than the tested one is a warning.
 func (a *Adapter) Start(ctx context.Context, d Driver) error {
 	// Nothing is dispatched while a driver is being checked, a replacement too.
 	a.Fail(a.r.Driver + " is being checked")
@@ -164,8 +164,12 @@ func (a *Adapter) Start(ctx context.Context, d Driver) error {
 			return computer.Unavailable(reason)
 		}
 		if len(denied) > 0 {
-			reason := fmt.Sprintf("%s lacks the operating-system permission %s; grant it by hand to the driver's own application",
-				a.r.Driver, strings.Join(denied, " and "))
+			noun, them := "permission", "it"
+			if len(denied) > 1 {
+				noun, them = "permissions", "them"
+			}
+			reason := fmt.Sprintf("%s lacks the operating-system %s %s; grant %s by hand to the driver's own application",
+				a.r.Driver, noun, strings.Join(denied, " and "), them)
 			a.Fail(reason)
 			return computer.Unavailable(reason)
 		}
