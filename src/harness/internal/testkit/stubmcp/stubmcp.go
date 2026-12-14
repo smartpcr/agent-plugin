@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"slices"
@@ -273,6 +274,28 @@ func Pipe(t testing.TB, o Options) conn.Spec {
 func HTTP(t testing.TB, o Options) conn.Spec {
 	t.Helper()
 	hs := httptest.NewServer(New(o).HTTPHandler())
+	t.Cleanup(hs.Close)
+	return conn.Spec{HTTP: &conn.HTTP{URL: hs.URL, Client: hs.Client()}}
+}
+
+// HTTPOAuth serves the stub over streamable HTTP as an OAuth-protected resource
+// (C241). A request whose Authorization header does not carry a bearer token
+// that valid accepts is answered 401, with a WWW-Authenticate challenge naming
+// issuer, and never reaches the stub. The returned Spec carries the test
+// server's plain client. A caller puts its own token-adding transport in front
+// of that client's transport.
+func HTTPOAuth(t testing.TB, o Options, issuer string, valid func(token string) bool) conn.Spec {
+	t.Helper()
+	inner := New(o).HTTPHandler()
+	hs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		tok, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+		if !ok || tok == "" || !valid(tok) {
+			w.Header().Set("WWW-Authenticate", fmt.Sprintf(`Bearer error="invalid_token", authorization_uri=%q`, issuer))
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		inner.ServeHTTP(w, r)
+	}))
 	t.Cleanup(hs.Close)
 	return conn.Spec{HTTP: &conn.HTTP{URL: hs.URL, Client: hs.Client()}}
 }
