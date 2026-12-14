@@ -1,0 +1,25 @@
+harness-gate evidence record
+commit: 08a65b8f741199357f4aaed7353b91ac6574ed2f
+tree: clean (git status --porcelain --untracked-files=all is empty)
+command: harness-gate --root ../.. --evidence E:\work\lanes\dhs14m5-08a65b8-win2\docs\stories\harness-DSH-M1\evidence\runs\win-08a65b8-20261210T1129Z.txt
+goos/goarch: windows/amd64
+go version: go version go1.27.4 windows/amd64
+go floor: go1.27.4 (src/harness/go.mod); children run with GOTOOLCHAIN=go1.27.4
+goroot: C:\Program Files\Go
+cc: gcc
+cc --version: gcc (Rev5, Built by MSYS2 project) 16.1.0
+host os: Microsoft Windows [Version 10.0.28000.3779]
+children: CI=1
+started: 2026-12-10T11:29:22Z
+--- output ---
+harness-gate: toolchain go1.27.4 (the go floor of src/harness/go.mod; children run with GOTOOLCHAIN=go1.27.4, GOROOT=C:\Program Files\Go)
+harness-gate: gate 1/14 gofmt -- every Go file is gofmt-formatted
+gofmt: 2825 files checked
+harness-gate: PASS gofmt (1.53s)
+harness-gate: gate 2/14 vet -- go vet and the project's own analyzers (nosleep, onespawn, cleanup, fuzzcheck, rootcall, typeassert, scenarioimport, lintignore), also on the e2e layer; prints the //lint:ignore exception total
+ok   src/go: go vet -tags= ./...
+ok   src/go: go vet -tags=replay,scenario,bench ./...
+ok   src/go: go vet -tags=e2e ./...
+ok   src/sdk: go vet -tags= ./...
+ok   src/sdk: go vet -tags=replay,scenario,bench ./...
+ok   src/sdk: go vet -tags=e2e ./...

@@ -39,6 +39,7 @@ import (
 //
 //dsh:test DH-T-TOOLCHAIN-14
 func TestRehearseSnapshotSixArchives(t *testing.T) {
+	requireSelfGate(t)
 	saved := ReplayCheck
 	t.Cleanup(func() { ReplayCheck = saved })
 	root, err := filepath.Abs(filepath.Join("..", ".."))

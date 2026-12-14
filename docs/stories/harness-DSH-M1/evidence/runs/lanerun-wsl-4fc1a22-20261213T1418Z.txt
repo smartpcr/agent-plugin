@@ -1,0 +1,6 @@
+lanerun: lock C:\ProgramData\dsh-lanes\lanes.lock
+lanerun: acquired after 0.0 s
+lanerun: command wsl.exe -d Ubuntu-24.04 -e bash /home/dsh/src/dhs13m5-4fc1a22.sh
+lanerun: hold 4h0m0s
+lanerun: exit 0
+sha256: 5bb0ce467722b86cf6464aecf6c865611c5211464b0737d37d626111dcd6efb0

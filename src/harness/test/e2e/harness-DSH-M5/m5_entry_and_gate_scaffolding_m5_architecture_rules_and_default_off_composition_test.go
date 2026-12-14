@@ -16,6 +16,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/fstest"
+	"time"
 
 	"github.com/cucumber/godog"
 
@@ -53,6 +55,28 @@ type m5arState struct {
 	// violations on each.
 	tagGraphs     map[string][]archtest.Package
 	tagViolations map[string][]m5arViolation
+
+	// The surface reader, archcheck and rule 6 scenarios
+	// (..._composition_surface_test.go), the live boots
+	// (..._composition_live_test.go) and the lane records
+	// (..._composition_lanes_test.go).
+	surf  m5arSurfaceState
+	live  m5arLiveState
+	lanes m5arLaneState
+
+	// Step trace.
+	name    string
+	ids     map[string]int
+	want    []string
+	printed []m5arTraced
+	start   time.Time
+	failed  bool
+}
+
+// m5arTraced is one step the trace printed, and whether it ended done.
+type m5arTraced struct {
+	id, text string
+	done     bool
 }
 
 // m5arViolation is one violation message and the archtest.Rules entry that
@@ -179,106 +203,18 @@ func (s *m5arState) alsoSetsDetach(dir string) error {
 	return nil
 }
 
-// m5arDetachProbe is a main package placed, through a -overlay file, inside the
-// harness module (internal/ visibility): it reads the in-memory tree as JSON,
-// runs archtest.Detaches over it as an fstest.MapFS and prints the violations as
-// a JSON array. Building it is what proves the rule 7 checker exists.
-//
-// The probe needs the Go toolchain (the scenario is labelled
-// service:go-toolchain), compiles archtest separately and does not inherit the
-// suite's -race setting. It exists only so this package compiles before C242
-// rule 7 provides archtest.Detaches.
-//
-// TODO(C242 rule 7): once archtest.Detaches exists, delete this probe,
-// m5arProbeDir and the go run in rule7Evaluates, call
-// archtest.Detaches(fstest.MapFS{...}) over s.tree directly, and relabel the
-// scenario "proof: in-process; deps: none" in the feature and the plan.
-const m5arDetachProbe = `package main
-
-import (
-	"encoding/json"
-	"fmt"
-	"os"
-	"testing/fstest"
-
-	"github.com/smartpcr/agent-plugin/src/harness/internal/archtest"
-)
-
-func main() {
-	data, err := os.ReadFile(os.Args[1])
-	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(2)
-	}
-	var files map[string]string
-	if err := json.Unmarshal(data, &files); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(2)
-	}
+// rule7Evaluates runs C242 rule 7, archtest.Detaches, in process over the
+// in-memory tree as an fstest.MapFS rooted at the harness module.
+func (s *m5arState) rule7Evaluates() error {
 	fsys := fstest.MapFS{}
-	for name, src := range files {
+	for name, src := range s.tree {
 		fsys[name] = &fstest.MapFile{Data: []byte(src)}
 	}
 	found, err := archtest.Detaches(fsys)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(2)
+		return fmt.Errorf("archtest.Detaches: %w", err)
 	}
-	if found == nil {
-		found = []string{}
-	}
-	if err := json.NewEncoder(os.Stdout).Encode(found); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(2)
-	}
-}
-`
-
-// m5arProbeDir is the overlay-only package directory of the probe, relative to
-// the module root; no such directory exists on disk.
-const m5arProbeDir = "internal/testkit/zz_e2e_m5_detach_probe"
-
-func (s *m5arState) rule7Evaluates() error {
-	mod, err := m5arModuleRoot()
-	if err != nil {
-		return err
-	}
-	if _, err := os.Stat(filepath.Join(mod, filepath.FromSlash(m5arProbeDir))); err == nil {
-		return fmt.Errorf("%s exists on disk; the probe is overlay-only", m5arProbeDir)
-	}
-	tmp := m5arOuterT.TempDir()
-	probe := filepath.Join(tmp, "main.go")
-	if err := os.WriteFile(probe, []byte(m5arDetachProbe), 0o644); err != nil {
-		return err
-	}
-	overlay, err := json.Marshal(map[string]map[string]string{"Replace": {
-		filepath.Join(mod, filepath.FromSlash(m5arProbeDir), "main.go"): probe,
-	}})
-	if err != nil {
-		return err
-	}
-	overlayFile := filepath.Join(tmp, "overlay.json")
-	treeFile := filepath.Join(tmp, "tree.json")
-	tree, err := json.Marshal(s.tree)
-	if err != nil {
-		return err
-	}
-	if err := os.WriteFile(overlayFile, overlay, 0o644); err != nil {
-		return err
-	}
-	if err := os.WriteFile(treeFile, tree, 0o644); err != nil {
-		return err
-	}
-	stdout, stderr, exit, err := m5arGo(mod, "run", "-overlay="+overlayFile, "./"+m5arProbeDir, treeFile)
-	if err != nil {
-		return err
-	}
-	if exit != 0 {
-		return fmt.Errorf("rule 7 checker archtest.Detaches did not run (exit %d; C242 rule 7 must provide it):\n%s", exit, stderr)
-	}
-	if err := json.Unmarshal([]byte(stdout), &s.detaches); err != nil {
-		return fmt.Errorf("probe output %q: %w", stdout, err)
-	}
+	s.detaches = found
 	return nil
 }
 
@@ -484,19 +420,20 @@ func m5arNameOf(e loader.EntryOptions) string {
 	return e.Name
 }
 
-// m5arRenderComposed renders a composed tree in the repo's composed-golden form:
-// json.MarshalIndent(tree, "", "  "), the rendering boot/profile's
-// builtins_test.go compares with testdata/composed.golden. It keeps every
-// entry's id, name, flags, config and children, so an experimental component
-// mounted through a preset's config changes it too. The M5-TC-56 unit test
-// (boot/profile/bundles/composed_test.go) writes the per-profile goldens in this
-// same form.
+// m5arRenderComposed renders a composed tree as the committed per-profile
+// goldens hold it (M5-TC-56): one line per entry, depth first, "<id>\t<name>",
+// the id joined with loader.Separator, a group named "group", and "\tdisabled"
+// appended when the entry is disabled outright or by an expression.
 func m5arRenderComposed(tree []loader.EntryOptions) (string, error) {
-	b, err := json.MarshalIndent(tree, "", "  ")
-	if err != nil {
-		return "", err
-	}
-	return string(b), nil
+	var b strings.Builder
+	m5arWalk(tree, "", func(id string, e loader.EntryOptions) {
+		b.WriteString(id + "\t" + m5arNameOf(e))
+		if e.Disabled || e.DisabledExpr != "" {
+			b.WriteString("\tdisabled")
+		}
+		b.WriteString("\n")
+	})
+	return strings.TrimRight(b.String(), "\n"), nil
 }
 
 // m5arGoldenBody is a per-profile golden as the composed tree it records: line
@@ -704,16 +641,25 @@ func (s *m5arState) taggedGraphWithOnlyOwner(tag, owner, imp string) error {
 	return nil
 }
 
-// rule4EvaluatesBothGraphs is the test-owned per-tag adapter: every harness
-// rule of archtest.Rules (rule 4 among them) checks each tag's in-memory graph,
-// as the harness gate's per-tag driver (M5-TC-57, tools/harness-gate/gates.go)
-// feeds each listed graph to the rule evaluator.
+// rule4EvaluatesBothGraphs checks each tag's in-memory graph with
+// archtest.TaggedRules(tag), the rule set the built archcheck applies to the
+// graph the gate lists with that tag (M5-TC-57): every harness rule for the
+// default build, and M4 rule 1 with M5 rules 3 and 4 for a tagged build.
 func (s *m5arState) rule4EvaluatesBothGraphs() error {
+	if _, err := m5arHarnessRule("M5 rule 4"); err != nil {
+		return err
+	}
 	s.tagViolations = map[string][]m5arViolation{}
 	for tag, pkgs := range s.tagGraphs {
-		v, err := m5arHarnessViolations(pkgs)
-		if err != nil {
-			return err
+		rules := archtest.TaggedRules(tag)
+		if !slices.ContainsFunc(rules, func(r archtest.Rule) bool { return strings.HasPrefix(r.Name, "M5 rule 4") }) {
+			return fmt.Errorf("archtest.TaggedRules(%q) holds no M5 rule 4", tag)
+		}
+		v := []m5arViolation{}
+		for _, r := range rules {
+			for _, msg := range r.Check(pkgs) {
+				v = append(v, m5arViolation{r.Name, msg})
+			}
 		}
 		s.tagViolations[tag] = v
 	}
@@ -745,10 +691,101 @@ func (s *m5arState) taggedGraphPassesRule4(tag string) error {
 	return nil
 }
 
+// m5arFeature is this stage's feature file.
+const m5arFeature = "m5_entry_and_gate_scaffolding_m5_architecture_rules_and_default_off_composition.feature"
+
+// m5arKW maps each scenario to its steps' Gherkin keywords, in order: godog
+// hands a step hook only the step text.
+var m5arKW = m5arKeywords()
+
+func m5arKeywords() map[string][]string {
+	m := map[string][]string{}
+	b, _ := os.ReadFile(m5arFeature)
+	cur := ""
+	for _, l := range strings.Split(strings.ReplaceAll(string(b), "\r\n", "\n"), "\n") {
+		t := strings.TrimSpace(l)
+		if n, ok := strings.CutPrefix(t, "Scenario: "); ok {
+			cur = strings.TrimSpace(n)
+			continue
+		}
+		for _, k := range []string{"Given ", "When ", "Then ", "And ", "But "} {
+			if cur != "" && strings.HasPrefix(t, k) {
+				m[cur] = append(m[cur], strings.TrimSpace(k))
+			}
+		}
+	}
+	return m
+}
+
 func InitializeScenario_m5_entry_and_gate_scaffolding_m5_architecture_rules_and_default_off_composition(ctx *godog.ScenarioContext) {
 	s := &m5arState{}
-	ctx.Before(func(c context.Context, _ *godog.Scenario) (context.Context, error) {
-		*s = m5arState{}
+	ctx.Before(func(c context.Context, sc *godog.Scenario) (context.Context, error) {
+		*s = m5arState{name: sc.Name, ids: map[string]int{}}
+		for i, st := range sc.Steps {
+			s.ids[st.Id] = i
+			s.want = append(s.want, st.Text)
+		}
+		fmt.Printf("Scenario: %s\n", sc.Name)
+		return c, nil
+	})
+	ctx.StepContext().Before(func(c context.Context, st *godog.Step) (context.Context, error) {
+		if s.failed {
+			return c, nil
+		}
+		kw := "*"
+		if i, ok := s.ids[st.Id]; ok && i < len(m5arKW[s.name]) {
+			kw = m5arKW[s.name][i]
+		}
+		fmt.Printf("%s %s\n", kw, st.Text)
+		s.printed = append(s.printed, m5arTraced{id: st.Id, text: st.Text})
+		s.start = time.Now()
+		return c, nil
+	})
+	ctx.StepContext().After(func(c context.Context, st *godog.Step, status godog.StepResultStatus, err error) (context.Context, error) {
+		if s.failed {
+			return c, nil
+		}
+		d := time.Since(s.start).Seconds()
+		n := len(s.printed) - 1
+		switch {
+		case n < 0 || s.printed[n].id != st.Id:
+			s.failed = true
+			fmt.Printf("  -> error: step %q ended without its trace line (%.3fs)\n", st.Text, d)
+		case err != nil:
+			s.failed = true
+			fmt.Printf("  -> error: %s (%.3fs)\n", strings.SplitN(err.Error(), "\n", 2)[0], d)
+			if _, rest, ok := strings.Cut(err.Error(), "\n"); ok {
+				fmt.Printf("    | %s\n", strings.ReplaceAll(rest, "\n", "\n    | "))
+			}
+		case status == godog.StepPassed:
+			s.printed[n].done = true
+			fmt.Printf("  -> done. (%.3fs)\n", d)
+		default:
+			s.failed = true
+			fmt.Printf("  -> error: step %s (%.3fs)\n", status, d)
+		}
+		return c, nil
+	})
+	// A scenario passes only when its live boots stopped cleanly and the trace
+	// named every feature step in order, each ending "-> done.".
+	ctx.After(func(c context.Context, sc *godog.Scenario, err error) (context.Context, error) {
+		if cerr := s.live.cleanup(); cerr != nil {
+			fmt.Printf("    | cleanup: %v\n", cerr)
+			if err == nil {
+				err = cerr
+			}
+		}
+		if err != nil || s.failed {
+			return c, err
+		}
+		if len(s.printed) != len(s.want) {
+			return c, fmt.Errorf("trace check: %d of %d steps traced", len(s.printed), len(s.want))
+		}
+		for i, p := range s.printed {
+			if p.text != s.want[i] || !p.done {
+				return c, fmt.Errorf("trace check: step %d is %q (done %v), want %q done", i+1, p.text, p.done, s.want[i])
+			}
+		}
 		return c, nil
 	})
 
@@ -778,6 +815,10 @@ func InitializeScenario_m5_entry_and_gate_scaffolding_m5_architecture_rules_and_
 	ctx.Step(`^rule 4 evaluates both graphs$`, s.rule4EvaluatesBothGraphs)
 	ctx.Step(`^exactly one rule 4 violation names "([^"]*)" in the default graph$`, s.exactlyOneRule4ViolationInDefault)
 	ctx.Step(`^rule 4 reports no violation over the "([^"]*)" graph$`, s.taggedGraphPassesRule4)
+
+	m5arSurfaceSteps(ctx, s)
+	m5arLiveSteps(ctx, s)
+	m5arLaneSteps(ctx, s)
 }
 
 func TestE2E_m5_entry_and_gate_scaffolding_m5_architecture_rules_and_default_off_composition(t *testing.T) {
@@ -787,7 +828,7 @@ func TestE2E_m5_entry_and_gate_scaffolding_m5_architecture_rules_and_default_off
 		ScenarioInitializer: InitializeScenario_m5_entry_and_gate_scaffolding_m5_architecture_rules_and_default_off_composition,
 		Options: &godog.Options{
 			Format:   "pretty",
-			Paths:    []string{"m5_entry_and_gate_scaffolding_m5_architecture_rules_and_default_off_composition.feature"},
+			Paths:    []string{m5arFeature},
 			TestingT: t,
 			Strict:   true,
 		},

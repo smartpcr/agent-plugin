@@ -39,6 +39,7 @@ import (
 	_ "github.com/smartpcr/agent-plugin/src/harness/internal/human/permission"
 	_ "github.com/smartpcr/agent-plugin/src/harness/internal/human/question"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/retry"
+	_ "github.com/smartpcr/agent-plugin/src/harness/internal/media/browser"
 	_ "github.com/smartpcr/agent-plugin/src/harness/internal/tools"
 	_ "github.com/smartpcr/agent-plugin/src/harness/internal/tools/guard/repeat"
 	_ "github.com/smartpcr/agent-plugin/src/harness/internal/tools/items/todo"
