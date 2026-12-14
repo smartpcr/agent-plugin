@@ -270,6 +270,12 @@
     The vendor search and fetch providers (DH-D-CONNECT-8); send queries to the
     vendor's origin under the model-request permit with the stored vendor key,
     so a layer that offers web access inserts them with web.service.
+- name: web.vendor.search
+  owner: A15
+  reason: >-
+    The vendor's model-backed search provider (DH-D-CONNECT-11); sends each query
+    as an auxiliary model request under the model-request permit with the stored
+    vendor key, off unless that key is configured (D-M5-3).
 - name: tool.web
   owner: A03
   reason: >-
