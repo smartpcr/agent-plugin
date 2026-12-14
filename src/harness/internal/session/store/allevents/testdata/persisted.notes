@@ -3,6 +3,8 @@
 agent/inbox/spliced 0->1 sha256:78343b7a036adeefd1b9733da9ff3d3d70b4e02c89a38646cddfefb210a82496 initial shape
 approval/asked 0->1 sha256:720c11d2f59b12a55e8ffdefebe75464b1064dbd63a5c65191f52ba1ebcff502 initial shape
 approval/decided 0->1 sha256:fb50a4355f1e541461c4c3c7514e9546794f2e38351043bf2ffd22f8b19a472d initial shape
+attachment/quarantined 0->1 sha256:aee8a535e7977977589fda56631e1558a52fec26d20c10a75729a7774a718862 initial shape: an unreadable image's reference, failure class and display name, with a typed rewrite replacing it by placeholder text (impl.md 49.7, DH-D-STORAGE-10)
+attachment/recovered 0->1 sha256:11849d1af97abadef7bd33bdd81fa9b617b8818d3cd3617b3f36d1bdabe07083 initial shape: a quarantined reference read back whole and verified (impl.md 49.7, DH-D-STORAGE-10)
 command/done 0->1 sha256:fa4c0e1015ce662726e38a97d825007f4429a37be5a95d85a6b38b4435b0588a initial shape
 command/run 0->1 sha256:0d991ee7c7dbc425ac36d16d5a306f70cb558fc677a9ad9d915708695f9a0f1b initial shape
 context/skipped 0->1 sha256:853b28644eb44bb9b21922a7d5eaafa035d754e2c53f5cce019940bfe8f60f98 initial shape
@@ -70,3 +72,4 @@ approval/asked 2->2 sha256:c4742aca3ecffcdf8390e9c17201ee56e4e7e110f531e60a7f868
 grant/created 1->1 sha256:567af46671d8715cfc2012b1eff987b91150f90a2b6e340cdce233bd48c72b43 compatible: subject gained the optional origin and the kind website (omitempty; DH-ADR-33, stage 6.1); a directory or application grant is unchanged, and an older binary refuses only a website grant, which its grant and transcript folds skip as unreadable, so it neither honours nor lists a grant it cannot match; grant/created is log-only, so opening the session is unaffected
 browser/state 0->1 sha256:9304a1a91f51572591b29757092997ecaaaccb660fd7a5ad2aaad34eba86abea initial shape: one step (opened, closed or lost) of a session's browser with its provider, mode and version, log-only and ignorable, folded into browser.state so a resumed or forked session's first browser result says earlier pages and logins are gone (document-browser-computer.md §6.2, DH-D-MEDIA-5)
 workflow/run-start 1->1 sha256:32cb1c654b7f6c1e334815982bf610cc61e55f328ce5cc275441a36a1c529fd9 compatible: a run-start gained the optional jobId, the job a background run is owned by (omitempty, impl.md 52.10, DH-D-PTC-6), and background is true only with it; an older binary's decoder ignores the unknown field and folds the run as before, and a record without it is a foreground run
+search/request 0->1 sha256:e607766333de3087808668aeeddd2c9c10a417f6f9b07a345461651eb11dc405 initial shape: the log-only record of a model-backed search's auxiliary request, appended before it is sent; names the credential kind, never the credential (DH-D-CONNECT-11)

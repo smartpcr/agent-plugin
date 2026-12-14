@@ -7,12 +7,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image/png"
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
@@ -132,7 +135,13 @@ func newRigWith(t *testing.T, svc office.Service, lim office.ImageLimits) rig {
 // does not exist).
 func service(t *testing.T, path string, env []string, publish func(office.Status)) office.Service {
 	t.Helper()
-	e, err := soffice.New(soffice.Options{Config: soffice.Config{Path: path}, Env: subprocess.Env(env), Home: t.TempDir(), Locations: []string{}, Publish: publish,
+	return serviceWith(t, soffice.Config{Path: path}, env, publish)
+}
+
+// serviceWith is service with the engine's configuration.
+func serviceWith(t *testing.T, cfg soffice.Config, env []string, publish func(office.Status)) office.Service {
+	t.Helper()
+	e, err := soffice.New(soffice.Options{Config: cfg, Env: subprocess.Env(env), Home: t.TempDir(), Locations: []string{}, Publish: publish,
 		LookPath: func(string, subprocess.Env) (string, error) { return "", errors.New("not on PATH") },
 		Plan:     soffice.SandboxPlanner(&sandboxtest.Resolver{UnconfinedKinds: []string{soffice.HelperKind}}, nil, soffice.ConfinementOff)})
 	if err != nil {
@@ -327,10 +336,12 @@ func TestRenderReturnsPageImages(t *testing.T) {
 		route vocab.RouteID
 		want  herr.Reason
 	}{
-		"text model": {officetools.RenderIn{Input: "doc.pdf"}, "v/text", office.ReasonNoImageInput},
-		"range":      {officetools.RenderIn{Input: "doc.pdf", Range: "A1:B2"}, "v/eyes", office.ReasonInvalidRequest},
-		"dpi":        {officetools.RenderIn{Input: "doc.pdf", DPI: 601}, "v/eyes", office.ReasonInvalidRequest},
-		"pages":      {officetools.RenderIn{Input: "doc.pdf", Pages: "2-1"}, "v/eyes", office.ReasonInvalidRequest},
+		"text model":      {officetools.RenderIn{Input: "doc.pdf"}, "v/text", office.ReasonNoImageInput},
+		"range of a pdf":  {officetools.RenderIn{Input: "doc.pdf", Range: "A1:B2"}, "v/eyes", office.ReasonUnsupportedFormat},
+		"range and pages": {officetools.RenderIn{Input: "doc.pdf", Range: "A1:B2", Pages: "1"}, "v/eyes", office.ReasonInvalidRequest},
+		"range no cell":   {officetools.RenderIn{Input: "doc.pdf", Range: "Data!B0"}, "v/eyes", office.ReasonRange},
+		"dpi":             {officetools.RenderIn{Input: "doc.pdf", DPI: 601}, "v/eyes", office.ReasonInvalidRequest},
+		"pages":           {officetools.RenderIn{Input: "doc.pdf", Pages: "2-1"}, "v/eyes", office.ReasonInvalidRequest},
 	} {
 		if _, err := r.set.Render(t.Context(), c.in, run(c.route)); herr.Kind(err) != c.want {
 			t.Errorf("%s: office_render = %v, want %s", name, err, c.want)
@@ -448,3 +459,162 @@ func TestRenderReportsPagesSavedBeforeAFailure(t *testing.T) {
 		t.Fatalf("the first page: %v", err)
 	}
 }
+
+// workbook writes an xlsx with sheets Summary and Data at path.
+func workbook(t *testing.T, path string) {
+	t.Helper()
+	if err := os.WriteFile(path, fakesoffice.Workbook("", fakesoffice.Sheet{Name: "Summary"}, fakesoffice.Sheet{Name: "Data"}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// rangeRig is a rig over the fake LibreOffice, reprobed on every operation,
+// with office_render's limits lim and the workbook book.xlsx, and the fake's
+// record.
+func rangeRig(t *testing.T, lim office.ImageLimits) (rig, string) {
+	t.Helper()
+	fo := fakesoffice.Options{Record: filepath.Join(t.TempDir(), "record")}
+	r := newRigWith(t, serviceWith(t, soffice.Config{Path: fakesoffice.Build(t), ReprobeInterval: time.Nanosecond}, fo.Env(), nil), lim)
+	workbook(t, filepath.Join(r.ws, "book.xlsx"))
+	return r, fo.Record
+}
+
+// DH-T-MEDIA-16 through office_render: a range is one image attachment, the
+// one page of a PDF printed from a copy fit to one page, saved as rasterised,
+// and the workbook is unchanged. A missing sheet is office/range and starts no
+// soffice, not even the version probe: first, on an engine never probed, and
+// again once the last probe has expired.
+func TestRenderRangeIsOneImage(t *testing.T) {
+	r, record := rangeRig(t, office.ImageLimits{})
+	book := filepath.Join(r.ws, "book.xlsx")
+	before, _ := os.ReadFile(book)
+	missing := officetools.RenderIn{Input: "book.xlsx", Sheet: "Missing", Range: "A1:B2"}
+	if _, err := r.set.Render(t.Context(), missing, run("v/eyes")); herr.Kind(err) != office.ReasonRange {
+		t.Fatalf("missing sheet = %v, want %s", err, office.ReasonRange)
+	}
+	if recs := fakesoffice.Records(t, record); len(recs) != 0 {
+		t.Fatalf("a missing sheet started soffice: %q", recs)
+	}
+
+	c, err := r.set.Render(t.Context(), officetools.RenderIn{Input: "book.xlsx", Range: "Data!A1:Z200", SaveDir: "out"}, run("v/eyes"))
+	if err != nil {
+		t.Fatalf("office_render range = %v", err)
+	}
+	area := fakesoffice.RangeArea(1224, 1584)
+	label := fmt.Sprintf("Range Data!A1:Z200 (%dx%d)", area.Dx(), area.Dy())
+	if len(c.Parts) != 3 || c.Parts[2].Image == nil || !strings.HasPrefix(c.Parts[0].Text.Text, "Rendered range Data!A1:Z200 of ") ||
+		!strings.Contains(c.Parts[0].Text.Text, "book.xlsx as one image.") || !strings.HasPrefix(c.Parts[1].Text.Text, label) {
+		t.Fatalf("parts = %d: %q / %q, want %q", len(c.Parts), c.Parts[0].Text.Text, c.Parts[1].Text.Text, label)
+	}
+	saved, err := os.ReadFile(filepath.Join(r.ws, "out", "book-range-A1-Z200.png"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg, err := png.DecodeConfig(bytes.NewReader(saved)); err != nil || cfg.Width != area.Dx() || cfg.Height != area.Dy() {
+		t.Fatalf("saved image is %dx%d (%v), want the range alone, %v", cfg.Width, cfg.Height, err, area.Size())
+	}
+	recs := fakesoffice.Records(t, record)
+	if !slices.ContainsFunc(recs, func(l string) bool {
+		return strings.HasSuffix(l, " Data!$A$1:$Z$200 tab=1 sheet=1 visible=1 fit=1 pages=1")
+	}) ||
+		!slices.ContainsFunc(recs, func(l string) bool { return strings.HasPrefix(l, "page ") && strings.HasSuffix(l, " 1224x1584 range") }) {
+		t.Fatalf("records %q: the range was not printed alone on one page and rasterised", recs)
+	}
+	if after, _ := os.ReadFile(book); !bytes.Equal(after, before) {
+		t.Fatal("office_render changed the workbook")
+	}
+
+	// ReprobeInterval is a nanosecond: the probe of the render above has expired.
+	if _, err := r.set.Render(t.Context(), missing, run("v/eyes")); herr.Kind(err) != office.ReasonRange {
+		t.Fatalf("missing sheet after the probe expired = %v, want %s", err, office.ReasonRange)
+	}
+	if now := fakesoffice.Records(t, record); len(now) != len(recs) {
+		t.Fatalf("a missing sheet started soffice after the probe expired: %q", now[len(recs):])
+	}
+	if _, err := r.set.Render(t.Context(), officetools.RenderIn{Input: "book.xlsx", Range: "A1", Pages: "1"}, run("v/eyes")); herr.Kind(err) != office.ReasonInvalidRequest {
+		t.Fatalf("range and pages = %v, want %s", err, office.ReasonInvalidRequest)
+	}
+}
+
+// A range image is bounded like a page image, before it is drawn: over the
+// configured pixels, or over the byte limit as decoded RGBA even though its PNG
+// is small (a blank range compresses to a few kilobytes), is refused and no
+// page is exported.
+func TestRenderRangeKeepsToTheImageLimits(t *testing.T) {
+	for name, lim := range map[string]office.ImageLimits{
+		"pixels":        {MaxImagePixels: 1000},
+		"decoded bytes": {MaxImageBytes: 1 << 20},
+		"side":          {MaxImageDimension: 100},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r, record := rangeRig(t, lim)
+			if _, err := r.set.Render(t.Context(), officetools.RenderIn{Input: "book.xlsx", Range: "Data!A1:Z200"}, run("v/eyes")); herr.Kind(err) != office.ReasonOutputTooLarge {
+				t.Fatalf("office_render range over %+v = %v, want %s", lim, err, office.ReasonOutputTooLarge)
+			}
+			if n := exports(t, record); n != 0 {
+				t.Fatalf("%d range pages were exported over the limits", n)
+			}
+		})
+	}
+	if n := len(fakesoffice.RangeImage(1224, 1584)); n >= 1<<20 {
+		t.Fatalf("the range image is %d bytes as a PNG; the decoded-bytes case needs it under the limit", n)
+	}
+}
+
+// A range request that cannot be served is refused before LibreOffice starts:
+// a dpi out of bounds, a model without image input, a missing workbook, or no
+// office service.
+func TestRenderRangeRefusalsStartNoSoffice(t *testing.T) {
+	r, record := rangeRig(t, office.ImageLimits{})
+	for name, c := range map[string]struct {
+		in    officetools.RenderIn
+		route vocab.RouteID
+		want  herr.Reason
+	}{
+		"dpi":            {officetools.RenderIn{Input: "book.xlsx", Range: "Data!A1:B2", DPI: MaxDPIPlusOne}, "v/eyes", office.ReasonInvalidRequest},
+		"text model":     {officetools.RenderIn{Input: "book.xlsx", Range: "Data!A1:B2"}, "v/text", office.ReasonNoImageInput},
+		"missing source": {officetools.RenderIn{Input: "absent.xlsx", Range: "Data!A1:B2"}, "v/eyes", ""},
+	} {
+		_, err := r.set.Render(t.Context(), c.in, run(c.route))
+		if err == nil || (c.want != "" && herr.Kind(err) != c.want) {
+			t.Errorf("%s: err = %v, want %s", name, err, c.want)
+		}
+	}
+	if recs := fakesoffice.Records(t, record); len(recs) != 0 {
+		t.Fatalf("a refused range started soffice: %q", recs)
+	}
+	none := newRig(t, nil)
+	workbook(t, filepath.Join(none.ws, "book.xlsx"))
+	if _, err := none.set.Render(t.Context(), officetools.RenderIn{Input: "book.xlsx", Range: "Data!A1:B2"}, run("v/eyes")); err == nil {
+		t.Fatal("a range rendered with no office service")
+	}
+	if _, err := r.set.Render(t.Context(), officetools.RenderIn{Input: "book.xlsx", Range: "Data!A1:B2"}, htools.Run{}); herr.Kind(err) != office.ReasonNoImageInput {
+		t.Errorf("a range for a call with no step target = %v, want %s", err, office.ReasonNoImageInput)
+	}
+	cat, err := llm.NewCatalogue("v/eyes", llm.Entry{ID: "v/eyes", Route: "v", Model: "eyes", Wire: llm.WireOpenAIChat, DisplayName: "Eyes",
+		ContextWindow: 1000, Images: llm.ImageBudget{MaxImages: 8, MaxBytes: 1 << 20, MaxEdge: 2048}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	storeless := officetools.New(officetools.Options{Catalogue: func() *llm.Catalogue { return cat }})
+	if _, err := storeless.Render(t.Context(), officetools.RenderIn{Input: "book.xlsx", Range: "Data!A1:B2"}, run("v/eyes")); herr.Kind(err) != office.ReasonNoImageInput {
+		t.Errorf("a range with no attachment store = %v, want %s", err, office.ReasonNoImageInput)
+	}
+	if it := officetools.Item(); it.Name != officetools.Name || it.Component == nil {
+		t.Errorf("catalogue item = %+v", it)
+	}
+	for _, d := range r.set.Declarations() {
+		if d.Name() != officetools.RenderName {
+			continue
+		}
+		if o := d.Classify(json.RawMessage(`{"input":"book.xlsx","range":"A1:B2"}`)); !o.IsFree() {
+			t.Errorf("a range render without save_dir is %+v, want free", o)
+		}
+		if o := d.Classify(json.RawMessage(`{"input":"book.xlsx","range":"A1:B2","save_dir":"out"}`)); !slices.Equal(o.WriteKeys(), htools.Writes("out").WriteKeys()) {
+			t.Errorf("a range render saving to out writes %q", o.WriteKeys())
+		}
+	}
+}
+
+// MaxDPIPlusOne is just over office_render's dpi bound.
+const MaxDPIPlusOne = officetools.MaxDPI + 1
