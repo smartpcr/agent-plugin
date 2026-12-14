@@ -99,6 +99,7 @@ func readFile(t *testing.T, path string) string {
 	t.Helper()
 	data, err := os.ReadFile(path)
 	for i := 0; i < 100 && runtime.GOOS == "windows" && errors.Is(err, syscall.Errno(32)); i++ {
+		//lint:ignore nosleep a real NTFS sharing violation from writeAtomic's rename on another goroutine; no virtual clock or signal ends it, so the bounded 10 ms backoff of P-68 waits on the wall clock
 		time.Sleep(10 * time.Millisecond)
 		data, err = os.ReadFile(path)
 	}
