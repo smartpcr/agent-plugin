@@ -70,10 +70,13 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   `testkit/vendorsearch` fake, stamping the session log's appends and the fake's requests from one
   sequence. They render a workbook range with `office_render` on `testkit/fakesoffice`, and compare
   `tsgen`'s output for the schema at HEAD with `src/harness/clients/typescript/`. The last two scenarios
-  fetch the stage PR's head and `origin/main` with `git`. They run `GOWORK=off go -C tools/harness-trace
-  test ./...` and the `allevents` package on the final evidence commit in a temporary worktree, so give
-  the suite `-timeout 30m`. Then they check the lane records against P-38 and P-57. Each scenario passes
-  only when its trace names every feature step in order, each `-> done.`.
+  read Stage 2.7, the stage's Lane Proof (P-72): they fetch `origin/main`, PR #714's head and Stage 2.7's
+  merged PR head with `git`, and derive its final evidence commit E from the lane records its squash adds.
+  They run `GOWORK=off go -C tools/harness-trace test ./...` and the `allevents` package on E in a
+  temporary worktree, so give the suite `-timeout 30m`. Then they read the PR's *Stage 2.4 lane proof
+  (P-72)* block with `gh pr view` and check the commits after E and each lane's latest complete run of E
+  against P-57 and P-71 (5). Until Stage 2.7 merges, both scenarios fail at its fetch step. Each scenario
+  passes only when its trace names every feature step in order, each `-> done.`.
 - `testdata/` holds the suites' fixtures.
 
 Each later stage adds its `<feature>.feature` and `<feature>_test.go` pair here. No other file declares a

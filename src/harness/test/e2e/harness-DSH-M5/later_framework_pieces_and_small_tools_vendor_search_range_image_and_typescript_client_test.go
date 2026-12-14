@@ -7,8 +7,9 @@ package e2e
 // answers (DH-D-CONNECT-11, C170), office_render renders a worksheet range as
 // one image after checking it before soffice starts (DH-D-MEDIA-7, C171), the
 // TypeScript client is generated from the protocol schema and checked in
-// (DH-D-SDK-11, C172), and the stage's integrated head and lane records hold
-// P-38 and P-57. Every service is started by the test: the vendor search is
+// (DH-D-SDK-11, C172), and the integrated head and the lane records of Stage
+// 2.7, its Lane Proof stage, hold P-57, P-71 (5) and P-72. Every service is
+// started by the test: the vendor search is
 // the testkit/vendorsearch httptest fake on loopback, soffice is the fake
 // program built into a temp directory, tsgen is the real command built from
 // the module, and the git scenarios run the real git and go on this clone.
@@ -81,8 +82,8 @@ const (
 	vsrFeature = "later_framework_pieces_and_small_tools_vendor_search_range_image_and_typescript_client.feature"
 	// vsrKey is a dummy vendor API key; only the fake accepts it.
 	vsrKey = "sk-vsr-e2e-dummy-4711"
-	// vsrImpl is the subject of the stage's squash merge on main.
-	vsrImpl = `^\[impl\] Vendor Search Range Image and TypeScript Client \(#(\d+)\)$`
+	// vsrS is the subject of Stage 3.12's squash S on main (P-72 (1)).
+	vsrS    = "[impl] Operator Test Gate Commit on Main"
 	vsrRuns = "docs/stories/harness-DSH-M1/evidence/runs"
 	// vsrMerger is Forge's merger identity (P-57).
 	vsrMerger  = "forge-merger@local"
@@ -96,14 +97,6 @@ const (
 // vsrMarks are the planned marks the integrated head must not hold (Stage 2.4,
 // P-38 (1)): main removed the last three, 49.12 removes the first.
 var vsrMarks = []string{"web.web-search-deepseek.", "lsp.", "browser-use.", "computer-use."}
-
-// vsrRecord names the lane records a lane-records commit adds (P-44 (7)).
-var vsrRecord = []*regexp.Regexp{
-	regexp.MustCompile(`^(win|wsl)-[0-9a-f]{7}-\d{8}T\d{4}Z(-rehearse)?\.txt$`),
-	regexp.MustCompile(`^lanerun-(win|wsl)-[0-9a-f]{7}-\d{8}T\d{4}Z(-inner)?\.txt$`),
-	regexp.MustCompile(`^class-(win|wsl)-[0-9a-f]{7}-\d{8}T\d{4}Z-a\d+\.txt$`),
-	regexp.MustCompile(`^diag-(win|wsl)-[0-9a-f]{7}-\d{8}T\d{4}Z-`),
-}
 
 // vsrSuite is what TestE2E builds before godog runs: the helpers call
 // t.Fatalf, so they cannot run inside a step.
@@ -229,25 +222,22 @@ type vsrState struct {
 	genRoot   string
 	generated map[string][]byte
 
-	// git
-	pr       int
-	squash   string
-	base     string
-	head     string
-	main     string
-	fec      string
-	fecWhy   string
-	merge    string
-	wt       string
-	trace    vsrRun
-	events   vsrRun
-	records  string
-	recNames []string
-	recFEC   string
-	after    []string
-	mtOut    string
-	mtSquash string
-	mtExit   int
+	// git: Stage 2.4's PR, Stage 2.7's proof PR, its E and Stage 3.12's S
+	pr          int
+	squash      string
+	head        string
+	main        string
+	proof       int
+	proofSquash string
+	proofHead   string
+	fec         string
+	sCommit     string
+	wt          string
+	trace       vsrRun
+	events      vsrRun
+	block       string
+	after       []string
+	runs        map[string]*vsrRec
 }
 
 type vsrRun struct {
@@ -926,36 +916,6 @@ func (s *vsrState) gitPreflight() error {
 	return nil
 }
 
-func (s *vsrState) prFetched() error {
-	subjects, err := vsrGit(vsrSuite.repo, "log", "--format=%H %s", "HEAD")
-	if err != nil {
-		return err
-	}
-	re := regexp.MustCompile(vsrImpl)
-	for _, l := range strings.Split(subjects, "\n") {
-		sha, subj, _ := strings.Cut(strings.TrimSpace(l), " ")
-		if m := re.FindStringSubmatch(subj); m != nil {
-			s.pr, _ = strconv.Atoi(m[1])
-			s.squash = sha
-			break
-		}
-	}
-	if s.pr == 0 {
-		return fmt.Errorf("no commit of HEAD's history is %q: the stage's PR is not on this branch", vsrImpl)
-	}
-	if s.base, err = vsrRev(s.squash + "^1"); err != nil {
-		return err
-	}
-	if _, err := vsrGit(vsrSuite.repo, "fetch", "--no-tags", "--quiet", "origin", fmt.Sprintf("refs/pull/%d/head", s.pr)); err != nil {
-		return err
-	}
-	if s.head, err = vsrRev("FETCH_HEAD"); err != nil {
-		return err
-	}
-	fmt.Printf("    | PR #%d head %s (squashed to %s)\n", s.pr, s.head[:12], s.squash[:12])
-	return nil
-}
-
 func (s *vsrState) mainFetched(cmd string) error {
 	args := strings.Fields(cmd)
 	if len(args) != 4 || args[0] != "git" || args[1] != "fetch" {
@@ -972,95 +932,178 @@ func (s *vsrState) mainFetched(cmd string) error {
 	return nil
 }
 
-// chain is the PR's first-parent history from rev, newest first, down to the
-// main commit the stage was squashed onto.
-func (s *vsrState) chain(rev string) ([]string, error) {
-	out, err := vsrGit(vsrSuite.repo, "rev-list", "--first-parent", rev, "^"+s.base)
-	return strings.Fields(out), err
-}
-
-// recordsCommit is the latest commit of the PR's first-parent history that adds
-// a lane record itself (one parent), and the records it adds; "" when none.
-func (s *vsrState) recordsCommit() error {
-	commits, err := s.chain(s.head)
+// squashTree resolves Stage 2.4's squash commit on origin/main, fetches its
+// PR head and checks that the squash's tree is the head's (P-72 facts).
+func (s *vsrState) squashTree(short string, pr int, head string) error {
+	sq, err := vsrRev(short + "^{commit}")
+	if err != nil || sq == "" {
+		return fmt.Errorf("%s resolves to no commit in this clone: %v", short, err)
+	}
+	if !vsrAncestor(sq, s.main) {
+		return fmt.Errorf("%s is not on origin/main %s", sq[:12], s.main[:12])
+	}
+	subj, err := vsrGit(vsrSuite.repo, "log", "-1", "--format=%s", sq)
 	if err != nil {
 		return err
 	}
-	for _, c := range commits {
-		if len(vsrParents(c)) != 1 {
-			continue
-		}
-		out, err := vsrGit(vsrSuite.repo, "diff-tree", "--no-commit-id", "--name-status", "-r", c)
-		if err != nil {
-			return err
-		}
-		var recs []string
-		for _, l := range strings.Split(strings.TrimSpace(out), "\n") {
-			st, p, _ := strings.Cut(l, "\t")
-			if st == "A" && vsrIsRecord(p) {
-				recs = append(recs, p)
-			}
-		}
-		if len(recs) > 0 {
-			s.records, s.recNames = c, recs
-			return nil
-		}
+	if want := fmt.Sprintf(" (#%d)", pr); !strings.HasPrefix(subj, "[impl] ") || !strings.HasSuffix(strings.TrimSpace(subj), want) {
+		return fmt.Errorf("%s is %q, not the squash of PR #%d", sq[:12], strings.TrimSpace(subj), pr)
 	}
+	if _, err := vsrGit(vsrSuite.repo, "fetch", "--no-tags", "--quiet", "origin", fmt.Sprintf("refs/pull/%d/head", pr)); err != nil {
+		return err
+	}
+	h, err := vsrRev("FETCH_HEAD")
+	if err != nil {
+		return err
+	}
+	if !strings.HasPrefix(h, head) {
+		return fmt.Errorf("PR #%d's head is %s, the step names %s", pr, h[:12], head)
+	}
+	sqTree, err := vsrRev(sq + "^{tree}")
+	if err != nil {
+		return err
+	}
+	hTree, err := vsrRev(h + "^{tree}")
+	if err != nil {
+		return err
+	}
+	if sqTree != hTree {
+		return fmt.Errorf("the squash %s has the tree %s, its PR head %s the tree %s", sq[:12], sqTree[:12], h[:12], hTree[:12])
+	}
+	s.pr, s.squash, s.head = pr, sq, h
+	fmt.Printf("    | PR #%d: squash %s and head %s share the tree %s\n", pr, sq[:12], h[:12], sqTree[:12])
 	return nil
 }
 
-func vsrIsRecord(p string) bool {
-	if path.Dir(p) != vsrRuns {
-		return false
-	}
-	return slices.ContainsFunc(vsrRecord, func(re *regexp.Regexp) bool { return re.MatchString(path.Base(p)) })
-}
-
-// recordedCommit is the commit the records name ("commit: <sha>").
-func (s *vsrState) recordedCommit() (string, error) {
-	re := regexp.MustCompile(`(?m)^commit: ([0-9a-f]{40})\r?$`)
-	seen := map[string]bool{}
-	for _, p := range s.recNames {
-		b, err := vsrGitBytes(vsrSuite.repo, "show", s.records+":"+p)
-		if err != nil {
-			return "", err
-		}
-		if m := re.FindSubmatch(b); m != nil {
-			seen[string(m[1])] = true
-		}
-	}
-	if len(seen) != 1 {
-		return "", fmt.Errorf("the records of %s name %d commits, want one: %v", s.records[:12], len(seen), seen)
-	}
-	for c := range seen {
-		return c, nil
-	}
-	return "", nil
-}
-
-// finalEvidence is the commit the latest lane records name or, while the PR
-// holds none, its head: the head that holds the merge and its fix (P-38 (4)).
-func (s *vsrState) finalEvidence() error {
-	if err := s.recordsCommit(); err != nil {
+// headIntegrates checks that Stage 2.4's PR head is Forge's clean two-parent
+// merge of origin/main (P-57) holding the stated resolution (P-38 (1)).
+func (s *vsrState) headIntegrates() error {
+	if err := s.cleanForgeMerge(s.head); err != nil {
 		return err
 	}
-	if s.records != "" {
-		c, err := s.recordedCommit()
-		if err != nil {
-			return err
-		}
-		s.fec, s.fecWhy = c, "named by the lane records of "+s.records[:12]
-	} else {
-		s.fec, s.fecWhy = s.head, "the PR head: it holds no lane-records commit"
+	if err := s.resolution(s.head, s.head); err != nil {
+		return fmt.Errorf("PR #%d's head %s: %w", s.pr, s.head[:12], err)
 	}
-	fmt.Printf("    | final evidence commit %s (%s)\n", s.fec[:12], s.fecWhy)
+	fmt.Printf("    | %s by %s, parents %v\n", s.head[:12], vsrAuthor(s.head), vsrShort(vsrParents(s.head)))
+	return nil
+}
+
+// vsrStageS is Stage 3.12's squash commit S on origin/main, "" while it has
+// not merged (P-72 (1)).
+func (s *vsrState) vsrStageS() (string, error) {
+	out, err := vsrGit(vsrSuite.repo, "log", s.main, "--format=%H", "--fixed-strings", "--grep", vsrS)
+	if err != nil {
+		return "", err
+	}
+	f := strings.Fields(out)
+	if len(f) != 1 {
+		if len(f) > 1 {
+			return "", fmt.Errorf("origin/main holds %d commits matching %q, want one", len(f), vsrS)
+		}
+		return "", nil
+	}
+	return f[0], nil
+}
+
+// proofFetched finds Stage 2.7's squash on origin/main by its subject and
+// fetches its PR head (P-72 (4)).
+func (s *vsrState) proofFetched(title string) error {
+	re := regexp.MustCompile(`^\[impl\] ` + regexp.QuoteMeta(title) + ` \(#(\d+)\)$`)
+	out, err := vsrGit(vsrSuite.repo, "log", "--first-parent", "--format=%H %s", s.main)
+	if err != nil {
+		return err
+	}
+	for _, l := range strings.Split(out, "\n") {
+		sha, subj, _ := strings.Cut(strings.TrimSpace(l), " ")
+		if m := re.FindStringSubmatch(subj); m != nil {
+			s.proof, _ = strconv.Atoi(m[1])
+			s.proofSquash = sha
+			break
+		}
+	}
+	if s.proof == 0 {
+		return s.proofMissing(title)
+	}
+	if _, err := vsrGit(vsrSuite.repo, "fetch", "--no-tags", "--quiet", "origin", fmt.Sprintf("refs/pull/%d/head", s.proof)); err != nil {
+		return err
+	}
+	if s.proofHead, err = vsrRev("FETCH_HEAD"); err != nil {
+		return err
+	}
+	fmt.Printf("    | Stage 2.7: PR #%d, squash %s, head %s\n", s.proof, s.proofSquash[:12], s.proofHead[:12])
+	return nil
+}
+
+func (s *vsrState) proofMissing(title string) error {
+	open := "gh found no PR with that title"
+	c := exec.Command("gh", "pr", "list", "--state", "all", "--search", title+" in:title", "--json", "number,state", "--jq", `.[] | "#\(.number) \(.state)"`)
+	c.Dir = vsrSuite.repo
+	if b, err := c.Output(); err != nil {
+		open = "gh pr list failed: " + err.Error()
+	} else if l := strings.Fields(strings.TrimSpace(string(b))); len(l) > 0 {
+		open = "gh lists " + strings.Join(l, " ")
+	}
+	waits := "Stage 3.12 has not merged either: no commit of origin/main has the subject " + strconv.Quote(vsrS)
+	if sc, err := s.vsrStageS(); err != nil {
+		return err
+	} else if sc != "" {
+		waits = "Stage 3.12 merged as " + sc[:12]
+	}
+	return fmt.Errorf("Stage 2.7 %q (P-72) has not merged: no first-parent commit of origin/main %s is \"[impl] %s (#<n>)\" (%s). Stage 2.7 depends on Stage 3.12 (%s). Stage 2.4's e2e reads Stage 2.7's final evidence commit and lane records (P-72 (4)), so the stage stays open until Stage 2.7 merges", title, s.main[:12], title, open, waits)
+}
+
+// vsrGate names a P-1 gate record: lane, E's sha7 and the UTC stamp.
+var vsrGate = regexp.MustCompile(`^(win|wsl)-([0-9a-f]{7})-(\d{8}T\d{4}Z)\.txt$`)
+
+// evidence is E: the commit the newest gate record Stage 2.7's squash adds
+// names. E is on the proof PR's first-parent chain and holds Stage 2.4's
+// squash (P-72 (3)).
+func (s *vsrState) evidence(short string) error {
+	sq, err := vsrRev(short + "^{commit}")
+	if err != nil || sq != s.squash {
+		return fmt.Errorf("%s is not Stage 2.4's squash %s: %v", short, s.squash, err)
+	}
+	out, err := vsrGit(vsrSuite.repo, "diff", "--name-only", "--diff-filter=A", s.proofSquash+"^1", s.proofSquash, "--", vsrRuns+"/")
+	if err != nil {
+		return err
+	}
+	var newest, stamp string
+	for _, p := range strings.Fields(out) {
+		m := vsrGate.FindStringSubmatch(path.Base(p))
+		if path.Dir(p) != vsrRuns || m == nil {
+			continue
+		}
+		if m[3] > stamp {
+			newest, stamp = p, m[3]
+		}
+	}
+	if newest == "" {
+		return fmt.Errorf("Stage 2.7's squash %s adds no gate record under %s", s.proofSquash[:12], vsrRuns)
+	}
+	b, err := vsrGitBytes(vsrSuite.repo, "show", s.proofSquash+":"+newest)
+	if err != nil {
+		return err
+	}
+	r := vsrParseRec(path.Base(newest), b)
+	if len(r.commit) != 40 || !strings.HasPrefix(r.commit, vsrGate.FindStringSubmatch(r.name)[2]) {
+		return fmt.Errorf("%s names the commit %q, not the commit of its file name", r.name, r.commit)
+	}
+	fp, err := vsrGit(vsrSuite.repo, "rev-list", "--first-parent", s.proofHead)
+	if err != nil {
+		return err
+	}
+	if !slices.Contains(strings.Fields(fp), r.commit) {
+		return fmt.Errorf("%s names %s, which is not on PR #%d's first-parent chain", r.name, r.commit[:12], s.proof)
+	}
+	if !vsrAncestor(sq, r.commit) {
+		return fmt.Errorf("E %s does not hold %s: git merge-base --is-ancestor exits non-zero", r.commit[:12], sq[:12])
+	}
+	s.fec = r.commit
+	fmt.Printf("    | E %s, named by %s\n", s.fec[:12], r.name)
 	return nil
 }
 
 func (s *vsrState) fecWorktree() error {
-	if err := s.finalEvidence(); err != nil {
-		return err
-	}
 	wt := filepath.Join(os.TempDir(), "vsr-fec-"+s.fec[:12])
 	vsrRemoveWorktree(wt)
 	if _, err := vsrGit(vsrSuite.repo, "-c", "core.longpaths=true", "worktree", "add", "--detach", wt, s.fec); err != nil {
@@ -1074,43 +1117,6 @@ func vsrRemoveWorktree(wt string) {
 	_, _ = vsrGit(vsrSuite.repo, "worktree", "remove", "--force", wt)
 	_ = os.RemoveAll(wt)
 	_, _ = vsrGit(vsrSuite.repo, "worktree", "prune")
-}
-
-// integration is the latest two-parent merge of origin/main in rev's
-// first-parent history that holds the stated resolution; byForge requires
-// Forge's merger as its author (P-38 (3)).
-func (s *vsrState) integration(rev string, byForge bool) (string, error) {
-	commits, err := s.chain(rev)
-	if err != nil {
-		return "", err
-	}
-	var tried []string
-	for _, c := range commits {
-		ps := vsrParents(c)
-		if len(ps) != 2 || !vsrAncestor(ps[1], s.main) {
-			continue
-		}
-		if byForge && vsrAuthor(c) != vsrMerger {
-			tried = append(tried, c[:12]+": author "+vsrAuthor(c))
-			continue
-		}
-		if err := s.resolution(c, c); err != nil {
-			tried = append(tried, c[:12]+": "+err.Error())
-			continue
-		}
-		return c, nil
-	}
-	return "", fmt.Errorf("%s descends from no two-parent merge of origin/main holding the stated resolution; merges tried: %q", rev[:12], tried)
-}
-
-func (s *vsrState) holdsMerge() error {
-	m, err := s.integration(s.fec, false)
-	if err != nil {
-		return err
-	}
-	s.merge = m
-	fmt.Printf("    | integration merge %s by %s, parents %v\n", m[:12], vsrAuthor(m), vsrShort(vsrParents(m)))
-	return nil
 }
 
 // resolution checks the stated resolution (Stage 2.4, P-38 (1)) at rev against
@@ -1214,13 +1220,6 @@ func (s *vsrState) goRun(cmd string) error {
 	if len(f) < 4 || f[0] != "go" || f[1] != "-C" {
 		return fmt.Errorf("the step names %q, not a go -C command", cmd)
 	}
-	// The repository's go.work lists only src/go, src/sdk and src/harness, so
-	// tools/harness-trace runs on its own go.mod: GOWORK=off, as CI's
-	// harness-trace job runs it (.github/workflows/ci.yml). Every command here
-	// runs on its own go.mod; src/harness's runs that way already.
-	if !slices.Contains(env, "GOWORK=off") {
-		env = append(env, "GOWORK=off")
-	}
 	args := append([]string{"-C", filepath.Join(s.wt, filepath.FromSlash(f[2]))}, f[3:]...)
 	c := exec.CommandContext(s.ctx, "go", args...)
 	c.Env = append(os.Environ(), env...)
@@ -1249,8 +1248,8 @@ func (s *vsrState) bothPass() error {
 		r    vsrRun
 		pkg  string
 	}{
-		{"go -C tools/harness-trace test ./...", s.trace, "github.com/smartpcr/agent-plugin/tools/harness-trace"},
-		{"go -C src/harness test -count=1 ./internal/session/store/allevents", s.events, "github.com/smartpcr/agent-plugin/src/harness/internal/session/store/allevents"},
+		{"GOWORK=off go -C tools/harness-trace test ./...", s.trace, "github.com/smartpcr/agent-plugin/tools/harness-trace"},
+		{"GOWORK=off go -C src/harness test -count=1 ./internal/session/store/allevents", s.events, "github.com/smartpcr/agent-plugin/src/harness/internal/session/store/allevents"},
 	} {
 		if c.r.exit != 0 {
 			return fmt.Errorf("%s exited %d:\n%s", c.name, c.r.exit, vsrTail(c.r.out, 40))
@@ -1276,182 +1275,266 @@ func (s *vsrState) notesHold(started, request string) error {
 	if started != "subagent/started" || request != "search/request" {
 		return fmt.Errorf("the step names %q and %q", started, request)
 	}
-	return s.notesAt(s.fec, s.merge)
+	return s.notesAt(s.fec, s.head)
 }
 
-func (s *vsrState) afterRecordsChecked() error {
-	if err := s.recordsCommit(); err != nil {
-		return err
-	}
-	if s.records == "" {
-		fmt.Printf("    | PR #%d (head %s) holds no lane-records commit\n", s.pr, s.head[:12])
-		return nil
-	}
-	out, err := vsrGit(vsrSuite.repo, "rev-list", "--first-parent", s.head, "^"+s.records)
+// blockRead reads the named block of Stage 2.7's PR description: from the line
+// naming it to the next heading or block title.
+func (s *vsrState) blockRead(name string) error {
+	c := exec.Command("gh", "pr", "view", strconv.Itoa(s.proof), "--json", "body", "--jq", ".body")
+	c.Dir = vsrSuite.repo
+	var stderr bytes.Buffer
+	c.Stderr = &stderr
+	b, err := c.Output()
 	if err != nil {
-		return err
+		return fmt.Errorf("gh pr view %d: %v: %s", s.proof, err, strings.TrimSpace(stderr.String()))
 	}
-	s.after = strings.Fields(out)
-	fmt.Printf("    | lane-records commit %s adds %d records; %d commits after it\n", s.records[:12], len(s.recNames), len(s.after))
+	lines := strings.Split(strings.ReplaceAll(string(b), "\r\n", "\n"), "\n")
+	start := slices.IndexFunc(lines, func(l string) bool { return strings.Contains(l, name) })
+	if start < 0 {
+		return fmt.Errorf("PR #%d's description has no %q block", s.proof, name)
+	}
+	title := regexp.MustCompile(`^(#+\s|\*[^*].*\*\s*$|\*\*.*\*\*\s*$)`)
+	end := len(lines)
+	for i := start + 1; i < len(lines); i++ {
+		if title.MatchString(strings.TrimSpace(lines[i])) {
+			end = i
+			break
+		}
+	}
+	s.block = strings.Join(lines[start:end], "\n")
+	fmt.Printf("    | PR #%d: the %q block has %d lines\n", s.proof, name, end-start)
 	return nil
 }
 
-func (s *vsrState) mergeTree(cmd string) error {
-	if !strings.HasPrefix(cmd, "git merge-tree --write-tree --name-only origin/main ") {
-		return fmt.Errorf("the step names %q", cmd)
+// vsrRec is one gate record's parsed header and trailer.
+type vsrRec struct {
+	name, commit, tree string
+	exit               int
+	hasExit, ended     bool
+	trailer, sum       string
+	lines              []string
+}
+
+func vsrParseRec(name string, data []byte) *vsrRec {
+	r := &vsrRec{name: name, exit: -1}
+	body := bytes.TrimSuffix(data, []byte("\n"))
+	i := bytes.LastIndexByte(body, '\n')
+	if h, ok := strings.CutPrefix(string(body[i+1:]), "sha256: "); ok {
+		sum := sha256.Sum256(data[:i+1])
+		r.trailer, r.sum = h, fmt.Sprintf("%x", sum)
+		body = body[:i+1]
 	}
-	out, code, err := vsrGitExit(vsrSuite.repo, "merge-tree", "--write-tree", "--name-only", s.main, s.head)
+	r.lines = strings.Split(strings.ReplaceAll(string(body), "\r\n", "\n"), "\n")
+	for _, l := range r.lines {
+		if v, ok := strings.CutPrefix(l, "commit: "); ok && r.commit == "" {
+			r.commit = strings.TrimSpace(v)
+		}
+		if v, ok := strings.CutPrefix(l, "tree: "); ok && r.tree == "" {
+			r.tree = strings.TrimSpace(v)
+		}
+		if l == "--- end of output ---" {
+			r.ended = true
+		}
+		if v, ok := strings.CutPrefix(l, "exit: "); ok {
+			if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil {
+				r.exit, r.hasExit = n, true
+			}
+		}
+	}
+	return r
+}
+
+// complete is a run that ended: its output closed and its exit recorded.
+func (r *vsrRec) complete() bool { return r.ended && r.hasExit }
+
+// proven is the record's own proof: E's full hash, a clean tree, every gate
+// passed, exit 0 and a sealed trailer.
+func (r *vsrRec) proven(e string) error {
+	switch {
+	case r.commit != e:
+		return fmt.Errorf("%s names the commit %q, not E %s", r.name, r.commit, e)
+	case !strings.HasPrefix(r.tree, "clean"):
+		return fmt.Errorf("%s has the tree line %q, not clean", r.name, r.tree)
+	case r.exit != 0:
+		return fmt.Errorf("%s exited %d", r.name, r.exit)
+	case r.trailer == "" || r.trailer != r.sum:
+		return fmt.Errorf("%s: sha256 trailer %q, the preceding bytes hash to %s", r.name, r.trailer, r.sum)
+	}
+	passed := false
+	for _, l := range r.lines {
+		if strings.HasPrefix(l, "harness-gate: FAILED") || strings.HasPrefix(l, "harness-gate: FAIL ") {
+			return fmt.Errorf("%s: %q", r.name, l)
+		}
+		if strings.HasPrefix(l, "harness-gate: PASSED all ") {
+			passed = true
+		}
+	}
+	if !passed {
+		return fmt.Errorf("%s has no \"harness-gate: PASSED all\" line", r.name)
+	}
+	return nil
+}
+
+// afterAndRuns reads the commits after E on the proof PR's first-parent chain
+// and, per lane, the newest complete gate record of E at the PR head.
+func (s *vsrState) afterAndRuns() error {
+	fp, err := vsrGit(vsrSuite.repo, "rev-list", "--first-parent", s.proofHead)
 	if err != nil {
 		return err
 	}
-	s.mtOut, s.mtExit = out, code
-	fmt.Printf("    | merge-tree exit %d\n", code)
-	if code == 0 {
-		return nil
+	chain := strings.Fields(fp)
+	i := slices.Index(chain, s.fec)
+	if i < 0 {
+		return fmt.Errorf("E %s is not on PR #%d's first-parent chain", s.fec[:12], s.proof)
 	}
-	files := vsrConflicted(out)
-	for _, f := range files {
-		fmt.Printf("    | conflicted: %s\n", f)
-	}
-	// Diagnosis only: P-38 (6) lets Forge squash while the PR head merges
-	// cleanly into main; this shows whether it did, and which later main
-	// commits conflict with the head. The step after still asserts the
-	// fresh origin/main.
-	at, atCode, err := vsrGitExit(vsrSuite.repo, "merge-tree", "--write-tree", "--name-only", s.base, s.head)
+	s.after = chain[:i]
+	ls, err := vsrGit(vsrSuite.repo, "ls-tree", "-r", "--name-only", s.proofHead, "--", vsrRuns+"/")
 	if err != nil {
 		return err
 	}
-	tree, err := vsrRev(s.squash + "^{tree}")
-	if err != nil {
-		return err
-	}
-	atTree, _, _ := strings.Cut(strings.TrimSpace(at), "\n")
-	s.mtSquash = fmt.Sprintf("at the squash (main %s) the merge exited %d, tree %s, the squash's tree %s", s.base[:12], atCode, atTree, tree)
-	fmt.Printf("    | %s\n", s.mtSquash)
-	if len(files) > 0 {
-		later, err := vsrGit(vsrSuite.repo, append([]string{"log", "--format=%h %s", s.squash + ".." + s.main, "--"}, files...)...)
+	s.runs = map[string]*vsrRec{}
+	stamps := map[string]string{}
+	for _, p := range strings.Fields(ls) {
+		m := vsrGate.FindStringSubmatch(path.Base(p))
+		if path.Dir(p) != vsrRuns || m == nil || m[2] != s.fec[:7] {
+			continue
+		}
+		b, err := vsrGitBytes(vsrSuite.repo, "show", s.proofHead+":"+p)
 		if err != nil {
 			return err
 		}
-		for _, l := range strings.Split(strings.TrimSpace(later), "\n") {
-			fmt.Printf("    | main after the squash: %s\n", l)
+		r := vsrParseRec(m[0], b)
+		if r.complete() && m[3] > stamps[m[1]] {
+			s.runs[m[1]], stamps[m[1]] = r, m[3]
+		}
+	}
+	fmt.Printf("    | %d commits after E; latest complete runs of E: win %q, wsl %q\n", len(s.after), stamps["win"], stamps["wsl"])
+	return nil
+}
+
+func (s *vsrState) blockNames(pr int, squash, head string) error {
+	sc, err := s.vsrStageS()
+	if err != nil {
+		return err
+	}
+	if sc == "" {
+		return fmt.Errorf("Stage 3.12's squash S (%q) is not on origin/main %s", vsrS, s.main[:12])
+	}
+	s.sCommit = sc
+	for _, want := range []struct{ what, text string }{
+		{"the PR", fmt.Sprintf("#%d", pr)},
+		{"Stage 2.4's squash", squash},
+		{"its PR head", head},
+		{"S", sc[:7]},
+		{"E", s.fec[:7]},
+	} {
+		if !strings.Contains(s.block, want.text) {
+			return fmt.Errorf("the block does not name %s %s:\n%s", want.what, want.text, s.block)
 		}
 	}
 	return nil
 }
 
-// vsrConflicted is the file list of git merge-tree --name-only: the lines
-// after the tree, up to the blank line before the messages.
-func vsrConflicted(out string) []string {
-	lines := strings.Split(strings.ReplaceAll(out, "\r\n", "\n"), "\n")
-	var files []string
-	for _, l := range lines[1:] {
-		if l == "" {
-			break
+func (s *vsrState) ancestry(cmds ...string) error {
+	name := map[string]string{"S": s.sCommit, "E": s.fec}
+	for _, cmd := range cmds {
+		f := strings.Fields(cmd)
+		if len(f) != 5 {
+			return fmt.Errorf("the step names %q", cmd)
 		}
-		files = append(files, l)
+		var revs []string
+		for _, a := range f[3:] {
+			r := name[a]
+			if r == "" {
+				var err error
+				if r, err = vsrRev(a + "^{commit}"); err != nil || r == "" {
+					return fmt.Errorf("%s resolves to no commit: %v", a, err)
+				}
+			}
+			revs = append(revs, r)
+		}
+		_, code, err := vsrGitExit(vsrSuite.repo, "merge-base", "--is-ancestor", revs[0], revs[1])
+		if err != nil {
+			return err
+		}
+		fmt.Printf("    | %s: exit %d\n", cmd, code)
+		if code != 0 {
+			return fmt.Errorf("%s (%s, %s) exited %d", cmd, revs[0][:12], revs[1][:12], code)
+		}
 	}
-	return files
+	return nil
 }
 
-// mainRecords counts the lane records on origin/main that name a commit of
-// the PR's first-parent history by its sha7.
-func (s *vsrState) mainRecords() (int, int, error) {
-	commits, err := s.chain(s.head)
-	if err != nil {
-		return 0, 0, err
-	}
-	out, err := vsrGit(vsrSuite.repo, "ls-tree", "-r", "--name-only", s.main, "--", vsrRuns+"/")
-	if err != nil {
-		return 0, 0, err
-	}
-	n := 0
-	for _, p := range strings.Fields(out) {
-		if !vsrIsRecord(p) {
+// afterChecked is P-72 (3): every commit after E is a clean Forge merge of
+// main (P-57) or a refusal or record commit of E (P-71 (5)).
+func (s *vsrState) afterChecked() error {
+	for _, c := range s.after {
+		if len(vsrParents(c)) == 2 {
+			if err := s.cleanForgeMerge(c); err != nil {
+				return fmt.Errorf("after E: %w", err)
+			}
 			continue
 		}
-		if slices.ContainsFunc(commits, func(c string) bool { return strings.Contains(path.Base(p), "-"+c[:7]+"-") }) {
-			n++
-		}
-	}
-	return n, len(commits), nil
-}
-
-func (s *vsrState) noRecords() error {
-	n, commits, err := s.mainRecords()
-	if err != nil {
-		return err
-	}
-	return fmt.Errorf("PR #%d's head %s holds no lane-records commit, and origin/main %s holds %d lane records naming any of its %d commits: no lane run proves the final evidence commit, so the stage stays open until the stage commits both P-1 lanes' records (P-38 (4) to (6))", s.pr, s.head[:12], s.main[:12], n, commits)
-}
-
-func (s *vsrState) recordsOnly() error {
-	if s.records == "" {
-		return s.noRecords()
-	}
-	out, err := vsrGit(vsrSuite.repo, "diff-tree", "--no-commit-id", "--name-status", "-r", s.records)
-	if err != nil {
-		return err
-	}
-	for _, l := range strings.Split(strings.TrimSpace(out), "\n") {
-		st, p, _ := strings.Cut(l, "\t")
-		if st != "A" || !vsrIsRecord(p) {
-			return fmt.Errorf("the records commit %s also changes %q", s.records[:12], l)
+		if err := s.recordOf(c); err != nil {
+			return fmt.Errorf("after E: %w", err)
 		}
 	}
 	return nil
 }
 
-func (s *vsrState) parentReachesFEC() error {
-	if s.records == "" {
-		return s.noRecords()
+// recordOf is P-71 (5): one parent, and only added files under runs/ or
+// runs/interrupted/, or R100 moves from runs/ to runs/interrupted/, each name
+// carrying "-<E's sha7>-".
+func (s *vsrState) recordOf(c string) error {
+	if n := len(vsrParents(c)); n != 1 {
+		return fmt.Errorf("%s has %d parents", c[:12], n)
 	}
-	fec, err := s.recordedCommit()
+	out, err := vsrGit(vsrSuite.repo, "diff", "--name-status", "-M", c+"~1", c)
 	if err != nil {
 		return err
 	}
-	s.fec = fec
-	c := vsrParents(s.records)[0]
-	for c != fec {
-		if !vsrAncestor(fec, c) {
-			return fmt.Errorf("the records commit's parent does not reach %s, the commit its records name", fec[:12])
-		}
-		if err := s.cleanForgeMerge(c); err != nil {
-			return fmt.Errorf("between the records and %s: %w", fec[:12], err)
-		}
-		c = vsrParents(c)[0]
+	tag := "-" + s.fec[:7] + "-"
+	in := func(p string, dirs ...string) bool {
+		return slices.Contains(dirs, path.Dir(p)) && strings.Contains(path.Base(p), tag)
 	}
-	return nil
-}
-
-func (s *vsrState) fecIntegrated() error {
-	if s.records == "" {
-		return s.noRecords()
+	interrupted := vsrRuns + "/interrupted"
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	if lines[0] == "" {
+		return fmt.Errorf("%s changes nothing", c[:12])
 	}
-	m, err := s.integration(s.fec, true)
-	if err != nil {
-		return err
-	}
-	s.merge = m
-	return s.resolution(s.fec, m)
-}
-
-func (s *vsrState) afterClean() error {
-	if s.records == "" {
-		return s.noRecords()
-	}
-	for _, c := range s.after {
-		if err := s.cleanForgeMerge(c); err != nil {
-			return fmt.Errorf("after the records: %w", err)
+	for _, l := range lines {
+		f := strings.Split(l, "\t")
+		switch {
+		case len(f) == 2 && f[0] == "A" && in(f[1], vsrRuns, interrupted):
+		case len(f) == 3 && f[0] == "R100" && in(f[1], vsrRuns) && in(f[2], interrupted):
+		default:
+			return fmt.Errorf("%s is neither a clean Forge merge of main nor a refusal or record commit of E: %q", c[:12], l)
 		}
 	}
 	return nil
 }
 
-func (s *vsrState) noConflict() error {
-	lines := strings.Split(strings.TrimSpace(s.mtOut), "\n")
-	if s.mtExit != 0 || len(lines) != 1 {
-		return fmt.Errorf("git merge-tree origin/main %s exited %d and lists %q (%s)", s.head[:12], s.mtExit, vsrConflicted(s.mtOut), s.mtSquash)
+// lanesProven reads each lane's latest complete run of E; a run that does not
+// prove E itself stands only when the block names it with P-33 or P-45.
+func (s *vsrState) lanesProven() error {
+	for _, lane := range []string{"win", "wsl"} {
+		r := s.runs[lane]
+		if r == nil {
+			return fmt.Errorf("PR #%d's head %s holds no complete %s gate record of E %s", s.proof, s.proofHead[:12], lane, s.fec[:12])
+		}
+		err := r.proven(s.fec)
+		if err == nil {
+			fmt.Printf("    | %s: commit %s, exit 0, tree %s\n", r.name, r.commit[:12], r.tree)
+			continue
+		}
+		accepted := slices.ContainsFunc(strings.Split(s.block, "\n"), func(l string) bool {
+			return strings.Contains(l, r.name) && (strings.Contains(l, "P-33") || strings.Contains(l, "P-45"))
+		})
+		if !accepted {
+			return fmt.Errorf("%v, and the block names no P-33 or P-45 acceptance of it", err)
+		}
+		fmt.Printf("    | %s: %v; accepted as the block names (P-33 or P-45)\n", r.name, err)
 	}
 	return nil
 }
@@ -1731,22 +1814,23 @@ func InitializeScenario_later_framework_pieces_and_small_tools_vendor_search_ran
 
 	// Integrated head and lane records.
 	ctx.Step(`^git is on PATH and this clone has full history$`, s.gitPreflight)
-	ctx.Step(`^the stage PR's head is fetched from origin$`, s.prFetched)
 	ctx.Step(`^origin/main is fetched fresh with "([^"]*)"$`, s.mainFetched)
-	ctx.Step(`^the stage's final evidence commit is checked out in a temporary worktree$`, s.fecWorktree)
-	ctx.Step(`^it holds a two-parent integration merge of origin/main$`, s.holdsMerge)
-	ctx.Step(`^"(go -C tools/harness-trace test \./\.\.\.)" runs on it$`, s.goRun)
-	ctx.Step(`^"(GOWORK=off go -C src/harness test -count=1 \./internal/session/store/allevents)" runs on it$`, s.goRun)
+	ctx.Step(`^Stage 2\.4's squash commit "([0-9a-f]+)" of PR #(\d+) has the tree of its PR head "([0-9a-f]+)"$`, s.squashTree)
+	ctx.Step(`^that PR head is Forge's two-parent merge of origin/main holding the stated resolution$`, s.headIntegrates)
+	ctx.Step(`^Stage 2\.7's merged PR "([^"]*)" is fetched from origin$`, s.proofFetched)
+	ctx.Step(`^its final evidence commit E, named by its lane records, holds "([0-9a-f]+)"$`, s.evidence)
+	ctx.Step(`^E is checked out in a temporary worktree$`, s.fecWorktree)
+	ctx.Step(`^"(GOWORK=off go -C tools/harness-trace test \./\.\.\.)" runs on E$`, s.goRun)
+	ctx.Step(`^"(GOWORK=off go -C src/harness test -count=1 \./internal/session/store/allevents)" runs on E$`, s.goRun)
 	ctx.Step(`^both commands pass$`, s.bothPass)
-	ctx.Step(`^its limitPlanned holds none of the marks "([^"]*)", "([^"]*)", "([^"]*)" and "([^"]*)"$`, s.plannedClear)
-	ctx.Step(`^its persisted\.notes holds main's two "([^"]*)" lines and the stage's "([^"]*)" line$`, s.notesHold)
-	ctx.Step(`^each commit after the latest lane-records commit on the PR head is checked$`, s.afterRecordsChecked)
-	ctx.Step(`^"(git merge-tree --write-tree --name-only origin/main <PR head>)" runs$`, s.mergeTree)
-	ctx.Step(`^the records commit adds only lane records$`, s.recordsOnly)
-	ctx.Step(`^the records commit's parent is the final evidence commit or reaches it through clean Forge merges of main only$`, s.parentReachesFEC)
-	ctx.Step(`^the final evidence commit descends from Forge's two-parent integration merge of origin/main holding each stated resolution$`, s.fecIntegrated)
-	ctx.Step(`^every commit after the records commit is a clean two-parent merge of main by Forge's merger$`, s.afterClean)
-	ctx.Step(`^the merge-tree lists no conflicted file$`, s.noConflict)
+	ctx.Step(`^E's limitPlanned holds none of the marks "([^"]*)", "([^"]*)", "([^"]*)" and "([^"]*)"$`, s.plannedClear)
+	ctx.Step(`^E's persisted\.notes holds main's two "([^"]*)" lines and the stage's "([^"]*)" line$`, s.notesHold)
+	ctx.Step(`^its "([^"]*)" block is read with gh pr view$`, s.blockRead)
+	ctx.Step(`^the commits after E and each lane's latest complete run of E are read$`, s.afterAndRuns)
+	ctx.Step(`^the block names #(\d+), "([0-9a-f]+)", "([0-9a-f]+)", S and E$`, s.blockNames)
+	ctx.Step(`^"(git merge-base --is-ancestor \S+ \S+)" and "(git merge-base --is-ancestor \S+ \S+)" exit 0$`, func(a, b string) error { return s.ancestry(a, b) })
+	ctx.Step(`^every commit after E on that PR's first-parent chain is a clean Forge merge of main or a refusal or record commit of E$`, s.afterChecked)
+	ctx.Step(`^each lane's latest complete run of E names E's full hash on its commit line, with every gate exit 0 and a clean tree, or is accepted under P-33 or P-45 as the block names$`, s.lanesProven)
 }
 
 func TestE2E_later_framework_pieces_and_small_tools_vendor_search_range_image_and_typescript_client(t *testing.T) {

@@ -7,7 +7,8 @@ Feature: Vendor search, range image and TypeScript client (harness:DSH-M5 Stage 
   are checked before soffice starts and the workbook is never written. The
   TypeScript client (DH-D-SDK-11, C172) is generated from the protocol schema
   and checked in. The stage's integrated head keeps the stated conflict
-  resolution, and its lane records stand on it (P-38, P-57). Every service is
+  resolution, and the lane records of Stage 2.7, its Lane Proof stage, stand
+  on an evidence commit that holds it (P-57, P-71, P-72). Every service is
   started by the test: the vendor search is a loopback httptest fake, soffice
   is the fake program built into a temp directory, and git reads this clone.
 
@@ -62,28 +63,31 @@ Feature: Vendor search, range image and TypeScript client (harness:DSH-M5 Stage 
     And every file it writes equals its copy committed at HEAD byte for byte
     And src/harness/clients/typescript/ holds only the generated files and the hand-written "transport.ts"
 
-  # proof: golden; deps: committed tools/harness-trace limit pages and allevents/testdata at the final evidence commit, lane Go toolchain (service:go-toolchain)
+  # proof: golden; deps: committed tools/harness-trace limit pages and allevents/testdata at Stage 2.7's E (P-72), read from a full-history checkout of origin/main holding Stage 2.7's squash, E fetched from its PR head, lane Go toolchain (service:go-toolchain)
   Scenario: Integrated head keeps planned marks and notes consistent
     Given git is on PATH and this clone has full history
-    And the stage PR's head is fetched from origin
     And origin/main is fetched fresh with "git fetch origin main"
-    And the stage's final evidence commit is checked out in a temporary worktree
-    And it holds a two-parent integration merge of origin/main
-    When "go -C tools/harness-trace test ./..." runs on it
-    And "GOWORK=off go -C src/harness test -count=1 ./internal/session/store/allevents" runs on it
+    And Stage 2.4's squash commit "b3b6c71c" of PR #714 has the tree of its PR head "73fedad9"
+    And that PR head is Forge's two-parent merge of origin/main holding the stated resolution
+    And Stage 2.7's merged PR "Vendor Search Range Image and TypeScript Client Lane Proof" is fetched from origin
+    And its final evidence commit E, named by its lane records, holds "b3b6c71c"
+    And E is checked out in a temporary worktree
+    When "GOWORK=off go -C tools/harness-trace test ./..." runs on E
+    And "GOWORK=off go -C src/harness test -count=1 ./internal/session/store/allevents" runs on E
     Then both commands pass
-    And its limitPlanned holds none of the marks "web.web-search-deepseek.", "lsp.", "browser-use." and "computer-use."
-    And its persisted.notes holds main's two "subagent/started" lines and the stage's "search/request" line
+    And E's limitPlanned holds none of the marks "web.web-search-deepseek.", "lsp.", "browser-use." and "computer-use."
+    And E's persisted.notes holds main's two "subagent/started" lines and the stage's "search/request" line
 
-  # proof: service:git; deps: git, a full-history checkout, origin/main fetched by the check, the lane records committed on the branch
+  # proof: service:repo-files; deps: git, a full-history checkout of origin/main holding Stage 2.7's squash, Stage 2.7's PR head fetched with git fetch origin refs/pull/<n>/head, its committed lane records under docs/stories/harness-DSH-M1/evidence/runs/, its PR description read with gh pr view
   Scenario: Lane records stand on the integrated head
     Given git is on PATH and this clone has full history
-    And the stage PR's head is fetched from origin
     And origin/main is fetched fresh with "git fetch origin main"
-    When each commit after the latest lane-records commit on the PR head is checked
-    And "git merge-tree --write-tree --name-only origin/main <PR head>" runs
-    Then the records commit adds only lane records
-    And the records commit's parent is the final evidence commit or reaches it through clean Forge merges of main only
-    And the final evidence commit descends from Forge's two-parent integration merge of origin/main holding each stated resolution
-    And every commit after the records commit is a clean two-parent merge of main by Forge's merger
-    And the merge-tree lists no conflicted file
+    And Stage 2.4's squash commit "b3b6c71c" of PR #714 has the tree of its PR head "73fedad9"
+    And Stage 2.7's merged PR "Vendor Search Range Image and TypeScript Client Lane Proof" is fetched from origin
+    And its final evidence commit E, named by its lane records, holds "b3b6c71c"
+    When its "Stage 2.4 lane proof (P-72)" block is read with gh pr view
+    And the commits after E and each lane's latest complete run of E are read
+    Then the block names #714, "b3b6c71c", "73fedad9", S and E
+    And "git merge-base --is-ancestor b3b6c71c E" and "git merge-base --is-ancestor S E" exit 0
+    And every commit after E on that PR's first-parent chain is a clean Forge merge of main or a refusal or record commit of E
+    And each lane's latest complete run of E names E's full hash on its commit line, with every gate exit 0 and a clean tree, or is accepted under P-33 or P-45 as the block names
