@@ -262,9 +262,13 @@ func media5Do(name string, args map[string]any) scriptedCall {
 //     (media5Contention);
 //   - a screenshot of the window, allowed once, is the session's only image
 //     attachment, and it is the window's, not the whole screen's
-//     (media5WindowImagesOnly);
+//     (media5Screenshot, media5WindowImagesOnly);
 //   - an SDK answer grants one call only (protocol.ApprovalResult never makes a
-//     session grant), so after each grant the next call asks again.
+//     session grant), so after each grant the next call asks again;
+//   - through the web client's approval card, the application is granted for
+//     the session, the next call on it runs allowed-by-grant with no prompt,
+//     and once the grant is revoked (DELETE /sessions/{sid}/grants/{gid}, 204)
+//     the next call asks again (media5Grants).
 //
 // Inputs: DSH_CUA_APP the test application's bundle identifier (one button, one
 // text field; its accessibility text records "clicked <element>" and "typed
@@ -289,18 +293,10 @@ func media5ThroughDsh(t *testing.T) {
 		t.Fatalf("the listing lacks %s or a terminal:\n%s", appID, listing)
 	}
 	media5Contention(t, in, d, app)
-	var r []media5Call
-	// Listing an application's windows asks for its grant, as every
-	// computer_* call but the application listing does (computer.Policy).
-	d.answer("allowed-once")
-	r = d.turn(t, "windows", media5Do("computer_list_windows", map[string]any{"app": app}))
-	win := media5ListedID(r[0].Text, `"`)
-	if r[0].Error || win == "" || r[0].Asked != 1 {
-		t.Fatalf("the windows of %s: %+v", appID, r[0])
-	}
+	win := media5Windows(t, d, app)
 	at := map[string]any{"app": app, "window": win}
 	d.answer("rejected", "allowed-once")
-	r = d.turn(t, "snapshots",
+	r := d.turn(t, "snapshots",
 		media5Do("computer_snapshot", at), media5Do("computer_snapshot", at),
 		media5Do("computer_list_windows", map[string]any{"app": term}),
 		media5Do("computer_snapshot", map[string]any{"app": term, "window": win}))
@@ -336,22 +332,105 @@ func media5ThroughDsh(t *testing.T) {
 	if !strings.Contains(r[2].Text, "clicked ") || !strings.Contains(r[2].Text, "typed "+text) {
 		t.Fatalf("%s did not record the click and the text:\n%s", appID, r[2].Text)
 	}
+	media5Screenshot(t, d, app, win)
+	media5Grants(t, in, appID)
+}
+
+// media5Windows lists app's windows through d's session, the call allowed
+// once, and returns the id of its first titled window.
+func media5Windows(t *testing.T, d *media5Host, app string) string {
+	t.Helper()
+	// Listing an application's windows asks for its grant, as every
+	// computer_* call but the application listing does (computer.Policy).
 	d.answer("allowed-once")
-	r = d.turn(t, "screenshot", media5Do("computer_screenshot", at))
+	r := d.turn(t, "windows", media5Do("computer_list_windows", map[string]any{"app": app}))
+	win := media5ListedID(r[0].Text, `"`)
+	if r[0].Error || win == "" || r[0].Asked != 1 {
+		t.Fatalf("the windows of %s: %+v", app, r[0])
+	}
+	return win
+}
+
+// media5Screenshot takes a computer_screenshot of window win of app through
+// d's session, allowed once, then checks the session's attachments
+// (media5WindowImagesOnly).
+func media5Screenshot(t *testing.T, d *media5Host, app, win string) {
+	t.Helper()
+	d.answer("allowed-once")
+	r := d.turn(t, "screenshot", media5Do("computer_screenshot", map[string]any{"app": app, "window": win}))
 	if r[0].Error || r[0].Asked != 1 {
 		t.Fatalf("the screenshot allowed once: %+v", r[0])
 	}
 	media5WindowImagesOnly(t, d, win, app)
 }
 
+// media5Shot is what a logged tool/result's message holds in its tool result
+// parts: the first text part (Caption), the window, application and size a
+// screenshot caption names in it, and the number of image parts.
+type media5Shot struct {
+	Caption  string
+	Win, App string
+	W, H     float64
+	Images   int
+}
+
+// media5ShotRE is computer_screenshot's caption (media/computer/tools).
+var media5ShotRE = regexp.MustCompile(`^Screenshot of window (.+) of (.+) \((\d+)x(\d+)\)`)
+
+// media5ShotOf decodes the parts of a tool/result payload's tool result blocks
+// (message.blocks[].tool_result.parts[]), never any other field of the event,
+// so a call id or a role cannot stand in for the caption.
+func media5ShotOf(raw json.RawMessage) (media5Shot, error) {
+	var p struct {
+		Message struct {
+			Blocks []struct {
+				ToolResult *struct {
+					Parts []struct {
+						Text *struct {
+							Text string `json:"text"`
+						} `json:"text"`
+						Image *struct {
+							MediaType string `json:"media_type"`
+							Ref       string `json:"ref"`
+						} `json:"image"`
+					} `json:"parts"`
+				} `json:"tool_result"`
+			} `json:"blocks"`
+		} `json:"message"`
+	}
+	var s media5Shot
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return s, err
+	}
+	captioned := false
+	for _, b := range p.Message.Blocks {
+		if b.ToolResult == nil {
+			continue
+		}
+		for _, part := range b.ToolResult.Parts {
+			if part.Text != nil && !captioned {
+				s.Caption, captioned = strings.TrimSpace(part.Text.Text), true
+			}
+			if part.Image != nil && strings.HasPrefix(part.Image.MediaType, "image/") && part.Image.Ref != "" {
+				s.Images++
+			}
+		}
+	}
+	if m := media5ShotRE.FindStringSubmatch(s.Caption); m != nil {
+		s.Win, s.App = m[1], m[2]
+		fmt.Sscan(m[3], &s.W)
+		fmt.Sscan(m[4], &s.H)
+	}
+	return s, nil
+}
+
 // media5WindowImagesOnly checks the session's attachments: every image any
-// event of the session names is a computer_screenshot result of window win of
-// app, at least one exists, and none has the screen's proportions, so no
-// whole-screen image was kept.
+// event of the session names is an image part of a computer_screenshot result
+// of window win of app, at least one exists, and none has the screen's
+// proportions, so no whole-screen image was kept.
 func media5WindowImagesOnly(t *testing.T, d *media5Host, win, app string) {
 	t.Helper()
 	sw, sh := cuaScreenSize(t)
-	shot := regexp.MustCompile(`^Screenshot of window (.+) of (.+) \((\d+)x(\d+)\)`)
 	images := 0
 	for _, e := range d.h.history(t, d.session) {
 		var v any
@@ -361,15 +440,12 @@ func media5WindowImagesOnly(t *testing.T, d *media5Host, win, app string) {
 			continue
 		}
 		images += n
-		m := shot.FindStringSubmatch(strings.TrimSpace(media5Text(e.Data)))
-		if e.Type != "tool/result" || m == nil || m[1] != win || m[2] != app {
-			t.Fatalf("an image in the session that is not a screenshot of window %s of %s: %s %s", win, app, e.Type, e.Data)
+		s, err := media5ShotOf(e.Data)
+		if e.Type != "tool/result" || err != nil || s.Images != n || s.Win != win || s.App != app {
+			t.Fatalf("an image in the session that is not a screenshot part of window %s of %s (%+v, %v): %s %s", win, app, s, err, e.Type, e.Data)
 		}
-		var w, h float64
-		fmt.Sscan(m[3], &w)
-		fmt.Sscan(m[4], &h)
-		if h == 0 || sh == 0 || abs(w/h-sw/sh) < 0.02 {
-			t.Fatalf("a %vx%v image has the %vx%v screen's proportions: a whole-screen capture? %s", w, h, sw, sh, e.Data)
+		if s.H == 0 || sh == 0 || abs(s.W/s.H-sw/sh) < 0.02 {
+			t.Fatalf("a %vx%v image has the %vx%v screen's proportions: a whole-screen capture? %s", s.W, s.H, sw, sh, e.Data)
 		}
 	}
 	if images == 0 {

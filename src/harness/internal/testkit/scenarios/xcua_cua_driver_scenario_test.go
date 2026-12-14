@@ -19,8 +19,11 @@ import (
 //
 // Given service:computer-use-desktop with the Cua Driver, dsh's x.computer.mcp
 // starts it under the default confinement (the sandbox policy dsh resolves for
-// the driver, as in DH-E-MEDIA-5) and lists the probe application. When the
-// adapter starts it, then the handshake (the preflight) names the Cua Driver, its tools
+// the driver, as in DH-E-MEDIA-5) and lists the probe application; a
+// computer_screenshot of the probe's window through that dsh session, allowed
+// once, leaves the session's only image attachment, the window's: no
+// whole-screen image exists in the session's attachments
+// (media5WindowImagesOnly). When the adapter starts it, then the handshake (the preflight) names the Cua Driver, its tools
 // pass the recipe check and its permission tool reports every operating-system
 // permission granted, without prompting; a driver version other than the tested
 // one is a logged warning, never a failure. Through the computer seam, with the
@@ -52,7 +55,9 @@ import (
 // down", "scrolled up"), whose first element a click may safely press, and
 // that quits on cmd+q, and that is not the foreground application;
 // DSH_CUA_DESKTOP_STATE, on a desktop other than macOS, a shell command
-// printing the pointer position and the foreground window; and the
+// printing the pointer position and the foreground window; DSH_CUA_SCREEN_SIZE,
+// on a desktop other than macOS, the screen's size as <width>x<height> (the
+// probe's window must not have its proportions); and the
 // DSH_SCENARIO_MEDIA5_* layer inputs of DH-E-MEDIA-5 for the confined start.
 //
 //dsh:scenario DH-E-XCUA-1
@@ -61,9 +66,14 @@ func TestCuaDriverRecipe(t *testing.T) {
 	appID := m5Input(t, svcDesktop, "DSH_CUA_APP", "the bundle identifier of the running probe application that records its inputs")
 	// The driver starts under the default confinement as x.computer.mcp
 	// launches it in dsh; the in-process seam below is the recipe fixture.
-	if _, listing := startCuaConfined(t, cuaDshInputs(t)); !strings.Contains(listing, "("+appID+")") {
+	d, listing := startCuaConfined(t, cuaDshInputs(t))
+	dapp := media5ListedID(listing, "("+appID+")")
+	if dapp == "" {
 		t.Fatalf("the confined driver's listing lacks %s:\n%s", appID, listing)
 	}
+	// Through dsh, the probe's window is captured into the session: its only
+	// image attachment, and the window's, not the whole screen's.
+	media5Screenshot(t, d, dapp, media5Windows(t, d, dapp))
 	c := cuaStart(t, appID)
 	ctx := t.Context()
 	st := c.Status()
