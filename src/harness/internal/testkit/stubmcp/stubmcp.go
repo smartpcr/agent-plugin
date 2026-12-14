@@ -64,9 +64,13 @@ type Options struct {
 	// as Playwright MCP's; the program takes it from Playwright MCP's own
 	// --browser option. Proxy is the forward proxy every page request goes
 	// through (--proxy-server), none when empty. IgnoreHTTPSErrors accepts any
-	// certificate, as Playwright MCP's --ignore-https-errors does.
+	// certificate, as Playwright MCP's --ignore-https-errors does. ProxyBypass
+	// is Playwright MCP's --proxy-bypass: like Chrome's own default, loopback
+	// hosts are fetched directly, not through Proxy, unless it holds
+	// <-loopback>.
 	Browser           string
 	Proxy             string
+	ProxyBypass       string
 	IgnoreHTTPSErrors bool
 }
 
@@ -90,6 +94,9 @@ func (o Options) Flags() []string {
 	}
 	if o.Proxy != "" {
 		f = append(f, "--proxy-server", o.Proxy)
+	}
+	if o.ProxyBypass != "" {
+		f = append(f, "--proxy-bypass", o.ProxyBypass)
 	}
 	if o.IgnoreHTTPSErrors {
 		f = append(f, "--ignore-https-errors")
@@ -166,7 +173,7 @@ func New(o Options) *conn.Server {
 			return []conn.Block{{Type: "text", URI: uri, MIMEType: "text/plain", Text: "stub readme"}}, nil
 		})
 	if o.Browser != "" {
-		addBrowser(srv, o.Proxy, o.IgnoreHTTPSErrors)
+		addBrowser(srv, o)
 	}
 	return srv
 }

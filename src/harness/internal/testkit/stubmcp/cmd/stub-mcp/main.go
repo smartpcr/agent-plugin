@@ -11,6 +11,7 @@
 //
 //	--browser B          add the browser tools (any B)
 //	--proxy-server URL   fetch every page through the proxy at URL
+//	--proxy-bypass LIST  loopback hosts skip the proxy, as in Chrome, unless LIST holds <-loopback>
 //	--ignore-https-errors  accept any certificate
 //	--isolated, --headless, --executable-path P   accepted and ignored
 package main
@@ -33,6 +34,7 @@ func main() {
 	flag.StringVar(&o.ToolsFile, "tools-file", "", "file naming more tools, one per line")
 	flag.StringVar(&o.Browser, "browser", "", "add the browser recipe's tools")
 	flag.StringVar(&o.Proxy, "proxy-server", "", "proxy the browser recipe fetches pages through")
+	flag.StringVar(&o.ProxyBypass, "proxy-bypass", "", "hosts fetched without the proxy; loopback is unless it holds <-loopback>")
 	flag.BoolVar(&o.IgnoreHTTPSErrors, "ignore-https-errors", false, "accept any certificate")
 	flag.Bool("isolated", false, "ignored")
 	flag.Bool("headless", false, "ignored")

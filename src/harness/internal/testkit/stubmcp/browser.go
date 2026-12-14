@@ -13,8 +13,10 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -60,16 +62,32 @@ type stubBrowser struct {
 	cur    int
 }
 
+// loopback is what Chrome sends around its proxy by default: localhost and
+// loopback addresses.
+func loopback(host string) bool {
+	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
+		return true
+	}
+	ip, err := netip.ParseAddr(host)
+	return err == nil && ip.IsLoopback()
+}
+
 func blank() *pageState { return &pageState{url: "about:blank", values: map[string]string{}} }
 
-func addBrowser(srv *conn.Server, proxy string, insecure bool) {
+func addBrowser(srv *conn.Server, o Options) {
 	tr := &http.Transport{}
-	if insecure {
+	if o.IgnoreHTTPSErrors {
 		tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true} //nolint:gosec // the stub mirrors --ignore-https-errors
 	}
-	if proxy != "" {
-		if u, err := url.Parse(proxy); err == nil {
-			tr.Proxy = http.ProxyURL(u)
+	if o.Proxy != "" {
+		if u, err := url.Parse(o.Proxy); err == nil {
+			proxyLoopback := slices.Contains(strings.Split(o.ProxyBypass, ","), "<-loopback>")
+			tr.Proxy = func(r *http.Request) (*url.URL, error) {
+				if !proxyLoopback && loopback(r.URL.Hostname()) {
+					return nil, nil
+				}
+				return u, nil
+			}
 		}
 	}
 	b := &stubBrowser{client: &http.Client{Transport: tr, Timeout: 30 * time.Second}, tabs: []*pageState{blank()}}

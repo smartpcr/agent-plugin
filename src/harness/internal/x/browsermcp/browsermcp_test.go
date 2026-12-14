@@ -21,6 +21,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -88,6 +89,7 @@ func TestStubBrowserServer(t *testing.T) {
 	bin := stubmcp.Build(t)
 	t.Run("conforms", func(t *testing.T) { conforms(t, bin) })
 	t.Run("guard-proxy-refuses-ungranted-origin", func(t *testing.T) { refusesUngrantedOrigin(t, bin) })
+	t.Run("loopback-goes-through-the-guard-proxy", func(t *testing.T) { loopbackThroughProxy(t, bin) })
 	t.Run("https-through-the-guard-proxy", func(t *testing.T) { httpsThroughProxy(t, bin) })
 	t.Run("one-server-per-session", func(t *testing.T) { oneServerPerSession(t, bin) })
 	t.Run("origin-without-permit", func(t *testing.T) { originWithoutPermit(t, bin) })
@@ -298,6 +300,58 @@ func refusesUngrantedOrigin(t *testing.T, bin string) {
 	}
 	if pg, err := b.Page(ctx, ""); err != nil || pg.URL != stubmcp.SitePublic {
 		t.Fatalf("after the refusal the tab shows %q (%v), want the page it showed", pg.URL, err)
+	}
+}
+
+// A browser reaches loopback hosts past its proxy unless told otherwise; the
+// recipe tells it otherwise, so a link from a page to a loopback address is
+// still the guard's to refuse (CheckURL refuses loopback unless
+// allowPrivateAddresses), and the loopback server is never fetched.
+func loopbackThroughProxy(t *testing.T, bin string) {
+	var hits atomic.Int32
+	local := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		_, _ = io.WriteString(w, "<html><title>local</title></html>")
+	}))
+	t.Cleanup(local.Close)
+	page := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `<html><title>A</title><a href="`+local.URL+`/">local</a></html>`)
+	}))
+	t.Cleanup(page.Close)
+	pu, err := url.Parse(page.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var asked atomic.Bool
+	guard := func(_ context.Context, r browser.DocumentRequest) error {
+		if strings.HasPrefix(r.URL, local.URL) {
+			asked.Store(true)
+			return herr.New(browser.ReasonNavigationRefused, "a loopback address, which the browser may not reach")
+		}
+		return nil
+	}
+	p := newProvider(t, stubOptions(t, bin, egress.New(egress.Config{Proxy: http.ProxyURL(pu)})))
+	ctx := t.Context()
+	b, err := p.Open(ctx, browser.OpenRequest{Session: agent.Ref{Session: "s1", Incarnation: 1}, Guard: guard})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close(context.Background())
+	if _, err := b.Navigate(ctx, "", stubmcp.SitePublic); err != nil {
+		t.Fatal(err)
+	}
+	sn, err := b.Snapshot(ctx, "", browser.SnapshotOptions{})
+	if err != nil || len(sn.Refs) != 1 {
+		t.Fatalf("snapshot refs %v (%v), want the page's one link", sn.Refs, err)
+	}
+	if err := b.Click(ctx, "", browser.Target{Ref: sn.Refs[0]}); !herr.Has(err, browser.ReasonNavigationRefused) {
+		t.Fatalf("click to %s: %v, want navigation-refused", local.URL, err)
+	}
+	if !asked.Load() {
+		t.Error("the proxy never asked the guard about the loopback page")
+	}
+	if n := hits.Load(); n != 0 {
+		t.Fatalf("the loopback server received %d requests, want none", n)
 	}
 }
 
@@ -552,8 +606,8 @@ func TestRecipeArguments(t *testing.T) {
 		recipe string
 		want   []string
 	}{
-		{"playwright", []string{"--isolated", "--executable-path", "/opt/chrome", "--proxy-server", px, "--ignore-https-errors"}},
-		{"chrome-devtools", []string{"--no-usage-statistics", "--isolated", "--headless=false", "--executable-path", "/opt/chrome", "--chrome-arg=--proxy-server=" + px, "--accept-insecure-certs"}},
+		{"playwright", []string{"--isolated", "--executable-path", "/opt/chrome", "--proxy-server", px, "--proxy-bypass", "<-loopback>", "--ignore-https-errors"}},
+		{"chrome-devtools", []string{"--no-usage-statistics", "--isolated", "--headless=false", "--executable-path", "/opt/chrome", "--chrome-arg=--proxy-server=" + px, "--chrome-arg=--proxy-bypass-list=<-loopback>", "--accept-insecure-certs"}},
 	} {
 		args := recipes[tc.recipe].args(c, px)
 		for _, w := range tc.want {
