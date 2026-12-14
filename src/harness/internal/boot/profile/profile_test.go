@@ -338,8 +338,9 @@ func TestBundlesParseAndResolve(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		// An x.*.yml bundle is stacked by no shipped profile (M5-TC-56), so it is
-		// held to the optional shape here: one insert of one "x." group, disabled.
+		// An x.*.yml bundle is stacked by no shipped profile (M5-TC-56,
+		// M5-OPT-1), so it is held to the optional shape here: one insert of one
+		// "x." group, disabled.
 		if optional {
 			if used[name] {
 				t.Errorf("optional bundle %s is stacked by a profile", name)
@@ -350,6 +351,8 @@ func TestBundlesParseAndResolve(t *testing.T) {
 			for _, p := range bundleProblems(layer) {
 				t.Errorf("bundle %s: %s", name, p)
 			}
+		} else if len(OptionalGroups(layer)) > 0 {
+			t.Errorf("bundle %s inserts an optional group but is not an x.*.yml bundle", name)
 		}
 		tree, _, issues := loader.Compose([]loader.Layer{insertsOf(layer)})
 		if len(issues) > 0 {
