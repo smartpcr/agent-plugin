@@ -259,6 +259,7 @@ Every component a layer may name, the config type it takes, the services it prov
 | `web.fetch.http` | `httpfetch.Config` |  |  | all |
 | `web.service` | `web.Config` | `web` |  | all |
 | `web.vendor.api` | `deepseekapi.Config` |  |  | all |
+| `web.vendor.search` | `deepseeksearch.Config` |  |  | all |
 | `wire.acp` |  | `human.interactions`, `human.approval` |  | all |
 | `wire.sdk` | `sdkserver.Config` | `human.interactions`, `human.approval`, `human.command`, `schedule.activator` |  | all |
 | `wire.stdio` | `stdio.Settings` | `wire.stdio` |  | all |
