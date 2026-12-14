@@ -30,6 +30,10 @@ type (
 		RunID       string     `json:"runId"`
 		HostingCall string     `json:"hostingCall"`
 		Sandbox     ptcSandbox `json:"sandbox"`
+		// Background and JobID are set on a run started in the job form
+		// (DH-D-PTC-6); the job owns the hosting call's token.
+		Background bool   `json:"background"`
+		JobID      string `json:"jobId"`
 	}
 	ptcMember struct {
 		RunID  string `json:"runId"`

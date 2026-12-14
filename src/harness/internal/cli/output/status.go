@@ -100,6 +100,13 @@ var codes = map[herr.Reason]int{
 	"store/invalid-export":   Invalid,
 	"store/export-too-large": Limit,
 
+	"upstream/format-unsupported": Invalid,
+	"upstream/unmapped":           Invalid,
+	"upstream/missing-blob":       Invalid,
+	"upstream/malformed":          Invalid,
+	"upstream/unbalanced":         Invalid,
+	"upstream/too-large":          Limit,
+
 	"boot/required":         Config,
 	"boot/host-preparation": Fatal,
 	"boot/panic":            Fatal,
