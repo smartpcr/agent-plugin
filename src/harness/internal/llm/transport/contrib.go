@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http/httptrace"
 	"net/url"
 	"slices"
 	"sync"
@@ -143,30 +144,45 @@ func (p *Prepared) Withdrawn() bool {
 }
 
 // Bind is ctx ended, with the permit's cause, as soon as consent to a
-// contributed field is withdrawn: the request carrying the fields is sent
-// under it. Once the response's headers are in, sent stops the watch and
-// reports whether consent held throughout; done ends the bound context.
+// contributed field is withdrawn before the response begins: the request
+// carrying the fields is sent under it. The watch stops at the response's
+// first byte (an HTTP client trace on the bound context), so a withdrawal
+// after that never cuts the response; sent stops it too, for a transport that
+// does not trace, and reports whether the request was cut. done ends the
+// bound context.
 func (p *Prepared) Bind(ctx context.Context) (bound context.Context, sent func() bool, done func()) {
 	bctx, cancel := context.WithCancelCause(ctx)
+	var mu sync.Mutex
+	in, cut := false, false
+	answered := func() {
+		mu.Lock()
+		in = true
+		mu.Unlock()
+	}
 	var stops []func() bool
 	for _, c := range p.permits {
 		if c == nil {
 			continue
 		}
 		c := c
-		stops = append(stops, context.AfterFunc(c, func() { cancel(context.Cause(c)) }))
-	}
-	var once sync.Once
-	held := true
-	return bctx, func() bool {
-		once.Do(func() {
-			for _, stop := range stops {
-				if !stop() {
-					held = false
-				}
+		stops = append(stops, context.AfterFunc(c, func() {
+			mu.Lock()
+			defer mu.Unlock()
+			if !in {
+				cut = true
+				cancel(context.Cause(c))
 			}
-		})
-		return held
+		}))
+	}
+	bctx = httptrace.WithClientTrace(bctx, &httptrace.ClientTrace{GotFirstResponseByte: answered})
+	return bctx, func() bool {
+		answered()
+		for _, stop := range stops {
+			stop()
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		return !cut
 	}, func() { cancel(nil) }
 }
 

@@ -282,12 +282,15 @@ func (c *call) Attempt(ctx context.Context, req session.Request) iter.Seq2[vocab
 
 // post sends body with the request contributions merged in, under their
 // consent: a field whose permit is withdrawn before the request is sent is
-// dropped, and one withdrawn while it is in flight cuts the request, which is
-// sent again without it; neither is settled. A 2xx event stream settles them
-// accepted. When the vendor refuses a request that carried contributions as
-// invalid or too large, in-band or by status, they are settled rejected and
-// the body is sent once more without them, inside the same attempt, on the
-// same route and credential. Their consent is released on every exit.
+// dropped, and one withdrawn while it is in flight, before the response
+// begins, cuts the request, which is sent again without it; neither is
+// settled. A 2xx event stream settles them accepted, even when consent ends
+// after the response began: the field has reached the vendor, and the stream
+// is kept rather than paid for twice. When the vendor refuses a request that
+// carried contributions as invalid or too large, in-band or by status, they
+// are settled rejected and the body is sent once more without them, inside
+// the same attempt, on the same route and credential. Their consent is
+// released on every exit.
 func (c *call) post(ctx context.Context, req session.Request, body []byte, h http.Header, mask func(string) string) (*transport.Response, error) {
 	to := Endpoint(c.cfg.BaseURL)
 	p, err := c.cfg.Contributions.Prepare(ctx, body, transport.Meta{Session: req.Meta().Session, Route: RouteID, Model: c.model, URL: to})
@@ -300,22 +303,19 @@ func (c *call) post(ctx context.Context, req session.Request, body []byte, h htt
 	}
 	bctx, sent, done := p.Bind(ctx)
 	resp, err := c.send(bctx, to, p.Body, h, mask)
-	if !sent() {
-		if resp != nil {
-			_ = resp.Body.Close()
-		}
-		done()
-		if ctx.Err() != nil {
-			return nil, context.Cause(ctx)
-		}
-		return c.send(ctx, to, body, h, mask)
-	}
+	held := sent()
 	if err == nil {
 		resp.Body = &doneBody{ReadCloser: resp.Body, done: done}
 		p.Settle(true)
 		return resp, nil
 	}
 	done()
+	if !held {
+		if ctx.Err() != nil {
+			return nil, context.Cause(ctx)
+		}
+		return c.send(ctx, to, body, h, mask)
+	}
 	if !transport.Replaceable(err) {
 		return nil, err
 	}

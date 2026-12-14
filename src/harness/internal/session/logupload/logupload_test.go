@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptrace"
 	"strings"
 	"sync"
 	"testing"
@@ -79,6 +80,8 @@ type rig struct {
 	call     llm.Call
 	h        session.Handle
 	turns    int
+	// ctx is the attempts' context; nil is bg.
+	ctx context.Context
 
 	mu    sync.Mutex
 	warns []string
@@ -174,7 +177,11 @@ func (r *rig) turn(t *testing.T, h session.Handle, drafts ...event.Draft) error 
 }
 
 func (r *rig) attempt(req session.Request) error {
-	for _, err := range r.call.Attempt(bg, req) {
+	ctx := r.ctx
+	if ctx == nil {
+		ctx = bg
+	}
+	for _, err := range r.call.Attempt(ctx, req) {
 		if err != nil {
 			return err
 		}
@@ -578,6 +585,29 @@ func TestWithdrawnConsentDropsTheField(t *testing.T) {
 		}
 		r.held(t)
 	})
+}
+
+// Consent withdrawn once the vendor's response has begun cannot take back the
+// field it already holds: the response is kept and settled accepted, and the
+// model request is not sent a second time.
+func TestConsentWithdrawnAfterTheResponseBeganKeepsIt(t *testing.T) {
+	r := newRig(t, logupload.Config{Enabled: true}, true)
+	r.ctx = httptrace.WithClientTrace(bg, &httptrace.ClientTrace{
+		GotFirstResponseByte: func() { r.gate.Configure(sharing.Config{}) },
+	})
+	if err := r.turn(t, r.h, text("private")); err != nil {
+		t.Fatalf("the kept response failed: %v", err)
+	}
+	if reqs := r.vendor.Requests(); len(reqs) != 1 || !reqs[0].Contributed() {
+		t.Fatalf("%d requests, want the one that carried the field, not resent", len(reqs))
+	}
+	if cs := r.vendor.Contributions(); len(cs) != 1 || cs[0].Status != http.StatusOK {
+		t.Fatalf("contributions = %d, want one, accepted", len(cs))
+	}
+	if acc := logged(t, r.h, logupload.AcceptedType.Name()); len(acc) != 1 {
+		t.Errorf("logupload/accepted = %v, want one for the field the vendor holds", acc)
+	}
+	r.held(t)
 }
 
 // An in-band invalid_request_error (HTTP 200, JSON) is a rejection: the
