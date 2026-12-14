@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/launcher"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
 )
 
@@ -82,8 +83,9 @@ func windowed(t *testing.T, c *scenario.ComputerUse, session string, apps []scen
 // is not pre-granted is found; a click there is offered an application
 // approval naming the driver and the application before anything reaches the
 // driver; the first session's access holds the desktop lease, a second
-// session's access is computer/busy, and so is a second seam's that shares
-// only the user's desktop lease file, as a second dsh process does. Cleanup:
+// session's access is computer/busy; a second process, with its own driver and
+// seam on the user's desktop lease file, is computer/busy too, and takes the
+// desktop once the first session's turn ends. Cleanup:
 // the slot is released, the driver stopped and its stop confirmed, even when
 // the scenario fails.
 //
@@ -122,7 +124,92 @@ func TestComputerUseMCPOnDesktop(t *testing.T) {
 	if got := c.Acquire(ctx, "media5-b"); got != "computer/busy" {
 		t.Fatalf("a second session's access to the leased desktop: %q, want computer/busy", got)
 	}
-	if got, err := c.AcquireElsewhere(ctx, "media5-c"); err != nil || got != "computer/busy" {
-		t.Fatalf("a second process's access to the leased desktop: %q, %v, want computer/busy", got, err)
+	// A second process, with its own driver, contends for the desktop lease
+	// file: busy while this session's turn holds it, granted once it ends.
+	goFile := filepath.Join(t.TempDir(), "turn-ended")
+	h := launcher.Spawn(t, launcher.Program{Argv: []string{os.Args[0]}, Env: []string{cuaLeaseEnv + "=" + goFile}})
+	first := awaitLine(t, h, "first ")
+	if first != `"computer/busy"` {
+		t.Fatalf("a second process's access to the leased desktop: %s, want computer/busy\n%s", first, h.Stderr.String())
+	}
+	c.EndTurn("media5-a")
+	if err := os.WriteFile(goFile, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if after := awaitLine(t, h, "after "); after != `""` {
+		t.Fatalf("the second process after the first turn ended: %s, want the desktop\n%s", after, h.Stderr.String())
+	}
+	if !h.Await(time.Minute) || strings.Contains(h.Stdout.String(), "error ") {
+		t.Fatalf("the second process did not end cleanly:\n%s\n%s", h.Stdout.String(), h.Stderr.String())
+	}
+}
+
+// cuaLeaseEnv names, in a re-exec of this binary, the file whose creation ends
+// the first process's turn: the re-exec is the second dsh process of
+// DH-E-MEDIA-5 (holdDesktop).
+const cuaLeaseEnv = "DSH_SCENARIO_CUA_LEASE_TURN_ENDED"
+
+func init() {
+	if goFile := os.Getenv(cuaLeaseEnv); goFile != "" {
+		helperRole = func() int { return holdDesktop(goFile) }
+	}
+}
+
+// holdDesktop starts its own driver and seam on the user's desktop lease file,
+// prints the reason code of taking the desktop ("first"), waits for goFile, and
+// prints the code of taking it again ("after"); a failure prints "error".
+func holdDesktop(goFile string) (code int) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	c, err := scenario.StartComputerUse(ctx, strings.Fields(os.Getenv("DSH_CUA_DRIVER")), nil)
+	if err != nil {
+		fmt.Println("error", err)
+		return 1
+	}
+	defer func() {
+		if err := c.Close(); err != nil {
+			fmt.Println("error", err)
+			code = 1
+		}
+	}()
+	fmt.Printf("first %q\n", c.Acquire(ctx, "media5-other"))
+	for {
+		if _, err := os.Stat(goFile); err == nil {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			fmt.Println("error", ctx.Err())
+			return 1
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+	fmt.Printf("after %q\n", c.Acquire(ctx, "media5-other"))
+	return 0
+}
+
+// awaitLine waits for h to print a line starting with prefix and returns the
+// rest of it.
+func awaitLine(t *testing.T, h *launcher.Host, prefix string) string {
+	t.Helper()
+	deadline := time.After(2 * time.Minute)
+	for {
+		for _, l := range strings.Split(h.Stdout.String(), "\n") {
+			if rest, ok := strings.CutPrefix(strings.TrimSpace(l), prefix); ok {
+				return rest
+			}
+			if strings.HasPrefix(l, "error ") {
+				t.Fatalf("the second process: %s\n%s", l, h.Stderr.String())
+			}
+		}
+		select {
+		case <-deadline:
+			t.Fatalf("the second process printed no %q line:\n%s\n%s", prefix, h.Stdout.String(), h.Stderr.String())
+		case <-h.Process.Exited():
+			if !strings.Contains(h.Stdout.String(), prefix) {
+				t.Fatalf("the second process ended without a %q line:\n%s\n%s", prefix, h.Stdout.String(), h.Stderr.String())
+			}
+		case <-time.After(100 * time.Millisecond):
+		}
 	}
 }

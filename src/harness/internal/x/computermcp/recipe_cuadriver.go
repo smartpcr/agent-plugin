@@ -62,8 +62,9 @@ var CuaDriver = Recipe{
 			{Tool: toolHotkey, Args: []string{argPID, argWindow, argKeys, argDelivery}}},
 		CapScroll: {{Tool: toolScroll, Args: []string{argPID, argWindow, argToken, argX, argY, argDirection, argAmount, argDelivery}}},
 	},
-	Permissions:    toolPermissions,
-	PermissionArgs: json.RawMessage(`{"prompt":false}`),
+	Permissions:         toolPermissions,
+	PermissionArgs:      json.RawMessage(`{"prompt":false}`),
+	RequiredPermissions: []string{"accessibility", "screen_recording"},
 }
 
 // The result shapes the adapter reads from the driver's structured content (or

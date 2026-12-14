@@ -50,16 +50,37 @@ type Config struct {
 // stopTimeout bounds the driver's stop when the component unloads.
 const stopTimeout = 10 * time.Second
 
-// fleetDriver is the Driver of one fleet entry.
+// fleetDriver is the Driver of one fleet entry; with gen set, of one connection
+// of it only.
 type fleetDriver struct {
 	f    *fleet.Fleet
 	name string
+	gen  int
 }
 
-// FleetDriver is the Driver of the fleet entry name.
-func FleetDriver(f *fleet.Fleet, name string) Driver { return fleetDriver{f, name} }
+// FleetDriver is the Driver of the fleet entry name, whichever connection is current.
+func FleetDriver(f *fleet.Fleet, name string) Driver { return fleetDriver{f: f, name: name} }
 
-func (d fleetDriver) Tools() []conn.Tool { return d.f.Tools(d.name) }
+// FleetDriverAt is the Driver of the connection of entry name whose status
+// Generation is gen: once the entry reconnects or its tool listing changes it
+// lists no tools and refuses every call as conn.ServerUnavailable, nothing sent,
+// so a replacement is reached only through the Driver its check was run on.
+func FleetDriverAt(f *fleet.Fleet, name string, gen int) Driver {
+	return fleetDriver{f: f, name: name, gen: gen}
+}
+
+// current reports whether the bound connection is still the entry's connection.
+func (d fleetDriver) current() (fleet.Status, bool) {
+	st, ok := d.f.Status(d.name)
+	return st, ok && (d.gen == 0 || st.State == fleet.Connected && st.Generation == d.gen)
+}
+
+func (d fleetDriver) Tools() []conn.Tool {
+	if _, ok := d.current(); !ok {
+		return nil
+	}
+	return d.f.Tools(d.name)
+}
 
 func (d fleetDriver) Server() conn.ServerInfo {
 	if s := d.f.Session(d.name); s != nil {
@@ -69,6 +90,10 @@ func (d fleetDriver) Server() conn.ServerInfo {
 }
 
 func (d fleetDriver) Call(ctx context.Context, tool string, args json.RawMessage) (conn.Result, error) {
+	if st, ok := d.current(); !ok {
+		return conn.Result{}, &conn.Error{Kind: conn.ServerUnavailable,
+			Message: fmt.Sprintf("%s connection %d was replaced (now %s, connection %d)", d.name, d.gen, st.State, st.Generation)}
+	}
 	return d.f.Call(ctx, d.name, tool, args)
 }
 

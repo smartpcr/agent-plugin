@@ -238,6 +238,32 @@ func (c *ComputerUse) Click(ctx context.Context, session, app, window, elem stri
 	})
 }
 
+// ClickAt clicks the point (x, y) of a window's last screenshot as session.
+func (c *ComputerUse) ClickAt(ctx context.Context, session, app, window string, x, y int) (string, error) {
+	return c.input(ctx, session, func(d computer.Desktop) error {
+		return d.Click(ctx, win(app, window), computer.Target{X: x, Y: y})
+	})
+}
+
+// DriverClick sends a click on the driver's element token straight to the
+// adapter, past the seam's listing check, so the driver's own answer to a
+// token it no longer knows is what is mapped; it returns the reason code.
+func (c *ComputerUse) DriverClick(ctx context.Context, app, window, token string) (string, error) {
+	err := c.a.Click(ctx, win(app, window), computer.Target{Ref: token})
+	return ReasonOf(err), err
+}
+
+// EndTurn ends session's turn: the desktop lease it holds is released.
+func (c *ComputerUse) EndTurn(name string) { c.s.EndTurn(session.ID(name), 0) }
+
+// Diagnostics are the adapter's and the driver entry's status, for a failure
+// report.
+func (c *ComputerUse) Diagnostics() string {
+	st, _ := c.f.Status(computermcp.CuaDriver.Name)
+	return fmt.Sprintf("adapter %+v; driver entry %s generation %d attempt %d: %s",
+		c.a.Status(), st.State, st.Generation, st.Attempt, st.Message)
+}
+
 // Type types text into ref ("" is the window's focus) as session.
 func (c *ComputerUse) Type(ctx context.Context, session, app, window, elem, text string) (string, error) {
 	return c.input(ctx, session, func(d computer.Desktop) error {

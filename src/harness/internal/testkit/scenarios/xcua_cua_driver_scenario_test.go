@@ -3,6 +3,7 @@
 package scenarios
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strings"
@@ -24,13 +25,17 @@ import (
 // application DSH_CUA_APP pre-granted: its window is snapshot into element refs
 // and captured as an image no larger than the recipe asks; a click on a
 // snapshot ref is delivered without an approval; a click in any other
-// application is offered an application approval first; then a click, typed
-// text, a chord and a scroll are delivered in the background and the typed
-// text shows in the window's next snapshot; a ref of an earlier snapshot and a
-// ref the seam never listed are refused as computer/stale-reference before they
-// reach the driver.
-// Cleanup: the slot is released, the driver stopped and its stop confirmed,
-// even when the scenario fails.
+// application is offered an application approval first. A click on a ref, a
+// click at a point, typed text, a chord and a scroll each way are delivered in
+// the background, and the probe application records each one (its window's
+// next snapshot shows it). A ref of an earlier snapshot is refused by the
+// seam, and its token by the driver itself, each as computer/stale-reference,
+// as is a ref the seam never listed. A cancelled click says the outcome is
+// unknown and to observe before retrying. Once the probe quits (cmd+q), a
+// click in its window is computer/stale-reference.
+// Cleanup: the slot is released, the driver stopped and its process tree's end
+// confirmed, even when the scenario fails; a failure logs the adapter's and
+// the driver entry's status.
 //
 // A driver that does not start or whose handshake or recipe check fails records
 // `fail (preflight: computer-use-desktop)`, which D-M5-5 may record as `dropped
@@ -38,12 +43,15 @@ import (
 //
 // Inputs: DSH_CUA_DRIVER, the Cua Driver's command line (cua-driver mcp);
 // DSH_CUA_DRIVER_OS, the operating systems it runs on (darwin by default);
-// DSH_CUA_APP, the bundle identifier of a running application with an open
-// window whose first element a click may safely press (a scratch TextEdit).
+// DSH_CUA_APP, the bundle identifier of the running probe application: one
+// window whose accessibility text shows a line per input it receives ("clicked
+// <element>", "clicked at <x>,<y>", "typed <text>", "key <chord>", "scrolled
+// down", "scrolled up"), whose first element a click may safely press, and
+// that quits on cmd+q.
 //
 //dsh:scenario DH-E-XCUA-1
 func TestCuaDriverRecipe(t *testing.T) {
-	appID := m5Input(t, svcDesktop, "DSH_CUA_APP", "the bundle identifier of a running application with an open window to click in")
+	appID := m5Input(t, svcDesktop, "DSH_CUA_APP", "the bundle identifier of the running probe application that records its inputs")
 	c := cuaStart(t, appID)
 	ctx := t.Context()
 	st := c.Status()
@@ -79,39 +87,86 @@ func TestCuaDriverRecipe(t *testing.T) {
 	if verdict, _, _ := c.ClickPolicy(ctx, session, app.ID, win); verdict != "allow" {
 		t.Fatalf("a click in the pre-granted %s: %s", appID, verdict)
 	}
-	// The click, the text, the chord and a scroll, each recorded by the
-	// application: the text shows in its next snapshot.
-	text := fmt.Sprintf("dsh-xcua-1-%d", time.Now().UnixNano())
-	steps := []struct {
-		what string
-		do   func() (string, error)
-	}{
-		{"click", func() (string, error) { return c.Click(ctx, session, app.ID, win, refs[0]) }},
-		{"type", func() (string, error) { return c.Type(ctx, session, app.ID, win, "", text) }},
-		{"chord", func() (string, error) { return c.Key(ctx, session, app.ID, win, "cmd+a") }},
-		{"scroll", func() (string, error) { return c.Scroll(ctx, session, app.ID, win, refs[0], 3) }},
-	}
-	for _, s := range steps {
-		if code, err := s.do(); err != nil {
-			t.Fatalf("%s in %s: %s %v", s.what, appID, code, err)
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("driver diagnostics: %s", c.Diagnostics())
+		}
+	})
+	// Each input is recorded by the probe, and the record shows in the
+	// window's next snapshot.
+	recorded := func(what, want string) {
+		t.Helper()
+		tree, _, err := c.Snapshot(ctx, session, app.ID, win)
+		if err != nil || !strings.Contains(tree, want) {
+			t.Fatalf("%s: %s did not record %q: %v\n%s", what, appID, want, err, tree)
 		}
 	}
-	tree, fresh, err := c.Snapshot(ctx, session, app.ID, win)
-	if err != nil || !strings.Contains(tree, text) {
-		t.Fatalf("%s did not record the typed text %q: %v\n%s", appID, text, err, tree)
+	deliver := func(what string, code string, err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatalf("%s in %s: %s %v", what, appID, code, err)
+		}
 	}
+	text := fmt.Sprintf("dsh-xcua-1-%d", time.Now().UnixNano())
+	code, err := c.Click(ctx, session, app.ID, win, refs[0])
+	deliver("a click on a ref", code, err)
+	recorded("a click on a ref", "clicked ")
+	code, err = c.ClickAt(ctx, session, app.ID, win, w/2, h/2)
+	deliver("a click at a point", code, err)
+	recorded("a click at a point", "clicked at ")
+	code, err = c.Type(ctx, session, app.ID, win, "", text)
+	deliver("typed text", code, err)
+	recorded("typed text", "typed "+text)
+	code, err = c.Key(ctx, session, app.ID, win, "cmd+a")
+	deliver("a chord", code, err)
+	recorded("a chord", "key cmd+a")
+	code, err = c.Scroll(ctx, session, app.ID, win, "", 3)
+	deliver("a scroll down", code, err)
+	recorded("a scroll down", "scrolled down")
+	code, err = c.Scroll(ctx, session, app.ID, win, "", -3)
+	deliver("a scroll up", code, err)
+	recorded("a scroll up", "scrolled up")
+
 	if other, owin := windowed(t, c, session, apps, appID); owin != "" {
 		verdict, kind, name := c.ClickPolicy(ctx, session, other.ID, owin)
 		if verdict != "ask" || kind != "application" || !strings.Contains(name, other.Identity) {
 			t.Fatalf("a click in %s, not granted, is not offered an approval: %s %s %s", other.Identity, verdict, kind, name)
 		}
 	}
-	if !slices.Contains(fresh, refs[0]) {
-		if code, _ := c.Click(ctx, session, app.ID, win, refs[0]); code != "computer/stale-reference" {
-			t.Fatalf("a ref of an earlier snapshot: %q, want computer/stale-reference", code)
-		}
+	// refs are from the first snapshot: the seam refuses them, and the driver
+	// itself refuses their tokens, each as computer/stale-reference.
+	if code, _ := c.Click(ctx, session, app.ID, win, refs[0]); code != "computer/stale-reference" {
+		t.Fatalf("a ref of an earlier snapshot: %q, want computer/stale-reference", code)
+	}
+	if code, err := c.DriverClick(ctx, app.ID, win, refs[0]); code != "computer/stale-reference" {
+		t.Fatalf("the driver on a token of an earlier snapshot: %q %v, want computer/stale-reference", code, err)
 	}
 	if code, _ := c.Click(ctx, session, app.ID, win, "never-listed"); code != "computer/stale-reference" {
 		t.Fatalf("a ref the seam never listed: %q, want computer/stale-reference", code)
 	}
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := c.ClickAt(cancelled, session, app.ID, win, w/2, h/2); err == nil || !strings.Contains(err.Error(), "observe before retrying") {
+		t.Fatalf("a cancelled click: %v, want the outcome unknown and to observe first", err)
+	}
+	// The probe quits on cmd+q; its window is then gone.
+	code, err = c.Key(ctx, session, app.ID, win, "cmd+q")
+	deliver("quitting the probe", code, err)
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		code, err := c.ClickAt(ctx, session, app.ID, win, w/2, h/2)
+		if code == "computer/stale-reference" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("a click in the closed window of %s: %q %v, want computer/stale-reference", appID, code, err)
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
+	// The cleanup (cuaStart) stops the driver and confirms its process tree
+	// ended; it fails the test when a driver process remains.
 }

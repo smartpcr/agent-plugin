@@ -14,8 +14,9 @@ import (
 // naming what is missing. Once the check passes, the adapter follows the
 // entry's status until ctx ends, when the returned channel closes: a driver
 // lost or failed makes it unavailable with the reason, and every new
-// connection (a restart, or a changed tool listing) is checked again before it
-// is available; a replacement that fails the check is stopped as at start.
+// connection (a restart, or a changed tool listing) withdraws availability and
+// is checked again, over a Driver bound to that connection, before it is
+// available; a replacement that fails the check is stopped as at start.
 func Attach(ctx context.Context, f *fleet.Fleet, a *Adapter, r Recipe, e fleet.Entry) (<-chan struct{}, error) {
 	events := make(chan fleet.Status, 1)
 	unwatch := f.Watch(func(name string, st fleet.Status) {
@@ -35,14 +36,28 @@ func Attach(ctx context.Context, f *fleet.Fleet, a *Adapter, r Recipe, e fleet.E
 		a.Fail(reason)
 		return nil, errors.New(reason)
 	}
-	d := FleetDriver(f, e.Name)
-	if err := a.Start(ctx, d); err != nil {
-		unwatch()
-		return nil, errors.Join(err, discard(ctx, f, a, r, e.Name))
+	// check runs the start check on connection gen only. A check that failed
+	// because the connection was replaced under it is not the driver's fault:
+	// superseded says so, and the replacement is checked in its turn.
+	check := func(gen int) (superseded bool, err error) {
+		if err = a.Start(ctx, FleetDriverAt(f, e.Name, gen)); err == nil {
+			return false, nil
+		}
+		st, ok := f.Status(e.Name)
+		return ok && st.State == fleet.Connected && st.Generation != gen, err
 	}
 	gen := 0
-	if st, ok := f.Status(e.Name); ok {
+	for {
+		st, _ := f.Status(e.Name)
 		gen = st.Generation
+		superseded, err := check(gen)
+		if err == nil {
+			break
+		}
+		if !superseded {
+			unwatch()
+			return nil, errors.Join(err, discard(ctx, f, a, r, e.Name))
+		}
 	}
 	done := make(chan struct{})
 	go func() {
@@ -64,10 +79,15 @@ func Attach(ctx context.Context, f *fleet.Fleet, a *Adapter, r Recipe, e fleet.E
 						continue
 					}
 					gen = st.Generation
-					if err := a.Start(ctx, d); err != nil {
+					// Start withdraws availability first; until it passes, the
+					// adapter's Driver is bound to the previous connection and
+					// refuses, so nothing reaches the unchecked replacement.
+					if superseded, err := check(gen); err != nil && !superseded {
 						_ = discard(ctx, f, a, r, e.Name)
 						return
 					}
+				default:
+					a.Fail(fmt.Sprintf("%s is %s: %s", r.Driver, st.State, st.Message))
 				}
 			}
 		}

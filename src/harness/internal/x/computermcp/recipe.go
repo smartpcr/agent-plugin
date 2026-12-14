@@ -60,6 +60,10 @@ type Recipe struct {
 	// PermissionArgs; "" for none.
 	Permissions    string
 	PermissionArgs json.RawMessage
+	// RequiredPermissions are the permissions the report must name, each as a
+	// boolean that is true; a report naming none of them, or any with another
+	// value, leaves the adapter unavailable.
+	RequiredPermissions []string
 }
 
 // AllowTools are the only driver tools the adapter may call: the recipe's

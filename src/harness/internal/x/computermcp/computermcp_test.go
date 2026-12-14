@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -225,8 +226,63 @@ func TestRecipeMapping(t *testing.T) {
 	}
 }
 
-// fake is a Driver that answers every call with err.
-type fake struct{ err error }
+// A permission report that does not establish every required permission as a
+// granted boolean leaves the adapter unavailable, naming what is unclear.
+//
+//dsh:test DH-T-XCUA-2
+func TestUnclearPermissionsRefused(t *testing.T) {
+	for _, tc := range []struct{ report, want string }{
+		{`{}`, "accessibility (not reported), screen_recording (not reported)"},
+		{`{"accessibility":true,"screen_recording":"denied"}`, "screen_recording (denied)"},
+		{`{"accessibility":true}`, "screen_recording (not reported)"},
+		{`{"accessibility":1,"screen_recording":true}`, "accessibility (1)"},
+	} {
+		a := computermcp.New(computermcp.CuaDriver, computermcp.Options{})
+		err := a.Start(ctx, fake{perms: tc.report})
+		if st := a.Status(); herr.Kind(err) != computer.ReasonUnavailable || st.State != computer.StateUnavailable ||
+			!strings.Contains(st.Reason, "check_permissions does not say") || !strings.Contains(st.Reason, tc.want) {
+			t.Errorf("report %s: %v, %+v", tc.report, err, st)
+		}
+	}
+}
+
+// While a driver is being checked again (a replacement connection), the
+// adapter is unavailable and refuses calls; it is available once the check passes.
+//
+//dsh:test DH-T-XCUA-3
+func TestNothingDispatchedWhileChecking(t *testing.T) {
+	a := computermcp.New(computermcp.CuaDriver, computermcp.Options{})
+	if err := a.Start(ctx, fake{}); err != nil || a.Status().State != computer.StateAvailable {
+		t.Fatalf("first start: %v, %+v", err, a.Status())
+	}
+	gate := make(chan struct{})
+	var once sync.Once
+	release := func() { once.Do(func() { close(gate) }) }
+	started, done := make(chan error, 1), make(chan struct{})
+	go func() {
+		defer close(done)
+		started <- a.Start(ctx, fake{gate: gate})
+	}()
+	t.Cleanup(func() { release(); <-done })
+	waitFor(t, a, "check withdraws availability", func(st computer.Status) bool {
+		return st.State == computer.StateUnavailable && strings.Contains(st.Reason, "being checked")
+	})
+	if _, err := a.Apps(ctx); herr.Kind(err) != computer.ReasonUnavailable {
+		t.Fatalf("Apps while checking = %v, want computer/unavailable", err)
+	}
+	release()
+	if err := <-started; err != nil || a.Status().State != computer.StateAvailable {
+		t.Fatalf("after the check: %v, %+v", err, a.Status())
+	}
+}
+
+// fake is a Driver that answers every call with err; check_permissions reports
+// perms (both granted when empty), after gate closes when it is set.
+type fake struct {
+	err   error
+	perms string
+	gate  chan struct{}
+}
 
 func (f fake) Tools() []conn.Tool {
 	var out []conn.Tool
@@ -238,7 +294,13 @@ func (f fake) Tools() []conn.Tool {
 func (fake) Server() conn.ServerInfo { return conn.ServerInfo{Name: "cua-driver", Version: "0.28.0"} }
 func (f fake) Call(_ context.Context, tool string, _ json.RawMessage) (conn.Result, error) {
 	if tool == "check_permissions" {
-		return conn.Result{Structured: json.RawMessage(`{"accessibility":true}`)}, nil
+		if f.gate != nil {
+			<-f.gate
+		}
+		if f.perms != "" {
+			return conn.Result{Structured: json.RawMessage(f.perms)}, nil
+		}
+		return conn.Result{Structured: json.RawMessage(`{"accessibility":true,"screen_recording":true}`)}, nil
 	}
 	return conn.Result{}, f.err
 }
@@ -262,7 +324,7 @@ func TestDriverFailuresMap(t *testing.T) {
 		{context.Canceled, "", "observe before retrying"},
 	} {
 		a := computermcp.New(computermcp.CuaDriver, computermcp.Options{})
-		if err := a.Start(ctx, fake{tc.err}); err != nil {
+		if err := a.Start(ctx, fake{err: tc.err}); err != nil {
 			t.Fatal(err)
 		}
 		err := a.Click(ctx, w, computer.Target{Ref: "e1-1"})
@@ -438,12 +500,21 @@ func TestDriverCrashFollowed(t *testing.T) {
 	if a.Status().State != computer.StateAvailable {
 		t.Fatalf("after Attach: %+v", a.Status())
 	}
+	first, _ := f.Status(e.Name)
+	old := computermcp.FleetDriverAt(f, e.Name, first.Generation)
 	crash := func() { _, _ = f.Call(ctx, e.Name, "echo", json.RawMessage(`{"text":"x"}`)) }
 	crash()
 	waitFor(t, a, "restarted driver checked again", func(st computer.Status) bool {
 		g, _ := f.Status(e.Name)
-		return st.State == computer.StateAvailable && g.Generation > 1
+		return st.State == computer.StateAvailable && g.Generation > first.Generation
 	})
+	// The first connection's Driver never reaches the replacement.
+	if _, err := old.Call(ctx, "list_apps", json.RawMessage(`{}`)); conn.KindOf(err) != conn.ServerUnavailable {
+		t.Fatalf("call bound to the replaced connection = %v, want server unavailable", err)
+	}
+	if tools := old.Tools(); tools != nil {
+		t.Fatalf("replaced connection lists %d tools", len(tools))
+	}
 	crash()
 	waitFor(t, a, "driver past its budget", func(st computer.Status) bool {
 		return st.State == computer.StateUnavailable && strings.Contains(st.Reason, "ended")

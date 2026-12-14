@@ -105,11 +105,14 @@ func (a *Adapter) Watch(changed func()) {
 
 // Start checks the connected driver against the recipe: every tool each
 // capability calls with every argument it sends, then, when the recipe names
-// one, the permission tool, called once without prompting. A mismatch or a
-// denied permission leaves the adapter unavailable and is returned as
+// one, the permission tool, called once without prompting; availability is
+// withdrawn while it runs. A mismatch, a denied permission or a report that does
+// not establish every required permission as granted leaves the adapter unavailable and is returned as
 // computer/unavailable naming it; a version other than the tested one is a
 // warning.
 func (a *Adapter) Start(ctx context.Context, d Driver) error {
+	// Nothing is dispatched while a driver is being checked, a replacement too.
+	a.Fail(a.r.Driver + " is being checked")
 	info := d.Server()
 	a.mu.Lock()
 	a.status.Version = info.Version
@@ -131,15 +134,31 @@ func (a *Adapter) Start(ctx context.Context, d Driver) error {
 			a.Fail(reason)
 			return computer.Unavailable(reason)
 		}
-		var granted, denied []string
+		var granted, denied, unclear []string
 		for _, k := range slices.Sorted(maps.Keys(perms)) {
-			if b, ok := perms[k].(bool); ok {
-				if b {
+			switch v := perms[k].(type) {
+			case bool:
+				if v {
 					granted = append(granted, k)
 				} else {
 					denied = append(denied, k)
 				}
+			default:
+				unclear = append(unclear, fmt.Sprintf("%s (%v)", k, v))
 			}
+		}
+		for _, k := range a.r.RequiredPermissions {
+			if _, ok := perms[k]; !ok {
+				unclear = append(unclear, k+" (not reported)")
+			}
+		}
+		if len(unclear) > 0 || len(granted)+len(denied) == 0 {
+			reason := fmt.Sprintf("%s's %s does not say whether its operating-system permissions are granted", a.r.Driver, a.r.Permissions)
+			if len(unclear) > 0 {
+				reason += ": " + strings.Join(unclear, ", ")
+			}
+			a.Fail(reason)
+			return computer.Unavailable(reason)
 		}
 		if len(denied) > 0 {
 			reason := fmt.Sprintf("%s lacks the operating-system permission %s; grant it by hand to the driver's own application",

@@ -1,6 +1,7 @@
 package scenario
 
 import (
+	"context"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -84,7 +85,23 @@ func TestComputerUseOverStub(t *testing.T) {
 	if code, err := c.AcquireElsewhere(ctx, "b"); err != nil || code != "computer/busy" {
 		t.Fatalf("a second seam on the lease file: %q, %v", code, err)
 	}
+	if code, err := c.ClickAt(ctx, "a", notes.ID, win, 2, 1); err != nil {
+		t.Fatalf("a click at a point of the screenshot: %s %v", code, err)
+	}
+	// The driver's own answer to a token it no longer knows, past the seam.
+	if code, err := c.DriverClick(ctx, notes.ID, win, old[0]); code != "computer/stale-reference" {
+		t.Fatalf("the driver on an earlier token: %q, %v", code, err)
+	}
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := c.Click(cancelled, "a", notes.ID, win, refs[0]); err == nil || !strings.Contains(err.Error(), "observe before retrying") {
+		t.Fatalf("a cancelled click: %v", err)
+	}
+	c.EndTurn("a")
+	if code := c.Acquire(ctx, "b"); code != "" {
+		t.Fatalf("after the holder's turn ended: %q", code)
+	}
 	if err := c.Close(); err != nil {
-		t.Fatal(err)
+		t.Fatalf("%v (%s)", err, c.Diagnostics())
 	}
 }
