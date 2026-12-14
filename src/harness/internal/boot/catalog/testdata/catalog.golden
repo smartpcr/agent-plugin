@@ -10,6 +10,8 @@ browser.service             A16   browser.Config            browser.service     
 browser.tools               A16   struct {}                 -                                                                   -     all
 cli.headless                A24   headless.Config           human.interactions,human.approval,human.command                     -     all
 compact.basic               A14   builtin.CompactConfig     -                                                                   -     all
+computer.service            A16   computer.Config           computer.service                                                    -     all
+computer.tools              A16   -                         -                                                                   -     all
 connector.cli               A15   cliaccount.Limits         connector.cli                                                       -     all
 connector.skillset          A15   skillset.Config           -                                                                   -     all
 context.clock               A14   builtin.ClockConfig       -                                                                   -     all
@@ -63,6 +65,8 @@ llm.openai-chat             A04   builtin.KeyedConfig       -                   
 llm.openai-responses        A04   builtin.KeyedConfig       -                                                                   -     all
 llm.replay                  A04   replay.Config             -                                                                   -     all
 llm.runtime                 A04   -                         llm.runtime                                                         -     all
+lsp.service                 A15   lsp.Config                lsp                                                                 -     all
+lsp.stdio                   A15   stdio.Config              -                                                                   -     all
 mcp.fleet                   A15   mcp.Config                mcp.fleet.health,mcp.fleet.service,mcp.fleet.accounts               -     all
 office.libreoffice          A16   soffice.Config            office.engine                                                       -     all
 office.service              A16   core.Config               office.service                                                      -     all

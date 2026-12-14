@@ -16,6 +16,9 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/cli/headless"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/connector/cliaccount"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/connector/skillset"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/lsp"
+	lspstdio "github.com/smartpcr/agent-plugin/src/harness/internal/connect/lsp/stdio"
+	lsptool "github.com/smartpcr/agent-plugin/src/harness/internal/connect/lsp/tool"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp"
 	webconn "github.com/smartpcr/agent-plugin/src/harness/internal/connect/web"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/web/deepseekapi"
@@ -406,6 +409,12 @@ func MCP() []catalog.Item { return []catalog.Item{mcp.Item()} }
 // (connector.cli). Hosted connectors are entries of mcp.fleet's configuration.
 func Connector() []catalog.Item { return []catalog.Item{skillset.Item(), cliaccount.Item()} }
 
+// LSP is the lsp family's items (C193, DH-D-CONNECT-5): the language-server
+// service and the stdio provider, which runs each configured server confined;
+// tool.lsp, the model-facing navigation, is in Tool. optional.yml covers them
+// until a layer that offers code navigation mounts them.
+func LSP() []catalog.Item { return []catalog.Item{lsp.Item(), lspstdio.Item()} }
+
 // Plugin is the plugin family's items (C134, DH-D-EXT-4/-5): the plugin host
 // (plugin.host), which runs and supervises installed plugins, and the per-plugin
 // entry (plugin.entry@<name>) whose configuration is the grant record.
@@ -501,7 +510,7 @@ var extra []catalog.Item
 
 // Sets is every family's items.
 func Sets() [][]catalog.Item {
-	sets := [][]catalog.Item{Boot(), Host(), Util(), Session(), Agent(), Jobs(), Subagent(), Team(), Workflow(), Context(), Skill(), Compact(), LLM(), Tools(), FS(), Sandbox(), Human(), Tool(), MCP(), Connector(), Plugin(), Web(), Program(), Office(), Permission(), Wire(), CLI(), Storage(), UI(), Dirbrowse(), Terminal(), Shellexec()}
+	sets := [][]catalog.Item{Boot(), Host(), Util(), Session(), Agent(), Jobs(), Subagent(), Team(), Workflow(), Context(), Skill(), Compact(), LLM(), Tools(), FS(), Sandbox(), Human(), Tool(), MCP(), Connector(), LSP(), Plugin(), Web(), Program(), Office(), Browser(), Computer(), Permission(), Wire(), CLI(), Storage(), UI(), Dirbrowse(), Terminal(), Shellexec()}
 	if len(extra) > 0 {
 		sets = append(sets, extra)
 	}
