@@ -60,6 +60,15 @@ var chromeDevTools = recipe{
 		credential: func(ref string) call {
 			return call{"evaluate_script", map[string]any{"function": credentialScript, "args": []map[string]string{{"uid": ref}}}}
 		},
+		// evaluate_script passes each listed uid's element as an argument, so one
+		// script answers for every field of a snapshot.
+		credentials: func(refs []string) call {
+			args := make([]map[string]string, len(refs))
+			for i, r := range refs {
+				args[i] = map[string]string{"uid": r}
+			}
+			return call{"evaluate_script", map[string]any{"function": "(...elements) => elements.map(" + credentialScript + ")", "args": args}}
+		},
 		parse: parseDevTools,
 		tabs:  tabsDevTools,
 		value: jsonSection,

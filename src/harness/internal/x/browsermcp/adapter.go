@@ -45,6 +45,11 @@ type dialect struct {
 	// credential asks whether ref is a password or one-time-code field; the
 	// answer's value is true when it is.
 	credential func(ref string) call
+	// credentials asks credential of every ref in one call, for a server whose
+	// script call takes several elements; the answer's value is a JSON array of
+	// booleans in refs' order. Nil when the server takes one element per call
+	// (see credentialRefs).
+	credentials func(refs []string) call
 	// closeAll closes the server's browser; empty when stopping the server does.
 	closeAll call
 	// parse reads a snapshot; tabs reads a tab listing, in the server's order.
@@ -72,6 +77,9 @@ func (d dialect) tools() []string {
 	cs := []call{d.navigate(""), d.snapshot, d.click(""), d.pressKey(""), d.screenshot(false), d.listTabs, d.newTab,
 		d.selectTab(0), d.closeTab(0), d.scroll("", 0, 0), d.credential(""), d.closeAll}
 	cs = append(cs, d.typeText("", "", true)...)
+	if d.credentials != nil {
+		cs = append(cs, d.credentials(nil))
+	}
 	if w, err := d.waitFor(browser.Condition{Text: "x"}); err == nil {
 		cs = append(cs, w)
 	}
@@ -168,8 +176,12 @@ func (s *session) do(ctx context.Context, c call) (conn.Result, error) {
 	if msg == "" {
 		msg = err.Error()
 	}
-	return res, fmt.Errorf("%s %s: %s", s.p.r.name, c.tool, msg)
+	return res, toolErr{fmt.Errorf("%s %s: %s", s.p.r.name, c.tool, msg)}
 }
+
+// toolErr is a call the server answered with an error: the server refused it,
+// the browser and the guard did not.
+type toolErr struct{ error }
 
 func text(r conn.Result) string {
 	var b strings.Builder
@@ -276,21 +288,82 @@ func (s *session) look(ctx context.Context, id string) (browser.Page, parsed, []
 	s.seen(id, ps.url)
 	p := browser.Page{Tab: id, URL: ps.url, Title: ps.title}
 	p.Origin, _ = tools.WebOrigin(ps.url)
-	var creds []string
+	var fields []string
 	for _, n := range ps.nodes {
-		if !n.field || n.ref == "" {
-			continue
-		}
-		res, err := s.do(ctx, s.d.credential(n.ref))
-		if err != nil {
-			return browser.Page{}, parsed{}, nil, err
-		}
-		if s.d.value(text(res)) == "true" {
-			creds = append(creds, n.ref)
+		if n.field && n.ref != "" {
+			fields = append(fields, n.ref)
 		}
 	}
-	p.HasCredentialField = len(creds) > 0
+	creds, unchecked, err := s.credentialRefs(ctx, fields)
+	if err != nil {
+		return browser.Page{}, parsed{}, nil, err
+	}
+	p.HasCredentialField = len(creds) > 0 || unchecked
 	return p, ps, creds, nil
+}
+
+// maxCredentialChecks bounds the credential calls of one look on a server that
+// takes one element per script call (Playwright MCP): each is a round trip
+// bounded by CallTimeout, and a page, a snapshot and a navigation each look.
+const maxCredentialChecks = 16
+
+// credentialRefs are the refs among fields that are credential fields now. A
+// server that takes several elements per script call answers for all of them
+// in one call; when it refuses that call (Chrome DevTools MCP evaluates no
+// script over elements of several frames, as a page with a sign-in iframe
+// has), or takes one element per call, the first maxCredentialChecks fields
+// are asked one by one and unchecked says fields were left unasked. The page
+// is then taken to have a credential field (fail closed), and Type still asks
+// about the field it types into before typing.
+func (s *session) credentialRefs(ctx context.Context, fields []string) (creds []string, unchecked bool, err error) {
+	if len(fields) == 0 {
+		return nil, false, nil
+	}
+	if s.d.credentials != nil {
+		res, err := s.do(ctx, s.d.credentials(fields))
+		if err == nil {
+			flags, err := credentialFlags(s.d.value(text(res)), len(fields))
+			if err != nil {
+				return nil, false, fmt.Errorf("%s credential check: %w", s.p.r.name, err)
+			}
+			for i, f := range flags {
+				if f {
+					creds = append(creds, fields[i])
+				}
+			}
+			return creds, false, nil
+		}
+		if !errors.As(err, new(toolErr)) {
+			return nil, false, err
+		}
+	}
+	asked := fields[:min(len(fields), maxCredentialChecks)]
+	for _, ref := range asked {
+		res, err := s.do(ctx, s.d.credential(ref))
+		if err != nil {
+			return nil, false, err
+		}
+		if s.d.value(text(res)) == "true" {
+			creds = append(creds, ref)
+		}
+	}
+	return creds, len(asked) < len(fields), nil
+}
+
+// credentialFlags reads a batched credential answer for n fields; an answer
+// that is not n booleans is an error, never fields taken as plain.
+func credentialFlags(v string, n int) ([]bool, error) {
+	var flags []bool
+	if err := json.Unmarshal([]byte(v), &flags); err != nil {
+		if len(v) > 200 {
+			v = v[:200] + "..."
+		}
+		return nil, fmt.Errorf("unreadable answer %q", v)
+	}
+	if len(flags) != n {
+		return nil, fmt.Errorf("answered for %d of %d fields", len(flags), n)
+	}
+	return flags, nil
 }
 
 // seen records the URL tab id was last read at.

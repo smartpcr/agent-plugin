@@ -100,6 +100,74 @@ func TestStubBrowserServer(t *testing.T) {
 	t.Run("server-closed-tab-keeps-the-other-ids", func(t *testing.T) { serverClosedTab(t, bin) })
 	t.Run("server-replaced-tab-takes-no-old-id", func(t *testing.T) { serverReplacedTab(t, bin) })
 	t.Run("cut-off-wait-returns-at-its-deadline", func(t *testing.T) { cutOffWait(t, bin) })
+	t.Run("credential-checks-are-bounded", func(t *testing.T) { boundedCredentialChecks(t, bin) })
+}
+
+// A page with more text fields than one look asks about one by one costs at
+// most maxCredentialChecks credential calls; its unasked fields make it a page
+// with a credential field, and Type still refuses a password field among them.
+// A batched check the server refuses falls back to the bounded one; a batched
+// answer that cannot be read fails the look.
+func boundedCredentialChecks(t *testing.T, bin string) {
+	page := `<html><title>Form</title>` + strings.Repeat(`<input name="f" type="text">`, maxCredentialChecks+3) + `<input name="pw" type="password"></html>`
+	site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, page) }))
+	t.Cleanup(site.Close)
+	su, err := url.Parse(site.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := open(t, newProvider(t, stubOptions(t, bin, egress.New(egress.Config{Proxy: http.ProxyURL(su)}))))
+	s := b.(*session)
+	var asked int
+	one := s.d.credential
+	s.d.credential = func(ref string) call { asked++; return one(ref) }
+	ctx := t.Context()
+	if _, err := b.Navigate(ctx, "", stubmcp.SitePublic); err != nil {
+		t.Fatal(err)
+	}
+	check := func(what string) browser.Snapshot {
+		t.Helper()
+		asked = 0
+		sn, err := b.Snapshot(ctx, "", browser.SnapshotOptions{})
+		if err != nil {
+			t.Fatalf("%s: snapshot: %v", what, err)
+		}
+		if asked != maxCredentialChecks || len(sn.Refs) != maxCredentialChecks+4 || !sn.Page.HasCredentialField || len(sn.Credential) != 0 {
+			t.Fatalf("%s: %d credential calls, refs %v, page credential %v, credential refs %v; want %d calls, %d refs, a credential page and no ref checked as one",
+				what, asked, sn.Refs, sn.Page.HasCredentialField, sn.Credential, maxCredentialChecks, maxCredentialChecks+4)
+		}
+		return sn
+	}
+	sn := check("one field per call")
+	if err := b.Type(ctx, "", browser.Target{Ref: sn.Refs[len(sn.Refs)-1]}, "secret", false); !herr.Has(err, browser.ReasonCredentialField) {
+		t.Fatalf("type into the unasked password field: %v, want browser/credential-field", err)
+	}
+	if err := b.Type(ctx, "", browser.Target{Ref: sn.Refs[0]}, "plain", false); err != nil {
+		t.Fatalf("type into a text field: %v", err)
+	}
+
+	s.d.credentials = func([]string) call {
+		return call{"browser_evaluate", map[string]any{"function": credentialScript, "element": "field", "ref": "missing"}}
+	}
+	check("batched check refused")
+
+	s.d.credentials = func([]string) call { return call{"browser_evaluate", map[string]any{"function": "() => 1"}} }
+	if _, err := b.Snapshot(ctx, "", browser.SnapshotOptions{}); err == nil || !strings.Contains(err.Error(), "credential check") {
+		t.Fatalf("snapshot with an unreadable batched answer: %v, want the credential check's error", err)
+	}
+}
+
+// A Chrome DevTools MCP answer to the batched check is read as one flag per
+// field; an answer for another number of fields is an error.
+func TestCredentialFlags(t *testing.T) {
+	answer := "# evaluate_script response\nScript ran on page and returned:\n```json\n[false,true]\n```"
+	v := chromeDevTools.dialect.value(answer)
+	if f, err := credentialFlags(v, 2); err != nil || !slices.Equal(f, []bool{false, true}) {
+		t.Fatalf("flags %v (%v), want [false true]", f, err)
+	}
+	if _, err := credentialFlags(v, 3); err == nil {
+		t.Fatal("an answer for 2 of 3 fields was read")
+	}
 }
 
 // open opens one session's browser on the stub, closed at the test's end.
