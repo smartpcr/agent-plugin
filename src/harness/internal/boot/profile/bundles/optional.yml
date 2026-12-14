@@ -318,6 +318,31 @@
     The remote world's process, terminal and sandbox providers over fs.ssh's
     connection (DH-S-28.2), mounted beside fs.ssh in place of sandbox.local by
     the same operator layer; no shipped profile reaches a remote host.
+# Reasoning translation (X6, DH-D-XMISC-1): default-off, so no shipped profile
+# mounts it; the optional reasoning-translation bundle (x.reasoning-translation,
+# x-recommendations-misc.md §6.2) inserts the seam and the model provider.
+- name: translate.service
+  owner: X6
+  reason: >-
+    The translation seam (requests, outcomes, the translations fold); default
+    off, inserted by the optional reasoning-translation bundle.
+- name: translate.model
+  owner: X6
+  reason: >-
+    Translation by the session's own model route; default off, inserted by the
+    optional reasoning-translation bundle with translate.service.
+- name: translate.web
+  owner: X6
+  reason: >-
+    Sends one paragraph to the bing or google endpoint under a translation
+    permit (DH-ADR-36): never mounted by a shipped layer; web.enabled is off
+    by default and the sharing gate's translation sender is off too.
+- name: translate.view
+  owner: X6
+  reason: >-
+    The reasoning block's original/translation switch and the per-viewer
+    reasoning.view preference; default off, inserted by the optional
+    reasoning-translation bundle with translate.service.
 # plugin.host and plugin.entry (C134, DH-D-EXT-4/-5) run installed plugins; the
 # plugin manager (internal/boot/plugins, step 34.7) mounts them from the
 # writable layer's plugin entries, so no shipped layer does.
@@ -351,28 +376,3 @@
   reason: >-
     OTLP/HTTP JSON log exporter under an egress permit; telemetry is off by
     default, so only a layer the user adds inserts it.
-# Reasoning translation (X6, DH-D-XMISC-1): default-off, so no shipped profile
-# mounts it; the optional reasoning-translation bundle (x.reasoning-translation,
-# x-recommendations-misc.md §6.2) inserts the seam and the model provider.
-- name: translate.service
-  owner: X6
-  reason: >-
-    The translation seam (requests, outcomes, the translations fold); default
-    off, inserted by the optional reasoning-translation bundle.
-- name: translate.model
-  owner: X6
-  reason: >-
-    Translation by the session's own model route; default off, inserted by the
-    optional reasoning-translation bundle with translate.service.
-- name: translate.web
-  owner: X6
-  reason: >-
-    Sends one paragraph to the bing or google endpoint under a translation
-    permit (DH-ADR-36): never mounted by a shipped layer; web.enabled is off
-    by default and the sharing gate's translation sender is off too.
-- name: translate.view
-  owner: X6
-  reason: >-
-    The reasoning block's original/translation switch and the per-viewer
-    reasoning.view preference; default off, inserted by the optional
-    reasoning-translation bundle with translate.service.
