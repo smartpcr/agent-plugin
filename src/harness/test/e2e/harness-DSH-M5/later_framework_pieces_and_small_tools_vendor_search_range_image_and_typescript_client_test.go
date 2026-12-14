@@ -1287,8 +1287,13 @@ func (s *vsrState) notesHold(started, request string) error {
 	return s.notesAt(s.fec, s.head)
 }
 
-// blockRead reads the named block of Stage 2.7's PR description: from the line
-// naming it to the next heading or block title.
+// vsrTitle is a heading or an emphasized block title line. A "* " list item is
+// not a title, even when it ends in emphasis.
+var vsrTitle = regexp.MustCompile(`^(#+\s|\*[^*\s].*\*\s*$|\*\*.*\*\*\s*$)`)
+
+// blockRead reads the named block of Stage 2.7's PR description: from the
+// heading or block title naming it to the next heading or block title. Prose
+// that merely mentions the name does not start the block.
 func (s *vsrState) blockRead(name string) error {
 	c := exec.Command("gh", "pr", "view", strconv.Itoa(s.proof), "--json", "body", "--jq", ".body")
 	c.Dir = vsrSuite.repo
@@ -1299,14 +1304,15 @@ func (s *vsrState) blockRead(name string) error {
 		return fmt.Errorf("gh pr view %d: %v: %s", s.proof, err, strings.TrimSpace(stderr.String()))
 	}
 	lines := strings.Split(strings.ReplaceAll(string(b), "\r\n", "\n"), "\n")
-	start := slices.IndexFunc(lines, func(l string) bool { return strings.Contains(l, name) })
+	start := slices.IndexFunc(lines, func(l string) bool {
+		return strings.Contains(l, name) && vsrTitle.MatchString(strings.TrimSpace(l))
+	})
 	if start < 0 {
-		return fmt.Errorf("PR #%d's description has no %q block", s.proof, name)
+		return fmt.Errorf("PR #%d's description has no %q block under a heading or block title", s.proof, name)
 	}
-	title := regexp.MustCompile(`^(#+\s|\*[^*].*\*\s*$|\*\*.*\*\*\s*$)`)
 	end := len(lines)
 	for i := start + 1; i < len(lines); i++ {
-		if title.MatchString(strings.TrimSpace(lines[i])) {
+		if vsrTitle.MatchString(strings.TrimSpace(lines[i])) {
 			end = i
 			break
 		}
