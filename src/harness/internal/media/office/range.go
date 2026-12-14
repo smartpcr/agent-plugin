@@ -34,18 +34,46 @@ func (r Range) String() string {
 }
 
 // QuoteSheet is name as a formula's sheet reference: quoted unless it is
-// letters, digits and underscores only.
+// letters, digits and underscores only and cannot be read as anything but a
+// sheet name. A name such as 2024, Q1, R1C1 or TRUE is quoted, because
+// unquoted it parses as a number, a cell or a boolean, not a sheet.
 func QuoteSheet(name string) string {
-	plain := name != ""
-	for _, c := range name {
-		if !(c == '_' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9') {
-			plain = false
-		}
-	}
-	if plain {
+	if plainSheet(name) {
 		return name
 	}
 	return "'" + strings.ReplaceAll(name, "'", "''") + "'"
+}
+
+func plainSheet(name string) bool {
+	const digits = "0123456789"
+	if name == "" || strings.ContainsRune(digits, rune(name[0])) {
+		return false
+	}
+	for _, c := range name {
+		if !(c == '_' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9') {
+			return false
+		}
+	}
+	u := strings.ToUpper(name)
+	if u == "TRUE" || u == "FALSE" {
+		return false
+	}
+	// An A1 cell: one to three letters, then digits (Q1, XFD1048576).
+	if letters := strings.TrimRight(u, digits); len(letters) < len(u) && len(letters) <= 3 &&
+		strings.Trim(letters, "ABCDEFGHIJKLMNOPQRSTUVWXYZ") == "" {
+		return false
+	}
+	// An R1C1 reference: R, C, RC, R2, C3, R1C1.
+	rest := u
+	if strings.HasPrefix(rest, "R") {
+		if rest = strings.TrimLeft(rest[1:], digits); rest == "" {
+			return false
+		}
+	}
+	if strings.HasPrefix(rest, "C") && strings.Trim(rest[1:], digits) == "" {
+		return false
+	}
+	return true
 }
 
 // ParseRange reads office_render's sheet and range arguments. ref is "A1:B2",

@@ -119,6 +119,7 @@ func TestPrepareRangePrintsOnlyTheRangeOnOnePage(t *testing.T) {
 		"xl/worksheets/sheet1.xml": `<worksheet xmlns="` + mainNS + `"><sheetData/></worksheet>`,
 		"xl/worksheets/sheet3.xml": `<worksheet xmlns="` + mainNS + `"><dimension ref="A1"/><sheetData/><drawing/></worksheet>`,
 	})
+	quarters := fakesoffice.Workbook("", fakesoffice.Sheet{Name: "Summary"}, fakesoffice.Sheet{Name: "2024"}, fakesoffice.Sheet{Name: "Q1"})
 	for name, c := range map[string]struct {
 		in              []byte
 		sheet           string
@@ -130,6 +131,8 @@ func TestPrepareRangePrintsOnlyTheRangeOnOnePage(t *testing.T) {
 		"replaces":  {plain, "Data", "1", "xl/worksheets/sheet2.xml", "Data!$B$2:$F$20", []string{"Data"}, []string{"Summary", "O'Brien & Co"}, 2},
 		"prefixed":  {prefixed, "Data", "1", "xl/worksheets/data.xml", "Data!$B$2:$F$20", []string{"Data"}, []string{"Summary"}, 1},
 		"adds both": {bare, "O'Brien & Co", "1", "xl/worksheets/sheet3.xml", "'O''Brien & Co'!$B$2:$F$20", []string{"O'Brien & Co"}, []string{"Summary"}, 1},
+		"year":      {quarters, "2024", "1", "xl/worksheets/sheet2.xml", "'2024'!$B$2:$F$20", []string{"2024"}, []string{"Summary", "Q1"}, 1},
+		"cell-like": {quarters, "Q1", "2", "xl/worksheets/sheet3.xml", "'Q1'!$B$2:$F$20", []string{"Q1"}, []string{"Summary", "2024"}, 1},
 	} {
 		t.Run(name, func(t *testing.T) {
 			in := write(t, c.in)
@@ -248,5 +251,20 @@ func TestCheckRange(t *testing.T) {
 	}
 	if _, _, err := office.CheckRange(write(t, fakesoffice.Zip(map[string]string{"xl/workbook.xml": `<document/>`})), office.Range{Cells: "A1"}); herr.Kind(err) != office.ReasonInvalidDocument {
 		t.Fatalf("CheckRange(not a workbook) = %v", err)
+	}
+}
+
+// TestQuoteSheet: a sheet name is left bare only when no formula could read it
+// as a number, a cell, an R1C1 reference or a boolean.
+func TestQuoteSheet(t *testing.T) {
+	for name, want := range map[string]string{
+		"Data": "Data", "Sheet1": "Sheet1", "Data_2": "Data_2", "RED": "RED", "CAT": "CAT", "Q1x": "Q1x",
+		"2024": "'2024'", "1Q": "'1Q'", "Q1": "'Q1'", "a1": "'a1'", "XFD1048576": "'XFD1048576'",
+		"R": "'R'", "C": "'C'", "RC": "'RC'", "R1C1": "'R1C1'", "r2": "'r2'", "C3": "'C3'", "true": "'true'",
+		"My data": "'My data'", "O'Brien": "'O''Brien'",
+	} {
+		if got := office.QuoteSheet(name); got != want {
+			t.Errorf("QuoteSheet(%q) = %s, want %s", name, got, want)
+		}
 	}
 }
