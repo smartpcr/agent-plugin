@@ -54,6 +54,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/dshbin"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/launcher"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/model"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/procwait"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/stubplugin"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/temphome"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools"
@@ -112,13 +113,12 @@ func (t *mapcTB) TempDir() string {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		for range 40 {
-			if err = os.RemoveAll(d); err == nil {
-				return
-			}
-			time.Sleep(50 * time.Millisecond)
+		// A just-stopped child process can hold a file open briefly on Windows.
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		if procwait.Poll(ctx, func() bool { err = os.RemoveAll(d); return err == nil }) != nil {
+			t.Errorf("removing %s: %v", d, err)
 		}
-		t.Errorf("removing %s: %v", d, err)
 	})
 	return d
 }
@@ -373,12 +373,10 @@ func mapcAttachedIn(tb *mapcTB, log session.ReadSession) bool {
 }
 
 func mapcWaitFor(tb *mapcTB, what string, log fmt.Stringer, cond func() bool) {
-	deadline := time.Now().Add(mapcWait)
-	for !cond() {
-		if time.Now().After(deadline) {
-			tb.Fatalf("timed out waiting for %s:\n%s", what, log)
-		}
-		time.Sleep(10 * time.Millisecond)
+	ctx, cancel := context.WithTimeout(context.Background(), mapcWait)
+	defer cancel()
+	if procwait.Poll(ctx, cond) != nil {
+		tb.Fatalf("timed out waiting for %s:\n%s", what, log)
 	}
 }
 
