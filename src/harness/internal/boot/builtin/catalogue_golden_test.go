@@ -26,11 +26,26 @@ var builtTags []string
 // sign-in flow, a callback route or an account credential kind (INV-M5-11).
 var signIn = regexp.MustCompile(`(?i)sign-?in|log-?in|callback|oauth|account|device-?code`)
 
+// notModelVendor are names signIn matches that are not a model vendor's: each is
+// named exactly, with what it is, so any other match still fails.
+var notModelVendor = map[string]string{
+	// MCP account linking (connect/mcp, #707): the accounts of MCP servers a
+	// connector links, not a model-vendor sign-in or credential kind.
+	"mcp.fleet.accounts": "MCP server accounts",
+}
+
+// goldenFamily is the family the golden renders: the model routes, the family a
+// cloud route joins. The whole default catalogue is pinned by
+// boot/catalog/testdata/catalog.golden, so components other stages add elsewhere
+// do not change this golden.
+const goldenFamily = "llm"
+
 // M5-TC-14 (INV-M5-6, INV-M5-11): the composed catalogue of this build is the
-// default catalogue of testdata/catalogue.golden plus exactly the cloud routes
-// of the tags it was built with, and no item is a sign-in flow, a callback
-// route or an account credential kind. Run it untagged and under each of
-// dsh_bedrock and dsh_vertex: every build renders the same golden.
+// default llm family of testdata/catalogue.golden plus exactly the cloud routes
+// of the tags it was built with, and no item of any family is a model-vendor
+// sign-in flow, a callback route or an account credential kind. Run it untagged
+// and under each of dsh_bedrock, dsh_vertex and dsh_azure: every build renders
+// the same golden.
 func TestCatalogueGolden(t *testing.T) {
 	c, err := Catalog()
 	if err != nil {
@@ -44,7 +59,7 @@ func TestCatalogueGolden(t *testing.T) {
 	}
 	for _, it := range c.Items() {
 		for _, s := range append([]string{it.Name}, it.Provides...) {
-			if signIn.MatchString(s) {
+			if _, ok := notModelVendor[s]; !ok && signIn.MatchString(s) {
 				t.Errorf("%s: %q reads as a sign-in, callback or account credential (INV-M5-11)", it.Name, s)
 			}
 		}
@@ -57,8 +72,9 @@ func TestCatalogueGolden(t *testing.T) {
 			cloudGot = append(cloudGot, it.Name)
 			continue
 		}
-		family, _, _ := strings.Cut(it.Name, ".")
-		families[family] = append(families[family], it.Name)
+		if family, _, _ := strings.Cut(it.Name, "."); family == goldenFamily {
+			families[family] = append(families[family], it.Name)
+		}
 	}
 	for name, tag := range cloudTagged {
 		if slices.Contains(builtTags, tag) {
@@ -72,7 +88,7 @@ func TestCatalogueGolden(t *testing.T) {
 	}
 
 	var b strings.Builder
-	b.WriteString("# default build: family: components\n")
+	b.WriteString("# default build: family: components (the " + goldenFamily + " family)\n")
 	for _, f := range slices.Sorted(maps.Keys(families)) {
 		slices.Sort(families[f])
 		b.WriteString(f + ": " + strings.Join(families[f], " ") + "\n")
