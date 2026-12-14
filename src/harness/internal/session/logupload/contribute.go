@@ -55,18 +55,33 @@ const fieldEnd = "]}"
 
 // Prepare is the transport.Contributor: the field for meta's session, or no
 // field. Nothing is read or recorded unless Enabled is on, the sharing kind is
-// permitted and the session is live in this process. Records a previous
-// settlement could not append are appended first; while they cannot be, no
-// field is attached.
-func (s *Service) Prepare(ctx context.Context, _ []byte, meta transport.Meta) (json.RawMessage, transport.Settle, error) {
+// permitted to the request's own origin and the session is live in this
+// process. The field carries its permit, which the transport holds until the
+// request is done and which drops the field if withdrawn first. Records a
+// previous settlement could not append are appended first; while they cannot
+// be, no field is attached.
+func (s *Service) Prepare(ctx context.Context, _ []byte, meta transport.Meta) (transport.Contribution, error) {
+	var none transport.Contribution
 	if !s.cfg.Enabled || meta.Session == "" {
-		return nil, nil, nil
+		return none, nil
 	}
 	p, err := s.gate.PermitFor(nil, sharing.SessionLogContribution)
 	if err != nil {
+		return none, nil
+	}
+	field, settle, err := s.prepare(ctx, meta, p)
+	if field == nil || err != nil {
+		p.Release()
+		return none, err
+	}
+	return transport.Contribution{Field: field, Settle: settle, Destination: p.Destination(),
+		Permit: p.Context(), Release: p.Release}, nil
+}
+
+func (s *Service) prepare(ctx context.Context, meta transport.Meta, p *sharing.Permit) (json.RawMessage, transport.Settle, error) {
+	if !meta.Reaches(p.Destination()) {
 		return nil, nil, nil
 	}
-	p.Release()
 	id := session.ID(meta.Session)
 	live, ok := s.sessions.Get(id)
 	if !ok {

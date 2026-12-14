@@ -3,9 +3,11 @@
 // serves DeepSeek's Anthropic-compatible Messages endpoint and reads the
 // session-log field (logupload.Field) a model request carries. It keeps every
 // request whole and answers a request that carries the field with the status a
-// test scripts with Answer (a 4xx once, say), 413 when the field is above the
-// limit SetLimit sets, and otherwise, like every request without the field, a
-// one-text-block event stream (2xx).
+// test scripts with Answer (a 4xx once, say) or AnswerInBand (an HTTP 200
+// JSON invalid_request_error), 413 when the field is above the limit SetLimit
+// sets, and otherwise, like every request without the field, a
+// one-text-block event stream (2xx). OnField runs a hook while such a request
+// waits for its answer.
 package vendorlog
 
 import (
@@ -37,6 +39,9 @@ type Line struct {
 	SHA256  string `json:"sha256"`
 }
 
+// InBand is the Status of a request answered AnswerInBand's HTTP 200 refusal.
+const InBand = -http.StatusBadRequest
+
 // Request is one received model request and the status it was answered.
 type Request struct {
 	Body []byte
@@ -56,10 +61,11 @@ func (r Request) Contributed() bool { return r.Field != nil }
 type Vendor struct {
 	srv *httptest.Server
 
-	mu     sync.Mutex
-	script []int
-	limit  int
-	reqs   []Request
+	mu      sync.Mutex
+	script  []int
+	limit   int
+	reqs    []Request
+	onField func()
 }
 
 // New starts the fake; the test's cleanup stops it.
@@ -79,6 +85,18 @@ func (v *Vendor) URL() string { return v.srv.URL }
 func (v *Vendor) Answer(statuses ...int) {
 	v.mu.Lock()
 	v.script = append(v.script, statuses...)
+	v.mu.Unlock()
+}
+
+// AnswerInBand answers the next request that carries the field HTTP 200 with
+// a JSON invalid_request_error instead of the event stream.
+func (v *Vendor) AnswerInBand() { v.Answer(InBand) }
+
+// OnField runs fn, once, when the next request that carries the field has been
+// read and before it is answered.
+func (v *Vendor) OnField(fn func()) {
+	v.mu.Lock()
+	v.onField = fn
 	v.mu.Unlock()
 }
 
@@ -139,7 +157,19 @@ func (v *Vendor) serve(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	v.reqs = append(v.reqs, q)
+	hook := v.onField
+	if q.Contributed() {
+		v.onField = nil
+	}
 	v.mu.Unlock()
+	if hook != nil && q.Contributed() {
+		hook()
+	}
+	if q.Status == InBand {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"type":"error","error":{"type":"invalid_request_error","message":"in-band refusal"}}`)
+		return
+	}
 	if q.Status != http.StatusOK {
 		typ := "invalid_request_error"
 		if q.Status >= 500 {

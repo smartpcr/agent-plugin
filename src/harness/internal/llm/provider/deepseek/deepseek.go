@@ -23,6 +23,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/secret"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm"
@@ -255,10 +256,6 @@ func (c *call) Attempt(ctx context.Context, req session.Request) iter.Seq2[vocab
 			return
 		}
 		defer resp.Body.Close()
-		if inBand(resp.Header) {
-			yield(nil, c.inBandFailure(ctx, resp, mask))
-			return
-		}
 		for ch, err := range anthropic.Decode(resp.Body, anthropic.ErrorClassifier(Classify(mask))) {
 			if err != nil {
 				var f *vocab.Failure
@@ -283,33 +280,74 @@ func (c *call) Attempt(ctx context.Context, req session.Request) iter.Seq2[vocab
 	}
 }
 
-// post sends body with the request contributions merged in. A 2xx settles
-// them accepted. When the vendor refuses a request that carried contributions
-// as invalid or too large, they are settled rejected and the body is sent once
-// more without them, inside the same attempt, on the same route and credential.
+// post sends body with the request contributions merged in, under their
+// consent: a field whose permit is withdrawn before the request is sent is
+// dropped, and one withdrawn while it is in flight cuts the request, which is
+// sent again without it; neither is settled. A 2xx event stream settles them
+// accepted. When the vendor refuses a request that carried contributions as
+// invalid or too large, in-band or by status, they are settled rejected and
+// the body is sent once more without them, inside the same attempt, on the
+// same route and credential. Their consent is released on every exit.
 func (c *call) post(ctx context.Context, req session.Request, body []byte, h http.Header, mask func(string) string) (*transport.Response, error) {
-	send := func(b []byte) (*transport.Response, error) {
-		return c.cfg.Transport.Post(ctx, transport.Request{URL: Endpoint(c.cfg.BaseURL), Header: h, Body: b, Classify: Classify(mask)})
-	}
-	p, err := c.cfg.Contributions.Prepare(ctx, body, transport.Meta{Session: req.Meta().Session, Route: RouteID, Model: c.model})
+	to := Endpoint(c.cfg.BaseURL)
+	p, err := c.cfg.Contributions.Prepare(ctx, body, transport.Meta{Session: req.Meta().Session, Route: RouteID, Model: c.model, URL: to})
 	if err != nil {
 		return nil, err
 	}
-	resp, err := send(p.Body)
-	if !p.Contributed() {
-		return resp, err
+	defer p.Release()
+	if !p.Contributed() || p.Withdrawn() {
+		return c.send(ctx, to, body, h, mask)
+	}
+	bctx, sent, done := p.Bind(ctx)
+	resp, err := c.send(bctx, to, p.Body, h, mask)
+	if !sent() {
+		if resp != nil {
+			_ = resp.Body.Close()
+		}
+		done()
+		if ctx.Err() != nil {
+			return nil, context.Cause(ctx)
+		}
+		return c.send(ctx, to, body, h, mask)
 	}
 	if err == nil {
-		if !inBand(resp.Header) {
-			p.Settle(true)
-		}
+		resp.Body = &doneBody{ReadCloser: resp.Body, done: done}
+		p.Settle(true)
 		return resp, nil
 	}
+	done()
 	if !transport.Replaceable(err) {
 		return nil, err
 	}
 	p.Settle(false)
-	return send(body)
+	return c.send(ctx, to, body, h, mask)
+}
+
+// send posts b to to. An in-band refusal, a 2xx JSON reply instead of the
+// event stream, is read, classified and returned as the failure.
+func (c *call) send(ctx context.Context, to string, b []byte, h http.Header, mask func(string) string) (*transport.Response, error) {
+	resp, err := c.cfg.Transport.Post(ctx, transport.Request{URL: to, Header: h, Body: b, Classify: Classify(mask)})
+	if err != nil {
+		return nil, err
+	}
+	if inBand(resp.Header) {
+		defer resp.Body.Close()
+		return nil, c.inBandFailure(ctx, resp, mask)
+	}
+	return resp, nil
+}
+
+// doneBody ends the request's bound context when the body is closed.
+type doneBody struct {
+	io.ReadCloser
+	once sync.Once
+	done func()
+}
+
+func (b *doneBody) Close() error {
+	err := b.ReadCloser.Close()
+	b.once.Do(b.done)
+	return err
 }
 
 // inBand reports a 2xx reply that is JSON rather than the requested event

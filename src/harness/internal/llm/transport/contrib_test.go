@@ -12,25 +12,34 @@ import (
 )
 
 type contributor struct {
-	field   string
-	err     error
-	settled []bool
+	field    string
+	dest     string
+	permit   context.Context
+	err      error
+	settled  []bool
+	released int
 }
 
-func (x *contributor) Prepare(context.Context, []byte, Meta) (json.RawMessage, Settle, error) {
+func (x *contributor) Prepare(_ context.Context, _ []byte, m Meta) (Contribution, error) {
 	if x.err != nil {
-		return nil, nil, x.err
+		return Contribution{}, x.err
 	}
 	if x.field == "" {
-		return nil, nil, nil
+		return Contribution{}, nil
 	}
-	return json.RawMessage(x.field), func(ok bool) error {
-		x.settled = append(x.settled, ok)
-		if !ok {
-			return errors.New("settle refused")
-		}
-		return nil
-	}, nil
+	dest := x.dest
+	if dest == "" {
+		dest = m.URL
+	}
+	return Contribution{Field: json.RawMessage(x.field), Destination: dest, Permit: x.permit,
+		Release: func() { x.released++ },
+		Settle: func(ok bool) error {
+			x.settled = append(x.settled, ok)
+			if !ok {
+				return errors.New("settle refused")
+			}
+			return nil
+		}}, nil
 }
 
 func registry(t *testing.T, xs map[string]*contributor) (*Contributions, *[]string) {
@@ -51,7 +60,7 @@ func TestContributionsMergeInNameOrder(t *testing.T) {
 	b, a := &contributor{field: `{"x":1}`}, &contributor{field: `[2]`}
 	bad, bogus, none := &contributor{err: errors.New("boom")}, &contributor{field: `{`}, &contributor{}
 	c, warns := registry(t, map[string]*contributor{"b": b, "a": a, "bad": bad, "bogus": bogus, "none": none})
-	p, err := c.Prepare(context.Background(), []byte(`{"model":"m"}`+"\n"), Meta{Session: "s"})
+	p, err := c.Prepare(context.Background(), []byte(`{"model":"m"}`+"\n"), Meta{Session: "s", URL: "https://api.example.com/v1/messages"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,6 +81,69 @@ func TestContributionsMergeInNameOrder(t *testing.T) {
 	if !strings.Contains(strings.Join(*warns, "\n"), "settle(false): settle refused") {
 		t.Errorf("a failing settle was not logged: %q", *warns)
 	}
+	if bogus.released != 1 || a.released != 0 {
+		t.Errorf("released bogus=%d a=%d, want the omitted field released at once", bogus.released, a.released)
+	}
+	p.Release()
+	p.Release()
+	if a.released != 1 || b.released != 1 {
+		t.Errorf("released a=%d b=%d, want once each", a.released, b.released)
+	}
+}
+
+// A field whose destination does not name the request's origin is omitted,
+// released and logged; an empty URL reaches nothing.
+func TestContributionsKeepToTheirDestination(t *testing.T) {
+	here, there := &contributor{field: `1`, dest: "https://api.example.com"}, &contributor{field: `2`, dest: "https://logs.example.net"}
+	c, warns := registry(t, map[string]*contributor{"here": here, "there": there})
+	p, err := c.Prepare(context.Background(), []byte(`{}`), Meta{URL: "https://api.example.com/v1/messages"})
+	if err != nil || string(p.Body) != `{"here":1}` {
+		t.Fatalf("body = %s, %v; want only the field for api.example.com", p.Body, err)
+	}
+	if there.released != 1 || !strings.Contains(strings.Join(*warns, "\n"), `"there" omitted: its destination`) {
+		t.Errorf("the misdirected field: released %d, warnings %q", there.released, *warns)
+	}
+	if p, _ := c.Prepare(context.Background(), []byte(`{}`), Meta{}); p.Contributed() {
+		t.Errorf("a request with no URL carried %v", p.Names)
+	}
+}
+
+// Bind ends with a permit's cause when consent is withdrawn before the
+// response; sent then reports it. After sent, a withdrawal no longer cuts it.
+func TestPreparedBindFollowsConsent(t *testing.T) {
+	permit, withdraw := context.WithCancelCause(context.Background())
+	x := &contributor{field: `1`, permit: permit}
+	c, _ := registry(t, map[string]*contributor{"x": x})
+	p := must(c.Prepare(context.Background(), []byte(`{}`), Meta{URL: "http://h"}))
+	kept := must(c.Prepare(context.Background(), []byte(`{}`), Meta{URL: "http://h"}))
+	if p.Withdrawn() {
+		t.Fatal("withdrawn before any withdrawal")
+	}
+	bctx, sent, done := kept.Bind(context.Background())
+	if !sent() {
+		t.Fatal("consent held, but sent reports it withdrawn")
+	}
+	bctx2, sent2, done2 := p.Bind(context.Background())
+	defer done2()
+	withdraw(errors.New("withdrawn"))
+	<-bctx2.Done()
+	if !p.Withdrawn() || sent2() || context.Cause(bctx2).Error() != "withdrawn" {
+		t.Errorf("withdrawal: Withdrawn %t, cause %v", p.Withdrawn(), context.Cause(bctx2))
+	}
+	if bctx.Err() != nil {
+		t.Error("a withdrawal after sent cut the request")
+	}
+	done()
+	if bctx.Err() == nil {
+		t.Error("done left the bound context open")
+	}
+}
+
+func must[T any](v T, err error) T {
+	if err != nil {
+		panic(err)
+	}
+	return v
 }
 
 func TestContributionsEdges(t *testing.T) {
@@ -81,11 +153,11 @@ func TestContributionsEdges(t *testing.T) {
 		t.Errorf("nil registry: %s %v", p.Body, err)
 	}
 	c, _ := registry(t, map[string]*contributor{"log": {field: `1`}})
-	if p, err := c.Prepare(ctx, []byte(`{}`), Meta{}); err != nil || string(p.Body) != `{"log":1}` {
+	if p, err := c.Prepare(ctx, []byte(`{}`), Meta{URL: "http://h"}); err != nil || string(p.Body) != `{"log":1}` {
 		t.Errorf("empty base: %s %v", p.Body, err)
 	}
 	var f *vocab.Failure
-	if _, err := c.Prepare(ctx, []byte(`{"log":0}`), Meta{}); !errors.As(err, &f) || f.Code != vocab.CodeRequestExtension {
+	if _, err := c.Prepare(ctx, []byte(`{"log":0}`), Meta{URL: "http://h"}); !errors.As(err, &f) || f.Code != vocab.CodeRequestExtension {
 		t.Errorf("a clash with a base field = %v, want %s", err, vocab.CodeRequestExtension)
 	}
 	if _, err := c.Register("log", &contributor{}); err == nil {

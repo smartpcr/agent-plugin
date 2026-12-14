@@ -6,11 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"slices"
 	"sync"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/egress"
 )
 
 // ContributionsKey is the request-contribution registry (llm.md sec. 6.1,
@@ -18,21 +20,46 @@ import (
 var ContributionsKey = cordis.NewServiceKey[*Contributions]("llm.contributions")
 
 // Meta is what a contributor learns about the request it prepares for.
-// Session is "" when the request is not attributed to a session.
+// Session is "" when the request is not attributed to a session; URL is the
+// endpoint the request is sent to.
 type Meta struct {
 	Session string
 	Route   vocab.RouteID
 	Model   string
+	URL     string
+}
+
+// Reaches reports whether destination, a sharing permit's, names the origin of
+// the request's URL (egress.Allows). An empty or unparsable URL reaches nothing.
+func (m Meta) Reaches(destination string) bool {
+	u, err := url.Parse(m.URL)
+	return err == nil && egress.Allows(destination, u)
 }
 
 // Settle tells a contributor whether the request that carried its field was
 // accepted (HTTP 2xx) or rejected as invalid; it runs at most once.
 type Settle func(accepted bool) error
 
-// Contributor prepares one named top-level field of a request body. A nil
-// field contributes nothing; an error omits the field and is logged.
+// Contribution is one prepared field and the consent it is sent under. A nil
+// Field contributes nothing.
+type Contribution struct {
+	Field  json.RawMessage
+	Settle Settle
+	// Destination is the endpoint the field may be sent to (its permit's): a
+	// request whose URL it does not name (Meta.Reaches) carries no field.
+	Destination string
+	// Permit ends when consent to send the field is withdrawn; nil never ends.
+	// A field whose permit ends before its request is sent is not sent.
+	Permit context.Context
+	// Release gives the consent back. It runs once, on every exit, when the
+	// request no longer needs the field, whether or not the field was sent.
+	Release func()
+}
+
+// Contributor prepares one named top-level field of a request body. An error
+// omits the field and is logged; the contributor then holds nothing.
 type Contributor interface {
-	Prepare(ctx context.Context, body []byte, meta Meta) (json.RawMessage, Settle, error)
+	Prepare(ctx context.Context, body []byte, meta Meta) (Contribution, error)
 }
 
 // Contributions is the registry of named contributors. The zero value and a
@@ -74,14 +101,17 @@ func (c *Contributions) Register(name string, x Contributor) (release func(), er
 	}, nil
 }
 
-// Prepared is a request body with its contributions merged, and their
-// settlement.
+// Prepared is a request body with its contributions merged, their
+// settlement and their consent. The caller releases it on every exit.
 type Prepared struct {
-	Body    []byte
-	Names   []string
-	settles []Settle
-	warn    func(format string, args ...any)
-	once    sync.Once
+	Body     []byte
+	Names    []string
+	settles  []Settle
+	permits  []context.Context
+	releases []func()
+	warn     func(format string, args ...any)
+	once     sync.Once
+	released sync.Once
 }
 
 // Contributed reports whether any field was added.
@@ -102,6 +132,67 @@ func (p *Prepared) Settle(accepted bool) {
 	})
 }
 
+// Withdrawn reports whether consent to a contributed field has ended.
+func (p *Prepared) Withdrawn() bool {
+	for _, c := range p.permits {
+		if c != nil && c.Err() != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// Bind is ctx ended, with the permit's cause, as soon as consent to a
+// contributed field is withdrawn: the request carrying the fields is sent
+// under it. Once the response's headers are in, sent stops the watch and
+// reports whether consent held throughout; done ends the bound context.
+func (p *Prepared) Bind(ctx context.Context) (bound context.Context, sent func() bool, done func()) {
+	bctx, cancel := context.WithCancelCause(ctx)
+	var stops []func() bool
+	for _, c := range p.permits {
+		if c == nil {
+			continue
+		}
+		c := c
+		stops = append(stops, context.AfterFunc(c, func() { cancel(context.Cause(c)) }))
+	}
+	var once sync.Once
+	held := true
+	return bctx, func() bool {
+		once.Do(func() {
+			for _, stop := range stops {
+				if !stop() {
+					held = false
+				}
+			}
+		})
+		return held
+	}, func() { cancel(nil) }
+}
+
+// Release gives back every contribution's consent, once. A nil Prepared
+// holds nothing.
+func (p *Prepared) Release() {
+	if p == nil {
+		return
+	}
+	p.released.Do(func() { releaseAll(p.releases) })
+}
+
+func releaseAll(rs []func()) {
+	for _, r := range rs {
+		if r != nil {
+			r()
+		}
+	}
+}
+
+func (x Contribution) release() {
+	if x.Release != nil {
+		x.Release()
+	}
+}
+
 func (p *Prepared) logf(format string, args ...any) {
 	if p.warn != nil {
 		p.warn(format, args...)
@@ -110,9 +201,11 @@ func (p *Prepared) logf(format string, args ...any) {
 
 // Prepare runs every contributor on body, a JSON object, after serialisation
 // and appends their fields after the base fields in name order, so the bytes
-// are reproducible. A failing contributor is omitted and logged; a field that
-// names a base field fails the call with llm/request-extension; a cancelled
-// ctx returns ctx's error.
+// are reproducible. A failing contributor, and a field whose destination does
+// not name meta.URL, are omitted and logged; a field that names a base field
+// fails the call with llm/request-extension; a cancelled ctx returns ctx's
+// error. Every omitted field is released at once, and every field on a failed
+// call.
 func (c *Contributions) Prepare(ctx context.Context, body []byte, meta Meta) (*Prepared, error) {
 	p := &Prepared{Body: body}
 	if c == nil {
@@ -139,32 +232,48 @@ func (c *Contributions) Prepare(ctx context.Context, body []byte, meta Meta) (*P
 	}
 	var fields bytes.Buffer
 	for _, n := range names {
-		field, settle, err := xs[n].Prepare(ctx, body, meta)
+		x, err := xs[n].Prepare(ctx, body, meta)
 		if ctx.Err() != nil {
+			if err == nil {
+				x.release()
+			}
 			// Nothing was sent: no contributor is settled.
+			p.Release()
 			return nil, context.Cause(ctx)
 		}
 		if err != nil {
 			p.logf("transport: contribution %q omitted: %v", n, err)
 			continue
 		}
-		if field == nil {
-			continue
+		omit := ""
+		switch {
+		case x.Field == nil:
+		case !json.Valid(x.Field):
+			omit = "its field is not JSON"
+		case !meta.Reaches(x.Destination):
+			omit = fmt.Sprintf("its destination %q does not name the request's origin", x.Destination)
 		}
-		if !json.Valid(field) {
-			p.logf("transport: contribution %q omitted: its field is not JSON", n)
+		if x.Field == nil || omit != "" {
+			x.release()
+			if omit != "" {
+				p.logf("transport: contribution %q omitted: %s", n, omit)
+			}
 			continue
 		}
 		if _, clash := base[n]; clash {
+			x.release()
+			p.Release()
 			return nil, fail(vocab.CodeRequestExtension, "contribution %q names a base field of the request", n)
 		}
 		key, _ := json.Marshal(n)
 		fields.WriteByte(',')
 		fields.Write(key)
 		fields.WriteByte(':')
-		fields.Write(field)
+		fields.Write(x.Field)
 		p.Names = append(p.Names, n)
-		p.settles = append(p.settles, settle)
+		p.settles = append(p.settles, x.Settle)
+		p.permits = append(p.permits, x.Permit)
+		p.releases = append(p.releases, x.Release)
 	}
 	if !p.Contributed() {
 		return p, nil

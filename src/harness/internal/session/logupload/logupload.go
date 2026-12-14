@@ -4,9 +4,11 @@
 // session's own model requests, as the top-level field Field.
 //
 // Per request the service reads Enabled and the session-log-contribution
-// sharing permit (the one off-switch), and contributes only for a session this
-// process holds: a request not attributed to such a session carries no field
-// and records nothing. It skips every event whose type an exclusion matches
+// sharing permit (the one off-switch), and contributes only to a request whose
+// URL the permit's destination names, and only for a session this process
+// holds: any other request carries no field and records nothing. The permit
+// stays held until the request is done; withdrawn before the field is sent,
+// it drops the field (transport.Contribution). It skips every event whose type an exclusion matches
 // (its own logupload/* types always), starts after the highest seq a
 // logupload/accepted event of the session records, and attaches the longest
 // run of lines whose field fits in MaxBytes. An event whose line alone cannot

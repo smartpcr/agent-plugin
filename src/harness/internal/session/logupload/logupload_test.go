@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/sharing"
@@ -24,8 +25,10 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/scope"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/views"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/permit"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/temphome"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/vendorlog"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/egress"
 )
 
 var bg = context.Background()
@@ -71,6 +74,8 @@ type rig struct {
 	sessions *flaky
 	store    *sqlite.Store
 	vendor   *vendorlog.Vendor
+	gate     *sharing.Gate
+	contribs *transport.Contributions
 	call     llm.Call
 	h        session.Handle
 	turns    int
@@ -80,12 +85,21 @@ type rig struct {
 }
 
 // newRig mounts session.logupload with cfg over a SQLite store on a temp home
-// and a gate whose session-log-contribution kind is kindOn, and prepares a
-// deepseek-official call to the fake vendor whose transport merges the
-// registry's contributions; it creates one session.
+// and a gate whose session-log-contribution kind is kindOn, to the fake
+// vendor, and prepares a deepseek-official call to the fake vendor over real
+// egress whose transport merges the registry's contributions; it creates one
+// session.
 func newRig(t *testing.T, cfg logupload.Config, kindOn bool) *rig {
+	return newRigTo(t, cfg, kindOn, "")
+}
+
+// newRigTo is newRig with the kind's endpoint at endpoint; "" is the vendor.
+func newRigTo(t *testing.T, cfg logupload.Config, kindOn bool, endpoint string) *rig {
 	t.Helper()
 	r := &rig{vendor: vendorlog.New(t)}
+	if endpoint == "" {
+		endpoint = r.vendor.URL()
+	}
 	st, err := sqlite.OpenHome(bg, temphome.New(t))
 	if err != nil {
 		t.Fatal(err)
@@ -108,8 +122,9 @@ func newRig(t *testing.T, cfg logupload.Config, kindOn bool) *rig {
 		r.mu.Unlock()
 	})
 	gate := sharing.New(sharing.Config{Kinds: map[sharing.Kind]sharing.Setting{
-		sharing.SessionLogContribution: {Enabled: kindOn, Endpoint: r.vendor.URL()},
+		sharing.SessionLogContribution: {Enabled: kindOn, Endpoint: endpoint},
 	}}, nil)
+	r.gate, r.contribs = gate, contribs
 	for _, p := range []func() error{
 		func() error { _, err := session.Key.Provide(root, session.Service(r.sessions)); return err },
 		func() error { _, err := sharing.ConfiguredKey.Provide(root, gate); return err },
@@ -127,8 +142,11 @@ func newRig(t *testing.T, cfg logupload.Config, kindOn bool) *rig {
 	keys := secret.NewStore(secret.EnvSource(func(name string) (string, bool) {
 		return "sk-fake", name == deepseek.KeyRef.EnvName()
 	}))
-	route := must(deepseek.Route(deepseek.Config{BaseURL: r.vendor.URL(), Secrets: keys,
-		Transport: transport.Over(http.DefaultTransport, transport.Options{}), Contributions: contribs}))
+	egr := egress.New(egress.Config{})
+	t.Cleanup(egr.CloseIdleConnections)
+	tr := must(transport.New(egr, permit.New(t, transport.Kind, r.vendor.URL()), transport.Options{Label: "deepseek", HeaderWait: 10 * time.Second}))
+	t.Cleanup(tr.Close)
+	route := must(deepseek.Route(deepseek.Config{BaseURL: r.vendor.URL(), Secrets: keys, Transport: tr, Contributions: contribs}))
 	r.call = must(route.Adapter.Prepare(bg, deepseek.RouteID, "deepseek-chat", vocab.CallConfig{Controls: vocab.Controls{MaxOutputTokens: 16}}))
 	r.h = must(r.sessions.Create(bg, nil, session.CreateOptions{Header: session.Header{ID: "s-lu"}, Scope: scope.Key{}}))
 	t.Cleanup(func() { _ = r.h.Close(bg) })
@@ -413,10 +431,12 @@ func TestMaxBytesBoundaryIsExact(t *testing.T) {
 	field := func(max int) (string, []json.RawMessage) {
 		t.Helper()
 		s := must(logupload.New(logupload.Config{Enabled: true, MaxBytes: max}, gate, r.sessions))
-		raw, _, err := s.Prepare(bg, nil, transport.Meta{Session: string(r.h.ID())})
+		x, err := s.Prepare(bg, nil, transport.Meta{Session: string(r.h.ID()), URL: deepseek.Endpoint(r.vendor.URL())})
+		raw := x.Field
 		if err != nil || raw == nil {
 			t.Fatalf("maxBytes %d: field %s, %v", max, raw, err)
 		}
+		x.Release()
 		var f struct{ Lines []json.RawMessage }
 		must(0, json.Unmarshal(raw, &f))
 		return string(raw), f.Lines
@@ -482,4 +502,106 @@ func TestFailedRecordingIsRetried(t *testing.T) {
 	if must(logupload.AcceptedType.As(acc[0])).Seq != last(cs[0]) || event.Seq(cs[1].Lines[0].Seq) <= last(cs[0]) {
 		t.Errorf("the retried acceptance or the next range is wrong: %v", acc)
 	}
+}
+
+// held fails when the gate still holds a permit: every exit released it.
+func (r *rig) held(t *testing.T) {
+	t.Helper()
+	if n := r.gate.Live(); n != 0 {
+		t.Errorf("the gate holds %d permits after the request", n)
+	}
+}
+
+// nothingRecorded fails on any logupload record of h.
+func nothingRecorded(t *testing.T, h session.ReadSession) {
+	t.Helper()
+	for _, e := range must(h.Read(bg, 0, 0)) {
+		if strings.HasPrefix(e.Type(), "logupload/") {
+			t.Errorf("%s recorded", e.Type())
+		}
+	}
+}
+
+// Consent to one origin is not consent to another: with the kind's endpoint
+// elsewhere, model requests to the vendor carry no field, and nothing reaches
+// the other origin.
+func TestContributionKeepsToItsDestination(t *testing.T) {
+	elsewhere := vendorlog.New(t)
+	r := newRigTo(t, logupload.Config{Enabled: true}, true, elsewhere.URL())
+	must(0, r.turn(t, r.h, text("private")))
+	must(0, r.turn(t, r.h, text("still private")))
+	if n := len(r.vendor.Requests()); n != 2 || len(r.vendor.Contributions()) != 0 {
+		t.Fatalf("%d requests, %d with the field; want two without", n, len(r.vendor.Contributions()))
+	}
+	if n := len(elsewhere.Requests()); n != 0 {
+		t.Errorf("the kind's endpoint received %d requests", n)
+	}
+	nothingRecorded(t, r.h)
+	r.held(t)
+}
+
+// withdraw turns the kind off when a later contribution is prepared: after
+// session_log's field is prepared, before the request is sent.
+type withdraw struct{ gate *sharing.Gate }
+
+func (w withdraw) Prepare(context.Context, []byte, transport.Meta) (transport.Contribution, error) {
+	w.gate.Configure(sharing.Config{})
+	return transport.Contribution{}, nil
+}
+
+// Consent withdrawn after the field is prepared drops it: before sending,
+// the request goes without it; in flight, the request is cut and sent again
+// without it. Neither is settled, and the permit is released.
+func TestWithdrawnConsentDropsTheField(t *testing.T) {
+	t.Run("before sending", func(t *testing.T) {
+		r := newRig(t, logupload.Config{Enabled: true}, true)
+		release := must(r.contribs.Register("zz_withdraw", withdraw{r.gate}))
+		t.Cleanup(release)
+		must(0, r.turn(t, r.h, text("private")))
+		if n := len(r.vendor.Requests()); n != 1 || len(r.vendor.Contributions()) != 0 {
+			t.Fatalf("%d requests, %d with the field; want one without", n, len(r.vendor.Contributions()))
+		}
+		nothingRecorded(t, r.h)
+		r.held(t)
+	})
+	t.Run("in flight", func(t *testing.T) {
+		r := newRig(t, logupload.Config{Enabled: true}, true)
+		r.vendor.OnField(func() { r.gate.Configure(sharing.Config{}) })
+		must(0, r.turn(t, r.h, text("private")))
+		reqs := r.vendor.Requests()
+		if len(reqs) != 2 || !reqs[0].Contributed() || reqs[1].Contributed() {
+			t.Fatalf("%d requests, want the cut one with the field and its replacement without", len(reqs))
+		}
+		nothingRecorded(t, r.h)
+		if _, open := r.svc.Breaker(r.h.ID()); open {
+			t.Error("a withdrawal opened the breaker")
+		}
+		r.held(t)
+	})
+}
+
+// An in-band invalid_request_error (HTTP 200, JSON) is a rejection: the
+// request is replaced once without the field, the breaker opens, and later
+// turns carry no field.
+func TestInBandRejectionOpensTheBreaker(t *testing.T) {
+	r := newRig(t, logupload.Config{Enabled: true}, true)
+	r.vendor.AnswerInBand()
+	for n := 1; n <= 3; n++ {
+		if err := r.turn(t, r.h, text("turn")); err != nil {
+			t.Fatalf("turn %d failed: %v", n, err)
+		}
+	}
+	if cs := r.vendor.Contributions(); len(cs) != 1 || cs[0].Status != vendorlog.InBand {
+		t.Fatalf("contributions = %d, want exactly one, refused in-band", len(cs))
+	}
+	if reqs := r.vendor.Requests(); len(reqs) != 4 || reqs[1].Contributed() || reqs[1].Status != http.StatusOK {
+		t.Fatalf("%d requests, want the refused one, its replacement without the field and two more", len(reqs))
+	}
+	if opened := logged(t, r.h, logupload.BreakerOpenType.Name()); len(opened) != 1 {
+		t.Fatalf("logupload/breaker-open = %v, want one", opened)
+	}
+	if got := logged(t, r.h, logupload.AcceptedType.Name()); len(got) != 0 {
+		t.Errorf("a refused contribution was recorded accepted: %v", got)
+	}
+	r.held(t)
 }
