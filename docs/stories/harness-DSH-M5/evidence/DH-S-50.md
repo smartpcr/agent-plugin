@@ -86,7 +86,7 @@ the commit it names, the lane lock (`harness-gate lanerun --lock C:\ProgramData\
    `<t>` is at least the `selfTimeout` in `tools/harness-gate/gates.go` on the commit run (P-63). Without it, `go test`
    uses its 600 s default. That is too short for 4b: run C's 15 Stage 1.4 guarded tests alone took 830.86 s.
    Runs A to C used `-timeout 120m`, which counts under P-63 while `selfTimeout` is at most 120 minutes. The runs on
-   the final evidence commit use `-timeout <selfTimeout>` read from `gates.go` (`110m`). The flag changes only the
+   the scenario commit X (P-65) use `-timeout <selfTimeout>` read from `gates.go` (`110m`). The flag changes only the
    package deadline, not any test or assertion.
 
 Tests that call `requireSelfGate(t)` as their first line at `0ae24709`, all guarded by Stage 1.4 (P-41 (3)); found by
@@ -193,7 +193,7 @@ Guarding decision:
   P-52 at a single commit ranged from 582 s to over 1800 s, so one run with two guards would not settle that either.
 - The rank-4 test the head gives back took 256.79 s in listing B and 95.38 s in listing A. The rank-2 test it guards
   took 276.46 s and 58.83 s.
-- P-52 on the commit the plan gap below settles decides that the head fits 1200 s (scenario "Plain go test fits the
+- P-52 on the scenario commit X (P-65) decides that the head fits 1200 s (scenario "Plain go test fits the
   per-iteration limit", below).
 - With `DSH_GATE_SELF` unset, `go test -run '^TestAuthoredScenariosAreIndexedAndCompileButDoNotRun$' .`, which older
   M1 and M4 records cite as a check, now reports `--- SKIP` naming `DSH_GATE_SELF`. To run it, set `DSH_GATE_SELF=1`.
@@ -220,7 +220,7 @@ Guarding decision:
   - Stage 1.4's T was 4108.394 s at `e1da8767`, so 1.5 x T = 6162.591 s = 102.71 min, which rounds up to 110 min.
   - `selfTimeout` is 110 min, so it is at least that bound.
 - Scenario bound: two thirds of 110 min is 4400 s. Both measured T are below it, with `-timeout 120m`. The scenario
-  itself runs with `-timeout 110m` on the commit the plan gap below settles.
+  itself runs with `-timeout 110m` on the scenario commit X (P-65).
 
 #### Guarded-test contract (command 4)
 
@@ -241,7 +241,7 @@ Guarding decision:
   It exits 0 with `ok ... 100.913s`: `--- PASS` for `TestAuthoredScenariosAreIndexedAndCompileButDoNotRun` (83.72 s) and
   `TestCrossCompileRejectsACloudImportBehindNotCgo` (16.99 s), and no `--- SKIP`.
   Log: `s39-wt-changed-self.log`.
-- 4b with this head's 18 names runs on the commit the plan gap below settles (scenario "Guarded tests run under the self gate",
+- 4b with this head's 18 names runs on P-65's scenario commit X (scenario "Guarded tests run under the self gate",
   below).
 
 #### Full listing of the root package's tests
@@ -546,22 +546,26 @@ scratch module may be guarded (P-41 (3)). "Guarded" is the state at this stage's
 
 #### Scenarios on the final evidence commit
 
-Which commit the scenarios prove is open. Iteration 15 reported it as a plan gap, and no scenario counts until the
-plan settles it:
+P-65 says which commit the scenarios prove. Iteration 15 reported the gap, and plan revision #725 settled it:
 
-- Stage 3.9's three scenarios run on "the final evidence commit", and their results are recorded in this file. P-1
-  defines that commit as the head "that holds every step and every evidence edit of the stage".
-- Recording a result is an agent commit that edits this file. So the commit a scenario ran on is never the commit that
-  holds its result, and each new run would move the final evidence commit again.
-- P-57 lets only clean Forge merges of `main` lie between the final evidence commit and the commit that adds the *lane
-  records*. No rule covers the commit that adds the *scenario results*.
-- Iteration 14 proposed running the scenarios on a commit X and treating the next agent commit Z as equivalent, because
-  `git diff X Z -- tools/` is empty. The plan has no such rule, so this file does not rely on it.
-- What the plan must settle: either a rule that a scenario run on X stands for Z when Z adds only this file's result
-  rows (and clean merges of `main`), or a rule that the scenario results go into the lane-records commit after Z, as
-  P-57 allows for lane records.
-- X would be the branch head when a try gets the lock. The first try used `411e4cfcbc2391b057ec32d9afeb0b7bcfd8a2fc`.
-  `git diff 0ae24709 411e4cfc -- tools/` is the three `requireSelfGate(t)` lines and nothing else.
+- **Scenario commit X.** All three scenarios (P-52, 4a/4b and the self gate) run on one commit X, the pushed branch
+  head when a try gets the lane lock. Results from different commits are never combined. This file names X as
+  "the commit measured".
+- **Results commits.** The results go into commits that change only this file. The first of them that holds all three
+  results is the **final evidence commit** Z (P-1). The lanes run on Z, and their records go into a records-only commit
+  after it (P-1, P-57).
+- **Chain.** Every commit of `git rev-list --first-parent X..Z` is one of two cases:
+  - (i) a single-parent commit whose `git diff --name-only <c>~1 <c>` lists exactly this file;
+  - (ii) a clean Forge merge of `main` whose tree equals `git merge-tree --write-tree <parent 1> <parent 2>` (P-57).
+
+  The PR description lists each commit with its case. For a merge it gives both parents, its tree and the
+  `merge-tree` output. Any other commit in X..Z voids the runs, and all three are taken again on a new X.
+- **Applied.** The `976c73ee` runs below are not passing runs of all three scenarios: P-52 and 4b failed. So
+  `6f3549ee` is not Z, and all three runs are taken again on a new X.
+- X is not chosen yet. Each try uses the head of that moment, and `git diff 0ae24709 <X> -- tools/` must be only the
+  three `requireSelfGate(t)` lines. That holds for both heads tried so far, `411e4cfc` and `c714e41b`.
+- This iteration's commit adds two `lockbusy` logs under `runs/`, which is not case (i). So `c714e41b` cannot be X, and
+  the next try uses the head after this commit.
 
 Attempts that do not count:
 
@@ -569,7 +573,8 @@ Attempts that do not count:
   worktree was removed, and `s39-27c4c7a-final.done` marks it as superseded.
 - `976c73ee` (runner `E:\work\lanes\s39-976c73e-final.ps1`, logs `s39-976c73e-*`): these runs do not count, for two
   reasons:
-  - Agent commit `6f3549ee` came after `976c73ee`, so `976c73ee` is not the final evidence commit (P-57).
+  - P-52 and 4b failed on `976c73ee` (table below), so under P-65 they are not passing runs of all three scenarios,
+    and `6f3549ee` is not the final evidence commit. All three are taken again on a new X.
   - Nothing ran under the lane lock, so neither lane is a P-1 record (P-62 (B1)). The scenario commands ran
     at the same time as this stage's own WSL lane.
 
@@ -598,7 +603,7 @@ Attempts that do not count:
     It wrote no gate record, so it is not a run.
   - Both runs are interrupted: neither ran under the lock (P-62 (B1)), and neither record is sealed. Each is attempt 1
     of 3 of its lane on `976c73ee` (P-62 (B3)). There is no second attempt, because `976c73ee` is not this stage's
-    final evidence commit.
+    final evidence commit (P-65).
   - P-62 (B1) and (B6) require each interrupted run's files to be committed together, byte for byte, under their own
     names, in `docs/stories/harness-DSH-M1/evidence/runs/interrupted/`:
 
@@ -628,19 +633,34 @@ The results go to `s39-<sha7>-forge.log`, `-guarded-unset.log`, `-guarded-self.l
 
 - The runner uses a fresh clean worktree, 16 cores and go1.27.5. It runs everything inside one
   `harness-gate lanerun --lock C:\ProgramData\dsh-lanes\lanes.lock --wait 0s --hold 175m`.
-- A busy lock starts nothing. The log is then `s39-<sha7>-lockbusy-<stamp>.txt`, and a later iteration tries again
-  (P-62 (B2)).
-- First try, 2026-12-14T09:18Z (runner pid 65876): refused. `lanerun` exited 121 at once. Its log
-  `s39-411e4cf-lockbusy-20261214T0918Z.txt` reads `not acquired within 0s` (sha256 `a07b4e00...`). Another stage's
-  Windows lane held the lock (`lanerun-win-b153d09-20261214T0839Z.txt`, pid 99972, `--hold 240m`). No command ran,
-  and the runner removed its worktree and `lanerun` binary. This first refusal starts the 1440-minute bound of P-62 (B2).
+- A busy lock starts nothing. The runner names the log `s39-<sha7>-lockbusy-<stamp>.txt`, and it is committed byte for
+  byte as `docs/stories/harness-DSH-M1/evidence/runs/lockbusy-scenarios-<sha7>-<stamp>.txt` (P-62 (B2)). The name does
+  not match the `lanediag` and `laneAttempts` file patterns, so it is never counted as a lane attempt. After a refusal,
+  the runner finds the holder and declares its pid in `.forge/waiting.json` (P-64 (1), (2)).
+- First try, 2026-12-14T09:18Z (runner pid 65876, head `411e4cfc`): refused. `lanerun` exited 121 at once. Its log
+  `s39-411e4cf-lockbusy-20261214T0918Z.txt` reads `not acquired within 0s` (trailer sha256 `a07b4e00...`). Another
+  stage's Windows lane held the lock (`lanerun-win-b153d09-20261214T0839Z.txt`, pid 99972, `--hold 240m`). No command
+  ran, and the runner removed its worktree and `lanerun` binary. This refusal predates P-64, so it starts no span and
+  counts for nothing (P-64 (4)).
+- Second try, 2026-12-14T13:08:20Z (runner pid 74864, head `c714e41b`): refused, exit 121, nothing ran, and the
+  worktree was removed. It is a held refusal (P-64 (2)), 1 of 6, and its stamp starts the 1440-minute span.
+  The holder was found as P-64 (1) says.
+
+  | Log in `runs/` | Holder pid | Holder `--log` | Created (UTC) | Acquired | `--hold` | Hold end (UTC) | Kind |
+  | --- | --- | --- | --- | --- | --- | --- | --- |
+  | `lockbusy-scenarios-411e4cf-20261214T0918Z.txt` | 99972 | `E:\work\lanes\lanerun-win-b153d09-20261214T0839Z.txt` | 08:39Z | -- | 240m | about 12:39Z | before P-64, not counted |
+  | `lockbusy-scenarios-c714e41-20261214T1308Z.txt` | 59532 | `E:\work\lanes\lanerun-win-c66ec89-20261214T1307Z.txt` (Stage 5.11's Windows lane) | 13:07:58Z | after 0.0 s | 240m | 17:07:58Z | held (P-64 (2)), declared |
+
+  Both logs are 155 bytes, LF only, with file sha256 `DCB9E003AF7F6214...`. They are identical, because a refusal
+  writes the same three lines each time.
 
 | Scenario | Command | Threshold | Result |
 | --- | --- | --- | --- |
-| Plain go test fits the per-iteration limit | 2 (P-52), unset | exit 0, root `ok` at most 1200 s | pending: the commit is the open plan gap; the try on `411e4cfc` was refused (lock busy) |
-| Guarded tests run under the self gate | 4a and 4b with `-timeout 110m` (`selfTimeout`, P-63), the 18 names above | 4b: 18 `--- PASS`, no `--- SKIP`, no `panic: test timed out`, `ok` at most 6600 s; 4a: 18 `--- SKIP` naming `DSH_GATE_SELF` | pending: the commit is the open plan gap; the try on `411e4cfc` was refused (lock busy) |
-| The self gate fits its own bound | 3 with `-timeout 110m` read from `gates.go` | exit 0, no `panic: test timed out`, root `ok` at most 4400 s | pending: the commit is the open plan gap; the try on `411e4cfc` was refused (lock busy) |
-| Lanes (P-1, P-38) | `win.ps1` and `wsl.sh` on the final evidence commit, each under `lanerun --lock --wait 0s` | records byte for byte under `docs/stories/harness-DSH-M1/evidence/runs/` in a commit that adds nothing else | not started: they follow the scenario results, and the plan gap decides where those go |
+| Plain go test fits the per-iteration limit | 2 (P-52), unset | exit 0, root `ok` at most 1200 s | pending: X not yet measured; tries on `411e4cfc` (09:18Z) and `c714e41b` (13:08Z) were refused (lock busy) |
+| Guarded tests run under the self gate | 4a and 4b with `-timeout 110m` (`selfTimeout`, P-63), the 18 names above | 4b: 18 `--- PASS`, no `--- SKIP`, no `panic: test timed out`, `ok` at most 6600 s; 4a: 18 `--- SKIP` naming `DSH_GATE_SELF` | pending: X not yet measured; tries on `411e4cfc` (09:18Z) and `c714e41b` (13:08Z) were refused (lock busy) |
+| The self gate fits its own bound | 3 with `-timeout 110m` read from `gates.go` | exit 0, no `panic: test timed out`, root `ok` at most 4400 s | pending: X not yet measured; tries on `411e4cfc` (09:18Z) and `c714e41b` (13:08Z) were refused (lock busy) |
+| Lanes (P-1, P-38) | `win.ps1` and `wsl.sh` on the final evidence commit, each under `lanerun --lock --wait 0s` | records byte for byte under `docs/stories/harness-DSH-M1/evidence/runs/` in a commit that adds nothing else | not started: they run on Z, the first commit after X that holds all three passing results (P-65) |
+| Scenario runs stand on the final evidence commit | `git rev-list --first-parent X..Z`, each commit checked (P-65) | all three results name the same X and pass; every commit is case (i) or (ii); the PR description lists each with its case | pending: X and Z not yet set |
 
 A failure in code this stage does not touch, recorded and not investigated (open question):
 
@@ -649,7 +669,7 @@ A failure in code this stage does not touch, recorded and not investigated (open
   command 2.
 - Each failure reads `lanediag_test.go:927: seed 1: class file: ... run not-load-interrupted`, where the test wants
   `class github.com/smartpcr/agent-plugin/src/m/p load` and run `load-interrupted`.
-- `lanediag_test.go` is outside this stage's diff. Scenario 1 needs command 2 to exit 0 on the final evidence commit, so
+- `lanediag_test.go` is outside this stage's diff. Scenario 1 needs command 2 to exit 0 on the scenario commit X, so
   this stays open until that run.
 
 ## ClosureRecord
