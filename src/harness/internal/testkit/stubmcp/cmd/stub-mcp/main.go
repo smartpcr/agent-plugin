@@ -9,6 +9,8 @@
 //	                counted in F.once, so a restarted stub answers
 //	-tools-file F   add the tools named in F (one per line, F relative to the cwd)
 //	-computer       add the computer-use recipe (as cua-driver, every permission granted)
+//	-computer-omit L  with -computer, drop each comma-separated recipe tool
+//	                (click) or argument (get_window_state.max_image_dimension) in L
 //	-env-tools L    add a tool env_NAME for each NAME in the comma-separated L
 //	                set in the environment, so a test sees what the child got
 //
@@ -41,6 +43,7 @@ func main() {
 	flag.StringVar(&o.CrashOnce, "crash-once", "", "tool whose first call exits the process")
 	flag.StringVar(&o.ToolsFile, "tools-file", "", "file naming more tools, one per line")
 	computer := flag.Bool("computer", false, "add the computer-use recipe")
+	computerOmit := flag.String("computer-omit", "", "comma-separated recipe tools (click) or arguments (get_window_state.max_image_dimension) to drop")
 	envTools := flag.String("env-tools", "", "variables to report, each set one as a tool env_NAME")
 	flag.StringVar(&o.Browser, "browser", "", "add the browser recipe's tools")
 	flag.StringVar(&o.Proxy, "proxy-server", "", "proxy the browser recipe fetches pages through")
@@ -53,6 +56,11 @@ func main() {
 	flag.Parse()
 	if *computer {
 		o.Computer = &stubmcp.Computer{}
+		for _, part := range strings.Split(*computerOmit, ",") {
+			if part = strings.TrimSpace(part); part != "" {
+				o.Computer.Omit = append(o.Computer.Omit, part)
+			}
+		}
 	}
 	if o.ToolsFile != "" {
 		b, err := os.ReadFile(o.ToolsFile)

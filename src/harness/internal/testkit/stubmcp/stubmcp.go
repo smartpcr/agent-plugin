@@ -104,7 +104,11 @@ func (o Options) Flags() []string {
 		f = append(f, "-crash-once", o.CrashOnce)
 	}
 	if o.Computer != nil {
-		f = append(f, "-computer") // the program serves the default recipe
+		// The program serves the default recipe, less what Omit drops.
+		f = append(f, "-computer")
+		if len(o.Computer.Omit) > 0 {
+			f = append(f, "-computer-omit", strings.Join(o.Computer.Omit, ","))
+		}
 	}
 	if o.Browser != "" {
 		f = append(f, "--browser", o.Browser)
