@@ -34,9 +34,8 @@ import (
 
 // The e2e suite of Stage 3.4 (DH-D-STORE-10, C178): the built dsh runs
 // "import upstream" on a temp home (DSH_HOME) and the steps read that home's
-// store and blob objects back in process. The importer package is never imported
-// here, so this file builds on a branch where it has not landed; its scenarios
-// then fail on the missing fixture or command instead.
+// store and blob objects back in process. The importer package itself is never
+// imported here: the scenarios drive it only through the built dsh.
 
 var (
 	ufiOuterT *testing.T
@@ -819,10 +818,132 @@ func (s *ufiState) diffEmpty() error {
 	return nil
 }
 
+// ---- the step trace Forge reads ----
+
+const ufiFeature = "senders_uploads_importer_and_updater_upstream_format_four_session_importer.feature"
+
+// ufiKW is each scenario's step keywords in feature order, read from the
+// feature file: godog's pickle steps carry no keyword.
+var ufiKW map[string][]string
+
+func ufiKeywords() (map[string][]string, error) {
+	b, err := os.ReadFile(ufiFeature)
+	if err != nil {
+		return nil, err
+	}
+	m := map[string][]string{}
+	cur, doc := "", false
+	for _, l := range strings.Split(strings.ReplaceAll(string(b), "\r\n", "\n"), "\n") {
+		t := strings.TrimSpace(l)
+		if strings.HasPrefix(t, `"""`) || strings.HasPrefix(t, "```") {
+			doc = !doc
+			continue
+		}
+		if doc {
+			continue
+		}
+		if n, ok := strings.CutPrefix(t, "Scenario: "); ok {
+			cur = strings.TrimSpace(n)
+			continue
+		}
+		for _, k := range []string{"Given ", "When ", "Then ", "And ", "But "} {
+			if cur != "" && strings.HasPrefix(t, k) {
+				m[cur] = append(m[cur], strings.TrimSpace(k))
+			}
+		}
+	}
+	return m, nil
+}
+
+type ufiTraced struct {
+	id, text string
+	done     bool
+}
+
+// ufiTrace prints each step as "<Keyword> <text>" before it runs and its
+// outcome after, and checks at the scenario's end that every feature step was
+// traced in order and ended "-> done.".
+type ufiTrace struct {
+	name    string
+	ids     map[string]int
+	want    []string
+	printed []ufiTraced
+	start   time.Time
+	failed  bool
+}
+
+func (tr *ufiTrace) register(ctx *godog.ScenarioContext) {
+	ctx.Before(func(c context.Context, sc *godog.Scenario) (context.Context, error) {
+		*tr = ufiTrace{name: sc.Name, ids: map[string]int{}}
+		for i, st := range sc.Steps {
+			tr.ids[st.Id] = i
+			tr.want = append(tr.want, st.Text)
+		}
+		fmt.Printf("Scenario: %s\n", sc.Name)
+		return c, nil
+	})
+	ctx.StepContext().Before(func(c context.Context, st *godog.Step) (context.Context, error) {
+		if tr.failed {
+			return c, nil
+		}
+		kw := "*"
+		if i, ok := tr.ids[st.Id]; ok && i < len(ufiKW[tr.name]) {
+			kw = ufiKW[tr.name][i]
+		}
+		fmt.Printf("  %s %s\n", kw, st.Text)
+		tr.printed = append(tr.printed, ufiTraced{id: st.Id, text: st.Text})
+		tr.start = time.Now()
+		return c, nil
+	})
+	ctx.StepContext().After(func(c context.Context, st *godog.Step, status godog.StepResultStatus, err error) (context.Context, error) {
+		if tr.failed {
+			return c, nil
+		}
+		d := time.Since(tr.start).Seconds()
+		n := len(tr.printed) - 1
+		switch {
+		case n < 0 || tr.printed[n].id != st.Id:
+			tr.failed = true
+			fmt.Printf("  -> error: step %q ended without its trace line (%.3fs)\n", st.Text, d)
+		case err != nil:
+			tr.failed = true
+			fmt.Printf("  -> error: %s (%.3fs)\n", strings.SplitN(err.Error(), "\n", 2)[0], d)
+			if _, rest, ok := strings.Cut(err.Error(), "\n"); ok {
+				fmt.Printf("    | %s\n", strings.ReplaceAll(rest, "\n", "\n    | "))
+			}
+		case status == godog.StepPassed:
+			tr.printed[n].done = true
+			fmt.Printf("  -> done. (%.3fs)\n", d)
+		default:
+			tr.failed = true
+			fmt.Printf("  -> error: step %s (%.3fs)\n", status, d)
+		}
+		return c, nil
+	})
+	ctx.After(func(c context.Context, sc *godog.Scenario, err error) (context.Context, error) {
+		if err != nil || tr.failed {
+			return c, err
+		}
+		if len(tr.printed) != len(tr.want) {
+			return c, fmt.Errorf("trace check: %d of %d steps traced", len(tr.printed), len(tr.want))
+		}
+		for i, p := range tr.printed {
+			if p.text != tr.want[i] || !p.done {
+				return c, fmt.Errorf("trace check: step %d is %q (done %v), want %q done", i+1, p.text, p.done, tr.want[i])
+			}
+		}
+		if kws := ufiKW[tr.name]; len(kws) != len(tr.want) {
+			return c, fmt.Errorf("trace check: the feature file lists %d keywords for %q, the scenario has %d steps", len(kws), tr.name, len(tr.want))
+		}
+		return c, nil
+	})
+}
+
 func InitializeScenario_senders_uploads_importer_and_updater_upstream_format_four_session_importer(ctx *godog.ScenarioContext) {
 	// godog calls the initializer once per scenario: each scenario gets its own
 	// world (temp home, dsh run) on the suite's *testing.T.
 	s := &ufiState{w: newM5World(ufiOuterT)}
+	(&ufiTrace{}).register(ctx)
 	m5SharedSteps(ctx, s.w)
 
 	ctx.Step(`^a copy of the committed format-4 fixture$`, s.copyFixture)
@@ -858,14 +979,21 @@ func InitializeScenario_senders_uploads_importer_and_updater_upstream_format_fou
 
 func TestE2E_senders_uploads_importer_and_updater_upstream_format_four_session_importer(t *testing.T) {
 	ufiOuterT = t
+	var err error
+	if ufiKW, err = ufiKeywords(); err != nil {
+		t.Fatalf("read the feature's step keywords: %v", err)
+	}
 	suite := godog.TestSuite{
 		Name:                "senders_uploads_importer_and_updater_upstream_format_four_session_importer",
 		ScenarioInitializer: InitializeScenario_senders_uploads_importer_and_updater_upstream_format_four_session_importer,
 		Options: &godog.Options{
 			Format:   "pretty",
-			Paths:    []string{"senders_uploads_importer_and_updater_upstream_format_four_session_importer.feature"},
+			Paths:    []string{ufiFeature},
 			TestingT: t,
 			Strict:   true,
+			// The steps print the trace Forge reads; godog's own pretty
+			// report would repeat each Scenario header out of order.
+			Output: io.Discard,
 		},
 	}
 	if suite.Run() != 0 {
