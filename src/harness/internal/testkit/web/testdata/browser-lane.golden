@@ -2,7 +2,6 @@ job lane-linux runs-on ubuntu-latest
   step actions/checkout@v4
   step actions/setup-go@v5
   step Export the preinstalled Chrome as DSH_BROWSER
-  step Install LibreOffice and export its soffice as DSH_SOFFICE
   step Build dsh
   step Lane
   step DH-S-40 drop and paste upload
@@ -15,7 +14,6 @@ job lane-windows runs-on windows-latest
   step actions/checkout@v4
   step actions/setup-go@v5
   step Export the preinstalled Chrome as DSH_BROWSER
-  step Install LibreOffice and export its soffice as DSH_SOFFICE
   step Build dsh
   step Lane
   step DH-S-40 drop and paste upload
