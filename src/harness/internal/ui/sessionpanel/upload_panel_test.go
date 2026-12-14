@@ -3,6 +3,7 @@ package sessionpanel_test
 import (
 	"context"
 	"fmt"
+	"html"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -46,6 +47,15 @@ func uploading(pv sessionpanel.UploadPreview, got *[]sessionpanel.UploadConsent,
 		}
 		*got = append(*got, c)
 		return refuse
+	}
+	d.Page = func(_ context.Context, _ session.ID, c sessionpanel.UploadConsent, offset int) (sessionpanel.UploadPreview, error) {
+		if c.Through != pv.Through || c.Fingerprint != pv.Fingerprint || c.Digest != pv.Digest || c.Destination != pv.Destination {
+			return sessionpanel.UploadPreview{}, herr.New(upload.ReasonChanged, "upload: not the fixed preview")
+		}
+		all := preview(pv.Count, pv.Count).Records
+		out := pv
+		out.Records = all[min(offset, len(all)):min(len(all), offset+sessionpanel.UploadPage)]
+		return out, nil
 	}
 	return d
 }
@@ -162,5 +172,57 @@ func TestUploadConfirmSendsExactlyThePreview(t *testing.T) {
 	}
 	if len(got) != 1 {
 		t.Errorf("Authorise was called %d times, want once (the form without a digest is refused before it)", len(got))
+	}
+}
+
+// TestUploadPanelPagesTheSamePreview: every record of a preview larger than
+// one page is reachable from the section, page by page over the same fixed
+// preview, and a page of a preview that no longer matches is refused.
+func TestUploadPanelPagesTheSamePreview(t *testing.T) {
+	pv := preview(130, 100)
+	var got []sessionpanel.UploadConsent
+	srv := serve(t, uploading(pv, &got, nil))
+	_, body := get(t, srv, "/sessions/s1/panel", "en")
+	i := strings.Index(body, `class="sp-upload-more" href="`)
+	if i < 0 {
+		t.Fatalf("the section links no next page:\n%s", body)
+	}
+	next := html.UnescapeString(body[i+len(`class="sp-upload-more" href="`):])
+	next = next[:strings.IndexByte(next, '"')]
+	code, page := get(t, srv, next, "en")
+	if code != http.StatusOK {
+		t.Fatalf("next page %s: status %d: %s", next, code, page)
+	}
+	if n := strings.Count(page, "<li data-seq="); n != 30 || !strings.Contains(page, `data-seq="101"`) || !strings.Contains(page, `data-seq="130"`) {
+		t.Errorf("the next page draws %d records, want 101..130:\n%s", n, page)
+	}
+	if strings.Contains(page, "sp-upload-more") || !strings.Contains(page, "Earlier records") {
+		t.Errorf("the last page links on, or not back:\n%s", page)
+	}
+	if !strings.Contains(page, `name="digest" value="`+pv.Digest+`"`) {
+		t.Errorf("the page's confirm names another preview:\n%s", page)
+	}
+	stale := strings.Replace(next, "digest=", "digest=sha256%3Aother", 1)
+	if code, _ := get(t, srv, stale, "en"); code != http.StatusConflict {
+		t.Errorf("a page of another preview answers %d, want 409", code)
+	}
+	if len(got) != 0 {
+		t.Errorf("paging authorised %+v", got)
+	}
+}
+
+// TestUploadConfirmAcceptsThroughZero: a preview through event 0 sends that
+// one record, so its confirm is accepted.
+func TestUploadConfirmAcceptsThroughZero(t *testing.T) {
+	pv := preview(1, 1)
+	pv.Through = 0
+	var got []sessionpanel.UploadConsent
+	srv := serve(t, uploading(pv, &got, nil))
+	form := url.Values{"through": {"0"}, "fingerprint": {pv.Fingerprint}, "digest": {pv.Digest}, "destination": {pv.Destination}}
+	if code := confirm(t, srv, form); code >= 400 {
+		t.Fatalf("confirming through 0 answers %d", code)
+	}
+	if len(got) != 1 || got[0].Through != 0 {
+		t.Errorf("Authorise got %+v, want through 0", got)
 	}
 }

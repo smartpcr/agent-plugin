@@ -376,6 +376,7 @@ const (
 	SessionpanelUploadDigest      Key = "sessionpanel.upload.digest"
 	SessionpanelUploadDestination Key = "sessionpanel.upload.destination"
 	SessionpanelUploadMore        Key = "sessionpanel.upload.more"
+	SessionpanelUploadEarlier     Key = "sessionpanel.upload.earlier"
 	SessionpanelUploadSend        Key = "sessionpanel.upload.send"
 
 	// The side panel (ui/side, DH-D-UISIDE-4).
@@ -1152,7 +1153,7 @@ var keys = []Key{
 	SessionpanelWorldLocal, SessionpanelWorldSSH, SessionpanelMode, SessionpanelModeReadOnly,
 	SessionpanelModeWorkspace, SessionpanelModeFullAccess, SessionpanelDock, SessionpanelUndock,
 	SessionpanelUpload, SessionpanelUploadCount, SessionpanelUploadDigest, SessionpanelUploadDestination,
-	SessionpanelUploadMore, SessionpanelUploadSend,
+	SessionpanelUploadMore, SessionpanelUploadEarlier, SessionpanelUploadSend,
 	SideTitle, SideClose, SidePopOut, SideEmpty, SideGone, SideFull, SideBusy, SideBusyGo, SideBusyKeep, SideSplit, SideUnsplit, SideMove, SideKindFile, SideAgent,
 	TermTitle, TermNew, TermGone, TermNoScript, TermDisconnected, TermEnded, TermControl, TermViewer, TermAgent,
 	WorkRunTitle, WorkRunStarting, WorkRunRunning, WorkRunStopping, WorkRunCompleted, WorkRunFailed, WorkRunCancelled,

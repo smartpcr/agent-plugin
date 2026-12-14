@@ -656,6 +656,7 @@
   "sessionpanel.upload.digest": "摘要",
   "sessionpanel.upload.destination": "发送到",
   "sessionpanel.upload.more": "另有 %d 条记录",
+  "sessionpanel.upload.earlier": "更早的记录",
   "sessionpanel.upload.send": "仅发送这些内容",
   "side.title": "侧边栏",
   "side.close": "关闭 %s",

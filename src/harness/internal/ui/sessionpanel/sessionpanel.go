@@ -21,6 +21,7 @@ import (
 	"html/template"
 	"net/http"
 	"net/url"
+	"strconv"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
@@ -66,6 +67,10 @@ type Deps struct {
 	// Authorise starts the upload of exactly the preview c names; nil leaves
 	// the upload section out and refuses the upload route.
 	Authorise func(ctx context.Context, id session.ID, c UploadConsent) error
+	// Page is the preview c names with Records being UploadPage of its records
+	// from offset (upload.Records over the same fixed preview); it refuses when
+	// c is no longer what would be sent. nil offers no page past the first.
+	Page func(ctx context.Context, id session.ID, c UploadConsent, offset int) (UploadPreview, error)
 	// Log reports a fact that could not be read.
 	Log func(format string, args ...any)
 }
@@ -110,6 +115,11 @@ const (
 const (
 	RouteUpload   = "session.panel.upload"
 	PatternUpload = "/sessions/{sid}/panel/upload"
+	// RouteUploadRecords draws one page of a fixed preview's records.
+	RouteUploadRecords   = "session.panel.upload.records"
+	PatternUploadRecords = "/sessions/{sid}/panel/upload/records"
+	// UploadPage is the records one page of the upload section draws.
+	UploadPage = 100
 )
 
 // UploadRecord is one record of an upload preview, Body being the redacted
@@ -187,8 +197,11 @@ type dockForm struct {
 type uploadForm struct {
 	UploadPreview
 	Action, Token string
-	// More is the records of the preview past the drawn ones.
-	More int
+	// More is the records of the preview past the drawn ones, Next the page
+	// that draws them and Prev the page before the drawn one; all are of the
+	// same fixed preview.
+	More       int
+	Next, Prev string
 }
 
 // Title is the panel's heading.
@@ -284,9 +297,24 @@ func (d Deps) upload(ctx context.Context, rq ui.Req, id session.ID) *uploadForm 
 		}
 		return nil
 	}
-	f := &uploadForm{UploadPreview: pv, Action: "/sessions/" + url.PathEscape(string(id)) + "/panel/upload", Token: rq.FormToken}
-	if n := pv.Count - len(pv.Records); n > 0 {
-		f.More = n
+	return uploadSection(rq, id, pv, 0)
+}
+
+// uploadSection is the upload section drawing pv's records from offset, with
+// links to the pages before and after them over the same fixed preview.
+func uploadSection(rq ui.Req, id session.ID, pv UploadPreview, offset int) *uploadForm {
+	base := "/sessions/" + url.PathEscape(string(id)) + "/panel/upload"
+	f := &uploadForm{UploadPreview: pv, Action: base, Token: rq.FormToken}
+	page := func(at int) string {
+		q := url.Values{"through": {strconv.FormatInt(pv.Through, 10)}, "fingerprint": {pv.Fingerprint},
+			"digest": {pv.Digest}, "destination": {pv.Destination}, "offset": {strconv.Itoa(at)}}
+		return base + "/records?" + q.Encode()
+	}
+	if n := pv.Count - offset - len(pv.Records); n > 0 && len(pv.Records) > 0 {
+		f.More, f.Next = n, page(offset+len(pv.Records))
+	}
+	if offset > 0 {
+		f.Prev = page(max(0, offset-UploadPage))
 	}
 	return f
 }
@@ -310,12 +338,14 @@ var (
 			`<div class="sp-row" data-row="upload-digest"><dt>{{t "sessionpanel.upload.digest"}}</dt><dd><code>{{.Digest}}</code></dd></div>` +
 			`{{if .Destination}}<div class="sp-row" data-row="upload-destination"><dt>{{t "sessionpanel.upload.destination"}}</dt><dd>{{.Destination}}</dd></div>{{end}}</dl>` +
 			`<ol class="sp-upload-records">{{range .Records}}<li data-seq="{{.Seq}}" data-type="{{.Type}}"{{if .Withheld}} data-withheld{{end}}><code>{{.Body}}</code></li>{{end}}</ol>` +
-			`{{if .More}}<p class="sp-upload-more">{{t "sessionpanel.upload.more" .More}}</p>{{end}}` +
+			`{{if or .Prev .Next}}<nav class="sp-upload-pages">{{with .Prev}}<a class="sp-upload-prev" href="{{.}}" hx-get="{{.}}" hx-target="#sp-upload" hx-swap="outerHTML">{{t "sessionpanel.upload.earlier"}}</a>{{end}}` +
+			`{{if .Next}}<a class="sp-upload-more" href="{{.Next}}" hx-get="{{.Next}}" hx-target="#sp-upload" hx-swap="outerHTML">{{t "sessionpanel.upload.more" .More}}</a>{{end}}</nav>{{end}}` +
 			`<form class="sp-upload-confirm" method="post" action="{{.Action}}"><input type="hidden" name="_token" value="{{.Token}}">` +
 			`<input type="hidden" name="through" value="{{.Through}}"><input type="hidden" name="fingerprint" value="{{.Fingerprint}}">` +
 			`<input type="hidden" name="digest" value="{{.Digest}}"><input type="hidden" name="destination" value="{{.Destination}}">` +
 			`<button type="submit" class="k-button" data-variant="primary" data-size="small">` +
 			`<span class="k-button-label">{{t "sessionpanel.upload.send"}}</span></button></form></section>{{end}}{{end}}`))
+	uploadView = ui.Register[*uploadForm]("sessionpanel/upload", set)
 	panelView  = ui.Register[Panel]("sessionpanel/panel", set)
 	toggleView = ui.Register[Panel]("sessionpanel/toggle", set)
 )
@@ -343,7 +373,7 @@ func Route(d Deps) web.Route {
 
 // uploadBody is the upload route's form: the preview the person confirmed.
 type uploadBody struct {
-	Through     int64  `json:"through" dsh:"min=1"`
+	Through     int64  `json:"through" dsh:"min=0"`
 	Fingerprint string `json:"fingerprint" dsh:"min=1"`
 	Digest      string `json:"digest" dsh:"min=1"`
 	Destination string `json:"destination"`
@@ -386,6 +416,29 @@ func Routes(d Deps) []web.Route {
 					return &web.Problem{Status: http.StatusConflict, Reason: string(r)}
 				}
 				return web.Go(theme.Back(rq.Header("Referer")))
+			}})
+	}
+	if d.Upload != nil && d.Authorise != nil && d.Page != nil {
+		routes = append(routes, web.Route{Name: RouteUploadRecords, Method: http.MethodGet, Pattern: PatternUploadRecords, Kind: web.Fragment,
+			Access: access.On(access.Session("sid")), Handle: func(rq *web.Request) web.Response {
+				if rq.Principal().Kind != access.KindOwner {
+					return &web.Problem{Status: http.StatusForbidden, Code: web.CodeDenied}
+				}
+				u := rq.URL()
+				q := u.Query()
+				through, err1 := strconv.ParseInt(q.Get("through"), 10, 64)
+				offset, err2 := strconv.Atoi(q.Get("offset"))
+				if err1 != nil || err2 != nil || through < 0 || offset < 0 || q.Get("fingerprint") == "" || q.Get("digest") == "" {
+					return &web.Problem{Status: http.StatusBadRequest, Code: web.CodeBadRequest}
+				}
+				id := session.ID(rq.Session("sid"))
+				c := UploadConsent{Through: through, Fingerprint: q.Get("fingerprint"), Digest: q.Get("digest"), Destination: q.Get("destination")}
+				pv, err := d.Page(rq.Context(), id, c, offset)
+				if err != nil {
+					r, _ := herr.ReasonOf(err)
+					return &web.Problem{Status: http.StatusConflict, Reason: string(r)}
+				}
+				return web.View(uploadView, uploadSection(rq.Env(), id, pv, offset))
 			}})
 	}
 	return routes

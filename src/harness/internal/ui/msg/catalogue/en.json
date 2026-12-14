@@ -653,6 +653,7 @@
   "sessionpanel.upload.digest": "Digest",
   "sessionpanel.upload.destination": "Sends to",
   "sessionpanel.upload.more": "and %d more records",
+  "sessionpanel.upload.earlier": "Earlier records",
   "sessionpanel.upload.send": "Send exactly this",
   "side.title": "Side panel",
   "side.close": "Close %s",
