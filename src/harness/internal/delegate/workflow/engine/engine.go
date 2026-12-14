@@ -205,6 +205,12 @@ func (e *Engine) validate(req workflow.Request) (Interpreter, error) {
 	return in, nil
 }
 
+// Check is validate's refusal of req, nil when Start would take it.
+func (e *Engine) Check(req workflow.Request) error {
+	_, err := e.validate(req)
+	return err
+}
+
 func newID() workflow.RunID {
 	var b [8]byte
 	_, _ = rand.Read(b[:])

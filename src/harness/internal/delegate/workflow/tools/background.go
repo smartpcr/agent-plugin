@@ -63,10 +63,11 @@ func (t *tool) runBackground(ctx context.Context, in In, run htools.Run) (Result
 	if err != nil {
 		return Result{}, err
 	}
-	// Invalid meta is refused before a job exists, as the foreground form
-	// refuses it before a run exists.
-	if is := req.Meta.Validate(); len(is) > 0 {
-		return Result{}, asFail(&workflow.Error{Code: workflow.CodeInvalidMeta, Issues: is})
+	// A request the engine would refuse is refused before a job exists, as the
+	// foreground form refuses it before a run exists: no job is registered,
+	// settled or told to the model for a run that never started.
+	if err := t.deps.Engine.Check(req); err != nil {
+		return Result{}, asFail(err)
 	}
 	env, revoke, err := run.HandOverScriptEnv()
 	if err != nil {

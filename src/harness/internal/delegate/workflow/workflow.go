@@ -322,6 +322,9 @@ type Service interface {
 	// Start creates and starts a run. An error means no run exists and nothing
 	// was logged.
 	Start(ctx context.Context, req Request) (Run, error)
+	// Check is the refusal Start would give req before anything exists, nil
+	// when Start would take it; it creates and logs nothing.
+	Check(req Request) error
 	Lookup(id RunID) (Info, bool)
 	List(owner agent.Ref) []Info
 	// Cancel stops run id when by owns it; workflow/not-owner otherwise.

@@ -385,6 +385,56 @@ func TestBackgroundRefusedWithoutAJobRegistry(t *testing.T) {
 	}
 }
 
+// A background call the engine refuses is refused before a job exists, with
+// the engine's code: no job is registered or settled, so no job-finished
+// notice can follow the tool error, and no run is logged.
+//
+//dsh:test DH-T-PTC-13
+func TestRefusedBackgroundCallStartsNoJob(t *testing.T) {
+	meta := map[string]string{"name": "demo", "description": "a test run"}
+	for _, c := range []struct {
+		name string
+		in   map[string]any
+		code workflow.Code
+	}{
+		{"unknown interpreter", map[string]any{"meta": meta, "script": "out {}\n", "interpreter": "nope"}, workflow.CodeUnknownInterpreter},
+		{"empty script", map[string]any{"meta": meta, "script": "  \n", "interpreter": "test"}, workflow.CodeInvalidScript},
+		{"invalid meta", map[string]any{"meta": map[string]string{"description": "no name"}, "script": "out {}\n", "interpreter": "test"}, workflow.CodeInvalidMeta},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r, reg := newBackgroundRig(t)
+			var mu sync.Mutex
+			var events []jobs.Event
+			if _, err := reg.Subscribe(r.root, jobs.Filter{}, func(ev jobs.Event) {
+				mu.Lock()
+				events = append(events, ev)
+				mu.Unlock()
+			}); err != nil {
+				t.Fatal(err)
+			}
+			c.in["run_in_background"] = true
+			res := r.callArgs(t, context.Background(), c.in)
+			if !res.IsError || res.Code != tools.Code(c.code) {
+				t.Fatalf("result %+v; want %s", res, c.code)
+			}
+			if out, ok := res.Value.(wtools.Result); ok && out.JobID != "" {
+				t.Fatalf("a refused call returned job %s", out.JobID)
+			}
+			if vs := reg.List(jobs.AgentCaller(owner)); len(vs) != 0 {
+				t.Fatalf("a refused call registered jobs %+v", vs)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if len(events) != 0 {
+				t.Fatalf("a refused call emitted job events %+v", events)
+			}
+			if types := r.log.types(); slices.Contains(types, workflow.RunStartType.Name()) {
+				t.Fatalf("a refused call logged %v", types)
+			}
+		})
+	}
+}
+
 // INV-M5-8 at the tool registry: of the tools registered, only `workflow`
 // declares the job form, and only when a jobs registry is mounted.
 func TestOnlyWorkflowDeclaresTheJobForm(t *testing.T) {
