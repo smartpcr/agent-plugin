@@ -3,6 +3,7 @@ package builtin
 import (
 	"context"
 	"fmt"
+	"os"
 	"reflect"
 	"time"
 
@@ -18,6 +19,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/context/instructions"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/context/request"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/context/sessionref"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/context/tmux"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/team"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/workflow"
@@ -39,6 +41,8 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/watch"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/fs"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/ops"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/shellexec"
 )
 
 // ViewsName is the catalogue name of the process's fold registry (DH-D-VIEW-1,
@@ -310,8 +314,8 @@ func (c ClockConfig) Validate() error { return c.Config.Validate() }
 // contextClock is context.clock: it registers clock.Contributor on the
 // revision's request pipeline, so each step carries the time and the user's
 // zone. The clock is the one under clock.NowKey, else time.Now. The terminal
-// location is a separate contributor and stays off (M4-C-10). Its config is
-// ClockConfig.
+// location is context.tmux, a separate contributor that is off by default. Its
+// config is ClockConfig.
 var contextClock = cordis.Define(ClockName, func(ctx *cordis.Context, c ClockConfig) error {
 	cfg := c.Config
 	pipe, err := request.Key.Get(ctx)
@@ -325,6 +329,34 @@ var contextClock = cordis.Define(ClockName, func(ctx *cordis.Context, c ClockCon
 	_, err = pipe.Register(ctx, clock.Contributor{Config: cfg, Now: now})
 	return err
 }, cordis.WithDefaults(defaultClockConfig), cordis.WithInject(request.Key.Name()))
+
+// TmuxName is the catalogue name of the terminal-location contributor
+// (DH-D-CONTEXT-11, C165).
+const TmuxName = "context.tmux"
+
+// contextTmux is context.tmux: it registers tmux.Contributor on the revision's
+// request pipeline, probing through the bash executor under the session's
+// sandbox policy, for the pane the host's own environment and terminal name.
+// No shipped layer mounts it (off by default, impl.md sec. 9.1).
+var contextTmux = cordis.Define(TmuxName, func(ctx *cordis.Context, cfg tmux.Config) error {
+	if err := cfg.Validate(); err != nil {
+		return err
+	}
+	pipe, err := request.Key.Get(ctx)
+	if err != nil {
+		return err
+	}
+	shells, err := shellexec.Key.Get(ctx)
+	if err != nil {
+		return err
+	}
+	resolver, err := sandbox.ResolverKey.Get(ctx)
+	if err != nil {
+		return err
+	}
+	_, err = pipe.Register(ctx, tmux.Contributor{Config: cfg, Host: tmux.HostFromEnv(os.Getenv), Probe: tmux.ShellProbe{Shells: shells, Resolver: resolver}})
+	return err
+}, cordis.WithInject(request.Key.Name(), shellexec.Key.Name(), sandbox.ResolverKey.Name()))
 
 // userHomes fills the user-global chain's homes the config leaves empty
 // (context-compaction-skill.md sec. 6.2): HarnessHome is the launch's home
@@ -366,6 +398,7 @@ func Context() []catalog.Item {
 	return []catalog.Item{
 		{Name: InstructionsName, Component: contextInstructions, Config: reflect.TypeFor[instructions.Config](), Provides: []string{request.Key.Name()}},
 		{Name: ClockName, Component: contextClock, Config: reflect.TypeFor[ClockConfig]()},
+		{Name: TmuxName, Component: contextTmux, Config: reflect.TypeFor[tmux.Config]()},
 		{Name: SessionRefName, Component: contextSessionRef, Config: reflect.TypeFor[sessionref.Config]()},
 		{Name: FileRefName, Component: contextFileRef, Config: reflect.TypeFor[fileref.Config](), Provides: []string{fileref.Key.Name()}},
 	}

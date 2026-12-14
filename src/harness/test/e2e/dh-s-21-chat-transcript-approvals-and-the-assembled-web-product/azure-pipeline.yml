@@ -119,7 +119,7 @@ jobs:
       - checkout: self
       - task: GoTool@0
         inputs:
-          version: "1.27.4"
+          version: "1.27.5"
       - bash: |
           set -o pipefail
           log="$(Build.ArtifactStagingDirectory)/dh-s-21-safe-rendering.txt"
@@ -155,7 +155,7 @@ jobs:
       - checkout: self
       - task: GoTool@0
         inputs:
-          version: "1.27.4"
+          version: "1.27.5"
       - bash: |
           set -o pipefail
           log="$(Build.ArtifactStagingDirectory)/dh-s-21-transcript-nodes.txt"
@@ -191,7 +191,7 @@ jobs:
       - checkout: self
       - task: GoTool@0
         inputs:
-          version: "1.27.4"
+          version: "1.27.5"
       - bash: |
           set -o pipefail
           log="$(Build.ArtifactStagingDirectory)/dh-s-21-chat-row-planner.txt"
@@ -227,7 +227,7 @@ jobs:
       - checkout: self
       - task: GoTool@0
         inputs:
-          version: "1.27.4"
+          version: "1.27.5"
       - bash: |
           set -o pipefail
           log="$(Build.ArtifactStagingDirectory)/dh-s-21-live-tail-streaming.txt"
@@ -263,7 +263,7 @@ jobs:
       - checkout: self
       - task: GoTool@0
         inputs:
-          version: "1.27.4"
+          version: "1.27.5"
       - bash: |
           set -o pipefail
           log="$(Build.ArtifactStagingDirectory)/dh-s-21-tool-cards.txt"
@@ -299,7 +299,7 @@ jobs:
       - checkout: self
       - task: GoTool@0
         inputs:
-          version: "1.27.4"
+          version: "1.27.5"
       - bash: |
           set -o pipefail
           log="$(Build.ArtifactStagingDirectory)/dh-s-21-inline-approvals.txt"
@@ -335,7 +335,7 @@ jobs:
       - checkout: self
       - task: GoTool@0
         inputs:
-          version: "1.27.4"
+          version: "1.27.5"
       - bash: |
           set -o pipefail
           log="$(Build.ArtifactStagingDirectory)/dh-s-21-embedded-asset-audit.txt"
@@ -371,7 +371,7 @@ jobs:
       - checkout: self
       - task: GoTool@0
         inputs:
-          version: "1.27.4"
+          version: "1.27.5"
       - bash: |
           set -o pipefail
           log="$(Build.ArtifactStagingDirectory)/dh-s-21-plain-message-composer.txt"
@@ -407,7 +407,7 @@ jobs:
       - checkout: self
       - task: GoTool@0
         inputs:
-          version: "1.27.4"
+          version: "1.27.5"
       - bash: |
           set -o pipefail
           log="$(Build.ArtifactStagingDirectory)/dh-s-21-late-question-card-and-reply.txt"
@@ -443,7 +443,7 @@ jobs:
       - checkout: self
       - task: GoTool@0
         inputs:
-          version: "1.27.4"
+          version: "1.27.5"
       - bash: |
           set -o pipefail
           log="$(Build.ArtifactStagingDirectory)/dh-s-21-directory-chooser.txt"
@@ -480,7 +480,7 @@ jobs:
       - checkout: self
       - task: GoTool@0
         inputs:
-          version: "1.27.4"
+          version: "1.27.5"
       - bash: |
           set -o pipefail
           log="$(Build.ArtifactStagingDirectory)/dh-s-21-assembled-web-product.txt"
@@ -517,7 +517,7 @@ jobs:
       - checkout: self
       - task: GoTool@0
         inputs:
-          version: "1.27.4"
+          version: "1.27.5"
       - bash: |
           if [ "$(Agent.OS)" = "Windows_NT" ]; then
             chrome='C:\Program Files\Google\Chrome\Application\chrome.exe'
@@ -564,7 +564,7 @@ jobs:
       - checkout: self
       - task: GoTool@0
         inputs:
-          version: "1.27.4"
+          version: "1.27.5"
       - bash: |
           set -o pipefail
           log="$(Build.ArtifactStagingDirectory)/dh-s-21-guarded-two-process.txt"
@@ -601,7 +601,7 @@ jobs:
       - checkout: self
       - task: GoTool@0
         inputs:
-          version: "1.27.4"
+          version: "1.27.5"
       - bash: |
           set -o pipefail
           log="$(Build.ArtifactStagingDirectory)/dh-s-21-stage-record.txt"
@@ -641,7 +641,7 @@ jobs:
       - checkout: self
       - task: GoTool@0
         inputs:
-          version: "1.27.4"
+          version: "1.27.5"
       - bash: |
           for n in DSH_BROWSER DSH_SCENARIO_CLAUDE_CODE_MODEL DSH_SCENARIO_PREFLIGHT_LAYER DSH_SCENARIO_PREFLIGHT_PROMPT; do
             [ -n "${!n}" ] || { echo "variable $n is not set in dsh-m3-lab"; exit 1; }

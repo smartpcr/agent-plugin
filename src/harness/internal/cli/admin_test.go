@@ -25,7 +25,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/secret/file"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/secret/keychain"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/launcher"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/dshbin"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/temphome"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/local"
@@ -147,13 +147,14 @@ func TestSecretNames(t *testing.T) {
 	}
 }
 
-// buildDsh builds cmd/dsh from this checkout (testkit/launcher.Build).
+// buildDsh returns cmd/dsh built from this checkout, once per test binary and
+// shared (testkit/dshbin; TestMain runs dshbin.Main).
 func buildDsh(t *testing.T) string {
 	t.Helper()
 	if testing.Short() {
 		t.Skip("builds the dsh binary")
 	}
-	return launcher.Build(t, filepath.Join("..", ".."), "./cmd/dsh")
+	return dshbin.Path(t)
 }
 
 // dshProcess runs bin with args and stdin in its own process with the trace
@@ -342,6 +343,43 @@ func TestReadOnlyViewWritesNothing(t *testing.T) {
 				t.Errorf("the writing tree did not open the configured log: %v", err)
 			}
 		})
+	}
+}
+
+// A writing admin command leaves its home as it returns: the owner record ends
+// with the tree, so a tree the command started (the sandbox probe stage) that is
+// released after the unload writes nothing into run/. That late write held
+// run/owners.lock and left .dsh-stage files while a caller removed the home
+// (harness:DSH-M5 stage 1.4, 2026-12-10).
+//
+//dsh:test DH-T-CLI-16
+func TestAdminCommandWritesNothingAfterItReturns(t *testing.T) {
+	for range 3 {
+		root := t.TempDir()
+		forgetKey(t, root)
+		if r := adminRun(t, "v\n", "--home", root, "secret", "set", "TEST_K"); r.status != output.OK {
+			t.Fatalf("secret set: %+v", r)
+		}
+		run := home.New(root).Run()
+		before := homeFiles(t, run)
+		tick := time.NewTicker(20 * time.Millisecond)
+		deadline := time.After(2 * time.Second)
+	watch:
+		for {
+			if after := homeFiles(t, run); !maps.Equal(before, after) {
+				tick.Stop()
+				t.Fatalf("run/ changed after the command returned:\nbefore %v\nafter  %v", before, after)
+			}
+			select {
+			case <-deadline:
+				break watch
+			case <-tick.C:
+			}
+		}
+		tick.Stop()
+		if after := homeFiles(t, run); !maps.Equal(before, after) {
+			t.Fatalf("run/ changed after the command returned:\nbefore %v\nafter  %v", before, after)
+		}
 	}
 }
 

@@ -365,7 +365,7 @@ func (r *registry) prepare(ctx context.Context, b tools.Batch, ag agent.Ref, ls 
 			display = req.Arguments
 		}
 		ad, err := requestApproval(ctx, r.approvalService(), b.Log, approval.Request{Agent: ag, Tool: d.Name(), Call: req.ID,
-			Parent: b.Parent, Origin: string(b.Origin), Reason: dec.Reason, Display: display, Subject: approvalSubject(dec.Subject), Mode: dec.Mode})
+			Parent: b.Parent, Origin: string(b.Origin), Reason: dec.Reason, Display: display, Subject: toolSubject(d.Name(), dec.Subject), Mode: dec.Mode})
 		outcome, grant = string(ad.Outcome), ad.Grant
 		// A wait ended by the turn's context is an abort, settled below, not the
 		// approver's refusal.
@@ -413,10 +413,11 @@ func (r *registry) prepare(ctx context.Context, b tools.Batch, ag agent.Ref, ls 
 	}
 	// A root call of a hosting tool the scope chain allows may mint the one
 	// token of its call; it dies when the body returns or is detached, before
-	// the outer result is appended (DH-ADR-TOOLS-6 items 2 and 6).
+	// the outer result is appended (DH-ADR-TOOLS-6 items 2 and 6), unless a
+	// job-form call handed it to a job (DH-ADR-29).
 	if d.HostsScripts() != tools.HostsNone && b.Parent == "" && b.Origin != tools.OriginScript && ls.scripts[d.Name()] && ls.host != nil {
 		run = run.WithScripts(ls.host, tools.ScriptGrant{Ctx: ctx, CallID: req.ID, Tool: d.Name(), Agent: ag, View: b.View, Log: b.Log,
-			ForceExclusive: slices.Clone(r.cfg.ForceExclusive)})
+			ForceExclusive: slices.Clone(r.cfg.ForceExclusive), Hosting: d.HostsScripts()})
 	}
 	return prepared{call: call, run: func() ended {
 		defer run.RevokeScriptEnv()
@@ -436,7 +437,20 @@ func approvalSubject(s *tools.Subject) *approval.Subject {
 		p, a, _ := strings.Cut(s.Name, ":")
 		return &approval.Subject{Kind: approval.ScopeApplication, Provider: p, App: a, Label: s.Label}
 	}
+	if s.Kind == tools.SubjectWebsite {
+		return &approval.Subject{Kind: approval.ScopeWebsite, Origin: s.Name, Label: s.Label}
+	}
 	return &approval.Subject{Kind: approval.ScopeDirectory, Path: s.Name, Label: s.Label}
+}
+
+// toolSubject is approvalSubject for a call of tool: a website subject only
+// for a browser tool (DH-ADR-33: the asker of a website grant is the browser
+// service), so no other tool can offer or spend one; it then asks with none.
+func toolSubject(tool string, s *tools.Subject) *approval.Subject {
+	if s != nil && s.Kind == tools.SubjectWebsite && !strings.HasPrefix(tool, tools.BrowserToolPrefix) {
+		return nil
+	}
+	return approvalSubject(s)
 }
 
 // registered reports whether any layer holds a tool of that name.

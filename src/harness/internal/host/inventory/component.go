@@ -29,7 +29,7 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 	inv := New(ctx)
 	self := func() string {
 		ld, _ := loader.Key.Lookup(ctx)
-		id, _ := owner(ld, ctx.Fiber())
+		id, _ := Owner(ld, ctx.Fiber())
 		return id
 	}
 	w := &watcher{inv: inv, self: self, last: inv.List()}

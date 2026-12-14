@@ -7,6 +7,10 @@
 # a line with no supply path, or a line for a package that left the graph fails
 # TestEgressCensus. It states which packages can dial, not that they do; the
 # recording transport of testkit/egresstest still proves what is sent.
+# A sender (archtest.SenderDirs: internal/x/..., session/upload, session/logupload,
+# host/telemetry/report, update, connect/web/deepseeksearch, llm/provider/{bedrock,vertex,azureentra})
+# also names its host/sharing permit kind as permit:<kind>, one of the 13 registry kinds
+# (C242 rule 1); a sender line without one fails TestEgressCensus.
 github.com/coder/websocket	no client of its own: the host only accepts upgrades (host/wsconn.Accept); its dialer runs only through host/wsconn.Dial with the caller's http.Client, which Dial requires
 github.com/godbus/dbus/v5	no network egress: imported only through go-keyring by human/secret/keychain on Linux, it connects to the user's session bus at the address DBUS_SESSION_BUS_ADDRESS names (a local unix socket) to reach the Secret Service; it sends no request to a remote host and builds no HTTP client
 github.com/google/uuid	never dials: imports net only for net.Interfaces, to read a hardware address for version 1 identifiers
@@ -51,6 +55,7 @@ github.com/smartpcr/agent-plugin/src/harness/internal/llm/wire/anthropic	never d
 github.com/smartpcr/agent-plugin/src/harness/internal/llm/wire/gemini	never dials: builds requests and reads responses that llm/transport sends
 github.com/smartpcr/agent-plugin/src/harness/internal/llm/wire/openaichat	never dials: builds requests and reads responses that llm/transport sends
 github.com/smartpcr/agent-plugin/src/harness/internal/llm/wire/openairesp	never dials: builds requests and reads responses that llm/transport sends
+github.com/smartpcr/agent-plugin/src/harness/internal/media/browser	never dials: imports net only for net.DefaultResolver, to resolve a navigation's host for the navigation guard's netip address checks; the browser provider makes every request
 github.com/smartpcr/agent-plugin/src/harness/internal/storage/attachments	never dials: imports net/http only for http.DetectContentType
 github.com/smartpcr/agent-plugin/src/harness/internal/tools/endpoint	local only: listens on a Unix socket in its private per-instance directory for the `dsh tool` requests of a hosting tool's scripts (DH-D-TOOLS-4) and serves them in process; it never dials
 github.com/smartpcr/agent-plugin/src/harness/internal/tools/scriptwire	local only: Send dials the tool endpoint's Unix socket at the address the hosting tool handed the script, never a network address; it builds no HTTP client

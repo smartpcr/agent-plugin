@@ -123,7 +123,7 @@ func (e *Endpoint) withLease(h func(ctx context.Context, l *lease, req scriptwir
 
 // reachable is the script-reachable tool name of the outer call's step view.
 func reachable(l *lease, name string) (*tools.Declaration, bool) {
-	d, ok := l.grant.View.Lookup(name)
+	d, ok := l.stepView().Lookup(name)
 	if !ok || !d.Reaches(tools.OriginScript) {
 		return nil, false
 	}
@@ -143,7 +143,7 @@ func (e *Endpoint) list(_ context.Context, l *lease, req scriptwire.Request) scr
 		return scriptwire.Fail(scriptwire.BadRequest, string(tools.CodeBadRequest), "list takes no name, args or attach")
 	}
 	out := []scriptwire.Tool{}
-	for _, d := range l.grant.View.Tools() {
+	for _, d := range l.stepView().Tools() {
 		if d.Reaches(tools.OriginScript) {
 			out = append(out, describe(d, false))
 		}
@@ -209,7 +209,7 @@ func (e *Endpoint) call(ctx context.Context, l *lease, req scriptwire.Request) s
 		return scriptwire.Reply{Outcome: scriptwire.Cancelled, Error: &scriptwire.Error{Code: string(tools.CodeAbortedBeforeStart),
 			Tool: req.Name, Message: "cancelled before start: " + err.Error()}}
 	}
-	br, err := e.svc.ExecuteBatch(cctx, tools.Batch{View: l.grant.View, Log: l.grant.Log, Origin: tools.OriginScript,
+	br, err := e.svc.ExecuteBatch(cctx, tools.Batch{View: l.stepView(), Log: l.grant.Log, Origin: tools.OriginScript,
 		Parent: l.grant.CallID, Calls: []tools.CallRequest{{ID: id, Name: req.Name, Arguments: string(args)}}})
 	release()
 	if err != nil || len(br.Results) != 1 {

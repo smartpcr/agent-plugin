@@ -30,7 +30,7 @@ type Client struct {
 
 // Dial opens the client side over r (the agent's output) and w (its input).
 func Dial(r io.Reader, w io.Writer, onUpdate func(session string, u Update)) *Client {
-	return &Client{conn: acp.NewClientSideConnection(&client{onUpdate: onUpdate}, w, r)}
+	return DialWith(r, w, Handlers{OnUpdate: onUpdate})
 }
 
 // Done closes when the agent disconnects.
@@ -137,10 +137,12 @@ func (c *Client) SessionStatus(ctx context.Context, id string) (SessionStatus, e
 	return SessionStatus{Open: r.Status == acp.UnstableSessionStatusOpen, Label: metaString(r.Meta, StatusMeta)}, err
 }
 
-// client answers the agent's requests: it streams session/update to onUpdate
-// and offers no file system, terminal, permission or elicitation service.
+// client answers the agent's requests: it streams session/update to onUpdate,
+// answers a permission request through onPermission when set, and offers no
+// file system, terminal or elicitation service.
 type client struct {
-	onUpdate func(session string, u Update)
+	onUpdate     func(session string, u Update)
+	onPermission PermissionFunc
 }
 
 var _ acp.Client = (*client)(nil)
@@ -186,10 +188,6 @@ func fromUpdate(up acp.SessionUpdate) (Update, error) {
 		return Update{Kind: UpdateUsage, Used: up.UsageUpdate.Used, Size: up.UsageUpdate.Size}, nil
 	}
 	return Update{}, acp.NewInvalidParams(map[string]string{"update": "a kind acpwire does not carry"})
-}
-
-func (c *client) RequestPermission(context.Context, acp.RequestPermissionRequest) (acp.RequestPermissionResponse, error) {
-	return acp.RequestPermissionResponse{}, acp.NewMethodNotFound("session/request_permission")
 }
 
 func (c *client) CompleteElicitation(context.Context, acp.CompleteElicitationNotification) error {
