@@ -47,6 +47,24 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
     `gh pr view <n> --json body`, which needs an authenticated `gh`, and checks its
     *Accepted failures (P-54)* block.
   A failure in any of these steps fails its scenario; none of them skips.
+- `external_children_client_tools_connectors_and_authored_plugins_mcp_account_linking_and_connectors.feature`
+  and its `_test.go` (Stage 5.4, DH-S-52) run each scenario in-process.
+  - The account rows run `connect/mcp/oauth` against `testkit/stubmcp`'s `HTTPOAuth` mode and
+    `testkit/fakeoauth` on loopback. They use a manual clock and a file secret store under `t.TempDir()`,
+    keyed by an in-memory keychain. Their PKCE redirect arrives on a loopback callback listener.
+  - The token row adds the server to a real `mcp/fleet` over the account's transport after the revocation
+    and after the refused refresh, as `mcp.fleet`'s admission does, and draws the `ui/settings` connection
+    cards from each failed entry. It searches those pages and the session log (a slog JSON file) for the
+    issued token. The test writes no log line itself: the log holds only the oauth manager's account
+    events, since no harness component logs a server's failure to reach it.
+  - The skill-set row turns on `connector/skillset` for an `https://` source, which must be refused, and
+    for a temp dir archive, which must be checked and loaded.
+  - The P-37 row reads the last `P-37` line of `evidence/DH-S-52.md`. It runs `git diff --name-only` from
+    that line's reviewed commit to `HEAD` over the P-37 files and needs each of the five items to be
+    `pass`. A shallow clone fails with `fail (preflight: full-history checkout)`, and a missing row fails
+    the scenario. Go's test cache does not see that file, which lies outside the module, or git's
+    output, so run this row with `-count=1`.
+  Each scenario passes only when its trace names every feature step in order, each `-> done.`.
 - `browser_use_computer_use_and_voice_browser_mcp_swap.feature` and its `_test.go` (Stage 6.3,
   `x.browser.mcp`) build `testkit/stubmcp` (`service:stub-mcp`) and run it as the playwright recipe's
   server, one stdio child per session, over the stubmcp fixture site on a loopback listener. They run the
@@ -72,6 +90,13 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   `@` mentions through the session routes' `completions/mention` over that store's FTS5 index, and
   resolve a deleted image through `attachments/quarantine` from two concurrent readers. Each scenario
   passes only when its trace names every feature step in order, each `-> done.`.
+- `senders_uploads_importer_and_updater_session_log_contribution_to_the_vendor.feature` and its `_test.go`
+  (Stage 3.3, `session.logupload`) mount the real component on a cordis root over a `testkit/temphome`
+  SQLite store (`service:sqlite-embedded`), a sharing gate whose session-log-contribution kind names the
+  fake vendor, and the transport's contribution registry. They run real deepseek-official turns over
+  egress to `testkit/vendorlog` on the loopback (`service:loopback-http`): a 5 MiB event elided between
+  two small ones, a 400 that opens the breaker (checked again in the reopened store), and a `secret/*`
+  exclusion. Each scenario passes only when its trace names every feature step in order, each `-> done.`.
 - `testdata/` holds the suites' fixtures.
 
 Each later stage adds its `<feature>.feature` and `<feature>_test.go` pair here. No other file declares a

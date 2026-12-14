@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/inspect"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/inventory"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/schema"
@@ -39,8 +40,9 @@ func (Inventory) List() []inventory.Entry {
 
 func (Inventory) Plugins() inventory.Plugins { return inventory.Plugins{} }
 
-// PluginHost is a plugin.Service holding the two plugins alpha and beta; Run and
-// Restart, the only calls that change anything, are counted in Writes and fail.
+// PluginHost is a plugin.Service holding the two plugins alpha and beta; Run,
+// Restart, Attach and Detach, the only calls that change anything, are counted
+// in Writes and fail.
 type PluginHost struct{ Writes *atomic.Int32 }
 
 func (PluginHost) Plugins() []plugin.Descriptor {
@@ -62,6 +64,16 @@ func (h PluginHost) Run(*cordis.Context, plugin.Entry) (*cordis.EffectHandle, er
 func (h PluginHost) Restart(context.Context, plugin.ID) error {
 	h.Writes.Add(1)
 	return errors.New("inspection must not restart a plugin")
+}
+
+func (h PluginHost) Attach(context.Context, plugin.AttachRequest) (plugin.Descriptor, error) {
+	h.Writes.Add(1)
+	return plugin.Descriptor{}, errors.New("inspection must not attach a plugin")
+}
+
+func (h PluginHost) Detach(context.Context, agent.Ref, plugin.ID) error {
+	h.Writes.Add(1)
+	return errors.New("inspection must not detach a plugin")
 }
 
 // ToolRegistry is a tool registry that only lists; any other method is a nil

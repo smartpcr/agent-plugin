@@ -229,6 +229,7 @@ const (
 	InventoryEmpty                  Key = "inventory.empty"
 	InventoryPlugins                Key = "inventory.plugins"
 	InventoryPluginsNotAvailableYet Key = "inventory.plugins.not-available-yet"
+	InventoryPluginsAttached        Key = "inventory.plugins.attached"
 )
 
 // The connection indicator #ui-state (Stage 3.3): its name, each state's label
@@ -971,6 +972,8 @@ const (
 	SettingsFieldSearchProviderHelp Key = "settings.field.web.service.config.searchProvider.help"
 	SettingsFieldFetchProvider      Key = "settings.field.web.service.config.fetchProvider"
 	SettingsFieldFetchProviderHelp  Key = "settings.field.web.service.config.fetchProvider.help"
+	SettingsFieldModelAuthored      Key = "settings.field.plugin.host.config.modelAuthored"
+	SettingsFieldModelAuthoredHelp  Key = "settings.field.plugin.host.config.modelAuthored.help"
 )
 
 // The kit gallery (Stage 3.13, C75): its title and introduction, and the sample
@@ -1142,6 +1145,7 @@ var keys = []Key{
 	InventoryTitle, InventoryComponents, InventoryColumnComponent, InventoryColumnKind, InventoryColumnName,
 	InventoryColumnBundle, InventoryKindComponent, InventoryKindRoute, InventoryKindRegion, InventoryKindSource,
 	InventoryKindIsland, InventoryKindContribution, InventoryEmpty, InventoryPlugins, InventoryPluginsNotAvailableYet,
+	InventoryPluginsAttached,
 	StateLabel, StateConnecting, StateLive, StateReconnecting, StateStalled, StateParked, StateReset,
 	StateOffline, StateStopped, StateRetry,
 	TranscriptFailed, TranscriptEarlier, UsertextMasked, RemoteimageLoad, RemoteimageFailed, RemoteimageRefused,
@@ -1226,6 +1230,7 @@ var keys = []Key{
 	SettingsPluginsSourceChanged, SettingsPluginsExit, SettingsPluginsRestarts,
 	SettingsConnectionsWebProv, SettingsConnectionsWebAutoC, SettingsConnectionsWebSave, SettingsConnectionsWebSaved, SettingsConnectionsWebFailed,
 	SettingsFieldSearchProvider, SettingsFieldSearchProviderHelp, SettingsFieldFetchProvider, SettingsFieldFetchProviderHelp,
+	SettingsFieldModelAuthored, SettingsFieldModelAuthoredHelp,
 	SettingsPermissions, SettingsPermissionsOff, SettingsPermissionsDefault, SettingsPermissionsDefaultHelp,
 	SettingsPermissionsDefaultRO, SettingsPermissionsSave, SettingsPermissionsSessions, SettingsPermissionsNoSessions,
 	SettingsPermissionsCurrent, SettingsPermissionsGrants, SettingsPermissionsSwitch, SettingsPermissionsSwitched,

@@ -33,6 +33,18 @@ var (
 	shellTool = decl("shell", tools.EffectProcess)
 	mcpTool   = decl("mcp_thing")
 	exitTool  = decl(plan.ExitTool, tools.EffectSession)
+	// sessionProc starts a process and changes the session: the sandbox clamp
+	// does not bound it.
+	sessionProc = decl("session_proc", tools.EffectProcess, tools.EffectSession)
+	// perCall reads when x is "read" and writes otherwise.
+	perCall = tools.Define(tools.Spec[in, out]{Name: "per_call", Description: "A tool.", Effects: []tools.Effect{tools.EffectFiles},
+		CallEffects: func(v in) []tools.Effect {
+			if v.X == "read" {
+				return []tools.Effect{tools.EffectNone}
+			}
+			return []tools.Effect{tools.EffectFiles}
+		},
+		Run: func(context.Context, in, tools.Run) (out, error) { return out{}, nil }})
 )
 
 // capper is a fake resolver ceiling: it records the caps it holds, or
@@ -109,6 +121,15 @@ func TestPlanGuard(t *testing.T) {
 	}
 	if m, ok := cp.capOf(ref.Session); !ok || m != sandbox.ReadOnly {
 		t.Fatalf("cap = %q, %v, want read-only", m, ok)
+	}
+	if den := g.Check(ctx, call(sessionProc, tools.OriginModel)); den == nil || den.Code != plan.CodeReadOnly {
+		t.Fatalf("a process that also changes the session under the ceiling = %+v, want plan/read-only", den)
+	}
+	for x, allow := range map[string]bool{"read": true, "write": false} {
+		den := g.Check(ctx, tools.NewCall("c1", perCall.Name(), []byte(`{"x":"`+x+`"}`), tools.OriginModel, "", ref, perCall, nil))
+		if got := den == nil; got != allow {
+			t.Fatalf("per-call effects x=%s admitted %v, want %v (%+v)", x, got, allow, den)
+		}
 	}
 	active = false
 	if den := g.Check(ctx, call(writeTool, tools.OriginModel)); den != nil {

@@ -47,7 +47,8 @@ var views = template.Must(ui.Template("inventory").Parse(
 		`{{template "inventory.plugins" .Plugins}}</section>{{end}}` +
 		`{{define "inventory.plugins"}}<section class="inventory-plugins" aria-labelledby="inventory-plugins">` +
 		`<h2 id="inventory-plugins">{{t "inventory.plugins"}}</h2>` +
-		`{{if .Available}}<ul>{{range .Rows}}<li data-plugin="{{.Name}}">{{.Directory}} {{.Name}} {{.Version}} {{.State}}</li>{{end}}</ul>` +
+		`{{if .Available}}<ul>{{range .Rows}}<li data-plugin="{{.Name}}"{{with .Session}} data-session="{{.}}"{{end}}>` +
+		`{{.Directory}} {{.Name}} {{.Version}} {{.State}}{{with .Session}} ({{t "inventory.plugins.attached"}} {{.}}){{end}}</li>{{end}}</ul>` +
 		`{{else}}<p class="not-available-yet">{{t "inventory.plugins.not-available-yet"}}</p>{{end}}</section>{{end}}`))
 
 // Page is the inventory page fragment.
