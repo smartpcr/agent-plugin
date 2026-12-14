@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"reflect"
 	"sync"
+	"sync/atomic"
 )
 
 // Context is the handle a component works through: it resolves services, creates
@@ -397,3 +398,63 @@ func (c *Context) Dispose() { c.fiber.Dispose() }
 // see Fiber.Lifetime. Contexts derived by Isolate and Intercept share it. A component
 // passes it to every blocking call, so leaving the load interrupts them.
 func (c *Context) Lifetime() context.Context { return c.fiber.Lifetime() }
+
+// ------------------------------------------------------ owned subscriptions
+
+// OnFiber subscribes fn to fibers of the tree being created and disposed, as
+// Internal.OnPlugin does, but as an effect of this context's fiber: the subscription
+// ends when that fiber unloads or the handle is disposed, and a notification still
+// queued then is dropped. fn runs on the tree's notification dispatcher; a panic in it
+// is recovered and logged on this context's logger and affects neither the other
+// subscribers nor the lifecycle.
+func (c *Context) OnFiber(fn func(fiber *Fiber)) (*EffectHandle, error) {
+	if fn == nil {
+		panic("cordis: OnFiber with a nil callback")
+	}
+	return c.subscribe("ctx.OnFiber()", func(guard *subscription) func() {
+		return c.t.internal.OnPlugin(func(fiber *Fiber) { guard.call(func() { fn(fiber) }) })
+	})
+}
+
+// OnStatus subscribes fn to state changes of the fibers of the tree, as
+// Internal.OnStatus does, owned by this context's fiber like OnFiber.
+func (c *Context) OnStatus(fn func(fiber *Fiber, old, next FiberState)) (*EffectHandle, error) {
+	if fn == nil {
+		panic("cordis: OnStatus with a nil callback")
+	}
+	return c.subscribe("ctx.OnStatus()", func(guard *subscription) func() {
+		return c.t.internal.OnStatus(func(fiber *Fiber, old, next FiberState) {
+			guard.call(func() { fn(fiber, old, next) })
+		})
+	})
+}
+
+// subscription guards one owned lifecycle subscription: once ended, a notification
+// that was already queued for it is dropped.
+type subscription struct {
+	ctx   *Context
+	ended atomic.Bool
+}
+
+func (s *subscription) call(fn func()) {
+	if s.ended.Load() {
+		return
+	}
+	if err := protect(func() error { fn(); return nil }); err != nil {
+		s.ctx.Logger().Error(err)
+	}
+}
+
+// subscribe registers the subscription add makes as an effect of c's fiber. add
+// returns the function that removes it.
+func (c *Context) subscribe(label string, add func(guard *subscription) (remove func())) (*EffectHandle, error) {
+	return c.Effect(label, func() (Disposer, error) {
+		guard := &subscription{ctx: c}
+		remove := add(guard)
+		return func() error {
+			guard.ended.Store(true)
+			remove()
+			return nil
+		}, nil
+	})
+}

@@ -146,7 +146,7 @@ func (p projection) List() []Entry {
 		if f == nil {
 			return
 		}
-		id, component := owner(ld, f)
+		id, component := Owner(ld, f)
 		b := bundle(id)
 		add(Entry{Component: id, Kind: KindComponent, Name: component, Bundle: b})
 		add(Entry{Component: id, Kind: kind, Name: name, Bundle: b})
@@ -183,9 +183,9 @@ func (p projection) List() []Entry {
 	return out
 }
 
-// owner is the tree id and component name of the composed entry enclosing f: the
+// Owner is the tree id and component name of the composed entry enclosing f: the
 // loader's entry, else f itself.
-func owner(ld *loader.Service, f *cordis.Fiber) (id, name string) {
+func Owner(ld *loader.Service, f *cordis.Fiber) (id, name string) {
 	if ld != nil {
 		if e := ld.EntryOf(f); e != nil {
 			return e.ID(), ld.Options(e).Name

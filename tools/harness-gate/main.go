@@ -50,6 +50,10 @@
 //	variants [--story s]   the S18 variant fleet of evidence/variants.md cross-
 //	                       referenced with the DH-S-18 index entry (M2-DOD-4):
 //	                       prints the coverage, exits 1 on any problem (variantscmd.go)
+//	modcheck               the module rules of the modules gate without its go
+//	                       commands: RM-1 to RM-4, reason comments (RM-10) and a
+//	                       docs/harness/libs record naming each cloud module of a
+//	                       product or test module (M5-C-3; modcheckcmd.go)
 //	ack-probe --listen addr --token t --log file [--send cmd]
 //	                       service:ack-recorder preflight: a test acknowledgment is
 //	                       recorded and read back (ackprobe.go)
@@ -217,12 +221,18 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			return runSandboxPreflight(args[1:], os.Stdin, stdout, stderr)
 		case "variants":
 			return runVariants(args[1:], stdout, stderr)
+		case "modcheck":
+			return runModcheck(args[1:], stdout, stderr)
 		case "ack-probe":
 			return runAckProbe(args[1:], stdout, stderr)
 		case "inputs":
 			return runInputs(args[1:], stdout, stderr)
 		case "vet-baseline":
 			return runVetBaseline(ctx, args[1:], stdout, stderr)
+		case "lanerun":
+			return runLanerun(ctx, args[1:], stdout, stderr)
+		case "lanediag":
+			return runLanediag(ctx, args[1:], stdout, stderr)
 		}
 	}
 	flags := flag.NewFlagSet("harness-gate", flag.ContinueOnError)
@@ -230,6 +240,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	root := flags.String("root", ".", "repository root, or the directory of a single module to gate")
 	evidence := flags.String("evidence", "", "write an evidence record of the run (header, full output, exit status, SHA-256) to this file; refused on a tree that is not clean")
 	through := flags.String("through", "", "run the gates in their fixed order only up to and including this one (for example vet); a partial run, never a full pass, and refused with --evidence")
+	keepGoing := flags.Bool("keep-going", false, "run every gate even after one failed, so the run shows each gate's result; it still fails when any gate failed, and its last line names the first failed gate")
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
@@ -248,7 +259,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	if *evidence != "" {
-		return runEvidence(ctx, *root, *evidence, args, stdout, stderr)
+		return runEvidence(ctx, *root, *evidence, args, *keepGoing, stdout, stderr)
 	}
 	cfg, err := NewConfig(*root)
 	if err != nil {
@@ -257,11 +268,15 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	}
 	printToolchain(stdout, cfg)
 	gates := Gates(cfg)
+	run := Run
+	if *keepGoing {
+		run = RunKeepGoing
+	}
 	if *through == "" {
-		return ExitCode(Run(ctx, stdout, gates))
+		return ExitCode(run(ctx, stdout, gates))
 	}
 	prefix, _ := GatesThrough(gates, *through)
-	code := ExitCode(Run(ctx, stdout, prefix))
+	code := ExitCode(run(ctx, stdout, prefix))
 	if code == 0 {
 		fmt.Fprintf(stdout, "harness-gate: --through %s ran %d of %d gates; this is not a full gate pass\n", *through, len(prefix), len(gates))
 	}
@@ -270,8 +285,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 
 // runEvidence is "harness-gate --root dir --evidence file": the clean-tree check
 // first (exit 2 naming the dirty paths, no file written and no gate started), then
-// the floor check of NewConfig, then the gates recorded through Config.RunEvidence.
-func runEvidence(ctx context.Context, root, path string, args []string, stdout, stderr io.Writer) int {
+// the floor check of NewConfig, then the gates recorded through Config.RunEvidence,
+// every one of them when keepGoing is set.
+func runEvidence(ctx context.Context, root, path string, args []string, keepGoing bool, stdout, stderr io.Writer) int {
 	abs, err := filepath.Abs(root)
 	if err != nil {
 		fmt.Fprintf(stderr, "harness-gate: %v\n", err)
@@ -291,6 +307,7 @@ func runEvidence(ctx context.Context, root, path string, args []string, stdout, 
 		fmt.Fprintf(stderr, "harness-gate: %v\n", err)
 		return 2
 	}
+	cfg.KeepGoing = keepGoing
 	return cfg.RunEvidence(ctx, path, commit, args, Gates, stdout, stderr)
 }
 

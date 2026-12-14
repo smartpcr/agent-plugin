@@ -127,6 +127,7 @@ func records(t *testing.T, root string) []string {
 //
 //dsh:test DH-T-CLI-7
 func TestSecondWebReusesTheHost(t *testing.T) {
+	buildTestDsh(t) // before the deadline, which bounds the host and not the build shared by the test binary
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	w := startWeb(t, ctx)
@@ -167,6 +168,7 @@ var noticeLine = regexp.MustCompile(`did not stop cleanly; report: (\S+);.*--saf
 // `dsh status` exits 0, listing the host and the spill store as refused with
 // spill/not-private, in both output modes.
 func TestStatusMarksAWidenedSpillRefused(t *testing.T) {
+	buildTestDsh(t) // before the deadline, which bounds the host and not the build shared by the test binary
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	w := startWeb(t, ctx)
@@ -201,6 +203,7 @@ func TestStatusMarksAWidenedSpillRefused(t *testing.T) {
 //
 //dsh:test DH-T-CLI-7
 func TestCrashExplainedAtNextStart(t *testing.T) {
+	buildTestDsh(t) // before the deadline, which bounds the host and not the build shared by the test binary
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	w := startWeb(t, ctx)
@@ -243,6 +246,7 @@ func freePort(t *testing.T) int {
 //
 //dsh:test DH-T-CLI-7
 func TestWebAddressFlagsChooseTheHost(t *testing.T) {
+	buildTestDsh(t) // before the deadline, which bounds the host and not the build shared by the test binary
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 	w := startWeb(t, ctx)
@@ -272,6 +276,7 @@ func TestWebAddressFlagsChooseTheHost(t *testing.T) {
 //
 //dsh:test DH-T-CLI-7
 func TestStatusReportsAnUnreachableHost(t *testing.T) {
+	buildTestDsh(t) // before the deadline, which bounds the host and not the build shared by the test binary
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	w := startWeb(t, ctx)
@@ -326,6 +331,7 @@ func TestStatusReportsAnUnreachableHost(t *testing.T) {
 //
 //dsh:test DH-T-TEMPORAL-5
 func TestStatusNamesTheZoneDataSource(t *testing.T) {
+	buildTestDsh(t) // before the deadline, which bounds the host and not the build shared by the test binary
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	//lint:ignore SA1019 the copy is of the zone file Go itself ships

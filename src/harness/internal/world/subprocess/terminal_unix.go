@@ -34,6 +34,9 @@ func attachTerminal(cmd *exec.Cmd, tty termEnd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true}
 }
 
+// ignoreCtrlC is Windows' (Spec.IgnoreCtrlC); a POSIX program gets SIGINT.
+func ignoreCtrlC(*exec.Cmd) {}
+
 // bindTerminal has nothing to do on POSIX: the streams carry the terminal.
 func bindTerminal(treeOwner, termEnd) error { return nil }
 

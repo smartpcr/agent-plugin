@@ -50,6 +50,7 @@ func TestMain(m *testing.M) {
 	if code, ok := launch.ServeIfAsked(os.Args[1:], os.Stderr); ok {
 		os.Exit(code)
 	}
+	handleCtrlC()
 	os.Exit(dshbin.Run(m))
 }
 
