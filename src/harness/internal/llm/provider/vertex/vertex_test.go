@@ -4,6 +4,14 @@ package vertex_test
 
 import (
 	"context"
+	"crypto"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
@@ -19,6 +27,7 @@ import (
 
 	"golang.org/x/oauth2"
 
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/sharing"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/secret"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/vertex"
@@ -30,6 +39,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/memstore"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/cloudcred"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/egress"
 )
 
 const (
@@ -284,6 +294,62 @@ func TestADCFileRefreshOutlivesFirstAttempt(t *testing.T) {
 	}
 }
 
+// A service_account file signs a JWT and exchanges it at its token_uri through
+// the chain's egress client; the turn carries the issued token.
+func TestServiceAccountJWTExchange(t *testing.T) {
+	emptyADC(t)
+	key := must(rsa.GenerateKey(rand.Reader, 2048))
+	pemKey := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: must(x509.MarshalPKCS8PrivateKey(key))})
+	var grants atomic.Int32
+	tokens := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.ParseForm() != nil || r.Form.Get("grant_type") != "urn:ietf:params:oauth:grant-type:jwt-bearer" {
+			http.Error(w, "want a jwt-bearer grant", http.StatusBadRequest)
+			return
+		}
+		parts := strings.Split(r.Form.Get("assertion"), ".")
+		if len(parts) != 3 {
+			http.Error(w, "want a signed JWT", http.StatusBadRequest)
+			return
+		}
+		sig := must(base64.RawURLEncoding.DecodeString(parts[2]))
+		sum := sha256.Sum256([]byte(parts[0] + "." + parts[1]))
+		if rsa.VerifyPKCS1v15(&key.PublicKey, crypto.SHA256, sum[:], sig) != nil {
+			http.Error(w, "bad signature", http.StatusBadRequest)
+			return
+		}
+		grants.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"access_token":"sa-token","expires_in":3600,"token_type":"Bearer"}`)
+	}))
+	t.Cleanup(tokens.Close)
+	file := must(json.Marshal(map[string]string{
+		"type": "service_account", "project_id": "p", "private_key_id": "k1", "private_key": string(pemKey),
+		"client_email": "sa@p.iam.gserviceaccount.com", "client_id": "1", "token_uri": tokens.URL + "/token",
+	}))
+	adc := filepath.Join(t.TempDir(), "adc.json")
+	if err := os.WriteFile(adc, file, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", adc)
+	fake := newFakeVertex(t, "vertex ok")
+	chain := cloudcred.NewChain(t, "llm.vertex", "", []string{tokens.URL}, tokens.URL)
+	r := route(t, vertex.Config{Endpoint: fake.srv.URL + "/v1", Chain: chain.Creds}, http.DefaultTransport)
+	if text, _, err := run(t, r, request(t)); err != nil || text != "vertex ok" {
+		t.Fatalf("turn = %q, %v; want the reply", text, err)
+	}
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	if grants.Load() != 1 || len(fake.tokens) != 1 || fake.tokens[0] != "sa-token" {
+		t.Fatalf("grants %d, bearer tokens %q; want one exchange and sa-token", grants.Load(), fake.tokens)
+	}
+	if got := chain.Observed(); len(got) != 1 || got[0] != tokens.URL {
+		t.Fatalf("egress observed %q, want the one exchange at %s", got, tokens.URL)
+	}
+	if h := chain.Handed("llm.vertex"); len(h) != 1 || h[0].Kind != "model-request" || h[0].Destination != tokens.URL {
+		t.Fatalf("Handed = %+v, want one model-request client to %s", h, tokens.URL)
+	}
+}
+
 // An attempt whose context ends while the token endpoint has not answered
 // returns at once with the context's cause and sends no model request; the
 // refresh it left finishes and the next attempt uses its token.
@@ -323,6 +389,72 @@ func TestTokenWaitBoundedByAttempt(t *testing.T) {
 	defer fake.mu.Unlock()
 	if len(fake.tokens) != 1 || fake.tokens[0] != "slow-token" {
 		t.Fatalf("bearer tokens %q, want one slow-token request", fake.tokens)
+	}
+}
+
+// Attempts that give up while the token endpoint stalls share one refresh: the
+// endpoint sees one request at a time however many attempts end, and the
+// refresh ends at the chain's timeout, after which the next attempt starts one.
+func TestStalledRefreshSingleFlight(t *testing.T) {
+	emptyADC(t)
+	var inflight, most, total atomic.Int32
+	stop, ended := make(chan struct{}), make(chan struct{}, 16)
+	tokens := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Reading the body lets the server notice the client giving up.
+		_, _ = io.Copy(io.Discard, r.Body)
+		total.Add(1)
+		n := inflight.Add(1)
+		defer func() { inflight.Add(-1); ended <- struct{}{} }()
+		for m := most.Load(); n > m && !most.CompareAndSwap(m, n); m = most.Load() {
+		}
+		select {
+		case <-stop:
+		case <-r.Context().Done():
+		}
+	}))
+	t.Cleanup(tokens.Close)
+	t.Cleanup(func() { close(stop) })
+	adc := filepath.Join(t.TempDir(), "adc.json")
+	if err := os.WriteFile(adc, []byte(`{"type":"authorized_user","client_id":"c","client_secret":"s","refresh_token":"r","token_uri":"`+tokens.URL+`"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", adc)
+	chain := cloudcred.NewChain(t, "llm.vertex", "", []string{tokens.URL}, tokens.URL)
+	ask := func(origin string) (egress.Permit, error) {
+		return chain.Gate.PermitTo(context.Background(), sharing.ModelRequest, origin)
+	}
+	creds := must(transport.NewCredentials(chain.Egress, ask, []string{tokens.URL}, transport.Options{Label: "llm.vertex", Timeout: 750 * time.Millisecond}))
+	r := route(t, vertex.Config{Endpoint: "https://vertex.invalid/v1", Chain: creds}, &trap{})
+	attempt := func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+		defer cancel()
+		if _, _, err := runCtx(t, ctx, r, request(t)); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("attempt error = %v, want the deadline", err)
+		}
+	}
+	for range 10 {
+		attempt()
+	}
+	if n := total.Load(); n != 1 {
+		t.Fatalf("the token endpoint got %d requests during the stall, want the one shared refresh", n)
+	}
+	select {
+	case <-ended:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the stalled refresh outlived the chain's timeout")
+	}
+	// The next attempt may still join the ending refresh; one after it starts a
+	// new request, which also ends at the timeout and fails the attempt.
+	for i := 0; total.Load() < 2 && i < 3; i++ {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		_, _, err := runCtx(t, ctx, r, request(t))
+		cancel()
+		if err == nil || errors.Is(err, context.DeadlineExceeded) && ctx.Err() != nil {
+			t.Fatalf("attempt after the stall = %v, want the refresh's failure", err)
+		}
+	}
+	if most.Load() != 1 || total.Load() != 2 {
+		t.Fatalf("most in flight %d, total %d; want 1 and a new refresh after the timeout", most.Load(), total.Load())
 	}
 }
 

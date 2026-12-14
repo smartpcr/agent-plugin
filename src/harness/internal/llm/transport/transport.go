@@ -43,6 +43,9 @@ type Options struct {
 	Owner context.Context
 	// Now is the clock an HTTP-date retry-after is read against; nil is time.Now.
 	Now func() time.Time
+	// Timeout bounds one credential request of NewCredentials' clients, headers
+	// and body; zero is DefaultCredentialTimeout. New does not read it.
+	Timeout time.Duration
 }
 
 // Transport sends model requests. It is safe for concurrent use.

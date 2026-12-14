@@ -39,7 +39,7 @@ type cloudChain struct {
 // for c.svc, and dsh built with c.tag, which becomes the run's binary.
 func cloudPreflight(t *testing.T, s *scenario.S, c cloudChain) (layer, prompt string) {
 	t.Helper()
-	layer = writeLayer(t, m5Input(t, c.svc, c.input+"_LAYER", "a layer registering the "+c.tag+" component's route and making it the default route"))
+	layer = writeLayer(t, m5Input(t, c.svc, c.input+"_LAYER", "a layer registering the "+c.tag+" component's route with its credentialOrigins, listing each of them under sharing.kinds.model-request.origins (P-60 (b)), and making it the default route"))
 	prompt = m5Input(t, c.svc, c.input+"_PROMPT", "the prompt of DH-E-LLM-1's turn, answered with text")
 	m5Preflight(t, c.svc, c.ready())
 	s.Bin = dshBinary(t, c.tag)

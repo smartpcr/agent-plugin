@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/sharing"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/secret"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/secret/file"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm"
@@ -32,6 +33,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/cloudcred"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/fsx"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 )
 
 const (
@@ -195,6 +197,41 @@ func TestMissingCredentialBeforeIO(t *testing.T) {
 	}
 	if tr.n.Load() != 0 || cc.Requests(cloudcred.Entra) != 0 {
 		t.Fatalf("model requests %d, Entra requests %d; want none", tr.n.Load(), cc.Requests(cloudcred.Entra))
+	}
+}
+
+// A credential that could reach the authority outside egress never acquires a
+// token (P-60): azure-cli is refused before az runs, a route with no credential
+// origin and one whose authority origin the gate does not list are refused
+// before any request, and neither the authority nor egress sees one.
+func TestCredentialOutsideEgressRefused(t *testing.T) {
+	cc := cloudcred.New(t, cloudcred.Options{})
+	t.Setenv("AZURE_AUTHORITY_HOST", cc.EntraURL()+"/")
+	identityEnv(t, true)
+	t.Setenv("PATH", t.TempDir())
+	listed := cc.Chain(t, "llm.azure-entra", []string{cc.EntraURL()}, cc.EntraURL())
+	unlisted := cc.Chain(t, "llm.azure-entra", nil, cc.EntraURL())
+	tr := &trap{}
+	for name, c := range map[string]struct {
+		cfg  azureentra.Config
+		want string
+	}{
+		"azure-cli":            {azureentra.Config{Identity: azureentra.Identity{Kind: azureentra.AzureCLI}, Chain: listed.Creds}, string(vocab.CodeMissingCredential)},
+		"no credential origin": {azureentra.Config{}, string(vocab.CodeMissingCredential)},
+		"unlisted authority":   {azureentra.Config{Chain: unlisted.Creds}, string(sharing.ReasonOriginNotAllowed)},
+	} {
+		c.cfg.Endpoint, c.cfg.Dir = "https://res.openai.azure.com", t.TempDir()
+		_, err := run(t, route(t, c.cfg, tr), request(t))
+		got := string(herr.Kind(err))
+		if f := (*vocab.Failure)(nil); errors.As(err, &f) {
+			got = string(f.Code)
+		}
+		if got != c.want {
+			t.Errorf("%s: err = %v; want %s", name, err, c.want)
+		}
+	}
+	if tr.n.Load() != 0 || cc.Requests(cloudcred.Entra) != 0 || len(listed.Observed())+len(unlisted.Observed()) != 0 {
+		t.Fatalf("model %d, Entra %d, observed %q %q; want none", tr.n.Load(), cc.Requests(cloudcred.Entra), listed.Observed(), unlisted.Observed())
 	}
 }
 

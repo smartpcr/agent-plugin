@@ -5,8 +5,9 @@
 // Completions or Responses driver, reached through the shared model transport.
 // Every request carries an Entra bearer token for the Cognitive Services scope from
 // one non-interactive identity already on the machine (a service principal's secret
-// or certificate, a workload identity, a managed identity or the Azure CLI's
-// account); the harness starts no sign-in, browser or device-code flow (DH-ADR-41,
+// or certificate, a workload identity or a managed identity; the Azure CLI's
+// account is refused, since az's own requests bypass egress, P-60); the harness
+// starts no sign-in, browser or device-code flow (DH-ADR-41,
 // DH-LIB-AZIDENTITY-R1). No identity fails the attempt with llm/missing-credential
 // before the model request is sent.
 //
@@ -72,7 +73,9 @@ const (
 	ClientCertificate = "client-certificate"
 	WorkloadIdentity  = "workload-identity"
 	ManagedIdentity   = "managed-identity"
-	AzureCLI          = "azure-cli"
+	// AzureCLI is accepted in configuration and refused at the attempt with
+	// llm/missing-credential: az's requests would not go through egress (P-60).
+	AzureCLI = "azure-cli"
 )
 
 // refreshMargin is how long before its expiry a shared token is replaced.
@@ -243,6 +246,15 @@ func (a *adapter) credential() (azcore.TokenCredential, error) {
 	}
 	id := a.cfg.Identity
 	tenant, client := id.TenantID, id.ClientID
+	// Every request a credential sends goes through Chain (P-60): azure-cli would
+	// run az, whose requests no egress client carries, and a route that names no
+	// credential origin has no client for the authority.
+	if id.Kind == AzureCLI {
+		return nil, transport.Fail(vocab.CodeMissingCredential, "azure-entra: the azure-cli identity is not supported: az's token requests would not go through egress (P-60)")
+	}
+	if len(a.cfg.Chain.Origins()) == 0 {
+		return nil, transport.Fail(vocab.CodeMissingCredential, "azure-entra: %s identity: the route names no credentialOrigins for the Entra authority or the identity endpoint", id.Kind)
+	}
 	co := azcore.ClientOptions{Transport: a.cfg.Chain}
 	missing := func(what string) error {
 		return transport.Fail(vocab.CodeMissingCredential, "azure-entra: %s identity: %s is not set", id.Kind, what)
@@ -286,8 +298,6 @@ func (a *adapter) credential() (azcore.TokenCredential, error) {
 			o.ID = azidentity.ClientID(client)
 		}
 		cred, err = azidentity.NewManagedIdentityCredential(o)
-	case AzureCLI:
-		cred, err = azidentity.NewAzureCLICredential(&azidentity.AzureCLICredentialOptions{TenantID: tenant})
 	}
 	if err != nil {
 		return nil, transport.Fail(vocab.CodeMissingCredential, "azure-entra: %s identity: %s", id.Kind, clip(err.Error()))

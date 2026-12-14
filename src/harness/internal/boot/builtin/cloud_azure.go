@@ -32,7 +32,8 @@ type AzureEntraConfig struct {
 	// APIVersion is the api-version; empty is the driver's default.
 	APIVersion string `json:"apiVersion,omitempty"`
 	// Identity is the credential kind: "client-secret" (empty),
-	// "client-certificate", "workload-identity", "managed-identity" or "azure-cli".
+	// "client-certificate", "workload-identity" or "managed-identity"; "azure-cli"
+	// is refused at the attempt (az's requests would bypass egress, P-60).
 	Identity string `json:"identity,omitempty"`
 	// TenantID and ClientID override AZURE_TENANT_ID and AZURE_CLIENT_ID.
 	TenantID string `json:"tenantId,omitempty"`

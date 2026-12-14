@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/egress"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
@@ -28,10 +29,14 @@ type Credentials struct {
 	label   string
 	owner   context.Context
 	origins []string
+	timeout time.Duration
 
 	mu   sync.Mutex
 	held map[string]held
 }
+
+// DefaultCredentialTimeout bounds one credential request when Options.Timeout is zero.
+const DefaultCredentialTimeout = 30 * time.Second
 
 type held struct {
 	permit egress.Permit
@@ -46,7 +51,10 @@ func NewCredentials(svc *egress.Service, ask func(origin string) (egress.Permit,
 	if svc == nil || ask == nil {
 		return nil, errors.New("transport: credentials need the egress service and the gate")
 	}
-	c := &Credentials{svc: svc, ask: ask, label: o.Label, owner: o.Owner, held: map[string]held{}}
+	c := &Credentials{svc: svc, ask: ask, label: o.Label, owner: o.Owner, timeout: o.Timeout, held: map[string]held{}}
+	if c.timeout <= 0 {
+		c.timeout = DefaultCredentialTimeout
+	}
 	for _, raw := range origins {
 		org, err := Origin(raw)
 		if err != nil {
@@ -123,6 +131,9 @@ func (c *Credentials) client(org string) (*http.Client, error) {
 	if h, ok := c.held[org]; ok {
 		release(h.permit)
 	}
+	// A credential request is small; a stalled endpoint must not hold a refresh,
+	// which a provider may keep in flight after the attempt that started it ended.
+	cl.Timeout = c.timeout
 	c.held[org] = held{permit: p, client: cl}
 	return cl, nil
 }

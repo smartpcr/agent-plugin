@@ -153,6 +153,15 @@ type adapter struct {
 	mu     sync.Mutex
 	tokens oauth2.TokenSource
 	client *http.Client
+	flight *refresh // the one Token call in progress, nil when none
+}
+
+// refresh is one Token call: every attempt that wants a token while it runs waits
+// for this call instead of starting another.
+type refresh struct {
+	done chan struct{}
+	tok  *oauth2.Token
+	err  error
 }
 
 func (a *adapter) Prepare(_ context.Context, route vocab.RouteID, model string, cfg vocab.CallConfig) (llm.Call, error) {
@@ -238,21 +247,28 @@ func (a *adapter) source() (oauth2.TokenSource, error) {
 	return a.tokens, nil
 }
 
-// token is ts's current token, waited for no longer than ctx: a refresh the
-// attempt gave up on finishes in the background and the kept source keeps it.
-func token(ctx context.Context, ts oauth2.TokenSource) (*oauth2.Token, error) {
-	type result struct {
-		tok *oauth2.Token
-		err error
+// token is ts's current token, waited for no longer than ctx. At most one Token
+// call runs at a time: an attempt joins the call in progress, and a call an
+// attempt gave up on finishes in the background (each credential request is
+// bounded by the chain's Timeout) and the kept source keeps its token.
+func (a *adapter) token(ctx context.Context, ts oauth2.TokenSource) (*oauth2.Token, error) {
+	a.mu.Lock()
+	f := a.flight
+	if f == nil {
+		f = &refresh{done: make(chan struct{})}
+		a.flight = f
+		go func() {
+			f.tok, f.err = ts.Token()
+			a.mu.Lock()
+			a.flight = nil
+			a.mu.Unlock()
+			close(f.done)
+		}()
 	}
-	done := make(chan result, 1)
-	go func() {
-		tok, err := ts.Token()
-		done <- result{tok, err}
-	}()
+	a.mu.Unlock()
 	select {
-	case r := <-done:
-		return r.tok, r.err
+	case <-f.done:
+		return f.tok, f.err
 	case <-ctx.Done():
 		return nil, context.Cause(ctx)
 	}
@@ -285,7 +301,7 @@ func (c *call) attempt(ctx context.Context, req session.Request, red *keyed.Reda
 			yield(nil, err)
 			return
 		}
-		tok, err := token(ctx, ts)
+		tok, err := a.token(ctx, ts)
 		if tok != nil {
 			red.Add(tok.AccessToken, tok.RefreshToken)
 		}
