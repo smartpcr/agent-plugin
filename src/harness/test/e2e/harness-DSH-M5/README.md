@@ -97,6 +97,20 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   egress to `testkit/vendorlog` on the loopback (`service:loopback-http`): a 5 MiB event elided between
   two small ones, a 400 that opens the breaker (checked again in the reopened store), and a `secret/*`
   exclusion. Each scenario passes only when its trace names every feature step in order, each `-> done.`.
+- `external_children_client_tools_connectors_and_authored_plugins_model_authored_plugin_attach_and_creator_preset.feature`
+  and its `_test.go` (Stage 5.6; P-25, P-29, P-30) build `testkit/stubplugin` into a temp dir.
+  - The attach rows run `plugin_manager attach` in-process. A creator-preset session and a standard
+    session run on `plugin.host` over the composed config service (counted for edits). An owner allows
+    once, or a headless approval service has no owner. The profile is checked against
+    `testdata/mapc/attach-profile.golden`.
+  - The first-install row runs the real `dsh plugin inspect` and `dsh plugin add` on a temp home, then
+    reads the writable layer and composes it.
+  - The attach-off row boots the web profile in-process with the stub installed and a `testkit/answerer`
+    owner. It merges `modelAuthored: off` into the writable layer.
+  - The resume row runs two real `dsh --profile sdk` hosts (`testkit/dshbin` + `testkit/launcher`) on one
+    home, with a scripted loopback provider.
+  - The creator row composes `creator.yml` against `internal/boot/builtin/testdata/creator.golden`.
+  Each scenario passes only when its trace names every feature step in order, each `-> done.`.
 - `testdata/` holds the suites' fixtures.
 
 Each later stage adds its `<feature>.feature` and `<feature>_test.go` pair here. No other file declares a
