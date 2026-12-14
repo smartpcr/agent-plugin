@@ -11,6 +11,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/scope"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/memstore"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/views"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 )
 
 var errUnreadable = errors.New("the log cannot be read")
@@ -70,5 +71,55 @@ func TestSettleSurfacesAFailedRead(t *testing.T) {
 	}
 	if u.appended != 0 {
 		t.Fatalf("settle appended %d events after a failed read", u.appended)
+	}
+}
+
+// On a session this process holds, the guard refuses a second outcome for a
+// request already settled: settle fails with translate/failed and the log keeps
+// the one outcome it had.
+//
+//dsh:test DH-T-XMISC-2
+func TestSettleRefusesASecondOutcomeOnALiveSession(t *testing.T) {
+	ctx := context.Background()
+	root := cordis.New()
+	t.Cleanup(root.Dispose)
+	reg := views.New()
+	s, err := New(reg, Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
+	h, err := session.NewService(root, memstore.New(), session.Config{Folder: reg}).Create(ctx, nil, session.CreateOptions{Scope: scope.Key{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = h.Close(ctx) })
+	d, err := RequestType.Draft(Request{Provider: "fake", Recipe: "fake/1", Target: "fr", Text: "Hello."})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := h.Append(ctx, d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.settle(ctx, liveLog{h}, OutcomePayload{RequestSeq: r.Seq, Outcome: OutcomeOK, Text: "Bonjour."}); err != nil {
+		t.Fatal(err)
+	}
+	err = s.settle(ctx, liveLog{h}, OutcomePayload{RequestSeq: r.Seq, Outcome: OutcomeInterrupted})
+	if herr.Kind(err) != CodeFailed {
+		t.Fatalf("a second settle = %v, want translate/failed", err)
+	}
+	evs, err := h.Read(ctx, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var outs []OutcomePayload
+	for _, ev := range evs {
+		if o, err := OutcomeType.As(ev); err == nil {
+			outs = append(outs, o)
+		}
+	}
+	if len(outs) != 1 || outs[0].Outcome != OutcomeOK {
+		t.Fatalf("outcomes = %+v, want the first one only", outs)
 	}
 }
