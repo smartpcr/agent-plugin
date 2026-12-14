@@ -118,6 +118,12 @@ type Option func(*Store)
 // WithIndex is the index ReferencedBy reads.
 func WithIndex(ix Index) Option { return func(s *Store) { s.index = ix } }
 
+// WithLstat replaces the metadata read Stat makes of an object (os.Lstat by
+// default), so a test can make it fail as a disk would.
+func WithLstat(f func(path string) (fs.FileInfo, error)) Option {
+	return func(s *Store) { s.lstat = f }
+}
+
 // ErrNoIndex is ReferencedBy's answer on a store opened without an index.
 var ErrNoIndex = errors.New("blob: no session index to read references from")
 
@@ -136,6 +142,7 @@ type Store struct {
 	root  string // <home>/blobs
 	now   func() time.Time
 	index Index
+	lstat func(string) (fs.FileInfo, error)
 }
 
 // New opens the blob store of the home: <home>/blobs must exist (home Ensure made
@@ -150,7 +157,7 @@ func New(l home.Layout, opts ...Option) (*Store, error) {
 			return nil, fmt.Errorf("blob: %w", err)
 		}
 	}
-	s := &Store{root: root, now: time.Now}
+	s := &Store{root: root, now: time.Now, lstat: os.Lstat}
 	for _, o := range opts {
 		o(s)
 	}
@@ -231,6 +238,31 @@ func (s *Store) Lookup(hostPath string) (Ref, bool) {
 	}
 	ref.Size = info.Size()
 	return ref, true
+}
+
+// Stat is ref with its object's current size, for a reference that carries
+// none (the kind:digest form a message holds). As in Open, a missing object or
+// one that is not a regular file is attachment/not-found; any other failure to
+// read its metadata is attachment/read-failed, so a transient error is never
+// taken for absence.
+func (s *Store) Stat(ref Ref) (Ref, error) {
+	ref.Size = 0
+	path, ok := s.Path(ref)
+	if !ok {
+		return Ref{}, herr.Newf(ReasonNotFound, "blob: %q is not a reference", ref.String())
+	}
+	info, err := s.lstat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return Ref{}, herr.Newf(ReasonNotFound, "blob: no stored object %s", ref)
+	}
+	if err != nil {
+		return Ref{}, herr.Wrap(ReasonReadFailed, err, "blob: stat "+ref.String())
+	}
+	if !info.Mode().IsRegular() {
+		return Ref{}, herr.Newf(ReasonNotFound, "blob: %s is not a regular file", ref)
+	}
+	ref.Size = info.Size()
+	return ref, nil
 }
 
 // Put stores the bytes of r as an object of kind, refusing more than limit bytes

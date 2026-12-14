@@ -97,6 +97,52 @@ func TestPutAndReadBack(t *testing.T) {
 	}
 }
 
+// Stat sizes a reference that carries none, and keeps absence apart from a
+// metadata read that failed: only a missing or non-regular object is
+// attachment/not-found.
+//
+//dsh:test DH-T-STORAGE-5
+func TestStatTellsAbsenceFromAFailedRead(t *testing.T) {
+	l := home.New(t.TempDir())
+	if err := home.Ensure(l); err != nil {
+		t.Fatal(err)
+	}
+	var fail error
+	s, err := blob.New(l, blob.WithLstat(func(p string) (fs.FileInfo, error) {
+		if fail != nil {
+			return nil, &fs.PathError{Op: "lstat", Path: p, Err: fail}
+		}
+		return os.Lstat(p)
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref := put(t, s, "stat me")
+	if got, err := s.Stat(blob.Ref{Kind: ref.Kind, Digest: ref.Digest}); err != nil || got != ref {
+		t.Fatalf("Stat = %+v, %v; want %+v", got, err, ref)
+	}
+	fail = errors.New("injected I/O error")
+	if _, err := s.Stat(ref); !herr.Has(err, blob.ReasonReadFailed) || !errors.Is(err, fail) {
+		t.Fatalf("Stat on a failed metadata read = %v; want attachment/read-failed wrapping the cause", err)
+	}
+	fail = fs.ErrNotExist
+	if _, err := s.Stat(ref); !herr.Has(err, blob.ReasonNotFound) {
+		t.Fatalf("Stat of an absent object = %v; want attachment/not-found", err)
+	}
+	fail = nil
+	dir := blob.Ref{Kind: blob.KindFile, Digest: strings.Repeat("cd", 32)}
+	path, _ := s.Path(dir)
+	if err := os.MkdirAll(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Stat(dir); !herr.Has(err, blob.ReasonNotFound) {
+		t.Fatalf("Stat of a directory = %v; want attachment/not-found", err)
+	}
+	if _, err := s.Stat(blob.Ref{Kind: blob.KindFile, Digest: "zz"}); !herr.Has(err, blob.ReasonNotFound) {
+		t.Fatalf("Stat of a malformed reference = %v; want attachment/not-found", err)
+	}
+}
+
 //dsh:test DH-T-STORAGE-5
 func TestEqualBytesAreOneObject(t *testing.T) {
 	s, _ := newStore(t)

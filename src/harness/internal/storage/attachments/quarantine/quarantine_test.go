@@ -10,6 +10,7 @@ import (
 	"image/color"
 	"image/png"
 	"io"
+	"io/fs"
 	"os"
 	"strings"
 	"sync"
@@ -53,7 +54,7 @@ func pngBytes(t *testing.T) []byte {
 	return b.Bytes()
 }
 
-func newRig(t *testing.T) *rig {
+func newRig(t *testing.T, opts ...blob.Option) *rig {
 	t.Helper()
 	ctx := context.Background()
 	root := cordis.New()
@@ -69,7 +70,7 @@ func newRig(t *testing.T) *rig {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = st.Close(context.Background()) })
-	b, err := blob.New(l)
+	b, err := blob.New(l, opts...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -328,6 +329,45 @@ func TestQuarantineRetriesReadFailedAndHonoursCancellation(t *testing.T) {
 	other := attachments.FileRef{Ref: blob.Ref{Kind: blob.KindFile, Digest: strings.Repeat("ab", 32)}}
 	if _, err := quarantine.New(r.store).Quarantine(ctx, r.h, other.Ref.String(), quarantine.ClassNotFound); !errors.Is(err, quarantine.ErrNotOnHistory) {
 		t.Fatalf("quarantine of a reference not on history: %v; want ErrNotOnHistory", err)
+	}
+}
+
+// A metadata read of the object that fails once, as a disk or a permission
+// check can, is attachment/read-failed, not absence: the real store's read is
+// retried, returns the bytes, and nothing is quarantined. Before, every
+// failed lstat was attachment/not-found and quarantined the image at once.
+//
+//dsh:test DH-T-STORAGE-22
+func TestFailedMetadataReadIsRetriedNotQuarantined(t *testing.T) {
+	ctx := context.Background()
+	var armed atomic.Bool
+	var fails atomic.Int32
+	r := newRig(t, blob.WithLstat(func(p string) (fs.FileInfo, error) {
+		if armed.Load() && fails.Add(1) == 1 {
+			return nil, &fs.PathError{Op: "lstat", Path: p, Err: errors.New("injected I/O error")}
+		}
+		return os.Lstat(p)
+	}))
+	armed.Store(true)
+
+	if _, err := r.store.OpenRef(ctx, r.ref); !herr.Has(err, blob.ReasonReadFailed) {
+		t.Fatalf("OpenRef on a failed metadata read: %v; want attachment/read-failed", err)
+	}
+	m, err := vocab.RestoreMessage("req", vocab.RoleUser, nil, vocab.ImageBlock(r.img.MediaType, r.ref))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fails.Store(0)
+	if _, err := r.store.CopyRequestImages(ctx, t.TempDir(), []vocab.Message{m}); !herr.Has(err, blob.ReasonReadFailed) {
+		t.Fatalf("CopyRequestImages on a failed metadata read: %v; want attachment/read-failed", err)
+	}
+	fails.Store(0)
+	got, err := quarantine.New(r.store).Resolve(ctx, r.h, r.ref)
+	if err != nil || got.Quarantined || !bytes.Equal(got.Data, r.pngRaw) || fails.Load() != 2 {
+		t.Fatalf("one failed metadata read: %+v, %v after %d stats; want the bytes after 2", got, err, fails.Load())
+	}
+	if n := count(t, r.h, quarantine.QuarantinedType.Name()); n != 0 {
+		t.Fatalf("%d attachment/quarantined after a transient metadata failure; want 0", n)
 	}
 }
 

@@ -181,15 +181,17 @@ func (s *Store) Open(ctx context.Context, ref blob.Ref) (io.ReadCloser, error) {
 
 // OpenRef opens the object a reference string names (kind:digest, the form a
 // message carries, which has no size): the object's own size is taken from the
-// store and its bytes are still checked against the digest while read.
+// store and its bytes are still checked against the digest while read. Only a
+// missing object is attachment/not-found; a failed metadata read is
+// attachment/read-failed.
 func (s *Store) OpenRef(ctx context.Context, r string) (io.ReadCloser, error) {
 	ref, ok := ParseRef(r)
 	if !ok {
 		return nil, herr.Newf(blob.ReasonCorrupt, "attachments: %q is not a stored reference", r)
 	}
-	path, _ := s.blobs.Path(ref)
-	if ref, ok = s.blobs.Lookup(path); !ok {
-		return nil, herr.Newf(blob.ReasonNotFound, "attachments: %s is not stored", r)
+	ref, err := s.blobs.Stat(ref)
+	if err != nil {
+		return nil, fmt.Errorf("attachments: %s: %w", r, err)
 	}
 	return s.blobs.Open(ctx, ref)
 }
@@ -293,9 +295,9 @@ func (s *Store) CopyRequestImages(ctx context.Context, dir string, msgs []vocab.
 		}
 		// The reference form carries no size; the object's own is checked
 		// against its digest while it is copied.
-		path, _ := s.blobs.Path(ref)
-		if ref, ok = s.blobs.Lookup(path); !ok {
-			return wrote, herr.Newf(blob.ReasonNotFound, "attachments: request image %s is not stored", r)
+		ref, err := s.blobs.Stat(ref)
+		if err != nil {
+			return wrote, fmt.Errorf("attachments: request image %s: %w", r, err)
 		}
 		done, err := s.copyTo(ctx, ref, filepath.Join(dir, ref.Digest))
 		if err != nil {
