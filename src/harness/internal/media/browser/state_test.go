@@ -317,3 +317,46 @@ func TestIdleTimeoutClosesUnusedBrowser(t *testing.T) {
 		}
 	})
 }
+
+// versionedProvider opens fake browsers that report a version of their own, as
+// a browser server does from its handshake.
+type versionedProvider struct{ *fake.Provider }
+
+func (p versionedProvider) Open(ctx context.Context, r browser.OpenRequest) (browser.Browser, error) {
+	b, err := p.Provider.Open(ctx, r)
+	if err != nil {
+		return nil, err
+	}
+	return versionedBrowser{b}, nil
+}
+
+type versionedBrowser struct{ browser.Browser }
+
+func (versionedBrowser) Version() string { return "9.1" }
+
+// A browser that reports its version (browser.Versioned) is recorded, and shown
+// in Status, with that version rather than the provider's. The provider's own
+// Info is not rewritten: once the browser closes, Status shows the provider's
+// version again.
+func TestBrowserVersionIsRecorded(t *testing.T) {
+	j := &memJournal{}
+	s := formSeam(t, browser.Options{Journal: j}, versionedProvider{&fake.Provider{Sites: sites}})
+	if _, err := s.For(ctx, one); err != nil {
+		t.Fatal(err)
+	}
+	j.mu.Lock()
+	r := j.logs[one.Session][0]
+	j.mu.Unlock()
+	if r.Version != "9.1" {
+		t.Fatalf("recorded version %q, want the browser's 9.1", r.Version)
+	}
+	if st := s.Status(); st.Version != "9.1" {
+		t.Fatalf("status version %q, want 9.1", st.Version)
+	}
+	if err := s.Close(ctx, one); err != nil {
+		t.Fatal(err)
+	}
+	if st := s.Status(); st.Version != "1" {
+		t.Fatalf("status version with no browser open %q, want the provider's 1", st.Version)
+	}
+}

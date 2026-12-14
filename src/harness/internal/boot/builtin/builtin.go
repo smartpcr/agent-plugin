@@ -143,6 +143,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/ssh/remoteexec"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/ssh/remotefs"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/terminal"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/x/browsermcp"
 )
 
 // Boot is the boot family's items.
@@ -441,6 +442,12 @@ func Office() []catalog.Item {
 // shipped layer mounts it; optional.yml lists it.
 func Browser() []catalog.Item { return []catalog.Item{browser.Item(), browsertools.Item()} }
 
+// XBrowser is the experimental browser provider (M5-OPT-1): x.browser.mcp, a
+// Node browser server (Playwright MCP or Chrome DevTools MCP) in the browser
+// seam's slot (C205). No shipped profile mounts it: bundles/x.browser-mcp.yml
+// inserts it, disabled, and optional.yml lists it.
+func XBrowser() []catalog.Item { return []catalog.Item{browsermcp.Item()} }
+
 // Computer is the computer-use family's items (DH-D-MEDIA-5): the seam with its one
 // provider slot, desktop lease and app and window approval, and its tools. No
 // provider is built in; x.computermcp registers one.
@@ -503,7 +510,7 @@ var extra []catalog.Item
 
 // Sets is every family's items.
 func Sets() [][]catalog.Item {
-	sets := [][]catalog.Item{Boot(), Host(), Util(), Session(), Agent(), Jobs(), Subagent(), Team(), Workflow(), Context(), Skill(), Compact(), LLM(), Tools(), FS(), Sandbox(), Human(), Tool(), MCP(), LSP(), Plugin(), Web(), Program(), Office(), Browser(), Computer(), Permission(), Wire(), CLI(), Storage(), UI(), Dirbrowse(), Terminal(), Shellexec()}
+	sets := [][]catalog.Item{Boot(), Host(), Util(), Session(), Agent(), Jobs(), Subagent(), Team(), Workflow(), Context(), Skill(), Compact(), LLM(), Tools(), FS(), Sandbox(), Human(), Tool(), MCP(), LSP(), Plugin(), Web(), Program(), Office(), Browser(), XBrowser(), Computer(), Permission(), Wire(), CLI(), Storage(), UI(), Dirbrowse(), Terminal(), Shellexec()}
 	if len(extra) > 0 {
 		sets = append(sets, extra)
 	}
