@@ -72,6 +72,13 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   `@` mentions through the session routes' `completions/mention` over that store's FTS5 index, and
   resolve a deleted image through `attachments/quarantine` from two concurrent readers. Each scenario
   passes only when its trace names every feature step in order, each `-> done.`.
+- `senders_uploads_importer_and_updater_session_log_contribution_to_the_vendor.feature` and its `_test.go`
+  (Stage 3.3, `session.logupload`) mount the real component on a cordis root over a `testkit/temphome`
+  SQLite store (`service:sqlite-embedded`), a sharing gate whose session-log-contribution kind names the
+  fake vendor, and the transport's contribution registry. They run real deepseek-official turns over
+  egress to `testkit/vendorlog` on the loopback (`service:loopback-http`): a 5 MiB event elided between
+  two small ones, a 400 that opens the breaker (checked again in the reopened store), and a `secret/*`
+  exclusion. Each scenario passes only when its trace names every feature step in order, each `-> done.`.
 - `testdata/` holds the suites' fixtures.
 
 Each later stage adds its `<feature>.feature` and `<feature>_test.go` pair here. No other file declares a
