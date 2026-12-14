@@ -11,7 +11,8 @@ import (
 
 // chromeDevTools is the Chrome DevTools MCP recipe (libs/chrome-devtools-mcp.md).
 // Its launch arguments are R1's, usage statistics always off (R2), with the
-// session's guard proxy passed to Chrome. The tool names and the proxy option
+// session's guard proxy passed to Chrome, whose certificates it accepts
+// (--accept-insecure-certs; see proxy.tunnel). The tool names and the proxy option
 // are read from the installed server by DH-E-XCUA-3.
 var chromeDevTools = recipe{
 	name:    "chrome-devtools",
@@ -21,7 +22,7 @@ var chromeDevTools = recipe{
 		if c.ExecutablePath != "" {
 			a = append(a, "--executable-path", c.ExecutablePath)
 		}
-		return append(a, "--chrome-arg=--proxy-server="+proxy)
+		return append(a, "--chrome-arg=--proxy-server="+proxy, "--accept-insecure-certs")
 	},
 	dialect: dialect{
 		navigate: func(url string) call { return call{"navigate_page", map[string]any{"url": url}} },

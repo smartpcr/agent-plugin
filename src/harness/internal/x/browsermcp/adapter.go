@@ -412,8 +412,28 @@ func (s *session) Click(ctx context.Context, tab string, t browser.Target) error
 	return s.input(ctx, tab, s.d.click(t.Ref))
 }
 
+// Type asks the server whether the target is a credential field now, just
+// before typing: a script can turn it into one after the service's last
+// snapshot under the same ref and URL, which the service's checks cannot see.
+// A check that fails refuses the typing.
 func (s *session) Type(ctx context.Context, tab string, t browser.Target, txt string, submit bool) error {
-	return s.input(ctx, tab, s.d.typeText(t.Ref, txt, submit)...)
+	return s.on(ctx, tab, func(string) error {
+		if t.Ref != "" {
+			res, err := s.do(ctx, s.d.credential(t.Ref))
+			if err != nil {
+				return err
+			}
+			if s.d.value(text(res)) == "true" {
+				return herr.New(browser.ReasonCredentialField, "typing into a password or one-time-code field is refused; ask the user to sign in by hand in the browser window")
+			}
+		}
+		for _, c := range s.d.typeText(t.Ref, txt, submit) {
+			if _, err := s.do(ctx, c); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 func (s *session) PressKey(ctx context.Context, tab, key string) error {

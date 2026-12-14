@@ -2,10 +2,21 @@ package browsermcp
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
 	"errors"
+	"io"
+	"math/big"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -17,6 +28,8 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/sharing"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/media/browser"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/media/browser/conformance"
+	hsession "github.com/smartpcr/agent-plugin/src/harness/internal/session"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/workdir"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/permit"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/stubmcp"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/egress"
@@ -75,9 +88,11 @@ func TestStubBrowserServer(t *testing.T) {
 	bin := stubmcp.Build(t)
 	t.Run("conforms", func(t *testing.T) { conforms(t, bin) })
 	t.Run("guard-proxy-refuses-ungranted-origin", func(t *testing.T) { refusesUngrantedOrigin(t, bin) })
+	t.Run("https-through-the-guard-proxy", func(t *testing.T) { httpsThroughProxy(t, bin) })
 	t.Run("one-server-per-session", func(t *testing.T) { oneServerPerSession(t, bin) })
 	t.Run("origin-without-permit", func(t *testing.T) { originWithoutPermit(t, bin) })
 	t.Run("session-state", func(t *testing.T) { sessionState(t, bin) })
+	t.Run("field-turned-credential-is-not-typed-into", func(t *testing.T) { turnedCredential(t, bin) })
 	t.Run("unconfirmed-stop-is-kept-and-retried", func(t *testing.T) { unconfirmedStop(t, bin) })
 }
 
@@ -139,6 +154,49 @@ func sessionState(t *testing.T, bin string) {
 	}
 	if err := b.WaitFor(ctx, "", browser.Condition{Text: "More about A", Timeout: 5 * time.Second}); err != nil {
 		t.Fatalf("wait for present text: %v", err)
+	}
+}
+
+// Through the browser service, a field the last snapshot saw as plain text that
+// turned into a password field under the same ref and URL, with no snapshot
+// since, is refused browser/credential-field before anything is typed into it.
+func turnedCredential(t *testing.T, bin string) {
+	_, eg := fixture(t)
+	seam, err := browser.New(browser.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	release, err := seam.Register(newProvider(t, stubOptions(t, bin, eg)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(release)
+	ctx := t.Context()
+	ref := agent.Ref{Session: "s1", Incarnation: 1}
+	b, err := seam.For(ctx, ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = seam.Close(context.Background(), ref) })
+	if _, err := b.Navigate(ctx, "", stubmcp.SiteCode); err != nil {
+		t.Fatal(err)
+	}
+	sn, err := b.Snapshot(ctx, "", browser.SnapshotOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sn.Refs) != 2 || len(sn.Credential) != 0 {
+		t.Fatalf("snapshot refs %v, credential %v; want the code field and Next, no credential field", sn.Refs, sn.Credential)
+	}
+	field, next := sn.Refs[0], sn.Refs[1]
+	if err := b.Click(ctx, "", browser.Target{Ref: next}); err != nil {
+		t.Fatalf("click Next: %v", err)
+	}
+	if pg, err := b.Page(ctx, ""); err != nil || pg.URL != stubmcp.SiteCode || !pg.HasCredentialField {
+		t.Fatalf("after Next: %+v (%v), want the same URL with a credential field", pg, err)
+	}
+	if err := b.Type(ctx, "", browser.Target{Ref: field}, "123456", false); !herr.Has(err, browser.ReasonCredentialField) {
+		t.Fatalf("type into the field turned password: %v, want browser/credential-field", err)
 	}
 }
 
@@ -243,6 +301,125 @@ func refusesUngrantedOrigin(t *testing.T, bin string) {
 	}
 }
 
+// siteCert is a self-signed certificate for hosts and the PEM file trusting it.
+func siteCert(t *testing.T, hosts ...string) (tls.Certificate, string) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: hosts[0]}, DNSNames: hosts,
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour), IsCA: true, BasicConstraintsValid: true,
+		KeyUsage: x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(t.TempDir(), "site.pem")
+	if err := os.WriteFile(file, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}, file
+}
+
+// The fixture site over https, reached by egress through a CONNECT proxy that
+// sends every host there, with the site's certificate trusted.
+func httpsFixture(t *testing.T) (*stubmcp.Site, *egress.Service) {
+	t.Helper()
+	site := &stubmcp.Site{}
+	srv := httptest.NewUnstartedServer(site)
+	cert, file := siteCert(t, "a.example", "b.example")
+	srv.TLS = &tls.Config{Certificates: []tls.Certificate{cert}}
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+	var (
+		mu    sync.Mutex
+		conns []net.Conn
+	)
+	connect := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodConnect {
+			http.Error(w, "CONNECT only", http.StatusMethodNotAllowed)
+			return
+		}
+		up, err := net.Dial("tcp", srv.Listener.Addr().String())
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		c, _, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			_ = up.Close()
+			return
+		}
+		mu.Lock()
+		conns = append(conns, c, up)
+		mu.Unlock()
+		_, _ = io.WriteString(c, "HTTP/1.1 200 Connection Established\r\n\r\n")
+		go func() { _, _ = io.Copy(up, c); _ = up.Close() }()
+		_, _ = io.Copy(c, up)
+		_ = c.Close()
+	}))
+	t.Cleanup(func() {
+		connect.Close()
+		mu.Lock()
+		defer mu.Unlock()
+		for _, c := range conns {
+			_ = c.Close()
+		}
+	})
+	u, err := url.Parse(connect.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eg, _, err := egress.Resolve(nil, egress.Config{ExtraCACerts: []string{file}, Proxy: http.ProxyURL(u)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return site, eg
+}
+
+// An https page is reached through the guard proxy, which ends the browser's
+// TLS itself: the guard is asked about the https URL, an origin it refuses gets
+// no request, and what it allows is sent through egress, which verifies the
+// site's own certificate.
+func httpsThroughProxy(t *testing.T, bin string) {
+	site, eg := httpsFixture(t)
+	var (
+		mu    sync.Mutex
+		asked []string
+	)
+	guard := func(_ context.Context, r browser.DocumentRequest) error {
+		mu.Lock()
+		asked = append(asked, r.URL)
+		mu.Unlock()
+		if strings.HasPrefix(r.URL, "https://b.example") {
+			return herr.New(browser.ReasonNavigationRefused, "no grant for https://b.example")
+		}
+		return nil
+	}
+	ctx := t.Context()
+	b, err := newProvider(t, stubOptions(t, bin, eg)).Open(ctx, browser.OpenRequest{Session: agent.Ref{Session: "s1", Incarnation: 1}, Guard: guard})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close(context.Background())
+	pg, err := b.Navigate(ctx, "", "https://a.example/")
+	if err != nil || pg.URL != "https://a.example/" || pg.Title != "A" {
+		t.Fatalf("navigate to https://a.example/: %+v (%v), want page A", pg, err)
+	}
+	if _, err := b.Navigate(ctx, "", "https://b.example/"); !herr.Has(err, browser.ReasonNavigationRefused) {
+		t.Fatalf("navigate to https://b.example/: %v, want navigation-refused", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if !slices.Contains(asked, "https://a.example/") || !slices.Contains(asked, "https://b.example/") {
+		t.Fatalf("the guard was asked about %v, want both https URLs", asked)
+	}
+	if site.Hits("a.example") == 0 || site.Hits("b.example") != 0 {
+		t.Fatalf("the site saw a.example %d times and b.example %d, want a.example only", site.Hits("a.example"), site.Hits("b.example"))
+	}
+}
+
 // An origin the sharing gate gives no permit is refused at the proxy as a
 // navigation, and the site receives nothing, though the guard allowed it.
 func originWithoutPermit(t *testing.T, bin string) {
@@ -265,10 +442,41 @@ func originWithoutPermit(t *testing.T, bin string) {
 	}
 }
 
-// Each session gets its own server; closing one stops only its own.
+// dirsOf is a working-directory component with one fixed directory per session.
+type dirsOf map[hsession.ID]string
+
+func (d dirsOf) Access(id hsession.ID) (workdir.Access, error) {
+	if p, ok := d[id]; ok {
+		return dirAt(p), nil
+	}
+	return nil, herr.Newf(workdir.CodeUnavailable, "session %s has no working directory", id)
+}
+
+type dirAt string
+
+func (d dirAt) Current() (workdir.WorkingDirectory, error) {
+	return workdir.WorkingDirectory{Path: string(d), State: workdir.Available}, nil
+}
+func (d dirAt) Path() (string, error) { return string(d), nil }
+func (d dirAt) Root() (string, error) { return string(d), nil }
+
+// Each session gets its own server, started in that session's working
+// directory: the stub reads its relative tools file from there, so each lists
+// its own directory's tool. A session without one gets no server. Closing one
+// session stops only its own.
 func oneServerPerSession(t *testing.T, bin string) {
 	_, eg := fixture(t)
-	p := newProvider(t, stubOptions(t, bin, eg))
+	o := stubOptions(t, bin, eg)
+	o.Config.Args = []string{"-tools-file", "tools.txt"}
+	dirs := dirsOf{}
+	for _, id := range []hsession.ID{"s1", "s2"} {
+		dirs[id] = t.TempDir()
+		if err := os.WriteFile(filepath.Join(dirs[id], "tools.txt"), []byte("in_"+string(id)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	o.WorkDir = SessionDirs(dirs)
+	p := newProvider(t, o)
 	ctx := t.Context()
 	a, err := p.Open(ctx, browser.OpenRequest{Session: agent.Ref{Session: "s1", Incarnation: 1}})
 	if err != nil {
@@ -280,6 +488,24 @@ func oneServerPerSession(t *testing.T, bin string) {
 	}
 	if n := p.Running(); n != 2 {
 		t.Fatalf("%d servers running for two sessions", n)
+	}
+	for _, c := range []struct {
+		b         browser.Browser
+		want, not string
+	}{{a, "in_s1", "in_s2"}, {b, "in_s2", "in_s1"}} {
+		var names []string
+		for _, tl := range p.fleet.Tools(c.b.(*session).name) {
+			names = append(names, tl.Name)
+		}
+		if !slices.Contains(names, c.want) || slices.Contains(names, c.not) {
+			t.Errorf("server %s lists %v, want %s from its session's directory and not %s", c.b.(*session).name, names, c.want, c.not)
+		}
+	}
+	if _, err := p.Open(ctx, browser.OpenRequest{Session: agent.Ref{Session: "s3", Incarnation: 1}}); !herr.Has(err, browser.ReasonUnavailable) || !strings.Contains(err.Error(), "working directory") {
+		t.Fatalf("open without a working directory: %v, want unavailable naming it", err)
+	}
+	if n := p.Running(); n != 2 {
+		t.Fatalf("%d servers running after the refused open, want 2", n)
 	}
 	if err := a.Close(ctx); err != nil {
 		t.Fatal(err)
@@ -326,8 +552,8 @@ func TestRecipeArguments(t *testing.T) {
 		recipe string
 		want   []string
 	}{
-		{"playwright", []string{"--isolated", "--executable-path", "/opt/chrome", "--proxy-server", px}},
-		{"chrome-devtools", []string{"--isolated", "--headless=false", "--executable-path", "/opt/chrome", "--chrome-arg=--proxy-server=" + px}},
+		{"playwright", []string{"--isolated", "--executable-path", "/opt/chrome", "--proxy-server", px, "--ignore-https-errors"}},
+		{"chrome-devtools", []string{"--no-usage-statistics", "--isolated", "--headless=false", "--executable-path", "/opt/chrome", "--chrome-arg=--proxy-server=" + px, "--accept-insecure-certs"}},
 	} {
 		args := recipes[tc.recipe].args(c, px)
 		for _, w := range tc.want {

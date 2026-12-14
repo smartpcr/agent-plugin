@@ -3,6 +3,7 @@ package stubmcp
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -61,8 +62,11 @@ type stubBrowser struct {
 
 func blank() *pageState { return &pageState{url: "about:blank", values: map[string]string{}} }
 
-func addBrowser(srv *conn.Server, proxy string) {
+func addBrowser(srv *conn.Server, proxy string, insecure bool) {
 	tr := &http.Transport{}
+	if insecure {
+		tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true} //nolint:gosec // the stub mirrors --ignore-https-errors
+	}
 	if proxy != "" {
 		if u, err := url.Parse(proxy); err == nil {
 			tr.Proxy = http.ProxyURL(u)

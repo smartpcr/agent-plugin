@@ -114,8 +114,10 @@ type Options struct {
 	Secrets subprocess.SecretNames
 	// Environ is the environment the program is looked up in (os.Environ when nil).
 	Environ []string
-	// WorkDir is a session's working directory, the server's (the host's when nil).
-	WorkDir func(agent.Ref) string
+	// WorkDir resolves a session's working directory, where its server is
+	// started (DH-LIB-PLAYWRIGHTMCP-R3); an error refuses the Open, so no server
+	// starts elsewhere. Nil starts servers in the host's directory (tests).
+	WorkDir func(agent.Ref) (string, error)
 	// Egress sends what the guard proxy allows, under a permit from Permits for
 	// each origin; both are required.
 	Egress  *egress.Service
@@ -224,6 +226,12 @@ func (p *Provider) Open(ctx context.Context, req browser.OpenRequest) (browser.B
 	if err != nil {
 		return nil, err
 	}
+	dir := ""
+	if p.o.WorkDir != nil {
+		if dir, err = p.o.WorkDir(req.Session); err != nil {
+			return nil, browser.Unavailable(fmt.Sprintf("the %s server starts in the session's working directory, which is not available: %v", p.r.name, err))
+		}
+	}
 	px, err := startProxy(req.Guard, p.o)
 	if err != nil {
 		return nil, fmt.Errorf("x.browser.mcp: guard proxy: %w", err)
@@ -234,9 +242,7 @@ func (p *Provider) Open(ctx context.Context, req browser.OpenRequest) (browser.B
 		Secrets:     dropPrefix{prefix: p.r.dropEnv, inner: p.o.Secrets},
 		Launch:      p.o.Launch,
 		CallTimeout: p.o.Config.CallTimeout,
-	}
-	if p.o.WorkDir != nil {
-		e.Dir = p.o.WorkDir(req.Session)
+		Dir:         dir,
 	}
 	s := &session{p: p, d: p.r.dialect, name: e.Name, px: px, tabs: []string{"t1"}, active: "t1", next: 2}
 	if err := p.fleet.Add(ctx, e); err != nil {

@@ -63,9 +63,11 @@ type Options struct {
 	// Browser, when set, adds the browser recipe's tools (BrowserTools), shaped
 	// as Playwright MCP's; the program takes it from Playwright MCP's own
 	// --browser option. Proxy is the forward proxy every page request goes
-	// through (--proxy-server), none when empty.
-	Browser string
-	Proxy   string
+	// through (--proxy-server), none when empty. IgnoreHTTPSErrors accepts any
+	// certificate, as Playwright MCP's --ignore-https-errors does.
+	Browser           string
+	Proxy             string
+	IgnoreHTTPSErrors bool
 }
 
 // Flags renders o as the program's command-line arguments.
@@ -88,6 +90,9 @@ func (o Options) Flags() []string {
 	}
 	if o.Proxy != "" {
 		f = append(f, "--proxy-server", o.Proxy)
+	}
+	if o.IgnoreHTTPSErrors {
+		f = append(f, "--ignore-https-errors")
 	}
 	return f
 }
@@ -161,7 +166,7 @@ func New(o Options) *conn.Server {
 			return []conn.Block{{Type: "text", URI: uri, MIMEType: "text/plain", Text: "stub readme"}}, nil
 		})
 	if o.Browser != "" {
-		addBrowser(srv, o.Proxy)
+		addBrowser(srv, o.Proxy, o.IgnoreHTTPSErrors)
 	}
 	return srv
 }

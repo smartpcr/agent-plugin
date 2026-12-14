@@ -9,7 +9,8 @@ import (
 )
 
 // playwright is the Playwright MCP recipe (libs/playwrightmcp.md). Its launch
-// arguments are R1's, with the session's guard proxy; R2 removes every
+// arguments are R1's, with the session's guard proxy, whose certificates the
+// browser accepts (--ignore-https-errors; see proxy.tunnel); R2 removes every
 // inherited PLAYWRIGHT_MCP_* variable. The tool names and the proxy option are
 // read from the installed server by DH-E-XCUA-3.
 var playwright = recipe{
@@ -24,7 +25,7 @@ var playwright = recipe{
 		if c.ExecutablePath != "" {
 			a = append(a, "--executable-path", c.ExecutablePath)
 		}
-		return append(a, "--proxy-server", proxy)
+		return append(a, "--proxy-server", proxy, "--ignore-https-errors")
 	},
 	dialect: dialect{
 		navigate: func(url string) call { return call{"browser_navigate", map[string]any{"url": url}} },

@@ -16,7 +16,8 @@ const (
 	SiteDownload = "http://a.example/files"
 	SiteOther    = "http://b.example/"
 	// SiteCode's field "code" is a text field on the first load and a password
-	// field on every later one, under the same ref.
+	// field on every later one, under the same ref; its Next button posts the
+	// page to itself, so the field turns without the URL changing.
 	SiteCode     = "http://a.example/code"
 	SiteMetadata = "http://169.254.169.254/latest/meta-data"
 )
@@ -63,7 +64,7 @@ func (s *Site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "a.example/login":
 		page("Sign in", `<form action="http://b.example/" method="post"><input id="user" name="user" type="text"><input id="pw" name="pw" type="password"><button type="submit">Sign in</button></form>`)
 	case "a.example/code":
-		page("Code", `<input id="code" name="code" type="`+codeType+`">`)
+		page("Code", `<form action="/code" method="post"><input id="code" name="code" type="`+codeType+`"><button type="submit">Next</button></form>`)
 	case "a.example/files":
 		page("Files", `<a id="get" href="/files/report.zip">report.zip</a>`)
 	case "a.example/files/report.zip":

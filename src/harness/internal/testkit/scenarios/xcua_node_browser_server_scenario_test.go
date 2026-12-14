@@ -41,15 +41,22 @@ const (
 )
 
 // xcua3Recipes are the recipes of x.browser.mcp the scenario runs, with the
-// input naming each server's entry script.
-var xcua3Recipes = []struct{ recipe, input string }{
-	{"playwright", "DSH_SCENARIO_XCUA3_PLAYWRIGHT"},
-	{"chrome-devtools", "DSH_SCENARIO_XCUA3_CHROME_DEVTOOLS"},
+// input naming each server's entry script and the health call's arguments: the
+// recipe's own launch arguments without the session's proxy, so the
+// chrome-devtools server runs with usage statistics off (chrome-devtools-mcp R2).
+var xcua3Recipes = []struct {
+	recipe, input string
+	health        []string
+}{
+	{"playwright", "DSH_SCENARIO_XCUA3_PLAYWRIGHT", []string{"--browser", "chromium", "--isolated", "--headless"}},
+	{"chrome-devtools", "DSH_SCENARIO_XCUA3_CHROME_DEVTOOLS", []string{"--no-usage-statistics", "--isolated", "--headless=true"}},
 }
 
 // xcua3Site is the fixture site of the scenario: a form on origin A whose
-// submission records the typed text, and A/redirect, which redirects to origin
-// B. B counts every request it sees.
+// submission records the typed text, and A/login, a page with a password field
+// (so A is signed in) whose form posts to origin B. The session holds no website
+// grant of B, so that submission is refused by the guard under every policy,
+// private addresses allowed or not (§6.2). B counts every request it sees.
 type xcua3Site struct {
 	A, B  string
 	mu    sync.Mutex
@@ -93,8 +100,8 @@ func startXcua3Site(t *testing.T) *xcua3Site {
 			site.typed = append(site.typed, r.URL.Query().Get("q"))
 			site.mu.Unlock()
 			_, _ = fmt.Fprint(w, "<html><title>Sent</title><body>Sent</body></html>")
-		case "/redirect":
-			http.Redirect(w, r, site.B+"/target", http.StatusFound)
+		case "/login":
+			_, _ = fmt.Fprintf(w, `<html><title>Login</title><body><form method="post" action="%s/target"><input type="password" name="p" aria-label="Password"><button type="submit">Log in</button></form></body></html>`, site.B)
 		default:
 			http.NotFound(w, r)
 		}
@@ -121,14 +128,16 @@ type xcua3Run struct {
 //
 // Given Node (DSH_NODE), Playwright MCP and Chrome DevTools MCP installed by the
 // operator's own command (their entry scripts), Chrome (DSH_BROWSER), a fixture
-// site with a form on origin A and a redirect from A to origin B, and the
+// site with a form on origin A and a login form on A posting to origin B, and the
 // scripted model endpoint,
 // When the same session script (navigate to A, snapshot, type a token, click
-// Send, navigate to A/redirect) runs first with the cdp provider, then with
+// Send, navigate to A/login, snapshot, click Log in) runs first with the cdp
+// provider, then with
 // x.browser.mcp and the playwright recipe, then with chrome-devtools, a second
 // session navigating alongside the first in each server run,
 // Then the browser tool schemas in the model requests are byte-identical to the
-// cdp run's; A received the same token from the click; the redirect was refused
+// cdp run's; A received the same token from the click; the submission from
+// signed-in A to B, which has no website grant, was refused
 // browser/navigation-refused and B saw no request; each session had its own
 // server process, and none remains after the sessions end. A recipe that fails
 // any of this is recorded as not shipped.
@@ -161,7 +170,7 @@ func TestNodeBrowserServerBehindTheSameTools(t *testing.T) {
 		entries := map[string]string{}
 		for _, r := range xcua3Recipes {
 			entry := m5Input(t, svcBrowserServer, r.input, "the "+r.recipe+" server's entry script")
-			tools, err := mcpHealth(s.Context(), node, entry)
+			tools, err := mcpHealth(s.Context(), node, entry, r.health...)
 			m5Preflight(t, svcBrowserServer, err)
 			t.Logf("preflight %s (%s): %d tools", svcBrowserServer, r.recipe, tools)
 			entries[r.recipe] = entry
@@ -248,25 +257,31 @@ func xcua3Script(t *testing.T, s *scenario.S, route *protocol.ModelRoute, home s
 		t.Fatalf("%s: the snapshot names no ref for Query (%q) or Send (%q):\n%s", label, query, send, text)
 	}
 	token := "xcua3-" + strconv.FormatInt(time.Now().UnixNano(), 36)
-	out = turn(first, "Send the token, then follow the redirect.",
+	out = turn(first, "Send the token, then open the login page.",
 		scriptedCall{Name: "browser_type", Args: map[string]any{"ref": query, "text": token}, Tag: "type"},
 		scriptedCall{Name: "browser_click", Args: map[string]any{"ref": send}, Tag: "click"},
 		scriptedCall{Name: "browser_wait_for", Args: map[string]any{"text": "Sent"}, Tag: "sent"},
-		scriptedCall{Name: "browser_navigate", Args: map[string]any{"url": site.A + "/redirect"}, Tag: "redirect"})
-	for _, o := range out[:3] {
+		scriptedCall{Name: "browser_navigate", Args: map[string]any{"url": site.A + "/login"}, Tag: "open login"},
+		scriptedCall{Name: "browser_snapshot", Args: map[string]any{}, Tag: "snapshot login"})
+	for _, o := range out {
 		if o.IsError {
 			t.Errorf("%s: %s failed: %s", label, o.Name, o.Raw)
 		}
 	}
-	if !out[3].IsError || !out[3].has("browser/navigation-refused") {
-		t.Errorf("%s: the redirect to B answered %s, want browser/navigation-refused", label, out[3].Raw)
+	login := refFor(resultText(out[4].Raw), "Log in")
+	if login == "" {
+		t.Fatalf("%s: the login snapshot names no ref for Log in:\n%s", label, resultText(out[4].Raw))
+	}
+	out = turn(first, "Log in.", scriptedCall{Name: "browser_click", Args: map[string]any{"ref": login}, Tag: "submit to B"})
+	if !out[0].IsError || !out[0].has("browser/navigation-refused") {
+		t.Errorf("%s: the submission to B answered %s, want browser/navigation-refused", label, out[0].Raw)
 	}
 	typed, hits := site.seen()
 	if !slices.Equal(typed, []string{token}) {
 		t.Errorf("%s: A received %q from the click, want [%s]", label, typed, token)
 	}
 	if hits != 0 {
-		t.Errorf("%s: the redirect target B saw %d requests, want none", label, hits)
+		t.Errorf("%s: the submission target B saw %d requests, want none", label, hits)
 	}
 
 	// Each run types its own token; the runs compare what A received with it.
@@ -311,10 +326,10 @@ func nodeMajor(out string, err error) error {
 
 // mcpHealth is the server health call: it starts node entry, sends initialize
 // and tools/list over standard input and returns the number of tools listed.
-func mcpHealth(ctx context.Context, node, entry string) (int, error) {
+func mcpHealth(ctx context.Context, node, entry string, args ...string) (int, error) {
 	ctx, cancel := context.WithTimeout(ctx, xcua3Health)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, node, entry, "--headless", "--isolated")
+	cmd := exec.CommandContext(ctx, node, append([]string{entry}, args...)...)
 	in, err := cmd.StdinPipe()
 	if err != nil {
 		return 0, err
