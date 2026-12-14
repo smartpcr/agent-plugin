@@ -202,6 +202,9 @@ func TestStatus(t *testing.T) {
 		{herr.New("plugins/exists", "x"), Busy},
 		{herr.New("plugins/closed", "x"), Unavailable},
 		{fmt.Errorf("entry removed, purge failed: %w", herr.New("plugins/in-use", "in use")), Busy},
+		{herr.New("store/export-too-large", "x"), Limit},
+		{herr.New("upstream/too-large", "x"), Limit},
+		{herr.New("upstream/malformed", "x"), Invalid},
 	}
 	for _, c := range cases {
 		if got := Status(c.err); got != c.want {
