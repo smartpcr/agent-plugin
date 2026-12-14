@@ -116,7 +116,9 @@ type desktop struct {
 	gen int
 }
 
-func addComputer(srv *conn.Server, c *Computer) {
+// addComputer adds the recipe's tools; a call crashed reports as crashing ends
+// unanswered.
+func addComputer(srv *conn.Server, c *Computer, crashed func(ctx context.Context, tool string) bool) {
 	if c.Apps == nil {
 		c.Apps = DefaultComputerApps()
 	}
@@ -133,7 +135,10 @@ func addComputer(srv *conn.Server, c *Computer) {
 		}
 		schema, _ := json.Marshal(map[string]any{"type": "object", "properties": props})
 		srv.AddTool(conn.Tool{Name: t.name, Description: "Stub computer tool " + t.name + ".", InputSchema: schema},
-			func(_ context.Context, raw json.RawMessage) (conn.Result, error) {
+			func(ctx context.Context, raw json.RawMessage) (conn.Result, error) {
+				if crashed(ctx, t.name) {
+					return conn.Result{}, ctx.Err()
+				}
 				args := map[string]any{}
 				if len(raw) > 0 {
 					dec := json.NewDecoder(bytes.NewReader(raw))

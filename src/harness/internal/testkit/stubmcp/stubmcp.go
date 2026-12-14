@@ -55,6 +55,10 @@ type Options struct {
 	// is set, so the count survives restarts of the stub's process.
 	CrashFrom int
 	CountFile string
+	// CrashOnce names a tool, a computer recipe tool too, whose first call
+	// calls Crash instead of answering; later calls answer. With CountFile set
+	// its calls are counted in CountFile+".once", so a restarted stub answers.
+	CrashOnce string
 	// Crash is what a crashing call does; the program exits the process. Nil
 	// makes the call hang until its context ends.
 	Crash func()
@@ -77,6 +81,9 @@ func (o Options) Flags() []string {
 	}
 	if o.CountFile != "" {
 		f = append(f, "-count-file", o.CountFile)
+	}
+	if o.CrashOnce != "" {
+		f = append(f, "-crash-once", o.CrashOnce)
 	}
 	if o.Computer != nil {
 		f = append(f, "-computer") // the program serves the default recipe
@@ -104,23 +111,33 @@ func New(o Options) *conn.Server {
 		instr = Instructions
 	}
 	srv := conn.NewServer(name, version, instr)
-	if o.Computer != nil {
-		addComputer(srv, o.Computer)
-	}
-	c := &counter{file: o.CountFile}
-	crashed := func(ctx context.Context) bool {
-		if o.CrashFrom <= 0 || c.next() < o.CrashFrom {
-			return false
-		}
+	crash := func(ctx context.Context) bool {
 		if o.Crash != nil {
 			o.Crash()
 		}
 		<-ctx.Done()
 		return true
 	}
+	once := &counter{}
+	if o.CountFile != "" {
+		once.file = o.CountFile + ".once"
+	}
+	crashedOnce := func(ctx context.Context, tool string) bool {
+		return tool == o.CrashOnce && once.next() == 1 && crash(ctx)
+	}
+	if o.Computer != nil {
+		addComputer(srv, o.Computer, crashedOnce)
+	}
+	c := &counter{file: o.CountFile}
+	crashed := func(ctx context.Context, tool string) bool {
+		if crashedOnce(ctx, tool) {
+			return true
+		}
+		return o.CrashFrom > 0 && c.next() >= o.CrashFrom && crash(ctx)
+	}
 	srv.AddTool(conn.Tool{Name: "echo", Description: "Repeats text.", InputSchema: json.RawMessage(EchoSchema)},
 		func(ctx context.Context, args json.RawMessage) (conn.Result, error) {
-			if crashed(ctx) {
+			if crashed(ctx, "echo") {
 				return conn.Result{}, ctx.Err()
 			}
 			var in struct{ Text string }
@@ -136,7 +153,7 @@ func New(o Options) *conn.Server {
 	for _, tn := range names {
 		srv.AddTool(conn.Tool{Name: tn, Description: "Stub tool " + tn + ".", InputSchema: json.RawMessage(`{"type":"object"}`)},
 			func(ctx context.Context, _ json.RawMessage) (conn.Result, error) {
-				if crashed(ctx) {
+				if crashed(ctx, tn) {
 					return conn.Result{}, ctx.Err()
 				}
 				return conn.Result{Blocks: []conn.Block{{Type: "text", Text: tn}}}, nil

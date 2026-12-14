@@ -75,6 +75,16 @@ func (d fleetDriver) current() (fleet.Status, bool) {
 	return st, ok && (d.gen == 0 || st.State == fleet.Connected && st.Generation == d.gen)
 }
 
+// Replaced reports that the bound connection is no longer the entry's: it
+// reconnected, its listing changed, or it ended. An unbound Driver never is.
+func (d fleetDriver) Replaced() bool {
+	if d.gen == 0 {
+		return false
+	}
+	_, ok := d.current()
+	return !ok || d.f.Session(d.name) == nil
+}
+
 func (d fleetDriver) Tools() []conn.Tool {
 	if _, ok := d.current(); !ok {
 		return nil

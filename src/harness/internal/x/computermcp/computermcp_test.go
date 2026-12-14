@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -608,4 +609,34 @@ func TestDriverCrashFollowed(t *testing.T) {
 	waitFor(t, a, "driver past its budget", func(st computer.Status) bool {
 		return st.State == computer.StateUnavailable && strings.Contains(st.Reason, "ended")
 	})
+}
+
+// A driver that crashes during its start check, while its restart budget
+// allows a restart, has not failed the check: Attach checks the restarted
+// driver and the adapter becomes available over it. A Driver bound to a
+// connection that is not current is reported as replaced, not as missing tools.
+//
+//dsh:test DH-T-XCUA-3
+func TestDriverLostDuringCheckRestarted(t *testing.T) {
+	count := filepath.Join(t.TempDir(), "calls")
+	f, e := stdio(t, stubmcp.Options{Computer: &stubmcp.Computer{}, CrashOnce: "check_permissions", CountFile: count}, 1)
+	a := computermcp.New(computermcp.CuaDriver, computermcp.Options{})
+	c, cancel := context.WithCancel(ctx)
+	done, err := computermcp.Attach(c, f, a, computermcp.CuaDriver, e)
+	if err != nil {
+		t.Fatalf("Attach = %v, want the restarted driver checked", err)
+	}
+	t.Cleanup(func() { cancel(); <-done })
+	if st := a.Status(); st.State != computer.StateAvailable {
+		t.Fatalf("after Attach: %+v", st)
+	}
+	if b, _ := os.ReadFile(count + ".once"); strings.TrimSpace(string(b)) != "2" {
+		t.Fatalf("check_permissions calls = %q, want the crashed one and the restarted driver's", b)
+	}
+	st, _ := f.Status(e.Name)
+	stale := computermcp.FleetDriverAt(f, e.Name, st.Generation+1)
+	b := computermcp.New(computermcp.CuaDriver, computermcp.Options{})
+	if err := b.Start(ctx, stale); err == nil || !strings.Contains(err.Error(), "connection was replaced") || strings.Contains(err.Error(), "list_apps") {
+		t.Fatalf("Start over a replaced connection = %v, want the connection named replaced", err)
+	}
 }

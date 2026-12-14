@@ -5,6 +5,8 @@
 //	-crash-from N   exit (code 3) on the N-th tool call and every later one,
 //	                saying so on standard error
 //	-count-file F   count tool calls in F, across restarts
+//	-crash-once T   exit (code 3) on the first call of tool T; with -count-file,
+//	                counted in F.once, so a restarted stub answers
 //	-tools-file F   add the tools named in F (one per line, F relative to the cwd)
 //	-computer       add the computer-use recipe (as cua-driver, every permission granted)
 package main
@@ -24,6 +26,7 @@ func main() {
 	flag.IntVar(&o.Tools, "tools", 0, "extra tools to list")
 	flag.IntVar(&o.CrashFrom, "crash-from", 0, "tool call from which the process exits")
 	flag.StringVar(&o.CountFile, "count-file", "", "file counting tool calls across restarts")
+	flag.StringVar(&o.CrashOnce, "crash-once", "", "tool whose first call exits the process")
 	flag.StringVar(&o.ToolsFile, "tools-file", "", "file naming more tools, one per line")
 	computer := flag.Bool("computer", false, "add the computer-use recipe")
 	flag.Parse()

@@ -25,6 +25,12 @@ type Driver interface {
 	Call(ctx context.Context, tool string, args json.RawMessage) (conn.Result, error)
 }
 
+// boundDriver is a Driver bound to one connection (FleetDriverAt): Replaced
+// reports that the connection is no longer its server's current one.
+type boundDriver interface {
+	Replaced() bool
+}
+
 // Options configure an Adapter; zero fields take the defaults of §6.2.
 type Options struct {
 	// SnapshotMaxNodes and SnapshotMaxDepth bound a snapshot when the call
@@ -125,7 +131,15 @@ func (a *Adapter) Start(ctx context.Context, d Driver) error {
 			a.r.Driver, info.Version, a.r.Name, a.r.TestedVersion))
 	}
 	a.mu.Unlock()
-	if miss := a.r.Missing(d.Tools(), info.Version); miss != "" {
+	tools := d.Tools()
+	// A Driver bound to a connection that was replaced lists no tools; that is
+	// not a missing tool, and its replacement is checked in its turn.
+	if b, ok := d.(boundDriver); ok && b.Replaced() {
+		reason := a.r.Driver + "'s connection was replaced during its check"
+		a.Fail(reason)
+		return computer.Unavailable(reason)
+	}
+	if miss := a.r.Missing(tools, info.Version); miss != "" {
 		a.Fail(miss)
 		return computer.Unavailable(miss)
 	}
