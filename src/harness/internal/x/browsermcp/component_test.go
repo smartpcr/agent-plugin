@@ -53,6 +53,14 @@ func TestComponentWithholdsNamedSecrets(t *testing.T) {
 		func() error { _, err := browser.Key.Provide(root, svc); return err },
 		func() error { _, err := egress.Key.Provide(root, egress.New(egress.Config{})); return err },
 		func() error { _, err := sharing.Key.Provide(root, sharing.New(sharing.Config{}, nil)); return err },
+		func() error {
+			g, err := sharing.Key.Get(root)
+			if err != nil {
+				return err
+			}
+			_, err = sharing.ConfiguredKey.Provide(root, g)
+			return err
+		},
 		func() error { _, err := workdir.Key.Provide(root, workdir.Lookup(dirs)); return err },
 		func() error { _, err := secret.Key.Provide(root, store); return err },
 	} {
