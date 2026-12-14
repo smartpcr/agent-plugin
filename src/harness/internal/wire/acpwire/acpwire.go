@@ -419,6 +419,8 @@ func (s *server) Prompt(ctx context.Context, p acp.PromptRequest) (acp.PromptRes
 		}
 		return s.conn.SessionUpdate(deliver, acp.SessionNotification{SessionId: id, Update: up})
 	}
+	// The prompt's handler may ask its client for permission (RequestPermission).
+	ctx = context.WithValue(ctx, askerKey{}, asker{conn: s.conn, session: id})
 	stop, err := s.a.Prompt(ctx, string(id), text, emit)
 	if err != nil {
 		return acp.PromptResponse{}, toACP(err)

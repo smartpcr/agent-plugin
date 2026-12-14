@@ -62,6 +62,8 @@ var (
 type rig struct {
 	mu    sync.Mutex
 	posts []url.Values
+	// shortcuts is each post's X-Dsh-Shortcut, the key that sent it ("" for none).
+	shortcuts []string
 	// slowSave holds the next draft save until the page that sent it has left
 	// (its reload's GET reached the server), at most slowFor, before the host
 	// sees it; saves counts the draft saves the server received.
@@ -126,6 +128,13 @@ func (r *rig) sent() []url.Values {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return append([]url.Values(nil), r.posts...)
+}
+
+// keyed is the X-Dsh-Shortcut of each post, in order.
+func (r *rig) keyed() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]string(nil), r.shortcuts...)
 }
 
 // within polls fact (scenario.Poll) for at most d and reports whether it held.
@@ -310,6 +319,7 @@ func composerPageWith(t *testing.T, store *composer.Store, lexical bool) (*httpt
 			}
 			n.mu.Lock()
 			n.posts = append(n.posts, r.PostForm)
+			n.shortcuts = append(n.shortcuts, r.Header.Get("X-Dsh-Shortcut"))
 			n.mu.Unlock()
 			http.Redirect(w, r, "/sessions/s1", http.StatusSeeOther)
 			return
@@ -479,16 +489,26 @@ func TestComposerIslandInABrowser(t *testing.T) {
 	if rev := p.Get("rev"); rev == "" || rev != strconv.FormatUint(last.Rev, 10) {
 		t.Fatalf("Enter posted rev %q, want the last saved revision %d", rev, last.Rev)
 	}
+	// The send names the key that made it, for shell usage counting (C175).
+	if k := n.keyed(); len(k) != 1 || k[0] != composer.CommandSubmit {
+		t.Fatalf("Enter posted X-Dsh-Shortcut %q, want [%s]", k, composer.CommandSubmit)
+	}
 
-	// ui.keys' own composer.send (Ctrl+Enter) sends too, on the page the send
-	// redirected to.
+	// ui.keys' own composer.send (Ctrl+Enter, pressed as a person does) sends
+	// too, on the page the send redirected to.
 	ready()
-	if _, err := scenario.Eval[bool](b, `document.querySelector('#composer-text').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true, cancelable: true }))`); err != nil {
+	if _, err := scenario.Eval[bool](b, `(document.querySelector('#composer-text').focus(), true)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.PressChord("Ctrl+Enter"); err != nil {
 		t.Fatal(err)
 	}
 	within(t, 15*time.Second+50*time.Millisecond, func() bool { return len(n.sent()) >= 2 })
 	if got := n.sent(); len(got) != 2 || got[1].Get("requestId") != first.RequestID {
 		t.Fatalf("Ctrl+Enter: posts %v, want a second send of the draft", got)
+	}
+	if k := n.keyed(); len(k) != 2 || k[1] != "composer.send" {
+		t.Fatalf("Ctrl+Enter posted X-Dsh-Shortcut %q, want composer.send second", k)
 	}
 	// The send's redirect loads a page; close only once it has.
 	ready()
@@ -945,6 +965,63 @@ func TestUploadRevisionReadThatAnswersLate(t *testing.T) {
 	}
 	if cleared, err := store.Clear(bg, access.OwnerPrincipal(), "s1", got[0].Get("requestId"), d.Rev); err != nil || !cleared {
 		t.Fatalf("clearing the sent draft: %v, %v", cleared, err)
+	}
+	if err := b.WaitVisible(`dsh-composer[data-ready="yes"] textarea`); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Err(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A key's send that waits (C175): Ctrl+Enter pressed while a draft save is
+// still out is held until the save lands, and the post it then makes still
+// names composer.send in X-Dsh-Shortcut, though keys.js has long finished its
+// keydown by then.
+func TestDeferredSendNamesItsShortcut(t *testing.T) {
+	srv, n := composerPage(t, composer.NewMemory())
+	b := scenario.OpenBrowserWithin(t, filepath.Join(t.TempDir(), "profile"), 2*time.Minute)
+	if err := b.Navigate(srv.URL + "/sessions/s1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.WaitVisible(`dsh-composer[data-ready="yes"] textarea`); err != nil {
+		t.Fatal(err)
+	}
+	eval := func(js string) bool {
+		ok, err := scenario.Eval[bool](b, js)
+		return err == nil && ok
+	}
+	n.mu.Lock()
+	n.landed = make(chan struct{})
+	n.gone = make(chan struct{})
+	n.mu.Unlock()
+	n.slowSave.Store(true)
+	before := n.saves.Load()
+	if err := b.SendKeys("#composer-text", "held send"); err != nil {
+		t.Fatal(err)
+	}
+	if !within(t, 15*time.Second, func() bool { return n.saves.Load() != before }) {
+		t.Fatal("no draft save started")
+	}
+	if !eval(`(document.querySelector('#composer-text').focus(), true)`) {
+		t.Fatal("the composer text could not take focus")
+	}
+	if err := b.PressChord("Ctrl+Enter"); err != nil {
+		t.Fatal(err)
+	}
+	if !within(t, 5*time.Second, func() bool { return eval(`!!document.querySelector('dsh-composer').sending`) }) {
+		t.Fatal("Ctrl+Enter did not start a send")
+	}
+	// The send is held on the save: nothing may arrive while it is out.
+	if within(t, 2*time.Second, func() bool { return len(n.sent()) > 0 }) {
+		t.Fatalf("Ctrl+Enter sent %v while the draft save was out, want it held", n.sent())
+	}
+	n.leave()
+	if !within(t, 15*time.Second, func() bool { return len(n.sent()) > 0 }) {
+		t.Fatal("the held send never reached the host")
+	}
+	if got, k := n.sent(), n.keyed(); len(got) != 1 || got[0].Get("text") != "held send" || len(k) != 1 || k[0] != "composer.send" {
+		t.Fatalf("held send posted %v with X-Dsh-Shortcut %q, want the text named composer.send", got, k)
 	}
 	if err := b.WaitVisible(`dsh-composer[data-ready="yes"] textarea`); err != nil {
 		t.Fatal(err)

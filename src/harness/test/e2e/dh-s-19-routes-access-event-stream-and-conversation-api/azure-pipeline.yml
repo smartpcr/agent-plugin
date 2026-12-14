@@ -71,7 +71,7 @@ jobs:
       - checkout: self
       - task: GoTool@0
         inputs:
-          version: "1.27.4"
+          version: "1.27.5"
       - bash: |
           set -o pipefail
           log="$(Build.ArtifactStagingDirectory)/dh-s-19-access-rule.txt"
@@ -108,7 +108,7 @@ jobs:
       - checkout: self
       - task: GoTool@0
         inputs:
-          version: "1.27.4"
+          version: "1.27.5"
       - bash: |
           set -o pipefail
           log="$(Build.ArtifactStagingDirectory)/dh-s-19-streamframe-notice.txt"
@@ -144,7 +144,7 @@ jobs:
       - checkout: self
       - task: GoTool@0
         inputs:
-          version: "1.27.4"
+          version: "1.27.5"
       - bash: |
           set -o pipefail
           log="$(Build.ArtifactStagingDirectory)/dh-s-19-host-dirbrowse.txt"
@@ -180,7 +180,7 @@ jobs:
       - checkout: self
       - task: GoTool@0
         inputs:
-          version: "1.27.4"
+          version: "1.27.5"
       - bash: |
           set -o pipefail
           log="$(Build.ArtifactStagingDirectory)/dh-s-19-route-pipeline.txt"
@@ -216,7 +216,7 @@ jobs:
       - checkout: self
       - task: GoTool@0
         inputs:
-          version: "1.27.4"
+          version: "1.27.5"
       - bash: |
           set -o pipefail
           log="$(Build.ArtifactStagingDirectory)/dh-s-19-access-decisions.txt"
@@ -252,7 +252,7 @@ jobs:
       - checkout: self
       - task: GoTool@0
         inputs:
-          version: "1.27.4"
+          version: "1.27.5"
       - bash: |
           set -o pipefail
           log="$(Build.ArtifactStagingDirectory)/dh-s-19-workspace-archive.txt"
@@ -288,7 +288,7 @@ jobs:
       - checkout: self
       - task: GoTool@0
         inputs:
-          version: "1.27.4"
+          version: "1.27.5"
       - bash: |
           set -o pipefail
           log="$(Build.ArtifactStagingDirectory)/dh-s-19-stream-hub.txt"
@@ -324,7 +324,7 @@ jobs:
       - checkout: self
       - task: GoTool@0
         inputs:
-          version: "1.27.4"
+          version: "1.27.5"
       - bash: |
           set -o pipefail
           log="$(Build.ArtifactStagingDirectory)/dh-s-19-conversation-commands.txt"
@@ -360,7 +360,7 @@ jobs:
       - checkout: self
       - task: GoTool@0
         inputs:
-          version: "1.27.4"
+          version: "1.27.5"
       - bash: |
           set -o pipefail
           log="$(Build.ArtifactStagingDirectory)/dh-s-19-stream-resume.txt"
@@ -396,7 +396,7 @@ jobs:
       - checkout: self
       - task: GoTool@0
         inputs:
-          version: "1.27.4"
+          version: "1.27.5"
       - bash: |
           set -o pipefail
           log="$(Build.ArtifactStagingDirectory)/dh-s-19-session-routes.txt"
@@ -432,7 +432,7 @@ jobs:
       - checkout: self
       - task: GoTool@0
         inputs:
-          version: "1.27.4"
+          version: "1.27.5"
       - bash: |
           set -o pipefail
           log="$(Build.ArtifactStagingDirectory)/dh-s-19-guarded-shared-state.txt"
@@ -468,7 +468,7 @@ jobs:
       - checkout: self
       - task: GoTool@0
         inputs:
-          version: "1.27.4"
+          version: "1.27.5"
       - bash: |
           set -o pipefail
           log="$(Build.ArtifactStagingDirectory)/dh-s-19-manual-checks-record.txt"
@@ -506,7 +506,7 @@ jobs:
       - checkout: self
       - task: GoTool@0
         inputs:
-          version: "1.27.4"
+          version: "1.27.5"
       - bash: |
           for n in DSH_SCENARIO_STORAGE1_LAYER DSH_SCENARIO_STORAGE1_LONG_PROMPT DSH_SCENARIO_STORAGE1_LIST DSH_SCENARIO_WEB_ARGS \
                    DSH_SCENARIO_CLAUDE_CODE_MODEL DSH_SCENARIO_PREFLIGHT_LAYER DSH_SCENARIO_PREFLIGHT_PROMPT; do

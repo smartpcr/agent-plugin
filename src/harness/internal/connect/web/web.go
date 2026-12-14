@@ -14,8 +14,29 @@ import (
 	"context"
 	"net/netip"
 
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 )
+
+// Log is the session log of the step a call serves: a provider that sends an
+// auxiliary request appends its log-only record there before sending
+// (DH-D-CONNECT-11).
+type Log interface {
+	Append(ctx context.Context, d event.Draft) (event.Receipt, error)
+}
+
+type logKey struct{}
+
+// WithLog is ctx carrying the step's session log l.
+func WithLog(ctx context.Context, l Log) context.Context {
+	return context.WithValue(ctx, logKey{}, l)
+}
+
+// LogOf is the session log ctx carries; false for none.
+func LogOf(ctx context.Context) (Log, bool) {
+	l, ok := ctx.Value(logKey{}).(Log)
+	return l, ok && l != nil
+}
 
 // Credential is the credential the step a call serves ran under, as its logged
 // request header names it: the kind, the secret reference and the origin, never
@@ -80,6 +101,9 @@ type Availability struct {
 	Provider string      `json:"provider,omitempty"`
 	Reason   herr.Reason `json:"reason,omitempty"`
 	Detail   string      `json:"detail,omitempty"`
+	// Warning is a usable provider's standing warning, such as a run of
+	// answers without sources.
+	Warning string `json:"warning,omitempty"`
 }
 
 // SearchRequest is one query of a web_search call.
@@ -115,6 +139,13 @@ type SearchResult struct {
 	Sources  []Source `json:"sources"`
 	// Controls lists each control the request set, applied or ignored.
 	Controls map[Control]ControlState `json:"controls,omitempty"`
+	// Unsourced marks an answer that arrived with no structured source: Sources
+	// is empty and Answer holds its text, which must not be cited
+	// (UP-DEBT-found.Q3.8). No source is ever parsed from that text.
+	Unsourced bool   `json:"unsourced,omitempty"`
+	Answer    string `json:"answer,omitempty"`
+	// Warning is set while the provider is in a run of unsourced answers.
+	Warning string `json:"warning,omitempty"`
 }
 
 // FetchRequest is one web_fetch call.

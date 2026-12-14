@@ -320,17 +320,16 @@ func answerOf(id human.ID, q protocol.Question, choices []string, r protocol.Que
 	return human.Answer{}, invalidAnswer("question %q: want one selected option or custom text", id)
 }
 
-// bind routes root a's interactions to the sdk channel for as long as a lives;
-// a no-op on a host with no interaction registry.
+// bind routes root a's interactions to the sdk channel for as long as a lives
+// (a no-op on a host with no interaction registry) and offers it the
+// connection's client tools (clienttools.go).
 func (c *Conn) bind(a agent.Agent) error {
-	reg := c.s.o.Interactions
-	if reg == nil {
-		return nil
+	if reg := c.s.o.Interactions; reg != nil {
+		if _, err := reg.Bind(a.Scope(), a.Ref(), human.Binding{Channel: ChannelSDK}); err != nil {
+			return fmt.Errorf("sdkserver: bind session %q to the sdk channel: %w", a.Ref().Session, err)
+		}
 	}
-	if _, err := reg.Bind(a.Scope(), a.Ref(), human.Binding{Channel: ChannelSDK}); err != nil {
-		return fmt.Errorf("sdkserver: bind session %q to the sdk channel: %w", a.Ref().Session, err)
-	}
-	return nil
+	return c.offerTools(a)
 }
 
 // bindSubagent is the agent.Created listener: a subagent whose creator's root an

@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"net/url"
 	"strings"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
@@ -284,7 +286,16 @@ const (
 	// provider id and the stable application id it reports (a bundle id, an
 	// executable path), split at the first colon. A process id is never one.
 	SubjectApplication SubjectKind = "application"
+	// SubjectWebsite is one website, for browser use only (DH-ADR-33): Name is
+	// its exact origin, "<scheme>://<host>[:<port>]" with scheme http or https.
+	// The pipeline maps it only for a browser tool (a name starting with
+	// BrowserToolPrefix), so no other tool can ask for or spend a website grant.
+	SubjectWebsite SubjectKind = "website"
 )
+
+// BrowserToolPrefix starts the name of every browser-use tool, the only tools
+// whose subject may be a website (DH-ADR-33).
+const BrowserToolPrefix = "browser_"
 
 // Subject is what a call needs, as a policy names it from the call's validated
 // arguments (DH-D-TOOLS-2 stage 2): a kind, a name and a label. The approval
@@ -309,8 +320,40 @@ func (s Subject) Valid() bool {
 	case SubjectApplication:
 		p, a, ok := strings.Cut(s.Name, ":")
 		return ok && p != "" && a != ""
+	case SubjectWebsite:
+		o, err := WebOrigin(s.Name)
+		return err == nil && o == s.Name
 	}
 	return false
+}
+
+// WebOrigin is raw's web origin in canonical form: the scheme and host lower-cased,
+// a default port (80 for http, 443 for https) dropped, and no user, path, query
+// or fragment. Only http and https URLs have one.
+func WebOrigin(raw string) (string, error) {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "", err
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return "", fmt.Errorf("%q is not an http or https URL", raw)
+	}
+	host := strings.ToLower(u.Hostname())
+	if host == "" || u.Opaque != "" {
+		return "", fmt.Errorf("%q names no host", raw)
+	}
+	port := u.Port()
+	if (scheme == "http" && port == "80") || (scheme == "https" && port == "443") {
+		port = ""
+	}
+	if strings.Contains(host, ":") {
+		host = "[" + host + "]"
+	}
+	if port != "" {
+		host += ":" + port
+	}
+	return scheme + "://" + host, nil
 }
 
 // Allow lets the call go on to the guards.

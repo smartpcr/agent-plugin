@@ -17,7 +17,62 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   registers them with `m5SharedSteps(sc, w)`: `a temporary dsh home`, `the dsh home has the user layer:`
   (a doc string), `the dsh binary is built`, `the dsh binary is built with tags "<tags>"`, `dsh is started
   with "<args>"`, `dsh exits with code <n>` and `dsh is killed`.
-- `testdata/` holds the suites' fixtures; it starts empty.
+- `m5_entry_and_gate_scaffolding_main_catalogue_and_persisted_notes_repair.feature` and its `_test.go`
+  (Stage 1.4) check PR #680's head, its final evidence commit and the committed lane records under
+  `docs/stories/harness-DSH-M1/evidence/runs/` in temporary `git worktree`s. Steps print each command
+  they run. A missing service (`gh`, the WSL distribution) fails with `fail (preflight: <service>)`. A
+  command that may outlast the suite's deadline (the `--through staticcheck` gate run and the gate
+  module's two Windows test runs) runs live when the deadline allows, else replays the sha256-sealed
+  record of a live run of that exact command on that exact commit in `testdata/m5cn/`. A run with
+  `M5CN_RECORD=1` and `-timeout 140m` writes those records; the scenario's trace says which it used.
+  Each scenario passes only when its trace names every feature step in order, each `-> done.`.
+- `m5_entry_and_gate_scaffolding_m5_architecture_rules_and_default_off_composition.feature` (Stage 1.3,
+  C242 rules) runs on four step files:
+  - `_test.go`: rules 4 and 7, the composed-profile goldens and the default build's `go list -deps`.
+  - `_surface_test.go`: the `tools/harness-gate/surface` reader, through a probe that exists only as a
+    `go build -overlay` file in that module, rules 5, 6, 9 and 10, and the built `archcheck` on its
+    committed `testdata/`. It also mirrors the modules gate's `archRulesStep` for all five
+    `archtest.BuildTags`: `go list`, the reader, `TestRouteSurface` and `archcheck`. The merged routes
+    and access table it checks come from `archcheck` itself: a second build adds an overlay-only file
+    to its package that prints the surface `readSurface` returns. That pass takes about 7 minutes, so
+    give the suite `-timeout 60m`.
+  - `_live_test.go`: `bootLive` of `internal/testkit/archcheck`, reimplemented on the suite's process
+    with the probe and `host.archcheck.fixture`, under short temporary directories that it restores.
+  - `_lanes_test.go`: the lane records added by the stage's squash commit. It fetches the PR head
+    (`refs/pull/<n>/head`) when the clone lacks it, and requires the commit there that adds the records
+    to add exactly them and their runs' three sealed `lanerun` logs. The logs are named with their
+    gate records' stamps, except for the WSL pair that P-55 (2) admits. A Windows exit 1 passes only
+    for the one record P-55 (1) admits. The P-54 scenario reads that record's sealed `p54-*` record
+    and the plan's recorded answer. It then reads the stage PR's description through
+    `gh pr view <n> --json body`, which needs an authenticated `gh`, and checks its
+    *Accepted failures (P-54)* block.
+  A failure in any of these steps fails its scenario; none of them skips.
+- `browser_use_computer_use_and_voice_browser_mcp_swap.feature` and its `_test.go` (Stage 6.3,
+  `x.browser.mcp`) build `testkit/stubmcp` (`service:stub-mcp`) and run it as the playwright recipe's
+  server, one stdio child per session, over the stubmcp fixture site on a loopback listener. They run the
+  browser conformance suite on that provider, and check that the guard proxy refuses an origin the
+  sharing gate (through `browsermcp.GatePermits`) gives no web-fetch grant before that origin's server
+  receives a request. Each scenario passes only when its trace names every feature step in order, each
+  `-> done.`.
+- `browser_use_computer_use_and_voice_cua_computer_use_adapter.feature` and its `_test.go` (Stage 6.4,
+  `x.computer.mcp`, DH-T-XCUA-1 and DH-T-XCUA-2) build `testkit/stubmcp` (`service:stub-mcp`) and run it
+  over stdio as the cua-driver recipe's server, the driver entry of a private fleet, under a fixture's
+  trusted launch plan. They register the `computermcp` adapter in the real `computer.service` seam and
+  then `computermcp.Attach` it, in the order `x.computer.mcp` uses. The model's calls run through the
+  real tool pipeline (`session.scope`, `tools/core`) with `computer.tools`, the approval service and its
+  session grant table, answered by a scripted person on the `tui` channel. The desktop lease's lock file
+  lives under a temporary `XDG_RUNTIME_DIR` (`LOCALAPPDATA` on Windows), so the suite never contends with
+  another `dsh` process of the user. The stub's `-computer-omit` flag (added by this stage) drops recipe
+  tools or arguments, to check a driver that lacks a capability. Each scenario passes only when its trace
+  names every feature step in order, each `-> done.`.
+- `later_framework_pieces_and_small_tools_string_replace_editor_recall_mentions_and_quarantine.feature`
+  and its `_test.go` (Stage 2.2) run `str_replace_editor` and `history_read` through the real tool
+  pipeline (`session.scope`, `tools/core`) on a `t.TempDir()` workspace (`service:tempfs`) and a
+  `testkit/temphome` SQLite store with the builtin stored views (`service:sqlite-embedded`). They list
+  `@` mentions through the session routes' `completions/mention` over that store's FTS5 index, and
+  resolve a deleted image through `attachments/quarantine` from two concurrent readers. Each scenario
+  passes only when its trace names every feature step in order, each `-> done.`.
+- `testdata/` holds the suites' fixtures.
 
 Each later stage adds its `<feature>.feature` and `<feature>_test.go` pair here. No other file declares a
 `TestMain`. The scenarios a suite exercises against real external programs are the indexed `DH-E-*`

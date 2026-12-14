@@ -349,6 +349,7 @@ func (r *Routes) serve(w http.ResponseWriter, req *http.Request, e *entry) {
 		}
 	}
 	r.reply(w, req, e, resp, rq)
+	r.countShortcut(req, rq, resp)
 }
 
 // admit runs the forgery check, the access decision and the form decode; a non-nil
@@ -854,16 +855,21 @@ func (r *Routes) reply(w http.ResponseWriter, req *http.Request, e *entry, resp 
 			h.Set("Content-Length", strconv.Itoa(len(body)))
 		}
 		w.WriteHeader(http.StatusOK)
+		delivered := true
 		if d == nil && v.then == nil {
-			_, _ = io.WriteString(w, body)
+			_, err := io.WriteString(w, body)
+			delivered = err == nil
 		} else {
-			ok := deliver(w, body)
-			if ok {
+			delivered = deliver(w, body)
+			if delivered {
 				d.run()
 			}
 			if v.then != nil {
-				v.then(ok)
+				v.then(delivered)
 			}
+		}
+		if delivered {
+			r.countPage(rq, e)
 		}
 	case noContent:
 		for _, c := range v.cookies {

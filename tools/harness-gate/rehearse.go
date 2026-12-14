@@ -20,6 +20,8 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+
+	"github.com/smartpcr/agent-plugin/tools/harness-gate/variants"
 )
 
 // Artifact is one binary of the release rehearsal and what it embeds.
@@ -386,6 +388,9 @@ func verifyArchive(archive, want, goos, goarch, out string) (Artifact, error) {
 	}
 	if tags := a.Settings["-tags"]; slices.Contains(strings.Split(tags, ","), TestOnlyTag) {
 		return a, fmt.Errorf("%s: built with the %s tag (-tags=%s), which no release carries", exe, TestOnlyTag, tags)
+	}
+	if cloud := variants.CloudTagsIn(a.Settings["-tags"]); len(cloud) > 0 {
+		return a, fmt.Errorf("%s: built with the cloud tag %s (-tags=%s); every release variant stays untagged (D-M5-3)", exe, strings.Join(cloud, ","), a.Settings["-tags"])
 	}
 	return a, nil
 }

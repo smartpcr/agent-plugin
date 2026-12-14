@@ -1,0 +1,19 @@
+commit: cdea0eca20cfa85738432a62d8b4278aa9cda19d
+lane record: win-cdea0ec-20261211T0811Z.txt
+attempt: 1
+package: github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp
+seed: 1796982493880497900
+base: -
+lanerun: lock C:\ProgramData\dsh-lanes\lanes.lock
+lanerun: acquired after 0.0 s
+lanerun: command go -C E:\work\lanes\dhs14m5-diag-cdea0ec-head\src\harness test -tags= -race -shuffle=1796982493880497900 -count=1 -timeout 30m0s ./internal/connect/mcp
+lanerun: hold 45m0s
+lanerun: exit 0
+command: GOWORK=off go -C E:\work\lanes\dhs14m5-diag-cdea0ec-head\src\harness test -tags= -race -shuffle=1796982493880497900 -count=1 -timeout 30m0s ./internal/connect/mcp
+started: 2026-12-11T20:30:02Z
+--- output ---
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp	26.704s
+--- end of output ---
+exit: 0
+elapsed: 37.243
+sha256: 830662b17d28622b23adce7c8200b239067287dce7a4b935c96dad36cea2809e

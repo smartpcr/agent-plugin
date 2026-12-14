@@ -197,8 +197,14 @@ type Spec[In, Out any] struct {
 	Effects []Effect
 	// HostsScripts says the body starts scripts that may call tools back through
 	// the tool endpoint, with the environment of Run.ScriptEnv; such a call runs
-	// alone in its batch. Only HostsCall is built (M4-C-8).
+	// alone in its batch. HostsJob also lets the call hand its token to a
+	// registered job (Run.HandOverScriptEnv, DH-ADR-29).
 	HostsScripts ScriptHosting
+	// NullIsAbsent treats a root argument given as JSON null as omitted
+	// (DH-LIB-ZOD-R13): models trained on a tool's upstream schema send null
+	// placeholders for the parameters a command does not use. Every value that
+	// is present is still validated.
+	NullIsAbsent bool
 }
 
 // NoDeadline, as a declaration's Timeout, opts the tool out of the call budget
@@ -394,6 +400,9 @@ func Define[In, Out any](spec Spec[In, Out]) *Declaration {
 		return d
 	}
 	d.decode = func(args json.RawMessage) (any, error) {
+		if spec.NullIsAbsent {
+			args = dropNulls(args)
+		}
 		var v In
 		if is := d.input.Decode(args, &v); len(is) > 0 {
 			return nil, &Error{Code: CodeInvalidArguments, Tool: d.name, Issues: issueStrings(is)}
@@ -409,6 +418,9 @@ func Define[In, Out any](spec Spec[In, Out]) *Declaration {
 	}
 	if spec.Overlap != nil {
 		d.classify = func(args json.RawMessage) Overlap {
+			if spec.NullIsAbsent {
+				args = dropNulls(args)
+			}
 			var v In
 			if is := d.input.Decode(args, &v); len(is) > 0 {
 				return Exclusive
@@ -418,6 +430,30 @@ func Define[In, Out any](spec Spec[In, Out]) *Declaration {
 	}
 	compiled.Store(d.name, true)
 	return d
+}
+
+// dropNulls returns args without the root keys whose value is JSON null; args
+// that are not a JSON object, or hold no null, are returned as they are.
+func dropNulls(args json.RawMessage) json.RawMessage {
+	var obj map[string]json.RawMessage
+	if json.Unmarshal(args, &obj) != nil || obj == nil {
+		return args
+	}
+	dropped := false
+	for k, v := range obj {
+		if string(bytes.TrimSpace(v)) == "null" {
+			delete(obj, k)
+			dropped = true
+		}
+	}
+	if !dropped {
+		return args
+	}
+	out, err := json.Marshal(obj)
+	if err != nil {
+		return args
+	}
+	return out
 }
 
 // Dynamic derives a declaration for a tool whose schema arrives at run time. Its
@@ -519,9 +555,9 @@ func (d *Declaration) checkBase() []string {
 		issues = append(issues, fmt.Sprintf("the grace of %s is above the most a turn waits, %s", d.grace, MaxGrace))
 	}
 	switch d.hosts {
-	case HostsNone, HostsCall:
+	case HostsNone, HostsCall, HostsJob:
 	default:
-		issues = append(issues, fmt.Sprintf("hostsScripts %q is not \"\" or call: a token that outlives its call is not built (M4-C-8)", d.hosts))
+		issues = append(issues, fmt.Sprintf("hostsScripts %q is not \"\", call or job", d.hosts))
 	}
 	return issues
 }

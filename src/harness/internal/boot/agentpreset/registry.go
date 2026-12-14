@@ -547,6 +547,67 @@ func (r *Registry) Revisions() []RevisionStatus {
 	return out
 }
 
+// MountedChild is one enabled child a live revision mounted on its nested loader:
+// the declaration id and revision number, whether that revision is retired (an
+// edit or removal replaced it, and a lease still holds it), the child's key there
+// (its entry id in the layer "preset:<Preset>"), its component and its fiber's
+// state, never Disposed: Pending while it waits for a service, Loading, Active,
+// Failed or Unloading.
+type MountedChild struct {
+	Preset    string
+	Revision  int
+	Retired   bool
+	Key       string
+	Component string
+	State     cordis.FiberState
+}
+
+// Layer is the label of the nested loader's layer that supplied the child.
+func (c MountedChild) Layer() string { return "preset:" + c.Preset }
+
+// ID is the child's tree id, unique across revisions: "preset:<id>#<n>/<key>".
+func (c MountedChild) ID() string {
+	return c.Layer() + "#" + strconv.Itoa(c.Revision) + "/" + c.Key
+}
+
+// Mounted is every enabled child of every live revision that mounted, current and
+// retired alike, by declaration id, then revision, then key. A retired revision is
+// listed until its last lease releases it. It only reads: no revision is built,
+// leased or closed.
+func (r *Registry) Mounted() []MountedChild {
+	r.mu.Lock()
+	type live struct {
+		rev     *revision
+		retired bool
+	}
+	var revs []live
+	for _, rev := range r.revs {
+		if !rev.closed && rev.nested != nil {
+			revs = append(revs, live{rev, rev.retired})
+		}
+	}
+	r.mu.Unlock()
+	slices.SortFunc(revs, func(a, b live) int {
+		return cmp.Or(strings.Compare(a.rev.info.ID, b.rev.info.ID), cmp.Compare(a.rev.info.Revision, b.rev.info.Revision))
+	})
+	var out []MountedChild
+	for _, l := range revs {
+		for _, k := range l.rev.live {
+			f := l.rev.fiber(k)
+			if f == nil {
+				continue
+			}
+			st := f.State()
+			if st == cordis.Disposed {
+				continue
+			}
+			out = append(out, MountedChild{Preset: l.rev.info.ID, Revision: l.rev.info.Revision, Retired: l.retired,
+				Key: k, Component: l.rev.children[k].Component, State: st})
+		}
+	}
+	return out
+}
+
 // Default is the saved choice while it names a declaration, else Config.Default.
 func (r *Registry) Default() string {
 	r.mu.Lock()

@@ -4,7 +4,7 @@
 // replace points chromedp at the local stub so nothing is downloaded.
 module github.com/smartpcr/agent-plugin/src/harness
 
-go 1.27.4
+go 1.27.5
 
 require github.com/chromedp/chromedp v0.24.0
 

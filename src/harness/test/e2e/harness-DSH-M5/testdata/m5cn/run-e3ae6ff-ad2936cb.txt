@@ -1,0 +1,154 @@
+m5cn run record
+commit: e3ae6ff84ab89a25f981203a41142dd75599c60b
+command: GOWORK=off go -C tools/harness-gate test -count=1 -timeout 30m ./...
+resolved: GOWORK=off go -C tools/harness-gate test -count=1 -timeout 30m ./...
+host: windows/amd64
+go: go version go1.27.5 windows/amd64
+worktree: clean before the run
+started: 2026-12-13T07:25:39Z
+elapsed: 1804.7
+exit: 1
+--- output ---
+panic: test timed out after 30m0s
+	running tests:
+		TestRepositoryPassesEveryGate (28m26s)
+
+goroutine 252 [running]:
+testing.(*M).startAlarm.func1()
+	C:/Users/xiaodoli.REDMOND/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.27.5.windows-amd64/src/testing/testing.go:2961 +0x34a
+created by time.goFunc
+	C:/Users/xiaodoli.REDMOND/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.27.5.windows-amd64/src/time/sleep.go:182 +0x2d
+
+goroutine 1 [chan receive, 28 minutes]:
+testing.(*T).Run(0x14f8db67dc00, {0x7ff6b3303a60?, 0x14f8db925a70?}, 0x7ff6b3b2e690)
+	C:/Users/xiaodoli.REDMOND/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.27.5.windows-amd64/src/testing/testing.go:2268 +0x4d2
+testing.runTests.func1(0x14f8db67dc00)
+	C:/Users/xiaodoli.REDMOND/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.27.5.windows-amd64/src/testing/testing.go:2744 +0x37
+testing.tRunner(0x14f8db67dc00, 0x14f8db925b90)
+	C:/Users/xiaodoli.REDMOND/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.27.5.windows-amd64/src/testing/testing.go:2195 +0xc3
+testing.runTests({0x7ff6b3328e0a, 0x33}, {0x7ff6b3328e0a, 0x33}, 0x14f8db684738, {0x7ff6b3bb8ad8, 0x120, 0x120}, {0xc2bfb1bff9b7b5a4, 0x1a318bc566d, ...})
+	C:/Users/xiaodoli.REDMOND/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.27.5.windows-amd64/src/testing/testing.go:2742 +0x505
+testing.(*M).Run(0x14f8db9fac80)
+	C:/Users/xiaodoli.REDMOND/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.27.5.windows-amd64/src/testing/testing.go:2602 +0x6af
+github.com/smartpcr/agent-plugin/tools/harness-gate.TestMain(0x7ff6b3c06b20?)
+	C:/Users/XIAODO~1.RED/AppData/Local/Temp/m5cn3663021945/w/tools/harness-gate/gates_test.go:30 +0x13
+main.main()
+	_testmain.go:622 +0xa5
+
+goroutine 250 [syscall, 16 minutes]:
+syscall.syscalln(0x0?, 0x0?, {0x14f8dba29a40?, 0x7ff6b2a139d7?, 0x0?})
+	C:/Users/xiaodoli.REDMOND/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.27.5.windows-amd64/src/runtime/syscall_windows.go:427 +0x48
+syscall.SyscallN(0x1e?, {0x14f8dba29a40?, 0x1e?, 0x14f8db93af08?})
+	C:/Users/xiaodoli.REDMOND/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.27.5.windows-amd64/src/syscall/dll_windows.go:99 +0x1e
+syscall.readFile(0x474, {0x14f8dbd05374?, 0xc8c, 0x7ff6b2a6a0ff?}, 0x7ff6b39e9c70?, 0x7ff6b39e9c70?)
+	C:/Users/xiaodoli.REDMOND/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.27.5.windows-amd64/src/syscall/zsyscall_windows.go:1030 +0xb9
+syscall.ReadFile(...)
+	C:/Users/xiaodoli.REDMOND/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.27.5.windows-amd64/src/syscall/syscall_windows.go:510
+internal/poll.(*FD).Read.func1(0x7ff6b3b9f5c0?)
+	C:/Users/xiaodoli.REDMOND/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.27.5.windows-amd64/src/internal/poll/fd_windows.go:619 +0x4a
+internal/poll.(*FD).execIO(0x14f8dbb2cfc0, 0x72, 0x14f8dba29c90, {0x14f8dba29c60, 0x1, 0x2000?})
+	C:/Users/xiaodoli.REDMOND/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.27.5.windows-amd64/src/internal/poll/fd_windows.go:303 +0x1ed
+internal/poll.(*FD).Read(0x14f8dbb2cfc0, {0x14f8dbd05374, 0xc8c, 0xc8c})
+	C:/Users/xiaodoli.REDMOND/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.27.5.windows-amd64/src/internal/poll/fd_windows.go:618 +0x2e9
+os.(*File).read(...)
+	C:/Users/xiaodoli.REDMOND/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.27.5.windows-amd64/src/os/file_posix.go:30
+os.(*File).Read(0x14f8db7825c8, {0x14f8dbd05374?, 0x14f8dba29d88?, 0xe02?})
+	C:/Users/xiaodoli.REDMOND/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.27.5.windows-amd64/src/os/file.go:144 +0x4f
+bytes.(*Buffer).ReadFrom(0x14f8dbc569c0, {0x7ff6b3b24280, 0x14f8db7825c8})
+	C:/Users/xiaodoli.REDMOND/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.27.5.windows-amd64/src/bytes/buffer.go:229 +0x98
+io.copyBuffer({0x7ff6b3b24400, 0x14f8dbc569c0}, {0x7ff6b3b24280, 0x14f8db7825c8}, {0x0, 0x0, 0x0})
+	C:/Users/xiaodoli.REDMOND/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.27.5.windows-amd64/src/io/io.go:415 +0x151
+io.Copy(...)
+	C:/Users/xiaodoli.REDMOND/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.27.5.windows-amd64/src/io/io.go:388
+os.genericWriteTo(0x0?, {0x7ff6b3b24400?, 0x14f8dbc569c0?})
+	C:/Users/xiaodoli.REDMOND/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.27.5.windows-amd64/src/os/file.go:295 +0x35
+os.(*File).WriteTo(0x7ff6b3b93e80?, {0x7ff6b3b24400?, 0x14f8dbc569c0?})
+	C:/Users/xiaodoli.REDMOND/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.27.5.windows-amd64/src/os/file.go:273 +0x49
+io.copyBuffer({0x7ff6b3b24400, 0x14f8dbc569c0}, {0x7ff6b3b24340, 0x14f8db7825c8}, {0x0, 0x0, 0x0})
+	C:/Users/xiaodoli.REDMOND/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.27.5.windows-amd64/src/io/io.go:411 +0x9d
+io.Copy(...)
+	C:/Users/xiaodoli.REDMOND/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.27.5.windows-amd64/src/io/io.go:388
+os/exec.(*Cmd).writerDescriptor.func1()
+	C:/Users/xiaodoli.REDMOND/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.27.5.windows-amd64/src/os/exec/exec.go:613 +0x34
+os/exec.(*Cmd).Start.func2(0x7ff6b3b2e580?)
+	C:/Users/xiaodoli.REDMOND/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.27.5.windows-amd64/src/os/exec/exec.go:768 +0x2c
+created by os/exec.(*Cmd).Start in goroutine 249
+	C:/Users/xiaodoli.REDMOND/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.27.5.windows-amd64/src/os/exec/exec.go:767 +0x9b7
+
+goroutine 249 [syscall, 28 minutes]:
+syscall.syscalln(0x0?, 0x0?, {0x14f8db6d3c78?, 0x14f8dbc56990?, 0x0?})
+	C:/Users/xiaodoli.REDMOND/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.27.5.windows-amd64/src/runtime/syscall_windows.go:427 +0x48
+syscall.SyscallN(0x14f8dbc2bc88?, {0x14f8db6d3c78?, 0x1000000000000?, 0x55?})
+	C:/Users/xiaodoli.REDMOND/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.27.5.windows-amd64/src/syscall/dll_windows.go:99 +0x1e
+syscall.WaitForSingleObject(0x33c, 0xffffffff)
+	C:/Users/xiaodoli.REDMOND/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.27.5.windows-amd64/src/syscall/zsyscall_windows.go:1159 +0x69
+os.(*Process).wait(0x14f8dbb8e240)
+	C:/Users/xiaodoli.REDMOND/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.27.5.windows-amd64/src/os/exec_windows.go:28 +0x89
+os.(*Process).Wait(...)
+	C:/Users/xiaodoli.REDMOND/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.27.5.windows-amd64/src/os/exec.go:347
+os/exec.(*Cmd).Wait(0x14f8dbb33520)
+	C:/Users/xiaodoli.REDMOND/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.27.5.windows-amd64/src/os/exec/exec.go:944 +0x45
+os/exec.(*Cmd).Run(0x14f8dbb33520)
+	C:/Users/xiaodoli.REDMOND/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.27.5.windows-amd64/src/os/exec/exec.go:643 +0x2d
+github.com/smartpcr/agent-plugin/tools/harness-gate.runGate(0x14f8dbaaf800, {0x14f8dbbc8ab0, 0x5})
+	C:/Users/XIAODO~1.RED/AppData/Local/Temp/m5cn3663021945/w/tools/harness-gate/gates_test.go:97 +0x155
+github.com/smartpcr/agent-plugin/tools/harness-gate.TestRepositoryPassesEveryGate(0x14f8dbaaf800)
+	C:/Users/XIAODO~1.RED/AppData/Local/Temp/m5cn3663021945/w/tools/harness-gate/gates_test.go:575 +0x78
+testing.tRunner(0x14f8dbaaf800, 0x7ff6b3b2e690)
+	C:/Users/xiaodoli.REDMOND/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.27.5.windows-amd64/src/testing/testing.go:2195 +0xc3
+created by testing.(*T).Run in goroutine 1
+	C:/Users/xiaodoli.REDMOND/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.27.5.windows-amd64/src/testing/testing.go:2260 +0x4b4
+
+goroutine 251 [syscall, 28 minutes]:
+syscall.syscalln(0x0?, 0x0?, {0x14f8dbc2ba40?, 0x7ff6b29aecd4?, 0x0?})
+	C:/Users/xiaodoli.REDMOND/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.27.5.windows-amd64/src/runtime/syscall_windows.go:427 +0x48
+syscall.SyscallN(0x206cc2e1b28?, {0x14f8dbc2ba40?, 0x7ff6b2a21d69?, 0x7ff6b29a771c?})
+	C:/Users/xiaodoli.REDMOND/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.27.5.windows-amd64/src/syscall/dll_windows.go:99 +0x1e
+syscall.readFile(0x5c4, {0x14f8dbc84000?, 0x200, 0x1d?}, 0x0?, 0x1d?)
+	C:/Users/xiaodoli.REDMOND/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.27.5.windows-amd64/src/syscall/zsyscall_windows.go:1030 +0xb9
+syscall.ReadFile(...)
+	C:/Users/xiaodoli.REDMOND/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.27.5.windows-amd64/src/syscall/syscall_windows.go:510
+internal/poll.(*FD).Read.func1(0x7ff6b3b9f5c0?)
+	C:/Users/xiaodoli.REDMOND/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.27.5.windows-amd64/src/internal/poll/fd_windows.go:619 +0x4a
+internal/poll.(*FD).execIO(0x14f8dbb2d140, 0x72, 0x14f8dbc2bc90, {0x14f8dbc2bc60, 0x1, 0x200?})
+	C:/Users/xiaodoli.REDMOND/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.27.5.windows-amd64/src/internal/poll/fd_windows.go:303 +0x1ed
+internal/poll.(*FD).Read(0x14f8dbb2d140, {0x14f8dbc84000, 0x200, 0x200})
+	C:/Users/xiaodoli.REDMOND/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.27.5.windows-amd64/src/internal/poll/fd_windows.go:618 +0x2e9
+os.(*File).read(...)
+	C:/Users/xiaodoli.REDMOND/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.27.5.windows-amd64/src/os/file_posix.go:30
+os.(*File).Read(0x14f8db7825e0, {0x14f8dbc84000?, 0x14f8db6b8600?, 0x0?})
+	C:/Users/xiaodoli.REDMOND/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.27.5.windows-amd64/src/os/file.go:144 +0x4f
+bytes.(*Buffer).ReadFrom(0x14f8dbc569f0, {0x7ff6b3b24280, 0x14f8db7825e0})
+	C:/Users/xiaodoli.REDMOND/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.27.5.windows-amd64/src/bytes/buffer.go:229 +0x98
+io.copyBuffer({0x7ff6b3b24400, 0x14f8dbc569f0}, {0x7ff6b3b24280, 0x14f8db7825e0}, {0x0, 0x0, 0x0})
+	C:/Users/xiaodoli.REDMOND/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.27.5.windows-amd64/src/io/io.go:415 +0x151
+io.Copy(...)
+	C:/Users/xiaodoli.REDMOND/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.27.5.windows-amd64/src/io/io.go:388
+os.genericWriteTo(0x7ff6b3163c78?, {0x7ff6b3b24400?, 0x14f8dbc569f0?})
+	C:/Users/xiaodoli.REDMOND/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.27.5.windows-amd64/src/os/file.go:295 +0x35
+os.(*File).WriteTo(0x7ff6b3b93e80?, {0x7ff6b3b24400?, 0x14f8dbc569f0?})
+	C:/Users/xiaodoli.REDMOND/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.27.5.windows-amd64/src/os/file.go:273 +0x49
+io.copyBuffer({0x7ff6b3b24400, 0x14f8dbc569f0}, {0x7ff6b3b24340, 0x14f8db7825e0}, {0x0, 0x0, 0x0})
+	C:/Users/xiaodoli.REDMOND/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.27.5.windows-amd64/src/io/io.go:411 +0x9d
+io.Copy(...)
+	C:/Users/xiaodoli.REDMOND/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.27.5.windows-amd64/src/io/io.go:388
+os/exec.(*Cmd).writerDescriptor.func1()
+	C:/Users/xiaodoli.REDMOND/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.27.5.windows-amd64/src/os/exec/exec.go:613 +0x34
+os/exec.(*Cmd).Start.func2(0x7ff6b3b2e690?)
+	C:/Users/xiaodoli.REDMOND/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.27.5.windows-amd64/src/os/exec/exec.go:768 +0x2c
+created by os/exec.(*Cmd).Start in goroutine 249
+	C:/Users/xiaodoli.REDMOND/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.27.5.windows-amd64/src/os/exec/exec.go:767 +0x9b7
+FAIL	github.com/smartpcr/agent-plugin/tools/harness-gate	1800.154s
+ok  	github.com/smartpcr/agent-plugin/tools/harness-gate/acceptance	24.890s
+ok  	github.com/smartpcr/agent-plugin/tools/harness-gate/analyzers	44.960s
+ok  	github.com/smartpcr/agent-plugin/tools/harness-gate/candidate	17.586s
+ok  	github.com/smartpcr/agent-plugin/tools/harness-gate/closure	24.563s
+ok  	github.com/smartpcr/agent-plugin/tools/harness-gate/guarded	1.192s
+ok  	github.com/smartpcr/agent-plugin/tools/harness-gate/inputs	22.957s
+ok  	github.com/smartpcr/agent-plugin/tools/harness-gate/modcheck	213.573s
+ok  	github.com/smartpcr/agent-plugin/tools/harness-gate/publish	31.023s
+ok  	github.com/smartpcr/agent-plugin/tools/harness-gate/sandboxstatus	1.002s
+ok  	github.com/smartpcr/agent-plugin/tools/harness-gate/variants	41.782s
+FAIL
+--- end of output ---
+sha256: 140cdf7c974ce2d01ab2578d95c18e9ed54fc75e674351b4abb47d41fa9c4838

@@ -34,7 +34,7 @@ func TestStaticcheckGateNamesTheCheck(t *testing.T) {
 
 	clean := t.TempDir()
 	writeFiles(t, clean, map[string]string{
-		"go.mod": "module example.com/scclean\n\ngo 1.27.4\n",
+		"go.mod": "module example.com/scclean\n\ngo 1.27.5\n",
 		"x.go":   "// Package x is clean under staticcheck.\npackage x\n\n// Same reports whether a equals b.\nfunc Same(a, b int) bool { return a == b }\n",
 	})
 	cfg = newTestConfig(t, clean)
@@ -71,7 +71,7 @@ func TestVulncheckGateUsesTheDatabase(t *testing.T) {
 
 	clean := t.TempDir()
 	writeFiles(t, clean, map[string]string{
-		"go.mod": "module example.com/vulnclean\n\ngo 1.27.4\n",
+		"go.mod": "module example.com/vulnclean\n\ngo 1.27.5\n",
 		"p.go":   "// Package p calls nothing listed.\npackage p\n\n// Two is 2.\nfunc Two() int { return 2 }\n",
 	})
 	cfg = newTestConfig(t, clean)
@@ -89,7 +89,7 @@ func TestVulncheckGateUsesTheDatabase(t *testing.T) {
 func TestVetGatePrintsExceptions(t *testing.T) {
 	root := t.TempDir()
 	writeFiles(t, root, map[string]string{
-		"go.mod": "module example.com/exceptions\n\ngo 1.27.4\n",
+		"go.mod": "module example.com/exceptions\n\ngo 1.27.5\n",
 		"x.go": "// Package x has reasoned exceptions.\npackage x\n\nfunc f() error { return nil }\n\n" +
 			"// G calls f.\nfunc G() {\n\t//lint:ignore errdiscard the fixture's reason\n\t_ = f()\n}\n",
 		"y_plan9.go": "package x\n\n//lint:ignore U1000 kept for the plan9 port\nfunc unused() {}\n",
@@ -144,7 +144,7 @@ func benchModule(t *testing.T, body string) string {
 	t.Helper()
 	root := t.TempDir()
 	writeFiles(t, root, map[string]string{
-		"go.mod":          "module example.com/benchseeded\n\ngo 1.27.4\n",
+		"go.mod":          "module example.com/benchseeded\n\ngo 1.27.5\n",
 		"x.go":            "// Package x is seeded for the bench builds.\npackage x\n",
 		"x_bench_test.go": "//go:build bench\n\npackage x\n\nimport \"testing\"\n\n" + body,
 	})
@@ -191,7 +191,7 @@ func TestStaticcheckChecksBenchFiles(t *testing.T) {
 func TestBrokenE2EFileFailsVet(t *testing.T) {
 	root := t.TempDir()
 	writeFiles(t, root, map[string]string{
-		"go.mod":      "module example.com/e2ebroken\n\ngo 1.27.4\n",
+		"go.mod":      "module example.com/e2ebroken\n\ngo 1.27.5\n",
 		"x.go":        "// Package x is seeded for the e2e vet run.\npackage x\n",
 		"e2e_test.go": "//go:build e2e\n\npackage x\n\nimport \"testing\"\n\nfunc TestE2E(t *testing.T) { undefinedCall() }\n",
 	})

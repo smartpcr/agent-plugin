@@ -155,7 +155,10 @@ func TestAskSubjectReachesThePromptOnlyWhenNamed(t *testing.T) {
 		{"application", tools.AskFor("drives", "", tools.Subject{Kind: tools.SubjectApplication, Name: "macos:com.example.app", Label: "the app"}),
 			&approval.Subject{Kind: approval.ScopeApplication, Provider: "macos", App: "com.example.app", Label: "the app"}},
 		{"invalid", tools.AskFor("drives", "", tools.Subject{Kind: tools.SubjectApplication, Name: "no-provider"}), nil},
-		{"unknown kind", tools.AskFor("browses", "", tools.Subject{Kind: "website", Name: "https://example.com"}), nil},
+		{"unknown kind", tools.AskFor("browses", "", tools.Subject{Kind: "printer", Name: "https://example.com"}), nil},
+		// A website is a browser tool's subject only (DH-ADR-33): asked by any
+		// other tool it is no subject, so it neither offers nor spends a grant.
+		{"website on a non-browser tool", tools.AskFor("browses", "", tools.Subject{Kind: tools.SubjectWebsite, Name: "https://example.com"}), nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newEnv(t)

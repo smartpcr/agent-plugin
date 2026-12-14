@@ -23,7 +23,16 @@ func TestSubjectValidityAndAskFor(t *testing.T) {
 		{tools.Subject{Kind: tools.SubjectApplication, Name: "macos"}, false},
 		{tools.Subject{Kind: tools.SubjectApplication, Name: ":app"}, false},
 		{tools.Subject{Kind: tools.SubjectApplication, Name: "macos:"}, false},
-		{tools.Subject{Kind: "website", Name: "https://example.com"}, false},
+		{tools.Subject{Kind: tools.SubjectWebsite, Name: "https://example.com"}, true},
+		{tools.Subject{Kind: tools.SubjectWebsite, Name: "http://example.com:8080"}, true},
+		// Only the canonical origin is a website subject: no path, no default
+		// port, no upper case, and only http or https.
+		{tools.Subject{Kind: tools.SubjectWebsite, Name: "https://example.com/a"}, false},
+		{tools.Subject{Kind: tools.SubjectWebsite, Name: "https://example.com:443"}, false},
+		{tools.Subject{Kind: tools.SubjectWebsite, Name: "https://Example.com"}, false},
+		{tools.Subject{Kind: tools.SubjectWebsite, Name: "file:///etc"}, false},
+		{tools.Subject{Kind: tools.SubjectWebsite}, false},
+		{tools.Subject{Kind: "printer", Name: "https://example.com"}, false},
 	} {
 		if got := tc.s.Valid(); got != tc.want {
 			t.Errorf("%+v.Valid() = %v", tc.s, got)
@@ -38,6 +47,34 @@ func TestSubjectValidityAndAskFor(t *testing.T) {
 	}
 	if d := tools.Ask("r", ""); d.Subject != nil {
 		t.Fatalf("Ask has subject %+v", d.Subject)
+	}
+}
+
+// WebOrigin canonicalises a URL's origin and refuses what has none.
+func TestWebOrigin(t *testing.T) {
+	for in, want := range map[string]string{
+		"https://A.Example/path?q#f": "https://a.example",
+		"http://a.example:80/":       "http://a.example",
+		"https://a.example:443":      "https://a.example",
+		"https://a.example:8443/x":   "https://a.example:8443",
+		"https://user:pw@a.example/": "https://a.example",
+		"http://[::1]:8080/":         "http://[::1]:8080",
+		"javascript:alert(1)":        "",
+		"file:///etc/passwd":         "",
+		"https:///nohost":            "",
+		"data:text/html,<p>hi</p>":   "",
+		"ftp://a.example/":           "",
+	} {
+		got, err := tools.WebOrigin(in)
+		if want == "" {
+			if err == nil {
+				t.Errorf("Origin(%q) = %q, want an error", in, got)
+			}
+			continue
+		}
+		if err != nil || got != want {
+			t.Errorf("Origin(%q) = %q, %v; want %q", in, got, err, want)
+		}
 	}
 }
 

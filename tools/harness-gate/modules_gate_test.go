@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -68,8 +69,14 @@ func goSumLines(t *testing.T, module string) string {
 
 // TestModulesGatePassesOnRepository runs the modules gate on the checkout: every
 // product, test and tools module is tidy and verified, the module rules hold and every
-// pin has a reason (M1-G-TOOL-2, M1-G-TOOL-10; DH-T-TOOLCHAIN-11).
+// pin has a reason (M1-G-TOOL-2, M1-G-TOOL-10; DH-T-TOOLCHAIN-11). It is also the
+// M5-TC-57 driver on the checkout: the gate's real archRulesStep passes the dsh graph,
+// read surface and run-time routes of the default build and of each build tag through
+// the architecture and surface rules, each evaluated in its own step. This is the one
+// test that runs the real step on the repository (five builds, each with a live web
+// boot): the other modules-gate tests replace it with Config.ArchRules.
 func TestModulesGatePassesOnRepository(t *testing.T) {
+	requireSelfGate(t)
 	cfg := newTestConfig(t, filepath.Join("..", ".."))
 	var out bytes.Buffer
 	if err := cfg.modulesGate(context.Background(), &out); err != nil {
@@ -85,6 +92,31 @@ func TestModulesGatePassesOnRepository(t *testing.T) {
 			t.Errorf("output lacks %q:\n%s", want, out.String())
 		}
 	}
+	for _, tag := range ArchTags {
+		build := "the default build"
+		if tag != "" {
+			build = "-tags=" + tag
+		}
+		if want := "ok   src/harness: architecture rules over " + build + " (archcheck -tag=" + tag + " -graph -surface -routes)"; !strings.Contains(out.String(), want) {
+			t.Errorf("output lacks %q:\n%s", want, out.String())
+		}
+		// P-28: ui/gallery is linked only into testhook builds.
+		if want := "registrar github.com/smartpcr/agent-plugin/src/harness/internal/ui/gallery: not linked into cmd/dsh (-tags=" + tag + "), not checked"; !strings.Contains(out.String(), want) {
+			t.Errorf("output lacks %q:\n%s", want, out.String())
+		}
+	}
+}
+
+// stubArchRules replaces cfg's architecture-rules step with one that counts its
+// calls and passes: a scratch root's module rules are under test, not the dsh
+// architecture rules TestModulesGatePassesOnRepository runs on the checkout.
+func stubArchRules(cfg *Config) *int {
+	calls := new(int)
+	cfg.ArchRules = func(context.Context, *Config, io.Writer) error {
+		*calls++
+		return nil
+	}
+	return calls
 }
 
 // TestModulesGateNamesRM4 is the "broken module rule fails the main gate" scenario of
@@ -93,6 +125,7 @@ func TestModulesGatePassesOnRepository(t *testing.T) {
 // verify still pass) fails the modules gate naming RM-4 (M1-G-TOOL-2;
 // DH-T-TOOLCHAIN-11).
 func TestModulesGateNamesRM4(t *testing.T) {
+	requireSelfGate(t)
 	root := t.TempDir()
 	repo := filepath.Join("..", "..")
 	for _, dir := range []string{"src/go", "src/sdk", "src/harness"} {
@@ -105,9 +138,13 @@ func TestModulesGateNamesRM4(t *testing.T) {
 	writeFiles(t, root, map[string]string{"go.work": string(work)})
 
 	cfg := newTestConfig(t, root)
+	archCalls := stubArchRules(cfg)
 	var out bytes.Buffer
 	if err := cfg.modulesGate(context.Background(), &out); err != nil {
 		t.Fatalf("unchanged copy: modules gate = %v\n%s", err, out.String())
+	}
+	if *archCalls != 1 {
+		t.Errorf("unchanged copy: the modules gate ran its architecture-rules step %d times, want 1", *archCalls)
 	}
 
 	harnessMod := filepath.Join(root, "src", "harness", "go.mod")
@@ -137,6 +174,9 @@ func TestModulesGateNamesRM4(t *testing.T) {
 	if strings.Contains(out.String(), "FAIL ") {
 		t.Errorf("a go command step failed too; only the RM-4 rule should:\n%s", out.String())
 	}
+	if *archCalls != 2 {
+		t.Errorf("with a replace: the modules gate ran its architecture-rules step %d times in all, want 2", *archCalls)
+	}
 }
 
 // TestModulesGateNamesUnreasonedPin: a tidy, verified module whose direct require has
@@ -144,7 +184,7 @@ func TestModulesGateNamesRM4(t *testing.T) {
 // DH-T-TOOLCHAIN-11).
 func TestModulesGateNamesUnreasonedPin(t *testing.T) {
 	root := t.TempDir()
-	mod := "module example.com/unreasoned\n\ngo 1.27.4\n\nrequire golang.org/x/mod v0.43.0\n"
+	mod := "module example.com/unreasoned\n\ngo 1.27.5\n\nrequire golang.org/x/mod v0.43.0\n"
 	writeFiles(t, root, map[string]string{
 		"go.mod": mod,
 		"go.sum": goSumLines(t, "golang.org/x/mod"),
@@ -171,7 +211,7 @@ func selfRoot(t *testing.T, test string) *Config {
 	cfg := newTestConfig(t, scratch(t, "race-seeded"))
 	cfg.Root = t.TempDir()
 	writeFiles(t, cfg.Root, map[string]string{
-		SelfModule + "/go.mod":    "module example.com/selfseed\n\ngo 1.27.4\n",
+		SelfModule + "/go.mod":    "module example.com/selfseed\n\ngo 1.27.5\n",
 		SelfModule + "/s.go":      "// Package s is seeded for the self gate.\npackage s\n",
 		SelfModule + "/s_test.go": test,
 	})

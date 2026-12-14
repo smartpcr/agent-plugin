@@ -45,6 +45,10 @@ type Candidate struct {
 	// Republished is set when the release already existed: WheelPairs are then the
 	// published manifest's, not this run's (Publish).
 	Republished bool
+	// Kind is the release kind, and UpdateMetadata the release-evidence line of the
+	// update-metadata step: NoUpdateMetadata unless the step ran (C243, D-M5-6).
+	Kind           ReleaseKind
+	UpdateMetadata string
 }
 
 // RequiredNotices are the licence notice files every release carries (DH-D-TOOLCHAIN-6):
@@ -122,6 +126,9 @@ func (s Step) Prepare(ctx context.Context, p Plan) (*Candidate, error) {
 			return nil, err
 		}
 		c.Assets = append(c.Assets, a)
+	}
+	if err := s.updateMetadata(ctx, filepath.Join(p.Out, "update"), c); err != nil {
+		return nil, err
 	}
 
 	wheels, err := s.wheels(ctx, p.Version, bins, filepath.Join(p.Out, "wheels"), signed)

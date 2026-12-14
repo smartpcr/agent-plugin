@@ -22,6 +22,12 @@ type Started struct {
 	Kind     string     `json:"kind"`
 	Depth    int        `json:"depth"`
 	Route    string     `json:"route,omitempty"`
+	// Continues is the child's previous run, for a run that resumes it
+	// (U-K1-4).
+	Continues string `json:"continues,omitempty"`
+	// Message is the id of the message a follow-up run of an external child
+	// takes as its task (Send): a resend of it is that run's, never another.
+	Message string `json:"message,omitempty"`
 }
 
 // Settled is subagent/settled: the one end of a run (S5), flushed before the
@@ -99,6 +105,27 @@ func (l Ledger) Running() []Run {
 		}
 	}
 	return out
+}
+
+// Child is the latest subagent/started of child id in this tree (P-19).
+func (l Ledger) Child(id session.ID) (Started, bool) {
+	for i := len(l.Runs) - 1; i >= 0; i-- {
+		if l.Runs[i].Child == id {
+			return l.Runs[i].Started, true
+		}
+	}
+	return Started{}, false
+}
+
+// Took is the latest run of child id that took the message of id message as
+// its task (Started.Message); never one for "".
+func (l Ledger) Took(id session.ID, message string) (Run, bool) {
+	for i := len(l.Runs) - 1; i >= 0 && message != ""; i-- {
+		if r := l.Runs[i]; r.Child == id && r.Message == message {
+			return r, true
+		}
+	}
+	return Run{}, false
 }
 
 func applyLedger(l Ledger, ev event.Event) (Ledger, bool) {

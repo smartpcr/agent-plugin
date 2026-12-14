@@ -78,7 +78,7 @@ if ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator))
 $floorLine = Select-String -LiteralPath (Join-Path $root 'src/harness/go.mod') -Pattern '^go\s+(\S+)' | Select-Object -First 1
 if (-not $floorLine) { Fail 'no go line in src/harness/go.mod' }
 $floor = $floorLine.Matches[0].Groups[1].Value
-$env:GOTOOLCHAIN = "go$floor"   # go1.27.4 at the time of writing (go-floor-1-27-4)
+$env:GOTOOLCHAIN = "go$floor"   # go1.27.5 at the time of writing (go-floor-1-27-4, raised by operator directive 8)
 if (-not (Get-Command go -ErrorAction SilentlyContinue)) { Fail 'go is not on PATH' }
 $version = (& go version 2>&1 | Select-Object -Last 1)
 if ($LASTEXITCODE -ne 0) { Fail "go version with GOTOOLCHAIN=go${floor}: $version" }
@@ -139,7 +139,10 @@ if ($Guarded) {
     exit $code
 }
 
-& go -C tools/harness-gate run . --root ../.. --evidence $record
+# --keep-going: a record whose test gate failed still shows every later gate's
+# result, so a failure outside the stage's diff can be weighed with every other
+# gate proved in the same run (docs/stories/harness-DSH-M5 implementation-plan, P-45).
+& go -C tools/harness-gate run . --root ../.. --keep-going --evidence $record
 $gate = $LASTEXITCODE
 Write-Output "win lane: gate exit $gate, record $record"
 exit $gate

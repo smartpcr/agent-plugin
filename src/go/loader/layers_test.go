@@ -484,6 +484,45 @@ func TestLayerSetWriteGuardMergesAFileChangedWhileItWaits(t *testing.T) {
 	Equal(t, "user", owner(t, set.Index(), "other", "disabled"))
 }
 
+// The file edits svc's config while the runtime disables svc: the write merges the
+// two per field, so both are kept and no conflict is logged.
+//
+//dsh:test DH-T-LOADER-10
+func TestLayerSetKeepsAFileAndARuntimeEditToDifferentFieldsOfOneEntry(t *testing.T) {
+	gate, entered := make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(gate) })
+	signal := sync.OnceFunc(func() { close(entered) })
+	guard := func(path string, write func() error) error {
+		signal()
+		<-gate
+		return write()
+	}
+	h, set := startLayers(t, guard)
+	t.Cleanup(release)
+
+	Within(t, "disable", func() { NoError(t, h.loader.SetDisabled("svc", true)) })
+	var err error
+	flushed := make(chan struct{})
+	go func() {
+		defer close(flushed)
+		err = set.Flush()
+	}()
+	t.Cleanup(func() { release(); Within(t, "flush join", func() { <-flushed }) })
+
+	Within(t, "guard entered", func() { <-entered })
+	writeFile(t, h.user, strings.Replace(userLayer, `"b": 2`, `"b": 5`, 1))
+	release()
+	Within(t, "flush", func() { <-flushed })
+
+	NoError(t, err)
+	Equal(t, 0, Count(h.logs, cordis.LevelError), "edits to different fields conflicted")
+	True(t, h.loader.Options(h.loader.Find("svc")).Disabled, "the runtime edit is not in the running tree")
+	Equal(t, `{"a":1,"b":5}`, h.svc(t), "the file edit is not in the running tree")
+	text := readFile(t, h.user)
+	True(t, strings.Contains(text, `"b": 5`), "the file edit was lost:\n"+text)
+	True(t, strings.Contains(text, `"disabled": true`), "the runtime edit was lost:\n"+text)
+}
+
 // intrusion is the shared state of an intrudingCodec: while armed, it writes the
 // user file before every encode, as a writer that ignores the lock would.
 type intrusion struct {
