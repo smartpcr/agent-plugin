@@ -65,6 +65,15 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   another `dsh` process of the user. The stub's `-computer-omit` flag (added by this stage) drops recipe
   tools or arguments, to check a driver that lacks a capability. Each scenario passes only when its trace
   names every feature step in order, each `-> done.`.
+- `later_framework_pieces_and_small_tools_vendor_search_range_image_and_typescript_client.feature` and its
+  `_test.go` (Stage 2.4) run `web_search` through `web.vendor.search` against the loopback
+  `testkit/vendorsearch` fake, stamping the session log's appends and the fake's requests from one
+  sequence. They render a workbook range with `office_render` on `testkit/fakesoffice`, and compare
+  `tsgen`'s output for the schema at HEAD with `src/harness/clients/typescript/`. The last two scenarios
+  fetch the stage PR's head and `origin/main` with `git`. They run `GOWORK=off go -C tools/harness-trace
+  test ./...` and the `allevents` package on the final evidence commit in a temporary worktree, so give
+  the suite `-timeout 30m`. Then they check the lane records against P-38 and P-57. Each scenario passes
+  only when its trace names every feature step in order, each `-> done.`.
 - `testdata/` holds the suites' fixtures.
 
 Each later stage adds its `<feature>.feature` and `<feature>_test.go` pair here. No other file declares a
