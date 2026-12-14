@@ -30,6 +30,14 @@ var RevealCallers = []string{
 	// once, in Authorizer.Release, inside Store.Use, straight into the
 	// Authorization header of a request to the configured inference origin only.
 	"internal/human/account",
+	// MCP account linking (DH-D-CONNECT-4): Reveal() is called on a lease-free
+	// Resolve of the account's own records only, in three places. Transport
+	// puts the access token into the Authorization header of a request to the
+	// linked server. serverForm puts a token into the form of the authorization
+	// server's own endpoints: the refresh token for the refresh grant, and for
+	// revocation the refresh token, or the access token when the grant has
+	// none. load decodes the grant record, which holds no token.
+	"internal/connect/mcp/oauth",
 }
 
 // EnvWriter is the directory, relative to the harness module root, below which
