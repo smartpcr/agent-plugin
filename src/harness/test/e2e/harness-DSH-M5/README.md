@@ -47,6 +47,13 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
     `gh pr view <n> --json body`, which needs an authenticated `gh`, and checks its
     *Accepted failures (P-54)* block.
   A failure in any of these steps fails its scenario; none of them skips.
+- `browser_use_computer_use_and_voice_browser_mcp_swap.feature` and its `_test.go` (Stage 6.3,
+  `x.browser.mcp`) build `testkit/stubmcp` (`service:stub-mcp`) and run it as the playwright recipe's
+  server, one stdio child per session, over the stubmcp fixture site on a loopback listener. They run the
+  browser conformance suite on that provider, and check that the guard proxy refuses an origin the
+  sharing gate (through `browsermcp.GatePermits`) gives no web-fetch grant before that origin's server
+  receives a request. Each scenario passes only when its trace names every feature step in order, each
+  `-> done.`.
 - `testdata/` holds the suites' fixtures.
 
 Each later stage adds its `<feature>.feature` and `<feature>_test.go` pair here. No other file declares a
