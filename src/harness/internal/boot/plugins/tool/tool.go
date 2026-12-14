@@ -16,6 +16,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/go/loader"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/catalog"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/launch"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/plugins"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
@@ -95,13 +96,15 @@ var attachEffects = []tools.Effect{tools.EffectFiles, tools.EffectProcess, tools
 // Declare is the plugin_manager tool over svc; live, when it has the running
 // profile's configuration, makes list the management listing (plugins.List).
 func Declare(svc plugin.Service, live func() (plugins.Live, bool)) *tools.Declaration {
-	return declare(func() (plugin.Service, bool) { return svc, true }, live)
+	return declare(func() (plugin.Service, bool) { return svc, true }, nil, live)
 }
 
 // declare is Declare over host, the plugin.Service read at each call: none when no
 // plugin.host runs (the creator preset mounts this tool in any profile), so list
 // reports no running plugin and inspect, which reads only the directory, works.
-func declare(host func() (plugin.Service, bool), live func() (plugins.Live, bool)) *tools.Declaration {
+// safe, when non-nil, reports a --safe launch: it disables the plugins group and
+// so the host, and attach is then refused as safe mode, not as a missing host.
+func declare(host func() (plugin.Service, bool), safe func() bool, live func() (plugins.Live, bool)) *tools.Declaration {
 	return tools.Define(tools.Spec[In, Out]{
 		Name: ToolName,
 		Description: "Read the plugins of this harness. action=list reports each plugin the host runs or holds, " +
@@ -127,7 +130,7 @@ func declare(host func() (plugin.Service, bool), live func() (plugins.Live, bool
 		Run: func(ctx context.Context, in In, run tools.Run) (Out, error) {
 			switch in.Action {
 			case ActionAttach, ActionDetach:
-				return attach(ctx, host, in, run)
+				return attach(ctx, host, safe, in, run)
 			}
 			if in.Action == ActionInspect {
 				if !filepath.IsAbs(in.Dir) {
@@ -185,10 +188,16 @@ func attachedRows(svc plugin.Service, hosted bool, run tools.Run) []Plugin {
 
 // attach forwards attach or detach to the plugin.Service with the calling
 // agent (run.Agent) only: no argument can name another session, and nothing
-// here touches config.Service (DH-ADR-30, INV-M5-7).
-func attach(ctx context.Context, host func() (plugin.Service, bool), in In, run tools.Run) (Out, error) {
+// here touches config.Service (DH-ADR-30, INV-M5-7). A --safe launch disables
+// the plugins group, plugin.host with it, so the Manager's own safe-mode refusal
+// is never reached: an attach with no host in a safe launch is refused here as
+// plugin/safe-mode (extensions.md §8 item 2, P-29).
+func attach(ctx context.Context, host func() (plugin.Service, bool), safe func() bool, in In, run tools.Run) (Out, error) {
 	svc, ok := host()
 	if !ok || svc == nil {
+		if in.Action == ActionAttach && safe != nil && safe() {
+			return Out{}, plugin.Errorf(plugin.ReasonSafeMode, "safe mode attaches no plugin: this --safe launch disables the plugins group and its plugin.host")
+		}
 		return Out{}, plugin.Errorf(plugin.ReasonUnavailable, "no plugin.host runs in this profile")
 	}
 	if run.Agent.IsZero() {
@@ -230,13 +239,15 @@ func row(p Plugin, d *plugin.Descriptor) Plugin {
 // each call rather than injected: beside plugin.host it is the group's service,
 // and as a child of the creator preset (DH-D-BUNDLE-10) in a profile where no
 // plugin is installed there is none, and the tool still mounts. It reads
-// plugins.LiveKey at each call too, since boot provides it once the reload starts.
+// plugins.LiveKey at each call too, since boot provides it once the reload starts,
+// and the launch facts (launch.DataKey) for --safe.
 var Component = cordis.Define(ComponentName, func(ctx *cordis.Context, _ cordis.None) error {
 	svc, err := tools.Key.Get(ctx)
 	if err != nil {
 		return err
 	}
 	_, err = svc.Register(ctx, declare(func() (plugin.Service, bool) { return plugin.Key.Lookup(ctx) },
+		func() bool { ld, ok := launch.DataKey.Lookup(ctx); return ok && ld.Safe },
 		func() (plugins.Live, bool) { return plugins.LiveKey.Lookup(ctx) }))
 	return err
 }, cordis.WithInject(tools.Key.Name()))
