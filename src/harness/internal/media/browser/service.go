@@ -149,8 +149,14 @@ type Seam struct {
 	pending map[agent.Ref]*pendingOpen
 	// down says Shutdown ran: no browser opens any more.
 	down bool
+	// opened counts published browsers; each entry keeps its number (seq) so
+	// Status shows the version of the latest one still open.
+	opened uint64
 }
 
+// slot is the registered provider. info is what the provider said at Register
+// and is never written after: the version each browser reports stays on its
+// entry, since sessions open concurrently and read info without s.mu.
 type slot struct {
 	p       Provider
 	info    Info
@@ -274,14 +280,19 @@ func (s *Seam) release(sl *slot) {
 	s.changed()
 }
 
-// Status reports the slot.
+// Status reports the slot. Its Version is that of the latest browser still
+// open (Versioned), else the provider's own.
 func (s *Seam) Status() Status {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	st := Status{State: StateUnavailable, Mode: s.cfg.Mode, Open: len(s.open)}
+	var latest *entry
 	for _, e := range s.open {
 		if e.closeErr != nil {
 			st.Unclosed++
+		}
+		if !e.retired && (latest == nil || e.seq > latest.seq) {
+			latest = e
 		}
 	}
 	switch {
@@ -296,6 +307,9 @@ func (s *Seam) Status() Status {
 	}
 	if s.slot != nil {
 		st.Provider, st.Version = s.slot.info.Name, s.slot.info.Version
+		if latest != nil && latest.info.Version != "" {
+			st.Version = latest.info.Version
+		}
 	}
 	return st
 }
@@ -399,7 +413,8 @@ func (s *Seam) For(ctx context.Context, session agent.Ref) (Browser, error) {
 		return nil, Unavailable(why)
 	}
 	e := newEntry(session, versioned(sl.info, b), b)
-	sl.info.Version = e.info.Version
+	s.opened++
+	e.seq = s.opened
 	e.notice = notice
 	finish(e)
 	s.mu.Unlock()
@@ -519,11 +534,12 @@ func (s *Seam) CloseAll(ctx context.Context) error {
 }
 
 // entry is one session's browser: call serialises its calls and guards closed
-// and lost; s.mu guards retired and closeErr; st guards what the service learnt
-// from results, which the policy and guard read.
+// and lost; s.mu guards seq, retired and closeErr; st guards what the service
+// learnt from results, which the policy and guard read.
 type entry struct {
 	ref  agent.Ref
 	info Info
+	seq  uint64
 
 	call   sync.Mutex
 	b      Browser
