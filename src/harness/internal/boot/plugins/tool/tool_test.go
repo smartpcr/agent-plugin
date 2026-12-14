@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -41,6 +42,27 @@ func (fake) Plugins() []plugin.Descriptor {
 }
 func (fake) Run(*cordis.Context, plugin.Entry) (*cordis.EffectHandle, error) { return nil, nil }
 func (fake) Restart(context.Context, plugin.ID) error                        { return nil }
+
+// attachCalls records what the attach and detach actions forwarded.
+var attachCalls []string
+
+func (fake) Attach(_ context.Context, r plugin.AttachRequest) (plugin.Descriptor, error) {
+	attachCalls = append(attachCalls, "attach "+r.Agent.String()+" "+r.Dir+" "+r.Call)
+	return plugin.Descriptor{ID: "stub", Trust: "model-authored", Status: plugin.Status{State: plugin.StateRunning}}, nil
+}
+func (fake) Detach(_ context.Context, a agent.Ref, id plugin.ID) error {
+	attachCalls = append(attachCalls, "detach "+a.String()+" "+string(id))
+	return nil
+}
+
+// Attachments holds a stub of its own attached to ag's session: the same id as
+// the installed stub, listed as a row of its own.
+func (fake) Attachments(a agent.Ref) []plugin.Descriptor {
+	if a.Session != ag.Session {
+		return nil
+	}
+	return []plugin.Descriptor{{ID: "stub", Version: "2.0.0", Trust: "model-authored", Status: plugin.Status{State: plugin.StateRunning}}}
+}
 
 // live is a profile whose plugins group holds stub, running, and off, disabled.
 type live struct{}
@@ -128,8 +150,8 @@ func TestPluginManagerToolReadsAndAsksNothing(t *testing.T) {
 	if err := json.Unmarshal(tools.Declared(v)[i].Schema().Parameters, &params); err != nil {
 		t.Fatal(err)
 	}
-	if got := params.Properties.Action.Enum; !slices.Equal(got, []string{"list", "inspect"}) {
-		t.Fatalf("actions %v, want exactly list and inspect", got)
+	if got := params.Properties.Action.Enum; !slices.Equal(got, []string{"list", "inspect", "attach", "detach"}) {
+		t.Fatalf("actions %v, want exactly list, inspect, attach and detach", got)
 	}
 
 	home := t.TempDir()
@@ -154,6 +176,8 @@ func TestPluginManagerToolReadsAndAsksNothing(t *testing.T) {
 		{`{"action": "list"}`, `{"id":"off","entry":"plugins:off","layer":"user","disabled":true,"state":"disabled"}`},
 		// DH-E-EXT-1 (4): the running plugin's row reports its confinement.
 		{`{"action": "list"}`, `"tools":["plugin__stub__greet"],"confinement":"partial"}`},
+		// An attachment of the same id is a row of its own; the installed row above is intact.
+		{`{"action": "list"}`, `{"id":"stub","attached":true,"version":"2.0.0","state":"running","trust":"model-authored"}`},
 		{string(args), `"nextStep"`},
 	} {
 		res, err := svc.ExecuteBatch(context.Background(), tools.Batch{View: v, Log: discard{},
@@ -176,6 +200,36 @@ func TestPluginManagerToolReadsAndAsksNothing(t *testing.T) {
 	if n := ask.asks.Load(); n != 0 {
 		t.Fatalf("plugin_manager asked %d times", n)
 	}
+
+	// DH-D-BOOT-10 (C197): attach and detach forward the calling agent -- never
+	// an argument -- and the call id to plugin.Service, and write no layer.
+	attachCalls = nil
+	attachArgs, _ := json.Marshal(map[string]string{"action": "attach", "dir": src})
+	for i, c := range []struct{ args, want string }{
+		{string(attachArgs), `"attached":{"id":"stub"`},
+		{`{"action": "detach", "id": "stub"}`, `"done":true`},
+		{`{"action": "attach", "dir": "relative"}`, "absolute dir"},
+		{`{"action": "attach", "dir": "/x", "session": "other"}`, "not a known field"},
+	} {
+		res, err := svc.ExecuteBatch(context.Background(), tools.Batch{View: v, Log: discard{},
+			Calls: []tools.CallRequest{{ID: fmt.Sprintf("a%d", i), Name: tool.ToolName, Arguments: c.args}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := res.Results[0]; !strings.Contains(got.Text, c.want) {
+			t.Fatalf("%s: %+v", c.args, got)
+		}
+		if b, _ := os.ReadFile(layer); string(b) != before {
+			t.Fatalf("%s changed the profile layer", c.args)
+		}
+	}
+	if want := []string{"attach " + ag.String() + " " + src + " a0", "detach " + ag.String() + " stub"}; !slices.Equal(attachCalls, want) {
+		t.Fatalf("forwarded %q, want %q", attachCalls, want)
+	}
+	// The owner's consent is plugin.Service's to ask (DH-D-EXT-7), not the pipeline's.
+	if n := ask.asks.Load(); n != 0 {
+		t.Fatalf("the pipeline asked %d times around attach", n)
+	}
 	cat, err := builtin.Catalog()
 	if err != nil {
 		t.Fatal(err)
@@ -183,6 +237,59 @@ func TestPluginManagerToolReadsAndAsksNothing(t *testing.T) {
 	for _, it := range cat.Items() {
 		if strings.Contains(it.Name, "market") {
 			t.Fatalf("the built-in catalogue exposes %s", it.Name)
+		}
+	}
+}
+
+// DH-D-BUNDLE-10: as a child of the creator preset, plugin_manager mounts in a
+// profile where no plugin.host runs. list then reports the installed entries with
+// none running, and inspect still reads the directory.
+func TestPluginManagerToolMountsWithoutAPluginHost(t *testing.T) {
+	root := cordis.New()
+	root.Loggers().ClearExporters()
+	t.Cleanup(root.Dispose)
+	wait := func(f *cordis.Fiber, err error) {
+		t.Helper()
+		if err == nil {
+			err = f.Wait()
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	wait(root.Use(scope.Component, cordis.None{}))
+	var tab scope.Table
+	wait(root.Inject([]string{scope.TableKey.Name()}, func(c *cordis.Context) (err error) {
+		tab, err = scope.TableKey.Get(c)
+		return err
+	}))
+	svc := core.NewWith(root, tab, core.Config{Grace: time.Second, Checkpoint: checkpoint.Default{},
+		Approval: approval.New(approval.Config{Registry: &asker{}})})
+	if _, err := tools.Key.Provide(root, svc); err != nil {
+		t.Fatal(err)
+	}
+	wait(root.Use(tool.Component, cordis.None{}))
+	if _, err := plugins.LiveKey.Provide(root, plugins.Live{Config: live{}}); err != nil {
+		t.Fatal(err)
+	}
+	v, err := svc.Resolve(context.Background(), tools.Target{Agent: ag})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer v.Release()
+	args, _ := json.Marshal(map[string]string{"action": "inspect", "dir": t.TempDir()})
+	for _, c := range []struct{ args, want, not string }{
+		{`{"action": "list"}`, `{"id":"off","entry":"plugins:off","layer":"user","disabled":true,"state":"disabled"}`, `"confinement"`},
+		{string(args), `"nextStep"`, ""},
+	} {
+		res, err := svc.ExecuteBatch(context.Background(), tools.Batch{View: v, Log: discard{},
+			Calls: []tools.CallRequest{{ID: "c1", Name: tool.ToolName, Arguments: c.args}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := res.Results[0]
+		if got.IsError || !strings.Contains(got.Text, c.want) || (c.not != "" && strings.Contains(got.Text, c.not)) {
+			t.Fatalf("%s with no plugin host: %+v", c.args, got)
 		}
 	}
 }
