@@ -17,12 +17,14 @@ import (
 // back through the tool endpoint (DH-ADR-TOOLS-6).
 type ScriptHosting string
 
-// The hosting kinds; the zero value hosts no scripts. HostsJob (a token that
-// outlives its call, DH-ADR-29) is not built at M4 (INV-11, M4-C-8): a
-// declaration that names it is refused.
+// The hosting kinds; the zero value hosts no scripts. HostsCall's token dies
+// with its call. HostsJob's token may be handed to a registered job
+// (Run.HandOverScriptEnv), which then owns it until the job settles or is
+// stopped (DH-ADR-29, INV-M5-8); a call that does not hand it over is HostsCall.
 const (
 	HostsNone ScriptHosting = ""
 	HostsCall ScriptHosting = "call"
+	HostsJob  ScriptHosting = "job"
 )
 
 // The script environment's two variables (DH-ADR-TOOLS-6 item 1).
@@ -56,6 +58,18 @@ type ScriptGrant struct {
 	// ForceExclusive are the tools the operator forced exclusive: the endpoint
 	// schedules them as Exclusive across nested calls, as a batch does.
 	ForceExclusive []string
+	// Hosting is the tool's declared hosting kind; only a HostsJob grant's
+	// token may be handed over.
+	Hosting ScriptHosting
+}
+
+// ScriptJobLease is a ScriptLease a job may own: Detach cuts it loose from the
+// outer call, so it lives until Revoke rather than until the call's context
+// ends, and gives it a step view of its own, the call's being released at step
+// end. Detach fails when the lease cannot outlive its call.
+type ScriptJobLease interface {
+	ScriptLease
+	Detach() error
 }
 
 // ScriptLease is one minted token. Env is the script environment that carries
@@ -97,6 +111,7 @@ type scriptSeat struct {
 	grant   ScriptGrant
 	lease   ScriptLease
 	revoked bool
+	handed  bool
 }
 
 // errNoScripts is ScriptEnv for a call that cannot host scripts.
@@ -123,26 +138,73 @@ func (r Run) ScriptEnv() ([]string, error) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.revoked {
-		return nil, &Error{Code: CodeTokenRejected, Tool: s.grant.Tool, Msg: "the call's script token was revoked"}
-	}
-	if s.lease == nil {
-		l, err := s.host.Open(s.grant)
-		if err != nil {
-			var te *Error
-			if errors.As(err, &te) {
-				return nil, err
-			}
-			return nil, &Error{Code: CodeEndpointUnavailable, Tool: s.grant.Tool, Msg: err.Error()}
-		}
-		s.lease = l
+	if err := s.openLocked(); err != nil {
+		return nil, err
 	}
 	return slices.Clone(s.lease.Env()), nil
 }
 
+// openLocked mints the seat's token unless it holds one; callers hold mu.
+func (s *scriptSeat) openLocked() error {
+	if s.handed {
+		return &Error{Code: CodeTokenRejected, Tool: s.grant.Tool, Msg: "the call's script token was handed to a job"}
+	}
+	if s.revoked {
+		return &Error{Code: CodeTokenRejected, Tool: s.grant.Tool, Msg: "the call's script token was revoked"}
+	}
+	if s.lease != nil {
+		return nil
+	}
+	l, err := s.host.Open(s.grant)
+	if err != nil {
+		var te *Error
+		if errors.As(err, &te) {
+			return err
+		}
+		return &Error{Code: CodeEndpointUnavailable, Tool: s.grant.Tool, Msg: err.Error()}
+	}
+	s.lease = l
+	return nil
+}
+
+// HandOverScriptEnv gives the call's token, minting it if need be, to a job
+// (DH-ADR-29): it returns the script environment and the revoke that the job
+// now owns and must call when it settles or is stopped. The token outlives the
+// call; the call's own RevokeScriptEnv no longer reaches it and its ScriptEnv
+// fails with tools/token-rejected. Only a HostsJob tool's call may hand its
+// token over, and only once; it fails with tools/endpoint-unavailable when the
+// call cannot host scripts or the endpoint cannot detach a token from its call.
+func (r Run) HandOverScriptEnv() (env []string, revoke func(), err error) {
+	s := r.scripts
+	if s == nil {
+		return nil, nil, errNoScripts
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.grant.Hosting != HostsJob {
+		return nil, nil, &Error{Code: CodeEndpointUnavailable, Tool: s.grant.Tool, Msg: "only a tool that declares the job form may hand its script token to a job"}
+	}
+	if err := s.openLocked(); err != nil {
+		return nil, nil, err
+	}
+	jl, ok := s.lease.(ScriptJobLease)
+	if !ok {
+		return nil, nil, &Error{Code: CodeEndpointUnavailable, Tool: s.grant.Tool, Msg: "the tool endpoint cannot hand a token to a job"}
+	}
+	if err := jl.Detach(); err != nil {
+		var te *Error
+		if errors.As(err, &te) {
+			return nil, nil, err
+		}
+		return nil, nil, &Error{Code: CodeEndpointUnavailable, Tool: s.grant.Tool, Msg: err.Error()}
+	}
+	s.handed, s.lease = true, nil
+	return slices.Clone(jl.Env()), sync.OnceFunc(jl.Revoke), nil
+}
+
 // RevokeScriptEnv deletes the call's token now: a script still running can call
 // no more tools, and ScriptEnv fails from here on. It is idempotent and a no-op
-// for a call that hosts no scripts.
+// for a call that hosts no scripts, and for a token handed to a job.
 func (r Run) RevokeScriptEnv() {
 	s := r.scripts
 	if s == nil {
