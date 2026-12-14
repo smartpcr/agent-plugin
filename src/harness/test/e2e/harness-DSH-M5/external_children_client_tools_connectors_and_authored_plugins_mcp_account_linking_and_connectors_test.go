@@ -440,19 +440,44 @@ func (s *malState) reachableTimes(n int) error {
 	return nil
 }
 
-func (s *malState) notReachable() error {
-	if err := s.reach(); err == nil {
+// refused reaches the server and requires the account's transport to refuse
+// the request unsent with reason: no request, with or without a bearer token,
+// reaches the stub. A dial timeout, a closed stub or the stub's own 401 fails
+// the step, so it holds only when the missing grant cut access.
+func (s *malState) refused(reason string) error {
+	sent, bearer := 0, 0
+	direct := s.direct
+	s.direct = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		sent++
+		if strings.HasPrefix(req.Header.Get("Authorization"), "Bearer ") {
+			bearer++
+		}
+		return direct.RoundTrip(req)
+	})
+	err := s.reach()
+	s.direct = direct
+	if err == nil {
 		return errors.New("the server was reached without a linked account")
+	}
+	if !herr.Has(err, herr.Reason(reason)) && !strings.Contains(fmt.Sprint(err), reason) {
+		return fmt.Errorf("the refusal = %v, want %s", err, reason)
+	}
+	if sent != 0 {
+		return fmt.Errorf("%d request(s) reached the stub (%d with a bearer token), want none", sent, bearer)
 	}
 	return nil
 }
 
-func (s *malState) notReachableBeforeLink() error {
+func (s *malState) refusedBeforeLink(reason string) error {
 	if p := s.phase(); p != oauth.Unlinked {
 		return fmt.Errorf("phase before link = %s, want unlinked", p)
 	}
-	return s.notReachable()
+	return s.refused(reason)
 }
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
 
 func (s *malState) expire() error {
 	s.clk.Advance(2 * time.Hour)
@@ -913,7 +938,7 @@ func InitializeScenario_external_children_client_tools_connectors_and_authored_p
 	ctx.Step(`^stubmcp in OAuth mode behind the fake issuer on loopback$`, s.stubAndIssuer)
 	ctx.Step(`^stubmcp in OAuth mode behind a fake issuer that issues "([^"]*)"$`, func(tok string) error { return s.issuerWith(tok) })
 	ctx.Step(`^an account manager for "([^"]*)" on the fake clock over an in-process secret store$`, s.manager)
-	ctx.Step(`^the server is not reachable before the account is linked$`, s.notReachableBeforeLink)
+	ctx.Step(`^before the account is linked the server is refused "([^"]*)" with no request sent$`, s.refusedBeforeLink)
 	ctx.Step(`^the account is linked through the loopback callback$`, s.link)
 	ctx.Step(`^the server is reachable$`, s.reachable)
 	ctx.Step(`^the access token expires on the fake clock$`, s.expire)
@@ -922,7 +947,7 @@ func InitializeScenario_external_children_client_tools_connectors_and_authored_p
 	ctx.Step(`^the account is unlinked$`, s.unlink)
 	ctx.Step(`^the issuer served (\d+) revocation request$`, s.revocations)
 	ctx.Step(`^no secret of the account is left in the store$`, s.noSecretLeft)
-	ctx.Step(`^the server is not reachable$`, s.notReachable)
+	ctx.Step(`^the server is refused "([^"]*)" with no request sent$`, s.refused)
 
 	ctx.Step(`^the issuer revoked "([^"]*)", so the server refuses it and the refresh is refused$`, s.tokenRevoked)
 	ctx.Step(`^the session log and the connections page render are searched$`, s.searched)

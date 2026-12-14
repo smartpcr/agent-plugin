@@ -22,7 +22,7 @@ Feature: MCP account linking and connectors (harness:DSH-M5 Stage 5.4)
   Scenario: PKCE link, refresh and revoke
     Given stubmcp in OAuth mode behind the fake issuer on loopback
     And an account manager for "tickets" on the fake clock over an in-process secret store
-    And the server is not reachable before the account is linked
+    And before the account is linked the server is refused "mcp/authorization-required" with no request sent
     When the account is linked through the loopback callback
     Then the server is reachable
     When the access token expires on the fake clock
@@ -31,7 +31,7 @@ Feature: MCP account linking and connectors (harness:DSH-M5 Stage 5.4)
     When the account is unlinked
     Then the issuer served 1 revocation request
     And no secret of the account is left in the store
-    And the server is not reachable
+    And the server is refused "mcp/authorization-required" with no request sent
 
   # proof: service:loopback-http; deps: the fake issuer, the in-process
   # secret-store backend.
