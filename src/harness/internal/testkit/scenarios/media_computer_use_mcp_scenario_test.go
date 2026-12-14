@@ -85,12 +85,16 @@ func windowed(t *testing.T, c *scenario.ComputerUse, session string, apps []scen
 // driver; the first session's access holds the desktop lease, a second
 // session's access is computer/busy; a second process, with its own driver and
 // seam on the user's desktop lease file, is computer/busy too, and takes the
-// desktop once the first session's turn ends. Cleanup:
+// desktop once the first session's turn ends. Then the same steps run through
+// the dsh binary, which starts the driver under its own sandbox policy and
+// answers every call through the tool pipeline and the owner answerer
+// (media5ThroughDsh). Cleanup:
 // the slot is released, the driver stopped and its stop confirmed, even when
 // the scenario fails.
 //
 // Inputs: DSH_CUA_DRIVER, the driver's command line; DSH_CUA_DRIVER_OS, the
-// operating systems the driver runs on (comma separated, darwin by default).
+// operating systems the driver runs on (comma separated, darwin by default);
+// and media5ThroughDsh's.
 //
 //dsh:scenario DH-E-MEDIA-5
 func TestComputerUseMCPOnDesktop(t *testing.T) {
@@ -142,6 +146,7 @@ func TestComputerUseMCPOnDesktop(t *testing.T) {
 	if !h.Await(time.Minute) || strings.Contains(h.Stdout.String(), "error ") {
 		t.Fatalf("the second process did not end cleanly:\n%s\n%s", h.Stdout.String(), h.Stderr.String())
 	}
+	media5ThroughDsh(t, c)
 }
 
 // cuaLeaseEnv names, in a re-exec of this binary, the file whose creation ends
