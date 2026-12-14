@@ -143,7 +143,11 @@ func (s *server) turn() {
 }
 
 func (s *server) complete(status string) {
-	s.notify("turn/completed", obj{"turn": obj{"id": Turn, "status": status}})
+	turn := obj{"id": Turn, "status": status}
+	if status == "failed" && s.s.ErrorInfo != "" {
+		turn["error"] = obj{"message": "the turn failed", "codexErrorInfo": s.s.ErrorInfo}
+	}
+	s.notify("turn/completed", obj{"turn": turn})
 }
 
 // endInput ends a turn still waiting: the client is gone.

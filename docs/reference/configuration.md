@@ -670,6 +670,30 @@ No fields.
 | `imageTokenFallback` | integer |  |  |  |
 | `readTool` | string |  |  |  |
 
+## subagent.claude-code
+
+| Field | Kind | Required | Live | Secret |
+|---|---|---|---|---|
+| `name` | string |  |  |  |
+| `command` | string |  |  |  |
+| `model` | string |  |  |  |
+| `mode` | string |  |  |  |
+| `env` | array or null |  |  |  |
+| `maxDuration` | string |  |  |  |
+| `stopGrace` | string |  |  |  |
+
+## subagent.codex
+
+| Field | Kind | Required | Live | Secret |
+|---|---|---|---|---|
+| `name` | string |  |  |  |
+| `command` | string |  |  |  |
+| `model` | string |  |  |  |
+| `mode` | string |  |  |  |
+| `env` | array or null |  |  |  |
+| `maxDuration` | string |  |  |  |
+| `stopGrace` | string |  |  |  |
+
 ## subagent.manager
 
 | Field | Kind | Required | Live | Secret |
@@ -743,6 +767,7 @@ No fields.
 | `presets` | array or null |  |  |  |
 | `routes` | array or null |  |  |  |
 | `noticeMaxBytes` | integer |  |  |  |
+| `runner` | string |  |  |  |
 
 ## tool.todo
 

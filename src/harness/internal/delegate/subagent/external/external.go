@@ -90,6 +90,10 @@ type Conn struct {
 	// Ready hands the run to its owner, under Options.AwaitReady; later calls
 	// do nothing.
 	Ready func()
+	// Exit waits until the direct child has exited and returns its exit
+	// status (-1 when a signal ended it), or ctx's error, for a product whose
+	// success needs status 0 (DH-LIB-CLAUDEAGENTSDK-R5).
+	Exit func(ctx context.Context) (int, error)
 }
 
 // Drive runs the child's task over c and returns its final text. It returns
@@ -188,7 +192,15 @@ func Start(ctx context.Context, o Options, drive Drive) (*Run, error) {
 	var readyOnce sync.Once
 	conn := Conn{In: inW, Out: outR, Pid: p.Pid(), OnStop: func(f func(context.Context) error) { ask.Store(&f) },
 		Usage: func(u vocab.Usage) { r.usage.Store(&u) },
-		Ready: func() { readyOnce.Do(func() { close(r.ready) }) }}
+		Ready: func() { readyOnce.Do(func() { close(r.ready) }) },
+		Exit: func(ctx context.Context) (int, error) {
+			select {
+			case <-p.Exited():
+				return p.ExitCode(), nil
+			case <-ctx.Done():
+				return -1, context.Cause(ctx)
+			}
+		}}
 	go func() {
 		defer close(r.done)
 		defer limit.Stop()
@@ -281,7 +293,7 @@ func (r *Run) run(ctx context.Context, cancel context.CancelCauseFunc, drive Dri
 	case d.err == nil:
 		out.Stop = subagent.StopCompleted
 	case errors.As(d.err, &ended):
-		out.Stop, out.Diagnostic, out.Output = ended.Stop, ended.Diagnostic, ""
+		out.Stop, out.Diagnostic, out.Output = ended.Stop, ended.Diagnostic, ended.Output
 	default:
 		out.Stop, out.Diagnostic = subagent.StopError, r.failText(d.err)
 	}
@@ -298,10 +310,12 @@ var ErrProtocol = errors.New("the external child broke its protocol")
 
 // Ended is a driver's error for a task the child itself ended without
 // success, as its protocol reported it: the run settles with Stop and the
-// fixed Diagnostic, and no output.
+// fixed Diagnostic, and with Output, which is empty but for a stop that keeps
+// the partial answer (max-tokens, DH-LIB-CODEX-R6).
 type Ended struct {
 	Stop       subagent.StopReason
 	Diagnostic string
+	Output     string
 }
 
 func (e *Ended) Error() string { return e.Diagnostic }

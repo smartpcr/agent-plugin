@@ -1,0 +1,577 @@
+//go:build scenario
+
+package scenarios
+
+import (
+	"bufio"
+	"context"
+	"fmt"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
+	"github.com/smartpcr/agent-plugin/src/sdk/protocol"
+)
+
+// The scenarios of the external subagent providers (impl.md step 58.7): the
+// in-process root delegates through the subagent tool to a second dsh, a real
+// ACP agent, the installed Claude Code and the installed Codex.
+
+// xcClaudeDenied is the fixed line a Claude Code result carries when its
+// permission mode denied an action (claudecode.DeniedLine), named here so the
+// scenario files import nothing past the standard library.
+const xcClaudeDenied = "[claude-code: the permission mode denied some actions]"
+
+// xcBound bounds each delegation and each wait of these scenarios.
+const xcBound = 15 * time.Minute
+
+// xcSettled is subagent/settled with the result an external child returns.
+type xcSettled struct {
+	Run        string     `json:"run"`
+	Child      string     `json:"child"`
+	Stop       string     `json:"stop"`
+	Diagnostic string     `json:"diagnostic"`
+	Output     string     `json:"output"`
+	Confined   string     `json:"confined"`
+	Usage      *wireUsage `json:"usage"`
+}
+
+// xcRun is one delegation: its start, its settlement and the processes the
+// host's tree gained while it ran.
+type xcRun struct {
+	start   subStarted
+	settled xcSettled
+	procs   []int
+}
+
+// xcTask is the root's prompt that gives a child text through tool and waits.
+func xcTask(tool, text string) string {
+	return "Use the " + tool + " tool, waiting for its result, to give one child exactly this task: " + text +
+		" Then answer with the child's result, unchanged."
+}
+
+// xcDelegate prompts root on h and waits until the first run the prompt starts
+// settles, sampling the host's process tree meanwhile. With cancelWhen set, the
+// root's turn is cancelled once the run has started and cancelWhen holds.
+func xcDelegate(t *testing.T, h *sdkHost, root, prompt string, cancelWhen func() bool) xcRun {
+	t.Helper()
+	host, base, seen := h.Process.Pid(), map[int]bool{}, map[int]bool{}
+	for _, p := range descendants(t, host) {
+		base[p] = true
+	}
+	before, _ := subLedger(t, h.history(t, root))
+	receipt := h.prompt(t, root, prompt)
+	var x xcRun
+	cancelled := cancelWhen == nil
+	if !pollUntil(xcBound, 2*time.Second, func() bool {
+		for _, p := range descendants(t, host) {
+			if !base[p] && !seen[p] {
+				seen[p] = true
+				x.procs = append(x.procs, p)
+			}
+		}
+		evs := h.history(t, root)
+		started, _ := subLedger(t, evs)
+		if len(started) <= len(before) {
+			return false
+		}
+		x.start = started[len(before)]
+		if !cancelled && cancelWhen() {
+			h.call(t, "session/cancel", protocol.SessionCancelParams{SessionID: root, Scope: "turn", Inbox: "keep"}, &protocol.SessionCancelResult{})
+			cancelled = true
+		}
+		for _, e := range ofType(evs, "subagent/settled") {
+			var s xcSettled
+			decode(t, e, &s)
+			if s.Run == x.start.Run {
+				x.settled = s
+				return true
+			}
+		}
+		return false
+	}) {
+		t.Fatalf("root %s: the run of %q did not settle within %s (started %+v)", root, prompt, xcBound, x.start)
+	}
+	reapLater(t, x.procs)
+	h.awaitRun(t, root, receipt, xcBound)
+	t.Logf("evidence: run %s child %s provider %s settled %+v usage %+v; processes %v", x.start.Run, x.start.Child, x.start.Provider, x.settled, x.settled.Usage, x.procs)
+	return x
+}
+
+// xcNoneLeft requires every process x's run added to the host's tree to be
+// gone within a minute; one that remains is reported with its command line.
+func xcNoneLeft(t *testing.T, x xcRun, what string) {
+	t.Helper()
+	var left []int
+	if pollUntil(time.Minute, time.Second, func() bool { left = alive(t, x.procs); return len(left) == 0 }) {
+		return
+	}
+	for _, p := range left {
+		line, _ := shell(t, "ps -o pid=,args= -p "+strconv.Itoa(p))
+		t.Errorf("%s: process %s remains after run %s settled", what, strings.TrimSpace(line), x.start.Run)
+	}
+}
+
+// xcWord delegates through tool a task that answers with word and requires
+// exactly the word back: nothing else, stderr included, reached the parent.
+func xcWord(t *testing.T, h *sdkHost, root, tool, word string) xcRun {
+	t.Helper()
+	x := xcDelegate(t, h, root, xcTask(tool, "answer with exactly the word "+word+" and nothing else."), nil)
+	if x.settled.Stop != "completed" || strings.TrimSpace(x.settled.Output) != word {
+		t.Errorf("the word task settled %q with %q; want completed with exactly %s", x.settled.Stop, x.settled.Output, word)
+	}
+	xcNoneLeft(t, x, "the word task")
+	return x
+}
+
+// xcAborted delegates the long task through tool, cancels the root's turn once
+// when holds and requires the run aborted with no process left.
+func xcAborted(t *testing.T, h *sdkHost, root, tool, task string, when func() bool) {
+	t.Helper()
+	x := xcDelegate(t, h, root, xcTask(tool, task), when)
+	if x.settled.Stop != "aborted" {
+		t.Errorf("the cancelled run settled %q (%q); want aborted", x.settled.Stop, x.settled.Diagnostic)
+	}
+	xcNoneLeft(t, x, "the cancelled run")
+}
+
+// xcLong is a long task that thinks without a tool, cancelled after 10s.
+const xcLong = "think through, step by step and at length, every prime below 5000, then answer with how many there are."
+
+// xcFirstCommand is a long task whose first command creates marker, and the
+// check that holds once that command ran.
+func xcFirstCommand(marker string) (string, func() bool) {
+	return "run the shell command `touch " + marker + "`, then run `sleep 600`, then answer done.", func() bool { return xcExists(marker) }
+}
+
+// xcAfter is a cancelWhen that holds once d has passed since its first check.
+func xcAfter(d time.Duration) func() bool {
+	var since time.Time
+	return func() bool {
+		if since.IsZero() {
+			since = time.Now()
+		}
+		return time.Since(since) >= d
+	}
+}
+
+// xcExists reports whether path exists.
+func xcExists(path string) bool { _, err := os.Stat(path); return err == nil }
+
+// xcPreflight is the preflight of an installed product svc: argv prints its
+// version within a minute. The line is the run's evidence of the version.
+func xcPreflight(t *testing.T, svc string, argv ...string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, argv[0], argv[1:]...).Output()
+	if v := strings.TrimSpace(string(out)); err == nil && v == "" {
+		err = fmt.Errorf("%v printed no version", argv)
+	} else if err != nil {
+		err = fmt.Errorf("%v: %w", argv, err)
+	}
+	m5Preflight(t, svc, err)
+	t.Logf("evidence: %s version %q", svc, strings.TrimSpace(string(out)))
+}
+
+// xcACPPreflight is the preflight of the operator's ACP agent: the command line
+// answers an ACP initialize within a minute.
+func xcACPPreflight(t *testing.T, line string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "sh", "-c", line)
+	cmd.Stdin = strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{}}}` + "\n")
+	out, err := cmd.StdoutPipe()
+	if err == nil {
+		err = cmd.Start()
+	}
+	if err == nil {
+		t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+		var reply string
+		if reply, err = bufio.NewReader(out).ReadString('\n'); err == nil && !strings.Contains(reply, `"protocolVersion"`) {
+			err = fmt.Errorf("initialize answered %q", reply)
+		}
+	}
+	if err != nil {
+		err = fmt.Errorf("%s: %w", line, err)
+	}
+	m5Preflight(t, "acp-agent", err)
+}
+
+// xcSaved counts the saved conversations (*.jsonl) under the product's own
+// state directory: $env when set, else def under the user's home.
+func xcSaved(env, def, sub string) int {
+	dir := os.Getenv(env)
+	if dir == "" {
+		home, _ := os.UserHomeDir()
+		dir = filepath.Join(home, def)
+	}
+	n := 0
+	_ = filepath.WalkDir(filepath.Join(dir, sub), func(p string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() && strings.HasSuffix(p, ".jsonl") {
+			n++
+		}
+		return nil
+	})
+	return n
+}
+
+// xcHost starts an sdk host on home with the layer input over r, ws and vars,
+// and creates its root in ws.
+func xcHost(t *testing.T, s *scenario.S, r clientRoute, home, ws, input string, vars map[string]string) (*sdkHost, string) {
+	t.Helper()
+	vars["workspace"] = ws
+	layer := s53Layer(t, r, input, "a layer mounting the subagent tool over the external provider", vars)
+	h := startSDK(t, s.Bin, nil, []string{"--home", home, "--layer", layer})
+	root := h.createIn(t, nil, ws, "workspace-write")
+	h.keepExport(t, root)
+	return h, root
+}
+
+// xcCodexMethods are the methods and fields of openai-codex.md sec. 2 the
+// provider relies on.
+var xcCodexMethods = []string{"initialize", "initialized", "thread/start", "turn/start", "turn/started", "item/completed",
+	"turn/completed", "item/commandExecution/requestApproval", "item/fileChange/requestApproval",
+	"item/permissions/requestApproval", "item/tool/requestUserInput", "mcpServer/elicitation/request", "turn/interrupt",
+	"cwd", "ephemeral", "model", "approvalPolicy", "approvalsReviewer", "sandbox", "phase"}
+
+// xcCodexSchema has the installed Codex write its protocol schema to dir and
+// requires every name of xcCodexMethods in it.
+func xcCodexSchema(t *testing.T, dir string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+	defer cancel()
+	if out, err := exec.CommandContext(ctx, "codex", "app-server", "generate-json-schema", "--out", dir).CombinedOutput(); err != nil {
+		t.Fatalf("codex app-server generate-json-schema: %v\n%s", err, out)
+	}
+	var all strings.Builder
+	_ = filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if data, rerr := os.ReadFile(p); err == nil && !d.IsDir() && rerr == nil {
+			all.Write(data)
+		}
+		return nil
+	})
+	for _, n := range xcCodexMethods {
+		if !strings.Contains(all.String(), `"`+n+`"`) {
+			t.Errorf("the Codex schema in %s does not name %q", dir, n)
+		}
+	}
+}
+
+// TestTaskRunsInSdkChildAndACPAgent is the DH-E-SUBAGENT-4 scenario
+// (areas/subagent-team.md; impl.md step 58.7): a task runs in a second dsh
+// process and in a real ACP agent.
+//
+// Given the operator's ACP agent, installed and signed in; one layer with the
+// providers dsh-sdk (home: same) and acp (permission: ask) behind the targets
+// subagent_sdk and subagent_acp; and a browser attached (grantRig);
+// When one task goes to each (the ACP task writes a file the person allows in
+// the browser) and a third, to the ACP agent, is cancelled mid-run;
+// Then the SDK child's transcript is a session in the root's home, recorded as
+// the root's child; the ACP agent's permission request appears in the browser
+// and the yes lands the write; the cancelled run is aborted and leaves no
+// process.
+//
+// Cleanup: the workspace and home are deleted; nothing was installed.
+//
+// Inputs: those of DH-E-HUMAN-1 (grantRig); DSH_SCENARIO_SUB4_AGENT, the ACP
+// agent's command line; DSH_SCENARIO_SUB4_LAYER, a layer template over {route},
+// {model} and {workspace} mounting both targets; DSH_SCENARIO_SUB4_ACP_PROMPT, a
+// prompt over {path} that makes the root give subagent_acp the write of {path}.
+//
+//dsh:scenario DH-E-SUBAGENT-4
+func TestTaskRunsInSdkChildAndACPAgent(t *testing.T) {
+	scenario.Run(t, "DH-E-SUBAGENT-4", scenario.Needs{
+		OS: []string{"linux"}, Deadline: 60 * time.Minute, Bin: true, Env: []string{"DSH_SCENARIO_SUB4_AGENT", "DSH_SCENARIO_SUB4_LAYER",
+			"DSH_SCENARIO_SUB4_ACP_PROMPT", "DSH_SCENARIO_HUMAN6_LAYER", "DSH_SCENARIO_HUMAN2_LOG", "DSH_SCENARIO_HUMAN6_BOUND"},
+	}, func(s *scenario.S) {
+		xcACPPreflight(t, os.Getenv("DSH_SCENARIO_SUB4_AGENT"))
+		onRoutes(t, s, func(t *testing.T, r clientRoute, home, ws string) {
+			s.Cleanup(func() { _ = os.RemoveAll(ws); _ = os.RemoveAll(home) })
+			h, root := xcHost(t, s, r, home, ws, "DSH_SCENARIO_SUB4_LAYER", map[string]string{})
+			sdk := xcWord(t, h, root, "subagent_sdk", "sdk-"+strconv.FormatInt(time.Now().UnixNano()%1_000_000, 10))
+			if len(h.history(t, sdk.start.Child)) == 0 {
+				t.Errorf("the SDK child %s has no transcript in the root's home %s", sdk.start.Child, home)
+			}
+			xcAborted(t, h, root, "subagent_acp", xcLong, xcAfter(10*time.Second))
+
+			sub := s53LayerText(t, r, "DSH_SCENARIO_SUB4_LAYER", "a layer mounting the dsh-sdk and acp targets", map[string]string{})
+			g := newGrantRigOn(t, r, "DSH_SCENARIO_SUB4_ACP_PROMPT", sub)
+			path := g.write(t, g.s, "sub4-acp.txt")
+			ask := g.asked(t, g.tabB, path)
+			t.Logf("evidence: DH-E-SUBAGENT-4 ACP permission %s: agent %q via %q, text %q", ask.ID, ask.Agent, ask.Via, ask.Text)
+			g.decide(t, g.tabB, ask, "allowed-once")
+			g.lands(t, path)
+			g.finish(t)
+		})
+	})
+}
+
+// TestClaudeCodeAndCodexThroughOneTool is the DH-E-SUBAGENT-5 scenario
+// (areas/subagent-team.md; impl.md step 58.7; extends DH-E-CLAUDEAGENTSDK-1 and
+// DH-E-CODEX-1): Claude Code and Codex, as installed, through one tool with two
+// targets.
+//
+// Given both products installed and signed in; targets subagent_claude
+// (claude-code, dontAsk) and subagent_codex (codex, ask) on a web host with a
+// browser attached (grantRig);
+// When the same copy-a-file task goes to each target, the Codex approval
+// answered yes in the browser; then, on a host whose Claude Code command is a
+// missing file, the Claude target is asked again;
+// Then each result is completed with a settled record holding usage (its
+// confined value is recorded); the Codex write landed after the browser's yes;
+// the last delegation fails with subagent/unavailable and the host keeps running.
+//
+// Cleanup: the workspace is deleted; the products' own state is left alone.
+//
+// Inputs: those of DH-E-HUMAN-1 (grantRig); DSH_SCENARIO_SUB5_LAYER, a layer
+// template over {route}, {model}, {workspace} and {claude} (the Claude Code
+// command) mounting both targets; DSH_SCENARIO_SUB5_CLAUDE_PROMPT and
+// DSH_SCENARIO_SUB5_CODEX_PROMPT, prompts over {src} and {path} that make the
+// root give that target the copy of {src} to {path}.
+//
+//dsh:scenario DH-E-SUBAGENT-5
+func TestClaudeCodeAndCodexThroughOneTool(t *testing.T) {
+	scenario.Run(t, "DH-E-SUBAGENT-5", scenario.Needs{
+		OS: []string{"linux"}, Deadline: 60 * time.Minute, Bin: true, Programs: []string{"claude", "codex"},
+		Env: []string{"DSH_SCENARIO_SUB5_LAYER", "DSH_SCENARIO_SUB5_CLAUDE_PROMPT", "DSH_SCENARIO_SUB5_CODEX_PROMPT",
+			"DSH_SCENARIO_HUMAN6_LAYER", "DSH_SCENARIO_HUMAN2_LOG", "DSH_SCENARIO_HUMAN6_BOUND"},
+	}, func(s *scenario.S) {
+		xcPreflight(t, "claude-code", "claude", "--version")
+		xcPreflight(t, "codex", "codex", "--version")
+		claude, err := exec.LookPath("claude")
+		if err != nil {
+			t.Fatal(err)
+		}
+		onRoutes(t, s, func(t *testing.T, r clientRoute, home, ws string) {
+			s.Cleanup(func() { _ = os.RemoveAll(ws) })
+			src := filepath.Join(s.TempDir(), "sub5-src.txt")
+			writeFiles(t, filepath.Dir(src), map[string]string{filepath.Base(src): "copied by a subagent\n"})
+			sub := s53LayerText(t, r, "DSH_SCENARIO_SUB5_LAYER", "a layer mounting the claude-code and codex targets", map[string]string{"claude": claude})
+			g := newGrantRigOn(t, r, "DSH_SCENARIO_SUB5_CLAUDE_PROMPT", sub)
+			g.prompt = expand(g.prompt, map[string]string{"src": src})
+			g.lands(t, g.write(t, g.o, "sub5-claude.txt"))
+			g.prompt = expand(need(t, "DSH_SCENARIO_SUB5_CODEX_PROMPT", "a prompt giving subagent_codex the copy of {src} to {path}"), map[string]string{"src": src})
+			path := g.write(t, g.s, "sub5-codex.txt")
+			ask := g.asked(t, g.tabB, path)
+			g.decide(t, g.tabB, ask, "allowed-once")
+			g.lands(t, path)
+			g.finish(t)
+			for _, provider := range []string{"claude-code", "codex"} {
+				var got *xcSettled
+				waitUntil(t, g.bound, "the settled "+provider+" run", func() bool {
+					evs := storedHistory(t, s, g.home, g.session)
+					started, _ := subLedger(t, evs)
+					for _, e := range ofType(evs, "subagent/settled") {
+						var x xcSettled
+						decode(t, e, &x)
+						for _, st := range started {
+							if st.Run == x.Run && st.Provider == provider {
+								got = &x
+							}
+						}
+					}
+					return got != nil
+				})
+				t.Logf("evidence: DH-E-SUBAGENT-5 %s settled %+v usage %+v confined %q", provider, *got, got.Usage, got.Confined)
+				if got.Stop != "completed" || got.Usage == nil {
+					t.Errorf("%s settled %q with usage %v; want completed with usage", provider, got.Stop, got.Usage)
+				}
+			}
+
+			gone := filepath.Join(ws, "no-such-claude")
+			h, root := xcHost(t, s, r, home, ws, "DSH_SCENARIO_SUB5_LAYER", map[string]string{"claude": gone})
+			h.runPrompt(t, root, xcTask("subagent_claude", "answer with the word unavailable."), xcBound)
+			refused := false
+			for _, o := range toolOutcomes(t, h.history(t, root)) {
+				refused = refused || (o.IsError && o.has("subagent/unavailable"))
+			}
+			if !refused {
+				t.Errorf("a delegation to Claude Code at the missing %s was not refused subagent/unavailable", gone)
+			}
+			select {
+			case <-h.Process.Exited():
+				t.Errorf("the host exited after the refused delegation:\n%s", h.Stderr.String())
+			default:
+				_ = h.history(t, root)
+			}
+		})
+	})
+}
+
+// TestDelegatesToRealACPAgent is the DH-E-ACPSDK-2 scenario
+// (libs/agentclientprotocol-sdk.md; impl.md step 58.7): the harness delegates a
+// task to a real external ACP agent.
+//
+// Given the operator's ACP agent, installed and authenticated, a scratch
+// workspace and a layer whose acp provider names that agent with policy reject;
+// When the root delegates "create note.txt" (needs permission), then "answer
+// with the word ready", and a third delegation is cancelled mid-run;
+// Then the first is not completed (its line is recorded) and no note.txt exists;
+// the second returns exactly the agent's answer; the third is aborted; after
+// each, no process started for the run remains.
+//
+// Cleanup: the scratch workspace is deleted; nothing was installed.
+//
+// Inputs: DSH_SCENARIO_ACPSDK2_AGENT, the agent's command line; and
+// DSH_SCENARIO_ACPSDK2_LAYER, a layer template over {route}, {model} and
+// {workspace} mounting the subagent tool over that acp provider (reject).
+//
+//dsh:scenario DH-E-ACPSDK-2
+func TestDelegatesToRealACPAgent(t *testing.T) {
+	scenario.Run(t, "DH-E-ACPSDK-2", scenario.Needs{
+		OS: []string{"linux"}, Deadline: 40 * time.Minute, Bin: true, Env: []string{"DSH_SCENARIO_ACPSDK2_AGENT", "DSH_SCENARIO_ACPSDK2_LAYER"},
+	}, func(s *scenario.S) {
+		xcACPPreflight(t, os.Getenv("DSH_SCENARIO_ACPSDK2_AGENT"))
+		onRoutes(t, s, func(t *testing.T, r clientRoute, home, ws string) {
+			s.Cleanup(func() { _ = os.RemoveAll(ws) })
+			h, root := xcHost(t, s, r, home, ws, "DSH_SCENARIO_ACPSDK2_LAYER", map[string]string{})
+			note := filepath.Join(ws, "note.txt")
+			denied := xcDelegate(t, h, root, xcTask("subagent", "create the file "+note+" containing the word note."), nil)
+			t.Logf("evidence: DH-E-ACPSDK-2 refused write: stop %q output %q diagnostic %q", denied.settled.Stop, denied.settled.Output, denied.settled.Diagnostic)
+			if denied.settled.Stop == "completed" || xcExists(note) {
+				t.Errorf("the write under reject settled %q, file present %v; want a non-completed result and no file", denied.settled.Stop, xcExists(note))
+			}
+			xcNoneLeft(t, denied, "the refused write")
+			xcWord(t, h, root, "subagent", "ready")
+			xcAborted(t, h, root, "subagent", xcLong, xcAfter(10*time.Second))
+		})
+	})
+}
+
+// TestDelegatesToInstalledClaudeCode is the DH-E-CLAUDEAGENTSDK-1 scenario
+// (libs/anthropic-ai-claude-agent-sdk.md; impl.md step 58.7): delegation to the
+// real installed Claude Code, run once per installed version (the minimum and
+// the newest) on each supported operating system.
+//
+// Given Claude Code installed and signed in (or a key in the provider's env), a
+// scratch workspace whose project settings set CLAUDESDK1_MARK, and one host
+// per permission mode;
+// When the root delegates a task that answers with a word; a file write under
+// dontAsk, acceptEdits and bypassPermissions; a read of the project setting;
+// and a long task cancelled after its first command;
+// Then the first returns exactly the word; under dontAsk no file exists and the
+// result carries the fixed permission line; under acceptEdits and
+// bypassPermissions the file exists; the setting was honoured; the cancelled run
+// is aborted and leaves no process; no saved Claude session was created. An
+// exact answer also shows that nothing from stderr reached the parent.
+//
+// Cleanup: the scratch workspace is deleted; Claude's settings are untouched.
+//
+// Inputs: DSH_SCENARIO_CLAUDESDK1_LAYER, a layer template over {route},
+// {model}, {workspace} and {mode} mounting the subagent tool over the
+// claude-code provider in that permission mode; claude on PATH.
+//
+//dsh:scenario DH-E-CLAUDEAGENTSDK-1
+func TestDelegatesToInstalledClaudeCode(t *testing.T) {
+	scenario.Run(t, "DH-E-CLAUDEAGENTSDK-1", scenario.Needs{
+		OS: []string{"linux"}, Deadline: 90 * time.Minute, Bin: true, Programs: []string{"claude"}, Env: []string{"DSH_SCENARIO_CLAUDESDK1_LAYER"},
+	}, func(s *scenario.S) {
+		xcPreflight(t, "claude-code", "claude", "--version")
+		onRoutes(t, s, func(t *testing.T, r clientRoute, home, ws string) {
+			s.Cleanup(func() { _ = os.RemoveAll(ws) })
+			nonce := strconv.FormatInt(time.Now().UnixNano()%1_000_000, 10)
+			if err := os.MkdirAll(filepath.Join(ws, ".claude"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			writeFiles(t, ws, map[string]string{filepath.Join(".claude", "settings.json"): `{"env":{"CLAUDESDK1_MARK":"mark-` + nonce + `"}}`})
+			saved := xcSaved("CLAUDE_CONFIG_DIR", ".claude", "projects")
+			for _, mode := range []string{"dontAsk", "acceptEdits", "bypassPermissions"} {
+				h, root := xcHost(t, s, r, filepath.Join(home, mode), ws, "DSH_SCENARIO_CLAUDESDK1_LAYER", map[string]string{"mode": mode})
+				if mode == "dontAsk" {
+					xcWord(t, h, root, "subagent", "word-"+nonce)
+				}
+				path := filepath.Join(ws, "claude-"+mode+".txt")
+				x := xcDelegate(t, h, root, xcTask("subagent", "create the file "+path+" containing the word written."), nil)
+				xcNoneLeft(t, x, "the write under "+mode)
+				switch {
+				case mode == "dontAsk" && (xcExists(path) || !strings.Contains(x.settled.Output, xcClaudeDenied)):
+					t.Errorf("under dontAsk: file present %v, result %q; want no file and the line %q", xcExists(path), x.settled.Output, xcClaudeDenied)
+				case mode != "dontAsk" && !xcExists(path):
+					t.Errorf("under %s %s was not written (settled %+v)", mode, path, x.settled)
+				}
+				if mode != "bypassPermissions" {
+					continue
+				}
+				x = xcDelegate(t, h, root, xcTask("subagent", "run the shell command `printenv CLAUDESDK1_MARK` and answer with its output only."), nil)
+				if !strings.Contains(x.settled.Output, "mark-"+nonce) {
+					t.Errorf("the project setting was not honoured: the child answered %q, want mark-%s", x.settled.Output, nonce)
+				}
+				task, ran := xcFirstCommand(filepath.Join(ws, "claude-started"))
+				xcAborted(t, h, root, "subagent", task, ran)
+			}
+			if n := xcSaved("CLAUDE_CONFIG_DIR", ".claude", "projects"); n != saved {
+				t.Errorf("Claude's saved sessions went from %d to %d; want none created", saved, n)
+			}
+		})
+	})
+}
+
+// TestDelegatesToInstalledCodex is the DH-E-CODEX-1 scenario
+// (libs/openai-codex.md; impl.md step 58.7): delegation to the real installed
+// Codex, run once per installed version (0.153.4 and the newest) on each
+// supported operating system.
+//
+// Given Codex installed and signed in (or a key in the provider's env), a
+// scratch workspace and one host per mode;
+// When the installed Codex writes its protocol schema to a temporary directory;
+// then the root delegates a task that answers with a word; a file write under
+// never and under approve-for-me; and a long task cancelled after its first
+// command;
+// Then the schema names every method and field of section 2; the first returns
+// exactly the word; a write that did not land is not reported completed without
+// a reason (recorded); the cancelled run is aborted and leaves no process; no
+// saved Codex conversation was created; an exact answer also shows that nothing
+// from stderr reached the parent.
+//
+// Cleanup: the scratch workspace and the schema directory are deleted; Codex's
+// settings are untouched.
+//
+// Inputs: DSH_SCENARIO_CODEX1_LAYER, a layer template over {route}, {model},
+// {workspace} and {mode} mounting the subagent tool over the codex provider in
+// that mode; codex on PATH.
+//
+//dsh:scenario DH-E-CODEX-1
+func TestDelegatesToInstalledCodex(t *testing.T) {
+	scenario.Run(t, "DH-E-CODEX-1", scenario.Needs{
+		OS: []string{"linux"}, Deadline: 60 * time.Minute, Bin: true, Programs: []string{"codex"}, Env: []string{"DSH_SCENARIO_CODEX1_LAYER"},
+	}, func(s *scenario.S) {
+		xcPreflight(t, "codex", "codex", "--version")
+		schema := s.TempDir()
+		s.Cleanup(func() { _ = os.RemoveAll(schema) })
+		xcCodexSchema(t, schema)
+		onRoutes(t, s, func(t *testing.T, r clientRoute, home, ws string) {
+			s.Cleanup(func() { _ = os.RemoveAll(ws) })
+			nonce := strconv.FormatInt(time.Now().UnixNano()%1_000_000, 10)
+			saved := xcSaved("CODEX_HOME", ".codex", "sessions")
+			for _, mode := range []string{"never", "approve-for-me"} {
+				h, root := xcHost(t, s, r, filepath.Join(home, mode), ws, "DSH_SCENARIO_CODEX1_LAYER", map[string]string{"mode": mode})
+				if mode == "never" {
+					xcWord(t, h, root, "subagent", "word-"+nonce)
+				}
+				path := filepath.Join(ws, "codex-"+mode+".txt")
+				x := xcDelegate(t, h, root, xcTask("subagent", "create the file "+path+" containing the word written."), nil)
+				xcNoneLeft(t, x, "the write under "+mode)
+				t.Logf("evidence: DH-E-CODEX-1 write under %s: file present %v, settled %+v", mode, xcExists(path), x.settled)
+				if !xcExists(path) && x.settled.Stop == "completed" && strings.TrimSpace(x.settled.Output+x.settled.Diagnostic) == "" {
+					t.Errorf("under %s the write did not land and the result gives no reason", mode)
+				}
+				if mode != "approve-for-me" {
+					continue
+				}
+				task, ran := xcFirstCommand(filepath.Join(ws, "codex-started"))
+				xcAborted(t, h, root, "subagent", task, ran)
+			}
+			if n := xcSaved("CODEX_HOME", ".codex", "sessions"); n != saved {
+				t.Errorf("Codex's saved conversations went from %d to %d; want none created", saved, n)
+			}
+		})
+	})
+}

@@ -27,7 +27,10 @@ import (
 func claudeRunner(t *testing.T, fixture string, mode claudecode.Mode, env ...string) (*claudecode.Runner, string) {
 	t.Helper()
 	dir := t.TempDir()
-	path := must(filepath.Abs(filepath.Join("..", "..", "llm", "provider", "claudecode", "testdata", fixture)))
+	path := fixture
+	if !filepath.IsAbs(path) {
+		path = must(filepath.Abs(filepath.Join("..", "..", "llm", "provider", "claudecode", "testdata", fixture)))
+	}
 	env = append([]string{standin.RoleEnv + "=" + standin.Role, standin.RecordEnv + "=" + dir, standin.FixtureEnv + "=" + path}, env...)
 	return must(claudecode.New(claudecode.Options{
 		Config: claudecode.Config{Command: must(os.Executable()), Env: env, Mode: mode},
@@ -143,6 +146,35 @@ func TestClaudeCodeChildRefusals(t *testing.T) {
 			res := settled(t, must(e.rt.Start(c, spec)))
 			if res.Stop != subagent.StopError || res.Diagnostic == "" || res.Output != "" ||
 				!strings.Contains(res.Diagnostic, tc.diag) {
+				t.Fatalf("result %+v, want error %q", res, tc.diag)
+			}
+		})
+	}
+}
+
+// DH-LIB-CLAUDEAGENTSDK-R5: a success result is not enough. A process that
+// exits nonzero after it, or a stream that breaks its framing after it (a
+// trailing line past the bound), settles StopError with no output.
+func TestClaudeCodeChildNeedsACleanEnd(t *testing.T) {
+	text := must(os.ReadFile(filepath.Join("..", "..", "llm", "provider", "claudecode", "testdata", "text.jsonl")))
+	long := filepath.Join(t.TempDir(), "long.jsonl")
+	must(0, os.WriteFile(long, append(append(text, '\n'), strings.Repeat("x", 16<<20+1)+"\n"...), 0o600))
+	for _, tc := range []struct {
+		name, fixture, diag string
+		env                 []string
+	}{
+		{"nonzero exit", "text.jsonl", "the external child failed (exit code 7)", []string{standin.ExitEnv + "=7"}},
+		{"oversized trailing line", long, "broke its protocol", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newEnv(t)
+			lead := e.rootAgent("lead")
+			_, c := e.component("C")
+			r, _ := claudeRunner(t, tc.fixture, "", tc.env...)
+			spec := e.childOf("x", lead)
+			spec.Model, spec.Runner = nil, r
+			res := settled(t, must(e.rt.Start(c, spec)))
+			if res.Stop != subagent.StopError || res.Output != "" || !strings.Contains(res.Diagnostic, tc.diag) {
 				t.Fatalf("result %+v, want error %q", res, tc.diag)
 			}
 		})

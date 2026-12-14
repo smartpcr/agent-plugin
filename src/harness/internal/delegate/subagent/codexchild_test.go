@@ -217,6 +217,24 @@ func TestCodexChildRefusals(t *testing.T) {
 	}
 }
 
+// DH-LIB-CODEX-R6: a turn that fails because the context window was
+// exceeded settles max-tokens with the partial answer kept.
+func TestCodexContextLimitKeepsThePartialAnswer(t *testing.T) {
+	e := newEnv(t)
+	lead := e.rootAgent("lead")
+	_, c := e.component("C")
+	s := codexstandin.Script{Answer: "half done", Phase: "partial_answer", Status: "failed", ErrorInfo: "contextWindowExceeded"}
+	spec := e.childOf("x", lead)
+	spec.Model, spec.Runner = nil, codexRunner(t, &s, "")
+	res := settled(t, must(e.rt.Start(c, spec)))
+	if res.Stop != subagent.StopMaxTokens || res.Output != "half done" || !strings.Contains(res.Diagnostic, "max-tokens") {
+		t.Fatalf("result %+v, want max-tokens with the partial answer", res)
+	}
+	if run := e.ledgerOf("lead").Runs[0]; run.Stop != subagent.StopMaxTokens {
+		t.Fatalf("settled run %+v", run)
+	}
+}
+
 // DH-LIB-CODEX-R1 and DH-LIB-CLAUDEAGENTSDK-R9 for Codex: the run is handed
 // to its owner only after the handshake and an unsaved thread. A thread not
 // marked unsaved, or a reply to initialize that is not JSON from a Codex that

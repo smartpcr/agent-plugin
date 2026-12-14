@@ -56,6 +56,9 @@ type Script struct {
 	Sleep bool `json:"sleep,omitempty"`
 	// Status is turn/completed's status; "" is completed.
 	Status string `json:"status,omitempty"`
+	// ErrorInfo, with Status "failed", is the turn error's codexErrorInfo,
+	// such as "contextWindowExceeded".
+	ErrorInfo string `json:"errorInfo,omitempty"`
 	// NotEphemeral answers thread/start with a thread not marked ephemeral.
 	NotEphemeral bool `json:"notEphemeral,omitempty"`
 	// Break makes the stand-in break the protocol and then stay up until its

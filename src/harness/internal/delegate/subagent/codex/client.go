@@ -54,6 +54,7 @@ type client struct {
 	early        []message
 	answer       [3]string // by rank: final_answer, partial_answer, no phase
 	status       string
+	overflow     bool          // the failed turn ran out of context
 	ended        chan struct{} // closed at turn/completed or a failure
 	endOnce      sync.Once
 	asks         sync.WaitGroup
@@ -159,18 +160,29 @@ func (cl *client) result() (string, error) {
 	}
 	switch cl.status {
 	case "completed":
-		for _, a := range cl.answer {
-			if a != "" {
-				return a, nil
-			}
+		if a := cl.best(); a != "" {
+			return a, nil
 		}
 		return "", &external.Ended{Stop: subagent.StopError, Diagnostic: "codex: the turn completed with no answer (invalid-result)"}
 	case "failed":
+		if cl.overflow {
+			return "", &external.Ended{Stop: subagent.StopMaxTokens, Diagnostic: "codex: the context window was exceeded (max-tokens)", Output: cl.best()}
+		}
 		return "", &external.Ended{Stop: subagent.StopError, Diagnostic: "codex: the turn failed (product-error)"}
 	case "interrupted":
 		return "", &external.Ended{Stop: subagent.StopError, Diagnostic: "codex: the turn was interrupted (product-error)"}
 	}
 	return "", fmt.Errorf("%w: unknown turn status", external.ErrProtocol)
+}
+
+// best is the highest-ranked answer seen, under mu.
+func (cl *client) best() string {
+	for _, a := range cl.answer {
+		if a != "" {
+			return a
+		}
+	}
+	return ""
 }
 
 func (cl *client) end(err error) {
@@ -238,9 +250,12 @@ func (cl *client) read() {
 // names the turn is kept and replayed then.
 func (cl *client) apply(m message) {
 	var p struct {
-		ThreadID   string `json:"threadId"`
-		TurnID     string `json:"turnId"`
-		Turn       struct{ ID, Status string }
+		ThreadID string `json:"threadId"`
+		TurnID   string `json:"turnId"`
+		Turn     struct {
+			ID, Status string
+			Error      *turnError
+		}
 		Item       struct{ Type, Text, Phase string }
 		TokenUsage struct {
 			Total struct{ InputTokens, CachedInputTokens, OutputTokens int }
@@ -289,9 +304,35 @@ func (cl *client) apply(m message) {
 	case "turn/completed":
 		if cl.status == "" {
 			cl.status = p.Turn.Status
+			cl.overflow = contextExceeded(p.Turn.Error)
 		}
 		cl.finish(errTurnEnded)
 	}
+}
+
+// turnError is a failed turn's error.
+type turnError struct {
+	Message        string          `json:"message"`
+	CodexErrorInfo json.RawMessage `json:"codexErrorInfo"`
+}
+
+// contextExceeded reports whether a failed turn's error is Codex's "context
+// window exceeded": its codexErrorInfo, a bare name or an object keyed by it.
+func contextExceeded(e *turnError) bool {
+	if e == nil {
+		return false
+	}
+	var name string
+	if json.Unmarshal(e.CodexErrorInfo, &name) != nil {
+		var keyed map[string]json.RawMessage
+		if json.Unmarshal(e.CodexErrorInfo, &keyed) != nil || len(keyed) != 1 {
+			return false
+		}
+		for k := range keyed {
+			name = k
+		}
+	}
+	return name == "contextWindowExceeded"
 }
 
 // call sends one request and waits for its reply.

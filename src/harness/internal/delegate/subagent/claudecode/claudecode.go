@@ -192,9 +192,10 @@ type line struct {
 const DeniedLine = "[claude-code: the permission mode denied some actions]"
 
 // drive hands over the task and reads the stream to its end; the run is
-// completed only by a success result with text (DH-LIB-CLAUDEAGENTSDK-R5).
+// completed only by a success result with text, a clean end of the stream and
+// exit status 0 (DH-LIB-CLAUDEAGENTSDK-R5).
 func drive(prompt string) external.Drive {
-	return func(_ context.Context, c external.Conn) (string, error) {
+	return func(ctx context.Context, c external.Conn) (string, error) {
 		_, werr := io.WriteString(c.In, prompt)
 		if cl, ok := c.In.(io.Closer); ok {
 			_ = cl.Close()
@@ -222,8 +223,11 @@ func drive(prompt string) external.Drive {
 					}
 				}
 			}
-			if err != nil {
+			if errors.Is(err, io.EOF) {
 				break
+			}
+			if err != nil {
+				return "", fmt.Errorf("%w: reading the stream: %w (invalid-result)", external.ErrProtocol, err)
 			}
 		}
 		switch {
@@ -233,6 +237,11 @@ func drive(prompt string) external.Drive {
 			return "", &external.Ended{Stop: subagent.StopError, Diagnostic: "claude-code: the task failed (product-error)"}
 		case strings.TrimSpace(res.Result) == "":
 			return "", &external.Ended{Stop: subagent.StopError, Diagnostic: "claude-code: the result has no text (invalid-result)"}
+		}
+		if code, err := c.Exit(ctx); err != nil {
+			return "", err
+		} else if code != 0 {
+			return "", fmt.Errorf("claudecode: the process exited with status %d after its result", code)
 		}
 		out := res.Result
 		if len(res.Denials) > 0 {

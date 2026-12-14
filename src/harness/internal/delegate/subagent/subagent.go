@@ -185,6 +185,9 @@ const (
 	StopAborted     StopReason = "aborted"
 	StopError       StopReason = "error"
 	StopStartFailed StopReason = "start-failed"
+	// StopMaxTokens ends a run whose child ran out of context; its partial
+	// answer is the output (DH-LIB-CODEX-R6).
+	StopMaxTokens StopReason = "max-tokens"
 	// StopInterrupted closes a run a dead host left open (ledger only).
 	StopInterrupted StopReason = "interrupted"
 )
