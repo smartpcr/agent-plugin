@@ -324,21 +324,29 @@ func events(src Sources) Provider {
 func plugins(src Sources) Provider {
 	return Provider{Name: "Plugins", Description: "The descriptor of every plugin the host runs or holds.",
 		Methods: []Method{
-			{Name: "list", Description: "Every plugin's descriptor, sorted by id.", Read: func(Request) (any, error) {
+			{Name: "list", Description: "Every installed plugin's descriptor, sorted by id; attached plugins are under attachments.", Read: func(Request) (any, error) {
 				svc, err := lookup(src.Plugins, "plugin.host")
 				if err != nil {
 					return nil, err
 				}
 				return append([]plugin.Descriptor{}, svc.Plugins()...), nil
 			}},
-			{Name: "get", Description: "One plugin's descriptor.", Input: `{"id": string}`, Read: func(r Request) (any, error) {
-				var in struct{ ID string }
+			{Name: "get", Description: "One plugin's descriptor; with session, that session's attached plugin.", Input: `{"id": string, "session"?: string}`, Read: func(r Request) (any, error) {
+				var in struct{ ID, Session string }
 				if err := decode(r.Input, &in); err != nil {
 					return nil, err
 				}
 				svc, err := lookup(src.Plugins, "plugin.host")
 				if err != nil {
 					return nil, err
+				}
+				if in.Session != "" {
+					for _, a := range attachments(svc) {
+						if string(a.Agent.Session) == in.Session && string(a.ID) == in.ID {
+							return a, nil
+						}
+					}
+					return nil, herr.Newf(ReasonUnknownTarget, "no plugin %q attached to session %q", in.ID, in.Session)
 				}
 				for _, d := range svc.Plugins() {
 					if string(d.ID) == in.ID {
@@ -347,7 +355,23 @@ func plugins(src Sources) Provider {
 				}
 				return nil, herr.Newf(ReasonUnknownTarget, "no plugin %q", in.ID)
 			}},
+			{Name: "attachments", Description: "Every plugin a model attached to a session, by session then id; none is installed.", Read: func(Request) (any, error) {
+				svc, err := lookup(src.Plugins, "plugin.host")
+				if err != nil {
+					return nil, err
+				}
+				return attachments(svc), nil
+			}},
 		}}
+}
+
+// attachments is every session's attached plugins that svc holds.
+func attachments(svc plugin.Service) []plugin.Attachment {
+	out := []plugin.Attachment{}
+	if l, ok := svc.(plugin.AttachmentInspector); ok {
+		out = append(out, l.EveryAttachment()...)
+	}
+	return out
 }
 
 func protocol() Provider {
