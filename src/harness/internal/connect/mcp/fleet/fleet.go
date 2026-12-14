@@ -93,7 +93,11 @@ type Entry struct {
 	// Prepare, when set, makes the plan for each start (a confined plan holds
 	// per-start state); its error fails the start and nothing runs.
 	Prepare func(ctx context.Context) (sandbox.Launch, error)
-	HTTP    *conn.HTTP
+	// Sent, when set, is told each message written to a stdio child's
+	// standard input once its write returned: evidence that a request was
+	// transmitted to the child, not only handed to the client.
+	Sent func(msg []byte)
+	HTTP *conn.HTTP
 
 	Revision                                  string
 	MaxPages                                  int
@@ -183,6 +187,30 @@ func (f *Fleet) Session(name string) *conn.Session {
 		return nil
 	}
 	return s.cur.sess
+}
+
+// Output is the tail of the named server's current process's standard error and
+// its pid, for a failure report; with none running, the last process's that
+// ended or failed to start; "" and 0 for an HTTP entry or none ever launched.
+func (f *Fleet) Output(name string) (stderr string, pid int) {
+	s := f.get(name)
+	if s == nil {
+		return "", 0
+	}
+	s.mu.Lock()
+	inst := s.cur
+	if inst == nil {
+		inst = s.last
+	}
+	s.mu.Unlock()
+	if inst == nil || inst.proc == nil {
+		return "", 0
+	}
+	if inst.stderr != nil {
+		b, _ := inst.stderr.Since(0)
+		stderr = string(b)
+	}
+	return stderr, inst.proc.Pid()
 }
 
 // Names returns the listed entries, sorted.
@@ -309,6 +337,19 @@ func (f *Fleet) forget(s *server) {
 
 // Call calls a tool on the named server, bounded by the entry's CallTimeout.
 func (f *Fleet) Call(ctx context.Context, name, tool string, args json.RawMessage) (conn.Result, error) {
+	return f.call(ctx, name, 0, tool, args)
+}
+
+// CallAt is Call on the connection whose status Generation is gen: the
+// generation is checked and the connection taken under one lock, so a
+// connection that replaced it, or a changed listing, refuses the call as
+// conn.ServerUnavailable with nothing sent.
+func (f *Fleet) CallAt(ctx context.Context, name string, gen int, tool string, args json.RawMessage) (conn.Result, error) {
+	return f.call(ctx, name, gen, tool, args)
+}
+
+// call is Call bound to generation gen; 0 is whichever connection is current.
+func (f *Fleet) call(ctx context.Context, name string, gen int, tool string, args json.RawMessage) (conn.Result, error) {
 	s := f.get(name)
 	if s == nil {
 		return conn.Result{}, &conn.Error{Kind: conn.ServerUnavailable, Message: "no server " + name}
@@ -318,6 +359,10 @@ func (f *Fleet) Call(ctx context.Context, name, tool string, args json.RawMessag
 	s.mu.Unlock()
 	if inst == nil || st.State != Connected {
 		return conn.Result{}, &conn.Error{Kind: conn.ServerUnavailable, Message: name + " is " + string(st.State)}
+	}
+	if gen != 0 && st.Generation != gen {
+		return conn.Result{}, &conn.Error{Kind: conn.ServerUnavailable,
+			Message: fmt.Sprintf("%s connection %d was replaced (now connection %d)", name, gen, st.Generation)}
 	}
 	cctx, cancel := context.WithTimeout(ctx, s.e.CallTimeout)
 	defer cancel()
@@ -363,9 +408,12 @@ type server struct {
 	cancel  context.CancelFunc
 	stopped chan struct{} // closed when the supervisor has returned
 
-	mu       sync.Mutex
-	status   Status
-	cur      *instance
+	mu     sync.Mutex
+	status Status
+	cur    *instance
+	// last is the most recent process instance that ended or failed to start,
+	// kept so Output can still report its standard error.
+	last     *instance
 	restarts int
 	// orphan is an instance whose cleanup was not confirmed: while it is set no
 	// instance starts, and stop retries its cleanup.
@@ -421,6 +469,11 @@ func (s *server) start(ctx context.Context) (*instance, error) {
 		spec.Stdio = stdio
 	}
 	fail := func(err error) (*instance, error) {
+		if inst.proc != nil {
+			s.mu.Lock()
+			s.last = inst
+			s.mu.Unlock()
+		}
 		if !s.release(context.Background(), inst) {
 			return nil, fmt.Errorf("%w; %w", err, errUnconfirmed)
 		}
@@ -481,7 +534,24 @@ func (s *server) launch(life context.Context, inst *instance) (*conn.Stdio, erro
 		return nil, fmt.Errorf("fleet: %s: start: %w", s.e.Name, err)
 	}
 	inst.proc = p
+	if s.e.Sent != nil {
+		return &conn.Stdio{In: outR, Out: sentWriter{inW, s.e.Sent}}, nil
+	}
 	return &conn.Stdio{In: outR, Out: inW}, nil
+}
+
+// sentWriter tells sent each message it wrote whole.
+type sentWriter struct {
+	*os.File
+	sent func([]byte)
+}
+
+func (w sentWriter) Write(b []byte) (int, error) {
+	n, err := w.File.Write(b)
+	if err == nil {
+		w.sent(b)
+	}
+	return n, err
 }
 
 // withStderr adds the tail of the child's standard error to a start failure.
@@ -604,6 +674,9 @@ func (s *server) supervise(inst *instance) {
 		inst.restarted = restart
 		close(inst.decided)
 		s.cur = nil
+		if inst.proc != nil {
+			s.last = inst
+		}
 		if !restart && s.life.Err() == nil {
 			s.setLocked(Status{State: Failed, Stage: "restart", Message: fmt.Sprintf(
 				"%s ended; restart budget of %d spent", s.e.Name, s.e.Restart.MaxRestarts)})

@@ -158,3 +158,4 @@ workflow.agent              A11   struct {}                 -                   
 workflow.engine             A11   engine.Config             workflow.engine                                                     -     all
 workflow.tools              A11   tools.Config              -                                                                   -     all
 x.browser.mcp               X     browsermcp.Config         -                                                                   -     all
+x.computer.mcp              X     computermcp.Config        -                                                                   -     all
