@@ -50,6 +50,10 @@ type sheet struct {
 	Rows      []string   `xml:"sheetData>row>c>v"`
 	RowBreaks []struct{} `xml:"rowBreaks"`
 	ColBreaks []struct{} `xml:"colBreaks"`
+	Print     []struct {
+		Attrs []xml.Attr `xml:",any,attr"`
+	} `xml:"printOptions"`
+	HeaderFooter []struct{} `xml:"headerFooter"`
 }
 
 func write(t *testing.T, b []byte) string {
@@ -92,15 +96,18 @@ func attr(attrs []xml.Attr, local string) (string, int) {
 
 // DH-D-MEDIA-7 (library spec §6): the copy prints the range and nothing else,
 // on one page. Its sheet is the only visible and the active one, the range is
-// its only print area, and the sheet fits to one page with no manual breaks.
-// A prefixed part, single-quoted attributes and missing elements are all
+// its only print area, and the sheet fits to one page with no manual breaks,
+// print titles, header, footer, printed headings or gridlines. A prefixed part, single-quoted attributes and missing elements are all
 // rewritten by namespace; every other part and name is kept as it was.
 func TestPrepareRangePrintsOnlyTheRangeOnOnePage(t *testing.T) {
 	const data = `<sheetPr codeName="D"/><sheetData><row r="1"><c r="A1"><v>7</v></c></row></sheetData>` +
+		`<printOptions headings="1" gridLines="1" horizontalCentered="1"/>` +
 		`<pageMargins left="0.7" right="0.7" top="0.75" bottom="0.75" header="0.3" footer="0.3"/>` +
-		`<pageSetup orientation="landscape" fitToHeight="0"/><rowBreaks count="1"><brk id="50" max="16383" man="1"/></rowBreaks>` +
+		`<pageSetup orientation="landscape" fitToHeight="0"/><headerFooter><oddFooter>&amp;P of &amp;N</oddFooter></headerFooter>` +
+		`<rowBreaks count="1"><brk id="50" max="16383" man="1"/></rowBreaks>` +
 		`<colBreaks count="1"><brk id="9" max="1048575" man="1"/></colBreaks>`
-	plain := fakesoffice.Workbook(`<definedName name="_xlnm.Print_Area" localSheetId="0">Summary!$A$1:$C$3</definedName><definedName name="Keep">Data!$A$1</definedName>`,
+	plain := fakesoffice.Workbook(`<definedName name="_xlnm.Print_Area" localSheetId="0">Summary!$A$1:$C$3</definedName><definedName name="Keep">Data!$A$1</definedName>`+
+		`<definedName name="_xlnm.Print_Titles" localSheetId="1">Data!$1:$1</definedName><definedName name="_xlnm.Print_Titles" localSheetId="0">Summary!$A:$A</definedName>`,
 		fakesoffice.Sheet{Name: "Summary"}, fakesoffice.Sheet{Name: "Data", Body: data}, fakesoffice.Sheet{Name: "O'Brien & Co"})
 	prefixed := fakesoffice.Zip(map[string]string{
 		"xl/workbook.xml": `<s:workbook xmlns:s='` + mainNS + `' xmlns:rel='` + relNS + `'><s:bookViews><s:workbookView firstSheet='0' activeTab='0'/></s:bookViews>` +
@@ -128,7 +135,7 @@ func TestPrepareRangePrintsOnlyTheRangeOnOnePage(t *testing.T) {
 		visible, hidden []string
 		names           int
 	}{
-		"replaces":  {plain, "Data", "1", "xl/worksheets/sheet2.xml", "Data!$B$2:$F$20", []string{"Data"}, []string{"Summary", "O'Brien & Co"}, 2},
+		"replaces":  {plain, "Data", "1", "xl/worksheets/sheet2.xml", "Data!$B$2:$F$20", []string{"Data"}, []string{"Summary", "O'Brien & Co"}, 3},
 		"prefixed":  {prefixed, "Data", "1", "xl/worksheets/data.xml", "Data!$B$2:$F$20", []string{"Data"}, []string{"Summary"}, 1},
 		"adds both": {bare, "O'Brien & Co", "1", "xl/worksheets/sheet3.xml", "'O''Brien & Co'!$B$2:$F$20", []string{"O'Brien & Co"}, []string{"Summary"}, 1},
 		"year":      {quarters, "2024", "1", "xl/worksheets/sheet2.xml", "'2024'!$B$2:$F$20", []string{"2024"}, []string{"Summary", "Q1"}, 1},
@@ -163,6 +170,9 @@ func TestPrepareRangePrintsOnlyTheRangeOnOnePage(t *testing.T) {
 				if n.Name == "_xlnm.Print_Area" {
 					areas = append(areas, n.Local+" "+n.Value)
 				}
+				if n.Name == "_xlnm.Print_Titles" && n.Local == c.index {
+					t.Fatalf("the sheet's print titles were kept: %s", out["xl/workbook.xml"])
+				}
 			}
 			if len(areas) != 1 || areas[0] != c.index+" "+c.area || len(wb.Names) != c.names {
 				t.Fatalf("print areas %q of %d names, want [%s %s]: %s", areas, len(wb.Names), c.index, c.area, out["xl/workbook.xml"])
@@ -192,6 +202,16 @@ func TestPrepareRangePrintsOnlyTheRangeOnOnePage(t *testing.T) {
 			if len(ws.Fit) != 1 || ws.Fit[0].Page != "1" || len(ws.Setup) != 1 || w != "1" || h != "1" || nw != 1 || nh != 1 ||
 				len(ws.RowBreaks)+len(ws.ColBreaks) != 0 {
 				t.Fatalf("sheet part is not fit to one page: %s", out[c.part])
+			}
+			if len(ws.HeaderFooter) != 0 {
+				t.Fatalf("header and footer kept: %s", out[c.part])
+			}
+			for _, p := range ws.Print {
+				_, nh := attr(p.Attrs, "headings")
+				_, ng := attr(p.Attrs, "gridLines")
+				if nh+ng != 0 {
+					t.Fatalf("printed headings or gridlines kept: %s", out[c.part])
+				}
 			}
 			var src2 sheet
 			_ = xml.Unmarshal(src[c.part], &src2)

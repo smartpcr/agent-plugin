@@ -20,10 +20,11 @@ import (
 
 // The xlsx parts a worksheet range reads and rewrites (DH-D-MEDIA-7).
 const (
-	workbookPart  = "xl/workbook.xml"
-	workbookRels  = "xl/_rels/workbook.xml.rels"
-	maxRangePart  = 32 << 20
-	printAreaName = "_xlnm.Print_Area"
+	workbookPart    = "xl/workbook.xml"
+	workbookRels    = "xl/_rels/workbook.xml.rels"
+	maxRangePart    = 32 << 20
+	printAreaName   = "_xlnm.Print_Area"
+	printTitlesName = "_xlnm.Print_Titles"
 )
 
 // The SpreadsheetML and relationship namespaces, transitional and strict; an
@@ -56,8 +57,9 @@ func CheckRange(path string, r Range) (resolved Range, index int, err error) {
 
 // PrepareRange writes to copyPath a copy of the xlsx workbook in that prints r
 // and nothing else, on one page: r's sheet is the only visible one and the
-// active one, its print area is r and it is set to fit to one page wide and one
-// tall, with its manual page breaks removed. Every other part is copied as
+// active one, its print area is r, its print titles, header and footer, printed
+// headings and gridlines are removed, and it is set to fit to one page wide and
+// one tall, with its manual page breaks removed. Every other part is copied as
 // stored and in is only read. It fails as CheckRange does, writing nothing.
 func PrepareRange(in, copyPath string, r Range) error {
 	name := filepath.Base(in)
@@ -285,7 +287,8 @@ func (wb *workbook) find(r Range, name string) (Range, int, error) {
 }
 
 // printOnly is the workbook part with sheet index the only visible and the active
-// sheet, area its only print area, and every other print area removed.
+// sheet, area its only print area, every other print area removed, and sheet
+// index's print titles removed so no row or column outside area repeats.
 func (wb *workbook) printOnly(index int, area string) []byte {
 	b, nodes, root := wb.b, wb.nodes, wb.nodes[0]
 	var edits []edit
@@ -306,7 +309,12 @@ func (wb *workbook) printOnly(index int, area string) []byte {
 	def := fmt.Sprintf(`<%s name="%s" localSheetId="%d">%s</%s>`, owner.q("definedName"), printAreaName, index, escape(area), owner.q("definedName"))
 	if names >= 0 {
 		for _, n := range nodes {
-			if v, _ := n.get("name"); n.parent == names && n.is("definedName") && v == printAreaName {
+			if n.parent != names || !n.is("definedName") {
+				continue
+			}
+			v, _ := n.get("name")
+			local, _ := n.get("localSheetId")
+			if v == printAreaName || (v == printTitlesName && local == strconv.Itoa(index)) {
 				edits = append(edits, edit{n.start, n.end, ""})
 			}
 		}
@@ -377,8 +385,9 @@ func (wb *workbook) sheetPart(zr *zip.Reader, index int) (string, error) {
 // (CT_Worksheet's sequence), so a new pageSetup goes after the last of them.
 var pageSetupAfter = []string{"sheetPr", "dimension", "sheetViews", "sheetFormatPr", "cols", "sheetData", "sheetCalcPr", "sheetProtection", "protectedRanges", "scenarios", "autoFilter", "sortState", "dataConsolidate", "customSheetViews", "mergeCells", "phoneticPr", "conditionalFormatting", "dataValidations", "hyperlinks", "printOptions", "pageMargins"}
 
-// fitToOnePage is the worksheet part b set to print its print area on one page:
-// fitToPage on, one page wide and tall, no manual page breaks.
+// fitToOnePage is the worksheet part b set to print its print area alone on one
+// page: fitToPage on, one page wide and tall, no manual page breaks, no header
+// or footer, and no printed headings or gridlines.
 func fitToOnePage(b []byte) ([]byte, error) {
 	nodes, err := scan(b)
 	if err != nil {
@@ -412,10 +421,13 @@ func fitToOnePage(b []byte) ([]byte, error) {
 		}
 		edits = append(edits, edit{nodes[after].end, nodes[after].end, "<" + root.q("pageSetup") + ` fitToWidth="1" fitToHeight="1"/>`})
 	}
-	for _, local := range []string{"rowBreaks", "colBreaks"} {
+	for _, local := range []string{"rowBreaks", "colBreaks", "headerFooter"} {
 		if i := child(nodes, 0, local); i >= 0 {
 			edits = append(edits, edit{nodes[i].start, nodes[i].end, ""})
 		}
+	}
+	if po := child(nodes, 0, "printOptions"); po >= 0 {
+		edits = append(edits, setAttrs(b, nodes[po], []string{"headings", "gridLines"}))
 	}
 	return apply(b, edits), nil
 }
