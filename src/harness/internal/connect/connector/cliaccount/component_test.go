@@ -208,6 +208,17 @@ func TestComponentTellsTheModelTheCLIPath(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The component registers its runtime context from an inject fiber that
+	// connector.cli's Wait does not cover; wait for it, or the "no shell" check
+	// below passes vacuously and the pwsh check can run before it exists.
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(time.Millisecond) {
+		if _, ok := ps.RuntimeContextOf(scope.Of(root), cliaccount.ComponentName); ok {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("runtime context %s was never registered", cliaccount.ComponentName)
+		}
+	}
 	runtimeText := func() string {
 		t.Helper()
 		v, err := ts.Resolve(ctx, tools.Target{Agent: agent.Ref{Session: session.ID("cli"), Incarnation: 1}})
