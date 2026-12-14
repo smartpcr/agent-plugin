@@ -10,7 +10,11 @@
 // navigation guard through a loopback forward proxy it owns for that session,
 // which the browser is pointed at, which asks the guard about every request and
 // sends what it allows through egress under a per-origin sharing permit
-// (proxy.go). Launch mode only; http only until egress offers a tunnel.
+// (proxy.go). An https request arrives in a CONNECT tunnel whose TLS ends at
+// the guard proxy, which presents its own per-host certificate (the recipe
+// tells the browser to ignore certificate errors, which only this proxy can
+// cause) and sends the request through egress, which checks the upstream
+// site's real certificate. Launch mode only.
 package browsermcp
 
 import (
