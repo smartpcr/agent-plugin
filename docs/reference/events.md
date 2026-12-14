@@ -15,7 +15,8 @@ Generated from the event registry (event.Default) by `go -C src/harness generate
 | `approval/policy` | 1 |  |  | `sha256:1ff2905f6262ce09c25634f18ab5bdcb360cc120e3b92ed6a5138a5a19db1b67` |
 | `assistant/attempt` | 5 |  | stream | `sha256:23b6ab76d90fb88ee2048b1040428ef2623b02d4ef64ebfca813ed1ab27b0d38` |
 | `assistant/message` | 4 | surface, no-sources | stream | `sha256:1ec01de7a565b082f13ecd065b7105d6223c576c93c9f5a16e623b1ffecfdb60` |
-| `browser/state` | 1 | ignorable, detached |  | `sha256:9304a1a91f51572591b29757092997ecaaaccb660fd7a5ad2aaad34eba86abea` |
+| `attachment/quarantined` | 1 | ignorable, rewrites |  | `sha256:aee8a535e7977977589fda56631e1558a52fec26d20c10a75729a7774a718862` |
+| `attachment/recovered` | 1 | ignorable |  | `sha256:11849d1af97abadef7bd33bdd81fa9b617b8818d3cd3617b3f36d1bdabe07083` |
 | `command/done` | 1 |  |  | `sha256:fa4c0e1015ce662726e38a97d825007f4429a37be5a95d85a6b38b4435b0588a` |
 | `command/run` | 1 |  |  | `sha256:0d991ee7c7dbc425ac36d16d5a306f70cb558fc677a9ad9d915708695f9a0f1b` |
 | `compaction/attempt` | 1 | ignorable, no-sources |  | `sha256:78b4a09e41b3bbff55ca50ed8039faee479c42eb6327292f6a662f56e432bb47` |
@@ -47,6 +48,7 @@ Generated from the event registry (event.Default) by `go -C src/harness generate
 | `request/header` | 3 |  |  | `sha256:a62c7beed0216f8254e8c410630c70c0dba72f4b5e9ddef271b1478e66d984da` |
 | `sandbox/mode` | 1 |  |  | `sha256:4592ef1a6a2674693a6a6cd2187a84e08df4594f7b6f7e67f957e9168b706ede` |
 | `schedule/seen` | 1 |  |  | `sha256:0cbbb0639e94e711126629308226f8735023ec97a6aa2da76a1fe52d59fae176` |
+| `search/request` | 1 |  |  | `sha256:e607766333de3087808668aeeddd2c9c10a417f6f9b07a345461651eb11dc405` |
 | `session/end-seed` | 1 | reserved, no-sources |  | `sha256:195c10bf93e2ff493dd9bf52803cb4f3159d3dc90ecb67bcf90a0d1d641bbca1` |
 | `session/projection` | 1 | reserved, no-sources |  | `sha256:890869cde4e44b64a01f5b320208f48951f888ac2872abd7976f9b7f6eec8ec8` |
 | `session/title` | 1 | no-sources, detached |  | `sha256:c4f9b72a7d0fba04849e547934e19bcb92de9e58a6430a842cafc7ee0234e497` |
