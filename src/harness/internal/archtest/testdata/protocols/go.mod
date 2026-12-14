@@ -7,7 +7,7 @@
 // listing.
 module github.com/smartpcr/agent-plugin/src/harness
 
-go 1.27.4
+go 1.27.5
 
 require github.com/creack/pty v1.1.24
 

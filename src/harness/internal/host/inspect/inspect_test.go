@@ -3,7 +3,6 @@ package inspect_test
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -17,106 +16,23 @@ import (
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/inspect"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/host/inventory"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/inspect/inspecttest"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/listen"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/schema"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/golden"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin"
 )
 
-// fixed is a composition of fixed rows: two entries of bundle:web and two plugin
-// entries of the user's layer.
-type fixed struct{}
-
-func (fixed) List() []inventory.Entry {
-	return []inventory.Entry{
-		{Component: "inventory", Kind: inventory.KindComponent, Name: inventory.Name, Bundle: "bundle:web"},
-		{Component: "plugins:alpha", Kind: inventory.KindComponent, Name: "plugin.entry", Bundle: "user"},
-		{Component: "plugins:beta", Kind: inventory.KindComponent, Name: "plugin.entry", Bundle: "user"},
-		{Component: "web", Kind: inventory.KindComponent, Name: "host.web", Bundle: "bundle:web"},
-		{Component: "web", Kind: inventory.KindRoute, Name: inspect.RouteName, Bundle: "bundle:web"},
-	}
-}
-
-func (fixed) Plugins() inventory.Plugins { return inventory.Plugins{} }
-
-// host is a plugin.Service holding two plugins; any call that would change
-// something is counted as a write.
-type host struct{ writes *atomic.Int32 }
-
-func (host) Plugins() []plugin.Descriptor {
-	return []plugin.Descriptor{
-		{ID: "alpha", Title: "Alpha", Version: "1.0.0", Protocol: plugin.ProtocolPlugin, Dir: "/src/alpha", Code: "/home/plugins/alpha/code/d1",
-			Digest: "sha256:d1", Trust: "installed", Granted: []plugin.Capability{{Name: plugin.CapToolsOffer}},
-			Status: plugin.Status{State: plugin.StateRunning}, Confinement: "partial", Tools: []string{"plugin__alpha__greet"}, Pid: 4242},
-		{ID: "beta", Version: "0.2.0", Protocol: plugin.ProtocolMCP, Dir: "/src/beta", Code: "/home/plugins/beta/code/d2",
-			Digest: "sha256:d2", Trust: "installed", Status: plugin.Status{State: plugin.StateFailed, Stage: plugin.StageStart, Message: "exit 1"},
-			Restarts: 2, LastExit: "exit 1"},
-	}
-}
-
-func (h host) Run(*cordis.Context, plugin.Entry) (*cordis.EffectHandle, error) {
-	h.writes.Add(1)
-	return nil, nil
-}
-
-func (h host) Restart(context.Context, plugin.ID) error { h.writes.Add(1); return nil }
-
-// registry is a tool registry that only lists; any other method is a nil call.
-type registry struct{ tools.Service }
-
-func (registry) Catalogue() []tools.Entry {
-	return []tools.Entry{
-		{Name: "plugin__alpha__greet", Description: "Greet.", Origin: "plugin:alpha", Effects: []tools.Effect{tools.EffectNone}, Parameters: json.RawMessage(`{"type":"object"}`)},
-		{Name: "read_file", Description: "Read a file.", Effects: []tools.Effect{tools.EffectFiles}, Parameters: json.RawMessage(`{"type":"object","properties":{"path":{"type":"string"}}}`)},
-	}
-}
-
-type webConfig struct {
-	Port int `json:"port"`
-}
-
-func eventInfo(t *testing.T, name string, payload reflect.Type) event.Info {
+// sources are the fixed composition's sources, shared with the e2e scenario that
+// compares against the same golden.
+func sources(t *testing.T, writes *atomic.Int32) inspect.Sources {
 	t.Helper()
-	s, err := schema.ForType(payload)
+	src, err := inspecttest.Sources(writes)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return event.Info{Name: name, Version: 1, Schema: s}
-}
-
-func sources(t *testing.T, writes *atomic.Int32) inspect.Sources {
-	evs := []event.Info{
-		eventInfo(t, "message/user", reflect.TypeFor[struct {
-			Text string `json:"text"`
-		}]()),
-		eventInfo(t, "plugin-host/detached", reflect.TypeFor[struct {
-			ID     string `json:"id"`
-			Reason string `json:"reason"`
-		}]()),
-	}
-	return inspect.Sources{
-		Inventory: func() (inventory.Inventory, bool) { return fixed{}, true },
-		Tools:     func() (tools.Service, bool) { return registry{}, true },
-		Plugins:   func() (plugin.Service, bool) { return host{writes}, true },
-		Events:    func() []event.Info { return evs },
-		Host: func() (inspect.Host, bool) {
-			return inspect.Host{Version: "0.5.0", Config: func(name string) (reflect.Type, bool) {
-				switch name {
-				case "host.web":
-					return reflect.TypeFor[webConfig](), true
-				case inventory.Name, "plugin.entry":
-					return nil, true
-				}
-				return nil, false
-			}}, true
-		},
-		Platform: "linux/amd64",
-	}
+	return src
 }
 
 // compose registers the first-party providers over src as effects of a fiber.
@@ -143,41 +59,13 @@ func compose(t *testing.T, src inspect.Sources) *inspect.Registry {
 	return reg
 }
 
-// inputs are the queries the rendering runs: every method once, with the input a
-// method that reads one target needs.
-var inputs = map[string]string{
-	"Config.schema":  `{"entry":"web"}`,
-	"Tools.schema":   `{"name":"read_file"}`,
-	"Events.schema":  `{"type":"plugin-host/detached"}`,
-	"Plugins.get":    `{"id":"beta"}`,
-	"Entries.list#2": `{"offset":3,"limit":2}`,
-}
-
 func render(t *testing.T, in inspect.Inspector) string {
 	t.Helper()
-	var b strings.Builder
-	dir, err := json.Marshal(in.Directory())
+	out, err := inspecttest.Render(in)
 	if err != nil {
 		t.Fatal(err)
 	}
-	fmt.Fprintf(&b, "directory -> %s\n", dir)
-	for _, p := range in.Directory() {
-		for _, m := range p.Methods {
-			op := p.Name + "." + m.Name
-			for _, key := range []string{op, op + "#2"} {
-				input, ok := inputs[key]
-				if !ok && key != op {
-					continue
-				}
-				out, err := in.Query(inspect.Request{Provider: p.Name, Method: m.Name, Input: json.RawMessage(input)})
-				if err != nil {
-					t.Fatalf("%s %s: %v", op, input, err)
-				}
-				fmt.Fprintf(&b, "%s %s -> %s\n", op, input, out)
-			}
-		}
-	}
-	return b.String()
+	return out
 }
 
 // M5-TC-21 (DH-T-EXT-12): the inventory of a fixed composition with two plugins,
@@ -208,7 +96,7 @@ func TestInspectionCannotChangeState(t *testing.T) {
 	for _, p := range reg.Directory() {
 		for _, m := range p.Methods {
 			ops++
-			for _, input := range []string{"", inputs[p.Name+"."+m.Name]} {
+			for _, input := range []string{"", inspecttest.Inputs[p.Name+"."+m.Name]} {
 				_, _ = reg.Query(inspect.Request{Provider: p.Name, Method: m.Name, Input: json.RawMessage(input)})
 			}
 		}

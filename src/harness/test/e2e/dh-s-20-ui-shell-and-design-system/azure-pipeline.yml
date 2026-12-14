@@ -75,7 +75,7 @@ jobs:
       - checkout: self
       - task: GoTool@0
         inputs:
-          version: "1.27.4"
+          version: "1.27.5"
       - bash: |
           set -o pipefail
           log="$(Build.ArtifactStagingDirectory)/dh-s-20-message-catalogue.txt"
@@ -111,7 +111,7 @@ jobs:
       - checkout: self
       - task: GoTool@0
         inputs:
-          version: "1.27.4"
+          version: "1.27.5"
       - bash: |
           set -o pipefail
           log="$(Build.ArtifactStagingDirectory)/dh-s-20-ui-root-contract.txt"
@@ -147,7 +147,7 @@ jobs:
       - checkout: self
       - task: GoTool@0
         inputs:
-          version: "1.27.4"
+          version: "1.27.5"
       - bash: |
           set -o pipefail
           log="$(Build.ArtifactStagingDirectory)/dh-s-20-component-inventory.txt"
@@ -183,7 +183,7 @@ jobs:
       - checkout: self
       - task: GoTool@0
         inputs:
-          version: "1.27.4"
+          version: "1.27.5"
       - bash: |
           set -o pipefail
           log="$(Build.ArtifactStagingDirectory)/dh-s-20-asset-tree-stream.txt"
@@ -219,7 +219,7 @@ jobs:
       - checkout: self
       - task: GoTool@0
         inputs:
-          version: "1.27.4"
+          version: "1.27.5"
       - bash: |
           set -o pipefail
           log="$(Build.ArtifactStagingDirectory)/dh-s-20-contribution-points.txt"
@@ -255,7 +255,7 @@ jobs:
       - checkout: self
       - task: GoTool@0
         inputs:
-          version: "1.27.4"
+          version: "1.27.5"
       - bash: |
           set -o pipefail
           log="$(Build.ArtifactStagingDirectory)/dh-s-20-icons-and-product-mark.txt"
@@ -291,7 +291,7 @@ jobs:
       - checkout: self
       - task: GoTool@0
         inputs:
-          version: "1.27.4"
+          version: "1.27.5"
       - bash: |
           set -o pipefail
           log="$(Build.ArtifactStagingDirectory)/dh-s-20-stored-ui-preferences.txt"
@@ -327,7 +327,7 @@ jobs:
       - checkout: self
       - task: GoTool@0
         inputs:
-          version: "1.27.4"
+          version: "1.27.5"
       - bash: |
           set -o pipefail
           log="$(Build.ArtifactStagingDirectory)/dh-s-20-islands-and-import-map.txt"
@@ -363,7 +363,7 @@ jobs:
       - checkout: self
       - task: GoTool@0
         inputs:
-          version: "1.27.4"
+          version: "1.27.5"
       - bash: |
           set -o pipefail
           log="$(Build.ArtifactStagingDirectory)/dh-s-20-stylesheet-tokens-and-appearance.txt"
@@ -399,7 +399,7 @@ jobs:
       - checkout: self
       - task: GoTool@0
         inputs:
-          version: "1.27.4"
+          version: "1.27.5"
       - bash: |
           set -o pipefail
           log="$(Build.ArtifactStagingDirectory)/dh-s-20-keyboard-widgets-and-region-layout.txt"
@@ -435,7 +435,7 @@ jobs:
       - checkout: self
       - task: GoTool@0
         inputs:
-          version: "1.27.4"
+          version: "1.27.5"
       - bash: |
           set -o pipefail
           log="$(Build.ArtifactStagingDirectory)/dh-s-20-gallery-and-golden-pins.txt"
@@ -471,7 +471,7 @@ jobs:
       - checkout: self
       - task: GoTool@0
         inputs:
-          version: "1.27.4"
+          version: "1.27.5"
       - bash: |
           set -o pipefail
           log="$(Build.ArtifactStagingDirectory)/dh-s-20-gallery-walk-and-stage-record.txt"

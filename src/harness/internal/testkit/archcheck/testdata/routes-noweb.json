@@ -1,0 +1,10 @@
+[
+  {"profile": "base", "hostWeb": false, "routes": [], "components": ["boot.logging"]},
+  {"profile": "core", "hostWeb": false, "routes": [], "components": ["boot.logging"]},
+  {"profile": "web", "hostWeb": false, "routes": [], "components": ["boot.logging"]},
+  {"profile": "headless", "hostWeb": false, "routes": [], "components": ["boot.logging"]},
+  {"profile": "sdk", "hostWeb": false, "routes": [], "components": ["boot.logging"]},
+  {"profile": "acp", "hostWeb": false, "routes": [], "components": ["boot.logging"]},
+  {"profile": "minimal", "hostWeb": false, "routes": [], "components": ["boot.logging"]},
+  {"profile": "offline", "hostWeb": false, "routes": [], "components": ["boot.logging"]}
+]

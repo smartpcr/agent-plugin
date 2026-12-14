@@ -1,0 +1,17 @@
+{
+  "Verbs": [],
+  "Registrations": [],
+  "Calls": [
+    {"From": "github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/files.list", "To": "github.com/smartpcr/agent-plugin/src/harness/internal/host/web.Routes.Handle"}
+  ],
+  "Components": {
+    "host.routes.files": "github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/files",
+    "host.routes.sessions": "github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/sessions",
+    "forge.status": "github.com/smartpcr/agent-plugin/src/harness/internal/x/forge/status"
+  },
+  "Registrars": [
+    {"Package": "github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/files", "Names": ["host.routes.files"]},
+    {"Package": "github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/sessions", "Names": ["host.routes.sessions"]},
+    {"Package": "github.com/smartpcr/agent-plugin/src/harness/internal/x/forge/status", "Names": ["forge.status"]}
+  ]
+}
