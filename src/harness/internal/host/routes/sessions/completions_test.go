@@ -179,6 +179,57 @@ func TestSessionMentionsSearchPastThePage(t *testing.T) {
 	}
 }
 
+// Scenario: Body words rank below titles (DH-S-49 step 49.10). Given a store
+// where session A is titled "deploy" and session B mentions "deploy" only in a
+// message body, When @deploy candidates are listed, Then A is first and B
+// second, each once.
+func TestSessionMentionsRankBodyWordsBelowTitles(t *testing.T) {
+	r := root(t)
+	st, svc := seed(t, r, "reply")
+	talk := func(id string, texts ...string) {
+		h := must(svc.Create(bg, nil, session.CreateOptions{Header: session.Header{ID: id}}))
+		for i, s := range texts {
+			role, d := vocab.RoleUser, func(m vocab.Message) (event.Draft, error) {
+				return event.UserMessage.Draft(event.Append(), event.UserMessagePayload{Message: m})
+			}
+			if i%2 == 1 {
+				role, d = vocab.RoleAssistant, func(m vocab.Message) (event.Draft, error) {
+					return event.AssistantMessage.Draft(event.Append(), event.AssistantMessagePayload{Message: m})
+				}
+			}
+			must(h.Append(bg, must(d(must(vocab.RestoreMessage(fmt.Sprintf("%s-%d", id, i), role, nil, vocab.TextBlock(s)))))))
+		}
+		if err := h.Close(bg); err != nil {
+			t.Fatal(err)
+		}
+	}
+	talk("sb", "check the logs", "we deploy on friday", "the deploy failed")
+	talk("sa", "deploy", "done")
+	cr := complete.New(complete.Config{})
+	must0(cr.Register(r, sessions.CompletionSources(nil, nil, nil, func() (*query.Service, bool) { return query.New(st), true })[2]))
+	d := sessions.Deps{
+		Commands: func() (conversation.Commands, bool) { return fakeCommands{}, true },
+		Complete: func() (*complete.Registry, bool) { return cr, true },
+	}
+	rec := httptest.NewRecorder()
+	table(t, r, d, access.Stores{Sessions: query.New(st)}, nil).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/sessions/s1/completions/mention?q=deploy", nil))
+	var menu struct {
+		Groups []struct{ Candidates []struct{ Token string } }
+	}
+	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &menu) != nil {
+		t.Fatalf("@deploy: %d %s", rec.Code, rec.Body)
+	}
+	var got []string
+	for _, g := range menu.Groups {
+		for _, c := range g.Candidates {
+			got = append(got, c.Token)
+		}
+	}
+	if want := []string{"@[deploy](dsh-session:sa)", "@[check the logs](dsh-session:sb)"}; !slices.Equal(got, want) {
+		t.Fatalf("@deploy: %v, want %v", got, want)
+	}
+}
+
 func must0(err error) {
 	if err != nil {
 		panic(err)

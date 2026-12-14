@@ -103,6 +103,7 @@ func TestBuiltinProfilesCompose(t *testing.T) {
 			t.Errorf("pending target %s is held by the layers of every profile that names it: take it off pendingTargets", id)
 		}
 	}
+	optionalBundlesResolve(t, cat, ev)
 
 	// What each component provides when it loads alone, under the services boot
 	// provides at the root, is what its catalogue item declares. The listener binds
@@ -704,6 +705,70 @@ func TestCarrierBundleMembership(t *testing.T) {
 				t.Errorf("carrier disabled over the bundle: err = %v, want %s naming %s", err, ReasonMissingRequired, carrier)
 			}
 		})
+	}
+}
+
+// optionalBundlesResolve composes each embedded optional bundle over the web
+// profile with an operator overlay that switches its group on: the bundle is
+// well formed, every entry resolves with its services provided, and the group's
+// components are mounted enabled. Without the overlay the group stays off.
+func optionalBundlesResolve(t *testing.T, cat *catalog.Catalog, ev *expr.Evaluator) {
+	t.Helper()
+	def, err := Lookup(Web)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var base []loader.Layer
+	for _, name := range def.Bundles {
+		layer, err := Bundle(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		base = append(base, layer)
+	}
+	found := 0
+	for _, name := range BundleNames() {
+		layer, err := Bundle(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		groups := OptionalGroups(layer)
+		if len(groups) == 0 {
+			continue
+		}
+		found++
+		for _, p := range bundleProblems(layer) {
+			t.Errorf("optional bundle %s: %s", name, p)
+		}
+		off, _, err := Compose(def, append(slices.Clone(base), layer))
+		if err != nil {
+			t.Fatalf("optional bundle %s: %v", name, err)
+		}
+		if g := find(off, groups[0]); g == nil || !g.Disabled {
+			t.Errorf("optional bundle %s: group %s is not off without an overlay", name, groups[0])
+		}
+		on := loader.Layer{Label: OverlayLabel + "1", Ops: []loader.Op{{Kind: loader.OpOverride, ID: groups[0],
+			Set: map[string]json.RawMessage{"disabled": json.RawMessage("false")}}}}
+		tree, issues, err := Compose(def, append(slices.Clone(base), layer, on))
+		if err != nil || len(issues) > 0 {
+			t.Fatalf("optional bundle %s switched on: issues %v, err %v", name, issues, err)
+		}
+		for _, p := range treeProblems(cat, ev, tree) {
+			t.Errorf("optional bundle %s switched on: %s", name, p)
+		}
+		g := find(tree, groups[0])
+		if g == nil || g.Disabled || len(g.Children) == 0 {
+			t.Errorf("optional bundle %s switched on: group %s = %+v", name, groups[0], g)
+			continue
+		}
+		for _, c := range g.Children {
+			if _, err := cat.Lookup(c.Name); err != nil || c.Disabled {
+				t.Errorf("optional bundle %s switched on: %s (%s) does not resolve enabled: %v", name, c.ID, c.Name, err)
+			}
+		}
+	}
+	if found == 0 {
+		t.Error("no optional bundle is embedded: x.computermcp is expected")
 	}
 }
 

@@ -10,6 +10,7 @@ browser.service             A16   browser.Config            browser.service     
 browser.tools               A16   struct {}                 -                                                                   -     all
 cli.headless                A24   headless.Config           human.interactions,human.approval,human.command                     -     all
 compact.basic               A14   builtin.CompactConfig     -                                                                   -     all
+compact.recall              A14   recall.Config             -                                                                   -     all
 computer.service            A16   computer.Config           computer.service                                                    -     all
 computer.tools              A16   -                         -                                                                   -     all
 connector.cli               A15   cliaccount.Limits         connector.cli                                                       -     all
@@ -153,9 +154,12 @@ util.watch                  A23   watch.Options             watch               
 web.fetch.http              A15   httpfetch.Config          -                                                                   -     all
 web.service                 A15   web.Config                web                                                                 -     all
 web.vendor.api              A15   deepseekapi.Config        -                                                                   -     all
+web.vendor.search           A15   deepseeksearch.Config     -                                                                   -     all
 wire.acp                    A20   -                         human.interactions,human.approval                                   -     all
 wire.sdk                    A20   sdkserver.Config          human.interactions,human.approval,human.command,schedule.activator  -     all
 wire.stdio                  A20   stdio.Settings            wire.stdio                                                          -     all
 workflow.agent              A11   struct {}                 -                                                                   -     all
 workflow.engine             A11   engine.Config             workflow.engine                                                     -     all
 workflow.tools              A11   tools.Config              -                                                                   -     all
+x.browser.mcp               X     browsermcp.Config         -                                                                   -     all
+x.computer.mcp              X     computermcp.Config        -                                                                   -     all

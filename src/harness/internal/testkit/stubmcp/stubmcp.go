@@ -1,6 +1,8 @@
 // Package stubmcp is the service:stub-mcp fixture: an MCP server with an echo
 // tool, optionally many more tools, prompt templates and a resource, reachable in-process
 // over pipes, over HTTP, or as a real stdio child (cmd/stub-mcp, built by Build).
+// Its browser recipe (C241, Options.Browser) adds Playwright-MCP-shaped browser
+// tools over a fixture Site, for x.browser.mcp's conformance tests.
 //
 // It is built through connect/mcp/conn, the only package that may import the MCP
 // library, so it exercises the same wire code the harness uses.
@@ -56,9 +58,32 @@ type Options struct {
 	// is set, so the count survives restarts of the stub's process.
 	CrashFrom int
 	CountFile string
+	// CrashOnce names a tool, a computer recipe tool too, whose first call
+	// calls Crash instead of answering; later calls answer. With CountFile set
+	// its calls are counted in CountFile+".once", so a restarted stub answers.
+	CrashOnce string
 	// Crash is what a crashing call does; the program exits the process. Nil
 	// makes the call hang until its context ends.
 	Crash func()
+	// Computer, when set, adds the computer-use recipe and names the server
+	// cua-driver at the recipe's version.
+	Computer *Computer
+	// Browser, when set, adds the browser recipe's tools (BrowserTools), shaped
+	// as Playwright MCP's; the program takes it from Playwright MCP's own
+	// --browser option. Proxy is the forward proxy every page request goes
+	// through (--proxy-server), none when empty. IgnoreHTTPSErrors accepts any
+	// certificate, as Playwright MCP's --ignore-https-errors does. ProxyBypass
+	// is Playwright MCP's --proxy-bypass: like Chrome's own default, loopback
+	// hosts are fetched directly, not through Proxy, unless it holds
+	// <-loopback>.
+	Browser           string
+	Proxy             string
+	ProxyBypass       string
+	IgnoreHTTPSErrors bool
+	// StallAfter, when set, names a browser tool from whose first call on every
+	// later browser tool call hangs until its context ends: a server that stops
+	// answering mid-session.
+	StallAfter string
 }
 
 // Flags renders o as the program's command-line arguments.
@@ -76,12 +101,46 @@ func (o Options) Flags() []string {
 	if o.CountFile != "" {
 		f = append(f, "-count-file", o.CountFile)
 	}
+	if o.CrashOnce != "" {
+		f = append(f, "-crash-once", o.CrashOnce)
+	}
+	if o.Computer != nil {
+		// The program serves the default recipe, less what Omit drops.
+		f = append(f, "-computer")
+		if len(o.Computer.Omit) > 0 {
+			f = append(f, "-computer-omit", strings.Join(o.Computer.Omit, ","))
+		}
+	}
+	if o.Browser != "" {
+		f = append(f, "--browser", o.Browser)
+	}
+	if o.Proxy != "" {
+		f = append(f, "--proxy-server", o.Proxy)
+	}
+	if o.ProxyBypass != "" {
+		f = append(f, "--proxy-bypass", o.ProxyBypass)
+	}
+	if o.IgnoreHTTPSErrors {
+		f = append(f, "--ignore-https-errors")
+	}
+	if o.StallAfter != "" {
+		f = append(f, "-stall-after", o.StallAfter)
+	}
 	return f
 }
 
 // New builds the stub server.
 func New(o Options) *conn.Server {
-	name := o.Name
+	name, version := o.Name, "1.0.0"
+	if o.Computer != nil {
+		version = o.Computer.Version
+		if version == "" {
+			version = ComputerVersion
+		}
+		if name == "" {
+			name = "cua-driver"
+		}
+	}
 	if name == "" {
 		name = "stub"
 	}
@@ -89,21 +148,34 @@ func New(o Options) *conn.Server {
 	if instr == "" {
 		instr = Instructions
 	}
-	srv := conn.NewServer(name, "1.0.0", instr)
-	c := &counter{file: o.CountFile}
-	crashed := func(ctx context.Context) bool {
-		if o.CrashFrom <= 0 || c.next() < o.CrashFrom {
-			return false
-		}
+	srv := conn.NewServer(name, version, instr)
+	crash := func(ctx context.Context) bool {
 		if o.Crash != nil {
 			o.Crash()
 		}
 		<-ctx.Done()
 		return true
 	}
+	once := &counter{}
+	if o.CountFile != "" {
+		once.file = o.CountFile + ".once"
+	}
+	crashedOnce := func(ctx context.Context, tool string) bool {
+		return tool == o.CrashOnce && once.next() == 1 && crash(ctx)
+	}
+	if o.Computer != nil {
+		addComputer(srv, o.Computer, crashedOnce)
+	}
+	c := &counter{file: o.CountFile}
+	crashed := func(ctx context.Context, tool string) bool {
+		if crashedOnce(ctx, tool) {
+			return true
+		}
+		return o.CrashFrom > 0 && c.next() >= o.CrashFrom && crash(ctx)
+	}
 	srv.AddTool(conn.Tool{Name: "echo", Description: "Repeats text.", InputSchema: json.RawMessage(EchoSchema)},
 		func(ctx context.Context, args json.RawMessage) (conn.Result, error) {
-			if crashed(ctx) {
+			if crashed(ctx, "echo") {
 				return conn.Result{}, ctx.Err()
 			}
 			var in struct{ Text string }
@@ -119,7 +191,7 @@ func New(o Options) *conn.Server {
 	for _, tn := range names {
 		srv.AddTool(conn.Tool{Name: tn, Description: "Stub tool " + tn + ".", InputSchema: json.RawMessage(`{"type":"object"}`)},
 			func(ctx context.Context, _ json.RawMessage) (conn.Result, error) {
-				if crashed(ctx) {
+				if crashed(ctx, tn) {
 					return conn.Result{}, ctx.Err()
 				}
 				return conn.Result{Blocks: []conn.Block{{Type: "text", Text: tn}}}, nil
@@ -147,6 +219,9 @@ func New(o Options) *conn.Server {
 		func(_ context.Context, uri string) ([]conn.Block, error) {
 			return []conn.Block{{Type: "text", URI: uri, MIMEType: "text/plain", Text: "stub readme"}}, nil
 		})
+	if o.Browser != "" {
+		addBrowser(srv, o)
+	}
 	return srv
 }
 
