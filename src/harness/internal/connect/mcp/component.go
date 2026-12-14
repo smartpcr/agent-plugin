@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"net/http"
 	"net/url"
 	"reflect"
 	"regexp"
@@ -15,11 +16,14 @@ import (
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/catalog"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/launch"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/connector/hosted"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp/conn"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp/fleet"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp/oauth"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp/resources"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/sharing"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/command"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/human/secret"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools/discover"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools/prompt"
@@ -46,6 +50,10 @@ type Config struct {
 	DeferAbove int `json:"deferAbove,omitempty"`
 	// MaxInstructionBytes: 0 is DefaultMaxInstructionBytes.
 	MaxInstructionBytes int `json:"maxInstructionBytes,omitempty"`
+	// Connectors are the hosted connectors (DH-D-CONNECT-9), keyed by the
+	// server name each registers: an oauth HTTP server from a preset, named
+	// to the model by one prompt sentence.
+	Connectors map[string]hosted.Config `json:"connectors,omitempty"`
 }
 
 // ServerConfig is one configured server: a stdio Command or an HTTP URL.
@@ -71,6 +79,13 @@ type ServerConfig struct {
 	// ParallelTools names the server's tools whose calls may overlap with
 	// others; every other tool of the server runs exclusive.
 	ParallelTools []string `json:"parallelTools,omitempty"`
+	// Disclosure is how the server's tools are declared: "summary" defers them
+	// (the model finds them through tool_search), "full" declares their
+	// schemas; empty defers them only above deferAbove.
+	Disclosure string `json:"disclosure,omitempty"`
+	// OAuth links an HTTP server's account: its requests carry the linked
+	// account's token, and with none it is not reached (DH-D-CONNECT-4).
+	OAuth *OAuthConfig `json:"oauth,omitempty"`
 }
 
 // HelperKind is the sandbox helper kind of an MCP server (Resolver.ForHelper).
@@ -84,8 +99,13 @@ var serverName = regexp.MustCompile(`^[A-Za-z0-9-]+(_[A-Za-z0-9-]+)*$`)
 // admitted once the sharing gate and the egress service are there (admitHTTP).
 func (c Config) entries(safe bool, confine func(ServerConfig) func(context.Context) (sandbox.Launch, error)) (out []fleet.Entry, remote map[string]ServerConfig, err error) {
 	remote = map[string]ServerConfig{}
-	for _, name := range slices.Sorted(maps.Keys(c.Servers)) {
-		s := c.Servers[name]
+	all, _, err := c.hostedServers()
+	if err != nil {
+		return nil, nil, err
+	}
+	maps.Copy(all, c.Servers)
+	for _, name := range slices.Sorted(maps.Keys(all)) {
+		s := all[name]
 		if !serverName.MatchString(name) {
 			return nil, nil, fmt.Errorf("%s: server name %q is not letters, digits, - and single _", ComponentName, name)
 		}
@@ -100,8 +120,19 @@ func (c Config) entries(safe bool, confine func(ServerConfig) func(context.Conte
 		if s.URL == "" && (len(s.Command) == 0 || strings.TrimSpace(s.Command[0]) == "") {
 			return nil, nil, fmt.Errorf("%s: server %q has no command", ComponentName, name)
 		}
+		if s.OAuth != nil && (s.URL == "" || s.OAuth.Issuer == "" || s.OAuth.ClientID == "") {
+			return nil, nil, fmt.Errorf("%s: server %q: an oauth entry needs a url, an issuer and a clientId", ComponentName, name)
+		}
+		if s.OAuth != nil && s.OAuth.Credential != "" {
+			if _, err := secret.Parse(s.OAuth.Credential); err != nil {
+				return nil, nil, fmt.Errorf("%s: server %q: oauth credential: %w", ComponentName, name, err)
+			}
+		}
 		if s.MaxRestarts < 0 {
 			return nil, nil, fmt.Errorf("%s: server %q: maxRestarts %d is negative", ComponentName, name, s.MaxRestarts)
+		}
+		if _, ok := disclosureOf[s.Disclosure]; !ok && s.Disclosure != "" {
+			return nil, nil, fmt.Errorf("%s: server %q: disclosure %q is not summary or full", ComponentName, name, s.Disclosure)
 		}
 		if s.Disabled == nil && safe || s.Disabled != nil && *s.Disabled {
 			continue
@@ -166,7 +197,7 @@ func (a *admission) close() {
 // is removed and asked for again. When either service is withdrawn the servers
 // are removed, their permits and clients released, and they wait for the next
 // provision.
-func admitHTTP(ctx *cordis.Context, f *fleet.Fleet, health *Health, adm *admission, remote map[string]ServerConfig) error {
+func admitHTTP(ctx *cordis.Context, f *fleet.Fleet, health *Health, adm *admission, accts *Accounts, remote map[string]ServerConfig) error {
 	if len(remote) == 0 {
 		return nil
 	}
@@ -184,6 +215,7 @@ func admitHTTP(ctx *cordis.Context, f *fleet.Fleet, health *Health, adm *admissi
 			if !ok {
 				return func() error { return nil }, nil
 			}
+
 			kick := make(chan struct{}, 1)
 			unwatch := gate.Watch(func() {
 				select {
@@ -204,6 +236,7 @@ func admitHTTP(ctx *cordis.Context, f *fleet.Fleet, health *Health, adm *admissi
 					delete(in, n)
 				}
 				for {
+					accts.open(c, start)
 					for _, n := range names {
 						if a, ok := in[n]; ok {
 							if a.permit.Err() == nil {
@@ -211,10 +244,23 @@ func admitHTTP(ctx *cordis.Context, f *fleet.Fleet, health *Health, adm *admissi
 							}
 							remove(n)
 						}
-						health.setAdded(n, admit(start, c, f, n, remote[n], in))
+						health.setAdded(n, admit(start, c, f, accts, n, remote[n], in))
 					}
 					select {
 					case <-kick:
+					case n := <-accts.linked:
+						// The account changed: reach the server again with it.
+						if _, ok := in[n]; ok {
+							remove(n)
+						}
+					case <-accts.stores:
+						// The grants' store changed: reach every oauth server
+						// again through the manager over it (or none).
+						for _, s := range accts.servers {
+							if _, ok := in[s.Name]; ok {
+								remove(s.Name)
+							}
+						}
 					case <-start.Done():
 						for _, n := range names {
 							if _, ok := in[n]; ok {
@@ -230,6 +276,7 @@ func admitHTTP(ctx *cordis.Context, f *fleet.Fleet, health *Health, adm *admissi
 				unwatch()
 				cancel()
 				<-done
+				accts.close()
 				return nil
 			}, nil
 		})
@@ -247,12 +294,17 @@ type admitted struct {
 
 // admit reaches the server and adds it to the fleet, recording it in in while
 // the fleet holds it. A start failure leaves the entry Failed in its cell.
-func admit(start context.Context, c *cordis.Context, f *fleet.Fleet, n string, s ServerConfig, in map[string]admitted) error {
+func admit(start context.Context, c *cordis.Context, f *fleet.Fleet, accts *Accounts, n string, s ServerConfig, in map[string]admitted) error {
 	owner, release := context.WithCancel(c.Lifetime())
 	h, permit, err := reach(c, owner, n, s.URL)
 	if err != nil {
 		release()
 		return fmt.Errorf("%s: server %q: %w", ComponentName, n, err)
+	}
+	if s.OAuth != nil {
+		client := *h.Client
+		client.Transport = accts.transport(n, h.Client.Transport)
+		h = &conn.HTTP{URL: h.URL, Client: &client}
 	}
 	err = f.Add(start, fleet.Entry{Name: n, Restart: fleet.Budget{MaxRestarts: s.MaxRestarts}, HTTP: h})
 	if _, held := f.Status(n); held {
@@ -289,7 +341,8 @@ var Component = cordis.Define(ComponentName, func(ctx *cordis.Context, cfg Confi
 		parallel[name] = s.ParallelTools
 	}
 	b, err := New(Options{Fleet: f, Tools: svc, Scope: ctx, Prompt: ps, Commands: cmds,
-		DeferAbove: cfg.DeferAbove, MaxInstructionBytes: cfg.MaxInstructionBytes, ParallelTools: parallel})
+		DeferAbove: cfg.DeferAbove, MaxInstructionBytes: cfg.MaxInstructionBytes, ParallelTools: parallel,
+		Disclosure: cfg.disclosures()})
 	if err != nil {
 		return err
 	}
@@ -357,8 +410,62 @@ var Component = cordis.Define(ComponentName, func(ctx *cordis.Context, cfg Confi
 		b.Close()
 		return err
 	}
-	return admitHTTP(ctx, f, health, adm, remote)
+	accts := newAccounts(oauthServers(remote), ctx.Logger())
+	if _, err := AccountsKey.Provide(ctx, accts); err != nil {
+		return err
+	}
+
+	if err := accts.serveCallbacks(ctx); err != nil {
+		return err
+	}
+	if err := accts.followStore(ctx); err != nil {
+		return err
+	}
+	if err := nameConnectors(ctx, cfg, remote); err != nil {
+		return err
+	}
+	return admitHTTP(ctx, f, health, adm, accts, remote)
 }, cordis.WithInject(tools.Key.Name()))
+
+// oauthServers are the oauth entries of the enabled HTTP servers, by name.
+func oauthServers(remote map[string]ServerConfig) []oauth.Server {
+	var out []oauth.Server
+	for _, n := range slices.Sorted(maps.Keys(remote)) {
+		o := remote[n].OAuth
+		if o == nil {
+			continue
+		}
+		s := oauth.Server{Name: n, Issuer: o.Issuer, Resource: remote[n].URL, ClientID: o.ClientID, Scope: o.Scope}
+		if o.Credential != "" {
+			s.Credential, _ = secret.Parse(o.Credential)
+		}
+		out = append(out, s)
+	}
+	return out
+}
+
+// issuerClient is an egress client of the mcp kind under owner, for the
+// authorization servers, its permit's context and its release.
+func issuerClient(ctx *cordis.Context, owner context.Context) (*http.Client, context.Context, func(), error) {
+	gate, ok := sharing.Key.Lookup(ctx)
+	if !ok {
+		return nil, nil, nil, herr.New(egress.ReasonNotPermitted, "no sharing gate is mounted")
+	}
+	svc, ok := egress.Key.Lookup(ctx)
+	if !ok {
+		return nil, nil, nil, herr.New(egress.ReasonNotPermitted, "no egress service is mounted")
+	}
+	p, err := gate.PermitFor(owner, sharing.MCP)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	c, err := svc.Client(string(sharing.MCP), p, egress.Options{Label: ComponentName + ".oauth", Owner: owner})
+	if err != nil {
+		p.Release()
+		return nil, nil, nil, err
+	}
+	return c, p.Context(), func() { svc.Release(c); p.Release() }, nil
+}
 
 // service is fleet.Service over the component's fleet: a tool-only plugin's
 // entry joins the configured servers, bridged and named like them.
@@ -481,5 +588,5 @@ func plan(ctx context.Context, scope *cordis.Context, s ServerConfig) (sandbox.L
 // Item is the mcp.fleet catalogue item.
 func Item() catalog.Item {
 	return catalog.Item{Name: ComponentName, Component: Component, Config: reflect.TypeFor[Config](),
-		Provides: []string{HealthKey.Name(), fleet.Key.Name()}}
+		Provides: []string{HealthKey.Name(), fleet.Key.Name(), AccountsKey.Name()}}
 }

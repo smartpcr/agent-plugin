@@ -158,6 +158,14 @@ func (c *Collector) Register(name string, step Step) error {
 	return nil
 }
 
+// Unregister removes the step name, if registered; a component's step goes
+// when it unloads.
+func (c *Collector) Unregister(name string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.steps = slices.DeleteFunc(c.steps, func(n named) bool { return n.name == name })
+}
+
 // Run is one collection. It stops at the first error, having removed only
 // what it judged.
 func (c *Collector) Run(ctx context.Context) (Report, error) {
