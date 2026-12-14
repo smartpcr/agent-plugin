@@ -12,9 +12,9 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
+	"github.com/smartpcr/agent-plugin/src/go/loader"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/builtin"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/launch"
@@ -27,7 +27,6 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent/sdkchild"
 	subagenttools "github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent/tools"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/dshbin"
 	fakemodel "github.com/smartpcr/agent-plugin/src/harness/internal/testkit/model"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/stubacp"
@@ -134,10 +133,12 @@ func TestConfinedPlansUnderTheCreatorsPolicy(t *testing.T) {
 	}
 }
 
-// Stage 5.2 scenario "ACP and dsh-sdk children mount from a layer": the
-// binary's catalogue items -- the manager, subagent.acp over stubacp,
+// Stage 5.2 scenario "ACP and dsh-sdk children mount from a layer": a user
+// layer file that mounts the manager, subagent.acp over stubacp,
 // subagent.sdk-child over the real dsh (testkit/dshbin) and two tool.subagent
-// targets naming their runners -- mounted with the host's sandbox seams; a
+// targets naming their runners, stacked by profile.Stack and loaded by the
+// loader over the binary's catalogue as boot does, with the host's sandbox
+// seams; a
 // lead whose model calls both tools gets each child's answer, each start is
 // planned through the seam and each run settles completed under its provider.
 // The same layer under --safe publishes neither runner: both tool calls are
@@ -147,13 +148,6 @@ func TestACPAndDshSDKChildrenMountFromALayer(t *testing.T) {
 		t.Skip("builds and runs the dsh binary")
 	}
 	cat := must(builtin.Catalog())
-	item := func(name string) *cordis.Component {
-		it, err := cat.Lookup(name)
-		if err != nil {
-			t.Fatalf("the binary's catalogue: %v", err)
-		}
-		return it.Component
-	}
 	home := temphome.New(t)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -163,9 +157,18 @@ func TestACPAndDshSDKChildrenMountFromALayer(t *testing.T) {
 	t.Cleanup(srv.Close)
 	temphome.Layer(t, home.Root(), profile.SDK,
 		"- insert:\n    - id: route\n      name: llm.testkit-route\n      config:\n        id: fake\n        url: "+strconv.Quote(srv.URL)+"\n")
-	acpCfg := acp.Config{Command: must(os.Executable()),
-		Env: []string{stubacp.Env + "=" + string(must(json.Marshal(stubacp.Script{Replies: []string{"acp done"}})))}}
-	sdkCfg := sdkchild.Config{Binary: dshbin.Path(t, "testhook"), Home: home.Root(), StopGrace: 5 * time.Second}
+	// The parent's user layer, in its own home: the layer a user adds to mount
+	// both providers behind two delegation targets.
+	parent := t.TempDir()
+	stub := stubacp.Env + "=" + string(must(json.Marshal(stubacp.Script{Replies: []string{"acp done"}})))
+	temphome.UserLayer(t, parent, "- insert:\n"+
+		"    - id: manager\n      name: "+subagent.Name+"\n      config: {maxDepth: 2}\n"+
+		"    - id: acp\n      name: "+acp.ComponentName+"\n      config:\n        command: "+strconv.Quote(must(os.Executable()))+
+		"\n        env: ["+strconv.Quote(stub)+"]\n"+
+		"    - id: sdk\n      name: "+sdkchild.ComponentName+"\n      config:\n        binary: "+strconv.Quote(dshbin.Path(t, "testhook"))+
+		"\n        home: "+strconv.Quote(home.Root())+"\n        stopGrace: 5000000000\n"+
+		"    - id: acpkid\n      name: "+subagenttools.TargetName+"\n      config: {instance: acpkid, runner: acp}\n"+
+		"    - id: sdkkid\n      name: "+subagenttools.TargetName+"\n      config: {instance: sdkkid, runner: dsh-sdk, routes: [fake]}\n")
 	// A target starts its child in the caller's directory: a scratch one.
 	t.Chdir(t.TempDir())
 	routes := must(llm.NewCatalogue("fake", llm.Entry{ID: "fake", Route: "fake", Model: fakemodel.ModelName,
@@ -183,19 +186,33 @@ func TestACPAndDshSDKChildrenMountFromALayer(t *testing.T) {
 		must(llm.CatalogueKey.Provide(e.root, routes))
 		must(agent.Agents.Provide(e.root, e.reg))
 		e.mountBoundary()
-		for _, u := range []struct {
-			name string
-			cfg  any
-		}{
-			{subagent.Name, subagent.Config{MaxDepth: 2}},
-			{acp.ComponentName, acpCfg},
-			{sdkchild.ComponentName, sdkCfg},
-			{subagenttools.TargetName, subagenttools.Config{Instance: "acpkid", Runner: "acp"}},
-			{subagenttools.TargetName, subagenttools.Config{Instance: "sdkkid", Runner: "dsh-sdk", Routes: []vocab.RouteID{"fake"}}},
-		} {
-			f := must(e.root.Use(item(u.name), u.cfg))
-			must(0, f.Wait())
-			t.Cleanup(f.Dispose)
+		// As boot does: the profile's stack with the user layer, under the
+		// launch's --safe, loaded by the loader over the binary's catalogue.
+		layers, issues, err := profile.Stack(profile.Definition{Name: "m5-children"}, profile.Sources{Home: parent, Safe: safe})
+		if err != nil || len(issues) > 0 {
+			t.Fatalf("the layer: %v %v", err, issues)
+		}
+		// The test's tree is not a boot root, so the stacked layers (whose
+		// operations Stack already read) load as values in a nested loader.
+		for i := range layers {
+			layers[i].Path, layers[i].Writable = "", false
+		}
+		host := must(loader.New(e.root, loader.Options{Resolver: cat}, layers...))
+		host.WaitAll()
+		var ids []string
+		for _, entry := range host.Entries() {
+			if !host.Active(entry) {
+				fiber := host.Fiber(entry)
+				var cause error
+				if fiber != nil {
+					cause = fiber.Err()
+				}
+				t.Fatalf("entry %s did not load: %v", entry.ID(), cause)
+			}
+			ids = append(ids, entry.ID())
+		}
+		if want := []string{"manager", "acp", "sdk", "acpkid", "sdkkid"}; !slices.Equal(ids, want) {
+			t.Fatalf("the layer loaded %v, want %v", ids, want)
 		}
 		return e, seam
 	}
