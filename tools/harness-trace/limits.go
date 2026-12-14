@@ -122,9 +122,6 @@ var limitPlanned = []plannedFeature{
 	{"UP-DEBT-limit.packages.subagent.subagent-claude-code.", "src/harness/internal/delegate/subagent/claudecode", "dh-d-subagent-8"},
 	{"UP-DEBT-limit.packages.subagent.subagent-codex.", "src/harness/internal/delegate/subagent/codex", "dh-d-subagent-8"},
 	{"UP-DEBT-limit.packages.connector.", "src/harness/internal/connect/connector", "dh-d-connect-9"},
-	{"UP-DEBT-limit.packages.lsp.", "src/harness/internal/connect/lsp", "dh-d-connect-5"},
-	{"UP-DEBT-limit.packages.browser-use.", "src/harness/internal/media/browser", "dh-d-media-5"},
-	{"UP-DEBT-limit.packages.computer-use.", "src/harness/internal/media/computer", "dh-d-media-6"},
 	{"UP-DEBT-limit.packages.host.open-in-app.", "src/harness/internal/host/openpath", "dh-d-host-9"},
 }
 
