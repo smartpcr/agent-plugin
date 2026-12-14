@@ -209,11 +209,29 @@ func TestHostsDialectsAndHint(t *testing.T) {
 	if got := s.RuntimeText(nil); got != "" {
 		t.Errorf("runtime text with no shell = %q, want none", got)
 	}
-	if h := s.Hint("vendor auth login", 127); !strings.Contains(h, abs) {
-		t.Fatalf("hint = %q, want the absolute path", h)
+	if h := s.Hint(shellexec.Bash, "vendor auth login", 127, "bash: line 1: vendor: command not found\n"); !strings.Contains(h, abs) {
+		t.Fatalf("bash hint = %q, want the absolute path", h)
 	}
-	if h := s.Hint("vendor auth login", 0) + s.Hint("other x", 1); h != "" {
-		t.Fatalf("hint = %q, want none", h)
+	pwshMissing := "vendor: The term 'vendor' is not recognized as a name of a cmdlet, function, script file, or executable program."
+	if h := s.Hint(shellexec.Pwsh, "vendor auth login", 1, pwshMissing); !strings.Contains(h, abs) {
+		t.Fatalf("pwsh hint = %q, want the absolute path", h)
+	}
+	// A CLI that is on PATH and failed is not missing: no hint.
+	for _, c := range []struct {
+		d       shellexec.Dialect
+		command string
+		code    int
+		stderr  string
+	}{
+		{shellexec.Bash, "vendor auth login", 0, ""},
+		{shellexec.Bash, "vendor auth status", 1, "You are not logged into any hosts. Run vendor auth login.\n"},
+		{shellexec.Pwsh, "vendor auth status", 1, "You are not logged into any hosts. Run vendor auth login.\n"},
+		{shellexec.Bash, "vendor auth status; missing", 127, "bash: line 1: missing: command not found\n"},
+		{shellexec.Bash, "other x", 127, "bash: line 1: other: command not found\n"},
+	} {
+		if h := s.Hint(c.d, c.command, c.code, c.stderr); h != "" {
+			t.Errorf("%s %q exit %d: hint = %q, want none", c.d, c.command, c.code, h)
+		}
 	}
 	if _, err := s.Run(context.Background(), "nope", nil, false); !herr.Has(err, cliaccount.ReasonUnknownCLI) {
 		t.Fatalf("unknown = %v", err)

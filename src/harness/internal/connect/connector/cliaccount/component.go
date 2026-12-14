@@ -34,8 +34,9 @@ const stopGrace = time.Second
 // Component is connector.cli (DH-D-CONNECT-9): it provides Key, whose account
 // commands run through the host starter (HostRunner). While the prompt service
 // is provided it adds the registered CLIs' paths as runtime context, and while
-// the tool registry is provided it hints at the path after a failed shell
-// command that called a registered CLI by its bare name. Its configuration is
+// the tool registry is provided it hints at the path after a shell command
+// that called a registered CLI by its bare name and that the shell could not
+// find. Its configuration is
 // the default Limits, which a registration may override.
 var Component = cordis.Define(ComponentName, func(ctx *cordis.Context, cfg Limits) error {
 	if cfg.CommandTimeout < 0 || cfg.InteractiveTimeout < 0 || cfg.MaxStdoutBytes < 0 {
@@ -74,16 +75,23 @@ var Component = cordis.Define(ComponentName, func(ctx *cordis.Context, cfg Limit
 	return err
 })
 
-// shape appends Hint to a bash or pwsh result that exited non-zero.
+// shape appends Hint to a bash or pwsh result whose shell could not find the
+// command's program.
 func (s *Service) shape(c tools.Call, o tools.Outcome) tools.PostDecision {
-	if c.Name() != shtools.BashName && c.Name() != shtools.PwshName {
+	var d shellexec.Dialect
+	switch c.Name() {
+	case shtools.BashName:
+		d = shellexec.Bash
+	case shtools.PwshName:
+		d = shellexec.Pwsh
+	default:
 		return tools.Accept()
 	}
 	r, ok := o.Value.(shtools.Result)
 	if !ok {
 		return tools.Accept()
 	}
-	if h := s.Hint(r.Command, r.ExitCode); h != "" {
+	if h := s.Hint(d, r.Command, r.ExitCode, r.Stderr.Tail); h != "" {
 		return tools.AppendNotice(h)
 	}
 	return tools.Accept()

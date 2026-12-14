@@ -4,7 +4,8 @@
 //   - runs its account commands one at a time, through the host starter,
 //     under a deadline and a stdout cap;
 //   - offers only links whose host matches the registration's patterns;
-//   - hints at the absolute path after a failed bare-name command.
+//   - hints at the absolute path after a bare-name command the shell could
+//     not find.
 package cliaccount
 
 import (
@@ -297,15 +298,13 @@ func (s *Service) RuntimeText(dialects []shellexec.Dialect) string {
 	return strings.Join(lines, "\n")
 }
 
-// Hint is the note added after a shell command that failed with exitCode
-// when it called a registered CLI by its bare name (its registration name or
-// its file name); "" otherwise.
-func (s *Service) Hint(command string, exitCode int) string {
-	if exitCode == 0 {
-		return ""
-	}
+// Hint is the note added after a shell command in dialect d that called a
+// registered CLI by its bare name (its registration name or its file name)
+// and that the shell could not find (notFound); "" otherwise, so a CLI that
+// ran and failed gets no claim that it is missing.
+func (s *Service) Hint(d shellexec.Dialect, command string, exitCode int, stderr string) string {
 	fields := strings.Fields(command)
-	if len(fields) == 0 {
+	if len(fields) == 0 || !notFound(d, fields[0], exitCode, stderr) {
 		return ""
 	}
 	s.mu.Lock()
@@ -317,6 +316,24 @@ func (s *Service) Hint(command string, exitCode int) string {
 		}
 	}
 	return ""
+}
+
+// notFound says whether a dialect-d command failed because the shell found
+// no program called name: bash exits 127 with "name: command not found";
+// pwsh fails with a CommandNotFoundException, "The term 'name' is not
+// recognized as ...".
+func notFound(d shellexec.Dialect, name string, exitCode int, stderr string) bool {
+	if exitCode == 0 {
+		return false
+	}
+	switch d {
+	case shellexec.Bash:
+		return exitCode == 127 && strings.Contains(stderr, name+": ")
+	case shellexec.Pwsh:
+		return strings.Contains(stderr, "'"+name+"'") &&
+			(strings.Contains(stderr, "CommandNotFoundException") || strings.Contains(stderr, "is not recognized as"))
+	}
+	return false
 }
 
 // Accounts is one view per registration: Failed with the last operation's

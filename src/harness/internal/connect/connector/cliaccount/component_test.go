@@ -247,7 +247,8 @@ func TestComponentTellsTheModelTheCLIPath(t *testing.T) {
 	call := func(name string) tools.Call {
 		return tools.NewCall("c1", name, nil, tools.OriginModel, "", agent.Ref{}, nil, nil)
 	}
-	failed := tools.Outcome{IsError: true, Value: shtools.Result{Command: "vendor auth login", ExitCode: 127}}
+	failed := tools.Outcome{IsError: true, Value: shtools.Result{Command: "vendor auth login", ExitCode: 1,
+		Stderr: shtools.Stream{Tail: "vendor: The term 'vendor' is not recognized as a name of a cmdlet, function, script file, or executable program."}}}
 	if d := cliaccount.Shape(svc, call(shtools.PwshName), failed); d.Kind != tools.PostAppend || !strings.Contains(d.Text, exe) {
 		t.Fatalf("failed bare-name call: %+v; want a notice with the path", d)
 	}
@@ -257,6 +258,8 @@ func TestComponentTellsTheModelTheCLIPath(t *testing.T) {
 	}{
 		{shtools.BashName, tools.Outcome{Value: shtools.Result{Command: "vendor auth login"}}},
 		{shtools.BashName, tools.Outcome{Value: shtools.Result{Command: "other x", ExitCode: 1}}},
+		{shtools.PwshName, tools.Outcome{IsError: true, Value: shtools.Result{Command: "vendor auth status", ExitCode: 1,
+			Stderr: shtools.Stream{Tail: "vendor: not logged in"}}}},
 		{"read", failed},
 	} {
 		if d := cliaccount.Shape(svc, call(c.tool), c.o); d.Kind != tools.PostAccept {
