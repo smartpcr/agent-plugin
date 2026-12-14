@@ -61,7 +61,10 @@ type bmsState struct {
 	asked   []string
 	owner   context.CancelFunc
 
-	opts      browsermcp.Options
+	opts browsermcp.Options
+	// slot is the provider registered in seam; providers holds only the
+	// conformance suite's per-case providers, so it counts the cases.
+	slot      *browsermcp.Provider
 	providers []*browsermcp.Provider
 	seam      *browser.Seam
 	release   func()
@@ -86,6 +89,9 @@ func (s *bmsState) dispose() {
 	s.mu.Lock()
 	ps := slices.Clone(s.providers)
 	s.mu.Unlock()
+	if s.slot != nil {
+		ps = append(ps, s.slot)
+	}
 	for _, p := range ps {
 		_ = p.Close(ctx)
 	}
@@ -143,7 +149,9 @@ func (s *bmsState) gateOptsIn(granted, ungranted string) error {
 	return nil
 }
 
-func (s *bmsState) newProvider() (*browsermcp.Provider, error) {
+// newCaseProvider builds one conformance case's provider and records it so
+// noneRunning and dispose close it.
+func (s *bmsState) newCaseProvider() (*browsermcp.Provider, error) {
 	p, err := browsermcp.New(s.opts)
 	if err != nil {
 		return nil, err
@@ -155,7 +163,7 @@ func (s *bmsState) newProvider() (*browsermcp.Provider, error) {
 }
 
 // providerInSlot configures the swap provider to run the stub in recipe's
-// place; with a sharing gate set up it is also registered in a fresh seam.
+// place and registers it in a fresh seam; dispose closes it.
 func (s *bmsState) providerInSlot(recipe string) error {
 	if s.bin == "" || s.eg == nil {
 		return errors.New("the stub server and the fixture site come first")
@@ -176,18 +184,16 @@ func (s *bmsState) providerInSlot(recipe string) error {
 		Egress:  s.eg,
 		Permits: permits,
 	}
-	p, err := s.newProvider()
+	p, err := browsermcp.New(s.opts)
 	if err != nil {
 		return err
 	}
+	s.slot = p
 	if err := p.Check(); err != nil {
 		return fmt.Errorf("the provider cannot find the stub program: %w", err)
 	}
 	if got := p.Info().Name; got != recipe {
 		return fmt.Errorf("the provider is named %q, want the recipe %q", got, recipe)
-	}
-	if s.permits == nil {
-		return nil
 	}
 	if s.seam, err = browser.New(browser.Options{}); err != nil {
 		return err
@@ -205,12 +211,9 @@ func (s *bmsState) runConformance() error {
 	if s.opts.Egress == nil {
 		return errors.New("no swap provider is configured")
 	}
-	s.mu.Lock()
-	s.providers = nil
-	s.mu.Unlock()
 	s.failed = conformance.Check(context.Background(), conformance.Suite{
 		New: func() browser.Provider {
-			p, err := s.newProvider()
+			p, err := s.newCaseProvider()
 			if err != nil {
 				panic(fmt.Sprintf("browsermcp.New: %v", err))
 			}
