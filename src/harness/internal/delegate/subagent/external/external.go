@@ -20,6 +20,7 @@ import (
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess"
 )
 
@@ -281,7 +282,8 @@ func (r *Run) run(ctx context.Context, cancel context.CancelCauseFunc, drive Dri
 		case <-time.After(cfg.StopGrace):
 		}
 	}
-	out := subagent.Result{Cleanup: subagent.CleanupOK, Output: d.out, Usage: r.usage.Load()}
+	out := subagent.Result{Cleanup: subagent.CleanupOK, Output: d.out, Usage: r.usage.Load(),
+		Confined: confined(r.p.Confinement())}
 	r.startErr = d.err
 	if aborted {
 		r.startErr = cause
@@ -364,3 +366,17 @@ func (r *Run) Pid() int { return r.p.Pid() }
 
 // StopRecord is what the stop ladder did to the child's tree.
 func (r *Run) StopRecord() subprocess.StopRecord { return r.p.StopRecord() }
+
+// confined is the subagent/settled confinement of a start the host confirmed
+// as c: by-product when it ran unconfined, else its state; "" claims nothing.
+func confined(c sandbox.Confinement) subagent.Confined {
+	switch c.State {
+	case sandbox.StateFull:
+		return subagent.ConfinedFull
+	case sandbox.StatePartial:
+		return subagent.ConfinedPartial
+	case sandbox.StateUnconfined:
+		return subagent.ConfinedByProduct
+	}
+	return ""
+}

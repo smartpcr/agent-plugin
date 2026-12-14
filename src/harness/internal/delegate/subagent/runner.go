@@ -307,7 +307,7 @@ func (a *activation) releaseExternal(cancel context.CancelCauseFunc) error {
 	}
 	<-run.Done()
 	r := run.Result()
-	c := Result{Stop: r.Stop, Output: r.Output, Diagnostic: bound(r.Diagnostic, maxDiagnostic), Usage: r.Usage}
+	c := Result{Stop: r.Stop, Output: r.Output, Diagnostic: bound(r.Diagnostic, maxDiagnostic), Usage: r.Usage, Confined: r.Confined}
 	if c.Stop == StopCompleted && a.schema != nil {
 		if bad := invalid(a.schema, c.Output); bad != "" {
 			c.Stop, c.Diagnostic = StopError, bound("the answer does not satisfy the output schema: "+bad, maxDiagnostic)

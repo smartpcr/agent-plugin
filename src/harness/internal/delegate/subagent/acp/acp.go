@@ -20,7 +20,6 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/approval"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/acpwire"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess"
 )
 
@@ -37,27 +36,27 @@ const (
 // Config is one configured ACP agent.
 type Config struct {
 	// Name is the provider name in subagent/started; "acp" when empty.
-	Name string
+	Name string `json:"name,omitempty"`
 	// Command is the agent's program, required; Args its arguments.
-	Command string
-	Args    []string
+	Command string   `json:"command"`
+	Args    []string `json:"args,omitempty"`
 	// Permission is reject when empty.
-	Permission Permission
+	Permission Permission `json:"permission,omitempty"`
 	// Env are KEY=VALUE entries added to the child's environment: the host's,
 	// less its DSH_* and secret names (subprocess.BuildEnv).
-	Env []string
+	Env []string `json:"env,omitempty"`
 	// MaxDuration and StopGrace are the lifecycle's (external.Config).
-	MaxDuration time.Duration
-	StopGrace   time.Duration
+	MaxDuration time.Duration `json:"maxDuration,omitempty"`
+	StopGrace   time.Duration `json:"stopGrace,omitempty"`
 }
 
 // Options are a Runner's configuration and the host seams it starts through.
 type Options struct {
 	Config Config
-	// Prepare plans argv under the host's sandbox at mode, the run's
-	// RunRequest.Sandbox (its creator's ceiling for a child of an agent; ""
-	// for the host's default); required.
-	Prepare func(ctx context.Context, mode sandbox.Mode, argv []string) (sandbox.Launch, error)
+	// Prepare plans argv of a run under the host's sandbox: the creator's
+	// session at the run's RunRequest.Sandbox (its creator's ceiling for a
+	// child of an agent; "" for the host's default); required.
+	Prepare external.Prepare
 	// Registry holds every child's tree while it runs; nil for none.
 	Registry *subprocess.Registry
 	// Secrets names the host's secret variables, which no child inherits; nil
@@ -103,7 +102,7 @@ func (r *Runner) Capabilities() subagent.Capabilities {
 func (r *Runner) Start(ctx context.Context, req subagent.RunRequest) (subagent.Running, error) {
 	c := r.o.Config
 	argv := append([]string{c.Command}, c.Args...)
-	launch, err := r.o.Prepare(ctx, req.Sandbox, argv)
+	launch, err := r.o.Prepare(ctx, req, argv)
 	if err != nil {
 		return nil, fmt.Errorf("acp: sandbox: %w", err)
 	}

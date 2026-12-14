@@ -8,8 +8,7 @@
 # a layer entry or a row here in the same change.
 #
 # Rows of design (bundle-preset.md §6.2) join as their components are built:
-# the per-host, per-server and per-connector
-# components, and subagent.sdk-child and subagent.acp.
+# the per-host, per-server and per-connector components.
 #
 # The rows below are the title model (C56) and the permission table (C34). Each
 # belongs to base.yml; the title model's layer entry lands with its own follow-up
@@ -105,6 +104,20 @@
   reason: >-
     Preset child, one per delegation target, over subagent.manager; mounted
     once the shipped presets layer lands.
+# subagent.sdk-child and subagent.acp (DH-D-SUBAGENT-7) run a dsh child over the
+# SDK protocol and a configured ACP agent as owned children of a target whose
+# runner names them; only a layer the user adds inserts them, and --safe turns
+# them off.
+- name: subagent.sdk-child
+  owner: A12
+  reason: >-
+    External provider over a dsh child speaking the SDK protocol; only a layer
+    the user adds inserts it, with a tool.subagent target naming it.
+- name: subagent.acp
+  owner: A12
+  reason: >-
+    External provider over a configured ACP agent; only a layer the user adds
+    inserts it, with a tool.subagent target naming it.
 # subagent.claude-code and subagent.codex (DH-D-SUBAGENT-8) run the user's
 # installed Claude Code and Codex as owned children of a target whose runner
 # names them; both send the task off the machine, so only a layer the user adds

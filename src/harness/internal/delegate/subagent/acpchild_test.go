@@ -59,7 +59,7 @@ func stubRunner(t *testing.T, s stubacp.Script, perm acp.Permission) *acp.Runner
 	raw := must(json.Marshal(s))
 	return must(acp.New(acp.Options{
 		Config: acp.Config{Command: must(os.Executable()), Env: []string{stubacp.Env + "=" + string(raw)}, Permission: perm},
-		Prepare: func(context.Context, sandbox.Mode, []string) (sandbox.Launch, error) {
+		Prepare: func(context.Context, subagent.RunRequest, []string) (sandbox.Launch, error) {
 			return subprocesstest.Launch, nil
 		},
 	}))
@@ -87,8 +87,8 @@ func TestExternalChildLaunchIsCappedAtItsCreatorsMode(t *testing.T) {
 			planned := make(chan sandbox.Mode, 2)
 			r := must(acp.New(acp.Options{
 				Config: acp.Config{Command: must(os.Executable()), Env: []string{stubacp.Env + "=" + string(raw)}},
-				Prepare: func(_ context.Context, m sandbox.Mode, _ []string) (sandbox.Launch, error) {
-					planned <- m
+				Prepare: func(_ context.Context, q subagent.RunRequest, _ []string) (sandbox.Launch, error) {
+					planned <- q.Sandbox
 					return subprocesstest.Launch, nil
 				},
 			}))

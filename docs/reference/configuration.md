@@ -670,6 +670,18 @@ No fields.
 | `imageTokenFallback` | integer |  |  |  |
 | `readTool` | string |  |  |  |
 
+## subagent.acp
+
+| Field | Kind | Required | Live | Secret |
+|---|---|---|---|---|
+| `name` | string |  |  |  |
+| `command` | string | yes |  |  |
+| `args` | array or null |  |  |  |
+| `permission` | string |  |  |  |
+| `env` | array or null |  |  |  |
+| `maxDuration` | string |  |  |  |
+| `stopGrace` | string |  |  |  |
+
 ## subagent.claude-code
 
 | Field | Kind | Required | Live | Secret |
@@ -702,6 +714,18 @@ No fields.
 | `maxDepth` | integer |  |  |  |
 | `maxStartsPerTree` | integer |  |  |  |
 | `noticeMaxBytes` | integer |  |  |  |
+
+## subagent.sdk-child
+
+| Field | Kind | Required | Live | Secret |
+|---|---|---|---|---|
+| `name` | string |  |  |  |
+| `binary` | string |  |  |  |
+| `profile` | string |  |  |  |
+| `home` | string | yes |  |  |
+| `env` | array or null |  |  |  |
+| `maxDuration` | string |  |  |  |
+| `stopGrace` | string |  |  |  |
 
 ## subagent.tools
 

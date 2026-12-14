@@ -54,7 +54,7 @@ Generated from the event registry (event.Default) by `go -C src/harness generate
 | `session/title-request` | 1 | no-sources, detached |  | `sha256:8c7a25eafa06f2fb6472a6f6d7702c617573d04fdea28c1119091f3cff09c8af` |
 | `step/end` | 2 | no-sources |  | `sha256:1ff5f6c145bc42aa624e88165d203195161df0c02e28763304d311c24c1595e3` |
 | `step/start` | 1 | no-sources |  | `sha256:febf2e23826b30ae309db16be41bdafaeb156993a2efa8b0ba190e510d6f9241` |
-| `subagent/settled` | 1 | no-sources, detached |  | `sha256:406ad06162e7c13e6eeab4fbbc8e8a33bdfedd3d69399fdccfd9e64a6bacbadd` |
+| `subagent/settled` | 1 | no-sources, detached |  | `sha256:8d177fa2f24ced59f2344ce5f6b68682f864411885411499c129b9637bb572d3` |
 | `subagent/started` | 1 | no-sources, detached |  | `sha256:362eb8eb5aae4d9497a5faf0030b3f6781786d68321157e8a0cbb8bd9c19176a` |
 | `system/message` | 1 | surface |  | `sha256:0a45a9cc3ab72f1b017f35613329a2dd89d875f94110b3a21ff27c26958bf4ed` |
 | `team/mode` | 1 | no-sources, detached |  | `sha256:db12e0b46f68672bc69462dd32de1f5b1cf742569f0f50455fb420607156b895` |

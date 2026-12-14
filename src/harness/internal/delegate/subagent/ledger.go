@@ -43,6 +43,9 @@ type Settled struct {
 	// Usage is the tokens an external child's product reported for the run
 	// (DH-D-SUBAGENT-8); absent when it reported none.
 	Usage *vocab.Usage `json:"usage,omitempty"`
+	// Confined is how the host confirmed an external run's start was confined;
+	// absent for a local run.
+	Confined Confined `json:"confined,omitempty"`
 }
 
 // The run kinds of subagent/started.
@@ -89,6 +92,7 @@ type Run struct {
 	Diagnostic string       `json:"diagnostic,omitempty"`
 	Cleanup    CleanupState `json:"cleanup,omitempty"`
 	Usage      *vocab.Usage `json:"usage,omitempty"`
+	Confined   Confined     `json:"confined,omitempty"`
 }
 
 // Ledger is the delegation fold of a root's log: every run in start order.
@@ -173,7 +177,7 @@ func applyLedger(l Ledger, ev event.Event) (Ledger, bool) {
 		}
 		l.Runs = slices.Clone(l.Runs)
 		r := &l.Runs[i]
-		r.Settled, r.Stop, r.Diagnostic, r.Cleanup, r.Usage = true, s.Stop, s.Diagnostic, s.Cleanup, s.Usage
+		r.Settled, r.Stop, r.Diagnostic, r.Cleanup, r.Usage, r.Confined = true, s.Stop, s.Diagnostic, s.Cleanup, s.Usage, s.Confined
 		return l, true
 	}
 	return l, false

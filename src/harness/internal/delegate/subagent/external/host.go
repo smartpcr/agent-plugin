@@ -20,6 +20,8 @@ type Host struct {
 	Prepare  Prepare
 	Registry *subprocess.Registry
 	Secrets  subprocess.SecretNames
+	// Home is the host's own harness home; "" when unknown.
+	Home string
 }
 
 // HostOf is the host seams of a provider component loaded in scope; false
@@ -27,10 +29,11 @@ type Host struct {
 // (DH-D-SUBAGENT-8: a provider is off unless a layer turns it on, and safe
 // mode turns it off again).
 func HostOf(scope *cordis.Context) (Host, bool) {
-	if ld, _ := launch.DataKey.Lookup(scope); ld.Safe {
+	ld, _ := launch.DataKey.Lookup(scope)
+	if ld.Safe {
 		return Host{}, false
 	}
-	h := Host{Prepare: Confined(scope)}
+	h := Host{Prepare: Confined(scope), Home: ld.Home}
 	if procs, ok := launch.ProcessesKey.Lookup(scope); ok {
 		h.Registry = procs
 	}

@@ -204,9 +204,11 @@ Every component a layer may name, the config type it takes, the services it prov
 | `storage.retention` | `builtin.RetentionConfig` | `storage.retention` |  | all |
 | `storage.spill` | `builtin.SpillConfig` | `storage.spill` |  | all |
 | `storage.spill.policy` | `builtin.SpillSeatConfig` |  |  | all |
+| `subagent.acp` | `acp.Config` |  |  | all |
 | `subagent.claude-code` | `claudecode.Config` |  |  | all |
 | `subagent.codex` | `codex.Config` |  |  | all |
 | `subagent.manager` | `subagent.Config` | `subagent.manager` |  | all |
+| `subagent.sdk-child` | `sdkchild.Config` |  |  | all |
 | `subagent.tools` | `subagenttools.Limits` |  |  | all |
 | `team.board` | `team.Config` | `team.board` |  | all |
 | `team.tools` | `struct {}` |  |  | all |

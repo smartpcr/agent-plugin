@@ -33,7 +33,7 @@ func must[T any](v T, err error) T {
 	return v
 }
 
-func launch(context.Context, sandbox.Mode, []string) (sandbox.Launch, error) {
+func launch(context.Context, subagent.RunRequest, []string) (sandbox.Launch, error) {
 	return subprocesstest.Launch, nil
 }
 
@@ -105,7 +105,7 @@ func TestProviderNameAndCapabilities(t *testing.T) {
 func TestStartFailsWhenTheSandboxRefuses(t *testing.T) {
 	refused := errors.New("no sandbox here")
 	r := must(acp.New(acp.Options{Config: acp.Config{Command: "agent"},
-		Prepare: func(context.Context, sandbox.Mode, []string) (sandbox.Launch, error) {
+		Prepare: func(context.Context, subagent.RunRequest, []string) (sandbox.Launch, error) {
 			return sandbox.Launch{}, refused
 		}}))
 	if got, err := r.Start(t.Context(), subagent.RunRequest{Prompt: "go"}); !errors.Is(err, refused) || got != nil {
@@ -123,8 +123,8 @@ func TestRunAnswersWithTheStreamedText(t *testing.T) {
 	var mode sandbox.Mode
 	reg := subprocess.NewRegistry()
 	r := must(acp.New(acp.Options{Config: cfg, Registry: reg,
-		Prepare: func(_ context.Context, m sandbox.Mode, argv []string) (sandbox.Launch, error) {
-			mode, planned = m, argv
+		Prepare: func(_ context.Context, q subagent.RunRequest, argv []string) (sandbox.Launch, error) {
+			mode, planned = q.Sandbox, argv
 			return subprocesstest.Launch, nil
 		}}))
 	got := run(t, r, subagent.RunRequest{Prompt: "say hello", Sandbox: sandbox.ReadOnly})

@@ -19,8 +19,10 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/views"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/codexstandin"
+	fakemodel "github.com/smartpcr/agent-plugin/src/harness/internal/testkit/model"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/procwait"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/sandboxtest"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess/subprocesstest"
 )
 
@@ -28,12 +30,18 @@ import (
 // s, which records into a file of t's.
 func codexRunner(t *testing.T, s *codexstandin.Script, mode codex.Mode) *codex.Runner {
 	t.Helper()
+	return codexRunnerUnder(t, s, mode, subprocesstest.Launch)
+}
+
+// codexRunnerUnder is codexRunner with every start planned as launch.
+func codexRunnerUnder(t *testing.T, s *codexstandin.Script, mode codex.Mode, launch sandbox.Launch) *codex.Runner {
+	t.Helper()
 	s.Record = filepath.Join(t.TempDir(), "codex.json")
 	exe, env := codexstandin.Command(t, *s)
 	return must(codex.New(codex.Options{
 		Config: codex.Config{Command: exe, Env: []string{env}, Mode: mode},
 		Prepare: func(context.Context, subagent.RunRequest, []string) (sandbox.Launch, error) {
-			return subprocesstest.Launch, nil
+			return launch, nil
 		},
 	}))
 }
@@ -319,4 +327,55 @@ func foldOf[S any](e *env, root session.ID, d views.Definition[S]) S {
 	defer done()
 	evs := must(r.Read(bg, 0, int(r.Len())))
 	return views.FoldFrom(d, d.Init(r.Header()), evs)
+}
+
+// fullStage confirms its start fully confined, as a host sandbox seam would.
+type fullStage struct{}
+
+func (fullStage) Wrap(argv []string, _ []uintptr, _ sandbox.Pass) (sandbox.Wrapped, error) {
+	return sandbox.Wrapped{Argv: argv}, nil
+}
+func (fullStage) Confirm(context.Context) (sandbox.Confinement, error) {
+	return sandbox.Confinement{State: sandbox.StateFull, Backend: sandbox.BackendBwrap}, nil
+}
+func (fullStage) Release(context.Context) error { return nil }
+
+// P-58 (3): subagent/settled records how the host confirmed an external
+// run's start was confined, and nothing more: by-product when the start ran
+// unconfined, full when the seam confirmed full; a local run has none.
+func TestSettledRecordsTheConfirmedConfinement(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		external bool
+		launch   sandbox.Launch
+		want     subagent.Confined
+	}{
+		{"unconfined", true, subprocesstest.Launch, subagent.ConfinedByProduct},
+		{"full", true, sandbox.Staged(sandboxtest.Policy(sandbox.DangerFullAccess), fullStage{}, "test seam: confirmed full"), subagent.ConfinedFull},
+		{"local", false, sandbox.Launch{}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var turns []fakemodel.Turn
+			if !tc.external {
+				turns = append(turns, fakemodel.Reply("done"))
+			}
+			e := newEnv(t, turns...)
+			lead := e.rootAgent("lead")
+			_, c := e.component("C")
+			spec := e.childOf("x", lead)
+			if tc.external {
+				spec.Model, spec.Runner = nil, codexRunnerUnder(t, &codexstandin.Script{Answer: "done"}, "", tc.launch)
+			}
+			res := settled(t, must(e.rt.Start(c, spec)))
+			if res.Stop != subagent.StopCompleted || res.Confined != tc.want {
+				t.Fatalf("result %+v, want confined %q", res, tc.want)
+			}
+			if run := e.ledgerOf("lead").Runs[0]; run.Confined != tc.want {
+				t.Fatalf("settled run %+v, want confined %q", run, tc.want)
+			}
+			if raw := e.logOf("lead"); strings.Contains(raw, `"confined"`) != (tc.want != "") {
+				t.Fatalf("the settlement's confined field (want %q): %s", tc.want, raw)
+			}
+		})
+	}
 }

@@ -307,7 +307,7 @@ func (a *activation) recordSettled(r Result) error {
 		return nil
 	}
 	v := Settled{Run: a.run, Child: a.child, Stop: r.Stop, Diagnostic: r.Diagnostic,
-		Output: bound(r.Output, a.m.cfg.NoticeMaxBytes), Cleanup: r.Cleanup, Usage: r.Usage}
+		Output: bound(r.Output, a.m.cfg.NoticeMaxBytes), Cleanup: r.Cleanup, Usage: r.Usage, Confined: r.Confined}
 	ctx := context.Background()
 	wait, appended := a.m.retry, false
 	for {

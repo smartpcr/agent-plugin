@@ -213,7 +213,23 @@ type Result struct {
 	// (DH-D-SUBAGENT-8), copied into subagent/settled; nil when it reported
 	// none. A local child's usage is in its own session.
 	Usage *vocab.Usage
+	// Confined is how the host confirmed an external run's start was
+	// confined, copied into subagent/settled; "" for a local child.
+	Confined Confined
 }
+
+// Confined is an external run's confinement in subagent/settled: what the
+// host confirmed for its start, never more (subagent-team.md open item 1).
+type Confined string
+
+// The confinements of an external run.
+const (
+	ConfinedFull    Confined = "full"
+	ConfinedPartial Confined = "partial"
+	// ConfinedByProduct: the host started it unconfined, so the product
+	// applies its own mode (DH-ADR-SUBAGENT-7).
+	ConfinedByProduct Confined = "by-product"
+)
 
 // Activation is one child run.
 type Activation interface {

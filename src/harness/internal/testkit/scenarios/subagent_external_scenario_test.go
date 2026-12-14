@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -325,8 +326,9 @@ func TestTaskRunsInSdkChildAndACPAgent(t *testing.T) {
 // When the same copy-a-file task goes to each target, the Codex approval
 // answered yes in the browser; then, on a host whose Claude Code command is a
 // missing file, the Claude target is asked again;
-// Then each result is completed with a settled record holding usage (its
-// confined value is recorded); the Codex write landed after the browser's yes;
+// Then each result is completed with a settled record holding usage and
+// confined, one of full, partial or by-product (P-58 (3)), which is recorded;
+// nothing asserts more than the host confirmed. The Codex write landed after the browser's yes;
 // the last delegation fails with subagent/unavailable and the host keeps running.
 //
 // Cleanup: the workspace is deleted; the products' own state is left alone.
@@ -383,6 +385,9 @@ func TestClaudeCodeAndCodexThroughOneTool(t *testing.T) {
 				t.Logf("evidence: DH-E-SUBAGENT-5 %s settled %+v usage %+v confined %q", provider, *got, got.Usage, got.Confined)
 				if got.Stop != "completed" || got.Usage == nil {
 					t.Errorf("%s settled %q with usage %v; want completed with usage", provider, got.Stop, got.Usage)
+				}
+				if !slices.Contains([]string{"full", "partial", "by-product"}, got.Confined) {
+					t.Errorf("%s settled with confined %q; want full, partial or by-product", provider, got.Confined)
 				}
 			}
 
