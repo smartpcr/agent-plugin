@@ -199,6 +199,10 @@ type State struct {
 	// below it, are ignored. Forked says Cut is set.
 	Cut    event.Seq `json:"cut,omitempty"`
 	Forked bool      `json:"forked,omitempty"`
+	// Unrecorded, set by Status and never persisted, is the end this service
+	// reached but could not append: the log still reads active, and the end
+	// is recorded before anything else is done for the session.
+	Unrecorded EndReason `json:"-"`
 }
 
 // Active reports whether an upload was authorised and has not ended.

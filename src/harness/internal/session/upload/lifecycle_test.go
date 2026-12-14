@@ -187,3 +187,66 @@ func TestCancelIsNotAcknowledgedUntilTheEndIsRecorded(t *testing.T) {
 		t.Fatalf("state %+v, %d requests", st, r.sink.Count())
 	}
 }
+
+// The off-switch withdraws the permit, and the uploader's context, the one
+// the exporter and egress check, ends in the same call: no later window is
+// emitted, and the upload ends cancelled.
+func TestWithdrawalIsSeenBeforeTheNextEmission(t *testing.T) {
+	r := newRig(t)
+	r.appendNotes(t, 0, 40)
+	svc := r.service(t, NewRegistry(nil), Config{MaxBatchRecords: 10})
+	var seen atomic.Bool
+	svc.afterDelivered = func(ctx context.Context, _ event.Seq) {
+		r.gate.SetOff(true)
+		seen.Store(ctx.Err() != nil)
+	}
+	p, err := svc.Preview(bg, r.sess.ID(), 30)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Authorise(bg, p); err != nil {
+		t.Fatal(err)
+	}
+	st := waitEnded(t, svc, r.sess.ID())
+	if !seen.Load() {
+		t.Fatal("the uploader's context was still live after the off-switch returned")
+	}
+	if st.Reason != Cancelled || st.Next != 10 || r.sink.Count() != 1 {
+		t.Fatalf("state %+v, %d requests", st, r.sink.Count())
+	}
+}
+
+// An end the uploader reaches on its own (here: completed) that cannot be
+// appended is not silent: Status reports it unrecorded, a new Authorise is
+// refused, and the next Resume records it instead of resuming.
+func TestAnUnrecordedAutomaticEndIsReported(t *testing.T) {
+	r := newRig(t)
+	r.appendNotes(t, 0, 10)
+	flaky := &flakySessions{Service: r.sessions}
+	svc, err := New(Options{Sessions: flaky, Folds: r.folds, Gate: r.gate, Exporter: r.exporter,
+		Redactors: NewRegistry(nil), Config: Config{MaxBatchRecords: 64}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(svc.Close)
+	svc.afterDelivered = func(context.Context, event.Seq) { flaky.fail.Store(true) }
+	p, err := svc.Preview(bg, r.sess.ID(), 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Authorise(bg, p); err != nil {
+		t.Fatal(err)
+	}
+	st := waitEnded(t, svc, r.sess.ID())
+	if !st.Active() || st.Unrecorded != Completed {
+		t.Fatalf("state %+v, want active with the completed end unrecorded", st)
+	}
+	if _, err := svc.Authorise(bg, p); !herr.Has(err, ReasonBusy) {
+		t.Fatalf("Authorise with an end pending: %v", err)
+	}
+	flaky.fail.Store(false)
+	st, err = svc.Resume(bg, r.sess.ID())
+	if err != nil || st.Reason != Completed || st.Unrecorded != "" || r.sink.Count() != 1 {
+		t.Fatalf("Resume: %+v %v, %d requests", st, err, r.sink.Count())
+	}
+}

@@ -94,9 +94,35 @@ type Service struct {
 // progress, or a running uploader. err is its end's persistence error.
 type run struct {
 	ctx  context.Context
-	stop context.CancelCauseFunc
 	done chan struct{}
 	err  error
+
+	mu      sync.Mutex
+	cancels []context.CancelCauseFunc
+}
+
+// stop cancels the reservation and every context bound to it, at once.
+func (r *run) stop(cause error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, c := range r.cancels {
+		c(cause)
+	}
+}
+
+// bind returns a context under parent that r.stop also cancels: the uploader
+// runs under the sharing permit's own context, so a withdrawn permit (the
+// off-switch, a setting turned off) is seen by the exporter and egress
+// synchronously, and Cancel and Close reach it as directly.
+func (r *run) bind(parent context.Context) context.Context {
+	ctx, cancel := context.WithCancelCause(parent)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.cancels = append(r.cancels, cancel)
+	if r.ctx.Err() != nil {
+		cancel(context.Cause(r.ctx))
+	}
+	return ctx
 }
 
 // computed is the last preview's records, so Records pages them without
@@ -141,6 +167,9 @@ func (s *Service) Status(ctx context.Context, id session.ID) (State, error) {
 		st, err = s.fold(ctx, r)
 		return err
 	})
+	if err == nil {
+		st.Unrecorded, _ = s.pendingEnd(id)
+	}
 	return st, err
 }
 
@@ -478,7 +507,7 @@ func (s *Service) reserve(id session.ID) (*run, error) {
 		return nil, herr.Newf(ReasonBusy, "upload: an upload of %s is running", id)
 	}
 	ctx, stop := context.WithCancelCause(s.o.Owner)
-	r := &run{ctx: ctx, stop: stop, done: make(chan struct{})}
+	r := &run{ctx: ctx, cancels: []context.CancelCauseFunc{stop}, done: make(chan struct{})}
 	s.running[id] = r
 	return r, nil
 }
@@ -534,16 +563,18 @@ func (s *Service) start(id session.ID, r *run, permit *sharing.Permit, records [
 		permit.Release()
 		return herr.Newf(ReasonUnavailable, "upload: the service closed before %s's uploader started", id)
 	}
-	unwatch := context.AfterFunc(permit.Context(), func() { r.stop(context.Cause(permit.Context())) })
+	ctx := r.bind(permit.Context())
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
-		why := s.upload(r.ctx, id, runPermit{Permit: permit, ctx: r.ctx}, records, next)
-		unwatch()
+		why := s.upload(ctx, id, runPermit{Permit: permit, ctx: ctx}, records, next)
 		permit.Release()
 		var err error
 		if why != "" {
-			err = s.end(id, why)
+			if err = s.end(id, why); err != nil {
+				s.o.Logger.Warn("upload: the end was not recorded; it is recorded before anything else for the session",
+					"session", string(id), "reason", string(why), "err", err)
+			}
 		}
 		s.release(id, r, err)
 	}()
