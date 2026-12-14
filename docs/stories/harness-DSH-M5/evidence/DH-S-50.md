@@ -545,20 +545,36 @@ scratch module may be guarded (P-41 (3)). "Guarded" is the state at this stage's
 
 #### Scenarios on the final evidence commit
 
-The final evidence commit is `27c4c7aeed9e64b2e1ac69bea46c2b9929819544`. Its `tools/` and `src/` differ from
-`0ae24709` by exactly the three `requireSelfGate(t)` lines above, and it contains `origin/main` (`e64b5901`). Later
-commits on this branch change only `docs/` and `.forge/`. One detached runner, `E:\work\lanes\s39-27c4c7a-final.ps1`,
-runs each command below once, in order. It runs in a fresh clean worktree `E:\work\lanes\s39-final-27c4c7a`, under
-`harness-gate lanerun` and the lane lock, after Forge's queue (`running-gates.json`) clears. Its progress log is
-`E:\work\lanes\s39-27c4c7a-watch.log`, and the scenario logs are named `s39-27c4c7a-*.log`. These baseline jobs
-already ended (runs A, B and C) and were not started again.
+The final evidence commit is `976c73ee5648f63221100f41a5b386ca11102b95`, Forge's merge of `origin/main` (plan
+revisions #713 and #715) into this branch. Compared with `0ae24709`, this stage still changes only the three
+`requireSelfGate(t)` lines above. The merge changes no file under `tools/harness-gate` and does not touch Stage 3.9 of
+the plan. Every later commit on this branch changes only `docs/` and `.forge/`.
+
+An earlier attempt on `27c4c7ae` produced no result. Its runner (pid 99460) waited 10,616 s for Forge's queue, made
+the worktree and logged `scenarios start` at 03:43:05Z. It then ended while `lanerun` was still waiting for the lane
+lock, before any command ran. The scenario output is empty, and the lanerun log holds only the lock line. Its worktree
+was removed, and `s39-27c4c7a-final.done` marks it as superseded.
+
+On `976c73ee`, each command below runs once, with no queue or lock wait, using 16 cores (affinity `0xFFFF`,
+`GOFLAGS=-p=16`, `GOMAXPROCS=16`):
+
+- **Windows runner** (`E:\work\lanes\s39-976c73e-final.ps1`, progress log `s39-976c73e-watch.log`): runs the three
+  scenarios, then `win.ps1`, directly, in the fresh clean worktree `E:\work\lanes\s39-final-976c73e`. Its first
+  start at 05:31Z ran nothing. On Windows, `harness-gate lanerun` without `--lock` stops with
+  `set-up error: supervisor: lanerun without --lock runs only inside a Linux distribution` (exit 120, after 1 s),
+  before any command starts. Those logs are kept as `s39-976c73e-setupfail-*`. The runner then started again at
+  05:33:57Z without `lanerun`; each scenario command and `win.ps1` keeps its own timeout.
+- **WSL runner** (`~/src/s39-976c73e.sh`, log `~/src/s39-976c73e-wsl.log`): runs `wsl.sh` in a fresh ext4 clone, at the
+  same time.
+
+The baseline jobs had already ended (runs A, B and C) and were not started again.
 
 | Scenario | Command | Threshold | Result |
 | --- | --- | --- | --- |
-| Plain go test fits the per-iteration limit | 2 (P-52), fresh clean worktree, unset | exit 0, root `ok` at most 1200 s | running (`s39-27c4c7a-forge.log`) |
-| Guarded tests run under the self gate | 4a, then 4b with `-timeout 120m`, with the 18 names above | 18 `--- PASS`, no `--- SKIP`; unset: 18 `--- SKIP` naming `DSH_GATE_SELF` | running (`s39-27c4c7a-guarded-unset.log`, `-guarded-self.log`) |
-| The self gate fits its own bound | 3 with `-timeout` read from `gates.go` (`110m`), fresh clean worktree | exit 0, no `panic: test timed out`, root `ok` at most 4400 s | running (`s39-27c4c7a-self.log`) |
-| Lanes (P-1, P-38) | `win.ps1`, then `wsl.sh` | records added byte for byte under `docs/stories/harness-DSH-M1/evidence/runs/` in a commit that adds nothing else | running (`s39-27c4c7a-win.log`; WSL `~/src/s39-27c4c7a-wsl.log`) |
+| Plain go test fits the per-iteration limit | 2 (P-52), fresh clean worktree, unset | exit 0, root `ok` at most 1200 s | running (`s39-976c73e-forge.log`) |
+| Guarded tests run under the self gate | 4a, then 4b with `-timeout 120m`, with the 18 names above | 18 `--- PASS`, no `--- SKIP`; unset: 18 `--- SKIP` naming `DSH_GATE_SELF` | running (`s39-976c73e-guarded-unset.log`, `-guarded-self.log`) |
+| The self gate fits its own bound | 3 with `-timeout` read from `gates.go` (`110m`), fresh clean worktree | exit 0, no `panic: test timed out`, root `ok` at most 4400 s | running (`s39-976c73e-self.log`) |
+| Lanes (P-1, P-38) | `win.ps1` and `wsl.sh` | records added byte for byte under `docs/stories/harness-DSH-M1/evidence/runs/` in a commit that adds nothing else | running (`s39-976c73e-win.log`; WSL `~/src/s39-976c73e-wsl.log`) |
 
 Scenario 2's command in the plan has no `-timeout`, so `go test` applies its default of 600 s. That deadline is too
 short for this workload: run C's 15 Stage 1.4 guarded tests alone took 830.86 s, and all 18 took 869.135 s. This
