@@ -246,6 +246,7 @@ type vsrState struct {
 	recFEC   string
 	after    []string
 	mtOut    string
+	mtSquash string
 	mtExit   int
 }
 
@@ -1305,11 +1306,83 @@ func (s *vsrState) mergeTree(cmd string) error {
 	}
 	s.mtOut, s.mtExit = out, code
 	fmt.Printf("    | merge-tree exit %d\n", code)
+	if code == 0 {
+		return nil
+	}
+	files := vsrConflicted(out)
+	for _, f := range files {
+		fmt.Printf("    | conflicted: %s\n", f)
+	}
+	// Diagnosis only: P-38 (6) lets Forge squash while the PR head merges
+	// cleanly into main; this shows whether it did, and which later main
+	// commits conflict with the head. The step after still asserts the
+	// fresh origin/main.
+	at, atCode, err := vsrGitExit(vsrSuite.repo, "merge-tree", "--write-tree", "--name-only", s.base, s.head)
+	if err != nil {
+		return err
+	}
+	tree, err := vsrRev(s.squash + "^{tree}")
+	if err != nil {
+		return err
+	}
+	atTree, _, _ := strings.Cut(strings.TrimSpace(at), "\n")
+	s.mtSquash = fmt.Sprintf("at the squash (main %s) the merge exited %d, tree %s, the squash's tree %s", s.base[:12], atCode, atTree, tree)
+	fmt.Printf("    | %s\n", s.mtSquash)
+	if len(files) > 0 {
+		later, err := vsrGit(vsrSuite.repo, append([]string{"log", "--format=%h %s", s.squash + ".." + s.main, "--"}, files...)...)
+		if err != nil {
+			return err
+		}
+		for _, l := range strings.Split(strings.TrimSpace(later), "\n") {
+			fmt.Printf("    | main after the squash: %s\n", l)
+		}
+	}
 	return nil
 }
 
+// vsrConflicted is the file list of git merge-tree --name-only: the lines
+// after the tree, up to the blank line before the messages.
+func vsrConflicted(out string) []string {
+	lines := strings.Split(strings.ReplaceAll(out, "\r\n", "\n"), "\n")
+	var files []string
+	for _, l := range lines[1:] {
+		if l == "" {
+			break
+		}
+		files = append(files, l)
+	}
+	return files
+}
+
+// mainRecords counts the lane records on origin/main that name a commit of
+// the PR's first-parent history by its sha7.
+func (s *vsrState) mainRecords() (int, int, error) {
+	commits, err := s.chain(s.head)
+	if err != nil {
+		return 0, 0, err
+	}
+	out, err := vsrGit(vsrSuite.repo, "ls-tree", "-r", "--name-only", s.main, "--", vsrRuns+"/")
+	if err != nil {
+		return 0, 0, err
+	}
+	n := 0
+	for _, p := range strings.Fields(out) {
+		if !vsrIsRecord(p) {
+			continue
+		}
+		if slices.ContainsFunc(commits, func(c string) bool { return strings.Contains(path.Base(p), "-"+c[:7]+"-") }) {
+			n++
+		}
+	}
+	return n, len(commits), nil
+}
+
 func (s *vsrState) noRecords() error {
-	return fmt.Errorf("PR #%d's head %s holds no lane-records commit: no commit after the final evidence commit adds lane records for it, so the stage stays open (P-38 (5), (6))", s.pr, s.head[:12])
+	n, commits, err := s.mainRecords()
+	if err != nil {
+		return err
+	}
+	return fmt.Errorf("PR #%d's head %s holds no lane-records commit, and origin/main %s holds %d lane records naming any of its %d commits: no lane run proves the final evidence commit, so the stage stays open until the stage commits both P-1 lanes' records (P-38 (4) to (6))", s.pr, s.head[:12], s.main[:12], n, commits)
 }
 
 func (s *vsrState) recordsOnly() error {
@@ -1378,7 +1451,7 @@ func (s *vsrState) afterClean() error {
 func (s *vsrState) noConflict() error {
 	lines := strings.Split(strings.TrimSpace(s.mtOut), "\n")
 	if s.mtExit != 0 || len(lines) != 1 {
-		return fmt.Errorf("git merge-tree origin/main %s exited %d and lists:\n%s", s.head[:12], s.mtExit, s.mtOut)
+		return fmt.Errorf("git merge-tree origin/main %s exited %d and lists %q (%s)", s.head[:12], s.mtExit, vsrConflicted(s.mtOut), s.mtSquash)
 	}
 	return nil
 }
