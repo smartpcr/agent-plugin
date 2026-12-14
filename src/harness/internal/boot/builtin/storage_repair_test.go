@@ -3,9 +3,11 @@ package builtin
 import (
 	"bytes"
 	"context"
+	"errors"
 	"image"
 	"image/color"
 	"image/png"
+	"io"
 	"iter"
 	"sync/atomic"
 	"testing"
@@ -19,6 +21,8 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/scope"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/attachments"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/attachments/quarantine"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/blob"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/temphome"
 )
@@ -208,5 +212,83 @@ func TestAttachmentRepairRetriesAReadThatRecovers(t *testing.T) {
 	}
 	if d := ask(rec); d != (agent.GiveUp{}) {
 		t.Fatalf("a second refusal in the step decided %#v, want GiveUp", d)
+	}
+}
+
+// unclassifiedSource fails every read with an error the store did not
+// classify, so quarantine.Sweep fails rather than quarantining.
+type unclassifiedSource struct{}
+
+func (unclassifiedSource) OpenRef(context.Context, string) (io.ReadCloser, error) {
+	return nil, errors.New("unclassified read failure")
+}
+
+// DH-D-STORAGE-10: a repair whose sweep fails passes the refusal on, so the
+// attempt gives up with llm/attachment-unreadable and no extension error.
+func TestAttachmentRepairPassesOnAFailedSweep(t *testing.T) {
+	ctx := context.Background()
+	root := cordis.New()
+	root.Loggers().ClearExporters()
+	root.Loggers().AddExporter(&cordis.MemoryExporter{})
+	t.Cleanup(root.Dispose)
+	l := temphome.New(t)
+	if err := home.Ensure(l); err != nil {
+		t.Fatal(err)
+	}
+	blobs, err := blob.New(l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := attachments.New(blobs, attachments.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var raw bytes.Buffer
+	if err := png.Encode(&raw, image.NewRGBA(image.Rect(0, 0, 2, 2))); err != nil {
+		t.Fatal(err)
+	}
+	img, err := store.SaveImage(ctx, "x.png", &raw, attachments.DefaultImageLimits)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := sqlite.OpenHome(ctx, l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close(context.Background()) })
+	h, err := session.NewService(root, st, session.Config{}).Create(ctx, nil, session.CreateOptions{Header: session.Header{ID: "s1"}, Scope: scope.Key{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = h.Close(context.Background()) })
+	user, err := vocab.RestoreMessage("u1", vocab.RoleUser, nil, vocab.ImageBlock(img.MediaType, img.Ref.String()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := event.UserMessage.Draft(event.Append(), event.UserMessagePayload{Message: user})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.AppendGroup(ctx, []event.Draft{d}); err != nil {
+		t.Fatal(err)
+	}
+	ref := agent.Ref{Session: h.ID(), Incarnation: 1}
+	if _, err := agent.Agents.Provide(root, oneAgent{a: liveAgent{ref: ref, h: h}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := agent.AttemptFailed.On(root, quarantineRepair(root, quarantine.New(unclassifiedSource{}))); err != nil {
+		t.Fatal(err)
+	}
+	failure, err := vocab.NewFailure(vocab.CodeAttachmentUnreadable, "attachment/read-failed")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dec, err := agent.AskAttemptFailed(root, scope.Key{}, agent.AttemptFailure{
+		Ctx: ctx, Agent: ref, Turn: 1, Step: 1, Attempt: 1, Failure: failure})
+	if err != nil {
+		t.Fatalf("a failed sweep surfaced %v, want the refusal passed on", err)
+	}
+	if dec != (agent.GiveUp{}) {
+		t.Fatalf("a failed sweep decided %#v, want GiveUp", dec)
 	}
 }
