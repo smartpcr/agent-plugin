@@ -432,6 +432,140 @@ func TestLanediagCountsASupervisorExit122OncePerRun(t *testing.T) {
 	}
 }
 
+// movedRunDiag is the lanediag that --check runs as in the interrupted/ tests.
+func movedRunDiag() *lanediag {
+	return &lanediag{timeout: diagTimeout, passWithin: diagPassWithin, hold: diagHold, git: gitOut}
+}
+
+// moveRun moves every named file from out to out/interrupted.
+func moveRun(t *testing.T, out string, names ...string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Join(out, interruptedDir), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range names {
+		if err := os.Rename(filepath.Join(out, n), filepath.Join(out, interruptedDir, n)); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// TestCheckAcceptsAnInterruptedRunMovedWhole (P-62 (B6)): a WSL run whose
+// lock-acquired outer log has no sealed -inner log, moved whole to interrupted/,
+// passes --check and is one attempt; left split, it fails.
+func TestCheckAcceptsAnInterruptedRunMovedWhole(t *testing.T) {
+	const sha7, stamp = "abcdef0", "20261214T0531Z"
+	outer := "lanerun-wsl-" + sha7 + "-" + stamp + ".txt"
+	inner := "lanerun-wsl-" + sha7 + "-" + stamp + "-inner.txt"
+	record := "wsl-" + sha7 + "-" + stamp + ".txt"
+	for _, c := range []struct {
+		name       string
+		inner      bool // an unsealed -inner log is part of the run
+		outerStays bool // the outer log is left in --out
+		code       int
+	}{
+		{"(i) outer log and unsealed record", false, false, 0},
+		{"(ii) with an unsealed inner log", true, false, 0},
+		{"(iii) the outer log left behind", false, true, 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			out := t.TempDir()
+			if err := writeSealed(filepath.Join(out, outer), []byte("lanerun: lock x\nlanerun: acquired after 0.0 s\nlanerun: hold 240m0s\nlanerun: exit 137\n")); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(out, record), []byte("harness-gate evidence record\ncommit: "+sha7+"\n--- output ---\nharness-gate: gate 3/14 vet\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			files := []string{record}
+			if c.inner {
+				if err := os.WriteFile(filepath.Join(out, inner), []byte("lanerun: hold 235m0s\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				files = append(files, inner)
+			}
+			if !c.outerStays {
+				files = append(files, outer)
+			}
+			moveRun(t, out, files...)
+			var stdout, stderr bytes.Buffer
+			code := movedRunDiag().check(context.Background(), out, &stdout, &stderr)
+			if code != c.code {
+				t.Fatalf("check exit %d, want %d: %s%s", code, c.code, stdout.String(), stderr.String())
+			}
+			if c.outerStays {
+				if want := outer + ": interrupted run wsl-" + sha7 + "-" + stamp + " is split"; !strings.Contains(stderr.String(), want) {
+					t.Errorf("stderr lacks %q:\n%s", want, stderr.String())
+				}
+				return
+			}
+			if attempts, _, err := laneAttempts(out, "wsl", sha7); err != nil || len(attempts) != 1 {
+				t.Errorf("attempts %q, %v; want one", attempts, err)
+			}
+		})
+	}
+}
+
+// TestLaneAttemptsNeverDropWhenARunMovesWhole (P-62 (B6) (a)): the files a run
+// counted stay counted in interrupted/, and a moved run that counted nothing is
+// one more attempt.
+func TestLaneAttemptsNeverDropWhenARunMovesWhole(t *testing.T) {
+	const sha7, s1, s2 = "abcdef0", "20261214T0100Z", "20261214T0200Z"
+	out := t.TempDir()
+	count := func(when string, want int) {
+		t.Helper()
+		if attempts, _, err := laneAttempts(out, "win", sha7); err != nil || len(attempts) != want {
+			t.Errorf("%s: attempts %q, %v; want %d", when, attempts, err, want)
+		}
+	}
+	run1 := []string{"class-win-" + sha7 + "-" + s1 + "-a1.txt", "class-win-" + sha7 + "-" + s1 + "-a2.txt", "win-" + sha7 + "-" + s1 + ".txt", "diag-win-" + sha7 + "-" + s1 + "-a2-1.txt"}
+	for _, n := range run1[:2] {
+		if err := writeSealed(filepath.Join(out, n), []byte("class: undiagnosed\n"+verdictUndiag+"\n")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := writeSealed(filepath.Join(out, run1[2]), []byte("harness-gate evidence record\nexit: 1\n")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(out, run1[3]), []byte("diagnosis\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	count("every file in --out", 2)
+	moveRun(t, out, run1...)
+	count("the run moved whole", 2)
+	run2 := "win-" + sha7 + "-" + s2 + ".txt"
+	if err := os.WriteFile(filepath.Join(out, run2), []byte("harness-gate evidence record\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	count("a second run in --out", 2)
+	moveRun(t, out, run2)
+	count("the second run moved", 3)
+}
+
+// TestCheckRejectsACompleteRunInInterrupted (P-62 (B6) (b)): a run whose files
+// are all sealed and paired is never hidden in interrupted/.
+func TestCheckRejectsACompleteRunInInterrupted(t *testing.T) {
+	const sha7, stamp = "abcdef0", "20261214T0531Z"
+	out := t.TempDir()
+	files := map[string]string{
+		"wsl-" + sha7 + "-" + stamp + ".txt":               "harness-gate evidence record\nexit: 0\n",
+		"lanerun-wsl-" + sha7 + "-" + stamp + ".txt":       "lanerun: lock x\nlanerun: acquired after 0.0 s\nlanerun: hold 240m0s\nlanerun: exit 0\n",
+		"lanerun-wsl-" + sha7 + "-" + stamp + "-inner.txt": "lanerun: hold 235m0s\nlanerun: exit 0\n",
+	}
+	var names []string
+	for n, body := range files {
+		if err := writeSealed(filepath.Join(out, n), []byte(body)); err != nil {
+			t.Fatal(err)
+		}
+		names = append(names, n)
+	}
+	moveRun(t, out, names...)
+	var stdout, stderr bytes.Buffer
+	code := movedRunDiag().check(context.Background(), out, &stdout, &stderr)
+	if want := "interrupted/wsl-" + sha7 + "-" + stamp + ": every file is sealed and paired"; code != 1 || !strings.Contains(stderr.String(), want) {
+		t.Errorf("check exit %d, want 1 with %q: %s%s", code, want, stdout.String(), stderr.String())
+	}
+}
+
 // TestLanediagWSLDiagnosisNeedsBothLogs (P-44 (2) (e), (3)): a WSL diagnosis
 // whose Windows lanerun acquired the lock is evidence only with the Linux
 // supervisor's log too; one that never acquired it needs none.

@@ -171,9 +171,86 @@ func classVerdict(file string) (string, error) {
 	return "", fmt.Errorf("%s: no verdict line", filepath.Base(file))
 }
 
+// interruptedDir is the subdirectory of the runs directory that holds the
+// interrupted runs moved there whole (P-62 (B6)).
+const interruptedDir = "interrupted"
+
+// runFileName is any file of one lane run, named by its <lane>-<sha7>-<stamp>:
+// its gate record, WSL rehearsal record, lanerun logs, class and diagnosis files
+// (P-62 (B6)). A lockbusy- log is a refusal, never a run's file (P-62 (B2)).
+var runFileName = regexp.MustCompile(`^(?:class-|diag-|lanerun-)?(win|wsl)-([0-9a-f]{7})-(\d{8}T\d{4}Z)(?:-[0-9a-z-]+)?\.txt$`)
+
+// laneRun is one lane run: its lane, commit and stamp.
+type laneRun struct{ lane, sha7, stamp string }
+
+func (r laneRun) String() string { return r.lane + "-" + r.sha7 + "-" + r.stamp }
+
+// laneRuns groups the run files in dir by their run; a missing dir has none.
+func laneRuns(dir string) (map[laneRun][]string, error) {
+	ents, err := os.ReadDir(dir)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
+	}
+	runs := map[laneRun][]string{}
+	for _, e := range ents {
+		if m := runFileName.FindStringSubmatch(e.Name()); m != nil && !e.IsDir() {
+			r := laneRun{m[1], m[2], m[3]}
+			runs[r] = append(runs[r], e.Name())
+		}
+	}
+	return runs, nil
+}
+
 // laneAttempts lists the files that are the attempts of P-44 (7) of lane on the
-// commit sha7 in dir, and the highest class file of each gate record (by stamp).
+// commit sha7 in dir, and the highest class file of each gate record (by stamp)
+// in dir. The attempts include those of the runs in dir's interrupted/
+// (interruptedAttempts), so moving a run there never lowers the count.
 func laneAttempts(dir, lane, sha7 string) (attempts []string, current map[string]int, err error) {
+	attempts, current, err = dirAttempts(dir, lane, sha7)
+	if err != nil {
+		return nil, nil, err
+	}
+	moved, err := interruptedAttempts(filepath.Join(dir, interruptedDir), lane, sha7)
+	if err != nil {
+		return nil, nil, err
+	}
+	attempts = append(attempts, moved...)
+	slices.Sort(attempts)
+	return attempts, current, nil
+}
+
+// interruptedAttempts are the attempts of lane on sha7 among the runs in dir,
+// the interrupted/ directory (P-62 (B6) (a)): what dirAttempts's per-file rules
+// count there, and one more for each run there that none of them counts, as its
+// interruption is an attempt (P-62 (B3)). Each is named interrupted/<file>, or
+// interrupted/<lane>-<sha7>-<stamp> for a run counted as a whole.
+func interruptedAttempts(dir, lane, sha7 string) ([]string, error) {
+	counted, _, err := dirAttempts(dir, lane, sha7)
+	if err != nil {
+		return nil, err
+	}
+	runs, err := laneRuns(dir)
+	if err != nil {
+		return nil, err
+	}
+	stamps := map[string]bool{}
+	var attempts []string
+	for _, name := range counted {
+		if m := runFileName.FindStringSubmatch(name); m != nil {
+			stamps[m[3]] = true
+		}
+		attempts = append(attempts, interruptedDir+"/"+name)
+	}
+	for r := range runs {
+		if r.lane == lane && r.sha7 == sha7 && !stamps[r.stamp] {
+			attempts = append(attempts, interruptedDir+"/"+r.String())
+		}
+	}
+	return attempts, nil
+}
+
+// dirAttempts applies laneAttempts's per-file rules to the entries of dir only.
+func dirAttempts(dir, lane, sha7 string) (attempts []string, current map[string]int, err error) {
 	ents, err := os.ReadDir(dir)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, nil, err
@@ -985,7 +1062,8 @@ func (d *lanediag) checkRecordAttempts(ctx context.Context, out string, r gateRe
 }
 
 // check is `lanediag --check`: every committed diagnosis and class file in out is
-// sealed and recomputes from the files (P-44 (5), (6), (7), (10)).
+// sealed and recomputes from the files (P-44 (5), (6), (7), (10)), and every run
+// in out/interrupted/ is whole and incomplete (P-62 (B6)).
 func (d *lanediag) check(ctx context.Context, out string, stdout, stderr io.Writer) int {
 	ents, err := os.ReadDir(out)
 	if err != nil {
@@ -1036,6 +1114,23 @@ func (d *lanediag) check(ctx context.Context, out string, stdout, stderr io.Writ
 			commits[[2]string{dm[1], dm[2]}] = true
 		}
 	}
+	// P-62 (B6) (b): a run in interrupted/ is moved whole and is incomplete; its
+	// commit is bounded with the others.
+	moved, err := laneRuns(filepath.Join(out, interruptedDir))
+	if err != nil {
+		bad = append(bad, err.Error())
+	}
+	for r, files := range moved {
+		commits[[2]string{r.lane, r.sha7}] = true
+		for _, name := range names {
+			if m := runFileName.FindStringSubmatch(name); m != nil && (laneRun{m[1], m[2], m[3]}) == r {
+				bad = append(bad, fmt.Sprintf("%s: interrupted run %s is split", name, r))
+			}
+		}
+		if runComplete(filepath.Join(out, interruptedDir), files) {
+			bad = append(bad, fmt.Sprintf("%s/%s: every file is sealed and paired", interruptedDir, r))
+		}
+	}
 	for _, name := range records { // P-44 (5): every test-gate timeout is classed
 		r, err := readGateRecord(filepath.Join(out, name), d.timeout)
 		if err != nil {
@@ -1075,6 +1170,22 @@ func (d *lanediag) check(ctx context.Context, out string, stdout, stderr io.Writ
 	}
 	fmt.Fprintf(stdout, "lanediag: check: %d records, every class recomputes\n", len(attempts))
 	return 0
+}
+
+// runComplete reports a run whose files in dir are each sealed, with every
+// lanerun log paired as checkLaneLogPair requires: such a run is not
+// interrupted, so it never belongs in interrupted/ (P-62 (B6)).
+func runComplete(dir string, files []string) bool {
+	for _, name := range files {
+		b, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil || checkSeal(b) != nil {
+			return false
+		}
+		if m := laneLogName.FindStringSubmatch(name); m != nil && len(checkLaneLogPair(dir, name, m, b)) > 0 {
+			return false
+		}
+	}
+	return true
 }
 
 // laneOutcomes is the outcome of every line of lanerun's log lines that names

@@ -1515,6 +1515,21 @@ followed by the Windows `lanerun`'s tree not emptied is still terminal). Exit 0 
 `lanediag: check: N records, every class recomputes`; exit 1 prints one
 `lanediag: check:` line for each failure; 2 is a usage error.
 
+**Interrupted runs (`<runs dir>/interrupted/`, P-62 (B6)).** A run whose files
+`--check` rejects in the runs directory (a gate record or log with no
+`sha256:` line, or an incomplete WSL pair) moves there **whole**: every file
+named by its `<lane>-<sha7>-<stamp>` (gate record, rehearsal record, `lanerun`
+logs, class and diagnosis files), byte for byte under its own name, and none
+stays behind. The attempt count reads `interrupted/` too, by the same per-file
+rules (each `run undiagnosed` class file, each `lanerun` log with exit 121 or
+122 read with its `-inner` log), plus one attempt for each run there that none
+of them counts, so moving a run never lowers its lane's count. `--check` bounds
+the commits of `interrupted/` with the others and fails with
+`<name>: interrupted run <lane>-<sha7>-<stamp> is split` when a file of a run
+there is still in the runs directory, and with
+`interrupted/<lane>-<sha7>-<stamp>: every file is sealed and paired` when a run
+there is complete; every other rule reads only the runs directory itself.
+
 ### The go floor (M1-G-TOOL-14)
 
 The gate reads the floor from the `go` line of `src/harness/go.mod` (a
