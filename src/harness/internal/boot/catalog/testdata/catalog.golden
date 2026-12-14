@@ -81,6 +81,7 @@ session.store               A01   -                         session.store       
 session.title               A01   title.ComponentConfig     session.title                                                       -     all
 session.title.llm           A01   -                         -                                                                   -     all
 session.tools               A01   tools.Config              -                                                                   -     all
+session.upload              A01   upload.ComponentConfig    session.upload                                                      -     all
 session.views               A01   -                         session.views                                                       -     all
 session.workdir             A01   -                         session.workdir,session.workdir.service                             -     all
 shellexec.ssh               A09   remoteexec.Config         sandbox,shellexec                                                   -     all

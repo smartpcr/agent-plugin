@@ -282,6 +282,14 @@ const (
 	FeedbackKept            Key = "feedback.kept"
 	FeedbackQueued          Key = "feedback.queued"
 	FeedbackChanged         Key = "feedback.changed"
+	FeedbackOpen            Key = "feedback.open"
+	FeedbackSessionText     Key = "feedback.session.text"
+	FeedbackAttach          Key = "feedback.attach"
+	FeedbackSubmit          Key = "feedback.submit"
+	FeedbackExport          Key = "feedback.export"
+	FeedbackNotSent         Key = "feedback.not-sent"
+	FeedbackSent            Key = "feedback.sent"
+	FeedbackNoUpload        Key = "feedback.no-upload"
 )
 
 // The steering region (DH-D-UICONV-7, Stage 8.4): plan mode, the goal strip
@@ -378,6 +386,9 @@ const (
 	SessionpanelUploadMore        Key = "sessionpanel.upload.more"
 	SessionpanelUploadEarlier     Key = "sessionpanel.upload.earlier"
 	SessionpanelUploadSend        Key = "sessionpanel.upload.send"
+	SessionpanelUploadIdentity    Key = "sessionpanel.upload.identity"
+	SessionpanelUploadIdentityNew Key = "sessionpanel.upload.identity.new"
+	SessionpanelUploadCancel      Key = "sessionpanel.upload.cancel"
 
 	// The side panel (ui/side, DH-D-UISIDE-4).
 	SideTitle    Key = "side.title"
@@ -1139,6 +1150,7 @@ var keys = []Key{
 	TranscriptFailed, TranscriptEarlier, UsertextMasked, RemoteimageLoad, RemoteimageFailed, RemoteimageRefused,
 	FeedbackUp, FeedbackDown, FeedbackClear, FeedbackNote, FeedbackRemark, FeedbackSave, FeedbackCategoryGeneral,
 	FeedbackCategoryBug, FeedbackCategoryIdea, FeedbackTooLong, FeedbackTextLength, FeedbackKept, FeedbackQueued, FeedbackChanged,
+	FeedbackOpen, FeedbackSessionText, FeedbackAttach, FeedbackSubmit, FeedbackExport, FeedbackNotSent, FeedbackSent, FeedbackNoUpload,
 	DocksTitle, DocksIdle, DocksMissing, DocksPlan, DocksPlanOn, DocksPlanOff, DocksPlanEnter, DocksPlanLeave,
 	DocksGoal, DocksGoalNone, DocksGoalRounds, DocksGoalBlocked, DocksGoalObjective, DocksGoalMaxRounds, DocksGoalSave,
 	DocksGoalPause, DocksGoalResume, DocksGoalClear, DocksGoalChanged, DocksGoalRefused, DocksGoalInvalid,
@@ -1154,6 +1166,7 @@ var keys = []Key{
 	SessionpanelModeWorkspace, SessionpanelModeFullAccess, SessionpanelDock, SessionpanelUndock,
 	SessionpanelUpload, SessionpanelUploadCount, SessionpanelUploadDigest, SessionpanelUploadDestination,
 	SessionpanelUploadMore, SessionpanelUploadEarlier, SessionpanelUploadSend,
+	SessionpanelUploadIdentity, SessionpanelUploadIdentityNew, SessionpanelUploadCancel,
 	SideTitle, SideClose, SidePopOut, SideEmpty, SideGone, SideFull, SideBusy, SideBusyGo, SideBusyKeep, SideSplit, SideUnsplit, SideMove, SideKindFile, SideAgent,
 	TermTitle, TermNew, TermGone, TermNoScript, TermDisconnected, TermEnded, TermControl, TermViewer, TermAgent,
 	WorkRunTitle, WorkRunStarting, WorkRunRunning, WorkRunStopping, WorkRunCompleted, WorkRunFailed, WorkRunCancelled,

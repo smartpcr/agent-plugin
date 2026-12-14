@@ -431,6 +431,16 @@
   reason: >-
     Typed product and operational event channels over host.otlplog; analytics
     and telemetry are off by default, so only a layer the user adds inserts it.
+# The consented session upload (DH-D-VIEW-9, C176) sends a session's redacted
+# records through host.otlplog under the session-upload permit, only after the
+# owner authorises a preview; the kind is off by default with no endpoint, so no
+# shipped profile mounts it and a layer that turns it on inserts it with
+# host.otlplog.
+- name: session.upload
+  owner: A01
+  reason: >-
+    Consented session upload over host.otlplog; session-upload is off by default
+    with no endpoint, so only a layer the user adds inserts it.
 # Shell usage counting (DH-D-UICORE-9, C175) records page views and shortcut
 # uses through host.report, which no shipped profile mounts, so a layer that
 # turns analytics on inserts it with host.report.

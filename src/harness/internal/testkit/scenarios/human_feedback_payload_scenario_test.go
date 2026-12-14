@@ -3,9 +3,14 @@
 package scenarios
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -120,28 +125,32 @@ func TestTheFeedbackFormShowsItsPayloadBeforeAnythingIsSent(t *testing.T) {
 		human5Submit(t, drive, origin, sid, true)
 		drive.awaitTrue(t, time.Minute, "(4) the preview", `document.querySelector('#sp-upload')`)
 		previewed = human5Previewed(t, drive)
+		var digest string
+		drive.eval(t, `document.querySelector('#sp-upload').dataset.digest || ''`, &digest)
+		if digest != human5Digest(previewed) {
+			t.Errorf("(4) the preview names digest %q, its listed records hash to %q", digest, human5Digest(previewed))
+		}
 		mark = proxy.mark(t)
 		if err := drive.active(t).Click("#sp-upload button[type=submit]"); err != nil {
 			t.Fatalf("(4) confirming the preview: %v", err)
 		}
 		proxy.awaitHost(t, mark, 5*time.Minute, "(4) the confirmed upload", []string{endpoint.Hostname()})
 		var got string
+		var received []string
+		var parseErr error
 		waitUntil(t, 5*time.Minute, "(4) every previewed record at the endpoint", func() bool {
 			got = proxy.since(t, mark)
-			for _, rec := range previewed {
-				if !strings.Contains(got, human5Escaped(t, rec)) {
-					return false
-				}
-			}
-			return true
+			received, parseErr = human5Received(got, endpoint)
+			return parseErr == nil && len(received) >= len(previewed)
 		})
-		for _, rec := range previewed {
-			if n := strings.Count(got, human5Escaped(t, rec)); n != 1 {
-				t.Errorf("(4) a previewed record arrived %d times, want once: %s", n, rec)
-			}
+		if parseErr != nil {
+			t.Fatalf("(4) reading the endpoint's requests: %v", parseErr)
 		}
-		if n := human5Bodies(got); n != len(previewed) {
-			t.Errorf("(4) the endpoint received %d records, want exactly the %d previewed", n, len(previewed))
+		// Exactly the previewed records, in order, each once: the count and
+		// the digest the user confirmed.
+		if !slices.Equal(received, previewed) || human5Digest(received) != digest {
+			t.Errorf("(4) the endpoint received %d records (digest %s), want exactly the %d previewed in order (digest %s)",
+				len(received), human5Digest(received), len(previewed), digest)
 		}
 		if strings.Contains(got, secret) {
 			t.Error("(4) the planted value left the machine")
@@ -218,21 +227,90 @@ func human5Previewed(t *testing.T, drive *chromium) []string {
 	}
 }
 
-// human5Escaped is rec as it appears inside a JSON string of an upload body.
-func human5Escaped(t *testing.T, rec string) string {
-	t.Helper()
-	b, err := json.Marshal(rec)
-	if err != nil {
-		t.Fatal(err)
+// human5Digest is session/upload.Digest over canonical record lines:
+// "sha256:" and the hex SHA-256 of each line followed by a newline, in order.
+func human5Digest(lines []string) string {
+	h := sha256.New()
+	for _, l := range lines {
+		h.Write([]byte(l))
+		h.Write([]byte{'\n'})
 	}
-	return strings.Trim(string(b), `"`)
+	return "sha256:" + hex.EncodeToString(h.Sum(nil))
 }
 
-// human5Bodies is the number of OTLP log record bodies in capture, the upload
-// requests' records, whether the capture holds the bodies raw or JSON-escaped.
-func human5Bodies(capture string) int {
-	compact := strings.Join(strings.Fields(capture), "")
-	return max(strings.Count(compact, `"body":{"stringValue":`), strings.Count(compact, `\"body\":{\"stringValue\":`))
+// human5Header is a capture record's first line: the request's absolute URL
+// (after its method, when the proxy writes one), then the body's start.
+var human5Header = regexp.MustCompile(`^\s*(?:[A-Z]+\s+)?(https?://[^\s"'<>]+)\s*(.*)$`)
+
+// human5Received is, in capture order, every OTLP log record body of the
+// requests in capture sent to endpoint (its host and path); other requests
+// are ignored. A request to endpoint whose body is not an OTLP/JSON logs
+// document, raw or as a JSON string, is an error, never silence.
+func human5Received(capture string, endpoint *url.URL) ([]string, error) {
+	type request struct {
+		u    *url.URL
+		body strings.Builder
+	}
+	var reqs []*request
+	for _, line := range strings.Split(capture, "\n") {
+		if m := human5Header.FindStringSubmatch(line); m != nil && !strings.HasPrefix(strings.TrimSpace(line), "{") {
+			if u, err := url.Parse(m[1]); err == nil && u.Host != "" {
+				r := &request{u: u}
+				r.body.WriteString(m[2])
+				reqs = append(reqs, r)
+				continue
+			}
+		}
+		if len(reqs) > 0 {
+			reqs[len(reqs)-1].body.WriteString("\n" + line)
+		}
+	}
+	var out []string
+	for _, r := range reqs {
+		if r.u.Hostname() != endpoint.Hostname() || strings.TrimSuffix(r.u.Path, "/") != strings.TrimSuffix(endpoint.Path, "/") {
+			continue
+		}
+		bodies, err := human5Bodies(strings.TrimSpace(r.body.String()))
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", r.u, err)
+		}
+		out = append(out, bodies...)
+	}
+	return out, nil
+}
+
+// human5Bodies is the ordered record bodies of one OTLP/JSON logs document.
+func human5Bodies(body string) ([]string, error) {
+	var quoted string
+	if json.Unmarshal([]byte(body), &quoted) == nil {
+		body = quoted
+	}
+	var env struct {
+		ResourceLogs []struct {
+			ScopeLogs []struct {
+				LogRecords []struct {
+					Body *struct {
+						StringValue *string `json:"stringValue"`
+					} `json:"body"`
+				} `json:"logRecords"`
+			} `json:"scopeLogs"`
+		} `json:"resourceLogs"`
+	}
+	if err := json.Unmarshal([]byte(body), &env); err != nil {
+		return nil, fmt.Errorf("the body is not OTLP/JSON logs: %w", err)
+	}
+	var out []string
+	for _, rl := range env.ResourceLogs {
+		for _, sl := range rl.ScopeLogs {
+			for _, lr := range sl.LogRecords {
+				if lr.Body == nil || lr.Body.StringValue == nil {
+					return nil, errors.New("a log record has no string body")
+				}
+				out = append(out, *lr.Body.StringValue)
+			}
+		}
+	}
+	return out, nil
 }
 
 // human5NothingArrives fails step when a request to the endpoint was captured

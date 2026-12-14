@@ -69,6 +69,10 @@ type Options struct {
 	Owner  context.Context
 	Config Config
 	Logger *slog.Logger
+	// Identify, when set, runs once Authorise holds the permit and before the
+	// consent is recorded (the installation identifier, human.identity's
+	// session-upload purpose); its error refuses the upload.
+	Identify func(ctx context.Context) error
 }
 
 // Service is session.upload. It is safe for concurrent use.
@@ -203,6 +207,19 @@ func (s *Service) Preview(ctx context.Context, id session.ID, through event.Seq)
 		}
 	}
 	return p, nil
+}
+
+// Latest is the preview of every event the session holds now: Preview through
+// its last event. A session with no event is upload/invalid.
+func (s *Service) Latest(ctx context.Context, id session.ID) (Preview, error) {
+	var n event.Seq
+	if err := s.reading(ctx, id, func(r session.ReadSession) error { n = r.Len(); return nil }); err != nil {
+		return Preview{}, err
+	}
+	if n == 0 {
+		return Preview{}, herr.Newf(ReasonInvalid, "upload: %s has no event to preview", id)
+	}
+	return s.Preview(ctx, id, n-1)
 }
 
 // Records returns page of the records p fixes: exactly what Authorise of p
@@ -359,6 +376,12 @@ func (s *Service) Authorise(ctx context.Context, p Preview) (State, error) {
 	if permit.Destination() != p.Destination {
 		permit.Release()
 		return State{}, herr.Newf(ReasonChanged, "upload: the destination is now %q, not the %q the preview showed; preview again", permit.Destination(), p.Destination)
+	}
+	if s.o.Identify != nil {
+		if err := s.o.Identify(ctx); err != nil {
+			permit.Release()
+			return State{}, herr.Wrap(ReasonUnavailable, err, "upload: no installation identifier")
+		}
 	}
 	d, err := AuthorisedType.Draft(Authorised{Through: p.Through, Consent: head, Destination: permit.Destination(),
 		Fingerprint: c.fingerprint, Digest: c.digest, Count: len(c.records)})

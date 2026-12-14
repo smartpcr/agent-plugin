@@ -3,8 +3,14 @@
 // with an optional note and a remark form citing the message. Both post to
 // routes over feedback.Service carrying the item's version; a change made
 // elsewhere first is a 409 that redraws the control, an over-long field a 422
-// beside the field. Recording is local only: the control offers no send or
-// upload exit and the package reaches no network (H-15 holds "send" open).
+// beside the field. Recording is local only: the control offers no send exit.
+//
+// The session feedback form (session.go, C182) records its remark locally the
+// same way and, by default, sends nothing. Only with "attach session" ticked by
+// the owner does it draw the C176 upload preview of the session's redacted
+// records (exportable as they would be sent); only a confirmation of exactly
+// that preview authorises the upload, through C176 Authorise, and the report
+// then names the upload's digest. The package itself reaches no network.
 package feedbackui
 
 import (
@@ -46,6 +52,12 @@ type Deps struct {
 	Can     func(ctx context.Context, p access.Principal, route, sid string) bool
 	Message remoteimage.Message
 	Log     func(string, ...any)
+	// Uploads is the session upload service (C176); nil or false offers no
+	// attachment and no export.
+	Uploads func() (Uploads, bool)
+	// Identity is the installation identifier an upload is sent under, ""
+	// when authorising creates one.
+	Identity func(context.Context) string
 }
 
 // AccessCan is Deps.Can over the access service acc returns: the decision the

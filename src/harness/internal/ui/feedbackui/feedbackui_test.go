@@ -23,6 +23,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/query"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/scope"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/upload"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/views"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/egresstest"
@@ -43,11 +44,13 @@ func (owner) Context() context.Context    { return bg }
 func (owner) FormToken() string           { return "form-p1" }
 
 type rig struct {
-	svc    *feedback.Service
-	sid    string
-	deps   feedbackui.Deps
-	routes *web.Routes
-	q      *query.Service
+	svc      *feedback.Service
+	sid      string
+	deps     feedbackui.Deps
+	routes   *web.Routes
+	q        *query.Service
+	sessions session.Service
+	folds    *views.Registry
 }
 
 // newRig is human.feedback over a SQLite session store with one live session,
@@ -64,6 +67,11 @@ func newRig(t *testing.T) rig {
 	t.Cleanup(root.Dispose)
 	reg := views.New()
 	if f, err := root.Apply("views", func(c *cordis.Context) error { _, err := views.Key.Provide(c, reg); return err }); err != nil || f.Wait() != nil {
+		t.Fatal(err)
+	}
+	// The upload fold registers before the first session folds (the registry
+	// seals then), so a test may stand C176 up over this rig.
+	if _, err := views.Ensure(reg, upload.Fold()); err != nil {
 		t.Fatal(err)
 	}
 	sessions := session.NewService(root, st, session.Config{Folder: reg})
@@ -98,7 +106,7 @@ func newRig(t *testing.T) rig {
 	if _, err := routes.Handle(testkit.Tree(t), feedbackui.Routes(d)...); err != nil {
 		t.Fatal(err)
 	}
-	return rig{svc: svc, sid: string(h.ID()), deps: d, routes: routes, q: query.New(st)}
+	return rig{svc: svc, sid: string(h.ID()), deps: d, routes: routes, q: query.New(st), sessions: sessions, folds: reg}
 }
 
 // records is sid's committed records of type typ, in order, read through a
@@ -292,9 +300,15 @@ func TestCommittedRatingRedrawsAnotherConnection(t *testing.T) {
 	}
 }
 
-// Recording calls no preview and no upload: the package links nothing that
-// exports or sends (H-15 keeps that exit unreachable until 50.8).
+// Recording calls no preview and no upload: no file links anything that
+// exports or sends, and only the session form (session.go) reaches C176 --
+// session/upload and the panel's upload section -- the one send exit, which
+// needs the owner's confirmation of a preview (C182).
 func TestPackageReachesNoUploadOrNetwork(t *testing.T) {
+	c176 := map[string]bool{
+		"github.com/smartpcr/agent-plugin/src/harness/internal/session/upload":  true,
+		"github.com/smartpcr/agent-plugin/src/harness/internal/ui/sessionpanel": true,
+	}
 	files, err := filepath.Glob("*.go")
 	if err != nil {
 		t.Fatal(err)
@@ -309,6 +323,9 @@ func TestPackageReachesNoUploadOrNetwork(t *testing.T) {
 		}
 		for _, imp := range pf.Imports {
 			p := strings.Trim(imp.Path.Value, `"`)
+			if c176[p] && f == "session.go" {
+				continue
+			}
 			for _, bad := range []string{"upload", "egress", "/connect/", "net/http/httputil"} {
 				if strings.Contains(p, bad) {
 					t.Errorf("%s imports %s", f, p)

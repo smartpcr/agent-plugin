@@ -117,7 +117,9 @@ const (
 	RouteUpload   = "session.panel.upload"
 	PatternUpload = "/sessions/{sid}/panel/upload"
 	// RouteUploadRecords draws one page of a fixed preview's records.
-	RouteUploadRecords   = "session.panel.upload.records"
+	RouteUploadRecords = "session.panel.upload.records"
+	// RouteUploadPreview draws the upload section of a fresh preview.
+	RouteUploadPreview   = "session.panel.upload.preview"
 	PatternUploadRecords = "/sessions/{sid}/panel/upload/records"
 	// UploadPage is the records one page of the upload section draws.
 	UploadPage = 100
@@ -141,7 +143,10 @@ type UploadPreview struct {
 	Digest      string
 	Count       int
 	Destination string
-	Records     []UploadRecord
+	// Identity is the installation identifier the upload is sent under; empty
+	// when the home has none yet and authorising creates it.
+	Identity string
+	Records  []UploadRecord
 }
 
 // UploadConsent is the preview the confirm form names: Authorise refuses it
@@ -185,6 +190,10 @@ type Panel struct {
 	// Upload is the upload section, drawn for the owner when a preview can be
 	// read.
 	Upload *uploadForm
+	// UploadOpen, drawn instead of Upload on a page's header, loads the upload
+	// section on demand (session.panel.upload.preview), so drawing a page
+	// never redacts the session.
+	UploadOpen string
 }
 
 // dockForm is the "keep docked" control: a form to RouteDock.
@@ -198,6 +207,8 @@ type dockForm struct {
 type uploadForm struct {
 	UploadPreview
 	Action, Token string
+	// Cancel leaves the preview for the session's page; nothing is sent.
+	Cancel string
 	// More is the records of the preview past the drawn ones, Next the page
 	// that draws them and Prev the page before the drawn one; all are of the
 	// same fixed preview.
@@ -302,17 +313,25 @@ func (d Deps) upload(ctx context.Context, rq ui.Req, id session.ID) *uploadForm 
 		}
 		return nil
 	}
-	return uploadSection(rq, id, pv, 0)
+	return uploadSection(rq, id, pv, 0, "")
 }
 
 // uploadSection is the upload section drawing pv's records from offset, with
 // links to the pages before and after them over the same fixed preview.
-func uploadSection(rq ui.Req, id session.ID, pv UploadPreview, offset int) *uploadForm {
-	base := "/sessions/" + url.PathEscape(string(id)) + "/panel/upload"
-	f := &uploadForm{UploadPreview: pv, Action: base, Token: rq.FormToken}
+// via is ViaFeedback when the confirmation goes to the feedback form's route.
+func uploadSection(rq ui.Req, id session.ID, pv UploadPreview, offset int, via string) *uploadForm {
+	sess := "/sessions/" + url.PathEscape(string(id))
+	base := sess + "/panel/upload"
+	f := &uploadForm{UploadPreview: pv, Action: base, Token: rq.FormToken, Cancel: sess}
+	if via == ViaFeedback {
+		f.Action = sess + "/feedback/upload"
+	}
 	page := func(at int) string {
 		q := url.Values{"through": {strconv.FormatInt(pv.Through, 10)}, "fingerprint": {pv.Fingerprint},
 			"digest": {pv.Digest}, "destination": {pv.Destination}, "offset": {strconv.Itoa(at)}}
+		if via == ViaFeedback {
+			q.Set("via", ViaFeedback)
+		}
 		return base + "/records?" + q.Encode()
 	}
 	if n := pv.Count - offset - len(pv.Records); n > 0 && len(pv.Records) > 0 {
@@ -331,17 +350,18 @@ var (
 			`{{range .Sections}}<section class="sp-section" id="sp-{{.ID}}" aria-labelledby="sp-{{.ID}}-title">` +
 			`<h3 class="sp-section-title" id="sp-{{.ID}}-title">{{template "kit/text" .Title}}</h3><dl class="sp-rows">` +
 			`{{range .Rows}}<div class="sp-row" data-row="{{.ID}}"><dt>{{template "kit/text" .Label}}</dt><dd>{{template "kit/text" .Value}}</dd></div>{{end}}` +
-			`{{.More.HTML}}</dl></section>{{end}}{{template "sessionpanel/upload" .Upload}}{{.Extra.HTML}}` +
+			`{{.More.HTML}}</dl></section>{{end}}{{template "sessionpanel/upload" .Upload}}{{with .UploadOpen}}<a class="sp-upload-open" id="sp-upload" href="{{.}}" hx-get="{{.}}" hx-swap="outerHTML">{{t "sessionpanel.upload"}}</a>{{end}}{{.Extra.HTML}}` +
 			`{{with .Dock}}<form class="sp-dock" method="post" action="{{.Action}}"><input type="hidden" name="_token" value="{{.Token}}">` +
 			`<input type="hidden" name="docked" value="{{.Value}}"><button type="submit" class="k-button" data-variant="ghost" data-size="small">` +
 			`<span class="k-button-label">{{template "kit/text" .Label}}</span></button></form>{{end}}</div>{{end}}` +
 			`{{define "sessionpanel/toggle"}}<button type="button" class="k-button" id="` + ToggleID + `" popovertarget="` + PanelID + `" data-variant="ghost" data-size="small">` +
 			`<span class="k-button-label">{{t "sessionpanel.toggle"}}</span>{{if not .Indicator.IsZero}}<span class="sp-indicator">{{.Indicator.HTML}}</span>{{end}}</button>{{template "sessionpanel/panel" .}}{{end}}` +
-			`{{define "sessionpanel/upload"}}{{with .}}<section class="sp-section sp-upload" id="sp-upload" aria-labelledby="sp-upload-title">` +
+			`{{define "sessionpanel/upload"}}{{with .}}<section class="sp-section sp-upload" id="sp-upload" aria-labelledby="sp-upload-title" data-destination="{{.Destination}}" data-count="{{.Count}}" data-digest="{{.Digest}}">` +
 			`<h3 class="sp-section-title" id="sp-upload-title">{{t "sessionpanel.upload"}}</h3><dl class="sp-rows">` +
 			`<div class="sp-row" data-row="upload-count"><dt>{{t "sessionpanel.upload.count"}}</dt><dd>{{.Count}}</dd></div>` +
 			`<div class="sp-row" data-row="upload-digest"><dt>{{t "sessionpanel.upload.digest"}}</dt><dd><code>{{.Digest}}</code></dd></div>` +
-			`{{if .Destination}}<div class="sp-row" data-row="upload-destination"><dt>{{t "sessionpanel.upload.destination"}}</dt><dd>{{.Destination}}</dd></div>{{end}}</dl>` +
+			`{{if .Destination}}<div class="sp-row" data-row="upload-destination"><dt>{{t "sessionpanel.upload.destination"}}</dt><dd>{{.Destination}}</dd></div>{{end}}` +
+			`<div class="sp-row" data-row="upload-identity"><dt>{{t "sessionpanel.upload.identity"}}</dt><dd class="sp-upload-identity">{{if .Identity}}<code>{{.Identity}}</code>{{else}}{{t "sessionpanel.upload.identity.new"}}{{end}}</dd></div></dl>` +
 			`<ol class="sp-upload-records">{{range .Records}}<li data-seq="{{.Seq}}" data-type="{{.Type}}"{{if .Withheld}} data-withheld{{end}}><code>{{.Body}}</code></li>{{end}}</ol>` +
 			`{{if or .Prev .Next}}<nav class="sp-upload-pages">{{with .Prev}}<a class="sp-upload-prev" href="{{.}}" hx-get="{{.}}" hx-target="#sp-upload" hx-swap="outerHTML">{{t "sessionpanel.upload.earlier"}}</a>{{end}}` +
 			`{{if .Next}}<a class="sp-upload-more" href="{{.Next}}" hx-get="{{.Next}}" hx-target="#sp-upload" hx-swap="outerHTML">{{t "sessionpanel.upload.more" .More}}</a>{{end}}</nav>{{end}}` +
@@ -349,11 +369,23 @@ var (
 			`<input type="hidden" name="through" value="{{.Through}}"><input type="hidden" name="fingerprint" value="{{.Fingerprint}}">` +
 			`<input type="hidden" name="digest" value="{{.Digest}}"><input type="hidden" name="destination" value="{{.Destination}}">` +
 			`<button type="submit" class="k-button" data-variant="primary" data-size="small">` +
-			`<span class="k-button-label">{{t "sessionpanel.upload.send"}}</span></button></form></section>{{end}}{{end}}`))
+			`<span class="k-button-label">{{t "sessionpanel.upload.send"}}</span></button>` +
+			`<a class="k-button" id="sp-upload-cancel" href="{{.Cancel}}" data-variant="ghost" data-size="small"><span class="k-button-label">{{t "sessionpanel.upload.cancel"}}</span></a></form></section>{{end}}{{end}}`))
 	uploadView = ui.Register[*uploadForm]("sessionpanel/upload", set)
 	panelView  = ui.Register[Panel]("sessionpanel/panel", set)
 	toggleView = ui.Register[Panel]("sessionpanel/toggle", set)
 )
+
+// ViaFeedback draws an upload section whose confirmation posts to the feedback
+// form's route (/sessions/{sid}/feedback/upload) instead of RouteUpload: the
+// feedback form previews and confirms the same C176 upload.
+const ViaFeedback = "feedback"
+
+// UploadSection is the upload section of pv for rq, its first page; via is
+// "" (confirm through RouteUpload) or ViaFeedback.
+func UploadSection(rq ui.Req, id session.ID, pv UploadPreview, via string) (ui.SafeHTML, error) {
+	return uploadView.HTML(rq, uploadSection(rq, id, pv, 0, via))
+}
 
 // HTML is p alone, the session.panel fragment.
 func HTML(rq ui.Req, p Panel) (ui.SafeHTML, error) { return panelView.HTML(rq, p) }
@@ -424,6 +456,23 @@ func Routes(d Deps) []web.Route {
 			}})
 	}
 	if d.uploads() {
+		routes = append(routes, web.Route{Name: RouteUploadPreview, Method: http.MethodGet, Pattern: PatternUpload, Kind: web.Fragment,
+			Access: access.On(access.Session("sid")), Handle: func(rq *web.Request) web.Response {
+				if rq.Principal().Kind != access.KindOwner {
+					return &web.Problem{Status: http.StatusForbidden, Code: web.CodeDenied}
+				}
+				id := session.ID(rq.Session("sid"))
+				pv, err := d.Upload(rq.Context(), id)
+				if err != nil {
+					r, _ := herr.ReasonOf(err)
+					return &web.Problem{Status: http.StatusConflict, Reason: string(r)}
+				}
+				via := ""
+				if u := rq.URL(); u.Query().Get("via") == ViaFeedback {
+					via = ViaFeedback
+				}
+				return web.View(uploadView, uploadSection(rq.Env(), id, pv, 0, via))
+			}})
 		routes = append(routes, web.Route{Name: RouteUploadRecords, Method: http.MethodGet, Pattern: PatternUploadRecords, Kind: web.Fragment,
 			Access: access.On(access.Session("sid")), Handle: func(rq *web.Request) web.Response {
 				if rq.Principal().Kind != access.KindOwner {
@@ -443,7 +492,11 @@ func Routes(d Deps) []web.Route {
 					r, _ := herr.ReasonOf(err)
 					return &web.Problem{Status: http.StatusConflict, Reason: string(r)}
 				}
-				return web.View(uploadView, uploadSection(rq.Env(), id, pv, offset))
+				via := ""
+				if q.Get("via") == ViaFeedback {
+					via = ViaFeedback
+				}
+				return web.View(uploadView, uploadSection(rq.Env(), id, pv, offset, via))
 			}})
 	}
 	return routes
