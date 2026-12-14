@@ -14,6 +14,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/views"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/kv"
 )
 
 // Key is where the component provides its Service.
@@ -31,8 +32,8 @@ type ComponentConfig struct {
 // the session service, the fold registry, the configured sharing gate and the
 // otlplog exporter, with the baseline redactor masking what the secret store
 // holds. Loading it sends nothing: a session's records leave only after its
-// owner authorises a preview, which creates the installation identifier when
-// human.identity is mounted. At start it resumes, in the background, every
+// owner authorises a preview, which creates the installation identifier in the
+// home's identity namespace (storage.db). At start it resumes, in the background, every
 // session whose upload the log still holds authorised (each one re-checked by
 // Resume); at unload it stops every uploader without ending its upload.
 var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg ComponentConfig) error {
@@ -52,20 +53,24 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg ComponentConfi
 	if err != nil {
 		return err
 	}
+	db, err := kv.DBKey.Get(ctx)
+	if err != nil {
+		return err
+	}
+	// The home's identity namespace, opened here as host.report opens its own:
+	// Ensure creates the identifier only while session-upload is on and the
+	// off-switch is not set, and every Service on the database sees one value.
+	ids, err := identity.Open(ctx.Lifetime(), db, identity.Options{Gate: identity.SharingGate(gate, nil)})
+	if err != nil {
+		return err
+	}
 	owner, stop := context.WithCancel(context.Background())
 	svc, err := New(Options{
 		Sessions: sessions, Folds: reg, Gate: gate, Exporter: exp, Owner: owner,
 		Redactors: NewRegistry(secretMasker{ctx: ctx}),
 		Config:    Config{MaxBatchRecords: cfg.MaxBatchRecords, MaxRecords: cfg.MaxRecords, MaxAttempts: cfg.MaxAttempts},
 		Logger:    slog.New(logHandler{ctx.Logger()}),
-		Identify: func(rc context.Context) error {
-			ids, ok := identity.Key.Lookup(ctx)
-			if !ok || ids == nil {
-				return nil
-			}
-			_, err := ids.Ensure(rc, identity.PurposeSessionUpload)
-			return err
-		},
+		Identity:  ids,
 	})
 	if err != nil {
 		stop()
@@ -96,7 +101,7 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg ComponentConfi
 	}
 	_, err = Key.Provide(ctx, svc)
 	return err
-}, cordis.WithInject(session.Key.Name(), views.Key.Name(), sharing.ConfiguredKey.Name(), otlplog.Key.Name()))
+}, cordis.WithInject(session.Key.Name(), views.Key.Name(), sharing.ConfiguredKey.Name(), otlplog.Key.Name(), kv.DBKey.Name()))
 
 // Item is the session.upload catalogue item.
 func Item() catalog.Item {
@@ -118,7 +123,11 @@ func ResumeAll(ctx context.Context, s *Service, st store.Store) (int, error) {
 		for _, sum := range page.Summaries {
 			id := session.ID(sum.Header.ID)
 			state, err := s.Status(ctx, id)
-			if err != nil || !state.Active() {
+			if err != nil {
+				s.o.Logger.Warn("upload: resume: status", "session", string(id), "error", err)
+				continue
+			}
+			if !state.Active() {
 				continue
 			}
 			if _, err := s.Resume(ctx, id); err != nil {

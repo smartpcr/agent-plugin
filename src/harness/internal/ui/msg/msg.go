@@ -290,6 +290,9 @@ const (
 	FeedbackNotSent         Key = "feedback.not-sent"
 	FeedbackSent            Key = "feedback.sent"
 	FeedbackNoUpload        Key = "feedback.no-upload"
+	FeedbackPending         Key = "feedback.pending"
+	FeedbackUploading       Key = "feedback.uploading"
+	FeedbackUploadEnded     Key = "feedback.upload-ended"
 )
 
 // The steering region (DH-D-UICONV-7, Stage 8.4): plan mode, the goal strip
@@ -1150,7 +1153,7 @@ var keys = []Key{
 	TranscriptFailed, TranscriptEarlier, UsertextMasked, RemoteimageLoad, RemoteimageFailed, RemoteimageRefused,
 	FeedbackUp, FeedbackDown, FeedbackClear, FeedbackNote, FeedbackRemark, FeedbackSave, FeedbackCategoryGeneral,
 	FeedbackCategoryBug, FeedbackCategoryIdea, FeedbackTooLong, FeedbackTextLength, FeedbackKept, FeedbackQueued, FeedbackChanged,
-	FeedbackOpen, FeedbackSessionText, FeedbackAttach, FeedbackSubmit, FeedbackExport, FeedbackNotSent, FeedbackSent, FeedbackNoUpload,
+	FeedbackOpen, FeedbackSessionText, FeedbackAttach, FeedbackSubmit, FeedbackExport, FeedbackNotSent, FeedbackSent, FeedbackNoUpload, FeedbackPending, FeedbackUploading, FeedbackUploadEnded,
 	DocksTitle, DocksIdle, DocksMissing, DocksPlan, DocksPlanOn, DocksPlanOff, DocksPlanEnter, DocksPlanLeave,
 	DocksGoal, DocksGoalNone, DocksGoalRounds, DocksGoalBlocked, DocksGoalObjective, DocksGoalMaxRounds, DocksGoalSave,
 	DocksGoalPause, DocksGoalResume, DocksGoalClear, DocksGoalChanged, DocksGoalRefused, DocksGoalInvalid,

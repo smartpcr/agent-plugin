@@ -8,7 +8,6 @@ import (
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/human/identity"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/upload"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/workdir"
@@ -114,7 +113,12 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 	d = d.WithUploads(func() (Uploads, bool) {
 		u, ok := upload.Key.Lookup(ctx)
 		return u, ok && u != nil
-	}, func(rc context.Context) string { return currentIdentity(rc, ctx) })
+	}, func(rc context.Context) string {
+		if u, ok := upload.Key.Lookup(ctx); ok && u != nil {
+			return u.Installation(rc)
+		}
+		return ""
+	})
 	if err := sh.Contribute(ctx, Header(d)); err != nil {
 		return err
 	}
@@ -125,17 +129,3 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 	_, err = routes.Handle(ctx, Routes(d)...)
 	return err
 }, cordis.WithInject(web.Key.Name(), shell.Key.Name(), prefs.Key.Name()))
-
-// currentIdentity is the home's installation identifier, or "" when it has
-// none (or no identity service is loaded) and authorising an upload creates it.
-func currentIdentity(rc context.Context, ctx *cordis.Context) string {
-	ids, ok := identity.Key.Lookup(ctx)
-	if !ok || ids == nil {
-		return ""
-	}
-	id, ok, err := ids.Current(rc)
-	if err != nil || !ok {
-		return ""
-	}
-	return id
-}

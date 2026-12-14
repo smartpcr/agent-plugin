@@ -38,6 +38,28 @@ Feature: Consented session upload and feedback upload (harness:DSH-M5 Stage 3.2)
     Then the restarted upload ends "needs-reconfirmation"
     And the upload sink has received 1 requests
 
+  # proof: service:dsh-process; deps: testkit/dshbin + testkit/launcher on one temp home; uploadsink
+  Scenario: The shipped dsh resumes an unchanged upload after a kill
+    Given a temporary dsh home
+    And the dsh binary is built
+    And an upload sink on loopback that holds every request after the first
+    And an upload host process authorised the upload of events 0..30 of 40 in batches of 10
+    When the launcher kills the upload host once the second batch is held
+    And the shipped dsh web starts on the same home with session-upload on toward the upload sink
+    Then dsh's upload ends "completed"
+    And the digest of what the upload sink received equals the preview digest
+
+  # proof: service:dsh-process; deps: testkit/dshbin + testkit/launcher on one temp home; uploadsink
+  Scenario: The shipped dsh refuses an upload authorised under another redactor set
+    Given a temporary dsh home
+    And the dsh binary is built
+    And an upload sink on loopback that holds every request after the first
+    And an upload host process with a redactor added authorised the upload of events 0..30 of 40 in batches of 10
+    When the launcher kills the upload host once the second batch is held
+    And the shipped dsh web starts on the same home with session-upload on toward the upload sink
+    Then dsh's upload ends "needs-reconfirmation"
+    And the upload sink has received 1 requests
+
   # proof: service:loopback-http; deps: uploadsink; temp home store
   Scenario: Feedback attaches only a confirmed upload
     When "TestFeedbackAttachesOnlyAConfirmedUpload" runs in "./internal/human/feedback"

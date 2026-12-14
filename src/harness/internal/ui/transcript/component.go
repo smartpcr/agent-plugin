@@ -13,7 +13,6 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/stream"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/feedback"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/human/identity"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/secret"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
@@ -61,12 +60,10 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 			return u, ok && u != nil
 		},
 		Identity: func(rc context.Context) string {
-			ids, ok := identity.Key.Lookup(ctx)
-			if !ok || ids == nil {
-				return ""
+			if u, ok := upload.Key.Lookup(ctx); ok && u != nil {
+				return u.Installation(rc)
 			}
-			id, _, _ := ids.Current(rc)
-			return id
+			return ""
 		}}
 	s := New(Options{Query: t.query, DB: func() (kv.DB, bool) { return kv.DBKey.Lookup(ctx) }, Page: cfg.page(), Warn: ctx.Logger().Warnf, Known: t.known,
 		Footer: func(env ui.Req, sid string) func(int64) (ui.SafeHTML, error) {

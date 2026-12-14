@@ -101,11 +101,11 @@ func TestTheFeedbackFormShowsItsPayloadBeforeAnythingIsSent(t *testing.T) {
 		drive.toggleKind(t, origin, "sharing-session-upload-switch", "sharing-session-upload", "on")
 		mark = proxy.mark(t)
 		human5Submit(t, drive, origin, sid, true)
-		drive.awaitTrue(t, time.Minute, "(3) the preview", `document.querySelector('#sp-upload')`)
+		drive.awaitTrue(t, time.Minute, "(3) the preview", `document.querySelector('#feedback-result #feedback-upload')`)
 		var pv struct {
 			Destination, Count, Identity string
 		}
-		drive.eval(t, `(() => { const u = document.querySelector('#sp-upload'); return {Destination: u.dataset.destination || '',
+		drive.eval(t, `(() => { const u = document.querySelector('#feedback-result #feedback-upload'); return {Destination: u.dataset.destination || '',
   Count: u.dataset.count || '', Identity: (u.querySelector('.sp-upload-identity') || {}).textContent || ''}; })()`, &pv)
 		if !strings.Contains(pv.Destination, endpoint.Host) || pv.Count == "" || !strings.Contains(pv.Identity, "identifier will be created") {
 			t.Errorf("(3) the preview reads %+v, want the endpoint %s, a count and \"identifier will be created\"", pv, endpoint.Host)
@@ -114,7 +114,7 @@ func TestTheFeedbackFormShowsItsPayloadBeforeAnythingIsSent(t *testing.T) {
 		if pv.Count != fmt.Sprint(len(previewed)) {
 			t.Errorf("(3) the preview counts %s records and lists %d", pv.Count, len(previewed))
 		}
-		if err := drive.active(t).Click("#sp-upload-cancel"); err != nil {
+		if err := drive.active(t).Click("#feedback-result #feedback-upload-cancel"); err != nil {
 			t.Fatalf("(3) cancelling the preview: %v", err)
 		}
 		hold(t, time.Minute)
@@ -123,15 +123,15 @@ func TestTheFeedbackFormShowsItsPayloadBeforeAnythingIsSent(t *testing.T) {
 		// (4) Submit again and confirm: exactly the previewed records arrive,
 		// each once, and the identifier exists.
 		human5Submit(t, drive, origin, sid, true)
-		drive.awaitTrue(t, time.Minute, "(4) the preview", `document.querySelector('#sp-upload')`)
+		drive.awaitTrue(t, time.Minute, "(4) the preview", `document.querySelector('#feedback-result #feedback-upload')`)
 		previewed = human5Previewed(t, drive)
 		var digest string
-		drive.eval(t, `document.querySelector('#sp-upload').dataset.digest || ''`, &digest)
+		drive.eval(t, `document.querySelector('#feedback-result #feedback-upload').dataset.digest || ''`, &digest)
 		if digest != human5Digest(previewed) {
 			t.Errorf("(4) the preview names digest %q, its listed records hash to %q", digest, human5Digest(previewed))
 		}
 		mark = proxy.mark(t)
-		if err := drive.active(t).Click("#sp-upload button[type=submit]"); err != nil {
+		if err := drive.active(t).Click("#feedback-result #feedback-upload button[type=submit]"); err != nil {
 			t.Fatalf("(4) confirming the preview: %v", err)
 		}
 		proxy.awaitHost(t, mark, 5*time.Minute, "(4) the confirmed upload", []string{endpoint.Hostname()})
@@ -158,6 +158,9 @@ func TestTheFeedbackFormShowsItsPayloadBeforeAnythingIsSent(t *testing.T) {
 		if identityID(t, s.Home) == "" {
 			t.Error("(4) the confirmed upload created no identifier")
 		}
+		// The form says "sent" only once the upload has completed.
+		drive.awaitTrue(t, 5*time.Minute, "(4) the form reporting the completed upload",
+			`document.querySelector('#feedback-result[data-state="completed"][data-sent="true"]')`)
 	})
 }
 
@@ -213,17 +216,17 @@ func human5Previewed(t *testing.T, drive *chromium) []string {
 	var all []string
 	for {
 		var page []string
-		drive.eval(t, `[...document.querySelectorAll('#sp-upload li[data-seq] code')].map(c => c.textContent)`, &page)
+		drive.eval(t, `[...document.querySelectorAll('#feedback-result #feedback-upload li[data-seq] code')].map(c => c.textContent)`, &page)
 		all = append(all, page...)
 		var more bool
-		drive.eval(t, `!!document.querySelector('#sp-upload .sp-upload-more')`, &more)
+		drive.eval(t, `!!document.querySelector('#feedback-result #feedback-upload .sp-upload-more')`, &more)
 		if !more {
 			return all
 		}
-		if err := drive.active(t).Click("#sp-upload .sp-upload-more"); err != nil {
+		if err := drive.active(t).Click("#feedback-result #feedback-upload .sp-upload-more"); err != nil {
 			t.Fatalf("paging the preview: %v", err)
 		}
-		drive.awaitTrue(t, 30*time.Second, "the next preview page", fmt.Sprintf(`document.querySelectorAll('#sp-upload li[data-seq]').length && document.querySelector('#sp-upload li[data-seq] code').textContent !== %q`, page[0]))
+		drive.awaitTrue(t, 30*time.Second, "the next preview page", fmt.Sprintf(`document.querySelectorAll('#feedback-result #feedback-upload li[data-seq]').length && document.querySelector('#feedback-result #feedback-upload li[data-seq] code').textContent !== %q`, page[0]))
 	}
 }
 

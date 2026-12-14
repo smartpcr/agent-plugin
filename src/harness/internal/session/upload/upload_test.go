@@ -11,6 +11,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/sharing"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/telemetry/otlplog"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/human/identity"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/scope"
@@ -46,6 +47,7 @@ func (m maskSet) MaskString(s string) string {
 // rig is one temp home: a modernc store, a live session, the sharing gate on
 // for session-upload to the sink, and the exporter over a recording egress.
 type rig struct {
+	db       *sqlite.Store
 	sessions session.Service
 	folds    *views.Registry
 	sess     session.Handle
@@ -77,7 +79,7 @@ func newRig(t *testing.T) *rig {
 	gate := sharing.New(sharing.Config{Kinds: map[sharing.Kind]sharing.Setting{
 		sharing.SessionUpload: {Enabled: true, Endpoint: sink.Endpoint(string(sharing.SessionUpload))},
 	}}, nil)
-	return &rig{sessions: sessions, folds: folds, sess: h, gate: gate, sink: sink,
+	return &rig{db: st, sessions: sessions, folds: folds, sess: h, gate: gate, sink: sink,
 		exporter: otlplog.New(egresstest.New(t, sink.Origin()).Service())}
 }
 
@@ -200,6 +202,51 @@ func TestNothingBeforeAuthoriseExactlyThePreviewAfter(t *testing.T) {
 		if strings.Contains(string(req.Body), fakeSecret) {
 			t.Fatal("the credential left the machine")
 		}
+	}
+}
+
+// The installation identifier (in the home database, as session.upload opens
+// it) does not exist while the user previews or after a refused Authorise; the
+// confirmed Authorise creates it, and the sent records follow.
+func TestAuthoriseCreatesTheInstallationIdentifier(t *testing.T) {
+	r := newRig(t)
+	r.appendNotes(t, 0, 6)
+	ids, err := identity.Open(bg, r.db, identity.Options{Gate: identity.SharingGate(r.gate, nil)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reds := NewRegistry(nil)
+	svc, err := New(Options{Sessions: r.sessions, Folds: r.folds, Gate: r.gate, Exporter: r.exporter, Redactors: reds, Identity: ids})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(svc.Close)
+	none := func(when string) {
+		t.Helper()
+		if id, ok, err := ids.Current(bg); ok || err != nil || svc.Installation(bg) != "" {
+			t.Fatalf("%s: identifier %q (%v, %v)", when, id, ok, err)
+		}
+	}
+	p, err := svc.Preview(bg, r.sess.ID(), 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	none("after Preview")
+	stale := p
+	stale.Digest = "sha256:other"
+	if _, err := svc.Authorise(bg, stale); !herr.Has(err, ReasonChanged) {
+		t.Fatalf("Authorise of a stale preview: %v", err)
+	}
+	none("after a refused Authorise")
+	if _, err := svc.Authorise(bg, p); err != nil {
+		t.Fatal(err)
+	}
+	id, ok, err := ids.Current(bg)
+	if !ok || err != nil || id == "" || svc.Installation(bg) != id {
+		t.Fatalf("after Authorise: identifier %q (%v, %v), Installation %q", id, ok, err, svc.Installation(bg))
+	}
+	if st := waitEnded(t, svc, r.sess.ID()); st.Reason != Completed || Digest(received(t, r.sink)) != p.Digest {
+		t.Fatalf("state %+v", st)
 	}
 }
 

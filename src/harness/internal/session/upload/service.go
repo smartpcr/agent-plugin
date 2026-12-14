@@ -9,6 +9,7 @@ import (
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/sharing"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/telemetry/otlplog"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/human/identity"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/views"
@@ -69,10 +70,30 @@ type Options struct {
 	Owner  context.Context
 	Config Config
 	Logger *slog.Logger
-	// Identify, when set, runs once Authorise holds the permit and before the
-	// consent is recorded (the installation identifier, human.identity's
-	// session-upload purpose); its error refuses the upload.
-	Identify func(ctx context.Context) error
+	// Identity, when set, is the home's installation identifier: Authorise
+	// creates it (Ensure, purpose session-upload) once it holds the permit and
+	// before the consent is recorded, and its error refuses the upload.
+	// session.upload always sets it; nil (library tests) creates none.
+	Identity Identity
+}
+
+// Identity is the installation identifier service (*identity.Service is one).
+type Identity interface {
+	Current(ctx context.Context) (id string, ok bool, err error)
+	Ensure(ctx context.Context, p identity.Purpose) (string, error)
+}
+
+// Installation is the home's installation identifier, or "" while it has none
+// (authorising an upload creates it) or no identity service is set.
+func (s *Service) Installation(ctx context.Context) string {
+	if s.o.Identity == nil {
+		return ""
+	}
+	id, ok, err := s.o.Identity.Current(ctx)
+	if err != nil || !ok {
+		return ""
+	}
+	return id
 }
 
 // Service is session.upload. It is safe for concurrent use.
@@ -377,8 +398,8 @@ func (s *Service) Authorise(ctx context.Context, p Preview) (State, error) {
 		permit.Release()
 		return State{}, herr.Newf(ReasonChanged, "upload: the destination is now %q, not the %q the preview showed; preview again", permit.Destination(), p.Destination)
 	}
-	if s.o.Identify != nil {
-		if err := s.o.Identify(ctx); err != nil {
+	if s.o.Identity != nil {
+		if _, err := s.o.Identity.Ensure(ctx, identity.PurposeSessionUpload); err != nil {
 			permit.Release()
 			return State{}, herr.Wrap(ReasonUnavailable, err, "upload: no installation identifier")
 		}

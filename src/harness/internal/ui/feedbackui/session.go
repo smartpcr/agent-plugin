@@ -5,11 +5,14 @@ import (
 	"context"
 	"html/template"
 	"net/http"
+	"net/url"
+	"strconv"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/feedback"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/upload"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/kit"
@@ -25,6 +28,7 @@ const (
 	RouteReport = "feedback.report"
 	RouteExport = "feedback.export"
 	RouteAttach = "feedback.upload"
+	RouteStatus = "feedback.upload.status"
 )
 
 // Uploads is C176 as the session feedback form uses it (*upload.Service is
@@ -47,14 +51,23 @@ type (
 	}
 	resultData struct {
 		Session string
-		Sent    bool
+		// Sent is set once the attached upload completed.
+		Sent bool
+		// State is the attached upload's: its phase while it runs, then
+		// completed or the reason it ended.
+		State string
+		// Request is the request a remark another process must apply was
+		// filed under; while it is pending nothing is previewed.
+		Request string
 		Status  msg.Key
-		// Export is the redacted-records export, offered when uploads exist.
+		// Export is the export of the preview the remark was recorded under.
 		Export string
 		// Preview is the attached session's upload section, to confirm.
 		Preview ui.SafeHTML
 		// Attachment is the report's attachment once the upload is authorised.
 		Attachment *feedback.Attachment
+		// Poll, while the upload runs, is the status this result reloads from.
+		Poll string
 	}
 )
 
@@ -67,7 +80,8 @@ var sessionViews = template.Must(kit.Template("feedbackui-session").Parse(
 		`<label><input type="checkbox" id="feedback-attach" name="attach" value="on"{{if not .CanAttach}} disabled{{end}}> {{t "feedback.attach"}}</label>` +
 		`<button type="submit" class="k-button" id="feedback-submit" data-variant="primary" data-size="small"><span class="k-button-label">{{t "feedback.submit"}}</span></button></form>` +
 		`<div id="feedback-result"></div></div>{{end}}` +
-		`{{define "feedback/result"}}<div id="feedback-result" data-sent="{{.Sent}}"{{with .Attachment}} data-digest="{{.Digest}}" data-through="{{.Through}}"{{end}}>` +
+		`{{define "feedback/result"}}<div id="feedback-result" data-sent="{{.Sent}}"{{with .State}} data-state="{{.}}"{{end}}{{with .Request}} data-outcome="pending" data-request="{{.}}"{{end}}` +
+		`{{with .Attachment}} data-digest="{{.Digest}}" data-through="{{.Through}}"{{end}}{{with .Poll}} hx-get="{{.}}" hx-trigger="load delay:1s" hx-swap="outerHTML"{{end}}>` +
 		`{{with .Status}}<p class="fb-status" role="status">{{t .}}</p>{{end}}` +
 		`{{with .Attachment}}<p class="fb-attachment"><code>{{.Digest}}</code></p>{{end}}` +
 		`{{with .Export}}<a id="feedback-export" href="{{.}}" download>{{t "feedback.export"}}</a>{{end}}` +
@@ -117,10 +131,12 @@ type attachForm struct {
 }
 
 // SessionRoutes are feedback.report, which records the remark locally and,
-// with "attach session", draws the upload preview to confirm; feedback.export,
-// the latest preview's redacted records; and feedback.upload, which authorises
-// exactly the confirmed preview through C176 and answers the report carrying
-// its digest. Exporting and attaching are the owner's alone.
+// once it is in the log, offers the export of the session's preview and, with
+// "attach session", draws that preview to confirm; feedback.export, the
+// records of exactly the preview its link names; feedback.upload, which
+// authorises exactly the confirmed preview through C176 and answers the report
+// carrying its digest; and feedback.upload.status, that upload's progress.
+// Exporting, attaching and the status are the owner's alone.
 func SessionRoutes(d Deps) []web.Route {
 	if d.Log == nil {
 		d.Log = func(string, ...any) {}
@@ -132,6 +148,8 @@ func SessionRoutes(d Deps) []web.Route {
 			Access: access.On(access.Session("sid")), Handle: d.export},
 		{Name: RouteAttach, Method: http.MethodPost, Pattern: "/sessions/{sid}/feedback/upload", Kind: web.Action,
 			Access: access.On(access.Session("sid")), Form: &attachForm{}, Handle: d.attach},
+		{Name: RouteStatus, Method: http.MethodGet, Pattern: "/sessions/{sid}/feedback/upload", Kind: web.Page,
+			Access: access.On(access.Session("sid")), Handle: d.status},
 	}
 }
 
@@ -153,26 +171,37 @@ func (d Deps) report(rq *web.Request) web.Response {
 	if attach && !owner {
 		return &web.Problem{Status: http.StatusForbidden, Code: web.CodeDenied}
 	}
-	if _, err := svc.Record(ctx, session.ID(sid), by(rq), feedback.Remark{Category: feedback.Categories[0], Text: f.Text}); err != nil {
+	rec, err := svc.Record(ctx, session.ID(sid), by(rq), feedback.Remark{Category: feedback.Categories[0], Text: f.Text})
+	if err != nil {
 		d.Log("feedbackui: recording the feedback of %s: %v", sid, err)
 		return &web.Problem{Status: http.StatusConflict, Reason: string(herr.Kind(err))}
 	}
 	res := resultData{Session: sid, Status: msg.FeedbackNotSent}
-	up, hasUploads := d.uploads()
-	if hasUploads && owner {
-		res.Export = "/sessions/" + sid + "/feedback/export"
-	}
-	if !attach {
+	if rec.Outcome == feedback.Pending {
+		// Another process holds the session and has not applied the remark:
+		// a preview now would not hold it, so none is offered.
+		res.Status, res.Request = msg.FeedbackPending, rec.Request
 		return web.View(resultView, res)
 	}
-	if !hasUploads {
+	up, hasUploads := d.uploads()
+	if attach && !hasUploads {
 		res.Status = msg.FeedbackNoUpload
+		return web.View(resultView, res)
+	}
+	if !hasUploads || !owner {
 		return web.View(resultView, res)
 	}
 	p, err := up.Latest(ctx, session.ID(sid))
 	if err != nil {
 		d.Log("feedbackui: previewing %s: %v", sid, err)
+		if !attach {
+			return web.View(resultView, res)
+		}
 		return &web.Problem{Status: http.StatusConflict, Reason: string(herr.Kind(err))}
+	}
+	res.Export = exportURL(sid, p)
+	if !attach {
+		return web.View(resultView, res)
 	}
 	recs, err := up.Records(ctx, p, upload.Page{Limit: sessionpanel.UploadPage})
 	if err != nil {
@@ -190,8 +219,18 @@ func (d Deps) report(rq *web.Request) web.Response {
 	return web.View(resultView, res)
 }
 
-// export is the latest preview's records, one canonical line each: exactly the
-// redacted bytes an upload of it would send. It sends nothing.
+// exportURL is the export of exactly p: its boundary, fingerprint, digest and
+// destination, which the export checks against the records it writes.
+func exportURL(sid string, p upload.Preview) string {
+	q := url.Values{"through": {strconv.FormatInt(int64(p.Through), 10)}, "fingerprint": {p.Fingerprint},
+		"digest": {p.Digest}, "destination": {p.Destination}}
+	return "/sessions/" + url.PathEscape(sid) + "/feedback/export?" + q.Encode()
+}
+
+// export writes the records of the preview its link names, one canonical line
+// each: exactly the redacted bytes an upload of it would send, and the records
+// the form showed. A preview whose records, redactors or destination changed
+// since is upload/needs-reconfirmation. It sends nothing.
 func (d Deps) export(rq *web.Request) web.Response {
 	if rq.Principal().Kind != access.KindOwner {
 		return &web.Problem{Status: http.StatusForbidden, Code: web.CodeDenied}
@@ -202,9 +241,18 @@ func (d Deps) export(rq *web.Request) web.Response {
 	if !ok || svc == nil || !hasUploads {
 		return &web.Problem{Status: http.StatusServiceUnavailable, RetryAfter: 5}
 	}
-	p, err := up.Latest(ctx, sid)
+	u := rq.URL()
+	q := u.Query()
+	through, err := strconv.ParseInt(q.Get("through"), 10, 64)
+	if err != nil || through < 0 || q.Get("fingerprint") == "" || q.Get("digest") == "" {
+		return &web.Problem{Status: http.StatusUnprocessableEntity, Code: web.CodeBadRequest}
+	}
+	p, err := up.Preview(ctx, sid, event.Seq(through))
 	if err != nil {
 		return &web.Problem{Status: http.StatusConflict, Reason: string(herr.Kind(err))}
+	}
+	if p.Fingerprint != q.Get("fingerprint") || p.Digest != q.Get("digest") || p.Destination != q.Get("destination") {
+		return &web.Problem{Status: http.StatusConflict, Reason: string(upload.ReasonChanged)}
 	}
 	var b bytes.Buffer
 	if err := svc.ExportAttachment(ctx, p, up, &b); err != nil {
@@ -214,7 +262,9 @@ func (d Deps) export(rq *web.Request) web.Response {
 }
 
 // attach authorises exactly the confirmed preview (C176 Authorise) and answers
-// the feedback report naming it: its digest and boundary, never records.
+// the feedback report naming it: its digest and boundary, never records. The
+// answer reports the upload as sending until it ends; it reloads from
+// feedback.upload.status until then.
 func (d Deps) attach(rq *web.Request) web.Response {
 	if rq.Principal().Kind != access.KindOwner {
 		return &web.Problem{Status: http.StatusForbidden, Code: web.CodeDenied}
@@ -234,10 +284,47 @@ func (d Deps) attach(rq *web.Request) web.Response {
 		r, _ := herr.ReasonOf(err)
 		return &web.Problem{Status: http.StatusConflict, Reason: string(r)}
 	}
+	return d.uploadResult(rq, svc, up, sid)
+}
+
+// status is the feedback result of the session's attached upload as it is now.
+func (d Deps) status(rq *web.Request) web.Response {
+	if rq.Principal().Kind != access.KindOwner {
+		return &web.Problem{Status: http.StatusForbidden, Code: web.CodeDenied}
+	}
+	svc, ok := d.Service()
+	up, hasUploads := d.uploads()
+	if !ok || svc == nil || !hasUploads {
+		return &web.Problem{Status: http.StatusServiceUnavailable, RetryAfter: 5}
+	}
+	return d.uploadResult(rq, svc, up, session.ID(rq.Session("sid")))
+}
+
+// uploadResult is the feedback result of sid's latest upload: sending (and
+// reloading) while it runs, sent once it completed, and otherwise the reason it
+// ended, with no attachment.
+func (d Deps) uploadResult(rq *web.Request, svc *feedback.Service, up Uploads, sid session.ID) web.Response {
+	ctx := rq.Context()
+	st, err := up.Status(ctx, sid)
+	if err != nil {
+		return &web.Problem{Status: http.StatusConflict, Reason: string(herr.Kind(err))}
+	}
+	if st.Phase == upload.PhaseNone {
+		return &web.Problem{Status: http.StatusNotFound, Reason: string(upload.ReasonInvalid)}
+	}
 	rep, err := svc.Report(ctx, sid, true, up)
-	if err != nil || rep.Attachment == nil {
-		d.Log("feedbackui: the report of %s names no attachment: %v", sid, err)
+	if err != nil {
+		d.Log("feedbackui: the report of %s: %v", sid, err)
 		return &web.Problem{Status: http.StatusInternalServerError, Code: web.CodeInternal}
 	}
-	return web.View(resultView, resultData{Session: string(sid), Sent: true, Status: msg.FeedbackSent, Attachment: rep.Attachment})
+	res := resultData{Session: string(sid), State: string(st.Phase), Attachment: rep.Attachment}
+	switch {
+	case st.Active():
+		res.Status, res.Poll = msg.FeedbackUploading, "/sessions/"+url.PathEscape(string(sid))+"/feedback/upload"
+	case st.Reason == upload.Completed:
+		res.Sent, res.State, res.Status = true, string(upload.Completed), msg.FeedbackSent
+	default:
+		res.State, res.Status, res.Attachment = string(st.Reason), msg.FeedbackUploadEnded, nil
+	}
+	return web.View(resultView, res)
 }

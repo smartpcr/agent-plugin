@@ -59,9 +59,11 @@ type cuNote struct {
 }
 
 var (
-	cuOuterT   *testing.T
-	cuBG       = context.Background()
-	cuNoteType = event.MustDefine(event.Default(), event.Spec[cuNote]{Name: "e2e-consented-upload/note", Version: 1})
+	cuOuterT *testing.T
+	cuBG     = context.Background()
+	// cuNoteType is ignorable, so the shipped dsh, which does not declare it,
+	// reads the seeded session and uploads the notes as their raw records.
+	cuNoteType = event.MustDefine(event.Default(), event.Spec[cuNote]{Name: "e2e-consented-upload/note", Version: 1, Ignorable: true})
 )
 
 // cuHost is one upload host over a home: the store, the session service with
@@ -160,12 +162,12 @@ func TestConsentedUploadHost(t *testing.T) {
 	if mode == "" {
 		return
 	}
-	h, err := openHost(t, os.Getenv("DSH_HOME"), os.Getenv(cuEndpointEnv), mode == "resume-redactor-added")
+	h, err := openHost(t, os.Getenv("DSH_HOME"), os.Getenv(cuEndpointEnv), strings.HasSuffix(mode, "redactor-added"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	switch mode {
-	case "authorise":
+	case "authorise", "authorise-redactor-added":
 		if err := h.seed(40); err != nil {
 			t.Fatal(err)
 		}
@@ -408,6 +410,43 @@ func (s *cuState) hostAuthorised() (err error) {
 	return err
 }
 
+func (s *cuState) hostAuthorisedWithRedactor() (err error) {
+	s.proc, err = s.spawn("authorise-redactor-added")
+	return err
+}
+
+// dshRestarted starts the shipped dsh web on the scenario's home with the
+// layer a user adds to turn session-upload on toward the sink: host.otlplog and
+// session.upload inserted, nothing else. Nothing in the test resumes the
+// upload; only the component's own start-up recovery can.
+func (s *cuState) dshRestarted() error {
+	layer := "- id: sharing\n  name: host.sharing\n  merge:\n    kinds:\n      session-upload:\n" +
+		"        enabled: true\n        endpoint: " + s.sink.endpoint() + "\n" +
+		"- insert:\n    - id: otlplog\n      name: host.otlplog\n" +
+		"    - id: upload\n      name: session.upload\n      config:\n        maxBatchRecords: 10\n"
+	if err := s.w.userLayer(layer); err != nil {
+		return err
+	}
+	return s.w.start("web", "--no-open", "--port", "0")
+}
+
+// dshEnds reads, from this process, the end dsh recorded for the upload.
+func (s *cuState) dshEnds(why string) error {
+	h, err := openHost(s.w.t, s.w.home().Root(), s.sink.endpoint(), false)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(cuBG, 2*cuWithin)
+	defer cancel()
+	if procwait.Poll(ctx, func() bool {
+		s.state, err = h.svc.Status(cuBG, cuSession)
+		return err == nil && !s.state.Active()
+	}) != nil {
+		return fmt.Errorf("dsh did not end the upload (last %+v, %v); dsh stderr:\n%s", s.state, err, s.w.host.Stderr.String())
+	}
+	return s.endedAs(why)
+}
+
 func (s *cuState) killedAfterFirstBatch() error {
 	ctx, cancel := context.WithTimeout(cuBG, cuWithin)
 	defer cancel()
@@ -473,7 +512,10 @@ func InitializeScenario_consented_upload(sc *godog.ScenarioContext) {
 	sc.Step(`^the upload ends "([^"]*)"$`, s.ends)
 	sc.Step(`^the digest of what the upload sink received equals the preview digest$`, s.digestMatches)
 	sc.Step(`^an upload host process authorised the upload of events 0\.\.30 of 40 in batches of 10$`, s.hostAuthorised)
+	sc.Step(`^an upload host process with a redactor added authorised the upload of events 0\.\.30 of 40 in batches of 10$`, s.hostAuthorisedWithRedactor)
 	sc.Step(`^the launcher kills the upload host once the second batch is held$`, s.killedAfterFirstBatch)
+	sc.Step(`^the shipped dsh web starts on the same home with session-upload on toward the upload sink$`, s.dshRestarted)
+	sc.Step(`^dsh's upload ends "([^"]*)"$`, s.dshEnds)
 	sc.Step(`^the upload host restarts unchanged on the same home$`, func() error { return s.restarted("resume") })
 	sc.Step(`^the upload host restarts with a redactor added on the same home$`, func() error { return s.restarted("resume-redactor-added") })
 	sc.Step(`^the restarted upload ends "([^"]*)"$`, s.endedAs)
