@@ -204,13 +204,15 @@ func (a *Accounts) routes() ([]web.Route, error) {
 	return out, nil
 }
 
-// callback completes the attempt the request names. The answer names the
+// callback completes the attempt the request names, which must be server's:
+// a callback naming another server's attempt is refused, so the server whose
+// account was linked is always the one reached again. The answer names the
 // reason of a failure, never the request's query.
 func (a *Accounts) callback(rq *web.Request, server string) web.Response {
 	m, err := a.manager()
 	if err == nil {
 		u := rq.URL()
-		err = m.Callback(rq.Context(), u.Query())
+		err = m.Callback(rq.Context(), server, u.Query())
 	}
 	if err != nil {
 		code := string(herr.Kind(err))

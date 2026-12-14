@@ -115,7 +115,7 @@ func (r *rig) link(t *testing.T) {
 	if got := cb.Scheme + "://" + cb.Host + cb.Path; got != origin+"/connect/mcp/tickets/callback" {
 		t.Fatalf("redirect = %s, want the fixed callback under the listener origin", got)
 	}
-	if err := r.m.Callback(context.Background(), cb.Query()); err != nil {
+	if err := r.m.Callback(context.Background(), server, cb.Query()); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -307,30 +307,66 @@ func TestCallbackStateIsSingleUseAndBounded(t *testing.T) {
 	}
 	forged := cb.Query()
 	forged.Set("iss", "https://attacker.example")
-	if err := r.m.Callback(ctx, forged); !herr.Has(err, oauth.ReasonBadCallback) {
+	if err := r.m.Callback(ctx, server, forged); !herr.Has(err, oauth.ReasonBadCallback) {
 		t.Fatalf("callback from another issuer = %v, want %s", err, oauth.ReasonBadCallback)
 	}
-	if err := r.m.Callback(ctx, cb.Query()); !herr.Has(err, oauth.ReasonBadCallback) {
+	if err := r.m.Callback(ctx, server, cb.Query()); !herr.Has(err, oauth.ReasonBadCallback) {
 		t.Fatalf("the attempt survived a forged callback: %v", err)
 	}
 
 	authURL, _ = r.m.Link(ctx, server)
 	cb, _ = r.iss.Approve(authURL)
 	r.clk.Advance(oauth.DefaultAuthorizationTimeout + time.Second)
-	if err := r.m.Callback(ctx, cb.Query()); !herr.Has(err, oauth.ReasonBadCallback) {
+	if err := r.m.Callback(ctx, server, cb.Query()); !herr.Has(err, oauth.ReasonBadCallback) {
 		t.Fatalf("late callback = %v, want %s", err, oauth.ReasonBadCallback)
 	}
 
 	authURL, _ = r.m.Link(ctx, server)
 	cb, _ = r.iss.Approve(authURL)
-	if err := r.m.Callback(ctx, cb.Query()); err != nil {
+	if err := r.m.Callback(ctx, server, cb.Query()); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.m.Callback(ctx, cb.Query()); !herr.Has(err, oauth.ReasonBadCallback) {
+	if err := r.m.Callback(ctx, server, cb.Query()); !herr.Has(err, oauth.ReasonBadCallback) {
 		t.Fatalf("replayed callback = %v, want %s", err, oauth.ReasonBadCallback)
 	}
 	if c := r.iss.Counts(); c.Exchanges != 1 {
 		t.Fatalf("exchanges = %d, want 1", c.Exchanges)
+	}
+}
+
+// A callback that names one server's attempt but arrives on another server's
+// path links neither: it is refused, nothing is exchanged, and the attempt is
+// used up.
+func TestCallbackOnAnotherServersPathIsRefused(t *testing.T) {
+	r := newRig(t)
+	ctx := context.Background()
+	m, err := oauth.New(oauth.Options{Secrets: r.store, Client: r.iss.Client(), Origin: func() string { return origin }, Now: r.clk.Now},
+		oauth.Server{Name: server, Issuer: r.iss.URL, Resource: r.spec.HTTP.URL, ClientID: "dsh"},
+		oauth.Server{Name: "wiki", Issuer: r.iss.URL, Resource: r.spec.HTTP.URL, ClientID: "dsh"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	authURL, err := m.Link(ctx, server)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cb, err := r.iss.Approve(authURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Callback(ctx, "wiki", cb.Query()); !herr.Has(err, oauth.ReasonBadCallback) {
+		t.Fatalf("callback on another server's path = %v, want %s", err, oauth.ReasonBadCallback)
+	}
+	if err := m.Callback(ctx, server, cb.Query()); !herr.Has(err, oauth.ReasonBadCallback) {
+		t.Fatalf("the attempt survived a misrouted callback: %v", err)
+	}
+	if c := r.iss.Counts(); c.Exchanges != 0 {
+		t.Fatalf("exchanges = %d, want none", c.Exchanges)
+	}
+	for _, a := range m.Accounts(ctx) {
+		if a.Phase != oauth.Unlinked {
+			t.Fatalf("%s is %s, want unlinked", a.Server, a.Phase)
+		}
 	}
 }
 
@@ -425,7 +461,7 @@ func TestFailedRelinkKeepsPreviousGrant(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := r.m.Callback(context.Background(), cb.Query()); err == nil || !w.failed {
+			if err := r.m.Callback(context.Background(), server, cb.Query()); err == nil || !w.failed {
 				t.Fatalf("re-link with a failing %s write = %v, want an error", suffix, err)
 			}
 			if after := stored(t, r.store); strings.Join(after, " ") != strings.Join(before, " ") {
@@ -474,7 +510,7 @@ func TestUnlinkOvertakesCallback(t *testing.T) {
 			t.Error(err)
 		}
 	}))
-	if err := r.m.Callback(ctx, cb.Query()); !herr.Has(err, oauth.ReasonBadCallback) {
+	if err := r.m.Callback(ctx, server, cb.Query()); !herr.Has(err, oauth.ReasonBadCallback) {
 		t.Fatalf("callback overtaken by unlink = %v, want %s", err, oauth.ReasonBadCallback)
 	}
 	if c := r.iss.Counts(); c.Exchanges != 0 {

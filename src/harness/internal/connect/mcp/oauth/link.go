@@ -106,24 +106,29 @@ func (m *Manager) Link(ctx context.Context, server string) (string, error) {
 	return authz.String(), nil
 }
 
-// Callback completes the attempt that a callback request's query names. The
+// Callback completes the attempt that a callback request's query names, which
+// must be an attempt for server: the callback arrived on server's path. The
 // query holds state and code, and iss when the server sends it (RFC 9207).
-// A callback with an error parameter ends the attempt.
-func (m *Manager) Callback(ctx context.Context, q url.Values) error {
-	if iss := q.Get("iss"); iss != "" {
-		m.mu.Lock()
-		at, ok := m.attempts[q.Get("state")]
-		m.mu.Unlock()
-		if ok && iss != at.meta.Issuer {
-			m.drop(q.Get("state"))
-			return herr.New(ReasonBadCallback, "the callback names another issuer")
-		}
+// A callback with an error parameter ends the attempt. A callback naming
+// another server's attempt ends that attempt and links nothing.
+func (m *Manager) Callback(ctx context.Context, server string, q url.Values) error {
+	state := q.Get("state")
+	m.mu.Lock()
+	at, ok := m.attempts[state]
+	m.mu.Unlock()
+	if ok && at.server != server {
+		m.drop(state)
+		return herr.New(ReasonBadCallback, "the callback arrived on another server's path")
+	}
+	if iss := q.Get("iss"); iss != "" && ok && iss != at.meta.Issuer {
+		m.drop(state)
+		return herr.New(ReasonBadCallback, "the callback names another issuer")
 	}
 	if e := q.Get("error"); e != "" {
-		m.drop(q.Get("state"))
+		m.drop(state)
 		return herr.Newf(ReasonIssuer, "the authorization server refused: %s", oauthCode(e))
 	}
-	return m.Complete(ctx, q.Get("state"), q.Get("code"))
+	return m.Complete(ctx, server, state, q.Get("code"))
 }
 
 func (m *Manager) drop(state string) {
@@ -145,16 +150,17 @@ func (m *Manager) take(state string) (*attempt, bool) {
 	return nil, false
 }
 
-// Complete exchanges code for tokens for the attempt that state names, and
-// saves the grant. Each state is used once. An attempt that an Unlink
-// overtook is refused, so a late callback cannot bring an unlinked account
-// back.
-func (m *Manager) Complete(ctx context.Context, state, code string) error {
+// Complete exchanges code for tokens for the attempt that state names, which
+// must be an attempt for server, and saves the grant. Each state is used
+// once, also when it names another server's attempt. An attempt that an
+// Unlink overtook is refused, so a late callback cannot bring an unlinked
+// account back.
+func (m *Manager) Complete(ctx context.Context, server, state, code string) error {
 	at, ok := m.take(state)
 	if afterTake != nil {
 		afterTake()
 	}
-	if !ok || code == "" {
+	if !ok || code == "" || at.server != server {
 		return herr.New(ReasonBadCallback, "no live link attempt matches this callback; start the link again")
 	}
 	a, err := m.account(at.server)
