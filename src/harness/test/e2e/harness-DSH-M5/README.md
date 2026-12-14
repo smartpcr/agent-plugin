@@ -110,7 +110,9 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   - The resume row runs two real `dsh --profile sdk` hosts (`testkit/dshbin` + `testkit/launcher`) on one
     home, with a scripted loopback provider.
   - The creator row composes `creator.yml` against `internal/boot/builtin/testdata/creator.golden`.
-  Each scenario passes only when its trace names every feature step in order, each `-> done.`.
+  Each scenario passes only when its trace names every feature step in order, each `-> done.`, and every
+  cleanup it registered (process trees, hosts, temp dirs) passes. The entrypoint's first subtest,
+  `cleanup_failures_fail_the_scenario`, checks that a failing cleanup fails its scenario.
 - `testdata/` holds the suites' fixtures.
 
 Each later stage adds its `<feature>.feature` and `<feature>_test.go` pair here. No other file declares a

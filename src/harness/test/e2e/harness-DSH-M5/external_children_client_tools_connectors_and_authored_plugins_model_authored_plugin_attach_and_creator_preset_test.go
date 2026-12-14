@@ -174,8 +174,11 @@ func (t *mapcTB) run(f func()) (err error) {
 	return nil
 }
 
-// end runs the cleanups, last registered first, and returns every failure.
+// end runs the cleanups, last registered first, and returns every failure they
+// record (and any left unreported by a step). A cleanup that fails or panics
+// does not stop the ones registered before it.
 func (t *mapcTB) end() error {
+	errs := []error{t.take()}
 	for {
 		t.mu.Lock()
 		n := len(t.cleanups)
@@ -186,9 +189,23 @@ func (t *mapcTB) end() error {
 		f := t.cleanups[n-1]
 		t.cleanups = t.cleanups[:n-1]
 		t.mu.Unlock()
-		_ = t.run(f)
+		errs = append(errs, t.cleanup(f))
 	}
-	return t.take()
+	return errors.Join(errs...)
+}
+
+// cleanup runs one cleanup: a failure it records, or any panic, is its error.
+func (t *mapcTB) cleanup(f func()) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			if _, ok := r.(mapcFatal); !ok {
+				t.record(fmt.Sprintf("cleanup panicked: %v", r))
+			}
+		}
+		err = t.take()
+	}()
+	f()
+	return nil
 }
 
 // ---- Shared fakes ----
@@ -1599,28 +1616,42 @@ func (tr *mapcTrace) register(ctx *godog.ScenarioContext) {
 // mapcLit is the anchored pattern of a step text with no argument.
 func mapcLit(text string) string { return "^" + regexp.QuoteMeta(text) + "$" }
 
-func InitializeScenario_external_children_client_tools_connectors_and_authored_plugins_model_authored_plugin_attach_and_creator_preset(ctx *godog.ScenarioContext) {
-	s := &mapcState{}
-	var cancel context.CancelFunc
+// mapcLifecycle gives each scenario a fresh state over suiteT's TB, and ends it
+// by running its cleanups. A cleanup failure fails the scenario.
+func mapcLifecycle(ctx *godog.ScenarioContext, s *mapcState, suiteT func() testing.TB, out io.Writer) {
+	var cancel context.CancelFunc = func() {}
 	ctx.Before(func(c context.Context, _ *godog.Scenario) (context.Context, error) {
-		if mapcSuite.t == nil {
+		t := suiteT()
+		if t == nil {
 			return c, errors.New("the suite's *testing.T is not set: run the scenarios through TestE2E")
 		}
-		*s = mapcState{tb: &mapcTB{TB: mapcSuite.t}}
+		*s = mapcState{tb: &mapcTB{TB: t}}
 		s.ctx, cancel = context.WithTimeout(context.Background(), 5*time.Minute)
 		return c, nil
 	})
 	// Registered before the trace, so godog runs it first: the scenario's hosts,
 	// processes and homes are released and checked before the trace check.
-	ctx.After(func(c context.Context, _ *godog.Scenario, err error) (context.Context, error) {
-		cerr := s.tb.end()
-		cancel()
-		if cerr != nil {
-			fmt.Printf("  -> error: cleanup: %s\n", strings.SplitN(cerr.Error(), "\n", 2)[0])
+	ctx.After(func(c context.Context, _ *godog.Scenario, _ error) (context.Context, error) {
+		defer cancel()
+		if s.tb == nil {
+			return c, nil
+		}
+		if cerr := s.tb.end(); cerr != nil {
+			fmt.Fprintf(out, "  -> error: cleanup: %s\n", strings.SplitN(cerr.Error(), "\n", 2)[0])
 			return c, fmt.Errorf("cleanup: %w", cerr)
 		}
 		return c, nil
 	})
+}
+
+func InitializeScenario_external_children_client_tools_connectors_and_authored_plugins_model_authored_plugin_attach_and_creator_preset(ctx *godog.ScenarioContext) {
+	s := &mapcState{}
+	mapcLifecycle(ctx, s, func() testing.TB {
+		if mapcSuite.t == nil {
+			return nil
+		}
+		return mapcSuite.t
+	}, os.Stdout)
 	(&mapcTrace{}).register(ctx)
 
 	do := func(f func()) func() error { return func() error { return s.tb.run(f) } }
@@ -1699,6 +1730,10 @@ func TestE2E_external_children_client_tools_connectors_and_authored_plugins_mode
 	if mapcKW, err = mapcKeywords(); err != nil {
 		t.Fatalf("read the feature's step keywords: %v", err)
 	}
+	t.Run("cleanup_failures_fail_the_scenario", mapcCleanupFailuresFailTheScenario)
+	if t.Failed() {
+		t.FailNow()
+	}
 	suite := godog.TestSuite{
 		Name:                "external_children_client_tools_connectors_and_authored_plugins_model_authored_plugin_attach_and_creator_preset",
 		ScenarioInitializer: InitializeScenario_external_children_client_tools_connectors_and_authored_plugins_model_authored_plugin_attach_and_creator_preset,
@@ -1714,5 +1749,72 @@ func TestE2E_external_children_client_tools_connectors_and_authored_plugins_mode
 	}
 	if suite.Run() != 0 {
 		t.Fatal("the model-authored plugin attach and creator preset scenarios failed")
+	}
+}
+
+// mapcCleanupFailuresFailTheScenario guards the suite's own teardown: a cleanup
+// that records an error, fails fatally or panics must fail its scenario through
+// godog, every cleanup must still run (last registered first), and a scenario
+// whose cleanups pass must pass.
+func mapcCleanupFailuresFailTheScenario(t *testing.T) {
+	const feature = `Feature: cleanup failures
+  Scenario: failing cleanups
+    Given cleanups that fail
+
+  Scenario: clean cleanups
+    Given cleanups that pass
+`
+	var (
+		mu  sync.Mutex
+		ran []string
+		got = map[string]error{}
+	)
+	note := func(s string) { mu.Lock(); ran = append(ran, s); mu.Unlock() }
+	suite := godog.TestSuite{
+		Name: "mapc cleanup regression",
+		ScenarioInitializer: func(ctx *godog.ScenarioContext) {
+			s := &mapcState{}
+			mapcLifecycle(ctx, s, func() testing.TB { return t }, io.Discard)
+			ctx.After(func(c context.Context, sc *godog.Scenario, err error) (context.Context, error) {
+				mu.Lock()
+				got[sc.Name] = err
+				mu.Unlock()
+				return c, nil
+			})
+			ctx.Step(`^cleanups that fail$`, func() error {
+				return s.tb.run(func() {
+					s.tb.Cleanup(func() { note("errorf"); s.tb.Errorf("process tree still alive") })
+					s.tb.Cleanup(func() { note("fatal"); s.tb.Fatal("home not removed") })
+					s.tb.Cleanup(func() { note("panic"); panic("web host did not stop") })
+				})
+			})
+			ctx.Step(`^cleanups that pass$`, func() error {
+				return s.tb.run(func() { s.tb.Cleanup(func() { note("clean") }) })
+			})
+		},
+		Options: &godog.Options{
+			Format:          "pretty",
+			FeatureContents: []godog.Feature{{Name: "cleanup.feature", Contents: []byte(feature)}},
+			Strict:          true,
+			Output:          io.Discard,
+		},
+	}
+	if suite.Run() == 0 {
+		t.Error("the suite passed although a scenario's cleanups failed")
+	}
+	if want := []string{"panic", "fatal", "errorf", "clean"}; !slices.Equal(ran, want) {
+		t.Errorf("cleanups ran %v, want %v", ran, want)
+	}
+	err := got["failing cleanups"]
+	if err == nil {
+		t.Fatal("the failing cleanups' scenario ended with no error")
+	}
+	for _, want := range []string{"cleanup panicked: web host did not stop", "home not removed", "process tree still alive"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("the scenario's error %q does not name %q", err, want)
+		}
+	}
+	if err, ok := got["clean cleanups"]; !ok || err != nil {
+		t.Errorf("the clean scenario ended with %v (ran %v), want no error", err, ok)
 	}
 }
