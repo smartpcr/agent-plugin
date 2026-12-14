@@ -384,13 +384,20 @@ func (s *cuaState) statusIs(state string) error {
 	return nil
 }
 
+// namesCapability reports whether text names capability as the one the driver
+// cannot serve, in the phrase Recipe.Missing uses. A bare substring match would
+// also accept a shared argument such as include_screenshot.
+func namesCapability(text, capability string) bool {
+	return strings.Contains(text, "lacks what "+capability+" needs")
+}
+
 func (s *cuaState) statusNames(word string) error {
 	st := s.seam.Status()
-	if !strings.Contains(st.Reason, word) {
-		return fmt.Errorf("the status message %q does not name %q", st.Reason, word)
+	if !namesCapability(st.Reason, word) {
+		return fmt.Errorf("the status message %q does not name the missing capability %q", st.Reason, word)
 	}
-	if s.startErr == nil || !strings.Contains(s.startErr.Error(), word) {
-		return fmt.Errorf("the provider's start returned %v, want a failure naming %q", s.startErr, word)
+	if s.startErr == nil || !namesCapability(s.startErr.Error(), word) {
+		return fmt.Errorf("the provider's start returned %v, want a failure naming the missing capability %q", s.startErr, word)
 	}
 	return nil
 }
@@ -440,8 +447,8 @@ func (s *cuaState) listAppsFails(code, word string) error {
 	if !r.IsError || r.Code != tools.CodeFailed || r.Stage != tools.StageBody {
 		return fmt.Errorf("computer_list_apps settled %+v, want its body to fail", r)
 	}
-	if want := string(tools.CodeFailed) + ": " + code + ": "; !strings.HasPrefix(r.Text, want) || !strings.Contains(r.Text, word) {
-		return fmt.Errorf("the model read %q, want the prefix %q naming %q", r.Text, want, word)
+	if want := string(tools.CodeFailed) + ": " + code + ": "; !strings.HasPrefix(r.Text, want) || !namesCapability(r.Text, word) {
+		return fmt.Errorf("the model read %q, want the prefix %q naming the missing capability %q", r.Text, want, word)
 	}
 	if calls := s.wire.toolCalls(s.wireSeen); len(calls) != 0 {
 		return fmt.Errorf("an unavailable adapter called the driver: %+v", calls)
