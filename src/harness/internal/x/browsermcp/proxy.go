@@ -57,10 +57,10 @@ type proxy struct {
 	certs    map[string]*tls.Certificate
 	tunnels  map[net.Conn]bool
 	closed   bool
-	// typed is the URL the adapter is navigating to (Navigate), the one
-	// document request that is not a page's own; docs are the origins of the
-	// documents the proxy forwarded, any of which may have sent a request
-	// that names no origin.
+	// typed is the URL the adapter is navigating to (Navigate), or the one its
+	// navigation was redirected to: the one document request that is not a
+	// page's own; docs are the origins of the documents the proxy forwarded,
+	// any of which may have sent a request that names no origin.
 	typed string
 	docs  map[string]bool
 }
@@ -198,15 +198,33 @@ func (p *proxy) senders(r *http.Request) []string {
 	return out
 }
 
+// redirected moves the adapter's navigation on to the Location of its answer
+// res, so the hops of a redirect it was sent are its own too.
+func (p *proxy) redirected(r *http.Request, res *http.Response) {
+	if res.StatusCode < 300 || res.StatusCode > 399 {
+		return
+	}
+	loc, err := r.URL.Parse(res.Header.Get("Location"))
+	if err != nil || res.Header.Get("Location") == "" {
+		return
+	}
+	p.mu.Lock()
+	p.typed = canonical(loc)
+	p.mu.Unlock()
+}
+
 // submission says r may send a form's data to its destination: a POST with a
-// form body, or a document GET with a query that is not the adapter's own
-// navigation. A GET form and a link carrying a query look alike on the wire,
-// so both are asked about as a submission, from the page that sent them.
-func (p *proxy) submission(r *http.Request, doc bool) bool {
+// form body, or any document GET that is not the adapter's own navigation
+// (own). On the wire a GET form, even one with no field and so no query, looks
+// like a link, so every navigation a page starts is asked about as a
+// submission from the page that sent it: a link from a signed-in page to an
+// origin with no website grant is refused too, and navigating there directly
+// is not.
+func (p *proxy) submission(r *http.Request, doc, own bool) bool {
 	if r.Method == http.MethodPost {
 		return formBody(r)
 	}
-	return doc && r.Method == http.MethodGet && r.URL.RawQuery != "" && !p.navigated(r.URL)
+	return doc && r.Method == http.MethodGet && !own
 }
 
 // canonical is u as a browser sends it: scheme and host in lower case, without
@@ -275,9 +293,10 @@ func (p *proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	doc := document(r)
+	own := doc && r.Method == http.MethodGet && p.navigated(r.URL)
 	req := browser.DocumentRequest{URL: r.URL.String()}
 	var err error
-	if p.submission(r, doc) {
+	if p.submission(r, doc, own) {
 		req.Form = true
 		from := p.senders(r)
 		if len(from) == 0 {
@@ -321,6 +340,9 @@ func (p *proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer res.Body.Close()
+	if own {
+		p.redirected(r, res)
+	}
 	if doc && attachment(res.Header.Get("Content-Disposition")) {
 		p.record(herr.Newf(browser.ReasonDownloadRefused,
 			"%s is a file download; downloads are refused (downloads: %s) and nothing was saved", r.URL, browser.DownloadsDeny))

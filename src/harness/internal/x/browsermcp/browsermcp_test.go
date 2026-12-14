@@ -98,6 +98,7 @@ func TestStubBrowserServer(t *testing.T) {
 	t.Run("unconfirmed-stop-is-kept-and-retried", func(t *testing.T) { unconfirmedStop(t, bin) })
 	t.Run("get-form-to-ungranted-origin-is-refused", func(t *testing.T) { getFormRefused(t, bin) })
 	t.Run("server-closed-tab-keeps-the-other-ids", func(t *testing.T) { serverClosedTab(t, bin) })
+	t.Run("server-replaced-tab-takes-no-old-id", func(t *testing.T) { serverReplacedTab(t, bin) })
 }
 
 // open opens one session's browser on the stub, closed at the test's end.
@@ -632,16 +633,20 @@ func TestRecipeArguments(t *testing.T) {
 
 // A GET form, HTML's default, on a page where the session is signed in, sending
 // to an origin with no website grant is refused before that origin receives
-// it; a URL with a query the model navigates to is no form and is not.
+// it, also a form with no field, which sends no query; a URL the model
+// navigates to is no form and is not.
 func getFormRefused(t *testing.T, bin string) {
 	var other atomic.Int32
 	site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Host == "b.example" {
+		switch {
+		case r.Host == "b.example":
 			other.Add(1)
 			_, _ = io.WriteString(w, "<html><title>B</title></html>")
-			return
+		case r.URL.Path == "/empty":
+			_, _ = io.WriteString(w, `<html><title>A</title><form action="http://b.example/go"><button>Go</button></form><input name="pw" type="password"></html>`)
+		default:
+			_, _ = io.WriteString(w, `<html><title>A</title><form action="http://b.example/search"><input name="q" type="text"></form><input name="pw" type="password"></html>`)
 		}
-		_, _ = io.WriteString(w, `<html><title>A</title><form action="http://b.example/search"><input name="q" type="text"></form><input name="pw" type="password"></html>`)
 	}))
 	t.Cleanup(site.Close)
 	su, err := url.Parse(site.URL)
@@ -677,15 +682,28 @@ func getFormRefused(t *testing.T, bin string) {
 	if n := other.Load(); n != 0 {
 		t.Fatalf("b.example received %d requests, want none", n)
 	}
+	if _, err := b.Navigate(ctx, "", stubmcp.SitePublic+"empty"); err != nil {
+		t.Fatal(err)
+	}
+	sn, err = b.Snapshot(ctx, "", browser.SnapshotOptions{})
+	if err != nil || len(sn.Refs) != 2 {
+		t.Fatalf("snapshot refs %v (%v), want the button and the password field", sn.Refs, err)
+	}
+	if err := b.Click(ctx, "", browser.Target{Ref: sn.Refs[0]}); !herr.Has(err, browser.ReasonNavigationRefused) {
+		t.Fatalf("submit the GET form with no field to b.example: %v, want navigation-refused", err)
+	}
+	if n := other.Load(); n != 0 {
+		t.Fatalf("b.example received %d requests, want none", n)
+	}
 	if pg, err := b.Navigate(ctx, "", "http://b.example/search?q=typed"); err != nil || pg.URL != "http://b.example/search?q=typed" {
 		t.Fatalf("navigate to a URL with a query: %+v (%v), want it loaded", pg, err)
 	}
 }
 
-// The proxy asks about a document GET with a query as a form submission: from
-// the page its Referer names, else from every page it served, whose Referer
-// may have been withheld. The adapter's own navigation and a subresource are
-// not submissions.
+// The proxy asks about a document GET, with a query or none, as a form
+// submission: from the page its Referer names, else from every page it served,
+// whose Referer may have been withheld. The adapter's own navigation, the
+// hops it is redirected to, and a subresource are not submissions.
 func TestProxySubmissionSenders(t *testing.T) {
 	var asked []browser.DocumentRequest
 	guard := func(_ context.Context, r browser.DocumentRequest) error {
@@ -731,6 +749,20 @@ func TestProxySubmissionSenders(t *testing.T) {
 	}
 	if got := get(dest, "", false); len(got) != 1 || got[0].Form {
 		t.Errorf("a subresource was asked %+v, want no submission", got)
+	}
+	if got := get("http://b.example/go", "", true); len(got) != 1 || !got[0].Form || got[0].Initiator != "http://a.example" {
+		t.Errorf("a document GET with no query was asked %+v, want a submission from http://a.example first", got)
+	}
+	done = px.expect(dest)
+	du, _ := url.Parse(dest)
+	if !px.navigated(du) {
+		t.Fatal("the expected navigation was not the adapter's")
+	}
+	px.redirected(httptest.NewRequest(http.MethodGet, dest, nil), &http.Response{StatusCode: http.StatusFound, Header: http.Header{"Location": {"/next"}}})
+	got = get("http://b.example/next", "", true)
+	done()
+	if len(got) != 1 || got[0].Form {
+		t.Errorf("the redirect of the adapter's navigation was asked %+v, want no submission", got)
 	}
 }
 
@@ -781,5 +813,60 @@ func serverClosedTab(t *testing.T, bin string) {
 		if err != nil || len(tabs) != 2 {
 			t.Fatalf("%s: tabs %+v (%v), want the two left", c.name, tabs, err)
 		}
+	}
+}
+
+// A tab the server closes and another it opens before the adapter looks again
+// leave the tab count as it was, yet the closed tab's ID addresses no page and
+// the new tab takes no old ID; a tab the adapter acts on keeps its ID when the
+// action moves it to another page.
+func serverReplacedTab(t *testing.T, bin string) {
+	_, eg := fixture(t)
+	ctx := t.Context()
+	b := open(t, newProvider(t, stubOptions(t, bin, eg)))
+	for i, u := range []string{stubmcp.SitePublic, stubmcp.SiteLogin, stubmcp.SiteCode} {
+		if i > 0 {
+			if _, err := b.Tabs(ctx, browser.TabOp{Action: browser.TabNew}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := b.Navigate(ctx, "", u); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s := b.(*session)
+	for _, c := range []struct{ tool, args string }{
+		{"browser_tabs", `{"action":"close","index":1}`},
+		{"browser_tabs", `{"action":"new"}`},
+		{"browser_navigate", `{"url":"` + stubmcp.SiteDownload + `"}`},
+	} {
+		if _, err := s.p.fleet.Call(ctx, s.name, c.tool, []byte(c.args)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if pg, err := b.Page(ctx, "t2"); !herr.Has(err, browser.ReasonUnknownTab) {
+		t.Errorf("page of the closed tab t2: %+v (%v), want unknown-tab", pg, err)
+	}
+	for id, want := range map[string]string{"t1": stubmcp.SitePublic, "t3": stubmcp.SiteCode} {
+		if pg, err := b.Page(ctx, id); err != nil || pg.URL != want {
+			t.Errorf("page of %s: %+v (%v), want %s", id, pg, err, want)
+		}
+	}
+	tabs, err := b.Tabs(ctx, browser.TabOp{Action: browser.TabList})
+	if err != nil || len(tabs) != 3 {
+		t.Fatalf("tabs %+v (%v), want three", tabs, err)
+	}
+	if id := tabs[2].ID; tabs[2].URL != stubmcp.SiteDownload || slices.Contains([]string{"t1", "t2", "t3"}, id) {
+		t.Errorf("the server's new tab is %+v, want %s under a fresh ID", tabs[2], stubmcp.SiteDownload)
+	}
+	sn, err := b.Snapshot(ctx, "t1", browser.SnapshotOptions{})
+	if err != nil || len(sn.Refs) != 2 {
+		t.Fatalf("snapshot of t1: refs %v (%v), want its two links", sn.Refs, err)
+	}
+	if err := b.Click(ctx, "t1", browser.Target{Ref: sn.Refs[1]}); err != nil {
+		t.Fatalf("click the link in t1: %v", err)
+	}
+	if pg, err := b.Page(ctx, "t1"); err != nil || pg.URL != stubmcp.SiteOther {
+		t.Errorf("page of t1 after its link: %+v (%v), want %s", pg, err, stubmcp.SiteOther)
 	}
 }

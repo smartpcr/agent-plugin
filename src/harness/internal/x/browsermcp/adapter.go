@@ -109,8 +109,9 @@ type session struct {
 	tabs   []string
 	active string
 	next   int
-	// urls is each tab's URL as last read, to recognise the tabs that remain
-	// when the server closes some itself.
+	// urls is each tab's URL as last read, to recognise the tabs in the
+	// server's listing, which names them by position only; a tab with none
+	// was never read.
 	urls   map[string]string
 	closed bool
 	lost   bool
@@ -183,12 +184,23 @@ func text(r conn.Result) string {
 // the active tab again afterwards. It reads the server's tabs first, so a tab
 // the server closed itself is unknown rather than standing for another page.
 func (s *session) on(ctx context.Context, tab string, f func(id string) error) error {
+	return s.run(ctx, tab, false, f)
+}
+
+// acting is on for a call that may change tab's page (an input): it reads the
+// server's tabs again afterwards, with tab as the one the call acted on, so
+// its new URL keeps its ID.
+func (s *session) acting(ctx context.Context, tab string, f func(id string) error) error {
+	return s.run(ctx, tab, true, f)
+}
+
+func (s *session) run(ctx context.Context, tab string, acts bool, f func(id string) error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed || s.lost {
 		return s.lostErr()
 	}
-	if err := s.sync(ctx); err != nil {
+	if err := s.sync(ctx, ""); err != nil {
 		return err
 	}
 	if tab == "" {
@@ -202,13 +214,19 @@ func (s *session) on(ctx context.Context, tab string, f func(id string) error) e
 		if _, err := s.do(ctx, s.d.selectTab(i)); err != nil {
 			return err
 		}
-		defer func() {
-			if j := slices.Index(s.tabs, s.active); j >= 0 && !s.lost {
-				_, _ = s.do(context.WithoutCancel(ctx), s.d.selectTab(j))
-			}
-		}()
 	}
-	return f(tab)
+	err := f(tab)
+	bg := context.WithoutCancel(ctx)
+	if tab != s.active {
+		if j := slices.Index(s.tabs, s.active); j >= 0 && !s.lost {
+			_, _ = s.do(bg, s.d.selectTab(j))
+		}
+	}
+	if acts && !s.lost && !s.closed {
+		// A refusal the listing's own call meets is the action's, already taken.
+		_ = s.sync(bg, tab)
+	}
+	return err
 }
 
 // look snapshots the selected tab and reads its page facts and its credential
@@ -248,54 +266,48 @@ func (s *session) seen(id, url string) {
 	s.urls[id] = url
 }
 
-// sync reads the server's tabs and reconciles the adapter's IDs with them.
-func (s *session) sync(ctx context.Context) error {
+// sync reads the server's tabs and reconciles the adapter's IDs with them, own
+// being the tab a call just acted on, if any.
+func (s *session) sync(ctx context.Context, own string) error {
 	res, err := s.do(ctx, s.d.listTabs)
 	if err != nil {
 		return err
 	}
-	s.reconcile(s.d.tabs(text(res)))
+	s.reconcile(s.d.tabs(text(res)), own)
 	return nil
 }
 
 // reconcile matches the adapter's tab IDs to the server's listing, in which
-// the servers name tabs by position only. The same number of tabs keeps each
-// ID at its position (a tab's own navigation changes its URL); more tabs are
-// ones the server opened itself (a popup, the blank tab replacing the last one
-// closed), appended with fresh IDs. Fewer tabs are ones the server closed
-// itself: the tabs left keep their IDs when their last-read URLs place them in
-// exactly one way; otherwise every tab gets a fresh ID, so no ID moves onto
-// another page, and an old one is an unknown tab. The server's current tab is
-// the active one. An empty listing is unreadable and changes nothing.
-func (s *session) reconcile(listed []browser.Tab) {
+// the servers name tabs by position only, so a tab is known by its place and
+// its last-read URL. The IDs are aligned to the listing in order, an ID
+// standing for a listed tab with the same URL, or with any URL when its URL
+// was never read (a tab just opened) or it is own, the tab the call that just
+// ended acted on (its own navigation changes its URL). The alignment that
+// pairs the most, same URLs before any, keeps its IDs when it is the only one:
+// an ID left unpaired was closed by the server itself and is unknown, and a
+// listed tab left unpaired was opened by it (a popup, the blank tab replacing
+// the last one closed) and gets a fresh ID. When two alignments tie, or a tab
+// changed its URL with no call of the adapter on it, the URLs cannot tell
+// which tab is which, so those tabs get fresh IDs rather than one moving onto
+// another page. The server's current tab is the active one. An empty listing
+// is unreadable and changes nothing.
+func (s *session) reconcile(listed []browser.Tab, own string) {
 	if len(listed) == 0 {
 		return
 	}
-	fresh := func() string {
-		id := "t" + strconv.Itoa(s.next)
-		s.next++
-		return id
-	}
-	switch {
-	case len(listed) > len(s.tabs):
-		for len(s.tabs) < len(listed) {
-			s.tabs = append(s.tabs, fresh())
-		}
-	case len(listed) < len(s.tabs):
-		kept := s.survivors(listed)
-		if kept == nil {
-			kept = make([]string, len(listed))
-			for i := range kept {
-				kept[i] = fresh()
-			}
-		}
-		s.tabs = kept
-	}
+	pair := s.align(listed, own)
+	tabs := make([]string, len(listed))
 	urls := map[string]string{}
 	for i, t := range listed {
-		urls[s.tabs[i]] = t.URL
+		if pair != nil && pair[i] != "" {
+			tabs[i] = pair[i]
+		} else {
+			tabs[i] = "t" + strconv.Itoa(s.next)
+			s.next++
+		}
+		urls[tabs[i]] = t.URL
 	}
-	s.urls = urls
+	s.tabs, s.urls = tabs, urls
 	if i := slices.IndexFunc(listed, func(t browser.Tab) bool { return t.Active }); i >= 0 {
 		s.active = s.tabs[i]
 	} else if !slices.Contains(s.tabs, s.active) {
@@ -303,37 +315,68 @@ func (s *session) reconcile(listed []browser.Tab) {
 	}
 }
 
-// survivors are the IDs of the tabs in listed when the order-kept matching of
-// listed URLs to the last-read URLs of s.tabs is unique, else nil.
-func (s *session) survivors(listed []browser.Tab) []string {
+// align is the ID each listed tab keeps under the only best order-kept pairing
+// of s.tabs with listed, "" for none, or nil when the best pairing is not the
+// only one. A pair weighs 2 for the same URL, 1 for an ID that may stand for
+// any URL (see reconcile).
+func (s *session) align(listed []browser.Tab, own string) []string {
 	n, m := len(listed), len(s.tabs)
-	known := func(j int) string { return s.urls[s.tabs[j]] }
-	// ways[i][j] counts (up to 2) the matchings of listed[i:] into s.tabs[j:].
+	weight := func(i, j int) int {
+		u, ok := s.urls[s.tabs[j]]
+		switch {
+		case ok && u != "" && u == listed[i].URL:
+			return 2
+		case !ok || u == "" || s.tabs[j] == own:
+			return 1
+		}
+		return 0
+	}
+	// best[i][j] is the weight of the best pairing of listed[i:] with s.tabs[j:]
+	// and ways[i][j] the number (up to 2) of pairings reaching it, each counted
+	// once by its first pair.
+	best := make([][]int, n+1)
 	ways := make([][]int, n+1)
-	for i := range ways {
-		ways[i] = make([]int, m+1)
+	for i := range best {
+		best[i], ways[i] = make([]int, m+1), make([]int, m+1)
 	}
-	for j := 0; j <= m; j++ {
-		ways[n][j] = 1
-	}
-	for i := n - 1; i >= 0; i-- {
-		for j := m - 1; j >= 0; j-- {
-			w := ways[i][j+1]
-			if known(j) != "" && known(j) == listed[i].URL {
-				w += ways[i+1][j+1]
+	for i := n; i >= 0; i-- {
+		for j := m; j >= 0; j-- {
+			best[i][j], ways[i][j] = 0, 1
+			for a := i; a < n; a++ {
+				for b := j; b < m; b++ {
+					w := weight(a, b)
+					if w == 0 {
+						continue
+					}
+					switch v := w + best[a+1][b+1]; {
+					case v > best[i][j]:
+						best[i][j], ways[i][j] = v, ways[a+1][b+1]
+					case v == best[i][j]:
+						ways[i][j] = min(ways[i][j]+ways[a+1][b+1], 2)
+					}
+				}
 			}
-			ways[i][j] = min(w, 2)
 		}
 	}
 	if ways[0][0] != 1 {
 		return nil
 	}
-	out := make([]string, 0, n)
-	for i, j := 0, 0; i < n; j++ {
-		if known(j) != "" && known(j) == listed[i].URL && ways[i+1][j+1] == 1 {
-			out = append(out, s.tabs[j])
-			i++
+	out := make([]string, n)
+	for i, j := 0, 0; i < n && j < m; {
+		a, b := -1, -1
+		for x := i; x < n && a < 0; x++ {
+			for y := j; y < m; y++ {
+				if w := weight(x, y); w > 0 && w+best[x+1][y+1] == best[i][j] {
+					a, b = x, y
+					break
+				}
+			}
 		}
+		if a < 0 {
+			break
+		}
+		out[a] = s.tabs[b]
+		i, j = a+1, b+1
 	}
 	return out
 }
@@ -344,7 +387,7 @@ func (s *session) Tabs(ctx context.Context, op browser.TabOp) ([]browser.Tab, er
 	if s.closed || s.lost {
 		return nil, s.lostErr()
 	}
-	if err := s.sync(ctx); err != nil {
+	if err := s.sync(ctx, ""); err != nil {
 		return nil, err
 	}
 	i := slices.Index(s.tabs, op.Tab)
@@ -381,7 +424,7 @@ func (s *session) Tabs(ctx context.Context, op browser.TabOp) ([]browser.Tab, er
 		return nil, err
 	}
 	listed := s.d.tabs(text(res))
-	s.reconcile(listed)
+	s.reconcile(listed, "")
 	out := make([]browser.Tab, len(s.tabs))
 	for k, id := range s.tabs {
 		out[k] = browser.Tab{ID: id, Active: id == s.active}
@@ -406,7 +449,7 @@ func (s *session) Navigate(ctx context.Context, tab, url string) (p browser.Page
 	if err := s.px.check(ctx, browser.DocumentRequest{URL: url}); err != nil {
 		return browser.Page{}, err
 	}
-	err = s.on(ctx, tab, func(id string) error {
+	err = s.acting(ctx, tab, func(id string) error {
 		done := s.px.expect(url)
 		_, err := s.do(ctx, s.d.navigate(url))
 		done()
@@ -483,7 +526,7 @@ func (s *session) Screenshot(ctx context.Context, tab string, o browser.ShotOpti
 
 // input runs the calls of one input on tab.
 func (s *session) input(ctx context.Context, tab string, cs ...call) error {
-	return s.on(ctx, tab, func(string) error {
+	return s.acting(ctx, tab, func(string) error {
 		for _, c := range cs {
 			if _, err := s.do(ctx, c); err != nil {
 				return err
@@ -508,7 +551,7 @@ func (s *session) Click(ctx context.Context, tab string, t browser.Target) error
 // snapshot under the same ref and URL, which the service's checks cannot see.
 // A check that fails refuses the typing.
 func (s *session) Type(ctx context.Context, tab string, t browser.Target, txt string, submit bool) error {
-	return s.on(ctx, tab, func(string) error {
+	return s.acting(ctx, tab, func(string) error {
 		if t.Ref != "" {
 			res, err := s.do(ctx, s.d.credential(t.Ref))
 			if err != nil {
