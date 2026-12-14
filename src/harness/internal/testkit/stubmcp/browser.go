@@ -19,6 +19,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp/conn"
@@ -93,9 +94,17 @@ func addBrowser(srv *conn.Server, o Options) {
 		}
 	}
 	b := &stubBrowser{client: &http.Client{Transport: tr, Timeout: 30 * time.Second}, tabs: []*pageState{blank()}}
+	var stalled atomic.Bool
 	tool := func(name string, h func(ctx context.Context, a browserArgs) (string, error)) {
 		srv.AddTool(conn.Tool{Name: name, Description: "Stub browser tool " + name + "."},
 			func(ctx context.Context, raw json.RawMessage) (conn.Result, error) {
+				if stalled.Load() {
+					<-ctx.Done()
+					return conn.Result{}, ctx.Err()
+				}
+				if name == o.StallAfter {
+					stalled.Store(true)
+				}
 				var a browserArgs
 				if len(raw) > 0 {
 					if err := json.Unmarshal(raw, &a); err != nil {

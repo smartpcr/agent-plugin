@@ -15,6 +15,7 @@
 //	--proxy-server URL   fetch every page through the proxy at URL
 //	--proxy-bypass LIST  loopback hosts skip the proxy, as in Chrome, unless LIST holds <-loopback>
 //	--ignore-https-errors  accept any certificate
+//	-stall-after TOOL    from TOOL's first call on, every later browser call hangs until cancelled
 //	--isolated, --headless, --executable-path P   accepted and ignored
 package main
 
@@ -39,6 +40,7 @@ func main() {
 	flag.StringVar(&o.Proxy, "proxy-server", "", "proxy the browser recipe fetches pages through")
 	flag.StringVar(&o.ProxyBypass, "proxy-bypass", "", "hosts fetched without the proxy; loopback is unless it holds <-loopback>")
 	flag.BoolVar(&o.IgnoreHTTPSErrors, "ignore-https-errors", false, "accept any certificate")
+	flag.StringVar(&o.StallAfter, "stall-after", "", "browser tool from whose first call on every later browser call hangs")
 	flag.Bool("isolated", false, "ignored")
 	flag.Bool("headless", false, "ignored")
 	flag.String("executable-path", "", "ignored")

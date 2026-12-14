@@ -72,6 +72,10 @@ type Options struct {
 	Proxy             string
 	ProxyBypass       string
 	IgnoreHTTPSErrors bool
+	// StallAfter, when set, names a browser tool from whose first call on every
+	// later browser tool call hangs until its context ends: a server that stops
+	// answering mid-session.
+	StallAfter string
 }
 
 // Flags renders o as the program's command-line arguments.
@@ -100,6 +104,9 @@ func (o Options) Flags() []string {
 	}
 	if o.IgnoreHTTPSErrors {
 		f = append(f, "--ignore-https-errors")
+	}
+	if o.StallAfter != "" {
+		f = append(f, "-stall-after", o.StallAfter)
 	}
 	return f
 }

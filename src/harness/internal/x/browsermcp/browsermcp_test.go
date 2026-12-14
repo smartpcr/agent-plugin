@@ -99,6 +99,7 @@ func TestStubBrowserServer(t *testing.T) {
 	t.Run("get-form-to-ungranted-origin-is-refused", func(t *testing.T) { getFormRefused(t, bin) })
 	t.Run("server-closed-tab-keeps-the-other-ids", func(t *testing.T) { serverClosedTab(t, bin) })
 	t.Run("server-replaced-tab-takes-no-old-id", func(t *testing.T) { serverReplacedTab(t, bin) })
+	t.Run("cut-off-wait-returns-at-its-deadline", func(t *testing.T) { cutOffWait(t, bin) })
 }
 
 // open opens one session's browser on the stub, closed at the test's end.
@@ -868,5 +869,48 @@ func serverReplacedTab(t *testing.T, bin string) {
 	}
 	if pg, err := b.Page(ctx, "t1"); err != nil || pg.URL != stubmcp.SiteOther {
 		t.Errorf("page of t1 after its link: %+v (%v), want %s", pg, err, stubmcp.SiteOther)
+	}
+}
+
+// A wait cut off at its deadline returns then, even when the server stops
+// answering the tab listing that follows it; what the cut-off call could not
+// do after it, selecting the active tab again, the next call does first.
+func cutOffWait(t *testing.T, bin string) {
+	_, eg := fixture(t)
+	ctx := t.Context()
+	o := stubOptions(t, bin, eg)
+	o.Config.Args = []string{"-stall-after", "browser_wait_for"}
+	o.Config.CallTimeout = 30 * time.Second
+	b := open(t, newProvider(t, o))
+	if _, err := b.Navigate(ctx, "", stubmcp.SitePublic); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	err := b.WaitFor(ctx, "", browser.Condition{Text: "never on the page", Timeout: 300 * time.Millisecond})
+	if err == nil || !strings.Contains(err.Error(), "within 300ms") {
+		t.Fatalf("wait with a stalled server: %v, want the 300ms timeout", err)
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Fatalf("the wait returned after %v, past its 300ms deadline", d)
+	}
+
+	b = open(t, newProvider(t, stubOptions(t, bin, eg)))
+	if _, err := b.Navigate(ctx, "", stubmcp.SitePublic); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.Tabs(ctx, browser.TabOp{Action: browser.TabNew}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.Navigate(ctx, "", stubmcp.SiteLogin); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.WaitFor(ctx, "t1", browser.Condition{Text: "never on the page", Timeout: 300 * time.Millisecond}); err == nil {
+		t.Fatal("wait for missing text in t1: no error")
+	}
+	if pg, err := b.Page(ctx, ""); err != nil || pg.Tab != "t2" || pg.URL != stubmcp.SiteLogin {
+		t.Errorf("active page after the cut-off wait in t1: %+v (%v), want t2 at %s", pg, err, stubmcp.SiteLogin)
+	}
+	if pg, err := b.Page(ctx, "t1"); err != nil || pg.URL != stubmcp.SitePublic {
+		t.Errorf("page of t1: %+v (%v), want %s", pg, err, stubmcp.SitePublic)
 	}
 }

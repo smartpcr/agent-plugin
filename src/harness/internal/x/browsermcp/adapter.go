@@ -112,9 +112,13 @@ type session struct {
 	// urls is each tab's URL as last read, to recognise the tabs in the
 	// server's listing, which names them by position only; a tab with none
 	// was never read.
-	urls   map[string]string
-	closed bool
-	lost   bool
+	urls map[string]string
+	// owed is the tab of an action whose tabs were not read after it, back
+	// the active tab a call left unselected, both cut off by the call's end;
+	// the next call catches up on them (refresh).
+	owed, back string
+	closed     bool
+	lost       bool
 	// stopped says the server and the proxy are confirmed stopped; pxClosed,
 	// the proxy alone.
 	stopped, pxClosed bool
@@ -194,13 +198,17 @@ func (s *session) acting(ctx context.Context, tab string, f func(id string) erro
 	return s.run(ctx, tab, true, f)
 }
 
+// run is on and acting. What follows f, selecting the active tab again and,
+// for an action, reading the tabs, runs within ctx, never past its end: a call
+// cut off at its deadline (a wait) returns then. What ctx did not leave time
+// for is owed, and the next call does it first (refresh).
 func (s *session) run(ctx context.Context, tab string, acts bool, f func(id string) error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed || s.lost {
 		return s.lostErr()
 	}
-	if err := s.sync(ctx, ""); err != nil {
+	if err := s.refresh(ctx); err != nil {
 		return err
 	}
 	if tab == "" {
@@ -216,17 +224,44 @@ func (s *session) run(ctx context.Context, tab string, acts bool, f func(id stri
 		}
 	}
 	err := f(tab)
-	bg := context.WithoutCancel(ctx)
-	if tab != s.active {
-		if j := slices.Index(s.tabs, s.active); j >= 0 && !s.lost {
-			_, _ = s.do(bg, s.d.selectTab(j))
+	if s.lost || s.closed {
+		return err
+	}
+	if tab != s.active && slices.Contains(s.tabs, s.active) {
+		s.back = s.active
+		if ctx.Err() == nil {
+			if _, serr := s.do(ctx, s.d.selectTab(slices.Index(s.tabs, s.active))); serr == nil {
+				s.back = ""
+			}
 		}
 	}
-	if acts && !s.lost && !s.closed {
+	if acts {
+		s.owed = tab
 		// A refusal the listing's own call meets is the action's, already taken.
-		_ = s.sync(bg, tab)
+		if ctx.Err() == nil && s.sync(ctx, tab) == nil {
+			s.owed = ""
+		}
 	}
 	return err
+}
+
+// refresh reads the server's tabs, as the action owed (see run) if one is,
+// then selects again the active tab a cut-off call left unselected.
+func (s *session) refresh(ctx context.Context) error {
+	if err := s.sync(ctx, s.owed); err != nil {
+		return err
+	}
+	s.owed = ""
+	back := s.back
+	s.back = ""
+	if j := slices.Index(s.tabs, back); j >= 0 && back != s.active {
+		if _, err := s.do(ctx, s.d.selectTab(j)); err != nil {
+			s.back = back
+			return err
+		}
+		s.active = back
+	}
+	return nil
 }
 
 // look snapshots the selected tab and reads its page facts and its credential
@@ -387,7 +422,7 @@ func (s *session) Tabs(ctx context.Context, op browser.TabOp) ([]browser.Tab, er
 	if s.closed || s.lost {
 		return nil, s.lostErr()
 	}
-	if err := s.sync(ctx, ""); err != nil {
+	if err := s.refresh(ctx); err != nil {
 		return nil, err
 	}
 	i := slices.Index(s.tabs, op.Tab)
