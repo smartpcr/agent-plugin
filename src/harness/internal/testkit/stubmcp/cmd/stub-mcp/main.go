@@ -2,7 +2,8 @@
 // serves the stub MCP server on its standard input and output until stdin closes.
 //
 //	-tools N        add N extra tools (tool_000 ..)
-//	-crash-from N   exit (code 3) on the N-th tool call and every later one
+//	-crash-from N   exit (code 3) on the N-th tool call and every later one,
+//	                saying so on standard error
 //	-count-file F   count tool calls in F, across restarts
 //	-tools-file F   add the tools named in F (one per line, F relative to the cwd)
 //	-computer       add the computer-use recipe (as cua-driver, every permission granted)
@@ -37,7 +38,10 @@ func main() {
 		}
 		o.Named = strings.Fields(string(b))
 	}
-	o.Crash = func() { os.Exit(3) }
+	o.Crash = func() {
+		fmt.Fprintln(os.Stderr, "stub-mcp: crashing on a tool call")
+		os.Exit(3)
+	}
 	if err := stubmcp.New(o).Serve(context.Background(), os.Stdin, os.Stdout); err != nil {
 		fmt.Fprintln(os.Stderr, "stub-mcp:", err)
 		os.Exit(1)

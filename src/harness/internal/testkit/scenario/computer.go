@@ -1,6 +1,7 @@
 package scenario
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -37,6 +38,9 @@ type ComputerUse struct {
 	done    <-chan struct{}
 	// dispatched hears each recipe tool the adapter hands to the driver.
 	dispatched chan string
+	// sent hears each tools/call request written to the driver's standard
+	// input.
+	sent chan struct{}
 }
 
 // ComputerStatus is the seam's status with the adapter's start warnings.
@@ -82,6 +86,7 @@ func startComputerUse(ctx context.Context, argv, preGranted []string, lease stri
 	r := computermcp.CuaDriver
 	c := &ComputerUse{f: fleet.New(fleet.Options{Version: "dsh-scenario"}), lease: lease}
 	c.dispatched = make(chan string, 16)
+	c.sent = make(chan struct{}, 16)
 	c.a = computermcp.New(r, computermcp.Options{Stop: c.f.Close, Dispatched: func(tool string) {
 		select {
 		case c.dispatched <- tool:
@@ -89,7 +94,15 @@ func startComputerUse(ctx context.Context, argv, preGranted []string, lease stri
 		}
 	}})
 	e := fleet.Entry{Name: r.Name, Argv: argv,
-		Launch: sandbox.Trusted("scenario: the operator's computer-use driver of service:computer-use-desktop")}
+		Launch: sandbox.Trusted("scenario: the operator's computer-use driver of service:computer-use-desktop"),
+		Sent: func(msg []byte) {
+			if bytes.Contains(msg, []byte(`"tools/call"`)) {
+				select {
+				case c.sent <- struct{}{}:
+				default:
+				}
+			}
+		}}
 	actx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	done, err := computermcp.Attach(actx, c.f, c.a, r, e)
 	if err != nil {
@@ -283,12 +296,18 @@ func (c *ComputerUse) DriverPid() int {
 }
 
 // ClickAtCancelledInFlight clicks at a point as session and cancels the click
-// once the adapter has handed it to the driver; it returns the click's error
-// and how long it took to return after the cancel. An error names a click that
-// never reached the driver within a minute.
-func (c *ComputerUse) ClickAtCancelledInFlight(ctx context.Context, session, app, window string, x, y int) (time.Duration, error) {
+// once the adapter has handed it to the driver and its tools/call request has
+// been written to the driver's standard input; it returns the click's error
+// and how long it took to return after the cancel. Every wait is bounded: an
+// error names a click that never reached the driver within a minute, a click
+// that did not return within bound of its cancel, or ctx ending first (the
+// click is then cancelled and waited for at most bound).
+func (c *ComputerUse) ClickAtCancelledInFlight(ctx context.Context, session, app, window string, x, y int, bound time.Duration) (time.Duration, error) {
 	for len(c.dispatched) > 0 {
 		<-c.dispatched
+	}
+	for len(c.sent) > 0 {
+		<-c.sent
 	}
 	cctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -297,24 +316,40 @@ func (c *ComputerUse) ClickAtCancelledInFlight(ctx context.Context, session, app
 		_, err := c.ClickAt(cctx, session, app, window, x, y)
 		done <- err
 	}()
+	// returned cancels the click and waits at most bound for it to return.
+	returned := func() (time.Duration, error) {
+		cancel()
+		at := time.Now()
+		limit := time.NewTimer(bound)
+		defer limit.Stop()
+		select {
+		case err := <-done:
+			return time.Since(at), err
+		case <-limit.C:
+			return time.Since(at), fmt.Errorf("the click did not return within %s of its cancel", bound)
+		}
+	}
 	wait := time.NewTimer(time.Minute)
 	defer wait.Stop()
+	clicked := false
 	for {
+		var sent <-chan struct{}
+		if clicked {
+			sent = c.sent
+		}
 		select {
 		case tool := <-c.dispatched:
-			if tool != "click" {
-				continue
-			}
-			cancel()
-			at := time.Now()
-			err := <-done
-			return time.Since(at), err
+			clicked = clicked || tool == "click"
+		case <-sent:
+			return returned()
 		case err := <-done:
 			return 0, fmt.Errorf("the click returned before it was cancelled in flight: %v", err)
 		case <-wait.C:
-			cancel()
-			<-done
-			return 0, errors.New("the click never reached the driver")
+			_, err := returned()
+			return 0, fmt.Errorf("the click never reached the driver (after its cancel: %v)", err)
+		case <-ctx.Done():
+			_, err := returned()
+			return 0, fmt.Errorf("%w before the click reached the driver (after its cancel: %v)", ctx.Err(), err)
 		}
 	}
 }

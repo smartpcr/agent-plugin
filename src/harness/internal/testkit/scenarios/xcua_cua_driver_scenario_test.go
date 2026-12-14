@@ -4,6 +4,7 @@ package scenarios
 
 import (
 	"fmt"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -29,7 +30,8 @@ import (
 // application is offered an application approval first. A click on a ref, a
 // click at a point, typed text, a chord and a scroll each way are delivered in
 // the background, and the probe application records each one (its window's
-// next snapshot shows it). A ref of an earlier snapshot is refused by the
+// next snapshot shows it), while the user's pointer and foreground window do
+// not change (cuaDesktopState before and after). A ref of an earlier snapshot is refused by the
 // seam, and its token by the driver itself, each as computer/stale-reference,
 // as is a ref the seam never listed. A cancelled click says the outcome is
 // unknown and to observe before retrying. Once the probe quits (cmd+q), a
@@ -48,11 +50,14 @@ import (
 // window whose accessibility text shows a line per input it receives ("clicked
 // <element>", "clicked at <x>,<y>", "typed <text>", "key <chord>", "scrolled
 // down", "scrolled up"), whose first element a click may safely press, and
-// that quits on cmd+q; and the DSH_SCENARIO_MEDIA5_* layer inputs of
-// DH-E-MEDIA-5 for the confined start.
+// that quits on cmd+q, and that is not the foreground application;
+// DSH_CUA_DESKTOP_STATE, on a desktop other than macOS, a shell command
+// printing the pointer position and the foreground window; and the
+// DSH_SCENARIO_MEDIA5_* layer inputs of DH-E-MEDIA-5 for the confined start.
 //
 //dsh:scenario DH-E-XCUA-1
 func TestCuaDriverRecipe(t *testing.T) {
+	cuaPlatform(t)
 	appID := m5Input(t, svcDesktop, "DSH_CUA_APP", "the bundle identifier of the running probe application that records its inputs")
 	// The driver starts under the default confinement as x.computer.mcp
 	// launches it in dsh; the in-process seam below is the recipe fixture.
@@ -110,6 +115,9 @@ func TestCuaDriverRecipe(t *testing.T) {
 			t.Fatalf("%s in %s: %s %v", what, appID, code, err)
 		}
 	}
+	// Background delivery: the user's pointer and foreground window are
+	// observed before the inputs and must be the same after them.
+	desktop := cuaDesktopState(t)
 	text := fmt.Sprintf("dsh-xcua-1-%d", time.Now().UnixNano())
 	code, err := c.Click(ctx, session, app.ID, win, refs[0])
 	deliver("a click on a ref", code, err)
@@ -129,6 +137,9 @@ func TestCuaDriverRecipe(t *testing.T) {
 	code, err = c.Scroll(ctx, session, app.ID, win, "", -3)
 	deliver("a scroll up", code, err)
 	recorded("a scroll up", "scrolled up")
+	if now := cuaDesktopState(t); now != desktop {
+		t.Fatalf("the inputs moved the user's pointer or foreground window:\nbefore %s\nafter  %s", desktop, now)
+	}
 
 	if other, owin := windowed(t, c, session, apps, appID); owin != "" {
 		verdict, kind, name := c.ClickPolicy(ctx, session, other.ID, owin)
@@ -149,7 +160,7 @@ func TestCuaDriverRecipe(t *testing.T) {
 	}
 	// A click cancelled once the driver has it returns within the bound,
 	// saying the input may have been delivered and to observe first.
-	took, err := c.ClickAtCancelledInFlight(ctx, session, app.ID, win, w/2, h/2)
+	took, err := c.ClickAtCancelledInFlight(ctx, session, app.ID, win, w/2, h/2, cuaCancelBound)
 	if err == nil || !strings.Contains(err.Error(), "observe before retrying") {
 		t.Fatalf("a click cancelled in flight: %v, want the outcome unknown and to observe first", err)
 	}
@@ -176,4 +187,24 @@ func TestCuaDriverRecipe(t *testing.T) {
 	}
 	// The cleanup (cuaStart) stops the driver and confirms its process tree
 	// ended; it fails the test when a driver process remains.
+}
+
+// cuaDesktopMac prints the foreground application's bundle identifier and
+// front window, then the pointer position, on macOS.
+const cuaDesktopMac = `osascript -e 'tell application "System Events"' -e 'set p to first application process whose frontmost is true' -e 'set w to ""' -e 'try' -e 'set w to name of front window of p' -e 'end try' -e 'return (bundle identifier of p) & " | " & w' -e 'end tell' && osascript -l JavaScript -e 'ObjC.import("AppKit"); var p = $.NSEvent.mouseLocation; Math.round(p.x) + "," + Math.round(p.y)'`
+
+// cuaDesktopState is the user's foreground window and pointer position as the
+// desktop reports them, read outside the driver: on macOS through osascript,
+// elsewhere through DSH_CUA_DESKTOP_STATE.
+func cuaDesktopState(t *testing.T) string {
+	t.Helper()
+	cmd := cuaDesktopMac
+	if runtime.GOOS != "darwin" {
+		cmd = m5Input(t, svcDesktop, "DSH_CUA_DESKTOP_STATE", "a shell command printing the pointer position and the foreground window")
+	}
+	out, err := shell(t, cmd)
+	if err != nil || strings.TrimSpace(out) == "" {
+		t.Fatalf("observing the pointer and foreground window (%s): %v\n%s", cmd, err, out)
+	}
+	return strings.TrimSpace(out)
 }

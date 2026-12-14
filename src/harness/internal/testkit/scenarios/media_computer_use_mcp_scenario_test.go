@@ -13,7 +13,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/launcher"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
 )
 
@@ -33,14 +32,7 @@ const svcDesktop = "computer-use-desktop"
 // when the stop is not confirmed.
 func cuaStart(t *testing.T, preGranted ...string) *scenario.ComputerUse {
 	t.Helper()
-	command := m5Input(t, svcDesktop, "DSH_CUA_DRIVER", "the computer-use MCP server's command line (the Cua Driver: cua-driver mcp)")
-	platforms := "darwin"
-	if v := strings.TrimSpace(os.Getenv("DSH_CUA_DRIVER_OS")); v != "" {
-		platforms = v
-	}
-	if !slices.Contains(strings.Split(platforms, ","), runtime.GOOS) {
-		m5End(t, "not run (macos-return-stage)", fmt.Sprintf("the driver %q runs on %s, not on this %s desktop", command, platforms, runtime.GOOS))
-	}
+	command := cuaPlatform(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
 	c, err := scenario.StartComputerUse(ctx, strings.Fields(command), preGranted)
@@ -61,6 +53,22 @@ func cuaStart(t *testing.T, preGranted ...string) *scenario.ComputerUse {
 	st := c.Status()
 	t.Logf("preflight %s: %s %s (%s); warnings %v", svcDesktop, st.Provider, st.Version, st.Reason, st.Warnings)
 	return c
+}
+
+// cuaPlatform reads the driver's command line and records a driver that only
+// runs on another operating system as `not run (macos-return-stage)`, before
+// any other input is read or anything is started.
+func cuaPlatform(t *testing.T) string {
+	t.Helper()
+	command := m5Input(t, svcDesktop, "DSH_CUA_DRIVER", "the computer-use MCP server's command line (the Cua Driver: cua-driver mcp)")
+	platforms := "darwin"
+	if v := strings.TrimSpace(os.Getenv("DSH_CUA_DRIVER_OS")); v != "" {
+		platforms = v
+	}
+	if !slices.Contains(strings.Split(platforms, ","), runtime.GOOS) {
+		m5End(t, "not run (macos-return-stage)", fmt.Sprintf("the driver %q runs on %s, not on this %s desktop", command, platforms, runtime.GOOS))
+	}
+	return command
 }
 
 // cuaCancelBound bounds how long a computer call cancelled in flight may take
@@ -108,12 +116,13 @@ func windowed(t *testing.T, c *scenario.ComputerUse, session string, apps []scen
 // is not pre-granted is found; a click there is offered an application
 // approval naming the driver and the application before anything reaches the
 // driver; the first session's access holds the desktop lease, a second
-// session's access is computer/busy; a second process, with its own driver and
-// seam on the user's desktop lease file, is computer/busy too, and takes the
-// desktop once the first session's turn ends. Then the same steps run through
-// the dsh binary, which starts the driver under its own sandbox policy and
-// answers every call through the tool pipeline and the owner answerer
-// (media5ThroughDsh). Cleanup:
+// session's access is computer/busy and gets it once the first's turn ends.
+// Then the same steps run through the dsh binary, which starts the
+// driver under its own sandbox policy and answers every call through the tool
+// pipeline and the owner answerer, a second dsh process's computer call is
+// computer/busy during the first's turn and delivered once it ends, and a
+// session grant from the web client is used and revoked (media5ThroughDsh,
+// media5Grants). Cleanup:
 // the slot is released, the driver stopped and its stop confirmed, even when
 // the scenario fails.
 //
@@ -123,6 +132,7 @@ func windowed(t *testing.T, c *scenario.ComputerUse, session string, apps []scen
 //
 //dsh:scenario DH-E-MEDIA-5
 func TestComputerUseMCPOnDesktop(t *testing.T) {
+	cuaPlatform(t)
 	c := cuaStart(t)
 	ctx := t.Context()
 	if miss := c.RecipeMissing(); miss != "" {
@@ -153,93 +163,10 @@ func TestComputerUseMCPOnDesktop(t *testing.T) {
 	if got := c.Acquire(ctx, "media5-b"); got != "computer/busy" {
 		t.Fatalf("a second session's access to the leased desktop: %q, want computer/busy", got)
 	}
-	// A second process, with its own driver, contends for the desktop lease
-	// file: busy while this session's turn holds it, granted once it ends.
-	goFile := filepath.Join(t.TempDir(), "turn-ended")
-	h := launcher.Spawn(t, launcher.Program{Argv: []string{os.Args[0]}, Env: []string{cuaLeaseEnv + "=" + goFile}})
-	first := awaitLine(t, h, "first ")
-	if first != `"computer/busy"` {
-		t.Fatalf("a second process's access to the leased desktop: %s, want computer/busy\n%s", first, h.Stderr.String())
-	}
 	c.EndTurn("media5-a")
-	if err := os.WriteFile(goFile, nil, 0o600); err != nil {
-		t.Fatal(err)
+	if got := c.Acquire(ctx, "media5-b"); got != "" {
+		t.Fatalf("the second session after the first one's turn ended: %q, want the desktop", got)
 	}
-	if after := awaitLine(t, h, "after "); after != `""` {
-		t.Fatalf("the second process after the first turn ended: %s, want the desktop\n%s", after, h.Stderr.String())
-	}
-	if !h.Await(time.Minute) || strings.Contains(h.Stdout.String(), "error ") {
-		t.Fatalf("the second process did not end cleanly:\n%s\n%s", h.Stdout.String(), h.Stderr.String())
-	}
+	c.EndTurn("media5-b")
 	media5ThroughDsh(t)
-}
-
-// cuaLeaseEnv names, in a re-exec of this binary, the file whose creation ends
-// the first process's turn: the re-exec is the second dsh process of
-// DH-E-MEDIA-5 (holdDesktop).
-const cuaLeaseEnv = "DSH_SCENARIO_CUA_LEASE_TURN_ENDED"
-
-func init() {
-	if goFile := os.Getenv(cuaLeaseEnv); goFile != "" {
-		helperRole = func() int { return holdDesktop(goFile) }
-	}
-}
-
-// holdDesktop starts its own driver and seam on the user's desktop lease file,
-// prints the reason code of taking the desktop ("first"), waits for goFile, and
-// prints the code of taking it again ("after"); a failure prints "error".
-func holdDesktop(goFile string) (code int) {
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
-	defer cancel()
-	c, err := scenario.StartComputerUse(ctx, strings.Fields(os.Getenv("DSH_CUA_DRIVER")), nil)
-	if err != nil {
-		fmt.Println("error", err)
-		return 1
-	}
-	defer func() {
-		if err := c.Close(); err != nil {
-			fmt.Println("error", err)
-			code = 1
-		}
-	}()
-	fmt.Printf("first %q\n", c.Acquire(ctx, "media5-other"))
-	for {
-		if _, err := os.Stat(goFile); err == nil {
-			break
-		}
-		select {
-		case <-ctx.Done():
-			fmt.Println("error", ctx.Err())
-			return 1
-		case <-time.After(100 * time.Millisecond):
-		}
-	}
-	fmt.Printf("after %q\n", c.Acquire(ctx, "media5-other"))
-	return 0
-}
-
-// awaitLine waits for h to print a line starting with prefix and returns the
-// rest of it.
-func awaitLine(t *testing.T, h *launcher.Host, prefix string) string {
-	t.Helper()
-	deadline := time.After(2 * time.Minute)
-	for {
-		for _, l := range strings.Split(h.Stdout.String(), "\n") {
-			if rest, ok := strings.CutPrefix(strings.TrimSpace(l), prefix); ok {
-				return rest
-			}
-			if strings.HasPrefix(l, "error ") {
-				t.Fatalf("the second process: %s\n%s", l, h.Stderr.String())
-			}
-		}
-		select {
-		case <-deadline:
-			t.Fatalf("the second process printed no %q line:\n%s\n%s", prefix, h.Stdout.String(), h.Stderr.String())
-		case <-h.Process.Exited():
-			if !strings.Contains(h.Stdout.String(), prefix) {
-				t.Fatalf("the second process ended without a %q line:\n%s\n%s", prefix, h.Stdout.String(), h.Stderr.String())
-			}
-		case <-time.After(100 * time.Millisecond):
-		}
-	}
 }

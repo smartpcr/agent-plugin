@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -35,13 +36,21 @@ type media5Host struct {
 	mu      sync.Mutex
 	asked   []protocol.ApprovalRequest
 	answers []string
+	// held is signalled when an approval answered by media5Held arrives;
+	// that answer waits for release.
+	held    chan struct{}
+	release chan struct{}
 }
+
+// media5Held queued before an outcome holds that approval's answer until
+// release is closed: the turn stays open, holding the desktop lease.
+const media5Held = "held:"
 
 // startMedia5Host starts the dsh binary bin on a layer from layerT whose
 // {driver} is driver, with a session on route and model.
 func startMedia5Host(t *testing.T, bin, layerT, driver, route, model string) *media5Host {
 	t.Helper()
-	d := &media5Host{m: startScriptedModel(t)}
+	d := &media5Host{m: startScriptedModel(t), held: make(chan struct{}, 1), release: make(chan struct{})}
 	layer := writeLayer(t, expand(layerT, map[string]string{"endpoint": d.m.URL, "driver": filepath.ToSlash(driver)}))
 	d.h = startSDKWith(t, bin, nil, []string{"--layer", layer}, sdkOptions{Approve: d.approve})
 	d.session = d.h.create(t, &protocol.ModelRoute{Provider: route, Model: model})
@@ -53,11 +62,20 @@ func startMedia5Host(t *testing.T, bin, layerT, driver, route, model string) *me
 // when none is queued.
 func (d *media5Host) approve(r protocol.ApprovalRequest) protocol.ApprovalResult {
 	d.mu.Lock()
-	defer d.mu.Unlock()
 	d.asked = append(d.asked, r)
 	out := "rejected"
 	if len(d.answers) > 0 {
 		out, d.answers = d.answers[0], d.answers[1:]
+	}
+	d.mu.Unlock()
+	if rest, ok := strings.CutPrefix(out, media5Held); ok {
+		d.held <- struct{}{}
+		select {
+		case <-d.release:
+			out = rest
+		case <-time.After(5 * time.Minute):
+			out = "cancelled"
+		}
 	}
 	return protocol.ApprovalResult{Outcome: out}
 }
@@ -73,8 +91,21 @@ func (d *media5Host) answer(outcomes ...string) {
 // call as the session log records it: every call has exactly one result.
 func (d *media5Host) turn(t *testing.T, step string, calls ...scriptedCall) []media5Call {
 	t.Helper()
+	return d.finish(t, step, len(calls), d.start(t, step, calls...))
+}
+
+// start queues a turn's calls and prompts it without waiting for its run.
+func (d *media5Host) start(t *testing.T, step string, calls ...scriptedCall) protocol.SessionPromptResult {
+	t.Helper()
 	d.m.script(calls...)
-	run := d.h.awaitRun(t, d.session, d.h.prompt(t, d.session, step), 5*time.Minute)
+	return d.h.prompt(t, d.session, step)
+}
+
+// finish waits for the run of a turn start began with n calls and returns its
+// calls as turn does.
+func (d *media5Host) finish(t *testing.T, step string, n int, receipt protocol.SessionPromptResult) []media5Call {
+	t.Helper()
+	run := d.h.awaitRun(t, d.session, receipt, 5*time.Minute)
 	evs := inRun(d.h.history(t, d.session), run.FirstSeq, run.LastSeq)
 	var order []string
 	byID := map[string]*media5Call{}
@@ -99,8 +130,8 @@ func (d *media5Host) turn(t *testing.T, step string, calls ...scriptedCall) []me
 		}
 		c.Error, c.Text = p.IsError, media5Text(e.Data)
 	}
-	if len(order) != len(calls) {
-		t.Fatalf("(%s) the session log holds %d calls, want the model's %d\nstderr:\n%s", step, len(order), len(calls), d.h.Stderr.String())
+	if len(order) != n {
+		t.Fatalf("(%s) the session log holds %d calls, want the model's %d\nstderr:\n%s", step, len(order), n, d.h.Stderr.String())
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -193,14 +224,15 @@ func cuaDshInputs(t *testing.T) cuaDsh {
 // startCuaConfined starts dsh with x.computer.mcp over the driver, which dsh
 // launches under the sandbox policy it resolves for it (the default
 // confinement: the layer sets none), and returns the host and its
-// computer_list_apps listing; a driver that does not start confined fails the
-// test (area X4 §10's open question).
+// computer_list_apps listing; a driver that does not start confined is the
+// obtained service failing its TEC-3 preflight, recorded `fail (preflight:
+// computer-use-desktop)` (area X4 §10's open question).
 func startCuaConfined(t *testing.T, in cuaDsh) (*media5Host, string) {
 	t.Helper()
 	d := startMedia5Host(t, in.bin, in.layer, in.driver, in.route, in.model)
 	r := d.turn(t, "listing", media5Do("computer_list_apps", map[string]any{}))
 	if r[0].Error {
-		t.Fatalf("x.computer.mcp did not start the driver under dsh's default confinement: %s\nstderr:\n%s", r[0].Text, d.h.Stderr.String())
+		m5Preflight(t, svcDesktop, fmt.Errorf("x.computer.mcp did not start the driver under dsh's default confinement: %s; dsh stderr: %s", strings.TrimSpace(r[0].Text), d.h.Stderr.String()))
 	}
 	return d, r[0].Text
 }
@@ -224,6 +256,13 @@ func media5Do(name string, args map[string]any) scriptedCall {
 //   - the terminal's windows and a snapshot of it are refused before any prompt;
 //   - a click on a snapshot ref and typed text, each allowed once, reach the
 //     application, whose next snapshot records both;
+//   - a second dsh process on the same user calls computer_list_apps while
+//     the first's turn holds the desktop (its approval is held open): the
+//     call is computer/busy; once that turn ends, the same call is delivered
+//     (media5Contention);
+//   - a screenshot of the window, allowed once, is the session's only image
+//     attachment, and it is the window's, not the whole screen's
+//     (media5WindowImagesOnly);
 //   - an SDK answer grants one call only (protocol.ApprovalResult never makes a
 //     session grant), so after each grant the next call asks again.
 //
@@ -234,7 +273,8 @@ func media5Do(name string, args map[string]any) scriptedCall {
 // with a scenario-local key and stacks x.computermcp (disabled: false) with
 // {driver} and the arguments of DSH_CUA_DRIVER as its command, asking before
 // every computer_* call other than the listing; DSH_SCENARIO_MEDIA5_MODEL a
-// model of that route.
+// model of that route that accepts image input; the test application's
+// window must not have the screen's proportions.
 func media5ThroughDsh(t *testing.T) {
 	appID := m5Input(t, svcDesktop, "DSH_CUA_APP", "the bundle identifier of the running test application that records its clicks and text")
 	in := cuaDshInputs(t)
@@ -248,6 +288,7 @@ func media5ThroughDsh(t *testing.T) {
 	if app == "" || term == "" {
 		t.Fatalf("the listing lacks %s or a terminal:\n%s", appID, listing)
 	}
+	media5Contention(t, in, d, app)
 	var r []media5Call
 	// Listing an application's windows asks for its grant, as every
 	// computer_* call but the application listing does (computer.Policy).
@@ -294,5 +335,129 @@ func media5ThroughDsh(t *testing.T) {
 	}
 	if !strings.Contains(r[2].Text, "clicked ") || !strings.Contains(r[2].Text, "typed "+text) {
 		t.Fatalf("%s did not record the click and the text:\n%s", appID, r[2].Text)
+	}
+	d.answer("allowed-once")
+	r = d.turn(t, "screenshot", media5Do("computer_screenshot", at))
+	if r[0].Error || r[0].Asked != 1 {
+		t.Fatalf("the screenshot allowed once: %+v", r[0])
+	}
+	media5WindowImagesOnly(t, d, win, app)
+}
+
+// media5WindowImagesOnly checks the session's attachments: every image any
+// event of the session names is a computer_screenshot result of window win of
+// app, at least one exists, and none has the screen's proportions, so no
+// whole-screen image was kept.
+func media5WindowImagesOnly(t *testing.T, d *media5Host, win, app string) {
+	t.Helper()
+	sw, sh := cuaScreenSize(t)
+	shot := regexp.MustCompile(`^Screenshot of window (.+) of (.+) \((\d+)x(\d+)\)`)
+	images := 0
+	for _, e := range d.h.history(t, d.session) {
+		var v any
+		_ = json.Unmarshal(e.Data, &v)
+		n := media5ImageRefs(v)
+		if n == 0 {
+			continue
+		}
+		images += n
+		m := shot.FindStringSubmatch(strings.TrimSpace(media5Text(e.Data)))
+		if e.Type != "tool/result" || m == nil || m[1] != win || m[2] != app {
+			t.Fatalf("an image in the session that is not a screenshot of window %s of %s: %s %s", win, app, e.Type, e.Data)
+		}
+		var w, h float64
+		fmt.Sscan(m[3], &w)
+		fmt.Sscan(m[4], &h)
+		if h == 0 || sh == 0 || abs(w/h-sw/sh) < 0.02 {
+			t.Fatalf("a %vx%v image has the %vx%v screen's proportions: a whole-screen capture? %s", w, h, sw, sh, e.Data)
+		}
+	}
+	if images == 0 {
+		t.Fatal("the screenshot left no image attachment in the session")
+	}
+}
+
+func abs(f float64) float64 {
+	if f < 0 {
+		return -f
+	}
+	return f
+}
+
+// media5ImageRefs counts the image parts ({media_type: image/*, ref}) in v.
+func media5ImageRefs(v any) int {
+	n := 0
+	switch v := v.(type) {
+	case []any:
+		for _, e := range v {
+			n += media5ImageRefs(e)
+		}
+	case map[string]any:
+		mt, _ := v["media_type"].(string)
+		if _, ok := v["ref"].(string); ok && strings.HasPrefix(mt, "image/") {
+			n++
+		}
+		for _, e := range v {
+			n += media5ImageRefs(e)
+		}
+	}
+	return n
+}
+
+// cuaScreenSize is the desktop's size in points: on macOS the Finder's desktop
+// bounds, elsewhere DSH_CUA_SCREEN_SIZE ("<width>x<height>").
+func cuaScreenSize(t *testing.T) (w, h float64) {
+	t.Helper()
+	var x0, y0 float64
+	if runtime.GOOS == "darwin" {
+		out, err := shell(t, `osascript -e 'tell application "Finder" to get bounds of window of desktop'`)
+		if _, serr := fmt.Sscanf(strings.TrimSpace(out), "%g, %g, %g, %g", &x0, &y0, &w, &h); err != nil || serr != nil {
+			t.Fatalf("the desktop's bounds: %v %v\n%s", err, serr, out)
+		}
+		return w - x0, h - y0
+	}
+	size := m5Input(t, svcDesktop, "DSH_CUA_SCREEN_SIZE", "the desktop's size as <width>x<height>")
+	if _, err := fmt.Sscanf(size, "%gx%g", &w, &h); err != nil {
+		t.Fatalf("DSH_CUA_SCREEN_SIZE %q: %v", size, err)
+	}
+	return w, h
+}
+
+// media5Contention is DH-E-MEDIA-5's second dsh process: d's turn takes the
+// desktop lease with computer_list_apps and stays open on the approval of
+// computer_list_windows on app, which is held; meanwhile a second dsh host,
+// with its own x.computer.mcp driver on the user's desktop lease file, calls
+// computer_list_apps through its tool pipeline and gets computer/busy. The
+// approval is then allowed, d's turn ends (its turn/end releases the lease),
+// and the second host's next computer_list_apps is delivered.
+func media5Contention(t *testing.T, in cuaDsh, d *media5Host, app string) {
+	t.Helper()
+	other, _ := startCuaConfined(t, in)
+	var once sync.Once
+	release := func() { once.Do(func() { close(d.release) }) }
+	t.Cleanup(release)
+	d.answer(media5Held + "allowed-once")
+	receipt := d.start(t, "holding the desktop",
+		media5Do("computer_list_apps", map[string]any{}),
+		media5Do("computer_list_windows", map[string]any{"app": app}))
+	select {
+	case <-d.held:
+	case <-time.After(3 * time.Minute):
+		t.Fatalf("the first dsh's turn never asked for computer_list_windows\nstderr:\n%s", d.h.Stderr.String())
+	}
+	busy := other.turn(t, "during the first's turn", media5Do("computer_list_apps", map[string]any{}))
+	if !busy[0].Error || !strings.Contains(busy[0].Text, "computer/busy") {
+		t.Fatalf("a second dsh's computer call during the first's turn: %+v, want computer/busy", busy[0])
+	}
+	release()
+	held := d.finish(t, "holding the desktop", 2, receipt)
+	for _, c := range held {
+		if c.Error {
+			t.Fatalf("the first dsh's %s while holding the desktop: %+v", c.Name, c)
+		}
+	}
+	after := other.turn(t, "after the first's turn", media5Do("computer_list_apps", map[string]any{}))
+	if after[0].Error {
+		t.Fatalf("a second dsh's computer call after the first's turn ended: %+v, want delivered", after[0])
 	}
 }
