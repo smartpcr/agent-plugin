@@ -74,8 +74,10 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   merged PR head with `git`, and derive its final evidence commit E from the lane records its squash adds.
   They run `GOWORK=off go -C tools/harness-trace test ./...` and the `allevents` package on E in a
   temporary worktree, so give the suite `-timeout 30m`. Then they read the PR's *Stage 2.4 lane proof
-  (P-72)* block with `gh pr view` and check the commits after E and each lane's latest complete run of E
-  against P-57 and P-71 (5). Until Stage 2.7 merges, both scenarios fail at its fetch step. Each scenario
+  (P-72)* block with `gh pr view` and check the commits after E against P-57 and P-71 (5). Each lane's
+  runs of E (a WSL run is its gate and rehearsal records) are judged by P-33 and P-45: an unsealed or
+  unpaired run is interrupted, every complete run must name E with a clean tree, and a failed latest run
+  stands only when its records meet P-45 (2) (a) to (e). Until Stage 2.7 merges, both scenarios fail at its fetch step. Each scenario
   passes only when its trace names every feature step in order, each `-> done.`.
 - `testdata/` holds the suites' fixtures.
 

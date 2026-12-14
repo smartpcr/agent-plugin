@@ -237,7 +237,9 @@ type vsrState struct {
 	events      vsrRun
 	block       string
 	after       []string
-	runs        map[string]*vsrRec
+	runs        map[string][]*vsrLaneRun
+	body        string
+	diff        []string
 }
 
 type vsrRun struct {
@@ -1302,14 +1304,16 @@ func (s *vsrState) blockRead(name string) error {
 			break
 		}
 	}
+	s.body = strings.Join(lines, "\n")
 	s.block = strings.Join(lines[start:end], "\n")
 	fmt.Printf("    | PR #%d: the %q block has %d lines\n", s.proof, name, end-start)
 	return nil
 }
 
-// vsrRec is one gate record's parsed header and trailer.
+// vsrRec is one lane record's parsed header and trailer.
 type vsrRec struct {
 	name, commit, tree string
+	command, started   string
 	exit               int
 	hasExit, ended     bool
 	trailer, sum       string
@@ -1326,13 +1330,16 @@ func vsrParseRec(name string, data []byte) *vsrRec {
 		body = body[:i+1]
 	}
 	r.lines = strings.Split(strings.ReplaceAll(string(body), "\r\n", "\n"), "\n")
+	first := func(dst *string, l, prefix string) {
+		if v, ok := strings.CutPrefix(l, prefix); ok && *dst == "" {
+			*dst = strings.TrimSpace(v)
+		}
+	}
 	for _, l := range r.lines {
-		if v, ok := strings.CutPrefix(l, "commit: "); ok && r.commit == "" {
-			r.commit = strings.TrimSpace(v)
-		}
-		if v, ok := strings.CutPrefix(l, "tree: "); ok && r.tree == "" {
-			r.tree = strings.TrimSpace(v)
-		}
+		first(&r.commit, l, "commit: ")
+		first(&r.tree, l, "tree: ")
+		first(&r.command, l, "command: ")
+		first(&r.started, l, "started: ")
 		if l == "--- end of output ---" {
 			r.ended = true
 		}
@@ -1345,39 +1352,249 @@ func vsrParseRec(name string, data []byte) *vsrRec {
 	return r
 }
 
-// complete is a run that ended: its output closed and its exit recorded.
-func (r *vsrRec) complete() bool { return r.ended && r.hasExit }
+// sealed is a sha256 trailer that hashes every byte before it.
+func (r *vsrRec) sealed() bool { return r.trailer != "" && r.trailer == r.sum }
 
-// proven is the record's own proof: E's full hash, a clean tree, every gate
-// passed, exit 0 and a sealed trailer.
-func (r *vsrRec) proven(e string) error {
+// output is the gate record's "--- output ---" section.
+func (r *vsrRec) output() []string {
+	i := slices.Index(r.lines, "--- output ---")
+	j := slices.Index(r.lines, "--- end of output ---")
+	if i < 0 || j < i {
+		return nil
+	}
+	return r.lines[i+1 : j]
+}
+
+// vsrRehearse names wsl.sh's rehearsal record (P-33 terms).
+var vsrRehearse = regexp.MustCompile(`^wsl-([0-9a-f]{7})-(\d{8}T\d{4}Z)-rehearse\.txt$`)
+
+// vsrLaneRun is one lane script invocation on E (P-33 terms): win.ps1's gate
+// record, or wsl.sh's gate record and the rehearsal record of the same stamp.
+type vsrLaneRun struct {
+	lane, stamp    string
+	gate, rehearse *vsrRec
+}
+
+func (r *vsrLaneRun) label() string {
+	if r.gate != nil {
+		return r.gate.name
+	}
+	return r.rehearse.name
+}
+
+func (r *vsrLaneRun) started() string {
+	if r.gate != nil && r.gate.started != "" {
+		return r.gate.started
+	}
+	return r.stamp
+}
+
+// interrupted is why the run is not complete under P-33, "" when it is: every
+// file of the run exists and is sealed, and each holds its exit line.
+func (r *vsrLaneRun) interrupted() string {
 	switch {
-	case r.commit != e:
-		return fmt.Errorf("%s names the commit %q, not E %s", r.name, r.commit, e)
-	case !strings.HasPrefix(r.tree, "clean"):
-		return fmt.Errorf("%s has the tree line %q, not clean", r.name, r.tree)
-	case r.exit != 0:
-		return fmt.Errorf("%s exited %d", r.name, r.exit)
-	case r.trailer == "" || r.trailer != r.sum:
-		return fmt.Errorf("%s: sha256 trailer %q, the preceding bytes hash to %s", r.name, r.trailer, r.sum)
+	case r.gate == nil:
+		return "no gate record"
+	case !r.gate.ended || !r.gate.hasExit:
+		return r.gate.name + " has no end of output or exit line"
+	case !r.gate.sealed():
+		return r.gate.name + " has no sha256 trailer over its bytes"
+	case r.lane != "wsl":
+		return ""
+	case r.rehearse == nil:
+		return "the rehearsal record of " + r.gate.name + " is missing"
+	case !r.rehearse.hasExit || !r.rehearse.sealed():
+		return r.rehearse.name + " has no exit line or no sha256 trailer over its bytes"
 	}
-	passed := false
-	for _, l := range r.lines {
-		if strings.HasPrefix(l, "harness-gate: FAILED") || strings.HasPrefix(l, "harness-gate: FAIL ") {
-			return fmt.Errorf("%s: %q", r.name, l)
-		}
-		if strings.HasPrefix(l, "harness-gate: PASSED all ") {
-			passed = true
+	return ""
+}
+
+// identity is what no acceptance waives: every file names E's full hash and
+// the gate record's tree is clean.
+func (r *vsrLaneRun) identity(e string) error {
+	for _, f := range []*vsrRec{r.gate, r.rehearse} {
+		if f != nil && f.commit != e {
+			return fmt.Errorf("%s names the commit %q, not E %s", f.name, f.commit, e)
 		}
 	}
-	if !passed {
-		return fmt.Errorf("%s has no \"harness-gate: PASSED all\" line", r.name)
+	if r.gate.tree != "clean" && !strings.HasPrefix(r.gate.tree, "clean (") {
+		return fmt.Errorf("%s has the tree line %q, not clean", r.gate.name, r.gate.tree)
 	}
 	return nil
 }
 
+// passed is a gate exit 0 with every gate passed and, for wsl.sh, a
+// rehearsal exit 0.
+func (r *vsrLaneRun) passed() error {
+	if r.gate.exit != 0 {
+		return fmt.Errorf("%s exited %d", r.gate.name, r.gate.exit)
+	}
+	ok := false
+	for _, l := range r.gate.output() {
+		if strings.HasPrefix(l, "harness-gate: FAILED") || strings.HasPrefix(l, "harness-gate: FAIL ") {
+			return fmt.Errorf("%s: %q", r.gate.name, l)
+		}
+		ok = ok || strings.HasPrefix(l, "harness-gate: PASSED all ")
+	}
+	if !ok {
+		return fmt.Errorf("%s has no \"harness-gate: PASSED all\" line", r.gate.name)
+	}
+	if r.rehearse != nil && r.rehearse.exit != 0 {
+		return fmt.Errorf("%s exited %d", r.rehearse.name, r.rehearse.exit)
+	}
+	return nil
+}
+
+var (
+	vsrPkgFail   = regexp.MustCompile(`^FAIL\t(\S+)\t\S+$`)
+	vsrBuildFail = regexp.MustCompile(`^FAIL\t\S+ \[(build|setup) failed\]`)
+	vsrTestFail  = regexp.MustCompile(`^\s*--- FAIL: (\S+)`)
+)
+
+// vsrFailure is one package result of the test gate and the top-level tests
+// that failed in it (P-33 (2) (ii), (iii)).
+type vsrFailure struct {
+	dir   string
+	tests []string
+}
+
+func (r *vsrLaneRun) testFailures() ([]vsrFailure, error) {
+	var out []vsrFailure
+	var pending []string
+	panics := 0
+	for _, l := range r.gate.output() {
+		switch {
+		case vsrBuildFail.MatchString(l):
+			return nil, fmt.Errorf("%s: %q is a build or setup failure", r.gate.name, l)
+		case strings.HasPrefix(l, "panic: test timed out"):
+			return nil, fmt.Errorf("%s: %q is a package timeout (P-44)", r.gate.name, l)
+		case strings.HasPrefix(l, "panic:"):
+			panics++
+		}
+		if m := vsrTestFail.FindStringSubmatch(l); m != nil {
+			if t, _, _ := strings.Cut(m[1], "/"); !slices.Contains(pending, t) {
+				pending = append(pending, t)
+			}
+		}
+		if m := vsrPkgFail.FindStringSubmatch(l); m != nil {
+			dir, ok := strings.CutPrefix(m[1], "github.com/smartpcr/agent-plugin/")
+			if !ok {
+				return nil, fmt.Errorf("%s: %q is no package of this repository", r.gate.name, l)
+			}
+			out = append(out, vsrFailure{dir: dir, tests: pending})
+			pending, panics = nil, 0
+		}
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("%s holds no FAIL<TAB><package><TAB><time> package result", r.gate.name)
+	}
+	if len(pending) > 0 || panics > 0 {
+		return nil, fmt.Errorf("%s: the failures %q and %d panics belong to no package result", r.gate.name, pending, panics)
+	}
+	return out, nil
+}
+
+// diffPaths is git diff --name-only $(git merge-base origin/main E) E.
+func (s *vsrState) diffPaths() ([]string, error) {
+	if s.diff != nil {
+		return s.diff, nil
+	}
+	mb, err := vsrGit(vsrSuite.repo, "merge-base", s.main, s.fec)
+	if err != nil {
+		return nil, err
+	}
+	out, err := vsrGit(vsrSuite.repo, "diff", "--name-only", strings.TrimSpace(mb), s.fec)
+	if err != nil {
+		return nil, err
+	}
+	s.diff = append([]string{}, strings.Fields(out)...)
+	return s.diff, nil
+}
+
+// p33Eligible is P-33 (2) (i) to (iii): only the test gate failed, wsl.sh's
+// rehearsal exited 0, and every failed package directly holds no path of E's
+// diff (its .go files and its testdata/).
+func (s *vsrState) p33Eligible(r *vsrLaneRun) ([]vsrFailure, error) {
+	out := r.gate.output()
+	if len(out) == 0 || out[len(out)-1] != "harness-gate: FAILED at gate test" {
+		return nil, fmt.Errorf("%s does not end \"harness-gate: FAILED at gate test\"", r.gate.name)
+	}
+	if r.rehearse != nil && r.rehearse.exit != 0 {
+		return nil, fmt.Errorf("%s exited %d", r.rehearse.name, r.rehearse.exit)
+	}
+	fs, err := r.testFailures()
+	if err != nil {
+		return nil, err
+	}
+	diff, err := s.diffPaths()
+	if err != nil {
+		return nil, err
+	}
+	for _, f := range fs {
+		for _, p := range diff {
+			if path.Dir(p) == f.dir || strings.HasPrefix(p, f.dir+"/testdata/") {
+				return nil, fmt.Errorf("%s: the failed package %s holds %s of E's diff", r.gate.name, f.dir, p)
+			}
+		}
+	}
+	return fs, nil
+}
+
+// p45Accepted is P-45 (2) (a) to (e) for a failed complete run of E, with the
+// block naming it under P-45 and the command of (d) for each failed test.
+func (s *vsrState) p45Accepted(r *vsrLaneRun) error {
+	out := r.gate.output()
+	if !strings.Contains(r.gate.command, " --keep-going ") {
+		return fmt.Errorf("%s ran without --keep-going (P-45 (5))", r.gate.name)
+	}
+	if len(out) < 2 || out[len(out)-2] != "harness-gate: --keep-going: ran 14 of 14 gates, failed 1: test" {
+		return fmt.Errorf("%s does not show the test gate as the only failed gate of 14 (P-45 (2) (a))", r.gate.name)
+	}
+	fs, err := s.p33Eligible(r)
+	if err != nil {
+		return err
+	}
+	if !s.blockLine(r.gate.name, "P-45") {
+		return fmt.Errorf("the block names no P-45 acceptance of %s", r.gate.name)
+	}
+	for _, f := range fs {
+		for _, t := range f.tests {
+			rel := f.dir
+			for _, mod := range []string{"src/harness/", "src/go/", "src/sdk/", "tools/harness-gate/", "tools/harness-trace/"} {
+				rel = strings.TrimPrefix(rel, mod)
+			}
+			if !strings.Contains(s.block, "-count=3 -run '^"+t+"$' ./"+rel) {
+				return fmt.Errorf("the block shows no three-of-three run alone of %s in %s (P-45 (2) (d))", t, f.dir)
+			}
+			n := 0
+			for _, lane := range []string{"win", "wsl"} {
+				for _, o := range s.runs[lane] {
+					if o.interrupted() != "" {
+						continue
+					}
+					ofs, _ := o.testFailures()
+					if slices.ContainsFunc(ofs, func(x vsrFailure) bool { return slices.Contains(x.tests, t) }) {
+						n++
+					}
+				}
+			}
+			if n >= 3 {
+				return fmt.Errorf("%s failed in %d complete runs of E (P-45 (2) (e))", t, n)
+			}
+		}
+	}
+	return nil
+}
+
+// blockLine is a line of the block naming both texts.
+func (s *vsrState) blockLine(a, b string) bool {
+	return slices.ContainsFunc(strings.Split(s.block, "\n"), func(l string) bool {
+		return strings.Contains(l, a) && strings.Contains(l, b)
+	})
+}
+
 // afterAndRuns reads the commits after E on the proof PR's first-parent chain
-// and, per lane, the newest complete gate record of E at the PR head.
+// and every lane run of E the PR head holds, in runs/ and runs/interrupted/.
 func (s *vsrState) afterAndRuns() error {
 	fp, err := vsrGit(vsrSuite.repo, "rev-list", "--first-parent", s.proofHead)
 	if err != nil {
@@ -1393,23 +1610,109 @@ func (s *vsrState) afterAndRuns() error {
 	if err != nil {
 		return err
 	}
-	s.runs = map[string]*vsrRec{}
-	stamps := map[string]string{}
+	byKey := map[string]*vsrLaneRun{}
 	for _, p := range strings.Fields(ls) {
-		m := vsrGate.FindStringSubmatch(path.Base(p))
-		if path.Dir(p) != vsrRuns || m == nil || m[2] != s.fec[:7] {
+		if d := path.Dir(p); d != vsrRuns && d != vsrRuns+"/interrupted" {
+			continue
+		}
+		var lane, sha7, stamp string
+		rehearse := false
+		if m := vsrGate.FindStringSubmatch(path.Base(p)); m != nil {
+			lane, sha7, stamp = m[1], m[2], m[3]
+		} else if m := vsrRehearse.FindStringSubmatch(path.Base(p)); m != nil {
+			lane, sha7, stamp, rehearse = "wsl", m[1], m[2], true
+		} else {
+			continue
+		}
+		if sha7 != s.fec[:7] {
 			continue
 		}
 		b, err := vsrGitBytes(vsrSuite.repo, "show", s.proofHead+":"+p)
 		if err != nil {
 			return err
 		}
-		r := vsrParseRec(m[0], b)
-		if r.complete() && m[3] > stamps[m[1]] {
-			s.runs[m[1]], stamps[m[1]] = r, m[3]
+		k := lane + "-" + stamp
+		r := byKey[k]
+		if r == nil {
+			r = &vsrLaneRun{lane: lane, stamp: stamp}
+			byKey[k] = r
+		}
+		if rehearse {
+			r.rehearse = vsrParseRec(path.Base(p), b)
+		} else {
+			r.gate = vsrParseRec(path.Base(p), b)
 		}
 	}
-	fmt.Printf("    | %d commits after E; latest complete runs of E: win %q, wsl %q\n", len(s.after), stamps["win"], stamps["wsl"])
+	s.runs = map[string][]*vsrLaneRun{}
+	for _, r := range byKey {
+		s.runs[r.lane] = append(s.runs[r.lane], r)
+	}
+	for lane, rs := range s.runs {
+		slices.SortFunc(rs, func(a, b *vsrLaneRun) int { return strings.Compare(a.started(), b.started()) })
+		s.runs[lane] = rs
+	}
+	fmt.Printf("    | %d commits after E; runs of E: win %d, wsl %d\n", len(s.after), len(s.runs["win"]), len(s.runs["wsl"]))
+	return nil
+}
+
+// lanesProven judges each lane's runs of E (P-1, P-33, P-45 (3)). Every
+// interrupted run is named as interrupted in the PR description. Every
+// complete run names E's full hash with a clean tree, whatever acceptance
+// follows. The latest complete run passes, or meets P-45 (2) (a) to (e); each
+// earlier failed one is eligible under P-33 (2) or (3) or meets P-45 (2), as
+// the block names, with at most two counted under P-33 (2).
+func (s *vsrState) lanesProven() error {
+	for _, lane := range []string{"win", "wsl"} {
+		var complete []*vsrLaneRun
+		for _, r := range s.runs[lane] {
+			if why := r.interrupted(); why != "" {
+				if !slices.ContainsFunc(strings.Split(s.body, "\n"), func(l string) bool {
+					return strings.Contains(l, r.label()) && strings.Contains(l, "interrupted")
+				}) {
+					return fmt.Errorf("the run %s is interrupted (%s), and the PR description does not name it as interrupted (P-33 (1))", r.label(), why)
+				}
+				fmt.Printf("    | %s: interrupted (%s), named in the PR description\n", r.label(), why)
+				continue
+			}
+			if err := r.identity(s.fec); err != nil {
+				return err
+			}
+			complete = append(complete, r)
+		}
+		if len(complete) == 0 {
+			return fmt.Errorf("PR #%d's head %s holds no complete %s run of E %s", s.proof, s.proofHead[:12], lane, s.fec[:12])
+		}
+		latest := complete[len(complete)-1]
+		if err := latest.passed(); err == nil {
+			fmt.Printf("    | %s: latest complete run, commit %s, exit 0, tree %s\n", latest.label(), latest.gate.commit[:12], latest.gate.tree)
+		} else if aerr := s.p45Accepted(latest); aerr != nil {
+			return fmt.Errorf("the latest complete %s run of E: %v; not accepted under P-45: %v", lane, err, aerr)
+		} else {
+			fmt.Printf("    | %s: latest complete run, %v; accepted under P-45 (2) (a) to (e)\n", latest.label(), err)
+		}
+		under2 := 0
+		for _, r := range complete[:len(complete)-1] {
+			if r.passed() == nil {
+				continue
+			}
+			if _, err := s.p33Eligible(r); err != nil {
+				if aerr := s.p45Accepted(r); aerr != nil {
+					return fmt.Errorf("the earlier run %s is neither eligible under P-33 (2) or (3) (%v) nor accepted under P-45 (%v)", r.label(), err, aerr)
+				}
+				continue
+			}
+			switch {
+			case s.blockLine(r.label(), "P-33 (3)"):
+			case s.blockLine(r.label(), "P-33"):
+				under2++
+			default:
+				return fmt.Errorf("the block names no P-33 case for the earlier failed run %s", r.label())
+			}
+		}
+		if under2 > 2 {
+			return fmt.Errorf("%d earlier %s runs of E are counted under P-33 (2), at most 2", under2, lane)
+		}
+	}
 	return nil
 }
 
@@ -1511,30 +1814,6 @@ func (s *vsrState) recordOf(c string) error {
 		default:
 			return fmt.Errorf("%s is neither a clean Forge merge of main nor a refusal or record commit of E: %q", c[:12], l)
 		}
-	}
-	return nil
-}
-
-// lanesProven reads each lane's latest complete run of E; a run that does not
-// prove E itself stands only when the block names it with P-33 or P-45.
-func (s *vsrState) lanesProven() error {
-	for _, lane := range []string{"win", "wsl"} {
-		r := s.runs[lane]
-		if r == nil {
-			return fmt.Errorf("PR #%d's head %s holds no complete %s gate record of E %s", s.proof, s.proofHead[:12], lane, s.fec[:12])
-		}
-		err := r.proven(s.fec)
-		if err == nil {
-			fmt.Printf("    | %s: commit %s, exit 0, tree %s\n", r.name, r.commit[:12], r.tree)
-			continue
-		}
-		accepted := slices.ContainsFunc(strings.Split(s.block, "\n"), func(l string) bool {
-			return strings.Contains(l, r.name) && (strings.Contains(l, "P-33") || strings.Contains(l, "P-45"))
-		})
-		if !accepted {
-			return fmt.Errorf("%v, and the block names no P-33 or P-45 acceptance of it", err)
-		}
-		fmt.Printf("    | %s: %v; accepted as the block names (P-33 or P-45)\n", r.name, err)
 	}
 	return nil
 }
