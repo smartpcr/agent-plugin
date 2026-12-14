@@ -5,8 +5,10 @@ import (
 	"maps"
 	"net/http"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
@@ -34,6 +36,7 @@ type linkedWeb struct {
 	svc   tools.Service
 	iss   *fakeoauth.Issuer
 	store *secret.Store
+	pause *pausing
 	gate  *sharing.Gate
 	accts *mcp.Accounts
 	// callback replays the browser's return and answers its status.
@@ -59,7 +62,8 @@ func linkWeb(t *testing.T) linkedWeb {
 		return f
 	}
 	dir := filepath.Join(t.TempDir(), "secrets")
-	store := secret.NewStore(file.New(dir, file.Options{Keys: keychain.Key(keychain.NewMemory(), dir)}))
+	pause := &pausing{Store: file.New(dir, file.Options{Keys: keychain.Key(keychain.NewMemory(), dir)})}
+	store := secret.NewStore(pause)
 	// Both loopback servers sit on 127.0.0.1: a bare-host endpoint names them.
 	gate := sharing.New(sharing.Config{Kinds: map[sharing.Kind]sharing.Setting{sharing.MCP: {Enabled: true, Endpoint: "127.0.0.1"}}}, nil)
 	out := egress.New(egress.Config{})
@@ -127,7 +131,69 @@ func linkWeb(t *testing.T) linkedWeb {
 	if a := accts.Accounts(ctx); len(a) != 1 || a[0].Phase != oauth.Linked {
 		t.Fatalf("accounts %+v; want web linked", a)
 	}
-	return linkedWeb{root: root, svc: svc, iss: iss, store: store, gate: gate, accts: accts, callback: get}
+	return linkedWeb{root: root, svc: svc, iss: iss, store: store, pause: pause, gate: gate, accts: accts, callback: get}
+}
+
+// pausing is the file store whose next write of an access token, once armed,
+// waits until it is released: a link or refresh paused after its token
+// response and before it saves.
+type pausing struct {
+	*file.Store
+	mu      sync.Mutex
+	reached chan struct{}
+	release chan struct{}
+}
+
+// arm pauses the next access-token write; reached closes when it waits, and
+// release lets it go on.
+func (p *pausing) arm() (reached <-chan struct{}, release func()) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.reached, p.release = make(chan struct{}), make(chan struct{})
+	return p.reached, sync.OnceFunc(func() { close(p.release) })
+}
+
+func (p *pausing) Set(ctx context.Context, r secret.Ref, v secret.Value, ifRevision string) (string, error) {
+	p.mu.Lock()
+	reached, release := p.reached, p.release
+	if reached != nil && strings.HasSuffix(r.String(), "/access") {
+		p.reached = nil
+	} else {
+		reached = nil
+	}
+	p.mu.Unlock()
+	if reached != nil {
+		close(reached)
+		<-release
+	}
+	return p.Store.Set(ctx, r, v, ifRevision)
+}
+
+// saved lists the references stored under secret://mcp/web/.
+func (w linkedWeb) saved(t *testing.T) []string {
+	t.Helper()
+	stored, err := w.store.Stored(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, r := range stored {
+		if strings.HasPrefix(r.String(), "secret://mcp/web/") {
+			out = append(out, r.String())
+		}
+	}
+	return out
+}
+
+// sharingOff turns MCP sharing off and waits until the account service has
+// lost its issuer client.
+func (w linkedWeb) sharingOff(t *testing.T) {
+	t.Helper()
+	w.gate.Configure(sharing.Config{Kinds: map[sharing.Kind]sharing.Setting{sharing.MCP: {Enabled: false, Endpoint: "127.0.0.1"}}})
+	eventually(t, "the account service without its issuer client", func() bool {
+		a := w.accts.Accounts(context.Background())
+		return len(a) == 1 && a[0].Phase == oauth.Unavailable
+	})
 }
 
 // The production path of a linked account: mcp.fleet with an oauth server is
@@ -169,36 +235,99 @@ func TestLinkedAccountThroughTheHostListener(t *testing.T) {
 func TestUnlinkWhileSharingIsOff(t *testing.T) {
 	w := linkWeb(t)
 	ctx := context.Background()
-	saved := func() []string {
-		t.Helper()
-		stored, err := w.store.Stored(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var out []string
-		for _, r := range stored {
-			if strings.HasPrefix(r.String(), "secret://mcp/web/") {
-				out = append(out, r.String())
-			}
-		}
-		return out
-	}
-	if len(saved()) == 0 {
+	if len(w.saved(t)) == 0 {
 		t.Fatal("the linked account saved nothing under secret://mcp/web")
 	}
-	w.gate.Configure(sharing.Config{Kinds: map[sharing.Kind]sharing.Setting{sharing.MCP: {Enabled: false, Endpoint: "127.0.0.1"}}})
-	eventually(t, "the account service without its issuer client", func() bool {
-		a := w.accts.Accounts(ctx)
-		return len(a) == 1 && a[0].Phase == oauth.Unavailable
-	})
+	w.sharingOff(t)
 	if err := w.accts.Unlink(ctx, "web"); err != nil {
 		t.Fatalf("unlink while sharing is off = %v; want the grant deleted", err)
 	}
-	if left := saved(); len(left) != 0 {
+	if left := w.saved(t); len(left) != 0 {
 		t.Fatalf("unlink left %v", left)
 	}
 	if c := w.iss.Counts(); c.Revocations != 0 {
 		t.Fatalf("issuer counts %+v; want no revocation while sharing is off", c)
+	}
+}
+
+// P-37 (4): a link the sharing gate withdrew cannot outlive an Unlink. A
+// re-link's callback has its token response and is paused before it saves;
+// MCP sharing is turned off, which withdraws that callback's manager, and the
+// account is unlinked; then the callback goes on. The Unlink serializes on the
+// same account as the withdrawn manager, so it waits for the save and deletes
+// it: nothing is left, and nothing more is sent to the issuer.
+func TestUnlinkWaitsForAWithdrawnLink(t *testing.T) {
+	w := linkWeb(t)
+	ctx := context.Background()
+	eventually(t, "the linked server's tools", func() bool { full, _ := declared(t, w.svc); return slices.Contains(full, "mcp__web__echo") })
+	authURL, err := w.accts.Link(ctx, "web")
+	if err != nil {
+		t.Fatal(err)
+	}
+	back, err := w.iss.Approve(authURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reached, release := w.pause.arm()
+	t.Cleanup(release)
+	answered := make(chan error, 1)
+	go func() {
+		browser := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+		resp, err := browser.Get(back.String())
+		if err == nil {
+			_ = resp.Body.Close()
+		}
+		answered <- err
+	}()
+	<-reached
+	before := w.iss.Counts()
+	// Accounts would wait for the paused save; the server's refusal follows
+	// the manager's withdrawal instead.
+	w.gate.Configure(sharing.Config{Kinds: map[sharing.Kind]sharing.Setting{sharing.MCP: {Enabled: false, Endpoint: "127.0.0.1"}}})
+	eventually(t, "the server's refusal without the issuer client", func() bool {
+		s := health(t, w.root).Servers()
+		return len(s) == 1 && s[0].Err != nil
+	})
+
+	unlinked := make(chan error, 1)
+	go func() { unlinked <- w.accts.Unlink(ctx, "web") }()
+	// The Unlink either ended, overtaking the paused save, or waits for the
+	// account the paused save holds.
+	eventually(t, "the unlink ended or waiting on the account", func() bool {
+		if len(unlinked) > 0 {
+			return true
+		}
+		for _, g := range goroutines() {
+			if strings.Contains(g, "[sync.Mutex.Lock") && strings.Contains(g, "oauth.(*Manager).Unlink") {
+				return true
+			}
+		}
+		return false
+	})
+	release()
+	if err := <-answered; err != nil {
+		t.Fatal(err)
+	}
+	if err := <-unlinked; err != nil {
+		t.Fatalf("unlink = %v; want the grant deleted", err)
+	}
+	if left := w.saved(t); len(left) != 0 {
+		t.Fatalf("the withdrawn link saved %v after the unlink", left)
+	}
+	if after := w.iss.Counts(); after != before {
+		t.Fatalf("issuer counts %+v after the pause; want %+v: nothing sent while sharing is off", after, before)
+	}
+}
+
+// goroutines is the stack of every live goroutine.
+func goroutines() []string {
+	buf := make([]byte, 1<<16)
+	for {
+		n := runtime.Stack(buf, true)
+		if n < len(buf) {
+			return strings.Split(string(buf[:n]), "\n\n")
+		}
+		buf = make([]byte, 2*len(buf))
 	}
 }
 

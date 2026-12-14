@@ -99,6 +99,33 @@ type Options struct {
 	Now func() time.Time
 	// Log receives account events, never a token; nil discards them.
 	Log *slog.Logger
+	// Ledger holds each account's lock, unlink count and expiry. Managers
+	// over one ledger serialize on one account and see its unlinks, so a
+	// manager that replaced a withdrawn one (or an offline one) cannot be
+	// overtaken by the withdrawn one's link or refresh. Nil is a ledger of
+	// this manager alone.
+	Ledger *Ledger
+}
+
+// Ledger is the per-account state that outlives one Manager, keyed by the
+// account's credential base.
+type Ledger struct {
+	mu    sync.Mutex
+	slots map[string]*slot
+}
+
+// NewLedger returns an empty ledger.
+func NewLedger() *Ledger { return &Ledger{slots: map[string]*slot{}} }
+
+func (l *Ledger) slot(base secret.Ref) *slot {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	s, ok := l.slots[base.String()]
+	if !ok {
+		s = &slot{}
+		l.slots[base.String()] = s
+	}
+	return s
 }
 
 // Phase is an account's state, derived from config and the saved grant.
@@ -148,7 +175,12 @@ type account struct {
 	cfg    Server
 	base   secret.Ref
 	origin string
-	// mu serializes token use and refresh: one refresh at a time.
+	*slot
+}
+
+// slot is an account's state in a Ledger.
+type slot struct {
+	// mu serializes token use, refresh, Complete and Unlink: one at a time.
 	mu sync.Mutex
 	// expired is set when a refresh was refused; cleared by Complete.
 	expired bool
@@ -180,6 +212,9 @@ func New(o Options, servers ...Server) (*Manager, error) {
 	}
 	if o.Log == nil {
 		o.Log = slog.New(slog.DiscardHandler)
+	}
+	if o.Ledger == nil {
+		o.Ledger = NewLedger()
 	}
 	var c *http.Client
 	if o.Client != nil {
@@ -222,7 +257,7 @@ func New(o Options, servers ...Server) (*Manager, error) {
 			return nil, fmt.Errorf("oauth: server %q resource: %w", s.Name, err)
 		}
 		taken[base.String()] = s.Name
-		m.accounts[s.Name] = &account{cfg: s, base: base, origin: originOf(res)}
+		m.accounts[s.Name] = &account{cfg: s, base: base, origin: originOf(res), slot: o.Ledger.slot(base)}
 	}
 	return m, nil
 }

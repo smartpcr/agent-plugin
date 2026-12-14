@@ -38,9 +38,14 @@ var AccountsKey = cordis.NewServiceKey[*Accounts]("mcp.fleet.accounts")
 // oauth never waits for it.
 type Accounts struct {
 	servers []oauth.Server
-	m       atomic.Pointer[oauth.Manager]
-	origin  atomic.Pointer[string]
-	store   atomic.Pointer[secret.Store]
+	// ledger outlives each manager: the networked managers that replace one
+	// another and the offline one an Unlink makes all serialize on one
+	// account lock and see one unlink count, so a withdrawn manager's
+	// in-flight link or refresh cannot save after an Unlink.
+	ledger *oauth.Ledger
+	m      atomic.Pointer[oauth.Manager]
+	origin atomic.Pointer[string]
+	store  atomic.Pointer[secret.Store]
 	// stores receives after the secret store was provided or withdrawn, so
 	// the admission builds the manager again and reaches the oauth servers
 	// again; built is the store the manager was built over.
@@ -56,7 +61,7 @@ type Accounts struct {
 }
 
 func newAccounts(servers []oauth.Server) *Accounts {
-	return &Accounts{servers: servers, linked: make(chan string, len(servers)+1), stores: make(chan struct{}, 1)}
+	return &Accounts{servers: servers, ledger: oauth.NewLedger(), linked: make(chan string, len(servers)+1), stores: make(chan struct{}, 1)}
 }
 
 func (a *Accounts) manager() (*oauth.Manager, error) {
@@ -99,14 +104,15 @@ func (a *Accounts) Unlink(ctx context.Context, server string) error {
 }
 
 // offline is a manager over the secret store without a client (it sends
-// nothing), for an Unlink without the issuer client. It is not kept: Link and
-// the transport still wait for open.
+// nothing), for an Unlink without the issuer client. It shares the ledger, so
+// its Unlink waits for, or invalidates, a withdrawn manager's running link. It
+// is not kept: Link and the transport still wait for open.
 func (a *Accounts) offline() (*oauth.Manager, error) {
 	store := a.store.Load()
 	if store == nil {
 		return nil, herr.New(oauth.ReasonAuthorizationRequired, "no secret store is mounted")
 	}
-	return oauth.New(oauth.Options{Secrets: store, Origin: a.callbackOrigin}, a.servers...)
+	return oauth.New(oauth.Options{Secrets: store, Origin: a.callbackOrigin, Ledger: a.ledger}, a.servers...)
 }
 
 // Accounts is the token-free view of every oauth server's account.
@@ -268,7 +274,7 @@ func (a *Accounts) build(c *cordis.Context, owner context.Context) (*oauth.Manag
 	if err != nil {
 		return nil, err
 	}
-	m, err := oauth.New(oauth.Options{Secrets: store, Client: client, Origin: a.callbackOrigin}, a.servers...)
+	m, err := oauth.New(oauth.Options{Secrets: store, Client: client, Origin: a.callbackOrigin, Ledger: a.ledger}, a.servers...)
 	if err != nil {
 		release()
 		return nil, err
