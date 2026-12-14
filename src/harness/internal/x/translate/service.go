@@ -196,8 +196,9 @@ func (s *Service) TranslateIn(ctx context.Context, sessions session.Service, id 
 	if err != nil {
 		return "", err
 	}
-	defer done()
-	return s.translate(ctx, &freeLog{ReadSession: rs, sessions: sessions}, f, sp)
+	lg := &freeLog{ReadSession: rs, done: done, sessions: sessions}
+	defer lg.close()
+	return s.translate(ctx, lg, f, sp)
 }
 
 func (s *Service) translate(ctx context.Context, lg sessionLog, f Fragment, sp Spec) (string, error) {
@@ -239,6 +240,8 @@ type sessionLog interface {
 	record(ctx context.Context, ds ...event.Draft) (seq event.Seq, appended bool, err error)
 	// requestFrom rebuilds the model request the committed event at seq describes.
 	requestFrom(seq event.Seq) (session.Request, error)
+	// refresh makes what the log reads include everything committed so far.
+	refresh(ctx context.Context) error
 }
 
 // liveLog is a session this process holds.
@@ -261,12 +264,34 @@ func (l liveLog) record(ctx context.Context, ds ...event.Draft) (event.Seq, bool
 
 func (l liveLog) requestFrom(seq event.Seq) (session.Request, error) { return l.RequestFrom(seq) }
 
+// refresh is nothing: a live session reads its own appends.
+func (liveLog) refresh(context.Context) error { return nil }
+
 // freeLog is a session nobody held when it was read: each record is one
 // maintenance append (DH-D-SESSION-9) and a request is rebuilt from a fresh
-// committed read.
+// committed read. Its ReadSession is a committed snapshot, which does not see
+// what this or an overlapping call has since appended until refresh replaces it.
 type freeLog struct {
 	session.ReadSession
+	done     func()
 	sessions session.Service
+}
+
+func (l *freeLog) refresh(ctx context.Context) error {
+	rs, done, err := l.sessions.OpenRead(ctx, l.ID())
+	if err != nil {
+		return err
+	}
+	l.close()
+	l.ReadSession, l.done = rs, done
+	return nil
+}
+
+func (l *freeLog) close() {
+	if l.done != nil {
+		l.done()
+		l.done = nil
+	}
 }
 
 func (l *freeLog) record(ctx context.Context, ds ...event.Draft) (event.Seq, bool, error) {
@@ -322,6 +347,12 @@ func (s *Service) once(ctx context.Context, sess sessionLog, p Provider, rq Requ
 		close(fl.done)
 		s.wg.Done()
 	}()
+	// A flight for this identity that settled before this one began is in the
+	// log; a snapshot read earlier would miss it and send the identity again.
+	if err := sess.refresh(ctx); err != nil {
+		fl.err = err
+		return "", err
+	}
 	t, err := s.Fold(ctx, sess)
 	if err != nil {
 		fl.err = err

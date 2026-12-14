@@ -78,6 +78,7 @@ A service is a key a component provides to the tree; another component injects i
 | `tools` | `tools.registry` |
 | `tools.prompt` | `tools.prompt` |
 | `tools.repeat-guard` | `tools.repeat-guard` |
+| `translate` | `translate.service` |
 | `ui.brand` | `ui.brand` |
 | `ui.complete` | `ui.composer` |
 | `ui.composer` | `ui.composer` |
@@ -206,6 +207,10 @@ Every component a layer may name, the config type it takes, the services it prov
 | `tools.prompt` | `prompt.Config` | `tools.prompt` |  | all |
 | `tools.registry` |  | `tools` |  | all |
 | `tools.repeat-guard` | `repeat.Config` | `tools.repeat-guard` |  | all |
+| `translate.model` | `model.Config` |  |  | all |
+| `translate.service` | `translate.Config` | `translate` |  | all |
+| `translate.view` | `view.Config` |  |  | all |
+| `translate.web` | `web.Config` |  |  | all |
 | `ui.brand` | `brand.Config` | `ui.brand` |  | all |
 | `ui.composer` |  | `ui.composer`, `host.routes.sessions.drafts`, `ui.complete` |  | all |
 | `ui.dirpick` |  |  |  | all |

@@ -67,6 +67,8 @@ Generated from the event registry (event.Default) by `go -C src/harness generate
 | `tool/nested-result` | 1 |  |  | `sha256:a480441a8ec2ff8d88d415adebfbdad5a44cda0b4996dde2f44d5e74dc9ee655` |
 | `tool/repeat` | 1 |  |  | `sha256:5c8aca50aa0d4ffe6f0dd58c7ca7ac933032b39287b9163d433ddda0d0242e1e` |
 | `tool/result` | 2 | surface |  | `sha256:f8d2367c143c96f8012f9e3bab8d0feb3139a111cdd17b355df8d73d9b187760` |
+| `translation/outcome` | 1 | ignorable, no-sources, detached |  | `sha256:131291dd4f8b692ca7425ae4fe7bcfef906aff97dcb04930b794dbac0db73905` |
+| `translation/request` | 1 | ignorable, no-sources, detached |  | `sha256:f39ce2d0a74313c500af432a984147e0ac4847822eb1298e2f54ce25ce59c6b5` |
 | `turn/end` | 2 | no-sources |  | `sha256:832b302bfb87e5ae2555766763cfca718b7ae075564e899c3a55ba02fc42fec9` |
 | `turn/start` | 1 | no-sources |  | `sha256:e76b840e621a2c94959cd6e174161d9e8b74f916cf0ce1198b10b23a55cc8883` |
 | `user/message` | 1 | surface |  | `sha256:e13a040cc2bd93d7d6e2ebdeda222e9a63a8058c10c423065528995800cfc28e` |

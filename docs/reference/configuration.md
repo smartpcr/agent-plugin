@@ -725,6 +725,38 @@ No fields.
 | `exclude` | array or null |  |  |  |
 | `argumentsPreviewChars` | integer |  |  |  |
 
+## translate.model
+
+| Field | Kind | Required | Live | Secret |
+|---|---|---|---|---|
+| `route` | string |  |  |  |
+| `model` | string |  |  |  |
+| `maxOutputTokens` | integer |  |  |  |
+| `timeout` | string |  |  |  |
+
+## translate.service
+
+| Field | Kind | Required | Live | Secret |
+|---|---|---|---|---|
+| `maxTextRunes` | integer |  |  |  |
+| `timeout` | string |  |  |  |
+
+## translate.view
+
+| Field | Kind | Required | Live | Secret |
+|---|---|---|---|---|
+| `provider` | string |  |  |  |
+| `targetLanguage` | string |  |  |  |
+
+## translate.web
+
+| Field | Kind | Required | Live | Secret |
+|---|---|---|---|---|
+| `enabled` | boolean |  |  |  |
+| `bingEndpoint` | string |  |  |  |
+| `googleEndpoint` | string |  |  |  |
+| `maxResponseBytes` | integer |  |  |  |
+
 ## ui.brand
 
 | Field | Kind | Required | Live | Secret |

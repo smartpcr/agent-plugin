@@ -162,6 +162,72 @@ func TestOneIdentitySharesOneAttempt(t *testing.T) {
 	}
 }
 
+// freeSetup is a session nobody holds, whose one reasoning block is reasoning,
+// and the service a TranslateIn reaches it through.
+func freeSetup(t *testing.T, reasoning string) (*translate.Service, session.Service, session.ID, *fake, event.Seq) {
+	t.Helper()
+	root := cordis.New()
+	t.Cleanup(root.Dispose)
+	reg := views.New()
+	s := must(translate.New(reg, translate.Config{MaxTextRunes: 20}))
+	t.Cleanup(s.Close)
+	f := &fake{}
+	must(s.Registry().Register(f))
+	svc := session.NewService(root, memstore.New(), session.Config{Folder: reg})
+	h := must(svc.Create(bg, nil, session.CreateOptions{Scope: scope.Key{}}))
+	m := must(vocab.RestoreMessage("a1", vocab.RoleAssistant, nil, vocab.ReasoningBlock(reasoning, "", false)))
+	seq := must(h.Append(bg, must(event.AssistantMessage.Draft(event.Append(), event.AssistantMessagePayload{Message: m})))).Seq
+	must(h.Flush(bg))
+	if err := h.Close(bg); err != nil {
+		t.Fatal(err)
+	}
+	return s, svc, h.ID(), f, seq
+}
+
+func freeOutcomes(t *testing.T, svc session.Service, id session.ID) (int, []translate.OutcomePayload) {
+	t.Helper()
+	rs, done := must2(svc.OpenRead(bg, id))
+	defer done()
+	return outcomes(t, rs)
+}
+
+// In a session nobody holds, a piece whose identity an earlier piece of the
+// same call just settled is read from the log, not sent again; so is one an
+// overlapping call settled.
+//
+//dsh:test DH-T-XMISC-2
+func TestAFreeSessionSendsOneIdentityOnce(t *testing.T) {
+	s, svc, id, f, seq := freeSetup(t, "Same sentence here. Same sentence here.")
+	sp := must(translate.ParseSpec("fake", "", "fr"))
+	want := "[Same sentence here.] [Same sentence here.]"
+	if got := must(s.TranslateIn(bg, svc, id, translate.Fragment{Seq: seq}, sp)); got != want || f.sends.Load() != 1 {
+		t.Fatalf("TranslateIn = %q after %d sends, want one send", got, f.sends.Load())
+	}
+	if reqs, outs := freeOutcomes(t, svc, id); reqs != 1 || len(outs) != 1 {
+		t.Errorf("%d requests and %d outcomes, want 1 each", reqs, len(outs))
+	}
+
+	s, svc, id, f, seq = freeSetup(t, "Short one. Then a second sentence.")
+	f.release = make(chan struct{})
+	var wg sync.WaitGroup
+	got := make([]string, 2)
+	for i := range got {
+		wg.Go(func() { got[i] = must(s.TranslateIn(bg, svc, id, translate.Fragment{Seq: seq}, sp)) })
+	}
+	for f.sends.Load() == 0 {
+		runtime.Gosched()
+	}
+	close(f.release)
+	wg.Wait()
+	want = "[Short one.] [Then a second] [sentence.]"
+	if got[0] != want || got[1] != want || f.sends.Load() != 3 {
+		t.Fatalf("overlapping TranslateIn = %q after %d sends, want 3 (one per piece)", got, f.sends.Load())
+	}
+	if reqs, outs := freeOutcomes(t, svc, id); reqs != 3 || len(outs) != 3 {
+		t.Errorf("%d requests and %d outcomes, want 3 each", reqs, len(outs))
+	}
+}
+
 // A session nobody holds is translated by maintenance appends, request before
 // outcome, with no agent made live; one another process holds is refused with
 // session/held-elsewhere before anything is logged or sent (U-K2-13).
