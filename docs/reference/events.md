@@ -40,6 +40,9 @@ Generated from the event registry (event.Default) by `go -C src/harness generate
 | `image/offload` | 1 | ignorable, rewrites |  | `sha256:3f5cbc4897661416d48ab95824115d122e48a871ca18a9febc0722899b90d6dd` |
 | `job/registered` | 1 |  |  | `sha256:b427b1eac86ba08511b68e911967314e6be0a440de50ffc7a4c83cbd6c0b372e` |
 | `job/settled` | 1 |  |  | `sha256:1aa94644b8b237ab5c427feef3f7fc0b09e24cb157a7aa0d5e9805a5b18ff246` |
+| `logupload/accepted` | 1 | ignorable, detached |  | `sha256:c19a44907a58d4a4f9db188885c7340eda9a7133a6ad16b6940173f566ffbf62` |
+| `logupload/breaker-open` | 1 | ignorable, detached |  | `sha256:97463005be667e62318fff4fad7779eb08ee3bf3cffbf1460c21eeb0c96b6de0` |
+| `logupload/elided` | 1 | ignorable, detached |  | `sha256:ea1e41c67b9cfc5313bc4681bf5d9895d67540a514ac0a938949d9d7d0517600` |
 | `model/selection` | 1 |  |  | `sha256:f5c6eb577ff67aeea990d7af514bcea6d724bf15caed74883056ec967eaa48da` |
 | `permission/preset` | 1 |  |  | `sha256:813633789afa8b20e0622b99e4cda5debd663a1790bbd3a92a27092dde028c5b` |
 | `plan/mode` | 1 |  |  | `sha256:35edc5d194a5e740c0c1991143b0eba6fa9ef5dbd52a8ee9c237d699ab5a346a` |

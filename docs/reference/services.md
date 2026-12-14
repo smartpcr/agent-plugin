@@ -51,6 +51,7 @@ A service is a key a component provides to the tree; another component injects i
 | `jobs.plan-mode` | `jobs.plan-mode` |
 | `jobs.registry` | `jobs.registry` |
 | `llm.catalogue` | `llm.catalogue` |
+| `llm.contributions` | `llm.runtime` |
 | `llm.runtime` | `llm.runtime` |
 | `lsp` | `lsp.service` |
 | `mcp.fleet.accounts` | `mcp.fleet` |
@@ -67,6 +68,7 @@ A service is a key a component provides to the tree; another component injects i
 | `schedule.service` | `jobs.schedule` |
 | `secret.store` | `human.secrets` |
 | `session.core` | `session.core` |
+| `session.logupload` | `session.logupload` |
 | `session.scope` | `session.scope` |
 | `session.store` | `session.store` |
 | `session.title` | `session.title` |
@@ -177,7 +179,7 @@ Every component a layer may name, the config type it takes, the services it prov
 | `llm.openai-chat` | `builtin.KeyedConfig` |  |  | all |
 | `llm.openai-responses` | `builtin.KeyedConfig` |  |  | all |
 | `llm.replay` | `replay.Config` |  |  | all |
-| `llm.runtime` |  | `llm.runtime` |  | all |
+| `llm.runtime` |  | `llm.runtime`, `llm.contributions` |  | all |
 | `lsp.service` | `lsp.Config` | `lsp` |  | all |
 | `lsp.stdio` | `stdio.Config` |  |  | all |
 | `mcp.fleet` | `mcp.Config` | `mcp.fleet.health`, `mcp.fleet.service`, `mcp.fleet.accounts` |  | all |
@@ -191,6 +193,7 @@ Every component a layer may name, the config type it takes, the services it prov
 | `sandbox.local` | `local.Config` | `sandbox` |  | all |
 | `sandbox.policy` | `policy.Config` | `sandbox.policy` |  | all |
 | `session.core` |  | `session.core` |  | all |
+| `session.logupload` | `logupload.Config` | `session.logupload` |  | all |
 | `session.scope` |  | `session.scope` |  | all |
 | `session.store` |  | `session.store` |  | all |
 | `session.title` | `title.ComponentConfig` | `session.title` |  | all |

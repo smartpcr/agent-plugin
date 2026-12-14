@@ -600,6 +600,13 @@ No fields.
 | `require` | string |  |  |  |
 | `platform` | string |  |  |  |
 
+## session.logupload
+
+| Field | Kind | Required | Live | Secret |
+|---|---|---|---|---|
+| `enabled` | boolean |  |  |  |
+| `maxBytes` | integer |  |  |  |
+
 ## session.title
 
 | Field | Kind | Required | Live | Secret |
