@@ -21,6 +21,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/cloudcred"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/dshbin"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/launcher"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/procwait"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/fsx"
 )
 
@@ -106,13 +107,10 @@ func TestReleaseEntraRefreshOnceAcrossDshProcesses(t *testing.T) {
 	}
 	// Each process prints its turn's first event before the route asks for the
 	// bearer, which waits for the lock held here.
-	for deadline := time.Now().Add(releaseWithin); ; time.Sleep(10 * time.Millisecond) {
-		if hosts[0].Stdout.String() != "" && hosts[1].Stdout.String() != "" {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("a process printed no event while the store lock was held:\n%s\n%s", hosts[0].Stderr.String(), hosts[1].Stderr.String())
-		}
+	started, cancel := context.WithTimeout(context.Background(), releaseWithin)
+	defer cancel()
+	if err := procwait.Poll(started, func() bool { return hosts[0].Stdout.String() != "" && hosts[1].Stdout.String() != "" }); err != nil {
+		t.Fatalf("a process printed no event while the store lock was held (%v):\n%s\n%s", err, hosts[0].Stderr.String(), hosts[1].Stderr.String())
 	}
 	if cc.Requests(cloudcred.Entra) != 0 {
 		t.Fatal("a process reached the authority while the store lock was held")
