@@ -16,6 +16,7 @@ A service is a key a component provides to the tree; another component injects i
 | `agent.presets` | `agent.presets` |
 | `browser.service` | `browser.service` |
 | `computer.service` | `computer.service` |
+| `connector.cli` | `connector.cli` |
 | `context.fileref` | `context.fileref` |
 | `context.request` | `context.instructions` |
 | `dirbrowse` | `dirbrowse.local` |
@@ -52,6 +53,7 @@ A service is a key a component provides to the tree; another component injects i
 | `llm.catalogue` | `llm.catalogue` |
 | `llm.runtime` | `llm.runtime` |
 | `lsp` | `lsp.service` |
+| `mcp.fleet.accounts` | `mcp.fleet` |
 | `mcp.fleet.health` | `mcp.fleet` |
 | `mcp.fleet.service` | `mcp.fleet` |
 | `office.engine` | `office.libreoffice` |
@@ -121,6 +123,10 @@ Every component a layer may name, the config type it takes, the services it prov
 | `cli.headless` | `headless.Config` | `human.interactions`, `human.approval`, `human.command` |  | all |
 | `compact.basic` | `builtin.CompactConfig` |  |  | all |
 | `compact.recall` | `recall.Config` |  |  | all |
+| `computer.service` | `computer.Config` | `computer.service` |  | all |
+| `computer.tools` |  |  |  | all |
+| `connector.cli` | `cliaccount.Limits` | `connector.cli` |  | all |
+| `connector.skillset` | `skillset.Config` |  |  | all |
 | `context.clock` | `builtin.ClockConfig` |  |  | all |
 | `context.fileref` | `fileref.Config` | `context.fileref` |  | all |
 | `context.instructions` | `instructions.Config` | `context.request` |  | all |
@@ -174,7 +180,7 @@ Every component a layer may name, the config type it takes, the services it prov
 | `llm.runtime` |  | `llm.runtime` |  | all |
 | `lsp.service` | `lsp.Config` | `lsp` |  | all |
 | `lsp.stdio` | `stdio.Config` |  |  | all |
-| `mcp.fleet` | `mcp.Config` | `mcp.fleet.health`, `mcp.fleet.service` |  | all |
+| `mcp.fleet` | `mcp.Config` | `mcp.fleet.health`, `mcp.fleet.service`, `mcp.fleet.accounts` |  | all |
 | `office.libreoffice` | `soffice.Config` | `office.engine` |  | all |
 | `office.service` | `core.Config` | `office.service` |  | all |
 | `office.tools` | `tools.Config` |  |  | all |
@@ -272,3 +278,4 @@ Every component a layer may name, the config type it takes, the services it prov
 | `workflow.engine` | `engine.Config` | `workflow.engine` |  | all |
 | `workflow.tools` | `tools.Config` |  |  | all |
 | `x.browser.mcp` | `browsermcp.Config` |  |  | all |
+| `x.computer.mcp` | `computermcp.Config` |  |  | all |
