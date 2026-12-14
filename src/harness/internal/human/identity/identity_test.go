@@ -140,8 +140,14 @@ func TestSharingGate(t *testing.T) {
 	}}, none)
 	installed := false
 	ig := identity.SharingGate(g, func() bool { return installed })
-	if ig.Off() || !ig.Enabled(identity.PurposeTelemetry) || ig.Enabled(identity.PurposeSessionUpload) {
-		t.Fatal("telemetry on, session upload off is not what the gate reports")
+	if ig.Off() || !ig.Enabled(identity.PurposeTelemetry) || ig.Enabled(identity.PurposeSessionUpload) || ig.Enabled(identity.PurposeAnalytics) {
+		t.Fatal("telemetry on, session upload and analytics off is not what the gate reports")
+	}
+	analytics := sharing.New(sharing.Config{Kinds: map[sharing.Kind]sharing.Setting{
+		sharing.Analytics: {Enabled: true, Endpoint: "https://collector.invalid"},
+	}}, none)
+	if ag := identity.SharingGate(analytics, nil); !ag.Enabled(identity.PurposeAnalytics) || ag.Enabled(identity.PurposeTelemetry) {
+		t.Fatal("analytics on, telemetry off is not what the gate reports")
 	}
 	if ig.Enabled(identity.PurposeInstallation) || identity.SharingGate(g, nil).Enabled(identity.PurposeInstallation) {
 		t.Fatal("the Installation purpose is on while its switch is off")

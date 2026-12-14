@@ -96,6 +96,17 @@ func (r *run) narrate(line string) {
 	if f := r.e.opt.OnNarrate; f != nil {
 		f(r.info.ID, line)
 	}
+	if f := r.req.Output; f != nil {
+		f(line)
+	}
+}
+
+// memberLine passes one line about a member to a background run's job
+// output; the log already holds the member's records.
+func (r *run) memberLine(format string, a ...any) {
+	if f := r.req.Output; f != nil {
+		f(fmt.Sprintf(format, a...))
+	}
 }
 
 // Narration is the run's ring of standard-error lines; a copy.

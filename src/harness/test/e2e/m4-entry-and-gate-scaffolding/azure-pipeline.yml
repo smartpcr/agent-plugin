@@ -5,7 +5,7 @@
 #
 # The one-importer scenario is in-process (the committed archtest/testdata/protocols
 # graph loaded in memory). The cross-build and Hugo scenarios are
-# service:go-toolchain proofs: the agent's Go 1.27.4 builds cmd/dsh for six targets
+# service:go-toolchain proofs: the agent's Go 1.27.5 builds cmd/dsh for six targets
 # with CGO_ENABLED=0 and runs go list -deps over a t.TempDir() scratch module. No
 # DSN, no secrets. The compose file
 # tests/e2e/m4-entry-gate-scaffolding/docker-compose.yml is deliberately not created
@@ -43,7 +43,7 @@ jobs:
       - checkout: self
       - task: GoTool@0
         inputs:
-          version: "1.27.4"
+          version: "1.27.5"
       - bash: go -C src/harness test -race -count=1 ./internal/archtest/...
         displayName: Boundary rules unit tests
       - bash: |

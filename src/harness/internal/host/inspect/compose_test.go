@@ -18,6 +18,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/catalog"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/inspect"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/inspect/inspecttest"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/inventory"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/listen"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
@@ -44,7 +45,7 @@ func page(t *testing.T, in inspect.Inspector, input string) inspect.EntryPage {
 func TestEntriesPagesAtAndPastTheEnd(t *testing.T) {
 	var writes atomic.Int32
 	reg := compose(t, sources(t, &writes))
-	total := len(fixed{}.List())
+	total := len(inspecttest.Inventory{}.List())
 	for _, off := range []int{total, total + 1, math.MaxInt - 1, math.MaxInt} {
 		p := page(t, reg, `{"offset":`+strconv.Itoa(off)+`,"limit":100}`)
 		if len(p.Entries) != 0 || p.Total != total || p.Next != 0 {

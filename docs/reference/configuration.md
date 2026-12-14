@@ -51,6 +51,23 @@ Each component's `config` in a layer. Kind is the JSON type; a live field applie
 | `level` | string |  |  |  |
 | `format` | string |  |  |  |
 
+## browser.service
+
+| Field | Kind | Required | Live | Secret |
+|---|---|---|---|---|
+| `mode` | string |  |  |  |
+| `attachEndpoint` | string |  |  |  |
+| `maxBrowsers` | integer |  |  |  |
+| `allowPrivateAddresses` | boolean |  |  |  |
+| `preGrantedOrigins` | array or null |  |  |  |
+| `snapshotMaxNodes` | integer |  |  |  |
+| `idleTimeout` | string |  |  |  |
+| `downloads` | string |  |  |  |
+
+## browser.tools
+
+No fields.
+
 ## cli.headless
 
 | Field | Kind | Required | Live | Secret |
@@ -70,6 +87,13 @@ Each component's `config` in a layer. Kind is the JSON type; a live field applie
 | `summaryEffort` | string |  |  |  |
 | `maxConsecutiveFailures` | integer |  |  |  |
 | `pruneChars` | integer |  |  |  |
+
+## computer.service
+
+| Field | Kind | Required | Live | Secret |
+|---|---|---|---|---|
+| `allowedSensitiveTargets` | array or null |  |  |  |
+| `preGrantedApps` | array or null |  |  |  |
 
 ## context.clock
 
@@ -106,6 +130,13 @@ Each component's `config` in a layer. Kind is the JSON type; a live field applie
 |---|---|---|---|---|
 | `maxReferences` | integer |  |  |  |
 | `maxReferenceBytes` | integer |  |  |  |
+
+## context.tmux
+
+| Field | Kind | Required | Live | Secret |
+|---|---|---|---|---|
+| `refreshInterval` | string |  |  |  |
+| `timeout` | string |  |  |  |
 
 ## dirbrowse.local
 
@@ -209,6 +240,17 @@ No fields.
 ## host.otlplog
 
 No fields.
+
+## host.report
+
+| Field | Kind | Required | Live | Secret |
+|---|---|---|---|---|
+| `gzip` | boolean or null |  |  |  |
+| `maxQueue` | integer |  |  |  |
+| `maxBatchRecords` | integer |  |  |  |
+| `maxRequestBytes` | integer |  |  |  |
+| `flushInterval` | string |  |  |  |
+| `requestTimeout` | string |  |  |  |
 
 ## host.routes.jobs
 
@@ -417,6 +459,21 @@ No fields.
 | `pace` | object or null |  |  |  |
 | `pace/every` | string | yes |  |  |
 | `pace/deltas` | integer | yes |  |  |
+
+## lsp.service
+
+| Field | Kind | Required | Live | Secret |
+|---|---|---|---|---|
+| `routes` | object |  |  |  |
+| `diagnosticsWait` | string |  |  |  |
+| `maxSymbols` | integer |  |  |  |
+| `maxDiagnostics` | integer |  |  |  |
+
+## lsp.stdio
+
+| Field | Kind | Required | Live | Secret |
+|---|---|---|---|---|
+| `servers` | object |  |  |  |
 
 ## mcp.fleet
 
@@ -664,6 +721,14 @@ No fields.
 |---|---|---|---|---|
 | `waitTimeout` | string |  |  |  |
 | `maxWaitTimeout` | string |  |  |  |
+
+## tool.lsp
+
+| Field | Kind | Required | Live | Secret |
+|---|---|---|---|---|
+| `maxLocations` | integer |  |  |  |
+| `maxResultBytes` | integer |  |  |  |
+| `timeout` | string |  |  |  |
 
 ## tool.present
 
