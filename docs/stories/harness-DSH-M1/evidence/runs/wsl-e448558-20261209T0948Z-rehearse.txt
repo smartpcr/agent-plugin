@@ -1,0 +1,26 @@
+harness-gate rehearse record
+commit: e4485580dac69e279d537c72660b79e6f5afc4ae
+started: 2026-12-09T09:48:37Z
+harness-gate: toolchain go1.27.4 (the go floor of src/harness/go.mod; children run with GOTOOLCHAIN=go1.27.4, GOROOT=/usr/local/go)
+rehearse: goreleaser release --snapshot --clean -f .goreleaser.dsh.yaml (cmd/dsh of src/harness) with GOWORK=off CGO_ENABLED=0 -trimpath into /tmp/harness-gate-rehearse-163727168/dist; nothing is published
+ok   .: goreleaser release --snapshot --clean -f .goreleaser.dsh.yaml
+99462cff9abec1dc71578ee441f8382fd40bedff8ae5958d49a0f293d19f341a  dsh-linux-amd64  version=0.1.4-SNAPSHOT-e4485580 vcs.revision=e4485580dac69e279d537c72660b79e6f5afc4ae vcs.modified=false
+5f8c9fb499d7a8024da6c2f0b794b2e704344fcc050972420da0ade03437223e  dsh-linux-arm64  version=0.1.4-SNAPSHOT-e4485580 vcs.revision=e4485580dac69e279d537c72660b79e6f5afc4ae vcs.modified=false
+b53921a0771e0cf36be7d8c64c07c1507d424830542dd3e031218177a91b9c52  dsh-darwin-amd64  version=0.1.4-SNAPSHOT-e4485580 vcs.revision=e4485580dac69e279d537c72660b79e6f5afc4ae vcs.modified=false
+d3165267fc4bb0e0e6096ca150f0a327b38379cc86df24c0683743ed0789ca64  dsh-darwin-arm64  version=0.1.4-SNAPSHOT-e4485580 vcs.revision=e4485580dac69e279d537c72660b79e6f5afc4ae vcs.modified=false
+cdfc39877665bf3a5a705772d2ef7964a4ab5844a72418dc81df3f9ddb02ff3d  dsh-windows-amd64.exe  version=0.1.4-SNAPSHOT-e4485580 vcs.revision=e4485580dac69e279d537c72660b79e6f5afc4ae vcs.modified=false
+a3d80083515831e79543099de0d31d99aed786d7f38b0227d7f03a3ca0f16f30  dsh-windows-arm64.exe  version=0.1.4-SNAPSHOT-e4485580 vcs.revision=e4485580dac69e279d537c72660b79e6f5afc4ae vcs.modified=false
+rehearse: 6 archives and checksums.txt in /tmp/harness-gate-rehearse-163727168/dist; every archive verified against checksums.txt
+time=2026-12-09T01:49:04.148-08:00 level=ERROR msg="tools endpoint: stat /run/user/1000: no such file or directory" logger=tools.endpoint
+dsh: audit: outbound permits: 1: web-fetch
+dsh: audit: outbound kinds: model-request=off, session-upload=off, session-log-contribution=off, model-request-extras=off, feedback=off, analytics=off, telemetry=off, update-check=off, account-notices=off, translation=off, speech-audio=off, mcp=off, web-fetch=on
+dsh: warning: 1 entries are not active: tools.endpoint (tools.endpoint) at bundles/core.yml:60:7: failed: tools endpoint: stat /run/user/1000: no such file or directory
+dsh headless: run ses_c7b0901b602f28cc901a2491c64c2850 on route replay
+dsh headless: turn 1 step 1 on route replay
+dsh headless: turn 1 step 2 on route replay
+No write tool is registered, so the workspace is unchanged.
+rehearse: replay of dsh-linux-amd64 passed
+rehearse: 6 binaries, nothing published
+exit: 0
+ended: 2026-12-09T09:49:04Z
+sha256: 47dca3ade8f99042bde70092d45a4595fc1eac50cb9e77bc800f24b92b965094

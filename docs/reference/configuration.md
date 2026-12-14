@@ -88,12 +88,12 @@ No fields.
 | `maxConsecutiveFailures` | integer |  |  |  |
 | `pruneChars` | integer |  |  |  |
 
-## computer.service
+## compact.recall
 
 | Field | Kind | Required | Live | Secret |
 |---|---|---|---|---|
-| `allowedSensitiveTargets` | array or null |  |  |  |
-| `preGrantedApps` | array or null |  |  |  |
+| `pageSize` | integer |  |  |  |
+| `maxEventChars` | integer |  |  |  |
 
 ## context.clock
 
@@ -176,6 +176,10 @@ No fields.
 | Field | Kind | Required | Live | Secret |
 |---|---|---|---|---|
 | `applyPatch` | boolean or null |  |  |  |
+| `editor` | object |  |  |  |
+| `editor/enabled` | boolean |  |  |  |
+| `editor/maxOutputChars` | integer |  |  |  |
+| `editor/description` | string |  |  |  |
 | `readImage` | boolean or null |  |  |  |
 | `tools` | array or null |  |  |  |
 | `readLimit` | integer |  |  |  |

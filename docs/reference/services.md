@@ -119,8 +119,7 @@ Every component a layer may name, the config type it takes, the services it prov
 | `browser.tools` | `struct {}` |  |  | all |
 | `cli.headless` | `headless.Config` | `human.interactions`, `human.approval`, `human.command` |  | all |
 | `compact.basic` | `builtin.CompactConfig` |  |  | all |
-| `computer.service` | `computer.Config` | `computer.service` |  | all |
-| `computer.tools` |  |  |  | all |
+| `compact.recall` | `recall.Config` |  |  | all |
 | `context.clock` | `builtin.ClockConfig` |  |  | all |
 | `context.fileref` | `fileref.Config` | `context.fileref` |  | all |
 | `context.instructions` | `instructions.Config` | `context.request` |  | all |
