@@ -11,10 +11,12 @@
 package translate
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"slices"
 	"sync"
 	"time"
 
@@ -209,8 +211,6 @@ func tag(t language.Tag) string {
 type Providers struct {
 	mu sync.Mutex
 	m  map[string]Provider
-	// order is registration order, what List returns.
-	order []string
 }
 
 // NewProviders is an empty registry.
@@ -229,17 +229,10 @@ func (r *Providers) Register(p Provider) (release func(), err error) {
 		return nil, herr.Newf(CodeDuplicateProvider, "translate: provider %q is registered twice", id)
 	}
 	r.m[id] = p
-	r.order = append(r.order, id)
 	return sync.OnceFunc(func() {
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		delete(r.m, id)
-		for i, o := range r.order {
-			if o == id {
-				r.order = append(r.order[:i:i], r.order[i+1:]...)
-				break
-			}
-		}
 	}), nil
 }
 
@@ -253,13 +246,32 @@ func (r *Providers) Get(id string) (Provider, error) {
 	return nil, herr.Newf(CodeUnknownProvider, "translate: no provider %q", id)
 }
 
-// List is the registered providers, in registration order.
+// List is the registered providers: model-class providers, which send nothing
+// off the machine's chosen route, before web-class ones, each by id. The order
+// does not depend on which component registered first.
 func (r *Providers) List() []Provider {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	out := make([]Provider, 0, len(r.order))
-	for _, id := range r.order {
-		out = append(out, r.m[id])
+	out := make([]Provider, 0, len(r.m))
+	for _, p := range r.m {
+		out = append(out, p)
 	}
+	slices.SortFunc(out, func(a, b Provider) int {
+		if c := cmp.Compare(classRank(a.Class()), classRank(b.Class())); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.ID(), b.ID())
+	})
 	return out
+}
+
+// classRank places model-class providers first and any other class after web.
+func classRank(c Class) int {
+	switch c {
+	case ClassModel:
+		return 0
+	case ClassWeb:
+		return 1
+	}
+	return 2
 }

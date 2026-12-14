@@ -46,6 +46,9 @@ type flight struct {
 	done chan struct{}
 	text string
 	err  error
+	// seq is the request this flight logged, 0 until it is in the log; s.mu
+	// guards it. Recover leaves that request to this flight to settle.
+	seq event.Seq
 }
 
 // New registers the translations fold in reg and returns the service.
@@ -362,12 +365,12 @@ func (s *Service) once(ctx context.Context, sess sessionLog, p Provider, rq Requ
 		fl.text, fl.err = savedText(ctx, sess, seq)
 		return fl.text, fl.err
 	}
-	fl.text, fl.err = s.send(ctx, sess, p, rq, sp)
+	fl.text, fl.err = s.send(ctx, sess, p, rq, sp, fl)
 	return fl.text, fl.err
 }
 
-// send logs rq, flushes it, sends it and settles it.
-func (s *Service) send(ctx context.Context, sess sessionLog, p Provider, base Request, sp Spec) (string, error) {
+// send logs rq, flushes it, sends it and settles it; fl learns the request's seq.
+func (s *Service) send(ctx context.Context, sess sessionLog, p Provider, base Request, sp Spec, fl *flight) (string, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	defer context.AfterFunc(s.life, cancel)()
@@ -389,6 +392,9 @@ func (s *Service) send(ctx context.Context, sess sessionLog, p Provider, base Re
 	if !appended {
 		return "", err
 	}
+	s.mu.Lock()
+	fl.seq = seq
+	s.mu.Unlock()
 	start := time.Now()
 	o := OutcomePayload{RequestSeq: seq}
 	rq.Seq = seq
@@ -463,15 +469,30 @@ func errorClass(err error) string {
 
 // Recover settles as interrupted every request of sess no outcome settled: the
 // process that sent it stopped before it settled. It runs when this host takes
-// the session, before any translation of its own.
+// the session, before any translation of its own. A request this service is
+// still sending (TranslateIn into the session while nobody held it) is not
+// interrupted: its own send settles it, so each request gets one outcome.
 func (s *Service) Recover(ctx context.Context, sess session.Session) error {
+	// s.mu is held across the fold so no flight ends between it and the check:
+	// a flight settles before it leaves s.inflight, so one absent here has its
+	// outcome in what the fold read.
+	s.mu.Lock()
 	t, err := s.Fold(ctx, sess)
 	if err != nil || len(t.Pending) == 0 {
+		s.mu.Unlock()
 		return err
 	}
 	os := make([]OutcomePayload, 0, len(t.Pending))
-	for seq := range t.Pending {
+	for seq, identity := range t.Pending {
+		// A flight that has not logged its request yet may be this one.
+		if fl, ok := s.inflight[flightKey{id: sess.ID(), identity: identity}]; ok && (fl.seq == 0 || fl.seq == seq) {
+			continue
+		}
 		os = append(os, OutcomePayload{RequestSeq: seq, Outcome: OutcomeInterrupted})
+	}
+	s.mu.Unlock()
+	if len(os) == 0 {
+		return nil
 	}
 	slices.SortFunc(os, func(a, b OutcomePayload) int { return cmp.Compare(a.RequestSeq, b.RequestSeq) })
 	return s.settle(ctx, liveLog{sess}, os...)

@@ -27,7 +27,8 @@ import (
 // through the loader: with both entries the service offers the model provider,
 // and with translatemodel disabled it offers none. translate.web adds bing and
 // google, unavailable while its own setting is off; translate.view mounts its
-// two routes.
+// two routes. Providers lists model-class before web-class, each by id, so the
+// order does not depend on which component loaded first.
 func TestTranslateComposesFromTheCatalogue(t *testing.T) {
 	for _, modelOff := range []bool{false, true} {
 		cat, err := builtin.Catalog()

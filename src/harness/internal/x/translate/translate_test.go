@@ -128,6 +128,44 @@ func TestABadTagIsRefusedBeforeAnyRequest(t *testing.T) {
 	}
 }
 
+// named is a provider with a chosen id and class.
+type named struct {
+	fake
+	id    string
+	class translate.Class
+}
+
+func (n *named) ID() string             { return n.id }
+func (n *named) Class() translate.Class { return n.class }
+
+// List is model-class providers before web-class ones, each by id, whatever
+// order they registered in; a released provider leaves it.
+//
+//dsh:test DH-T-XMISC-3
+func TestProvidersListInAFixedOrder(t *testing.T) {
+	r := translate.NewProviders()
+	var release func()
+	for _, p := range []*named{{id: "zeta", class: translate.ClassWeb}, {id: "model", class: translate.ClassModel}, {id: "alpha", class: translate.ClassWeb}, {id: "beta", class: translate.ClassWeb}} {
+		rel := must(r.Register(p))
+		if p.id == "beta" {
+			release = rel
+		}
+	}
+	ids := func() (out []string) {
+		for _, p := range r.List() {
+			out = append(out, p.ID())
+		}
+		return out
+	}
+	if got := ids(); !slices.Equal(got, []string{"model", "alpha", "beta", "zeta"}) {
+		t.Fatalf("List = %q", got)
+	}
+	release()
+	if got := ids(); !slices.Equal(got, []string{"model", "alpha", "zeta"}) {
+		t.Fatalf("List after a release = %q", got)
+	}
+}
+
 // Two requests for one identity share one attempt; a long paragraph is one
 // request per piece; a later call reads the saved result.
 //
@@ -364,5 +402,59 @@ func TestRecoverSettlesAnUnsettledRequestInterrupted(t *testing.T) {
 	}
 	if _, outs := outcomes(t, h); len(outs) != 1 {
 		t.Errorf("a second Recover appended %d outcomes", len(outs)-1)
+	}
+}
+
+// A session this host opens while its own send into the then-free session is in
+// flight is recovered around that send: the request another process left
+// unsettled is settled interrupted, the one in flight is left to settle itself,
+// once, ok, and its result is saved.
+//
+//dsh:test DH-T-XMISC-2
+func TestRecoverLeavesASendInFlightToSettleItself(t *testing.T) {
+	s, svc, id, f, seq := freeSetup(t, "Hello.")
+	stale := must(translate.RequestType.Draft(translate.Request{Provider: "fake", Recipe: "fake/1", Target: "de",
+		Fragment: translate.Fragment{Seq: seq}, Text: "Hello."}))
+	if out := must(svc.RecordLogOnly(bg, id, []event.Draft{stale}, session.LogOnlyOptions{})); out.Route != session.LogOnlyApplied {
+		t.Fatalf("stale request route %q", out.Route)
+	}
+	sp := must(translate.ParseSpec("fake", "", "fr"))
+	f.release = make(chan struct{})
+	var got string
+	var err error
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		got, err = s.TranslateIn(bg, svc, id, translate.Fragment{Seq: seq}, sp)
+	}()
+	for f.sends.Load() == 0 {
+		runtime.Gosched()
+	}
+	h, _ := must2(svc.Open(bg, nil, id, session.OpenOptions{}))
+	t.Cleanup(func() { _ = h.Close(bg) })
+	if err := s.Recover(bg, h); err != nil {
+		t.Fatal(err)
+	}
+	close(f.release)
+	<-done
+	if err != nil || got != "[Hello.]" {
+		t.Fatalf("TranslateIn = %q, %v", got, err)
+	}
+	reqs, outs := outcomes(t, h)
+	if reqs != 2 || len(outs) != 2 {
+		t.Fatalf("%d requests, outcomes %+v; want 2 each", reqs, outs)
+	}
+	byOutcome := map[translate.Outcome]int{}
+	for _, o := range outs {
+		byOutcome[o.Outcome]++
+	}
+	if byOutcome[translate.OutcomeInterrupted] != 1 || byOutcome[translate.OutcomeOK] != 1 {
+		t.Fatalf("outcomes %+v; want one interrupted (stale) and one ok (in flight)", outs)
+	}
+	if text, ok := must2(s.Lookup(bg, h, translate.Fragment{Seq: seq}, sp)); !ok || text != "[Hello.]" {
+		t.Errorf("Lookup = %q, %v; want the saved result", text, ok)
+	}
+	if f.sends.Load() != 1 {
+		t.Errorf("%d sends, want 1", f.sends.Load())
 	}
 }
