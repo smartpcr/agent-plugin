@@ -195,6 +195,10 @@ type Spec[In, Out any] struct {
 	Disclosure Disclosure
 	// Effects is the closed set of side effects; empty means unknown.
 	Effects []Effect
+	// CallEffects narrows Effects to one call from its validated arguments (a
+	// tool whose actions differ, such as a read beside a write); nil means
+	// Effects. See Declaration.EffectsOf.
+	CallEffects func(in In) []Effect
 	// HostsScripts says the body starts scripts that may call tools back through
 	// the tool endpoint, with the environment of Run.ScriptEnv; such a call runs
 	// alone in its batch. HostsJob also lets the call hand its token to a
@@ -253,10 +257,11 @@ type Declaration struct {
 	origin      string
 	hosts       ScriptHosting
 
-	when     func(Target) (bool, error)
-	classify func(json.RawMessage) Overlap
-	decode   func(json.RawMessage) (any, error)
-	run      func(ctx context.Context, in any, run Run) (any, error)
+	when        func(Target) (bool, error)
+	classify    func(json.RawMessage) Overlap
+	callEffects func(json.RawMessage) []Effect
+	decode      func(json.RawMessage) (any, error)
+	run         func(ctx context.Context, in any, run Run) (any, error)
 
 	err error
 }
@@ -281,6 +286,38 @@ func (d *Declaration) Disclosure() Disclosure { return d.disclosure }
 
 // Effects is the tool's declared side effects, sorted; a fresh slice.
 func (d *Declaration) Effects() []Effect { return slices.Clone(d.effects) }
+
+// EffectsOf is the side effects of one call with the given raw arguments,
+// sorted; a fresh slice. It is the declaration's CallEffects when that answers
+// with effects among Effects, or exactly EffectNone; it is Effects when there
+// is no CallEffects, the arguments do not decode, it panics, or it names an
+// effect the declaration does not, so a call never declares less than its tool
+// by accident.
+func (d *Declaration) EffectsOf(args json.RawMessage) (out []Effect) {
+	if d.callEffects == nil {
+		return d.Effects()
+	}
+	defer func() {
+		if recover() != nil {
+			out = d.Effects()
+		}
+	}()
+	e := slices.Clone(d.callEffects(args))
+	slices.Sort(e)
+	e = slices.Compact(e)
+	if len(e) == 0 {
+		return d.Effects()
+	}
+	if slices.Equal(e, []Effect{EffectNone}) {
+		return e
+	}
+	for _, x := range e {
+		if x == EffectNone || !slices.Contains(d.effects, x) {
+			return d.Effects()
+		}
+	}
+	return e
+}
 
 // Timeout is the declared budget, 0 for the registry's default, NoDeadline for
 // none.
@@ -415,6 +452,15 @@ func Define[In, Out any](spec Spec[In, Out]) *Declaration {
 				return Exclusive
 			}
 			return spec.Overlap(v)
+		}
+	}
+	if spec.CallEffects != nil {
+		d.callEffects = func(args json.RawMessage) []Effect {
+			var v In
+			if is := d.input.Decode(args, &v); len(is) > 0 {
+				return nil
+			}
+			return spec.CallEffects(v)
 		}
 	}
 	compiled.Store(d.name, true)

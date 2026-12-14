@@ -1,10 +1,11 @@
 // Package tool is boot.plugins.tool (DH-D-BOOT-9): the model-facing
-// plugin_manager tool. Its two actions read and ask nothing: list reports the
-// plugins the plugin host runs or holds, inspect reports what a plugin
-// directory would ask for. No action changes the profile or anything that
-// outlives the call; a durable installation is the owner's dsh plugin add, and
-// a result that is not plainly done names that next step. It is mounted in the
-// group plugins beside plugin.host, whose plugin.Service it reads.
+// plugin_manager tool. list reports the plugins the plugin host runs or holds,
+// inspect reports what a plugin directory would ask for; both only read. attach
+// and detach run a plugin in the calling agent's own session, after an owner
+// consents, and stop it. No action changes the profile or anything that
+// outlives the session; a durable installation is the owner's dsh plugin add,
+// and a result that is not plainly done names that next step. It is mounted in
+// the group plugins beside plugin.host, whose plugin.Service it reads.
 package tool
 
 import (
@@ -85,6 +86,12 @@ const addStep = "Installing this plugin is the owner's action: run `dsh plugin a
 // tree (a launch that does not reload): it shows only what the host holds.
 const listStep = "This listing shows only the plugins the host holds; run `dsh plugin list` for every installed entry, disabled ones included."
 
+// attachEffects are the effects of attach and detach: the plugin host writes
+// the attached copy under the home, starts or stops the plugin's process
+// under its own confinement (not the session sandbox) and logs the attachment
+// in the session.
+var attachEffects = []tools.Effect{tools.EffectFiles, tools.EffectProcess, tools.EffectSession}
+
 // Declare is the plugin_manager tool over svc; live, when it has the running
 // profile's configuration, makes list the management listing (plugins.List).
 func Declare(svc plugin.Service, live func() (plugins.Live, bool)) *tools.Declaration {
@@ -101,7 +108,16 @@ func declare(host func() (plugin.Service, bool), live func() (plugins.Live, bool
 			"its state, grants and tools; action=inspect with an absolute dir reports what that plugin directory " +
 			"would ask for (manifest, digest, problems). action=attach with an absolute dir asks the owner to consent " +
 			"and then runs that plugin in this session only; action=detach with its id stops it. Nothing is installed.",
-		Effects: []tools.Effect{tools.EffectProcess, tools.EffectSession},
+		Effects: attachEffects,
+		// list and inspect read only, so plan mode admits them; attach and
+		// detach change the session and run a plugin outside the session
+		// sandbox, so plan mode refuses them (DH-ADR-34).
+		CallEffects: func(in In) []tools.Effect {
+			if in.Action == ActionAttach || in.Action == ActionDetach {
+				return attachEffects
+			}
+			return []tools.Effect{tools.EffectNone}
+		},
 		Overlap: func(in In) tools.Overlap {
 			if in.Action == ActionAttach || in.Action == ActionDetach {
 				return tools.Exclusive
