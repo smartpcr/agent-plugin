@@ -140,6 +140,9 @@ func TestTheFeedbackFormShowsItsPayloadBeforeAnythingIsSent(t *testing.T) {
 				t.Errorf("(4) a previewed record arrived %d times, want once: %s", n, rec)
 			}
 		}
+		if n := human5Bodies(got); n != len(previewed) {
+			t.Errorf("(4) the endpoint received %d records, want exactly the %d previewed", n, len(previewed))
+		}
 		if strings.Contains(got, secret) {
 			t.Error("(4) the planted value left the machine")
 		}
@@ -223,6 +226,13 @@ func human5Escaped(t *testing.T, rec string) string {
 		t.Fatal(err)
 	}
 	return strings.Trim(string(b), `"`)
+}
+
+// human5Bodies is the number of OTLP log record bodies in capture, the upload
+// requests' records, whether the capture holds the bodies raw or JSON-escaped.
+func human5Bodies(capture string) int {
+	compact := strings.Join(strings.Fields(capture), "")
+	return max(strings.Count(compact, `"body":{"stringValue":`), strings.Count(compact, `\"body\":{\"stringValue\":`))
 }
 
 // human5NothingArrives fails step when a request to the endpoint was captured

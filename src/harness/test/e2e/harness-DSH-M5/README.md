@@ -47,6 +47,12 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
     `gh pr view <n> --json body`, which needs an authenticated `gh`, and checks its
     *Accepted failures (P-54)* block.
   A failure in any of these steps fails its scenario; none of them skips.
+- `consented_upload.feature` and its `_test.go` (Stage 3.2, C176 and C182) run `session/upload` on a temp
+  home's modernc store against an `uploadsink` fronted by a sink that can hold requests. The restart
+  scenarios run the upload host as a separate process: the suite's test binary re-executes itself as
+  `TestConsentedUploadHost` with `DSH_E2E_UPLOAD_HOST` set. The launcher kills that process once the
+  second batch is held, then restarts it cold on the same `DSH_HOME`. The feedback and panel scenarios
+  run the package tests that hold their proofs, `go test -run` taken from the test cache.
 - `testdata/` holds the suites' fixtures.
 
 Each later stage adds its `<feature>.feature` and `<feature>_test.go` pair here. No other file declares a
