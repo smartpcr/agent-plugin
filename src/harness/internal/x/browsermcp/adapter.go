@@ -644,12 +644,18 @@ func (s *session) input(ctx context.Context, tab string, cs ...call) error {
 	})
 }
 
+// refOnly refuses an action whose target has no ref, before any server call:
+// the servers address elements by snapshot ref, not by coordinates.
+func (s *session) refOnly(ctx context.Context, tab, verb string) error {
+	if err := s.on(ctx, tab, func(string) error { return nil }); err != nil {
+		return err
+	}
+	return fmt.Errorf("the %s provider %s an element by its ref only; take a snapshot and use a ref from it", s.p.r.name, verb)
+}
+
 func (s *session) Click(ctx context.Context, tab string, t browser.Target) error {
 	if t.Ref == "" {
-		if err := s.on(ctx, tab, func(string) error { return nil }); err != nil {
-			return err
-		}
-		return fmt.Errorf("the %s provider clicks an element by its ref only; take a snapshot and use a ref from it", s.p.r.name)
+		return s.refOnly(ctx, tab, "clicks")
 	}
 	return s.input(ctx, tab, s.d.click(t.Ref))
 }
@@ -659,15 +665,16 @@ func (s *session) Click(ctx context.Context, tab string, t browser.Target) error
 // snapshot under the same ref and URL, which the service's checks cannot see.
 // A check that fails refuses the typing.
 func (s *session) Type(ctx context.Context, tab string, t browser.Target, txt string, submit bool) error {
+	if t.Ref == "" {
+		return s.refOnly(ctx, tab, "types into")
+	}
 	return s.acting(ctx, tab, func(string) error {
-		if t.Ref != "" {
-			res, err := s.do(ctx, s.d.credential(t.Ref))
-			if err != nil {
-				return err
-			}
-			if s.d.value(text(res)) == "true" {
-				return herr.New(browser.ReasonCredentialField, "typing into a password or one-time-code field is refused; ask the user to sign in by hand in the browser window")
-			}
+		res, err := s.do(ctx, s.d.credential(t.Ref))
+		if err != nil {
+			return err
+		}
+		if s.d.value(text(res)) == "true" {
+			return herr.New(browser.ReasonCredentialField, "typing into a password or one-time-code field is refused; ask the user to sign in by hand in the browser window")
 		}
 		for _, c := range s.d.typeText(t.Ref, txt, submit) {
 			if _, err := s.do(ctx, c); err != nil {
@@ -682,7 +689,12 @@ func (s *session) PressKey(ctx context.Context, tab, key string) error {
 	return s.input(ctx, tab, s.d.pressKey(key))
 }
 
+// Scroll scrolls the element at t.Ref, or the window when t is empty; a
+// coordinate target is refused rather than silently scrolling the window.
 func (s *session) Scroll(ctx context.Context, tab string, t browser.Target, dx, dy int) error {
+	if t.Ref == "" && (t.X != 0 || t.Y != 0) {
+		return s.refOnly(ctx, tab, "scrolls")
+	}
 	return s.input(ctx, tab, s.d.scroll(t.Ref, dx, dy))
 }
 

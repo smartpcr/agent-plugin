@@ -101,6 +101,45 @@ func TestStubBrowserServer(t *testing.T) {
 	t.Run("server-replaced-tab-takes-no-old-id", func(t *testing.T) { serverReplacedTab(t, bin) })
 	t.Run("cut-off-wait-returns-at-its-deadline", func(t *testing.T) { cutOffWait(t, bin) })
 	t.Run("credential-checks-are-bounded", func(t *testing.T) { boundedCredentialChecks(t, bin) })
+	t.Run("ref-less-target-is-refused", func(t *testing.T) { refLessTarget(t, bin) })
+}
+
+// Click, Type and Scroll address an element by its ref: a ref-less Type, or a
+// Click or Scroll at coordinates, is refused before any server call, with the
+// take-a-snapshot guidance. A Scroll with no target still scrolls the window.
+func refLessTarget(t *testing.T, bin string) {
+	_, eg := fixture(t)
+	b := open(t, newProvider(t, stubOptions(t, bin, eg)))
+	ctx := t.Context()
+	if _, err := b.Navigate(ctx, "", stubmcp.SitePublic); err != nil {
+		t.Fatal(err)
+	}
+	s := b.(*session)
+	var sent []string
+	click, typ, scroll, cred := s.d.click, s.d.typeText, s.d.scroll, s.d.credential
+	s.d.click = func(ref string) call { sent = append(sent, "click"); return click(ref) }
+	s.d.typeText = func(ref, txt string, submit bool) []call { sent = append(sent, "type"); return typ(ref, txt, submit) }
+	s.d.scroll = func(ref string, dx, dy int) call { sent = append(sent, "scroll"); return scroll(ref, dx, dy) }
+	s.d.credential = func(ref string) call { sent = append(sent, "credential"); return cred(ref) }
+	at := browser.Target{X: 10, Y: 20}
+	for name, act := range map[string]func() error{
+		"click at coordinates":  func() error { return b.Click(ctx, "", at) },
+		"type at coordinates":   func() error { return b.Type(ctx, "", at, "hello", false) },
+		"type with no target":   func() error { return b.Type(ctx, "", browser.Target{}, "hello", false) },
+		"scroll at coordinates": func() error { return b.Scroll(ctx, "", at, 0, 100) },
+	} {
+		sent = nil
+		if err := act(); err == nil || !strings.Contains(err.Error(), "by its ref only; take a snapshot") {
+			t.Fatalf("%s: %v, want the ref-only refusal", name, err)
+		}
+		if len(sent) != 0 {
+			t.Fatalf("%s: sent %v to the server, want nothing", name, sent)
+		}
+	}
+	sent = nil
+	if err := b.Scroll(ctx, "", browser.Target{}, 0, 100); err != nil || !slices.Equal(sent, []string{"scroll"}) {
+		t.Fatalf("scroll the window: %v, sent %v; want one scroll", err, sent)
+	}
 }
 
 // A page with more text fields than one look asks about one by one costs at
