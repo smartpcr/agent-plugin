@@ -61,7 +61,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/ops"
 	fstools "github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/tools"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/sandboxtest"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/policy"
 )
 
 // The e2e suite of Stage 2.2: str_replace_editor over the file operation
@@ -358,9 +358,12 @@ func (d srqDirs) Path() (string, error) { return d.root, nil }
 func (d srqDirs) Root() (string, error) { return d.root, nil }
 
 // editorWorkspace starts service:tempfs: a workspace directory alone in its
-// own temp directory, so anything written beside it is seen, fenced by the
-// workspace-write policy at its root, with str_replace_editor mounted over the
-// local provider and the file records written to each session's log.
+// own temp directory, so anything written beside it is seen, fenced at its root
+// by the production policy resolver (world/sandbox/policy, wired as the
+// sandbox.policy component wires it: the session service, the working
+// directory and the fs seam) defaulting to workspace-write, with
+// str_replace_editor mounted over the local provider and the file records
+// written to each session's log.
 func (s *srqState) editorWorkspace() error {
 	if err := s.newRoot(); err != nil {
 		return err
@@ -380,7 +383,13 @@ func (s *srqState) editorWorkspace() error {
 		return err
 	}
 	wd := srqDirs{s.ws}
-	o := ops.New(s.root, local.New(), &sandboxtest.Resolver{Default: sandbox.WorkspaceWrite, Workdir: wd}, ops.Options{Workdir: wd})
+	seam := local.New()
+	res, err := policy.New(policy.Config{DefaultMode: sandbox.WorkspaceWrite},
+		policy.Deps{Owner: s.root, Sessions: s.sessions, Workdir: wd, FS: seam})
+	if err != nil {
+		return fmt.Errorf("build the policy resolver: %w", err)
+	}
+	o := ops.New(s.root, seam, res, ops.Options{Workdir: wd})
 	sp, err := spilllocal.New(s.home, spilllocal.DefaultConfig, spilllocal.WithLineage(spilllocal.ForkLineage(s.st)))
 	if err != nil {
 		return fmt.Errorf("open the spill store: %w", err)
