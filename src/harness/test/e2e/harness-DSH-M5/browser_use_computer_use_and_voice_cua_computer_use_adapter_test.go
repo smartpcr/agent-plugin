@@ -370,9 +370,19 @@ func (s *cuaState) providerStarts() error {
 	return nil
 }
 
+// requireStarted tells "the provider was never started" (no When step ran, or
+// the run stopped before Attach) apart from "its start check failed", which the
+// Then steps assert through startErr.
+func (s *cuaState) requireStarted() error {
+	if !s.started {
+		return errors.New("the computer provider was never started: add the start step first")
+	}
+	return nil
+}
+
 func (s *cuaState) statusIs(state string) error {
-	if s.seam == nil {
-		return errors.New("the computer provider was not started")
+	if err := s.requireStarted(); err != nil {
+		return err
 	}
 	st := s.seam.Status()
 	if string(st.State) != state || st.Provider != computermcp.CuaDriver.Name {
@@ -392,6 +402,9 @@ func namesCapability(text, capability string) bool {
 }
 
 func (s *cuaState) statusNames(word string) error {
+	if err := s.requireStarted(); err != nil {
+		return err
+	}
 	st := s.seam.Status()
 	if !namesCapability(st.Reason, word) {
 		return fmt.Errorf("the status message %q does not name the missing capability %q", st.Reason, word)
@@ -403,6 +416,9 @@ func (s *cuaState) statusNames(word string) error {
 }
 
 func (s *cuaState) driverStartedThenStopped() error {
+	if err := s.requireStarted(); err != nil {
+		return err
+	}
 	if !slices.ContainsFunc(s.wire.all(), func(m cuaRPC) bool { return m.Method == "tools/list" }) {
 		return fmt.Errorf("the start check never read the driver's tools over stdio: it was sent %+v", s.wire.all())
 	}
