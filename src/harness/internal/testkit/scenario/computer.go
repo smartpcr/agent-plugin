@@ -4,13 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os/exec"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp/fleet"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/media/computer"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/computermcp"
 )
 
@@ -19,85 +20,122 @@ import (
 const ComputerMaxImage = computermcp.MaxImageDimension
 
 // ComputerUse is service:computer-use-desktop as a scenario drives it: the
-// operator's computer-use MCP server started as the one entry of a private
-// fleet, exactly as x.computer.mcp starts it, the adapter over it through the
-// Cua Driver recipe, and a computer seam holding the adapter. A scenario uses it
-// without importing those packages (the scenarioimport rule, DH-D-UTIL-8).
+// operator's computer-use MCP server started over stdio as the one entry of a
+// private fleet and attached through computermcp.Attach, exactly as
+// x.computer.mcp does, and a computer seam holding the adapter whose desktop
+// lease is the user's DesktopLeaseFile, so it contends with every other dsh
+// process on this desktop. A scenario uses it without importing those packages
+// (the scenarioimport rule, DH-D-UTIL-8).
 type ComputerUse struct {
 	f       *fleet.Fleet
 	a       *computermcp.Adapter
 	s       *computer.Seam
+	lease   string
 	release func()
+	cancel  context.CancelFunc
+	done    <-chan struct{}
 }
 
 // ComputerStatus is the seam's status with the adapter's start warnings.
 type ComputerStatus struct {
-	Available                               bool
+	Available                              bool
 	Provider, Version, Reason, LeaseHolder string
-	Warnings                                []string
+	Warnings                               []string
 }
 
-// ComputerApp is one running application and its windows' ids.
-type ComputerApp struct {
-	ID, Identity string
-	Windows      []string
-}
+// ComputerApp is one running application.
+type ComputerApp struct{ ID, Identity string }
 
 // StartComputerUse is the preflight of service:computer-use-desktop: argv[0]
-// is looked up on PATH, the driver is started, and the adapter's start check
-// runs (handshake, recipe tools and arguments, permissions without prompting).
-// Its error names what is missing; the driver is then stopped. preGranted are
+// is looked up as x.computer.mcp looks it up (computermcp.Program), the driver is started over stdio, and the adapter's
+// start check runs (handshake, recipe tools and arguments, permissions without
+// prompting). Its error names what is missing, with the reason code
+// computer/unavailable (ReasonOf); the driver is then stopped. preGranted are
 // the application identities the seam grants without asking.
 func StartComputerUse(ctx context.Context, argv []string, preGranted []string) (*ComputerUse, error) {
 	if len(argv) == 0 {
-		return nil, errors.New("no driver command line")
+		return nil, computer.Unavailable("no driver command line")
 	}
-	path, err := exec.LookPath(argv[0])
+	path, err := computermcp.Program(argv[0], computermcp.CuaDriver)
 	if err != nil {
-		return nil, err
+		return nil, computer.Unavailable(err.Error())
 	}
-	return startComputerUse(ctx, fleet.Entry{Name: computermcp.CuaDriver.Name, Argv: append([]string{path}, argv[1:]...)}, preGranted)
+	lease, err := computer.DesktopLeaseFile()
+	if err != nil {
+		return nil, computer.Unavailable(err.Error())
+	}
+	return startComputerUse(ctx, append([]string{path}, argv[1:]...), preGranted, lease)
 }
 
-// startComputerUse starts the driver entry e and attaches the adapter.
-func startComputerUse(ctx context.Context, e fleet.Entry, preGranted []string) (*ComputerUse, error) {
+// ReasonOf is err's reason code ("computer/unavailable", ...), "" when none.
+func ReasonOf(err error) string { return string(herr.Kind(err)) }
+
+// startComputerUse starts the driver program argv under a trusted launch plan
+// (the operator's own driver, as x.computer.mcp's sandbox plan trusts it) and
+// attaches the adapter; lease is the desktop lease's lock file.
+func startComputerUse(ctx context.Context, argv, preGranted []string, lease string) (*ComputerUse, error) {
 	r := computermcp.CuaDriver
-	c := &ComputerUse{f: fleet.New(fleet.Options{Version: "dsh-scenario"})}
-	if err := c.f.Add(ctx, e); err != nil {
-		return nil, errors.Join(fmt.Errorf("%s did not start: %w", r.Driver, err), c.f.Close(context.WithoutCancel(ctx)))
+	c := &ComputerUse{f: fleet.New(fleet.Options{Version: "dsh-scenario"}), lease: lease}
+	c.a = computermcp.New(r, computermcp.Options{Stop: c.f.Close})
+	e := fleet.Entry{Name: r.Name, Argv: argv,
+		Launch: sandbox.Trusted("scenario: the operator's computer-use driver of service:computer-use-desktop")}
+	actx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	done, err := computermcp.Attach(actx, c.f, c.a, r, e)
+	if err != nil {
+		cancel()
+		return nil, errors.Join(err, c.f.Close(context.WithoutCancel(ctx)))
 	}
-	if err := c.attach(ctx, preGranted); err != nil {
-		return nil, err
+	c.cancel, c.done = cancel, done
+	if c.s, c.release, err = c.seam(c.a, preGranted); err != nil {
+		cancel()
+		<-done
+		return nil, errors.Join(err, c.f.Close(context.WithoutCancel(ctx)))
 	}
 	return c, nil
 }
 
-// attach starts the adapter over the fleet's driver and registers it in a seam.
-func (c *ComputerUse) attach(ctx context.Context, preGranted []string) error {
-	r := computermcp.CuaDriver
-	c.a = computermcp.New(r, computermcp.Options{Stop: c.f.Close})
-	if err := c.a.Start(ctx, computermcp.FleetDriver(c.f, r.Name)); err != nil {
-		return errors.Join(err, c.f.Close(context.WithoutCancel(ctx)))
-	}
-	s, err := computer.New(computer.Options{Config: computer.Config{PreGrantedApps: preGranted}})
-	if err == nil {
-		c.release, err = s.Register(c.a)
-	}
+// seam is a computer seam over p sharing c's lease file.
+func (c *ComputerUse) seam(p computer.Provider, preGranted []string) (*computer.Seam, func(), error) {
+	s, err := computer.New(computer.Options{Config: computer.Config{PreGrantedApps: preGranted}, LeaseFile: c.lease})
 	if err != nil {
-		return errors.Join(err, c.f.Close(context.WithoutCancel(ctx)))
+		return nil, nil, err
 	}
-	c.s = s
-	return nil
+	release, err := s.Register(p)
+	return s, release, err
 }
 
-// Close releases the seam's slot, which stops the driver; it fails when the
-// stop is not confirmed or the slot stays held.
+// Close stops following the driver, then releases the seam's slot, which
+// stops the driver; it fails when the stop is not confirmed or the slot stays
+// held.
 func (c *ComputerUse) Close() error {
+	c.cancel()
+	<-c.done
 	c.release()
 	if st := c.s.Status(); st.Reason != computer.NoProvider {
 		return fmt.Errorf("the computer slot is still held: %s", st.Reason)
 	}
+	if n := c.f.Names(); len(n) != 0 {
+		return fmt.Errorf("the driver is still listed: %v", n)
+	}
 	return nil
+}
+
+// AcquireElsewhere takes the desktop for session through a second seam over
+// the same driver that shares only the desktop lease's lock file, as another
+// dsh process does, and returns the reason code of a refusal ("computer/busy"
+// while this one's lease is held), "" when it got the desktop.
+func (c *ComputerUse) AcquireElsewhere(ctx context.Context, session string) (string, error) {
+	other := computermcp.New(computermcp.CuaDriver, computermcp.Options{})
+	if err := other.Start(ctx, computermcp.FleetDriver(c.f, computermcp.CuaDriver.Name)); err != nil {
+		return "", err
+	}
+	s, release, err := c.seam(other, nil)
+	if err != nil {
+		return "", err
+	}
+	defer release()
+	_, err = s.For(ctx, ref(session))
+	return ReasonOf(err), nil
 }
 
 // Status is the seam's status.
@@ -115,7 +153,7 @@ func (c *ComputerUse) RecipeMissing() string {
 }
 
 // ref is session's agent reference.
-func ref(session string) agent.Ref { return agent.Ref{Session: session, Incarnation: 1} }
+func ref(name string) agent.Ref { return agent.Ref{Session: session.ID(name), Incarnation: 1} }
 
 // desktop is session's access; it takes the desktop lease.
 func (c *ComputerUse) desktop(ctx context.Context, session string) (computer.Desktop, error) {
@@ -129,39 +167,44 @@ func (c *ComputerUse) Acquire(ctx context.Context, session string) string {
 	return string(herr.Kind(err))
 }
 
-// Apps lists the running applications with their windows, as session.
+// Apps lists the running applications, as session.
 func (c *ComputerUse) Apps(ctx context.Context, session string) ([]ComputerApp, error) {
 	d, err := c.desktop(ctx, session)
 	if err != nil {
 		return nil, err
 	}
 	apps, err := d.Apps(ctx)
-	if err != nil {
-		return nil, err
-	}
 	out := make([]ComputerApp, 0, len(apps))
 	for _, a := range apps {
-		ws, err := d.Windows(ctx, a.ID)
-		if err != nil {
-			return nil, err
-		}
-		app := ComputerApp{ID: string(a.ID), Identity: a.Identity}
-		for _, w := range ws {
-			app.Windows = append(app.Windows, w.ID)
-		}
-		out = append(out, app)
+		out = append(out, ComputerApp{ID: string(a.ID), Identity: a.Identity})
 	}
-	return out, nil
+	return out, err
 }
 
-// Snapshot returns the element refs of a window's snapshot, as session.
-func (c *ComputerUse) Snapshot(ctx context.Context, session, app, window string) ([]string, error) {
+// Windows lists the window ids of one listed application, as session; the
+// seam's guard refuses a sensitive application's (a terminal's) windows.
+func (c *ComputerUse) Windows(ctx context.Context, session, app string) ([]string, error) {
 	d, err := c.desktop(ctx, session)
 	if err != nil {
 		return nil, err
 	}
-	tree, err := d.Snapshot(ctx, computer.WindowRef{App: computer.AppID(app), Window: window}, computer.SnapshotOptions{})
-	return tree.Refs, err
+	ws, err := d.Windows(ctx, computer.AppID(app))
+	ids := make([]string, 0, len(ws))
+	for _, w := range ws {
+		ids = append(ids, w.ID)
+	}
+	return ids, err
+}
+
+// Snapshot returns the text and the element refs of a window's snapshot, as
+// session; the refs of an earlier snapshot of the window are then stale.
+func (c *ComputerUse) Snapshot(ctx context.Context, session, app, window string) (string, []string, error) {
+	d, err := c.desktop(ctx, session)
+	if err != nil {
+		return "", nil, err
+	}
+	tree, err := d.Snapshot(ctx, win(app, window), computer.SnapshotOptions{})
+	return tree.Text, tree.Refs, err
 }
 
 // Screenshot returns the size and the byte count of a window's image.
@@ -170,18 +213,50 @@ func (c *ComputerUse) Screenshot(ctx context.Context, session, app, window strin
 	if err != nil {
 		return 0, 0, 0, err
 	}
-	img, err := d.Screenshot(ctx, computer.WindowRef{App: computer.AppID(app), Window: window})
+	img, err := d.Screenshot(ctx, win(app, window))
 	return img.Width, img.Height, len(img.Data), err
 }
 
-// Click clicks ref in a window as session and returns the reason code of a
-// refusal ("" when delivered) and the error.
-func (c *ComputerUse) Click(ctx context.Context, session, app, window, elem string) (string, error) {
+func win(app, window string) computer.WindowRef {
+	return computer.WindowRef{App: computer.AppID(app), Window: window}
+}
+
+// input runs one input call as session and returns the reason code of a
+// refusal or failure ("" when delivered) and the error.
+func (c *ComputerUse) input(ctx context.Context, session string, do func(computer.Desktop) error) (string, error) {
 	d, err := c.desktop(ctx, session)
 	if err == nil {
-		err = d.Click(ctx, computer.WindowRef{App: computer.AppID(app), Window: window}, computer.Target{Ref: elem})
+		err = do(d)
 	}
-	return string(herr.Kind(err)), err
+	return ReasonOf(err), err
+}
+
+// Click clicks ref in a window as session.
+func (c *ComputerUse) Click(ctx context.Context, session, app, window, elem string) (string, error) {
+	return c.input(ctx, session, func(d computer.Desktop) error {
+		return d.Click(ctx, win(app, window), computer.Target{Ref: elem})
+	})
+}
+
+// Type types text into ref ("" is the window's focus) as session.
+func (c *ComputerUse) Type(ctx context.Context, session, app, window, elem, text string) (string, error) {
+	return c.input(ctx, session, func(d computer.Desktop) error {
+		return d.Type(ctx, win(app, window), computer.Target{Ref: elem}, text)
+	})
+}
+
+// Key presses a key or a chord ("cmd+a") in a window as session.
+func (c *ComputerUse) Key(ctx context.Context, session, app, window, chord string) (string, error) {
+	return c.input(ctx, session, func(d computer.Desktop) error {
+		return d.Key(ctx, win(app, window), chord)
+	})
+}
+
+// Scroll scrolls at ref by dy lines (positive is down) as session.
+func (c *ComputerUse) Scroll(ctx context.Context, session, app, window, elem string, dy int) (string, error) {
+	return c.input(ctx, session, func(d computer.Desktop) error {
+		return d.Scroll(ctx, win(app, window), computer.Target{Ref: elem}, 0, dy)
+	})
 }
 
 // ClickPolicy is the seam's policy for a model's computer_click in a window

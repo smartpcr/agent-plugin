@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -16,6 +17,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/stubmcp"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/computermcp"
 )
 
@@ -359,4 +361,91 @@ func TestUnconfirmedStopKeepsSlot(t *testing.T) {
 	if st := s.Status(); stops != 2 || st.Reason != computer.NoProvider {
 		t.Fatalf("after the retried stop (%d stops): %+v", stops, st)
 	}
+}
+
+// stdio is the stub program as the driver entry, restarted at most restarts times.
+func stdio(t *testing.T, o stubmcp.Options, restarts int) (*fleet.Fleet, fleet.Entry) {
+	t.Helper()
+	f := fleet.New(fleet.Options{Version: "dsh"})
+	t.Cleanup(func() {
+		c, cancel := context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+		if err := f.Close(c); err != nil {
+			t.Errorf("Close: %v", err)
+		}
+	})
+	return f, fleet.Entry{
+		Name: computermcp.CuaDriver.Name, Argv: append([]string{stubmcp.Build(t)}, o.Flags()...),
+		Launch:  sandbox.Trusted("computermcp test: the stub MCP server built by the test"),
+		Restart: fleet.Budget{MaxRestarts: restarts, InitialDelay: 10 * time.Millisecond},
+	}
+}
+
+// waitFor waits until a's status satisfies ok.
+func waitFor(t *testing.T, a *computermcp.Adapter, what string, ok func(computer.Status) bool) {
+	t.Helper()
+	changed := make(chan struct{}, 1)
+	a.Watch(func() {
+		select {
+		case changed <- struct{}{}:
+		default:
+		}
+	})
+	defer a.Watch(nil)
+	deadline := time.After(30 * time.Second)
+	for !ok(a.Status()) {
+		select {
+		case <-changed:
+		case <-deadline:
+			t.Fatalf("%s: still %+v", what, a.Status())
+		}
+	}
+}
+
+// A driver program that does not match the recipe is stopped, its stop
+// confirmed, before Attach returns: no child keeps running, and the adapter
+// names the missing tool.
+//
+//dsh:test DH-T-XCUA-2
+func TestMismatchedDriverStopped(t *testing.T) {
+	f, e := stdio(t, stubmcp.Options{}, 0)
+	a := computermcp.New(computermcp.CuaDriver, computermcp.Options{})
+	if _, err := computermcp.Attach(ctx, f, a, computermcp.CuaDriver, e); err == nil || !strings.Contains(err.Error(), "list_apps") {
+		t.Fatalf("Attach = %v, want the missing list_apps named", err)
+	}
+	if names := f.Names(); len(names) != 0 {
+		t.Fatalf("the mismatched driver is still listed: %v", names)
+	}
+	if st := a.Status(); st.State != computer.StateUnavailable || !strings.Contains(st.Reason, "list_apps") {
+		t.Fatalf("status = %+v", st)
+	}
+}
+
+// A driver that crashes makes the adapter unavailable while it restarts, is
+// checked again when it reconnects, and a driver past its restart budget leaves
+// the adapter unavailable naming the failure.
+//
+//dsh:test DH-T-XCUA-3
+func TestDriverCrashFollowed(t *testing.T) {
+	f, e := stdio(t, stubmcp.Options{Computer: &stubmcp.Computer{}, CrashFrom: 1, CountFile: filepath.Join(t.TempDir(), "calls")}, 1)
+	a := computermcp.New(computermcp.CuaDriver, computermcp.Options{})
+	c, cancel := context.WithCancel(ctx)
+	done, err := computermcp.Attach(c, f, a, computermcp.CuaDriver, e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { cancel(); <-done })
+	if a.Status().State != computer.StateAvailable {
+		t.Fatalf("after Attach: %+v", a.Status())
+	}
+	crash := func() { _, _ = f.Call(ctx, e.Name, "echo", json.RawMessage(`{"text":"x"}`)) }
+	crash()
+	waitFor(t, a, "restarted driver checked again", func(st computer.Status) bool {
+		g, _ := f.Status(e.Name)
+		return st.State == computer.StateAvailable && g.Generation > 1
+	})
+	crash()
+	waitFor(t, a, "driver past its budget", func(st computer.Status) bool {
+		return st.State == computer.StateUnavailable && strings.Contains(st.Reason, "ended")
+	})
 }

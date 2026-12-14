@@ -3,7 +3,6 @@ package computermcp
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"reflect"
@@ -108,12 +107,17 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if err := connect(start, ctx, f, a, r, cfg); err != nil && start.Err() == nil {
-				ctx.Logger().Warnf("%s: %v", Name, err)
+			done, err := connect(start, ctx, f, a, r, cfg)
+			if err != nil {
+				if start.Err() == nil {
+					ctx.Logger().Warnf("%s: %v", Name, err)
+				}
+				return
 			}
 			for _, w := range a.Warnings() {
 				ctx.Logger().Warnf("%s: %s", Name, w)
 			}
+			<-done
 		}()
 		return func() error {
 			cancel()
@@ -125,12 +129,13 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 	return err
 }, cordis.WithInject(computer.Key.Name()))
 
-// connect finds the program, starts it under its sandbox plan and checks it.
-func connect(ctx context.Context, scope *cordis.Context, f *fleet.Fleet, a *Adapter, r Recipe, cfg Config) error {
-	prog, err := program(cfg.Command, r)
+// connect finds the program, starts it under its sandbox plan and attaches the
+// adapter to it until ctx ends (Attach).
+func connect(ctx context.Context, scope *cordis.Context, f *fleet.Fleet, a *Adapter, r Recipe, cfg Config) (<-chan struct{}, error) {
+	prog, err := Program(cfg.Command, r)
 	if err != nil {
 		a.Fail(err.Error())
-		return err
+		return nil, err
 	}
 	args := r.Args
 	if cfg.Args != nil {
@@ -141,17 +146,12 @@ func connect(ctx context.Context, scope *cordis.Context, f *fleet.Fleet, a *Adap
 		Restart: fleet.Budget{MaxRestarts: cfg.MaxRestarts},
 		Prepare: func(c context.Context) (sandbox.Launch, error) { return plan(c, scope, argv, cfg) }}
 	awaitSandbox(ctx, scope)
-	if err := f.Add(ctx, e); err != nil {
-		reason := fmt.Sprintf("%s did not start: %v", r.Driver, err)
-		a.Fail(reason)
-		return errors.New(reason)
-	}
-	return a.Start(ctx, FleetDriver(f, r.Name))
+	return Attach(ctx, f, a, r, e)
 }
 
-// program resolves the driver program against the host's PATH, or checks that
+// Program resolves the driver program against the host's PATH, or checks that
 // an absolute one exists: either way nothing is started when it is missing.
-func program(command string, r Recipe) (string, error) {
+func Program(command string, r Recipe) (string, error) {
 	if command == "" {
 		command = r.Command
 	}

@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
@@ -53,20 +54,38 @@ func cuaStart(t *testing.T, preGranted ...string) *scenario.ComputerUse {
 	return c
 }
 
+// windowed is the first listed application whose windows the seam lists (the
+// guard refuses a terminal's) and that has one, with its first window.
+func windowed(t *testing.T, c *scenario.ComputerUse, session string, apps []scenario.ComputerApp, skip string) (scenario.ComputerApp, string) {
+	t.Helper()
+	for _, a := range apps {
+		if a.Identity == skip {
+			continue
+		}
+		if ws, err := c.Windows(t.Context(), session, a.ID); err == nil && len(ws) > 0 {
+			return a, ws[0]
+		}
+	}
+	return scenario.ComputerApp{}, ""
+}
+
 // TestComputerUseMCPOnDesktop: a real external computer-use MCP server on a
 // logged-in desktop (x-cua-browser-voice.md DH-E-MEDIA-5; DH-D-XCUA-1, C203).
 // Authored in Stage 6.4 for 58.10; executed only in Stage 11.4.
 //
 // Given service:computer-use-desktop (the driver installed, its permissions
 // granted by hand, a desktop with a running application that has a window),
-// when the adapter starts the driver as x.computer.mcp does, then the driver
-// lists every tool and argument of the recipe (the preflight); through the
-// computer seam the running applications are listed with their windows; a click
-// in an application that is not pre-granted is offered an application approval
-// naming the driver and the application before anything reaches the driver; the
-// first session's access holds the desktop lease, and a second session's access
-// is computer/busy. Cleanup: the slot is released, the driver stopped and its
-// stop confirmed, even when the scenario fails.
+// when the adapter starts the driver over stdio as x.computer.mcp does, then
+// the driver lists every tool and argument of the recipe (the preflight); a
+// wrong driver path is computer/unavailable and starts nothing; through the
+// computer seam the running applications are listed and a window of one that
+// is not pre-granted is found; a click there is offered an application
+// approval naming the driver and the application before anything reaches the
+// driver; the first session's access holds the desktop lease, a second
+// session's access is computer/busy, and so is a second seam's that shares
+// only the user's desktop lease file, as a second dsh process does. Cleanup:
+// the slot is released, the driver stopped and its stop confirmed, even when
+// the scenario fails.
 //
 // Inputs: DSH_CUA_DRIVER, the driver's command line; DSH_CUA_DRIVER_OS, the
 // operating systems the driver runs on (comma separated, darwin by default).
@@ -81,16 +100,19 @@ func TestComputerUseMCPOnDesktop(t *testing.T) {
 	if st := c.Status(); !st.Available || st.Provider != "cua-driver" || st.Version == "" {
 		t.Fatalf("the seam does not report the started driver: %+v", st)
 	}
+	wrong := []string{filepath.Join(t.TempDir(), "no-such-cua-driver"), "mcp"}
+	if _, err := scenario.StartComputerUse(ctx, wrong, nil); scenario.ReasonOf(err) != "computer/unavailable" {
+		t.Fatalf("a wrong driver path: %v, want computer/unavailable", err)
+	}
 	apps, err := c.Apps(ctx, "media5-a")
 	if err != nil {
 		t.Fatal(err)
 	}
-	i := slices.IndexFunc(apps, func(a scenario.ComputerApp) bool { return len(a.Windows) > 0 })
-	if i < 0 {
-		t.Fatalf("no running application has a window: %+v", apps)
+	app, win := windowed(t, c, "media5-a", apps, "")
+	if win == "" {
+		t.Fatalf("no running application has a window the seam lists: %+v", apps)
 	}
-	app := apps[i]
-	verdict, kind, name := c.ClickPolicy(ctx, "media5-a", app.ID, app.Windows[0])
+	verdict, kind, name := c.ClickPolicy(ctx, "media5-a", app.ID, win)
 	if verdict != "ask" || kind != "application" || !strings.Contains(name, "cua-driver") || !strings.Contains(name, app.Identity) {
 		t.Fatalf("a click in %s without a grant is not offered an application approval: %s %s %s", app.Identity, verdict, kind, name)
 	}
@@ -99,5 +121,8 @@ func TestComputerUseMCPOnDesktop(t *testing.T) {
 	}
 	if got := c.Acquire(ctx, "media5-b"); got != "computer/busy" {
 		t.Fatalf("a second session's access to the leased desktop: %q, want computer/busy", got)
+	}
+	if got, err := c.AcquireElsewhere(ctx, "media5-c"); err != nil || got != "computer/busy" {
+		t.Fatalf("a second process's access to the leased desktop: %q, %v, want computer/busy", got, err)
 	}
 }

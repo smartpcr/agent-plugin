@@ -3,8 +3,11 @@
 package scenarios
 
 import (
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
 )
@@ -21,8 +24,11 @@ import (
 // application DSH_CUA_APP pre-granted: its window is snapshot into element refs
 // and captured as an image no larger than the recipe asks; a click on a
 // snapshot ref is delivered without an approval; a click in any other
-// application is offered an application approval first; a ref the seam never
-// listed is refused as computer/stale-reference before it reaches the driver.
+// application is offered an application approval first; then a click, typed
+// text, a chord and a scroll are delivered in the background and the typed
+// text shows in the window's next snapshot; a ref of an earlier snapshot and a
+// ref the seam never listed are refused as computer/stale-reference before they
+// reach the driver.
 // Cleanup: the slot is released, the driver stopped and its stop confirmed,
 // even when the scenario fails.
 //
@@ -52,20 +58,17 @@ func TestCuaDriverRecipe(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var app, other scenario.ComputerApp
-	for _, a := range apps {
-		switch {
-		case a.Identity == appID:
-			app = a
-		case other.ID == "" && len(a.Windows) > 0:
-			other = a
-		}
+	i := slices.IndexFunc(apps, func(a scenario.ComputerApp) bool { return a.Identity == appID })
+	if i < 0 {
+		t.Fatalf("%s is not running: %+v", appID, apps)
 	}
-	if app.ID == "" || len(app.Windows) == 0 {
-		t.Fatalf("%s is not running with a window: %+v", appID, apps)
+	app := apps[i]
+	ws, err := c.Windows(ctx, session, app.ID)
+	if err != nil || len(ws) == 0 {
+		t.Fatalf("%s has no window: %v", appID, err)
 	}
-	win := app.Windows[0]
-	refs, err := c.Snapshot(ctx, session, app.ID, win)
+	win := ws[0]
+	_, refs, err := c.Snapshot(ctx, session, app.ID, win)
 	if err != nil || len(refs) == 0 {
 		t.Fatalf("the snapshot of %s has no element ref: %v", appID, err)
 	}
@@ -76,13 +79,36 @@ func TestCuaDriverRecipe(t *testing.T) {
 	if verdict, _, _ := c.ClickPolicy(ctx, session, app.ID, win); verdict != "allow" {
 		t.Fatalf("a click in the pre-granted %s: %s", appID, verdict)
 	}
-	if code, err := c.Click(ctx, session, app.ID, win, refs[0]); err != nil {
-		t.Fatalf("a click on the snapshot ref %s: %s %v", refs[0], code, err)
+	// The click, the text, the chord and a scroll, each recorded by the
+	// application: the text shows in its next snapshot.
+	text := fmt.Sprintf("dsh-xcua-1-%d", time.Now().UnixNano())
+	steps := []struct {
+		what string
+		do   func() (string, error)
+	}{
+		{"click", func() (string, error) { return c.Click(ctx, session, app.ID, win, refs[0]) }},
+		{"type", func() (string, error) { return c.Type(ctx, session, app.ID, win, "", text) }},
+		{"chord", func() (string, error) { return c.Key(ctx, session, app.ID, win, "cmd+a") }},
+		{"scroll", func() (string, error) { return c.Scroll(ctx, session, app.ID, win, refs[0], 3) }},
 	}
-	if other.ID != "" {
-		verdict, kind, name := c.ClickPolicy(ctx, session, other.ID, other.Windows[0])
+	for _, s := range steps {
+		if code, err := s.do(); err != nil {
+			t.Fatalf("%s in %s: %s %v", s.what, appID, code, err)
+		}
+	}
+	tree, fresh, err := c.Snapshot(ctx, session, app.ID, win)
+	if err != nil || !strings.Contains(tree, text) {
+		t.Fatalf("%s did not record the typed text %q: %v\n%s", appID, text, err, tree)
+	}
+	if other, owin := windowed(t, c, session, apps, appID); owin != "" {
+		verdict, kind, name := c.ClickPolicy(ctx, session, other.ID, owin)
 		if verdict != "ask" || kind != "application" || !strings.Contains(name, other.Identity) {
 			t.Fatalf("a click in %s, not granted, is not offered an approval: %s %s %s", other.Identity, verdict, kind, name)
+		}
+	}
+	if !slices.Contains(fresh, refs[0]) {
+		if code, _ := c.Click(ctx, session, app.ID, win, refs[0]); code != "computer/stale-reference" {
+			t.Fatalf("a ref of an earlier snapshot: %q, want computer/stale-reference", code)
 		}
 	}
 	if code, _ := c.Click(ctx, session, app.ID, win, "never-listed"); code != "computer/stale-reference" {

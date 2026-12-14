@@ -9,7 +9,9 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync"
 
+	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/media/computer"
@@ -83,10 +85,25 @@ type Options struct {
 }
 
 // Set is the eight tools over Options.
-type Set struct{ o Options }
+type Set struct {
+	o Options
+
+	mu    sync.Mutex
+	scale map[shotKey]shotSize // each window's latest screenshot, per agent
+}
+
+// shotKey is one agent's window.
+type shotKey struct {
+	agent       agent.Ref
+	app, window string
+}
+
+// shotSize is a screenshot's size as the provider produced it and as it was
+// stored for the model.
+type shotSize struct{ dw, dh, sw, sh int }
 
 // New is the tool set over o.
-func New(o Options) *Set { return &Set{o: o} }
+func New(o Options) *Set { return &Set{o: o, scale: map[shotKey]shotSize{}} }
 
 // SectionName is the computer-use section of the system prompt.
 const SectionName = "computer-tools"
@@ -244,6 +261,14 @@ func (s *Set) Screenshot(ctx context.Context, in WindowIn, run htools.Run) (htoo
 	if err != nil {
 		return htools.Content{}, err
 	}
+	s.mu.Lock()
+	k := shotKey{run.Agent, in.App, in.Window}
+	if img.Width > 0 && img.Height > 0 && ir.Width > 0 && ir.Height > 0 {
+		s.scale[k] = shotSize{img.Width, img.Height, ir.Width, ir.Height}
+	} else {
+		delete(s.scale, k)
+	}
+	s.mu.Unlock()
 	return htools.Content{Parts: []vocab.Part{
 		vocab.TextPart(fmt.Sprintf("Screenshot of window %s of %s (%dx%d); it may show secrets.", in.Window, in.App, ir.Width, ir.Height)),
 		vocab.ImagePart(ir.MediaType, ir.Ref.String()),
@@ -278,19 +303,33 @@ func admission(b llm.ImageBudget) attachments.ImageLimits {
 	return l
 }
 
-func at(r string, x, y int) computer.Target { return computer.Target{Ref: r, X: x, Y: y} }
+// at is the target of an input call. A point is in the window's latest
+// screenshot as stored for the model; it is scaled by the ratio of the image
+// the provider produced to that stored image.
+func (s *Set) at(run htools.Run, app, window, r string, x, y int) computer.Target {
+	if r != "" {
+		return computer.Target{Ref: r, X: x, Y: y}
+	}
+	s.mu.Lock()
+	z, ok := s.scale[shotKey{run.Agent, app, window}]
+	s.mu.Unlock()
+	if ok {
+		x, y = (x*z.dw+z.sw/2)/z.sw, (y*z.dh+z.sh/2)/z.sh
+	}
+	return computer.Target{X: x, Y: y}
+}
 
 // Click clicks in a window.
 func (s *Set) Click(ctx context.Context, in ClickIn, run htools.Run) (string, error) {
 	return s.input(ctx, run, "click", in.App, in.Window, func(d computer.Desktop) error {
-		return d.Click(ctx, ref(in.App, in.Window), at(in.Ref, in.X, in.Y))
+		return d.Click(ctx, ref(in.App, in.Window), s.at(run, in.App, in.Window, in.Ref, in.X, in.Y))
 	})
 }
 
 // Type types text into a window.
 func (s *Set) Type(ctx context.Context, in TypeIn, run htools.Run) (string, error) {
 	return s.input(ctx, run, "text", in.App, in.Window, func(d computer.Desktop) error {
-		return d.Type(ctx, ref(in.App, in.Window), at(in.Ref, in.X, in.Y), in.Text)
+		return d.Type(ctx, ref(in.App, in.Window), s.at(run, in.App, in.Window, in.Ref, in.X, in.Y), in.Text)
 	})
 }
 
@@ -304,7 +343,7 @@ func (s *Set) Key(ctx context.Context, in KeyIn, run htools.Run) (string, error)
 // Scroll scrolls a window.
 func (s *Set) Scroll(ctx context.Context, in ScrollIn, run htools.Run) (string, error) {
 	return s.input(ctx, run, "scroll", in.App, in.Window, func(d computer.Desktop) error {
-		return d.Scroll(ctx, ref(in.App, in.Window), at(in.Ref, in.X, in.Y), in.DX, in.DY)
+		return d.Scroll(ctx, ref(in.App, in.Window), s.at(run, in.App, in.Window, in.Ref, in.X, in.Y), in.DX, in.DY)
 	})
 }
 

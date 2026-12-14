@@ -78,6 +78,9 @@ func (o Options) Flags() []string {
 	if o.CountFile != "" {
 		f = append(f, "-count-file", o.CountFile)
 	}
+	if o.Computer != nil {
+		f = append(f, "-computer") // the program serves the default recipe
+	}
 	return f
 }
 
