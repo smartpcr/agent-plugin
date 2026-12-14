@@ -112,6 +112,12 @@ func (p *prepared) intercept(ctx context.Context, req session.Request) (iter.Seq
 		return Proceed{}, nil
 	})
 	if err != nil {
+		// A listener that found an image of the request unreadable settles the
+		// attempt with that repairable code, so an AttemptFailed listener can set
+		// the image aside and retry (DH-D-STORAGE-10).
+		if f := (*vocab.Failure)(nil); errors.As(err, &f) && f.Code == vocab.CodeAttachmentUnreadable {
+			return nil, "", f
+		}
 		return nil, "", failure(vocab.CodeInvalidRequest, "a listener of %s failed: %v", StreamAround.Name(), err)
 	}
 	switch d := d.(type) {

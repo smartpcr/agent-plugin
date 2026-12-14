@@ -10,8 +10,7 @@ browser.service             A16   browser.Config            browser.service     
 browser.tools               A16   struct {}                 -                                                                   -     all
 cli.headless                A24   headless.Config           human.interactions,human.approval,human.command                     -     all
 compact.basic               A14   builtin.CompactConfig     -                                                                   -     all
-computer.service            A16   computer.Config           computer.service                                                    -     all
-computer.tools              A16   -                         -                                                                   -     all
+compact.recall              A14   recall.Config             -                                                                   -     all
 context.clock               A14   builtin.ClockConfig       -                                                                   -     all
 context.fileref             A14   fileref.Config            context.fileref                                                     -     all
 context.instructions        A14   instructions.Config       context.request                                                     -     all
@@ -152,6 +151,7 @@ util.watch                  A23   watch.Options             watch               
 web.fetch.http              A15   httpfetch.Config          -                                                                   -     all
 web.service                 A15   web.Config                web                                                                 -     all
 web.vendor.api              A15   deepseekapi.Config        -                                                                   -     all
+web.vendor.search           A15   deepseeksearch.Config     -                                                                   -     all
 wire.acp                    A20   -                         human.interactions,human.approval                                   -     all
 wire.sdk                    A20   sdkserver.Config          human.interactions,human.approval,human.command,schedule.activator  -     all
 wire.stdio                  A20   stdio.Settings            wire.stdio                                                          -     all
