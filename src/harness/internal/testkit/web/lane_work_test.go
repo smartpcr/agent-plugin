@@ -6,7 +6,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
+	"os/exec"
+	"regexp"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -173,6 +177,112 @@ func TestLaneStopsAJobAndAWorkflow(t *testing.T) {
 	if n, err := scenario.Eval[float64](r.b, `document.querySelectorAll('`+node+`').length`); err != nil || n != 1 {
 		t.Errorf("workflow nodes: %v (%v), want one", n, err)
 	}
+
+	if w := r.in.Stop(); !w.Empty() {
+		t.Errorf("tripwires %+v", w)
+	}
+}
+
+// laneBackgroundWorkflow is a `workflow` call in the job form (DH-D-PTC-6)
+// whose script narrates its tool endpoint and token, so the job's output shows
+// them, and then runs until it is stopped.
+func laneBackgroundWorkflow(id, call string) vocab.Message {
+	script := "printf 'endpoint=%s\\n' \"$" + laneEnvEndpoint + "\" >&2\nprintf 'token=%s\\n' \"$" + laneEnvToken + "\" >&2\nsleep 600\n"
+	interpreter := "bash"
+	if runtime.GOOS == "windows" {
+		script = "[Console]::Error.WriteLine(\"endpoint=$env:" + laneEnvEndpoint + "\")\n[Console]::Error.WriteLine(\"token=$env:" + laneEnvToken + "\")\nStart-Sleep -Seconds 600\n"
+		interpreter = "pwsh"
+	}
+	return laneToolUse(id, call, "workflow", map[string]any{
+		"meta":              map[string]string{"name": "lane-background", "description": "runs in the background until it is stopped"},
+		"script":            script,
+		"interpreter":       interpreter,
+		"run_in_background": true,
+	})
+}
+
+// The variables a workflow script reads its tool endpoint and token from
+// (tools.EnvEndpoint, tools.EnvToken).
+const (
+	laneEnvEndpoint = "DSH_TOOL_ENDPOINT"
+	laneEnvToken    = "DSH_TOOL_TOKEN"
+)
+
+var laneNarrated = regexp.MustCompile(`(?m)^(endpoint|token)=(\S+)\s*$`)
+
+// TestLaneStopsABackgroundWorkflowFromTheJobsList is Stage 5.8's jobs-list
+// check (DH-D-PTC-6, P-22): the model starts a background workflow, whose row
+// in the session panel's Background jobs section shows its output; the person
+// stops it with the row's Stop; the row ends killed on the live stream, and a
+// later `dsh tool call` presenting the job's token to the still-running host is
+// refused tools/token-rejected.
+func TestLaneStopsABackgroundWorkflowFromTheJobsList(t *testing.T) {
+	const started = "The workflow is running in the background."
+	const noticed = "The background workflow was stopped."
+	// The check is the jobs list and the token, not confinement: the script
+	// runs unconfined, as pwsh cannot start under the Windows restricted token
+	// (DH-E-SANDBOX-4, TestRestrictedTokenShellCannotStartDotNet).
+	const unconfined = "- id: sandbox.policy\n  merge:\n    defaultMode: danger-full-access\n"
+	r := startLaneEdits(t, laneWorkInsert, unconfined, nil, nil,
+		laneBackgroundWorkflow("m1", "call_lane_bg_wf"),
+		laneText("m2", started),
+		laneText("m3", noticed))
+	if err := r.b.Viewport(1440, 900); err != nil {
+		t.Fatal(err)
+	}
+	r.open(t)
+	r.waitFor(t, "the panel's keep-docked form", laneReady+`!!document.querySelector('#session-panel form.sp-dock')`)
+	if code, err := scenario.Eval[int](r.b, `(async () => { const f = document.querySelector('#session-panel form.sp-dock'); return (await fetch(f.action, {method: 'POST', body: new URLSearchParams(new FormData(f)), credentials: 'same-origin', redirect: 'manual'})).status; })()`); err != nil || code >= 400 {
+		t.Fatalf("keep docked: %d %v", code, err)
+	}
+	r.open(t)
+	r.waitFor(t, "the docked panel", laneReady+`document.getElementById('session-panel')?.hasAttribute('data-docked')`)
+
+	r.send(t, "Start the background workflow.")
+	r.waitFor(t, "the model's answer after starting the workflow", shows(started)+` && `+idle)
+	running := `#sp-jobs li.wj-row[data-status="running"]`
+	r.waitFor(t, "the running workflow job's row with its Stop", `!!document.querySelector('`+running+` form.wj-stop button')`)
+	job, err := scenario.Eval[string](r.b, `document.querySelector('`+running+`').dataset.job`)
+	if err != nil || job == "" {
+		t.Fatalf("the running row names no job (%q, %v)", job, err)
+	}
+	q, _ := json.Marshal(job)
+	row := `document.querySelector('#sp-jobs li.wj-row[data-job=' + JSON.stringify(` + string(q) + `) + ']')`
+	r.keep(t)
+	if err := r.b.Click(`#sp-jobs li.wj-row[data-job="` + job + `"] details.wj-output > summary`); err != nil {
+		t.Fatalf("open the job's output: %v", err)
+	}
+	r.waitFor(t, "the job's narrated endpoint and token", `/^token=\S+/m.test(`+row+`?.querySelector('.wj-output-text')?.textContent || '')`)
+	shown, err := scenario.Eval[string](r.b, row+`.querySelector('.wj-output-text').textContent`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept := map[string]string{}
+	for _, m := range laneNarrated.FindAllStringSubmatch(shown, -1) {
+		kept[m[1]] = m[2]
+	}
+	if kept["endpoint"] == "" || kept["token"] == "" {
+		t.Fatalf("job %s's output narrates no endpoint and token:\n%s", job, shown)
+	}
+
+	if err := r.b.Click(`#sp-jobs li.wj-row[data-job="` + job + `"] form.wj-stop button`); err != nil {
+		t.Fatalf("stop the workflow job: %v", err)
+	}
+	r.waitFor(t, "the job's row to end killed, by the user", `(() => { const n = `+row+`; return !!n && n.dataset.status === 'killed' && !n.querySelector('form.wj-stop') && (n.querySelector('.wj-reason')?.textContent || '').includes('cancelled by the user'); })()`)
+	r.waitFor(t, "no job left running", `!document.querySelector('`+running+`')`)
+	r.kept(t, "the workflow job's stop")
+	r.waitFor(t, "the job's end answered", shows(noticed)+` && `+idle)
+
+	// The host still serves its endpoint; the stopped job's token is refused.
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	late := exec.CommandContext(ctx, r.bin, "tool", "call", "read", "--arg", "file_path=late.txt")
+	late.Env = append(os.Environ(), "DSH_HOME="+r.home, laneEnvEndpoint+"="+kept["endpoint"], laneEnvToken+"="+kept["token"])
+	out, _ := late.CombinedOutput()
+	if late.ProcessState == nil || late.ProcessState.ExitCode() == 0 || !strings.Contains(string(out), "tools/token-rejected") {
+		t.Fatalf("a later call with job %s's token: exit %v\n%s", job, late.ProcessState, out)
+	}
+	t.Logf("job %s stopped from the jobs list; a later call with its token: %s", job, strings.TrimSpace(string(out)))
 
 	if w := r.in.Stop(); !w.Empty() {
 		t.Errorf("tripwires %+v", w)
