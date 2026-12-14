@@ -295,15 +295,22 @@ func (a *Adapter) Click(ctx context.Context, w computer.WindowRef, t computer.Ta
 	return a.call(ctx, toolClick, args, nil)
 }
 
-// Type types text into a ref, or into the window's focus when t names none.
+// Type types text into a ref; at a point, it first clicks the point in the
+// background so the text lands there; with neither, into the window's focus.
 func (a *Adapter) Type(ctx context.Context, w computer.WindowRef, t computer.Target, text string) error {
 	args, err := windowArgs(w)
 	if err != nil {
 		return err
 	}
 	args[argDelivery], args[argText] = background, text
-	if t.Ref != "" {
+	switch {
+	case t.Ref != "":
 		args[argToken] = t.Ref
+	case t.X != 0 || t.Y != 0:
+		// type_text has no point argument; focus the point the model chose.
+		if err := a.Click(ctx, w, t); err != nil {
+			return err
+		}
 	}
 	return a.call(ctx, toolTypeText, args, nil)
 }

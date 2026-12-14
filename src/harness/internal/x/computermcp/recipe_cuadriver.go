@@ -57,7 +57,9 @@ var CuaDriver = Recipe{
 		CapSnapshot:   {{Tool: toolWindowState, Args: []string{argPID, argWindow, argScreenshot, argMaxElements, argMaxDepth}}},
 		CapScreenshot: {{Tool: toolWindowState, Args: []string{argPID, argWindow, argScreenshot, argMaxImageSide}}},
 		CapClick:      {{Tool: toolClick, Args: []string{argPID, argWindow, argToken, argX, argY, argDelivery}}},
-		CapType:       {{Tool: toolTypeText, Args: []string{argPID, argWindow, argToken, argText, argDelivery}}},
+		// Typing at a point clicks it first: type_text takes no point.
+		CapType: {{Tool: toolTypeText, Args: []string{argPID, argWindow, argToken, argText, argDelivery}},
+			{Tool: toolClick, Args: []string{argPID, argWindow, argX, argY, argDelivery}}},
 		CapKey: {{Tool: toolPressKey, Args: []string{argPID, argWindow, argKey, argDelivery}},
 			{Tool: toolHotkey, Args: []string{argPID, argWindow, argKeys, argDelivery}}},
 		CapScroll: {{Tool: toolScroll, Args: []string{argPID, argWindow, argToken, argX, argY, argDirection, argAmount, argDelivery}}},

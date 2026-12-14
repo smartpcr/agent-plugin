@@ -232,6 +232,42 @@ func TestRecipeMapping(t *testing.T) {
 	}
 }
 
+// Typing at a point clicks the point in the background and then types there;
+// typing with no ref or point types into the focus without a click.
+//
+//dsh:test DH-T-XCUA-1
+func TestTypeAtPoint(t *testing.T) {
+	log := &stubmcp.ComputerLog{}
+	a := started(t, &stubmcp.Computer{Log: log})
+	w := computer.WindowRef{App: "101", Window: "11"}
+	if err := a.Type(ctx, w, computer.Target{X: 7, Y: 9}, "milk"); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Type(ctx, w, computer.Target{}, "eggs"); err != nil {
+		t.Fatal(err)
+	}
+	var got []stubmcp.ComputerCall
+	for _, c := range log.Calls() {
+		if c.Tool == "click" || c.Tool == "type_text" {
+			got = append(got, c)
+		}
+	}
+	if len(got) != 3 || got[0].Tool != "click" || got[1].Tool != "type_text" || got[2].Tool != "type_text" {
+		t.Fatalf("driver calls: %+v", got)
+	}
+	click, typed := got[0].Args, got[1].Args
+	if click["x"] != json.Number("7") || click["y"] != json.Number("9") || click["delivery_mode"] != "background" ||
+		click["pid"] != json.Number("101") || click["window_id"] != json.Number("11") {
+		t.Fatalf("the click before typing: %v", click)
+	}
+	if typed["text"] != "milk" || typed["delivery_mode"] != "background" || typed["x"] != nil || typed["element_token"] != nil {
+		t.Fatalf("the typing at the point: %v", typed)
+	}
+	if focus := got[2].Args; focus["text"] != "eggs" || focus["element_token"] != nil {
+		t.Fatalf("the typing into the focus: %v", focus)
+	}
+}
+
 // A permission report that does not establish every required permission as a
 // granted boolean leaves the adapter unavailable, naming what is unclear.
 //
