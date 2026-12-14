@@ -350,19 +350,42 @@ func (a *Adapter) Type(ctx context.Context, w computer.WindowRef, t computer.Tar
 	return a.call(ctx, toolTypeText, args, nil)
 }
 
-// Key presses one key, or a chord ("cmd+s") as a hotkey.
+// Key presses one key, or a chord ("cmd+s") as a hotkey. The plus key itself
+// is "+" alone or the last key of a chord ("cmd++").
 func (a *Adapter) Key(ctx context.Context, w computer.WindowRef, chord string) error {
+	keys, err := chordKeys(chord)
+	if err != nil {
+		return err
+	}
 	args, err := windowArgs(w)
 	if err != nil {
 		return err
 	}
 	args[argDelivery] = background
-	if keys := strings.Split(chord, "+"); len(keys) > 1 {
+	if len(keys) > 1 {
 		args[argKeys] = keys
 		return a.call(ctx, toolHotkey, args, nil)
 	}
-	args[argKey] = chord
+	args[argKey] = keys[0]
 	return a.call(ctx, toolPressKey, args, nil)
+}
+
+// chordKeys splits a chord on "+", reading a trailing "+" as the plus key; a
+// chord with an empty key is refused rather than sent to the driver.
+func chordKeys(chord string) ([]string, error) {
+	var keys []string
+	switch {
+	case chord == "+":
+		return []string{"+"}, nil
+	case strings.HasSuffix(chord, "++"):
+		keys = append(strings.Split(strings.TrimSuffix(chord, "++"), "+"), "+")
+	default:
+		keys = strings.Split(chord, "+")
+	}
+	if slices.Contains(keys, "") {
+		return nil, herr.Newf(computer.ReasonUnsupported, "key chord %q has an empty key", chord)
+	}
+	return keys, nil
 }
 
 // Scroll scrolls at a ref or a point: one driver call per moving axis, its

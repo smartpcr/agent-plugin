@@ -233,6 +233,45 @@ func TestRecipeMapping(t *testing.T) {
 	}
 }
 
+// The plus key is a key of its own, alone or last in a chord; a chord with an
+// empty key is refused as unsupported and never reaches the driver.
+//
+//dsh:test DH-T-XCUA-1
+func TestPlusKeyChords(t *testing.T) {
+	log := &stubmcp.ComputerLog{}
+	a := started(t, &stubmcp.Computer{Log: log})
+	w := computer.WindowRef{App: "101", Window: "11"}
+	for _, chord := range []string{"", "cmd+", "+cmd", "cmd++s", "++"} {
+		if err := a.Key(ctx, w, chord); herr.Kind(err) != computer.ReasonUnsupported {
+			t.Errorf("chord %q: %v", chord, err)
+		}
+	}
+	if err := a.Key(ctx, w, "+"); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Key(ctx, w, "cmd++"); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Key(ctx, w, "cmd+shift++"); err != nil {
+		t.Fatal(err)
+	}
+	var got []stubmcp.ComputerCall
+	for _, c := range log.Calls() {
+		if c.Tool == "press_key" || c.Tool == "hotkey" {
+			got = append(got, c)
+		}
+	}
+	if len(got) != 3 || got[0].Tool != "press_key" || got[0].Args["key"] != "+" {
+		t.Fatalf("driver calls: %+v", got)
+	}
+	if got[1].Tool != "hotkey" || !slices.Equal(got[1].Args["keys"].([]any), []any{"cmd", "+"}) {
+		t.Fatalf("cmd++: %+v", got[1])
+	}
+	if got[2].Tool != "hotkey" || !slices.Equal(got[2].Args["keys"].([]any), []any{"cmd", "shift", "+"}) {
+		t.Fatalf("cmd+shift++: %+v", got[2])
+	}
+}
+
 // Typing at a point clicks the point in the background and then types there;
 // typing with no ref or point types into the focus without a click.
 //
