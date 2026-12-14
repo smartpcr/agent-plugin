@@ -51,7 +51,9 @@ type RenderIn struct {
 	Input string `json:"input" dsh:"required"`
 	// Pages is a 1-based selection such as "1-3,7"; empty is every page.
 	Pages string `json:"pages,omitempty"`
-	// Sheet and Range name a worksheet area (refused until DH-D-MEDIA-7).
+	// Sheet and Range name one worksheet range of an xlsx workbook, rendered as
+	// one image (DH-D-MEDIA-7): Range is "B2:F20" or "Data!B2:F20"; Sheet, when
+	// set, names the sheet; with neither the first sheet is used.
 	Sheet string `json:"sheet,omitempty"`
 	Range string `json:"range,omitempty"`
 	// DPI is the resolution, 24 to 600; 0 is 144.
@@ -160,7 +162,8 @@ func (s *Set) Declarations() []*htools.Declaration {
 			Effects: []htools.Effect{htools.EffectFiles, htools.EffectProcess},
 			Description: "Render pages of an Office document (Word, spreadsheet, presentation) or a PDF as images you can look at. " +
 				"pages selects 1-based pages such as \"1-3,7\" (default: all); dpi is 24 to 600 (default 144); " +
-				"save_dir also writes each page there as a PNG file. Needs LibreOffice, PDFs included.",
+				"save_dir also writes each page there as a PNG file. For one area of an xlsx workbook give range " +
+				"(\"Data!B2:F20\") instead of pages; it is printed on one page and rendered as one image at dpi. Needs LibreOffice, PDFs included.",
 			Overlap: func(in RenderIn) htools.Overlap {
 				if in.SaveDir == "" {
 					return htools.Free
@@ -191,8 +194,7 @@ func (s *Set) Declarations() []*htools.Declaration {
 // image part per page; the images are kept as attachments.
 func (s *Set) Render(ctx context.Context, in RenderIn, run htools.Run) (htools.Content, error) {
 	if in.Range != "" || in.Sheet != "" {
-		return htools.Content{}, herr.New(office.ReasonInvalidRequest,
-			"office_render cannot render a worksheet area (sheet, range) yet; leave them out to render the workbook's printed pages")
+		return s.renderRange(ctx, in, run)
 	}
 	if in.DPI != 0 && (in.DPI < MinDPI || in.DPI > MaxDPI) {
 		return htools.Content{}, herr.Newf(office.ReasonInvalidRequest, "dpi %d is not between %d and %d", in.DPI, MinDPI, MaxDPI)
@@ -274,6 +276,87 @@ func (s *Set) Render(ctx context.Context, in RenderIn, run htools.Run) (htools.C
 		parts = append(parts, vocab.TextPart(label), vocab.ImagePart(ir.MediaType, ir.Ref.String()))
 	}
 	return htools.Content{Parts: parts}, nil
+}
+
+// renderRange renders one worksheet range of a workbook as one image
+// (DH-D-MEDIA-7). The range is checked before the source is read and the
+// sheet before LibreOffice is probed or started; the image is bounded by the
+// same limits as a page image, before it is drawn. The workbook is never
+// written.
+func (s *Set) renderRange(ctx context.Context, in RenderIn, run htools.Run) (htools.Content, error) {
+	if in.Pages != "" {
+		return htools.Content{}, herr.New(office.ReasonInvalidRequest, "office_render takes pages, or a worksheet range (sheet, range), not both")
+	}
+	if in.DPI != 0 && (in.DPI < MinDPI || in.DPI > MaxDPI) {
+		return htools.Content{}, herr.Newf(office.ReasonInvalidRequest, "dpi %d is not between %d and %d", in.DPI, MinDPI, MaxDPI)
+	}
+	rng, err := office.ParseRange(in.Sheet, in.Range)
+	if err != nil {
+		return htools.Content{}, err
+	}
+	budget, ok := s.imageBudget(run)
+	if !ok {
+		return htools.Content{}, herr.New(office.ReasonNoImageInput,
+			"office_render returns images and this conversation's model does not accept image input; use office_convert instead")
+	}
+	store, ok := s.store()
+	if !ok {
+		return htools.Content{}, herr.New(office.ReasonNoImageInput, "office_render: no attachment store is mounted to keep page images")
+	}
+	c := call(run)
+	src, err := s.source(ctx, c, in.Input)
+	if err != nil {
+		return htools.Content{}, err
+	}
+	svc, err := s.service("render", src.Key)
+	if err != nil {
+		return htools.Content{}, err
+	}
+	dir, err := os.MkdirTemp("", "office-render-")
+	if err != nil {
+		return htools.Content{}, herr.Wrap(office.ReasonFailed, err, "preparing the range image")
+	}
+	defer os.RemoveAll(dir)
+	// The same limits as a page image: checked against the page size before
+	// the image is drawn.
+	imgs, r, err := svc.Range(ctx, src, rng, in.DPI, dir, s.o.Limits.Narrow(office.ImageLimits{MaxImages: budget.MaxImages}))
+	if err != nil {
+		return htools.Content{}, err
+	}
+	defer r.Release()
+	if len(imgs) != 1 {
+		return htools.Content{}, herr.Newf(office.ReasonInvalidOutput, "the range %s gave %d images, not one", rng, len(imgs))
+	}
+	data, err := os.ReadFile(imgs[0].Path)
+	if err != nil {
+		return htools.Content{}, herr.Wrap(office.ReasonFailed, err, "reading the range image")
+	}
+	a, err := attachments.AdmitImage(ctx, data, admission(budget))
+	if err != nil {
+		return htools.Content{}, err
+	}
+	if budget.MaxBytes > 0 && int64(len(a.Data)) > budget.MaxBytes {
+		return htools.Content{}, herr.Newf(office.ReasonOutputTooLarge,
+			"range %s is %d bytes as an image, over this model's %d: choose a smaller range", rng, len(a.Data), budget.MaxBytes)
+	}
+	stem := strings.TrimSuffix(filepath.Base(src.Key), filepath.Ext(src.Key))
+	name := fmt.Sprintf("%s-range-%s.png", stem, strings.ReplaceAll(rng.Cells, ":", "-"))
+	ir, err := store.SaveAdmitted(ctx, name, a)
+	if err != nil {
+		return htools.Content{}, err
+	}
+	label := fmt.Sprintf("Range %s (%dx%d)", rng, ir.Width, ir.Height)
+	if in.SaveDir != "" {
+		out, err := s.write(ctx, c, filepath.Join(in.SaveDir, name), data, false)
+		if err != nil {
+			return htools.Content{}, err
+		}
+		label += ", saved as " + out.Target.Display
+	}
+	return htools.Content{Parts: []vocab.Part{
+		vocab.TextPart(fmt.Sprintf("Rendered range %s of %s as one image.%s", rng, src.Key, report(r))),
+		vocab.TextPart(label), vocab.ImagePart(ir.MediaType, ir.Ref.String()),
+	}}, nil
 }
 
 // admission is the attachment store's image limits lowered to the model's

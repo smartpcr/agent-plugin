@@ -24,7 +24,7 @@ linked module updates its row here.
 | `github.com/gorilla/css` | v1.0.1 | BSD-3-Clause | douceur (render) |
 | `github.com/hashicorp/yamux` | v0.1.2 | MPL-2.0 (unmodified; source at github.com/hashicorp/yamux) | internal/world/ssh |
 | `github.com/inconshreveable/mousetrap` | v1.1.0 | Apache-2.0 | cobra (Windows) |
-| `github.com/klauspost/compress` | v1.20.4 | BSD-3-Clause, Apache-2.0 | internal/host/listen |
+| `github.com/klauspost/compress` | v1.20.4 | BSD-3-Clause, Apache-2.0 | internal/host/listen, internal/session/upstreamimport |
 | `github.com/landlock-lsm/go-landlock` | v0.11.2 | MIT | internal/world/sandbox/launch (Linux) |
 | `github.com/mark3labs/mcp-go` | v1.7.0 | MIT | internal/connect/mcp/conn |
 | `github.com/mattn/go-isatty` | v0.0.24 | MIT | modernc.org/libc (Windows) |

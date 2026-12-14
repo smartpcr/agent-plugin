@@ -237,6 +237,13 @@ type Browser interface {
 	Close(ctx context.Context) error
 }
 
+// Versioned is a Browser that knows the version of what it runs on, learnt as
+// it opened (a server's handshake); the seam records that version, not the
+// provider's Info, for the session.
+type Versioned interface {
+	Version() string
+}
+
 // Service is the seam provided under Key by browser.service.
 type Service interface {
 	// Register fills the slot with p. A second registration fails while the

@@ -22,6 +22,7 @@ import (
 	// source scan of TestEveryDeclarationIsInventoried fails when one is missing.
 	_ "github.com/smartpcr/agent-plugin/src/harness/internal/agent"
 	_ "github.com/smartpcr/agent-plugin/src/harness/internal/boot/agentpreset"
+	_ "github.com/smartpcr/agent-plugin/src/harness/internal/connect/web/deepseeksearch"
 	_ "github.com/smartpcr/agent-plugin/src/harness/internal/context/compact"
 	_ "github.com/smartpcr/agent-plugin/src/harness/internal/context/compact/imageoffload"
 	_ "github.com/smartpcr/agent-plugin/src/harness/internal/context/compact/prune"
@@ -40,6 +41,7 @@ import (
 	_ "github.com/smartpcr/agent-plugin/src/harness/internal/human/question"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/retry"
 	_ "github.com/smartpcr/agent-plugin/src/harness/internal/media/browser"
+	_ "github.com/smartpcr/agent-plugin/src/harness/internal/storage/attachments/quarantine"
 	_ "github.com/smartpcr/agent-plugin/src/harness/internal/tools"
 	_ "github.com/smartpcr/agent-plugin/src/harness/internal/tools/guard/repeat"
 	_ "github.com/smartpcr/agent-plugin/src/harness/internal/tools/items/todo"
@@ -50,6 +52,7 @@ import (
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/schema"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
+	_ "github.com/smartpcr/agent-plugin/src/harness/internal/session/logupload"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store"
 	_ "github.com/smartpcr/agent-plugin/src/harness/internal/session/workdir"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/golden"
