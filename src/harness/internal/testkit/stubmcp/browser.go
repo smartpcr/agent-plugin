@@ -45,8 +45,10 @@ const (
 // links, fields, buttons and first form.
 type pageState struct {
 	url, title, form string
-	els              []element
-	values           map[string]string
+	// post says the form's method is POST; HTML's default is GET.
+	post   bool
+	els    []element
+	values map[string]string
 }
 
 type element struct {
@@ -113,7 +115,7 @@ func addBrowser(srv *conn.Server, o Options) {
 			})
 	}
 	tool("browser_navigate", func(ctx context.Context, a browserArgs) (string, error) {
-		return b.load(ctx, http.MethodGet, a.URL, nil, "")
+		return b.load(ctx, http.MethodGet, a.URL, nil, nil)
 	})
 	tool("browser_snapshot", func(context.Context, browserArgs) (string, error) { return b.snapshot(), nil })
 	tool("browser_click", func(ctx context.Context, a browserArgs) (string, error) {
@@ -254,10 +256,11 @@ func (b *stubBrowser) follow(ctx context.Context, href string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return b.load(ctx, http.MethodGet, base.ResolveReference(ref).String(), nil, origin(base))
+	return b.load(ctx, http.MethodGet, base.ResolveReference(ref).String(), nil, base)
 }
 
-// submit posts the page's form with what was typed, from the page's origin.
+// submit sends the page's form with what was typed, from the page: a POST
+// form in its body, a GET form as the action's query, as a browser does.
 func (b *stubBrowser) submit(ctx context.Context) (string, error) {
 	p := b.tabs[b.cur]
 	if p.form == "" {
@@ -268,14 +271,25 @@ func (b *stubBrowser) submit(ctx context.Context) (string, error) {
 		form.Set(k, v)
 	}
 	base, _ := url.Parse(p.url)
-	return b.load(ctx, http.MethodPost, p.form, form, origin(base))
+	if p.post {
+		return b.load(ctx, http.MethodPost, p.form, form, base)
+	}
+	act, err := url.Parse(p.form)
+	if err != nil {
+		return "", err
+	}
+	act.RawQuery = form.Encode()
+	return b.load(ctx, http.MethodGet, act.String(), nil, base)
 }
 
 func origin(u *url.URL) string { return u.Scheme + "://" + u.Host }
 
 // load fetches target into the current tab. A 204 answer aborts the navigation
-// and the tab keeps its page, as a browser does; so does a download.
-func (b *stubBrowser) load(ctx context.Context, method, target string, form url.Values, from string) (string, error) {
+// and the tab keeps its page, as a browser does; so does a download. from is
+// the page that sent the request, none for a navigation the tool asked for:
+// its origin is the Referer (Chrome's default policy across origins) and, for
+// a form body, the Origin.
+func (b *stubBrowser) load(ctx context.Context, method, target string, form url.Values, from *url.URL) (string, error) {
 	var body io.Reader
 	if form != nil {
 		body = strings.NewReader(form.Encode())
@@ -285,9 +299,14 @@ func (b *stubBrowser) load(ctx context.Context, method, target string, form url.
 		return "", err
 	}
 	req.Header.Set("Accept", "text/html,application/xhtml+xml")
+	if from != nil && from.Scheme != "about" {
+		req.Header.Set("Referer", origin(from)+"/")
+	}
 	if form != nil {
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-		req.Header.Set("Origin", from)
+		if from != nil {
+			req.Header.Set("Origin", origin(from))
+		}
 	}
 	res, err := b.client.Do(req)
 	if err != nil {
@@ -329,9 +348,11 @@ func parsePage(u *url.URL, doc string) *pageState {
 		p.title = strings.TrimSpace(html.UnescapeString(m[1]))
 	}
 	if m := formRe.FindStringSubmatch(doc); m != nil {
-		if act, err := url.Parse(attrs(m[1])["action"]); err == nil {
+		fa := attrs(m[1])
+		if act, err := url.Parse(fa["action"]); err == nil {
 			p.form = u.ResolveReference(act).String()
 		}
+		p.post = strings.EqualFold(fa["method"], "post")
 	}
 	for i, m := range elRe.FindAllStringSubmatch(doc, -1) {
 		a := attrs(m[2])

@@ -96,6 +96,8 @@ func TestStubBrowserServer(t *testing.T) {
 	t.Run("session-state", func(t *testing.T) { sessionState(t, bin) })
 	t.Run("field-turned-credential-is-not-typed-into", func(t *testing.T) { turnedCredential(t, bin) })
 	t.Run("unconfirmed-stop-is-kept-and-retried", func(t *testing.T) { unconfirmedStop(t, bin) })
+	t.Run("get-form-to-ungranted-origin-is-refused", func(t *testing.T) { getFormRefused(t, bin) })
+	t.Run("server-closed-tab-keeps-the-other-ids", func(t *testing.T) { serverClosedTab(t, bin) })
 }
 
 // open opens one session's browser on the stub, closed at the test's end.
@@ -625,5 +627,159 @@ func TestRecipeArguments(t *testing.T) {
 	d := dropPrefix{prefix: recipes["playwright"].dropEnv}
 	if !d.IsSecretName("PLAYWRIGHT_MCP_PROXY_SERVER") || d.IsSecretName("PATH") {
 		t.Error("the playwright recipe does not drop exactly the PLAYWRIGHT_MCP_ variables")
+	}
+}
+
+// A GET form, HTML's default, on a page where the session is signed in, sending
+// to an origin with no website grant is refused before that origin receives
+// it; a URL with a query the model navigates to is no form and is not.
+func getFormRefused(t *testing.T, bin string) {
+	var other atomic.Int32
+	site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Host == "b.example" {
+			other.Add(1)
+			_, _ = io.WriteString(w, "<html><title>B</title></html>")
+			return
+		}
+		_, _ = io.WriteString(w, `<html><title>A</title><form action="http://b.example/search"><input name="q" type="text"></form><input name="pw" type="password"></html>`)
+	}))
+	t.Cleanup(site.Close)
+	su, err := url.Parse(site.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seam, err := browser.New(browser.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	release, err := seam.Register(newProvider(t, stubOptions(t, bin, egress.New(egress.Config{Proxy: http.ProxyURL(su)}))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(release)
+	ctx := t.Context()
+	ref := agent.Ref{Session: "s1", Incarnation: 1}
+	b, err := seam.For(ctx, ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = seam.Close(context.Background(), ref) })
+	if pg, err := b.Navigate(ctx, "", stubmcp.SitePublic); err != nil || !pg.HasCredentialField {
+		t.Fatalf("navigate to the signed-in page: %+v (%v)", pg, err)
+	}
+	sn, err := b.Snapshot(ctx, "", browser.SnapshotOptions{})
+	if err != nil || len(sn.Refs) != 2 {
+		t.Fatalf("snapshot refs %v (%v), want the search and password fields", sn.Refs, err)
+	}
+	if err := b.Type(ctx, "", browser.Target{Ref: sn.Refs[0]}, "hello", true); !herr.Has(err, browser.ReasonNavigationRefused) {
+		t.Fatalf("submit the GET form to b.example: %v, want navigation-refused", err)
+	}
+	if n := other.Load(); n != 0 {
+		t.Fatalf("b.example received %d requests, want none", n)
+	}
+	if pg, err := b.Navigate(ctx, "", "http://b.example/search?q=typed"); err != nil || pg.URL != "http://b.example/search?q=typed" {
+		t.Fatalf("navigate to a URL with a query: %+v (%v), want it loaded", pg, err)
+	}
+}
+
+// The proxy asks about a document GET with a query as a form submission: from
+// the page its Referer names, else from every page it served, whose Referer
+// may have been withheld. The adapter's own navigation and a subresource are
+// not submissions.
+func TestProxySubmissionSenders(t *testing.T) {
+	var asked []browser.DocumentRequest
+	guard := func(_ context.Context, r browser.DocumentRequest) error {
+		asked = append(asked, r)
+		return herr.New(browser.ReasonNavigationRefused, "test")
+	}
+	px, err := startProxy(guard, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = px.close() })
+	for _, u := range []string{"http://a.example/", "http://c.example/x"} {
+		pu, _ := url.Parse(u)
+		px.shown(pu)
+	}
+	get := func(target, referer string, doc bool) []browser.DocumentRequest {
+		asked = nil
+		r := httptest.NewRequest(http.MethodGet, target, nil)
+		if doc {
+			r.Header.Set("Accept", "text/html")
+		}
+		if referer != "" {
+			r.Header.Set("Referer", referer)
+		}
+		px.ServeHTTP(httptest.NewRecorder(), r)
+		return asked
+	}
+	const dest = "http://b.example/search?q=1"
+	if got := get(dest, "http://a.example/page", true); len(got) != 1 || !got[0].Form || got[0].Initiator != "http://a.example" {
+		t.Errorf("with a Referer the guard was asked %+v, want one submission from http://a.example", got)
+	}
+	if got := get(dest, "", true); len(got) != 1 || !got[0].Form || got[0].Initiator != "http://a.example" {
+		t.Errorf("without a Referer the guard was asked %+v, want a submission from http://a.example first", got)
+	}
+	done := px.expect(dest)
+	got := get(dest, "", true)
+	done()
+	if len(got) != 1 || got[0].Form {
+		t.Errorf("the adapter's navigation was asked %+v, want no submission", got)
+	}
+	if got := get(dest, "", true); len(got) != 1 || !got[0].Form {
+		t.Errorf("a second request for the navigated URL was asked %+v, want a submission", got)
+	}
+	if got := get(dest, "", false); len(got) != 1 || got[0].Form {
+		t.Errorf("a subresource was asked %+v, want no submission", got)
+	}
+}
+
+// A tab the server closes itself, not through Tabs, takes its ID with it: the
+// tabs left keep theirs, read by their URLs. When their URLs cannot tell them
+// apart, every old ID is unknown rather than standing for another page.
+func serverClosedTab(t *testing.T, bin string) {
+	_, eg := fixture(t)
+	ctx := t.Context()
+	for _, c := range []struct {
+		name string
+		urls [3]string
+	}{
+		{"distinct", [3]string{stubmcp.SitePublic, stubmcp.SiteLogin, stubmcp.SiteCode}},
+		{"alike", [3]string{stubmcp.SitePublic, stubmcp.SitePublic, stubmcp.SitePublic}},
+	} {
+		b := open(t, newProvider(t, stubOptions(t, bin, eg)))
+		for i, u := range c.urls {
+			if i > 0 {
+				if _, err := b.Tabs(ctx, browser.TabOp{Action: browser.TabNew}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := b.Navigate(ctx, "", u); err != nil {
+				t.Fatal(err)
+			}
+		}
+		s := b.(*session)
+		if _, err := s.p.fleet.Call(ctx, s.name, "browser_tabs", []byte(`{"action":"close","index":1}`)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := b.Page(ctx, "t2"); !herr.Has(err, browser.ReasonUnknownTab) {
+			t.Errorf("%s: page of the closed tab t2: %v, want unknown-tab", c.name, err)
+		}
+		for i, id := range []string{"t1", "t3"} {
+			pg, err := b.Page(ctx, id)
+			if c.name == "alike" {
+				if !herr.Has(err, browser.ReasonUnknownTab) {
+					t.Errorf("%s: page of %s: %+v (%v), want unknown-tab", c.name, id, pg, err)
+				}
+				continue
+			}
+			if want := c.urls[2*i]; err != nil || pg.URL != want {
+				t.Errorf("%s: page of %s: %+v (%v), want %s", c.name, id, pg, err, want)
+			}
+		}
+		tabs, err := b.Tabs(ctx, browser.TabOp{Action: browser.TabList})
+		if err != nil || len(tabs) != 2 {
+			t.Fatalf("%s: tabs %+v (%v), want the two left", c.name, tabs, err)
+		}
 	}
 }

@@ -109,6 +109,9 @@ type session struct {
 	tabs   []string
 	active string
 	next   int
+	// urls is each tab's URL as last read, to recognise the tabs that remain
+	// when the server closes some itself.
+	urls   map[string]string
 	closed bool
 	lost   bool
 	// stopped says the server and the proxy are confirmed stopped; pxClosed,
@@ -177,12 +180,16 @@ func text(r conn.Result) string {
 }
 
 // on runs f with tab selected on the server ("" is the active tab), selecting
-// the active tab again afterwards.
+// the active tab again afterwards. It reads the server's tabs first, so a tab
+// the server closed itself is unknown rather than standing for another page.
 func (s *session) on(ctx context.Context, tab string, f func(id string) error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed || s.lost {
 		return s.lostErr()
+	}
+	if err := s.sync(ctx); err != nil {
+		return err
 	}
 	if tab == "" {
 		tab = s.active
@@ -213,6 +220,7 @@ func (s *session) look(ctx context.Context, id string) (browser.Page, parsed, []
 		return browser.Page{}, parsed{}, nil, err
 	}
 	ps := s.d.parse(text(res))
+	s.seen(id, ps.url)
 	p := browser.Page{Tab: id, URL: ps.url, Title: ps.title}
 	p.Origin, _ = tools.WebOrigin(ps.url)
 	var creds []string
@@ -232,20 +240,62 @@ func (s *session) look(ctx context.Context, id string) (browser.Page, parsed, []
 	return p, ps, creds, nil
 }
 
-// reconcile matches the adapter's tab IDs to the server's listing: a tab the
-// server opened itself (a popup, the blank tab replacing the last one closed)
-// gets a fresh ID, a tab gone from the listing loses its own, and the server's
-// current tab is the active one. An empty listing is unreadable and changes
-// nothing.
+// seen records the URL tab id was last read at.
+func (s *session) seen(id, url string) {
+	if s.urls == nil {
+		s.urls = map[string]string{}
+	}
+	s.urls[id] = url
+}
+
+// sync reads the server's tabs and reconciles the adapter's IDs with them.
+func (s *session) sync(ctx context.Context) error {
+	res, err := s.do(ctx, s.d.listTabs)
+	if err != nil {
+		return err
+	}
+	s.reconcile(s.d.tabs(text(res)))
+	return nil
+}
+
+// reconcile matches the adapter's tab IDs to the server's listing, in which
+// the servers name tabs by position only. The same number of tabs keeps each
+// ID at its position (a tab's own navigation changes its URL); more tabs are
+// ones the server opened itself (a popup, the blank tab replacing the last one
+// closed), appended with fresh IDs. Fewer tabs are ones the server closed
+// itself: the tabs left keep their IDs when their last-read URLs place them in
+// exactly one way; otherwise every tab gets a fresh ID, so no ID moves onto
+// another page, and an old one is an unknown tab. The server's current tab is
+// the active one. An empty listing is unreadable and changes nothing.
 func (s *session) reconcile(listed []browser.Tab) {
 	if len(listed) == 0 {
 		return
 	}
-	for len(s.tabs) < len(listed) {
-		s.tabs = append(s.tabs, "t"+strconv.Itoa(s.next))
+	fresh := func() string {
+		id := "t" + strconv.Itoa(s.next)
 		s.next++
+		return id
 	}
-	s.tabs = s.tabs[:len(listed)]
+	switch {
+	case len(listed) > len(s.tabs):
+		for len(s.tabs) < len(listed) {
+			s.tabs = append(s.tabs, fresh())
+		}
+	case len(listed) < len(s.tabs):
+		kept := s.survivors(listed)
+		if kept == nil {
+			kept = make([]string, len(listed))
+			for i := range kept {
+				kept[i] = fresh()
+			}
+		}
+		s.tabs = kept
+	}
+	urls := map[string]string{}
+	for i, t := range listed {
+		urls[s.tabs[i]] = t.URL
+	}
+	s.urls = urls
 	if i := slices.IndexFunc(listed, func(t browser.Tab) bool { return t.Active }); i >= 0 {
 		s.active = s.tabs[i]
 	} else if !slices.Contains(s.tabs, s.active) {
@@ -253,11 +303,49 @@ func (s *session) reconcile(listed []browser.Tab) {
 	}
 }
 
+// survivors are the IDs of the tabs in listed when the order-kept matching of
+// listed URLs to the last-read URLs of s.tabs is unique, else nil.
+func (s *session) survivors(listed []browser.Tab) []string {
+	n, m := len(listed), len(s.tabs)
+	known := func(j int) string { return s.urls[s.tabs[j]] }
+	// ways[i][j] counts (up to 2) the matchings of listed[i:] into s.tabs[j:].
+	ways := make([][]int, n+1)
+	for i := range ways {
+		ways[i] = make([]int, m+1)
+	}
+	for j := 0; j <= m; j++ {
+		ways[n][j] = 1
+	}
+	for i := n - 1; i >= 0; i-- {
+		for j := m - 1; j >= 0; j-- {
+			w := ways[i][j+1]
+			if known(j) != "" && known(j) == listed[i].URL {
+				w += ways[i+1][j+1]
+			}
+			ways[i][j] = min(w, 2)
+		}
+	}
+	if ways[0][0] != 1 {
+		return nil
+	}
+	out := make([]string, 0, n)
+	for i, j := 0, 0; i < n; j++ {
+		if known(j) != "" && known(j) == listed[i].URL && ways[i+1][j+1] == 1 {
+			out = append(out, s.tabs[j])
+			i++
+		}
+	}
+	return out
+}
+
 func (s *session) Tabs(ctx context.Context, op browser.TabOp) ([]browser.Tab, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed || s.lost {
 		return nil, s.lostErr()
+	}
+	if err := s.sync(ctx); err != nil {
+		return nil, err
 	}
 	i := slices.Index(s.tabs, op.Tab)
 	if (op.Action == browser.TabSelect || op.Action == browser.TabClose) && i < 0 {
@@ -319,7 +407,10 @@ func (s *session) Navigate(ctx context.Context, tab, url string) (p browser.Page
 		return browser.Page{}, err
 	}
 	err = s.on(ctx, tab, func(id string) error {
-		if _, err := s.do(ctx, s.d.navigate(url)); err != nil {
+		done := s.px.expect(url)
+		_, err := s.do(ctx, s.d.navigate(url))
+		done()
+		if err != nil {
 			return err
 		}
 		p, _, _, err = s.look(ctx, id)

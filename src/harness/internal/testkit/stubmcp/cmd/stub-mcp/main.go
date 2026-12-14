@@ -5,6 +5,8 @@
 //	-crash-from N   exit (code 3) on the N-th tool call and every later one
 //	-count-file F   count tool calls in F, across restarts
 //	-tools-file F   add the tools named in F (one per line, F relative to the cwd)
+//	-env-tools L    add a tool env_NAME for each NAME in the comma-separated L
+//	                set in the environment, so a test sees what the child got
 //
 // The browser recipe takes Playwright MCP's own options, so x.browser.mcp's
 // playwright recipe can launch it in the server's place:
@@ -32,6 +34,7 @@ func main() {
 	flag.IntVar(&o.CrashFrom, "crash-from", 0, "tool call from which the process exits")
 	flag.StringVar(&o.CountFile, "count-file", "", "file counting tool calls across restarts")
 	flag.StringVar(&o.ToolsFile, "tools-file", "", "file naming more tools, one per line")
+	envTools := flag.String("env-tools", "", "variables to report, each set one as a tool env_NAME")
 	flag.StringVar(&o.Browser, "browser", "", "add the browser recipe's tools")
 	flag.StringVar(&o.Proxy, "proxy-server", "", "proxy the browser recipe fetches pages through")
 	flag.StringVar(&o.ProxyBypass, "proxy-bypass", "", "hosts fetched without the proxy; loopback is unless it holds <-loopback>")
@@ -47,6 +50,11 @@ func main() {
 			os.Exit(1)
 		}
 		o.Named = strings.Fields(string(b))
+	}
+	for _, name := range strings.Split(*envTools, ",") {
+		if _, ok := os.LookupEnv(name); ok && name != "" {
+			o.Named = append(o.Named, "env_"+name)
+		}
 	}
 	o.Crash = func() { os.Exit(3) }
 	if err := stubmcp.New(o).Serve(context.Background(), os.Stdin, os.Stdout); err != nil {

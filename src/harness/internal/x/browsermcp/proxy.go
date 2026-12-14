@@ -16,6 +16,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -28,8 +29,9 @@ import (
 
 // proxy is one session's loopback forward proxy, the only way out of the
 // server's browser (§6.1). It asks the navigation guard about every request
-// before it reaches the site: absolute-URI requests with their URL, and a POST
-// carrying a form as a submission from the page's origin. What the guard
+// before it reaches the site: absolute-URI requests with their URL, and one
+// that may carry a form's data (submission) as a submission from the page
+// that sent it. What the guard
 // allows it sends through egress under a per-origin sharing permit (C242 rule
 // 1); an https request arrives inside a CONNECT tunnel the proxy ends itself
 // (tunnel) and is checked and sent the same way. A refused
@@ -55,6 +57,12 @@ type proxy struct {
 	certs    map[string]*tls.Certificate
 	tunnels  map[net.Conn]bool
 	closed   bool
+	// typed is the URL the adapter is navigating to (Navigate), the one
+	// document request that is not a page's own; docs are the origins of the
+	// documents the proxy forwarded, any of which may have sent a request
+	// that names no origin.
+	typed string
+	docs  map[string]bool
 }
 
 // upstream is the egress client of one origin and the release of its permit.
@@ -73,7 +81,7 @@ func startProxy(guard browser.NavigationGuard, o Options) (*proxy, error) {
 		return nil, err
 	}
 	p := &proxy{guard: guard, egress: o.Egress, permits: o.Permits, dialer: o.DialGuard, ln: ln, key: key,
-		upstream: map[string]upstream{}, certs: map[string]*tls.Certificate{}, tunnels: map[net.Conn]bool{}}
+		upstream: map[string]upstream{}, certs: map[string]*tls.Certificate{}, tunnels: map[net.Conn]bool{}, docs: map[string]bool{}}
 	p.srv = &http.Server{Handler: p, ReadHeaderTimeout: 30 * time.Second}
 	go func() { _ = p.srv.Serve(ln) }()
 	return p, nil
@@ -138,6 +146,86 @@ func (p *proxy) reset() {
 	p.mu.Unlock()
 }
 
+// expect marks raw as the URL the adapter is about to navigate to, until done
+// is called.
+func (p *proxy) expect(raw string) (done func()) {
+	u, err := url.Parse(raw)
+	p.mu.Lock()
+	p.typed = ""
+	if err == nil {
+		p.typed = canonical(u)
+	}
+	p.mu.Unlock()
+	return func() {
+		p.mu.Lock()
+		p.typed = ""
+		p.mu.Unlock()
+	}
+}
+
+// navigated says u is the adapter's navigation, once.
+func (p *proxy) navigated(u *url.URL) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.typed == "" || p.typed != canonical(u) {
+		return false
+	}
+	p.typed = ""
+	return true
+}
+
+func (p *proxy) shown(u *url.URL) {
+	p.mu.Lock()
+	p.docs[u.Scheme+"://"+u.Host] = true
+	p.mu.Unlock()
+}
+
+// senders are the origins a submission may come from: the one it names, else
+// every origin the proxy forwarded a document of, sorted.
+func (p *proxy) senders(r *http.Request) []string {
+	if o := initiator(r); o != "" {
+		return []string{o}
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var out []string
+	for o := range p.docs {
+		if c, err := tools.WebOrigin(o); err == nil && !slices.Contains(out, c) {
+			out = append(out, c)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// submission says r may send a form's data to its destination: a POST with a
+// form body, or a document GET with a query that is not the adapter's own
+// navigation. A GET form and a link carrying a query look alike on the wire,
+// so both are asked about as a submission, from the page that sent them.
+func (p *proxy) submission(r *http.Request, doc bool) bool {
+	if r.Method == http.MethodPost {
+		return formBody(r)
+	}
+	return doc && r.Method == http.MethodGet && r.URL.RawQuery != "" && !p.navigated(r.URL)
+}
+
+// canonical is u as a browser sends it: scheme and host in lower case, without
+// the default port, "/" for an empty path, and no fragment.
+func canonical(u *url.URL) string {
+	host := strings.ToLower(u.Host)
+	scheme := strings.ToLower(u.Scheme)
+	host = strings.TrimSuffix(host, map[string]string{"http": ":80", "https": ":443"}[scheme])
+	path := u.EscapedPath()
+	if path == "" {
+		path = "/"
+	}
+	s := scheme + "://" + host + path
+	if u.RawQuery != "" {
+		s += "?" + u.RawQuery
+	}
+	return s
+}
+
 // take returns the first document refusal since reset.
 func (p *proxy) take() error {
 	p.mu.Lock()
@@ -188,10 +276,23 @@ func (p *proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	doc := document(r)
 	req := browser.DocumentRequest{URL: r.URL.String()}
-	if r.Method == http.MethodPost && formBody(r) {
-		req.Initiator, req.Form = initiator(r), true
+	var err error
+	if p.submission(r, doc) {
+		req.Form = true
+		from := p.senders(r)
+		if len(from) == 0 {
+			err = p.check(r.Context(), req)
+		}
+		for _, o := range from {
+			req.Initiator = o
+			if err = p.check(r.Context(), req); err != nil {
+				break
+			}
+		}
+	} else {
+		err = p.check(r.Context(), req)
 	}
-	if err := p.check(r.Context(), req); err != nil {
+	if err != nil {
 		if doc {
 			p.record(err)
 		}
@@ -225,6 +326,9 @@ func (p *proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			"%s is a file download; downloads are refused (downloads: %s) and nothing was saved", r.URL, browser.DownloadsDeny))
 		w.WriteHeader(http.StatusNoContent)
 		return
+	}
+	if doc {
+		p.shown(r.URL)
 	}
 	for k, vs := range res.Header {
 		for _, v := range vs {
