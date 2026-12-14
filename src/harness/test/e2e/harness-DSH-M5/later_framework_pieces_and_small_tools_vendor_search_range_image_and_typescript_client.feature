@@ -63,7 +63,13 @@ Feature: Vendor search, range image and TypeScript client (harness:DSH-M5 Stage 
     And every file it writes equals its copy committed at HEAD byte for byte
     And src/harness/clients/typescript/ holds only the generated files and the hand-written "transport.ts"
 
+  # The last two scenarios read Stage 2.7, which has not merged. They carry
+  # @p72-lane-proof, which the default run excludes so they cannot fail the
+  # package's shared run. Stage 2.4 stays open (P-72 Status) until both pass in
+  # a run with DSH_M5_VSR_LANE_PROOF=1.
+
   # proof: golden; deps: committed tools/harness-trace limit pages and allevents/testdata at Stage 2.7's E (P-72), read from a full-history checkout of origin/main holding Stage 2.7's squash, E fetched from its PR head, lane Go toolchain (service:go-toolchain)
+  @p72-lane-proof
   Scenario: Integrated head keeps planned marks and notes consistent
     Given git is on PATH and this clone has full history
     And origin/main is fetched fresh with "git fetch origin main"
@@ -79,6 +85,7 @@ Feature: Vendor search, range image and TypeScript client (harness:DSH-M5 Stage 
     And E's persisted.notes holds main's two "subagent/started" lines and the stage's "search/request" line
 
   # proof: service:repo-files; deps: git, a full-history checkout of origin/main holding Stage 2.7's squash, Stage 2.7's PR head fetched with git fetch origin refs/pull/<n>/head, its committed lane records under docs/stories/harness-DSH-M1/evidence/runs/, its PR description read with gh pr view
+  @p72-lane-proof
   Scenario: Lane records stand on the integrated head
     Given git is on PATH and this clone has full history
     And origin/main is fetched fresh with "git fetch origin main"

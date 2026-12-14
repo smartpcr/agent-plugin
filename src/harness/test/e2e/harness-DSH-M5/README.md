@@ -98,7 +98,10 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   stands only when its records meet P-45 (2) (a) to (e). For (d), the PR's *Accepted failures (P-45)*
   block must show each failed test's `-count=3` command passing (`ok`, no FAIL, and three PASS lines
   with `-v`) in a worktree of E on that run's lane host. An earlier failed run is tried under P-33 and
-  then under P-45. Until Stage 2.7 merges, both scenarios fail at its fetch step. Each scenario
+  then under P-45. Those two scenarios carry `@p72-lane-proof`, and the default run excludes them, so they
+  cannot fail the package run before Stage 2.7 merges. The suite's trace prints a `Held (P-72)` line
+  for them. Run them with `DSH_M5_VSR_LANE_PROOF=1`; until Stage 2.7 merges, they fail at its fetch
+  step. Stage 2.4 stays open (P-72) until all six scenarios pass in that run. Each scenario
   passes only when its trace names every feature step in order, each `-> done.`.
 - `senders_uploads_importer_and_updater_session_log_contribution_to_the_vendor.feature` and its `_test.go`
   (Stage 3.3, `session.logupload`) mount the real component on a cordis root over a `testkit/temphome`

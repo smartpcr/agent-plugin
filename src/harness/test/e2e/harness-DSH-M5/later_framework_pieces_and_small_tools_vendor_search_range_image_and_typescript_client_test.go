@@ -92,6 +92,12 @@ const (
 	vsrSession = "s-vsr-e2e"
 	// vsrRequest is deepseeksearch.RequestType's name.
 	vsrRequest = "search/request"
+	// vsrLaneProofTag marks the two scenarios that read Stage 2.7 (P-72). The
+	// default run excludes them, so they cannot fail the package's shared run
+	// before Stage 2.7 merges. vsrLaneProofEnv=1 runs them; Stage 2.4 stays
+	// open until they pass.
+	vsrLaneProofTag = "@p72-lane-proof"
+	vsrLaneProofEnv = "DSH_M5_VSR_LANE_PROOF"
 )
 
 // vsrMarks are the planned marks the integrated head must not hold (Stage 2.4,
@@ -2295,12 +2301,17 @@ func TestE2E_later_framework_pieces_and_small_tools_vendor_search_range_image_an
 	if vsrKW, err = vsrKeywords(); err != nil {
 		t.Fatalf("read the feature's step keywords: %v", err)
 	}
+	tags := vsrTags(os.Getenv(vsrLaneProofEnv))
+	if tags != "" {
+		fmt.Printf("Held (P-72): the %s scenarios await Stage 2.7 and do not run; set %s=1 to run them. Stage 2.4 stays open until they pass.\n", vsrLaneProofTag, vsrLaneProofEnv)
+	}
 	suite := godog.TestSuite{
 		Name:                "later_framework_pieces_and_small_tools_vendor_search_range_image_and_typescript_client",
 		ScenarioInitializer: InitializeScenario_later_framework_pieces_and_small_tools_vendor_search_range_image_and_typescript_client,
 		Options: &godog.Options{
 			Format:   "pretty",
 			Paths:    []string{vsrFeature},
+			Tags:     tags,
 			TestingT: t,
 			Strict:   true,
 			// The steps print the trace Forge reads; godog's own pretty
@@ -2310,5 +2321,66 @@ func TestE2E_later_framework_pieces_and_small_tools_vendor_search_range_image_an
 	}
 	if suite.Run() != 0 {
 		t.Fatal("the vendor search, range image and TypeScript client scenarios failed")
+	}
+}
+
+// vsrTags is the godog tag filter for the value of vsrLaneProofEnv: only "1"
+// runs the lane-proof scenarios.
+func vsrTags(env string) string {
+	if env == "1" {
+		return ""
+	}
+	return "~" + vsrLaneProofTag
+}
+
+// vsrScenarioTags maps each scenario of the feature to the tags on the lines
+// just above it, skipping comments and blank lines.
+func vsrScenarioTags() (map[string][]string, error) {
+	b, err := os.ReadFile(vsrFeature)
+	if err != nil {
+		return nil, err
+	}
+	m := map[string][]string{}
+	var pending []string
+	for _, l := range strings.Split(string(b), "\n") {
+		t := strings.TrimSpace(l)
+		switch {
+		case t == "" || strings.HasPrefix(t, "#"):
+		case strings.HasPrefix(t, "@"):
+			pending = append(pending, strings.Fields(t)...)
+		case strings.HasPrefix(t, "Scenario: "):
+			m[strings.TrimSpace(strings.TrimPrefix(t, "Scenario: "))] = pending
+			pending = nil
+		default:
+			pending = nil
+		}
+	}
+	return m, nil
+}
+
+// Only the two scenarios that read Stage 2.7 are held back by default: the
+// other four always run, and the held two run only with vsrLaneProofEnv=1.
+func TestVsrDefaultRunHoldsOnlyTheStage27Scenarios(t *testing.T) {
+	held := []string{
+		"Integrated head keeps planned marks and notes consistent",
+		"Lane records stand on the integrated head",
+	}
+	tags, err := vsrScenarioTags()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tags) != 6 {
+		t.Fatalf("the feature has %d scenarios, want 6", len(tags))
+	}
+	for name, ts := range tags {
+		if got, want := slices.Contains(ts, vsrLaneProofTag), slices.Contains(held, name); got != want {
+			t.Errorf("scenario %q carries %s = %v, want %v", name, vsrLaneProofTag, got, want)
+		}
+	}
+	if got := vsrTags(""); got != "~"+vsrLaneProofTag {
+		t.Errorf("default tag filter = %q, want ~%s", got, vsrLaneProofTag)
+	}
+	if got := vsrTags("1"); got != "" {
+		t.Errorf("tag filter with %s=1 = %q, want none", vsrLaneProofEnv, got)
 	}
 }
