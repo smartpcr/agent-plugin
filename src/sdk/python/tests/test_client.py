@@ -16,6 +16,12 @@ from dsh_sdk import transport as tp
 from dsh_sdk.client import RunResult, Session, _Run, _SessionBuf, check_build
 
 FAKE = [sys.executable, str(Path(__file__).with_name("fake_dsh.py"))]
+# Bounds a hang only. A wait that uses it ends on an event (a handler was entered,
+# a run returned, a handler left) and no passing run comes near it, so it can be
+# far above what a loaded machine needs. It is not a budget for the stand-in's
+# start: that is a whole interpreter start-up, and the client's own handshake
+# timeout bounds it.
+HANG = 60.0
 
 
 def harness(mode="ok", **kw):
@@ -489,27 +495,49 @@ class HandlerTest(unittest.TestCase):
         self.assertEqual(reply["data"]["code"], "jsonrpc/method-not-found")
 
     def check_cancelled_on(self, stop):
-        entered, result = threading.Event(), {}
+        # entered: the handler is waiting. progress: that, or the run returned without
+        # it, so a run that failed is reported at once with its error instead of as a
+        # bare timeout. left: the handler returned and recorded what its event did.
+        entered, progress, left, result = threading.Event(), threading.Event(), threading.Event(), {}
 
         def approve(req, cancelled):
             entered.set()
-            result["cancelled"] = cancelled.wait(10)
+            progress.set()
+            result["cancelled"] = cancelled.wait(HANG)
+            left.set()
             return wire.ApprovalResult(outcome="allowed-once")
 
+        def run():
+            result["run"] = self.capture(s, "ask")
+            progress.set()
+
         h = harness(on_approval=approve, grace=1.0)
-        runner = threading.Thread(target=lambda: result.__setitem__("run", self.capture(h, "ask")))
+        self.addCleanup(h.close)
+        # The stand-in starts here, on the test's thread, before anything is timed. It
+        # used to start inside the run thread under a 10 s wait for the handler; on a
+        # loaded machine the interpreter start alone outlasted that wait and the test
+        # failed although nothing was wrong. A slow or failed start now raises the
+        # client's own error, which names the handshake and the child's stderr.
+        s = h.session()
+        runner = threading.Thread(target=run)
         runner.start()
-        self.assertTrue(entered.wait(10))
+        # Cleanups run last-registered first: close ends the run, then the thread is
+        # joined, so a failed assertion leaves no child process and no thread behind.
+        self.addCleanup(runner.join, HANG)
+        self.addCleanup(h.close)
+        self.assertTrue(progress.wait(HANG), "the approval handler was not called and the run did not return")
+        self.assertTrue(entered.is_set(), f"the run returned before the approval handler was called: {result.get('run')!r}")
         stop(h)
-        runner.join(15)
-        h.close()
-        self.assertTrue(result.get("cancelled"))
+        runner.join(HANG)
+        self.assertFalse(runner.is_alive(), "the run did not return after the peer was stopped")
+        self.assertTrue(left.wait(HANG), "the approval handler did not return after the peer was stopped")
+        self.assertTrue(result["cancelled"])
         self.assertIsInstance(result["run"], TransportClosedError)
 
     @staticmethod
-    def capture(h, text):
+    def capture(s, text):
         try:
-            return h.run(text, timeout=20)
+            return s.run(text, timeout=HANG)
         except Exception as e:  # noqa: BLE001
             return e
 

@@ -47,9 +47,6 @@ import (
 // claimTimeout bounds the wait for the stream a request names.
 const claimTimeout = 10 * time.Second
 
-// closeLinger bounds how long a closed helper waits for the host to hang up.
-const closeLinger = time.Second
-
 // Options configure one helper instance.
 type Options struct {
 	// Protocol is the number hello reports; zero is ssh.Protocol. Only a test
@@ -78,14 +75,15 @@ type Options struct {
 	// NoWatchMethod leaves fs.watch out of the method table, as a helper of
 	// the same protocol built before fs.watch; only a test fake sets it.
 	NoWatchMethod bool
+	// BeforeReceipt, when set, runs once an ending instance's programs are
+	// stopped and before its cleanup receipt is written, as a remote that is
+	// slow to finish its cleanup; only a test fake sets it.
+	BeforeReceipt func()
 }
 
 // runKeep is how long the record of an ended or never-started run stays for a
 // late proc.stop.
 const runKeep = time.Minute
-
-// cleanupBound bounds the wait for an ending instance's handlers.
-const cleanupBound = 30 * time.Second
 
 // maxReceiptBytes bounds one receipt file a hello reads.
 const maxReceiptBytes = 4 << 10
@@ -211,14 +209,16 @@ func Serve(ctx context.Context, rwc io.ReadWriteCloser, o Options) error {
 		case <-s.closeReq:
 			// closeReq is raised inside the close handler, before its reply is
 			// queued: give the host time to read the reply and hang up, then
-			// flush whatever is left.
+			// flush whatever is left. The host waits for this helper to leave
+			// for as long as these bounds and the cleanup's allow, so they are
+			// the shared ones (ssh.HelperEndBudget).
 			select {
 			case <-conn.Done():
 			case <-mux.Done():
 			case <-ctx.Done():
-			case <-time.After(closeLinger):
+			case <-time.After(ssh.HelperCloseLinger):
 			}
-			bctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+			bctx, cancel := context.WithTimeout(ctx, ssh.HelperFlushBound)
 			_ = conn.Barrier(bctx)
 			cancel()
 			return s.end("close")
@@ -249,13 +249,16 @@ func (s *server) end(why string) error {
 	clean := true
 	select {
 	case <-done:
-	case <-time.After(cleanupBound):
+	case <-time.After(ssh.HelperCleanupBound):
 		clean = false
 	}
 	// No confined start after this; the seam's canaries go with it.
 	s.confOnce.Do(func() { s.confErr = herr.New(sandbox.CodeUnavailable, "the remote helper is ending") })
 	if s.conf != nil && clean {
 		_ = s.conf.Close()
+	}
+	if s.o.BeforeReceipt != nil {
+		s.o.BeforeReceipt()
 	}
 	return s.writeReceipt(ssh.CleanupReceipt{Instance: s.o.Instance, Pid: os.Getpid(), Started: s.started,
 		Ended: time.Now(), Why: why, Stopped: live, Clean: clean})

@@ -291,6 +291,7 @@ func TestStreamNormalisesEveryEnding(t *testing.T) {
 		s      script
 		ctx    func() (context.Context, context.CancelFunc)
 		stop   bool // the consumer stops after the first chunk
+		cancel bool // the caller cancels ctx once it has read the first chunk
 		reason vocab.FinishReason
 		code   vocab.Code
 		kept   string
@@ -311,8 +312,12 @@ func TestStreamNormalisesEveryEnding(t *testing.T) {
 			reason: vocab.FinishError, code: vocab.CodeMalformedResponse, kept: "x"},
 		{name: "empty", s: chunks(vocab.Finish{Reason: vocab.FinishStop}),
 			reason: vocab.FinishError, code: vocab.CodeEmptyResponse},
-		{name: "cancelled", s: block, reason: vocab.FinishAborted, code: vocab.CodeAborted, kept: "so far",
-			ctx: func() (context.Context, context.CancelFunc) { return context.WithTimeout(bg, 20*time.Millisecond) }},
+		// The caller cancels after it has read the delta, so the cancellation is
+		// ordered after the text it must keep. A deadline started here instead
+		// races the request build and the pump's first hand-off: when it passes
+		// first the attempt is aborted before any text exists to keep.
+		{name: "cancelled", s: block, cancel: true, reason: vocab.FinishAborted, code: vocab.CodeAborted, kept: "so far",
+			ctx: func() (context.Context, context.CancelFunc) { return context.WithCancel(bg) }},
 		{name: "cancelled before", s: chunks(vocab.Finish{Reason: vocab.FinishStop}), reason: vocab.FinishAborted, code: vocab.CodeAborted,
 			ctx: func() (context.Context, context.CancelFunc) {
 				c, cancel := context.WithCancel(bg)
@@ -341,6 +346,9 @@ func TestStreamNormalisesEveryEnding(t *testing.T) {
 				}
 				if tc.stop {
 					break
+				}
+				if tc.cancel {
+					cancel()
 				}
 			}
 			if want := 1; tc.stop {

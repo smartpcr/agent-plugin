@@ -105,7 +105,9 @@ type ServiceOptions struct {
 	Guard loader.WriteGuard
 	// LockTimeout bounds the default guard's wait; zero is DefaultLockTimeout.
 	LockTimeout time.Duration
-	// Read reads a layer file for every read after the first; nil is os.ReadFile.
+	// Read reads a layer file for every read after the first; nil is fsx.ReadFile.
+	// A read of the files on disk must share delete access, as fsx.ReadFile does
+	// (see reader).
 	Read ReadFile
 	// Baseline are the layer files as the running tree was built from them (path to
 	// bytes, nil for a missing file). When set, the first snapshot is built from them
@@ -1125,12 +1127,18 @@ func writeLayer(prev, cand *Snapshot) error {
 	return fsx.WriteFile(layer.Path, data, fsx.Options{Perm: 0o600, Durable: true})
 }
 
-// reader is the configured file read.
+// reader is the configured file read. Without one a layer is read through fsx,
+// which shares delete access: the layers are read while they are edited (every
+// open settings form and the watch read them several times a second), and on
+// Windows a read made with os.ReadFile holds the file, until it has closed it,
+// against the rename that publishes an edit, which then fails as "file in use",
+// and against the file's removal. fsx also waits out the moment in that rename
+// when the name is missing, which would read as a layer taken away.
 func (s *Service) reader() ReadFile {
 	if s.opts.Read != nil {
 		return s.opts.Read
 	}
-	return os.ReadFile
+	return fsx.ReadFile
 }
 
 // baselineReader serves the files of baseline, a nil entry as missing, and reads

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"time"
@@ -92,6 +93,11 @@ type session struct {
 	opts    Options
 	sendMu  sync.Mutex
 	kill    context.CancelFunc // ends the program's lifetime context
+	// born is when the backend had started the program and launch how long
+	// that took. Open sets both before it waits for the first prompt, and an
+	// open that gives up waiting reports them (startProgress).
+	born   time.Time
+	launch time.Duration
 
 	// mu is the pump's lock: screen writes, seq, size, attachments and markers.
 	mu      sync.Mutex
@@ -102,6 +108,7 @@ type session struct {
 	markers int
 	tail    []byte
 	lastOut time.Time
+	printed int64         // the output's bytes so far, for startProgress
 	changed chan struct{} // closed and replaced after every chunk
 	exited  bool
 	done    chan struct{} // the pump has ended
@@ -116,13 +123,15 @@ type session struct {
 }
 
 func newSession(owner Owner, typ, prompt string, conn Conn, size proc.Size, opts Options) *session {
+	now := time.Now()
 	s := &session{
 		owner: owner, typ: typ, prompt: prompt, conn: conn, opts: opts, size: size,
 		scr:     screen.New(screen.Options{Cols: size.Cols, Rows: size.Rows, History: opts.History}),
 		atts:    map[*Attachment]struct{}{},
 		changed: make(chan struct{}),
 		done:    make(chan struct{}),
-		lastOut: time.Now(),
+		lastOut: now,
+		born:    now,
 	}
 	_, fg := conn.(Foreground)
 	s.probeStdin = canProbeStdin && fg
@@ -177,6 +186,7 @@ func (s *session) feed(p []byte) []byte {
 	}
 	s.tail = append([]byte(nil), joined...)
 	s.lastOut = time.Now()
+	s.printed += int64(len(p))
 	chunk := append([]byte(nil), p...)
 	for a := range s.atts {
 		if !a.offer(Event{Seq: s.seq, Bytes: chunk}) {
@@ -268,6 +278,29 @@ func (s *session) drainExit() {
 	}
 }
 
+// startProgress says how far the program got towards its first prompt, for
+// the error of an open that gave up waiting: how long the backend took to
+// start it, how long it has run since and what it has printed. Without it a
+// host too slow for the bound, a program that never printed and a prompt that
+// was printed but not recognised all read "no prompt in time", and the next
+// step differs for each. It gives times and counts, never the program's bytes
+// (xterm.md, Failure). A Windows pseudoconsole writes a few bytes of its own
+// when it is created, so a small count whose last byte is as old as the
+// program means the program itself has printed nothing.
+func (s *session) startProgress() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	round := func(d time.Duration) time.Duration { return d.Round(10 * time.Millisecond) }
+	output := "it printed nothing"
+	switch {
+	case s.seq > 0 && s.markers > 0:
+		output = fmt.Sprintf("it printed %d bytes, the last %s ago, with a prompt mark, but the cursor is not after the prompt text", s.printed, round(time.Since(s.lastOut)))
+	case s.seq > 0:
+		output = fmt.Sprintf("it printed %d bytes, the last %s ago, and no prompt mark", s.printed, round(time.Since(s.lastOut)))
+	}
+	return fmt.Sprintf("the program started in %s and has run for %s; %s", round(s.launch), round(time.Since(s.born)), output)
+}
+
 // awaitPrompt waits for a prompting program's first prompt.
 func (s *session) awaitPrompt(ctx context.Context, limit time.Duration) error {
 	if s.prompt == "" {
@@ -307,9 +340,9 @@ func (s *session) awaitPrompt(ctx context.Context, limit time.Duration) error {
 		case <-ch:
 		case <-s.conn.Exited():
 		case <-deadline.C:
-			return herr.Newf(ReasonSetupFailed, "no prompt within %s", limit)
+			return herr.Newf(ReasonSetupFailed, "no prompt within %s (%s)", limit, s.startProgress())
 		case <-ctx.Done():
-			return herr.Wrap(ReasonSetupFailed, context.Cause(ctx), "wait for the first prompt")
+			return herr.Wrap(ReasonSetupFailed, context.Cause(ctx), "wait for the first prompt ("+s.startProgress()+")")
 		}
 	}
 }

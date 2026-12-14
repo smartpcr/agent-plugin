@@ -258,6 +258,48 @@ func TestPublishAfterSetup(t *testing.T) {
 	}
 }
 
+// An open that gives up before the first prompt says how far the program got:
+// how long it took to start, how long it has run and what it printed. Without
+// that, a host too slow for the bound, a program that printed nothing and a
+// prompt that was printed but not recognised all read "no prompt in time".
+//
+//dsh:test DH-T-EXEC-10
+func TestOpenThatGivesUpSaysHowFarTheProgramGot(t *testing.T) {
+	gaveUp := errors.New("the opener gave up")
+	for name, tc := range map[string]struct{ out, want string }{
+		"a silent program":        {"", "; it printed nothing)"},
+		"output without a prompt": {"booting\r\n", "; it printed 9 bytes, the last "},
+		"a mark without a prompt": {marker + "booting", " ago, with a prompt mark, but the cursor is not after the prompt text)"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithCancelCause(context.Background())
+			defer cancel(nil)
+			b := &fakeBackend{prompt: "$ ", start: func(c *fakeConn) {
+				if tc.out != "" {
+					_, _ = c.outW.Write([]byte(tc.out))
+					// The pump takes this empty write with its next read, which
+					// it starts only once the screen holds the output above.
+					_, _ = c.outW.Write(nil)
+				}
+				cancel(gaveUp)
+			}}
+			s := newService(t, b)
+			_, err := s.Open(ctx, "fake", terminal.StartRequest{Owner: "alice", Size: size})
+			if !herr.Has(err, terminal.ReasonSetupFailed) || !errors.Is(err, gaveUp) {
+				t.Fatalf("Open = %v; want %s caused by the opener's cancellation", err, terminal.ReasonSetupFailed)
+			}
+			for _, want := range []string{"wait for the first prompt (the program started in ", " and has run for ", tc.want} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("Open = %v; want %q in it", err, want)
+				}
+			}
+			if strings.Contains(err.Error(), "booting") {
+				t.Errorf("Open = %v; the program's output is in the error", err)
+			}
+		})
+	}
+}
+
 // One send runs at a time: a second is refused while the first waits.
 //
 //dsh:test DH-T-EXEC-10

@@ -219,10 +219,14 @@ type Store struct {
 	// leases still held, which it retries).
 	cmu sync.Mutex
 
-	mu      sync.Mutex // guards writers, subs, running, closed and done
+	mu      sync.Mutex // guards writers, subs, running, reads, idle, closed and done
 	writers map[*writer]struct{}
 	subs    map[*Subscription]struct{}
 	running map[string]chan struct{} // a run lock per duty name
+	// reads counts the read transactions in flight (beginRead, endRead). idle
+	// is made by a Close that waits for them and closed when the last one ends.
+	reads int
+	idle  chan struct{}
 	// closed refuses new handles once Close began; done is set once Close
 	// released everything and closed the pools. A Close that failed to release
 	// a lease leaves done unset, so it may be called again.
@@ -563,12 +567,12 @@ func (s *Store) writeLocked(ctx context.Context, fn func(tx *sql.Tx) error) erro
 // read runs fn in one read transaction on the read pool, so it sees one
 // consistent snapshot (DH-LIB-SQLITE-R3).
 func (s *Store) read(ctx context.Context, fn func(tx *sql.Tx) error) error {
-	s.mu.Lock()
-	closed := s.closed
-	s.mu.Unlock()
-	if closed || s.rdb == nil {
-		return store.Errorf(store.CodeClosed, "the store is closed")
+	if err := s.beginRead(); err != nil {
+		return err
 	}
+	// Deferred first, so it runs last: the rollback below has returned the
+	// connection to the pool by the time the read counts as ended.
+	defer s.endRead()
 	if msg := s.unusable.Load(); msg != nil {
 		return &store.Error{Code: CodeUnusable, Msg: *msg}
 	}
@@ -581,6 +585,68 @@ func (s *Store) read(ctx context.Context, fn func(tx *sql.Tx) error) error {
 		return translate(ctx, err)
 	}
 	return nil
+}
+
+// beginRead admits a read unless Close began, and counts it in flight until
+// endRead. Closing a database/sql pool closes its idle connections only: one a
+// read still uses, or is still opening, stays open after the pool's Close, and
+// with it a handle on the database file. A read that merely checked closed
+// could therefore open the file after Close had returned, so Close waits for
+// the reads it admitted (awaitReads) before it closes the read pool.
+func (s *Store) beginRead() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || s.rdb == nil {
+		return store.Errorf(store.CodeClosed, "the store is closed")
+	}
+	s.reads++
+	return nil
+}
+
+// endRead ends a read beginRead admitted and wakes a Close waiting for the last.
+func (s *Store) endRead() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.reads--; s.reads == 0 && s.idle != nil {
+		close(s.idle)
+		s.idle = nil
+	}
+}
+
+// awaitingReads, when set, runs each time a Close starts to wait for reads in
+// flight, after it stopped admitting new ones. Tests use it as their signal.
+var awaitingReads func()
+
+// awaitReads returns once no read is in flight. Close calls it after it set
+// closed, so no read is admitted while it waits. When ctx ends first it reports
+// how many reads are left.
+func (s *Store) awaitReads(ctx context.Context) error {
+	s.mu.Lock()
+	if s.reads == 0 {
+		s.mu.Unlock()
+		return nil
+	}
+	if s.idle == nil {
+		s.idle = make(chan struct{})
+	}
+	idle := s.idle
+	s.mu.Unlock()
+	if awaitingReads != nil {
+		awaitingReads()
+	}
+	select {
+	case <-idle:
+		return nil
+	case <-ctx.Done():
+	}
+	s.mu.Lock()
+	n := s.reads
+	s.mu.Unlock()
+	if n == 0 {
+		return nil
+	}
+	return store.Errorf(CodeBusy,
+		"shutdown: %d read(s) in flight did not end within %s: the database file stays open until they do", n, s.shutdown)
 }
 
 // barrier returns once every commit of this instance is durable. Each commit
@@ -671,6 +737,11 @@ func (s *Store) Instance() string { return s.instance }
 // the leases still held. Once it succeeded it is idempotent. Concurrent calls
 // run one at a time; a call that waited returns nil when the one before it
 // succeeded.
+//
+// New reads are refused from its start too, and the reads in flight end before
+// the pools close, so that no connection, and with it no handle on the database
+// file, outlives Close. That wait shares the bound: reads that outlast it are
+// reported, and their connections close when they end.
 func (s *Store) Close(ctx context.Context) error {
 	s.cmu.Lock()
 	defer s.cmu.Unlock()
@@ -716,9 +787,12 @@ func (s *Store) Close(ctx context.Context) error {
 		// can be released through it, so it closes.
 		retry = len(errs) > 0 && s.broken == nil
 		if !retry {
-			// Followers end first: one inside a read transaction would pin the
-			// log, and a TRUNCATE checkpoint reports that as busy, not as an error.
+			// Followers and the reads in flight end first: one inside a read
+			// transaction would pin the log, and a TRUNCATE checkpoint reports
+			// that as busy, not as an error. Reads that outlast the bound are
+			// reported below, where the pools close.
 			s.closeSubs()
+			_ = s.awaitReads(ctx)
 			var busy, log, done int64
 			if err := s.wconn.QueryRowContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`).Scan(&busy, &log, &done); err != nil {
 				errs = append(errs, translate(ctx, err))
@@ -736,6 +810,12 @@ func (s *Store) Close(ctx context.Context) error {
 	s.done = true
 	s.mu.Unlock()
 	s.closeSubs()
+	// A store without a usable writer skipped the wait above. Nothing is
+	// admitted since closed was set, so after this wait every connection of the
+	// read pool is idle and closeDBs closes them all.
+	if err := s.awaitReads(ctx); err != nil {
+		errs = append(errs, err)
+	}
 	if err := s.closeDBs(); err != nil {
 		errs = append(errs, err)
 	}

@@ -103,13 +103,20 @@ func (p Probe) Require(t testing.TB) Info {
 // preinstalled Chrome; checks its major version is at least the floor; and starts
 // it headless over the DevTools pipe on a throwaway profile within the start
 // timeout. Its error carries ReasonUnavailable, ReasonTooOld or ReasonStartTimeout.
+//
+// The version is read before the start when it can be (readVersion), else from
+// the product the started browser reports, so the floor holds either way. When
+// the version was not read and the start fails too, the error says why each
+// did: a version run that only passed its bound on a busy machine otherwise
+// shows as nothing but a browser that cannot start.
 func (p Probe) Preflight(ctx context.Context) (Info, error) {
 	info, err := p.resolve()
 	if err != nil {
 		return Info{}, err
 	}
 	floor := cmp.Or(p.MinMajor, MinMajor)
-	info.Version = readVersion(ctx, info.Path)
+	var unread error
+	info.Version, unread = readVersion(ctx, info.Path)
 	if info.Version != "" {
 		if info.Major, err = majorOf(info.Version); err != nil {
 			return info, herr.Newf(ReasonUnavailable, "%s: %v", info.Path, err)
@@ -120,6 +127,11 @@ func (p Probe) Preflight(ctx context.Context) (Info, error) {
 	}
 	product, err := startHeadless(ctx, info.Path, cmp.Or(p.StartTimeout, StartTimeout))
 	if err != nil {
+		if unread != nil {
+			// As text, not as a cause: the reason of a failed version run (a
+			// subprocess/ code) must not become this error's innermost reason.
+			err = fmt.Errorf("%w; before the start its version was not read: %v", err, unread)
+		}
 		return info, err
 	}
 	info.Product = product
@@ -228,13 +240,14 @@ var versionPattern = regexp.MustCompile(`\b(\d+)(?:\.\d+){1,3}\b`)
 // version manifest (Chrome for Testing) beside chrome.exe.
 var siblingVersion = regexp.MustCompile(`^(\d+\.\d+\.\d+\.\d+)(?:\.manifest)?$`)
 
-// readVersion reads the browser's version without starting it, or "" when it
-// cannot: on Windows from the version beside the binary (chrome.exe prints no
-// `--version`), else from `<path> --version`.
-func readVersion(ctx context.Context, path string) string {
+// readVersion reads the browser's version without starting it: on Windows from
+// the version beside the binary (chrome.exe prints no `--version`), else from
+// `<path> --version`. When it cannot, it returns "" and why: the run failed or
+// passed versionTimeout, exited non-zero, or printed no version.
+func readVersion(ctx context.Context, path string) (string, error) {
 	if runtime.GOOS == "windows" {
 		if v := besideVersion(filepath.Dir(path)); v != "" {
-			return v
+			return v, nil
 		}
 	}
 	res, err := subprocess.Run(ctx, subprocess.Spec{
@@ -242,10 +255,17 @@ func readVersion(ctx context.Context, path string) string {
 		Env:    subprocess.Env(os.Environ()),
 		Launch: sandbox.Trusted("testkit/browser: the version of the test browser, a provided service"),
 	}, subprocess.RunOptions{Timeout: versionTimeout, MaxOutput: 4 << 10})
-	if err != nil || res.ExitCode != 0 {
-		return ""
+	switch {
+	case err != nil:
+		return "", fmt.Errorf("`--version`, bounded by %s: %w", versionTimeout, err)
+	case res.ExitCode != 0:
+		return "", fmt.Errorf("`--version` exited %d", res.ExitCode)
 	}
-	return versionPattern.FindString(string(res.Stdout.Bytes))
+	v := versionPattern.FindString(string(res.Stdout.Bytes))
+	if v == "" {
+		return "", fmt.Errorf("`--version` printed no version: %q", res.Stdout.Bytes)
+	}
+	return v, nil
 }
 
 // besideVersion is the highest version named by an entry of dir, or "".

@@ -6,7 +6,10 @@
 // and waits until it is killed; with DSH_STUBBROWSER_CDP=1 it serves one blank
 // page over the pipe (see serve); otherwise it exits 1 at once. With
 // DSH_STUBBROWSER_PIDS set, a headless start first appends its process id, one
-// line, to that file, so a test can check the process has exited.
+// line, to that file, so a test can check the process has exited. With
+// DSH_STUBBROWSER_NO_VERSION=1, `--version` prints nothing and exits 1, as a
+// browser whose version can only be read from the product it reports once
+// started.
 package main
 
 import (
@@ -23,6 +26,9 @@ import (
 
 func main() {
 	if slices.Contains(os.Args[1:], "--version") {
+		if os.Getenv("DSH_STUBBROWSER_NO_VERSION") == "1" {
+			os.Exit(1)
+		}
 		fmt.Printf("Chromium %s\n", os.Getenv("DSH_STUBBROWSER_VERSION"))
 		return
 	}

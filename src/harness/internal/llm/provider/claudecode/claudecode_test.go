@@ -46,6 +46,16 @@ const planted = "PLANTED"
 var probeTool = vocab.ToolSchema{Name: "probe", Description: "Echo a text",
 	Parameters: json.RawMessage(`{"type":"object","properties":{"text":{"type":"string"}},"required":["text"]}`)}
 
+// probeLimit is the rig's limit on the version probe. The probe starts this
+// test binary again as the stand-in and waits for that process to print one
+// line and exit; the stand-in's own work is about a millisecond, the rest is the
+// operating system starting and ending a process, which on a loaded machine has
+// outlasted the route's 10-second default (clientroute.DefaultProbeTimeout) and
+// failed a test that is not about the probe. No test here measures the probe's
+// speed, so the limit only bounds a stand-in that never ends; the deadline
+// itself is tested in clientroute (TestProbe).
+const probeLimit = time.Minute
+
 // rig is one stand-in client: its record directory and the route config that
 // starts it.
 type rig struct {
@@ -66,7 +76,8 @@ func newRig(t *testing.T, fixture string, extra ...string) *rig {
 	env := append([]string{roleEnv + "=claude", recordEnv + "=" + dir, fixtureEnv + "=" + fixture,
 		versionEnv + "=2.1.312 (Claude Code)"}, extra...)
 	res := helpers()
-	return &rig{dir: dir, sandbox: res, cfg: claudecode.Config{Program: exe, Env: env, TempDir: t.TempDir(), Grace: 200 * time.Millisecond, Sandbox: res}}
+	return &rig{dir: dir, sandbox: res, cfg: claudecode.Config{Program: exe, Env: env, TempDir: t.TempDir(),
+		ProbeTimeout: probeLimit, Grace: 200 * time.Millisecond, Sandbox: res}}
 }
 
 func (r *rig) runtime(t *testing.T) *llm.Runtime {
@@ -139,10 +150,23 @@ func (s *sink) Settle(a llm.Attempt) error {
 	return nil
 }
 
+// prepare prepares a call on the route, which locates the stand-in and probes
+// its version. A refusal fails the calling test and says that this step
+// refused: a panic here would end the test binary, so the tests after it would
+// not run and the report would not say which step failed.
+func prepare(t *testing.T, rt *llm.Runtime) llm.Prepared {
+	t.Helper()
+	p, err := rt.Prepare(bg, claudecode.RouteID, "sonnet", vocab.Controls{})
+	if err != nil {
+		t.Fatalf("preparing the call, which probes the stand-in's version: %v", err)
+	}
+	return p
+}
+
 // attempt prepares and streams one attempt on the session's next request.
 func attempt(t *testing.T, rt *llm.Runtime, h session.Handle) ([]vocab.Chunk, *sink) {
 	t.Helper()
-	p := must(rt.Prepare(bg, claudecode.RouteID, "sonnet", vocab.Controls{}))
+	p := prepare(t, rt)
 	s := &sink{h: h}
 	var chunks []vocab.Chunk
 	for c := range p.Stream(bg, must(h.NextRequest()), s) {
@@ -452,7 +476,7 @@ func TestClaudeCodeFailureMapping(t *testing.T) {
 			other := &countingAdapter{}
 			must(rt.Register("other", llm.Route{ID: "other/route", Models: []llm.Model{{Name: "m"}}, Adapter: other}))
 			h, st := newSession(t, tc.tools)
-			p := must(rt.Prepare(bg, claudecode.RouteID, "sonnet", vocab.Controls{}))
+			p := prepare(t, rt)
 			s := &sink{h: h}
 			for range p.Stream(bg, must(h.NextRequest()), s) {
 			}
@@ -537,7 +561,7 @@ func TestClaudeCodeRefusedBeforeInput(t *testing.T) {
 func TestClaudeCodeCancelStopsTheTree(t *testing.T) {
 	r := newRig(t, "slow", modeEnv+"=hang")
 	h, _ := newSession(t, true)
-	p := must(r.runtime(t).Prepare(bg, claudecode.RouteID, "sonnet", vocab.Controls{}))
+	p := prepare(t, r.runtime(t))
 	ctx, cancel := context.WithCancel(bg)
 	t.Cleanup(cancel)
 	s := &sink{h: h}

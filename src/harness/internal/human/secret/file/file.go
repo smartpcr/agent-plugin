@@ -6,8 +6,9 @@
 //
 //	store.json  the envelope: {"format":"dsh-secret-store/1","protection":"file",
 //	            "generation":N,"nonce":<base64>,"sealed":<base64>}
-//	store.lock  the cross-process lock every writer holds (fsx.Lock, waited for a
-//	            bounded time)
+//	store.lock  the cross-process lock every writer holds (fsx.Lock). A writer
+//	            waits for it while the other writers keep publishing and gives up
+//	            only when a whole LockWait passes with nothing published
 //	store.key   the 32-byte data key, owner-only (protection "file"); with
 //	            protection "keychain" the key is an OS keychain item instead
 //	            (package secret/keychain, DH-D-HUMAN-8) and no key file exists
@@ -56,7 +57,8 @@ const (
 // Origin is the store's origin in descriptions and leases.
 const Origin = "store"
 
-// DefaultLockWait bounds the wait for another writer's lock.
+// DefaultLockWait is how long the lock may stay held with no write published
+// before a waiting writer is refused with ReasonBusy.
 const DefaultLockWait = 10 * time.Second
 
 // maxStoreFile bounds a store read.
@@ -66,7 +68,10 @@ const maxStoreFile = 4 << 20
 type Options struct {
 	// Keys holds the data key; nil keeps it in KeyFile(dir).
 	Keys Keys
-	// LockWait bounds the wait for the lock; zero is DefaultLockWait.
+	// LockWait is how long a writer waits on a held lock while no other write is
+	// published; zero is DefaultLockWait. It tells a stuck holder, not a busy
+	// store: a wait during which the store's generation moved starts again, and
+	// the caller's context is what bounds the whole wait.
 	LockWait time.Duration
 }
 
@@ -283,14 +288,9 @@ func (s *Store) modify(ctx context.Context, change func(*state) (bool, error)) e
 	if err := home.EnsurePrivateDir(s.dir); err != nil {
 		return herr.Wrap(secret.ReasonSource, err, "the secrets directory is refused")
 	}
-	wait, cancel := context.WithTimeout(ctx, s.lockWait)
-	defer cancel()
-	lock, err := fsx.Lock(wait, filepath.Join(s.dir, LockFileName))
+	lock, err := s.lock(ctx)
 	if err != nil {
-		if ctx.Err() == nil && wait.Err() != nil {
-			return herr.Newf(secret.ReasonBusy, "another process held the secret store's lock for %s", s.lockWait)
-		}
-		return herr.Wrap(secret.ReasonBusy, err, "the secret store's lock cannot be taken")
+		return err
 	}
 	defer lock.Unlock()
 	// A writer killed before its rename left its staged file; the next writer
@@ -338,42 +338,111 @@ func (s *Store) modify(ctx context.Context, change func(*state) (bool, error)) e
 	return nil
 }
 
-// read reads the store file. A missing directory or file is an empty store.
-func (s *Store) read(ctx context.Context) (state, error) {
+// lockWaitEnded runs each time a wait of LockWait ends with the lock still held,
+// before the store looks for a write published during that wait. Tests replace
+// it to publish, or to release the lock, at exactly that point.
+var lockWaitEnded = func() {}
+
+// lock takes the store's lock, waiting while other writers hold it.
+//
+// LockWait is not a bound on the whole wait. fsx.Lock takes its turn by trying
+// again, every 100 ms once it has backed off, while a process that writes one
+// entry after another takes the lock again almost as soon as it releases it. A
+// waiter is therefore passed over for most of such a run of writes, and when the
+// run outlasts LockWait, as it can on a loaded host, the waiter used to be
+// refused as if the holder were stuck, although the lock had been released
+// after every write. So the wait is counted against a holder that publishes
+// nothing: each time LockWait passes, the store's generation is read, and if it
+// moved since the last look the wait starts again. A store that is busy for
+// good is waited for until ctx ends, which is the caller's bound.
+func (s *Store) lock(ctx context.Context) (*fsx.FileLock, error) {
+	path := filepath.Join(s.dir, LockFileName)
+	lock, err := fsx.TryLock(path)
+	if err == nil {
+		return lock, nil
+	}
+	if !errors.Is(err, fsx.ErrLocked) {
+		return nil, herr.Wrap(secret.ReasonBusy, err, "the secret store's lock cannot be taken")
+	}
+	// The generation is read only once the lock is found held, so a write nobody
+	// contends with pays nothing for it. A store that cannot be read counts as
+	// one that did not move: its holder is refused after one LockWait, as before.
+	seen, _ := s.published()
+	for {
+		wait, cancel := context.WithTimeout(ctx, s.lockWait)
+		lock, err := fsx.Lock(wait, path)
+		expired := ctx.Err() == nil && wait.Err() != nil
+		cancel()
+		if err == nil {
+			return lock, nil
+		}
+		if !expired {
+			return nil, herr.Wrap(secret.ReasonBusy, err, "the secret store's lock cannot be taken")
+		}
+		lockWaitEnded()
+		now, ok := s.published()
+		if !ok || now == seen {
+			return nil, herr.Newf(secret.ReasonBusy, "another process held the secret store's lock for %s and published no write", s.lockWait)
+		}
+		seen = now
+	}
+}
+
+// published is the generation of the store file as it stands, read without the
+// lock: 0 when there is no file, since the first write publishes generation 1.
+// It needs no key, so it also answers for a store whose key is lost. ok is
+// false for a store file that cannot be read.
+func (s *Store) published() (generation uint64, ok bool) {
+	env, _, err := s.readEnvelope()
+	return env.Generation, err == nil
+}
+
+// readEnvelope reads the store file without opening its sealed part. A missing
+// directory or file is no envelope and no error.
+func (s *Store) readEnvelope() (env envelope, exists bool, err error) {
 	if _, err := os.Lstat(s.dir); errors.Is(err, fs.ErrNotExist) {
-		return state{}, nil
+		return envelope{}, false, nil
 	}
 	if err := home.CheckPrivate(s.dir); err != nil {
-		return state{}, herr.Wrap(secret.ReasonSource, err, "the secrets directory is refused")
+		return envelope{}, false, herr.Wrap(secret.ReasonSource, err, "the secrets directory is refused")
 	}
 	path := filepath.Join(s.dir, StoreFileName)
 	info, err := os.Lstat(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		return state{}, nil
+		return envelope{}, false, nil
 	}
 	if err != nil {
-		return state{}, herr.Wrap(secret.ReasonSource, err, StoreFileName+" cannot be read")
+		return envelope{}, false, herr.Wrap(secret.ReasonSource, err, StoreFileName+" cannot be read")
 	}
 	if !info.Mode().IsRegular() {
-		return state{}, herr.New(secret.ReasonSource, StoreFileName+" is refused: it is not a regular file")
+		return envelope{}, false, herr.New(secret.ReasonSource, StoreFileName+" is refused: it is not a regular file")
 	}
 	f, err := fsx.Open(path)
 	if err != nil {
-		return state{}, herr.Wrap(secret.ReasonSource, err, StoreFileName+" cannot be read")
+		return envelope{}, false, herr.Wrap(secret.ReasonSource, err, StoreFileName+" cannot be read")
 	}
 	defer f.Close()
 	if err := home.CheckPrivateFile(f); err != nil {
-		return state{}, herr.Wrap(secret.ReasonSource, err, StoreFileName+" is refused")
+		return envelope{}, false, herr.Wrap(secret.ReasonSource, err, StoreFileName+" is refused")
 	}
 	data, err := io.ReadAll(io.LimitReader(f, maxStoreFile+1))
 	if err != nil {
-		return state{}, herr.Wrap(secret.ReasonSource, err, StoreFileName+" cannot be read")
+		return envelope{}, false, herr.Wrap(secret.ReasonSource, err, StoreFileName+" cannot be read")
 	}
 	if len(data) > maxStoreFile {
-		return state{}, herr.Newf(secret.ReasonCorrupt, "%s is larger than %d bytes", StoreFileName, maxStoreFile)
+		return envelope{}, false, herr.Newf(secret.ReasonCorrupt, "%s is larger than %d bytes", StoreFileName, maxStoreFile)
 	}
-	env, err := parseEnvelope(data)
+	env, err = parseEnvelope(data)
 	if err != nil {
+		return envelope{}, false, err
+	}
+	return env, true, nil
+}
+
+// read reads the store file. A missing directory or file is an empty store.
+func (s *Store) read(ctx context.Context) (state, error) {
+	env, exists, err := s.readEnvelope()
+	if err != nil || !exists {
 		return state{}, err
 	}
 	key, ok, err := s.keys.Load(ctx)

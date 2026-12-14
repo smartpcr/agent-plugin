@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"os"
 	"reflect"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
@@ -30,6 +29,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/replay"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/egress"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/fsx"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess"
 )
 
@@ -159,10 +159,12 @@ func (Real) Layers(_ context.Context, s *State) error {
 	return nil
 }
 
-// layerReader is the request's file read, or os.ReadFile.
+// layerReader is the request's file read, or fsx.ReadFile: a layer is read while
+// the running harness edits it, so not with os.ReadFile, which on Windows holds
+// the file against the rename that publishes the edit (config.Service).
 func layerReader(read launch.ReadFile) config.ReadFile {
 	if read == nil {
-		return os.ReadFile
+		return fsx.ReadFile
 	}
 	return config.ReadFile(read)
 }

@@ -53,6 +53,15 @@ func SetAfterRetireShortlist(fn func(ids []string)) func() {
 	return func() { afterRetireShortlist = old }
 }
 
+// SetAwaitingReads installs fn where a Close starts to wait for the reads in
+// flight: new reads are refused by then and Close has not returned. It returns
+// the restore.
+func SetAwaitingReads(fn func()) func() {
+	old := awaitingReads
+	awaitingReads = fn
+	return func() { awaitingReads = old }
+}
+
 // StaleWriter is a writer of session id on s in the name of holder at epoch, as a
 // displaced holder (another process's, dead or alive) would still carry it. It
 // takes no lease: its appends meet the guard as the real holder's would.

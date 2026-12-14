@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -25,6 +27,20 @@ import (
 
 const route vocab.RouteID = "r/a"
 
+// hangBound is how long a wait for the driver lasts before the test reports a
+// hang. It is not a speed assertion: nothing here promises how fast a turn is.
+// It exists only so that a driver that never parks fails its own test, saying
+// what it was doing, well before the test binary's timeout ends the whole run.
+//
+// It is sized for the slowest turn of the package, one whose work includes
+// real process starts: the change recorder runs ten git processes, one after
+// the other, before the second turn's tool in
+// TestTurnChangesSurviveLaggingDelivery, and on a loaded Windows host whose
+// scanner inspects every process start a start costs seconds, not the tenth of
+// a second of an idle host. Such a turn was measured at up to 37 seconds
+// there, so the ten seconds this bound once was failed with nothing wrong.
+const hangBound = 2 * time.Minute
+
 // rig is one driven agent on the scripted model.
 type rig struct {
 	t     *testing.T
@@ -43,6 +59,10 @@ type rig struct {
 	// skipReplay turns off the DH-T-AGENT-8 check run after the test, for a
 	// case whose log another writer changed.
 	skipReplay bool
+	// waitingOn, when set, is what the test itself knows the turn to be waiting
+	// on (the change-recorder tests: the git processes started so far); a wait
+	// that ran out reports it.
+	waitingOn func() string
 }
 
 type rigOptions struct {
@@ -186,13 +206,39 @@ func (r *rig) prefixServed(n int) {
 	}
 }
 
+// idle waits for the driver to park with no input it would run. The wait is on
+// that fact; hangBound only stops a hang, and a wait that ran out says where
+// the turn was.
 func (r *rig) idle() {
 	r.t.Helper()
-	ctx, cancel := context.WithTimeout(bg, 10*time.Second)
+	ctx, cancel := context.WithTimeout(bg, hangBound)
 	defer cancel()
+	start := time.Now()
 	if err := r.drv.WaitIdle(ctx); err != nil {
-		r.t.Fatalf("wait idle: %v", err)
+		r.t.Fatalf("wait idle: %v (waited %s of at most %s, a hang bound and not a speed limit): %s",
+			err, time.Since(start).Round(time.Millisecond), hangBound, r.stuck())
 	}
+}
+
+// stuck says where a turn that did not finish was: the driver's status, the
+// last events of the session's log (the step the turn reached) and what the
+// test's own waitingOn adds, so a slow run and a hung one can be told apart
+// from the failure alone.
+func (r *rig) stuck() string {
+	s := fmt.Sprintf("the driver is %s", r.drv.Status())
+	if evs, err := r.sess.Read(bg, 0, 0); err != nil {
+		s += fmt.Sprintf("; the log could not be read: %v", err)
+	} else {
+		var last []string
+		for _, e := range evs[max(0, len(evs)-6):] {
+			last = append(last, e.Type())
+		}
+		s += fmt.Sprintf("; the log holds %d events, the last: %s", len(evs), strings.Join(last, ", "))
+	}
+	if r.waitingOn != nil {
+		s += "; " + r.waitingOn()
+	}
+	return s
 }
 
 func (r *rig) events() []event.Event {

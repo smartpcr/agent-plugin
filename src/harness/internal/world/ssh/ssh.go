@@ -78,6 +78,27 @@ const (
 	MaxLease               = 10 * time.Minute
 )
 
+// The helper's end budget. A helper that is asked to close, or whose channel
+// ends, stops every program it started and only then writes its cleanup
+// receipt and leaves (DH-ADR-SANDBOX-10). The helper's waits and the host's
+// wait for a closing helper (closeWait) are both stated with these, so the
+// host cannot give up on a helper that is still inside its own bounds.
+const (
+	// HelperCloseLinger bounds how long a closed helper waits for the host to
+	// hang up before it starts its cleanup.
+	HelperCloseLinger = time.Second
+	// HelperFlushBound bounds the flush of the replies a closed helper still
+	// has queued for the host.
+	HelperFlushBound = 2 * time.Second
+	// HelperCleanupBound bounds the wait for an ending instance's handlers,
+	// each of which runs the stop ladder of its program; past it the receipt is
+	// written anyway and says the cleanup was not clean.
+	HelperCleanupBound = 30 * time.Second
+	// HelperEndBudget is the longest a closed helper takes to reach the write
+	// of its receipt.
+	HelperEndBudget = HelperCloseLinger + HelperFlushBound + HelperCleanupBound
+)
+
 // Config names one remote world.
 type Config struct {
 	// Name is the world's name in messages and receipts; empty is Host.

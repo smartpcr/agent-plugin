@@ -255,12 +255,33 @@ func TestStubTreeAndHomeGoAfterAFailedRun(t *testing.T) {
 		{"tripwire failure", "DSH_STUBDSH_PLAY=1", "tripwire UnusedRecordings"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			if c.name == "startup timeout" {
-				old := LinkTimeout
-				LinkTimeout = 3 * time.Second
-				t.Cleanup(func() { LinkTimeout = old })
-			}
 			report := filepath.Join(t.TempDir(), "report")
+			// unreported is why the stub's report did not come, when it did not.
+			var unreported error
+			if c.name == "startup timeout" {
+				// The link never comes, so Start gives up when LinkTimeout runs
+				// out and stops whatever the stub had started by then. This case
+				// is about a tree with a child in it, so the timeout's clock
+				// starts only once the stub has reported that child: however
+				// slowly the host starts processes, Start cannot give up on a
+				// stub that has not built its tree yet. From then on any timeout
+				// shows the same thing, and a short one keeps the test quick.
+				old, wait := LinkTimeout, linkWait
+				t.Cleanup(func() { LinkTimeout, linkWait = old, wait })
+				LinkTimeout = 100 * time.Millisecond
+				linkWait = func() (context.Context, context.CancelFunc) {
+					// The stub has as long to report as a real dsh has to print
+					// its link. It creates the file before it fills it, so the
+					// report is there once it holds both lines.
+					ctx, cancel := context.WithTimeout(context.Background(), old)
+					defer cancel()
+					unreported = procwait.Poll(ctx, func() bool {
+						b, _ := os.ReadFile(report)
+						return strings.Count(string(b), "\n") == 2
+					})
+					return wait()
+				}
+			}
 			var rec *recordingTB
 			t.Run("run", func(t *testing.T) {
 				stub := overStubs(t, &fakePage{resets: "[]"})
@@ -271,6 +292,9 @@ func TestStubTreeAndHomeGoAfterAFailedRun(t *testing.T) {
 			})
 			if got := strings.Join(append(rec.fatals, rec.errs...), "\n"); !strings.Contains(got, c.want) {
 				t.Fatalf("failures %q, want one naming %q", got, c.want)
+			}
+			if unreported != nil {
+				t.Fatalf("the stub dsh reported no tree before the link timeout was started: %v", unreported)
 			}
 			b, err := os.ReadFile(report)
 			if err != nil {

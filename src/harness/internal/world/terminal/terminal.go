@@ -303,6 +303,7 @@ func (s *Service) Open(ctx context.Context, typ string, req StartRequest) (Info,
 	}()
 	life, kill := context.WithCancel(context.WithoutCancel(ctx))
 	stop := context.AfterFunc(octx, kill)
+	began := time.Now()
 	conn, err := b.Start(life, req)
 	if err != nil {
 		kill()
@@ -310,6 +311,7 @@ func (s *Service) Open(ctx context.Context, typ string, req StartRequest) (Info,
 	}
 	ses := newSession(req.Owner, typ, b.Prompt(), conn, req.Size, s.opts)
 	ses.sess, ses.kill = req.Session, kill
+	ses.launch = ses.born.Sub(began)
 	fail := func(err error) (Info, error) {
 		return Info{}, errors.Join(err, ses.close(context.WithoutCancel(ctx)))
 	}

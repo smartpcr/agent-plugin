@@ -10,7 +10,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/fakessh"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/procwait"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/ssh"
@@ -337,21 +339,44 @@ func TestConcurrentWritersKeepTheRetentionBound(t *testing.T) {
 // releases it when that holder dies: the helper waits, then writes its
 // receipt, with no timestamp guess and no lock removed under a holder.
 func TestReceiptLockOfADeadHolderIsReleased(t *testing.T) {
-	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
-	defer cancel()
+	// The fake is built before the minute starts. go build takes as long as the
+	// host's load makes it, more than a minute during a full test run on a busy
+	// host, and a minute that also covered the build had ended before the holder
+	// started: the holder was stopped at once and reported as one that never
+	// took the lock.
+	bin := fakessh.Build(t)
 	dir, marks := t.TempDir(), t.TempDir()
 	mark := filepath.Join(marks, "locked")
-	holder, err := subprocess.Start(ctx, subprocess.Spec{Argv: []string{fakessh.Build(t), "fake-lock", filepath.Join(dir, ".lock"), mark},
-		Launch: sandbox.Trusted("test: a receipt lock holder that dies")})
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	var stderr testkit.Buffer
+	holder, err := subprocess.Start(ctx, subprocess.Spec{Argv: []string{bin, "fake-lock", filepath.Join(dir, ".lock"), mark},
+		Stderr: &stderr, Launch: sandbox.Trusted("test: a receipt lock holder that dies")})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = holder.Kill(); _ = holder.Wait() }()
-	for _, err := os.Stat(mark); err != nil; _, err = os.Stat(mark) {
-		if ctx.Err() != nil {
-			t.Fatal("the holder never took the lock")
+	t.Cleanup(func() { _ = holder.Kill(); _ = holder.Wait() })
+	// The mark is the holder saying that it has the lock. A holder that has
+	// exited will never write it, so the wait ends then as well, and the failure
+	// says how the holder ended instead of waiting out the minute to say less.
+	locked := func() bool {
+		_, err := os.Stat(mark)
+		return err == nil
+	}
+	exited := func() bool {
+		select {
+		case <-holder.Exited():
+			return true
+		default:
+			return false
 		}
-		time.Sleep(10 * time.Millisecond)
+	}
+	_ = procwait.Poll(ctx, func() bool { return locked() || exited() })
+	if !locked() {
+		if ctx.Err() != nil {
+			t.Fatalf("the holder did not take the lock within a minute of its start: %v; its standard error: %q", context.Cause(ctx), stderr.String())
+		}
+		t.Fatalf("the holder exited with code %d without taking the lock; its standard error: %q", holder.ExitCode(), stderr.String())
 	}
 	done := make(chan error, 1)
 	go func() { done <- endInstance(t, dir, "a", "o1") }()

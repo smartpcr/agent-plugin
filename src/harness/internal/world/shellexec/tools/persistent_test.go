@@ -90,6 +90,9 @@ func newPersistentWith(t *testing.T, sh script, mode sandbox.Mode, opts terminal
 	if sb == nil {
 		sb = localSandbox(t)
 	}
+	if opts.OpenTimeout == 0 {
+		opts.OpenTimeout = openHangBound
+	}
 	terms := terminal.New(nil, opts)
 	t.Cleanup(func() { _ = terms.Shutdown(context.Background()) })
 	wd := dirs{t.TempDir()}
@@ -98,7 +101,7 @@ func newPersistentWith(t *testing.T, sh script, mode sandbox.Mode, opts terminal
 		Resolver:  &sandboxtest.Resolver{Default: mode, Workdir: wd},
 		Sandbox:   sb,
 		Workdir:   wd,
-	}, shelltools.PersistentConfig{Backend: sh.backend, Path: sh.path, Grace: 5 * time.Second})
+	}, shelltools.PersistentConfig{Backend: sh.backend, Path: sh.path, Grace: 5 * time.Second, OpenTimeout: openHangBound})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -286,7 +289,7 @@ func TestPersistentPromptRedefinitionStillCompletes(t *testing.T) {
 //dsh:test DH-T-EXEC-11
 func TestPersistentShellsEndWithTheirOwner(t *testing.T) {
 	sh := persistentShell(t)
-	terms := terminal.New(nil, terminal.Options{})
+	terms := terminal.New(nil, terminal.Options{OpenTimeout: openHangBound})
 	t.Cleanup(func() { _ = terms.Shutdown(context.Background()) })
 	var root *cordis.Context
 	var p *shelltools.Persistent
@@ -294,7 +297,7 @@ func TestPersistentShellsEndWithTheirOwner(t *testing.T) {
 		var err error
 		root = c
 		p, err = shelltools.MountPersistent(c, svc, shelltools.PersistentDeps{Terminals: terms, Resolver: deps.Resolver, Sandbox: localSandbox(t), Workdir: deps.Workdir},
-			shelltools.PersistentConfig{Backend: sh.backend, Path: sh.path})
+			shelltools.PersistentConfig{Backend: sh.backend, Path: sh.path, OpenTimeout: openHangBound})
 		return err
 	})
 	res, _ := r.run(sh.backend, map[string]any{"command": sh.echo("x")})
@@ -523,18 +526,64 @@ func TestPersistentReportsCommandFailures(t *testing.T) {
 //dsh:test DH-T-EXEC-11
 func TestPersistentInterruptKeepsEarlierOutput(t *testing.T) {
 	sh := persistentShell(t)
-	p, _ := newPersistent(t, sh)
+	p, terms := newPersistent(t, sh)
 	a := call("s-partial", 1)
-	cmd := sh.echo("before-block") + "; " + sh.sleep
-	res := runP(t, p, a, shelltools.PersistentIn{Command: cmd, TimeoutMs: 1500})
+	res := runP(t, p, a, shelltools.PersistentIn{Command: sh.echo("before-block") + "; " + sh.sleep, TimeoutMs: 1500})
 	if res.Outcome != shelltools.OutcomeTimedOut || !strings.Contains(res.Output, "echo-before-block") {
 		t.Fatalf("timed out = %+v; want the output printed before it", res)
 	}
+	// The cancel comes once the terminal shows the command's line, never after
+	// a fixed delay. The timed-out call may have reset the shell, and a fresh
+	// one can take seconds to open on a loaded machine; a call cancelled while
+	// its shell opens ran no command, so it fails with the cancelled setup
+	// instead of reporting a cancelled command. So the shell is open before
+	// the call, and the call prints a line the first one did not.
+	runP(t, p, a, shelltools.PersistentIn{Command: sh.echo("open")})
+	owner := terminal.Owner(a.Agent.String())
+	att, err := terms.Attach(owner, shellOf(t, terms, owner), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer att.Close()
 	ctx, cancel := context.WithCancel(context.Background())
-	time.AfterFunc(1500*time.Millisecond, cancel)
-	res, err := p.Run(ctx, shelltools.PersistentIn{Command: cmd}, a)
-	if err != nil || res.Outcome != shelltools.OutcomeCancelled || !strings.Contains(res.Output, "echo-before-block") {
-		t.Fatalf("cancelled = %+v, %v; want the output printed before it", res, err)
+	type ran struct {
+		res shelltools.PersistentResult
+		err error
+	}
+	got, done := make(chan ran, 1), make(chan struct{})
+	t.Cleanup(func() { cancel(); joinWithin(t, done) })
+	go func() {
+		defer close(done)
+		res, err := p.Run(ctx, shelltools.PersistentIn{Command: sh.echo("before-cancel") + "; " + sh.sleep}, a)
+		got <- ran{res, err}
+	}()
+	awaitOutput(t, att, done, "echo-before-cancel")
+	cancel()
+	if r := <-got; r.err != nil || r.res.Outcome != shelltools.OutcomeCancelled || !strings.Contains(r.res.Output, "echo-before-cancel") {
+		t.Fatalf("cancelled = %+v, %v; want the output printed before it", r.res, r.err)
+	}
+}
+
+// awaitOutput reads att until the terminal has printed text, so a test acts
+// on what a command has done, not on how long it was given to do it. It also
+// returns once ended is closed: the call that should print text is over, and
+// its result says why.
+func awaitOutput(t *testing.T, att *terminal.Attachment, ended <-chan struct{}, text string) {
+	t.Helper()
+	var seen strings.Builder
+	for limit := time.After(30 * time.Second); !strings.Contains(seen.String(), text); {
+		select {
+		case <-ended:
+			return
+		case ev, open := <-att.C:
+			if !open || ev.Exit {
+				t.Fatalf("the terminal ended before it printed %q; it printed %q", text, seen.String())
+			}
+			seen.Write(ev.Bytes)
+			att.Ack(len(ev.Bytes))
+		case <-limit:
+			t.Fatalf("the terminal never printed %q; it printed %q", text, seen.String())
+		}
 	}
 }
 
@@ -542,20 +591,66 @@ func TestPersistentInterruptKeepsEarlierOutput(t *testing.T) {
 // program the interrupt cannot recover, When closing its shell fails, Then the
 // call reports the reset and the failure, the next call is refused rather than
 // sent to that shell, and once the close succeeds a fresh shell starts.
+// The interrupt comes once the program printed that it ignores it: an
+// interrupt before that ends the program, the shell then rightly keeps and its
+// close is never tried. A timeout counted from the call cannot promise that
+// order, because how long the shell takes to reach the program is the host's
+// to decide, so the call is cancelled instead; a cancelled call and a
+// timed-out one take the same recovery.
 //
 //dsh:test DH-T-EXEC-11
 func TestPersistentFailedResetIsNotReused(t *testing.T) {
 	sh := persistentShell(t)
-	p, _ := newPersistent(t, sh)
+	p, terms := newPersistent(t, sh)
 	cmd := map[string]string{
-		"bash": "bash <<'EOF'\ntrap 'printf \"\\033]133;D\\007dsh$ \"' INT\nwhile :; do sleep 0.1; done\nEOF",
-		"pwsh": "[Console]::TreatControlCAsInput = $true; while ($true) { if ([Console]::KeyAvailable) { [void][Console]::ReadKey($true); [Console]::Write([char]27 + ']133;D' + [char]7 + 'dsh> ') }; Start-Sleep -Milliseconds 50 }",
+		"bash": "bash <<'EOF'\ntrap 'printf \"\\033]133;D\\007dsh$ \"' INT\necho dsh-''armed\nwhile :; do sleep 0.1; done\nEOF",
+		"pwsh": "[Console]::TreatControlCAsInput = $true; 'dsh-' + 'armed'; while ($true) { if ([Console]::KeyAvailable) { [void][Console]::ReadKey($true); [Console]::Write([char]27 + ']133;D' + [char]7 + 'dsh> ') }; Start-Sleep -Milliseconds 50 }",
 	}[sh.backend]
 	a := call("s-doomed", 1)
+	// The shell is opened by a call of its own, so its screen is watched from
+	// before the program starts.
+	runP(t, p, a, shelltools.PersistentIn{Command: sh.echo("open")})
+	owner := terminal.Owner(a.Agent.String())
+	att, err := terms.Attach(owner, shellOf(t, terms, owner), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer att.Close()
 	restore := p.FailCloses(errors.New("close refused by the test"))
-	res := runP(t, p, a, shelltools.PersistentIn{Command: cmd, TimeoutMs: 1500})
-	if res.ShellState != shelltools.ShellReset || !strings.Contains(res.Notice, "close refused by the test") {
-		t.Fatalf("reset with a failed close = %+v", res)
+	// A run that fails below still lets the cleanup close the shell.
+	defer restore()
+	ctx, cancel := context.WithCancel(context.Background())
+	type ran struct {
+		res shelltools.PersistentResult
+		err error
+	}
+	got, done := make(chan ran, 1), make(chan struct{})
+	t.Cleanup(func() { cancel(); joinWithin(t, done) })
+	go func() {
+		defer close(done)
+		res, err := p.Run(ctx, shelltools.PersistentIn{Command: cmd, TimeoutMs: 60_000}, a)
+		got <- ran{res, err}
+	}()
+	var seen strings.Builder
+	for armed := time.After(30 * time.Second); !strings.Contains(seen.String(), "dsh-armed"); {
+		select {
+		case ev, open := <-att.C:
+			if !open {
+				t.Fatalf("the terminal stopped reporting before the program armed; it printed %q", seen.String())
+			}
+			seen.Write(ev.Bytes)
+			att.Ack(len(ev.Bytes))
+		case r := <-got:
+			t.Fatalf("the call ended before the program armed = %+v, %v; the terminal printed %q", r.res, r.err, seen.String())
+		case <-armed:
+			t.Fatalf("the program never armed; the terminal printed %q", seen.String())
+		}
+	}
+	cancel()
+	r := <-got
+	res := r.res
+	if r.err != nil || res.ShellState != shelltools.ShellReset || !strings.Contains(res.Notice, "close refused by the test") {
+		t.Fatalf("reset with a failed close = %+v, %v", res, r.err)
 	}
 	if next, err := p.Run(context.Background(), shelltools.PersistentIn{Command: sh.echo("z")}, a); !herr.Has(err, terminal.ReasonSetupFailed) {
 		t.Fatalf("the call after a failed reset = %+v, %v; want %s, not the old shell", next, err, terminal.ReasonSetupFailed)
@@ -592,11 +687,11 @@ func TestPersistentWithoutASessionIsUnavailable(t *testing.T) {
 func TestPersistentMasksTheToken(t *testing.T) {
 	const tok = "tok-under-test"
 	sh := persistentShell(t)
-	terms := terminal.New(nil, terminal.Options{})
+	terms := terminal.New(nil, terminal.Options{OpenTimeout: openHangBound})
 	t.Cleanup(func() { _ = terms.Shutdown(context.Background()) })
 	r := newRigMounted(t, shellexec.NewRegistry(), sandbox.DangerFullAccess, func(c *cordis.Context, svc htools.Service, deps shelltools.Deps) error {
 		p, err := shelltools.MountPersistent(c, svc, shelltools.PersistentDeps{Terminals: terms, Resolver: deps.Resolver, Sandbox: localSandbox(t), Workdir: deps.Workdir},
-			shelltools.PersistentConfig{Backend: sh.backend, Path: sh.path})
+			shelltools.PersistentConfig{Backend: sh.backend, Path: sh.path, OpenTimeout: openHangBound})
 		if err == nil {
 			_, err = svc.SetScriptHost(c, "test", &fakeHost{})
 		}
@@ -683,6 +778,18 @@ func (r *rig) runAgain(name string, args map[string]any) (htools.Result, []strin
 	return res.Results[0], all
 }
 
+// openHangBound is how long the tests of this file let a shell's start take, in
+// place of the product's 30 s defaults (the tool's OpenTimeout and the terminal
+// service's wait for the first prompt). None of them is about how fast a shell
+// starts, and every rig here sets it. It bounds a hang, not a speed: a start
+// takes one to two and a half seconds on an idle host, most of it pwsh's own
+// start-up, and took more than 30 s once on a lane host that ran everything
+// about twenty times slower than idle, which failed a test of token masking.
+// Five minutes is over a hundred idle starts, so only a shell that never
+// prompts reaches it; that still fails the test, and the error says how far
+// the start got.
+const openHangBound = 5 * time.Minute
+
 // Scenario: An earlier call's token stays masked (tools.md: a token is never
 // written to the session log). Given two calls of one agent through the real
 // pipeline, each minted its own token, When call 1 keeps its token in a shell
@@ -692,12 +799,12 @@ func (r *rig) runAgain(name string, args map[string]any) (htools.Result, []strin
 //dsh:test DH-T-TOOLS-10
 func TestPersistentMasksEarlierCallsTokens(t *testing.T) {
 	sh := persistentShell(t)
-	terms := terminal.New(nil, terminal.Options{})
+	terms := terminal.New(nil, terminal.Options{OpenTimeout: openHangBound})
 	t.Cleanup(func() { _ = terms.Shutdown(context.Background()) })
 	host := &mintHost{}
 	r := newRigMounted(t, shellexec.NewRegistry(), sandbox.DangerFullAccess, func(c *cordis.Context, svc htools.Service, deps shelltools.Deps) error {
 		p, err := shelltools.MountPersistent(c, svc, shelltools.PersistentDeps{Terminals: terms, Resolver: deps.Resolver, Sandbox: localSandbox(t), Workdir: deps.Workdir},
-			shelltools.PersistentConfig{Backend: sh.backend, Path: sh.path})
+			shelltools.PersistentConfig{Backend: sh.backend, Path: sh.path, OpenTimeout: openHangBound})
 		if err == nil {
 			_, err = svc.SetScriptHost(c, "test", host)
 		}

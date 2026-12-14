@@ -2,6 +2,8 @@ package sqlite_test
 
 import (
 	"context"
+	"database/sql"
+	"os"
 	"sync"
 	"testing"
 	"time"
@@ -106,5 +108,115 @@ func TestCloseIsBoundedWhileAWriteWaitsOnAnotherConnection(t *testing.T) {
 	}
 	if sum.Holder != nil || sum.NextSeq != 1 {
 		t.Fatalf("after the second Close: holder %+v, next seq %d; want released with the append kept", sum.Holder, sum.NextSeq)
+	}
+}
+
+// readInFlight starts a read on s that stays in flight until the returned
+// release runs, and returns once its transaction began. release waits for the
+// read to return and reports its error. The read runs no statement, so it holds
+// its connection without a snapshot, as one still opening its connection does:
+// nothing but Close's own wait holds Close back for it (a read with a snapshot
+// also stalls the TRUNCATE checkpoint).
+func readInFlight(t *testing.T, s *sqlite.Store) (release func() error) {
+	t.Helper()
+	entered, hold, done := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+	go func() {
+		done <- s.ReadTx(bg, func(*sql.Tx) error {
+			close(entered)
+			<-hold
+			return nil
+		})
+	}()
+	select {
+	case <-entered:
+	case err := <-done:
+		t.Fatalf("the read ended before it was held: %v", err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("the read never started")
+	}
+	release = sync.OnceValue(func() error {
+		close(hold)
+		return <-done
+	})
+	t.Cleanup(func() { _ = release() })
+	return release
+}
+
+// Close waits for a read in flight before it closes the read pool: the pool
+// closes only idle connections, so a read's connection, and its handle on the
+// database file, would otherwise outlive Close. On Windows that handle keeps
+// the file from being removed, which is how a test's temporary home failed to
+// clean up. New reads are refused while Close waits.
+func TestCloseWaitsForAReadInFlight(t *testing.T) {
+	path := dbPath(t)
+	s, err := sqlite.Open(bg, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	release := readInFlight(t, s)
+	// Close says when it stopped admitting reads and began to wait for the one
+	// in flight, so nothing below depends on how fast its goroutine runs.
+	waiting := make(chan struct{})
+	t.Cleanup(sqlite.SetAwaitingReads(sync.OnceFunc(func() { close(waiting) })))
+	closed := make(chan error, 1)
+	go func() { closed <- s.Close(bg) }()
+	t.Cleanup(func() {
+		// A failure above leaves Close waiting: end the read so it can return.
+		_ = release()
+	})
+	select {
+	case <-waiting:
+	case err := <-closed:
+		t.Fatalf("Close returned (%v) while a read was in flight", err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("Close did not begin to wait for the read in flight")
+	}
+	if err := s.ReadTx(bg, func(*sql.Tx) error { return nil }); codeOf(err) != store.CodeClosed {
+		t.Fatalf("a read while Close waits = %v, want %s", err, store.CodeClosed)
+	}
+	select {
+	case err := <-closed:
+		t.Fatalf("Close returned (%v) while a read was in flight", err)
+	default:
+	}
+	if err := release(); err != nil {
+		t.Fatalf("the read in flight: %v", err)
+	}
+	if err := <-closed; err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	// With every connection closed nothing holds the file, on any platform.
+	if err := os.Remove(path); err != nil {
+		t.Fatalf("removing the database after Close: %v", err)
+	}
+}
+
+// The wait for a read in flight shares Close's bound (DH-ADR-STORE-3): a read
+// that outlasts it is reported, and Close returns instead of hanging.
+func TestCloseIsBoundedWhileAReadIsInFlight(t *testing.T) {
+	const bound = 200 * time.Millisecond
+	s, err := sqlite.Open(bg, dbPath(t), sqlite.WithShutdownFlushTimeout(bound))
+	if err != nil {
+		t.Fatal(err)
+	}
+	release := readInFlight(t, s)
+	start := time.Now()
+	err = s.Close(bg)
+	if took := time.Since(start); took > bound+2*time.Second {
+		t.Fatalf("Close took %s with a %s bound", took, bound)
+	}
+	if err == nil {
+		t.Fatal("Close = nil while a read was still in flight")
+	}
+	if err := release(); err != nil {
+		t.Fatalf("the read in flight: %v", err)
+	}
+	// As above: the releases get the default bound, not the short one.
+	sqlite.SetShutdownFlushTimeout(s, sqlite.DefaultShutdownFlushTimeout)
+	if err := s.Close(bg); err != nil {
+		t.Fatalf("the second Close: %v", err)
+	}
+	if !s.TornDown() {
+		t.Fatal("the second Close did not tear the store down")
 	}
 }

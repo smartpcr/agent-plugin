@@ -93,12 +93,12 @@ func agentTools(t *testing.T, root *cordis.Context, reg agent.Registry, id strin
 // (sdk-acp-typert.md §6.2): when it answers, the server is started confined and
 // its tools are declared to that agent alone; closing the session withdraws them.
 func TestSessionNewMountsClientMCPServers(t *testing.T) {
+	bin := stubmcp.Build(t) // outside the requests' deadline, as in TestSessionNewRollsBackAFailedMCPServer
 	sm := &seam{}
 	root, c, reg := mcpRig(t, sm)
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	must(c.Initialize(ctx))
-	bin := stubmcp.Build(t)
 	id := must(c.NewSessionWith(ctx, t.TempDir(), []acpwire.MCPServer{{Name: "stub", Command: bin, Env: []string{"STUB=1"}}}))
 	if got := agentTools(t, root, reg, id); !slices.Contains(got, "mcp__stub__echo") {
 		t.Fatalf("session/new answered with the agent's tools %v; want mcp__stub__echo mounted", got)
@@ -120,12 +120,17 @@ func TestSessionNewMountsClientMCPServers(t *testing.T) {
 // error whose data.code is acp/mcp-failed, and rolls the creation back: no agent,
 // no listed session, nothing left mounted.
 func TestSessionNewRollsBackAFailedMCPServer(t *testing.T) {
+	// The stub is built before the requests' deadline starts: go build is as slow
+	// as the host is loaded, and a deadline it has used up fails session/new in
+	// the client with an internal error, "context deadline exceeded", whatever
+	// the server answers.
+	bin := stubmcp.Build(t)
 	sm := &seam{err: errors.New("sandbox/unavailable: no backend")}
 	_, c, reg := mcpRig(t, sm)
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	must(c.Initialize(ctx))
-	_, err := c.NewSessionWith(ctx, t.TempDir(), []acpwire.MCPServer{{Name: "broken", Command: stubmcp.Build(t)}})
+	_, err := c.NewSessionWith(ctx, t.TempDir(), []acpwire.MCPServer{{Name: "broken", Command: bin}})
 	if acpwire.Code(err) != acpwire.CodeApplication || acpwire.DataCode(err) != string(acpserver.CodeMCPFailed) {
 		t.Fatalf("session/new with a failing MCP server: %v (code %d, data.code %q); want %d with %s",
 			err, acpwire.Code(err), acpwire.DataCode(err), acpwire.CodeApplication, acpserver.CodeMCPFailed)

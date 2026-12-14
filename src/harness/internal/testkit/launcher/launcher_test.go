@@ -224,6 +224,42 @@ func TestSpawnCleanupStopsASurvivingTree(t *testing.T) {
 	}
 }
 
+// Once a test's trees were stopped at its deadline (Expire), a tree its body
+// starts is stopped before Spawn returns: the stop that would have ended it is
+// already over, so nothing else would. A tree one of its cleanups starts is left
+// to run, and so is any tree once the mark is renewed.
+func TestTreeStartedAfterExpireIsStopped(t *testing.T) {
+	bin := launcher.Build(t, ".", "./testdata/echo")
+	// "home" prints DSH_HOME and exits 0 by itself: its output shows it was not
+	// stopped on the way.
+	ran := func(t *testing.T, when string) {
+		t.Helper()
+		h, err := launcher.Run(t, 30*time.Second, launcher.Program{Argv: []string{bin, "home"}, Env: []string{"DSH_HOME=ran"}})
+		if got := strings.TrimSpace(h.Stdout.String()); err != nil || got != "ran" || h.Process.ExitCode() != 0 {
+			t.Errorf("a program started %s printed %q and exited %d (%v); want it left to run", when, got, h.Process.ExitCode(), err)
+		}
+	}
+	if err := launcher.Expire(t.Name()); err != nil {
+		t.Fatalf("Expire with no tree running: %v", err)
+	}
+	t.Cleanup(func() { launcher.Renew(t.Name()) })
+	t.Run("body", func(t *testing.T) {
+		h := launcher.Spawn(t, launcher.Program{Argv: []string{bin, "sleep"}})
+		// The program sleeps for an hour: it has exited only if it was stopped.
+		if !h.Await(3 * launcher.Grace) {
+			t.Fatal("a tree the body started after Expire still runs")
+		}
+		if !subprocesstest.Exited(h.Process.Pid()) {
+			t.Fatalf("pid %d outlived the stop", h.Process.Pid())
+		}
+	})
+	t.Run("cleanup", func(t *testing.T) {
+		t.Cleanup(func() { ran(t, "from a cleanup after Expire") })
+	})
+	launcher.Renew(t.Name())
+	ran(t, "after Renew")
+}
+
 // A launched program that does not exit when its standard input closes is
 // given Grace, then stopped, when its test ends.
 func TestStartCleanupStopsAProgramThatIgnoresItsInput(t *testing.T) {

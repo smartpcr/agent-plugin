@@ -116,6 +116,11 @@ var (
 		}
 		return chromium{b}, b, nil
 	}
+	// linkWait is the bound on Start's wait for the launch link; its clock
+	// starts when Start calls it, once dsh is started.
+	linkWait = func() (context.Context, context.CancelFunc) {
+		return context.WithTimeout(context.Background(), LinkTimeout)
+	}
 )
 
 var (
@@ -164,7 +169,7 @@ func Start(t testing.TB, o Options) *Instance {
 	in.host = launcher.Spawn(t, launcher.Program{Argv: args, Env: append([]string{"DSH_HOME=" + root}, o.Env...)})
 	t.Cleanup(func() { in.Stop() })
 
-	ctx, cancel := context.WithTimeout(context.Background(), LinkTimeout)
+	ctx, cancel := linkWait()
 	defer cancel()
 	exited := false
 	err := procwait.Poll(ctx, func() bool {

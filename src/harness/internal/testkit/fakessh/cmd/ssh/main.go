@@ -149,6 +149,11 @@ func serve(words []string) int {
 	if v := os.Getenv("FAKE_SSH_STOP_FAULT"); v != "" {
 		o.StopFault = errors.New(v)
 	}
+	// A remote that is slow to finish its cleanup: the receipt is written this
+	// long after the instance's programs are stopped.
+	if d, _ := time.ParseDuration(os.Getenv("FAKE_SSH_RECEIPT_DELAY")); d > 0 {
+		o.BeforeReceipt = func() { time.Sleep(d) }
+	}
 	// FAKE_SSH_LOCKS stands for the account's default when no --locks is named.
 	if v := os.Getenv("FAKE_SSH_LOCKS"); v != "" && o.Locks == "" {
 		o.Locks = v
@@ -253,8 +258,6 @@ func echo() int {
 	return 0
 }
 
-// hold says ready, then writes a rising count to path until it is stopped or a
-// minute passes.
 // lockAndWait takes the kernel lock on path (fsx.Lock), writes mark and waits
 // to be killed: a lock holder that dies.
 func lockAndWait(path, mark string) int {
@@ -265,6 +268,7 @@ func lockAndWait(path, mark string) int {
 	}
 	defer l.Unlock()
 	if err := os.WriteFile(mark, nil, 0o600); err != nil {
+		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}
 	time.Sleep(time.Minute)

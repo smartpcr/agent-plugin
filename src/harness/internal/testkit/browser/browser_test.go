@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net"
+	"os"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -15,6 +17,7 @@ import (
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/dshbin"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess/subprocesstest"
 )
 
 func TestMain(m *testing.M) { dshbin.Main(m) }
@@ -91,7 +94,8 @@ func TestRequireFailsAndNeverSkipsWithoutABrowser(t *testing.T) {
 }
 
 // TestPreflightUnavailable covers the other ways to have no browser: a named
-// DSH_BROWSER that does not exist, and a binary that exits instead of starting.
+// DSH_BROWSER that does not exist, and a binary that exits instead of starting,
+// whose error also says why its version was not read before that start.
 func TestPreflightUnavailable(t *testing.T) {
 	t.Run("missing path", func(t *testing.T) {
 		p := Probe{Getenv: func(string) string { return t.TempDir() + "/no-such-browser" }}
@@ -104,31 +108,94 @@ func TestPreflightUnavailable(t *testing.T) {
 		_, err := Preflight(t.Context())
 		wantReason(t, err, ReasonUnavailable)
 	})
+	t.Run("exits on start, version unread", func(t *testing.T) {
+		t.Setenv(EnvBrowser, stub(t))
+		t.Setenv("DSH_STUBBROWSER_NO_VERSION", "1")
+		// Neither which way the version run failed nor how soon the stub
+		// exited is asserted: on a busy machine the run passes its bound
+		// before the stub exits 1, and a start can take seconds.
+		_, err := Probe{StartTimeout: 24 * time.Hour}.Preflight(t.Context())
+		wantReason(t, err, ReasonUnavailable)
+		if want := "before the start its version was not read: `--version`"; !strings.Contains(err.Error(), want) {
+			t.Fatalf("error %v, want it to say %q", err, want)
+		}
+	})
 }
 
 // TestPreflightVersionFloorAndStartTimeout is the scenario "Version floor and
 // start timeout": the stub browser one major below the floor fails with
-// browser/too-old, and at the floor but hanging on start fails with
-// browser/start-timeout within 11s (M3-C-15).
+// browser/too-old, whichever way its version is read; and at the floor but
+// hanging on start it fails with browser/start-timeout because StartTimeout
+// passed, and is killed (M3-C-15).
+//
+// No step allows the preflight a number of seconds. The `--version` run, a
+// process start, the kill and the profile's removal take as long as the machine
+// lets them: on a busy one they have passed the second this test once allowed
+// over StartTimeout, and the `--version` run has given no version at all. So
+// each step asserts what ended the preflight, not when.
 func TestPreflightVersionFloorAndStartTimeout(t *testing.T) {
 	bin := stub(t)
 	t.Setenv(EnvBrowser, bin)
 
-	t.Setenv("DSH_STUBBROWSER_VERSION", strconv.Itoa(MinMajor-1)+".0.7000.1")
-	info, err := Preflight(t.Context())
-	wantReason(t, err, ReasonTooOld)
-	if info.Major != MinMajor-1 || info.Path != bin || info.Source != EnvBrowser {
-		t.Fatalf("too-old info %+v, want major %d from %s at %s", info, MinMajor-1, EnvBrowser, bin)
+	// The floor. The stub answers the DevTools pipe here, as a real browser
+	// does, so that a `--version` run that fails or passes its bound leaves the
+	// preflight its other way to the version; the second round takes that way
+	// on every run. The start is not this step's subject, so its bound is one
+	// no run reaches: the test binary's timeout reports a hang.
+	old := strconv.Itoa(MinMajor-1) + ".0.7000.1"
+	t.Setenv("DSH_STUBBROWSER_VERSION", old)
+	t.Setenv("DSH_STUBBROWSER_CDP", "1")
+	unbounded := Probe{StartTimeout: 24 * time.Hour}
+	for _, noVersion := range []string{"", "1"} {
+		t.Setenv("DSH_STUBBROWSER_NO_VERSION", noVersion)
+		info, err := unbounded.Preflight(t.Context())
+		wantReason(t, err, ReasonTooOld)
+		if info.Major != MinMajor-1 || info.Path != bin || info.Source != EnvBrowser {
+			t.Fatalf("too-old info %+v, want major %d from %s at %s", info, MinMajor-1, EnvBrowser, bin)
+		}
+		if want := "HeadlessChrome/" + old; noVersion != "" && info.Product != want {
+			t.Fatalf("too-old info %+v without a `--version`, want the version of product %s", info, want)
+		}
 	}
 
+	// The start timeout, at the preflight's own StartTimeout. The hanging stub
+	// never answers and never exits, so the preflight returns only when its
+	// deadline ends the wait: with browser/start-timeout, which it gives to
+	// nothing but its own passed deadline; no sooner than StartTimeout; and with
+	// the process it started exited, which for this stub means killed.
+	pidFile := filepath.Join(t.TempDir(), "pids")
+	t.Setenv("DSH_STUBBROWSER_PIDS", pidFile)
 	t.Setenv("DSH_STUBBROWSER_VERSION", strconv.Itoa(MinMajor)+".0.7000.1")
+	t.Setenv("DSH_STUBBROWSER_NO_VERSION", "")
+	t.Setenv("DSH_STUBBROWSER_CDP", "")
 	t.Setenv("DSH_STUBBROWSER_HANG", "1")
 	start := time.Now()
-	_, err = Preflight(t.Context())
+	_, err := Preflight(t.Context())
 	took := time.Since(start)
 	wantReason(t, err, ReasonStartTimeout)
-	if took > 11*time.Second {
-		t.Fatalf("start-timeout took %s, want within 11s", took)
+	if took < StartTimeout {
+		t.Fatalf("start-timeout after %s, want no sooner than %s", took, StartTimeout)
+	}
+	assertStubsExited(t, pidFile)
+}
+
+// assertStubsExited fails t for each headless start of the stub, by the pid it
+// appended to pidFile, that has not exited. A start that was killed before it
+// wrote its pid left none, and the file may be absent.
+func assertStubsExited(t *testing.T, pidFile string) {
+	t.Helper()
+	b, err := os.ReadFile(pidFile)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the stub's pids: %v", err)
+	}
+	for _, f := range strings.Fields(string(b)) {
+		pid, err := strconv.Atoi(f)
+		if err != nil {
+			t.Fatalf("the stub's pids %q: %v", b, err)
+		}
+		if !subprocesstest.Exited(pid) {
+			t.Errorf("stub browser process %d still runs after its preflight returned", pid)
+		}
 	}
 }
 

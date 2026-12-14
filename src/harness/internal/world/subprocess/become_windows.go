@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -44,6 +45,17 @@ func become(argv, env []string, keep []uintptr, started func()) (int, error) {
 			cmd.SysProcAttr.AdditionalInheritedHandles = append(cmd.SysProcAttr.AdditionalInheritedHandles, syscall.Handle(k))
 		}
 	}
+	// This process stays on the program's console as its waiting parent, so a
+	// console interrupt (Ctrl-C, Ctrl-Break) reaches both. It is the program's
+	// to handle: the Go runtime's default ends this process, and the host,
+	// whose direct child it is, then takes the program for exited and hangs up
+	// the terminal of a shell that survived its interrupt (DH-ADR-EXEC-6).
+	// That happened only where the host had not inherited the "ignore Ctrl+C"
+	// attribute, which this process inherits in turn. Notify takes the
+	// interrupt and leaves the attribute as the program will inherit it
+	// (signal.Ignore does not stop the default on Windows); nothing reads the
+	// channel. A console close still ends this process.
+	signal.Notify(make(chan os.Signal, 1), os.Interrupt)
 	if err := cmd.Start(); err != nil {
 		return 0, herr.Wrap(ReasonStartFailed, err, "start "+argv[0])
 	}

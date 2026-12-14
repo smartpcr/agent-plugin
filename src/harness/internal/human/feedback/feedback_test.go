@@ -338,18 +338,34 @@ func TestFeedbackQueuedForAnotherProcessSurvivesHolderDeath(t *testing.T) {
 	if err != nil || len(items) != 1 || items[0].ID != first.Item.ID || len(items[0].Versions) != 1 {
 		t.Fatalf("list = %+v, %v; want the remark once", items, err)
 	}
-	wctx, cancel := context.WithTimeout(bg, 10*time.Second)
-	defer cancel()
 	// The restarted holder applies b's next change through its poll.
 	w, err := b.Withdraw(bg, "S", alice, first.Item.ID, 1)
 	if err != nil || w.Outcome != feedback.Pending {
 		t.Fatalf("withdraw while the new holder lives = %+v, %v; want pending", w, err)
 	}
+	// The wait reads the request's row, and Settle is asked once the row is
+	// settled. Settle must not be the wait: each Settle of a pending change
+	// takes the database's write lock twice (to probe the holder's lease, then
+	// to file), a loop of them holds that lock most of the time, and SQLite
+	// does not queue for it. The holder needs the lock once to apply the
+	// change; behind such a loop it retried until its busy timeout (5 s) and
+	// again at its next poll, so the loop itself kept the change pending. A
+	// read takes no write lock: nothing competes with the holder here, and the
+	// 10 s only bound a hang.
+	wctx, cancel := context.WithTimeout(bg, 10*time.Second)
+	defer cancel()
+	var (
+		row    store.Request
+		rowErr error
+	)
 	if err := procwait.Poll(wctx, func() bool {
-		got, err := b.Settle(bg, "S", w)
-		return err == nil && got.Outcome == feedback.Applied && got.Item.State() == feedback.StateWithdrawn
+		row, rowErr = stB.Request(bg, w.Request)
+		return rowErr == nil && row.State != store.RequestPending
 	}); err != nil {
-		t.Fatal("the new holder did not apply the withdrawal")
+		t.Fatalf("the new holder did not apply the withdrawal: its request is %q (error %q), read error %v", row.State, row.Error, rowErr)
+	}
+	if got, err := b.Settle(bg, "S", w); err != nil || got.Outcome != feedback.Applied || got.Item.State() != feedback.StateWithdrawn {
+		t.Fatalf("settle of the withdrawal = %+v, %v (its request is %q, error %q); want applied and withdrawn", got, err, row.State, row.Error)
 	}
 	// The remark's first version is still applied once a later change of it
 	// followed: settlement finds it in the history, not only at its head.

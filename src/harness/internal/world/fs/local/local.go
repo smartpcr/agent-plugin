@@ -342,6 +342,18 @@ func readUpTo(ctx context.Context, p string, limit int64) ([]byte, fs.Info, erro
 	return nil, fs.Info{}, herr.Newf(fs.CodeIO, "%s kept changing while it was read", p)
 }
 
+// lstat is os.Lstat, with an entry whose delete was asked for and has not
+// finished answered as missing (beingDeleted): it can be neither opened nor
+// kept, and answering fs/permission-denied for it told a caller polling Stat
+// that the file was unreadable when it had been deleted.
+func lstat(p string) (iofs.FileInfo, error) {
+	fi, err := os.Lstat(p)
+	if err != nil && beingDeleted(p, err) {
+		return nil, &iofs.PathError{Op: "lstat", Path: p, Err: iofs.ErrNotExist}
+	}
+	return fi, err
+}
+
 // lookup resolves r (following the final link unless noFollowFinal) and Lstats
 // the result; a missing file is a nil FileInfo.
 func lookup(ctx context.Context, r fs.Ref, noFollowFinal bool) (string, iofs.FileInfo, error) {
@@ -355,12 +367,18 @@ func lookup(ctx context.Context, r fs.Ref, noFollowFinal bool) (string, iofs.Fil
 	if p, err = resolve(p, noFollowFinal); err != nil {
 		return "", nil, err
 	}
-	fi, err := os.Lstat(p)
+	fi, err := lstat(p)
 	if errors.Is(err, iofs.ErrNotExist) {
 		return p, nil, nil
 	}
 	if err != nil {
-		return "", nil, mapErr(err, p)
+		e := mapErr(err, p)
+		if busy(err) {
+			// As in resolve: the path just resolved is being renamed or
+			// removed under this Lstat, so a mutation resolves it again.
+			return "", nil, changed{e}
+		}
+		return "", nil, e
 	}
 	return p, fi, nil
 }

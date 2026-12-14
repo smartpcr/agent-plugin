@@ -14,6 +14,11 @@ import (
 	"time"
 )
 
+// suiteReportMargin is how long before the test binary's deadline a suite that is
+// still running is stopped, so its output is reported by this test and not lost
+// in the binary's time-out panic.
+const suiteReportMargin = 30 * time.Second
+
 // pythonSuite runs the given unittest modules of src/sdk/python with the lane's
 // interpreter. A missing interpreter or pip fails the row; it never skips.
 func pythonSuite(t *testing.T, modules ...string) {
@@ -29,9 +34,19 @@ func pythonSuite(t *testing.T, modules ...string) {
 	if out, err := exec.Command(python, "-m", "pip", "--version").CombinedOutput(); err != nil {
 		t.Fatalf("preflight %s -m pip --version: %v\n%s (install CPython 3.10+ with pip or set DSH_PYTHON)", python, err, out)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	// The bound only stops a hang, so it comes from the test binary's own deadline
+	// (go test -timeout) and leaves time to report what the suite printed. A fixed
+	// five minutes was a speed limit on a suite that is mostly interpreter starts:
+	// one loaded lane run took 278 s for the client suite alone.
+	ctx, cancel := context.WithCancel(context.Background())
+	if deadline, ok := t.Deadline(); ok {
+		ctx, cancel = context.WithDeadline(context.Background(), deadline.Add(-suiteReportMargin))
+	}
 	defer cancel()
 	cmd := exec.CommandContext(ctx, python, append([]string{"-W", "error::ResourceWarning", "-m", "unittest", "-v"}, modules...)...)
+	// A stopped interpreter can leave a stand-in child holding the output pipe;
+	// without this the read would outlast the stop.
+	cmd.WaitDelay = suiteReportMargin / 3
 	cmd.Dir = "."
 	cmd.Env = append(os.Environ(), "PYTHONDONTWRITEBYTECODE=1")
 	out, err := cmd.CombinedOutput()

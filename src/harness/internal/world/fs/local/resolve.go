@@ -74,7 +74,7 @@ func resolve(p string, noFollowFinal bool) (string, error) {
 		restarted := false
 		for i, part := range parts {
 			next := filepath.Join(cur, part)
-			fi, err := os.Lstat(next)
+			fi, err := lstat(next)
 			if errors.Is(err, iofs.ErrNotExist) {
 				return filepath.Join(append([]string{next}, parts[i+1:]...)...), nil
 			}

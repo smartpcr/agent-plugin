@@ -86,6 +86,12 @@ type rig struct {
 	viewGo   chan struct{}
 	// failView answers every read of composer.view 503 while set.
 	failView atomic.Bool
+	// slowLib holds every request for a vendored Lexical module, while set,
+	// until libGo is closed; libHeld is closed once the first is held.
+	slowLib  atomic.Bool
+	libHeld  chan struct{}
+	libGo    chan struct{}
+	libFirst sync.Once
 	// keys is the registry whose table the page carries.
 	keys *keys.Registry
 }
@@ -256,7 +262,7 @@ func composerPageWith(t *testing.T, store *composer.Store, lexical bool) (*httpt
 	}
 	routes.SetLayout(s.Render)
 	n := &rig{landed: make(chan struct{}), uploaded: make(chan string, 4), release: make(chan struct{}),
-		viewHeld: make(chan struct{}), viewGo: make(chan struct{}), keys: reg}
+		viewHeld: make(chan struct{}), viewGo: make(chan struct{}), libHeld: make(chan struct{}), libGo: make(chan struct{}), keys: reg}
 	close(n.landed)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPut && r.URL.Path == "/sessions/s1/draft" {
@@ -269,6 +275,14 @@ func composerPageWith(t *testing.T, store *composer.Store, lexical bool) (*httpt
 				}
 				routes.ServeHTTP(w, r.WithContext(context.WithoutCancel(r.Context())))
 				close(n.held())
+				return
+			}
+		}
+		if r.Method == http.MethodGet && strings.Contains(r.URL.Path, "Lexical") && n.slowLib.Load() {
+			n.libFirst.Do(func() { close(n.libHeld) })
+			select {
+			case <-n.libGo:
+			case <-r.Context().Done():
 				return
 			}
 		}
@@ -512,6 +526,54 @@ func TestComposerIslandInABrowser(t *testing.T) {
 	}
 	// The send's redirect loads a page; close only once it has.
 	ready()
+	if err := b.Err(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// composerReadyAt runs before the page's scripts and records, the moment the
+// island first says it is ready for input (data-ready), whether its editor is
+// laid and where Send is.
+const composerReadyAt = `new MutationObserver(() => {
+  if (window.composerReadyAt || !document.querySelector('dsh-composer[data-ready="yes"]')) return;
+  window.composerReadyAt = { editor: !!document.querySelector('#composer-editor'), top: document.querySelector('#composer-send').getBoundingClientRect().top };
+}).observe(document, { subtree: true, attributes: true, attributeFilter: ['data-ready'] });`
+
+// The island says it is ready for input (data-ready, what a driver waits for
+// before it types and clicks) only once its editor is laid. Laying the editor
+// puts a box of another height in the textarea's place, so Send moves: a click
+// aimed at Send while the modules were still on their way landed beside it and
+// sent nothing. With the vendored modules held at the server the island has
+// started (it has asked for them) and is not ready; once they arrive it is
+// ready with the editor up, and Send is where it was when the island said so.
+func TestComposerIsReadyOnceItsEditorIsLaid(t *testing.T) {
+	srv, n := composerPageWith(t, composer.NewMemory(), true)
+	n.slowLib.Store(true)
+	var once sync.Once
+	arrive := func() { once.Do(func() { close(n.libGo) }) }
+	t.Cleanup(arrive)
+	b := scenario.OpenBrowserWithin(t, filepath.Join(t.TempDir(), "profile"), 2*time.Minute)
+	if err := b.BeforeEachDocument(composerReadyAt); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Navigate(srv.URL + "/sessions/s1"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-n.libHeld:
+	case <-time.After(time.Minute): // bounds a hang only: the island never asked for its editor
+		t.Fatal("the island asked for no Lexical module within a minute of the page's load")
+	}
+	if state, err := scenario.Eval[string](b, `(() => { const c = document.querySelector('dsh-composer'); return (c.dataset.ready || 'no') + ' ' + !!document.querySelector('#composer-editor'); })()`); err != nil || state != "no false" {
+		t.Fatalf("with the editor's modules still on their way the island's ready and editor are %q (%v), want \"no false\"", state, err)
+	}
+	arrive()
+	if err := b.WaitVisible(`dsh-composer[data-ready="yes"] #composer-editor[contenteditable="true"]`); err != nil {
+		t.Fatal(err)
+	}
+	if moved, err := scenario.Eval[string](b, `(() => { const at = window.composerReadyAt; return !at ? 'unseen' : !at.editor ? 'no editor' : String(document.querySelector('#composer-send').getBoundingClientRect().top - at.top); })()`); err != nil || moved != "0" {
+		t.Fatalf("since the island said it was ready Send has moved %q px (%v), want 0 with the editor laid by then", moved, err)
+	}
 	if err := b.Err(); err != nil {
 		t.Fatal(err)
 	}

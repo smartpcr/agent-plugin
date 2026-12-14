@@ -40,6 +40,33 @@ const stderrKeep = 4 << 10
 // program's tree (the helper's own stop is bounded by 10s).
 var stopWait = 15 * time.Second
 
+// The waits of a link's end. The ssh child leaves on its own once the helper
+// behind it has left, so waiting for the child is waiting for the helper.
+const (
+	// closeAckWait bounds the close request: one round trip of a request whose
+	// handler does no work. A helper that does not answer it is not waited for
+	// as one that did.
+	closeAckWait = 2 * time.Second
+	// closeMargin is what the host adds to the helper's end budget: the write
+	// of the receipt (a lock and one small file) and the exits of the helper
+	// and of ssh, on a host slow enough to take seconds over them.
+	closeMargin = 5 * time.Second
+	// closeWait bounds the wait for a helper that acknowledged the close to
+	// finish its cleanup, write its receipt and leave. It is the helper's own
+	// budget plus the margin, so the forced stop that follows it only ever
+	// meets a helper that is past its own bounds: one that hangs.
+	closeWait = HelperEndBudget + closeMargin
+	// hangupWait bounds the wait for the child of a link the host gave up on
+	// or never used (a lost link, a failed or refused hello, a close nobody
+	// acknowledged): the time for ssh to see its input closed and leave.
+	// Nothing is known to be finishing behind such a link, and a remote helper
+	// does not need the local child to clean up: it ends on end of input or
+	// when its lease lapses, and leaves its receipt either way.
+	hangupWait = 2 * time.Second
+	// killGrace is the stop ladder's wait once those waits have passed.
+	killGrace = time.Second
+)
+
 // Connection is one remote world's connection: at most one live link (one ssh
 // child, one multiplexer session, one helper instance) at a time. It is safe for
 // concurrent use; calls share the link.
@@ -215,7 +242,7 @@ func (c *Connection) dial(ctx context.Context, f *flight, old *link) (l *link, e
 		c.unlock()
 	}
 	if old != nil {
-		old.teardown(context.WithoutCancel(dctx))
+		old.teardown(context.WithoutCancel(dctx), hangupWait)
 	}
 	for attempt := range c.cfg.Reconnect {
 		if attempt > 0 {
@@ -262,7 +289,7 @@ func (c *Connection) dial(ctx context.Context, f *flight, old *link) (l *link, e
 		l0 := l
 		l, err = nil, c.closedErr()
 		finish()
-		l0.teardown(context.WithoutCancel(dctx))
+		l0.teardown(context.WithoutCancel(dctx), hangupWait)
 		return nil, err
 	}
 	if err != nil {
@@ -330,7 +357,9 @@ func isClosed(ch chan struct{}) bool {
 }
 
 // Close ends the live link: the helper is asked to close, the multiplexer and
-// the child's input are closed, and the child is stopped, each bounded by ctx.
+// the child's input are closed, the child is given the time the helper needs to
+// stop its programs and write its cleanup receipt (closeWait), and is stopped
+// only if it is still there after that, each bounded by ctx.
 // A pending reconciliation is let finish first, also bounded by ctx, so its
 // acknowledgement is not cut off; OnLost must therefore not call Close.
 func (c *Connection) Close(ctx context.Context) error {
@@ -853,11 +882,11 @@ func dial(ctx context.Context, cfg Config, wsPin string) (*link, error) {
 	var h HelloResult
 	err = l.rpc.Call(hctx, MethodHello, HelloParams{Protocol: Protocol, Digest: cfg.HelperDigest, LeaseMillis: cfg.Lease.Milliseconds(), Owner: cfg.Owner, Former: cfg.Former, Workspace: wsPin}, &h)
 	if err != nil {
-		l.teardown(context.WithoutCancel(ctx))
+		l.teardown(context.WithoutCancel(ctx), hangupWait)
 		return nil, herr.Wrap(ReasonConnectFailed, err, "ssh to "+cfg.Host+" did not reach the helper; ssh said: "+strings.TrimSpace(errTail.String()))
 	}
 	if h.Protocol != Protocol || (cfg.HelperDigest != "" && !strings.EqualFold(h.Digest, cfg.HelperDigest)) {
-		l.teardown(context.WithoutCancel(ctx))
+		l.teardown(context.WithoutCancel(ctx), hangupWait)
 		return nil, herr.Newf(ReasonHelperMismatch, "the helper on %s speaks protocol %d with digest %s; this dsh needs protocol %d with digest %s; run `dsh ssh install %s`",
 			cfg.Host, h.Protocol, h.Digest, Protocol, orAny(cfg.HelperDigest), cfg.Name)
 	}
@@ -924,19 +953,29 @@ func silent(err error) bool {
 	return re.Reason == jsonrpc.ReasonClosed || re.Reason == jsonrpc.ReasonWriteStalled
 }
 
-// close asks the helper to close, then tears the link down.
+// close asks the helper to close, then tears the link down. A helper that
+// acknowledged the request is finishing: it stops its programs, which takes as
+// long as their stop ladders do, and writes its cleanup receipt last. The host
+// therefore waits for it to leave for closeWait, not for a time of its own
+// choosing: a child stopped sooner takes the helper down before the receipt,
+// and the record that a program was running and was stopped is lost
+// (DH-ADR-SANDBOX-10).
 func (l *link) close(ctx context.Context) error {
+	wait := hangupWait
 	if !l.dead() {
-		cctx, cancel := context.WithTimeout(ctx, 2*time.Second)
-		_ = l.rpc.Call(cctx, MethodClose, nil, nil)
+		cctx, cancel := context.WithTimeout(ctx, closeAckWait)
+		if err := l.rpc.Call(cctx, MethodClose, nil, nil); err == nil {
+			wait = closeWait
+		}
 		cancel()
 	}
-	return l.teardown(ctx)
+	return l.teardown(ctx, wait)
 }
 
 // teardown closes the multiplexer and the child's input, then waits for the
-// child, stopping its tree when it does not leave on its own.
-func (l *link) teardown(ctx context.Context) error {
+// child for at most wait (or until ctx ends), stopping its tree only when it
+// has not left on its own by then.
+func (l *link) teardown(ctx context.Context, wait time.Duration) error {
 	var err error
 	l.once.Do(func() {
 		close(l.beat)
@@ -947,14 +986,16 @@ func (l *link) teardown(ctx context.Context) error {
 			_ = l.mux.Close()
 		}
 		closeFiles(l.stdin)
+		left := time.NewTimer(wait)
+		defer left.Stop()
 		select {
 		case <-l.proc.Exited():
-		case <-time.After(2 * time.Second):
+		case <-left.C:
 		case <-ctx.Done():
 		}
 		sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		defer cancel()
-		err = l.proc.StopTree(sctx, time.Second)
+		err = l.proc.StopTree(sctx, killGrace)
 		_ = l.proc.Wait()
 		closeFiles(l.stdout)
 	})
