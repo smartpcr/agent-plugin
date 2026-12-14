@@ -372,7 +372,62 @@ func TestRevokeScriptEnv(t *testing.T) {
 	})
 }
 
-// Without AllowScriptCalls naming the tool, no token is minted.
+// DH-ADR-29 at the endpoint: a call-hosting tool may not hand its token over;
+// a job-form tool may, once, and then the token outlives the call and its
+// step view, ScriptEnv refuses to mint for the call again, and the revoke the
+// hand-over returned (the job settling or stopped) kills the token.
+func TestHandOverScriptEnvToAJob(t *testing.T) {
+	var env []string
+	var revoke func()
+	var body func(run tools.Run)
+	jobHost := tools.Define(tools.Spec[hostIn, readOut]{Name: "job_host", Description: "Hands its token to a job.", HostsScripts: tools.HostsJob,
+		Run: func(_ context.Context, _ hostIn, run tools.Run) (readOut, error) { body(run); return readOut{}, nil }})
+	e := newEnv(t, endpoint.Config{}, true, jobHost)
+	if _, err := e.svc.AllowScriptCalls(e.root, "job_host"); err != nil {
+		t.Fatal(err)
+	}
+	e.host(t, &recLog{}, func(run tools.Run) (string, error) {
+		if _, _, err := run.HandOverScriptEnv(); !errors.Is(err, &tools.Error{Code: tools.CodeEndpointUnavailable}) {
+			t.Errorf("a call-hosting tool handed its token over: %v", err)
+		}
+		return "", nil
+	})
+
+	v, err := e.svc.Resolve(context.Background(), tools.Target{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var handErr, againErr, envErr error
+	body = func(run tools.Run) {
+		env, revoke, handErr = run.HandOverScriptEnv()
+		_, _, againErr = run.HandOverScriptEnv()
+		_, envErr = run.ScriptEnv()
+	}
+	args, _ := json.Marshal(hostIn{Script: "x"})
+	if _, err := e.svc.ExecuteBatch(context.Background(), tools.Batch{View: v, Log: &recLog{},
+		Calls: []tools.CallRequest{{ID: "outer-job", Name: "job_host", Arguments: string(args)}}}); err != nil {
+		t.Fatal(err)
+	}
+	v.Release()
+	if handErr != nil {
+		t.Fatal(handErr)
+	}
+	for _, err := range []error{againErr, envErr} {
+		if !errors.Is(err, &tools.Error{Code: tools.CodeTokenRejected}) {
+			t.Errorf("after the hand-over: %v, want token-rejected", err)
+		}
+	}
+	address, token := envOf(t, env)
+	call := scriptwire.Request{Token: token, Name: "read_file", Args: json.RawMessage(`{"path":"a.txt"}`)}
+	if r := send(t, address, scriptwire.MethodCall, call); r.Outcome != scriptwire.OK {
+		t.Fatalf("the handed token after the call and its view ended: %+v", r)
+	}
+	revoke()
+	revoke()
+	if r := send(t, address, scriptwire.MethodCall, call); r.Outcome != scriptwire.TokenRejected {
+		t.Fatalf("the handed token after its revoke: %+v", r)
+	}
+}
 func TestNotAllowedMintsNothing(t *testing.T) {
 	e := newEnv(t, endpoint.Config{}, false)
 	e.host(t, &recLog{}, func(run tools.Run) (string, error) {
