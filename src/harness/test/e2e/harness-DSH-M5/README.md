@@ -65,6 +65,13 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   another `dsh` process of the user. The stub's `-computer-omit` flag (added by this stage) drops recipe
   tools or arguments, to check a driver that lacks a capability. Each scenario passes only when its trace
   names every feature step in order, each `-> done.`.
+- `later_framework_pieces_and_small_tools_string_replace_editor_recall_mentions_and_quarantine.feature`
+  and its `_test.go` (Stage 2.2) run `str_replace_editor` and `history_read` through the real tool
+  pipeline (`session.scope`, `tools/core`) on a `t.TempDir()` workspace (`service:tempfs`) and a
+  `testkit/temphome` SQLite store with the builtin stored views (`service:sqlite-embedded`). They list
+  `@` mentions through the session routes' `completions/mention` over that store's FTS5 index, and
+  resolve a deleted image through `attachments/quarantine` from two concurrent readers. Each scenario
+  passes only when its trace names every feature step in order, each `-> done.`.
 - `testdata/` holds the suites' fixtures.
 
 Each later stage adds its `<feature>.feature` and `<feature>_test.go` pair here. No other file declares a
