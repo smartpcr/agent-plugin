@@ -230,3 +230,72 @@ func TestRefusedScreenshotLeavesTheDesktopFree(t *testing.T) {
 		release()
 	}
 }
+
+// pointed is the fake provider recording the targets of clicks.
+type pointed struct {
+	*fake.Provider
+	got []computer.Target
+}
+
+func (p *pointed) Click(ctx context.Context, w computer.WindowRef, t computer.Target) error {
+	p.got = append(p.got, t)
+	return p.Provider.Click(ctx, w, t)
+}
+
+// A point is scaled by the ratio of the image the provider produced to the
+// image stored for the model: a 64x40 screenshot stored at 32x20 for a model
+// whose longest edge is 32 doubles a click's point; a ref is passed unchanged.
+//
+//dsh:test DH-T-XCUA-3
+func TestPointScaledToTheProvidersImage(t *testing.T) {
+	l := home.New(t.TempDir())
+	if err := home.Ensure(l); err != nil {
+		t.Fatal(err)
+	}
+	blobs, err := blob.New(l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := attachments.New(blobs, attachments.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cat, err := llm.NewCatalogue("v/small", llm.Entry{ID: "v/small", Route: "v", Model: "small", Wire: llm.WireOpenAIChat,
+		DisplayName: "Small", ContextWindow: 1000, Images: llm.ImageBudget{MaxImages: 8, MaxBytes: 1 << 20, MaxEdge: 32}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	seam, _ := computer.New(computer.Options{Config: computer.Config{PreGrantedApps: []string{"com.apple.TextEdit"}}})
+	p := &pointed{Provider: &fake.Provider{Running: []computer.App{{ID: "1", Name: "TextEdit", Identity: "com.apple.TextEdit"}},
+		Listed: map[computer.AppID][]computer.Window{"1": {{ID: "w1"}}}}}
+	release, err := seam.Register(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(release)
+	set := computertools.New(computertools.Options{
+		Service:   func() (computer.Service, bool) { return seam, true },
+		Store:     func() (*attachments.Store, bool) { return store, true },
+		Catalogue: func() *llm.Catalogue { return cat },
+	})
+	r := run.WithDisclosure(view{"v/small"}, view{"v/small"})
+	if _, err := set.ListApps(t.Context(), computertools.ListAppsIn{}, r); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := set.ListWindows(t.Context(), computertools.AppIn{App: "1"}, r); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := set.Click(t.Context(), computertools.ClickIn{App: "1", Window: "w1", X: 10, Y: 5}, r); err != nil {
+		t.Fatal(err)
+	}
+	c, err := set.Screenshot(t.Context(), computertools.WindowIn{App: "1", Window: "w1"}, r)
+	if err != nil || !strings.Contains(c.Parts[0].Text.Text, "32x20") {
+		t.Fatalf("screenshot %+v, %v", c.Parts, err)
+	}
+	if _, err := set.Click(t.Context(), computertools.ClickIn{App: "1", Window: "w1", X: 10, Y: 5}, r); err != nil {
+		t.Fatal(err)
+	}
+	if len(p.got) != 2 || p.got[0].X != 10 || p.got[0].Y != 5 || p.got[1].X != 20 || p.got[1].Y != 10 {
+		t.Fatalf("click targets %+v; want (10,5) before the screenshot, (20,10) after", p.got)
+	}
+}
