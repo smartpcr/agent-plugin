@@ -126,7 +126,8 @@ func TestOverlap(t *testing.T) {
 }
 
 // DH-D-TOOLS-4: a tool that hosts scripts runs alone in its batch whatever its
-// own overlap says, and a hosting kind other than "" or call is refused.
+// own overlap says, the job form (DH-ADR-29) is declarable, and a hosting kind
+// other than "", call or job is refused.
 func TestHostsScriptsDeclaration(t *testing.T) {
 	run := func(context.Context, readIn, tools.Run) (readOut, error) { return readOut{}, nil }
 	free := func(readIn) tools.Overlap { return tools.Free }
@@ -148,11 +149,17 @@ func TestHostsScriptsDeclaration(t *testing.T) {
 	if o := plain.Classify(json.RawMessage(`{"path":"a"}`)); !o.IsFree() {
 		t.Fatalf("a plain free tool classifies %+v, want free", o)
 	}
+	job := tools.Define(tools.Spec[readIn, readOut]{
+		Name: "hosts_scripts_job", Description: "Job.", Run: run, HostsScripts: tools.HostsJob,
+	})
+	if job.Err() != nil || job.HostsScripts() != tools.HostsJob {
+		t.Fatalf("job hosting: %v, %q; want a valid job-form declaration", job.Err(), job.HostsScripts())
+	}
 	bad := tools.Define(tools.Spec[readIn, readOut]{
-		Name: "hosts_scripts_job", Description: "Job.", Run: run, HostsScripts: tools.ScriptHosting("job"),
+		Name: "hosts_scripts_bad", Description: "Bad.", Run: run, HostsScripts: tools.ScriptHosting("session"),
 	})
 	var te *tools.Error
 	if !errors.As(bad.Err(), &te) || te.Code != tools.CodeInvalidDeclaration || !strings.Contains(bad.Err().Error(), "hostsScripts") {
-		t.Fatalf("job hosting: %v; want tools/invalid-declaration naming hostsScripts", bad.Err())
+		t.Fatalf("session hosting: %v; want tools/invalid-declaration naming hostsScripts", bad.Err())
 	}
 }
