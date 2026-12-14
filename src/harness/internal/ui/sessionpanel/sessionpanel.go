@@ -6,7 +6,10 @@
 //
 // The panel is made of sections drawn in order; a section with no row is left
 // out. The Environment section shows the working folder, where the session
-// runs (this machine or an SSH host) and the sandbox mode.
+// runs (this machine or an SSH host) and the sandbox mode. For the owner, the
+// upload section (C176) lists the redacted records a session upload would
+// send, their count, digest and destination, and a "send exactly this" form
+// that authorises that preview and no other (session.panel.upload).
 //
 // There is no "open in" control and no route for one: A18's openpath route is
 // not built in M4, so the panel draws nothing that would hand the folder to a
@@ -26,6 +29,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/kit"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/msg"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/theme"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
 )
 
@@ -56,6 +60,12 @@ type Deps struct {
 	Docked func(ctx context.Context, who access.Principal) bool
 	// SetDocked stores it; nil refuses the dock route.
 	SetDocked func(ctx context.Context, who access.Principal, on bool) error
+	// Upload is the preview a session upload would send now; nil, or one that
+	// fails, draws no upload section. Only the owner is offered it.
+	Upload func(ctx context.Context, id session.ID) (UploadPreview, error)
+	// Authorise starts the upload of exactly the preview c names; nil leaves
+	// the upload section out and refuses the upload route.
+	Authorise func(ctx context.Context, id session.ID, c UploadConsent) error
 	// Log reports a fact that could not be read.
 	Log func(format string, args ...any)
 }
@@ -95,6 +105,43 @@ const (
 	PatternDock = "/sessions/{sid}/panel/dock"
 )
 
+// The upload route (C176, DH-D-VIEW-9): the owner confirms the preview drawn
+// in the upload section, and exactly that preview is authorised.
+const (
+	RouteUpload   = "session.panel.upload"
+	PatternUpload = "/sessions/{sid}/panel/upload"
+)
+
+// UploadRecord is one record of an upload preview, Body being the redacted
+// line that is sent.
+type UploadRecord struct {
+	Seq      int64
+	Type     string
+	Withheld bool
+	Body     string
+}
+
+// UploadPreview is what a session upload would send now (upload.Preview):
+// Count records through Through, identified by Digest under the redactor
+// Fingerprint; Records is the drawn page of them.
+type UploadPreview struct {
+	Through     int64
+	Fingerprint string
+	Digest      string
+	Count       int
+	Destination string
+	Records     []UploadRecord
+}
+
+// UploadConsent is the preview the confirm form names: Authorise refuses it
+// unless it is still what would be sent.
+type UploadConsent struct {
+	Through     int64
+	Fingerprint string
+	Digest      string
+	Destination string
+}
+
 // Row is one fact of a section: its label and its value, either verbatim text
 // or a catalogue text.
 type Row struct {
@@ -124,12 +171,24 @@ type Panel struct {
 	// flips it, absent when the preference cannot be stored.
 	Docked bool
 	Dock   *dockForm
+	// Upload is the upload section, drawn for the owner when a preview can be
+	// read.
+	Upload *uploadForm
 }
 
 // dockForm is the "keep docked" control: a form to RouteDock.
 type dockForm struct {
 	Action, Token, Value string
 	Label                kit.Text
+}
+
+// uploadForm is the upload section: the preview's facts and records, and the
+// "send exactly this" form to RouteUpload carrying the preview it confirms.
+type uploadForm struct {
+	UploadPreview
+	Action, Token string
+	// More is the records of the preview past the drawn ones.
+	More int
 }
 
 // Title is the panel's heading.
@@ -208,7 +267,28 @@ func (d Deps) Build(ctx context.Context, rq ui.Req, id session.ID) Panel {
 		}
 		p.Dock = f
 	}
+	p.Upload = d.upload(ctx, rq, id)
 	return p
+}
+
+// upload is the upload section of id for rq: nil unless rq is the owner and
+// the preview can be read.
+func (d Deps) upload(ctx context.Context, rq ui.Req, id session.ID) *uploadForm {
+	if d.Upload == nil || d.Authorise == nil || rq.Principal.Kind != access.KindOwner {
+		return nil
+	}
+	pv, err := d.Upload(ctx, id)
+	if err != nil {
+		if d.Log != nil {
+			d.Log("ui/sessionpanel: upload preview of %s: %v", id, err)
+		}
+		return nil
+	}
+	f := &uploadForm{UploadPreview: pv, Action: "/sessions/" + url.PathEscape(string(id)) + "/panel/upload", Token: rq.FormToken}
+	if n := pv.Count - len(pv.Records); n > 0 {
+		f.More = n
+	}
+	return f
 }
 
 var (
@@ -218,12 +298,24 @@ var (
 			`{{range .Sections}}<section class="sp-section" id="sp-{{.ID}}" aria-labelledby="sp-{{.ID}}-title">` +
 			`<h3 class="sp-section-title" id="sp-{{.ID}}-title">{{template "kit/text" .Title}}</h3><dl class="sp-rows">` +
 			`{{range .Rows}}<div class="sp-row" data-row="{{.ID}}"><dt>{{template "kit/text" .Label}}</dt><dd>{{template "kit/text" .Value}}</dd></div>{{end}}` +
-			`{{.More.HTML}}</dl></section>{{end}}{{.Extra.HTML}}` +
+			`{{.More.HTML}}</dl></section>{{end}}{{template "sessionpanel/upload" .Upload}}{{.Extra.HTML}}` +
 			`{{with .Dock}}<form class="sp-dock" method="post" action="{{.Action}}"><input type="hidden" name="_token" value="{{.Token}}">` +
 			`<input type="hidden" name="docked" value="{{.Value}}"><button type="submit" class="k-button" data-variant="ghost" data-size="small">` +
 			`<span class="k-button-label">{{template "kit/text" .Label}}</span></button></form>{{end}}</div>{{end}}` +
 			`{{define "sessionpanel/toggle"}}<button type="button" class="k-button" id="` + ToggleID + `" popovertarget="` + PanelID + `" data-variant="ghost" data-size="small">` +
-			`<span class="k-button-label">{{t "sessionpanel.toggle"}}</span>{{if not .Indicator.IsZero}}<span class="sp-indicator">{{.Indicator.HTML}}</span>{{end}}</button>{{template "sessionpanel/panel" .}}{{end}}`))
+			`<span class="k-button-label">{{t "sessionpanel.toggle"}}</span>{{if not .Indicator.IsZero}}<span class="sp-indicator">{{.Indicator.HTML}}</span>{{end}}</button>{{template "sessionpanel/panel" .}}{{end}}` +
+			`{{define "sessionpanel/upload"}}{{with .}}<section class="sp-section sp-upload" id="sp-upload" aria-labelledby="sp-upload-title">` +
+			`<h3 class="sp-section-title" id="sp-upload-title">{{t "sessionpanel.upload"}}</h3><dl class="sp-rows">` +
+			`<div class="sp-row" data-row="upload-count"><dt>{{t "sessionpanel.upload.count"}}</dt><dd>{{.Count}}</dd></div>` +
+			`<div class="sp-row" data-row="upload-digest"><dt>{{t "sessionpanel.upload.digest"}}</dt><dd><code>{{.Digest}}</code></dd></div>` +
+			`{{if .Destination}}<div class="sp-row" data-row="upload-destination"><dt>{{t "sessionpanel.upload.destination"}}</dt><dd>{{.Destination}}</dd></div>{{end}}</dl>` +
+			`<ol class="sp-upload-records">{{range .Records}}<li data-seq="{{.Seq}}" data-type="{{.Type}}"{{if .Withheld}} data-withheld{{end}}><code>{{.Body}}</code></li>{{end}}</ol>` +
+			`{{if .More}}<p class="sp-upload-more">{{t "sessionpanel.upload.more" .More}}</p>{{end}}` +
+			`<form class="sp-upload-confirm" method="post" action="{{.Action}}"><input type="hidden" name="_token" value="{{.Token}}">` +
+			`<input type="hidden" name="through" value="{{.Through}}"><input type="hidden" name="fingerprint" value="{{.Fingerprint}}">` +
+			`<input type="hidden" name="digest" value="{{.Digest}}"><input type="hidden" name="destination" value="{{.Destination}}">` +
+			`<button type="submit" class="k-button" data-variant="primary" data-size="small">` +
+			`<span class="k-button-label">{{t "sessionpanel.upload.send"}}</span></button></form></section>{{end}}{{end}}`))
 	panelView  = ui.Register[Panel]("sessionpanel/panel", set)
 	toggleView = ui.Register[Panel]("sessionpanel/toggle", set)
 )
@@ -249,22 +341,52 @@ func Route(d Deps) web.Route {
 		}}
 }
 
-// Routes are Route and, when the preference can be stored,
-// session.panel.dock, which stores the person's "keep docked" preference and
-// sends the browser back to the page it came from.
+// uploadBody is the upload route's form: the preview the person confirmed.
+type uploadBody struct {
+	Through     int64  `json:"through" dsh:"min=1"`
+	Fingerprint string `json:"fingerprint" dsh:"min=1"`
+	Digest      string `json:"digest" dsh:"min=1"`
+	Destination string `json:"destination"`
+}
+
+// Routes are Route; session.panel.dock, when the preference can be stored,
+// which stores the person's "keep docked" preference and sends the browser
+// back to the page it came from; and session.panel.upload, when uploads can be
+// authorised, which lets the owner alone send exactly the confirmed preview.
 func Routes(d Deps) []web.Route {
-	if d.SetDocked == nil {
-		return []web.Route{Route(d)}
+	routes := []web.Route{Route(d)}
+	if d.SetDocked != nil {
+		routes = append(routes, web.Route{Name: RouteDock, Method: http.MethodPost, Pattern: PatternDock, Kind: web.Action,
+			Access: access.On(access.Session("sid")), Form: &dockBody{}, Handle: func(rq *web.Request) web.Response {
+				f, bad := web.FormAs[*dockBody](rq)
+				if bad != nil {
+					return bad
+				}
+				if err := d.SetDocked(rq.Context(), rq.Principal(), f.Docked == "on"); err != nil {
+					return &web.Problem{Status: http.StatusInternalServerError, Code: web.CodeInternal}
+				}
+				return web.Go(theme.Back(rq.Header("Referer")))
+			}})
 	}
-	return []web.Route{Route(d), {Name: RouteDock, Method: http.MethodPost, Pattern: PatternDock, Kind: web.Action,
-		Access: access.On(access.Session("sid")), Form: &dockBody{}, Handle: func(rq *web.Request) web.Response {
-			f, bad := web.FormAs[*dockBody](rq)
-			if bad != nil {
-				return bad
-			}
-			if err := d.SetDocked(rq.Context(), rq.Principal(), f.Docked == "on"); err != nil {
-				return &web.Problem{Status: http.StatusInternalServerError, Code: web.CodeInternal}
-			}
-			return web.Go(theme.Back(rq.Header("Referer")))
-		}}}
+	if d.Upload != nil && d.Authorise != nil {
+		routes = append(routes, web.Route{Name: RouteUpload, Method: http.MethodPost, Pattern: PatternUpload, Kind: web.Action,
+			Access: access.On(access.Session("sid")), Form: &uploadBody{}, Handle: func(rq *web.Request) web.Response {
+				// Sending the session off the machine is the owner's decision
+				// alone, whoever else may read the session.
+				if rq.Principal().Kind != access.KindOwner {
+					return &web.Problem{Status: http.StatusForbidden, Code: web.CodeDenied}
+				}
+				f, bad := web.FormAs[*uploadBody](rq)
+				if bad != nil {
+					return bad
+				}
+				c := UploadConsent{Through: f.Through, Fingerprint: f.Fingerprint, Digest: f.Digest, Destination: f.Destination}
+				if err := d.Authorise(rq.Context(), session.ID(rq.Session("sid")), c); err != nil {
+					r, _ := herr.ReasonOf(err)
+					return &web.Problem{Status: http.StatusConflict, Reason: string(r)}
+				}
+				return web.Go(theme.Back(rq.Header("Referer")))
+			}})
+	}
+	return routes
 }

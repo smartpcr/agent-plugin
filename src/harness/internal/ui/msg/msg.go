@@ -369,6 +369,14 @@ const (
 	SessionpanelModeFullAccess Key = "sessionpanel.mode.danger-full-access"
 	SessionpanelDock           Key = "sessionpanel.dock"
 	SessionpanelUndock         Key = "sessionpanel.undock"
+	// The upload section (C176): the preview's record count, digest and
+	// destination, the records past the drawn page, and the confirm button.
+	SessionpanelUpload            Key = "sessionpanel.upload"
+	SessionpanelUploadCount       Key = "sessionpanel.upload.count"
+	SessionpanelUploadDigest      Key = "sessionpanel.upload.digest"
+	SessionpanelUploadDestination Key = "sessionpanel.upload.destination"
+	SessionpanelUploadMore        Key = "sessionpanel.upload.more"
+	SessionpanelUploadSend        Key = "sessionpanel.upload.send"
 
 	// The side panel (ui/side, DH-D-UISIDE-4).
 	SideTitle    Key = "side.title"
@@ -1143,6 +1151,8 @@ var keys = []Key{
 	SessionpanelToggle, SessionpanelTitle, SessionpanelEnvironment, SessionpanelFolder, SessionpanelWorld,
 	SessionpanelWorldLocal, SessionpanelWorldSSH, SessionpanelMode, SessionpanelModeReadOnly,
 	SessionpanelModeWorkspace, SessionpanelModeFullAccess, SessionpanelDock, SessionpanelUndock,
+	SessionpanelUpload, SessionpanelUploadCount, SessionpanelUploadDigest, SessionpanelUploadDestination,
+	SessionpanelUploadMore, SessionpanelUploadSend,
 	SideTitle, SideClose, SidePopOut, SideEmpty, SideGone, SideFull, SideBusy, SideBusyGo, SideBusyKeep, SideSplit, SideUnsplit, SideMove, SideKindFile, SideAgent,
 	TermTitle, TermNew, TermGone, TermNoScript, TermDisconnected, TermEnded, TermControl, TermViewer, TermAgent,
 	WorkRunTitle, WorkRunStarting, WorkRunRunning, WorkRunStopping, WorkRunCompleted, WorkRunFailed, WorkRunCancelled,
