@@ -458,3 +458,58 @@ func TestRecoverLeavesASendInFlightToSettleItself(t *testing.T) {
 		t.Errorf("%d sends, want 1", f.sends.Load())
 	}
 }
+
+// A request another process settled interrupted while this one's send was in
+// flight (it took the session, recovered it and let it go) gets no second
+// outcome: the send reports the failure and the log keeps one settlement.
+//
+//dsh:test DH-T-XMISC-2
+func TestASendSettledElsewhereIsNotSettledAgain(t *testing.T) {
+	root := cordis.New()
+	t.Cleanup(root.Dispose)
+	st := memstore.New()
+	reg := views.New()
+	s := must(translate.New(reg, translate.Config{}))
+	t.Cleanup(s.Close)
+	f := &fake{release: make(chan struct{})}
+	must(s.Registry().Register(f))
+	here := session.NewService(root, st, session.Config{Folder: reg})
+	h := must(here.Create(bg, nil, session.CreateOptions{Scope: scope.Key{}}))
+	m := must(vocab.RestoreMessage("a1", vocab.RoleAssistant, nil, vocab.ReasoningBlock("Hello.", "", false)))
+	seq := must(h.Append(bg, must(event.AssistantMessage.Draft(event.Append(), event.AssistantMessagePayload{Message: m})))).Seq
+	must(h.Flush(bg))
+	id := h.ID()
+	if err := h.Close(bg); err != nil {
+		t.Fatal(err)
+	}
+	var err error
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, err = s.TranslateIn(bg, here, id, translate.Fragment{Seq: seq}, must(translate.ParseSpec("fake", "", "fr")))
+	}()
+	for f.sends.Load() == 0 {
+		runtime.Gosched()
+	}
+
+	reg2 := views.New()
+	other := session.NewService(root, st, session.Config{Folder: reg2})
+	s2 := must(translate.New(reg2, translate.Config{}))
+	t.Cleanup(s2.Close)
+	oh, _ := must2(other.Open(bg, nil, id, session.OpenOptions{}))
+	if err := s2.Recover(bg, oh); err != nil {
+		t.Fatal(err)
+	}
+	if err := oh.Close(bg); err != nil {
+		t.Fatal(err)
+	}
+	close(f.release)
+	<-done
+	if err == nil {
+		t.Fatal("TranslateIn succeeded for a request another holder settled interrupted")
+	}
+	reqs, outs := freeOutcomes(t, here, id)
+	if reqs != 1 || len(outs) != 1 || outs[0].Outcome != translate.OutcomeInterrupted {
+		t.Fatalf("%d requests, outcomes %+v; want one request settled once, interrupted", reqs, outs)
+	}
+}

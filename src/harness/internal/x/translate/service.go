@@ -433,10 +433,29 @@ func (s *Service) send(ctx context.Context, sess sessionLog, p Provider, base Re
 	default:
 		o.Outcome, o.Text = OutcomeOK, text
 	}
+	// A host that took the session while this send was in flight settled the
+	// request interrupted (Recover); a second outcome would be ignored by the
+	// fold, so none is written and the result is not reported as saved.
+	if settled, serr := s.settledAlready(context.WithoutCancel(ctx), sess, seq); serr == nil && settled {
+		return "", errors.Join(out, herr.Newf(CodeFailed, "translate: request %d was settled by the session's next holder", seq))
+	}
 	if err := s.settle(context.WithoutCancel(ctx), sess, o); err != nil {
 		return "", errors.Join(out, err)
 	}
 	return text, out
+}
+
+// settledAlready reports whether request seq of sess has an outcome in the log.
+func (s *Service) settledAlready(ctx context.Context, sess sessionLog, seq event.Seq) (bool, error) {
+	if err := sess.refresh(ctx); err != nil {
+		return false, err
+	}
+	t, err := s.Fold(ctx, sess)
+	if err != nil {
+		return false, err
+	}
+	_, pending := t.Pending[seq]
+	return !pending, nil
 }
 
 func (s *Service) settle(ctx context.Context, sess sessionLog, os ...OutcomePayload) error {
