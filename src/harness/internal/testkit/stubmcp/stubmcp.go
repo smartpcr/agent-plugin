@@ -1,6 +1,8 @@
 // Package stubmcp is the service:stub-mcp fixture: an MCP server with an echo
 // tool, optionally many more tools, prompt templates and a resource, reachable in-process
 // over pipes, over HTTP, or as a real stdio child (cmd/stub-mcp, built by Build).
+// Its browser recipe (C241, Options.Browser) adds Playwright-MCP-shaped browser
+// tools over a fixture Site, for x.browser.mcp's conformance tests.
 //
 // It is built through connect/mcp/conn, the only package that may import the MCP
 // library, so it exercises the same wire code the harness uses.
@@ -65,6 +67,22 @@ type Options struct {
 	// Computer, when set, adds the computer-use recipe and names the server
 	// cua-driver at the recipe's version.
 	Computer *Computer
+	// Browser, when set, adds the browser recipe's tools (BrowserTools), shaped
+	// as Playwright MCP's; the program takes it from Playwright MCP's own
+	// --browser option. Proxy is the forward proxy every page request goes
+	// through (--proxy-server), none when empty. IgnoreHTTPSErrors accepts any
+	// certificate, as Playwright MCP's --ignore-https-errors does. ProxyBypass
+	// is Playwright MCP's --proxy-bypass: like Chrome's own default, loopback
+	// hosts are fetched directly, not through Proxy, unless it holds
+	// <-loopback>.
+	Browser           string
+	Proxy             string
+	ProxyBypass       string
+	IgnoreHTTPSErrors bool
+	// StallAfter, when set, names a browser tool from whose first call on every
+	// later browser tool call hangs until its context ends: a server that stops
+	// answering mid-session.
+	StallAfter string
 }
 
 // Flags renders o as the program's command-line arguments.
@@ -87,6 +105,21 @@ func (o Options) Flags() []string {
 	}
 	if o.Computer != nil {
 		f = append(f, "-computer") // the program serves the default recipe
+	}
+	if o.Browser != "" {
+		f = append(f, "--browser", o.Browser)
+	}
+	if o.Proxy != "" {
+		f = append(f, "--proxy-server", o.Proxy)
+	}
+	if o.ProxyBypass != "" {
+		f = append(f, "--proxy-bypass", o.ProxyBypass)
+	}
+	if o.IgnoreHTTPSErrors {
+		f = append(f, "--ignore-https-errors")
+	}
+	if o.StallAfter != "" {
+		f = append(f, "-stall-after", o.StallAfter)
 	}
 	return f
 }
@@ -181,6 +214,9 @@ func New(o Options) *conn.Server {
 		func(_ context.Context, uri string) ([]conn.Block, error) {
 			return []conn.Block{{Type: "text", URI: uri, MIMEType: "text/plain", Text: "stub readme"}}, nil
 		})
+	if o.Browser != "" {
+		addBrowser(srv, o)
+	}
 	return srv
 }
 
