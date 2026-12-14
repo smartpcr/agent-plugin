@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp/fleet"
@@ -21,8 +22,8 @@ const ComputerMaxImage = computermcp.MaxImageDimension
 
 // ComputerUse is service:computer-use-desktop as a scenario drives it: the
 // operator's computer-use MCP server started over stdio as the one entry of a
-// private fleet and attached through computermcp.Attach, exactly as
-// x.computer.mcp does, and a computer seam holding the adapter whose desktop
+// private fleet and attached through computermcp.Attach, as x.computer.mcp
+// attaches it (under a fixture's trusted launch plan, see startComputerUse), and a computer seam holding the adapter whose desktop
 // lease is the user's DesktopLeaseFile, so it contends with every other dsh
 // process on this desktop. A scenario uses it without importing those packages
 // (the scenarioimport rule, DH-D-UTIL-8).
@@ -34,6 +35,8 @@ type ComputerUse struct {
 	release func()
 	cancel  context.CancelFunc
 	done    <-chan struct{}
+	// dispatched hears each recipe tool the adapter hands to the driver.
+	dispatched chan string
 }
 
 // ComputerStatus is the seam's status with the adapter's start warnings.
@@ -71,12 +74,20 @@ func StartComputerUse(ctx context.Context, argv []string, preGranted []string) (
 func ReasonOf(err error) string { return string(herr.Kind(err)) }
 
 // startComputerUse starts the driver program argv under a trusted launch plan
-// (the operator's own driver, as x.computer.mcp's sandbox plan trusts it) and
-// attaches the adapter; lease is the desktop lease's lock file.
+// and attaches the adapter; lease is the desktop lease's lock file. The plan is
+// a fixture's: production x.computer.mcp confines the driver by the helper
+// policy dsh resolves, which only a dsh host can (scenarios check that start
+// through the dsh binary); this helper exercises the recipe and the seam.
 func startComputerUse(ctx context.Context, argv, preGranted []string, lease string) (*ComputerUse, error) {
 	r := computermcp.CuaDriver
 	c := &ComputerUse{f: fleet.New(fleet.Options{Version: "dsh-scenario"}), lease: lease}
-	c.a = computermcp.New(r, computermcp.Options{Stop: c.f.Close})
+	c.dispatched = make(chan string, 16)
+	c.a = computermcp.New(r, computermcp.Options{Stop: c.f.Close, Dispatched: func(tool string) {
+		select {
+		case c.dispatched <- tool:
+		default:
+		}
+	}})
 	e := fleet.Entry{Name: r.Name, Argv: argv,
 		Launch: sandbox.Trusted("scenario: the operator's computer-use driver of service:computer-use-desktop")}
 	actx, cancel := context.WithCancel(context.WithoutCancel(ctx))
@@ -256,12 +267,56 @@ func (c *ComputerUse) DriverClick(ctx context.Context, app, window, token string
 // EndTurn ends session's turn: the desktop lease it holds is released.
 func (c *ComputerUse) EndTurn(name string) { c.s.EndTurn(session.ID(name), 0) }
 
-// Diagnostics are the adapter's and the driver entry's status, for a failure
-// report.
+// Diagnostics are the adapter's and the driver entry's status, the driver's
+// pid and the tail of its standard error, for a failure report.
 func (c *ComputerUse) Diagnostics() string {
 	st, _ := c.f.Status(computermcp.CuaDriver.Name)
-	return fmt.Sprintf("adapter %+v; driver entry %s generation %d attempt %d: %s",
-		c.a.Status(), st.State, st.Generation, st.Attempt, st.Message)
+	stderr, pid := c.f.Output(computermcp.CuaDriver.Name)
+	return fmt.Sprintf("adapter %+v; driver entry %s generation %d attempt %d: %s; driver pid %d; driver stderr:\n%s",
+		c.a.Status(), st.State, st.Generation, st.Attempt, st.Message, pid, stderr)
+}
+
+// DriverPid is the running driver's pid, 0 when none runs.
+func (c *ComputerUse) DriverPid() int {
+	_, pid := c.f.Output(computermcp.CuaDriver.Name)
+	return pid
+}
+
+// ClickAtCancelledInFlight clicks at a point as session and cancels the click
+// once the adapter has handed it to the driver; it returns the click's error
+// and how long it took to return after the cancel. An error names a click that
+// never reached the driver within a minute.
+func (c *ComputerUse) ClickAtCancelledInFlight(ctx context.Context, session, app, window string, x, y int) (time.Duration, error) {
+	for len(c.dispatched) > 0 {
+		<-c.dispatched
+	}
+	cctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := c.ClickAt(cctx, session, app, window, x, y)
+		done <- err
+	}()
+	wait := time.NewTimer(time.Minute)
+	defer wait.Stop()
+	for {
+		select {
+		case tool := <-c.dispatched:
+			if tool != "click" {
+				continue
+			}
+			cancel()
+			at := time.Now()
+			err := <-done
+			return time.Since(at), err
+		case err := <-done:
+			return 0, fmt.Errorf("the click returned before it was cancelled in flight: %v", err)
+		case <-wait.C:
+			cancel()
+			<-done
+			return 0, errors.New("the click never reached the driver")
+		}
+	}
 }
 
 // Type types text into ref ("" is the window's focus) as session.

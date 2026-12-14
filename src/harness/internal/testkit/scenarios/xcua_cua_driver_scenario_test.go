@@ -3,7 +3,6 @@
 package scenarios
 
 import (
-	"context"
 	"fmt"
 	"slices"
 	"strings"
@@ -17,8 +16,10 @@ import (
 // desktop (x-cua-browser-voice.md DH-E-XCUA-1; DH-D-XCUA-1, C203). Authored in
 // Stage 6.4 for 58.10; executed only in Stage 11.4.
 //
-// Given service:computer-use-desktop with the Cua Driver, when the adapter
-// starts it, then the handshake (the preflight) names the Cua Driver, its tools
+// Given service:computer-use-desktop with the Cua Driver, dsh's x.computer.mcp
+// starts it under the default confinement (the sandbox policy dsh resolves for
+// the driver, as in DH-E-MEDIA-5) and lists the probe application. When the
+// adapter starts it, then the handshake (the preflight) names the Cua Driver, its tools
 // pass the recipe check and its permission tool reports every operating-system
 // permission granted, without prompting; a driver version other than the tested
 // one is a logged warning, never a failure. Through the computer seam, with the
@@ -47,11 +48,17 @@ import (
 // window whose accessibility text shows a line per input it receives ("clicked
 // <element>", "clicked at <x>,<y>", "typed <text>", "key <chord>", "scrolled
 // down", "scrolled up"), whose first element a click may safely press, and
-// that quits on cmd+q.
+// that quits on cmd+q; and the DSH_SCENARIO_MEDIA5_* layer inputs of
+// DH-E-MEDIA-5 for the confined start.
 //
 //dsh:scenario DH-E-XCUA-1
 func TestCuaDriverRecipe(t *testing.T) {
 	appID := m5Input(t, svcDesktop, "DSH_CUA_APP", "the bundle identifier of the running probe application that records its inputs")
+	// The driver starts under the default confinement as x.computer.mcp
+	// launches it in dsh; the in-process seam below is the recipe fixture.
+	if _, listing := startCuaConfined(t, cuaDshInputs(t)); !strings.Contains(listing, "("+appID+")") {
+		t.Fatalf("the confined driver's listing lacks %s:\n%s", appID, listing)
+	}
 	c := cuaStart(t, appID)
 	ctx := t.Context()
 	st := c.Status()
@@ -87,11 +94,7 @@ func TestCuaDriverRecipe(t *testing.T) {
 	if verdict, _, _ := c.ClickPolicy(ctx, session, app.ID, win); verdict != "allow" {
 		t.Fatalf("a click in the pre-granted %s: %s", appID, verdict)
 	}
-	t.Cleanup(func() {
-		if t.Failed() {
-			t.Logf("driver diagnostics: %s", c.Diagnostics())
-		}
-	})
+
 	// Each input is recorded by the probe, and the record shows in the
 	// window's next snapshot.
 	recorded := func(what, want string) {
@@ -144,10 +147,14 @@ func TestCuaDriverRecipe(t *testing.T) {
 	if code, _ := c.Click(ctx, session, app.ID, win, "never-listed"); code != "computer/stale-reference" {
 		t.Fatalf("a ref the seam never listed: %q, want computer/stale-reference", code)
 	}
-	cancelled, cancel := context.WithCancel(ctx)
-	cancel()
-	if _, err := c.ClickAt(cancelled, session, app.ID, win, w/2, h/2); err == nil || !strings.Contains(err.Error(), "observe before retrying") {
-		t.Fatalf("a cancelled click: %v, want the outcome unknown and to observe first", err)
+	// A click cancelled once the driver has it returns within the bound,
+	// saying the input may have been delivered and to observe first.
+	took, err := c.ClickAtCancelledInFlight(ctx, session, app.ID, win, w/2, h/2)
+	if err == nil || !strings.Contains(err.Error(), "observe before retrying") {
+		t.Fatalf("a click cancelled in flight: %v, want the outcome unknown and to observe first", err)
+	}
+	if took > cuaCancelBound {
+		t.Fatalf("a click cancelled in flight returned %s after the cancel, want within %s", took, cuaCancelBound)
 	}
 	// The probe quits on cmd+q; its window is then gone.
 	code, err = c.Key(ctx, session, app.ID, win, "cmd+q")

@@ -7,12 +7,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
-	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
 	"github.com/smartpcr/agent-plugin/src/sdk/protocol"
 )
 
@@ -156,6 +156,55 @@ func media5ListedID(listing, marker string) string {
 	return ""
 }
 
+// media5RefRE is an element line of a snapshot tree: its ref in brackets, then
+// the element's role and label ("  [e3-1] button \"OK\"").
+var media5RefRE = regexp.MustCompile(`\[([^\]\s]+)\]\s+([^\n]*)`)
+
+// media5ButtonRef is the ref of the first button of a snapshot tree, "" when
+// the tree shows none.
+func media5ButtonRef(tree string) string {
+	for _, m := range media5RefRE.FindAllStringSubmatch(tree, -1) {
+		if strings.HasPrefix(strings.ToLower(m[2]), "button") {
+			return m[1]
+		}
+	}
+	return ""
+}
+
+// cuaDsh is what a dsh host whose x.computer.mcp starts DSH_CUA_DRIVER needs:
+// the dsh binary, the layer template's text, its route and model, and the
+// driver program.
+type cuaDsh struct{ bin, layer, route, model, driver string }
+
+// cuaDshInputs reads the inputs of media5ThroughDsh's layer (DSH_SCENARIO_MEDIA5_*).
+func cuaDshInputs(t *testing.T) cuaDsh {
+	t.Helper()
+	layerT := m5Input(t, svcDesktop, "DSH_SCENARIO_MEDIA5_LAYER", "a layer template over {endpoint} and {driver} stacking x.computermcp")
+	data, err := os.ReadFile(layerT)
+	if err != nil {
+		t.Fatalf("DSH_SCENARIO_MEDIA5_LAYER: %v", err)
+	}
+	route := m5Input(t, svcDesktop, "DSH_SCENARIO_MEDIA5_ROUTE", "the route the layer registers on the scripted endpoint")
+	model := m5Input(t, svcDesktop, "DSH_SCENARIO_MEDIA5_MODEL", "a model of that route")
+	driver := strings.Fields(m5Input(t, svcDesktop, "DSH_CUA_DRIVER", "the computer-use driver's command line"))[0]
+	return cuaDsh{bin: dshBinary(t), layer: string(data), route: route, model: model, driver: driver}
+}
+
+// startCuaConfined starts dsh with x.computer.mcp over the driver, which dsh
+// launches under the sandbox policy it resolves for it (the default
+// confinement: the layer sets none), and returns the host and its
+// computer_list_apps listing; a driver that does not start confined fails the
+// test (area X4 §10's open question).
+func startCuaConfined(t *testing.T, in cuaDsh) (*media5Host, string) {
+	t.Helper()
+	d := startMedia5Host(t, in.bin, in.layer, in.driver, in.route, in.model)
+	r := d.turn(t, "listing", media5Do("computer_list_apps", map[string]any{}))
+	if r[0].Error {
+		t.Fatalf("x.computer.mcp did not start the driver under dsh's default confinement: %s\nstderr:\n%s", r[0].Text, d.h.Stderr.String())
+	}
+	return d, r[0].Text
+}
+
 func media5Do(name string, args map[string]any) scriptedCall {
 	return scriptedCall{Name: name, Args: args, Tag: name}
 }
@@ -186,36 +235,26 @@ func media5Do(name string, args map[string]any) scriptedCall {
 // {driver} and the arguments of DSH_CUA_DRIVER as its command, asking before
 // every computer_* call other than the listing; DSH_SCENARIO_MEDIA5_MODEL a
 // model of that route.
-func media5ThroughDsh(t *testing.T, c *scenario.ComputerUse) {
+func media5ThroughDsh(t *testing.T) {
 	appID := m5Input(t, svcDesktop, "DSH_CUA_APP", "the bundle identifier of the running test application that records its clicks and text")
-	layerT := m5Input(t, svcDesktop, "DSH_SCENARIO_MEDIA5_LAYER", "a layer template over {endpoint} and {driver} stacking x.computermcp")
-	data, err := os.ReadFile(layerT)
-	if err != nil {
-		t.Fatalf("DSH_SCENARIO_MEDIA5_LAYER: %v", err)
-	}
-	route := m5Input(t, svcDesktop, "DSH_SCENARIO_MEDIA5_ROUTE", "the route the layer registers on the scripted endpoint")
-	model := m5Input(t, svcDesktop, "DSH_SCENARIO_MEDIA5_MODEL", "a model of that route")
-	driver := strings.Fields(os.Getenv("DSH_CUA_DRIVER"))[0]
-	bin := dshBinary(t)
-	ctx := t.Context()
-
-	wrong := startMedia5Host(t, bin, string(data), filepath.Join(t.TempDir(), "no-such-cua-driver"), route, model)
+	in := cuaDshInputs(t)
+	wrong := startMedia5Host(t, in.bin, in.layer, filepath.Join(t.TempDir(), "no-such-cua-driver"), in.route, in.model)
 	if r := wrong.turn(t, "wrong path", media5Do("computer_list_apps", map[string]any{})); !r[0].Error || !strings.Contains(r[0].Text, "computer/unavailable") {
 		t.Fatalf("computer_list_apps with a wrong driver path: %+v, want computer/unavailable", r[0])
 	}
 
-	d := startMedia5Host(t, bin, string(data), driver, route, model)
-	r := d.turn(t, "listing", media5Do("computer_list_apps", map[string]any{}))
-	if r[0].Error {
-		t.Fatalf("x.computer.mcp did not start the driver under dsh's default confinement: %s\nstderr:\n%s", r[0].Text, d.h.Stderr.String())
-	}
-	app, term := media5ListedID(r[0].Text, "("+appID+")"), media5ListedID(r[0].Text, "[terminal")
+	d, listing := startCuaConfined(t, in)
+	app, term := media5ListedID(listing, "("+appID+")"), media5ListedID(listing, "[terminal")
 	if app == "" || term == "" {
-		t.Fatalf("the listing lacks %s or a terminal:\n%s", appID, r[0].Text)
+		t.Fatalf("the listing lacks %s or a terminal:\n%s", appID, listing)
 	}
+	var r []media5Call
+	// Listing an application's windows asks for its grant, as every
+	// computer_* call but the application listing does (computer.Policy).
+	d.answer("allowed-once")
 	r = d.turn(t, "windows", media5Do("computer_list_windows", map[string]any{"app": app}))
 	win := media5ListedID(r[0].Text, `"`)
-	if r[0].Error || win == "" || r[0].Asked != 0 {
+	if r[0].Error || win == "" || r[0].Asked != 1 {
 		t.Fatalf("the windows of %s: %+v", appID, r[0])
 	}
 	at := map[string]any{"app": app, "window": win}
@@ -235,27 +274,12 @@ func media5ThroughDsh(t *testing.T, c *scenario.ComputerUse) {
 			t.Fatalf("%s on the terminal was not refused before any prompt: %+v", refused.Name, refused)
 		}
 	}
-	// The element ref the model would read in the tree: one the driver also
-	// lists for that window to the helper's seam.
-	tree, elem := r[1].Text, ""
-	apps, err := c.Apps(ctx, "media5-ref")
-	for _, a := range apps {
-		if a.Identity != appID {
-			continue
-		}
-		if ws, werr := c.Windows(ctx, "media5-ref", a.ID); werr == nil && len(ws) > 0 {
-			_, refs, _ := c.Snapshot(ctx, "media5-ref", a.ID, ws[0])
-			for _, e := range refs {
-				if strings.Contains(tree, e) {
-					elem = e
-					break
-				}
-			}
-		}
-	}
-	c.EndTurn("media5-ref")
+	// The button's ref as the model reads it in the snapshot this session
+	// took: nothing else observes the window in between, so it is current.
+	tree := r[1].Text
+	elem := media5ButtonRef(tree)
 	if elem == "" {
-		t.Fatalf("no element ref of %s in its snapshot (%v):\n%s", appID, err, tree)
+		t.Fatalf("no button ref of %s in its snapshot:\n%s", appID, tree)
 	}
 	text := fmt.Sprintf("dsh-media-5-%d", time.Now().UnixNano())
 	d.answer("allowed-once", "allowed-once", "allowed-once")

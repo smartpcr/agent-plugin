@@ -33,6 +33,9 @@ type Options struct {
 	// Stop stops the driver and confirms it ended; Close returns its error, so
 	// the seam keeps the slot while a stop is unconfirmed. Nil stops nothing.
 	Stop func(ctx context.Context) error
+	// Dispatched, when set, is told each recipe tool as its call is handed to
+	// the driver; a scenario uses it to cancel a call in flight.
+	Dispatched func(tool string)
 }
 
 // Adapter is the computer.Provider over one driver through one recipe. It is
@@ -423,6 +426,9 @@ func (a *Adapter) raw(ctx context.Context, tool string, args map[string]any) (co
 func (a *Adapter) callOn(ctx context.Context, d Driver, tool string, args json.RawMessage, out any) error {
 	if !slices.Contains(a.r.AllowTools(), tool) {
 		return herr.Newf(computer.ReasonUnsupported, "the %s recipe does not allow the driver tool %s", a.r.Name, tool)
+	}
+	if a.o.Dispatched != nil {
+		a.o.Dispatched(tool)
 	}
 	res, err := d.Call(ctx, tool, args)
 	if err != nil {

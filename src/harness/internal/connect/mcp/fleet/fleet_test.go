@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -115,6 +117,44 @@ func TestCrashedServerRestartedWithinBudget(t *testing.T) {
 	}
 	if _, err := f.Call(ctx, "stub", "echo", echo); conn.KindOf(err) != conn.ServerUnavailable {
 		t.Fatalf("call after failure: %v", err)
+	}
+}
+
+// TestCallAtRefusesAReplacement: a call bound to a connection's generation is
+// refused, with nothing sent to the server, once a restarted connection has
+// replaced it, even though the entry is connected again.
+func TestCallAtRefusesAReplacement(t *testing.T) {
+	bin := stubmcp.Build(t)
+	count := filepath.Join(t.TempDir(), "calls")
+	opts := stubmcp.Options{CrashFrom: 2, CountFile: count}
+	f := New(Options{Version: "test"})
+	rec := record(f)
+	closeFleet(t, f)
+	ctx := context.Background()
+	if err := f.Add(ctx, Entry{
+		Name: "stub", Argv: append([]string{bin}, opts.Flags()...),
+		Launch:  sandbox.Trusted("fleet test: the stub MCP server built by the test"),
+		Restart: Budget{MaxRestarts: 1, InitialDelay: 10 * time.Millisecond},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	first, _ := f.Status("stub")
+	if res, err := f.CallAt(ctx, "stub", first.Generation, "echo", echo); err != nil || res.Blocks[0].Text != "hi" {
+		t.Fatalf("call on the current generation = %+v, %v", res, err)
+	}
+	if _, err := f.CallAt(ctx, "stub", first.Generation, "echo", echo); conn.KindOf(err) != conn.ServerRestarted {
+		t.Fatalf("crashing call: %v, want %s", err, conn.ServerRestarted)
+	}
+	rec.wait(t, Connected, 2)
+	now, _ := f.Status("stub")
+	if now.State != Connected || now.Generation == first.Generation {
+		t.Fatalf("after the restart: %+v, want a new connected generation", now)
+	}
+	if _, err := f.CallAt(ctx, "stub", first.Generation, "echo", echo); conn.KindOf(err) != conn.ServerUnavailable {
+		t.Fatalf("a call bound to the replaced generation: %v, want %s", err, conn.ServerUnavailable)
+	}
+	if b, err := os.ReadFile(count); err != nil || strings.TrimSpace(string(b)) != "2" {
+		t.Fatalf("calls the server received = %q (%v), want 2: the refused call reached it", b, err)
 	}
 }
 

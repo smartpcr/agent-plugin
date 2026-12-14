@@ -50,9 +50,34 @@ func cuaStart(t *testing.T, preGranted ...string) *scenario.ComputerUse {
 			t.Errorf("cleanup: %v", err)
 		}
 	})
+	// Registered after the Close above, so it runs first: on failure the
+	// driver's output and the process list are kept before the teardown.
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("driver diagnostics: %s", c.Diagnostics())
+			t.Logf("process list:\n%s", cuaProcesses(t))
+		}
+	})
 	st := c.Status()
 	t.Logf("preflight %s: %s %s (%s); warnings %v", svcDesktop, st.Provider, st.Version, st.Reason, st.Warnings)
 	return c
+}
+
+// cuaCancelBound bounds how long a computer call cancelled in flight may take
+// to return.
+const cuaCancelBound = 5 * time.Second
+
+// cuaProcesses is the platform's process list, for a failure report.
+func cuaProcesses(t *testing.T) string {
+	cmd := "ps -axo pid,ppid,command"
+	if runtime.GOOS == "windows" {
+		cmd = "tasklist /V"
+	}
+	out, err := shell(t, cmd)
+	if err != nil {
+		return fmt.Sprintf("%s: %v\n%s", cmd, err, out)
+	}
+	return out
 }
 
 // windowed is the first listed application whose windows the seam lists (the
@@ -146,7 +171,7 @@ func TestComputerUseMCPOnDesktop(t *testing.T) {
 	if !h.Await(time.Minute) || strings.Contains(h.Stdout.String(), "error ") {
 		t.Fatalf("the second process did not end cleanly:\n%s\n%s", h.Stdout.String(), h.Stderr.String())
 	}
-	media5ThroughDsh(t, c)
+	media5ThroughDsh(t)
 }
 
 // cuaLeaseEnv names, in a re-exec of this binary, the file whose creation ends

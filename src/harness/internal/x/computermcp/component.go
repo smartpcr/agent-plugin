@@ -89,12 +89,13 @@ func (d fleetDriver) Server() conn.ServerInfo {
 	return conn.ServerInfo{}
 }
 
+// Call checks the bound generation and takes its connection atomically
+// (fleet.CallAt), so a replacement never receives a call before its check.
 func (d fleetDriver) Call(ctx context.Context, tool string, args json.RawMessage) (conn.Result, error) {
-	if st, ok := d.current(); !ok {
-		return conn.Result{}, &conn.Error{Kind: conn.ServerUnavailable,
-			Message: fmt.Sprintf("%s connection %d was replaced (now %s, connection %d)", d.name, d.gen, st.State, st.Generation)}
+	if d.gen == 0 {
+		return d.f.Call(ctx, d.name, tool, args)
 	}
-	return d.f.Call(ctx, d.name, tool, args)
+	return d.f.CallAt(ctx, d.name, d.gen, tool, args)
 }
 
 // Component is x.computer.mcp: it registers the adapter in the computer slot

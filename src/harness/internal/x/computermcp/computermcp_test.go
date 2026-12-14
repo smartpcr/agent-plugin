@@ -347,6 +347,53 @@ func TestDriverFailuresMap(t *testing.T) {
 	}
 }
 
+// waiting is fake whose input calls wait for their context to end.
+type waiting struct{ fake }
+
+func (w waiting) Call(ctx context.Context, tool string, args json.RawMessage) (conn.Result, error) {
+	if tool == "check_permissions" {
+		return w.fake.Call(ctx, tool, args)
+	}
+	<-ctx.Done()
+	return conn.Result{}, ctx.Err()
+}
+
+// A call cancelled once it is handed to the driver (Options.Dispatched) returns
+// at once, saying the input may have been delivered and to observe first.
+func TestCancelledInFlight(t *testing.T) {
+	dispatched := make(chan string, 4)
+	a := computermcp.New(computermcp.CuaDriver, computermcp.Options{Dispatched: func(tool string) { dispatched <- tool }})
+	if err := a.Start(t.Context(), waiting{}); err != nil {
+		t.Fatal(err)
+	}
+	if got := <-dispatched; got != "check_permissions" {
+		t.Fatalf("first dispatched %q, want the permission check", got)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	t.Cleanup(cancel)
+	done := make(chan error, 1)
+	go func() {
+		done <- a.Click(ctx, computer.WindowRef{App: "101", Window: "11"}, computer.Target{Ref: "e1-1"})
+	}()
+	select {
+	case got := <-dispatched:
+		if got != "click" {
+			t.Fatalf("dispatched %q, want click", got)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the click never reached the driver")
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "observe before retrying") {
+			t.Fatalf("a click cancelled in flight: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("a click cancelled in flight did not return")
+	}
+}
+
 // The seam's public status is the adapter's own: unavailable naming a missing
 // tool until Start passes, then available with the driver's version and its
 // permission line, each change published.
