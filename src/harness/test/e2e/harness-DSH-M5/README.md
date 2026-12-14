@@ -54,6 +54,17 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   sharing gate (through `browsermcp.GatePermits`) gives no web-fetch grant before that origin's server
   receives a request. Each scenario passes only when its trace names every feature step in order, each
   `-> done.`.
+- `browser_use_computer_use_and_voice_cua_computer_use_adapter.feature` and its `_test.go` (Stage 6.4,
+  `x.computer.mcp`, DH-T-XCUA-1 and DH-T-XCUA-2) build `testkit/stubmcp` (`service:stub-mcp`) and run it
+  over stdio as the cua-driver recipe's server, the driver entry of a private fleet, under a fixture's
+  trusted launch plan. They register the `computermcp` adapter in the real `computer.service` seam and
+  then `computermcp.Attach` it, in the order `x.computer.mcp` uses. The model's calls run through the
+  real tool pipeline (`session.scope`, `tools/core`) with `computer.tools`, the approval service and its
+  session grant table, answered by a scripted person on the `tui` channel. The desktop lease's lock file
+  lives under a temporary `XDG_RUNTIME_DIR` (`LOCALAPPDATA` on Windows), so the suite never contends with
+  another `dsh` process of the user. The stub's `-computer-omit` flag (added by this stage) drops recipe
+  tools or arguments, to check a driver that lacks a capability. Each scenario passes only when its trace
+  names every feature step in order, each `-> done.`.
 - `testdata/` holds the suites' fixtures.
 
 Each later stage adds its `<feature>.feature` and `<feature>_test.go` pair here. No other file declares a
