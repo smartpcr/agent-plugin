@@ -456,14 +456,31 @@ func (s *slcState) secondStartsAfter() error {
 	if cs[1].Status != http.StatusOK || len(cs[1].Lines) == 0 {
 		return fmt.Errorf("the second field was answered %d with %d lines", cs[1].Status, len(cs[1].Lines))
 	}
-	first, prev := cs[1].Lines[0].Seq, cs[0].Lines[len(cs[0].Lines)-1].Seq
-	if first <= prev {
-		return fmt.Errorf("the second field starts at seq %d; the first was accepted through %d", first, prev)
+	// The second field must resume right after the accepted seq and lose
+	// nothing: it holds exactly the logged events after prev, in seq order,
+	// minus logupload's own records, which never leave (scenario 1 registers
+	// no other exclusion).
+	prev := cs[0].Lines[len(cs[0].Lines)-1].Seq
+	end := cs[1].Lines[len(cs[1].Lines)-1].Seq
+	evs, err := s.h.Read(s.ctx, 0, 0)
+	if err != nil {
+		return err
 	}
+	var want []uint64
+	for _, e := range evs {
+		if q := uint64(e.Seq()); q > prev && q <= end && !strings.HasPrefix(e.Type(), "logupload/") {
+			want = append(want, q)
+		}
+	}
+	got := make([]uint64, 0, len(cs[1].Lines))
 	for _, l := range cs[1].Lines {
 		if l.Type == slcBlobType.Name() {
 			return fmt.Errorf("the second field resent the big event (seq %d)", l.Seq)
 		}
+		got = append(got, l.Seq)
+	}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		return fmt.Errorf("the second field carries seqs %v; the first was accepted through %d, want %v", got, prev, want)
 	}
 	return nil
 }
