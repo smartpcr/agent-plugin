@@ -239,8 +239,10 @@ func (s *Service) translate(ctx context.Context, lg sessionLog, f Fragment, sp S
 type sessionLog interface {
 	session.ReadSession
 	// record appends ds and makes them durable; appended reports whether the
-	// first one is in the log (at seq), also when err is a failed flush.
-	record(ctx context.Context, ds ...event.Draft) (seq event.Seq, appended bool, err error)
+	// first one is in the log (at seq), also when err is a failed flush. A
+	// non-nil guard is checked against the session under the ownership the
+	// append takes; its error refuses the append.
+	record(ctx context.Context, guard func(context.Context, session.ReadSession) error, ds ...event.Draft) (seq event.Seq, appended bool, err error)
 	// requestFrom rebuilds the model request the committed event at seq describes.
 	requestFrom(seq event.Seq) (session.Request, error)
 	// refresh makes what the log reads include everything committed so far.
@@ -250,7 +252,14 @@ type sessionLog interface {
 // liveLog is a session this process holds.
 type liveLog struct{ session.Session }
 
-func (l liveLog) record(ctx context.Context, ds ...event.Draft) (event.Seq, bool, error) {
+// record on a session this process holds: no other process can append to it,
+// and in this one only this service settles translation requests.
+func (l liveLog) record(ctx context.Context, guard func(context.Context, session.ReadSession) error, ds ...event.Draft) (event.Seq, bool, error) {
+	if guard != nil {
+		if err := guard(ctx, l.Session); err != nil {
+			return 0, false, err
+		}
+	}
 	var first event.Seq
 	for i, d := range ds {
 		r, err := l.Append(ctx, d)
@@ -297,8 +306,8 @@ func (l *freeLog) close() {
 	}
 }
 
-func (l *freeLog) record(ctx context.Context, ds ...event.Draft) (event.Seq, bool, error) {
-	out, err := l.sessions.RecordLogOnly(ctx, l.ID(), ds, session.LogOnlyOptions{})
+func (l *freeLog) record(ctx context.Context, guard func(context.Context, session.ReadSession) error, ds ...event.Draft) (event.Seq, bool, error) {
+	out, err := l.sessions.RecordLogOnly(ctx, l.ID(), ds, session.LogOnlyOptions{Guard: guard})
 	if err != nil {
 		return 0, false, err
 	}
@@ -388,7 +397,7 @@ func (s *Service) send(ctx context.Context, sess sessionLog, p Provider, base Re
 	if err != nil {
 		return "", err
 	}
-	seq, appended, err := sess.record(ctx, d)
+	seq, appended, err := sess.record(ctx, nil, d)
 	if !appended {
 		return "", err
 	}
@@ -433,32 +442,36 @@ func (s *Service) send(ctx context.Context, sess sessionLog, p Provider, base Re
 	default:
 		o.Outcome, o.Text = OutcomeOK, text
 	}
-	// A host that took the session while this send was in flight settled the
-	// request interrupted (Recover); a second outcome would be ignored by the
-	// fold, so none is written and the result is not reported as saved.
-	if settled, serr := s.settledAlready(context.WithoutCancel(ctx), sess, seq); serr == nil && settled {
-		return "", errors.Join(out, herr.Newf(CodeFailed, "translate: request %d was settled by the session's next holder", seq))
-	}
+	// A host that took the session while this send was in flight may have
+	// settled the request interrupted (Recover); settle then writes nothing and
+	// the result is not reported as saved.
 	if err := s.settle(context.WithoutCancel(ctx), sess, o); err != nil {
 		return "", errors.Join(out, err)
 	}
 	return text, out
 }
 
-// settledAlready reports whether request seq of sess has an outcome in the log.
-func (s *Service) settledAlready(ctx context.Context, sess sessionLog, seq event.Seq) (bool, error) {
-	if err := sess.refresh(ctx); err != nil {
-		return false, err
-	}
-	t, err := s.Fold(ctx, sess)
-	if err != nil {
-		return false, err
-	}
-	_, pending := t.Pending[seq]
-	return !pending, nil
-}
-
+// settle appends one outcome per request in os, in one group, only when each
+// request is still pending as the session stands under the append's ownership:
+// a request another holder settled meanwhile gets no second outcome, and a
+// session that cannot be read is not settled blind. Either is an error and
+// nothing is appended.
 func (s *Service) settle(ctx context.Context, sess sessionLog, os ...OutcomePayload) error {
+	guard := func(ctx context.Context, rs session.ReadSession) error {
+		t, err := s.Fold(ctx, rs)
+		if err != nil {
+			return herr.Wrap(CodeFailed, err, "translate: reading the session before settling")
+		}
+		for _, o := range os {
+			if _, ok := t.Pending[o.RequestSeq]; !ok {
+				return herr.Newf(CodeFailed, "translate: request %d is already settled", o.RequestSeq)
+			}
+		}
+		if testHookBeforeSettle != nil {
+			testHookBeforeSettle()
+		}
+		return nil
+	}
 	ds := make([]event.Draft, len(os))
 	for i, o := range os {
 		d, err := OutcomeType.Draft(o)
@@ -467,9 +480,13 @@ func (s *Service) settle(ctx context.Context, sess sessionLog, os ...OutcomePayl
 		}
 		ds[i] = d
 	}
-	_, _, err := sess.record(ctx, ds...)
+	_, _, err := sess.record(ctx, guard, ds...)
 	return err
 }
+
+// testHookBeforeSettle, set only by tests, runs after settle's pending check
+// and before its append, under the append's ownership.
+var testHookBeforeSettle func()
 
 // errorClass is a failure's class, never its text.
 func errorClass(err error) string {

@@ -513,3 +513,73 @@ func TestASendSettledElsewhereIsNotSettledAgain(t *testing.T) {
 		t.Fatalf("%d requests, outcomes %+v; want one request settled once, interrupted", reqs, outs)
 	}
 }
+
+// Another process cannot take the session, and so cannot recover the request,
+// between settle's pending check and its append: the check runs under the
+// maintenance lease the append holds. The send settles once, ok; a recovery
+// after it finds nothing pending.
+//
+//dsh:test DH-T-XMISC-2
+func TestRecoveryCannotLandBetweenTheSettleCheckAndTheAppend(t *testing.T) {
+	root := cordis.New()
+	t.Cleanup(root.Dispose)
+	st := memstore.New()
+	reg := views.New()
+	s := must(translate.New(reg, translate.Config{}))
+	t.Cleanup(s.Close)
+	f := &fake{}
+	must(s.Registry().Register(f))
+	here := session.NewService(root, st, session.Config{Folder: reg})
+	h := must(here.Create(bg, nil, session.CreateOptions{Scope: scope.Key{}}))
+	m := must(vocab.RestoreMessage("a1", vocab.RoleAssistant, nil, vocab.ReasoningBlock("Hello.", "", false)))
+	seq := must(h.Append(bg, must(event.AssistantMessage.Draft(event.Append(), event.AssistantMessagePayload{Message: m})))).Seq
+	must(h.Flush(bg))
+	id := h.ID()
+	if err := h.Close(bg); err != nil {
+		t.Fatal(err)
+	}
+
+	reg2 := views.New()
+	other := session.NewService(root, st, session.Config{Folder: reg2})
+	s2 := must(translate.New(reg2, translate.Config{}))
+	t.Cleanup(s2.Close)
+	recoverElsewhere := func() {
+		oh, _, err := other.Open(bg, nil, id, session.OpenOptions{})
+		if err != nil {
+			return
+		}
+		defer func() { _ = oh.Close(bg) }()
+		if err := s2.Recover(bg, oh); err != nil {
+			t.Error(err)
+		}
+	}
+	var hookRan bool
+	var openErr error
+	t.Cleanup(translate.SetBeforeSettle(func() {
+		if hookRan {
+			return
+		}
+		hookRan = true
+		oh, _, err := other.Open(bg, nil, id, session.OpenOptions{})
+		if openErr = err; err == nil {
+			// Not refused: settle the request elsewhere the way a racing host would.
+			_ = s2.Recover(bg, oh)
+			_ = oh.Close(bg)
+		}
+	}))
+	got, err := s.TranslateIn(bg, here, id, translate.Fragment{Seq: seq}, must(translate.ParseSpec("fake", "", "fr")))
+	if !hookRan {
+		t.Fatal("settle's guard never ran")
+	}
+	if openErr == nil {
+		t.Fatal("another process opened the session between settle's check and its append")
+	}
+	if err != nil || got != "[Hello.]" {
+		t.Fatalf("TranslateIn = %q, %v", got, err)
+	}
+	recoverElsewhere()
+	reqs, outs := freeOutcomes(t, here, id)
+	if reqs != 1 || len(outs) != 1 || outs[0].Outcome != translate.OutcomeOK {
+		t.Fatalf("%d requests, outcomes %+v; want one request settled once, ok", reqs, outs)
+	}
+}

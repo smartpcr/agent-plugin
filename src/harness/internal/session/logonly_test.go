@@ -235,6 +235,53 @@ func TestRecordLogOnlyRoutes(t *testing.T) {
 	}
 }
 
+// A LogOnlyOptions.Guard runs on both append routes under the ownership the
+// append takes (another service cannot open the free session while it runs),
+// and its error refuses the change; a guarded Queueable change is refused.
+//
+//dsh:test DH-T-SESSION-20
+func TestLogOnlyGuardRunsUnderTheAppendOwnership(t *testing.T) {
+	e := newEnv(t, session.Config{})
+	other := session.NewService(newRoot(t), e.st, session.Config{})
+	refuse := errors.New("refused")
+	live := e.create(t, scope.Key{})
+	free := e.create(t, scope.Key{})
+	if err := free.Close(bg); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []session.ID{live.ID(), free.ID()} {
+		before := len(rows(t, e.st, string(id)))
+		var saw session.Offset
+		if _, err := e.svc.RecordLogOnly(bg, id, []event.Draft{must(noteType.Draft(logNote{N: 1}))}, session.LogOnlyOptions{
+			Guard: func(_ context.Context, rs session.ReadSession) error { saw = rs.Len(); return refuse },
+		}); !errors.Is(err, refuse) {
+			t.Fatalf("%s: a refusing guard = %v", id, err)
+		}
+		if saw != session.Offset(before) || len(rows(t, e.st, string(id))) != before {
+			t.Fatalf("%s: the guard saw %d of %d events, or a refused change was appended", id, saw, before)
+		}
+		var opened error
+		out := must(e.svc.RecordLogOnly(bg, id, []event.Draft{must(noteType.Draft(logNote{N: 2}))}, session.LogOnlyOptions{
+			Guard: func(context.Context, session.ReadSession) error {
+				oh, _, err := other.Open(bg, nil, id, session.OpenOptions{})
+				if err == nil {
+					_ = oh.Close(bg)
+				}
+				opened = err
+				return nil
+			},
+		}))
+		if opened == nil || out.Route != session.LogOnlyApplied || len(rows(t, e.st, string(id))) != before+1 {
+			t.Fatalf("%s: another service opened the session inside the guard, or %+v", id, out)
+		}
+	}
+	if _, err := e.svc.RecordLogOnly(bg, live.ID(), []event.Draft{feedback(t, 3)}, session.LogOnlyOptions{
+		Guard: func(context.Context, session.ReadSession) error { return nil },
+	}); !errors.Is(err, session.ErrNotDetachable) {
+		t.Fatalf("a guarded queueable change = %v, want session/not-detachable", err)
+	}
+}
+
 // Scenario: Log-only change applied exactly once across processes. Two stores
 // on one SQLite home stand in for two processes: A holds S, B records three
 // queueable changes (queued), A is killed before applying them and a restarted

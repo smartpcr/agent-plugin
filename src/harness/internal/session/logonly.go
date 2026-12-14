@@ -56,6 +56,15 @@ type LogOnlyOptions struct {
 	// same id, by this or another process and whatever the route now is,
 	// returns the first submission's outcome and changes nothing.
 	Request string
+	// Guard, when set, is called with the session as it stands under the
+	// ownership the append takes (this process's live session, or the
+	// maintenance lease of a free one), right before the drafts are appended;
+	// an error refuses the change, nothing is appended and RecordLogOnly
+	// returns that error. A check that must hold when the change lands, such
+	// as "this request has no outcome yet", cannot be raced by another process
+	// taking the session between it and the append. It needs drafts that are
+	// not Queueable: a filed change is applied later, under no check.
+	Guard func(ctx context.Context, rs ReadSession) error
 }
 
 // LogOnlyOutcome is what RecordLogOnly did.
@@ -106,6 +115,9 @@ func (v *service) RecordLogOnly(ctx context.Context, id ID, drafts []event.Draft
 	if !queueable {
 		rq = nil
 	}
+	if o.Guard != nil && rq != nil {
+		return LogOnlyOutcome{}, errorf(CodeNotDetachable, "a guarded log-only change cannot be Queueable: a filed change is applied under no check")
+	}
 	var req store.Request
 	if rq != nil {
 		req.ID = o.Request
@@ -155,6 +167,11 @@ func (v *service) RecordLogOnly(ctx context.Context, id ID, drafts []event.Draft
 	v.mu.Unlock()
 	if s != nil {
 		if rq == nil {
+			if o.Guard != nil {
+				if err := o.Guard(ctx, s); err != nil {
+					return LogOnlyOutcome{}, err
+				}
+			}
 			rs, err := s.appendDrafts(ctx, drafts, false, false)
 			if err != nil {
 				return LogOnlyOutcome{}, err
@@ -208,6 +225,12 @@ func (v *service) RecordLogOnly(ctx context.Context, id ID, drafts []event.Draft
 		return LogOnlyOutcome{}, err
 	}
 	if rq == nil {
+		// The lease is held: no other process can append before these drafts.
+		if o.Guard != nil {
+			if err := o.Guard(ctx, m); err != nil {
+				return LogOnlyOutcome{}, err
+			}
+		}
 		m.mu.Lock()
 		rs, err := m.appendLocked(ctx, drafts, false, false)
 		m.mu.Unlock()
