@@ -193,7 +193,7 @@ Guarding decision:
   P-52 at a single commit ranged from 582 s to over 1800 s, so one run with two guards would not settle that either.
 - The rank-4 test the head gives back took 256.79 s in listing B and 95.38 s in listing A. The rank-2 test it guards
   took 276.46 s and 58.83 s.
-- P-52 on X, whose `tools/` the final evidence commit has, decides that the head fits 1200 s (scenario "Plain go test fits the
+- P-52 on the commit the plan gap below settles decides that the head fits 1200 s (scenario "Plain go test fits the
   per-iteration limit", below).
 - With `DSH_GATE_SELF` unset, `go test -run '^TestAuthoredScenariosAreIndexedAndCompileButDoNotRun$' .`, which older
   M1 and M4 records cite as a check, now reports `--- SKIP` naming `DSH_GATE_SELF`. To run it, set `DSH_GATE_SELF=1`.
@@ -220,7 +220,7 @@ Guarding decision:
   - Stage 1.4's T was 4108.394 s at `e1da8767`, so 1.5 x T = 6162.591 s = 102.71 min, which rounds up to 110 min.
   - `selfTimeout` is 110 min, so it is at least that bound.
 - Scenario bound: two thirds of 110 min is 4400 s. Both measured T are below it, with `-timeout 120m`. The scenario
-  itself runs with `-timeout 110m` on X, whose `tools/` the final evidence commit has (below).
+  itself runs with `-timeout 110m` on the commit the plan gap below settles.
 
 #### Guarded-test contract (command 4)
 
@@ -241,7 +241,7 @@ Guarding decision:
   It exits 0 with `ok ... 100.913s`: `--- PASS` for `TestAuthoredScenariosAreIndexedAndCompileButDoNotRun` (83.72 s) and
   `TestCrossCompileRejectsACloudImportBehindNotCgo` (16.99 s), and no `--- SKIP`.
   Log: `s39-wt-changed-self.log`.
-- 4b with this head's 18 names runs on X, whose `tools/` the final evidence commit has (scenario "Guarded tests run under the self gate",
+- 4b with this head's 18 names runs on the commit the plan gap below settles (scenario "Guarded tests run under the self gate",
   below).
 
 #### Full listing of the root package's tests
@@ -546,19 +546,22 @@ scratch module may be guarded (P-41 (3)). "Guarded" is the state at this stage's
 
 #### Scenarios on the final evidence commit
 
-How the final evidence commit is reached:
+Which commit the scenarios prove is open. Iteration 15 reported it as a plan gap, and no scenario counts until the
+plan settles it:
 
-- The three scenarios need their run on the final evidence commit and their result recorded in this file. Recording a
-  result is itself an agent commit, which makes a new final evidence commit (P-57).
-- So the scenarios run on a commit X whose `tools/` equals the final commit's: `git diff X <final> -- tools/` is empty.
-  The final commit Z is the next agent commit, which records their results, and nothing else, in this file.
-- Both lanes then run on Z under the lane lock (P-1, P-62), after Forge's gates for Z have finished. Their records go
-  into a commit that adds nothing else (P-57). The PR description names that commit and each clean Forge merge of
-  `main` between Z and it.
-- X is the branch head when a try gets the lock. The first try used `411e4cfcbc2391b057ec32d9afeb0b7bcfd8a2fc`, Forge's
-  merge of `origin/main` (plan revisions #718 to #720, which add P-63) into this branch. `git diff 0ae24709 411e4cfc --
-  tools/` is the three `requireSelfGate(t)` lines and nothing else. A later try runs on the head of its iteration, which
-  differs from `411e4cfc` only in this file and in clean merges of `main`.
+- Stage 3.9's three scenarios run on "the final evidence commit", and their results are recorded in this file. P-1
+  defines that commit as the head "that holds every step and every evidence edit of the stage".
+- Recording a result is an agent commit that edits this file. So the commit a scenario ran on is never the commit that
+  holds its result, and each new run would move the final evidence commit again.
+- P-57 lets only clean Forge merges of `main` lie between the final evidence commit and the commit that adds the *lane
+  records*. No rule covers the commit that adds the *scenario results*.
+- Iteration 14 proposed running the scenarios on a commit X and treating the next agent commit Z as equivalent, because
+  `git diff X Z -- tools/` is empty. The plan has no such rule, so this file does not rely on it.
+- What the plan must settle: either a rule that a scenario run on X stands for Z when Z adds only this file's result
+  rows (and clean merges of `main`), or a rule that the scenario results go into the lane-records commit after Z, as
+  P-57 allows for lane records.
+- X would be the branch head when a try gets the lock. The first try used `411e4cfcbc2391b057ec32d9afeb0b7bcfd8a2fc`.
+  `git diff 0ae24709 411e4cfc -- tools/` is the three `requireSelfGate(t)` lines and nothing else.
 
 Attempts that do not count:
 
@@ -582,18 +585,34 @@ Attempts that do not count:
   - The WSL lane, `lanerun` without `--lock`, ended `exit: 120`:
     - That is lanerun's set-up exit, after `tree-state error: rename /home/dsh/.cache/dsh-lanes/tree-state.tmp ...: no such file or directory`.
     - Gates 1 to 5 passed: gofmt, vet in 53.299 s, staticcheck, modules and test.
-    - The record stops inside gate 6 (coverage), with no `exit:` line.
-    - Copies: `s39-976c73e-wsl-record-unlocked-exit120.txt` and `s39-976c73e-wsl-lanerun.txt`.
+    - The record stops inside gate 6 (coverage), with no `exit:` or `sha256:` line.
   - The Windows lane ran `win.ps1` directly, without `lanerun`:
     - It passed gofmt in 1.383 s, vet in 6m34.274s, staticcheck and modules.
     - It failed `test` with `TestPreflightVersionFloorAndStartTimeout` (`src/harness/internal/testkit/browser`) and
       `TestLogOnlyChangesSurviveHolderKilledMidApply` (`src/harness/internal/session`). Both are outside this stage's
       diff.
     - It was running without the lock next to another stage's locked lane, so iteration 14 stopped its process tree
-      at gate 6/14 (2026-12-14T09:12Z).
-    - Copy: `s39-976c73e-win-record-unlocked-killed.txt`.
-  - None of these files is committed under `runs/`, because they are runs of a commit that is not this stage's final
-    evidence commit. Their worktree and WSL clone were removed.
+      at gate 6/14 (2026-12-14T09:12Z). The record has no `exit:` or `sha256:` line.
+  - An earlier Windows try on `976c73ee` (runner pid 54508, 05:32Z) used `lanerun` without `--lock`. It stopped at
+    set-up with `lanerun without --lock runs only inside a Linux distribution` (exit 120) before `win.ps1` started.
+    It wrote no gate record, so it is not a run.
+  - Both runs are interrupted: neither ran under the lock (P-62 (B1)), and neither record is sealed. Each is attempt 1
+    of 3 of its lane on `976c73ee` (P-62 (B3)). There is no second attempt, because `976c73ee` is not this stage's
+    final evidence commit.
+  - P-62 (B1) and (B6) require each interrupted run's files to be committed together, byte for byte, under their own
+    names, in `docs/stories/harness-DSH-M1/evidence/runs/interrupted/`:
+
+    | File in `runs/interrupted/` | Run | Bytes | sha256 (first 16) |
+    | --- | --- | --- | --- |
+    | `win-976c73e-20261214T0736Z.txt` | Windows gate record, cut at gate 6/14 | 115288 | `CCF2709FC40DCC11` |
+    | `wsl-976c73e-20261214T0532Z.txt` | WSL gate record, cut inside gate 6 | 155800 | `FF7D6C30E0CFB180` |
+    | `lanerun-wsl-s39-976c73e.txt` | WSL `lanerun` log (`exit 120`, its own `sha256:` `8c257c6a...`) | 439 | `010C64E5D769CBEF` |
+
+  - The two gate records are the copies kept when their worktree and WSL clone were removed; each copy has the
+    original's last write time. The `lanerun` log is copied from its original in the WSL home (`~/src`). Its runner
+    gave it this name, which carries no stamp.
+  - The Windows run had no `lanerun` log, and the WSL run reached no rehearsal record. Neither run left any other
+    file.
 
 Forge's build gate (`go -C tools/harness-gate run . --root ../.. --through vet`) was stopped at its 20-minute limit in
 iterations 12 and 13. Neither run reported a compile error or a vet finding. The iteration 13 gate ended at
@@ -601,10 +620,10 @@ iterations 12 and 13. Neither run reported a compile error or a vet finding. The
 
 - The Windows and the WSL lane records of `976c73ee` both pass gofmt and vet.
 - Since `976c73ee`, `tools/` is unchanged, and `src/` changes only in `main`'s own e2e trace file from #717.
-- The runner on X declares `holdsMachine`, so Forge's gates for the next commit wait for it and do not share the
+- The scenario runner declares `holdsMachine`, so Forge's gates for the next commit wait for it and do not share the
   machine with it.
 
-Runs on X. The runner is `E:\work\lanes\s39-<sha7>-scen-runner.ps1` and its progress log `s39-<sha7>-watch.log`.
+Scenario runs. The runner is `E:\work\lanes\s39-<sha7>-scen-runner.ps1` and its progress log `s39-<sha7>-watch.log`.
 The results go to `s39-<sha7>-forge.log`, `-guarded-unset.log`, `-guarded-self.log` and `-self.log`.
 
 - The runner uses a fresh clean worktree, 16 cores and go1.27.5. It runs everything inside one
@@ -616,12 +635,12 @@ The results go to `s39-<sha7>-forge.log`, `-guarded-unset.log`, `-guarded-self.l
   Windows lane held the lock (`lanerun-win-b153d09-20261214T0839Z.txt`, pid 99972, `--hold 240m`). No command ran,
   and the runner removed its worktree and `lanerun` binary. This first refusal starts the 1440-minute bound of P-62 (B2).
 
-| Scenario | Command on X | Threshold | Result |
+| Scenario | Command | Threshold | Result |
 | --- | --- | --- | --- |
-| Plain go test fits the per-iteration limit | 2 (P-52), unset | exit 0, root `ok` at most 1200 s | pending: first try refused (lock busy) |
-| Guarded tests run under the self gate | 4a and 4b with `-timeout 110m` (`selfTimeout`, P-63), the 18 names above | 4b: 18 `--- PASS`, no `--- SKIP`, no `panic: test timed out`, `ok` at most 6600 s; 4a: 18 `--- SKIP` naming `DSH_GATE_SELF` | pending: first try refused (lock busy) |
-| The self gate fits its own bound | 3 with `-timeout 110m` read from `gates.go` | exit 0, no `panic: test timed out`, root `ok` at most 4400 s | pending: first try refused (lock busy) |
-| Lanes (P-1, P-38) | `win.ps1` and `wsl.sh` on Z, each under `lanerun --lock --wait 0s` | records byte for byte under `docs/stories/harness-DSH-M1/evidence/runs/` in a commit that adds nothing else | not started: Z does not exist yet |
+| Plain go test fits the per-iteration limit | 2 (P-52), unset | exit 0, root `ok` at most 1200 s | pending: the commit is the open plan gap; the try on `411e4cfc` was refused (lock busy) |
+| Guarded tests run under the self gate | 4a and 4b with `-timeout 110m` (`selfTimeout`, P-63), the 18 names above | 4b: 18 `--- PASS`, no `--- SKIP`, no `panic: test timed out`, `ok` at most 6600 s; 4a: 18 `--- SKIP` naming `DSH_GATE_SELF` | pending: the commit is the open plan gap; the try on `411e4cfc` was refused (lock busy) |
+| The self gate fits its own bound | 3 with `-timeout 110m` read from `gates.go` | exit 0, no `panic: test timed out`, root `ok` at most 4400 s | pending: the commit is the open plan gap; the try on `411e4cfc` was refused (lock busy) |
+| Lanes (P-1, P-38) | `win.ps1` and `wsl.sh` on the final evidence commit, each under `lanerun --lock --wait 0s` | records byte for byte under `docs/stories/harness-DSH-M1/evidence/runs/` in a commit that adds nothing else | not started: they follow the scenario results, and the plan gap decides where those go |
 
 A failure in code this stage does not touch, recorded and not investigated (open question):
 
