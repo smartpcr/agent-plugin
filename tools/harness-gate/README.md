@@ -1318,12 +1318,16 @@ pwsh -File tools/harness-gate/lanes/win.ps1             # on the Windows host
 ### The lane lock (`lanerun`, P-44 (2), (3))
 
 The lanes of every stage share one Windows machine, so every lane run, first
-run or rerun, runs under the lane lock:
+run or rerun, runs under the lane lock, tried once with no wait (P-62 (B)):
 
 ```sh
 GOWORK=off go -C <worktree>/tools/harness-gate run . lanerun --lock C:\ProgramData\dsh-lanes\lanes.lock \
-  --wait 480m --hold 240m --log <lanerun log> -- <lane command...>
+  --wait 0s --hold 240m --log <lanerun log> -- <lane command...>
 ```
+
+A busy lock is a refusal, not an attempt: the runner commits that log as
+`lockbusy-<lane>-<sha7>-<stamp>.txt` and tries again in a later iteration; no
+process sleeps, polls or waits for the lock (P-62 (B2)).
 
 1. **Set-up.** It makes the lock's parent directory and opens the lock file for
    reading, creating it if missing. Any error ends it at once with exit 120 and
@@ -1401,7 +1405,8 @@ least one package timeout: a `FAIL` result after `panic: test timed out after
 30m0s`, with the `-test.shuffle` seed printed for that package (or `none`). The
 record and both worktrees (below) are checked first. For each timeout in record
 order it runs, under `harness-gate lanerun
---lock C:\ProgramData\dsh-lanes\lanes.lock --wait 480m --hold 45m`,
+--lock C:\ProgramData\dsh-lanes\lanes.lock --wait 0s --hold 45m` (one try of
+the lock, no wait: a busy lock ends the diagnosis with exit 121, P-62 (B4)),
 `GOTOOLCHAIN=go<floor> CGO_ENABLED=1 GOFLAGS= GOWORK=off go -C <module> test
 -tags= -race -shuffle=<seed> -count=1 -timeout 30m <pkg>`, in the test gate's
 environment: the floor is the go line of `src/harness/go.mod` in `--head`,

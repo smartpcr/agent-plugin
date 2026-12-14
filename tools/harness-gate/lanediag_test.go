@@ -484,6 +484,35 @@ func TestLanediagRunsEachDiagnosisUnderLanerun(t *testing.T) {
 	}
 }
 
+// TestDiagnosisNeverWaitsForTheLaneLock (P-62 (B4)): a diagnosis's lanerun tries
+// a busy lock once and gives up with exit 121 at once, starting nothing.
+func TestDiagnosisNeverWaitsForTheLaneLock(t *testing.T) {
+	dir := t.TempDir()
+	lock, marker, log := filepath.Join(dir, "lanes.lock"), filepath.Join(dir, "marker"), filepath.Join(dir, "lanerun.log")
+	held, err := acquireLaneLock(lock, 0, time.Millisecond)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Close()
+	t.Setenv(laneHelperEnv, "1")
+	var stdout, stderr bytes.Buffer
+	start := time.Now()
+	code := runLanerun(context.Background(), diagLanerunArgs(lock, diagHold, log, laneHelper("marker", marker)), &stdout, &stderr)
+	if took := time.Since(start); took > 10*time.Second {
+		t.Errorf("took %s, want one try with no wait", took)
+	}
+	b, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatalf("lanerun log: %v (stderr %s)", err, stderr.String())
+	}
+	if code != laneExitNotAcquired || !strings.Contains(string(b), "lanerun: not acquired within 0s\n") {
+		t.Errorf("exit %d, want 121 with no wait:\n%s", code, b)
+	}
+	if exists(marker) {
+		t.Error("the command ran without the lock")
+	}
+}
+
 // diagEnvHelperEnv makes TestLanediagEnvHelperProcess the stand-in go of a
 // diagnosis.
 const diagEnvHelperEnv = "HARNESS_GATE_LANEDIAG_ENV_HELPER"

@@ -27,7 +27,7 @@ const (
 	diagTimeout      = 30 * time.Minute
 	diagPassWithin   = 900 * time.Second
 	diagHold         = 45 * time.Minute
-	diagLockWait     = 480 * time.Minute
+	diagLockWait     = 0 * time.Minute // one try, no wait: a busy lock is exit 121 (P-62 (B4))
 	diagLock         = `C:\ProgramData\dsh-lanes\lanes.lock`
 	diagBound        = 3
 	repoImportPrefix = "github.com/smartpcr/agent-plugin/"
@@ -462,9 +462,9 @@ func (d *lanediag) localDiagRun(ctx context.Context, moduleDir string, goArgs []
 	}
 	defer os.RemoveAll(tmp)
 	log := filepath.Join(tmp, "lanerun.log")
-	args := append(slices.Clone(self[1:]), "lanerun", "--lock", d.lock, "--wait", diagLockWait.String(), "--hold", hold.String(), "--log", log, "--")
 	command, innerLog := d.diagCommand(moduleDir, goArgs, hold, tmp)
-	args = append(args, command...)
+	args := append(slices.Clone(self[1:]), "lanerun")
+	args = append(args, diagLanerunArgs(d.lock, hold, log, command)...)
 	cmd := exec.CommandContext(ctx, self[0], args...)
 	environ := d.environ
 	if environ == nil {
@@ -494,6 +494,14 @@ func (d *lanediag) localDiagRun(ctx context.Context, moduleDir string, goArgs []
 	inner, innerErr := os.ReadFile(innerLog)
 	res.lanerun, res.sealed = mergeLaneLogs(b, inner, innerErr)
 	return res, nil
+}
+
+// diagLanerunArgs is the argument list of a diagnosis's `harness-gate lanerun`:
+// the lane lock tried once with no wait (diagLockWait, P-62 (B4)), the hold,
+// the log and the command.
+func diagLanerunArgs(lock string, hold time.Duration, log string, command []string) []string {
+	args := []string{"--lock", lock, "--wait", diagLockWait.String(), "--hold", hold.String(), "--log", log, "--"}
+	return append(args, command...)
 }
 
 func gitOut(ctx context.Context, dir string, args ...string) (string, error) {
