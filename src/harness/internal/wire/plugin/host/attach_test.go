@@ -836,3 +836,57 @@ func TestConfigModelAuthoredIsAskOrOff(t *testing.T) {
 		})
 	}
 }
+
+// An attach of an id an installed plugin holds is refused: its tools would
+// carry the installed plugin's names and origin and shadow them in the asking
+// agent's scope. Refused before the consent when the installed plugin already
+// runs, and after it when the installed plugin started during the consent.
+func TestAttachRefusesAnIDAnInstalledPluginHolds(t *testing.T) {
+	o := &owner{outcome: human.OutcomeAllowedOnce}
+	r := rigAttach(t, o, false, nil)
+	installed, err := r.m.Run(r.root, source(t, stubplugin.Options{Name: "stub", Version: "2.0.0"}, nil, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := source(t, stubplugin.Options{Name: "stub", Version: "1.0.0", TextFile: "greeting.txt"}, nil, nil)
+	_, err = r.m.Attach(context.Background(), plugin.AttachRequest{Agent: r.ag.ref, Dir: src.Dir})
+	if !isReason(err, plugin.ReasonUnavailable) || !strings.Contains(err.Error(), "installed on this host") {
+		t.Fatalf("attach over an installed id: %v", err)
+	}
+	if o.asks.Load() != 0 || len(r.m.Attachments(r.ag.ref)) != 0 || slices.Contains(r.types(t), host.AttachedType.Name()) {
+		t.Fatalf("a refused attach asked %d times, left %+v, logged %v", o.asks.Load(), r.m.Attachments(r.ag.ref), r.types(t))
+	}
+	installed.Dispose()
+
+	h := &held{outcome: human.OutcomeAllowedOnce, entered: make(chan struct{}, 1), release: make(chan struct{})}
+	r = rigAttach(t, h, false, nil)
+	done := make(chan error, 1)
+	go func() {
+		_, err := r.m.Attach(context.Background(), plugin.AttachRequest{Agent: r.ag.ref, Dir: src.Dir})
+		done <- err
+	}()
+	<-h.entered
+	installed, err = r.m.Run(r.root, source(t, stubplugin.Options{Name: "stub", Version: "2.0.0"}, nil, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(installed.Dispose)
+	close(h.release)
+	if err := <-done; !isReason(err, plugin.ReasonUnavailable) || !strings.Contains(err.Error(), "installed on this host") {
+		t.Fatalf("attach whose id was installed during the consent: %v", err)
+	}
+	if len(r.m.Attachments(r.ag.ref)) != 0 {
+		t.Fatalf("attachments %+v after the refusal", r.m.Attachments(r.ag.ref))
+	}
+	if _, err := os.Stat(filepath.Join(r.home, "plugins", "attached", string(r.ag.ref.Session), "stub")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the refused attach left its copy: %v", err)
+	}
+	evs, _ := r.log.Read(context.Background(), 0, 1000)
+	last := evs[len(evs)-1]
+	if det, err := host.DetachedType.As(last); err != nil || det != (host.Detached{ID: "stub", Reason: host.DetachStartFailed}) {
+		t.Fatalf("last event %s: %+v %v", last.Type(), det, err)
+	}
+	if !slices.ContainsFunc(r.m.Plugins(), func(p plugin.Descriptor) bool { return p.ID == "stub" && p.Version == "2.0.0" }) {
+		t.Fatalf("plugins %+v lost the installed stub", r.m.Plugins())
+	}
+}

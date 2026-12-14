@@ -189,7 +189,8 @@ func appendDetached(ctx context.Context, log AttachLog, id plugin.ID, reason str
 }
 
 // Attach implements plugin.Service (DH-D-EXT-7): inspect r.Dir; refuse when
-// modelAuthored is off, in safe mode, past the per-session cap, or for a capability an attached plugin may not
+// modelAuthored is off, in safe mode, past the per-session cap, for an id an
+// installed plugin holds on this host, or for a capability an attached plugin may not
 // hold; ask the owner one consent whose display is the inspection report (no
 // answerer, as headless has, refuses plugin/consent-unavailable); then copy the
 // approved bytes under <home>/plugins/attached/<session>/<id>, append
@@ -282,7 +283,9 @@ func (m *Manager) Attach(ctx context.Context, r plugin.AttachRequest) (plugin.De
 	}
 	m.mu.Lock()
 	unbound := m.unbound
-	if !unbound {
+	// An installed plugin of this id may have started during the consent.
+	_, installed := m.run[id]
+	if !unbound && !installed {
 		// plugin.host's unload waits for this start to publish (or fail)
 		// before it collects the attachments it ends.
 		m.starting.Add(1)
@@ -295,6 +298,10 @@ func (m *Manager) Attach(ctx context.Context, r plugin.AttachRequest) (plugin.De
 		_ = os.RemoveAll(root)
 		return plugin.Descriptor{}, errors.Join(plugin.Errorf(plugin.ReasonUnavailable, "plugin.host unloaded during the consent"),
 			appendDetached(ctx, log, id, DetachHostUnloaded))
+	}
+	if installed {
+		_ = os.RemoveAll(root)
+		return plugin.Descriptor{}, errors.Join(installedHere(id), appendDetached(ctx, log, id, DetachStartFailed))
 	}
 	if m.beforeStart != nil {
 		m.beforeStart()
@@ -344,14 +351,24 @@ func credentialNote(m *plugin.Manifest) []string {
 	return []string{"credentials"}
 }
 
-// reserve holds key for one attach, under the same lock that checks it: a
-// second attach of one id to a session, one past the cap, or one after
-// plugin.host unloaded is refused.
+// installedHere refuses an attach whose id an installed plugin holds: its
+// tools (plugin__<id>__<tool>, origin plugin:<id>) would shadow the installed
+// plugin's in the agent's scope, indistinguishable at the approval prompt.
+func installedHere(id plugin.ID) error {
+	return plugin.Errorf(plugin.ReasonUnavailable, fmt.Sprintf("plugin %s is installed on this host", id))
+}
+
+// reserve holds key for one attach, under the same lock that checks it: an id
+// an installed plugin holds, a second attach of one id to a session, one past
+// the cap, or one after plugin.host unloaded is refused.
 func (m *Manager) reserve(key attachKey, ag agent.Ref) (*attachment, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.unbound {
 		return nil, plugin.Errorf(plugin.ReasonUnavailable, "plugin.host has unloaded")
+	}
+	if _, ok := m.run[key.id]; ok {
+		return nil, installedHere(key.id)
 	}
 	if _, ok := m.attached[key]; ok {
 		return nil, plugin.Errorf(plugin.ReasonUnavailable, fmt.Sprintf("plugin %s is already attached to this session", key.id))
