@@ -47,6 +47,21 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
     `gh pr view <n> --json body`, which needs an authenticated `gh`, and checks its
     *Accepted failures (P-54)* block.
   A failure in any of these steps fails its scenario; none of them skips.
+- `external_children_client_tools_connectors_and_authored_plugins_background_workflow_jobs.feature`
+  (Stage 5.8, background workflow jobs) runs on two step files:
+  - `_test.go`: the composed catalogue's job-form list (`catalogs.Live`), and an in-process `workflow`
+    tool on the real engine and job registry. Its interpreter is the `testdata/bwjscript` program
+    (`dshbin.Program`), and its session lives in the temp home's SQLite store, which the steps read back.
+    The steps cover a stopped job's token refused `tools/token-rejected` with outcome `killed` (P-22), and
+    a background nested call that keeps the hosting call as `parent`, with the run's
+    `workflow/run-start` carrying `jobId` (P-21). They also kill a `dsh headless` (tags `testhook`),
+    which holds a running job against a fake model route, and restart it on the same session; the job
+    is then recorded `failed` and its token refused.
+  - `_lanes_test.go`: Stage 5.11's merged PR (P-59, found with `gh pr list` by its branch), the final
+    evidence commit its description names, `persisted.notes` at that commit against `4894a60b`, and
+    each lane's latest complete record of that commit. It fails with `fail (preflight: Stage 5.11 PR)`
+    until Stage 5.11 merges. `TestBWJNotesCheckRefusesTheSquashWithoutMainsLines` pins the notes check
+    against `4894a60b` and `cf710b3c`.
 - `testdata/` holds the suites' fixtures.
 
 Each later stage adds its `<feature>.feature` and `<feature>_test.go` pair here. No other file declares a
