@@ -5,6 +5,7 @@ package e2e
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
 	"io"
@@ -403,16 +404,37 @@ func (s *slcState) oneElision() error {
 	if e.Seq != uint64(big) || e.Type != slcBlobType.Name() {
 		return fmt.Errorf("the elision record names seq %d type %q, want the big event's seq %d", e.Seq, e.Type, big)
 	}
-	if e.Size <= 5<<20 {
-		return fmt.Errorf("the elision record's size is %d, want above 5 MiB", e.Size)
+	line, err := s.exportLine(big)
+	if err != nil {
+		return err
 	}
-	if sum, err := hex.DecodeString(e.SHA256); err != nil || len(sum) != 32 {
-		return fmt.Errorf("the elision record's sha256 %q is not a SHA-256", e.SHA256)
+	if len(line) <= 5<<20 || e.Size != int64(len(line)) {
+		return fmt.Errorf("the elision record's size is %d, want the big event's export line size %d (above 5 MiB)", e.Size, len(line))
+	}
+	if sum := sha256.Sum256(line); e.SHA256 != hex.EncodeToString(sum[:]) {
+		return fmt.Errorf("the elision record's sha256 is %q, want %x, the big event's export line's", e.SHA256, sum)
 	}
 	if e.Data != "" || bytes.Contains(q.Field, []byte("xxxxxxxxxxxxxxxx")) {
 		return fmt.Errorf("the elision record carries the big event's data")
 	}
 	return nil
+}
+
+// exportLine is event seq's line in the store's own export of the session,
+// with its cold data and without the trailing newline: the bytes an elision
+// record's size and SHA-256 describe.
+func (s *slcState) exportLine(seq event.Seq) ([]byte, error) {
+	var buf bytes.Buffer
+	if err := s.store.Export(s.ctx, &buf, slcSessionID, sqlite.ExportOptions{}); err != nil {
+		return nil, fmt.Errorf("export %s: %w", slcSessionID, err)
+	}
+	prefix := []byte(fmt.Sprintf(`{"seq":%d,`, seq))
+	for _, l := range bytes.Split(buf.Bytes(), []byte("\n")) {
+		if bytes.HasPrefix(l, prefix) {
+			return l, nil
+		}
+	}
+	return nil, fmt.Errorf("the export of %s holds no line for seq %d", slcSessionID, seq)
 }
 
 func (s *slcState) elidedAndAccepted() error {
@@ -431,8 +453,18 @@ func (s *slcState) elidedAndAccepted() error {
 	if len(el) != 1 {
 		return fmt.Errorf("the log holds %d logupload/elided events, want 1", len(el))
 	}
-	if e, err := logupload.ElidedType.As(el[0]); err != nil || e.Seq != big || e.Size <= 5<<20 {
-		return fmt.Errorf("logupload/elided is %+v (%v), want seq %d above 5 MiB", e, err, big)
+	var sent *vendorlog.Line
+	for i := range q.Lines {
+		if q.Lines[i].Omitted {
+			sent = &q.Lines[i]
+			break
+		}
+	}
+	if sent == nil {
+		return fmt.Errorf("the field carries no elision record")
+	}
+	if e, err := logupload.ElidedType.As(el[0]); err != nil || e.Seq != big || e.Size <= 5<<20 || e.Size != sent.Size {
+		return fmt.Errorf("logupload/elided is %+v (%v), want seq %d with the field's elision size %d (above 5 MiB)", e, err, big, sent.Size)
 	}
 	acc, err := s.logged(logupload.AcceptedType.Name())
 	if err != nil {
