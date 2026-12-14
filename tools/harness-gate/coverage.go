@@ -112,7 +112,6 @@ var CoverageDebt = map[string]int{
 	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin/entry":                        83,
 	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin/host":                         83,
 	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin/kit@linux":                    76,
-	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin/manifest":                     78,
 	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/protoschema/cmd/genref":              68,
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/deliver/present":                    82,
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/changes":                         78,
