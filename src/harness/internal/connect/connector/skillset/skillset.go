@@ -481,7 +481,7 @@ func (s *Service) intact(ctx context.Context, dir, name, want string, max int64)
 	if err := json.Unmarshal(b, &m); err != nil {
 		return Manifest{}, herr.Newf(ReasonBadSkillset, "skill set %s has an unreadable manifest", name)
 	}
-	files, err := readDir(ctx, dir, max, ManifestName)
+	files, err := readDir(ctx, dir, max, true)
 	if err != nil {
 		return Manifest{}, err
 	}
@@ -543,7 +543,7 @@ func read(ctx context.Context, src string, max int64) ([]File, error) {
 		return nil, herr.Newf(ReasonBadSkillset, "skill set source %s: %v", src, errors.Unwrap(err))
 	}
 	if st.IsDir() {
-		return readDir(ctx, src, max, "")
+		return readDir(ctx, src, max, false)
 	}
 	if !strings.HasSuffix(src, ".tar.gz") && !strings.HasSuffix(src, ".tgz") {
 		return nil, herr.Newf(ReasonBadSkillset, "skill set source %s is neither a directory nor a .tar.gz archive", src)
@@ -604,6 +604,9 @@ func readArchive(ctx context.Context, r io.Reader, max int64) ([]File, error) {
 		if !filepath.IsLocal(filepath.FromSlash(rel)) || seen[rel] {
 			return nil, herr.Newf(ReasonBadArchive, "archive entry %q is not local or is repeated", h.Name)
 		}
+		if strings.EqualFold(rel, ManifestName) {
+			return nil, herr.Newf(ReasonBadArchive, "archive entry %q would overwrite the installed manifest %s", h.Name, ManifestName)
+		}
 		seen[rel] = true
 		if total += h.Size; total > max {
 			return nil, herr.Newf(ReasonBadArchive, "the archive holds more than %d bytes", max)
@@ -621,8 +624,9 @@ func readArchive(ctx context.Context, r io.Reader, max int64) ([]File, error) {
 }
 
 // readDir reads the regular files under dir, refusing any other kind of
-// entry; skip names a top-level file to leave out.
-func readDir(ctx context.Context, dir string, max int64, skip string) ([]File, error) {
+// entry. A top-level ManifestName is left out of an installed copy and
+// refused in a source, where installing would overwrite the manifest.
+func readDir(ctx context.Context, dir string, max int64, installed bool) ([]File, error) {
 	var files []File
 	total := int64(0)
 	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
@@ -633,8 +637,14 @@ func readDir(ctx context.Context, dir string, max int64, skip string) ([]File, e
 			return err
 		}
 		rel, _ := filepath.Rel(dir, p)
-		if d.IsDir() || rel == skip {
+		if d.IsDir() {
 			return nil
+		}
+		if installed && rel == ManifestName {
+			return nil
+		}
+		if !installed && strings.EqualFold(rel, ManifestName) {
+			return herr.Newf(ReasonBadArchive, "%s would overwrite the installed manifest %s", filepath.ToSlash(rel), ManifestName)
 		}
 		info, err := d.Info()
 		if err != nil {

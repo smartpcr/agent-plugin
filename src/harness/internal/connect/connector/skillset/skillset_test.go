@@ -250,6 +250,8 @@ func TestBadArchivesAreRefused(t *testing.T) {
 		"symlink":       {top, {name: "set/link", typ: tar.TypeSymlink}},
 		"repeated-path": {top, {name: "set/a.md", body: "x"}, {name: "set/a.md", body: "y"}},
 		"over-the-cap":  {top, {name: "set/big.md", body: strings.Repeat("x", 65)}},
+		"manifest-name": {top, {name: "set/a.md", body: "x"}, {name: "set/" + skillset.ManifestName, body: "{}"}},
+		"manifest-case": {top, {name: "set/a.md", body: "x"}, {name: "set/.SkillSet.JSON", body: "{}"}},
 	}
 	for name, entries := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -266,6 +268,40 @@ func TestBadArchivesAreRefused(t *testing.T) {
 				t.Fatalf("a refused archive wrote %v", entries)
 			}
 		})
+	}
+}
+
+// A source directory holding a top-level file named as the manifest is
+// refused: installing it would overwrite the manifest, so the install would
+// succeed and every later Verify and Load fail. The name is fine below the top.
+func TestDirectoryWithManifestNameIsRefused(t *testing.T) {
+	ctx := context.Background()
+	srcDir := filepath.Join(t.TempDir(), "src")
+	if err := os.MkdirAll(filepath.Join(srcDir, "guide"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(srcDir, "guide", skillset.ManifestName), []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := skillset.Inspect(ctx, srcDir, 0); err != nil {
+		t.Fatalf("a nested %s = %v, want it accepted", skillset.ManifestName, err)
+	}
+	if err := os.WriteFile(filepath.Join(srcDir, skillset.ManifestName), []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := skillset.Inspect(ctx, srcDir, 0); !herr.Has(err, skillset.ReasonBadArchive) {
+		t.Fatalf("inspect = %v, want %s", err, skillset.ReasonBadArchive)
+	}
+	root := filepath.Join(t.TempDir(), "skills")
+	s := newService(t, root)
+	if err := s.Register(skillset.Set{Name: "vendor", Source: srcDir, Digest: "sha256:" + strings.Repeat("0", 64)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Install(ctx, "vendor"); !herr.Has(err, skillset.ReasonBadArchive) {
+		t.Fatalf("install = %v, want %s", err, skillset.ReasonBadArchive)
+	}
+	if entries, _ := os.ReadDir(root); len(entries) != 0 {
+		t.Fatalf("a refused set wrote %v", entries)
 	}
 }
 
