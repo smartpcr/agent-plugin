@@ -61,15 +61,16 @@ type Deps struct {
 	Docked func(ctx context.Context, who access.Principal) bool
 	// SetDocked stores it; nil refuses the dock route.
 	SetDocked func(ctx context.Context, who access.Principal, on bool) error
-	// Upload is the preview a session upload would send now; nil, or one that
-	// fails, draws no upload section. Only the owner is offered it.
+	// Upload is the preview a session upload would send now; one that fails
+	// draws no upload section. Only the owner is offered it, and only when
+	// Upload, Authorise and Page are all set (uploads): a confirmation is never
+	// offered over records the owner cannot page to.
 	Upload func(ctx context.Context, id session.ID) (UploadPreview, error)
-	// Authorise starts the upload of exactly the preview c names; nil leaves
-	// the upload section out and refuses the upload route.
+	// Authorise starts the upload of exactly the preview c names.
 	Authorise func(ctx context.Context, id session.ID, c UploadConsent) error
 	// Page is the preview c names with Records being UploadPage of its records
 	// from offset (upload.Records over the same fixed preview); it refuses when
-	// c is no longer what would be sent. nil offers no page past the first.
+	// c is no longer what would be sent.
 	Page func(ctx context.Context, id session.ID, c UploadConsent, offset int) (UploadPreview, error)
 	// Log reports a fact that could not be read.
 	Log func(format string, args ...any)
@@ -284,10 +285,14 @@ func (d Deps) Build(ctx context.Context, rq ui.Req, id session.ID) Panel {
 	return p
 }
 
+// uploads reports whether the upload section and its routes are offered: the
+// preview, its pages and the confirmation all have a provider.
+func (d Deps) uploads() bool { return d.Upload != nil && d.Authorise != nil && d.Page != nil }
+
 // upload is the upload section of id for rq: nil unless rq is the owner and
 // the preview can be read.
 func (d Deps) upload(ctx context.Context, rq ui.Req, id session.ID) *uploadForm {
-	if d.Upload == nil || d.Authorise == nil || rq.Principal.Kind != access.KindOwner {
+	if !d.uploads() || rq.Principal.Kind != access.KindOwner {
 		return nil
 	}
 	pv, err := d.Upload(ctx, id)
@@ -398,7 +403,7 @@ func Routes(d Deps) []web.Route {
 				return web.Go(theme.Back(rq.Header("Referer")))
 			}})
 	}
-	if d.Upload != nil && d.Authorise != nil {
+	if d.uploads() {
 		routes = append(routes, web.Route{Name: RouteUpload, Method: http.MethodPost, Pattern: PatternUpload, Kind: web.Action,
 			Access: access.On(access.Session("sid")), Form: &uploadBody{}, Handle: func(rq *web.Request) web.Response {
 				// Sending the session off the machine is the owner's decision
@@ -418,7 +423,7 @@ func Routes(d Deps) []web.Route {
 				return web.Go(theme.Back(rq.Header("Referer")))
 			}})
 	}
-	if d.Upload != nil && d.Authorise != nil && d.Page != nil {
+	if d.uploads() {
 		routes = append(routes, web.Route{Name: RouteUploadRecords, Method: http.MethodGet, Pattern: PatternUploadRecords, Kind: web.Fragment,
 			Access: access.On(access.Session("sid")), Handle: func(rq *web.Request) web.Response {
 				if rq.Principal().Kind != access.KindOwner {

@@ -123,6 +123,24 @@ func TestUploadPanelOmission(t *testing.T) {
 	if code := confirm(t, srvNone, url.Values{"through": {"30"}, "fingerprint": {"f"}, "digest": {"d"}}); code != http.StatusNotFound && code != http.StatusMethodNotAllowed {
 		t.Errorf("the upload route answers %d with no Authorise", code)
 	}
+
+	// A truncated preview with no pager draws neither the section nor a link
+	// to an unregistered page, and neither upload route is served.
+	unpaged := d
+	unpaged.Page = nil
+	if p := unpaged.Build(context.Background(), owner, "s1"); p.Upload != nil {
+		t.Error("a panel that cannot page its preview draws an upload section")
+	}
+	srvUnpaged := serve(t, unpaged)
+	if _, body := get(t, srvUnpaged, "/sessions/s1/panel", "en"); strings.Contains(body, "sp-upload") || strings.Contains(body, "/panel/upload") {
+		t.Errorf("an unpaged panel links to the upload:\n%s", body)
+	}
+	if code, _ := get(t, srvUnpaged, "/sessions/s1/panel/upload/records?offset=100", "en"); code != http.StatusNotFound && code != http.StatusMethodNotAllowed {
+		t.Errorf("the records route answers %d with no pager", code)
+	}
+	if code := confirm(t, srvUnpaged, url.Values{"through": {"30"}, "fingerprint": {"f"}, "digest": {"d"}, "destination": {"x"}}); code != http.StatusNotFound && code != http.StatusMethodNotAllowed {
+		t.Errorf("the upload route answers %d with no pager", code)
+	}
 }
 
 // confirm posts the "send exactly this" form as the owner.

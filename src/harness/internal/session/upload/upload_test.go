@@ -33,6 +33,16 @@ var noteType = event.MustDefine(event.Default(), event.Spec[note]{Name: "uploadt
 // fakeSecret has a well-known credential shape the baseline masks.
 const fakeSecret = "sk-uploadtestABCDEFGHIJKLMNOP"
 
+// maskSet is a secret store holding its values: each is masked.
+type maskSet []string
+
+func (m maskSet) MaskString(s string) string {
+	for _, v := range m {
+		s = strings.ReplaceAll(s, v, Mask)
+	}
+	return s
+}
+
 // rig is one temp home: a modernc store, a live session, the sharing gate on
 // for session-upload to the sink, and the exporter over a recording egress.
 type rig struct {
@@ -222,9 +232,12 @@ func TestAuthoriseRefusesAStalePreview(t *testing.T) {
 // upload stopped after its first batch, as a kill would, resumes after the
 // watermark when the host restarts unchanged; with a redactor added before the
 // restart it ends needs-reconfirmation and the sink gets nothing more.
+//
+// A changed baseline secret set (M5-TC-09) keeps the fingerprint but changes
+// the redacted digest: it too ends needs-reconfirmation with nothing more sent.
 func TestRestartResumesOnlyOnUnchangedFingerprint(t *testing.T) {
-	for _, added := range []bool{false, true} {
-		t.Run("redactor added "+strconv.FormatBool(added), func(t *testing.T) {
+	for _, change := range []string{"unchanged", "redactor added", "secret set changed"} {
+		t.Run(change, func(t *testing.T) {
 			r := newRig(t)
 			r.appendNotes(t, 0, 40)
 			cfg := Config{MaxBatchRecords: 10}
@@ -249,9 +262,16 @@ func TestRestartResumesOnlyOnUnchangedFingerprint(t *testing.T) {
 			}
 
 			reds := NewRegistry(nil)
-			if added {
+			switch change {
+			case "redactor added":
 				if err := reds.Add(Redactor{ID: "extra", Version: 1, Apply: func(rec Record) (Record, error) { return rec, nil }}); err != nil {
 					t.Fatal(err)
+				}
+			case "secret set changed":
+				// The secret store now holds a value note 25 carries.
+				reds = NewRegistry(maskSet{"note 25"})
+				if reds.Fingerprint() != p.Fingerprint {
+					t.Fatal("a changed secret set changed the fingerprint")
 				}
 			}
 			second := r.service(t, reds, cfg)
@@ -259,7 +279,7 @@ func TestRestartResumesOnlyOnUnchangedFingerprint(t *testing.T) {
 				t.Fatal(err)
 			}
 			st = waitEnded(t, second, r.sess.ID())
-			if added {
+			if change != "unchanged" {
 				if st.Reason != NeedsReconfirmation || r.sink.Count() != 1 {
 					t.Fatalf("state %+v, %d requests; want needs-reconfirmation after 1", st, r.sink.Count())
 				}

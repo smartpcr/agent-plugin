@@ -3,6 +3,7 @@ package feedback_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -50,12 +51,15 @@ func TestFeedbackAttachesOnlyAConfirmedUpload(t *testing.T) {
 	if err != nil || p.Count != 2 || p.Masked[upload.BaselineID] != 1 {
 		t.Fatalf("preview %+v: %v", p, err)
 	}
+	// The export pages one record at a time, so it crosses page boundaries.
 	var export bytes.Buffer
-	if err := r.svc.ExportAttachment(bg, p, up, &export); err != nil {
+	if err := r.svc.ExportAttachment(bg, p, onePerPage{up}, &export); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(export.String(), attachSecret) || strings.Count(export.String(), "\n") != p.Count {
-		t.Fatalf("export is not the redacted preview:\n%s", export.String())
+	exported := decodeLines(t, export.Bytes())
+	if strings.Contains(export.String(), attachSecret) || len(exported) != p.Count || upload.Digest(exported) != p.Digest {
+		t.Fatalf("export is not the redacted preview (%d records, digest match %v):\n%s",
+			len(exported), upload.Digest(exported) == p.Digest, export.String())
 	}
 	before, err := r.svc.Report(bg, r.id, true, up)
 	if err != nil || before.Attachment != nil || len(before.Items) != 2 {
@@ -82,14 +86,69 @@ func TestFeedbackAttachesOnlyAConfirmedUpload(t *testing.T) {
 	if plain, _ := r.svc.Report(bg, r.id, false, up); plain.Attachment != nil {
 		t.Fatal("a report without attach named the upload")
 	}
-	var sent int
+	var sent []upload.Record
 	for _, req := range sink.Of(string(sharing.SessionUpload)) {
 		if strings.Contains(string(req.Body), attachSecret) {
 			t.Fatal("the credential left the machine")
 		}
-		sent += strings.Count(string(req.Body), `"logRecords"`)
+		sent = append(sent, sentRecords(t, req.Body)...)
 	}
-	if sent == 0 {
-		t.Fatal("the authorised upload sent nothing")
+	if len(sent) != p.Count || upload.Digest(sent) != after.Attachment.Digest {
+		t.Fatalf("the sink got %d records (digest match %v), want exactly the %d authorised",
+			len(sent), upload.Digest(sent) == after.Attachment.Digest, p.Count)
 	}
+}
+
+// onePerPage reads its Uploads' records one per page.
+type onePerPage struct{ feedback.Uploads }
+
+func (o onePerPage) Records(ctx context.Context, p upload.Preview, pg upload.Page) ([]upload.Record, error) {
+	pg.Limit = 1
+	return o.Uploads.Records(ctx, p, pg)
+}
+
+// decodeLines reads an export: one record per line.
+func decodeLines(t *testing.T, b []byte) []upload.Record {
+	t.Helper()
+	var out []upload.Record
+	for _, line := range bytes.Split(bytes.TrimSuffix(b, []byte("\n")), []byte("\n")) {
+		var rec upload.Record
+		if err := json.Unmarshal(line, &rec); err != nil {
+			t.Fatalf("export line %q: %v", line, err)
+		}
+		out = append(out, rec)
+	}
+	return out
+}
+
+// sentRecords reads the records of one OTLP log request the sink got.
+func sentRecords(t *testing.T, body []byte) []upload.Record {
+	t.Helper()
+	var env struct {
+		ResourceLogs []struct {
+			ScopeLogs []struct {
+				LogRecords []struct {
+					Body struct {
+						StringValue string `json:"stringValue"`
+					} `json:"body"`
+				} `json:"logRecords"`
+			} `json:"scopeLogs"`
+		} `json:"resourceLogs"`
+	}
+	if err := json.Unmarshal(body, &env); err != nil {
+		t.Fatalf("request body: %v", err)
+	}
+	var out []upload.Record
+	for _, rl := range env.ResourceLogs {
+		for _, sl := range rl.ScopeLogs {
+			for _, lr := range sl.LogRecords {
+				var rec upload.Record
+				if err := json.Unmarshal([]byte(lr.Body.StringValue), &rec); err != nil {
+					t.Fatalf("record body: %v", err)
+				}
+				out = append(out, rec)
+			}
+		}
+	}
+	return out
 }
