@@ -39,18 +39,14 @@ import (
 
 const bmsFeature = "browser_use_computer_use_and_voice_browser_mcp_swap.feature"
 
-// bmsOuterT is the suite's *testing.T: the stub's build and each scenario's
-// listeners are cleaned up when it ends.
-var bmsOuterT *testing.T
-
 // bmsSession is the session the guard-proxy scenario opens its browser for.
 var bmsSession = agent.Ref{Session: "browser-mcp-swap-e2e", Incarnation: 1}
 
-// bmsStub is the stub-mcp program, built once per suite.
-var (
-	bmsStubOnce sync.Once
-	bmsStub     string
-)
+// bmsStub is the stub-mcp program, built by each run of the suite's test
+// function before suite.Run, on that test's goroutine and into its temp dir:
+// a build failure fails the test directly, and a second run in the same
+// process (e.g. -count=2) rebuilds instead of reusing a removed temp dir.
+var bmsStub string
 
 type bmsState struct {
 	bin  string
@@ -102,10 +98,6 @@ func (s *bmsState) dispose() {
 }
 
 func (s *bmsState) stubBuilt() error {
-	if bmsOuterT == nil {
-		return errors.New("the suite's *testing.T is not set")
-	}
-	bmsStubOnce.Do(func() { bmsStub = stubmcp.Build(bmsOuterT) })
 	if bmsStub == "" {
 		return errors.New("stubmcp.Build returned no program")
 	}
@@ -554,7 +546,7 @@ func InitializeScenario_browser_use_computer_use_and_voice_browser_mcp_swap(ctx 
 }
 
 func TestE2E_browser_use_computer_use_and_voice_browser_mcp_swap(t *testing.T) {
-	bmsOuterT = t
+	bmsStub = stubmcp.Build(t)
 	var err error
 	if bmsKW, err = bmsKeywords(); err != nil {
 		t.Fatalf("read the feature's step keywords: %v", err)
