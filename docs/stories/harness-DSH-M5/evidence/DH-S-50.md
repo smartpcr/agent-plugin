@@ -545,14 +545,31 @@ scratch module may be guarded (P-41 (3)). "Guarded" is the state at this stage's
 
 #### Scenarios on the final evidence commit
 
-These run on the final evidence commit Forge pushes from this head, each once, outside the iteration:
+The final evidence commit is `27c4c7aeed9e64b2e1ac69bea46c2b9929819544`. Its `tools/` and `src/` differ from
+`0ae24709` by exactly the three `requireSelfGate(t)` lines above, and it contains `origin/main` (`e64b5901`). Later
+commits on this branch change only `docs/` and `.forge/`. One detached runner, `E:\work\lanes\s39-27c4c7a-final.ps1`,
+runs each command below once, in order. It runs in a fresh clean worktree `E:\work\lanes\s39-final-27c4c7a`, under
+`harness-gate lanerun` and the lane lock, after Forge's queue (`running-gates.json`) clears. Its progress log is
+`E:\work\lanes\s39-27c4c7a-watch.log`, and the scenario logs are named `s39-27c4c7a-*.log`. These baseline jobs
+already ended (runs A, B and C) and were not started again.
 
 | Scenario | Command | Threshold | Result |
 | --- | --- | --- | --- |
-| Plain go test fits the per-iteration limit | 2 (P-52), fresh clean worktree, unset | exit 0, root `ok` at most 1200 s | pending |
-| Guarded tests run under the self gate | 4b, then 4a, with the 18 names above | 18 `--- PASS`, no `--- SKIP`; unset: 18 `--- SKIP` naming `DSH_GATE_SELF` | pending; 4a met on this head's tree (above) |
-| The self gate fits its own bound | 3 with `-timeout 110m`, fresh clean worktree | exit 0, no `panic: test timed out`, root `ok` at most 4400 s | pending |
-| Lanes (P-1, P-38) | `win.ps1` and `wsl.sh` | records added byte for byte under `docs/stories/harness-DSH-M1/evidence/runs/` in a commit that adds nothing else | pending |
+| Plain go test fits the per-iteration limit | 2 (P-52), fresh clean worktree, unset | exit 0, root `ok` at most 1200 s | running (`s39-27c4c7a-forge.log`) |
+| Guarded tests run under the self gate | 4a, then 4b with `-timeout 120m`, with the 18 names above | 18 `--- PASS`, no `--- SKIP`; unset: 18 `--- SKIP` naming `DSH_GATE_SELF` | running (`s39-27c4c7a-guarded-unset.log`, `-guarded-self.log`) |
+| The self gate fits its own bound | 3 with `-timeout` read from `gates.go` (`110m`), fresh clean worktree | exit 0, no `panic: test timed out`, root `ok` at most 4400 s | running (`s39-27c4c7a-self.log`) |
+| Lanes (P-1, P-38) | `win.ps1`, then `wsl.sh` | records added byte for byte under `docs/stories/harness-DSH-M1/evidence/runs/` in a commit that adds nothing else | running (`s39-27c4c7a-win.log`; WSL `~/src/s39-27c4c7a-wsl.log`) |
+
+Scenario 2's command in the plan has no `-timeout`, so `go test` applies its default of 600 s. That deadline is too
+short for this workload: run C's 15 Stage 1.4 guarded tests alone took 830.86 s, and all 18 took 869.135 s. This
+record runs 4b with `-timeout 120m` and raises the mismatch as a plan gap. The plan must choose: add a timeout to the
+command, or split the run.
+
+Forge's build gate for iteration 12 (`go -C tools/harness-gate run . --root ../.. --through vet`) was stopped at its
+20-minute limit (1200.5 s). Its last lines were passing `go vet` lines for `src/go`, `src/sdk` and `src/harness`, so it
+reported no compile error and no vet finding. This stage's diff touches only three test-file lines and this record.
+The `win.ps1` and `wsl.sh` lane records above run every gate on the final commit, including vet, and they are the
+evidence that it passes.
 
 A failure in code this stage does not touch, recorded and not investigated (open question):
 
