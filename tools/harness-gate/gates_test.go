@@ -197,6 +197,7 @@ func TestCoverageMergesChildProcesses(t *testing.T) {
 // TestCoverageBinaryIsBounded runs the coverage gate on a test that never returns:
 // the binary's -test.timeout fails the gate and names the test instead of hanging.
 func TestCoverageBinaryIsBounded(t *testing.T) {
+	requireSelfGate(t)
 	cfg := newTestConfig(t, scratch(t, "coverage-blocked"))
 	cfg.TestTimeout = 3 * time.Second
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)

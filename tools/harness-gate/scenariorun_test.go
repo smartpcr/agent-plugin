@@ -322,6 +322,7 @@ func TestScenarioGatesS17RecordedLegNeverRan(t *testing.T) {
 // cleanup the way the test kit fails a report row it cannot write, fails the gate:
 // the copilot-cli failure is recorded and never stands in for the parent's.
 func TestScenarioGatesS17ParentFailureWithRecordedLeg(t *testing.T) {
+	requireSelfGate(t)
 	if testing.Short() {
 		t.Skip("runs go test on a scratch module")
 	}
