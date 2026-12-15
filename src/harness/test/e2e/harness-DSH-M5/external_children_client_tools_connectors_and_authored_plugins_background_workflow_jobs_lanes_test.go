@@ -58,8 +58,9 @@ type bwjProof struct {
 	pr, squash, body, block string
 	evidence                string
 	notes                   []string
-	records                 map[string]string // record name -> its bytes
-	latest                  map[string]string // lane -> name of its latest complete run
+	records                 map[string]string        // record name -> its bytes
+	latest                  map[string]string        // lane -> name of its latest complete run
+	diffOf                  func() ([]string, error) // the stage's diff; stageDiff unless a test sets it
 }
 
 // bwjExec runs name in dir within two minutes and returns its combined output.
@@ -268,12 +269,13 @@ func bwjTrailer(rec string, tail []string) (int, error) {
 }
 
 // bwjLatestRuns picks, per lane, the gate record of the latest complete run of
-// commit (P-33's terms): its gate record is sealed and, for wsl, so is the
-// rehearsal record of the same stamp. Each later run it passes over is named in
-// skipped with the reason.
+// commit, latest by the gate record's started: line (P-45 (3)), not by its
+// file name. A run is complete (P-33's terms) when its gate record is sealed
+// and, for wsl, so is the rehearsal record of the same stamp. Each run it
+// passes over as interrupted is named in skipped with the reason.
 func bwjLatestRuns(recs map[string]string, commit string) (latest map[string]string, skipped []string) {
 	latest = map[string]string{}
-	// One lane's names differ only in their stamps, so name order is run order.
+	at := map[string]time.Time{}
 	for _, n := range slices.Sorted(maps.Keys(recs)) {
 		m := bwjFileName.FindStringSubmatch(n)
 		if m == nil || m[4] != "" || !strings.HasPrefix(commit, m[2]) {
@@ -288,13 +290,48 @@ func bwjLatestRuns(recs map[string]string, commit string) (latest map[string]str
 				err = fmt.Errorf("its rehearsal record: %w", rerr)
 			}
 		}
+		var started time.Time
+		if err == nil {
+			started, err = bwjStarted(recs[n])
+		}
 		if err != nil {
 			skipped = append(skipped, fmt.Sprintf("%s: interrupted: %v", n, err))
 			continue
 		}
-		latest[m[1]] = n
+		if prev, ok := at[m[1]]; !ok || !started.Before(prev) {
+			latest[m[1]], at[m[1]] = n, started
+		}
 	}
 	return latest, skipped
+}
+
+// bwjStarted is the started: time of a record's header, before its output.
+func bwjStarted(rec string) (time.Time, error) {
+	for _, l := range m5cnLines(rec) {
+		if l == "--- output ---" {
+			break
+		}
+		if v, ok := strings.CutPrefix(l, "started: "); ok {
+			return time.Parse(time.RFC3339, v)
+		}
+	}
+	return time.Time{}, errors.New("its header has no started: line")
+}
+
+// bwjRehearsalOK checks a wsl run's rehearsal record: sealed, of commit, exit 0.
+// A sealed rehearsal with another exit is complete but failed, so the run fails.
+func bwjRehearsalOK(recs map[string]string, name, commit string) error {
+	reh := strings.TrimSuffix(name, ".txt") + "-rehearse.txt"
+	n, err := bwjTrailer(recs[reh], bwjRehearseTail)
+	switch {
+	case err != nil:
+		return fmt.Errorf("%s: %w", reh, err)
+	case !slices.Contains(m5cnLines(recs[reh]), "commit: "+commit):
+		return fmt.Errorf("%s does not name the final evidence commit %s", reh, commit)
+	case n != 0:
+		return fmt.Errorf("%s has exit %d, want 0", reh, n)
+	}
+	return nil
 }
 
 func (p *bwjProof) readNotes() error {
@@ -369,9 +406,13 @@ func (p *bwjProof) notesHold(ref string) error {
 }
 
 // runsPass checks each lane's latest complete run: it names the final evidence
-// commit on a clean tree and exits 0, or the P-59 block accepts it under P-33 or
-// P-45 and the record bears that out (bwjAccepted).
+// commit on a clean tree, a wsl run's rehearsal passed (bwjRehearsalOK), and it
+// exits 0 or the P-59 block accepts it under P-33 or P-45 and the record bears
+// that out (bwjAccepted).
 func (p *bwjProof) runsPass(exit, tree string) error {
+	if p.diffOf == nil {
+		p.diffOf = p.stageDiff
+	}
 	var diff []string
 	for _, lane := range []string{"win", "wsl"} {
 		name := p.latest[lane]
@@ -382,13 +423,18 @@ func (p *bwjProof) runsPass(exit, tree string) error {
 		if !slices.ContainsFunc(m5cnLines(rec), func(l string) bool { return strings.HasPrefix(l, tree) }) {
 			return fmt.Errorf("%s has no %q line", name, tree)
 		}
+		if lane == "wsl" {
+			if err := bwjRehearsalOK(p.records, name, p.evidence); err != nil {
+				return fmt.Errorf("the rehearsal of %s: %w", name, err)
+			}
+		}
 		if fmt.Sprintf("exit: %d", bwjExit(rec)) == exit {
 			fmt.Printf("    | %s: %s, %s\n", name, exit, tree)
 			continue
 		}
 		if diff == nil {
 			var err error
-			if diff, err = p.stageDiff(); err != nil {
+			if diff, err = p.diffOf(); err != nil {
 				return err
 			}
 		}
@@ -417,25 +463,31 @@ func (p *bwjProof) stageDiff() ([]string, error) {
 var (
 	bwjAcceptLine = regexp.MustCompile(`\baccepted under P-(33|45)\b`)
 	bwjKeepGoing  = regexp.MustCompile(`^harness-gate: --keep-going: ran (\d+) of (\d+) gates, failed 1: test$`)
+	bwjGateHead   = regexp.MustCompile(`^harness-gate: gate (\d+)/(\d+) \S`)
 	bwjPkgFail    = regexp.MustCompile(`^FAIL\t(\S+)\t`)
 	bwjBuildFail  = regexp.MustCompile(`^FAIL\t\S+ \[(build|setup) failed\]`)
 )
+
+// bwjGates is the number of gates P-45 (2) (a) asks an accepted run to have run.
+const bwjGates = 14
 
 // bwjAccepted is nil when the P-59 block accepts gate record name under P-33
 // or P-45 and the record bears it out:
 //   - a line of the block names the record and says "accepted under P-33" or
 //     "accepted under P-45", and not "not accepted";
-//   - only the test gate failed: the last output line is "harness-gate: FAILED at
-//     gate test", and a --keep-going run ran every gate and failed only test
+//   - the run was made with --keep-going (P-45 (5): without it the later gates
+//     never ran) and started all 14 gates, 1/14 to 14/14;
+//   - only the test gate failed: the output ends with "harness-gate: --keep-going:
+//     ran 14 of 14 gates, failed 1: test" and "harness-gate: FAILED at gate test"
 //     (P-33 (2) (i), P-45 (2) (a));
 //   - the test gate has at least one failed package, no build or setup failure
 //     and no package timeout (P-33 (2) (ii), P-45 (2) (c));
 //   - no failed package's directory directly holds a file of diff, its .go files
-//     or its testdata/ (P-33 (2) (iii));
-//   - a wsl run's rehearsal record exited 0.
+//     or its testdata/ (P-33 (2) (iii)).
 //
-// The same-commit reruns P-33 asks for and P-45 (2) (d)'s three passes alone are
-// not in the record; the block's acceptance line stands for them.
+// A wsl run's rehearsal is checked by runsPass for every run. The same-commit
+// reruns P-33 asks for and P-45 (2) (d)'s three passes alone are not in the
+// record; the block's acceptance line stands for them.
 func bwjAccepted(block, name string, recs map[string]string, diff []string) error {
 	if !slices.ContainsFunc(m5cnLines(block), func(l string) bool {
 		return strings.Contains(l, name) && bwjAcceptLine.MatchString(l) && !strings.Contains(strings.ToLower(l), "not accepted")
@@ -447,14 +499,26 @@ func bwjAccepted(block, name string, recs map[string]string, diff []string) erro
 	if len(out) == 0 || out[len(out)-1] != "harness-gate: FAILED at gate test" {
 		return errors.New("its output does not end with \"harness-gate: FAILED at gate test\"; only a test gate failure can be accepted")
 	}
-	if slices.ContainsFunc(m5cnLines(rec), func(l string) bool { return strings.HasPrefix(l, "command: ") && strings.Contains(l, "--keep-going") }) {
-		m := []string(nil)
-		if len(out) > 1 {
-			m = bwjKeepGoing.FindStringSubmatch(out[len(out)-2])
+	if !slices.ContainsFunc(m5cnLines(rec), func(l string) bool {
+		return strings.HasPrefix(l, "command: ") && slices.Contains(strings.Fields(l), "--keep-going")
+	}) {
+		return errors.New("its command has no --keep-going, so its later gates never ran (P-45 (5))")
+	}
+	started := map[int]bool{}
+	for _, l := range out {
+		if m := bwjGateHead.FindStringSubmatch(l); m != nil {
+			i, _ := strconv.Atoi(m[1])
+			if m[2] != strconv.Itoa(bwjGates) || started[i] || i < 1 || i > bwjGates {
+				return fmt.Errorf("its gate line %q is not one of %d gates", l, bwjGates)
+			}
+			started[i] = true
 		}
-		if m == nil || m[1] != m[2] {
-			return errors.New("its --keep-going run did not run every gate with test the only failure")
-		}
+	}
+	if len(started) != bwjGates {
+		return fmt.Errorf("it started %d of %d gates", len(started), bwjGates)
+	}
+	if m := bwjKeepGoing.FindStringSubmatch(out[max(len(out)-2, 0)]); m == nil || m[1] != strconv.Itoa(bwjGates) || m[2] != m[1] {
+		return fmt.Errorf("its --keep-going run did not run all %d gates with test the only failure", bwjGates)
 	}
 	var failed []string
 	for _, l := range m5cnGate(out, "test") {
@@ -476,12 +540,6 @@ func bwjAccepted(block, name string, recs map[string]string, diff []string) erro
 			return path.Dir(f) == dir || strings.HasPrefix(f, dir+"/testdata/")
 		}); i >= 0 {
 			return fmt.Errorf("failed package %s holds %s, which the stage changes", dir, diff[i])
-		}
-	}
-	if strings.HasPrefix(name, "wsl-") {
-		reh := recs[strings.TrimSuffix(name, ".txt")+"-rehearse.txt"]
-		if n, err := bwjTrailer(reh, bwjRehearseTail); err != nil || n != 0 {
-			return fmt.Errorf("its rehearsal record has exit %d (%v), want 0", n, err)
 		}
 	}
 	return nil
@@ -586,23 +644,51 @@ func bwjSealed(body string) string {
 	return body + "sha256: " + hex.EncodeToString(sum[:]) + "\n"
 }
 
-// bwjGateRecord is a sealed gate record of bwjFixtureCommit.
+// bwjGateRecord is a sealed gate record of bwjFixtureCommit started at 10:00.
 func bwjGateRecord(command string, exit int, output ...string) string {
-	return bwjSealed("harness-gate evidence record\ncommit: " + bwjFixtureCommit +
-		"\ntree: clean (git status --porcelain --untracked-files=all is empty)\ncommand: harness-gate --root ../.. " + command +
-		"\n--- output ---\n" + strings.Join(output, "\n") + "\n--- end of output ---\nended: 2026-12-15T00:00:00Z\n" +
+	return bwjGateRecordAt("2026-12-15T10:00:00Z", command, exit, output...)
+}
+
+// bwjGateRecordAt is a sealed gate record of bwjFixtureCommit with the given
+// started: line, or none when started is empty.
+func bwjGateRecordAt(started, command string, exit int, output ...string) string {
+	head := "harness-gate evidence record\ncommit: " + bwjFixtureCommit +
+		"\ntree: clean (git status --porcelain --untracked-files=all is empty)\ncommand: harness-gate --root ../.. " + command + "\n"
+	if started != "" {
+		head += "started: " + started + "\n"
+	}
+	return bwjSealed(head + "--- output ---\n" + strings.Join(output, "\n") + "\n--- end of output ---\nended: 2026-12-15T20:00:00Z\n" +
 		fmt.Sprintf("exit: %d\n", exit))
 }
 
-func bwjRehearsal(exit int) string {
-	return bwjSealed(fmt.Sprintf("rehearse: 6 binaries, nothing published\nexit: %d\nended: 2026-12-15T00:00:00Z\n", exit))
+// bwjRehearsal is a sealed wsl.sh rehearsal record of commit.
+func bwjRehearsal(commit string, exit int) string {
+	return bwjSealed(fmt.Sprintf("harness-gate rehearse record\ncommit: %s\nstarted: 2026-12-15T09:59:00Z\nrehearse: 6 binaries, nothing published\nexit: %d\nended: 2026-12-15T10:00:00Z\n", commit, exit))
 }
 
-// A run counts only when its records are sealed: an unsealed record, an exit
-// line inside the output, a broken seal and a wsl run without its sealed
-// rehearsal are interrupted, and the latest complete run is picked past them.
-func TestBWJLatestRunIsTheLatestSealedRun(t *testing.T) {
-	ok := bwjGateRecord("--evidence x", 0, "harness-gate: PASSED all 14 gates")
+// bwjGatesRun is the output of a run that started gates 1/total to n/total of
+// the gate's 14, all passing but test, whose output is test.
+func bwjGatesRun(n, total int, test ...string) []string {
+	names := []string{"gofmt", "vet", "staticcheck", "modules", "test", "coverage", "trace", "scenario-index", "policy-text", "budget", "harness-replay", "cross-compile", "vulncheck", "self"}
+	var out []string
+	for i, g := range names[:n] {
+		out = append(out, fmt.Sprintf("harness-gate: gate %d/%d %s -- the %s gate", i+1, total, g, g))
+		if g == "test" {
+			out = append(append(out, test...), "FAIL", "harness-gate: FAIL test (1m0s)")
+			continue
+		}
+		out = append(out, fmt.Sprintf("harness-gate: PASS %s (1s)", g))
+	}
+	return out
+}
+
+// A run counts only when its records are sealed and its gate record says when
+// it started: an unsealed record, an exit line inside the output, a broken
+// seal, a record without started: and a wsl run without its sealed rehearsal
+// are interrupted. The latest complete run is the one started last, whatever
+// its file name says.
+func TestBWJLatestRunIsTheLatestStartedSealedRun(t *testing.T) {
+	ok := bwjGateRecordAt("2026-12-15T11:00:00Z", "--evidence x", 0, "harness-gate: PASSED all 14 gates")
 	unsealed := strings.TrimSuffix(ok, ok[strings.LastIndex(ok, "sha256: "):])
 	embedded := bwjSealed("harness-gate evidence record\ncommit: " + bwjFixtureCommit + "\n--- output ---\nexit: 0\n")
 	tampered := strings.Replace(ok, "PASSED all 14", "PASSED all 13", 1)
@@ -611,71 +697,121 @@ func TestBWJLatestRunIsTheLatestSealedRun(t *testing.T) {
 			t.Errorf("%s record: exit %d, %v; want an interrupted record", name, n, err)
 		}
 	}
+	rehearsal := bwjRehearsal(bwjFixtureCommit, 0)
 	recs := map[string]string{
-		"win-1a2b3c4-20261215T1000Z.txt":          bwjGateRecord("--evidence x", 1, "harness-gate: FAILED at gate test"),
-		"win-1a2b3c4-20261215T1100Z.txt":          ok,
-		"win-1a2b3c4-20261215T1200Z.txt":          unsealed,
-		"win-1a2b3c4-20261215T1300Z.txt":          embedded,
-		"win-1a2b3c4-20261215T1400Z.txt":          tampered,
-		"win-9999999-20261215T1500Z.txt":          ok,
-		"wsl-1a2b3c4-20261215T1000Z.txt":          ok,
-		"wsl-1a2b3c4-20261215T1000Z-rehearse.txt": bwjRehearsal(0),
+		// Named first but started last: the latest win run.
+		"win-1a2b3c4-20261215T0800Z.txt": bwjGateRecordAt("2026-12-15T16:00:00Z", "--evidence x", 1, "harness-gate: FAILED at gate test"),
+		"win-1a2b3c4-20261215T1000Z.txt": bwjGateRecordAt("2026-12-15T10:00:00Z", "--evidence x", 1, "harness-gate: FAILED at gate test"),
+		"win-1a2b3c4-20261215T1100Z.txt": ok,
+		"win-1a2b3c4-20261215T1200Z.txt": unsealed,
+		"win-1a2b3c4-20261215T1300Z.txt": embedded,
+		"win-1a2b3c4-20261215T1400Z.txt": tampered,
+		"win-1a2b3c4-20261215T1600Z.txt": bwjGateRecordAt("", "--evidence x", 0, "harness-gate: PASSED all 14 gates"),
+		"win-9999999-20261215T1700Z.txt": bwjGateRecordAt("2026-12-15T17:00:00Z", "--evidence x", 0),
+		// Named last but started first: not the latest wsl run.
+		"wsl-1a2b3c4-20261215T1000Z.txt":          bwjGateRecordAt("2026-12-15T12:00:00Z", "--evidence x", 0),
+		"wsl-1a2b3c4-20261215T1000Z-rehearse.txt": rehearsal,
 		"wsl-1a2b3c4-20261215T1100Z.txt":          ok,
 		"wsl-1a2b3c4-20261215T1200Z.txt":          ok,
-		"wsl-1a2b3c4-20261215T1200Z-rehearse.txt": strings.TrimSuffix(bwjRehearsal(0), "\n"),
+		"wsl-1a2b3c4-20261215T1200Z-rehearse.txt": strings.TrimSuffix(rehearsal, "\n"),
+		"wsl-1a2b3c4-20261215T1300Z.txt":          bwjGateRecordAt("2026-12-15T09:00:00Z", "--evidence x", 0),
+		"wsl-1a2b3c4-20261215T1300Z-rehearse.txt": rehearsal,
 	}
 	latest, skipped := bwjLatestRuns(recs, bwjFixtureCommit)
-	if latest["win"] != "win-1a2b3c4-20261215T1100Z.txt" || latest["wsl"] != "wsl-1a2b3c4-20261215T1000Z.txt" {
+	if latest["win"] != "win-1a2b3c4-20261215T0800Z.txt" || latest["wsl"] != "wsl-1a2b3c4-20261215T1000Z.txt" {
 		t.Errorf("latest %v", latest)
 	}
-	if len(skipped) != 5 {
-		t.Errorf("skipped %d runs, want 5 interrupted: %v", len(skipped), skipped)
+	if len(skipped) != 6 || !slices.ContainsFunc(skipped, func(s string) bool {
+		return strings.Contains(s, "T1600Z.txt: interrupted: its header has no started: line")
+	}) {
+		t.Errorf("skipped %d runs, want 6 interrupted, one without started: %v", len(skipped), skipped)
 	}
 }
 
 // Naming a record with P-33 or P-45 is not acceptance: the block must say it
-// is accepted, and the record must show only a test gate failure outside the
-// diff, with no build failure or timeout and, for wsl, a passing rehearsal.
+// is accepted, and the record must be a --keep-going run of all 14 gates in
+// which only the test gate failed, outside the diff, with no build failure or
+// timeout.
 func TestBWJAcceptanceNeedsTheRecordToBearItOut(t *testing.T) {
 	const win, wsl = "win-1a2b3c4-20261215T1000Z.txt", "wsl-1a2b3c4-20261215T1000Z.txt"
-	testGate := func(lines ...string) []string {
-		return append(append([]string{"harness-gate: gate 5/14 test"}, lines...), "FAIL", "harness-gate: FAIL test (1m0s)")
+	testGate := func(extra ...string) []string {
+		return append([]string{"--- FAIL: TestShowsTheFile (1.00s)", "FAIL", "FAIL\tgithub.com/smartpcr/agent-plugin/src/harness/internal/ui/preview\t5.1s"}, extra...)
+	}
+	ending := func(n int, failed string) []string {
+		return []string{fmt.Sprintf("harness-gate: --keep-going: ran %d of %d gates, failed %s", n, n, failed), "harness-gate: FAILED at gate test"}
 	}
 	failedTest := func(extra ...string) []string {
-		out := testGate(append([]string{"--- FAIL: TestShowsTheFile (1.00s)", "FAIL", "FAIL\tgithub.com/smartpcr/agent-plugin/src/harness/internal/ui/preview\t5.1s"}, extra...)...)
-		return append(out, "harness-gate: --keep-going: ran 14 of 14 gates, failed 1: test", "harness-gate: FAILED at gate test")
+		return append(bwjGatesRun(14, 14, testGate(extra...)...), ending(14, "1: test")...)
 	}
 	accepted := "## Stage 5.8 lane proof (P-59)\n- `" + win + "`: exit 1, accepted under P-45 (TestShowsTheFile passed 3 of 3 alone)\n- `" + wsl + "`: exit 1, accepted under P-33"
 	good := bwjGateRecord("--keep-going --evidence x", 1, failedTest()...)
 	for _, c := range []struct {
-		name, block, rec, rehearsal string
-		diff                        []string
-		want                        string
+		name, block, rec, lane string
+		diff                   []string
+		want                   string
 	}{
-		{"accepted", accepted, good, "", []string{"docs/stories/harness-DSH-M5/evidence/DH-S-52.md"}, ""},
-		{"wsl accepted", accepted, good, bwjRehearsal(0), nil, ""},
-		{"named with P-45, not accepted", "## Stage 5.8 lane proof (P-59)\n- `" + win + "`: exit 1, see P-45", good, "", nil, "names"},
-		{"not accepted under P-33", "## Stage 5.8 lane proof (P-59)\n- `" + win + "`: exit 1, not accepted under P-33", good, "", nil, "names"},
-		{"another record accepted", accepted, good, "", nil, "names"},
-		{"failed at coverage", accepted, bwjGateRecord("--keep-going --evidence x", 1, "harness-gate: --keep-going: ran 14 of 14 gates, failed 1: coverage", "harness-gate: FAILED at gate coverage"), "", nil, "only a test gate"},
-		{"two gates failed", accepted, bwjGateRecord("--keep-going --evidence x", 1, append(failedTest()[:len(failedTest())-2], "harness-gate: --keep-going: ran 14 of 14 gates, failed 2: test budget", "harness-gate: FAILED at gate test")...), "", nil, "every gate"},
-		{"build failed", accepted, bwjGateRecord("--keep-going --evidence x", 1, failedTest("FAIL\tgithub.com/smartpcr/agent-plugin/src/harness/internal/x [build failed]")...), "", nil, "build or setup"},
-		{"timeout", accepted, bwjGateRecord("--keep-going --evidence x", 1, failedTest("panic: test timed out after 30m0s")...), "", nil, "timeout"},
-		{"failed package in the diff", accepted, good, "", []string{"src/harness/internal/ui/preview/preview.go"}, "which the stage changes"},
-		{"failed package testdata in the diff", accepted, good, "", []string{"src/harness/internal/ui/preview/testdata/a.golden"}, "which the stage changes"},
-		{"wsl rehearsal failed", accepted, good, bwjRehearsal(1), nil, "rehearsal"},
+		{"accepted", accepted, good, "win", []string{"docs/stories/harness-DSH-M5/evidence/DH-S-52.md"}, ""},
+		{"wsl accepted", accepted, good, "wsl", nil, ""},
+		{"named with P-45, not accepted", "## Stage 5.8 lane proof (P-59)\n- `" + win + "`: exit 1, see P-45", good, "win", nil, "names"},
+		{"not accepted under P-33", "## Stage 5.8 lane proof (P-59)\n- `" + win + "`: exit 1, not accepted under P-33", good, "win", nil, "names"},
+		{"another record accepted", accepted, good, "other", nil, "names"},
+		{"failed at coverage", accepted, bwjGateRecord("--keep-going --evidence x", 1, "harness-gate: --keep-going: ran 14 of 14 gates, failed 1: coverage", "harness-gate: FAILED at gate coverage"), "win", nil, "only a test gate"},
+		{"no --keep-going", accepted, bwjGateRecord("--evidence x", 1, failedTest()...), "win", nil, "no --keep-going"},
+		{"--keep-going only in the output", accepted, bwjGateRecord("--evidence x", 1, append([]string{"--keep-going"}, failedTest()...)...), "win", nil, "no --keep-going"},
+		{"5 of 5 gates", accepted, bwjGateRecord("--keep-going --evidence x", 1, append(bwjGatesRun(5, 5, testGate()...), ending(5, "1: test")...)...), "win", nil, "not one of 14 gates"},
+		{"5 of 14 gates started", accepted, bwjGateRecord("--keep-going --evidence x", 1, append(bwjGatesRun(5, 14, testGate()...), ending(14, "1: test")...)...), "win", nil, "started 5 of 14 gates"},
+		{"summary of 5 of 5", accepted, bwjGateRecord("--keep-going --evidence x", 1, append(bwjGatesRun(14, 14, testGate()...), ending(5, "1: test")...)...), "win", nil, "run all 14 gates"},
+		{"two gates failed", accepted, bwjGateRecord("--keep-going --evidence x", 1, append(bwjGatesRun(14, 14, testGate()...), ending(14, "2: test budget")...)...), "win", nil, "run all 14 gates"},
+		{"build failed", accepted, bwjGateRecord("--keep-going --evidence x", 1, failedTest("FAIL\tgithub.com/smartpcr/agent-plugin/src/harness/internal/x [build failed]")...), "win", nil, "build or setup"},
+		{"timeout", accepted, bwjGateRecord("--keep-going --evidence x", 1, failedTest("panic: test timed out after 30m0s")...), "win", nil, "timeout"},
+		{"failed package in the diff", accepted, good, "win", []string{"src/harness/internal/ui/preview/preview.go"}, "which the stage changes"},
+		{"failed package testdata in the diff", accepted, good, "win", []string{"src/harness/internal/ui/preview/testdata/a.golden"}, "which the stage changes"},
 	} {
-		name := win
-		if c.rehearsal != "" {
-			name = wsl
-		}
-		if c.name == "another record accepted" {
-			name = "win-1a2b3c4-20261215T1100Z.txt"
-		}
-		recs := map[string]string{name: c.rec, strings.TrimSuffix(name, ".txt") + "-rehearse.txt": c.rehearsal}
-		err := bwjAccepted(c.block, name, recs, c.diff)
+		name := map[string]string{"win": win, "wsl": wsl, "other": "win-1a2b3c4-20261215T1100Z.txt"}[c.lane]
+		err := bwjAccepted(c.block, name, map[string]string{name: c.rec}, c.diff)
 		if c.want == "" && err != nil || c.want != "" && (err == nil || !strings.Contains(err.Error(), c.want)) {
 			t.Errorf("%s: %v, want %q", c.name, err, c.want)
+		}
+	}
+}
+
+// runsPass holds every wsl run to its rehearsal, on the exit 0 path and the
+// accepted one: a sealed rehearsal that exited 1, one of another commit and an
+// unsealed one each fail the step, and the stage's diff is read only for an
+// accepted run.
+func TestBWJRunsPassNeedsTheRehearsalOfTheEvidenceCommitToPass(t *testing.T) {
+	const win, wsl = "win-1a2b3c4-20261215T1000Z.txt", "wsl-1a2b3c4-20261215T1000Z.txt"
+	const reh = "wsl-1a2b3c4-20261215T1000Z-rehearse.txt"
+	passed := bwjGateRecord("--keep-going --evidence x", 0, "harness-gate: PASSED all 14 gates")
+	failed := bwjGateRecord("--keep-going --evidence x", 1, append(bwjGatesRun(14, 14,
+		"--- FAIL: TestShowsTheFile (1.00s)", "FAIL", "FAIL\tgithub.com/smartpcr/agent-plugin/src/harness/internal/ui/preview\t5.1s"),
+		"harness-gate: --keep-going: ran 14 of 14 gates, failed 1: test", "harness-gate: FAILED at gate test")...)
+	block := "## Stage 5.8 lane proof (P-59)\n- `" + wsl + "`: exit 1, accepted under P-45"
+	for _, c := range []struct {
+		name, wsl, rehearsal string
+		diffRead             bool
+		want                 string
+	}{
+		{"passed", passed, bwjRehearsal(bwjFixtureCommit, 0), false, ""},
+		{"accepted", failed, bwjRehearsal(bwjFixtureCommit, 0), true, ""},
+		{"passed, rehearsal exit 1", passed, bwjRehearsal(bwjFixtureCommit, 1), false, "has exit 1, want 0"},
+		{"accepted, rehearsal exit 1", failed, bwjRehearsal(bwjFixtureCommit, 1), false, "has exit 1, want 0"},
+		{"rehearsal of another commit", passed, bwjRehearsal("9999999999999999999999999999999999999999", 0), false, "does not name the final evidence commit"},
+		{"rehearsal unsealed", passed, strings.TrimSuffix(bwjRehearsal(bwjFixtureCommit, 0), "\n"), false, "rehearse.txt"},
+	} {
+		read := false
+		p := &bwjProof{
+			pr: "999", evidence: bwjFixtureCommit, block: block,
+			records: map[string]string{win: passed, wsl: c.wsl, reh: c.rehearsal},
+			latest:  map[string]string{"win": win, "wsl": wsl},
+			diffOf:  func() ([]string, error) { read = true; return nil, nil },
+		}
+		err := p.runsPass("exit: 0", "tree: clean")
+		if c.want == "" && err != nil || c.want != "" && (err == nil || !strings.Contains(err.Error(), c.want)) {
+			t.Errorf("%s: %v, want %q", c.name, err, c.want)
+		}
+		if read != c.diffRead {
+			t.Errorf("%s: diff read %v, want %v", c.name, read, c.diffRead)
 		}
 	}
 }
