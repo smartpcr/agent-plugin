@@ -357,6 +357,62 @@ func otgDiffLines(diff string) (added, removed []string) {
 	return added, removed
 }
 
+// otgFileLines is one file's changed lines in a diff.
+type otgFileLines struct{ added, removed []string }
+
+// otgDiffByFile splits a diff's changed lines by the file they change, keyed
+// by the diff --git header's b/ path. Only lines inside a hunk count, so an
+// added line that starts with "++" is not taken for a header.
+func otgDiffByFile(diff string) map[string]*otgFileLines {
+	files := map[string]*otgFileLines{}
+	var cur *otgFileLines
+	inHunk := false
+	for _, l := range strings.Split(strings.ReplaceAll(diff, "\r\n", "\n"), "\n") {
+		switch {
+		case strings.HasPrefix(l, "diff --git "):
+			name := l
+			if i := strings.LastIndex(l, " b/"); i >= 0 {
+				name = l[i+3:]
+			}
+			if cur = files[name]; cur == nil {
+				cur = &otgFileLines{}
+				files[name] = cur
+			}
+			inHunk = false
+		case strings.HasPrefix(l, "@@"):
+			inHunk = cur != nil
+		case !inHunk:
+		case strings.HasPrefix(l, "+"):
+			cur.added = append(cur.added, l[1:])
+		case strings.HasPrefix(l, "-"):
+			cur.removed = append(cur.removed, l[1:])
+		}
+	}
+	return files
+}
+
+// otgExtra is the trimmed lines of got that match re and are not matched,
+// one for one, by a line of had.
+func otgExtra(got, had []string, re *regexp.Regexp) []string {
+	left := map[string]int{}
+	for _, l := range had {
+		left[strings.TrimSpace(l)]++
+	}
+	var extra []string
+	for _, l := range got {
+		t := strings.TrimSpace(l)
+		if !re.MatchString(t) {
+			continue
+		}
+		if left[t] > 0 {
+			left[t]--
+			continue
+		}
+		extra = append(extra, t)
+	}
+	return extra
+}
+
 // The bounds of a failed go command's report. otgCheck's error holds at most
 // otgFailMax failure lines, at most otgPerOwner of them under any one failed
 // test, panic or build error, then otgTailMax lines of the output's tail; the
@@ -949,21 +1005,32 @@ func (st *otgState) githubAdds() error {
 	if err != nil {
 		return err
 	}
-	opAdded, _ := otgDiffLines(op)
-	had := map[string]bool{}
-	for _, l := range opAdded {
-		had[strings.TrimSpace(l)] = true
-	}
-	added, _ := otgDiffLines(st.gh)
-	risky := regexp.MustCompile(`secrets\.|pull_request_target|permissions|:\s*write\b`)
+	// An added line widens access when it names a secret, the
+	// pull_request_target trigger, a permissions block or a write scope. A
+	// removed line widens it when it drops a permissions block or a read or
+	// none scope, since the job then gets the token's default scope. Each file
+	// is held to what 52cbb5cc changes in that same file, line for line, so a
+	// line 52cbb5cc adds to one workflow does not admit it to another.
+	addRisk := regexp.MustCompile(`secrets\.|pull_request_target|permissions|:\s*write\b`)
+	rmRisk := regexp.MustCompile(`permissions|:\s*(read|none)\b`)
+	opFiles := otgDiffByFile(op)
+	stFiles := otgDiffByFile(st.gh)
 	var bad []string
-	for _, l := range added {
-		if risky.MatchString(l) && !had[strings.TrimSpace(l)] {
-			bad = append(bad, strings.TrimSpace(l))
+	for _, name := range slices.Sorted(maps.Keys(stFiles)) {
+		got := stFiles[name]
+		had := opFiles[name]
+		if had == nil {
+			had = &otgFileLines{}
+		}
+		for _, l := range otgExtra(got.added, had.added, addRisk) {
+			bad = append(bad, fmt.Sprintf("%s adds %q", name, l))
+		}
+		for _, l := range otgExtra(got.removed, had.removed, rmRisk) {
+			bad = append(bad, fmt.Sprintf("%s removes %q", name, l))
 		}
 	}
 	if len(bad) != 0 {
-		return fmt.Errorf("the .github diff adds %q, which %s does not", bad, otgOp)
+		return fmt.Errorf("the .github diff widens access where %s does not: %s", otgOp, strings.Join(bad, "; "))
 	}
 	if strings.Contains(st.gh, "permissions") {
 		fmt.Printf("    the .github diff's permissions lines are all %s's\n", otgOp)
