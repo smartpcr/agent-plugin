@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -290,6 +291,201 @@ func TestInstalledPluginRunsInTheShippedProfile(t *testing.T) {
 	}
 	if _, err := manifest.Digest(src); err != nil {
 		t.Fatalf("the operator's directory: %v", err)
+	}
+	app.Stop(launch.Completed, output.OK)
+	if status := <-done; status != output.OK {
+		t.Errorf("web stopped with %d:\n%s", status, stderr.String())
+	}
+}
+
+// askCounter counts every approval delivered to it and denies it.
+type askCounter struct {
+	reg  human.Registry
+	asks *atomic.Int32
+}
+
+func (a askCounter) Deliver(_ context.Context, it human.Item) error {
+	a.asks.Add(1)
+	go func() {
+		_ = a.reg.Answer(context.Background(), human.Actor{Channel: "x.owner", Name: "owner"}, it.ID, human.Answer{Outcome: human.OutcomeDenied})
+	}()
+	return nil
+}
+func (askCounter) Withdraw(human.ID, human.Reason) {}
+
+// M5-TC-19, P-29, DH-D-EXT-7 (C194): on a fresh home on the base-stacked web
+// profile with the stub plugin installed and running, the owner's writable
+// layer merges modelAuthored: off into plugins:plugin.host. The running host
+// takes the update in place -- the installed stub keeps its process id -- and a
+// plugin_manager attach for a session bound to the owner's answerer then fails
+// plugin/model-authored-off before any consent or copy (the check precedes the
+// agent lookup, so the session needs no live agent): the answerer was asked
+// nothing, <home>/plugins/attached holds nothing, and the session log has no
+// plugin-host/attached.
+func TestModelAuthoredOffRefusesAttachBeforeConsent(t *testing.T) {
+	var def profile.Definition
+	for _, d := range profile.Definitions() {
+		if d.Name == profile.Web {
+			def = d
+		}
+	}
+	def.Reload = 20 * time.Millisecond
+	homeDir := shortHome(t)
+	if err := home.Ensure(home.New(homeDir)); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	src, scratch := stubSource(t), stubSource(t)
+
+	type found struct {
+		pluginProbe
+		sessions session.Service
+		who      agent.Ref
+	}
+	got := make(chan found, 1)
+	var asks atomic.Int32
+	probe := catalog.Item{Name: "x.attach-probe", Component: cordis.Define("x.attach-probe", func(c *cordis.Context, _ cordis.None) error {
+		ts, err := tools.Key.Get(c)
+		if err != nil {
+			return err
+		}
+		ps, err := plugin.Key.Get(c)
+		if err != nil {
+			return err
+		}
+		sessions, err := session.Key.Get(c)
+		if err != nil {
+			return err
+		}
+		reg, err := human.Key.Get(c)
+		if err != nil {
+			return err
+		}
+		s, err := sessions.Create(context.Background(), c, session.CreateOptions{})
+		if err != nil {
+			return err
+		}
+		who := agent.Ref{Session: s.ID(), Incarnation: 1}
+		if _, err := reg.RegisterAnswerer(c, "x.owner", askCounter{reg, &asks}); err != nil {
+			return err
+		}
+		if _, err := reg.Bind(c, who, human.Binding{Channel: "x.owner"}); err != nil {
+			return err
+		}
+		select {
+		case got <- found{pluginProbe{tools: ts, plugins: ps}, sessions, who}:
+		default:
+		}
+		return nil
+	}, cordis.WithInject(tools.Key.Name(), plugin.Key.Name(), session.Key.Name(), human.Key.Name()))}
+	seam := catalog.Item{Name: "x.trusted-sandbox", Component: cordis.Define("x.trusted-sandbox", func(c *cordis.Context, _ cordis.None) error {
+		_, err := sandbox.ServiceKey.Provide(c, sandbox.Service(trustedSeam{}))
+		return err
+	})}
+	cat, err := catalog.Build(append(builtin.Sets(), []catalog.Item{fakeRouteItem(t), probe, seam})...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts := Options{
+		Request: launch.Request{Args: []string{"dsh", def.Name}, Cwd: filepath.Dir(homeDir), Home: homeDir, Profile: def.Name},
+		Profile: def, Catalog: cat,
+	}
+	m, err := PluginManager(ctx, opts, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = m.Close(ctx) })
+	rep, err := m.Inspect(ctx, src)
+	if err != nil || !rep.OK() {
+		t.Fatalf("inspect: %v %v", err, rep.Err())
+	}
+	if _, err := m.Add(ctx, src, rep.Digest, []plugin.Capability{{Name: plugin.CapToolsOffer}}, plugins.AddOptions{AcceptUnenforced: true}); err != nil {
+		t.Fatal(err)
+	}
+
+	overlay := filepath.Join(filepath.Dir(homeDir), "route.yml")
+	temphome.Write(t, overlay, routeOverlay(def.Name)+"- id: plugins\n  insert:\n    - id: probe\n      name: x.attach-probe\n"+
+		"- id: sandbox.local\n  remove: true\n- insert:\n    - id: trusted-sandbox\n      name: x.trusted-sandbox\n")
+	opts.Request.Overlays = []string{overlay}
+	var tree []loader.EntryOptions
+	app := launch.NewApp()
+	var stderr testkit.Buffer
+	opts.Steps, opts.App, opts.Stderr = composedSteps{tree: &tree}, app, &stderr
+	done := runJoined(t, app, func() int { return Process(ctx, opts) })
+	select {
+	case <-app.Ready():
+	case status := <-done:
+		t.Fatalf("web ended with %d before ready:\n%s", status, stderr.String())
+	case <-time.After(60 * time.Second):
+		t.Fatalf("web never reached ready:\n%s", stderr.String())
+	}
+	var p found
+	select {
+	case p = <-got:
+	case <-time.After(10 * time.Second):
+		t.Fatalf("no probe in the plugins group; entries %v:\n%s", entryIDs(tree), stderr.String())
+	}
+	mgr, ok := p.plugins.(interface{ ModelAuthored() string })
+	if !ok {
+		t.Fatalf("plugin.Service %T reports no modelAuthored", p.plugins)
+	}
+	if v := mgr.ModelAuthored(); v != host.ModelAuthoredAsk {
+		t.Fatalf("modelAuthored %q before the merge, want ask", v)
+	}
+	var pid int
+	waitFor(t, "the installed stub running", &stderr, func() bool {
+		ds := p.plugins.Plugins()
+		if len(ds) == 1 && ds[0].Status.State == plugin.StateRunning && ds[0].Pid != 0 {
+			pid = ds[0].Pid
+		}
+		return pid != 0
+	})
+
+	layer := profile.LayerPath(homeDir, def.Name)
+	held, err := os.ReadFile(layer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	temphome.Write(t, layer, string(held)+"- id: "+plugins.Group+loader.Separator+plugins.HostID+"\n  merge:\n    modelAuthored: off\n")
+	waitFor(t, "plugin.host taking modelAuthored: off", &stderr, func() bool { return mgr.ModelAuthored() == host.ModelAuthoredOff })
+
+	v, err := p.tools.Resolve(ctx, tools.Target{Agent: p.who})
+	if err != nil {
+		t.Fatal(err)
+	}
+	args, _ := json.Marshal(map[string]string{"action": "attach", "dir": scratch})
+	callCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	res, err := p.tools.ExecuteBatch(callCtx, tools.Batch{View: v, Log: discard{}, Origin: tools.OriginUser,
+		Calls: []tools.CallRequest{{ID: "c1", Name: pluginstool.ToolName, Arguments: string(args)}}})
+	cancel()
+	v.Release()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := res.Results[0]; !r.IsError || !strings.Contains(r.Text, plugin.ReasonModelAuthoredOff) {
+		t.Fatalf("attach with modelAuthored: off: %+v, want %s", r, plugin.ReasonModelAuthoredOff)
+	}
+	if n := asks.Load(); n != 0 {
+		t.Fatalf("the owner was asked %d times, want none", n)
+	}
+	if es, err := os.ReadDir(filepath.Join(homeDir, "plugins", "attached")); err == nil && len(es) > 0 {
+		t.Fatalf("<home>/plugins/attached holds %d entries, want none", len(es))
+	} else if err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	log, ok := p.sessions.Get(p.who.Session)
+	if !ok {
+		t.Fatalf("session %s is gone", p.who.Session)
+	}
+	evs, err := log.Read(ctx, 0, 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slices.ContainsFunc(evs, func(e event.Event) bool { return e.Type() == host.AttachedType.Name() }) {
+		t.Fatal("the session log has plugin-host/attached")
+	}
+	if ds := p.plugins.Plugins(); len(ds) != 1 || ds[0].Pid != pid || ds[0].Status.State != plugin.StateRunning {
+		t.Fatalf("the installed stub after the merge: %+v, want still running as pid %d", ds, pid)
 	}
 	app.Stop(launch.Completed, output.OK)
 	if status := <-done; status != output.OK {

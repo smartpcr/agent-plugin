@@ -23,6 +23,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/secret"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm"
@@ -82,6 +83,9 @@ type Config struct {
 	// MaxImages bounds a request's image count; zero is
 	// anthropic.DefaultMaxImages.
 	MaxImages int
+	// Contributions are the request contributions merged into each request
+	// after serialisation (transport.ContributionsKey); nil adds none.
+	Contributions *transport.Contributions
 }
 
 // CredentialKind is the kind of the one credential the route sends, its API
@@ -221,9 +225,9 @@ type call struct {
 // origin.
 func (c *call) Credential() (vocab.Credential, bool) { return c.cfg.credential(context.Background()) }
 
-// Attempt encodes req, resolves the key, posts and decodes the stream. Every
-// failure text passes through the store's mask, so the key never reaches a
-// settlement or a log.
+// Attempt encodes req, merges the request contributions, resolves the key,
+// posts and decodes the stream. Every failure text passes through the store's
+// mask, so the key never reaches a settlement or a log.
 func (c *call) Attempt(ctx context.Context, req session.Request) iter.Seq2[vocab.Chunk, error] {
 	return func(yield func(vocab.Chunk, error) bool) {
 		mask := c.cfg.Secrets.MaskString
@@ -246,18 +250,12 @@ func (c *call) Attempt(ctx context.Context, req session.Request) iter.Seq2[vocab
 			yield(nil, transport.Fail(code, "deepseek: %s", mask(err.Error())))
 			return
 		}
-		resp, err := c.cfg.Transport.Post(ctx, transport.Request{
-			URL: Endpoint(c.cfg.BaseURL), Header: h, Body: enc.Body, Classify: Classify(mask),
-		})
+		resp, err := c.post(ctx, req, enc.Body, h, mask)
 		if err != nil {
 			yield(nil, masked(err, mask))
 			return
 		}
 		defer resp.Body.Close()
-		if inBand(resp.Header) {
-			yield(nil, c.inBandFailure(ctx, resp, mask))
-			return
-		}
 		for ch, err := range anthropic.Decode(resp.Body, anthropic.ErrorClassifier(Classify(mask))) {
 			if err != nil {
 				var f *vocab.Failure
@@ -280,6 +278,76 @@ func (c *call) Attempt(ctx context.Context, req session.Request) iter.Seq2[vocab
 			}
 		}
 	}
+}
+
+// post sends body with the request contributions merged in, under their
+// consent: a field whose permit is withdrawn before the request is sent is
+// dropped, and one withdrawn while it is in flight, before the response
+// begins, cuts the request, which is sent again without it; neither is
+// settled. A 2xx event stream settles them accepted, even when consent ends
+// after the response began: the field has reached the vendor, and the stream
+// is kept rather than paid for twice. When the vendor refuses a request that
+// carried contributions as invalid or too large, in-band or by status, they
+// are settled rejected and the body is sent once more without them, inside
+// the same attempt, on the same route and credential. Their consent is
+// released on every exit.
+func (c *call) post(ctx context.Context, req session.Request, body []byte, h http.Header, mask func(string) string) (*transport.Response, error) {
+	to := Endpoint(c.cfg.BaseURL)
+	p, err := c.cfg.Contributions.Prepare(ctx, body, transport.Meta{Session: req.Meta().Session, Route: RouteID, Model: c.model, URL: to})
+	if err != nil {
+		return nil, err
+	}
+	defer p.Release()
+	if !p.Contributed() || p.Withdrawn() {
+		return c.send(ctx, to, body, h, mask)
+	}
+	bctx, sent, done := p.Bind(ctx)
+	resp, err := c.send(bctx, to, p.Body, h, mask)
+	held := sent()
+	if err == nil {
+		resp.Body = &doneBody{ReadCloser: resp.Body, done: done}
+		p.Settle(true)
+		return resp, nil
+	}
+	done()
+	if !held {
+		if ctx.Err() != nil {
+			return nil, context.Cause(ctx)
+		}
+		return c.send(ctx, to, body, h, mask)
+	}
+	if !transport.Replaceable(err) {
+		return nil, err
+	}
+	p.Settle(false)
+	return c.send(ctx, to, body, h, mask)
+}
+
+// send posts b to to. An in-band refusal, a 2xx JSON reply instead of the
+// event stream, is read, classified and returned as the failure.
+func (c *call) send(ctx context.Context, to string, b []byte, h http.Header, mask func(string) string) (*transport.Response, error) {
+	resp, err := c.cfg.Transport.Post(ctx, transport.Request{URL: to, Header: h, Body: b, Classify: Classify(mask)})
+	if err != nil {
+		return nil, err
+	}
+	if inBand(resp.Header) {
+		defer resp.Body.Close()
+		return nil, c.inBandFailure(ctx, resp, mask)
+	}
+	return resp, nil
+}
+
+// doneBody ends the request's bound context when the body is closed.
+type doneBody struct {
+	io.ReadCloser
+	once sync.Once
+	done func()
+}
+
+func (b *doneBody) Close() error {
+	err := b.ReadCloser.Close()
+	b.once.Do(b.done)
+	return err
 }
 
 // inBand reports a 2xx reply that is JSON rather than the requested event

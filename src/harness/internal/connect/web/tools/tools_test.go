@@ -153,3 +153,18 @@ func TestWebFetchReducesHTML(t *testing.T) {
 		}
 	}
 }
+
+// TestRenderSearchLabelsUnsourcedAnswers: an answer with no structured source is
+// shown under its label with no numbered source line, and a warning is shown.
+func TestRenderSearchLabelsUnsourcedAnswers(t *testing.T) {
+	res := web.SearchResult{Provider: "p", Query: "q", Unsourced: true, Answer: "It is 42. See https://made.up/", Warning: "three in a row"}
+	out := webtools.RenderSearch([]string{"q"}, []web.SearchResult{res}, []error{nil})
+	for _, want := range []string{webtools.UnsourcedLabel + " (unsourced; do not cite it):\nIt is 42.", "Warning: three in a row"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("render lacks %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "No results.") || regexp.MustCompile(`(?m)^1\. `).MatchString(out) {
+		t.Errorf("unsourced answer rendered as no results or with a source line:\n%s", out)
+	}
+}

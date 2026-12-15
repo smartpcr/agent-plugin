@@ -1273,7 +1273,13 @@ path). The `coverage` gate leaves them out. The `budget` gate runs them alone,
 uninstrumented, with every `DSH_*` and `GO*` variable removed from the child
 environment (only the locations `GOROOT`, `GOPATH`, `GOMODCACHE`, `GOCACHE`,
 `GOTMPDIR` are kept, and `GOWORK=off`, `GOTOOLCHAIN=local` are set), so no
-override can relax a budget.
+override can relax a budget. "Alone" also means alone on the host: the gate
+builds only the packages whose test files declare a test `-run '^TestBudget'`
+selects, and runs `go test -count=1 -p=1 -run '^TestBudget' <those packages>`,
+so no other package's compile, link or test runs while a budget is timed. With
+`./...` and the default `-p`, a 4-vCPU `windows-latest` runner was still linking
+other test binaries during `TestBudgetDirSourceFirstMatches`'s first search,
+which then missed its 3 s budget by 0.2-0.4 s.
 
 ## Seeded-violation modules (`testdata/`)
 
@@ -1312,12 +1318,16 @@ pwsh -File tools/harness-gate/lanes/win.ps1             # on the Windows host
 ### The lane lock (`lanerun`, P-44 (2), (3))
 
 The lanes of every stage share one Windows machine, so every lane run, first
-run or rerun, runs under the lane lock:
+run or rerun, runs under the lane lock, tried once with no wait (P-62 (B)):
 
 ```sh
 GOWORK=off go -C <worktree>/tools/harness-gate run . lanerun --lock C:\ProgramData\dsh-lanes\lanes.lock \
-  --wait 480m --hold 240m --log <lanerun log> -- <lane command...>
+  --wait 0s --hold 240m --log <lanerun log> -- <lane command...>
 ```
+
+A busy lock is a refusal, not an attempt: the runner commits that log as
+`lockbusy-<lane>-<sha7>-<stamp>.txt` and tries again in a later iteration; no
+process sleeps, polls or waits for the lock (P-62 (B2)).
 
 1. **Set-up.** It makes the lock's parent directory and opens the lock file for
    reading, creating it if missing. Any error ends it at once with exit 120 and
@@ -1395,7 +1405,8 @@ least one package timeout: a `FAIL` result after `panic: test timed out after
 30m0s`, with the `-test.shuffle` seed printed for that package (or `none`). The
 record and both worktrees (below) are checked first. For each timeout in record
 order it runs, under `harness-gate lanerun
---lock C:\ProgramData\dsh-lanes\lanes.lock --wait 480m --hold 45m`,
+--lock C:\ProgramData\dsh-lanes\lanes.lock --wait 0s --hold 45m` (one try of
+the lock, no wait: a busy lock ends the diagnosis with exit 121, P-62 (B4)),
 `GOTOOLCHAIN=go<floor> CGO_ENABLED=1 GOFLAGS= GOWORK=off go -C <module> test
 -tags= -race -shuffle=<seed> -count=1 -timeout 30m <pkg>`, in the test gate's
 environment: the floor is the go line of `src/harness/go.mod` in `--head`,
@@ -1503,6 +1514,25 @@ after a lock error or tree not emptied in any layer (a supervisor's exit 0
 followed by the Windows `lanerun`'s tree not emptied is still terminal). Exit 0 prints
 `lanediag: check: N records, every class recomputes`; exit 1 prints one
 `lanediag: check:` line for each failure; 2 is a usage error.
+
+**Interrupted runs (`<runs dir>/interrupted/`, P-62 (B6)).** A run whose files
+`--check` rejects in the runs directory (a gate record or log with no
+`sha256:` line, or an incomplete WSL pair) moves there **whole**: every file
+named by its `<lane>-<sha7>-<stamp>` (gate record, rehearsal record, `lanerun`
+logs, class and diagnosis files), byte for byte under its own name, and none
+stays behind. The attempt count reads `interrupted/` too, by the same per-file
+rules (each `run undiagnosed` class file, each `lanerun` log with exit 121 or
+122 read with its `-inner` log), plus one attempt for each run there that none
+of them counts, so moving a run never lowers its lane's count. `--check` bounds
+the commits of `interrupted/` with the others and fails with
+`<name>: interrupted run <lane>-<sha7>-<stamp> is split` when a file of a run
+there is still in the runs directory, and with
+`interrupted/<lane>-<sha7>-<stamp>: every file is sealed and paired` when a run
+there is complete; every other rule reads only the runs directory itself.
+That read of `interrupted/` is lenient (P-77): a class file there whose verdict
+cannot be read (unsealed or truncated) counts nothing and does not stop the
+count, so its run still gets its one attempt, while the same file in the runs
+directory is an error.
 
 ### The go floor (M1-G-TOOL-14)
 

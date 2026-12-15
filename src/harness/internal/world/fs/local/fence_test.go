@@ -11,7 +11,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/fsx"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
@@ -20,6 +19,32 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/sandboxtest"
 )
+
+// passableCtx is a context whose deadline passes when pass is called rather than
+// at a wall-clock time, which a loaded machine could reach before the call under
+// test gets to the point the test ends it at.
+type passableCtx struct {
+	context.Context
+	done chan struct{}
+	once sync.Once
+}
+
+func passable() *passableCtx {
+	return &passableCtx{Context: context.Background(), done: make(chan struct{})}
+}
+
+func (c *passableCtx) Done() <-chan struct{} { return c.done }
+
+func (c *passableCtx) Err() error {
+	select {
+	case <-c.done:
+		return context.DeadlineExceeded
+	default:
+		return nil
+	}
+}
+
+func (c *passableCtx) pass() { c.once.Do(func() { close(c.done) }) }
 
 func mkdirs(t *testing.T, ds ...string) {
 	t.Helper()
@@ -253,8 +278,8 @@ func TestCancellationAfterStagingPublishesNothing(t *testing.T) {
 			return ctx, cancel, cancel
 		}},
 		{name: "deadline", code: fs.CodeTimeout, ctx: func() (context.Context, func(), func()) {
-			ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
-			return ctx, func() { <-ctx.Done() }, cancel
+			ctx := passable()
+			return ctx, ctx.pass, ctx.pass
 		}},
 	} {
 		for _, g := range []fs.Guard{fs.NoGuard, fs.CreateIfAbsent, nil} {
