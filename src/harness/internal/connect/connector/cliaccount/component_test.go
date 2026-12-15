@@ -179,6 +179,33 @@ func TestComponentTellsTheModelTheCLIPath(t *testing.T) {
 	root := cordis.New()
 	root.Loggers().ClearExporters()
 	t.Cleanup(root.Dispose)
+	// A fiber's Wait covers its own load only. connector.cli registers its
+	// runtime context and its shaper from ctx.Inject, and an inject fiber loads
+	// on its own goroutine, which may run after the component's Wait has
+	// returned. settle waits for every fiber the tree has created, so the checks
+	// below read the registrations and not the moment before them.
+	var mu sync.Mutex
+	var created []*cordis.Fiber
+	t.Cleanup(root.Internal().OnPlugin(func(f *cordis.Fiber) {
+		mu.Lock()
+		defer mu.Unlock()
+		created = append(created, f)
+	}))
+	settle := func() {
+		t.Helper()
+		for i := 0; ; i++ {
+			mu.Lock()
+			if i >= len(created) {
+				mu.Unlock()
+				return
+			}
+			f := created[i]
+			mu.Unlock()
+			if err := f.Wait(); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
 	for _, use := range []func() (*cordis.Fiber, error){
 		func() (*cordis.Fiber, error) { return root.Use(scope.Component, cordis.None{}) },
 		func() (*cordis.Fiber, error) { return root.Use(core.Component, cordis.None{}) },
@@ -192,6 +219,7 @@ func TestComponentTellsTheModelTheCLIPath(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		settle()
 	}
 	svc, err := cliaccount.Key.Get(root)
 	if err != nil {
@@ -207,6 +235,11 @@ func TestComponentTellsTheModelTheCLIPath(t *testing.T) {
 	ps, err := prompt.Key.Get(root)
 	if err != nil {
 		t.Fatal(err)
+	}
+	// Without the registration the "no shell" check below would pass on an
+	// empty prompt.
+	if _, ok := ps.RuntimeContextOf(scope.Of(root), cliaccount.ComponentName); !ok {
+		t.Fatalf("runtime context %s is not registered once the tree has settled", cliaccount.ComponentName)
 	}
 	runtimeText := func() string {
 		t.Helper()

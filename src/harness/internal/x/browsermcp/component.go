@@ -36,7 +36,7 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 	if err != nil {
 		return err
 	}
-	gate, err := sharing.Key.Get(ctx)
+	gate, err := sharing.ConfiguredKey.Get(ctx)
 	if err != nil {
 		return err
 	}
@@ -74,7 +74,7 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 		}, nil
 	})
 	return err
-}, cordis.WithInject(browser.Key.Name(), egress.Key.Name(), sharing.Key.Name(), workdir.Key.Name(), secret.Key.Name()))
+}, cordis.WithInject(browser.Key.Name(), egress.Key.Name(), sharing.ConfiguredKey.Name(), workdir.Key.Name(), secret.Key.Name()))
 
 // SessionDirs resolves a session's working directory from the
 // working-directory component, as it is when the session's server starts.
