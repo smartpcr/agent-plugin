@@ -842,6 +842,9 @@ func TestSpawnStopsItsTreeAtCleanup(t *testing.T) {
 			}
 		})
 	})
+	if h == nil {
+		t.Fatal("Spawn returned no host; the run subtest's failure above says why")
+	}
 	select {
 	case <-h.Process.Exited():
 	case <-time.After(30 * time.Second):
