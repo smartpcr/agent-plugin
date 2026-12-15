@@ -7,9 +7,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image/png"
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -39,6 +42,9 @@ type engine struct {
 	// linger, when set, holds a cancelled call until it closes.
 	linger chan struct{}
 	write  func(out string) error
+	ranges []office.Range // under mu
+	// rangePages is the pages a range prints on (zero: one), under mu.
+	rangePages int
 }
 
 func newEngine() *engine {
@@ -72,6 +78,17 @@ func (e *engine) Convert(ctx context.Context, in, out string, _ office.Format, _
 	return e.run(ctx, out)
 }
 func (e *engine) Recalculate(ctx context.Context, in, out string, _ office.Format) error {
+	return e.run(ctx, out)
+}
+
+func (e *engine) RenderRange(ctx context.Context, in, out string, r office.Range) error {
+	e.mu.Lock()
+	e.ranges = append(e.ranges, r)
+	pages := max(e.rangePages, 1)
+	e.mu.Unlock()
+	if e.write == nil {
+		return os.WriteFile(out, []byte(fakesoffice.PDFPages(pages)), 0o600)
+	}
 	return e.run(ctx, out)
 }
 
@@ -496,5 +513,110 @@ func TestConfigDurationsAreText(t *testing.T) {
 	}
 	if err := json.Unmarshal([]byte(`{"timeout":"soon"}`), &c); err == nil {
 		t.Fatal(`timeout "soon" decoded, want an error`)
+	}
+}
+
+// pageRast is a rasteriser that draws page 1 of any PDF and records each call.
+type pageRast struct {
+	mu    sync.Mutex
+	calls []string
+}
+
+func (p *pageRast) Images(_ context.Context, pdf, dir string, pages []int, dpi int, lim office.ImageLimits) ([]office.Image, error) {
+	p.mu.Lock()
+	p.calls = append(p.calls, fmt.Sprintf("%s %v %d %d", filepath.Ext(pdf), pages, dpi, lim.MaxImages))
+	p.mu.Unlock()
+	out := filepath.Join(dir, "page-1.png")
+	data := fakesoffice.RangeImage(120, 160)
+	if err := os.WriteFile(out, data, 0o600); err != nil {
+		return nil, err
+	}
+	return []office.Image{{Page: 1, Width: 120, Height: 160, Path: out, Size: int64(len(data))}}, nil
+}
+
+func (p *pageRast) count() int { p.mu.Lock(); defer p.mu.Unlock(); return len(p.calls) }
+
+// DH-T-MEDIA-16: a range is one PDF job keyed by its range and one rasterised
+// page. A missing sheet is office/range before the engine is probed or started,
+// on a service that never probed; a bad range or a source that is not xlsx is
+// refused before the source is opened; a print of more than one page is refused
+// and nothing is rasterised.
+func TestRangeIsOnePageImage(t *testing.T) {
+	e := newEngine()
+	rast := &pageRast{}
+	s, err := New(Options{Engine: e, Rasterizer: rast, Dir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	var opens atomic.Int32
+	wb := fakesoffice.Workbook("", fakesoffice.Sheet{Name: "Summary"}, fakesoffice.Sheet{Name: "Data"})
+	book := source("book.xlsx", office.FormatXLSX, wb, fs.Version{}, &opens)
+	dir := t.TempDir()
+	lim := office.ImageLimits{MaxImages: 2}
+
+	_, _, err = s.Range(t.Context(), book, office.Range{Sheet: "Missing", Cells: "A1:B2"}, 0, dir, lim)
+	if herr.Kind(err) != office.ReasonRange || !strings.Contains(err.Error(), `no sheet "Missing"`) {
+		t.Fatalf("Range(Missing!A1:B2) = %v, want %s", err, office.ReasonRange)
+	}
+	if n, c := e.currents.Load(), len(e.ranges); n != 0 || c != 0 || rast.count() != 0 {
+		t.Fatalf("a missing sheet probed the engine %d times, rendered %d ranges and rasterised %d", n, c, rast.count())
+	}
+	if !scratchless(s) {
+		t.Fatal("the range check left scratch files")
+	}
+
+	data := office.Range{Sheet: "Data", Cells: "A1:Z200"}
+	area := fakesoffice.RangeArea(120, 160)
+	for range 2 {
+		imgs, r, err := s.Range(t.Context(), book, data, 96, dir, lim)
+		if err != nil {
+			t.Fatalf("Range = %v", err)
+		}
+		if len(imgs) != 1 || imgs[0].Page != 1 || r.Pages() != 1 || imgs[0].Width != area.Dx() || imgs[0].Height != area.Dy() {
+			t.Fatalf("Range = %+v of a %d-page PDF, want page 1 of one trimmed to %v", imgs, r.Pages(), area.Size())
+		}
+		f, err := os.Open(imgs[0].Path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := png.DecodeConfig(f)
+		f.Close()
+		if err != nil || cfg.Width != area.Dx() || cfg.Height != area.Dy() {
+			t.Fatalf("the image file is %dx%d (%v), want %v", cfg.Width, cfg.Height, err, area.Size())
+		}
+		r.Release()
+	}
+	e.mu.Lock()
+	ranges := slices.Clone(e.ranges)
+	e.rangePages = 3
+	e.mu.Unlock()
+	if want := []office.Range{data}; !slices.Equal(ranges, want) {
+		t.Fatalf("engine rendered %v, want %v (the repeat from the cache)", ranges, want)
+	}
+	if want := []string{".pdf [1] 96 2", ".pdf [1] 96 2"}; !slices.Equal(rast.calls, want) {
+		t.Fatalf("rasterised %q, want %q", rast.calls, want)
+	}
+	_, _, err = s.Range(t.Context(), book, office.Range{Sheet: "Data", Cells: "C3"}, 96, dir, lim)
+	if herr.Kind(err) != office.ReasonRange || !strings.Contains(err.Error(), "printed on 3 pages") || rast.count() != 2 {
+		t.Fatalf("a three-page print = %v after %d rasterisings, want %s and none", err, rast.count(), office.ReasonRange)
+	}
+
+	opens.Store(0)
+	for name, c := range map[string]struct {
+		src  office.Source
+		r    office.Range
+		want herr.Reason
+	}{
+		"no cell":   {book, office.Range{Sheet: "Data", Cells: "A0"}, office.ReasonRange},
+		"too large": {book, office.Range{Cells: "A1:Z10000"}, office.ReasonRange},
+		"not xlsx":  {source("doc.docx", office.FormatDOCX, docx(t, 1, 0, "doc"), fs.Version{}, &opens), data, office.ReasonUnsupportedFormat},
+	} {
+		if _, _, err := s.Range(t.Context(), c.src, c.r, 0, dir, lim); herr.Kind(err) != c.want {
+			t.Errorf("%s: Range = %v, want %s", name, err, c.want)
+		}
+	}
+	if opens.Load() != 0 {
+		t.Fatalf("a refused range opened its source %d times", opens.Load())
 	}
 }

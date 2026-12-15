@@ -14,12 +14,15 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/logging"
 	pluginstool "github.com/smartpcr/agent-plugin/src/harness/internal/boot/plugins/tool"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/cli/headless"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/connector/cliaccount"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/connector/skillset"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/lsp"
 	lspstdio "github.com/smartpcr/agent-plugin/src/harness/internal/connect/lsp/stdio"
 	lsptool "github.com/smartpcr/agent-plugin/src/harness/internal/connect/lsp/tool"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp"
 	webconn "github.com/smartpcr/agent-plugin/src/harness/internal/connect/web"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/web/deepseekapi"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/web/deepseeksearch"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/web/httpfetch"
 	webtools "github.com/smartpcr/agent-plugin/src/harness/internal/connect/web/tools"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/goal"
@@ -73,6 +76,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/replay"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/titlemodel"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/transport"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/media/browser"
 	browsertools "github.com/smartpcr/agent-plugin/src/harness/internal/media/browser/tools"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/media/computer"
@@ -82,6 +86,7 @@ import (
 	officetools "github.com/smartpcr/agent-plugin/src/harness/internal/media/office/tools"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/program"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/logupload"
 	qtools "github.com/smartpcr/agent-plugin/src/harness/internal/session/query/tools"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/scope"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite"
@@ -144,6 +149,8 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/ssh/remoteexec"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/ssh/remotefs"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/terminal"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/x/browsermcp"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/x/computermcp"
 )
 
 // Boot is the boot family's items.
@@ -289,8 +296,10 @@ func UI() []catalog.Item {
 // titles (C56): session.title, mounted by base.yml (title-boot-wiring), and
 // session.title.llm, the model call the sdk profile switches off; and the
 // model's list_session and list_workspace (session.tools, DH-D-VIEW-7), which a
-// preset mounts to offer them; and the consented session upload over host.otlplog
-// (session.upload, C176), which no shipped profile mounts.
+// preset mounts to offer them; session-log contribution (session.logupload,
+// C177), which no profile mounts and whose setting is off; and the consented
+// session upload over host.otlplog (session.upload, C176), which no shipped
+// profile mounts.
 // titles_test.go composes both from the catalogue, with and without the model.
 func Session() []catalog.Item {
 	return []catalog.Item{
@@ -302,6 +311,7 @@ func Session() []catalog.Item {
 		{Name: title.Name, Component: title.Component, Config: reflect.TypeFor[title.ComponentConfig](), Provides: []string{title.Key.Name()}},
 		{Name: titlemodel.Name, Component: titlemodel.Component},
 		{Name: qtools.Name, Component: qtools.Component, Config: reflect.TypeFor[qtools.Config]()},
+		logupload.Item(),
 		upload.Item(),
 	}
 }
@@ -364,7 +374,7 @@ func Workflow() []catalog.Item {
 // which `dsh headless --replay` inserts; no shipped profile mounts any of them.
 func LLM() []catalog.Item {
 	items := []catalog.Item{
-		{Name: llm.Name, Component: llm.Component, Provides: []string{llm.RuntimeKey.Name()}},
+		{Name: llm.Name, Component: llm.Component, Provides: []string{llm.RuntimeKey.Name(), transport.ContributionsKey.Name()}},
 		catalogueItem(),
 		claudeCodeItem(),
 		deepSeekItem(),
@@ -401,9 +411,14 @@ func Tool() []catalog.Item {
 }
 
 // MCP is the mcp family's items: the MCP fleet (mcp.fleet,
-// DH-D-CONNECT-2/-3), which runs the configured servers and brings their tools,
-// instructions and resources to the model.
+// DH-D-CONNECT-2/-3), which runs the configured servers and the hosted
+// connectors and brings their tools, instructions and resources to the model.
 func MCP() []catalog.Item { return []catalog.Item{mcp.Item()} }
+
+// Connector is the connector family's items (DH-D-CONNECT-9, C192): the
+// skill-set registrant (connector.skillset) and the CLI-account service
+// (connector.cli). Hosted connectors are entries of mcp.fleet's configuration.
+func Connector() []catalog.Item { return []catalog.Item{skillset.Item(), cliaccount.Item()} }
 
 // LSP is the lsp family's items (C193, DH-D-CONNECT-5): the language-server
 // service and the stdio provider, which runs each configured server confined;
@@ -424,7 +439,7 @@ func Plugin() []catalog.Item {
 // whose tool.web (web_search and web_fetch) is in Tool. optional.yml covers them
 // until a shipped layer mounts them.
 func Web() []catalog.Item {
-	return []catalog.Item{webconn.Item(), httpfetch.Item(), deepseekapi.Item()}
+	return []catalog.Item{webconn.Item(), httpfetch.Item(), deepseekapi.Item(), deepseeksearch.Item()}
 }
 
 // Program is the program family's items: the script-calling mode (program.mode,
@@ -448,6 +463,17 @@ func Browser() []catalog.Item { return []catalog.Item{browser.Item(), browsertoo
 // provider slot, desktop lease and app and window approval, and its tools. No
 // provider is built in; x.computermcp registers one.
 func Computer() []catalog.Item { return []catalog.Item{computer.Item(), computertools.Item()} }
+
+// X is the experimental family's items (M5-OPT-1), each mounted only by its own
+// default-off optional bundle, which no shipped profile stacks, and listed in
+// optional.yml:
+//   - x.browser.mcp (DH-D-XCUA-3, C205), a Node browser server (Playwright MCP
+//     or Chrome DevTools MCP) in the browser seam's slot, inserted by
+//     bundles/x.browser-mcp.yml;
+//   - x.computer.mcp (X4, DH-D-XCUA-1, C203), the computer-use adapter, one
+//     provider over the operator's computer-use MCP server, inserted by
+//     bundles/x.computermcp.yml.
+func X() []catalog.Item { return []catalog.Item{browsermcp.Item(), computermcp.Item()} }
 
 // Sandbox is the sandbox family's items: the resolver, whose item comes from ops,
 // the one package allowed to import it, and the local seam (C37) the admin tree's
@@ -506,7 +532,7 @@ var extra []catalog.Item
 
 // Sets is every family's items.
 func Sets() [][]catalog.Item {
-	sets := [][]catalog.Item{Boot(), Host(), Util(), Session(), Agent(), Jobs(), Subagent(), Team(), Workflow(), Context(), Skill(), Compact(), LLM(), Tools(), FS(), Sandbox(), Human(), Tool(), MCP(), LSP(), Plugin(), Web(), Program(), Office(), Browser(), Computer(), Permission(), Wire(), CLI(), Storage(), UI(), Dirbrowse(), Terminal(), Shellexec()}
+	sets := [][]catalog.Item{Boot(), Host(), Util(), Session(), Agent(), Jobs(), Subagent(), Team(), Workflow(), Context(), Skill(), Compact(), LLM(), Tools(), FS(), Sandbox(), Human(), Tool(), MCP(), Connector(), LSP(), Plugin(), Web(), Program(), Office(), Browser(), Computer(), X(), Permission(), Wire(), CLI(), Storage(), UI(), Dirbrowse(), Terminal(), Shellexec()}
 	if len(extra) > 0 {
 		sets = append(sets, extra)
 	}

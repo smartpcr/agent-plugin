@@ -169,6 +169,7 @@ func (s *slot) Started(ctx context.Context, child string) error {
 	if err != nil {
 		return workflow.Errorf(workflow.CodeRecordFailed, "workflow/member-start: %v", err)
 	}
+	r.memberLine("member %d started (%s)", m.Seq, m.Child)
 	return nil
 }
 
@@ -194,6 +195,7 @@ func (s *slot) end(outcome string) (string, bool, error) {
 	var err error
 	if started {
 		err = s.recordEnd(m)
+		r.memberLine("member %d ended %s (%s)", m.Seq, m.Outcome, m.Child)
 	}
 	r.mu.Lock()
 	s.ended = true

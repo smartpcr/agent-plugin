@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
@@ -27,11 +29,19 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/terminal"
 )
 
-// remoteBash is a bash the fake ssh's helper (this machine) can run.
+// remoteBash is a bash the fake ssh's helper (this machine) can run. On
+// Windows it is Git for Windows' bash: the default install's, else the one
+// beside the git on PATH (<root>\cmd\git.exe -> <root>\bin\bash.exe), for a
+// Git for Windows installed elsewhere.
 func remoteBash(t *testing.T) string {
 	b := "/bin/bash"
 	if runtime.GOOS == "windows" {
 		b = `C:\Program Files\Git\bin\bash.exe`
+		if _, err := os.Stat(b); err != nil {
+			if g, gerr := exec.LookPath("git"); gerr == nil {
+				b = filepath.Join(filepath.Dir(filepath.Dir(g)), "bin", "bash.exe")
+			}
+		}
 	}
 	if _, err := os.Stat(b); err != nil {
 		t.Skipf("no bash for the helper here: %v", err)

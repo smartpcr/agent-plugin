@@ -10,8 +10,11 @@ browser.service             A16   browser.Config            browser.service     
 browser.tools               A16   struct {}                 -                                                                   -     all
 cli.headless                A24   headless.Config           human.interactions,human.approval,human.command                     -     all
 compact.basic               A14   builtin.CompactConfig     -                                                                   -     all
+compact.recall              A14   recall.Config             -                                                                   -     all
 computer.service            A16   computer.Config           computer.service                                                    -     all
 computer.tools              A16   -                         -                                                                   -     all
+connector.cli               A15   cliaccount.Limits         connector.cli                                                       -     all
+connector.skillset          A15   skillset.Config           -                                                                   -     all
 context.clock               A14   builtin.ClockConfig       -                                                                   -     all
 context.fileref             A14   fileref.Config            context.fileref                                                     -     all
 context.instructions        A14   instructions.Config       context.request                                                     -     all
@@ -62,20 +65,21 @@ llm.gemini                  A04   builtin.KeyedConfig       -                   
 llm.openai-chat             A04   builtin.KeyedConfig       -                                                                   -     all
 llm.openai-responses        A04   builtin.KeyedConfig       -                                                                   -     all
 llm.replay                  A04   replay.Config             -                                                                   -     all
-llm.runtime                 A04   -                         llm.runtime                                                         -     all
+llm.runtime                 A04   -                         llm.runtime,llm.contributions                                       -     all
 lsp.service                 A15   lsp.Config                lsp                                                                 -     all
 lsp.stdio                   A15   stdio.Config              -                                                                   -     all
-mcp.fleet                   A15   mcp.Config                mcp.fleet.health,mcp.fleet.service                                  -     all
+mcp.fleet                   A15   mcp.Config                mcp.fleet.health,mcp.fleet.service,mcp.fleet.accounts               -     all
 office.libreoffice          A16   soffice.Config            office.engine                                                       -     all
 office.service              A16   core.Config               office.service                                                      -     all
 office.tools                A16   tools.Config              -                                                                   -     all
 permission.presets          A17   permission.Config         permission.presets                                                  -     all
 plugin.entry                A21   plugin.Entry              -                                                                   -     all
-plugin.host                 A21   -                         plugin                                                              -     all
+plugin.host                 A21   host.Config               plugin                                                              -     all
 program.mode                A11   program.Config            -                                                                   -     all
 sandbox.local               A10   local.Config              sandbox                                                             -     all
 sandbox.policy              A10   policy.Config             sandbox.policy                                                      -     all
 session.core                A01   -                         session.core                                                        -     all
+session.logupload           A01   logupload.Config          session.logupload                                                   -     all
 session.scope               A01   -                         session.scope                                                       -     all
 session.store               A01   -                         session.store                                                       -     all
 session.title               A01   title.ComponentConfig     session.title                                                       -     all
@@ -87,6 +91,7 @@ session.workdir             A01   -                         session.workdir,sess
 shellexec.ssh               A09   remoteexec.Config         sandbox,shellexec                                                   -     all
 shellexec.tools-persistent  A09   tools.PersistentConfig    -                                                                   -     all
 skill.filesystem            A14   fsprovider.Config         -                                                                   -     all
+skill.harness-docs          A14   -                         -                                                                   -     all
 skill.office                A14   -                         -                                                                   -     all
 skill.registry              A14   skill.Config              skill.registry                                                      -     all
 skill.tool                  A14   skilltool.Config          -                                                                   -     all
@@ -152,9 +157,12 @@ util.watch                  A23   watch.Options             watch               
 web.fetch.http              A15   httpfetch.Config          -                                                                   -     all
 web.service                 A15   web.Config                web                                                                 -     all
 web.vendor.api              A15   deepseekapi.Config        -                                                                   -     all
+web.vendor.search           A15   deepseeksearch.Config     -                                                                   -     all
 wire.acp                    A20   -                         human.interactions,human.approval                                   -     all
 wire.sdk                    A20   sdkserver.Config          human.interactions,human.approval,human.command,schedule.activator  -     all
 wire.stdio                  A20   stdio.Settings            wire.stdio                                                          -     all
 workflow.agent              A11   struct {}                 -                                                                   -     all
 workflow.engine             A11   engine.Config             workflow.engine                                                     -     all
 workflow.tools              A11   tools.Config              -                                                                   -     all
+x.browser.mcp               X     browsermcp.Config         -                                                                   -     all
+x.computer.mcp              X     computermcp.Config        -                                                                   -     all
