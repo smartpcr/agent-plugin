@@ -98,6 +98,10 @@ type service struct {
 	// left each session with no open turn and no pending request.
 	settledMu sync.Mutex
 	settledAt map[ID]store.Seq
+
+	// gatesMu guards gates: each session's in-process gate (lockSession).
+	gatesMu sync.Mutex
+	gates   map[ID]*sessionGate
 }
 
 // Key is the service the process's session Service is provided under: what the
@@ -125,7 +129,7 @@ func NewService(base *cordis.Context, st store.Store, cfg Config) Service {
 	if cfg.RequestPoll == 0 {
 		cfg.RequestPoll = DefaultRequestPoll
 	}
-	return &service{base: base, store: st, cfg: cfg, live: map[ID]*live{}, settledAt: map[ID]store.Seq{}}
+	return &service{base: base, store: st, cfg: cfg, live: map[ID]*live{}, settledAt: map[ID]store.Seq{}, gates: map[ID]*sessionGate{}}
 }
 
 func newID() ID {
@@ -283,7 +287,14 @@ func (v *service) Delete(ctx context.Context, id ID) error {
 }
 
 func (v *service) Open(ctx context.Context, owner *cordis.Context, id ID, o OpenOptions) (Handle, OpenReport, error) {
+	// Under the gate, a maintenance lease this process holds on id is waited
+	// out instead of refusing the open as owned.
+	unlock, err := v.lockSession(ctx, id)
+	if err != nil {
+		return nil, OpenReport{}, err
+	}
 	w, err := v.store.OpenWrite(ctx, string(id), store.OpenOptions{Takeover: o.Takeover})
+	unlock()
 	if err != nil {
 		return nil, OpenReport{}, err
 	}

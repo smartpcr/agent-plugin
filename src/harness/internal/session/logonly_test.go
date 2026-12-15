@@ -787,6 +787,65 @@ func TestCloseInterruptedSkipsASettledSession(t *testing.T) {
 	}
 }
 
+// An Open in this process while CloseInterrupted holds the session's
+// maintenance lease waits for that lease instead of failing as owned, and finds
+// the turn already closed.
+func TestOpenWaitsForCloseInterrupted(t *testing.T) {
+	var hs *hookStore
+	e := newEnv(t, session.Config{}, func(s store.Store) store.Store {
+		hs = &hookStore{Store: s, requestTable: s.(store.Requests)}
+		return hs
+	})
+	h := e.create(t, scope.Key{})
+	id := h.ID()
+	must(h.AppendGroup(bg, []event.Draft{turnStart(t, 1), stepStart(t, 1, 1)}))
+	if err := h.Close(bg); err != nil {
+		t.Fatal(err)
+	}
+
+	type opened struct {
+		h      session.Handle
+		report session.OpenReport
+		err    error
+	}
+	done := make(chan opened, 1)
+	hs.onClose = func() {
+		go func() {
+			h, report, err := e.svc.Open(bg, nil, id, session.OpenOptions{})
+			done <- opened{h, report, err}
+		}()
+		// Give an Open that does not wait the time to be refused.
+		select {
+		case r := <-done:
+			done <- r
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+	if err := e.svc.CloseInterrupted(bg, id); err != nil {
+		t.Fatalf("CloseInterrupted = %v", err)
+	}
+	if hs.onClose != nil {
+		t.Fatal("CloseInterrupted released no lease through the hooked writer")
+	}
+	r := <-done
+	if r.err != nil {
+		t.Fatalf("Open while CloseInterrupted held the lease = %v, want it to wait", r.err)
+	}
+	defer func() { _ = r.h.Close(bg) }()
+	if r.report.Interrupted {
+		t.Fatalf("Open = %+v, want the turn CloseInterrupted closed", r.report)
+	}
+	seeds := 0
+	for _, rec := range rows(t, e.st, string(id)) {
+		if rec.Type == event.EndSeed.Name() {
+			seeds++
+		}
+	}
+	if seeds != 1 {
+		t.Fatalf("the log holds %d end-seeds, want 1", seeds)
+	}
+}
+
 // openCounter is a store that counts its OpenWrite calls and keeps the
 // wrapped store's request table.
 type openCounter struct {
