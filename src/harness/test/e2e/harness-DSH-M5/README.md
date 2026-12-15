@@ -146,8 +146,11 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   - `_lanes_test.go`: Stage 5.11's merged PR (P-59, found with `gh pr list` by its branch), the final
     evidence commit its description names, `persisted.notes` at that commit against `4894a60b`, and
     each lane's latest complete record of that commit. It fails with `fail (preflight: Stage 5.11 PR)`
-    until Stage 5.11 merges. `TestBWJNotesCheckRefusesTheSquashWithoutMainsLines` pins the notes check
-    against `4894a60b` and `cf710b3c`.
+    until Stage 5.11 merges. A run is complete only when its sealed `sha256:` trailers check (for wsl, its
+    rehearsal's too). A failed run passes only when the block says `accepted under P-33` or `P-45` for it
+    and the record shows only a `test`-gate failure outside the stage's diff.
+    `TestBWJNotesCheckRefusesTheSquashWithoutMainsLines` pins the notes check against `4894a60b` and
+    `cf710b3c`, and three more `TestBWJ*` tests pin record reading, run selection and acceptance.
 - `testdata/` holds the suites' fixtures.
 
 Each later stage adds its `<feature>.feature` and `<feature>_test.go` pair here. No other file declares a
