@@ -809,8 +809,12 @@ func TestOpenWaitsForCloseInterrupted(t *testing.T) {
 		err    error
 	}
 	done := make(chan opened, 1)
+	var wg sync.WaitGroup
+	t.Cleanup(wg.Wait)
 	hs.onClose = func() {
+		wg.Add(1)
 		go func() {
+			defer wg.Done()
 			h, report, err := e.svc.Open(bg, nil, id, session.OpenOptions{})
 			done <- opened{h, report, err}
 		}()
