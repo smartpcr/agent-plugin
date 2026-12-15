@@ -1529,6 +1529,10 @@ the commits of `interrupted/` with the others and fails with
 there is still in the runs directory, and with
 `interrupted/<lane>-<sha7>-<stamp>: every file is sealed and paired` when a run
 there is complete; every other rule reads only the runs directory itself.
+That read of `interrupted/` is lenient (P-77): a class file there whose verdict
+cannot be read (unsealed or truncated) counts nothing and does not stop the
+count, so its run still gets its one attempt, while the same file in the runs
+directory is an error.
 
 ### The go floor (M1-G-TOOL-14)
 

@@ -206,7 +206,7 @@ func laneRuns(dir string) (map[laneRun][]string, error) {
 // in dir. The attempts include those of the runs in dir's interrupted/
 // (interruptedAttempts), so moving a run there never lowers the count.
 func laneAttempts(dir, lane, sha7 string) (attempts []string, current map[string]int, err error) {
-	attempts, current, err = dirAttempts(dir, lane, sha7)
+	attempts, current, err = dirAttempts(dir, lane, sha7, false)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -223,9 +223,11 @@ func laneAttempts(dir, lane, sha7 string) (attempts []string, current map[string
 // the interrupted/ directory (P-62 (B6) (a)): what dirAttempts's per-file rules
 // count there, and one more for each run there that none of them counts, as its
 // interruption is an attempt (P-62 (B3)). Each is named interrupted/<file>, or
-// interrupted/<lane>-<sha7>-<stamp> for a run counted as a whole.
+// interrupted/<lane>-<sha7>-<stamp> for a run counted as a whole. The read is
+// lenient (P-77 (1) (b)): an unsealed or truncated class file there counts
+// nothing by itself, so its run gets the whole-run attempt.
 func interruptedAttempts(dir, lane, sha7 string) ([]string, error) {
-	counted, _, err := dirAttempts(dir, lane, sha7)
+	counted, _, err := dirAttempts(dir, lane, sha7, true)
 	if err != nil {
 		return nil, err
 	}
@@ -250,7 +252,9 @@ func interruptedAttempts(dir, lane, sha7 string) ([]string, error) {
 }
 
 // dirAttempts applies laneAttempts's per-file rules to the entries of dir only.
-func dirAttempts(dir, lane, sha7 string) (attempts []string, current map[string]int, err error) {
+// A class file whose verdict cannot be read is an error, or, when lenient, is
+// skipped.
+func dirAttempts(dir, lane, sha7 string, lenient bool) (attempts []string, current map[string]int, err error) {
 	ents, err := os.ReadDir(dir)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, nil, err
@@ -261,7 +265,9 @@ func dirAttempts(dir, lane, sha7 string) (attempts []string, current map[string]
 		name := e.Name()
 		if m := classFileName.FindStringSubmatch(name); m != nil && m[1] == lane && m[2] == sha7 {
 			v, err := classVerdict(filepath.Join(dir, name))
-			if err != nil {
+			if err != nil && lenient {
+				continue
+			} else if err != nil {
 				return nil, nil, err
 			}
 			if v == verdictUndiag {

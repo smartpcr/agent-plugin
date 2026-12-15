@@ -324,8 +324,12 @@ func TestLanediagChecksItsWorktrees(t *testing.T) {
 			if code != 2 || len(calls) != 0 {
 				t.Errorf("exit %d, runs %q, stderr %s", code, calls, stderr.String())
 			}
-			if ms, _ := filepath.Glob(filepath.Join(out, "*-a1*")); len(ms) != 0 {
-				t.Errorf("files %v after a rejected worktree", ms)
+			// Only the names a rejected attempt could write; the record
+			// win-<sha7>-<stamp>.txt matches neither, whatever its SHA (P-77 (1) (a)).
+			for _, glob := range []string{"diag-*-a1-*", "class-*-a1.txt"} {
+				if ms, _ := filepath.Glob(filepath.Join(out, glob)); len(ms) != 0 {
+					t.Errorf("files %v after a rejected worktree", ms)
+				}
 			}
 		})
 	}
@@ -563,6 +567,60 @@ func TestCheckRejectsACompleteRunInInterrupted(t *testing.T) {
 	code := movedRunDiag().check(context.Background(), out, &stdout, &stderr)
 	if want := "interrupted/wsl-" + sha7 + "-" + stamp + ": every file is sealed and paired"; code != 1 || !strings.Contains(stderr.String(), want) {
 		t.Errorf("check exit %d, want 1 with %q: %s%s", code, want, stdout.String(), stderr.String())
+	}
+}
+
+// TestLaneAttemptsCountARunWithATruncatedClassFile (P-77 (1) (c)): in
+// interrupted/ a class file whose verdict cannot be read counts nothing and ends
+// no read, so its run still gets its attempt; in --out it is an error.
+func TestLaneAttemptsCountARunWithATruncatedClassFile(t *testing.T) {
+	const sha7, stamp = "abcdef0", "20261214T0531Z"
+	a1 := "class-win-" + sha7 + "-" + stamp + "-a1.txt"
+	a2 := "class-win-" + sha7 + "-" + stamp + "-a2.txt"
+	record := "win-" + sha7 + "-" + stamp + ".txt"
+	truncated := []byte("class: undiagnosed\n")
+	for _, c := range []struct {
+		name     string
+		sealedA1 bool // a1 is a sealed run undiagnosed class file and a2 the unsealed one
+		moved    bool
+		want     []string
+	}{
+		{"(i) the only class file unsealed, moved", false, true, []string{interruptedDir + "/win-" + sha7 + "-" + stamp}},
+		{"(ii) a sealed a1 and an unsealed a2, moved", true, true, []string{interruptedDir + "/" + a1}},
+		{"(iii) the only class file unsealed, left in --out", false, false, nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			out := t.TempDir()
+			files := []string{record, a1}
+			if err := os.WriteFile(filepath.Join(out, record), []byte("harness-gate evidence record\ncommit: "+sha7+"\n--- output ---\nharness-gate: gate 5/14 test\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			unsealed := a1
+			if c.sealedA1 {
+				if err := writeSealed(filepath.Join(out, a1), []byte("class: undiagnosed\n"+verdictUndiag+"\n")); err != nil {
+					t.Fatal(err)
+				}
+				unsealed, files = a2, append(files, a2)
+			}
+			if err := os.WriteFile(filepath.Join(out, unsealed), truncated, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if !c.moved {
+				attempts, _, err := laneAttempts(out, "win", sha7)
+				if err == nil || !strings.Contains(err.Error(), unsealed) {
+					t.Errorf("attempts %q, err %v; want an error naming %s", attempts, err, unsealed)
+				}
+				return
+			}
+			moveRun(t, out, files...)
+			var stdout, stderr bytes.Buffer
+			if code := movedRunDiag().check(context.Background(), out, &stdout, &stderr); code != 0 {
+				t.Errorf("check exit %d, want 0: %s%s", code, stdout.String(), stderr.String())
+			}
+			if attempts, _, err := laneAttempts(out, "win", sha7); err != nil || !slices.Equal(attempts, c.want) {
+				t.Errorf("attempts %q, %v; want %q", attempts, err, c.want)
+			}
+		})
 	}
 }
 
