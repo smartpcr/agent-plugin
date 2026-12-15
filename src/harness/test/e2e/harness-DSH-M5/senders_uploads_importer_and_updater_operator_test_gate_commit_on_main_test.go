@@ -356,14 +356,30 @@ func otgDiffLines(diff string) (added, removed []string) {
 // FAIL line.
 func otgCheck(label, out string, err error) error {
 	if err != nil {
-		return fmt.Errorf("%s: %v\n%s", label, err, otgTail(out, 25))
+		return fmt.Errorf("%s: %v\n%s%s", label, err, otgFailLines(out), otgTail(out, 25))
 	}
 	for _, l := range strings.Split(out, "\n") {
 		if strings.HasPrefix(l, "FAIL") || strings.HasPrefix(strings.TrimSpace(l), "--- FAIL") {
-			return fmt.Errorf("%s printed %q\n%s", label, strings.TrimSpace(l), otgTail(out, 25))
+			return fmt.Errorf("%s printed %q\n%s%s", label, strings.TrimSpace(l), otgFailLines(out), otgTail(out, 25))
 		}
 	}
 	return nil
+}
+
+// otgFailLines is a failed go test's --- FAIL, file:line and panic lines, so
+// the failure is named even when -v's tail holds only other packages' passes.
+func otgFailLines(out string) string {
+	re := regexp.MustCompile(`^\s*(--- FAIL|\S+_test\.go:\d+:|panic:)`)
+	var ls []string
+	for _, l := range strings.Split(strings.ReplaceAll(out, "\r\n", "\n"), "\n") {
+		if re.MatchString(l) && len(ls) < 40 {
+			ls = append(ls, l)
+		}
+	}
+	if len(ls) == 0 {
+		return ""
+	}
+	return "failure lines:\n" + strings.Join(ls, "\n") + "\ntail:\n"
 }
 
 func otgPassed(out string, tests ...string) error {
