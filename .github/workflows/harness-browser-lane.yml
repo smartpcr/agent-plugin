@@ -14,6 +14,9 @@
 # recorded reply unused. Each must fail the lane with a failing TestLane test;
 # a control that passes, or fails to build, turns the job red.
 #
+# P-48: each job installs LibreOffice and exports its soffice as DSH_SOFFICE, so
+# TestLaneS48OfficePreview/with_LibreOffice runs instead of skipping.
+#
 # internal/testkit/web/workflow_test.go pins this file (browser-lane.golden).
 name: harness-browser-lane
 
@@ -50,12 +53,22 @@ jobs:
           chrome="$(command -v google-chrome || command -v google-chrome-stable)"
           "$chrome" --version
           echo "DSH_BROWSER=$chrome" >> "$GITHUB_ENV"
+      - name: Install LibreOffice and export its soffice as DSH_SOFFICE
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libreoffice-writer libreoffice-calc
+          soffice="$(command -v soffice)"
+          version="$("$soffice" --version)"
+          echo "$version"
+          case "$version" in LibreOffice*) ;; *) echo "::error::$soffice --version did not print LibreOffice (P-48)"; exit 1 ;; esac
+          echo "DSH_SOFFICE=$soffice" >> "$GITHUB_ENV"
       - name: Build dsh
         run: |
           echo "DSH_BIN=$RUNNER_TEMP/dsh" >> "$GITHUB_ENV"
           go -C src/harness build -o "$RUNNER_TEMP/dsh" ./cmd/dsh
       - name: Lane
         run: |
+          test -n "$DSH_SOFFICE" || { echo "::error::DSH_SOFFICE names no LibreOffice soffice (P-48)"; exit 1; }
           set -o pipefail
           mkdir -p artifacts/browser-lane
           go -C src/harness test -tags scenario -count=1 -json -artifacts -outputdir "$PWD/artifacts/browser-lane" -run '^TestLane' ./internal/testkit/web/... | tee artifacts/browser-lane/lane.json
@@ -103,12 +116,22 @@ jobs:
           chrome='C:\Program Files\Google\Chrome\Application\chrome.exe'
           test -f "$chrome"
           echo "DSH_BROWSER=$chrome" >> "$GITHUB_ENV"
+      - name: Install LibreOffice and export its soffice as DSH_SOFFICE
+        run: |
+          choco install libreoffice-fresh -y --no-progress
+          soffice='C:\Program Files\LibreOffice\program\soffice.com'
+          test -f "$soffice"
+          version="$("$soffice" --version)"
+          echo "$version"
+          case "$version" in LibreOffice*) ;; *) echo "::error::$soffice --version did not print LibreOffice (P-48)"; exit 1 ;; esac
+          echo "DSH_SOFFICE=$soffice" >> "$GITHUB_ENV"
       - name: Build dsh
         run: |
           echo "DSH_BIN=$RUNNER_TEMP/dsh.exe" >> "$GITHUB_ENV"
           go -C src/harness build -o "$RUNNER_TEMP/dsh.exe" ./cmd/dsh
       - name: Lane
         run: |
+          test -n "$DSH_SOFFICE" || { echo "::error::DSH_SOFFICE names no LibreOffice soffice (P-48)"; exit 1; }
           set -o pipefail
           mkdir -p artifacts/browser-lane
           go -C src/harness test -tags scenario -count=1 -json -artifacts -outputdir "$PWD/artifacts/browser-lane" -run '^TestLane' ./internal/testkit/web/... | tee artifacts/browser-lane/lane.json
