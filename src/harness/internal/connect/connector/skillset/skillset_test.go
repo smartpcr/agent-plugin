@@ -19,6 +19,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/connector/skillset"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/context/skill"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/blob"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/retention"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/temphome"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
@@ -653,4 +654,162 @@ func TestTwoPinsOfOneNameCoexist(t *testing.T) {
 		t.Fatalf("the released pin is still installed: %v", err)
 	}
 	read(b, "# B\n")
+}
+
+// Installing a pin whose copy was damaged replaces the copy, a copy that is
+// gone is reinstalled by Load from the pinned source, and a set never
+// registered is refused by each.
+func TestDamagedOrGoneCopyIsReplaced(t *testing.T) {
+	ctx := context.Background()
+	root := filepath.Join(t.TempDir(), "skills")
+	s := newService(t, root)
+	src := archive(t, t.TempDir(), good...)
+	in, err := skillset.Inspect(ctx, src, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Register(skillset.Set{Name: "vendor", Source: src, Digest: in.Digest}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Install(ctx, "vendor"); err != nil {
+		t.Fatal(err)
+	}
+	dir := installed(root, "vendor", in.Digest)
+	skillMD := filepath.Join(dir, "guide", "SKILL.md")
+	if err := os.WriteFile(skillMD, []byte("tampered"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Install(ctx, "vendor"); err != nil {
+		t.Fatalf("install over a damaged copy: %v", err)
+	}
+	if b, err := os.ReadFile(skillMD); err != nil || string(b) != "# Guide\n" {
+		t.Fatalf("SKILL.md after the reinstall = %q, %v", b, err)
+	}
+	if ents, err := os.ReadDir(filepath.Join(root, "vendor")); err != nil || len(ents) != 1 {
+		t.Fatalf("set directory holds %v, %v; want only the version", ents, err)
+	}
+
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatal(err)
+	}
+	got, m, err := s.Load(ctx, "vendor")
+	if err != nil || got != dir || m.Digest != in.Digest {
+		t.Fatalf("load of a gone copy = %s, %+v, %v; want it reinstalled", got, m, err)
+	}
+	if b, err := os.ReadFile(skillMD); err != nil || string(b) != "# Guide\n" {
+		t.Fatalf("SKILL.md after the load = %q, %v", b, err)
+	}
+
+	if _, err := s.Install(ctx, "other"); err == nil {
+		t.Error("installed a set never registered")
+	}
+	if _, _, err := s.Load(ctx, "other"); err == nil {
+		t.Error("loaded a set never registered")
+	}
+	if _, err := s.Verify(ctx, "other"); err == nil {
+		t.Error("verified a set never registered")
+	}
+}
+
+// With no root configured the sets install under the home, and the registry
+// lists only the set's directories that hold a SKILL.md; with no home either,
+// the component fails.
+func TestRegistrantInstallsUnderTheHome(t *testing.T) {
+	ctx := context.Background()
+	if it := skillset.Item(); it.Name != skillset.ComponentName || it.Component != skillset.Component || it.Config == nil {
+		t.Fatalf("item %+v", it)
+	}
+	bare := cordis.New()
+	bare.Loggers().ClearExporters()
+	t.Cleanup(bare.Dispose)
+	if _, err := skill.Key.Provide(bare, skill.New(skill.Default(), nil)); err != nil {
+		t.Fatal(err)
+	}
+	f, err := bare.Use(skillset.Component, skillset.Config{})
+	if err == nil {
+		t.Cleanup(f.Dispose)
+		err = f.Wait()
+	}
+	if !herr.Has(err, skillset.ReasonBadSkillset) {
+		t.Fatalf("no root and no home = %v, want %s", err, skillset.ReasonBadSkillset)
+	}
+
+	root := cordis.New()
+	root.Loggers().ClearExporters()
+	t.Cleanup(root.Dispose)
+	reg := skill.New(skill.Default(), nil)
+	if _, err := skill.Key.Provide(root, reg); err != nil {
+		t.Fatal(err)
+	}
+	l := temphome.New(t)
+	if _, err := home.Key.Provide(root, l); err != nil {
+		t.Fatal(err)
+	}
+	src := archive(t, t.TempDir(),
+		entry{name: "set/README.md", body: "not a skill\n"},
+		entry{name: "set/notes/todo.txt", body: "no SKILL.md here\n"},
+		entry{name: "set/guide/SKILL.md", body: "---\ndescription: The vendor guide\n---\nRead the guide.\n"})
+	in, err := skillset.Inspect(ctx, src, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err = root.Use(skillset.Component, skillset.Config{Sets: []skillset.Set{{Name: "vendor", Source: src, Digest: in.Digest}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(f.Dispose)
+	if err := f.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(installed(filepath.Join(l.Root(), "connectors", "skillsets"), "vendor", in.Digest)); err != nil {
+		t.Fatalf("not installed under the home: %v", err)
+	}
+	cat, err := reg.Snapshot(ctx, skill.View{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cat.Entries) != 1 || cat.Entries[0].Name != "guide" {
+		t.Fatalf("catalogue %+v; want only the guide skill", cat.Entries)
+	}
+}
+
+// Register refuses a relative source, a bad name and a bad pin; Inspect
+// refuses a directory that holds no file, more bytes than its limit or a
+// source that does not exist, and a cancelled read.
+func TestBadSetsAreRefused(t *testing.T) {
+	ctx := context.Background()
+	s := newService(t, filepath.Join(t.TempDir(), "skills"))
+	abs := t.TempDir()
+	pin := "sha256:" + strings.Repeat("0", 64)
+	for name, set := range map[string]skillset.Set{
+		"relative": {Name: "vendor", Source: "set.tar.gz", Digest: pin},
+		"name":     {Name: "Vendor_1", Source: abs, Digest: pin},
+		"pin":      {Name: "vendor", Source: abs, Digest: "sha256:abc"},
+	} {
+		if err := s.Register(set); !herr.Has(err, skillset.ReasonBadSkillset) {
+			t.Errorf("register with a bad %s = %v, want %s", name, err, skillset.ReasonBadSkillset)
+		}
+	}
+	empty := filepath.Join(t.TempDir(), "empty")
+	if err := os.MkdirAll(filepath.Join(empty, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := skillset.Inspect(ctx, empty, 0); !herr.Has(err, skillset.ReasonBadArchive) {
+		t.Errorf("inspect of an empty directory = %v, want %s", err, skillset.ReasonBadArchive)
+	}
+	big := t.TempDir()
+	if err := os.WriteFile(filepath.Join(big, "a.md"), []byte(strings.Repeat("x", 100)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := skillset.Inspect(ctx, big, 10); !herr.Has(err, skillset.ReasonBadArchive) {
+		t.Errorf("inspect over the limit = %v, want %s", err, skillset.ReasonBadArchive)
+	}
+	if _, err := skillset.Inspect(ctx, filepath.Join(abs, "missing"), 0); err == nil {
+		t.Error("inspected a source that does not exist")
+	}
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := skillset.Inspect(cancelled, big, 0); err == nil {
+		t.Error("inspected with a cancelled context")
+	}
 }
