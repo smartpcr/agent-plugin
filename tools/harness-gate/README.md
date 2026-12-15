@@ -1325,7 +1325,10 @@ failed test binary was run for `changed-coverage: <package> not judged (test bin
 in two phases. If it expires during discovery (the toolchain check, `git merge-base`,
 `git diff`, `go list`), the command prints
 `changed-coverage: not judged (limit during discovery)` and exits 0, having built and
-run no test binary. If it expires during the runs, it ends the running process at
+run no test binary, within 30 seconds of the expiry: every discovery command, the
+toolchain's `go version` and `go env GOROOT` included, is read for at most 10 s once
+the deadline has ended its process, even when a child of it still holds its output
+pipe. If it expires during the runs, it ends the running process at
 once, prints each undecided package as `not judged (limit)` and returns within 30
 seconds of the expiry: a child's output is read for at most 10 s once its process is
 ended (`changedWaitDelay`), and nothing else starts. Running out of time never makes

@@ -150,11 +150,12 @@ func (c *Config) testTimeout() time.Duration {
 // (M1-G-TOOL-14). Every child then runs the floor's own go binary with
 // Toolchain.Environ.
 func NewConfig(root string) (*Config, error) {
-	return newConfig(context.Background(), root)
+	return newConfig(context.Background(), root, runCommand)
 }
 
-// newConfig is NewConfig with the toolchain probe bound by ctx.
-func newConfig(ctx context.Context, root string) (*Config, error) {
+// newConfig is NewConfig with the toolchain probe bound by ctx and its go commands
+// run by run.
+func newConfig(ctx context.Context, root string, run commandRunner) (*Config, error) {
 	root, err := filepath.Abs(root)
 	if err != nil {
 		return nil, err
@@ -180,7 +181,7 @@ func newConfig(ctx context.Context, root string) (*Config, error) {
 	if err != nil {
 		rel = source
 	}
-	tc, err := ResolveToolchain(ctx, gobin, root, os.Environ(), floor, filepath.ToSlash(rel))
+	tc, err := resolveToolchain(ctx, run, gobin, root, os.Environ(), floor, filepath.ToSlash(rel))
 	if err != nil {
 		return nil, err
 	}

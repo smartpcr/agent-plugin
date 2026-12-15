@@ -110,15 +110,16 @@ func runChangedCoverage(ctx context.Context, args []string, stdout, stderr io.Wr
 // HEAD, the paths of "git diff --name-only --no-renames -z B" (both sides of a
 // move), and for each path under a module of the root the package of its directory,
 // or of the directory holding its testdata/ directory, when "go list -tags= ./..."
-// lists it for that module. It runs git and go list only, under ctx.
+// lists it for that module. It runs go version, go env, git and go list only, under
+// ctx, each with changedWaitDelay (runCommandBounded, gitOutput), so a child that
+// leaves its output pipe to a process the deadline does not end cannot hold
+// discovery past the 30-second bound.
 func discoverChanged(ctx context.Context, root, base string) (*Config, []changedModule, error) {
-	cfg, err := newConfig(ctx, root)
+	cfg, err := newConfig(ctx, root, runCommandBounded)
 	if err != nil {
 		return nil, nil, err
 	}
-	if cfg.Runner == nil {
-		cfg.Runner = runCommandBounded
-	}
+	cfg.Runner = runCommandBounded
 	mergeBase, err := gitOutput(ctx, cfg.Root, "merge-base", base, "HEAD")
 	if err != nil {
 		return nil, nil, err
@@ -307,9 +308,6 @@ func (c *Config) runChangedModule(ctx context.Context, w io.Writer, m changedMod
 		if err := changedCoverRun(c, ctx, w, m.Dir, pkg, work.binary(idx), work.covdir); err != nil {
 			settle(reason("test binary " + pkg.ImportPath + ".test failed"))
 			break
-		}
-		if complete && n+1 < len(order) {
-			continue // nothing is judged before the last binary; merge once then
 		}
 		p, err := c.mergeCoverData(ctx, w, m.Dir, work.covdir, filepath.Join(work.dir, "covdata.out"))
 		if err != nil {

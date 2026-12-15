@@ -206,6 +206,7 @@ func TestChangedCoverageRunsNothingWithoutAChange(t *testing.T) {
 }
 
 func TestChangedCoverageMeasuresBothSidesOfAMove(t *testing.T) {
+	requireSelfGate(t) // builds and runs fixture test binaries (P-41 (3))
 	root := newChgRepo(t, map[string]string{
 		"a/a.go":    chgSource("a", 1),
 		"a/util.go": "package a\n\n// Util is moved to b on the branch.\nfunc Util() int { return 1 }\n",
@@ -228,6 +229,7 @@ func TestChangedCoverageMeasuresBothSidesOfAMove(t *testing.T) {
 }
 
 func TestChangedCoverageFailsAPackageUnderItsFloor(t *testing.T) {
+	requireSelfGate(t) // builds and runs fixture test binaries (P-41 (3))
 	runs := countChangedRuns(t)
 	root := newChgRepo(t, map[string]string{
 		"p/p.go":      chgSource("p", 4),
@@ -252,6 +254,7 @@ func TestChangedCoverageFailsAPackageUnderItsFloor(t *testing.T) {
 }
 
 func TestChangedCoverageCountsOtherTestBinaries(t *testing.T) {
+	requireSelfGate(t) // builds and runs fixture test binaries (P-41 (3))
 	root := newChgRepo(t, map[string]string{
 		"q/q.go":      chgSource("q", 10),
 		"y/y.go":      chgSource("y", 1),
@@ -280,6 +283,7 @@ var partialFixture = map[string]string{
 }
 
 func TestChangedCoveragePartialAndCompleteFigures(t *testing.T) {
+	requireSelfGate(t) // builds and runs fixture test binaries (P-41 (3))
 	reuseChangedBinaries(t)
 	root := newChgRepo(t, partialFixture)
 	chgBranch(t, root, "branch", func() { chgTouch(t, root, "p/p.go") })
@@ -310,6 +314,7 @@ func TestChangedCoveragePartialAndCompleteFigures(t *testing.T) {
 }
 
 func TestChangedCoverageHoldsADebtPin(t *testing.T) {
+	requireSelfGate(t) // builds and runs fixture test binaries (P-41 (3))
 	setCoverageDebt(t, map[string]int{chgModule + "/pa": 50, chgModule + "/pb": 60, chgModule + "/pc": 50})
 	root := newChgRepo(t, map[string]string{
 		"pa/pa.go":      chgSource("pa", 4),
@@ -395,11 +400,40 @@ func TestChangedCoverageStopsDuringDiscovery(t *testing.T) {
 	}
 }
 
+// TestChangedCoverageBoundsDiscoveryWithAHeldPipe: the go command the toolchain
+// probe runs leaves a child holding its output pipe for about a minute, so ending
+// the go process at the deadline does not close the pipe; the command still prints
+// the discovery line and returns within 30 seconds of its --limit.
+func TestChangedCoverageBoundsDiscoveryWithAHeldPipe(t *testing.T) {
+	root := newChgRepo(t, map[string]string{"p/p.go": chgSource("p", 1)})
+	fake := t.TempDir()
+	name, script := "go", "#!/bin/sh\nsleep 60 &\nwait\n"
+	if runtime.GOOS == "windows" {
+		// The child leaves the fixture directory so it does not hold it open for
+		// t.TempDir's cleanup.
+		name, script = "go.bat", "@cd /d \"%SystemRoot%\"\r\n@ping -n 61 127.0.0.1\r\n"
+	}
+	if err := os.WriteFile(filepath.Join(fake, name), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", fake+string(os.PathListSeparator)+os.Getenv("PATH"))
+	const limit = 3 * time.Second
+	start := time.Now()
+	out, code := runChangedCmd(t, root, "--limit", limit.String())
+	if took := time.Since(start); took > limit+30*time.Second {
+		t.Errorf("the command returned %s after it started, want at most its limit %s plus 30s", took, limit)
+	}
+	if want := "changed-coverage: not judged (limit during discovery)\n"; code != 0 || out != want {
+		t.Errorf("exit %d, output %q; want 0 and %q", code, out, want)
+	}
+}
+
 // chgMarkerEnv names the file the sleeping fixture test writes its process id to
 // when it starts.
 const chgMarkerEnv = "CHG_FIXTURE_MARKER"
 
 func TestChangedCoverageEndsARunningBinaryAtTheLimit(t *testing.T) {
+	requireSelfGate(t) // builds and runs fixture test binaries (P-41 (3))
 	marker := filepath.Join(t.TempDir(), "started")
 	t.Setenv(chgMarkerEnv, marker)
 	root := newChgRepo(t, map[string]string{
@@ -475,6 +509,7 @@ func TestSleeps(t *testing.T) {
 }
 
 func TestChangedCoverageAgreesWithTheCoverageGate(t *testing.T) {
+	requireSelfGate(t) // builds and runs fixture test binaries (P-41 (3))
 	// q is pinned below 85% and measured above it, so the gate asks for its entry's
 	// removal.
 	setCoverageDebt(t, map[string]int{chgModule + "/n": 50, chgModule + "/q": 50})
