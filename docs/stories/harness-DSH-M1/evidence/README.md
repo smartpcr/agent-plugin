@@ -92,6 +92,8 @@ of the gate (for example a toolchain that is not the floor, or a dirty tree), `3
 preflight check failed. The WSL script exits with the gate's status, else the
 rehearsal's.
 
+The code of Stage 3.12 (Operator Test Gate Commit on Main) is proved on both lanes by Stage 3.13 (P-78); its PR names the lane records.
+
 ### Verification lines
 
 Before trusting a run, the operator runs these lines in the same shell and sees the
