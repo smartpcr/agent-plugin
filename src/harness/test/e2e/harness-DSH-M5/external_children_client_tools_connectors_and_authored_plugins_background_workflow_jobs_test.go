@@ -495,7 +495,7 @@ func (s *bwjState) nestedAfterReturn(c string) error {
 }
 
 func (s *bwjState) nestedParent(callType, resultType, c string) error {
-	var n int
+	n := map[string]int{}
 	for _, ev := range s.events {
 		var parent string
 		switch ev.Type() {
@@ -517,10 +517,10 @@ func (s *bwjState) nestedParent(callType, resultType, c string) error {
 		if parent == s.out.JobID || parent != c {
 			return fmt.Errorf("%s carries parent %q, want %s (not job %s)", ev.Type(), parent, c, s.out.JobID)
 		}
-		n++
+		n[ev.Type()]++
 	}
-	if n != 2 {
-		return fmt.Errorf("the store holds %d %s and %s events, want one each", n, callType, resultType)
+	if n[callType] != 1 || n[resultType] != 1 {
+		return fmt.Errorf("the store holds %d %s and %d %s events, want one each", n[callType], callType, n[resultType], resultType)
 	}
 	return nil
 }
