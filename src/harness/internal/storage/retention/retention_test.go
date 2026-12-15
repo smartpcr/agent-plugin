@@ -3,6 +3,7 @@ package retention_test
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -396,5 +397,41 @@ func TestConfigValidate(t *testing.T) {
 	}
 	if err := retention.DefaultConfig().Validate(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// New refuses an invalid config and a missing blob store; Register refuses a
+// step without a name; a failing step stops the run, naming the step, and the
+// steps after it do not run.
+func TestCollectorRefusesAndStopsAtAFailingStep(t *testing.T) {
+	l := temphome.New(t)
+	bs, err := blob.New(l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := retention.New(l, bs, retention.Config{}, nil); err == nil {
+		t.Error("New accepted an invalid config")
+	}
+	if _, err := retention.New(l, nil, retention.DefaultConfig(), nil); err == nil {
+		t.Error("New accepted no blob store")
+	}
+	c, err := retention.New(l, bs, retention.DefaultConfig(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Register("", func(context.Context) error { return nil }); err == nil {
+		t.Error("a step without a name was registered")
+	}
+	boom := errors.New("boom")
+	after := false
+	if err := c.Register("fails", func(context.Context) error { return boom }); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Register("after", func(context.Context) error { after = true; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	rep, err := c.Run(bg)
+	if !errors.Is(err, boom) || !strings.Contains(err.Error(), `"fails"`) || len(rep.Steps) != 0 || after {
+		t.Fatalf("Run = %+v, %v; after ran %v", rep, err, after)
 	}
 }
