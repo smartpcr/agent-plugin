@@ -33,6 +33,25 @@ func TestOtgFailLinesIgnoresPassingTestsLogsAroundTheFailure(t *testing.T) {
 	}
 }
 
+// Two packages each have a TestFoo; only the second package's fails. The
+// passing TestFoo's logging, before or after the failure, is no failure
+// line and does not use up the failing TestFoo's allowance.
+func TestOtgFailLinesKeepsASameNamedTestApartPerPackage(t *testing.T) {
+	var pass strings.Builder
+	pass.WriteString("=== RUN   TestFoo\n")
+	for i := range otgPerOwner + 2 {
+		fmt.Fprintf(&pass, "    a_test.go:%d: noise %d\n", i+1, i)
+	}
+	pass.WriteString("--- PASS: TestFoo (0.00s)\nPASS\nok  \texample.com/a\t0.10s\n")
+	fail := "=== RUN   TestFoo\n    b_test.go:9: want 1, got 2\n--- FAIL: TestFoo (0.00s)\nFAIL\nFAIL\texample.com/b\t0.20s\n"
+	want := "failure lines:\n    b_test.go:9: want 1, got 2\n--- FAIL: TestFoo (0.00s)\nFAIL\texample.com/b\t0.20s\ntail:\n"
+	for name, out := range map[string]string{"passing package first": pass.String() + fail, "passing package after": fail + pass.String()} {
+		if got := otgFailLines(out); got != want {
+			t.Errorf("%s: otgFailLines = %q, want %q", name, got, want)
+		}
+	}
+}
+
 func TestOtgFailLinesReadsCRLFOutputAsLF(t *testing.T) {
 	lf := otgVerboseOut()
 	if got, want := otgFailLines(strings.ReplaceAll(lf, "\n", "\r\n")), otgFailLines(lf); got != want {

@@ -390,62 +390,66 @@ var (
 // failed test logged (under its === RUN with -v, under its --- FAIL without),
 // a panic's _test.go frames and a build's file:line:col errors. Lines that
 // passing tests log are not failure lines, so -v output before or after a
-// failure never crowds it out.
+// failure never crowds it out. Test names, and so failed tests and the
+// otgPerOwner allowances, belong to one package's output block, which its
+// ok, FAIL or ? summary line ends: a TestFoo that passes in one package
+// neither owns nor uses up the lines of a TestFoo that fails in another.
 func otgFailLines(out string) string {
-	ls := strings.Split(strings.ReplaceAll(out, "\r\n", "\n"), "\n")
-	failed := map[string]bool{}
-	for _, l := range ls {
-		if m := otgEndRe.FindStringSubmatch(l); m != nil && m[1] == "FAIL" {
-			failed[m[2]] = true
-		}
-	}
 	type line struct {
 		text   string
 		header bool
 	}
 	var picked []line
 	headers := 0
-	per := map[string]int{}
-	owner := ""
-	diag := func(l string) {
-		if per[owner] < otgPerOwner {
-			per[owner]++
-			picked = append(picked, line{text: l})
+	for _, block := range otgPkgBlocks(out) {
+		failed := map[string]bool{}
+		for _, l := range block {
+			if m := otgEndRe.FindStringSubmatch(l); m != nil && m[1] == "FAIL" {
+				failed[m[2]] = true
+			}
 		}
-	}
-	for _, l := range ls {
-		t := strings.TrimSpace(l)
-		switch m := otgEndRe.FindStringSubmatch(l); {
-		case t == "":
-		case t == "FAIL" || t == "PASS":
-			owner = ""
-		case m != nil:
-			owner = m[2]
-			if m[1] == "FAIL" {
-				picked, headers = append(picked, line{l, true}), headers+1
+		per := map[string]int{}
+		owner := ""
+		diag := func(l string) {
+			if per[owner] < otgPerOwner {
+				per[owner]++
+				picked = append(picked, line{text: l})
 			}
-		case otgRunRe.MatchString(l):
-			owner = otgRunRe.FindStringSubmatch(l)[1]
-		case otgPkgRe.MatchString(l):
-			owner = ""
-			if strings.HasPrefix(l, "FAIL") {
+		}
+		for _, l := range block {
+			t := strings.TrimSpace(l)
+			switch m := otgEndRe.FindStringSubmatch(l); {
+			case t == "":
+			case t == "FAIL" || t == "PASS":
+				owner = ""
+			case m != nil:
+				owner = m[2]
+				if m[1] == "FAIL" {
+					picked, headers = append(picked, line{l, true}), headers+1
+				}
+			case otgRunRe.MatchString(l):
+				owner = otgRunRe.FindStringSubmatch(l)[1]
+			case otgPkgRe.MatchString(l):
+				owner = ""
+				if strings.HasPrefix(l, "FAIL") {
+					picked, headers = append(picked, line{l, true}), headers+1
+				}
+			case strings.HasPrefix(t, "panic:"):
+				owner = "panic:"
 				picked, headers = append(picked, line{l, true}), headers+1
-			}
-		case strings.HasPrefix(t, "panic:"):
-			owner = "panic:"
-			picked, headers = append(picked, line{l, true}), headers+1
-		case strings.HasPrefix(l, "# "):
-			owner = "# build"
-		case owner == "panic:":
-			if strings.Contains(l, "_test.go:") {
+			case strings.HasPrefix(l, "# "):
+				owner = "# build"
+			case owner == "panic:":
+				if strings.Contains(l, "_test.go:") {
+					diag(l)
+				}
+			case owner == "# build":
+				if otgBuildRe.MatchString(l) {
+					diag(l)
+				}
+			case failed[owner]:
 				diag(l)
 			}
-		case owner == "# build":
-			if otgBuildRe.MatchString(l) {
-				diag(l)
-			}
-		case failed[owner]:
-			diag(l)
 		}
 	}
 	if len(picked) == 0 {
@@ -468,6 +472,24 @@ func otgFailLines(out string) string {
 		keep = append(keep, fmt.Sprintf("(%d more failure lines)", n))
 	}
 	return "failure lines:\n" + strings.Join(keep, "\n") + "\ntail:\n"
+}
+
+// otgPkgBlocks splits go test output into each package's lines, each block
+// ending with its ok, FAIL <package> or ? summary line; lines after the last
+// summary form a last block.
+func otgPkgBlocks(out string) [][]string {
+	var blocks [][]string
+	var cur []string
+	for _, l := range strings.Split(strings.ReplaceAll(out, "\r\n", "\n"), "\n") {
+		cur = append(cur, l)
+		if otgPkgRe.MatchString(l) {
+			blocks, cur = append(blocks, cur), nil
+		}
+	}
+	if len(cur) > 0 {
+		blocks = append(blocks, cur)
+	}
+	return blocks
 }
 
 func otgPassed(out string, tests ...string) error {
