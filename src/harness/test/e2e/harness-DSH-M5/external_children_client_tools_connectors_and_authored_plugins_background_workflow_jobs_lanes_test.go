@@ -127,19 +127,38 @@ func (p *bwjProof) proofPR(title string) error {
 		return fmt.Errorf("PR #%s's description has no %q block", p.pr, bwjProofBlock)
 	}
 	for _, l := range m5cnLines(p.block) {
-		if strings.Contains(strings.ToLower(l), "final evidence commit") {
-			if sha := bwjSha.FindString(l); sha != "" {
-				full, err := bwjGit("rev-parse", "--verify", sha+"^{commit}")
-				if err != nil {
-					return fmt.Errorf("the final evidence commit %s of PR #%s: %w", sha, p.pr, err)
-				}
-				p.evidence = strings.TrimSpace(full)
-				fmt.Printf("    | Stage 5.11 PR #%s, squash %s, final evidence commit %s\n", p.pr, p.squash[:8], p.evidence[:8])
-				return nil
-			}
+		sha := bwjEvidenceSha(l)
+		if sha == "" {
+			continue
 		}
+		full, err := bwjGit("rev-parse", "--verify", sha+"^{commit}")
+		if err != nil {
+			return fmt.Errorf("the final evidence commit %s of PR #%s: %w", sha, p.pr, err)
+		}
+		p.evidence = strings.TrimSpace(full)
+		fmt.Printf("    | Stage 5.11 PR #%s, squash %s, final evidence commit %s\n", p.pr, p.squash[:8], p.evidence[:8])
+		return nil
 	}
 	return fmt.Errorf("PR #%s's %q block names no final evidence commit:\n%s", p.pr, bwjProofBlock, p.block)
+}
+
+// bwjEvidenceSha is the commit a line names as the final evidence commit: the
+// first sha after the phrase, else the last one before it, so the #709 and #706
+// commits the line may also name are not taken for it.
+func bwjEvidenceSha(line string) string {
+	const phrase = "final evidence commit"
+	i := strings.Index(strings.ToLower(line), phrase)
+	if i < 0 {
+		return ""
+	}
+	if sha := bwjSha.FindString(line[i+len(phrase):]); sha != "" {
+		return sha
+	}
+	before := bwjSha.FindAllString(line[:i], -1)
+	if len(before) == 0 {
+		return ""
+	}
+	return before[len(before)-1]
 }
 
 // bwjBlock is the body's section whose heading starts with title.
@@ -346,5 +365,20 @@ func TestBWJNotesCheckRefusesTheSquashWithoutMainsLines(t *testing.T) {
 	reworded[i] += " (reworded)"
 	if err := bwjCheckNotes(reworded, want); err == nil || !strings.Contains(err.Error(), "differs") {
 		t.Fatalf("a reworded approval/asked line: %v, want a difference from 4894a60b", err)
+	}
+}
+
+// The P-59 block names #709's cf710b3c and #706's 4894a60b too; the final
+// evidence commit is the sha the phrase names, not the first on its line.
+func TestBWJEvidenceShaIsTheOneThePhraseNames(t *testing.T) {
+	for line, want := range map[string]string{
+		"- #709 `cf710b3c` and #706 `4894a60b` are held by the final evidence commit `1a2b3c4d`": "1a2b3c4d",
+		"- Final evidence commit: 1a2b3c4d5e6f (holds cf710b3c)":                                 "1a2b3c4d5e6f",
+		"- `1a2b3c4d`, Forge's merge of main, is the final evidence commit":                      "1a2b3c4d",
+		"- #709 merged as `cf710b3c`":                                                            "",
+	} {
+		if got := bwjEvidenceSha(line); got != want {
+			t.Errorf("bwjEvidenceSha(%q) = %q, want %q", line, got, want)
+		}
 	}
 }

@@ -66,7 +66,7 @@ var bwjOwner = agent.Ref{Session: "s-bwj", Incarnation: 1}
 
 type bwjState struct {
 	w        *m5World
-	cleanups []func()
+	cleanups []func() error
 	proof    bwjProof
 
 	jobForm, all []string
@@ -76,6 +76,7 @@ type bwjState struct {
 	reg     *local.Registry
 	sess    session.Session
 	handle  session.Handle
+	close   func() error
 	db      string
 	closeDB func() error
 	call    string
@@ -93,12 +94,26 @@ type bwjState struct {
 	runID   string
 }
 
-func (s *bwjState) later(f func()) { s.cleanups = append(s.cleanups, f) }
+func (s *bwjState) later(f func()) { s.cleanups = append(s.cleanups, func() error { f(); return nil }) }
 
-func (s *bwjState) cleanup() {
+// check registers a cleanup whose error fails the scenario.
+func (s *bwjState) check(what string, f func() error) {
+	s.cleanups = append(s.cleanups, func() error {
+		if err := f(); err != nil {
+			return fmt.Errorf("cleanup: %s: %w", what, err)
+		}
+		return nil
+	})
+}
+
+// cleanup runs every cleanup, last registered first, and joins their errors.
+func (s *bwjState) cleanup() error {
+	var errs []error
 	for i := len(s.cleanups) - 1; i >= 0; i-- {
-		s.cleanups[i]()
+		errs = append(errs, s.cleanups[i]())
 	}
+	s.cleanups = nil
+	return errors.Join(errs...)
 }
 
 // Scenario "Only workflow declares the job form": the catalogue of the shipped
@@ -185,7 +200,7 @@ func (s *bwjState) openStore() (session.Service, error) {
 	}
 	s.closeDB = sync.OnceValue(func() error { return h.Close(context.Background()) })
 	closeDB := s.closeDB
-	s.later(func() { _ = closeDB() })
+	s.check("close the temp home store", closeDB)
 	root := cordis.New()
 	root.Loggers().ClearExporters()
 	s.later(root.Dispose)
@@ -208,7 +223,8 @@ func (s *bwjState) rig(id string, in map[string]any) error {
 		return err
 	}
 	handle := s.handle
-	s.later(func() { _ = handle.Close(context.Background()) })
+	s.close = sync.OnceValue(func() error { return handle.Close(context.Background()) })
+	s.check("close the session", s.close)
 	s.sess, _ = ss.Get(s.handle.ID())
 	if err := bwjAsk(s.sess, id, in); err != nil {
 		return err
@@ -258,14 +274,14 @@ func (s *bwjState) rig(id string, in map[string]any) error {
 	if err != nil {
 		return err
 	}
-	s.later(func() { _ = os.RemoveAll(runRoot) })
+	s.check("remove the run root", func() error { return os.RemoveAll(runRoot) })
 	eng, err := engine.New(engine.Config{Grace: 200 * time.Millisecond, SettleTimeout: 10 * time.Second},
 		engine.Options{Supervisor: &engine.Processes{Sandbox: bwjTrusted{}, Settle: 10 * time.Second, Drain: time.Second},
 			RunRoot: runRoot, Interpreters: []engine.Interpreter{{Name: "bwj", Argv: []string{script}, Ext: ".txt"}}})
 	if err != nil {
 		return err
 	}
-	s.later(func() { _ = eng.Close(context.Background()) })
+	s.check("close the engine", func() error { return eng.Close(context.Background()) })
 	s.reg = local.New(bwjAgent{ctx: root})
 	s.later(s.reg.Close)
 	if _, err := s.reg.RegisterKind(root, wtools.JobKind); err != nil {
@@ -421,7 +437,7 @@ func (s *bwjState) outcome(want string) error {
 // reads every event the session stored.
 func (s *bwjState) reread() error {
 	ctx := context.Background()
-	if err := s.handle.Close(ctx); err != nil {
+	if err := s.close(); err != nil {
 		return err
 	}
 	if err := s.closeDB(); err != nil {
@@ -660,7 +676,7 @@ func (s *bwjState) runningJob() error {
 		if err != nil {
 			return err
 		}
-		s.later(func() { _ = os.RemoveAll(rt) })
+		s.check("remove the runtime dir", func() error { return os.RemoveAll(rt) })
 		s.env = append(s.env, "XDG_RUNTIME_DIR="+rt)
 	}
 	// The job's script may outlive its killed host; it is stopped here.
@@ -814,8 +830,7 @@ func InitializeScenario_external_children_client_tools_connectors_and_authored_p
 	s := &bwjState{w: newM5World(bwjOuterT)}
 	m5SharedSteps(ctx, s.w)
 	ctx.After(func(c context.Context, _ *godog.Scenario, _ error) (context.Context, error) {
-		s.cleanup()
-		return c, nil
+		return c, s.cleanup()
 	})
 
 	p := &s.proof
