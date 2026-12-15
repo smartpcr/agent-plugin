@@ -392,20 +392,28 @@ func TestTokenWaitBoundedByAttempt(t *testing.T) {
 	}
 }
 
-// Attempts that give up while the token endpoint stalls share one refresh: the
-// endpoint sees one request at a time however many attempts end, and the
-// refresh ends at the chain's timeout, after which the next attempt starts one.
-func TestStalledRefreshSingleFlight(t *testing.T) {
-	emptyADC(t)
-	var inflight, most, total atomic.Int32
-	stop, ended := make(chan struct{}), make(chan struct{}, 16)
+// stalledTokens is a token endpoint that never answers: each request is held
+// until the client gives up or the test ends. It counts the requests and the
+// most it held at once.
+type stalledTokens struct {
+	inflight, most, total atomic.Int32
+	ended                 chan struct{}
+}
+
+// stalledRoute starts a stalledTokens, points the application-default
+// credentials file at it and returns a Vertex route whose credential chain
+// bounds each token request by timeout.
+func stalledRoute(t *testing.T, timeout time.Duration) (llm.Route, *stalledTokens) {
+	t.Helper()
+	s := &stalledTokens{ended: make(chan struct{}, 16)}
+	stop := make(chan struct{})
 	tokens := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Reading the body lets the server notice the client giving up.
 		_, _ = io.Copy(io.Discard, r.Body)
-		total.Add(1)
-		n := inflight.Add(1)
-		defer func() { inflight.Add(-1); ended <- struct{}{} }()
-		for m := most.Load(); n > m && !most.CompareAndSwap(m, n); m = most.Load() {
+		s.total.Add(1)
+		n := s.inflight.Add(1)
+		defer func() { s.inflight.Add(-1); s.ended <- struct{}{} }()
+		for m := s.most.Load(); n > m && !s.most.CompareAndSwap(m, n); m = s.most.Load() {
 		}
 		select {
 		case <-stop:
@@ -423,39 +431,57 @@ func TestStalledRefreshSingleFlight(t *testing.T) {
 	ask := func(origin string) (egress.Permit, error) {
 		return chain.Gate.PermitTo(context.Background(), sharing.ModelRequest, origin)
 	}
-	creds := must(transport.NewCredentials(chain.Egress, ask, []string{tokens.URL}, transport.Options{Label: "llm.vertex", Timeout: 750 * time.Millisecond}))
-	r := route(t, vertex.Config{Endpoint: "https://vertex.invalid/v1", Chain: creds}, &trap{})
-	attempt := func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
-		defer cancel()
-		if _, _, err := runCtx(t, ctx, r, request(t)); !errors.Is(err, context.DeadlineExceeded) {
-			t.Fatalf("attempt error = %v, want the deadline", err)
+	creds := must(transport.NewCredentials(chain.Egress, ask, []string{tokens.URL}, transport.Options{Label: "llm.vertex", Timeout: timeout}))
+	return route(t, vertex.Config{Endpoint: "https://vertex.invalid/v1", Chain: creds}, &trap{}), s
+}
+
+// Attempts that give up while the token endpoint stalls share one refresh: the
+// endpoint sees one request however many attempts end while it is held, and
+// the refresh ends at the chain's timeout, after which the next attempt starts
+// one. The two halves use their own chains so that neither depends on how fast
+// the attempts run: the first chain's timeout is never reached in the test, and
+// the second's attempts wait without a deadline of their own.
+func TestStalledRefreshSingleFlight(t *testing.T) {
+	emptyADC(t)
+	t.Run("attempts join the stalled refresh", func(t *testing.T) {
+		r, s := stalledRoute(t, time.Hour)
+		for range 10 {
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+			_, _, err := runCtx(t, ctx, r, request(t))
+			cancel()
+			if !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("attempt error = %v, want the deadline", err)
+			}
 		}
-	}
-	for range 10 {
+		if n := s.total.Load(); n != 1 {
+			t.Fatalf("the token endpoint got %d requests during the stall, want the one shared refresh", n)
+		}
+		if n := s.inflight.Load(); n != 1 {
+			t.Fatalf("%d token requests are held after the attempts gave up, want the shared refresh still running", n)
+		}
+	})
+	t.Run("the refresh ends at the chain's timeout", func(t *testing.T) {
+		r, s := stalledRoute(t, 200*time.Millisecond)
+		attempt := func() {
+			t.Helper()
+			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+			defer cancel()
+			if _, _, err := runCtx(t, ctx, r, request(t)); err == nil || ctx.Err() != nil {
+				t.Fatalf("attempt = %v (context %v), want the refresh's failure before the attempt's deadline", err, ctx.Err())
+			}
+		}
 		attempt()
-	}
-	if n := total.Load(); n != 1 {
-		t.Fatalf("the token endpoint got %d requests during the stall, want the one shared refresh", n)
-	}
-	select {
-	case <-ended:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the stalled refresh outlived the chain's timeout")
-	}
-	// The next attempt may still join the ending refresh; one after it starts a
-	// new request, which also ends at the timeout and fails the attempt.
-	for i := 0; total.Load() < 2 && i < 3; i++ {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		_, _, err := runCtx(t, ctx, r, request(t))
-		cancel()
-		if err == nil || errors.Is(err, context.DeadlineExceeded) && ctx.Err() != nil {
-			t.Fatalf("attempt after the stall = %v, want the refresh's failure", err)
+		select {
+		case <-s.ended:
+		case <-time.After(10 * time.Second):
+			t.Fatal("the stalled refresh outlived the chain's timeout")
 		}
-	}
-	if most.Load() != 1 || total.Load() != 2 {
-		t.Fatalf("most in flight %d, total %d; want 1 and a new refresh after the timeout", most.Load(), total.Load())
-	}
+		first := s.total.Load()
+		attempt()
+		if most, total := s.most.Load(), s.total.Load(); most != 1 || total <= first {
+			t.Fatalf("most in flight %d, total %d after %d; want 1 and a new refresh after the timeout", most, total, first)
+		}
+	})
 }
 
 // A model error that echoes the bearer token, in its message and its request id,
