@@ -237,6 +237,7 @@ func TestNoExemptionFileIsHonoured(t *testing.T) {
 }
 
 func TestOwnAnalyzersRunInVetGate(t *testing.T) {
+	requireSelfGate(t)
 	root := t.TempDir()
 	files := map[string]string{
 		"go.mod":    "module example.com/vetseeded\n\ngo 1.27.5\n",
@@ -752,6 +753,7 @@ func TestCrossCompileRejectsAHiddenCgoDependency(t *testing.T) {
 //
 //dsh:test DH-T-AWSSDK-1
 func TestCrossCompileRejectsACloudImportBehindNotCgo(t *testing.T) {
+	requireSelfGate(t)
 	cfg := newTestConfig(t, scratch(t, "cross-cloud"))
 	cfg.CrossOut = t.TempDir()
 	var out bytes.Buffer

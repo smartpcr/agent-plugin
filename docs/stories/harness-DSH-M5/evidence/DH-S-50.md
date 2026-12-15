@@ -115,14 +115,22 @@ listing the call sites in the root package's `_test.go` files. `TestRequireSelfG
 | `TestVetGateHonoursTheBaselineOnlyForKnownFindings` | `vetbaseline_test.go` | Stage 1.4 |
 
 Tests this stage guards, by adding `requireSelfGate(t)` as their first line and changing nothing else (P-41 (3)): the
-three slowest tests of listing B that spawn `go` and are not guarded by Stage 1.4 (see "Guarding decision"). Commands
-4a and 4b use all 18 names of the two tables.
+nine slowest tests of listing B that spawn `go`, the built gate or a scratch module and are not guarded by Stage 1.4,
+except the lanediag test named under "Guarding decision". The first three were guarded in iteration 13, and the other
+six in iteration 19, after Forge's P-52 run exceeded 1200 s (see "Guarding decision"). Commands 4a and 4b use all 24
+names of the two tables.
 
 | Test | File | Guarded by |
 | --- | --- | --- |
 | `TestFuzzCheckRunsInVetGate` | `gates_test.go` | Stage 3.9 |
 | `TestAuthoredScenariosAreIndexedAndCompileButDoNotRun` | `scenarios_test.go` | Stage 3.9 |
 | `TestCrossCompileNamesFailingTarget` | `gates_test.go` | Stage 3.9 |
+| `TestCrossCompileRejectsACloudImportBehindNotCgo` | `gates_test.go` | Stage 3.9 (iteration 19) |
+| `TestScenarioGatesS18RehearsalHandoff` | `scenariorun_test.go` | Stage 3.9 (iteration 19) |
+| `TestGuardedBuildLoadsReplay` | `guardedrun_test.go` | Stage 3.9 (iteration 19) |
+| `TestS32ScenariosRunTheSelectedRoute` | `s32run_test.go` | Stage 3.9 (iteration 19) |
+| `TestOwnAnalyzersRunInVetGate` | `gates_test.go` | Stage 3.9 (iteration 19) |
+| `TestScenarioGatesS17RecordedLegNeverRan` | `scenariorun_test.go` | Stage 3.9 (iteration 19) |
 
 ### Results
 
@@ -188,31 +196,57 @@ Guarding decision:
   3. `TestCrossCompileNamesFailingTarget`, 260.39 s
   4. `TestCrossCompileRejectsACloudImportBehindNotCgo`, 256.79 s
 - Taking each test's larger time of listings A and B gives the same four in the same order.
-- Longest first, three guards are ranks 1 to 3. So this stage's head guards
-  `TestAuthoredScenariosAreIndexedAndCompileButDoNotRun` and no longer guards
-  `TestCrossCompileRejectsACloudImportBehindNotCgo`, which is back to its code at `0ae24709`.
-- This stage's own source change is `git diff 0ae24709 8273ae3a -- tools/`: three added `requireSelfGate(t)` lines and
-  nothing else. `src/` on `8273ae3a` is `main`'s (`git diff origin/main 8273ae3a -- src/` is empty). It differs from
-  `src/` at `0ae24709` and at `976c73ee` by `main`'s later merges, which change 53 files under `src/`, among them #723's
-  browser and computer-use code and tests (`git diff --stat 976c73ee 8273ae3a -- src`). Results measured on earlier
-  commits therefore hold for those commits only.
-- The number stays three, the count P-52 measured within the limit in run C. Whether two would do was not measured.
-  P-52 at a single commit ranged from 582 s to over 1800 s, so one run with two guards would not settle that either.
-- The rank-4 test the head gives back took 256.79 s in listing B and 95.38 s in listing A. The rank-2 test it guards
-  took 276.46 s and 58.83 s.
+- Iteration 13 guarded ranks 1 to 3, the count P-52 measured within the limit in run C. It guarded
+  `TestAuthoredScenariosAreIndexedAndCompileButDoNotRun` and gave back `TestCrossCompileRejectsACloudImportBehindNotCgo`,
+  which `b5d95a49` had guarded.
+- Historical, bound to `8273ae3a` (iteration 16): `git diff 0ae24709 8273ae3a -- tools/` was those three added lines
+  and nothing else, and `src/` on `8273ae3a` equalled `src/` on `24264557`, the `main` commit its merge `c714e41b`
+  brought in (`git diff 24264557 8273ae3a -- src/` is empty). `src/` there differs from `src/` at `0ae24709` and at
+  `976c73ee` by `main`'s later merges, which change 53 files under `src/`, among them #723's browser and computer-use
+  code and tests (`git diff --stat 976c73ee 8273ae3a -- src`). Results measured on earlier commits hold for those
+  commits only.
+- Since then `main` has changed `tools/` too, so `0ae24709` is no longer a baseline for this stage's change:
+  `git diff --shortstat 0ae24709 07c88e0c -- tools/` is 11 files changed, 634 insertions and 29 deletions, mostly
+  `main`'s. This stage's own source change is measured against the `main` parent of the branch's latest Forge merge:
+  `git diff --shortstat 07c88e0c^2 07c88e0c -- tools/` is 2 files, 3 insertions, and on this iteration's tree
+  `git diff --shortstat 121713ff^2 -- tools/` is 5 files, 9 insertions, the nine `requireSelfGate(t)` lines.
+- Iteration 19: Forge's P-52 runs on the iteration 18 head on this machine (`.forge/logs/test-18-*.log` and
+  `test-retry-18-*.log`, 2026-12-15, while Stage 5.11's locked Windows lane ran) did not fit 1200 s:
+  - first run: root `FAIL` 1295.046 s, `TestLanediagKeepsAnOrderDependentDeadlockOwn` failing (103.57 s);
+  - retry: root `FAIL` 1800.600 s after `panic: test timed out after 30m0s`, while
+    `TestM5CountedBatchesApplyTheEvidenceLint` had run 1 s, so no single test hung; the lanediag test failed again
+    (195.12 s).
+  - So P-41 (3) applies again, and this head guards the next eligible tests of listing B, longest first:
+    rank 4 `TestCrossCompileRejectsACloudImportBehindNotCgo` (256.79 s, runs the cross-compile gate on a scratch
+    module), rank 5 `TestScenarioGatesS18RehearsalHandoff` (168.66 s, `go test` on a scratch module), rank 6
+    `TestGuardedBuildLoadsReplay` (143.03 s, `go build` of `dsh`), rank 8 `TestS32ScenariosRunTheSelectedRoute`
+    (123.81 s, scratch module), rank 9 `TestOwnAnalyzersRunInVetGate` (109.42 s, the built gate) and rank 10
+    `TestScenarioGatesS17RecordedLegNeverRan` (105.77 s, scratch module).
+  - Rank 7 `TestM3S21ReadyNamesEachBlocker` is not eligible: it runs the closure commands in-process
+    (`runClosureGate` calls `run`) over copied fixtures and spawns nothing.
+  - Rank 11 `TestLanediagKeepsAnOrderDependentDeadlockOwn` is the open failure below. It stays unguarded so that its
+    failure stays visible to Forge's gate; guarding it would hide a red test. The guards stop before it.
+  - Together the six took 907.48 s of listing B and 181.11 s of listing A. Whether that is enough under the machine's
+    load is decided by P-52 on X, not estimated here.
+- With `TestOwnAnalyzersRunInVetGate` guarded, the gate build moves to the next unguarded `runGate` caller (see
+  "Where the gate build runs" below).
 - P-52 on the scenario commit X (P-65) decides that the head fits 1200 s (scenario "Plain go test fits the
-  per-iteration limit", below).
+  per-iteration limit", below). If it does not, the next eligible tests after rank 11 are guarded the same way.
 - With `DSH_GATE_SELF` unset, `go test -run '^TestAuthoredScenariosAreIndexedAndCompileButDoNotRun$' .`, which older
   M1 and M4 records cite as a check, now reports `--- SKIP` naming `DSH_GATE_SELF`. To run it, set `DSH_GATE_SELF=1`.
 - The full gate still checks what that test checks:
   - its `scenario-index` gate runs `scenarioIndexGate`;
   - its `vet` gate runs `go vet` with `-tags=replay,scenario,bench` (`vetTagSets`, `gates.go:72`);
   - its `self` gate, and so both lanes, run the test itself.
-- The gate build is not moved by the guards:
+- Where the gate build runs:
   - `buildGate` (`gates_test.go:37`) builds the gate once per test binary, and the first `runGate` caller that runs
     pays for it. In run B that was `TestOwnAnalyzersRunInVetGate`, from 12:57:45 to 12:59:34 Pacific (log lines 191 to
-    194). It is not guarded.
+    194).
   - `TestFuzzCheckRunsInVetGate` ran after it, from 12:59:34 to 13:05:32 (lines 200 to 203).
+  - Iteration 19 guards `TestOwnAnalyzersRunInVetGate`. With `DSH_GATE_SELF` unset and P-52's `-skip` of
+    `TestRepositoryPassesEveryGate`, the first unguarded `runGate` caller in run order is
+    `TestStaticcheckFindingStopsTheGate` (`linters_test.go:135`), which now pays for the build once. Under the self
+    gate nothing moves, because every test runs.
 
 #### P-41 (7): T and `selfTimeout`
 
@@ -237,7 +271,7 @@ Guarding decision:
   - 15 of those names are Stage 1.4's, and two are this head's `TestFuzzCheckRunsInVetGate` and
     `TestCrossCompileNamesFailingTarget`.
   - Each 4b time is in the table's "Guarded" rows (log `s39-b5d95a4-guarded-self.log`).
-- 4a on this stage's head, the 18 names of the two tables above:
+- 4a on the iteration 13 head, the 18 names it guarded then (15 of Stage 1.4, three of this stage):
   - Run in this stage's worktree, go1.27.5, at 2026-12-13T23:39Z. It starts no gate, `go` subprocess or scratch
     module, because each test skips at its first line.
   - It exits 0 with `ok ... 0.150s`. There are 18 `=== RUN` and 18 `--- SKIP` lines and no `--- PASS` or `--- FAIL`.
@@ -249,7 +283,13 @@ Guarding decision:
   It exits 0 with `ok ... 100.913s`: `--- PASS` for `TestAuthoredScenariosAreIndexedAndCompileButDoNotRun` (83.72 s) and
   `TestCrossCompileRejectsACloudImportBehindNotCgo` (16.99 s), and no `--- SKIP`.
   Log: `s39-wt-changed-self.log`.
-- 4b with this head's 18 names runs on P-65's scenario commit X (scenario "Guarded tests run under the self gate",
+- The six tests iteration 19 guards, in this stage's worktree (go1.27.5, 2026-12-15), as observations, not P-63 runs:
+  - unset, `GOWORK=off go -C tools/harness-gate test -count=1 -v -timeout 10m -run '<six names>' .`: exit 0,
+    `ok ... 0.453s`, six `--- SKIP` and no `--- PASS` or `--- FAIL`. Log: `E:\work\lanes\s39-wt-new6-unset.log`.
+  - `DSH_GATE_SELF=1`, the same `-run` with `-timeout 30m`: exit 0, `ok ... 681.958s`, six `--- PASS` (`TestOwnAnalyzersRunInVetGate` 200.02 s, `TestCrossCompileRejectsACloudImportBehindNotCgo` 184.79 s, `TestScenarioGatesS18RehearsalHandoff` 122.30 s, `TestS32ScenariosRunTheSelectedRoute` 94.95 s, `TestGuardedBuildLoadsReplay` 45.03 s, `TestScenarioGatesS17RecordedLegNeverRan` 32.78 s), no `--- SKIP` or `--- FAIL`; it ran beside Stage 5.11's locked Windows lane, so the times are not a measurement. Log: `E:\work\lanes\s39-wt-new6-self.log`.
+  - The tree holds 25 `requireSelfGate(t)` call lines in the root package's `_test.go` files: the 24 first lines of
+    the two tables and the one inside `TestRequireSelfGateSkipsOutsideTheSelfGate`'s subtest.
+- 4b with this head's 24 names runs on P-65's scenario commit X (scenario "Guarded tests run under the self gate",
   below).
 
 #### Full listing of the root package's tests
@@ -265,14 +305,14 @@ scratch module may be guarded (P-41 (3)). "Guarded" is the state at this stage's
 | 1 | `TestFuzzCheckRunsInVetGate` | `gates_test.go` | 101.06 | 358.27 | 12.77 | Stage 3.9 |
 | 2 | `TestAuthoredScenariosAreIndexedAndCompileButDoNotRun` | `scenarios_test.go` | 58.83 | 276.46 | 13.62 | Stage 3.9 |
 | 3 | `TestCrossCompileNamesFailingTarget` | `gates_test.go` | 43.66 | 260.39 | 9.23 | Stage 3.9 |
-| 4 | `TestCrossCompileRejectsACloudImportBehindNotCgo` | `gates_test.go` | 95.38 | 256.79 | 11.21 | no; guarded at `b5d95a49`, removed |
-| 5 | `TestScenarioGatesS18RehearsalHandoff` | `scenariorun_test.go` | 7.58 | 168.66 | 5.25 | no |
-| 6 | `TestGuardedBuildLoadsReplay` | `guardedrun_test.go` | 10.38 | 143.03 | 6.70 | no |
-| 7 | `TestM3S21ReadyNamesEachBlocker` | `m3s21close_test.go` | 3.74 | 133.18 | 2.93 | no |
-| 8 | `TestS32ScenariosRunTheSelectedRoute` | `s32run_test.go` | 2.86 | 123.81 | 5.69 | no |
-| 9 | `TestOwnAnalyzersRunInVetGate` | `gates_test.go` | 62.04 | 109.42 | 4.35 | no |
-| 10 | `TestScenarioGatesS17RecordedLegNeverRan` | `scenariorun_test.go` | 2.87 | 105.77 | 2.54 | no |
-| 11 | `TestLanediagKeepsAnOrderDependentDeadlockOwn` | `lanediag_test.go` | 34.54 | 104.42 FAIL | 34.14 | no |
+| 4 | `TestCrossCompileRejectsACloudImportBehindNotCgo` | `gates_test.go` | 95.38 | 256.79 | 11.21 | Stage 3.9 (iteration 19); also guarded at `b5d95a49`, then removed |
+| 5 | `TestScenarioGatesS18RehearsalHandoff` | `scenariorun_test.go` | 7.58 | 168.66 | 5.25 | Stage 3.9 (iteration 19) |
+| 6 | `TestGuardedBuildLoadsReplay` | `guardedrun_test.go` | 10.38 | 143.03 | 6.70 | Stage 3.9 (iteration 19) |
+| 7 | `TestM3S21ReadyNamesEachBlocker` | `m3s21close_test.go` | 3.74 | 133.18 | 2.93 | no; not eligible, spawns nothing |
+| 8 | `TestS32ScenariosRunTheSelectedRoute` | `s32run_test.go` | 2.86 | 123.81 | 5.69 | Stage 3.9 (iteration 19) |
+| 9 | `TestOwnAnalyzersRunInVetGate` | `gates_test.go` | 62.04 | 109.42 | 4.35 | Stage 3.9 (iteration 19) |
+| 10 | `TestScenarioGatesS17RecordedLegNeverRan` | `scenariorun_test.go` | 2.87 | 105.77 | 2.54 | Stage 3.9 (iteration 19) |
+| 11 | `TestLanediagKeepsAnOrderDependentDeadlockOwn` | `lanediag_test.go` | 34.54 | 104.42 FAIL | 34.14 | no; open failure, left visible |
 | 12 | `TestBrokenBenchFileFailsVet` | `linters_test.go` | 3.33 | 96.87 | 4.60 | no |
 | 13 | `TestStaticcheckFindingStopsTheGate` | `linters_test.go` | 4.71 | 89.53 | 5.63 | no |
 | 14 | `TestStaticcheckChecksBenchFiles` | `linters_test.go` | 3.74 | 77.56 | 3.63 | no |
@@ -571,14 +611,17 @@ P-65 says which commit the scenarios prove. Iteration 15 reported the gap, and p
 - **Applied.** The `976c73ee` runs below are not passing runs of all three scenarios: P-52 and 4b failed. So
   `6f3549ee` is not Z, and all three runs are taken again on a new X.
 - X is not chosen yet. Each try uses the pushed head of that moment. Two checks must hold:
-  - `git diff 0ae24709 <X> -- tools/` is only the three `requireSelfGate(t)` lines;
   - since P-70 (3), X holds Stage 3.12's squash commit: `git merge-base --is-ancestor 3c1706b6 <X>` exits 0.
     `3c1706b6` is `[impl] Operator Test Gate Commit on Main (#746)`, found with
-    `git log origin/main --fixed-strings --grep '[impl] Operator Test Gate Commit on Main'`.
-- `411e4cfc` and `c714e41b` meet the first check but not the second, so under P-70 (3) they are not X's.
-  `07c88e0c`, Forge's merge of `main` that brought `3c1706b6` in, meets both. On `07c88e0c`, `git diff origin/main
-  07c88e0c -- tools src` is the same three lines, and the two helper files are renamed to
-  `media_computer_use_dsh_test.go` and `media_computer_use_grant_test.go`.
+    `git log origin/main --fixed-strings --grep '[impl] Operator Test Gate Commit on Main'`;
+  - X's tested source is `main`'s plus this stage's guards: for the `main` parent M of the branch's latest Forge merge
+    at or before X, `git diff M <X> -- tools src` is only this stage's `requireSelfGate(t)` lines (nine since
+    iteration 19). `0ae24709` is not a baseline for this check, because `main` changed `tools/` after it.
+- `411e4cfc` and `c714e41b` do not hold `3c1706b6`, so under P-70 (3) they are not X's.
+  `07c88e0c`, Forge's merge of `main` that brought `3c1706b6` in, met both checks with the three guards of that time:
+  `git diff --shortstat 07c88e0c^2 07c88e0c -- tools src` is 2 files, 3 insertions, and the two helper files are
+  renamed to `media_computer_use_dsh_test.go` and `media_computer_use_grant_test.go`. Iteration 19's six further
+  guards change `tools/`, so the next X is a head after them.
 - Each refused try adds a `lockbusy` log under `runs/` (P-64 (1)). That commit is not case (i), so the refused head
   cannot be X, and the next try uses the pushed head after that commit.
 
@@ -608,9 +651,11 @@ Attempts that do not count:
     - The record stops inside gate 6 (coverage), with no `exit:` or `sha256:` line.
   - The Windows lane ran `win.ps1` directly, without `lanerun`:
     - It passed gofmt in 1.383 s, vet in 6m34.274s, staticcheck and modules.
-    - It failed `test` with `TestPreflightVersionFloorAndStartTimeout` (`src/harness/internal/testkit/browser`) and
-      `TestLogOnlyChangesSurviveHolderKilledMidApply` (`src/harness/internal/session`). Both are outside this stage's
-      diff.
+    - Its `test` gate failed with `TestPreflightVersionFloorAndStartTimeout` (`src/harness/internal/testkit/browser`)
+      only (record line 482).
+    - Its `coverage` gate (gate 6/14) then failed `TestLogOnlyChangesSurviveHolderKilledMidApply`
+      (`src/harness/internal/session`) in the coverage build's test run (record lines 483 and 911 to 913). Both are
+      outside this stage's diff.
     - It was running without the lock next to another stage's locked lane, so iteration 14 stopped its process tree
       at gate 6/14 (2026-12-14T09:12Z). The record has no `exit:` or `sha256:` line.
   - An earlier Windows try on `976c73ee` (runner pid 54508, 05:32Z) used `lanerun` without `--lock`. It stopped at
@@ -698,9 +743,9 @@ The results go to `s39-<sha7>-forge.log`, `-guarded-unset.log`, `-guarded-self.l
 
 | Scenario | Command | Threshold | Result |
 | --- | --- | --- | --- |
-| Plain go test fits the per-iteration limit | 2 (P-52), unset | exit 0, root `ok` at most 1200 s | pending: X not yet measured; X must hold `3c1706b6` (P-70); the try on `07c88e0c` (2026-12-15 18:41Z) was refused (lock busy, held refusal 1 of 6); earlier tries on `411e4cfc` and `c714e41b` hold no `3c1706b6` |
-| Guarded tests run under the self gate | 4a and 4b with `-timeout 110m` (`selfTimeout`, P-63), the 18 names above | 4b: 18 `--- PASS`, no `--- SKIP`, no `panic: test timed out`, `ok` at most 6600 s; 4a: 18 `--- SKIP` naming `DSH_GATE_SELF` | pending: X not yet measured; X must hold `3c1706b6` (P-70); the try on `07c88e0c` (2026-12-15 18:41Z) was refused (lock busy, held refusal 1 of 6); earlier tries on `411e4cfc` and `c714e41b` hold no `3c1706b6` |
-| The self gate fits its own bound | 3 with `-timeout 110m` read from `gates.go` | exit 0, no `panic: test timed out`, root `ok` at most 4400 s | pending: X not yet measured; X must hold `3c1706b6` (P-70); the try on `07c88e0c` (2026-12-15 18:41Z) was refused (lock busy, held refusal 1 of 6); earlier tries on `411e4cfc` and `c714e41b` hold no `3c1706b6` |
+| Plain go test fits the per-iteration limit | 2 (P-52), unset | exit 0, root `ok` at most 1200 s | pending: X not yet measured; X must hold `3c1706b6` (P-70) and the six guards of iteration 19; the try on `07c88e0c` (2026-12-15 18:41Z) was refused (lock busy, held refusal 1 of 6); earlier tries on `411e4cfc` and `c714e41b` hold no `3c1706b6` |
+| Guarded tests run under the self gate | 4a and 4b with `-timeout 110m` (`selfTimeout`, P-63), the 24 names above | 4b: 24 `--- PASS`, no `--- SKIP`, no `panic: test timed out`, `ok` at most 6600 s; 4a: 24 `--- SKIP` naming `DSH_GATE_SELF` | pending: X not yet measured; X must hold `3c1706b6` (P-70) and the six guards of iteration 19; the try on `07c88e0c` (2026-12-15 18:41Z) was refused (lock busy, held refusal 1 of 6); earlier tries on `411e4cfc` and `c714e41b` hold no `3c1706b6` |
+| The self gate fits its own bound | 3 with `-timeout 110m` read from `gates.go` | exit 0, no `panic: test timed out`, root `ok` at most 4400 s | pending: X not yet measured; X must hold `3c1706b6` (P-70) and the six guards of iteration 19; the try on `07c88e0c` (2026-12-15 18:41Z) was refused (lock busy, held refusal 1 of 6); earlier tries on `411e4cfc` and `c714e41b` hold no `3c1706b6` |
 | Lanes (P-1, P-38) | `win.ps1` and `wsl.sh` on the final evidence commit, each under `lanerun --lock --wait 0s` | records byte for byte under `docs/stories/harness-DSH-M1/evidence/runs/` in a commit that adds nothing else | not started: they run on Z, the first commit after X that holds all three passing results (P-65) |
 | Scenario runs stand on the final evidence commit | `git rev-list --first-parent X..Z`, each commit checked (P-65) | all three results name the same X and pass; every commit is case (i) or (ii); the PR description lists each with its case | pending: X and Z not yet set |
 
@@ -711,6 +756,9 @@ A failure in code this stage does not touch, recorded and not investigated (open
   command 2.
 - Each failure reads `lanediag_test.go:927: seed 1: class file: ... run not-load-interrupted`, where the test wants
   `class github.com/smartpcr/agent-plugin/src/m/p load` and run `load-interrupted`.
+- Forge's two P-52 runs of iteration 18 failed it the same way at `lanediag_test.go:1148` (103.57 s and 195.12 s). The
+  line moved because `main` added tests above it; the file is unchanged by this stage
+  (`git diff --shortstat 121713ff^2 -- tools/harness-gate/lanediag_test.go` is empty).
 - `lanediag_test.go` is outside this stage's diff. Scenario 1 needs command 2 to exit 0 on the scenario commit X, so
   this stays open until that run.
 
