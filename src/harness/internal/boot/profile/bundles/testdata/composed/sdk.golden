@@ -28,5 +28,7 @@ skill.filesystem	skill.filesystem
 skill.office	skill.office
 office.libreoffice	office.libreoffice
 office.service	office.service
+plugins	group
+plugins:plugin.host	plugin.host
 wire.stdio	wire.stdio
 wire.sdk	wire.sdk

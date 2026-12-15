@@ -57,6 +57,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/interaction"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/kit"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/shell"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/transcript"
 )
 
@@ -269,8 +270,8 @@ func iasgStart(path, dir string) (_ *iasgHost, err error) {
 	}{
 		{access.Component, cordis.None{}}, {web.Component, web.Config{}}, {stream.Component, stream.Config{}},
 		{transcript.Component, transcript.Config{}}, {sessions.Component, sessions.Config{}},
-		{workspaces.Component, workspaces.Config{}}, {interaction.Component, cordis.None{}},
-		{interaction.GrantsComponent, cordis.None{}},
+		{workspaces.Component, workspaces.Config{}}, {shell.Component, cordis.None{}},
+		{interaction.Component, cordis.None{}}, {interaction.GrantsComponent, cordis.None{}},
 	} {
 		if err := use(c.c, c.cfg); err != nil {
 			return nil, err

@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/inspect"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/inspect/inspecttest"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/inventory"
@@ -80,6 +81,22 @@ func TestPluginHostCountsAndRefusesWrites(t *testing.T) {
 	}
 	if err := h.Restart(context.Background(), "alpha"); err == nil {
 		t.Fatal("restart succeeded")
+	}
+	if n := writes.Load(); n != 2 {
+		t.Fatalf("writes %d, want 2", n)
+	}
+}
+
+// Attach and Detach are writes too: each is refused and counted, and Attach
+// returns no descriptor.
+func TestPluginHostRefusesAttachAndDetach(t *testing.T) {
+	var writes atomic.Int32
+	h := inspecttest.PluginHost{Writes: &writes}
+	if d, err := h.Attach(context.Background(), plugin.AttachRequest{}); err == nil || d.ID != "" {
+		t.Fatalf("attach %+v %v", d, err)
+	}
+	if err := h.Detach(context.Background(), agent.Ref{}, "beta"); err == nil {
+		t.Fatal("detach succeeded")
 	}
 	if n := writes.Load(); n != 2 {
 		t.Fatalf("writes %d, want 2", n)

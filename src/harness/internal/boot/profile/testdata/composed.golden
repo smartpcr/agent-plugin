@@ -295,6 +295,16 @@
     "name": "office.service"
   },
   {
+    "id": "plugins",
+    "group": true,
+    "children": [
+      {
+        "id": "plugin.host",
+        "name": "plugin.host"
+      }
+    ]
+  },
+  {
     "id": "host.listen",
     "name": "host.listen"
   },
@@ -698,6 +708,16 @@
     "name": "office.service"
   },
   {
+    "id": "plugins",
+    "group": true,
+    "children": [
+      {
+        "id": "plugin.host",
+        "name": "plugin.host"
+      }
+    ]
+  },
+  {
     "id": "cli.headless",
     "name": "cli.headless"
   }
@@ -849,6 +869,16 @@
   {
     "id": "office.service",
     "name": "office.service"
+  },
+  {
+    "id": "plugins",
+    "group": true,
+    "children": [
+      {
+        "id": "plugin.host",
+        "name": "plugin.host"
+      }
+    ]
   },
   {
     "id": "wire.stdio",
@@ -1175,6 +1205,16 @@
   {
     "id": "office.service",
     "name": "office.service"
+  },
+  {
+    "id": "plugins",
+    "group": true,
+    "children": [
+      {
+        "id": "plugin.host",
+        "name": "plugin.host"
+      }
+    ]
   },
   {
     "id": "wire.stdio",
