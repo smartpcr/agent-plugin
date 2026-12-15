@@ -133,6 +133,24 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   Each scenario passes only when its trace names every feature step in order, each `-> done.`, and every
   cleanup it registered (process trees, hosts, temp dirs) passes. The entrypoint's first subtest,
   `cleanup_failures_fail_the_scenario`, checks that a failing cleanup fails its scenario.
+- `senders_uploads_importer_and_updater_operator_test_gate_commit_on_main.feature` (Stage 3.12) runs on
+  two step files. `_test.go` fetches `origin/main` and the stage PR's head (`refs/pull/<n>/head`, found by
+  branch with `gh pr list`). Its go commands run in this checkout when its `src` and `tools` equal that
+  head, else in a temporary `git worktree` of it. It holds the diff, package-test, staticcheck and
+  loader-race rows. `_lane_test.go` reads the browser-lane run of the proof commit with `gh api`:
+  attempts, jobs and each job's `lane.json` artifact. It applies P-62 (A2) to every commit after the proof
+  commit, P-76 to a third attempt that failed, and P-75 to the `lint:ignore` commits. It also compares
+  `lanediag.go`'s declarations commit by commit for P-62 (B4), (B6) and P-77 (1). P-80 adds four rules.
+  For PR #746, Forge's four review fixes get the case `review fix (P-80)`. The browser lane is proved
+  again by a re-proof commit R on the e2e branch, checked against that branch's `HEAD` alone. A Windows
+  `TestBudgetStoreAppend` p95 failure passes only on a `-count=3` rerun in a fresh worktree of `3c1706b6`.
+  A loader round that fails only with `readFile`'s missing-file line gets one more round of twelve.
+  A failed go command's error names its `--- FAIL`, `FAIL <package>`, `panic:` and build-error lines, and
+  only the lines failed tests logged, before its tail; `_report_test.go` pins that report and its bounds.
+  The suite needs an
+  authenticated `gh`, a full-history clone, and cgo (`gcc`) for the `-race` loader build. Run it with
+  `-count=1 -timeout 60m`. Each scenario passes only when its trace names every feature step in order,
+  each `-> done.`.
 - `testdata/` holds the suites' fixtures.
 
 Each later stage adds its `<feature>.feature` and `<feature>_test.go` pair here. No other file declares a
