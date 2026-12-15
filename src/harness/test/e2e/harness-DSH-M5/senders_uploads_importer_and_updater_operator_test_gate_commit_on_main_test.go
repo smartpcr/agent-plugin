@@ -79,6 +79,11 @@ var (
 
 	// A line that asserts: the testing.T failure calls.
 	otgAssertRE = regexp.MustCompile(`\bt\.(Error|Errorf|Fatal|Fatalf|Fail|FailNow)\(`)
+
+	// A line that asserts in src/go: the testing.T failure calls and the
+	// src/go/internal/testkit helpers, called bare (dot import) or as
+	// testkit.X, but not a same-named method such as strings.Contains.
+	otgGoAssertRE = regexp.MustCompile(`\bt\.(Error|Errorf|Fatal|Fatalf|Fail|FailNow)\(|(?:^|[^.\w]|\btestkit\.)(NoError|Equal|True|Within|Eventually|MustWait|Must)(\[[^\]]*\])?\(`)
 )
 
 // ---- the stage's shared facts ----
@@ -1272,15 +1277,22 @@ func (st *otgState) loaderDiff() error {
 	if err != nil {
 		return err
 	}
-	added, removed := otgDiffLines(d)
-	for _, l := range append(added, removed...) {
-		if otgAssertRE.MatchString(l) {
-			return fmt.Errorf("the diff changes the assertion line %q", strings.TrimSpace(l))
-		}
-	}
 	src, err := st.s.git("show", st.s.head+":src/go/loader/loader_test.go")
 	if err != nil {
 		return err
+	}
+	return otgLoaderDiffCheck(d, src)
+}
+
+// otgLoaderDiffCheck holds the stage's -U0 diff of src/go to changing no
+// assertion line and adding readFile's retry on ERROR_SHARING_VIOLATION;
+// src is loader_test.go at the stage's head.
+func otgLoaderDiffCheck(d, src string) error {
+	added, removed := otgDiffLines(d)
+	for _, l := range append(added, removed...) {
+		if otgGoAssertRE.MatchString(l) {
+			return fmt.Errorf("the diff changes the assertion line %q", strings.TrimSpace(l))
+		}
 	}
 	fset := token.NewFileSet()
 	f, err := parser.ParseFile(fset, "loader_test.go", src, 0)

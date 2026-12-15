@@ -177,3 +177,35 @@ func TestOtgTraceLinesPrintsOtgChecksLongestErrorWhole(t *testing.T) {
 		t.Errorf("the trace cut otgCheck's error; it ends %q", rest[len(rest)-1])
 	}
 }
+
+// otgLoaderSrc is loader_test.go's readFile with the stage's retry.
+const otgLoaderSrc = "package loader\n\nfunc readFile(t *testing.T, path string) string {\n\tt.Helper()\n\tdata, err := os.ReadFile(path)\n\tfor i := 0; i < 100 && runtime.GOOS == \"windows\" && errors.Is(err, syscall.Errno(32)); i++ {\n\t\ttime.Sleep(10 * time.Millisecond)\n\t\tdata, err = os.ReadFile(path)\n\t}\n\tNoError(t, err)\n\treturn string(data)\n}\n"
+
+// otgLoaderDiff is the stage's -U0 hunk that adds readFile's retry.
+const otgLoaderDiff = "--- a/src/go/loader/loader_test.go\n+++ b/src/go/loader/loader_test.go\n@@ -93,0 +101,5 @@ func readFile(t *testing.T, path string) string {\n+\tfor i := 0; i < 100 && runtime.GOOS == \"windows\" && errors.Is(err, syscall.Errno(32)); i++ {\n+\t\ttime.Sleep(10 * time.Millisecond)\n+\t\tdata, err = os.ReadFile(path)\n+\t}\n"
+
+func TestOtgLoaderDiffCheckPassesTheRetryHunk(t *testing.T) {
+	if err := otgLoaderDiffCheck(otgLoaderDiff, otgLoaderSrc); err != nil {
+		t.Errorf("otgLoaderDiffCheck = %v, want nil", err)
+	}
+}
+
+// loader_test.go asserts through the testkit helpers, not t.Error*; a diff
+// that removes or weakens one of them changes an assertion line.
+func TestOtgLoaderDiffCheckRejectsAChangedTestkitAssertion(t *testing.T) {
+	for _, l := range []string{
+		"-\tNoError(t, err)",
+		"-\tEqual(t, \"+file\", h.echo.String())",
+		"+\tTrue(t, true, \"weakened\")",
+		"-\tWithin(t, \"save\", file.Save)",
+		"-\tEventually(t, func() bool { return ok }, \"never\")",
+		"-\tfiber := MustWait(t, Must(h.root.Use(c, o)))",
+		"-\ttestkit.NoError(t, err)",
+		"-\tt.Fatalf(\"boom\")",
+	} {
+		err := otgLoaderDiffCheck(otgLoaderDiff+"@@ -110 +0,0 @@\n"+l+"\n", otgLoaderSrc)
+		if err == nil || !strings.Contains(err.Error(), "changes the assertion line") {
+			t.Errorf("%q: otgLoaderDiffCheck = %v, want an assertion-line error", l, err)
+		}
+	}
+}
