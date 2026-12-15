@@ -182,8 +182,11 @@ func TestPageImage(t *testing.T) {
 		t.Fatalf("page %q, %v", page, err)
 	}
 	img, err := png.Decode(bytes.NewReader(b))
-	if err != nil || img.Bounds().Dx() != 8 || img.Bounds().Dy() != 6 {
-		t.Fatalf("image %v, %v; want 8x6", img.Bounds(), err)
+	if err != nil {
+		t.Fatalf("decode the page image: %v", err)
+	}
+	if img.Bounds().Dx() != 8 || img.Bounds().Dy() != 6 {
+		t.Fatalf("image %v; want 8x6", img.Bounds())
 	}
 	t.Setenv("FAKE_SOFFICE_PNG_SIZE", "1")
 	if _, page, err := pageImage(pngTo("8", "6"), plain); err != nil || page != "3 9x6" {

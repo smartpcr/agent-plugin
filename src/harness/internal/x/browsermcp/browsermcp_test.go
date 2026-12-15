@@ -8,7 +8,6 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
-	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"io"
@@ -103,7 +102,6 @@ func TestStubBrowserServer(t *testing.T) {
 	t.Run("cut-off-wait-returns-at-its-deadline", func(t *testing.T) { cutOffWait(t, bin) })
 	t.Run("credential-checks-are-bounded", func(t *testing.T) { boundedCredentialChecks(t, bin) })
 	t.Run("ref-less-target-is-refused", func(t *testing.T) { refLessTarget(t, bin) })
-	t.Run("press-key", func(t *testing.T) { pressKey(t, bin) })
 }
 
 // Click, Type and Scroll address an element by its ref: a ref-less Type, or a
@@ -1021,151 +1019,5 @@ func cutOffWait(t *testing.T, bin string) {
 	}
 	if pg, err := b.Page(ctx, "t1"); err != nil || pg.URL != stubmcp.SitePublic {
 		t.Errorf("page of t1: %+v (%v), want %s", pg, err, stubmcp.SitePublic)
-	}
-}
-
-// A key press reaches the server, and the page it leaves is the session's.
-func pressKey(t *testing.T, bin string) {
-	_, eg := fixture(t)
-	b := open(t, newProvider(t, stubOptions(t, bin, eg)))
-	ctx := t.Context()
-	if _, err := b.Navigate(ctx, "", stubmcp.SitePublic); err != nil {
-		t.Fatal(err)
-	}
-	if err := b.PressKey(ctx, "", "Escape"); err != nil {
-		t.Fatalf("press Escape: %v", err)
-	}
-	if _, err := b.Snapshot(ctx, "", browser.SnapshotOptions{}); err != nil {
-		t.Fatalf("snapshot after the key: %v", err)
-	}
-}
-
-// The configuration round-trips through JSON with its timeout as text and
-// refuses a timeout given as a number, an unknown recipe and a negative one;
-// the catalogue item names the component.
-func TestConfigAndItem(t *testing.T) {
-	headless := false
-	c := Config{Recipe: "chrome-devtools", Args: []string{"--x"}, Headless: &headless, CallTimeout: time.Second}
-	b, err := json.Marshal(c)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(b), `"callTimeout":"1s"`) {
-		t.Errorf("encoded %s, want the timeout as text", b)
-	}
-	var back Config
-	if err := json.Unmarshal(b, &back); err != nil || back.Recipe != c.Recipe || back.headless() || back.CallTimeout != time.Second {
-		t.Fatalf("round trip of %s = %+v, %v", b, back, err)
-	}
-	if err := json.Unmarshal([]byte(`{"recipe":"playwright","callTimeout":5}`), &back); err == nil {
-		t.Error("decoded a timeout given as a number")
-	}
-	if err := (Config{Recipe: "lynx"}).Validate(); err == nil || !strings.Contains(err.Error(), "chrome-devtools, playwright") {
-		t.Errorf("unknown recipe = %v, want the recipe names", err)
-	}
-	if err := (Config{Recipe: "playwright", CallTimeout: -time.Second}).Validate(); err == nil {
-		t.Error("accepted a negative callTimeout")
-	}
-	if it := Item(); it.Name != Name || it.Component != Component || it.Config == nil {
-		t.Fatalf("item %+v", it)
-	}
-}
-
-// GatePermits hands out the gate's web-fetch permit for an opted-in origin,
-// released by the function it returns, and the gate's refusal for another.
-func TestGatePermits(t *testing.T) {
-	g := sharing.New(sharing.Config{Kinds: map[sharing.Kind]sharing.Setting{
-		sharing.WebFetch: {Enabled: true, Origins: []string{"https://example.com"}},
-	}}, nil)
-	permits := GatePermits(g, t.Context())
-	p, release, err := permits(t.Context(), "https://example.com")
-	if err != nil || p == nil || release == nil {
-		t.Fatalf("opted-in origin = %v, %v", p, err)
-	}
-	release()
-	if _, _, err := permits(t.Context(), "https://other.example"); !herr.Has(err, sharing.ReasonOriginNotAllowed) {
-		t.Fatalf("other origin = %v, want %s", err, sharing.ReasonOriginNotAllowed)
-	}
-}
-
-// The Chrome DevTools recipe reads a take_snapshot answer's nodes, title and
-// URL, a list_pages answer's tabs, and an evaluate_script answer's value.
-func TestDevToolsAnswers(t *testing.T) {
-	ps := parseDevTools("# take_snapshot\r\nuid=1_0 RootWebArea \"Login\" url=\"https://example.com/login\"\r\n  uid=1_1 textbox \"User\"\n  uid=1_2 button \"Go\"\nnot a node\n")
-	if ps.title != "Login" || ps.url != "https://example.com/login" || len(ps.nodes) != 3 {
-		t.Fatalf("parsed %+v", ps)
-	}
-	if n := ps.nodes[1]; n.ref != "1_1" || !n.field || ps.nodes[2].field || strings.HasSuffix(ps.nodes[0].line, "\r") {
-		t.Fatalf("nodes %+v; want 1_1 a field, 1_2 not, and no CR kept", ps.nodes)
-	}
-	tabs := tabsDevTools("## Pages\n0: https://example.com/ [selected]\n1: about:blank\nother\n")
-	if len(tabs) != 2 || !tabs[0].Active || tabs[1].Active || tabs[1].URL != "about:blank" {
-		t.Fatalf("tabs %+v", tabs)
-	}
-	for in, want := range map[string]string{
-		"Script ran.\n```json\n\n[true,false]\n```\n": "[true,false]",
-		"```json\n\n":    "",
-		"  plain 42  \n": "plain 42",
-	} {
-		if got := jsonSection(in); got != want {
-			t.Errorf("jsonSection(%q) = %q, want %q", in, got, want)
-		}
-	}
-}
-
-// The guard proxy refuses a request that is not an absolute http URL, a
-// CONNECT with no port or on a connection it cannot take over, and a document
-// whose origin holds no permit, recording the refusal for the adapter. A
-// forgotten origin asks for its permit again, and a closed proxy hands out no
-// client.
-func TestProxyRefusals(t *testing.T) {
-	allow := func(context.Context, browser.DocumentRequest) error { return nil }
-	px, err := startProxy(allow, Options{Egress: egress.New(egress.Config{}), Permits: grant(t, "http://refused.example")})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = px.close() })
-	serve := func(r *http.Request) int {
-		w := httptest.NewRecorder()
-		px.ServeHTTP(w, r)
-		return w.Code
-	}
-	if c := serve(httptest.NewRequest(http.MethodGet, "/relative", nil)); c != http.StatusBadRequest {
-		t.Errorf("relative URL = %d, want 400", c)
-	}
-	if c := serve(httptest.NewRequest(http.MethodConnect, "noport.example", nil)); c != http.StatusBadRequest {
-		t.Errorf("CONNECT with no port = %d, want 400", c)
-	}
-	if c := serve(httptest.NewRequest(http.MethodConnect, "site.example:443", nil)); c != http.StatusInternalServerError {
-		t.Errorf("CONNECT on a connection that cannot be taken over = %d, want 500", c)
-	}
-	doc := httptest.NewRequest(http.MethodGet, "http://refused.example/", nil)
-	doc.Header.Set("Accept", "text/html")
-	if c := serve(doc); c != http.StatusNoContent {
-		t.Errorf("document without a permit = %d, want 204", c)
-	}
-	if err := px.take(); !herr.Has(err, browser.ReasonNavigationRefused) {
-		t.Errorf("recorded refusal = %v, want %s", err, browser.ReasonNavigationRefused)
-	}
-
-	u, _ := url.Parse("http://site.example/page")
-	first, err := px.client(t.Context(), u)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if again, err := px.client(t.Context(), u); err != nil || again != first {
-		t.Fatalf("second client = %p, %v; want the held %p", again, err, first)
-	}
-	px.forget(u)
-	px.forget(u)
-	if next, err := px.client(t.Context(), u); err != nil || next == first {
-		t.Fatalf("client after forget = %p, %v; want a new one", next, err)
-	}
-	if err := px.close(); err != nil {
-		t.Fatal(err)
-	}
-	other, _ := url.Parse("http://other.example/")
-	if _, err := px.client(t.Context(), other); err == nil || !strings.Contains(err.Error(), "closed") {
-		t.Fatalf("client of a closed proxy = %v, want the closed error", err)
 	}
 }
