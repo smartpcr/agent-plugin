@@ -570,10 +570,17 @@ P-65 says which commit the scenarios prove. Iteration 15 reported the gap, and p
   `merge-tree` output. Any other commit in X..Z voids the runs, and all three are taken again on a new X.
 - **Applied.** The `976c73ee` runs below are not passing runs of all three scenarios: P-52 and 4b failed. So
   `6f3549ee` is not Z, and all three runs are taken again on a new X.
-- X is not chosen yet. Each try uses the head of that moment, and `git diff 0ae24709 <X> -- tools/` must be only the
-  three `requireSelfGate(t)` lines. That holds for both heads tried so far, `411e4cfc` and `c714e41b`.
-- This iteration's commit adds two `lockbusy` logs under `runs/`, which is not case (i). So `c714e41b` cannot be X, and
-  the next try uses the head after this commit.
+- X is not chosen yet. Each try uses the pushed head of that moment. Two checks must hold:
+  - `git diff 0ae24709 <X> -- tools/` is only the three `requireSelfGate(t)` lines;
+  - since P-70 (3), X holds Stage 3.12's squash commit: `git merge-base --is-ancestor 3c1706b6 <X>` exits 0.
+    `3c1706b6` is `[impl] Operator Test Gate Commit on Main (#746)`, found with
+    `git log origin/main --fixed-strings --grep '[impl] Operator Test Gate Commit on Main'`.
+- `411e4cfc` and `c714e41b` meet the first check but not the second, so under P-70 (3) they are not X's.
+  `07c88e0c`, Forge's merge of `main` that brought `3c1706b6` in, meets both. On `07c88e0c`, `git diff origin/main
+  07c88e0c -- tools src` is the same three lines, and the two helper files are renamed to
+  `media_computer_use_dsh_test.go` and `media_computer_use_grant_test.go`.
+- Each refused try adds a `lockbusy` log under `runs/` (P-64 (1)). That commit is not case (i), so the refused head
+  cannot be X, and the next try uses the pushed head after that commit.
 
 Attempts that do not count:
 
@@ -662,14 +669,15 @@ The results go to `s39-<sha7>-forge.log`, `-guarded-unset.log`, `-guarded-self.l
   | --- | --- | --- | --- | --- | --- | --- | --- |
   | `lockbusy-scenarios-411e4cf-20261214T0918Z.txt` | 99972 | `E:\work\lanes\lanerun-win-b153d09-20261214T0839Z.txt` | 08:39Z | -- | 240m | about 12:39Z | before P-64, not counted |
   | `lockbusy-scenarios-c714e41-20261214T1308Z.txt` | 59532 | `E:\work\lanes\lanerun-win-c66ec89-20261214T1307Z.txt` (Stage 5.11's Windows lane) | 13:07:58Z | after 0.0 s | 240m | 17:07:58Z | held (P-64 (2)), declared |
+  | `lockbusy-scenarios-07c88e0-20261215T1841Z.txt` | 81836 | `E:\work\lanes\lanerun-win-e6e2c95-20261215T1841Z.txt` (Stage 5.11's Windows lane of `e6e2c95`) | 18:41:39Z | after 0.0 s | 240m (`hold 4h0m0s`) | 22:41:39Z | held (P-64 (2)), declared; 1 of 6 for `07c88e0c` |
 
-  Both logs are 155 bytes, LF only, with file sha256 `DCB9E003AF7F6214...`. They are identical, because a refusal
-  writes the same three lines each time.
+  All three logs are 155 bytes, LF only, with file sha256 `DCB9E003AF7F6214...`. They are identical, because a
+  refusal writes the same three lines each time.
 - The holder declared for the second try, pid 59532, ended at 14:24:33Z (`lanerun: exit 1`, its `sha256:` line
   `b978433a...`), before its hold end. The lock was free at 18:02Z.
-- No third try was started (iteration 17, 18:02Z), because P-52 cannot pass on any head that carries `main`'s
-  `src/` as of `8f6d14f6` (#723). Forge's test gate on `8273ae3a` (iteration 16) and a focused run in this stage's
-  worktree both fail the same way, outside this stage's diff:
+- Iteration 17 (18:02Z) started no try, because P-52 could not pass on any head that carried `main`'s `src/` as of
+  `8f6d14f6` (#723). Forge's test gate on `8273ae3a` (iteration 16) and a focused run in this stage's worktree both
+  failed the same way, outside this stage's diff:
   - Root package: `TestPreflightSubcommand`'s three cases exit 2 with `harness-gate preflight:
     src/harness/internal/testkit/scenarios/media_computer_use_dsh_scenario_test.go: no //dsh:scenario directive names
     the scenario this file authors`, and the same error for `media_computer_use_grant_scenario_test.go`.
@@ -677,15 +685,22 @@ The results go to `s39-<sha7>-forge.log`, `-guarded-unset.log`, `-guarded-self.l
     fail on the same error (`inputs_test.go:72`, `:155`, `:207`).
   - #723 added both files. They hold only helpers (`media5Host`, `media5Grants` and others) and no `//dsh:scenario`
     test, and `acceptance.ScanScenarios` reads every `*_scenario_test.go` as a scenario file. That is the defect P-40
-    describes for `browser_scenario_test.go`. No stage of the plan owns this repair, so it is reported as a plan gap.
-    A run on X now would spend the 175-minute lock hold to record a known P-52 failure, and P-65 would then need a new
-    X anyway.
+    describes for `browser_scenario_test.go`. Iteration 17 reported it as a plan gap. P-70 (plan revision #730,
+    2026-12-14) settled it: Stage 3.12 renames both files, and Stage 3.9 takes X on a head holding Stage
+    3.12's squash commit. This stage changed no file under `src/harness/internal/testkit/scenarios/` or
+    `tools/harness-gate/acceptance/`.
+- Third try, 2026-12-15T18:41:49Z (runner pid 40304, affinity `0xFFFF`, head `07c88e0c`, which holds `3c1706b6`):
+  refused, exit 121, nothing ran, and the runner removed its worktree and `lanerun` binary. The holder is Stage 5.11's
+  Windows lane, which took the lock 10 s earlier. It was found as P-64 (1) says: the only live `lanerun` with
+  `dsh-lanes\lanes.lock`, whose `--log` holds `acquired after 0.0 s`, `hold 4h0m0s` and no `lanerun: exit`. It is
+  declared in `.forge/waiting.json` (P-64 (2)). This is the first held refusal of `07c88e0c`, so its stamp starts that
+  commit's 1440-minute span (P-64 (4)). The `c714e41b` span is closed, because `c714e41b` is not an X under P-70 (3).
 
 | Scenario | Command | Threshold | Result |
 | --- | --- | --- | --- |
-| Plain go test fits the per-iteration limit | 2 (P-52), unset | exit 0, root `ok` at most 1200 s | pending: X not yet measured; tries on `411e4cfc` (09:18Z) and `c714e41b` (13:08Z) were refused (lock busy); not retried while `main` fails P-52 since #723 (plan gap) |
-| Guarded tests run under the self gate | 4a and 4b with `-timeout 110m` (`selfTimeout`, P-63), the 18 names above | 4b: 18 `--- PASS`, no `--- SKIP`, no `panic: test timed out`, `ok` at most 6600 s; 4a: 18 `--- SKIP` naming `DSH_GATE_SELF` | pending: X not yet measured; tries on `411e4cfc` (09:18Z) and `c714e41b` (13:08Z) were refused (lock busy); not retried while `main` fails P-52 since #723 (plan gap) |
-| The self gate fits its own bound | 3 with `-timeout 110m` read from `gates.go` | exit 0, no `panic: test timed out`, root `ok` at most 4400 s | pending: X not yet measured; tries on `411e4cfc` (09:18Z) and `c714e41b` (13:08Z) were refused (lock busy); not retried while `main` fails P-52 since #723 (plan gap) |
+| Plain go test fits the per-iteration limit | 2 (P-52), unset | exit 0, root `ok` at most 1200 s | pending: X not yet measured; X must hold `3c1706b6` (P-70); the try on `07c88e0c` (2026-12-15 18:41Z) was refused (lock busy, held refusal 1 of 6); earlier tries on `411e4cfc` and `c714e41b` hold no `3c1706b6` |
+| Guarded tests run under the self gate | 4a and 4b with `-timeout 110m` (`selfTimeout`, P-63), the 18 names above | 4b: 18 `--- PASS`, no `--- SKIP`, no `panic: test timed out`, `ok` at most 6600 s; 4a: 18 `--- SKIP` naming `DSH_GATE_SELF` | pending: X not yet measured; X must hold `3c1706b6` (P-70); the try on `07c88e0c` (2026-12-15 18:41Z) was refused (lock busy, held refusal 1 of 6); earlier tries on `411e4cfc` and `c714e41b` hold no `3c1706b6` |
+| The self gate fits its own bound | 3 with `-timeout 110m` read from `gates.go` | exit 0, no `panic: test timed out`, root `ok` at most 4400 s | pending: X not yet measured; X must hold `3c1706b6` (P-70); the try on `07c88e0c` (2026-12-15 18:41Z) was refused (lock busy, held refusal 1 of 6); earlier tries on `411e4cfc` and `c714e41b` hold no `3c1706b6` |
 | Lanes (P-1, P-38) | `win.ps1` and `wsl.sh` on the final evidence commit, each under `lanerun --lock --wait 0s` | records byte for byte under `docs/stories/harness-DSH-M1/evidence/runs/` in a commit that adds nothing else | not started: they run on Z, the first commit after X that holds all three passing results (P-65) |
 | Scenario runs stand on the final evidence commit | `git rev-list --first-parent X..Z`, each commit checked (P-65) | all three results name the same X and pass; every commit is case (i) or (ii); the PR description lists each with its case | pending: X and Z not yet set |
 
