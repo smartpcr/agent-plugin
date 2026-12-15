@@ -39,12 +39,7 @@ A `later` row is authored by this stage and runs at its DH-S-58 step; its result
 | Step | Check | Seen | Operator | Commit | Label |
 | --- | --- | --- | --- | --- | --- |
 
-## Owner defaults (M2-C-4)
-
-| Default | Raised in | Confirmed | By | Commit |
-| --- | --- | --- | --- | --- |
-
-## Evidence record (impl.md sec. 7.3)
+## Evidence record, RM-1 (impl.md sec. 7.3)
 
 ### RM-1: harness pin of the M5 cordis release
 
@@ -234,5 +229,10 @@ commit, recorded under `docs/stories/harness-DSH-M1/evidence/runs/` by commit (c
 - Commit (c): one P-1 run each of `win.ps1` and `wsl.sh` (both with `--keep-going`, P-45) on this
   commit (b), under `harness-gate lanerun` and the lane lock (P-44 (3)), judged under P-1, P-33,
   P-44 and P-45.
+
+## Owner defaults (M2-C-4)
+
+| Default | Raised in | Confirmed | By | Commit |
+| --- | --- | --- | --- | --- |
 
 ## ClosureRecord
