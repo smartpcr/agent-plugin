@@ -90,6 +90,26 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   `@` mentions through the session routes' `completions/mention` over that store's FTS5 index, and
   resolve a deleted image through `attachments/quarantine` from two concurrent readers. Each scenario
   passes only when its trace names every feature step in order, each `-> done.`.
+- `later_framework_pieces_and_small_tools_vendor_search_range_image_and_typescript_client.feature` and its
+  `_test.go` (Stage 2.4) run `web_search` through `web.vendor.search` against the loopback
+  `testkit/vendorsearch` fake, stamping the session log's appends and the fake's requests from one
+  sequence. They render a workbook range with `office_render` on `testkit/fakesoffice`, and compare
+  `tsgen`'s output for the schema at HEAD with `src/harness/clients/typescript/`. The last two scenarios
+  read Stage 2.7, the stage's Lane Proof (P-72): they fetch `origin/main`, PR #714's head and Stage 2.7's
+  merged PR head with `git`, and derive its final evidence commit E from the lane records its squash adds.
+  They run `GOWORK=off go -C tools/harness-trace test ./...` and the `allevents` package on E in a
+  temporary worktree, so give the suite `-timeout 30m`. Then they read the PR's *Stage 2.4 lane proof
+  (P-72)* block with `gh pr view` and check the commits after E against P-57 and P-71 (5). Each lane's
+  runs of E (a WSL run is its gate and rehearsal records) are judged by P-33 and P-45: an unsealed or
+  unpaired run is interrupted, every complete run must name E with a clean tree, and a failed latest run
+  stands only when its records meet P-45 (2) (a) to (e). For (d), the PR's *Accepted failures (P-45)*
+  block must show each failed test's `-count=3` command passing (`ok`, no FAIL, and three PASS lines
+  with `-v`) in a worktree of E on that run's lane host. An earlier failed run is tried under P-33 and
+  then under P-45. Those two scenarios carry `@p72-lane-proof`, and the default run excludes them, so they
+  cannot fail the package run before Stage 2.7 merges. The suite's trace prints a `Held (P-72)` line
+  for them. Run them with `DSH_M5_VSR_LANE_PROOF=1`; until Stage 2.7 merges, they fail at its fetch
+  step. Stage 2.4 stays open (P-72) until all six scenarios pass in that run. Each scenario
+  passes only when its trace names every feature step in order, each `-> done.`.
 - `senders_uploads_importer_and_updater_session_log_contribution_to_the_vendor.feature` and its `_test.go`
   (Stage 3.3, `session.logupload`) mount the real component on a cordis root over a `testkit/temphome`
   SQLite store (`service:sqlite-embedded`), a sharing gate whose session-log-contribution kind names the
@@ -97,6 +117,40 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   egress to `testkit/vendorlog` on the loopback (`service:loopback-http`): a 5 MiB event elided between
   two small ones, a 400 that opens the breaker (checked again in the reopened store), and a `secret/*`
   exclusion. Each scenario passes only when its trace names every feature step in order, each `-> done.`.
+- `external_children_client_tools_connectors_and_authored_plugins_model_authored_plugin_attach_and_creator_preset.feature`
+  and its `_test.go` (Stage 5.6; P-25, P-29, P-30) build `testkit/stubplugin` into a temp dir.
+  - The attach rows run `plugin_manager attach` in-process. A creator-preset session and a standard
+    session run on `plugin.host` over the composed config service (counted for edits). An owner allows
+    once, or a headless approval service has no owner. The profile is checked against
+    `testdata/mapc/attach-profile.golden`.
+  - The first-install row runs the real `dsh plugin inspect` and `dsh plugin add` on a temp home, then
+    reads the writable layer and composes it.
+  - The attach-off row boots the web profile in-process with the stub installed and a `testkit/answerer`
+    owner. It merges `modelAuthored: off` into the writable layer.
+  - The resume row runs two real `dsh --profile sdk` hosts (`testkit/dshbin` + `testkit/launcher`) on one
+    home, with a scripted loopback provider.
+  - The creator row composes `creator.yml` against `internal/boot/builtin/testdata/creator.golden`.
+  Each scenario passes only when its trace names every feature step in order, each `-> done.`, and every
+  cleanup it registered (process trees, hosts, temp dirs) passes. The entrypoint's first subtest,
+  `cleanup_failures_fail_the_scenario`, checks that a failing cleanup fails its scenario.
+- `senders_uploads_importer_and_updater_operator_test_gate_commit_on_main.feature` (Stage 3.12) runs on
+  two step files. `_test.go` fetches `origin/main` and the stage PR's head (`refs/pull/<n>/head`, found by
+  branch with `gh pr list`). Its go commands run in this checkout when its `src` and `tools` equal that
+  head, else in a temporary `git worktree` of it. It holds the diff, package-test, staticcheck and
+  loader-race rows. `_lane_test.go` reads the browser-lane run of the proof commit with `gh api`:
+  attempts, jobs and each job's `lane.json` artifact. It applies P-62 (A2) to every commit after the proof
+  commit, P-76 to a third attempt that failed, and P-75 to the `lint:ignore` commits. It also compares
+  `lanediag.go`'s declarations commit by commit for P-62 (B4), (B6) and P-77 (1). P-80 adds four rules.
+  For PR #746, Forge's four review fixes get the case `review fix (P-80)`. The browser lane is proved
+  again by a re-proof commit R on the e2e branch, checked against that branch's `HEAD` alone. A Windows
+  `TestBudgetStoreAppend` p95 failure passes only on a `-count=3` rerun in a fresh worktree of `3c1706b6`.
+  A loader round that fails only with `readFile`'s missing-file line gets one more round of twelve.
+  A failed go command's error names its `--- FAIL`, `FAIL <package>`, `panic:` and build-error lines, and
+  only the lines failed tests logged, before its tail; `_report_test.go` pins that report and its bounds.
+  The suite needs an
+  authenticated `gh`, a full-history clone, and cgo (`gcc`) for the `-race` loader build. Run it with
+  `-count=1 -timeout 60m`. Each scenario passes only when its trace names every feature step in order,
+  each `-> done.`.
 - `testdata/` holds the suites' fixtures.
 
 Each later stage adds its `<feature>.feature` and `<feature>_test.go` pair here. No other file declares a

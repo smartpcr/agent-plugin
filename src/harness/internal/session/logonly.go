@@ -9,6 +9,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
@@ -188,16 +189,22 @@ func (v *service) RecordLogOnly(ctx context.Context, id ID, drafts []event.Draft
 	}
 
 	var w store.Writer
+	var unlock func()
 	for attempt := 0; ; attempt++ {
 		var err error
+		if unlock, err = v.lockSession(ctx, id); err != nil {
+			return LogOnlyOutcome{}, err
+		}
 		w, err = v.store.OpenWrite(ctx, string(id), store.OpenOptions{Takeover: store.IfFree})
 		owned := (*store.OwnedError)(nil)
 		if !errors.As(err, &owned) {
 			if err != nil {
+				unlock()
 				return LogOnlyOutcome{}, err
 			}
 			break
 		}
+		unlock()
 		holder := owned.Holder
 		if rq == nil {
 			return LogOnlyOutcome{Route: LogOnlyHeldElsewhere, Holder: &holder},
@@ -219,7 +226,7 @@ func (v *service) RecordLogOnly(ctx context.Context, id ID, drafts []event.Draft
 		}
 		return out, err
 	}
-	defer v.release(context.WithoutCancel(ctx), id, w)
+	defer v.release(context.WithoutCancel(ctx), id, w, unlock)
 	m, err := v.maintain(ctx, id, w)
 	if err != nil {
 		return LogOnlyOutcome{}, err
@@ -273,12 +280,15 @@ func withRequest(out LogOnlyOutcome, err error) func(rid string, route LogOnlyRo
 // holder kept leaving between the lease probe and the filing.
 const maxFilingAttempts = 4
 
-// release ends a maintenance lease. A filer that saw this lease held left its
-// request to us, possibly after our last drain: once the lease is gone, any
-// request still pending is applied by drainPending, so every queued change
-// keeps a consumer across every way a lease is released.
-func (v *service) release(ctx context.Context, id ID, w store.Writer) {
-	if err := w.Close(ctx); err != nil {
+// release ends a maintenance lease and then the session's gate (lockSession)
+// taken with it. A filer that saw this lease held left its request to us,
+// possibly after our last drain: once the lease is gone, any request still
+// pending is applied by drainPending, so every queued change keeps a consumer
+// across every way a lease is released.
+func (v *service) release(ctx context.Context, id ID, w store.Writer, unlock func()) {
+	err := w.Close(ctx)
+	unlock()
+	if err != nil {
 		v.base.Logger().Error(fmt.Errorf("session %q: releasing the maintenance lease: %w", id, err))
 		return
 	}
@@ -316,11 +326,17 @@ func (v *service) drainPending(ctx context.Context, id ID) error {
 		for _, r := range rows {
 			seen[r.ID] = true
 		}
+		unlock, err := v.lockSession(ctx, id)
+		if err != nil {
+			return err
+		}
 		w, err := v.store.OpenWrite(ctx, string(id), store.OpenOptions{Takeover: store.IfFree})
 		if owned := (*store.OwnedError)(nil); errors.As(err, &owned) {
+			unlock()
 			return nil
 		}
 		if err != nil {
+			unlock()
 			return err
 		}
 		m, err := v.maintain(ctx, id, w)
@@ -330,6 +346,7 @@ func (v *service) drainPending(ctx context.Context, id ID) error {
 		if cerr := w.Close(ctx); err == nil {
 			err = cerr
 		}
+		unlock()
 		if err != nil {
 			return err
 		}
@@ -382,6 +399,139 @@ func (v *service) settled(ctx context.Context, id ID, rq store.Requests, rid str
 		}
 		return LogOnlyOutcome{Route: route, Request: rid}, err
 	}
+}
+
+// CloseInterrupted closes the turn a dead writer left open in session id, as
+// Open would, without publishing the session: under a maintenance lease it
+// appends the closers and the end-seed, applies any log-only change still
+// pending, and makes them durable. A session live in this process, or held by
+// a live writer elsewhere, is left to its holder and nothing is written; so is
+// one with nothing open, apart from its pending changes.
+//
+// A session this service already left with no open turn and no pending
+// request is skipped without a lease, a replay or a checkpoint restore while
+// its log's NextSeq is the one recorded then and no log-only change is
+// pending: so a completed session is folded at most once per process until a
+// record is appended to its log or a log-only change is filed for it.
+//
+// The lease is held under the session's gate (lockSession), so an Open of id
+// in this process waits for it to be released rather than being refused as
+// owned by a holder no one can see.
+func (v *service) CloseInterrupted(ctx context.Context, id ID) error {
+	if _, ok := v.Get(id); ok {
+		return nil
+	}
+	if v.unchangedSince(ctx, id) {
+		return nil
+	}
+	unlock, err := v.lockSession(ctx, id)
+	if err != nil {
+		return err
+	}
+	w, err := v.store.OpenWrite(ctx, string(id), store.OpenOptions{Takeover: store.IfFree})
+	if owned := (*store.OwnedError)(nil); errors.As(err, &owned) {
+		unlock()
+		return nil
+	}
+	if err != nil {
+		unlock()
+		return err
+	}
+	defer v.release(context.WithoutCancel(ctx), id, w, unlock)
+	m, err := v.maintain(ctx, id, w)
+	if err != nil {
+		return err
+	}
+	if _, err := m.Flush(ctx); err != nil {
+		return err
+	}
+	v.recordSettled(ctx, id, m)
+	return nil
+}
+
+// sessionGate is one session's in-process gate: a one-slot semaphore and the
+// number of callers holding or waiting for it.
+type sessionGate struct {
+	slot chan struct{}
+	refs int
+}
+
+// lockSession takes session id's in-process gate, waiting while another caller
+// in this process holds it, and returns its idempotent release. Open holds it
+// across its OpenWrite and each maintenance lease from its OpenWrite to its
+// Close, so this process never refuses its own Open with session/owned for a
+// lease it took only to maintain the log. Other processes are not gated: a
+// lease held there is a real holder.
+func (v *service) lockSession(ctx context.Context, id ID) (func(), error) {
+	v.gatesMu.Lock()
+	g := v.gates[id]
+	if g == nil {
+		g = &sessionGate{slot: make(chan struct{}, 1)}
+		v.gates[id] = g
+	}
+	g.refs++
+	v.gatesMu.Unlock()
+	drop := func() {
+		v.gatesMu.Lock()
+		if g.refs--; g.refs == 0 {
+			delete(v.gates, id)
+		}
+		v.gatesMu.Unlock()
+	}
+	select {
+	case g.slot <- struct{}{}:
+		var once sync.Once
+		return func() { once.Do(func() { <-g.slot; drop() }) }, nil
+	case <-ctx.Done():
+		drop()
+		return nil, ctx.Err()
+	}
+}
+
+// unchangedSince reports whether session id is as CloseInterrupted last left
+// it: settled at a NextSeq that its log still has, with no log-only change
+// pending. Any failure to tell answers false, which takes the leased path.
+func (v *service) unchangedSince(ctx context.Context, id ID) bool {
+	v.settledMu.Lock()
+	at, ok := v.settledAt[id]
+	v.settledMu.Unlock()
+	if !ok {
+		return false
+	}
+	sum, err := v.store.Stat(ctx, string(id))
+	if err != nil || sum.NextSeq != at {
+		return false
+	}
+	return !v.hasPending(ctx, id)
+}
+
+// recordSettled records the NextSeq at which m, folded and flushed under the
+// lease it still holds, leaves session id with no open turn and no pending
+// request; otherwise it forgets any earlier record.
+func (v *service) recordSettled(ctx context.Context, id ID, m *live) {
+	m.mu.Lock()
+	open := m.st.Open().IsOpen()
+	m.mu.Unlock()
+	sum, err := v.store.Stat(ctx, string(id))
+	settled := err == nil && !open && !v.hasPending(ctx, id)
+	v.settledMu.Lock()
+	defer v.settledMu.Unlock()
+	if settled {
+		v.settledAt[id] = sum.NextSeq
+	} else {
+		delete(v.settledAt, id)
+	}
+}
+
+// hasPending reports whether session id has a pending log-only request, or
+// whether the request table cannot say.
+func (v *service) hasPending(ctx context.Context, id ID) bool {
+	rq, ok := v.store.(store.Requests)
+	if !ok {
+		return false
+	}
+	rows, err := rq.Requests(ctx, string(id), store.RequestPending)
+	return err != nil || len(rows) > 0
 }
 
 // maintain folds a free session under the lease w took, closes an interrupted

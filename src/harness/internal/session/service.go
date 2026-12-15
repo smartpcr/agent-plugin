@@ -35,6 +35,12 @@ type Service interface {
 	// OpenRead folds what is committed, without the lease; an interrupted turn's
 	// closers are folded in memory and written nowhere. The func releases it.
 	OpenRead(ctx context.Context, id ID) (ReadSession, func(), error)
+	// CloseInterrupted appends, under a maintenance lease, the closers of a
+	// turn a dead writer left open, as Open does, without publishing the
+	// session; a session live here or held elsewhere is left to its holder. A
+	// session it already settled, whose log has grown by no record and has no
+	// pending log-only change since, is skipped without a lease.
+	CloseInterrupted(ctx context.Context, id ID) error
 	// Get is a session live in this process.
 	Get(id ID) (Session, bool)
 	// Live is every live session, in creation order; a copy.
@@ -87,6 +93,15 @@ type service struct {
 	mu    sync.Mutex
 	live  map[ID]*live
 	order []*live
+
+	// settledMu guards settledAt: the NextSeq at which CloseInterrupted last
+	// left each session with no open turn and no pending request.
+	settledMu sync.Mutex
+	settledAt map[ID]store.Seq
+
+	// gatesMu guards gates: each session's in-process gate (lockSession).
+	gatesMu sync.Mutex
+	gates   map[ID]*sessionGate
 }
 
 // Key is the service the process's session Service is provided under: what the
@@ -114,7 +129,7 @@ func NewService(base *cordis.Context, st store.Store, cfg Config) Service {
 	if cfg.RequestPoll == 0 {
 		cfg.RequestPoll = DefaultRequestPoll
 	}
-	return &service{base: base, store: st, cfg: cfg, live: map[ID]*live{}}
+	return &service{base: base, store: st, cfg: cfg, live: map[ID]*live{}, settledAt: map[ID]store.Seq{}, gates: map[ID]*sessionGate{}}
 }
 
 func newID() ID {
@@ -262,6 +277,9 @@ func (v *service) Delete(ctx context.Context, id ID) error {
 	if err := v.store.Delete(ctx, string(id), store.DeleteOptions{}); err != nil {
 		return err
 	}
+	v.settledMu.Lock()
+	delete(v.settledAt, id)
+	v.settledMu.Unlock()
 	if f, ok := v.cfg.Folder.(interface{ Forget(ID) }); ok {
 		f.Forget(id)
 	}
@@ -269,7 +287,14 @@ func (v *service) Delete(ctx context.Context, id ID) error {
 }
 
 func (v *service) Open(ctx context.Context, owner *cordis.Context, id ID, o OpenOptions) (Handle, OpenReport, error) {
+	// Under the gate, a maintenance lease this process holds on id is waited
+	// out instead of refusing the open as owned.
+	unlock, err := v.lockSession(ctx, id)
+	if err != nil {
+		return nil, OpenReport{}, err
+	}
 	w, err := v.store.OpenWrite(ctx, string(id), store.OpenOptions{Takeover: o.Takeover})
+	unlock()
 	if err != nil {
 		return nil, OpenReport{}, err
 	}

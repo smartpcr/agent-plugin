@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -701,4 +702,219 @@ func TestLogOnlyFiledWhileMaintenanceReleasesApplies(t *testing.T) {
 	if got := feedbacks(t, rows(t, stB, "S")); len(got) != 2 || got[0] != 1 || got[1] != 2 {
 		t.Fatalf("the log holds changes %v, want [1 2]", got)
 	}
+}
+
+// CloseInterrupted closes the turn a dead writer left open in a free session,
+// as Open does and without publishing it; a second call writes nothing, and
+// neither does a call on a session live here or held by another process.
+func TestCloseInterruptedClosesOnlyAFreeSession(t *testing.T) {
+	e := newEnv(t, session.Config{})
+	var created int
+	must(session.Created.On(e.root, func(*cordis.Context, session.CreatedArgs) error { created++; return nil }))
+
+	free := e.create(t, scope.Key{})
+	must(free.AppendGroup(bg, []event.Draft{turnStart(t, 1), stepStart(t, 1, 1), userDraft(t, "u1", "hi")}))
+	if err := free.Close(bg); err != nil {
+		t.Fatal(err)
+	}
+	stored := len(rows(t, e.st, string(free.ID())))
+	before := created
+	if err := e.svc.CloseInterrupted(bg, free.ID()); err != nil {
+		t.Fatalf("CloseInterrupted(free) = %v", err)
+	}
+	if created != before {
+		t.Fatalf("CloseInterrupted published the session (%d Created)", created-before)
+	}
+	if _, ok := e.svc.Get(free.ID()); ok {
+		t.Fatal("CloseInterrupted left the session live")
+	}
+	got := rows(t, e.st, string(free.ID()))
+	var tail []string
+	for _, r := range got[stored:] {
+		tail = append(tail, r.Type)
+	}
+	if want := []string{event.StepEndType.Name(), event.TurnEndType.Name(), event.EndSeed.Name()}; !slices.Equal(tail, want) {
+		t.Fatalf("appended %v, want the closers %v", tail, want)
+	}
+	if err := e.svc.CloseInterrupted(bg, free.ID()); err != nil || len(rows(t, e.st, string(free.ID()))) != len(got) {
+		t.Fatalf("a second CloseInterrupted = %v, or it wrote", err)
+	}
+
+	held := e.create(t, scope.Key{})
+	must(held.AppendGroup(bg, []event.Draft{turnStart(t, 1), stepStart(t, 1, 1)}))
+	n := held.Len()
+	other := session.NewService(newRoot(t), e.st, session.Config{})
+	for name, svc := range map[string]session.Service{"live here": e.svc, "held elsewhere": other} {
+		if err := svc.CloseInterrupted(bg, held.ID()); err != nil || held.Len() != n || len(rows(t, e.st, string(held.ID()))) != int(n) {
+			t.Fatalf("CloseInterrupted of a session %s = %v, or it wrote", name, err)
+		}
+	}
+	if err := held.Close(bg); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// CloseInterrupted skips a session it settled while that session's log has not
+// grown and no log-only change is pending, so a completed session's page open
+// takes no write lease; a new open turn or a pending change takes the leased
+// path once more.
+func TestCloseInterruptedSkipsASettledSession(t *testing.T) {
+	var c *openCounter
+	e := newEnv(t, session.Config{}, func(s store.Store) store.Store {
+		c = &openCounter{Store: s, requestTable: s.(store.Requests)}
+		return c
+	})
+	h := e.create(t, scope.Key{})
+	id := h.ID()
+	must(h.AppendGroup(bg, []event.Draft{turnStart(t, 1), stepStart(t, 1, 1), userDraft(t, "u1", "hi")}))
+	if err := h.Close(bg); err != nil {
+		t.Fatal(err)
+	}
+
+	// call is one CloseInterrupted: the leases it took and the types it appended.
+	call := func(what string) (int, []string) {
+		t.Helper()
+		before, n := c.opened(), len(rows(t, e.st, string(id)))
+		if err := e.svc.CloseInterrupted(bg, id); err != nil {
+			t.Fatalf("CloseInterrupted %s = %v", what, err)
+		}
+		var added []string
+		for _, r := range rows(t, e.st, string(id))[n:] {
+			added = append(added, r.Type)
+		}
+		return c.opened() - before, added
+	}
+	turnEnd, seed := event.TurnEndType.Name(), event.EndSeed.Name()
+
+	if opens, added := call("on the interrupted session"); opens != 1 || !slices.Equal(added, []string{event.StepEndType.Name(), turnEnd, seed}) {
+		t.Fatalf("the first call opened %d times and appended %v, want once and the closers", opens, added)
+	}
+	for _, what := range []string{"a second time", "a third time"} {
+		if opens, added := call(what); opens != 0 || len(added) != 0 {
+			t.Fatalf("CloseInterrupted %s opened %d times and appended %v, want neither", what, opens, added)
+		}
+	}
+
+	// A writer reopens the session and leaves a new turn open.
+	re, _, err := e.svc.Open(bg, nil, id, session.OpenOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	must(re.AppendGroup(bg, []event.Draft{turnStart(t, 2)}))
+	if err := re.Close(bg); err != nil {
+		t.Fatal(err)
+	}
+	if opens, added := call("after a new open turn"); opens != 1 || !slices.Equal(added, []string{turnEnd, seed}) {
+		t.Fatalf("after a new open turn it opened %d times and appended %v, want once and the closers", opens, added)
+	}
+	if opens, _ := call("once the new turn is closed"); opens != 0 {
+		t.Fatalf("once the new turn is closed it opened %d times, want none", opens)
+	}
+
+	// A change filed while a bare lease holds the session stays pending once
+	// that lease is released, since no live session drains it.
+	w := must(e.ms.OpenWrite(bg, string(id), store.OpenOptions{Takeover: store.IfFree}))
+	if out := must(e.svc.RecordLogOnly(bg, id, []event.Draft{feedback(t, 7)}, session.LogOnlyOptions{Request: "R"})); out.Route != session.LogOnlyQueued {
+		t.Fatalf("a change filed while held = %+v, want queued", out)
+	}
+	if err := w.Close(bg); err != nil {
+		t.Fatal(err)
+	}
+	if r := must(c.Request(bg, "R")); r.State != store.RequestPending {
+		t.Fatalf("R once the lease is released = %+v, want pending", r)
+	}
+	if opens, added := call("with a change pending"); opens != 1 || !slices.Equal(added, []string{feedbackType.Name()}) {
+		t.Fatalf("with a change pending it opened %d times and appended %v, want once and the change", opens, added)
+	}
+	if r := must(c.Request(bg, "R")); r.State != store.RequestApplied {
+		t.Fatalf("R after CloseInterrupted = %+v, want applied", r)
+	}
+	if opens, _ := call("once the change is applied"); opens != 0 {
+		t.Fatalf("once the change is applied it opened %d times, want none", opens)
+	}
+}
+
+// An Open in this process while CloseInterrupted holds the session's
+// maintenance lease waits for that lease instead of failing as owned, and finds
+// the turn already closed.
+func TestOpenWaitsForCloseInterrupted(t *testing.T) {
+	var hs *hookStore
+	e := newEnv(t, session.Config{}, func(s store.Store) store.Store {
+		hs = &hookStore{Store: s, requestTable: s.(store.Requests)}
+		return hs
+	})
+	h := e.create(t, scope.Key{})
+	id := h.ID()
+	must(h.AppendGroup(bg, []event.Draft{turnStart(t, 1), stepStart(t, 1, 1)}))
+	if err := h.Close(bg); err != nil {
+		t.Fatal(err)
+	}
+
+	type opened struct {
+		h      session.Handle
+		report session.OpenReport
+		err    error
+	}
+	done := make(chan opened, 1)
+	var wg sync.WaitGroup
+	t.Cleanup(wg.Wait)
+	hs.onClose = func() {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			h, report, err := e.svc.Open(bg, nil, id, session.OpenOptions{})
+			done <- opened{h, report, err}
+		}()
+		// Give an Open that does not wait the time to be refused.
+		select {
+		case r := <-done:
+			done <- r
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+	if err := e.svc.CloseInterrupted(bg, id); err != nil {
+		t.Fatalf("CloseInterrupted = %v", err)
+	}
+	if hs.onClose != nil {
+		t.Fatal("CloseInterrupted released no lease through the hooked writer")
+	}
+	r := <-done
+	if r.err != nil {
+		t.Fatalf("Open while CloseInterrupted held the lease = %v, want it to wait", r.err)
+	}
+	defer func() { _ = r.h.Close(bg) }()
+	if r.report.Interrupted {
+		t.Fatalf("Open = %+v, want the turn CloseInterrupted closed", r.report)
+	}
+	seeds := 0
+	for _, rec := range rows(t, e.st, string(id)) {
+		if rec.Type == event.EndSeed.Name() {
+			seeds++
+		}
+	}
+	if seeds != 1 {
+		t.Fatalf("the log holds %d end-seeds, want 1", seeds)
+	}
+}
+
+// openCounter is a store that counts its OpenWrite calls and keeps the
+// wrapped store's request table.
+type openCounter struct {
+	store.Store
+	requestTable
+	mu    sync.Mutex
+	opens int
+}
+
+func (c *openCounter) OpenWrite(ctx context.Context, id string, o store.OpenOptions) (store.Writer, error) {
+	c.mu.Lock()
+	c.opens++
+	c.mu.Unlock()
+	return c.Store.OpenWrite(ctx, id, o)
+}
+
+func (c *openCounter) opened() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.opens
 }

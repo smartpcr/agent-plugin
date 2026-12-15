@@ -2,9 +2,11 @@ package scenario
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/stubmcp"
 )
@@ -96,6 +98,15 @@ func TestComputerUseOverStub(t *testing.T) {
 	cancel()
 	if _, err := c.Click(cancelled, "a", notes.ID, win, refs[0]); err == nil || !strings.Contains(err.Error(), "observe before retrying") {
 		t.Fatalf("a cancelled click: %v", err)
+	}
+	if pid := c.DriverPid(); pid <= 0 || !strings.Contains(c.Diagnostics(), fmt.Sprintf("driver pid %d;", pid)) {
+		t.Fatalf("driver pid %d; diagnostics %s", pid, c.Diagnostics())
+	}
+	// A click whose context ended before it started never reaches the driver
+	// in flight, and says so.
+	if _, err := c.ClickAtCancelledInFlight(cancelled, "a", notes.ID, win, 2, 1, 10*time.Second); err == nil ||
+		!strings.Contains(err.Error(), "before the click reached the driver") && !strings.Contains(err.Error(), "returned before it was cancelled in flight") {
+		t.Fatalf("a click cancelled before it started: %v", err)
 	}
 	c.EndTurn("a")
 	if code := c.Acquire(ctx, "b"); code != "" {
