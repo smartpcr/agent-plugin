@@ -95,6 +95,28 @@ No fields.
 | `pageSize` | integer |  |  |  |
 | `maxEventChars` | integer |  |  |  |
 
+## computer.service
+
+| Field | Kind | Required | Live | Secret |
+|---|---|---|---|---|
+| `allowedSensitiveTargets` | array or null |  |  |  |
+| `preGrantedApps` | array or null |  |  |  |
+
+## connector.cli
+
+| Field | Kind | Required | Live | Secret |
+|---|---|---|---|---|
+| `commandTimeout` | string |  |  |  |
+| `interactiveTimeout` | string |  |  |  |
+| `maxStdoutBytes` | integer |  |  |  |
+
+## connector.skillset
+
+| Field | Kind | Required | Live | Secret |
+|---|---|---|---|---|
+| `root` | string |  |  |  |
+| `sets` | array or null |  |  |  |
+
 ## context.clock
 
 | Field | Kind | Required | Live | Secret |
@@ -486,6 +508,7 @@ No fields.
 | `servers` | object |  |  |  |
 | `deferAbove` | integer |  |  |  |
 | `maxInstructionBytes` | integer |  |  |  |
+| `connectors` | object |  |  |  |
 
 ## office.libreoffice
 
@@ -544,6 +567,12 @@ No fields.
 | `acceptUnenforced` | boolean |  |  |  |
 | `generation` | integer |  |  |  |
 
+## plugin.host
+
+| Field | Kind | Required | Live | Secret |
+|---|---|---|---|---|
+| `modelAuthored` | string |  | yes |  |
+
 ## program.mode
 
 | Field | Kind | Required | Live | Secret |
@@ -570,6 +599,13 @@ No fields.
 | `network` | string |  |  |  |
 | `require` | string |  |  |  |
 | `platform` | string |  |  |  |
+
+## session.logupload
+
+| Field | Kind | Required | Live | Secret |
+|---|---|---|---|---|
+| `enabled` | boolean |  |  |  |
+| `maxBytes` | integer |  |  |  |
 
 ## session.title
 
@@ -984,3 +1020,17 @@ No fields.
 | `executablePath` | string |  |  |  |
 | `callTimeout` | string |  |  |  |
 | `allowPrivateAddresses` | boolean |  |  |  |
+
+## x.computer.mcp
+
+| Field | Kind | Required | Live | Secret |
+|---|---|---|---|---|
+| `recipe` | string |  |  |  |
+| `command` | string |  |  |  |
+| `args` | array or null |  |  |  |
+| `callTimeout` | string |  |  |  |
+| `maxRestarts` | integer |  |  |  |
+| `network` | boolean |  |  |  |
+| `unconfined` | boolean |  |  |  |
+| `snapshotMaxNodes` | integer |  |  |  |
+| `snapshotMaxDepth` | integer |  |  |  |

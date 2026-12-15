@@ -302,6 +302,18 @@
     The vendor's model-backed search provider (DH-D-CONNECT-11); sends each query
     as an auxiliary model request under the model-request permit with the stored
     vendor key, off unless that key is configured (D-M5-3).
+# Connectors (DH-D-CONNECT-9, C192): a skill set is turned on by naming it with
+# its pin, so no shipped layer mounts the registrant with an empty list.
+- name: connector.skillset
+  owner: A15
+  reason: >-
+    Installs operator-pinned skill sets from local archives or directories and
+    registers their skills in skill.registry; a layer that names sets inserts it.
+- name: connector.cli
+  owner: A15
+  reason: >-
+    The CLI-account service (cliaccount.Key) a vendor CLI's registrant registers
+    with; it has no registrant of its own, so a layer inserts it with one.
 - name: tool.web
   owner: A03
   reason: >-
@@ -384,14 +396,10 @@
     The remote world's process, terminal and sandbox providers over fs.ssh's
     connection (DH-S-28.2), mounted beside fs.ssh in place of sandbox.local by
     the same operator layer; no shipped profile reaches a remote host.
-# plugin.host and plugin.entry (C134, DH-D-EXT-4/-5) run installed plugins; the
-# plugin manager (internal/boot/plugins, step 34.7) mounts them from the
-# writable layer's plugin entries, so no shipped layer does.
-- name: plugin.host
-  owner: A21
-  reason: >-
-    The plugin host (plugin.Service); mounted in the group plugins by the plugin
-    manager once a plugin is installed.
+# plugin.entry (C134, DH-D-EXT-5) runs one installed plugin; the plugin manager
+# (internal/boot/plugins, step 34.7) mounts it from the writable layer's plugin
+# entries, so no shipped layer does. plugin.host is in bundles/base.yml, in the
+# group plugins (P-25).
 - name: plugin.entry
   owner: A21
   reason: >-
@@ -400,8 +408,16 @@
 - name: boot.plugins.tool
   owner: A21
   reason: >-
-    The read-only plugin_manager tool (list, inspect) over plugin.host's
-    service; mounted beside plugin.host by the plugin manager.
+    The plugin_manager tool over plugin.host's service; a child of the shipped
+    creator agent preset (creator.yml, DH-D-BUNDLE-10), or inserted beside the
+    base plugin host by the first `dsh plugin add`; base carries no model-facing
+    row, so no profile layer mounts it.
+- name: skill.harness-docs
+  owner: A14
+  reason: >-
+    The embedded harness-docs skill (how to write, inspect and attach a plugin); a
+    child of the shipped creator agent preset only (creator.yml, DH-D-BUNDLE-10),
+    so it is listed while no profile layer mounts it.
 # office.libreoffice and office.service are in bundles/base.yml (DH-S-36).
 - name: office.tools
   owner: A16
@@ -495,3 +511,12 @@
   reason: >-
     Page-view and shortcut events through host.report; analytics is off by
     default, so only a layer the user adds inserts it.
+# Session-log contribution (DH-D-STORE-9, C177) sends bounded export lines under
+# the session-log-contribution permit; the kind and the setting are off by
+# default and no vendor key exists (D-M5-3, DH-E-STORE-4 open), so no shipped
+# profile mounts it.
+- name: session.logupload
+  owner: A01
+  reason: >-
+    Session-log contribution to the vendor under its sharing permit; off by
+    default with no endpoint, so only a layer the user adds inserts it.
