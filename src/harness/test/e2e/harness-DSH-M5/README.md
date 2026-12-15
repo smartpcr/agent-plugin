@@ -145,6 +145,8 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   again by a re-proof commit R on the e2e branch, checked against that branch's `HEAD` alone. A Windows
   `TestBudgetStoreAppend` p95 failure passes only on a `-count=3` rerun in a fresh worktree of `3c1706b6`.
   A loader round that fails only with `readFile`'s missing-file line gets one more round of twelve.
+  A failed go command's error names its `--- FAIL`, `FAIL <package>`, `panic:` and build-error lines, and
+  only the lines failed tests logged, before its tail; `_report_test.go` pins that report and its bounds.
   The suite needs an
   authenticated `gh`, a full-history clone, and cgo (`gcc`) for the `-race` loader build. Run it with
   `-count=1 -timeout 60m`. Each scenario passes only when its trace names every feature step in order,

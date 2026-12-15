@@ -352,34 +352,122 @@ func otgDiffLines(diff string) (added, removed []string) {
 	return added, removed
 }
 
-// otgCheck fails with the command's output tail when it failed or printed a
-// FAIL line.
+// The bounds of a failed go command's report. otgCheck's error holds at most
+// otgFailMax failure lines, at most otgPerOwner of them under any one failed
+// test, panic or build error, then otgTailMax lines of the output's tail; the
+// step trace prints up to otgTraceMax lines of an error after its first, so
+// it prints all of otgCheck's.
+const (
+	otgFailMax  = 30
+	otgPerOwner = 6
+	otgTailMax  = 15
+	otgTraceMax = otgFailMax + otgTailMax + 4
+)
+
+// otgCheck fails with the command's failure lines and output tail when it
+// failed or printed a FAIL line.
 func otgCheck(label, out string, err error) error {
 	if err != nil {
-		return fmt.Errorf("%s: %v\n%s%s", label, err, otgFailLines(out), otgTail(out, 25))
+		return fmt.Errorf("%s: %v\n%s%s", label, err, otgFailLines(out), otgTail(out, otgTailMax))
 	}
-	for _, l := range strings.Split(out, "\n") {
+	for _, l := range strings.Split(strings.ReplaceAll(out, "\r\n", "\n"), "\n") {
 		if strings.HasPrefix(l, "FAIL") || strings.HasPrefix(strings.TrimSpace(l), "--- FAIL") {
-			return fmt.Errorf("%s printed %q\n%s%s", label, strings.TrimSpace(l), otgFailLines(out), otgTail(out, 25))
+			return fmt.Errorf("%s printed %q\n%s%s", label, strings.TrimSpace(l), otgFailLines(out), otgTail(out, otgTailMax))
 		}
 	}
 	return nil
 }
 
-// otgFailLines is a failed go test's --- FAIL, file:line and panic lines, so
-// the failure is named even when -v's tail holds only other packages' passes.
+var (
+	otgRunRe   = regexp.MustCompile(`^=== (?:RUN|CONT|NAME|PAUSE)\s+(\S+)`)
+	otgEndRe   = regexp.MustCompile(`^\s*--- (FAIL|PASS|SKIP): (\S+) \(`)
+	otgPkgRe   = regexp.MustCompile(`^(?:ok|FAIL|\?)\s+\S+`)
+	otgBuildRe = regexp.MustCompile(`^\S+\.go:\d+:\d+: `)
+)
+
+// otgFailLines names a failed go command's failure, in output order: every
+// --- FAIL, FAIL <package> and panic: line, then as room allows the lines a
+// failed test logged (under its === RUN with -v, under its --- FAIL without),
+// a panic's _test.go frames and a build's file:line:col errors. Lines that
+// passing tests log are not failure lines, so -v output before or after a
+// failure never crowds it out.
 func otgFailLines(out string) string {
-	re := regexp.MustCompile(`^\s*(--- FAIL|\S+_test\.go:\d+:|panic:)`)
-	var ls []string
-	for _, l := range strings.Split(strings.ReplaceAll(out, "\r\n", "\n"), "\n") {
-		if re.MatchString(l) && len(ls) < 40 {
-			ls = append(ls, l)
+	ls := strings.Split(strings.ReplaceAll(out, "\r\n", "\n"), "\n")
+	failed := map[string]bool{}
+	for _, l := range ls {
+		if m := otgEndRe.FindStringSubmatch(l); m != nil && m[1] == "FAIL" {
+			failed[m[2]] = true
 		}
 	}
-	if len(ls) == 0 {
+	type line struct {
+		text   string
+		header bool
+	}
+	var picked []line
+	headers := 0
+	per := map[string]int{}
+	owner := ""
+	diag := func(l string) {
+		if per[owner] < otgPerOwner {
+			per[owner]++
+			picked = append(picked, line{text: l})
+		}
+	}
+	for _, l := range ls {
+		t := strings.TrimSpace(l)
+		switch m := otgEndRe.FindStringSubmatch(l); {
+		case t == "":
+		case t == "FAIL" || t == "PASS":
+			owner = ""
+		case m != nil:
+			owner = m[2]
+			if m[1] == "FAIL" {
+				picked, headers = append(picked, line{l, true}), headers+1
+			}
+		case otgRunRe.MatchString(l):
+			owner = otgRunRe.FindStringSubmatch(l)[1]
+		case otgPkgRe.MatchString(l):
+			owner = ""
+			if strings.HasPrefix(l, "FAIL") {
+				picked, headers = append(picked, line{l, true}), headers+1
+			}
+		case strings.HasPrefix(t, "panic:"):
+			owner = "panic:"
+			picked, headers = append(picked, line{l, true}), headers+1
+		case strings.HasPrefix(l, "# "):
+			owner = "# build"
+		case owner == "panic:":
+			if strings.Contains(l, "_test.go:") {
+				diag(l)
+			}
+		case owner == "# build":
+			if otgBuildRe.MatchString(l) {
+				diag(l)
+			}
+		case failed[owner]:
+			diag(l)
+		}
+	}
+	if len(picked) == 0 {
 		return ""
 	}
-	return "failure lines:\n" + strings.Join(ls, "\n") + "\ntail:\n"
+	room := max(otgFailMax-headers, 0)
+	var keep []string
+	for _, p := range picked {
+		if len(keep) == otgFailMax {
+			break
+		}
+		if p.header || room > 0 {
+			if !p.header {
+				room--
+			}
+			keep = append(keep, p.text)
+		}
+	}
+	if n := len(picked) - len(keep); n > 0 {
+		keep = append(keep, fmt.Sprintf("(%d more failure lines)", n))
+	}
+	return "failure lines:\n" + strings.Join(keep, "\n") + "\ntail:\n"
 }
 
 func otgPassed(out string, tests ...string) error {
@@ -1367,6 +1455,18 @@ type otgTrace struct {
 	failed  bool
 }
 
+// otgTraceLines splits a failing step's error into its first line and the
+// further lines the trace prints, at most otgTraceMax, the last naming how
+// many more it cut.
+func otgTraceLines(err error) (string, []string) {
+	ls := strings.Split(strings.TrimRight(strings.ReplaceAll(err.Error(), "\r\n", "\n"), "\n"), "\n")
+	rest := ls[1:]
+	if len(rest) > otgTraceMax {
+		rest = append(rest[:otgTraceMax-1:otgTraceMax-1], fmt.Sprintf("(%d more lines)", len(rest)-otgTraceMax+1))
+	}
+	return ls[0], rest
+}
+
 func (tr *otgTrace) register(ctx *godog.ScenarioContext) {
 	ctx.Before(func(c context.Context, sc *godog.Scenario) (context.Context, error) {
 		*tr = otgTrace{name: sc.Name, ids: map[string]int{}}
@@ -1402,11 +1502,11 @@ func (tr *otgTrace) register(ctx *godog.ScenarioContext) {
 			fmt.Printf("  -> error: step %q ended without its trace line (%.3fs)\n", st.Text, d)
 		case err != nil:
 			tr.failed = true
-			ls := strings.Split(strings.TrimRight(err.Error(), "\n"), "\n")
-			for _, l := range ls[1:min(len(ls), 40)] {
+			first, rest := otgTraceLines(err)
+			for _, l := range rest {
 				fmt.Printf("    | %s\n", l)
 			}
-			fmt.Printf("  -> error: %s (%.3fs)\n", ls[0], d)
+			fmt.Printf("  -> error: %s (%.3fs)\n", first, d)
 		case status == godog.StepPassed:
 			tr.printed[n].done = true
 			fmt.Printf("  -> done. (%.3fs)\n", d)
