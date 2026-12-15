@@ -73,7 +73,7 @@ type (
 
 var sessionViews = template.Must(kit.Template("feedbackui-session").Parse(
 	`{{define "feedback/session"}}<button type="button" class="k-button" id="feedback-open" popovertarget="feedback-dialog" data-variant="ghost" data-size="small">` +
-		`<span class="k-button-label">{{t "feedback.open"}}</span></button>` +
+		`<span class="k-button-label">{{t "feedback.session.open"}}</span></button>` +
 		`<div class="fb-session" id="feedback-dialog" popover><form method="post" action="/sessions/{{.Session}}/feedback/report" hx-post="/sessions/{{.Session}}/feedback/report" hx-target="#feedback-result" hx-swap="outerHTML">` +
 		`<input type="hidden" name="_token" value="{{.Token}}">` +
 		`<label>{{t "feedback.session.text"}} <textarea id="feedback-text" name="text" required maxlength="{{.MaxText}}"></textarea></label>` +

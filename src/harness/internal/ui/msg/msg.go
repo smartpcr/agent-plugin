@@ -280,9 +280,7 @@ const (
 	FeedbackTooLong         Key = "feedback.too-long"
 	FeedbackTextLength      Key = "feedback.text-length"
 	FeedbackKept            Key = "feedback.kept"
-	FeedbackQueued          Key = "feedback.queued"
-	FeedbackChanged         Key = "feedback.changed"
-	FeedbackOpen            Key = "feedback.open"
+	FeedbackSessionOpen     Key = "feedback.session.open"
 	FeedbackSessionText     Key = "feedback.session.text"
 	FeedbackAttach          Key = "feedback.attach"
 	FeedbackSubmit          Key = "feedback.submit"
@@ -293,6 +291,8 @@ const (
 	FeedbackPending         Key = "feedback.pending"
 	FeedbackUploading       Key = "feedback.uploading"
 	FeedbackUploadEnded     Key = "feedback.upload-ended"
+	FeedbackQueued          Key = "feedback.queued"
+	FeedbackChanged         Key = "feedback.changed"
 )
 
 // The steering region (DH-D-UICONV-7, Stage 8.4): plan mode, the goal strip
@@ -1151,9 +1151,9 @@ var keys = []Key{
 	StateLabel, StateConnecting, StateLive, StateReconnecting, StateStalled, StateParked, StateReset,
 	StateOffline, StateStopped, StateRetry,
 	TranscriptFailed, TranscriptEarlier, UsertextMasked, RemoteimageLoad, RemoteimageFailed, RemoteimageRefused,
+	FeedbackSessionOpen, FeedbackSessionText, FeedbackAttach, FeedbackSubmit, FeedbackExport, FeedbackNotSent, FeedbackSent, FeedbackNoUpload, FeedbackPending, FeedbackUploading, FeedbackUploadEnded,
 	FeedbackUp, FeedbackDown, FeedbackClear, FeedbackNote, FeedbackRemark, FeedbackSave, FeedbackCategoryGeneral,
 	FeedbackCategoryBug, FeedbackCategoryIdea, FeedbackTooLong, FeedbackTextLength, FeedbackKept, FeedbackQueued, FeedbackChanged,
-	FeedbackOpen, FeedbackSessionText, FeedbackAttach, FeedbackSubmit, FeedbackExport, FeedbackNotSent, FeedbackSent, FeedbackNoUpload, FeedbackPending, FeedbackUploading, FeedbackUploadEnded,
 	DocksTitle, DocksIdle, DocksMissing, DocksPlan, DocksPlanOn, DocksPlanOff, DocksPlanEnter, DocksPlanLeave,
 	DocksGoal, DocksGoalNone, DocksGoalRounds, DocksGoalBlocked, DocksGoalObjective, DocksGoalMaxRounds, DocksGoalSave,
 	DocksGoalPause, DocksGoalResume, DocksGoalClear, DocksGoalChanged, DocksGoalRefused, DocksGoalInvalid,
