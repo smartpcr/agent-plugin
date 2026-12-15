@@ -1262,6 +1262,102 @@ collected:
 `testdata/coverage-child` exercises both: its package reaches 100% only with both
 children merged, and 70% without either (`TestCoverageMergesChildProcesses`).
 
+### Changed packages (`changed-coverage`, P-79 (B))
+
+```sh
+GOWORK=off go -C tools/harness-gate run . changed-coverage --root ../.. [--base origin/main] [--limit 10m] [--complete]
+```
+
+A fast check for a branch, like `--through`: it is never a gate and never a full
+gate pass. It is not in the gate list, and nothing under `lanes/` runs it (P-79 (B)
+6). Forge's build gate runs it after `--through staticcheck` (`changedcov.go`).
+
+Flags: `--root`, the repository root (default `../..`); `--base`, the ref whose
+merge base with `HEAD` the branch is compared with (default `origin/main`);
+`--limit`, the deadline of the whole command (default `changedDefaultLimit`, below);
+`--complete`, which turns off the early stops so every judged figure is complete.
+
+**Which packages.** It takes `B = git merge-base <base> HEAD` and lists the changed
+paths with `git diff --name-only --no-renames -z B`. `--no-renames` lists both sides
+of a move: with rename detection `git diff --name-only` lists only the destination,
+and a package that loses a file to another would not be measured. A path's package
+is the directory that holds it or, for a path inside a `testdata/` directory, the
+directory that holds that `testdata/`. It counts only when it lies in a product
+module (`src/go`, `src/sdk`, `src/harness`; on a single-module `--root`, that module)
+and `go list -tags= ./...` lists that package for the module. So a deleted file
+counts while its directory is still a package, and a document in a directory
+without a package counts for none. A branch that changes no package prints
+`changed-coverage: no changed package` and exits 0, having run only `git` and
+`go list`.
+
+**How they are measured.** Exactly as the coverage gate measures them, by the same
+functions of `gates.go` (`coverBinary`, `mergeCoverData`, `untestedProfile`): the
+same build flags, budget-test skip, `GOCOVERDIR` and `-test.gocoverdir`,
+`covdata textfmt` merge and 0% profile of a package without tests. Per module it runs
+each changed package's own test binary first, then those of the packages whose test
+binaries link a changed package (`go list -tags= -test -deps`), then every other
+test binary of the module, merging after each. Each package is judged by
+`CheckCoverageDebt` with `CoverageFloor`, `CoverageDebt` and `runtime.GOOS`.
+
+**Complete and partial figures.** Merged counters only add up, so a package's figure
+only rises as more binaries run, and equals the gate's once every test binary of its
+module has run. A package's runs therefore stop early only where the gate's verdict
+is already certain:
+
+- a package without a `CoverageDebt` pin stops once it reaches 85%, which the gate
+  passes too; its figure is *partial*, a lower bound of the gate's, printed
+  `changed-coverage: <package> >= <percent>% floor <floor> partial (<n> of <m> test binaries)`;
+- a pinned package stops early only at 85% or more, which the gate fails, naming
+  the `CoverageDebt` entry to remove; under 85% it waits for every binary, because a
+  later one may still lift it to 85%;
+- every other package runs until every test binary of its module has run: its
+  figure is *complete*, the gate's figure and verdict for the same tree, printed
+  `changed-coverage: <package> <percent>% floor <floor> complete`.
+
+`<floor>` is 85 or the package's pin. `--complete` turns off the two early stops.
+
+**Not judged.** A package whose verdict is not yet certain when the deadline ends
+the runs is printed `changed-coverage: <package> not judged (limit)`, and one a
+failed test binary was run for `changed-coverage: <package> not judged (test binary
+<pkg>.test failed)` (the `test` gate reports that failure). Neither fails.
+
+**`--limit`.** One deadline for the whole command, from its start to its last line,
+in two phases. If it expires during discovery (the toolchain check, `git merge-base`,
+`git diff`, `go list`), the command prints
+`changed-coverage: not judged (limit during discovery)` and exits 0, having built and
+run no test binary. If it expires during the runs, it ends the running process at
+once, prints each undecided package as `not judged (limit)` and returns within 30
+seconds of the expiry: a child's output is read for at most 10 s once its process is
+ended (`changedWaitDelay`), and nothing else starts. Running out of time never makes
+the command fail.
+
+**Exit codes.** 1 when a judged package is under its floor or pin, or is pinned and
+at 85% or more; a `changed-coverage: FAILED:` line then lists each such failure,
+naming the package. 0 otherwise. 2 on a usage or setup error.
+
+**The default limit (P-79 (B) 5).** Forge's build gate runs
+`GOWORK=off go -C tools/harness-gate run . --root ../.. --through staticcheck` and
+then this command, so both share the build gate's time limit `L`. `L` is 40 minutes:
+answer (A) to Open Question `forge-build-gate-limit` (2026-12-15). On the Windows
+lane host, the slower one, the `--through staticcheck` command is timed on this
+stage's branch head (`T_s`, from a run that exits 0), and `changedDefaultLimit` is
+the smaller of 10 minutes and `L - T_s - 3m30s` (3 minutes for process start and
+Forge's own steps, 30 s for the shutdown bound), rounded down to whole minutes:
+10 minutes whenever `T_s` is at most 26m30s. Then `T_s` plus any run is at most
+`L - 3m`. The default is benchmarked on three stage-sized diffs, the squash commits
+of #707, #721 and #723 against their first parents. A benchmark run is valid only
+when its exit code is 1 exactly when a judged package fails a coverage rule (and it
+names each), 0 otherwise; it prints no `limit during discovery` and no
+`no changed package` line; it prints exactly one line per expected package (the
+packages of `git diff --name-only --no-renames -z <commit>~1 <commit>` mapped as
+above, recorded before the run) and no other, each a `complete` or `partial` figure
+with its floor or `not judged (<reason>)`; and it ends within the default plus 30
+seconds, with `T_s` plus its time at most `L`. Those diffs change packages under
+their floor, whose verdict needs every test binary of `src/harness`, so
+`not judged (limit)` lines are expected there.
+
+Measured times (P-79 (B) 5): pending.
+
 ## Performance budgets (QG-7)
 
 Budget tests are named `TestBudget*` and their budgets are constants compiled into
