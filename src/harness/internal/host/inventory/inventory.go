@@ -9,7 +9,8 @@
 // it notifies Changed with exactly what came and went.
 //
 // Plugin processes (H-9, DH-D-HOST-10) are read from plugin.host's
-// plugin.Service when the tree provides one; without it Plugins reports
+// plugin.Service when the tree provides one: the installed plugins, then every
+// session's attachments, each row naming its session; without it Plugins reports
 // Available false and no row, and the fragment says so in every language.
 package inventory
 
@@ -61,12 +62,15 @@ type Entry struct {
 }
 
 // Plugin is one plugin process row: its source directory, name, version and
-// supervision state.
+// supervision state. Session is "" for an installed plugin (host scope) and
+// names the session a plugin is attached to (DH-D-EXT-7, session scope), so an
+// attachment never passes for an installed plugin of the same name.
 type Plugin struct {
 	Directory string
 	Name      string
 	Version   string
 	State     string
+	Session   string
 }
 
 // Plugins is the plugin part of the inventory: Available is false, with no row,
@@ -98,7 +102,8 @@ type Inventory interface {
 	// List is every row, sorted by Component, then kind, then Name.
 	List() []Entry
 	// Plugins is the plugin part: the processes plugin.host supervises
-	// (DH-D-HOST-10), or none available in a tree without it.
+	// (DH-D-HOST-10), installed then attached, or none available in a tree
+	// without it.
 	Plugins() Plugins
 }
 
@@ -115,9 +120,16 @@ func (p projection) Plugins() Plugins {
 		return Plugins{}
 	}
 	ds := svc.Plugins()
-	rows := make([]Plugin, 0, len(ds))
+	var as []plugin.Attachment
+	if l, ok := svc.(plugin.AttachmentInspector); ok {
+		as = l.EveryAttachment()
+	}
+	rows := make([]Plugin, 0, len(ds)+len(as))
 	for _, d := range ds {
 		rows = append(rows, Plugin{Directory: d.Dir, Name: string(d.ID), Version: d.Version, State: string(d.Status.State)})
+	}
+	for _, a := range as {
+		rows = append(rows, Plugin{Directory: a.Dir, Name: string(a.ID), Version: a.Version, State: string(a.Status.State), Session: string(a.Agent.Session)})
 	}
 	return Plugins{Available: true, Rows: rows}
 }

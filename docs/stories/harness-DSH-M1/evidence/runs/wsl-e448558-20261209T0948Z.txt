@@ -1,0 +1,571 @@
+harness-gate evidence record
+commit: e4485580dac69e279d537c72660b79e6f5afc4ae
+tree: clean (git status --porcelain --untracked-files=all is empty)
+command: harness-gate --root ../.. --evidence /home/dsh/src/dhs49r-e448558/docs/stories/harness-DSH-M1/evidence/runs/wsl-e448558-20261209T0948Z.txt
+goos/goarch: linux/amd64
+go version: go version go1.27.4 linux/amd64
+go floor: go1.27.4 (src/harness/go.mod); children run with GOTOOLCHAIN=go1.27.4
+goroot: /usr/local/go
+cc: gcc
+cc --version: gcc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0
+host os: Linux 6.18.58.1-microsoft-standard-WSL2 #1 SMP PREEMPT_DYNAMIC Tue Oct 27 00:24:11 UTC 2026 x86_64
+wsl distro: Ubuntu-24.04
+os-release: Ubuntu 24.04.5 LTS
+kernel: 6.18.58.1-microsoft-standard-WSL2
+children: CI=1
+started: 2026-12-09T09:49:05Z
+--- output ---
+harness-gate: toolchain go1.27.4 (the go floor of src/harness/go.mod; children run with GOTOOLCHAIN=go1.27.4, GOROOT=/usr/local/go)
+harness-gate: gate 1/14 gofmt -- every Go file is gofmt-formatted
+gofmt: 2753 files checked
+harness-gate: PASS gofmt (2.418s)
+harness-gate: gate 2/14 vet -- go vet and the project's own analyzers (nosleep, onespawn, cleanup, fuzzcheck, rootcall, typeassert, scenarioimport, lintignore), also on the e2e layer; prints the //lint:ignore exception total
+ok   src/go: go vet -tags= ./...
+ok   src/go: go vet -tags=replay,scenario,bench ./...
+ok   src/go: go vet -tags=e2e ./...
+ok   src/sdk: go vet -tags= ./...
+ok   src/sdk: go vet -tags=replay,scenario,bench ./...
+ok   src/sdk: go vet -tags=e2e ./...
+ok   src/harness: go vet -tags= ./...
+ok   src/harness: go vet -tags=replay,scenario,bench ./...
+ok   src/harness: go vet -tags=e2e ./...
+ok   src/go: go vet -tags= -vettool=/home/dsh/.cache/go-build/d1/d1ada60a08479e48d5ace9f2e785377a8a907a347289a6ad413f34eda60a50df-d/harness-gate ./...: 2 findings, checked against the vet baseline below
+ok   src/go: go vet -tags=replay,scenario,bench -vettool=/home/dsh/.cache/go-build/d1/d1ada60a08479e48d5ace9f2e785377a8a907a347289a6ad413f34eda60a50df-d/harness-gate ./...: 2 findings, checked against the vet baseline below
+ok   src/go: go vet -tags=e2e -vettool=/home/dsh/.cache/go-build/d1/d1ada60a08479e48d5ace9f2e785377a8a907a347289a6ad413f34eda60a50df-d/harness-gate ./...: 2 findings, checked against the vet baseline below
+ok   src/sdk: go vet -tags= -vettool=/home/dsh/.cache/go-build/d1/d1ada60a08479e48d5ace9f2e785377a8a907a347289a6ad413f34eda60a50df-d/harness-gate ./...
+ok   src/sdk: go vet -tags=replay,scenario,bench -vettool=/home/dsh/.cache/go-build/d1/d1ada60a08479e48d5ace9f2e785377a8a907a347289a6ad413f34eda60a50df-d/harness-gate ./...
+ok   src/sdk: go vet -tags=e2e -vettool=/home/dsh/.cache/go-build/d1/d1ada60a08479e48d5ace9f2e785377a8a907a347289a6ad413f34eda60a50df-d/harness-gate ./...
+ok   src/harness: go vet -tags= -vettool=/home/dsh/.cache/go-build/d1/d1ada60a08479e48d5ace9f2e785377a8a907a347289a6ad413f34eda60a50df-d/harness-gate ./...: 133 findings, checked against the vet baseline below
+ok   src/harness: go vet -tags=replay,scenario,bench -vettool=/home/dsh/.cache/go-build/d1/d1ada60a08479e48d5ace9f2e785377a8a907a347289a6ad413f34eda60a50df-d/harness-gate ./...: 156 findings, checked against the vet baseline below
+ok   src/harness: go vet -tags=e2e -vettool=/home/dsh/.cache/go-build/d1/d1ada60a08479e48d5ace9f2e785377a8a907a347289a6ad413f34eda60a50df-d/harness-gate ./...: 157 findings, checked against the vet baseline below
+vet baseline: 0 new, 182 known (tools/harness-gate/vet-baseline.txt), 12 fixed and removable
+vet baseline: remove the fixed entries with: harness-gate vet-baseline
+exceptions: 200 (SA1019 3, SA2001 1, U1000 2, cleanup 2, errdiscard 2, onespawn 1, scenarioimport 128, typeassert 61)
+harness-gate: PASS vet (2m16.149s)
+harness-gate: gate 3/14 staticcheck -- the pinned staticcheck per module, with -tags= and -tags=replay,scenario,bench
+ok   src/go: staticcheck -tags= ./...
+ok   src/go: staticcheck -tags=replay,scenario,bench ./...
+ok   src/sdk: staticcheck -tags= ./...
+ok   src/sdk: staticcheck -tags=replay,scenario,bench ./...
+ok   src/harness: staticcheck -tags= ./...
+ok   src/harness: staticcheck -tags=replay,scenario,bench ./...
+harness-gate: PASS staticcheck (44.678s)
+harness-gate: gate 4/14 modules -- go mod tidy -diff and go mod verify per module, the module rules (RM-1..RM-4) and a reason on every pin (RM-10)
+ok   src/go: go mod tidy -diff
+ok   src/go: go mod verify
+ok   src/sdk: go mod tidy -diff
+ok   src/sdk: go mod verify
+ok   src/harness: go mod tidy -diff
+ok   src/harness: go mod verify
+ok   src/go/test/e2e: go mod tidy -diff
+ok   src/go/test/e2e: go mod verify
+ok   tools/goreleaser: go mod tidy -diff
+ok   tools/goreleaser: go mod verify
+ok   tools/harness-gate: go mod tidy -diff
+ok   tools/harness-gate: go mod verify
+ok   tools/harness-trace: go mod tidy -diff
+ok   tools/harness-trace: go mod verify
+ok   tools/hugo: go mod tidy -diff
+ok   tools/hugo: go mod verify
+modules: 3 product, 1 test and 4 tools modules checked
+harness-gate: PASS modules (10.06s)
+harness-gate: gate 5/14 test -- go test -race -shuffle=on -count=1 per module, CGO_ENABLED=1
+ok   src/go: go test -tags= -race -shuffle=on -count=1 ./...
+ok   src/sdk: go test -tags= -race -shuffle=on -count=1 ./...
+FAIL src/harness: go test -tags= -race -shuffle=on -count=1 ./...
+ok  	github.com/smartpcr/agent-plugin/src/harness/cmd/dsh	1.946s
+?   	github.com/smartpcr/agent-plugin/src/harness/internal	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/agent	5.398s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/agent/driver	78.483s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/archtest	101.812s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/boot	114.370s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/boot/agentpreset	2.007s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/boot/agentpreset/persona	1.497s
+-test.shuffle 1796810035601958865
+--- FAIL: TestReleaseProgramModeRunsDshTool (7.88s)
+    release_program_test.go:196: no system message carries the program section:
+        {"dsh_export":1,"session":{"id":"ses_5e38382bfa843bb780b986d3bcdd1b9c","created_at":"2026-12-09T09:54:20.941Z","cwd":"/tmp/dsh-replay-3934345021/workspace","preset":"standard"},"inherited":0}
+        {"seq":0,"time":1796810060953,"type":"agent-preset/selected","pv":1,"data":"{\"cause\":\"create\",\"digest\":\"sha256:623786db6d79f472a05ce6fbf53c9a6cf910ecb2dc6df3b81c04d23e93ff1fdd\",\"preset\":\"standard\"}"}
+        {"seq":1,"time":1796810060964,"type":"agent/inbox/spliced","pv":1,"data":"{\"inserted\":[{\"by\":\"cli\",\"id\":\"in_bc64c54e386ae5a80b4a9c23\",\"source\":\"user\",\"text\":\"read the note from a script\"}],\"list\":\"next-turn\",\"position\":0}"}
+        {"seq":2,"time":1796810060969,"type":"turn/start","pv":1,"data":"{\"turn\":1}"}
+        {"seq":3,"time":1796810060969,"type":"agent/inbox/spliced","pv":1,"data":"{\"list\":\"next-turn\",\"outcome\":{\"kind\":\"claimed\",\"turn\":1},\"position\":0,\"removed\":1}"}
+        {"seq":4,"time":1796810060976,"type":"step/start","pv":1,"data":"{\"step\":1,\"turn\":1}"}
+        {"seq":5,"time":1796810060976,"type":"model/selection","pv":1,"data":"{\"selection\":{\"route\":\"replay\"},\"source\":\"options\",\"step\":1,\"turn\":1}"}
+        {"seq":6,"time":1796810060986,"type":"system/message","pv":1,"op":1,"data":"{\"message\":{\"blocks\":[{\"kind\":\"text\",\"text\":{\"text\":\"You are dsh, the DeepSeek harness: an agent that works in the user's workspace through the tools listed for this step.\\n\\nApproval policy: ask. A tool call that needs approval waits until a person allows or rejects it. A call whose approval is rejected, cancelled or unavailable did not run.\"}}],\"id\":\"msg_463c4e6eca214383cb03736bc58adf0d\",\"role\":\"system\",\"source\":{\"kind\":\"prompt\",\"producers\":[\"tools.prompt\",\"cli.headless\"]}}}"}
+        {"seq":7,"time":1796810060986,"type":"user/message","pv":1,"op":1,"data":"{\"message\":{\"blocks\":[{\"kind\":\"text\",\"text\":{\"text\":\"read the note from a script\"}}],\"id\":\"in_bc64c54e386ae5a80b4a9c23\",\"role\":\"user\",\"source\":{\"kind\":\"user\",\"producers\":[\"cli\"]}}}"}
+        {"seq":8,"time":1796810060986,"type":"user/message","pv":1,"op":1,"data":"{\"message\":{\"blocks\":[{\"kind\":\"text\",\"text\":{\"text\":\"Working directory: /tmp/dsh-replay-3934345021/workspace\"}}],\"id\":\"msg_0b8cb0842e5081500b189158dbad02e3\",\"role\":\"user\",\"source\":{\"data\":{\"name\":\"workdir\"},\"kind\":\"prompt-context\",\"producers\":[\"session.workdir\"]}}}"}
+        {"seq":9,"time":1796810060986,"type":"request/header","pv":3,"data":"{\"fingerprint\":\"sha256:564ff70e90995fd4f998692ac79d1360f4e7254dc9e368f1457c810e743658dc\",\"manifest\":[{\"name\":\"identity\",\"order\":0,\"owner\":\"tools.prompt\"},{\"name\":\"approval-policy\",\"order\":300,\"owner\":\"cli.headless\"}],\"route\":\"replay\",\"tools\":[{\"description\":\"Add, update, delete and move several files in one call. The input is a patch:\\n*** Begin Patch\\n*** Add File: <path>\\n+<line>\\n*** Delete File: <path>\\n*** Update File: <path>\\n*** Move to: <new path>   (optional)\\n@@ <a line before the change>\\n <context line>\\n-<removed line>\\n+<added line>\\n*** End Patch\\nEvery hunk is checked before any file changes; the files are then changed in order, and a failure stops the rest without undoing what was done.\",\"name\":\"apply_patch\",\"parameters\":{\"additionalProperties\":false,\"properties\":{\"input\":{\"type\":\"string\"}},\"required\":[\"input\"],\"type\":\"object\"}},{\"description\":\"Run a bash command once, in the session's working directory, under the session's sandbox policy. Shell: /usr/bin/bash (bash). Nothing carries between calls: the directory and the environment are rebuilt each time, and the command reads no input. timeout is in milliseconds: default 120000, at most 600000. The result is JSON (outcome, exit_code, stop, the tail of stdout and stderr with a spill id when cut, the confinement, the process-tree owner and the state of its resource limits), followed by the lines confinement: <state>, owner: <kind> and limits: <state>. If the sandbox denied a command you need, retry it once with sandbox_permissions set to a wider mode and a justification; a person decides, and only that call is widened.\",\"name\":\"bash\",\"parameters\":{\"additionalProperties\":false,\"properties\":{\"command\":{\"description\":\"the command to run\",\"type\":\"string\"},\"description\":{\"description\":\"what the command does, in 5 to 10 words\",\"type\":\"string\"},\"justification\":{\"description\":\"with sandbox_permissions: why this call needs the wider mode\",\"type\":\"string\"},\"sandbox_permissions\":{\"description\":\"only when the sandbox denied this exact call: the wider mode to retry it under once; a person decides\",\"enum\":[\"workspace-write\",\"danger-full-access\"],\"type\":\"string\"},\"timeout\":{\"description\":\"optional timeout in milliseconds\",\"minimum\":0,\"type\":\"integer\"}},\"required\":[\"command\"],\"type\":\"object\"}},{\"description\":\"Replace literal text in a file. old_string must occur exactly once unless replace_all is true; include enough surrounding lines to make it unique. Line endings are matched and kept as the file has them.\",\"name\":\"edit\",\"parameters\":{\"additionalProperties\":false,\"properties\":{\"file_path\":{\"type\":\"string\"},\"new_string\":{\"type\":\"string\"},\"old_string\":{\"type\":\"string\"},\"replace_all\":{\"type\":\"boolean\"}},\"required\":[\"file_path\",\"old_string\",\"new_string\"],\"type\":\"object\"}},{\"description\":\"Find files by path pattern (\\\"**/*.go\\\", \\\"src/*.ts\\\"), newest first. Hidden and ignored files are included; version-control directories are not. At most 100 paths and 51200 bytes are returned; use offset to page.\",\"name\":\"glob\",\"parameters\":{\"additionalProperties\":false,\"properties\":{\"offset\":{\"minimum\":0,\"type\":\"integer\"},\"path\":{\"type\":\"string\"},\"pattern\":{\"type\":\"string\"}},\"required\":[\"pattern\"],\"type\":\"object\"}},{\"description\":\"Search file contents with a regular expression (Go RE2 syntax; start with (?i) to ignore case). Hidden, ignored and binary files are skipped. output is lines (matching lines, grouped by file), files (matching files) or count (matches per file). At most 250 results, 2000 bytes a line and 51200 bytes in all are returned; use offset to page.\",\"name\":\"grep\",\"parameters\":{\"additionalProperties\":false,\"properties\":{\"include\":{\"type\":\"string\"},\"offset\":{\"minimum\":0,\"type\":\"integer\"},\"output\":{\"enum\":[\"lines\",\"files\",\"count\"],\"type\":\"string\"},\"path\":{\"type\":\"string\"},\"pattern\":{\"type\":\"string\"}},\"required\":[\"pattern\"],\"type\":\"object\"}},{\"description\":\"Run a PowerShell command once, in the session's working directory, under the session's sandbox policy. Shell: /usr/bin/pwsh (Core). Nothing carries between calls: the directory and the environment are rebuilt each time, and the command reads no input. timeout is in milliseconds: default 120000, at most 600000. The result is JSON (outcome, exit_code, stop, the tail of stdout and stderr with a spill id when cut, the confinement, the process-tree owner and the state of its resource limits), followed by the lines confinement: <state>, owner: <kind> and limits: <state>. If the sandbox denied a command you need, retry it once with sandbox_permissions set to a wider mode and a justification; a person decides, and only that call is widened.\",\"name\":\"pwsh\",\"parameters\":{\"additionalProperties\":false,\"properties\":{\"command\":{\"description\":\"the command to run\",\"type\":\"string\"},\"description\":{\"description\":\"what the command does, in 5 to 10 words\",\"type\":\"string\"},\"justification\":{\"description\":\"with sandbox_permissions: why this call needs the wider mode\",\"type\":\"string\"},\"sandbox_permissions\":{\"description\":\"only when the sandbox denied this exact call: the wider mode to retry it under once; a person decides\",\"enum\":[\"workspace-write\",\"danger-full-access\"],\"type\":\"string\"},\"timeout\":{\"description\":\"optional timeout in milliseconds\",\"minimum\":0,\"type\":\"integer\"}},\"required\":[\"command\"],\"type\":\"object\"}},{\"description\":\"Read a text file with numbered lines, or list one level of a directory. Use the read tool — not shell commands like cat, sed, head, or tail — to inspect text files. Use offset and limit to read a line range or continue a large file. At most 2000 lines, 2000 characters a line and 51200 bytes are returned at once; the footer says how to continue.\",\"name\":\"read\",\"parameters\":{\"additionalProperties\":false,\"properties\":{\"file_path\":{\"type\":\"string\"},\"limit\":{\"minimum\":0,\"type\":\"integer\"},\"offset\":{\"minimum\":0,\"type\":\"integer\"}},\"required\":[\"file_path\"],\"type\":\"object\"}},{\"description\":\"Create a file, or replace a file's whole content. Parent directories are created. Prefer edit or apply_patch to change part of an existing file.\",\"name\":\"write\",\"parameters\":{\"additionalProperties\":false,\"properties\":{\"content\":{\"type\":\"string\"},\"file_path\":{\"type\":\"string\"}},\"required\":[\"file_path\",\"content\"],\"type\":\"object\"}}]}"}
+        {"seq":10,"time":1796810060996,"type":"assistant/message","pv":4,"op":1,"data":"{\"estimate\":1541,\"message\":{\"blocks\":[{\"kind\":\"text\",\"text\":{\"text\":\"I will read the note from a script.\"}},{\"kind\":\"tool_use\",\"tool_use\":{\"args\":{\"command\":\"dsh tool call read --arg file_path=note.txt --text || exit $?\\ndsh tool list\"},\"id\":\"<call:1>\",\"name\":\"bash\"}}],\"id\":\"msg_9aa77c4faa65fd04b6d10c135d78e898\",\"role\":\"assistant\"},\"request_as_of\":9,\"request_digest\":\"sha256:a94f4b4d827da394063b06b369f597e80ffbb3586d264b1eb1fe7a12490a7cec\",\"served_by\":\"replay\",\"timing\":{\"end\":1796810060996,\"first_token\":1796810060996,\"start\":1796810060996},\"usage\":{\"cache_read\":0,\"cache_write\":0,\"input\":10,\"output\":5}}"}
+        {"seq":11,"time":1796810061015,"type":"tool/call","pv":1,"data":"{\"arguments\":\"{\\\"command\\\":\\\"dsh tool call read --arg file_path=note.txt --text || exit $?\\\\ndsh tool list\\\"}\",\"call_id\":\"<call:1>\",\"name\":\"bash\"}"}
+        {"seq":12,"time":1796810061272,"type":"tool/result","pv":2,"op":1,"data":"{\"call_id\":\"<call:1>\",\"message\":{\"blocks\":[{\"kind\":\"tool_result\",\"tool_result\":{\"call_id\":\"<call:1>\",\"parts\":[{\"text\":{\"text\":\"{\\\"shell\\\":\\\"bash\\\",\\\"edition\\\":\\\"bash\\\",\\\"command\\\":\\\"dsh tool call read --arg file_path=note.txt --text || exit $?\\\\ndsh tool list\\\",\\\"cwd\\\":\\\"/tmp/dsh-replay-3934345021/workspace\\\",\\\"outcome\\\":\\\"exited\\\",\\\"exit_code\\\":4,\\\"timeout_ms\\\":120000,\\\"duration_ms\\\":248,\\\"stdout\\\":{\\\"tail\\\":\\\"\\\",\\\"bytes\\\":0},\\\"stderr\\\":{\\\"tail\\\":\\\"dsh tool call: DSH_TOOL_ENDPOINT and DSH_TOOL_TOKEN are not set: dsh tool works only inside a script a hosting tool started in this turn\\\\n\\\",\\\"bytes\\\":137},\\\"confinement\\\":{\\\"mode\\\":\\\"danger-full-access\\\",\\\"state\\\":\\\"unconfined\\\",\\\"backend\\\":\\\"none\\\",\\\"missing\\\":[\\\"fs-write\\\",\\\"network\\\",\\\"harness-home\\\",\\\"delegated-execution\\\"]},\\\"owner\\\":{\\\"kind\\\":\\\"process-group\\\",\\\"exact\\\":false,\\\"fallback\\\":\\\"own control group not writable; the user service manager refused a delegated scope (U-K1-1): systemd-run exited with 1: Failed to connect to bus: No such file or directory\\\"},\\\"limits\\\":{\\\"state\\\":\\\"none\\\",\\\"memoryBytes\\\":0,\\\"processes\\\":0}}\\nconfinement: unconfined\\nowner: process-group\\nlimits: none\"}}]}}],\"id\":\"msg_68ec3b22c1cdc567dfdb930d900e0ecc\",\"role\":\"tool\",\"source\":{\"data\":{\"stage\":\"shape\"},\"kind\":\"tool-result\",\"producers\":[\"tools.registry\"]}}}"}
+        {"seq":13,"time":1796810061291,"type":"step/end","pv":2,"data":"{\"step\":1,\"turn\":1}"}
+        {"seq":14,"time":1796810061301,"type":"step/start","pv":1,"data":"{\"step\":2,\"turn\":1}"}
+        {"seq":15,"time":1796810061301,"type":"model/selection","pv":1,"data":"{\"selection\":{\"route\":\"replay\"},\"source\":\"header\",\"step\":2,\"turn\":1}"}
+        {"seq":16,"time":1796810061321,"type":"assistant/message","pv":4,"op":1,"data":"{\"estimate\":1827,\"message\":{\"blocks\":[{\"kind\":\"text\",\"text\":{\"text\":\"The script read the note.\"}}],\"id\":\"msg_ce70283eb6e04231863fd0b704de0d98\",\"role\":\"assistant\"},\"request_as_of\":15,\"request_digest\":\"sha256:0fe3122d44290464379b16070a73d23c298a77c180018a92b2752b022916ee12\",\"served_by\":\"replay\",\"timing\":{\"end\":1796810061321,\"first_token\":1796810061321,\"start\":1796810061320},\"usage\":{\"cache_read\":0,\"cache_write\":0,\"input\":20,\"output\":4}}"}
+        {"seq":17,"time":1796810061331,"type":"step/end","pv":2,"data":"{\"step\":2,\"turn\":1}"}
+        {"seq":18,"time":1796810061336,"type":"turn/end","pv":2,"data":"{\"reason\":{\"kind\":\"completed\"},\"turn\":1}"}
+        {"dsh_export_end":{"events":19,"sha256":"53e4c75dbcb5e69df4b997f4eb75626f11d79717e5c6f0f18d951f75e82f41a8"}}
+    release_program_test.go:199: the bash result lacks the note or the tool list:
+        {"dsh_export":1,"session":{"id":"ses_5e38382bfa843bb780b986d3bcdd1b9c","created_at":"2026-12-09T09:54:20.941Z","cwd":"/tmp/dsh-replay-3934345021/workspace","preset":"standard"},"inherited":0}
+        {"seq":0,"time":1796810060953,"type":"agent-preset/selected","pv":1,"data":"{\"cause\":\"create\",\"digest\":\"sha256:623786db6d79f472a05ce6fbf53c9a6cf910ecb2dc6df3b81c04d23e93ff1fdd\",\"preset\":\"standard\"}"}
+        {"seq":1,"time":1796810060964,"type":"agent/inbox/spliced","pv":1,"data":"{\"inserted\":[{\"by\":\"cli\",\"id\":\"in_bc64c54e386ae5a80b4a9c23\",\"source\":\"user\",\"text\":\"read the note from a script\"}],\"list\":\"next-turn\",\"position\":0}"}
+        {"seq":2,"time":1796810060969,"type":"turn/start","pv":1,"data":"{\"turn\":1}"}
+        {"seq":3,"time":1796810060969,"type":"agent/inbox/spliced","pv":1,"data":"{\"list\":\"next-turn\",\"outcome\":{\"kind\":\"claimed\",\"turn\":1},\"position\":0,\"removed\":1}"}
+        {"seq":4,"time":1796810060976,"type":"step/start","pv":1,"data":"{\"step\":1,\"turn\":1}"}
+        {"seq":5,"time":1796810060976,"type":"model/selection","pv":1,"data":"{\"selection\":{\"route\":\"replay\"},\"source\":\"options\",\"step\":1,\"turn\":1}"}
+        {"seq":6,"time":1796810060986,"type":"system/message","pv":1,"op":1,"data":"{\"message\":{\"blocks\":[{\"kind\":\"text\",\"text\":{\"text\":\"You are dsh, the DeepSeek harness: an agent that works in the user's workspace through the tools listed for this step.\\n\\nApproval policy: ask. A tool call that needs approval waits until a person allows or rejects it. A call whose approval is rejected, cancelled or unavailable did not run.\"}}],\"id\":\"msg_463c4e6eca214383cb03736bc58adf0d\",\"role\":\"system\",\"source\":{\"kind\":\"prompt\",\"producers\":[\"tools.prompt\",\"cli.headless\"]}}}"}
+        {"seq":7,"time":1796810060986,"type":"user/message","pv":1,"op":1,"data":"{\"message\":{\"blocks\":[{\"kind\":\"text\",\"text\":{\"text\":\"read the note from a script\"}}],\"id\":\"in_bc64c54e386ae5a80b4a9c23\",\"role\":\"user\",\"source\":{\"kind\":\"user\",\"producers\":[\"cli\"]}}}"}
+        {"seq":8,"time":1796810060986,"type":"user/message","pv":1,"op":1,"data":"{\"message\":{\"blocks\":[{\"kind\":\"text\",\"text\":{\"text\":\"Working directory: /tmp/dsh-replay-3934345021/workspace\"}}],\"id\":\"msg_0b8cb0842e5081500b189158dbad02e3\",\"role\":\"user\",\"source\":{\"data\":{\"name\":\"workdir\"},\"kind\":\"prompt-context\",\"producers\":[\"session.workdir\"]}}}"}
+        {"seq":9,"time":1796810060986,"type":"request/header","pv":3,"data":"{\"fingerprint\":\"sha256:564ff70e90995fd4f998692ac79d1360f4e7254dc9e368f1457c810e743658dc\",\"manifest\":[{\"name\":\"identity\",\"order\":0,\"owner\":\"tools.prompt\"},{\"name\":\"approval-policy\",\"order\":300,\"owner\":\"cli.headless\"}],\"route\":\"replay\",\"tools\":[{\"description\":\"Add, update, delete and move several files in one call. The input is a patch:\\n*** Begin Patch\\n*** Add File: <path>\\n+<line>\\n*** Delete File: <path>\\n*** Update File: <path>\\n*** Move to: <new path>   (optional)\\n@@ <a line before the change>\\n <context line>\\n-<removed line>\\n+<added line>\\n*** End Patch\\nEvery hunk is checked before any file changes; the files are then changed in order, and a failure stops the rest without undoing what was done.\",\"name\":\"apply_patch\",\"parameters\":{\"additionalProperties\":false,\"properties\":{\"input\":{\"type\":\"string\"}},\"required\":[\"input\"],\"type\":\"object\"}},{\"description\":\"Run a bash command once, in the session's working directory, under the session's sandbox policy. Shell: /usr/bin/bash (bash). Nothing carries between calls: the directory and the environment are rebuilt each time, and the command reads no input. timeout is in milliseconds: default 120000, at most 600000. The result is JSON (outcome, exit_code, stop, the tail of stdout and stderr with a spill id when cut, the confinement, the process-tree owner and the state of its resource limits), followed by the lines confinement: <state>, owner: <kind> and limits: <state>. If the sandbox denied a command you need, retry it once with sandbox_permissions set to a wider mode and a justification; a person decides, and only that call is widened.\",\"name\":\"bash\",\"parameters\":{\"additionalProperties\":false,\"properties\":{\"command\":{\"description\":\"the command to run\",\"type\":\"string\"},\"description\":{\"description\":\"what the command does, in 5 to 10 words\",\"type\":\"string\"},\"justification\":{\"description\":\"with sandbox_permissions: why this call needs the wider mode\",\"type\":\"string\"},\"sandbox_permissions\":{\"description\":\"only when the sandbox denied this exact call: the wider mode to retry it under once; a person decides\",\"enum\":[\"workspace-write\",\"danger-full-access\"],\"type\":\"string\"},\"timeout\":{\"description\":\"optional timeout in milliseconds\",\"minimum\":0,\"type\":\"integer\"}},\"required\":[\"command\"],\"type\":\"object\"}},{\"description\":\"Replace literal text in a file. old_string must occur exactly once unless replace_all is true; include enough surrounding lines to make it unique. Line endings are matched and kept as the file has them.\",\"name\":\"edit\",\"parameters\":{\"additionalProperties\":false,\"properties\":{\"file_path\":{\"type\":\"string\"},\"new_string\":{\"type\":\"string\"},\"old_string\":{\"type\":\"string\"},\"replace_all\":{\"type\":\"boolean\"}},\"required\":[\"file_path\",\"old_string\",\"new_string\"],\"type\":\"object\"}},{\"description\":\"Find files by path pattern (\\\"**/*.go\\\", \\\"src/*.ts\\\"), newest first. Hidden and ignored files are included; version-control directories are not. At most 100 paths and 51200 bytes are returned; use offset to page.\",\"name\":\"glob\",\"parameters\":{\"additionalProperties\":false,\"properties\":{\"offset\":{\"minimum\":0,\"type\":\"integer\"},\"path\":{\"type\":\"string\"},\"pattern\":{\"type\":\"string\"}},\"required\":[\"pattern\"],\"type\":\"object\"}},{\"description\":\"Search file contents with a regular expression (Go RE2 syntax; start with (?i) to ignore case). Hidden, ignored and binary files are skipped. output is lines (matching lines, grouped by file), files (matching files) or count (matches per file). At most 250 results, 2000 bytes a line and 51200 bytes in all are returned; use offset to page.\",\"name\":\"grep\",\"parameters\":{\"additionalProperties\":false,\"properties\":{\"include\":{\"type\":\"string\"},\"offset\":{\"minimum\":0,\"type\":\"integer\"},\"output\":{\"enum\":[\"lines\",\"files\",\"count\"],\"type\":\"string\"},\"path\":{\"type\":\"string\"},\"pattern\":{\"type\":\"string\"}},\"required\":[\"pattern\"],\"type\":\"object\"}},{\"description\":\"Run a PowerShell command once, in the session's working directory, under the session's sandbox policy. Shell: /usr/bin/pwsh (Core). Nothing carries between calls: the directory and the environment are rebuilt each time, and the command reads no input. timeout is in milliseconds: default 120000, at most 600000. The result is JSON (outcome, exit_code, stop, the tail of stdout and stderr with a spill id when cut, the confinement, the process-tree owner and the state of its resource limits), followed by the lines confinement: <state>, owner: <kind> and limits: <state>. If the sandbox denied a command you need, retry it once with sandbox_permissions set to a wider mode and a justification; a person decides, and only that call is widened.\",\"name\":\"pwsh\",\"parameters\":{\"additionalProperties\":false,\"properties\":{\"command\":{\"description\":\"the command to run\",\"type\":\"string\"},\"description\":{\"description\":\"what the command does, in 5 to 10 words\",\"type\":\"string\"},\"justification\":{\"description\":\"with sandbox_permissions: why this call needs the wider mode\",\"type\":\"string\"},\"sandbox_permissions\":{\"description\":\"only when the sandbox denied this exact call: the wider mode to retry it under once; a person decides\",\"enum\":[\"workspace-write\",\"danger-full-access\"],\"type\":\"string\"},\"timeout\":{\"description\":\"optional timeout in milliseconds\",\"minimum\":0,\"type\":\"integer\"}},\"required\":[\"command\"],\"type\":\"object\"}},{\"description\":\"Read a text file with numbered lines, or list one level of a directory. Use the read tool — not shell commands like cat, sed, head, or tail — to inspect text files. Use offset and limit to read a line range or continue a large file. At most 2000 lines, 2000 characters a line and 51200 bytes are returned at once; the footer says how to continue.\",\"name\":\"read\",\"parameters\":{\"additionalProperties\":false,\"properties\":{\"file_path\":{\"type\":\"string\"},\"limit\":{\"minimum\":0,\"type\":\"integer\"},\"offset\":{\"minimum\":0,\"type\":\"integer\"}},\"required\":[\"file_path\"],\"type\":\"object\"}},{\"description\":\"Create a file, or replace a file's whole content. Parent directories are created. Prefer edit or apply_patch to change part of an existing file.\",\"name\":\"write\",\"parameters\":{\"additionalProperties\":false,\"properties\":{\"content\":{\"type\":\"string\"},\"file_path\":{\"type\":\"string\"}},\"required\":[\"file_path\",\"content\"],\"type\":\"object\"}}]}"}
+        {"seq":10,"time":1796810060996,"type":"assistant/message","pv":4,"op":1,"data":"{\"estimate\":1541,\"message\":{\"blocks\":[{\"kind\":\"text\",\"text\":{\"text\":\"I will read the note from a script.\"}},{\"kind\":\"tool_use\",\"tool_use\":{\"args\":{\"command\":\"dsh tool call read --arg file_path=note.txt --text || exit $?\\ndsh tool list\"},\"id\":\"<call:1>\",\"name\":\"bash\"}}],\"id\":\"msg_9aa77c4faa65fd04b6d10c135d78e898\",\"role\":\"assistant\"},\"request_as_of\":9,\"request_digest\":\"sha256:a94f4b4d827da394063b06b369f597e80ffbb3586d264b1eb1fe7a12490a7cec\",\"served_by\":\"replay\",\"timing\":{\"end\":1796810060996,\"first_token\":1796810060996,\"start\":1796810060996},\"usage\":{\"cache_read\":0,\"cache_write\":0,\"input\":10,\"output\":5}}"}
+        {"seq":11,"time":1796810061015,"type":"tool/call","pv":1,"data":"{\"arguments\":\"{\\\"command\\\":\\\"dsh tool call read --arg file_path=note.txt --text || exit $?\\\\ndsh tool list\\\"}\",\"call_id\":\"<call:1>\",\"name\":\"bash\"}"}
+        {"seq":12,"time":1796810061272,"type":"tool/result","pv":2,"op":1,"data":"{\"call_id\":\"<call:1>\",\"message\":{\"blocks\":[{\"kind\":\"tool_result\",\"tool_result\":{\"call_id\":\"<call:1>\",\"parts\":[{\"text\":{\"text\":\"{\\\"shell\\\":\\\"bash\\\",\\\"edition\\\":\\\"bash\\\",\\\"command\\\":\\\"dsh tool call read --arg file_path=note.txt --text || exit $?\\\\ndsh tool list\\\",\\\"cwd\\\":\\\"/tmp/dsh-replay-3934345021/workspace\\\",\\\"outcome\\\":\\\"exited\\\",\\\"exit_code\\\":4,\\\"timeout_ms\\\":120000,\\\"duration_ms\\\":248,\\\"stdout\\\":{\\\"tail\\\":\\\"\\\",\\\"bytes\\\":0},\\\"stderr\\\":{\\\"tail\\\":\\\"dsh tool call: DSH_TOOL_ENDPOINT and DSH_TOOL_TOKEN are not set: dsh tool works only inside a script a hosting tool started in this turn\\\\n\\\",\\\"bytes\\\":137},\\\"confinement\\\":{\\\"mode\\\":\\\"danger-full-access\\\",\\\"state\\\":\\\"unconfined\\\",\\\"backend\\\":\\\"none\\\",\\\"missing\\\":[\\\"fs-write\\\",\\\"network\\\",\\\"harness-home\\\",\\\"delegated-execution\\\"]},\\\"owner\\\":{\\\"kind\\\":\\\"process-group\\\",\\\"exact\\\":false,\\\"fallback\\\":\\\"own control group not writable; the user service manager refused a delegated scope (U-K1-1): systemd-run exited with 1: Failed to connect to bus: No such file or directory\\\"},\\\"limits\\\":{\\\"state\\\":\\\"none\\\",\\\"memoryBytes\\\":0,\\\"processes\\\":0}}\\nconfinement: unconfined\\nowner: process-group\\nlimits: none\"}}]}}],\"id\":\"msg_68ec3b22c1cdc567dfdb930d900e0ecc\",\"role\":\"tool\",\"source\":{\"data\":{\"stage\":\"shape\"},\"kind\":\"tool-result\",\"producers\":[\"tools.registry\"]}}}"}
+        {"seq":13,"time":1796810061291,"type":"step/end","pv":2,"data":"{\"step\":1,\"turn\":1}"}
+        {"seq":14,"time":1796810061301,"type":"step/start","pv":1,"data":"{\"step\":2,\"turn\":1}"}
+        {"seq":15,"time":1796810061301,"type":"model/selection","pv":1,"data":"{\"selection\":{\"route\":\"replay\"},\"source\":\"header\",\"step\":2,\"turn\":1}"}
+        {"seq":16,"time":1796810061321,"type":"assistant/message","pv":4,"op":1,"data":"{\"estimate\":1827,\"message\":{\"blocks\":[{\"kind\":\"text\",\"text\":{\"text\":\"The script read the note.\"}}],\"id\":\"msg_ce70283eb6e04231863fd0b704de0d98\",\"role\":\"assistant\"},\"request_as_of\":15,\"request_digest\":\"sha256:0fe3122d44290464379b16070a73d23c298a77c180018a92b2752b022916ee12\",\"served_by\":\"replay\",\"timing\":{\"end\":1796810061321,\"first_token\":1796810061321,\"start\":1796810061320},\"usage\":{\"cache_read\":0,\"cache_write\":0,\"input\":20,\"output\":4}}"}
+        {"seq":17,"time":1796810061331,"type":"step/end","pv":2,"data":"{\"step\":2,\"turn\":1}"}
+        {"seq":18,"time":1796810061336,"type":"turn/end","pv":2,"data":"{\"reason\":{\"kind\":\"completed\"},\"turn\":1}"}
+        {"dsh_export_end":{"events":19,"sha256":"53e4c75dbcb5e69df4b997f4eb75626f11d79717e5c6f0f18d951f75e82f41a8"}}
+    release_program_test.go:202: want exactly one tool/endpoint-call, for read; got 0:
+FAIL
+FAIL	github.com/smartpcr/agent-plugin/src/harness/internal/boot/builtin	42.263s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/boot/catalog	4.488s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/boot/config	2.899s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/boot/expr	1.070s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/boot/launch	1.319s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/boot/logging	1.078s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/boot/plugins	2.079s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/boot/plugins/tool	1.748s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/boot/profile	32.374s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/boot/watchdog	1.261s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/boot/yamlx	1.142s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/cli	241.666s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/cli/cmdline	1.098s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/cli/headless	1.581s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/cli/hostclient	1.528s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/cli/lifecycle	1.378s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/cli/output	3.457s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/cli/toolcmd	1.361s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp	15.827s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp/conn	1.523s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp/fleet	10.644s
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp/resources	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/connect/web	1.025s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/connect/web/deepseekapi	2.179s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/connect/web/guard	1.090s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/connect/web/httpfetch	1.128s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/connect/web/tools	1.700s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/context/clock	1.237s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/context/compact	1.374s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/context/compact/basic	3.032s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/context/compact/command	1.298s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/context/compact/imageoffload	1.238s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/context/compact/prune	1.438s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/context/compact/recall	2.243s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/context/fileref	1.226s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/context/instructions	2.173s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/context/request	1.576s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/context/sessionref	3.713s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/context/skill	1.229s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/context/skill/fsprovider	1.484s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/context/skill/office	1.026s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/context/skill/tool	1.747s
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/authority	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/goal	3.184s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/goal/command	1.287s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/goal/rounds	10.644s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/goal/tools	2.623s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/jobs	1.218s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/jobs/local	1.412s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/jobs/tools	1.412s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/plan	5.433s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/schedule	26.785s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/schedule/tools	6.570s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/steer	1.179s
+-test.shuffle 1796810037854807879
+2026/12/09 01:53:58 WARN subagent: recording subagent/settled failed; retrying run=run_afadd5c3a8e6070e child=k1 in=1ms err="disk full"
+--- FAIL: TestDelegationToolsThroughTheCatalogue (0.02s)
+    transport.go:159: model: 4 scripted turn(s) never requested
+panic: tools endpoint: stat /run/user/1000: no such file or directory [recovered, repanicked]
+
+goroutine 1793 [running]:
+testing.tRunner.func1.2({0x43aab60, 0xc0015486c0})
+	/usr/local/go/src/testing/testing.go:2125 +0x419
+testing.tRunner.func1()
+	/usr/local/go/src/testing/testing.go:2128 +0x65f
+panic({0x43aab60?, 0xc0015486c0?})
+	/usr/local/go/src/runtime/panic.go:859 +0x125
+github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent_test.must[...](...)
+	/home/dsh/src/dhs49r-e448558/src/harness/internal/delegate/subagent/subagent_test.go:44
+github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent_test.TestDelegationToolsThroughTheCatalogue(0xc0002dd8c8)
+	/home/dsh/src/dhs49r-e448558/src/harness/internal/delegate/subagent/tools_wiring_test.go:109 +0x1b45
+testing.tRunner(0xc0002dd8c8, 0x48e5f78)
+	/usr/local/go/src/testing/testing.go:2195 +0x21d
+created by testing.(*T).Run in goroutine 1
+	/usr/local/go/src/testing/testing.go:2260 +0xb13
+FAIL	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent	8.330s
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent/local	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent/tools	1.312s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/team	1.290s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/team/tools	1.421s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/workflow	1.243s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/workflow/engine	4.923s
+-test.shuffle 1796810038069699152
+--- FAIL: TestRealDshTokenRejectedAfterTheRun (5.11s)
+    --- FAIL: TestRealDshTokenRejectedAfterTheRun/completed (0.00s)
+        tools_test.go:181: tools.endpoint: tools endpoint: stat /run/user/1000: no such file or directory
+    --- FAIL: TestRealDshTokenRejectedAfterTheRun/stopped (0.00s)
+        tools_test.go:181: tools.endpoint: tools endpoint: stat /run/user/1000: no such file or directory
+--- FAIL: TestUnrecordedEndIsAnErrorResult (0.00s)
+    --- FAIL: TestUnrecordedEndIsAnErrorResult/append (0.00s)
+        tools_test.go:181: tools.endpoint: tools endpoint: stat /run/user/1000: no such file or directory
+    --- FAIL: TestUnrecordedEndIsAnErrorResult/flush (0.00s)
+        tools_test.go:181: tools.endpoint: tools endpoint: stat /run/user/1000: no such file or directory
+--- FAIL: TestUnrecordedMemberStartStartsNoChild (0.00s)
+    tools_test.go:181: tools.endpoint: tools endpoint: stat /run/user/1000: no such file or directory
+--- FAIL: TestInvalidMetaIsRefused (0.00s)
+    tools_test.go:181: tools.endpoint: tools endpoint: stat /run/user/1000: no such file or directory
+--- FAIL: TestStoppedRunDisposesItsMembers (0.00s)
+    tools_test.go:181: tools.endpoint: tools endpoint: stat /run/user/1000: no such file or directory
+--- FAIL: TestResultIsBounded (0.00s)
+    tools_test.go:181: tools.endpoint: tools endpoint: stat /run/user/1000: no such file or directory
+--- FAIL: TestFailedMemberIsChildFailed (0.00s)
+    tools_test.go:181: tools.endpoint: tools endpoint: stat /run/user/1000: no such file or directory
+--- FAIL: TestStoppedCallCancelsTheRunAndRevokesTheToken (0.00s)
+    tools_test.go:181: tools.endpoint: tools endpoint: stat /run/user/1000: no such file or directory
+--- FAIL: TestNoScriptEnvironmentIsUnavailable (0.00s)
+    tools_test.go:181: tools.endpoint: tools endpoint: stat /run/user/1000: no such file or directory
+--- FAIL: TestUnrecordedMemberEndIsReported (0.00s)
+    tools_test.go:181: tools.endpoint: tools endpoint: stat /run/user/1000: no such file or directory
+--- FAIL: TestFailedRunIsAnErrorResult (0.00s)
+    tools_test.go:181: tools.endpoint: tools endpoint: stat /run/user/1000: no such file or directory
+--- FAIL: TestWorkflowCompletesAndTheTokenDiesWithTheCall (0.00s)
+    tools_test.go:181: tools.endpoint: tools endpoint: stat /run/user/1000: no such file or directory
+--- FAIL: TestMemberRunsAsTheRunOwners (0.00s)
+    tools_test.go:181: tools.endpoint: tools endpoint: stat /run/user/1000: no such file or directory
+FAIL
+FAIL	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/workflow/tools	5.466s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/access	3.002s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/assets	1.327s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/auth	3.940s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/conversation	10.500s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/diag	1.652s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/diag/crashtest	10.161s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/dirbrowse	1.057s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/dirbrowse/local	1.215s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/inspect	1.434s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/inspect/tool	1.436s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/inventory	1.237s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/launch	3.053s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/listen	3.397s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/files	1.351s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/jobs	1.316s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/sessions	24.664s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/settings	1.571s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/terminals	1.397s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/workspaces	6.807s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/sharing	82.896s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/stream	38.140s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/telemetry/otlplog	2.364s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/telemetry/report	7.760s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/userterm	1.332s
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/host/userterm/usertermtest	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/web	2.391s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/wsconn	1.876s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/wsfiles	1.317s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/human	1.219s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/human/account	1.287s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/human/approval	3.033s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/human/command	1.305s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/human/feedback	4.576s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/human/identity	2.017s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/human/permission	1.361s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/human/question	1.358s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/human/question/tool	1.430s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/human/secret	4.392s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/human/secret/file	6.485s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/human/secret/keychain	1.248s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/human/secret/redact	1.324s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm	2.510s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/meter	2.567s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/claudecode	45.283s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/clientroute	14.920s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/clientroute/listing	1.036s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/copilot	37.995s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/deepseek	1.348s
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/gemini	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/keyed	1.230s
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/openaichat	[no test files]
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/openairesp	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/replay	1.314s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/retry	1.277s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/titlemodel	1.217s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/transport	1.227s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab	1.226s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/wire/anthropic	1.153s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/wire/gemini	1.026s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/wire/jsontext	1.019s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/wire/openaichat	1.034s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/wire/openairesp	1.020s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/media/office	1.177s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/media/office/core	1.777s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/media/office/raster	1.259s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/media/office/soffice	13.443s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/media/office/tools	9.157s
+-test.shuffle 1796810046520927626
+--- FAIL: TestMountedAndUnmounted (0.01s)
+    --- FAIL: TestMountedAndUnmounted/mounted (0.00s)
+        program_test.go:98: tools.endpoint: tools endpoint: stat /run/user/1000: no such file or directory
+    --- FAIL: TestMountedAndUnmounted/unmounted (0.00s)
+        program_test.go:98: tools.endpoint: tools endpoint: stat /run/user/1000: no such file or directory
+    --- FAIL: TestMountedAndUnmounted/no_examples (0.00s)
+        program_test.go:98: tools.endpoint: tools endpoint: stat /run/user/1000: no such file or directory
+FAIL
+FAIL	github.com/smartpcr/agent-plugin/src/harness/internal/program	0.240s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/release/catalogs	1.660s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/release/lifecycle	1.068s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/release/pywheel	45.610s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/release/pywheel/cmd/pywheel	1.118s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/schema	1.281s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session	46.193s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/checkpoint	2.708s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/event	1.223s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/query	126.723s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/query/tools	7.400s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/scope	1.028s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/search	1.237s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/store	1.200s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/store/allevents	6.271s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/store/memstore	1.311s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite	146.619s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/store/storetest	11.412s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/surface	6.004s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/title	1.391s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/transcript	318.267s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/views	129.911s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/workdir	1.318s
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/session/workdir/workdirtest	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/storage/attachments	51.644s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/storage/attachments/quarantine	3.907s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/storage/blob	18.267s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/storage/home	4.474s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/storage/kv	5.857s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/storage/retention	5.295s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/storage/settings	2.254s
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/storage/spill	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/storage/spill/local	2.600s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/storage/spill/policy	3.859s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/storage/spill/tool	6.199s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/storage/workspace	11.842s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit	1.331s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/answerer	1.356s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/bench	123.220s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/browser	11.915s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/claudestandin	5.772s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/claudestandin/standin	2.473s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/clock	1.017s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/cloudcred	1.240s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/compose	2.503s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/corpus	111.233s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/corpus/cmd/gentree	1.308s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/corpus/corpussqlite	11.387s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/dshbin	30.351s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/egresstest	1.275s
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/fakesoffice	[no test files]
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/fakesoffice/cmd/soffice	[no test files]
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/fakessh	[no test files]
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/fakessh/cmd/ssh	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/faultserver	1.228s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/fixture	1.416s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/golden	1.050s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/launcher	12.806s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/layercheck	1.024s
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/logonlyrole	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/model	1.470s
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/otlpsink	[no test files]
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/permit	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/probe	1.017s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/procwait	1.030s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/redact	1.069s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario	35.626s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenariodriver	1.411s
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenarios	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/stubmcp	1.680s
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/stubmcp/cmd/stub-mcp	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/stubplugin	2.084s
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/stubplugin/cmd/stub-plugin	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/temphome	3.113s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/uploadsink	1.073s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/web	6.596s
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/widen	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/tools	1.924s
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/tools/conform	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/tools/core	6.658s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/tools/discover	1.780s
+-test.shuffle 1796810065092414993
+--- FAIL: TestPlanGuardCodeThroughTheEndpoint (0.03s)
+    endpoint_test.go:109: tools.endpoint: tools endpoint: stat /run/user/1000: no such file or directory
+--- FAIL: TestRevokeScriptEnv (0.00s)
+    endpoint_test.go:109: tools.endpoint: tools endpoint: stat /run/user/1000: no such file or directory
+--- FAIL: TestNestedCallThroughEndpoint (0.00s)
+    endpoint_test.go:109: tools.endpoint: tools endpoint: stat /run/user/1000: no such file or directory
+--- FAIL: TestConnectionsBounded (0.00s)
+    endpoint_test.go:109: tools.endpoint: tools endpoint: stat /run/user/1000: no such file or directory
+--- FAIL: TestNestedSchedulerKeepsConflicts (0.01s)
+    endpoint_test.go:109: tools.endpoint: tools endpoint: stat /run/user/1000: no such file or directory
+--- FAIL: TestNotAllowedMintsNothing (0.00s)
+    endpoint_test.go:109: tools.endpoint: tools endpoint: stat /run/user/1000: no such file or directory
+--- FAIL: TestNestedForcedExclusive (20.03s)
+    endpoint_test.go:109: tools.endpoint: tools endpoint: stat /run/user/1000: no such file or directory
+    endpoint_test.go:617: goroutine not released
+    endpoint_test.go:617: goroutine not released
+    endpoint_test.go:617: goroutine not released
+    endpoint_test.go:617: goroutine not released
+--- FAIL: TestBoundsAndBadRequests (0.00s)
+    endpoint_test.go:109: tools.endpoint: tools endpoint: stat /run/user/1000: no such file or directory
+FAIL
+FAIL	github.com/smartpcr/agent-plugin/src/harness/internal/tools/endpoint	20.425s
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/tools/guard/repeat	[no test files]
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/tools/internal/body	[no test files]
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/tools/items	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/tools/items/todo	2.296s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/tools/prompt	1.379s
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/tools/scriptwire	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui	1.026s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/assets	1.081s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/brand	1.310s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/chat	2.011s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/complete	1.345s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/composer	9.704s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/dirpick	2.968s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/dock	1.042s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/docks	3.807s
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/ui/entries	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/feedbackui	2.722s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/frame	1.099s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/gallery	2.275s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/interaction	18.397s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/keyhelp	1.379s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/keys	1.448s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/kit	1.290s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/kit/dock	3.709s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/mask	1.077s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/menu	1.688s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/modelpicker	1.286s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/msg	1.365s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/nav	25.203s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/nav/reading	2.165s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/prefs	3.867s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/preview	3.542s
+-test.shuffle 1796810074225725163
+time=2026-12-09T01:54:34.575-08:00 level=ERROR msg="tools endpoint: stat /run/user/1000: no such file or directory" logger=tools.endpoint
+--- FAIL: TestCompositionEqualsInventory (5.76s)
+    composition_test.go:136: composed entry tools.endpoint (tools.endpoint) is not an active component of the inventory
+    composition_test.go:159: host log:
+        dsh: audit: outbound permits: 1: web-fetch
+        dsh: audit: outbound kinds: model-request=off, session-upload=off, session-log-contribution=off, model-request-extras=off, feedback=off, analytics=off, telemetry=off, update-check=off, account-notices=off, translation=off, speech-audio=off, mcp=off, web-fetch=on
+        dsh: warning: 1 entries are not active: tools.endpoint (tools.endpoint) at bundles/core.yml:60:7: failed: tools endpoint: stat /run/user/1000: no such file or directory
+FAIL
+FAIL	github.com/smartpcr/agent-plugin/src/harness/internal/ui/product	7.740s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/remoteimage	2.125s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/render	2.846s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/sessionpanel	1.601s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/settings	11.875s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/setup	2.180s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/shell	1.990s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/side	6.583s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/term	1.945s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/theme	2.235s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/toolcard	3.359s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/transcript	18.228s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/transcript/live	1.415s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/usage	3.967s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/usertext	1.394s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/vendor	2.242s
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/ui/work	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/board	1.684s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/files	2.962s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/jobs	1.600s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/preset	1.278s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/run	2.222s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/schedules	10.807s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/trajectory	52.437s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/tree	1.333s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/caltime	1.028s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/egress	4.616s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/fsx	5.297s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/glob	1.661s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/herr	1.046s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/homedir	1.035s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/ident	10.602s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/jsonscan	1.167s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/mediatype	1.040s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/recur	2.046s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/retain	1.064s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/search	53.423s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/textdiff	1.332s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/textdiff/patch	1.033s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/textsearch	1.227s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/version	1.041s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/watch	160.056s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/watch/watchfiber	7.346s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/watch/watchtest	1.067s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/wire/acpserver	6.561s
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/wire/acpwire	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin	1.049s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin/entry	7.274s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin/host	44.677s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin/kit	1.101s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin/manifest	1.510s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin/proto	1.245s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/wire/protoschema	1.237s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/wire/protoschema/cmd/genref	1.069s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/wire/sdkserver	6.455s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/wire/stdio	8.065s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/deliver/present	5.129s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/fs	1.335s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/changes	10.626s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/fstest	1.308s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/local	9.788s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/observe	13.888s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/ops	1.433s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/tools	67.336s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/proc	1.034s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox	1.437s
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/internal/mint	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/launch	9.377s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/local	16.082s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/policy	1.767s
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/remote	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/sandboxtest	1.402s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/winacl	9.005s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/shellexec	5.017s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/shellexec/bash	6.668s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/shellexec/env	1.522s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/shellexec/pwsh	8.186s
+-test.shuffle 1796810096132523588
+--- FAIL: TestShellRunsDshToolThroughTheEndpoint (8.22s)
+    script_e2e_test.go:220: tools endpoint: stat /run/user/1000: no such file or directory
+FAIL
+FAIL	github.com/smartpcr/agent-plugin/src/harness/internal/world/shellexec/tools	92.076s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/ssh	17.886s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/ssh/helper	14.603s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/ssh/install	23.029s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/ssh/remoteexec	8.525s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/ssh/remotefs	13.972s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess	80.551s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess/subprocesstest	6.256s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/terminal	3.560s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/terminal/screen	1.655s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/terminal/shellpty	3.632s
+ok  	github.com/smartpcr/agent-plugin/src/harness/test/bench/web	40.442s
+ok  	github.com/smartpcr/agent-plugin/src/harness/tools/catalog	30.184s
+FAIL
+harness-gate: FAIL test (7m3.094s)
+src/harness: go test -tags= -race -shuffle=on -count=1 ./...: exit status 1; failing tests: TestReleaseProgramModeRunsDshTool, TestDelegationToolsThroughTheCatalogue, TestRealDshTokenRejectedAfterTheRun, TestRealDshTokenRejectedAfterTheRun/completed, TestRealDshTokenRejectedAfterTheRun/stopped, TestUnrecordedEndIsAnErrorResult, TestUnrecordedEndIsAnErrorResult/append, TestUnrecordedEndIsAnErrorResult/flush, TestUnrecordedMemberStartStartsNoChild, TestInvalidMetaIsRefused, TestStoppedRunDisposesItsMembers, TestResultIsBounded, TestFailedMemberIsChildFailed, TestStoppedCallCancelsTheRunAndRevokesTheToken, TestNoScriptEnvironmentIsUnavailable, TestUnrecordedMemberEndIsReported, TestFailedRunIsAnErrorResult, TestWorkflowCompletesAndTheTokenDiesWithTheCall, TestMemberRunsAsTheRunOwners, TestMountedAndUnmounted, TestMountedAndUnmounted/mounted, TestMountedAndUnmounted/unmounted, TestMountedAndUnmounted/no_examples, TestPlanGuardCodeThroughTheEndpoint, TestRevokeScriptEnv, TestNestedCallThroughEndpoint, TestConnectionsBounded, TestNestedSchedulerKeepsConflicts, TestNotAllowedMintsNothing, TestNestedForcedExclusive, TestBoundsAndBadRequests, TestCompositionEqualsInventory, TestShellRunsDshToolThroughTheEndpoint
+harness-gate: FAILED at gate test
+--- end of output ---
+ended: 2026-12-09T09:59:34Z
+exit: 1
+sha256: f4724507ce1b4858e81f09fc7b2250c45726046e83c12d80b9e91088c82fc7db

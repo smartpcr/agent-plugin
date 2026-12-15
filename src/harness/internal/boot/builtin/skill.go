@@ -1,7 +1,10 @@
 package builtin
 
 import (
+	"errors"
 	"reflect"
+	"slices"
+	"sync"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
@@ -10,6 +13,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/context/request"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/context/skill"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/context/skill/fsprovider"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/context/skill/harnessdocs"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/context/skill/office"
 	skilltool "github.com/smartpcr/agent-plugin/src/harness/internal/context/skill/tool"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/command"
@@ -25,10 +29,11 @@ import (
 // The catalogue names of the skill components (DH-D-CONTEXT-8, C106;
 // DH-D-CONTEXT-9, C107).
 const (
-	SkillRegistryName   = "skill.registry"
-	SkillFilesystemName = "skill.filesystem"
-	SkillOfficeName     = "skill.office"
-	SkillToolName       = "skill.tool"
+	SkillRegistryName    = "skill.registry"
+	SkillFilesystemName  = "skill.filesystem"
+	SkillOfficeName      = "skill.office"
+	SkillHarnessDocsName = harnessdocs.Name
+	SkillToolName        = "skill.tool"
 )
 
 // skillRegistry is skill.registry: the one skill.Service of the host,
@@ -96,6 +101,89 @@ var skillOffice = cordis.Define(SkillOfficeName, func(ctx *cordis.Context, _ cor
 	_, err = reg.RegisterProvider(ctx, office.Provider{}, office.Options())
 	return err
 }, cordis.WithInject(skill.Key.Name()))
+
+// skillHarnessDocs is skill.harness-docs, a child of the creator preset
+// (creator.yml, DH-D-BUNDLE-10): the embedded harness-docs skill, registered in
+// skill.registry while the preset is mounted.
+var skillHarnessDocs = cordis.Define(SkillHarnessDocsName, func(ctx *cordis.Context, _ cordis.None) error {
+	reg, err := skill.Key.Get(ctx)
+	if err != nil {
+		return err
+	}
+	if err := docsJoin(ctx, reg); err != nil {
+		return err
+	}
+	_, err = ctx.Effect("skill.harness-docs.share", func() (cordis.Disposer, error) {
+		return func() error { return docsLeave(ctx, reg) }, nil
+	})
+	if err != nil {
+		_ = docsLeave(ctx, reg)
+	}
+	return err
+}, cordis.WithInject(skill.Key.Name()))
+
+// docsShare is the one harness-docs provider registration of a skill registry,
+// shared by every mounted creator revision: agentpreset builds a replacement
+// revision before it retires the one replaced, and the registry refuses a second
+// provider of one name. holder's context owns the registration; when it leaves
+// while other owners remain, the registration moves to one of them.
+type docsShare struct {
+	owners []*cordis.Context
+	holder *cordis.Context
+	h      *cordis.EffectHandle
+}
+
+var (
+	docsMu     sync.Mutex
+	docsShares = map[skill.Registry]*docsShare{}
+)
+
+func docsJoin(ctx *cordis.Context, reg skill.Registry) error {
+	docsMu.Lock()
+	defer docsMu.Unlock()
+	s := docsShares[reg]
+	if s == nil {
+		s = &docsShare{}
+	}
+	if s.h == nil {
+		h, err := reg.RegisterProvider(ctx, harnessdocs.Provider{}, harnessdocs.Options())
+		if err != nil {
+			return err
+		}
+		s.h, s.holder = h, ctx
+	}
+	s.owners = append(s.owners, ctx)
+	docsShares[reg] = s
+	return nil
+}
+
+func docsLeave(ctx *cordis.Context, reg skill.Registry) error {
+	docsMu.Lock()
+	defer docsMu.Unlock()
+	s := docsShares[reg]
+	if s == nil {
+		return nil
+	}
+	s.owners = slices.DeleteFunc(s.owners, func(c *cordis.Context) bool { return c == ctx })
+	if s.holder != ctx {
+		return nil
+	}
+	s.h.Dispose()
+	s.h, s.holder = nil, nil
+	var errs []error
+	for _, next := range s.owners {
+		h, err := reg.RegisterProvider(next, harnessdocs.Provider{}, harnessdocs.Options())
+		if err == nil {
+			s.h, s.holder = h, next
+			return nil
+		}
+		errs = append(errs, err)
+	}
+	if len(s.owners) == 0 {
+		delete(docsShares, reg)
+	}
+	return errors.Join(errs...)
+}
 
 // skillTool is skill.tool, a child of an agent preset (standard.yml): the
 // skill-catalog and skill-invocation contributors of its agents' request
@@ -171,6 +259,7 @@ func Skill() []catalog.Item {
 		{Name: SkillRegistryName, Component: skillRegistry, Config: reflect.TypeFor[skill.Config](), Provides: []string{skill.Key.Name()}},
 		{Name: SkillFilesystemName, Component: skillFilesystem, Config: reflect.TypeFor[fsprovider.Config]()},
 		{Name: SkillOfficeName, Component: skillOffice},
+		{Name: SkillHarnessDocsName, Component: skillHarnessDocs},
 		{Name: SkillToolName, Component: skillTool, Config: reflect.TypeFor[skilltool.Config]()},
 	}
 }

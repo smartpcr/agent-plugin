@@ -119,8 +119,7 @@ Every component a layer may name, the config type it takes, the services it prov
 | `browser.tools` | `struct {}` |  |  | all |
 | `cli.headless` | `headless.Config` | `human.interactions`, `human.approval`, `human.command` |  | all |
 | `compact.basic` | `builtin.CompactConfig` |  |  | all |
-| `computer.service` | `computer.Config` | `computer.service` |  | all |
-| `computer.tools` |  |  |  | all |
+| `compact.recall` | `recall.Config` |  |  | all |
 | `context.clock` | `builtin.ClockConfig` |  |  | all |
 | `context.fileref` | `fileref.Config` | `context.fileref` |  | all |
 | `context.instructions` | `instructions.Config` | `context.request` |  | all |
@@ -180,7 +179,7 @@ Every component a layer may name, the config type it takes, the services it prov
 | `office.tools` | `tools.Config` |  |  | all |
 | `permission.presets` | `permission.Config` | `permission.presets` |  | all |
 | `plugin.entry` | `plugin.Entry` |  |  | all |
-| `plugin.host` |  | `plugin` |  | all |
+| `plugin.host` | `host.Config` | `plugin` |  | all |
 | `program.mode` | `program.Config` |  |  | all |
 | `sandbox.local` | `local.Config` | `sandbox` |  | all |
 | `sandbox.policy` | `policy.Config` | `sandbox.policy` |  | all |
@@ -195,6 +194,7 @@ Every component a layer may name, the config type it takes, the services it prov
 | `shellexec.ssh` | `remoteexec.Config` | `sandbox`, `shellexec` |  | all |
 | `shellexec.tools-persistent` | `tools.PersistentConfig` |  |  | all |
 | `skill.filesystem` | `fsprovider.Config` |  |  | all |
+| `skill.harness-docs` |  |  |  | all |
 | `skill.office` |  |  |  | all |
 | `skill.registry` | `skill.Config` | `skill.registry` |  | all |
 | `skill.tool` | `skilltool.Config` |  |  | all |
@@ -260,9 +260,11 @@ Every component a layer may name, the config type it takes, the services it prov
 | `web.fetch.http` | `httpfetch.Config` |  |  | all |
 | `web.service` | `web.Config` | `web` |  | all |
 | `web.vendor.api` | `deepseekapi.Config` |  |  | all |
+| `web.vendor.search` | `deepseeksearch.Config` |  |  | all |
 | `wire.acp` |  | `human.interactions`, `human.approval` |  | all |
 | `wire.sdk` | `sdkserver.Config` | `human.interactions`, `human.approval`, `human.command`, `schedule.activator` |  | all |
 | `wire.stdio` | `stdio.Settings` | `wire.stdio` |  | all |
 | `workflow.agent` | `struct {}` |  |  | all |
 | `workflow.engine` | `engine.Config` | `workflow.engine` |  | all |
 | `workflow.tools` | `tools.Config` |  |  | all |
+| `x.browser.mcp` | `browsermcp.Config` |  |  | all |

@@ -15,6 +15,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/config"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/plugins"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/profile"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/stubplugin"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/temphome"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/fsx"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
@@ -530,5 +531,91 @@ func TestManagerAddMountsTheToolBesideAPreconfiguredHost(t *testing.T) {
 				t.Fatalf("plugin entries %v", got)
 			}
 		})
+	}
+}
+
+// TestManagerFirstInstallJoinsTheBasePluginGroup (P-25): on a base-stacked
+// profile, whose base layer mounts plugins/plugin.host, the first installation
+// of testkit/stubplugin writes one insert into that group holding only
+// boot.plugins.tool and the plugin's entry; composition reports no issue (no
+// "already exists"), and the tree still holds exactly one plugin.host, base's.
+func TestManagerFirstInstallJoinsTheBasePluginGroup(t *testing.T) {
+	ctx := context.Background()
+	root := temphome.Dir(t)
+	def, err := profile.Lookup(profile.Web)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cs, err := config.NewService(config.ServiceOptions{Stack: func(r config.ReadFile) ([]loader.Layer, []loader.Issue, error) {
+		return profile.Stack(def, profile.Sources{Home: root, Read: profile.ReadFile(r)})
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := plugins.New(cs, &host{Local: plugins.Local{Home: root}}, plugins.Options{})
+	defer m.Close(ctx)
+
+	src := t.TempDir()
+	bin := stubplugin.Build(t)
+	name := "stub-plugin" + filepath.Ext(bin)
+	b, err := os.ReadFile(bin)
+	if err == nil {
+		err = os.WriteFile(filepath.Join(src, name), b, 0o755)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	offer := []plugin.Capability{{Name: plugin.CapToolsOffer}}
+	raw, err := json.Marshal(plugin.Manifest{Format: plugin.ManifestFormat, Name: "stub", Version: "1.0.0", Protocol: plugin.ProtocolPlugin,
+		ProtocolVersions: []int{1}, Run: plugin.Run{Command: "./" + name, Args: stubplugin.Options{Name: "stub", Version: "1.0.0"}.Flags()}, Capabilities: offer})
+	if err == nil {
+		err = os.WriteFile(filepath.Join(src, plugin.ManifestFile), raw, 0o644)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	hostID := plugins.Group + loader.Separator + plugins.HostID
+	if owner, ok := cs.Owner(hostID); !ok || owner != profile.BundleLabel+"base" {
+		t.Fatalf("before the install %s is owned by %q, %v; want base", hostID, owner, ok)
+	}
+	rep, _ := m.Inspect(ctx, src)
+	if !rep.OK() {
+		t.Fatalf("inspect: %v", rep.Err())
+	}
+	if _, err := m.Add(ctx, src, rep.Digest, offer, plugins.AddOptions{}); err != nil {
+		t.Fatal(err)
+	}
+
+	path := profile.LayerPath(root, def.Name)
+	layer, _, err := profile.ParseLayer(profile.ProfileLabel, path, []byte(read(t, path)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(layer.Ops) != 1 || layer.Ops[0].Kind != loader.OpInsert || layer.Ops[0].ID != plugins.Group {
+		t.Fatalf("writable layer ops %+v, want one insert into %s", layer.Ops, plugins.Group)
+	}
+	var ids []string
+	for _, e := range layer.Ops[0].Entries {
+		ids = append(ids, e.ID+"="+e.Name)
+	}
+	if want := []string{plugins.ToolComponent + "=" + plugins.ToolComponent, "stub=" + plugins.EntryName}; !slices.Equal(ids, want) {
+		t.Fatalf("inserted %v, want %v", ids, want)
+	}
+	if _, _, issues := loader.Compose(cs.Desired().Layers); len(issues) > 0 {
+		t.Fatalf("composition issues after the install: %v", issues)
+	}
+	list, _ := m.List(ctx)
+	var hosts []string
+	for _, info := range list {
+		if info.Name == plugins.HostName {
+			hosts = append(hosts, info.ID)
+		}
+	}
+	if !slices.Equal(hosts, []string{hostID}) {
+		t.Fatalf("plugin.host entries %v, want only base's %s", hosts, hostID)
+	}
+	if owner, _ := cs.Owner(hostID); owner != profile.BundleLabel+"base" {
+		t.Fatalf("after the install %s is owned by %q, want base", hostID, owner)
 	}
 }

@@ -119,6 +119,68 @@ func TestReleaseAttachTwoImages(t *testing.T) {
 	checkNoInactiveContext(t, out)
 }
 
+// DH-T-STORAGE-22 through the installed request path (49.7): a session whose
+// attached image's stored object was deleted continues. The resumed run's
+// first attempt cannot copy the image (llm/attachment-unreadable), the
+// session gets one attachment/quarantined, and the retried request, the only
+// one the model sees, carries the placeholder in the image's place.
+func TestReleaseDeletedAttachmentIsQuarantined(t *testing.T) {
+	root := t.TempDir()
+	work := filepath.Join(root, "work")
+	writeFile(t, filepath.Join(work, "gone.png"), pixelPNG(t, color.RGBA{G: 255, A: 255}))
+	run := func(name string, args ...string) (int, string, string) {
+		dir := filepath.Join(root, name)
+		req := filepath.Join(dir, "requests")
+		writeFile(t, filepath.Join(req, ".keep"), "")
+		layer := replayLayer(t, dir, replayScenario(t, dir), req)
+		text, err := os.ReadFile(layer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeFile(t, layer, string(text)+"- insert:\n    - id: attach\n      name: storage.attachments\n")
+		code, out := headlessRun(t, work, layer, releaseHome(root), args...)
+		return code, out, req
+	}
+	code, out, _ := run("first", "--attach", "gone.png", "describe the image")
+	if code != 0 {
+		t.Fatalf("first run: exit %d:\n%s", code, out)
+	}
+	sid := resultSession(t, out)
+	h := home.New(filepath.Join(root, "dsh_home"))
+	objects := regularFiles(t, filepath.Join(h.Root(), "blobs", "v1", "file"))
+	if len(objects) != 1 {
+		t.Fatalf("stored objects %v, want one", objects)
+	}
+	digest := filepath.Base(objects[0])
+	if err := os.Chmod(objects[0], 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(objects[0]); err != nil {
+		t.Fatal(err)
+	}
+
+	code, out, req := run("second", "--session", sid, "and now?")
+	if code != 0 {
+		t.Fatalf("resumed run: exit %d:\n%s", code, out)
+	}
+	r := readRequest(t, req)
+	if strings.Contains(r, digest) || !strings.Contains(r, "[image unavailable: gone.png") || !strings.Contains(r, "not-found") {
+		t.Fatalf("the retried request does not carry the placeholder in the image's place:\n%s", r)
+	}
+	if _, err := os.Stat(filepath.Join(req, "001.json")); err == nil {
+		t.Fatal("the model saw more than one request")
+	}
+	n := 0
+	for _, line := range sessionLog(t, h, sid) {
+		if strings.Contains(line, `"type":"attachment/quarantined"`) {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Fatalf("the session has %d attachment/quarantined events, want 1", n)
+	}
+}
+
 // pixelPNG is a valid 1x1 PNG of c.
 func pixelPNG(t *testing.T, c color.Color) string {
 	t.Helper()

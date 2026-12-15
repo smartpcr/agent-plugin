@@ -88,12 +88,12 @@ No fields.
 | `maxConsecutiveFailures` | integer |  |  |  |
 | `pruneChars` | integer |  |  |  |
 
-## computer.service
+## compact.recall
 
 | Field | Kind | Required | Live | Secret |
 |---|---|---|---|---|
-| `allowedSensitiveTargets` | array or null |  |  |  |
-| `preGrantedApps` | array or null |  |  |  |
+| `pageSize` | integer |  |  |  |
+| `maxEventChars` | integer |  |  |  |
 
 ## context.clock
 
@@ -176,6 +176,10 @@ No fields.
 | Field | Kind | Required | Live | Secret |
 |---|---|---|---|---|
 | `applyPatch` | boolean or null |  |  |  |
+| `editor` | object |  |  |  |
+| `editor/enabled` | boolean |  |  |  |
+| `editor/maxOutputChars` | integer |  |  |  |
+| `editor/description` | string |  |  |  |
 | `readImage` | boolean or null |  |  |  |
 | `tools` | array or null |  |  |  |
 | `readLimit` | integer |  |  |  |
@@ -540,6 +544,12 @@ No fields.
 | `acceptUnenforced` | boolean |  |  |  |
 | `generation` | integer |  |  |  |
 
+## plugin.host
+
+| Field | Kind | Required | Live | Secret |
+|---|---|---|---|---|
+| `modelAuthored` | string |  | yes |  |
+
 ## program.mode
 
 | Field | Kind | Required | Live | Secret |
@@ -868,6 +878,18 @@ Type `watch.Options` is set by code, not in a layer.
 | `fetchCredential` | string |  |  |  |
 | `inferenceOrigin` | string |  |  |  |
 
+## web.vendor.search
+
+| Field | Kind | Required | Live | Secret |
+|---|---|---|---|---|
+| `credential` | string |  |  |  |
+| `baseURL` | string |  |  |  |
+| `model` | string |  |  |  |
+| `apiVersion` | string |  |  |  |
+| `maxTokens` | integer |  |  |  |
+| `maxUses` | integer |  |  |  |
+| `inferenceOrigin` | string |  |  |  |
+
 ## wire.sdk
 
 | Field | Kind | Required | Live | Secret |
@@ -906,3 +928,16 @@ No fields.
 |---|---|---|---|---|
 | `toolName` | string |  |  |  |
 | `maxResultBytes` | integer |  |  |  |
+
+## x.browser.mcp
+
+| Field | Kind | Required | Live | Secret |
+|---|---|---|---|---|
+| `recipe` | string | yes |  |  |
+| `command` | string |  |  |  |
+| `args` | array or null |  |  |  |
+| `serverEntry` | string |  |  |  |
+| `headless` | boolean or null |  |  |  |
+| `executablePath` | string |  |  |  |
+| `callTimeout` | string |  |  |  |
+| `allowPrivateAddresses` | boolean |  |  |  |
