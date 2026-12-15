@@ -20,6 +20,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -1012,6 +1013,28 @@ func otgSuiteOrDocs(p string) bool {
 	return strings.HasPrefix(p, "src/harness/test/e2e/") || strings.HasPrefix(p, "docs/")
 }
 
+var otgE2E struct {
+	once sync.Once
+	head string
+	err  error
+}
+
+// e2eHead fetches the e2e branch as refs/remotes/origin/<branch> and returns
+// its head. The re-proof is read there, never on the checkout's HEAD, which
+// may be main, another stage's branch or a PR merge ref.
+func (s *otgSuite) e2eHead() (string, error) {
+	otgE2E.once.Do(func() {
+		ref := "refs/remotes/origin/" + otgE2EBranch
+		fmt.Printf("    $ git fetch origin %s\n", otgE2EBranch)
+		if _, err := s.git("fetch", "-q", "origin", "+refs/heads/"+otgE2EBranch+":"+ref); err != nil {
+			otgE2E.err = fmt.Errorf("fail (preflight: e2e branch %s): %v", otgE2EBranch, err)
+			return
+		}
+		otgE2E.head, otgE2E.err = s.rev(ref)
+	})
+	return otgE2E.head, otgE2E.err
+}
+
 func (st *otgState) reSection() (string, error) {
 	body, err := st.s.prBody()
 	if err != nil {
@@ -1024,8 +1047,9 @@ func (st *otgState) reSection() (string, error) {
 	return sec, nil
 }
 
-// reproofNamed reads R and its run from the block: R is a commit of HEAD's
-// first-parent history since the squash whose diff is the proof commit's,
+// reproofNamed reads R and its run from the block: R is a commit of the
+// fetched e2e branch head's first-parent history since the squash whose diff
+// is the proof commit's,
 // and the run is a workflow_dispatch run of the lane on the e2e branch.
 func (st *otgState) reproofNamed() error {
 	s := st.s
@@ -1036,7 +1060,7 @@ func (st *otgState) reproofNamed() error {
 	if err != nil {
 		return err
 	}
-	head, err := s.rev("HEAD")
+	head, err := s.e2eHead()
 	if err != nil {
 		return err
 	}
@@ -1065,9 +1089,9 @@ func (st *otgState) reproofNamed() error {
 		}
 	}
 	if st.R == "" {
-		return fmt.Errorf("no re-proof commit line of the block names a commit of HEAD %.12s's first-parent history since %s whose diff equals git diff %s~1 %s", head, otgSquash, otgProof0, otgProof0)
+		return fmt.Errorf("no re-proof commit line of the block names a commit of %s head %.12s's first-parent history since %s whose diff equals git diff %s~1 %s", otgE2EBranch, head, otgSquash, otgProof0, otgProof0)
 	}
-	fmt.Printf("    re-proof commit R %.12s; HEAD %.12s\n", st.R, head)
+	fmt.Printf("    re-proof commit R %.12s; %s head %.12s\n", st.R, otgE2EBranch, head)
 	for _, l := range otgLinesWith(sec, regexp.MustCompile(`(?i)\brun\b`)) {
 		for _, id := range regexp.MustCompile(`\b\d{9,}\b`).FindAllString(l, -1) {
 			var r struct {
@@ -1146,7 +1170,11 @@ func (st *otgState) reproofBase() error {
 // five fixture paths.
 func (st *otgState) reproofAfter() error {
 	s, R := st.s, st.R
-	ls, err := s.lines("rev-list", "--first-parent", "--parents", R+"..HEAD")
+	head, err := s.e2eHead()
+	if err != nil {
+		return err
+	}
+	ls, err := s.lines("rev-list", "--first-parent", "--parents", R+".."+head)
 	if err != nil {
 		return err
 	}
@@ -1193,12 +1221,12 @@ func (st *otgState) reproofAfter() error {
 	if st.reRevert == "" {
 		bad = append(bad, "no commit after R reverts it")
 	}
-	in, err := s.lines(append([]string{"diff", "--name-only", "origin/main...HEAD", "--"}, otgFive...)...)
+	in, err := s.lines(append([]string{"diff", "--name-only", "origin/main..." + head, "--"}, otgFive...)...)
 	if err != nil {
 		return err
 	}
 	if len(in) != 0 {
-		bad = append(bad, fmt.Sprintf("git diff --name-only origin/main...HEAD lists %v", in))
+		bad = append(bad, fmt.Sprintf("git diff --name-only origin/main...%s (%s) lists %v", head[:12], otgE2EBranch, in))
 	}
 	if len(bad) != 0 {
 		return fmt.Errorf("the %d commits after R %.8s do not fit P-80 (2)\n%s", len(ls), R, strings.Join(bad, "\n"))

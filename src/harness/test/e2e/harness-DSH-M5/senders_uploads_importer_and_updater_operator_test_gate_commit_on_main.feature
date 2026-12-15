@@ -4,7 +4,7 @@ Feature: Operator Test Gate Commit on Main
   repairs P-61, P-62, P-67 to P-70, P-75 and P-77 name, and proves its UI on the browser lane.
   "This stage's branch head" is the head of the stage's PR, found through gh and fetched as
   refs/pull/<n>/head; every git diff below reads it as HEAD, except the re-proof of P-80 (2), which is read on
-  the e2e branch alone with HEAD its head.
+  the e2e branch alone, fetched as refs/remotes/origin/<e2e branch> and never taken from the checkout's HEAD.
 
   Scenario: The branch holds the operator's commit minus its lane-test files
     Given this stage's branch head with origin/main fetched and 52cbb5cc and 7f7840a4 reachable
