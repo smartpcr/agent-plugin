@@ -47,6 +47,7 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
     `gh pr view <n> --json body`, which needs an authenticated `gh`, and checks its
     *Accepted failures (P-54)* block.
   A failure in any of these steps fails its scenario; none of them skips.
+- `testdata/` holds the suites' fixtures.
 - `consented_upload.feature` and its `_test.go` (Stage 3.2, C176 and C182) run `session/upload` on a temp
   home's modernc store against an `uploadsink` fronted by a sink that can hold requests. The restart
   scenarios run the upload host as a separate process: the suite's test binary re-executes itself as
@@ -59,7 +60,6 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   `needs-reconfirmation` with nothing further sent. The seeded note type is ignorable, so dsh, which
   does not declare it, reads it. The feedback and panel scenarios
   run the package tests that hold their proofs, `go test -run` taken from the test cache.
-- `testdata/` holds the suites' fixtures.
 
 Each later stage adds its `<feature>.feature` and `<feature>_test.go` pair here. No other file declares a
 `TestMain`. The scenarios a suite exercises against real external programs are the indexed `DH-E-*`
