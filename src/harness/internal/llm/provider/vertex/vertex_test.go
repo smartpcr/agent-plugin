@@ -440,7 +440,8 @@ func stalledRoute(t *testing.T, timeout time.Duration) (llm.Route, *stalledToken
 // the refresh ends at the chain's timeout, after which the next attempt starts
 // one. The two halves use their own chains so that neither depends on how fast
 // the attempts run: the first chain's timeout is never reached in the test, and
-// the second's attempts wait without a deadline of their own.
+// the second's attempts have a deadline far beyond its timeout and far below
+// the chain's default.
 func TestStalledRefreshSingleFlight(t *testing.T) {
 	emptyADC(t)
 	t.Run("attempts join the stalled refresh", func(t *testing.T) {
@@ -461,26 +462,29 @@ func TestStalledRefreshSingleFlight(t *testing.T) {
 		}
 	})
 	t.Run("the refresh ends at the chain's timeout", func(t *testing.T) {
-		r, s := stalledRoute(t, 200*time.Millisecond)
-		attempt := func() {
+		r, s := stalledRoute(t, 500*time.Millisecond)
+		// Each attempt's deadline, set before the call, lies far below the
+		// chain's 30 s default and far above its 500 ms timeout: the attempt
+		// fails with the refresh's own error only if the configured timeout
+		// ended the token request.
+		attempt := func(want int32) {
 			t.Helper()
-			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
 			if _, _, err := runCtx(t, ctx, r, request(t)); err == nil || ctx.Err() != nil {
-				t.Fatalf("attempt = %v (context %v), want the refresh's failure before the attempt's deadline", err, ctx.Err())
+				t.Fatalf("attempt = %v (context %v), want the refresh's failure at the chain's timeout", err, ctx.Err())
+			}
+			select {
+			case <-s.ended:
+			case <-time.After(10 * time.Second):
+				t.Fatal("the stalled token request outlived the chain's timeout")
+			}
+			if most, total := s.most.Load(), s.total.Load(); most != 1 || total != want {
+				t.Fatalf("most in flight %d, total %d; want 1 and %d (one refresh per attempt)", most, total, want)
 			}
 		}
-		attempt()
-		select {
-		case <-s.ended:
-		case <-time.After(10 * time.Second):
-			t.Fatal("the stalled refresh outlived the chain's timeout")
-		}
-		first := s.total.Load()
-		attempt()
-		if most, total := s.most.Load(), s.total.Load(); most != 1 || total <= first {
-			t.Fatalf("most in flight %d, total %d after %d; want 1 and a new refresh after the timeout", most, total, first)
-		}
+		attempt(1)
+		attempt(2)
 	})
 }
 
