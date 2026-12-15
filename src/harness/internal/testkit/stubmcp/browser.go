@@ -165,6 +165,7 @@ func addBrowser(srv *conn.Server, o Options) {
 			b.cur = len(b.tabs) - 1
 		case "select", "close":
 			if a.Index < 0 || a.Index >= len(b.tabs) {
+				//lint:ignore ST1005 the text of Playwright MCP's own error, which this stub copies (BrowserTools)
 				return "", fmt.Errorf("Tab %d not found", a.Index)
 			}
 			if a.Action == "select" {
@@ -210,6 +211,7 @@ func addBrowser(srv *conn.Server, o Options) {
 		if met() {
 			return "Waited", nil
 		}
+		//lint:ignore ST1005 the text of Playwright MCP's own error, which this stub copies (BrowserTools)
 		return "", fmt.Errorf("Timed out after %v waiting for the text", WaitLimit)
 	})
 	tool("browser_evaluate", func(_ context.Context, a browserArgs) (string, error) {
@@ -253,6 +255,7 @@ func (b *stubBrowser) element(ref string) (element, error) {
 			return el, nil
 		}
 	}
+	//lint:ignore ST1005 the text of Playwright MCP's own error, which this stub copies (BrowserTools)
 	return element{}, fmt.Errorf("Ref %s not found in the current page snapshot. Try capturing new snapshot.", ref)
 }
 
