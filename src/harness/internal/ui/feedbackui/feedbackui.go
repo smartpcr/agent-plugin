@@ -282,7 +282,7 @@ func (d Deps) form(rq *web.Request) web.Response {
 	if !ok {
 		return &web.Problem{Status: http.StatusNotFound}
 	}
-	if rq.Header("HX-Request") == "" {
+	if !rq.Env().Partial {
 		c.Back = sid
 	}
 	return web.PageView(formView, c, ui.Page{Title: rq.Env().T(msg.FeedbackTitle)})
@@ -365,7 +365,8 @@ func (d Deps) remark(rq *web.Request) web.Response {
 }
 
 // change makes one feedback change and answers the control drawn after it:
-// saved here, or queued for the session's holder. A change another tab made
+// saved here, or queued for the session's holder; without script, a redirect
+// to the forms' page. A change another tab made
 // first, or one the session refused, is a 409 whose notice comes with the
 // control redrawn as it now is; an invalid field is a 422 with the control
 // keeping what was typed and the field marked when a field is the cause
@@ -391,6 +392,11 @@ func (d Deps) change(rq *web.Request, seq int64, do func(context.Context, *feedb
 		if err != nil {
 			d.Log("feedbackui: %s: %v", sid, err)
 			return &web.Problem{Status: http.StatusInternalServerError, Code: web.CodeInternal}
+		}
+		if !rq.Env().Partial {
+			// Without script the forms were a page: post/redirect/get back to
+			// it, so the answer has its layout and its link to the session.
+			return web.Go("/sessions/" + sid + "/feedback?seq=" + strconv.FormatInt(seq, 10))
 		}
 		c.Status = msg.FeedbackKept
 		if res.Outcome == feedback.Pending {

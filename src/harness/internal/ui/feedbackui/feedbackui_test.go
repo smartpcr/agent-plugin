@@ -135,11 +135,20 @@ func (r rig) records(t *testing.T, typ string) []event.Event {
 
 func (r rig) post(t *testing.T, what string, form url.Values) *httptest.ResponseRecorder {
 	t.Helper()
+	return r.submit(t, what, form, true)
+}
+
+// submit posts form to the feedback route what, as htmx posts it when hx is set
+// and as a form without script otherwise.
+func (r rig) submit(t *testing.T, what string, form url.Values, hx bool) *httptest.ResponseRecorder {
+	t.Helper()
 	form.Set(web.TokenField, "form-p1")
 	req := httptest.NewRequest(http.MethodPost, "/sessions/"+r.sid+"/feedback/"+what, strings.NewReader(form.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Sec-Fetch-Site", "same-origin")
-	req.Header.Set("HX-Request", "true")
+	if hx {
+		req.Header.Set("HX-Request", "true")
+	}
 	rec := httptest.NewRecorder()
 	r.routes.ServeHTTP(rec, req)
 	return rec
@@ -324,7 +333,8 @@ func TestCommittedRatingRedrawsAnotherConnection(t *testing.T) {
 
 // DH-T-UICHAT-16 (the forms route): GET feedback.form answers the forms of an
 // assistant message in place of its control for htmx, and as a page linking
-// back to the session without script; a seq naming no assistant message is a
+// back to the session without script, where a change redirects back to that
+// page; a seq naming no assistant message is a
 // 404 and a missing or malformed one a 400, before any form is drawn.
 func TestFormRoute(t *testing.T) {
 	r := newRig(t)
@@ -339,6 +349,26 @@ func TestFormRoute(t *testing.T) {
 	body = rec.Body.String()
 	if rec.Code != http.StatusOK || strings.Count(body, "<form") != 2 || !strings.Contains(body, `<a class="fb-back" href="/sessions/`+r.sid+`">`) {
 		t.Errorf("the forms without script: %d %s", rec.Code, body)
+	}
+	// A change posted without script redirects to the forms' page (post,
+	// redirect, get), which links back to the session; it is not a bare
+	// fragment.
+	for what, form := range map[string]url.Values{
+		"ratings": {"seq": {"3"}, "version": {"0"}, "rating": {"up"}},
+		"remarks": {"seq": {"3"}, "category": {"bug"}, "text": {"cut off"}},
+	} {
+		rec = r.submit(t, what, form, false)
+		if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != path || strings.Contains(rec.Body.String(), "<form") {
+			t.Errorf("POST %s without script: %d %q %s", what, rec.Code, rec.Header().Get("Location"), rec.Body)
+		}
+	}
+	if it := r.rating(t); it.Current.Rating != feedback.Up {
+		t.Errorf("the rating posted without script was not kept: %+v", it.Current)
+	}
+	rec = r.get(t, rec.Header().Get("Location"), false)
+	if body = rec.Body.String(); rec.Code != http.StatusOK || !strings.Contains(body, `value="up" aria-pressed="true"`) ||
+		!strings.Contains(body, `<a class="fb-back" href="/sessions/`+r.sid+`">`) {
+		t.Errorf("the forms after a change without script: %d %s", rec.Code, body)
 	}
 	for q, code := range map[string]int{"?seq=4": http.StatusNotFound, "?seq=x": http.StatusBadRequest, "": http.StatusBadRequest} {
 		if rec := r.get(t, "/sessions/"+r.sid+"/feedback"+q, true); rec.Code != code || strings.Contains(rec.Body.String(), "<form") {
