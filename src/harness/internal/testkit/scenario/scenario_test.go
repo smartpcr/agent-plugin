@@ -823,6 +823,35 @@ func TestLegacyReportWriterKeepsEarlierRows(t *testing.T) {
 	}
 }
 
+// A tree Spawn starts runs the scenario's binary in its home and workspace and
+// is stopped among the scenario's cleanups.
+func TestSpawnStopsItsTreeAtCleanup(t *testing.T) {
+	bin := launcher.Build(t, "../launcher", "./testdata/echo")
+	p := filepath.Join(t.TempDir(), "report.jsonl")
+	var h *launcher.Host
+	t.Run("run", func(t *testing.T) {
+		t.Setenv(ReportEnv, p)
+		t.Setenv(RequireEnv, "")
+		t.Setenv(BinEnv, bin)
+		Run(t, "DH-E-T-5", Needs{Bin: true}, func(s *S) {
+			h = s.Spawn(nil, "sleep")
+			select {
+			case <-h.Process.Exited():
+				t.Error("the spawned tree exited before the scenario ended")
+			default:
+			}
+		})
+	})
+	select {
+	case <-h.Process.Exited():
+	case <-time.After(30 * time.Second):
+		t.Error("the spawned tree still ran after the scenario")
+	}
+	if row := one(t, p); row.Result != Passed {
+		t.Errorf("row = %+v, want passed", row)
+	}
+}
+
 // A program Start launches in Run's body stops among the scenario's cleanups,
 // before the scenario's home goes; registered on the test it would still run,
 // holding its files, while the home was removed.

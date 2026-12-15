@@ -146,9 +146,16 @@ func TestComponentUnconfinedDriver(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(f.Dispose)
-	until(t, seam, pub, "refused helper", func(st computer.Status) bool { return len(refusing.Helpers()) > 0 && st.Reason != "" })
-	if st := seam.Status(); st.State == computer.StateAvailable {
-		t.Fatalf("a refused unconfined helper started: %+v", st)
+	// The adapter is unavailable while it starts too, so wait for the refusal's
+	// own diagnostic, not merely for a reason.
+	st := until(t, seam, pub, "refused helper", func(st computer.Status) bool {
+		return strings.Contains(st.Reason, `helper kind "mcp" may not run unconfined`)
+	})
+	if st.State != computer.StateUnavailable || !strings.Contains(st.Reason, computermcp.CuaDriver.Driver) {
+		t.Fatalf("a refused unconfined helper: %+v; want unavailable naming %s", st, computermcp.CuaDriver.Driver)
+	}
+	if h := refusing.Helpers(); len(h) != 1 || !h[0].Unconfined {
+		t.Fatalf("helper requests %+v; want the one unconfined request", h)
 	}
 }
 
