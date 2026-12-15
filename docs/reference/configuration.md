@@ -88,12 +88,34 @@ No fields.
 | `maxConsecutiveFailures` | integer |  |  |  |
 | `pruneChars` | integer |  |  |  |
 
+## compact.recall
+
+| Field | Kind | Required | Live | Secret |
+|---|---|---|---|---|
+| `pageSize` | integer |  |  |  |
+| `maxEventChars` | integer |  |  |  |
+
 ## computer.service
 
 | Field | Kind | Required | Live | Secret |
 |---|---|---|---|---|
 | `allowedSensitiveTargets` | array or null |  |  |  |
 | `preGrantedApps` | array or null |  |  |  |
+
+## connector.cli
+
+| Field | Kind | Required | Live | Secret |
+|---|---|---|---|---|
+| `commandTimeout` | string |  |  |  |
+| `interactiveTimeout` | string |  |  |  |
+| `maxStdoutBytes` | integer |  |  |  |
+
+## connector.skillset
+
+| Field | Kind | Required | Live | Secret |
+|---|---|---|---|---|
+| `root` | string |  |  |  |
+| `sets` | array or null |  |  |  |
 
 ## context.clock
 
@@ -176,6 +198,10 @@ No fields.
 | Field | Kind | Required | Live | Secret |
 |---|---|---|---|---|
 | `applyPatch` | boolean or null |  |  |  |
+| `editor` | object |  |  |  |
+| `editor/enabled` | boolean |  |  |  |
+| `editor/maxOutputChars` | integer |  |  |  |
+| `editor/description` | string |  |  |  |
 | `readImage` | boolean or null |  |  |  |
 | `tools` | array or null |  |  |  |
 | `readLimit` | integer |  |  |  |
@@ -482,6 +508,7 @@ No fields.
 | `servers` | object |  |  |  |
 | `deferAbove` | integer |  |  |  |
 | `maxInstructionBytes` | integer |  |  |  |
+| `connectors` | object |  |  |  |
 
 ## office.libreoffice
 
@@ -540,6 +567,12 @@ No fields.
 | `acceptUnenforced` | boolean |  |  |  |
 | `generation` | integer |  |  |  |
 
+## plugin.host
+
+| Field | Kind | Required | Live | Secret |
+|---|---|---|---|---|
+| `modelAuthored` | string |  | yes |  |
+
 ## program.mode
 
 | Field | Kind | Required | Live | Secret |
@@ -566,6 +599,13 @@ No fields.
 | `network` | string |  |  |  |
 | `require` | string |  |  |  |
 | `platform` | string |  |  |  |
+
+## session.logupload
+
+| Field | Kind | Required | Live | Secret |
+|---|---|---|---|---|
+| `enabled` | boolean |  |  |  |
+| `maxBytes` | integer |  |  |  |
 
 ## session.title
 
@@ -868,6 +908,18 @@ Type `watch.Options` is set by code, not in a layer.
 | `fetchCredential` | string |  |  |  |
 | `inferenceOrigin` | string |  |  |  |
 
+## web.vendor.search
+
+| Field | Kind | Required | Live | Secret |
+|---|---|---|---|---|
+| `credential` | string |  |  |  |
+| `baseURL` | string |  |  |  |
+| `model` | string |  |  |  |
+| `apiVersion` | string |  |  |  |
+| `maxTokens` | integer |  |  |  |
+| `maxUses` | integer |  |  |  |
+| `inferenceOrigin` | string |  |  |  |
+
 ## wire.sdk
 
 | Field | Kind | Required | Live | Secret |
@@ -919,3 +971,17 @@ No fields.
 | `executablePath` | string |  |  |  |
 | `callTimeout` | string |  |  |  |
 | `allowPrivateAddresses` | boolean |  |  |  |
+
+## x.computer.mcp
+
+| Field | Kind | Required | Live | Secret |
+|---|---|---|---|---|
+| `recipe` | string |  |  |  |
+| `command` | string |  |  |  |
+| `args` | array or null |  |  |  |
+| `callTimeout` | string |  |  |  |
+| `maxRestarts` | integer |  |  |  |
+| `network` | boolean |  |  |  |
+| `unconfined` | boolean |  |  |  |
+| `snapshotMaxNodes` | integer |  |  |  |
+| `snapshotMaxDepth` | integer |  |  |  |

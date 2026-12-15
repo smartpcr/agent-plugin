@@ -476,7 +476,7 @@ jobs:
             -run '^TestE2E_dh_s_19_routes_access_event_stream_and_conversation_api_session_routes$' \
             ./test/e2e/harness-DSH-M3/ 2>&1 | tee -a "$log"
           if grep -q -- '--- SKIP' "$log"; then echo "::error::a required scenario skipped"; exit 1; fi
-          for s in Session_route_table_pinned Prompt_over_HTTP_is_idempotent No_model_text_before_safe_rendering Skill_completions_held_open; do
+          for s in Session_route_table_pinned Prompt_over_HTTP_is_idempotent The_session_page_draws_safe_text Skill_completions_answer_from_the_catalogue; do
             grep -qF -- "--- PASS: TestE2E_dh_s_19_routes_access_event_stream_and_conversation_api_session_routes/$s" "$log" \
               || { echo "::error::$s did not pass"; exit 1; }
           done
