@@ -1367,9 +1367,9 @@ Measured times (P-79 (B) 5, P-86), Windows lane host (XD003).
 
 `L` = 40 minutes, answer (A) to Open Question `forge-build-gate-limit`.
 
-`T_s` (P-86 (1)): the cutoff N is 5, the last iteration whose Forge build-gate log
-had finished before iteration 6. The default was first set in iteration 5 with
-N = 4; adding iteration 5's log leaves `T_s` and the default unchanged.
+`T_s` (P-86 (1)): the cutoff N is 4. Iteration 5 set `changedDefaultLimit`, and
+iteration 4 was the last one whose Forge build-gate log had finished by then
+(P-86 (1a)).
 
 | Iteration | P-86 (1a) disposition | Forge build-gate log lines |
 |---|---|---|
@@ -1377,12 +1377,17 @@ N = 4; adding iteration 5's log leaves `T_s` and the default unchanged.
 | 2 | `not run` | the generator stopped (`generator-inactive`); no commit, no build gate |
 | 3 | `log unavailable` | commit `3ef73d6d`; its build-gate log is no longer in the worktree's `.forge/logs` |
 | 4 | `log unavailable` | commit `833c09ff`; same |
-| 5 | `included`, 6m05.0s, rounded up to 7m | commit `f23bd9b1`: `harness-gate: PASS gofmt (4.956s)`, `harness-gate: PASS vet (3m31.263s)`, `harness-gate: PASS staticcheck (2m28.817s)`, `harness-gate: PASSED all 3 gates` (`.forge/logs/build-5-639329843116607458.log`) |
 
 The iteration-1 quote is the log's last 25 lines, which give no total wall time and
 no `gofmt` time. The 12m32.3s is the sum of the two gate times reported there. A
 `gofmt` gate of up to 27 s still rounds up to 13m, and it took 7.6 s in the host-load
-run below. `T_s` = max(13m, 7m) = 13m, the largest `included` time.
+run below. `T_s` = 13m, the largest (and only) `included` time.
+
+Outside the measurement window (P-86 (1a)): iteration 5's log (commit `f23bd9b1`,
+`.forge/logs/build-5-639329843116607458.log`) finished after the default was set.
+It reports `harness-gate: PASS gofmt (4.956s)`, `harness-gate: PASS vet (3m31.263s)`,
+`harness-gate: PASS staticcheck (2m28.817s)` and `harness-gate: PASSED all 3 gates`,
+and it changes nothing set above.
 
 `changedDefaultLimit` = min(10m, 40m - 13m - 3m30s = 23m30s) = **10m**.
 
