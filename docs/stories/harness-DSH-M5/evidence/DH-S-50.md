@@ -1115,6 +1115,63 @@ parent 2 on `origin/main`, and `git rev-parse <merge>^{tree}` equal to `git merg
   `3c1706b6`, with the 47 names. Their results are recorded on X' as the record step says, and E is searched again from
   Z_X'. The records of Z stay superseded (P-92 (1)).
 
+#### Iteration 29: Forge's P-52 timeout on (m), and the runs on X'
+
+- Forge's P-52 run on iteration 28's commit (m) `e91ef51a` timed out: `panic: test timed out after 30m0s`, root
+  `FAIL github.com/smartpcr/agent-plugin/tools/harness-gate 1800.342s`, wall 1865.57 s
+  (`.forge/logs/test-28-639330342053974698.log`). The test running at the deadline was
+  `TestGateRunsChildrenOnTheFloor` (18 s in). The only failing test before it was
+  `TestLanediagKeepsAnOrderDependentDeadlockOwn` (149.64 s, `lanediag_test.go:1148: seed 1: class file:`; see below).
+- The root package's tests did not change between that run and Forge's passing run on iteration 26's commit `747759b4`
+  (`.forge/logs/test-retry-26-639330314593614619.log`, root `ok` 413.391 s): `git diff --stat 747759b4 e91ef51a --
+  tools/ src/` is `tools/harness-gate/coverage.go | 1 -`, the deleted CoverageDebt entry. Every package of the module
+  slowed in the same run, including those with no change since iteration 26:
+
+  | Package | Iteration 26 retry (s) | Iteration 28 (s) | Ratio |
+  | --- | --- | --- | --- |
+  | `tools/harness-gate` (root) | 413.391 | 1800.342 (timed out) | at least 4.36 |
+  | `modcheck` | 251.669 | 1175.547 | 4.67 |
+  | `closure` | 20.097 | 84.239 | 4.19 |
+  | `variants` | 72.027 | 179.719 | 2.50 |
+  | `surface` | 76.241 | 185.656 | 2.44 |
+  | `analyzers` | 139.380 | 332.487 | 2.39 |
+  | `publish` | 83.869 | 183.115 | 2.18 |
+  | `candidate` | 28.317 | 57.731 | 2.04 |
+  | `acceptance` | 28.507 | 48.025 | 1.68 |
+  | `inputs` | 29.572 | 47.584 | 1.61 |
+
+  The run's slowdown is the machine's load, not a slower set of tests. Forge runs its gates at below-normal
+  priority beside other stages' lanes; a Stage 5.11 Windows lane (`lanerun` pid 44144, lock acquired 12:55Z) held the
+  lane lock for the whole of that run.
+- P-41 (3) guards the next slowest tests only when P-52 on the lane machine takes more than 20 minutes for the root
+  package, and scenario 1 takes that measurement in a fresh clean worktree of the scenario commit. This run is not
+  that measurement (P-65): it ran in the agent's worktree under the load above. So this iteration adds no guard and
+  changes no test. Command 2 on X' below is the measurement. If its root `ok` is over 1200 s, or it times out, the
+  next slowest eligible tests are guarded longest first from a `-json` listing of X' (listing B's rank 35 onward:
+  rank 35 at 21.73 s and below), and all three runs are taken again on a new X''.
+
+**The runs on X'.** X' = `50cf7e7a794aaabfbc5e2841d1360fb361e4329f`, Forge's clean merge of `main` `a54bd10d`
+into (m). It holds `3c1706b6` (`git merge-base --is-ancestor 3c1706b6 50cf7e7a` exits 0), (m) and the 47 guards,
+and `git grep -F 'testkit/fakesoffice/cmd/soffice' 50cf7e7a -- tools/harness-gate/coverage.go` prints nothing.
+The merge changes only `docs/stories/harness-DSH-M5/implementation-plan.md` against (m). The runs are:
+
+- in the fresh worktree `E:\work\lanes\s39-final-50cf7e7`, at `50cf7e7a` with no dirty lines;
+- under `go1.27.5`, `GOFLAGS=-p=16`, `GOMAXPROCS=16` and affinity `0xFFFF`;
+- commands 2, 4a, 4b and 3 in that order, with the 47 names and `-timeout 110m` (`selfTimeout`);
+- under one `lanerun --lock C:\ProgramData\dsh-lanes\lanes.lock --wait 0s --hold 235m`, started outside the agent
+  session (P-44 (3a)), as shown below.
+
+| Launch item (P-44 (3a)) | Value |
+| --- | --- |
+| Detached launch method | `Invoke-CimMethod -ClassName Win32_Process -MethodName Create` (WMI), so the parent is `WmiPrvSE.exe` (pid 83600), not the agent session; `ReturnValue` 0 |
+| Outer `lanerun` | pid 48732, created `2026-12-16T16:55:35.7165250Z`, launcher `E:\work\lanes\lanerun-s39-50cf7e7.exe` built from X' (sha256 `09D3D687AC6BB18258400BE5C0C5AA84F0D2443EFB9FFCB25A42CE355CE536D0`), affinity `0xFFFF` set on it |
+| `lanerun` log | `E:\work\lanes\lanerun-s39-50cf7e7-20261216T1655Z.txt`: `lanerun: acquired after 0.1 s`, `hold 3h55m0s` |
+| Command | `pwsh -NoProfile -NonInteractive -File E:\work\lanes\s39-50cf7e7-scenarios.ps1` (pid 54392); its stamps are in `E:\work\lanes\s39-50cf7e7-scenarios.out`, and each command's output is in `s39-50cf7e7-{forge,guarded-unset,guarded-self,self}.log` |
+| Started after | the previous holder, `lanerun` pid 44144 (Stage 5.11's Windows lane, hold 240m), had exited; no refusal |
+| Result | in progress; it is recorded in a later commit that changes only this file |
+
+Their results are recorded in a later commit that changes only this file.
+
 #### Scenario results
 
 | Scenario | Command | Threshold | Result |
@@ -1126,8 +1183,9 @@ parent 2 on `origin/main`, and `git rev-parse <merge>^{tree}` equal to `git merg
 | Scenario runs stand on the final evidence commit | `git rev-list --first-parent X..Z`, each commit checked (P-65) | all three results name the same X and pass; every commit is case (i) or (ii); the PR description lists each with its case | X = `ec9b36ea` for all three results; `X..Z` is `24c932c0` (case (ii)) and Z = `8f5b58ff` (case (i)); the PR description lists both with their case; Z's lane records are committed in `d898cc93` |
 
 The three results above are on X `ec9b36ea`. Iteration 25's guards (see "Iteration 25: the tests of #758") change
-`tools/`, so they no longer stand for any E (P-92 (3)). Each row is taken again on one new X' with the 47 names. Until
-then, every scenario of this stage is open.
+`tools/`, so they no longer stand for any E (P-92 (3)). Each row is taken again on one new X' with the 47 names: X' is
+`50cf7e7a` (see "Iteration 29"), and its runs are in progress. Until their results are recorded, every scenario of
+this stage is open.
 
 A failure in code this stage does not touch, recorded and not investigated (open question):
 
@@ -1150,6 +1208,10 @@ A failure in code this stage does not touch, recorded and not investigated (open
 
   Both root times are under 1200 s, but neither run is the scenario run on X (P-65). This stage did not investigate,
   guard or change the test.
+- Forge's P-52 run of iteration 28 on (m) `e91ef51a` failed it again: `--- FAIL:
+  TestLanediagKeepsAnOrderDependentDeadlockOwn (149.64s)`, `lanediag_test.go:1148: seed 1: class file:`, run
+  `not-load-interrupted` where it wants `load-interrupted` (`.forge/logs/test-28-639330342053974698.log`; the root
+  package then timed out, see "Iteration 29").
 - `lanediag_test.go` is outside this stage's diff. Scenario 1 needs command 2 to exit 0 on the scenario commit X. In
   run D on X = `ec9b36ea`, command 2 exited 0 with root `ok` and no `--- FAIL` line, so this test passed and
   scenario 1 holds. The test is still a flake that fails in some Forge runs. It stays unguarded and uninvestigated,
