@@ -141,6 +141,12 @@
 //	                       bwrap, state Full; anything else exits 1, never a
 //	                       skip; --service decides an S18 sandbox service's
 //	                       preflight instead (sandboxpreflight.go)
+//	changed-coverage [--base ref] [--limit d] [--complete]
+//	                       a fast check for a branch, like --through, never a gate
+//	                       or a full pass: the coverage of the product-module
+//	                       packages changed since git merge-base ref HEAD, measured
+//	                       and judged as the coverage gate does, within one
+//	                       deadline (P-79 (B); changedcov.go)
 package main
 
 import (
@@ -233,6 +239,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			return runLanerun(ctx, args[1:], stdout, stderr)
 		case "lanediag":
 			return runLanediag(ctx, args[1:], stdout, stderr)
+		case "changed-coverage":
+			return runChangedCoverage(ctx, args[1:], stdout, stderr)
 		}
 	}
 	flags := flag.NewFlagSet("harness-gate", flag.ContinueOnError)
