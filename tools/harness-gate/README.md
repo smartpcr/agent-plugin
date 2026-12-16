@@ -1554,21 +1554,51 @@ The lanes of every stage share one Windows machine, so every lane run, first
 run or rerun, runs under the lane lock, tried once with no wait (P-62 (B)):
 
 ```sh
-GOWORK=off go -C <worktree>/tools/harness-gate run . lanerun --lock C:\ProgramData\dsh-lanes\lanes.lock \
+git worktree add --detach <dir> origin/main
+GOWORK=off go -C <dir>/tools/harness-gate build -o <bin>\harness-gate.exe .
+<bin>\harness-gate.exe lanerun --lock C:\ProgramData\dsh-lanes\lanes.lock --ticket <sha7>-<lane> \
   --wait 0s --hold 240m --log <lanerun log> -- <lane command...>
 ```
 
-A busy lock is a refusal, not an attempt: the runner commits that log as
-`lockbusy-<lane>-<sha7>-<stamp>.txt` and tries again in a later iteration; no
-process sleeps, polls or waits for the lock (P-62 (B2)).
+The launcher is built from `origin/main` (P-90 (C3)): every runner builds it
+once per iteration from a fresh worktree of `origin/main`, as above, and runs
+that binary around the lane started in its own fresh worktree. `--ticket` is
+`<sha7>-<lane>` of the commit the lane runs on (P-90 (C7)). A refused try is
+not an attempt, and the runner commits its log by the refusal's exit:
 
-1. **Set-up.** It makes the lock's parent directory and opens the lock file for
-   reading, creating it if missing. Any error ends it at once with exit 120 and
+| Exit | Refusal | Committed log |
+|---|---|---|
+| 121 | the lane lock is busy | `lockbusy-<lane>-<sha7>-<stamp>.txt` |
+| 124 | the lane lock is free, but it is another ticket's turn (P-90 (C2)) | `lockturn-<lane>-<sha7>-<stamp>.txt` |
+| 125 | the queue lock stayed busy for 10 s (P-90 (C1) (c)) | `lockturn-<lane>-<sha7>-<stamp>-busy.txt` |
+
+None of the three is an attempt: `laneAttempts` and `lanediag --check` do not
+count them. A 121 or a 124 is followed by P-64 (1)'s lookup, and is one of
+P-64 (4)'s six held refusals only when the lookup finds a holder. A 125 is
+neither a held nor a turn refusal: it makes no lookup and the iteration ends
+undeclared, and two consecutive `-busy` logs of one commit and lane are a fault
+of the queue. The runner tries again in a later iteration; no process sleeps,
+polls or waits for the lock (P-62 (B2), P-90 (C5)).
+
+1. **Set-up.** Without a valid `--ticket` it ends with exit 120 and
+   `lanerun: lock error: --ticket required with --lock`. It reads its own build
+   commit (`vcs.revision` of `runtime/debug.ReadBuildInfo`) and refuses with exit
+   120 and `lanerun: lock error: build: no clean vcs.revision` when it is missing
+   or `vcs.modified` is `true`; otherwise its first log line is
+   `lanerun: build <full commit hash>` (P-90 (C4)). It makes the lock's parent
+   directory and opens the lock file for reading, creating it if missing. Any
+   error ends it at once with exit 120 and
    `lanerun: lock error: <operation>: <error>`; the command never starts.
-2. **Acquire.** It tries an exclusive, non-blocking `LockFileEx` (`flock` on
-   Unix) at once and every 30 seconds. A busy lock is the only error retried; a
-   lock still busy after `--wait` ends it with exit 121 and
-   `lanerun: not acquired within <w>`, and the command never starts.
+2. **Acquire.** Each try goes through the ticket queue (below): it tries an
+   exclusive, non-blocking `LockFileEx` (`flock` on Unix) under the queue lock.
+   A busy lane lock is the only refusal retried, every 30 seconds; a lock still
+   busy after `--wait` ends it with exit 121 and
+   `lanerun: not acquired within <w>`. A free lock that is another ticket's turn
+   ends it at once, whatever `--wait`, with exit 124,
+   `lanerun: turn of <sha7> <lane> until <window end>` and
+   `lanerun: queue <ticket> <first stamp>; ...`. A queue lock still busy after
+   10 s ends it with exit 125 and `lanerun: queue busy after 10s`, having read
+   and written nothing. The command never starts in any of these.
 3. **Hold.** The command runs with every process it starts in one tree: a job
    object marked kill-on-close on Windows (`tree_windows.go`), so the tree dies
    if `lanerun` itself dies; a process group on Unix. Its standard input is a
@@ -1578,17 +1608,61 @@ process sleeps, polls or waits for the lock (P-62 (B2)).
    otherwise with the command's exit. In both cases what is left of the tree is
    killed, and a process still alive 60 seconds after the kill ends it with
    exit 123 and `lanerun: tree not emptied: <pids>`.
-4. **Release.** The lock is closed only after the tree is gone.
+4. **Release.** The lock is closed only after the tree is gone, through the
+   queue (below).
 
-The log (created new; an existing file is refused) holds `lanerun: lock`,
-`lanerun: acquired after <s> s`, `lanerun: command`, `lanerun: hold`, the
-outcome line, and last `sha256: <hex>` of the bytes before it, as an evidence
-file ends. A log that cannot be created, or a line, the seal or the close that
+**Ticket queue** (`lanequeue.go`, P-90 (C1), (C2), (C8)). The queue folder is
+`queue` beside the `--lock` file (`C:\ProgramData\dsh-lanes\queue\`), or
+`--queue <dir>` (tests); it is made if missing. Every read or change of
+`queue\state` or of a ticket happens only while the process holds
+`queue\queue.lock`, taken with the lane lock's primitive, tried every 50 ms for
+at most 10 s and held for one read-modify-write only, never across a lane.
+
+- `state` is one line: `gen <n>`, `held <n> <sha7> <lane> <pid>`,
+  `released <n> <stamp>` or `released <n> <stamp> next <ticket>`. Every change
+  raises `n` by one and is written to a temporary file in the folder and renamed
+  over the old one. While it holds the queue lock, a try logs
+  `lanerun: queue <dir> head <ticket or none>` and
+  `lanerun: queue state <state it read> lane lock free|busy`.
+- A try refused for any reason writes, or keeps, `<sha7>-<lane>.ticket`
+  (commit, lane, first and latest refusal stamps); a repeated try keeps its
+  first stamp, and a new ticket's first stamp is always after every live one's,
+  so first come is first served even within one millisecond.
+- The oldest live ticket is the head. Its handover window is 5 minutes from the
+  release stamp, or from the moment a try sees the lock free with no release
+  recorded (a killed holder: `held`, or `gen` with tickets waiting, becomes
+  `released <n+1> <now>`). A try that finds the lane lock free takes it only if
+  it is the head's ticket or no ticket exists; taking it writes `held` and
+  removes its ticket. A head whose window ends unclaimed lapses and the next
+  ticket's window starts at that moment; a ticket also lapses 1440 minutes after
+  its first stamp. Lapses are applied in the order they fell due, by whichever
+  process next holds the queue lock: a try applies them all; a release or a
+  yield, which writes no `state` beyond its own release or yield line, removes
+  every ticket that lapsed by its age at any point of that order (also behind a
+  kept turn that has ended), and leaves to the next try a head whose window
+  ended unclaimed, since that lapse moves a released window's start.
+- The release writes `released <n+1> <stamp>` only while `state` still says
+  `held` at the generation the holder wrote, then closes the lane lock, then lets
+  the queue lock go. A queue lock busy for 10 s at the release logs
+  `lanerun: release unrecorded: queue busy after 10s`, closes the lane lock and
+  keeps the run's own exit; the next try then counts the window from its
+  observation.
+- `--turn-follows` (diagnosis runs only) releases as
+  `released <n+1> <stamp> next <ticket>`: in that window only `--ticket
+  <ticket>` may take the lock, writing no ticket, and every other try is a turn
+  refusal naming it. `lanediag` yields that turn on every way out of a
+  diagnosis (below); unyielded, it lapses at its window end.
+
+The log (created new; an existing file is refused) holds `lanerun: build`,
+`lanerun: lock`, the queue lines, `lanerun: acquired after <s> s`,
+`lanerun: command`, `lanerun: hold`, the outcome line, any
+`lanerun: release unrecorded` line, and last `sha256: <hex>` of the bytes
+before it, as an evidence file ends. A log that cannot be created, or a line, the seal or the close that
 cannot be written, ends `lanerun` with exit 2 and
 `harness-gate lanerun: log: <error> (the run's exit was <n>)` on standard error
 when the run would otherwise have given the command's own exit (0 included): a
 run is never reported whole with an incomplete log. `lanerun`'s own exits 120 to
-123 are kept, with the same message, because each already stops the caller and
+125 are kept, with the same message, because each already stops the caller and
 120 and 123 say the tree may not be gone.
 
 **Linux supervisor** (P-44 (2) (e)). Without `--lock`, `lanerun` takes no lock
@@ -1638,8 +1712,9 @@ least one package timeout: a `FAIL` result after `panic: test timed out after
 30m0s`, with the `-test.shuffle` seed printed for that package (or `none`). The
 record and both worktrees (below) are checked first. For each timeout in record
 order it runs, under `harness-gate lanerun
---lock C:\ProgramData\dsh-lanes\lanes.lock --wait 0s --hold 45m` (one try of
-the lock, no wait: a busy lock ends the diagnosis with exit 121, P-62 (B4)),
+--lock C:\ProgramData\dsh-lanes\lanes.lock --ticket <sha7>-<lane> --turn-follows
+--wait 0s --hold 45m` (one try of the lock, no wait: a busy lock ends the
+diagnosis with exit 121, P-62 (B4); the ticket is the record's, P-90 (C7)),
 `GOTOOLCHAIN=go<floor> CGO_ENABLED=1 GOFLAGS= GOWORK=off go -C <module> test
 -tags= -race -shuffle=<seed> -count=1 -timeout 30m <pkg>`, in the test gate's
 environment: the floor is the go line of `src/harness/go.mod` in `--head`,
@@ -1654,8 +1729,10 @@ dropped (an off-floor toolchain exits 2 with `lanediag: toolchain:`):
 - otherwise on the base (with `-shuffle=on` when there is no seed): a timeout of
   the same package that was not killed classes it `main`, anything else (a pass,
   a failure, a kill at the hold, even after timeout output) `own`;
-- lanerun's exit 121 (the lock not acquired) classes it and every later timeout
-  `undiagnosed` without running them; exit 120 or 123, or a lanerun log that is
+- lanerun's exit 121 (the lock not acquired) or 124 (another ticket's turn,
+  P-90 (C3)) classes it and every later timeout
+  `undiagnosed` without running them; exit 125 (the queue lock busy) classes it
+  `queue-busy` with no merge-base run after it; exit 120 or 123, or a lanerun log that is
   not sealed or names an outcome other than lanerun's own exit (a log failure),
   stops the attempt with exit 1, `lanediag: stopped:` and no class file. A
   lock error or a tree not emptied (in a `diag-` file or a lanerun log of the
@@ -1671,19 +1748,28 @@ lane record, attempt, package, seed, `base:` (`-` or the base SHA; a `-base`
 run's `commit:` is that base SHA), lanerun's log
 lines, `go version:` (the floor's `go version` line), the command, its output, `exit:` (or `killed`) and `elapsed:`. The attempt
 ends in `class-<lane>-<sha7>-<stamp>-a<n>.txt`: one `class <pkg> <class> <diag
-files>` line per timeout and the verdict, one rule over all classes:
+files>` line per timeout and the verdict, one rule over all classes in this
+order (P-90 (C3) (b)): `run not-load-interrupted` when some class is `own`;
+else `run undiagnosed` when some class is `undiagnosed`; else `run queue-busy`
+when some class is `queue-busy`, even beside `load` or `main`; else
 `run load-interrupted` when every class is `load` or `main` with at least one
 `load` and every other failed package is outside the diff from the base (it
 builds and its directory and `testdata/` hold no changed path; a failure that is
-not a timeout is never taken as main), else `run undiagnosed` when some class is
-`undiagnosed` and none is `own`, else `run not-load-interrupted`. Every file is
-created new and ends in a `sha256:` line.
+not a timeout is never taken as main), else `run not-load-interrupted`. Every
+file is created new and ends in a `sha256:` line. On every way out of the
+attempt (a class file, an error or a refused run) lanediag yields the turn its
+runs kept: under the queue lock, a `state` of `released <g> <stamp> next
+<its ticket>` becomes `released <g+1> <now>`, so the head's window starts at
+once; any other `state` (another ticket's `next`, `held`, a `released` line
+without `next`), or a queue lock busy for 10 s, is left byte-identical
+(P-90 (C8)).
 
 Exits: 0 the class file was written (its verdict printed); 1 an error or a stop;
 2 a usage or record error, a toolchain that is not the floor, an existing `diag-` or class file of the attempt, or a
-final verdict (`lanediag: verdict final:`; only `run undiagnosed` takes another
-attempt); 3 the bound (`lanediag: bound reached: <files>`): three attempts of the
-lane on the commit, counting undiagnosed class files, a load-interrupted current
+final verdict (`lanediag: verdict final:`; only `run undiagnosed` and
+`run queue-busy` take another attempt); 3 the bound (`lanediag: bound reached: <files>`): three attempts of the
+lane on the commit, counting undiagnosed class files (never a `run queue-busy`
+one, which still takes its number `a<n>`), a load-interrupted current
 class file, and `lanerun-<lane>-<sha7>-<stamp>.txt` logs whose outcome (the
 first `lanerun:` outcome line) is 122 killed, including a WSL supervisor's 122
 the Windows `lanerun` passed on as `lanerun: exit 122`, or 121 not acquired. A
@@ -1723,7 +1809,9 @@ or `-shuffle=on`, and a `run load-interrupted` over an `own` class.
 `harness-gate lanediag --check --out <runs dir>` recomputes every committed
 attempt instead of running one: each `diag-` and class file must be sealed;
 each gate record's attempts are numbered 1..N with every earlier one
-`run undiagnosed`; each class line names the record's timeouts in order and
+`run undiagnosed` or `run queue-busy`, and no two consecutive ones
+`run queue-busy` (`<class file>: a second consecutive run queue-busy`, a fault
+of the queue, P-90 (C3) (d)); each class line names the record's timeouts in order and
 exactly the attempt's `diag-` files, whose headers (commit, lane record,
 attempt, package, seed, base, `-shuffle=<seed or on>`) match; each class
 follows from those files by the rules above (with the default `--timeout` and
@@ -1733,7 +1821,8 @@ each classed `diag-` file's lanerun logs name one outcome (both lanerun of a
 WSL diagnosis agree), never a lock error or a tree not emptied, and its
 `exit:` line is that outcome; a WSL diagnosis whose Windows `lanerun` acquired
 the lock holds both layers, each with one outcome; no package after a wait
-expiry has a `diag-` file; every `lanerun-*.txt` log is sealed, each `-inner`
+expiry has a `diag-` file, and no `-base` file follows a wait expiry or a queue
+busy; every `lanerun-*.txt` log is sealed, each `-inner`
 log has its Windows `lanerun` log of the same stamp, and a WSL lane's Windows
 `lanerun` log that acquired the lock has its `-inner` log, whose outcome equals
 the Windows `lanerun`'s whenever that is the command's own exit (not 120 to
