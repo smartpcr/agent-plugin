@@ -1560,12 +1560,25 @@ GOWORK=off go -C <dir>/tools/harness-gate build -o <bin>\harness-gate.exe .
   --wait 0s --hold 240m --log <lanerun log> -- <lane command...>
 ```
 
-The launcher is built from `origin/main` (P-90 (C3)), and `--ticket` is
-`<sha7>-<lane>` of the commit the lane runs on (P-90 (C7)). A busy lock is a
-refusal, not an attempt: the runner commits that log as
-`lockbusy-<lane>-<sha7>-<stamp>.txt` (a turn refusal as `lockturn-...`) and
-tries again in a later iteration; no process sleeps, polls or waits for the
-lock (P-62 (B2), P-90 (C5)).
+The launcher is built from `origin/main` (P-90 (C3)): every runner builds it
+once per iteration from a fresh worktree of `origin/main`, as above, and runs
+that binary around the lane started in its own fresh worktree. `--ticket` is
+`<sha7>-<lane>` of the commit the lane runs on (P-90 (C7)). A refused try is
+not an attempt, and the runner commits its log by the refusal's exit:
+
+| Exit | Refusal | Committed log |
+|---|---|---|
+| 121 | the lane lock is busy | `lockbusy-<lane>-<sha7>-<stamp>.txt` |
+| 124 | the lane lock is free, but it is another ticket's turn (P-90 (C2)) | `lockturn-<lane>-<sha7>-<stamp>.txt` |
+| 125 | the queue lock stayed busy for 10 s (P-90 (C1) (c)) | `lockturn-<lane>-<sha7>-<stamp>-busy.txt` |
+
+None of the three is an attempt: `laneAttempts` and `lanediag --check` do not
+count them. A 121 or a 124 is followed by P-64 (1)'s lookup, and is one of
+P-64 (4)'s six held refusals only when the lookup finds a holder. A 125 is
+neither a held nor a turn refusal: it makes no lookup and the iteration ends
+undeclared, and two consecutive `-busy` logs of one commit and lane are a fault
+of the queue. The runner tries again in a later iteration; no process sleeps,
+polls or waits for the lock (P-62 (B2), P-90 (C5)).
 
 1. **Set-up.** Without a valid `--ticket` it ends with exit 120 and
    `lanerun: lock error: --ticket required with --lock`. It reads its own build
@@ -1622,7 +1635,11 @@ at most 10 s and held for one read-modify-write only, never across a lane.
   it is the head's ticket or no ticket exists; taking it writes `held` and
   removes its ticket. A head whose window ends unclaimed lapses and the next
   ticket's window starts at that moment; a ticket also lapses 1440 minutes after
-  its first stamp. Lapses are applied in the order they fell due.
+  its first stamp. Lapses are applied in the order they fell due, by whichever
+  process next holds the queue lock: a try applies them all; a release or a
+  yield removes the tickets aged by then without writing `state` beyond its own
+  release or yield line, and leaves to the next try a lapse that would move a
+  released window's start.
 - The release writes `released <n+1> <stamp>` only while `state` still says
   `held` at the generation the holder wrote, then closes the lane lock, then lets
   the queue lock go. A queue lock busy for 10 s at the release logs

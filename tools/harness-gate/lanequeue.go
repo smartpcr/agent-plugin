@@ -244,7 +244,8 @@ func (q *laneQueue) removeTicket(name string) error {
 // keepTicket writes name's ticket at a refusal at now, keeping its first stamp.
 // A new ticket's first stamp is later than every live ticket's, a millisecond
 // after the newest when the clock gives the same millisecond, so first-come
-// order survives the stamps' millisecond precision.
+// order survives the stamps' millisecond precision. The latest stamp is never
+// earlier than the first.
 func (q *laneQueue) keepTicket(name string, now time.Time) error {
 	t, ok := q.ticket(name)
 	if !ok {
@@ -255,6 +256,9 @@ func (q *laneQueue) keepTicket(name string, now time.Time) error {
 		}
 	}
 	t.latest = now
+	if t.latest.Before(t.first) {
+		t.latest = t.first
+	}
 	if err := q.writeAtomic(name+laneTicketSuffix, t.body()); err != nil {
 		return err
 	}
@@ -326,6 +330,39 @@ func (q *laneQueue) settle(now time.Time) (turn string, until time.Time, err err
 		}
 	}
 	return turn, until, nil
+}
+
+// lapseKeepingState applies the lapses due at now that leave state as it is,
+// for a release or a yield that must not write state (P-90 (C1), step 3: the
+// next process holding the queue lock removes the lapsed tickets). Outside a
+// released state, and inside a running window, these are the tickets 1440
+// minutes old by now, as in settle. A released timeline whose window already
+// ended would move state's anchor, so its lapses are left to the next try.
+func (q *laneQueue) lapseKeepingState(now time.Time) error {
+	if q.state.kind != "released" {
+		return q.lapseAged(now)
+	}
+	anchor := q.state.stamp
+	if q.state.next != "" {
+		if now.Before(anchor.Add(laneQueueWindow)) {
+			return q.lapseAged(now)
+		}
+		return nil
+	}
+	if err := q.lapseAged(anchor); err != nil {
+		return err
+	}
+	if len(q.tickets) == 0 {
+		return nil
+	}
+	end := anchor.Add(laneQueueWindow)
+	if exp := q.tickets[0].first.Add(laneTicketLife); exp.Before(end) {
+		end = exp
+	}
+	if now.Before(end) {
+		return q.lapseAged(now)
+	}
+	return nil
 }
 
 // lapseAged removes every ticket 1440 minutes old at at.
@@ -447,10 +484,14 @@ func releaseLaneQueue(l *laneLog, dir string, t laneTry, next string) {
 		return
 	}
 	defer q.close()
+	now := time.Now()
 	if q.state.kind == "held" && q.state.gen == t.gen {
-		if err := q.setState(laneQueueState{kind: "released", stamp: time.Now(), next: next}); err != nil {
+		if err := q.setState(laneQueueState{kind: "released", stamp: now, next: next}); err != nil {
 			l.printf("lanerun: release unrecorded: %v", err)
 		}
+	}
+	if err := q.lapseKeepingState(now); err != nil {
+		l.printf("lanerun: release: %v", err)
 	}
 	if laneQueueHook != nil {
 		laneQueueHook("released", t.lane)
@@ -460,15 +501,19 @@ func releaseLaneQueue(l *laneLog, dir string, t laneTry, next string) {
 
 // yieldLaneTurn gives back a diagnosis's kept turn (P-90 (C8)): under the queue
 // lock in dir, "released <g> <stamp> next <ticket>" becomes "released <g+1>
-// <now>", so the head's window starts at once; any other state is left as it is.
+// <now>", so the head's window starts at once; any other state is left as it
+// is. Either way the lapses that leave state as it is are applied.
 func yieldLaneTurn(dir, ticket string) error {
 	q, err := openLaneQueue(dir)
 	if err != nil {
 		return err
 	}
 	defer q.close()
+	now := time.Now()
 	if q.state.kind == "released" && q.state.next == ticket {
-		return q.setState(laneQueueState{kind: "released", stamp: time.Now()})
+		if err := q.setState(laneQueueState{kind: "released", stamp: now}); err != nil {
+			return err
+		}
 	}
-	return nil
+	return q.lapseKeepingState(now)
 }

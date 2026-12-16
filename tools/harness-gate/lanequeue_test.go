@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -14,13 +13,45 @@ import (
 	"time"
 )
 
-// The queue helper lanerun's settings: a hook ("<step> pause|close-pause <sync
-// file>": at step, close the lane lock for close-pause, write <sync>.reached and
-// wait for <sync>.go) and the handover window.
+// The queue tests' launcher settings, read by every TestLanerunHelperProcess
+// child: a hook (laneHookEnv "<step> pause|close-pause": at step, close the
+// lane lock for close-pause, write <laneSyncEnv>.reached and wait for
+// <laneSyncEnv>.go) and the handover window. The sync path has a variable of
+// its own, so a path with spaces reaches the hook whole.
 const (
 	laneHookEnv   = "HARNESS_GATE_LANEQUEUE_HOOK"
+	laneSyncEnv   = "HARNESS_GATE_LANEQUEUE_SYNC"
 	laneWindowEnv = "HARNESS_GATE_LANEQUEUE_WINDOW"
 )
+
+// init installs the queue tests' hook and window in a TestLanerunHelperProcess
+// child whose environment names them, so the launchers run through that
+// helper unchanged; in any other process it does nothing.
+func init() {
+	if os.Getenv(laneHelperEnv) != "1" {
+		return
+	}
+	if w, err := time.ParseDuration(os.Getenv(laneWindowEnv)); err == nil {
+		laneQueueWindow = w
+	}
+	step, mode, ok := strings.Cut(os.Getenv(laneHookEnv), " ")
+	sync := os.Getenv(laneSyncEnv)
+	if !ok || sync == "" {
+		return
+	}
+	laneQueueHook = func(at string, laneLock io.Closer) {
+		if at != step {
+			return
+		}
+		if mode == "close-pause" {
+			laneLock.Close()
+		}
+		_ = os.WriteFile(sync+".reached", nil, 0o644)
+		for end := time.Now().Add(2 * time.Minute); !exists(sync+".go") && time.Now().Before(end); {
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+}
 
 // laneQueueHelper is the command line that re-runs this test binary as the
 // queue tests' helper with args.
@@ -28,38 +59,16 @@ func laneQueueHelper(args ...string) []string {
 	return append([]string{os.Args[0], "-test.run=^TestLaneQueueHelperProcess$", "--"}, args...)
 }
 
-// TestLaneQueueHelperProcess is a process of the queue tests: "lanerun
-// <args...>" is harness-gate lanerun as a launcher built from a clean
-// laneTestRevision, with the hook and window of its environment, and
-// "hold-queue <dir> <sync> <duration>" holds dir's queue.lock for duration,
-// writing <sync>.reached once it holds it.
+// TestLaneQueueHelperProcess is the queue tests' hook process: "hold-queue
+// <dir> <sync> <duration>" holds dir's queue.lock for duration, writing
+// <sync>.reached once it holds it. The launchers run through
+// TestLanerunHelperProcess.
 func TestLaneQueueHelperProcess(t *testing.T) {
 	if os.Getenv(laneHelperEnv) != "1" {
 		t.Skip("helper process of the lane queue tests")
 	}
 	args := os.Args[slices.Index(os.Args, "--")+1:]
-	switch args[0] {
-	case "lanerun":
-		laneBuildInfo = laneTestBuild(laneTestRevision, "false")
-		if w, err := time.ParseDuration(os.Getenv(laneWindowEnv)); err == nil {
-			laneQueueWindow = w
-		}
-		if f := strings.Fields(os.Getenv(laneHookEnv)); len(f) == 3 {
-			laneQueueHook = func(step string, laneLock io.Closer) {
-				if step != f[0] {
-					return
-				}
-				if f[1] == "close-pause" {
-					laneLock.Close()
-				}
-				_ = os.WriteFile(f[2]+".reached", nil, 0o644)
-				for end := time.Now().Add(2 * time.Minute); !exists(f[2]+".go") && time.Now().Before(end); {
-					time.Sleep(20 * time.Millisecond)
-				}
-			}
-		}
-		os.Exit(run(context.Background(), args, os.Stdout, os.Stderr))
-	case "hold-queue":
+	if args[0] == "hold-queue" {
 		d, err := time.ParseDuration(args[3])
 		if err != nil {
 			os.Exit(3)
@@ -76,9 +85,10 @@ func TestLaneQueueHelperProcess(t *testing.T) {
 	os.Exit(4)
 }
 
-// laneQueueFixture is a lane lock and its queue folder under t.TempDir(), with
-// the lanerun processes of one P-90 (C1) (e) case. Every try is a process of
-// its own, so the tests share no state and run in parallel.
+// laneQueueFixture is a lane lock and its queue folder in a directory whose
+// name has a space, with the lanerun processes of one P-90 (C1) (e) case.
+// Every try is a process of its own, so the tests share no state and run in
+// parallel.
 type laneQueueFixture struct {
 	t                *testing.T
 	dir, lock, queue string
@@ -89,7 +99,10 @@ type laneQueueFixture struct {
 // newLaneQueueFixture is a fixture whose lanerun processes have the handover
 // window w, laneQueueWindow when 0.
 func newLaneQueueFixture(t *testing.T, w time.Duration) *laneQueueFixture {
-	dir := t.TempDir()
+	dir := filepath.Join(t.TempDir(), "lane queue")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	lock := filepath.Join(dir, "lanes.lock")
 	if w == 0 {
 		w = laneQueueWindow
@@ -102,17 +115,17 @@ func (f *laneQueueFixture) name(what string) string {
 	return filepath.Join(f.dir, fmt.Sprintf("%02d-%s", f.n, what))
 }
 
-// laneQueueProc is a process started through TestLaneQueueHelperProcess.
+// laneQueueProc is a helper process of the queue tests.
 type laneQueueProc struct {
 	cmd       *exec.Cmd
 	log, sync string
 	done      chan int
 }
 
-func (f *laneQueueFixture) spawn(p *laneQueueProc, env []string, args ...string) *laneQueueProc {
+// spawn starts the command line h with env added to this process's.
+func (f *laneQueueFixture) spawn(p *laneQueueProc, env []string, h []string) *laneQueueProc {
 	f.t.Helper()
 	p.done = make(chan int, 1)
-	h := laneQueueHelper(args...)
 	p.cmd = exec.Command(h[0], h[1:]...)
 	p.cmd.Env = append(append(os.Environ(), laneHelperEnv+"=1"), env...)
 	if err := p.cmd.Start(); err != nil {
@@ -152,10 +165,10 @@ func (f *laneQueueFixture) start(ticket, hook string, extra []string, payload ..
 	p := &laneQueueProc{log: f.name(ticket + ".log"), sync: f.name(ticket + ".sync")}
 	env := []string{laneWindowEnv + "=" + f.window.String()}
 	if hook != "" {
-		env = append(env, laneHookEnv+"="+hook+" "+p.sync)
+		env = append(env, laneHookEnv+"="+hook, laneSyncEnv+"="+p.sync)
 	}
 	args := append([]string{"lanerun", "--log", p.log, "--lock", f.lock, "--queue", f.queue, "--ticket", ticket, "--wait", "0s", "--hold", "60s"}, extra...)
-	return f.spawn(p, env, append(append(args, "--"), laneHelper(payload...)...)...)
+	return f.spawn(p, env, laneHelper(append(append(args, "--"), laneHelper(payload...)...)...))
 }
 
 // try is one lanerun try for ticket in its own process; it returns the exit and
@@ -173,7 +186,7 @@ func (f *laneQueueFixture) holdQueue(d time.Duration) *laneQueueProc {
 		f.t.Fatal(err)
 	}
 	sync := f.name("hold.sync")
-	p := f.spawn(&laneQueueProc{sync: sync}, nil, "hold-queue", f.queue, sync, d.String())
+	p := f.spawn(&laneQueueProc{sync: sync}, nil, laneQueueHelper("hold-queue", f.queue, sync, d.String()))
 	p.reached(f.t)
 	return p
 }
@@ -643,11 +656,7 @@ func writeLaneQueue(t *testing.T, state laneQueueState, firsts map[string]time.T
 		t.Fatal(err)
 	}
 	for name, first := range firsts {
-		m := laneTicketName.FindStringSubmatch(name)
-		tk := laneTicket{name: name, sha7: m[1], lane: m[2], first: first, latest: first}
-		if err := os.WriteFile(filepath.Join(dir, name+laneTicketSuffix), []byte(tk.body()), 0o644); err != nil {
-			t.Fatal(err)
-		}
+		writeLaneTicket(t, dir, name, first)
 	}
 	return dir
 }
@@ -724,5 +733,103 @@ func TestLaneQueueKeepsOrderWithinAMillisecond(t *testing.T) {
 	defer q.close()
 	if len(q.tickets) != 2 || q.head() != "bbbbbbb-win" || !q.tickets[1].first.Equal(q.tickets[0].first.Add(time.Millisecond)) || !q.tickets[0].first.Equal(now.Truncate(time.Millisecond)) {
 		t.Errorf("tickets after a reload %+v, want bbbbbbb-win first at %s and aaaaaaa-win a millisecond later", q.tickets, stamp(now))
+	}
+	for _, tk := range q.tickets {
+		if tk.latest.Before(tk.first) {
+			t.Errorf("%s's latest refusal %s is earlier than its first %s", tk.name, stamp(tk.latest), stamp(tk.first))
+		}
+	}
+}
+
+// writeLaneTicket writes name's ticket into the queue folder dir, first
+// refused at first.
+func writeLaneTicket(t *testing.T, dir, name string, first time.Time) {
+	t.Helper()
+	m := laneTicketName.FindStringSubmatch(name)
+	tk := laneTicket{name: name, sha7: m[1], lane: m[2], first: first, latest: first}
+	if err := os.WriteFile(filepath.Join(dir, name+laneTicketSuffix), []byte(tk.body()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestLaneQueueLapsesAgedTicketsAtARelease (P-90 (C1), step 3): a ticket that
+// ages out while the lane is held is removed by the holder's release, by a
+// stale release that writes no state, and the live tickets are kept.
+func TestLaneQueueLapsesAgedTicketsAtARelease(t *testing.T) {
+	t.Parallel()
+	f := newLaneQueueFixture(t, 0)
+	aged := func() time.Time { return time.Now().Add(-laneTicketLife - time.Second) }
+	a := f.start("aaaaaaa-win", "release close-pause", nil)
+	a.reached(t)
+	ah := f.parsedState()
+	b := f.start("bbbbbbb-win", "release pause", nil)
+	b.reached(t)
+	code, log := f.try("ccccccc-win")
+	wantExit(t, "C while B holds", code, laneExitNotAcquired, log)
+	writeLaneTicket(t, f.queue, "eeeeeee-wsl", aged())
+	held := f.state()
+	a.resume(t)
+	code, log = a.wait(t)
+	wantExit(t, "stale holder", code, 0, log)
+	if got := f.state(); got != held || f.hasTicket("eeeeeee-wsl") || !f.hasTicket("ccccccc-win") {
+		t.Errorf("after the stale release: state %q (want %q), aged ticket kept %v, live ticket kept %v", got, held, f.hasTicket("eeeeeee-wsl"), f.hasTicket("ccccccc-win"))
+	}
+	writeLaneTicket(t, f.queue, "fffffff-wsl", aged())
+	b.resume(t)
+	code, log = b.wait(t)
+	wantExit(t, "holder", code, 0, log)
+	if s := f.parsedState(); s.kind != "released" || s.gen != ah.gen+3 || f.hasTicket("fffffff-wsl") || !f.hasTicket("ccccccc-win") {
+		t.Errorf("after the release: state %q (want released at gen %d), aged ticket kept %v, live ticket kept %v", f.state(), ah.gen+3, f.hasTicket("fffffff-wsl"), f.hasTicket("ccccccc-win"))
+	}
+}
+
+// TestLaneQueueYieldLapsesOnlyWhatKeepsState (P-90 (C1), (C8)): a yield
+// removes the tickets aged by now under its own and another ticket's kept
+// turn, leaving another's state byte-identical, and leaves a released
+// timeline whose window ended, tickets and all, to the next try.
+func TestLaneQueueYieldLapsesOnlyWhatKeepsState(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	aged := now.Add(-laneTicketLife - time.Minute)
+	A, B, X := "aaaaaaa-win", "bbbbbbb-win", "eeeeeee-wsl"
+	for _, c := range []struct {
+		name        string
+		state       laneQueueState
+		firsts      map[string]time.Time
+		wantWritten bool
+		wantLeft    []string
+	}{
+		{"own kept turn", laneQueueState{kind: "released", gen: 4, stamp: now, next: A}, map[string]time.Time{X: aged, B: now}, true, []string{B}},
+		{"another's kept turn", laneQueueState{kind: "released", gen: 4, stamp: now, next: B}, map[string]time.Time{X: aged, B: now}, false, []string{B}},
+		{"held", laneQueueState{kind: "held", gen: 4, sha7: "bbbbbbb", lane: "win", pid: 1}, map[string]time.Time{X: aged, B: now}, false, []string{B}},
+		{"a window that ended", laneQueueState{kind: "released", gen: 4, stamp: now.Add(-2 * laneQueueWindow)}, map[string]time.Time{X: aged.Add(-laneQueueWindow), B: now}, false, []string{B, X}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			dir := writeLaneQueue(t, c.state, c.firsts)
+			before, err := os.ReadFile(filepath.Join(dir, laneQueueStateName))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := yieldLaneTurn(dir, A); err != nil {
+				t.Fatal(err)
+			}
+			after, err := os.ReadFile(filepath.Join(dir, laneQueueStateName))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if written := string(after) != string(before); written != c.wantWritten {
+				t.Errorf("state %q -> %q: written %v, want %v", before, after, written, c.wantWritten)
+			}
+			var left []string
+			for _, name := range []string{B, X} {
+				if exists(filepath.Join(dir, name+laneTicketSuffix)) {
+					left = append(left, name)
+				}
+			}
+			if !slices.Equal(left, c.wantLeft) {
+				t.Errorf("tickets left %v, want %v", left, c.wantLeft)
+			}
+		})
 	}
 }
