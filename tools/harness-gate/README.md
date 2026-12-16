@@ -1287,8 +1287,10 @@ module (`src/go`, `src/sdk`, `src/harness`; on a single-module `--root`, that mo
 and `go list -tags= ./...` lists that package for the module. So a deleted file
 counts while its directory is still a package, and a document in a directory
 without a package counts for none. A branch that changes no package prints
-`changed-coverage: no changed package` and exits 0, having run only `git` and
-`go list`.
+`changed-coverage: no changed package` and exits 0. Its discovery runs only the
+toolchain probes every gate run starts with (`go version` and `go env GOROOT`,
+`ResolveToolchain` in `toolchain.go`), `git merge-base`, `git diff` and
+`go list`. It builds and runs no test binary.
 
 **How they are measured.** Exactly as the coverage gate measures them, by the same
 functions of `gates.go` (`coverBinary`, `mergeCoverData`, `untestedProfile`): the
@@ -1365,8 +1367,9 @@ Measured times (P-79 (B) 5, P-86), Windows lane host (XD003).
 
 `L` = 40 minutes, answer (A) to Open Question `forge-build-gate-limit`.
 
-`T_s` (P-86 (1)): the cutoff N is 4, the last iteration whose Forge build-gate log
-had finished when the default was set in iteration 5.
+`T_s` (P-86 (1)): the cutoff N is 5, the last iteration whose Forge build-gate log
+had finished before iteration 6. The default was first set in iteration 5 with
+N = 4; adding iteration 5's log leaves `T_s` and the default unchanged.
 
 | Iteration | P-86 (1a) disposition | Forge build-gate log lines |
 |---|---|---|
@@ -1374,11 +1377,12 @@ had finished when the default was set in iteration 5.
 | 2 | `not run` | the generator stopped (`generator-inactive`); no commit, no build gate |
 | 3 | `log unavailable` | commit `3ef73d6d`; its build-gate log is no longer in the worktree's `.forge/logs` |
 | 4 | `log unavailable` | commit `833c09ff`; same |
+| 5 | `included`, 6m05.0s, rounded up to 7m | commit `f23bd9b1`: `harness-gate: PASS gofmt (4.956s)`, `harness-gate: PASS vet (3m31.263s)`, `harness-gate: PASS staticcheck (2m28.817s)`, `harness-gate: PASSED all 3 gates` (`.forge/logs/build-5-639329843116607458.log`) |
 
 The iteration-1 quote is the log's last 25 lines, which give no total wall time and
 no `gofmt` time. The 12m32.3s is the sum of the two gate times reported there. A
 `gofmt` gate of up to 27 s still rounds up to 13m, and it took 7.6 s in the host-load
-run below. `T_s` = 13m.
+run below. `T_s` = max(13m, 7m) = 13m, the largest `included` time.
 
 `changedDefaultLimit` = min(10m, 40m - 13m - 3m30s = 23m30s) = **10m**.
 
@@ -1396,7 +1400,17 @@ Each runs `harness-gate.exe changed-coverage --root <worktree> --base <commit>~1
 |----|--------|-------------------|------|------|----------------------|-------|
 | #707 | `0a529e9e` | 14 | 0 | 600.3 s (≤ 630 s) | 780 s + 600.3 s = 1,380.3 s | yes |
 | #721 | `1ede2346` | 10 | 0 | 600.1 s (≤ 630 s) | 780 s + 600.1 s = 1,380.1 s | yes |
-| #723 | `8f6d14f6` | 12 | running (started 18:10:53) | | | to be recorded |
+| #723 | `8f6d14f6` | 12 | 0 | 431.8 s (≤ 630 s) | 780 s + 431.8 s = 1,211.8 s | yes |
+
+All three runs are valid by P-79 (B) 5:
+- no judged package failed a coverage rule, and each exited 0;
+- none printed `limit during discovery` or `no changed package`;
+- each printed exactly one line per expected package and no others;
+- each ended within 630 s, and each combined time is under 2,400 s (40m).
+
+The import paths below are shortened to the part after
+`github.com/smartpcr/agent-plugin/src/harness/internal/`. Every other line of
+the output is `changed-coverage: <import path> <result>`.
 
 #707 expected set, all under `src/harness/internal/`: `archtest`, `boot/builtin`,
 `boot/catalog`, `boot/profile/bundles`, `cli/output`, `connect/connector`,
@@ -1407,8 +1421,20 @@ expected package and no others. There was no `limit during discovery` or
 `no changed package` line:
 
 ```text
-changed-coverage: .../internal/archtest >= 96.1% floor 85 partial (1 of 337 test binaries)
-changed-coverage: .../internal/<each of the other 13> not judged (limit)
+archtest                       >= 96.1% floor 85 partial (1 of 337 test binaries)
+boot/builtin                   not judged (limit)
+boot/catalog                   not judged (limit)
+boot/profile/bundles           not judged (limit)
+cli/output                     not judged (limit)
+connect/connector              not judged (limit)
+connect/connector/cliaccount   not judged (limit)
+connect/connector/hosted       not judged (limit)
+connect/connector/skillset     not judged (limit)
+connect/mcp                    not judged (limit)
+connect/mcp/oauth              not judged (limit)
+storage/retention              not judged (limit)
+testkit/fakeoauth              not judged (limit)
+testkit/stubmcp                not judged (limit)
 ```
 
 #721 expected set, under `src/harness/internal/`: `archtest`, `boot/builtin`,
@@ -1433,7 +1459,30 @@ x/browsermcp                   not judged (limit)
 #723 expected set, under `src/harness/internal/`: `boot/builtin`, `boot/catalog`,
 `boot/profile`, `boot/profile/bundles`, `connect/mcp/fleet`, `media/computer`,
 `media/computer/tools`, `testkit/scenario`, `testkit/scenarios`, `testkit/stubmcp`,
-`testkit/stubmcp/cmd/stub-mcp`, `x/computermcp`.
+`testkit/stubmcp/cmd/stub-mcp`, `x/computermcp`. It printed one line per expected
+package and no others, with no discovery-limit line.
+
+The `boot/profile` test binary failed at that commit
+(`--- FAIL: TestBuiltinProfilesCompose`,
+`builtins_test.go:106: optional bundle x.browser-mcp switched on: mcp: injects host.sharing, which has no declared provider`).
+The coverage of every package not yet decided was then uncertain, so the runs
+stopped and left those packages `not judged` with that binary as the reason.
+`boot/catalog` had already reached its floor:
+
+```text
+boot/builtin                   not judged (test binary .../boot/profile.test failed)
+boot/catalog                   >= 96.1% floor 85 partial (2 of 328 test binaries)
+boot/profile                   not judged (test binary .../boot/profile.test failed)
+boot/profile/bundles           not judged (test binary .../boot/profile.test failed)
+connect/mcp/fleet              not judged (test binary .../boot/profile.test failed)
+media/computer                 not judged (test binary .../boot/profile.test failed)
+media/computer/tools           not judged (test binary .../boot/profile.test failed)
+testkit/scenario               not judged (test binary .../boot/profile.test failed)
+testkit/scenarios              not judged (test binary .../boot/profile.test failed)
+testkit/stubmcp                not judged (test binary .../boot/profile.test failed)
+testkit/stubmcp/cmd/stub-mcp   not judged (test binary .../boot/profile.test failed)
+x/computermcp                  not judged (test binary .../boot/profile.test failed)
+```
 
 ## Performance budgets (QG-7)
 
