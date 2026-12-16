@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -160,8 +161,18 @@ func TestEntraTurn(t *testing.T) {
 	if model != len(paths) || len(paths) != 2 {
 		t.Errorf("egress observed %d model requests, the deployment received %d; want both turns' 2", model, len(paths))
 	}
-	if len(chain.Observed())-model < cc.Requests(cloudcred.Entra) {
-		t.Errorf("egress observed %q, fewer than the authority's %d token requests", chain.Observed(), cc.Requests(cloudcred.Entra))
+	authority := cc.AuthorityRequests()
+	if got := chain.ObservedRequests(cc.EntraURL()); !slices.Equal(got, authority) {
+		t.Errorf("egress observed authority requests %q, the authority received %q; want the same", got, authority)
+	}
+	exchanges := 0
+	for _, a := range authority {
+		if a == "POST /"+tenant+"/oauth2/v2.0/token" {
+			exchanges++
+		}
+	}
+	if exchanges != 1 || exchanges != cc.Requests(cloudcred.Entra) {
+		t.Errorf("authority requests %q hold %d token exchanges, the authority counted %d; want exactly 1", authority, exchanges, cc.Requests(cloudcred.Entra))
 	}
 	if h := chain.Handed("llm.azure-entra"); len(h) != 1 || h[0].Kind != "model-request" || h[0].Destination != cc.EntraURL() {
 		t.Errorf("Handed = %+v, want one model-request client to %s", h, cc.EntraURL())

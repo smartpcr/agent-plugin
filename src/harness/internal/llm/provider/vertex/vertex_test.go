@@ -19,6 +19,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -219,6 +220,47 @@ func TestMessagesDriverTurn(t *testing.T) {
 	}
 }
 
+// A Messages turn through the runtime with empty controls gets the route's
+// positive max_tokens: the Messages body refuses a zero one (the headless CLI
+// passes no controls). The Gemini route keeps no default.
+func TestRuntimeMessagesTurnWithEmptyControls(t *testing.T) {
+	fake := newFakeVertex(t, "defaults ok")
+	r := route(t, vertex.Config{Wire: llm.WireAnthropic, Endpoint: fake.srv.URL + "/v1",
+		Tokens: oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "static"})}, http.DefaultTransport)
+	if r.Defaults.MaxOutputTokens != vertex.DefaultMaxTokens {
+		t.Fatalf("Messages Defaults.MaxOutputTokens = %d, want %d", r.Defaults.MaxOutputTokens, vertex.DefaultMaxTokens)
+	}
+	if g := route(t, vertex.Config{Tokens: noTokens{}}, &trap{}); g.Defaults.MaxOutputTokens != 0 {
+		t.Fatalf("Gemini Defaults.MaxOutputTokens = %d, want 0", g.Defaults.MaxOutputTokens)
+	}
+	rt := llm.New()
+	if _, err := rt.Register("vertex-test", r); err != nil {
+		t.Fatal(err)
+	}
+	p, err := rt.Prepare(context.Background(), r.ID, "m", vocab.Controls{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var text strings.Builder
+	var fin vocab.Finish
+	for ch := range p.Stream(context.Background(), request(t), nil) {
+		switch c := ch.(type) {
+		case vocab.TextDelta:
+			text.WriteString(c.Text)
+		case vocab.Finish:
+			fin = c
+		}
+	}
+	if text.String() != "defaults ok" || fin.Failure != nil || fin.Reason != vocab.FinishStop {
+		t.Fatalf("reply %q, finish %+v; want the scripted reply and a stop", text.String(), fin)
+	}
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	if want := fmt.Sprintf(`"max_tokens":%d`, vertex.DefaultMaxTokens); len(fake.bodies) != 1 || !strings.Contains(fake.bodies[0], want) {
+		t.Fatalf("bodies %q, want one holding %s", fake.bodies, want)
+	}
+}
+
 // With no credential, from an empty token source or from no application-default
 // credentials at all, the attempt fails llm/missing-credential and the trap saw
 // zero requests (DH-LIB-GOOGLEADC-R1).
@@ -332,8 +374,8 @@ func TestServiceAccountJWTExchange(t *testing.T) {
 	}
 	t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", adc)
 	fake := newFakeVertex(t, "vertex ok")
-	chain := cloudcred.NewChain(t, "llm.vertex", "", []string{tokens.URL}, tokens.URL)
-	r := route(t, vertex.Config{Endpoint: fake.srv.URL + "/v1", Chain: chain.Creds}, http.DefaultTransport)
+	chain := cloudcred.NewChain(t, "llm.vertex", "", []string{tokens.URL, fake.srv.URL}, tokens.URL)
+	r := route(t, vertex.Config{Endpoint: fake.srv.URL + "/v1", Chain: chain.Creds}, chain.Model(t, "llm.vertex", fake.srv.URL))
 	if text, _, err := run(t, r, request(t)); err != nil || text != "vertex ok" {
 		t.Fatalf("turn = %q, %v; want the reply", text, err)
 	}
@@ -342,8 +384,12 @@ func TestServiceAccountJWTExchange(t *testing.T) {
 	if grants.Load() != 1 || len(fake.tokens) != 1 || fake.tokens[0] != "sa-token" {
 		t.Fatalf("grants %d, bearer tokens %q; want one exchange and sa-token", grants.Load(), fake.tokens)
 	}
-	if got := chain.Observed(); len(got) != 1 || got[0] != tokens.URL {
-		t.Fatalf("egress observed %q, want the one exchange at %s", got, tokens.URL)
+	// Every request either server received, the exchange and the model request,
+	// passed egress's Observe hook, and egress observed nothing else.
+	want := []string{"POST /token", "POST " + strings.SplitN(fake.paths[0], "?", 2)[0]}
+	got := append(chain.ObservedRequests(tokens.URL), chain.ObservedRequests(fake.srv.URL)...)
+	if !slices.Equal(got, want) || len(chain.Observed()) != len(want) {
+		t.Fatalf("egress observed %q (%q), want exactly %q", got, chain.Observed(), want)
 	}
 	if h := chain.Handed("llm.vertex"); len(h) != 1 || h[0].Kind != "model-request" || h[0].Destination != tokens.URL {
 		t.Fatalf("Handed = %+v, want one model-request client to %s", h, tokens.URL)

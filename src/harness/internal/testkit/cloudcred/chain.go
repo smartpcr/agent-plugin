@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 
@@ -24,6 +25,7 @@ type Chain struct {
 
 	mu       sync.Mutex
 	observed []string
+	requests []string
 }
 
 // Chain builds the credential clients of routeOrigins labelled label, with the
@@ -38,7 +40,8 @@ func (s *Server) Chain(t testing.TB, label string, listed []string, routeOrigins
 }
 
 // NewChain is Server.Chain with the Entra certificate in the PEM file ca: the
-// shape a process that did not start the server (a test's child) builds; an\n// empty ca trusts the system's authorities only.
+// shape a process that did not start the server (a test's child) builds; an
+// empty ca trusts the system's authorities only.
 func NewChain(t testing.TB, label, ca string, listed []string, routeOrigins ...string) *Chain {
 	t.Helper()
 	c := &Chain{}
@@ -49,7 +52,9 @@ func NewChain(t testing.TB, label, ca string, listed []string, routeOrigins ...s
 	svc, _, err := egress.Resolve(nil, egress.Config{ExtraCACerts: cas, Observe: func(r *http.Request) error {
 		c.mu.Lock()
 		defer c.mu.Unlock()
-		c.observed = append(c.observed, r.URL.Scheme+"://"+r.URL.Host)
+		origin := r.URL.Scheme + "://" + r.URL.Host
+		c.observed = append(c.observed, origin)
+		c.requests = append(c.requests, r.Method+" "+origin+r.URL.Path)
 		return nil
 	}})
 	if err != nil {
@@ -79,6 +84,21 @@ func (c *Chain) Observed() []string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return append([]string(nil), c.observed...)
+}
+
+// ObservedRequests are the paths of the requests egress observed at origin,
+// each as "METHOD /path", in order: the same form as AuthorityRequests.
+func (c *Chain) ObservedRequests(origin string) []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var out []string
+	for _, r := range c.requests {
+		method, rest, _ := strings.Cut(r, " ")
+		if path, ok := strings.CutPrefix(rest, origin); ok && (path == "" || path[0] == '/') {
+			out = append(out, method+" "+path)
+		}
+	}
+	return out
 }
 
 // Handed are the egress clients handed under label + " credentials".
