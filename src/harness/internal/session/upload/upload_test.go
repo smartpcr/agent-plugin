@@ -374,3 +374,105 @@ func TestOffSwitchEndsCancelledNotResumed(t *testing.T) {
 		t.Fatal("Authorise of an empty preview succeeded")
 	}
 }
+
+// The registry refuses a redactor without an id, version or Apply, one whose
+// id holds @ or a newline, the baseline's id and a mounted id, and its
+// fingerprint stays that of the rule set it holds.
+func TestRegistryRefusesAnInvalidOrDuplicateRedactor(t *testing.T) {
+	keep := func(rec Record) (Record, error) { return rec, nil }
+	reds := NewRegistry(nil)
+	base := reds.Fingerprint()
+	for _, bad := range []Redactor{
+		{Version: 1, Apply: keep},
+		{ID: "x", Apply: keep},
+		{ID: "x", Version: 1},
+		{ID: "x@1", Version: 1, Apply: keep},
+		{ID: "x\ny", Version: 1, Apply: keep},
+		{ID: BaselineID, Version: 1, Apply: keep},
+	} {
+		if err := reds.Add(bad); !herr.Has(err, ReasonInvalid) {
+			t.Fatalf("Add(%q v%d): %v", bad.ID, bad.Version, err)
+		}
+	}
+	if reds.Fingerprint() != base {
+		t.Fatal("a refused redactor changed the fingerprint")
+	}
+	if err := reds.Add(Redactor{ID: "x", Version: 1, Apply: keep}); err != nil {
+		t.Fatal(err)
+	}
+	mounted := reds.Fingerprint()
+	if mounted == base {
+		t.Fatal("a mounted redactor kept the fingerprint")
+	}
+	if err := reds.Add(Redactor{ID: "x", Version: 2, Apply: keep}); !herr.Has(err, ReasonInvalid) || reds.Fingerprint() != mounted {
+		t.Fatalf("Add of a mounted id: %v", err)
+	}
+}
+
+// A redactor that fails, moves a record or leaves its payload invalid makes
+// the preview upload/redactor, so nothing unredacted is shown or sent; one that
+// withholds a record empties its payload.
+func TestAFaultyRedactorFailsThePreview(t *testing.T) {
+	r := newRig(t)
+	r.appendNotes(t, 0, 4)
+	for name, apply := range map[string]func(Record) (Record, error){
+		"error":   func(Record) (Record, error) { return Record{}, herr.New(ReasonInvalid, "no") },
+		"moved":   func(rec Record) (Record, error) { rec.Seq++; return rec, nil },
+		"invalid": func(rec Record) (Record, error) { rec.Payload = []byte("{"); return rec, nil },
+	} {
+		reds := NewRegistry(nil)
+		if err := reds.Add(Redactor{ID: name, Version: 1, Apply: apply}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.service(t, reds, Config{}).Preview(bg, r.sess.ID(), 3); !herr.Has(err, ReasonRedactor) {
+			t.Fatalf("%s: Preview: %v", name, err)
+		}
+	}
+	reds := NewRegistry(nil)
+	if err := reds.Add(Redactor{ID: "withhold", Version: 1, Apply: func(rec Record) (Record, error) {
+		rec.Withheld = rec.Seq == 2
+		return rec, nil
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	svc := r.service(t, reds, Config{})
+	p, err := svc.Preview(bg, r.sess.ID(), 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recs, err := svc.Records(bg, p, Page{})
+	if err != nil || len(recs) != 4 || !recs[2].Withheld || recs[2].Payload != nil || recs[1].Payload == nil {
+		t.Fatalf("records %+v: %v", recs, err)
+	}
+	if p.Masked["withhold"] != 1 {
+		t.Fatalf("masked %v", p.Masked)
+	}
+}
+
+// Latest previews through the session's last event, and Records pages only
+// what the preview fixes: a negative page is upload/invalid, a page past the
+// end is empty.
+func TestLatestPreviewsEveryEvent(t *testing.T) {
+	r := newRig(t)
+	r.appendNotes(t, 0, 5)
+	svc := r.service(t, NewRegistry(nil), Config{})
+	latest, err := svc.Latest(bg, r.sess.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	through, err := svc.Preview(bg, r.sess.ID(), latest.Through)
+	if err != nil || latest.Digest != through.Digest || latest.Count != int(latest.Through)+1 {
+		t.Fatalf("latest %+v, preview %+v: %v", latest, through, err)
+	}
+	for _, page := range []Page{{Offset: -1}, {Limit: -1}} {
+		if _, err := svc.Records(bg, latest, page); !herr.Has(err, ReasonInvalid) {
+			t.Fatalf("Records(%+v): %v", page, err)
+		}
+	}
+	if recs, err := svc.Records(bg, latest, Page{Offset: latest.Count}); err != nil || recs != nil {
+		t.Fatalf("a page past the end: %v %v", recs, err)
+	}
+	if n := r.sink.Count(); n != 0 {
+		t.Fatalf("%d requests", n)
+	}
+}
