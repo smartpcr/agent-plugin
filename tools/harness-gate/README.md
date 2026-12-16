@@ -1262,6 +1262,239 @@ collected:
 `testdata/coverage-child` exercises both: its package reaches 100% only with both
 children merged, and 70% without either (`TestCoverageMergesChildProcesses`).
 
+### Changed packages (`changed-coverage`, P-79 (B))
+
+```sh
+GOWORK=off go -C tools/harness-gate run . changed-coverage --root ../.. [--base origin/main] [--limit 10m] [--complete]
+```
+
+A fast check for a branch, like `--through`: it is never a gate and never a full
+gate pass. It is not in the gate list, and nothing under `lanes/` runs it (P-79 (B)
+6). It is meant to run in Forge's build gate after `--through staticcheck`, once the
+operator adds it there after Stage 3.14 merges (P-79 (B)); nothing in this repository
+wires it in. The default `--limit` below is sized for that (`changedcov.go`).
+
+Flags: `--root`, the repository root (default `../..`); `--base`, the ref whose
+merge base with `HEAD` the branch is compared with (default `origin/main`);
+`--limit`, the deadline of the whole command (default `changedDefaultLimit`, below);
+`--complete`, which turns off the early stops so every judged figure is complete.
+
+**Which packages.** It takes `B = git merge-base <base> HEAD` and lists the changed
+paths with `git diff --name-only --relative --no-renames -z B`, run in `--root`.
+`--relative` makes the paths relative to `--root` and leaves out those outside it, so
+a `--root` below the top level of its git repository (a single module such as
+`src/harness`) still finds its changed packages. `--no-renames` lists both sides
+of a move: with rename detection `git diff --name-only` lists only the destination,
+and a package that loses a file to another would not be measured. A path's package
+is the directory that holds it or, for a path inside a `testdata/` directory, the
+directory that holds that `testdata/`. It counts only when it lies in a product
+module (`src/go`, `src/sdk`, `src/harness`; on a single-module `--root`, that module)
+and `go list -tags= ./...` lists that package for the module. So a deleted file
+counts while its directory is still a package, and a document in a directory
+without a package counts for none. A branch that changes no package prints
+`changed-coverage: no changed package` and exits 0. Its discovery runs only the
+toolchain probes every gate run starts with (`go version` and `go env GOROOT`,
+`ResolveToolchain` in `toolchain.go`), `git merge-base`, `git diff` and
+`go list`. It builds and runs no test binary.
+
+**How they are measured.** Exactly as the coverage gate measures them, by the same
+functions of `gates.go` (`coverBinary`, `mergeCoverData`, `untestedProfile`): the
+same build flags, budget-test skip, `GOCOVERDIR` and `-test.gocoverdir`,
+`covdata textfmt` merge and 0% profile of a package without tests. Per module it runs
+each changed package's own test binary first, then those of the packages whose test
+binaries link a changed package (`go list -tags= -test -deps`), then every other
+test binary of the module, merging after each. Each package is judged by
+`CheckCoverageDebt` with `CoverageFloor`, `CoverageDebt` and `runtime.GOOS`.
+
+**Complete and partial figures.** Merged counters only add up, so a package's figure
+only rises as more binaries run, and equals the gate's once every test binary of its
+module has run. A package's runs therefore stop early only where the gate's verdict
+is already certain:
+
+- a package without a `CoverageDebt` pin stops once it reaches 85%, which the gate
+  passes too; its figure is *partial*, a lower bound of the gate's, printed
+  `changed-coverage: <package> >= <percent>% floor <floor> partial (<n> of <m> test binaries)`;
+- a pinned package stops early only at 85% or more, which the gate fails, naming
+  the `CoverageDebt` entry to remove; under 85% it waits for every binary, because a
+  later one may still lift it to 85%;
+- every other package runs until every test binary of its module has run: its
+  figure is *complete*, the gate's figure and verdict for the same tree, printed
+  `changed-coverage: <package> <percent>% floor <floor> complete`.
+
+`<floor>` is 85 or the package's pin. `--complete` turns off the two early stops.
+
+**Not judged.** A package whose verdict is not yet certain when the deadline ends
+the runs is printed `changed-coverage: <package> not judged (limit)`, and one a
+failed test binary was run for `changed-coverage: <package> not judged (test binary
+<pkg>.test failed)` (the `test` gate reports that failure). Neither fails.
+
+**`--limit`.** One deadline for the whole command, from its start to its last line,
+in two phases. If it expires during discovery (the toolchain check, `git merge-base`,
+`git diff`, `go list`), the command prints
+`changed-coverage: not judged (limit during discovery)` and exits 0, having built and
+run no test binary, within 30 seconds of the expiry: every discovery command, the
+toolchain's `go version` and `go env GOROOT` included, is read for at most 10 s once
+the deadline has ended its process, even when a child of it still holds its output
+pipe. If it expires during the runs, it ends the running process at
+once, prints each undecided package as `not judged (limit)` and returns within 30
+seconds of the expiry: a child's output is read for at most 10 s once its process is
+ended (`changedWaitDelay`), and nothing else starts. Running out of time never makes
+the command fail.
+
+**Exit codes.** 1 when a judged package is under its floor or pin, or is pinned and
+at 85% or more; a `changed-coverage: FAILED:` line then lists each such failure,
+naming the package. 0 otherwise. 2 on a usage or setup error.
+
+**The default limit (P-79 (B) 5).** Once the operator adds this command (P-79 (B)),
+Forge's build gate will run
+`GOWORK=off go -C tools/harness-gate run . --root ../.. --through staticcheck` and
+then this command, so both will share the build gate's time limit `L`. `L` is 40 minutes:
+answer (A) to Open Question `forge-build-gate-limit` (2026-12-15). `T_s`, the time
+of the `--through staticcheck` command, is taken as P-86 (1) says: the largest time
+in Forge's own build-gate logs of Stage 3.14's iterations 1 to N in which that
+command exited 0, rounded up to the next whole minute, never a run timed on the
+shared host. `changedDefaultLimit` is
+the smaller of 10 minutes and `L - T_s - 3m30s` (3 minutes for process start and
+Forge's own steps, 30 s for the shutdown bound), rounded down to whole minutes:
+10 minutes whenever `T_s` is at most 26m30s. Then `T_s` plus any run is at most
+`L - 3m`. The default is benchmarked on three stage-sized diffs, the squash commits
+of #707, #721 and #723 against their first parents. A benchmark run is valid only
+when its exit code is 1 exactly when a judged package fails a coverage rule (and it
+names each), 0 otherwise; it prints no `limit during discovery` and no
+`no changed package` line; it prints exactly one line per expected package (the
+packages of `git diff --name-only --no-renames -z <commit>~1 <commit>` mapped as
+above, recorded before the run) and no other, each a `complete` or `partial` figure
+with its floor or `not judged (<reason>)`; and it ends within the default plus 30
+seconds, with `T_s` plus its time at most `L`. Those diffs change packages under
+their floor, whose verdict needs every test binary of `src/harness`, so
+`not judged (limit)` lines are expected there.
+
+Measured times (P-79 (B) 5, P-86), Windows lane host (XD003).
+
+`L` = 40 minutes, answer (A) to Open Question `forge-build-gate-limit`.
+
+`T_s` (P-86 (1)): the cutoff N is 4. Iteration 5 set `changedDefaultLimit`, and
+iteration 4 was the last one whose Forge build-gate log had finished by then
+(P-86 (1a)).
+
+| Iteration | P-86 (1a) disposition | Forge build-gate log lines |
+|---|---|---|
+| 1 | `included`, 12m32.3s, rounded up to 13m | `harness-gate: PASS vet (7m52.742s)`, `harness-gate: PASS staticcheck (4m39.607s)`, `harness-gate: PASSED all 3 gates` (`.forge/logs/build-1-639329590783838937.log`) |
+| 2 | `not run` | the generator stopped (`generator-inactive`); no commit, no build gate |
+| 3 | `log unavailable` | commit `3ef73d6d`; its build-gate log is no longer in the worktree's `.forge/logs` |
+| 4 | `log unavailable` | commit `833c09ff`; same |
+
+The iteration-1 quote is the log's last 25 lines, which give no total wall time and
+no `gofmt` time. The 12m32.3s is the sum of the two gate times reported there. A
+`gofmt` gate of up to 27 s still rounds up to 13m, and it took 7.6 s in the host-load
+run below. `T_s` = 13m, the largest (and only) `included` time.
+
+Outside the measurement window (P-86 (1a)): iteration 5's log (commit `f23bd9b1`,
+`.forge/logs/build-5-639329843116607458.log`) finished after the default was set.
+It reports `harness-gate: PASS gofmt (4.956s)`, `harness-gate: PASS vet (3m31.263s)`,
+`harness-gate: PASS staticcheck (2m28.817s)` and `harness-gate: PASSED all 3 gates`,
+and it changes nothing set above.
+
+`changedDefaultLimit` = min(10m, 40m - 13m - 3m30s = 23m30s) = **10m**.
+
+Host-load run, not `T_s` (P-86 (1a)): the agent's own run of the same command on
+`488c8d45` plus that iteration's diff exited 0 in 39m58s (gofmt 7.6 s, vet
+31m14.6s, staticcheck 7m51.3s). It ran on 16 of the host's 32 cores
+(`GOFLAGS=-p=16`, `GOMAXPROCS=16`, affinity `0xFFFF`) while other stages ran. It
+sets nothing.
+
+Benchmarks (P-86 (4)): branch binary built from `5b1a29ca`, run under the 10m default
+on the same host, with `GOFLAGS=-p=16`, `GOMAXPROCS=16` and affinity `0xFFFF`.
+Each runs `harness-gate.exe changed-coverage --root <worktree> --base <commit>~1`:
+
+| PR | Commit | Expected packages | Exit | Time | `T_s` + time (≤ 40m) | Valid |
+|----|--------|-------------------|------|------|----------------------|-------|
+| #707 | `0a529e9e` | 14 | 0 | 600.3 s (≤ 630 s) | 780 s + 600.3 s = 1,380.3 s | yes |
+| #721 | `1ede2346` | 10 | 0 | 600.1 s (≤ 630 s) | 780 s + 600.1 s = 1,380.1 s | yes |
+| #723 | `8f6d14f6` | 12 | 0 | 431.8 s (≤ 630 s) | 780 s + 431.8 s = 1,211.8 s | yes |
+
+All three runs are valid by P-79 (B) 5:
+- no judged package failed a coverage rule, and each exited 0;
+- none printed `limit during discovery` or `no changed package`;
+- each printed exactly one line per expected package and no others;
+- each ended within 630 s, and each combined time is under 2,400 s (40m).
+
+The import paths below are shortened to the part after
+`github.com/smartpcr/agent-plugin/src/harness/internal/`. Every other line of
+the output is `changed-coverage: <import path> <result>`.
+
+#707 expected set, all under `src/harness/internal/`: `archtest`, `boot/builtin`,
+`boot/catalog`, `boot/profile/bundles`, `cli/output`, `connect/connector`,
+`connect/connector/cliaccount`, `connect/connector/hosted`,
+`connect/connector/skillset`, `connect/mcp`, `connect/mcp/oauth`,
+`storage/retention`, `testkit/fakeoauth`, `testkit/stubmcp`. It printed one line per
+expected package and no others. There was no `limit during discovery` or
+`no changed package` line:
+
+```text
+archtest                       >= 96.1% floor 85 partial (1 of 337 test binaries)
+boot/builtin                   not judged (limit)
+boot/catalog                   not judged (limit)
+boot/profile/bundles           not judged (limit)
+cli/output                     not judged (limit)
+connect/connector              not judged (limit)
+connect/connector/cliaccount   not judged (limit)
+connect/connector/hosted       not judged (limit)
+connect/connector/skillset     not judged (limit)
+connect/mcp                    not judged (limit)
+connect/mcp/oauth              not judged (limit)
+storage/retention              not judged (limit)
+testkit/fakeoauth              not judged (limit)
+testkit/stubmcp                not judged (limit)
+```
+
+#721 expected set, under `src/harness/internal/`: `archtest`, `boot/builtin`,
+`boot/catalog`, `boot/profile`, `boot/profile/bundles`, `media/browser`,
+`testkit/scenarios`, `testkit/stubmcp`, `testkit/stubmcp/cmd/stub-mcp`,
+`x/browsermcp`. It printed one line per expected package and no others, with no
+discovery-limit line:
+
+```text
+archtest                       >= 96.1% floor 85 partial (1 of 327 test binaries)
+boot/builtin                   not judged (limit)
+boot/catalog                   >= 96.1% floor 85 partial (3 of 327 test binaries)
+boot/profile                   >= 91.3% floor 85 partial (4 of 327 test binaries)
+boot/profile/bundles           not judged (limit)
+media/browser                  >= 87.1% floor 85 partial (8 of 327 test binaries)
+testkit/scenarios              not judged (limit)
+testkit/stubmcp                not judged (limit)
+testkit/stubmcp/cmd/stub-mcp   >= 89.6% floor 85 partial (8 of 327 test binaries)
+x/browsermcp                   not judged (limit)
+```
+
+#723 expected set, under `src/harness/internal/`: `boot/builtin`, `boot/catalog`,
+`boot/profile`, `boot/profile/bundles`, `connect/mcp/fleet`, `media/computer`,
+`media/computer/tools`, `testkit/scenario`, `testkit/scenarios`, `testkit/stubmcp`,
+`testkit/stubmcp/cmd/stub-mcp`, `x/computermcp`. It printed one line per expected
+package and no others, with no discovery-limit line.
+
+The `boot/profile` test binary failed at that commit
+(`--- FAIL: TestBuiltinProfilesCompose`,
+`builtins_test.go:106: optional bundle x.browser-mcp switched on: mcp: injects host.sharing, which has no declared provider`).
+The coverage of every package not yet decided was then uncertain, so the runs
+stopped and left those packages `not judged` with that binary as the reason.
+`boot/catalog` had already reached its floor:
+
+```text
+boot/builtin                   not judged (test binary .../boot/profile.test failed)
+boot/catalog                   >= 96.1% floor 85 partial (2 of 328 test binaries)
+boot/profile                   not judged (test binary .../boot/profile.test failed)
+boot/profile/bundles           not judged (test binary .../boot/profile.test failed)
+connect/mcp/fleet              not judged (test binary .../boot/profile.test failed)
+media/computer                 not judged (test binary .../boot/profile.test failed)
+media/computer/tools           not judged (test binary .../boot/profile.test failed)
+testkit/scenario               not judged (test binary .../boot/profile.test failed)
+testkit/scenarios              not judged (test binary .../boot/profile.test failed)
+testkit/stubmcp                not judged (test binary .../boot/profile.test failed)
+testkit/stubmcp/cmd/stub-mcp   not judged (test binary .../boot/profile.test failed)
+x/computermcp                  not judged (test binary .../boot/profile.test failed)
+```
+
 ## Performance budgets (QG-7)
 
 Budget tests are named `TestBudget*` and their budgets are constants compiled into
