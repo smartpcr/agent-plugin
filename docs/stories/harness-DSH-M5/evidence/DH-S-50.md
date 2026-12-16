@@ -117,7 +117,11 @@ listing the call sites in the root package's `_test.go` files. `TestRequireSelfG
 Tests this stage guards, by adding `requireSelfGate(t)` as their first line and changing nothing else (P-41 (3)): the
 24 slowest tests of listing B that spawn `go`, the built gate or a scratch module and are not guarded by Stage 1.4,
 except the lanediag test named under "Guarding decision". The first three were guarded in iteration 13, six more in
-iteration 19, 14 more in iteration 20 and one more in iteration 21, each batch after Forge's P-52 run exceeded 1200 s (see "Guarding decision").
+iteration 19 and 14 more in iteration 20. Each of those three batches followed a P-52 run whose root package took more
+than 1200 s. Iteration 21 added one more guard, rank 26 `TestS17InputsValueShapes`. That guard followed no overrun:
+Forge's P-52 run on the iteration 20 head had passed, root `ok` 821.290 s. Iteration 21 guarded the test because
+iteration 20 had wrongly listed it as not eligible, which corrected the selection of ranks 12 to 30 (see "Guarding
+decision").
 Commands 4a and 4b use all 39 names of the two tables.
 
 | Test | File | Guarded by |
@@ -698,7 +702,9 @@ P-65 says which commit the scenarios prove. Iteration 15 reported the gap, and p
   - (ii) a clean Forge merge of `main` whose tree equals `git merge-tree --write-tree <parent 1> <parent 2>` (P-57).
 
   The PR description lists each commit with its case. For a merge it gives both parents, its tree and the
-  `merge-tree` output. Any other commit in X..Z voids the runs, and all three are taken again on a new X.
+  `merge-tree` output. Any other commit in X..Z voids the runs, and all three are taken again on a new X. The PR is the
+  draft #757, which this stage's agent opened in iteration 22 under P-87 (1). Its body holds the *Scenario commit and
+  chain X..Z (P-65)* and *Lock refusals (P-64)* blocks, checked with `gh pr view` (P-87 (2)).
 - **Applied.** The `976c73ee` runs below are not passing runs of all three scenarios: P-52 and 4b failed. So
   `6f3549ee` is not Z, and all three runs are taken again on a new X.
 - X is not chosen yet. Each try uses the pushed head of that moment. Two checks must hold:
@@ -844,6 +850,26 @@ The results go to `s39-<sha7>-forge.log`, `-guarded-unset.log`, `-guarded-self.l
   0.0 s`, `hold 4h0m0s`, no `lanerun:` end line), so its hold ends at about 03:41Z. Iteration 21 guards rank 26, so its
   head changes `tools/` and cannot be X. It started no try, wrote no `lockbusy` log, and declares pid 43112 in
   `.forge/waiting.json`.
+- Iteration 22 (2026-12-16, from 03:05Z). Forge merged `main` (`976ff580`) into the branch as `9fd553fb`, and that is
+  the pushed head. It meets both X checks:
+  - `git merge-base --is-ancestor 3c1706b6 9fd553fb` exits 0;
+  - `git diff --shortstat 9fd553fb^2 9fd553fb -- tools src` is 10 files, 24 insertions, and every one is a
+    `requireSelfGate(t)` line;
+  - it is a clean Forge merge: `git merge-tree --write-tree 9fd553fb^1 9fd553fb^2` prints `5f96961c...`, which is its
+    tree.
+
+  Pid 43112 still held the lock at 03:05Z, with no `lanerun:` end line. So no try was made, and no `lockbusy` log was
+  written. Instead, a detached waiter starts the scenario runner once the lock is free:
+  - The waiter is `E:\work\lanes\s39-i22-waiter.ps1`, pid 86216, logging to `s39-i22-waiter.log`.
+  - It polls every 30 s until no `lanerun` process names `dsh-lanes\lanes.lock`, with a start deadline of 04:45Z.
+  - It then picks X:
+    - the pushed head, if it descends from `9fd553fb`, has the same `tools/` and `src/`, and every first-parent commit
+      after `9fd553fb` is case (i) or (ii);
+    - otherwise `9fd553fb`.
+  - It starts `s39-i21-scen-runner.ps1 -Sha <X>` (39 names) with affinity `0xFFFF`. The runner runs every command
+    under `lanerun --lock --wait 0s --hold 175m`.
+  - The waiter, with `holdsMachine`, and pid 43112 are declared in `.forge/waiting.json`. This iteration changes no
+    tracked file except this one.
 
 | Scenario | Command | Threshold | Result |
 | --- | --- | --- | --- |
@@ -864,6 +890,16 @@ A failure in code this stage does not touch, recorded and not investigated (open
   Forge's P-52 run of iteration 19 failed it there again (110.53 s, `lanediag_test.go:1148: seed 1: class file:`). The
   line moved because `main` added tests above it; the file is unchanged by this stage
   (`git diff --shortstat 121713ff^2 -- tools/harness-gate/lanediag_test.go` is empty). It stays unguarded.
+- Forge's two P-52 runs of iteration 21 (head with the 24 guards) failed it again at `lanediag_test.go:1148`
+  (`seed 1: class file:`), and it was the only failing test in both:
+
+  | Forge log | Test time | Root package line |
+  | --- | --- | --- |
+  | `.forge/logs/test-21-639329768683327077.log` | 106.74 s | `FAIL` 871.530 s |
+  | `.forge/logs/test-retry-21-639329778942927504.log` | 175.91 s | `FAIL` 770.145 s |
+
+  Both root times are under 1200 s, but neither run is the scenario run on X (P-65). This stage did not investigate,
+  guard or change the test.
 - `lanediag_test.go` is outside this stage's diff. Scenario 1 needs command 2 to exit 0 on the scenario commit X, so
   this stays open until that run.
 
