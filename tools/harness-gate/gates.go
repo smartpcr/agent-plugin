@@ -150,6 +150,12 @@ func (c *Config) testTimeout() time.Duration {
 // (M1-G-TOOL-14). Every child then runs the floor's own go binary with
 // Toolchain.Environ.
 func NewConfig(root string) (*Config, error) {
+	return newConfig(context.Background(), root, runCommand)
+}
+
+// newConfig is NewConfig with the toolchain probe bound by ctx and its go commands
+// run by run.
+func newConfig(ctx context.Context, root string, run commandRunner) (*Config, error) {
 	root, err := filepath.Abs(root)
 	if err != nil {
 		return nil, err
@@ -175,7 +181,7 @@ func NewConfig(root string) (*Config, error) {
 	if err != nil {
 		rel = source
 	}
-	tc, err := ResolveToolchain(context.Background(), gobin, root, os.Environ(), floor, filepath.ToSlash(rel))
+	tc, err := resolveToolchain(ctx, run, gobin, root, os.Environ(), floor, filepath.ToSlash(rel))
 	if err != nil {
 		return nil, err
 	}
@@ -600,17 +606,11 @@ func (c *Config) coverageGate(ctx context.Context, w io.Writer) error {
 // profiles of the test binary itself). A package without test files gets its 0%
 // entries from "go test -cover -coverprofile", so no package escapes the floor.
 func (c *Config) moduleCoverage(ctx context.Context, w io.Writer, mod string) ([]PackageCoverage, error) {
-	tmp, err := os.MkdirTemp("", "harness-gate-cover-")
+	work, err := newCoverWork()
 	if err != nil {
 		return nil, err
 	}
-	defer os.RemoveAll(tmp)
-	covdir, bindir := filepath.Join(tmp, "covdata"), filepath.Join(tmp, "bin")
-	for _, d := range []string{covdir, bindir} {
-		if err := os.Mkdir(d, 0o755); err != nil {
-			return nil, err
-		}
-	}
+	defer work.remove()
 	pkgs, err := c.listPackages(ctx, mod)
 	if err != nil {
 		return nil, err
@@ -622,23 +622,7 @@ func (c *Config) moduleCoverage(ctx context.Context, w io.Writer, mod string) ([
 			untested = append(untested, pkg.ImportPath)
 			continue
 		}
-		bin := filepath.Join(bindir, fmt.Sprintf("pkg%d.test", i))
-		if runtime.GOOS == "windows" {
-			bin += ".exe"
-		}
-		if err := c.goStep(ctx, w, mod, c.env(), "test", "-c", noTags, "-cover", "-covermode=set", "-coverpkg=./...", "-o", bin, pkg.ImportPath); err != nil {
-			errs = append(errs, err)
-			continue
-		}
-		env := c.env("GOCOVERDIR=" + covdir)
-		label := pkg.ImportPath + ".test"
-		// -test.timeout makes the binary panic with every goroutine's stack and name the
-		// running test; the context deadline backs it up should the binary not exit.
-		timeout := c.testTimeout()
-		runCtx, cancel := context.WithTimeout(ctx, timeout+time.Minute)
-		err := c.step(runCtx, w, pkg.Dir, env, label, bin, "-test.count=1", "-test.timeout="+timeout.String(), "-test.skip="+budgetPattern, "-test.gocoverdir="+covdir)
-		cancel()
-		if err != nil {
+		if err := c.coverBinary(ctx, w, mod, pkg, work.binary(i), work.covdir); err != nil {
 			errs = append(errs, err)
 		}
 	}
@@ -647,22 +631,13 @@ func (c *Config) moduleCoverage(ctx context.Context, w io.Writer, mod string) ([
 	}
 
 	var profiles []*Profile
-	merged := filepath.Join(tmp, "covdata.out")
-	if err := c.goStep(ctx, w, mod, c.env(), "tool", "covdata", "textfmt", "-i="+covdir, "-o="+merged); err != nil {
+	p, err := c.mergeCoverData(ctx, w, mod, work.covdir, filepath.Join(work.dir, "covdata.out"))
+	if err != nil {
 		return nil, err
 	}
-	if p, err := readProfile(merged); err != nil {
-		return nil, err
-	} else {
-		profiles = append(profiles, p)
-	}
+	profiles = append(profiles, p)
 	if len(untested) > 0 {
-		zero := filepath.Join(tmp, "untested.out")
-		args := append([]string{"test", noTags, "-cover", "-covermode=set", "-coverprofile=" + zero}, untested...)
-		if err := c.goStep(ctx, w, mod, c.env(), args...); err != nil {
-			return nil, err
-		}
-		p, err := readProfile(zero)
+		p, err := c.untestedProfile(ctx, w, mod, untested, filepath.Join(work.dir, "untested.out"))
 		if err != nil {
 			return nil, err
 		}
@@ -673,6 +648,89 @@ func (c *Config) moduleCoverage(ctx context.Context, w io.Writer, mod string) ([
 		listed[i] = pkg.ImportPath
 	}
 	return OfPackages(Coverage(profiles...), listed), nil
+}
+
+// coverWork is the scratch directory of one module's coverage measurement: the
+// coverage directory every test binary writes its counters to (covdir), the test
+// binaries (bin) and the merged profiles (dir).
+type coverWork struct {
+	dir, covdir, bindir string
+}
+
+// newCoverWork makes a coverWork under the temporary directory; remove deletes it.
+func newCoverWork() (*coverWork, error) {
+	tmp, err := os.MkdirTemp("", "harness-gate-cover-")
+	if err != nil {
+		return nil, err
+	}
+	w := &coverWork{dir: tmp, covdir: filepath.Join(tmp, "covdata"), bindir: filepath.Join(tmp, "bin")}
+	for _, d := range []string{w.covdir, w.bindir} {
+		if err := os.Mkdir(d, 0o755); err != nil {
+			os.RemoveAll(tmp)
+			return nil, err
+		}
+	}
+	return w, nil
+}
+
+func (w *coverWork) remove() { os.RemoveAll(w.dir) }
+
+// binary is the path of the test binary of the module's i-th listed package.
+func (w *coverWork) binary(i int) string {
+	bin := filepath.Join(w.bindir, fmt.Sprintf("pkg%d.test", i))
+	if runtime.GOOS == "windows" {
+		bin += ".exe"
+	}
+	return bin
+}
+
+// coverBinary compiles pkg of mod once with "go test -c -cover -covermode=set
+// -coverpkg=./..." into bin and runs it in the package directory with GOCOVERDIR
+// and -test.gocoverdir both set to covdir, leaving out the budget tests. A binary
+// that does not build is not run. See moduleCoverage.
+func (c *Config) coverBinary(ctx context.Context, w io.Writer, mod string, pkg goPackage, bin, covdir string) error {
+	if err := c.buildCoverBinary(ctx, w, mod, pkg, bin); err != nil {
+		return err
+	}
+	return c.runCoverBinary(ctx, w, pkg, bin, covdir)
+}
+
+// buildCoverBinary is coverBinary's build: "go test -c -cover -covermode=set
+// -coverpkg=./..." of pkg of mod into bin.
+func (c *Config) buildCoverBinary(ctx context.Context, w io.Writer, mod string, pkg goPackage, bin string) error {
+	return c.goStep(ctx, w, mod, c.env(), "test", "-c", noTags, "-cover", "-covermode=set", "-coverpkg=./...", "-o", bin, pkg.ImportPath)
+}
+
+// runCoverBinary is coverBinary's run of the built test binary bin of pkg into
+// covdir.
+func (c *Config) runCoverBinary(ctx context.Context, w io.Writer, pkg goPackage, bin, covdir string) error {
+	env := c.env("GOCOVERDIR=" + covdir)
+	label := pkg.ImportPath + ".test"
+	// -test.timeout makes the binary panic with every goroutine's stack and name the
+	// running test; the context deadline backs it up should the binary not exit.
+	timeout := c.testTimeout()
+	runCtx, cancel := context.WithTimeout(ctx, timeout+time.Minute)
+	defer cancel()
+	return c.step(runCtx, w, pkg.Dir, env, label, bin, "-test.count=1", "-test.timeout="+timeout.String(), "-test.skip="+budgetPattern, "-test.gocoverdir="+covdir)
+}
+
+// mergeCoverData merges the counters in covdir with "go tool covdata textfmt" into
+// the text profile out and reads it.
+func (c *Config) mergeCoverData(ctx context.Context, w io.Writer, mod, covdir, out string) (*Profile, error) {
+	if err := c.goStep(ctx, w, mod, c.env(), "tool", "covdata", "textfmt", "-i="+covdir, "-o="+out); err != nil {
+		return nil, err
+	}
+	return readProfile(out)
+}
+
+// untestedProfile is the 0% profile of the packages of mod without test files,
+// from "go test -cover -coverprofile" into out, so no package escapes the floor.
+func (c *Config) untestedProfile(ctx context.Context, w io.Writer, mod string, untested []string, out string) (*Profile, error) {
+	args := append([]string{"test", noTags, "-cover", "-covermode=set", "-coverprofile=" + out}, untested...)
+	if err := c.goStep(ctx, w, mod, c.env(), args...); err != nil {
+		return nil, err
+	}
+	return readProfile(out)
 }
 
 // goPackage is one package of a module as "go list" reports it.
