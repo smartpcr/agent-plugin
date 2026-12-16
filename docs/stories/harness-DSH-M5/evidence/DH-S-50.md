@@ -157,11 +157,12 @@ Every run below was on the shared Windows lane machine with go1.27.5 (windows/am
 that had no dirty line before or after, and ran under the lane lock. Logs are in `E:\work\lanes\`, outside the
 repository.
 
-| Run | Commit | Window (UTC, 2026-12-13) | Commands, in order | Logs | lanerun |
+| Run | Commit | Window (UTC) | Commands, in order | Logs | lanerun |
 | --- | --- | --- | --- | --- | --- |
-| A | `0ae247097a05a344853cc3a89de9717be9196940`, no guard of this stage | 19:48 to 20:49 | 2, 1, 3 (3 with `-json`) | `dhs39m5-0ae2470-plain.log`, `-list.json`, `-list.log`, `-self.json`, `-self.log`, `-watch.log` | `dhs39m5-0ae2470-lanerun.txt`: `exit 0` |
-| B | `0ae24709`, no guard of this stage | 20:54 to 22:07 | 1, 2; command 3 stopped, see below | `s39-0ae2470-measure.out`, `-plain-json.log`, `-forge.log`, `-cutself2.out` | `s39-0ae2470-lanerun.log`: `exit 4294967295`, see below |
-| C | `b5d95a4961ba52a54b92419dc2eb75c758f75871`, guards `TestFuzzCheckRunsInVetGate`, `TestCrossCompileNamesFailingTarget`, `TestCrossCompileRejectsACloudImportBehindNotCgo` | 22:08 to 22:47, after 2190.1 s in the lock queue | 2, 4a, 4b, 3 | `s39-b5d95a4-remeasure.out`, `-forge.log`, `-guarded-unset.log`, `-guarded-self.log`, `-self.log` | `s39-b5d95a4-lanerun.log`: `exit 0` |
+| D, the scenario runs on X (P-65) | `ec9b36eaec22084479e5c573aeb7e15bcb90e070`, the 24 guards of this stage (39 names) | 2026-12-16 03:26:47 to 04:40:02, acquired after 0.0 s | 2, 4a, 4b, 3 (4a, 4b and 3 with `-timeout 110m`) | `s39-ec9b36e-watch.log`, `-scenarios.out`, `-forge.log`, `-guarded-unset.log`, `-guarded-self.log`, `-self.log` | `s39-ec9b36e-lanerun-20261216T0326Z.txt`: `hold 2h55m0s`, `exit 0`, `sha256: 18499ba8...` |
+| A | `0ae247097a05a344853cc3a89de9717be9196940`, no guard of this stage | 2026-12-13 19:48 to 20:49 | 2, 1, 3 (3 with `-json`) | `dhs39m5-0ae2470-plain.log`, `-list.json`, `-list.log`, `-self.json`, `-self.log`, `-watch.log` | `dhs39m5-0ae2470-lanerun.txt`: `exit 0` |
+| B | `0ae24709`, no guard of this stage | 2026-12-13 20:54 to 22:07 | 1, 2; command 3 stopped, see below | `s39-0ae2470-measure.out`, `-plain-json.log`, `-forge.log`, `-cutself2.out` | `s39-0ae2470-lanerun.log`: `exit 4294967295`, see below |
+| C | `b5d95a4961ba52a54b92419dc2eb75c758f75871`, guards `TestFuzzCheckRunsInVetGate`, `TestCrossCompileNamesFailingTarget`, `TestCrossCompileRejectsACloudImportBehindNotCgo` | 2026-12-13 22:08 to 22:47, after 2190.1 s in the lock queue | 2, 4a, 4b, 3 | `s39-b5d95a4-remeasure.out`, `-forge.log`, `-guarded-unset.log`, `-guarded-self.log`, `-self.log` | `s39-b5d95a4-lanerun.log`: `exit 0` |
 
 | Command | Run | Root package line | Exit | Wall |
 | --- | --- | --- | --- | --- |
@@ -174,6 +175,18 @@ repository.
 | 3, self gate, `-timeout 120m` | C | `ok` 988.009 s | 0 | 991 s |
 | 4a, 18 names of run C, unset, no `-timeout` (600 s default) | C | `ok`; 18 `--- SKIP` naming `DSH_GATE_SELF` | 0 | 3 s |
 | 4b, 18 names of run C, `DSH_GATE_SELF=1` | C | `ok` 869.135 s; 18 `--- PASS`, no `--- SKIP` | 0 | 873 s |
+| 2, P-52, `DSH_GATE_SELF` unset | D (X) | `ok` 388.136 s | 0 | 413 s |
+| 4a, the 39 names, unset, `-timeout 110m` | D (X) | `ok` 0.258 s; 39 `=== RUN`, 39 `--- SKIP` naming `DSH_GATE_SELF`, no `--- PASS` or `--- FAIL` | 0 | 9 s |
+| 4b, the 39 names, `DSH_GATE_SELF=1`, `-timeout 110m` | D (X) | `ok` 2671.193 s; 39 `--- PASS`, no `--- SKIP`, no `--- FAIL`, no `panic: test timed out` | 0 | 2677 s |
+| 3, self gate, `-timeout 110m` | D (X) | `ok` 1288.209 s, no `panic: test timed out` | 0 | 1291 s |
+
+- Run D is the run of all three scenarios on the scenario commit X = `ec9b36ea` (P-65). Its runner
+  (`E:\work\lanes\s39-i21-scen-runner.ps1`, pid 87888, affinity `0xFFFF`, `GOFLAGS=-p=16`, `GOMAXPROCS=16`) was
+  started by the waiter `s39-i22-waiter.ps1` at 03:26:28Z, once no `lanerun` held the lock. Its `-scenarios.out`
+  records `commit: ec9b36ea...`, `go version go1.27.5 windows/amd64`, `selfTimeout from gates.go: 110m` and
+  `worktree dirty lines` 0 before and 0 after. `lanerun` held the lock for the whole run and exited 0 after 4395 s.
+- In run D the module's other 11 packages report `ok` in commands 2 and 3, and `TestLanediagKeepsAnOrderDependentDeadlockOwn`
+  passed in command 2: the root package has no `--- FAIL` line.
 
 - In every run of commands 2 and 3, the module's other 11 packages report `ok`.
 - The failing test in command 1 of run B, and in command 2 of runs A and B, is `TestLanediagKeepsAnOrderDependentDeadlockOwn`
@@ -201,6 +214,8 @@ repository.
   the same way, from 660.427 s (A) to 3707.313 s (B). About 20 other workstreams' gate processes were running at the
   start of run B. These are load observations, not a cause this stage measured.
 - With three guards (`b5d95a49`, run C), P-52 exits 0 and its root package takes 450.410 s, at most 1200 s.
+- On the scenario commit X = `ec9b36ea` (run D), with this stage's 24 guards, P-52 exits 0 and its root package takes
+  388.136 s (wall 413 s), at most 1200 s. That is the result that counts (P-65), so no further test is guarded.
 
 Guarding decision:
 
@@ -306,7 +321,11 @@ Guarding decision:
 
 #### P-41 (7): T and `selfTimeout`
 
-- T at `0ae24709` (run A) is 1124.967 s. T at `b5d95a49` (run C) is 988.009 s.
+- T at `0ae24709` (run A) is 1124.967 s. T at `b5d95a49` (run C) is 988.009 s. T on the scenario commit X =
+  `ec9b36ea` (run D, `-timeout 110m`) is 1288.209 s, and that is the T that counts (P-65).
+- On X: 1.5 x T = 1932.31 s = 32.21 min, so the smallest whole multiple of 10 minutes at least that is 40 min. That
+  does not exceed `selfTimeout` on X, `110 * time.Minute` (`gates.go:261`), so `selfTimeout` stays 110 min, and no
+  commit changes it. Two thirds of 110 min is 4400 s, and 1288.209 s is below it.
 - The guards do not change what the self gate runs. With `DSH_GATE_SELF=1`, `requireSelfGate` returns at once, so the
   self gate runs every test, at either commit and at this stage's head.
 - The larger T is 1124.967 s. 1.5 x T = 1687.45 s = 28.12 min, and the smallest whole multiple of 10 minutes at
@@ -384,8 +403,56 @@ Guarding decision:
   - `DSH_GATE_SELF=1`, the same `-run` with `-timeout 30m`: exit 0, `ok ... 15.046s`, `--- PASS` (13.29 s). Log:
     `E:\work\lanes\s39-wt-s17shapes-self.log`.
   - The tree now holds 40 `requireSelfGate(t)` call lines: the 39 first lines of the two tables and the subtest's.
-- 4b with this head's 39 names runs on P-65's scenario commit X (scenario "Guarded tests run under the self gate",
-  below).
+- 4b with this head's 39 names ran on P-65's scenario commit X = `ec9b36ea` (run D), with `-timeout 110m`, which is
+  `selfTimeout` on X (P-63):
+  - 4a, `DSH_GATE_SELF` unset (`s39-ec9b36e-guarded-unset.log`): exit 0, `ok ... 0.258s`, 39 `=== RUN` and 39
+    `--- SKIP`. Each skip prints `slow gate test: runs only under the self gate (DSH_GATE_SELF=1)`. There is no
+    `--- PASS` or `--- FAIL`.
+  - 4b, `DSH_GATE_SELF=1` (`s39-ec9b36e-guarded-self.log`): exit 0, `ok ... 2671.193s`, which is at most 6600 s
+    (`selfTimeout`). There are 39 `--- PASS`, no `--- SKIP`, no `--- FAIL` and no `panic: test timed out`. The times,
+    longest first, sum to 2670.90 s:
+
+    | Test | 4b on X, s | Guarded by |
+    | --- | --- | --- |
+    | `TestModulesGatePassesOnRepository` | 856.40 | Stage 1.4 |
+    | `TestModulesGateNamesRM4` | 300.96 | Stage 1.4 |
+    | `TestCrossCompileBuildsSixTargets` | 260.19 | Stage 1.4 |
+    | `TestSeededViolationFailsNamedGate` | 145.80 | Stage 1.4 |
+    | `TestRehearseSnapshotSixArchives` | 109.66 | Stage 1.4 |
+    | `TestCrossCompileRejectsACloudImportBehindNotCgo` | 103.40 | Stage 3.9 |
+    | `TestCrossCompileNamesFailingTarget` | 100.52 | Stage 3.9 |
+    | `TestCrossCompileRejectsAHiddenCgoDependency` | 80.33 | Stage 1.4 |
+    | `TestAuthoredScenariosAreIndexedAndCompileButDoNotRun` | 68.78 | Stage 3.9 |
+    | `TestCoverageMergesChildProcesses` | 50.21 | Stage 1.4 |
+    | `TestVetGatePrintsExceptions` | 43.73 | Stage 3.9 |
+    | `TestGuardedBuildLoadsReplay` | 42.03 | Stage 3.9 |
+    | `TestBrokenE2EFileFailsVet` | 39.97 | Stage 3.9 |
+    | `TestStaticcheckFindingStopsTheGate` | 38.78 | Stage 3.9 |
+    | `TestVulncheckGateUsesTheDatabase` | 37.15 | Stage 3.9 |
+    | `TestBrokenBenchFileFailsVet` | 34.29 | Stage 3.9 |
+    | `TestNoExemptionFileIsHonoured` | 32.46 | Stage 1.4 |
+    | `TestVariantRunS18Handoff` | 32.41 | Stage 1.4 |
+    | `TestStaticcheckChecksBenchFiles` | 24.93 | Stage 3.9 |
+    | `TestModulesGateNamesUnreasonedPin` | 23.63 | Stage 3.9 |
+    | `TestThroughVetStopsBeforeStaticcheck` | 23.16 | Stage 3.9 |
+    | `TestLayerTaggedTestsAreExcludedFromDefaultGate` | 23.07 | Stage 1.4 |
+    | `TestSelfGateRunsTheGateTests` | 21.22 | Stage 3.9 |
+    | `TestStaticcheckGateNamesTheCheck` | 20.19 | Stage 3.9 |
+    | `TestTraceGateRunsTraceTests` | 18.29 | Stage 1.4 |
+    | `TestS32ScenariosRunTheSelectedRoute` | 16.97 | Stage 3.9 |
+    | `TestFuzzCheckRunsInVetGate` | 16.77 | Stage 3.9 |
+    | `TestScenarioGatesS17OrderAndRecordedLeg` | 16.34 | Stage 1.4 |
+    | `TestVetGateHonoursTheBaselineOnlyForKnownFindings` | 14.33 | Stage 1.4 |
+    | `TestToolPinsResolveOffline` | 13.92 | Stage 3.9 |
+    | `TestScenarioGatesS18RehearsalHandoff` | 13.57 | Stage 3.9 |
+    | `TestScenarioGatesS17ParentFailureWithRecordedLeg` | 8.86 | Stage 3.9 |
+    | `TestScenarioGatesS17RecordedLegNeverRan` | 7.71 | Stage 3.9 |
+    | `TestCoverageBinaryIsBounded` | 6.98 | Stage 3.9 |
+    | `TestScenarioGatesRunThePlan` | 6.07 | Stage 1.4 |
+    | `TestOwnAnalyzersRunInVetGate` | 5.20 | Stage 3.9 |
+    | `TestReplayGateRunsTheReplayLayer` | 4.85 | Stage 3.9 |
+    | `TestS17InputsValueShapes` | 4.73 | Stage 3.9 |
+    | `TestS48RunnerAdmitsItsOwnStageRequirement` | 3.04 | Stage 1.4 |
 
 #### Full listing of the root package's tests
 
@@ -707,14 +774,26 @@ P-65 says which commit the scenarios prove. Iteration 15 reported the gap, and p
   chain X..Z (P-65)* and *Lock refusals (P-64)* blocks, checked with `gh pr view` (P-87 (2)).
 - **Applied.** The `976c73ee` runs below are not passing runs of all three scenarios: P-52 and 4b failed. So
   `6f3549ee` is not Z, and all three runs are taken again on a new X.
-- X is not chosen yet. Each try uses the pushed head of that moment. Two checks must hold:
-  - since P-70 (3), X holds Stage 3.12's squash commit: `git merge-base --is-ancestor 3c1706b6 <X>` exits 0.
+- **X is `ec9b36eaec22084479e5c573aeb7e15bcb90e070`** (Forge's iteration 22 commit, the pushed head when run D's waiter
+  found the lock free at 03:26:25Z on 2026-12-16). It is the commit measured for all three scenarios. Both checks hold:
+  - since P-70 (3), X holds Stage 3.12's squash commit: `git merge-base --is-ancestor 3c1706b6 ec9b36ea` exits 0.
     `3c1706b6` is `[impl] Operator Test Gate Commit on Main (#746)`, found with
     `git log origin/main --fixed-strings --grep '[impl] Operator Test Gate Commit on Main'`;
-  - X's tested source is `main`'s plus this stage's guards: for the `main` parent M of the branch's latest Forge merge
-    at or before X, `git diff M <X> -- tools src` is only this stage's `requireSelfGate(t)` lines (24 since
-    iteration 21). `0ae24709` is not a baseline for this check, because `main` changed `tools/` after it.
-- `411e4cfc` and `c714e41b` do not hold `3c1706b6`, so under P-70 (3) they are not X's.
+  - X's tested source is `main`'s plus this stage's guards. For the `main` parent M = `976ff580` of the branch's latest
+    Forge merge at or before X (`9fd553fb`), `git diff --shortstat 976ff580 ec9b36ea -- tools src` is 10 files,
+    24 insertions, and every line is `+	requireSelfGate(t)`. `0ae24709` is not a baseline for this check, because
+    `main` changed `tools/` after it.
+  - `ec9b36ea` has the single parent `9fd553fb`, and `git diff --name-only 9fd553fb ec9b36ea` prints only this file.
+- **Z** is the commit after X that first holds all three results of run D: this file's results commit of iteration 23,
+  which changes only this file. `git rev-list --first-parent ec9b36ea..Z` is then:
+  - `24c932c0ac9fcdc4cb513f554b510e8d30902306`, case (ii). It is Forge's merge of `main` `f911eb56` (#765, which
+    changes only `implementation-plan.md`), with parent 1 `ec9b36ea` and parent 2 `f911eb56`, which is on
+    `origin/main`. Its tree is `f4234c2356ab86996a7949a05eb338128ddb4ad2`, and
+    `git merge-tree --write-tree ec9b36ea f911eb56` prints the same tree;
+  - Z itself, case (i).
+
+  The PR description lists both. The lanes run on Z once Forge has pushed it.
+- Earlier tries: `411e4cfc` and `c714e41b` do not hold `3c1706b6`, so under P-70 (3) they are not X's.
   `07c88e0c`, Forge's merge of `main` that brought `3c1706b6` in, met both checks with the three guards of that time:
   `git diff --shortstat 07c88e0c^2 07c88e0c -- tools src` is 2 files, 3 insertions, and the two helper files are
   renamed to `media_computer_use_dsh_test.go` and `media_computer_use_grant_test.go`. The further guards of
@@ -870,14 +949,33 @@ The results go to `s39-<sha7>-forge.log`, `-guarded-unset.log`, `-guarded-self.l
     under `lanerun --lock --wait 0s --hold 175m`.
   - The waiter, with `holdsMachine`, and pid 43112 are declared in `.forge/waiting.json`. This iteration changes no
     tracked file except this one.
+- Outcome of iteration 22's waiter (`s39-i22-waiter.log`). At 03:26:25Z no `lanerun` named the lock, because pid
+  43112's log ends `lanerun: exit 1` (its `sha256:` line `11594d53...`). The pushed head was `ec9b36ea`, Forge's commit
+  of iteration 22, and it passed every check, so X = `ec9b36ea`. Runner pid 87888 ran run D. Its `lanerun` log
+  (`s39-ec9b36e-lanerun-20261216T0326Z.txt`) holds `acquired after 0.0 s`, `hold 2h55m0s` and `lanerun: exit 0`. The
+  runner ended `runner-exit: 0` at 04:40:03Z. No try was refused, so no `lockbusy` log was written.
+- Iteration 23 (2026-12-16, from 05:14Z). Pid 77696 now holds the lock: a Windows lane of `f0d5b19` from another
+  stage (`E:\work\lanes\lanerun-win-f0d5b19-20261216T0513Z.txt`, `--hold 240m`), so it ends by about 09:13Z. The
+  lanes on Z are started by a detached waiter, `E:\work\lanes\s39-z-lanes.ps1` (pid 67296, log `s39-z-lanes.log`):
+  - Z is the first commit after `24c932c0` on the pushed head's first-parent chain that is case (i). The waiter
+    checks every commit of `X..Z` for case (i) or (ii).
+  - It waits 60 minutes after it first sees Z, so that Forge's gates for Z have finished (P-1).
+  - It then runs `win.ps1`, and after that `lanerun` has ended, `wsl.sh`. Each lane runs once:
+    - in a fresh worktree of Z (Windows: `E:\work\lanes\s39-<Z7>-win`, affinity `0xFFFF`, `GOFLAGS=-p=16`,
+      `GOMAXPROCS=16`; WSL: `~/src/s39-<Z7>` through `/home/dsh/src/s39-lane.sh`);
+    - after no `lanerun` names the lock;
+    - under `lanerun --lock C:\ProgramData\dsh-lanes\lanes.lock --wait 0s --hold 240m`.
+  - Exit 121 starts nothing. The log is kept as `lockbusy-<lane>-<Z7>-<stamp>.txt` with its holder, and the lane is
+    tried again after that holder has ended, with at most six refusals (P-64).
+  - The waiter is declared in `.forge/waiting.json`.
 
 | Scenario | Command | Threshold | Result |
 | --- | --- | --- | --- |
-| Plain go test fits the per-iteration limit | 2 (P-52), unset | exit 0, root `ok` at most 1200 s | pending: X not yet measured; X must hold `3c1706b6` (P-70) and the guards of iterations 19 to 21; the try on `07c88e0c` (2026-12-15 18:41Z) was refused (lock busy, held refusal 1 of 6); earlier tries on `411e4cfc` and `c714e41b` hold no `3c1706b6` |
-| Guarded tests run under the self gate | 4a and 4b with `-timeout 110m` (`selfTimeout`, P-63), the 39 names above | 4b: 39 `--- PASS`, no `--- SKIP`, no `panic: test timed out`, `ok` at most 6600 s; 4a: 39 `--- SKIP` naming `DSH_GATE_SELF` | pending: X not yet measured; X must hold `3c1706b6` (P-70) and the guards of iterations 19 to 21; the try on `07c88e0c` (2026-12-15 18:41Z) was refused (lock busy, held refusal 1 of 6); earlier tries on `411e4cfc` and `c714e41b` hold no `3c1706b6` |
-| The self gate fits its own bound | 3 with `-timeout 110m` read from `gates.go` | exit 0, no `panic: test timed out`, root `ok` at most 4400 s | pending: X not yet measured; X must hold `3c1706b6` (P-70) and the guards of iterations 19 to 21; the try on `07c88e0c` (2026-12-15 18:41Z) was refused (lock busy, held refusal 1 of 6); earlier tries on `411e4cfc` and `c714e41b` hold no `3c1706b6` |
-| Lanes (P-1, P-38) | `win.ps1` and `wsl.sh` on the final evidence commit, each under `lanerun --lock --wait 0s` | records byte for byte under `docs/stories/harness-DSH-M1/evidence/runs/` in a commit that adds nothing else | not started: they run on Z, the first commit after X that holds all three passing results (P-65) |
-| Scenario runs stand on the final evidence commit | `git rev-list --first-parent X..Z`, each commit checked (P-65) | all three results name the same X and pass; every commit is case (i) or (ii); the PR description lists each with its case | pending: X and Z not yet set |
+| Plain go test fits the per-iteration limit | 2 (P-52), unset | exit 0, root `ok` at most 1200 s | pass on X = `ec9b36ea` (run D, 2026-12-16): exit 0, root `ok` 388.136 s (wall 413 s), every package `ok`; X holds `3c1706b6` (P-70) and all 24 Stage 3.9 guards |
+| Guarded tests run under the self gate | 4a and 4b with `-timeout 110m` (`selfTimeout`, P-63), the 39 names above | 4b: 39 `--- PASS`, no `--- SKIP`, no `panic: test timed out`, `ok` at most 6600 s; 4a: 39 `--- SKIP` naming `DSH_GATE_SELF` | pass on X = `ec9b36ea` (run D): 4b `ok` 2671.193 s, at most 6600 s, 39 `--- PASS`, no `--- SKIP`, no `--- FAIL`, no `panic: test timed out`; 4a `ok` 0.258 s, 39 `--- SKIP` naming `DSH_GATE_SELF`; `-timeout 110m`, `selfTimeout` 110 minutes |
+| The self gate fits its own bound | 3 with `-timeout 110m` read from `gates.go` | exit 0, no `panic: test timed out`, root `ok` at most 4400 s | pass on X = `ec9b36ea` (run D): exit 0, no `panic: test timed out`, root `ok` 1288.209 s, at most 4400 s; `selfTimeout` 110 minutes, at least Stage 1.4's 110 (P-41 (7)) |
+| Lanes (P-1, P-38) | `win.ps1` and `wsl.sh` on the final evidence commit, each under `lanerun --lock --wait 0s` | records byte for byte under `docs/stories/harness-DSH-M1/evidence/runs/` in a commit that adds nothing else | pending: they run on Z, the first commit after X that holds all three passing results (P-65), started by the detached waiter `s39-z-lanes.ps1` once Forge's gates for Z have finished and the lock is free |
+| Scenario runs stand on the final evidence commit | `git rev-list --first-parent X..Z`, each commit checked (P-65) | all three results name the same X and pass; every commit is case (i) or (ii); the PR description lists each with its case | X = `ec9b36ea` for all three results; `X..Z` is `24c932c0` (case (ii)) and Z, Forge's commit of this file (case (i)); the PR description lists both with their case; pending until Z is pushed and its lane records are committed |
 
 A failure in code this stage does not touch, recorded and not investigated (open question):
 
@@ -900,7 +998,9 @@ A failure in code this stage does not touch, recorded and not investigated (open
 
   Both root times are under 1200 s, but neither run is the scenario run on X (P-65). This stage did not investigate,
   guard or change the test.
-- `lanediag_test.go` is outside this stage's diff. Scenario 1 needs command 2 to exit 0 on the scenario commit X, so
-  this stays open until that run.
+- `lanediag_test.go` is outside this stage's diff. Scenario 1 needs command 2 to exit 0 on the scenario commit X. In
+  run D on X = `ec9b36ea`, command 2 exited 0 with root `ok` and no `--- FAIL` line, so this test passed and
+  scenario 1 holds. The test is still a flake that fails in some Forge runs. It stays unguarded and uninvestigated,
+  and it remains an open question.
 
 ## ClosureRecord
