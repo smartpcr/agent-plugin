@@ -632,6 +632,14 @@ No fields.
 | `hidden` | boolean |  |  |  |
 | `all_workspaces` | boolean |  |  |  |
 
+## session.upload
+
+| Field | Kind | Required | Live | Secret |
+|---|---|---|---|---|
+| `maxBatchRecords` | integer |  |  |  |
+| `maxRecords` | integer |  |  |  |
+| `maxAttempts` | integer |  |  |  |
+
 ## shellexec.ssh
 
 | Field | Kind | Required | Live | Secret |
