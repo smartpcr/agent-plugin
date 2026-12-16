@@ -151,13 +151,13 @@ func TestRecordMatchesDelayedRedirectExtraInfoToItsHop(t *testing.T) {
 
 func TestRecordKeepsTypeProtocolAndStreamMessages(t *testing.T) {
 	b := newBrowser()
-	b.record(&network.EventRequestWillBeSent{RequestID: "1", Type: network.ResourceTypeEventSource, Request: &network.Request{Method: "GET", URL: "http://x/live"}})
+	b.record(&network.EventRequestWillBeSent{RequestID: "1", LoaderID: "L1", Type: network.ResourceTypeEventSource, Request: &network.Request{Method: "GET", URL: "http://x/live"}})
 	b.record(&network.EventResponseReceived{RequestID: "1", Response: &network.Response{Status: 200, Protocol: "h2", MimeType: "text/event-stream"}})
 	b.record(&network.EventEventSourceMessageReceived{RequestID: "1", EventName: "session", EventID: "s1:4"})
 	b.record(&network.EventEventSourceMessageReceived{RequestID: "9", EventName: "message"})
 
 	ev := b.Evidence()
-	want := Request{Method: "GET", URL: "http://x/live", Status: 200, Type: "EventSource", Protocol: "h2", MIME: "text/event-stream"}
+	want := Request{Method: "GET", URL: "http://x/live", Status: 200, Type: "EventSource", Protocol: "h2", MIME: "text/event-stream", Loader: "L1"}
 	if len(ev.Requests) != 1 || ev.Requests[0] != want {
 		t.Errorf("requests = %+v, want [%+v]", ev.Requests, want)
 	}
