@@ -1270,7 +1270,9 @@ GOWORK=off go -C tools/harness-gate run . changed-coverage --root ../.. [--base 
 
 A fast check for a branch, like `--through`: it is never a gate and never a full
 gate pass. It is not in the gate list, and nothing under `lanes/` runs it (P-79 (B)
-6). Forge's build gate runs it after `--through staticcheck` (`changedcov.go`).
+6). It is meant to run in Forge's build gate after `--through staticcheck`, once the
+operator adds it there after Stage 3.14 merges (P-79 (B)); nothing in this repository
+wires it in. The default `--limit` below is sized for that (`changedcov.go`).
 
 Flags: `--root`, the repository root (default `../..`); `--base`, the ref whose
 merge base with `HEAD` the branch is compared with (default `origin/main`);
@@ -1343,9 +1345,10 @@ the command fail.
 at 85% or more; a `changed-coverage: FAILED:` line then lists each such failure,
 naming the package. 0 otherwise. 2 on a usage or setup error.
 
-**The default limit (P-79 (B) 5).** Forge's build gate runs
+**The default limit (P-79 (B) 5).** Once the operator adds this command (P-79 (B)),
+Forge's build gate will run
 `GOWORK=off go -C tools/harness-gate run . --root ../.. --through staticcheck` and
-then this command, so both share the build gate's time limit `L`. `L` is 40 minutes:
+then this command, so both will share the build gate's time limit `L`. `L` is 40 minutes:
 answer (A) to Open Question `forge-build-gate-limit` (2026-12-15). `T_s`, the time
 of the `--through staticcheck` command, is taken as P-86 (1) says: the largest time
 in Forge's own build-gate logs of Stage 3.14's iterations 1 to N in which that
