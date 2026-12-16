@@ -1637,9 +1637,10 @@ at most 10 s and held for one read-modify-write only, never across a lane.
   ticket's window starts at that moment; a ticket also lapses 1440 minutes after
   its first stamp. Lapses are applied in the order they fell due, by whichever
   process next holds the queue lock: a try applies them all; a release or a
-  yield removes the tickets aged by then without writing `state` beyond its own
-  release or yield line, and leaves to the next try a lapse that would move a
-  released window's start.
+  yield, which writes no `state` beyond its own release or yield line, removes
+  every ticket that lapsed by its age at any point of that order (also behind a
+  kept turn that has ended), and leaves to the next try a head whose window
+  ended unclaimed, since that lapse moves a released window's start.
 - The release writes `released <n+1> <stamp>` only while `state` still says
   `held` at the generation the holder wrote, then closes the lane lock, then lets
   the queue lock go. A queue lock busy for 10 s at the release logs

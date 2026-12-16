@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -784,14 +785,15 @@ func TestLaneQueueLapsesAgedTicketsAtARelease(t *testing.T) {
 }
 
 // TestLaneQueueYieldLapsesOnlyWhatKeepsState (P-90 (C1), (C8)): a yield
-// removes the tickets aged by now under its own and another ticket's kept
-// turn, leaving another's state byte-identical, and leaves a released
-// timeline whose window ended, tickets and all, to the next try.
+// removes every ticket lapsed by its age, under its own kept turn, another
+// ticket's running or ended kept turn and a held lane, leaving another's state
+// byte-identical and the timeline the next try replays unchanged; a head whose
+// window ended unclaimed is left to the next try, which re-anchors state.
 func TestLaneQueueYieldLapsesOnlyWhatKeepsState(t *testing.T) {
 	t.Parallel()
 	now := time.Now()
 	aged := now.Add(-laneTicketLife - time.Minute)
-	A, B, X := "aaaaaaa-win", "bbbbbbb-win", "eeeeeee-wsl"
+	A, B, C, X := "aaaaaaa-win", "bbbbbbb-win", "ccccccc-wsl", "eeeeeee-wsl"
 	for _, c := range []struct {
 		name        string
 		state       laneQueueState
@@ -803,10 +805,14 @@ func TestLaneQueueYieldLapsesOnlyWhatKeepsState(t *testing.T) {
 		{"another's kept turn", laneQueueState{kind: "released", gen: 4, stamp: now, next: B}, map[string]time.Time{X: aged, B: now}, false, []string{B}},
 		{"held", laneQueueState{kind: "held", gen: 4, sha7: "bbbbbbb", lane: "win", pid: 1}, map[string]time.Time{X: aged, B: now}, false, []string{B}},
 		{"a window that ended", laneQueueState{kind: "released", gen: 4, stamp: now.Add(-2 * laneQueueWindow)}, map[string]time.Time{X: aged.Add(-laneQueueWindow), B: now}, false, []string{B, X}},
+		// B's kept turn ended two minutes ago; X was 1440 minutes old a minute
+		// before that, and C's window has run since B's ended.
+		{"another's kept turn that ended", laneQueueState{kind: "released", gen: 4, stamp: now.Add(-laneQueueWindow - 2*time.Minute), next: B}, map[string]time.Time{X: now.Add(-laneTicketLife - 3*time.Minute), C: now}, false, []string{C}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			dir := writeLaneQueue(t, c.state, c.firsts)
+			control := writeLaneQueue(t, c.state, c.firsts)
 			before, err := os.ReadFile(filepath.Join(dir, laneQueueStateName))
 			if err != nil {
 				t.Fatal(err)
@@ -822,13 +828,29 @@ func TestLaneQueueYieldLapsesOnlyWhatKeepsState(t *testing.T) {
 				t.Errorf("state %q -> %q: written %v, want %v", before, after, written, c.wantWritten)
 			}
 			var left []string
-			for _, name := range []string{B, X} {
+			for _, name := range slices.Sorted(maps.Keys(c.firsts)) {
 				if exists(filepath.Join(dir, name+laneTicketSuffix)) {
 					left = append(left, name)
 				}
 			}
 			if !slices.Equal(left, c.wantLeft) {
 				t.Errorf("tickets left %v, want %v", left, c.wantLeft)
+			}
+			if c.wantWritten {
+				return
+			}
+			at := time.Now()
+			replay := func(dir string) laneLapses {
+				q, err := openLaneQueue(dir)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer q.close()
+				return q.lapses(at)
+			}
+			got, want := replay(dir), replay(control)
+			if got.turn != want.turn || !got.until.Equal(want.until) || !got.anchor.Equal(want.anchor) || !slices.Equal(got.ended, want.ended) {
+				t.Errorf("after the yield the next try replays %+v, want %+v as without it", got, want)
 			}
 		})
 	}
