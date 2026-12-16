@@ -169,6 +169,7 @@ func serve(words []string) int {
 		n, _ := strconv.ParseInt(v, 10, 64)
 		out = &cutoff{w: os.Stdout, left: n}
 	}
+	out = &gated{w: out}
 	if err := helper.Serve(context.Background(), helper.Pipe(os.Stdin, out), o); err != nil {
 		fmt.Fprintln(os.Stderr, "fake ssh: helper:", err)
 		return 1
@@ -200,6 +201,21 @@ func (c *cutoff) Write(b []byte) (int, error) {
 
 func (c *cutoff) Close() error { return c.w.Close() }
 
+// serving is held around each write to the client; dropOn takes it for good.
+var serving sync.Mutex
+
+// gated writes to the client only while serving is free, so a dropped
+// connection answers nothing more.
+type gated struct{ w io.WriteCloser }
+
+func (g *gated) Write(b []byte) (int, error) {
+	serving.Lock()
+	defer serving.Unlock()
+	return g.w.Write(b)
+}
+
+func (g *gated) Close() error { return g.w.Close() }
+
 // dropOn ends the process as a dropped connection once it removed the file
 // path; only one fake wins the removal, so the redial is served.
 func dropOn(path string) {
@@ -207,6 +223,8 @@ func dropOn(path string) {
 	defer tick.Stop()
 	for range tick.C {
 		if os.Remove(path) == nil {
+			// Never released: nothing is answered once the cut is recorded.
+			serving.Lock()
 			record("cut")
 			record("exit")
 			os.Exit(255)
