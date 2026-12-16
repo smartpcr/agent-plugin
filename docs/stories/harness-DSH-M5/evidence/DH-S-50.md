@@ -122,7 +122,8 @@ than 1200 s. Iteration 21 added one more guard, rank 26 `TestS17InputsValueShape
 Forge's P-52 run on the iteration 20 head had passed, root `ok` 821.290 s. Iteration 21 guarded the test because
 iteration 20 had wrongly listed it as not eligible, which corrected the selection of ranks 12 to 30 (see "Guarding
 decision").
-Commands 4a and 4b use all 39 names of the two tables.
+On X = `ec9b36ea`, commands 4a and 4b used the 39 names guarded through iteration 21. Iteration 25 guarded ten
+more (the last rows of the second table), so on the next scenario commit X' they use all 49 names of the two tables.
 
 | Test | File | Guarded by |
 | --- | --- | --- |
@@ -150,6 +151,20 @@ Commands 4a and 4b use all 39 names of the two tables.
 | `TestStaticcheckGateNamesTheCheck` | `linters_test.go` | Stage 3.9 (iteration 20) |
 | `TestToolPinsResolveOffline` | `modules_gate_test.go` | Stage 3.9 (iteration 20) |
 | `TestS17InputsValueShapes` | `s17shapes_test.go` | Stage 3.9 (iteration 21) |
+| `TestChangedCoverageHoldsADebtPin` | `changedcov_test.go` | Stage 3.9 (iteration 25) |
+| `TestChangedCoveragePartialAndCompleteFigures` | `changedcov_test.go` | Stage 3.9 (iteration 25) |
+| `TestChangedCoverageCountsOtherTestBinaries` | `changedcov_test.go` | Stage 3.9 (iteration 25) |
+| `TestChangedCoverageFailsAPackageUnderItsFloor` | `changedcov_test.go` | Stage 3.9 (iteration 25) |
+| `TestChangedCoverageTakesPathsRelativeToARootBelowTheTopLevel` | `changedcov_test.go` | Stage 3.9 (iteration 25) |
+| `TestChangedCoverageEndsARunningBinaryAtTheLimit` | `changedcov_test.go` | Stage 3.9 (iteration 25) |
+| `TestChangedCoverageMeasuresBothSidesOfAMove` | `changedcov_test.go` | Stage 3.9 (iteration 25) |
+| `TestChangedCoverageBoundsDiscoveryWithAHeldPipe` | `changedcov_test.go` | Stage 3.9 (iteration 25) |
+| `TestChangedCoverageRunsNothingWithoutAChange` | `changedcov_test.go` | Stage 3.9 (iteration 25) |
+| `TestChangedCoverageAgreesWithTheCoverageGate` | `changedcov_test.go` | Stage 3.9 (iteration 25) |
+
+The iteration 25 rows are the tests #758 (`f206fa31`) added to the root package; see "Iteration 25: the tests of
+#758" under *Scenario results*. They bring this stage's guards to 34 and the guarded names to 49. Commands 4a and 4b
+on the next scenario commit X' use all 49 names.
 
 ### Results
 
@@ -1008,8 +1023,9 @@ packages outside this stage's diff (`git diff --name-only f911eb56 8f5b58ff -- s
   - `budget`: `--- FAIL: TestBudgetStoreAppend (7.50s)`, `budget_test.go:129: append p95 = 10.475123ms, over its
     budget of 10ms`.
 - Neither record meets P-45 (2) (a), because each failed `coverage` and `budget` besides or instead of `test`, and
-  P-33 (4) gives a non-`test` gate failure no same-commit rerun. So the Lanes step stays open until the plan says how
-  these records are judged (plan gap of iteration 24).
+  P-33 (4) gives a non-`test` gate failure no same-commit rerun. Iteration 24 reported this as a plan gap. Revision
+  #769 settled it with P-92: the records of Z are superseded, neither accepted nor rerun, and count toward no attempt
+  on E. This stage removes the stale `soffice` entry (P-92 (2)) and runs both lanes again on E (P-92 (3) to (5)).
 
 Between Z and the records commit lie only clean Forge merges of `main` (P-57): author `Forge <forge-merger@local>`,
 parent 2 on `origin/main`, and `git rev-parse <merge>^{tree}` equal to `git merge-tree --write-tree <parent 1>
@@ -1022,6 +1038,51 @@ parent 2 on `origin/main`, and `git rev-parse <merge>^{tree}` equal to `git merg
 
 #758 changes `tools/harness-gate/gates.go`, but not `selfTimeout`, which stays `110 * time.Minute` (`gates.go:267`).
 
+#### Iteration 25: the tests of #758
+
+- Forge's P-52 run on the iteration 24 head `9704e694` failed: `panic: test timed out after 30m0s`,
+  `FAIL	github.com/smartpcr/agent-plugin/tools/harness-gate	1802.901s` (Forge's test gate, 1808.09 s). Its tree under
+  `tools/` and `src/` equals X's except for #758 (`f206fa31`), which merge `517bb7dd` brought in. #758 adds
+  `tools/harness-gate/changedcov_test.go` to the root package. None of its tests calls `t.Parallel`. Each builds or
+  runs the `go` test binaries of a scratch module (`newChgRepo`), or runs a fake `go` there, so each is eligible under
+  P-41 (3).
+- Listing of those tests on this machine at `16336ebe`: go1.27.5, `DSH_GATE_SELF` unset, before the guards,
+  `GOWORK=off go -C tools/harness-gate test -count=1 -json -timeout 20m -run '^(TestChangedCoverage|TestSleeps)' .`
+  (`E:\work\lanes\s39-16336eb-changedcov.json`; `TestSleeps` is only the fixture's inner test name). This is the
+  agent's worktree, not a lane run under the lock, so it ranks the tests and is not a scenario run:
+
+  | Test | Seconds | Guarded |
+  | --- | --- | --- |
+  | `TestChangedCoverageAgreesWithTheCoverageGate` | over 459 (see below) | Stage 3.9 (iteration 25) |
+  | `TestChangedCoverageHoldsADebtPin` | 268.58 | Stage 3.9 (iteration 25) |
+  | `TestChangedCoveragePartialAndCompleteFigures` | 172.65 | Stage 3.9 (iteration 25) |
+  | `TestChangedCoverageCountsOtherTestBinaries` | 107.97 | Stage 3.9 (iteration 25) |
+  | `TestChangedCoverageFailsAPackageUnderItsFloor` | 52.42 | Stage 3.9 (iteration 25) |
+  | `TestChangedCoverageTakesPathsRelativeToARootBelowTheTopLevel` | 42.09 | Stage 3.9 (iteration 25) |
+  | `TestChangedCoverageEndsARunningBinaryAtTheLimit` | 40.21 | Stage 3.9 (iteration 25) |
+  | `TestChangedCoverageMeasuresBothSidesOfAMove` | 30.08 | Stage 3.9 (iteration 25) |
+  | `TestChangedCoverageBoundsDiscoveryWithAHeldPipe` | 14.14 | Stage 3.9 (iteration 25) |
+  | `TestChangedCoverageRunsNothingWithoutAChange` | 8.94 | Stage 3.9 (iteration 25) |
+  | `TestChangedCoverageLeavesAPackageUnjudgedAtTheLimit` | 3.37 | no |
+  | `TestChangedCoverageStopsDuringDiscovery` | 0.92 | no |
+
+- The listing ended at its own `-timeout 20m` (`panic: test timed out after 20m0s`, exit 1) while
+  `TestChangedCoverageAgreesWithTheCoverageGate` was still running, 7m39s in, in subtest `/n`, inside
+  `mergeCoverData`. That is the listing's deadline, not a failed assertion, and the test is the slowest of the twelve.
+- The other nine guarded tests take 737.08 s, run one after another, against the 388.136 s that P-52's root
+  package took on X. P-41 (3) applies: every unguarded eligible test left in listing B took at most 21.73 s there
+  (rank 35), so these come first, longest first. The guards stop above 8 s. The two tests left unguarded take 4.29 s
+  together.
+- `requireSelfGate(t)` is the first line of each of the ten, and nothing else changed:
+  `git diff --stat -- tools` is 1 file, 10 insertions.
+- With `DSH_GATE_SELF` unset, `go test -count=1 -v -run '^(<the ten>)$' .` printed ten `--- SKIP` lines naming
+  `DSH_GATE_SELF` and `ok` in 2.316 s (`E:\work\lanes\s39-guard10-unset.log`). With the guards off, nine of the ten passed in the listing above, which is how they run under the variable. The cut
+  `TestChangedCoverageAgreesWithTheCoverageGate` is checked by command 4b on X'.
+- **The runs on X no longer stand.** This commit changes `tools/`, so P-92 (3) voids the measurements on X
+  `ec9b36ea` and Z `8f5b58ff`. All three scenario runs are taken again on one new X', at or after this commit, holding
+  `3c1706b6`, with the 49 names. Their results are recorded on X' as the record step says, and E is searched again from
+  Z_X'. The records of Z stay superseded (P-92 (1)).
+
 #### Scenario results
 
 | Scenario | Command | Threshold | Result |
@@ -1029,8 +1090,12 @@ parent 2 on `origin/main`, and `git rev-parse <merge>^{tree}` equal to `git merg
 | Plain go test fits the per-iteration limit | 2 (P-52), unset | exit 0, root `ok` at most 1200 s | pass on X = `ec9b36ea` (run D, 2026-12-16): exit 0, root `ok` 388.136 s (wall 413 s), every package `ok`; X holds `3c1706b6` (P-70) and all 24 Stage 3.9 guards |
 | Guarded tests run under the self gate | 4a and 4b with `-timeout 110m` (`selfTimeout`, P-63), the 39 names above | 4b: 39 `--- PASS`, no `--- SKIP`, no `panic: test timed out`, `ok` at most 6600 s; 4a: 39 `--- SKIP` naming `DSH_GATE_SELF` | pass on X = `ec9b36ea` (run D): 4b `ok` 2671.193 s, at most 6600 s, 39 `--- PASS`, no `--- SKIP`, no `--- FAIL`, no `panic: test timed out`; 4a `ok` 0.258 s, 39 `--- SKIP` naming `DSH_GATE_SELF`; `-timeout 110m`, `selfTimeout` 110 minutes |
 | The self gate fits its own bound | 3 with `-timeout 110m` read from `gates.go` | exit 0, no `panic: test timed out`, root `ok` at most 4400 s | pass on X = `ec9b36ea` (run D): exit 0, no `panic: test timed out`, root `ok` 1288.209 s, at most 4400 s; `selfTimeout` 110 minutes, at least Stage 1.4's 110 (P-41 (7)) |
-| Lanes (P-1, P-38) | `win.ps1` and `wsl.sh` on the final evidence commit, each under `lanerun --lock --wait 0s` | records byte for byte under `docs/stories/harness-DSH-M1/evidence/runs/` in a commit that adds nothing else | ran once each on Z = `8f5b58ff`, records committed byte for byte in `d898cc93` (adds nothing else; only P-57 merges between): Windows `exit: 1` (`coverage`, `budget`), WSL `exit: 1` (`test`, `coverage`, `budget`), rehearsal `exit: 0`; `self` passed on both; failures all outside the diff; open (plan gap) |
+| Lanes (P-1, P-38) | `win.ps1` and `wsl.sh` on the final evidence commit, each under `lanerun --lock --wait 0s` | records byte for byte under `docs/stories/harness-DSH-M1/evidence/runs/` in a commit that adds nothing else | ran once each on Z = `8f5b58ff`, records committed byte for byte in `d898cc93` (adds nothing else; only P-57 merges between): Windows `exit: 1` (`coverage`, `budget`), WSL `exit: 1` (`test`, `coverage`, `budget`), rehearsal `exit: 0`; `self` passed on both; failures all outside the diff; superseded by P-92 (1), neither accepted nor rerun, and listed in the PR description's *Superseded runs (P-92)* block; the lanes run again on E (P-92 (3), (4)) |
 | Scenario runs stand on the final evidence commit | `git rev-list --first-parent X..Z`, each commit checked (P-65) | all three results name the same X and pass; every commit is case (i) or (ii); the PR description lists each with its case | X = `ec9b36ea` for all three results; `X..Z` is `24c932c0` (case (ii)) and Z = `8f5b58ff` (case (i)); the PR description lists both with their case; Z's lane records are committed in `d898cc93` |
+
+The three results above are on X `ec9b36ea`. Iteration 25's guards (see "Iteration 25: the tests of #758") change
+`tools/`, so they no longer stand for any E (P-92 (3)). Each row is taken again on one new X' with the 49 names. Until
+then, every scenario of this stage is open.
 
 A failure in code this stage does not touch, recorded and not investigated (open question):
 
