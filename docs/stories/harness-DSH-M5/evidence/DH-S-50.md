@@ -1123,8 +1123,12 @@ parent 2 on `origin/main`, and `git rev-parse <merge>^{tree}` equal to `git merg
   `TestGateRunsChildrenOnTheFloor` (18 s in). The only failing test before it was
   `TestLanediagKeepsAnOrderDependentDeadlockOwn` (149.64 s, `lanediag_test.go:1148: seed 1: class file:`; see below).
 - The root package's tests did not change between that run and Forge's passing run on iteration 26's commit `747759b4`
-  (`.forge/logs/test-retry-26-639330314593614619.log`, root `ok` 413.391 s): `git diff --stat 747759b4 e91ef51a --
-  tools/ src/` is `tools/harness-gate/coverage.go | 1 -`, the deleted CoverageDebt entry. Every package of the module
+  (`.forge/logs/test-retry-26-639330314593614619.log`, root `ok` 413.391 s). `git diff --stat 747759b4 e91ef51a --
+  tools/ src/` lists three files (1977 insertions, 1 deletion): `tools/harness-gate/coverage.go | 1 -`, the deleted
+  CoverageDebt entry, and the two changed-package-coverage E2E files that `main` added under
+  `tools/harness-gate/test/e2e/harness-DSH-M5/` (a `.feature` file and its `_test.go`), which are in a package of their
+  own, not the root package. Restricted to the root directory, `git diff --name-only 747759b4 e91ef51a --
+  'tools/harness-gate/*_test.go'` lists no file there, so no root-package test changed. Every package of the module
   slowed in the same run, including those with no change since iteration 26:
 
   | Package | Iteration 26 retry (s) | Iteration 28 (s) | Ratio |
@@ -1140,9 +1144,10 @@ parent 2 on `origin/main`, and `git rev-parse <merge>^{tree}` equal to `git merg
   | `acceptance` | 28.507 | 48.025 | 1.68 |
   | `inputs` | 29.572 | 47.584 | 1.61 |
 
-  The run's slowdown is the machine's load, not a slower set of tests. Forge runs its gates at below-normal
-  priority beside other stages' lanes; a Stage 5.11 Windows lane (`lanerun` pid 44144, lock acquired 12:55Z) held the
-  lane lock for the whole of that run.
+  The slowdown was observed in every package, changed or not. That points to the machine's load rather than a slower
+  set of root tests, but it is an observation, not a proven cause. Forge runs its gates at below-normal priority
+  beside other stages' lanes; a Stage 5.11 Windows lane (`lanerun` pid 44144, lock acquired 12:55Z) held the lane lock
+  for the whole of that run.
 - P-41 (3) guards the next slowest tests only when P-52 on the lane machine takes more than 20 minutes for the root
   package, and scenario 1 takes that measurement in a fresh clean worktree of the scenario commit. This run is not
   that measurement (P-65): it ran in the agent's worktree under the load above. So this iteration adds no guard and
@@ -1168,9 +1173,54 @@ The merge changes only `docs/stories/harness-DSH-M5/implementation-plan.md` agai
 | `lanerun` log | `E:\work\lanes\lanerun-s39-50cf7e7-20261216T1655Z.txt`: `lanerun: acquired after 0.1 s`, `hold 3h55m0s` |
 | Command | `pwsh -NoProfile -NonInteractive -File E:\work\lanes\s39-50cf7e7-scenarios.ps1` (pid 54392); its stamps are in `E:\work\lanes\s39-50cf7e7-scenarios.out`, and each command's output is in `s39-50cf7e7-{forge,guarded-unset,guarded-self,self}.log` |
 | Started after | the previous holder, `lanerun` pid 44144 (Stage 5.11's Windows lane, hold 240m), had exited; no refusal |
-| Result | in progress; it is recorded in a later commit that changes only this file |
+| Result | ended: `lanerun: exit 0` and `sha256: b5c955fc956f1e5d4e40af1d41f6555895380005ddf4cc1d1cb47fb73f17de08` in its log. `lanerun`'s exit 0 only says the scenario script ran to its end; each scenario's result is read from its own log below |
 
-Their results are recorded in a later commit that changes only this file.
+#### Iteration 30: the results on X', and the lanediag plan gap
+
+The scenario stamps `E:\work\lanes\s39-50cf7e7-scenarios.out` end with `S39 SCENARIOS DONE`. They record commit
+`50cf7e7a794aaabfbc5e2841d1360fb361e4329f`, `go version go1.27.5 windows/amd64`, `selfTimeout from gates.go: 110m;
+guarded names: 47`, and `worktree dirty lines before: 0` and `after: 0`. Each figure below was read from its own log:
+
+| Run on X' | Stamp (`scenarios.out`) | Log | Result against its threshold |
+| --- | --- | --- | --- |
+| Command 2 (P-52), unset | `end forge exit=1 wall=946s` | `s39-50cf7e7-forge.log` | **fail**: `--- FAIL: TestLanediagKeepsAnOrderDependentDeadlockOwn (124.24s)`, `lanediag_test.go:1148: seed 1: class file:` ... `run not-load-interrupted`, want `class github.com/smartpcr/agent-plugin/src/m/p load` and `run load-interrupted`; root `FAIL github.com/smartpcr/agent-plugin/tools/harness-gate 922.293s` (under 1200 s, no timeout); the other 11 packages `ok`. Exit 1, so the threshold (exit 0, root `ok`) is not met |
+| 4a, `DSH_GATE_SELF` unset, 47 names | `end guarded-unset exit=0 wall=6s` | `s39-50cf7e7-guarded-unset.log` | pass: 47 `--- SKIP` naming `DSH_GATE_SELF`, no `--- PASS`, no `--- FAIL`; `ok` 0.092 s |
+| 4b, `DSH_GATE_SELF=1`, 47 names, `-timeout 110m` | `end guarded-self exit=0 wall=5016s` | `s39-50cf7e7-guarded-self.log` | pass: 47 `--- PASS`, no `--- SKIP`, no `--- FAIL`, no `panic:`; `ok` 4976.415 s, at most 6600 s |
+| Command 3 (self gate), `-timeout 110m` | `end self exit=0 wall=3160s` | `s39-50cf7e7-self.log` | pass: exit 0, no `--- FAIL`, no `panic:`; root `ok` 3156.777 s, at most 4400 s |
+
+**X' does not qualify.** All three scenarios must pass on the same X (P-92 (3), P-65), and command 2 exited 1. Its
+only failing test is `TestLanediagKeepsAnOrderDependentDeadlockOwn`, in `lanediag_test.go`, which is outside this
+stage's diff. `git diff --shortstat 747759b4 HEAD -- tools/harness-gate/lanediag_test.go tools/harness-gate/lanediag.go
+tools/harness-gate/testdata/lanediag` is empty. The stage diff against `main` (`git diff --stat $(git merge-base
+origin/main HEAD) HEAD -- tools/ src/`) is the 24 first-line guards in ten root test files, plus (m)'s one deleted
+line in `coverage.go`.
+
+**Forge on iteration 29's commit `f11279e1`.** Both of Forge's P-52 runs failed the same test and only that test,
+with the same `seed 1: class file:` ... `run not-load-interrupted` output:
+
+| Forge log | Test time | Root package line |
+| --- | --- | --- |
+| `.forge/logs/test-29-639330464614094327.log` | 64.31 s | `FAIL` 612.615 s |
+| `.forge/logs/test-retry-29-639330477503799312.log` (Forge's normal retry) | 56.24 s | `FAIL` 350.799 s |
+
+Neither run timed out. `f11279e1` changes only this file against X' `50cf7e7a` (`git diff --stat 50cf7e7a f11279e1
+-- tools/ src/` is empty), and the current head `c7fd2211`, Forge's merge of `main` `d612661c`, changes only
+`implementation-plan.md` against `f11279e1`.
+
+**What follows (P-93 (3)).** P-93 (3) settles a red Forge gate that recurs after Forge's normal retry in code outside
+the stage's permitted edits: report the failing SHA, command, output and file diff as a plan gap, without extending
+the timeout, changing the tests or making an empty retry commit. This failure meets that rule: it recurred on
+`e91ef51a` (iteration 28), on `f11279e1` (iteration 29, run and retry) and in command 2 on X'. So this iteration:
+
+- reports it as a plan gap in the iteration summary and the PR description, with the SHAs, the command, the output and
+  the empty file diff above;
+- does not guard, edit or investigate the test, and changes no timeout;
+- starts no new X'' runs. Command 2 on any X'' runs the same unchanged test, and P-93 (3) asks for the gap, not
+  another try;
+- starts no lane, because no E exists: E needs a Z_X whose three results pass (P-92 (3)).
+
+P-93 (1)'s check on (m) was run this iteration (see the PR description's *Main repairs (P-92)* block): exit 0, six
+`--- PASS`, root `ok` 1.748 s.
 
 #### Scenario results
 
@@ -1184,8 +1234,9 @@ Their results are recorded in a later commit that changes only this file.
 
 The three results above are on X `ec9b36ea`. Iteration 25's guards (see "Iteration 25: the tests of #758") change
 `tools/`, so they no longer stand for any E (P-92 (3)). Each row is taken again on one new X' with the 47 names: X' is
-`50cf7e7a` (see "Iteration 29"), and its runs are in progress. Until their results are recorded, every scenario of
-this stage is open.
+`50cf7e7a` (see "Iteration 29"). Its runs ended and are recorded under "Iteration 30": 4a, 4b and command 3 pass, and
+command 2 fails, only on `TestLanediagKeepsAnOrderDependentDeadlockOwn`. So X' does not qualify. Every scenario of
+this stage stays open until the plan gap reported there is settled.
 
 A failure in code this stage does not touch, recorded and not investigated (open question):
 
@@ -1212,9 +1263,12 @@ A failure in code this stage does not touch, recorded and not investigated (open
   TestLanediagKeepsAnOrderDependentDeadlockOwn (149.64s)`, `lanediag_test.go:1148: seed 1: class file:`, run
   `not-load-interrupted` where it wants `load-interrupted` (`.forge/logs/test-28-639330342053974698.log`; the root
   package then timed out, see "Iteration 29").
+- It failed again in command 2 on X' `50cf7e7a` (124.24 s, root `FAIL` 922.293 s) and in both of Forge's P-52 runs on
+  iteration 29's `f11279e1` (64.31 s with root `FAIL` 612.615 s, and 56.24 s with root `FAIL` 350.799 s), each time at
+  `lanediag_test.go:1148` with `run not-load-interrupted`. That makes a P-93 (3) plan gap (see "Iteration 30").
 - `lanediag_test.go` is outside this stage's diff. Scenario 1 needs command 2 to exit 0 on the scenario commit X. In
   run D on X = `ec9b36ea`, command 2 exited 0 with root `ok` and no `--- FAIL` line, so this test passed and
-  scenario 1 holds. The test is still a flake that fails in some Forge runs. It stays unguarded and uninvestigated,
-  and it remains an open question.
+  scenario 1 held on that X. Run D is superseded (P-92 (3)), and on X' command 2 failed on this test. It stays
+  unguarded and uninvestigated, and it is reported as a P-93 (3) plan gap.
 
 ## ClosureRecord
