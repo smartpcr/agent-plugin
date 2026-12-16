@@ -134,8 +134,8 @@ func TestEntraTurn(t *testing.T) {
 	t.Setenv("AZURE_AUTHORITY_HOST", cc.EntraURL()+"/")
 	identityEnv(t, true)
 	az := newFakeAzure(t)
-	chain := cc.Chain(t, "llm.azure-entra", []string{cc.EntraURL()}, cc.EntraURL())
-	r := route(t, azureentra.Config{Endpoint: az.srv.URL, Dir: t.TempDir(), Chain: chain.Creds}, http.DefaultTransport)
+	chain := cc.Chain(t, "llm.azure-entra", []string{cc.EntraURL(), az.srv.URL}, cc.EntraURL())
+	r := route(t, azureentra.Config{Endpoint: az.srv.URL, Dir: t.TempDir(), Chain: chain.Creds}, chain.Model(t, "llm.azure-entra", az.srv.URL))
 	req := request(t)
 	for range 2 {
 		if text, err := run(t, r, req); err != nil || text != "ok" {
@@ -147,12 +147,20 @@ func TestEntraTurn(t *testing.T) {
 	if len(issued) != 1 || cc.Requests(cloudcred.Entra) != 1 {
 		t.Fatalf("Entra issued %d tokens on %d requests; want 1", len(issued), cc.Requests(cloudcred.Entra))
 	}
+	model := 0
 	for _, o := range chain.Observed() {
-		if o != cc.EntraURL() {
-			t.Errorf("egress observed a request to %s, want only %s", o, cc.EntraURL())
+		switch o {
+		case az.srv.URL:
+			model++
+		case cc.EntraURL():
+		default:
+			t.Errorf("egress observed a request to %s, want only %s and %s", o, cc.EntraURL(), az.srv.URL)
 		}
 	}
-	if len(chain.Observed()) < cc.Requests(cloudcred.Entra) {
+	if model != len(paths) || len(paths) != 2 {
+		t.Errorf("egress observed %d model requests, the deployment received %d; want both turns' 2", model, len(paths))
+	}
+	if len(chain.Observed())-model < cc.Requests(cloudcred.Entra) {
 		t.Errorf("egress observed %q, fewer than the authority's %d token requests", chain.Observed(), cc.Requests(cloudcred.Entra))
 	}
 	if h := chain.Handed("llm.azure-entra"); len(h) != 1 || h[0].Kind != "model-request" || h[0].Destination != cc.EntraURL() {
@@ -219,7 +227,7 @@ func TestCredentialOutsideEgressRefused(t *testing.T) {
 		c.cfg.Endpoint, c.cfg.Dir = "https://res.openai.azure.com", t.TempDir()
 		_, err := run(t, route(t, c.cfg, tr), request(t))
 		got := string(herr.Kind(err))
-		if f := (*vocab.Failure)(nil); errors.As(err, &f) {
+		if f := (*vocab.Failure)(nil); got == "" && errors.As(err, &f) {
 			got = string(f.Code)
 		}
 		if got != c.want {
@@ -228,6 +236,35 @@ func TestCredentialOutsideEgressRefused(t *testing.T) {
 	}
 	if tr.n.Load() != 0 || cc.Requests(cloudcred.Entra) != 0 || len(listed.Observed())+len(unlisted.Observed()) != 0 {
 		t.Fatalf("model %d, Entra %d, observed %q %q; want none", tr.n.Load(), cc.Requests(cloudcred.Entra), listed.Observed(), unlisted.Observed())
+	}
+}
+
+// A fresh token, in memory or shared, is not used once the gate stops listing
+// the authority: the route refuses as a cold cache does, before any request.
+func TestWarmCacheRefusedAfterWithdrawal(t *testing.T) {
+	cc := cloudcred.New(t, cloudcred.Options{})
+	t.Setenv("AZURE_AUTHORITY_HOST", cc.EntraURL()+"/")
+	identityEnv(t, true)
+	az := newFakeAzure(t)
+	dir := t.TempDir()
+	chain := cc.Chain(t, "llm.azure-entra", []string{cc.EntraURL()}, cc.EntraURL())
+	cfg := azureentra.Config{Endpoint: az.srv.URL, Dir: dir, Chain: chain.Creds}
+	warm := route(t, cfg, http.DefaultTransport)
+	req := request(t)
+	if text, err := run(t, warm, req); err != nil || text != "ok" {
+		t.Fatalf("turn = %q, %v; want ok", text, err)
+	}
+	// The authority leaves the list: the process's token and the shared one are
+	// both still fresh, and both are refused as a cold cache is.
+	chain.Gate.Configure(sharing.Config{Kinds: map[sharing.Kind]sharing.Setting{
+		sharing.ModelRequest: {Enabled: true, Endpoint: "https://model.invalid"}}})
+	for name, r := range map[string]llm.Route{"in-memory token": warm, "shared token": route(t, cfg, http.DefaultTransport)} {
+		if _, err := run(t, r, req); herr.Kind(err) != sharing.ReasonOriginNotAllowed {
+			t.Errorf("%s: err = %v; want %s", name, err, sharing.ReasonOriginNotAllowed)
+		}
+	}
+	if paths, _ := az.seen(); len(paths) != 1 || cc.Requests(cloudcred.Entra) != 1 {
+		t.Fatalf("deployment %d, Entra %d requests; want only the first turn's 1 and 1", len(paths), cc.Requests(cloudcred.Entra))
 	}
 }
 

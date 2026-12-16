@@ -136,7 +136,7 @@ func run(t *testing.T, r llm.Route, req session.Request) (string, vocab.Finish, 
 func TestSignedTurnWithChainCredentials(t *testing.T) {
 	srv := cloudcred.New(t, cloudcred.Options{Region: "eu-west-1", Reply: "signed ok"})
 	chain := fakeChain(t, srv, srv.URL())
-	text, fin, err := run(t, route(t, http.DefaultTransport, chain.Creds), request(t))
+	text, fin, err := run(t, route(t, chain.Model(t, "llm.bedrock", srv.URL()), chain.Creds), request(t))
 	if err != nil {
 		t.Fatalf("attempt: %v", err)
 	}
@@ -149,26 +149,83 @@ func TestSignedTurnWithChainCredentials(t *testing.T) {
 	if n := srv.Requests(cloudcred.STS); n != 1 {
 		t.Errorf("STS requests = %d, want 1", n)
 	}
-	if got := chain.Observed(); len(got) != 1 || got[0] != srv.URL() {
-		t.Errorf("egress observed %q, want the one STS request to %s", got, srv.URL())
+	// Every request cloudcred received (STS, then Bedrock) passed egress's Observe.
+	received := 0
+	for _, e := range []cloudcred.Endpoint{cloudcred.Container, cloudcred.STS, cloudcred.IMDS, cloudcred.Google, cloudcred.Entra, cloudcred.Bedrock} {
+		received += srv.Requests(e)
+	}
+	if got := chain.Observed(); len(got) != received || len(got) != 2 || got[0] != srv.URL() || got[1] != srv.URL() {
+		t.Errorf("egress observed %q, cloudcred received %d; want the STS and Bedrock requests to %s, each observed", got, received, srv.URL())
 	}
 	if h := chain.Handed("llm.bedrock"); len(h) != 1 || h[0].Kind != "model-request" || h[0].Destination != srv.URL() {
 		t.Errorf("Handed = %+v, want one model-request client to %s", h, srv.URL())
 	}
 }
 
+// turn is one attempt of r through the runtime with the caller's controls left
+// empty: the route's defaults fill them in, as for a headless turn.
+func turn(t *testing.T, r llm.Route, req session.Request) (string, vocab.Finish) {
+	t.Helper()
+	rt := llm.New()
+	if _, err := rt.Register("bedrock-test", r); err != nil {
+		t.Fatal(err)
+	}
+	p, err := rt.Prepare(context.Background(), r.ID, model, vocab.Controls{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var text strings.Builder
+	var fin vocab.Finish
+	for ch := range p.Stream(context.Background(), req, nil) {
+		switch c := ch.(type) {
+		case vocab.TextDelta:
+			text.WriteString(c.Text)
+		case vocab.Finish:
+			fin = c
+		}
+	}
+	return text.String(), fin
+}
+
+// A turn through the runtime with empty controls gets the route's positive
+// max_tokens and reaches the fake: the Messages body refuses a zero one.
+func TestRuntimeTurnWithEmptyControls(t *testing.T) {
+	r := route(t, http.DefaultTransport, nil)
+	if r.Defaults.MaxOutputTokens != bedrock.DefaultMaxTokens {
+		t.Fatalf("Defaults.MaxOutputTokens = %d, want %d", r.Defaults.MaxOutputTokens, bedrock.DefaultMaxTokens)
+	}
+	srv := cloudcred.New(t, cloudcred.Options{Region: "eu-west-1", Reply: "defaults ok"})
+	chain := fakeChain(t, srv, srv.URL())
+	text, fin := turn(t, route(t, chain.Model(t, "llm.bedrock", srv.URL()), chain.Creds), request(t))
+	if text != "defaults ok" || fin.Failure != nil || fin.Reason != vocab.FinishStop {
+		t.Fatalf("reply %q, finish %+v; want the scripted reply and a stop", text, fin)
+	}
+}
+
 // A Bedrock turn whose STS origin the gate does not list fails
 // sharing/origin-not-allowed and sends nothing: no STS, no model request
-// (P-60 (b)).
+// (P-60 (b)). Through the runtime the refusal stays a permanent failure naming
+// the gate's reason, so the retry policy abandons it instead of retrying it as
+// an llm/transport outage.
 func TestUnlistedSTSOriginRefusedBeforeIO(t *testing.T) {
 	srv := cloudcred.New(t, cloudcred.Options{Region: "eu-west-1"})
 	chain := fakeChain(t, srv)
-	_, _, err := run(t, route(t, http.DefaultTransport, chain.Creds), request(t))
+	tr := &trap{}
+	_, _, err := run(t, route(t, tr, chain.Creds), request(t))
 	if herr.Kind(err) != sharing.ReasonOriginNotAllowed {
 		t.Fatalf("attempt error = %v, want %s", err, sharing.ReasonOriginNotAllowed)
 	}
-	if n, b := srv.Requests(cloudcred.STS), srv.Requests(cloudcred.Bedrock); n != 0 || b != 0 || len(chain.Observed()) != 0 {
-		t.Fatalf("STS %d, Bedrock %d, observed %q; want none", n, b, chain.Observed())
+	r := route(t, tr, chain.Creds)
+	_, fin := turn(t, r, request(t))
+	f := fin.Failure
+	if f == nil || f.Code != vocab.CodeInvalidRequest || f.Class != vocab.Permanent || !strings.Contains(f.Message, string(sharing.ReasonOriginNotAllowed)) {
+		t.Fatalf("runtime finish failure = %+v, want a permanent %s naming %s", f, vocab.CodeInvalidRequest, sharing.ReasonOriginNotAllowed)
+	}
+	if _, why := r.Retry.Next(f, 1, 0, 0.5); why != llm.AbandonNotRetryable {
+		t.Fatalf("retry decision %q, want %q", why, llm.AbandonNotRetryable)
+	}
+	if n, b := srv.Requests(cloudcred.STS), srv.Requests(cloudcred.Bedrock); n != 0 || b != 0 || len(chain.Observed()) != 0 || tr.n.Load() != 0 {
+		t.Fatalf("STS %d, Bedrock %d, observed %q, trap %d; want none", n, b, chain.Observed(), tr.n.Load())
 	}
 }
 

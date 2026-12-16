@@ -321,6 +321,11 @@ func (a *adapter) read() shared {
 func (a *adapter) bearer(ctx context.Context) (string, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	// A credential origin the gate does not list fails here, before any request
+	// and before any cached token is used: warm and cold caches refuse alike.
+	if err := a.cfg.Chain.Ready(); err != nil {
+		return "", err
+	}
 	if a.token.fresh(time.Now()) {
 		return a.token.Token, nil
 	}
@@ -348,10 +353,6 @@ func (a *adapter) bearer(ctx context.Context) (string, error) {
 	if s := a.read(); s.fresh(time.Now()) {
 		a.token = s
 		return s.Token, nil
-	}
-	// A credential origin the gate does not list fails here, before any request.
-	if err := a.cfg.Chain.Ready(); err != nil {
-		return "", err
 	}
 	tok, err := cred.GetToken(wait, policy.TokenRequestOptions{Scopes: []string{Scope}})
 	if err != nil || tok.Token == "" {

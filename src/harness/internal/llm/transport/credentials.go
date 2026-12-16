@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/egress"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 )
@@ -88,18 +89,31 @@ func (c *Credentials) Origins() []string {
 
 // Ready holds a live permit and client for every origin, asking the gate for
 // each one not held, and returns the first refusal: an attempt that calls it
-// first fails with the gate's reason before any credential request.
+// first fails with the gate's reason before any credential request. The refusal
+// is a permanent llm/invalid-request failure whose message starts with the
+// gate's reason and which herr still reports under that reason, so the runtime
+// ends the turn on it and never retries it as a transport outage.
 func (c *Credentials) Ready() error {
 	if c == nil {
 		return nil
 	}
 	for _, org := range c.origins {
 		if _, err := c.client(org); err != nil {
-			return err
+			return &refusal{f: Fail(vocab.CodeInvalidRequest, "%v", err), cause: err}
 		}
 	}
 	return nil
 }
+
+// refusal is a consent refusal as the runtime's failure (errors.As finds f)
+// that keeps the gate's error, and its herr reason, as its cause.
+type refusal struct {
+	f     *vocab.Failure
+	cause error
+}
+
+func (r *refusal) Error() string   { return r.f.Error() }
+func (r *refusal) Unwrap() []error { return []error{r.f, r.cause} }
 
 // Client is the egress client of origin, one of the route's credential origins.
 func (c *Credentials) Client(origin string) (*http.Client, error) {

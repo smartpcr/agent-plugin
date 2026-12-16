@@ -60,6 +60,10 @@ const AnthropicVersion = "bedrock-2023-05-31"
 // shared config's services section are keyed by.
 const endpointID = "Bedrock Runtime"
 
+// DefaultMaxTokens is the route's max_tokens when neither the caller nor
+// Config.Defaults sets one: the Messages body requires a positive value.
+const DefaultMaxTokens = 8192
+
 // Config configures the Bedrock route.
 type Config struct {
 	// ID is the route id; empty is DefaultRouteID.
@@ -111,6 +115,9 @@ func Route(cfg Config) (llm.Route, error) {
 	}
 	if cfg.Now == nil {
 		cfg.Now = time.Now
+	}
+	if cfg.Defaults.MaxOutputTokens == 0 {
+		cfg.Defaults.MaxOutputTokens = DefaultMaxTokens
 	}
 	cfg.Endpoint = strings.TrimSuffix(cfg.Endpoint, "/")
 	return llm.Route{

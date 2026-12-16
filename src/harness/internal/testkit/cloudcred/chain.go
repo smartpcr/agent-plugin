@@ -91,3 +91,26 @@ func (c *Chain) Handed(label string) []egress.ClientInfo {
 	}
 	return out
 }
+
+// Model is a model-request client to origin, one of the listed origins, from
+// the same observed egress service under the gate's permit, handed under
+// label + " model": a test's model requests then pass the same Observe hook as
+// the chain's, so every request the server receives can be reconciled with it.
+func (c *Chain) Model(t testing.TB, label, origin string) http.RoundTripper {
+	t.Helper()
+	owner, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	p, err := c.Gate.PermitTo(owner, sharing.ModelRequest, origin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cl, err := c.Egress.Client(p.Kind(), p, egress.Options{Label: label + " model", Owner: owner})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return roundTrip(cl.Do)
+}
+
+type roundTrip func(*http.Request) (*http.Response, error)
+
+func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }

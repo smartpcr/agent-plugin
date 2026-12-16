@@ -53,6 +53,11 @@ const Scope = "https://www.googleapis.com/auth/cloud-platform"
 // place of the anthropic-version header.
 const AnthropicVersion = "vertex-2023-10-16"
 
+// DefaultMaxTokens is a Messages route's max_tokens when neither the caller nor
+// Config.Defaults sets one: the Messages body requires a positive value. A
+// Gemini route sets none; Gemini omits the field.
+const DefaultMaxTokens = 8192
+
 // Config configures the Vertex route.
 type Config struct {
 	// ID is the route id; empty is DefaultRouteID.
@@ -114,6 +119,9 @@ func Route(cfg Config) (llm.Route, error) {
 	}
 	if cfg.Endpoint == "" {
 		cfg.Endpoint = RegionalEndpoint(cfg.Location)
+	}
+	if cfg.Wire == llm.WireAnthropic && cfg.Defaults.MaxOutputTokens == 0 {
+		cfg.Defaults.MaxOutputTokens = DefaultMaxTokens
 	}
 	cfg.Endpoint = strings.TrimSuffix(cfg.Endpoint, "/")
 	return llm.Route{
