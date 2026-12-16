@@ -83,16 +83,25 @@ func ReadFloor(path string) (string, error) {
 // floor, and so must the floor's own go binary run from its GOROOT. Any other
 // version is a *FloorError naming both.
 func ResolveToolchain(ctx context.Context, gobin, dir string, environ []string, floor, source string) (Toolchain, error) {
+	return resolveToolchain(ctx, runCommand, gobin, dir, environ, floor, source)
+}
+
+// commandRunner runs name with args in dir and env and returns its combined output,
+// as runCommand does.
+type commandRunner = func(ctx context.Context, dir string, env []string, name string, args ...string) (string, error)
+
+// resolveToolchain is ResolveToolchain with its go commands run by run.
+func resolveToolchain(ctx context.Context, run commandRunner, gobin, dir string, environ []string, floor, source string) (Toolchain, error) {
 	tc := Toolchain{Floor: floor, Source: source}
 	env := setEnv(environ, "GOTOOLCHAIN="+tc.Name(), "GOWORK=off")
-	_, version, err := goVersion(ctx, gobin, dir, env)
+	_, version, err := goVersion(ctx, run, gobin, dir, env)
 	if err != nil {
 		return tc, err
 	}
 	if version != tc.Name() {
 		return tc, &FloorError{Floor: tc.Name(), Got: version, Source: source, Go: gobin}
 	}
-	out, err := runCommand(ctx, dir, env, gobin, "env", "GOROOT")
+	out, err := run(ctx, dir, env, gobin, "env", "GOROOT")
 	if err != nil {
 		return tc, fmt.Errorf("%s env GOROOT (GOTOOLCHAIN=%s): %w\n%s", gobin, tc.Name(), err, out)
 	}
@@ -101,7 +110,7 @@ func ResolveToolchain(ctx context.Context, gobin, dir string, environ []string, 
 	if runtime.GOOS == "windows" {
 		tc.Go += ".exe"
 	}
-	tc.Line, version, err = goVersion(ctx, tc.Go, dir, tc.Environ(environ))
+	tc.Line, version, err = goVersion(ctx, run, tc.Go, dir, tc.Environ(environ))
 	if err != nil {
 		return tc, err
 	}
@@ -123,9 +132,9 @@ func (t Toolchain) Environ(environ []string) []string {
 	return setEnv(environ, "GOTOOLCHAIN="+t.Name(), "GOROOT="+t.GOROOT, "PATH="+path)
 }
 
-// goVersion runs "gobin version" and returns its line and the version field.
-func goVersion(ctx context.Context, gobin, dir string, env []string) (line, version string, err error) {
-	out, err := runCommand(ctx, dir, env, gobin, "version")
+// goVersion runs "gobin version" with run and returns its line and the version field.
+func goVersion(ctx context.Context, run commandRunner, gobin, dir string, env []string) (line, version string, err error) {
+	out, err := run(ctx, dir, env, gobin, "version")
 	if err != nil {
 		return "", "", fmt.Errorf("%s version: %w\n%s", gobin, err, out)
 	}
