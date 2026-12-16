@@ -687,9 +687,10 @@ func TestDiagnosisNeverWaitsForTheLaneLock(t *testing.T) {
 	}
 	defer held.Close()
 	t.Setenv(laneHelperEnv, "1")
+	useLaneBuild(t, laneTestRevision, "false")
 	var stdout, stderr bytes.Buffer
 	start := time.Now()
-	code := runLanerun(context.Background(), diagLanerunArgs(lock, diagHold, log, laneHelper("marker", marker)), &stdout, &stderr)
+	code := runLanerun(context.Background(), diagLanerunArgs(lock, "aaaaaaa-win", diagHold, log, laneHelper("marker", marker)), &stdout, &stderr)
 	if took := time.Since(start); took > 10*time.Second {
 		t.Errorf("took %s, want one try with no wait", took)
 	}

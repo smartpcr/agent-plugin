@@ -6,10 +6,13 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
+	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
@@ -65,16 +68,80 @@ func TestLanerunHelperProcess(t *testing.T) {
 		<-time.After(10 * time.Minute)
 		os.Exit(0)
 	case "lanerun":
+		setLaneHelperQueue()
 		os.Exit(run(context.Background(), args, os.Stdout, os.Stderr))
 	}
 	os.Exit(4)
 }
 
-// lanerunIn runs harness-gate lanerun with args in this process and returns its
-// exit and log.
+// laneTestRevision is the clean vcs.revision of the lanerun tests' launcher.
+const laneTestRevision = "0123456789abcdef0123456789abcdef01234567"
+
+// The helper lanerun's queue settings: its build ("<vcs.revision> <vcs.modified>",
+// "-" for a missing setting; a clean laneTestRevision when unset), a hook
+// ("<step> pause|close-pause <sync file>": at step, close the lane lock for
+// close-pause, write <sync>.reached and wait for <sync>.go) and the handover
+// window.
+const (
+	laneBuildEnv  = "HARNESS_GATE_LANERUN_BUILD"
+	laneHookEnv   = "HARNESS_GATE_LANEQUEUE_HOOK"
+	laneWindowEnv = "HARNESS_GATE_LANEQUEUE_WINDOW"
+)
+
+// laneTestBuild is build information with the vcs settings rev and modified,
+// each left out when "".
+func laneTestBuild(rev, modified string) func() (*debug.BuildInfo, bool) {
+	return func() (*debug.BuildInfo, bool) {
+		bi := &debug.BuildInfo{}
+		if rev != "" {
+			bi.Settings = append(bi.Settings, debug.BuildSetting{Key: "vcs.revision", Value: rev})
+		}
+		if modified != "" {
+			bi.Settings = append(bi.Settings, debug.BuildSetting{Key: "vcs.modified", Value: modified})
+		}
+		return bi, true
+	}
+}
+
+// useLaneBuild makes this process's lanerun a launcher built from rev.
+func useLaneBuild(t *testing.T, rev, modified string) {
+	t.Helper()
+	old := laneBuildInfo
+	laneBuildInfo = laneTestBuild(rev, modified)
+	t.Cleanup(func() { laneBuildInfo = old })
+}
+
+// setLaneHelperQueue applies the helper lanerun's queue settings.
+func setLaneHelperQueue() {
+	laneBuildInfo = laneTestBuild(laneTestRevision, "false")
+	if f := strings.Fields(os.Getenv(laneBuildEnv)); len(f) == 2 {
+		laneBuildInfo = laneTestBuild(strings.Trim(f[0], "-"), strings.Trim(f[1], "-"))
+	}
+	if w, err := time.ParseDuration(os.Getenv(laneWindowEnv)); err == nil {
+		laneQueueWindow = w
+	}
+	if f := strings.Fields(os.Getenv(laneHookEnv)); len(f) == 3 {
+		laneQueueHook = func(step string, laneLock io.Closer) {
+			if step != f[0] {
+				return
+			}
+			if f[1] == "close-pause" {
+				laneLock.Close()
+			}
+			_ = os.WriteFile(f[2]+".reached", nil, 0o644)
+			for end := time.Now().Add(2 * time.Minute); !exists(f[2]+".go") && time.Now().Before(end); {
+				time.Sleep(20 * time.Millisecond)
+			}
+		}
+	}
+}
+
+// lanerunIn runs harness-gate lanerun with args in this process, as a launcher
+// with a clean vcs.revision, and returns its exit and log.
 func lanerunIn(t *testing.T, log string, args ...string) (int, string) {
 	t.Helper()
 	t.Setenv(laneHelperEnv, "1")
+	useLaneBuild(t, laneTestRevision, "false")
 	var out, errb bytes.Buffer
 	code := run(context.Background(), append([]string{"lanerun", "--log", log}, args...), &out, &errb)
 	b, err := os.ReadFile(log)
@@ -104,7 +171,7 @@ func exists(path string) bool {
 func TestLanerunSetsUpTheLockInAFreshDirectory(t *testing.T) {
 	dir := t.TempDir()
 	lock, marker := filepath.Join(dir, "fresh", "sub", "lanes.lock"), filepath.Join(dir, "marker")
-	code, log := lanerunIn(t, filepath.Join(dir, "log1"), append([]string{"--lock", lock, "--wait", "5s", "--hold", "60s", "--"}, laneHelper("marker", marker)...)...)
+	code, log := lanerunIn(t, filepath.Join(dir, "log1"), append([]string{"--lock", lock, "--ticket", "aaaaaaa-win", "--wait", "5s", "--hold", "60s", "--"}, laneHelper("marker", marker)...)...)
 	if code != 0 {
 		t.Fatalf("exit %d, want 0:\n%s", code, log)
 	}
@@ -120,7 +187,7 @@ func TestLanerunSetsUpTheLockInAFreshDirectory(t *testing.T) {
 	}
 	checkLaneLogSeal(t, log)
 	start := time.Now()
-	if code, log := lanerunIn(t, filepath.Join(dir, "log2"), append([]string{"--lock", lock, "--wait", "5s", "--hold", "60s", "--"}, laneHelper("exit", "7")...)...); code != 7 || !strings.Contains(log, "lanerun: acquired after 0.") {
+	if code, log := lanerunIn(t, filepath.Join(dir, "log2"), append([]string{"--lock", lock, "--ticket", "aaaaaaa-win", "--wait", "5s", "--hold", "60s", "--"}, laneHelper("exit", "7")...)...); code != 7 || !strings.Contains(log, "lanerun: acquired after 0.") {
 		t.Errorf("second run: exit %d, want the command's 7 at the first try:\n%s", code, log)
 	}
 	if took := time.Since(start); took > 5*time.Second {
@@ -138,7 +205,7 @@ func TestLanerunLockSetUpFailureStartsNothing(t *testing.T) {
 	marker := filepath.Join(dir, "marker")
 	for i, lock := range []string{filepath.Join(file, "lanes.lock"), filepath.Join(dir)} {
 		start := time.Now()
-		code, log := lanerunIn(t, filepath.Join(dir, fmt.Sprintf("log%d", i)), append([]string{"--lock", lock, "--wait", "60s", "--hold", "60s", "--"}, laneHelper("marker", marker)...)...)
+		code, log := lanerunIn(t, filepath.Join(dir, fmt.Sprintf("log%d", i)), append([]string{"--lock", lock, "--ticket", "aaaaaaa-win", "--wait", "60s", "--hold", "60s", "--"}, laneHelper("marker", marker)...)...)
 		if code != laneExitSetup || !strings.Contains(log, "lanerun: lock error: ") {
 			t.Errorf("%s: exit %d, want 120 with a lock error:\n%s", lock, code, log)
 		}
@@ -162,7 +229,7 @@ func TestLanerunGivesUpABusyLockAtTheWait(t *testing.T) {
 	}
 	defer held.Close()
 	start := time.Now()
-	code, log := lanerunIn(t, filepath.Join(dir, "log"), append([]string{"--lock", lock, "--wait", "2s", "--hold", "60s", "--"}, laneHelper("marker", marker)...)...)
+	code, log := lanerunIn(t, filepath.Join(dir, "log"), append([]string{"--lock", lock, "--ticket", "aaaaaaa-win", "--wait", "2s", "--hold", "60s", "--"}, laneHelper("marker", marker)...)...)
 	if code != laneExitNotAcquired || !strings.Contains(log, "lanerun: not acquired within 2s\n") {
 		t.Errorf("exit %d, want 121:\n%s", code, log)
 	}
@@ -198,6 +265,7 @@ func TestLanerunFailsWhenItsLogCannotBeWritten(t *testing.T) {
 		return l, err
 	}
 	t.Setenv(laneHelperEnv, "1")
+	useLaneBuild(t, laneTestRevision, "false")
 	blocker := filepath.Join(dir, "file")
 	if err := os.WriteFile(blocker, nil, 0o644); err != nil {
 		t.Fatal(err)
@@ -215,7 +283,7 @@ func TestLanerunFailsWhenItsLogCannotBeWritten(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			var out, errb bytes.Buffer
-			args := append([]string{"lanerun", "--log", filepath.Join(t.TempDir(), "log"), "--lock", c.lock, "--wait", "5s", "--hold", c.hold, "--"}, c.command...)
+			args := append([]string{"lanerun", "--log", filepath.Join(t.TempDir(), "log"), "--lock", c.lock, "--ticket", "aaaaaaa-win", "--wait", "5s", "--hold", c.hold, "--"}, c.command...)
 			code := run(context.Background(), args, &out, &errb)
 			if code != c.want || !strings.Contains(errb.String(), "harness-gate lanerun: log: write: ") || !strings.Contains(errb.String(), "seal: ") || !strings.Contains(errb.String(), fmt.Sprintf("the run's exit was %d", c.was)) {
 				t.Errorf("exit %d, want %d naming the write and seal errors and exit %d; stderr:\n%s", code, c.want, c.was, errb.String())
@@ -263,7 +331,7 @@ func TestLanerunKillsTheWholeTreeBeforeReleasingTheLock(t *testing.T) {
 	dir := t.TempDir()
 	lock, pidFile := filepath.Join(dir, "lanes.lock"), filepath.Join(dir, "pid")
 	start := time.Now()
-	code, log := lanerunIn(t, filepath.Join(dir, "log"), append([]string{"--lock", lock, "--wait", "5s", "--hold", "3s", "--"}, laneHelper("grandchild", pidFile)...)...)
+	code, log := lanerunIn(t, filepath.Join(dir, "log"), append([]string{"--lock", lock, "--ticket", "aaaaaaa-win", "--wait", "5s", "--hold", "3s", "--"}, laneHelper("grandchild", pidFile)...)...)
 	if code != laneExitKilled || !strings.Contains(log, "lanerun: killed at hold deadline 3s\n") {
 		t.Fatalf("exit %d, want 122:\n%s", code, log)
 	}
@@ -281,7 +349,7 @@ func TestLanerunKillsTheWholeTreeBeforeReleasingTheLock(t *testing.T) {
 		return
 	}
 	pidFile = filepath.Join(dir, "pid2")
-	h := laneHelper(append([]string{"lanerun", "--lock", lock, "--wait", "5s", "--hold", "10m", "--log", filepath.Join(dir, "log2"), "--"}, laneHelper("grandchild", pidFile)...)...)
+	h := laneHelper(append([]string{"lanerun", "--lock", lock, "--ticket", "aaaaaaa-win", "--wait", "5s", "--hold", "10m", "--log", filepath.Join(dir, "log2"), "--"}, laneHelper("grandchild", pidFile)...)...)
 	outer := exec.Command(h[0], h[1:]...)
 	if err := outer.Start(); err != nil {
 		t.Fatal(err)
@@ -298,4 +366,112 @@ func TestLanerunKillsTheWholeTreeBeforeReleasingTheLock(t *testing.T) {
 		t.Fatalf("the lock was not released when lanerun died: %v", err)
 	}
 	f.Close()
+}
+
+// TestLanerunNeedsATicketWithALock (P-90 (C)): --lock without --ticket, or with a
+// malformed one, is exit 120 with its lock error line, and nothing is started or
+// queued.
+func TestLanerunNeedsATicketWithALock(t *testing.T) {
+	dir := t.TempDir()
+	lock, marker := filepath.Join(dir, "lanes.lock"), filepath.Join(dir, "marker")
+	for i, ticket := range [][]string{nil, {"--ticket", "aaaaaa-win"}, {"--ticket", "aaaaaaa-mac"}, {"--ticket", "AAAAAAA-win"}, {"--ticket", "aaaaaaa-win.ticket"}} {
+		args := append(append([]string{"--lock", lock}, ticket...), "--wait", "0s", "--hold", "60s", "--")
+		code, log := lanerunIn(t, filepath.Join(dir, fmt.Sprintf("log%d", i)), append(args, laneHelper("marker", marker)...)...)
+		if code != laneExitSetup || !strings.HasPrefix(log, "lanerun: lock error: --ticket required with --lock\n") {
+			t.Errorf("%q: exit %d, want 120 with the ticket error:\n%s", ticket, code, log)
+		}
+		checkLaneLogSeal(t, log)
+	}
+	for _, p := range []string{marker, lock, filepath.Join(dir, "queue")} {
+		if exists(p) {
+			t.Errorf("%s exists: a run without a ticket started or queued", p)
+		}
+	}
+}
+
+// TestLanerunRefusesABuildWithoutACleanRevision (P-90 (C4)): a launcher with no
+// vcs.revision, or one built from a modified tree, is exit 120 and starts nothing.
+func TestLanerunRefusesABuildWithoutACleanRevision(t *testing.T) {
+	t.Setenv(laneHelperEnv, "1")
+	for _, c := range []struct{ name, rev, modified string }{
+		{"no revision", "", ""},
+		{"no revision, not modified", "", "false"},
+		{"modified", laneTestRevision, "true"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			lock, marker, logPath := filepath.Join(dir, "lanes.lock"), filepath.Join(dir, "marker"), filepath.Join(dir, "log")
+			useLaneBuild(t, c.rev, c.modified)
+			var out, errb bytes.Buffer
+			code := run(context.Background(), append([]string{"lanerun", "--log", logPath, "--lock", lock, "--ticket", "aaaaaaa-win", "--wait", "0s", "--hold", "60s", "--"}, laneHelper("marker", marker)...), &out, &errb)
+			b, err := os.ReadFile(logPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if code != laneExitSetup || !strings.HasPrefix(string(b), "lanerun: lock error: build: no clean vcs.revision\n") {
+				t.Errorf("exit %d, want 120 with the build error:\n%s", code, b)
+			}
+			for _, p := range []string{marker, lock, filepath.Join(dir, "queue")} {
+				if exists(p) {
+					t.Errorf("%s exists: a launcher without a clean revision started or queued", p)
+				}
+			}
+		})
+	}
+}
+
+// TestLanerunWritesItsBuildLineFirst (P-90 (C2), (C4)): the first log line of a
+// run, of a turn refusal (exit 124) and of a queue busy at the try (exit 125) is
+// the build line; only a process that held the queue lock writes a queue line,
+// and an exit 124 names the turn and every live ticket, oldest first.
+func TestLanerunWritesItsBuildLineFirst(t *testing.T) {
+	dir := t.TempDir()
+	lock, queue, marker := filepath.Join(dir, "lanes.lock"), filepath.Join(dir, "queue"), filepath.Join(dir, "marker")
+	build, head := "lanerun: build "+laneTestRevision+"\n", "lanerun: queue "+queue+" head "
+	try := func(name, ticket string) (int, string) {
+		return lanerunIn(t, filepath.Join(dir, name), append([]string{"--lock", lock, "--ticket", ticket, "--wait", "0s", "--hold", "60s", "--"}, laneHelper("marker", marker)...)...)
+	}
+	if code, log := try("run", "aaaaaaa-win"); code != 0 || !strings.HasPrefix(log, build) || !strings.Contains(log, head+"none\n") {
+		t.Errorf("run: exit %d, want 0 with the build line first and the queue line:\n%s", code, log)
+	}
+	held, err := acquireLaneLock(lock, 0, time.Millisecond)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code, log := try("busy", "bbbbbbb-win"); code != laneExitNotAcquired || !strings.HasPrefix(log, build) || !strings.Contains(log, head+"bbbbbbb-win\n") {
+		t.Errorf("busy: exit %d, want 121 keeping its ticket:\n%s", code, log)
+	}
+	held.Close()
+	code, log := try("turn", "ccccccc-wsl")
+	if code != laneExitTurn || !strings.HasPrefix(log, build) || !strings.Contains(log, head+"bbbbbbb-win\n") {
+		t.Errorf("turn: exit %d, want 124 with the build line first:\n%s", code, log)
+	}
+	stamp := func(name string) string {
+		b, err := os.ReadFile(filepath.Join(queue, name+laneTicketSuffix))
+		if err != nil {
+			t.Fatal(err)
+		}
+		tk, err := parseLaneTicket(name, b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return tk.first.UTC().Format(laneQueueStamp)
+	}
+	if !regexp.MustCompile(`(?m)^lanerun: turn of bbbbbbb win until \d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$`).MatchString(log) ||
+		!strings.Contains(log, "\nlanerun: queue bbbbbbb-win "+stamp("bbbbbbb-win")+"; ccccccc-wsl "+stamp("ccccccc-wsl")+"\n") {
+		t.Errorf("turn: the log does not name the head's turn and every ticket, oldest first:\n%s", log)
+	}
+	ql, err := acquireLaneLock(filepath.Join(queue, laneQueueLockName), 0, time.Millisecond)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ql.Close()
+	code, log = try("queue-busy", "ddddddd-win")
+	if code != laneExitQueueBusy || !strings.HasPrefix(log, build) || !strings.Contains(log, "\nlanerun: queue busy after 10s\n") || strings.Contains(log, head) {
+		t.Errorf("queue busy: exit %d, want 125 with the build line first and no queue line:\n%s", code, log)
+	}
+	if exists(filepath.Join(queue, "ddddddd-win"+laneTicketSuffix)) {
+		t.Error("queue busy: a try that never held the queue lock wrote a ticket")
+	}
+	checkLaneLogSeal(t, log)
 }

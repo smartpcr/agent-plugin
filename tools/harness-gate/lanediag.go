@@ -36,14 +36,20 @@ const (
 
 // The verdicts of P-44 (6) and the classes of (5).
 const (
-	verdictLoad   = "run load-interrupted"
-	verdictUndiag = "run undiagnosed"
-	verdictNot    = "run not-load-interrupted"
-	classLoad     = "load"
-	classOwn      = "own"
-	classMain     = "main"
-	classUndiag   = "undiagnosed"
+	verdictLoad      = "run load-interrupted"
+	verdictUndiag    = "run undiagnosed"
+	verdictNot       = "run not-load-interrupted"
+	verdictQueueBusy = "run queue-busy" // no attempt and not final (P-90 (C3) (c))
+	classLoad        = "load"
+	classOwn         = "own"
+	classMain        = "main"
+	classUndiag      = "undiagnosed"
+	classQueueBusy   = "queue-busy" // a run's lanerun found the queue lock busy, exit 125 (P-90 (C3) (a))
 )
+
+// retryable reports a class file verdict after which the gate record's next
+// diagnosis may be made (P-44 (5) (c), P-90 (C3) (c)).
+func retryable(verdict string) bool { return verdict == verdictUndiag || verdict == verdictQueueBusy }
 
 var (
 	gateRecordName = regexp.MustCompile(`^(win|wsl)-([0-9a-f]{7})-(\d{8}T\d{4}Z)\.txt$`)
@@ -342,6 +348,10 @@ func laneLogOutcome(lines []string) (code int, killed bool) {
 			return laneExitKilled, true
 		case strings.HasPrefix(l, "lanerun: not acquired within "):
 			return laneExitNotAcquired, false
+		case strings.HasPrefix(l, "lanerun: turn of "):
+			return laneExitTurn, false
+		case strings.HasPrefix(l, "lanerun: queue busy after "):
+			return laneExitQueueBusy, false
 		case strings.HasPrefix(l, "lanerun: tree not emptied"):
 			return laneExitNotEmptied, false
 		}
@@ -362,6 +372,8 @@ type lanediag struct {
 	floor     string   // the go floor every diagnosis runs on, e.g. "1.27.5"
 	environ   []string // the Windows lane's environment before pins: the floor's (Toolchain.Environ); nil is os.Environ()
 	goVersion string   // the "go version" line of the toolchain the diagnoses run
+	ticket    string   // the gate record's <sha7>-<lane>, every run's --ticket (P-90 (C7))
+	ran       bool     // a diagnosis run was started, so its turn is yielded at the end
 }
 
 // pins are the variables every diagnosis command sets, as the test gate's
@@ -547,7 +559,7 @@ func (d *lanediag) localDiagRun(ctx context.Context, moduleDir string, goArgs []
 	log := filepath.Join(tmp, "lanerun.log")
 	command, innerLog := d.diagCommand(moduleDir, goArgs, hold, tmp)
 	args := append(slices.Clone(self[1:]), "lanerun")
-	args = append(args, diagLanerunArgs(d.lock, hold, log, command)...)
+	args = append(args, diagLanerunArgs(d.lock, d.ticket, hold, log, command)...)
 	cmd := exec.CommandContext(ctx, self[0], args...)
 	environ := d.environ
 	if environ == nil {
@@ -580,11 +592,24 @@ func (d *lanediag) localDiagRun(ctx context.Context, moduleDir string, goArgs []
 }
 
 // diagLanerunArgs is the argument list of a diagnosis's `harness-gate lanerun`:
-// the lane lock tried once with no wait (diagLockWait, P-62 (B4)), the hold,
-// the log and the command.
-func diagLanerunArgs(lock string, hold time.Duration, log string, command []string) []string {
-	args := []string{"--lock", lock, "--wait", diagLockWait.String(), "--hold", hold.String(), "--log", log, "--"}
+// the lane lock tried once with no wait (diagLockWait, P-62 (B4)) under the
+// gate record's ticket, keeping the turn for the diagnosis's next run (P-90
+// (C7), (C8)), the hold, the log and the command.
+func diagLanerunArgs(lock, ticket string, hold time.Duration, log string, command []string) []string {
+	args := []string{"--lock", lock, "--ticket", ticket, "--turn-follows", "--wait", diagLockWait.String(), "--hold", hold.String(), "--log", log, "--"}
 	return append(args, command...)
+}
+
+// yieldTurn gives back the turn the diagnosis's runs kept (P-90 (C8)) once any
+// of them was started: state's "next <ticket>" of this diagnosis ends at once,
+// and any other state is left as it is.
+func (d *lanediag) yieldTurn(stderr io.Writer) {
+	if !d.ran || d.lock == "" || d.ticket == "" {
+		return
+	}
+	if err := yieldLaneTurn(laneQueueDir(d.lock, ""), d.ticket); err != nil {
+		fmt.Fprintf(stderr, "lanediag: yield %s: %v (its turn lapses at its window end)\n", d.ticket, err)
+	}
 }
 
 func gitOut(ctx context.Context, dir string, args ...string) (string, error) {
@@ -635,15 +660,20 @@ func outsideDiff(r gateRecord, diff []string) bool {
 	return true
 }
 
-// runVerdict is the one rule of P-44 (6) over every package timeout's class.
+// runVerdict is the one rule of P-44 (6) over every package timeout's class, in
+// P-90 (C3) (b)'s order: any own, then any undiagnosed, then any queue-busy.
 func runVerdict(r gateRecord, classes []string, diff []string) string {
 	has := func(c string) bool { return slices.Contains(classes, c) }
 	loadOrMain := !slices.ContainsFunc(classes, func(c string) bool { return c != classLoad && c != classMain })
 	switch {
+	case has(classOwn):
+		return verdictNot
+	case has(classUndiag):
+		return verdictUndiag
+	case has(classQueueBusy):
+		return verdictQueueBusy
 	case r.lastLine == testGateFailed && loadOrMain && has(classLoad) && outsideDiff(r, diff):
 		return verdictLoad
-	case !has(classOwn) && has(classUndiag):
-		return verdictUndiag
 	}
 	return verdictNot
 }
@@ -706,6 +736,8 @@ func (d *lanediag) attempt(ctx context.Context, record, lane, head, base, out st
 	if r.lane != lane {
 		return fail(2, "record: %s is a %s record, not %s", r.name, r.lane, lane)
 	}
+	d.ticket = r.sha7 + "-" + r.lane
+	defer d.yieldTurn(stderr)
 	attempts, current, err := laneAttempts(out, r.lane, r.sha7)
 	if err != nil {
 		return fail(1, "%v", err)
@@ -724,7 +756,7 @@ func (d *lanediag) attempt(ctx context.Context, record, lane, head, base, out st
 		if err != nil {
 			return fail(1, "%v", err)
 		}
-		if v != verdictUndiag {
+		if !retryable(v) {
 			return fail(2, "verdict final: %s", v)
 		}
 	}
@@ -808,6 +840,7 @@ func (d *lanediag) diagnose(ctx context.Context, r gateRecord, t pkgResult, n, k
 	runOne := func(worktree, shuffle, baseLine, suffix string) (diagResult, int, bool, bool, error) {
 		moduleDir := d.moduleDir(worktree, module)
 		goArgs := []string{"test", "-tags=", "-race", "-shuffle=" + shuffle, "-count=1", "-timeout", d.timeout.String(), pkg}
+		d.ran = true
 		res, err := d.run(ctx, moduleDir, goArgs, d.hold)
 		if err != nil {
 			return res, 0, false, false, err
@@ -860,8 +893,10 @@ func (d *lanediag) diagnose(ctx context.Context, r gateRecord, t pkgResult, n, k
 		return "", files, err
 	case broken || code == laneExitSetup || code == laneExitNotEmptied:
 		return "", files, nil
-	case code == laneExitNotAcquired:
+	case code == laneExitNotAcquired || code == laneExitTurn: // a turn refusal is busy too (P-90 (C3))
 		return classUndiag, files, nil
+	case code == laneExitQueueBusy: // no merge-base run after it (P-90 (C3) (a))
+		return classQueueBusy, files, nil
 	case t.seed != "none" && !killed && code == 0 && res.acquired() && res.elapsed <= d.passWithin &&
 		slices.ContainsFunc(results(res), func(p pkgResult) bool { return p.status == "ok" && p.path == t.path }):
 		return classLoad, files, nil
@@ -872,8 +907,10 @@ func (d *lanediag) diagnose(ctx context.Context, r gateRecord, t pkgResult, n, k
 		return "", files, err
 	case broken || code == laneExitSetup || code == laneExitNotEmptied:
 		return "", files, nil
-	case code == laneExitNotAcquired:
+	case code == laneExitNotAcquired || code == laneExitTurn:
 		return classUndiag, files, nil
+	case code == laneExitQueueBusy:
+		return classQueueBusy, files, nil
 	case !killed && res.acquired() && slices.ContainsFunc(results(res), func(p pkgResult) bool { return p.timeout && p.path == t.path }):
 		return classMain, files, nil
 	}
@@ -968,7 +1005,11 @@ func (d *lanediag) checkClass(out string, r gateRecord, t pkgResult, n int, base
 		dfs = append(dfs, f)
 	}
 	acquired := func(f diagFile) bool { return diagResult{lanerun: f.lanerun}.acquired() }
-	waited := func(f diagFile) bool { c, _ := laneLogOutcome(f.lanerun); return c == laneExitNotAcquired }
+	waited := func(f diagFile) bool {
+		c, _ := laneLogOutcome(f.lanerun)
+		return c == laneExitNotAcquired || c == laneExitTurn
+	}
+	queueBusy := func(f diagFile) bool { c, _ := laneLogOutcome(f.lanerun); return c == laneExitQueueBusy }
 	results := func(f diagFile) []pkgResult { return parsePackageResults(f.output, d.timeout) }
 	same := dfs[0]
 	elapsed, err := strconv.ParseFloat(same.field["elapsed"], 64)
@@ -978,6 +1019,11 @@ func (d *lanediag) checkClass(out string, r gateRecord, t pkgResult, n int, base
 			return "", fmt.Errorf("%s: a merge-base run after a wait expiry", files[1])
 		}
 		return classUndiag, nil
+	case queueBusy(same):
+		if len(dfs) > 1 {
+			return "", fmt.Errorf("%s: a merge-base run after a queue busy", files[1])
+		}
+		return classQueueBusy, nil
 	case t.seed != "none" && same.field["exit"] == "0" && acquired(same) && err == nil && elapsed <= d.passWithin.Seconds() &&
 		slices.ContainsFunc(results(same), func(p pkgResult) bool { return p.status == "ok" && p.path == t.path }):
 		if len(dfs) > 1 {
@@ -991,6 +1037,8 @@ func (d *lanediag) checkClass(out string, r gateRecord, t pkgResult, n int, base
 	switch {
 	case waited(base):
 		return classUndiag, nil
+	case queueBusy(base):
+		return classQueueBusy, nil
 	case base.field["exit"] != "killed" && acquired(base) && slices.ContainsFunc(results(base), func(p pkgResult) bool { return p.timeout && p.path == t.path }):
 		return classMain, nil
 	}
@@ -1022,6 +1070,7 @@ func (d *lanediag) checkRecordAttempts(ctx context.Context, out string, r gateRe
 		return []string{fmt.Sprintf("%s: %v", r.name, err)}
 	}
 	timeouts := r.timeouts()
+	prevQueueBusy := false
 	for i, n := range attempts {
 		name := fmt.Sprintf("class-%s-%s-%s-a%d.txt", r.lane, r.sha7, r.stamp, n)
 		if n != i+1 {
@@ -1052,9 +1101,13 @@ func (d *lanediag) checkRecordAttempts(ctx context.Context, out string, r gateRe
 		if v := runVerdict(r, classes, strings.Fields(diffOut)); lines[len(lines)-1] != v {
 			bad = append(bad, fmt.Sprintf("%s: verdict %q, its classes give %q", name, lines[len(lines)-1], v))
 		}
-		if i < len(attempts)-1 && lines[len(lines)-1] != verdictUndiag {
+		if i < len(attempts)-1 && !retryable(lines[len(lines)-1]) {
 			bad = append(bad, fmt.Sprintf("%s: an attempt after %s", name, lines[len(lines)-1]))
 		}
+		if lines[len(lines)-1] == verdictQueueBusy && prevQueueBusy { // a fault of the queue (P-90 (C3) (d))
+			bad = append(bad, fmt.Sprintf("%s: a second consecutive %s", name, verdictQueueBusy))
+		}
+		prevQueueBusy = lines[len(lines)-1] == verdictQueueBusy
 		slices.Sort(used)
 		if got := slices.Sorted(slices.Values(diags[n])); !slices.Equal(got, used) {
 			bad = append(bad, fmt.Sprintf("%s: names %v, the attempt's diagnosis files are %v", name, used, got))
