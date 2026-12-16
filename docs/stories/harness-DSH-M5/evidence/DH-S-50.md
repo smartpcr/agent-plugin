@@ -123,7 +123,8 @@ Forge's P-52 run on the iteration 20 head had passed, root `ok` 821.290 s. Itera
 iteration 20 had wrongly listed it as not eligible, which corrected the selection of ranks 12 to 30 (see "Guarding
 decision").
 On X = `ec9b36ea`, commands 4a and 4b used the 39 names guarded through iteration 21. Iteration 25 guarded ten
-more (the last rows of the second table), so on the next scenario commit X' they use all 49 names of the two tables.
+more, and iteration 26 took two of them back off (see "Iteration 26: one cut for both listings"). The eight left are
+the last rows of the second table, so on the next scenario commit X' commands 4a and 4b use all 47 names of the two tables.
 
 | Test | File | Guarded by |
 | --- | --- | --- |
@@ -158,13 +159,11 @@ more (the last rows of the second table), so on the next scenario commit X' they
 | `TestChangedCoverageTakesPathsRelativeToARootBelowTheTopLevel` | `changedcov_test.go` | Stage 3.9 (iteration 25) |
 | `TestChangedCoverageEndsARunningBinaryAtTheLimit` | `changedcov_test.go` | Stage 3.9 (iteration 25) |
 | `TestChangedCoverageMeasuresBothSidesOfAMove` | `changedcov_test.go` | Stage 3.9 (iteration 25) |
-| `TestChangedCoverageBoundsDiscoveryWithAHeldPipe` | `changedcov_test.go` | Stage 3.9 (iteration 25) |
-| `TestChangedCoverageRunsNothingWithoutAChange` | `changedcov_test.go` | Stage 3.9 (iteration 25) |
 | `TestChangedCoverageAgreesWithTheCoverageGate` | `changedcov_test.go` | Stage 3.9 (iteration 25) |
 
 The iteration 25 rows are the tests #758 (`f206fa31`) added to the root package; see "Iteration 25: the tests of
-#758" under *Scenario results*. They bring this stage's guards to 34 and the guarded names to 49. Commands 4a and 4b
-on the next scenario commit X' use all 49 names.
+#758" under *Scenario results*. They bring this stage's guards to 32 and the guarded names to 47. Commands 4a and 4b
+on the next scenario commit X' use all 47 names.
 
 ### Results
 
@@ -1061,26 +1060,59 @@ parent 2 on `origin/main`, and `git rev-parse <merge>^{tree}` equal to `git merg
   | `TestChangedCoverageTakesPathsRelativeToARootBelowTheTopLevel` | 42.09 | Stage 3.9 (iteration 25) |
   | `TestChangedCoverageEndsARunningBinaryAtTheLimit` | 40.21 | Stage 3.9 (iteration 25) |
   | `TestChangedCoverageMeasuresBothSidesOfAMove` | 30.08 | Stage 3.9 (iteration 25) |
-  | `TestChangedCoverageBoundsDiscoveryWithAHeldPipe` | 14.14 | Stage 3.9 (iteration 25) |
-  | `TestChangedCoverageRunsNothingWithoutAChange` | 8.94 | Stage 3.9 (iteration 25) |
+  | `TestChangedCoverageBoundsDiscoveryWithAHeldPipe` | 14.14 | no (guarded in iteration 25, taken off in iteration 26) |
+  | `TestChangedCoverageRunsNothingWithoutAChange` | 8.94 | no (guarded in iteration 25, taken off in iteration 26) |
   | `TestChangedCoverageLeavesAPackageUnjudgedAtTheLimit` | 3.37 | no |
   | `TestChangedCoverageStopsDuringDiscovery` | 0.92 | no |
 
 - The listing ended at its own `-timeout 20m` (`panic: test timed out after 20m0s`, exit 1) while
   `TestChangedCoverageAgreesWithTheCoverageGate` was still running, 7m39s in, in subtest `/n`, inside
   `mergeCoverData`. That is the listing's deadline, not a failed assertion, and the test is the slowest of the twelve.
-- The other nine guarded tests take 737.08 s, run one after another, against the 388.136 s that P-52's root
-  package took on X. P-41 (3) applies: every unguarded eligible test left in listing B took at most 21.73 s there
-  (rank 35), so these come first, longest first. The guards stop above 8 s. The two tests left unguarded take 4.29 s
-  together.
-- `requireSelfGate(t)` is the first line of each of the ten, and nothing else changed:
-  `git diff --stat -- tools` is 1 file, 10 insertions.
-- With `DSH_GATE_SELF` unset, `go test -count=1 -v -run '^(<the ten>)$' .` printed ten `--- SKIP` lines naming
-  `DSH_GATE_SELF` and `ok` in 2.316 s (`E:\work\lanes\s39-guard10-unset.log`). With the guards off, nine of the ten passed in the listing above, which is how they run under the variable. The cut
-  `TestChangedCoverageAgreesWithTheCoverageGate` is checked by command 4b on X'.
-- **The runs on X no longer stand.** This commit changes `tools/`, so P-92 (3) voids the measurements on X
-  `ec9b36ea` and Z `8f5b58ff`. All three scenario runs are taken again on one new X', at or after this commit, holding
-  `3c1706b6`, with the 49 names. Their results are recorded on X' as the record step says, and E is searched again from
+- Iteration 25 guarded ten of the twelve (commit `c4605d79`, 10 insertions). Iteration 26 took two of them back off;
+  see "Iteration 26: one cut for both listings" below. The seven guarded tests other than
+  `TestChangedCoverageAgreesWithTheCoverageGate` take 714.00 s of this listing, run one after another, against the
+  388.136 s that P-52's root package took on X.
+- Withdrawn: iteration 25 cited `E:\work\lanes\s39-guard10-unset.log` (ten `--- SKIP`, `ok` 2.316 s) as the unset
+  check of its ten guards. That log was taken from an earlier worktree state. It skips
+  `TestChangedCoverageLeavesAPackageUnjudgedAtTheLimit` (`changedcov_test.go:399: slow gate test: runs only under the
+  self gate`) and does not run `TestChangedCoverageBoundsDiscoveryWithAHeldPipe`, so it never checked the set that
+  `c4605d79` committed. It is not evidence for any guard set; iteration 26's run below replaces it.
+
+#### Iteration 26: one cut for both listings
+
+- Longest first (P-41 (3)) means the guarded tests are a prefix of one ranking: no eligible unguarded test may be
+  slower than a guarded one. In listing B the cut lies between rank 33 `TestToolPinsResolveOffline`, the fastest
+  guarded test (24.82 s), and the rows below it: every eligible unguarded test took at most 21.73 s (rank 35 and below;
+  rank 34 `TestM3S22IndexNotAheadOfEvidence` spawns nothing). X's P-52 run (root `ok` 388.136 s, at most 1200 s) shows that cut is enough without #758.
+- Iteration 25 placed the #758 tests against that cut wrongly. It guarded `TestChangedCoverageBoundsDiscoveryWithAHeldPipe`
+  (14.14 s) and `TestChangedCoverageRunsNothingWithoutAChange` (8.94 s), below rank 35 and below eligible unguarded
+  tests such as rank 42 `TestOffFloorToolchainFailsSetup` (14.04 s, `toolchain_test.go`, `buildGate`) and rank 52
+  `TestGateRunsChildrenOnTheFloor` (9.29 s, `runGate`).
+- Iteration 26 removes the `requireSelfGate(t)` first line from those two tests and changes nothing else
+  (`changedcov_test.go`, 2 deletions). Now every guarded #758 test (30.08 s and slower, plus
+  `TestChangedCoverageAgreesWithTheCoverageGate`) is above the cut, and every unguarded one (14.14 s and faster) is
+  below it, as are listing B's unguarded eligible tests. The cut is not raised: adding #758's tests only adds time to
+  P-52, so X's measurement gives no ground for guarding fewer of listing B.
+- The four unguarded #758 tests now run in P-52. Unset, `go test -count=1 -v -timeout 20m -run
+  '^TestChangedCoverage(BoundsDiscoveryWithAHeldPipe|RunsNothingWithoutAChange|LeavesAPackageUnjudgedAtTheLimit|StopsDuringDiscovery)$' .`
+  exits 0 with four `--- PASS` (13.39 s, 3.29 s, 1.97 s, 0.91 s), `ok` 19.770 s
+  (`E:\work\lanes\s39-iter26-unguarded4.log`). Estimate for P-52 on X': 388.136 s plus about 27 s. The scenario run
+  on X' decides it.
+- The guard set is now 47 names (15 Stage 1.4, 32 Stage 3.9). They were checked three ways on the iteration 26 tree,
+  and all three name the same 47 tests:
+  - the first line of each test function in the root package's `_test.go` files;
+  - the two tables under "Measurement commands";
+  - command 4a with `DSH_GATE_SELF` unset and `-timeout 110m`, the `-run` alternation built from those tables
+    (`E:\work\lanes\s39-iter26-guarded47-names.txt`). It exits 0 with 47 `--- SKIP` lines, each naming `DSH_GATE_SELF`,
+    no `--- PASS` and no `--- FAIL`, `ok` 1.476 s (`E:\work\lanes\s39-iter26-guarded47-unset.log`).
+
+  This is the agent's worktree, not X', so it shows the contract on this tree and is not a scenario result.
+- With the guards off, seven of the eight passed in the listing above, which is how they run under the variable.
+  Command 4b on X' checks `TestChangedCoverageAgreesWithTheCoverageGate`, which that listing cut off.
+- **The runs on X no longer stand.** Iteration 25's commit `c4605d79` changes `tools/`, so P-92 (3) voids the
+  measurements on X `ec9b36ea` and Z `8f5b58ff`. Iteration 26's commit changes `tools/` too. All three scenario runs
+  are taken again on one new X', at or after iteration 26's commit, holding
+  `3c1706b6`, with the 47 names. Their results are recorded on X' as the record step says, and E is searched again from
   Z_X'. The records of Z stay superseded (P-92 (1)).
 
 #### Scenario results
@@ -1094,7 +1126,7 @@ parent 2 on `origin/main`, and `git rev-parse <merge>^{tree}` equal to `git merg
 | Scenario runs stand on the final evidence commit | `git rev-list --first-parent X..Z`, each commit checked (P-65) | all three results name the same X and pass; every commit is case (i) or (ii); the PR description lists each with its case | X = `ec9b36ea` for all three results; `X..Z` is `24c932c0` (case (ii)) and Z = `8f5b58ff` (case (i)); the PR description lists both with their case; Z's lane records are committed in `d898cc93` |
 
 The three results above are on X `ec9b36ea`. Iteration 25's guards (see "Iteration 25: the tests of #758") change
-`tools/`, so they no longer stand for any E (P-92 (3)). Each row is taken again on one new X' with the 49 names. Until
+`tools/`, so they no longer stand for any E (P-92 (3)). Each row is taken again on one new X' with the 47 names. Until
 then, every scenario of this stage is open.
 
 A failure in code this stage does not touch, recorded and not investigated (open question):

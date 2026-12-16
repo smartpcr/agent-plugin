@@ -172,7 +172,6 @@ func chgLine(out, pkg string) string {
 }
 
 func TestChangedCoverageRunsNothingWithoutAChange(t *testing.T) {
-	requireSelfGate(t)
 	files := map[string]string{
 		"a/a.go":          chgSource("a", 2),
 		"a/a_test.go":     chgTest("a", "", 0, 1),
@@ -442,7 +441,6 @@ func TestChangedCoverageStopsDuringDiscovery(t *testing.T) {
 // the go process at the deadline does not close the pipe; the command still prints
 // the discovery line and returns within 30 seconds of its --limit.
 func TestChangedCoverageBoundsDiscoveryWithAHeldPipe(t *testing.T) {
-	requireSelfGate(t)
 	root := newChgRepo(t, map[string]string{"p/p.go": chgSource("p", 1)})
 	fake := t.TempDir()
 	name, script := "go", "#!/bin/sh\nsleep 60 &\nwait\n"
