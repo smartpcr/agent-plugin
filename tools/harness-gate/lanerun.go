@@ -195,8 +195,10 @@ func logFailedExit(code int) int {
 
 // lockedLane takes the lock at path through the ticket queue in queueDir (P-90
 // (C1)) and runs command under it. Each try holds the queue lock for its one
-// read-modify-write only; a refused try (lock busy, or another ticket's turn) is
-// tried again every laneLockPoll until wait has passed. next, when set, is the
+// read-modify-write only; a try refused because the lane lock is busy is tried
+// again every laneLockPoll until wait has passed, and one refused because
+// another ticket has the turn ends at once with exit 124 (P-90 (C2)), whatever
+// wait is. next, when set, is the
 // ticket the release keeps the turn for (--turn-follows, P-90 (C8)).
 func lockedLane(ctx context.Context, l *laneLog, path, queueDir, ticket, next string, wait, hold time.Duration, command []string, stdout, stderr io.Writer) int {
 	l.printf("lanerun: lock %s", path)
@@ -216,7 +218,7 @@ func lockedLane(ctx context.Context, l *laneLog, path, queueDir, ticket, next st
 		if t.lane != nil {
 			break
 		}
-		if left := wait - time.Since(start); left > 0 {
+		if left := wait - time.Since(start); t.busy && left > 0 {
 			time.Sleep(min(laneLockPoll, left))
 			continue
 		}

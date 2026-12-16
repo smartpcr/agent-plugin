@@ -242,11 +242,17 @@ func (q *laneQueue) removeTicket(name string) error {
 }
 
 // keepTicket writes name's ticket at a refusal at now, keeping its first stamp.
+// A new ticket's first stamp is later than every live ticket's, a millisecond
+// after the newest when the clock gives the same millisecond, so first-come
+// order survives the stamps' millisecond precision.
 func (q *laneQueue) keepTicket(name string, now time.Time) error {
 	t, ok := q.ticket(name)
 	if !ok {
 		m := laneTicketName.FindStringSubmatch(name)
-		t = laneTicket{name: name, sha7: m[1], lane: m[2], first: now}
+		t = laneTicket{name: name, sha7: m[1], lane: m[2], first: now.Truncate(time.Millisecond)}
+		if n := len(q.tickets); n > 0 && !t.first.After(q.tickets[n-1].first) {
+			t.first = q.tickets[n-1].first.Add(time.Millisecond)
+		}
 	}
 	t.latest = now
 	if err := q.writeAtomic(name+laneTicketSuffix, t.body()); err != nil {
@@ -268,41 +274,45 @@ func (q *laneQueue) head() string {
 	return q.tickets[0].name
 }
 
-// settle applies the lapses due at now to a released state (P-90 (C1), (C8)):
-// a kept turn ("next") whose window ended lapses, then each head whose window
-// ended without a claim (or whose ticket is 1440 minutes old) is removed, the
-// next head's window starting at that end; state is re-anchored there. It
+// settle applies the lapses due at now (P-90 (C1), (C8)) in the order they fell
+// due. Outside a released state no window runs, and only the tickets 1440
+// minutes old by now lapse. In a released state the timeline is replayed from
+// its stamp: a kept turn ("next") whose window ended lapses at that end; then,
+// window by window, the tickets aged by the window's start lapse first, and the
+// head lapses at its window's end, or at its own age if that comes sooner, the
+// next head's window starting at that moment; state is re-anchored there. It
 // returns whose turn it is and until when; "" when the lock is free for any try.
 func (q *laneQueue) settle(now time.Time) (turn string, until time.Time, err error) {
-	chain := q.state.kind == "released"
-	for _, t := range slices.Clone(q.tickets) {
-		// An aged head of a released state lapses below, moving the window.
-		if now.Before(t.first.Add(laneTicketLife)) || chain && t.name == q.tickets[0].name {
-			continue
-		}
-		if err := q.removeTicket(t.name); err != nil {
-			return "", time.Time{}, err
-		}
-	}
-	if !chain {
-		return "", time.Time{}, nil
+	if q.state.kind != "released" {
+		return "", time.Time{}, q.lapseAged(now)
 	}
 	anchor, next := q.state.stamp, q.state.next
 	if next != "" {
 		end := anchor.Add(laneQueueWindow)
 		if now.Before(end) {
-			return next, end, nil
+			return next, end, q.lapseAged(now)
 		}
 		anchor = end
 	}
-	for len(q.tickets) > 0 {
+	for {
+		if err := q.lapseAged(anchor); err != nil {
+			return "", time.Time{}, err
+		}
+		if len(q.tickets) == 0 {
+			break
+		}
 		h := q.tickets[0]
 		end := anchor.Add(laneQueueWindow)
 		if exp := h.first.Add(laneTicketLife); exp.Before(end) {
-			end = later(exp, anchor)
+			end = exp
 		}
 		if now.Before(end) {
 			turn, until = h.name, end
+			// The tickets behind the head that aged by now lapse without moving
+			// its window.
+			if err := q.lapseAged(now); err != nil {
+				return "", time.Time{}, err
+			}
 			break
 		}
 		if err := q.removeTicket(h.name); err != nil {
@@ -318,11 +328,17 @@ func (q *laneQueue) settle(now time.Time) (turn string, until time.Time, err err
 	return turn, until, nil
 }
 
-func later(a, b time.Time) time.Time {
-	if a.After(b) {
-		return a
+// lapseAged removes every ticket 1440 minutes old at at.
+func (q *laneQueue) lapseAged(at time.Time) error {
+	for _, t := range slices.Clone(q.tickets) {
+		if at.Before(t.first.Add(laneTicketLife)) {
+			continue
+		}
+		if err := q.removeTicket(t.name); err != nil {
+			return err
+		}
 	}
-	return b
+	return nil
 }
 
 // laneTry is the result of one try at the lane lock through the queue.

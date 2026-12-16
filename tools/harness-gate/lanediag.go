@@ -373,7 +373,6 @@ type lanediag struct {
 	environ   []string // the Windows lane's environment before pins: the floor's (Toolchain.Environ); nil is os.Environ()
 	goVersion string   // the "go version" line of the toolchain the diagnoses run
 	ticket    string   // the gate record's <sha7>-<lane>, every run's --ticket (P-90 (C7))
-	ran       bool     // a diagnosis run was started, so its turn is yielded at the end
 }
 
 // pins are the variables every diagnosis command sets, as the test gate's
@@ -600,11 +599,12 @@ func diagLanerunArgs(lock, ticket string, hold time.Duration, log string, comman
 	return append(args, command...)
 }
 
-// yieldTurn gives back the turn the diagnosis's runs kept (P-90 (C8)) once any
-// of them was started: state's "next <ticket>" of this diagnosis ends at once,
-// and any other state is left as it is.
+// yieldTurn gives back the turn the diagnosis's runs, or its separate probe,
+// kept (P-90 (C8)), on every way out of the diagnosis, an error before its first
+// run included: state's "next <ticket>" of this diagnosis ends at once, and any
+// other state is left as it is.
 func (d *lanediag) yieldTurn(stderr io.Writer) {
-	if !d.ran || d.lock == "" || d.ticket == "" {
+	if d.lock == "" || d.ticket == "" {
 		return
 	}
 	if err := yieldLaneTurn(laneQueueDir(d.lock, ""), d.ticket); err != nil {
@@ -840,7 +840,6 @@ func (d *lanediag) diagnose(ctx context.Context, r gateRecord, t pkgResult, n, k
 	runOne := func(worktree, shuffle, baseLine, suffix string) (diagResult, int, bool, bool, error) {
 		moduleDir := d.moduleDir(worktree, module)
 		goArgs := []string{"test", "-tags=", "-race", "-shuffle=" + shuffle, "-count=1", "-timeout", d.timeout.String(), pkg}
-		d.ran = true
 		res, err := d.run(ctx, moduleDir, goArgs, d.hold)
 		if err != nil {
 			return res, 0, false, false, err

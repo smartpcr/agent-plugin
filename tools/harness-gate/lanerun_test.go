@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -68,7 +67,7 @@ func TestLanerunHelperProcess(t *testing.T) {
 		<-time.After(10 * time.Minute)
 		os.Exit(0)
 	case "lanerun":
-		setLaneHelperQueue()
+		laneBuildInfo = laneTestBuild(laneTestRevision, "false")
 		os.Exit(run(context.Background(), args, os.Stdout, os.Stderr))
 	}
 	os.Exit(4)
@@ -76,17 +75,6 @@ func TestLanerunHelperProcess(t *testing.T) {
 
 // laneTestRevision is the clean vcs.revision of the lanerun tests' launcher.
 const laneTestRevision = "0123456789abcdef0123456789abcdef01234567"
-
-// The helper lanerun's queue settings: its build ("<vcs.revision> <vcs.modified>",
-// "-" for a missing setting; a clean laneTestRevision when unset), a hook
-// ("<step> pause|close-pause <sync file>": at step, close the lane lock for
-// close-pause, write <sync>.reached and wait for <sync>.go) and the handover
-// window.
-const (
-	laneBuildEnv  = "HARNESS_GATE_LANERUN_BUILD"
-	laneHookEnv   = "HARNESS_GATE_LANEQUEUE_HOOK"
-	laneWindowEnv = "HARNESS_GATE_LANEQUEUE_WINDOW"
-)
 
 // laneTestBuild is build information with the vcs settings rev and modified,
 // each left out when "".
@@ -109,31 +97,6 @@ func useLaneBuild(t *testing.T, rev, modified string) {
 	old := laneBuildInfo
 	laneBuildInfo = laneTestBuild(rev, modified)
 	t.Cleanup(func() { laneBuildInfo = old })
-}
-
-// setLaneHelperQueue applies the helper lanerun's queue settings.
-func setLaneHelperQueue() {
-	laneBuildInfo = laneTestBuild(laneTestRevision, "false")
-	if f := strings.Fields(os.Getenv(laneBuildEnv)); len(f) == 2 {
-		laneBuildInfo = laneTestBuild(strings.Trim(f[0], "-"), strings.Trim(f[1], "-"))
-	}
-	if w, err := time.ParseDuration(os.Getenv(laneWindowEnv)); err == nil {
-		laneQueueWindow = w
-	}
-	if f := strings.Fields(os.Getenv(laneHookEnv)); len(f) == 3 {
-		laneQueueHook = func(step string, laneLock io.Closer) {
-			if step != f[0] {
-				return
-			}
-			if f[1] == "close-pause" {
-				laneLock.Close()
-			}
-			_ = os.WriteFile(f[2]+".reached", nil, 0o644)
-			for end := time.Now().Add(2 * time.Minute); !exists(f[2]+".go") && time.Now().Before(end); {
-				time.Sleep(20 * time.Millisecond)
-			}
-		}
-	}
 }
 
 // lanerunIn runs harness-gate lanerun with args in this process, as a launcher
