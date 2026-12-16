@@ -194,6 +194,8 @@
   "feedback.pending": "Your feedback is waiting for the window that has this session open to save it. Nothing was sent; attach the session again once it is saved.",
   "feedback.uploading": "Sending the confirmed session upload. This updates when it finishes.",
   "feedback.upload-ended": "The confirmed session upload did not finish, so it is not attached. Nothing more is sent; your feedback is saved on this machine.",
+  "feedback.upload-replaced": "A later session upload replaced the one you confirmed here, so this feedback no longer tracks it. Nothing more is sent for this feedback; it is saved on this machine.",
+  "feedback.upload-unrecorded": "The confirmed session upload stopped, but its result could not be saved on this machine. It is not reported as sent; nothing more is sent, and the result is saved before anything else is done for this session.",
   "feedback.queued": "Saved for the process that holds this session; nothing was sent.",
   "feedback.changed": "This feedback changed elsewhere first; here is what is saved now.",
   "feedback.open": "Rate or remark",

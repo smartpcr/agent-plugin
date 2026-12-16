@@ -54,8 +54,11 @@ type (
 		// Sent is set once the attached upload completed.
 		Sent bool
 		// State is the attached upload's: its phase while it runs, then
-		// completed or the reason it ended.
-		State string
+		// completed or the reason it ended; "replaced" once another upload of
+		// the session replaced it, "unrecorded" once it stopped with its end
+		// not in the log (Unrecorded is then the end it reached).
+		State      string
+		Unrecorded string
 		// Request is the request a remark another process must apply was
 		// filed under; while it is pending nothing is previewed.
 		Request string
@@ -80,7 +83,7 @@ var sessionViews = template.Must(kit.Template("feedbackui-session").Parse(
 		`<label><input type="checkbox" id="feedback-attach" name="attach" value="on"{{if not .CanAttach}} disabled{{end}}> {{t "feedback.attach"}}</label>` +
 		`<button type="submit" class="k-button" id="feedback-submit" data-variant="primary" data-size="small"><span class="k-button-label">{{t "feedback.submit"}}</span></button></form>` +
 		`<div id="feedback-result"></div></div>{{end}}` +
-		`{{define "feedback/result"}}<div id="feedback-result" data-sent="{{.Sent}}"{{with .State}} data-state="{{.}}"{{end}}{{with .Request}} data-outcome="pending" data-request="{{.}}"{{end}}` +
+		`{{define "feedback/result"}}<div id="feedback-result" data-sent="{{.Sent}}"{{with .State}} data-state="{{.}}"{{end}}{{with .Unrecorded}} data-unrecorded="{{.}}"{{end}}{{with .Request}} data-outcome="pending" data-request="{{.}}"{{end}}` +
 		`{{with .Attachment}} data-digest="{{.Digest}}" data-through="{{.Through}}"{{end}}{{with .Poll}} hx-get="{{.}}" hx-trigger="load delay:1s" hx-swap="outerHTML"{{end}}>` +
 		`{{with .Status}}<p class="fb-status" role="status">{{t .}}</p>{{end}}` +
 		`{{with .Attachment}}<p class="fb-attachment"><code>{{.Digest}}</code></p>{{end}}` +
@@ -135,7 +138,8 @@ type attachForm struct {
 // "attach session", draws that preview to confirm; feedback.export, the
 // records of exactly the preview its link names; feedback.upload, which
 // authorises exactly the confirmed preview through C176 and answers the report
-// carrying its digest; and feedback.upload.status, that upload's progress.
+// carrying its digest; and feedback.upload.status, the progress of exactly
+// the upload its query names.
 // Exporting, attaching and the status are the owner's alone.
 func SessionRoutes(d Deps) []web.Route {
 	if d.Log == nil {
@@ -280,14 +284,25 @@ func (d Deps) attach(rq *web.Request) web.Response {
 		return &web.Problem{Status: http.StatusServiceUnavailable, RetryAfter: 5}
 	}
 	c := sessionpanel.UploadConsent{Through: f.Through, Fingerprint: f.Fingerprint, Digest: f.Digest, Destination: f.Destination}
-	if _, err := svc.AttachUpload(ctx, sessionpanel.Consent(sid, c), up); err != nil {
+	a, err := svc.AttachUpload(ctx, sessionpanel.Consent(sid, c), up)
+	if err != nil {
 		r, _ := herr.ReasonOf(err)
 		return &web.Problem{Status: http.StatusConflict, Reason: string(r)}
 	}
-	return d.uploadResult(rq, svc, up, sid)
+	return d.uploadResult(rq, svc, up, a)
 }
 
-// status is the feedback result of the session's attached upload as it is now.
+// statusURL is feedback.upload.status of exactly a: its boundary,
+// fingerprint, digest and destination, which the status checks against the
+// session's upload, so a later upload of the session never reads as a's.
+func statusURL(a feedback.Attachment) string {
+	q := url.Values{"through": {strconv.FormatInt(int64(a.Through), 10)}, "fingerprint": {a.Fingerprint},
+		"digest": {a.Digest}, "destination": {a.Destination}}
+	return "/sessions/" + url.PathEscape(string(a.Session)) + "/feedback/upload?" + q.Encode()
+}
+
+// status is the feedback result of the attached upload its query names, as
+// it is now.
 func (d Deps) status(rq *web.Request) web.Response {
 	if rq.Principal().Kind != access.KindOwner {
 		return &web.Problem{Status: http.StatusForbidden, Code: web.CodeDenied}
@@ -297,30 +312,38 @@ func (d Deps) status(rq *web.Request) web.Response {
 	if !ok || svc == nil || !hasUploads {
 		return &web.Problem{Status: http.StatusServiceUnavailable, RetryAfter: 5}
 	}
-	return d.uploadResult(rq, svc, up, session.ID(rq.Session("sid")))
+	u := rq.URL()
+	q := u.Query()
+	through, err := strconv.ParseInt(q.Get("through"), 10, 64)
+	if err != nil || through < 0 || q.Get("fingerprint") == "" || q.Get("digest") == "" {
+		return &web.Problem{Status: http.StatusUnprocessableEntity, Code: web.CodeBadRequest}
+	}
+	return d.uploadResult(rq, svc, up, feedback.Attachment{Session: session.ID(rq.Session("sid")), Through: event.Seq(through),
+		Fingerprint: q.Get("fingerprint"), Digest: q.Get("digest"), Destination: q.Get("destination")})
 }
 
-// uploadResult is the feedback result of sid's latest upload: sending (and
-// reloading) while it runs, sent once it completed, and otherwise the reason it
-// ended, with no attachment.
-func (d Deps) uploadResult(rq *web.Request, svc *feedback.Service, up Uploads, sid session.ID) web.Response {
-	ctx := rq.Context()
-	st, err := up.Status(ctx, sid)
+// uploadResult is the feedback result of the upload a names: sending (and
+// reloading from a's status) while it runs, sent once it completed, and
+// otherwise the reason it ended, with no attachment. An upload that stopped
+// with its end unrecorded neither reloads nor reads sent; one another upload
+// of the session replaced reads replaced, whatever that other upload does.
+func (d Deps) uploadResult(rq *web.Request, svc *feedback.Service, up Uploads, a feedback.Attachment) web.Response {
+	ctx, sid := rq.Context(), a.Session
+	st, ok, err := svc.Attached(ctx, a, up)
 	if err != nil {
 		return &web.Problem{Status: http.StatusConflict, Reason: string(herr.Kind(err))}
 	}
 	if st.Phase == upload.PhaseNone {
 		return &web.Problem{Status: http.StatusNotFound, Reason: string(upload.ReasonInvalid)}
 	}
-	rep, err := svc.Report(ctx, sid, true, up)
-	if err != nil {
-		d.Log("feedbackui: the report of %s: %v", sid, err)
-		return &web.Problem{Status: http.StatusInternalServerError, Code: web.CodeInternal}
-	}
-	res := resultData{Session: string(sid), State: string(st.Phase), Attachment: rep.Attachment}
+	res := resultData{Session: string(sid), State: string(st.Phase), Attachment: &a}
 	switch {
+	case !ok:
+		res.State, res.Status, res.Attachment = "replaced", msg.FeedbackUploadReplaced, nil
+	case st.Unrecorded != "":
+		res.State, res.Unrecorded, res.Status = "unrecorded", string(st.Unrecorded), msg.FeedbackUploadUnrecorded
 	case st.Active():
-		res.Status, res.Poll = msg.FeedbackUploading, "/sessions/"+url.PathEscape(string(sid))+"/feedback/upload"
+		res.Status, res.Poll = msg.FeedbackUploading, statusURL(a)
 	case st.Reason == upload.Completed:
 		res.Sent, res.State, res.Status = true, string(upload.Completed), msg.FeedbackSent
 	default:

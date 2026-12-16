@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -48,7 +49,9 @@ type formRig struct {
 	web  *web.Routes
 }
 
-func newFormRig(t *testing.T, cfg upload.Config) formRig {
+// newFormRig builds the rig; wrap, when given, is the C176 the form sees over
+// the real one.
+func newFormRig(t *testing.T, cfg upload.Config, wrap ...func(feedbackui.Uploads) feedbackui.Uploads) formRig {
 	t.Helper()
 	r := newRig(t)
 	sink := uploadsink.New(t)
@@ -62,7 +65,11 @@ func newFormRig(t *testing.T, cfg upload.Config) formRig {
 	}
 	t.Cleanup(up.Close)
 	d := r.deps
-	d.Uploads = func() (feedbackui.Uploads, bool) { return up, true }
+	var seen feedbackui.Uploads = up
+	for _, w := range wrap {
+		seen = w(seen)
+	}
+	d.Uploads = func() (feedbackui.Uploads, bool) { return seen, true }
 	d.Identity = func(context.Context) string { return "inst-1" }
 	routes := web.New(web.Config{}, web.Options{Peer: func(*http.Request) (listen.Peer, bool) { return owner{}, true },
 		Resolver: access.Stores{Sessions: r.q}})
@@ -188,11 +195,13 @@ func TestSessionFeedbackSendsOnlyAConfirmedUpload(t *testing.T) {
 		t.Fatalf("%d requests before the confirmation", n)
 	}
 
+	// The result reloads from the status of exactly the confirmed upload.
+	poll := f.base + "upload?" + consent.Encode()
 	sent := f.serve(t, http.MethodPost, f.base+"upload", consent)
 	body := sent.Body.String()
 	if sent.Code != http.StatusOK || !strings.Contains(body, `data-digest="`+latest.Digest+`"`) ||
 		(strings.Contains(body, `data-sent="true"`) && !strings.Contains(body, `data-state="completed"`)) ||
-		(strings.Contains(body, `data-sent="false"`) && !strings.Contains(body, `hx-get="`+f.base+`upload"`)) {
+		(strings.Contains(body, `data-sent="false"`) && attr(t, body, "hx-get") != poll) {
 		t.Fatalf("the confirmation's result names no authorised digest, or reports sent before completion: %d\n%s", sent.Code, body)
 	}
 	ctx, cancel := context.WithTimeout(bg, 10*time.Second)
@@ -201,7 +210,7 @@ func TestSessionFeedbackSendsOnlyAConfirmedUpload(t *testing.T) {
 		st, err := f.up.Status(bg, session.ID(f.sid))
 		return err == nil && !st.Active()
 	})
-	done := f.serve(t, http.MethodGet, f.base+"upload", nil)
+	done := f.serve(t, http.MethodGet, poll, nil)
 	if b := done.Body.String(); done.Code != http.StatusOK || !strings.Contains(b, `data-sent="true"`) ||
 		!strings.Contains(b, `data-state="completed"`) || !strings.Contains(b, `data-digest="`+latest.Digest+`"`) || strings.Contains(b, "hx-get") {
 		t.Fatalf("the completed upload's status: %d\n%s", done.Code, b)
@@ -227,7 +236,9 @@ func TestSessionFeedbackReportsAFailedUpload(t *testing.T) {
 	if drawn.Code != http.StatusOK {
 		t.Fatalf("report: %d\n%s", drawn.Code, drawn.Body)
 	}
-	sent := f.serve(t, http.MethodPost, f.base+"upload", consentOf(t, drawn.Body.String()))
+	consent := consentOf(t, drawn.Body.String())
+	poll := f.base + "upload?" + consent.Encode()
+	sent := f.serve(t, http.MethodPost, f.base+"upload", consent)
 	if sent.Code != http.StatusOK || strings.Contains(sent.Body.String(), `data-sent="true"`) {
 		t.Fatalf("the confirmation reported delivery before it happened: %d\n%s", sent.Code, sent.Body)
 	}
@@ -237,7 +248,7 @@ func TestSessionFeedbackReportsAFailedUpload(t *testing.T) {
 		st, err := f.up.Status(bg, session.ID(f.sid))
 		return err == nil && !st.Active()
 	})
-	ended := f.serve(t, http.MethodGet, f.base+"upload", nil)
+	ended := f.serve(t, http.MethodGet, poll, nil)
 	if b := ended.Body.String(); ended.Code != http.StatusOK || !strings.Contains(b, `data-sent="false"`) ||
 		!strings.Contains(b, `data-state="failed"`) || strings.Contains(b, "data-digest") || strings.Contains(b, "hx-get") ||
 		!strings.Contains(b, "did not finish") {
@@ -245,6 +256,94 @@ func TestSessionFeedbackReportsAFailedUpload(t *testing.T) {
 	}
 	if f.sink.Count() == 0 {
 		t.Fatal("the endpoint saw no attempt")
+	}
+}
+
+// The status a feedback result reloads from is that of the upload it
+// confirmed: once another upload of the session (the panel's, with another
+// digest) replaced a failed one, the feedback result reads replaced -- never
+// the other upload's digest or completion -- and stops reloading; a status
+// naming no upload is refused.
+func TestSessionFeedbackStatusIsOfTheConfirmedUpload(t *testing.T) {
+	f := newFormRig(t, upload.Config{MaxAttempts: 1, RetryBackoff: time.Millisecond})
+	f.sink.SetStatus(http.StatusInternalServerError)
+	drawn := f.serve(t, http.MethodPost, f.base+"report", url.Values{"text": {"attach this"}, "attach": {"on"}})
+	consent := consentOf(t, drawn.Body.String())
+	poll := f.base + "upload?" + consent.Encode()
+	if sent := f.serve(t, http.MethodPost, f.base+"upload", consent); sent.Code != http.StatusOK {
+		t.Fatalf("confirmation: %d\n%s", sent.Code, sent.Body)
+	}
+	ctx, cancel := context.WithTimeout(bg, 30*time.Second)
+	defer cancel()
+	ended := func() bool {
+		st, err := f.up.Status(bg, session.ID(f.sid))
+		return err == nil && !st.Active()
+	}
+	procwait.Until(ctx, t, ended)
+
+	f.sink.SetStatus(http.StatusOK)
+	if _, err := f.svc.Record(bg, session.ID(f.sid), feedback.By{Principal: "owner"}, feedback.Remark{Text: "after the first"}); err != nil {
+		t.Fatal(err)
+	}
+	next, err := f.up.Latest(bg, session.ID(f.sid))
+	if err != nil || next.Digest == consent.Get("digest") {
+		t.Fatalf("the second preview has the first's digest (%v)", err)
+	}
+	if _, err := f.up.Authorise(bg, next); err != nil {
+		t.Fatal(err)
+	}
+	procwait.Until(ctx, t, ended)
+	if st, _ := f.up.Status(bg, session.ID(f.sid)); st.Reason != upload.Completed || st.Digest != next.Digest {
+		t.Fatalf("the second upload: %+v", st)
+	}
+
+	got := f.serve(t, http.MethodGet, poll, nil)
+	if b := got.Body.String(); got.Code != http.StatusOK || !strings.Contains(b, `data-state="replaced"`) ||
+		!strings.Contains(b, `data-sent="false"`) || strings.Contains(b, next.Digest) || strings.Contains(b, "data-digest") ||
+		strings.Contains(b, "hx-get") || !strings.Contains(b, "replaced the one you confirmed") {
+		t.Fatalf("the first upload's status after the second completed: %d\n%s", got.Code, b)
+	}
+	if bare := f.serve(t, http.MethodGet, f.base+"upload", nil); bare.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("a status naming no upload: %d\n%s", bare.Code, bare.Body)
+	}
+}
+
+// endUnrecorded is C176 whose Status, once set, reports what Status reports
+// when the uploader stopped but its end could not be appended: the log's
+// active phase with Unrecorded naming the end it reached.
+type endUnrecorded struct {
+	feedbackui.Uploads
+	set *atomic.Bool
+}
+
+func (u endUnrecorded) Status(ctx context.Context, id session.ID) (upload.State, error) {
+	st, err := u.Uploads.Status(ctx, id)
+	if err == nil && u.set.Load() && st.Active() {
+		st.Unrecorded = upload.Completed
+	}
+	return st, err
+}
+
+// An upload that stopped with its end unrecorded is neither reported sending
+// (it would reload forever) nor sent: the result names the persistence error
+// and the end it reached, and stops reloading.
+func TestSessionFeedbackReportsAnUnrecordedEnd(t *testing.T) {
+	var set atomic.Bool
+	f := newFormRig(t, upload.Config{MaxBatchRecords: 64, FlushInterval: time.Hour},
+		func(u feedbackui.Uploads) feedbackui.Uploads { return endUnrecorded{Uploads: u, set: &set} })
+	drawn := f.serve(t, http.MethodPost, f.base+"report", url.Values{"text": {"attach this"}, "attach": {"on"}})
+	consent := consentOf(t, drawn.Body.String())
+	poll := f.base + "upload?" + consent.Encode()
+	sent := f.serve(t, http.MethodPost, f.base+"upload", consent)
+	if b := sent.Body.String(); sent.Code != http.StatusOK || attr(t, b, "hx-get") != poll || !strings.Contains(b, `data-sent="false"`) {
+		t.Fatalf("the running upload's result: %d\n%s", sent.Code, b)
+	}
+	set.Store(true)
+	got := f.serve(t, http.MethodGet, poll, nil)
+	if b := got.Body.String(); got.Code != http.StatusOK || !strings.Contains(b, `data-state="unrecorded"`) ||
+		!strings.Contains(b, `data-unrecorded="completed"`) || !strings.Contains(b, `data-sent="false"`) ||
+		strings.Contains(b, "hx-get") || !strings.Contains(b, "could not be saved") {
+		t.Fatalf("the unrecorded end's status: %d\n%s", got.Code, b)
 	}
 }
 

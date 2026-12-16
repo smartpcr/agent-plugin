@@ -13,7 +13,6 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/views"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/util/egress"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 )
 
@@ -631,80 +630,15 @@ func (s *Service) start(id session.ID, r *run, permit *sharing.Permit, records [
 // retries what was not delivered after RetryBackoff, at most MaxAttempts
 // windows in a row. It returns the reason to end with, or "" when Close
 // stopped it.
-func (s *Service) upload(ctx context.Context, id session.ID, permit egress.Permit, records []Record, next event.Seq) EndReason {
+func (s *Service) upload(ctx context.Context, id session.ID, permit runPermit, records []Record, next event.Seq) EndReason {
 	i := 0
 	for i < len(records) && records[i].Seq < next {
 		i++
 	}
-	if i == len(records) {
-		return Completed
-	}
-	quit := make(chan struct{})
-	defer close(quit)
-	outcomes := make(chan otlplog.Outcome, s.c.MaxBatchRecords+1)
-	ch, err := s.o.Exporter.Open(permit, otlplog.Options{
-		Endpoint: permit.Destination(), Scope: otlplog.Scope{Name: Name},
-		Resource: func() []slog.Attr { return []slog.Attr{slog.String("dsh.session.id", string(id))} },
-		MaxQueue: s.c.MaxBatchRecords, MaxBatchRecords: s.c.MaxBatchRecords, MaxRequestBytes: s.c.MaxRequestBytes,
-		FlushInterval: s.c.FlushInterval, RequestTimeout: s.c.RequestTimeout, Logger: s.o.Logger,
-		OnBatch: func(x otlplog.Outcome) {
-			select {
-			case outcomes <- x:
-			case <-quit:
-			}
-		},
-	})
-	if err != nil {
-		s.o.Logger.Warn("upload: the exporter refused the channel", "session", string(id), "err", herr.Kind(err))
-		return s.stopped(ctx, Failed)
-	}
-	// Whatever is still queued when the uploader stops is discarded, not
-	// drained: after a stop nothing more may leave.
-	defer func() {
-		done, cancel := context.WithCancel(context.Background())
-		cancel()
-		_ = ch.Shutdown(done)
-	}()
 	for attempts := 0; i < len(records); {
-		end := min(len(records), i+s.c.MaxBatchRecords)
-		pos := map[uint64]int{}
-		for j := i; j < end; j++ {
-			if ctx.Err() != nil {
-				return s.stopped(ctx, Cancelled)
-			}
-			r := records[j]
-			seq, ok := ch.Emit(otlplog.Record{EventName: "session-upload/record", Body: string(r.Canonical()), Time: time.UnixMilli(r.Time)})
-			if seq == 0 {
-				// Refused outright (over the request ceiling, or the channel
-				// closed): this record can never be sent.
-				s.o.Logger.Warn("upload: a record was refused by the exporter", "session", string(id), "seq", uint64(r.Seq))
-				return s.stopped(ctx, Failed)
-			}
-			pos[seq] = j
-			if !ok {
-				break
-			}
-		}
-		delivered := make([]bool, len(pos))
-		for covered := 0; covered < len(pos); {
-			select {
-			case <-ctx.Done():
-				return s.stopped(ctx, Cancelled)
-			case x := <-outcomes:
-				if x.Status == otlplog.Cancelled {
-					return s.stopped(ctx, Cancelled)
-				}
-				for q := x.First; q <= x.Last && x.First > 0; q++ {
-					if j, ok := pos[q]; ok {
-						covered++
-						delivered[j-i] = x.Status == otlplog.Delivered && x.Rejected == 0
-					}
-				}
-			}
-		}
-		k := 0
-		for k < len(delivered) && delivered[k] {
-			k++
+		k, n, why, stop := s.window(ctx, id, permit, records[i:min(len(records), i+s.c.MaxBatchRecords)])
+		if stop {
+			return why
 		}
 		if k > 0 {
 			through := records[i+k-1].Seq
@@ -717,7 +651,7 @@ func (s *Service) upload(ctx context.Context, id session.ID, permit egress.Permi
 			}
 			i += k
 		}
-		if k == len(pos) {
+		if k == n {
 			attempts = 0
 			continue
 		}
@@ -731,6 +665,97 @@ func (s *Service) upload(ctx context.Context, id session.ID, permit egress.Permi
 		}
 	}
 	return Completed
+}
+
+// errWindowFailed ends a window's channel at its first outcome that is not a
+// full delivery.
+var errWindowFailed = errors.New("upload: a request of the window was not delivered")
+
+// window sends recs on an exporter channel of its own and reports how many of
+// them, from the first, were delivered (k) and how many it emitted (n); stop
+// is true, with the reason to end with, when the upload must end. The
+// exporter may split the window into several requests. Its first outcome that
+// is not a full delivery ends the channel's context inside OnBatch, which the
+// channel runs before it takes its next request, so no request after an
+// undelivered one leaves and the retry from recs[k] never resends a delivered
+// record.
+func (s *Service) window(ctx context.Context, id session.ID, permit runPermit, recs []Record) (k, n int, why EndReason, stop bool) {
+	wctx, fail := context.WithCancelCause(ctx)
+	defer fail(nil)
+	quit := make(chan struct{})
+	defer close(quit)
+	outcomes := make(chan otlplog.Outcome, len(recs)+1)
+	ch, err := s.o.Exporter.Open(runPermit{Permit: permit.Permit, ctx: wctx}, otlplog.Options{
+		Endpoint: permit.Destination(), Scope: otlplog.Scope{Name: Name},
+		Resource: func() []slog.Attr { return []slog.Attr{slog.String("dsh.session.id", string(id))} },
+		MaxQueue: s.c.MaxBatchRecords, MaxBatchRecords: s.c.MaxBatchRecords, MaxRequestBytes: s.c.MaxRequestBytes,
+		FlushInterval: s.c.FlushInterval, RequestTimeout: s.c.RequestTimeout, Logger: s.o.Logger,
+		OnBatch: func(x otlplog.Outcome) {
+			if x.Status != otlplog.Delivered || x.Rejected > 0 {
+				fail(errWindowFailed)
+			}
+			select {
+			case outcomes <- x:
+			case <-quit:
+			}
+		},
+	})
+	if err != nil {
+		s.o.Logger.Warn("upload: the exporter refused the channel", "session", string(id), "err", herr.Kind(err))
+		return 0, 0, s.stopped(ctx, Failed), true
+	}
+	// Whatever is still queued when the window ends is discarded, not
+	// drained: after a stop or a failed request nothing more may leave.
+	defer func() {
+		done, cancel := context.WithCancel(context.Background())
+		cancel()
+		_ = ch.Shutdown(done)
+	}()
+	pos := map[uint64]int{}
+	for j, r := range recs {
+		if ctx.Err() != nil {
+			return 0, 0, s.stopped(ctx, Cancelled), true
+		}
+		if wctx.Err() != nil {
+			break
+		}
+		seq, ok := ch.Emit(otlplog.Record{EventName: "session-upload/record", Body: string(r.Canonical()), Time: time.UnixMilli(r.Time)})
+		if seq == 0 {
+			if ctx.Err() == nil && wctx.Err() != nil {
+				// An earlier request of this window was not delivered.
+				break
+			}
+			// Refused outright (over the request ceiling, or the channel
+			// closed): this record can never be sent.
+			s.o.Logger.Warn("upload: a record was refused by the exporter", "session", string(id), "seq", uint64(r.Seq))
+			return 0, 0, s.stopped(ctx, Failed), true
+		}
+		pos[seq] = j
+		if !ok {
+			break
+		}
+	}
+	delivered := make([]bool, len(pos))
+	for covered := 0; covered < len(pos); {
+		select {
+		case <-ctx.Done():
+			return 0, 0, s.stopped(ctx, Cancelled), true
+		case x := <-outcomes:
+			if x.Status == otlplog.Cancelled && ctx.Err() != nil {
+				return 0, 0, s.stopped(ctx, Cancelled), true
+			}
+			for q := x.First; q <= x.Last && x.First > 0; q++ {
+				if j, ok := pos[q]; ok {
+					covered++
+					delivered[j] = x.Status == otlplog.Delivered && x.Rejected == 0
+				}
+			}
+		}
+	}
+	for k < len(delivered) && delivered[k] {
+		k++
+	}
+	return k, len(pos), "", false
 }
 
 // stopped is the end reason of an uploader whose ctx may have ended: "" for

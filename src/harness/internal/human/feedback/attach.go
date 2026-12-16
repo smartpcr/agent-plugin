@@ -72,6 +72,22 @@ func (s *Service) Report(ctx context.Context, id session.ID, attach bool, up Upl
 	return r, nil
 }
 
+// Attached is the session's upload state while it is still the upload a
+// names: the same consent boundary, fingerprint, digest and destination. Once
+// another upload of the session replaced it, ok is false and the state, which
+// is that other upload's, says nothing about a.
+func (s *Service) Attached(ctx context.Context, a Attachment, up Uploads) (st upload.State, ok bool, err error) {
+	if up == nil {
+		return upload.State{}, false, herr.New(ReasonInvalid, "feedback: no session upload to track")
+	}
+	st, err = up.Status(ctx, a.Session)
+	if err != nil {
+		return upload.State{}, false, err
+	}
+	return st, st.Phase != upload.PhaseNone && st.Through == a.Through && st.Fingerprint == a.Fingerprint &&
+		st.Digest == a.Digest && st.Destination == a.Destination, nil
+}
+
 // PreviewAttachment fixes what attaching the session through through would
 // send: C176's Preview. It sends nothing.
 func (s *Service) PreviewAttachment(ctx context.Context, id session.ID, through event.Seq, up Uploads) (upload.Preview, error) {

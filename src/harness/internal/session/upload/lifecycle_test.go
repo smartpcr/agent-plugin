@@ -1,8 +1,12 @@
 package upload
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -248,5 +252,94 @@ func TestAnUnrecordedAutomaticEndIsReported(t *testing.T) {
 	st, err = svc.Resume(bg, r.sess.ID())
 	if err != nil || st.Reason != Completed || st.Unrecorded != "" || r.sink.Count() != 1 {
 		t.Fatalf("Resume: %+v %v, %d requests", st, err, r.sink.Count())
+	}
+}
+
+// failFirst is a front for sink that answers the first request 400 (failed,
+// not retried by the exporter) without forwarding it and forwards every later
+// one; sizes holds each request's body length in arrival order.
+type failFirst struct {
+	srv   *httptest.Server
+	mu    sync.Mutex
+	sizes []int
+}
+
+func newFailFirst(t *testing.T, sink *uploadsink.Sink) *failFirst {
+	t.Helper()
+	f := &failFirst{}
+	f.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		body, _ := io.ReadAll(req.Body)
+		f.mu.Lock()
+		f.sizes = append(f.sizes, len(body))
+		first := len(f.sizes) == 1
+		f.mu.Unlock()
+		if first {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		out, err := http.NewRequestWithContext(req.Context(), req.Method, sink.Origin()+req.URL.Path, bytes.NewReader(body))
+		if err != nil {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		out.Header = req.Header.Clone()
+		resp, err := http.DefaultClient.Do(out)
+		if err != nil {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		defer resp.Body.Close()
+		w.WriteHeader(resp.StatusCode)
+		_, _ = io.Copy(w, resp.Body)
+	}))
+	t.Cleanup(f.srv.Close)
+	return f
+}
+
+func (f *failFirst) requests() []int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]int(nil), f.sizes...)
+}
+
+// A window the exporter splits into several requests whose first fails and
+// whose later ones would succeed: nothing after the failed request leaves, so
+// the retry from the first undelivered record resends nothing the collector
+// already has, and the collector receives exactly the preview, in order.
+func TestASplitWindowWithAFailedRequestIsNotResent(t *testing.T) {
+	r := newRig(t)
+	front := newFailFirst(t, r.sink)
+	r.gate = sharing.New(sharing.Config{Kinds: map[sharing.Kind]sharing.Setting{
+		sharing.SessionUpload: {Enabled: true, Endpoint: front.srv.URL + "/" + string(sharing.SessionUpload)},
+	}}, nil)
+	r.exporter = otlplog.New(egresstest.New(t, front.srv.URL).Service())
+	r.appendNotes(t, 0, 20)
+	// About four records fit one request, so each window of 8 is split in two:
+	// unsplit, the upload would be the failed request and one per window.
+	svc := r.service(t, NewRegistry(nil), Config{MaxBatchRecords: 8, MaxRequestBytes: 1400, RetryBackoff: 10 * time.Millisecond})
+	p, err := svc.Preview(bg, r.sess.ID(), 15)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Authorise(bg, p); err != nil {
+		t.Fatal(err)
+	}
+	st := waitEnded(t, svc, r.sess.ID())
+	got := received(t, r.sink)
+	seqs := make([]event.Seq, len(got))
+	for i, rec := range got {
+		seqs[i] = rec.Seq
+	}
+	sizes := front.requests()
+	if len(sizes) <= 3 {
+		t.Fatalf("request sizes %v: the window was not split", sizes)
+	}
+	for i, q := range seqs {
+		if q != event.Seq(i) {
+			t.Fatalf("received seqs %v, want 0..15 once each in order (requests %v)", seqs, sizes)
+		}
+	}
+	if len(seqs) != 16 || Digest(got) != p.Digest || st.Reason != Completed || st.Next != 16 {
+		t.Fatalf("state %+v; received seqs %v (requests %v)", st, seqs, sizes)
 	}
 }
