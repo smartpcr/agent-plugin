@@ -784,15 +784,17 @@ P-65 says which commit the scenarios prove. Iteration 15 reported the gap, and p
     24 insertions, and every line is `+	requireSelfGate(t)`. `0ae24709` is not a baseline for this check, because
     `main` changed `tools/` after it.
   - `ec9b36ea` has the single parent `9fd553fb`, and `git diff --name-only 9fd553fb ec9b36ea` prints only this file.
-- **Z** is the commit after X that first holds all three results of run D: this file's results commit of iteration 23,
-  which changes only this file. `git rev-list --first-parent ec9b36ea..Z` is then:
+- **Z is `8f5b58ff7c1219bac5aabdc4bc4686dfdb8b81b1`**, the commit after X that first holds all three results of run D
+  (Forge's second commit of iteration 22). It has the single parent `24c932c0`, `git diff --name-only 24c932c0 8f5b58ff`
+  prints only this file, and `git merge-base --is-ancestor 3c1706b6 8f5b58ff` exits 0.
+  `git rev-list --first-parent ec9b36ea..8f5b58ff` is:
   - `24c932c0ac9fcdc4cb513f554b510e8d30902306`, case (ii). It is Forge's merge of `main` `f911eb56` (#765, which
     changes only `implementation-plan.md`), with parent 1 `ec9b36ea` and parent 2 `f911eb56`, which is on
     `origin/main`. Its tree is `f4234c2356ab86996a7949a05eb338128ddb4ad2`, and
     `git merge-tree --write-tree ec9b36ea f911eb56` prints the same tree;
-  - Z itself, case (i).
+  - `8f5b58ff`, Z itself, case (i).
 
-  The PR description lists both. The lanes run on Z once Forge has pushed it.
+  The PR description lists both. The lanes ran on Z (*Lanes on Z* below).
 - Earlier tries: `411e4cfc` and `c714e41b` do not hold `3c1706b6`, so under P-70 (3) they are not X's.
   `07c88e0c`, Forge's merge of `main` that brought `3c1706b6` in, met both checks with the three guards of that time:
   `git diff --shortstat 07c88e0c^2 07c88e0c -- tools src` is 2 files, 3 insertions, and the two helper files are
@@ -968,14 +970,67 @@ The results go to `s39-<sha7>-forge.log`, `-guarded-unset.log`, `-guarded-self.l
   - Exit 121 starts nothing. The log is kept as `lockbusy-<lane>-<Z7>-<stamp>.txt` with its holder, and the lane is
     tried again after that holder has ended, with at most six refusals (P-64).
   - The waiter is declared in `.forge/waiting.json`.
+- Outcome of the waiter (`s39-z-lanes.log`, `waiter-exit: 0` at 09:22:38Z): Z = `8f5b58ff`, chain `24c932c0` case
+  (ii) and `8f5b58ff` case (i). Both lanes ran once and each acquired the lock after 0.0 s, so no `lockbusy` log was
+  written. See *Lanes on Z*.
+
+#### Lanes on Z
+
+Each lane ran once on Z in a fresh worktree (Windows `E:\work\lanes\s39-8f5b58f-win`; WSL `~/src/s39-8f5b58f`),
+after Forge's gates for Z, under `lanerun --lock C:\ProgramData\dsh-lanes\lanes.lock --wait 0s --hold 240m`. Both runs
+are complete: every file ends with its `sha256:` line, the gate records name `commit: 8f5b58ff7c12...` and
+`tree: clean`, and both were made with `--keep-going`. The records commit is
+`d898cc9385a9435015e9b252ecb7e51cbd9ccc66`, which adds only these three files, byte for byte:
+
+| Record in `docs/stories/harness-DSH-M1/evidence/runs/` | Bytes | sha256 (first 16) | `exit:` | `self` gate | `lanerun` log |
+| --- | --- | --- | --- | --- | --- |
+| `win-8f5b58f-20261216T0659Z.txt` | 185199 | `6092689E807726E5` | 1 | `PASS self (14m44.209s)` | `E:\work\lanes\lanerun-win-8f5b58f-20261216T0659Z.txt`: `acquired after 0.0 s`, `hold 4h0m0s`, `lanerun: exit 1` |
+| `wsl-8f5b58f-20261216T0841Z.txt` | 174396 | `A64F5C11D4B71E2F` | 1 | `PASS self (6m49.333s)` | `E:\work\lanes\lanerun-wsl-8f5b58f-20261216T0840Z.txt`: `acquired after 0.0 s`, `hold 4h0m0s`, `lanerun: exit 1` |
+| `wsl-8f5b58f-20261216T0841Z-rehearse.txt` | 2563 | `3CA9A898B7838132` | 0 | -- | (same run) |
+
+On both lanes the `self` gate line is `ok   tools/harness-gate: go test -tags= -count=1 -timeout=1h50m0s -skip
+^TestRepositoryPassesEveryGate$ ./...`, so every guarded test ran and passed there. The failing gates are all in
+packages outside this stage's diff (`git diff --name-only f911eb56 8f5b58ff -- src tools` lists only the ten
+`tools/harness-gate` test files of the 24 guards). They are recorded, not rerun or investigated (open question):
+
+- Windows: `ran 14 of 14 gates, failed 2: coverage budget`, last line `harness-gate: FAILED at gate coverage`.
+  - `coverage`: `--- FAIL: TestThreeConcurrentStreams (0.61s)` in `src/harness/internal/world/ssh`
+    (`conn_test.go:123: ... coverage meta-data emit failed: writing ...covmeta...: rename from ...`).
+  - `budget`: `--- FAIL: TestBudgetDirSourceFirstMatches (230.80s)`,
+    `FAIL	github.com/smartpcr/agent-plugin/src/harness/internal/util/search	234.705s`.
+- WSL: `ran 14 of 14 gates, failed 3: test coverage budget`, last line `harness-gate: FAILED at gate test`; rehearsal
+  `exit: 0`.
+  - `test`: `--- FAIL: TestHostUnloadDuringAStartEndsTheAttachment (0.81s)` (`attach_test.go:648`),
+    `FAIL	github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin/host	39.456s`.
+  - `coverage`: `--- FAIL: TestRecheckFollowsAccess (0.00s)` (`src/harness/internal/host/stream`,
+    `peer_test.go:358: opens = 5, want 4`) and `--- FAIL: TestWithdrawnConsentDropsTheField/in_flight (0.03s)`
+    (`src/harness/internal/session/logupload`, `logupload_test.go:580`).
+  - `budget`: `--- FAIL: TestBudgetStoreAppend (7.50s)`, `budget_test.go:129: append p95 = 10.475123ms, over its
+    budget of 10ms`.
+- Neither record meets P-45 (2) (a), because each failed `coverage` and `budget` besides or instead of `test`, and
+  P-33 (4) gives a non-`test` gate failure no same-commit rerun. So the Lanes step stays open until the plan says how
+  these records are judged (plan gap of iteration 24).
+
+Between Z and the records commit lie only clean Forge merges of `main` (P-57): author `Forge <forge-merger@local>`,
+parent 2 on `origin/main`, and `git rev-parse <merge>^{tree}` equal to `git merge-tree --write-tree <parent 1>
+<parent 2>`:
+
+| Merge | Parent 1 | Parent 2 (`origin/main`) | Tree |
+| --- | --- | --- | --- |
+| `1c7f1b404f9ac982ee9f8486c0b4901a98089ff8` | `8f5b58ff` | `d56d67d4` (#767, `implementation-plan.md` only) | `6acdf6fb71a2cdbecf958e26de5e12415a0c90c4` |
+| `517bb7dda97ed2ffe00fd3c8f35792aded62d934` | `1c7f1b40` | `f206fa31` (#758, changed-package coverage check) | `da75edc54d307eaa1f243152270f0e80d30d150b` |
+
+#758 changes `tools/harness-gate/gates.go`, but not `selfTimeout`, which stays `110 * time.Minute` (`gates.go:267`).
+
+#### Scenario results
 
 | Scenario | Command | Threshold | Result |
 | --- | --- | --- | --- |
 | Plain go test fits the per-iteration limit | 2 (P-52), unset | exit 0, root `ok` at most 1200 s | pass on X = `ec9b36ea` (run D, 2026-12-16): exit 0, root `ok` 388.136 s (wall 413 s), every package `ok`; X holds `3c1706b6` (P-70) and all 24 Stage 3.9 guards |
 | Guarded tests run under the self gate | 4a and 4b with `-timeout 110m` (`selfTimeout`, P-63), the 39 names above | 4b: 39 `--- PASS`, no `--- SKIP`, no `panic: test timed out`, `ok` at most 6600 s; 4a: 39 `--- SKIP` naming `DSH_GATE_SELF` | pass on X = `ec9b36ea` (run D): 4b `ok` 2671.193 s, at most 6600 s, 39 `--- PASS`, no `--- SKIP`, no `--- FAIL`, no `panic: test timed out`; 4a `ok` 0.258 s, 39 `--- SKIP` naming `DSH_GATE_SELF`; `-timeout 110m`, `selfTimeout` 110 minutes |
 | The self gate fits its own bound | 3 with `-timeout 110m` read from `gates.go` | exit 0, no `panic: test timed out`, root `ok` at most 4400 s | pass on X = `ec9b36ea` (run D): exit 0, no `panic: test timed out`, root `ok` 1288.209 s, at most 4400 s; `selfTimeout` 110 minutes, at least Stage 1.4's 110 (P-41 (7)) |
-| Lanes (P-1, P-38) | `win.ps1` and `wsl.sh` on the final evidence commit, each under `lanerun --lock --wait 0s` | records byte for byte under `docs/stories/harness-DSH-M1/evidence/runs/` in a commit that adds nothing else | pending: they run on Z, the first commit after X that holds all three passing results (P-65), started by the detached waiter `s39-z-lanes.ps1` once Forge's gates for Z have finished and the lock is free |
-| Scenario runs stand on the final evidence commit | `git rev-list --first-parent X..Z`, each commit checked (P-65) | all three results name the same X and pass; every commit is case (i) or (ii); the PR description lists each with its case | X = `ec9b36ea` for all three results; `X..Z` is `24c932c0` (case (ii)) and Z, Forge's commit of this file (case (i)); the PR description lists both with their case; pending until Z is pushed and its lane records are committed |
+| Lanes (P-1, P-38) | `win.ps1` and `wsl.sh` on the final evidence commit, each under `lanerun --lock --wait 0s` | records byte for byte under `docs/stories/harness-DSH-M1/evidence/runs/` in a commit that adds nothing else | ran once each on Z = `8f5b58ff`, records committed byte for byte in `d898cc93` (adds nothing else; only P-57 merges between): Windows `exit: 1` (`coverage`, `budget`), WSL `exit: 1` (`test`, `coverage`, `budget`), rehearsal `exit: 0`; `self` passed on both; failures all outside the diff; open (plan gap) |
+| Scenario runs stand on the final evidence commit | `git rev-list --first-parent X..Z`, each commit checked (P-65) | all three results name the same X and pass; every commit is case (i) or (ii); the PR description lists each with its case | X = `ec9b36ea` for all three results; `X..Z` is `24c932c0` (case (ii)) and Z = `8f5b58ff` (case (i)); the PR description lists both with their case; Z's lane records are committed in `d898cc93` |
 
 A failure in code this stage does not touch, recorded and not investigated (open question):
 
