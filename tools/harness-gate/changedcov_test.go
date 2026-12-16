@@ -206,7 +206,6 @@ func TestChangedCoverageRunsNothingWithoutAChange(t *testing.T) {
 }
 
 func TestChangedCoverageMeasuresBothSidesOfAMove(t *testing.T) {
-	requireSelfGate(t) // builds and runs fixture test binaries (P-41 (3))
 	root := newChgRepo(t, map[string]string{
 		"a/a.go":    chgSource("a", 1),
 		"a/util.go": "package a\n\n// Util is moved to b on the branch.\nfunc Util() int { return 1 }\n",
@@ -229,7 +228,6 @@ func TestChangedCoverageMeasuresBothSidesOfAMove(t *testing.T) {
 }
 
 func TestChangedCoverageFailsAPackageUnderItsFloor(t *testing.T) {
-	requireSelfGate(t) // builds and runs fixture test binaries (P-41 (3))
 	runs := countChangedRuns(t)
 	root := newChgRepo(t, map[string]string{
 		"p/p.go":      chgSource("p", 4),
@@ -254,7 +252,6 @@ func TestChangedCoverageFailsAPackageUnderItsFloor(t *testing.T) {
 }
 
 func TestChangedCoverageCountsOtherTestBinaries(t *testing.T) {
-	requireSelfGate(t) // builds and runs fixture test binaries (P-41 (3))
 	root := newChgRepo(t, map[string]string{
 		"q/q.go":      chgSource("q", 10),
 		"y/y.go":      chgSource("y", 1),
@@ -283,7 +280,6 @@ var partialFixture = map[string]string{
 }
 
 func TestChangedCoveragePartialAndCompleteFigures(t *testing.T) {
-	requireSelfGate(t) // builds and runs fixture test binaries (P-41 (3))
 	reuseChangedBinaries(t)
 	root := newChgRepo(t, partialFixture)
 	chgBranch(t, root, "branch", func() { chgTouch(t, root, "p/p.go") })
@@ -314,7 +310,6 @@ func TestChangedCoveragePartialAndCompleteFigures(t *testing.T) {
 }
 
 func TestChangedCoverageHoldsADebtPin(t *testing.T) {
-	requireSelfGate(t) // builds and runs fixture test binaries (P-41 (3))
 	setCoverageDebt(t, map[string]int{chgModule + "/pa": 50, chgModule + "/pb": 60, chgModule + "/pc": 50})
 	root := newChgRepo(t, map[string]string{
 		"pa/pa.go":      chgSource("pa", 4),
@@ -433,7 +428,6 @@ func TestChangedCoverageBoundsDiscoveryWithAHeldPipe(t *testing.T) {
 const chgMarkerEnv = "CHG_FIXTURE_MARKER"
 
 func TestChangedCoverageEndsARunningBinaryAtTheLimit(t *testing.T) {
-	requireSelfGate(t) // builds and runs fixture test binaries (P-41 (3))
 	marker := filepath.Join(t.TempDir(), "started")
 	t.Setenv(chgMarkerEnv, marker)
 	root := newChgRepo(t, map[string]string{
@@ -509,7 +503,6 @@ func TestSleeps(t *testing.T) {
 }
 
 func TestChangedCoverageAgreesWithTheCoverageGate(t *testing.T) {
-	requireSelfGate(t) // builds and runs fixture test binaries (P-41 (3))
 	// q is pinned below 85% and measured above it, so the gate asks for its entry's
 	// removal.
 	setCoverageDebt(t, map[string]int{chgModule + "/n": 50, chgModule + "/q": 50})

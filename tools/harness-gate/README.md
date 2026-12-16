@@ -1359,7 +1359,21 @@ seconds, with `T_s` plus its time at most `L`. Those diffs change packages under
 their floor, whose verdict needs every test binary of `src/harness`, so
 `not judged (limit)` lines are expected there.
 
-Measured times (P-79 (B) 5): pending.
+Measured times (P-79 (B) 5), Windows lane host (XD003), `L` = 40 minutes from
+answer (A) to `forge-build-gate-limit`:
+
+| What | Result |
+|---|---|
+| Tree | `488c8d45` plus the Stage 3.14 diff of 2026-12-15 (iteration 3) |
+| Limits | `GOFLAGS=-p=16`, `GOMAXPROCS=16`, affinity `0xFFFF` (16 of 32 cores), other stages running on the host |
+| `T_s` | 2,397.9 s (39m58s), exit 0: gofmt 7.6 s, vet 31m14.6s, staticcheck 7m51.3s |
+| `L - T_s - 3m30s` | -4m: under 5 minutes, so step 5 stopped as the plan requires (plan gap) |
+| `changedDefaultLimit` | 10m, unchanged until the plan settles the gap |
+| #707, #721, #723 | not run: the step stops before the benchmarks when the default is under 5 minutes |
+
+The same command's vet and staticcheck gates took 7m52s and 4m39s in Forge's
+build gate for this stage's first iteration, so `T_s` on this host depends on how
+many other stages share it.
 
 ## Performance budgets (QG-7)
 
