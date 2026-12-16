@@ -107,8 +107,10 @@ func runChangedCoverage(ctx context.Context, args []string, stdout, stderr io.Wr
 }
 
 // discoverChanged finds the changed packages under root: B = git merge-base base
-// HEAD, the paths of "git diff --name-only --no-renames -z B" (both sides of a
-// move), and for each path under a module of the root the package of its directory,
+// HEAD, the paths of "git diff --name-only --relative --no-renames -z B" (both sides
+// of a move; relative to root, which need not be the top level of its repository,
+// and without the paths outside it), and for each path under a module of the root
+// the package of its directory,
 // or of the directory holding its testdata/ directory, when "go list -tags= ./..."
 // lists it for that module. It runs go version, go env, git and go list only, under
 // ctx, each with changedWaitDelay (runCommandBounded, gitOutput), so a child that
@@ -124,7 +126,7 @@ func discoverChanged(ctx context.Context, root, base string) (*Config, []changed
 	if err != nil {
 		return nil, nil, err
 	}
-	out, err := gitOutput(ctx, cfg.Root, "diff", "--name-only", "--no-renames", "-z", strings.TrimSpace(mergeBase))
+	out, err := gitOutput(ctx, cfg.Root, "diff", "--name-only", "--relative", "--no-renames", "-z", strings.TrimSpace(mergeBase))
 	if err != nil {
 		return nil, nil, err
 	}

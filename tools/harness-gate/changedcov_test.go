@@ -227,6 +227,41 @@ func TestChangedCoverageMeasuresBothSidesOfAMove(t *testing.T) {
 	}
 }
 
+// TestChangedCoverageTakesPathsRelativeToARootBelowTheTopLevel: with --root a
+// module in a subdirectory of its git repository, the changed paths are taken
+// relative to the root, and a path outside it (p/p.go at the top level, which
+// reads as the root's package p) changes no package of the root.
+func TestChangedCoverageTakesPathsRelativeToARootBelowTheTopLevel(t *testing.T) {
+	top := t.TempDir()
+	root := filepath.Join(top, "src", "mod")
+	writeFiles(t, root, map[string]string{
+		"go.mod":      "module " + chgModule + "\n\ngo 1.27.5\n",
+		"p/p.go":      chgSource("p", 1),
+		"p/p_test.go": chgTest("p", "", 0, 1),
+	})
+	writeFiles(t, top, map[string]string{"p/p.go": chgSource("p", 1)})
+	chgGit(t, top, "init", "-q")
+	chgGit(t, top, "add", "-A")
+	chgGit(t, top, "commit", "-q", "-m", "base")
+	chgGit(t, top, "branch", "base")
+
+	runs := countChangedRuns(t)
+	chgBranch(t, top, "outside", func() { chgTouch(t, top, "p/p.go") })
+	out, code := runChangedCmd(t, root)
+	if code != 0 || out != "changed-coverage: no changed package\n" {
+		t.Errorf("a change outside the root: exit %d, output %q; want 0 and only the no-changed-package line", code, out)
+	}
+	if n := runs.Load(); n != 0 {
+		t.Errorf("a change outside the root: %d test binaries built and run, want 0", n)
+	}
+
+	chgBranch(t, top, "inside", func() { chgTouch(t, root, "p/p.go") })
+	out, code = runChangedCmd(t, root)
+	if want := "changed-coverage: example.com/chg/p 100% floor 85 complete"; code != 0 || chgLine(out, "p") != want {
+		t.Errorf("a change under the root: exit %d, p's line %q; want 0 and %q", code, chgLine(out, "p"), want)
+	}
+}
+
 func TestChangedCoverageFailsAPackageUnderItsFloor(t *testing.T) {
 	runs := countChangedRuns(t)
 	root := newChgRepo(t, map[string]string{

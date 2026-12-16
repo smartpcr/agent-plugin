@@ -1278,7 +1278,10 @@ merge base with `HEAD` the branch is compared with (default `origin/main`);
 `--complete`, which turns off the early stops so every judged figure is complete.
 
 **Which packages.** It takes `B = git merge-base <base> HEAD` and lists the changed
-paths with `git diff --name-only --no-renames -z B`. `--no-renames` lists both sides
+paths with `git diff --name-only --relative --no-renames -z B`, run in `--root`.
+`--relative` makes the paths relative to `--root` and leaves out those outside it, so
+a `--root` below the top level of its git repository (a single module such as
+`src/harness`) still finds its changed packages. `--no-renames` lists both sides
 of a move: with rename detection `git diff --name-only` lists only the destination,
 and a package that loses a file to another would not be measured. A path's package
 is the directory that holds it or, for a path inside a `testdata/` directory, the
