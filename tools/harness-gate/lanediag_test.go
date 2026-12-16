@@ -1139,7 +1139,7 @@ func TestLanediagKeepsAnOrderDependentDeadlockOwn(t *testing.T) {
 		record := diagRecord(t, out, headSHA, "-test.shuffle "+c.seed, "panic: test timed out after 20s", "FAIL\t"+pkg+"\t20.1s", "FAIL", testGateFailed)
 		var stdout, stderr bytes.Buffer
 		code := run(context.Background(), []string{"lanediag", "--record", record, "--lane", "win", "--head", head, "--base", base, "--out", out,
-			"--lock", filepath.Join(t.TempDir(), "lanes.lock"), "--timeout", "20s", "--pass-within", "15s"}, &stdout, &stderr)
+			"--lock", filepath.Join(t.TempDir(), "lanes.lock"), "--timeout", "20s"}, &stdout, &stderr)
 		if code != 0 {
 			t.Fatalf("seed %s: exit %d: %s%s", c.seed, code, stdout.String(), stderr.String())
 		}
