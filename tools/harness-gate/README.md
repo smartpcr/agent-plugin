@@ -1341,9 +1341,11 @@ naming the package. 0 otherwise. 2 on a usage or setup error.
 **The default limit (P-79 (B) 5).** Forge's build gate runs
 `GOWORK=off go -C tools/harness-gate run . --root ../.. --through staticcheck` and
 then this command, so both share the build gate's time limit `L`. `L` is 40 minutes:
-answer (A) to Open Question `forge-build-gate-limit` (2026-12-15). On the Windows
-lane host, the slower one, the `--through staticcheck` command is timed on this
-stage's branch head (`T_s`, from a run that exits 0), and `changedDefaultLimit` is
+answer (A) to Open Question `forge-build-gate-limit` (2026-12-15). `T_s`, the time
+of the `--through staticcheck` command, is taken as P-86 (1) says: the largest time
+in Forge's own build-gate logs of Stage 3.14's iterations 1 to N in which that
+command exited 0, rounded up to the next whole minute, never a run timed on the
+shared host. `changedDefaultLimit` is
 the smaller of 10 minutes and `L - T_s - 3m30s` (3 minutes for process start and
 Forge's own steps, 30 s for the shutdown bound), rounded down to whole minutes:
 10 minutes whenever `T_s` is at most 26m30s. Then `T_s` plus any run is at most
@@ -1359,21 +1361,79 @@ seconds, with `T_s` plus its time at most `L`. Those diffs change packages under
 their floor, whose verdict needs every test binary of `src/harness`, so
 `not judged (limit)` lines are expected there.
 
-Measured times (P-79 (B) 5), Windows lane host (XD003), `L` = 40 minutes from
-answer (A) to `forge-build-gate-limit`:
+Measured times (P-79 (B) 5, P-86), Windows lane host (XD003).
 
-| What | Result |
-|---|---|
-| Tree | `488c8d45` plus the Stage 3.14 diff of 2026-12-15 (iteration 3) |
-| Limits | `GOFLAGS=-p=16`, `GOMAXPROCS=16`, affinity `0xFFFF` (16 of 32 cores), other stages running on the host |
-| `T_s` | 2,397.9 s (39m58s), exit 0: gofmt 7.6 s, vet 31m14.6s, staticcheck 7m51.3s |
-| `L - T_s - 3m30s` | -4m: under 5 minutes, so step 5 stopped as the plan requires (plan gap) |
-| `changedDefaultLimit` | 10m, unchanged until the plan settles the gap |
-| #707, #721, #723 | not run: the step stops before the benchmarks when the default is under 5 minutes |
+`L` = 40 minutes, answer (A) to Open Question `forge-build-gate-limit`.
 
-The same command's vet and staticcheck gates took 7m52s and 4m39s in Forge's
-build gate for this stage's first iteration, so `T_s` on this host depends on how
-many other stages share it.
+`T_s` (P-86 (1)): the cutoff N is 4, the last iteration whose Forge build-gate log
+had finished when the default was set in iteration 5.
+
+| Iteration | P-86 (1a) disposition | Forge build-gate log lines |
+|---|---|---|
+| 1 | `included`, 12m32.3s, rounded up to 13m | `harness-gate: PASS vet (7m52.742s)`, `harness-gate: PASS staticcheck (4m39.607s)`, `harness-gate: PASSED all 3 gates` (`.forge/logs/build-1-639329590783838937.log`) |
+| 2 | `not run` | the generator stopped (`generator-inactive`); no commit, no build gate |
+| 3 | `log unavailable` | commit `3ef73d6d`; its build-gate log is no longer in the worktree's `.forge/logs` |
+| 4 | `log unavailable` | commit `833c09ff`; same |
+
+The iteration-1 quote is the log's last 25 lines, which give no total wall time and
+no `gofmt` time. The 12m32.3s is the sum of the two gate times reported there. A
+`gofmt` gate of up to 27 s still rounds up to 13m, and it took 7.6 s in the host-load
+run below. `T_s` = 13m.
+
+`changedDefaultLimit` = min(10m, 40m - 13m - 3m30s = 23m30s) = **10m**.
+
+Host-load run, not `T_s` (P-86 (1a)): the agent's own run of the same command on
+`488c8d45` plus that iteration's diff exited 0 in 39m58s (gofmt 7.6 s, vet
+31m14.6s, staticcheck 7m51.3s). It ran on 16 of the host's 32 cores
+(`GOFLAGS=-p=16`, `GOMAXPROCS=16`, affinity `0xFFFF`) while other stages ran. It
+sets nothing.
+
+Benchmarks (P-86 (4)): branch binary built from `5b1a29ca`, run under the 10m default
+on the same host, with `GOFLAGS=-p=16`, `GOMAXPROCS=16` and affinity `0xFFFF`.
+Each runs `harness-gate.exe changed-coverage --root <worktree> --base <commit>~1`:
+
+| PR | Commit | Expected packages | Exit | Time | `T_s` + time (≤ 40m) | Valid |
+|----|--------|-------------------|------|------|----------------------|-------|
+| #707 | `0a529e9e` | 14 | 0 | 600.3 s (≤ 630 s) | 780 s + 600.3 s = 1,380.3 s | yes |
+| #721 | `1ede2346` | 10 | 0 | 600.1 s (≤ 630 s) | 780 s + 600.1 s = 1,380.1 s | yes |
+| #723 | `8f6d14f6` | 12 | running (started 18:10:53) | | | to be recorded |
+
+#707 expected set, all under `src/harness/internal/`: `archtest`, `boot/builtin`,
+`boot/catalog`, `boot/profile/bundles`, `cli/output`, `connect/connector`,
+`connect/connector/cliaccount`, `connect/connector/hosted`,
+`connect/connector/skillset`, `connect/mcp`, `connect/mcp/oauth`,
+`storage/retention`, `testkit/fakeoauth`, `testkit/stubmcp`. It printed one line per
+expected package and no others. There was no `limit during discovery` or
+`no changed package` line:
+
+```text
+changed-coverage: .../internal/archtest >= 96.1% floor 85 partial (1 of 337 test binaries)
+changed-coverage: .../internal/<each of the other 13> not judged (limit)
+```
+
+#721 expected set, under `src/harness/internal/`: `archtest`, `boot/builtin`,
+`boot/catalog`, `boot/profile`, `boot/profile/bundles`, `media/browser`,
+`testkit/scenarios`, `testkit/stubmcp`, `testkit/stubmcp/cmd/stub-mcp`,
+`x/browsermcp`. It printed one line per expected package and no others, with no
+discovery-limit line:
+
+```text
+archtest                       >= 96.1% floor 85 partial (1 of 327 test binaries)
+boot/builtin                   not judged (limit)
+boot/catalog                   >= 96.1% floor 85 partial (3 of 327 test binaries)
+boot/profile                   >= 91.3% floor 85 partial (4 of 327 test binaries)
+boot/profile/bundles           not judged (limit)
+media/browser                  >= 87.1% floor 85 partial (8 of 327 test binaries)
+testkit/scenarios              not judged (limit)
+testkit/stubmcp                not judged (limit)
+testkit/stubmcp/cmd/stub-mcp   >= 89.6% floor 85 partial (8 of 327 test binaries)
+x/browsermcp                   not judged (limit)
+```
+
+#723 expected set, under `src/harness/internal/`: `boot/builtin`, `boot/catalog`,
+`boot/profile`, `boot/profile/bundles`, `connect/mcp/fleet`, `media/computer`,
+`media/computer/tools`, `testkit/scenario`, `testkit/scenarios`, `testkit/stubmcp`,
+`testkit/stubmcp/cmd/stub-mcp`, `x/computermcp`.
 
 ## Performance budgets (QG-7)
 
