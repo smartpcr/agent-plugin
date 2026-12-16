@@ -192,6 +192,10 @@ type State struct {
 	Fingerprint string    `json:"fingerprint,omitempty"`
 	Digest      string    `json:"digest,omitempty"`
 	Destination string    `json:"destination,omitempty"`
+	// Authorisation is the seq of the session-upload/authorised event that
+	// began this upload: it tells apart two authorisations of the same
+	// preview.
+	Authorisation event.Seq `json:"authorisation,omitempty"`
 	// Next is the first seq not yet acknowledged: the watermark plus one.
 	Next   event.Seq `json:"next"`
 	Reason EndReason `json:"reason,omitempty"`
@@ -211,7 +215,8 @@ func (s State) Active() bool { return s.Phase == PhaseAuthorised || s.Phase == P
 // Fold is the upload fold over session-upload/*.
 func Fold() views.Definition[State] {
 	return views.Definition[State]{
-		Key: FoldKey, Version: 1, Stored: true,
+		// Version 2: the state names its authorisation event.
+		Key: FoldKey, Version: 2, Stored: true,
 		Types: []string{AuthorisedType.Name(), DeliveredType.Name(), EndedType.Name()},
 		Init: func(h session.Header) State {
 			return State{Phase: PhaseNone, Cut: h.ForkThrough, Forked: h.ForkSource != ""}
@@ -227,7 +232,7 @@ func Fold() views.Definition[State] {
 					return s, false
 				}
 				return State{Phase: PhaseAuthorised, Through: p.Through, Fingerprint: p.Fingerprint, Digest: p.Digest,
-					Destination: p.Destination, Cut: s.Cut, Forked: s.Forked}, true
+					Destination: p.Destination, Authorisation: ev.Seq(), Cut: s.Cut, Forked: s.Forked}, true
 			case DeliveredType.Name():
 				p, err := DeliveredType.As(ev)
 				if err != nil || !s.Active() || p.Through > s.Through || p.Through+1 <= s.Next {

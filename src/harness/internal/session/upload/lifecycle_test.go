@@ -255,25 +255,38 @@ func TestAnUnrecordedAutomaticEndIsReported(t *testing.T) {
 	}
 }
 
-// failFirst is a front for sink that answers the first request 400 (failed,
-// not retried by the exporter) without forwarding it and forwards every later
-// one; sizes holds each request's body length in arrival order.
-type failFirst struct {
+// frontReply is how a front answers one request.
+type frontReply int
+
+const (
+	// forward passes the request to the sink and returns its answer.
+	forward frontReply = iota
+	// fail answers 400 (failed, not retried by the exporter) and forwards
+	// nothing.
+	fail
+	// partial forwards the request, then answers that the collector rejected
+	// one of its records (partialSuccess).
+	partial
+)
+
+// front is a front for sink that answers the n-th request (from 1) as reply
+// says; sizes holds each request's body length in arrival order.
+type front struct {
 	srv   *httptest.Server
 	mu    sync.Mutex
 	sizes []int
 }
 
-func newFailFirst(t *testing.T, sink *uploadsink.Sink) *failFirst {
+func newFront(t *testing.T, sink *uploadsink.Sink, reply func(n int) frontReply) *front {
 	t.Helper()
-	f := &failFirst{}
+	f := &front{}
 	f.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		body, _ := io.ReadAll(req.Body)
 		f.mu.Lock()
 		f.sizes = append(f.sizes, len(body))
-		first := len(f.sizes) == 1
+		how := reply(len(f.sizes))
 		f.mu.Unlock()
-		if first {
+		if how == fail {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
@@ -289,6 +302,12 @@ func newFailFirst(t *testing.T, sink *uploadsink.Sink) *failFirst {
 			return
 		}
 		defer resp.Body.Close()
+		if how == partial {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, `{"partialSuccess":{"rejectedLogRecords":"1"}}`)
+			return
+		}
 		w.WriteHeader(resp.StatusCode)
 		_, _ = io.Copy(w, resp.Body)
 	}))
@@ -296,7 +315,16 @@ func newFailFirst(t *testing.T, sink *uploadsink.Sink) *failFirst {
 	return f
 }
 
-func (f *failFirst) requests() []int {
+// via points r's gate and exporter at f.
+func (r *rig) via(t *testing.T, f *front) {
+	t.Helper()
+	r.gate = sharing.New(sharing.Config{Kinds: map[sharing.Kind]sharing.Setting{
+		sharing.SessionUpload: {Enabled: true, Endpoint: f.srv.URL + "/" + string(sharing.SessionUpload)},
+	}}, nil)
+	r.exporter = otlplog.New(egresstest.New(t, f.srv.URL).Service())
+}
+
+func (f *front) requests() []int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]int(nil), f.sizes...)
@@ -308,11 +336,13 @@ func (f *failFirst) requests() []int {
 // already has, and the collector receives exactly the preview, in order.
 func TestASplitWindowWithAFailedRequestIsNotResent(t *testing.T) {
 	r := newRig(t)
-	front := newFailFirst(t, r.sink)
-	r.gate = sharing.New(sharing.Config{Kinds: map[sharing.Kind]sharing.Setting{
-		sharing.SessionUpload: {Enabled: true, Endpoint: front.srv.URL + "/" + string(sharing.SessionUpload)},
-	}}, nil)
-	r.exporter = otlplog.New(egresstest.New(t, front.srv.URL).Service())
+	front := newFront(t, r.sink, func(n int) frontReply {
+		if n == 1 {
+			return fail
+		}
+		return forward
+	})
+	r.via(t, front)
 	r.appendNotes(t, 0, 20)
 	// About four records fit one request, so each window of 8 is split in two:
 	// unsplit, the upload would be the failed request and one per window.
@@ -341,5 +371,49 @@ func TestASplitWindowWithAFailedRequestIsNotResent(t *testing.T) {
 	}
 	if len(seqs) != 16 || Digest(got) != p.Digest || st.Reason != Completed || st.Next != 16 {
 		t.Fatalf("state %+v; received seqs %v (requests %v)", st, seqs, sizes)
+	}
+}
+
+// A request the collector accepts in part names how many records it rejected,
+// not which: the upload records the watermark through the requests delivered
+// whole before it, then ends failed and never resends that request or sends
+// anything after it, so no record the collector accepted is received twice.
+func TestAPartlyAcceptedRequestIsNotResent(t *testing.T) {
+	r := newRig(t)
+	front := newFront(t, r.sink, func(n int) frontReply {
+		if n == 2 {
+			return partial
+		}
+		return forward
+	})
+	r.via(t, front)
+	r.appendNotes(t, 0, 20)
+	// About four records fit one request: request 1 is records 0..3, the
+	// partly accepted request 2 is 4..7.
+	svc := r.service(t, NewRegistry(nil), Config{MaxBatchRecords: 8, MaxRequestBytes: 1400, RetryBackoff: 10 * time.Millisecond})
+	p, err := svc.Preview(bg, r.sess.ID(), 15)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Authorise(bg, p); err != nil {
+		t.Fatal(err)
+	}
+	st := waitEnded(t, svc, r.sess.ID())
+	got := received(t, r.sink)
+	seqs := make([]event.Seq, len(got))
+	for i, rec := range got {
+		seqs[i] = rec.Seq
+	}
+	sizes := front.requests()
+	if len(sizes) != 2 || len(seqs) != 8 {
+		t.Fatalf("requests %v, received seqs %v: want the two requests of records 0..7, none resent", sizes, seqs)
+	}
+	for i, q := range seqs {
+		if q != event.Seq(i) {
+			t.Fatalf("received seqs %v, want 0..7 once each in order", seqs)
+		}
+	}
+	if st.Reason != Failed || st.Next != 4 {
+		t.Fatalf("state %+v, want failed with the watermark after record 3", st)
 	}
 }

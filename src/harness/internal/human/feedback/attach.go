@@ -23,14 +23,17 @@ type Uploads interface {
 }
 
 // Attachment is the session upload a feedback report names: the authorised
-// consent boundary and the digest of exactly the records that upload sends.
-// It carries no record.
+// consent boundary and the digest of exactly the records that upload sends,
+// and the seq of the authorisation that began it. It carries no record.
 type Attachment struct {
 	Session     session.ID `json:"session"`
 	Through     event.Seq  `json:"through"`
 	Fingerprint string     `json:"fingerprint"`
 	Digest      string     `json:"digest"`
 	Destination string     `json:"destination"`
+	// Authorisation is the upload's session-upload/authorised seq: an upload
+	// authorised again of the same preview is another upload.
+	Authorisation event.Seq `json:"authorisation"`
 }
 
 // Report is the feedback request of a session: its active items and, when the
@@ -67,14 +70,16 @@ func (s *Service) Report(ctx context.Context, id session.ID, attach bool, up Upl
 		return Report{}, err
 	}
 	if st.Digest != "" && (st.Active() || st.Reason == upload.Completed) {
-		r.Attachment = &Attachment{Session: id, Through: st.Through, Fingerprint: st.Fingerprint, Digest: st.Digest, Destination: st.Destination}
+		a := attachment(id, st)
+		r.Attachment = &a
 	}
 	return r, nil
 }
 
 // Attached is the session's upload state while it is still the upload a
-// names: the same consent boundary, fingerprint, digest and destination. Once
-// another upload of the session replaced it, ok is false and the state, which
+// names: the same authorisation, consent boundary, fingerprint, digest and
+// destination. Once another upload of the session replaced it, even one
+// authorised again of the same preview, ok is false and the state, which
 // is that other upload's, says nothing about a.
 func (s *Service) Attached(ctx context.Context, a Attachment, up Uploads) (st upload.State, ok bool, err error) {
 	if up == nil {
@@ -84,7 +89,7 @@ func (s *Service) Attached(ctx context.Context, a Attachment, up Uploads) (st up
 	if err != nil {
 		return upload.State{}, false, err
 	}
-	return st, st.Phase != upload.PhaseNone && st.Through == a.Through && st.Fingerprint == a.Fingerprint &&
+	return st, st.Phase != upload.PhaseNone && st.Authorisation == a.Authorisation && st.Through == a.Through && st.Fingerprint == a.Fingerprint &&
 		st.Digest == a.Digest && st.Destination == a.Destination, nil
 }
 
@@ -133,5 +138,11 @@ func (s *Service) AttachUpload(ctx context.Context, p upload.Preview, up Uploads
 	if err != nil {
 		return Attachment{}, err
 	}
-	return Attachment{Session: p.Session, Through: st.Through, Fingerprint: st.Fingerprint, Digest: st.Digest, Destination: st.Destination}, nil
+	return attachment(p.Session, st), nil
+}
+
+// attachment is the Attachment naming st, the upload of id.
+func attachment(id session.ID, st upload.State) Attachment {
+	return Attachment{Session: id, Through: st.Through, Fingerprint: st.Fingerprint, Digest: st.Digest,
+		Destination: st.Destination, Authorisation: st.Authorisation}
 }

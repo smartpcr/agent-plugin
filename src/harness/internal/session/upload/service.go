@@ -637,9 +637,6 @@ func (s *Service) upload(ctx context.Context, id session.ID, permit runPermit, r
 	}
 	for attempts := 0; i < len(records); {
 		k, n, why, stop := s.window(ctx, id, permit, records[i:min(len(records), i+s.c.MaxBatchRecords)])
-		if stop {
-			return why
-		}
 		if k > 0 {
 			through := records[i+k-1].Seq
 			if err := s.append(id, mustDraft(DeliveredType.Draft(Delivered{Through: through}))); err != nil {
@@ -650,6 +647,9 @@ func (s *Service) upload(ctx context.Context, id session.ID, permit runPermit, r
 				s.afterDelivered(ctx, through)
 			}
 			i += k
+		}
+		if stop {
+			return why
 		}
 		if k == n {
 			attempts = 0
@@ -673,12 +673,16 @@ var errWindowFailed = errors.New("upload: a request of the window was not delive
 
 // window sends recs on an exporter channel of its own and reports how many of
 // them, from the first, were delivered (k) and how many it emitted (n); stop
-// is true, with the reason to end with, when the upload must end. The
+// is true, with the reason to end with, when the upload must end (after the
+// watermark through recs[k-1] is recorded, when k > 0). The
 // exporter may split the window into several requests. Its first outcome that
 // is not a full delivery ends the channel's context inside OnBatch, which the
 // channel runs before it takes its next request, so no request after an
 // undelivered one leaves and the retry from recs[k] never resends a delivered
-// record.
+// record. A request the collector accepted in part (partialSuccess) is
+// ambiguous: the answer counts the rejected records but does not name them,
+// so a retry could resend ones it accepted. Such a window stops the upload,
+// failed, and that request is never sent again.
 func (s *Service) window(ctx context.Context, id session.ID, permit runPermit, recs []Record) (k, n int, why EndReason, stop bool) {
 	wctx, fail := context.WithCancelCause(ctx)
 	defer fail(nil)
@@ -736,6 +740,7 @@ func (s *Service) window(ctx context.Context, id session.ID, permit runPermit, r
 		}
 	}
 	delivered := make([]bool, len(pos))
+	partial := false
 	for covered := 0; covered < len(pos); {
 		select {
 		case <-ctx.Done():
@@ -744,6 +749,7 @@ func (s *Service) window(ctx context.Context, id session.ID, permit runPermit, r
 			if x.Status == otlplog.Cancelled && ctx.Err() != nil {
 				return 0, 0, s.stopped(ctx, Cancelled), true
 			}
+			partial = partial || (x.Status == otlplog.Delivered && x.Rejected > 0)
 			for q := x.First; q <= x.Last && x.First > 0; q++ {
 				if j, ok := pos[q]; ok {
 					covered++
@@ -754,6 +760,10 @@ func (s *Service) window(ctx context.Context, id session.ID, permit runPermit, r
 	}
 	for k < len(delivered) && delivered[k] {
 		k++
+	}
+	if partial {
+		s.o.Logger.Warn("upload: the collector accepted a request in part; it is not resent", "session", string(id))
+		return k, len(pos), s.stopped(ctx, Failed), true
 	}
 	return k, len(pos), "", false
 }

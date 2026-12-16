@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -196,8 +197,8 @@ func TestSessionFeedbackSendsOnlyAConfirmedUpload(t *testing.T) {
 	}
 
 	// The result reloads from the status of exactly the confirmed upload.
-	poll := f.base + "upload?" + consent.Encode()
 	sent := f.serve(t, http.MethodPost, f.base+"upload", consent)
+	poll := f.pollOf(t, consent)
 	body := sent.Body.String()
 	if sent.Code != http.StatusOK || !strings.Contains(body, `data-digest="`+latest.Digest+`"`) ||
 		(strings.Contains(body, `data-sent="true"`) && !strings.Contains(body, `data-state="completed"`)) ||
@@ -237,8 +238,8 @@ func TestSessionFeedbackReportsAFailedUpload(t *testing.T) {
 		t.Fatalf("report: %d\n%s", drawn.Code, drawn.Body)
 	}
 	consent := consentOf(t, drawn.Body.String())
-	poll := f.base + "upload?" + consent.Encode()
 	sent := f.serve(t, http.MethodPost, f.base+"upload", consent)
+	poll := f.pollOf(t, consent)
 	if sent.Code != http.StatusOK || strings.Contains(sent.Body.String(), `data-sent="true"`) {
 		t.Fatalf("the confirmation reported delivery before it happened: %d\n%s", sent.Code, sent.Body)
 	}
@@ -260,19 +261,19 @@ func TestSessionFeedbackReportsAFailedUpload(t *testing.T) {
 }
 
 // The status a feedback result reloads from is that of the upload it
-// confirmed: once another upload of the session (the panel's, with another
-// digest) replaced a failed one, the feedback result reads replaced -- never
-// the other upload's digest or completion -- and stops reloading; a status
-// naming no upload is refused.
+// confirmed: once another upload of the session replaced a failed one -- the
+// identical preview authorised again, or the panel's with another digest --
+// the feedback result reads replaced, never the other upload's digest or
+// completion, and stops reloading; a status naming no upload is refused.
 func TestSessionFeedbackStatusIsOfTheConfirmedUpload(t *testing.T) {
 	f := newFormRig(t, upload.Config{MaxAttempts: 1, RetryBackoff: time.Millisecond})
 	f.sink.SetStatus(http.StatusInternalServerError)
 	drawn := f.serve(t, http.MethodPost, f.base+"report", url.Values{"text": {"attach this"}, "attach": {"on"}})
 	consent := consentOf(t, drawn.Body.String())
-	poll := f.base + "upload?" + consent.Encode()
 	if sent := f.serve(t, http.MethodPost, f.base+"upload", consent); sent.Code != http.StatusOK {
 		t.Fatalf("confirmation: %d\n%s", sent.Code, sent.Body)
 	}
+	poll := f.pollOf(t, consent)
 	ctx, cancel := context.WithTimeout(bg, 30*time.Second)
 	defer cancel()
 	ended := func() bool {
@@ -280,8 +281,43 @@ func TestSessionFeedbackStatusIsOfTheConfirmedUpload(t *testing.T) {
 		return err == nil && !st.Active()
 	}
 	procwait.Until(ctx, t, ended)
+	replaced := func(why string, b string, code int) {
+		t.Helper()
+		if code != http.StatusOK || !strings.Contains(b, `data-state="replaced"`) || !strings.Contains(b, `data-sent="false"`) ||
+			strings.Contains(b, "data-digest") || strings.Contains(b, "hx-get") || !strings.Contains(b, "replaced the one you confirmed") {
+			t.Fatalf("the first upload's status after %s: %d\n%s", why, code, b)
+		}
+	}
 
+	// The identical preview authorised again is another upload: the first's
+	// status never reads as its completion.
 	f.sink.SetStatus(http.StatusOK)
+	through, err := strconv.ParseInt(consent.Get("through"), 10, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	same, err := f.up.Preview(bg, session.ID(f.sid), event.Seq(through))
+	if err != nil || same.Digest != consent.Get("digest") || same.Fingerprint != consent.Get("fingerprint") {
+		t.Fatalf("the preview again is not the confirmed one (%v)", err)
+	}
+	if _, err := f.up.Authorise(bg, same); err != nil {
+		t.Fatal(err)
+	}
+	procwait.Until(ctx, t, ended)
+	if st, _ := f.up.Status(bg, session.ID(f.sid)); st.Reason != upload.Completed || st.Digest != same.Digest {
+		t.Fatalf("the identical preview's upload: %+v", st)
+	}
+	again := f.pollOf(t, consent)
+	if again == poll {
+		t.Fatalf("two authorisations of the same preview share the status %s", poll)
+	}
+	got := f.serve(t, http.MethodGet, poll, nil)
+	replaced("the identical preview's upload completed", got.Body.String(), got.Code)
+	if b := f.serve(t, http.MethodGet, again, nil).Body.String(); !strings.Contains(b, `data-state="completed"`) || !strings.Contains(b, `data-sent="true"`) {
+		t.Fatalf("the identical preview's own status: %s", b)
+	}
+
+	// So is an upload of another preview (the panel's, with another digest).
 	if _, err := f.svc.Record(bg, session.ID(f.sid), feedback.By{Principal: "owner"}, feedback.Remark{Text: "after the first"}); err != nil {
 		t.Fatal(err)
 	}
@@ -297,12 +333,11 @@ func TestSessionFeedbackStatusIsOfTheConfirmedUpload(t *testing.T) {
 		t.Fatalf("the second upload: %+v", st)
 	}
 
-	got := f.serve(t, http.MethodGet, poll, nil)
-	if b := got.Body.String(); got.Code != http.StatusOK || !strings.Contains(b, `data-state="replaced"`) ||
-		!strings.Contains(b, `data-sent="false"`) || strings.Contains(b, next.Digest) || strings.Contains(b, "data-digest") ||
-		strings.Contains(b, "hx-get") || !strings.Contains(b, "replaced the one you confirmed") {
-		t.Fatalf("the first upload's status after the second completed: %d\n%s", got.Code, b)
+	got = f.serve(t, http.MethodGet, poll, nil)
+	if strings.Contains(got.Body.String(), next.Digest) {
+		t.Fatalf("the first upload's status names the other upload's digest:\n%s", got.Body)
 	}
+	replaced("another preview's upload completed", got.Body.String(), got.Code)
 	if bare := f.serve(t, http.MethodGet, f.base+"upload", nil); bare.Code != http.StatusUnprocessableEntity {
 		t.Fatalf("a status naming no upload: %d\n%s", bare.Code, bare.Body)
 	}
@@ -333,8 +368,8 @@ func TestSessionFeedbackReportsAnUnrecordedEnd(t *testing.T) {
 		func(u feedbackui.Uploads) feedbackui.Uploads { return endUnrecorded{Uploads: u, set: &set} })
 	drawn := f.serve(t, http.MethodPost, f.base+"report", url.Values{"text": {"attach this"}, "attach": {"on"}})
 	consent := consentOf(t, drawn.Body.String())
-	poll := f.base + "upload?" + consent.Encode()
 	sent := f.serve(t, http.MethodPost, f.base+"upload", consent)
+	poll := f.pollOf(t, consent)
 	if b := sent.Body.String(); sent.Code != http.StatusOK || attr(t, b, "hx-get") != poll || !strings.Contains(b, `data-sent="false"`) {
 		t.Fatalf("the running upload's result: %d\n%s", sent.Code, b)
 	}
@@ -463,4 +498,20 @@ func otlpRecords(t *testing.T, body []byte) []upload.Record {
 		}
 	}
 	return out
+}
+
+// pollOf is the status URL of the session's latest upload, the one consent
+// confirmed: consent's boundary, fingerprint, digest and destination, and the
+// upload's authorisation.
+func (f formRig) pollOf(t *testing.T, consent url.Values) string {
+	t.Helper()
+	st, err := f.up.Status(bg, session.ID(f.sid))
+	if err != nil || st.Phase == upload.PhaseNone || st.Digest != consent.Get("digest") {
+		t.Fatalf("no upload of the confirmed preview: %+v (%v)", st, err)
+	}
+	q := url.Values{"authorisation": {strconv.FormatInt(int64(st.Authorisation), 10)}}
+	for _, k := range []string{"through", "fingerprint", "digest", "destination"} {
+		q.Set(k, consent.Get(k))
+	}
+	return f.base + "upload?" + q.Encode()
 }

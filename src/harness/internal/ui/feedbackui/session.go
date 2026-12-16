@@ -292,12 +292,13 @@ func (d Deps) attach(rq *web.Request) web.Response {
 	return d.uploadResult(rq, svc, up, a)
 }
 
-// statusURL is feedback.upload.status of exactly a: its boundary,
-// fingerprint, digest and destination, which the status checks against the
-// session's upload, so a later upload of the session never reads as a's.
+// statusURL is feedback.upload.status of exactly a: its authorisation,
+// boundary, fingerprint, digest and destination, which the status checks
+// against the session's upload, so a later upload of the session, even of the
+// same preview, never reads as a's.
 func statusURL(a feedback.Attachment) string {
 	q := url.Values{"through": {strconv.FormatInt(int64(a.Through), 10)}, "fingerprint": {a.Fingerprint},
-		"digest": {a.Digest}, "destination": {a.Destination}}
+		"digest": {a.Digest}, "destination": {a.Destination}, "authorisation": {strconv.FormatInt(int64(a.Authorisation), 10)}}
 	return "/sessions/" + url.PathEscape(string(a.Session)) + "/feedback/upload?" + q.Encode()
 }
 
@@ -315,11 +316,12 @@ func (d Deps) status(rq *web.Request) web.Response {
 	u := rq.URL()
 	q := u.Query()
 	through, err := strconv.ParseInt(q.Get("through"), 10, 64)
-	if err != nil || through < 0 || q.Get("fingerprint") == "" || q.Get("digest") == "" {
+	auth, aerr := strconv.ParseInt(q.Get("authorisation"), 10, 64)
+	if err != nil || aerr != nil || through < 0 || auth < 0 || q.Get("fingerprint") == "" || q.Get("digest") == "" {
 		return &web.Problem{Status: http.StatusUnprocessableEntity, Code: web.CodeBadRequest}
 	}
 	return d.uploadResult(rq, svc, up, feedback.Attachment{Session: session.ID(rq.Session("sid")), Through: event.Seq(through),
-		Fingerprint: q.Get("fingerprint"), Digest: q.Get("digest"), Destination: q.Get("destination")})
+		Fingerprint: q.Get("fingerprint"), Digest: q.Get("digest"), Destination: q.Get("destination"), Authorisation: event.Seq(auth)})
 }
 
 // uploadResult is the feedback result of the upload a names: sending (and
