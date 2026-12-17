@@ -435,46 +435,73 @@ func TestFleetBranchToolsChangedCoalesces(t *testing.T) {
 	if err := f.Add(ctx, Entry{Name: "remote", HTTP: stubmcp.HTTP(t, stubmcp.Options{}).HTTP}); err != nil {
 		t.Fatal(err)
 	}
-	calls := make(chan struct{}, 8)
-	release := make(chan struct{})
-	f.listTools = func(context.Context, *conn.Session) ([]conn.Tool, error) {
-		calls <- struct{}{}
-		<-release
-		return []conn.Tool{{Name: "x"}, {Name: "y"}}, nil
+	// Each listing reports itself on calls and returns only when the test
+	// sends on gate; listing n returns n+1 tools.
+	calls := make(chan int, 8)
+	gate := make(chan struct{})
+	var listed atomic.Int32
+	f.listTools = func(ctx context.Context, _ *conn.Session) ([]conn.Tool, error) {
+		n := int(listed.Add(1))
+		calls <- n
+		select {
+		case <-gate:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		out := []conn.Tool{{Name: "x"}}
+		for i := range n {
+			out = append(out, conn.Tool{Name: fmt.Sprintf("t%d", i)})
+		}
+		return out, nil
 	}
+	published := make(chan int, 8)
+	f.Watch(func(_ string, st Status) { published <- st.Tools })
+	pending := func(inst *instance) (dirty, relisting bool) {
+		inst.kickMu.Lock()
+		defer inst.kickMu.Unlock()
+		return inst.dirty, inst.relisting
+	}
+	next := func(ch chan int, what string) int {
+		t.Helper()
+		select {
+		case n := <-ch:
+			return n
+		case <-time.After(10 * time.Second):
+			t.Fatalf("no %s", what)
+			return 0
+		}
+	}
+
 	s, inst := curInstance(t, f, "remote")
 	s.toolsChanged(inst)
-	select {
-	case <-calls:
-	case <-time.After(10 * time.Second):
-		t.Fatal("no listing after the notification")
+	if n := next(calls, "listing after the notification"); n != 1 {
+		t.Fatalf("listing %d, want 1", n)
 	}
 	s.toolsChanged(inst)
 	s.toolsChanged(inst)
-	close(release)
-	select {
-	case <-calls:
-	case <-time.After(10 * time.Second):
-		t.Fatal("no listing for the notifications during the first")
+	if dirty, relisting := pending(inst); !dirty || !relisting {
+		t.Fatalf("during the first listing: dirty %v, relisting %v; want the two kicks pending on the running drain", dirty, relisting)
 	}
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		inst.kickMu.Lock()
-		busy := inst.relisting
-		inst.kickMu.Unlock()
-		if !busy {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("the re-listing never ended")
-		}
-		time.Sleep(5 * time.Millisecond)
+	gate <- struct{}{}
+	if n := next(published, "publication of the first listing"); n != 2 {
+		t.Fatalf("first listing published %d tools, want 2", n)
 	}
-	if n := len(calls); n != 0 {
-		t.Fatalf("%d more listings, want the burst coalesced into one", n)
+	if n := next(calls, "listing for the notifications during the first"); n != 2 {
+		t.Fatalf("listing %d, want 2", n)
 	}
-	if st, _ := f.Status("remote"); st.Tools != 2 {
-		t.Fatalf("status = %+v, want the new listing's 2 tools", st)
+	// The second listing took both kicks: none is pending while it runs.
+	if dirty, relisting := pending(inst); dirty || !relisting {
+		t.Fatalf("during the second listing: dirty %v, relisting %v; want the burst coalesced into it", dirty, relisting)
+	}
+	gate <- struct{}{}
+	if n := next(published, "publication of the second listing"); n != 3 {
+		t.Fatalf("second listing published %d tools, want 3", n)
+	}
+	if st, _ := f.Status("remote"); st.Tools != 3 {
+		t.Fatalf("status = %+v, want the second listing's 3 tools", st)
+	}
+	if names := toolNames(f.Tools("remote")); !slices.Equal(names, []string{"x", "t0", "t1"}) {
+		t.Fatalf("tools = %q, want the second listing's", names)
 	}
 }
 
