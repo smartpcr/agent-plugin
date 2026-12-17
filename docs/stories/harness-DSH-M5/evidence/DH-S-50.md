@@ -1320,6 +1320,27 @@ have finished (P-1). It uses the launcher built from `origin/main` with `--ticke
 rollout is in effect (`git merge-base --is-ancestor 975f3c46ab398502bab7bc90e3af33480b6ef680 origin/main` exits 0,
 P-90 (C3), (C7)).
 
+#### Iterations 34 and 35: the Windows lane on E, and a terminal first launch
+
+E = `7dbd9eb4b42ce39ddd64e8f8f914f5542edaabd8` (iteration 33's commit). Forge's gates on E passed on the first run:
+build-33 printed `harness-gate: PASSED all 3 gates`, and test-33 printed 12 `ok` lines with root `ok` 486.909 s.
+The launcher was built from a fresh detached worktree of `origin/main` `b5aa353fd52bc4849e21bc50669d38490f63b7bd`
+(`vcs.modified=false`). Both launches ran in a fresh worktree of E with `--ticket 7dbd9eb-win --wait 0s --hold 240m`,
+and each counts as one run (P-92 (4), P-88 (3) (g4)).
+
+| Launch | `lanerun` log | Outcome |
+| --- | --- | --- |
+| 1 | `lanerun-win-7dbd9eb-20261217T0149Z.txt` (committed byte for byte in `9011b023`, a record commit of E) | acquired after 0.7 s, then `lanerun: set-up error: start: exec: "C:\\Program": executable file not found in %PATH%`; the launch script did not quote the `pwsh.exe` path, so `win.ps1` never started. Exit 120; the log has no `lanerun: exit` line |
+| 2 | `E:\work\lanes\lanerun-win-7dbd9eb-20261217T0150Z.txt` (not committed; still running at 05:34Z) | acquired after 0.0 s, outer pid 3080. Its record `win-7dbd9eb-20261217T0150Z.txt` (`tree: clean`) had reached gate 14/14 `self` at 04:49:50Z: `FAIL test`, `PASS coverage` (`testkit/fakesoffice/cmd/soffice 90.9%`), `FAIL budget`, every other gate `PASS`. Not yet sealed, classified or judged |
+
+Launch 1 is terminal for `lanediag`: `laneLogOutcome` (`lanediag.go:339-359`, the same on `origin/main`
+`8ebbc951`) returns exit 120 for a log with no outcome line, `terminalOutcome` (`:1334`) marks it, and
+`checkChronology` (`:1360-1420`) rejects every later file of the lane on E. The built `lanediag --check` (build
+`b5aa353f`) exits 0 on the committed files. With a copy of launch 2's log added beside them, it prints
+`lanerun-win-7dbd9eb-20261217T0150Z.txt: after lanerun-win-7dbd9eb-20261217T0149Z.txt` and exits 1. P-44 (7) makes
+an exit 120 a plan gap at once, so this stage reports it as one and makes no further launch, record commit or
+diagnosis on E until the plan settles it.
+
 #### Scenario results
 
 | Scenario | Command | Threshold | Result |
@@ -1327,7 +1348,7 @@ P-90 (C3), (C7)).
 | Plain go test fits the per-iteration limit | 2 (P-52), unset | exit 0, root `ok` at most 1200 s | pass on X = `1be07108` (2026-12-16): exit 0, root `ok` 398.510 s (wall 402 s), every package `ok`; X holds `3c1706b6` (P-70), F (P-101 (3)) and all 47 guards; 0 dirty lines before and after |
 | Guarded tests run under the self gate | 4a and 4b with `-timeout 110m` (`selfTimeout`, P-63), the 47 names (`E:\work\lanes\s39-iter26-guarded47-names.txt`) | 4b: 47 `--- PASS`, no `--- SKIP`, no `panic: test timed out`, `ok` at most 6600 s; 4a: 47 `--- SKIP` naming `DSH_GATE_SELF` | pass on X = `1be07108`: 4b `ok` 3344.464 s, at most 6600 s, 47 `--- PASS`, no `--- SKIP`, no `--- FAIL`, no `panic: test timed out`; 4a `ok` 0.086 s, 47 `--- SKIP` naming `DSH_GATE_SELF`; `-timeout 110m`, `selfTimeout` 110 minutes |
 | The self gate fits its own bound | 3 with `-timeout 110m` read from `gates.go` | exit 0, no `panic: test timed out`, root `ok` at most 4400 s | pass on X = `1be07108`: exit 0, no `panic: test timed out`, root `ok` 3601.335 s, at most 4400 s; `selfTimeout` 110 minutes, at least Stage 1.4's 110 (P-41 (7)) |
-| Lanes (P-1, P-38) | `win.ps1` and `wsl.sh` on E, each under `lanerun --lock --wait 0s`, from the rollout with the launcher built from `origin/main` and `--ticket <E's sha7>-<lane>` (P-90 (C3), (C7)) | records byte for byte under `docs/stories/harness-DSH-M1/evidence/runs/` in a commit that adds nothing else | pending on E = Z_X (iteration 33's commit). The earlier runs on Z = `8f5b58ff` (records in `d898cc93`: Windows `exit: 1` (`coverage`, `budget`), WSL `exit: 1` (`test`, `coverage`, `budget`), rehearsal `exit: 0`; `self` passed on both) are superseded by P-92 (1), neither accepted nor rerun, and listed in the PR description's *Superseded runs (P-92)* block |
+| Lanes (P-1, P-38) | `win.ps1` and `wsl.sh` on E, each under `lanerun --lock --wait 0s`, from the rollout with the launcher built from `origin/main` and `--ticket <E's sha7>-<lane>` (P-90 (C3), (C7)) | records byte for byte under `docs/stories/harness-DSH-M1/evidence/runs/` in a commit that adds nothing else | pending on E = Z_X = `7dbd9eb4`. Windows launch 1 ended with a terminal exit 120 and launch 2 is in progress; both are held for a plan decision (see "Iterations 34 and 35"). The earlier runs on Z = `8f5b58ff` (records in `d898cc93`: Windows `exit: 1` (`coverage`, `budget`), WSL `exit: 1` (`test`, `coverage`, `budget`), rehearsal `exit: 0`; `self` passed on both) are superseded by P-92 (1), neither accepted nor rerun, and listed in the PR description's *Superseded runs (P-92)* block |
 | Scenario runs stand on the final evidence commit | `git rev-list --first-parent X..E`, each commit checked (P-65, P-92 (3)) | all three results name the same X and pass; every commit is case (i) or (ii); the PR description lists each with its case | X = `1be07108` for all three results; `X..E` is `cbbb4576` (case (i)), `be84d0b0` (case (ii), ungated, P-57) and Z_X = E, iteration 33's commit (case (i)); the PR description lists each with its case. Stays open until E's lane records are committed |
 
 The three results above are on X `1be07108` (see "Iteration 33: the results on X"). The earlier runs are kept as
