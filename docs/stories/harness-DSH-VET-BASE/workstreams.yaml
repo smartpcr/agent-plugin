@@ -4,6 +4,8 @@
     valueKind: String
   anchor:
     valueKind: String
+  phaseAnchor:
+    valueKind: String
   contentHash:
     valueKind: String
   workstreamId:
@@ -12,27 +14,18 @@
     valueKind: String
   status:
     valueKind: String
+  deps:
+    valueKind: Array
   category: 
+  cancelReason: 
+  amends: 
 - title:
     valueKind: String
   description:
     valueKind: String
   anchor:
     valueKind: String
-  contentHash:
-    valueKind: String
-  workstreamId:
-    valueKind: String
-  branch:
-    valueKind: String
-  status:
-    valueKind: String
-  category: 
-- title:
-    valueKind: String
-  description:
-    valueKind: String
-  anchor:
+  phaseAnchor:
     valueKind: String
   contentHash:
     valueKind: String
@@ -42,133 +35,19 @@
     valueKind: String
   status:
     valueKind: String
-  category: 
-- title:
-    valueKind: String
-  description:
-    valueKind: String
-  anchor:
-    valueKind: String
-  contentHash:
-    valueKind: String
-  workstreamId:
-    valueKind: String
-  branch:
-    valueKind: String
-  status:
-    valueKind: String
-  category: 
-- title:
-    valueKind: String
-  description:
-    valueKind: String
-  anchor:
-    valueKind: String
-  contentHash:
-    valueKind: String
-  workstreamId:
-    valueKind: String
-  branch:
-    valueKind: String
-  status:
-    valueKind: String
-  category: 
-- title:
-    valueKind: String
-  description:
-    valueKind: String
-  anchor:
-    valueKind: String
-  contentHash:
-    valueKind: String
-  workstreamId:
-    valueKind: String
-  branch:
-    valueKind: String
-  status:
-    valueKind: String
-  category: 
-- title:
-    valueKind: String
-  description:
-    valueKind: String
-  anchor:
-    valueKind: String
-  contentHash:
-    valueKind: String
-  workstreamId:
-    valueKind: String
-  branch:
-    valueKind: String
-  status:
-    valueKind: String
-  category: 
-- title:
-    valueKind: String
-  description:
-    valueKind: String
-  anchor:
-    valueKind: String
-  contentHash:
-    valueKind: String
-  workstreamId:
-    valueKind: String
-  branch:
-    valueKind: String
-  status:
-    valueKind: String
-  category: 
-- title:
-    valueKind: String
-  description:
-    valueKind: String
-  anchor:
-    valueKind: String
-  contentHash:
-    valueKind: String
-  workstreamId:
-    valueKind: String
-  branch:
-    valueKind: String
-  status:
-    valueKind: String
-  category: 
-- title:
-    valueKind: String
-  description:
-    valueKind: String
-  anchor:
-    valueKind: String
-  contentHash:
-    valueKind: String
-  workstreamId:
-    valueKind: String
-  branch:
-    valueKind: String
-  status:
-    valueKind: String
-  category: 
-- title:
-    valueKind: String
-  description:
-    valueKind: String
-  anchor:
-    valueKind: String
-  contentHash:
-    valueKind: String
-  workstreamId:
-    valueKind: String
-  branch:
-    valueKind: String
-  status:
-    valueKind: String
+  deps:
+    valueKind: Array
   category:
     valueKind: String
+  cancelReason: 
+  amends: 
 - title:
     valueKind: String
   description:
     valueKind: String
   anchor:
+    valueKind: String
+  phaseAnchor:
     valueKind: String
   contentHash:
     valueKind: String
@@ -178,13 +57,18 @@
     valueKind: String
   status:
     valueKind: String
-  category:
-    valueKind: String
+  deps:
+    valueKind: Array
+  category: 
+  cancelReason: 
+  amends: 
 - title:
     valueKind: String
   description:
     valueKind: String
   anchor:
+    valueKind: String
+  phaseAnchor:
     valueKind: String
   contentHash:
     valueKind: String
@@ -194,13 +78,19 @@
     valueKind: String
   status:
     valueKind: String
+  deps:
+    valueKind: Array
   category:
     valueKind: String
+  cancelReason: 
+  amends: 
 - title:
     valueKind: String
   description:
     valueKind: String
   anchor:
+    valueKind: String
+  phaseAnchor:
     valueKind: String
   contentHash:
     valueKind: String
@@ -210,13 +100,18 @@
     valueKind: String
   status:
     valueKind: String
-  category:
-    valueKind: String
+  deps:
+    valueKind: Array
+  category: 
+  cancelReason: 
+  amends: 
 - title:
     valueKind: String
   description:
     valueKind: String
   anchor:
+    valueKind: String
+  phaseAnchor:
     valueKind: String
   contentHash:
     valueKind: String
@@ -226,13 +121,19 @@
     valueKind: String
   status:
     valueKind: String
+  deps:
+    valueKind: Array
   category:
     valueKind: String
+  cancelReason: 
+  amends: 
 - title:
     valueKind: String
   description:
     valueKind: String
   anchor:
+    valueKind: String
+  phaseAnchor:
     valueKind: String
   contentHash:
     valueKind: String
@@ -242,13 +143,18 @@
     valueKind: String
   status:
     valueKind: String
-  category:
-    valueKind: String
+  deps:
+    valueKind: Array
+  category: 
+  cancelReason: 
+  amends: 
 - title:
     valueKind: String
   description:
     valueKind: String
   anchor:
+    valueKind: String
+  phaseAnchor:
     valueKind: String
   contentHash:
     valueKind: String
@@ -258,13 +164,19 @@
     valueKind: String
   status:
     valueKind: String
+  deps:
+    valueKind: Array
   category:
     valueKind: String
+  cancelReason: 
+  amends: 
 - title:
     valueKind: String
   description:
     valueKind: String
   anchor:
+    valueKind: String
+  phaseAnchor:
     valueKind: String
   contentHash:
     valueKind: String
@@ -274,13 +186,18 @@
     valueKind: String
   status:
     valueKind: String
-  category:
-    valueKind: String
+  deps:
+    valueKind: Array
+  category: 
+  cancelReason: 
+  amends: 
 - title:
     valueKind: String
   description:
     valueKind: String
   anchor:
+    valueKind: String
+  phaseAnchor:
     valueKind: String
   contentHash:
     valueKind: String
@@ -290,13 +207,19 @@
     valueKind: String
   status:
     valueKind: String
+  deps:
+    valueKind: Array
   category:
     valueKind: String
+  cancelReason: 
+  amends: 
 - title:
     valueKind: String
   description:
     valueKind: String
   anchor:
+    valueKind: String
+  phaseAnchor:
     valueKind: String
   contentHash:
     valueKind: String
@@ -306,5 +229,202 @@
     valueKind: String
   status:
     valueKind: String
+  deps:
+    valueKind: Array
+  category: 
+  cancelReason: 
+  amends: 
+- title:
+    valueKind: String
+  description:
+    valueKind: String
+  anchor:
+    valueKind: String
+  phaseAnchor:
+    valueKind: String
+  contentHash:
+    valueKind: String
+  workstreamId:
+    valueKind: String
+  branch:
+    valueKind: String
+  status:
+    valueKind: String
+  deps:
+    valueKind: Array
   category:
     valueKind: String
+  cancelReason: 
+  amends: 
+- title:
+    valueKind: String
+  description:
+    valueKind: String
+  anchor:
+    valueKind: String
+  phaseAnchor:
+    valueKind: String
+  contentHash:
+    valueKind: String
+  workstreamId:
+    valueKind: String
+  branch:
+    valueKind: String
+  status:
+    valueKind: String
+  deps:
+    valueKind: Array
+  category: 
+  cancelReason: 
+  amends: 
+- title:
+    valueKind: String
+  description:
+    valueKind: String
+  anchor:
+    valueKind: String
+  phaseAnchor:
+    valueKind: String
+  contentHash:
+    valueKind: String
+  workstreamId:
+    valueKind: String
+  branch:
+    valueKind: String
+  status:
+    valueKind: String
+  deps:
+    valueKind: Array
+  category:
+    valueKind: String
+  cancelReason: 
+  amends: 
+- title:
+    valueKind: String
+  description:
+    valueKind: String
+  anchor:
+    valueKind: String
+  phaseAnchor:
+    valueKind: String
+  contentHash:
+    valueKind: String
+  workstreamId:
+    valueKind: String
+  branch:
+    valueKind: String
+  status:
+    valueKind: String
+  deps:
+    valueKind: Array
+  category: 
+  cancelReason: 
+  amends: 
+- title:
+    valueKind: String
+  description:
+    valueKind: String
+  anchor:
+    valueKind: String
+  phaseAnchor:
+    valueKind: String
+  contentHash:
+    valueKind: String
+  workstreamId:
+    valueKind: String
+  branch:
+    valueKind: String
+  status:
+    valueKind: String
+  deps:
+    valueKind: Array
+  category:
+    valueKind: String
+  cancelReason: 
+  amends: 
+- title:
+    valueKind: String
+  description:
+    valueKind: String
+  anchor:
+    valueKind: String
+  phaseAnchor:
+    valueKind: String
+  contentHash:
+    valueKind: String
+  workstreamId:
+    valueKind: String
+  branch:
+    valueKind: String
+  status:
+    valueKind: String
+  deps:
+    valueKind: Array
+  category: 
+  cancelReason: 
+  amends: 
+- title:
+    valueKind: String
+  description:
+    valueKind: String
+  anchor:
+    valueKind: String
+  phaseAnchor:
+    valueKind: String
+  contentHash:
+    valueKind: String
+  workstreamId:
+    valueKind: String
+  branch:
+    valueKind: String
+  status:
+    valueKind: String
+  deps:
+    valueKind: Array
+  category:
+    valueKind: String
+  cancelReason: 
+  amends: 
+- title:
+    valueKind: String
+  description:
+    valueKind: String
+  anchor:
+    valueKind: String
+  phaseAnchor:
+    valueKind: String
+  contentHash:
+    valueKind: String
+  workstreamId:
+    valueKind: String
+  branch:
+    valueKind: String
+  status:
+    valueKind: String
+  deps:
+    valueKind: Array
+  category: 
+  cancelReason: 
+  amends: 
+- title:
+    valueKind: String
+  description:
+    valueKind: String
+  anchor:
+    valueKind: String
+  phaseAnchor:
+    valueKind: String
+  contentHash:
+    valueKind: String
+  workstreamId:
+    valueKind: String
+  branch:
+    valueKind: String
+  status:
+    valueKind: String
+  deps:
+    valueKind: Array
+  category:
+    valueKind: String
+  cancelReason: 
+  amends: 
