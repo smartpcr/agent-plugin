@@ -1325,21 +1325,50 @@ P-90 (C3), (C7)).
 E = `7dbd9eb4b42ce39ddd64e8f8f914f5542edaabd8` (iteration 33's commit). Forge's gates on E passed on the first run:
 build-33 printed `harness-gate: PASSED all 3 gates`, and test-33 printed 12 `ok` lines with root `ok` 486.909 s.
 The launcher was built from a fresh detached worktree of `origin/main` `b5aa353fd52bc4849e21bc50669d38490f63b7bd`
-(`vcs.modified=false`). Both launches ran in a fresh worktree of E with `--ticket 7dbd9eb-win --wait 0s --hold 240m`,
-and each counts as one run (P-92 (4), P-88 (3) (g4)).
+(`vcs.modified=false`). Both launches ran in a fresh worktree of E with `--ticket 7dbd9eb-win --wait 0s --hold 240m`.
+Their attempt counts are P-110's (2026-12-17; see "Iteration 37"), which replaces the count by P-88 (3) (g4) that
+iteration 35 gave.
 
-| Launch | `lanerun` log | Outcome |
-| --- | --- | --- |
-| 1 | `lanerun-win-7dbd9eb-20261217T0149Z.txt` (committed byte for byte in `9011b023`, a record commit of E) | acquired after 0.7 s, then `lanerun: set-up error: start: exec: "C:\\Program": executable file not found in %PATH%`; the launch script did not quote the `pwsh.exe` path, so `win.ps1` never started. Exit 120; the log has no `lanerun: exit` line |
-| 2 | `E:\work\lanes\lanerun-win-7dbd9eb-20261217T0150Z.txt` (not committed; still running at 05:34Z) | acquired after 0.0 s, outer pid 3080. Its record `win-7dbd9eb-20261217T0150Z.txt` (`tree: clean`) had reached gate 14/14 `self` at 04:49:50Z: `FAIL test`, `PASS coverage` (`testkit/fakesoffice/cmd/soffice 90.9%`), `FAIL budget`, every other gate `PASS`. Not yet sealed, classified or judged |
+| Launch | `lanerun` log | Outcome | Attempt on `7dbd9eb` (P-110) |
+| --- | --- | --- | --- |
+| 1 | `lanerun-win-7dbd9eb-20261217T0149Z.txt` (committed byte for byte in `9011b023`, a record commit of E) | acquired after 0.7 s, then `lanerun: set-up error: start: exec: "C:\\Program": executable file not found in %PATH%`; the launch script did not quote the `pwsh.exe` path, so `win.ps1` never started. Exit 120; the log has no `lanerun: exit` line | none: a launch defect (P-110 (1)), terminal for `lanediag`, so it ends E |
+| 2 | `lanerun-win-7dbd9eb-20261217T0150Z.txt` (committed byte for byte under `runs/interrupted/` in R2 `933bf531`) | acquired after 0.0 s, outer pid 3080; `lanerun: killed at hold deadline 4h0m0s` (exit 122, 05:50:35Z). Its record `win-7dbd9eb-20261217T0150Z.txt` (`tree: clean`) stops at gate 14/14 `self`, with no trailer | 1: an interruption (P-33 (1), P-62 (B3)), filed whole (P-62 (B6)), not judged and not diagnosed (P-110 (2)) |
 
 Launch 1 is terminal for `lanediag`: `laneLogOutcome` (`lanediag.go:339-359`, the same on `origin/main`
 `8ebbc951`) returns exit 120 for a log with no outcome line, `terminalOutcome` (`:1334`) marks it, and
 `checkChronology` (`:1360-1420`) rejects every later file of the lane on E. The built `lanediag --check` (build
 `b5aa353f`) exits 0 on the committed files. With a copy of launch 2's log added beside them, it prints
 `lanerun-win-7dbd9eb-20261217T0150Z.txt: after lanerun-win-7dbd9eb-20261217T0149Z.txt` and exits 1. P-44 (7) makes
-an exit 120 a plan gap at once, so this stage reports it as one and makes no further launch, record commit or
-diagnosis on E until the plan settles it.
+an exit 120 a plan gap at once, so iteration 35 reported it as one and made no further launch, record commit or
+diagnosis on E. P-110 settled it (see "Iteration 37").
+
+#### Iteration 37: P-110, R2 and the replacement E'
+
+P-110 (plan revision #788, merged into this branch by `19a02102`) settles the gap. This is what the agent recorded:
+
+- **Launch 1 ends E.** It is a launch defect, not a lock error, and no attempt. It stays where `9011b023` put it
+  (`git diff --exit-code 9011b023 HEAD -- docs/stories/harness-DSH-M1/evidence/runs/lanerun-win-7dbd9eb-20261217T0149Z.txt`
+  exits 0). Because `lanediag` holds it terminal, no further Windows run or diagnosis is made on `7dbd9eb`.
+- **Launch 2 is filed as interrupted, in R2.** R2 = `933bf53176cfac881b2e5ab9774243eee1cf2e09` (Forge's
+  iteration 36 commit) adds only these two files, byte for byte, under `docs/stories/harness-DSH-M1/evidence/runs/interrupted/`:
+  - `lanerun-win-7dbd9eb-20261217T0150Z.txt`: 540 bytes, blob `494f6b7be1404800419b36cdd0939b4348150387`;
+  - `win-7dbd9eb-20261217T0150Z.txt`: 229,642 bytes, blob `cf7019753393f68d0676d6478fa59ef3a163f6b7`.
+
+  The R2 checks:
+  - Its one parent is `19a021026da0b26b8d07d46ebf449e8ccea60d31`, and `git show --name-status --format=%P 933bf531` lists exactly those two `A` lines.
+  - `git log --first-parent --no-merges --format=%H --diff-filter=A HEAD -- docs/stories/harness-DSH-M1/evidence/runs/interrupted/lanerun-win-7dbd9eb-20261217T0150Z.txt` prints exactly R2.
+  - After R2, `harness-gate.exe lanediag --check --out <checkout>\docs\stories\harness-DSH-M1\evidence\runs` exits 0 (`1 records, every class recomputes`). The launcher was built from `origin/main` `9b9216f2cb48c0c826625c49bc7b3ab40ab8bd23` with `vcs.modified=false`.
+- **E' replaces E `7dbd9eb4` once (P-110 (3)).** E' is the commit of this iteration (iteration 37), which changes only
+  this file. From it on, `7dbd9eb` is an earlier E: its records (launch 1's log and R2's run) are listed in the PR's
+  *Superseded runs (P-92)* block and count toward no attempt on E'. On this iteration's base `933bf531`:
+  - `git grep -F 'testkit/fakesoffice/cmd/soffice' HEAD -- tools/harness-gate/coverage.go` prints nothing;
+  - `git merge-base --is-ancestor 3c1706b6 HEAD` and `git merge-base --is-ancestor 1be07108 HEAD` (X) exit 0.
+
+  E' changes only this file, so the same holds on E'. The next iteration repeats these checks on E' itself.
+- **Next steps.** No lane is started in this iteration.
+  - The next iteration finds E' by P-110 (3)'s `git rev-list` rule and makes the replacement checks.
+  - After those checks and Forge's gates for E', the Windows lane runs on E' with `--ticket <E''s sha7>-win --wait 0s --hold 400m` (P-110 (4)), and then the WSL lane with `--hold 240m` and the inner `235m`.
+  - Each lane has its own three attempts on E'.
 
 #### Scenario results
 
@@ -1348,8 +1377,8 @@ diagnosis on E until the plan settles it.
 | Plain go test fits the per-iteration limit | 2 (P-52), unset | exit 0, root `ok` at most 1200 s | pass on X = `1be07108` (2026-12-16): exit 0, root `ok` 398.510 s (wall 402 s), every package `ok`; X holds `3c1706b6` (P-70), F (P-101 (3)) and all 47 guards; 0 dirty lines before and after |
 | Guarded tests run under the self gate | 4a and 4b with `-timeout 110m` (`selfTimeout`, P-63), the 47 names (`E:\work\lanes\s39-iter26-guarded47-names.txt`) | 4b: 47 `--- PASS`, no `--- SKIP`, no `panic: test timed out`, `ok` at most 6600 s; 4a: 47 `--- SKIP` naming `DSH_GATE_SELF` | pass on X = `1be07108`: 4b `ok` 3344.464 s, at most 6600 s, 47 `--- PASS`, no `--- SKIP`, no `--- FAIL`, no `panic: test timed out`; 4a `ok` 0.086 s, 47 `--- SKIP` naming `DSH_GATE_SELF`; `-timeout 110m`, `selfTimeout` 110 minutes |
 | The self gate fits its own bound | 3 with `-timeout 110m` read from `gates.go` | exit 0, no `panic: test timed out`, root `ok` at most 4400 s | pass on X = `1be07108`: exit 0, no `panic: test timed out`, root `ok` 3601.335 s, at most 4400 s; `selfTimeout` 110 minutes, at least Stage 1.4's 110 (P-41 (7)) |
-| Lanes (P-1, P-38) | `win.ps1` and `wsl.sh` on E, each under `lanerun --lock --wait 0s`, from the rollout with the launcher built from `origin/main` and `--ticket <E's sha7>-<lane>` (P-90 (C3), (C7)) | records byte for byte under `docs/stories/harness-DSH-M1/evidence/runs/` in a commit that adds nothing else | pending on E = Z_X = `7dbd9eb4`. Windows launch 1 ended with a terminal exit 120 and launch 2 is in progress; both are held for a plan decision (see "Iterations 34 and 35"). The earlier runs on Z = `8f5b58ff` (records in `d898cc93`: Windows `exit: 1` (`coverage`, `budget`), WSL `exit: 1` (`test`, `coverage`, `budget`), rehearsal `exit: 0`; `self` passed on both) are superseded by P-92 (1), neither accepted nor rerun, and listed in the PR description's *Superseded runs (P-92)* block |
-| Scenario runs stand on the final evidence commit | `git rev-list --first-parent X..E`, each commit checked (P-65, P-92 (3)) | all three results name the same X and pass; every commit is case (i) or (ii); the PR description lists each with its case | X = `1be07108` for all three results; `X..E` is `cbbb4576` (case (i)), `be84d0b0` (case (ii), ungated, P-57) and Z_X = E, iteration 33's commit (case (i)); the PR description lists each with its case. Stays open until E's lane records are committed |
+| Lanes (P-1, P-38) | `win.ps1` and `wsl.sh` on E, each under `lanerun --lock --wait 0s`, from the rollout with the launcher built from `origin/main` and `--ticket <E's sha7>-<lane>` (P-90 (C3), (C7)) | records byte for byte under `docs/stories/harness-DSH-M1/evidence/runs/` in a commit that adds nothing else | pending on E', this file's iteration 37 commit, which replaces E `7dbd9eb4` (P-110 (3)). The runs on `7dbd9eb` (launch 1, a launch defect with no attempt; launch 2, interrupted attempt 1 in R2 `933bf531`) are superseded and not judged (see "Iterations 34 and 35" and "Iteration 37"). The Windows lane on E' holds `400m` (P-110 (4)). The earlier runs on Z = `8f5b58ff` (records in `d898cc93`: Windows `exit: 1` (`coverage`, `budget`), WSL `exit: 1` (`test`, `coverage`, `budget`), rehearsal `exit: 0`; `self` passed on both) are superseded by P-92 (1), neither accepted nor rerun, and listed in the PR description's *Superseded runs (P-92)* block |
+| Scenario runs stand on the final evidence commit | `git rev-list --first-parent X..E`, each commit checked (P-65, P-92 (3)) | all three results name the same X and pass; every commit is case (i) or (ii); the PR description lists each with its case | X = `1be07108` for all three results; `X..E'` (P-110 (3)) is `cbbb4576` (case (i)), `be84d0b0` (case (ii), ungated, P-57), Z_X = `7dbd9eb4` (iteration 33, case (i), the earlier E), `d765d9d3` (case (ii)), `9011b023` (record commit of `7dbd9eb`), `35a2ddb2` (case (ii)), `0767f693` (case (i)), `19a02102` (case (ii)), R2 `933bf531` (record commit of `7dbd9eb`) and E', iteration 37's commit (case (i)); the PR description lists each with its case. Stays open until the lane records of E' are committed |
 
 The three results above are on X `1be07108` (see "Iteration 33: the results on X"). The earlier runs are kept as
 measurements only. Run D on X `ec9b36ea` passed all three, but Iteration 25's guards changed `tools/`, so they stand
