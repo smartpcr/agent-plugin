@@ -147,6 +147,22 @@
 //	                       packages changed since git merge-base ref HEAD, measured
 //	                       and judged as the coverage gate does, within one
 //	                       deadline (P-79 (B); changedcov.go)
+//	lanerun --lock file --ticket sha7-lane [--queue dir] [--turn-follows]
+//	        --wait d --hold d --log file -- command...
+//	                       a lane run under the shared lane lock, taken in the
+//	                       first-come order of the ticket queue beside the lock
+//	                       (P-90 (C)): its log names the launcher's clean build
+//	                       commit; exit 121 the lock busy for --wait, 124 another
+//	                       ticket's turn, 125 the queue lock busy for 10 s; the
+//	                       command's whole tree is held and killed at --hold
+//	                       (122); without --lock the Linux supervisor (lanerun.go,
+//	                       lanequeue.go)
+//	lanediag --record file --lane win|wsl --head dir --base dir --out dir
+//	                       one diagnosis attempt of a lane record's package
+//	                       timeouts under lanerun --lock --ticket <its record's
+//	                       sha7-lane> --turn-follows, yielding that turn on every
+//	                       way out; --check recomputes every committed attempt
+//	                       (P-44, P-90 (C3), (C8); lanediag.go)
 package main
 
 import (
