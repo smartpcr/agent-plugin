@@ -173,7 +173,8 @@ repository.
 
 | Run | Commit | Window (UTC) | Commands, in order | Logs | lanerun |
 | --- | --- | --- | --- | --- | --- |
-| D, the scenario runs on X (P-65) | `ec9b36eaec22084479e5c573aeb7e15bcb90e070`, the 24 guards of this stage (39 names) | 2026-12-16 03:26:47 to 04:40:02, acquired after 0.0 s | 2, 4a, 4b, 3 (4a, 4b and 3 with `-timeout 110m`) | `s39-ec9b36e-watch.log`, `-scenarios.out`, `-forge.log`, `-guarded-unset.log`, `-guarded-self.log`, `-self.log` | `s39-ec9b36e-lanerun-20261216T0326Z.txt`: `hold 2h55m0s`, `exit 0`, `sha256: 18499ba8...` |
+| D, the scenario runs on the first X `ec9b36ea` (superseded, P-92 (3)) | `ec9b36eaec22084479e5c573aeb7e15bcb90e070`, the 24 guards of this stage (39 names) | 2026-12-16 03:26:47 to 04:40:02, acquired after 0.0 s | 2, 4a, 4b, 3 (4a, 4b and 3 with `-timeout 110m`) | `s39-ec9b36e-watch.log`, `-scenarios.out`, `-forge.log`, `-guarded-unset.log`, `-guarded-self.log`, `-self.log` | `s39-ec9b36e-lanerun-20261216T0326Z.txt`: `hold 2h55m0s`, `exit 0`, `sha256: 18499ba8...` |
+| X, the scenario runs on X = `1be07108` (P-65, P-101 (3); see "Iteration 33: the results on X") | `1be07108b0f1a7b63a893f3094dd5df4789c73f4`, F and the 47 names | 2026-12-16 22:58:16 to 2026-12-17 01:01:13, acquired after 0.0 s | 2, 4a, 4b, 3 (4a, 4b and 3 with `-timeout 110m`) | `s39-1be0710-launch.log`, `-scenarios.out`, `-forge.log`, `-guarded-unset.log`, `-guarded-self.log`, `-self.log` | `lanerun-s39-1be0710-20261216T2258Z.txt`: `hold 3h55m0s`, `exit 0`, `sha256: 2d389b23...` |
 | A | `0ae247097a05a344853cc3a89de9717be9196940`, no guard of this stage | 2026-12-13 19:48 to 20:49 | 2, 1, 3 (3 with `-json`) | `dhs39m5-0ae2470-plain.log`, `-list.json`, `-list.log`, `-self.json`, `-self.log`, `-watch.log` | `dhs39m5-0ae2470-lanerun.txt`: `exit 0` |
 | B | `0ae24709`, no guard of this stage | 2026-12-13 20:54 to 22:07 | 1, 2; command 3 stopped, see below | `s39-0ae2470-measure.out`, `-plain-json.log`, `-forge.log`, `-cutself2.out` | `s39-0ae2470-lanerun.log`: `exit 4294967295`, see below |
 | C | `b5d95a4961ba52a54b92419dc2eb75c758f75871`, guards `TestFuzzCheckRunsInVetGate`, `TestCrossCompileNamesFailingTarget`, `TestCrossCompileRejectsACloudImportBehindNotCgo` | 2026-12-13 22:08 to 22:47, after 2190.1 s in the lock queue | 2, 4a, 4b, 3 | `s39-b5d95a4-remeasure.out`, `-forge.log`, `-guarded-unset.log`, `-guarded-self.log`, `-self.log` | `s39-b5d95a4-lanerun.log`: `exit 0` |
@@ -189,12 +190,16 @@ repository.
 | 3, self gate, `-timeout 120m` | C | `ok` 988.009 s | 0 | 991 s |
 | 4a, 18 names of run C, unset, no `-timeout` (600 s default) | C | `ok`; 18 `--- SKIP` naming `DSH_GATE_SELF` | 0 | 3 s |
 | 4b, 18 names of run C, `DSH_GATE_SELF=1` | C | `ok` 869.135 s; 18 `--- PASS`, no `--- SKIP` | 0 | 873 s |
-| 2, P-52, `DSH_GATE_SELF` unset | D (X) | `ok` 388.136 s | 0 | 413 s |
-| 4a, the 39 names, unset, `-timeout 110m` | D (X) | `ok` 0.258 s; 39 `=== RUN`, 39 `--- SKIP` naming `DSH_GATE_SELF`, no `--- PASS` or `--- FAIL` | 0 | 9 s |
-| 4b, the 39 names, `DSH_GATE_SELF=1`, `-timeout 110m` | D (X) | `ok` 2671.193 s; 39 `--- PASS`, no `--- SKIP`, no `--- FAIL`, no `panic: test timed out` | 0 | 2677 s |
-| 3, self gate, `-timeout 110m` | D (X) | `ok` 1288.209 s, no `panic: test timed out` | 0 | 1291 s |
+| 2, P-52, `DSH_GATE_SELF` unset | D (first X) | `ok` 388.136 s | 0 | 413 s |
+| 4a, the 39 names, unset, `-timeout 110m` | D (first X) | `ok` 0.258 s; 39 `=== RUN`, 39 `--- SKIP` naming `DSH_GATE_SELF`, no `--- PASS` or `--- FAIL` | 0 | 9 s |
+| 4b, the 39 names, `DSH_GATE_SELF=1`, `-timeout 110m` | D (first X) | `ok` 2671.193 s; 39 `--- PASS`, no `--- SKIP`, no `--- FAIL`, no `panic: test timed out` | 0 | 2677 s |
+| 3, self gate, `-timeout 110m` | D (first X) | `ok` 1288.209 s, no `panic: test timed out` | 0 | 1291 s |
+| 2, P-52, `DSH_GATE_SELF` unset | X `1be07108` | `ok` 398.510 s | 0 | 402 s |
+| 4a, the 47 names, unset, `-timeout 110m` | X `1be07108` | `ok` 0.086 s; 47 `--- SKIP` naming `DSH_GATE_SELF`, no `--- PASS` or `--- FAIL` | 0 | 1 s |
+| 4b, the 47 names, `DSH_GATE_SELF=1`, `-timeout 110m` | X `1be07108` | `ok` 3344.464 s; 47 `--- PASS`, no `--- SKIP`, no `--- FAIL`, no `panic: test timed out` | 0 | 3346 s |
+| 3, self gate, `-timeout 110m` | X `1be07108` | `ok` 3601.335 s, no `panic: test timed out` | 0 | 3621 s |
 
-- Run D is the run of all three scenarios on the scenario commit X = `ec9b36ea` (P-65). Its runner
+- Run D is the run of all three scenarios on the first scenario commit X = `ec9b36ea` (P-65), superseded by P-92 (3) after iteration 25's guards; the qualifying X is `1be07108`. Its runner
   (`E:\work\lanes\s39-i21-scen-runner.ps1`, pid 87888, affinity `0xFFFF`, `GOFLAGS=-p=16`, `GOMAXPROCS=16`) was
   started by the waiter `s39-i22-waiter.ps1` at 03:26:28Z, once no `lanerun` held the lock. Its `-scenarios.out`
   records `commit: ec9b36ea...`, `go version go1.27.5 windows/amd64`, `selfTimeout from gates.go: 110m` and
@@ -1278,24 +1283,58 @@ the agent session (P-44 (3a)). No `--ticket` is used: Stage 3.15's `Lane Run Tic
 | Detached launch method | `Invoke-CimMethod -ClassName Win32_Process -MethodName Create` (WMI) of `pwsh -File E:\work\lanes\s39-1be0710-launch.ps1`: pid 55300, created `2026-12-16T22:07:20.2190050Z`, parent `WmiPrvSE.exe` (pid 83600), `ReturnValue` 0. It waits for the current lock holder to exit, then starts the outer `lanerun` through WMI, sets affinity `0xFFFF` on it, and waits for it to end. It records each step in `E:\work\lanes\s39-1be0710-launch.log` and ends with `S39 LAUNCHER DONE` |
 | Holder waited for | `lanerun` pid 15284, Stage 3.2's Windows lane of `a825f82` (`--hold 240m`, log `E:\work\lanes\lanerun-win-a825f82-20261216T1944Z.txt`, `acquired after 0.0 s`). No try was made while it holds the lock, so there is no refusal |
 | Command | `pwsh -NoProfile -NonInteractive -File E:\work\lanes\s39-1be0710-scenarios.ps1`. Its stamps go to `E:\work\lanes\s39-1be0710-scenarios.out`, and each command's output to `s39-1be0710-{forge,guarded-unset,guarded-self,self}.log` |
-| Result | pending: the runs had not started at the end of iteration 32. A later iteration reads them and records them in commits that change only this file |
+| Result | all runs ended and passed; read in iteration 33 and recorded below in "Iteration 33: the results on X" |
+
+#### Iteration 33: the results on X
+
+Iteration 33 read these results from the logs and did not rerun anything. Each figure below was checked against
+its log in `E:\work\lanes\`.
+
+| Item | Value (log) |
+| --- | --- |
+| Lock wait | holder 15284 exited at `2026-12-16T22:58:16Z`; no try was made while it held the lock, so there is no refusal (`s39-1be0710-launch.log`) |
+| Outer `lanerun` | pid 22672, created `2026-12-16T22:58:16.5371080Z`, parent `WmiPrvSE.exe` (pid 83600), affinity `0xFFFF`; exited `2026-12-17T01:01:13Z`. The launch log ends `S39 LAUNCHER DONE` |
+| `lanerun` log | `E:\work\lanes\lanerun-s39-1be0710-20261216T2258Z.txt`: `acquired after 0.0 s`, `hold 3h55m0s`, `lanerun: exit 0`, `sha256: 2d389b23e271d3de9cc325e58519d358c8caa1c368f953834d9a69b22a794d63`. It is a scenario launch, not a lane record. Its stamp `20261216T2258Z` is earlier than Q `975f3c46`'s committer time `2026-12-16T15:09:24-08:00` (23:09:24Z), so it is pre-rollout (P-90 (C4)) and holds no `build` line |
+| Stamps | `s39-1be0710-scenarios.out`: scenario pid 27528 under `lanerun`, `GOFLAGS=-p=16 GOMAXPROCS=16`; `commit: 1be07108b0f1a7b63a893f3094dd5df4789c73f4`; `go version go1.27.5 windows/amd64`; `worktree dirty lines before: 0` and `after: 0`; `selfTimeout from gates.go: 110m; guarded names: 47`; ends `S39 SCENARIOS DONE` |
+| Command 2 (P-52), unset | `end forge exit=0 wall=402s`; `s39-1be0710-forge.log`: root `ok` 398.510 s, and all 12 packages `ok` (acceptance 24.446, analyzers 55.587, candidate 18.667, closure 7.252, guarded 0.093, inputs 18.535, modcheck 247.842, publish 37.653, sandboxstatus 0.263, surface 90.352, variants 20.685) |
+| Command 4a, unset | `end guarded-unset exit=0 wall=1s`; `s39-1be0710-guarded-unset.log`: 47 top-level `--- SKIP`, one for each of the 47 names, each naming `DSH_GATE_SELF` (for example `changedcov_test.go:209: slow gate test: runs only under the self gate (DSH_GATE_SELF=1)`); no `--- PASS`, no `--- FAIL`; `ok` 0.086 s |
+| Command 4b, `DSH_GATE_SELF=1`, `-timeout 110m` | `end guarded-self exit=0 wall=3346s`; `s39-1be0710-guarded-self.log`: 47 top-level `--- PASS`, one for each of the 47 names (plus 30 subtest `--- PASS` lines); no `--- SKIP`, no `--- FAIL`, no `panic:`; `ok` 3344.464 s, at most 6600 s (`selfTimeout`) |
+| Command 3 (self gate), `-timeout 110m` | `end self exit=0 wall=3621s`; `s39-1be0710-self.log`: no `--- FAIL`, no `panic: test timed out`; root `ok` 3601.335 s, at most 4400 s (two thirds of `selfTimeout`); every other package `ok` |
+| `selfTimeout` | `const selfTimeout = 110 * time.Minute` in `tools/harness-gate/gates.go` on X, at least Stage 1.4's 110 minutes (P-41 (7)) |
+
+**Z_X and E (P-65, P-92 (3)).** All three results pass on X `1be07108`. `git rev-list --first-parent 1be07108..HEAD`
+at the start of iteration 33 lists:
+
+| Commit | Kind | Check |
+| --- | --- | --- |
+| `cbbb457616e8a948feed45c3f01f68ab51e3b0ca` | P-65 (i) | one parent `1be07108`; `git diff --name-only 1be07108 cbbb4576` prints only this file (iteration 32) |
+| `be84d0b000113063fc1af92d707c211c2abbdccb` | P-65 (ii), ungated (P-57) | Forge's clean merge of `main` (`forge-merger@local`); parent 1 `cbbb4576`, parent 2 `b3ac73a3` on `origin/main`; `git merge-tree --write-tree cbbb4576 b3ac73a3` prints `ac5724f41709e28f1d0875463891a321747ae77a`, which is its tree. It brings Stage 3.15's squash Q `975f3c46` and plan revision #782 |
+
+This iteration's commit changes only this file (P-65 (i)). It is the first results-only commit that holds all three
+results of X, so it is Z_X. (L) `96a4f605` comes before Z_X, so E is the first commit without the `soffice` entry,
+starting at Z_X and counting Z_X itself (P-92 (3)). The entry is absent at the start of this iteration:
+`git grep -F 'testkit/fakesoffice/cmd/soffice' HEAD -- tools/harness-gate/coverage.go` prints nothing, and this
+commit does not touch `coverage.go`. So E is Z_X. `3c1706b6` and X are ancestors of it. Its full hash goes into the
+PR description once Forge commits it. The Windows lane on E starts in a later iteration, after Forge's gates for E
+have finished (P-1). It uses the launcher built from `origin/main` with `--ticket <E's sha7>-win`, because the
+rollout is in effect (`git merge-base --is-ancestor 975f3c46ab398502bab7bc90e3af33480b6ef680 origin/main` exits 0,
+P-90 (C3), (C7)).
 
 #### Scenario results
 
 | Scenario | Command | Threshold | Result |
 | --- | --- | --- | --- |
-| Plain go test fits the per-iteration limit | 2 (P-52), unset | exit 0, root `ok` at most 1200 s | pass on X = `ec9b36ea` (run D, 2026-12-16): exit 0, root `ok` 388.136 s (wall 413 s), every package `ok`; X holds `3c1706b6` (P-70) and all 24 Stage 3.9 guards |
-| Guarded tests run under the self gate | 4a and 4b with `-timeout 110m` (`selfTimeout`, P-63), the 39 names above | 4b: 39 `--- PASS`, no `--- SKIP`, no `panic: test timed out`, `ok` at most 6600 s; 4a: 39 `--- SKIP` naming `DSH_GATE_SELF` | pass on X = `ec9b36ea` (run D): 4b `ok` 2671.193 s, at most 6600 s, 39 `--- PASS`, no `--- SKIP`, no `--- FAIL`, no `panic: test timed out`; 4a `ok` 0.258 s, 39 `--- SKIP` naming `DSH_GATE_SELF`; `-timeout 110m`, `selfTimeout` 110 minutes |
-| The self gate fits its own bound | 3 with `-timeout 110m` read from `gates.go` | exit 0, no `panic: test timed out`, root `ok` at most 4400 s | pass on X = `ec9b36ea` (run D): exit 0, no `panic: test timed out`, root `ok` 1288.209 s, at most 4400 s; `selfTimeout` 110 minutes, at least Stage 1.4's 110 (P-41 (7)) |
-| Lanes (P-1, P-38) | `win.ps1` and `wsl.sh` on the final evidence commit, each under `lanerun --lock --wait 0s` | records byte for byte under `docs/stories/harness-DSH-M1/evidence/runs/` in a commit that adds nothing else | ran once each on Z = `8f5b58ff`, records committed byte for byte in `d898cc93` (adds nothing else; only P-57 merges between): Windows `exit: 1` (`coverage`, `budget`), WSL `exit: 1` (`test`, `coverage`, `budget`), rehearsal `exit: 0`; `self` passed on both; failures all outside the diff; superseded by P-92 (1), neither accepted nor rerun, and listed in the PR description's *Superseded runs (P-92)* block; the lanes run again on E (P-92 (3), (4)) |
-| Scenario runs stand on the final evidence commit | `git rev-list --first-parent X..Z`, each commit checked (P-65) | all three results name the same X and pass; every commit is case (i) or (ii); the PR description lists each with its case | X = `ec9b36ea` for all three results; `X..Z` is `24c932c0` (case (ii)) and Z = `8f5b58ff` (case (i)); the PR description lists both with their case; Z's lane records are committed in `d898cc93` |
+| Plain go test fits the per-iteration limit | 2 (P-52), unset | exit 0, root `ok` at most 1200 s | pass on X = `1be07108` (2026-12-16): exit 0, root `ok` 398.510 s (wall 402 s), every package `ok`; X holds `3c1706b6` (P-70), F (P-101 (3)) and all 47 guards; 0 dirty lines before and after |
+| Guarded tests run under the self gate | 4a and 4b with `-timeout 110m` (`selfTimeout`, P-63), the 47 names (`E:\work\lanes\s39-iter26-guarded47-names.txt`) | 4b: 47 `--- PASS`, no `--- SKIP`, no `panic: test timed out`, `ok` at most 6600 s; 4a: 47 `--- SKIP` naming `DSH_GATE_SELF` | pass on X = `1be07108`: 4b `ok` 3344.464 s, at most 6600 s, 47 `--- PASS`, no `--- SKIP`, no `--- FAIL`, no `panic: test timed out`; 4a `ok` 0.086 s, 47 `--- SKIP` naming `DSH_GATE_SELF`; `-timeout 110m`, `selfTimeout` 110 minutes |
+| The self gate fits its own bound | 3 with `-timeout 110m` read from `gates.go` | exit 0, no `panic: test timed out`, root `ok` at most 4400 s | pass on X = `1be07108`: exit 0, no `panic: test timed out`, root `ok` 3601.335 s, at most 4400 s; `selfTimeout` 110 minutes, at least Stage 1.4's 110 (P-41 (7)) |
+| Lanes (P-1, P-38) | `win.ps1` and `wsl.sh` on E, each under `lanerun --lock --wait 0s`, from the rollout with the launcher built from `origin/main` and `--ticket <E's sha7>-<lane>` (P-90 (C3), (C7)) | records byte for byte under `docs/stories/harness-DSH-M1/evidence/runs/` in a commit that adds nothing else | pending on E = Z_X (iteration 33's commit). The earlier runs on Z = `8f5b58ff` (records in `d898cc93`: Windows `exit: 1` (`coverage`, `budget`), WSL `exit: 1` (`test`, `coverage`, `budget`), rehearsal `exit: 0`; `self` passed on both) are superseded by P-92 (1), neither accepted nor rerun, and listed in the PR description's *Superseded runs (P-92)* block |
+| Scenario runs stand on the final evidence commit | `git rev-list --first-parent X..E`, each commit checked (P-65, P-92 (3)) | all three results name the same X and pass; every commit is case (i) or (ii); the PR description lists each with its case | X = `1be07108` for all three results; `X..E` is `cbbb4576` (case (i)), `be84d0b0` (case (ii), ungated, P-57) and Z_X = E, iteration 33's commit (case (i)); the PR description lists each with its case. Stays open until E's lane records are committed |
 
-The three results above are on X `ec9b36ea`. Iteration 25's guards (see "Iteration 25: the tests of #758") change
-`tools/`, so they no longer stand for any E (P-92 (3)). Each row is taken again on one new X' with the 47 names: X' is
-`50cf7e7a` (see "Iteration 29"). Its runs ended and are recorded under "Iteration 30": 4a, 4b and command 3 pass, and
-command 2 fails, only on `TestLanediagKeepsAnOrderDependentDeadlockOwn`. So X' does not qualify. P-101 settles that
-failure with F `1be07108`, and all three rows are taken again on the new X `1be07108` (see "Iteration 32"). Every
-scenario of this stage stays open until those runs are recorded.
+The three results above are on X `1be07108` (see "Iteration 33: the results on X"). The earlier runs are kept as
+measurements only. Run D on X `ec9b36ea` passed all three, but Iteration 25's guards changed `tools/`, so they stand
+for no E (P-92 (3)). On X' `50cf7e7a` ("Iteration 30"), 4a, 4b and command 3 passed and command 2 failed, only on
+`TestLanediagKeepsAnOrderDependentDeadlockOwn`, so X' did not qualify. P-101 settled that failure with F `1be07108`.
+The scenario rows for the lanes and for the chain stay open until E's lane records are committed and settled.
 
 A failure in code this stage does not touch, recorded and not investigated (open question):
 
@@ -1334,6 +1373,7 @@ A failure in code this stage does not touch, recorded and not investigated (open
   override, so the product's 900 s bound applies (`git diff --numstat 1be07108^ 1be07108` is `1 1
   tools/harness-gate/lanediag_test.go`). F's `-count=3` check passed: three `--- PASS` (44.56 s, 42.50 s, 40.49 s)
   and `ok` 129.990 s. The red runs above are not accepted (P-101 (4)). The test is still not guarded, and the new X
-  `1be07108` holds F (see "Iteration 32").
+  `1be07108` holds F (see "Iteration 32"). In command 2 on X it passed: no `--- FAIL` line, root `ok` 398.510 s
+  (see "Iteration 33: the results on X").
 
 ## ClosureRecord
