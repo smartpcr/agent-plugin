@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"time"
@@ -22,7 +23,31 @@ const (
 	laneExitNotAcquired = 121 // the lock stayed busy for the whole wait; the command never started
 	laneExitKilled      = 122 // the tree was killed at the hold deadline or on an interrupt
 	laneExitNotEmptied  = 123 // a process of the tree was still alive after the kill wait
+	laneExitTurn        = 124 // the lock was free but another ticket's turn (P-90 (C2)); the command never started
+	laneExitQueueBusy   = 125 // the queue lock stayed busy at the try (P-90 (C1) (c)); nothing was read or started
 )
+
+// laneBuildInfo is the launcher's own build information; the tests replace it.
+var laneBuildInfo = debug.ReadBuildInfo
+
+// laneBuild is the commit the launcher was built from: its vcs.revision when the
+// build stamped one and vcs.modified is not true (P-90 (C4)).
+func laneBuild() (string, bool) {
+	bi, ok := laneBuildInfo()
+	if !ok || bi == nil {
+		return "", false
+	}
+	rev, modified := "", ""
+	for _, s := range bi.Settings {
+		switch s.Key {
+		case "vcs.revision":
+			rev = s.Value
+		case "vcs.modified":
+			modified = s.Value
+		}
+	}
+	return rev, rev != "" && modified != "true"
+}
 
 // laneLockPoll is how often a busy lane lock is tried again (P-44 (2) (b)).
 const laneLockPoll = 30 * time.Second
@@ -90,10 +115,12 @@ func (l *laneLog) close() error {
 }
 
 // runLanerun is `harness-gate lanerun`: with --lock, it takes the lane lock (at
-// most --wait), runs the command after "--" with its whole process tree held (at
-// most --hold), and releases the lock only once that tree is gone (P-44 (2) (a) to
-// (d)). Without --lock it is the Linux supervisor of (2) (e). Its log holds its own
-// lines; the command's output goes to stdout and stderr.
+// most --wait) in the turn order of the ticket queue (--ticket, P-90 (C)), runs
+// the command after "--" with its whole process tree held (at most --hold), and
+// releases the lock only once that tree is gone (P-44 (2) (a) to (d)). Its first
+// log line then names the commit the launcher was built from (P-90 (C4)). Without
+// --lock it is the Linux supervisor of (2) (e). Its log holds its own lines; the
+// command's output goes to stdout and stderr.
 func runLanerun(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("harness-gate lanerun", flag.ContinueOnError)
 	flags.SetOutput(stderr)
@@ -103,16 +130,23 @@ func runLanerun(ctx context.Context, args []string, stdout, stderr io.Writer) in
 	logPath := flags.String("log", "", "lanerun's own log, created new")
 	treeState := flags.String("tree-state", "", "supervisor only: the file of the tree's PIDs and start times")
 	endOnEOF := flags.Bool("end-on-stdin-eof", false, "supervisor only: kill the tree when standard input reaches end of file")
+	ticket := flags.String("ticket", "", "with --lock: the run's turn, <sha7>-<lane> (P-90 (C))")
+	queue := flags.String("queue", "", "with --lock: the queue folder; default \"queue\" beside the lock")
+	turnFollows := flags.Bool("turn-follows", false, "with --lock: keep the turn for --ticket for one handover window after the release (P-90 (C8))")
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
 	command := flags.Args()
 	if len(command) == 0 || *hold <= 0 || *logPath == "" || *wait < 0 {
-		fmt.Fprintln(stderr, "usage: harness-gate lanerun [--lock <file> --wait <d>] --hold <d> --log <file> -- <command...>")
+		fmt.Fprintln(stderr, "usage: harness-gate lanerun [--lock <file> --ticket <sha7>-<lane> [--queue <dir>] [--turn-follows] --wait <d>] --hold <d> --log <file> -- <command...>")
 		return 2
 	}
 	if *lock != "" && (*treeState != "" || *endOnEOF) {
 		fmt.Fprintln(stderr, "harness-gate lanerun: --tree-state and --end-on-stdin-eof belong to the supervisor, which takes no --lock")
+		return 2
+	}
+	if *lock == "" && (*ticket != "" || *queue != "" || *turnFollows) {
+		fmt.Fprintln(stderr, "harness-gate lanerun: --ticket, --queue and --turn-follows belong to --lock")
 		return 2
 	}
 	l, err := openLaneLog(*logPath)
@@ -121,10 +155,25 @@ func runLanerun(ctx context.Context, args []string, stdout, stderr io.Writer) in
 		return laneExitLog
 	}
 	var code int
-	if *lock == "" {
+	switch {
+	case *lock == "":
 		code = superviseLane(ctx, l, laneSupervisor{hold: *hold, treeState: *treeState, endOnEOF: *endOnEOF}, command, stdout, stderr)
-	} else {
-		code = lockedLane(ctx, l, *lock, *wait, *hold, command, stdout, stderr)
+	case !laneTicketName.MatchString(*ticket):
+		l.printf("lanerun: lock error: --ticket required with --lock")
+		code = laneExitSetup
+	default:
+		rev, clean := laneBuild()
+		if !clean {
+			l.printf("lanerun: lock error: build: no clean vcs.revision")
+			code = laneExitSetup
+			break
+		}
+		l.printf("lanerun: build %s", rev)
+		next := ""
+		if *turnFollows {
+			next = *ticket
+		}
+		code = lockedLane(ctx, l, *lock, laneQueueDir(*lock, *queue), *ticket, next, *wait, *hold, command, stdout, stderr)
 	}
 	if err := l.close(); err != nil {
 		fmt.Fprintf(stderr, "harness-gate lanerun: log: %v (the run's exit was %d)\n", err, code)
@@ -134,38 +183,61 @@ func runLanerun(ctx context.Context, args []string, stdout, stderr io.Writer) in
 }
 
 // logFailedExit is lanerun's exit when its log failed after the run gave code.
-// lanerun's own exits 120 to 123 each already stop the caller, and 120 and 123
+// lanerun's own exits 120 to 125 each already stop the caller, and 120 and 123
 // say the tree may not be gone, so they are kept; any other exit (the command's
 // own, 0 included) becomes laneExitLog.
 func logFailedExit(code int) int {
-	if code >= laneExitSetup && code <= laneExitNotEmptied {
+	if code >= laneExitSetup && code <= laneExitQueueBusy {
 		return code
 	}
 	return laneExitLog
 }
 
-// lockedLane takes the lock at path and runs command under it.
-func lockedLane(ctx context.Context, l *laneLog, path string, wait, hold time.Duration, command []string, stdout, stderr io.Writer) int {
+// lockedLane takes the lock at path through the ticket queue in queueDir (P-90
+// (C1)) and runs command under it. Each try holds the queue lock for its one
+// read-modify-write only; a try refused because the lane lock is busy is tried
+// again every laneLockPoll until wait has passed, and one refused because
+// another ticket has the turn ends at once with exit 124 (P-90 (C2)), whatever
+// wait is. next, when set, is the
+// ticket the release keeps the turn for (--turn-follows, P-90 (C8)).
+func lockedLane(ctx context.Context, l *laneLog, path, queueDir, ticket, next string, wait, hold time.Duration, command []string, stdout, stderr io.Writer) int {
 	l.printf("lanerun: lock %s", path)
 	start := time.Now()
-	f, err := acquireLaneLock(path, wait, laneLockPoll)
-	var setup *laneLockError
-	switch {
-	case errors.As(err, &setup):
-		l.printf("lanerun: lock error: %v", setup)
-		return laneExitSetup
-	case errors.Is(err, errLaneLockWait):
-		l.printf("lanerun: not acquired within %s", wait)
-		return laneExitNotAcquired
-	case err != nil:
-		l.printf("lanerun: lock error: lock: %v", err)
-		return laneExitSetup
+	var t laneTry
+	for {
+		var err error
+		t, err = tryLaneQueue(l, queueDir, path, ticket)
+		switch {
+		case errors.Is(err, errLaneQueueBusy):
+			l.printf("lanerun: queue busy after %s", laneQueueLockWait)
+			return laneExitQueueBusy
+		case err != nil:
+			l.printf("lanerun: lock error: %v", err)
+			return laneExitSetup
+		}
+		if t.lane != nil {
+			break
+		}
+		if left := wait - time.Since(start); t.busy && left > 0 {
+			time.Sleep(min(laneLockPoll, left))
+			continue
+		}
+		if t.busy {
+			l.printf("lanerun: not acquired within %s", wait)
+			return laneExitNotAcquired
+		}
+		m := laneTicketName.FindStringSubmatch(t.turn)
+		l.printf("lanerun: turn of %s %s until %s", m[1], m[2], t.until.UTC().Format(laneQueueStamp))
+		q := make([]string, len(t.queue))
+		for i, tk := range t.queue {
+			q[i] = tk.name + " " + tk.first.UTC().Format(laneQueueStamp)
+		}
+		l.printf("lanerun: queue %s", strings.Join(q, "; "))
+		return laneExitTurn
 	}
 	l.printf("lanerun: acquired after %s s", strconv.FormatFloat(time.Since(start).Seconds(), 'f', 1, 64))
 	code := holdLane(ctx, l, hold, command, stdout, stderr)
-	if err := f.Close(); err != nil {
-		l.printf("lanerun: release: %v", err)
-	}
+	releaseLaneQueue(l, queueDir, t, next)
 	return code
 }
 
