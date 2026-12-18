@@ -151,6 +151,24 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   authenticated `gh`, a full-history clone, and cgo (`gcc`) for the `-race` loader build. Run it with
   `-count=1 -timeout 60m`. Each scenario passes only when its trace names every feature step in order,
   each `-> done.`.
+- `senders_uploads_importer_and_updater_preview_coverage_repair_on_main.feature` and its `_test.go`
+  (Stage 3.17, P-112 (3)) find the stage PR by branch with `gh pr list` and fetch its head
+  (`refs/pull/<n>/head`). The first scenario runs the preview package's coverage and `-count=3`
+  `TestPreviewCover` commands in two fresh clean checkouts of that head: a `git worktree` on the Windows
+  host and a shallow ext4 checkout in the WSL distribution (`Ubuntu-24.04`, or `DSH_E2E_PCR_WSL_DISTRO`,
+  with `/usr/local/go/bin`). It counts each profile, written to a temporary directory and then removed.
+  The second scenario checks the stage's diff from its merge base with `origin/main` (each merge after
+  it a clean Forge merge of `main`, P-57), the pin deletion in T and the six-test check. It reads the
+  PR's *Preview repair (P-112)* block. It runs `changed-coverage` live in a fresh worktree, rerunning
+  an inconclusive run up to three runs, when the suite's deadline leaves two hours before each run (a
+  live run took 98 minutes). A run the suite's deadline stops fails the step with advice to rerun with
+  `-timeout 240m`, not as an outcome. Otherwise it
+  replays the sha256-sealed records of a live run on that head in `testdata/pcr/`. Either way every run
+  but the last must be inconclusive, each rerun after another package's failed test binary follows that
+  package's own `go test -count=1` run, and the last run is (a). The PR block's changed-coverage table is
+  read the same way, row by row with its exit codes and the other packages' outputs. A run with
+  `DSH_M5_PCR_RECORD=1 -timeout 240m` writes those records. Each scenario passes only when its trace
+  names every feature step in order, each `-> done.`.
 - `testdata/` holds the suites' fixtures.
 
 Each later stage adds its `<feature>.feature` and `<feature>_test.go` pair here. No other file declares a
