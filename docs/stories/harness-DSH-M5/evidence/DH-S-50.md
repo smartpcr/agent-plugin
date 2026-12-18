@@ -1454,3 +1454,7 @@ A failure in code this stage does not touch, recorded and not investigated (open
   (see "Iteration 33: the results on X").
 
 ## ClosureRecord
+
+New E (P-119): S19 `0bb13901a20573e85bea487b5d6bba47560390e3` (Stage 3.19 "Fleet Coverage Repair on Main", #803) is in this branch, so this iteration's commit, G, replaces E' `9776dc174483d947493da565ec0797a1ff452f9e` as Stage 3.9's E; E''s last record commit is `0be6e1cc`.
+S19 is the one candidate that P-119 (3)'s *Finding S19* keeps from `git log origin/main --first-parent --format=%H --fixed-strings --grep 'stage-fleet-coverage-repair-on-main' --grep '[impl] Fleet Coverage Repair on Main'` on `origin/main` `4edaabc9`: `0bb13901` (subject `forge[YL3] iter 1: ws-harness-dsh-m5-phase-senders-uploads-importer-and-updater-stage-fleet-coverage-repair-on-main (#803)`) changes exactly `src/harness/internal/connect/mcp/fleet/fleet_branches_test.go`, at blob `b33675de85d680911a3ce833c72f9238dfa095cf`, while `4edaabc9` (`[e2e] Fleet Coverage Repair on Main — E2E (#804)`) changes 12 files under `src/harness/test/e2e/harness-DSH-M5/`.
+`git merge-base --is-ancestor 0bb13901 HEAD` exits 0 on Forge's merge `ea46c08d` (parent 2 `4edaabc9`). Nothing of E' counts on G, and E''s records stay as committed (P-119 (2), (6)). No lane started in this iteration; G is checked in a later one, before any lane start (P-119 (5)).
