@@ -702,7 +702,11 @@ func (st *fcrCCState) passOK() error {
 		}
 		last := runs[len(runs)-1]
 		if last.outcome != fcrPass {
-			fmt.Printf("    | %s: %s\n", h, st.settled[h])
+			if err := fcrCovered(h, runs, st.s.windowsQualifies); err != nil {
+				errs = append(errs, err)
+				continue
+			}
+			fmt.Printf("    | %s: %s; runs 1 to 3 on %s inconclusive with case F among them, qualifying profile valid\n", h, st.settled[h], fcrShort(runs[0].head))
 			continue
 		}
 		m := fcrPassRe.FindStringSubmatch(strings.TrimPrefix(last.fleet, "changed-coverage: "+fcrPkg+" "))
@@ -713,6 +717,39 @@ func (st *fcrCCState) passOK() error {
 		fmt.Printf("    | %s run %d on %s: exit 0, %s\n", h, last.n, last.head[:12], last.fleet)
 	}
 	return errors.Join(errs...)
+}
+
+// fcrCovered asserts what a host settled without an (a) pass needs to be
+// covered (P-120 (3)): the Windows host, runs 1 to 3 on one head, each
+// inconclusive and one or more of them case F, and a qualifying Windows
+// coverage profile for that head.
+func fcrCovered(host string, runs []fcrCCRun, qualifying func(head string) error) error {
+	if host != "Windows" {
+		return fmt.Errorf("%s: settled with no (a) pass; covered (P-120 (3)) settles the Windows host only", host)
+	}
+	if len(runs) != 3 {
+		return fmt.Errorf("%s: covered (P-120 (3)) needs three runs on the head, the record holds %d", host, len(runs))
+	}
+	head, caseF := runs[0].head, 0
+	for i, r := range runs {
+		if r.n != i+1 || r.head != head {
+			return fmt.Errorf("%s: covered (P-120 (3)) needs runs 1 to 3 on one head; run %d is recorded as run %d on %s", host, i+1, r.n, fcrShort(r.head))
+		}
+		switch r.outcome {
+		case fcrInconclusiveF:
+			caseF++
+		case fcrInconclusive:
+		default:
+			return fmt.Errorf("%s: covered (P-120 (3)) needs three inconclusive runs; run %d is %s", host, r.n, r.outcome)
+		}
+	}
+	if caseF == 0 {
+		return fmt.Errorf("%s: covered (P-120 (3)) needs a case F among runs 1 to 3 on %s", host, fcrShort(head))
+	}
+	if err := qualifying(head); err != nil {
+		return fmt.Errorf("%s: covered (P-120 (3)) needs a qualifying Windows coverage profile for %s: %v", host, fcrShort(head), err)
+	}
+	return nil
 }
 
 func (st *fcrCCState) countsOK() error {

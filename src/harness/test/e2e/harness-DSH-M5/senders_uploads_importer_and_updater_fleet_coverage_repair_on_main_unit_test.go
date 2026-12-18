@@ -155,6 +155,32 @@ func TestFleetRepairSettlesHosts(t *testing.T) {
 	}
 }
 
+func TestFleetRepairCoveredAssertsItsRuns(t *testing.T) {
+	h := strings.Repeat("a", 40)
+	run := func(n int, o fcrOutcome) fcrCCRun { return fcrCCRun{n: n, head: h, outcome: o} }
+	inc, incF := fcrInconclusive, fcrInconclusiveF
+	ok := func(string) error { return nil }
+	for _, c := range []struct {
+		name       string
+		host       string
+		runs       []fcrCCRun
+		qualifying func(string) error
+		ok         bool
+	}{
+		{"covered (P-120 (3))", "Windows", []fcrCCRun{run(1, inc), run(2, incF), run(3, inc)}, ok, true},
+		{"covered claimed in WSL", "WSL", []fcrCCRun{run(1, inc), run(2, incF), run(3, inc)}, ok, false},
+		{"covered claimed on two runs", "Windows", []fcrCCRun{run(1, incF), run(2, inc)}, ok, false},
+		{"covered claimed with no case F", "Windows", []fcrCCRun{run(1, inc), run(2, inc), run(3, inc)}, ok, false},
+		{"covered claimed with a gap", "Windows", []fcrCCRun{run(1, incF), run(2, fcrGap), run(3, inc)}, ok, false},
+		{"covered claimed across two heads", "Windows", []fcrCCRun{run(1, incF), run(2, inc), {n: 3, head: strings.Repeat("b", 40), outcome: inc}}, ok, false},
+		{"covered claimed with no qualifying profile", "Windows", []fcrCCRun{run(1, incF), run(2, inc), run(3, inc)}, func(string) error { return fmt.Errorf("no profile") }, false},
+	} {
+		if err := fcrCovered(c.host, c.runs, c.qualifying); (err == nil) != c.ok {
+			t.Errorf("%s: err %v, want ok %v", c.name, err, c.ok)
+		}
+	}
+}
+
 func TestFleetRepairTableCells(t *testing.T) {
 	block := "intro\n\n**Check of T** (x):\n\n| # | Head | Command |\n|---|---|---|\n| 1 | `abc` | `a | b` and c |\n\nafter\n| x |\n"
 	rows, err := fcrTable(block, "**Check of T**")

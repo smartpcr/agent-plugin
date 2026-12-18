@@ -31,7 +31,7 @@ Feature: Fleet Coverage Repair on Main (Stage 3.19, P-119 (3), P-120)
     And changed-coverage runs only on a host with no settlement and fewer than three recorded runs on the head
     Then the list is exactly the one added file src/harness/internal/connect/mcp/fleet/fleet_branches_test.go
     And the blob is b33675de85d680911a3ce833c72f9238dfa095cf
-    And each host's recorded or new pass exits 0 with the internal/connect/mcp/fleet line complete, 85% or more and floor 85
+    And each host's recorded or new pass exits 0 with the internal/connect/mcp/fleet line complete, 85% or more and floor 85, or on Windows the head is covered (P-120 (3)) by three inconclusive runs with case F among them and a qualifying profile
     And no host has more than three runs on the head, and each run before a host's settling run is inconclusive
     And the Fleet repair on main (P-119) block names those outputs
 
