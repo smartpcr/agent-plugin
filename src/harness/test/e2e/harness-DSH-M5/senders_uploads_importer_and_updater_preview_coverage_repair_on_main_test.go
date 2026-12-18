@@ -48,12 +48,13 @@ const (
 	pcrDistro    = "Ubuntu-24.04"
 	pcrWSLGoBin  = "/usr/local/go/bin"
 
-	// A live changed-coverage run took 50 minutes on Windows for PR #792; a
-	// suite whose deadline leaves less replays the sealed record of a live run.
+	// A live changed-coverage run took 98 minutes on Windows for the sealed
+	// record in testdata/pcr (50 for PR #792), so each live run, first or
+	// rerun, starts only when the suite's deadline leaves two hours; a suite
+	// whose deadline leaves less replays the sealed record of a live run.
 	pcrRecordEnv   = "DSH_M5_PCR_RECORD"
 	pcrRecords     = "testdata/pcr"
-	pcrLiveNeed    = 100 * time.Minute
-	pcrRerunNeed   = 70 * time.Minute
+	pcrRunNeed     = 120 * time.Minute
 	pcrRunsPerHost = 3
 
 	pcrTraceMax = 40
@@ -908,15 +909,15 @@ func (st *pcrPinState) changed() error {
 	}
 	recording := os.Getenv(pcrRecordEnv) == "1"
 	left, bounded := pcrLeft()
-	if bounded && left < pcrLiveNeed {
-		why := fmt.Errorf("the suite's deadline leaves %s, a live run may need %s", left.Round(time.Second), pcrLiveNeed)
+	if bounded && left < pcrRunNeed {
+		why := fmt.Errorf("the suite's deadline leaves %s, a live run may need %s", left.Round(time.Second), pcrRunNeed)
 		if recording {
 			return fmt.Errorf("%v: rerun with %s=1 and -timeout 240m", why, pcrRecordEnv)
 		}
 		return st.replayRecords(why)
 	}
 	for n := 1; n <= pcrRunsPerHost; n++ {
-		if left, bounded := pcrLeft(); n > 1 && bounded && left < pcrRerunNeed {
+		if left, bounded := pcrLeft(); n > 1 && bounded && left < pcrRunNeed {
 			return fmt.Errorf("run %d was inconclusive and the suite's deadline leaves %s for a rerun: rerun with -timeout 240m", n-1, left.Round(time.Second))
 		}
 		h, err := st.s.windowsCheckout("cc")
@@ -926,6 +927,15 @@ func (st *pcrPinState) changed() error {
 		ctx, cancel := pcrCtx()
 		a := pcrAttempt{started: time.Now()}
 		a.run = h.goCmd(ctx, pcrChangedCmd, "-C", "tools/harness-gate", "run", ".", "changed-coverage", "--root", "../..", "--complete", "--limit", "180m")
+		// A run stopped by the suite's own deadline is no outcome of the
+		// command: it is neither judged nor recorded.
+		if ctx.Err() != nil {
+			cancel()
+			if err := h.remove(); err != nil {
+				fmt.Printf("    | removing %s: %v\n", h.dir, err)
+			}
+			return fmt.Errorf("run %d on %s was stopped at the suite's deadline after %s, before the command's own --limit 180m: rerun with -timeout 240m", n, h.name, a.run.took.Round(time.Second))
+		}
 		outcome, line := pcrJudge(a.run)
 		fmt.Printf("    | run %d on %s: %s: %s\n", n, h.name, outcome, line)
 		// (c): before rerunning after another package's failed test binary,
@@ -937,9 +947,13 @@ func (st *pcrPinState) changed() error {
 				a.other = &other
 			}
 		}
+		stopped := ctx.Err() != nil
 		cancel()
 		if err := h.remove(); err != nil {
 			fmt.Printf("    | removing %s: %v\n", h.dir, err)
+		}
+		if stopped {
+			return fmt.Errorf("run %d on %s was inconclusive and the suite's deadline stopped that package's own test run: rerun with -timeout 240m", n, h.name)
 		}
 		if recording {
 			p, err := st.writeRecord(n, a)

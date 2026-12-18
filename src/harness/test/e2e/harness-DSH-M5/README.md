@@ -160,7 +160,9 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   The second scenario checks the stage's diff from its merge base with `origin/main` (each merge after
   it a clean Forge merge of `main`, P-57), the pin deletion in T and the six-test check. It reads the
   PR's *Preview repair (P-112)* block. It runs `changed-coverage` live in a fresh worktree, rerunning
-  an inconclusive run up to three runs, when the suite's deadline leaves 100 minutes. Otherwise it
+  an inconclusive run up to three runs, when the suite's deadline leaves two hours before each run (a
+  live run took 98 minutes). A run the suite's deadline stops fails the step with advice to rerun with
+  `-timeout 240m`, not as an outcome. Otherwise it
   replays the sha256-sealed records of a live run on that head in `testdata/pcr/`. Either way every run
   but the last must be inconclusive, each rerun after another package's failed test binary follows that
   package's own `go test -count=1` run, and the last run is (a). The PR block's changed-coverage table is
