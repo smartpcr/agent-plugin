@@ -188,7 +188,7 @@ func fcrWindowsNext(p *fcrProof) (string, error) {
 	case p.cover == nil:
 		return fcrCoverCmd, nil
 	case p.branch == nil:
-		return fcrBranchCmd, nil
+		return fcrBranchCmdV, nil
 	case p.cover.exit == 0:
 		return "", nil
 	case p.cover.pub == nil:
@@ -196,6 +196,11 @@ func fcrWindowsNext(p *fcrProof) (string, error) {
 	}
 	if err := fcrCaseF(p.cover.pub.text); err != nil {
 		return "", fmt.Errorf("plan gap: the coverage run %d on %s exited %d and is not case F: %v", p.cover.n, p.cover.head, p.cover.exit, err)
+	}
+	// A failed TestFleetBranch run is a plan gap (P-120 (2)), so the
+	// once-only (i) and (ii) runs are not spent on a check that cannot pass.
+	if p.branch.exit != 0 {
+		return "", fmt.Errorf("plan gap: the TestFleetBranch run %d on %s exited %d; (i) and (ii) do not run", p.branch.n, p.branch.head, p.branch.exit)
 	}
 	for _, r := range []*fcrCheckRow{p.skip, p.alone} {
 		if r != nil && r.head != p.target && (p.skip == nil || p.alone == nil) {

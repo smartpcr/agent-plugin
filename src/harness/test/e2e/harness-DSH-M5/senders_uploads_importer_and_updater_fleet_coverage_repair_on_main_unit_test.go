@@ -249,7 +249,10 @@ func TestFleetRepairNamesTheMissingWindowsRun(t *testing.T) {
 		bad  bool
 	}{
 		{"nothing recorded", fcrProof{}, fcrCoverCmd, false},
-		{"no TestFleetBranch run", fcrProof{cover: row(tt, 0, "ok")}, fcrBranchCmd, false},
+		{"no TestFleetBranch run", fcrProof{cover: row(tt, 0, "ok")}, fcrBranchCmdV, false},
+		{"no TestFleetBranch run after case F", fcrProof{cover: caseF}, fcrBranchCmdV, false},
+		{"case F after a failed TestFleetBranch run", fcrProof{cover: caseF, branch: row(tt, 1, "--- FAIL: TestFleetBranchX (0.01s)\n")}, "", true},
+		{"case F with (i) after a failed TestFleetBranch run", fcrProof{cover: caseF, branch: row(tt, 1, "FAIL\n"), skip: row(h, 0, "ok")}, "", true},
 		{"ordinary and complete", fcrProof{cover: row(tt, 0, "ok"), branch: row(tt, 0, "ok")}, "", false},
 		{"case F alone, as T's", fcrProof{cover: caseF, branch: row(tt, 0, "ok")}, fcrSkipCmd, false},
 		{"case F with (i) on H", fcrProof{cover: caseF, branch: row(tt, 0, "ok"), skip: row(h, 0, "ok")}, fcrAloneCmd, false},
@@ -444,9 +447,9 @@ func TestFleetRepairCompletesAFreshCaseFCheck(t *testing.T) {
 	ok := "ok  \t" + fcrPkg + "\t9.1s\n"
 	outs := map[string]fcrRunOut{
 		fcrCoverCmd:  {out: fcrCaseFOut, exit: 1, profile: prof},
-		fcrBranchCmd: {out: ok},
-		fcrSkipCmd:   {out: ok, profile: prof},
-		fcrAloneCmd:  {out: ok},
+		fcrBranchCmdV: {out: "=== RUN   TestFleetBranchX\n--- PASS: TestFleetBranchX (0.01s)\nPASS\n" + ok},
+		fcrSkipCmd:    {out: ok, profile: prof},
+		fcrAloneCmd:   {out: ok},
 	}
 	var ran []string
 	f.s.ex.winRun = func(cmd string) (fcrRunOut, error) {
@@ -457,11 +460,29 @@ func TestFleetRepairCompletesAFreshCaseFCheck(t *testing.T) {
 	if err != nil {
 		t.Fatalf("a fresh case-F check after runs %q: %v", ran, err)
 	}
-	if want := []string{fcrCoverCmd, fcrBranchCmd, fcrSkipCmd, fcrAloneCmd}; !slices.Equal(ran, want) || p.form != "skip" || p.prof == nil || p.profCv.covered != 3 || p.profCv.total != 4 {
+	if want := []string{fcrCoverCmd, fcrBranchCmdV, fcrSkipCmd, fcrAloneCmd}; !slices.Equal(ran, want) || p.form != "skip" || p.prof == nil || p.profCv.covered != 3 || p.profCv.total != 4 {
 		t.Errorf("runs %q, form %q, profile %+v %+v", ran, p.form, p.prof, p.profCv)
+	}
+	if p.branch == nil || p.branch.cmd != fcrBranchCmdV {
+		t.Errorf("the TestFleetBranch row %+v is not the -v run", p.branch)
 	}
 	if err := fcrHashes(p); err != nil {
 		t.Errorf("the completed record's files: %v", err)
+	}
+
+	f = fcrFakeSuite(t, fcrRunOut{})
+	f.s.git, f.s.head = &pcrSuite{root: root}, head
+	f.s.body = "## " + fcrBlockT + "\n\n" + fcrCheckTable + " (x):\n\n| # | Head | Host | Command | Exit | Result | Output |\n|---|---|---|---|---|---|---|\n" +
+		"| 1 | `" + fcrShort(head) + "` | WSL | `" + fcrCoverCmd + "` | 0 | ok | x |\n\nafter\n"
+	f.desc = f.s.body
+	outs[fcrBranchCmdV] = fcrRunOut{out: "--- FAIL: TestFleetBranchX (0.01s)\n    x_test.go:1: boom\nFAIL\n", exit: 1}
+	ran = nil
+	f.s.ex.winRun = func(cmd string) (fcrRunOut, error) {
+		ran = append(ran, cmd)
+		return outs[cmd], nil
+	}
+	if _, err := f.s.windowsRecord(); err == nil || !strings.Contains(err.Error(), "plan gap") || !slices.Equal(ran, []string{fcrCoverCmd, fcrBranchCmdV}) {
+		t.Errorf("a failed TestFleetBranch run after case F: runs %q, %v; want a plan gap before (i) and (ii)", ran, err)
 	}
 }
 
