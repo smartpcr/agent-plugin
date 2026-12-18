@@ -339,11 +339,33 @@ func (st *fcrOwnState) rebuild() error {
 }
 
 func (st *fcrOwnState) branchOK() error {
+	if st.proof == nil || st.proof.branch == nil {
+		return fmt.Errorf("no recorded Windows TestFleetBranch run read")
+	}
 	r := st.proof.branch
-	if r.exit != 0 || !strings.Contains(r.result, "no `--- FAIL`") {
+	if r.exit != 0 {
 		return fmt.Errorf("the recorded TestFleetBranch run (row %d on %s) exited %d: %s", r.n, r.head, r.exit, r.result)
 	}
-	fmt.Printf("    | row %d on %s: %s exited 0, %s\n", r.n, r.head, r.cmd, r.result)
+	// A row with published output is judged by that hash-checked output;
+	// only the recorded pre-P-120 row, which publishes none, falls back to
+	// its Result cell.
+	if r.pub == nil {
+		if !strings.Contains(r.result, "no `--- FAIL`") {
+			return fmt.Errorf("the recorded TestFleetBranch run (row %d on %s) names no published output and its result does not say no --- FAIL: %s", r.n, r.head, r.result)
+		}
+		fmt.Printf("    | row %d on %s: %s exited 0, %s (no published output; read from its Result cell)\n", r.n, r.head, r.cmd, r.result)
+		return nil
+	}
+	if err := fcrHeaderMatches(r); err != nil {
+		return fmt.Errorf("the recorded TestFleetBranch run (row %d on %s): %v", r.n, r.head, err)
+	}
+	if fails := pcrFailLines(r.pub.text); len(fails) > 0 {
+		return fmt.Errorf("the recorded TestFleetBranch run (row %d on %s) exited 0 but %s has --- FAIL lines %q", r.n, r.head, r.pub.title(), fails)
+	}
+	if !fcrOKRe.MatchString(r.pub.text) {
+		return fmt.Errorf("the recorded TestFleetBranch run (row %d on %s): %s has no %q ok line", r.n, r.head, r.pub.title(), fcrPkg)
+	}
+	fmt.Printf("    | row %d on %s: %s exited 0; %s names the same run, has an ok line and no --- FAIL line\n", r.n, r.head, r.cmd, r.pub.title())
 	return nil
 }
 
