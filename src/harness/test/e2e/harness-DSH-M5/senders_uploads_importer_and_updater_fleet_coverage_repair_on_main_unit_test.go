@@ -472,7 +472,7 @@ func TestFleetRepairCompletesAFreshCaseFCheck(t *testing.T) {
 	prof := "mode: set\na.go:1.1,2.2 3 1\na.go:3.1,4.2 1 0\n"
 	ok := "ok  \t" + fcrPkg + "\t9.1s\n"
 	outs := map[string]fcrRunOut{
-		fcrCoverCmd:  {out: fcrCaseFOut, exit: 1, profile: prof},
+		fcrCoverCmd:   {out: fcrCaseFOut, exit: 1, profile: prof},
 		fcrBranchCmdV: {out: "=== RUN   TestFleetBranchX\n--- PASS: TestFleetBranchX (0.01s)\nPASS\n" + ok},
 		fcrSkipCmd:    {out: ok, profile: prof},
 		fcrAloneCmd:   {out: ok},
@@ -554,5 +554,17 @@ func TestFleetRepairWindowsRowCannotBorrowAWSLPass(t *testing.T) {
 	r := &fcrCheckRow{head: head, host: "Windows", cmd: fcrBranchCmd, pub: &fcrPub{head: head, host: "WSL Ubuntu-24.04", cmd: fcrBranchCmd}}
 	if err := fcrHeaderMatches(r); err == nil {
 		t.Error("a Windows check-of-T row read a WSL block")
+	}
+}
+
+func TestFleetRepairWSLRunNeedsPythonBeforeCheckout(t *testing.T) {
+	defer func(o *testing.T) { fcrOuterT = o }(fcrOuterT)
+	fcrOuterT = nil
+	t.Setenv(fcrPythonEnv, " ")
+	// s.git is nil, so reaching the checkout would panic: the preflight must
+	// fail first, before a bounded run is spent.
+	_, err := (&fcrSuite{}).liveCCRun("WSL")
+	if err == nil || !strings.Contains(err.Error(), "preflight: python-runtime") || !strings.Contains(err.Error(), fcrPythonEnv) {
+		t.Fatalf("WSL run without %s: error %v, want a python-runtime preflight naming it", fcrPythonEnv, err)
 	}
 }

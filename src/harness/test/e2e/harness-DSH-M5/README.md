@@ -196,7 +196,9 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
     runs `changed-coverage` once more on H and appends it the same way, to the description as read
     again after the previous host's publication. The run starts only when the
     deadline leaves 120 minutes (`-timeout 240m`). In WSL it gets the full history and `origin/main`,
-    and `DSH_PYTHON` comes from `DSH_M5_FCR_PYTHON`.
+    and `DSH_PYTHON` comes from `DSH_M5_FCR_PYTHON`, which a WSL run requires: when it is unset the
+    run fails its preflight before the checkout, and `<py> -m pip --version` must pass in the
+    checkout before the run starts, so a missing pip never spends one of the host's three runs.
   - The e2e agent's four WSL runs on H (P-120 (2)) are the coverage and `-race` `TestFleetBranch`
     runs, and the coverage runs on a fresh checkout and on its scratch copy without
     `fleet_branches_test.go`. They ran once with `DSH_M5_FCR_LIVE=1 -timeout 60m` and are sealed, with

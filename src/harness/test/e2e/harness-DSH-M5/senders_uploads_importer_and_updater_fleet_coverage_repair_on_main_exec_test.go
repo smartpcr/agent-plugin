@@ -423,17 +423,29 @@ func (s *fcrSuite) liveCCRun(host string) (fcrRunOut, error) {
 	var err error
 	if host == "Windows" {
 		h, err = s.git.windowsCheckout("fcr-cc")
-	} else if h, err = s.git.wslCheckout(); err == nil {
-		// changed-coverage lists against origin/main's merge base, so the
-		// WSL checkout gets the full history and origin/main.
-		var src string
-		if src, err = pcrOut(s.git.root, "wsl.exe", "-d", pcrWSLDistro(), "-e", "wslpath", "-a", filepath.ToSlash(s.git.common)); err == nil {
-			_, err = h.output("", "git", "fetch", "-q", "--unshallow", strings.TrimSpace(src), "+refs/remotes/origin/main:refs/remotes/origin/main")
+	} else {
+		// Without DSH_PYTHON, internal/release/pywheel's preflight finds no
+		// pip in the distro's python3 and the run is inconclusive, spending
+		// one of the host's three bounded runs (P-120 (3)).
+		py := strings.TrimSpace(os.Getenv(fcrPythonEnv))
+		if py == "" {
+			return fcrRunOut{}, fmt.Errorf("fail (preflight: python-runtime): %s: %s is not set; set it to a CPython 3.10+ with pip inside WSL (P-118 (3)) before a changed-coverage run", host, fcrPythonEnv)
 		}
-		if err != nil {
-			h.remove()
-		}
-		if py := os.Getenv(fcrPythonEnv); py != "" {
+		if h, err = s.git.wslCheckout(); err == nil {
+			// changed-coverage lists against origin/main's merge base, so the
+			// WSL checkout gets the full history and origin/main.
+			var src string
+			if src, err = pcrOut(s.git.root, "wsl.exe", "-d", pcrWSLDistro(), "-e", "wslpath", "-a", filepath.ToSlash(s.git.common)); err == nil {
+				_, err = h.output("", "git", "fetch", "-q", "--unshallow", strings.TrimSpace(src), "+refs/remotes/origin/main:refs/remotes/origin/main")
+			}
+			if err == nil {
+				if _, perr := h.output("", py, "-m", "pip", "--version"); perr != nil {
+					err = fmt.Errorf("fail (preflight: python-runtime): %s=%s has no pip in the WSL checkout: %v", fcrPythonEnv, py, perr)
+				}
+			}
+			if err != nil {
+				h.remove()
+			}
 			env = append(env, "DSH_PYTHON="+py)
 		}
 	}
