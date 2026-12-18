@@ -176,6 +176,7 @@ func (s *fcrSuite) wslRun(label, cmd string, h *pcrHost) (fcrWSLRun, error) {
 	ctx, cancel := fcrCtx()
 	defer cancel()
 	started := time.Now()
+	var cleanupErr error
 	if strings.Contains(cmd, "-coverprofile=<file>") {
 		tmp, err := h.tempDir()
 		if err != nil {
@@ -191,19 +192,38 @@ func (s *fcrSuite) wslRun(label, cmd string, h *pcrHost) (fcrWSLRun, error) {
 		// The profile is counted while it is still on the host's temporary
 		// file system, and removed only after counting (service:tempfs).
 		r.run.cmd = cmd
-		r.count()
-		if err := h.removeAll(tmp); err != nil {
-			return r, fmt.Errorf("%s: remove %s: %v", h.name, tmp, err)
+		if ctx.Err() == nil {
+			r.count()
 		}
-		fmt.Printf("    | [%s] profile counted, then %s removed\n", h.name, tmp)
+		if err := h.removeAll(tmp); err != nil {
+			// Reported after sealing, so a completed run is not lost.
+			cleanupErr = fmt.Errorf("%s: remove %s: %v", h.name, tmp, err)
+		} else {
+			fmt.Printf("    | [%s] profile counted, then %s removed\n", h.name, tmp)
+		}
 	} else {
 		r.run = h.goCmd(ctx, cmd, "-C", "src/harness", "test", "-tags=", "-count=3", "-race", "-run", "^TestFleetBranch", "./internal/connect/mcp/fleet")
 	}
 	r.run.cmd = cmd
+	// A run stopped by the suite's deadline is not an outcome of H: sealing
+	// it would fail every later replay, so it is not recorded.
+	if ctx.Err() != nil {
+		err := fmt.Errorf("WSL: %s was stopped at the suite's deadline after %s; not recorded", label, r.run.took.Round(time.Second))
+		if cleanupErr != nil {
+			err = fmt.Errorf("%v; %v", err, cleanupErr)
+		}
+		return r, err
+	}
 	if err := s.writeRecord(&r, "WSL "+pcrWSLDistro(), gov, started); err != nil {
+		if cleanupErr != nil {
+			return r, fmt.Errorf("seal %s: %v; %v", label, err, cleanupErr)
+		}
 		return r, fmt.Errorf("seal %s: %v", label, err)
 	}
 	fmt.Printf("    | %s: sealed in %s\n", label, filepath.ToSlash(r.record))
+	if cleanupErr != nil {
+		return r, cleanupErr
+	}
 	return r, nil
 }
 
