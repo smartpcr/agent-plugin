@@ -169,6 +169,41 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   read the same way, row by row with its exit codes and the other packages' outputs. A run with
   `DSH_M5_PCR_RECORD=1 -timeout 240m` writes those records. Each scenario passes only when its trace
   names every feature step in order, each `-> done.`.
+- `senders_uploads_importer_and_updater_fleet_coverage_repair_on_main.feature` and its `_test.go`
+  (Stage 3.19, P-119 (3), P-120), with its `_blocks`, `_record`, `_exec`, `_wsl` and `_unit` step
+  files, find the stage PR by branch and fetch its head H. They read the PR description with
+  `gh pr view` and its evidence comments with `gh api`, and rebuild every *Fleet run output (P-120)*
+  and *Fleet qualifying profile (P-120)* block from its parts. Each rebuilt file's sha256 must equal
+  the one its block names. The Windows check of T and both hosts' `changed-coverage` settlements are
+  read from the *Fleet repair on main (P-119)* block, and a recorded run is never repeated. Each
+  recorded head must be H or a head H stands on (P-120 (2): `go.mod`/`go.sum` unchanged, and no
+  changed path in H's fleet run directories, listed with `go list` in a temporary worktree).
+  - A partial Windows record (a case-F coverage run without (i) and (ii)) runs only (i) and (ii),
+    once each, on H. With no Windows record for H or a head it stands on, the Windows check of T runs
+    once on H: the coverage command, the `TestFleetBranch` run, and (i) and (ii) if the coverage run
+    is case F. Each run's output and any qualifying profile are published as evidence comments
+    (`gh pr comment`) and its row is added to the block (`gh pr edit`). The record is read again
+    after each run, so a fresh case-F check ends complete after its four runs. The profile is removed
+    only after counting and publication. A run whose publication fails is kept, output and profile,
+    in its temporary directory (named in the error) to publish by hand without another run.
+  - `changed-coverage` runs are grouped by head and host, at most three per head on each host. Every
+    head is checked first: one with a fourth run, misnumbered runs, a run after its pass, a plan
+    gap, or three runs that do not settle it (no case F, or case F without a qualifying Windows
+    profile) fails the host whatever another head holds. Each row's published output must name the
+    row's host (the first word of its `Host` field), so a Windows row cannot read a WSL output. A host is then settled by any head with H's
+    measurement inputs; `covered (P-120 (3))` needs that head's
+    complete qualifying Windows proof. A host that is not settled, with fewer than three runs on H,
+    runs `changed-coverage` once more on H and appends it the same way, to the description as read
+    again after the previous host's publication. The run starts only when the
+    deadline leaves 120 minutes (`-timeout 240m`). In WSL it gets the full history and `origin/main`,
+    and `DSH_PYTHON` comes from `DSH_M5_FCR_PYTHON`.
+  - The e2e agent's four WSL runs on H (P-120 (2)) are the coverage and `-race` `TestFleetBranch`
+    runs, and the coverage runs on a fresh checkout and on its scratch copy without
+    `fleet_branches_test.go`. They ran once with `DSH_M5_FCR_LIVE=1 -timeout 60m` and are sealed, with
+    their profiles, in `testdata/fcr/`; each profile is counted before its temporary directory is
+    removed. Every later run replays them and never runs them again on that head. A missing record
+    fails with that advice.
+  - Each scenario passes only when its trace names every feature step in order, each `-> done.`.
 - `testdata/` holds the suites' fixtures.
 
 Each later stage adds its `<feature>.feature` and `<feature>_test.go` pair here. No other file declares a
