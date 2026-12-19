@@ -237,17 +237,12 @@ func para(env ui.Req, text string) ui.SafeHTML {
 // translation and retry then translate, in order, each settled paragraph not
 // yet saved, in a session live here or one nobody holds (U-K2-13). It stops at
 // the first failure and returns it; nothing else is tried. It sends nothing
-// when no provider is chosen.
+// when no provider is chosen. A block that is not there is ErrNoBlock, and
+// the preference is left as it was.
 func (v *View) Change(ctx context.Context, env ui.Req, who access.Principal, sid session.ID, seq event.Seq, block int, action string) error {
 	show := ShowTranslation
 	if action == ShowOriginal {
 		show = ShowOriginal
-	}
-	if err := v.Pref.Set(ctx, who, show); err != nil {
-		return err
-	}
-	if show == ShowOriginal || v.Config.Provider == "" {
-		return nil
 	}
 	rs, done, err := v.read(ctx, sid)
 	if err != nil {
@@ -257,6 +252,12 @@ func (v *View) Change(ctx context.Context, env ui.Req, who access.Principal, sid
 	done()
 	if err != nil {
 		return err
+	}
+	if err := v.Pref.Set(ctx, who, show); err != nil {
+		return err
+	}
+	if show == ShowOriginal || v.Config.Provider == "" {
+		return nil
 	}
 	sp, err := v.spec(env)
 	if err != nil {

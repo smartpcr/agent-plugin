@@ -472,6 +472,15 @@ func TestRoutes(t *testing.T) {
 	if rec := serve(http.MethodPost, "1", "translation"); rec.Code != http.StatusNotFound || r.f.sends.Load() != 2 {
 		t.Fatalf("POST to no block: %d %s, sends %d", rec.Code, rec.Body, r.f.sends.Load())
 	}
+	if b := r.draw(t, owner, nil); b.Show != view.ShowTranslation {
+		t.Fatalf("after POST translation the owner sees %q", b.Show)
+	}
+	if rec := serve(http.MethodPost, "1", "original"); rec.Code != http.StatusNotFound {
+		t.Fatalf("POST original to no block: %d %s", rec.Code, rec.Body)
+	}
+	if b := r.draw(t, owner, nil); b.Show != view.ShowTranslation {
+		t.Fatalf("a refused POST changed the preference: owner sees %q", b.Show)
+	}
 	if rec := do(http.MethodPost, path+"0/translation", url.Values{"action": {"translation"}}); rec.Code == http.StatusOK || r.f.sends.Load() != 2 {
 		t.Fatalf("POST without the form token: %d %s, sends %d", rec.Code, rec.Body, r.f.sends.Load())
 	}
@@ -503,9 +512,14 @@ func TestConfigValidate(t *testing.T) {
 
 // TestNoBlockThere: a negative or out-of-range block, a seq past the durable
 // end and an unknown session are ErrNoBlock from Draw, Render and Change, which
-// then send nothing; so is a contribution scope that names no block.
+// then send nothing and leave the viewer's preference as it was, with or
+// without a provider; so is a contribution scope that names no block.
 func TestNoBlockThere(t *testing.T) {
 	r := setup(t, "fake", &fake{})
+	none := &view.View{Config: view.Config{TargetLanguage: "zh"}, Service: r.v.Service, Sessions: r.v.Sessions, Pref: r.v.Pref}
+	if err := r.v.Change(bg, en, owner, r.h.ID(), r.seq, 0, view.ShowOriginal); err != nil {
+		t.Fatal(err)
+	}
 	for _, c := range []struct {
 		name  string
 		sid   session.ID
@@ -525,6 +539,12 @@ func TestNoBlockThere(t *testing.T) {
 		}
 		if err := r.v.Change(bg, en, owner, c.sid, c.seq, c.block, view.ShowTranslation); !errors.Is(err, view.ErrNoBlock) {
 			t.Errorf("%s: Change = %v", c.name, err)
+		}
+		if err := none.Change(bg, en, owner, c.sid, c.seq, c.block, view.ShowTranslation); !errors.Is(err, view.ErrNoBlock) {
+			t.Errorf("%s: Change with no provider = %v", c.name, err)
+		}
+		if got := r.v.Pref.Get(bg, owner); got != view.ShowOriginal {
+			t.Errorf("%s: a refused change set the preference to %q", c.name, got)
 		}
 	}
 	if r.f.sends.Load() != 0 {
