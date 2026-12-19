@@ -1,0 +1,9 @@
+lanerun: build b5aa353fd52bc4849e21bc50669d38490f63b7bd
+lanerun: lock C:\ProgramData\dsh-lanes\lanes.lock
+lanerun: queue C:\ProgramData\dsh-lanes\queue head none
+lanerun: queue state released 1 2026-12-17T01:04:45.288Z lane lock free
+lanerun: acquired after 0.7 s
+lanerun: command C:\Program Files\PowerShell\7\pwsh.exe -NoProfile -File E:\work\lanes\s39-7dbd9eb-win\tools\harness-gate\lanes\win.ps1
+lanerun: hold 4h0m0s
+lanerun: set-up error: start: exec: "C:\\Program": executable file not found in %PATH%
+sha256: 421bd7427886f0e753a826a64d655c75fd3d42e587032867f670425c1044dd9b
