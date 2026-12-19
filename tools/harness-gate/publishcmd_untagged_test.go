@@ -50,8 +50,11 @@ func TestPublishUntaggedRefusesTestKey(t *testing.T) {
 	if calls != 0 {
 		t.Errorf("the update-metadata step was called %d times", calls)
 	}
-	filepath.WalkDir(release, func(p string, d fs.DirEntry, err error) error {
-		if err == nil && p != release {
+	if err := filepath.WalkDir(release, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if p != release {
 			if slices.Contains(publish.UpdateMetadataFiles, d.Name()) {
 				t.Errorf("wrote update metadata %s", p)
 			} else {
@@ -59,5 +62,7 @@ func TestPublishUntaggedRefusesTestKey(t *testing.T) {
 			}
 		}
 		return nil
-	})
+	}); err != nil {
+		t.Fatalf("inspect release directory %s: %v", release, err)
+	}
 }
