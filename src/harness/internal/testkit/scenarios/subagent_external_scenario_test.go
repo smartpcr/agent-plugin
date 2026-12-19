@@ -5,6 +5,7 @@ package scenarios
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io/fs"
 	"os"
@@ -471,9 +472,64 @@ func TestTaskRunsInSdkChildAndACPAgent(t *testing.T) {
 			}
 			g.decide(t, g.tabB, ask, "allowed-once")
 			g.lands(t, path)
+			// The asking agent is the very child the root started for this
+			// task: the root's ledger names that child with provider acp, the
+			// root as creator and depth 1, and its run settles completed. The
+			// SDK sibling of the first host, or any other agent, fails here.
+			child, _, _ := strings.Cut(ask.Agent, "#")
+			st, se := xcRigRun(t, g, child)
+			if st.Provider != "acp" || st.Creator != g.session || st.Depth != 1 {
+				t.Errorf("the asking child %s is run %s with provider %q, creator %q, depth %d; want acp, the root %s, depth 1",
+					child, st.Run, st.Provider, st.Creator, st.Depth, g.session)
+			}
+			if se.Stop != "completed" {
+				t.Errorf("the ACP run %s of child %s settled %q (%q); want completed", st.Run, child, se.Stop, se.Diagnostic)
+			}
+			t.Logf("evidence: DH-E-SUBAGENT-4 ACP run %s child %s provider %s creator %s settled %s", st.Run, child, st.Provider, st.Creator, se.Stop)
 			g.finish(t)
 		})
 	})
+}
+
+// xcRigRun waits until the log of g's root, read from the home's database,
+// holds the subagent/started record whose child is child and that run's
+// subagent/settled record, and returns both. A child the root never started,
+// or a run that does not settle within the rig's bound, fails the scenario.
+func xcRigRun(t *testing.T, g *grantRig, child string) (subStarted, xcSettled) {
+	t.Helper()
+	var st subStarted
+	var se xcSettled
+	var children []string
+	if !pollUntil(g.bound, 2*time.Second, func() bool {
+		recs, _ := storeLog(t, g.home, g.session)
+		children, st = children[:0], subStarted{}
+		for _, rec := range recs {
+			switch rec.Type {
+			case "subagent/started":
+				var s subStarted
+				if err := json.Unmarshal([]byte(rec.Payload), &s); err != nil {
+					t.Fatalf("decoding subagent/started at seq %d: %v", rec.Seq, err)
+				}
+				children = append(children, s.Child)
+				if s.Child == child {
+					st = s
+				}
+			case "subagent/settled":
+				var s xcSettled
+				if err := json.Unmarshal([]byte(rec.Payload), &s); err != nil {
+					t.Fatalf("decoding subagent/settled at seq %d: %v", rec.Seq, err)
+				}
+				if st.Run != "" && s.Run == st.Run {
+					se = s
+					return true
+				}
+			}
+		}
+		return false
+	}) {
+		t.Fatalf("root %s: no settled run of child %q within %s (started children %v, matching run %q)", g.session, child, g.bound, children, st.Run)
+	}
+	return st, se
 }
 
 // TestClaudeCodeAndCodexThroughOneTool is the DH-E-SUBAGENT-5 scenario

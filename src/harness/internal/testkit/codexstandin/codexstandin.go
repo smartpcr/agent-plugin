@@ -41,6 +41,11 @@ const (
 // a run's result.
 const StrayAnswer = "stray answer"
 
+// BreakWait bounds the wait for Script.BreakAfter: past it the unknown
+// request is sent anyway, so a question never delivered fails its test
+// rather than hanging it.
+const BreakWait = 30 * time.Second
+
 // Usage is the token usage the turn reports.
 type Usage struct {
 	Input  int `json:"input"`
@@ -87,6 +92,10 @@ type Script struct {
 	// JSON; "ask" sends an unknown request while its approval request (of
 	// Command) waits.
 	Break string `json:"break,omitempty"`
+	// BreakAfter, with Break "ask", is a file the stand-in waits for (until
+	// its input ends, or BreakWait passes) before it sends the unknown
+	// request, so a test can hold the break until it saw the question.
+	BreakAfter string `json:"breakAfter,omitempty"`
 	// Record is the file the run's Record is written to; "" records nothing.
 	Record string `json:"record,omitempty"`
 }

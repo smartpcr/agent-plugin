@@ -3,6 +3,7 @@ package subagent_test
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -398,26 +399,39 @@ func TestCodexChildStartFailsBeforeReady(t *testing.T) {
 	}
 }
 
-// silentPerson is asked and never answers.
-type silentPerson struct{ seen chan human.Item }
+// silentPerson is asked and never answers; with delivered set, each question
+// it is given also creates that file.
+type silentPerson struct {
+	seen      chan human.Item
+	delivered string
+}
 
-func (p *silentPerson) Deliver(_ context.Context, it human.Item) error { p.seen <- it; return nil }
-func (p *silentPerson) Withdraw(human.ID, human.Reason)                {}
+func (p *silentPerson) Deliver(_ context.Context, it human.Item) error {
+	p.seen <- it
+	if p.delivered != "" {
+		return os.WriteFile(p.delivered, nil, 0o600)
+	}
+	return nil
+}
+func (p *silentPerson) Withdraw(human.ID, human.Reason) {}
 
 // A protocol failure while the person is still asked (an unknown server
 // request) cancels the question: the run settles StopError at once, not
 // when the person answers or the time limit passes, and the stand-in's
-// command is declined and never run.
+// command is declined and never run. The stand-in sends the unknown request
+// only once the person holds the question (BreakAfter), as the client
+// dispatches the two requests concurrently.
 func TestCodexProtocolFailureCancelsTheQuestion(t *testing.T) {
 	e := newEnv(t)
 	hr := human.New()
 	e.with(subagent.Config{}, subagent.WithInteractions(hr))
 	lead := e.rootAgent("lead")
-	p := &silentPerson{seen: make(chan human.Item, 2)}
+	delivered := filepath.Join(t.TempDir(), "delivered")
+	p := &silentPerson{seen: make(chan human.Item, 2), delivered: delivered}
 	must(hr.RegisterAnswerer(e.root, "ui", p))
 	must(hr.Bind(e.root, lead, human.Binding{Channel: "ui"}))
 	_, c := e.component("C")
-	s := codexstandin.Script{Command: "make clean", Break: "ask"}
+	s := codexstandin.Script{Command: "make clean", Break: "ask", BreakAfter: delivered}
 	spec := e.childOf("x", lead)
 	spec.Model, spec.Runner = nil, codexRunner(t, &s, codex.ModeAsk)
 	res := settled(t, must(e.rt.Start(c, spec)))

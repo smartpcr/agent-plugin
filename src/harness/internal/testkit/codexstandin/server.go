@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
 // server is one app-server session: one thread, one turn.
@@ -105,6 +106,10 @@ func (s *server) turn() {
 		ch := s.request("approval-1", "item/commandExecution/requestApproval", obj{
 			"threadId": Thread, "turnId": Turn, "itemId": "cmd-1", "command": s.s.Command, "cwd": s.rec.Cwd, "reason": "the task runs it"})
 		if s.s.Break == "ask" {
+			if !s.until(s.s.BreakAfter) {
+				s.complete("interrupted")
+				return
+			}
 			s.send(obj{"id": "unknown-1", "method": "item/future/request", "params": obj{"threadId": Thread, "turnId": Turn}})
 		}
 		res, ok := s.await(ch)
@@ -172,6 +177,27 @@ func (s *server) request(id, method string, params obj) chan json.RawMessage {
 	s.mu.Unlock()
 	s.send(obj{"id": id, "method": method, "params": params})
 	return ch
+}
+
+// until waits for the file path to exist ("" exists at once) for at most
+// BreakWait; false is the turn interrupted or the client gone first.
+func (s *server) until(path string) bool {
+	if path == "" {
+		return true
+	}
+	limit := time.After(BreakWait)
+	for {
+		if _, err := os.Stat(path); err == nil {
+			return true
+		}
+		select {
+		case <-s.interrupt:
+			return false
+		case <-limit:
+			return true
+		case <-time.After(5 * time.Millisecond):
+		}
+	}
 }
 
 // await is the answer on ch, or false once the turn is interrupted or the
