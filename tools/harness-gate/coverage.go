@@ -75,7 +75,6 @@ var CoverageDebt = map[string]int{
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/browser":                          60,
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/claudestandin":                    84,
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/corpus/cmd/gentree":               84,
-	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/fakesoffice/cmd/soffice":          44,
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/fakessh/cmd/ssh":                  30,
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/layercheck":                       77,
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/logonlyrole":                      60,

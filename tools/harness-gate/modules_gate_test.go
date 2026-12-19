@@ -183,6 +183,7 @@ func TestModulesGateNamesRM4(t *testing.T) {
 // no reason comment fails the modules gate, naming the file and line (M1-G-TOOL-2;
 // DH-T-TOOLCHAIN-11).
 func TestModulesGateNamesUnreasonedPin(t *testing.T) {
+	requireSelfGate(t)
 	root := t.TempDir()
 	mod := "module example.com/unreasoned\n\ngo 1.27.5\n\nrequire golang.org/x/mod v0.43.0\n"
 	writeFiles(t, root, map[string]string{
@@ -223,6 +224,7 @@ func selfRoot(t *testing.T, test string) *Config {
 // pass, never runs TestRepositoryPassesEveryGate (it would recurse), and fails naming
 // a gate test that fails (M1-G-TOOL-3; DH-T-TOOLCHAIN-9).
 func TestSelfGateRunsTheGateTests(t *testing.T) {
+	requireSelfGate(t)
 	const head = "package s\n\nimport \"testing\"\n\nfunc TestRepositoryPassesEveryGate(t *testing.T) { t.Fatal(\"recursed\") }\n\nfunc TestRule(t *testing.T) {}\n"
 	cfg := selfRoot(t, head)
 	var out bytes.Buffer
@@ -257,6 +259,7 @@ func TestSelfGateFailsWithoutModule(t *testing.T) {
 // (M1-G-TOOL-5; DH-T-TOOLCHAIN-11). govulncheck is only built: its -version reads
 // the vulnerability database over the network.
 func TestToolPinsResolveOffline(t *testing.T) {
+	requireSelfGate(t)
 	cfg := newTestConfig(t, filepath.Join("..", ".."))
 	env := cfg.env("GOPROXY=off", "GOFLAGS=-mod=readonly")
 	out, err := cfg.command(context.Background(), ".", env, cfg.Go, "tool", "staticcheck", "-version")

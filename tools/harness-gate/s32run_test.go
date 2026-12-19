@@ -213,6 +213,7 @@ func TestS32RunnerSecretScanFailsALeakedKey(t *testing.T) {
 // completion, the Copilot CLI having no status command) and runs the copilot-cli
 // leg alone; a claude-code run checks claude-session and runs only its leg.
 func TestS32ScenariosRunTheSelectedRoute(t *testing.T) {
+	requireSelfGate(t)
 	if testing.Short() {
 		t.Skip("runs go test on a scratch module")
 	}

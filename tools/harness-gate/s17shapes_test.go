@@ -609,6 +609,7 @@ func (c shapeCheck) findings(entries []inputs.Entry) []string {
 // layerInput, a template naming a command the dsh CLI lacks, a name read by two
 // kinds and a name no reader derives.
 func TestS17InputsValueShapes(t *testing.T) {
+	requireSelfGate(t)
 	root := mustAbs(t, filepath.Join("..", ".."))
 	f, err := inputs.Load(filepath.Join(root, filepath.FromSlash(s17InputsFile)))
 	if err != nil {

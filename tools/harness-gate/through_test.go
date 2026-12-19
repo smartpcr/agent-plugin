@@ -85,6 +85,7 @@ func TestThroughRefusedWithEvidence(t *testing.T) {
 // A module that passes gofmt and vet but fails staticcheck (gate 3) passes
 // --through vet, starts no later gate and says it was not a full pass.
 func TestThroughVetStopsBeforeStaticcheck(t *testing.T) {
+	requireSelfGate(t)
 	out, code := runGateArgs(t, "--root", scratch(t, "staticcheck-seeded"), "--through", "vet")
 	if code != 0 {
 		t.Fatalf("exit = %d, want 0\n%s", code, out)
