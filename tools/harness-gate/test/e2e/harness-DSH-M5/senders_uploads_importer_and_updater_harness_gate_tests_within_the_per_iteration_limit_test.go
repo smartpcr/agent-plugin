@@ -1540,6 +1540,18 @@ func (w *gtplWorld) noAcceptedBlock() error {
 // failures (P-45) block; prose that only mentions the block does not match.
 var gtplAcceptedHeading = regexp.MustCompile(`^\s*(#+\s*|\*\*)Accepted failures`)
 
+// gtplBlockLine is the index of the body line that opens the block gtplBlock
+// finds for title: a "### " heading or an evidence comment pointer whose title
+// starts with title; -1 when the body has neither.
+func gtplBlockLine(lines []string, title string) int {
+	return slices.IndexFunc(lines, func(l string) bool {
+		if m := gtplPointerRE.FindStringSubmatch(strings.TrimSpace(l)); m != nil {
+			return strings.HasPrefix(m[2], title)
+		}
+		return strings.HasPrefix(l, "### "+title)
+	})
+}
+
 func (w *gtplWorld) lanesEndBlock() error {
 	p, err := gtplReady()
 	if err != nil {
@@ -1549,7 +1561,7 @@ func (w *gtplWorld) lanesEndBlock() error {
 	sup := slices.IndexFunc(lines, func(l string) bool {
 		return gtplPointerRE.MatchString(l) && strings.HasSuffix(l, ": ### Superseded runs (P-92)")
 	})
-	le := slices.Index(lines, "### Lanes end (P-122)")
+	le := gtplBlockLine(lines, "Lanes end (P-122)")
 	if sup < 0 || le < sup {
 		return fmt.Errorf("the Lanes end (P-122) block (line %d) does not follow the Superseded runs block (line %d)", le, sup)
 	}
@@ -2694,6 +2706,25 @@ func TestE2E_senders_uploads_importer_and_updater_harness_gate_tests_within_the_
 	}
 	if err := gtplCheckTrace(want); err != nil {
 		t.Fatalf("step trace: %v", err)
+	}
+}
+
+// The Lanes end order check finds the block as a body heading or as a pointer
+// to an evidence comment, like gtplBlock does.
+func TestGtplBlockLineFindsHeadingOrPointer(t *testing.T) {
+	sup := "Evidence comment 101: ### Superseded runs (P-92)"
+	for name, c := range map[string]struct {
+		lines []string
+		want  int
+	}{
+		"body heading":          {[]string{sup, "", "### Lanes end (P-122)"}, 2},
+		"evidence comment":      {[]string{sup, "Evidence comment 102: ### Lanes end (P-122)"}, 1},
+		"pointer with a suffix": {[]string{sup, "Evidence comment 102: ### Lanes end (P-122) - Stage 3.9"}, 1},
+		"neither":               {[]string{sup, "**Lanes end (P-122).**", "Evidence comment 102: ### Earlier records (P-92)"}, -1},
+	} {
+		if got := gtplBlockLine(c.lines, "Lanes end (P-122)"); got != c.want {
+			t.Errorf("%s: line %d, want %d", name, got, c.want)
+		}
 	}
 }
 
