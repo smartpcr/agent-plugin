@@ -19,9 +19,9 @@ Evidence record of [impl.md DH-S-49](../../../harness/impl.md#dh-s-49), a build 
 | 49.9 | DH-D-CONTEXT-11 |  |  |
 | 49.10 | DH-D-CONTEXT-12 |  | Branch commit (Stage 2.2, unmerged): 945a611c (forge iter 2). `sessionref.BodyMatches` feeding `@` completions below title matches; DH-T-CONTEXT-26. Forge iter 11: it follows the search's pages, so sessions the caller skips never hide a later eligible match (`TestBodyMatchesFollowPagesPastSkippedSessions`) |
 | 49.11 | DH-D-CONNECT-10 |  |  |
-| 49.12 | DH-D-CONNECT-11 |  |  |
-| 49.13 | DH-D-MEDIA-7 |  |  |
-| 49.14 | DH-D-SDK-11 |  |  |
+| 49.12 | DH-D-CONNECT-11 |  | Two-lane proof of the integrated code: Stage 3.13's lane records of its E, which holds `b3b6c71c` (P-128 (4), option A); Stage 2.7's PR names attempt 1 on G. |
+| 49.13 | DH-D-MEDIA-7 |  | Two-lane proof of the integrated code: Stage 3.13's lane records of its E, which holds `b3b6c71c` (P-128 (4), option A); Stage 2.7's PR names attempt 1 on G. |
+| 49.14 | DH-D-SDK-11 |  | Two-lane proof of the integrated code: Stage 3.13's lane records of its E, which holds `b3b6c71c` (P-128 (4), option A); Stage 2.7's PR names attempt 1 on G. |
 | 49.15 | DH-D-EXT-9 |  |  |
 
 ## Scenarios
