@@ -127,9 +127,20 @@ func conditionalUpdateKey(value string) error {
 	return nil
 }
 
+// bulkSecrets matches the forms that hand a step or job every secret, DSH_UPDATE_KEY
+// included, without naming it: toJSON(secrets), secrets: inherit on a reusable-workflow
+// job, and a dynamic secrets[...] lookup. Expressions are case-insensitive in Actions.
+var bulkSecrets = regexp.MustCompile(`(?i)\btojson\s*\(\s*secrets\s*\)|\bsecrets\s*:\s*inherit\b|\bsecrets\s*\[`)
+
+// bulkSecretsAccess is the bulk-secrets form a workflow line holds, or "" when none.
+func bulkSecretsAccess(text string) string {
+	return bulkSecrets.FindString(text)
+}
+
 // TestReleaseWorkflowScopesUpdateKey is P-16 item (3): in release.yml DSH_UPDATE_KEY is
 // set only in the env of the "Publish dsh" step, only when update_metadata is "true",
-// apart from DSH_SIGN_PFX, and no script echoes it or writes it to a step output or env.
+// apart from DSH_SIGN_PFX, and no script echoes it or writes it to a step output or env;
+// no line reaches it unnamed through toJSON(secrets), secrets: inherit or secrets[...].
 func TestReleaseWorkflowScopesUpdateKey(t *testing.T) {
 	for _, c := range []struct {
 		name, value string
@@ -154,11 +165,36 @@ func TestReleaseWorkflowScopesUpdateKey(t *testing.T) {
 			}
 		})
 	}
+	for _, c := range []struct {
+		name, text string
+		bulk       bool
+	}{
+		{"tojson-secrets-env", "ALL: ${{ toJSON(secrets) }}", true},
+		{"tojson-secrets-script", `echo '${{ tojson( secrets ) }}' > all.json`, true},
+		{"secrets-inherit", "secrets: inherit", true},
+		{"secrets-inherit-spaced", "secrets :  INHERIT", true},
+		{"dynamic-lookup", "KEY: ${{ secrets[format('DSH_{0}_KEY', 'UPDATE')] }}", true},
+		{"dynamic-lookup-spaced", "KEY: ${{ secrets ['DSH_UPDATE_KEY'] }}", true},
+		{"named-secret", "DSH_SIGN_PFX: ${{ secrets.DSH_SIGN_PFX }}", false},
+		{"explicit-secrets-map", "secrets:", false},
+	} {
+		t.Run("value/"+c.name, func(t *testing.T) {
+			if got := bulkSecretsAccess(c.text) != ""; got != c.bulk {
+				t.Errorf("bulkSecretsAccess(%q) = %q, want bulk access %t", c.text, bulkSecretsAccess(c.text), c.bulk)
+			}
+		})
+	}
 
 	lines := readWorkflow(t, filepath.Join(reviewRoot(t), ".github", "workflows", "release.yml"))
 	var named []int
 	for i, l := range lines {
-		if l.comment || !strings.Contains(l.text, UpdateKeyEnv) {
+		if l.comment {
+			continue
+		}
+		if bulk := bulkSecretsAccess(l.text); bulk != "" {
+			t.Errorf("release.yml:%d: %q exposes every secret, %s included, without naming it: %s", l.n, bulk, UpdateKeyEnv, l.text)
+		}
+		if !strings.Contains(l.text, UpdateKeyEnv) {
 			continue
 		}
 		named = append(named, i)
