@@ -1671,9 +1671,19 @@ mode is a set-up error, exit 120). The WSL lane runs it inside the distribution,
 under the Windows `lanerun` around `wsl.exe`:
 
 ```sh
-GOWORK=off go -C tools/harness-gate run . lanerun --hold 235m --end-on-stdin-eof \
-  [--tree-state <file>] --log <inner log> -- tools/harness-gate/lanes/wsl.sh
+cd <wdir> && GOWORK=off go -C tools/harness-gate build -o <wdir>/../harness-gate-<sha7> .
+cd <wdir> && exec <wdir>/../harness-gate-<sha7> lanerun --hold 235m --end-on-stdin-eof \
+  [--tree-state <file>] --log <inner log> -- bash <wdir>/tools/harness-gate/lanes/wsl.sh
 ```
+
+Both run in the distribution from `<wdir>`, the absolute worktree of the commit,
+and the script path is absolute because `go -C` makes `tools/harness-gate` the
+working directory, where a relative script path is not found (P-117). The
+supervisor is a prebuilt binary started with `exec` because `go run` exits 1 for
+every non-zero exit of its program, which `lanediag --check` rejects as hiding
+the supervisor's exit. The build is made outside the lane lock, and
+`go version -m <wdir>/../harness-gate-<sha7>` must show the commit's
+`vcs.revision` and `vcs.modified=false`.
 
 At set-up it makes itself child subreaper (`PR_SET_CHILD_SUBREAPER`), reads the
 tree-state file (default `~/.cache/dsh-lanes/tree-state`, lines `<pid> <start>`)
