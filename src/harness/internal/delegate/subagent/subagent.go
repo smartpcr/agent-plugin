@@ -8,6 +8,7 @@ import (
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
@@ -184,6 +185,9 @@ const (
 	StopAborted     StopReason = "aborted"
 	StopError       StopReason = "error"
 	StopStartFailed StopReason = "start-failed"
+	// StopMaxTokens ends a run whose child ran out of context; its partial
+	// answer is the output (DH-LIB-CODEX-R6).
+	StopMaxTokens StopReason = "max-tokens"
 	// StopInterrupted closes a run a dead host left open (ledger only).
 	StopInterrupted StopReason = "interrupted"
 )
@@ -205,7 +209,27 @@ type Result struct {
 	// Diagnostic explains an error, an abort's cause or a failed cleanup.
 	Diagnostic string
 	Cleanup    CleanupState
+	// Usage is the tokens an external child's product reported for the run
+	// (DH-D-SUBAGENT-8), copied into subagent/settled; nil when it reported
+	// none. A local child's usage is in its own session.
+	Usage *vocab.Usage
+	// Confined is how the host confirmed an external run's start was
+	// confined, copied into subagent/settled; "" for a local child.
+	Confined Confined
 }
+
+// Confined is an external run's confinement in subagent/settled: what the
+// host confirmed for its start, never more (subagent-team.md open item 1).
+type Confined string
+
+// The confinements of an external run.
+const (
+	ConfinedFull    Confined = "full"
+	ConfinedPartial Confined = "partial"
+	// ConfinedByProduct: the host started it unconfined, so the product
+	// applies its own mode (DH-ADR-SUBAGENT-7).
+	ConfinedByProduct Confined = "by-product"
+)
 
 // Activation is one child run.
 type Activation interface {
@@ -256,6 +280,13 @@ type Runtime interface {
 // Key is the delegation runtime's service key.
 var Key = cordis.NewServiceKey[Runtime]("subagent.manager")
 
+// RunnerKey is the key a provider component publishes its Runner under,
+// "subagent.runner." + its provider name; a delegation target naming the
+// provider looks it up at each call.
+func RunnerKey(provider string) cordis.ServiceKey[Runner] {
+	return cordis.NewServiceKey[Runner]("subagent.runner." + provider)
+}
+
 // Code is a closed subagent error code.
 type Code string
 
@@ -296,6 +327,10 @@ const (
 	// follow-up run a host that exited left open: whether the child took it
 	// is unknown, so it is neither acknowledged nor sent again.
 	CodeDeliveryUnknown Code = "subagent/delivery-unknown"
+	// CodeUnavailable: an external provider's product is missing, cannot be
+	// started directly or is older than its minimum version; refused before
+	// any task text is sent (DH-D-SUBAGENT-8).
+	CodeUnavailable Code = "subagent/unavailable"
 )
 
 // Error is a subagent error with a closed code.
@@ -339,6 +374,9 @@ var (
 	ErrNotAncestor    = &Error{Code: CodeNotAncestor}
 	ErrTargetInactive = &Error{Code: CodeTargetInactive}
 	ErrUnsupported    = &Error{Code: CodeUnsupported}
+	// ErrUnavailable is wrapped by a Runner's start error for a product that
+	// is not there; the start then fails with CodeUnavailable.
+	ErrUnavailable = &Error{Code: CodeUnavailable}
 )
 
 func errorf(c Code, err error, format string, args ...any) error {

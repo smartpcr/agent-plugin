@@ -151,6 +151,37 @@ func TestDelegationToolRefusesAnUnknownRoute(t *testing.T) {
 	}
 }
 
+// DH-D-SUBAGENT-8, architecture F6: a target whose runner names an external
+// provider starts its children through the runner published as of the call;
+// with none published (no layer mounts it, or --safe) the call is refused
+// subagent/unavailable and starts nothing.
+type namedRunner struct{ subagent.Runner }
+
+func (namedRunner) Provider() string { return "codex" }
+
+func TestDelegationToolRunsTheNamedProvider(t *testing.T) {
+	rt := &fakeRT{}
+	var published subagent.Runner
+	tg := subagenttools.NewTarget(rt, nil, subagenttools.Config{Instance: "codex", Runner: "codex"}, nil, local.Spawn()).
+		WithRunners(func(p string) subagent.Runner {
+			if p != "codex" {
+				t.Errorf("looked up %q", p)
+			}
+			return published
+		})
+	in := subagenttools.DelegateIn{Description: "fix", Prompt: "fix the test"}
+	if _, err := tg.Delegate(context.Background(), in, lead); !errors.Is(err, subagent.ErrUnavailable) || len(rt.starts) != 0 {
+		t.Fatalf("no runner published = %v, %d starts", err, len(rt.starts))
+	}
+	published = namedRunner{}
+	if _, err := tg.Delegate(context.Background(), in, lead); err != nil {
+		t.Fatal(err)
+	}
+	if s := rt.starts[0]; s.Runner != published || s.Provider != nil || s.Creator != lead.Agent || s.Prompt != in.Prompt {
+		t.Fatalf("the started spec = %+v", s)
+	}
+}
+
 // With wait the tool returns the settled run with its answer cut to the
 // notice bound, and a cancelled call disposes the child.
 func TestDelegationToolWait(t *testing.T) {

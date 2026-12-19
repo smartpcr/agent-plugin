@@ -2,6 +2,7 @@ package subagenttools
 
 import (
 	"context"
+	"fmt"
 	"reflect"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
@@ -35,6 +36,9 @@ var TargetComponent = cordis.Define(TargetName, func(ctx *cordis.Context, c Conf
 		return err
 	}
 	prep := local.Spawn()
+	if c.Fork && c.Runner != "" {
+		return fmt.Errorf("%s: a target with runner %q takes no fork", TargetName, c.Runner)
+	}
 	if c.Fork {
 		s, err := session.Key.Get(ctx)
 		if err != nil {
@@ -50,7 +54,11 @@ var TargetComponent = cordis.Define(TargetName, func(ctx *cordis.Context, c Conf
 		v, _ := spill.Key.Lookup(ctx)
 		return v
 	}
-	d, err := NewTarget(rt, ctx, c, cat, prep).WithSpill(spills).Declaration()
+	runners := func(p string) subagent.Runner {
+		v, _ := subagent.RunnerKey(p).Lookup(ctx)
+		return v
+	}
+	d, err := NewTarget(rt, ctx, c, cat, prep).WithSpill(spills).WithRunners(runners).Declaration()
 	if err != nil {
 		return err
 	}

@@ -256,7 +256,7 @@ func openHome(t *testing.T) store.Store {
 	return st
 }
 
-func trusted(context.Context, sandbox.Mode, []string) (sandbox.Launch, error) {
+func trusted(context.Context, subagent.RunRequest, []string) (sandbox.Launch, error) {
 	return subprocesstest.Launch, nil
 }
 
