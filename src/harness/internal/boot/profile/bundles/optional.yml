@@ -358,6 +358,31 @@
     25.2). Off until the completion stage adds its consumer (operator answer);
     a layer that opts in inserts it as a top-level entry beside
     host.routes.files, since a preset child would isolate fileref.Key.
+# Reasoning translation (X6, DH-D-XMISC-1): default-off, so no shipped profile
+# mounts it; the optional reasoning-translation bundle (x.reasoning-translation,
+# x-recommendations-misc.md §6.2) inserts the seam and the model provider.
+- name: translate.service
+  owner: X6
+  reason: >-
+    The translation seam (requests, outcomes, the translations fold); default
+    off, inserted by the optional reasoning-translation bundle.
+- name: translate.model
+  owner: X6
+  reason: >-
+    Translation by the session's own model route; default off, inserted by the
+    optional reasoning-translation bundle with translate.service.
+- name: translate.web
+  owner: X6
+  reason: >-
+    Sends one paragraph to the bing or google endpoint under a translation
+    permit (DH-ADR-36): never mounted by a shipped layer; web.enabled is off
+    by default and the sharing gate's translation sender is off too.
+- name: translate.view
+  owner: X6
+  reason: >-
+    The reasoning block's original/translation switch and the per-viewer
+    reasoning.view preference; default off, inserted by the optional
+    reasoning-translation bundle with translate.service.
 - name: fs.ssh
   owner: A08
   reason: >-

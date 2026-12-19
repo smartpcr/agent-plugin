@@ -530,9 +530,9 @@ var extra []catalog.Item
 func Sets() [][]catalog.Item {
 	sets := [][]catalog.Item{Boot(), Host(), Util(), Session(), Agent(), Jobs(), Subagent(), Team(), Workflow(), Context(), Skill(), Compact(), LLM(), Tools(), FS(), Sandbox(), Human(), Tool(), MCP(), Connector(), LSP(), Plugin(), Web(), Program(), Office(), Browser(), Computer(), X(), Permission(), Wire(), CLI(), Storage(), UI(), Dirbrowse(), Terminal(), Shellexec()}
 	if len(extra) > 0 {
-		sets = append(sets, extra)
+		return append(sets, Translate(), extra)
 	}
-	return sets
+	return append(sets, Translate())
 }
 
 // Catalog builds the catalogue of this binary.
