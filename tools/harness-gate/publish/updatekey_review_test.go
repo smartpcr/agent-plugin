@@ -8,12 +8,16 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"encoding/base64"
+	"errors"
+	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 )
 
 // reviewRoot is the repository root, found from this package's directory.
@@ -107,10 +111,47 @@ func stepName(lines []workflowLine, s int) string {
 	return ""
 }
 
+// gatedUpdateKey is the one DSH_UPDATE_KEY value item (3) accepts: the secret only when
+// update_metadata is 'true', and empty otherwise (P-131 (2a)).
+const gatedUpdateKey = "${{ env.update_metadata == 'true' && secrets.DSH_UPDATE_KEY || '' }}"
+
+// conditionalUpdateKey judges a DSH_UPDATE_KEY value: nil only when, with surrounding
+// blanks trimmed and each inner run of blanks made one space, it is gatedUpdateKey.
+func conditionalUpdateKey(value string) error {
+	if strings.Join(strings.Fields(value), " ") != gatedUpdateKey {
+		return fmt.Errorf("the %s value %q is not conditional on env.update_metadata == 'true': want exactly %s", UpdateKeyEnv, value, gatedUpdateKey)
+	}
+	return nil
+}
+
 // TestReleaseWorkflowScopesUpdateKey is P-16 item (3): in release.yml DSH_UPDATE_KEY is
 // set only in the env of the "Publish dsh" step, only when update_metadata is "true",
 // apart from DSH_SIGN_PFX, and no script echoes it or writes it to a step output or env.
 func TestReleaseWorkflowScopesUpdateKey(t *testing.T) {
+	for _, c := range []struct {
+		name, value string
+		ok          bool
+	}{
+		{"accepted", "${{  env.update_metadata   ==  'true'  &&  secrets.DSH_UPDATE_KEY ||  ''  }}", true},
+		{"unconditional", "${{ secrets.DSH_UPDATE_KEY }}", false},
+		{"condition-in-comment", "${{ secrets.DSH_UPDATE_KEY }} # env.update_metadata == 'true'", false},
+		{"condition-after-or", "${{ secrets.DSH_UPDATE_KEY || env.update_metadata == 'true' }}", false},
+		{"negated-condition", "${{ env.update_metadata != 'true' && secrets.DSH_UPDATE_KEY || '' }}", false},
+		{"key-as-fallback", "${{ env.update_metadata == 'true' && '' || secrets.DSH_UPDATE_KEY }}", false},
+	} {
+		t.Run("value/"+c.name, func(t *testing.T) {
+			err := conditionalUpdateKey(c.value)
+			switch {
+			case c.ok && err != nil:
+				t.Errorf("conditionalUpdateKey(%q) = %v, want nil", c.value, err)
+			case !c.ok && err == nil:
+				t.Errorf("conditionalUpdateKey(%q) = nil, want an error", c.value)
+			case !c.ok && !strings.Contains(err.Error(), c.value):
+				t.Errorf("conditionalUpdateKey(%q) = %v, want an error naming the value", c.value, err)
+			}
+		})
+	}
+
 	lines := readWorkflow(t, filepath.Join(reviewRoot(t), ".github", "workflows", "release.yml"))
 	var named []int
 	for i, l := range lines {
@@ -140,8 +181,8 @@ func TestReleaseWorkflowScopesUpdateKey(t *testing.T) {
 	if !ok {
 		t.Fatalf("release.yml:%d: %q is not an %s: entry", l.n, l.text, UpdateKeyEnv)
 	}
-	if !strings.Contains(value, "env.update_metadata == 'true'") {
-		t.Errorf("release.yml:%d: the %s value %q is not conditional on env.update_metadata == 'true'", l.n, UpdateKeyEnv, strings.TrimSpace(value))
+	if err := conditionalUpdateKey(value); err != nil {
+		t.Errorf("release.yml:%d: %v", l.n, err)
 	}
 	if strings.Contains(l.text, "DSH_SIGN_PFX") {
 		t.Errorf("release.yml:%d: the %s entry names DSH_SIGN_PFX: %s", l.n, UpdateKeyEnv, l.text)
@@ -165,10 +206,56 @@ func TestReleaseWorkflowScopesUpdateKey(t *testing.T) {
 // keyNamedInJoin is filepath.Join's spelling of updatekey/test.key.
 var keyNamedInJoin = regexp.MustCompile(`"updatekey"\s*,\s*"test\.key"`)
 
+// statListed stats a path git ls-files listed. It skips only a path that does not exist
+// (one --cached lists but the worktree deleted) or is not a regular file (a submodule's
+// directory); every other error is returned, so no listed file goes unscanned.
+func statListed(stat func(string) (fs.FileInfo, error), path string) (info fs.FileInfo, skip bool, err error) {
+	info, err = stat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, true, nil
+	}
+	if err != nil {
+		return nil, false, fmt.Errorf("listed path %s cannot be stat'ed: %w", path, err)
+	}
+	return info, !info.Mode().IsRegular(), nil
+}
+
+// stubInfo is a FileInfo of a given mode, for statListed's subtests.
+type stubInfo fs.FileMode
+
+func (m stubInfo) Name() string       { return "stub" }
+func (m stubInfo) Size() int64        { return 0 }
+func (m stubInfo) Mode() fs.FileMode  { return fs.FileMode(m) }
+func (m stubInfo) ModTime() time.Time { return time.Time{} }
+func (m stubInfo) IsDir() bool        { return fs.FileMode(m).IsDir() }
+func (m stubInfo) Sys() any           { return nil }
+
 // TestCommittedUpdateKeyIsTestOnly is P-16 item (4): the committed private test key is
 // the key IsTestUpdateKey recognises, its bytes appear only under the key directory and
 // P-14's updatefeed testdata, and no non-test Go file names it.
 func TestCommittedUpdateKeyIsTestOnly(t *testing.T) {
+	failing := func(err error) func(string) (fs.FileInfo, error) {
+		return func(p string) (fs.FileInfo, error) { return nil, &fs.PathError{Op: "stat", Path: p, Err: err} }
+	}
+	const stubPath = "some/listed/file"
+	t.Run("stat/not-exist-skipped", func(t *testing.T) {
+		if _, skip, err := statListed(failing(fs.ErrNotExist), stubPath); !skip || err != nil {
+			t.Errorf("statListed on a missing path: skip %t, err %v; want skip and no error", skip, err)
+		}
+	})
+	t.Run("stat/permission-fails", func(t *testing.T) {
+		_, skip, err := statListed(failing(fs.ErrPermission), stubPath)
+		if skip || err == nil || !strings.Contains(err.Error(), stubPath) {
+			t.Errorf("statListed on an unreadable path: skip %t, err %v; want no skip and an error naming %s", skip, err, stubPath)
+		}
+	})
+	t.Run("stat/directory-skipped", func(t *testing.T) {
+		dir := func(string) (fs.FileInfo, error) { return stubInfo(fs.ModeDir | 0o755), nil }
+		if _, skip, err := statListed(dir, stubPath); !skip || err != nil {
+			t.Errorf("statListed on a directory: skip %t, err %v; want skip and no error", skip, err)
+		}
+	})
+
 	root := reviewRoot(t)
 	const keyPath = "tools/harness-gate/publish/testdata/updatekey/test.key"
 	allowed := []string{"tools/harness-gate/publish/testdata/updatekey/", "src/harness/internal/testkit/updatefeed/testdata/"}
@@ -197,9 +284,12 @@ func TestCommittedUpdateKeyIsTestOnly(t *testing.T) {
 		}
 		seen[p] = true
 		full := filepath.Join(root, filepath.FromSlash(p))
-		info, err := os.Stat(full)
-		if err != nil || !info.Mode().IsRegular() {
-			continue // a deleted, unmerged or submodule entry has no bytes of its own
+		info, skip, err := statListed(os.Stat, full)
+		if err != nil {
+			t.Fatalf("%s: %v", p, err)
+		}
+		if skip {
+			continue
 		}
 		goSource := strings.HasSuffix(p, ".go") && !strings.HasSuffix(p, "_test.go")
 		if info.Size() != int64(len(key)) && !goSource {
