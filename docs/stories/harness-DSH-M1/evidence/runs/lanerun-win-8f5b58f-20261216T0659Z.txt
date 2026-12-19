@@ -1,0 +1,6 @@
+lanerun: lock C:\ProgramData\dsh-lanes\lanes.lock
+lanerun: acquired after 0.0 s
+lanerun: command "C:\\Program Files\\PowerShell\\7\\pwsh.exe" -NoProfile -File E:\work\lanes\s39-8f5b58f-win\tools\harness-gate\lanes\win.ps1
+lanerun: hold 4h0m0s
+lanerun: exit 1
+sha256: ad007b1abe22cdf399e7123733d7b7a42a3424fa8785fbb3f1a9bb1aa0c50d25
