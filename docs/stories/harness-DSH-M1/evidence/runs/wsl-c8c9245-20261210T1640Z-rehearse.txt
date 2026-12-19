@@ -1,0 +1,24 @@
+harness-gate rehearse record
+commit: c8c9245b8629c9353283203697e71ed7f2ba6093
+started: 2026-12-10T16:40:56Z
+harness-gate: toolchain go1.27.4 (the go floor of src/harness/go.mod; children run with GOTOOLCHAIN=go1.27.4, GOROOT=/usr/local/go)
+rehearse: goreleaser release --snapshot --clean -f .goreleaser.dsh.yaml (cmd/dsh of src/harness) with GOWORK=off CGO_ENABLED=0 -trimpath into /tmp/harness-gate-rehearse-2454479670/dist; nothing is published
+ok   .: goreleaser release --snapshot --clean -f .goreleaser.dsh.yaml
+72f90d0631f7e9ef0e761bb813213b2b44389098c27fa4539aae112cf45b3416  dsh-linux-amd64  version=0.1.4-SNAPSHOT-c8c9245b vcs.revision=c8c9245b8629c9353283203697e71ed7f2ba6093 vcs.modified=false
+816698f087bfae34c343b60d9cfacce78e685958b6f99147cc0cf6708168488d  dsh-linux-arm64  version=0.1.4-SNAPSHOT-c8c9245b vcs.revision=c8c9245b8629c9353283203697e71ed7f2ba6093 vcs.modified=false
+7dd053e1392b2b17368f6b6fb25b2f4c68d50e3b58ec6b663ea29eefdc67949f  dsh-darwin-amd64  version=0.1.4-SNAPSHOT-c8c9245b vcs.revision=c8c9245b8629c9353283203697e71ed7f2ba6093 vcs.modified=false
+5b20fd344ec7b1c85146619a8f64bfec0b22286d0ae9042947d82fe478b692df  dsh-darwin-arm64  version=0.1.4-SNAPSHOT-c8c9245b vcs.revision=c8c9245b8629c9353283203697e71ed7f2ba6093 vcs.modified=false
+fd2da1b1598f57d28c9673cf6ef048bdfa3a4b8d0f784544aa42b641bbcee658  dsh-windows-amd64.exe  version=0.1.4-SNAPSHOT-c8c9245b vcs.revision=c8c9245b8629c9353283203697e71ed7f2ba6093 vcs.modified=false
+011d14ab49d48e53a25c80e610621fc43a75fd18b6c864a69903c9b1303d2176  dsh-windows-arm64.exe  version=0.1.4-SNAPSHOT-c8c9245b vcs.revision=c8c9245b8629c9353283203697e71ed7f2ba6093 vcs.modified=false
+rehearse: 6 archives and checksums.txt in /tmp/harness-gate-rehearse-2454479670/dist; every archive verified against checksums.txt
+dsh: audit: outbound permits: 1: web-fetch
+dsh: audit: outbound kinds: model-request=off, session-upload=off, session-log-contribution=off, model-request-extras=off, feedback=off, analytics=off, telemetry=off, update-check=off, account-notices=off, translation=off, speech-audio=off, mcp=off, web-fetch=on
+dsh headless: run ses_b6cde02982d45c385f8d111224a0e48f on route replay
+dsh headless: turn 1 step 1 on route replay
+dsh headless: turn 1 step 2 on route replay
+No write tool is registered, so the workspace is unchanged.
+rehearse: replay of dsh-linux-amd64 passed
+rehearse: 6 binaries, nothing published
+exit: 0
+ended: 2026-12-10T16:41:06Z
+sha256: a403c757a537ca75601c917307962374652d2dec45bde257ff23a4a5e38fe190

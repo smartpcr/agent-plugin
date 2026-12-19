@@ -134,6 +134,7 @@ func assertStoppedAt(t *testing.T, out string, code int, gate string) {
 //
 //dsh:test DH-T-TOOLCHAIN-2, DH-T-TOOLCHAIN-7
 func TestSeededViolationFailsNamedGate(t *testing.T) {
+	requireSelfGate(t)
 	tests := []struct {
 		module, gate, detail string
 	}{
@@ -162,6 +163,7 @@ func TestSeededViolationFailsNamedGate(t *testing.T) {
 //
 //dsh:test DH-T-TOOLCHAIN-7
 func TestCoverageMergesChildProcesses(t *testing.T) {
+	requireSelfGate(t)
 	tests := []struct {
 		name, env, fail string
 	}{
@@ -195,6 +197,7 @@ func TestCoverageMergesChildProcesses(t *testing.T) {
 // TestCoverageBinaryIsBounded runs the coverage gate on a test that never returns:
 // the binary's -test.timeout fails the gate and names the test instead of hanging.
 func TestCoverageBinaryIsBounded(t *testing.T) {
+	requireSelfGate(t)
 	cfg := newTestConfig(t, scratch(t, "coverage-blocked"))
 	cfg.TestTimeout = 3 * time.Second
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
@@ -216,6 +219,7 @@ func TestCoverageBinaryIsBounded(t *testing.T) {
 // exemption file listing p next to the under-floor module; the gate still fails p
 // (QG-2; DH-T-TOOLCHAIN-8).
 func TestNoExemptionFileIsHonoured(t *testing.T) {
+	requireSelfGate(t)
 	root := scratch(t, "coverage-40pct")
 	exempt := "example.com/cov40/p\np\n"
 	for _, name := range []string{
@@ -234,9 +238,10 @@ func TestNoExemptionFileIsHonoured(t *testing.T) {
 }
 
 func TestOwnAnalyzersRunInVetGate(t *testing.T) {
+	requireSelfGate(t)
 	root := t.TempDir()
 	files := map[string]string{
-		"go.mod":    "module example.com/vetseeded\n\ngo 1.27.4\n",
+		"go.mod":    "module example.com/vetseeded\n\ngo 1.27.5\n",
 		"x.go":      "// Package x is seeded for the vet gate.\npackage x\n",
 		"x_test.go": "package x\n\nimport (\n\t\"testing\"\n\t\"time\"\n)\n\nfunc TestX(t *testing.T) {\n\ttime.Sleep(1)\n}\n",
 	}
@@ -278,6 +283,7 @@ func newTestConfig(t *testing.T, root string) *Config {
 // for the tags; built with -tags scenario (or replay) they fail (DH-ADR-TOOLCHAIN-4;
 // DH-T-TOOLCHAIN-4).
 func TestLayerTaggedTestsAreExcludedFromDefaultGate(t *testing.T) {
+	requireSelfGate(t)
 	root := scratch(t, "layer-tagged")
 	for _, goflags := range []string{"", "-tags=" + strings.Join(LayerTags, ",")} {
 		t.Run("GOFLAGS="+goflags, func(t *testing.T) {
@@ -307,9 +313,10 @@ func TestLayerTaggedTestsAreExcludedFromDefaultGate(t *testing.T) {
 // marked package whose test files go vet analyzes with it: seeded, it passes;
 // without seeds_test.go, the fuzzcheck finding fails the gate.
 func TestFuzzCheckRunsInVetGate(t *testing.T) {
+	requireSelfGate(t)
 	root := t.TempDir()
 	files := map[string]string{
-		"go.mod":        "module example.com/fuzzseeded\n\ngo 1.27.4\n",
+		"go.mod":        "module example.com/fuzzseeded\n\ngo 1.27.5\n",
 		"p.go":          "// Package p decodes untrusted frames.\npackage p\n\n//dsh:untrusted-parser\n\n// Decode returns the frame length.\nfunc Decode(b []byte) int { return len(b) }\n",
 		"p_test.go":     "package p\n\nimport \"testing\"\n\nfunc TestDecode(t *testing.T) {\n\tif Decode(nil) != 0 {\n\t\tt.Fatal(\"Decode\")\n\t}\n}\n",
 		"seeds_test.go": "package p\n\nimport \"testing\"\n\nvar seeds = [][]byte{[]byte(\"{}\")}\n\nfunc FuzzDecode(f *testing.F) {\n\tfor _, s := range seeds {\n\t\tf.Add(s)\n\t}\n\tf.Fuzz(func(t *testing.T, b []byte) { Decode(b) })\n}\n",
@@ -367,6 +374,72 @@ func TestBudgetGateClearsOverrides(t *testing.T) {
 	}
 }
 
+// TestBudgetGateRunsBudgetsAlone: the budget gate builds only the packages whose
+// test files declare a test -run ^TestBudget selects (an external test package
+// counts, and so does TestBudgeting, as for go test) and runs them with -p=1, so
+// no other package's build, link or test shares the host with a timed budget; a
+// module without one runs no go test at all.
+func TestBudgetGateRunsBudgetsAlone(t *testing.T) {
+	root := t.TempDir()
+	files := map[string]string{
+		"a/a_test.go":     "package a\n\nfunc TestBudgetA(t *testing.T) {}\n",
+		"b/b_test.go":     "package b\n\nfunc TestOther(t *testing.T) {}\n\n// func TestBudgetInComment(t *testing.T) {}\n",
+		"c/c_x_test.go":   "package c_test\n\nfunc TestBudgetC(t *testing.T) {}\n",
+		"d/d_test.go":     "package d\n\nfunc TestBudgeting(t *testing.T) {}\n",
+		"e/e_test.go":     "package e\n",
+		"none/none.go":    "package none\n",
+		"other/x_test.go": "package x\n\nfunc TestX(t *testing.T) {}\n",
+	}
+	for name, body := range files {
+		p := filepath.Join(root, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mod, other := filepath.Join(root, "mod"), filepath.Join(root, "othermod")
+	lists := map[string]string{
+		mod: strings.Join([]string{
+			"m/a\t" + filepath.Join(root, "a") + "\ta_test.go",
+			"m/b\t" + filepath.Join(root, "b") + "\tb_test.go",
+			"m/c\t" + filepath.Join(root, "c") + "\tc_x_test.go",
+			"m/d\t" + filepath.Join(root, "d") + "\td_test.go",
+			"m/e\t" + filepath.Join(root, "e") + "\te_test.go",
+			"m/none\t" + filepath.Join(root, "none"),
+		}, "\n") + "\n",
+		other: "o/x\t" + filepath.Join(root, "other") + "\tx_test.go\n",
+	}
+	var tests [][]string
+	cfg := &Config{
+		Root:    root,
+		Modules: []string{mod, other},
+		Go:      "go",
+		Environ: []string{"PATH=" + os.Getenv("PATH")},
+		Runner: func(_ context.Context, dir string, _ []string, name string, args ...string) (string, error) {
+			switch args[0] {
+			case "list":
+				return lists[dir], nil
+			case "test":
+				tests = append(tests, append([]string{dir}, args...))
+			}
+			return "", nil
+		},
+	}
+	var out bytes.Buffer
+	if err := cfg.budgetGate(context.Background(), &out); err != nil {
+		t.Fatalf("budget gate: %v\n%s", err, out.String())
+	}
+	want := [][]string{{mod, "test", "-count=1", "-p=1", "-run", budgetPattern, "m/a", "m/c", "m/d"}}
+	if !slices.EqualFunc(tests, want, slices.Equal) {
+		t.Errorf("go test calls = %q, want %q", tests, want)
+	}
+	if !strings.Contains(out.String(), "no "+budgetPattern+" tests") {
+		t.Errorf("the module without budget tests is not reported:\n%s", out.String())
+	}
+}
+
 // TestBudgetEnv: the budget child's environment drops every DSH_* and tuning GO*
 // variable of the parent, so no override can change a compiled-in budget.
 //
@@ -413,6 +486,147 @@ func TestRaceUnavailableFailsTheTestGate(t *testing.T) {
 	}
 }
 
+// recordedCall is one child command an injected Config.Runner saw.
+type recordedCall struct {
+	dir  string
+	args []string
+}
+
+// recordingConfig is a Config over modules whose Runner records every command and
+// answers it with reply, and whose race preflight passes.
+func recordingConfig(root string, modules []string, reply func(dir string) (string, error)) (*Config, func() []recordedCall) {
+	var (
+		mu    sync.Mutex
+		calls []recordedCall
+	)
+	cfg := &Config{
+		Root:          root,
+		Modules:       modules,
+		Go:            "go",
+		Environ:       []string{"PATH=" + os.Getenv("PATH")},
+		RacePreflight: func(context.Context, *Config) error { return nil },
+		Runner: func(_ context.Context, dir string, _ []string, name string, args ...string) (string, error) {
+			mu.Lock()
+			calls = append(calls, recordedCall{dir: dir, args: append([]string{name}, args...)})
+			mu.Unlock()
+			return reply(dir)
+		},
+	}
+	return cfg, func() []recordedCall {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(calls)
+	}
+}
+
+// timeoutArg returns the value of the -timeout flag in args, if any.
+func timeoutArg(args []string) (string, bool) {
+	for i, a := range args {
+		if a == "-timeout" && i+1 < len(args) {
+			return args[i+1], true
+		}
+		if v, ok := strings.CutPrefix(a, "-timeout="); ok {
+			return v, true
+		}
+	}
+	return "", false
+}
+
+// TestTestGateGivesEachPackage30Minutes: with the race preflight stubbed and every
+// command recorded, the test gate runs go test once per module with -race,
+// -shuffle=on, -count=1 and a -timeout of exactly 30 minutes, and no other gate's
+// command carries that timeout (P-40 (7) (c)).
+func TestTestGateGivesEachPackage30Minutes(t *testing.T) {
+	root := t.TempDir()
+	writeFiles(t, root, map[string]string{
+		"go.mod":                  "module example.com/seed\n\ngo 1.27.5\n",
+		"p.go":                    "// Package p is seeded for the gate list.\npackage p\n",
+		"b/go.mod":                "module example.com/seedb\n\ngo 1.27.5\n",
+		"b/b.go":                  "// Package b is a second seeded module.\npackage b\n",
+		SelfModule + "/go.mod":    "module example.com/selfseed\n\ngo 1.27.5\n",
+		SelfModule + "/s.go":      "// Package s is seeded for the self gate.\npackage s\n",
+		SelfModule + "/s_test.go": "package s\n",
+	})
+	modules := []string{root, filepath.Join(root, "b")}
+	cfg, calls := recordingConfig(root, modules, func(string) (string, error) { return "", nil })
+
+	if err := gateNamed(t, cfg, "test").Run(context.Background(), &bytes.Buffer{}); err != nil {
+		t.Fatalf("test gate: %v", err)
+	}
+	testCalls := calls()
+	if len(testCalls) != len(modules) {
+		t.Fatalf("test gate ran %d commands, want one per module (%d): %v", len(testCalls), len(modules), testCalls)
+	}
+	for i, c := range testCalls {
+		if c.dir != modules[i] || len(c.args) < 2 || c.args[1] != "test" {
+			t.Errorf("command %d = %v in %s, want go test in %s", i, c.args, c.dir, modules[i])
+			continue
+		}
+		for _, flag := range []string{"-race", "-shuffle=on", "-count=1"} {
+			if !slices.Contains(c.args, flag) {
+				t.Errorf("go test in %s has no %s: %v", c.dir, flag, c.args)
+			}
+		}
+		v, ok := timeoutArg(c.args)
+		if d, err := time.ParseDuration(v); !ok || err != nil || d != 30*time.Minute {
+			t.Errorf("go test in %s: -timeout %q, want exactly 30 minutes: %v", c.dir, v, c.args)
+		}
+	}
+
+	for _, g := range Gates(cfg) {
+		if g.Name != "test" {
+			_ = g.Run(context.Background(), &bytes.Buffer{})
+		}
+	}
+	others := calls()[len(testCalls):]
+	if len(others) == 0 {
+		t.Fatal("the other gates ran no command")
+	}
+	for _, c := range others {
+		if v, ok := timeoutArg(c.args); ok {
+			if d, err := time.ParseDuration(v); err == nil && d == 30*time.Minute {
+				t.Errorf("a command outside the test gate carries -timeout %s: %v in %s", v, c.args, c.dir)
+			}
+		}
+	}
+}
+
+// TestTestGatePrintsPassingPackageDurations: a passing module's go test ok lines
+// follow its own ok line unchanged and in order, a package with no test files
+// prints nothing, and a failing module's output is still printed whole, once
+// (P-40 (7) (d)).
+func TestTestGatePrintsPassingPackageDurations(t *testing.T) {
+	root := t.TempDir()
+	pass, fail := filepath.Join(root, "m"), filepath.Join(root, "n")
+	passOut := "ok  \texample.com/m/a\t12.345s\n?   \texample.com/m/b\t[no test files]\r\nok\texample.com/m/c\t0.5s\n"
+	failOut := "ok  \texample.com/n/ok\t1.000s\n--- FAIL: TestBroken (0.00s)\nFAIL\nFAIL\texample.com/n/x\t0.100s\nFAIL\n"
+	cfg, _ := recordingConfig(root, []string{pass, fail}, func(dir string) (string, error) {
+		if dir == fail {
+			return failOut, errors.New("exit status 1")
+		}
+		return passOut, nil
+	})
+	var out bytes.Buffer
+	if err := gateNamed(t, cfg, "test").Run(context.Background(), &out); err == nil {
+		t.Fatal("the test gate passed with a failing module")
+	}
+	got := out.String()
+	step := "go test -tags= -race -shuffle=on -count=1 -timeout 30m ./..."
+	want := "ok   " + cfg.rel(pass) + ": " + step + "\nok  \texample.com/m/a\t12.345s\nok\texample.com/m/c\t0.5s\n"
+	if !strings.Contains(got, want) {
+		t.Errorf("output does not hold the passing module's ok lines in order:\n%s\nwant:\n%s", got, want)
+	}
+	if strings.Contains(got, "[no test files]") {
+		t.Errorf("output holds a [no test files] line:\n%s", got)
+	}
+	if wantFail := "FAIL " + cfg.rel(fail) + ": " + step + "\n" + failOut; !strings.Contains(got, wantFail) {
+		t.Errorf("output does not hold the failing module's output whole:\n%s", got)
+	}
+	if n := strings.Count(got, "example.com/n/ok"); n != 1 {
+		t.Errorf("the failing module's ok line is printed %d times, want once:\n%s", n, got)
+	}
+}
+
 func TestCCompilerPreflightNamesMissingCompiler(t *testing.T) {
 	cfg := newTestConfig(t, scratch(t, "race-seeded"))
 	cfg.Environ = setEnv(cfg.Environ, "CC=no-such-c-compiler-for-harness-gate")
@@ -445,6 +659,7 @@ func TestRepositoryPassesEveryGate(t *testing.T) {
 //
 //dsh:test DH-T-AWSSDK-1, DH-T-GOOGLEADC-1, DH-T-AZIDENTITY-1
 func TestCrossCompileBuildsSixTargets(t *testing.T) {
+	requireSelfGate(t)
 	cfg := newTestConfig(t, filepath.Join("..", ".."))
 	cfg.CrossOut = t.TempDir()
 	var out bytes.Buffer
@@ -507,6 +722,7 @@ func TestCloudPackagesNamesVendorPaths(t *testing.T) {
 // M4-C-2). The parent environment disables cgo, so the listing must enable it
 // itself.
 func TestCrossCompileRejectsAHiddenCgoDependency(t *testing.T) {
+	requireSelfGate(t)
 	cfg := newTestConfig(t, scratch(t, "cross-cgo"))
 	cfg.Environ = setEnv(cfg.Environ, "CGO_ENABLED=0")
 	cfg.CrossOut = t.TempDir()
@@ -538,6 +754,7 @@ func TestCrossCompileRejectsAHiddenCgoDependency(t *testing.T) {
 //
 //dsh:test DH-T-AWSSDK-1
 func TestCrossCompileRejectsACloudImportBehindNotCgo(t *testing.T) {
+	requireSelfGate(t)
 	cfg := newTestConfig(t, scratch(t, "cross-cloud"))
 	cfg.CrossOut = t.TempDir()
 	var out bytes.Buffer
@@ -597,6 +814,7 @@ func TestCrossCompileEnvironments(t *testing.T) {
 }
 
 func TestCrossCompileNamesFailingTarget(t *testing.T) {
+	requireSelfGate(t)
 	cfg := newTestConfig(t, scratch(t, "cross-broken"))
 	err := cfg.crossCompileGate(context.Background(), &bytes.Buffer{})
 	if err == nil {

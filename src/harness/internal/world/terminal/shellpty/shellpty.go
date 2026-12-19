@@ -133,9 +133,13 @@ const pwshBootstrap = `[Console]::InputEncoding = [Console]::OutputEncoding = [S
 // (DH-ADR-EXEC-6).
 const pwshPromptFn = `function global:prompt { "$([char]27)]133;D$([char]7)` + PwshPrompt + `" }`
 
-// pwshCtrlC clears the "ignore Ctrl+C" flag Windows hands down from a process
-// started in a new process group, so the Ctrl-C byte interrupts a command
-// (DH-ADR-EXEC-6). The P/Invoke is declared with core types
+// pwshCtrlC clears the "ignore Ctrl+C" flag pwsh is started with (a process
+// group of its own, Spec.IgnoreCtrlC), so the Ctrl-C byte interrupts a command
+// (DH-ADR-EXEC-6). pwsh must start with the flag set and clear it here: started
+// with Ctrl+C handled, as it would inherit from a host that handles it (one
+// started by a service or WMI), a Ctrl-C on its console ends the shell with
+// STATUS_CONTROL_C_EXIT instead of stopping the command, and clearing the flag
+// later does not change that. The P/Invoke is declared with core types
 // (System.Reflection.Emit), not Add-Type: Add-Type loads a module and compiles
 // C# with Roslyn in every new shell, seconds of CPU that on a loaded host
 // pushed the first prompt past the open bound. It runs in a child scope, so
@@ -206,7 +210,7 @@ func (b *Backend) Start(ctx context.Context, req terminal.StartRequest) (termina
 	if dir == "" {
 		dir = b.cfg.Dir
 	}
-	t, err := subprocess.StartTerminal(ctx, subprocess.Spec{Argv: argv, Env: b.env(), Dir: dir, Launch: launch}, req.Size)
+	t, err := subprocess.StartTerminal(ctx, subprocess.Spec{Argv: argv, Env: b.env(), Dir: dir, Launch: launch, IgnoreCtrlC: b.cfg.Dialect == Pwsh}, req.Size)
 	if err != nil {
 		return nil, err
 	}

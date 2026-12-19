@@ -17,6 +17,7 @@ import (
 // staticcheck with both tag sets (M1-G-TOOL-1; DH-T-TOOLCHAIN-9).
 // TestStaticcheckFindingStopsTheGate runs the whole list.
 func TestStaticcheckGateNamesTheCheck(t *testing.T) {
+	requireSelfGate(t)
 	cfg := newTestConfig(t, scratch(t, "staticcheck-seeded"))
 	var out bytes.Buffer
 	err := cfg.staticcheckGate(context.Background(), &out)
@@ -34,7 +35,7 @@ func TestStaticcheckGateNamesTheCheck(t *testing.T) {
 
 	clean := t.TempDir()
 	writeFiles(t, clean, map[string]string{
-		"go.mod": "module example.com/scclean\n\ngo 1.27.4\n",
+		"go.mod": "module example.com/scclean\n\ngo 1.27.5\n",
 		"x.go":   "// Package x is clean under staticcheck.\npackage x\n\n// Same reports whether a equals b.\nfunc Same(a, b int) bool { return a == b }\n",
 	})
 	cfg = newTestConfig(t, clean)
@@ -51,6 +52,7 @@ func TestStaticcheckGateNamesTheCheck(t *testing.T) {
 // it cannot read fails the gate rather than skipping it; the same database passes a
 // module that does not call the symbol (M1-G-TOOL-4). No network is used.
 func TestVulncheckGateUsesTheDatabase(t *testing.T) {
+	requireSelfGate(t)
 	db, err := filepath.Abs(filepath.Join("testdata", "vulndb"))
 	if err != nil {
 		t.Fatal(err)
@@ -71,7 +73,7 @@ func TestVulncheckGateUsesTheDatabase(t *testing.T) {
 
 	clean := t.TempDir()
 	writeFiles(t, clean, map[string]string{
-		"go.mod": "module example.com/vulnclean\n\ngo 1.27.4\n",
+		"go.mod": "module example.com/vulnclean\n\ngo 1.27.5\n",
 		"p.go":   "// Package p calls nothing listed.\npackage p\n\n// Two is 2.\nfunc Two() int { return 2 }\n",
 	})
 	cfg = newTestConfig(t, clean)
@@ -87,9 +89,10 @@ func TestVulncheckGateUsesTheDatabase(t *testing.T) {
 // module, also files of another platform; a reasonless directive fails vet through
 // the lintignore analyzer and is not counted (M1-G-TOOL-7; DH-T-TOOLCHAIN-8).
 func TestVetGatePrintsExceptions(t *testing.T) {
+	requireSelfGate(t)
 	root := t.TempDir()
 	writeFiles(t, root, map[string]string{
-		"go.mod": "module example.com/exceptions\n\ngo 1.27.4\n",
+		"go.mod": "module example.com/exceptions\n\ngo 1.27.5\n",
 		"x.go": "// Package x has reasoned exceptions.\npackage x\n\nfunc f() error { return nil }\n\n" +
 			"// G calls f.\nfunc G() {\n\t//lint:ignore errdiscard the fixture's reason\n\t_ = f()\n}\n",
 		"y_plan9.go": "package x\n\n//lint:ignore U1000 kept for the plan9 port\nfunc unused() {}\n",
@@ -132,6 +135,7 @@ func TestFileURL(t *testing.T) {
 // stops at staticcheck naming SA4000, exits 1 and starts no later gate (M1-G-TOOL-1;
 // DH-T-TOOLCHAIN-9).
 func TestStaticcheckFindingStopsTheGate(t *testing.T) {
+	requireSelfGate(t)
 	out, code := runGate(t, scratch(t, "staticcheck-seeded"))
 	assertStoppedAt(t, out, code, "staticcheck")
 	if code != 1 || !strings.Contains(out, "(SA4000)") {
@@ -144,7 +148,7 @@ func benchModule(t *testing.T, body string) string {
 	t.Helper()
 	root := t.TempDir()
 	writeFiles(t, root, map[string]string{
-		"go.mod":          "module example.com/benchseeded\n\ngo 1.27.4\n",
+		"go.mod":          "module example.com/benchseeded\n\ngo 1.27.5\n",
 		"x.go":            "// Package x is seeded for the bench builds.\npackage x\n",
 		"x_bench_test.go": "//go:build bench\n\npackage x\n\nimport \"testing\"\n\n" + body,
 	})
@@ -156,6 +160,7 @@ func benchModule(t *testing.T, body string) string {
 // layer and bench tags (-tags=replay,scenario,bench), so the bench files no gate
 // runs are still compiled and analyzed (gap-closure-plan.md Phase 15, the bench tag-set fix).
 func TestBrokenBenchFileFailsVet(t *testing.T) {
+	requireSelfGate(t)
 	if want := "-tags=replay,scenario,bench"; layerTags != want || !slices.Contains(vetTagSets, want) {
 		t.Fatalf("layerTags = %q, vetTagSets = %q; want %q in both", layerTags, vetTagSets, want)
 	}
@@ -173,6 +178,7 @@ func TestBrokenBenchFileFailsVet(t *testing.T) {
 // //go:build bench file fails the staticcheck gate on its layer-and-bench run and
 // not on the untagged one.
 func TestStaticcheckChecksBenchFiles(t *testing.T) {
+	requireSelfGate(t)
 	cfg := newTestConfig(t, benchModule(t, "func BenchmarkX(b *testing.B) {\n\tx := b.N\n\tif x == x {\n\t\tb.Log(x)\n\t}\n}\n"))
 	var out bytes.Buffer
 	err := cfg.staticcheckGate(context.Background(), &out)
@@ -189,9 +195,10 @@ func TestStaticcheckChecksBenchFiles(t *testing.T) {
 // untagged and layer builds, yet the gate stops at vet (M1-D-GATE-25 A,
 // M1-G-TOOL-17; DH-T-TOOLCHAIN-4).
 func TestBrokenE2EFileFailsVet(t *testing.T) {
+	requireSelfGate(t)
 	root := t.TempDir()
 	writeFiles(t, root, map[string]string{
-		"go.mod":      "module example.com/e2ebroken\n\ngo 1.27.4\n",
+		"go.mod":      "module example.com/e2ebroken\n\ngo 1.27.5\n",
 		"x.go":        "// Package x is seeded for the e2e vet run.\npackage x\n",
 		"e2e_test.go": "//go:build e2e\n\npackage x\n\nimport \"testing\"\n\nfunc TestE2E(t *testing.T) { undefinedCall() }\n",
 	})

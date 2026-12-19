@@ -7,6 +7,7 @@ import (
 	"maps"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/smartpcr/agent-plugin/src/go/loader"
@@ -148,7 +149,7 @@ func TestLayerOperations(t *testing.T) {
 		}
 		admin := []string{"logging", "sharing", "session.store"}
 		core := []string{"watch", "session.scope", "session.core", "session.views", "session.workdir", "fs.local", "sandbox.policy", "fs.ops", "fs.observe", "agent.registry", "jobs.registry", "tools.registry", "tools.prompt", "tools.endpoint", "llm.runtime", "agent.driver", "agent.presets", "preset.standard"}
-		base := []string{"session.title", "sandbox.local", "mcp.fleet", "skill.registry", "skill.filesystem", "skill.office", "office.libreoffice", "office.service"}
+		base := []string{"session.title", "sandbox.local", "mcp.fleet", "skill.registry", "skill.filesystem", "skill.office", "office.libreoffice", "office.service", "plugins"}
 		if want := slices.Concat(admin, core, base); !slices.Equal(ids, want) {
 			t.Errorf("%s: tree = %v, want %v (egress removed)", name, ids, want)
 		}
@@ -186,6 +187,8 @@ func TestLayerOperations(t *testing.T) {
 		for _, id := range base {
 			want[id] = BundleLabel + "base"
 		}
+		// P-25: base mounts plugin.host in the group plugins.
+		want["plugins"+loader.Separator+"plugin.host"] = BundleLabel + "base"
 		if !maps.Equal(owners, want) {
 			t.Errorf("%s: entry owners = %v, want %v", name, owners, want)
 		}
@@ -329,12 +332,29 @@ func TestBundlesParseAndResolve(t *testing.T) {
 		}
 	}
 	for _, name := range BundleNames() {
-		if !used[name] {
+		optional := strings.HasPrefix(name, OptionalPrefix)
+		if !used[name] && !optional {
 			t.Errorf("bundle %s is used by no profile", name)
 		}
 		layer, err := Bundle(name)
 		if err != nil {
 			t.Fatal(err)
+		}
+		// An x.*.yml bundle is stacked by no shipped profile (M5-TC-56,
+		// M5-OPT-1), so it is held to the optional shape here: one insert of one
+		// "x." group, disabled.
+		if optional {
+			if used[name] {
+				t.Errorf("optional bundle %s is stacked by a profile", name)
+			}
+			if len(layer.Ops) == 0 || len(layer.Ops[0].Entries) == 0 || !strings.HasPrefix(layer.Ops[0].Entries[0].ID, OptionalPrefix) {
+				t.Errorf("optional bundle %s inserts no %s group", name, OptionalPrefix)
+			}
+			for _, p := range bundleProblems(layer) {
+				t.Errorf("bundle %s: %s", name, p)
+			}
+		} else if len(OptionalGroups(layer)) > 0 {
+			t.Errorf("bundle %s inserts an optional group but is not an x.*.yml bundle", name)
 		}
 		tree, _, issues := loader.Compose([]loader.Layer{insertsOf(layer)})
 		if len(issues) > 0 {
