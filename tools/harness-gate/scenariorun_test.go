@@ -291,6 +291,7 @@ func TestScenarioGatesS17OrderAndRecordedLeg(t *testing.T) {
 // the recorded copilot-cli run dies before its leg leaves a result; the gate fails,
 // naming the leg not run, since the recorded leg must run (M2-DEC-4).
 func TestScenarioGatesS17RecordedLegNeverRan(t *testing.T) {
+	requireSelfGate(t)
 	if testing.Short() {
 		t.Skip("runs go test on a scratch module")
 	}
@@ -321,6 +322,7 @@ func TestScenarioGatesS17RecordedLegNeverRan(t *testing.T) {
 // cleanup the way the test kit fails a report row it cannot write, fails the gate:
 // the copilot-cli failure is recorded and never stands in for the parent's.
 func TestScenarioGatesS17ParentFailureWithRecordedLeg(t *testing.T) {
+	requireSelfGate(t)
 	if testing.Short() {
 		t.Skip("runs go test on a scratch module")
 	}
@@ -498,6 +500,7 @@ const s18Index = "built-through: DH-S-18\nstages:\n  DH-S-18:\n" +
 // rehearsal that did not pass hands nothing on, and the later scenario is not run
 // rather than run on a build of its own (impl.md 18.1).
 func TestScenarioGatesS18RehearsalHandoff(t *testing.T) {
+	requireSelfGate(t)
 	if testing.Short() {
 		t.Skip("runs go test on a scratch module")
 	}

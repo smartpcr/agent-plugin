@@ -687,9 +687,10 @@ func TestDiagnosisNeverWaitsForTheLaneLock(t *testing.T) {
 	}
 	defer held.Close()
 	t.Setenv(laneHelperEnv, "1")
+	useLaneBuild(t, laneTestRevision, "false")
 	var stdout, stderr bytes.Buffer
 	start := time.Now()
-	code := runLanerun(context.Background(), diagLanerunArgs(lock, diagHold, log, laneHelper("marker", marker)), &stdout, &stderr)
+	code := runLanerun(context.Background(), diagLanerunArgs(lock, "aaaaaaa-win", diagHold, log, laneHelper("marker", marker)), &stdout, &stderr)
 	if took := time.Since(start); took > 10*time.Second {
 		t.Errorf("took %s, want one try with no wait", took)
 	}
@@ -1139,7 +1140,7 @@ func TestLanediagKeepsAnOrderDependentDeadlockOwn(t *testing.T) {
 		record := diagRecord(t, out, headSHA, "-test.shuffle "+c.seed, "panic: test timed out after 20s", "FAIL\t"+pkg+"\t20.1s", "FAIL", testGateFailed)
 		var stdout, stderr bytes.Buffer
 		code := run(context.Background(), []string{"lanediag", "--record", record, "--lane", "win", "--head", head, "--base", base, "--out", out,
-			"--lock", filepath.Join(t.TempDir(), "lanes.lock"), "--timeout", "20s", "--pass-within", "15s"}, &stdout, &stderr)
+			"--lock", filepath.Join(t.TempDir(), "lanes.lock"), "--timeout", "20s"}, &stdout, &stderr)
 		if code != 0 {
 			t.Fatalf("seed %s: exit %d: %s%s", c.seed, code, stdout.String(), stderr.String())
 		}
@@ -1270,4 +1271,330 @@ func TestLanediagClassesTheCommittedTwoTimeoutRecord(t *testing.T) {
 			}
 		})
 	}
+}
+
+// refusedRun is a diagnosis run whose lanerun took no lane lock and ended with
+// outcome.
+func refusedRun(outcome string) diagResult {
+	lines := []string{"lanerun: build " + laneTestRevision, "lanerun: lock x", outcome}
+	code, _ := laneLogOutcome(lines)
+	return diagResult{lanerun: lines, exit: code, sealed: true, started: time.Unix(0, 0)}
+}
+
+var (
+	queueBusyRun = refusedRun("lanerun: queue busy after 10s")
+	turnRun      = refusedRun("lanerun: turn of 1234567 win until 2026-12-16T12:05:00.000Z")
+)
+
+// diagAttempt runs one attempt of lanediag d on the gate record and returns its
+// exit and messages.
+func diagAttempt(d *lanediag, record, head, base, out string) (int, string) {
+	var stdout, stderr bytes.Buffer
+	code := d.attempt(context.Background(), record, "win", head, base, out, &stdout, &stderr)
+	return code, stdout.String() + stderr.String()
+}
+
+// diagCheck is lanediag --check of out read at head: its exit and messages.
+func diagCheck(d *lanediag, out, head string) (int, string) {
+	var stdout, stderr bytes.Buffer
+	code := checkIn(d, out, head).check(context.Background(), out, &stdout, &stderr)
+	return code, stdout.String() + stderr.String()
+}
+
+// TestLanediagOrdersQueueBusyClasses (P-90 (C3) (a), (b), (e)): a run's exit 125
+// is class queue-busy with no merge-base run after it, and the verdict over the
+// classes is own, then undiagnosed, then queue-busy, then P-44 (6); --check
+// recomputes each.
+func TestLanediagOrdersQueueBusyClasses(t *testing.T) {
+	t.Parallel()
+	head, base, headSHA, _ := diagRepo(t)
+	two := append(append(timedOut(diagPkg, "1"), timedOut(diagPkg, "2")...), testGateFailed)
+	for _, c := range []struct {
+		name               string
+		output             []string
+		headRuns, baseRuns []diagResult
+		classes            []string
+		verdict            string
+		runs               int
+	}{
+		{"own and queue-busy", two, []diagResult{failedRun, queueBusyRun}, []diagResult{passed}, []string{classOwn, classQueueBusy}, verdictNot, 3},
+		{"queue-busy and undiagnosed", two, []diagResult{queueBusyRun, waitOver}, nil, []string{classQueueBusy, classUndiag}, verdictUndiag, 2},
+		{"load and queue-busy", two, []diagResult{passed, queueBusyRun}, nil, []string{classLoad, classQueueBusy}, verdictQueueBusy, 2},
+		{"queue-busy alone", append(timedOut(diagPkg, "1"), testGateFailed), []diagResult{queueBusyRun}, nil, []string{classQueueBusy}, verdictQueueBusy, 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			out := t.TempDir()
+			record := diagRecord(t, out, headSHA, c.output...)
+			var calls []string
+			d := fakeDiag(head, c.headRuns, c.baseRuns, &calls)
+			if code, msg := diagAttempt(d, record, head, base, out); code != 0 {
+				t.Fatalf("exit %d: %s", code, msg)
+			}
+			lines := readClass(t, filepath.Join(out, fmt.Sprintf("class-win-%s-20261211T0811Z-a1.txt", headSHA[:7])))
+			var got []string
+			for _, l := range lines[1 : len(lines)-1] {
+				got = append(got, strings.Fields(l)[2])
+			}
+			if !slices.Equal(got, c.classes) || lines[len(lines)-1] != c.verdict || len(calls) != c.runs {
+				t.Errorf("classes %v, verdict %q, runs %q; want %v, %q and %d runs", got, lines[len(lines)-1], calls, c.classes, c.verdict, c.runs)
+			}
+			if code, msg := diagCheck(d, out, head); code != 0 {
+				t.Errorf("--check exit %d: %s", code, msg)
+			}
+		})
+	}
+}
+
+// TestLanediagRetriesAfterAQueueBusyDiagnosis (P-90 (C3) (c)): a run
+// queue-busy class file is no attempt and not final: the next diagnosis is a2,
+// --check passes, and the attempts are those of the same diagnosis alone as a1.
+func TestLanediagRetriesAfterAQueueBusyDiagnosis(t *testing.T) {
+	t.Parallel()
+	head, base, headSHA, _ := diagRepo(t)
+	output := append(timedOut(diagPkg, "1"), testGateFailed)
+	var calls []string
+	out := t.TempDir()
+	record := diagRecord(t, out, headSHA, output...)
+	if code, msg := diagAttempt(fakeDiag(head, []diagResult{queueBusyRun}, nil, &calls), record, head, base, out); code != 0 || !strings.Contains(msg, "-a1.txt: "+verdictQueueBusy) {
+		t.Fatalf("a1: exit %d: %s", code, msg)
+	}
+	if attempts, _, err := laneAttempts(out, "win", headSHA[:7]); err != nil || len(attempts) != 0 {
+		t.Errorf("after a1 queue-busy: attempts %q, %v; want none", attempts, err)
+	}
+	d := fakeDiag(head, []diagResult{passed}, nil, &calls)
+	if code, msg := diagAttempt(d, record, head, base, out); code != 0 || !strings.Contains(msg, "-a2.txt: "+verdictLoad) {
+		t.Fatalf("a2 after a queue-busy a1: exit %d: %s", code, msg)
+	}
+	if code, msg := diagCheck(d, out, head); code != 0 {
+		t.Errorf("--check exit %d: %s", code, msg)
+	}
+	alone := t.TempDir()
+	diagAttempt(fakeDiag(head, []diagResult{passed}, nil, &calls), diagRecord(t, alone, headSHA, output...), head, base, alone)
+	got, _, err := laneAttempts(out, "win", headSHA[:7])
+	want, _, err2 := laneAttempts(alone, "win", headSHA[:7])
+	if err != nil || err2 != nil || len(got) != 1 || len(want) != 1 || !strings.HasSuffix(got[0], "-a2.txt") {
+		t.Errorf("attempts %q (%v), the diagnosis alone %q (%v): want one each, the queue-busy a1 consuming none", got, err, want, err2)
+	}
+}
+
+// TestLanediagKeepsAFinalVerdictFinal (P-90 (C3) (c)): after run
+// not-load-interrupted a second lanediag still exits 2, and a committed a2
+// still fails --check.
+func TestLanediagKeepsAFinalVerdictFinal(t *testing.T) {
+	t.Parallel()
+	head, base, headSHA, _ := diagRepo(t)
+	output := append(timedOut(diagPkg, "1"), testGateFailed)
+	var calls []string
+	out := t.TempDir()
+	record := diagRecord(t, out, headSHA, output...)
+	d := fakeDiag(head, []diagResult{failedRun}, []diagResult{passed}, &calls)
+	if code, msg := diagAttempt(d, record, head, base, out); code != 0 || !strings.Contains(msg, "-a1.txt: "+verdictNot) {
+		t.Fatalf("a1: exit %d: %s", code, msg)
+	}
+	if code, msg := diagAttempt(fakeDiag(head, []diagResult{passed}, nil, &calls), record, head, base, out); code != 2 || !strings.Contains(msg, "lanediag: verdict final: "+verdictNot) {
+		t.Errorf("after a final verdict: exit %d: %s", code, msg)
+	}
+	// An a2 made after an undiagnosed a1 elsewhere, committed beside the final a1.
+	other := t.TempDir()
+	r2 := diagRecord(t, other, headSHA, output...)
+	diagAttempt(fakeDiag(head, []diagResult{waitOver}, nil, &calls), r2, head, base, other)
+	if code, msg := diagAttempt(fakeDiag(head, []diagResult{passed}, nil, &calls), r2, head, base, other); code != 0 {
+		t.Fatalf("a2 elsewhere: exit %d: %s", code, msg)
+	}
+	ms, _ := filepath.Glob(filepath.Join(other, "*-a2*"))
+	for _, m := range ms {
+		b, err := os.ReadFile(m)
+		if err != nil || os.WriteFile(filepath.Join(out, filepath.Base(m)), b, 0o644) != nil {
+			t.Fatal(err)
+		}
+	}
+	if code, msg := diagCheck(d, out, head); code != 1 || !strings.Contains(msg, "-a1.txt: an attempt after "+verdictNot) {
+		t.Errorf("--check of an a2 after a final a1: exit %d: %s", code, msg)
+	}
+}
+
+// TestLanediagCheckBoundsQueueBusy (P-90 (C3) (a), (d)): --check rejects a
+// merge-base file after a queue-busy run, and names the second of two
+// consecutive run queue-busy class files.
+func TestLanediagCheckBoundsQueueBusy(t *testing.T) {
+	t.Parallel()
+	head, base, headSHA, baseSHA := diagRepo(t)
+	output := append(timedOut(diagPkg, "1"), testGateFailed)
+	sha7 := headSHA[:7]
+	t.Run("a merge-base run after a queue busy", func(t *testing.T) {
+		t.Parallel()
+		var calls []string
+		out := t.TempDir()
+		record := diagRecord(t, out, headSHA, output...)
+		d := fakeDiag(head, []diagResult{queueBusyRun}, nil, &calls)
+		diagAttempt(d, record, head, base, out)
+		same := fmt.Sprintf("diag-win-%s-20261211T0811Z-a1-1.txt", sha7)
+		b, err := os.ReadFile(filepath.Join(out, same))
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The same run, as the merge-base run it would be.
+		body := string(b[:bytes.LastIndex(bytes.TrimSuffix(b, []byte("\n")), []byte("\n"))+1])
+		body = strings.Replace(strings.Replace(body, "commit: "+headSHA+"\n", "commit: "+baseSHA+"\n", 1), "\nbase: -\n", "\nbase: "+baseSHA+"\n", 1)
+		if err := writeSealed(filepath.Join(out, strings.Replace(same, ".txt", "-base.txt", 1)), []byte(body)); err != nil {
+			t.Fatal(err)
+		}
+		class := filepath.Join(out, fmt.Sprintf("class-win-%s-20261211T0811Z-a1.txt", sha7))
+		lines := readClass(t, class)
+		lines[1] += " " + strings.Replace(same, ".txt", "-base.txt", 1)
+		os.Remove(class)
+		if err := writeSealed(class, []byte(strings.Join(lines, "\n")+"\n")); err != nil {
+			t.Fatal(err)
+		}
+		if code, msg := diagCheck(d, out, head); code != 1 || !strings.Contains(msg, "a merge-base run after a queue busy") {
+			t.Errorf("--check exit %d: %s", code, msg)
+		}
+	})
+	t.Run("two consecutive queue-busy files", func(t *testing.T) {
+		t.Parallel()
+		var calls []string
+		out := t.TempDir()
+		record := diagRecord(t, out, headSHA, output...)
+		d := fakeDiag(head, []diagResult{queueBusyRun, queueBusyRun}, nil, &calls)
+		for _, a := range []string{"a1", "a2"} {
+			if code, msg := diagAttempt(d, record, head, base, out); code != 0 || !strings.Contains(msg, "-"+a+".txt: "+verdictQueueBusy) {
+				t.Fatalf("%s: exit %d: %s", a, code, msg)
+			}
+		}
+		if code, msg := diagCheck(d, out, head); code != 1 || !strings.Contains(msg, fmt.Sprintf("class-win-%s-20261211T0811Z-a2.txt: a second consecutive %s", sha7, verdictQueueBusy)) {
+			t.Errorf("--check exit %d: %s", code, msg)
+		}
+	})
+}
+
+// TestLanediagTreatsATurnRefusalAsBusy (P-90 (C3)): a run's exit 124 is class
+// undiagnosed, as an exit 121 is, on the commit and on the merge base, and the
+// attempt is a run undiagnosed attempt.
+func TestLanediagTreatsATurnRefusalAsBusy(t *testing.T) {
+	t.Parallel()
+	head, base, headSHA, _ := diagRepo(t)
+	slow := ran("lanerun: exit 0", string(passed.output), 901*time.Second)
+	for name, runs := range map[string][2][]diagResult{
+		"on the commit":     {{turnRun}, nil},
+		"on the merge base": {{slow}, {turnRun}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			out := t.TempDir()
+			record := diagRecord(t, out, headSHA, append(timedOut(diagPkg, "1"), testGateFailed)...)
+			var calls []string
+			d := fakeDiag(head, runs[0], runs[1], &calls)
+			if code, msg := diagAttempt(d, record, head, base, out); code != 0 || !strings.Contains(msg, "-a1.txt: "+verdictUndiag) {
+				t.Fatalf("exit %d: %s", code, msg)
+			}
+			if lines := readClass(t, filepath.Join(out, fmt.Sprintf("class-win-%s-20261211T0811Z-a1.txt", headSHA[:7]))); strings.Fields(lines[1])[2] != classUndiag {
+				t.Errorf("class line %q, want %s", lines[1], classUndiag)
+			}
+			if code, msg := diagCheck(d, out, head); code != 0 {
+				t.Errorf("--check exit %d: %s", code, msg)
+			}
+			if attempts, _, err := laneAttempts(out, "win", headSHA[:7]); err != nil || len(attempts) != 1 {
+				t.Errorf("attempts %q, %v; want the one run undiagnosed", attempts, err)
+			}
+		})
+	}
+}
+
+// TestLanediagPassesItsTicketAndYields (P-90 (C7), (C8)): every outer lanerun
+// --lock argument list lanediag builds holds --ticket <sha7>-<lane>
+// --turn-follows, never the WSL supervisor command inside it; lanediag's own
+// next turn ends on every way out of a diagnosis, another ticket's is left
+// byte-identical, and a queue lock busy at the yield leaves state as it is.
+func TestLanediagPassesItsTicketAndYields(t *testing.T) {
+	t.Parallel()
+	d := &lanediag{lane: "wsl", distro: "Ubuntu-24.04", wslGate: "/home/dsh/src/hg", floor: "1.27.5"}
+	command, _ := d.diagCommand(d.moduleDir("/home/dsh/src/c", "src/m"), []string{"test", "./p"}, 45*time.Minute, `C:\T\lanediag-1`)
+	args := diagLanerunArgs(`C:\L\lanes.lock`, "abcdef0-wsl", diagHold, "log", command)
+	sep := slices.Index(args, "--")
+	if i := slices.Index(args, "--ticket"); i < 0 || i > sep || args[i+1] != "abcdef0-wsl" || !slices.Contains(args[:sep], "--turn-follows") {
+		t.Errorf("the outer lanerun arguments %q lack --ticket abcdef0-wsl --turn-follows", args[:sep])
+	}
+	for _, flag := range []string{"--ticket", "--queue", "--turn-follows"} {
+		if slices.ContainsFunc(args[sep:], func(a string) bool { return strings.Contains(a, flag) }) {
+			t.Errorf("the WSL supervisor command holds %s: %q", flag, args[sep:])
+		}
+	}
+
+	head, base, headSHA, _ := diagRepo(t)
+	own, other := headSHA[:7]+"-win", "1234567-win"
+	output := append(timedOut(diagPkg, "1"), testGateFailed)
+	setState := func(t *testing.T, f *laneQueueFixture, s laneQueueState) string {
+		t.Helper()
+		if err := os.MkdirAll(f.queue, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(f.queue, laneQueueStateName), []byte(s.String()+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return f.state()
+	}
+	for _, c := range []struct {
+		name     string
+		runs     []diagResult
+		head     string // "" for the record's worktree
+		next     string
+		wantCode int
+	}{
+		{"its diagnosis ends in success", []diagResult{passed}, "", own, 0},
+		{"its diagnosis ends in an error before its first run", nil, base, own, 2},
+		{"its diagnosis ends in a refused run", []diagResult{waitOver}, "", own, 0},
+		{"another ticket owns the turn", []diagResult{turnRun}, "", other, 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			f := newLaneQueueFixture(t, 0)
+			before := setState(t, f, laneQueueState{kind: "released", gen: 3, stamp: time.Now(), next: c.next})
+			out := t.TempDir()
+			var calls []string
+			d := fakeDiag(head, c.runs, nil, &calls)
+			d.lock = f.lock
+			h := head
+			if c.head != "" {
+				h = c.head
+			}
+			if code, msg := diagAttempt(d, diagRecord(t, out, headSHA, output...), h, base, out); code != c.wantCode {
+				t.Fatalf("exit %d, want %d: %s", code, c.wantCode, msg)
+			}
+			s := f.parsedState()
+			if c.next == own && (s.kind != "released" || s.next != "" || s.gen != 4) {
+				t.Errorf("state after its diagnosis = %q, want its turn yielded at gen 4", f.state())
+			}
+			if c.next == other {
+				if got := f.state(); got != before {
+					t.Errorf("its yield changed another ticket's turn: %q, want %q", got, before)
+				}
+				code, log := f.try(other)
+				wantExit(t, other+" inside its window", code, 0, log)
+			}
+		})
+	}
+	t.Run("the queue lock is busy at its yield", func(t *testing.T) {
+		t.Parallel()
+		f := newLaneQueueFixture(t, 0)
+		at := time.Now().Add(40*time.Second - f.window)
+		before := setState(t, f, laneQueueState{kind: "released", gen: 3, stamp: at, next: own})
+		hold := f.holdQueue(12 * time.Second)
+		out := t.TempDir()
+		var calls []string
+		d := fakeDiag(head, nil, nil, &calls)
+		d.lock = f.lock
+		if code, msg := diagAttempt(d, diagRecord(t, out, headSHA, output...), base, base, out); code != 2 || !strings.Contains(msg, "lanediag: yield "+own+": queue busy") {
+			t.Errorf("exit %d, want 2 and the yield not made: %s", code, msg)
+		}
+		hold.wait(t)
+		if got := f.state(); got != before {
+			t.Fatalf("a yield at a busy queue changed state: %q, want %q", got, before)
+		}
+		code, log := f.try(other)
+		wantTurn(t, other+" in the unyielded turn", code, log, own)
+		sleepUntil(at.Add(f.window + 500*time.Millisecond))
+		code, log = f.try(other)
+		wantExit(t, other+" after the turn's window", code, 0, log)
+	})
 }
