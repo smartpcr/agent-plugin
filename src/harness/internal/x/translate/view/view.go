@@ -439,7 +439,7 @@ func reasoning(ctx context.Context, rs session.ReadSession, seq event.Seq, block
 		return nil, ErrNoBlock
 	}
 	bs := m.Message.Blocks()
-	if block >= len(bs) || bs[block].Kind != vocab.KindReasoning || bs[block].Reasoning == nil || bs[block].Reasoning.Redacted {
+	if block < 0 || block >= len(bs) || bs[block].Kind != vocab.KindReasoning || bs[block].Reasoning == nil || bs[block].Reasoning.Redacted {
 		return nil, ErrNoBlock
 	}
 	return translate.Paragraphs(bs[block].Reasoning.Text), nil

@@ -431,18 +431,25 @@ func TestRoutes(t *testing.T) {
 		t.Fatal(err)
 	}
 	path := "/sessions/" + string(r.h.ID()) + "/events/" + strconv.FormatUint(uint64(r.seq), 10) + "/reasoning/"
-	serve := func(method, block, action string) *httptest.ResponseRecorder {
+	do := func(method, target string, form url.Values) *httptest.ResponseRecorder {
 		var body io.Reader
-		if method == http.MethodPost {
-			body = strings.NewReader(url.Values{web.TokenField: {"form-owner"}, "action": {action}}.Encode())
+		if form != nil {
+			body = strings.NewReader(form.Encode())
 		}
-		req := httptest.NewRequest(method, path+block+"/translation", body)
+		req := httptest.NewRequest(method, target, body)
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		req.Header.Set("Sec-Fetch-Site", "same-origin")
 		req.Header.Set("HX-Request", "true")
 		rec := httptest.NewRecorder()
 		routes.ServeHTTP(rec, req)
 		return rec
+	}
+	serve := func(method, block, action string) *httptest.ResponseRecorder {
+		var form url.Values
+		if method == http.MethodPost {
+			form = url.Values{web.TokenField: {"form-owner"}, "action": {action}}
+		}
+		return do(method, path+block+"/translation", form)
 	}
 	if rec := serve(http.MethodGet, "0", ""); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `data-state="idle"`) || r.f.sends.Load() != 0 {
 		t.Fatalf("GET: %d %s, sends %d", rec.Code, rec.Body, r.f.sends.Load())
@@ -462,4 +469,203 @@ func TestRoutes(t *testing.T) {
 	if rec := serve(http.MethodPost, "0", "send-everything"); rec.Code == http.StatusOK || r.f.sends.Load() != 2 {
 		t.Fatalf("bad action: %d %s, sends %d", rec.Code, rec.Body, r.f.sends.Load())
 	}
+	if rec := serve(http.MethodPost, "1", "translation"); rec.Code != http.StatusNotFound || r.f.sends.Load() != 2 {
+		t.Fatalf("POST to no block: %d %s, sends %d", rec.Code, rec.Body, r.f.sends.Load())
+	}
+	if rec := do(http.MethodPost, path+"0/translation", url.Values{"action": {"translation"}}); rec.Code == http.StatusOK || r.f.sends.Load() != 2 {
+		t.Fatalf("POST without the form token: %d %s, sends %d", rec.Code, rec.Body, r.f.sends.Load())
+	}
+	bad := "/sessions/" + string(r.h.ID()) + "/events/"
+	for _, target := range []string{bad + "abc/reasoning/0/translation", bad + "0/reasoning/x/translation", path + "-1/translation"} {
+		if rec := do(http.MethodGet, target, nil); rec.Code != http.StatusNotFound {
+			t.Fatalf("GET %s: %d %s", target, rec.Code, rec.Body)
+		}
+		if rec := do(http.MethodPost, target, url.Values{web.TokenField: {"form-owner"}, "action": {"translation"}}); rec.Code != http.StatusNotFound || r.f.sends.Load() != 2 {
+			t.Fatalf("POST %s: %d %s, sends %d", target, rec.Code, rec.Body, r.f.sends.Load())
+		}
+	}
+}
+
+// TestConfigValidate: auto, empty and a language tag are valid targets;
+// anything else is translate/invalid.
+func TestConfigValidate(t *testing.T) {
+	for _, target := range []string{"", view.Auto, "zh", "pt-BR"} {
+		if err := (view.Config{TargetLanguage: target}).Validate(); err != nil {
+			t.Errorf("%q: %v", target, err)
+		}
+	}
+	for _, target := range []string{"!!not a tag", "x"} {
+		if err := (view.Config{TargetLanguage: target}).Validate(); herr.Kind(err) != translate.CodeInvalid {
+			t.Errorf("%q = %v, want %s", target, err, translate.CodeInvalid)
+		}
+	}
+}
+
+// TestNoBlockThere: a negative or out-of-range block, a seq past the durable
+// end and an unknown session are ErrNoBlock from Draw, Render and Change, which
+// then send nothing; so is a contribution scope that names no block.
+func TestNoBlockThere(t *testing.T) {
+	r := setup(t, "fake", &fake{})
+	for _, c := range []struct {
+		name  string
+		sid   session.ID
+		seq   event.Seq
+		block int
+	}{
+		{"negative block", r.h.ID(), r.seq, -1},
+		{"past the last block", r.h.ID(), r.seq, 1},
+		{"past the durable end", r.h.ID(), r.seq + 100, 0},
+		{"unknown session", session.ID("no-such-session"), r.seq, 0},
+	} {
+		if _, err := r.v.Draw(bg, en, owner, c.sid, c.seq, c.block, nil); !errors.Is(err, view.ErrNoBlock) {
+			t.Errorf("%s: Draw = %v", c.name, err)
+		}
+		if _, err := r.v.Render(bg, en, owner, c.sid, c.seq, c.block); !errors.Is(err, view.ErrNoBlock) {
+			t.Errorf("%s: Render = %v", c.name, err)
+		}
+		if err := r.v.Change(bg, en, owner, c.sid, c.seq, c.block, view.ShowTranslation); !errors.Is(err, view.ErrNoBlock) {
+			t.Errorf("%s: Change = %v", c.name, err)
+		}
+	}
+	if r.f.sends.Load() != 0 {
+		t.Fatalf("sent %d for no block", r.f.sends.Load())
+	}
+	render := r.v.Contribution().Render
+	for _, data := range []any{nil, "not a block", transcript.ReasoningBlock{Session: string(r.h.ID()), Seq: -1}} {
+		if _, err := render(bg, en, shell.Scope{Data: data}, ui.SafeHTML{}); !errors.Is(err, view.ErrNoBlock) {
+			t.Errorf("scope data %#v: %v", data, err)
+		}
+	}
+	html, err := render(bg, en, shell.Scope{Data: transcript.ReasoningBlock{Session: string(r.h.ID()), Seq: int64(r.seq)}}, ui.SafeHTML{})
+	if err != nil || !strings.Contains(string(html.HTML()), `data-state="idle"`) {
+		t.Fatalf("contribution of the block: %v\n%s", err, html.HTML())
+	}
+}
+
+// TestChangeRefused: a view without its preference refuses every change and
+// sends nothing; a target that is not a language leaves the provider
+// unavailable, so a draw shows the original and a change is refused unsent.
+func TestChangeRefused(t *testing.T) {
+	r := setup(t, "fake", &fake{})
+	unset := &view.View{Config: r.v.Config, Service: r.v.Service, Sessions: r.v.Sessions}
+	for _, action := range []string{view.ShowOriginal, view.ShowTranslation} {
+		if err := unset.Change(bg, en, owner, r.h.ID(), r.seq, 0, action); err == nil {
+			t.Errorf("%s with no preference: no error", action)
+		}
+	}
+	if b, err := unset.Draw(bg, en, owner, r.h.ID(), r.seq, 0, nil); err != nil || b.State != view.StateIdle {
+		t.Fatalf("draw with no preference: %+v, %v", b, err)
+	}
+	r.v.Config.TargetLanguage = "!!not a tag"
+	if b := r.draw(t, owner, nil); b.State != view.StateUnavailable || b.Switch != "" || strings.Contains(texts(b), "[") {
+		t.Fatalf("bad target: %+v", b)
+	}
+	if err := r.v.Change(bg, en, owner, r.h.ID(), r.seq, 0, view.ShowTranslation); err == nil {
+		t.Fatal("a change to a bad target reported no error")
+	}
+	if r.f.sends.Load() != 0 {
+		t.Fatalf("sent %d", r.f.sends.Load())
+	}
+}
+
+// TestAutoTargetFallsBack: auto, with a request that names no language,
+// translates to the default UI language.
+func TestAutoTargetFallsBack(t *testing.T) {
+	r := setup(t, "fake", &fake{})
+	r.v.Config.TargetLanguage = view.Auto
+	if err := r.v.Change(bg, ui.Req{}, owner, r.h.ID(), r.seq, 0, view.ShowTranslation); err != nil {
+		t.Fatal(err)
+	}
+	if b := must(r.v.Draw(bg, ui.Req{}, owner, r.h.ID(), r.seq, 0, nil)); b.State != view.StateTranslated || r.f.sends.Load() != 2 {
+		t.Fatalf("auto, no language: %+v, sends %d", b, r.f.sends.Load())
+	}
+	if b := r.draw(t, owner, nil); b.State != view.StateTranslated || r.f.sends.Load() != 2 {
+		t.Fatalf("auto, en: %+v, sends %d", b, r.f.sends.Load())
+	}
+}
+
+// TestFailureReason: a failure with no error class is named cancelled when
+// the change was cancelled and error otherwise, and offers Retry.
+func TestFailureReason(t *testing.T) {
+	r := setup(t, "fake", &fake{})
+	for failed, want := range map[error]string{context.Canceled: "cancelled", errors.New("boom"): "error"} {
+		b := r.draw(t, owner, failed)
+		if b.State != view.StateFailed || !b.Retry || !strings.Contains(b.Status, want) {
+			t.Errorf("%v: %+v", failed, b)
+		}
+	}
+}
+
+// TestComponent: translate.view refuses a bad target; loaded, it registers
+// both routes, contributes to the transcript's reasoning region where the
+// shell declares it, and unloading it removes both.
+func TestComponent(t *testing.T) {
+	r := setup(t, "fake", &fake{})
+	for _, withRegion := range []bool{true, false} {
+		root := testkit.Tree(t)
+		routes := web.New(web.Config{}, web.Options{})
+		sh := shell.New()
+		for _, err := range []error{
+			second(translate.Key.Provide(root, r.v.Service)),
+			second(session.Key.Provide(root, r.svcs)),
+			second(web.Key.Provide(root, routes)),
+			second(prefs.Key.Provide(root, prefs.NewMemory())),
+			second(shell.Key.Provide(root, sh)),
+		} {
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		if withRegion {
+			if err := sh.Declare(root, shell.Region{Name: transcript.RegionReasoningBody, Kind: shell.Wrap}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := wait(root.Use(view.Component, view.Config{Provider: "fake", TargetLanguage: "!!not a tag"})); err == nil || !strings.Contains(err.Error(), string(translate.CodeInvalid)) {
+			t.Fatalf("bad target loaded: %v", err)
+		}
+		f, err := root.Use(view.Component, view.Config{Provider: "fake"})
+		if err == nil {
+			err = f.Wait()
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := mounted(routes); !got[view.RouteShow] || !got[view.RouteChange] {
+			t.Fatalf("routes %v", got)
+		}
+		if got := contributed(sh); got != withRegion {
+			t.Fatalf("region declared %v, contributed %v", withRegion, got)
+		}
+		f.Dispose()
+		if got := mounted(routes); got[view.RouteShow] || got[view.RouteChange] || contributed(sh) {
+			t.Fatalf("after unload: routes %v, contributed %v", got, contributed(sh))
+		}
+	}
+}
+
+func second[T any](_ T, err error) error { return err }
+
+func wait(f *cordis.Fiber, err error) error {
+	if err != nil {
+		return err
+	}
+	return f.Wait()
+}
+
+func mounted(routes *web.Routes) map[string]bool {
+	got := map[string]bool{}
+	for _, r := range routes.List() {
+		got[r.Name] = true
+	}
+	return got
+}
+
+func contributed(sh shell.Shell) bool {
+	for _, c := range sh.Contributions() {
+		if c.ID == view.Name {
+			return true
+		}
+	}
+	return false
 }
