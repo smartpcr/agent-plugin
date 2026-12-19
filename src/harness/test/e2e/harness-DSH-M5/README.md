@@ -110,6 +110,17 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   for them. Run them with `DSH_M5_VSR_LANE_PROOF=1`; until Stage 2.7 merges, they fail at its fetch
   step. Stage 2.4 stays open (P-72) until all six scenarios pass in that run. Each scenario
   passes only when its trace names every feature step in order, each `-> done.`.
+- `later_framework_pieces_and_small_tools_vendor_search_range_image_and_typescript_client_lane_proof.feature`
+  and its `_test.go` (Stage 2.7, P-72 under P-128 option A) read Stage 2.7's merged PR: they fetch
+  `origin/main` and the PR head (`refs/pull/<n>/head`), read the PR description with `gh pr view`, and
+  take E from the PR head's passing `gatetest-` log. On E, in a temporary worktree, they run
+  `tools/harness-trace` and the Stage 2.4 packages' tests and compare `tsgen`'s output with
+  `src/harness/clients/typescript/`. E is checked out at a path fixed by its hash, claimed with an atomic
+  `mkdir` (a run that finds it taken uses a fresh directory), so Go's build cache stays warm; the suite then
+  fits Go's default 10-minute test timeout. They check the commits after E
+  (P-57, P-71 (5), P-128 (1), (A5)), the PR's file list against P-72, attempt 1 on G kept byte for byte
+  from `21e6a78b`, the *Lanes end (P-128)* block and the one pointer commit's rows 49.12 to 49.14. Each
+  scenario passes only when its trace names every feature step in order, each `-> done.`.
 - `senders_uploads_importer_and_updater_session_log_contribution_to_the_vendor.feature` and its `_test.go`
   (Stage 3.3, `session.logupload`) mount the real component on a cordis root over a `testkit/temphome`
   SQLite store (`service:sqlite-embedded`), a sharing gate whose session-log-contribution kind names the
