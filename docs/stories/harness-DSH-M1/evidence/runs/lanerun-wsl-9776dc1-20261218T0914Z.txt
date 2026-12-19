@@ -1,0 +1,9 @@
+lanerun: build fe0a141c06cf3bd8ece995bbafc7466b49cb41e6
+lanerun: lock C:\ProgramData\dsh-lanes\lanes.lock
+lanerun: queue C:\ProgramData\dsh-lanes\queue head none
+lanerun: queue state released 26 2026-12-18T08:05:15.457Z lane lock free
+lanerun: acquired after 0.0 s
+lanerun: command C:\Windows\System32\wsl.exe -e bash -lc "cd /home/dsh/src/s39-9776dc1-wsl1 && exec /home/dsh/src/s39-9776dc1-wsl1/../harness-gate-9776dc1 lanerun --hold 235m --end-on-stdin-eof --log /home/dsh/src/s39-9776dc1-wsl1/../lanerun-wsl-9776dc1-20261218T0914Z-inner.txt -- bash /home/dsh/src/s39-9776dc1-wsl1/tools/harness-gate/lanes/wsl.sh"
+lanerun: hold 4h0m0s
+lanerun: exit 3
+sha256: ea5ecbe39ce2e90d779455d54c533b055024b4d36697f96436f5fae80baf3e09
