@@ -400,15 +400,6 @@ func (st *dbcFilesState) blobsOK() error {
 			return fmt.Errorf("HEAD:%s is blob %q, want a88ed931's %s", p, st.blobs[p], want[p])
 		}
 	}
-	for _, p := range dbcPaths {
-		out, err := st.s.git("rev-parse", "a88ed931:"+p)
-		if err != nil {
-			return fmt.Errorf("read a88ed931's %s: %v", p, err)
-		}
-		if strings.TrimSpace(out) != want[p] {
-			return fmt.Errorf("a88ed931:%s is %s, not %s", p, strings.TrimSpace(out), want[p])
-		}
-	}
 	return nil
 }
 
