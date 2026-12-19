@@ -31,6 +31,7 @@ Feature: Signed update manifest publisher
     When harness-gate publish runs the release into a temp release directory and a temp evidence directory
     Then harness-gate publish exits 0 and reports "update metadata: none (D-M5-6)"
     And that run never ran the update-metadata step: it made no update directory and every update-metadata line it printed is "update metadata: none (D-M5-6)"
+    And the publish step run in-process for release kind "public" with no update key publishes the release while its update-metadata spy records zero calls
     And none of the four update-metadata files is written under the release directory
     And none of the four update-metadata files is attached to the release or listed in its attached-asset manifest
     And the release evidence file contains "update metadata: none (D-M5-6)"

@@ -1005,8 +1005,7 @@ func (w *sumpWorld) gateExitsReporting(code int, line string) error {
 // command's summary carries the candidate's update-metadata line: Step.updateMetadata
 // records publish.NoUpdateMetadata only on the branch that returns before calling the
 // step, while a call that succeeds records its four files "(test-key, C243)" and one that
-// fails exits 1. The in-process spy on runPublish is TestPublishReleaseKind
-// (publishcmd_test.go).
+// fails exits 1. The direct zero-call spy assertion is publishStepSpyNeverCalled.
 func (w *sumpWorld) updateStepNeverRan(line string) error {
 	if line != publish.NoUpdateMetadata {
 		return fmt.Errorf("the scenario expects %q, but a release that skips the step records %q", line, publish.NoUpdateMetadata)
@@ -1040,6 +1039,56 @@ func (w *sumpWorld) updateStepNeverRan(line string) error {
 	}
 	if strings.Contains(w.gateRun.out, "("+string(publish.ReleaseTestKey)+", C243)") {
 		return fmt.Errorf("harness-gate publish reports update-metadata assets:\n%s", w.gateRun.out)
+	}
+	return nil
+}
+
+// publishStepSpyNeverCalled runs in-process the publish.Step that runPublish builds for
+// the scenario's release kind with no DSH_UPDATE_KEY, its UpdateMetadata (the seam
+// runPublish fills from publishUpdateMetadata) a counting spy around the real step, and
+// asserts the spy recorded zero calls while the release was still published.
+func (w *sumpWorld) publishStepSpyNeverCalled(kind string) error {
+	k, err := publish.ParseReleaseKind(kind)
+	if err != nil {
+		return err
+	}
+	if k != w.kind {
+		return fmt.Errorf("the scenario's release kind is %q, not %q", w.kind, k)
+	}
+	key, err := publish.ParseUpdateKey(os.Getenv(publish.UpdateKeyEnv))
+	if err != nil {
+		return err
+	}
+	if key != nil {
+		return fmt.Errorf("%s is set; the scenario configures no update key", publish.UpdateKeyEnv)
+	}
+	out, client := w.out, w.client
+	defer func() { w.out, w.client = out, client }()
+	p, err := w.plan("public-in-process")
+	if err != nil {
+		return err
+	}
+	w.calls = 0
+	c, err := w.step(key, "stable").Run(context.Background(), p)
+	if err != nil {
+		return fmt.Errorf("the in-process %s release failed: %w", k, err)
+	}
+	if w.calls != 0 {
+		return fmt.Errorf("the update-metadata spy recorded %d calls for a %s release, want 0", w.calls, k)
+	}
+	if len(w.client.releases) != 1 {
+		return fmt.Errorf("the in-process %s release created %d releases, want 1", k, len(w.client.releases))
+	}
+	for _, a := range w.client.releases[0].Assets {
+		if slices.Contains(publish.UpdateMetadataFiles, a.Name) {
+			return fmt.Errorf("the in-process %s release attaches %s", k, a.Name)
+		}
+	}
+	if f := sumpUpdateFiles(w.out); len(f) != 0 {
+		return fmt.Errorf("the in-process %s release wrote update-metadata files: %q", k, f)
+	}
+	if c.UpdateMetadata != publish.NoUpdateMetadata {
+		return fmt.Errorf("the in-process %s release records %q, want %q", k, c.UpdateMetadata, publish.NoUpdateMetadata)
 	}
 	return nil
 }
@@ -1679,6 +1728,7 @@ func InitializeScenario_senders_uploads_importer_and_updater_signed_update_manif
 	ctx.Step(`^harness-gate publish runs the release into a temp release directory and a temp evidence directory$`, w.gatePublicRelease)
 	ctx.Step(`^harness-gate publish exits (\d+) and reports "([^"]*)"$`, w.gateExitsReporting)
 	ctx.Step(`^that run never ran the update-metadata step: it made no update directory and every update-metadata line it printed is "([^"]*)"$`, w.updateStepNeverRan)
+	ctx.Step(`^the publish step run in-process for release kind "([^"]*)" with no update key publishes the release while its update-metadata spy records zero calls$`, w.publishStepSpyNeverCalled)
 	ctx.Step(`^none of the four update-metadata files is written under the release directory$`, w.noUpdateFilesUnderOut)
 	ctx.Step(`^none of the four update-metadata files is attached to the release or listed in its attached-asset manifest$`, w.noneAttached)
 	ctx.Step(`^the release evidence file contains "([^"]*)"$`, w.evidenceContains)
