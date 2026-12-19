@@ -57,8 +57,6 @@ type gtplWorld struct {
 	rootForgeText string
 }
 
-func (w *gtplWorld) block(title string) (string, error) { return gtplBlock(title) }
-
 // ---------------------------------------------------------------------------
 // Shared Givens.
 

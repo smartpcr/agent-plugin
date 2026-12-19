@@ -1004,11 +1004,10 @@ func gtplGoTest(wt string, timeout time.Duration, args ...string) (gtplRun, erro
 }
 
 type gtplCheck struct {
-	built       bool
-	originMain  string
-	cmd         string
-	run         gtplRun
-	recordsSeen string
+	built      bool
+	originMain string
+	cmd        string
+	run        gtplRun
 }
 
 // gtplLanediag runs lanediag --check by P-90 (C3)'s rule for the launcher on a
