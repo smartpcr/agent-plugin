@@ -165,6 +165,11 @@ func (s *Service) pieces(ctx context.Context, rs session.ReadSession, f Fragment
 	if f.Block < 0 || f.Block >= len(blocks) || blocks[f.Block].Kind != vocab.KindReasoning || blocks[f.Block].Reasoning == nil {
 		return nil, herr.Newf(CodeInvalid, "translate: block %d of seq %d is not reasoning", f.Block, f.Seq)
 	}
+	// A redacted block's text is the provider's, not the reader's: it is never
+	// looked up or sent, whatever text it carries.
+	if blocks[f.Block].Reasoning.Redacted {
+		return nil, herr.Newf(CodeNotTranslatable, "translate: block %d of seq %d is redacted reasoning", f.Block, f.Seq)
+	}
 	ps := Paragraphs(blocks[f.Block].Reasoning.Text)
 	if f.Para < 0 || f.Para >= len(ps) {
 		return nil, herr.Newf(CodeInvalid, "translate: block %d of seq %d has no paragraph %d", f.Block, f.Seq, f.Para)

@@ -180,6 +180,7 @@
   "translate.translated": "由 %s 翻译。",
   "translate.unwritable": "另一个 dsh 进程持有此会话，无法在此翻译。",
   "translate.idle": "尚未翻译。",
+  "translate.original-only": "此处无可翻译内容：代码、公式和表格始终显示原文。",
   "translate.view-original": "查看原文",
   "translate.view-translation": "查看译文",
   "translate.retry": "重试",

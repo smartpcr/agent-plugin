@@ -277,6 +277,7 @@ const (
 	TranslateTranslated      Key = "translate.translated"
 	TranslateUnwritable      Key = "translate.unwritable"
 	TranslateIdle            Key = "translate.idle"
+	TranslateOriginalOnly    Key = "translate.original-only"
 	TranslateViewOriginal    Key = "translate.view-original"
 	TranslateViewTranslation Key = "translate.view-translation"
 	TranslateRetry           Key = "translate.retry"
@@ -1153,7 +1154,7 @@ var keys = []Key{
 	StateOffline, StateStopped, StateRetry,
 	TranscriptFailed, TranscriptEarlier, UsertextMasked, RemoteimageLoad, RemoteimageFailed, RemoteimageRefused,
 	TranslateToolbar, TranslateNone, TranslateSettings, TranslateUnavailable, TranslateFailed, TranslateTranslating,
-	TranslateTranslated, TranslateUnwritable, TranslateIdle, TranslateViewOriginal, TranslateViewTranslation, TranslateRetry,
+	TranslateTranslated, TranslateUnwritable, TranslateIdle, TranslateOriginalOnly, TranslateViewOriginal, TranslateViewTranslation, TranslateRetry,
 	FeedbackUp, FeedbackDown, FeedbackClear, FeedbackNote, FeedbackRemark, FeedbackSave, FeedbackCategoryGeneral,
 	FeedbackCategoryBug, FeedbackCategoryIdea, FeedbackTooLong, FeedbackTextLength, FeedbackKept, FeedbackQueued, FeedbackChanged,
 	FeedbackOpen, FeedbackTitle, FeedbackBack,

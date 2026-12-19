@@ -36,7 +36,7 @@ func Paragraphs(text string) []Paragraph {
 		trim := strings.TrimSpace(line)
 		if fence != "" {
 			cur = append(cur, line)
-			if strings.HasPrefix(trim, fence) && (fence == "$$" || strings.Trim(trim, fence[:1]) == "") {
+			if closes(trim, fence) {
 				fence = ""
 				flush(true)
 			}
@@ -63,14 +63,33 @@ func Paragraphs(text string) []Paragraph {
 	return out
 }
 
-// opener is the fence a line opens, "" when it opens none.
+// opener is the fence a line opens, "" when it opens none. A backtick or
+// tilde fence is the line's whole leading run of that character, so a longer
+// opening fence is kept at its length.
 func opener(trim string) string {
-	for _, f := range []string{"```", "~~~", "$$"} {
-		if strings.HasPrefix(trim, f) {
-			return f
+	if strings.HasPrefix(trim, "$$") {
+		return "$$"
+	}
+	for _, c := range []byte{'`', '~'} {
+		n := 0
+		for n < len(trim) && trim[n] == c {
+			n++
+		}
+		if n >= 3 {
+			return trim[:n]
 		}
 	}
 	return ""
+}
+
+// closes reports whether trim closes fence: for $$ any line starting with
+// $$; for a backtick or tilde fence a line of only that character, at least
+// as long as the opening fence (CommonMark's closing-fence rule).
+func closes(trim, fence string) bool {
+	if fence == "$$" {
+		return strings.HasPrefix(trim, "$$")
+	}
+	return len(trim) >= len(fence) && strings.Trim(trim, fence[:1]) == ""
 }
 
 // plainSkip reports a paragraph without fences that is still not prose: an

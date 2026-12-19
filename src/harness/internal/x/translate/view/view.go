@@ -95,6 +95,9 @@ const (
 	StateTranslated  State = "translated"
 	StateFailed      State = "failed"
 	StateUnwritable  State = "unwritable"
+	// StateOriginal is a block with nothing to translate: every paragraph
+	// is code, math or a table, so it always shows the original.
+	StateOriginal State = "original"
 )
 
 // View draws and changes blocks.
@@ -376,6 +379,8 @@ func (v *View) Draw(ctx context.Context, env ui.Req, who access.Principal, sid s
 		b.Status = env.T(msg.TranslateFailed, reason(failed))
 	case busy:
 		b.State, b.Status = StateTranslating, env.T(msg.TranslateTranslating)
+	case saved == 0 && missing == 0:
+		b.State, b.Status = StateOriginal, env.T(msg.TranslateOriginalOnly)
 	case missing == 0:
 		b.State, b.Status = StateTranslated, env.T(msg.TranslateTranslated, st.ID)
 	case !st.Available:

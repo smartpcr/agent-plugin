@@ -3,12 +3,13 @@
 package scenarios
 
 import (
+	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -17,6 +18,7 @@ import (
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
+	"github.com/smartpcr/agent-plugin/src/sdk/jsonrpc"
 	"github.com/smartpcr/agent-plugin/src/sdk/protocol"
 )
 
@@ -181,24 +183,39 @@ type xmiscAt struct {
 
 func (a xmiscAt) String() string { return fmt.Sprintf("%d/%d", a.seq, a.block) }
 
-// xmiscTurn prompts e's session, waits for the turn to end and returns the last
-// reasoning block the turn's assistant/message events hold.
+// xmiscTurn prompts e's session, waits for this turn's turn/end and returns
+// the last reasoning block the turn's own assistant/message events hold: those
+// after the last event before the prompt and before that turn/end. A turn
+// without readable reasoning fails, whatever earlier turns hold.
 func xmiscTurn(e *extHost, prompt string) xmiscAt {
 	t := e.t
 	t.Helper()
-	ends := len(ofType(storedHistory(t, e.s, e.s.Home, e.session), "turn/end"))
+	from := int64(-1)
+	for _, ev := range storedHistory(t, e.s, e.s.Home, e.session) {
+		from = max(from, ev.Seq)
+	}
 	e.turns++
 	form := url.Values{"text": {prompt}, "requestId": {"xmisc-prompt-" + strconv.Itoa(e.turns)}}
 	if code, body := e.c.send(http.MethodPost, "/sessions/"+url.PathEscape(e.session)+"/prompt", form, "application/json"); code/100 != 2 {
 		t.Fatalf("prompting the session answered %d: %s", code, body)
 	}
 	var evs []protocol.Event
+	var end int64
 	waitUntil(t, 2*extWait, "the turn's end", func() bool {
 		evs = storedHistory(t, e.s, e.s.Home, e.session)
-		return len(ofType(evs, "turn/end")) > ends
+		for _, ev := range ofType(evs, "turn/end") {
+			if ev.Seq > from {
+				end = ev.Seq
+				return true
+			}
+		}
+		return false
 	})
 	var at *xmiscAt
 	for _, ev := range ofType(evs, "assistant/message") {
+		if ev.Seq <= from || ev.Seq > end {
+			continue
+		}
 		var m struct {
 			Message struct {
 				Blocks []struct {
@@ -218,7 +235,7 @@ func xmiscTurn(e *extHost, prompt string) xmiscAt {
 		}
 	}
 	if at == nil {
-		t.Fatal("the turn holds no readable reasoning block")
+		t.Fatalf("the turn after seq %d, ending at seq %d, holds no readable reasoning block", from, end)
 	}
 	return *at
 }
@@ -310,8 +327,11 @@ func xmiscMessages(evs []protocol.Event) string {
 	return b.String()
 }
 
-// xmiscCleanup exports session's log into a directory kept when t fails (keepDir),
-// before scenario.Run deletes the home; files are kept with it.
+// xmiscCleanup keeps files and an export of session's log in a directory kept
+// when t fails (keepDir), before scenario.Run deletes the home. It runs after
+// s.Context has ended, so the export has a bounded context of its own; each
+// file and the export are kept or reported on their own, so one failing never
+// stops another.
 func xmiscCleanup(t *testing.T, s *scenario.S, session string, files ...string) {
 	t.Helper()
 	keep := keepDir(t, s)
@@ -319,19 +339,57 @@ func xmiscCleanup(t *testing.T, s *scenario.S, session string, files ...string) 
 		if !t.Failed() {
 			return
 		}
-		data, err := json.MarshalIndent(storedHistory(t, s, s.Home, session), "", " ")
+		for _, f := range files {
+			b, err := os.ReadFile(f)
+			if err == nil {
+				err = os.WriteFile(filepath.Join(keep, filepath.Base(f)), b, 0o600)
+			}
+			if err != nil {
+				t.Logf("keeping %s: %v", f, err)
+			}
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		evs, err := xmiscExport(ctx, s, session)
+		var data []byte
+		if err == nil {
+			data, err = json.MarshalIndent(evs, "", " ")
+		}
 		if err == nil {
 			err = os.WriteFile(filepath.Join(keep, "session-"+session+".json"), data, 0o600)
 		}
-		for _, f := range files {
-			if b, rerr := os.ReadFile(f); rerr == nil {
-				err = errors.Join(err, os.WriteFile(filepath.Join(keep, filepath.Base(f)), b, 0o600))
-			}
-		}
 		if err != nil {
-			t.Logf("keeping the evidence: %v", err)
+			t.Logf("keeping the export of session %s: %v", session, err)
 		}
 	})
+}
+
+// xmiscExport reads every event of session in s's home as storedHistory does,
+// but on ctx and returning its error instead of failing t.
+func xmiscExport(ctx context.Context, s *scenario.S, session string) ([]protocol.Event, error) {
+	cmd := exec.CommandContext(ctx, s.Bin, "--home", s.Home, "--profile", "sdk")
+	cmd.Dir, cmd.Env = s.Workspace, append(os.Environ(), "DSH_HOME="+s.Home)
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return nil, err
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, err
+	}
+	if err := cmd.Start(); err != nil {
+		return nil, fmt.Errorf("a history host on %s: %w", s.Home, err)
+	}
+	defer func() { _ = cmd.Process.Kill(); _ = cmd.Wait() }()
+	c := jsonrpc.Serve(ctx, stdout, stdin, jsonrpc.Options{})
+	var init protocol.InitializeResult
+	if err := c.Call(ctx, protocol.InitializeMethod, protocol.InitializeParams{ProtocolVersions: []int{protocol.Version}, ClientInfo: protocol.Implementation{Name: "dsh-scenario-export", Version: "1"}}, &init); err != nil {
+		return nil, fmt.Errorf("initialize the history host: %w", err)
+	}
+	evs, err := historyPages(ctx, c.Call, session)
+	_ = c.Call(ctx, "shutdown", protocol.Empty{}, nil)
+	_ = stdin.Close()
+	return evs, err
 }
 
 // xmiscRestart starts the web host again on s's home with layers and env and

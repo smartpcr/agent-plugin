@@ -56,6 +56,12 @@ func (f *fake) Send(ctx context.Context, rq translate.Request) (string, translat
 
 func setup(t *testing.T, reasoning string) (*translate.Service, session.Handle, *fake, event.Seq) {
 	t.Helper()
+	return setupBlock(t, vocab.ReasoningBlock(reasoning, "", false))
+}
+
+// setupBlock is setup with b as the assistant message's only block.
+func setupBlock(t *testing.T, b vocab.Block) (*translate.Service, session.Handle, *fake, event.Seq) {
+	t.Helper()
 	root := cordis.New()
 	t.Cleanup(root.Dispose)
 	reg := views.New()
@@ -65,7 +71,7 @@ func setup(t *testing.T, reasoning string) (*translate.Service, session.Handle, 
 	must(s.Registry().Register(f))
 	h := must(session.NewService(root, memstore.New(), session.Config{Folder: reg}).Create(bg, nil, session.CreateOptions{Scope: scope.Key{}}))
 	t.Cleanup(func() { _ = h.Close(bg) })
-	m := must(vocab.RestoreMessage("a1", vocab.RoleAssistant, nil, vocab.ReasoningBlock(reasoning, "", false)))
+	m := must(vocab.RestoreMessage("a1", vocab.RoleAssistant, nil, b))
 	r := must(h.Append(bg, must(event.AssistantMessage.Draft(event.Append(), event.AssistantMessagePayload{Message: m}))))
 	must(h.Flush(bg))
 	return s, h, f, r.Seq
@@ -125,6 +131,24 @@ func TestABadTagIsRefusedBeforeAnyRequest(t *testing.T) {
 	}
 	if reqs, _ := outcomes(t, h); reqs != 0 || f.sends.Load() != 0 {
 		t.Errorf("%d requests logged, %d sent", reqs, f.sends.Load())
+	}
+}
+
+// A redacted reasoning block is refused as not translatable, even when it
+// carries text, before any lookup, request or send.
+//
+//dsh:test DH-T-XMISC-3
+func TestARedactedBlockIsRefusedBeforeAnyRequest(t *testing.T) {
+	s, h, f, seq := setupBlock(t, vocab.ReasoningBlock("Signed private thought.", "sig", true))
+	sp := must(translate.ParseSpec("fake", "", "zh"))
+	if _, ok, err := s.Lookup(bg, h, translate.Fragment{Seq: seq}, sp); ok || herr.Kind(err) != translate.CodeNotTranslatable {
+		t.Fatalf("Lookup = %v, %v", ok, err)
+	}
+	if _, err := s.Translate(bg, h, translate.Fragment{Seq: seq}, sp); herr.Kind(err) != translate.CodeNotTranslatable {
+		t.Fatalf("Translate = %v", err)
+	}
+	if reqs, outs := outcomes(t, h); reqs != 0 || len(outs) != 0 || f.sends.Load() != 0 {
+		t.Errorf("%d requests and %d outcomes logged, %d sent", reqs, len(outs), f.sends.Load())
 	}
 }
 

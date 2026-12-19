@@ -177,6 +177,7 @@
   "translate.translated": "Translated by %s.",
   "translate.unwritable": "Another dsh process holds this session, so it cannot be translated here.",
   "translate.idle": "Not translated yet.",
+  "translate.original-only": "Nothing here is translated: code, math and tables always show the original.",
   "translate.view-original": "View original",
   "translate.view-translation": "View translation",
   "translate.retry": "Retry",

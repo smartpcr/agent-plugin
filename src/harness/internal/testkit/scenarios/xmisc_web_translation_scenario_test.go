@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -155,13 +156,27 @@ func TestWebTranslationSendsOnlyWhenChosen(t *testing.T) {
 			if len(got[p]) != len(reqs) || len(reqs) == 0 {
 				t.Errorf("(%s) the proxy saw %d requests to %s for %d translation/request events, want one each", name, len(got[p]), p, len(reqs))
 			}
-			texts := map[string]bool{}
-			for _, r := range reqs {
-				texts[r.Text] = true
-			}
+			// Each POST matches one translation/request of its own, so a
+			// paragraph sent twice cannot stand in for one never sent.
+			matched := make([]bool, len(reqs))
 			for _, q := range got[p] {
-				if body := xmisc2Text(p, q.Body); q.Method != http.MethodPost || !texts[body] || !strings.Contains(at.text, strings.TrimSpace(body)) {
-					t.Errorf("(%s) %s %s carries %q, want a POST of one paragraph of the block", name, q.Method, q.URL, q.Body)
+				body, ok := xmisc2Text(p, q.Body)
+				i := -1
+				for j, r := range reqs {
+					if !matched[j] && ok && r.Text == body {
+						i = j
+						break
+					}
+				}
+				if q.Method != http.MethodPost || i < 0 || !strings.Contains(at.text, strings.TrimSpace(body)) {
+					t.Errorf("(%s) %s %s carries %q, want a POST of one paragraph of the block not sent before", name, q.Method, q.URL, q.Body)
+					continue
+				}
+				matched[i] = true
+			}
+			for j, r := range reqs {
+				if !matched[j] {
+					t.Errorf("(%s) translation/request %d (%q) has no POST of its own to %s", name, r.seq, r.Text, p)
 				}
 			}
 		}
@@ -183,8 +198,16 @@ func TestWebTranslationSendsOnlyWhenChosen(t *testing.T) {
 }
 
 // xmisc2Preflight is TEC-3's preflight: per provider one one-word translation
-// through the proxy, trusted by its authority, answered and recorded. It
-// returns which providers answered.
+// through the proxy, trusted by its authority. A provider is available when
+// it answered with a translation in its own reply shape and the proxy recorded
+// exactly that POST (method, host, path and body). It returns which providers
+// are available.
+//
+// The proxy is broken ("preflight: service:tls-proxy: ...") when it recorded
+// no probe at all, or when a provider answered but its probe is not in the
+// record. A provider whose probe failed (unreachable, refused, rate-limited or
+// a reply that is not a translation) while the proxy recorded some probe is
+// an unavailable endpoint, and its step is dropped.
 func xmisc2Preflight(t *testing.T, proxy, ca, log string, endpoints map[string]string) map[string]bool {
 	t.Helper()
 	pem, err := os.ReadFile(ca)
@@ -199,41 +222,51 @@ func xmisc2Preflight(t *testing.T, proxy, ca, log string, endpoints map[string]s
 	}
 	c := &http.Client{Timeout: 30 * time.Second, Transport: &http.Transport{Proxy: http.ProxyURL(pu), TLSClientConfig: &tls.Config{RootCAs: roots}}}
 	defer c.CloseIdleConnections()
-	available := map[string]bool{}
-	answered := map[string]string{}
+	failed := map[string]string{}
+	probes := map[string]proxyRequest{}
 	for p, ep := range endpoints {
 		u, ctype, body := xmisc2Probe(p, ep)
+		probes[p] = proxyRequest{Method: http.MethodPost, URL: u, Body: body}
 		resp, err := c.Post(u, ctype, strings.NewReader(body))
 		if err != nil {
-			answered[p] = err.Error()
+			failed[p] = err.Error()
 			continue
 		}
-		reply, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		reply, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 		resp.Body.Close()
-		if resp.StatusCode/100 != 2 || len(reply) == 0 {
-			answered[p] = fmt.Sprintf("%d: %s", resp.StatusCode, reply)
+		if resp.StatusCode/100 != 2 {
+			failed[p] = fmt.Sprintf("%d: %s", resp.StatusCode, reply)
 			continue
 		}
-		answered[p] = ""
+		if err := xmisc2Reply(p, reply); err != nil {
+			failed[p] = fmt.Sprintf("%v: %s", err, reply)
+		}
 	}
-	var recorded bool
+	recorded := map[string]int{}
 	if _, err := os.Stat(log); err == nil {
 		for _, q := range readProxyLog(t, log) {
-			for p, ep := range endpoints {
-				if sameHost(q.URL, ep) {
-					recorded = true
-					available[p] = answered[p] == ""
+			for p, probe := range probes {
+				if xmisc2SameRequest(q, probe) {
+					recorded[p]++
 				}
 			}
 		}
 	}
-	if !recorded {
-		scenario.Cause(t, fmt.Sprintf("preflight: service:tls-proxy: no probe was recorded (%v)", answered))
+	if len(recorded) == 0 {
+		scenario.Cause(t, fmt.Sprintf("preflight: service:tls-proxy: no probe was recorded (failures: %v)", failed))
 		t.Fatal("preflight: service:tls-proxy failed")
 	}
+	available := map[string]bool{}
 	for p := range endpoints {
-		if !available[p] {
-			t.Logf("provider %s unavailable: %s; its step is dropped (environment unavailable: %s)", p, answered[p], p)
+		why, bad := failed[p]
+		switch {
+		case !bad && recorded[p] != 1:
+			scenario.Cause(t, fmt.Sprintf("preflight: service:tls-proxy: %s answered but the proxy recorded its probe %d times, want once", p, recorded[p]))
+			t.Fatal("preflight: service:tls-proxy failed")
+		case bad:
+			t.Logf("provider %s unavailable: %s (probe recorded %d times); its step is dropped (environment unavailable: %s)", p, why, recorded[p], p)
+		default:
+			available[p] = true
 		}
 	}
 	if !available["bing"] && !available["google"] {
@@ -241,6 +274,46 @@ func xmisc2Preflight(t *testing.T, proxy, ca, log string, endpoints map[string]s
 		t.Fatal("neither translation endpoint answered through the proxy")
 	}
 	return available
+}
+
+// xmisc2Reply checks that reply is provider p's translation reply holding a
+// translation: Bing's [{"translations":[{"text":...,"to":"de"}]}], Google's
+// [[["segment",...],...],...].
+func xmisc2Reply(p string, reply []byte) error {
+	if p == "bing" {
+		var v []struct {
+			Translations []struct {
+				Text string `json:"text"`
+				To   string `json:"to"`
+			} `json:"translations"`
+		}
+		if err := json.Unmarshal(reply, &v); err != nil {
+			return fmt.Errorf("bing reply: %w", err)
+		}
+		if len(v) != 1 || len(v[0].Translations) == 0 || strings.TrimSpace(v[0].Translations[0].Text) == "" || v[0].Translations[0].To != "de" {
+			return errors.New("bing reply holds no translation to de")
+		}
+		return nil
+	}
+	var v []json.RawMessage
+	var segs [][]json.RawMessage
+	if err := json.Unmarshal(reply, &v); err != nil || len(v) == 0 || json.Unmarshal(v[0], &segs) != nil || len(segs) == 0 || len(segs[0]) == 0 {
+		return errors.New("google reply is not a list of segments")
+	}
+	var text string
+	if json.Unmarshal(segs[0][0], &text) != nil || strings.TrimSpace(text) == "" {
+		return errors.New("google reply holds no translation")
+	}
+	return nil
+}
+
+// xmisc2SameRequest reports whether the proxy recorded q as probe: the same
+// method, host, path and body.
+func xmisc2SameRequest(q, probe proxyRequest) bool {
+	x, err1 := url.Parse(q.URL)
+	y, err2 := url.Parse(probe.URL)
+	return err1 == nil && err2 == nil && q.Method == probe.Method && sameHost(q.URL, probe.URL) &&
+		strings.TrimSuffix(x.Path, "/") == strings.TrimSuffix(y.Path, "/") && q.Body == probe.Body
 }
 
 // xmisc2Probe is one one-word translation to provider p at ep, in the shape
@@ -260,22 +333,31 @@ func xmisc2Probe(p, ep string) (u, ctype, body string) {
 	return withQuery(ep, q), "application/x-www-form-urlencoded", url.Values{"q": {"hello"}}.Encode()
 }
 
-// xmisc2Text is the text a request body to provider p carries.
-func xmisc2Text(p, body string) string {
+// xmisc2Text is the one text a request body to provider p carries, ok false
+// for any other body: Bing's must be [{"Text": ...}] with no other field and
+// nothing after it; Google's a form with one q and nothing else.
+func xmisc2Text(p, body string) (string, bool) {
 	if p == "bing" {
-		var v []struct {
-			Text string `json:"Text"`
+		var v []map[string]json.RawMessage
+		dec := json.NewDecoder(strings.NewReader(body))
+		if dec.Decode(&v) != nil || len(v) != 1 || len(v[0]) != 1 {
+			return "", false
 		}
-		if json.Unmarshal([]byte(body), &v) != nil || len(v) != 1 {
-			return ""
+		if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+			return "", false
 		}
-		return v[0].Text
+		var text string
+		raw, ok := v[0]["Text"]
+		if !ok || json.Unmarshal(raw, &text) != nil {
+			return "", false
+		}
+		return text, true
 	}
 	f, err := url.ParseQuery(body)
-	if err != nil || len(f) != 1 {
-		return ""
+	if err != nil || len(f) != 1 || len(f["q"]) != 1 {
+		return "", false
 	}
-	return f.Get("q")
+	return f["q"][0], true
 }
 
 // withQuery is ep with q added to its query.

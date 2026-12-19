@@ -103,6 +103,12 @@ const reasoning = "First thought.\n\n```go\nx := 1\n```\n\nSecond thought."
 
 func setup(t *testing.T, provider string, f *fake) *rig {
 	t.Helper()
+	return setupText(t, provider, f, reasoning)
+}
+
+// setupText is setup with text as the block's reasoning.
+func setupText(t *testing.T, provider string, f *fake, text string) *rig {
+	t.Helper()
 	root := cordis.New()
 	t.Cleanup(root.Dispose)
 	reg := views.New()
@@ -113,7 +119,7 @@ func setup(t *testing.T, provider string, f *fake) *rig {
 	svcs := session.NewService(root, st, session.Config{Folder: reg})
 	h := must(svcs.Create(bg, nil, session.CreateOptions{Scope: scope.Key{}}))
 	t.Cleanup(func() { _ = h.Close(bg) })
-	m := must(vocab.RestoreMessage("a1", vocab.RoleAssistant, nil, vocab.ReasoningBlock(reasoning, "", false)))
+	m := must(vocab.RestoreMessage("a1", vocab.RoleAssistant, nil, vocab.ReasoningBlock(text, "", false)))
 	r := must(h.Append(bg, must(event.AssistantMessage.Draft(event.Append(), event.AssistantMessagePayload{Message: m}))))
 	must(h.Flush(bg))
 	pref := must(prefs.Define(prefs.NewMemory(), view.PrefName, view.ShowTranslation))
@@ -188,6 +194,28 @@ func TestSwitchIsPerViewer(t *testing.T) {
 	}
 	if r.f.sends.Load() != 2 {
 		t.Fatalf("switching sent again: %d", r.f.sends.Load())
+	}
+}
+
+// TestOnlyCodeShowsTheOriginal: a block whose every paragraph is code, math
+// or a table has nothing to translate, so it says so, names no provider as
+// its translator, offers no switch and sends nothing, before and after the
+// reader asks for the translation.
+func TestOnlyCodeShowsTheOriginal(t *testing.T) {
+	r := setupText(t, "fake", &fake{}, "```go\nx := 1\n```\n\n$$\ny = 2\n$$\n\n| a | b |\n| 1 | 2 |")
+	for _, step := range []string{"before", view.ShowTranslation} {
+		if step != "before" {
+			if err := r.v.Change(bg, en, owner, r.h.ID(), r.seq, 0, step); err != nil {
+				t.Fatal(err)
+			}
+		}
+		b := r.draw(t, owner, nil)
+		if b.State != view.StateOriginal || b.Show != view.ShowOriginal || b.Switch != "" || b.Retry || r.f.sends.Load() != 0 {
+			t.Fatalf("%s: %+v, sends %d", step, b, r.f.sends.Load())
+		}
+		if !strings.Contains(b.Status, "always show the original") || strings.Contains(b.Status, "fake") || len(b.Paras) != 3 || strings.Contains(texts(b), "[") {
+			t.Fatalf("%s: status %q, paragraphs %s", step, b.Status, texts(b))
+		}
 	}
 }
 
