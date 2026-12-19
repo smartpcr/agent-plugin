@@ -6,6 +6,8 @@ Feature: Signed update manifest publisher
   runs without it and records "update metadata: none (D-M5-6)"; once invoked it fails
   closed without a key, the test key is refused for a public release, and a harness-gate
   built without dsh_testupdatekey (as release.yml builds it) refuses the test key (P-15).
+  Forge's review crew records its security review of the update-signing files in
+  DH-S-50.md against a commit after which none of those files changed (P-16).
 
   Scenario: Manifest rendered and verifiable
     Given the committed fixed candidate and the committed test key pair
@@ -46,3 +48,12 @@ Feature: Signed update manifest publisher
     When harness-gate publish runs into a temp release directory
     Then it exits non-zero naming "publish/test-key-untagged"
     And none of update.json, update.json.sig, SHA256SUMS, SHA256SUMS.sig exists in the release directory
+
+  Scenario: Security review recorded against the merged files (P-16)
+    Given this stage's PR head with "origin/main" fetched and the outcome row in docs/stories/harness-DSH-M5/evidence/DH-S-50.md
+    When the row is read and "git diff --name-only <reviewed commit>..HEAD" runs
+    Then the row names reviewer "Forge review crew" with the review's link or id
+    And the row names a reviewed commit, as a full hash, that is an ancestor of HEAD
+    And the row lists every P-16 file
+    And the row gives verdict "pass" for each of the four P-16 checklist items and overall verdict "approved"
+    And the diff lists none of the P-16 files

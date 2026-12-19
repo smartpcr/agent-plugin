@@ -10,14 +10,17 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"io/fs"
 	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -37,6 +40,7 @@ import (
 // once without dsh_testupdatekey as release.yml builds it.
 
 const (
+	sumpFeature   = "senders_uploads_importer_and_updater_signed_update_manifest_publisher.feature"
 	sumpModule    = "github.com/smartpcr/agent-plugin/tools/harness-gate"
 	sumpVersion   = "1.2.3"
 	sumpChannel   = "stable"
@@ -312,6 +316,13 @@ type sumpWorld struct {
 	gateRun    sumpRun
 	releaseDir string
 	keyText    string
+
+	// P-16
+	repo           string
+	prHead         string
+	reviewRow      string
+	reviewedCommit string
+	diffNames      []string
 }
 
 func (w *sumpWorld) mkdir(name string) (string, error) {
@@ -1233,10 +1244,407 @@ func (w *sumpWorld) noUpdateFilesInRelease() error {
 	return nil
 }
 
+// ---------------------------------------------------------------------------
+// Scenario: Security review recorded against the merged files (P-16).
+
+const sumpEvidenceRel = "docs/stories/harness-DSH-M5/evidence/DH-S-50.md"
+
+// sumpP16Files are the files P-16's review covers, repository-relative; a name ending
+// in "/" is a directory.
+var sumpP16Files = []string{
+	"tools/harness-gate/publish/updatemanifest.go",
+	"tools/harness-gate/publish/testupdatekey_on.go",
+	"tools/harness-gate/publish/testupdatekey_off.go",
+	"tools/harness-gate/publish/testdata/updatekey/",
+	"tools/harness-gate/publishcmd.go",
+	".github/workflows/release.yml",
+}
+
+var (
+	sumpHashRe       = regexp.MustCompile(`\b[0-9a-f]{40}\b`)
+	sumpLabeledHash  = regexp.MustCompile(`(?i)reviewed commit[^0-9a-f\n]{0,40}([0-9a-f]{40})\b`)
+	sumpReviewRefRe  = regexp.MustCompile(`https?://\S+|#\d+\b|\bPRR_[A-Za-z0-9_-]+|(?i)\breview(?:\s+id)?\s*[:=]\s*` + "`?" + `[A-Za-z0-9_-]{4,}`)
+	sumpItemMarkRe   = regexp.MustCompile(`(?i)\(\s*([1-4])\s*\)|\bitem\s+([1-4])\b|^\s*(?:[-*]\s*)?([1-4])[.)]\s`)
+	sumpPassRe       = regexp.MustCompile(`(?i)\bpass(?:ed)?\b`)
+	sumpFailVerdict  = regexp.MustCompile("(?i)verdict\\W{0,4}fail|`fail`|\\*\\*fail\\*\\*|\\|\\s*fail\\s*\\|")
+	sumpApprovedRe   = regexp.MustCompile(`(?i)\b(?:overall|verdict)\b[^\n]*\bapproved\b`)
+	sumpNotApproveRe = regexp.MustCompile(`(?i)\bnot\s+approved\b`)
+)
+
+func sumpGit(dir string, args ...string) (string, error) {
+	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		return "", fmt.Errorf("git %s: %v: %s", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
+func sumpHeadingLevel(line string) int {
+	n := len(line) - len(strings.TrimLeft(line, "#"))
+	if n == 0 || n == len(line) || line[n] != ' ' {
+		return 0
+	}
+	return n
+}
+
+// sumpP16Row is the review-crew outcome in the evidence record: a table row naming
+// P-16 and review, or the section (heading or paragraph up to the next heading) that
+// starts at the first heading or line that does.
+func sumpP16Row(doc string) (string, bool) {
+	lines := strings.Split(strings.ReplaceAll(doc, "\r\n", "\n"), "\n")
+	names := func(l string) bool {
+		return strings.Contains(l, "P-16") && strings.Contains(strings.ToLower(l), "review")
+	}
+	block := func(i int) string {
+		if strings.HasPrefix(strings.TrimSpace(lines[i]), "|") {
+			return lines[i]
+		}
+		level, end := sumpHeadingLevel(lines[i]), len(lines)
+		for j := i + 1; j < len(lines); j++ {
+			if lv := sumpHeadingLevel(lines[j]); lv > 0 && (level == 0 || lv <= level) {
+				end = j
+				break
+			}
+		}
+		return strings.Join(lines[i:end], "\n")
+	}
+	for i, l := range lines {
+		if names(l) && (sumpHeadingLevel(l) > 0 || strings.HasPrefix(strings.TrimSpace(l), "|")) {
+			return block(i), true
+		}
+	}
+	for i, l := range lines {
+		if names(l) {
+			return block(i), true
+		}
+	}
+	return "", false
+}
+
+func (w *sumpWorld) p16PRHead(mainRef string) error {
+	root, err := sumpModuleRoot()
+	if err != nil {
+		return err
+	}
+	if w.repo, err = sumpGit(root, "rev-parse", "--show-toplevel"); err != nil {
+		return err
+	}
+	if shallow, err := sumpGit(w.repo, "rev-parse", "--is-shallow-repository"); err != nil {
+		return err
+	} else if shallow != "false" {
+		return errors.New("the checkout is shallow; P-16 needs its full history (fetch-depth: 0)")
+	}
+	if _, err := sumpGit(w.repo, "rev-parse", "--verify", "--quiet", mainRef+"^{commit}"); err != nil {
+		remote, branch, _ := strings.Cut(mainRef, "/")
+		if _, ferr := sumpGit(w.repo, "fetch", "--quiet", remote, branch); ferr != nil {
+			return fmt.Errorf("%s is not fetched and fetching it failed: %v", mainRef, ferr)
+		}
+		if _, err := sumpGit(w.repo, "rev-parse", "--verify", "--quiet", mainRef+"^{commit}"); err != nil {
+			return fmt.Errorf("%s does not resolve after fetching: %v", mainRef, err)
+		}
+	}
+	if w.prHead, err = sumpGit(w.repo, "rev-parse", "HEAD"); err != nil {
+		return err
+	}
+	doc, err := sumpGit(w.repo, "show", "HEAD:"+sumpEvidenceRel)
+	if err != nil {
+		return fmt.Errorf("read %s at HEAD %s: %v", sumpEvidenceRel, w.prHead, err)
+	}
+	row, ok := sumpP16Row(doc)
+	if !ok {
+		return fmt.Errorf("%s at HEAD %s has no P-16 review-crew outcome row: Stage 3.7's agent adds it once Forge's review crew passes all four P-16 items", sumpEvidenceRel, w.prHead)
+	}
+	w.reviewRow = row
+	return nil
+}
+
+func (w *sumpWorld) p16ReadRowAndDiff(cmd string) error {
+	if want := "git diff --name-only <reviewed commit>..HEAD"; cmd != want {
+		return fmt.Errorf("step runs %q, this binding runs %q", cmd, want)
+	}
+	if m := sumpLabeledHash.FindStringSubmatch(w.reviewRow); m != nil {
+		w.reviewedCommit = m[1]
+	} else if all := slices.Compact(sumpHashRe.FindAllString(w.reviewRow, -1)); len(all) == 1 {
+		w.reviewedCommit = all[0]
+	} else {
+		return fmt.Errorf("the P-16 row names %d full commit hashes and labels none as the reviewed commit:\n%s", len(all), w.reviewRow)
+	}
+	if _, err := sumpGit(w.repo, "cat-file", "-e", w.reviewedCommit+"^{commit}"); err != nil {
+		return fmt.Errorf("reviewed commit %s is not in the checkout: %v", w.reviewedCommit, err)
+	}
+	out, err := sumpGit(w.repo, "diff", "--name-only", w.reviewedCommit+"..HEAD")
+	if err != nil {
+		return err
+	}
+	w.diffNames = slices.DeleteFunc(strings.Split(out, "\n"), func(s string) bool { return strings.TrimSpace(s) == "" })
+	return nil
+}
+
+func (w *sumpWorld) p16Reviewer(name string) error {
+	if !strings.Contains(w.reviewRow, name) {
+		return fmt.Errorf("the P-16 row does not name reviewer %q:\n%s", name, w.reviewRow)
+	}
+	if !sumpReviewRefRe.MatchString(w.reviewRow) {
+		return fmt.Errorf("the P-16 row gives no review link or id:\n%s", w.reviewRow)
+	}
+	return nil
+}
+
+func (w *sumpWorld) p16CommitAncestor() error {
+	if !sumpHashRe.MatchString(w.reviewedCommit) {
+		return fmt.Errorf("reviewed commit %q is not a full hash", w.reviewedCommit)
+	}
+	if _, err := sumpGit(w.repo, "merge-base", "--is-ancestor", w.reviewedCommit, "HEAD"); err != nil {
+		return fmt.Errorf("reviewed commit %s is not an ancestor of HEAD %s: %v", w.reviewedCommit, w.prHead, err)
+	}
+	return nil
+}
+
+func (w *sumpWorld) p16ListsFiles() error {
+	var missing []string
+	for _, f := range sumpP16Files {
+		short := strings.TrimPrefix(strings.TrimPrefix(f, "tools/harness-gate/"), ".github/workflows/")
+		if !strings.Contains(w.reviewRow, f) && !strings.Contains(w.reviewRow, short) {
+			missing = append(missing, f)
+		}
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("the P-16 row does not list %q", missing)
+	}
+	return nil
+}
+
+func (w *sumpWorld) p16Verdicts(item, overall string) error {
+	if item != "pass" || overall != "approved" {
+		return fmt.Errorf("binding checks verdicts pass/approved, step asks %q/%q", item, overall)
+	}
+	passed, failed := map[string]bool{}, map[string]bool{}
+	for _, seg := range strings.FieldsFunc(w.reviewRow, func(r rune) bool { return r == '\n' || r == '|' }) {
+		marks := sumpItemMarkRe.FindAllStringSubmatchIndex(seg, -1)
+		for k, m := range marks {
+			end := len(seg)
+			if k+1 < len(marks) {
+				end = marks[k+1][0]
+			}
+			var n string
+			for g := 2; g+1 < len(m); g += 2 {
+				if m[g] >= 0 {
+					n = seg[m[g]:m[g+1]]
+				}
+			}
+			part := seg[m[0]:end]
+			if sumpFailVerdict.MatchString(part) {
+				failed[n] = true
+			} else if sumpPassRe.MatchString(part) {
+				passed[n] = true
+			}
+		}
+	}
+	var errs []error
+	for _, n := range []string{"1", "2", "3", "4"} {
+		if failed[n] || !passed[n] {
+			errs = append(errs, fmt.Errorf("P-16 checklist item (%s) has no %q verdict", n, item))
+		}
+	}
+	if !sumpApprovedRe.MatchString(w.reviewRow) || sumpNotApproveRe.MatchString(w.reviewRow) {
+		errs = append(errs, fmt.Errorf("the P-16 row gives no overall verdict %q", overall))
+	}
+	if err := errors.Join(errs...); err != nil {
+		return fmt.Errorf("%w\n%s", err, w.reviewRow)
+	}
+	return nil
+}
+
+func (w *sumpWorld) p16DiffClean() error {
+	var changed []string
+	for _, name := range w.diffNames {
+		if slices.ContainsFunc(sumpP16Files, func(f string) bool {
+			return name == f || (strings.HasSuffix(f, "/") && strings.HasPrefix(name, f))
+		}) {
+			changed = append(changed, name)
+		}
+	}
+	if len(changed) > 0 {
+		return fmt.Errorf("P-16 files changed after reviewed commit %s: %q", w.reviewedCommit, changed)
+	}
+	return nil
+}
+
+// ---------------------------------------------------------------------------
+// Step trace (Forge's QA / E2E tab) and its check in the driver.
+
+type sumpTraceStep struct {
+	line   string // "<Keyword> <text>"
+	status string // "done", "error", "skipped" or "" when it printed nothing
+}
+
+type sumpTraceScenario struct {
+	title string
+	steps []sumpTraceStep
+}
+
+type sumpFeatureScenario struct {
+	title string
+	steps []string // "<Keyword> <text>", in order
+}
+
+var (
+	sumpTraceMu  sync.Mutex
+	sumpTraceLog []*sumpTraceScenario
+)
+
+func sumpReadFeature() ([]sumpFeatureScenario, error) {
+	data, err := os.ReadFile(sumpFeature)
+	if err != nil {
+		return nil, err
+	}
+	var out []sumpFeatureScenario
+	for _, line := range strings.Split(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n") {
+		line = strings.TrimSpace(line)
+		if title, ok := strings.CutPrefix(line, "Scenario:"); ok {
+			out = append(out, sumpFeatureScenario{title: strings.TrimSpace(title)})
+			continue
+		}
+		for _, kw := range []string{"Given", "When", "Then", "And", "But"} {
+			if _, ok := strings.CutPrefix(line, kw+" "); ok && len(out) > 0 {
+				out[len(out)-1].steps = append(out[len(out)-1].steps, line)
+			}
+		}
+	}
+	return out, nil
+}
+
+// sumpTracer prints each step and its outcome, taking the keyword from the step's
+// position in the feature; after a failed step the later steps print nothing.
+type sumpTracer struct {
+	feature []sumpFeatureScenario
+	want    []string
+	current *sumpTraceScenario
+	start   time.Time
+	failed  bool
+}
+
+func (tr *sumpTracer) beforeScenario(sc *godog.Scenario) {
+	tr.current = &sumpTraceScenario{title: sc.Name}
+	tr.failed = false
+	tr.want = nil
+	if i := slices.IndexFunc(tr.feature, func(f sumpFeatureScenario) bool { return f.title == sc.Name }); i >= 0 {
+		tr.want = tr.feature[i].steps
+	}
+	sumpTraceMu.Lock()
+	sumpTraceLog = append(sumpTraceLog, tr.current)
+	sumpTraceMu.Unlock()
+	fmt.Printf("Scenario: %s\n", sc.Name)
+}
+
+func (tr *sumpTracer) beforeStep(st *godog.Step) {
+	if tr.failed || tr.current == nil {
+		return
+	}
+	line := "Step " + st.Text
+	if i := len(tr.current.steps); i < len(tr.want) {
+		if kw, text, _ := strings.Cut(tr.want[i], " "); text == st.Text {
+			line = kw + " " + text
+		}
+	}
+	tr.current.steps = append(tr.current.steps, sumpTraceStep{line: line})
+	fmt.Printf("  %s\n", line)
+	tr.start = time.Now()
+}
+
+func (tr *sumpTracer) afterStep(status godog.StepResultStatus, err error) {
+	if tr.failed || tr.current == nil || len(tr.current.steps) == 0 {
+		return
+	}
+	last := &tr.current.steps[len(tr.current.steps)-1]
+	secs := strconv.FormatFloat(time.Since(tr.start).Seconds(), 'f', 3, 64) + "s"
+	switch {
+	case err == nil && status == godog.StepPassed:
+		last.status = "done"
+		fmt.Printf("  -> done. (%s)\n", secs)
+	case status == godog.StepSkipped:
+		last.status = "skipped"
+		fmt.Printf("  -> skipped: %v (%s)\n", err, secs)
+		tr.failed = true
+	default:
+		msg := fmt.Sprintf("step %s", status)
+		if err != nil {
+			msg, _, _ = strings.Cut(err.Error(), "\n")
+		}
+		last.status = "error"
+		fmt.Printf("  -> error: %s (%s)\n", msg, secs)
+		tr.failed = true
+	}
+}
+
+// sumpCheckTrace checks that every wanted scenario ran and traced every one of its
+// steps, in order, each done.
+func sumpCheckTrace(want []sumpFeatureScenario) error {
+	sumpTraceMu.Lock()
+	defer sumpTraceMu.Unlock()
+	var errs []error
+	for _, sc := range want {
+		i := slices.IndexFunc(sumpTraceLog, func(t *sumpTraceScenario) bool { return t.title == sc.title })
+		if i < 0 {
+			errs = append(errs, fmt.Errorf("scenario %q did not run", sc.title))
+			continue
+		}
+		got := sumpTraceLog[i].steps
+		for j, line := range sc.steps {
+			switch {
+			case j >= len(got):
+				errs = append(errs, fmt.Errorf("scenario %q: step %q printed nothing", sc.title, line))
+			case got[j].line != line:
+				errs = append(errs, fmt.Errorf("scenario %q: step %d traced as %q, want %q", sc.title, j+1, got[j].line, line))
+			case got[j].status != "done":
+				errs = append(errs, fmt.Errorf("scenario %q: step %q ended %q, want done", sc.title, line, got[j].status))
+			}
+		}
+		if len(got) > len(sc.steps) {
+			errs = append(errs, fmt.Errorf("scenario %q traced %d steps, the feature has %d", sc.title, len(got), len(sc.steps)))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// sumpSelectsScenario reports whether go test's -run filter selects the subtest of
+// the scenario titled title.
+func sumpSelectsScenario(title string) bool {
+	f := flag.Lookup("test.run")
+	if f == nil {
+		return true
+	}
+	parts := strings.SplitN(f.Value.String(), "/", 2)
+	if len(parts) < 2 {
+		return true
+	}
+	re, err := regexp.Compile(parts[1])
+	if err != nil {
+		return true
+	}
+	return re.MatchString(strings.ReplaceAll(title, " ", "_"))
+}
+
+func sumpStep(text string) string { return "^" + regexp.QuoteMeta(text) + "$" }
+
 func InitializeScenario_senders_uploads_importer_and_updater_signed_update_manifest_publisher(ctx *godog.ScenarioContext) {
 	w := &sumpWorld{}
-	ctx.Before(func(c context.Context, _ *godog.Scenario) (context.Context, error) {
+	feature, _ := sumpReadFeature()
+	tr := &sumpTracer{feature: feature}
+	ctx.Before(func(c context.Context, sc *godog.Scenario) (context.Context, error) {
 		*w = sumpWorld{}
+		tr.beforeScenario(sc)
+		return c, nil
+	})
+	ctx.StepContext().Before(func(c context.Context, st *godog.Step) (context.Context, error) {
+		tr.beforeStep(st)
+		return c, nil
+	})
+	ctx.StepContext().After(func(c context.Context, _ *godog.Step, status godog.StepResultStatus, err error) (context.Context, error) {
+		tr.afterStep(status, err)
 		return c, nil
 	})
 	ctx.After(func(c context.Context, _ *godog.Scenario, err error) (context.Context, error) {
@@ -1286,14 +1694,29 @@ func InitializeScenario_senders_uploads_importer_and_updater_signed_update_manif
 	ctx.Step(`^harness-gate publish runs into a temp release directory$`, w.gatePublishRuns)
 	ctx.Step(`^it exits non-zero naming "([^"]*)"$`, w.gateExitsNaming)
 	ctx.Step(`^none of update\.json, update\.json\.sig, SHA256SUMS, SHA256SUMS\.sig exists in the release directory$`, w.noUpdateFilesInRelease)
+
+	ctx.Step(`^this stage's PR head with "([^"]*)" fetched and the outcome row in docs/stories/harness-DSH-M5/evidence/DH-S-50\.md$`, w.p16PRHead)
+	ctx.Step(`^the row is read and "([^"]*)" runs$`, w.p16ReadRowAndDiff)
+	ctx.Step(`^the row names reviewer "([^"]*)" with the review's link or id$`, w.p16Reviewer)
+	ctx.Step(sumpStep("the row names a reviewed commit, as a full hash, that is an ancestor of HEAD"), w.p16CommitAncestor)
+	ctx.Step(sumpStep("the row lists every P-16 file"), w.p16ListsFiles)
+	ctx.Step(`^the row gives verdict "([^"]*)" for each of the four P-16 checklist items and overall verdict "([^"]*)"$`, w.p16Verdicts)
+	ctx.Step(sumpStep("the diff lists none of the P-16 files"), w.p16DiffClean)
 }
 
 func TestE2E_senders_uploads_importer_and_updater_signed_update_manifest_publisher(t *testing.T) {
+	want, err := sumpReadFeature()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sumpTraceMu.Lock()
+	sumpTraceLog = nil
+	sumpTraceMu.Unlock()
 	suite := godog.TestSuite{
 		ScenarioInitializer: InitializeScenario_senders_uploads_importer_and_updater_signed_update_manifest_publisher,
 		Options: &godog.Options{
 			Format:   "pretty",
-			Paths:    []string{"senders_uploads_importer_and_updater_signed_update_manifest_publisher.feature"},
+			Paths:    []string{sumpFeature},
 			TestingT: t,
 			Strict:   true,
 		},
@@ -1310,5 +1733,13 @@ func TestE2E_senders_uploads_importer_and_updater_signed_update_manifest_publish
 	})
 	if suite.Run() != 0 {
 		t.Fatal("non-zero status returned, failed to run feature tests")
+	}
+	// Only a scenario a subtest filter (-run '^TestE2E_...$/<row>') deselects is left out.
+	want = slices.DeleteFunc(want, func(sc sumpFeatureScenario) bool { return !sumpSelectsScenario(sc.title) })
+	if len(want) == 0 {
+		t.Fatal("the -run filter selects no scenario of the feature")
+	}
+	if err := sumpCheckTrace(want); err != nil {
+		t.Fatalf("step trace: %v", err)
 	}
 }
