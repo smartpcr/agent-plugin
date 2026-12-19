@@ -186,9 +186,12 @@ func (r *rig) prefixServed(n int) {
 	}
 }
 
+// idle waits for the turn to finish. The limit only bounds a hang: on a loaded
+// Windows host with real-time scanning the same turn, with its git snapshots,
+// took 1.7-36.6 s across 40 runs, and 10 s failed 2 of them.
 func (r *rig) idle() {
 	r.t.Helper()
-	ctx, cancel := context.WithTimeout(bg, 10*time.Second)
+	ctx, cancel := context.WithTimeout(bg, time.Minute)
 	defer cancel()
 	if err := r.drv.WaitIdle(ctx); err != nil {
 		r.t.Fatalf("wait idle: %v", err)

@@ -114,9 +114,13 @@ func TestTurnChangesSurviveLaggingDelivery(t *testing.T) {
 	must(session.Committed.On(root, func(_ *cordis.Context, a session.CommittedArgs) error {
 		if a.Event.Type() == event.TurnEndType.Name() && !held {
 			held = true
+			// The limit only bounds a hang. With the whole src/harness race
+			// suite running on a loaded Windows host with real-time scanning,
+			// 30 s ran out before the second turn's tool ran (the test took
+			// 69.8 s).
 			select {
 			case <-release:
-			case <-time.After(30 * time.Second):
+			case <-time.After(time.Minute):
 				t.Error("the second turn's tool never ran while the first turn/end was held")
 			}
 		}

@@ -478,6 +478,7 @@ func (r recorded) Confirm(ctx context.Context) (sandbox.Confinement, error) {
 //
 //dsh:test DH-T-SANDBOX-7
 func TestStageFailureBeforeReadyReprobesOnce(t *testing.T) {
+	const stageLaunchLimit = 10 * time.Second
 	for _, row := range []struct {
 		name, stage string
 		mode        sandbox.Mode
@@ -488,7 +489,13 @@ func TestStageFailureBeforeReadyReprobesOnce(t *testing.T) {
 		{"unconfined stage dies", "dies", sandbox.DangerFullAccess, 0},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			s, err := local.New(context.Background(), local.Config{LaunchTimeout: 500 * time.Millisecond},
+			// The launch limit must cover two starts of this race-built test
+			// binary (the fake bwrap, then the stage) before the stage writes
+			// its line. With 500 ms a Windows host with real-time scanning
+			// killed the stage first (one start took 1.5-2.5 s) and the test
+			// saw 0 stages. The hanging stage waits a minute, so it still
+			// outlives this limit.
+			s, err := local.New(context.Background(), local.Config{LaunchTimeout: stageLaunchLimit},
 				[]local.Backend{passing(sandbox.BackendBwrap, sandbox.Effects...)})
 			if err != nil {
 				t.Fatal(err)
