@@ -2,7 +2,7 @@
 
 Closure status: open
 
-Evidence record of [impl.md DH-S-49](../../../harness/impl.md#dh-s-49), a build stage of story `harness:DSH-M5`; it closes with `--built`. Skeleton opened by implementation-plan Stage 1.2: no step is built and no scenario has run; the only record below is the RM-1 harness pin of implementation-plan Stage 2.6 (P-9). Format and outcome vocabulary: [README.md](README.md). Closure waits for DH-S-48 to close (D-M5-1).
+Evidence record of [impl.md DH-S-49](../../../harness/impl.md#dh-s-49), a build stage of story `harness:DSH-M5`; it closes with `--built`. Skeleton opened by implementation-plan Stage 1.2: no step is built and no scenario has run. Two run sections follow, and neither is closure evidence. "Evidence record, RM-1" is the harness pin of implementation-plan Stage 2.6 (P-9), on its own commits. "Evidence record (impl.md sec. 7.3)" holds this S49 code stage's own lane runs (`b9cc089b`, `e4485580`, all superseded); it is unrelated to the pin. Format and outcome vocabulary: [README.md](README.md). Closure waits for DH-S-48 to close (D-M5-1).
 
 ## Steps
 
