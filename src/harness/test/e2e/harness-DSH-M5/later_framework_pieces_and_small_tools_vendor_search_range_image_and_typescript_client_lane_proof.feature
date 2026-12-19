@@ -16,7 +16,7 @@ Feature: Vendor search, range image and TypeScript client lane proof (harness:DS
     And Stage 2.7's merged PR "Vendor Search Range Image and TypeScript Client Lane Proof" and its head are fetched from origin
     And E is the commit the passing gatetest log of the PR head names, and E holds "b3b6c71c" and S
     And E is checked out in a temporary worktree
-    When "GOWORK=off go -C tools/harness-trace test ./..." and "GOWORK=off go -C src/harness test -count=1 ./internal/session/store/allevents ./internal/connect/web/deepseeksearch/... ./internal/media/office/... ./internal/wire/tsgen/..." run on E
+    When "GOWORK=off go -C tools/harness-trace test ./..." and "GOWORK=off go -C src/harness test -count=1 ./internal/session/store/allevents ./internal/connect/web/deepseeksearch/... ./internal/media/office/... ./internal/testkit/fakesoffice/... ./internal/wire/tsgen/..." run on E
     And tsgen built from E renders E's protocol schema into a temporary root
     Then both commands exit 0
     And the generated files equal E's src/harness/clients/typescript/ byte for byte
