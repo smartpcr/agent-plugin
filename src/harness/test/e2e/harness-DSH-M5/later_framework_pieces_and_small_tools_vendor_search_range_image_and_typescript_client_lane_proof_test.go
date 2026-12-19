@@ -1643,15 +1643,25 @@ func vlpFirstParents(head string) []string {
 	return strings.Fields(out)
 }
 
-// vlpSquash is the one commit of main whose message holds subject.
+// vlpSquash is the one first-parent commit of main whose subject is exactly
+// "<subject> (#<n>)". Matching the subject line (not --grep over whole
+// messages) keeps later commits that quote subject in their bodies from
+// counting as a second match.
 func vlpSquash(main, subject string) (string, error) {
-	out, err := vlpGit("log", main, "--format=%H", "--fixed-strings", "--grep", subject)
+	re := regexp.MustCompile(`^` + regexp.QuoteMeta(subject) + ` \(#\d+\)$`)
+	out, err := vlpGit("log", "--first-parent", "--format=%H %s", main)
 	if err != nil {
 		return "", err
 	}
-	f := strings.Fields(out)
+	var f []string
+	for _, l := range vlpLines(out) {
+		sha, subj, _ := strings.Cut(strings.TrimSpace(l), " ")
+		if re.MatchString(subj) {
+			f = append(f, sha)
+		}
+	}
 	if len(f) != 1 {
-		return "", fmt.Errorf("origin/main holds %d commits matching %q, want one", len(f), subject)
+		return "", fmt.Errorf("origin/main holds %d first-parent commits with subject \"%s (#<n>)\", want one: %q", len(f), subject, vlpShort(f))
 	}
 	return f[0], nil
 }
