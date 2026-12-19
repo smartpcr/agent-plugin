@@ -50,11 +50,13 @@ type xcSettled struct {
 }
 
 // xcRun is one delegation: its start, its settlement and the processes the
-// host's tree gained while it ran.
+// host's tree gained while it ran, each with the start time that identifies
+// it (xcStamp).
 type xcRun struct {
 	start   subStarted
 	settled xcSettled
 	procs   []int
+	stamps  map[int]string
 }
 
 // xcTask is the root's prompt that gives a child text through tool and waits.
@@ -75,12 +77,14 @@ func xcDelegate(t *testing.T, h *sdkHost, root, prompt string, cancelWhen func()
 	before, _ := subLedger(t, h.history(t, root))
 	receipt := h.prompt(t, root, prompt)
 	var x xcRun
+	x.stamps = map[int]string{}
 	cancelled := cancelWhen == nil
 	if !pollUntil(xcBound, 2*time.Second, func() bool {
 		for _, p := range xcTree(t, host) {
 			if !base[p] && !seen[p] {
 				seen[p] = true
 				x.procs = append(x.procs, p)
+				x.stamps[p] = xcStamp(p)
 			}
 		}
 		evs := h.history(t, root)
@@ -105,7 +109,7 @@ func xcDelegate(t *testing.T, h *sdkHost, root, prompt string, cancelWhen func()
 	}) {
 		t.Fatalf("root %s: the run of %q did not settle within %s (started %+v)", root, prompt, xcBound, x.start)
 	}
-	xcReapLater(t, x.procs)
+	xcReapLater(t, x)
 	h.awaitRun(t, root, receipt, xcBound)
 	t.Logf("evidence: run %s child %s provider %s settled %+v usage %+v; processes %v", x.start.Run, x.start.Child, x.start.Provider, x.settled, x.settled.Usage, x.procs)
 	return x
@@ -116,7 +120,7 @@ func xcDelegate(t *testing.T, h *sdkHost, root, prompt string, cancelWhen func()
 func xcNoneLeft(t *testing.T, x xcRun, what string) {
 	t.Helper()
 	var left []int
-	if pollUntil(time.Minute, time.Second, func() bool { left = alive(t, x.procs); return len(left) == 0 }) {
+	if pollUntil(time.Minute, time.Second, func() bool { left = xcLive(x); return len(left) == 0 }) {
 		return
 	}
 	for _, p := range left {
@@ -172,17 +176,56 @@ func xcTree(t *testing.T, pid int) []int {
 	return tree
 }
 
-// xcReapLater kills, when the scenario ends, every pid that still runs: the
-// cleanup by recorded process id, on every platform.
-func xcReapLater(t *testing.T, pids []int) {
+// xcReapLater kills, when the scenario ends, every process of x that still
+// runs. A process is identified by its id and its start time, both recorded
+// when it was sampled: an id the system has since given to another process is
+// left alone.
+func xcReapLater(t *testing.T, x xcRun) {
 	t.Helper()
 	t.Cleanup(func() {
-		for _, p := range alive(t, pids) {
+		for _, p := range xcLive(x) {
 			if pr, err := os.FindProcess(p); err == nil {
 				_ = pr.Kill()
 			}
 		}
 	})
+}
+
+// xcLive is the subset of x's processes that still run as the same process:
+// the id's start time is the one recorded when it was sampled.
+func xcLive(x xcRun) []int {
+	var out []int
+	for _, p := range x.procs {
+		if s := x.stamps[p]; s != "" && xcStamp(p) == s {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// xcStamp is pid's start time as the platform's process table records it, or
+// "" once it is gone: the clock ticks since boot of /proc/<pid>/stat on Linux,
+// Win32_Process's CreationDate on Windows, ps's lstart elsewhere.
+func xcStamp(pid int) string {
+	id := strconv.Itoa(pid)
+	switch runtime.GOOS {
+	case "linux":
+		stat, err := os.ReadFile("/proc/" + id + "/stat")
+		if err != nil {
+			return ""
+		}
+		// starttime is field 22; the fields after the command's ")" start at 3.
+		if f := strings.Fields(string(stat[strings.LastIndexByte(string(stat), ')')+1:])); len(f) > 19 {
+			return f[19]
+		}
+		return ""
+	case "windows":
+		out, _ := exec.Command("powershell", "-NoProfile", "-NonInteractive", "-Command",
+			"(Get-CimInstance Win32_Process -Filter 'ProcessId="+id+"').CreationDate.ToUniversalTime().Ticks").Output()
+		return strings.TrimSpace(string(out))
+	}
+	out, _ := exec.Command("ps", "-o", "lstart=", "-p", id).Output()
+	return strings.TrimSpace(string(out))
 }
 
 // xcCommandLine is pid's command line for the record, or "" once it is gone.
@@ -400,9 +443,19 @@ func TestTaskRunsInSdkChildAndACPAgent(t *testing.T) {
 		onRoutes(t, s, func(t *testing.T, r clientRoute, home, ws string) {
 			s.Cleanup(func() { _ = os.RemoveAll(ws); _ = os.RemoveAll(home) })
 			h, root := xcHost(t, s, r, home, ws, "DSH_SCENARIO_SUB4_LAYER", map[string]string{})
-			sdk := xcWord(t, h, root, "subagent_sdk", "sdk-"+strconv.FormatInt(time.Now().UnixNano()%1_000_000, 10))
-			if len(h.history(t, sdk.start.Child)) == 0 {
-				t.Errorf("the SDK child %s has no transcript in the root's home %s", sdk.start.Child, home)
+			word := "sdk-" + strconv.FormatInt(time.Now().UnixNano()%1_000_000, 10)
+			sdk := xcWord(t, h, root, "subagent_sdk", word)
+			// Recorded as the root's child: the root's ledger names the dsh-sdk
+			// provider, the root as creator and depth 1, and the child's own
+			// transcript, read from the root's home, holds the delegated answer.
+			if st := sdk.start; st.Provider != "dsh-sdk" || st.Creator != root || st.Depth != 1 {
+				t.Errorf("the SDK run %s is recorded with provider %q, creator %q, depth %d; want dsh-sdk, the root %s, depth 1",
+					st.Run, st.Provider, st.Creator, st.Depth, root)
+			}
+			cevs := h.history(t, sdk.start.Child)
+			if got := lastAssistantText(t, cevs); !strings.Contains(got, word) {
+				t.Errorf("the SDK child %s's transcript in the root's home %s does not answer %s: %d events, last answer %q",
+					sdk.start.Child, home, word, len(cevs), got)
 			}
 			xcAborted(t, h, root, "subagent_acp", xcLong, xcAfter(10*time.Second))
 
@@ -411,6 +464,11 @@ func TestTaskRunsInSdkChildAndACPAgent(t *testing.T) {
 			path := g.write(t, g.s, "sub4-acp.txt")
 			ask := g.asked(t, g.tabB, path)
 			t.Logf("evidence: DH-E-SUBAGENT-4 ACP permission %s: agent %q via %q, text %q", ask.ID, ask.Agent, ask.Via, ask.Text)
+			// The request is the delegated ACP child's: listed via the root, by
+			// an agent that is not one of the root's own.
+			if ask.Via != g.session || ask.Agent == "" || ask.Agent == g.session || strings.HasPrefix(ask.Agent, g.session+"#") {
+				t.Errorf("the ACP permission request is listed by agent %q via %q; want the delegated child's agent via root %s", ask.Agent, ask.Via, g.session)
+			}
 			g.decide(t, g.tabB, ask, "allowed-once")
 			g.lands(t, path)
 			g.finish(t)

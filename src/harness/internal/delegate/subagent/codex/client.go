@@ -57,6 +57,7 @@ type client struct {
 	failure      failure       // the failed turn's category
 	refused      bool          // a request of Codex was refused, under mu
 	ended        chan struct{} // closed at turn/completed or a failure
+	named        chan struct{} // closed once turn/start's reply named the turn
 	endOnce      sync.Once
 	asks         sync.WaitGroup
 	closed       bool // no new question is taken, under mu
@@ -73,7 +74,7 @@ var errTurnEnded = errors.New("codex: the turn ended")
 // best-ranked agent message of the turn.
 func (r *Runner) drive(req subagent.RunRequest) external.Drive {
 	return func(ctx context.Context, c external.Conn) (string, error) {
-		cl := &client{c: c, r: r, req: req, wait: map[string]chan message{}, gone: make(chan struct{}), ended: make(chan struct{})}
+		cl := &client{c: c, r: r, req: req, wait: map[string]chan message{}, gone: make(chan struct{}), ended: make(chan struct{}), named: make(chan struct{})}
 		cl.ctx, cl.cancel = context.WithCancelCause(ctx)
 		go cl.read()
 		// The questions still open are cancelled before they are waited for,
@@ -136,6 +137,7 @@ func (r *Runner) drive(req subagent.RunRequest) external.Drive {
 		})
 		cl.mu.Lock()
 		cl.turn = tr.Turn.ID
+		close(cl.named)
 		early := cl.early
 		cl.early = nil
 		for _, m := range early {
@@ -261,9 +263,9 @@ func (cl *client) read() {
 	}
 }
 
-// apply folds one notification into the turn, under mu. Another thread's or
-// turn's notification is ignored; one that arrives before turn/start's reply
-// names the turn is kept and replayed then.
+// apply folds one notification into the turn, under mu. One that arrives
+// before turn/start's reply names the turn is kept and replayed then; one that
+// does not name this thread and this turn is ignored.
 func (cl *client) apply(m message) {
 	var p struct {
 		ThreadID string `json:"threadId"`
@@ -277,21 +279,20 @@ func (cl *client) apply(m message) {
 			Total struct{ InputTokens, CachedInputTokens, OutputTokens int }
 		}
 	}
-	if json.Unmarshal(m.Params, &p) != nil {
+	if cl.turn == "" {
+		cl.early = append(cl.early, m)
 		return
 	}
-	if p.ThreadID != "" && p.ThreadID != cl.thread {
+	if json.Unmarshal(m.Params, &p) != nil {
 		return
 	}
 	id := p.TurnID
 	if id == "" {
 		id = p.Turn.ID
 	}
-	if cl.turn == "" {
-		cl.early = append(cl.early, m)
-		return
-	}
-	if id != "" && id != cl.turn {
+	// Only this conversation's turn counts (DH-LIB-CODEX-R4): a notification
+	// that names another thread or turn, or names none, is not this run's.
+	if p.ThreadID != cl.thread || id != cl.turn {
 		return
 	}
 	switch m.Method {
@@ -427,25 +428,30 @@ func (cl *client) send(m obj) error {
 
 // answerRequest answers one of Codex's own requests from the closed table
 // (DH-LIB-CODEX-R5); any other fails the run. Nothing is granted unless the
-// ask mode's person allowed it.
+// ask mode's person allowed it. A known request that is not this
+// conversation's turn's (DH-LIB-CODEX-R4) gets the table's refusal: nobody is
+// asked and the run's result does not change.
 func (cl *client) answerRequest(ctx context.Context, m message) {
-	var result any
-	refused := true
-	switch m.Method {
-	case "item/commandExecution/requestApproval", "item/fileChange/requestApproval":
-		d := cl.approve(ctx, m)
-		refused = d == "decline"
-		result = obj{"decision": d}
-	case "item/permissions/requestApproval":
-		result = obj{"decision": "decline"}
-	case "item/tool/requestUserInput":
-		result = obj{"answers": obj{}}
-	case "mcpServer/elicitation/request":
-		result = obj{"action": "decline"}
-	default:
+	refusal, known := refusals[m.Method]
+	if !known {
 		_ = cl.send(obj{"id": m.ID, "error": obj{"code": -32601, "message": "method not found"}})
 		cl.end(fmt.Errorf("%w: unknown server request", external.ErrProtocol))
 		return
+	}
+	if !cl.ours(ctx, m) {
+		_ = cl.send(obj{"id": m.ID, "result": refusal})
+		return
+	}
+	result, refused := refusal, true
+	switch m.Method {
+	case "item/commandExecution/requestApproval", "item/fileChange/requestApproval":
+		if d := cl.approve(ctx, m); d != "decline" {
+			result, refused = obj{"decision": d}, false
+		}
+	case "item/permissions/requestApproval":
+		if g := cl.grant(ctx, m); g != nil {
+			result, refused = g, false
+		}
 	}
 	if refused {
 		cl.mu.Lock()
@@ -455,12 +461,47 @@ func (cl *client) answerRequest(ctx context.Context, m message) {
 	_ = cl.send(obj{"id": m.ID, "result": result})
 }
 
+// refusals are the known requests and the answer that refuses each, in
+// Codex 0.153.4's shapes: a permissions answer grants an empty profile for the
+// turn.
+var refusals = map[string]obj{
+	"item/commandExecution/requestApproval": {"decision": "decline"},
+	"item/fileChange/requestApproval":       {"decision": "decline"},
+	"item/permissions/requestApproval":      {"permissions": obj{}, "scope": "turn"},
+	"item/tool/requestUserInput":            {"answers": obj{}},
+	"mcpServer/elicitation/request":         {"action": "decline"},
+}
+
+// ours reports whether request m names this run's thread and turn, once
+// turn/start's reply named the turn. An elicitation may name no turn (Codex
+// sends null when it cannot correlate one); this run's thread holds one turn.
+func (cl *client) ours(ctx context.Context, m message) bool {
+	select {
+	case <-cl.named:
+	case <-ctx.Done():
+		return false
+	}
+	var p struct {
+		ThreadID string  `json:"threadId"`
+		TurnID   *string `json:"turnId"`
+	}
+	if json.Unmarshal(m.Params, &p) != nil {
+		return false
+	}
+	cl.mu.Lock()
+	defer cl.mu.Unlock()
+	if p.ThreadID == "" || p.ThreadID != cl.thread {
+		return false
+	}
+	if p.TurnID == nil {
+		return m.Method == "mcpServer/elicitation/request"
+	}
+	return *p.TurnID == cl.turn
+}
+
 // approve is the decision for an approval request: decline unless the ask
 // mode reached a person who allowed it. It fails closed.
 func (cl *client) approve(ctx context.Context, m message) string {
-	if cl.r.o.Config.Mode != ModeAsk || cl.req.Ask == nil {
-		return "decline"
-	}
 	var p struct {
 		ItemID  string          `json:"itemId"`
 		Command json.RawMessage `json:"command"`
@@ -475,17 +516,60 @@ func (cl *client) approve(ctx context.Context, m message) string {
 	if text == "" {
 		text = p.Reason
 	}
-	ans, err := cl.req.Ask(ctx, subagent.Question{Kind: human.KindApproval, Call: p.ItemID,
-		Payload: approval.Prompt{Tool: cl.r.Provider(), Call: p.ItemID, Origin: "codex",
-			Reason: "the Codex child " + string(cl.req.Child) + " asks to " + what, Display: text}})
-	if err != nil {
-		return "decline"
-	}
-	switch ans.Outcome {
+	switch cl.ask(ctx, p.ItemID, what, text) {
 	case human.OutcomeAllowedOnce:
 		return "accept"
 	case human.OutcomeAllowedSession:
 		return "acceptForSession"
 	}
 	return "decline"
+}
+
+// grant is the answer to a permissions request: the profile Codex asked for,
+// for the turn, or for the session when the person allowed it for the
+// session; nil, the refusal, unless the ask mode reached a person who allowed
+// it. The person is shown the profile as it would be granted.
+func (cl *client) grant(ctx context.Context, m message) obj {
+	var p struct {
+		ItemID      string                     `json:"itemId"`
+		Permissions map[string]json.RawMessage `json:"permissions"`
+	}
+	if json.Unmarshal(m.Params, &p) != nil {
+		return nil
+	}
+	profile := obj{}
+	for k, v := range p.Permissions {
+		if string(v) != "null" {
+			profile[k] = v
+		}
+	}
+	if len(profile) == 0 {
+		return nil
+	}
+	text, err := json.Marshal(profile)
+	if err != nil {
+		return nil
+	}
+	switch cl.ask(ctx, p.ItemID, "widen its permissions", string(text)) {
+	case human.OutcomeAllowedOnce:
+		return obj{"permissions": profile, "scope": "turn"}
+	case human.OutcomeAllowedSession:
+		return obj{"permissions": profile, "scope": "session"}
+	}
+	return nil
+}
+
+// ask puts one of Codex's requests to the person answering for the child's
+// tree, in the ask mode only; "" when nobody was asked or the question failed.
+func (cl *client) ask(ctx context.Context, call, what, text string) human.Outcome {
+	if cl.r.o.Config.Mode != ModeAsk || cl.req.Ask == nil {
+		return ""
+	}
+	ans, err := cl.req.Ask(ctx, subagent.Question{Kind: human.KindApproval, Call: call,
+		Payload: approval.Prompt{Tool: cl.r.Provider(), Call: call, Origin: "codex",
+			Reason: "the Codex child " + string(cl.req.Child) + " asks to " + what, Display: text}})
+	if err != nil {
+		return ""
+	}
+	return ans.Outcome
 }

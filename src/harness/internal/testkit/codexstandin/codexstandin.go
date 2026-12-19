@@ -29,11 +29,17 @@ const DefaultVersion = "codex-cli 0.153.4"
 // result (DH-T-CODEX-2).
 const PlantedSecret = "sk-codexstandin-planted-secret"
 
-// The stand-in's thread and turn ids.
+// The stand-in's thread and turn ids, and those its stray messages name.
 const (
-	Thread = "thr_standin"
-	Turn   = "turn_standin"
+	Thread      = "thr_standin"
+	Turn        = "turn_standin"
+	OtherThread = "thr_other"
+	OtherTurn   = "turn_other"
 )
+
+// StrayAnswer is the answer the stray notifications carry; it must never be
+// a run's result.
+const StrayAnswer = "stray answer"
 
 // Usage is the token usage the turn reports.
 type Usage struct {
@@ -55,6 +61,15 @@ type Script struct {
 	// it answers: it is run (recorded in Ran) only on accept or
 	// acceptForSession.
 	Command string `json:"command,omitempty"`
+	// Permissions, when set, is a path the turn asks, after Command, to be
+	// allowed to write through item/permissions/requestApproval; the answer
+	// is recorded in Scope and Granted, or as Malformed.
+	Permissions string `json:"permissions,omitempty"`
+	// Stray makes the turn send requests and notifications that are not its
+	// own (another thread, another turn, no thread or turn): the requests
+	// first, their answers recorded in Stray, and after the answer a rival
+	// answer (StrayAnswer), usage and a failed turn/completed.
+	Stray bool `json:"stray,omitempty"`
 	// Sleep makes the turn wait, after turn/started, until turn/interrupt or
 	// the end of its input.
 	Sleep bool `json:"sleep,omitempty"`
@@ -86,6 +101,10 @@ type Record struct {
 	Prompt      string          `json:"prompt,omitempty"`
 	Decision    string          `json:"decision,omitempty"`
 	Ran         []string        `json:"ran,omitempty"`
+	Scope       string          `json:"scope,omitempty"`
+	Granted     []string        `json:"granted,omitempty"`
+	Malformed   bool            `json:"malformed,omitempty"`
+	Stray       []string        `json:"stray,omitempty"`
 	Interrupted bool            `json:"interrupted,omitempty"`
 }
 

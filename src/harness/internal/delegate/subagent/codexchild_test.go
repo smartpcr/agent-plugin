@@ -151,6 +151,100 @@ func TestCodexApprovalReachesThePerson(t *testing.T) {
 	}
 }
 
+// DH-LIB-CODEX-R5, DH-T-CODEX-4 and DH-T-SUBAGENT-23 for
+// item/permissions/requestApproval: the answer always has Codex 0.153.4's
+// shape (a profile and a scope). Mode never, or a denial in the ask mode,
+// grants the empty profile for the turn and leaves the fixed line; the ask
+// mode's allow grants the profile Codex asked for, for the turn once or for
+// the session.
+func TestCodexPermissionsRequest(t *testing.T) {
+	const path = "/work/out"
+	for _, tc := range []struct {
+		name    string
+		mode    codex.Mode
+		outcome human.Outcome
+		asked   int
+		scope   string
+		granted []string
+	}{
+		{"ask-denied", codex.ModeAsk, human.OutcomeDenied, 1, "turn", nil},
+		{"ask-once", codex.ModeAsk, human.OutcomeAllowedOnce, 1, "turn", []string{path}},
+		{"ask-session", codex.ModeAsk, human.OutcomeAllowedSession, 1, "session", []string{path}},
+		{"never", "", human.OutcomeAllowedOnce, 0, "turn", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newEnv(t)
+			hr := human.New()
+			e.with(subagent.Config{}, subagent.WithInteractions(hr))
+			lead := e.rootAgent("lead")
+			ans := &approver{reg: hr, outcome: tc.outcome, seen: make(chan human.Item, 4)}
+			must(hr.RegisterAnswerer(e.root, "ui", ans))
+			must(hr.Bind(e.root, lead, human.Binding{Channel: "ui"}))
+			_, c := e.component("C")
+			s := codexstandin.Script{Answer: "done", Permissions: path}
+			spec := e.childOf("x", lead)
+			spec.Model, spec.Runner = nil, codexRunner(t, &s, tc.mode)
+			res := settled(t, must(e.rt.Start(c, spec)))
+			want := "done"
+			if tc.granted == nil {
+				want += "\n\n" + codex.DeniedLine
+			}
+			if res.Stop != subagent.StopCompleted || res.Output != want {
+				t.Fatalf("result %+v, want completed %q", res, want)
+			}
+			if len(ans.seen) != tc.asked {
+				t.Fatalf("the person was asked %d times, want %d", len(ans.seen), tc.asked)
+			}
+			if tc.asked == 1 {
+				it := <-ans.seen
+				p, _ := it.Payload.(approval.Prompt)
+				if it.Kind != human.KindApproval || it.Session != "x" || p.Origin != "codex" || p.Call != "perm-1" || !strings.Contains(p.Display, path) {
+					t.Fatalf("asked %+v", it)
+				}
+			}
+			rec := codexstandin.Read(t, s)
+			if rec.Malformed || rec.Scope != tc.scope || !slices.Equal(rec.Granted, tc.granted) {
+				t.Fatalf("the stand-in got malformed %v, scope %q, granted %q; want scope %q, granted %q", rec.Malformed, rec.Scope, rec.Granted, tc.scope, tc.granted)
+			}
+		})
+	}
+}
+
+// DH-LIB-CODEX-R4 and DH-T-CODEX-2: only this conversation's turn counts.
+// Requests naming another thread, another turn or none are refused by the
+// table without asking anybody and leave no permission line; notifications
+// naming another thread, another turn or none change neither the answer, the
+// usage nor the turn's end.
+func TestCodexIgnoresOtherConversations(t *testing.T) {
+	e := newEnv(t)
+	hr := human.New()
+	e.with(subagent.Config{}, subagent.WithInteractions(hr))
+	lead := e.rootAgent("lead")
+	ans := &approver{reg: hr, outcome: human.OutcomeAllowedOnce, seen: make(chan human.Item, 8)}
+	must(hr.RegisterAnswerer(e.root, "ui", ans))
+	must(hr.Bind(e.root, lead, human.Binding{Channel: "ui"}))
+	_, c := e.component("C")
+	s := codexstandin.Script{Answer: "done", Command: "make clean", Stray: true, Usage: &codexstandin.Usage{Input: 120, Output: 40}}
+	spec := e.childOf("x", lead)
+	spec.Model, spec.Runner = nil, codexRunner(t, &s, codex.ModeAsk)
+	res := settled(t, must(e.rt.Start(c, spec)))
+	want := vocab.Usage{Input: 120, Output: 40, Total: 160}
+	if res.Stop != subagent.StopCompleted || res.Output != "done" || res.Usage == nil || *res.Usage != want {
+		t.Fatalf("result %+v (usage %+v), want completed %q with %+v", res, res.Usage, "done", want)
+	}
+	if len(ans.seen) != 1 {
+		t.Fatalf("the person was asked %d times, want 1 (this turn's command only)", len(ans.seen))
+	}
+	if p, _ := (<-ans.seen).Payload.(approval.Prompt); p.Display != "make clean" {
+		t.Fatalf("the person was asked about %q", p.Display)
+	}
+	rec := codexstandin.Read(t, s)
+	refusals := []string{`{"decision":"decline"}`, `{"decision":"decline"}`, `{"decision":"decline"}`, `{"permissions":{},"scope":"turn"}`}
+	if !slices.Equal(rec.Stray, refusals) || rec.Decision != "accept" || !slices.Equal(rec.Ran, []string{"make clean"}) {
+		t.Fatalf("the stand-in got stray answers %q, decision %q, ran %q", rec.Stray, rec.Decision, rec.Ran)
+	}
+}
+
 // DH-LIB-CODEX-R8: a stopped Codex child is sent turn/interrupt, settles
 // aborted, and leaves no process.
 func TestCodexChildStopInterruptsTheTurn(t *testing.T) {

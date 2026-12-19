@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"io"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 )
@@ -11,17 +12,17 @@ import (
 // server is one app-server session: one thread, one turn.
 type server struct {
 	s         Script
-	mu        sync.Mutex // guards w and rec
+	mu        sync.Mutex // guards w, rec and answers
 	w         io.Writer
 	rec       Record
-	approval  chan json.RawMessage
+	answers   map[string]chan json.RawMessage // the client's answers, by request id
 	interrupt chan struct{}
 	once      sync.Once
 	turns     sync.WaitGroup
 }
 
 func newServer(s Script, w io.Writer) *server {
-	return &server{s: s, w: w, approval: make(chan json.RawMessage, 1), interrupt: make(chan struct{})}
+	return &server{s: s, w: w, answers: map[string]chan json.RawMessage{}, interrupt: make(chan struct{})}
 }
 
 type message struct {
@@ -39,10 +40,13 @@ func (s *server) handle(line []byte) {
 		return
 	}
 	if m.Method == "" {
-		// The client's answer to the stand-in's one request.
-		select {
-		case s.approval <- m.Result:
-		default:
+		// The client's answer to one of the stand-in's requests.
+		s.mu.Lock()
+		ch := s.answers[string(m.ID)]
+		delete(s.answers, string(m.ID))
+		s.mu.Unlock()
+		if ch != nil {
+			ch <- m.Result
 		}
 		return
 	}
@@ -89,30 +93,42 @@ func (s *server) handle(line []byte) {
 	s.save()
 }
 
-// turn plays the one turn: the approval, the usage, the answer, the end.
+// turn plays the one turn: the stray requests, the approval, the permissions
+// request, the usage, the answer, the stray notifications, the end.
 func (s *server) turn() {
 	defer s.turns.Done()
+	if s.s.Stray && !s.strayRequests() {
+		s.complete("interrupted")
+		return
+	}
 	if s.s.Command != "" {
-		s.send(obj{"id": "approval-1", "method": "item/commandExecution/requestApproval", "params": obj{
-			"threadId": Thread, "turnId": Turn, "itemId": "cmd-1", "command": s.s.Command, "cwd": s.rec.Cwd, "reason": "the task runs it"}})
+		ch := s.request("approval-1", "item/commandExecution/requestApproval", obj{
+			"threadId": Thread, "turnId": Turn, "itemId": "cmd-1", "command": s.s.Command, "cwd": s.rec.Cwd, "reason": "the task runs it"})
 		if s.s.Break == "ask" {
 			s.send(obj{"id": "unknown-1", "method": "item/future/request", "params": obj{"threadId": Thread, "turnId": Turn}})
 		}
-		select {
-		case res := <-s.approval:
-			var d struct{ Decision string }
-			_ = json.Unmarshal(res, &d)
-			s.mu.Lock()
-			s.rec.Decision = d.Decision
-			if d.Decision == "accept" || d.Decision == "acceptForSession" {
-				s.rec.Ran = append(s.rec.Ran, s.s.Command)
-			}
-			s.mu.Unlock()
-			s.save()
-		case <-s.interrupt:
+		res, ok := s.await(ch)
+		if !ok {
 			s.complete("interrupted")
 			return
 		}
+		var d struct{ Decision string }
+		_ = json.Unmarshal(res, &d)
+		s.mu.Lock()
+		s.rec.Decision = d.Decision
+		if d.Decision == "accept" || d.Decision == "acceptForSession" {
+			s.rec.Ran = append(s.rec.Ran, s.s.Command)
+		}
+		s.mu.Unlock()
+		s.save()
+	}
+	if s.s.Permissions != "" {
+		res, ok := s.await(s.request("permissions-1", "item/permissions/requestApproval", permissionsParams(Thread, Turn, s.rec.Cwd, s.s.Permissions)))
+		if !ok {
+			s.complete("interrupted")
+			return
+		}
+		s.granted(res)
 	}
 	if s.s.Sleep {
 		<-s.interrupt
@@ -136,11 +152,134 @@ func (s *server) turn() {
 		item["phase"] = s.s.Phase
 	}
 	s.notify("item/completed", obj{"item": item})
+	if s.s.Stray {
+		s.strayNotifications()
+	}
 	status := s.s.Status
 	if status == "" {
 		status = "completed"
 	}
 	s.complete(status)
+}
+
+// request sends one request of the stand-in's and returns where its answer
+// arrives.
+func (s *server) request(id, method string, params obj) chan json.RawMessage {
+	key, _ := json.Marshal(id)
+	ch := make(chan json.RawMessage, 1)
+	s.mu.Lock()
+	s.answers[string(key)] = ch
+	s.mu.Unlock()
+	s.send(obj{"id": id, "method": method, "params": params})
+	return ch
+}
+
+// await is the answer on ch, or false once the turn is interrupted or the
+// client is gone.
+func (s *server) await(ch chan json.RawMessage) (json.RawMessage, bool) {
+	select {
+	case res := <-ch:
+		return res, true
+	case <-s.interrupt:
+		return nil, false
+	}
+}
+
+// permissionsParams is item/permissions/requestApproval's params in Codex
+// 0.153.4's shape, asking to write path; thread or turn "" leaves it out.
+func permissionsParams(thread, turn, cwd, path string) obj {
+	p := obj{"itemId": "perm-1", "environmentId": nil, "startedAtMs": 0, "cwd": cwd, "reason": "the task writes there",
+		"permissions": obj{"network": nil, "fileSystem": obj{"read": nil, "write": []string{path}}}}
+	if thread != "" {
+		p["threadId"] = thread
+	}
+	if turn != "" {
+		p["turnId"] = turn
+	}
+	return p
+}
+
+// granted records the answer to the permissions request as Codex 0.153.4
+// reads a PermissionsRequestApprovalResponse: permissions, a profile, and
+// scope, turn or session, are required; anything else is Malformed.
+func (s *server) granted(res json.RawMessage) {
+	var r struct {
+		Permissions *struct {
+			FileSystem *struct {
+				Write []string `json:"write"`
+			} `json:"fileSystem"`
+		} `json:"permissions"`
+		Scope string `json:"scope"`
+	}
+	s.mu.Lock()
+	if json.Unmarshal(res, &r) != nil || r.Permissions == nil || (r.Scope != "turn" && r.Scope != "session") {
+		s.rec.Malformed = true
+	} else {
+		s.rec.Scope = r.Scope
+		if r.Permissions.FileSystem != nil {
+			s.rec.Granted = r.Permissions.FileSystem.Write
+		}
+	}
+	s.mu.Unlock()
+	s.save()
+}
+
+// strayRequests sends approval and permissions requests that are not this
+// turn's (another thread, another turn, no thread or turn) and records each
+// answer in Stray; false once the turn is interrupted.
+func (s *server) strayRequests() bool {
+	cmd := func(thread, turn string) obj {
+		p := obj{"itemId": "stray", "command": "stray-command", "cwd": s.rec.Cwd}
+		if thread != "" {
+			p["threadId"] = thread
+		}
+		if turn != "" {
+			p["turnId"] = turn
+		}
+		return p
+	}
+	var chans []chan json.RawMessage
+	for i, p := range []obj{cmd(OtherThread, Turn), cmd(Thread, OtherTurn), cmd("", "")} {
+		chans = append(chans, s.request("stray-"+strconv.Itoa(i), "item/commandExecution/requestApproval", p))
+	}
+	chans = append(chans, s.request("stray-permissions", "item/permissions/requestApproval", permissionsParams(Thread, OtherTurn, s.rec.Cwd, "stray")))
+	for _, ch := range chans {
+		res, ok := s.await(ch)
+		if !ok {
+			return false
+		}
+		s.mu.Lock()
+		s.rec.Stray = append(s.rec.Stray, string(res))
+		s.mu.Unlock()
+	}
+	s.save()
+	return true
+}
+
+// strayNotifications sends, after the turn's answer, notifications that are
+// not this turn's: each would replace the answer, add usage or fail the turn
+// if it were taken for this turn's.
+func (s *server) strayNotifications() {
+	for _, ids := range []obj{{"threadId": OtherThread, "turnId": Turn}, {"threadId": Thread, "turnId": OtherTurn}, {}} {
+		with := func(p obj) obj {
+			for k, v := range ids {
+				p[k] = v
+			}
+			return p
+		}
+		total := obj{"inputTokens": 1000, "cachedInputTokens": 0, "outputTokens": 1000, "totalTokens": 2000}
+		s.send(obj{"method": "thread/tokenUsage/updated", "params": with(obj{"tokenUsage": obj{"total": total, "last": total}})})
+		s.send(obj{"method": "item/completed", "params": with(obj{"item": obj{"type": "agentMessage", "id": "stray", "text": StrayAnswer, "phase": "final_answer"}})})
+		t := obj{"status": "failed", "error": obj{"message": "stray", "codexErrorInfo": "unauthorized"}}
+		p := obj{"turn": t}
+		if id, ok := ids["turnId"]; ok {
+			t["id"] = id
+		}
+		if id, ok := ids["threadId"]; ok {
+			p["threadId"] = id
+		}
+		s.send(obj{"method": "turn/completed", "params": p})
+	}
 }
 
 func (s *server) complete(status string) {
