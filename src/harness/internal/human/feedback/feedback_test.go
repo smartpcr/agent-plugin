@@ -17,6 +17,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/scope"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/upload"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/views"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/egresstest"
@@ -28,8 +29,10 @@ import (
 var bg = context.Background()
 
 type rig struct {
-	svc *feedback.Service
-	id  session.ID
+	svc      *feedback.Service
+	id       session.ID
+	sessions session.Service
+	folds    *views.Registry
 }
 
 // applied is the item of a change that must have been applied.
@@ -71,13 +74,17 @@ func newRig(t *testing.T, cfg feedback.Config) rig {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The upload fold is registered at boot, before any session folds.
+	if _, err := views.Ensure(reg, upload.Fold()); err != nil {
+		t.Fatal(err)
+	}
 	h, err := sessions.Create(bg, nil,
 		session.CreateOptions{Header: session.Header{ID: "s-fb"}, Scope: scope.Key{}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = h.Close(bg) })
-	return rig{svc: svc, id: h.ID()}
+	return rig{svc: svc, id: h.ID(), sessions: sessions, folds: reg}
 }
 
 var alice = feedback.By{Principal: "alice", Channel: "tui"}
@@ -182,8 +189,8 @@ func TestCapsRefuse(t *testing.T) {
 	}
 }
 
-// INV-14: no upload control is reachable from the package; it imports nothing
-// that could dial.
+// INV-14: the package imports nothing that could dial; a report attaches the
+// session only through C176 (session/upload), which sends under its permit.
 func TestPackageImportsNothingThatDials(t *testing.T) {
 	files, _ := filepath.Glob("*.go")
 	for _, f := range files {

@@ -55,6 +55,9 @@ Generated from the event registry (event.Default) by `go -C src/harness generate
 | `sandbox/mode` | 1 |  |  | `sha256:4592ef1a6a2674693a6a6cd2187a84e08df4594f7b6f7e67f957e9168b706ede` |
 | `schedule/seen` | 1 |  |  | `sha256:0cbbb0639e94e711126629308226f8735023ec97a6aa2da76a1fe52d59fae176` |
 | `search/request` | 1 |  |  | `sha256:e607766333de3087808668aeeddd2c9c10a417f6f9b07a345461651eb11dc405` |
+| `session-upload/authorised` | 1 | detached |  | `sha256:dfbc43f59adc352f352d4202e68f1a0d58f12639a2971f92ad78133ad0e6699e` |
+| `session-upload/delivered` | 1 | detached |  | `sha256:32c3b1ad0e9cf91b4f2011794bceaf9f86f52c3d41ac0f648bd2e814ae1bc4bd` |
+| `session-upload/ended` | 1 | detached |  | `sha256:97463005be667e62318fff4fad7779eb08ee3bf3cffbf1460c21eeb0c96b6de0` |
 | `session/end-seed` | 1 | reserved, no-sources |  | `sha256:195c10bf93e2ff493dd9bf52803cb4f3159d3dc90ecb67bcf90a0d1d641bbca1` |
 | `session/projection` | 1 | reserved, no-sources |  | `sha256:890869cde4e44b64a01f5b320208f48951f888ac2872abd7976f9b7f6eec8ec8` |
 | `session/title` | 1 | no-sources, detached |  | `sha256:c4f9b72a7d0fba04849e547934e19bcb92de9e58a6430a842cafc7ee0234e497` |
