@@ -27,10 +27,11 @@ type Host struct {
 // HostOf is the host seams of a provider component loaded in scope; false
 // under --safe, where an external provider publishes no runner
 // (DH-D-SUBAGENT-8: a provider is off unless a layer turns it on, and safe
-// mode turns it off again).
+// mode turns it off again). It fails closed: with no launch data mounted the
+// safe flag is unknown, so it is treated as set.
 func HostOf(scope *cordis.Context) (Host, bool) {
-	ld, _ := launch.DataKey.Lookup(scope)
-	if ld.Safe {
+	ld, ok := launch.DataKey.Lookup(scope)
+	if !ok || ld.Safe {
 		return Host{}, false
 	}
 	h := Host{Prepare: Confined(scope), Home: ld.Home}

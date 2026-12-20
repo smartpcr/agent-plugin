@@ -55,19 +55,23 @@ func (s *recordingSeam) Prepare(_ context.Context, p sandbox.Policy, argv []stri
 // DH-D-SUBAGENT-7/8: subagent.acp, subagent.sdk-child, subagent.codex and
 // subagent.claude-code publish their
 // configured runner under subagent.RunnerKey for a target naming it, and
-// publish nothing under --safe; a bad config refuses the load.
+// publish nothing under --safe or when no launch data says safe mode is off;
+// a bad config refuses the load.
 func TestProviderComponentsPublishTheirRunner(t *testing.T) {
-	use := func(t *testing.T, safe bool, c *cordis.Component, cfg any) (*cordis.Context, error) {
-		root := cordis.New()
-		if _, err := launch.DataKey.Provide(root, launch.Data{Safe: safe}); err != nil {
-			t.Fatal(err)
-		}
+	load := func(t *testing.T, root *cordis.Context, c *cordis.Component, cfg any) (*cordis.Context, error) {
 		f, err := root.Use(c, cfg)
 		if err == nil {
 			err = f.Wait()
 			t.Cleanup(f.Dispose)
 		}
 		return root, err
+	}
+	use := func(t *testing.T, safe bool, c *cordis.Component, cfg any) (*cordis.Context, error) {
+		root := cordis.New()
+		if _, err := launch.DataKey.Provide(root, launch.Data{Safe: safe}); err != nil {
+			t.Fatal(err)
+		}
+		return load(t, root, c, cfg)
 	}
 	for _, tc := range []struct {
 		name, provider string
@@ -94,6 +98,13 @@ func TestProviderComponentsPublishTheirRunner(t *testing.T) {
 			if r, ok := subagent.RunnerKey(tc.provider).Lookup(root); ok {
 				t.Fatalf("--safe published %v", r)
 			}
+			// No launch data: the safe flag is unknown, so the provider stays off.
+			if root, err = load(t, cordis.New(), tc.c, tc.cfg); err != nil {
+				t.Fatal(err)
+			}
+			if r, ok := subagent.RunnerKey(tc.provider).Lookup(root); ok {
+				t.Fatalf("no launch data published %v", r)
+			}
 			if _, err := use(t, false, tc.c, tc.bad); err == nil {
 				t.Fatal("a bad config loaded")
 			}
@@ -106,6 +117,12 @@ func TestProviderComponentsPublishTheirRunner(t *testing.T) {
 // seam it refuses sandbox/unavailable instead of running unconfined.
 func TestConfinedPlansUnderTheCreatorsPolicy(t *testing.T) {
 	root := cordis.New()
+	if _, ok := external.HostOf(root); ok {
+		t.Fatal("a scope with no launch data has a host")
+	}
+	if _, err := launch.DataKey.Provide(root, launch.Data{}); err != nil {
+		t.Fatal(err)
+	}
 	h, ok := external.HostOf(root)
 	if !ok || h.Registry != nil || h.Secrets != nil {
 		t.Fatalf("host of a bare scope = %+v, %v", h, ok)
