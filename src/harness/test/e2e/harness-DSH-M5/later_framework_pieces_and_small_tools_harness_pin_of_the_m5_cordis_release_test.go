@@ -77,6 +77,16 @@ var hpnSuite struct {
 	t        *testing.T
 	repo     string
 	deadline time.Time
+	// ctx bounds every git the helpers run: the running scenario's context,
+	// or dispose's cleanup context. godog runs one scenario at a time here.
+	ctx context.Context
+}
+
+func hpnCtx() context.Context {
+	if hpnSuite.ctx != nil {
+		return hpnSuite.ctx
+	}
+	return context.Background()
 }
 
 type hpnRun struct {
@@ -117,6 +127,7 @@ func (s *hpnState) init() {
 	} else {
 		s.ctx, s.cancel = context.WithCancel(context.Background())
 	}
+	hpnSuite.ctx = s.ctx
 	s.problems = map[string][]string{}
 	s.roles = map[string][]string{}
 }
@@ -125,6 +136,18 @@ func (s *hpnState) dispose() {
 	if s.cancel != nil {
 		s.cancel()
 	}
+	// The scenario context is spent; the worktree cleanup gets its own,
+	// ending before go test's -timeout panic.
+	var cancel context.CancelFunc
+	if !hpnSuite.deadline.IsZero() {
+		hpnSuite.ctx, cancel = context.WithDeadline(context.Background(), hpnSuite.deadline.Add(-5*time.Second))
+	} else {
+		hpnSuite.ctx, cancel = context.WithTimeout(context.Background(), time.Minute)
+	}
+	defer func() {
+		cancel()
+		hpnSuite.ctx = nil
+	}()
 	if s.wt != "" {
 		_, _ = hpnGit("worktree", "remove", "--force", s.wt)
 		_ = os.RemoveAll(filepath.Dir(s.wt))
@@ -1880,8 +1903,16 @@ func hpnWords(cmd string) (env, argv []string, err error) {
 	return env, argv, nil
 }
 
+// hpnGitCmd is git bound to hpnCtx; WaitDelay stops a killed fetch's
+// remote helper from holding the output pipes open past the deadline.
+func hpnGitCmd(dir string, args ...string) *exec.Cmd {
+	c := exec.CommandContext(hpnCtx(), "git", append([]string{"-C", dir}, args...)...)
+	c.WaitDelay = 5 * time.Second
+	return c
+}
+
 func hpnGitIn(dir string, args ...string) (string, error) {
-	c := exec.Command("git", append([]string{"-C", dir}, args...)...)
+	c := hpnGitCmd(dir, args...)
 	var stdout, stderr bytes.Buffer
 	c.Stdout, c.Stderr = &stdout, &stderr
 	if err := c.Run(); err != nil {
@@ -1898,7 +1929,7 @@ func hpnGitBytes(args ...string) ([]byte, error) {
 }
 
 func hpnGitExit(args ...string) (string, int, error) {
-	c := exec.Command("git", append([]string{"-C", hpnSuite.repo}, args...)...)
+	c := hpnGitCmd(hpnSuite.repo, args...)
 	var out bytes.Buffer
 	c.Stdout, c.Stderr = &out, &out
 	err := c.Run()
