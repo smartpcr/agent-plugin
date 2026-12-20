@@ -29,6 +29,7 @@ func replayRoot(t *testing.T, body string) *Config {
 // layer is missing rather than passing on nothing (decision
 // replay-gate-step-dh-s-16).
 func TestReplayGateRunsTheReplayLayer(t *testing.T) {
+	requireSelfGate(t)
 	ctx := context.Background()
 	var out bytes.Buffer
 	c := replayRoot(t, `if os.Getenv("`+replayRefreshEnv+`") != "" { t.Fatal("refresh reached the replay") }`)

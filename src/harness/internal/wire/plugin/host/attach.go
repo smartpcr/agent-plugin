@@ -482,10 +482,17 @@ func (m *Manager) startAttached(scope *cordis.Context, key attachKey, a *attachm
 		notify := Notifier(m.root)
 		b := newBridge(scope, svc, nil, key.id, notify)
 		started := markStarting(svc)
-		var feedH *cordis.EffectHandle
+		// The plugin's share ends with the agent scope's fiber (DH-D-EXT-9),
+		// watched from that fiber, even though its listener lives on
+		// plugin.host's fiber.
+		o, err := own(scope, b, m.shareEnded)
+		if err != nil {
+			started()
+			b.close()
+			return nil, err
+		}
 		if slices.ContainsFunc(e.Grants, func(c plugin.Capability) bool { return c.Name == plugin.CapEventsRead }) {
-			var ferr error
-			feedH, ferr = session.Committed.On(m.root, func(c *cordis.Context, ev session.CommittedArgs) error {
+			h, ferr := session.Committed.On(m.root, func(c *cordis.Context, ev session.CommittedArgs) error {
 				if ev.Session == nil || ev.Session.ID() != key.sess {
 					return nil
 				}
@@ -493,9 +500,10 @@ func (m *Manager) startAttached(scope *cordis.Context, key attachKey, a *attachm
 			})
 			if ferr != nil {
 				started()
-				b.close()
+				o.end()
 				return nil, ferr
 			}
+			o.add(h)
 		}
 		var once sync.Once
 		settle := func(d plugin.Descriptor) { once.Do(func() { a.settled <- d }) }
@@ -519,10 +527,7 @@ func (m *Manager) startAttached(scope *cordis.Context, key attachKey, a *attachm
 		p, err := start(context.Background(), s, m.stopTree)
 		if err != nil {
 			started()
-			if feedH != nil {
-				feedH.Dispose()
-			}
-			b.close()
+			o.end()
 			return nil, err
 		}
 		b.attach(p)
@@ -532,11 +537,7 @@ func (m *Manager) startAttached(scope *cordis.Context, key attachKey, a *attachm
 			defer cancel()
 			quiet.Do(func() {
 				started()
-				if feedH != nil {
-					feedH.Dispose()
-				}
-				b.close()
-				b.withdraw()
+				o.end()
 			})
 			if err := p.Close(ctx); err != nil {
 				return plugin.Errorf(plugin.ReasonUnavailable, fmt.Sprintf("plugin %s: its stop is not confirmed, so it stays attached: %v", key.id, err))

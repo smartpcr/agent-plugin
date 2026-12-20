@@ -167,6 +167,7 @@ func TestGuardedEvidenceLines(t *testing.T) {
 // committed authored recording unregistered-tool plays to a run result with no
 // key.
 func TestGuardedBuildLoadsReplay(t *testing.T) {
+	requireSelfGate(t)
 	if testing.Short() {
 		t.Skip("builds dsh")
 	}

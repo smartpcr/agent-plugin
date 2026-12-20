@@ -65,6 +65,45 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
     the scenario. Go's test cache does not see that file, which lies outside the module, or git's
     output, so run this row with `-count=1`.
   Each scenario passes only when its trace names every feature step in order, each `-> done.`.
+- `external_children_client_tools_connectors_and_authored_plugins_claude_code_and_codex_children.feature`
+  and its `_test.go` (Stage 5.2, DH-S-50, P-58) run the real subagent manager in-process; every child is a
+  real process. The suite builds `service:stub-children` (`internal/testkit/stubchildren`, `-tags e2e`)
+  once into a temp dir: one program that plays `claudestandin`, the Codex stand-in or `stubacp` by its
+  environment and marks each start's pid. Without a go tool it fails `fail (preflight: go-toolchain)`.
+  - The Codex rows check the usage folded into the parent (ledger, token meter and statistics), the
+    approval the person denies on the root's channel, and the confinement each `subagent/settled`
+    record holds (an unconfined plan, a test sandbox seam's stage confirming `full`, a local child).
+    The confinement row also runs the `allevents` golden test with `-count=1` and reads
+    `persisted.notes` and `persisted.golden` from the module.
+  - The cancel row interrupts a sleeping `claudestandin` and polls (`procwait`) until every marked
+    start has exited.
+  - The layer row builds dsh with `testhook` (`dshbin`) for the `dsh-sdk` child, boots the user layer
+    as boot does, with and without `--safe`, and changes the process's working directory to a temp
+    dir for the boot (restored when the scenario ends).
+  - The seven `@repo-files` rows (`_repo_test.go`, `_crew_test.go`) read PR 759 with
+    `gh pr view 759 --json headRefOid,mergeCommit,body`, git on a full-history checkout (shallow:
+    `fail (preflight: full-history checkout)`; the PR head is fetched from `refs/pull/759/head` when
+    missing) and the records under `docs/stories/harness-DSH-M1/evidence/runs/` at the PR head. They
+    check P-71's commit chain, P-99's `coverage.go` deletion, P-130's `gatetest-` logs, P-134's review
+    fixes, P-137 and P-140's lanes end, and two package checks in fresh detached worktrees, each under
+    its own `os.MkdirTemp` directory and removed by the test that made it: P-134 (5)'s crew-fix
+    packages on the squash commit (`go list`, `go vet`, `go test -json`, rerun and compared with the
+    *Crew fixes (P-134 (5))* block and its parts as P-144 (3) reads them: `gh api --paginate` lists
+    PR 759's comments, exactly one must begin `Crew fixes index (P-144)`, and each of its
+    `Evidence comment <id>: <heading>` lines must name a PR 759 comment beginning with that heading,
+    each heading once, the block's parts first and then each output's parts 1 to n in the order the
+    block names them; no other comment is read, and a gh failure fails the row;
+    `CCC_CREW_FIXES_OUT=<file>` writes this run's blocks for the e2e agent to publish there), and
+    P-111's TestFleetBranch run on Rf (started at once) and fleet profiles of B
+    and Rf (side by side, after the crew-fix runs end: their TestStdioServerOutlivesStartup gives
+    the stub 3 s to answer). The go runs use `GOFLAGS=-trimpath` so the build cache serves the
+    per-run worktrees. These package runs start when the test starts, for every row `-run` selects
+    (`/Fleet` starts only the fleet runs), beside the git-only rows; the whole file ran in 4 to 6
+    minutes, `/Fleet` alone in under 2.
+  Each scenario passes only when its trace names every feature step in order, each `-> done.`.
+  `testdata/forge-e2e-timing-20261220T1030Z.txt` records Forge's command,
+  `go test -count=1 -tags e2e -run '^TestE2E_..._claude_code_and_codex_children$' ./...` from
+  `src/harness` (16 cores), with its output, `elapsed: 415 s` and `exit: 0` (this package 196.104s).
 - `browser_use_computer_use_and_voice_browser_mcp_swap.feature` and its `_test.go` (Stage 6.3,
   `x.browser.mcp`) build `testkit/stubmcp` (`service:stub-mcp`) and run it as the playwright recipe's
   server, one stdio child per session, over the stubmcp fixture site on a loopback listener. They run the
@@ -110,6 +149,41 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   for them. Run them with `DSH_M5_VSR_LANE_PROOF=1`; until Stage 2.7 merges, they fail at its fetch
   step. Stage 2.4 stays open (P-72) until all six scenarios pass in that run. Each scenario
   passes only when its trace names every feature step in order, each `-> done.`.
+- `later_framework_pieces_and_small_tools_vendor_search_range_image_and_typescript_client_lane_proof.feature`
+  and its `_test.go` (Stage 2.7, P-72 under P-128 option A) read Stage 2.7's merged PR: they fetch
+  `origin/main` and the PR head (`refs/pull/<n>/head`), read the PR description with `gh pr view`, and
+  take E from the PR head's passing `gatetest-` log. On E, in a temporary worktree, they run
+  `tools/harness-trace` and the Stage 2.4 packages' tests and compare `tsgen`'s output with
+  `src/harness/clients/typescript/`. E is checked out at a path fixed by its hash, claimed with an atomic
+  `mkdir` (a run that finds it taken uses a fresh directory), so Go's build cache stays warm; the suite then
+  fits Go's default 10-minute test timeout. They check the commits after E
+  (P-57, P-71 (5), P-128 (1), (A5)), the PR's file list against P-72, attempt 1 on G kept byte for byte
+  from `21e6a78b`, the *Lanes end (P-128)* block and the one pointer commit's rows 49.12 to 49.14. Each
+  scenario passes only when its trace names every feature step in order, each `-> done.`.
+- `later_framework_pieces_and_small_tools_plugin_fiber_owned_events.feature` and its `_test.go`
+  (Stage 2.5, DH-D-EXT-9, C173) run the real `plugin.host` Manager on a cordis root with the real
+  `testkit/stubplugin` process (`service:stub-plugin`). A slow-consumer stub is committed twice the
+  event queue bound of events: every commit returns while it stalls, and once it reads again it gets one
+  `events/gap` naming the skipped range, then the later events in order. A stub that sends a forged
+  `owner` with `host/appendRecord` has its record stored in a `testkit/temphome` SQLite store
+  (`service:sqlite-embedded`) under its own id. A skill-providing stub run under its own fiber, held up by
+  a dependent, loses its skill, its committed-event subscription and its fiber watch as soon as that
+  fiber leaves its parent, and no event committed after the stop reaches it. Each scenario passes only
+  when its trace names every feature step in order, each `-> done.`. `testdata/pfo/gate-run.txt` records
+  an uncached gate run, `go test -v -count=1 -tags e2e -run '^TestE2E_..._plugin_fiber_owned_events$' ./...`
+  from `src/harness`, with its output, elapsed time and exit code.
+- `later_framework_pieces_and_small_tools_harness_pin_of_the_m5_cordis_release.feature` and its `_test.go`
+  (Stage 2.6, DH-S-49) run `modcheck`, `go list -m`, `go build`, `go mod tidy -diff` and `go doc` on this
+  checkout, which must hold the stage's squash commit. Then they fetch `origin/main`, its tags and the
+  merged PR's head (`refs/pull/<n>/head`), read the PR description and the evidence comments it points to
+  with `gh` (signed in), class the PR's first-parent commits by its *Commits* block and check them against
+  P-57, P-81 (4), P-88 (1), (3a) and P-107. Scenarios 3 and 4 read the merged history as P-138 reads it:
+  squash `e8757d14` from head `34927881`, the review fix `628d632e` admitted, no (c'), and (b')'s Forge
+  result read as the *Main repairs (P-88)* block records it (Forge's logs are not read). Scenario 4 checks
+  the PR head out in a temporary worktree, runs its `harness-gate lanediag --check`, and checks Windows
+  attempt 1's committed files and record facts against P-138 (1). Give the suite `-timeout 30m` (a cold
+  `go build ./...`). Each scenario passes only when its trace names every feature step in order, each
+  `-> done.`.
 - `senders_uploads_importer_and_updater_session_log_contribution_to_the_vendor.feature` and its `_test.go`
   (Stage 3.3, `session.logupload`) mount the real component on a cordis root over a `testkit/temphome`
   SQLite store (`service:sqlite-embedded`), a sharing gate whose session-log-contribution kind names the
@@ -151,7 +225,85 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   authenticated `gh`, a full-history clone, and cgo (`gcc`) for the `-race` loader build. Run it with
   `-count=1 -timeout 60m`. Each scenario passes only when its trace names every feature step in order,
   each `-> done.`.
+- `senders_uploads_importer_and_updater_preview_coverage_repair_on_main.feature` and its `_test.go`
+  (Stage 3.17, P-112 (3)) find the stage PR by branch with `gh pr list` and fetch its head
+  (`refs/pull/<n>/head`). The first scenario runs the preview package's coverage and `-count=3`
+  `TestPreviewCover` commands in two fresh clean checkouts of that head: a `git worktree` on the Windows
+  host and a shallow ext4 checkout in the WSL distribution (`Ubuntu-24.04`, or `DSH_E2E_PCR_WSL_DISTRO`,
+  with `/usr/local/go/bin`). It counts each profile, written to a temporary directory and then removed.
+  The second scenario checks the stage's diff from its merge base with `origin/main` (each merge after
+  it a clean Forge merge of `main`, P-57), the pin deletion in T and the six-test check. It reads the
+  PR's *Preview repair (P-112)* block. It runs `changed-coverage` live in a fresh worktree, rerunning
+  an inconclusive run up to three runs, when the suite's deadline leaves two hours before each run (a
+  live run took 98 minutes). A run the suite's deadline stops fails the step with advice to rerun with
+  `-timeout 240m`, not as an outcome. Otherwise it
+  replays the sha256-sealed records of a live run on that head in `testdata/pcr/`. Either way every run
+  but the last must be inconclusive, each rerun after another package's failed test binary follows that
+  package's own `go test -count=1` run, and the last run is (a). The PR block's changed-coverage table is
+  read the same way, row by row with its exit codes and the other packages' outputs. A run with
+  `DSH_M5_PCR_RECORD=1 -timeout 240m` writes those records. Each scenario passes only when its trace
+  names every feature step in order, each `-> done.`.
+- `cloud_platform_model_credentials_default_build_cloud_module_check_on_main.feature` and its
+  `_test.go` (Stage 4.3, P-127) find the stage PR by branch with `gh pr list` and fetch its head. The
+  first scenario checks the branch's name-status diff from its merge base with `origin/main` (each
+  first-parent merge a clean Forge merge of `main`, P-57) and the two modcheck blobs of `a88ed931`.
+  The second runs `TestDefaultBuildHasNoCloudModule` and `TestDefaultBuildFilterUsesTheRegistry`
+  without `-update` in a fresh `git worktree` on the Windows host and a shallow ext4 checkout in WSL
+  (`Ubuntu-24.04`, or `DSH_E2E_DBC_WSL_DISTRO`, with `/usr/local/go/bin`), and checks the golden's blob,
+  its one line and that each checkout stays clean. The third reads the PR's *Default-build cloud check
+  (P-127)* block: L, Forge's gates and test-log section on L, every commit of `L..HEAD` checked from git
+  as a clean Forge merge and its own matching row in the block, H and no trigger commit (P-93 (3)). Each
+  scenario passes only when its trace names every feature step in order, each `-> done.`.
+- `senders_uploads_importer_and_updater_fleet_coverage_repair_on_main.feature` and its `_test.go`
+  (Stage 3.19, P-119 (3), P-120), with its `_blocks`, `_record`, `_exec`, `_wsl` and `_unit` step
+  files, find the stage PR by branch and fetch its head H. They read the PR description with
+  `gh pr view` and its evidence comments with `gh api`, and rebuild every *Fleet run output (P-120)*
+  and *Fleet qualifying profile (P-120)* block from its parts. Each rebuilt file's sha256 must equal
+  the one its block names. The Windows check of T and both hosts' `changed-coverage` settlements are
+  read from the *Fleet repair on main (P-119)* block, and a recorded run is never repeated. Each
+  recorded head must be H or a head H stands on (P-120 (2): `go.mod`/`go.sum` unchanged, and no
+  changed path in H's fleet run directories, listed with `go list` in a temporary worktree).
+  - A partial Windows record (a case-F coverage run without (i) and (ii)) runs only (i) and (ii),
+    once each, on H. With no Windows record for H or a head it stands on, the Windows check of T runs
+    once on H: the coverage command, the `TestFleetBranch` run, and (i) and (ii) if the coverage run
+    is case F. Each run's output and any qualifying profile are published as evidence comments
+    (`gh pr comment`) and its row is added to the block (`gh pr edit`). The record is read again
+    after each run, so a fresh case-F check ends complete after its four runs. The profile is removed
+    only after counting and publication. A run whose publication fails is kept, output and profile,
+    in its temporary directory (named in the error) to publish by hand without another run.
+  - `changed-coverage` runs are grouped by head and host, at most three per head on each host. Every
+    head is checked first: one with a fourth run, misnumbered runs, a run after its pass, a plan
+    gap, or three runs that do not settle it (no case F, or case F without a qualifying Windows
+    profile) fails the host whatever another head holds. Each row's published output must name the
+    row's host (the first word of its `Host` field), so a Windows row cannot read a WSL output. A host is then settled by any head with H's
+    measurement inputs; `covered (P-120 (3))` needs that head's
+    complete qualifying Windows proof. A host that is not settled, with fewer than three runs on H,
+    runs `changed-coverage` once more on H and appends it the same way, to the description as read
+    again after the previous host's publication. The run starts only when the
+    deadline leaves 120 minutes (`-timeout 240m`). In WSL it gets the full history and `origin/main`,
+    and `DSH_PYTHON` comes from `DSH_M5_FCR_PYTHON`, which a WSL run requires: when it is unset the
+    run fails its preflight before the checkout, and `<py> -m pip --version` must pass in the
+    checkout before the run starts, so a missing pip never spends one of the host's three runs.
+  - The e2e agent's four WSL runs on H (P-120 (2)) are the coverage and `-race` `TestFleetBranch`
+    runs, and the coverage runs on a fresh checkout and on its scratch copy without
+    `fleet_branches_test.go`. They ran once with `DSH_M5_FCR_LIVE=1 -timeout 60m` and are sealed, with
+    their profiles, in `testdata/fcr/`; each profile is counted before its temporary directory is
+    removed. Every later run replays them and never runs them again on that head. A missing record
+    fails with that advice.
+  - Each scenario passes only when its trace names every feature step in order, each `-> done.`.
 - `testdata/` holds the suites' fixtures.
+- `consented_upload.feature` and its `_test.go` (Stage 3.2, C176 and C182) run `session/upload` on a temp
+  home's modernc store against an `uploadsink` fronted by a sink that can hold requests. The restart
+  scenarios run the upload host as a separate process: the suite's test binary re-executes itself as
+  `TestConsentedUploadHost` with `DSH_E2E_UPLOAD_HOST` set. The launcher kills that process once the
+  second batch is held, then restarts it cold on the same `DSH_HOME`. Two more restart scenarios
+  restart into the shipped `dsh web` (`testkit/dshbin`) instead, with a user layer that turns
+  session-upload on toward the sink and inserts `host.otlplog` and `session.upload`. No test code
+  resumes the upload there: the component's start-up recovery must either finish the upload with the
+  previewed digest or, when the host authorised it under another redactor set, end it
+  `needs-reconfirmation` with nothing further sent. The seeded note type is ignorable, so dsh, which
+  does not declare it, reads it. The feedback and panel scenarios
+  run the package tests that hold their proofs, `go test -run` taken from the test cache.
 
 Each later stage adds its `<feature>.feature` and `<feature>_test.go` pair here. No other file declares a
 `TestMain`. The scenarios a suite exercises against real external programs are the indexed `DH-E-*`
