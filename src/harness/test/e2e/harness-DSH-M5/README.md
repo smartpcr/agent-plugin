@@ -307,9 +307,14 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
 - `senders_uploads_importer_and_updater_consented_session_upload_and_feedback_upload.feature` and its
   `_test.go` (Stage 3.2's acceptance suite) hold the stage's eight acceptance scenarios. The upload and
   restart scenarios reuse `consented_upload_test.go`'s loopback `uploadsink`, launcher and `dshbin`
-  legs. The feedback scenario submits a draft through `human/feedback` in process, against the sink's
-  feedback route. The panel scenario renders `ui/sessionpanel` and compares the result byte for byte
-  with `internal/ui/sessionpanel/testdata/upload_panel.golden`. The four integration and lane scenarios
+  legs. The feedback scenario drives `human/feedback` in process. No feedback request goes on the
+  wire and the sink has no feedback route. "Submitted" means `feedback.Service.Report` builds the
+  in-memory `Report` value, and the "feedback request carries ..." steps check that value and its
+  JSON encoding. The only egress is the session upload. Before Authorise, the sink must have received
+  0 requests. After `AttachUpload` authorises the preview, the upload must end `completed`, and the
+  digest of the OTLP records the sink received must equal the preview digest. The panel scenario
+  renders `ui/sessionpanel` and compares the result byte for byte with
+  `internal/ui/sessionpanel/testdata/upload_panel.golden`. The four integration and lane scenarios
   find PR #N by its squash commit on `origin/main` and read its description with `gh pr view`. They
   fetch `refs/pull/N/head` and check every clause against git. They also run `go test` and `go list`
   in temporary worktrees, which they remove. When the P-66 (3) row is selected, its five-package
