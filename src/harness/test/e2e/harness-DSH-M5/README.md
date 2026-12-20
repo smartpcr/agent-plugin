@@ -375,16 +375,19 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   view's switch inside `conversation.reasoning-body`, the redacted block is not drawn, the live tail
   is unchanged, and the view's one-block page equals its `reasoning_region.golden`.
 - `..._reasoning_view_lane_proof.feature` with its `_lane_proof_test.go` (Stage 10.2) read the merged
-  #764: the squash on `origin/main`, its PR head H and description (`gh pr view`), and E as both the
+  #764: the squash on `origin/main`, its PR head H and description (`gh pr view`, which fetches H's
+  objects before the own diff is read, so a fresh full clone works), and E as both the
   *Main repairs (P-100)* and *Stage 10.2 lanes (P-73)* blocks name it. The stage's own diff
   (P-108 (5)) is the 52 paths `git diff --name-only 84694929 87ffcfb2` prints outside `runs/` plus new
   files under `internal/x/translate/`; crew-only files the squash also carries (`launcher_test.go`,
-  `tools/endpoint/endpoint_test.go`) are not, and `coverage.go` counts only through its soffice line
+  `internal/tools/endpoint/endpoint_test.go`) are not (a path absent at the base counts as new only
+  when `git ls-tree` succeeds), and `coverage.go` counts only through its soffice line
   and, for R2, its `ui/transcript` entry. P-129: the review table's items are read once each (a
   repeated row fails), items 4 to 7 name an R or a (B5) closing entry with its reason, and the Rs are
   ordered on E's first-parent chain. R2 and the superseded
   R are named with their kinds; every `runs/` file any commit added under a superseded R's sha7 stays
-  byte for byte as added and is named under a bullet naming that R, G's
+  byte for byte as added, is named (as a whole file name, within one `###` section) under a bullet
+  naming that R, and that R's own bullet (its first full hash) calls it superseded; G's
   `p125-`/`gatetest-` logs predate the oldest R, and `TestParagraphsCloseAFenceOnlyAtItsLength`
   passes in a temporary worktree of E and fails (exit 1, no build failure) in one of G holding E's
   test file. P-136: R2, named with its kind in both blocks, holds `7a96e675` and deletes only the
@@ -394,12 +397,20 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   it is. `TestTlp*` unit tests hold the parsers' negative fixtures. The `_lane_proof_mixed_test.go`
   steps (prefix `tmr`) read each run of the *Changed coverage (P-141)* block and derive its own outcome
   again from its quoted `changed-coverage:` lines and exit code by P-141 (3b) (v)'s order ((iv), (ii),
-  (iii), (i)) and (vi)'s count per host and head: the recorded outcome must match, no run follows a
-  `(iii) 3 of 3`, only a (iii) run lists `go test` outputs (one per failed binary outside the five),
-  and a (ii) run's next run on its host is on a later head holding a listed lanes-end fix under that
-  package. A second scenario derives (v)'s three example outputs; `TestTmr*` hold the precedence and
-  count fixtures. The P-73/P-141, queue-rollout, P-125, P-133
-  and P-141 changed-coverage scenarios follow in later iterations. These need `gh` and network access.
+  (iii), (i)) and (vi)'s count per host and head. Every tab-indented diagnostic under `changed-coverage:
+  FAILED:` is read: one naming a package outside the five (such as `coverage.go`'s stale-pin
+  `reaches 85%; remove its CoverageDebt entry`) makes the run (iv), and two lines for one package fail.
+  The recorded outcome must match, no run follows a `(iii) 3 of 3`, only a (iii) run lists `go test`
+  outputs (one per failed binary outside the five), a (ii) run has a next run on its host on another
+  head whose first-parent chain holds the (ii) head and, after it, a listed lanes-end fix changing the
+  package's directory, and no lanes-end fix names a (iv) run's head. A second scenario derives (v)'s
+  three example outputs; `TestTmr*` hold the precedence, count and successor fixtures. The
+  `_lane_proof_p73_test.go` steps (prefix `tla`) prove P-73's S, M and E clauses (read under
+  P-141 (4)): S and S9 by their `--grep` subjects, M a clean Forge merge after S (or an agent merge
+  within its block's files), M, B, (m) and S9 ancestors of E, E an R or G with one parent and its
+  passing gate entry, exactly one `lanebase-` add (G) with the P-108 line, and no soffice pin at E;
+  `TestTla*` hold its parser fixtures. The queue-rollout, P-125, P-133 and P-141 lanes-end /
+  changed-coverage scenarios follow in later iterations. These need `gh` and network access.
 
 Each later stage adds its `<feature>.feature` and `<feature>_test.go` pair here. No other file declares a
 `TestMain`. The scenarios a suite exercises against real external programs are the indexed `DH-E-*`

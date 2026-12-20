@@ -1001,6 +1001,7 @@ func InitializeScenario_live_sharing_translation_and_remaining_ui_translation_se
 	ctx.Step(`^the "([^"]*)" block lists "([^"]*)" as attempt 1 of the superseded E "([0-9a-f]+)", and H's runs/ holds that record$`, s.recordListed)
 	ctx.Step(`^H's runs/ holds no "([^"]*)" record or "([^"]*)" log$`, s.noRecord)
 	tmrSteps(ctx, s)
+	tlaSteps(ctx, s)
 }
 
 func TestE2E_live_sharing_translation_and_remaining_ui_translation_seam_web_provider_and_reasoning_view_lane_proof(t *testing.T) {

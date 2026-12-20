@@ -46,6 +46,22 @@ Feature: Stage 10.2 repo evidence: review repairs and the ui/transcript pin
     And the "Stage 10.2 lanes (P-73)" block lists "win-7a96e67-20261219T1811Z.txt" as attempt 1 of the superseded E "7a96e675", and H's runs/ holds that record
     And H's runs/ holds no "wsl-7a96e67-" record or "lanerun-wsl-7a96e67-" log
 
+  # Read under P-141 (4) with E 26ce9971: the clauses on S, M and E hold as written; the clauses from
+  # "every commit of git rev-list --first-parent E..HEAD" to the end are replaced by the scenario
+  # "Windows attempt 1 on 26ce9971 ends Stage 10.2's lanes, and changed-coverage proves its packages (P-141)".
+  Scenario: Both lanes prove the stage on the head holding Stage 3.12's repairs (P-73)
+    When S is the one commit git log origin/main --fixed-strings --grep "[impl] Operator Test Gate Commit on Main" prints, and the "Stage 10.2 lanes (P-73)" block names it and M
+    Then M differs from S, S is an ancestor of M and not of M^1
+    And git merge-tree --write-tree M^1 M^2 exits 0 and prints M's tree, or exits 1 and M differs from its result only in the files the "Agent merge (P-66 (3))" block lists
+    And M, "3fd55869", "5486eb59" and S9, the one commit git log origin/main --fixed-strings --grep "[impl] Harness Gate Tests Within the Per Iteration Limit" prints, are ancestors of E
+    And the "Main repairs (P-100)" block names E with kind G or R, E is neither "3fd55869" nor "5486eb59" and has one parent
+    And exactly one first-parent non-merge commit of "3fd55869"..H adds a lanebase- file under runs/: G, with one parent, authored "forge-engineer@local", whose name-status is only that add
+    And that file is at H the single line "lane base (P-108): S9 <S9>, (m) <5486eb59>, B <3fd55869>" and unchanged since G
+    And E is G, or G is an ancestor of E and E has one parent, is authored "forge-engineer@local" and changes only own-diff paths
+    And E's "tools/harness-gate/coverage.go" does not hold "testkit/fakesoffice/cmd/soffice"
+    And E is authored "forge-engineer@local"
+    And the "Main repairs (P-100)" block names Forge's passing build log on E and its src/harness test gate green under P-129 (A2) or covered (P-125)
+
   Scenario: A mixed changed-coverage run gets one outcome by P-141 (3b) (v)'s precedence and (vi)'s count
     When the "Changed coverage (P-141)" block lists each run with its host, H, start, exit code, quoted changed-coverage: lines and outcome
     Then each run's recorded outcome is its own outcome by (v)'s order and (vi)'s count, no host and head runs after its (iii) 3 of 3, and only a (iii) run lists a go test output, one per failed binary outside the five
