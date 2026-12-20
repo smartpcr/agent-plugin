@@ -179,7 +179,8 @@ func over(n, limit int) bool { return limit >= 0 && n >= limit }
 // StopReason is how a run ended.
 type StopReason string
 
-// The stop reasons.
+// The stop reasons. Each needs a ui/work/tree State and a
+// work.tree.state.<reason> label in the message catalogue.
 const (
 	StopCompleted   StopReason = "completed"
 	StopAborted     StopReason = "aborted"
