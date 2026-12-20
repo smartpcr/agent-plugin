@@ -10,6 +10,8 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent/acp"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/approval"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/claudestandin/standin"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/codexstandin"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/dshbin"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/stubacp"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/acpwire"
@@ -18,11 +20,18 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess/subprocesstest"
 )
 
-// TestMain serves the stub ACP agent when re-executed as one; otherwise it runs
-// the tests through dshbin, which builds the real dsh some of them start.
+// TestMain serves the stub ACP agent, the Codex stand-in or the Claude Code
+// stand-in when re-executed as one; otherwise it runs the tests through
+// dshbin, which builds the real dsh some of them start.
 func TestMain(m *testing.M) {
 	if _, ok := os.LookupEnv(stubacp.Env); ok {
 		stubacp.Main(m)
+	}
+	if _, ok := os.LookupEnv(codexstandin.Env); ok {
+		codexstandin.Main(m)
+	}
+	if standin.Selected() {
+		os.Exit(standin.Main())
 	}
 	dshbin.Main(m)
 }
@@ -50,7 +59,7 @@ func stubRunner(t *testing.T, s stubacp.Script, perm acp.Permission) *acp.Runner
 	raw := must(json.Marshal(s))
 	return must(acp.New(acp.Options{
 		Config: acp.Config{Command: must(os.Executable()), Env: []string{stubacp.Env + "=" + string(raw)}, Permission: perm},
-		Prepare: func(context.Context, sandbox.Mode, []string) (sandbox.Launch, error) {
+		Prepare: func(context.Context, subagent.RunRequest, []string) (sandbox.Launch, error) {
 			return subprocesstest.Launch, nil
 		},
 	}))
@@ -78,8 +87,8 @@ func TestExternalChildLaunchIsCappedAtItsCreatorsMode(t *testing.T) {
 			planned := make(chan sandbox.Mode, 2)
 			r := must(acp.New(acp.Options{
 				Config: acp.Config{Command: must(os.Executable()), Env: []string{stubacp.Env + "=" + string(raw)}},
-				Prepare: func(_ context.Context, m sandbox.Mode, _ []string) (sandbox.Launch, error) {
-					planned <- m
+				Prepare: func(_ context.Context, q subagent.RunRequest, _ []string) (sandbox.Launch, error) {
+					planned <- q.Sandbox
 					return subprocesstest.Launch, nil
 				},
 			}))

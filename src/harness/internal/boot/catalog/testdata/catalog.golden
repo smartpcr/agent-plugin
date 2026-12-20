@@ -100,7 +100,11 @@ storage.default-model       A07   -                         storage.default-mode
 storage.retention           A07   builtin.RetentionConfig   storage.retention                                                   -     all
 storage.spill               A07   builtin.SpillConfig       storage.spill                                                       -     all
 storage.spill.policy        A07   builtin.SpillSeatConfig   -                                                                   -     all
+subagent.acp                A12   acp.Config                -                                                                   -     all
+subagent.claude-code        A12   claudecode.Config         -                                                                   -     all
+subagent.codex              A12   codex.Config              -                                                                   -     all
 subagent.manager            A12   subagent.Config           subagent.manager                                                    -     all
+subagent.sdk-child          A12   sdkchild.Config           -                                                                   -     all
 subagent.tools              A12   subagenttools.Limits      -                                                                   -     all
 team.board                  A12   team.Config               team.board                                                          -     all
 team.tools                  A12   struct {}                 -                                                                   -     all
