@@ -264,6 +264,10 @@ func TestPlannedFeaturesAreNotShipped(t *testing.T) {
 	// (product event reporting shipped in M5).
 	want := map[string]int{"47.9": 9, "47.12": 0, "47.13": 0, "47.15": 1}
 	idx := committedIndex(t)
+
+	// 47.9 has no planned row left: the Claude Code and Codex subagent
+	// providers shipped with DH-S-52.
+	want["47.9"] = 0
 	for _, a := range limitAreas {
 		page := strings.Split(renderLimitPage(a, set, idx), "\n")
 		n := 0
