@@ -52,8 +52,32 @@ type Config struct {
 	// Runner names the external provider the target's children run as
 	// ("codex", "claude-code": the name a subagent.codex or
 	// subagent.claude-code entry publishes), looked up at each call; "" runs
-	// them in process. Such a target takes no fork.
+	// them in process. Such a target takes no fork, and a preset, presets or
+	// routes only when the runner declares the Preset or ModelOptions
+	// capability (a foreign product such as Claude Code or Codex does not).
 	Runner string `json:"runner,omitempty"`
+}
+
+// Validate refuses a configuration whose calls could never succeed. caps are
+// the declared capabilities of the runner c names, nil when c names none or
+// it is not published yet (its calls are then checked as they start).
+func (c Config) Validate(caps *subagent.Capabilities) error {
+	if c.Runner == "" {
+		return nil
+	}
+	if c.Fork {
+		return fmt.Errorf("subagent tools: a target with runner %q takes no fork", c.Runner)
+	}
+	if caps == nil {
+		return nil
+	}
+	if (c.Preset != "" || len(c.Presets) > 0) && !caps.Preset {
+		return fmt.Errorf("subagent tools: runner %q takes no harness preset, so its target takes no preset or presets", c.Runner)
+	}
+	if len(c.Routes) > 0 && !caps.ModelOptions {
+		return fmt.Errorf("subagent tools: runner %q takes no per-call model, so its target takes no routes", c.Runner)
+	}
+	return nil
 }
 
 var instanceRE = regexp.MustCompile(`^[a-z0-9]+(?:[-_][a-z0-9]+)*$`)
@@ -258,6 +282,16 @@ func cut(s string, n int) (string, bool) {
 
 // Declaration is the target's tool.
 func (t *Target) Declaration() (*tools.Declaration, error) {
+	var caps *subagent.Capabilities
+	if t.cfg.Runner != "" && t.runner != nil {
+		if r := t.runner(t.cfg.Runner); r != nil {
+			c := r.Capabilities()
+			caps = &c
+		}
+	}
+	if err := t.cfg.Validate(caps); err != nil {
+		return nil, err
+	}
 	name, err := t.cfg.ToolName()
 	if err != nil {
 		return nil, err

@@ -36,8 +36,8 @@ var TargetComponent = cordis.Define(TargetName, func(ctx *cordis.Context, c Conf
 		return err
 	}
 	prep := local.Spawn()
-	if c.Fork && c.Runner != "" {
-		return fmt.Errorf("%s: a target with runner %q takes no fork", TargetName, c.Runner)
+	if err := c.Validate(nil); err != nil {
+		return fmt.Errorf("%s: %w", TargetName, err)
 	}
 	if c.Fork {
 		s, err := session.Key.Get(ctx)
