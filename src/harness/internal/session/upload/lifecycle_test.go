@@ -192,6 +192,120 @@ func TestCancelIsNotAcknowledgedUntilTheEndIsRecorded(t *testing.T) {
 	}
 }
 
+// heldSessions stands in for a session another process holds: while held,
+// each log-only change is filed once per request id for the holder and
+// reported queued (with failed set, as a filing whose append then failed);
+// release has the holder apply the filed changes in filing order.
+type heldSessions struct {
+	session.Service
+	mu        sync.Mutex
+	held      bool
+	failed    bool
+	filed     []heldChange
+	ids       map[string]bool
+	anonymous int
+}
+
+type heldChange struct {
+	id     session.ID
+	drafts []event.Draft
+	req    string
+}
+
+func (h *heldSessions) RecordLogOnly(ctx context.Context, id session.ID, drafts []event.Draft, o session.LogOnlyOptions) (session.LogOnlyOutcome, error) {
+	h.mu.Lock()
+	if !h.held {
+		h.mu.Unlock()
+		return h.Service.RecordLogOnly(ctx, id, drafts, o)
+	}
+	defer h.mu.Unlock()
+	if o.Request == "" {
+		h.anonymous++
+	}
+	if !h.ids[o.Request] {
+		h.ids[o.Request] = true
+		h.filed = append(h.filed, heldChange{id: id, drafts: drafts, req: o.Request})
+	}
+	out := session.LogOnlyOutcome{Route: session.LogOnlyQueued, Request: o.Request}
+	if h.failed {
+		return out, errors.New("injected: filed, then the append failed")
+	}
+	return out, nil
+}
+
+// release ends the hold: the holder applies every filed change, in order.
+func (h *heldSessions) release(t *testing.T) (types []string) {
+	t.Helper()
+	h.mu.Lock()
+	h.held = false
+	filed := h.filed
+	h.mu.Unlock()
+	for _, c := range filed {
+		out, err := h.Service.RecordLogOnly(bg, c.id, c.drafts, session.LogOnlyOptions{Request: c.req})
+		if err != nil || out.Route != session.LogOnlyApplied {
+			t.Fatalf("the holder applying %s: %+v %v", c.drafts[0].Type(), out, err)
+		}
+		types = append(types, c.drafts[0].Type())
+	}
+	return types
+}
+
+// A consent that is only queued for another process holding the session, or
+// filed before its append failed, is not recorded: Authorise refuses it,
+// starts nothing, and files its end after it. A retry of that end settles
+// the same request, and once the holder applies both, the log reads the
+// upload authorised and ended unavailable, and Resume sends nothing.
+func TestAQueuedConsentSendsNothing(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		failed bool
+		want   herr.Reason
+	}{
+		{"queued", false, ReasonBusy},
+		{"filed then failed", true, ReasonUnavailable},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := newRig(t)
+			r.appendNotes(t, 0, 10)
+			held := &heldSessions{Service: r.sessions, held: true, failed: c.failed, ids: map[string]bool{}}
+			svc, err := New(Options{Sessions: held, Folds: r.folds, Gate: r.gate, Exporter: r.exporter,
+				Redactors: NewRegistry(nil), Config: Config{MaxBatchRecords: 64}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(svc.Close)
+			id := r.sess.ID()
+			p, err := svc.Preview(bg, id, 5)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := svc.Authorise(bg, p); !herr.Has(err, c.want) {
+				t.Fatalf("Authorise with the consent queued: %v, want %s", err, c.want)
+			}
+			if st, _ := svc.Status(bg, id); st.Active() || st.Unrecorded != Unavailable {
+				t.Fatalf("state %+v, want no upload in the log and its end unrecorded", st)
+			}
+			if _, err := svc.Resume(bg, id); !herr.Has(err, ReasonUnrecorded) {
+				t.Fatalf("Resume while the end is queued: %v", err)
+			}
+			if _, err := svc.Authorise(bg, p); !herr.Has(err, ReasonBusy) {
+				t.Fatalf("Authorise with the end pending: %v", err)
+			}
+			if got := held.release(t); len(got) != 2 || got[0] != AuthorisedType.Name() || got[1] != EndedType.Name() || held.anonymous != 0 {
+				t.Fatalf("filed %v (%d without a request id), want the consent then its end, each once", got, held.anonymous)
+			}
+			st, err := svc.Resume(bg, id)
+			if err != nil || st.Phase != PhaseEnded || st.Reason != Unavailable || st.Unrecorded != "" {
+				t.Fatalf("Resume after the holder applied them: %+v %v", st, err)
+			}
+			<-svc.idle(id)
+			if n := r.sink.Count(); n != 0 {
+				t.Fatalf("the sink received %d requests, want 0", n)
+			}
+		})
+	}
+}
+
 // The off-switch withdraws the permit, and the uploader's context, the one
 // the exporter and egress check, ends in the same call: no later window is
 // emitted, and the upload ends cancelled.

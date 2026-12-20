@@ -2,6 +2,8 @@ package upload
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"log/slog"
 	"sync"
@@ -103,7 +105,7 @@ type Service struct {
 
 	mu      sync.Mutex
 	running map[session.ID]*run
-	pending map[session.ID]EndReason
+	pending map[session.ID]unrecorded
 	closed  bool
 	cache   *computed
 	wg      sync.WaitGroup
@@ -149,6 +151,15 @@ func (r *run) bind(parent context.Context) context.Context {
 	return ctx
 }
 
+// unrecorded is an end that could not be recorded. req is the log-only request
+// id under which it may still be applied: a retry files the end under the same
+// id, so the store settles the same request instead of queuing a second end.
+// req is "" when no request filed under it can still be applied.
+type unrecorded struct {
+	why EndReason
+	req string
+}
+
 // computed is the last preview's records, so Records pages them without
 // redacting the session again.
 type computed struct {
@@ -180,7 +191,7 @@ func New(o Options) (*Service, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Service{o: o, c: o.Config.withDefaults(), h: h, running: map[session.ID]*run{}, pending: map[session.ID]EndReason{}}, nil
+	return &Service{o: o, c: o.Config.withDefaults(), h: h, running: map[session.ID]*run{}, pending: map[session.ID]unrecorded{}}, nil
 }
 
 // Status is the session's latest upload.
@@ -356,7 +367,11 @@ func (s *Service) fold(ctx context.Context, r session.ReadSession) (State, error
 // when the redactors' fingerprint or the digest differs from p's; it refuses
 // (upload/unavailable) when the sharing gate gives no session-upload permit,
 // and (upload/busy) while another upload of the session runs. Nothing is sent
-// before session-upload/authorised is appended.
+// before session-upload/authorised is appended: a consent only queued for
+// another process holding the session is refused upload/busy, one that failed
+// to append upload/unavailable. When such a refused consent may still be
+// applied later, its end (unavailable) is filed after it, so it never starts
+// an upload, here or after a restart.
 func (s *Service) Authorise(ctx context.Context, p Preview) (State, error) {
 	r, err := s.reserve(p.Session)
 	if err != nil {
@@ -405,12 +420,24 @@ func (s *Service) Authorise(ctx context.Context, p Preview) (State, error) {
 	}
 	d, err := AuthorisedType.Draft(Authorised{Through: p.Through, Consent: head, Destination: permit.Destination(),
 		Fingerprint: c.fingerprint, Digest: c.digest, Count: len(c.records)})
-	if err == nil {
-		err = s.append(p.Session, d)
-	}
 	if err != nil {
 		permit.Release()
 		return State{}, err
+	}
+	if maybe, err := s.append(p.Session, d, newRequest()); err != nil {
+		permit.Release()
+		if maybe {
+			// The refused consent may still be applied: its end, filed after
+			// it, ends it before anything is sent.
+			if eerr := s.end(p.Session, Unavailable); eerr != nil {
+				s.o.Logger.Warn("upload: the end of a refused consent is not recorded yet; it is recorded before anything else for the session",
+					"session", string(p.Session), "err", eerr)
+			}
+		}
+		if herr.Has(err, ReasonBusy) {
+			return State{}, err
+		}
+		return State{}, herr.Wrap(ReasonUnavailable, err, "upload: the consent was not recorded")
 	}
 	if err := s.start(p.Session, r, permit, c.records, 0); err != nil {
 		return State{}, err
@@ -583,8 +610,8 @@ func (s *Service) idle(id session.ID) <-chan struct{} {
 func (s *Service) pendingEnd(id session.ID) (EndReason, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	why, ok := s.pending[id]
-	return why, ok
+	u, ok := s.pending[id]
+	return u.why, ok
 }
 
 // runPermit is the permit the exporter channel holds: its context ends when
@@ -639,7 +666,7 @@ func (s *Service) upload(ctx context.Context, id session.ID, permit runPermit, r
 		k, n, why, stop := s.window(ctx, id, permit, records[i:min(len(records), i+s.c.MaxBatchRecords)])
 		if k > 0 {
 			through := records[i+k-1].Seq
-			if err := s.append(id, mustDraft(DeliveredType.Draft(Delivered{Through: through}))); err != nil {
+			if _, err := s.append(id, mustDraft(DeliveredType.Draft(Delivered{Through: through})), newRequest()); err != nil {
 				s.o.Logger.Warn("upload: the watermark was not recorded", "session", string(id), "err", err)
 				return s.stopped(ctx, Failed)
 			}
@@ -781,33 +808,72 @@ func (s *Service) stopped(ctx context.Context, why EndReason) EndReason {
 }
 
 // end appends session-upload/ended{why}. When the append fails the end is
-// kept pending, so this service records it before anything else for id.
+// kept pending, so this service records it before anything else for id; a
+// retry reuses the request id of an end that may still be applied, so the
+// store settles that request rather than queuing another end.
 func (s *Service) end(id session.ID, why EndReason) error {
-	err := s.append(id, mustDraft(EndedType.Draft(Ended{Reason: why})))
+	s.mu.Lock()
+	u, ok := s.pending[id]
+	s.mu.Unlock()
+	reused := ok && u.why == why && u.req != ""
+	if !reused {
+		u = unrecorded{why: why, req: newRequest()}
+	}
+	d := mustDraft(EndedType.Draft(Ended{Reason: why}))
+	maybe, err := s.append(id, d, u.req)
+	if err != nil && !maybe && reused {
+		// The earlier filing was settled without being applied: file anew.
+		u.req = newRequest()
+		maybe, err = s.append(id, d, u.req)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err != nil {
-		s.pending[id] = why
+		if !maybe {
+			u.req = ""
+		}
+		s.pending[id] = u
 		return herr.Wrap(ReasonUnrecorded, err, "upload: the upload's end ("+string(why)+") was not recorded")
 	}
 	delete(s.pending, id)
 	return nil
 }
 
-// append records d in session id's log and flushes it: an upload event is
-// what a restart decides from.
-func (s *Service) append(id session.ID, d event.Draft) error {
+// append records d in session id's log under log-only request req and flushes
+// it: an upload event is what a restart decides from. Only an event applied
+// and flushed is recorded; any other outcome is an error, upload/busy when the
+// event is queued for another process holding the session. maybe reports,
+// with an error, that the event may still be applied later (it is queued, or
+// filed before the append failed, or applied but not flushed), so a retry must
+// reuse req.
+func (s *Service) append(id session.ID, d event.Draft, req string) (maybe bool, err error) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(s.o.Owner), s.c.AppendTimeout)
 	defer cancel()
-	if _, err := s.o.Sessions.RecordLogOnly(ctx, id, []event.Draft{d}, session.LogOnlyOptions{}); err != nil {
-		return err
+	out, err := s.o.Sessions.RecordLogOnly(ctx, id, []event.Draft{d}, session.LogOnlyOptions{Request: req})
+	switch {
+	case out.Route == session.LogOnlyRefused || out.Route == session.LogOnlyExpired:
+		if err == nil {
+			err = herr.Newf(ReasonUnavailable, "upload: the %s event of %s was %s", d.Type(), id, out.Route)
+		}
+		return false, err
+	case err != nil:
+		return out.Request != "", err
+	case out.Route != session.LogOnlyApplied:
+		return true, herr.Newf(ReasonBusy, "upload: another process holds %s; its %s event is %s, not recorded", id, d.Type(), out.Route)
 	}
 	if sess, ok := s.o.Sessions.Get(id); ok {
 		if _, err := sess.Flush(ctx); err != nil {
-			return err
+			return true, err
 		}
 	}
-	return nil
+	return false, nil
+}
+
+// newRequest is a fresh log-only request id for one upload event.
+func newRequest() string {
+	var b [12]byte
+	_, _ = rand.Read(b[:])
+	return "upload_" + hex.EncodeToString(b[:])
 }
 
 // mustDraft unwraps a draft of a value the package built: only a broken

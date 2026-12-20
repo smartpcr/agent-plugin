@@ -49,7 +49,8 @@ const (
 	// ReasonChanged refuses an Authorise whose preview no longer matches the
 	// records: the redactors or the redacted bytes changed.
 	ReasonChanged herr.Reason = "upload/needs-reconfirmation"
-	// ReasonBusy refuses an Authorise while an upload of the session runs.
+	// ReasonBusy refuses an Authorise while an upload of the session runs, or
+	// while another process holding the session has its consent only queued.
 	ReasonBusy herr.Reason = "upload/busy"
 	// ReasonNone: Cancel or Resume found no upload to act on.
 	ReasonNone herr.Reason = "upload/none"
