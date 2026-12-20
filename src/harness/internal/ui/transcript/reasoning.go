@@ -2,11 +2,15 @@ package transcript
 
 import (
 	"context"
+	"fmt"
 	"html/template"
 	"strconv"
 	"sync"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/query"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/kit"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/render"
@@ -27,13 +31,6 @@ type ReasoningBlock struct {
 	Seq     int64
 	Block   int
 	Text    string
-}
-
-// reasoningState is one settled, unredacted reasoning block of an assistant
-// node's state.
-type reasoningState struct {
-	Block int    `json:"block"`
-	Text  string `json:"text"`
 }
 
 type (
@@ -60,15 +57,45 @@ func Reasoning(env ui.Req, text string) (ui.SafeHTML, error) {
 	return reasoningView.HTML(env, reasoningData{Body: render.Markdown(env, text)})
 }
 
-// reasonings is m's settled, unredacted reasoning blocks with their indexes.
-func reasonings(m vocab.Message) []reasoningState {
-	var out []reasoningState
+// reasonings is the indexes of m's settled, unredacted reasoning blocks. The
+// node keeps only these; the text stays in the committed event and is read
+// back only while something contributes to RegionReasoningBody.
+func reasonings(m vocab.Message) []int {
+	var out []int
 	for i, b := range m.Blocks() {
-		if b.Kind == vocab.KindReasoning && b.Reasoning != nil && !b.Reasoning.Redacted && b.Reasoning.Text != "" {
-			out = append(out, reasoningState{Block: i, Text: b.Reasoning.Text})
+		if _, ok := settledText(b); ok {
+			out = append(out, i)
 		}
 	}
 	return out
+}
+
+// settledText is b's text when b is a settled, unredacted reasoning block.
+func settledText(b vocab.Block) (string, bool) {
+	if b.Kind == vocab.KindReasoning && b.Reasoning != nil && !b.Reasoning.Redacted && b.Reasoning.Text != "" {
+		return b.Reasoning.Text, true
+	}
+	return "", false
+}
+
+// assistantMessage is the assistant message committed at seq in sid.
+func (s *Service) assistantMessage(ctx context.Context, sid session.ID, seq event.Seq) (vocab.Message, error) {
+	q, err := s.query()
+	if err != nil {
+		return vocab.Message{}, err
+	}
+	o, err := q.Observe(ctx, sid, query.Window{From: seq, Limit: 1})
+	if err != nil {
+		return vocab.Message{}, err
+	}
+	if len(o.Events) != 1 || o.Events[0].Seq != seq {
+		return vocab.Message{}, fmt.Errorf("transcript: no event at %d in %s", seq, sid)
+	}
+	p, err := event.AssistantMessage.As(event.Of(o.Events[0]))
+	if err != nil {
+		return vocab.Message{}, fmt.Errorf("transcript: event %d in %s: %w", seq, sid, err)
+	}
+	return p.Message, nil
 }
 
 // region tells whether anything contributes to RegionReasoningBody, read once
@@ -105,18 +132,34 @@ func (r *region) active() bool {
 
 // reasoning draws the settled reasoning blocks of the assistant node r, each
 // body inside RegionReasoningBody; nothing while no component contributes to
-// the region, so the transcript is then drawn exactly as without it.
+// the region, so the transcript is then drawn exactly as without it. The
+// blocks' text is read from the committed message only then; a message that
+// cannot be read is reported and the node is drawn as without the region.
 func (s *Service) reasoning(env ui.Req, r Row, st textState) ui.SafeHTML {
 	if len(st.Reasoning) == 0 || !s.region.active() {
 		return ui.SafeHTML{}
 	}
+	ctx := context.Background()
+	m, err := s.assistantMessage(ctx, session.ID(r.Session), r.Seq)
+	if err != nil {
+		s.warn(fmt.Errorf("transcript: the reasoning of %s: %w", r.NodeKey, err))
+		return ui.SafeHTML{}
+	}
+	blocks := m.Blocks()
 	parts := make([]ui.SafeHTML, 0, len(st.Reasoning))
-	for _, b := range st.Reasoning {
-		inner := viewOf(Reasoning(env, b.Text))
-		sc := shell.Scope{Session: r.Session, Key: strconv.FormatUint(uint64(r.Seq), 10) + ":" + strconv.Itoa(b.Block),
-			Data: ReasoningBlock{Session: r.Session, Seq: int64(r.Seq), Block: b.Block, Text: b.Text}}
-		body := s.region.sh.RenderRegion(context.Background(), env, RegionReasoningBody, sc, inner)
-		parts = append(parts, viewOf(settledView.HTML(env, settledData{Block: b.Block, Body: body})))
+	for _, i := range st.Reasoning {
+		if i < 0 || i >= len(blocks) {
+			continue
+		}
+		t, ok := settledText(blocks[i])
+		if !ok {
+			continue
+		}
+		inner := viewOf(Reasoning(env, t))
+		sc := shell.Scope{Session: r.Session, Key: strconv.FormatUint(uint64(r.Seq), 10) + ":" + strconv.Itoa(i),
+			Data: ReasoningBlock{Session: r.Session, Seq: int64(r.Seq), Block: i, Text: t}}
+		body := s.region.sh.RenderRegion(ctx, env, RegionReasoningBody, sc, inner)
+		parts = append(parts, viewOf(settledView.HTML(env, settledData{Block: i, Body: body})))
 	}
 	return ui.Join(parts...)
 }

@@ -235,10 +235,10 @@ func decode[T any](s State) T {
 }
 
 // textState is the state of a user or assistant node; an assistant node also
-// keeps its settled reasoning blocks.
+// keeps the indexes of its settled reasoning blocks, not their text.
 type textState struct {
-	Text      string           `json:"text"`
-	Reasoning []reasoningState `json:"reasoning,omitempty"`
+	Text      string `json:"text"`
+	Reasoning []int  `json:"reasoning,omitempty"`
 }
 
 // Text is the text of a user or assistant node; "" for any other kind, and
@@ -310,7 +310,8 @@ func builtins(m mask.Masker) []NodeDef {
 		},
 		{
 			Kind: KindAssistant,
-			// Version 1 keeps the settled reasoning blocks (P-43).
+			// Version 1 keeps the indexes of the settled reasoning blocks
+			// (P-43); their text is read from the event when drawn.
 			Version: 1,
 			Types:   []string{event.AssistantMessage.Name()},
 			Match:   seqID,
