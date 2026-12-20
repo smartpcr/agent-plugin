@@ -281,11 +281,26 @@ const (
 	FeedbackTooLong         Key = "feedback.too-long"
 	FeedbackTextLength      Key = "feedback.text-length"
 	FeedbackKept            Key = "feedback.kept"
-	FeedbackQueued          Key = "feedback.queued"
-	FeedbackChanged         Key = "feedback.changed"
-	FeedbackOpen            Key = "feedback.open"
-	FeedbackTitle           Key = "feedback.title"
-	FeedbackBack            Key = "feedback.back"
+	FeedbackSessionOpen     Key = "feedback.session.open"
+	FeedbackSessionText     Key = "feedback.session.text"
+	FeedbackAttach          Key = "feedback.attach"
+	FeedbackSubmit          Key = "feedback.submit"
+	FeedbackExport          Key = "feedback.export"
+	FeedbackNotSent         Key = "feedback.not-sent"
+	FeedbackSent            Key = "feedback.sent"
+	FeedbackNoUpload        Key = "feedback.no-upload"
+	FeedbackPending         Key = "feedback.pending"
+	FeedbackUploading       Key = "feedback.uploading"
+	FeedbackUploadEnded     Key = "feedback.upload-ended"
+	FeedbackUploadReplaced  Key = "feedback.upload-replaced"
+	// FeedbackUploadUnrecorded: the upload stopped but its end is not in the
+	// log (upload.State.Unrecorded); the result neither polls nor reads sent.
+	FeedbackUploadUnrecorded Key = "feedback.upload-unrecorded"
+	FeedbackQueued           Key = "feedback.queued"
+	FeedbackChanged          Key = "feedback.changed"
+	FeedbackOpen             Key = "feedback.open"
+	FeedbackTitle            Key = "feedback.title"
+	FeedbackBack             Key = "feedback.back"
 )
 
 // The steering region (DH-D-UICONV-7, Stage 8.4): plan mode, the goal strip
@@ -373,6 +388,18 @@ const (
 	SessionpanelModeFullAccess Key = "sessionpanel.mode.danger-full-access"
 	SessionpanelDock           Key = "sessionpanel.dock"
 	SessionpanelUndock         Key = "sessionpanel.undock"
+	// The upload section (C176): the preview's record count, digest and
+	// destination, the records past the drawn page, and the confirm button.
+	SessionpanelUpload            Key = "sessionpanel.upload"
+	SessionpanelUploadCount       Key = "sessionpanel.upload.count"
+	SessionpanelUploadDigest      Key = "sessionpanel.upload.digest"
+	SessionpanelUploadDestination Key = "sessionpanel.upload.destination"
+	SessionpanelUploadMore        Key = "sessionpanel.upload.more"
+	SessionpanelUploadEarlier     Key = "sessionpanel.upload.earlier"
+	SessionpanelUploadSend        Key = "sessionpanel.upload.send"
+	SessionpanelUploadIdentity    Key = "sessionpanel.upload.identity"
+	SessionpanelUploadIdentityNew Key = "sessionpanel.upload.identity.new"
+	SessionpanelUploadCancel      Key = "sessionpanel.upload.cancel"
 
 	// The side panel (ui/side, DH-D-UISIDE-4).
 	SideTitle    Key = "side.title"
@@ -1136,6 +1163,7 @@ var keys = []Key{
 	StateLabel, StateConnecting, StateLive, StateReconnecting, StateStalled, StateParked, StateReset,
 	StateOffline, StateStopped, StateRetry,
 	TranscriptFailed, TranscriptEarlier, UsertextMasked, RemoteimageLoad, RemoteimageFailed, RemoteimageRefused,
+	FeedbackSessionOpen, FeedbackSessionText, FeedbackAttach, FeedbackSubmit, FeedbackExport, FeedbackNotSent, FeedbackSent, FeedbackNoUpload, FeedbackPending, FeedbackUploading, FeedbackUploadEnded, FeedbackUploadReplaced, FeedbackUploadUnrecorded,
 	FeedbackUp, FeedbackDown, FeedbackClear, FeedbackNote, FeedbackRemark, FeedbackSave, FeedbackCategoryGeneral,
 	FeedbackCategoryBug, FeedbackCategoryIdea, FeedbackTooLong, FeedbackTextLength, FeedbackKept, FeedbackQueued, FeedbackChanged,
 	FeedbackOpen, FeedbackTitle, FeedbackBack,
@@ -1152,6 +1180,9 @@ var keys = []Key{
 	SessionpanelToggle, SessionpanelTitle, SessionpanelEnvironment, SessionpanelFolder, SessionpanelWorld,
 	SessionpanelWorldLocal, SessionpanelWorldSSH, SessionpanelMode, SessionpanelModeReadOnly,
 	SessionpanelModeWorkspace, SessionpanelModeFullAccess, SessionpanelDock, SessionpanelUndock,
+	SessionpanelUpload, SessionpanelUploadCount, SessionpanelUploadDigest, SessionpanelUploadDestination,
+	SessionpanelUploadMore, SessionpanelUploadEarlier, SessionpanelUploadSend,
+	SessionpanelUploadIdentity, SessionpanelUploadIdentityNew, SessionpanelUploadCancel,
 	SideTitle, SideClose, SidePopOut, SideEmpty, SideGone, SideFull, SideBusy, SideBusyGo, SideBusyKeep, SideSplit, SideUnsplit, SideMove, SideKindFile, SideAgent,
 	TermTitle, TermNew, TermGone, TermNoScript, TermDisconnected, TermEnded, TermControl, TermViewer, TermAgent,
 	WorkRunTitle, WorkRunStarting, WorkRunRunning, WorkRunStopping, WorkRunCompleted, WorkRunFailed, WorkRunCancelled,

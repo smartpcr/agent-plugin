@@ -121,6 +121,18 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   (P-57, P-71 (5), P-128 (1), (A5)), the PR's file list against P-72, attempt 1 on G kept byte for byte
   from `21e6a78b`, the *Lanes end (P-128)* block and the one pointer commit's rows 49.12 to 49.14. Each
   scenario passes only when its trace names every feature step in order, each `-> done.`.
+- `later_framework_pieces_and_small_tools_plugin_fiber_owned_events.feature` and its `_test.go`
+  (Stage 2.5, DH-D-EXT-9, C173) run the real `plugin.host` Manager on a cordis root with the real
+  `testkit/stubplugin` process (`service:stub-plugin`). A slow-consumer stub is committed twice the
+  event queue bound of events: every commit returns while it stalls, and once it reads again it gets one
+  `events/gap` naming the skipped range, then the later events in order. A stub that sends a forged
+  `owner` with `host/appendRecord` has its record stored in a `testkit/temphome` SQLite store
+  (`service:sqlite-embedded`) under its own id. A skill-providing stub run under its own fiber, held up by
+  a dependent, loses its skill, its committed-event subscription and its fiber watch as soon as that
+  fiber leaves its parent, and no event committed after the stop reaches it. Each scenario passes only
+  when its trace names every feature step in order, each `-> done.`. `testdata/pfo/gate-run.txt` records
+  an uncached gate run, `go test -v -count=1 -tags e2e -run '^TestE2E_..._plugin_fiber_owned_events$' ./...`
+  from `src/harness`, with its output, elapsed time and exit code.
 - `later_framework_pieces_and_small_tools_harness_pin_of_the_m5_cordis_release.feature` and its `_test.go`
   (Stage 2.6, DH-S-49) run `modcheck`, `go list -m`, `go build`, `go mod tidy -diff` and `go doc` on this
   checkout, which must hold the stage's squash commit. Then they fetch `origin/main`, its tags and the
@@ -241,6 +253,18 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
     fails with that advice.
   - Each scenario passes only when its trace names every feature step in order, each `-> done.`.
 - `testdata/` holds the suites' fixtures.
+- `consented_upload.feature` and its `_test.go` (Stage 3.2, C176 and C182) run `session/upload` on a temp
+  home's modernc store against an `uploadsink` fronted by a sink that can hold requests. The restart
+  scenarios run the upload host as a separate process: the suite's test binary re-executes itself as
+  `TestConsentedUploadHost` with `DSH_E2E_UPLOAD_HOST` set. The launcher kills that process once the
+  second batch is held, then restarts it cold on the same `DSH_HOME`. Two more restart scenarios
+  restart into the shipped `dsh web` (`testkit/dshbin`) instead, with a user layer that turns
+  session-upload on toward the sink and inserts `host.otlplog` and `session.upload`. No test code
+  resumes the upload there: the component's start-up recovery must either finish the upload with the
+  previewed digest or, when the host authorised it under another redactor set, end it
+  `needs-reconfirmation` with nothing further sent. The seeded note type is ignorable, so dsh, which
+  does not declare it, reads it. The feedback and panel scenarios
+  run the package tests that hold their proofs, `go test -run` taken from the test cache.
 
 Each later stage adds its `<feature>.feature` and `<feature>_test.go` pair here. No other file declares a
 `TestMain`. The scenarios a suite exercises against real external programs are the indexed `DH-E-*`
