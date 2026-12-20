@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -284,9 +285,12 @@ func TestPluginRecordsCarryTheHostSetOwner(t *testing.T) {
 
 // Stage 2.5 "Skills vanish with the plugin": a stub run under its own fiber,
 // providing a skill and subscribed to committed events, holds a ctx.OnFiber
-// watch, its listener and its provider on that fiber, none on the root; once
-// that fiber is disposed its skill is gone from the catalogue, no subscription
-// of it is left and no event reaches it.
+// watch, its listener and its provider on that fiber, none on the root. Once
+// that fiber leaves its parent, while a dependent of the fiber is still
+// unloading and so before the fiber's effects unwind, its skill is gone from
+// the catalogue, no committed event reaches it and its host/appendRecord is
+// refused; once the fiber is disposed no subscription of it is left and no
+// event reaches it.
 //
 //dsh:test DH-T-EXT-10
 func TestSkillsVanishWithThePluginFiber(t *testing.T) {
@@ -294,8 +298,12 @@ func TestSkillsVanishWithThePluginFiber(t *testing.T) {
 	reg := skill.New(skill.Default(), nil)
 	m := host.NewManager(t.TempDir(), false, "0.0.0-test")
 	sessions := withSessions(t, root, memstore.New(), m, second(skill.Key.Provide(root, skill.Registry(reg))))
-	file := filepath.Join(t.TempDir(), "events.jsonl")
-	e := source(t, stubplugin.Options{Name: "stub", Version: "1.0.0", Skill: "deploy", Subscribe: []string{"plugin:writer/note"}, EventsFile: file}, nil, nil)
+	dir := t.TempDir()
+	file, release := filepath.Join(dir, "events.jsonl"), filepath.Join(dir, "release")
+	// The stub holds its first event unread until release exists, then asks to
+	// append a record for it: that request is made after the share has ended.
+	e := source(t, stubplugin.Options{Name: "stub", Version: "1.0.0", Skill: "deploy", Subscribe: []string{"plugin:writer/note"}, EventsFile: file,
+		Record: "seen", SlowUntil: release}, nil, nil)
 	labels := func(f *cordis.Fiber) []string {
 		var ls []string
 		for _, h := range f.Effects() {
@@ -304,11 +312,26 @@ func TestSkillsVanishWithThePluginFiber(t *testing.T) {
 		slices.Sort(ls)
 		return ls
 	}
+	deploy := func() bool {
+		t.Helper()
+		cat, err := reg.Snapshot(context.Background(), skill.View{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, ok := cat.Lookup("deploy")
+		return ok
+	}
 	before := labels(root.Fiber())
 
+	// The plugin's fiber also provides a service, so a dependent of it can
+	// hold up its unload.
+	const held = "test.plugin-fiber"
 	var pf *cordis.Fiber
 	f, err := root.Use(cordis.Define("test.plugin-fiber", func(ctx *cordis.Context, _ cordis.None) error {
 		pf = ctx.Fiber()
+		if _, err := ctx.Provide(held, struct{}{}); err != nil {
+			return err
+		}
 		_, err := m.Run(ctx, e)
 		return err
 	}), cordis.None{})
@@ -318,57 +341,57 @@ func TestSkillsVanishWithThePluginFiber(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The dependent's cleanup blocks until unblock is closed, and the plugin's
+	// fiber waits for it before releasing its own effects.
+	entered, unblock := make(chan struct{}), make(chan struct{})
+	free := sync.OnceFunc(func() { close(unblock) })
+	t.Cleanup(free)
+	dep, err := root.Inject([]string{held}, func(ctx *cordis.Context) error {
+		_, err := ctx.Effect("test.dependent", func() (cordis.Disposer, error) {
+			return func() error {
+				close(entered)
+				<-unblock
+				return nil
+			}, nil
+		})
+		return err
+	})
+	if err == nil {
+		err = dep.Wait()
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.WriteFile(release, nil, 0o600) })
 	rec.await(t, plugin.StateRunning, 30*time.Second)
 	awaitLines(t, file, func(ls []map[string]any) bool { return count(ls, "request", plugin.MethodSubscribe) == 1 })
-	ctx := context.Background()
-	cat, err := reg.Snapshot(ctx, skill.View{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := cat.Lookup("deploy"); !ok {
+	if !deploy() {
 		t.Fatal("the running plugin's skill is not in the catalogue")
 	}
-	// The root holds only the test's own Use of the plugin's component.
-	if want := slices.Sorted(slices.Values(append(slices.Clone(before), "Effect <ctx.Use()>"))); !slices.Equal(labels(root.Fiber()), want) {
+	// The root holds only the test's own Use of the plugin's component and of
+	// its dependent.
+	if want := slices.Sorted(slices.Values(append(slices.Clone(before), "Effect <ctx.Use()>", "Effect <ctx.Use()>"))); !slices.Equal(labels(root.Fiber()), want) {
 		t.Fatalf("the plugin left effects on the root: %v, want %v", labels(root.Fiber()), want)
 	}
-	if !slices.Contains(labels(pf), "Effect <ctx.OnFiber()>") || len(labels(pf)) < 4 {
-		// the plugin, its fiber watch, its committed listener and its skill provider
-		t.Fatalf("plugin fiber effects: %v", labels(pf))
+	running := labels(pf)
+	for _, l := range []string{"Effect <ctx.OnFiber()>", `Effect <ctx.On("session.committed")>`, "Effect <skill.provider:plugin:stub>"} {
+		// the plugin's fiber watch, its committed listener and its skill provider
+		if !slices.Contains(running, l) {
+			t.Fatalf("plugin fiber effects %v, want %s among them", running, l)
+		}
 	}
 
-	f.Dispose()
-	cat, err = reg.Snapshot(ctx, skill.View{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := cat.Lookup("deploy"); ok {
-		t.Fatal("the skill stayed in the catalogue after its plugin's fiber went")
-	}
-	if after := labels(root.Fiber()); !slices.Equal(after, before) {
-		t.Fatalf("root effects %v after the plugin's fiber went, were %v", after, before)
-	}
-	if left := labels(pf); len(left) != 0 {
-		t.Fatalf("the plugin's fiber keeps %v", left)
-	}
-	if ds := m.Plugins(); len(ds) != 0 {
-		t.Fatalf("plugins after the fiber went: %+v", ds)
-	}
+	ctx := context.Background()
 	s, err := sessions.Create(ctx, nil, session.CreateOptions{Scope: scope.Key{}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer s.Close(ctx)
-	// The stub's stop is confirmed (no plugin is left), so no line can reach
-	// its file after this; a probe listener shows the record was dispatched.
-	n := len(awaitLines(t, file, func([]map[string]any) bool { return true }))
-	probe := make(chan struct{}, 1)
+	// A probe listener shows each record was dispatched.
+	probe := make(chan struct{}, 8)
 	ph, err := session.Committed.On(root, func(_ *cordis.Context, a session.CommittedArgs) error {
 		if a.Event.Type() == "plugin:writer/note" {
-			select {
-			case probe <- struct{}{}:
-			default:
-			}
+			probe <- struct{}{}
 		}
 		return nil
 	})
@@ -376,15 +399,110 @@ func TestSkillsVanishWithThePluginFiber(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer ph.Dispose()
-	if _, err := s.AppendPluginRecord(ctx, "plugin:writer/note", json.RawMessage(`{}`)); err != nil {
+	commit := func() int64 {
+		t.Helper()
+		ev, err := s.AppendPluginRecord(ctx, "plugin:writer/note", json.RawMessage(`{}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-probe:
+		case <-time.After(10 * time.Second):
+			t.Fatal("the record was not dispatched")
+		}
+		return int64(ev.Seq)
+	}
+	notified := func(ls []map[string]any, seq int64) bool {
+		return slices.ContainsFunc(feedLines(ls), func(l feedLine) bool { return !l.gap && l.seq == seq })
+	}
+	// The first event reaches the stub, which holds it; the session is now one
+	// it was sent an event from.
+	commit()
+	awaitLines(t, file, func(ls []map[string]any) bool {
+		return slices.ContainsFunc(ls, func(l map[string]any) bool { return l["stalled"] == plugin.MethodEventsNotify })
+	})
+	if !deploy() {
+		t.Fatal("the skill left the catalogue while the plugin's fiber was still a child of its parent")
+	}
+
+	disposed := make(chan struct{})
+	go func() {
+		defer close(disposed)
+		f.Dispose()
+	}()
+	select {
+	case <-entered:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the dependent did not start unloading")
+	}
+	// The fiber has left its parent and waits for its dependent: the watch
+	// ends the plugin's share now, before the fiber's effects unwind.
+	for deadline := time.Now().Add(30 * time.Second); deploy(); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the skill stayed in the catalogue while the plugin's fiber waited for its dependent")
+		}
+	}
+	// Only the test's service and the plugin itself, whose disposer stops the
+	// process, wait for the fiber's effects to unwind; the watch, the listener,
+	// the tools and the skill provider are released.
+	if kept, want := labels(pf), []string{`Effect <ctx.Provide("` + held + `")>`, "Effect <plugin.stub>"}; !slices.Equal(kept, want) {
+		t.Fatalf("plugin fiber effects %v while its dependent unloads, want %v; were %v", kept, want, running)
+	}
+	late := commit()
+	if err := os.WriteFile(release, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	select {
-	case <-probe:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the record was not dispatched")
+	// Released, the stub asks for its record in the session it was sent an
+	// event from, then in another; both are refused.
+	ls := awaitLines(t, file, func(ls []map[string]any) bool { return count(ls, "request", plugin.MethodAppendRecord) >= 2 })
+	for _, l := range ls {
+		if l["request"] == plugin.MethodAppendRecord && l["outcome"] == "ok" {
+			t.Fatalf("a record was appended after the plugin's share ended: %v", l)
+		}
 	}
-	if ls := awaitLines(t, file, func([]map[string]any) bool { return true }); len(ls) != n {
-		t.Fatalf("delivered after the plugin's fiber went: %v", ls[n:])
+	if !slices.ContainsFunc(ls, func(l map[string]any) bool {
+		p, _ := l["params"].(map[string]any)
+		return l["request"] == plugin.MethodAppendRecord && p["session"] == string(s.ID())
+	}) {
+		t.Fatalf("no record was asked for in session %s: %v", s.ID(), ls)
+	}
+	if notified(ls, late) {
+		t.Fatalf("event %d, committed after the plugin's share ended, reached it", late)
+	}
+	select {
+	case <-disposed:
+		t.Fatal("the plugin's fiber finished unloading while its dependent was still unloading")
+	default:
+	}
+
+	free()
+	select {
+	case <-disposed:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the plugin's fiber did not unload after its dependent did")
+	}
+	if deploy() {
+		t.Fatal("the skill stayed in the catalogue after its plugin's fiber went")
+	}
+	if left := labels(pf); len(left) != 0 {
+		t.Fatalf("the plugin's fiber keeps %v", left)
+	}
+	if ds := m.Plugins(); len(ds) != 0 {
+		t.Fatalf("plugins after the fiber went: %+v", ds)
+	}
+	// The stub's stop is confirmed (no plugin is left), so no line can reach
+	// its file after this.
+	ls = awaitLines(t, file, func([]map[string]any) bool { return true })
+	if notified(ls, late) {
+		t.Fatalf("event %d, committed after the plugin's share ended, reached it", late)
+	}
+	commit()
+	if after := awaitLines(t, file, func([]map[string]any) bool { return true }); len(after) != len(ls) {
+		t.Fatalf("delivered after the plugin's fiber went: %v", after[len(ls):])
+	}
+	ph.Dispose()
+	dep.Dispose()
+	if after := labels(root.Fiber()); !slices.Equal(after, before) {
+		t.Fatalf("root effects %v after the plugin's fiber went, were %v", after, before)
 	}
 }
