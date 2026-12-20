@@ -73,11 +73,12 @@ func TestWebTranslationSendsOnlyWhenChosen(t *testing.T) {
 		proxy := need(t, "DSH_SCENARIO_XMISC2_PROXY_URL", "the proxy's address")
 		ca := need(t, "DSH_SCENARIO_XMISC2_PROXY_CA", "the proxy authority's PEM file")
 		xmiscProxyStart(t, "DSH_SCENARIO_XMISC2_PROXY", proxy, log)
+		capture := newXmiscCapture(log)
 		endpoints := map[string]string{
 			"bing":   need(t, "DSH_SCENARIO_XMISC2_BING", "the Bing endpoint"),
 			"google": need(t, "DSH_SCENARIO_XMISC2_GOOGLE", "the Google endpoint"),
 		}
-		available := xmisc2Preflight(t, proxy, ca, log, endpoints)
+		available := xmisc2Preflight(t, proxy, ca, capture, endpoints)
 		model := claudeCodeRoute.model(t)
 		vars := map[string]string{"route": claudeCodeRoute.ID, "model": model, "workspace": s.Workspace, "ca": ca, "bing": endpoints["bing"], "google": endpoints["google"]}
 		base := writeLayer(t, layerInput(t, "DSH_SCENARIO_XMISC2_LAYER", "a web layer on the route trusting the proxy's authority", vars))
@@ -102,8 +103,7 @@ func TestWebTranslationSendsOnlyWhenChosen(t *testing.T) {
 		}
 		sent := func(since int) map[string][]proxyRequest {
 			out := map[string][]proxyRequest{}
-			reqs := xmiscProxySettled(t, log)
-			for _, q := range reqs[min(since, len(reqs)):] {
+			for _, q := range capture.since(t, since) {
 				for p, ep := range endpoints {
 					if sameHost(q.URL, ep) {
 						out[p] = append(out[p], q)
@@ -112,7 +112,7 @@ func TestWebTranslationSendsOnlyWhenChosen(t *testing.T) {
 			}
 			return out
 		}
-		mark := func() int { return len(xmiscProxySettled(t, log)) }
+		mark := func() int { return capture.mark(t) }
 
 		// (1)
 		start(nil, base)
@@ -212,7 +212,7 @@ func TestWebTranslationSendsOnlyWhenChosen(t *testing.T) {
 // record. A provider whose probe failed (unreachable, refused, rate-limited or
 // a reply that is not a translation) while the proxy recorded some probe is
 // an unavailable endpoint, and its step is dropped.
-func xmisc2Preflight(t *testing.T, proxy, ca, log string, endpoints map[string]string) map[string]bool {
+func xmisc2Preflight(t *testing.T, proxy, ca string, capture *xmiscCapture, endpoints map[string]string) map[string]bool {
 	t.Helper()
 	pem, err := os.ReadFile(ca)
 	roots := x509.NewCertPool()
@@ -270,16 +270,16 @@ func xmisc2Preflight(t *testing.T, proxy, ca, log string, endpoints map[string]s
 		return true
 	}
 	if !xmiscPoll(xmiscProxyCapture, func() bool {
-		reqs, _, _, err := xmiscProxyLog(log)
+		reqs, _, _, err := xmiscProxyLog(capture.path)
 		if err != nil {
-			scenario.Cause(t, fmt.Sprintf("preflight: service:tls-proxy: its record %s does not read: %v", log, err))
+			scenario.Cause(t, fmt.Sprintf("preflight: service:tls-proxy: its record %s does not read: %v", capture.path, err))
 			t.Fatal("preflight: service:tls-proxy failed")
 		}
 		return count(reqs)
 	}) {
 		t.Logf("not every answered probe was recorded within %s; judging the record as it is", xmiscProxyCapture)
 	}
-	count(xmiscProxySettled(t, log))
+	count(capture.settled(t))
 	if len(recorded) == 0 {
 		scenario.Cause(t, fmt.Sprintf("preflight: service:tls-proxy: no probe was recorded (failures: %v)", failed))
 		t.Fatal("preflight: service:tls-proxy failed")
@@ -470,13 +470,13 @@ func xmiscPoll(within time.Duration, done func() bool) bool {
 }
 
 // xmiscProxyLog reads the proxy's JSON-lines record up to its last complete
-// line: a record not yet created is empty, and a line still being written is
-// left for a later read. size is the record's size and whole reports whether
-// it ends at a line's end.
+// line: a record not yet created is empty with size -1, and a line still being
+// written is left for a later read. size is the record's size and whole
+// reports whether it ends at a line's end.
 func xmiscProxyLog(path string) (reqs []proxyRequest, size int64, whole bool, err error) {
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, 0, true, nil
+		return nil, -1, true, nil
 	}
 	if err != nil {
 		return nil, 0, false, err
@@ -500,18 +500,52 @@ func xmiscProxyLog(path string) (reqs []proxyRequest, size int64, whole bool, er
 	return reqs, size, whole, nil
 }
 
-// xmiscProxySettled reads the proxy's record once it has stayed the same size,
-// ending at a line's end, for xmiscProxyQuiet, so a request the proxy is still
-// writing is read whole rather than cut or missed. It fails t when the record
-// does not settle within xmiscProxyCapture or does not read.
-func xmiscProxySettled(t *testing.T, log string) []proxyRequest {
+// xmiscCapture is the proxy's record read under a guard: it may be missing
+// only until a settled read has found it (the proxy's startup); after that
+// every read must find it holding at least the bytes and the requests of the
+// last settled read, those requests unchanged, so a lost, truncated or
+// rewritten record fails rather than reading as an empty interval.
+type xmiscCapture struct {
+	path string
+	size int64 // -1 until a settled read found the record
+	reqs []proxyRequest
+}
+
+func newXmiscCapture(path string) *xmiscCapture { return &xmiscCapture{path: path, size: -1} }
+
+// check is how a read of size bytes holding reqs breaks the guard.
+func (c *xmiscCapture) check(reqs []proxyRequest, size int64) error {
+	switch {
+	case c.size < 0:
+		return nil
+	case size < 0:
+		return fmt.Errorf("went missing after a read found %d bytes (%d requests)", c.size, len(c.reqs))
+	case size < c.size || len(reqs) < len(c.reqs):
+		return fmt.Errorf("shrank from %d bytes (%d requests) to %d bytes (%d requests)", c.size, len(c.reqs), size, len(reqs))
+	}
+	for i, q := range c.reqs {
+		if r := reqs[i]; !r.At.Equal(q.At) || r.Method != q.Method || r.URL != q.URL || r.Body != q.Body {
+			return fmt.Errorf("request %d was rewritten after it was read", i)
+		}
+	}
+	return nil
+}
+
+// settled reads the record once it has stayed the same size, ending at a
+// line's end, for xmiscProxyQuiet, so a request the proxy is still writing is
+// read whole rather than cut or missed. It fails t when the record does not
+// settle within xmiscProxyCapture, does not read or breaks the guard.
+func (c *xmiscCapture) settled(t *testing.T) []proxyRequest {
 	t.Helper()
-	last, since := int64(-1), time.Now()
+	last, since := int64(-2), time.Now()
 	var reqs []proxyRequest
 	if !xmiscPoll(xmiscProxyCapture, func() bool {
-		got, size, whole, err := xmiscProxyLog(log)
+		got, size, whole, err := xmiscProxyLog(c.path)
+		if err == nil {
+			err = c.check(got, size)
+		}
 		if err != nil {
-			t.Fatalf("the proxy's record: %v", err)
+			t.Fatalf("the proxy's record %s: %v", c.path, err)
 		}
 		if size != last || !whole {
 			last, since = size, time.Now()
@@ -520,17 +554,38 @@ func xmiscProxySettled(t *testing.T, log string) []proxyRequest {
 		reqs = got
 		return time.Since(since) >= xmiscProxyQuiet
 	}) {
-		t.Fatalf("the proxy's record %s did not settle within %s", log, xmiscProxyCapture)
+		t.Fatalf("the proxy's record %s did not settle within %s", c.path, xmiscProxyCapture)
 	}
+	c.size, c.reqs = last, reqs
 	return reqs
+}
+
+// mark is the number of requests in the settled record, which must exist.
+func (c *xmiscCapture) mark(t *testing.T) int {
+	t.Helper()
+	n := len(c.settled(t))
+	if c.size < 0 {
+		t.Fatalf("the proxy's record %s does not exist at a mark", c.path)
+	}
+	return n
+}
+
+// since is the settled record's requests after mark m.
+func (c *xmiscCapture) since(t *testing.T, m int) []proxyRequest {
+	t.Helper()
+	reqs := c.settled(t)
+	if len(reqs) < m {
+		t.Fatalf("the proxy's record %s holds %d requests, fewer than its mark %d", c.path, len(reqs), m)
+	}
+	return reqs[m:]
 }
 
 // The proxy's record is read up to its last complete line: a missing record
 // is empty and a line still being written is left for later.
 func TestXmiscProxyLogReadsCompleteLines(t *testing.T) {
 	log := filepath.Join(t.TempDir(), "proxy.log")
-	if reqs, _, whole, err := xmiscProxyLog(log); err != nil || len(reqs) != 0 || !whole {
-		t.Fatalf("missing record: %v, %v, %v", reqs, whole, err)
+	if reqs, size, whole, err := xmiscProxyLog(log); err != nil || len(reqs) != 0 || size != -1 || !whole {
+		t.Fatalf("missing record: %v, %d, %v, %v", reqs, size, whole, err)
 	}
 	line := `{"method":"POST","url":"https://a.example/t","body":"x"}`
 	if err := os.WriteFile(log, []byte(line+"\n"+`{"method":"PO`), 0o600); err != nil {
@@ -544,5 +599,35 @@ func TestXmiscProxyLogReadsCompleteLines(t *testing.T) {
 	}
 	if _, _, _, err := xmiscProxyLog(log); err == nil {
 		t.Fatal("a complete line that is not a request read without error")
+	}
+}
+
+// The guarded record may be missing only before a settled read found it;
+// after that, loss, truncation or a rewritten request is an error, and growth
+// is not.
+func TestXmiscCaptureFailsOnLossOrShrink(t *testing.T) {
+	q := func(body string) proxyRequest {
+		return proxyRequest{Method: "POST", URL: "https://a.example/t", Body: body}
+	}
+	c := newXmiscCapture("proxy.log")
+	if err := c.check(nil, -1); err != nil {
+		t.Fatalf("missing at startup: %v", err)
+	}
+	c.size, c.reqs = 40, []proxyRequest{q("a"), q("b")}
+	for name, tc := range map[string]struct {
+		reqs []proxyRequest
+		size int64
+	}{
+		"missing":   {nil, -1},
+		"truncated": {[]proxyRequest{q("a")}, 20},
+		"emptied":   {nil, 0},
+		"rewritten": {[]proxyRequest{q("a"), q("c")}, 40},
+	} {
+		if err := c.check(tc.reqs, tc.size); err == nil {
+			t.Errorf("%s: no error", name)
+		}
+	}
+	if err := c.check([]proxyRequest{q("a"), q("b"), q("c")}, 60); err != nil {
+		t.Errorf("grown: %v", err)
 	}
 }
