@@ -176,7 +176,9 @@ func (r *Runner) Start(ctx context.Context, req subagent.RunRequest) (subagent.R
 type line struct {
 	Type    string `json:"type"`
 	Subtype string `json:"subtype"`
-	IsError bool   `json:"is_error"`
+	// IsError is nil when is_error is missing or null; a success needs an
+	// explicit false (DH-LIB-CLAUDEAGENTSDK-R5).
+	IsError *bool  `json:"is_error"`
 	Result  string `json:"result"`
 	Usage   *struct {
 		Input      int `json:"input_tokens"`
@@ -233,7 +235,11 @@ func drive(prompt string) external.Drive {
 		switch {
 		case res == nil:
 			return "", fmt.Errorf("%w: the stream ended with no result (invalid-result)", external.ErrProtocol)
-		case res.Subtype != "success" || res.IsError:
+		case res.Subtype != "success":
+			return "", &external.Ended{Stop: subagent.StopError, Diagnostic: "claude-code: the task failed (" + failureCategory(res.Subtype) + ")"}
+		case res.IsError == nil:
+			return "", &external.Ended{Stop: subagent.StopError, Diagnostic: "claude-code: the success result does not say is_error false (invalid-result)"}
+		case *res.IsError:
 			return "", &external.Ended{Stop: subagent.StopError, Diagnostic: "claude-code: the task failed (product-error)"}
 		case strings.TrimSpace(res.Result) == "":
 			return "", &external.Ended{Stop: subagent.StopError, Diagnostic: "claude-code: the result has no text (invalid-result)"}
@@ -249,4 +255,17 @@ func drive(prompt string) external.Drive {
 		}
 		return out, nil
 	}
+}
+
+// failureCategory classifies an unsuccessful result subtype into limit,
+// product-error or unknown (DH-LIB-CLAUDEAGENTSDK-R5); a subtype not named
+// here, a missing one included, is unknown.
+func failureCategory(subtype string) string {
+	switch subtype {
+	case "error_max_turns", "error_max_budget_usd", "error_max_structured_output_retries":
+		return "limit"
+	case "error_during_execution":
+		return "product-error"
+	}
+	return "unknown"
 }

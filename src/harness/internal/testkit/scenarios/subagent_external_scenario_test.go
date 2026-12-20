@@ -532,6 +532,20 @@ func xcRigRun(t *testing.T, g *grantRig, child string) (subStarted, xcSettled) {
 	return st, se
 }
 
+// xcCopied waits until path holds exactly want, the copied source's
+// contents; a file that exists with other contents fails the scenario once
+// the rig's bound passes.
+func xcCopied(t *testing.T, g *grantRig, path, want string) {
+	t.Helper()
+	var got []byte
+	if !pollUntil(g.bound, 200*time.Millisecond, func() bool {
+		got, _ = os.ReadFile(path)
+		return string(got) == want
+	}) {
+		t.Errorf("%s holds %q; want the copied contents %q", path, got, want)
+	}
+}
+
 // TestClaudeCodeAndCodexThroughOneTool is the DH-E-SUBAGENT-5 scenario
 // (areas/subagent-team.md; impl.md step 58.7; extends DH-E-CLAUDEAGENTSDK-1 and
 // DH-E-CODEX-1): Claude Code and Codex, as installed, through one tool with two
@@ -545,7 +559,10 @@ func xcRigRun(t *testing.T, g *grantRig, child string) (subStarted, xcSettled) {
 // missing file, the Claude target is asked again;
 // Then each result is completed with a settled record holding usage and
 // confined, one of full, partial or by-product (P-58 (3)), which is recorded;
-// nothing asserts more than the host confirmed. The Codex write landed after the browser's yes;
+// nothing asserts more than the host confirmed. Each copy holds the source's
+// contents; the browser's approval is the Codex child's own (its agent, via the
+// root, is the child the root started with provider codex, and that child's
+// run is the settled record checked), and the Codex write landed after its yes;
 // the last delegation fails with subagent/unavailable and the host keeps running.
 //
 // Cleanup: the workspace is deleted; the products' own state is left alone.
@@ -573,33 +590,56 @@ func TestClaudeCodeAndCodexThroughOneTool(t *testing.T) {
 		onRoutes(t, s, func(t *testing.T, r clientRoute, home, ws string) {
 			s.Cleanup(func() { _ = os.RemoveAll(ws) })
 			src := filepath.Join(s.TempDir(), "sub5-src.txt")
-			writeFiles(t, filepath.Dir(src), map[string]string{filepath.Base(src): "copied by a subagent\n"})
+			const content = "copied by a subagent\n"
+			writeFiles(t, filepath.Dir(src), map[string]string{filepath.Base(src): content})
 			sub := s53LayerText(t, r, "DSH_SCENARIO_SUB5_LAYER", "a layer mounting the claude-code and codex targets", map[string]string{"claude": claude, "codex": codex})
 			g := newGrantRigOn(t, r, "DSH_SCENARIO_SUB5_CLAUDE_PROMPT", sub)
 			g.prompt = expand(g.prompt, map[string]string{"src": src})
-			g.lands(t, g.write(t, g.o, "sub5-claude.txt"))
+			claudePath := g.write(t, g.o, "sub5-claude.txt")
+			g.lands(t, claudePath)
+			xcCopied(t, g, claudePath, content)
 			g.prompt = expand(need(t, "DSH_SCENARIO_SUB5_CODEX_PROMPT", "a prompt giving subagent_codex the copy of {src} to {path}"), map[string]string{"src": src})
 			path := g.write(t, g.s, "sub5-codex.txt")
 			ask := g.asked(t, g.tabB, path)
+			t.Logf("evidence: DH-E-SUBAGENT-5 Codex approval %s: agent %q via %q, text %q", ask.ID, ask.Agent, ask.Via, ask.Text)
+			// The approval is the delegated Codex child's: listed via the root,
+			// by an agent that is not one of the root's own.
+			if ask.Via != g.session || ask.Agent == "" || ask.Agent == g.session || strings.HasPrefix(ask.Agent, g.session+"#") {
+				t.Errorf("the Codex approval is listed by agent %q via %q; want the delegated child's agent via root %s", ask.Agent, ask.Via, g.session)
+			}
 			g.decide(t, g.tabB, ask, "allowed-once")
 			g.lands(t, path)
+			xcCopied(t, g, path, content)
+			// The asking agent is the very child the root started for this
+			// task, with provider codex, and the settled record checked below
+			// is that child's run, not any other Codex settlement.
+			child, _, _ := strings.Cut(ask.Agent, "#")
+			cst, cse := xcRigRun(t, g, child)
+			if cst.Provider != "codex" || cst.Creator != g.session || cst.Depth != 1 {
+				t.Errorf("the asking child %s is run %s with provider %q, creator %q, depth %d; want codex, the root %s, depth 1",
+					child, cst.Run, cst.Provider, cst.Creator, cst.Depth, g.session)
+			}
 			g.finish(t)
 			for _, provider := range []string{"claude-code", "codex"} {
 				var got *xcSettled
-				waitUntil(t, g.bound, "the settled "+provider+" run", func() bool {
-					evs := storedHistory(t, s, g.home, g.session)
-					started, _ := subLedger(t, evs)
-					for _, e := range ofType(evs, "subagent/settled") {
-						var x xcSettled
-						decode(t, e, &x)
-						for _, st := range started {
-							if st.Run == x.Run && st.Provider == provider {
-								got = &x
+				if provider == "codex" {
+					got = &cse
+				} else {
+					waitUntil(t, g.bound, "the settled "+provider+" run", func() bool {
+						evs := storedHistory(t, s, g.home, g.session)
+						started, _ := subLedger(t, evs)
+						for _, e := range ofType(evs, "subagent/settled") {
+							var x xcSettled
+							decode(t, e, &x)
+							for _, st := range started {
+								if st.Run == x.Run && st.Provider == provider && st.Creator == g.session && st.Depth == 1 {
+									got = &x
+								}
 							}
 						}
-					}
-					return got != nil
-				})
+						return got != nil
+					})
+				}
 				t.Logf("evidence: DH-E-SUBAGENT-5 %s settled %+v usage %+v confined %q", provider, *got, got.Usage, got.Confined)
 				if got.Stop != "completed" || got.Usage == nil {
 					t.Errorf("%s settled %q with usage %v; want completed with usage", provider, got.Stop, got.Usage)

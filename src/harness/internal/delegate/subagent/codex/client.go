@@ -242,6 +242,13 @@ func (cl *client) read() {
 					ch <- m
 				}
 			case m.Method != "" && len(m.ID) > 0:
+				// An unknown request fails the turn here, in arrival order, so
+				// a turn/completed read after it cannot settle the run first.
+				if _, known := refusals[m.Method]; !known {
+					_ = cl.send(obj{"id": m.ID, "error": obj{"code": -32601, "message": "method not found"}})
+					cl.end(fmt.Errorf("%w: unknown server request", external.ErrProtocol))
+					continue
+				}
 				cl.mu.Lock()
 				open := !cl.closed
 				if open {
@@ -427,17 +434,12 @@ func (cl *client) send(m obj) error {
 }
 
 // answerRequest answers one of Codex's own requests from the closed table
-// (DH-LIB-CODEX-R5); any other fails the run. Nothing is granted unless the
-// ask mode's person allowed it. A known request that is not this
-// conversation's turn's (DH-LIB-CODEX-R4) gets the table's refusal: nobody is
-// asked and the run's result does not change.
+// (DH-LIB-CODEX-R5); the reader has already failed the run on any other.
+// Nothing is granted unless the ask mode's person allowed it. A known request
+// that is not this conversation's turn's (DH-LIB-CODEX-R4) gets the table's
+// refusal: nobody is asked and the run's result does not change.
 func (cl *client) answerRequest(ctx context.Context, m message) {
-	refusal, known := refusals[m.Method]
-	if !known {
-		_ = cl.send(obj{"id": m.ID, "error": obj{"code": -32601, "message": "method not found"}})
-		cl.end(fmt.Errorf("%w: unknown server request", external.ErrProtocol))
-		return
-	}
+	refusal := refusals[m.Method]
 	if !cl.ours(ctx, m) {
 		_ = cl.send(obj{"id": m.ID, "result": refusal})
 		return

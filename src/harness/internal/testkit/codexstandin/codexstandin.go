@@ -90,7 +90,9 @@ type Script struct {
 	// Break makes the stand-in break the protocol and then stay up until its
 	// input ends: "initialize" answers initialize with a line that is not
 	// JSON; "ask" sends an unknown request while its approval request (of
-	// Command) waits.
+	// Command) waits; "unknown" sends an unknown request at the turn's start
+	// and, without waiting for its answer, goes on to answer and complete
+	// the turn.
 	Break string `json:"break,omitempty"`
 	// BreakAfter, with Break "ask", is a file the stand-in waits for (until
 	// its input ends, or BreakWait passes) before it sends the unknown

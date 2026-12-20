@@ -311,6 +311,9 @@ func TestCodexChildRefusals(t *testing.T) {
 	}{
 		{"failed turn", codexstandin.Script{Status: "failed"}, "codex: the turn failed (product-error)"},
 		{"unknown phase", codexstandin.Script{Phase: "aside"}, "broke its protocol"},
+		// DH-LIB-CODEX-R5: an unknown request fails the run even when a
+		// successful turn/completed follows it at once.
+		{"unknown request then completion", codexstandin.Script{Break: "unknown", Answer: "done"}, "broke its protocol"},
 		// DH-T-CODEX-2: each failure kind maps to its category, with the
 		// HTTP status Codex reported and never its message.
 		{"usage limit", codexstandin.Script{Status: "failed", ErrorInfo: "usageLimitExceeded"}, "codex: the turn failed (limit)"},

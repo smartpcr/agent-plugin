@@ -152,6 +152,45 @@ func TestClaudeCodeChildRefusals(t *testing.T) {
 	}
 }
 
+// DH-LIB-CLAUDEAGENTSDK-R5, DH-T-CLAUDEAGENTSDK-3: a success needs an
+// explicit is_error false (missing or null is a malformed result), and each
+// unsuccessful subtype is classified limit, product-error or unknown.
+func TestClaudeCodeChildClassifiesResults(t *testing.T) {
+	for _, tc := range []struct{ name, result, diag string }{
+		{"explicit false", `"subtype":"success","is_error":false`, ""},
+		{"is_error missing", `"subtype":"success"`, "(invalid-result)"},
+		{"is_error null", `"subtype":"success","is_error":null`, "(invalid-result)"},
+		{"is_error true", `"subtype":"success","is_error":true`, "claude-code: the task failed (product-error)"},
+		{"max turns", `"subtype":"error_max_turns","is_error":true`, "claude-code: the task failed (limit)"},
+		{"max budget", `"subtype":"error_max_budget_usd","is_error":true`, "claude-code: the task failed (limit)"},
+		{"structured retries", `"subtype":"error_max_structured_output_retries","is_error":true`, "claude-code: the task failed (limit)"},
+		{"during execution", `"subtype":"error_during_execution","is_error":true`, "claude-code: the task failed (product-error)"},
+		{"unknown subtype", `"subtype":"error_from_the_future","is_error":true`, "claude-code: the task failed (unknown)"},
+		{"no subtype", `"is_error":false`, "claude-code: the task failed (unknown)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture := filepath.Join(t.TempDir(), "result.jsonl")
+			must(0, os.WriteFile(fixture, []byte(`{"type":"result",`+tc.result+`,"result":"Hello there.","usage":{"input_tokens":3,"output_tokens":2}}`+"\n"), 0o600))
+			e := newEnv(t)
+			lead := e.rootAgent("lead")
+			_, c := e.component("C")
+			r, _ := claudeRunner(t, fixture, "")
+			spec := e.childOf("x", lead)
+			spec.Model, spec.Runner = nil, r
+			res := settled(t, must(e.rt.Start(c, spec)))
+			if tc.diag == "" {
+				if res.Stop != subagent.StopCompleted || res.Output != "Hello there." {
+					t.Fatalf("result %+v, want completed", res)
+				}
+				return
+			}
+			if res.Stop != subagent.StopError || res.Output != "" || !strings.Contains(res.Diagnostic, tc.diag) {
+				t.Fatalf("result %+v, want error %q", res, tc.diag)
+			}
+		})
+	}
+}
+
 // DH-LIB-CLAUDEAGENTSDK-R5: a success result is not enough. A process that
 // exits nonzero after it, or a stream that breaks its framing after it (a
 // trailing line past the bound), settles StopError with no output.

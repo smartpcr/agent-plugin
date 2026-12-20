@@ -102,6 +102,9 @@ func (s *server) turn() {
 		s.complete("interrupted")
 		return
 	}
+	if s.s.Break == "unknown" {
+		s.send(obj{"id": "unknown-1", "method": "item/future/request", "params": obj{"threadId": Thread, "turnId": Turn}})
+	}
 	if s.s.Command != "" {
 		ch := s.request("approval-1", "item/commandExecution/requestApproval", obj{
 			"threadId": Thread, "turnId": Turn, "itemId": "cmd-1", "command": s.s.Command, "cwd": s.rec.Cwd, "reason": "the task runs it"})
