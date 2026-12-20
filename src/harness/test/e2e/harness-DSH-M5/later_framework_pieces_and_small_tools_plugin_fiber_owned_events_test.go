@@ -197,24 +197,30 @@ type pfoRecorder struct {
 
 // await waits until a descriptor in state st was recorded.
 func (r *pfoRecorder) await(st plugin.State) error {
-	deadline := time.Now().Add(pfoWait)
-	for {
+	var states []string
+	err := pfoPoll(func() bool {
 		r.mu.Lock()
-		var states []string
+		defer r.mu.Unlock()
+		states = states[:0]
 		seen := false
 		for _, d := range r.got {
 			states = append(states, string(d.Status.State))
 			seen = seen || d.Status.State == st
 		}
-		r.mu.Unlock()
-		if seen {
-			return nil
-		}
-		if time.Now().After(deadline) {
-			return fmt.Errorf("no plugin reached %s within %s; recorded %v", st, pfoWait, states)
-		}
-		time.Sleep(20 * time.Millisecond)
+		return seen
+	})
+	if err != nil {
+		return fmt.Errorf("no plugin reached %s within %s; recorded %v", st, pfoWait, states)
 	}
+	return nil
+}
+
+// pfoPoll polls fact, a fact about the stub's process or the running host,
+// until it holds or pfoWait passes.
+func pfoPoll(fact func() bool) error {
+	ctx, cancel := context.WithTimeout(context.Background(), pfoWait)
+	defer cancel()
+	return procwait.Poll(ctx, fact)
 }
 
 // pfoLine is one events/notify or events/gap the stub noted, in arrival order.
@@ -274,17 +280,11 @@ func pfoRead(file string) []map[string]any {
 
 // pfoAwait reads the stub's file until ok holds, failing after pfoWait.
 func pfoAwait(file, what string, ok func([]map[string]any) bool) ([]map[string]any, error) {
-	deadline := time.Now().Add(pfoWait)
-	for {
-		ls := pfoRead(file)
-		if ok(ls) {
-			return ls, nil
-		}
-		if time.Now().After(deadline) {
-			return ls, fmt.Errorf("the stub did not note %s within %s; it noted %v", what, pfoWait, ls)
-		}
-		time.Sleep(20 * time.Millisecond)
+	var ls []map[string]any
+	if pfoPoll(func() bool { ls = pfoRead(file); return ok(ls) }) != nil {
+		return ls, fmt.Errorf("the stub did not note %s within %s; it noted %v", what, pfoWait, ls)
 	}
+	return ls, nil
 }
 
 func pfoLabels(f *cordis.Fiber) []string {
@@ -986,12 +986,8 @@ func (s *pfoState) stillUnloading(what string) {
 
 func (s *pfoState) skillGoneEarly(name string) error {
 	return s.tb.run(func() {
-		deadline := time.Now().Add(pfoWait)
-		for s.hasSkill(name) {
-			if time.Now().After(deadline) {
-				s.tb.Fatalf("the skill %q stayed in the skill list while the plugin's fiber waited for its dependent", name)
-			}
-			time.Sleep(20 * time.Millisecond)
+		if pfoPoll(func() bool { return !s.hasSkill(name) }) != nil {
+			s.tb.Fatalf("the skill %q stayed in the skill list while the plugin's fiber waited for its dependent", name)
 		}
 		s.stillUnloading("skill list")
 	})
@@ -1003,16 +999,9 @@ func (s *pfoState) shareReleasedEarly() error {
 		// the process, wait for the dependent; the watch, the listener and the
 		// skill provider are released.
 		want := []string{`Effect <ctx.Provide("` + pfoHeld + `")>`, "Effect <plugin.stub>"}
-		deadline := time.Now().Add(pfoWait)
-		for {
-			got := pfoLabels(s.pf)
-			if slices.Equal(got, want) {
-				break
-			}
-			if time.Now().After(deadline) {
-				s.tb.Fatalf("plugin fiber effects %v while its dependent unloads, want %v", got, want)
-			}
-			time.Sleep(20 * time.Millisecond)
+		var got []string
+		if pfoPoll(func() bool { got = pfoLabels(s.pf); return slices.Equal(got, want) }) != nil {
+			s.tb.Fatalf("plugin fiber effects %v while its dependent unloads, want %v", got, want)
 		}
 		s.stillUnloading("fiber effects")
 	})
