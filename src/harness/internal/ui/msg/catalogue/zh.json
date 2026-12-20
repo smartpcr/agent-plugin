@@ -753,6 +753,7 @@
   "work.tree.state.aborted": "已中止",
   "work.tree.state.error": "失败",
   "work.tree.state.start-failed": "启动失败",
+  "work.tree.state.max-tokens": "上下文已耗尽",
   "work.tree.state.interrupted": "已中断",
   "work.files.title": "文件",
   "work.files.changed": "第 %d 轮修改了 %d 个文件",
