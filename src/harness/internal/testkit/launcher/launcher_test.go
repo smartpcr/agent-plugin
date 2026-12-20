@@ -22,12 +22,16 @@ import (
 //dsh:test DH-T-NODEPROC-5
 func TestRunTimeoutStopsTheTreeHoldingItsOutput(t *testing.T) {
 	bin := launcher.Build(t, ".", "./testdata/echo")
+	// The bound leaves the freshly built program time to start, start its
+	// grandchild and print the pid on a loaded machine (go test -p=8, a first
+	// run's malware scan on Windows); the program hangs, so it always expires.
+	const within = 10 * time.Second
 	start := time.Now()
-	h, err := launcher.Run(t, 2*time.Second, launcher.Program{Argv: []string{bin, "tree"}})
+	h, err := launcher.Run(t, within, launcher.Program{Argv: []string{bin, "tree"}})
 	if !errors.Is(err, launcher.ErrTimeout) {
 		t.Fatalf("Run = %v, want ErrTimeout", err)
 	}
-	if took := time.Since(start); took > 2*time.Second+3*launcher.Grace {
+	if took := time.Since(start); took > within+3*launcher.Grace {
 		t.Errorf("the timed-out run took %s to return", took)
 	}
 	grandchild, perr := strconv.Atoi(strings.TrimSpace(h.Stdout.String()))
