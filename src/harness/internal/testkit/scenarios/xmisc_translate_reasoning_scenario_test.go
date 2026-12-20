@@ -6,18 +6,22 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
+	//lint:ignore scenarioimport translation/request names its paragraph as an index into translate.Paragraphs of the logged text (DH-D-XMISC-1), so the coverage oracle must split the text by that rule; a copy here could drift from it. It reads logged text only and reaches no runtime state
+	"github.com/smartpcr/agent-plugin/src/harness/internal/x/translate"
 	"github.com/smartpcr/agent-plugin/src/sdk/jsonrpc"
 	"github.com/smartpcr/agent-plugin/src/sdk/protocol"
 )
@@ -29,50 +33,68 @@ import (
 //
 // Given the built dsh, a fresh home, profile web, the signed-in Claude Code
 // route (service:model-route-claude-code) on a model that returns reasoning,
-// and a layer that turns on the reasoning-translation bundle with provider
-// model and target language zh,
+// reached through a TLS-intercepting recording proxy (service:tls-proxy) set in
+// the proxy variables, and a layer that turns on the reasoning-translation
+// bundle with provider model and target language zh,
 // When (1) a prompt produces English reasoning and its block is translated
 // through translate.view's routes; (2) the viewer switches to the original and
 // back; (3) the block is drawn again; (4) a second turn leaves one block
 // untranslated, the host is stopped and started, both blocks are drawn
 // without the session being resumed, and the second is then translated,
-// Then (1) each paragraph has exactly one translation/request, holding the
-// instruction and that paragraph only, committed before its translation/outcome,
-// and no assistant/message changed; (2) and (3) add no request; (4) the saved
-// translation shows, the untranslated block is offered for translation, and
+// Then (1) every translatable paragraph of the block has its translation/request
+// events, one per piece and none for anything else, holding the instruction and
+// together exactly that paragraph, each committed before its translation/outcome;
+// the proxy saw exactly one model dispatch per request, carrying its instruction
+// and its text, and no assistant/message changed; (2) and (3) add no request
+// and no dispatch; (4) the saved translation shows, the untranslated block is
+// offered for translation, drawing after the restart dispatches nothing, and
 // translating it in the session nobody drives (U-K2-13) files its requests
-// before their outcomes and changes no assistant/message.
+// before their outcomes, dispatches each once and changes no assistant/message.
 //
-// Preflight (TEC-3): one tiny completion on the route on a home of its own; a
-// failure is the row's reason "preflight: service:model-route-claude-code: ...".
-// Cleanup: the host stops and scenario.Run deletes the home; the session export
-// is kept on failure (keepDir).
+// Preflight (TEC-3): the proxy accepts a connection, then one tiny completion on
+// the route through it on a home of its own. A completion that fails is the
+// row's reason "preflight: service:model-route-claude-code: ..."; a proxy that
+// never accepts or records nothing of a completed one is "preflight:
+// service:tls-proxy: ...". Cleanup: the host stops and scenario.Run deletes the
+// home; the session export and the proxy record are kept on failure (keepDir).
 //
 // Inputs: DSH_SCENARIO_CLAUDE_CODE_MODEL; DSH_SCENARIO_PREFLIGHT_LAYER, a
-// headless layer over {route} that registers the route; DSH_SCENARIO_XMISC1_LAYER,
-// a web layer over {route}, {model} and {workspace} turning on
-// reasoning-translation (translate.view provider model, targetLanguage zh);
-// DSH_SCENARIO_XMISC1_PROMPT, a prompt the model reasons about in English over
-// several paragraphs.
+// headless layer over {route} (and {ca}) that registers the route;
+// DSH_SCENARIO_XMISC1_PROXY, a command over {log} starting the recording proxy
+// that writes JSON lines; DSH_SCENARIO_XMISC1_PROXY_URL;
+// DSH_SCENARIO_XMISC1_PROXY_CA, its authority's PEM file;
+// DSH_SCENARIO_XMISC1_LAYER, a web layer over {route}, {model}, {workspace} and
+// {ca} turning on reasoning-translation (translate.view provider model,
+// targetLanguage zh); DSH_SCENARIO_XMISC1_PROMPT, a prompt the model reasons
+// about in English over several paragraphs.
 //
 //dsh:scenario DH-E-XMISC-1
 func TestModelTranslatesReasoning(t *testing.T) {
 	scenario.Run(t, "DH-E-XMISC-1", scenario.Needs{
 		Bin: true, Deadline: 40 * time.Minute,
-		Env: []string{"DSH_SCENARIO_CLAUDE_CODE_MODEL", "DSH_SCENARIO_PREFLIGHT_LAYER", "DSH_SCENARIO_XMISC1_LAYER", "DSH_SCENARIO_XMISC1_PROMPT"},
+		Env: []string{"DSH_SCENARIO_CLAUDE_CODE_MODEL", "DSH_SCENARIO_PREFLIGHT_LAYER", "DSH_SCENARIO_XMISC1_PROXY", "DSH_SCENARIO_XMISC1_PROXY_URL",
+			"DSH_SCENARIO_XMISC1_PROXY_CA", "DSH_SCENARIO_XMISC1_LAYER", "DSH_SCENARIO_XMISC1_PROMPT"},
 	}, func(s *scenario.S) {
 		model := claudeCodeRoute.model(t)
-		xmisc1Preflight(t, s.Bin, model)
+		log := filepath.Join(t.TempDir(), "proxy.log")
+		proxy := need(t, "DSH_SCENARIO_XMISC1_PROXY_URL", "the proxy's address")
+		ca := need(t, "DSH_SCENARIO_XMISC1_PROXY_CA", "the proxy authority's PEM file")
+		xmiscProxyStart(t, "DSH_SCENARIO_XMISC1_PROXY", proxy, log)
+		// The route's own client trusts the proxy's authority too.
+		env := []string{"HTTPS_PROXY=" + proxy, "HTTP_PROXY=" + proxy, "NO_PROXY=127.0.0.1,localhost", "NODE_EXTRA_CA_CERTS=" + ca}
+		xmisc1Preflight(t, s.Bin, model, ca, env, log)
 		layer := writeLayer(t, layerInput(t, "DSH_SCENARIO_XMISC1_LAYER", "a web layer turning on reasoning-translation with provider model and target zh",
-			map[string]string{"route": claudeCodeRoute.ID, "model": model, "workspace": s.Workspace}))
+			map[string]string{"route": claudeCodeRoute.ID, "model": model, "workspace": s.Workspace, "ca": ca}))
 		prompt := need(t, "DSH_SCENARIO_XMISC1_PROMPT", "a prompt answered with English reasoning")
-		e := &extHost{t: t, s: s, layer: layer, route: claudeCodeRoute.ID, model: model}
+		e := &extHost{t: t, s: s, layer: layer, route: claudeCodeRoute.ID, model: model, env: env}
 		e.start()
-		xmiscCleanup(t, s, e.session)
+		xmiscCleanup(t, s, e.session, log)
+		mark := func() int { return len(xmiscProxySettled(t, log)) }
 
 		// (1)
 		first := xmiscTurn(e, prompt)
 		before := storedHistory(t, s, s.Home, e.session)
+		m := mark()
 		if d := xmiscBlock(e, http.MethodPost, first, "translation"); d.State != "translated" || d.Show != "translation" {
 			t.Fatalf("(1) translating block %v drew %+v, want translated and shown", first, d)
 		}
@@ -81,28 +103,29 @@ func TestModelTranslatesReasoning(t *testing.T) {
 		if len(reqs) == 0 {
 			t.Fatalf("(1) no translation/request for block %v", first)
 		}
-		seen := map[string]bool{}
+		for _, miss := range xmisc1Coverage(first.text, reqs) {
+			t.Errorf("(1) %s", miss)
+		}
 		for _, r := range reqs {
-			key := fmt.Sprintf("%d/%d", r.Fragment.Para, r.Piece)
 			switch {
-			case seen[key]:
-				t.Errorf("(1) paragraph %s was requested twice", key)
 			case r.Provider != "model" || r.Target != "zh" || r.System == "":
 				t.Errorf("(1) request %d is %+v, want provider model, target zh and the instruction", r.seq, r)
-			case !strings.Contains(first.text, strings.TrimSpace(r.Text)):
-				t.Errorf("(1) request %d holds %q, not a paragraph of the block", r.seq, r.Text)
 			case r.outcome == 0 || r.outcome < r.seq:
 				t.Errorf("(1) request %d has outcome at %d, want one after it", r.seq, r.outcome)
 			case r.result != "ok":
 				t.Errorf("(1) request %d settled %q, want ok", r.seq, r.result)
 			}
-			seen[key] = true
+		}
+		for _, miss := range xmisc1Dispatched(xmiscProxySettled(t, log)[m:], reqs) {
+			t.Errorf("(1) %s", miss)
 		}
 		if xmiscMessages(before) != xmiscMessages(after) {
 			t.Error("(1) translating changed an assistant/message")
 		}
+		system := reqs[0].System
 
 		// (2) and (3)
+		m = mark()
 		for _, step := range []struct{ method, action, show string }{
 			{http.MethodPost, "original", "original"},
 			{http.MethodPost, "translation", "translation"},
@@ -115,12 +138,16 @@ func TestModelTranslatesReasoning(t *testing.T) {
 		if n := len(xmiscRequests(t, storedHistory(t, s, s.Home, e.session), first)); n != len(reqs) {
 			t.Errorf("(2/3) switching and drawing again made %d requests, want none", n-len(reqs))
 		}
+		if n := len(xmisc1Dispatches(xmiscProxySettled(t, log)[m:], system)); n != 0 {
+			t.Errorf("(2/3) switching and drawing again dispatched %d translations to the model, want none", n)
+		}
 
 		// (4)
 		second := xmiscTurn(e, prompt)
+		m = mark()
 		_ = terminate(t, e.h)
 		e.h.await(time.Minute)
-		e.h, e.c = xmiscRestart(t, s, nil, layer)
+		e.h, e.c = xmiscRestart(t, s, env, layer)
 		if d := xmiscBlock(e, http.MethodGet, first, ""); d.State != "translated" {
 			t.Errorf("(4) the translated block drew %+v after the restart, want translated", d)
 		}
@@ -134,33 +161,45 @@ func TestModelTranslatesReasoning(t *testing.T) {
 		if n := len(xmiscRequests(t, idle, second)); n != 0 {
 			t.Errorf("(4) drawing the untranslated block made %d requests, want none", n)
 		}
+		if n := len(xmisc1Dispatches(xmiscProxySettled(t, log)[m:], system)); n != 0 {
+			t.Errorf("(4) reopening and drawing dispatched %d translations to the model, want none", n)
+		}
+		m = mark()
 		if d := xmiscBlock(e, http.MethodPost, second, "translation"); d.State != "translated" || d.Show != "translation" {
 			t.Errorf("(4) translating block %v in the idle session drew %+v, want translated and shown", second, d)
 		}
 		last := storedHistory(t, s, s.Home, e.session)
-		for _, r := range xmiscRequests(t, last, second) {
+		later := xmiscRequests(t, last, second)
+		for _, r := range later {
 			if r.outcome == 0 || r.outcome < r.seq || r.result != "ok" {
 				t.Errorf("(4) request %d settled %q at %d, want ok after it", r.seq, r.result, r.outcome)
 			}
 		}
-		if len(xmiscRequests(t, last, second)) == 0 {
+		if len(later) == 0 {
 			t.Errorf("(4) no translation/request for block %v", second)
+		}
+		for _, miss := range xmisc1Coverage(second.text, later) {
+			t.Errorf("(4) %s", miss)
+		}
+		for _, miss := range xmisc1Dispatched(xmiscProxySettled(t, log)[m:], later) {
+			t.Errorf("(4) %s", miss)
 		}
 		if xmiscMessages(idle) != xmiscMessages(last) {
 			t.Error("(4) translating the idle session changed an assistant/message")
 		}
-		t.Logf("evidence: session %s, block %v, %d requests", e.session, first, len(reqs))
+		t.Logf("evidence: session %s, block %v, %d requests, proxy record %s", e.session, first, len(reqs), log)
 	})
 }
 
-// xmisc1Preflight is TEC-3's preflight for service:model-route-claude-code:
-// one tiny completion on a home of its own. A failure names the service as the
-// row's reason and ends the scenario.
-func xmisc1Preflight(t *testing.T, bin, model string) {
+// xmisc1Preflight is TEC-3's preflight for service:model-route-claude-code
+// through service:tls-proxy: one tiny completion on a home of its own, with
+// env's proxy variables, which the proxy must record. A failure names the
+// service as the row's reason and ends the scenario.
+func xmisc1Preflight(t *testing.T, bin, model, ca string, env []string, log string) {
 	t.Helper()
 	layer := need(t, "DSH_SCENARIO_PREFLIGHT_LAYER", "a headless layer over {route} that registers the route")
 	ok := t.Run("preflight", func(t *testing.T) {
-		h := startSDK(t, bin, nil, []string{"--layer", writeLayer(t, expand(layer, map[string]string{"route": claudeCodeRoute.ID}))})
+		h := startSDK(t, bin, env, []string{"--layer", writeLayer(t, expand(layer, map[string]string{"route": claudeCodeRoute.ID, "ca": ca}))})
 		sid := h.create(t, &protocol.ModelRoute{Provider: claudeCodeRoute.ID, Model: model})
 		run := h.awaitRun(t, sid, h.prompt(t, sid, "Reply with the single word ok."), 5*time.Minute)
 		if end := turnEnd(t, inRun(h.history(t, sid), run.FirstSeq, run.LastSeq)); end.Reason.Kind != "completed" {
@@ -171,6 +210,138 @@ func xmisc1Preflight(t *testing.T, bin, model string) {
 		scenario.Cause(t, "preflight: service:model-route-claude-code: one tiny completion did not complete")
 		t.Fatal("preflight: service:model-route-claude-code failed")
 	}
+	if len(xmiscProxySettled(t, log)) == 0 {
+		scenario.Cause(t, "preflight: service:tls-proxy: the tiny completion completed but the proxy recorded no request")
+		t.Fatal("preflight: service:tls-proxy failed")
+	}
+}
+
+// xmisc1Coverage is how reqs, the translation/request events of one block,
+// fail to cover its text: each translatable paragraph must be requested in
+// pieces 0..n-1, each once, whose texts are together that paragraph (ignoring
+// whitespace, where pieces were cut), and no other paragraph requested.
+func xmisc1Coverage(text string, reqs []xmiscRequest) []string {
+	ps := translate.Paragraphs(text)
+	pieces := map[int]map[int]string{}
+	var miss []string
+	for _, r := range reqs {
+		p := r.Fragment.Para
+		switch {
+		case p < 0 || p >= len(ps) || ps[p].Skip:
+			miss = append(miss, fmt.Sprintf("request %d names paragraph %d, not a translatable paragraph of the block", r.seq, p))
+			continue
+		case pieces[p] == nil:
+			pieces[p] = map[int]string{}
+		}
+		if _, dup := pieces[p][r.Piece]; dup {
+			miss = append(miss, fmt.Sprintf("paragraph %d piece %d was requested twice", p, r.Piece))
+		}
+		pieces[p][r.Piece] = r.Text
+	}
+	squash := func(s string) string { return strings.Join(strings.Fields(s), "") }
+	for i, p := range ps {
+		if p.Skip {
+			continue
+		}
+		got := pieces[i]
+		if len(got) == 0 {
+			miss = append(miss, fmt.Sprintf("paragraph %d (%q) was never requested", i, p.Text))
+			continue
+		}
+		var joined strings.Builder
+		for k := range len(got) {
+			piece, ok := got[k]
+			if !ok {
+				miss = append(miss, fmt.Sprintf("paragraph %d has pieces %v, want 0 to %d", i, slices.Sorted(maps.Keys(got)), len(got)-1))
+				break
+			}
+			joined.WriteString(piece)
+		}
+		if squash(joined.String()) != squash(p.Text) {
+			miss = append(miss, fmt.Sprintf("paragraph %d's requests hold %q, want %q", i, joined.String(), p.Text))
+		}
+	}
+	return miss
+}
+
+// xmisc1Dispatches is the proxied requests among qs that carry system, the
+// translation instruction: the model dispatches of translations, each as the
+// JSON strings its body holds.
+func xmisc1Dispatches(qs []proxyRequest, system string) [][]string {
+	var out [][]string
+	for _, q := range qs {
+		strs := xmiscStrings(q.Body)
+		if slices.ContainsFunc(strs, func(s string) bool { return strings.Contains(s, system) }) {
+			out = append(out, strs)
+		}
+	}
+	return out
+}
+
+// xmisc1Dispatched is how the proxied requests qs fail to show reqs dispatched:
+// every model dispatch carrying a request's instruction must carry one
+// request's text not matched before, and every request must have one dispatch.
+// Longer texts are matched first, so a short paragraph inside a longer one
+// cannot take the longer one's dispatch.
+func xmisc1Dispatched(qs []proxyRequest, reqs []xmiscRequest) []string {
+	var miss []string
+	order := slices.Clone(reqs)
+	slices.SortStableFunc(order, func(a, b xmiscRequest) int { return len(b.Text) - len(a.Text) })
+	matched := make([]bool, len(order))
+	for _, q := range qs {
+		strs := xmiscStrings(q.Body)
+		carries := func(want string) bool {
+			return slices.ContainsFunc(strs, func(s string) bool { return strings.Contains(s, want) })
+		}
+		if !slices.ContainsFunc(order, func(r xmiscRequest) bool { return carries(r.System) }) {
+			continue
+		}
+		i := -1
+		for j, r := range order {
+			if !matched[j] && carries(r.System) && carries(strings.TrimSpace(r.Text)) {
+				i = j
+				break
+			}
+		}
+		if i < 0 {
+			miss = append(miss, fmt.Sprintf("the proxy saw a model dispatch %s %s of the instruction matching no translation/request not dispatched before", q.Method, q.URL))
+			continue
+		}
+		matched[i] = true
+	}
+	for i, r := range order {
+		if !matched[i] {
+			miss = append(miss, fmt.Sprintf("translation/request %d (%q) has no model dispatch of its own in the proxy's record", r.seq, r.Text))
+		}
+	}
+	return miss
+}
+
+// xmiscStrings is every JSON string in body, decoded, at any depth; a body
+// that is not JSON is its one string.
+func xmiscStrings(body string) []string {
+	var v any
+	if json.Unmarshal([]byte(body), &v) != nil {
+		return []string{body}
+	}
+	var out []string
+	var walk func(any)
+	walk = func(v any) {
+		switch x := v.(type) {
+		case string:
+			out = append(out, x)
+		case []any:
+			for _, e := range x {
+				walk(e)
+			}
+		case map[string]any:
+			for _, e := range x {
+				walk(e)
+			}
+		}
+	}
+	walk(v)
+	return out
 }
 
 // xmiscAt is one reasoning block: its assistant/message and block index, with
@@ -403,4 +574,55 @@ func xmiscRestart(t *testing.T, s *scenario.S, env []string, layers ...string) (
 	h := startDshOnTerminal(t, append([]string{"DSH_HOME=" + s.Home}, env...), s.Bin, append(args, "web", "--port", "0", "--no-open")...)
 	s.Cleanup(func() { _ = terminate(t, h); h.await(time.Minute) })
 	return h, storageSignIn(t, t.Context(), storageLaunchLink(t, h, extWait))
+}
+
+// Coverage needs every translatable paragraph in contiguous pieces, each
+// once, and nothing else; the fenced block is never requested.
+func TestXmisc1CoverageNamesEveryGap(t *testing.T) {
+	text := "First para.\n\n```\ncode\n```\n\nSecond one. Two sentences."
+	req := func(para, piece int, text string) xmiscRequest {
+		var r xmiscRequest
+		r.Fragment.Para, r.Piece, r.Text = para, piece, text
+		return r
+	}
+	full := []xmiscRequest{req(0, 0, "First para."), req(2, 0, "Second one."), req(2, 1, "Two sentences.")}
+	if miss := xmisc1Coverage(text, full); len(miss) != 0 {
+		t.Fatalf("full coverage: %v", miss)
+	}
+	for name, reqs := range map[string][]xmiscRequest{
+		"missing paragraph": full[:1],
+		"missing piece":     {full[0], full[2]},
+		"duplicate piece":   append(append([]xmiscRequest{}, full...), full[0]),
+		"code requested":    append(append([]xmiscRequest{}, full...), req(1, 0, "code")),
+		"wrong text":        {full[0], full[1], req(2, 1, "Other.")},
+	} {
+		if miss := xmisc1Coverage(text, reqs); len(miss) == 0 {
+			t.Errorf("%s: no gap named", name)
+		}
+	}
+}
+
+// Each request needs exactly one model dispatch carrying its instruction and
+// text; one dispatch cannot stand for two requests, nor a longer paragraph's
+// dispatch for a shorter one inside it.
+func TestXmisc1DispatchedIsOneToOne(t *testing.T) {
+	const sys = "Translate the text.\nTarget language: zh."
+	body := func(text string) proxyRequest {
+		return proxyRequest{Method: "POST", URL: "https://api.example/v1/messages",
+			Body: `{"system":[{"text":"preamble ` + "Translate the text.\\nTarget language: zh." + `"}],"messages":[{"content":[{"text":"` + text + `"}]}]}`}
+	}
+	reqs := []xmiscRequest{{Text: "Short.", System: sys}, {Text: "Longer. Short.", System: sys}}
+	chat := proxyRequest{Method: "POST", URL: "https://api.example/v1/messages", Body: `{"messages":[{"content":"hi"}]}`}
+	if miss := xmisc1Dispatched([]proxyRequest{chat, body("Longer. Short."), body("Short.")}, reqs); len(miss) != 0 {
+		t.Fatalf("one dispatch each: %v", miss)
+	}
+	if miss := xmisc1Dispatched([]proxyRequest{body("Longer. Short.")}, reqs); len(miss) != 1 {
+		t.Errorf("one dispatch for two requests: %v", miss)
+	}
+	if miss := xmisc1Dispatched([]proxyRequest{body("Short."), body("Longer. Short."), body("Short.")}, reqs); len(miss) != 1 {
+		t.Errorf("a repeated dispatch: %v", miss)
+	}
+	if n := len(xmisc1Dispatches([]proxyRequest{chat, body("Short.")}, sys)); n != 1 {
+		t.Errorf("dispatches of the instruction = %d, want 1", n)
+	}
 }

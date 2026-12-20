@@ -221,11 +221,15 @@ func (p *Provider) body(rq translate.Request) (string, []byte) {
 	return "application/x-www-form-urlencoded", []byte(url.Values{"q": {rq.Text}}.Encode())
 }
 
-// Send posts rq once, to its committed address, under a translation permit.
+// Send posts rq once, to its committed address, under a translation permit. It
+// sends nothing while Config.Enabled is off, whatever the sharing gate says.
 func (p *Provider) Send(ctx context.Context, rq translate.Request) (string, translate.Usage, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	defer context.AfterFunc(p.life, cancel)()
+	if !p.cfg.Enabled {
+		return "", translate.Usage{}, herr.New(translate.CodeUnavailable, "translate.web is not enabled")
+	}
 	if p.gate == nil || p.eg == nil {
 		return "", translate.Usage{}, herr.New(translate.CodeUnavailable, "translate.web: no sharing gate or egress service")
 	}
@@ -289,6 +293,8 @@ func parseBing(data []byte) (string, error) {
 }
 
 // parseGoogle reads [[["segment","original",...],...],...]: the segments joined.
+// A segment whose first element is not a string makes the whole reply bad, so
+// a partial translation is never taken for the paragraph's.
 func parseGoogle(data []byte) (string, error) {
 	var out []json.RawMessage
 	var segs [][]json.RawMessage
@@ -296,11 +302,12 @@ func parseGoogle(data []byte) (string, error) {
 		return "", herr.New(CodeBadResponse, "translate.web: google reply holds no translation")
 	}
 	var sb strings.Builder
-	for _, seg := range segs {
-		var s string
-		if len(seg) > 0 && json.Unmarshal(seg[0], &s) == nil {
-			sb.WriteString(s)
+	for i, seg := range segs {
+		var s *string
+		if len(seg) == 0 || json.Unmarshal(seg[0], &s) != nil || s == nil {
+			return "", herr.Newf(CodeBadResponse, "translate.web: google reply segment %d holds no text", i)
 		}
+		sb.WriteString(*s)
 	}
 	if sb.Len() == 0 {
 		return "", herr.New(CodeBadResponse, "translate.web: google reply holds no translation")

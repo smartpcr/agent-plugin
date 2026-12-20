@@ -158,6 +158,16 @@ func TestWebSendsOneParagraphOnlyWithThePermit(t *testing.T) {
 			} else if err != nil || got != "Hello, world." {
 				t.Fatalf("Translate = %q, %v", got, err)
 			}
+			if !tc.enabled {
+				// A disabled provider called directly sends nothing either,
+				// though the gate would give the permit.
+				p := must(web.New(web.Bing, web.Config{BingEndpoint: r.bingEP.srv.URL + "/translate"}, r.gate, egress.New(egress.Config{}), nil))
+				rq := must(p.Prepare(translate.Input{Text: "Bonjour, monde.", Target: language.English}))
+				rq.Text = "Bonjour, monde."
+				if _, _, err := p.Send(bg, rq); herr.Kind(err) != translate.CodeUnavailable {
+					t.Fatalf("Send of a disabled provider: err = %v, want %s", err, translate.CodeUnavailable)
+				}
+			}
 			hits := r.bingEP.got()
 			if len(hits) != tc.wantHits {
 				t.Fatalf("bing received %d requests, want %d", len(hits), tc.wantHits)
@@ -280,7 +290,9 @@ func TestWebWireShapes(t *testing.T) {
 	}
 }
 
-// An invalid or oversized reply body is one classified error.
+// An invalid or oversized reply body is one classified error; so is a Google
+// reply mixing a valid segment with one holding no text, which would
+// otherwise pass for the whole paragraph's translation.
 //
 //dsh:test DH-T-XMISC-5
 func TestWebBadReplyIsOneClassifiedError(t *testing.T) {
@@ -289,6 +301,9 @@ func TestWebBadReplyIsOneClassifiedError(t *testing.T) {
 		{web.Bing, `[{"translations":[]}]`},
 		{web.Google, `{"x":1}`},
 		{web.Google, `[[[null]]]`},
+		{web.Google, `[[["Hello, ","Bonjour, "],[null,"monde."]]]`},
+		{web.Google, `[[["Hello, ","Bonjour, "],[]]]`},
+		{web.Google, `[[["Hello, ","Bonjour, "],[7,"monde."]]]`},
 		{web.Bing, `[{"translations":[{"text":"` + strings.Repeat("x", 64) + `"}]}]`},
 	} {
 		ep := newEndpoint(t, tc.reply)

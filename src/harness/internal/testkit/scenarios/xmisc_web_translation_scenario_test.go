@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -69,9 +70,9 @@ func TestWebTranslationSendsOnlyWhenChosen(t *testing.T) {
 			"DSH_SCENARIO_XMISC2_SENDER", "DSH_SCENARIO_XMISC2_PROMPT"},
 	}, func(s *scenario.S) {
 		log := filepath.Join(t.TempDir(), "proxy.log")
-		startShellTree(t, expand(need(t, "DSH_SCENARIO_XMISC2_PROXY", "the recording proxy"), map[string]string{"log": log}))
 		proxy := need(t, "DSH_SCENARIO_XMISC2_PROXY_URL", "the proxy's address")
 		ca := need(t, "DSH_SCENARIO_XMISC2_PROXY_CA", "the proxy authority's PEM file")
+		xmiscProxyStart(t, "DSH_SCENARIO_XMISC2_PROXY", proxy, log)
 		endpoints := map[string]string{
 			"bing":   need(t, "DSH_SCENARIO_XMISC2_BING", "the Bing endpoint"),
 			"google": need(t, "DSH_SCENARIO_XMISC2_GOOGLE", "the Google endpoint"),
@@ -101,7 +102,7 @@ func TestWebTranslationSendsOnlyWhenChosen(t *testing.T) {
 		}
 		sent := func(since int) map[string][]proxyRequest {
 			out := map[string][]proxyRequest{}
-			reqs := readProxyLog(t, log)
+			reqs := xmiscProxySettled(t, log)
 			for _, q := range reqs[min(since, len(reqs)):] {
 				for p, ep := range endpoints {
 					if sameHost(q.URL, ep) {
@@ -111,7 +112,7 @@ func TestWebTranslationSendsOnlyWhenChosen(t *testing.T) {
 			}
 			return out
 		}
-		mark := func() int { return len(readProxyLog(t, log)) }
+		mark := func() int { return len(xmiscProxySettled(t, log)) }
 
 		// (1)
 		start(nil, base)
@@ -201,7 +202,10 @@ func TestWebTranslationSendsOnlyWhenChosen(t *testing.T) {
 // through the proxy, trusted by its authority. A provider is available when
 // it answered with a translation in its own reply shape and the proxy recorded
 // exactly that POST (method, host, path and body). It returns which providers
-// are available.
+// are available. The probes are sent once each, after xmiscProxyStart saw the
+// proxy accept a connection; the record is then read once every answered probe
+// is in it (any probe, when none answered) or xmiscProxyCapture has passed,
+// and has settled.
 //
 // The proxy is broken ("preflight: service:tls-proxy: ...") when it recorded
 // no probe at all, or when a provider answered but its probe is not in the
@@ -242,16 +246,40 @@ func xmisc2Preflight(t *testing.T, proxy, ca, log string, endpoints map[string]s
 			failed[p] = fmt.Sprintf("%v: %s", err, reply)
 		}
 	}
-	recorded := map[string]int{}
-	if _, err := os.Stat(log); err == nil {
-		for _, q := range readProxyLog(t, log) {
+	// The proxy may write its record after it answered: wait, bounded, for
+	// every answered probe (or any probe, when none answered) to be recorded,
+	// then for the record to settle. No probe is ever sent again.
+	var recorded map[string]int
+	count := func(reqs []proxyRequest) bool {
+		recorded = map[string]int{}
+		for _, q := range reqs {
 			for p, probe := range probes {
 				if xmisc2SameRequest(q, probe) {
 					recorded[p]++
 				}
 			}
 		}
+		if len(failed) == len(endpoints) {
+			return len(recorded) > 0
+		}
+		for p := range endpoints {
+			if _, bad := failed[p]; !bad && recorded[p] == 0 {
+				return false
+			}
+		}
+		return true
 	}
+	if !xmiscPoll(xmiscProxyCapture, func() bool {
+		reqs, _, _, err := xmiscProxyLog(log)
+		if err != nil {
+			scenario.Cause(t, fmt.Sprintf("preflight: service:tls-proxy: its record %s does not read: %v", log, err))
+			t.Fatal("preflight: service:tls-proxy failed")
+		}
+		return count(reqs)
+	}) {
+		t.Logf("not every answered probe was recorded within %s; judging the record as it is", xmiscProxyCapture)
+	}
+	count(xmiscProxySettled(t, log))
 	if len(recorded) == 0 {
 		scenario.Cause(t, fmt.Sprintf("preflight: service:tls-proxy: no probe was recorded (failures: %v)", failed))
 		t.Fatal("preflight: service:tls-proxy failed")
@@ -311,8 +339,8 @@ func xmisc2Reply(p string, reply []byte) error {
 // method, host, path and body.
 func xmisc2SameRequest(q, probe proxyRequest) bool {
 	x, err1 := url.Parse(q.URL)
-	y, err2 := url.Parse(probe.URL)
-	return err1 == nil && err2 == nil && q.Method == probe.Method && sameHost(q.URL, probe.URL) &&
+	y, lastErr := url.Parse(probe.URL)
+	return err1 == nil && lastErr == nil && q.Method == probe.Method && sameHost(q.URL, probe.URL) &&
 		strings.TrimSuffix(x.Path, "/") == strings.TrimSuffix(y.Path, "/") && q.Body == probe.Body
 }
 
@@ -377,6 +405,144 @@ func withQuery(ep string, q url.Values) string {
 // sameHost reports whether a and b name one host.
 func sameHost(a, b string) bool {
 	x, err1 := url.Parse(a)
-	y, err2 := url.Parse(b)
-	return err1 == nil && err2 == nil && x.Hostname() != "" && strings.EqualFold(x.Hostname(), y.Hostname())
+	y, lastErr := url.Parse(b)
+	return err1 == nil && lastErr == nil && x.Hostname() != "" && strings.EqualFold(x.Hostname(), y.Hostname())
+}
+
+// The recording proxy's bounds: how long it may take to accept a connection
+// after it is started, to record what it forwarded, and how long its record
+// must stay unchanged to count as settled.
+const (
+	xmiscProxyReady   = 2 * time.Minute
+	xmiscProxyCapture = 2 * time.Minute
+	xmiscProxyQuiet   = 2 * time.Second
+)
+
+// xmiscProxyStart starts the recording proxy, the command input over {log},
+// and waits, bounded, until its address proxy accepts a TCP connection. The
+// wait sends no request, so it puts nothing in the record. A proxy that never
+// accepts is the row's reason "preflight: service:tls-proxy: ...".
+func xmiscProxyStart(t *testing.T, input, proxy, log string) {
+	t.Helper()
+	u, err := url.Parse(proxy)
+	if err != nil || u.Hostname() == "" {
+		scenario.Cause(t, fmt.Sprintf("preflight: service:tls-proxy: the address %q names no host (%v)", proxy, err))
+		t.Fatal("preflight: service:tls-proxy failed")
+	}
+	addr := u.Host
+	if u.Port() == "" {
+		port := "80"
+		if u.Scheme == "https" {
+			port = "443"
+		}
+		addr = net.JoinHostPort(u.Hostname(), port)
+	}
+	startShellTree(t, expand(need(t, input, "the recording proxy"), map[string]string{"log": log}))
+	var lastErr error
+	if !xmiscPoll(xmiscProxyReady, func() bool {
+		c, err := net.DialTimeout("tcp", addr, 5*time.Second)
+		if err != nil {
+			lastErr = err
+			return false
+		}
+		_ = c.Close()
+		return true
+	}) {
+		scenario.Cause(t, fmt.Sprintf("preflight: service:tls-proxy: %s did not accept a connection within %s (%v)", addr, xmiscProxyReady, lastErr))
+		t.Fatal("preflight: service:tls-proxy failed")
+	}
+}
+
+// xmiscPoll calls done every 200ms until it holds, reporting false when within
+// passes first.
+func xmiscPoll(within time.Duration, done func() bool) bool {
+	deadline := time.After(within)
+	tick := time.NewTicker(200 * time.Millisecond)
+	defer tick.Stop()
+	for !done() {
+		select {
+		case <-tick.C:
+		case <-deadline:
+			return done()
+		}
+	}
+	return true
+}
+
+// xmiscProxyLog reads the proxy's JSON-lines record up to its last complete
+// line: a record not yet created is empty, and a line still being written is
+// left for a later read. size is the record's size and whole reports whether
+// it ends at a line's end.
+func xmiscProxyLog(path string) (reqs []proxyRequest, size int64, whole bool, err error) {
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, 0, true, nil
+	}
+	if err != nil {
+		return nil, 0, false, err
+	}
+	size, whole = int64(len(data)), len(data) == 0 || data[len(data)-1] == '\n'
+	if i := strings.LastIndexByte(string(data), '\n'); i >= 0 {
+		data = data[:i]
+	} else {
+		data = nil
+	}
+	for _, l := range strings.Split(string(data), "\n") {
+		if l = strings.TrimSpace(l); l == "" {
+			continue
+		}
+		var q proxyRequest
+		if err := json.Unmarshal([]byte(l), &q); err != nil {
+			return nil, size, whole, fmt.Errorf("a line of %s is not a request: %w", path, err)
+		}
+		reqs = append(reqs, q)
+	}
+	return reqs, size, whole, nil
+}
+
+// xmiscProxySettled reads the proxy's record once it has stayed the same size,
+// ending at a line's end, for xmiscProxyQuiet, so a request the proxy is still
+// writing is read whole rather than cut or missed. It fails t when the record
+// does not settle within xmiscProxyCapture or does not read.
+func xmiscProxySettled(t *testing.T, log string) []proxyRequest {
+	t.Helper()
+	last, since := int64(-1), time.Now()
+	var reqs []proxyRequest
+	if !xmiscPoll(xmiscProxyCapture, func() bool {
+		got, size, whole, err := xmiscProxyLog(log)
+		if err != nil {
+			t.Fatalf("the proxy's record: %v", err)
+		}
+		if size != last || !whole {
+			last, since = size, time.Now()
+			return false
+		}
+		reqs = got
+		return time.Since(since) >= xmiscProxyQuiet
+	}) {
+		t.Fatalf("the proxy's record %s did not settle within %s", log, xmiscProxyCapture)
+	}
+	return reqs
+}
+
+// The proxy's record is read up to its last complete line: a missing record
+// is empty and a line still being written is left for later.
+func TestXmiscProxyLogReadsCompleteLines(t *testing.T) {
+	log := filepath.Join(t.TempDir(), "proxy.log")
+	if reqs, _, whole, err := xmiscProxyLog(log); err != nil || len(reqs) != 0 || !whole {
+		t.Fatalf("missing record: %v, %v, %v", reqs, whole, err)
+	}
+	line := `{"method":"POST","url":"https://a.example/t","body":"x"}`
+	if err := os.WriteFile(log, []byte(line+"\n"+`{"method":"PO`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if reqs, _, whole, err := xmiscProxyLog(log); err != nil || len(reqs) != 1 || whole || reqs[0].Body != "x" {
+		t.Fatalf("partial last line: %+v, %v, %v", reqs, whole, err)
+	}
+	if err := os.WriteFile(log, []byte("not json\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := xmiscProxyLog(log); err == nil {
+		t.Fatal("a complete line that is not a request read without error")
+	}
 }
