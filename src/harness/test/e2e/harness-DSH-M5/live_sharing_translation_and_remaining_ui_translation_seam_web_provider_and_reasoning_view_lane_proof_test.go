@@ -42,6 +42,14 @@ var (
 	tlpCurrentE = regexp.MustCompile("Current E: [^`]*`([0-9a-f]{40})`")
 	// tlpPin is P-136 (1)'s grep for the ui/transcript key, bare or per platform.
 	tlpPin = `src/harness/internal/ui/transcript(@[^"]*)?"`
+	// tlpClosing is a P-129 (B5) closing entry: the words, then its reason.
+	tlpClosing = regexp.MustCompile(`(?i)^closed under (?:P-129 )?\(B5\)\s*[:;,]\s*\S.{19,}$`)
+	tlpBullet  = regexp.MustCompile(`^(\s*)(?:[-*]|\d+\.) `)
+)
+
+const (
+	tlpCov     = "tools/harness-gate/coverage.go"
+	tlpSoffice = `/testkit/fakesoffice/cmd/soffice"`
 )
 
 // tlpSuite is what TestE2E sets before godog runs.
@@ -59,6 +67,8 @@ type tlpState struct {
 	main, squash, pr, head string
 	body                   string
 	own                    map[string]bool
+	ownBase, ownTree       string          // P-108 (5): new files under ownTree count too
+	pinR                   map[string]bool // Rs named with kind tlpKindP136
 	e                      string
 	rs                     []string       // named Rs, oldest first
 	item                   map[int]string // review item -> its R cell
@@ -107,18 +117,49 @@ func (s *tlpState) squashOnMain(title string) error {
 	if len(found) != 1 {
 		return fmt.Errorf("origin/main %s holds %d first-parent commits %q, want one", s.main[:12], len(found), title)
 	}
-	names, err := tlpGit("diff", "--name-only", s.squash+"^", s.squash)
+	fmt.Printf("    | squash %s of PR #%s\n", s.squash[:12], s.pr)
+	return nil
+}
+
+// ownDiff is P-108 (5)'s own diff for Stage 10.2: the paths git diff
+// --name-only base merge prints outside runs/, and new files under tree.
+// tools/harness-gate/coverage.go is never in it; ownCommit judges its lines.
+func (s *tlpState) ownDiff(n, base, merge, tree string) error {
+	names, err := tlpGit("diff", "--name-only", base, merge)
 	if err != nil {
 		return err
 	}
-	s.own = map[string]bool{}
+	s.own, s.ownTree = map[string]bool{}, tree
+	if s.ownBase, err = tlpRev(base + "^{commit}"); err != nil {
+		return err
+	}
 	for _, p := range tlpLines(names) {
 		if !strings.HasPrefix(p, tlpRuns+"/") {
 			s.own[p] = true
 		}
 	}
-	fmt.Printf("    | squash %s of PR #%s: %d own-diff paths\n", s.squash[:12], s.pr, len(s.own))
+	if strconv.Itoa(len(s.own)) != n || s.own[tlpCov] {
+		return fmt.Errorf("git diff --name-only %s %s prints %d paths outside runs/ (coverage.go among them: %v), want %s", base, merge, len(s.own), s.own[tlpCov], n)
+	}
 	return nil
+}
+
+func (s *tlpState) notOwn(p string) error {
+	if s.owns(p) {
+		return fmt.Errorf("%s counts as the stage's own diff", p)
+	}
+	return nil
+}
+
+func (s *tlpState) owns(p string) bool {
+	if s.own[p] {
+		return true
+	}
+	if !strings.HasPrefix(p, s.ownTree) {
+		return false
+	}
+	_, err := tlpGit("cat-file", "-e", s.ownBase+":"+p)
+	return err != nil
 }
 
 func (s *tlpState) prRead() error {
@@ -179,13 +220,51 @@ func (s *tlpState) eNamed(repairs, lanes string) error {
 // Scenario: Review findings are fixed in repair commits before any lane (P-129).
 
 // reviewRead reads every table of the block whose last column is "R": each
-// row's item number and its R cell.
+// row's item number and its R cell. The named Rs are ordered by their place on
+// E's first-parent chain, and each must be on it.
 func (s *tlpState) reviewRead(title string) error {
 	b, err := s.block(title)
 	if err != nil {
 		return err
 	}
-	s.item = map[int]string{}
+	var named []string
+	if s.item, named, err = tlpReviewItems(b); err != nil {
+		return err
+	}
+	chain, err := tlpGit("rev-list", "--first-parent", s.e)
+	if err != nil {
+		return err
+	}
+	at := map[string]int{}
+	for i, c := range tlpLines(chain) {
+		at[c] = i
+	}
+	for _, h := range named {
+		if _, ok := at[h]; !ok {
+			return fmt.Errorf("the R %s is not on E's first-parent chain", h[:12])
+		}
+	}
+	s.rs = slices.Clone(named)
+	slices.SortFunc(s.rs, func(a, b string) int { return at[b] - at[a] })
+	s.pinR = map[string]bool{}
+	for _, m := range tlpKind.FindAllStringSubmatch(b, -1) {
+		if m[2] == tlpKindP136 && slices.Contains(s.rs, m[1]) {
+			s.pinR[m[1]] = true
+		}
+	}
+	fmt.Printf("    | Rs, oldest first: %q\n", tlpShort(s.rs))
+	if len(s.rs) == 0 {
+		return fmt.Errorf("the %q block names no R", title)
+	}
+	return nil
+}
+
+// tlpReviewItems reads the rows of the tables whose last header cell is "R":
+// item number to R cell, and the full hashes named, in order. A repeated item
+// fails.
+func tlpReviewItems(b string) (map[int]string, []string, error) {
+	items := map[int]string{}
+	var named []string
 	inR := false
 	for _, l := range tlpLines(b) {
 		cells := tlpCells(l)
@@ -197,42 +276,39 @@ func (s *tlpState) reviewRead(title string) error {
 		case inR && !strings.HasPrefix(cells[0], "---"):
 			n, err := strconv.Atoi(cells[0])
 			if err != nil {
-				return fmt.Errorf("row %q has no item number", l)
+				return nil, nil, fmt.Errorf("row %q has no item number", l)
+			}
+			if _, dup := items[n]; dup {
+				return nil, nil, fmt.Errorf("item %d has two rows", n)
 			}
 			cell := cells[len(cells)-1]
-			s.item[n] = cell
-			if h := tlpHash40.FindString(cell); h != "" && !slices.Contains(s.rs, h) {
+			items[n] = cell
+			if h := tlpHash40.FindString(cell); h != "" && !slices.Contains(named, h) {
 				if _, err := tlpRev(h + "^{commit}"); err != nil {
-					return fmt.Errorf("item %d names %s, not a commit", n, h)
+					return nil, nil, fmt.Errorf("item %d names %s, not a commit", n, h)
 				}
-				s.rs = append(s.rs, h)
+				named = append(named, h)
 			}
 		}
 	}
-	slices.SortStableFunc(s.rs, func(a, b string) int {
-		if tlpAncestor(a, b) {
-			return -1
-		}
-		return 1
-	})
-	fmt.Printf("    | Rs, oldest first: %q\n", tlpShort(s.rs))
-	if len(s.rs) == 0 {
-		return fmt.Errorf("the %q block names no R", title)
-	}
-	return nil
+	return items, named, nil
 }
 
-func (s *tlpState) itemsNamed() error {
-	if tlpHash40.FindString(s.item[8]) == "" {
-		return fmt.Errorf("item 8's R cell %q names no full hash", s.item[8])
+func (s *tlpState) itemsNamed() error { return tlpItemsNamed(s.item) }
+
+// tlpItemsNamed: item 8 names an R in full; items 4 to 7 each name an R in
+// full or are a P-129 (B5) closing entry with its reason.
+func tlpItemsNamed(items map[int]string) error {
+	if tlpHash40.FindString(items[8]) == "" {
+		return fmt.Errorf("item 8's R cell %q names no full hash", items[8])
 	}
 	for n := 4; n <= 7; n++ {
-		c, ok := s.item[n]
+		c, ok := items[n]
 		if !ok {
 			return fmt.Errorf("the block has no item %d", n)
 		}
-		if tlpHash40.FindString(c) == "" && !strings.Contains(strings.ToLower(c), "clos") {
-			return fmt.Errorf("item %d's R cell %q is neither an R nor a closing entry", n, c)
+		if tlpHash40.FindString(c) == "" && !tlpClosing.MatchString(c) {
+			return fmt.Errorf("item %d's R cell %q is neither an R nor a closing entry with its reason", n, c)
 		}
 	}
 	return nil
@@ -240,15 +316,17 @@ func (s *tlpState) itemsNamed() error {
 
 func (s *tlpState) rsShaped(author string) error {
 	for _, r := range s.rs {
-		if err := s.ownCommit(r, author); err != nil {
+		if err := s.ownCommit(r, author, s.pinR[r]); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// ownCommit is one parent, author, and a diff of own-diff paths only, none under runs/.
-func (s *tlpState) ownCommit(c, author string) error {
+// ownCommit is one parent, author, and a diff of own-diff paths only, none
+// under runs/. coverage.go may lose only the soffice line and, when pin is
+// set (R2, P-136 (1)), the ui/transcript entry line.
+func (s *tlpState) ownCommit(c, author string, pin bool) error {
 	if ps := tlpParents(c); len(ps) != 1 {
 		return fmt.Errorf("%s has %d parents", c[:12], len(ps))
 	}
@@ -260,7 +338,22 @@ func (s *tlpState) ownCommit(c, author string) error {
 		return err
 	}
 	for _, p := range tlpLines(names) {
-		if !s.own[p] {
+		if p == tlpCov {
+			adds, dels, err := tlpU0(c+"^", c, tlpCov)
+			if err != nil {
+				return err
+			}
+			for _, d := range dels {
+				if !strings.Contains(d, tlpSoffice) && !(pin && regexp.MustCompile(tlpPin).MatchString(d)) {
+					return fmt.Errorf("%s deletes %q from %s", c[:12], d, tlpCov)
+				}
+			}
+			if len(adds) != 0 {
+				return fmt.Errorf("%s adds %q to %s", c[:12], adds, tlpCov)
+			}
+			continue
+		}
+		if !s.owns(p) {
 			return fmt.Errorf("%s changes %s, outside the stage's own diff", c[:12], p)
 		}
 	}
@@ -376,7 +469,11 @@ func (s *tlpState) failedNoBuild(line string) error {
 
 func (s *tlpState) gFiles(sha7, gate, cover, p129 string) error {
 	var gates, covers int
-	for _, p := range s.runsAt(s.head) {
+	runs, err := s.runsAt(s.head)
+	if err != nil {
+		return err
+	}
+	for _, p := range runs {
 		b := path.Base(p)
 		if strings.HasPrefix(b, p129) {
 			return fmt.Errorf("H holds %s", p)
@@ -401,7 +498,11 @@ func (s *tlpState) gFiles(sha7, gate, cover, p129 string) error {
 
 func (s *tlpState) gAdders(mark string) error {
 	oldest := s.rs[0]
-	for _, p := range s.runsAt(s.head) {
+	runs, err := s.runsAt(s.head)
+	if err != nil {
+		return err
+	}
+	for _, p := range runs {
 		if !strings.Contains(path.Base(p), mark) {
 			continue
 		}
@@ -417,13 +518,25 @@ func (s *tlpState) gAdders(mark string) error {
 	return nil
 }
 
+// supersededKept reads every runs/ file any commit of H added under a
+// superseded R's sha7: each is at H with the blob its adder added, the body
+// says the R is superseded, and the file is named under a bullet naming the R.
 func (s *tlpState) supersededKept() error {
+	added, err := tlpGit("log", "--diff-filter=A", "--name-only", "--format=", s.head, "--", tlpRuns+"/")
+	if err != nil {
+		return err
+	}
 	for _, r := range s.rs {
 		if r == s.e {
 			continue
 		}
-		said := regexp.MustCompile("`" + r[:8] + "[0-9a-f]*` is superseded")
-		for _, p := range s.runsAt(s.head) {
+		said := slices.ContainsFunc(tlpLines(s.body), func(l string) bool {
+			return strings.Contains(l, r) && strings.Contains(l, "superseded")
+		})
+		if !said {
+			return fmt.Errorf("the description names %s nowhere as superseded", r[:12])
+		}
+		for _, p := range tlpLines(added) {
 			if !strings.Contains(path.Base(p), "-"+r[:7]+"-") {
 				continue
 			}
@@ -431,18 +544,49 @@ func (s *tlpState) supersededKept() error {
 			if err != nil {
 				return err
 			}
-			was, _ := tlpRev(adder + ":" + p)
-			now, _ := tlpRev(s.head + ":" + p)
-			if was == "" || was != now {
-				return fmt.Errorf("%s at H is %s, %s added %s", p, now, adder[:12], was)
+			was, err := tlpRev(adder + ":" + p)
+			if err != nil {
+				return err
 			}
-			if !strings.Contains(s.body, path.Base(p)) || !said.MatchString(s.body) {
-				return fmt.Errorf("the description does not name %s under the superseded R %s", path.Base(p), r[:12])
+			if now, err := tlpRev(s.head + ":" + p); err != nil || was != now {
+				return fmt.Errorf("%s at H is %q (%v); %s added %s", p, now, err, adder[:12], was)
+			}
+			if !tlpListedUnder(s.body, path.Base(p), r) {
+				return fmt.Errorf("the description does not name %s under a bullet naming the superseded R %s", path.Base(p), r[:12])
 			}
 			fmt.Printf("    | %s kept, superseded R %s\n", path.Base(p), r[:8])
 		}
 	}
 	return nil
+}
+
+// tlpListedUnder: a line of body names file, and it or one of its enclosing
+// bullets names r in full.
+func tlpListedUnder(body, file, r string) bool {
+	ls := tlpLines(body)
+	for i, l := range ls {
+		if !strings.Contains(l, file) {
+			continue
+		}
+		if strings.Contains(l, r) {
+			return true
+		}
+		depth := len(l) - len(strings.TrimLeft(l, " \t")) + 1
+		if m := tlpBullet.FindStringSubmatch(l); m != nil {
+			depth = len(m[1])
+		}
+		for j := i - 1; j >= 0 && depth > 0; j-- {
+			m := tlpBullet.FindStringSubmatch(ls[j])
+			if m == nil || len(m[1]) >= depth {
+				continue
+			}
+			if strings.Contains(ls[j], r) {
+				return true
+			}
+			depth = len(m[1])
+		}
+	}
+	return false
 }
 
 // Scenario: The ui/transcript pin leaves only through R2 (P-136).
@@ -482,18 +626,31 @@ func (s *tlpState) r2Shaped(author, r string) error {
 	if !tlpAncestor(r, s.r2) {
 		return fmt.Errorf("%s is not an ancestor of R2", r)
 	}
-	return s.ownCommit(s.r2, author)
+	return s.ownCommit(s.r2, author, true)
 }
 
-func (s *tlpState) r2Deletes(key, cov, dir string) error {
+// r2Deletes reads git grep's exit status on R2's parent: 0, R2 deletes the
+// entry line; 1, the repairs block must say a merge of main brought the
+// deletion, and R2 changes nothing under dir.
+func (s *tlpState) r2Deletes(key, cov, repairs, dir string) error {
 	numstat, err := tlpGit("diff", "--numstat", s.r2+"^", s.r2, "--", dir)
 	if err != nil {
 		return err
 	}
-	at, _, _ := tlpGitExit("grep", "-n", "-E", tlpPin, s.r2+"^", "--", cov)
-	if strings.TrimSpace(at) == "" {
-		if strings.TrimSpace(numstat) != "" {
-			return fmt.Errorf("R2's parent holds no %s key, yet R2 changes %s: %q", key, dir, numstat)
+	at, code, err := tlpGitExit("grep", "-n", "-E", tlpPin, s.r2+"^", "--", cov)
+	if err != nil || code > 1 {
+		return fmt.Errorf("git grep -n -E %q R2^ -- %s exits %d (%v): %s", tlpPin, cov, code, err, at)
+	}
+	if code == 1 {
+		b, err := s.block(repairs)
+		if err != nil {
+			return err
+		}
+		said := slices.ContainsFunc(tlpLines(b), func(l string) bool {
+			return strings.Contains(l, s.r2[:8]) && strings.Contains(l, "merge of `main`") && strings.Contains(l, "already")
+		})
+		if !said || strings.TrimSpace(numstat) != "" {
+			return fmt.Errorf("R2's parent holds no %s key; the %q block says a merge of main brought the deletion: %v; R2 changes %s: %q", key, repairs, said, dir, numstat)
 		}
 		return nil
 	}
@@ -568,14 +725,22 @@ func (s *tlpState) recordListed(lanes, rec, e string) error {
 	if !listed || !strings.Contains(b, "`"+e+"` is superseded") {
 		return fmt.Errorf("the %q block lists %s as attempt 1 %v, says E %s is superseded %v", lanes, rec, listed, e, strings.Contains(b, "`"+e+"` is superseded"))
 	}
-	if !slices.Contains(s.runsAt(s.head), tlpRuns+"/"+rec) {
+	runs, err := s.runsAt(s.head)
+	if err != nil {
+		return err
+	}
+	if !slices.Contains(runs, tlpRuns+"/"+rec) {
 		return fmt.Errorf("H's runs/ holds no %s", rec)
 	}
 	return nil
 }
 
 func (s *tlpState) noRecord(a, b string) error {
-	for _, p := range s.runsAt(s.head) {
+	runs, err := s.runsAt(s.head)
+	if err != nil {
+		return err
+	}
+	for _, p := range runs {
 		if base := path.Base(p); strings.HasPrefix(base, a) || strings.HasPrefix(base, b) {
 			return fmt.Errorf("H holds %s", p)
 		}
@@ -609,9 +774,9 @@ func (s *tlpState) block(title string) (string, error) {
 	return strings.Join(out, "\n"), nil
 }
 
-func (s *tlpState) runsAt(rev string) []string {
-	out, _ := tlpGit("ls-tree", "-r", "--name-only", rev, "--", tlpRuns+"/")
-	return tlpLines(out)
+func (s *tlpState) runsAt(rev string) ([]string, error) {
+	out, err := tlpGit("ls-tree", "-r", "--name-only", rev, "--", tlpRuns+"/")
+	return tlpLines(out), err
 }
 
 // worktree checks c out in a fresh detached worktree, removed after the scenario.
@@ -787,6 +952,8 @@ func InitializeScenario_live_sharing_translation_and_remaining_ui_translation_se
 	})
 	ctx.Step(`^git and gh are available and this clone has full history$`, s.preflight)
 	ctx.Step(`^origin/main holds exactly one squash commit "([^"]*)"$`, s.squashOnMain)
+	ctx.Step(`^the stage's own diff is the (\d+) paths git diff --name-only "([0-9a-f]+)" "([0-9a-f]+)" prints outside runs/, and new files under "([^"]*)"$`, s.ownDiff)
+	ctx.Step(`^"([^"]*)" is not in the stage's own diff$`, s.notOwn)
 	ctx.Step(`^that PR's head H and description are read with gh pr view$`, s.prRead)
 	ctx.Step(`^E is the commit the "([^"]*)" block names last as E, and the "([^"]*)" block names it as the current E$`, s.eNamed)
 
@@ -808,7 +975,7 @@ func InitializeScenario_live_sharing_translation_and_remaining_ui_translation_se
 
 	ctx.Step(`^R2 is the one commit both the "([^"]*)" and "([^"]*)" blocks name with kind "([^"]*)" and neither names with kind "([^"]*)"$`, s.r2Named)
 	ctx.Step(`^R2 has one parent, is authored "([^"]*)", holds "([0-9a-f]+)" and changes only own-diff paths$`, s.r2Shaped)
-	ctx.Step(`^R2 deletes only the "([^"]*)" entry line of "([^"]*)", or its parent no longer holds it and R2 changes nothing under "([^"]*)"$`, s.r2Deletes)
+	ctx.Step(`^R2 deletes only the "([^"]*)" entry line of "([^"]*)", or its parent no longer holds it, the "([^"]*)" block says a merge of main brought the deletion, and R2 changes nothing under "([^"]*)"$`, s.r2Deletes)
 	ctx.Step(`^H's "([^"]*)" holds no bare or platform-qualified "([^"]*)" key$`, s.noPinAtH)
 	ctx.Step(`^from H's merge base with origin/main to H, "([^"]*)" adds no line and deletes at most its "([^"]*)" line and its "([^"]*)" entry line, each once, matching its numstat$`, s.rangeDeletes)
 	ctx.Step(`^the "([^"]*)" block lists "([^"]*)" as attempt 1 of the superseded E "([0-9a-f]+)", and H's runs/ holds that record$`, s.recordListed)
@@ -829,5 +996,72 @@ func TestE2E_live_sharing_translation_and_remaining_ui_translation_seam_web_prov
 	}
 	if suite.Run() != 0 {
 		t.Fatal("the Stage 10.2 lane-proof scenarios failed")
+	}
+}
+
+const tlpFixHash = "7a96e67525d305c586f088d59a9113020236f0c0"
+
+func TestTlpItemsNamedRejectsALooseClosingCell(t *testing.T) {
+	items := map[int]string{8: "R3 `" + tlpFixHash + "`"}
+	for n := 4; n <= 7; n++ {
+		items[n] = "R `" + tlpFixHash + "`"
+	}
+	if err := tlpItemsNamed(items); err != nil {
+		t.Fatalf("four Rs and item 8: %v", err)
+	}
+	for _, cell := range []string{
+		"not closed",
+		"closed under (B5)",
+		"closed under (B5): ok",
+		"enclosed in item 9",
+	} {
+		items[6] = cell
+		if tlpItemsNamed(items) == nil {
+			t.Errorf("item 6 %q passed as a closing entry", cell)
+		}
+	}
+	items[6] = "closed under P-129 (B5): the finding does not hold on E's diff"
+	if err := tlpItemsNamed(items); err != nil {
+		t.Errorf("a closing entry with its reason failed: %v", err)
+	}
+}
+
+func TestTlpReviewItemsRejectsADuplicateItemRow(t *testing.T) {
+	b := "| Item | Finding | Fix | File | R |\n|---|---|---|---|---|\n" +
+		"| 4 | a | b | c | closed under (B5): the finding does not hold on E |\n" +
+		"| 4 | a | b | c | closed under (B5): the finding does not hold on E |\n"
+	if _, _, err := tlpReviewItems(b); err == nil || !strings.Contains(err.Error(), "item 4 has two rows") {
+		t.Fatalf("a repeated item 4 gave %v", err)
+	}
+}
+
+func TestTlpReviewItemsSkipsTablesNotEndingInR(t *testing.T) {
+	b := "| Item | Finding | Commit |\n|---|---|---|\n| 4 | a | x |\n\n" +
+		"| Item | Finding | R |\n|---|---|---|\n| 5 | a | closed under (B5): the finding does not hold on E |\n"
+	items, _, err := tlpReviewItems(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := items[4]; ok || len(items) != 1 {
+		t.Fatalf("items %v: the Commit table was read", items)
+	}
+}
+
+func TestTlpListedUnderNeedsTheRInTheBulletAncestry(t *testing.T) {
+	file := "p125-7a96e67-20261219T1727Z.txt"
+	under := "- **R `" + tlpFixHash + "`**, kind repair\n" +
+		"  - P-125 cover:\n" +
+		"        - Log `" + file + "`\n"
+	if !tlpListedUnder(under, file, tlpFixHash) {
+		t.Error("a file under the R's bullet was not found")
+	}
+	sibling := "- **R `" + tlpFixHash + "`**, kind repair\n" +
+		"- **R3 `26ce9971145cd11bc8c3612201dcc8346a20c3e8`**\n" +
+		"  - Log `" + file + "`\n"
+	if tlpListedUnder(sibling, file, tlpFixHash) {
+		t.Error("a file under a sibling bullet counted as under the R")
+	}
+	if tlpListedUnder("Log `"+file+"`\n", file, tlpFixHash) {
+		t.Error("a file named under no bullet counted as under the R")
 	}
 }

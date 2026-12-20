@@ -376,14 +376,22 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   is unchanged, and the view's one-block page equals its `reasoning_region.golden`.
 - `..._reasoning_view_lane_proof.feature` with its `_lane_proof_test.go` (Stage 10.2) read the merged
   #764: the squash on `origin/main`, its PR head H and description (`gh pr view`), and E as both the
-  *Main repairs (P-100)* and *Stage 10.2 lanes (P-73)* blocks name it. P-129: R2 and the superseded
-  R are named with their kinds, the superseded R's records stay byte for byte as added, G's
+  *Main repairs (P-100)* and *Stage 10.2 lanes (P-73)* blocks name it. The stage's own diff
+  (P-108 (5)) is the 52 paths `git diff --name-only 84694929 87ffcfb2` prints outside `runs/` plus new
+  files under `internal/x/translate/`; crew-only files the squash also carries (`launcher_test.go`,
+  `tools/endpoint/endpoint_test.go`) are not, and `coverage.go` counts only through its soffice line
+  and, for R2, its `ui/transcript` entry. P-129: the review table's items are read once each (a
+  repeated row fails), items 4 to 7 name an R or a (B5) closing entry with its reason, and the Rs are
+  ordered on E's first-parent chain. R2 and the superseded
+  R are named with their kinds; every `runs/` file any commit added under a superseded R's sha7 stays
+  byte for byte as added and is named under a bullet naming that R, G's
   `p125-`/`gatetest-` logs predate the oldest R, and `TestParagraphsCloseAFenceOnlyAtItsLength`
   passes in a temporary worktree of E and fails (exit 1, no build failure) in one of G holding E's
   test file. P-136: R2, named with its kind in both blocks, holds `7a96e675` and deletes only the
-  `ui/transcript` entry of `tools/harness-gate/coverage.go`, which loses at most that and the soffice
+  `ui/transcript` entry of `tools/harness-gate/coverage.go` (or, when `git grep` exits 1 on its parent,
+  the repairs block says a merge of `main` already brought the deletion), which loses at most that and the soffice
   line between H's merge base and H; `7a96e675`'s Windows attempt 1 is committed and no WSL run of
-  it is. The P-73/P-141, queue-rollout, P-125, P-133
+  it is. `TestTlp*` unit tests hold the parsers' negative fixtures. The P-73/P-141, queue-rollout, P-125, P-133
   and P-141 changed-coverage scenarios follow in later iterations. These need `gh` and network access.
 
 Each later stage adds its `<feature>.feature` and `<feature>_test.go` pair here. No other file declares a

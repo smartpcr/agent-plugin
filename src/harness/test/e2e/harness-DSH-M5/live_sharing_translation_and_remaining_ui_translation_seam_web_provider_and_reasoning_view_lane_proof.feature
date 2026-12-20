@@ -2,13 +2,18 @@
 Feature: Stage 10.2 repo evidence: review repairs and the ui/transcript pin
   Stage 10.2's repo-evidence scenarios read the merged PR's head H, its description (gh pr view) and
   the committed files under docs/stories/harness-DSH-M1/evidence/runs/ against git. The stage's own
-  diff (P-108 (5)) is the set of paths the PR's squash commit changes on origin/main, outside runs/.
+  diff (P-108 (5)) is the 52 paths git diff --name-only 84694929 87ffcfb2 prints outside runs/ and
+  any new file under src/harness/internal/x/translate/; tools/harness-gate/coverage.go counts only
+  through its soffice line and, for R2, its ui/transcript entry line.
   Every commit, kind and file a step checks is read from git or derived from the description's text;
   no label is taken on trust.
 
   Background:
     Given git and gh are available and this clone has full history
     And origin/main holds exactly one squash commit "[impl] Translation Seam Web Provider and Reasoning View (#<n>)"
+    And the stage's own diff is the 52 paths git diff --name-only "84694929" "87ffcfb2" prints outside runs/, and new files under "src/harness/internal/x/translate/"
+    And "src/harness/internal/testkit/launcher/launcher_test.go" is not in the stage's own diff
+    And "tools/endpoint/endpoint_test.go" is not in the stage's own diff
     And that PR's head H and description are read with gh pr view
     And E is the commit the "Main repairs (P-100)" block names last as E, and the "Stage 10.2 lanes (P-73)" block names it as the current E
 
@@ -35,7 +40,7 @@ Feature: Stage 10.2 repo evidence: review repairs and the ui/transcript pin
   Scenario: The ui/transcript pin leaves only through R2 (P-136)
     When R2 is the one commit both the "Stage 10.2 lanes (P-73)" and "Main repairs (P-100)" blocks name with kind "repair (P-108 (5b), P-136)" and neither names with kind "repair (P-108 (5b))"
     Then R2 has one parent, is authored "forge-engineer@local", holds "7a96e675" and changes only own-diff paths
-    And R2 deletes only the "src/harness/internal/ui/transcript" entry line of "tools/harness-gate/coverage.go", or its parent no longer holds it and R2 changes nothing under "tools/harness-gate"
+    And R2 deletes only the "src/harness/internal/ui/transcript" entry line of "tools/harness-gate/coverage.go", or its parent no longer holds it, the "Main repairs (P-100)" block says a merge of main brought the deletion, and R2 changes nothing under "tools/harness-gate"
     And H's "tools/harness-gate/coverage.go" holds no bare or platform-qualified "src/harness/internal/ui/transcript" key
     And from H's merge base with origin/main to H, "tools/harness-gate/coverage.go" adds no line and deletes at most its "testkit/fakesoffice/cmd/soffice" line and its "src/harness/internal/ui/transcript" entry line, each once, matching its numstat
     And the "Stage 10.2 lanes (P-73)" block lists "win-7a96e67-20261219T1811Z.txt" as attempt 1 of the superseded E "7a96e675", and H's runs/ holds that record
