@@ -1,0 +1,4 @@
+lanerun: lock C:\ProgramData\dsh-lanes\lanes.lock
+lanerun: acquired after 0.0 s
+lanerun: command "C:\\Program Files\\PowerShell\\7\\pwsh.exe" -NoProfile -File E:\work\lanes\s102-3fd5586-win\tools\harness-gate\lanes\win.ps1
+lanerun: hold 4h0m0s
