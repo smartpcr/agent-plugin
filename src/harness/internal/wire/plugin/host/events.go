@@ -209,10 +209,12 @@ func (f *feed) served(sess string) {
 	f.seen[sess] = true
 }
 
+// knows is whether the plugin may write records into sess; none once the
+// plugin unloaded.
 func (f *feed) knows(sess string) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.seen[sess]
+	return !f.closed && f.seen[sess]
 }
 
 // close ends delivery for good: the plugin unloaded.
@@ -242,7 +244,8 @@ func (b *bridge) subscribeHandler(on bool) func(context.Context, json.RawMessage
 // appendRecord is host/appendRecord (session.records.write): one record of at
 // most MaxRecordBytes into a live session the plugin served a call in or was
 // sent an event from, typed plugin:<id>/<record>. The host sets the owner
-// segment; the plugin names only the record.
+// segment from the session's plugin; the plugin names only the record, and
+// any owner it sends besides is ignored, so it cannot write as another plugin.
 func (b *bridge) appendRecord(ctx context.Context, raw json.RawMessage) (any, error) {
 	var in proto.AppendRecordParams
 	if err := json.Unmarshal(raw, &in); err != nil {
