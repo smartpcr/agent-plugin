@@ -1248,8 +1248,20 @@ func (s *hpnState) bpFromBlock(title string) error {
 	if s.idx(m[1]) < 0 {
 		return fmt.Errorf("(b') %s is not on the PR head's first-parent chain", m[1])
 	}
+	// Scenario 4's later steps read a772ab28's records, so the named (b') must be it.
+	if m[1] != hpnA772 {
+		return fmt.Errorf("the %q block names (b') %s, not P-107 (1)'s gated refusal commit %s whose records P-138 (1) reads", title, m[1][:12], hpnA772[:12])
+	}
 	s.bp, s.bpKind = m[1], m[2]
 	fmt.Printf("    | (b') %s, kind %q, Forge's result %q\n", s.bp, s.bpKind, m[3])
+	return nil
+}
+
+// bpSha fails unless sha is the "-<sha7>-" file-name tag of (b').
+func (s *hpnState) bpSha(sha string) error {
+	if len(s.bp) < 7 || sha != "-"+s.bp[:7]+"-" {
+		return fmt.Errorf("%q is not the file-name tag of (b') %q", sha, s.bp)
+	}
 	return nil
 }
 
@@ -1309,6 +1321,9 @@ func (s *hpnState) lanediagExit0() error {
 // a772Files reads, for each listed file carrying sha, the commit that added it
 // and whether it changed since (P-138 (1)).
 func (s *hpnState) a772Files(sha, head string) error {
+	if err := s.bpSha(sha); err != nil {
+		return err
+	}
 	s.added, s.changed = map[string]string{}, map[string]int{}
 	for _, p := range s.tree {
 		if !strings.Contains(path.Base(p), sha) {
@@ -1373,6 +1388,9 @@ func (s *hpnState) a772Exactly(lb, lbA, lr, wr, wrA string) error {
 }
 
 func (s *hpnState) noWsl(wsl, lrWsl, interrupted, sha string) error {
+	if err := s.bpSha(sha); err != nil {
+		return err
+	}
 	var ps []string
 	for p := range s.added {
 		n := path.Base(p)
@@ -1388,6 +1406,9 @@ func (s *hpnState) noWsl(wsl, lrWsl, interrupted, sha string) error {
 }
 
 func (s *hpnState) recordReads(commit, tree, summary, exit string) error {
+	if commit != "commit: "+s.bp {
+		return fmt.Errorf("%q is not the commit line of (b') %q", commit, s.bp)
+	}
 	var ps []string
 	for _, w := range []string{commit, summary, exit} {
 		if !slices.Contains(s.rec, w) {
