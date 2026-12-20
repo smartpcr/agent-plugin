@@ -1,0 +1,30 @@
+# fr -> zh
+POST /translate_a/single?client=gtx&dt=t&sl=fr&tl=zh-CN
+Content-Type: application/x-www-form-urlencoded
+User-Agent: dsh
+Cookie: ""
+
+q=Bonjour%2C+%3Cb%3Emonde%3C%2Fb%3E+%26+%22amis%22.
+
+=> "Hello, world." (served by google)
+
+# und -> zh-Hant
+POST /translate_a/single?client=gtx&dt=t&sl=auto&tl=zh-TW
+Content-Type: application/x-www-form-urlencoded
+User-Agent: dsh
+Cookie: ""
+
+q=Bonjour%2C+%3Cb%3Emonde%3C%2Fb%3E+%26+%22amis%22.
+
+=> "Hello, world." (served by google)
+
+# zh-Hans -> en
+POST /translate_a/single?client=gtx&dt=t&sl=zh-CN&tl=en
+Content-Type: application/x-www-form-urlencoded
+User-Agent: dsh
+Cookie: ""
+
+q=Bonjour%2C+%3Cb%3Emonde%3C%2Fb%3E+%26+%22amis%22.
+
+=> "Hello, world." (served by google)
+
