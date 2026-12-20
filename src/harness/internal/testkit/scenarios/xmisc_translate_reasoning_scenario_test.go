@@ -46,7 +46,8 @@ import (
 // sets) with exactly that piece's text and none for anything else, holding the
 // instruction, each committed before its translation/outcome;
 // the proxy saw exactly one model dispatch per request, holding only its
-// instruction and its text, and no assistant/message changed; (2) and (3) add
+// instruction and its text besides system texts the client sent in the
+// preflight's requests too, and no assistant/message changed; (2) and (3) add
 // no request and no dispatch; (4) the saved translation shows, the second
 // block draws as its saved pieces say (idle while one is missing, showing the
 // translation of its saved paragraphs), drawing after the restart dispatches
@@ -58,7 +59,10 @@ import (
 // the route through it on a home of its own. A completion that fails is the
 // row's reason "preflight: service:model-route-claude-code: ..."; a proxy that
 // never accepts or records nothing of a completed one is "preflight:
-// service:tls-proxy: ...". Cleanup: the host stops and scenario.Run deletes the
+// service:tls-proxy: ...". The system texts of the preflight's model requests,
+// made with no translation and on another home, are the client's own; a
+// dispatch's system content must be one of them or the instruction. Cleanup:
+// the host stops and scenario.Run deletes the
 // home; the session export and the proxy record are kept on failure (keepDir).
 //
 // Inputs: DSH_SCENARIO_CLAUDE_CODE_MODEL; DSH_SCENARIO_PREFLIGHT_LAYER, a
@@ -87,7 +91,7 @@ func TestModelTranslatesReasoning(t *testing.T) {
 		capture := newXmiscCapture(log)
 		// The route's own client trusts the proxy's authority too.
 		env := []string{"HTTPS_PROXY=" + proxy, "HTTP_PROXY=" + proxy, "NO_PROXY=127.0.0.1,localhost", "NODE_EXTRA_CA_CERTS=" + ca}
-		xmisc1Preflight(t, s.Bin, model, ca, env, capture)
+		client := xmisc1Preflight(t, s.Bin, model, ca, env, capture)
 		// The scenario sets the piece limit, so the oracle cuts pieces by the
 		// limit the service uses (service.go pieces).
 		limit := xmisc1MaxTextRunes
@@ -128,7 +132,7 @@ func TestModelTranslatesReasoning(t *testing.T) {
 				t.Errorf("(1) request %d settled %q, want ok", r.seq, r.result)
 			}
 		}
-		for _, miss := range xmisc1Dispatched(capture.since(t, m), system, reqs, xmisc1SessionTexts(t, after, prompt)) {
+		for _, miss := range xmisc1Dispatched(capture.since(t, m), system, reqs, xmisc1SessionTexts(t, after, prompt), client) {
 			t.Errorf("(1) %s", miss)
 		}
 		if xmiscMessages(before) != xmiscMessages(after) {
@@ -209,7 +213,7 @@ func TestModelTranslatesReasoning(t *testing.T) {
 		for _, miss := range xmisc1Coverage(second.text, later, saved, limit) {
 			t.Errorf("(4) %s", miss)
 		}
-		for _, miss := range xmisc1Dispatched(capture.since(t, m), system, later, xmisc1SessionTexts(t, last, prompt)) {
+		for _, miss := range xmisc1Dispatched(capture.since(t, m), system, later, xmisc1SessionTexts(t, last, prompt), client) {
 			t.Errorf("(4) %s", miss)
 		}
 		if xmiscMessages(idle) != xmiscMessages(last) {
@@ -222,8 +226,10 @@ func TestModelTranslatesReasoning(t *testing.T) {
 // xmisc1Preflight is TEC-3's preflight for service:model-route-claude-code
 // through service:tls-proxy: one tiny completion on a home of its own, with
 // env's proxy variables, which the proxy must record. A failure names the
-// service as the row's reason and ends the scenario.
-func xmisc1Preflight(t *testing.T, bin, model, ca string, env []string, capture *xmiscCapture) {
+// service as the row's reason and ends the scenario. It returns the system
+// texts of the model requests the proxy recorded (xmisc1ClientTexts): what the
+// client sends when nothing is translated.
+func xmisc1Preflight(t *testing.T, bin, model, ca string, env []string, capture *xmiscCapture) []string {
 	t.Helper()
 	layer := need(t, "DSH_SCENARIO_PREFLIGHT_LAYER", "a headless layer over {route} that registers the route")
 	ok := t.Run("preflight", func(t *testing.T) {
@@ -238,10 +244,52 @@ func xmisc1Preflight(t *testing.T, bin, model, ca string, env []string, capture 
 		scenario.Cause(t, "preflight: service:model-route-claude-code: one tiny completion did not complete")
 		t.Fatal("preflight: service:model-route-claude-code failed")
 	}
-	if len(capture.settled(t)) == 0 {
+	qs := capture.settled(t)
+	if len(qs) == 0 {
 		scenario.Cause(t, "preflight: service:tls-proxy: the tiny completion completed but the proxy recorded no request")
 		t.Fatal("preflight: service:tls-proxy failed")
 	}
+	return xmisc1ClientTexts(qs)
+}
+
+// xmisc1ClientTexts is the instruction-field texts (xmisc1Fields), trimmed, of
+// every model request among qs: a body with messages.
+func xmisc1ClientTexts(qs []proxyRequest) []string {
+	var out []string
+	for _, q := range qs {
+		if texts, ok := xmisc1Fields(q.Body); ok {
+			for _, x := range texts {
+				if x = strings.TrimSpace(x); x != "" && !slices.Contains(out, x) {
+					out = append(out, x)
+				}
+			}
+		}
+	}
+	return out
+}
+
+// xmisc1Fields is the texts of a model request body's instruction fields: the
+// top-level system (a string or text blocks) and the system and developer
+// messages. ok is false for a body that is no model request.
+func xmisc1Fields(body string) (texts []string, ok bool) {
+	var v struct {
+		System   json.RawMessage `json:"system"`
+		Messages []struct {
+			Role    string          `json:"role"`
+			Content json.RawMessage `json:"content"`
+		} `json:"messages"`
+	}
+	if json.Unmarshal([]byte(body), &v) != nil || len(v.Messages) == 0 {
+		return nil, false
+	}
+	texts, _, _ = xmisc1Content(v.System)
+	for _, m := range v.Messages {
+		if m.Role == "system" || m.Role == "developer" {
+			more, _, _ := xmisc1Content(m.Content)
+			texts = append(texts, more...)
+		}
+	}
+	return texts, true
 }
 
 // xmisc1MaxTextRunes is the piece limit the scenario's layer sets for
@@ -379,17 +427,18 @@ func xmisc1Dispatches(qs []proxyRequest, system string) [][]string {
 // anywhere must carry it in exactly one instruction field, exactly, and hold
 // only it and one request's text not matched before: its messages are that
 // one text in one user message (spaces at the ends aside), and any other
-// system content is the client's own, holding none of session, the session's
-// texts (the prompt and the reasoning blocks). Every request must have one
+// system content is one of client, the texts the client sent with no
+// translation (xmisc1Preflight), holding none of session, the session's texts
+// (the prompt and the reasoning blocks). Every request must have one
 // dispatch.
-func xmisc1Dispatched(qs []proxyRequest, system string, reqs []xmiscRequest, session []string) []string {
+func xmisc1Dispatched(qs []proxyRequest, system string, reqs []xmiscRequest, session, client []string) []string {
 	var miss []string
 	matched := make([]bool, len(reqs))
 	for _, q := range qs {
 		if !slices.ContainsFunc(xmiscStrings(q.Body), func(s string) bool { return strings.Contains(s, system) }) {
 			continue
 		}
-		users, other := xmisc1UserTexts(q.Body, system, session)
+		users, other := xmisc1UserTexts(q.Body, system, session, client)
 		if len(users) != 1 || len(other) != 0 {
 			miss = append(miss, fmt.Sprintf("the proxy saw a model dispatch %s %s of the instruction holding user texts %q and other content %q, want the instruction once, one user text and nothing else", q.Method, q.URL, users, other))
 			continue
@@ -421,10 +470,11 @@ func xmisc1Dispatched(qs []proxyRequest, system string, reqs []xmiscRequest, ses
 // else wrong with it. The instruction fields are the top-level system (a
 // string or text blocks) and the system and developer messages; exactly one
 // of their texts must be system, the instruction, (spaces at the ends aside),
-// and every other one is the client's own: it must not hold the instruction
-// or any of session's texts or paragraphs. A block that is not text, and any
-// message that is neither a user nor an instruction one, is other too.
-func xmisc1UserTexts(body, system string, session []string) (users, other []string) {
+// and every other one, unless empty, must be one of client, the client's own
+// texts, exactly, and must not hold the instruction or any of session's texts
+// or paragraphs. A block that is not text, and any message that is neither a
+// user nor an instruction one, is other too.
+func xmisc1UserTexts(body, system string, session, client []string) (users, other []string) {
 	var v struct {
 		System   json.RawMessage `json:"system"`
 		Messages []struct {
@@ -445,6 +495,8 @@ func xmisc1UserTexts(body, system string, session []string) (users, other []stri
 			other = append(other, where+" holding the instruction and more: "+strconv.Quote(t))
 		case ok:
 			other = append(other, where+" holding the session's text "+strconv.Quote(held))
+		case t != "" && !slices.Contains(client, t):
+			other = append(other, where+" the client did not send with no translation: "+strconv.Quote(t))
 		}
 	}
 	read := func(where string, raw json.RawMessage, text func(string, string)) {
@@ -912,7 +964,8 @@ func TestXmisc1DrawnFollowsSavedParagraphs(t *testing.T) {
 // whose only content besides it is its text, exactly; one dispatch cannot
 // stand for two requests, nor a longer paragraph's dispatch for a shorter one
 // inside it, nor a dispatch holding other messages or blocks too, nor one
-// whose system content holds session text or the instruction other than once,
+// whose system content holds session text, any part of it, or text the client
+// did not send with no translation, or the instruction other than once,
 // exactly, in an instruction field.
 func TestXmisc1DispatchedIsOneToOne(t *testing.T) {
 	const sys = "Translate the text.\nTarget language: zh."
@@ -924,12 +977,13 @@ func TestXmisc1DispatchedIsOneToOne(t *testing.T) {
 	}
 	reqs := []xmiscRequest{{Text: "Short.", System: sys}, {Text: "Longer. Short.", System: sys}}
 	session := []string{"Explain it.", "Earlier session text.\n\nLonger. Short."}
+	client := []string{"You are a client."}
 	chat := at(`{"system":"You are a client.","messages":[{"role":"user","content":"Short."}]}`)
-	if miss := xmisc1Dispatched([]proxyRequest{chat, body("Longer. Short."), body("Short.")}, sys, reqs, session); len(miss) != 0 {
+	if miss := xmisc1Dispatched([]proxyRequest{chat, body("Longer. Short."), body("Short.")}, sys, reqs, session, client); len(miss) != 0 {
 		t.Fatalf("one dispatch each: %v", miss)
 	}
 	messages := at(`{"messages":[{"role":"developer","content":"Translate the text.\nTarget language: zh."},{"role":"user","content":"Short."}]}`)
-	if miss := xmisc1Dispatched([]proxyRequest{body("Longer. Short."), messages}, sys, reqs, session); len(miss) != 0 {
+	if miss := xmisc1Dispatched([]proxyRequest{body("Longer. Short."), messages}, sys, reqs, session, client); len(miss) != 0 {
 		t.Fatalf("the instruction in a developer message: %v", miss)
 	}
 	for name, qs := range map[string][]proxyRequest{
@@ -955,14 +1009,18 @@ func TestXmisc1DispatchedIsOneToOne(t *testing.T) {
 			at(`{"system":"Earlier session text. Translate the text.\nTarget language: zh.","messages":[{"role":"user","content":"Short."}]}`)},
 		"the instruction twice": {body("Longer. Short."),
 			at(`{"system":"Translate the text.\nTarget language: zh.","messages":[{"role":"system","content":"Translate the text.\nTarget language: zh."},{"role":"user","content":"Short."}]}`)},
+		"part of a session text in a system block": {body("Longer. Short."),
+			at(`{"system":[{"type":"text","text":"You are a client."},{"type":"text","text":"Context: Earlier session"},{"type":"text","text":"Translate the text.\nTarget language: zh."}],"messages":[{"role":"user","content":"Short."}]}`)},
+		"a system text the client did not send": {body("Longer. Short."),
+			at(`{"system":[{"type":"text","text":"You are a client, translating."},{"type":"text","text":"Translate the text.\nTarget language: zh."}],"messages":[{"role":"user","content":"Short."}]}`)},
 		"the instruction only in the user text": {body("Longer. Short."),
 			at(`{"messages":[{"role":"user","content":"Translate the text.\nTarget language: zh."}]}`)},
 	} {
-		if miss := xmisc1Dispatched(qs, sys, reqs, session); len(miss) == 0 {
+		if miss := xmisc1Dispatched(qs, sys, reqs, session, client); len(miss) == 0 {
 			t.Errorf("%s: no gap named", name)
 		}
 	}
-	if miss := xmisc1Dispatched([]proxyRequest{body("Short.")}, sys, nil, session); len(miss) != 1 {
+	if miss := xmisc1Dispatched([]proxyRequest{body("Short.")}, sys, nil, session, client); len(miss) != 1 {
 		t.Errorf("a dispatch with no request: %v", miss)
 	}
 	if n := len(xmisc1Dispatches([]proxyRequest{chat, body("Short.")}, sys)); n != 1 {
@@ -984,7 +1042,23 @@ func TestXmisc1SessionTextsHoldEveryTurn(t *testing.T) {
 	}
 	q := proxyRequest{Method: "POST", URL: "https://api.example/v1/messages",
 		Body: `{"system":[{"type":"text","text":"Translate the text."},{"type":"text","text":"Earlier: Second answer."}],"messages":[{"role":"user","content":"Short."}]}`}
-	if miss := xmisc1Dispatched([]proxyRequest{q}, "Translate the text.", []xmiscRequest{{Text: "Short."}}, got); len(miss) == 0 {
+	// The client sending the text with no translation does not make it allowed.
+	if miss := xmisc1Dispatched([]proxyRequest{q}, "Translate the text.", []xmiscRequest{{Text: "Short."}}, got, []string{"Earlier: Second answer."}); len(miss) == 0 {
 		t.Error("a system block holding an earlier turn's answer: no gap named")
+	}
+}
+
+// The client's own texts are every instruction-field text of the model
+// requests the preflight recorded, trimmed, once each; user texts and bodies
+// that are no model request add none.
+func TestXmisc1ClientTextsAreThePreflightSystemTexts(t *testing.T) {
+	qs := []proxyRequest{
+		{Body: `{"system":[{"type":"text","text":" You are a client. "},{"type":"text","text":"Be brief."}],"messages":[{"role":"user","content":"Reply ok."}]}`},
+		{Body: `{"system":"You are a client.","messages":[{"role":"developer","content":"Title it."},{"role":"user","content":"Name it."}]}`},
+		{Body: `{"system":"Telemetry, not a model request."}`},
+		{Body: `not JSON`},
+	}
+	if got, want := xmisc1ClientTexts(qs), []string{"You are a client.", "Be brief.", "Title it."}; !slices.Equal(got, want) {
+		t.Fatalf("client texts = %q, want %q", got, want)
 	}
 }
