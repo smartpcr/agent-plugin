@@ -1,0 +1,213 @@
+commit: 7a96e67525d305c586f088d59a9113020236f0c0
+tree: clean
+command: GOWORK=off go -C src/harness test -tags= -race -v -count=6 -timeout 60m -run '^TestTurnRecordsChangedFiles$' ./internal/agent/driver
+=== RUN   TestTurnRecordsChangedFiles
+--- PASS: TestTurnRecordsChangedFiles (1.18s)
+=== RUN   TestTurnRecordsChangedFiles
+--- PASS: TestTurnRecordsChangedFiles (1.09s)
+=== RUN   TestTurnRecordsChangedFiles
+--- PASS: TestTurnRecordsChangedFiles (0.81s)
+=== RUN   TestTurnRecordsChangedFiles
+--- PASS: TestTurnRecordsChangedFiles (1.12s)
+=== RUN   TestTurnRecordsChangedFiles
+--- PASS: TestTurnRecordsChangedFiles (1.10s)
+=== RUN   TestTurnRecordsChangedFiles
+--- PASS: TestTurnRecordsChangedFiles (1.33s)
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/agent/driver	7.912s
+exit: 0
+command: GOWORK=off go -C src/harness test -tags= -race -v -count=6 -timeout 60m -run '^TestTurnChangesSurviveLaggingDelivery$' ./internal/agent/driver
+=== RUN   TestTurnChangesSurviveLaggingDelivery
+--- PASS: TestTurnChangesSurviveLaggingDelivery (2.24s)
+=== RUN   TestTurnChangesSurviveLaggingDelivery
+--- PASS: TestTurnChangesSurviveLaggingDelivery (1.60s)
+=== RUN   TestTurnChangesSurviveLaggingDelivery
+--- PASS: TestTurnChangesSurviveLaggingDelivery (2.57s)
+=== RUN   TestTurnChangesSurviveLaggingDelivery
+--- PASS: TestTurnChangesSurviveLaggingDelivery (1.81s)
+=== RUN   TestTurnChangesSurviveLaggingDelivery
+--- PASS: TestTurnChangesSurviveLaggingDelivery (1.83s)
+=== RUN   TestTurnChangesSurviveLaggingDelivery
+--- PASS: TestTurnChangesSurviveLaggingDelivery (2.25s)
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/agent/driver	13.565s
+exit: 0
+command: GOWORK=off go -C src/harness test -tags= -race -v -count=6 -timeout 60m -run '^TestReleaseKeychainKeyNeverReachesAShellChild$' ./internal/boot/builtin
+=== RUN   TestReleaseKeychainKeyNeverReachesAShellChild
+--- PASS: TestReleaseKeychainKeyNeverReachesAShellChild (24.36s)
+=== RUN   TestReleaseKeychainKeyNeverReachesAShellChild
+--- PASS: TestReleaseKeychainKeyNeverReachesAShellChild (3.05s)
+=== RUN   TestReleaseKeychainKeyNeverReachesAShellChild
+--- PASS: TestReleaseKeychainKeyNeverReachesAShellChild (6.28s)
+=== RUN   TestReleaseKeychainKeyNeverReachesAShellChild
+--- PASS: TestReleaseKeychainKeyNeverReachesAShellChild (2.28s)
+=== RUN   TestReleaseKeychainKeyNeverReachesAShellChild
+--- PASS: TestReleaseKeychainKeyNeverReachesAShellChild (1.36s)
+=== RUN   TestReleaseKeychainKeyNeverReachesAShellChild
+--- PASS: TestReleaseKeychainKeyNeverReachesAShellChild (1.89s)
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/boot/builtin	40.783s
+exit: 0
+command: GOWORK=off go -C src/harness test -tags= -race -v -count=6 -timeout 60m -run '^TestServerThatStopsReadingCannotHoldTheClient$' ./internal/connect/lsp/stdio
+=== RUN   TestServerThatStopsReadingCannotHoldTheClient
+--- PASS: TestServerThatStopsReadingCannotHoldTheClient (8.67s)
+=== RUN   TestServerThatStopsReadingCannotHoldTheClient
+--- PASS: TestServerThatStopsReadingCannotHoldTheClient (8.45s)
+=== RUN   TestServerThatStopsReadingCannotHoldTheClient
+--- PASS: TestServerThatStopsReadingCannotHoldTheClient (8.43s)
+=== RUN   TestServerThatStopsReadingCannotHoldTheClient
+--- PASS: TestServerThatStopsReadingCannotHoldTheClient (8.25s)
+=== RUN   TestServerThatStopsReadingCannotHoldTheClient
+--- PASS: TestServerThatStopsReadingCannotHoldTheClient (9.86s)
+=== RUN   TestServerThatStopsReadingCannotHoldTheClient
+--- PASS: TestServerThatStopsReadingCannotHoldTheClient (8.44s)
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/connect/lsp/stdio	53.299s
+exit: 0
+command: GOWORK=off go -C src/harness test -tags= -race -v -count=3 -timeout 60m -run '^TestACPChildPermissionIsAskedOfTheRoot$' ./internal/delegate/subagent
+=== RUN   TestACPChildPermissionIsAskedOfTheRoot
+=== RUN   TestACPChildPermissionIsAskedOfTheRoot/ask-allowed
+2026/12/19 09:30:55 INFO connection closed cause="peer connection closed"
+=== RUN   TestACPChildPermissionIsAskedOfTheRoot/ask-denied
+2026/12/19 09:30:56 INFO connection closed cause="peer connection closed"
+=== RUN   TestACPChildPermissionIsAskedOfTheRoot/reject
+2026/12/19 09:30:57 INFO connection closed cause="peer connection closed"
+=== RUN   TestACPChildPermissionIsAskedOfTheRoot/once-not-widened
+2026/12/19 09:30:59 INFO connection closed cause="peer connection closed"
+=== RUN   TestACPChildPermissionIsAskedOfTheRoot/session-takes-always
+2026/12/19 09:31:00 INFO connection closed cause="peer connection closed"
+--- PASS: TestACPChildPermissionIsAskedOfTheRoot (6.98s)
+    --- PASS: TestACPChildPermissionIsAskedOfTheRoot/ask-allowed (1.37s)
+    --- PASS: TestACPChildPermissionIsAskedOfTheRoot/ask-denied (1.34s)
+    --- PASS: TestACPChildPermissionIsAskedOfTheRoot/reject (1.33s)
+    --- PASS: TestACPChildPermissionIsAskedOfTheRoot/once-not-widened (1.33s)
+    --- PASS: TestACPChildPermissionIsAskedOfTheRoot/session-takes-always (1.60s)
+=== RUN   TestACPChildPermissionIsAskedOfTheRoot
+=== RUN   TestACPChildPermissionIsAskedOfTheRoot/ask-allowed
+2026/12/19 09:31:02 INFO connection closed cause="peer connection closed"
+=== RUN   TestACPChildPermissionIsAskedOfTheRoot/ask-denied
+2026/12/19 09:31:03 INFO connection closed cause="peer connection closed"
+=== RUN   TestACPChildPermissionIsAskedOfTheRoot/reject
+2026/12/19 09:31:04 INFO connection closed cause="peer connection closed"
+=== RUN   TestACPChildPermissionIsAskedOfTheRoot/once-not-widened
+2026/12/19 09:31:05 INFO connection closed cause="peer connection closed"
+=== RUN   TestACPChildPermissionIsAskedOfTheRoot/session-takes-always
+2026/12/19 09:31:07 INFO connection closed cause="peer connection closed"
+--- PASS: TestACPChildPermissionIsAskedOfTheRoot (6.85s)
+    --- PASS: TestACPChildPermissionIsAskedOfTheRoot/ask-allowed (1.34s)
+    --- PASS: TestACPChildPermissionIsAskedOfTheRoot/ask-denied (1.33s)
+    --- PASS: TestACPChildPermissionIsAskedOfTheRoot/reject (1.33s)
+    --- PASS: TestACPChildPermissionIsAskedOfTheRoot/once-not-widened (1.33s)
+    --- PASS: TestACPChildPermissionIsAskedOfTheRoot/session-takes-always (1.53s)
+=== RUN   TestACPChildPermissionIsAskedOfTheRoot
+=== RUN   TestACPChildPermissionIsAskedOfTheRoot/ask-allowed
+2026/12/19 09:31:09 INFO connection closed cause="peer connection closed"
+=== RUN   TestACPChildPermissionIsAskedOfTheRoot/ask-denied
+2026/12/19 09:31:10 INFO connection closed cause="peer connection closed"
+=== RUN   TestACPChildPermissionIsAskedOfTheRoot/reject
+2026/12/19 09:31:11 INFO connection closed cause="peer connection closed"
+=== RUN   TestACPChildPermissionIsAskedOfTheRoot/once-not-widened
+2026/12/19 09:31:13 INFO connection closed cause="peer connection closed"
+=== RUN   TestACPChildPermissionIsAskedOfTheRoot/session-takes-always
+2026/12/19 09:31:14 INFO connection closed cause="peer connection closed"
+--- PASS: TestACPChildPermissionIsAskedOfTheRoot (6.90s)
+    --- PASS: TestACPChildPermissionIsAskedOfTheRoot/ask-allowed (1.56s)
+    --- PASS: TestACPChildPermissionIsAskedOfTheRoot/ask-denied (1.35s)
+    --- PASS: TestACPChildPermissionIsAskedOfTheRoot/reject (1.34s)
+    --- PASS: TestACPChildPermissionIsAskedOfTheRoot/once-not-widened (1.32s)
+    --- PASS: TestACPChildPermissionIsAskedOfTheRoot/session-takes-always (1.33s)
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent	22.327s
+exit: 0
+command: GOWORK=off go -C src/harness test -tags= -race -v -count=3 -timeout 60m -run '^TestKilledHostSettlesTheBackgroundWorkflowJob$' ./internal/delegate/workflow/tools
+=== RUN   TestKilledHostSettlesTheBackgroundWorkflowJob
+--- PASS: TestKilledHostSettlesTheBackgroundWorkflowJob (9.75s)
+=== RUN   TestKilledHostSettlesTheBackgroundWorkflowJob
+--- PASS: TestKilledHostSettlesTheBackgroundWorkflowJob (6.33s)
+=== RUN   TestKilledHostSettlesTheBackgroundWorkflowJob
+--- PASS: TestKilledHostSettlesTheBackgroundWorkflowJob (6.59s)
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/workflow/tools	24.179s
+exit: 0
+command: GOWORK=off go -C src/harness test -tags= -race -v -count=3 -timeout 60m -run '^TestTwoProcessesSetOneStore$' ./internal/human/secret/file
+=== RUN   TestTwoProcessesSetOneStore
+--- PASS: TestTwoProcessesSetOneStore (5.68s)
+=== RUN   TestTwoProcessesSetOneStore
+--- PASS: TestTwoProcessesSetOneStore (6.21s)
+=== RUN   TestTwoProcessesSetOneStore
+--- PASS: TestTwoProcessesSetOneStore (3.63s)
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/human/secret/file	16.582s
+exit: 0
+command: GOWORK=off go -C src/harness test -tags= -race -v -count=6 -timeout 60m -run '^TestLogOnlyChangesSurviveHolderKilledMidApply$' ./internal/session
+=== RUN   TestLogOnlyChangesSurviveHolderKilledMidApply
+--- PASS: TestLogOnlyChangesSurviveHolderKilledMidApply (3.72s)
+=== RUN   TestLogOnlyChangesSurviveHolderKilledMidApply
+--- PASS: TestLogOnlyChangesSurviveHolderKilledMidApply (3.53s)
+=== RUN   TestLogOnlyChangesSurviveHolderKilledMidApply
+--- PASS: TestLogOnlyChangesSurviveHolderKilledMidApply (4.21s)
+=== RUN   TestLogOnlyChangesSurviveHolderKilledMidApply
+--- PASS: TestLogOnlyChangesSurviveHolderKilledMidApply (3.13s)
+=== RUN   TestLogOnlyChangesSurviveHolderKilledMidApply
+--- PASS: TestLogOnlyChangesSurviveHolderKilledMidApply (3.20s)
+=== RUN   TestLogOnlyChangesSurviveHolderKilledMidApply
+--- PASS: TestLogOnlyChangesSurviveHolderKilledMidApply (3.72s)
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session	22.713s
+exit: 0
+command: GOWORK=off go -C src/harness test -tags= -race -v -count=6 -timeout 60m -run '^TestPreflightVersionFloorAndStartTimeout$' ./internal/testkit/browser
+=== RUN   TestPreflightVersionFloorAndStartTimeout
+--- PASS: TestPreflightVersionFloorAndStartTimeout (12.37s)
+=== RUN   TestPreflightVersionFloorAndStartTimeout
+--- PASS: TestPreflightVersionFloorAndStartTimeout (10.11s)
+=== RUN   TestPreflightVersionFloorAndStartTimeout
+--- PASS: TestPreflightVersionFloorAndStartTimeout (10.17s)
+=== RUN   TestPreflightVersionFloorAndStartTimeout
+--- PASS: TestPreflightVersionFloorAndStartTimeout (10.20s)
+=== RUN   TestPreflightVersionFloorAndStartTimeout
+--- PASS: TestPreflightVersionFloorAndStartTimeout (10.17s)
+=== RUN   TestPreflightVersionFloorAndStartTimeout
+--- PASS: TestPreflightVersionFloorAndStartTimeout (10.51s)
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/browser	64.879s
+exit: 0
+command: GOWORK=off go -C src/harness test -tags= -race -v -count=3 -timeout 60m -run '^TestStubTreeAndHomeGoAfterAFailedRun$' ./internal/testkit/web
+=== RUN   TestStubTreeAndHomeGoAfterAFailedRun
+=== RUN   TestStubTreeAndHomeGoAfterAFailedRun/startup_timeout
+=== RUN   TestStubTreeAndHomeGoAfterAFailedRun/startup_timeout/run
+    web.go:340: web: the run's evidence is in C:\Users\XIAODO~1.RED\AppData\Local\Temp\TestStubTreeAndHomeGoAfterAFailedRunstartup_timeoutrun2945541350\002
+=== RUN   TestStubTreeAndHomeGoAfterAFailedRun/tripwire_failure
+=== RUN   TestStubTreeAndHomeGoAfterAFailedRun/tripwire_failure/run
+    web.go:340: web: the run's evidence is in C:\Users\XIAODO~1.RED\AppData\Local\Temp\TestStubTreeAndHomeGoAfterAFailedRuntripwire_failurerun2930454995\003
+--- PASS: TestStubTreeAndHomeGoAfterAFailedRun (18.28s)
+    --- PASS: TestStubTreeAndHomeGoAfterAFailedRun/startup_timeout (17.76s)
+        --- PASS: TestStubTreeAndHomeGoAfterAFailedRun/startup_timeout/run (17.75s)
+    --- PASS: TestStubTreeAndHomeGoAfterAFailedRun/tripwire_failure (0.52s)
+        --- PASS: TestStubTreeAndHomeGoAfterAFailedRun/tripwire_failure/run (0.52s)
+=== RUN   TestStubTreeAndHomeGoAfterAFailedRun
+=== RUN   TestStubTreeAndHomeGoAfterAFailedRun/startup_timeout
+=== RUN   TestStubTreeAndHomeGoAfterAFailedRun/startup_timeout/run
+    web.go:340: web: the run's evidence is in C:\Users\XIAODO~1.RED\AppData\Local\Temp\TestStubTreeAndHomeGoAfterAFailedRunstartup_timeoutrun2351765722\002
+=== RUN   TestStubTreeAndHomeGoAfterAFailedRun/tripwire_failure
+=== RUN   TestStubTreeAndHomeGoAfterAFailedRun/tripwire_failure/run
+    web.go:340: web: the run's evidence is in C:\Users\XIAODO~1.RED\AppData\Local\Temp\TestStubTreeAndHomeGoAfterAFailedRuntripwire_failurerun2223233038\003
+--- PASS: TestStubTreeAndHomeGoAfterAFailedRun (3.44s)
+    --- PASS: TestStubTreeAndHomeGoAfterAFailedRun/startup_timeout (3.15s)
+        --- PASS: TestStubTreeAndHomeGoAfterAFailedRun/startup_timeout/run (3.15s)
+    --- PASS: TestStubTreeAndHomeGoAfterAFailedRun/tripwire_failure (0.28s)
+        --- PASS: TestStubTreeAndHomeGoAfterAFailedRun/tripwire_failure/run (0.28s)
+=== RUN   TestStubTreeAndHomeGoAfterAFailedRun
+=== RUN   TestStubTreeAndHomeGoAfterAFailedRun/startup_timeout
+=== RUN   TestStubTreeAndHomeGoAfterAFailedRun/startup_timeout/run
+    web.go:340: web: the run's evidence is in C:\Users\XIAODO~1.RED\AppData\Local\Temp\TestStubTreeAndHomeGoAfterAFailedRunstartup_timeoutrun4117443142\002
+=== RUN   TestStubTreeAndHomeGoAfterAFailedRun/tripwire_failure
+=== RUN   TestStubTreeAndHomeGoAfterAFailedRun/tripwire_failure/run
+    web.go:340: web: the run's evidence is in C:\Users\XIAODO~1.RED\AppData\Local\Temp\TestStubTreeAndHomeGoAfterAFailedRuntripwire_failurerun27928011\003
+--- PASS: TestStubTreeAndHomeGoAfterAFailedRun (3.56s)
+    --- PASS: TestStubTreeAndHomeGoAfterAFailedRun/startup_timeout (3.21s)
+        --- PASS: TestStubTreeAndHomeGoAfterAFailedRun/startup_timeout/run (3.21s)
+    --- PASS: TestStubTreeAndHomeGoAfterAFailedRun/tripwire_failure (0.35s)
+        --- PASS: TestStubTreeAndHomeGoAfterAFailedRun/tripwire_failure/run (0.35s)
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/web	26.630s
+exit: 0

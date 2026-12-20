@@ -225,6 +225,31 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   authenticated `gh`, a full-history clone, and cgo (`gcc`) for the `-race` loader build. Run it with
   `-count=1 -timeout 60m`. Each scenario passes only when its trace names every feature step in order,
   each `-> done.`.
+- `senders_uploads_importer_and_updater_dispatch_only_test_signing_workflow_on_main.feature` and its
+  `_test.go` (Stage 3.10; P-39, P-61, P-139, P-148) read git and `gh` only (`service:repo-files`): no
+  lab, no build and no go command. Setup checks that `git` and `gh` are on `PATH` and that
+  `gh auth status` passes, unshallows a shallow clone (`git fetch --unshallow origin`), and fetches
+  `origin/main`. It finds the stage PR by branch with `gh pr list --state all` (PR #760 when written)
+  and fetches its head H (`refs/pull/<n>/head`), which must equal the PR's `headRefOid`. The PR
+  description is read as P-87 (3) reads it: the body from `gh pr view`, each `Evidence comment <id>:`
+  line replaced by that comment, read with `gh api` and checked to belong to the PR. The five scenarios:
+  - the workflow on H is dispatch-only (`workflow_dispatch` with the `testsign`/`updater2-windows`
+    choice), `contents: read`, and holds no `secrets.` and no `environment:`;
+  - its diff from Stage 3.6's `a66f5f94` is only the trigger, the testsign job's `if:`, its checkout
+    ref and header comment, and the stage's diff from `origin/main` lists only the files P-100 (2),
+    P-106 (3), P-108 (7) and P-126 admit, nothing else under `.github/`;
+  - the lanes' commit E holds Stage 3.12's and Stage 3.9's squash commits and `805a750a`, is the one
+    P-108 (5c) selects, and the PR's *Main repairs (P-100)*, *Gate failures outside the diff (P-108)*,
+    *Diagnostic baseline* blocks and the six `9364d1e` files superseded by P-61 match git;
+  - the lane tries on E over two spans (P-139): every refusal and outer `lanerun-` log is one entry,
+    attempts are numbered per lane, and T1/T bound the spans;
+  - the lanes end on E `0228ed97` under P-148 at Windows attempt 2: the record commit K, its four lane
+    files, the Windows record's P-148 (2) fragments, and only workflow edits after K.
+  The suite needs an authenticated `gh`, network access to `origin`, and a full-history clone. Run it
+  with `go test -v -count=1 -tags e2e -run '^TestE2E_..._dispatch_only_test_signing_workflow_on_main$' ./...`
+  from `src/harness`; the `TestDts*` unit tests in the same file pin the log, bound, section and
+  lane-file readers without `gh`. Each scenario passes only when its trace names every feature step in
+  order, each `-> done.`.
 - `senders_uploads_importer_and_updater_preview_coverage_repair_on_main.feature` and its `_test.go`
   (Stage 3.17, P-112 (3)) find the stage PR by branch with `gh pr list` and fetch its head
   (`refs/pull/<n>/head`). The first scenario runs the preview package's coverage and `-count=3`
@@ -304,6 +329,32 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   `needs-reconfirmation` with nothing further sent. The seeded note type is ignorable, so dsh, which
   does not declare it, reads it. The feedback and panel scenarios
   run the package tests that hold their proofs, `go test -run` taken from the test cache.
+- `senders_uploads_importer_and_updater_consented_session_upload_and_feedback_upload.feature` and its
+  `_test.go` (Stage 3.2's acceptance suite) hold the stage's eight acceptance scenarios. The upload and
+  restart scenarios reuse `consented_upload_test.go`'s loopback `uploadsink`, launcher and `dshbin`
+  legs. The feedback scenario drives `human/feedback` in process. No feedback request goes on the
+  wire and the sink has no feedback route. "Submitted" means `feedback.Service.Report` builds the
+  in-memory `Report` value, and the "feedback request carries ..." steps check that value and its
+  JSON encoding. The only egress is the session upload. Before Authorise, the sink must have received
+  0 requests. After `AttachUpload` authorises the preview, the upload must end `completed`, and the
+  digest of the OTLP records the sink received must equal the preview digest. The panel scenario
+  renders `ui/sessionpanel` and compares the result byte for byte with
+  `internal/ui/sessionpanel/testdata/upload_panel.golden`. The four integration and lane scenarios
+  find PR #N by its squash commit on `origin/main` and read its description with `gh pr view`. They
+  fetch `refs/pull/N/head` and check every clause against git. They also run `go test` and `go list`
+  in temporary worktrees, which they remove. When the P-66 (3) row is selected, its five-package
+  `go test -count=1` run starts with the suite, so it overlaps the behaviour scenarios. Under
+  P-146 (1) that run skips only `TestReleaseResumeDoesNotRestoreAnAttachedPlugin`, which is Stage
+  5.6's test and is repaired by Stage 15.1; all five packages must still print `ok`. The P-143
+  coverage checks (B, X(H'), F(p), output lines and the clean chain after H' up to H0) run for WSL.
+  They also run for Windows whenever a forge-engineer lanes-end fix changes a `.go` file. P-145's
+  crew-fix suffix (`e10331c0`, `a4bad422`, `8a5b7394`) is read from `_crew_test.go`. It reads PR #N's
+  one `Crew fixes index (P-145)` comment and the comments that index names. It rebuilds each output
+  part to its sha256sum and count. It checks every listed commit, finding pairing, selection and
+  verdict against git and those outputs. It also reruns the `go list` selections and the coverage
+  command in a fresh worktree of the squash commit. With `CSU_CREW_FIXES_OUT=<dir>`, the suite also
+  writes the comment bodies to publish there; the steps never read those files. These scenarios need
+  `gh` authentication and network access.
 
 Each later stage adds its `<feature>.feature` and `<feature>_test.go` pair here. No other file declares a
 `TestMain`. The scenarios a suite exercises against real external programs are the indexed `DH-E-*`
