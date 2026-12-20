@@ -110,6 +110,17 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   for them. Run them with `DSH_M5_VSR_LANE_PROOF=1`; until Stage 2.7 merges, they fail at its fetch
   step. Stage 2.4 stays open (P-72) until all six scenarios pass in that run. Each scenario
   passes only when its trace names every feature step in order, each `-> done.`.
+- `later_framework_pieces_and_small_tools_vendor_search_range_image_and_typescript_client_lane_proof.feature`
+  and its `_test.go` (Stage 2.7, P-72 under P-128 option A) read Stage 2.7's merged PR: they fetch
+  `origin/main` and the PR head (`refs/pull/<n>/head`), read the PR description with `gh pr view`, and
+  take E from the PR head's passing `gatetest-` log. On E, in a temporary worktree, they run
+  `tools/harness-trace` and the Stage 2.4 packages' tests and compare `tsgen`'s output with
+  `src/harness/clients/typescript/`. E is checked out at a path fixed by its hash, claimed with an atomic
+  `mkdir` (a run that finds it taken uses a fresh directory), so Go's build cache stays warm; the suite then
+  fits Go's default 10-minute test timeout. They check the commits after E
+  (P-57, P-71 (5), P-128 (1), (A5)), the PR's file list against P-72, attempt 1 on G kept byte for byte
+  from `21e6a78b`, the *Lanes end (P-128)* block and the one pointer commit's rows 49.12 to 49.14. Each
+  scenario passes only when its trace names every feature step in order, each `-> done.`.
 - `senders_uploads_importer_and_updater_session_log_contribution_to_the_vendor.feature` and its `_test.go`
   (Stage 3.3, `session.logupload`) mount the real component on a cordis root over a `testkit/temphome`
   SQLite store (`service:sqlite-embedded`), a sharing gate whose session-log-contribution kind names the
@@ -169,6 +180,17 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   read the same way, row by row with its exit codes and the other packages' outputs. A run with
   `DSH_M5_PCR_RECORD=1 -timeout 240m` writes those records. Each scenario passes only when its trace
   names every feature step in order, each `-> done.`.
+- `cloud_platform_model_credentials_default_build_cloud_module_check_on_main.feature` and its
+  `_test.go` (Stage 4.3, P-127) find the stage PR by branch with `gh pr list` and fetch its head. The
+  first scenario checks the branch's name-status diff from its merge base with `origin/main` (each
+  first-parent merge a clean Forge merge of `main`, P-57) and the two modcheck blobs of `a88ed931`.
+  The second runs `TestDefaultBuildHasNoCloudModule` and `TestDefaultBuildFilterUsesTheRegistry`
+  without `-update` in a fresh `git worktree` on the Windows host and a shallow ext4 checkout in WSL
+  (`Ubuntu-24.04`, or `DSH_E2E_DBC_WSL_DISTRO`, with `/usr/local/go/bin`), and checks the golden's blob,
+  its one line and that each checkout stays clean. The third reads the PR's *Default-build cloud check
+  (P-127)* block: L, Forge's gates and test-log section on L, every commit of `L..HEAD` checked from git
+  as a clean Forge merge and its own matching row in the block, H and no trigger commit (P-93 (3)). Each
+  scenario passes only when its trace names every feature step in order, each `-> done.`.
 - `senders_uploads_importer_and_updater_fleet_coverage_repair_on_main.feature` and its `_test.go`
   (Stage 3.19, P-119 (3), P-120), with its `_blocks`, `_record`, `_exec`, `_wsl` and `_unit` step
   files, find the stage PR by branch and fetch its head H. They read the PR description with
