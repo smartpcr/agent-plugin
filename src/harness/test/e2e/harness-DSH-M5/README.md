@@ -121,6 +121,18 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   (P-57, P-71 (5), P-128 (1), (A5)), the PR's file list against P-72, attempt 1 on G kept byte for byte
   from `21e6a78b`, the *Lanes end (P-128)* block and the one pointer commit's rows 49.12 to 49.14. Each
   scenario passes only when its trace names every feature step in order, each `-> done.`.
+- `later_framework_pieces_and_small_tools_harness_pin_of_the_m5_cordis_release.feature` and its `_test.go`
+  (Stage 2.6, DH-S-49) run `modcheck`, `go list -m`, `go build`, `go mod tidy -diff` and `go doc` on this
+  checkout, which must hold the stage's squash commit. Then they fetch `origin/main`, its tags and the
+  merged PR's head (`refs/pull/<n>/head`), read the PR description and the evidence comments it points to
+  with `gh` (signed in), class the PR's first-parent commits by its *Commits* block and check them against
+  P-57, P-81 (4), P-88 (1), (3a) and P-107. Scenarios 3 and 4 read the merged history as P-138 reads it:
+  squash `e8757d14` from head `34927881`, the review fix `628d632e` admitted, no (c'), and (b')'s Forge
+  result read as the *Main repairs (P-88)* block records it (Forge's logs are not read). Scenario 4 checks
+  the PR head out in a temporary worktree, runs its `harness-gate lanediag --check`, and checks Windows
+  attempt 1's committed files and record facts against P-138 (1). Give the suite `-timeout 30m` (a cold
+  `go build ./...`). Each scenario passes only when its trace names every feature step in order, each
+  `-> done.`.
 - `senders_uploads_importer_and_updater_session_log_contribution_to_the_vendor.feature` and its `_test.go`
   (Stage 3.3, `session.logupload`) mount the real component on a cordis root over a `testkit/temphome`
   SQLite store (`service:sqlite-embedded`), a sharing gate whose session-log-contribution kind names the
