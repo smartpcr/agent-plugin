@@ -1005,10 +1005,12 @@ func csuStartPackages(t *testing.T) {
 	csuPkgs.once.Do(func() {
 		csuPkgs.done = make(chan struct{})
 		env := append(os.Environ(), "GOWORK=off")
+		done := csuPkgs.done
 		go func() {
-			defer close(csuPkgs.done)
+			defer close(done)
 			csuPkgs.err = csuRunPackages(t, env)
 		}()
+		t.Cleanup(func() { <-done })
 	})
 }
 
@@ -1650,8 +1652,10 @@ var csuListingBg chan struct{}
 
 func csuStartListing(t *testing.T) {
 	csuListingBg = make(chan struct{})
+	done := csuListingBg
+	t.Cleanup(func() { <-done })
 	go func() {
-		defer close(csuListingBg)
+		defer close(done)
 		csuOnce.Do(func() { csuRepoV, csuRepoErr = csuOpen() })
 		if csuRepoErr != nil {
 			return

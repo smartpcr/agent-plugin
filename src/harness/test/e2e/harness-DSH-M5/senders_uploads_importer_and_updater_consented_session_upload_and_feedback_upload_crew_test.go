@@ -243,10 +243,12 @@ func csuStartCrew(t *testing.T) {
 	csuCrewBg.once.Do(func() {
 		csuCrewBg.done = make(chan struct{})
 		out := os.Getenv("CSU_CREW_FIXES_OUT")
+		done := csuCrewBg.done
 		go func() {
-			defer close(csuCrewBg.done)
+			defer close(done)
 			csuCrewBg.c, csuCrewBg.err = csuCrewRun(t, out)
 		}()
+		t.Cleanup(func() { <-done })
 	})
 }
 
@@ -317,9 +319,23 @@ func csuCrewRun(t *testing.T, out string) (*csuCrew, error) {
 		return nil, fmt.Errorf("go env GOOS GOARCH: %s", env.out)
 	}
 	c.host = strings.Join(strings.Fields(env.out), " ")
+	c.cmds = csuCrewCmds(wt, c.pkgs, out)
+	if out != "" {
+		if err := csuWriteDoc(r, c, out); err != nil {
+			return nil, err
+		}
+	}
+	return c, nil
+}
+
+// csuCrewCmds runs, in wt, both go list selections of each package (and, with
+// out set, its go test -json) in parallel beside the coverage command, and
+// returns them by package, the coverage command last. It joins every
+// goroutine it starts before it returns.
+func csuCrewCmds(wt string, pkgs []string, out string) []csuCmd {
 	var wg sync.WaitGroup
-	byPkg := make([][]csuCmd, len(c.pkgs))
-	for i, p := range c.pkgs {
+	byPkg := make([][]csuCmd, len(pkgs))
+	for i, p := range pkgs {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -336,16 +352,11 @@ func csuCrewRun(t *testing.T, out string) (*csuCrew, error) {
 	cov := csuGo(wt, "test", "-tags=", "-count=1", "-cover", "./internal/session/upload", "./internal/ui/feedbackui")
 	cov.pkg, cov.kind = csuCover, "cover"
 	wg.Wait()
+	var cmds []csuCmd
 	for _, b := range byPkg {
-		c.cmds = append(c.cmds, b...)
+		cmds = append(cmds, b...)
 	}
-	c.cmds = append(c.cmds, cov)
-	if out != "" {
-		if err := csuWriteDoc(r, c, out); err != nil {
-			return nil, err
-		}
-	}
-	return c, nil
+	return append(cmds, cov)
 }
 
 func (c *csuCrew) cmd(pkg, kind string) (csuCmd, bool) {
