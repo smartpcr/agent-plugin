@@ -125,14 +125,21 @@ func (f *feed) drain() {
 				f.mu.Unlock()
 			}
 			err := f.send(it.method, it.params)
+			f.mu.Lock()
 			if isEvent {
-				f.mu.Lock()
 				if err == nil {
 					f.seen[e.Session] = true
 				}
 				close(f.sent)
 				f.sending, f.sent = "", nil
-				f.mu.Unlock()
+			}
+			closed := f.closed
+			f.mu.Unlock()
+			if closed {
+				// Unloaded while the write waited: its outcome (usually the
+				// plugin's life cancelled) is the teardown, not a delivery
+				// failure, and nothing is reported for a withdrawn plugin.
+				return
 			}
 			if errors.Is(err, errNotRunning) {
 				// Subscribed during the handshake: held until running pokes.
