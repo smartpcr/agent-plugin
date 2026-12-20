@@ -128,7 +128,7 @@ func TestModelTranslatesReasoning(t *testing.T) {
 				t.Errorf("(1) request %d settled %q, want ok", r.seq, r.result)
 			}
 		}
-		for _, miss := range xmisc1Dispatched(capture.since(t, m), system, reqs) {
+		for _, miss := range xmisc1Dispatched(capture.since(t, m), system, reqs, xmisc1SessionTexts(t, after, prompt)) {
 			t.Errorf("(1) %s", miss)
 		}
 		if xmiscMessages(before) != xmiscMessages(after) {
@@ -209,7 +209,7 @@ func TestModelTranslatesReasoning(t *testing.T) {
 		for _, miss := range xmisc1Coverage(second.text, later, saved, limit) {
 			t.Errorf("(4) %s", miss)
 		}
-		for _, miss := range xmisc1Dispatched(capture.since(t, m), system, later) {
+		for _, miss := range xmisc1Dispatched(capture.since(t, m), system, later, xmisc1SessionTexts(t, last, prompt)) {
 			t.Errorf("(4) %s", miss)
 		}
 		if xmiscMessages(idle) != xmiscMessages(last) {
@@ -375,20 +375,23 @@ func xmisc1Dispatches(qs []proxyRequest, system string) [][]string {
 }
 
 // xmisc1Dispatched is how the proxied requests qs fail to show reqs dispatched:
-// every model dispatch carrying system, the translation instruction, must
-// hold only the instruction and one request's text not matched before: its
-// messages are that one text in one user message (spaces at the ends aside)
-// and, at most, the instruction. Every request must have one dispatch.
-func xmisc1Dispatched(qs []proxyRequest, system string, reqs []xmiscRequest) []string {
+// every model dispatch whose body holds system, the translation instruction,
+// anywhere must carry it in exactly one instruction field, exactly, and hold
+// only it and one request's text not matched before: its messages are that
+// one text in one user message (spaces at the ends aside), and any other
+// system content is the client's own, holding none of session, the session's
+// texts (the prompt and the reasoning blocks). Every request must have one
+// dispatch.
+func xmisc1Dispatched(qs []proxyRequest, system string, reqs []xmiscRequest, session []string) []string {
 	var miss []string
 	matched := make([]bool, len(reqs))
 	for _, q := range qs {
 		if !slices.ContainsFunc(xmiscStrings(q.Body), func(s string) bool { return strings.Contains(s, system) }) {
 			continue
 		}
-		users, other := xmisc1UserTexts(q.Body, system)
+		users, other := xmisc1UserTexts(q.Body, system, session)
 		if len(users) != 1 || len(other) != 0 {
-			miss = append(miss, fmt.Sprintf("the proxy saw a model dispatch %s %s of the instruction holding user texts %q and other content %q, want one user text and nothing else", q.Method, q.URL, users, other))
+			miss = append(miss, fmt.Sprintf("the proxy saw a model dispatch %s %s of the instruction holding user texts %q and other content %q, want the instruction once, one user text and nothing else", q.Method, q.URL, users, other))
 			continue
 		}
 		i := -1
@@ -412,13 +415,18 @@ func xmisc1Dispatched(qs []proxyRequest, system string, reqs []xmiscRequest) []s
 	return miss
 }
 
-// xmisc1UserTexts reads the messages of a model request body: users is the
-// text of each user message, trimmed (a message's content as one string, or
-// each of its text blocks), and other is everything else they hold: a user
-// block that is not text, and any message that is neither a user message nor
-// a system one carrying system, the instruction.
-func xmisc1UserTexts(body, system string) (users, other []string) {
+// xmisc1UserTexts reads a model request body's instruction fields and
+// messages: users is the text of each user message, trimmed (a message's
+// content as one string, or each of its text blocks), and other is everything
+// else wrong with it. The instruction fields are the top-level system (a
+// string or text blocks) and the system and developer messages; exactly one
+// of their texts must be system, the instruction, (spaces at the ends aside),
+// and every other one is the client's own: it must not hold the instruction
+// or any of session's texts or paragraphs. A block that is not text, and any
+// message that is neither a user nor an instruction one, is other too.
+func xmisc1UserTexts(body, system string, session []string) (users, other []string) {
 	var v struct {
+		System   json.RawMessage `json:"system"`
 		Messages []struct {
 			Role    string          `json:"role"`
 			Content json.RawMessage `json:"content"`
@@ -427,36 +435,123 @@ func xmisc1UserTexts(body, system string) (users, other []string) {
 	if json.Unmarshal([]byte(body), &v) != nil {
 		return nil, []string{"a body that is not JSON"}
 	}
+	instruction, found := strings.TrimSpace(system), 0
+	field := func(where, text string) {
+		t := strings.TrimSpace(text)
+		switch held, ok := xmisc1Holds(t, session); {
+		case t == instruction:
+			found++
+		case strings.Contains(t, instruction):
+			other = append(other, where+" holding the instruction and more: "+strconv.Quote(t))
+		case ok:
+			other = append(other, where+" holding the session's text "+strconv.Quote(held))
+		}
+	}
+	read := func(where string, raw json.RawMessage, text func(string, string)) {
+		texts, kinds, ok := xmisc1Content(raw)
+		if !ok {
+			other = append(other, where+" "+string(raw))
+			return
+		}
+		for _, x := range texts {
+			text(where, x)
+		}
+		for _, k := range kinds {
+			other = append(other, where+" "+k+" block")
+		}
+	}
+	read("a system", v.System, field)
 	for _, m := range v.Messages {
-		var one string
-		isText := json.Unmarshal(m.Content, &one) == nil
-		switch {
-		case (m.Role == "system" || m.Role == "developer") && isText && strings.Contains(one, system):
-			continue
-		case m.Role != "user":
+		switch m.Role {
+		case "system", "developer":
+			read("a "+m.Role+" message", m.Content, field)
+		case "user":
+			read("a user message", m.Content, func(_, x string) { users = append(users, strings.TrimSpace(x)) })
+		default:
 			other = append(other, m.Role+" message "+string(m.Content))
-			continue
-		case isText:
-			users = append(users, strings.TrimSpace(one))
-			continue
 		}
-		var blocks []struct {
-			Type string `json:"type"`
-			Text string `json:"text"`
+	}
+	if found != 1 {
+		other = append(other, fmt.Sprintf("the instruction in %d instruction fields, want one", found))
+	}
+	return users, other
+}
+
+// xmisc1Content reads a message content or a top-level system: absent, one
+// string, or blocks. texts is each string or text block's text, kinds the
+// type of each other block; ok is false for anything else.
+func xmisc1Content(raw json.RawMessage) (texts, kinds []string, ok bool) {
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil, nil, true
+	}
+	var one string
+	if json.Unmarshal(raw, &one) == nil {
+		return []string{one}, nil, true
+	}
+	var blocks []struct {
+		Type string `json:"type"`
+		Text string `json:"text"`
+	}
+	if json.Unmarshal(raw, &blocks) != nil {
+		return nil, nil, false
+	}
+	for _, b := range blocks {
+		if b.Type == "text" {
+			texts = append(texts, b.Text)
+		} else {
+			kinds = append(kinds, b.Type)
 		}
-		if json.Unmarshal(m.Content, &blocks) != nil {
-			other = append(other, "user content "+string(m.Content))
-			continue
+	}
+	return texts, kinds, true
+}
+
+// xmisc1SessionTexts is the session's texts a translation dispatch must not
+// carry beyond its one request text: the prompt and the text of every text and
+// reasoning block of every assistant/message in evs.
+func xmisc1SessionTexts(t *testing.T, evs []protocol.Event, prompt string) []string {
+	t.Helper()
+	out := []string{prompt}
+	for _, ev := range ofType(evs, "assistant/message") {
+		var m struct {
+			Message struct {
+				Blocks []struct {
+					Text *struct {
+						Text string `json:"text"`
+					} `json:"text"`
+					Reasoning *struct {
+						Text string `json:"text"`
+					} `json:"reasoning"`
+				} `json:"blocks"`
+			} `json:"message"`
 		}
-		for _, b := range blocks {
-			if b.Type == "text" {
-				users = append(users, strings.TrimSpace(b.Text))
-			} else {
-				other = append(other, "a user "+b.Type+" block")
+		decode(t, ev, &m)
+		for _, b := range m.Message.Blocks {
+			if b.Text != nil {
+				out = append(out, b.Text.Text)
+			}
+			if b.Reasoning != nil {
+				out = append(out, b.Reasoning.Text)
 			}
 		}
 	}
-	return users, other
+	return out
+}
+
+// xmisc1Holds is the first of session's texts, or of their paragraphs, that
+// text holds.
+func xmisc1Holds(text string, session []string) (string, bool) {
+	for _, s := range session {
+		parts := []string{strings.TrimSpace(s)}
+		for _, p := range translate.Paragraphs(s) {
+			parts = append(parts, strings.TrimSpace(p.Text))
+		}
+		for _, part := range parts {
+			if part != "" && strings.Contains(text, part) {
+				return part, true
+			}
+		}
+	}
+	return "", false
 }
 
 // xmiscStrings is every JSON string in body, decoded, at any depth; a body
@@ -816,17 +911,26 @@ func TestXmisc1DrawnFollowsSavedParagraphs(t *testing.T) {
 // Each request needs exactly one model dispatch carrying the instruction
 // whose only content besides it is its text, exactly; one dispatch cannot
 // stand for two requests, nor a longer paragraph's dispatch for a shorter one
-// inside it, nor a dispatch holding other messages or blocks too.
+// inside it, nor a dispatch holding other messages or blocks too, nor one
+// whose system content holds session text or the instruction other than once,
+// exactly, in an instruction field.
 func TestXmisc1DispatchedIsOneToOne(t *testing.T) {
 	const sys = "Translate the text.\nTarget language: zh."
+	at := func(body string) proxyRequest {
+		return proxyRequest{Method: "POST", URL: "https://api.example/v1/messages", Body: body}
+	}
 	body := func(text string) proxyRequest {
-		return proxyRequest{Method: "POST", URL: "https://api.example/v1/messages",
-			Body: `{"system":[{"type":"text","text":"preamble ` + "Translate the text.\\nTarget language: zh." + `"}],"messages":[{"role":"user","content":[{"type":"text","text":"` + text + `"}]}]}`}
+		return at(`{"system":[{"type":"text","text":"You are a client."},{"type":"text","text":"Translate the text.\nTarget language: zh.\n"}],"messages":[{"role":"user","content":[{"type":"text","text":"` + text + `"}]}]}`)
 	}
 	reqs := []xmiscRequest{{Text: "Short.", System: sys}, {Text: "Longer. Short.", System: sys}}
-	chat := proxyRequest{Method: "POST", URL: "https://api.example/v1/messages", Body: `{"messages":[{"role":"user","content":"Short."}]}`}
-	if miss := xmisc1Dispatched([]proxyRequest{chat, body("Longer. Short."), body("Short.")}, sys, reqs); len(miss) != 0 {
+	session := []string{"Explain it.", "Earlier session text.\n\nLonger. Short."}
+	chat := at(`{"system":"You are a client.","messages":[{"role":"user","content":"Short."}]}`)
+	if miss := xmisc1Dispatched([]proxyRequest{chat, body("Longer. Short."), body("Short.")}, sys, reqs, session); len(miss) != 0 {
 		t.Fatalf("one dispatch each: %v", miss)
+	}
+	messages := at(`{"messages":[{"role":"developer","content":"Translate the text.\nTarget language: zh."},{"role":"user","content":"Short."}]}`)
+	if miss := xmisc1Dispatched([]proxyRequest{body("Longer. Short."), messages}, sys, reqs, session); len(miss) != 0 {
+		t.Fatalf("the instruction in a developer message: %v", miss)
 	}
 	for name, qs := range map[string][]proxyRequest{
 		"one dispatch for two requests": {body("Longer. Short.")},
@@ -839,15 +943,48 @@ func TestXmisc1DispatchedIsOneToOne(t *testing.T) {
 			Body: `{"system":"Translate the text.\nTarget language: zh.","messages":[{"role":"user","content":[{"type":"text","text":"Short."},{"type":"text","text":"Earlier session text."}]}]}`}},
 		"an assistant message": {body("Longer. Short."), {Method: "POST", URL: "https://api.example/v1/messages",
 			Body: `{"system":"Translate the text.\nTarget language: zh.","messages":[{"role":"assistant","content":"Earlier reply."},{"role":"user","content":"Short."}]}`}},
+		"an extra system block holding session text": {body("Longer. Short."),
+			at(`{"system":[{"type":"text","text":"Translate the text.\nTarget language: zh."},{"type":"text","text":"Earlier session text."}],"messages":[{"role":"user","content":"Short."}]}`)},
+		"an extra system message holding a session paragraph": {body("Longer. Short."),
+			at(`{"system":"Translate the text.\nTarget language: zh.","messages":[{"role":"system","content":"Context: Earlier session text."},{"role":"user","content":"Short."}]}`)},
+		"a system block holding the prompt": {body("Longer. Short."),
+			at(`{"system":[{"type":"text","text":"Translate the text.\nTarget language: zh."},{"type":"text","text":"The user asked: Explain it."}],"messages":[{"role":"user","content":"Short."}]}`)},
+		"a non-text system block": {body("Longer. Short."),
+			at(`{"system":[{"type":"text","text":"Translate the text.\nTarget language: zh."},{"type":"document","text":""}],"messages":[{"role":"user","content":"Short."}]}`)},
+		"the instruction inside a longer system text": {body("Longer. Short."),
+			at(`{"system":"Earlier session text. Translate the text.\nTarget language: zh.","messages":[{"role":"user","content":"Short."}]}`)},
+		"the instruction twice": {body("Longer. Short."),
+			at(`{"system":"Translate the text.\nTarget language: zh.","messages":[{"role":"system","content":"Translate the text.\nTarget language: zh."},{"role":"user","content":"Short."}]}`)},
+		"the instruction only in the user text": {body("Longer. Short."),
+			at(`{"messages":[{"role":"user","content":"Translate the text.\nTarget language: zh."}]}`)},
 	} {
-		if miss := xmisc1Dispatched(qs, sys, reqs); len(miss) == 0 {
+		if miss := xmisc1Dispatched(qs, sys, reqs, session); len(miss) == 0 {
 			t.Errorf("%s: no gap named", name)
 		}
 	}
-	if miss := xmisc1Dispatched([]proxyRequest{body("Short.")}, sys, nil); len(miss) != 1 {
+	if miss := xmisc1Dispatched([]proxyRequest{body("Short.")}, sys, nil, session); len(miss) != 1 {
 		t.Errorf("a dispatch with no request: %v", miss)
 	}
 	if n := len(xmisc1Dispatches([]proxyRequest{chat, body("Short.")}, sys)); n != 1 {
 		t.Errorf("dispatches of the instruction = %d, want 1", n)
+	}
+}
+
+// The session texts a dispatch must not carry are the prompt and every
+// assistant text and reasoning block, of every turn.
+func TestXmisc1SessionTextsHoldEveryTurn(t *testing.T) {
+	evs := []protocol.Event{
+		{Seq: 3, Type: "assistant/message", Data: []byte(`{"message":{"blocks":[{"kind":"reasoning","reasoning":{"text":"First thought."}},{"kind":"text","text":{"text":"First answer."}}]}}`)},
+		{Seq: 4, Type: "user/message", Data: []byte(`{"text":"Not an assistant."}`)},
+		{Seq: 7, Type: "assistant/message", Data: []byte(`{"message":{"blocks":[{"kind":"tool_use","tool_use":{"id":"a","name":"b","args":{}}},{"kind":"text","text":{"text":"Second answer."}}]}}`)},
+	}
+	got := xmisc1SessionTexts(t, evs, "Explain it.")
+	if want := []string{"Explain it.", "First thought.", "First answer.", "Second answer."}; !slices.Equal(got, want) {
+		t.Fatalf("session texts = %q, want %q", got, want)
+	}
+	q := proxyRequest{Method: "POST", URL: "https://api.example/v1/messages",
+		Body: `{"system":[{"type":"text","text":"Translate the text."},{"type":"text","text":"Earlier: Second answer."}],"messages":[{"role":"user","content":"Short."}]}`}
+	if miss := xmisc1Dispatched([]proxyRequest{q}, "Translate the text.", []xmiscRequest{{Text: "Short."}}, got); len(miss) == 0 {
+		t.Error("a system block holding an earlier turn's answer: no gap named")
 	}
 }
