@@ -449,7 +449,7 @@ func (s *Service) Page(ctx context.Context, env ui.Req, sid session.ID) (Page, e
 		return Page{}, err
 	}
 	slices.Reverse(rows)
-	data := pageData{Session: string(sid), Nodes: s.nodes(env, rows), Cursor: cursorData{After: int64(at.Next) - 1}}
+	data := pageData{Session: string(sid), Nodes: s.nodes(ctx, env, rows), Cursor: cursorData{After: int64(at.Next) - 1}}
 	if more {
 		data.Earlier.E = &earlierData{Session: string(sid), Before: int64(rows[0].Seq)}
 	}
@@ -574,7 +574,7 @@ func (s *Service) History(ctx context.Context, env ui.Req, sid session.ID, w Win
 	if err != nil {
 		return ui.SafeHTML{}, err
 	}
-	data := historyData{Session: string(sid), Nodes: s.nodes(env, rows), More: more}
+	data := historyData{Session: string(sid), Nodes: s.nodes(ctx, env, rows), More: more}
 	if w.Mode == Before {
 		data.Replace, data.Earlier.OOB = true, true
 		if more {
@@ -631,7 +631,7 @@ func (s *Service) fragment(ctx context.Context, env ui.Req, sid string, ev event
 	broken := func(err error) []ui.SafeHTML {
 		s.warn(fmt.Errorf("transcript: seq %d of %s not drawn: %w", n, sid, err))
 		r := Row{Session: sid, NodeKey: failedKey(n), Kind: failedKind, Seq: n, Last: n, Body: failedState(ev, err)}
-		return []ui.SafeHTML{must(appendView.HTML(env, s.node(env, r, false, nil)))}
+		return []ui.SafeHTML{must(appendView.HTML(env, s.node(ctx, env, r, false, nil)))}
 	}
 	q, err := s.query()
 	if err != nil {
@@ -675,9 +675,9 @@ func (s *Service) fragment(ctx context.Context, env ui.Req, sid string, ev event
 		}
 		r.Last = min(r.Last, n)
 		if r.Seq == n {
-			out = append(out, must(appendView.HTML(env, s.node(env, r, false, foot))))
+			out = append(out, must(appendView.HTML(env, s.node(ctx, env, r, false, foot))))
 		} else {
-			out = append(out, must(nodeView.HTML(env, s.node(env, r, true, foot))))
+			out = append(out, must(nodeView.HTML(env, s.node(ctx, env, r, true, foot))))
 		}
 	}
 	return out

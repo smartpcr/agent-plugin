@@ -402,6 +402,35 @@ func must2[A, B any](a A, b B, err error) (A, B) {
 	return a, b
 }
 
+// LookupBlock is Lookup for a whole block: each paragraph wholly saved, by
+// index, and none that is unsaved, code or redacted; it sends nothing.
+//
+//dsh:test DH-T-XMISC-2
+func TestLookupBlockIsEachSavedParagraph(t *testing.T) {
+	s, h, f, seq := setup(t, "One.\n\n```go\nx := 1\n```\n\nTwo three four five six. Seven.")
+	sp := must(translate.ParseSpec("fake", "", "fr"))
+	if got := must(s.LookupBlock(bg, h, seq, 0, sp)); len(got) != 0 {
+		t.Fatalf("LookupBlock before any translation = %v", got)
+	}
+	must(s.Translate(bg, h, translate.Fragment{Seq: seq, Para: 2}, sp))
+	sends := f.sends.Load()
+	got := must(s.LookupBlock(bg, h, seq, 0, sp))
+	want, ok := must2(s.Lookup(bg, h, translate.Fragment{Seq: seq, Para: 2}, sp))
+	if len(got) != 1 || !ok || got[2] != want || want == "" {
+		t.Errorf("LookupBlock = %v, Lookup of paragraph 2 = %q, %v", got, want, ok)
+	}
+	if f.sends.Load() != sends {
+		t.Errorf("LookupBlock sent %d", f.sends.Load()-sends)
+	}
+	if _, err := s.LookupBlock(bg, h, seq, 1, sp); herr.Kind(err) != translate.CodeInvalid {
+		t.Errorf("LookupBlock of no block = %v", err)
+	}
+	r, h2, _, seq2 := setupBlock(t, vocab.ReasoningBlock("Signed.", "sig", true))
+	if _, err := r.LookupBlock(bg, h2, seq2, 0, sp); herr.Kind(err) != translate.CodeNotTranslatable {
+		t.Errorf("LookupBlock of a redacted block = %v", err)
+	}
+}
+
 // A request the host died before settling is settled interrupted by the next
 // holder; the fold has nothing pending and nothing saved for it.
 //

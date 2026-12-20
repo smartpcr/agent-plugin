@@ -134,12 +134,12 @@ func (r *region) active() bool {
 // body inside RegionReasoningBody; nothing while no component contributes to
 // the region, so the transcript is then drawn exactly as without it. The
 // blocks' text is read from the committed message only then; a message that
-// cannot be read is reported and the node is drawn as without the region.
-func (s *Service) reasoning(env ui.Req, r Row, st textState) ui.SafeHTML {
+// cannot be read is reported and the node is drawn as without the region. ctx
+// is the render's, passed to each contribution through RenderRegion.
+func (s *Service) reasoning(ctx context.Context, env ui.Req, r Row, st textState) ui.SafeHTML {
 	if len(st.Reasoning) == 0 || !s.region.active() {
 		return ui.SafeHTML{}
 	}
-	ctx := context.Background()
 	m, err := s.assistantMessage(ctx, session.ID(r.Session), r.Seq)
 	if err != nil {
 		s.warn(fmt.Errorf("transcript: the reasoning of %s: %w", r.NodeKey, err))

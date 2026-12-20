@@ -1,6 +1,7 @@
 package transcript
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"html/template"
@@ -112,7 +113,7 @@ type Drawn struct{ Body ui.SafeHTML }
 // Main is the view a route answers a drawn Page.Main or History with.
 func Main() ui.View[Drawn] { return mainView }
 
-func (s *Service) nodes(env ui.Req, rows []Row) []nodeData {
+func (s *Service) nodes(ctx context.Context, env ui.Req, rows []Row) []nodeData {
 	out := make([]nodeData, 0, len(rows))
 	feet := map[string]func(int64) (ui.SafeHTML, error){}
 	for _, r := range rows {
@@ -121,7 +122,7 @@ func (s *Service) nodes(env ui.Req, rows []Row) []nodeData {
 			foot = s.footer(env, r.Session)
 			feet[r.Session] = foot
 		}
-		out = append(out, s.node(env, r, false, foot))
+		out = append(out, s.node(ctx, env, r, false, foot))
 	}
 	return out
 }
@@ -153,8 +154,9 @@ func domID(k NodeKey) string {
 
 // node is r drawn by its definition, an assistant message followed by what
 // foot draws for it; a failed fold, a kind no longer registered or a View that
-// panics is the one "could not render" row.
-func (s *Service) node(env ui.Req, r Row, oob bool, foot func(int64) (ui.SafeHTML, error)) (n nodeData) {
+// panics is the one "could not render" row. ctx is the render's: what the
+// node reads to draw (its reasoning region) stops with it.
+func (s *Service) node(ctx context.Context, env ui.Req, r Row, oob bool, foot func(int64) (ui.SafeHTML, error)) (n nodeData) {
 	n = nodeData{ID: domID(r.NodeKey), Kind: r.Kind, Seq: int64(r.Seq), Turn: int64(r.Turn), OOB: oob}
 	if f, ok := isFailed(r.Body); ok {
 		n.Failed = f.Failed
@@ -184,7 +186,7 @@ func (s *Service) node(env ui.Req, r Row, oob bool, foot func(int64) (ui.SafeHTM
 	// A model message's remote images wait for a click (DH-D-UICONV-5): one
 	// slot each after the message, none of them an <img>.
 	if r.Kind == KindAssistant {
-		if rs := s.reasoning(env, r, decode[textState](r.Body)); !rs.IsZero() {
+		if rs := s.reasoning(ctx, env, r, decode[textState](r.Body)); !rs.IsZero() {
 			n.Shell = ui.Join(rs, n.Shell)
 		}
 		if addrs := render.RemoteImages(Text(r)); len(addrs) > 0 {

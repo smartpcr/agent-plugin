@@ -433,8 +433,18 @@ func (v *View) read(ctx context.Context, sid session.ID) (session.ReadSession, f
 }
 
 // Draw is the block for who, from saved results only: it sends nothing.
-// failed is the error of the change that preceded it, if any.
+// failed is the error of the change that preceded it, if any. It opens the
+// session once and reads the block's message and translations fold once
+// (LookupBlock), all under ctx, so a render whose client has gone stops.
 func (v *View) Draw(ctx context.Context, env ui.Req, who access.Principal, sid session.ID, seq event.Seq, block int, failed error) (Block, error) {
+	// Whether the block is translating is taken before anything saved is read:
+	// a translation that ended by then has its results and its failure in what
+	// is read next, so a block is never drawn idle between its last save and
+	// the end of its translation.
+	key := flight(sid, seq, block)
+	v.mu.Lock()
+	busy, kept := v.inflight[key] > 0, v.failed[key]
+	v.mu.Unlock()
 	rs, done, err := v.read(ctx, sid)
 	if err != nil {
 		return Block{}, errors.Join(ErrNoBlock, err)
@@ -474,6 +484,11 @@ func (v *View) Draw(ctx context.Context, env ui.Req, who access.Principal, sid s
 	if show != ShowOriginal {
 		show = ShowTranslation
 	}
+	// One read of the message and the fold serves every paragraph of the block.
+	texts, err := v.Service.LookupBlock(ctx, rs, seq, block, sp)
+	if err != nil {
+		return Block{}, err
+	}
 	b.Paras = make([]Para, len(ps))
 	saved, missing := 0, 0
 	for i, p := range ps {
@@ -481,10 +496,7 @@ func (v *View) Draw(ctx context.Context, env ui.Req, who access.Principal, sid s
 		if p.Skip {
 			continue
 		}
-		text, ok, err := v.Service.Lookup(ctx, rs, translate.Fragment{Seq: seq, Block: block, Para: i}, sp)
-		if err != nil {
-			return Block{}, err
-		}
+		text, ok := texts[i]
 		if !ok {
 			missing++
 			continue
@@ -499,15 +511,11 @@ func (v *View) Draw(ctx context.Context, env ui.Req, who access.Principal, sid s
 	} else {
 		b.Switch, b.Action = env.T(msg.TranslateViewTranslation), ShowTranslation
 	}
-	v.mu.Lock()
-	key := flight(sid, seq, block)
-	busy := v.inflight[key] > 0
 	// A detached translation's failure stands until the block's next change,
 	// unless everything it missed has been saved since.
-	if kept := v.failed[key]; failed == nil && missing > 0 {
+	if failed == nil && missing > 0 {
 		failed = kept
 	}
-	v.mu.Unlock()
 	switch {
 	case failed != nil && errors.Is(failed, session.ErrHeldElsewhere):
 		b.State, b.Status = StateUnwritable, env.T(msg.TranslateUnwritable)

@@ -115,12 +115,53 @@ func (s *Service) Lookup(ctx context.Context, rs session.ReadSession, f Fragment
 	if err != nil {
 		return "", false, err
 	}
+	return saved(ctx, rs, t, p, pieces, sp)
+}
+
+// LookupBlock is Lookup for every paragraph of the reasoning block at seq: the
+// saved translation by sp of each paragraph every piece of which has one, by
+// paragraph index. Code, math and tables are never there. It reads the
+// message and the translations fold once for the whole block, and sends
+// nothing.
+func (s *Service) LookupBlock(ctx context.Context, rs session.ReadSession, seq event.Seq, block int, sp Spec) (map[int]string, error) {
+	p, err := s.providers.Get(sp.Provider)
+	if err != nil {
+		return nil, err
+	}
+	ps, err := s.paragraphs(ctx, rs, seq, block)
+	if err != nil {
+		return nil, err
+	}
+	t, err := s.Fold(ctx, rs)
+	if err != nil {
+		return nil, err
+	}
+	out := map[int]string{}
+	for i, para := range ps {
+		if para.Skip {
+			continue
+		}
+		text, ok, err := saved(ctx, rs, t, p, Pieces(para.Text, s.cfg.MaxTextRunes), sp)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			out[i] = text
+		}
+	}
+	return out, nil
+}
+
+// saved is the saved translation of pieces by p and sp in t, ok false when any
+// piece has none.
+func saved(ctx context.Context, rs session.ReadSession, t Translations, p Provider, pieces []string, sp Spec) (string, bool, error) {
 	out := make([]string, len(pieces))
 	for i, piece := range pieces {
 		seq, ok := t.Done[Identity(piece, tag(sp.Source), tag(sp.Target), p.ID(), p.Recipe())]
 		if !ok {
 			return "", false, nil
 		}
+		var err error
 		if out[i], err = savedText(ctx, rs, seq); err != nil {
 			return "", false, err
 		}
@@ -144,33 +185,42 @@ func savedText(ctx context.Context, rs session.ReadSession, seq event.Seq) (stri
 	return p.Text, nil
 }
 
-// pieces reads f's paragraph from its committed assistant/message event and
-// splits it into the pieces one request each carries.
-func (s *Service) pieces(ctx context.Context, rs session.ReadSession, f Fragment) ([]string, error) {
-	if f.Seq >= rs.Durable() {
-		return nil, herr.Newf(CodeInvalid, "translate: seq %d is not a committed event", f.Seq)
+// paragraphs reads the reasoning block at seq from its committed
+// assistant/message event and splits it into paragraphs.
+func (s *Service) paragraphs(ctx context.Context, rs session.ReadSession, seq event.Seq, block int) ([]Paragraph, error) {
+	if seq >= rs.Durable() {
+		return nil, herr.Newf(CodeInvalid, "translate: seq %d is not a committed event", seq)
 	}
-	evs, err := rs.Read(ctx, f.Seq, 1)
+	evs, err := rs.Read(ctx, seq, 1)
 	if err != nil {
 		return nil, err
 	}
 	if len(evs) != 1 {
-		return nil, herr.Newf(CodeInvalid, "translate: no event at seq %d", f.Seq)
+		return nil, herr.Newf(CodeInvalid, "translate: no event at seq %d", seq)
 	}
 	m, err := event.AssistantMessage.As(evs[0])
 	if err != nil {
 		return nil, herr.Wrap(CodeInvalid, err, "translate: not an assistant message")
 	}
 	blocks := m.Message.Blocks()
-	if f.Block < 0 || f.Block >= len(blocks) || blocks[f.Block].Kind != vocab.KindReasoning || blocks[f.Block].Reasoning == nil {
-		return nil, herr.Newf(CodeInvalid, "translate: block %d of seq %d is not reasoning", f.Block, f.Seq)
+	if block < 0 || block >= len(blocks) || blocks[block].Kind != vocab.KindReasoning || blocks[block].Reasoning == nil {
+		return nil, herr.Newf(CodeInvalid, "translate: block %d of seq %d is not reasoning", block, seq)
 	}
 	// A redacted block's text is the provider's, not the reader's: it is never
 	// looked up or sent, whatever text it carries.
-	if blocks[f.Block].Reasoning.Redacted {
-		return nil, herr.Newf(CodeNotTranslatable, "translate: block %d of seq %d is redacted reasoning", f.Block, f.Seq)
+	if blocks[block].Reasoning.Redacted {
+		return nil, herr.Newf(CodeNotTranslatable, "translate: block %d of seq %d is redacted reasoning", block, seq)
 	}
-	ps := Paragraphs(blocks[f.Block].Reasoning.Text)
+	return Paragraphs(blocks[block].Reasoning.Text), nil
+}
+
+// pieces reads f's paragraph from its committed assistant/message event and
+// splits it into the pieces one request each carries.
+func (s *Service) pieces(ctx context.Context, rs session.ReadSession, f Fragment) ([]string, error) {
+	ps, err := s.paragraphs(ctx, rs, f.Seq, f.Block)
+	if err != nil {
+		return nil, err
+	}
 	if f.Para < 0 || f.Para >= len(ps) {
 		return nil, herr.Newf(CodeInvalid, "translate: block %d of seq %d has no paragraph %d", f.Block, f.Seq, f.Para)
 	}
