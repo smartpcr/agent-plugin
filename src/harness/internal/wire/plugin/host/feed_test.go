@@ -1,6 +1,7 @@
 package host
 
 import (
+	"context"
 	"errors"
 	"slices"
 	"strconv"
@@ -128,43 +129,61 @@ func TestFeedIsBoundedAndTellsGaps(t *testing.T) {
 }
 
 // A plugin may answer its first event of a session with a record before the
-// host's write of that event returns: the session is known while the event is
-// written, stays known once it is sent, and is not known after a send that
-// failed nor for any other session.
+// host's write of that event returns: that record waits for the write's
+// outcome, is admitted once the event is sent, and refused when the write
+// failed; while the write is pending nothing is admitted, and another
+// session is never admitted.
 //
 //dsh:test DH-T-EXT-10
-func TestFeedKnowsTheSessionWhileItsEventIsWritten(t *testing.T) {
-	var f *feed
-	during := make(chan [2]bool, 2)
+func TestFeedAdmitsARecordOnlyForAnEventSent(t *testing.T) {
+	writing, outcome := make(chan string, 1), make(chan error)
 	send := func(_ string, params any) error {
 		e, ok := params.(proto.EventParams)
 		if !ok {
 			return nil // the gap telling bad's lost event
 		}
-		during <- [2]bool{f.knows(e.Session), f.knows("other")}
-		if e.Session == "bad" {
-			return errors.New("connection closed")
-		}
-		return nil
+		writing <- e.Session
+		return <-outcome
 	}
-	f = newFeed(4, send, nil)
-	defer f.close()
+	f := newFeed(4, send, nil)
+	t.Cleanup(f.close)
 	f.subscribe([]string{"a"}, true)
-	for _, sess := range []string{"s1", "bad"} {
-		f.offer(sess, 1, "a", `{}`)
+	ctx := context.Background()
+	gone, cancel := context.WithCancel(ctx)
+	cancel()
+	for _, c := range []struct {
+		sess string
+		err  error
+		want bool
+	}{{"s1", nil, true}, {"bad", errors.New("connection closed"), false}} {
+		f.offer(c.sess, 1, "a", `{}`)
 		select {
-		case got := <-during:
-			if !got[0] || got[1] {
-				t.Fatalf("while writing %s's event: knows it %v, knows another %v", sess, got[0], got[1])
+		case <-writing:
+		case <-time.After(10 * time.Second):
+			t.Fatalf("%s's event was not sent", c.sess)
+		}
+		if f.admit(gone, c.sess) || f.admit(ctx, "other") {
+			t.Fatalf("a record admitted while %s's event is being written", c.sess)
+		}
+		res := make(chan bool, 1)
+		go func() { res <- f.admit(ctx, c.sess) }()
+		select {
+		case got := <-res:
+			t.Fatalf("admit decided %v before the write of %s's event ended", got, c.sess)
+		default:
+		}
+		outcome <- c.err
+		select {
+		case got := <-res:
+			if got != c.want {
+				t.Fatalf("after the write of %s's event (error %v): admitted %v, want %v", c.sess, c.err, got, c.want)
 			}
 		case <-time.After(10 * time.Second):
-			t.Fatalf("%s's event was not sent", sess)
+			t.Fatalf("admit for %s did not end with the write", c.sess)
 		}
 	}
-	f.offer("s1", 2, "a", `{}`) // sent after bad's failed send has settled
-	<-during
 	if !f.knows("s1") || f.knows("bad") {
-		t.Fatalf("after the sends: s1 known %v, bad known %v", f.knows("s1"), f.knows("bad"))
+		t.Fatalf("after the writes: s1 known %v, bad known %v", f.knows("s1"), f.knows("bad"))
 	}
 }
 

@@ -79,7 +79,9 @@ func TestStalledPluginGetsAGapSessionContinues(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer h.Dispose()
+	// Teardown runs last first: the stub is released and the committer ends
+	// (cleanup registered below) before the session closes and the plugin goes.
+	t.Cleanup(h.Dispose)
 	rec.await(t, plugin.StateRunning, 30*time.Second)
 	awaitLines(t, file, func(ls []map[string]any) bool { return count(ls, "request", plugin.MethodSubscribe) == 1 })
 
@@ -88,7 +90,28 @@ func TestStalledPluginGetsAGapSessionContinues(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer s.Close(ctx)
+	t.Cleanup(func() {
+		if err := s.Close(ctx); err != nil {
+			t.Errorf("closing the session: %v", err)
+		}
+	})
+	// The marker, a type the stub did not subscribe to, is dispatched after
+	// every event committed before it: seeing it, the feed was offered them.
+	const marker = "plugin:writer/mark"
+	marked := make(chan struct{}, 1)
+	ph, err := session.Committed.On(root, func(_ *cordis.Context, a session.CommittedArgs) error {
+		if a.Event.Type() == marker {
+			select {
+			case marked <- struct{}{}:
+			default:
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(ph.Dispose)
 	// Frames of a few KiB, so the pipe and the stub's read buffer hold only a
 	// few dozen and the rest must wait in, or fall out of, the feed's queue.
 	pad := json.RawMessage(`{"pad":"` + strings.Repeat("x", 4<<10) + `"}`)
@@ -111,17 +134,25 @@ func TestStalledPluginGetsAGapSessionContinues(t *testing.T) {
 		return slices.ContainsFunc(ls, func(l map[string]any) bool { return l["stalled"] == plugin.MethodEventsNotify })
 	})
 	done, exited := make(chan error, 1), make(chan struct{})
-	// Whatever ends the test, the stub reads again and the committer returns.
+	// Whatever ends the test, the stub reads again and the committer returns,
+	// before the session and the plugin are torn down.
 	t.Cleanup(func() {
-		_ = os.WriteFile(release, nil, 0o600)
+		if err := os.WriteFile(release, nil, 0o600); err != nil {
+			t.Errorf("releasing the stub: %v", err)
+		}
 		select {
 		case <-exited:
 		case <-time.After(30 * time.Second):
+			t.Error("the committer did not end after the stub was released")
 		}
 	})
 	go func() {
 		defer close(exited)
-		done <- commit(2*host.EventQueue - 1)
+		err := commit(2*host.EventQueue - 1)
+		if err == nil {
+			_, err = s.AppendPluginRecord(ctx, marker, json.RawMessage(`{}`))
+		}
+		done <- err
 	}()
 	select {
 	case err := <-done:
@@ -130,6 +161,11 @@ func TestStalledPluginGetsAGapSessionContinues(t *testing.T) {
 		}
 	case <-time.After(30 * time.Second):
 		t.Fatal("the session blocked behind a stalled plugin")
+	}
+	select {
+	case <-marked:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the burst was not dispatched while the stub stalled")
 	}
 	if err := os.WriteFile(release, nil, 0o600); err != nil {
 		t.Fatal(err)
