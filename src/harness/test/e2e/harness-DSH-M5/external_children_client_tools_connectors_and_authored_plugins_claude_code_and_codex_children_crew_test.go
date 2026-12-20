@@ -473,10 +473,20 @@ func (rs *cccRS) crewArchitect() error {
 	return nil
 }
 
+// crewSuffix fails unless every first-parent commit after <R> was classified
+// as one of the three kinds the suffix allows; classify also accepts runs/ log
+// commits, which belong only before <R>.
 func (rs *cccRS) crewSuffix() error {
 	c := rs.crew()
 	for _, x := range c.commits {
-		fmt.Printf("    %.8s %s\n", x, c.kinds[x])
+		k, ok := c.kinds[x]
+		switch {
+		case !ok:
+			return fmt.Errorf("%.8s after <R> was never classified", x)
+		case k != "clean Forge merge of main" && k != "lanes-end fix (P-140)" && k != "crew fix (P-134 (5d))":
+			return fmt.Errorf("%.8s after <R> is a %q, not a clean Forge merge, a lanes-end fix (P-140) or a crew fix (P-134 (5d))", x, k)
+		}
+		fmt.Printf("    %.8s %s\n", x, k)
 	}
 	return nil
 }
