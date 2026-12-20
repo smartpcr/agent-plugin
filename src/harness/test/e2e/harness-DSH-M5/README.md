@@ -225,6 +225,31 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   authenticated `gh`, a full-history clone, and cgo (`gcc`) for the `-race` loader build. Run it with
   `-count=1 -timeout 60m`. Each scenario passes only when its trace names every feature step in order,
   each `-> done.`.
+- `senders_uploads_importer_and_updater_dispatch_only_test_signing_workflow_on_main.feature` and its
+  `_test.go` (Stage 3.10; P-39, P-61, P-139, P-148) read git and `gh` only (`service:repo-files`): no
+  lab, no build and no go command. Setup checks that `git` and `gh` are on `PATH` and that
+  `gh auth status` passes, unshallows a shallow clone (`git fetch --unshallow origin`), and fetches
+  `origin/main`. It finds the stage PR by branch with `gh pr list --state all` (PR #760 when written)
+  and fetches its head H (`refs/pull/<n>/head`), which must equal the PR's `headRefOid`. The PR
+  description is read as P-87 (3) reads it: the body from `gh pr view`, each `Evidence comment <id>:`
+  line replaced by that comment, read with `gh api` and checked to belong to the PR. The five scenarios:
+  - the workflow on H is dispatch-only (`workflow_dispatch` with the `testsign`/`updater2-windows`
+    choice), `contents: read`, and holds no `secrets.` and no `environment:`;
+  - its diff from Stage 3.6's `a66f5f94` is only the trigger, the testsign job's `if:`, its checkout
+    ref and header comment, and the stage's diff from `origin/main` lists only the files P-100 (2),
+    P-106 (3), P-108 (7) and P-126 admit, nothing else under `.github/`;
+  - the lanes' commit E holds Stage 3.12's and Stage 3.9's squash commits and `805a750a`, is the one
+    P-108 (5c) selects, and the PR's *Main repairs (P-100)*, *Gate failures outside the diff (P-108)*,
+    *Diagnostic baseline* blocks and the six `9364d1e` files superseded by P-61 match git;
+  - the lane tries on E over two spans (P-139): every refusal and outer `lanerun-` log is one entry,
+    attempts are numbered per lane, and T1/T bound the spans;
+  - the lanes end on E `0228ed97` under P-148 at Windows attempt 2: the record commit K, its four lane
+    files, the Windows record's P-148 (2) fragments, and only workflow edits after K.
+  The suite needs an authenticated `gh`, network access to `origin`, and a full-history clone. Run it
+  with `go test -v -count=1 -tags e2e -run '^TestE2E_..._dispatch_only_test_signing_workflow_on_main$' ./...`
+  from `src/harness`; the `TestDts*` unit tests in the same file pin the log, bound, section and
+  lane-file readers without `gh`. Each scenario passes only when its trace names every feature step in
+  order, each `-> done.`.
 - `senders_uploads_importer_and_updater_preview_coverage_repair_on_main.feature` and its `_test.go`
   (Stage 3.17, P-112 (3)) find the stage PR by branch with `gh pr list` and fetch its head
   (`refs/pull/<n>/head`). The first scenario runs the preview package's coverage and `-count=3`
