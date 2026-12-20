@@ -22,6 +22,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools/core"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools/endpoint"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools/scriptwire"
+	"github.com/smartpcr/agent-plugin/src/sdk/jsonrpc"
 )
 
 // recLog is a tools.Log that keeps every draft in memory.
@@ -741,17 +742,58 @@ func TestConnectionsBounded(t *testing.T) {
 		return c
 	}
 	dial() // holds the one served connection, idle
-	r, err := scriptwire.Send(context.Background(), address, scriptwire.MethodList, scriptwire.Request{Token: "x"})
-	if err != nil || r.Outcome != scriptwire.Limit || r.Error.Limit != "maxConnections" {
-		t.Fatalf("over the bound: %+v, %v", r, err)
-	}
+	// Every refusal slot is held before the next connection, and none is
+	// answered until after it: an answered refusal frees its slot only once its
+	// goroutine ends, so a later connection could take it.
+	refusals := make([]net.Conn, 0, endpoint.MaxRefusals)
 	for range endpoint.MaxRefusals {
-		dial()
+		refusals = append(refusals, dial())
 	}
 	c := dial()
-	_ = c.SetReadDeadline(time.Now().Add(endpoint.RefusalTimeout / 2))
-	_, err = c.Read(make([]byte, 1))
+	// Short reads until the close shows: on Windows a read already pending
+	// when the endpoint closes the connection can miss it, though the next
+	// read sees it. A refused connection would stay open for RefusalTimeout.
+	var err error
+	for until := time.Now().Add(endpoint.RefusalTimeout / 2); ; {
+		_ = c.SetReadDeadline(time.Now().Add(50 * time.Millisecond))
+		_, err = c.Read(make([]byte, 1))
+		if ne, ok := err.(net.Error); !ok || !ne.Timeout() || time.Now().After(until) {
+			break
+		}
+	}
 	if ne, ok := err.(net.Error); err == nil || (ok && ne.Timeout()) {
 		t.Fatalf("a connection past the refusals read %v, want it closed unread", err)
 	}
+	r, err := askOn(refusals[0], scriptwire.MethodList, scriptwire.Request{Token: "x"})
+	if err != nil || r.Outcome != scriptwire.Limit || r.Error == nil || r.Error.Limit != "maxConnections" {
+		t.Fatalf("over the bound: %+v, %v", r, err)
+	}
+}
+
+// askOn sends one request on the open connection c and reads its reply, as
+// scriptwire.Send does on a connection it dials.
+func askOn(c net.Conn, method string, req scriptwire.Request) (scriptwire.Reply, error) {
+	req.V = scriptwire.Version
+	_ = c.SetDeadline(time.Now().Add(endpoint.RefusalTimeout))
+	params, err := json.Marshal(req)
+	if err != nil {
+		return scriptwire.Reply{}, err
+	}
+	if err := jsonrpc.NewWriter(c, scriptwire.MaxFrameBytes).Write(&jsonrpc.Request{ID: jsonrpc.Int64ID(1), Method: method, Params: params}); err != nil {
+		return scriptwire.Reply{}, err
+	}
+	f, err := jsonrpc.NewReader(c, scriptwire.MaxFrameBytes).Read()
+	if err != nil {
+		return scriptwire.Reply{}, err
+	}
+	resp, ok := f.(*jsonrpc.Response)
+	if !ok {
+		return scriptwire.Reply{}, fmt.Errorf("answered with a %T, not a response", f)
+	}
+	if resp.Error != nil {
+		return scriptwire.Reply{}, resp.Error
+	}
+	var r scriptwire.Reply
+	err = json.Unmarshal(resp.Result, &r)
+	return r, err
 }
