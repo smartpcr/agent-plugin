@@ -13,6 +13,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
@@ -124,6 +125,7 @@ func setupText(t *testing.T, provider string, f *fake, text string) *rig {
 	must(h.Flush(bg))
 	pref := must(prefs.Define(prefs.NewMemory(), view.PrefName, view.ShowTranslation))
 	v := &view.View{Config: view.Config{Provider: provider, TargetLanguage: "zh"}, Service: s, Sessions: svcs, Pref: pref}
+	t.Cleanup(v.Close)
 	return &rig{st: st, v: v, f: f, h: h, seq: r.Seq, svcs: svcs}
 }
 
@@ -491,6 +493,74 @@ func TestRoutes(t *testing.T) {
 		}
 		if rec := do(http.MethodPost, target, url.Values{web.TokenField: {"form-owner"}, "action": {"translation"}}); rec.Code != http.StatusNotFound || r.f.sends.Load() != 2 {
 			t.Fatalf("POST %s: %d %s, sends %d", target, rec.Code, rec.Body, r.f.sends.Load())
+		}
+	}
+}
+
+// TestSlowTranslationOutlivesTheRequest: a block of two paragraphs whose
+// provider is slower than the POST's handler deadline answers at once,
+// translating, not 503; the translation goes on detached from the request, so
+// both paragraphs are sent and saved and a later GET shows them. A slow
+// failure is kept for later draws as failed with Retry, and Retry translates.
+func TestSlowTranslationOutlivesTheRequest(t *testing.T) {
+	const deadline = 200 * time.Millisecond
+	for _, failing := range []bool{false, true} {
+		f := &fake{release: make(chan struct{})}
+		f.fail.Store(failing)
+		r := setup(t, "fake", f)
+		var once sync.Once
+		release := func() { once.Do(func() { close(f.release) }) }
+		t.Cleanup(release)
+		routes := web.New(web.Config{HandlerTimeout: deadline}, web.Options{Peer: func(*http.Request) (listen.Peer, bool) { return peer{}, true }, Resolver: sessions{}})
+		if _, err := routes.Handle(testkit.Tree(t), r.v.Routes()...); err != nil {
+			t.Fatal(err)
+		}
+		path := "/sessions/" + string(r.h.ID()) + "/events/" + strconv.FormatUint(uint64(r.seq), 10) + "/reasoning/0/translation"
+		serve := func(method, action string) *httptest.ResponseRecorder {
+			var body io.Reader
+			if method == http.MethodPost {
+				body = strings.NewReader(url.Values{web.TokenField: {"form-owner"}, "action": {action}}.Encode())
+			}
+			req := httptest.NewRequest(method, path, body)
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			req.Header.Set("Sec-Fetch-Site", "same-origin")
+			req.Header.Set("HX-Request", "true")
+			rec := httptest.NewRecorder()
+			routes.ServeHTTP(rec, req)
+			return rec
+		}
+		rec := serve(http.MethodPost, "translation")
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `data-state="translating"`) {
+			t.Fatalf("failing %v: slow POST: %d\n%s", failing, rec.Code, rec.Body)
+		}
+		// The provider answers only after the request's deadline has passed.
+		time.Sleep(deadline + 50*time.Millisecond)
+		release()
+		want := `data-state="translated"`
+		if failing {
+			want = `data-state="failed"`
+		}
+		var got string
+		for end := time.Now().Add(10 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+			if got = serve(http.MethodGet, "").Body.String(); !strings.Contains(got, `data-state="translating"`) {
+				break
+			}
+		}
+		if !strings.Contains(got, want) {
+			t.Fatalf("failing %v: after the send: %s", failing, got)
+		}
+		if failing {
+			if !strings.Contains(got, `value="retry"`) || f.sends.Load() != 1 {
+				t.Fatalf("failed: no Retry or %d sends:\n%s", f.sends.Load(), got)
+			}
+			f.fail.Store(false)
+			if got = serve(http.MethodPost, "retry").Body.String(); !strings.Contains(got, `data-state="translated"`) {
+				t.Fatalf("retry: %s", got)
+			}
+			continue
+		}
+		if !strings.Contains(got, "[First thought.]") || !strings.Contains(got, "[Second thought.]") || f.sends.Load() != 2 {
+			t.Fatalf("translated: sends %d\n%s", f.sends.Load(), got)
 		}
 	}
 }

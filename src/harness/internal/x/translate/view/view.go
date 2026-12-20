@@ -4,7 +4,11 @@
 // per-viewer preference reasoning.view (translation or original). The GET
 // route draws saved results only and sends nothing; the POST route switches
 // the view, and "View translation" or Retry translates the settled paragraphs
-// not yet saved, in order, through the seam. Every paragraph, original or
+// not yet saved, in order, through the seam. That translation runs detached
+// from the request, under the view's lifetime: the POST waits for it only
+// briefly, within its handler deadline, and otherwise draws the block as
+// translating, so a later draw shows the result or the failure with Retry.
+// Every paragraph, original or
 // translated, is drawn by the transcript's reasoning partial
 // (transcript.Reasoning, the one sanitizer) as untrusted text; code, math and
 // tables always show the original. On a session page the block replaces each
@@ -19,6 +23,7 @@ import (
 	"net/http"
 	"strconv"
 	"sync"
+	"time"
 
 	"golang.org/x/text/language"
 
@@ -61,6 +66,10 @@ const (
 
 // Auto is the TargetLanguage of the request's UI language.
 const Auto = "auto"
+
+// DefaultPatience is how long the POST route waits, at most, for the
+// translation it started before drawing the block as translating.
+const DefaultPatience = 2 * time.Second
 
 // Config is view.Config (x-recommendations-misc.md §6.2).
 type Config struct {
@@ -107,9 +116,21 @@ type View struct {
 	Sessions session.Service
 	// Pref is reasoning.view; the zero Pref reads translation and refuses Set.
 	Pref prefs.Pref[string]
+	// Patience bounds how long the POST route waits for the translation it
+	// started; zero is DefaultPatience. Half the handler's remaining deadline
+	// bounds it too, so the block is always drawn before that deadline.
+	Patience time.Duration
 
 	mu       sync.Mutex
 	inflight map[string]int
+	// failed is the error of the last detached translation of a block, kept
+	// for its draws until the next change of that block.
+	failed map[string]error
+	// life is the lifetime of detached translations; Close ends it.
+	life   context.Context
+	stop   context.CancelFunc
+	closed bool
+	wg     sync.WaitGroup
 }
 
 // Block is one reasoning block as drawn.
@@ -175,11 +196,26 @@ func (v *View) change(rq *web.Request) web.Response {
 	if !ok {
 		return &web.Problem{Status: http.StatusNotFound}
 	}
-	err := v.Change(rq.Context(), rq.Env(), rq.Principal(), session.ID(rq.Session("sid")), seq, block, f.Action)
+	err := v.Start(rq.Context(), rq.Env(), rq.Principal(), session.ID(rq.Session("sid")), seq, block, f.Action, v.await(rq.Context()))
 	if errors.Is(err, ErrNoBlock) {
 		return &web.Problem{Status: http.StatusNotFound}
 	}
 	return v.respond(rq, seq, block, err)
+}
+
+// await is the wait a POST allows the translation it started: Patience, and
+// no more than half what is left of ctx's deadline.
+func (v *View) await(ctx context.Context) time.Duration {
+	wait := v.Patience
+	if wait <= 0 {
+		wait = DefaultPatience
+	}
+	if dl, ok := ctx.Deadline(); ok {
+		if left := time.Until(dl) / 2; left < wait {
+			wait = left
+		}
+	}
+	return wait
 }
 
 func (v *View) respond(rq *web.Request, seq event.Seq, block int, failed error) web.Response {
@@ -238,29 +274,11 @@ func para(env ui.Req, text string) ui.SafeHTML {
 // yet saved, in a session live here or one nobody holds (U-K2-13). It stops at
 // the first failure and returns it; nothing else is tried. It sends nothing
 // when no provider is chosen. A block that is not there is ErrNoBlock, and
-// the preference is left as it was.
+// the preference is left as it was. Change translates under ctx; Start is the
+// same change detached from it.
 func (v *View) Change(ctx context.Context, env ui.Req, who access.Principal, sid session.ID, seq event.Seq, block int, action string) error {
-	show := ShowTranslation
-	if action == ShowOriginal {
-		show = ShowOriginal
-	}
-	rs, done, err := v.read(ctx, sid)
-	if err != nil {
-		return errors.Join(ErrNoBlock, err)
-	}
-	ps, err := reasoning(ctx, rs, seq, block)
-	done()
-	if err != nil {
-		return err
-	}
-	if err := v.Pref.Set(ctx, who, show); err != nil {
-		return err
-	}
-	if show == ShowOriginal || v.Config.Provider == "" {
-		return nil
-	}
-	sp, err := v.spec(env)
-	if err != nil {
+	work, err := v.prepare(ctx, env, who, sid, seq, block, action)
+	if err != nil || work == nil {
 		return err
 	}
 	key := flight(sid, seq, block)
@@ -272,20 +290,138 @@ func (v *View) Change(ctx context.Context, env ui.Req, who access.Principal, sid
 	v.mu.Unlock()
 	defer func() {
 		v.mu.Lock()
-		if v.inflight[key]--; v.inflight[key] == 0 {
-			delete(v.inflight, key)
-		}
+		v.leave(key)
 		v.mu.Unlock()
 	}()
-	for i, p := range ps {
-		if p.Skip {
-			continue
+	return work(ctx)
+}
+
+// Start is Change with its translation detached from ctx: it runs under the
+// view's lifetime, not the request's, so a request deadline neither cancels a
+// paid send nor leaves the rest of the block untried. Start waits up to wait
+// for it to end; past that the block draws as translating until it does. The
+// translation's error is kept for the block's later draws until its next
+// change. A block already translating starts nothing more: that translation
+// reports. Errors before the translation (no block, the preference, the
+// target) are returned as Change returns them.
+func (v *View) Start(ctx context.Context, env ui.Req, who access.Principal, sid session.ID, seq event.Seq, block int, action string, wait time.Duration) error {
+	work, err := v.prepare(ctx, env, who, sid, seq, block, action)
+	if err != nil || work == nil {
+		return err
+	}
+	key := flight(sid, seq, block)
+	v.mu.Lock()
+	if v.closed {
+		v.mu.Unlock()
+		return herr.New(translate.CodeUnavailable, "translate.view: the view is closed")
+	}
+	if v.inflight[key] > 0 {
+		v.mu.Unlock()
+		return nil
+	}
+	if v.inflight == nil {
+		v.inflight = map[string]int{}
+	}
+	if v.life == nil {
+		v.life, v.stop = context.WithCancel(context.Background())
+	}
+	v.inflight[key]++
+	v.wg.Add(1)
+	life := v.life
+	v.mu.Unlock()
+	run, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	unhook := context.AfterFunc(life, cancel)
+	done := make(chan struct{})
+	go func() {
+		defer v.wg.Done()
+		defer close(done)
+		err := work(run)
+		unhook()
+		cancel()
+		// The failure is kept before the block stops being busy, so no draw
+		// in between sees it idle.
+		v.mu.Lock()
+		if err != nil {
+			if v.failed == nil {
+				v.failed = map[string]error{}
+			}
+			v.failed[key] = err
 		}
-		if _, err := v.Service.TranslateIn(ctx, v.Sessions, sid, translate.Fragment{Seq: seq, Block: block, Para: i}, sp); err != nil {
-			return err
+		v.leave(key)
+		v.mu.Unlock()
+	}()
+	if wait > 0 {
+		t := time.NewTimer(wait)
+		defer t.Stop()
+		select {
+		case <-done:
+		case <-t.C:
+		case <-ctx.Done():
 		}
 	}
 	return nil
+}
+
+// Close cancels the translations Start began, waits until each has ended and
+// refuses any more.
+func (v *View) Close() {
+	v.mu.Lock()
+	v.closed = true
+	stop := v.stop
+	v.mu.Unlock()
+	if stop != nil {
+		stop()
+	}
+	v.wg.Wait()
+}
+
+// leave ends one translation of key; v.mu is held.
+func (v *View) leave(key string) {
+	if v.inflight[key]--; v.inflight[key] <= 0 {
+		delete(v.inflight, key)
+	}
+}
+
+// prepare checks the block and sets the preference for action; work, nil when
+// there is nothing to send, translates the block's missing paragraphs.
+func (v *View) prepare(ctx context.Context, env ui.Req, who access.Principal, sid session.ID, seq event.Seq, block int, action string) (func(context.Context) error, error) {
+	show := ShowTranslation
+	if action == ShowOriginal {
+		show = ShowOriginal
+	}
+	rs, done, err := v.read(ctx, sid)
+	if err != nil {
+		return nil, errors.Join(ErrNoBlock, err)
+	}
+	ps, err := reasoning(ctx, rs, seq, block)
+	done()
+	if err != nil {
+		return nil, err
+	}
+	if err := v.Pref.Set(ctx, who, show); err != nil {
+		return nil, err
+	}
+	v.mu.Lock()
+	delete(v.failed, flight(sid, seq, block))
+	v.mu.Unlock()
+	if show == ShowOriginal || v.Config.Provider == "" {
+		return nil, nil
+	}
+	sp, err := v.spec(env)
+	if err != nil {
+		return nil, err
+	}
+	return func(ctx context.Context) error {
+		for i, p := range ps {
+			if p.Skip {
+				continue
+			}
+			if _, err := v.Service.TranslateIn(ctx, v.Sessions, sid, translate.Fragment{Seq: seq, Block: block, Para: i}, sp); err != nil {
+				return err
+			}
+		}
+		return nil
+	}, nil
 }
 
 // read is session sid as live here, or as committed when it is not.
@@ -364,7 +500,13 @@ func (v *View) Draw(ctx context.Context, env ui.Req, who access.Principal, sid s
 		b.Switch, b.Action = env.T(msg.TranslateViewTranslation), ShowTranslation
 	}
 	v.mu.Lock()
-	busy := v.inflight[flight(sid, seq, block)] > 0
+	key := flight(sid, seq, block)
+	busy := v.inflight[key] > 0
+	// A detached translation's failure stands until the block's next change,
+	// unless everything it missed has been saved since.
+	if kept := v.failed[key]; failed == nil && missing > 0 {
+		failed = kept
+	}
 	v.mu.Unlock()
 	switch {
 	case failed != nil && errors.Is(failed, session.ErrHeldElsewhere):
@@ -471,6 +613,13 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 		return err
 	}
 	v := &View{Config: cfg, Service: svc, Sessions: sessions, Pref: pref}
+	// Registered first, so unloading removes the routes and the contribution
+	// before it stops the translations they started.
+	if _, err := ctx.Effect(Name+"/translations", func() (cordis.Disposer, error) {
+		return func() error { v.Close(); return nil }, nil
+	}); err != nil {
+		return err
+	}
 	if sh, ok := shell.Key.Lookup(ctx); ok && sh != nil && declared(sh) {
 		if err := sh.Contribute(ctx, v.Contribution()); err != nil {
 			return err
