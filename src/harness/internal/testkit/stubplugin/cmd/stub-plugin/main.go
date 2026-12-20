@@ -23,6 +23,11 @@
 //	                     send tools/changed and skills/changed
 //	-burst N             with -announce, send tools/changed N times
 //	-stall-list          with -announce, never answer a later listing
+//	-slow-until F        slow consumer: at the first host notification, note
+//	                     {"stalled":method} in -events-file and stop reading
+//	                     until file F exists
+//	-record-owner O      with -record, also send "owner":O in each record's
+//	                     params (a forged owner the host ignores)
 package main
 
 import (
@@ -62,6 +67,8 @@ func main() {
 	announce := flag.String("announce", "", "tool and skill the first event switches the listings to")
 	burst := flag.Int("burst", 1, "with -announce: how many tools/changed the first event sends")
 	stallList := flag.Bool("stall-list", false, "with -announce: listings after the announcement never answer")
+	slowUntil := flag.String("slow-until", "", "slow consumer: stop reading at the first notification until this file exists")
+	recordOwner := flag.String("record-owner", "", "with -record: owner field sent in each record's params")
 	flag.Parse()
 
 	if *stderrEnv != "" {
@@ -118,7 +125,10 @@ func main() {
 		}
 	}
 	if *subscribe != "" || *record != "" || *announce != "" {
-		events(&p, *subscribe, *eventsFile, *record, *announce, *burst, *stallList)
+		events(&p, *subscribe, *eventsFile, *record, *recordOwner, *announce, *burst, *stallList)
+	}
+	if *slowUntil != "" {
+		slow(&p, *slowUntil, *eventsFile)
 	}
 	if *hangPings {
 		p.Ping = func(ctx context.Context) error {
@@ -154,8 +164,36 @@ func outcomeOf(err error) string {
 	return err.Error()
 }
 
+// slow makes p a slow consumer: its first host notification holds the
+// connection's reader, so nothing more is read, until the file until exists.
+// Holding, it notes {"stalled":method} in file when one is given.
+func slow(p *kit.Plugin, until, file string) {
+	notified := p.Notified
+	var once sync.Once
+	p.Notified = func(c *jsonrpc.Conn, method string, raw json.RawMessage) {
+		once.Do(func() {
+			if file != "" {
+				b, _ := json.Marshal(map[string]string{"stalled": method})
+				if f, err := os.OpenFile(file, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); err == nil {
+					_, _ = f.Write(append(b, '\n'))
+					_ = f.Close()
+				}
+			}
+			for {
+				if _, err := os.Stat(until); err == nil {
+					return
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+		})
+		if notified != nil {
+			notified(c, method, raw)
+		}
+	}
+}
+
 // events adds the subscription, record and announcement behaviour to p.
-func events(p *kit.Plugin, subscribe, file, record, announce string, burst int, stall bool) {
+func events(p *kit.Plugin, subscribe, file, record, owner, announce string, burst int, stall bool) {
 	var fmu sync.Mutex
 	note := func(v any) {
 		if file == "" {
@@ -238,7 +276,11 @@ func events(p *kit.Plugin, subscribe, file, record, announce string, burst int, 
 		go func() {
 			ctx := context.Background()
 			if record != "" {
-				call(ctx, c, plugin.MethodAppendRecord, proto.AppendRecordParams{Session: ev.Session, Record: record, Payload: json.RawMessage(fmt.Sprintf(`{"seq":%d}`, ev.Seq))})
+				var params any = proto.AppendRecordParams{Session: ev.Session, Record: record, Payload: json.RawMessage(fmt.Sprintf(`{"seq":%d}`, ev.Seq))}
+				if owner != "" {
+					params = map[string]any{"session": ev.Session, "record": record, "owner": owner, "payload": json.RawMessage(fmt.Sprintf(`{"seq":%d}`, ev.Seq))}
+				}
+				call(ctx, c, plugin.MethodAppendRecord, params)
 				call(ctx, c, plugin.MethodAppendRecord, proto.AppendRecordParams{Session: "elsewhere", Record: record, Payload: json.RawMessage(`{}`)})
 			}
 			if announce == "" {

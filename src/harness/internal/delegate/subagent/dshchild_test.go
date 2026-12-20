@@ -85,7 +85,7 @@ func TestDshChildKilledAndResumed(t *testing.T) {
 	procs := subprocess.NewRegistry()
 	t.Cleanup(procs.Close)
 	r, err := sdkchild.New(sdkchild.Options{Config: sdkchild.Config{Binary: bin, Home: home.Root(), StopGrace: 5 * time.Second},
-		Prepare: func(context.Context, sandbox.Mode, []string) (sandbox.Launch, error) {
+		Prepare: func(context.Context, subagent.RunRequest, []string) (sandbox.Launch, error) {
 			return subprocesstest.Launch, nil
 		},
 		Registry: procs})

@@ -21,7 +21,6 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/approval"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/question"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess"
 	"github.com/smartpcr/agent-plugin/src/sdk/protocol"
 	"github.com/smartpcr/agent-plugin/src/sdk/sdk"
@@ -33,19 +32,19 @@ const HomeSame = "same"
 // Config is one configured dsh-sdk provider.
 type Config struct {
 	// Name is the provider name in subagent/started; "dsh-sdk" when empty.
-	Name string
+	Name string `json:"name,omitempty"`
 	// Binary is the dsh program; the running executable when empty.
-	Binary string
+	Binary string `json:"binary,omitempty"`
 	// Profile is the child's profile; "sdk" when empty.
-	Profile string
+	Profile string `json:"profile,omitempty"`
 	// Home is required: HomeSame, or an absolute path.
-	Home string
+	Home string `json:"home"`
 	// Env are KEY=VALUE entries added to the child's environment: the host's,
 	// less its DSH_* and secret names (subprocess.BuildEnv).
-	Env []string
+	Env []string `json:"env,omitempty"`
 	// MaxDuration and StopGrace are the lifecycle's (external.Config).
-	MaxDuration time.Duration
-	StopGrace   time.Duration
+	MaxDuration time.Duration `json:"maxDuration,omitempty"`
+	StopGrace   time.Duration `json:"stopGrace,omitempty"`
 }
 
 // Options are a Runner's configuration and the host seams it starts through.
@@ -53,10 +52,10 @@ type Options struct {
 	Config Config
 	// HostHome is the host's own home, which HomeSame names.
 	HostHome string
-	// Prepare plans argv under the host's sandbox at mode, the run's
-	// RunRequest.Sandbox (its creator's ceiling for a child of an agent; ""
-	// for the host's default); required.
-	Prepare func(ctx context.Context, mode sandbox.Mode, argv []string) (sandbox.Launch, error)
+	// Prepare plans argv of a run under the host's sandbox: the creator's
+	// session at the run's RunRequest.Sandbox (its creator's ceiling for a
+	// child of an agent; "" for the host's default); required.
+	Prepare external.Prepare
 	// Registry holds every child's tree while it runs; nil for none.
 	Registry *subprocess.Registry
 	// Secrets names the host's secret variables, which no child inherits; nil
@@ -120,7 +119,7 @@ func (r *Runner) Capabilities() subagent.Capabilities {
 func (r *Runner) Start(ctx context.Context, req subagent.RunRequest) (subagent.Running, error) {
 	c := r.o.Config
 	argv := []string{c.Binary, "--home", r.home, "--profile", c.Profile}
-	launch, err := r.o.Prepare(ctx, req.Sandbox, argv)
+	launch, err := r.o.Prepare(ctx, req, argv)
 	if err != nil {
 		return nil, fmt.Errorf("sdkchild: sandbox: %w", err)
 	}
