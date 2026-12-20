@@ -45,3 +45,33 @@ Feature: Stage 10.2 repo evidence: review repairs and the ui/transcript pin
     And from H's merge base with origin/main to H, "tools/harness-gate/coverage.go" adds no line and deletes at most its "testkit/fakesoffice/cmd/soffice" line and its "src/harness/internal/ui/transcript" entry line, each once, matching its numstat
     And the "Stage 10.2 lanes (P-73)" block lists "win-7a96e67-20261219T1811Z.txt" as attempt 1 of the superseded E "7a96e675", and H's runs/ holds that record
     And H's runs/ holds no "wsl-7a96e67-" record or "lanerun-wsl-7a96e67-" log
+
+  Scenario: A mixed changed-coverage run gets one outcome by P-141 (3b) (v)'s precedence and (vi)'s count
+    When the "Changed coverage (P-141)" block lists each run with its host, H, start, exit code, quoted changed-coverage: lines and outcome
+    Then each run's recorded outcome is its own outcome by (v)'s order and (vi)'s count, no host and head runs after its (iii) 3 of 3, and only a (iii) run lists a go test output, one per failed binary outside the five
+    And the next run on a (ii) run's host is on a later head holding a lanes-end fix the "Lanes-end fixes (P-141)" block lists under that package
+
+  Scenario: P-141 (3b) (v)'s example outputs derive as the plan says
+    When this output with exit 0 is derived by (v)'s order:
+      """
+      changed-coverage: github.com/smartpcr/agent-plugin/src/harness/internal/x/translate >= 91.2% floor 85 partial (40 of 212 test binaries)
+      changed-coverage: github.com/smartpcr/agent-plugin/src/harness/internal/x/translate/model >= 88.4% floor 85 partial (41 of 212 test binaries)
+      changed-coverage: github.com/smartpcr/agent-plugin/src/harness/internal/x/translate/web not judged (test binary github.com/smartpcr/agent-plugin/src/harness/internal/x/translate/web.test failed)
+      changed-coverage: github.com/smartpcr/agent-plugin/src/harness/internal/x/translate/view not judged (test binary github.com/smartpcr/agent-plugin/src/harness/internal/x/translate/web.test failed)
+      changed-coverage: github.com/smartpcr/agent-plugin/src/harness/internal/ui/transcript not judged (test binary github.com/smartpcr/agent-plugin/src/harness/internal/x/translate/web.test failed)
+      """
+    Then its own outcome is "(ii)" for "x/translate/web"
+    When this output with exit 0 is derived by (v)'s order:
+      """
+      changed-coverage: github.com/smartpcr/agent-plugin/src/harness/internal/x/translate >= 91.2% floor 85 partial (40 of 212 test binaries)
+      changed-coverage: github.com/smartpcr/agent-plugin/src/harness/internal/x/translate/model >= 88.4% floor 85 partial (41 of 212 test binaries)
+      changed-coverage: github.com/smartpcr/agent-plugin/src/harness/internal/x/translate/web not judged (test binary github.com/smartpcr/agent-plugin/src/harness/internal/testkit/web.test failed)
+      changed-coverage: github.com/smartpcr/agent-plugin/src/harness/internal/x/translate/view not judged (test binary github.com/smartpcr/agent-plugin/src/harness/internal/testkit/web.test failed)
+      changed-coverage: github.com/smartpcr/agent-plugin/src/harness/internal/ui/transcript not judged (test binary github.com/smartpcr/agent-plugin/src/harness/internal/testkit/web.test failed)
+      """
+    Then it is (iii) with one go test output for each of "testkit/web"
+    When this output with exit 0 is derived by (v)'s order:
+      """
+      changed-coverage: not judged (limit during discovery)
+      """
+    Then it is (iii) with one go test output for each of ""

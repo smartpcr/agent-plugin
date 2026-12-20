@@ -391,7 +391,14 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   `ui/transcript` entry of `tools/harness-gate/coverage.go` (or, when `git grep` exits 1 on its parent,
   the repairs block says a merge of `main` already brought the deletion), which loses at most that and the soffice
   line between H's merge base and H; `7a96e675`'s Windows attempt 1 is committed and no WSL run of
-  it is. `TestTlp*` unit tests hold the parsers' negative fixtures. The P-73/P-141, queue-rollout, P-125, P-133
+  it is. `TestTlp*` unit tests hold the parsers' negative fixtures. The `_lane_proof_mixed_test.go`
+  steps (prefix `tmr`) read each run of the *Changed coverage (P-141)* block and derive its own outcome
+  again from its quoted `changed-coverage:` lines and exit code by P-141 (3b) (v)'s order ((iv), (ii),
+  (iii), (i)) and (vi)'s count per host and head: the recorded outcome must match, no run follows a
+  `(iii) 3 of 3`, only a (iii) run lists `go test` outputs (one per failed binary outside the five),
+  and a (ii) run's next run on its host is on a later head holding a listed lanes-end fix under that
+  package. A second scenario derives (v)'s three example outputs; `TestTmr*` hold the precedence and
+  count fixtures. The P-73/P-141, queue-rollout, P-125, P-133
   and P-141 changed-coverage scenarios follow in later iterations. These need `gh` and network access.
 
 Each later stage adds its `<feature>.feature` and `<feature>_test.go` pair here. No other file declares a
