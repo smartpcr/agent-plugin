@@ -26,6 +26,7 @@ func TestSetsBuild(t *testing.T) {
 		"fs": FS(), "sandbox": Sandbox(), "human": Human(), "tool": Tool(), "mcp": MCP(), "connector": Connector(), "lsp": LSP(), "plugin": Plugin(), "web": Web(), "program": Program(), "office": Office(), "browser": Browser(), "computer": Computer(), "x": X(), "permission": Permission(), "context": Context(), "skill": Skill(), "compact": Compact(),
 		"wire": Wire(), "cli": CLI(), "storage": Storage(), "ui": UI(), "dirbrowse": Dirbrowse(), "terminal": Terminal(), "shellexec": Shellexec(),
 	}
+	families["translate"] = Translate()
 	total := 0
 	for family, items := range families {
 		for _, item := range items {

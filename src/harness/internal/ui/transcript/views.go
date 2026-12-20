@@ -1,6 +1,7 @@
 package transcript
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"html/template"
@@ -112,7 +113,7 @@ type Drawn struct{ Body ui.SafeHTML }
 // Main is the view a route answers a drawn Page.Main or History with.
 func Main() ui.View[Drawn] { return mainView }
 
-func (s *Service) nodes(env ui.Req, rows []Row) []nodeData {
+func (s *Service) nodes(ctx context.Context, env ui.Req, rows []Row) []nodeData {
 	out := make([]nodeData, 0, len(rows))
 	feet := map[string]func(int64) (ui.SafeHTML, error){}
 	for _, r := range rows {
@@ -121,7 +122,7 @@ func (s *Service) nodes(env ui.Req, rows []Row) []nodeData {
 			foot = s.footer(env, r.Session)
 			feet[r.Session] = foot
 		}
-		out = append(out, s.node(env, r, false, foot))
+		out = append(out, s.node(ctx, env, r, false, foot))
 	}
 	return out
 }
@@ -153,8 +154,9 @@ func domID(k NodeKey) string {
 
 // node is r drawn by its definition, an assistant message followed by what
 // foot draws for it; a failed fold, a kind no longer registered or a View that
-// panics is the one "could not render" row.
-func (s *Service) node(env ui.Req, r Row, oob bool, foot func(int64) (ui.SafeHTML, error)) (n nodeData) {
+// panics is the one "could not render" row. ctx is the render's: what the
+// node reads to draw (its reasoning region) stops with it.
+func (s *Service) node(ctx context.Context, env ui.Req, r Row, oob bool, foot func(int64) (ui.SafeHTML, error)) (n nodeData) {
 	n = nodeData{ID: domID(r.NodeKey), Kind: r.Kind, Seq: int64(r.Seq), Turn: int64(r.Turn), OOB: oob}
 	if f, ok := isFailed(r.Body); ok {
 		n.Failed = f.Failed
@@ -184,6 +186,9 @@ func (s *Service) node(env ui.Req, r Row, oob bool, foot func(int64) (ui.SafeHTM
 	// A model message's remote images wait for a click (DH-D-UICONV-5): one
 	// slot each after the message, none of them an <img>.
 	if r.Kind == KindAssistant {
+		if rs := s.reasoning(ctx, env, r, decode[textState](r.Body)); !rs.IsZero() {
+			n.Shell = ui.Join(rs, n.Shell)
+		}
 		if addrs := render.RemoteImages(Text(r)); len(addrs) > 0 {
 			n.Shell = ui.Join(n.Shell, viewOf(remoteimage.Slots(env, r.Session, int64(r.Seq), addrs)))
 		}
@@ -231,9 +236,11 @@ func decode[T any](s State) T {
 	return v
 }
 
-// textState is the state of a user or assistant node.
+// textState is the state of a user or assistant node; an assistant node also
+// keeps the indexes of its settled reasoning blocks, not their text.
 type textState struct {
-	Text string `json:"text"`
+	Text      string `json:"text"`
+	Reasoning []int  `json:"reasoning,omitempty"`
 }
 
 // Text is the text of a user or assistant node; "" for any other kind, and
@@ -304,15 +311,18 @@ func builtins(m mask.Masker) []NodeDef {
 			},
 		},
 		{
-			Kind:  KindAssistant,
-			Types: []string{event.AssistantMessage.Name()},
-			Match: seqID,
+			Kind: KindAssistant,
+			// Version 1 keeps the indexes of the settled reasoning blocks
+			// (P-43); their text is read from the event when drawn.
+			Version: 1,
+			Types:   []string{event.AssistantMessage.Name()},
+			Match:   seqID,
 			Fold: func(_ State, ev event.Event) State {
 				p, err := event.AssistantMessage.As(ev)
 				if err != nil {
 					panic(err)
 				}
-				return encode(textState{Text: text(p.Message)})
+				return encode(textState{Text: text(p.Message), Reasoning: reasonings(p.Message)})
 			},
 			// Model text goes through the one sanitizer.
 			View: func(s State, env ui.Req) Node {
