@@ -1644,9 +1644,14 @@ func (l *csuListing) read(r *csuRepo, t *testing.T, h string) error {
 }
 
 // csuStartListing starts the listing of the block's passing WSL run's H' when
-// the suite starts.
+// the suite starts. TestE2E waits on csuListingBg before it returns, so the
+// worktree's t.Cleanup is registered in time and runs only after go list ends.
+var csuListingBg chan struct{}
+
 func csuStartListing(t *testing.T) {
+	csuListingBg = make(chan struct{})
 	go func() {
+		defer close(csuListingBg)
 		csuOnce.Do(func() { csuRepoV, csuRepoErr = csuOpen() })
 		if csuRepoErr != nil {
 			return
@@ -1990,6 +1995,9 @@ func TestE2E_senders_uploads_importer_and_updater_consented_session_upload_and_f
 		csuStartListing(t)
 	}
 	code := suite.Run()
+	if csuListingBg != nil {
+		<-csuListingBg
+	}
 	if csuPkgs.done != nil {
 		<-csuPkgs.done
 	}
