@@ -7,6 +7,7 @@ Evidence record of [impl.md DH-S-51](../../../harness/impl.md#dh-s-51), a build 
 Steps 51.4, 51.5 and 51.6 are withdrawn by DH-ADR-41 and owe no row: no build registers a sign-in flow, a callback route or an account credential kind (INV-M5-11). The M5-TC-14 catalogue golden, `internal/boot/builtin/testdata/catalogue.golden` (`TestCatalogueGolden`), renders the default build's `llm` family (the model routes; the whole default catalogue is pinned by `internal/boot/catalog/testdata/catalog.golden`) and the component each cloud tag adds. Every build, untagged or tagged, must match it, and the test fails on any component or service of any family named as a sign-in, callback or account credential, except `mcp.fleet.accounts`, which is named exactly as MCP server account linking (#707), not a model vendor's. The M5-TC-14 default-build golden, `tools/harness-gate/modcheck/testdata/default_cloud_modules.golden` (`TestDefaultBuildHasNoCloudModule`, INV-M5-6), holds only its header line: the untagged `go list -deps ./cmd/dsh` links no module that `modcheck.CloudVendorOf` gives a vendor. Each cloud route reads only a credential the platform's own chain already holds on the machine.
 
 Lane evidence base (P-104): S9 f72d427dfcbf557948cc68531ac0fdf9a7703622, M 6c4959aa6ba62d0ec337b63ed64319d66a388f60, (m) 5b409f3c.
+Lane evidence base (P-142): G a88ed931c09f34bb205ac58034ae8719fd13cf8d superseded (its iteration-20 raw test logs are gone), S43 7d3ca8e9e54f36bff8554a5e84fded687a26d28f.
 ## Steps
 
 | Step | Deliverable | Commit | Notes |
