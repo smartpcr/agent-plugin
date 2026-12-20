@@ -507,8 +507,12 @@ func (s *cccState) totalRises(by int) error {
 	if err != nil {
 		return err
 	}
-	if got := l.Usage(); got.Total != s.usageBefore.Total+by || got.Input != 120 || got.Output != 40 {
-		return fmt.Errorf("lead's ledger usage rose from %+v to %+v, want +%d", s.usageBefore, got, by)
+	if s.codex.Usage == nil {
+		return fmt.Errorf("the Codex stand-in was not scripted to emit usage")
+	}
+	wantIn, wantOut := s.usageBefore.Input+s.codex.Usage.Input, s.usageBefore.Output+s.codex.Usage.Output
+	if got := l.Usage(); got.Total != s.usageBefore.Total+by || got.Input != wantIn || got.Output != wantOut {
+		return fmt.Errorf("lead's ledger usage rose from %+v to %+v, want +%d (%d in, %d out)", s.usageBefore, got, by, wantIn, wantOut)
 	}
 	// The parent's own totals, with no model call of its own: the token
 	// meter's billed usage and the statistics strip count the settlement once.
