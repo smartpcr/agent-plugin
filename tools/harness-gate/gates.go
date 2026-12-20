@@ -861,7 +861,12 @@ func (c *Config) acceptance() (*acceptance.Index, []acceptance.Scenario, error) 
 // search ("TODO", a whole-tree scan) took 3.2-3.4 s there and failed its 3 s
 // budget, while the same search later in the run met it.
 func (c *Config) budgetGate(ctx context.Context, w io.Writer) error {
-	env := BudgetEnv(c.Environ)
+	dir, cleanup, err := budgetTempDir(c.Root, budgetGOOS, c.Environ)
+	if err != nil {
+		return err
+	}
+	defer cleanup()
+	env := BudgetEnvIn(c.Environ, dir)
 	var errs []error
 	for _, mod := range c.Modules {
 		pkgs, err := c.budgetPackages(ctx, mod, env)
@@ -879,6 +884,34 @@ func (c *Config) budgetGate(ctx context.Context, w io.Writer) error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// budgetGOOS is the operating system budgetGate makes its temporary directory
+// for; only tests change it.
+var budgetGOOS = runtime.GOOS
+
+// budgetTempDir returns the temporary directory of the budget child. On windows
+// without RUNNER_TEMP in environ it makes one new directory .budget-tmp-* under
+// root, which the host's work-tree exclusion covers, and returns its absolute
+// path and a cleanup that removes that directory and nothing else; otherwise it
+// returns "" and a no-op cleanup and creates nothing. No other entry of root is
+// read, renamed or removed: another .budget-tmp-* directory may be a gate that
+// is still running, and one a killed run left stays, ignored by .gitignore.
+func budgetTempDir(root, goos string, environ []string) (dir string, cleanup func(), err error) {
+	noop := func() {}
+	if goos != "windows" || slices.ContainsFunc(environ, func(kv string) bool { return envKey(kv) == "RUNNER_TEMP" }) {
+		return "", noop, nil
+	}
+	made, err := os.MkdirTemp(root, ".budget-tmp-")
+	if err != nil {
+		return "", noop, fmt.Errorf("budget: temporary directory under %s: %w", root, err)
+	}
+	abs, err := filepath.Abs(made)
+	if err != nil {
+		_ = os.Remove(made)
+		return "", noop, fmt.Errorf("budget: temporary directory %s: %w", made, err)
+	}
+	return abs, func() { _ = os.RemoveAll(abs) }, nil
 }
 
 // budgetFunc matches the declaration of a test budgetPattern selects.
@@ -930,28 +963,42 @@ var keptGoVars = []string{"GOROOT", "GOPATH", "GOMODCACHE", "GOCACHE", "GOTMPDIR
 // TMP, TEMP and TMPDIR name RUNNER_TEMP, so a budget that writes under
 // t.TempDir measures the runner's workspace disk. On windows-latest the default
 // TEMP is on the OS disk, whose synced writes stall now and then far past any
-// budget (DH-S-7, "Budgets"). This chooses only where the files go; no budget
-// changes.
+// budget (DH-S-7, "Budgets").
+// This chooses only where the files go; no budget changes.
+// On Windows without RUNNER_TEMP the budget gate passes BudgetEnvIn a directory
+// under the gate root instead, which the host's work-tree exclusion covers.
 func BudgetEnv(parent []string) []string {
+	return BudgetEnvIn(parent, "")
+}
+
+// BudgetEnvIn is BudgetEnv with the temporary directory dir: when RUNNER_TEMP is
+// unset and dir is not empty, every TMP, TEMP and TMPDIR entry of parent is
+// removed and each of the three is set once to dir. RUNNER_TEMP, when set, still
+// wins.
+func BudgetEnvIn(parent []string, dir string) []string {
 	runnerTemp := ""
 	for _, kv := range parent {
 		if envKey(kv) == "RUNNER_TEMP" {
 			runnerTemp = strings.TrimPrefix(kv, "RUNNER_TEMP=")
 		}
 	}
+	temp := runnerTemp
+	if temp == "" {
+		temp = dir
+	}
 	env := slices.DeleteFunc(slices.Clone(parent), func(kv string) bool {
 		key := envKey(kv)
 		if strings.HasPrefix(key, "DSH_") {
 			return true
 		}
-		if runnerTemp != "" && slices.Contains(tempVars, key) {
+		if temp != "" && slices.Contains(tempVars, key) {
 			return true
 		}
 		return strings.HasPrefix(key, "GO") && !slices.Contains(keptGoVars, key)
 	})
-	if runnerTemp != "" {
+	if temp != "" {
 		for _, key := range tempVars {
-			env = append(env, key+"="+runnerTemp)
+			env = append(env, key+"="+temp)
 		}
 	}
 	return append(env, "GOENV=off", "GOFLAGS=", "GOWORK=off", "GOTOOLCHAIN=local")
