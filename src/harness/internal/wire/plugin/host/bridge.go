@@ -82,6 +82,15 @@ func (b *bridge) close() {
 	b.feed.close()
 }
 
+// retire closes the bridge and withdraws its tools and skills under b.gen, so
+// no status change or refresh publishes them again after it.
+func (b *bridge) retire() {
+	b.close()
+	b.gen.Lock()
+	defer b.gen.Unlock()
+	b.withdraw()
+}
+
 // undelivered reports an event the process could not be sent; the feed has
 // told it as a gap.
 func (b *bridge) undelivered(method string, err error) {
@@ -112,7 +121,12 @@ func (b *bridge) sendEvent(method string, params any) error {
 	if sess == nil {
 		return errNotRunning
 	}
-	return sess.Notify(method, params)
+	if err := sess.Notify(method, params); err != nil {
+		return err
+	}
+	// Paced by the plugin's reading: a slow consumer fills the feed's bounded
+	// queue, which drops and tells a gap, not the connection's (DH-D-EXT-9).
+	return sess.Written(b.life)
 }
 
 // change follows the plugin's status: a running generation's tools and skills
@@ -129,12 +143,17 @@ func (b *bridge) change(d plugin.Descriptor) plugin.Descriptor {
 		b.stale = false
 	}
 	b.mu.Unlock()
-	if d.Status.State != plugin.StateRunning {
+	if d.Status.State != plugin.StateRunning || b.life.Err() != nil {
+		// A closed bridge (its fiber gone, or unloading) publishes nothing again.
 		b.withdraw()
 		b.feed.reset()
 		return d
 	}
-	<-b.ready
+	select {
+	case <-b.ready:
+	case <-b.life.Done():
+		return d
+	}
 	sess := b.p.Session()
 	if sess == nil {
 		return d
