@@ -69,8 +69,9 @@ type Options struct {
 	// EventsFile either way.
 	StallList bool
 	// SlowUntil, when set, is the slow-consumer mode: at its first host
-	// notification the stub stops reading until the file SlowUntil exists, so
-	// the host's writes back up while a test commits events.
+	// notification the stub notes {"stalled":<method>} in EventsFile and stops
+	// reading until the file SlowUntil exists, so the host's writes back up
+	// while a test commits events.
 	SlowUntil string
 	// RecordOwner, with Record, sends an "owner" field naming this other
 	// plugin in each record's host/appendRecord params, as a plugin forging

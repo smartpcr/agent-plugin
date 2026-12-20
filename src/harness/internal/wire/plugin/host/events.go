@@ -36,15 +36,16 @@ type feed struct {
 	send   func(method string, params any) error // the current process, or an error
 	failed func(method string, err error)        // a send the process did not take; may be nil
 
-	mu     sync.Mutex
-	types  map[string]bool
-	q      []feedItem
-	gaps   map[string]*proto.GapParams
-	order  []string        // sessions with a pending gap, first dropped first
-	seen   map[string]bool // sessions an event was sent from or a call served in
-	wake   chan struct{}
-	done   chan struct{}
-	closed bool
+	mu      sync.Mutex
+	types   map[string]bool
+	q       []feedItem
+	gaps    map[string]*proto.GapParams
+	order   []string        // sessions with a pending gap, first dropped first
+	seen    map[string]bool // sessions an event was sent from or a call served in
+	sending string          // the session whose event is being written
+	wake    chan struct{}
+	done    chan struct{}
+	closed  bool
 }
 
 type feedItem struct {
@@ -112,7 +113,24 @@ func (f *feed) drain() {
 			if !ok {
 				break
 			}
+			// The session is known while its event is written, since the plugin
+			// may answer it with a record before send returns, and for good
+			// once it is sent.
+			e, isEvent := it.params.(proto.EventParams)
+			if isEvent {
+				f.mu.Lock()
+				f.sending = e.Session
+				f.mu.Unlock()
+			}
 			err := f.send(it.method, it.params)
+			if isEvent {
+				f.mu.Lock()
+				f.sending = ""
+				if err == nil {
+					f.seen[e.Session] = true
+				}
+				f.mu.Unlock()
+			}
 			if errors.Is(err, errNotRunning) {
 				// Subscribed during the handshake: held until running pokes.
 				f.mu.Lock()
@@ -126,7 +144,7 @@ func (f *feed) drain() {
 				// Not sent (too large a frame, a closed connection): the event
 				// is accounted as a gap told before anything after it, never
 				// lost silently, and the failure is reported.
-				if e, ok := it.params.(proto.EventParams); ok {
+				if isEvent {
 					f.mu.Lock()
 					if !f.closed {
 						f.q = slices.Insert(f.q, 0, feedItem{plugin.MethodEventsGap, proto.GapParams{Session: e.Session, From: e.Seq, To: e.Seq}})
@@ -136,12 +154,6 @@ func (f *feed) drain() {
 				if f.failed != nil {
 					f.failed(it.method, err)
 				}
-				continue
-			}
-			if e, ok := it.params.(proto.EventParams); ok {
-				f.mu.Lock()
-				f.seen[e.Session] = true
-				f.mu.Unlock()
 			}
 		}
 	}
@@ -214,7 +226,7 @@ func (f *feed) served(sess string) {
 func (f *feed) knows(sess string) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return !f.closed && f.seen[sess]
+	return !f.closed && (f.seen[sess] || sess != "" && f.sending == sess)
 }
 
 // close ends delivery for good: the plugin unloaded.

@@ -482,10 +482,10 @@ func (m *Manager) startAttached(scope *cordis.Context, key attachKey, a *attachm
 		notify := Notifier(m.root)
 		b := newBridge(scope, svc, nil, key.id, notify)
 		started := markStarting(svc)
-		// The plugin's share ends with the agent scope's fiber (DH-D-EXT-9): the
-		// listener lives on plugin.host's fiber, so a watch from the tree's root,
-		// which outlives both, ends it there.
-		o, err := own(m.root.Root(), scope.Fiber(), b)
+		// The plugin's share ends with the agent scope's fiber (DH-D-EXT-9),
+		// watched from that fiber, even though its listener lives on
+		// plugin.host's fiber.
+		o, err := own(scope, b)
 		if err != nil {
 			started()
 			b.close()

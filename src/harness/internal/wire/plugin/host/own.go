@@ -23,15 +23,18 @@ type owned struct {
 	ended bool
 }
 
-// own ties b to fiber. tree is a context that outlives fiber, its root or an
-// ancestor's, where the watch lives; the tree's root fiber has no parent to
-// leave, so it ends only with its plugin's disposer.
-func own(tree *cordis.Context, fiber *cordis.Fiber, b *bridge) (*owned, error) {
+// own ties b to ctx's fiber, the plugin's: the watch is an effect of that
+// fiber, so it never outlives the plugin. It fires as the fiber leaves its
+// parent, before the fiber waits for its dependents to unload and releases its
+// effects; the plugin's disposer ends the rest regardless. A root fiber has no
+// parent to leave, so it ends only with its plugin's disposer.
+func own(ctx *cordis.Context, b *bridge) (*owned, error) {
 	o := &owned{b: b}
+	fiber := ctx.Fiber()
 	if fiber.Parent().Fiber() == fiber {
 		return o, nil
 	}
-	h, err := tree.OnFiber(func(f *cordis.Fiber) {
+	h, err := ctx.OnFiber(func(f *cordis.Fiber) {
 		if f == fiber {
 			// Off the tree's notification dispatcher: ending disposes effects.
 			go o.gone(f)

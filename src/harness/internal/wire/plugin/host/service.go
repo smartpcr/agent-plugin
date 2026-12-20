@@ -309,7 +309,7 @@ func (m *Manager) Run(owner *cordis.Context, e plugin.Entry) (*cordis.EffectHand
 		}
 		// The plugin's share ends with owner's fiber (DH-D-EXT-9): its
 		// committed-event subscription, feed, tools and skills.
-		o, err := own(owner.Root(), owner.Fiber(), b)
+		o, err := own(owner, b)
 		if err != nil {
 			return fail(err)
 		}

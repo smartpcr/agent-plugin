@@ -23,8 +23,9 @@
 //	                     send tools/changed and skills/changed
 //	-burst N             with -announce, send tools/changed N times
 //	-stall-list          with -announce, never answer a later listing
-//	-slow-until F        slow consumer: at the first host notification, stop
-//	                     reading until file F exists
+//	-slow-until F        slow consumer: at the first host notification, note
+//	                     {"stalled":method} in -events-file and stop reading
+//	                     until file F exists
 //	-record-owner O      with -record, also send "owner":O in each record's
 //	                     params (a forged owner the host ignores)
 package main
@@ -127,7 +128,7 @@ func main() {
 		events(&p, *subscribe, *eventsFile, *record, *recordOwner, *announce, *burst, *stallList)
 	}
 	if *slowUntil != "" {
-		slow(&p, *slowUntil)
+		slow(&p, *slowUntil, *eventsFile)
 	}
 	if *hangPings {
 		p.Ping = func(ctx context.Context) error {
@@ -165,11 +166,19 @@ func outcomeOf(err error) string {
 
 // slow makes p a slow consumer: its first host notification holds the
 // connection's reader, so nothing more is read, until the file until exists.
-func slow(p *kit.Plugin, until string) {
+// Holding, it notes {"stalled":method} in file when one is given.
+func slow(p *kit.Plugin, until, file string) {
 	notified := p.Notified
 	var once sync.Once
 	p.Notified = func(c *jsonrpc.Conn, method string, raw json.RawMessage) {
 		once.Do(func() {
+			if file != "" {
+				b, _ := json.Marshal(map[string]string{"stalled": method})
+				if f, err := os.OpenFile(file, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); err == nil {
+					_, _ = f.Write(append(b, '\n'))
+					_ = f.Close()
+				}
+			}
 			for {
 				if _, err := os.Stat(until); err == nil {
 					return

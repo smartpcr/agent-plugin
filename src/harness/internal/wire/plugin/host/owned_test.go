@@ -62,9 +62,10 @@ func feedLines(ls []map[string]any) []feedLine {
 }
 
 // Stage 2.5 "Stalled plugin gets a gap, session continues": a stub that stops
-// reading at its first event is committed twice the queue bound of events;
-// every commit returns while it is stalled, and once it reads again it gets
-// one events/gap naming the skipped range, then the later events in order.
+// reading at its first event, once it has said so, is committed the rest of
+// twice the queue bound of events; every commit returns while it is stalled,
+// and once it reads again it gets one events/gap naming the skipped range,
+// then the later events in order.
 //
 //dsh:test DH-T-EXT-10
 func TestStalledPluginGetsAGapSessionContinues(t *testing.T) {
@@ -102,8 +103,26 @@ func TestStalledPluginGetsAGapSessionContinues(t *testing.T) {
 		}
 		return nil
 	}
-	done := make(chan error, 1)
-	go func() { done <- commit(2 * host.EventQueue) }()
+	// The first event stalls the stub: it stops reading once it holds it.
+	if err := commit(1); err != nil {
+		t.Fatal(err)
+	}
+	awaitLines(t, file, func(ls []map[string]any) bool {
+		return slices.ContainsFunc(ls, func(l map[string]any) bool { return l["stalled"] == plugin.MethodEventsNotify })
+	})
+	done, exited := make(chan error, 1), make(chan struct{})
+	// Whatever ends the test, the stub reads again and the committer returns.
+	t.Cleanup(func() {
+		_ = os.WriteFile(release, nil, 0o600)
+		select {
+		case <-exited:
+		case <-time.After(30 * time.Second):
+		}
+	})
+	go func() {
+		defer close(exited)
+		done <- commit(2*host.EventQueue - 1)
+	}()
 	select {
 	case err := <-done:
 		if err != nil {
@@ -229,8 +248,9 @@ func TestPluginRecordsCarryTheHostSetOwner(t *testing.T) {
 
 // Stage 2.5 "Skills vanish with the plugin": a stub run under its own fiber,
 // providing a skill and subscribed to committed events, holds a ctx.OnFiber
-// watch in the tree while it runs; once that fiber is disposed its skill is
-// gone from the catalogue, no subscription of it is left and no event reaches it.
+// watch, its listener and its provider on that fiber, none on the root; once
+// that fiber is disposed its skill is gone from the catalogue, no subscription
+// of it is left and no event reaches it.
 //
 //dsh:test DH-T-EXT-10
 func TestSkillsVanishWithThePluginFiber(t *testing.T) {
@@ -272,10 +292,12 @@ func TestSkillsVanishWithThePluginFiber(t *testing.T) {
 	if _, ok := cat.Lookup("deploy"); !ok {
 		t.Fatal("the running plugin's skill is not in the catalogue")
 	}
-	if !slices.Contains(labels(root.Fiber()), "Effect <ctx.OnFiber()>") {
-		t.Fatalf("no OnFiber watch in the tree: %v", labels(root.Fiber()))
+	// The root holds only the test's own Use of the plugin's component.
+	if want := slices.Sorted(slices.Values(append(slices.Clone(before), "Effect <ctx.Use()>"))); !slices.Equal(labels(root.Fiber()), want) {
+		t.Fatalf("the plugin left effects on the root: %v, want %v", labels(root.Fiber()), want)
 	}
-	if len(labels(pf)) < 3 { // the plugin, its committed listener and its skill provider
+	if !slices.Contains(labels(pf), "Effect <ctx.OnFiber()>") || len(labels(pf)) < 4 {
+		// the plugin, its fiber watch, its committed listener and its skill provider
 		t.Fatalf("plugin fiber effects: %v", labels(pf))
 	}
 
@@ -301,11 +323,31 @@ func TestSkillsVanishWithThePluginFiber(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close(ctx)
+	// The stub's stop is confirmed (no plugin is left), so no line can reach
+	// its file after this; a probe listener shows the record was dispatched.
 	n := len(awaitLines(t, file, func([]map[string]any) bool { return true }))
+	probe := make(chan struct{}, 1)
+	ph, err := session.Committed.On(root, func(_ *cordis.Context, a session.CommittedArgs) error {
+		if a.Event.Type() == "plugin:writer/note" {
+			select {
+			case probe <- struct{}{}:
+			default:
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ph.Dispose()
 	if _, err := s.AppendPluginRecord(ctx, "plugin:writer/note", json.RawMessage(`{}`)); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(200 * time.Millisecond)
+	select {
+	case <-probe:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the record was not dispatched")
+	}
 	if ls := awaitLines(t, file, func([]map[string]any) bool { return true }); len(ls) != n {
 		t.Fatalf("delivered after the plugin's fiber went: %v", ls[n:])
 	}

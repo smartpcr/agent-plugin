@@ -127,6 +127,47 @@ func TestFeedIsBoundedAndTellsGaps(t *testing.T) {
 	}
 }
 
+// A plugin may answer its first event of a session with a record before the
+// host's write of that event returns: the session is known while the event is
+// written, stays known once it is sent, and is not known after a send that
+// failed nor for any other session.
+//
+//dsh:test DH-T-EXT-10
+func TestFeedKnowsTheSessionWhileItsEventIsWritten(t *testing.T) {
+	var f *feed
+	during := make(chan [2]bool, 2)
+	send := func(_ string, params any) error {
+		e, ok := params.(proto.EventParams)
+		if !ok {
+			return nil // the gap telling bad's lost event
+		}
+		during <- [2]bool{f.knows(e.Session), f.knows("other")}
+		if e.Session == "bad" {
+			return errors.New("connection closed")
+		}
+		return nil
+	}
+	f = newFeed(4, send, nil)
+	defer f.close()
+	f.subscribe([]string{"a"}, true)
+	for _, sess := range []string{"s1", "bad"} {
+		f.offer(sess, 1, "a", `{}`)
+		select {
+		case got := <-during:
+			if !got[0] || got[1] {
+				t.Fatalf("while writing %s's event: knows it %v, knows another %v", sess, got[0], got[1])
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatalf("%s's event was not sent", sess)
+		}
+	}
+	f.offer("s1", 2, "a", `{}`) // sent after bad's failed send has settled
+	<-during
+	if !f.knows("s1") || f.knows("bad") {
+		t.Fatalf("after the sends: s1 known %v, bad known %v", f.knows("s1"), f.knows("bad"))
+	}
+}
+
 // An event committed while the process subscribed during its handshake but is
 // not yet running waits for the running report instead of being dropped.
 func TestFeedHoldsEventsUntilRunning(t *testing.T) {
