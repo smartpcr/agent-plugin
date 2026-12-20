@@ -59,12 +59,8 @@ const (
 	hpnA772Result = "passed (iteration 18, first run)"
 	hpnEngineer   = "forge-engineer@local"
 	hpnMerger     = "forge-merger@local"
-	// P-138 (2), (3): Forge's review fix of #775 and the tree its head and
-	// squash e8757d14 share.
-	hpnReview    = "628d632e5726c62b879b4a69783ee1be19257c90"
-	hpnReviewPar = "f02507a5"
-	hpnArchitect = "forge-architect@local"
-	hpnTree      = "1304d3f744a356bd72faf44faecaed6a6587f225"
+	// P-138 (2), (3): Forge's review fix of #775.
+	hpnReview = "628d632e5726c62b879b4a69783ee1be19257c90"
 )
 
 var (
@@ -102,11 +98,17 @@ type hpnState struct {
 	wt, bin                string
 	tree                   []string
 	diag                   hpnRun
-	review                 string            // P-138 (2)'s review fix, once the (b') selector prints it
-	rec                    []string          // the lines of Windows attempt 1's record
-	added                  map[string]string // each listed -a772ab2- file's adding commit
-	changed                map[string]int    // git diff --quiet <A> <head> -- <path>'s exit
-	diff                   []string          // Stage 2.6's diff, read once
+	review                 string              // P-138 (2)'s review fix, once the (b') selector prints it
+	selected               []string            // what the (b') selector printed
+	files                  map[string][]string // the files (a), (b), (c) and (m) list
+	trees                  [][2]string         // each merged commit read and its tree hash
+	reviewLog              []string            // the review fix's "%ae %P" fields
+	reviewLines            []string            // the line the review fix removes and the line it adds
+	tag                    string              // refs/tags/src/go/v0.1.5^{commit}
+	rec                    []string            // the lines of Windows attempt 1's record
+	added                  map[string]string   // each listed -a772ab2- file's adding commit
+	changed                map[string]int      // git diff --quiet <A> <head> -- <path>'s exit
+	diff                   []string            // Stage 2.6's diff, read once
 }
 
 func (s *hpnState) init() {
@@ -484,6 +486,7 @@ func (s *hpnState) chooseBp(cmd string) error {
 		return err
 	}
 	printed := strings.Fields(out)
+	s.selected = printed
 	fmt.Printf("    | %d commit(s): %v\n", len(printed), hpnShort(printed))
 	named := s.one("b'")
 	// P-138 (3): the merged history fixes the output. Its one commit is the
@@ -506,6 +509,10 @@ func (s *hpnState) chooseBp(cmd string) error {
 	}
 	fmt.Printf("    | (b') %s, %s\n", hpnShort1(s.bp), s.bpKind)
 	s.checkCommits()
+	for _, r := range []string{"a", "b", "c", "m"} {
+		fmt.Printf("    | (%s) lists %q\n", r, s.files[r])
+	}
+	fmt.Printf("    | refs/tags/src/go/v0.1.5^{commit} %s\n", s.tag)
 	for _, g := range []string{"a", "b", "c", "s", "m", "r", "shapes", "p57", "b'", "c'", "tag"} {
 		fmt.Printf("    | %s: %d problem(s)\n", g, len(s.problems[g]))
 		for _, p := range s.problems[g] {
@@ -523,33 +530,33 @@ func (s *hpnState) mergedAs(sq, hd string) error {
 	return nil
 }
 
-// readMerged reads both trees and the review fix, and judges P-138 (2)'s
-// review fix and the squash's tree.
+// readMerged reads both trees and the review fix, and judges the review fix's
+// place and shape. The Then steps compare what it read with the values they
+// quote.
 func (s *hpnState) readMerged(sq, hd, rv string) error {
-	for _, c := range []string{sq, hd} {
-		t, err := hpnRev(c + "^{tree}")
+	for _, c := range [][2]string{{sq, s.squash}, {hd, s.head}} {
+		if full, _ := hpnRev(c[0] + "^{commit}"); full == "" || full != c[1] {
+			s.fail("trees", "%s is not the PR's merged commit %s", c[0], hpnShort1(c[1]))
+		}
+		t, err := hpnRev(c[0] + "^{tree}")
 		if err != nil {
 			return err
 		}
-		fmt.Printf("    | %s^{tree} %s\n", c, t)
-		if t != hpnTree {
-			s.fail("trees", "git rev-parse %s^{tree} prints %s, not %s", c, t, hpnTree)
-		}
+		fmt.Printf("    | %s^{tree} %s\n", c[0], t)
+		s.trees = append(s.trees, [2]string{c[0], t})
 	}
 	line, err := hpnGit("log", "-1", "--format=%ae %P", rv)
 	if err != nil {
 		return err
 	}
 	fmt.Printf("    | %s: %s\n", rv, strings.TrimSpace(line))
+	s.reviewLog = strings.Fields(line)
 	full, _ := hpnRev(rv + "^{commit}")
 	if s.review == "" || full != s.review {
 		s.fail("review", "%s is not the one commit the (b') selector printed", rv)
 	}
-	if f := strings.Fields(line); len(f) != 2 || f[0] != hpnArchitect || !strings.HasPrefix(f[1], hpnReviewPar) {
-		s.fail("review", "git log -1 --format='%%ae %%P' %s prints %q, not %s and the one parent %s", rv, strings.TrimSpace(line), hpnArchitect, hpnReviewPar)
-	}
-	if i := s.idx(full); i <= s.idx(hpnA772) || i >= len(s.chain)-1 {
-		s.fail("review", "%s does not lie after (b') %s and before the PR head on its first-parent chain", rv, hpnA772[:12])
+	if i := s.idx(full); s.bp == "" || i <= s.idx(s.bp) || i >= len(s.chain)-1 {
+		s.fail("review", "%s does not lie after (b') %s and before the PR head on its first-parent chain", rv, hpnShort1(s.bp))
 	}
 	if ns, _ := hpnGit("diff", "--numstat", full+"~1", full); strings.TrimSpace(ns) != "1\t1\t"+hpnDHS49 {
 		s.fail("review", "git diff --numstat %s~1 %s prints %q", rv, rv, ns)
@@ -570,10 +577,10 @@ func (s *hpnState) readMerged(sq, hd, rv string) error {
 			plus = append(plus, l[1:])
 		}
 	}
-	const head = "Evidence record of [impl.md DH-S-49]"
-	if len(hunks) != 1 || !regexp.MustCompile(`^@@ -5(,1)? \+5(,1)? @@`).MatchString(hunks[0]) ||
-		len(minus) != 1 || len(plus) != 1 || !strings.HasPrefix(minus[0], head) || !strings.HasPrefix(plus[0], head) {
-		s.fail("review", "git diff -U0 %s~1 %s does not remove and add only line 5, the header paragraph %q: hunks %q, %d removed, %d added", rv, rv, head, hunks, len(minus), len(plus))
+	if len(hunks) != 1 || !regexp.MustCompile(`^@@ -5(,1)? \+5(,1)? @@`).MatchString(hunks[0]) || len(minus) != 1 || len(plus) != 1 {
+		s.fail("review", "git diff -U0 %s~1 %s does not remove and add only line 5: hunks %q, %d removed, %d added", rv, rv, hunks, len(minus), len(plus))
+	} else {
+		s.reviewLines = []string{minus[0], plus[0]}
 	}
 	for _, g := range []string{"review", "trees"} {
 		fmt.Printf("    | %s: %d problem(s)\n", g, len(s.problems[g]))
@@ -586,20 +593,19 @@ func (s *hpnState) readMerged(sq, hd, rv string) error {
 
 func (s *hpnState) checkCommits() {
 	a, b, c, sc, m := s.one("a"), s.one("b"), s.one("c"), s.one("s"), s.one("m")
-	// (a) and (b).
-	if got := hpnNameOnly(a+"^", a); !slices.Equal(got, []string{hpnGoMod, hpnGoSum}) {
-		s.fail("a", "(a) %s lists %q", a[:12], got)
-	}
-	if got := hpnNameOnly(b+"^", b); !slices.Equal(got, []string{hpnDHS49}) {
-		s.fail("b", "(b) %s lists %q", b[:12], got)
+	// (a), (b), (c) and (m)'s files; the Then steps judge them by the paths
+	// they quote.
+	s.files = map[string][]string{}
+	for r, x := range map[string]string{"a": a, "b": b, "c": c, "m": m} {
+		s.files[r] = hpnNameOnly(x+"^", x)
 	}
 	// (c), superseded by P-68.
 	sup68, _ := s.block("Superseded records (P-68)")
 	if !strings.Contains(strings.ToLower(sup68), "superseded by p-68") {
 		s.fail("c", "the PR description has no \"Superseded records (P-68)\" block saying \"superseded by P-68\"")
 	}
-	for _, f := range hpnNameOnly(c+"^", c) {
-		if !strings.HasPrefix(f, hpnRuns) || !strings.Contains(path.Base(f), "-"+b[:7]+"-") {
+	for _, f := range s.files["c"] {
+		if !strings.Contains(path.Base(f), "-"+b[:7]+"-") {
 			s.fail("c", "(c) %s lists %s, not a record of (b) %s", c[:12], f, b[:7])
 		} else if !strings.Contains(sup68, path.Base(f)) {
 			s.fail("c", "the \"Superseded records (P-68)\" block does not name %s", path.Base(f))
@@ -618,9 +624,6 @@ func (s *hpnState) checkCommits() {
 	}
 	if len(hpnParents(m)) != 1 || s.idx(m) <= s.idx(sc) {
 		s.fail("m", "(m) %s has %d parents or does not lie after (s)", m[:12], len(hpnParents(m)))
-	}
-	if got := hpnNameOnly(m+"^", m); !slices.Equal(got, []string{hpnCov}) {
-		s.fail("m", "(m) %s lists %q", m[:12], got)
 	}
 	if err := hpnDeletesSoffice(m); err != nil {
 		s.fail("m", "(m) %s: %v", m[:12], err)
@@ -641,9 +644,89 @@ func (s *hpnState) checkCommits() {
 	s.checkBp(sc, m)
 	s.checkNoCprime()
 	out, _, _ := hpnGitExit("rev-parse", "--verify", "--quiet", "refs/tags/src/go/v0.1.5^{commit}")
-	if got := strings.TrimSpace(out); got != "4bac1bb7c676d6642b539af8a3f760f730b077ef" {
-		s.fail("tag", "refs/tags/src/go/v0.1.5^{commit} is %q, not M 4bac1bb7c676d6642b539af8a3f760f730b077ef", got)
+	s.tag = strings.TrimSpace(out)
+}
+
+// Scenario 3's Then steps. Each judges what the When steps read against the
+// values the step quotes, so the feature and the check cannot drift apart.
+
+func (s *hpnState) listsExactly(role string, want ...string) error {
+	want = slices.Clone(want)
+	sort.Strings(want)
+	if got := s.files[role]; !slices.Equal(got, want) {
+		s.fail(role, "(%s) %s lists %q, not exactly %q", role, hpnShort1(s.one(role)), got, want)
 	}
+	return s.groupErr(role)
+}
+
+func (s *hpnState) cUnder(dir string) error {
+	for _, f := range s.files["c"] {
+		if dir == "" || !strings.HasPrefix(f, dir) {
+			s.fail("c", "(c) %s lists %s, not a record under %q", hpnShort1(s.one("c")), f, dir)
+		}
+	}
+	return s.groupErr("c")
+}
+
+// judgedBy fails when a step quotes a value other than the one its checks
+// are bound to, then reports the group's problems.
+func (s *hpnState) judgedBy(g, what, quoted, used string) error {
+	if quoted != used {
+		s.fail(g, "the step quotes %s %q, but the check judges %q", what, quoted, used)
+	}
+	return s.groupErr(g)
+}
+
+func (s *hpnState) mDeletes(file string) error {
+	if got := s.files["m"]; !slices.Equal(got, []string{file}) {
+		s.fail("m", "(m) %s lists %q, not exactly %q", hpnShort1(s.one("m")), got, file)
+	}
+	return s.judgedBy("m", "the file", file, hpnCov)
+}
+
+func (s *hpnState) selectorPrints(rv, bp string) error {
+	if !slices.Equal(s.selected, []string{rv}) || s.review != rv || s.bp != bp {
+		return fmt.Errorf("the selector printed %v and chose (b') %q, not only the review fix %s and (b') %s", hpnShort(s.selected), s.bp, rv, bp)
+	}
+	return nil
+}
+
+func (s *hpnState) reviewPrints(ae, par, head string) error {
+	if f := s.reviewLog; par == "" || len(f) != 2 || f[0] != ae || !strings.HasPrefix(f[1], par) {
+		s.fail("review", "git log -1 --format='%%ae %%P' prints %q, not %s and the one parent %s", strings.Join(f, " "), ae, par)
+	}
+	for _, l := range s.reviewLines {
+		if head == "" || !strings.HasPrefix(l, head) {
+			s.fail("review", "the review fix's line 5 reads %q, not the header paragraph %q", l, head)
+		}
+	}
+	return s.groupErr("review")
+}
+
+func (s *hpnState) noCprime(scenario string) error {
+	if _, ok := hpnKW[scenario]; !ok {
+		s.fail("c'", "the feature has no scenario %q", scenario)
+	}
+	return s.groupErr("c'")
+}
+
+func (s *hpnState) treesPrint(want string) error {
+	if len(s.trees) != 2 {
+		s.fail("trees", "%d tree hashes were read, want two", len(s.trees))
+	}
+	for _, t := range s.trees {
+		if t[1] != want {
+			s.fail("trees", "git rev-parse %s^{tree} prints %s, not %s", t[0], t[1], want)
+		}
+	}
+	return s.groupErr("trees")
+}
+
+func (s *hpnState) tagPrints(m string) error {
+	if s.tag != m {
+		s.fail("tag", "refs/tags/src/go/v0.1.5^{commit} is %q, not M %s", s.tag, m)
+	}
+	return s.groupErr("tag")
 }
 
 // checkS is P-88 (1): (s) adds exactly the seven f96998b4 files, each matching
@@ -2071,25 +2154,22 @@ func InitializeScenario_later_framework_pieces_and_small_tools_harness_pin_of_th
 	ctx.Step(`^the PR head's first-parent commits are classed by the roles the "Commits" block names$`, s.classRoles)
 	ctx.Step(`^\(b'\) is chosen by "([^"]*)"$`, s.chooseBp)
 	ctx.Step(`^"git rev-parse ([0-9a-f]+)\^\{tree\}", "git rev-parse ([0-9a-f]+)\^\{tree\}" and "git log -1 --format=%ae %P ([0-9a-f]+)" run$`, s.readMerged)
-	ctx.Step(`^\(a\) lists exactly "[^"]*" and "[^"]*"$`, group("a"))
-	ctx.Step(`^\(b\) lists exactly "[^"]*"$`, group("b"))
-	ctx.Step(`^\(c\) lists only records under "[^"]*" naming \(b\), named in the PR description as superseded by P-68$`, group("c"))
-	ctx.Step(`^\(s\) adds exactly the seven files of P-88 \(1\) naming "[^"]*", each with its whole-file SHA-256 and trailer hex, named as superseded by P-88$`, group("s"))
-	ctx.Step(`^\(m\) deletes exactly the soffice line of "[^"]*" and adds none, or the "Main repairs \(P-88\)" block says main removed it first$`, group("m"))
+	ctx.Step(`^\(a\) lists exactly "([^"]*)" and "([^"]*)"$`, func(x, y string) error { return s.listsExactly("a", x, y) })
+	ctx.Step(`^\(b\) lists exactly "([^"]*)"$`, func(x string) error { return s.listsExactly("b", x) })
+	ctx.Step(`^\(c\) lists only records under "([^"]*)" naming \(b\), named in the PR description as superseded by P-68$`, s.cUnder)
+	ctx.Step(`^\(s\) adds exactly the seven files of P-88 \(1\) naming "([^"]*)", each with its whole-file SHA-256 and trailer hex, named as superseded by P-88$`, func(x string) error {
+		return s.judgedBy("s", "the superseded (b')", x, hpnFirstBp)
+	})
+	ctx.Step(`^\(m\) deletes exactly the soffice line of "([^"]*)" and adds none, or the "Main repairs \(P-88\)" block says main removed it first$`, s.mDeletes)
 	ctx.Step(`^each \(r\) reorders DH-S-49\.md block for block under P-81 \(4\) and is named in the PR description$`, group("r"))
 	ctx.Step(`^each superseded records commit, superseded-target refusal commit and refusal or record commit of \(b'\) has its P-81 \(2\), P-88 \(3a\) or P-71 \(5\) shape$`, group("shapes"))
 	ctx.Step(`^every other commit between \(b\) and the PR head, apart from the review fix, is a clean Forge merge of main under P-57$`, group("p57"))
-	ctx.Step(`^the selector prints only the review fix "[0-9a-f]{40}", which is no \(r\), so no base-note commit \(n\) exists and \(b'\) is "[0-9a-f]{40}"$`, func() error {
-		if s.review != hpnReview || s.bp != hpnA772 {
-			return fmt.Errorf("the selector chose review fix %q and (b') %q, not %s and %s", s.review, s.bp, hpnReview, hpnA772)
-		}
-		return nil
-	})
+	ctx.Step(`^the selector prints only the review fix "([0-9a-f]{40})", which is no \(r\), so no base-note commit \(n\) exists and \(b'\) is "([0-9a-f]{40})"$`, s.selectorPrints)
 	ctx.Step(`^\(b'\) meets P-88 \(3a\) and the "Main repairs \(P-88\)" block names it with its kind and Forge's result on its SHA, read as the block records it$`, group("b'"))
-	ctx.Step(`^the review fix prints "[^"]*" and the one parent "[^"]*", and changes only line 5 of DH-S-49\.md, the header paragraph "[^"]*"$`, group("review"))
-	ctx.Step(`^there is no \(c'\), and the records of \(b'\) are judged only by the scenario "[^"]*"$`, group("c'"))
-	ctx.Step(`^both tree hashes print "[0-9a-f]{40}"$`, group("trees"))
-	ctx.Step(`^"git rev-parse --verify --quiet refs/tags/src/go/v0\.1\.5\^\{commit\}" prints M "[0-9a-f]{40}"$`, group("tag"))
+	ctx.Step(`^the review fix prints "([^"]*)" and the one parent "([^"]*)", and changes only line 5 of DH-S-49\.md, the header paragraph "([^"]*)"$`, s.reviewPrints)
+	ctx.Step(`^there is no \(c'\), and the records of \(b'\) are judged only by the scenario "([^"]*)"$`, s.noCprime)
+	ctx.Step(`^both tree hashes print "([0-9a-f]{40})"$`, s.treesPrint)
+	ctx.Step(`^"git rev-parse --verify --quiet refs/tags/src/go/v0\.1\.5\^\{commit\}" prints M "([0-9a-f]{40})"$`, s.tagPrints)
 
 	// Scenario 4.
 	ctx.Step(`^\(b'\) is the commit the "([^"]*)" block names$`, s.bpFromBlock)
