@@ -458,6 +458,38 @@ func dtsSection(desc, marker string) (string, bool) {
 	return "", false
 }
 
+// dtsAcceptedBlocks is every Accepted failures block of desc. A block starts
+// only at a marker line outside a code fence: a level 1 to 3 heading naming
+// Accepted failures, or a line beginning **Accepted failures. A prose line
+// that merely mentions the words starts no block.
+func dtsAcceptedBlocks(desc string) []string {
+	ls := strings.Split(desc, "\n")
+	var out []string
+	fence := ""
+	for i, l := range ls {
+		t := strings.TrimSpace(l)
+		if strings.HasPrefix(t, "```") {
+			tick := t[:strings.LastIndex(t, "`")+1]
+			switch {
+			case fence == "":
+				fence = tick
+			case strings.TrimRight(t, "`") == "" && len(t) >= len(fence):
+				fence = ""
+			}
+			continue
+		}
+		if fence != "" {
+			continue
+		}
+		if (dtsHeadRE.MatchString(l) && strings.Contains(l, "Accepted failures")) || strings.HasPrefix(t, "**Accepted failures") {
+			if b, ok := dtsSection(strings.Join(ls[i:], "\n"), l); ok {
+				out = append(out, b)
+			}
+		}
+	}
+	return out
+}
+
 func (st *dtsState) section(marker string) (string, error) {
 	desc, err := st.s.description()
 	if err != nil {
@@ -1592,7 +1624,8 @@ func (st *dtsState) records() error {
 				return fmt.Errorf("%s's %s gate does not print harness-gate: PASS", p, g)
 			}
 		}
-		if acc, ok := dtsSection(desc, "Accepted failures"); !passed && (!ok || !strings.Contains(acc, dtsBase(p))) {
+		accepted := slices.ContainsFunc(dtsAcceptedBlocks(desc), func(b string) bool { return strings.Contains(b, dtsBase(p)) })
+		if !passed && !accepted {
 			return fmt.Errorf("%s neither passes nor is accepted under P-45", p)
 		}
 	}
@@ -2343,12 +2376,8 @@ func (st *dtsState) tRule() error {
 
 func (st *dtsState) noAcceptedOfE() error {
 	desc, _ := st.s.description()
-	ls := strings.Split(desc, "\n")
-	for i, l := range ls {
-		if !strings.Contains(l, "Accepted failures") {
-			continue
-		}
-		if b, ok := dtsSection(strings.Join(ls[i:], "\n"), "Accepted failures"); ok && strings.Contains(b, "-"+st.e7+"-") {
+	for _, b := range dtsAcceptedBlocks(desc) {
+		if strings.Contains(b, "-"+st.e7+"-") {
 			return fmt.Errorf("an Accepted failures block names a file of %s", st.e7)
 		}
 	}
@@ -3001,6 +3030,23 @@ func TestDtsSectionSkipsHeadingsInFences(t *testing.T) {
 	got, ok := dtsSection(desc, "### A")
 	if !ok || got != "### A\nx\n````\n# not a heading\n````\ny" {
 		t.Errorf("dtsSection = %q, %v", got, ok)
+	}
+}
+
+// A prose line mentioning Accepted failures starts no block; only a heading or
+// a **Accepted failures marker outside a fence does.
+func TestDtsAcceptedBlocksIgnoreProseMentions(t *testing.T) {
+	desc := "**Lanes end (P-139).**\n- No *Accepted failures* block names a file of E.\n- win-0228ed9-1.txt\n" +
+		"```\n**Accepted failures (fenced)**\n```\n" +
+		"### Accepted failures (P-45)\n- wsl-1111111-1.txt\n### Next\n" +
+		"**Accepted failures (P-45).**\n- win-2222222-1.txt"
+	got := dtsAcceptedBlocks(desc)
+	want := []string{
+		"### Accepted failures (P-45)\n- wsl-1111111-1.txt",
+		"**Accepted failures (P-45).**\n- win-2222222-1.txt",
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("dtsAcceptedBlocks = %q, want %q", got, want)
 	}
 }
 
