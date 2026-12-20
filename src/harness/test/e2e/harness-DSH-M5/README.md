@@ -304,6 +304,32 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   `needs-reconfirmation` with nothing further sent. The seeded note type is ignorable, so dsh, which
   does not declare it, reads it. The feedback and panel scenarios
   run the package tests that hold their proofs, `go test -run` taken from the test cache.
+- `senders_uploads_importer_and_updater_consented_session_upload_and_feedback_upload.feature` and its
+  `_test.go` (Stage 3.2's acceptance suite) hold the stage's eight acceptance scenarios. The upload and
+  restart scenarios reuse `consented_upload_test.go`'s loopback `uploadsink`, launcher and `dshbin`
+  legs. The feedback scenario drives `human/feedback` in process. No feedback request goes on the
+  wire and the sink has no feedback route. "Submitted" means `feedback.Service.Report` builds the
+  in-memory `Report` value, and the "feedback request carries ..." steps check that value and its
+  JSON encoding. The only egress is the session upload. Before Authorise, the sink must have received
+  0 requests. After `AttachUpload` authorises the preview, the upload must end `completed`, and the
+  digest of the OTLP records the sink received must equal the preview digest. The panel scenario
+  renders `ui/sessionpanel` and compares the result byte for byte with
+  `internal/ui/sessionpanel/testdata/upload_panel.golden`. The four integration and lane scenarios
+  find PR #N by its squash commit on `origin/main` and read its description with `gh pr view`. They
+  fetch `refs/pull/N/head` and check every clause against git. They also run `go test` and `go list`
+  in temporary worktrees, which they remove. When the P-66 (3) row is selected, its five-package
+  `go test -count=1` run starts with the suite, so it overlaps the behaviour scenarios. Under
+  P-146 (1) that run skips only `TestReleaseResumeDoesNotRestoreAnAttachedPlugin`, which is Stage
+  5.6's test and is repaired by Stage 15.1; all five packages must still print `ok`. The P-143
+  coverage checks (B, X(H'), F(p), output lines and the clean chain after H' up to H0) run for WSL.
+  They also run for Windows whenever a forge-engineer lanes-end fix changes a `.go` file. P-145's
+  crew-fix suffix (`e10331c0`, `a4bad422`, `8a5b7394`) is read from `_crew_test.go`. It reads PR #N's
+  one `Crew fixes index (P-145)` comment and the comments that index names. It rebuilds each output
+  part to its sha256sum and count. It checks every listed commit, finding pairing, selection and
+  verdict against git and those outputs. It also reruns the `go list` selections and the coverage
+  command in a fresh worktree of the squash commit. With `CSU_CREW_FIXES_OUT=<dir>`, the suite also
+  writes the comment bodies to publish there; the steps never read those files. These scenarios need
+  `gh` authentication and network access.
 
 Each later stage adds its `<feature>.feature` and `<feature>_test.go` pair here. No other file declares a
 `TestMain`. The scenarios a suite exercises against real external programs are the indexed `DH-E-*`
