@@ -119,8 +119,6 @@ var limitSurfaces = map[string]limitSurface{
 type plannedFeature struct{ Unit, Dir, Design string }
 
 var limitPlanned = []plannedFeature{
-	{"UP-DEBT-limit.packages.subagent.subagent-claude-code.", "src/harness/internal/delegate/subagent/claudecode", "dh-d-subagent-8"},
-	{"UP-DEBT-limit.packages.subagent.subagent-codex.", "src/harness/internal/delegate/subagent/codex", "dh-d-subagent-8"},
 	{"UP-DEBT-limit.packages.host.open-in-app.", "src/harness/internal/host/openpath", "dh-d-host-9"},
 }
 

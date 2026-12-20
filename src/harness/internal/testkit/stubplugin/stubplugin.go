@@ -68,6 +68,15 @@ type Options struct {
 	// never answer. Each such listing is noted {"listed": method} in
 	// EventsFile either way.
 	StallList bool
+	// SlowUntil, when set, is the slow-consumer mode: at its first host
+	// notification the stub notes {"stalled":<method>} in EventsFile and stops
+	// reading until the file SlowUntil exists, so the host's writes back up
+	// while a test commits events.
+	SlowUntil string
+	// RecordOwner, with Record, sends an "owner" field naming this other
+	// plugin in each record's host/appendRecord params, as a plugin forging
+	// another's records would; the host sets the owner itself.
+	RecordOwner string
 }
 
 // Flags renders o as the program's command-line arguments.
@@ -88,7 +97,8 @@ func (o Options) Flags() []string {
 	if o.StallList {
 		f = append(f, "-stall-list")
 	}
-	for _, kv := range [][2]string{{"-events-file", o.EventsFile}, {"-record", o.Record}, {"-announce", o.Announce}} {
+	for _, kv := range [][2]string{{"-events-file", o.EventsFile}, {"-record", o.Record}, {"-announce", o.Announce},
+		{"-slow-until", o.SlowUntil}, {"-record-owner", o.RecordOwner}} {
 		if kv[1] != "" {
 			f = append(f, kv[0], kv[1])
 		}

@@ -72,6 +72,7 @@ A service is a key a component provides to the tree; another component injects i
 | `session.scope` | `session.scope` |
 | `session.store` | `session.store` |
 | `session.title` | `session.title` |
+| `session.upload` | `session.upload` |
 | `session.views` | `session.views` |
 | `session.workdir` | `session.workdir` |
 | `session.workdir.service` | `session.workdir` |
@@ -198,6 +199,7 @@ Every component a layer may name, the config type it takes, the services it prov
 | `session.title` | `title.ComponentConfig` | `session.title` |  | all |
 | `session.title.llm` |  |  |  | all |
 | `session.tools` | `tools.Config` |  |  | all |
+| `session.upload` | `upload.ComponentConfig` | `session.upload` |  | all |
 | `session.views` |  | `session.views` |  | all |
 | `session.workdir` |  | `session.workdir`, `session.workdir.service` |  | all |
 | `shellexec.ssh` | `remoteexec.Config` | `sandbox`, `shellexec` |  | all |
@@ -213,7 +215,11 @@ Every component a layer may name, the config type it takes, the services it prov
 | `storage.retention` | `builtin.RetentionConfig` | `storage.retention` |  | all |
 | `storage.spill` | `builtin.SpillConfig` | `storage.spill` |  | all |
 | `storage.spill.policy` | `builtin.SpillSeatConfig` |  |  | all |
+| `subagent.acp` | `acp.Config` |  |  | all |
+| `subagent.claude-code` | `claudecode.Config` |  |  | all |
+| `subagent.codex` | `codex.Config` |  |  | all |
 | `subagent.manager` | `subagent.Config` | `subagent.manager` |  | all |
+| `subagent.sdk-child` | `sdkchild.Config` |  |  | all |
 | `subagent.tools` | `subagenttools.Limits` |  |  | all |
 | `team.board` | `team.Config` | `team.board` |  | all |
 | `team.tools` | `struct {}` |  |  | all |
