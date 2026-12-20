@@ -773,6 +773,7 @@
   "work.tree.state.aborted": "Aborted",
   "work.tree.state.error": "Failed",
   "work.tree.state.start-failed": "Failed to start",
+  "work.tree.state.max-tokens": "Out of context",
   "work.tree.state.interrupted": "Interrupted",
   "work.files.title": "Files",
   "work.files.changed": "Turn %d changed %d files",

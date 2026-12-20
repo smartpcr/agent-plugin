@@ -1,0 +1,279 @@
+command: GOWORK=off go -C tools/harness-gate test -count=1 -timeout 30m -p=8 -skip '^(TestBudget|TestStageFailureBeforeReadyReprobesOnce$|TestRepositoryPassesEveryGate$)' ./...
+commit: 0671f1366016f716139bdd6acf3b4883d221040c
+tree: clean
+started: 2026-12-19T13:09:43Z
+panic: test timed out after 30m0s
+	running tests:
+		TestM3S21ReadyNamesEachBlocker (7s)
+		TestM3S21ReadyNamesEachBlocker/step_without_commit (7s)
+
+goroutine 1392 [running]:
+testing.(*M).startAlarm.func1()
+	C:/Program Files/Go/src/testing/testing.go:2961 +0x34a
+created by time.goFunc
+	C:/Program Files/Go/src/time/sleep.go:182 +0x2d
+
+goroutine 1 [chan receive]:
+testing.(*T).Run(0xf8b318c9c00, {0x7ff673f13996?, 0xf8b31b39a70?}, 0x7ff6747f84a8)
+	C:/Program Files/Go/src/testing/testing.go:2268 +0x4d2
+testing.runTests.func1(0xf8b318c9c00)
+	C:/Program Files/Go/src/testing/testing.go:2744 +0x37
+testing.tRunner(0xf8b318c9c00, 0xf8b31b39b90)
+	C:/Program Files/Go/src/testing/testing.go:2195 +0xc3
+testing.runTests({0x7ff673f3976a, 0x33}, {0x7ff673f3976a, 0x33}, 0xf8b318d0780, {0x7ff6748837f8, 0x14c, 0x14c}, {0xc2c1c0330e4c20f8, 0x1a3189d4741, ...})
+	C:/Program Files/Go/src/testing/testing.go:2742 +0x505
+testing.(*M).Run(0xf8b31be1720)
+	C:/Program Files/Go/src/testing/testing.go:2602 +0x6af
+github.com/smartpcr/agent-plugin/tools/harness-gate.TestMain(0x7ff6748d37c0?)
+	E:/work/lanes/s52-0671f13-gt/tools/harness-gate/gates_test.go:30 +0x13
+main.main()
+	_testmain.go:710 +0xa5
+
+goroutine 1365 [chan receive, 7 minutes]:
+testing.(*T).Parallel(0xf8b319d8e00)
+	C:/Program Files/Go/src/testing/testing.go:1959 +0x225
+github.com/smartpcr/agent-plugin/tools/harness-gate.TestLanediagPassesItsTicketAndYields(0xf8b319d8e00)
+	E:/work/lanes/s52-0671f13-gt/tools/harness-gate/lanediag_test.go:1510 +0x2a
+testing.tRunner(0xf8b319d8e00, 0x7ff6747f8378)
+	C:/Program Files/Go/src/testing/testing.go:2195 +0xc3
+created by testing.(*T).Run in goroutine 1
+	C:/Program Files/Go/src/testing/testing.go:2260 +0x4b4
+
+goroutine 1312 [chan receive, 7 minutes]:
+testing.(*T).Parallel(0xf8b319d8400)
+	C:/Program Files/Go/src/testing/testing.go:1959 +0x225
+github.com/smartpcr/agent-plugin/tools/harness-gate.TestLanediagOrdersQueueBusyClasses(0xf8b319d8400)
+	E:/work/lanes/s52-0671f13-gt/tools/harness-gate/lanediag_test.go:1309 +0x2a
+testing.tRunner(0xf8b319d8400, 0x7ff6747f8370)
+	C:/Program Files/Go/src/testing/testing.go:2195 +0xc3
+created by testing.(*T).Run in goroutine 1
+	C:/Program Files/Go/src/testing/testing.go:2260 +0x4b4
+
+goroutine 1357 [chan receive, 7 minutes]:
+testing.(*T).Parallel(0xf8b31eed200)
+	C:/Program Files/Go/src/testing/testing.go:1959 +0x225
+github.com/smartpcr/agent-plugin/tools/harness-gate.TestLaneQueueRefusesAnotherTicketsTurnAtOnce(0xf8b31eed200)
+	E:/work/lanes/s52-0671f13-gt/tools/harness-gate/lanequeue_test.go:634 +0x27
+testing.tRunner(0xf8b31eed200, 0x7ff6747f82f0)
+	C:/Program Files/Go/src/testing/testing.go:2195 +0xc3
+created by testing.(*T).Run in goroutine 1
+	C:/Program Files/Go/src/testing/testing.go:2260 +0x4b4
+
+goroutine 1355 [chan receive, 7 minutes]:
+testing.(*T).Parallel(0xf8b31eece00)
+	C:/Program Files/Go/src/testing/testing.go:1959 +0x225
+github.com/smartpcr/agent-plugin/tools/harness-gate.TestLaneQueueLapsesUnclaimedWindows(0xf8b31eece00)
+	E:/work/lanes/s52-0671f13-gt/tools/harness-gate/lanequeue_test.go:543 +0x2a
+testing.tRunner(0xf8b31eece00, 0x7ff6747f82e0)
+	C:/Program Files/Go/src/testing/testing.go:2195 +0xc3
+created by testing.(*T).Run in goroutine 1
+	C:/Program Files/Go/src/testing/testing.go:2260 +0x4b4
+
+goroutine 1350 [chan receive, 7 minutes]:
+testing.(*T).Parallel(0xf8b31eec400)
+	C:/Program Files/Go/src/testing/testing.go:1959 +0x225
+github.com/smartpcr/agent-plugin/tools/harness-gate.TestLaneQueueStaleReleaseWritesNothing(0xf8b31eec400)
+	E:/work/lanes/s52-0671f13-gt/tools/harness-gate/lanequeue_test.go:364 +0x2a
+testing.tRunner(0xf8b31eec400, 0x7ff6747f8300)
+	C:/Program Files/Go/src/testing/testing.go:2195 +0xc3
+created by testing.(*T).Run in goroutine 1
+	C:/Program Files/Go/src/testing/testing.go:2260 +0x4b4
+
+goroutine 1364 [chan receive, 7 minutes]:
+testing.(*T).Parallel(0xf8b319d8c00)
+	C:/Program Files/Go/src/testing/testing.go:1959 +0x225
+github.com/smartpcr/agent-plugin/tools/harness-gate.TestLanediagTreatsATurnRefusalAsBusy(0xf8b319d8c00)
+	E:/work/lanes/s52-0671f13-gt/tools/harness-gate/lanediag_test.go:1475 +0x2a
+testing.tRunner(0xf8b319d8c00, 0x7ff6747f83a8)
+	C:/Program Files/Go/src/testing/testing.go:2195 +0xc3
+created by testing.(*T).Run in goroutine 1
+	C:/Program Files/Go/src/testing/testing.go:2260 +0x4b4
+
+goroutine 1349 [chan receive, 7 minutes]:
+testing.(*T).Parallel(0xf8b31eec200)
+	C:/Program Files/Go/src/testing/testing.go:1959 +0x225
+github.com/smartpcr/agent-plugin/tools/harness-gate.TestLaneQueueSerializesTheHandover(0xf8b31eec200)
+	E:/work/lanes/s52-0671f13-gt/tools/harness-gate/lanequeue_test.go:326 +0x2a
+testing.tRunner(0xf8b31eec200, 0x7ff6747f82f8)
+	C:/Program Files/Go/src/testing/testing.go:2195 +0xc3
+created by testing.(*T).Run in goroutine 1
+	C:/Program Files/Go/src/testing/testing.go:2260 +0x4b4
+
+goroutine 1358 [chan receive, 7 minutes]:
+testing.(*T).Parallel(0xf8b31eed400)
+	C:/Program Files/Go/src/testing/testing.go:1959 +0x225
+github.com/smartpcr/agent-plugin/tools/harness-gate.TestLaneQueueLapsesInTheOrderTheyFellDue(0xf8b31eed400)
+	E:/work/lanes/s52-0671f13-gt/tools/harness-gate/lanequeue_test.go:669 +0x2a
+testing.tRunner(0xf8b31eed400, 0x7ff6747f82d8)
+	C:/Program Files/Go/src/testing/testing.go:2195 +0xc3
+created by testing.(*T).Run in goroutine 1
+	C:/Program Files/Go/src/testing/testing.go:2260 +0x4b4
+
+goroutine 1359 [chan receive, 7 minutes]:
+testing.(*T).Parallel(0xf8b31eed600)
+	C:/Program Files/Go/src/testing/testing.go:1959 +0x225
+github.com/smartpcr/agent-plugin/tools/harness-gate.TestLaneQueueKeepsOrderWithinAMillisecond(0xf8b31eed600)
+	E:/work/lanes/s52-0671f13-gt/tools/harness-gate/lanequeue_test.go:718 +0x39
+testing.tRunner(0xf8b31eed600, 0x7ff6747f82c8)
+	C:/Program Files/Go/src/testing/testing.go:2195 +0xc3
+created by testing.(*T).Run in goroutine 1
+	C:/Program Files/Go/src/testing/testing.go:2260 +0x4b4
+
+goroutine 1356 [chan receive, 7 minutes]:
+testing.(*T).Parallel(0xf8b31eed000)
+	C:/Program Files/Go/src/testing/testing.go:1959 +0x225
+github.com/smartpcr/agent-plugin/tools/harness-gate.TestLaneQueueKeepsADiagnosisTurn(0xf8b31eed000)
+	E:/work/lanes/s52-0671f13-gt/tools/harness-gate/lanequeue_test.go:577 +0x1c
+testing.tRunner(0xf8b31eed000, 0x7ff6747f82b8)
+	C:/Program Files/Go/src/testing/testing.go:2195 +0xc3
+created by testing.(*T).Run in goroutine 1
+	C:/Program Files/Go/src/testing/testing.go:2260 +0x4b4
+
+goroutine 1360 [chan receive, 7 minutes]:
+testing.(*T).Parallel(0xf8b31eed800)
+	C:/Program Files/Go/src/testing/testing.go:1959 +0x225
+github.com/smartpcr/agent-plugin/tools/harness-gate.TestLaneQueueLapsesAgedTicketsAtARelease(0xf8b31eed800)
+	E:/work/lanes/s52-0671f13-gt/tools/harness-gate/lanequeue_test.go:760 +0x2a
+testing.tRunner(0xf8b31eed800, 0x7ff6747f82d0)
+	C:/Program Files/Go/src/testing/testing.go:2195 +0xc3
+created by testing.(*T).Run in goroutine 1
+	C:/Program Files/Go/src/testing/testing.go:2260 +0x4b4
+
+goroutine 1354 [chan receive, 7 minutes]:
+testing.(*T).Parallel(0xf8b31eecc00)
+	C:/Program Files/Go/src/testing/testing.go:1959 +0x225
+github.com/smartpcr/agent-plugin/tools/harness-gate.TestLaneQueueKeepsFirstComeOrder(0xf8b31eecc00)
+	E:/work/lanes/s52-0671f13-gt/tools/harness-gate/lanequeue_test.go:504 +0x2a
+testing.tRunner(0xf8b31eecc00, 0x7ff6747f82c0)
+	C:/Program Files/Go/src/testing/testing.go:2195 +0xc3
+created by testing.(*T).Run in goroutine 1
+	C:/Program Files/Go/src/testing/testing.go:2260 +0x4b4
+
+goroutine 1446 [chan receive]:
+testing.(*T).Run(0xf8b31f38200, {0x7ff673efc346?, 0x7ff673eee729?}, 0xf8b3197eb40)
+	C:/Program Files/Go/src/testing/testing.go:2268 +0x4d2
+github.com/smartpcr/agent-plugin/tools/harness-gate.TestM3S21ReadyNamesEachBlocker(0xf8b31f38200)
+	E:/work/lanes/s52-0671f13-gt/tools/harness-gate/m3s21close_test.go:93 +0x8d8
+testing.tRunner(0xf8b31f38200, 0x7ff6747f84a8)
+	C:/Program Files/Go/src/testing/testing.go:2195 +0xc3
+created by testing.(*T).Run in goroutine 1
+	C:/Program Files/Go/src/testing/testing.go:2260 +0x4b4
+
+goroutine 1363 [chan receive, 7 minutes]:
+testing.(*T).Parallel(0xf8b319d8a00)
+	C:/Program Files/Go/src/testing/testing.go:1959 +0x225
+github.com/smartpcr/agent-plugin/tools/harness-gate.TestLanediagCheckBoundsQueueBusy(0xf8b319d8a00)
+	E:/work/lanes/s52-0671f13-gt/tools/harness-gate/lanediag_test.go:1421 +0x27
+testing.tRunner(0xf8b319d8a00, 0x7ff6747f8310)
+	C:/Program Files/Go/src/testing/testing.go:2195 +0xc3
+created by testing.(*T).Run in goroutine 1
+	C:/Program Files/Go/src/testing/testing.go:2260 +0x4b4
+
+goroutine 1362 [chan receive, 7 minutes]:
+testing.(*T).Parallel(0xf8b319d8800)
+	C:/Program Files/Go/src/testing/testing.go:1959 +0x225
+github.com/smartpcr/agent-plugin/tools/harness-gate.TestLanediagKeepsAFinalVerdictFinal(0xf8b319d8800)
+	E:/work/lanes/s52-0671f13-gt/tools/harness-gate/lanediag_test.go:1385 +0x2a
+testing.tRunner(0xf8b319d8800, 0x7ff6747f8350)
+	C:/Program Files/Go/src/testing/testing.go:2195 +0xc3
+created by testing.(*T).Run in goroutine 1
+	C:/Program Files/Go/src/testing/testing.go:2260 +0x4b4
+
+goroutine 1313 [chan receive, 7 minutes]:
+testing.(*T).Parallel(0xf8b319d8600)
+	C:/Program Files/Go/src/testing/testing.go:1959 +0x225
+github.com/smartpcr/agent-plugin/tools/harness-gate.TestLanediagRetriesAfterAQueueBusyDiagnosis(0xf8b319d8600)
+	E:/work/lanes/s52-0671f13-gt/tools/harness-gate/lanediag_test.go:1353 +0x2a
+testing.tRunner(0xf8b319d8600, 0x7ff6747f8380)
+	C:/Program Files/Go/src/testing/testing.go:2195 +0xc3
+created by testing.(*T).Run in goroutine 1
+	C:/Program Files/Go/src/testing/testing.go:2260 +0x4b4
+
+goroutine 1353 [chan receive, 7 minutes]:
+testing.(*T).Parallel(0xf8b31eeca00)
+	C:/Program Files/Go/src/testing/testing.go:1959 +0x225
+github.com/smartpcr/agent-plugin/tools/harness-gate.TestLaneQueueBusyAtAReleaseKeepsTheRunsExit(0xf8b31eeca00)
+	E:/work/lanes/s52-0671f13-gt/tools/harness-gate/lanequeue_test.go:464 +0x1c
+testing.tRunner(0xf8b31eeca00, 0x7ff6747f82a0)
+	C:/Program Files/Go/src/testing/testing.go:2195 +0xc3
+created by testing.(*T).Run in goroutine 1
+	C:/Program Files/Go/src/testing/testing.go:2260 +0x4b4
+
+goroutine 1352 [chan receive, 7 minutes]:
+testing.(*T).Parallel(0xf8b31eec800)
+	C:/Program Files/Go/src/testing/testing.go:1959 +0x225
+github.com/smartpcr/agent-plugin/tools/harness-gate.TestLaneQueueBusyAtATryStartsNothing(0xf8b31eec800)
+	E:/work/lanes/s52-0671f13-gt/tools/harness-gate/lanequeue_test.go:428 +0x2a
+testing.tRunner(0xf8b31eec800, 0x7ff6747f82a8)
+	C:/Program Files/Go/src/testing/testing.go:2195 +0xc3
+created by testing.(*T).Run in goroutine 1
+	C:/Program Files/Go/src/testing/testing.go:2260 +0x4b4
+
+goroutine 1351 [chan receive, 7 minutes]:
+testing.(*T).Parallel(0xf8b31eec600)
+	C:/Program Files/Go/src/testing/testing.go:1959 +0x225
+github.com/smartpcr/agent-plugin/tools/harness-gate.TestLaneQueueRecoversAKilledHolder(0xf8b31eec600)
+	E:/work/lanes/s52-0671f13-gt/tools/harness-gate/lanequeue_test.go:394 +0x2a
+testing.tRunner(0xf8b31eec600, 0x7ff6747f82e8)
+	C:/Program Files/Go/src/testing/testing.go:2195 +0xc3
+created by testing.(*T).Run in goroutine 1
+	C:/Program Files/Go/src/testing/testing.go:2260 +0x4b4
+
+goroutine 1361 [chan receive, 7 minutes]:
+testing.(*T).Parallel(0xf8b31eeda00)
+	C:/Program Files/Go/src/testing/testing.go:1959 +0x225
+github.com/smartpcr/agent-plugin/tools/harness-gate.TestLaneQueueYieldLapsesOnlyWhatKeepsState(0xf8b31eeda00)
+	E:/work/lanes/s52-0671f13-gt/tools/harness-gate/lanequeue_test.go:793 +0x2a
+testing.tRunner(0xf8b31eeda00, 0x7ff6747f8308)
+	C:/Program Files/Go/src/testing/testing.go:2195 +0xc3
+created by testing.(*T).Run in goroutine 1
+	C:/Program Files/Go/src/testing/testing.go:2260 +0x4b4
+
+goroutine 1447 [syscall]:
+syscall.syscalln(0x0?, 0x0?, {0xf8b319d7010?, 0xf8b31f377a0?, 0x0?})
+	C:/Program Files/Go/src/runtime/syscall_windows.go:427 +0x48
+syscall.SyscallN(0x98?, {0xf8b319d7010?, 0x7ff674734cd0?, 0x7ff8f9162101?})
+	C:/Program Files/Go/src/syscall/dll_windows.go:99 +0x1e
+syscall.createFile(0xf8b31f377a0?, 0x80000000, 0x3, 0x98?, 0x3, 0x2000001, 0x0)
+	C:/Program Files/Go/src/syscall/zsyscall_windows.go:507 +0xed
+syscall.Open({0xf8b31f377a0?, 0x98?}, 0x80000, 0x0)
+	C:/Program Files/Go/src/syscall/syscall_windows.go:444 +0x1ac
+os.openFileNolog({0xf8b31f377a0, 0x98}, 0x0, 0x319d7270?)
+	C:/Program Files/Go/src/os/file_windows.go:162 +0xa7
+os.OpenFile({0xf8b31f377a0, 0x98}, 0x0, 0x0)
+	C:/Program Files/Go/src/os/file.go:412 +0x3e
+os.Open(...)
+	C:/Program Files/Go/src/os/file.go:390
+github.com/smartpcr/agent-plugin/tools/harness-gate/closure.readDocument({0xf8b31d9a690, 0x68}, {0xf8b31e09e30, 0x2f}, {0x0, 0x0, 0x0})
+	E:/work/lanes/s52-0671f13-gt/tools/harness-gate/closure/entry.go:357 +0xd3
+github.com/smartpcr/agent-plugin/tools/harness-gate/closure.ReadEntryInputs({0xf8b31d9a690, 0x68}, {{0x7ff673ef22c4, 0xe}, {0x7ff673ef22ee, 0xe}, {0xf8b31b48070, 0x7, 0x7}, {0x7ff673ee6a33, ...}, ...})
+	E:/work/lanes/s52-0671f13-gt/tools/harness-gate/closure/entry.go:320 +0x5d4
+github.com/smartpcr/agent-plugin/tools/harness-gate.runEntry({0xf8b31c201f0, 0x4, 0x4}, {0x7ff6747ec850, 0xf8b31cf8840}, {0x7ff6747ec850, 0xf8b31cf8870})
+	E:/work/lanes/s52-0671f13-gt/tools/harness-gate/entry.go:89 +0x8a7
+github.com/smartpcr/agent-plugin/tools/harness-gate.run({0x7ff6747f3380, 0x7ff6748d37c0}, {0xf8b31c201e0, 0x5, 0x5}, {0x7ff6747ec850, 0xf8b31cf8840}, {0x7ff6747ec850, 0xf8b31cf8870})
+	E:/work/lanes/s52-0671f13-gt/tools/harness-gate/main.go:233 +0x125
+github.com/smartpcr/agent-plugin/tools/harness-gate.runClosureGate(0x50?, {0xf8b31c201e0, 0x5, 0x5})
+	E:/work/lanes/s52-0671f13-gt/tools/harness-gate/stageclose_test.go:34 +0xa7
+github.com/smartpcr/agent-plugin/tools/harness-gate.assertM3S21ReadyAgrees(0xf8b31f38600, {0xf8b31d9a5b0, 0x68})
+	E:/work/lanes/s52-0671f13-gt/tools/harness-gate/m3s21close_test.go:198 +0x274
+github.com/smartpcr/agent-plugin/tools/harness-gate.TestM3S21ReadyNamesEachBlocker.func1(0xf8b31f38600)
+	E:/work/lanes/s52-0671f13-gt/tools/harness-gate/m3s21close_test.go:96 +0x89
+testing.tRunner(0xf8b31f38600, 0xf8b3197eb40)
+	C:/Program Files/Go/src/testing/testing.go:2195 +0xc3
+created by testing.(*T).Run in goroutine 1446
+	C:/Program Files/Go/src/testing/testing.go:2260 +0x4b4
+FAIL	github.com/smartpcr/agent-plugin/tools/harness-gate	1801.746s
+ok  	github.com/smartpcr/agent-plugin/tools/harness-gate/acceptance	58.558s
+ok  	github.com/smartpcr/agent-plugin/tools/harness-gate/analyzers	351.611s
+ok  	github.com/smartpcr/agent-plugin/tools/harness-gate/candidate	78.277s
+ok  	github.com/smartpcr/agent-plugin/tools/harness-gate/closure	77.959s
+ok  	github.com/smartpcr/agent-plugin/tools/harness-gate/guarded	7.462s
+ok  	github.com/smartpcr/agent-plugin/tools/harness-gate/inputs	56.960s
+ok  	github.com/smartpcr/agent-plugin/tools/harness-gate/modcheck	909.049s
+ok  	github.com/smartpcr/agent-plugin/tools/harness-gate/publish	163.717s
+ok  	github.com/smartpcr/agent-plugin/tools/harness-gate/sandboxstatus	2.424s
+ok  	github.com/smartpcr/agent-plugin/tools/harness-gate/surface	208.905s
+ok  	github.com/smartpcr/agent-plugin/tools/harness-gate/variants	31.567s
+FAIL
+ended: 2026-12-19T13:40:29Z
+exit: 1
