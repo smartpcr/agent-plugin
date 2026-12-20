@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin"
@@ -245,35 +246,36 @@ func TestFeedAccountsForAnUndeliverableEvent(t *testing.T) {
 // plugin's life is cancelled); that is the teardown, not a delivery failure:
 // nothing is reported for the withdrawn plugin.
 func TestFeedClosedMidSendReportsNoFailure(t *testing.T) {
-	writing, returned := make(chan struct{}), make(chan struct{})
-	unblock := make(chan struct{})
-	send := func(string, any) error {
-		close(writing)
-		<-unblock
-		defer close(returned)
-		return context.Canceled
-	}
-	var mu sync.Mutex
-	var failed []string
-	f := newFeed(4, send, func(method string, err error) {
+	synctest.Test(t, func(t *testing.T) {
+		writing, unblock := make(chan struct{}), make(chan struct{})
+		send := func(string, any) error {
+			close(writing)
+			<-unblock
+			return context.Canceled
+		}
+		var mu sync.Mutex
+		var failed []string
+		f := newFeed(4, send, func(method string, err error) {
+			mu.Lock()
+			defer mu.Unlock()
+			failed = append(failed, method+": "+err.Error())
+		})
+		f.subscribe([]string{"a"}, true)
+		f.offer("s1", 1, "a", `{}`)
+		select {
+		case <-writing:
+		case <-time.After(10 * time.Second):
+			t.Fatal("the event was not sent")
+		}
+		f.close()
+		close(unblock)
+		// The sender has taken the send's outcome and ended: nothing more can
+		// be reported.
+		synctest.Wait()
 		mu.Lock()
 		defer mu.Unlock()
-		failed = append(failed, method+": "+err.Error())
+		if len(failed) != 0 {
+			t.Fatalf("a send ended by unload was reported: %v", failed)
+		}
 	})
-	f.subscribe([]string{"a"}, true)
-	f.offer("s1", 1, "a", `{}`)
-	select {
-	case <-writing:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the event was not sent")
-	}
-	f.close()
-	close(unblock)
-	<-returned
-	time.Sleep(50 * time.Millisecond)
-	mu.Lock()
-	defer mu.Unlock()
-	if len(failed) != 0 {
-		t.Fatalf("a send ended by unload was reported: %v", failed)
-	}
 }

@@ -5,6 +5,7 @@ import (
 	"sync"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin"
 )
 
 // owned is what one plugin holds in the host for as long as its fiber lives
@@ -15,8 +16,9 @@ import (
 // is disposed, before that fiber's effects unwind, so a plugin whose fiber is
 // gone keeps no subscription, receives no event and lists no skill.
 type owned struct {
-	b    *bridge
-	once sync.Once
+	b       *bridge
+	once    sync.Once
+	onEnded func(plugin.ID) // set only by tests: runs once the share has ended
 
 	mu    sync.Mutex
 	hs    []*cordis.EffectHandle // released by end, last first
@@ -27,9 +29,10 @@ type owned struct {
 // fiber, so it never outlives the plugin. It fires as the fiber leaves its
 // parent, before the fiber waits for its dependents to unload and releases its
 // effects; the plugin's disposer ends the rest regardless. A root fiber has no
-// parent to leave, so it ends only with its plugin's disposer.
-func own(ctx *cordis.Context, b *bridge) (*owned, error) {
-	o := &owned{b: b}
+// parent to leave, so it ends only with its plugin's disposer. onEnded, when
+// not nil, runs once the share has ended.
+func own(ctx *cordis.Context, b *bridge, onEnded func(plugin.ID)) (*owned, error) {
+	o := &owned{b: b, onEnded: onEnded}
 	fiber := ctx.Fiber()
 	if fiber.Parent().Fiber() == fiber {
 		return o, nil
@@ -83,5 +86,8 @@ func (o *owned) end() {
 			hs[i].Dispose()
 		}
 		o.b.retire()
+		if o.onEnded != nil {
+			o.onEnded(o.b.id)
+		}
 	})
 }

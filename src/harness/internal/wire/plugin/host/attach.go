@@ -485,7 +485,7 @@ func (m *Manager) startAttached(scope *cordis.Context, key attachKey, a *attachm
 		// The plugin's share ends with the agent scope's fiber (DH-D-EXT-9),
 		// watched from that fiber, even though its listener lives on
 		// plugin.host's fiber.
-		o, err := own(scope, b)
+		o, err := own(scope, b, m.shareEnded)
 		if err != nil {
 			started()
 			b.close()

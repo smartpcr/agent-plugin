@@ -297,6 +297,15 @@ func TestSkillsVanishWithThePluginFiber(t *testing.T) {
 	root, _, rec := scoped(t, nil)
 	reg := skill.New(skill.Default(), nil)
 	m := host.NewManager(t.TempDir(), false, "0.0.0-test")
+	// shared closes once the plugin's share has ended: the signal the watch
+	// gives, with no wait on the wall clock.
+	shared := make(chan struct{})
+	endShare := sync.OnceFunc(func() { close(shared) })
+	host.SetShareEnded(m, func(id plugin.ID) {
+		if id == "stub" {
+			endShare()
+		}
+	})
 	sessions := withSessions(t, root, memstore.New(), m, second(skill.Key.Provide(root, skill.Registry(reg))))
 	dir := t.TempDir()
 	file, release := filepath.Join(dir, "events.jsonl"), filepath.Join(dir, "release")
@@ -437,10 +446,13 @@ func TestSkillsVanishWithThePluginFiber(t *testing.T) {
 	}
 	// The fiber has left its parent and waits for its dependent: the watch
 	// ends the plugin's share now, before the fiber's effects unwind.
-	for deadline := time.Now().Add(30 * time.Second); deploy(); time.Sleep(10 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatal("the skill stayed in the catalogue while the plugin's fiber waited for its dependent")
-		}
+	select {
+	case <-shared:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the plugin's share did not end while its fiber waited for its dependent")
+	}
+	if deploy() {
+		t.Fatal("the skill stayed in the catalogue while the plugin's fiber waited for its dependent")
 	}
 	// Only the test's service and the plugin itself, whose disposer stops the
 	// process, wait for the fiber's effects to unwind; the watch, the listener,

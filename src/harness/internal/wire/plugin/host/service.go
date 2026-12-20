@@ -125,6 +125,9 @@ type Manager struct {
 	starting sync.WaitGroup
 	// beforeStart, set only by tests, runs just before an attach starts.
 	beforeStart func()
+	// shareEnded, set only by tests, runs once a plugin's share (its
+	// subscriptions, feed, tools and skills) has ended.
+	shareEnded func(plugin.ID)
 	// attachOff is Config.ModelAuthored == off, read by each Attach.
 	attachOff atomic.Bool
 }
@@ -309,7 +312,7 @@ func (m *Manager) Run(owner *cordis.Context, e plugin.Entry) (*cordis.EffectHand
 		}
 		// The plugin's share ends with owner's fiber (DH-D-EXT-9): its
 		// committed-event subscription, feed, tools and skills.
-		o, err := own(owner, b)
+		o, err := own(owner, b, m.shareEnded)
 		if err != nil {
 			return fail(err)
 		}
