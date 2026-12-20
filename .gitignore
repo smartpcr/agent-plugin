@@ -26,6 +26,9 @@ dist/
 
 .worktree/
 .forge/
+# The budget gate's Windows temporary directories under the gate root; one a
+# killed run left stays in place.
+/.budget-tmp-*/
 
 # Python (src/sdk/python, C145)
 __pycache__/
