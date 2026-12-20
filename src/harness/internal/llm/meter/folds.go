@@ -28,6 +28,10 @@ type Usage struct {
 	// Last is the usage of the last attempt that reported any; LastSeq its seq.
 	Last    vocab.Usage `json:"last"`
 	LastSeq event.Seq   `json:"last_seq,omitempty"`
+	// Delegated is the part of Billed external children's products billed
+	// for the session's delegated tasks (subagent/settled, DH-D-SUBAGENT-8);
+	// it is not an attempt of the session's.
+	Delegated vocab.Usage `json:"delegated"`
 }
 
 // Prompt is the tokens of a usage's request: uncached input, cache reads and
@@ -37,11 +41,12 @@ func Prompt(u vocab.Usage) int { return u.Input + u.CacheRead + u.CacheWrite }
 // Total is the sum of the four disjoint buckets.
 func Total(u vocab.Usage) int { return Prompt(u) + u.Output }
 
-// UsageView is the tokenUsage fold over the settlement events.
+// UsageView is the tokenUsage fold over the settlement events: the model's
+// and the delegated runs'.
 func UsageView() views.Definition[Usage] {
 	return views.Definition[Usage]{
-		Key: UsageKey, Version: 3, Stored: true,
-		Types: []string{event.AssistantMessage.Name(), event.AssistantAttempt.Name()},
+		Key: UsageKey, Version: 4, Stored: true,
+		Types: []string{event.AssistantMessage.Name(), event.AssistantAttempt.Name(), views.SubagentSettled},
 		Init:  func(session.Header) Usage { return Usage{} },
 		Apply: func(s Usage, ev event.Event) (Usage, bool) {
 			var u *vocab.Usage
@@ -58,6 +63,14 @@ func UsageView() views.Definition[Usage] {
 					return s, false
 				}
 				u = p.Usage
+			case views.SubagentSettled:
+				d := views.DelegatedUsage(ev)
+				if d == nil {
+					return s, false
+				}
+				s.Billed = add(s.Billed, *d)
+				s.Delegated = add(s.Delegated, *d)
+				return s, true
 			default:
 				return s, false
 			}
