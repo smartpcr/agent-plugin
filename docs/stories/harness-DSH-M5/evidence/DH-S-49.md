@@ -227,7 +227,7 @@ commit, recorded under `docs/stories/harness-DSH-M1/evidence/runs/` by commit (c
 
 ### Open items
 
-- Commit (c): Stage 2.6 merged as `e8757d148cdcd75627eb14743b75cb707e5b8749` (#775) with Windows attempt 1 on `a772ab28` only (implementation-plan P-138); the two-lane proof of the re-pin is Stage 14.1's lane records of its E, named in Stage 14.1's PR (Stage 14.1 E 1).
+- Commit (c): Stage 2.6 merged as `e8757d148cdcd75627eb14743b75cb707e5b8749` (#775) with Windows attempt 1 on `a772ab28` only (implementation-plan P-138); the two-lane proof of the re-pin is Stage 14.1's lane records of its E, named in Stage 14.1's PR (Stage 14.1 E 2).
 
 ## Owner defaults (M2-C-4)
 
