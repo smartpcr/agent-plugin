@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -38,18 +37,22 @@ import (
 // bundle with provider model and target language zh,
 // When (1) a prompt produces English reasoning and its block is translated
 // through translate.view's routes; (2) the viewer switches to the original and
-// back; (3) the block is drawn again; (4) a second turn leaves one block
-// untranslated, the host is stopped and started, both blocks are drawn
+// back; (3) the block is drawn again; (4) a second turn holds reasoning with a
+// piece not translated before (the prompt is asked up to three times) and is
+// left untranslated, the host is stopped and started, both blocks are drawn
 // without the session being resumed, and the second is then translated,
 // Then (1) every translatable paragraph of the block has its translation/request
-// events, one per piece and none for anything else, holding the instruction and
-// together exactly that paragraph, each committed before its translation/outcome;
-// the proxy saw exactly one model dispatch per request, carrying its instruction
-// and its text, and no assistant/message changed; (2) and (3) add no request
-// and no dispatch; (4) the saved translation shows, the untranslated block is
-// offered for translation, drawing after the restart dispatches nothing, and
-// translating it in the session nobody drives (U-K2-13) files its requests
-// before their outcomes, dispatches each once and changes no assistant/message.
+// events, one per piece (translate.Pieces at the maxTextRunes the scenario
+// sets) with exactly that piece's text and none for anything else, holding the
+// instruction, each committed before its translation/outcome;
+// the proxy saw exactly one model dispatch per request, holding only its
+// instruction and its text, and no assistant/message changed; (2) and (3) add
+// no request and no dispatch; (4) the saved translation shows, the second
+// block draws as its saved pieces say (idle while one is missing, showing the
+// translation of its saved paragraphs), drawing after the restart dispatches
+// nothing, and translating it in the session nobody drives (U-K2-13) requests
+// only pieces not translated before, files its requests before their
+// outcomes, dispatches each once and changes no assistant/message.
 //
 // Preflight (TEC-3): the proxy accepts a connection, then one tiny completion on
 // the route through it on a home of its own. A completion that fails is the
@@ -63,9 +66,10 @@ import (
 // DSH_SCENARIO_XMISC1_PROXY, a command over {log} starting the recording proxy
 // that writes JSON lines; DSH_SCENARIO_XMISC1_PROXY_URL;
 // DSH_SCENARIO_XMISC1_PROXY_CA, its authority's PEM file;
-// DSH_SCENARIO_XMISC1_LAYER, a web layer over {route}, {model}, {workspace} and
-// {ca} turning on reasoning-translation (translate.view provider model,
-// targetLanguage zh); DSH_SCENARIO_XMISC1_PROMPT, a prompt the model reasons
+// DSH_SCENARIO_XMISC1_LAYER, a web layer over {route}, {model}, {workspace},
+// {ca} and {maxTextRunes} turning on reasoning-translation (translate.view
+// provider model, targetLanguage zh; translate's maxTextRunes {maxTextRunes});
+// DSH_SCENARIO_XMISC1_PROMPT, a prompt the model reasons
 // about in English over several paragraphs.
 //
 //dsh:scenario DH-E-XMISC-1
@@ -84,8 +88,14 @@ func TestModelTranslatesReasoning(t *testing.T) {
 		// The route's own client trusts the proxy's authority too.
 		env := []string{"HTTPS_PROXY=" + proxy, "HTTP_PROXY=" + proxy, "NO_PROXY=127.0.0.1,localhost", "NODE_EXTRA_CA_CERTS=" + ca}
 		xmisc1Preflight(t, s.Bin, model, ca, env, capture)
+		// The scenario sets the piece limit, so the oracle cuts pieces by the
+		// limit the service uses (service.go pieces).
+		limit := xmisc1MaxTextRunes
+		if raw, err := os.ReadFile(need(t, "DSH_SCENARIO_XMISC1_LAYER", "a web layer turning on reasoning-translation")); err != nil || !strings.Contains(string(raw), "{maxTextRunes}") {
+			t.Fatalf("DSH_SCENARIO_XMISC1_LAYER must set translate's maxTextRunes to {maxTextRunes} (read: %v)", err)
+		}
 		layer := writeLayer(t, layerInput(t, "DSH_SCENARIO_XMISC1_LAYER", "a web layer turning on reasoning-translation with provider model and target zh",
-			map[string]string{"route": claudeCodeRoute.ID, "model": model, "workspace": s.Workspace, "ca": ca}))
+			map[string]string{"route": claudeCodeRoute.ID, "model": model, "workspace": s.Workspace, "ca": ca, "maxTextRunes": strconv.Itoa(limit)}))
 		prompt := need(t, "DSH_SCENARIO_XMISC1_PROMPT", "a prompt answered with English reasoning")
 		e := &extHost{t: t, s: s, layer: layer, route: claudeCodeRoute.ID, model: model, env: env}
 		e.start()
@@ -105,7 +115,7 @@ func TestModelTranslatesReasoning(t *testing.T) {
 			t.Fatalf("(1) no translation/request for block %v", first)
 		}
 		system := reqs[0].System
-		for _, miss := range xmisc1Coverage(first.text, reqs, nil) {
+		for _, miss := range xmisc1Coverage(first.text, reqs, nil, limit) {
 			t.Errorf("(1) %s", miss)
 		}
 		for _, r := range reqs {
@@ -143,8 +153,22 @@ func TestModelTranslatesReasoning(t *testing.T) {
 			t.Errorf("(2/3) switching and drawing again dispatched %d translations to the model, want none", n)
 		}
 
-		// (4)
+		// (4) The first block's requests are the identities saved so far; a
+		// piece of the second block with one of them reuses its result
+		// (service.go Lookup), so the second turn must hold a piece without
+		// one for the idle session to translate. The prompt is asked again
+		// while the turn's reasoning was all translated before.
+		var saved []string
+		for _, r := range reqs {
+			saved = append(saved, r.Text)
+		}
 		second := xmiscTurn(e, prompt)
+		for turns := 1; xmisc1Uncached(second.text, saved, limit) == 0; turns++ {
+			if turns == xmisc1Turns {
+				t.Fatalf("(4) %d more turns held reasoning translated before in full; the idle session would translate nothing new", turns)
+			}
+			second = xmiscTurn(e, prompt)
+		}
 		m = mark()
 		_ = terminate(t, e.h)
 		e.h.await(time.Minute)
@@ -152,8 +176,9 @@ func TestModelTranslatesReasoning(t *testing.T) {
 		if d := xmiscBlock(e, http.MethodGet, first, ""); d.State != "translated" {
 			t.Errorf("(4) the translated block drew %+v after the restart, want translated", d)
 		}
-		if d := xmiscBlock(e, http.MethodGet, second, ""); d.State != "idle" || d.Show != "original" {
-			t.Errorf("(4) the untranslated block drew %+v, want idle showing the original", d)
+		state, show := xmisc1Drawn(second.text, saved, limit)
+		if d := xmiscBlock(e, http.MethodGet, second, ""); d.State != state || d.Show != show {
+			t.Errorf("(4) the untranslated block drew %+v, want %s showing the %s (its saved paragraphs show)", d, state, show)
 		}
 		idle := storedHistory(t, s, s.Home, e.session)
 		if n := len(xmiscRequests(t, idle, first)); n != len(reqs) {
@@ -178,11 +203,10 @@ func TestModelTranslatesReasoning(t *testing.T) {
 		}
 		// A piece the first block translated is the same identity, so its
 		// saved result is reused and it is neither requested nor dispatched.
-		var saved []string
-		for _, r := range reqs {
-			saved = append(saved, r.Text)
+		if len(later) == 0 {
+			t.Errorf("(4) translating block %v, which holds pieces not translated before, made no request", second)
 		}
-		for _, miss := range xmisc1Coverage(second.text, later, saved) {
+		for _, miss := range xmisc1Coverage(second.text, later, saved, limit) {
 			t.Errorf("(4) %s", miss)
 		}
 		for _, miss := range xmisc1Dispatched(capture.since(t, m), system, later) {
@@ -220,81 +244,120 @@ func xmisc1Preflight(t *testing.T, bin, model, ca string, env []string, capture 
 	}
 }
 
+// xmisc1MaxTextRunes is the piece limit the scenario's layer sets for
+// translate (translate.Config.MaxTextRunes), small enough that a long
+// reasoning paragraph is sent in more than one piece.
+const xmisc1MaxTextRunes = 400
+
+// xmisc1Turns is how many turns (4) asks for reasoning holding a piece not
+// translated before.
+const xmisc1Turns = 3
+
 // xmisc1Coverage is how reqs, the translation/request events of one block,
-// fail to cover its text, given saved, the texts translated before the block.
-// The service sends each identity once and reuses a saved result (service.go
-// Lookup and flight), so each translatable paragraph must be its pieces in
-// order (ignoring whitespace, where pieces were cut), each piece either
-// requested as that paragraph's piece k, once, or a text already translated:
-// one in saved or one requested elsewhere in the block. No other paragraph is
-// requested, no text in saved is requested again and no text is requested
-// twice.
-func xmisc1Coverage(text string, reqs []xmiscRequest, saved []string) []string {
-	squash := func(s string) string { return strings.Join(strings.Fields(s), "") }
+// fail to cover its text, given saved, the texts translated before the block,
+// and limit, the piece limit. The service cuts each translatable paragraph
+// into translate.Pieces(text, limit), names a result by the exact text of its
+// piece and sends each identity once, reusing a saved result (service.go
+// pieces, Lookup and flight). So each piece k of paragraph i is either
+// requested as paragraph i piece k with exactly its text, once, or its text is
+// already known: in saved or requested for another piece of the block. No
+// other paragraph or piece is requested, no text in saved is requested again
+// and no text is requested twice.
+func xmisc1Coverage(text string, reqs []xmiscRequest, saved []string, limit int) []string {
 	ps := translate.Paragraphs(text)
-	pieces := map[int]map[int]string{}
 	before := map[string]bool{}
 	for _, s := range saved {
-		before[squash(s)] = true
+		before[s] = true
 	}
-	known := maps.Clone(before)
-	asked := map[string]*int64{}
+	asked := map[string]int64{}
+	got := map[[2]int]bool{}
 	var miss []string
 	for _, r := range reqs {
-		p, t := r.Fragment.Para, squash(r.Text)
-		switch {
-		case before[t]:
+		switch seq, twice := asked[r.Text]; {
+		case before[r.Text]:
 			miss = append(miss, fmt.Sprintf("request %d sends %q, which was translated before", r.seq, r.Text))
-		case asked[t] != nil:
-			miss = append(miss, fmt.Sprintf("requests %d and %d both send %q", *asked[t], r.seq, r.Text))
+		case twice:
+			miss = append(miss, fmt.Sprintf("requests %d and %d both send %q", seq, r.seq, r.Text))
+		default:
+			asked[r.Text] = r.seq
 		}
-		asked[t], known[t] = &r.seq, true
-		switch {
-		case p < 0 || p >= len(ps) || ps[p].Skip:
+		p := r.Fragment.Para
+		if p < 0 || p >= len(ps) || ps[p].Skip {
 			miss = append(miss, fmt.Sprintf("request %d names paragraph %d, not a translatable paragraph of the block", r.seq, p))
 			continue
-		case pieces[p] == nil:
-			pieces[p] = map[int]string{}
 		}
-		if _, dup := pieces[p][r.Piece]; dup {
+		want := translate.Pieces(ps[p].Text, limit)
+		switch {
+		case r.Piece < 0 || r.Piece >= len(want):
+			miss = append(miss, fmt.Sprintf("request %d names piece %d of paragraph %d, which has %d", r.seq, r.Piece, p, len(want)))
+			continue
+		case r.Text != want[r.Piece]:
+			miss = append(miss, fmt.Sprintf("request %d sends %q as paragraph %d piece %d, which is %q", r.seq, r.Text, p, r.Piece, want[r.Piece]))
+		}
+		if got[[2]int{p, r.Piece}] {
 			miss = append(miss, fmt.Sprintf("paragraph %d piece %d was requested twice", p, r.Piece))
 		}
-		pieces[p][r.Piece] = squash(r.Text)
+		got[[2]int{p, r.Piece}] = true
 	}
 	for i, p := range ps {
 		if p.Skip {
 			continue
 		}
-		got, last := pieces[i], -1
-		for k := range got {
-			last = max(last, k)
-		}
-		// fill reports whether rest is pieces k, k+1, ... in order, using
-		// every requested piece and filling the others with known texts.
-		var fill func(k int, rest string) bool
-		fill = func(k int, rest string) bool {
-			if rest == "" {
-				return k > last
+		for k, piece := range translate.Pieces(p.Text, limit) {
+			if _, ok := asked[piece]; got[[2]int{i, k}] || ok || before[piece] {
+				continue
 			}
-			if s, ok := got[k]; ok {
-				return s != "" && strings.HasPrefix(rest, s) && fill(k+1, rest[len(s):])
-			}
-			for s := range known {
-				if s != "" && strings.HasPrefix(rest, s) && fill(k+1, rest[len(s):]) {
-					return true
-				}
-			}
-			return false
-		}
-		switch {
-		case fill(0, squash(p.Text)):
-		case len(got) == 0:
-			miss = append(miss, fmt.Sprintf("paragraph %d (%q) was neither requested nor translated before", i, p.Text))
-		default:
-			miss = append(miss, fmt.Sprintf("paragraph %d's requested pieces %v and the texts translated before do not make %q", i, slices.Sorted(maps.Keys(got)), p.Text))
+			miss = append(miss, fmt.Sprintf("paragraph %d piece %d (%q) was neither requested nor translated before", i, k, piece))
 		}
 	}
 	return miss
+}
+
+// xmisc1Uncached is how many translatable paragraphs of text have a piece,
+// cut at limit, whose exact text is not in saved: the paragraphs a draw finds
+// no saved translation for (service.go Lookup is all or nothing).
+func xmisc1Uncached(text string, saved []string, limit int) int {
+	n := 0
+	for _, p := range translate.Paragraphs(text) {
+		if p.Skip {
+			continue
+		}
+		for _, piece := range translate.Pieces(p.Text, limit) {
+			if !slices.Contains(saved, piece) {
+				n++
+				break
+			}
+		}
+	}
+	return n
+}
+
+// xmisc1Drawn is the state and the shown side translate.view draws for an
+// idle block of text when saved are the texts translated before and the
+// viewer last chose the translation (view.go Draw): original when nothing in
+// it is translatable, translated when every translatable paragraph has a
+// saved translation, else idle; it shows the translation when some paragraph
+// has one.
+func xmisc1Drawn(text string, saved []string, limit int) (state, show string) {
+	all, missing := 0, xmisc1Uncached(text, saved, limit)
+	for _, p := range translate.Paragraphs(text) {
+		if !p.Skip {
+			all++
+		}
+	}
+	switch {
+	case all == 0:
+		state = "original"
+	case missing == 0:
+		state = "translated"
+	default:
+		state = "idle"
+	}
+	show = "original"
+	if all > missing {
+		show = "translation"
+	}
+	return state, show
 }
 
 // xmisc1Dispatches is the proxied requests among qs that carry system, the
@@ -313,9 +376,9 @@ func xmisc1Dispatches(qs []proxyRequest, system string) [][]string {
 
 // xmisc1Dispatched is how the proxied requests qs fail to show reqs dispatched:
 // every model dispatch carrying system, the translation instruction, must
-// carry as one of its user message texts exactly one request's text not
-// matched before (spaces at the ends aside), and every request must have one
-// dispatch.
+// hold only the instruction and one request's text not matched before: its
+// messages are that one text in one user message (spaces at the ends aside)
+// and, at most, the instruction. Every request must have one dispatch.
 func xmisc1Dispatched(qs []proxyRequest, system string, reqs []xmiscRequest) []string {
 	var miss []string
 	matched := make([]bool, len(reqs))
@@ -323,16 +386,20 @@ func xmisc1Dispatched(qs []proxyRequest, system string, reqs []xmiscRequest) []s
 		if !slices.ContainsFunc(xmiscStrings(q.Body), func(s string) bool { return strings.Contains(s, system) }) {
 			continue
 		}
-		users := xmisc1UserTexts(q.Body)
+		users, other := xmisc1UserTexts(q.Body, system)
+		if len(users) != 1 || len(other) != 0 {
+			miss = append(miss, fmt.Sprintf("the proxy saw a model dispatch %s %s of the instruction holding user texts %q and other content %q, want one user text and nothing else", q.Method, q.URL, users, other))
+			continue
+		}
 		i := -1
 		for j, r := range reqs {
-			if !matched[j] && slices.Contains(users, strings.TrimSpace(r.Text)) {
+			if !matched[j] && users[0] == strings.TrimSpace(r.Text) {
 				i = j
 				break
 			}
 		}
 		if i < 0 {
-			miss = append(miss, fmt.Sprintf("the proxy saw a model dispatch %s %s of the instruction whose user message %q is no translation/request not dispatched before", q.Method, q.URL, users))
+			miss = append(miss, fmt.Sprintf("the proxy saw a model dispatch %s %s of the instruction whose user message %q is no translation/request not dispatched before", q.Method, q.URL, users[0]))
 			continue
 		}
 		matched[i] = true
@@ -345,9 +412,12 @@ func xmisc1Dispatched(qs []proxyRequest, system string, reqs []xmiscRequest) []s
 	return miss
 }
 
-// xmisc1UserTexts is the text of each user message of a model request body,
-// trimmed: a message's content as one string, or each of its text blocks.
-func xmisc1UserTexts(body string) []string {
+// xmisc1UserTexts reads the messages of a model request body: users is the
+// text of each user message, trimmed (a message's content as one string, or
+// each of its text blocks), and other is everything else they hold: a user
+// block that is not text, and any message that is neither a user message nor
+// a system one carrying system, the instruction.
+func xmisc1UserTexts(body, system string) (users, other []string) {
 	var v struct {
 		Messages []struct {
 			Role    string          `json:"role"`
@@ -355,30 +425,38 @@ func xmisc1UserTexts(body string) []string {
 		} `json:"messages"`
 	}
 	if json.Unmarshal([]byte(body), &v) != nil {
-		return nil
+		return nil, []string{"a body that is not JSON"}
 	}
-	var out []string
 	for _, m := range v.Messages {
-		if m.Role != "user" {
-			continue
-		}
 		var one string
-		if json.Unmarshal(m.Content, &one) == nil {
-			out = append(out, strings.TrimSpace(one))
+		isText := json.Unmarshal(m.Content, &one) == nil
+		switch {
+		case (m.Role == "system" || m.Role == "developer") && isText && strings.Contains(one, system):
+			continue
+		case m.Role != "user":
+			other = append(other, m.Role+" message "+string(m.Content))
+			continue
+		case isText:
+			users = append(users, strings.TrimSpace(one))
 			continue
 		}
 		var blocks []struct {
 			Type string `json:"type"`
 			Text string `json:"text"`
 		}
-		_ = json.Unmarshal(m.Content, &blocks)
+		if json.Unmarshal(m.Content, &blocks) != nil {
+			other = append(other, "user content "+string(m.Content))
+			continue
+		}
 		for _, b := range blocks {
 			if b.Type == "text" {
-				out = append(out, strings.TrimSpace(b.Text))
+				users = append(users, strings.TrimSpace(b.Text))
+			} else {
+				other = append(other, "a user "+b.Type+" block")
 			}
 		}
 	}
-	return out
+	return users, other
 }
 
 // xmiscStrings is every JSON string in body, decoded, at any depth; a body
@@ -640,28 +718,34 @@ func xmiscRestart(t *testing.T, s *scenario.S, env []string, layers ...string) (
 	return h, storageSignIn(t, t.Context(), storageLaunchLink(t, h, extWait))
 }
 
-// Coverage needs every translatable paragraph in contiguous pieces, each
-// requested once or translated before, and nothing else; the fenced block is
-// never requested.
+// Coverage needs every piece of every translatable paragraph, cut at the
+// limit, requested once with exactly its text or translated before, and
+// nothing else; the fenced block is never requested.
 func TestXmisc1CoverageNamesEveryGap(t *testing.T) {
+	const limit = 15
 	text := "First para.\n\n```\ncode\n```\n\nSecond one. Two sentences."
+	if got := translate.Pieces("Second one. Two sentences.", limit); !slices.Equal(got, []string{"Second one.", "Two sentences."}) {
+		t.Fatalf("pieces at %d = %q, want two sentences", limit, got)
+	}
 	req := func(para, piece int, text string) xmiscRequest {
 		var r xmiscRequest
 		r.Fragment.Para, r.Piece, r.Text = para, piece, text
 		return r
 	}
 	full := []xmiscRequest{req(0, 0, "First para."), req(2, 0, "Second one."), req(2, 1, "Two sentences.")}
-	if miss := xmisc1Coverage(text, full, nil); len(miss) != 0 {
+	if miss := xmisc1Coverage(text, full, nil, limit); len(miss) != 0 {
 		t.Fatalf("full coverage: %v", miss)
 	}
 	for name, reqs := range map[string][]xmiscRequest{
-		"missing paragraph": full[:1],
-		"missing piece":     {full[0], full[2]},
-		"duplicate piece":   append(append([]xmiscRequest{}, full...), full[0]),
-		"code requested":    append(append([]xmiscRequest{}, full...), req(1, 0, "code")),
-		"wrong text":        {full[0], full[1], req(2, 1, "Other.")},
+		"missing paragraph":     full[:1],
+		"missing piece":         {full[0], full[2]},
+		"duplicate piece":       append(append([]xmiscRequest{}, full...), full[0]),
+		"code requested":        append(append([]xmiscRequest{}, full...), req(1, 0, "code")),
+		"wrong text":            {full[0], full[1], req(2, 1, "Other.")},
+		"piece past the last":   append(append([]xmiscRequest{}, full...), req(2, 2, "More.")),
+		"pieces in wrong order": {full[0], req(2, 0, "Two sentences."), req(2, 1, "Second one.")},
 	} {
-		if miss := xmisc1Coverage(text, reqs, nil); len(miss) == 0 {
+		if miss := xmisc1Coverage(text, reqs, nil, limit); len(miss) == 0 {
 			t.Errorf("%s: no gap named", name)
 		}
 	}
@@ -669,34 +753,70 @@ func TestXmisc1CoverageNamesEveryGap(t *testing.T) {
 	// A repeated paragraph reuses the first one's result in the block and in
 	// a later turn; only what was never translated is requested, once.
 	twice := "Same words.\n\nSame words.\n\nNew one. Same words."
-	if miss := xmisc1Coverage(twice, []xmiscRequest{req(0, 0, "Same words."), req(2, 0, "New one.")}, nil); len(miss) != 0 {
+	if miss := xmisc1Coverage(twice, []xmiscRequest{req(0, 0, "Same words."), req(2, 0, "New one."), req(2, 1, "Same words.")}, nil, limit); len(miss) == 0 {
+		t.Errorf("a repeated piece requested again: no gap named")
+	}
+	if miss := xmisc1Coverage(twice, []xmiscRequest{req(0, 0, "Same words."), req(2, 0, "New one.")}, nil, limit); len(miss) != 0 {
 		t.Errorf("a paragraph repeated in the block: %v", miss)
 	}
 	saved := []string{"First para.", "Second one."}
-	if miss := xmisc1Coverage(text, []xmiscRequest{req(2, 1, "Two sentences.")}, saved); len(miss) != 0 {
+	if miss := xmisc1Coverage(text, []xmiscRequest{req(2, 1, "Two sentences.")}, saved, limit); len(miss) != 0 {
 		t.Errorf("pieces translated in the first turn: %v", miss)
 	}
-	if miss := xmisc1Coverage(text, nil, append(saved, "Two sentences.")); len(miss) != 0 {
+	if miss := xmisc1Coverage(text, nil, append(saved, "Two sentences."), limit); len(miss) != 0 {
 		t.Errorf("a block translated before in full: %v", miss)
 	}
 	for name, tc := range map[string]struct {
 		text  string
 		reqs  []xmiscRequest
 		saved []string
+		limit int
 	}{
-		"saved text sent again":  {text, full, saved},
-		"same text sent twice":   {twice, []xmiscRequest{req(0, 0, "Same words."), req(1, 0, "Same words."), req(2, 0, "New one.")}, nil},
-		"unsaved piece not sent": {text, []xmiscRequest{req(2, 0, "Second one.")}, []string{"First para."}},
+		"saved text sent again":  {text, full, saved, limit},
+		"same text sent twice":   {twice, []xmiscRequest{req(0, 0, "Same words."), req(1, 0, "Same words."), req(2, 0, "New one.")}, nil, limit},
+		"unsaved piece not sent": {text, []xmiscRequest{req(2, 0, "Second one.")}, []string{"First para."}, limit},
+		// Identities are exact texts: "a b" is not "ab".
+		"spacing differs from saved":     {"a b", nil, []string{"ab"}, limit},
+		"spacing differs from requested": {"a b", []xmiscRequest{req(0, 0, "ab")}, nil, limit},
+		// One piece "First. Second." is its own identity, whatever its
+		// sentences were translated as before.
+		"whole piece covered by parts": {"First. Second.", nil, []string{"First.", "Second."}, 4000},
 	} {
-		if miss := xmisc1Coverage(tc.text, tc.reqs, tc.saved); len(miss) == 0 {
+		if miss := xmisc1Coverage(tc.text, tc.reqs, tc.saved, tc.limit); len(miss) == 0 {
 			t.Errorf("%s: no gap named", name)
 		}
 	}
 }
 
+// A block's draw after the restart follows its saved paragraphs: idle with the
+// original when none is saved, idle with the translation when some are,
+// translated when all are and original when none is translatable.
+func TestXmisc1DrawnFollowsSavedParagraphs(t *testing.T) {
+	text := "Old one.\n\nNew one."
+	for _, tc := range []struct {
+		text         string
+		saved        []string
+		state, show  string
+		uncachedWant int
+	}{
+		{text, nil, "idle", "original", 2},
+		{text, []string{"Old one."}, "idle", "translation", 1},
+		{text, []string{"Old one.", "New one."}, "translated", "translation", 0},
+		{"```\ncode\n```", nil, "original", "original", 0},
+	} {
+		if state, show := xmisc1Drawn(tc.text, tc.saved, 4000); state != tc.state || show != tc.show {
+			t.Errorf("%q with %q drew %s showing %s, want %s showing %s", tc.text, tc.saved, state, show, tc.state, tc.show)
+		}
+		if n := xmisc1Uncached(tc.text, tc.saved, 4000); n != tc.uncachedWant {
+			t.Errorf("%q with %q has %d uncached paragraphs, want %d", tc.text, tc.saved, n, tc.uncachedWant)
+		}
+	}
+}
+
 // Each request needs exactly one model dispatch carrying the instruction
-// whose user message is its text, exactly; one dispatch cannot stand for two
-// requests, nor a longer paragraph's dispatch for a shorter one inside it.
+// whose only content besides it is its text, exactly; one dispatch cannot
+// stand for two requests, nor a longer paragraph's dispatch for a shorter one
+// inside it, nor a dispatch holding other messages or blocks too.
 func TestXmisc1DispatchedIsOneToOne(t *testing.T) {
 	const sys = "Translate the text.\nTarget language: zh."
 	body := func(text string) proxyRequest {
@@ -713,6 +833,12 @@ func TestXmisc1DispatchedIsOneToOne(t *testing.T) {
 		"a repeated dispatch":           {body("Short."), body("Longer. Short."), body("Short.")},
 		"the longer dispatched twice":   {body("Longer. Short."), body("Longer. Short.")},
 		"a dispatch holding more text":  {body("Longer. Short."), body("Short. More.")},
+		"an extra user message": {body("Longer. Short."), {Method: "POST", URL: "https://api.example/v1/messages",
+			Body: `{"system":"Translate the text.\nTarget language: zh.","messages":[{"role":"user","content":"Short."},{"role":"user","content":"Earlier session text."}]}`}},
+		"an extra text block": {body("Longer. Short."), {Method: "POST", URL: "https://api.example/v1/messages",
+			Body: `{"system":"Translate the text.\nTarget language: zh.","messages":[{"role":"user","content":[{"type":"text","text":"Short."},{"type":"text","text":"Earlier session text."}]}]}`}},
+		"an assistant message": {body("Longer. Short."), {Method: "POST", URL: "https://api.example/v1/messages",
+			Body: `{"system":"Translate the text.\nTarget language: zh.","messages":[{"role":"assistant","content":"Earlier reply."},{"role":"user","content":"Short."}]}`}},
 	} {
 		if miss := xmisc1Dispatched(qs, sys, reqs); len(miss) == 0 {
 			t.Errorf("%s: no gap named", name)
