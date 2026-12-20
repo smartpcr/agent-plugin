@@ -356,17 +356,21 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   writes the comment bodies to publish there; the steps never read those files. These scenarios need
   `gh` authentication and network access.
 - `live_sharing_translation_and_remaining_ui_translation_seam_web_provider_and_reasoning_view.feature`
-  and its `_test.go` (Stage 10.2, X6) run `x/translate` in process. The model provider translates one
+  with its `_test.go` and `_view_test.go` (Stage 10.2, X6) run `x/translate` in process. The model provider translates one
   paragraph on a `testkit/temphome` SQLite home, and its scripted model reads the store at dispatch:
   `translation/request` is already committed then, one ok `translation/outcome` follows it, and the
   fold rebuilt after reopening answers without a second dispatch. Every shipped profile composes to
   its committed `testdata/composed/<profile>.golden`, and none of them, nor any composed entry or
   preset child, names `translate.web`; optional `x.` bundles may be stacked by no shipped profile.
   `translate.web`, loaded as a component on a loopback fake Bing endpoint, sends exactly one POST
-  whose body is the one paragraph; reloaded with the permit off over a fresh session, it refuses with
-  `translate/unavailable` and sends nothing. `translate.view` renders a `<script>` translation
-  escaped and equal to `block-{en,zh}.golden`. The transcript without the view equals
-  `internal/ui/transcript/testdata/transcript.golden`; with the view, the settled block's body is the
+  to `/translate?api-version=3.0&to=en` whose body is the one paragraph; reloaded with the permit off
+  over a fresh session, it refuses with `translate/unavailable` and sends nothing. `translate.view`
+  renders a `<script>` translation escaped and equal to `block-{en,zh}.golden`. The region scenario
+  composes the production `access`, `stream`, `ui.shell` and `ui.transcript` components on a
+  `cordis` root: `ui.transcript` declares `conversation.reasoning-body` with no contribution and its
+  page equals `internal/ui/transcript/testdata/transcript.golden`; `translate.view` is then composed,
+  contributes to the region, and the translation is chosen through its own POST route. The settled
+  block's body is then the
   view's switch inside `conversation.reasoning-body`, the redacted block is not drawn, the live tail
   is unchanged, and the view's one-block page equals its `reasoning_region.golden`. The stage's
   repo-evidence scenarios (P-73 lanes, P-125, P-129, P-133, P-136, P-141) are not in this suite yet.

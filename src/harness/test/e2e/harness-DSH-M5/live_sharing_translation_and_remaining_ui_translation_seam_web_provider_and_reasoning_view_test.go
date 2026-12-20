@@ -16,8 +16,10 @@ import (
 	"fmt"
 	"io"
 	"iter"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -646,6 +648,28 @@ func (s *tswState) receivedOne(para string) error {
 	return nil
 }
 
+// requestAddress: the one request went to want's path with exactly want's
+// query parameters, whatever their order (web.go Prepare: Bing's API version
+// and target, and no "from" when no source language is given).
+func (s *tswState) requestAddress(want string) error {
+	hits := s.ep.got()
+	if len(hits) != 1 {
+		return fmt.Errorf("the endpoint received %d requests, want 1", len(hits))
+	}
+	got, err := url.ParseRequestURI(hits[0].uri)
+	if err != nil {
+		return err
+	}
+	w, err := url.ParseRequestURI(want)
+	if err != nil {
+		return err
+	}
+	if got.Path != w.Path || !maps.EqualFunc(got.Query(), w.Query(), slices.Equal) {
+		return fmt.Errorf("the request went to %s, want %s", hits[0].uri, want)
+	}
+	return nil
+}
+
 func (s *tswState) refusedWith(code string) error {
 	if s.resultErr == nil || string(herr.Kind(s.resultErr)) != code || code != string(translate.CodeUnavailable) {
 		return fmt.Errorf("Translate = %q, %v; want refused with %s", s.result, s.resultErr, code)
@@ -693,6 +717,7 @@ func InitializeScenario_live_sharing_translation_and_remaining_ui_translation_se
 	ctx.Step(`^the user translates the paragraph "([^"]*)" with "([^"]*)" into "([^"]*)"$`, s.userTranslates)
 	ctx.Step(`^the translation is "([^"]*)"$`, s.translationIs)
 	ctx.Step(`^the endpoint received exactly one request, whose body is the paragraph "([^"]*)" alone$`, s.receivedOne)
+	ctx.Step(`^that request's address is "([^"]*)"$`, s.requestAddress)
 	ctx.Step(`^translate\.web is loaded again over a fresh session with a fresh fake endpoint and the translation permit off$`, s.webReloadedOff)
 	ctx.Step(`^the translation is refused with "([^"]*)"$`, s.refusedWith)
 	ctx.Step(`^the endpoint received no request$`, s.receivedNone)
@@ -703,9 +728,11 @@ func InitializeScenario_live_sharing_translation_and_remaining_ui_translation_se
 	ctx.Step(`^each rendered block equals the committed "([^"]*)"$`, s.eachEqualsGolden)
 
 	ctx.Step(`^a transcript with one settled reasoning block, one redacted block and a streaming reasoning tail$`, s.transcriptWithReasoning)
-	ctx.Step(`^it renders without translate\.view$`, s.rendersWithoutView)
+	ctx.Step(`^it renders through the composed ui\.transcript component without translate\.view$`, s.rendersWithoutView)
+	ctx.Step(`^ui\.transcript declared the "([^"]*)" region and nothing contributes to it$`, s.regionDeclaredEmpty)
 	ctx.Step(`^the transcript HTML equals the committed "([^"]*)" byte for byte$`, s.transcriptEqualsGolden)
-	ctx.Step(`^translate\.view is composed and a translation is chosen$`, s.viewComposedAndChosen)
+	ctx.Step(`^the translate\.view component is composed and a translation is chosen$`, s.viewComposedAndChosen)
+	ctx.Step(`^translate\.view contributed to the "([^"]*)" region$`, s.viewContributed)
 	ctx.Step(`^the settled block's body sits inside "([^"]*)" as the view's switch and the translated text drawn by the reasoning partial$`, s.settledBodyInRegion)
 	ctx.Step(`^the redacted block is not drawn$`, s.redactedNotDrawn)
 	ctx.Step(`^the streaming tail is unchanged and original$`, s.tailUnchanged)

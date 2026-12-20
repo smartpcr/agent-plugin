@@ -13,6 +13,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -25,11 +28,12 @@ import (
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/listen"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/stream"
+	hostweb "github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/session/query"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/scope"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/memstore"
@@ -64,10 +68,12 @@ func (f *tswFake) Send(context.Context, translate.Request) (string, translate.Us
 // tswViewRig is translate.view over a session of one assistant message whose
 // first block is reasoning: the fixture of the view's committed goldens.
 type tswViewRig struct {
-	st  store.Store
-	v   *view.View
-	h   session.Handle
-	seq event.Seq
+	st   store.Store
+	v    *view.View
+	tr   *translate.Service
+	svcs session.Service
+	h    session.Handle
+	seq  event.Seq
 }
 
 var tswEN = ui.Req{Lang: "en", FormToken: "tok"}
@@ -114,7 +120,7 @@ func (s *tswState) tswNewViewRig(st store.Store, header session.Header, out stri
 	}
 	v := &view.View{Config: view.Config{Provider: "fake", TargetLanguage: "zh"}, Service: tr, Sessions: svcs, Pref: pref}
 	s.defer_(v.Close)
-	return &tswViewRig{st: st, v: v, h: h, seq: r.Seq}, nil
+	return &tswViewRig{st: st, v: v, tr: tr, svcs: svcs, h: h, seq: r.Seq}, nil
 }
 
 func (s *tswState) blockTranslatedAs(out *godog.DocString) error {
@@ -180,19 +186,120 @@ func (s *tswState) eachEqualsGolden(pattern string) error {
 // ---- Scenario: Reasoning body region wraps settled blocks only ----
 
 type tswRegion struct {
-	root      *cordis.Context
-	sh        shell.Shell
+	*tswComposed
 	rig       *tswViewRig
 	tailPlain string
 	page      string
 }
 
-func tswApply(root *cordis.Context, name string, fn func(*cordis.Context) error) error {
-	f, err := root.Apply(name, fn)
+// tswComposed is the production ui.transcript component and, once loaded, the
+// translate.view component, composed in one tree over a rig's store and
+// services as the web bundle composes them: the shell, host.web's routes and
+// host.stream first.
+type tswComposed struct {
+	root   *cordis.Context
+	sh     shell.Shell
+	routes *hostweb.Routes
+	tr     *transcript.Service
+}
+
+// tswPeer is the session's owner on every request the routes serve.
+type tswPeer struct{}
+
+func (tswPeer) ID() string                  { return "owner" }
+func (tswPeer) Principal() access.Principal { return access.OwnerPrincipal() }
+func (tswPeer) Context() context.Context    { return tswBG }
+func (tswPeer) FormToken() string           { return tswEN.FormToken }
+
+// tswSessions resolves a session ID to that session.
+type tswSessions struct{}
+
+func (tswSessions) Resolve(_ context.Context, _ access.From, v string) ([]access.Resource, error) {
+	return []access.Resource{{Kind: access.ResourceSession, ID: v}}, nil
+}
+
+func tswWait(f interface{ Wait() error }, err error) error {
 	if err == nil {
 		err = f.Wait()
 	}
 	return err
+}
+
+func tswSecond[T any](_ T, err error) error { return err }
+
+func (s *tswState) tswCompose(rig *tswViewRig) (*tswComposed, error) {
+	root := cordis.New()
+	root.Loggers().ClearExporters()
+	s.defer_(root.Dispose)
+	c := &tswComposed{root: root, routes: hostweb.New(hostweb.Config{}, hostweb.Options{
+		Peer: func(*http.Request) (listen.Peer, bool) { return tswPeer{}, true }, Resolver: tswSessions{}})}
+	for _, step := range []func() error{
+		func() error { return tswSecond(session.StoreKey.Provide(root, rig.st)) },
+		func() error { return tswSecond(hostweb.Key.Provide(root, c.routes)) },
+		func() error { return tswSecond(translate.Key.Provide(root, rig.tr)) },
+		func() error { return tswSecond(session.Key.Provide(root, rig.svcs)) },
+		func() error { return tswSecond(prefs.Key.Provide(root, prefs.NewMemory())) },
+		func() error { return tswWait(root.Use(access.Component, cordis.None{})) },
+		func() error { return tswWait(root.Use(stream.Component, stream.Config{})) },
+		func() error { return tswWait(root.Use(shell.Component, cordis.None{})) },
+		func() error { return tswWait(root.Use(transcript.Component, transcript.Config{})) },
+		func() error {
+			return tswWait(root.Apply("get", func(ctx *cordis.Context) (err error) {
+				if c.sh, err = shell.Key.Get(ctx); err != nil {
+					return err
+				}
+				c.tr, err = transcript.Key.Get(ctx)
+				return err
+			}, shell.Key.Name(), transcript.Key.Name()))
+		},
+	} {
+		if err := step(); err != nil {
+			return nil, err
+		}
+	}
+	// A fiber whose injected service is missing waits without failing.
+	if c.tr == nil || c.sh == nil {
+		return nil, fmt.Errorf("%s did not load: %v", transcript.Name, root)
+	}
+	return c, nil
+}
+
+// loadViewAndChoose loads translate.view and has the owner choose the
+// translation of block 0 through the view's own change route.
+func (c *tswComposed) loadViewAndChoose(rig *tswViewRig) error {
+	if err := tswWait(c.root.Use(view.Component, view.Config{Provider: "fake", TargetLanguage: "zh"})); err != nil {
+		return err
+	}
+	form := url.Values{hostweb.TokenField: {tswEN.FormToken}, "action": {view.ShowTranslation}}
+	req := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/sessions/%s/events/%d/reasoning/0/translation", rig.h.ID(), rig.seq), strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Sec-Fetch-Site", "same-origin")
+	req.Header.Set("HX-Request", "true")
+	rec := httptest.NewRecorder()
+	c.routes.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `data-state="translated"`) {
+		return fmt.Errorf("POST %s: %d %s", view.RouteChange, rec.Code, rec.Body)
+	}
+	return nil
+}
+
+// owners is each fiber that declared (declared) or contributed to region.
+func (c *tswComposed) owners(region string, declared bool) []string {
+	var got []string
+	if declared {
+		for _, d := range c.sh.Regions() {
+			if d.Name == region && d.Kind == shell.Wrap {
+				got = append(got, d.Owner.Name())
+			}
+		}
+		return got
+	}
+	for _, p := range c.sh.Contributions() {
+		if p.Region == region {
+			got = append(got, p.ID+"@"+p.Owner.Name())
+		}
+	}
+	return got
 }
 
 // tswTranscriptOf is the #transcript markup of a page drawn by tr, one
@@ -239,15 +346,6 @@ func tswTail(tr *transcript.Service, id session.ID) string {
 }
 
 func (s *tswState) transcriptWithReasoning() error {
-	root := cordis.New()
-	root.Loggers().ClearExporters()
-	s.defer_(root.Dispose)
-	sh := shell.New()
-	if err := tswApply(root, transcript.Name, func(c *cordis.Context) error {
-		return sh.Declare(c, shell.Region{Name: transcript.RegionReasoningBody, Kind: shell.Wrap})
-	}); err != nil {
-		return err
-	}
 	st, err := sqlite.OpenHome(tswBG, temphome.New(tswOuterT))
 	if err != nil {
 		return err
@@ -285,14 +383,17 @@ func (s *tswState) transcriptWithReasoning() error {
 	if _, err := rig.h.Flush(tswBG); err != nil {
 		return err
 	}
-	s.region = &tswRegion{root: root, sh: sh, rig: rig}
+	c, err := s.tswCompose(rig)
+	if err != nil {
+		return err
+	}
+	s.region = &tswRegion{tswComposed: c, rig: rig}
 	return nil
 }
 
 func (s *tswState) regionPage(rq ui.Req) (string, error) {
 	g := s.region
-	tr := transcript.New(transcript.Options{Query: func() (*query.Service, bool) { return query.New(g.rig.st), true }, Shell: g.sh})
-	p, err := tr.Page(tswBG, rq, g.rig.h.ID())
+	p, err := g.tr.Page(tswBG, rq, g.rig.h.ID())
 	if err != nil {
 		return "", err
 	}
@@ -303,18 +404,37 @@ func (s *tswState) rendersWithoutView() error {
 	g := s.region
 	page, err := s.regionPage(ui.Req{})
 	g.page = page
-	g.tailPlain = tswTail(transcript.New(transcript.Options{Shell: g.sh}), g.rig.h.ID())
+	g.tailPlain = tswTail(g.tr, g.rig.h.ID())
 	return err
+}
+
+// regionDeclaredEmpty: ui.transcript's own fiber declared region as a Wrap
+// region, and nothing contributes to it yet.
+func (s *tswState) regionDeclaredEmpty(region string) error {
+	g := s.region
+	if got := g.owners(region, true); !slices.Equal(got, []string{transcript.Name}) {
+		return fmt.Errorf("%q declared as a Wrap region by %v, want by %s alone", region, got, transcript.Name)
+	}
+	if got := g.owners(region, false); len(got) != 0 {
+		return fmt.Errorf("%q has contributions %v before translate.view loads", region, got)
+	}
+	return nil
+}
+
+// viewContributed: translate.view's own fiber placed its block contribution
+// in region, and nothing else did.
+func (s *tswState) viewContributed(region string) error {
+	if got, want := s.region.owners(region, false), []string{view.Name + "@" + view.Name}; !slices.Equal(got, want) {
+		return fmt.Errorf("%q has contributions %v, want %v", region, got, want)
+	}
+	return nil
 }
 
 func (s *tswState) transcriptEqualsGolden(rel string) error { return tswGolden(rel, s.region.page) }
 
 func (s *tswState) viewComposedAndChosen() error {
 	g := s.region
-	if err := tswApply(g.root, view.Name, func(c *cordis.Context) error { return g.sh.Contribute(c, g.rig.v.Contribution()) }); err != nil {
-		return err
-	}
-	if err := g.rig.v.Change(tswBG, tswEN, access.OwnerPrincipal(), g.rig.h.ID(), g.rig.seq, 0, view.ShowTranslation); err != nil {
+	if err := g.loadViewAndChoose(g.rig); err != nil {
 		return err
 	}
 	page, err := s.regionPage(tswEN)
@@ -346,7 +466,7 @@ func (s *tswState) redactedNotDrawn() error {
 
 func (s *tswState) tailUnchanged() error {
 	g := s.region
-	wrapped := tswTail(transcript.New(transcript.Options{Shell: g.sh}), g.rig.h.ID())
+	wrapped := tswTail(g.tr, g.rig.h.ID())
 	if wrapped != g.tailPlain || !strings.Contains(wrapped, "still &lt;i&gt;thinking&lt;/i&gt;") || strings.Contains(wrapped, "rt-") {
 		return fmt.Errorf("the live tail changed with the view composed:\nwithout %s\nwith    %s", g.tailPlain, wrapped)
 	}
@@ -358,29 +478,20 @@ func (s *tswState) tailUnchanged() error {
 
 // onePageEqualsGolden draws the view's committed fixture, one assistant
 // message whose reasoning block holds a code paragraph between two others,
-// through the region with a translation chosen.
+// through the composed components with a translation chosen.
 func (s *tswState) onePageEqualsGolden(rel string) error {
 	rig, err := s.tswNewViewRig(memstore.New(), session.Header{}, `<script>alert("x")</script> 思考`, nil, vocab.ReasoningBlock(tswViewReasoning, "", false))
 	if err != nil {
 		return err
 	}
-	root := cordis.New()
-	root.Loggers().ClearExporters()
-	s.defer_(root.Dispose)
-	sh := shell.New()
-	if err := tswApply(root, transcript.Name, func(c *cordis.Context) error {
-		return sh.Declare(c, shell.Region{Name: transcript.RegionReasoningBody, Kind: shell.Wrap})
-	}); err != nil {
+	c, err := s.tswCompose(rig)
+	if err != nil {
 		return err
 	}
-	if err := tswApply(root, view.Name, func(c *cordis.Context) error { return sh.Contribute(c, rig.v.Contribution()) }); err != nil {
+	if err := c.loadViewAndChoose(rig); err != nil {
 		return err
 	}
-	if err := rig.v.Change(tswBG, tswEN, access.OwnerPrincipal(), rig.h.ID(), rig.seq, 0, view.ShowTranslation); err != nil {
-		return err
-	}
-	tr := transcript.New(transcript.Options{Query: func() (*query.Service, bool) { return query.New(rig.st), true }, Shell: sh})
-	p, err := tr.Page(tswBG, tswEN, rig.h.ID())
+	p, err := c.tr.Page(tswBG, tswEN, rig.h.ID())
 	if err != nil {
 		return err
 	}

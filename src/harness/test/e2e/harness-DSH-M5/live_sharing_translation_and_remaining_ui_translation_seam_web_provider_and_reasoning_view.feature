@@ -37,6 +37,7 @@ Feature: Translation seam, web provider and reasoning view (harness:DSH-M5 Stage
     When the user translates the paragraph "Bonjour, monde." with "bing" into "en"
     Then the translation is "Hello, world."
     And the endpoint received exactly one request, whose body is the paragraph "Bonjour, monde." alone
+    And that request's address is "/translate?api-version=3.0&to=en"
     When translate.web is loaded again over a fresh session with a fresh fake endpoint and the translation permit off
     And the user translates the paragraph "Bonjour, monde." with "bing" into "en"
     Then the translation is refused with "translate/unavailable"
@@ -55,10 +56,12 @@ Feature: Translation seam, web provider and reasoning view (harness:DSH-M5 Stage
   # proof: golden; deps: committed transcript goldens internal/ui/transcript/testdata/transcript.golden and internal/x/translate/view/testdata/reasoning_region.golden
   Scenario: Reasoning body region wraps settled blocks only
     Given a transcript with one settled reasoning block, one redacted block and a streaming reasoning tail
-    When it renders without translate.view
-    Then the transcript HTML equals the committed "internal/ui/transcript/testdata/transcript.golden" byte for byte
-    When translate.view is composed and a translation is chosen
-    Then the settled block's body sits inside "conversation.reasoning-body" as the view's switch and the translated text drawn by the reasoning partial
+    When it renders through the composed ui.transcript component without translate.view
+    Then ui.transcript declared the "conversation.reasoning-body" region and nothing contributes to it
+    And the transcript HTML equals the committed "internal/ui/transcript/testdata/transcript.golden" byte for byte
+    When the translate.view component is composed and a translation is chosen
+    Then translate.view contributed to the "conversation.reasoning-body" region
+    And the settled block's body sits inside "conversation.reasoning-body" as the view's switch and the translated text drawn by the reasoning partial
     And the redacted block is not drawn
     And the streaming tail is unchanged and original
     And the view's one-block page equals the committed "internal/x/translate/view/testdata/reasoning_region.golden"
