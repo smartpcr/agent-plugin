@@ -355,6 +355,21 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   command in a fresh worktree of the squash commit. With `CSU_CREW_FIXES_OUT=<dir>`, the suite also
   writes the comment bodies to publish there; the steps never read those files. These scenarios need
   `gh` authentication and network access.
+- `live_sharing_translation_and_remaining_ui_translation_seam_web_provider_and_reasoning_view.feature`
+  and its `_test.go` (Stage 10.2, X6) run `x/translate` in process. The model provider translates one
+  paragraph on a `testkit/temphome` SQLite home, and its scripted model reads the store at dispatch:
+  `translation/request` is already committed then, one ok `translation/outcome` follows it, and the
+  fold rebuilt after reopening answers without a second dispatch. Every shipped profile composes to
+  its committed `testdata/composed/<profile>.golden`, and none of them, nor any composed entry or
+  preset child, names `translate.web`; optional `x.` bundles may be stacked by no shipped profile.
+  `translate.web`, loaded as a component on a loopback fake Bing endpoint, sends exactly one POST
+  whose body is the one paragraph; reloaded with the permit off over a fresh session, it refuses with
+  `translate/unavailable` and sends nothing. `translate.view` renders a `<script>` translation
+  escaped and equal to `block-{en,zh}.golden`. The transcript without the view equals
+  `internal/ui/transcript/testdata/transcript.golden`; with the view, the settled block's body is the
+  view's switch inside `conversation.reasoning-body`, the redacted block is not drawn, the live tail
+  is unchanged, and the view's one-block page equals its `reasoning_region.golden`. The stage's
+  repo-evidence scenarios (P-73 lanes, P-125, P-129, P-133, P-136, P-141) are not in this suite yet.
 
 Each later stage adds its `<feature>.feature` and `<feature>_test.go` pair here. No other file declares a
 `TestMain`. The scenarios a suite exercises against real external programs are the indexed `DH-E-*`
