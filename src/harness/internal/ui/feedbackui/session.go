@@ -135,7 +135,9 @@ type attachForm struct {
 
 // SessionRoutes are feedback.report, which records the remark locally and,
 // once it is in the log, offers the export of the session's preview and, with
-// "attach session", draws that preview to confirm; feedback.export, the
+// "attach session", draws that preview to confirm (or, when the preview cannot
+// be prepared, acknowledges the recorded remark with nothing to confirm);
+// feedback.export, the
 // records of exactly the preview its link names; feedback.upload, which
 // authorises exactly the confirmed preview through C176 and answers the report
 // carrying its digest; and feedback.upload.status, the progress of exactly
@@ -195,13 +197,19 @@ func (d Deps) report(rq *web.Request) web.Response {
 	if !hasUploads || !owner {
 		return web.View(resultView, res)
 	}
+	// The remark is recorded by now: a failure to prepare the attachment is
+	// answered with the remark acknowledged and nothing to confirm, never a
+	// refusal, so a retry does not record the remark twice.
+	unattached := func() web.Response {
+		if attach {
+			res.Status = msg.FeedbackNoUpload
+		}
+		return web.View(resultView, res)
+	}
 	p, err := up.Latest(ctx, session.ID(sid))
 	if err != nil {
 		d.Log("feedbackui: previewing %s: %v", sid, err)
-		if !attach {
-			return web.View(resultView, res)
-		}
-		return &web.Problem{Status: http.StatusConflict, Reason: string(herr.Kind(err))}
+		return unattached()
 	}
 	res.Export = exportURL(sid, p)
 	if !attach {
@@ -209,7 +217,8 @@ func (d Deps) report(rq *web.Request) web.Response {
 	}
 	recs, err := up.Records(ctx, p, upload.Page{Limit: sessionpanel.UploadPage})
 	if err != nil {
-		return &web.Problem{Status: http.StatusConflict, Reason: string(herr.Kind(err))}
+		d.Log("feedbackui: reading the preview records of %s: %v", sid, err)
+		return unattached()
 	}
 	pv := sessionpanel.UploadFrom(p, recs)
 	if d.Identity != nil {
@@ -217,7 +226,8 @@ func (d Deps) report(rq *web.Request) web.Response {
 	}
 	h, err := sessionpanel.UploadSection(rq.Env(), session.ID(sid), pv, sessionpanel.ViaFeedback)
 	if err != nil {
-		return &web.Problem{Status: http.StatusInternalServerError, Code: web.CodeInternal}
+		d.Log("feedbackui: drawing the upload preview of %s: %v", sid, err)
+		return unattached()
 	}
 	res.Status, res.Preview = "", h
 	return web.View(resultView, res)

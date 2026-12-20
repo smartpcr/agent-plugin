@@ -97,8 +97,8 @@ func TestSessionHeaderOffersTheForm(t *testing.T) {
 
 // The report refuses an unloaded service and an empty remark; with "attach
 // session" and no C176 it records the remark and says nothing can be attached;
-// a failing preview drops only the export of a plain remark, and refuses an
-// attached one.
+// a failing preview drops only the export of a plain remark, and acknowledges
+// an attached one, recorded once, with nothing to confirm.
 func TestSessionReportWhenThePreviewFails(t *testing.T) {
 	f := newFormRig(t, upload.Config{})
 	base := "/sessions/" + f.sid + "/feedback/"
@@ -129,15 +129,29 @@ func TestSessionReportWhenThePreviewFails(t *testing.T) {
 	if b := got.Body.String(); got.Code != http.StatusOK || strings.Contains(b, "feedback-export") {
 		t.Errorf("a plain remark when the preview fails: %d\n%s", got.Code, b)
 	}
-	if got := serve(t, latest, http.MethodPost, base+"report", url.Values{"text": {"attached"}, "attach": {"on"}}); got.Code != http.StatusConflict {
-		t.Errorf("an attached remark when the preview fails answers %d", got.Code)
+	// Once the remark is recorded, a failing attachment acknowledges it, once,
+	// with nothing to confirm: a refusal would invite a retry recording it again.
+	count := func() int {
+		t.Helper()
+		items, err := f.svc.List(bg, session.ID(f.sid))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(items)
 	}
-	if got := serve(t, with(failingUploads{records: broken}), http.MethodPost, base+"report", url.Values{"text": {"attached"}, "attach": {"on"}}); got.Code != http.StatusConflict {
-		t.Errorf("an attached remark when its records fail answers %d", got.Code)
+	for name, routes := range map[string]*web.Routes{"preview": latest, "records": with(failingUploads{records: broken})} {
+		before := count()
+		got := serve(t, routes, http.MethodPost, base+"report", url.Values{"text": {"attached " + name}, "attach": {"on"}})
+		if b := got.Body.String(); got.Code != http.StatusOK || !strings.Contains(b, `data-sent="false"`) ||
+			!strings.Contains(b, "Session upload is not available") || strings.Contains(b, "sp-upload") {
+			t.Errorf("an attached remark when its %s fails: %d\n%s", name, got.Code, b)
+		}
+		if n := count() - before; n != 1 {
+			t.Errorf("an attached remark when its %s fails recorded %d remarks, want 1", name, n)
+		}
 	}
-	items, err := f.svc.List(bg, session.ID(f.sid))
-	if err != nil || len(items) != 4 {
-		t.Errorf("recorded %d remarks (%v), want the 4 accepted ones", len(items), err)
+	if n := count(); n != 4 {
+		t.Errorf("recorded %d remarks, want the 4 accepted ones", n)
 	}
 }
 
