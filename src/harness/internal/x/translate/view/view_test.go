@@ -516,12 +516,12 @@ func TestSlowTranslationOutlivesTheRequest(t *testing.T) {
 			t.Fatal(err)
 		}
 		path := "/sessions/" + string(r.h.ID()) + "/events/" + strconv.FormatUint(uint64(r.seq), 10) + "/reasoning/0/translation"
-		serve := func(method, action string) *httptest.ResponseRecorder {
+		serve := func(ctx context.Context, method, action string) *httptest.ResponseRecorder {
 			var body io.Reader
 			if method == http.MethodPost {
 				body = strings.NewReader(url.Values{web.TokenField: {"form-owner"}, "action": {action}}.Encode())
 			}
-			req := httptest.NewRequest(method, path, body)
+			req := httptest.NewRequestWithContext(ctx, method, path, body)
 			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 			req.Header.Set("Sec-Fetch-Site", "same-origin")
 			req.Header.Set("HX-Request", "true")
@@ -529,20 +529,24 @@ func TestSlowTranslationOutlivesTheRequest(t *testing.T) {
 			routes.ServeHTTP(rec, req)
 			return rec
 		}
-		rec := serve(http.MethodPost, "translation")
+		reqCtx, endRequest := context.WithCancel(bg)
+		rec := serve(reqCtx, http.MethodPost, "translation")
 		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `data-state="translating"`) {
+			endRequest()
 			t.Fatalf("failing %v: slow POST: %d\n%s", failing, rec.Code, rec.Body)
 		}
-		// The provider answers only after the request's deadline has passed.
-		time.Sleep(deadline + 50*time.Millisecond)
+		// The provider answers only after the request is over: its handler
+		// context ended when the POST returned, and its own context is
+		// cancelled here, before the send is let go.
+		endRequest()
 		release()
 		want := `data-state="translated"`
 		if failing {
 			want = `data-state="failed"`
 		}
 		var got string
-		for end := time.Now().Add(10 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
-			if got = serve(http.MethodGet, "").Body.String(); !strings.Contains(got, `data-state="translating"`) {
+		for end := time.Now().Add(10 * time.Second); time.Now().Before(end); runtime.Gosched() {
+			if got = serve(bg, http.MethodGet, "").Body.String(); !strings.Contains(got, `data-state="translating"`) {
 				break
 			}
 		}
@@ -554,7 +558,7 @@ func TestSlowTranslationOutlivesTheRequest(t *testing.T) {
 				t.Fatalf("failed: no Retry or %d sends:\n%s", f.sends.Load(), got)
 			}
 			f.fail.Store(false)
-			if got = serve(http.MethodPost, "retry").Body.String(); !strings.Contains(got, `data-state="translated"`) {
+			if got = serve(bg, http.MethodPost, "retry").Body.String(); !strings.Contains(got, `data-state="translated"`) {
 				t.Fatalf("retry: %s", got)
 			}
 			continue
