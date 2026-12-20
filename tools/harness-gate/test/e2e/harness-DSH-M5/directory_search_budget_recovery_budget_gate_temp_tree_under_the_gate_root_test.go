@@ -55,6 +55,7 @@ var (
 	bgttInvLog     = regexp.MustCompile(`-(\d{8}T\d{6}Z-L\d+)-session\.txt`)
 	bgttStep3      = regexp.MustCompile(`^step 3: RUNNER_TEMP=\[(.*?)\] TMP=\[(.*?)\] TEMP=\[(.*?)\] TMPDIR=\[(.*?)\]$`)
 	bgttRemoveRe   = regexp.MustCompile(`git worktree remove(?: --force)? (\S+)\s*$`)
+	bgttIgnoreRule = regexp.MustCompile(`^(.*?):(\d+):(.*)$`)
 	bgttCheckLine  = regexp.MustCompile(`^(allocation .+: not registered(, directory present)?|worktree check: no allocated worktree remains|worktree .+|HEAD [0-9a-f]{40}|detached|branch .+|locked.*|prunable.*)$`)
 	bgttAllocLine  = regexp.MustCompile(`^allocation (.+): not registered(, directory present)?$`)
 	bgttSkipCall   = regexp.MustCompile(`\.Skip(?:f|Now)?\(`)
@@ -164,6 +165,34 @@ func bgttGitCode(dir string, args ...string) (int, error) {
 		return r.code, fmt.Errorf("git %s: %s", strings.Join(args, " "), r)
 	}
 	return r.code, nil
+}
+
+// bgttCheckIgnore runs `git -c core.excludesFile= check-ignore -v --no-index path`
+// in dir and returns its exit code and the matching rule's source and pattern.
+// Clearing core.excludesFile drops the user's global exclude file; the shared
+// $GIT_COMMON_DIR/info/exclude is still read, but a committed .gitignore rule
+// outranks it, so the reported source names the committed file whenever one matches.
+func bgttCheckIgnore(dir, p string) (code int, source, pattern string, err error) {
+	r, err := bgttExec(5*time.Minute, dir, bgttEnviron("GIT_TERMINAL_PROMPT=0"), "git", "-c", "core.excludesFile=", "check-ignore", "-v", "--no-index", p)
+	if err != nil {
+		return -1, "", "", err
+	}
+	if r.code > 1 {
+		return r.code, "", "", fmt.Errorf("git check-ignore -v --no-index %s: %s", p, r)
+	}
+	if r.code == 1 {
+		return 1, "", "", nil
+	}
+	line := strings.TrimRight(strings.ReplaceAll(r.stdout, "\r\n", "\n"), "\n")
+	rule, _, ok := strings.Cut(line, "\t")
+	if !ok {
+		return 0, "", "", fmt.Errorf("git check-ignore -v --no-index %s printed %q, want <source>:<line>:<pattern>\\t<path>", p, r.stdout)
+	}
+	m := bgttIgnoreRule.FindStringSubmatch(rule)
+	if m == nil {
+		return 0, "", "", fmt.Errorf("git check-ignore -v --no-index %s printed %q, want <source>:<line>:<pattern>\\t<path>", p, r.stdout)
+	}
+	return 0, m[1], m[3], nil
 }
 
 func bgttLines(s string) []string {
@@ -416,6 +445,7 @@ type bgttWorld struct {
 	nameOnly, srcDiff, grepOut string
 	checkout, tmp              string
 	ignoreCode                 int
+	ignoreSource, ignoreRule   string
 
 	x, head    string
 	block      *bgttBlock
@@ -616,7 +646,9 @@ func (w *bgttWorld) checkIgnoreRuns(command string) error {
 	if st, err := bgttGit(co, "status", "--porcelain"); err != nil || strings.TrimSpace(st) != "" {
 		return fmt.Errorf("the checkout of S is not clean: %q %v", st, err)
 	}
-	w.ignoreCode, err = bgttGitCode(co, "check-ignore", "-q", "--no-index", ".budget-tmp-probe/f")
+	// The probe runs with -v and core.excludesFile cleared so the match can be
+	// tied to S's committed .gitignore rather than the host's exclude files.
+	w.ignoreCode, w.ignoreSource, w.ignoreRule, err = bgttCheckIgnore(co, ".budget-tmp-probe/f")
 	return err
 }
 
@@ -653,19 +685,28 @@ func (w *bgttWorld) thirdPrints(want string) error {
 
 func (w *bgttWorld) checkIgnoreZero() error {
 	if w.ignoreCode != 0 {
-		return fmt.Errorf("git check-ignore -q --no-index .budget-tmp-probe/f exited %d in the checkout of S, want 0", w.ignoreCode)
+		return fmt.Errorf("git -c core.excludesFile= check-ignore -v --no-index .budget-tmp-probe/f exited %d in the checkout of S, want 0", w.ignoreCode)
+	}
+	if w.ignoreSource != ".gitignore" || w.ignoreRule != "/.budget-tmp-*/" {
+		return fmt.Errorf("git -c core.excludesFile= check-ignore -v --no-index .budget-tmp-probe/f matched %s:%s in the checkout of S, want S's committed .gitignore:<n>:/.budget-tmp-*/", w.ignoreSource, w.ignoreRule)
 	}
 	return nil
 }
 
+// notIgnored requires each path to be left unignored by S's committed rules. A
+// match from the host's shared info/exclude is not S's doing, so only a
+// committed .gitignore match (which outranks info/exclude) fails the step.
 func (w *bgttWorld) notIgnored(a, b string) error {
 	for _, p := range []string{a, b} {
-		code, err := bgttGitCode(w.checkout, "check-ignore", "-q", "--no-index", p)
+		code, source, rule, err := bgttCheckIgnore(w.checkout, p)
 		if err != nil {
 			return err
 		}
-		if code != 1 {
-			return fmt.Errorf("git check-ignore -q --no-index %s exited %d in the checkout of S, want 1 (not ignored)", p, code)
+		if code == 1 {
+			continue
+		}
+		if filepath.Base(strings.Trim(source, `"`)) == ".gitignore" && !strings.HasPrefix(rule, "!") {
+			return fmt.Errorf("git -c core.excludesFile= check-ignore -v --no-index %s matched S's committed %s:%s in the checkout of S, want it not ignored", p, source, rule)
 		}
 	}
 	return nil
