@@ -30,7 +30,7 @@ var (
 	tmrOutcome = regexp.MustCompile(`^Outcome: \*\*([^*]+)\*\*`)
 	tmrLine    = regexp.MustCompile(`^changed-coverage: (\S+) (?:(?:>= )?([0-9.]+)% floor (\d+) (?:partial \(.*\)|complete)|not judged \((.*)\))$`)
 	tmrBinary  = regexp.MustCompile(`not judged \(test binary (\S+)\.test failed\)$`)
-	tmrDiag    = regexp.MustCompile(`^\t(\S+): ([0-9.]+)% < `)
+	tmrUnder   = regexp.MustCompile(`^[0-9.]+% < 85% of statements`)
 	tmrGoTest  = regexp.MustCompile(`^(?:ok|FAIL)\s+(\S+)`)
 	tmrFix     = regexp.MustCompile("^- \\*\\*Fix \\d+\\*\\* `([0-9a-f]{40})`")
 )
@@ -97,66 +97,93 @@ func tmrParse(b string) ([]tmrRun, error) {
 	return runs, nil
 }
 
-// tmrDerive is (v): the first of (iv), (ii), (iii), (i) that applies.
-func tmrDerive(lines []string, exit int) (class, p string, outside []string) {
+// tmrDerive is (v): the first of (iv), (ii), (iii), (i) that applies. Every
+// tab-indented diagnostic under a "changed-coverage: FAILED:" line is read: one
+// naming a package outside the five, or one of the five other than "<x>% <
+// 85%", is (iv). Two lines for one package of the five are an error.
+func tmrDerive(lines []string, exit int) (class, p string, outside []string, err error) {
 	var cc []string
-	failed := false
 	seen := map[string]string{}
+	failed, inFailed := false, false
 	iv := exit != 0 && exit != 1
+	own := ""
 	for _, l := range lines {
 		if m := tmrBinary.FindStringSubmatch(l); m != nil && !tmrIsFive(m[1]) && !slices.Contains(outside, m[1]) {
 			outside = append(outside, m[1])
 		}
-		if m := tmrDiag.FindStringSubmatch(l); m != nil && exit == 1 && !tmrIsFive(m[1]) {
-			iv = true
+		if inFailed && strings.HasPrefix(l, "\t") {
+			pkg, text, ok := strings.Cut(strings.TrimPrefix(l, "\t"), ": ")
+			switch {
+			case !ok || !tmrIsFive(pkg) || !tmrUnder.MatchString(text):
+				iv = true
+			case own == "":
+				own = pkg
+			}
+			continue
 		}
+		inFailed = false
 		if !strings.HasPrefix(l, "changed-coverage:") {
 			continue
 		}
 		cc = append(cc, l)
-		failed = failed || strings.HasPrefix(l, "changed-coverage: FAILED:")
-		if m := tmrLine.FindStringSubmatch(l); m != nil && tmrIsFive(m[1]) {
-			seen[m[1]] = l
+		if strings.HasPrefix(l, "changed-coverage: FAILED:") {
+			failed, inFailed = true, true
+			continue
 		}
+		m := tmrLine.FindStringSubmatch(l)
+		if m == nil || !tmrIsFive(m[1]) {
+			continue
+		}
+		if _, dup := seen[m[1]]; dup {
+			return "", "", nil, fmt.Errorf("%s has two changed-coverage: lines", m[1])
+		}
+		seen[m[1]] = l
 	}
 	slices.Sort(outside)
 	discovery := len(cc) == 1 && cc[0] == tmrDiscovery && exit == 0
-	if !discovery && len(seen) != len(tmrFive) {
+	if (!discovery && len(seen) != len(tmrFive)) || failed != (exit == 1) {
 		iv = true
 	}
-	if iv {
-		return "(iv)", "", outside
-	}
-	var iii bool
-	pass := !failed && exit == 0
+	low, bin, iii := "", "", discovery
 	for _, pkg := range slices.Sorted(maps.Keys(seen)) {
 		m := tmrLine.FindStringSubmatch(seen[pkg])
-		switch {
-		case m[4] != "":
+		if m[4] != "" {
 			if b := tmrBinary.FindStringSubmatch(seen[pkg]); b != nil && tmrIsFive(b[1]) {
-				return "(ii)", b[1], outside
+				if bin == "" {
+					bin = b[1]
+				}
+			} else {
+				iii = true
 			}
-			iii, pass = true, false
-		default:
-			x, _ := strconv.ParseFloat(m[2], 64)
-			if x < 85 {
-				return "(ii)", pkg, outside
-			}
-			pass = pass && m[3] == "85"
+			continue
 		}
-	}
-	for _, l := range lines {
-		if m := tmrDiag.FindStringSubmatch(l); m != nil && tmrIsFive(m[1]) {
-			return "(ii)", m[1], outside
+		if m[3] != "85" {
+			iv = true
+		}
+		if x, _ := strconv.ParseFloat(m[2], 64); x < 85 {
+			if low == "" {
+				low = pkg
+			}
 		}
 	}
 	switch {
-	case discovery || iii:
-		return "(iii)", "", outside
-	case pass:
-		return "(i)", "", outside
+	case iv:
+		return "(iv)", "", outside, nil
+	case own != "" || low != "" || bin != "":
+		return "(ii)", tmrFirst(own, low, bin), outside, nil
+	case iii:
+		return "(iii)", "", outside, nil
 	}
-	return "(iv)", "", outside
+	return "(i)", "", outside, nil
+}
+
+func tmrFirst(ps ...string) string {
+	for _, p := range ps {
+		if p != "" {
+			return p
+		}
+	}
+	return ""
 }
 
 // tmrCheck derives each run's own outcome, numbers the (iii) runs of each
@@ -173,7 +200,10 @@ func tmrCheck(runs []tmrRun) error {
 		if count[key] == 3 {
 			return fmt.Errorf("entry %d is a run on %s after its (iii) 3 of 3", r.n, key[:len(r.host)+13])
 		}
-		r.class, r.p, r.outside = tmrDerive(r.lines, r.exit)
+		var err error
+		if r.class, r.p, r.outside, err = tmrDerive(r.lines, r.exit); err != nil {
+			return fmt.Errorf("entry %d: %v", r.n, err)
+		}
 		ok := false
 		switch r.class {
 		case "(i)":
@@ -236,51 +266,94 @@ func (m *tmrState) outcomes() error {
 	return nil
 }
 
-// nextAfterOwn: the next run on a (ii) run's host is on a head whose
-// first-parent chain from the (ii) head holds a listed lanes-end fix that
-// changes a file under the (ii) package's directory.
+type tmrFixEntry struct{ hash, text string }
+
+// nextAfterOwn reads the lanes-end fixes and checks each run's successor
+// against git (tmrSuccessors).
 func (m *tmrState) nextAfterOwn(title string) error {
 	b, err := m.s.block(title)
 	if err != nil {
 		return err
 	}
-	var fixes []string
+	var fixes []tmrFixEntry
 	for _, l := range tlpLines(b) {
 		if f := tmrFix.FindStringSubmatch(l); f != nil {
-			fixes = append(fixes, f[1])
+			fixes = append(fixes, tmrFixEntry{hash: f[1]})
+		}
+		if len(fixes) > 0 {
+			fixes[len(fixes)-1].text += l + "\n"
 		}
 	}
-	for i, r := range m.runs {
-		if r.class != "(ii)" {
-			continue
-		}
-		dir := "src/harness/" + strings.TrimPrefix(r.p, tlpModule+"/") + "/"
-		for _, n := range m.runs[i+1:] {
-			if n.host != r.host {
-				continue
+	chain := func(head string) ([]string, error) {
+		out, err := tlpGit("rev-list", "--first-parent", head)
+		return tlpLines(out), err
+	}
+	touches := func(fix, dir string) (bool, error) {
+		out, err := tlpGit("diff", "--name-only", fix+"^", fix, "--", dir)
+		return strings.TrimSpace(out) != "", err
+	}
+	return tmrSuccessors(m.runs, fixes, chain, touches)
+}
+
+// tmrSuccessors: a (ii) run is followed on its host by a run on another head
+// whose first-parent chain holds the (ii) head and, after it, a listed fix
+// changing a file under the (ii) package's directory. A (iv) run has no
+// listed fix naming its head and no later run on its host and head.
+func tmrSuccessors(runs []tmrRun, fixes []tmrFixEntry, chain func(string) ([]string, error), touches func(fix, dir string) (bool, error)) error {
+	for i, r := range runs {
+		switch r.class {
+		case "(iv)":
+			for _, f := range fixes {
+				if strings.Contains(f.text, r.head[:7]) {
+					return fmt.Errorf("lanes-end fix %s is listed for entry %d's (iv) head", f.hash[:12], r.n)
+				}
 			}
+			for _, n := range runs[i+1:] {
+				if n.host == r.host && n.head == r.head {
+					return fmt.Errorf("entry %d reruns entry %d's (iv) head", n.n, r.n)
+				}
+			}
+		case "(ii)":
+			j := slices.IndexFunc(runs[i+1:], func(n tmrRun) bool { return n.host == r.host })
+			if j < 0 {
+				return fmt.Errorf("no run follows entry %d's (ii) on %s", r.n, r.host)
+			}
+			n := runs[i+1+j]
 			if n.head == r.head {
 				return fmt.Errorf("entry %d is a second run on the (ii) head of entry %d", n.n, r.n)
 			}
-			chain, err := tlpGit("rev-list", "--first-parent", n.head, "^"+r.head)
+			c, err := chain(n.head)
 			if err != nil {
 				return err
 			}
-			if !slices.ContainsFunc(fixes, func(f string) bool {
-				names, _ := tlpGit("diff", "--name-only", f+"^", f, "--", dir)
-				return slices.Contains(tlpLines(chain), f) && strings.TrimSpace(names) != ""
-			}) {
-				return fmt.Errorf("entry %d's head holds no listed lanes-end fix under %s after entry %d's (ii)", n.n, dir, r.n)
+			at := slices.Index(c, r.head)
+			if at < 0 {
+				return fmt.Errorf("entry %d's head is not on entry %d's first-parent chain", r.n, n.n)
 			}
-			break
+			dir := "src/harness/" + strings.TrimPrefix(r.p, tlpModule+"/") + "/"
+			ok := false
+			for _, f := range fixes {
+				if !slices.Contains(c[:at], f.hash) {
+					continue
+				}
+				if ok, err = touches(f.hash, dir); err != nil {
+					return err
+				} else if ok {
+					break
+				}
+			}
+			if !ok {
+				return fmt.Errorf("between entry %d's and entry %d's heads no listed lanes-end fix changes %s", r.n, n.n, dir)
+			}
 		}
 	}
 	return nil
 }
 
 func (m *tmrState) derive(exit int, doc *godog.DocString) error {
-	m.class, m.p, m.out = tmrDerive(tlpLines(strings.ReplaceAll(doc.Content, `\t`, "\t")), exit)
-	return nil
+	var err error
+	m.class, m.p, m.out, err = tmrDerive(tlpLines(strings.ReplaceAll(doc.Content, `\t`, "\t")), exit)
+	return err
 }
 
 func (m *tmrState) derived(class, p string) error {
@@ -325,12 +398,58 @@ func tmrFixture(bin string) []string {
 }
 
 func TestTmrOutsideDiagnosticOutranksOwnFailure(t *testing.T) {
-	lines := append(tmrFixture("x/translate/web"), "changed-coverage: FAILED:", "\tgithub.com/smartpcr/agent-plugin/src/harness/internal/boot/builtin: 50.0% < 55% of statements; remove its CoverageDebt entry")
-	if c, _, _ := tmrDerive(lines, 1); c != "(iv)" {
-		t.Fatalf("an exit-1 diagnostic outside the five with a (ii) line gave %s", c)
+	stale := append(tmrFixture("x/translate/web"), "changed-coverage: FAILED: 1 of 6 changed packages", "\tgithub.com/smartpcr/agent-plugin/src/harness/internal/boot/builtin: 86.0% reaches 85%; remove its CoverageDebt entry")
+	if c, _, _, err := tmrDerive(stale, 1); c != "(iv)" || err != nil {
+		t.Fatalf("coverage.go's stale-pin diagnostic outside the five with a (ii) line gave %s, %v", c, err)
 	}
-	if c, _, _ := tmrDerive(tmrFixture("x/translate/web")[:4], 0); c != "(iv)" {
+	own := append(tmrFixture("x/translate/web"), "changed-coverage: FAILED: 1 of 5 changed packages", "\t"+tlpModule+"/internal/x/translate/model: 80.0% < 85% of statements (8 of 10 covered)")
+	if c, p, _, _ := tmrDerive(own, 1); c != "(ii)" || p != tlpModule+"/internal/x/translate/model" {
+		t.Fatalf("an own below-floor diagnostic gave %s for %q", c, p)
+	}
+	if c, _, _, _ := tmrDerive(tmrFixture("x/translate/web")[:4], 0); c != "(iv)" {
 		t.Fatalf("a run missing ui/transcript's line gave %s", c)
+	}
+}
+
+func TestTmrDeriveRejectsTwoLinesForOnePackage(t *testing.T) {
+	lines := append(tmrFixture("x/translate/web"), tmrPkg+"x/translate >= 70.0% floor 85 partial (40 of 212 test binaries)")
+	if _, _, _, err := tmrDerive(lines, 0); err == nil {
+		t.Fatal("two conflicting x/translate lines derived an outcome")
+	}
+}
+
+func TestTmrSuccessorsOfAFailedRun(t *testing.T) {
+	ii, iv, next, fix := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40), strings.Repeat("d", 40)
+	pkg := tlpModule + "/internal/x/translate/web"
+	chain := func(h string) ([]string, error) { return []string{next, fix, ii}, nil }
+	touches := func(f, dir string) (bool, error) {
+		return f == fix && dir == "src/harness/internal/x/translate/web/", nil
+	}
+	runs := []tmrRun{{n: 1, host: "WSL", head: ii, class: "(ii)", p: pkg}, {n: 2, host: "WSL", head: next, class: "(i)"}}
+	fixes := []tmrFixEntry{{hash: fix, text: "- **Fix 1** `" + fix + "`\n"}}
+	if err := tmrSuccessors(runs, fixes, chain, touches); err != nil {
+		t.Fatalf("a fixed (ii) run: %v", err)
+	}
+	if err := tmrSuccessors(runs[:1], fixes, chain, touches); err == nil {
+		t.Fatal("a (ii) run with no successor passed")
+	}
+	if err := tmrSuccessors(runs, nil, chain, touches); err == nil {
+		t.Fatal("a (ii) successor with no listed fix passed")
+	}
+	off := func(string) ([]string, error) { return []string{next, fix}, nil }
+	if err := tmrSuccessors(runs, fixes, off, touches); err == nil {
+		t.Fatal("a successor whose first-parent chain lacks the (ii) head passed")
+	}
+	runs[0].p = tlpModule + "/internal/ui/transcript"
+	if err := tmrSuccessors(runs, fixes, chain, touches); err == nil {
+		t.Fatal("a fix outside the (ii) package passed")
+	}
+	bad := []tmrRun{{n: 1, host: "Windows", head: iv, class: "(iv)"}}
+	if err := tmrSuccessors(bad, []tmrFixEntry{{hash: fix, text: "for the (iv) run on `" + iv[:7] + "`"}}, chain, touches); err == nil {
+		t.Fatal("a lanes-end fix listed for a (iv) run passed")
+	}
+	if err := tmrSuccessors(bad, fixes, chain, touches); err != nil {
+		t.Fatalf("a (iv) run with no fix: %v", err)
 	}
 }
 

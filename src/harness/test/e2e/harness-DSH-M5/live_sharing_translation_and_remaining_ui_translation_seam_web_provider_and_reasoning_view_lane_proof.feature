@@ -11,10 +11,10 @@ Feature: Stage 10.2 repo evidence: review repairs and the ui/transcript pin
   Background:
     Given git and gh are available and this clone has full history
     And origin/main holds exactly one squash commit "[impl] Translation Seam Web Provider and Reasoning View (#<n>)"
+    And that PR's head H and description are read with gh pr view
     And the stage's own diff is the 52 paths git diff --name-only "84694929" "87ffcfb2" prints outside runs/, and new files under "src/harness/internal/x/translate/"
     And "src/harness/internal/testkit/launcher/launcher_test.go" is not in the stage's own diff
-    And "tools/endpoint/endpoint_test.go" is not in the stage's own diff
-    And that PR's head H and description are read with gh pr view
+    And "src/harness/internal/tools/endpoint/endpoint_test.go" is not in the stage's own diff
     And E is the commit the "Main repairs (P-100)" block names last as E, and the "Stage 10.2 lanes (P-73)" block names it as the current E
 
   Scenario: Review findings are fixed in repair commits before any lane (P-129)

@@ -145,21 +145,27 @@ func (s *tlpState) ownDiff(n, base, merge, tree string) error {
 }
 
 func (s *tlpState) notOwn(p string) error {
-	if s.owns(p) {
-		return fmt.Errorf("%s counts as the stage's own diff", p)
+	if own, err := s.owns(p); err != nil || own {
+		return fmt.Errorf("%s counts as the stage's own diff (%v)", p, err)
 	}
 	return nil
 }
 
-func (s *tlpState) owns(p string) bool {
+// owns: p is one of the diff's paths, or a file under the tree that git
+// ls-tree finds absent at the base. A failing ls-tree is an error, never
+// proof the file is new.
+func (s *tlpState) owns(p string) (bool, error) {
 	if s.own[p] {
-		return true
+		return true, nil
 	}
 	if !strings.HasPrefix(p, s.ownTree) {
-		return false
+		return false, nil
 	}
-	_, err := tlpGit("cat-file", "-e", s.ownBase+":"+p)
-	return err != nil
+	out, err := tlpGit("ls-tree", "--name-only", s.ownBase, "--", p)
+	if err != nil {
+		return false, fmt.Errorf("git ls-tree %s -- %s: %v", s.ownBase[:12], p, err)
+	}
+	return strings.TrimSpace(out) == "", nil
 }
 
 func (s *tlpState) prRead() error {
@@ -353,7 +359,9 @@ func (s *tlpState) ownCommit(c, author string, pin bool) error {
 			}
 			continue
 		}
-		if !s.owns(p) {
+		if own, err := s.owns(p); err != nil {
+			return err
+		} else if !own {
 			return fmt.Errorf("%s changes %s, outside the stage's own diff", c[:12], p)
 		}
 	}
@@ -530,10 +538,7 @@ func (s *tlpState) supersededKept() error {
 		if r == s.e {
 			continue
 		}
-		said := slices.ContainsFunc(tlpLines(s.body), func(l string) bool {
-			return strings.Contains(l, r) && strings.Contains(l, "superseded")
-		})
-		if !said {
+		if !tlpSaysSuperseded(s.body, r) {
 			return fmt.Errorf("the description names %s nowhere as superseded", r[:12])
 		}
 		for _, p := range tlpLines(added) {
@@ -560,12 +565,27 @@ func (s *tlpState) supersededKept() error {
 	return nil
 }
 
-// tlpListedUnder: a line of body names file, and it or one of its enclosing
-// bullets names r in full.
+// tlpSaysSuperseded: a bullet line whose first full hash is r says, after it,
+// that it is superseded; "superseded by R `r`" on another's line does not count.
+func tlpSaysSuperseded(body, r string) bool {
+	for _, l := range tlpLines(body) {
+		if !tlpBullet.MatchString(l) || tlpHash40.FindString(l) != r {
+			continue
+		}
+		if _, after, _ := strings.Cut(l, r); strings.Contains(strings.ToLower(after), "superseded") {
+			return true
+		}
+	}
+	return false
+}
+
+// tlpListedUnder: a line of body names file as a whole name, and it or one of
+// its enclosing bullets within the same heading's section names r in full.
 func tlpListedUnder(body, file, r string) bool {
+	name := regexp.MustCompile(`(^|[^A-Za-z0-9._-])` + regexp.QuoteMeta(file) + `($|[^A-Za-z0-9._-])`)
 	ls := tlpLines(body)
 	for i, l := range ls {
-		if !strings.Contains(l, file) {
+		if !name.MatchString(l) {
 			continue
 		}
 		if strings.Contains(l, r) {
@@ -575,7 +595,7 @@ func tlpListedUnder(body, file, r string) bool {
 		if m := tlpBullet.FindStringSubmatch(l); m != nil {
 			depth = len(m[1])
 		}
-		for j := i - 1; j >= 0 && depth > 0; j-- {
+		for j := i - 1; j >= 0 && depth > 0 && !strings.HasPrefix(ls[j], "#"); j-- {
 			m := tlpBullet.FindStringSubmatch(ls[j])
 			if m == nil || len(m[1]) >= depth {
 				continue
@@ -1064,5 +1084,27 @@ func TestTlpListedUnderNeedsTheRInTheBulletAncestry(t *testing.T) {
 	}
 	if tlpListedUnder("Log `"+file+"`\n", file, tlpFixHash) {
 		t.Error("a file named under no bullet counted as under the R")
+	}
+	prefixed := "- **R `" + tlpFixHash + "`**\n  - Log `lanerun-" + file + "`\n"
+	if tlpListedUnder(prefixed, file, tlpFixHash) {
+		t.Error("another record whose name ends in the file counted as the file")
+	}
+	crossed := "- **R `" + tlpFixHash + "`**\n### Lanes end (P-141)\n  - Log `" + file + "`\n"
+	if tlpListedUnder(crossed, file, tlpFixHash) {
+		t.Error("a file under the next heading counted as under the R")
+	}
+}
+
+func TestTlpSaysSupersededBindsTheRAsSubject(t *testing.T) {
+	g := "ff8ac4235e7bacb47269d4976777b118f9dbe3ed"
+	other := "    - Superseded by R `" + tlpFixHash + "` (P-129 (B3)), about G `" + g + "`.\n"
+	if tlpSaysSuperseded(other, tlpFixHash) {
+		t.Error("\"superseded by R\" on G's line counted as R superseded")
+	}
+	if tlpSaysSuperseded("R `"+tlpFixHash+"` (superseded by R2)\n", tlpFixHash) {
+		t.Error("a line that is no bullet counted")
+	}
+	if !tlpSaysSuperseded("- **Lane records of earlier E = R `"+tlpFixHash+"` (superseded by R2, then R3):**\n", tlpFixHash) {
+		t.Error("the R's own bullet saying it is superseded was not found")
 	}
 }
