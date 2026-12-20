@@ -3,6 +3,7 @@ package upload
 import (
 	"context"
 	"encoding/json"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -17,6 +18,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/scope"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/views"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/egresstest"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/temphome"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/uploadsink"
@@ -47,6 +49,7 @@ func (m maskSet) MaskString(s string) string {
 // rig is one temp home: a modernc store, a live session, the sharing gate on
 // for session-upload to the sink, and the exporter over a recording egress.
 type rig struct {
+	home     home.Layout
 	db       *sqlite.Store
 	sessions session.Service
 	folds    *views.Registry
@@ -58,7 +61,8 @@ type rig struct {
 
 func newRig(t *testing.T) *rig {
 	t.Helper()
-	st, err := sqlite.OpenHome(bg, temphome.New(t))
+	l := temphome.New(t)
+	st, err := sqlite.OpenHome(bg, l)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -79,7 +83,7 @@ func newRig(t *testing.T) *rig {
 	gate := sharing.New(sharing.Config{Kinds: map[sharing.Kind]sharing.Setting{
 		sharing.SessionUpload: {Enabled: true, Endpoint: sink.Endpoint(string(sharing.SessionUpload))},
 	}}, nil)
-	return &rig{db: st, sessions: sessions, folds: folds, sess: h, gate: gate, sink: sink,
+	return &rig{home: l, db: st, sessions: sessions, folds: folds, sess: h, gate: gate, sink: sink,
 		exporter: otlplog.New(egresstest.New(t, sink.Origin()).Service())}
 }
 
@@ -104,9 +108,12 @@ func (r *rig) appendNotes(t *testing.T, from, n int) {
 	}
 }
 
+// service is a Service over the rig's home, holding its upload leases where
+// session.upload does.
 func (r *rig) service(t *testing.T, reds *Registry, c Config) *Service {
 	t.Helper()
-	svc, err := New(Options{Sessions: r.sessions, Folds: r.folds, Gate: r.gate, Exporter: r.exporter, Redactors: reds, Config: c})
+	svc, err := New(Options{Sessions: r.sessions, Folds: r.folds, Gate: r.gate, Exporter: r.exporter, Redactors: reds, Config: c,
+		Leases: filepath.Join(r.home.Run(), LeaseDir)})
 	if err != nil {
 		t.Fatal(err)
 	}

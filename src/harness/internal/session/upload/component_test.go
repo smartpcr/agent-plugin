@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"path/filepath"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -19,8 +20,10 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/scope"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/views"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/kv"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/procwait"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 )
 
 // session.upload resumes an authorised upload when it loads: given an upload
@@ -63,6 +66,7 @@ func TestComponentResumesAnAuthorisedUploadAtLoad(t *testing.T) {
 	root.Loggers().ClearExporters()
 	t.Cleanup(root.Dispose)
 	for _, provide := range []func() error{
+		func() error { _, err := home.Key.Provide(root, r.home); return err },
 		func() error { _, err := session.Key.Provide(root, r.sessions); return err },
 		func() error { _, err := session.StoreKey.Provide(root, r.db); return err },
 		func() error { _, err := views.Key.Provide(root, r.folds); return err },
@@ -108,6 +112,73 @@ func TestComponentResumesAnAuthorisedUploadAtLoad(t *testing.T) {
 	}
 	if it := Item(); it.Name != Name || it.Component != Component || !slices.Equal(it.Provides, []string{Key.Name()}) {
 		t.Fatalf("catalogue item %+v", it)
+	}
+}
+
+// Two services sharing one home's store and upload leases, as two dsh
+// processes do: given an upload killed after its first window, when both
+// resume at start, only the first to take the session's upload lease sends;
+// the other skips it, and while it runs is refused a Cancel (upload/busy)
+// instead of ending an upload it does not send. The sink gets each previewed
+// record exactly once.
+func TestOnlyOneServiceOnAHomeResumesAnUpload(t *testing.T) {
+	r := newRig(t)
+	r.appendNotes(t, 0, 40)
+	killed := r.service(t, NewRegistry(nil), Config{MaxBatchRecords: 10})
+	stopped := make(chan struct{})
+	killed.afterDelivered = func(ctx context.Context, _ event.Seq) {
+		close(stopped)
+		<-ctx.Done()
+	}
+	p, err := killed.Preview(bg, r.sess.ID(), 30)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := killed.Authorise(bg, p); err != nil {
+		t.Fatal(err)
+	}
+	<-stopped
+	killed.Close()
+
+	a := r.service(t, NewRegistry(nil), Config{MaxBatchRecords: 10})
+	b := r.service(t, NewRegistry(nil), Config{MaxBatchRecords: 10})
+	hold := make(chan struct{})
+	var once sync.Once
+	a.afterDelivered = func(ctx context.Context, _ event.Seq) {
+		once.Do(func() {
+			select {
+			case <-hold:
+			case <-ctx.Done():
+			}
+		})
+	}
+	na, err := ResumeAll(bg, a, r.db)
+	if err != nil || na != 1 {
+		t.Fatalf("the first service resumed %d, %v; want 1", na, err)
+	}
+	nb, err := ResumeAll(bg, b, r.db)
+	if err != nil || nb != 0 {
+		t.Fatalf("the second service resumed %d, %v while the first holds the upload; want 0", nb, err)
+	}
+	if err := b.Cancel(bg, r.sess.ID()); !herr.Has(err, ReasonBusy) {
+		t.Fatalf("Cancel from the service not holding the upload: %v, want upload/busy", err)
+	}
+	close(hold)
+	if st := waitEnded(t, a, r.sess.ID()); st.Phase != PhaseEnded || st.Reason != Completed || st.Next != 31 {
+		t.Fatalf("the resumed upload: %+v", st)
+	}
+	got := received(t, r.sink)
+	seen := map[event.Seq]int{}
+	for _, rec := range got {
+		if seen[rec.Seq]++; seen[rec.Seq] > 1 {
+			t.Fatalf("record %d was sent %d times", rec.Seq, seen[rec.Seq])
+		}
+	}
+	if len(got) != p.Count || Digest(got) != p.Digest {
+		t.Fatalf("the sink got %d records (digest match %v), want exactly the %d previewed", len(got), Digest(got) == p.Digest, p.Count)
+	}
+	if n, err := ResumeAll(bg, b, r.db); err != nil || n != 0 {
+		t.Fatalf("resuming the ended upload: %d, %v", n, err)
 	}
 }
 

@@ -3,9 +3,12 @@ package upload
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"sync"
 	"time"
 
@@ -15,6 +18,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/views"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/fsx"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 )
 
@@ -76,6 +80,14 @@ type Options struct {
 	// before the consent is recorded, and its error refuses the upload.
 	// session.upload always sets it; nil (library tests) creates none.
 	Identity Identity
+	// Leases, when set, is the directory of the per-session upload leases:
+	// an operating-system lock on one file per session, held by every
+	// reservation (Authorise, Resume, Cancel and the running uploader), so
+	// only one process sharing the home decides and sends a session's upload.
+	// The kernel drops a dead holder's lock. Every process on the home must
+	// use the same directory; session.upload uses <home>/run/upload. ""
+	// (library tests) reserves within this process only.
+	Leases string
 }
 
 // Identity is the installation identifier service (*identity.Service is one).
@@ -117,11 +129,13 @@ type Service struct {
 }
 
 // run is one session's reservation: an Authorise, Resume or Cancel in
-// progress, or a running uploader. err is its end's persistence error.
+// progress, or a running uploader. err is its end's persistence error; lease
+// is its cross-process upload lease (nil without Options.Leases).
 type run struct {
-	ctx  context.Context
-	done chan struct{}
-	err  error
+	ctx   context.Context
+	done  chan struct{}
+	err   error
+	lease *fsx.FileLock
 
 	mu      sync.Mutex
 	cancels []context.CancelCauseFunc
@@ -186,6 +200,11 @@ func New(o Options) (*Service, error) {
 	}
 	if o.Logger == nil {
 		o.Logger = slog.New(slog.DiscardHandler)
+	}
+	if o.Leases != "" {
+		if err := os.MkdirAll(o.Leases, 0o700); err != nil {
+			return nil, herr.Wrap(ReasonUnavailable, err, "upload: the upload lease directory")
+		}
 	}
 	h, err := views.Ensure(o.Folds, Fold())
 	if err != nil {
@@ -366,7 +385,8 @@ func (s *Service) fold(ctx context.Context, r session.ReadSession) (State, error
 // upload. It recomputes the records and refuses (upload/needs-reconfirmation)
 // when the redactors' fingerprint or the digest differs from p's; it refuses
 // (upload/unavailable) when the sharing gate gives no session-upload permit,
-// and (upload/busy) while another upload of the session runs. Nothing is sent
+// and (upload/busy) while another upload of the session runs, here or in
+// another process holding its upload lease. Nothing is sent
 // before session-upload/authorised is appended: a consent only queued for
 // another process holding the session is refused upload/busy, one that failed
 // to append upload/unavailable. When such a refused consent may still be
@@ -451,7 +471,8 @@ func (s *Service) Authorise(ctx context.Context, p Preview) (State, error) {
 // digest and the permit's destination still equal the authorised ones;
 // otherwise it ends needs-reconfirmation and sends nothing. With the
 // off-switch set it ends cancelled; with the sender off otherwise, unavailable.
-// A session with no upload to resume, or one running here, is returned as is.
+// A session with no upload to resume, or one reserved here or by another
+// process holding its upload lease, is returned as is.
 func (s *Service) Resume(ctx context.Context, id session.ID) (State, error) {
 	r, err := s.reserve(id)
 	if herr.Has(err, ReasonBusy) {
@@ -460,6 +481,12 @@ func (s *Service) Resume(ctx context.Context, id session.ID) (State, error) {
 	if err != nil {
 		return State{}, err
 	}
+	return s.resumeReserved(ctx, id, r)
+}
+
+// resumeReserved is Resume under r, session id's reservation, which it
+// releases or hands to the uploader.
+func (s *Service) resumeReserved(ctx context.Context, id session.ID, r *run) (State, error) {
 	started := false
 	var endErr error
 	defer func() {
@@ -516,6 +543,8 @@ func (s *Service) Resume(ctx context.Context, id session.ID) (State, error) {
 // returns nil only once the end is recorded: when the end cannot be appended
 // it is upload/unrecorded, the upload stays authorised in the log, and this
 // service records the end at the next Cancel or Resume instead of resuming.
+// An upload another process holds the upload lease of is upload/busy: it is
+// cancelled in that process.
 func (s *Service) Cancel(ctx context.Context, id session.ID) error {
 	s.mu.Lock()
 	r := s.running[id]
@@ -566,7 +595,9 @@ func (s *Service) Close() {
 
 // reserve claims session id's one lifecycle slot: Authorise, Resume, Cancel
 // and the uploader run one at a time per session, from before their first
-// check until their terminal event is recorded.
+// check until their terminal event is recorded. With Options.Leases the slot
+// is also the session's upload lease, so a reservation in another process
+// sharing the home refuses it too (upload/busy).
 func (s *Service) reserve(id session.ID) (*run, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -576,19 +607,42 @@ func (s *Service) reserve(id session.ID) (*run, error) {
 	if s.running[id] != nil {
 		return nil, herr.Newf(ReasonBusy, "upload: an upload of %s is running", id)
 	}
+	var lease *fsx.FileLock
+	if s.o.Leases != "" {
+		var err error
+		if lease, err = fsx.TryLock(s.leasePath(id)); errors.Is(err, fsx.ErrLocked) {
+			return nil, herr.Newf(ReasonBusy, "upload: another process holds the upload of %s", id)
+		} else if err != nil {
+			return nil, herr.Wrap(ReasonUnavailable, err, "upload: the upload lease of "+string(id))
+		}
+	}
 	ctx, stop := context.WithCancelCause(s.o.Owner)
-	r := &run{ctx: ctx, cancels: []context.CancelCauseFunc{stop}, done: make(chan struct{})}
+	r := &run{ctx: ctx, cancels: []context.CancelCauseFunc{stop}, done: make(chan struct{}), lease: lease}
 	s.running[id] = r
 	return r, nil
 }
 
-// release frees r's slot; err is its terminal end's persistence error.
+// leasePath is session id's upload lease file: named by a digest of the id,
+// so any id is one safe file name. The file stays after its lock is released:
+// removing it could let two processes lock different files of one session.
+func (s *Service) leasePath(id session.ID) string {
+	sum := sha256.Sum256([]byte(id))
+	return filepath.Join(s.o.Leases, hex.EncodeToString(sum[:16])+".lock")
+}
+
+// release frees r's slot and its upload lease; err is its terminal end's
+// persistence error.
 func (s *Service) release(id session.ID, r *run, err error) {
 	s.mu.Lock()
 	if s.running[id] == r {
 		delete(s.running, id)
 	}
 	s.mu.Unlock()
+	if r.lease != nil {
+		if uerr := r.lease.Unlock(); uerr != nil {
+			s.o.Logger.Warn("upload: releasing the upload lease", "session", string(id), "err", uerr)
+		}
+	}
 	r.err = err
 	r.stop(nil)
 	close(r.done)

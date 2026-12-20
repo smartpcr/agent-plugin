@@ -2,7 +2,9 @@ package upload
 
 import (
 	"context"
+	"errors"
 	"log/slog"
+	"path/filepath"
 	"reflect"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
@@ -14,11 +16,17 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/views"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/kv"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 )
 
 // Key is where the component provides its Service.
 var Key = cordis.NewServiceKey[*Service](Name)
+
+// LeaseDir is the directory below the home's run/ directory that holds the
+// upload leases (Options.Leases).
+const LeaseDir = "upload"
 
 // ComponentConfig is session.upload's configuration; a zero field takes
 // Config's default.
@@ -35,7 +43,10 @@ type ComponentConfig struct {
 // owner authorises a preview, which creates the installation identifier in the
 // home's identity namespace (storage.db). At start it resumes, in the background, every
 // session whose upload the log still holds authorised (each one re-checked by
-// Resume); at unload it stops every uploader without ending its upload.
+// Resume); at unload it stops every uploader without ending its upload. Each
+// session's upload is decided and sent under its upload lease in
+// <home>/run/upload, so of the processes sharing the home only the one
+// holding the lease resumes it; the others leave it to that process.
 var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg ComponentConfig) error {
 	sessions, err := session.Key.Get(ctx)
 	if err != nil {
@@ -57,6 +68,10 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg ComponentConfi
 	if err != nil {
 		return err
 	}
+	layout, ok := home.Key.Lookup(ctx)
+	if !ok || layout.Root() == "" {
+		return errors.New("session.upload is mounted without the launch's home (" + home.Key.Name() + ")")
+	}
 	// The home's identity namespace, opened here as host.report opens its own:
 	// Ensure creates the identifier only while session-upload is on and the
 	// off-switch is not set, and every Service on the database sees one value.
@@ -71,6 +86,7 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg ComponentConfi
 		Config:    Config{MaxBatchRecords: cfg.MaxBatchRecords, MaxRecords: cfg.MaxRecords, MaxAttempts: cfg.MaxAttempts},
 		Logger:    slog.New(logHandler{ctx.Logger()}),
 		Identity:  ids,
+		Leases:    filepath.Join(layout.Run(), LeaseDir),
 	})
 	if err != nil {
 		stop()
@@ -111,7 +127,9 @@ func Item() catalog.Item {
 // ResumeAll pages through st's sessions and calls Resume on each whose upload
 // is still authorised or delivering; it returns how many it resumed. Resume
 // re-checks the fingerprint, digest and destination, so a session whose
-// redactors or secrets changed ends needs-reconfirmation and sends nothing.
+// redactors or secrets changed ends needs-reconfirmation and sends nothing. A
+// session reserved here or by another process holding its upload lease is
+// skipped: its holder sends it.
 func ResumeAll(ctx context.Context, s *Service, st store.Store) (int, error) {
 	n := 0
 	q := store.Query{Limit: store.MaxPage}
@@ -130,7 +148,15 @@ func ResumeAll(ctx context.Context, s *Service, st store.Store) (int, error) {
 			if !state.Active() {
 				continue
 			}
-			if _, err := s.Resume(ctx, id); err != nil {
+			r, err := s.reserve(id)
+			if herr.Has(err, ReasonBusy) {
+				s.o.Logger.Info("upload: resume: held elsewhere", "session", string(id))
+				continue
+			}
+			if err == nil {
+				_, err = s.resumeReserved(ctx, id, r)
+			}
+			if err != nil {
 				s.o.Logger.Warn("upload: resume", "session", string(id), "error", err)
 				continue
 			}
