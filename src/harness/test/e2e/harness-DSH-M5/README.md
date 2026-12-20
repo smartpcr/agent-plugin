@@ -253,6 +253,18 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
     fails with that advice.
   - Each scenario passes only when its trace names every feature step in order, each `-> done.`.
 - `testdata/` holds the suites' fixtures.
+- `consented_upload.feature` and its `_test.go` (Stage 3.2, C176 and C182) run `session/upload` on a temp
+  home's modernc store against an `uploadsink` fronted by a sink that can hold requests. The restart
+  scenarios run the upload host as a separate process: the suite's test binary re-executes itself as
+  `TestConsentedUploadHost` with `DSH_E2E_UPLOAD_HOST` set. The launcher kills that process once the
+  second batch is held, then restarts it cold on the same `DSH_HOME`. Two more restart scenarios
+  restart into the shipped `dsh web` (`testkit/dshbin`) instead, with a user layer that turns
+  session-upload on toward the sink and inserts `host.otlplog` and `session.upload`. No test code
+  resumes the upload there: the component's start-up recovery must either finish the upload with the
+  previewed digest or, when the host authorised it under another redactor set, end it
+  `needs-reconfirmation` with nothing further sent. The seeded note type is ignorable, so dsh, which
+  does not declare it, reads it. The feedback and panel scenarios
+  run the package tests that hold their proofs, `go test -run` taken from the test cache.
 
 Each later stage adds its `<feature>.feature` and `<feature>_test.go` pair here. No other file declares a
 `TestMain`. The scenarios a suite exercises against real external programs are the indexed `DH-E-*`
