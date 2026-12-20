@@ -18,8 +18,10 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/cucumber/godog"
 	"golang.org/x/net/html"
@@ -270,17 +272,48 @@ func (c *tswComposed) loadViewAndChoose(rig *tswViewRig) error {
 	if err := tswWait(c.root.Use(view.Component, view.Config{Provider: "fake", TargetLanguage: "zh"})); err != nil {
 		return err
 	}
+	path := fmt.Sprintf("/sessions/%s/events/%d/reasoning/0/translation", rig.h.ID(), rig.seq)
 	form := url.Values{hostweb.TokenField: {tswEN.FormToken}, "action": {view.ShowTranslation}}
-	req := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/sessions/%s/events/%d/reasoning/0/translation", rig.h.ID(), rig.seq), strings.NewReader(form.Encode()))
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	state, body := c.block(http.MethodPost, path, form)
+	// A POST past the view's patience answers translating; the GET route then
+	// draws the block until the translation ends, as the page's poll does.
+	for deadline := time.Now().Add(tswTranslateWait); state == string(view.StateTranslating) && time.Now().Before(deadline); {
+		time.Sleep(20 * time.Millisecond)
+		state, body = c.block(http.MethodGet, path, nil)
+	}
+	if state != string(view.StateTranslated) {
+		return fmt.Errorf("%s %s: block state %q, want %q: %s", view.RouteChange, path, state, view.StateTranslated, body)
+	}
+	return nil
+}
+
+// tswTranslateWait bounds how long a chosen translation may stay translating.
+const tswTranslateWait = 10 * time.Second
+
+var tswStateAttr = regexp.MustCompile(`data-state="([^"]*)"`)
+
+// block sends one request to the view's route and returns the drawn block's
+// data-state, or the status when the route did not answer 200.
+func (c *tswComposed) block(method, path string, form url.Values) (string, string) {
+	var req *http.Request
+	if form != nil {
+		req = httptest.NewRequest(method, path, strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	} else {
+		req = httptest.NewRequest(method, path, nil)
+	}
 	req.Header.Set("Sec-Fetch-Site", "same-origin")
 	req.Header.Set("HX-Request", "true")
 	rec := httptest.NewRecorder()
 	c.routes.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `data-state="translated"`) {
-		return fmt.Errorf("POST %s: %d %s", view.RouteChange, rec.Code, rec.Body)
+	if rec.Code != http.StatusOK {
+		return fmt.Sprintf("status %d", rec.Code), rec.Body.String()
 	}
-	return nil
+	m := tswStateAttr.FindStringSubmatch(rec.Body.String())
+	if m == nil {
+		return "", rec.Body.String()
+	}
+	return m[1], rec.Body.String()
 }
 
 // owners is each fiber that declared (declared) or contributed to region.
