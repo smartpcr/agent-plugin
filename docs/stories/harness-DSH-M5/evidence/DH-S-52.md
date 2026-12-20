@@ -4,6 +4,7 @@ Closure status: open
 
 Evidence record of [impl.md DH-S-52](../../../harness/impl.md#dh-s-52), a build stage of story `harness:DSH-M5`; it closes with `--built`. Skeleton opened by implementation-plan Stage 1.2: no step is built, no scenario has run, and nothing below is a record of a run. Format and outcome vocabulary: [README.md](README.md). Closure waits for DH-S-48 to close (D-M5-1).
 
+Lane evidence base (P-112): S2 e9fe714df95277c8b64b72dcfdddd29198415044, S17 5e8b7354e390486cab8821e7af0d9a80dd174ba6, M e6e2c95d, (m) 785902c3.
 ## Steps
 
 | Step | Deliverable | Commit | Notes |
