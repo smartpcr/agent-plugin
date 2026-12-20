@@ -456,6 +456,14 @@ var codes = map[herr.Reason]int{
 	"feedback/unknown":   Invalid,
 	"feedback/withdrawn": Cancelled,
 
+	"upload/busy":                 Busy,
+	"upload/invalid":              Invalid,
+	"upload/needs-reconfirmation": Busy,
+	"upload/none":                 Invalid,
+	"upload/redactor":             Failed,
+	"upload/unavailable":          Unavailable,
+	"upload/unrecorded":           Failed,
+
 	"goal/completion-rejected": Denied,
 	"goal/exists":              Busy,
 	"goal/forbidden":           Denied,

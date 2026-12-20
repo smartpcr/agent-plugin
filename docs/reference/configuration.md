@@ -632,6 +632,14 @@ No fields.
 | `hidden` | boolean |  |  |  |
 | `all_workspaces` | boolean |  |  |  |
 
+## session.upload
+
+| Field | Kind | Required | Live | Secret |
+|---|---|---|---|---|
+| `maxBatchRecords` | integer |  |  |  |
+| `maxRecords` | integer |  |  |  |
+| `maxAttempts` | integer |  |  |  |
+
 ## shellexec.ssh
 
 | Field | Kind | Required | Live | Secret |
@@ -710,6 +718,42 @@ No fields.
 | `imageTokenFallback` | integer |  |  |  |
 | `readTool` | string |  |  |  |
 
+## subagent.acp
+
+| Field | Kind | Required | Live | Secret |
+|---|---|---|---|---|
+| `name` | string |  |  |  |
+| `command` | string | yes |  |  |
+| `args` | array or null |  |  |  |
+| `permission` | string |  |  |  |
+| `env` | array or null |  |  |  |
+| `maxDuration` | string |  |  |  |
+| `stopGrace` | string |  |  |  |
+
+## subagent.claude-code
+
+| Field | Kind | Required | Live | Secret |
+|---|---|---|---|---|
+| `name` | string |  |  |  |
+| `command` | string |  |  |  |
+| `model` | string |  |  |  |
+| `mode` | string |  |  |  |
+| `env` | array or null |  |  |  |
+| `maxDuration` | string |  |  |  |
+| `stopGrace` | string |  |  |  |
+
+## subagent.codex
+
+| Field | Kind | Required | Live | Secret |
+|---|---|---|---|---|
+| `name` | string |  |  |  |
+| `command` | string |  |  |  |
+| `model` | string |  |  |  |
+| `mode` | string |  |  |  |
+| `env` | array or null |  |  |  |
+| `maxDuration` | string |  |  |  |
+| `stopGrace` | string |  |  |  |
+
 ## subagent.manager
 
 | Field | Kind | Required | Live | Secret |
@@ -718,6 +762,18 @@ No fields.
 | `maxDepth` | integer |  |  |  |
 | `maxStartsPerTree` | integer |  |  |  |
 | `noticeMaxBytes` | integer |  |  |  |
+
+## subagent.sdk-child
+
+| Field | Kind | Required | Live | Secret |
+|---|---|---|---|---|
+| `name` | string |  |  |  |
+| `binary` | string |  |  |  |
+| `profile` | string |  |  |  |
+| `home` | string | yes |  |  |
+| `env` | array or null |  |  |  |
+| `maxDuration` | string |  |  |  |
+| `stopGrace` | string |  |  |  |
 
 ## subagent.tools
 
@@ -783,6 +839,7 @@ No fields.
 | `presets` | array or null |  |  |  |
 | `routes` | array or null |  |  |  |
 | `noticeMaxBytes` | integer |  |  |  |
+| `runner` | string |  |  |  |
 
 ## tool.todo
 

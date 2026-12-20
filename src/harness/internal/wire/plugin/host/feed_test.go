@@ -1,12 +1,14 @@
 package host
 
 import (
+	"context"
 	"errors"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin"
@@ -127,6 +129,65 @@ func TestFeedIsBoundedAndTellsGaps(t *testing.T) {
 	}
 }
 
+// A plugin may answer its first event of a session with a record before the
+// host's write of that event returns: that record waits for the write's
+// outcome, is admitted once the event is sent, and refused when the write
+// failed; while the write is pending nothing is admitted, and another
+// session is never admitted.
+//
+//dsh:test DH-T-EXT-10
+func TestFeedAdmitsARecordOnlyForAnEventSent(t *testing.T) {
+	writing, outcome := make(chan string, 1), make(chan error)
+	send := func(_ string, params any) error {
+		e, ok := params.(proto.EventParams)
+		if !ok {
+			return nil // the gap telling bad's lost event
+		}
+		writing <- e.Session
+		return <-outcome
+	}
+	f := newFeed(4, send, nil)
+	t.Cleanup(f.close)
+	f.subscribe([]string{"a"}, true)
+	ctx := context.Background()
+	gone, cancel := context.WithCancel(ctx)
+	cancel()
+	for _, c := range []struct {
+		sess string
+		err  error
+		want bool
+	}{{"s1", nil, true}, {"bad", errors.New("connection closed"), false}} {
+		f.offer(c.sess, 1, "a", `{}`)
+		select {
+		case <-writing:
+		case <-time.After(10 * time.Second):
+			t.Fatalf("%s's event was not sent", c.sess)
+		}
+		if f.admit(gone, c.sess) || f.admit(ctx, "other") {
+			t.Fatalf("a record admitted while %s's event is being written", c.sess)
+		}
+		res := make(chan bool, 1)
+		go func() { res <- f.admit(ctx, c.sess) }()
+		select {
+		case got := <-res:
+			t.Fatalf("admit decided %v before the write of %s's event ended", got, c.sess)
+		default:
+		}
+		outcome <- c.err
+		select {
+		case got := <-res:
+			if got != c.want {
+				t.Fatalf("after the write of %s's event (error %v): admitted %v, want %v", c.sess, c.err, got, c.want)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatalf("admit for %s did not end with the write", c.sess)
+		}
+	}
+	if !f.knows("s1") || f.knows("bad") {
+		t.Fatalf("after the writes: s1 known %v, bad known %v", f.knows("s1"), f.knows("bad"))
+	}
+}
+
 // An event committed while the process subscribed during its handshake but is
 // not yet running waits for the running report instead of being dropped.
 func TestFeedHoldsEventsUntilRunning(t *testing.T) {
@@ -179,4 +240,42 @@ func TestFeedAccountsForAnUndeliverableEvent(t *testing.T) {
 	if !slices.Equal(failed, []string{"events/notify: frame too large"}) {
 		t.Fatalf("reported %v", failed)
 	}
+}
+
+// Unloading the plugin while an event's write waits ends that write (the
+// plugin's life is cancelled); that is the teardown, not a delivery failure:
+// nothing is reported for the withdrawn plugin.
+func TestFeedClosedMidSendReportsNoFailure(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		writing, unblock := make(chan struct{}), make(chan struct{})
+		send := func(string, any) error {
+			close(writing)
+			<-unblock
+			return context.Canceled
+		}
+		var mu sync.Mutex
+		var failed []string
+		f := newFeed(4, send, func(method string, err error) {
+			mu.Lock()
+			defer mu.Unlock()
+			failed = append(failed, method+": "+err.Error())
+		})
+		f.subscribe([]string{"a"}, true)
+		f.offer("s1", 1, "a", `{}`)
+		select {
+		case <-writing:
+		case <-time.After(10 * time.Second):
+			t.Fatal("the event was not sent")
+		}
+		f.close()
+		close(unblock)
+		// The sender has taken the send's outcome and ended: nothing more can
+		// be reported.
+		synctest.Wait()
+		mu.Lock()
+		defer mu.Unlock()
+		if len(failed) != 0 {
+			t.Fatalf("a send ended by unload was reported: %v", failed)
+		}
+	})
 }

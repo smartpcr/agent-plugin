@@ -18,6 +18,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/query"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/upload"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/kv"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/feedbackui"
@@ -62,7 +63,17 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 		}
 	}
 	fb := feedbackui.Deps{Service: func() (*feedback.Service, bool) { return feedback.Key.Lookup(ctx) },
-		Can: feedbackui.AccessCan(func() (access.Service, bool) { return access.Key.Lookup(ctx) }), Log: ctx.Logger().Warnf}
+		Can: feedbackui.AccessCan(func() (access.Service, bool) { return access.Key.Lookup(ctx) }), Log: ctx.Logger().Warnf,
+		Uploads: func() (feedbackui.Uploads, bool) {
+			u, ok := upload.Key.Lookup(ctx)
+			return u, ok && u != nil
+		},
+		Identity: func(rc context.Context) string {
+			if u, ok := upload.Key.Lookup(ctx); ok && u != nil {
+				return u.Installation(rc)
+			}
+			return ""
+		}}
 	s := New(Options{Query: t.query, DB: func() (kv.DB, bool) { return kv.DBKey.Lookup(ctx) }, Page: cfg.page(), Warn: ctx.Logger().Warnf, Known: t.known,
 		Shell: sh,
 		Footer: func(env ui.Req, sid string) func(int64) (ui.SafeHTML, error) {
@@ -99,6 +110,15 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 	_, err = routes.Handle(ctx, feedbackui.Routes(fb)...)
 	if err != nil {
 		return err
+	}
+	_, err = routes.Handle(ctx, feedbackui.SessionRoutes(fb)...)
+	if err != nil {
+		return err
+	}
+	if sh, ok := shell.Key.Lookup(ctx); ok && sh != nil {
+		if err := sh.Contribute(ctx, feedbackui.Header(fb)); err != nil {
+			return err
+		}
 	}
 	_, err = routes.Handle(ctx, s.Routes()...)
 	return err

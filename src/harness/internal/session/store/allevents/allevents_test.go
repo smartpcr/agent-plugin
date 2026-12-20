@@ -55,6 +55,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	_ "github.com/smartpcr/agent-plugin/src/harness/internal/session/logupload"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store"
+	_ "github.com/smartpcr/agent-plugin/src/harness/internal/session/upload"
 	_ "github.com/smartpcr/agent-plugin/src/harness/internal/session/workdir"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/golden"
 	_ "github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin/host"
