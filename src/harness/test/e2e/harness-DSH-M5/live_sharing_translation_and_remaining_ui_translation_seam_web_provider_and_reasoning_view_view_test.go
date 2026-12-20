@@ -277,9 +277,20 @@ func (c *tswComposed) loadViewAndChoose(rig *tswViewRig) error {
 	state, body := c.block(http.MethodPost, path, form)
 	// A POST past the view's patience answers translating; the GET route then
 	// draws the block until the translation ends, as the page's poll does.
-	for deadline := time.Now().Add(tswTranslateWait); state == string(view.StateTranslating) && time.Now().Before(deadline); {
-		time.Sleep(20 * time.Millisecond)
-		state, body = c.block(http.MethodGet, path, nil)
+	if state == string(view.StateTranslating) {
+		tick := time.NewTicker(20 * time.Millisecond)
+		defer tick.Stop()
+		deadline := time.NewTimer(tswTranslateWait)
+		defer deadline.Stop()
+	poll:
+		for state == string(view.StateTranslating) {
+			select {
+			case <-deadline.C:
+				break poll
+			case <-tick.C:
+				state, body = c.block(http.MethodGet, path, nil)
+			}
+		}
 	}
 	if state != string(view.StateTranslated) {
 		return fmt.Errorf("%s %s: block state %q, want %q: %s", view.RouteChange, path, state, view.StateTranslated, body)
