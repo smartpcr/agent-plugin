@@ -36,13 +36,14 @@ var (
 )
 
 type tmrRun struct {
-	n                  int
-	host, head, start  string
-	exit               int
-	lines, outs        []string // the quoted output; the packages of the go test outputs
-	recorded           string
-	class, p, numbered string // derived: (i) to (iv), the (ii) package, the expected outcome
-	outside            []string
+	n                 int
+	host, head, start string
+	exit              int
+	lines, outs       []string // the quoted output; the packages of the go test outputs
+	recorded          string
+	class, numbered   string   // derived: (i) to (iv), the expected outcome
+	ps                []string // derived: every (ii) package
+	outside           []string
 }
 
 func tmrIsFive(pkg string) bool {
@@ -100,24 +101,27 @@ func tmrParse(b string) ([]tmrRun, error) {
 // tmrDerive is (v): the first of (iv), (ii), (iii), (i) that applies. Every
 // tab-indented diagnostic under a "changed-coverage: FAILED:" line is read: one
 // naming a package outside the five, or one of the five other than "<x>% <
-// 85%", is (iv). Two lines for one package of the five are an error.
-func tmrDerive(lines []string, exit int) (class, p string, outside []string, err error) {
+// 85%", is (iv), and so is a FAILED: line with no diagnostic under it. Two
+// lines for one package of the five are an error. A (ii) run returns every
+// package of the five that fails, sorted; (i) needs exit 0 and no FAILED: line.
+func tmrDerive(lines []string, exit int) (class string, ps []string, outside []string, err error) {
 	var cc []string
 	seen := map[string]string{}
 	failed, inFailed := false, false
 	iv := exit != 0 && exit != 1
-	own := ""
+	failing := map[string]bool{}
+	diagnostics := 0
 	for _, l := range lines {
 		if m := tmrBinary.FindStringSubmatch(l); m != nil && !tmrIsFive(m[1]) && !slices.Contains(outside, m[1]) {
 			outside = append(outside, m[1])
 		}
 		if inFailed && strings.HasPrefix(l, "\t") {
 			pkg, text, ok := strings.Cut(strings.TrimPrefix(l, "\t"), ": ")
-			switch {
-			case !ok || !tmrIsFive(pkg) || !tmrUnder.MatchString(text):
+			diagnostics++
+			if !ok || !tmrIsFive(pkg) || !tmrUnder.MatchString(text) {
 				iv = true
-			case own == "":
-				own = pkg
+			} else {
+				failing[pkg] = true
 			}
 			continue
 		}
@@ -135,23 +139,21 @@ func tmrDerive(lines []string, exit int) (class, p string, outside []string, err
 			continue
 		}
 		if _, dup := seen[m[1]]; dup {
-			return "", "", nil, fmt.Errorf("%s has two changed-coverage: lines", m[1])
+			return "", nil, nil, fmt.Errorf("%s has two changed-coverage: lines", m[1])
 		}
 		seen[m[1]] = l
 	}
 	slices.Sort(outside)
 	discovery := len(cc) == 1 && cc[0] == tmrDiscovery && exit == 0
-	if (!discovery && len(seen) != len(tmrFive)) || failed != (exit == 1) {
+	if (!discovery && len(seen) != len(tmrFive)) || failed != (exit == 1) || (failed && diagnostics == 0) {
 		iv = true
 	}
-	low, bin, iii := "", "", discovery
+	iii := discovery
 	for _, pkg := range slices.Sorted(maps.Keys(seen)) {
 		m := tmrLine.FindStringSubmatch(seen[pkg])
 		if m[4] != "" {
 			if b := tmrBinary.FindStringSubmatch(seen[pkg]); b != nil && tmrIsFive(b[1]) {
-				if bin == "" {
-					bin = b[1]
-				}
+				failing[b[1]] = true
 			} else {
 				iii = true
 			}
@@ -161,29 +163,20 @@ func tmrDerive(lines []string, exit int) (class, p string, outside []string, err
 			iv = true
 		}
 		if x, _ := strconv.ParseFloat(m[2], 64); x < 85 {
-			if low == "" {
-				low = pkg
-			}
+			failing[pkg] = true
 		}
 	}
 	switch {
 	case iv:
-		return "(iv)", "", outside, nil
-	case own != "" || low != "" || bin != "":
-		return "(ii)", tmrFirst(own, low, bin), outside, nil
+		return "(iv)", nil, outside, nil
+	case len(failing) > 0:
+		return "(ii)", slices.Sorted(maps.Keys(failing)), outside, nil
 	case iii:
-		return "(iii)", "", outside, nil
+		return "(iii)", nil, outside, nil
+	case exit != 0 || failed:
+		return "(iv)", nil, outside, nil
 	}
-	return "(i)", "", outside, nil
-}
-
-func tmrFirst(ps ...string) string {
-	for _, p := range ps {
-		if p != "" {
-			return p
-		}
-	}
-	return ""
+	return "(i)", nil, outside, nil
 }
 
 // tmrCheck derives each run's own outcome, numbers the (iii) runs of each
@@ -201,7 +194,7 @@ func tmrCheck(runs []tmrRun) error {
 			return fmt.Errorf("entry %d is a run on %s after its (iii) 3 of 3", r.n, key[:len(r.host)+13])
 		}
 		var err error
-		if r.class, r.p, r.outside, err = tmrDerive(r.lines, r.exit); err != nil {
+		if r.class, r.ps, r.outside, err = tmrDerive(r.lines, r.exit); err != nil {
 			return fmt.Errorf("entry %d: %v", r.n, err)
 		}
 		ok := false
@@ -238,7 +231,7 @@ type tmrState struct {
 	s     *tlpState
 	runs  []tmrRun
 	class string
-	p     string
+	ps    []string
 	out   []string
 }
 
@@ -296,15 +289,15 @@ func (m *tmrState) nextAfterOwn(title string) error {
 }
 
 // tmrSuccessors: a (ii) run is followed on its host by a run on another head
-// whose first-parent chain holds the (ii) head and, after it, a listed fix
-// changing a file under the (ii) package's directory. A (iv) run has no
-// listed fix naming its head and no later run on its host and head.
+// whose first-parent chain holds the (ii) head and, after it, for each (ii)
+// package a listed fix changing a file under its directory. A (iv) run has no
+// listed fix naming its head (tmrNamesRun) and no later run on its host and head.
 func tmrSuccessors(runs []tmrRun, fixes []tmrFixEntry, chain func(string) ([]string, error), touches func(fix, dir string) (bool, error)) error {
 	for i, r := range runs {
 		switch r.class {
 		case "(iv)":
 			for _, f := range fixes {
-				if strings.Contains(f.text, r.head[:7]) {
+				if tmrNamesRun(f.text, r) {
 					return fmt.Errorf("lanes-end fix %s is listed for entry %d's (iv) head", f.hash[:12], r.n)
 				}
 			}
@@ -330,35 +323,55 @@ func tmrSuccessors(runs []tmrRun, fixes []tmrFixEntry, chain func(string) ([]str
 			if at < 0 {
 				return fmt.Errorf("entry %d's head is not on entry %d's first-parent chain", r.n, n.n)
 			}
-			dir := "src/harness/" + strings.TrimPrefix(r.p, tlpModule+"/") + "/"
-			ok := false
-			for _, f := range fixes {
-				if !slices.Contains(c[:at], f.hash) {
-					continue
+			for _, p := range r.ps {
+				dir := "src/harness/" + strings.TrimPrefix(p, tlpModule+"/") + "/"
+				ok := false
+				for _, f := range fixes {
+					if !slices.Contains(c[:at], f.hash) {
+						continue
+					}
+					if ok, err = touches(f.hash, dir); err != nil {
+						return err
+					} else if ok {
+						break
+					}
 				}
-				if ok, err = touches(f.hash, dir); err != nil {
-					return err
-				} else if ok {
-					break
+				if !ok {
+					return fmt.Errorf("between entry %d's and entry %d's heads no listed lanes-end fix changes %s", r.n, n.n, dir)
 				}
-			}
-			if !ok {
-				return fmt.Errorf("between entry %d's and entry %d's heads no listed lanes-end fix changes %s", r.n, n.n, dir)
 			}
 		}
 	}
 	return nil
 }
 
+var tmrHexToken = regexp.MustCompile(`\b[0-9a-f]{7,40}\b`)
+
+// tmrNamesRun: the fix text names run r by a whole hex token that is a prefix
+// of r's head, or as "entry <n>" of the block; a hash that merely holds r's
+// sha7 inside it does not.
+func tmrNamesRun(text string, r tmrRun) bool {
+	for _, tok := range tmrHexToken.FindAllString(text, -1) {
+		if strings.HasPrefix(r.head, tok) {
+			return true
+		}
+	}
+	return regexp.MustCompile(`\bentry ` + strconv.Itoa(r.n) + `\b`).MatchString(text)
+}
+
 func (m *tmrState) derive(exit int, doc *godog.DocString) error {
 	var err error
-	m.class, m.p, m.out, err = tmrDerive(tlpLines(strings.ReplaceAll(doc.Content, `\t`, "\t")), exit)
+	m.class, m.ps, m.out, err = tmrDerive(tlpLines(strings.ReplaceAll(doc.Content, `\t`, "\t")), exit)
 	return err
 }
 
-func (m *tmrState) derived(class, p string) error {
-	if m.class != class || (p != "" && m.p != tlpModule+"/internal/"+p) {
-		return fmt.Errorf("derived %s for %q, want %s for %q", m.class, m.p, class, p)
+func (m *tmrState) derived(class, list string) error {
+	want := []string{}
+	for _, p := range strings.Fields(strings.ReplaceAll(list, ",", " ")) {
+		want = append(want, tlpModule+"/internal/"+p)
+	}
+	if m.class != class || !slices.Equal(append([]string{}, m.ps...), want) {
+		return fmt.Errorf("derived %s for %q, want %s for %q", m.class, m.ps, class, want)
 	}
 	return nil
 }
@@ -403,8 +416,8 @@ func TestTmrOutsideDiagnosticOutranksOwnFailure(t *testing.T) {
 		t.Fatalf("coverage.go's stale-pin diagnostic outside the five with a (ii) line gave %s, %v", c, err)
 	}
 	own := append(tmrFixture("x/translate/web"), "changed-coverage: FAILED: 1 of 5 changed packages", "\t"+tlpModule+"/internal/x/translate/model: 80.0% < 85% of statements (8 of 10 covered)")
-	if c, p, _, _ := tmrDerive(own, 1); c != "(ii)" || p != tlpModule+"/internal/x/translate/model" {
-		t.Fatalf("an own below-floor diagnostic gave %s for %q", c, p)
+	if c, ps, _, _ := tmrDerive(own, 1); c != "(ii)" || !slices.Equal(ps, []string{tlpModule + "/internal/x/translate/model", tlpModule + "/internal/x/translate/web"}) {
+		t.Fatalf("an own below-floor diagnostic beside a failed x/translate/web.test gave %s for %q; both fail", c, ps)
 	}
 	if c, _, _, _ := tmrDerive(tmrFixture("x/translate/web")[:4], 0); c != "(iv)" {
 		t.Fatalf("a run missing ui/transcript's line gave %s", c)
@@ -425,7 +438,7 @@ func TestTmrSuccessorsOfAFailedRun(t *testing.T) {
 	touches := func(f, dir string) (bool, error) {
 		return f == fix && dir == "src/harness/internal/x/translate/web/", nil
 	}
-	runs := []tmrRun{{n: 1, host: "WSL", head: ii, class: "(ii)", p: pkg}, {n: 2, host: "WSL", head: next, class: "(i)"}}
+	runs := []tmrRun{{n: 1, host: "WSL", head: ii, class: "(ii)", ps: []string{pkg}}, {n: 2, host: "WSL", head: next, class: "(i)"}}
 	fixes := []tmrFixEntry{{hash: fix, text: "- **Fix 1** `" + fix + "`\n"}}
 	if err := tmrSuccessors(runs, fixes, chain, touches); err != nil {
 		t.Fatalf("a fixed (ii) run: %v", err)
@@ -440,9 +453,13 @@ func TestTmrSuccessorsOfAFailedRun(t *testing.T) {
 	if err := tmrSuccessors(runs, fixes, off, touches); err == nil {
 		t.Fatal("a successor whose first-parent chain lacks the (ii) head passed")
 	}
-	runs[0].p = tlpModule + "/internal/ui/transcript"
+	runs[0].ps = []string{tlpModule + "/internal/ui/transcript"}
 	if err := tmrSuccessors(runs, fixes, chain, touches); err == nil {
 		t.Fatal("a fix outside the (ii) package passed")
+	}
+	runs[0].ps = []string{pkg, tlpModule + "/internal/ui/transcript"}
+	if err := tmrSuccessors(runs, fixes, chain, touches); err == nil {
+		t.Fatal("a second (ii) package with no fix passed because the first had one")
 	}
 	bad := []tmrRun{{n: 1, host: "Windows", head: iv, class: "(iv)"}}
 	if err := tmrSuccessors(bad, []tmrFixEntry{{hash: fix, text: "for the (iv) run on `" + iv[:7] + "`"}}, chain, touches); err == nil {
@@ -450,6 +467,32 @@ func TestTmrSuccessorsOfAFailedRun(t *testing.T) {
 	}
 	if err := tmrSuccessors(bad, fixes, chain, touches); err != nil {
 		t.Fatalf("a (iv) run with no fix: %v", err)
+	}
+	inside := []tmrFixEntry{{hash: fix, text: "merge `e" + iv[:7] + "f` and entry 12"}}
+	if err := tmrSuccessors(bad, inside, chain, touches); err != nil {
+		t.Fatalf("a fix whose text holds the (iv) sha7 only inside another hash counted as naming it: %v", err)
+	}
+	if err := tmrSuccessors(bad, []tmrFixEntry{{hash: fix, text: "after entry 1's run"}}, chain, touches); err == nil {
+		t.Fatal("a fix naming the (iv) run as entry 1 passed")
+	}
+}
+
+func TestTmrDeriveNeedsExitZeroAndNoFailedLineForPass(t *testing.T) {
+	five := []string{
+		tmrPkg + "x/translate >= 91.2% floor 85 partial (40 of 212 test binaries)",
+		tmrPkg + "x/translate/model >= 88.4% floor 85 partial (41 of 212 test binaries)",
+		tmrPkg + "x/translate/web >= 88.6% floor 85 partial (42 of 212 test binaries)",
+		tmrPkg + "x/translate/view >= 92.8% floor 85 partial (43 of 212 test binaries)",
+		tmrPkg + "ui/transcript 86.0% floor 85 complete",
+	}
+	if c, _, _, err := tmrDerive(five, 0); c != "(i)" || err != nil {
+		t.Fatalf("five passing lines with exit 0 gave %s, %v", c, err)
+	}
+	if c, _, _, _ := tmrDerive(append(five, "changed-coverage: FAILED: 1 of 6 changed packages"), 1); c != "(iv)" {
+		t.Fatalf("a FAILED: line with no diagnostic under it and exit 1 gave %s", c)
+	}
+	if c, _, _, _ := tmrDerive(five, 1); c != "(iv)" {
+		t.Fatalf("five passing lines with exit 1 gave %s", c)
 	}
 }
 

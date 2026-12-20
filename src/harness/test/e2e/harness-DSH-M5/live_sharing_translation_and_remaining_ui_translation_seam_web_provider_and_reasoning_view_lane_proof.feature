@@ -52,15 +52,27 @@ Feature: Stage 10.2 repo evidence: review repairs and the ui/transcript pin
   Scenario: Both lanes prove the stage on the head holding Stage 3.12's repairs (P-73)
     When S is the one commit git log origin/main --fixed-strings --grep "[impl] Operator Test Gate Commit on Main" prints, and the "Stage 10.2 lanes (P-73)" block names it and M
     Then M differs from S, S is an ancestor of M and not of M^1
-    And git merge-tree --write-tree M^1 M^2 exits 0 and prints M's tree, or exits 1 and M differs from its result only in the files the "Agent merge (P-66 (3))" block lists
+    And git merge-tree --write-tree M^1 M^2 exits 0 and prints M's tree, M is authored "forge-merger@local" and M^2 is on origin/main, or exits 1 and M differs from its result in exactly the files the "Agent merge (P-66 (3))" block lists
     And M, "3fd55869", "5486eb59" and S9, the one commit git log origin/main --fixed-strings --grep "[impl] Harness Gate Tests Within the Per Iteration Limit" prints, are ancestors of E
-    And the "Main repairs (P-100)" block names E with kind G or R, E is neither "3fd55869" nor "5486eb59" and has one parent
+    And in the "Main repairs (P-100)" block every G or R named with its kind is on H's first-parent chain, one base note G is the oldest and the rest are repairs, E is "26ce9971", the newest, every older one is stated superseded and E is not, and E is neither "3fd55869" nor "5486eb59", no Forge merge, and has one parent
     And exactly one first-parent non-merge commit of "3fd55869"..H adds a lanebase- file under runs/: G, with one parent, authored "forge-engineer@local", whose name-status is only that add
     And that file is at H the single line "lane base (P-108): S9 <S9>, (m) <5486eb59>, B <3fd55869>" and unchanged since G
-    And E is G, or G is an ancestor of E and E has one parent, is authored "forge-engineer@local" and changes only own-diff paths
+    And G is that block's base note, and E is G, or G is an ancestor of E and E has one parent, is authored "forge-engineer@local" and changes only own-diff paths
     And E's "tools/harness-gate/coverage.go" does not hold "testkit/fakesoffice/cmd/soffice"
     And E is authored "forge-engineer@local"
-    And the "Main repairs (P-100)" block names Forge's passing build log on E and its src/harness test gate green under P-129 (A2) or covered (P-125)
+    And the "Main repairs (P-100)" block names Forge's passing build log on E, its src/harness test gate green under P-129 (A2) or covered (P-125) by E's one committed passing p125- log, and P-52's tools/harness-gate root ok line or E's committed passing gatetest- log
+
+  # The git clauses of "Windows attempt 1 on 26ce9971 ends Stage 10.2's lanes, and changed-coverage
+  # proves its packages (P-141)", read under P-150 (5) with H0 = H' = 7aaeaf1b. Its #764 comment clauses
+  # (the Crew fixes index, the run lines and P-152's 360m rule) are read once changed-coverage run 2 ends
+  # and the comments are published; they are not part of this scenario yet.
+  Scenario: The lanes-end fixes and the eight commits after H' are each admitted (P-141, P-150 (1), (1b))
+    When git log --first-parent --no-merges --author="forge-engineer@local" "122d037d"..H prints, oldest first, exactly the fixes the "Lanes-end fixes (P-141)" block lists
+    And git rev-list --first-parent "7aaeaf1b"..H prints exactly "11f508d2, ccf3f468, 2c2b6b95, 216e5022, e0fd84a1, 565623b7, 9bd6e168, 1a14008f"
+    Then "2c2b6b95" and "11f508d2" are clean Forge merges of main
+    And "1a14008f" is Forge's merge of "7aaeaf1b" and a commit on origin/main whose merge-tree exits 1 with tree "20f80b48104d4dc51a366c88286645bc9504d45e" and conflicts only in "src/harness/internal/ui/msg/msg.go", and differs from that tree only there
+    And the squash's "src/harness/internal/ui/msg/msg.go" is "20f80b48104d4dc51a366c88286645bc9504d45e"'s with its conflict marker lines removed
+    And the other 5 are crew fixes: one parent, authored "forge-architect@local", subject "fix(ws-harness-dsh-m5-phase-live-sharing-translation-and-remaining-ui-stage-translation-seam-web-provider-and-reasoning-view): address review comment", only M or A lines under src/harness/ or docs/, none under runs/ or tools/harness-gate and none "src/harness/internal/connect/mcp/fleet/fleet_branches_test.go"
 
   Scenario: A mixed changed-coverage run gets one outcome by P-141 (3b) (v)'s precedence and (vi)'s count
     When the "Changed coverage (P-141)" block lists each run with its host, H, start, exit code, quoted changed-coverage: lines and outcome

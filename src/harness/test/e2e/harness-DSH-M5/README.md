@@ -406,11 +406,19 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   package's directory, and no lanes-end fix names a (iv) run's head. A second scenario derives (v)'s
   three example outputs; `TestTmr*` hold the precedence, count and successor fixtures. The
   `_lane_proof_p73_test.go` steps (prefix `tla`) prove P-73's S, M and E clauses (read under
-  P-141 (4)): S and S9 by their `--grep` subjects, M a clean Forge merge after S (or an agent merge
-  within its block's files), M, B, (m) and S9 ancestors of E, E an R or G with one parent and its
-  passing gate entry, exactly one `lanebase-` add (G) with the P-108 line, and no soffice pin at E;
-  `TestTla*` hold its parser fixtures. The queue-rollout, P-125, P-133 and P-141 lanes-end /
-  changed-coverage scenarios follow in later iterations. These need `gh` and network access.
+  P-141 (4)): S and S9 by their `--grep` subjects, M a clean Forge merge after S authored
+  `forge-merger@local` with M^2 on `origin/main` (or an agent merge whose changed files equal its
+  block's), M, B, (m) and S9 ancestors of E, E the newest unsuperseded candidate of the *Main
+  repairs (P-100)* block under P-108 (5c) (`26ce9971`) with one parent, its gate entry (Forge's build
+  line, green-under-attestation or a covered claim with exactly one passing `p125-` log, and P-52's
+  quoted root `ok` line or a passing `gatetest-` log), exactly one `lanebase-` add (G, the block's base
+  note) with the P-108 line, and no soffice pin at E; `TestTla*` hold its parser fixtures. The
+  `_lane_proof_p150_test.go` steps (prefix `tpf`) prove P-150 (1) and (1b) in git: the lanes-end fixes
+  are the block's Fix list, the eight commits after `7aaeaf1b` are clean merges, `1a14008f`'s
+  resolved merge (`merge-tree <c>^1 <c>^2`, the plan's spelling, since the labels enter the
+  conflict markers) and the kept `msg.go`, and the five-commit suffix; `TestTpf*` hold its fixtures.
+  The queue-rollout, P-125, P-133 and the P-150 `#764` comment read-back follow in later iterations.
+  These need `gh` and network access.
 
 Each later stage adds its `<feature>.feature` and `<feature>_test.go` pair here. No other file declares a
 `TestMain`. The scenarios a suite exercises against real external programs are the indexed `DH-E-*`

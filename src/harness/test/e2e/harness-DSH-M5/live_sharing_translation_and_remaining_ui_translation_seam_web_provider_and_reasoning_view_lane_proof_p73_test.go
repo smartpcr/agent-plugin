@@ -8,8 +8,10 @@ package e2e
 
 import (
 	"fmt"
+	"maps"
 	"path"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -17,15 +19,107 @@ import (
 )
 
 var (
-	tlaBuild = regexp.MustCompile("`build-\\d+-\\d+\\.log`.*harness-gate: PASSED all \\d+ gates")
-	tlaTest  = regexp.MustCompile("^(\\s*)- `(test(?:-retry)?-\\d+-\\d+\\.log)`$")
-	tlaKind  = regexp.MustCompile("kind `(repair \\(P-108 \\(5b\\)[^`]*|base note \\(P-108\\))`")
+	tlaBuild  = regexp.MustCompile("`build-\\d+-\\d+\\.log`.*harness-gate: PASSED all \\d+ gates")
+	tlaTest   = regexp.MustCompile("^(\\s*)- `(test(?:-retry)?-\\d+-\\d+\\.log)`$")
+	tlaCand   = regexp.MustCompile("(?:\\*\\*)?\\b([A-Z][0-9]?)(?:\\*\\*)?:? `([0-9a-f]{40})`(?:\\*\\*)?(?: \\([^)]*\\))?, kind `([^`]*)`")
+	tlaRoot   = regexp.MustCompile("`ok  \\tgithub\\.com/smartpcr/agent-plugin/tools/harness-gate\\t[0-9.]+s`")
+	tlaClause = regexp.MustCompile(`[.;:](\s|$)`)
+)
+
+const (
+	tlaBase   = "base note (P-108)"
+	tlaRepair = "repair (P-108 (5b)"
+	tlaMerger = "forge-merger@local"
 )
 
 type tlaState struct {
 	s           *tlpState
 	sc, m, s9   string
 	g, lanebase string
+	base        string // the candidate of kind base note (P-108)
+}
+
+// tlaCandidate is a G or R the repairs block names with its kind.
+type tlaCandidate struct{ label, hash, kind string }
+
+func tlaCandidates(block string) []tlaCandidate {
+	var cs []tlaCandidate
+	for _, m := range tlaCand.FindAllStringSubmatch(block, -1) {
+		cs = append(cs, tlaCandidate{m[1], m[2], m[3]})
+	}
+	return cs
+}
+
+// tlaSuperseded: a clause of the block affirms c superseded: one naming c
+// (its label as a word, or a backticked hash c starts with) and then
+// "superseded" with no negation, or "supersedes [<label> ]`<c's prefix>".
+func tlaSuperseded(block string, c tlaCandidate) bool {
+	name := regexp.MustCompile(`(?:\b` + regexp.QuoteMeta(c.label) + `\b|` + "`" + c.hash[:7] + "[0-9a-f]*`)")
+	by := regexp.MustCompile(`(?i)\bsupersedes (?:[A-Z][0-9]? )?` + "`" + c.hash[:7])
+	for _, l := range tlpLines(block) {
+		if by.MatchString(l) {
+			return true
+		}
+		for _, loc := range name.FindAllStringIndex(l, -1) {
+			rest := l[loc[1]:]
+			if end := tlaClause.FindStringIndex(rest); end != nil {
+				rest = rest[:end[0]]
+			}
+			if tlpAffirms(rest, "superseded") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// tlaSelect is P-108 (5c) on the block's candidates: each is on H's
+// first-parent chain, exactly one is the base note G and it is the oldest,
+// every other is a repair, E is the newest, every older one is stated
+// superseded and E is not.
+func tlaSelect(cs []tlaCandidate, block, e string, chain []string) (string, error) {
+	at := map[string]int{}
+	for i, c := range chain {
+		at[c] = i
+	}
+	if len(cs) == 0 {
+		return "", fmt.Errorf("the block names no G or R with its kind")
+	}
+	base, newest := "", cs[0]
+	for _, c := range cs {
+		i, on := at[c.hash]
+		if !on {
+			return "", fmt.Errorf("candidate %s %s is not on H's first-parent chain", c.label, c.hash[:12])
+		}
+		switch {
+		case c.kind == tlaBase && base == "":
+			base = c.hash
+		case c.kind == tlaBase:
+			return "", fmt.Errorf("two candidates have kind %q", tlaBase)
+		case !strings.HasPrefix(c.kind, tlaRepair):
+			return "", fmt.Errorf("candidate %s has kind %q", c.label, c.kind)
+		}
+		if i < at[newest.hash] {
+			newest = c
+		}
+	}
+	if base == "" {
+		return "", fmt.Errorf("no candidate has kind %q", tlaBase)
+	}
+	for _, c := range cs {
+		if c.hash != base && at[c.hash] >= at[base] {
+			return "", fmt.Errorf("repair %s is not newer than G %s", c.label, base[:12])
+		}
+	}
+	if newest.hash != e {
+		return "", fmt.Errorf("the newest candidate is %s %s, not E %s", newest.label, newest.hash[:12], e[:12])
+	}
+	for _, c := range cs {
+		if said := tlaSuperseded(block, c); said != (c.hash != e) {
+			return "", fmt.Errorf("candidate %s %s: stated superseded %v", c.label, c.hash[:12], said)
+		}
+	}
+	return base, nil
 }
 
 // tlaOne is the one commit git log origin/main --fixed-strings --grep prints.
@@ -91,25 +185,45 @@ func (a *tlaState) mMerge(agent string) error {
 	if ls := tlpLines(out); len(ls) > 0 {
 		first = ls[0]
 	}
-	switch code {
-	case 0:
-		if first != tree {
-			return fmt.Errorf("merge-tree of M's parents prints %q; M's tree is %s", first, tree)
-		}
-		return nil
-	case 1:
-		b, err := a.s.block(agent)
-		if err != nil {
-			return fmt.Errorf("merge-tree of M's parents conflicts and %v", err)
-		}
-		names, err := tlpGit("diff", "--name-only", first, a.m)
+	var names []string
+	block, berr := "", error(nil)
+	if code == 1 {
+		out, err := tlpGit("diff", "--name-only", first, a.m)
 		if err != nil {
 			return err
 		}
-		for _, p := range tlpLines(names) {
-			if !strings.Contains(b, "`"+p+"`") {
-				return fmt.Errorf("M changes %s from the merge-tree result; the %q block does not list it", p, agent)
-			}
+		names = tlpLines(out)
+		block, berr = a.s.block(agent)
+	}
+	return tlaMergeCase(code, first, tree, tlpAuthor(a.m), tlpAncestor(a.m+"^2", a.s.main), names, block, berr)
+}
+
+var tlaPath = regexp.MustCompile("`([A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+\\.[A-Za-z0-9]+)`")
+
+// tlaMergeCase: (a) merge-tree exits 0 with M's tree, M is Forge's merge and
+// its second parent is on origin/main; (b) it exits 1 and the files M changes
+// from its result are exactly the files the agent-merge block lists.
+func tlaMergeCase(code int, first, tree, author string, p2OnMain bool, names []string, block string, berr error) error {
+	switch code {
+	case 0:
+		if first != tree || author != tlaMerger || !p2OnMain {
+			return fmt.Errorf("case (a): merge-tree prints %q for M's tree %s, author %q, M^2 on origin/main %v", first, tree, author, p2OnMain)
+		}
+		return nil
+	case 1:
+		if berr != nil {
+			return fmt.Errorf("merge-tree of M's parents conflicts and %v", berr)
+		}
+		listed := map[string]bool{}
+		for _, m := range tlaPath.FindAllStringSubmatch(block, -1) {
+			listed[m[1]] = true
+		}
+		got := map[string]bool{}
+		for _, n := range names {
+			got[n] = true
+		}
+		if len(got) == 0 || !maps.Equal(got, listed) {
+			return fmt.Errorf("case (b): M changes %q from the merge-tree result; the block lists %q", slices.Sorted(maps.Keys(got)), slices.Sorted(maps.Keys(listed)))
 		}
 		return nil
 	}
@@ -149,7 +263,10 @@ func tlaEntry(block, c string) []string {
 	return nil
 }
 
-func (a *tlaState) eKind(repairs, b, mm string) error {
+func (a *tlaState) eKind(repairs, want, b, mm string) error {
+	if !strings.HasPrefix(a.s.e, want) {
+		return fmt.Errorf("E is %s, not %s", a.s.e[:12], want)
+	}
 	for _, c := range []string{b, mm} {
 		if full, _ := tlpRev(c + "^{commit}"); full == a.s.e {
 			return fmt.Errorf("E is %s", c)
@@ -162,10 +279,17 @@ func (a *tlaState) eKind(repairs, b, mm string) error {
 	if err != nil {
 		return err
 	}
-	e := tlaEntry(rb, a.s.e)
-	if len(e) == 0 || !tlaKind.MatchString(e[0]) {
-		return fmt.Errorf("the %q block has no entry for E %s with kind G or R: %q", repairs, a.s.e[:12], e)
+	out, err := tlpGit("rev-list", "--first-parent", a.s.head)
+	if err != nil {
+		return err
 	}
+	if a.base, err = tlaSelect(tlaCandidates(rb), rb, a.s.e, tlpLines(out)); err != nil {
+		return fmt.Errorf("the %q block: %v", repairs, err)
+	}
+	if tlpAuthor(a.s.e) == tlaMerger {
+		return fmt.Errorf("E %s is a Forge merge", a.s.e[:12])
+	}
+	fmt.Printf("    | E %s is the newest of %d candidates; G %s\n", a.s.e[:12], len(tlaCandidates(rb)), a.base[:12])
 	return nil
 }
 
@@ -230,6 +354,9 @@ func (a *tlaState) lanebaseLine(bm, b string) error {
 }
 
 func (a *tlaState) eAfterG(author string) error {
+	if a.g != a.base {
+		return fmt.Errorf("the lanebase adder %s is not the block's base note G %s", a.g[:12], a.base[:12])
+	}
 	if a.s.e == a.g {
 		return nil
 	}
@@ -259,14 +386,29 @@ func (a *tlaState) eGates(repairs string) error {
 	if err != nil {
 		return err
 	}
-	return tlaGates(tlaEntry(rb, a.s.e))
+	logs := map[string]string{}
+	ls, err := tlpGit("ls-tree", "--name-only", a.s.head, tlpRuns+"/")
+	if err != nil {
+		return err
+	}
+	for _, p := range tlpLines(ls) {
+		if n := path.Base(p); strings.HasPrefix(n, "gatetest-"+a.s.e[:7]+"-") || strings.HasPrefix(n, "p125-"+a.s.e[:7]+"-") {
+			if logs[n], err = tlpGit("show", a.s.head+":"+p); err != nil {
+				return err
+			}
+		}
+	}
+	return tlaGates(tlaEntry(rb, a.s.e), a.s.e, logs)
 }
 
-// tlaGates: the entry names Forge's build log ending PASSED, and its
-// src/harness test gate green (a test log with the P-129 (A2) attestation
-// under its name) or covered (P-125).
-func tlaGates(e []string) error {
-	build, green := false, false
+// tlaGates: the entry names Forge's build log ending PASSED; its src/harness
+// test gate is green (a test log with the P-129 (A2) attestation under its
+// name) or affirmed covered (P-125) with exactly one committed p125-<sha7>-
+// log of e; and P-52 holds: the entry quotes the tools/harness-gate root ok
+// line, or names a committed gatetest-<sha7>- log of e that passed. logs
+// holds e's committed gatetest- and p125- logs by base name.
+func tlaGates(e []string, sha string, logs map[string]string) error {
+	build, green, covered, p52 := false, false, false, false
 	for i, l := range e {
 		build = build || tlaBuild.MatchString(l)
 		if m := tlaTest.FindStringSubmatch(l); m != nil && i+1 < len(e) {
@@ -274,29 +416,64 @@ func tlaGates(e []string) error {
 			indent := len(next) - len(strings.TrimLeft(next, " "))
 			green = green || strings.TrimSpace(next) == "- green under P-125 (1) (P-129 (A2))" && indent > len(m[1])
 		}
-		if strings.Contains(l, "src/harness") && strings.Contains(l, "covered (P-125)") && !strings.Contains(l, "never `covered (P-125)`") {
-			green = true
+		covered = covered || strings.Contains(l, "src/harness") && tlpAffirms(l, "covered (P-125)")
+		p52 = p52 || tlaRoot.MatchString(l)
+		for n, body := range logs {
+			if strings.HasPrefix(n, "gatetest-") && strings.Contains(l, n) && tlaLogPassed(body, sha, "ok  \tgithub.com/smartpcr/agent-plugin/tools/harness-gate\t") {
+				p52 = true
+			}
 		}
 	}
-	if !build || !green {
-		return fmt.Errorf("E's entry names a passing build log %v and a green or covered test gate %v", build, green)
+	if covered {
+		var p125 []string
+		for n, body := range logs {
+			if strings.HasPrefix(n, "p125-") {
+				p125 = append(p125, n)
+				covered = covered && tlaLogPassed(body, sha, "")
+			}
+		}
+		covered = covered && len(p125) == 1
+	}
+	if !build || !(green || covered) || !p52 {
+		return fmt.Errorf("E's entry names a passing build log %v, a green test gate %v or a covered one with its one passing p125- log %v, and P-52's harness-gate result %v", build, green, covered, p52)
 	}
 	return nil
+}
+
+// tlaLogPassed: a committed gate log of sha begins "commit: <sha>" (after an
+// optional "command:" line) and "tree: clean", ends "exit: 0", holds no FAIL
+// or panic: line and, when root is set, a line beginning root.
+func tlaLogPassed(body, sha, root string) bool {
+	ls := tlpLines(body)
+	if len(ls) > 0 && strings.HasPrefix(ls[0], "command: ") {
+		ls = ls[1:]
+	}
+	if len(ls) < 3 || ls[0] != "commit: "+sha || ls[1] != "tree: clean" || ls[len(ls)-1] != "exit: 0" {
+		return false
+	}
+	rooted := root == ""
+	for _, l := range ls {
+		if strings.HasPrefix(l, "FAIL") || strings.HasPrefix(l, "--- FAIL:") || strings.HasPrefix(l, "panic:") {
+			return false
+		}
+		rooted = rooted || strings.HasPrefix(l, root)
+	}
+	return rooted
 }
 
 func tlaSteps(ctx *godog.ScenarioContext, s *tlpState) {
 	a := &tlaState{s: s}
 	ctx.Step(`^S is the one commit git log origin/main --fixed-strings --grep "([^"]*)" prints, and the "([^"]*)" block names it and M$`, a.read)
 	ctx.Step(`^M differs from S, S is an ancestor of M and not of M\^1$`, a.mAfterS)
-	ctx.Step(`^git merge-tree --write-tree M\^1 M\^2 exits 0 and prints M's tree, or exits 1 and M differs from its result only in the files the "([^"]*)" block lists$`, a.mMerge)
+	ctx.Step(`^git merge-tree --write-tree M\^1 M\^2 exits 0 and prints M's tree, M is authored "forge-merger@local" and M\^2 is on origin/main, or exits 1 and M differs from its result in exactly the files the "([^"]*)" block lists$`, a.mMerge)
 	ctx.Step(`^M, "([0-9a-f]+)", "([0-9a-f]+)" and S9, the one commit git log origin/main --fixed-strings --grep "([^"]*)" prints, are ancestors of E$`, a.eHolds)
-	ctx.Step(`^the "([^"]*)" block names E with kind G or R, E is neither "([0-9a-f]+)" nor "([0-9a-f]+)" and has one parent$`, a.eKind)
+	ctx.Step(`^in the "([^"]*)" block every G or R named with its kind is on H's first-parent chain, one base note G is the oldest and the rest are repairs, E is "([0-9a-f]+)", the newest, every older one is stated superseded and E is not, and E is neither "([0-9a-f]+)" nor "([0-9a-f]+)", no Forge merge, and has one parent$`, a.eKind)
 	ctx.Step(`^exactly one first-parent non-merge commit of "([0-9a-f]+)"\.\.H adds a lanebase- file under runs/: G, with one parent, authored "([^"]*)", whose name-status is only that add$`, a.lanebaseOnce)
 	ctx.Step(`^that file is at H the single line "lane base \(P-108\): S9 <S9>, \(m\) <([0-9a-f]+)>, B <([0-9a-f]+)>" and unchanged since G$`, a.lanebaseLine)
-	ctx.Step(`^E is G, or G is an ancestor of E and E has one parent, is authored "([^"]*)" and changes only own-diff paths$`, a.eAfterG)
+	ctx.Step(`^G is that block's base note, and E is G, or G is an ancestor of E and E has one parent, is authored "([^"]*)" and changes only own-diff paths$`, a.eAfterG)
 	ctx.Step(`^E's "([^"]*)" does not hold "([^"]*)"$`, a.noSoffice)
 	ctx.Step(`^E is authored "([^"]*)"$`, a.eAuthor)
-	ctx.Step(`^the "([^"]*)" block names Forge's passing build log on E and its src/harness test gate green under P-129 \(A2\) or covered \(P-125\)$`, a.eGates)
+	ctx.Step(`^the "([^"]*)" block names Forge's passing build log on E, its src/harness test gate green under P-129 \(A2\) or covered \(P-125\) by E's one committed passing p125- log, and P-52's tools/harness-gate root ok line or E's committed passing gatetest- log$`, a.eGates)
 }
 
 func TestTlaLanebaseAddersCountsEveryAdd(t *testing.T) {
@@ -310,38 +487,128 @@ func TestTlaLanebaseAddersCountsEveryAdd(t *testing.T) {
 	}
 }
 
-func TestTlaGatesNeedsBuildAndGreenTestUnderTheLogName(t *testing.T) {
-	e := []string{
-		"  - **R3 `" + tlpFixHash + "`**, kind `repair (P-108 (5b))`",
+const tlaR3 = "26ce9971145cd11bc8c3612201dcc8346a20c3e8"
+
+func tlaR3Entry() []string {
+	return []string{
+		"  - **R3 `" + tlaR3 + "`**, kind `repair (P-108 (5b))`",
 		"      - Forge's gates on R3:",
 		"        - build `build-35-639333115195032800.log`: line 36 `harness-gate: PASSED all 3 gates`.",
 		"        - information only: test-35-639333122498418720.log (P-129 (A2b))",
 		"        - `test-retry-35-639333129522149397.log`",
 		"          - green under P-125 (1) (P-129 (A2))",
+		"          - Line 385 is `ok  \tgithub.com/smartpcr/agent-plugin/tools/harness-gate\t307.226s`, so P-52 is met.",
 	}
-	if err := tlaGates(e); err != nil {
+}
+
+func TestTlaGatesNeedsBuildAndGreenTestUnderTheLogName(t *testing.T) {
+	e := tlaR3Entry()
+	if err := tlaGates(e, tlaR3, nil); err != nil {
 		t.Fatalf("R3's real gate lines: %v", err)
 	}
-	if err := tlaGates(e[:5]); err == nil {
+	if err := tlaGates(append(e[:5:5], e[6]), tlaR3, nil); err == nil {
 		t.Fatal("a test log with no attestation passed")
 	}
-	flat := append(append([]string{}, e[:4]...), "        - `test-retry-35-639333129522149397.log`", "        - green under P-125 (1) (P-129 (A2))")
-	if err := tlaGates(flat); err == nil {
+	flat := append(append([]string{}, e[:4]...), "        - `test-retry-35-639333129522149397.log`", "        - green under P-125 (1) (P-129 (A2))", e[6])
+	if err := tlaGates(flat, tlaR3, nil); err == nil {
 		t.Fatal("an attestation beside the log, not under it, passed")
 	}
-	if err := tlaGates(append([]string{e[0]}, e[4:]...)); err == nil {
+	if err := tlaGates(append([]string{e[0]}, e[4:]...), tlaR3, nil); err == nil {
 		t.Fatal("an entry with no passing build log passed")
 	}
-	never := append(e[:3:3], "  - G `src/harness` test gate: never `covered (P-125)` (P-129 (A1))")
-	if err := tlaGates(never); err == nil {
-		t.Fatal("\"never covered (P-125)\" counted as covered")
+}
+
+func TestTlaGatesNeedsP52Evidence(t *testing.T) {
+	e := tlaR3Entry()[:6]
+	if err := tlaGates(e, tlaR3, nil); err == nil {
+		t.Fatal("an entry with neither the root ok line nor a gatetest- log passed")
+	}
+	gt := "command: GOWORK=off go -C tools/harness-gate test ./...\ncommit: " + tlaR3 + "\ntree: clean\nok  \tgithub.com/smartpcr/agent-plugin/tools/harness-gate\t434.363s\nexit: 0\n"
+	named := append(e, "        - `gatetest-26ce997-20261220T0000Z.txt`: pass")
+	if err := tlaGates(named, tlaR3, map[string]string{"gatetest-26ce997-20261220T0000Z.txt": gt}); err != nil {
+		t.Fatalf("a named passing gatetest- log: %v", err)
+	}
+	failed := strings.Replace(gt, "exit: 0", "exit: 1", 1)
+	if err := tlaGates(named, tlaR3, map[string]string{"gatetest-26ce997-20261220T0000Z.txt": failed}); err == nil {
+		t.Fatal("a gatetest- log ending exit: 1 passed")
+	}
+	if err := tlaGates(e, tlaR3, map[string]string{"gatetest-26ce997-20261220T0000Z.txt": gt}); err == nil {
+		t.Fatal("a gatetest- log the entry does not name passed")
+	}
+}
+
+func TestTlaGatesNeedsTheCoverLogOfACoveredClaim(t *testing.T) {
+	e := tlaR3Entry()
+	covered := append(append([]string{}, e[:3]...), "        - `src/harness` test gate: **`covered (P-125)`**", e[6])
+	cover := "commit: " + tlaR3 + "\ntree: clean\ncommand: go test -count=3 ./internal/util/watch\nok  \tgithub.com/smartpcr/agent-plugin/src/harness/internal/util/watch\t9.1s\nexit: 0\n"
+	if err := tlaGates(covered, tlaR3, map[string]string{"p125-26ce997-a.txt": cover}); err != nil {
+		t.Fatalf("a covered claim with its one cover log: %v", err)
+	}
+	if err := tlaGates(covered, tlaR3, nil); err == nil {
+		t.Fatal("a covered claim with no committed p125- log passed")
+	}
+	if err := tlaGates(covered, tlaR3, map[string]string{"p125-26ce997-a.txt": cover, "p125-26ce997-b.txt": cover}); err == nil {
+		t.Fatal("a covered claim with two p125- logs passed")
+	}
+	never := append(e[:3:3], "  - `src/harness` test gate: never `covered (P-125)` (P-129 (A1))", "  - `src/harness` test gate is not covered (P-125)", e[6])
+	if err := tlaGates(never, tlaR3, map[string]string{"p125-26ce997-a.txt": cover}); err == nil {
+		t.Fatal("a negated covered (P-125) counted as covered")
+	}
+}
+
+func TestTlaMergeCaseChecksAuthorParentAndExactFiles(t *testing.T) {
+	tree := strings.Repeat("e", 40)
+	if err := tlaMergeCase(0, tree, tree, tlaMerger, true, nil, "", nil); err != nil {
+		t.Fatalf("a clean Forge merge: %v", err)
+	}
+	if err := tlaMergeCase(0, tree, tree, "forge-engineer@local", true, nil, "", nil); err == nil {
+		t.Fatal("a clean merge by the engineer passed case (a)")
+	}
+	if err := tlaMergeCase(0, tree, tree, tlaMerger, false, nil, "", nil); err == nil {
+		t.Fatal("a merge whose second parent is not on origin/main passed case (a)")
+	}
+	block := "- Files: `src/harness/a/a.go`, `src/harness/b/b.go`\n"
+	if err := tlaMergeCase(1, tree, tree, "", false, []string{"src/harness/a/a.go", "src/harness/b/b.go"}, block, nil); err != nil {
+		t.Fatalf("case (b) with exactly the listed files: %v", err)
+	}
+	if err := tlaMergeCase(1, tree, tree, "", false, []string{"src/harness/a/a.go"}, block, nil); err == nil {
+		t.Fatal("case (b) changing fewer files than the block lists passed")
+	}
+}
+
+func TestTlaSelectTakesTheNewestUnsupersededCandidate(t *testing.T) {
+	g, r, r2 := strings.Repeat("1", 40), strings.Repeat("2", 40), strings.Repeat("3", 40)
+	block := "- G: `" + g + "`, kind `base note (P-108)`\n" +
+		"  - G was read as superseded in iteration 27.\n" +
+		"  - **R `" + r + "`**, kind `repair (P-108 (5b))`\n" +
+		"  - **R2** `" + r2 + "` (iteration 34's commit), kind `repair (P-108 (5b), P-136)`. It supersedes E `" + r[:8] + "`.\n"
+	chain := []string{r2, "x", r, g}
+	cs := tlaCandidates(block)
+	if base, err := tlaSelect(cs, block, r2, chain); err != nil || base != g || len(cs) != 3 {
+		t.Fatalf("G, R, R2 with R2 newest: %s, %v (%d candidates)", base, err, len(cs))
+	}
+	if _, err := tlaSelect(cs, block, r, chain); err == nil {
+		t.Fatal("an older, superseded R passed as E")
+	}
+	if _, err := tlaSelect(cs, block+"  - **R2 is superseded by R3**\n", r2, chain); err == nil {
+		t.Fatal("an E the block states superseded passed")
+	}
+	if _, err := tlaSelect(cs, strings.Replace(block, "G was read as superseded", "G was not read as superseded", 1), r2, chain); err == nil {
+		t.Fatal("an older G stated not superseded passed")
+	}
+	if _, err := tlaSelect(cs, block, r2, []string{r2, r, "x"}); err == nil {
+		t.Fatal("a candidate off H's first-parent chain passed")
+	}
+	odd := tlaCandidates(strings.Replace(block, "kind `repair (P-108 (5b))`", "kind `base note (P-108)`", 1))
+	if _, err := tlaSelect(odd, block, r2, chain); err == nil {
+		t.Fatal("two base notes passed")
 	}
 }
 
 func TestTlaEntryStopsAtItsSibling(t *testing.T) {
 	r2 := strings.Repeat("c", 40)
 	b := "  - **R2 `" + r2 + "`**\n    - `build-34-1.log`: harness-gate: PASSED all 3 gates\n  - **R3 `" + tlpFixHash + "`**\n    - x\n"
-	if e := tlaEntry(b, r2); len(e) != 2 || tlaGates(append(e, "    - `test-34-1.log`", "      - green under P-125 (1) (P-129 (A2))")) != nil {
+	if e := tlaEntry(b, r2); len(e) != 2 || tlaGates(append(e, "    - `test-34-1.log`", "      - green under P-125 (1) (P-129 (A2))", "    - `ok  \tgithub.com/smartpcr/agent-plugin/tools/harness-gate\t1.0s`"), r2, nil) != nil {
 		t.Fatalf("R2's entry read as %q", e)
 	}
 	if e := tlaEntry(b, tlpFixHash); len(e) != 2 || strings.Contains(strings.Join(e, "\n"), "build-34") {

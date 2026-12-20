@@ -565,18 +565,44 @@ func (s *tlpState) supersededKept() error {
 	return nil
 }
 
-// tlpSaysSuperseded: a bullet line whose first full hash is r says, after it,
-// that it is superseded; "superseded by R `r`" on another's line does not count.
+// tlpSaysSuperseded: a bullet line whose first full hash is r affirms, after
+// it and before any other full hash, that it is superseded; "superseded by R
+// `r`" on another's line, "not superseded" and a later clause about another
+// commit do not count.
 func tlpSaysSuperseded(body, r string) bool {
 	for _, l := range tlpLines(body) {
 		if !tlpBullet.MatchString(l) || tlpHash40.FindString(l) != r {
 			continue
 		}
-		if _, after, _ := strings.Cut(l, r); strings.Contains(strings.ToLower(after), "superseded") {
+		_, after, _ := strings.Cut(l, r)
+		if loc := tlpHash40.FindStringIndex(after); loc != nil {
+			after = after[:loc[0]]
+		}
+		if tlpAffirms(after, "superseded") {
 			return true
 		}
 	}
 	return false
+}
+
+var tlpNegated = regexp.MustCompile(`(?i)(\bnot|\bnever|\bno longer|n't|\bnor|\bno)\s+(?:been\s+|be\s+|yet\s+|read\s+as\s+)?$`)
+
+// tlpAffirms: text holds phrase (case, backticks and bold ignored) at least
+// once with no negation ("not", "never", "no longer", "n't", "nor", "no")
+// right before it.
+func tlpAffirms(text, phrase string) bool {
+	t := strings.ToLower(strings.NewReplacer("`", "", "**", "").Replace(text))
+	phrase = strings.ToLower(phrase)
+	for from := 0; ; {
+		i := strings.Index(t[from:], phrase)
+		if i < 0 {
+			return false
+		}
+		if !tlpNegated.MatchString(t[:from+i]) {
+			return true
+		}
+		from += i + len(phrase)
+	}
 }
 
 // tlpListedUnder: a line of body names file as a whole name, and it or one of
@@ -1002,6 +1028,7 @@ func InitializeScenario_live_sharing_translation_and_remaining_ui_translation_se
 	ctx.Step(`^H's runs/ holds no "([^"]*)" record or "([^"]*)" log$`, s.noRecord)
 	tmrSteps(ctx, s)
 	tlaSteps(ctx, s)
+	tpfSteps(ctx, s)
 }
 
 func TestE2E_live_sharing_translation_and_remaining_ui_translation_seam_web_provider_and_reasoning_view_lane_proof(t *testing.T) {
@@ -1107,5 +1134,29 @@ func TestTlpSaysSupersededBindsTheRAsSubject(t *testing.T) {
 	}
 	if !tlpSaysSuperseded("- **Lane records of earlier E = R `"+tlpFixHash+"` (superseded by R2, then R3):**\n", tlpFixHash) {
 		t.Error("the R's own bullet saying it is superseded was not found")
+	}
+	if tlpSaysSuperseded("- R `"+tlpFixHash+"` is not superseded\n", tlpFixHash) {
+		t.Error("\"is not superseded\" counted")
+	}
+	if tlpSaysSuperseded("- R `"+tlpFixHash+"` is E; R2 `"+g+"` is superseded\n", tlpFixHash) {
+		t.Error("a later clause about another commit counted")
+	}
+}
+
+func TestTlpAffirmsRejectsNegation(t *testing.T) {
+	for text, want := range map[string]bool{
+		"it is **`covered (P-125)`** with the line":              true,
+		"but G is never `covered (P-125)` (P-129 (A1))":          false,
+		"the gate is not covered (P-125)":                        false,
+		"not covered (P-125) on run 1; covered (P-125) on run 2": true,
+		"was no longer read as superseded":                       false,
+	} {
+		phrase := "covered (p-125)"
+		if strings.Contains(text, "superseded") {
+			phrase = "superseded"
+		}
+		if got := tlpAffirms(text, phrase); got != want {
+			t.Errorf("tlpAffirms(%q) = %v", text, got)
+		}
 	}
 }
