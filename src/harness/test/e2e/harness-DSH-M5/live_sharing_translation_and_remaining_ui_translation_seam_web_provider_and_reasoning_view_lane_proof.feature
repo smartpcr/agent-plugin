@@ -1,0 +1,42 @@
+@e2e @harness-DSH-M5 @stage-10.2 @lane-proof
+Feature: Stage 10.2 repo evidence: review repairs and the ui/transcript pin
+  Stage 10.2's repo-evidence scenarios read the merged PR's head H, its description (gh pr view) and
+  the committed files under docs/stories/harness-DSH-M1/evidence/runs/ against git. The stage's own
+  diff (P-108 (5)) is the set of paths the PR's squash commit changes on origin/main, outside runs/.
+  Every commit, kind and file a step checks is read from git or derived from the description's text;
+  no label is taken on trust.
+
+  Background:
+    Given git and gh are available and this clone has full history
+    And origin/main holds exactly one squash commit "[impl] Translation Seam Web Provider and Reasoning View (#<n>)"
+    And that PR's head H and description are read with gh pr view
+    And E is the commit the "Main repairs (P-100)" block names last as E, and the "Stage 10.2 lanes (P-73)" block names it as the current E
+
+  Scenario: Review findings are fixed in repair commits before any lane (P-129)
+    When each R the "Review fixes (P-129)" block names is read against git
+    Then item 8 names the full hash of an R, and items 4 to 7 each name an R or a closing entry with its reason
+    And each named R has one parent, is authored "forge-engineer@local" and changes only own-diff paths, none under runs/
+    And "ff8ac423" is an ancestor of each named R, and each named R is an ancestor of E
+    And "lanebase-6c3a8cb.txt" is the same at "ff8ac423" and at each named R
+    And E is not "ff8ac423"
+    And item 8's R changes both "paragraphs.go" and "paragraphs_fence_test.go" in "src/harness/internal/x/translate/" since "ff8ac423"
+    And E's "src/harness/internal/x/translate/paragraphs_fence_test.go" declares "func TestParagraphsCloseAFenceOnlyAtItsLength(" exactly once
+    When "GOWORK=off go -C src/harness test -count=1 -v -run '^TestParagraphsCloseAFenceOnlyAtItsLength$' ./internal/x/translate/" runs in a fresh detached worktree of E
+    Then it exits 0 with "--- PASS: TestParagraphsCloseAFenceOnlyAtItsLength" and the package's ok line
+    When the same command runs in a fresh detached worktree of "ff8ac423" into which only E's "src/harness/internal/x/translate/paragraphs_fence_test.go" is written
+    Then it exits 1 with "--- FAIL: TestParagraphsCloseAFenceOnlyAtItsLength" and no build failure
+    And H's runs/ holds no win, wsl, lanerun, lockbusy or lockturn file of "ff8ac42", at most one "gatetest-ff8ac42-" log, exactly one "p125-ff8ac42-" log and no "p129-" file
+    And the commit adding each "-ff8ac42-" file is an ancestor of the oldest named R
+    And every runs/ file carrying the sha7 of a superseded R is at H byte for byte as its commit added it, and the description names it under that superseded R
+
+  # Read under P-141 (4): the last clause (each qualifying lane record of E prints the ui/transcript and
+  # x/translate/view coverage figures) is replaced by the scenario "Windows attempt 1 on 26ce9971 ends
+  # Stage 10.2's lanes, and changed-coverage proves its packages (P-141)".
+  Scenario: The ui/transcript pin leaves only through R2 (P-136)
+    When R2 is the one commit both the "Stage 10.2 lanes (P-73)" and "Main repairs (P-100)" blocks name with kind "repair (P-108 (5b), P-136)" and neither names with kind "repair (P-108 (5b))"
+    Then R2 has one parent, is authored "forge-engineer@local", holds "7a96e675" and changes only own-diff paths
+    And R2 deletes only the "src/harness/internal/ui/transcript" entry line of "tools/harness-gate/coverage.go", or its parent no longer holds it and R2 changes nothing under "tools/harness-gate"
+    And H's "tools/harness-gate/coverage.go" holds no bare or platform-qualified "src/harness/internal/ui/transcript" key
+    And from H's merge base with origin/main to H, "tools/harness-gate/coverage.go" adds no line and deletes at most its "testkit/fakesoffice/cmd/soffice" line and its "src/harness/internal/ui/transcript" entry line, each once, matching its numstat
+    And the "Stage 10.2 lanes (P-73)" block lists "win-7a96e67-20261219T1811Z.txt" as attempt 1 of the superseded E "7a96e675", and H's runs/ holds that record
+    And H's runs/ holds no "wsl-7a96e67-" record or "lanerun-wsl-7a96e67-" log

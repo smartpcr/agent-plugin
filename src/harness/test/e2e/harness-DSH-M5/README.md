@@ -369,11 +369,22 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   composes the production `access`, `stream`, `ui.shell` and `ui.transcript` components on a
   `cordis` root: `ui.transcript` declares `conversation.reasoning-body` with no contribution and its
   page equals `internal/ui/transcript/testdata/transcript.golden`; `translate.view` is then composed,
-  contributes to the region, and the translation is chosen through its own POST route. The settled
-  block's body is then the
+  contributes to the region, and the translation is chosen through its own POST route; when the POST
+  answers `translating`, the step follows the GET route until the block is `translated` (10 s bound).
+  The settled block's body is then the
   view's switch inside `conversation.reasoning-body`, the redacted block is not drawn, the live tail
-  is unchanged, and the view's one-block page equals its `reasoning_region.golden`. The stage's
-  repo-evidence scenarios (P-73 lanes, P-125, P-129, P-133, P-136, P-141) are not in this suite yet.
+  is unchanged, and the view's one-block page equals its `reasoning_region.golden`.
+- `..._reasoning_view_lane_proof.feature` with its `_lane_proof_test.go` (Stage 10.2) read the merged
+  #764: the squash on `origin/main`, its PR head H and description (`gh pr view`), and E as both the
+  *Main repairs (P-100)* and *Stage 10.2 lanes (P-73)* blocks name it. P-129: R2 and the superseded
+  R are named with their kinds, the superseded R's records stay byte for byte as added, G's
+  `p125-`/`gatetest-` logs predate the oldest R, and `TestParagraphsCloseAFenceOnlyAtItsLength`
+  passes in a temporary worktree of E and fails (exit 1, no build failure) in one of G holding E's
+  test file. P-136: R2, named with its kind in both blocks, holds `7a96e675` and deletes only the
+  `ui/transcript` entry of `tools/harness-gate/coverage.go`, which loses at most that and the soffice
+  line between H's merge base and H; `7a96e675`'s Windows attempt 1 is committed and no WSL run of
+  it is. The P-73/P-141, queue-rollout, P-125, P-133
+  and P-141 changed-coverage scenarios follow in later iterations. These need `gh` and network access.
 
 Each later stage adds its `<feature>.feature` and `<feature>_test.go` pair here. No other file declares a
 `TestMain`. The scenarios a suite exercises against real external programs are the indexed `DH-E-*`
