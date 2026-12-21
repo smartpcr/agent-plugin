@@ -28,8 +28,8 @@ import (
 // is checked from its PR description, read with gh pr view, against git, the
 // archived load sessions the Race block names (where this host holds them) and
 // fresh runs on C on the Windows lane host and in WSL. The repeat proof's host
-// commands always run live on fresh clean checkouts of C, within go test's
-// default ten-minute deadline.
+// commands always run live on fresh clean checkouts of C, one after another,
+// so the suite needs -timeout 20m (atdSuiteTimeout).
 
 const (
 	atdFeature  = "plugin_attach_race_recovery_attached_plugin_tools_declared_when_attach_returns.feature"
@@ -1414,23 +1414,37 @@ func (o *atdOpen) run(ctx context.Context, label string) atdRun {
 	return atdRun{label: label, cmd: r.cmd, out: r.out, exit: r.exit, took: r.took}
 }
 
+// atdSuiteTimeout is the -timeout the README's run command gives the suite:
+// the repeat proof runs its commands one after another, which go test's
+// default ten-minute deadline cannot hold.
+const atdSuiteTimeout = "20m"
+
 // atdFirstPhases is the first round on both hosts. The two checkouts and
-// warm-ups run side by side; then each host's release test runs alone, as
-// P-146 (2f) runs it, so no other command of this proof loads the machine
-// beside the load-sensitive test; then both hosts' three five-package runs
-// run side by side, so the whole proof fits go test's default ten-minute
-// deadline. P-156 (2)'s order (WSL after Windows' last command) binds the
-// PR's evidence runs, not this scenario's own runs.
+// compile-only warm-ups run side by side; then every command runs alone, one
+// phase each: each host's release test, as P-146 (2f) runs it, then Windows'
+// three five-package runs one after another, then WSL's (P-146 (2f), P-156
+// (2)). The five-package command includes ./internal/boot/builtin/ and so the
+// load-sensitive release test, so no two of the proof's test runs ever load
+// the machine at once.
 func atdFirstPhases() [][]atdStep {
 	var phases [][]atdStep
-	var five []atdStep
 	for _, h := range atdHosts {
 		phases = append(phases, []atdStep{{h, "release"}})
-		for _, l := range []string{"five-1", "five-2", "five-3"} {
-			five = append(five, atdStep{h, l})
-		}
 	}
-	return append(phases, five)
+	for _, h := range atdHosts {
+		phases = append(phases, atdFivePhases(h, "five-1", "five-2", "five-3")...)
+	}
+	return phases
+}
+
+// atdFivePhases runs host's five-package runs with the given labels one after
+// another, each alone in its own phase.
+func atdFivePhases(host string, labels ...string) [][]atdStep {
+	var phases [][]atdStep
+	for _, l := range labels {
+		phases = append(phases, []atdStep{{host, l}})
+	}
+	return phases
 }
 
 // hostRuns opens a fresh clean checkout of C on each host the phases name,
@@ -1536,8 +1550,8 @@ type atdCutOff struct {
 }
 
 func (c *atdCutOff) Error() string {
-	return fmt.Sprintf("%s: the repeat proof's budget (the suite's deadline less %v for cleanups and the later scenarios) ran out %v after the checkouts (%s; %s): a run was cut off and decides nothing; the host was too loaded to finish the proof in go test's default deadline, so run the suite again on a quiet host",
-		c.hosts, time.Minute+atdLaterReserve, c.took.Round(time.Second), strings.Join(c.warm, ", "), strings.Join(c.runs, ", "))
+	return fmt.Sprintf("%s: the repeat proof's budget (the suite's deadline less %v for cleanups and the later scenarios) ran out %v after the checkouts (%s; %s): a run was cut off and decides nothing; run the suite again with -timeout %s (the README's run command) on a quiet host",
+		c.hosts, time.Minute+atdLaterReserve, c.took.Round(time.Second), strings.Join(c.warm, ", "), strings.Join(c.runs, ", "), atdSuiteTimeout)
 }
 
 func atdIndent(ls []string) string {
@@ -1552,12 +1566,13 @@ func atdIndent(ls []string) string {
 }
 
 // atdRerunLeft fails a host's one rerun before it starts when the suite's
-// deadline cannot hold it: the rerun would be cut off and decide nothing.
+// deadline cannot hold it: the rerun would be cut off and decide nothing. The
+// rerun's three runs go one after another, so it needs their summed time.
 func atdRerunLeft(host string, first []atdRun) error {
 	var need time.Duration
 	for _, r := range first {
 		if r.label != "release" {
-			need = max(need, r.took)
+			need += r.took
 		}
 	}
 	need += need / 2
@@ -1608,7 +1623,7 @@ func (st *atdRepeat) hostCommands() error {
 			if err := atdRerunLeft(h, runs); err != nil {
 				return fmt.Errorf("%v (first outcome: %v)", err, bad)
 			}
-			again, err := st.hostRuns([][]atdStep{{{h, "five-r1"}, {h, "five-r2"}, {h, "five-r3"}}})
+			again, err := st.hostRuns(atdFivePhases(h, "five-r1", "five-r2", "five-r3"))
 			if err != nil && !errors.As(err, &cut) {
 				return err
 			}
@@ -2414,18 +2429,26 @@ func TestAtdNamedFailureQuotesItsAttachOutcome(t *testing.T) {
 }
 
 func TestAtdReleaseTestRunsAloneOnEachHost(t *testing.T) {
-	ph := atdFirstPhases()
-	if len(ph) != len(atdHosts)+1 {
-		t.Fatalf("%d phases, want one release phase per host and one five-package phase: %v", len(ph), ph)
+	var want []atdStep
+	for _, h := range atdHosts {
+		want = append(want, atdStep{h, "release"})
 	}
-	for i, h := range atdHosts {
-		if len(ph[i]) != 1 || ph[i][0] != (atdStep{h, "release"}) {
-			t.Fatalf("phase %d is %v, want %s's release test alone", i, ph[i], h)
+	for _, h := range atdHosts {
+		want = append(want, atdStep{h, "five-1"}, atdStep{h, "five-2"}, atdStep{h, "five-3"})
+	}
+	ph := atdFirstPhases()
+	if len(ph) != len(want) {
+		t.Fatalf("%d phases, want %d, each command alone: %v", len(ph), len(want), ph)
+	}
+	for i, p := range ph {
+		if len(p) != 1 || p[0] != want[i] {
+			t.Errorf("phase %d is %v, want %v alone", i, p, want[i])
 		}
 	}
-	last := ph[len(ph)-1]
-	if len(last) != 3*len(atdHosts) || slices.ContainsFunc(last, func(s atdStep) bool { return s.label == "release" }) {
-		t.Fatalf("the last phase is %v, want each host's three five-package runs and no release run", last)
+	for i, p := range atdFivePhases("WSL", "five-r1", "five-r2", "five-r3") {
+		if len(p) != 1 || p[0] != (atdStep{"WSL", fmt.Sprintf("five-r%d", i+1)}) {
+			t.Errorf("rerun phase %d is %v, want WSL five-r%d alone", i, p, i+1)
+		}
 	}
 }
 

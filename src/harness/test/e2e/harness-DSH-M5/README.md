@@ -501,10 +501,14 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   checked row by row against `git log` from (d); the squash commit touches only
   `release_attach_test.go` and no gate; and the coverage block's runs on M are judged under P-151.
   The repeat proof's host commands always run live on fresh clean checkouts of C, one on Windows and
-  one in WSL, made and warmed up (compile only) side by side; then Windows' release test's ten runs
-  alone, then WSL's alone (no other command of the proof loads the machine beside that load-sensitive
-  test), then both hosts' three five-package runs side by side, so the suite fits `go test`'s default
-  ten-minute deadline. P-156 (2)'s order binds the PR's evidence runs, not these. The proof's commands are bounded by that deadline less a minute for cleanups and two
+  one in WSL, made and warmed up (compile only) side by side; then every test command runs alone, one
+  after another: Windows' release test's ten runs, WSL's, then Windows' three five-package runs, then
+  WSL's (P-146 (2f), P-156 (2)). The five-package command includes `./internal/boot/builtin/` and so
+  the load-sensitive release test, so no two of the proof's test runs load the machine at once; a
+  host's one P-151 (1) rerun runs its three five-package runs one after another too. That does not
+  fit `go test`'s default ten-minute deadline, so run the suite with
+  `go -C src/harness test -tags e2e -timeout 20m -run '^TestE2E_plugin_attach_race_recovery_attached_plugin_tools_declared_when_attach_returns$' ./test/e2e/harness-DSH-M5/`.
+  The proof's commands are bounded by the suite's deadline less a minute for cleanups and two
   minutes kept for the later scenarios, so a slow proof never starves their git and `go list` checks;
   a run cut off by that budget fails the scenario as a cut-off on a loaded host (after any failure of
   a named test is reported), never as a P-151 (1) outcome. Each run's whole output is kept under `%TEMP%\atd-runs\<C sha8>-<time>\` and named in the
