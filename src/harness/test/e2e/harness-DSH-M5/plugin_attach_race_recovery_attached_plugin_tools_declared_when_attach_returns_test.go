@@ -1279,75 +1279,143 @@ func (st *atdRepeat) checkout(host string) (*pcrHost, error) {
 	return ps.wslCheckout()
 }
 
-// hostRuns runs the labels' commands on one fresh clean checkout of C on
-// host, after a compile-only warm-up of the five packages: the release test's
-// ten runs first and alone, as P-146 (2f) runs it, so no other command of
-// this proof loads the host beside the load-sensitive test; then the
-// five-package runs side by side, so the whole proof fits go test's default
-// ten-minute deadline. One host's commands never overlap the other host's
-// (P-156 (2)). The runs come back in label order.
-// A run cut off by the proof's budget comes back with an *atdCutOff error
-// beside the runs, which the caller reads after any failure of a named test.
-func (st *atdRepeat) hostRuns(host string, labels ...string) ([]atdRun, error) {
-	h, err := st.checkout(host)
-	if err != nil {
-		return nil, err
-	}
-	defer h.remove()
-	ctx, cancel := atdProofCtx()
-	defer cancel()
-	start := time.Now()
+// atdStep is one command of the repeat proof: the release test's ten runs
+// ("release") or one run of the five-package command (any other label).
+type atdStep struct{ host, label string }
+
+// atdOpen is one host's fresh clean checkout of C after a compile-only
+// warm-up of the five packages.
+type atdOpen struct {
+	h    *pcrHost
+	warm time.Duration
+}
+
+func atdFiveArgs() []string {
 	five := []string{"-C", "src/harness", "test", "-count=1"}
 	for _, p := range atdFive {
 		five = append(five, "./"+p+"/")
 	}
+	return five
+}
+
+func (st *atdRepeat) open(ctx context.Context, host string) (*atdOpen, error) {
+	h, err := st.checkout(host)
+	if err != nil {
+		return nil, err
+	}
+	five := atdFiveArgs()
 	warm := h.goCmd(ctx, atdWarmCmd, append(slices.Clone(five[:4]), append([]string{"-run", "^$"}, five[4:]...)...)...)
 	if warm.exit != 0 {
 		fmt.Printf("    | [%s] the warm-up exits %d; the runs below read the build as they find it\n%s\n", host, warm.exit, pcrTail(warm.out, 10))
 	}
-	runs := make([]atdRun, len(labels))
-	run := func(i int) {
-		var r pcrRun
-		if l := labels[i]; l == "release" {
-			r = h.goCmd(ctx, atdReleaseCmd, "-C", "src/harness", "test", "-tags=", "-count=10", "-v", "-run", "^"+atdRelease+"$", "./internal/boot/builtin")
-		} else {
-			r = h.goCmd(ctx, atdFiveCmd+" ("+l+")", five...)
-			r.cmd = atdFiveCmd
-		}
-		runs[i] = atdRun{label: labels[i], cmd: r.cmd, out: r.out, exit: r.exit, took: r.took}
+	return &atdOpen{h: h, warm: warm.took}, nil
+}
+
+func (o *atdOpen) run(ctx context.Context, label string) atdRun {
+	var r pcrRun
+	if label == "release" {
+		r = o.h.goCmd(ctx, atdReleaseCmd, "-C", "src/harness", "test", "-tags=", "-count=10", "-v", "-run", "^"+atdRelease+"$", "./internal/boot/builtin")
+	} else {
+		r = o.h.goCmd(ctx, atdFiveCmd+" ("+label+")", atdFiveArgs()...)
+		r.cmd = atdFiveCmd
 	}
-	var wg sync.WaitGroup
-	for i, l := range labels {
-		if l == "release" {
-			run(i)
-			continue
+	return atdRun{label: label, cmd: r.cmd, out: r.out, exit: r.exit, took: r.took}
+}
+
+// atdFirstPhases is the first round on both hosts. The two checkouts and
+// warm-ups run side by side; then each host's release test runs alone, as
+// P-146 (2f) runs it, so no other command of this proof loads the machine
+// beside the load-sensitive test; then both hosts' three five-package runs
+// run side by side, so the whole proof fits go test's default ten-minute
+// deadline. P-156 (2)'s order (WSL after Windows' last command) binds the
+// PR's evidence runs, not this scenario's own runs.
+func atdFirstPhases() [][]atdStep {
+	var phases [][]atdStep
+	var five []atdStep
+	for _, h := range atdHosts {
+		phases = append(phases, []atdStep{{h, "release"}})
+		for _, l := range []string{"five-1", "five-2", "five-3"} {
+			five = append(five, atdStep{h, l})
 		}
+	}
+	return append(phases, five)
+}
+
+// hostRuns opens a fresh clean checkout of C on each host the phases name,
+// side by side, then runs the phases in order, each phase's steps side by
+// side, and returns each host's runs in phase order. A run cut off by the
+// proof's budget comes back with an *atdCutOff error beside the runs, which
+// the caller reads after any failure of a named test.
+func (st *atdRepeat) hostRuns(phases [][]atdStep) (map[string][]atdRun, error) {
+	ctx, cancel := atdProofCtx()
+	defer cancel()
+	start := time.Now()
+	var hosts []string
+	for _, ph := range phases {
+		for _, s := range ph {
+			if !slices.Contains(hosts, s.host) {
+				hosts = append(hosts, s.host)
+			}
+		}
+	}
+	opens := make([]*atdOpen, len(hosts))
+	errs := make([]error, len(hosts))
+	var wg sync.WaitGroup
+	for i, h := range hosts {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			run(i)
+			opens[i], errs[i] = st.open(ctx, h)
 		}()
 	}
 	wg.Wait()
+	for _, o := range opens {
+		if o != nil {
+			defer o.h.remove()
+		}
+	}
+	for i, err := range errs {
+		if err != nil {
+			return nil, fmt.Errorf("%s: %v", hosts[i], err)
+		}
+	}
+	runs := map[string][]atdRun{}
+	for _, ph := range phases {
+		got := make([]atdRun, len(ph))
+		for i, s := range ph {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				got[i] = opens[slices.Index(hosts, s.host)].run(ctx, s.label)
+			}()
+		}
+		wg.Wait()
+		for i, s := range ph {
+			runs[s.host] = append(runs[s.host], got[i])
+		}
+	}
 	dir := filepath.Join(os.TempDir(), "atd-runs", st.c[:8]+"-"+time.Now().UTC().Format("20060102T150405Z"))
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
 	}
-	for i, r := range runs {
-		runs[i].file = filepath.Join(dir, host+"-"+r.label+".txt")
-		if err := os.WriteFile(runs[i].file, []byte("$ "+r.cmd+"\n"+r.out+fmt.Sprintf("\nexit: %d\n", r.exit)), 0o644); err != nil {
-			return nil, err
-		}
-		fmt.Printf("    | [%s] %s: exit %d after %.1fs, output kept in %s\n", host, r.label, r.exit, r.took.Seconds(), runs[i].file)
-		if l, own := atdNamedFailure(r.out); l != "" {
-			fmt.Printf("    | [%s] %s: %s, %s; its own lines:\n%s\n", host, r.label, l, atdOutcome(own), atdIndent(own))
+	cut := &atdCutOff{took: time.Since(start)}
+	for i, host := range hosts {
+		cut.warm = append(cut.warm, fmt.Sprintf("%s warm-up %.1fs", host, opens[i].warm.Seconds()))
+		for j, r := range runs[host] {
+			r.file = filepath.Join(dir, host+"-"+r.label+".txt")
+			runs[host][j].file = r.file
+			if err := os.WriteFile(r.file, []byte("$ "+r.cmd+"\n"+r.out+fmt.Sprintf("\nexit: %d\n", r.exit)), 0o644); err != nil {
+				return nil, err
+			}
+			fmt.Printf("    | [%s] %s: exit %d after %.1fs, output kept in %s\n", host, r.label, r.exit, r.took.Seconds(), r.file)
+			if l, own := atdNamedFailure(r.out); l != "" {
+				fmt.Printf("    | [%s] %s: %s, %s; its own lines:\n%s\n", host, r.label, l, atdOutcome(own), atdIndent(own))
+			}
+			cut.runs = append(cut.runs, fmt.Sprintf("%s %s exit %d after %.1fs", host, r.label, r.exit, r.took.Seconds()))
 		}
 	}
 	if ctx.Err() != nil {
-		cut := &atdCutOff{host: host, took: time.Since(start), warm: warm.took}
-		for _, r := range runs {
-			cut.runs = append(cut.runs, fmt.Sprintf("%s exit %d after %.1fs", r.label, r.exit, r.took.Seconds()))
-		}
+		cut.hosts = strings.Join(hosts, " and ")
 		return runs, cut
 	}
 	return runs, nil
@@ -1370,14 +1438,14 @@ func atdProofCtx() (context.Context, context.CancelFunc) {
 // atdCutOff is a host's runs cut off by the proof's budget: an unfinished
 // run decides nothing, so it is neither a pass nor a P-151 (1) outcome.
 type atdCutOff struct {
-	host       string
-	took, warm time.Duration
-	runs       []string
+	hosts      string
+	took       time.Duration
+	warm, runs []string
 }
 
 func (c *atdCutOff) Error() string {
-	return fmt.Sprintf("%s: the repeat proof's budget (the suite's deadline less %v for cleanups and the later scenarios) ran out %v after the checkout (warm-up %.1fs; %s): a run was cut off and decides nothing; the host was too loaded to finish the proof in go test's default deadline, so run the suite again on a quiet host",
-		c.host, time.Minute+atdLaterReserve, c.took.Round(time.Second), c.warm.Seconds(), strings.Join(c.runs, ", "))
+	return fmt.Sprintf("%s: the repeat proof's budget (the suite's deadline less %v for cleanups and the later scenarios) ran out %v after the checkouts (%s; %s): a run was cut off and decides nothing; the host was too loaded to finish the proof in go test's default deadline, so run the suite again on a quiet host",
+		c.hosts, time.Minute+atdLaterReserve, c.took.Round(time.Second), strings.Join(c.warm, ", "), strings.Join(c.runs, ", "))
 }
 
 func atdIndent(ls []string) string {
@@ -1413,39 +1481,49 @@ func (st *atdRepeat) fiveOK(r atdRun) error {
 	})
 }
 
-// hostCommands runs the repeat proof on C live on each host, Windows first
-// and WSL once Windows' last command has exited (P-156 (2)).
+// hostCommands runs the repeat proof on C live on both hosts
+// (atdFirstPhases), then reads each host's runs: a failure of a named test on
+// either host fails the scenario at once, a cut-off run decides nothing, and
+// a host whose five-package runs fail P-151 (1) gets its one rerun of them in
+// a fresh checkout.
 func (st *atdRepeat) hostCommands() error {
 	st.runs, st.classErr = map[string][]atdRun{}, map[string]error{}
+	first, err := st.hostRuns(atdFirstPhases())
+	var cut *atdCutOff
+	if err != nil && !errors.As(err, &cut) {
+		return err
+	}
+	bads := map[string]error{}
 	for _, h := range atdHosts {
-		runs, err := st.hostRuns(h, "release", "five-1", "five-2", "five-3")
-		var cut *atdCutOff
-		if err != nil && !errors.As(err, &cut) {
-			return fmt.Errorf("%s: %v", h, err)
-		}
-		fatal, bad := atdHostVerdict(h, runs, st.fiveOK)
+		fatal, bad := atdHostVerdict(h, first[h], st.fiveOK)
 		if fatal != nil {
 			return fatal
 		}
-		if cut != nil {
-			return cut
-		}
+		bads[h] = bad
+	}
+	if cut != nil {
+		return cut
+	}
+	for _, h := range atdHosts {
+		runs, bad := first[h], bads[h]
 		if bad != nil {
 			fmt.Printf("    | %v; one rerun of the three five-package runs in a fresh checkout (P-151 (1))\n", bad)
 			if err := atdRerunLeft(h, runs); err != nil {
 				return fmt.Errorf("%v (first outcome: %v)", err, bad)
 			}
-			again, err := st.hostRuns(h, "five-r1", "five-r2", "five-r3")
+			again, err := st.hostRuns([][]atdStep{{{h, "five-r1"}, {h, "five-r2"}, {h, "five-r3"}}})
 			if err != nil && !errors.As(err, &cut) {
-				return fmt.Errorf("%s: %v", h, err)
+				return err
 			}
-			if fatal, bad = atdHostVerdict(h, again, st.fiveOK); fatal != nil {
+			fatal, b := atdHostVerdict(h, again[h], st.fiveOK)
+			if fatal != nil {
 				return fatal
 			}
+			bad = b
 			if cut != nil {
 				return cut
 			}
-			runs = append(runs[:1], again...)
+			runs = append(runs[:1], again[h]...)
 		}
 		st.runs[h], st.classErr[h] = runs, bad
 	}
@@ -2226,6 +2304,22 @@ func TestAtdNamedFailureQuotesItsAttachOutcome(t *testing.T) {
 		if strings.Contains(msg, "--- PASS") || strings.Count(msg, "=== RUN") > 1 {
 			t.Errorf("%s: the verdict quotes lines of another run:\n%s", name, msg)
 		}
+	}
+}
+
+func TestAtdReleaseTestRunsAloneOnEachHost(t *testing.T) {
+	ph := atdFirstPhases()
+	if len(ph) != len(atdHosts)+1 {
+		t.Fatalf("%d phases, want one release phase per host and one five-package phase: %v", len(ph), ph)
+	}
+	for i, h := range atdHosts {
+		if len(ph[i]) != 1 || ph[i][0] != (atdStep{h, "release"}) {
+			t.Fatalf("phase %d is %v, want %s's release test alone", i, ph[i], h)
+		}
+	}
+	last := ph[len(ph)-1]
+	if len(last) != 3*len(atdHosts) || slices.ContainsFunc(last, func(s atdStep) bool { return s.label == "release" }) {
+		t.Fatalf("the last phase is %v, want each host's three five-package runs and no release run", last)
 	}
 }
 
