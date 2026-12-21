@@ -54,27 +54,33 @@ func tlaCandidates(block string) []tlaCandidate {
 }
 
 // tlaSuperseded: a clause of the block affirms c superseded: one naming c
-// (its label as a word, or a backticked hash c starts with) and then
-// "superseded" with no negation, or "supersedes [<label> ]`<c's prefix>".
+// (its label as a word, or a backticked hash c starts with) and then the word
+// "superseded" with no negation, or "supersedes [<label> ]`<c's prefix>" with
+// no negation before it.
 func tlaSuperseded(block string, c tlaCandidate) bool {
 	name := regexp.MustCompile(`(?:\b` + regexp.QuoteMeta(c.label) + `\b|` + "`" + c.hash[:7] + "[0-9a-f]*`)")
 	by := regexp.MustCompile(`(?i)\bsupersedes (?:[A-Z][0-9]? )?` + "`" + c.hash[:7])
 	for _, l := range tlpLines(block) {
-		if by.MatchString(l) {
-			return true
+		for _, loc := range by.FindAllStringIndex(l, -1) {
+			if !tlpNegated.MatchString(strings.ToLower(strings.NewReplacer("`", "", "**", "").Replace(l[:loc[0]]))) {
+				return true
+			}
 		}
 		for _, loc := range name.FindAllStringIndex(l, -1) {
 			rest := l[loc[1]:]
 			if end := tlaClause.FindStringIndex(rest); end != nil {
 				rest = rest[:end[0]]
 			}
-			if tlpAffirms(rest, "superseded") {
+			if tlpAffirms(tlaWord.ReplaceAllString(rest, " "), "superseded") {
 				return true
 			}
 		}
 	}
 	return false
 }
+
+// tlaWord drops words that hold "superseded" inside them ("unsuperseded").
+var tlaWord = regexp.MustCompile(`(?i)[a-z]+superseded|superseded[a-z]+`)
 
 // tlaSelect is P-108 (5c) on the block's candidates: every "kind `" of the
 // block is a parsed candidate, hashes and labels are unique, each is on H's
@@ -708,6 +714,27 @@ func TestTlaSelectTakesTheNewestUnsupersededCandidate(t *testing.T) {
 	dup := block + "  - **R3 `" + r + "`**, kind `repair (P-108 (5b))`\n"
 	if _, err := tlaSelect(tlaCandidates(dup), dup, r2, chain, want); err == nil {
 		t.Fatal("one hash named as two candidates passed")
+	}
+}
+
+func TestTlaSupersededRejectsNegationsAndOtherWords(t *testing.T) {
+	r, r2 := tlaCandidate{"R", strings.Repeat("2", 40), ""}, tlaCandidate{"R2", strings.Repeat("3", 40), ""}
+	if !tlaSuperseded("- R3 supersedes R2 `"+r2.hash[:8]+"`.\n", r2) || !tlaSuperseded("- R2 is superseded by R3.\n", r2) {
+		t.Fatal("a direct and a stated supersession were not read")
+	}
+	for name, b := range map[string]string{
+		"does not supersede":       "- R3 does not supersede R2 `" + r2.hash[:8] + "`.\n",
+		"no longer supersedes":     "- R3 no longer supersedes R2 `" + r2.hash[:8] + "`.\n",
+		"not superseded":           "- R2 is not superseded.\n",
+		"R2 inside R23":            "- R23 is superseded.\n",
+		"unsuperseded":             "- R2 stays unsuperseded.\n",
+		"supersededness":           "- R2's supersededness is open.\n",
+		"another clause":           "- R2 is E; R is superseded.\n",
+		"another candidate's hash": "- R3 supersedes `" + r.hash[:8] + "`.\n",
+	} {
+		if tlaSuperseded(b, r2) {
+			t.Errorf("%s read R2 as superseded", name)
+		}
 	}
 }
 

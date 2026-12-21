@@ -23,7 +23,7 @@ type tpfState struct {
 	done map[string]bool // tail commits a step has proved
 }
 
-func (p *tpfState) fixes(author, records, title string) error {
+func (p *tpfState) fixes(author, records, title, verdicts string) error {
 	out, err := tlpGit("log", "--first-parent", "--no-merges", "--author="+author, "--format=%H", records+".."+p.s.head)
 	if err != nil {
 		return err
@@ -40,8 +40,9 @@ func (p *tpfState) fixes(author, records, title string) error {
 			listed = append(listed, f[1])
 		}
 	}
-	if len(got) == 0 || !slices.Equal(got, listed) {
-		return fmt.Errorf("git log --author=%s %s..H prints %d commits %q; the %q block lists %q", author, records, len(got), got, title, listed)
+	want := strings.Split(verdicts, ", ")
+	if len(got) == 0 || !slices.Equal(got, listed) || len(want) != len(got) || want[len(want)-1] != "passed" {
+		return fmt.Errorf("git log --author=%s %s..H prints %d commits %q; the %q block lists %q; %d verdicts %q", author, records, len(got), got, title, listed, len(want), want)
 	}
 	out, err = tlpGit("rev-list", "--first-parent", records+".."+got[len(got)-1])
 	if err != nil {
@@ -64,7 +65,7 @@ func (p *tpfState) fixes(author, records, title string) error {
 		if len(ps) != 1 {
 			return fmt.Errorf("fix %s has %d parents", c[:12], len(ps))
 		}
-		if err := tpfFix(tpfEntry(b, c), c, ps[0], tlpAuthor(c), author, tlpLines(ns), i == len(got)-1); err != nil {
+		if err := tpfFix(tpfEntry(b, c), c, ps[0], tlpAuthor(c), author, tlpLines(ns), p.s.owns, want[i]); err != nil {
 			return fmt.Errorf("fix %d: %w", i+1, err)
 		}
 	}
@@ -73,10 +74,10 @@ func (p *tpfState) fixes(author, records, title string) error {
 }
 
 // tpfFix: the fix's entry names its one parent and its author, which is
-// want; it quotes git's name-status of the fix exactly, every line M or A and
-// none under tools/harness-gate/ or runs/; and the newest fix's entry reads
-// Forge's result on it as passed.
-func tpfFix(e []string, c, parent, author, want string, ns []string, newest bool) error {
+// want; it quotes git's name-status of the fix exactly, every line M or A on
+// a path of the stage's own diff (P-108 (5)) and none under tools/harness-gate/
+// or runs/; and it reads Forge's result on the fix's full hash as verdict.
+func tpfFix(e []string, c, parent, author, want string, ns []string, owns func(string) (bool, error), verdict string) error {
 	text := strings.ToLower(strings.Join(e, "\n"))
 	if !strings.Contains(text, "one parent `"+parent+"`") || author != want || !strings.Contains(text, "`"+want+"`") && !strings.Contains(text, "<"+want+">`") {
 		return fmt.Errorf("%s: parent %s, author %s; the entry names them %v, %v", c[:12], parent[:12], author, strings.Contains(text, parent), strings.Contains(text, want))
@@ -94,13 +95,59 @@ func tpfFix(e []string, c, parent, author, want string, ns []string, newest bool
 		if p := l[strings.IndexByte(l, '\t')+1:]; !strings.HasPrefix(l, "M\t") && !strings.HasPrefix(l, "A\t") || strings.HasPrefix(p, "tools/harness-gate/") || strings.HasPrefix(p, tlpRuns+"/") {
 			return fmt.Errorf("%s changes %q", c[:12], l)
 		}
+		if own, err := owns(l[strings.IndexByte(l, '\t')+1:]); err != nil || !own {
+			return fmt.Errorf("%s changes %q, outside the stage's own diff (%v)", c[:12], l, err)
+		}
 	}
-	if newest && !slices.ContainsFunc(e, func(l string) bool {
-		return strings.Contains(l, "Forge's result on `"+c+"`") && strings.Contains(l, "`: **passed**")
-	}) {
-		return fmt.Errorf("the newest fix %s's entry does not read Forge's result on it as passed", c[:12])
+	got, err := tpfVerdict(e, c)
+	if err != nil {
+		return err
+	}
+	if got != verdict {
+		return fmt.Errorf("the entry of %s reads Forge's result on it as %s, want %s", c[:12], got, verdict)
 	}
 	return nil
+}
+
+var tpfEntered = regexp.MustCompile(`^\s*- Entered result: \*\*(passed|failed)\b[^*]*\*\*`)
+
+// tpfVerdict is the one "Forge's result on `<c>`" line of the entry: its
+// "**passed**" or "**failed**", or for a result in two parts its "Entered
+// result" line. A raw-log verdict red in Forge's normal retry never reads
+// passed (P-125 (1)).
+func tpfVerdict(e []string, c string) (string, error) {
+	var at []int
+	for i, l := range e {
+		if strings.Contains(l, "Forge's result on `"+c+"`") {
+			at = append(at, i)
+		}
+	}
+	if len(at) != 1 {
+		return "", fmt.Errorf("the entry of %s has %d lines reading Forge's result on its full hash, want one", c[:12], len(at))
+	}
+	v := ""
+	switch l := e[at[0]]; {
+	case strings.Contains(l, "`: **passed**"):
+		v = "passed"
+	case strings.Contains(l, "`: **failed**"):
+		v = "failed"
+	default:
+		for _, n := range e[at[0]+1:] {
+			if m := tpfEntered.FindStringSubmatch(n); m != nil {
+				v = m[1]
+				break
+			}
+		}
+	}
+	if v == "" {
+		return "", fmt.Errorf("the entry of %s reads no verdict on its result line or an Entered result line", c[:12])
+	}
+	for _, l := range e {
+		if v == "passed" && strings.Contains(l, "*Raw-log verdict*") && strings.Contains(l, "**red** in Forge's normal retry") {
+			return "", fmt.Errorf("the entry of %s reads passed over a raw log red in the retry: %q", c[:12], tlpTail(l))
+		}
+	}
+	return v, nil
 }
 
 // tpfEntry is fix c's entry from its own "- **Fix <n>** `c`" line, since an
@@ -288,7 +335,7 @@ func tpfSuffixShape(parents int, author, subj, wantAuthor, wantSubj, fleet strin
 
 func tpfSteps(ctx *godog.ScenarioContext, s *tlpState) {
 	p := &tpfState{s: s}
-	ctx.Step(`^git log --first-parent --no-merges --author="([^"]*)" "([0-9a-f]+)"\.\.H prints, oldest first, exactly the fixes the "([^"]*)" block lists, after one clean Forge merge of main, each with one parent, the author, M or A lines outside tools/harness-gate and runs/ that its entry quotes with its parent and author, and the newest passed by Forge$`, p.fixes)
+	ctx.Step(`^git log --first-parent --no-merges --author="([^"]*)" "([0-9a-f]+)"\.\.H prints, oldest first, exactly the fixes the "([^"]*)" block lists, after one clean Forge merge of main, each with one parent, the author, M or A lines on own-diff paths outside tools/harness-gate and runs/ that its entry quotes with its parent and author, and Forge's results on their full hashes reading "([^"]*)", the newest passed$`, p.fixes)
 	ctx.Step(`^git rev-list --first-parent "([0-9a-f]+)"\.\.H prints exactly "([^"]*)"$`, p.chain)
 	ctx.Step(`^"([0-9a-f]+)" and "([0-9a-f]+)" are clean Forge merges of main$`, p.cleanMerges)
 	ctx.Step(`^"([0-9a-f]+)" is Forge's merge of "([0-9a-f]+)" and a commit on origin/main whose merge-tree exits 1 with tree "([0-9a-f]+)" and conflicts only in "([^"]*)", and differs from that tree only there$`, p.resolved)
@@ -342,26 +389,44 @@ func TestTpfFixRejectsEachDeparture(t *testing.T) {
 	}
 	ns := []string{"M\tsrc/harness/internal/x/translate/web/web.go"}
 	const a = "forge-engineer@local"
-	if err := tpfFix(e, c, par, a, a, ns, true); err != nil {
+	owns := func(p string) (bool, error) { return strings.HasPrefix(p, "src/harness/internal/x/translate/"), nil }
+	if err := tpfFix(e, c, par, a, a, ns, owns, "passed"); err != nil {
 		t.Fatalf("a fix as its entry reads it: %v", err)
+	}
+	red := append(e[:3:3], "  - Forge's result on `"+c+"` (P-140 (1a)), in two parts kept apart:", "    - *Raw-log verdict* (the one the plan counts): test gate **red** in run 1 and **red** in Forge's normal retry.", "    - Entered result: **failed (raw log, P-125 (1))**, as it was.")
+	if err := tpfFix(red, c, par, a, a, ns, owns, "failed"); err != nil {
+		t.Fatalf("fix 4's two-part failed result: %v", err)
 	}
 	b := "- **Fix 4** `" + par + "`\n  - Not the newest fix: fix 5 `" + c + "` follows.\n" + strings.Join(e, "\n")
 	if got := tpfEntry(b, c); len(got) != len(e) || got[0] != e[0] {
 		t.Fatalf("fix 5's entry read as %q", got)
 	}
 	for name, bad := range map[string]func() error{
-		"another parent":   func() error { return tpfFix(e, c, c, a, a, ns, true) },
-		"another author":   func() error { return tpfFix(e, c, par, "x@local", a, ns, true) },
-		"an unquoted path": func() error { return tpfFix(e, c, par, a, a, append(ns, "A\tsrc/harness/x.go"), true) },
+		"another parent":   func() error { return tpfFix(e, c, c, a, a, ns, owns, "passed") },
+		"another author":   func() error { return tpfFix(e, c, par, "x@local", a, ns, owns, "passed") },
+		"an unquoted path": func() error { return tpfFix(e, c, par, a, a, append(ns, "A\tsrc/harness/x.go"), owns, "passed") },
 
 		"a failed newest": func() error {
-			return tpfFix(append(e[:3:3], "  - Forge's result on `"+c+"`: **failed**."), c, par, a, a, ns, true)
+			return tpfFix(append(e[:3:3], "  - Forge's result on `"+c+"`: **failed**."), c, par, a, a, ns, owns, "passed")
 		},
 		"a harness-gate path": func() error {
-			return tpfFix(append(e[:2:2], "    M\ttools/harness-gate/coverage.go"), c, par, a, a, []string{"M\ttools/harness-gate/coverage.go"}, false)
+			return tpfFix(append(e[:2:2], "    M\ttools/harness-gate/coverage.go"), c, par, a, a, []string{"M\ttools/harness-gate/coverage.go"}, owns, "failed")
+		},
+		"an unrelated path": func() error {
+			return tpfFix(append(e[:2:2], "    M\tsrc/harness/internal/ui/msg/msg.go", e[3]), c, par, a, a, []string{"M\tsrc/harness/internal/ui/msg/msg.go"}, owns, "passed")
+		},
+		"a missing older result": func() error { return tpfFix(e[:3], c, par, a, a, ns, owns, "failed") },
+		"a result on another hash": func() error {
+			return tpfFix(append(e[:3:3], "  - Forge's result on `"+par+"`: **failed**."), c, par, a, a, ns, owns, "failed")
+		},
+		"a passed entered over a red retry": func() error {
+			return tpfFix(append(e[:3:3], "  - Forge's result on `"+c+"` (P-140 (1a)), in two parts kept apart:", "    - *Raw-log verdict* (the one the plan counts): test gate **red** in Forge's normal retry.", "    - Entered result: **passed**."), c, par, a, a, ns, owns, "passed")
+		},
+		"a recorded failure read as passed": func() error {
+			return tpfFix(append(e[:3:3], "  - Forge's result on `"+c+"`: **failed**, entered as it is."), c, par, a, a, ns, owns, "passed")
 		},
 		"a delete quoted": func() error {
-			return tpfFix(append(e[:2:2], "    D\tsrc/a.go"), c, par, a, a, []string{"D\tsrc/a.go"}, false)
+			return tpfFix(append(e[:2:2], "    D\tsrc/a.go"), c, par, a, a, []string{"D\tsrc/a.go"}, owns, "failed")
 		},
 	} {
 		if bad() == nil {

@@ -419,19 +419,28 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   under P-133` line, covered claim, quoted failure, kill message or `p125-` log of E, one run log with
   the attestation under it beside at most one `information only:` line of the retry's first run,
   P-52's root line under the run, no test covered on two candidates and `<mb>`..E touching only
-  coverage.go's soffice and ui/transcript lines. E's entry has no P-133 line and no kill message, so
+  coverage.go's soffice and ui/transcript lines (each deleted at most once), and E green as P-133
+  (5a) defines it (not R `7a96e675`; any quoted kill message with its line and both (5a) lines under
+  the run). E's entry has no P-133 line and no kill message, so
   "E's gate cover read under P-133 holds" has nothing to read on E. The `_lane_proof_p150_test.go`
   steps (prefix `tpf`) prove P-150 (1) and (1b) in git: `122d037d`..fix 5 is one clean Forge merge
   and the block's Fix list, each fix with one parent and author as its entry quotes them, its
-  quoted name-status equal to git's (M or A only, nothing under tools/harness-gate or runs/) and the
-  newest read as passed; the eight commits after `7aaeaf1b` are clean merges, `1a14008f`'s resolved
+  quoted name-status equal to git's (M or A only, own-diff paths, nothing under tools/harness-gate or
+  runs/) and Forge's result on its full hash read as the feature lists (fixes 3 and 4 failed, the
+  newest passed, never over a red retry); the eight commits after `7aaeaf1b` are clean merges, `1a14008f`'s resolved
   merge (`merge-tree <c>^1 <c>^2`, the plan's spelling, since the labels enter the conflict markers)
-  and the kept `msg.go`, and the five-commit suffix; `TestTpf*` hold its fixtures.
+  and the kept `msg.go`, and the five-commit suffix; `TestTpf*` hold its fixtures. The
+  `_lane_proof_p144_test.go` steps (prefix `tpr`) read P-150 (4)'s comments on #764 back by P-144 (3):
+  the one `Crew fixes index (P-150)` comment, each listed comment on #764 under its unique heading,
+  each output rebuilt from its parts' fenced lines to the sha256sum and count of its header, the
+  summary's command lines, and each `changed-coverage` run line's ordinal, limit, exit, read set,
+  outcome and accepted packages derived from its output by P-150 (3ii). Run 2 (`--limit 360m`) is
+  (g) on ui/transcript's 84.1% < 85, so the scenario asserts that ui/transcript is accepted nowhere
+  and that the summary names the plan gap (P-93 (3)): P-150 (5)'s coverage clause fails there, as a
+  later stage's raise. `TestTpr*` hold its fixtures.
   Outstanding (not yet scenarios): the queue rollout; P-141's two immutable `-26ce997-` records with
-  their lines, no later lane adds and the lanes-end counts; both hosts' five-package passes on
-  `7aaeaf1b` read from #764; and P-150 (4)'s `#764` comments with their read-back, which wait on a
-  plan decision (run 2 ended (g), ui/transcript 84.1% < 85, and P-150 (2)'s and (3)'s outputs were
-  not kept).
+  their lines, no later lane adds and the lanes-end counts; and both hosts' five-package passes on
+  `7aaeaf1b` read from #764.
   These need `gh` and network access.
 
 Each later stage adds its `<feature>.feature` and `<feature>_test.go` pair here. No other file declares a

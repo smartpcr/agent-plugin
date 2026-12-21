@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/cucumber/godog"
 )
@@ -23,7 +24,13 @@ var (
 	tpcLog       = regexp.MustCompile(`\btest(?:-retry)?-(\d+)-\d+\.log\b`)
 	tpcInfo      = regexp.MustCompile(`^(\s*)- information only: (test-(\d+)-\d+\.log) \(P-129 \(A2b\)\)$`)
 	tpcNoSection = regexp.MustCompile("holds no `?(?:==== module )?tools/harness-gate`? section")
-	tpcRow       = regexp.MustCompile("^\\s*\\| \\d+ \\| `(Test[A-Za-z0-9_]+)` \\|")
+	tpcRow       = regexp.MustCompile("^\\s*\\| \\d+ \\| `(Test[A-Za-z0-9_]+)` \\| `([a-z0-9_/]+)` \\|")
+	tpcHead      = regexp.MustCompile(`^\s*\| # \| Test \| Package \|`)
+	// tpcQuote is a quoted failure line with its text: "`--- FAIL: TestX (1s)`",
+	// "`FAIL\tgithub.com/...`" or "`panic: ...`"; a bare "`--- FAIL:`" or
+	// "`FAIL`" naming the kind of line is not a quote.
+	tpcQuote = regexp.MustCompile("`(?:--- FAIL: \\S|FAIL\\s+\\S|panic: \\S)[^`]*`")
+	tpcStamp = regexp.MustCompile(`^(?:win|wsl)-[0-9a-f]{7}-(\d{8}T\d{4}Z)\.txt$`)
 )
 
 const tpcGreenLine = "- green under P-125 (1) (P-129 (A2))"
@@ -63,9 +70,11 @@ func (c *tpcState) read(repairs string) error {
 
 func (c *tpcState) green() error { return tpcGreen(c.entry, c.s.e, c.names) }
 
-func (c *tpcState) p52() error { return tpcP52(c.entry, c.s.e, c.logs) }
+func (c *tpcState) p52() error { return tpcP52(c.entry, c.s.e, c.logs, c.names) }
 
 func (c *tpcState) coveredOnce() error { return tpcCoveredOnce(c.block) }
+
+func (c *tpcState) green5a(notGreen string) error { return tpc5a(c.entry, c.s.e, notGreen, c.names) }
 
 // tpcGreen is P-129 (A2b)'s branch read on E's entry e: no "cover read under
 // P-133" line, no covered (P-125) claim, no quoted --- FAIL: line and no
@@ -84,7 +93,7 @@ func tpcGreen(e []string, sha string, names []string) error {
 		at      int
 	}
 	var infos []info
-	run := map[string]bool{}
+	run, bullets := map[string]bool{}, 0
 	for i, l := range e {
 		t := strings.Trim(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(l), "- ")), "`")
 		switch {
@@ -92,8 +101,8 @@ func tpcGreen(e []string, sha string, names []string) error {
 			return fmt.Errorf("E's entry carries the line cover read under P-133")
 		case strings.Contains(l, "src/harness") && tlpAffirms(l, "covered (P-125)"):
 			return fmt.Errorf("E's entry lists its src/harness gate covered: %q", tlpTail(l))
-		case strings.Contains(l, "`--- FAIL: Test"):
-			return fmt.Errorf("E's entry names a failing test: %q", tlpTail(l))
+		case tpcQuote.MatchString(l):
+			return fmt.Errorf("E's entry quotes a failure line: %q", tlpTail(l))
 		case strings.Contains(l, "==== Forge: this command was killed"):
 			return fmt.Errorf("E's entry quotes a Forge kill message, so P-133 (5a) reads it: %q", tlpTail(l))
 		}
@@ -104,9 +113,12 @@ func tpcGreen(e []string, sha string, names []string) error {
 		for _, m := range tpcLog.FindAllString(l, -1) {
 			run[m] = true
 		}
+		if tlaTest.MatchString(l) {
+			bullets++
+		}
 	}
-	if len(run) != 1 || len(infos) > 1 {
-		return fmt.Errorf("E's entry names raw test logs %v as runs and %d information only lines, want one and at most one", slices.Sorted(maps.Keys(run)), len(infos))
+	if len(run) != 1 || bullets != 1 || len(infos) > 1 {
+		return fmt.Errorf("E's entry names raw test logs %v as runs in %d bullets and %d information only lines, want one log in one bullet and at most one such line", slices.Sorted(maps.Keys(run)), bullets, len(infos))
 	}
 	r := slices.Sorted(maps.Keys(run))[0]
 	if len(infos) == 1 {
@@ -129,17 +141,22 @@ func tpcGreen(e []string, sha string, names []string) error {
 }
 
 // tpcP52: where E's entry records that Forge's test log holds no
-// tools/harness-gate section, at most two gatetest-<sha7>- logs are committed
-// and the newest passes P-124 (3); otherwise the green run's sub-bullets quote
-// the root ok line.
-func tpcP52(e []string, sha string, logs map[string]string) error {
+// tools/harness-gate section, at most two gatetest-<sha7>- logs are committed,
+// the newest passes P-124 (3) and every lane record of E among names has a
+// <UTC> stamp later than its ended: line; otherwise the green run's
+// sub-bullets quote the root ok line.
+func tpcP52(e []string, sha string, logs map[string]string, names []string) error {
 	for _, l := range e {
 		if tpcNoSection.MatchString(l) && tlpAffirms(l, "holds no") {
 			ns := slices.Sorted(maps.Keys(logs))
 			if len(ns) == 0 || len(ns) > 2 {
 				return fmt.Errorf("E's log holds no tools/harness-gate section and %d gatetest- logs are committed", len(ns))
 			}
-			return tlaGatetest(logs[ns[len(ns)-1]], sha)
+			newest := logs[ns[len(ns)-1]]
+			if err := tlaGatetest(newest, sha); err != nil {
+				return err
+			}
+			return tpcAfter(newest, sha, names)
 		}
 	}
 	for i, l := range e {
@@ -157,23 +174,85 @@ func tpcP52(e []string, sha string, logs map[string]string) error {
 	return fmt.Errorf("no root ok line of tools/harness-gate is quoted under E's green run")
 }
 
-// tpcCoveredOnce: no test is in the cover tables of two candidates whose
-// entries affirm their src/harness gate covered (P-125).
+// tpcAfter: each win- or wsl- record of E among names is stamped later
+// than the gatetest- log's ended: line.
+func tpcAfter(log, sha string, names []string) error {
+	var ended time.Time
+	for _, l := range tlpLines(log) {
+		if v, ok := strings.CutPrefix(l, "ended: "); ok {
+			t, err := time.Parse(time.RFC3339, strings.TrimSpace(v))
+			if err != nil {
+				return fmt.Errorf("the gatetest- log's ended: line %q: %v", l, err)
+			}
+			ended = t
+		}
+	}
+	if ended.IsZero() {
+		return fmt.Errorf("the gatetest- log has no ended: line")
+	}
+	for _, n := range names {
+		m := tpcStamp.FindStringSubmatch(n)
+		if m == nil || !strings.Contains(n, "-"+sha[:7]+"-") {
+			continue
+		}
+		t, err := time.Parse("20060102T1504Z", m[1])
+		if err != nil || !t.After(ended.Truncate(time.Minute)) {
+			return fmt.Errorf("lane record %s is not stamped after the gatetest- log ended %s (%v)", n, ended.Format(time.RFC3339), err)
+		}
+	}
+	return nil
+}
+
+// tpcCovers is the candidate's cover table: the rows of the "| # | Test |
+// Package |" table under its "- **Cover (P-125 ..." heading that reads
+// **`covered (P-125)`**, as "<package> <test>". An entry that affirms
+// covered (P-125) with no such heading and table is an error.
+func tpcCovers(e []string) ([]string, error) {
+	for i, l := range e {
+		t := strings.TrimSpace(l)
+		if !strings.HasPrefix(t, "- **Cover (P-125") || !strings.Contains(t, "**`covered (P-125)`**") {
+			continue
+		}
+		var rows []string
+		in := false
+		for _, n := range e[i+1:] {
+			if tpcIndent(n) <= tpcIndent(l) {
+				break
+			}
+			if tpcHead.MatchString(n) {
+				in = len(rows) == 0
+				continue
+			}
+			if m := tpcRow.FindStringSubmatch(n); in && m != nil {
+				rows = append(rows, m[2]+" "+m[1])
+			} else if in && len(rows) > 0 {
+				break
+			}
+		}
+		if len(rows) == 0 {
+			return nil, fmt.Errorf("the cover heading %q has no | # | Test | Package | table under it", tlpTail(l))
+		}
+		return rows, nil
+	}
+	for _, l := range e {
+		if tlpAffirms(l, "covered (P-125)") {
+			return nil, fmt.Errorf("the entry affirms covered (P-125) with no cover heading: %q", tlpTail(l))
+		}
+	}
+	return nil, nil
+}
+
+// tpcCoveredOnce: no test of a package is in the cover tables of two
+// candidates.
 func tpcCoveredOnce(block string) error {
 	seen := map[string]string{}
 	for _, c := range tlaCandidates(block) {
-		e := tlaEntry(block, c.hash)
-		if !slices.ContainsFunc(e, func(l string) bool { return strings.Contains(l, "src/harness") && tlpAffirms(l, "covered (P-125)") }) {
-			continue
+		rows, err := tpcCovers(tlaEntry(block, c.hash))
+		if err != nil {
+			return fmt.Errorf("%s: %w", c.label, err)
 		}
-		own := map[string]bool{}
-		for _, l := range e {
-			if m := tpcRow.FindStringSubmatch(l); m != nil {
-				own[m[1]] = true
-			}
-		}
-		for t := range own {
-			if o, ok := seen[t]; ok {
+		for _, t := range rows {
+			if o, ok := seen[t]; ok && o != c.label {
 				return fmt.Errorf("%s is listed as covered on %s and %s", t, o, c.label)
 			}
 			seen[t] = c.label
@@ -182,10 +261,65 @@ func tpcCoveredOnce(block string) error {
 	return nil
 }
 
+// tpc5a is P-133 (5a)'s green candidate on E's entry e: E is not notGreen
+// (R, which (5a) says is not green), carries no "cover read under P-133"
+// line and has no p125- log; and where its green run quotes a Forge kill
+// message, the lines under that run's name hold it with its line number, the
+// counted-part attestation of (1c) and "killed part: no failure (P-133
+// (5a))", while no information only line carries any of them.
+func tpc5a(e []string, sha, notGreen string, names []string) error {
+	if strings.HasPrefix(sha, notGreen) {
+		return fmt.Errorf("E is %s, which P-133 (5a) says is not green", notGreen)
+	}
+	for _, n := range names {
+		if strings.HasPrefix(n, "p125-"+sha[:7]+"-") {
+			return fmt.Errorf("a cover log %s of E is committed", n)
+		}
+	}
+	run := -1
+	for i, l := range e {
+		if strings.Trim(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(l), "- ")), "`") == "cover read under P-133" {
+			return fmt.Errorf("E's entry carries cover read under P-133")
+		}
+		if tlaTest.MatchString(l) {
+			run = i
+		}
+	}
+	if !slices.ContainsFunc(e, func(l string) bool { return strings.Contains(l, "==== Forge: this command was killed") }) {
+		return nil
+	}
+	if run < 0 {
+		return fmt.Errorf("E's entry quotes a kill message and names no green run")
+	}
+	var under []string
+	for _, n := range e[run+1:] {
+		if tpcIndent(n) <= tpcIndent(e[run]) {
+			break
+		}
+		under = append(under, n)
+	}
+	kill := regexp.MustCompile("[Ll]ine \\d+[^`]*`==== Forge: this command was killed")
+	for _, want := range []func(string) bool{
+		kill.MatchString,
+		func(l string) bool {
+			return strings.Contains(l, "counted part: no panic, build or setup failure, or kill message (P-133 (1))")
+		},
+		func(l string) bool { return strings.TrimSpace(l) == "- killed part: no failure (P-133 (5a))" },
+	} {
+		if !slices.ContainsFunc(under, want) {
+			return fmt.Errorf("E's green run quotes a kill message without (5a)'s kill line, (1c) attestation and killed-part line under its name")
+		}
+	}
+	if n := slices.IndexFunc(e, func(l string) bool { return strings.Contains(l, "==== Forge: this command was killed") }); n < run || n > run+len(under) {
+		return fmt.Errorf("a kill message stands outside the green run's lines: %q", tlpTail(e[n]))
+	}
+	return nil
+}
+
 // mbDiff: the description names <mb> = git merge-base E origin/main in full, and
 // from <mb> to E nothing under tools/harness-gate changes but cov, which adds
-// no line and deletes only lines holding one of the keys.
-func (c *tpcState) mbDiff(cov, k1, k2 string) error {
+// no line and deletes at most its soffice and key entry lines, each once.
+func (c *tpcState) mbDiff(cov, soffice, key string) error {
 	mb, err := tlpGit("merge-base", c.s.e, "origin/main")
 	if err != nil {
 		return err
@@ -193,26 +327,8 @@ func (c *tpcState) mbDiff(cov, k1, k2 string) error {
 	if mb = strings.TrimSpace(mb); !strings.Contains(c.s.body, "`"+mb+"`") {
 		return fmt.Errorf("the description does not name <mb> %s", mb)
 	}
-	ns, err := tlpGit("diff", "--name-only", mb, c.s.e, "--", "tools/harness-gate")
-	if err != nil {
-		return err
-	}
-	for _, n := range tlpLines(ns) {
-		if n != cov {
-			return fmt.Errorf("from <mb> to E, %s changes", n)
-		}
-	}
-	adds, dels, err := tlpU0(mb, c.s.e, cov)
-	if err != nil {
-		return err
-	}
-	for _, d := range dels {
-		if !strings.Contains(d, k1) && !strings.Contains(d, k2) {
-			return fmt.Errorf("from <mb> to E, %s loses %q", cov, d)
-		}
-	}
-	if len(adds) > 0 {
-		return fmt.Errorf("from <mb> to E, %s adds %q", cov, adds)
+	if _, err := tlpGateRange(mb, c.s.e, cov, soffice, key); err != nil {
+		return fmt.Errorf("<mb>..E: %w", err)
 	}
 	return nil
 }
@@ -225,7 +341,8 @@ func tpcSteps(ctx *godog.ScenarioContext, s *tlpState) {
 	ctx.Step(`^E's src/harness test gate is green under P-129 \(A2b\): no cover read under P-133 line, covered \(P-125\) claim, quoted --- FAIL: line, Forge kill message or p125- log of E, and one raw test log named as the run with "green under P-125 \(1\) \(P-129 \(A2\)\)" under it, beside at most one information only line naming the first run of a retry$`, c.green)
 	ctx.Step(`^P-52 holds by the root ok line quoted under the green run, or, where the entry says Forge's log holds no tools/harness-gate section, by the newest of at most two committed gatetest- logs of E passing P-124 \(3\)$`, c.p52)
 	ctx.Step(`^no test is in the cover tables of two candidates the block lists as covered \(P-125\)$`, c.coveredOnce)
-	ctx.Step(`^the description names <mb>, E's merge base with origin/main, and from <mb> to E only "([^"]*)" changes under tools/harness-gate, adding no line and deleting only lines holding "([^"]*)" or "([^"]*)"$`, c.mbDiff)
+	ctx.Step(`^the description names <mb>, E's merge base with origin/main, and from <mb> to E only "([^"]*)" changes under tools/harness-gate, adding no line and deleting at most its "([^"]*)" line and its "([^"]*)" entry line, each once$`, c.mbDiff)
+	ctx.Step(`^E is green as P-133 \(5a\) defines it: not "([0-9a-f]+)", no cover read under P-133 line or p125- log, and any kill message its green run quotes stands under that run's name with its line, the \(1c\) attestation and "killed part: no failure \(P-133 \(5a\)\)"$`, c.green5a)
 }
 
 func TestTpcGreenReadsR3sEntry(t *testing.T) {
@@ -243,6 +360,9 @@ func TestTpcGreenReadsR3sEntry(t *testing.T) {
 		"an info line of another n":     append(append(slices.Clone(e[:3]), "        - information only: test-34-1.log (P-129 (A2b))"), e[4:]...),
 		"an info line with a sub-line":  slices.Insert(slices.Clone(e), 4, "          - green under P-125 (1) (P-129 (A2))"),
 		"no attestation":                append(slices.Clone(e[:5]), e[6]),
+		"the run named in two bullets":  append(slices.Clone(e), "        - `test-retry-35-639333129522149397.log`"),
+		"a quoted FAIL package line":    append(slices.Clone(e), "          - `FAIL\tgithub.com/smartpcr/agent-plugin/src/harness/internal/x 1.0s`"),
+		"a quoted panic":                append(slices.Clone(e), "          - `panic: boom`"),
 	} {
 		if err := tpcGreen(bad, tlaR3, nil); err == nil {
 			t.Errorf("an entry with %s passed", name)
@@ -259,35 +379,110 @@ func TestTpcGreenReadsR3sEntry(t *testing.T) {
 
 func TestTpcP52NeedsTheRootLineUnderTheRunOrAGatetestLog(t *testing.T) {
 	e := tlaR3Entry()
-	if err := tpcP52(e, tlaR3, nil); err != nil {
+	if err := tpcP52(e, tlaR3, nil, nil); err != nil {
 		t.Fatalf("R3's real entry: %v", err)
 	}
-	if err := tpcP52(append(slices.Clone(e[:6]), "        "+e[6][10:]), tlaR3, nil); err == nil {
+	if err := tpcP52(append(slices.Clone(e[:6]), "        "+e[6][10:]), tlaR3, nil, nil); err == nil {
 		t.Error("a root line beside the run, not under it, passed")
 	}
 	none := append(slices.Clone(e[:6]), "          - Forge's log holds no `tools/harness-gate` section.")
-	gt := "command: GOWORK=off go -C tools/harness-gate test -count=1 ./...\ncommit: " + tlaR3 + "\ntree: clean\nstarted: a\nok  \tgithub.com/smartpcr/agent-plugin/tools/harness-gate\t1s\nended: b\nexit: 0\n"
-	if err := tpcP52(none, tlaR3, map[string]string{"gatetest-26ce997-1.txt": "exit: 1\n", "gatetest-26ce997-2.txt": gt}); err != nil {
+	gt := "command: GOWORK=off go -C tools/harness-gate test -count=1 ./...\ncommit: " + tlaR3 + "\ntree: clean\nstarted: 2026-12-19T18:00:07Z\nok  \tgithub.com/smartpcr/agent-plugin/tools/harness-gate\t1s\nended: 2026-12-19T18:07:27Z\nexit: 0\n"
+	if err := tpcP52(none, tlaR3, map[string]string{"gatetest-26ce997-1.txt": "exit: 1\n", "gatetest-26ce997-2.txt": gt}, nil); err != nil {
 		t.Errorf("a passing newest gatetest- log: %v", err)
 	}
-	if err := tpcP52(none, tlaR3, map[string]string{"gatetest-26ce997-1.txt": gt, "gatetest-26ce997-2.txt": "exit: 1\n"}); err == nil {
+	if err := tpcP52(none, tlaR3, map[string]string{"gatetest-26ce997-1.txt": gt, "gatetest-26ce997-2.txt": "exit: 1\n"}, nil); err == nil {
 		t.Error("a failing newest gatetest- log passed")
 	}
 	three := map[string]string{"gatetest-26ce997-1.txt": gt, "gatetest-26ce997-2.txt": gt, "gatetest-26ce997-3.txt": gt}
-	if err := tpcP52(none, tlaR3, three); err == nil {
+	if err := tpcP52(none, tlaR3, three, nil); err == nil {
 		t.Error("three gatetest- logs passed")
+	}
+	one := map[string]string{"gatetest-26ce997-1.txt": gt}
+	if err := tpcP52(none, tlaR3, one, []string{"win-26ce997-20261219T1811Z.txt", "wsl-7a96e67-20261219T1700Z.txt"}); err != nil {
+		t.Errorf("a lane record after the gatetest- log: %v", err)
+	}
+	if err := tpcP52(none, tlaR3, one, []string{"win-26ce997-20261219T1807Z.txt"}); err == nil {
+		t.Error("a lane record stamped before the gatetest- log ended passed")
 	}
 }
 
-func TestTpcCoveredOnceRejectsATestOnTwoCandidates(t *testing.T) {
+func TestTpcCoveredOnceReadsTheCoverTableUnderItsHeading(t *testing.T) {
 	r, r2 := strings.Repeat("a", 40), strings.Repeat("b", 40)
-	entry := func(l, h string) string {
-		return "- **" + l + " `" + h + "`**, kind `repair (P-108 (5b))`\n  - `src/harness` test gate covered (P-125)\n  | 1 | `TestA` | x |\n"
+	entry := func(l, h, row string) string {
+		return "  - **" + l + " `" + h + "`**, kind `repair (P-108 (5b))`. It is **`covered (P-125)`**.\n" +
+			"    - **Cover (P-125 (2) as P-133 (1) to (3) read it), run from iteration 28**: **`covered (P-125)`**, `cover read under P-133`.\n" +
+			"      - (e) holds.\n" +
+			"        | # | Test | Package | Part failed in | Class | `-count` |\n        |---|---|---|---|---|---|\n" + row +
+			"      - Result: all pass.\n        | # | Test | `-count` |\n        |---|---|---|\n        | 1 | `TestB` | 6 |\n"
 	}
-	if err := tpcCoveredOnce(entry("R", r) + "- **R2 `" + r2 + "`**, kind `repair (P-108 (5b))`\n  | 1 | `TestA` | x |\n"); err != nil {
-		t.Fatalf("a test on one covered candidate: %v", err)
+	rowA := "        | 1 | `TestA` | `agent/driver` | killed part | (d3) | 6 |\n"
+	if err := tpcCoveredOnce(entry("R", r, rowA) + entry("R2", r2, "        | 1 | `TestA` | `ui/msg` | retry | (d2) | 3 |\n")); err != nil {
+		t.Fatalf("one test name in two packages: %v", err)
 	}
-	if err := tpcCoveredOnce(entry("R", r) + entry("R2", r2)); err == nil {
+	if rows, err := tpcCovers(tlpLines(entry("R", r, rowA))); err != nil || !slices.Equal(rows, []string{"agent/driver TestA"}) {
+		t.Fatalf("R's cover rows read as %q (%v)", rows, err)
+	}
+	if err := tpcCoveredOnce(entry("R", r, rowA) + entry("R2", r2, rowA)); err == nil {
 		t.Fatal("a test covered on two candidates passed")
+	}
+	for name, e := range map[string]string{
+		"a claim with no cover heading":  "  - **R `" + r + "`**: `src/harness` test gate **`covered (P-125)`**\n        | 1 | `TestA` | `agent/driver` |\n",
+		"a table with no Package column": strings.Replace(entry("R", r, "        | 1 | `TestA` | 6 |\n"), "| Package ", "", 1),
+		"a heading with no table":        "  - **R `" + r + "`**\n    - **Cover (P-125 (2))**: **`covered (P-125)`**\n      - no table\n",
+	} {
+		if _, err := tpcCovers(tlpLines(e)); err == nil {
+			t.Errorf("%s passed", name)
+		}
+	}
+	if rows, err := tpcCovers([]string{"- **G**: G is never `covered (P-125)` (P-129 (A1))"}); err != nil || rows != nil {
+		t.Errorf("a negated claim read as %q (%v)", rows, err)
+	}
+}
+
+func TestTpc5aChecksTheGreenCandidate(t *testing.T) {
+	e := tlaR3Entry()
+	if err := tpc5a(e, tlaR3, "7a96e675", nil); err != nil {
+		t.Fatalf("R3's real entry: %v", err)
+	}
+	if err := tpc5a(e, "7a96e67525d305c586f088d59a9113020236f0c0", "7a96e675", nil); err == nil {
+		t.Error("R 7a96e675 passed as green")
+	}
+	if err := tpc5a(e, tlaR3, "7a96e675", []string{"p125-26ce997-x.txt"}); err == nil {
+		t.Error("a green E with a p125- log passed")
+	}
+	kill := "          - Line 9: `==== Forge: this command was killed at its 40-minute limit`"
+	att := "          - counted part: no panic, build or setup failure, or kill message (P-133 (1))"
+	ok := append(slices.Clone(e[:6]), kill, att, "          - killed part: no failure (P-133 (5a))", e[6])
+	if err := tpc5a(ok, tlaR3, "7a96e675", nil); err != nil {
+		t.Errorf("a kill message with (5a)'s lines under the run: %v", err)
+	}
+	if err := tpc5a(append(slices.Clone(e[:6]), kill, att, e[6]), tlaR3, "7a96e675", nil); err == nil {
+		t.Error("a kill message without the killed-part line passed")
+	}
+	under := slices.Insert(slices.Clone(e), 4, "          - Line 9: `==== Forge: this command was killed at its 40-minute limit`")
+	if err := tpc5a(append(under, att, "          - killed part: no failure (P-133 (5a))"), tlaR3, "7a96e675", nil); err == nil {
+		t.Error("a kill message under the information only line passed")
+	}
+}
+
+func TestTlpDeletesOnceRejectsRepeatsAndOthers(t *testing.T) {
+	const so, key = "testkit/fakesoffice/cmd/soffice", "src/harness/internal/ui/transcript"
+	pin := "\t\"github.com/smartpcr/agent-plugin/src/harness/internal/ui/transcript\": 84,"
+	sof := "\t\"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/fakesoffice/cmd/soffice\": 44,"
+	if err := tlpDeletesOnce(nil, []string{pin, sof}, so, key); err != nil {
+		t.Fatalf("each line once: %v", err)
+	}
+	for name, d := range map[string][]string{
+		"the pin twice":             {pin, pin},
+		"the soffice twice":         {sof, sof},
+		"another line":              {"\t\"github.com/smartpcr/agent-plugin/src/harness/internal/ui/msg\": 80,"},
+		"a comment holding the key": {"// src/harness/internal/ui/transcript is pinned"},
+	} {
+		if tlpDeletesOnce(nil, d, so, key) == nil {
+			t.Errorf("%s passed", name)
+		}
+	}
+	if tlpDeletesOnce([]string{pin}, nil, so, key) == nil {
+		t.Error("an added line passed")
 	}
 }

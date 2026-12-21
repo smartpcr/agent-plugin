@@ -726,10 +726,51 @@ func (s *tlpState) rangeDeletes(cov, soffice, key string) error {
 		return err
 	}
 	hb = strings.TrimSpace(hb)
-	adds, dels, err := tlpU0(hb, s.head, cov)
+	n, err := tlpGateRange(hb, s.head, cov, soffice, key)
 	if err != nil {
-		return err
+		return fmt.Errorf("<hb>..H: %w", err)
 	}
+	fmt.Printf("    | %s..H deletes %d line(s) of %s\n", hb[:12], n, cov)
+	return nil
+}
+
+// tlpGateRange: from a to b nothing under tools/harness-gate changes but cov,
+// which adds no line and deletes at most its soffice line and its key entry
+// line, each once (tlpDeletesOnce), as git diff --numstat agrees.
+func tlpGateRange(a, b, cov, soffice, key string) (int, error) {
+	ns, err := tlpGit("diff", "--name-only", a, b, "--", "tools/harness-gate")
+	if err != nil {
+		return 0, err
+	}
+	for _, n := range tlpLines(ns) {
+		if n != cov {
+			return 0, fmt.Errorf("%s changes", n)
+		}
+	}
+	adds, dels, err := tlpU0(a, b, cov)
+	if err != nil {
+		return 0, err
+	}
+	if err := tlpDeletesOnce(adds, dels, soffice, key); err != nil {
+		return 0, fmt.Errorf("%s: %w", cov, err)
+	}
+	numstat, err := tlpGit("diff", "--numstat", a, b, "--", cov)
+	if err != nil {
+		return 0, err
+	}
+	want := ""
+	if len(dels) > 0 {
+		want = fmt.Sprintf("0\t%d\t%s", len(dels), cov)
+	}
+	if strings.TrimSpace(numstat) != want {
+		return 0, fmt.Errorf("git diff --numstat -- %s prints %q, want %q", cov, numstat, want)
+	}
+	return len(dels), nil
+}
+
+// tlpDeletesOnce: no added line, and each deleted line is the soffice entry
+// or the key's pin entry, each at most once.
+func tlpDeletesOnce(adds, dels []string, soffice, key string) error {
 	seen := map[string]int{}
 	for _, d := range dels {
 		switch {
@@ -738,24 +779,12 @@ func (s *tlpState) rangeDeletes(cov, soffice, key string) error {
 		case regexp.MustCompile(tlpPin).MatchString(d) && strings.Contains(d, key):
 			seen[key]++
 		default:
-			return fmt.Errorf("%s..H deletes %q from %s", hb[:12], d, cov)
+			return fmt.Errorf("deletes %q", d)
 		}
 	}
 	if len(adds) != 0 || seen[soffice] > 1 || seen[key] > 1 {
-		return fmt.Errorf("%s..H adds %q and deletes %v from %s", hb[:12], adds, seen, cov)
+		return fmt.Errorf("adds %q and deletes %v", adds, seen)
 	}
-	numstat, err := tlpGit("diff", "--numstat", hb, s.head, "--", cov)
-	if err != nil {
-		return err
-	}
-	want := ""
-	if len(dels) > 0 {
-		want = fmt.Sprintf("0\t%d\t%s", len(dels), cov)
-	}
-	if strings.TrimSpace(numstat) != want {
-		return fmt.Errorf("git diff --numstat %s H -- %s prints %q, want %q", hb[:12], cov, numstat, want)
-	}
-	fmt.Printf("    | %s..H deletes %d line(s) of %s\n", hb[:12], len(dels), cov)
 	return nil
 }
 
@@ -1023,7 +1052,7 @@ func InitializeScenario_live_sharing_translation_and_remaining_ui_translation_se
 	ctx.Step(`^R2 has one parent, is authored "([^"]*)", holds "([0-9a-f]+)" and changes only own-diff paths$`, s.r2Shaped)
 	ctx.Step(`^R2 deletes only the "([^"]*)" entry line of "([^"]*)", or its parent no longer holds it, the "([^"]*)" block says a merge of main brought the deletion, and R2 changes nothing under "([^"]*)"$`, s.r2Deletes)
 	ctx.Step(`^H's "([^"]*)" holds no bare or platform-qualified "([^"]*)" key$`, s.noPinAtH)
-	ctx.Step(`^from H's merge base with origin/main to H, "([^"]*)" adds no line and deletes at most its "([^"]*)" line and its "([^"]*)" entry line, each once, matching its numstat$`, s.rangeDeletes)
+	ctx.Step(`^from H's merge base with origin/main to H, "([^"]*)" adds no line and deletes at most its "([^"]*)" line and its "([^"]*)" entry line, each once, matching its numstat, and nothing else under tools/harness-gate changes$`, s.rangeDeletes)
 	ctx.Step(`^the "([^"]*)" block lists "([^"]*)" as attempt 1 of the superseded E "([0-9a-f]+)", and H's runs/ holds that record$`, s.recordListed)
 	ctx.Step(`^H's runs/ holds no "([^"]*)" record or "([^"]*)" log$`, s.noRecord)
 	tmrSteps(ctx, s)

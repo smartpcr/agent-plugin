@@ -42,7 +42,7 @@ Feature: Stage 10.2 repo evidence: review repairs and the ui/transcript pin
     Then R2 has one parent, is authored "forge-engineer@local", holds "7a96e675" and changes only own-diff paths
     And R2 deletes only the "src/harness/internal/ui/transcript" entry line of "tools/harness-gate/coverage.go", or its parent no longer holds it, the "Main repairs (P-100)" block says a merge of main brought the deletion, and R2 changes nothing under "tools/harness-gate"
     And H's "tools/harness-gate/coverage.go" holds no bare or platform-qualified "src/harness/internal/ui/transcript" key
-    And from H's merge base with origin/main to H, "tools/harness-gate/coverage.go" adds no line and deletes at most its "testkit/fakesoffice/cmd/soffice" line and its "src/harness/internal/ui/transcript" entry line, each once, matching its numstat
+    And from H's merge base with origin/main to H, "tools/harness-gate/coverage.go" adds no line and deletes at most its "testkit/fakesoffice/cmd/soffice" line and its "src/harness/internal/ui/transcript" entry line, each once, matching its numstat, and nothing else under tools/harness-gate changes
     And the "Stage 10.2 lanes (P-73)" block lists "win-7a96e67-20261219T1811Z.txt" as attempt 1 of the superseded E "7a96e675", and H's runs/ holds that record
     And H's runs/ holds no "wsl-7a96e67-" record or "lanerun-wsl-7a96e67-" log
 
@@ -64,11 +64,9 @@ Feature: Stage 10.2 repo evidence: review repairs and the ui/transcript pin
 
   # The git clauses of "Windows attempt 1 on 26ce9971 ends Stage 10.2's lanes, and changed-coverage
   # proves its packages (P-141)", read under P-150 (5) with H0 = H' = 7aaeaf1b. Its #764 comment clauses
-  # (the Crew fixes index, the run lines and P-152's 360m rule) are not part of this scenario: run 2
-  # ended with exit 1, outcome (g) (ui/transcript 84.1% < 85), a terminal plan gap, and P-150 (4)'s
-  # publication waits on a plan decision, since P-150 (2)'s and (3)'s outputs were not kept.
+  # are read by the scenario "The crew-fix evidence on #764 reads back by P-144 (3) ...".
   Scenario: The lanes-end fixes and the eight commits after H' are each admitted (P-141, P-150 (1), (1b))
-    When git log --first-parent --no-merges --author="forge-engineer@local" "122d037d"..H prints, oldest first, exactly the fixes the "Lanes-end fixes (P-141)" block lists, after one clean Forge merge of main, each with one parent, the author, M or A lines outside tools/harness-gate and runs/ that its entry quotes with its parent and author, and the newest passed by Forge
+    When git log --first-parent --no-merges --author="forge-engineer@local" "122d037d"..H prints, oldest first, exactly the fixes the "Lanes-end fixes (P-141)" block lists, after one clean Forge merge of main, each with one parent, the author, M or A lines on own-diff paths outside tools/harness-gate and runs/ that its entry quotes with its parent and author, and Forge's results on their full hashes reading "passed, passed, failed, failed, passed", the newest passed
     And git rev-list --first-parent "7aaeaf1b"..H prints exactly "11f508d2, ccf3f468, 2c2b6b95, 216e5022, e0fd84a1, 565623b7, 9bd6e168, 1a14008f"
     Then "2c2b6b95" and "11f508d2" are clean Forge merges of main
     And "1a14008f" is Forge's merge of "7aaeaf1b" and a commit on origin/main whose merge-tree exits 1 with tree "20f80b48104d4dc51a366c88286645bc9504d45e" and conflicts only in "src/harness/internal/ui/msg/msg.go", and differs from that tree only there
@@ -82,9 +80,10 @@ Feature: Stage 10.2 repo evidence: review repairs and the ui/transcript pin
     When E's entry in the "Main repairs (P-100)" block and H's committed p125- and gatetest- logs of E are read
     Then E is not "ff8ac423"
     And E's src/harness test gate is green under P-129 (A2b): no cover read under P-133 line, covered (P-125) claim, quoted --- FAIL: line, Forge kill message or p125- log of E, and one raw test log named as the run with "green under P-125 (1) (P-129 (A2))" under it, beside at most one information only line naming the first run of a retry
+    And E is green as P-133 (5a) defines it: not "7a96e675", no cover read under P-133 line or p125- log, and any kill message its green run quotes stands under that run's name with its line, the (1c) attestation and "killed part: no failure (P-133 (5a))"
     And P-52 holds by the root ok line quoted under the green run, or, where the entry says Forge's log holds no tools/harness-gate section, by the newest of at most two committed gatetest- logs of E passing P-124 (3)
     And no test is in the cover tables of two candidates the block lists as covered (P-125)
-    And the description names <mb>, E's merge base with origin/main, and from <mb> to E only "tools/harness-gate/coverage.go" changes under tools/harness-gate, adding no line and deleting only lines holding "testkit/fakesoffice/cmd/soffice" or "src/harness/internal/ui/transcript"
+    And the description names <mb>, E's merge base with origin/main, and from <mb> to E only "tools/harness-gate/coverage.go" changes under tools/harness-gate, adding no line and deleting at most its "testkit/fakesoffice/cmd/soffice" line and its "src/harness/internal/ui/transcript" entry line, each once
 
   Scenario: A mixed changed-coverage run gets one outcome by P-141 (3b) (v)'s precedence and (vi)'s count
     When the "Changed coverage (P-141)" block lists each run with its host, H, start, exit code, quoted changed-coverage: lines and outcome
