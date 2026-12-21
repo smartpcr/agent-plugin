@@ -355,6 +355,143 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   command in a fresh worktree of the squash commit. With `CSU_CREW_FIXES_OUT=<dir>`, the suite also
   writes the comment bodies to publish there; the steps never read those files. These scenarios need
   `gh` authentication and network access.
+- `live_sharing_translation_and_remaining_ui_translation_seam_web_provider_and_reasoning_view.feature`
+  with its `_test.go` and `_view_test.go` (Stage 10.2, X6) run `x/translate` in process. The model provider translates one
+  paragraph on a `testkit/temphome` SQLite home, and its scripted model reads the store at dispatch:
+  `translation/request` is already committed then, one ok `translation/outcome` follows it, and the
+  fold rebuilt after reopening answers without a second dispatch. Every shipped profile composes to
+  its committed `testdata/composed/<profile>.golden`, and none of them, nor any composed entry or
+  preset child, names `translate.web`; optional `x.` bundles may be stacked by no shipped profile.
+  `translate.web`, loaded as a component on a loopback fake Bing endpoint, sends exactly one POST
+  to `/translate?api-version=3.0&to=en` whose body is the one paragraph; reloaded with the permit off
+  over a fresh session, it refuses with `translate/unavailable` and sends nothing. `translate.view`
+  renders a `<script>` translation escaped and equal to `block-{en,zh}.golden`. The region scenario
+  composes the production `access`, `stream`, `ui.shell` and `ui.transcript` components on a
+  `cordis` root: `ui.transcript` declares `conversation.reasoning-body` with no contribution and its
+  page equals `internal/ui/transcript/testdata/transcript.golden`; `translate.view` is then composed,
+  contributes to the region, and the translation is chosen through its own POST route; when the POST
+  answers `translating`, the step follows the GET route until the block is `translated` (10 s bound).
+  The settled block's body is then the
+  view's switch inside `conversation.reasoning-body`, the redacted block is not drawn, the live tail
+  is unchanged, and the view's one-block page equals its `reasoning_region.golden`.
+- `..._reasoning_view_lane_proof.feature` with its `_lane_proof_test.go` (Stage 10.2) read the merged
+  #764: the squash on `origin/main`, its PR head H and description (`gh pr view`, which fetches H's
+  objects before the own diff is read, so a fresh full clone works), and E as both the
+  *Main repairs (P-100)* and *Stage 10.2 lanes (P-73)* blocks name it. The stage's own diff
+  (P-108 (5)) is the 52 paths `git diff --name-only 84694929 87ffcfb2` prints outside `runs/` plus new
+  files under `internal/x/translate/`; crew-only files the squash also carries (`launcher_test.go`,
+  `internal/tools/endpoint/endpoint_test.go`) are not (a path absent at the base counts as new only
+  when `git ls-tree` succeeds), and `coverage.go` counts only through its soffice line
+  and, for R2, its `ui/transcript` entry. P-129: the review table's items are read once each (a
+  repeated row fails), items 4 to 7 name an R or a (B5) closing entry with its reason, and the Rs are
+  ordered on E's first-parent chain. R2 and the superseded
+  R are named with their kinds; every `runs/` file any commit added under a superseded R's sha7 stays
+  byte for byte as added, is named (as a whole file name, within one `###` section) under a bullet
+  naming that R, and that R's own bullet (its first full hash) calls it superseded; G's
+  `p125-`/`gatetest-` logs predate the oldest R, and `TestParagraphsCloseAFenceOnlyAtItsLength`
+  passes in a temporary worktree of E and fails (exit 1, no build failure) in one of G holding E's
+  test file. P-136: R2, named with its kind in both blocks, holds `7a96e675` and deletes only the
+  `ui/transcript` entry of `tools/harness-gate/coverage.go` (or, when `git grep` exits 1 on its parent,
+  the repairs block says a merge of `main` already brought the deletion), which loses at most that and the soffice
+  line between H's merge base and H; `7a96e675`'s Windows attempt 1 is committed and no WSL run of
+  it is. `TestTlp*` unit tests hold the parsers' negative fixtures. The `_lane_proof_mixed_test.go`
+  steps (prefix `tmr`) read each run of the *Changed coverage (P-141)* block and derive its own outcome
+  again from its quoted `changed-coverage:` lines and exit code by P-141 (3b) (v)'s order ((iv), (ii),
+  (iii), (i)) and (vi)'s count per host and head. Every tab-indented diagnostic under `changed-coverage:
+  FAILED:` is read: one naming a package outside the five (such as `coverage.go`'s stale-pin
+  `reaches 85%; remove its CoverageDebt entry`) makes the run (iv), and two lines for one package fail.
+  The recorded outcome must match, no run follows a `(iii) 3 of 3`, only a (iii) run lists `go test`
+  outputs (one per failed binary outside the five), a (ii) run has a next run on its host on another
+  head whose first-parent chain holds the (ii) head and, after it, a listed lanes-end fix changing the
+  package's directory, and no lanes-end fix names a (iv) run's head. A second scenario derives (v)'s
+  three example outputs; `TestTmr*` hold the precedence, count and successor fixtures. The
+  `_lane_proof_p73_test.go` steps (prefix `tla`) prove P-73's S, M and E clauses (read under
+  P-141 (4)): S and S9 by their `--grep` subjects, M a clean Forge merge after S authored
+  `forge-merger@local` with M^2 on `origin/main` (or an agent merge whose changed files equal its
+  block's), M, B, (m) and S9 ancestors of E, E the newest unsuperseded candidate of the *Main
+  repairs (P-100)* block under P-108 (5c) (`26ce9971`, the candidates oldest first exactly G, R, R2,
+  R3, each kind a parsed base note or repair kind, hashes unique) with one parent, its gate entry
+  (Forge's build line, green-under-attestation or a covered claim with exactly one `p125-` log that
+  passes P-45 (2) (d)'s command form, and P-52's quoted root `ok` line or a `gatetest-` log passing
+  P-124 (3)), exactly one `lanebase-` add (G, the block's base note) with the P-108 line, and no
+  soffice pin at E; `TestTla*` hold its parser fixtures. The `_lane_proof_p125_test.go` steps (prefix
+  `tpc`) prove "E's gate evidence meets P-125" on E's green branch (P-129 (A2b)): no `cover read
+  under P-133` line, covered claim, quoted failure or `p125-` log of E, no kill message outside the
+  green run's own lines, one run log with
+  the attestation under it beside at most one `information only:` line of the retry's first run,
+  P-52's root line under the run, no test covered on two candidates and `<mb>`..E touching only
+  coverage.go's soffice and ui/transcript lines (each deleted at most once), and E green as P-133
+  (5a) defines it (not R `7a96e675`): `tpcGreen` admits a kill message only among the green run's
+  own lines, and `tpc5a` then needs its full quoted line and exactly one counted-part and one
+  killed-part line there; `TestTpcGreenAnd5aReadAKilledGreenRunTogether` runs both on one entry.
+  A line that both claims and denies `covered (P-125)`, a denial beside a cover table (`tpcCovers`
+  checks every line before returning the table's rows), or an entry claiming green and covered,
+  fails; `tlpAffirms` matches whole words and rejects a negated or contradicted claim. The `_lane_proof_p150_test.go`
+  steps (prefix `tpf`) prove P-150 (1) and (1b) in git: `122d037d`..fix 5 is one clean Forge merge
+  and the block's Fix list, each fix with one parent and author as its entry quotes them, its
+  quoted name-status equal to git's (M or A only, own-diff paths, nothing under tools/harness-gate or
+  runs/) and Forge's result on its full hash read as the feature lists (fixes 3 and 4 failed, the
+  newest passed, never over a red retry); the eight commits after `7aaeaf1b` are clean merges, `1a14008f`'s resolved
+  merge (`merge-tree <c>^1 <c>^2`, the plan's spelling, since the labels enter the conflict markers)
+  and the kept `msg.go`, and the five-commit suffix; `TestTpf*` hold its fixtures. The
+  `_lane_proof_p144_test.go` steps (prefix `tpr`) read P-150 (4)'s comments on #764 back by P-144 (3):
+  the one `Crew fixes index (P-150)` comment listing the summary's part or parts first and then the
+  outputs' parts in the summary's order (P-144 (2)), each listed comment on #764 under its unique heading,
+  each output rebuilt from its parts, its sha256sum and character (not byte) count equal to part 1's (a heading, part 1's header line, then exactly one fence pair
+  one backtick longer than the rebuilt text's longest backtick run and at least three, no content
+  line able to close it early, each comment at most 60,000 characters),
+  each `changed-coverage` output named `changed-coverage <squash8> <GOOS> <label>` from its own header,
+  each abandoned line carrying `stopped before a result (P-150 (3iii)); reason: <sentence>` to the sha256sum and count of its header,
+  the summary's command lines in index order, each run, binary and abandoned output used once and
+  every `changed-coverage` output used, the abandoned launch's `.ps1`, `.pid` and `.log` sections
+  (`GOWORK = 'off'`, the command redirected to its log, one positive pid, a non-empty log; its
+  creation time and on-disk log path are not recorded), and each `changed-coverage` run line's ordinal, full command on B (the
+  squash's one parent) with its limit, exit, read set, outcome and accepted packages derived from its
+  output by P-150 (3ii): only changedcov.go's complete and partial (1 <= k < n) figure forms and its
+  five not-judged reasons count, anything else is (g); a run with an empty read set fails; each
+  failed binary of an (n) run, read only from read-set package lines, needs its
+  passing `go test -count=1 ./internal/<p>` output listed before the next run; the last run must be
+  (p), and no run is needed when P-150 (3i) accepts all six. Run 2 (`--limit 360m`) is
+  (g) on ui/transcript's 84.1% < 85, so the scenario asserts that ui/transcript is accepted nowhere
+  and that the summary's one plan gap line equals the one rebuilt from run 2's output (command,
+  exit 1, B, read set at F(p), the package's line and its diagnostic under `FAILED:`) (P-93 (3)): P-150 (5)'s coverage clause fails there, as a
+  later stage's raise. Each cover line's figure is read from the six-package cover output and its
+  F(p) from the squash's `tools/harness-gate/coverage.go` (CoverageDebt pin, else CoverageFloor), so
+  P-150 (3i) and the P-150 (5) predicate are derived, not quoted. `TestTpr*` hold its fixtures. The
+  `_lane_proof_p150inv_test.go` steps (prefix `tpi`) rebuild P-150's inventory: the squash line
+  names the squash, H, H' and the host; the commit list is `git rev-list --first-parent` from the
+  records commit `122d037d` (also the newest first-parent non-merge commit adding a `runs/` file, so
+  the summary cannot move its boundary) to H with each entry's parents, tree, author, subject and
+  name-status from git, the lanes-end fixes in the block's order ending at H', and each crew fix's
+  one finding derived by P-135 (3c)'s pairing: #764's findings and replies made at or before
+  `mergedAt`, each finding's reply the earliest comment quoting its location and text (so the two
+  `:0` findings keep their own), the replies ordered by `created_at`, and the fix belonging to the
+  first reply made at or after its committer time, or `unpaired` when none is; the named finding is
+  on a file the fix changes or `:0` and made before it; the
+  merger-resolved merge's output equals its six checks rerun byte for byte; every output is on the
+  squash and host, the 18 package checks are the list, scenario-list and `test -json` commands of the
+  six packages with exit 0, the cover command names exactly them, and the selection, verdict and
+  per-test final-action lines are derived from those outputs and the squash's `Test*` functions; a
+  file built only with `-tags scenario` (no tagged run proves it, (e2)) is a plan gap, and a test the
+  JSON names with no final action reads `not run (not built)` ((e4)), never counted as passed.
+  `TestTpi*` hold its fixtures. The
+  `_lane_proof_queue_test.go` steps (prefix `tqr`) prove the queue rollout and P-141's records: the
+  eight `-3fd5586-` files at `8f52b424` equal HEAD's by blob hash, the six holds keep P-90 (C6)'s
+  stamps, pids and case under `3fd55869` and count toward neither limit, the two `1240Z` files are
+  Windows attempt 1 of `3fd55869` only, no later launch names `3fd5586-`, Stage 10.2's attempts per
+  lane stay at three at most, and every new outer log has a `build` hash descending from Stage 3.15's
+  squash on `origin/main`; each outer `lanerun-` log added after the rollout is the one launch the P-73
+  block lists for it, under its own E and ticket `<sha7>-<lane>`, with P-44 (3a)'s detached
+  `Win32_Process.Create` start, distinct runner and outer pids, a clean detached worktree, the
+  launcher's `origin/main` build, absolute `-File` and `--evidence` paths under that worktree, the
+  log and record each ending in the sha256 seal of their preceding bytes, a record `started:` within
+  five minutes of the launch stamp and after the queue release (standing in for the process creation
+  time, which no file records), and the log's exit; the refusals are
+  matched by file name, stamp and pid; a launch with two `--ticket` arguments has no ticket; for E `26ce9971`, the two `-26ce997-` records are the same blobs at
+  `122d037d` and HEAD, with the record's `commit:`, `--keep-going` and `sha256:` lines, no `wsl-26ce997-` path exists, no lane
+  file is added after `122d037d`, the Lanes end counts equal the files' and both hosts' newest
+  `changed-coverage` runs on `7aaeaf1b` pass all five packages. `TestTqr*` hold its fixtures.
+  The suite needs `gh` and network access.
 
 Each later stage adds its `<feature>.feature` and `<feature>_test.go` pair here. No other file declares a
 `TestMain`. The scenarios a suite exercises against real external programs are the indexed `DH-E-*`
