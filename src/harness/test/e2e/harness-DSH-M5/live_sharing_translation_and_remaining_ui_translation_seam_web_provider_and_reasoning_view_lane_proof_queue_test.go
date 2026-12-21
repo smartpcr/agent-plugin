@@ -3,6 +3,8 @@
 package e2e
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"path"
 	"regexp"
@@ -160,8 +162,11 @@ func tqrNamed(starts []tqrStart, name string) (tqrStart, error) {
 // an outer pid, a fresh clean worktree at E), the launcher built from
 // origin/main at the log's build, and the log's build, exit and sha256 lines;
 // the log's command and the record's --evidence path are absolute under that
-// worktree, the record starts within five minutes of the log's stamp and not
-// before the queue release the log reports, and the record's exit is the log's.
+// worktree, the log and the record each end with their sha256 seal, the record
+// starts within five minutes of the log's stamp and not before the queue
+// release the log reports, and the record's exit is the log's. No committed
+// file records the outer process's creation time or a --log path: the
+// record's started: line is the nearest recorded time and stands in for it.
 func tqrLaunchOK(starts []tqrStart, name, log, rec string) error {
 	m := tqrLaunch.FindStringSubmatch(name)
 	if m == nil || !strings.HasPrefix(name, "lanerun-") {
@@ -197,6 +202,9 @@ func tqrLaunchOK(starts []tqrStart, name, log, rec string) error {
 	if b == nil || x == nil || !strings.HasPrefix(ll[len(ll)-1], "sha256: ") {
 		return fmt.Errorf("%s lacks its build, exit or sha256 line", name)
 	}
+	if !tqrSealed(log) || !tqrSealed(rec) {
+		return fmt.Errorf("%s or its record does not end with the sha256 seal of the bytes before it", name)
+	}
 	if !strings.Contains(launcher, "`origin/main` `"+b[1]+"`") || !strings.Contains(launcher, "vcs.modified=false") {
 		return fmt.Errorf("%s's launcher is not built clean from origin/main %s", name, b[1][:8])
 	}
@@ -223,6 +231,14 @@ func tqrLaunchOK(starts []tqrStart, name, log, rec string) error {
 		}
 	}
 	return nil
+}
+
+// tqrSealed: text ends with one "sha256: <hex>" line over every byte before
+// it, as lanerun's laneLog.close and the gate record seal them.
+func tqrSealed(text string) bool {
+	i := strings.LastIndex(text, "\nsha256: ")
+	sum := sha256.Sum256([]byte(text[:i+1]))
+	return i >= 0 && text[i+1:] == "sha256: "+hex.EncodeToString(sum[:])+"\n"
 }
 
 // tqrUnder: within the "Lane records of" sections, where attempts are
@@ -731,7 +747,7 @@ func tqrSteps(ctx *godog.ScenarioContext, s *tlpState) {
 	ctx.Step(`^the "([^"]*)" block lists the "lockbusy-win-([0-9a-f]{7})-" refusals with P-90 \(C6\)'s stamps and holder pids, each held and each file the three-line refusal with no build line, as historical holds on "([0-9a-f]+)" excluded from both P-64 \(4\) counts$`, q.holds)
 	ctx.Step(`^the two "([^"]*)" files in runs/interrupted/ are one unsealed acquired Windows attempt of "([0-9a-f]{40})", its only one, which the "([^"]*)" block lists as its attempt 1 under that E alone$`, q.interrupted)
 	ctx.Step(`^no runs/ file H's own commits add after the rollout carries "([^"]*)" in its name or the line "commit: ([0-9a-f]{40})", and every launch the "([^"]*)" block lists runs under a ticket of its own E, none naming it$`, q.noOldLaunch)
-	ctx.Step(`^each outer lanerun- log H's own commits add after the rollout is the one launch the "([^"]*)" block lists for it, under its E and ticket "<sha7>-<lane>", with P-44 \(3a\)'s detached start, runner and outer pids, worktree, launcher build, absolute log paths, creation time and result$`, q.launches)
+	ctx.Step(`^each outer lanerun- log H's own commits add after the rollout is the one launch the "([^"]*)" block lists for it, under its E and ticket "<sha7>-<lane>", with P-44 \(3a\)'s detached start, runner and outer pids, worktree, launcher build, absolute -File and --evidence paths, sealed log and record, and result, its record's started: line standing in for the process creation time no file records$`, q.launches)
 	ctx.Step(`^no lane has a fourth attempt on a commit, and the first Windows attempt of "([0-9a-f]{40})" acquired the lock in under 1 s under ticket "([^"]*)", attempt 1 of 3 in the "([^"]*)" block$`, q.firstAcquired)
 	ctx.Step(`^H's runs/ holds no path whose last element starts "wsl-([0-9a-f]{7})-" or "lanerun-wsl-[0-9a-f]{7}-", and the "([^"]*)" block reads "([^"]*)"$`, q.noWSL)
 	ctx.Step(`^every outer lanerun- or lockturn- log H's own commits add after the rollout holds the lock line and a build hash on origin/main descending from Stage 3\.15's squash "([0-9a-f]+)", or is an interrupted attempt named "([^"]*)"$`, q.builds)
@@ -874,8 +890,22 @@ func TestTqrHeldNeedsTheWindowsRefusalNames(t *testing.T) {
 	}
 }
 
+// tqrSeal ends body with its sha256 seal.
+func tqrSeal(body string) string {
+	sum := sha256.Sum256([]byte(body))
+	return body + "sha256: " + hex.EncodeToString(sum[:]) + "\n"
+}
+
+// tqrLaunchCase seals a log and record body and quotes the log's seal where
+// the block holds {seal}.
+func tqrLaunchCase(block, logBody, recBody string) [3]string {
+	log := tqrSeal(logBody)
+	seal := strings.TrimSuffix(log[strings.LastIndex(log, "sha256: "):], "\n")
+	return [3]string{strings.Replace(block, "{seal}", seal, 1), log, tqrSeal(recBody)}
+}
+
 // tqrLaunchFixture is a launch shaped like H's 26ce997 entry, its outer log
-// and its record's header.
+// body and its record's header, before their seals.
 func tqrLaunchFixture() (block, log, rec string) {
 	const e, wt = "26ce9971145cd11bc8c3612201dcc8346a20c3e8", `E:\work\lanes\s102-26ce997-win`
 	build := strings.Repeat("c", 40)
@@ -884,13 +914,13 @@ func tqrLaunchFixture() (block, log, rec string) {
 		"  - Windows (`win.ps1` under `harness-gate lanerun --lock C:\\ProgramData\\dsh-lanes\\lanes.lock --ticket 26ce997-win --wait 0s --hold 240m`, P-90 (C7)): **attempt 1 of 3: complete, failed**: `win-26ce997-20261219T2208Z.txt`",
 		"    - Launcher (P-90 (C3)): built from a fresh worktree of `origin/main` `" + build + "` (`vcs.modified=false`).",
 		"    - Start (P-44 (3a)): runner `r.ps1`, started outside the agent session's job through `Win32_Process.Create` (runner pid 119568, affinity `0xFFFF`). Fresh worktree `" + wt + "` (`git worktree add --detach ... " + e + "`, status clean). Outer `lanerun` pid **95356**, declared.",
-		"    - Outer log `lanerun-win-26ce997-20261219T2208Z.txt` (complete): `lanerun: build " + build + "`, `lanerun: exit 1`, `sha256: 5d81`.",
+		"    - Outer log `lanerun-win-26ce997-20261219T2208Z.txt` (complete): `lanerun: build " + build + "`, `lanerun: exit 1`, `{seal}`.",
 		"  - WSL: not run (lanes end, P-141).",
 		"- **Lane records of `3fd55869`:**",
 		"  - Windows (`win.ps1` under `harness-gate lanerun --lock C:\\ProgramData\\dsh-lanes\\lanes.lock --wait 0s --hold 240m`): **no complete run**.",
 	}, "\n")
 	log = "lanerun: build " + build + "\n" + tqrLock + "\nlanerun: queue state released 47 2026-12-19T22:08:17.364Z lane lock free\nlanerun: acquired after 0.0 s\n" +
-		"lanerun: command \"pwsh.exe\" -NoProfile -File " + wt + `\tools\harness-gate\lanes\win.ps1` + "\nlanerun: exit 1\nsha256: 5d81\n"
+		"lanerun: command \"pwsh.exe\" -NoProfile -File " + wt + `\tools\harness-gate\lanes\win.ps1` + "\nlanerun: exit 1\n"
 	rec = "harness-gate evidence record\ncommit: " + e + "\ntree: clean\ncommand: harness-gate --root ../.. --keep-going --evidence " + wt +
 		`\docs\stories\harness-DSH-M1\evidence\runs\win-26ce997-20261219T2208Z.txt` + "\nstarted: 2026-12-19T22:08:36Z\nexit: 1\n"
 	return
@@ -899,35 +929,46 @@ func tqrLaunchFixture() (block, log, rec string) {
 func TestTqrLaunchBindsTheLogToItsOwnTicketAndStart(t *testing.T) {
 	const name = "lanerun-win-26ce997-20261219T2208Z.txt"
 	b, log, rec := tqrLaunchFixture()
-	if err := tqrLaunchOK(tqrStarts(b), name, log, rec); err != nil {
+	good := tqrLaunchCase(b, log, rec)
+	if err := tqrLaunchOK(tqrStarts(good[0]), name, good[1], good[2]); err != nil {
 		t.Fatal(err)
 	}
-	if err := tqrTickets(tqrStarts(b), "3fd5586"); err != nil {
+	if err := tqrTickets(tqrStarts(good[0]), "3fd5586"); err != nil {
 		t.Fatal(err)
 	}
 	r := strings.Replace
 	for what, c := range map[string][3]string{
-		"a missing ticket":            {r(b, "--ticket 26ce997-win ", "", 1), log, rec},
-		"a swapped ticket":            {r(b, "--ticket 26ce997-win", "--ticket 7a96e67-win", 1), log, rec},
-		"a stale ticket":              {r(b, "--ticket 26ce997-win", "--ticket 3fd5586-win", 1), log, rec},
-		"the WSL ticket":              {r(b, "--ticket 26ce997-win", "--ticket 26ce997-wsl", 1), log, rec},
-		"a session-owned start":       {r(b, "`Win32_Process.Create`", "`Start-Job`", 1), log, rec},
-		"no outer pid":                {r(b, "Outer `lanerun` pid **95356**", "Outer pid unknown", 1), log, rec},
-		"a worktree at another E":     {r(b, "add --detach ... 26ce9971", "add --detach ... 7a96e675", 1), log, rec},
-		"a log run in another tree":   {b, r(log, `s102-26ce997-win\tools`, `s102-26ce997-win2\tools`, 1), rec},
-		"a record outside the tree":   {b, log, r(rec, `s102-26ce997-win\docs`, `tmp\docs`, 1)},
-		"a launcher of another build": {r(b, "`origin/main` `ccc", "`origin/main` `ddd", 1), log, rec},
-		"an unquoted exit":            {r(b, "`lanerun: exit 1`", "`lanerun: exit 0`", 1), log, rec},
-		"a record exit 0":             {b, log, r(rec, "exit: 1", "exit: 0", 1)},
-		"a record an hour late":       {b, log, r(rec, "22:08:36Z", "23:08:36Z", 1)},
-		"a record before the release": {b, r(log, "22:08:17.364Z", "22:08:40.000Z", 1), rec},
-		"a second launch naming it":   {b + "\n" + r(strings.SplitN(b, "\n- **Lane records of `3fd", 2)[0], "R3", "R4", 1), log, rec},
+		"a log edited after its seal":    {good[0], r(good[1], "exit 1", "exit 0", 1), good[2]},
+		"a record edited after its seal": {good[0], good[1], r(good[2], "tree: clean", "tree: dirty", 1)},
+		"an unsealed log":                {good[0], good[1][:strings.LastIndex(good[1], "sha256: ")], good[2]},
+		"a missing ticket":               {r(b, "--ticket 26ce997-win ", "", 1), log, rec},
+		"a swapped ticket":               {r(b, "--ticket 26ce997-win", "--ticket 7a96e67-win", 1), log, rec},
+		"a stale ticket":                 {r(b, "--ticket 26ce997-win", "--ticket 3fd5586-win", 1), log, rec},
+		"the WSL ticket":                 {r(b, "--ticket 26ce997-win", "--ticket 26ce997-wsl", 1), log, rec},
+		"a session-owned start":          {r(b, "`Win32_Process.Create`", "`Start-Job`", 1), log, rec},
+		"no outer pid":                   {r(b, "Outer `lanerun` pid **95356**", "Outer pid unknown", 1), log, rec},
+		"a worktree at another E":        {r(b, "add --detach ... 26ce9971", "add --detach ... 7a96e675", 1), log, rec},
+		"a log run in another tree":      {b, r(log, `s102-26ce997-win\tools`, `s102-26ce997-win2\tools`, 1), rec},
+		"a record outside the tree":      {b, log, r(rec, `s102-26ce997-win\docs`, `tmp\docs`, 1)},
+		"a launcher of another build":    {r(b, "`origin/main` `ccc", "`origin/main` `ddd", 1), log, rec},
+		"an unquoted exit":               {r(b, "`lanerun: exit 1`", "`lanerun: exit 0`", 1), log, rec},
+		"a record exit 0":                {b, log, r(rec, "exit: 1", "exit: 0", 1)},
+		"a record an hour late":          {b, log, r(rec, "22:08:36Z", "23:08:36Z", 1)},
+		"a record before the release":    {b, r(log, "22:08:17.364Z", "22:08:40.000Z", 1), rec},
+		"a second launch naming it":      {b + "\n" + r(strings.SplitN(b, "\n- **Lane records of `3fd", 2)[0], "R3", "R4", 1), log, rec},
 	} {
+		if c[0] == good[0] || c[1] == good[1] || c[2] == good[2] {
+			if tqrLaunchOK(tqrStarts(c[0]), name, c[1], c[2]) == nil {
+				t.Errorf("%s was accepted", what)
+			}
+			continue
+		}
+		c = tqrLaunchCase(c[0], c[1], c[2])
 		if tqrLaunchOK(tqrStarts(c[0]), name, c[1], c[2]) == nil {
 			t.Errorf("%s was accepted", what)
 		}
 	}
-	if tqrTickets(tqrStarts(r(b, "--ticket 26ce997-win", "--ticket 3fd5586-win", 1)), "3fd5586") == nil {
+	if tqrTickets(tqrStarts(r(good[0], "--ticket 26ce997-win", "--ticket 3fd5586-win", 1)), "3fd5586") == nil {
 		t.Error("a launch under the old ticket passed tqrTickets")
 	}
 }
