@@ -956,10 +956,13 @@ func (s *atdSuite) carried(kind, y, x, b string) (*atdCarry, error) {
 	if err != nil {
 		return nil, err
 	}
-	exempt := false
+	exempt, why := false, ""
 	if kind == "M" && slices.ContainsFunc(names, func(p string) bool { return atdUnder(p, atdAlpha, atdBeta) }) {
-		if exempt, err = s.reader(y, b); err != nil {
+		if exempt, why, err = s.reader(y, b); err != nil {
 			return nil, err
+		}
+		if !exempt {
+			c.fails = append(c.fails, "(iv) "+why)
 		}
 	} else if kind == "M" {
 		fmt.Printf("    | (iv) not needed: no carried path under (alpha) or (beta)\n")
@@ -973,33 +976,54 @@ func (s *atdSuite) carried(kind, y, x, b string) (*atdCarry, error) {
 			continue
 		}
 		by, _ := s.git("log", "--first-parent", "--format=%h %s", "-1", y+".."+x, "--", p)
-		c.fails = append(c.fails, fmt.Sprintf("(iii) %s is a proof path for %s, brought by %s", p, kind, strings.TrimSpace(by)))
+		note := ""
+		if kind == "M" && atdUnder(p, atdAlpha, atdBeta) {
+			note = " (no (iv) exemption: see the (iv) failure)"
+		}
+		c.fails = append(c.fails, fmt.Sprintf("(iii) %s is a proof path for %s, brought by %s%s", p, kind, strings.TrimSpace(by), note))
 	}
 	fmt.Printf("    | (iii) %d paths after %s, %d failed checks in all\n", len(names), y[:8], len(c.fails))
 	return c, nil
 }
 
-// reader is P-156 (1) (iv) for y against the baseline b.
-func (s *atdSuite) reader(y, b string) (bool, error) {
+// reader is P-156 (1) (iv) for y against the baseline b. When (iv) fails it
+// also returns why, so the report names (iv) rather than only the (iii)
+// paths it leaves unexempted. P-156 (1) (iv) lets a block quote an audit when
+// the scan lists differ; this suite does not check such an audit, so a
+// difference fails (iv) here and the reason says so.
+func (s *atdSuite) reader(y, b string) (bool, string, error) {
 	fmt.Printf("    $ git grep -l -E '<P-156 (iv) scan>' %s, less the e2e/manual/replay/scenario files (and the same on B = %s)\n", y[:8], b[:8])
 	py, err := s.scan(y)
 	if err != nil {
-		return false, err
+		return false, "", err
 	}
 	pb, err := s.scan(b)
 	if err != nil {
-		return false, err
+		return false, "", err
 	}
 	fmt.Printf("    | (iv) %d paths on %s, %d on B\n", len(py), y[:8], len(pb))
 	if !slices.Equal(py, pb) {
-		return false, nil
+		only := func(a, o []string) []string {
+			return slices.DeleteFunc(slices.Clone(a), func(p string) bool { return slices.Contains(o, p) })
+		}
+		why := fmt.Sprintf("the reader scan on %s differs from B = %s (only on %s: %q; only on B: %q). "+
+			"P-156 (1) (iv) then needs the audit quoted in the block, which this suite does not check, "+
+			"so (iv) fails here and the carried (alpha)/(beta) paths stay proof paths; "+
+			"check the block's audit by hand, or move M to the newest commit",
+			y[:8], b[:8], y[:8], only(py, pb), only(pb, py))
+		fmt.Printf("    | (iv) failed: %s\n", why)
+		return false, why, nil
 	}
 	out, err := s.git(append([]string{"diff", "--name-only", b, y, "--"}, py...)...)
 	if err != nil {
-		return false, err
+		return false, "", err
 	}
-	fmt.Printf("    | (iv) git diff --quiet %s %s -- <%d paths>: %v\n", b[:8], y[:8], len(py), strings.TrimSpace(out) == "")
-	return strings.TrimSpace(out) == "", nil
+	changed := pcrLines(out)
+	fmt.Printf("    | (iv) git diff --quiet %s %s -- <%d paths>: %v\n", b[:8], y[:8], len(py), len(changed) == 0)
+	if len(changed) > 0 {
+		return false, fmt.Sprintf("the reader scan lists the same %d paths on %s and B = %s, but %q differ between them", len(py), y[:8], b[:8], changed), nil
+	}
+	return true, "", nil
 }
 
 func (c *atdCarry) check(kind, y string) error {
