@@ -504,7 +504,10 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   then WSL; on each host a compile-only warm-up runs, then the release test's ten runs alone (no
   other command of the proof loads the host beside that load-sensitive test), then the three
   five-package runs side by side on the same checkout, so the suite fits `go test`'s default ten-minute
-  deadline. Each run's whole output is kept under `%TEMP%\atd-runs\<C sha8>-<time>\` and named in the
+  deadline. The proof's commands are bounded by that deadline less a minute for cleanups and two
+  minutes kept for the later scenarios, so a slow proof never starves their git and `go list` checks;
+  a run cut off by that budget fails the scenario as a cut-off on a loaded host (after any failure of
+  a named test is reported), never as a P-151 (1) outcome. Each run's whole output is kept under `%TEMP%\atd-runs\<C sha8>-<time>\` and named in the
   trace. A `--- FAIL` of the release test or of another test P-146 (2f) names, in any run, fails the
   scenario at once, quoting that failure's own lines (its message, its `attach outcome:` line and the
   stderr after it); only

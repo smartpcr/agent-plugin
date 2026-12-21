@@ -1286,14 +1286,17 @@ func (st *atdRepeat) checkout(host string) (*pcrHost, error) {
 // five-package runs side by side, so the whole proof fits go test's default
 // ten-minute deadline. One host's commands never overlap the other host's
 // (P-156 (2)). The runs come back in label order.
+// A run cut off by the proof's budget comes back with an *atdCutOff error
+// beside the runs, which the caller reads after any failure of a named test.
 func (st *atdRepeat) hostRuns(host string, labels ...string) ([]atdRun, error) {
 	h, err := st.checkout(host)
 	if err != nil {
 		return nil, err
 	}
 	defer h.remove()
-	ctx, cancel := pcrCtx()
+	ctx, cancel := atdProofCtx()
 	defer cancel()
+	start := time.Now()
 	five := []string{"-C", "src/harness", "test", "-count=1"}
 	for _, p := range atdFive {
 		five = append(five, "./"+p+"/")
@@ -1340,7 +1343,41 @@ func (st *atdRepeat) hostRuns(host string, labels ...string) ([]atdRun, error) {
 			fmt.Printf("    | [%s] %s: %s, %s; its own lines:\n%s\n", host, r.label, l, atdOutcome(own), atdIndent(own))
 		}
 	}
+	if ctx.Err() != nil {
+		cut := &atdCutOff{host: host, took: time.Since(start), warm: warm.took}
+		for _, r := range runs {
+			cut.runs = append(cut.runs, fmt.Sprintf("%s exit %d after %.1fs", r.label, r.exit, r.took.Seconds()))
+		}
+		return runs, cut
+	}
 	return runs, nil
+}
+
+// atdLaterReserve is the time the live runs of the repeat proof leave on the
+// suite's deadline for the scenarios after them, so their git and go list
+// checks are never starved by a slow proof.
+const atdLaterReserve = 2 * time.Minute
+
+// atdProofCtx bounds the repeat proof's host commands by the suite's
+// deadline, less pcrCtx's minute for cleanups and atdLaterReserve.
+func atdProofCtx() (context.Context, context.CancelFunc) {
+	if left, ok := pcrLeft(); ok {
+		return context.WithTimeout(context.Background(), left-time.Minute-atdLaterReserve)
+	}
+	return context.WithCancel(context.Background())
+}
+
+// atdCutOff is a host's runs cut off by the proof's budget: an unfinished
+// run decides nothing, so it is neither a pass nor a P-151 (1) outcome.
+type atdCutOff struct {
+	host       string
+	took, warm time.Duration
+	runs       []string
+}
+
+func (c *atdCutOff) Error() string {
+	return fmt.Sprintf("%s: the repeat proof's budget (the suite's deadline less %v for cleanups and the later scenarios) ran out %v after the checkout (warm-up %.1fs; %s): a run was cut off and decides nothing; the host was too loaded to finish the proof in go test's default deadline, so run the suite again on a quiet host",
+		c.host, time.Minute+atdLaterReserve, c.took.Round(time.Second), c.warm.Seconds(), strings.Join(c.runs, ", "))
 }
 
 func atdIndent(ls []string) string {
@@ -1364,8 +1401,8 @@ func atdRerunLeft(host string, first []atdRun) error {
 		}
 	}
 	need += need / 2
-	if left, ok := pcrLeft(); ok && left-time.Minute < need {
-		return fmt.Errorf("%s: the one rerun of the three five-package runs needs about %v and the suite's deadline leaves %v; rerun the suite with a longer -timeout", host, need.Round(time.Second), (left - time.Minute).Round(time.Second))
+	if left, ok := pcrLeft(); ok && left-time.Minute-atdLaterReserve < need {
+		return fmt.Errorf("%s: the one rerun of the three five-package runs needs about %v and the proof's budget leaves %v; rerun the suite with a longer -timeout", host, need.Round(time.Second), (left - time.Minute - atdLaterReserve).Round(time.Second))
 	}
 	return nil
 }
@@ -1382,12 +1419,16 @@ func (st *atdRepeat) hostCommands() error {
 	st.runs, st.classErr = map[string][]atdRun{}, map[string]error{}
 	for _, h := range atdHosts {
 		runs, err := st.hostRuns(h, "release", "five-1", "five-2", "five-3")
-		if err != nil {
+		var cut *atdCutOff
+		if err != nil && !errors.As(err, &cut) {
 			return fmt.Errorf("%s: %v", h, err)
 		}
 		fatal, bad := atdHostVerdict(h, runs, st.fiveOK)
 		if fatal != nil {
 			return fatal
+		}
+		if cut != nil {
+			return cut
 		}
 		if bad != nil {
 			fmt.Printf("    | %v; one rerun of the three five-package runs in a fresh checkout (P-151 (1))\n", bad)
@@ -1395,11 +1436,14 @@ func (st *atdRepeat) hostCommands() error {
 				return fmt.Errorf("%v (first outcome: %v)", err, bad)
 			}
 			again, err := st.hostRuns(h, "five-r1", "five-r2", "five-r3")
-			if err != nil {
+			if err != nil && !errors.As(err, &cut) {
 				return fmt.Errorf("%s: %v", h, err)
 			}
 			if fatal, bad = atdHostVerdict(h, again, st.fiveOK); fatal != nil {
 				return fatal
+			}
+			if cut != nil {
+				return cut
 			}
 			runs = append(runs[:1], again...)
 		}
