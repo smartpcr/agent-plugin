@@ -409,15 +409,29 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   P-141 (4)): S and S9 by their `--grep` subjects, M a clean Forge merge after S authored
   `forge-merger@local` with M^2 on `origin/main` (or an agent merge whose changed files equal its
   block's), M, B, (m) and S9 ancestors of E, E the newest unsuperseded candidate of the *Main
-  repairs (P-100)* block under P-108 (5c) (`26ce9971`) with one parent, its gate entry (Forge's build
-  line, green-under-attestation or a covered claim with exactly one passing `p125-` log, and P-52's
-  quoted root `ok` line or a passing `gatetest-` log), exactly one `lanebase-` add (G, the block's base
-  note) with the P-108 line, and no soffice pin at E; `TestTla*` hold its parser fixtures. The
-  `_lane_proof_p150_test.go` steps (prefix `tpf`) prove P-150 (1) and (1b) in git: the lanes-end fixes
-  are the block's Fix list, the eight commits after `7aaeaf1b` are clean merges, `1a14008f`'s
-  resolved merge (`merge-tree <c>^1 <c>^2`, the plan's spelling, since the labels enter the
-  conflict markers) and the kept `msg.go`, and the five-commit suffix; `TestTpf*` hold its fixtures.
-  The queue-rollout, P-125, P-133 and the P-150 `#764` comment read-back follow in later iterations.
+  repairs (P-100)* block under P-108 (5c) (`26ce9971`, the candidates oldest first exactly G, R, R2,
+  R3, each kind a parsed base note or repair kind, hashes unique) with one parent, its gate entry
+  (Forge's build line, green-under-attestation or a covered claim with exactly one `p125-` log that
+  passes P-45 (2) (d)'s command form, and P-52's quoted root `ok` line or a `gatetest-` log passing
+  P-124 (3)), exactly one `lanebase-` add (G, the block's base note) with the P-108 line, and no
+  soffice pin at E; `TestTla*` hold its parser fixtures. The `_lane_proof_p125_test.go` steps (prefix
+  `tpc`) prove "E's gate evidence meets P-125" on E's green branch (P-129 (A2b)): no `cover read
+  under P-133` line, covered claim, quoted failure, kill message or `p125-` log of E, one run log with
+  the attestation under it beside at most one `information only:` line of the retry's first run,
+  P-52's root line under the run, no test covered on two candidates and `<mb>`..E touching only
+  coverage.go's soffice and ui/transcript lines. E's entry has no P-133 line and no kill message, so
+  "E's gate cover read under P-133 holds" has nothing to read on E. The `_lane_proof_p150_test.go`
+  steps (prefix `tpf`) prove P-150 (1) and (1b) in git: `122d037d`..fix 5 is one clean Forge merge
+  and the block's Fix list, each fix with one parent and author as its entry quotes them, its
+  quoted name-status equal to git's (M or A only, nothing under tools/harness-gate or runs/) and the
+  newest read as passed; the eight commits after `7aaeaf1b` are clean merges, `1a14008f`'s resolved
+  merge (`merge-tree <c>^1 <c>^2`, the plan's spelling, since the labels enter the conflict markers)
+  and the kept `msg.go`, and the five-commit suffix; `TestTpf*` hold its fixtures.
+  Outstanding (not yet scenarios): the queue rollout; P-141's two immutable `-26ce997-` records with
+  their lines, no later lane adds and the lanes-end counts; both hosts' five-package passes on
+  `7aaeaf1b` read from #764; and P-150 (4)'s `#764` comments with their read-back, which wait on a
+  plan decision (run 2 ended (g), ui/transcript 84.1% < 85, and P-150 (2)'s and (3)'s outputs were
+  not kept).
   These need `gh` and network access.
 
 Each later stage adds its `<feature>.feature` and `<feature>_test.go` pair here. No other file declares a

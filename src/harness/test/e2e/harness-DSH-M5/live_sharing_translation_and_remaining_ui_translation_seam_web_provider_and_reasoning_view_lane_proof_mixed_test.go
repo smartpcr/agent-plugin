@@ -345,18 +345,29 @@ func tmrSuccessors(runs []tmrRun, fixes []tmrFixEntry, chain func(string) ([]str
 	return nil
 }
 
-var tmrHexToken = regexp.MustCompile(`\b[0-9a-f]{7,40}\b`)
+var (
+	tmrEntryRef = regexp.MustCompile(`\bentr(?:y|ies) ([0-9][0-9A-Za-z (),]*?) of \*?Changed coverage \(P-141\)`)
+	tmrRunOn    = regexp.MustCompile("\\bruns? on `([0-9a-f]{7,40})`")
+	tmrNumber   = regexp.MustCompile(`\b[0-9]+\b`)
+)
 
-// tmrNamesRun: the fix text names run r by a whole hex token that is a prefix
-// of r's head, or as "entry <n>" of the block; a hash that merely holds r's
-// sha7 inside it does not.
+// tmrNamesRun: the fix text attributes itself to run r: it names r as an
+// entry of the *Changed coverage (P-141)* block ("entry 2 of *Changed
+// coverage (P-141)*", "entries 3 (Windows) and 4 (WSL) of ..."), or as the
+// run on a backticked head r's head starts with. A fix's own hash, its parent
+// or a gate run number ("Test gate run 1") is metadata, not attribution.
 func tmrNamesRun(text string, r tmrRun) bool {
-	for _, tok := range tmrHexToken.FindAllString(text, -1) {
-		if strings.HasPrefix(r.head, tok) {
+	for _, m := range tmrEntryRef.FindAllStringSubmatch(text, -1) {
+		if slices.Contains(tmrNumber.FindAllString(m[1], -1), strconv.Itoa(r.n)) {
 			return true
 		}
 	}
-	return regexp.MustCompile(`\bentry ` + strconv.Itoa(r.n) + `\b`).MatchString(text)
+	for _, m := range tmrRunOn.FindAllStringSubmatch(text, -1) {
+		if strings.HasPrefix(r.head, m[1]) {
+			return true
+		}
+	}
+	return false
 }
 
 func (m *tmrState) derive(exit int, doc *godog.DocString) error {
@@ -468,12 +479,19 @@ func TestTmrSuccessorsOfAFailedRun(t *testing.T) {
 	if err := tmrSuccessors(bad, fixes, chain, touches); err != nil {
 		t.Fatalf("a (iv) run with no fix: %v", err)
 	}
-	inside := []tmrFixEntry{{hash: fix, text: "merge `e" + iv[:7] + "f` and entry 12"}}
+	inside := []tmrFixEntry{{hash: fix, text: "merge `e" + iv[:7] + "f` and entry 12 of *Changed coverage (P-141)*"}}
 	if err := tmrSuccessors(bad, inside, chain, touches); err != nil {
 		t.Fatalf("a fix whose text holds the (iv) sha7 only inside another hash counted as naming it: %v", err)
 	}
-	if err := tmrSuccessors(bad, []tmrFixEntry{{hash: fix, text: "after entry 1's run"}}, chain, touches); err == nil {
-		t.Fatal("a fix naming the (iv) run as entry 1 passed")
+	meta := []tmrFixEntry{{hash: fix, text: "- **Fix 1** `" + fix + "` (one parent `" + iv + "`, author `forge-engineer@local`)\n    - Test gate run 1, `test-39-1.log`: entry 1 of the log\n"}}
+	if err := tmrSuccessors(bad, meta, chain, touches); err != nil {
+		t.Fatalf("a fix whose parent is the (iv) head and whose gate run is 1 counted as attributed to it: %v", err)
+	}
+	if err := tmrSuccessors(bad, []tmrFixEntry{{hash: fix, text: "for entry 1 of *Changed coverage (P-141)*"}}, chain, touches); err == nil {
+		t.Fatal("a fix naming the (iv) run as entry 1 of the block passed")
+	}
+	if err := tmrSuccessors(bad, []tmrFixEntry{{hash: fix, text: "after entries 3 (Windows) and 1 (WSL) of *Changed coverage (P-141)*"}}, chain, touches); err == nil {
+		t.Fatal("a fix naming the (iv) run in an entries list passed")
 	}
 }
 

@@ -9,6 +9,7 @@ package e2e
 
 import (
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -42,9 +43,79 @@ func (p *tpfState) fixes(author, records, title string) error {
 	if len(got) == 0 || !slices.Equal(got, listed) {
 		return fmt.Errorf("git log --author=%s %s..H prints %d commits %q; the %q block lists %q", author, records, len(got), got, title, listed)
 	}
+	out, err = tlpGit("rev-list", "--first-parent", records+".."+got[len(got)-1])
+	if err != nil {
+		return err
+	}
+	all := tlpLines(out)
+	slices.Reverse(all)
+	if len(all) != len(got)+1 || !slices.Equal(all[1:], got) {
+		return fmt.Errorf("%s..%s holds %d first-parent commits; want one merge and the %d fixes", records, got[len(got)-1][:12], len(all), len(got))
+	}
+	if err := tpfCleanMerge(all[0], p.s.main); err != nil {
+		return err
+	}
+	for i, c := range got {
+		ns, err := tlpGit("diff", "--name-status", c+"^", c)
+		if err != nil {
+			return err
+		}
+		ps := tlpParents(c)
+		if len(ps) != 1 {
+			return fmt.Errorf("fix %s has %d parents", c[:12], len(ps))
+		}
+		if err := tpfFix(tpfEntry(b, c), c, ps[0], tlpAuthor(c), author, tlpLines(ns), i == len(got)-1); err != nil {
+			return fmt.Errorf("fix %d: %w", i+1, err)
+		}
+	}
 	fmt.Printf("    | %d lanes-end fixes, the last %s\n", len(got), got[len(got)-1][:12])
 	return nil
 }
+
+// tpfFix: the fix's entry names its one parent and its author, which is
+// want; it quotes git's name-status of the fix exactly, every line M or A and
+// none under tools/harness-gate/ or runs/; and the newest fix's entry reads
+// Forge's result on it as passed.
+func tpfFix(e []string, c, parent, author, want string, ns []string, newest bool) error {
+	text := strings.ToLower(strings.Join(e, "\n"))
+	if !strings.Contains(text, "one parent `"+parent+"`") || author != want || !strings.Contains(text, "`"+want+"`") && !strings.Contains(text, "<"+want+">`") {
+		return fmt.Errorf("%s: parent %s, author %s; the entry names them %v, %v", c[:12], parent[:12], author, strings.Contains(text, parent), strings.Contains(text, want))
+	}
+	var quoted []string
+	for _, l := range e {
+		if t := strings.TrimSpace(l); tpfNameStatus.MatchString(t) {
+			quoted = append(quoted, t)
+		}
+	}
+	if !slices.Equal(quoted, ns) {
+		return fmt.Errorf("%s: the entry quotes name-status %q; git prints %q", c[:12], quoted, ns)
+	}
+	for _, l := range ns {
+		if p := l[strings.IndexByte(l, '\t')+1:]; !strings.HasPrefix(l, "M\t") && !strings.HasPrefix(l, "A\t") || strings.HasPrefix(p, "tools/harness-gate/") || strings.HasPrefix(p, tlpRuns+"/") {
+			return fmt.Errorf("%s changes %q", c[:12], l)
+		}
+	}
+	if newest && !slices.ContainsFunc(e, func(l string) bool {
+		return strings.Contains(l, "Forge's result on `"+c+"`") && strings.Contains(l, "`: **passed**")
+	}) {
+		return fmt.Errorf("the newest fix %s's entry does not read Forge's result on it as passed", c[:12])
+	}
+	return nil
+}
+
+// tpfEntry is fix c's entry from its own "- **Fix <n>** `c`" line, since an
+// earlier fix's sub-bullet may name c first.
+func tpfEntry(b, c string) []string {
+	ls := tlpLines(b)
+	for i, l := range ls {
+		if f := tmrFix.FindStringSubmatch(l); f != nil && f[1] == c {
+			return tlaEntry(strings.Join(ls[i:], "\n"), c)
+		}
+	}
+	return nil
+}
+
+var tpfNameStatus = regexp.MustCompile(`^[ACDMRT][0-9]*\t\S`)
 
 func (p *tpfState) chain(h0, list string) error {
 	out, err := tlpGit("rev-list", "--first-parent", h0+".."+p.s.head)
@@ -81,16 +152,23 @@ func (p *tpfState) cleanMerges(a, b string) error {
 		if err != nil {
 			return err
 		}
-		ps := tlpParents(c)
-		if len(ps) != 2 || tlpAuthor(c) != tlaMerger || !tlpAncestor(ps[1], p.s.main) {
-			return fmt.Errorf("%s: %d parents, author %q", c[:12], len(ps), tlpAuthor(c))
-		}
-		out, code, err := tlpGitExit("merge-tree", "--write-tree", ps[0], ps[1])
-		tree, _ := tlpRev(c + "^{tree}")
-		if err != nil || code != 0 || tlpLines(out)[0] != tree {
-			return fmt.Errorf("merge-tree of %s's parents exits %d and prints %q; its tree is %s (%v)", c[:12], code, tlpLines(out), tree, err)
+		if err := tpfCleanMerge(c, p.s.main); err != nil {
+			return err
 		}
 		p.done[c] = true
+	}
+	return nil
+}
+
+func tpfCleanMerge(c, main string) error {
+	ps := tlpParents(c)
+	if len(ps) != 2 || tlpAuthor(c) != tlaMerger || !tlpAncestor(ps[1], main) {
+		return fmt.Errorf("%s: %d parents, author %q", c[:12], len(ps), tlpAuthor(c))
+	}
+	out, code, err := tlpGitExit("merge-tree", "--write-tree", ps[0], ps[1])
+	tree, _ := tlpRev(c + "^{tree}")
+	if err != nil || code != 0 || tlpLines(out)[0] != tree {
+		return fmt.Errorf("merge-tree of %s's parents exits %d and prints %q; its tree is %s (%v)", c[:12], code, tlpLines(out), tree, err)
 	}
 	return nil
 }
@@ -210,7 +288,7 @@ func tpfSuffixShape(parents int, author, subj, wantAuthor, wantSubj, fleet strin
 
 func tpfSteps(ctx *godog.ScenarioContext, s *tlpState) {
 	p := &tpfState{s: s}
-	ctx.Step(`^git log --first-parent --no-merges --author="([^"]*)" "([0-9a-f]+)"\.\.H prints, oldest first, exactly the fixes the "([^"]*)" block lists$`, p.fixes)
+	ctx.Step(`^git log --first-parent --no-merges --author="([^"]*)" "([0-9a-f]+)"\.\.H prints, oldest first, exactly the fixes the "([^"]*)" block lists, after one clean Forge merge of main, each with one parent, the author, M or A lines outside tools/harness-gate and runs/ that its entry quotes with its parent and author, and the newest passed by Forge$`, p.fixes)
 	ctx.Step(`^git rev-list --first-parent "([0-9a-f]+)"\.\.H prints exactly "([^"]*)"$`, p.chain)
 	ctx.Step(`^"([0-9a-f]+)" and "([0-9a-f]+)" are clean Forge merges of main$`, p.cleanMerges)
 	ctx.Step(`^"([0-9a-f]+)" is Forge's merge of "([0-9a-f]+)" and a commit on origin/main whose merge-tree exits 1 with tree "([0-9a-f]+)" and conflicts only in "([^"]*)", and differs from that tree only there$`, p.resolved)
@@ -251,5 +329,43 @@ func TestTpfSuffixShapeRejectsEachDeparture(t *testing.T) {
 	}
 	if tpfSuffixShape(2, a, s, a, s, fleet, ok) == nil || tpfSuffixShape(1, "forge-engineer@local", s, a, s, fleet, ok) == nil || tpfSuffixShape(1, a, "fix: other", a, s, fleet, ok) == nil {
 		t.Error("a merge, another author or another subject passed")
+	}
+}
+
+func TestTpfFixRejectsEachDeparture(t *testing.T) {
+	c, par := strings.Repeat("c", 40), strings.Repeat("d", 40)
+	e := []string{
+		"- **Fix 5** `" + c + "` (kind `lanes-end fix (P-141)`):",
+		"  - One parent `" + par + "`; author `Forge <forge-engineer@local>`.",
+		"    M\tsrc/harness/internal/x/translate/web/web.go",
+		"  - Forge's result on `" + c + "`: **passed**.",
+	}
+	ns := []string{"M\tsrc/harness/internal/x/translate/web/web.go"}
+	const a = "forge-engineer@local"
+	if err := tpfFix(e, c, par, a, a, ns, true); err != nil {
+		t.Fatalf("a fix as its entry reads it: %v", err)
+	}
+	b := "- **Fix 4** `" + par + "`\n  - Not the newest fix: fix 5 `" + c + "` follows.\n" + strings.Join(e, "\n")
+	if got := tpfEntry(b, c); len(got) != len(e) || got[0] != e[0] {
+		t.Fatalf("fix 5's entry read as %q", got)
+	}
+	for name, bad := range map[string]func() error{
+		"another parent":   func() error { return tpfFix(e, c, c, a, a, ns, true) },
+		"another author":   func() error { return tpfFix(e, c, par, "x@local", a, ns, true) },
+		"an unquoted path": func() error { return tpfFix(e, c, par, a, a, append(ns, "A\tsrc/harness/x.go"), true) },
+
+		"a failed newest": func() error {
+			return tpfFix(append(e[:3:3], "  - Forge's result on `"+c+"`: **failed**."), c, par, a, a, ns, true)
+		},
+		"a harness-gate path": func() error {
+			return tpfFix(append(e[:2:2], "    M\ttools/harness-gate/coverage.go"), c, par, a, a, []string{"M\ttools/harness-gate/coverage.go"}, false)
+		},
+		"a delete quoted": func() error {
+			return tpfFix(append(e[:2:2], "    D\tsrc/a.go"), c, par, a, a, []string{"D\tsrc/a.go"}, false)
+		},
+	} {
+		if bad() == nil {
+			t.Errorf("a fix with %s passed", name)
+		}
 	}
 }
