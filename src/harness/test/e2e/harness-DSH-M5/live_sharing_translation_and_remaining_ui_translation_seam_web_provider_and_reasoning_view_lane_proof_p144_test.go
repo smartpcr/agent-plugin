@@ -1,0 +1,453 @@
+//go:build e2e
+
+package e2e
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os/exec"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/cucumber/godog"
+)
+
+// P-144 (3) and P-150 (4), (5): the crew-fix evidence on #764 is read back
+// from the comments the index names, never from the agent's own files.
+
+type tprComment struct {
+	ID       int64  `json:"id"`
+	Body     string `json:"body"`
+	IssueURL string `json:"issue_url"`
+}
+
+type tprOut struct {
+	cmd, exit, sha, want, text string
+	parts, of, count           int
+}
+
+type tprRun struct {
+	n                 int
+	outcome, accepted string
+	terminal          bool
+}
+
+const (
+	tprIndexHead = "Crew fixes index (P-150)"
+	tprSummary   = "**Crew fixes (P-150).**"
+	tprPkg       = "github.com/smartpcr/agent-plugin/src/harness/internal/"
+)
+
+var (
+	tprIdx     = regexp.MustCompile(`^Evidence comment (\d+): (\*\*.+\*\*)$`)
+	tprPart    = regexp.MustCompile(`^\*\*Crew fix output \(P-150\): (.+), part (\d+) of (\d+)\.\*\*$`)
+	tprHeader  = regexp.MustCompile("^squash `[0-9a-f]{40}`; host `[^`]+`; command `(.+)`; exit (\\d+|none); sha256sum `([0-9a-f]{64})`; count (\\d+)$")
+	tprCmd     = regexp.MustCompile("^- `(.+)` exit (\\d+|none): sha256sum `([0-9a-f]{64})`, count (\\d+), parts 1 to (\\d+) of \\*Crew fix output \\(P-150\\): (.+)\\*$")
+	tprCover   = regexp.MustCompile("^- `internal/([a-z/]+)`: [0-9.]+% (?:under|at or over) F\\(p\\) (\\d+): (read set of P-150 \\(3ii\\)|accepted by P-150 \\(3i\\) own-test figure [0-9.]+; gate figure not measured)$")
+	tprRunLine = regexp.MustCompile(`^changed-coverage run (\d+): limit (\d+m); outcome \(([gnp])\)([^;]*); exit (\d+|none); read set at start: ([^;]+); accepted: (.+)$`)
+	tprAband   = regexp.MustCompile(`^abandoned launch (\d+): .*; changed-coverage lines: 0; exit file: none; block: (abandoned \d+)$`)
+	tprFigure  = regexp.MustCompile(`^(?:>= )?([0-9.]+)% floor (\d+) (?:complete|partial \(\d+ of \d+ test binaries\))$`)
+	tprBinary  = regexp.MustCompile(`^not judged \(test binary (.+)\.test failed\)$`)
+)
+
+// tprRead checks the index (P-144 (3)) and rebuilds every output from its
+// parts' fenced lines, returning the outputs by name and the summary body.
+func tprRead(cs []tprComment, pr string) (map[string]tprOut, string, error) {
+	byID := map[int64]tprComment{}
+	var idx []tprComment
+	for _, c := range cs {
+		c.Body = strings.ReplaceAll(c.Body, "\r\n", "\n")
+		byID[c.ID] = c
+		if strings.HasPrefix(c.Body, tprIndexHead+"\n") {
+			idx = append(idx, c)
+		}
+	}
+	if len(idx) != 1 {
+		return nil, "", fmt.Errorf("%d comments begin %q, want one", len(idx), tprIndexHead)
+	}
+	outs, seen, summary := map[string]tprOut{}, map[string]bool{}, ""
+	var cur string
+	for _, l := range tlpLines(idx[0].Body)[1:] {
+		m := tprIdx.FindStringSubmatch(l)
+		if m == nil {
+			return nil, "", fmt.Errorf("index line %q", l)
+		}
+		id, _ := strconv.ParseInt(m[1], 10, 64)
+		c, ok := byID[id]
+		ls := tlpLines(c.Body)
+		if !ok || !strings.HasSuffix(c.IssueURL, "/issues/"+pr) || len(ls) == 0 || ls[0] != m[2] || seen[m[2]] {
+			return nil, "", fmt.Errorf("index line %q: the comment is missing, off #%s, repeated or not headed so", l, pr)
+		}
+		seen[m[2]] = true
+		if m[2] == tprSummary {
+			summary = c.Body
+			continue
+		}
+		p := tprPart.FindStringSubmatch(m[2])
+		if p == nil {
+			return nil, "", fmt.Errorf("index heading %q is neither the summary nor an output part", m[2])
+		}
+		k, _ := strconv.Atoi(p[2])
+		n, _ := strconv.Atoi(p[3])
+		o := outs[p[1]]
+		if (k == 1) != (cur != p[1]) || k != o.parts+1 || (k > 1 && n != o.of) {
+			return nil, "", fmt.Errorf("%q is out of order", m[2])
+		}
+		if k == 1 {
+			h := tprHeader.FindStringSubmatch(ls[min(1, len(ls)-1)])
+			if h == nil {
+				return nil, "", fmt.Errorf("%q has no header line", m[2])
+			}
+			o = tprOut{cmd: h[1], exit: h[2], sha: h[3], want: h[4], of: n}
+		}
+		o.parts = k
+		var b strings.Builder
+		in := false
+		for _, fl := range ls[1:] {
+			if strings.HasPrefix(fl, "```") {
+				in = !in
+			} else if in {
+				b.WriteString(fl + "\n")
+			}
+		}
+		o.text += b.String()
+		outs[p[1]], cur = o, p[1]
+	}
+	if summary == "" {
+		return nil, "", fmt.Errorf("the index names no %s comment", tprSummary)
+	}
+	for name, o := range outs {
+		sum := sha256.Sum256([]byte(o.text))
+		if o.parts != o.of || hex.EncodeToString(sum[:]) != o.sha || strconv.Itoa(len(o.text)) != o.want {
+			return nil, "", fmt.Errorf("%s: parts %d of %d rebuild to sha256sum %x, count %d; its header names %s, count %s", name, o.parts, o.of, sum[:4], len(o.text), o.sha[:8], o.want)
+		}
+		o.count = len(o.text)
+		outs[name] = o
+	}
+	return outs, summary, nil
+}
+
+// tprOutcome is P-150 (3ii)'s outcome of one run, the first of (g), (n)
+// and (p) that applies, with the read-set packages it accepts.
+func tprOutcome(text, exit string, read []string, floor map[string]int, limit string) (string, []string, bool) {
+	if exit != "0" && exit != "1" {
+		return "g", nil, true
+	}
+	ls := tlpLines(text)
+	var cc []string
+	for i, l := range ls {
+		if strings.HasPrefix(l, "changed-coverage:") {
+			cc = append(cc, l)
+		}
+		if strings.HasPrefix(l, "changed-coverage: FAILED:") {
+			for _, d := range ls[i+1:] {
+				if !strings.HasPrefix(d, "\t") {
+					break
+				}
+				for _, p := range read {
+					if strings.HasPrefix(d, "\t"+tprPkg+p+":") {
+						return "g", nil, true
+					}
+				}
+			}
+		}
+	}
+	discovery := exit == "0" && len(cc) == 1 && cc[0] == "changed-coverage: not judged (limit during discovery)"
+	n, terminal := discovery, discovery && limit == "360m"
+	var acc []string
+	for _, p := range read {
+		var got []string
+		for _, l := range cc {
+			if v, ok := strings.CutPrefix(l, "changed-coverage: "+tprPkg+p+" "); ok {
+				got = append(got, v)
+			}
+		}
+		if len(got) > 1 || (len(got) == 0 && !discovery) {
+			return "g", nil, true
+		}
+		if len(got) == 0 {
+			continue
+		}
+		if b := tprBinary.FindStringSubmatch(got[0]); b != nil && slices.Contains(read, strings.TrimPrefix(b[1], tprPkg)) {
+			return "g", nil, true
+		}
+		if strings.HasPrefix(got[0], "not judged (") {
+			n, terminal = true, terminal || (got[0] == "not judged (limit)" && limit == "360m")
+			continue
+		}
+		f := tprFigure.FindStringSubmatch(got[0])
+		if f == nil {
+			return "g", nil, true
+		}
+		x, _ := strconv.ParseFloat(f[1], 64)
+		if fl, _ := strconv.Atoi(f[2]); fl != floor[p] || x < float64(floor[p]) {
+			return "g", nil, true
+		}
+		acc = append(acc, p)
+	}
+	if n {
+		return "n", acc, terminal
+	}
+	return "p", acc, true
+}
+
+// tprRuns checks the summary's command, run and abandoned lines against
+// the rebuilt outputs and returns the runs and the packages left unaccepted.
+func tprRuns(summary string, outs map[string]tprOut) ([]tprRun, []string, error) {
+	floor, listed := map[string]int{}, map[string]bool{}
+	var read, left []string
+	var runs []tprRun
+	ns, abandoned := 0, 0
+	for _, l := range tlpLines(summary) {
+		if m := tprCover.FindStringSubmatch(l); m != nil {
+			floor[m[1]], _ = strconv.Atoi(m[2])
+			if strings.HasPrefix(m[3], "read set") {
+				read = append(read, m[1])
+			}
+		} else if m := tprCmd.FindStringSubmatch(l); m != nil {
+			o, ok := outs[m[6]]
+			if !ok || listed[m[6]] || o.cmd != m[1] || o.exit != m[2] || o.sha != m[3] || strconv.Itoa(o.count) != m[4] || strconv.Itoa(o.parts) != m[5] {
+				return nil, nil, fmt.Errorf("command line %q does not match its output's header and parts", l)
+			}
+			listed[m[6]] = true
+		} else if m := tprAband.FindStringSubmatch(l); m != nil {
+			o, ok := outs[tprRunName(outs, m[2])]
+			if abandoned++; !ok || o.exit != "none" || strings.Contains("\n"+o.text, "\nchanged-coverage:") || m[1] != strconv.Itoa(abandoned) || abandoned > 2 {
+				return nil, nil, fmt.Errorf("abandoned line %q: its output is missing, has an exit or a changed-coverage: line, or is the third", l)
+			}
+		} else if m := tprRunLine.FindStringSubmatch(l); m != nil {
+			n, _ := strconv.Atoi(m[1])
+			o, ok := outs[tprRunName(outs, "run "+m[1])]
+			want := map[bool]string{true: "180m", false: "360m"}[n == 1]
+			if !ok || n != len(runs)+1 || m[2] != want || !strings.HasSuffix(o.cmd, " --limit "+want) || m[5] != o.exit || m[6] != strings.Join(read, ", ") {
+				return nil, nil, fmt.Errorf("run line %q: want ordinal %d, limit %s, its output's exit and read set %q", l, len(runs)+1, want, read)
+			}
+			if len(runs) > 0 && runs[len(runs)-1].terminal {
+				return nil, nil, fmt.Errorf("run %d follows terminal run %d", n, n-1)
+			}
+			got, acc, term := tprOutcome(o.text, o.exit, read, floor, m[2])
+			accepted := strings.Join(acc, ", ")
+			if accepted == "" {
+				accepted = "none"
+			}
+			label := ""
+			if got == "n" {
+				ns++
+				switch {
+				case term:
+					label = " limit at 360m: plan gap (P-152 (4))"
+				case ns == 3:
+					label, term = " 3 of 3: plan gap (P-150 (3ii))", true
+				default:
+					label = fmt.Sprintf(" %d of 3", ns)
+				}
+			}
+			if m[3] != got || m[4] != label || m[7] != accepted {
+				return nil, nil, fmt.Errorf("run %d reads (%s)%s, accepted %s; its output derives (%s)%s, accepted %s", n, m[3], m[4], m[7], got, label, accepted)
+			}
+			runs = append(runs, tprRun{n, got, accepted, term})
+			read = slices.DeleteFunc(read, func(p string) bool { return slices.Contains(acc, p) })
+		}
+	}
+	for name := range outs {
+		if !listed[name] {
+			return nil, nil, fmt.Errorf("no command line of the summary names output %q", name)
+		}
+	}
+	if len(floor) != 6 || len(runs) == 0 {
+		return nil, nil, fmt.Errorf("the summary has %d cover lines and %d run lines, want 6 and at least one", len(floor), len(runs))
+	}
+	left = append(left, read...)
+	return runs, left, nil
+}
+
+// tprRunName is the one changed-coverage output whose name ends with the run's label.
+func tprRunName(outs map[string]tprOut, label string) string {
+	var found []string
+	for name := range outs {
+		if strings.HasPrefix(name, "changed-coverage ") && strings.HasSuffix(name, " "+label) {
+			found = append(found, name)
+		}
+	}
+	if len(found) != 1 {
+		return ""
+	}
+	return found[0]
+}
+
+type tprState struct {
+	s       *tlpState
+	cs      []tprComment
+	outs    map[string]tprOut
+	summary string
+	runs    []tprRun
+	left    []string
+}
+
+func (r *tprState) read() error {
+	out, err := exec.Command("gh", "api", "--paginate", "repos/smartpcr/agent-plugin/issues/"+r.s.pr+"/comments").Output()
+	if err != nil {
+		return fmt.Errorf("gh api the comments of #%s: %v", r.s.pr, err)
+	}
+	dec := json.NewDecoder(strings.NewReader(string(out)))
+	for {
+		var page []tprComment
+		if err := dec.Decode(&page); err == io.EOF {
+			break
+		} else if err != nil {
+			return err
+		}
+		r.cs = append(r.cs, page...)
+	}
+	return nil
+}
+
+func (r *tprState) index() (err error) {
+	r.outs, r.summary, err = tprRead(r.cs, r.s.pr)
+	return err
+}
+
+func (r *tprState) summaryRuns() (err error) {
+	r.runs, r.left, err = tprRuns(r.summary, r.outs)
+	return err
+}
+
+func (r *tprState) gap(pkg string, n int, outcome string) error {
+	last := r.runs[len(r.runs)-1]
+	if !slices.Equal(r.left, []string{pkg}) || last.n != n || last.outcome != outcome || !last.terminal || last.accepted != "none" {
+		return fmt.Errorf("left unaccepted %q after run %d (%s, terminal %v, accepted %s)", r.left, last.n, last.outcome, last.terminal, last.accepted)
+	}
+	head := fmt.Sprintf("plan gap of run %d (P-150 (3ii) (%s), P-93 (3)): ", n, outcome)
+	for _, l := range tlpLines(r.summary) {
+		if strings.HasPrefix(l, head) && strings.Contains(l, tprPkg+pkg+": ") && strings.Contains(l, r.outs[tprRunName(r.outs, "run "+strconv.Itoa(n))].cmd) {
+			return nil
+		}
+	}
+	return fmt.Errorf("the summary holds no %q line naming the command and %s's diagnostic", head, pkg)
+}
+
+func tprSteps(ctx *godog.ScenarioContext, s *tlpState) {
+	r := &tprState{s: s}
+	ctx.Step(`^the comments of that PR are read with gh api$`, r.read)
+	ctx.Step(`^exactly one comment begins "Crew fixes index \(P-150\)", each comment it lists is on that PR and begins with its unique heading, and each output's parts run 1 to n and rebuild to the sha256sum and count of its first part's header$`, r.index)
+	ctx.Step(`^each command line of the summary names one output by its command, exit, sha256sum, count and parts, each run line has its ordinal, limit, exit, read set and the outcome and accepted packages its output derives by P-150 \(3ii\), and at most two abandoned launches have outputs with exit none and no changed-coverage: line$`, r.summaryRuns)
+	ctx.Step(`^"([^"]*)" is the one package neither P-150 \(3i\) nor a run accepts, after the terminal run (\d+) "\(([gnp])\)" accepting none, and the summary names its plan gap with the run's command and the package's diagnostic$`, r.gap)
+}
+
+const tprB = "GOWORK=off go -C tools/harness-gate run . changed-coverage --root ../.. --base b"
+
+// tprFixture is a #764 in miniature: run 1 (n) accepts a/b, run 2 (g)
+// leaves c/d, one abandoned launch, and one output in two parts.
+func tprFixture() []tprComment {
+	cs, idx := []tprComment{}, []string{tprIndexHead}
+	add := func(head, body string) {
+		id := int64(100 + len(cs))
+		cs = append(cs, tprComment{id, head + "\n" + body, "https://api.github.com/repos/o/r/issues/764"})
+		idx = append(idx, fmt.Sprintf("Evidence comment %d: %s", id, head))
+	}
+	var cmds []string
+	out := func(name, cmd, exit string, parts ...string) {
+		text := strings.Join(parts, "")
+		sum := sha256.Sum256([]byte(text))
+		for k, p := range parts {
+			hdr := ""
+			if k == 0 {
+				hdr = fmt.Sprintf("squash `%s`; host `windows amd64`; command `%s`; exit %s; sha256sum `%x`; count %d\n", strings.Repeat("5", 40), cmd, exit, sum, len(text))
+			}
+			add(fmt.Sprintf("**Crew fix output (P-150): %s, part %d of %d.**", name, k+1, len(parts)), hdr+"```\n"+p+"```")
+		}
+		cmds = append(cmds, fmt.Sprintf("- `%s` exit %s: sha256sum `%x`, count %d, parts 1 to %d of *Crew fix output (P-150): %s*", cmd, exit, sum, len(text), len(parts), name))
+	}
+	cc := "changed-coverage: " + tprPkg
+	out("changed-coverage 5 windows abandoned 1", tprB+" --limit 180m", "none", "go: downloading\n")
+	out("changed-coverage 5 windows run 1", tprB+" --limit 180m", "0", cc+"a/b >= 86.0% floor 85 partial (1 of 2 test binaries)\n", cc+"c/d not judged (test binary "+tprPkg+"e/f.test failed)\n")
+	out("changed-coverage 5 windows run 2", tprB+" --limit 360m", "1", cc+"c/d 84.1% floor 85 complete\nchanged-coverage: FAILED: 1 of 2 changed packages\n", "\t"+tprPkg+"c/d: 84.1% < 85% of statements (1 of 2 covered)\n")
+	sum := []string{tprSummary, "- `internal/a/b`: 80.0% under F(p) 85: read set of P-150 (3ii)", "- `internal/c/d`: 79.1% under F(p) 85: read set of P-150 (3ii)"}
+	for _, p := range []string{"g/h", "i/j", "k/l", "m/n"} {
+		sum = append(sum, "- `internal/"+p+"`: 90.0% at or over F(p) 85: accepted by P-150 (3i) own-test figure 90.0; gate figure not measured")
+	}
+	sum = append(append(sum, cmds...),
+		"changed-coverage run 1: limit 180m; outcome (n) 1 of 3; exit 0; read set at start: a/b, c/d; accepted: a/b",
+		"changed-coverage run 2: limit 360m; outcome (g); exit 1; read set at start: c/d; accepted: none",
+		"plan gap of run 2 (P-150 (3ii) (g), P-93 (3)): command `"+tprB+" --limit 360m`; its line `"+tprPkg+"c/d: 84.1% < 85%`",
+		"abandoned launch 1: stopped before a result (P-150 (3iii)); changed-coverage lines: 0; exit file: none; block: abandoned 1")
+	add(tprSummary, strings.Join(sum[1:], "\n"))
+	idx = append(idx[:1], append(idx[len(idx)-1:], idx[1:len(idx)-1]...)...)
+	return append(cs, tprComment{1, strings.Join(idx, "\n"), "https://api.github.com/repos/o/r/issues/764"})
+}
+
+func TestTprReadsBackRunsAndRejectsTampering(t *testing.T) {
+	r := &tprState{s: &tlpState{pr: "764"}, cs: tprFixture()}
+	if err := r.index(); err != nil {
+		t.Fatalf("the fixture's index: %v", err)
+	}
+	if err := r.summaryRuns(); err != nil || !slices.Equal(r.left, []string{"c/d"}) {
+		t.Fatalf("the fixture's runs leave %q (%v)", r.left, err)
+	}
+	if err := r.gap("c/d", 2, "g"); err != nil {
+		t.Fatalf("run 2's plan gap: %v", err)
+	}
+	edit := func(i int, old, new string) func([]tprComment) {
+		return func(cs []tprComment) { cs[i].Body = strings.Replace(cs[i].Body, old, new, 1) }
+	}
+	last, sm := len(tprFixture())-1, len(tprFixture())-2
+	for name, mut := range map[string]func([]tprComment){
+		"a second index":            func(cs []tprComment) { cs[0].Body = tprIndexHead + "\n" },
+		"a comment on another PR":   func(cs []tprComment) { cs[1].IssueURL = "https://api.github.com/repos/o/r/issues/765" },
+		"a body under another head": edit(0, "part 1 of 1", "part 1 of 2"),
+		"parts out of order": func(cs []tprComment) {
+			ls := strings.Split(cs[last].Body, "\n")
+			ls[5], ls[6] = ls[6], ls[5]
+			cs[last].Body = strings.Join(ls, "\n")
+		},
+		"a changed output line": edit(1, "86.0%", "96.0%"),
+		"a run read as (p)":     edit(sm, "outcome (g)", "outcome (p)"),
+		"a gap run accepting":   edit(sm, "read set at start: c/d; accepted: none", "read set at start: c/d; accepted: c/d"),
+		"run 2 at 180m":         edit(sm, "run 2: limit 360m", "run 2: limit 180m"),
+		"a run after (g)":       edit(sm, "\nplan gap", "\nchanged-coverage run 3: limit 360m; outcome (g); exit 1; read set at start: c/d; accepted: none\nplan gap"),
+		"a wrong (n) count":     edit(sm, "(n) 1 of 3", "(n) 2 of 3"),
+		"a wrong command exit":  edit(sm, "--limit 360m` exit 1", "--limit 360m` exit 0"),
+		"an unlisted output":    edit(sm, "\n- `"+tprB+" --limit 180m` exit none", "\n- dropped exit none"),
+	} {
+		cs := tprFixture()
+		mut(cs)
+		r := &tprState{s: &tlpState{pr: "764"}, cs: cs}
+		if r.index() == nil && r.summaryRuns() == nil {
+			t.Errorf("%s passed", name)
+		}
+	}
+}
+
+func TestTprOutcomeFollowsP150Order(t *testing.T) {
+	cc, fl := "changed-coverage: "+tprPkg, map[string]int{"a": 85, "b": 79}
+	ok := cc + "a 85.0% floor 85 complete\n" + cc + "b >= 80.0% floor 79 partial (1 of 9 test binaries)\n"
+	for _, c := range []struct {
+		name, text, exit, limit, want string
+		acc                           []string
+		terminal                      bool
+	}{
+		{"a pass", ok, "0", "180m", "p", []string{"a", "b"}, true},
+		{"a FAILED line naming another package", ok + "changed-coverage: FAILED: 1 of 3\n\t" + tprPkg + "z: 1% < 85%\n", "1", "180m", "p", []string{"a", "b"}, true},
+		{"an unrecorded exit", ok, "none", "180m", "g", nil, true},
+		{"exit 2", ok, "2", "180m", "g", nil, true},
+		{"two lines", ok + cc + "a 90% floor 85 complete\n", "0", "180m", "g", nil, true},
+		{"a missing line", cc + "a 85.0% floor 85 complete\n", "0", "180m", "g", nil, true},
+		{"another floor", cc + "a 90.0% floor 55 complete\n" + cc + "b 80% floor 79 complete\n", "0", "180m", "g", nil, true},
+		{"a stale pin", ok + "changed-coverage: FAILED: 1 of 3\n\t" + tprPkg + "b: 86% reaches 85%; remove its CoverageDebt entry\n", "1", "180m", "g", nil, true},
+		{"its own binary failed", cc + "a 85.0% floor 85 complete\n" + cc + "b not judged (test binary " + tprPkg + "a.test failed)\n", "0", "180m", "g", nil, true},
+		{"another binary failed", cc + "a 85.0% floor 85 complete\n" + cc + "b not judged (test binary " + tprPkg + "z.test failed)\n", "0", "180m", "n", []string{"a"}, false},
+		{"the limit at 360m", cc + "a not judged (limit)\n" + cc + "b 80% floor 79 complete\n", "1", "360m", "n", []string{"b"}, true},
+		{"the discovery limit", "changed-coverage: not judged (limit during discovery)\n", "0", "180m", "n", nil, false},
+	} {
+		got, acc, term := tprOutcome(c.text, c.exit, []string{"a", "b"}, fl, c.limit)
+		if got != c.want || !slices.Equal(acc, c.acc) || term != c.terminal {
+			t.Errorf("%s: (%s) %q terminal %v, want (%s) %q %v", c.name, got, acc, term, c.want, c.acc, c.terminal)
+		}
+	}
+}

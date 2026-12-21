@@ -73,6 +73,15 @@ Feature: Stage 10.2 repo evidence: review repairs and the ui/transcript pin
     And the squash's "src/harness/internal/ui/msg/msg.go" is "20f80b48104d4dc51a366c88286645bc9504d45e"'s with its conflict marker lines removed
     And the other 5 are crew fixes: one parent, authored "forge-architect@local", subject "fix(ws-harness-dsh-m5-phase-live-sharing-translation-and-remaining-ui-stage-translation-seam-web-provider-and-reasoning-view): address review comment", only M or A lines under src/harness/ or docs/, none under runs/ or tools/harness-gate and none "src/harness/internal/connect/mcp/fleet/fleet_branches_test.go"
 
+  # P-144 (3) and P-150 (4), (5), read from #764's comments and never from the agent's files. Run 2 is
+  # (g) on ui/transcript's 84.1% < 85, so P-150 (5)'s coverage clause fails as the plan gap the summary
+  # names (P-93 (3), a later stage's raise): this scenario asserts that rejection, not a pass.
+  Scenario: The crew-fix evidence on #764 reads back by P-144 (3), and run 2 leaves ui/transcript unaccepted (P-150 (4), (5))
+    When the comments of that PR are read with gh api
+    Then exactly one comment begins "Crew fixes index (P-150)", each comment it lists is on that PR and begins with its unique heading, and each output's parts run 1 to n and rebuild to the sha256sum and count of its first part's header
+    And each command line of the summary names one output by its command, exit, sha256sum, count and parts, each run line has its ordinal, limit, exit, read set and the outcome and accepted packages its output derives by P-150 (3ii), and at most two abandoned launches have outputs with exit none and no changed-coverage: line
+    And "ui/transcript" is the one package neither P-150 (3i) nor a run accepts, after the terminal run 2 "(g)" accepting none, and the summary names its plan gap with the run's command and the package's diagnostic
+
   # E 26ce9971's entry carries no "cover read under P-133" line and quotes no Forge kill message, so
   # the scenario "E's gate cover read under P-133 holds" has nothing to read on E; this is the green
   # branch (P-129 (A2b)) of "E's gate evidence meets P-125".

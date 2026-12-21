@@ -1059,6 +1059,7 @@ func InitializeScenario_live_sharing_translation_and_remaining_ui_translation_se
 	tlaSteps(ctx, s)
 	tpfSteps(ctx, s)
 	tpcSteps(ctx, s)
+	tprSteps(ctx, s)
 }
 
 func TestE2E_live_sharing_translation_and_remaining_ui_translation_seam_web_provider_and_reasoning_view_lane_proof(t *testing.T) {
