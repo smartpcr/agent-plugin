@@ -492,6 +492,37 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   file is added after `122d037d`, the Lanes end counts equal the files' and both hosts' newest
   `changed-coverage` runs on `7aaeaf1b` pass all five packages. `TestTqr*` hold its fixtures.
   The suite needs `gh` and network access.
+- `plugin_attach_race_recovery_attached_plugin_tools_declared_when_attach_returns` (prefix `atd`)
+  proves Stage 15.1 (P-146) from PR #838's body, read with `gh pr view`, against git: the diagnostic
+  commit (d) changes only the line-316 `t.Fatalf`; the *Race* block's quoted load sessions are valid
+  (wrapper times ordered, one builtin result line, ten probe passes) and give class (N) with no later
+  class, cross-checked against the archive directories under `E:\p146\` when present; in (N) no
+  `attach_*_test.go` file, hook, regression test or hook patch exists; the staticcheck record is
+  checked row by row against `git log` from (d); the squash commit touches only
+  `release_attach_test.go` and no gate; and the coverage block's runs on M are judged under P-151.
+  The repeat proof's host commands always run live on fresh clean checkouts of C, one on Windows and
+  one in WSL, made and warmed up (compile only) side by side; then every test command runs alone, one
+  after another: Windows' release test's ten runs, WSL's, then Windows' three five-package runs, then
+  WSL's (P-146 (2f), P-156 (2)). The five-package command includes `./internal/boot/builtin/` and so
+  the load-sensitive release test, so no two of the proof's test runs load the machine at once; a
+  host's one P-151 (1) rerun runs its three five-package runs one after another too. That does not
+  fit `go test`'s default ten-minute deadline, so run the suite with
+  `go -C src/harness test -tags e2e -timeout 20m -run '^TestE2E_plugin_attach_race_recovery_attached_plugin_tools_declared_when_attach_returns$' ./test/e2e/harness-DSH-M5/`.
+  The proof's commands are bounded by the suite's deadline less a minute for cleanups and two
+  minutes kept for the later scenarios, so a slow proof never starves their git and `go list` checks;
+  a run cut off by that budget fails the scenario as a cut-off on a loaded host (after any failure of
+  a named test is reported), never as a P-151 (1) outcome. Each run's whole output is kept under `%TEMP%\atd-runs\<C sha8>-<time>\` and named in the
+  trace. A `--- FAIL` of the release test or of another test P-146 (2f) names, in any run, fails the
+  scenario at once, quoting that failure's own lines (its message, its `attach outcome:` line and the
+  stderr after it); only
+  another non-passing five-package run earns P-151 (1)'s one rerun, which fails before it starts when
+  the deadline cannot hold it. P-151 (0)'s `git grep`, `git diff` and `go list` checks for a foreign
+  failure run in a fresh checkout on the host whose run printed it (WSL's in WSL, after fetching the
+  merge base into its shallow clone), kept by host, commit and package; that run's (U1) and (U2)
+  `git diff` checks run in the same host checkout, which is opened once per host and commit and
+  removed when the suite ends. P-156 (1)'s carried check runs for C and for M as each scenario's last
+  step and fails while the PR's C or M is not carried to the PR head (proof paths under (iii)).
+  `TestAtd*` hold its fixtures.
 
 Each later stage adds its `<feature>.feature` and `<feature>_test.go` pair here. No other file declares a
 `TestMain`. The scenarios a suite exercises against real external programs are the indexed `DH-E-*`
