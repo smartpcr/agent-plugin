@@ -69,6 +69,8 @@ type atdSuite struct {
 	body                string
 	listMu              sync.Mutex
 	lists               map[string]atdList // P-151 (0) results by host, commit and dir
+	coMu                sync.Mutex
+	cos                 map[string]*atdHostCo // host checkouts by host and commit
 }
 
 type atdList struct {
@@ -1032,34 +1034,77 @@ func (s *atdSuite) hostChecks(host, x, dir string) atdList {
 	return r
 }
 
-func (s *atdSuite) runHostChecks(host, x, dir string) atdList {
-	mb, err := s.mergeBase(x)
-	if err != nil {
-		return atdList{err: err}
+// atdHostCo is one fresh clean checkout of a commit on one lane host, with
+// the commit's merge base present, shared by every host-side check of that
+// commit on that host.
+type atdHostCo struct {
+	h   *pcrHost
+	mb  string
+	err error
+}
+
+// hostCo opens, once per host and commit, the checkout of x on host that the
+// host's read-only checks run in; closeHostCos removes them when the suite
+// ends.
+func (s *atdSuite) hostCo(host, x string) (*pcrHost, string, error) {
+	s.coMu.Lock()
+	defer s.coMu.Unlock()
+	if s.cos == nil {
+		s.cos = map[string]*atdHostCo{}
+	}
+	key := host + " " + x
+	if c, ok := s.cos[key]; ok {
+		return c.h, c.mb, c.err
+	}
+	c := &atdHostCo{}
+	s.cos[key] = c
+	if c.mb, c.err = s.mergeBase(x); c.err != nil {
+		return nil, "", c.err
 	}
 	ps := &pcrSuite{root: s.root, common: s.common, slug: s.slug, head: x}
-	var h *pcrHost
 	switch host {
 	case "Windows":
-		h, err = ps.windowsCheckout("atd-list")
+		c.h, c.err = ps.windowsCheckout("atd-list")
 	case "WSL":
-		h, err = ps.wslCheckout()
+		c.h, c.err = ps.wslCheckout()
 	default:
-		err = fmt.Errorf("no lane host %q", host)
+		c.err = fmt.Errorf("no lane host %q", host)
 	}
-	if err != nil {
-		return atdList{err: err}
+	if c.err != nil {
+		return nil, "", c.err
 	}
-	defer h.remove()
 	if host == "WSL" {
 		// The WSL checkout is shallow: fetch the merge base's commit too.
 		src, err := pcrOut(s.root, "wsl.exe", "-d", pcrWSLDistro(), "-e", "wslpath", "-a", filepath.ToSlash(s.common))
+		if err == nil {
+			fmt.Printf("    $ [WSL] git fetch -q --depth 1 %s %s (into %s)\n", strings.TrimSpace(src), c.mb[:12], c.h.dir)
+			_, err = c.h.output("", "git", "fetch", "-q", "--depth", "1", strings.TrimSpace(src), c.mb)
+		}
 		if err != nil {
-			return atdList{err: err}
+			c.h.remove()
+			c.h, c.err = nil, err
+			return nil, "", err
 		}
-		if _, err := h.output("", "git", "fetch", "-q", "--depth", "1", strings.TrimSpace(src), mb); err != nil {
-			return atdList{err: err}
+	}
+	return c.h, c.mb, nil
+}
+
+// closeHostCos removes every checkout hostCo opened.
+func (s *atdSuite) closeHostCos() {
+	s.coMu.Lock()
+	defer s.coMu.Unlock()
+	for k, c := range s.cos {
+		if c.h != nil {
+			c.h.remove()
 		}
+		delete(s.cos, k)
+	}
+}
+
+func (s *atdSuite) runHostChecks(host, x, dir string) atdList {
+	h, mb, err := s.hostCo(host, x)
+	if err != nil {
+		return atdList{err: err}
 	}
 	ctx, cancel := pcrCtx()
 	defer cancel()
@@ -1872,28 +1917,37 @@ func (st *atdCoverageState) rerunChecks() error {
 	return nil
 }
 
-// u1u2 reruns (U1) and (U2) on M and compares them with the run's quotes.
+// u1u2 reruns (U1) and (U2) on M, in the checkout of M on the run's own host,
+// and compares them with the run's quotes.
 func (st *atdCoverageState) u1u2(r *atdCovRun) error {
 	if !strings.Contains(r.text, "(U1)") {
 		return nil
 	}
-	fmt.Printf("    $ git diff --name-only --no-renames %s %s -- src/harness (U1); git diff --numstat and git diff of release_attach_test.go (U2)\n", st.mb[:8], st.m[:8])
-	u1, err := st.s.lines("diff", "--name-only", "--no-renames", st.mb, st.m, "--", "src/harness")
+	h, mb, err := st.s.hostCo(r.host, st.m)
 	if err != nil {
 		return err
 	}
-	if len(u1) != 1 || u1[0] != atdFile || !strings.Contains(r.text, "`"+atdFile+"` only") {
-		return fmt.Errorf("(U1) prints %q, the block quotes only %s", u1, atdFile)
+	if mb != st.mb {
+		return fmt.Errorf("[%s] merge base %s is not %s", r.host, mb, st.mb)
 	}
-	ns, err := st.s.git("diff", "--numstat", st.mb, st.m, "--", atdFile)
+	fmt.Printf("    $ [%s] git diff --name-only --no-renames %s %s -- src/harness (U1); git diff --numstat and git diff of release_attach_test.go (U2) (checkout %s)\n", r.host, mb[:8], st.m[:8], h.dir)
+	out, err := h.output("", "git", "diff", "--name-only", "--no-renames", mb, "HEAD", "--", "src/harness")
+	if err != nil {
+		return err
+	}
+	u1 := pcrLines(out)
+	if len(u1) != 1 || u1[0] != atdFile || !strings.Contains(r.text, "`"+atdFile+"` only") {
+		return fmt.Errorf("[%s] (U1) prints %q, the block quotes only %s", r.host, u1, atdFile)
+	}
+	ns, err := h.output("", "git", "diff", "--numstat", mb, "HEAD", "--", atdFile)
 	if err != nil {
 		return err
 	}
 	f := strings.Fields(ns)
 	if len(f) < 2 || !strings.Contains(r.text, "`"+f[0]+"\t"+f[1]+"`") {
-		return fmt.Errorf("(U2) numstat %q is not the quoted one", strings.TrimSpace(ns))
+		return fmt.Errorf("[%s] (U2) numstat %q is not the quoted one", r.host, strings.TrimSpace(ns))
 	}
-	full, err := st.s.git("diff", st.mb, st.m, "--", atdFile)
+	full, err := h.output("", "git", "diff", mb, "HEAD", "--", atdFile)
 	if err != nil {
 		return err
 	}
@@ -2381,6 +2435,7 @@ func TestE2E_plugin_attach_race_recovery_attached_plugin_tools_declared_when_att
 		t.Fatalf("read the feature's step keywords: %v", err)
 	}
 	pcrOuterT = t
+	t.Cleanup(atd.closeHostCos)
 	suite := godog.TestSuite{
 		Name:                "plugin_attach_race_recovery_attached_plugin_tools_declared_when_attach_returns",
 		ScenarioInitializer: InitializeScenario_plugin_attach_race_recovery_attached_plugin_tools_declared_when_attach_returns,
