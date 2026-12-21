@@ -433,10 +433,15 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   `_lane_proof_p144_test.go` steps (prefix `tpr`) read P-150 (4)'s comments on #764 back by P-144 (3):
   the one `Crew fixes index (P-150)` comment, each listed comment on #764 under its unique heading,
   each output rebuilt from its parts' fenced lines to the sha256sum and count of its header, the
-  summary's command lines, and each `changed-coverage` run line's ordinal, limit, exit, read set,
-  outcome and accepted packages derived from its output by P-150 (3ii). Run 2 (`--limit 360m`) is
+  summary's command lines, and each `changed-coverage` run line's ordinal, full command on B (the
+  squash's one parent) with its limit, exit, read set, outcome and accepted packages derived from its
+  output by P-150 (3ii): only changedcov.go's complete and partial (1 <= k < n) figure forms and its
+  five not-judged reasons count, anything else is (g); each failed binary of an (n) run needs its
+  passing `go test -count=1 ./internal/<p>` output listed before the next run; the last run must be
+  (p), and no run is needed when P-150 (3i) accepts all six. Run 2 (`--limit 360m`) is
   (g) on ui/transcript's 84.1% < 85, so the scenario asserts that ui/transcript is accepted nowhere
-  and that the summary names the plan gap (P-93 (3)): P-150 (5)'s coverage clause fails there, as a
+  and that the summary's one plan gap line equals the one rebuilt from run 2's output (command,
+  exit 1, B, read set at F(p), the package's line and its diagnostic under `FAILED:`) (P-93 (3)): P-150 (5)'s coverage clause fails there, as a
   later stage's raise. Each cover line's figure is read from the six-package cover output and its
   F(p) from the squash's `tools/harness-gate/coverage.go` (CoverageDebt pin, else CoverageFloor), so
   P-150 (3i) and the P-150 (5) predicate are derived, not quoted. `TestTpr*` hold its fixtures. The
@@ -445,11 +450,19 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   stamps, pids and case under `3fd55869` and count toward neither limit, the two `1240Z` files are
   Windows attempt 1 of `3fd55869` only, no later launch names `3fd5586-`, Stage 10.2's attempts per
   lane stay at three at most, and every new outer log has a `build` hash descending from Stage 3.15's
-  squash on `origin/main`; for E `26ce9971`, the two `-26ce997-` records are the same blobs at
+  squash on `origin/main`; each outer `lanerun-` log added after the rollout is the one launch the P-73
+  block lists for it, under its own E and ticket `<sha7>-<lane>`, with P-44 (3a)'s detached
+  `Win32_Process.Create` start, distinct runner and outer pids, a clean detached worktree, the
+  launcher's `origin/main` build, absolute log paths under that worktree, a record `started:` within
+  five minutes of the launch stamp and after the queue release, and the log's exit; the refusals are
+  matched by file name, stamp and pid; for E `26ce9971`, the two `-26ce997-` records are the same blobs at
   `122d037d` and HEAD, with the record's `commit:`, `--keep-going` and `sha256:` lines, no `wsl-26ce997-` path exists, no lane
   file is added after `122d037d`, the Lanes end counts equal the files' and both hosts' newest
   `changed-coverage` runs on `7aaeaf1b` pass all five packages. `TestTqr*` hold its fixtures.
-  Outstanding: P-144's rerun-command check after a binary failure outside the read set.
+  Outstanding: an inventory of all 18 P-150 package-check outputs with their changed-file selections
+  and final JSON test actions; the 14-commit summary and its five finding/reply pairs; the abandoned
+  launch's script and PID; fence-length matching in `tprRead`; reconciling `tpcGreen` with `tpc5a`;
+  phrase boundaries in `tlpAffirms` and rejecting contradictory `covered` claims; stale P-133 comments.
   These need `gh` and network access.
 
 Each later stage adds its `<feature>.feature` and `<feature>_test.go` pair here. No other file declares a
