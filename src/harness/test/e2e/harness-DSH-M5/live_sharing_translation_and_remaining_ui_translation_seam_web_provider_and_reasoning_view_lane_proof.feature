@@ -80,7 +80,8 @@ Feature: Stage 10.2 repo evidence: review repairs and the ui/transcript pin
     When the comments of that PR are read with gh api
     Then exactly one comment begins "Crew fixes index (P-150)", each comment it lists is on that PR and begins with its unique heading, and each output's parts run 1 to n and rebuild to the sha256sum and count of its first part's header
     And each command line of the summary names one output by its command, exit, sha256sum, count and parts, each run line has its ordinal, limit, exit, read set and the outcome and accepted packages its output derives by P-150 (3ii), and at most two abandoned launches have outputs with exit none and no changed-coverage: line
-    And "ui/transcript" is the one package neither P-150 (3i) nor a run accepts, after the terminal run 2 "(g)" accepting none, and the summary names its plan gap with the run's command and the package's diagnostic
+    And each package's cover line reads its figure in the six-package cover output and its F(p) from the squash's tools/harness-gate/coverage.go, in the read set exactly when under F(p) and otherwise accepted by its own-test figure
+    And "ui/transcript" is the one package neither P-150 (3i) nor a run accepts, after the terminal run 2 "(g)" accepting none, so P-150 (5)'s coverage clause fails on it, and the summary names its plan gap with the run's command and the package's diagnostic
 
   # E 26ce9971's entry carries no "cover read under P-133" line and quotes no Forge kill message, so
   # the scenario "E's gate cover read under P-133 holds" has nothing to read on E; this is the green

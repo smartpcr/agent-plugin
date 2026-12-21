@@ -49,7 +49,9 @@ var (
 	tprPart    = regexp.MustCompile(`^\*\*Crew fix output \(P-150\): (.+), part (\d+) of (\d+)\.\*\*$`)
 	tprHeader  = regexp.MustCompile("^squash `[0-9a-f]{40}`; host `[^`]+`; command `(.+)`; exit (\\d+|none); sha256sum `([0-9a-f]{64})`; count (\\d+)$")
 	tprCmd     = regexp.MustCompile("^- `(.+)` exit (\\d+|none): sha256sum `([0-9a-f]{64})`, count (\\d+), parts 1 to (\\d+) of \\*Crew fix output \\(P-150\\): (.+)\\*$")
-	tprCover   = regexp.MustCompile("^- `internal/([a-z/]+)`: [0-9.]+% (?:under|at or over) F\\(p\\) (\\d+): (read set of P-150 \\(3ii\\)|accepted by P-150 \\(3i\\) own-test figure [0-9.]+; gate figure not measured)$")
+	tprCover   = regexp.MustCompile("^- `internal/([a-z/]+)`: ([0-9.]+)% (under|at or over) F\\(p\\) (\\d+): (read set of P-150 \\(3ii\\)|accepted by P-150 \\(3i\\) own-test figure ([0-9.]+); gate figure not measured)$")
+	tprCovOut  = regexp.MustCompile(`^ok  \t` + regexp.QuoteMeta(tprPkg) + `(\S+)\t\S+\tcoverage: ([0-9.]+)% of statements$`)
+	tprPin     = regexp.MustCompile(`^\s*"([^"]+)":\s*(\d+),`)
 	tprRunLine = regexp.MustCompile(`^changed-coverage run (\d+): limit (\d+m); outcome \(([gnp])\)([^;]*); exit (\d+|none); read set at start: ([^;]+); accepted: (.+)$`)
 	tprAband   = regexp.MustCompile(`^abandoned launch (\d+): .*; changed-coverage lines: 0; exit file: none; block: (abandoned \d+)$`)
 	tprFigure  = regexp.MustCompile(`^(?:>= )?([0-9.]+)% floor (\d+) (?:complete|partial \(\d+ of \d+ test binaries\))$`)
@@ -64,7 +66,7 @@ func tprRead(cs []tprComment, pr string) (map[string]tprOut, string, error) {
 	for _, c := range cs {
 		c.Body = strings.ReplaceAll(c.Body, "\r\n", "\n")
 		byID[c.ID] = c
-		if strings.HasPrefix(c.Body, tprIndexHead+"\n") {
+		if c.Body == tprIndexHead || strings.HasPrefix(c.Body, tprIndexHead+"\n") {
 			idx = append(idx, c)
 		}
 	}
@@ -115,6 +117,9 @@ func tprRead(cs []tprComment, pr string) (map[string]tprOut, string, error) {
 			} else if in {
 				b.WriteString(fl + "\n")
 			}
+		}
+		if in {
+			return nil, "", fmt.Errorf("%q leaves a fence open", m[2])
 		}
 		o.text += b.String()
 		outs[p[1]], cur = o, p[1]
@@ -206,8 +211,8 @@ func tprRuns(summary string, outs map[string]tprOut) ([]tprRun, []string, error)
 	ns, abandoned := 0, 0
 	for _, l := range tlpLines(summary) {
 		if m := tprCover.FindStringSubmatch(l); m != nil {
-			floor[m[1]], _ = strconv.Atoi(m[2])
-			if strings.HasPrefix(m[3], "read set") {
+			floor[m[1]], _ = strconv.Atoi(m[4])
+			if strings.HasPrefix(m[5], "read set") {
 				read = append(read, m[1])
 			}
 		} else if m := tprCmd.FindStringSubmatch(l); m != nil {
@@ -281,6 +286,94 @@ func tprRunName(outs map[string]tprOut, label string) string {
 	return found[0]
 }
 
+// tprCovers derives P-150 (3i) from the six-package cover output: each cover
+// line's figure is that output's, its F(p) is floor's, and the package is in
+// the read set exactly when the figure is under F(p), else accepted by its
+// own-test figure.
+func tprCovers(summary string, outs map[string]tprOut, floor func(string) (int, error)) error {
+	o, ok := outs["six packages cover windows"]
+	if !ok || o.exit != "0" || !strings.Contains(o.cmd, " -count=1 -cover ") {
+		return fmt.Errorf("no six packages cover output with exit 0 and -count=1 -cover")
+	}
+	figs := map[string]string{}
+	for _, l := range tlpLines(o.text) {
+		m := tprCovOut.FindStringSubmatch(l)
+		if m == nil || figs[m[1]] != "" || !strings.Contains(o.cmd+" ", " ./internal/"+m[1]+" ") {
+			return fmt.Errorf("cover output line %q is not one ok line of a package its command names", l)
+		}
+		figs[m[1]] = m[2]
+	}
+	n := 0
+	for _, l := range tlpLines(summary) {
+		m := tprCover.FindStringSubmatch(l)
+		if m == nil {
+			continue
+		}
+		n++
+		f, err := floor(m[1])
+		if err != nil {
+			return err
+		}
+		x, _ := strconv.ParseFloat(m[2], 64)
+		under := x < float64(f)
+		if figs[m[1]] != m[2] || strconv.Itoa(f) != m[4] || under != (m[3] == "under") || under != (m[6] == "") || (!under && m[6] != m[2]) {
+			return fmt.Errorf("cover line %q: the output reads %q%%, F(p) is %d", l, figs[m[1]], f)
+		}
+	}
+	if n != 6 || len(figs) != 6 {
+		return fmt.Errorf("%d cover lines and %d cover output lines, want 6 each", n, len(figs))
+	}
+	return nil
+}
+
+// tprFloor is F(p) on Windows at rev: p's CoverageDebt pin (its @windows key
+// first), else CoverageFloor, read from tools/harness-gate/coverage.go.
+func tprFloor(rev string) func(string) (int, error) {
+	return func(p string) (int, error) {
+		src, err := tlpGit("show", rev+":"+tlpCov)
+		if err != nil {
+			return 0, err
+		}
+		base, pin, in := 0, 0, false
+		for _, l := range tlpLines(src) {
+			if v, ok := strings.CutPrefix(l, "const CoverageFloor = "); ok {
+				base, _ = strconv.Atoi(strings.TrimSpace(v))
+			}
+			in = (in || strings.HasPrefix(l, "var CoverageDebt = map[string]int{")) && l != "}"
+			if m := tprPin.FindStringSubmatch(l); in && m != nil {
+				n, _ := strconv.Atoi(m[2])
+				if m[1] == tprPkg+p+"@windows" {
+					return n, nil
+				}
+				if m[1] == tprPkg+p {
+					pin = n
+				}
+			}
+		}
+		if base == 0 {
+			return 0, fmt.Errorf("%s at %s has no CoverageFloor", tlpCov, rev[:8])
+		}
+		if pin > 0 {
+			return pin, nil
+		}
+		return base, nil
+	}
+}
+
+// tprP150 is P-150 (5)'s coverage clause: no run is terminal short of (p),
+// and every package of the six is accepted, by P-150 (3i) or a run.
+func tprP150(runs []tprRun, left []string) error {
+	for _, r := range runs {
+		if r.terminal && r.outcome != "p" {
+			return fmt.Errorf("run %d is a terminal (%s) accepting %s, which leaves %s unaccepted", r.n, r.outcome, r.accepted, strings.Join(left, ", "))
+		}
+	}
+	if len(left) > 0 {
+		return fmt.Errorf("no run accepts %s", strings.Join(left, ", "))
+	}
+	return nil
+}
+
 type tprState struct {
 	s       *tlpState
 	cs      []tprComment
@@ -288,6 +381,7 @@ type tprState struct {
 	summary string
 	runs    []tprRun
 	left    []string
+	floor   func(string) (int, error)
 }
 
 func (r *tprState) read() error {
@@ -318,7 +412,18 @@ func (r *tprState) summaryRuns() (err error) {
 	return err
 }
 
+func (r *tprState) cover() error {
+	floor := r.floor
+	if floor == nil {
+		floor = tprFloor(r.s.squash)
+	}
+	return tprCovers(r.summary, r.outs, floor)
+}
+
 func (r *tprState) gap(pkg string, n int, outcome string) error {
+	if err := tprP150(r.runs, r.left); err == nil || !strings.Contains(err.Error(), pkg) {
+		return fmt.Errorf("P-150 (5)'s coverage clause reads %v, not a failure on %s", err, pkg)
+	}
 	last := r.runs[len(r.runs)-1]
 	if !slices.Equal(r.left, []string{pkg}) || last.n != n || last.outcome != outcome || !last.terminal || last.accepted != "none" {
 		return fmt.Errorf("left unaccepted %q after run %d (%s, terminal %v, accepted %s)", r.left, last.n, last.outcome, last.terminal, last.accepted)
@@ -337,7 +442,8 @@ func tprSteps(ctx *godog.ScenarioContext, s *tlpState) {
 	ctx.Step(`^the comments of that PR are read with gh api$`, r.read)
 	ctx.Step(`^exactly one comment begins "Crew fixes index \(P-150\)", each comment it lists is on that PR and begins with its unique heading, and each output's parts run 1 to n and rebuild to the sha256sum and count of its first part's header$`, r.index)
 	ctx.Step(`^each command line of the summary names one output by its command, exit, sha256sum, count and parts, each run line has its ordinal, limit, exit, read set and the outcome and accepted packages its output derives by P-150 \(3ii\), and at most two abandoned launches have outputs with exit none and no changed-coverage: line$`, r.summaryRuns)
-	ctx.Step(`^"([^"]*)" is the one package neither P-150 \(3i\) nor a run accepts, after the terminal run (\d+) "\(([gnp])\)" accepting none, and the summary names its plan gap with the run's command and the package's diagnostic$`, r.gap)
+	ctx.Step(`^each package's cover line reads its figure in the six-package cover output and its F\(p\) from the squash's tools/harness-gate/coverage.go, in the read set exactly when under F\(p\) and otherwise accepted by its own-test figure$`, r.cover)
+	ctx.Step(`^"([^"]*)" is the one package neither P-150 \(3i\) nor a run accepts, after the terminal run (\d+) "\(([gnp])\)" accepting none, so P-150 \(5\)'s coverage clause fails on it, and the summary names its plan gap with the run's command and the package's diagnostic$`, r.gap)
 }
 
 const tprB = "GOWORK=off go -C tools/harness-gate run . changed-coverage --root ../.. --base b"
@@ -368,6 +474,14 @@ func tprFixture() []tprComment {
 	out("changed-coverage 5 windows abandoned 1", tprB+" --limit 180m", "none", "go: downloading\n")
 	out("changed-coverage 5 windows run 1", tprB+" --limit 180m", "0", cc+"a/b >= 86.0% floor 85 partial (1 of 2 test binaries)\n", cc+"c/d not judged (test binary "+tprPkg+"e/f.test failed)\n")
 	out("changed-coverage 5 windows run 2", tprB+" --limit 360m", "1", cc+"c/d 84.1% floor 85 complete\nchanged-coverage: FAILED: 1 of 2 changed packages\n", "\t"+tprPkg+"c/d: 84.1% < 85% of statements (1 of 2 covered)\n")
+	cov := "GOWORK=off go -C src/harness test -tags= -count=1 -cover"
+	var covered []string
+	for _, p := range []string{"a/b 80.0", "c/d 79.1", "g/h 90.0", "i/j 90.0", "k/l 90.0", "m/n 90.0"} {
+		f := strings.Fields(p)
+		cov += " ./internal/" + f[0]
+		covered = append(covered, "ok  \t"+tprPkg+f[0]+"\t1.0s\tcoverage: "+f[1]+"% of statements\n")
+	}
+	out("six packages cover windows", cov, "0", strings.Join(covered, ""))
 	sum := []string{tprSummary, "- `internal/a/b`: 80.0% under F(p) 85: read set of P-150 (3ii)", "- `internal/c/d`: 79.1% under F(p) 85: read set of P-150 (3ii)"}
 	for _, p := range []string{"g/h", "i/j", "k/l", "m/n"} {
 		sum = append(sum, "- `internal/"+p+"`: 90.0% at or over F(p) 85: accepted by P-150 (3i) own-test figure 90.0; gate figure not measured")
@@ -418,9 +532,69 @@ func TestTprReadsBackRunsAndRejectsTampering(t *testing.T) {
 		cs := tprFixture()
 		mut(cs)
 		r := &tprState{s: &tlpState{pr: "764"}, cs: cs}
-		if r.index() == nil && r.summaryRuns() == nil {
+		r.floor = func(string) (int, error) { return 85, nil }
+		if r.index() == nil && r.summaryRuns() == nil && r.cover() == nil {
 			t.Errorf("%s passed", name)
 		}
+	}
+}
+
+func TestTprCoversDeriveP150ThreeIFromTheCoverOutput(t *testing.T) {
+	f85 := func(string) (int, error) { return 85, nil }
+	r := &tprState{s: &tlpState{pr: "764"}, cs: tprFixture(), floor: f85}
+	if err := r.index(); err != nil || r.cover() != nil {
+		t.Fatalf("the fixture's cover lines: %v, %v", err, r.cover())
+	}
+	r.floor = func(p string) (int, error) { return map[bool]int{true: 79, false: 85}[p == "a/b"], nil }
+	if r.cover() == nil {
+		t.Error("a/b's 80.0% stayed in the read set over a pin of 79")
+	}
+	r.floor = f85
+	for _, c := range [][2]string{
+		{"`internal/a/b`: 80.0% under", "`internal/a/b`: 80.1% under"},
+		{"`internal/g/h`: 90.0% at or over F(p) 85: accepted by P-150 (3i) own-test figure 90.0", "`internal/g/h`: 90.0% at or over F(p) 85: accepted by P-150 (3i) own-test figure 91.0"},
+		{"`internal/c/d`: 79.1% under F(p) 85: read set of P-150 (3ii)", "`internal/c/d`: 79.1% at or over F(p) 85: accepted by P-150 (3i) own-test figure 79.1; gate figure not measured"},
+		{"`internal/m/n`: 90.0% at or over F(p) 85", "`internal/m/n`: 90.0% at or over F(p) 79"},
+	} {
+		s := r.summary
+		r.summary = strings.Replace(s, c[0], c[1], 1)
+		if r.summary == s || r.cover() == nil {
+			t.Errorf("%q passed", c[1])
+		}
+		r.summary = s
+	}
+	cs := tprFixture()
+	cs = append(cs[:len(cs)-1], tprComment{9, tprIndexHead, cs[0].IssueURL}, cs[len(cs)-1])
+	if _, _, err := tprRead(cs, "764"); err == nil {
+		t.Error("a second index holding only its heading passed")
+	}
+	cs = tprFixture()
+	cs[1].Body = strings.TrimSuffix(cs[1].Body, "```")
+	if _, _, err := tprRead(cs, "764"); err == nil {
+		t.Error("an output part with an open fence passed")
+	}
+}
+
+func TestTprP150AcceptsOnlyWhenEveryPackageIsAccepted(t *testing.T) {
+	ok := []tprRun{{1, "n", "a/b", false}, {2, "p", "c/d", true}}
+	if err := tprP150(ok, nil); err != nil {
+		t.Fatalf("a (p) run accepting the rest: %v", err)
+	}
+	for name, c := range map[string]struct {
+		runs []tprRun
+		left []string
+	}{
+		"a terminal (g)":        {[]tprRun{{1, "n", "a/b", false}, {2, "g", "none", true}}, []string{"c/d"}},
+		"(n) limit at 360m":     {[]tprRun{{1, "n", "a/b", true}}, []string{"c/d"}},
+		"a package left at (n)": {[]tprRun{{1, "n", "a/b", false}}, []string{"c/d"}},
+	} {
+		if err := tprP150(c.runs, c.left); err == nil || !strings.Contains(err.Error(), "c/d") {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	r := &tprState{s: &tlpState{pr: "764"}, cs: tprFixture()}
+	if r.index() != nil || r.summaryRuns() != nil || tprP150(r.runs, r.left) == nil {
+		t.Error("the fixture's terminal run 2 (g) passed P-150 (5)")
 	}
 }
 
