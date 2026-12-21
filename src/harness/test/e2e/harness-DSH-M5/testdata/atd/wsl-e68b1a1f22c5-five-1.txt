@@ -1,0 +1,15 @@
+atd run record
+commit: e68b1a1f22c5cf2be87d66d1d89ccbcd83cdeccd
+host: WSL
+label: five-1
+command: GOWORK=off go -C src/harness test -count=1 ./internal/session/store/allevents/ ./internal/session/upload/ ./internal/ui/msg/ ./internal/ui/feedbackui/ ./internal/boot/builtin/
+exit: 0
+elapsed: 22.0
+--- output ---
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/store/allevents	0.288s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/upload	2.387s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/msg	0.021s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/feedbackui	0.954s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/boot/builtin	20.138s
+--- end of output ---
+sha256: f02490c6b9fcef103540edf7d2dd0696cb6620c28d9b717b1b1648467b96d3f8

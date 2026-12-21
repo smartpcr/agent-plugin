@@ -1,0 +1,32 @@
+atd run record
+commit: e68b1a1f22c5cf2be87d66d1d89ccbcd83cdeccd
+host: WSL
+label: release
+command: GOWORK=off go -C src/harness test -tags= -count=10 -v -run '^TestReleaseResumeDoesNotRestoreAnAttachedPlugin$' ./internal/boot/builtin
+exit: 0
+elapsed: 24.6
+--- output ---
+=== RUN   TestReleaseResumeDoesNotRestoreAnAttachedPlugin
+--- PASS: TestReleaseResumeDoesNotRestoreAnAttachedPlugin (4.91s)
+=== RUN   TestReleaseResumeDoesNotRestoreAnAttachedPlugin
+--- PASS: TestReleaseResumeDoesNotRestoreAnAttachedPlugin (1.02s)
+=== RUN   TestReleaseResumeDoesNotRestoreAnAttachedPlugin
+--- PASS: TestReleaseResumeDoesNotRestoreAnAttachedPlugin (0.98s)
+=== RUN   TestReleaseResumeDoesNotRestoreAnAttachedPlugin
+--- PASS: TestReleaseResumeDoesNotRestoreAnAttachedPlugin (0.97s)
+=== RUN   TestReleaseResumeDoesNotRestoreAnAttachedPlugin
+--- PASS: TestReleaseResumeDoesNotRestoreAnAttachedPlugin (1.05s)
+=== RUN   TestReleaseResumeDoesNotRestoreAnAttachedPlugin
+--- PASS: TestReleaseResumeDoesNotRestoreAnAttachedPlugin (0.96s)
+=== RUN   TestReleaseResumeDoesNotRestoreAnAttachedPlugin
+--- PASS: TestReleaseResumeDoesNotRestoreAnAttachedPlugin (0.94s)
+=== RUN   TestReleaseResumeDoesNotRestoreAnAttachedPlugin
+--- PASS: TestReleaseResumeDoesNotRestoreAnAttachedPlugin (0.96s)
+=== RUN   TestReleaseResumeDoesNotRestoreAnAttachedPlugin
+--- PASS: TestReleaseResumeDoesNotRestoreAnAttachedPlugin (0.97s)
+=== RUN   TestReleaseResumeDoesNotRestoreAnAttachedPlugin
+--- PASS: TestReleaseResumeDoesNotRestoreAnAttachedPlugin (0.92s)
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/boot/builtin	13.729s
+--- end of output ---
+sha256: ca79f456de58154434ce318d5913ad4d35e9854008e9ade5ede2e2b6b7321dd2

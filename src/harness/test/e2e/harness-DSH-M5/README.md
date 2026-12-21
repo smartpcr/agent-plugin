@@ -492,6 +492,20 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   file is added after `122d037d`, the Lanes end counts equal the files' and both hosts' newest
   `changed-coverage` runs on `7aaeaf1b` pass all five packages. `TestTqr*` hold its fixtures.
   The suite needs `gh` and network access.
+- `plugin_attach_race_recovery_attached_plugin_tools_declared_when_attach_returns` (prefix `atd`)
+  proves Stage 15.1 (P-146) from PR #838's body, read with `gh pr view`, against git: the diagnostic
+  commit (d) changes only the line-316 `t.Fatalf`; the *Race* block's quoted load sessions are valid
+  (wrapper times ordered, one builtin result line, ten probe passes) and give class (N) with no later
+  class, cross-checked against the archive directories under `E:\p146\` when present; in (N) no
+  `attach_*_test.go` file, hook, regression test or hook patch exists; the staticcheck record is
+  checked row by row against `git log` from (d); the squash commit touches only
+  `release_attach_test.go` and no gate; and the coverage block's runs on M are judged under P-151.
+  The repeat proof's host runs on C are replayed from the sealed records in `testdata/atd/`
+  (`<host>-<C12>-<label>.txt`, each ending in the sha256 seal of its preceding bytes); a missing record,
+  or `DSH_M5_ATD_LIVE=1`, runs them live on a fresh Windows worktree and in WSL and rewrites the record.
+  P-156 (1)'s carried check runs for C and for M as each scenario's last step and fails while the
+  PR head carries #850's `src/harness/test/e2e/harness-DSH-M5/` files after C (proof paths under
+  (iii)); this is raised as a plan question, not loosened. `TestAtd*` hold its fixtures.
 
 Each later stage adds its `<feature>.feature` and `<feature>_test.go` pair here. No other file declares a
 `TestMain`. The scenarios a suite exercises against real external programs are the indexed `DH-E-*`
