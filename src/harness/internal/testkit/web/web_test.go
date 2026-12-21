@@ -255,12 +255,25 @@ func TestStubTreeAndHomeGoAfterAFailedRun(t *testing.T) {
 		{"tripwire failure", "DSH_STUBDSH_PLAY=1", "tripwire UnusedRecordings"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			if c.name == "startup timeout" {
-				old := LinkTimeout
-				LinkTimeout = 3 * time.Second
-				t.Cleanup(func() { LinkTimeout = old })
-			}
 			report := filepath.Join(t.TempDir(), "report")
+			if c.name == "startup timeout" {
+				// A handshake: the wait for the link ends once the stub has
+				// started its child and written its report, never on a clock the
+				// stub's start (slow under a lane's load) can outrun.
+				// LinkTimeout's default still bounds a stub that never reports.
+				old := linkWait
+				linkWait = func() (context.Context, context.CancelFunc) {
+					ctx, cancel := context.WithTimeout(context.Background(), LinkTimeout)
+					reported, done := context.WithCancelCause(ctx)
+					go func() {
+						if procwait.Poll(ctx, func() bool { return reportWritten(report) }) == nil {
+							done(errors.New("the stub dsh reported its tree and printed no link"))
+						}
+					}()
+					return reported, func() { done(context.Canceled); cancel() }
+				}
+				t.Cleanup(func() { linkWait = old })
+			}
 			var rec *recordingTB
 			t.Run("run", func(t *testing.T) {
 				stub := overStubs(t, &fakePage{resets: "[]"})
@@ -291,6 +304,13 @@ func TestStubTreeAndHomeGoAfterAFailedRun(t *testing.T) {
 			}
 		})
 	}
+}
+
+// reportWritten reports whether the stub dsh's report at path holds both its
+// lines: os.WriteFile creates the file before it writes it.
+func reportWritten(path string) bool {
+	b, err := os.ReadFile(path)
+	return err == nil && strings.Count(string(b), "\n") >= 2
 }
 
 // TestStartFailsAndNeverSkipsOnTheStubBrowser: Start over the stub browser,
