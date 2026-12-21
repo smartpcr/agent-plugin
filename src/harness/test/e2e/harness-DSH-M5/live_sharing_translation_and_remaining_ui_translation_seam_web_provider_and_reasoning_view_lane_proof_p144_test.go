@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/cucumber/godog"
 )
@@ -44,6 +45,7 @@ const (
 	tprIndexHead = "Crew fixes index (P-150)"
 	tprSummary   = "**Crew fixes (P-150).**"
 	tprPkg       = "github.com/smartpcr/agent-plugin/src/harness/internal/"
+	tprMaxChars  = 60000
 )
 
 var (
@@ -55,7 +57,7 @@ var (
 	tprCovOut  = regexp.MustCompile(`^ok  \t` + regexp.QuoteMeta(tprPkg) + `(\S+)\t\S+\tcoverage: ([0-9.]+)% of statements$`)
 	tprPin     = regexp.MustCompile(`^\s*"([^"]+)":\s*(\d+),`)
 	tprRunLine = regexp.MustCompile(`^changed-coverage run (\d+): limit (\d+m); outcome \(([gnp])\)([^;]*); exit (\d+|none); read set at start: ([^;]+); accepted: (.+)$`)
-	tprAband   = regexp.MustCompile(`^abandoned launch (\d+): .*; changed-coverage lines: 0; exit file: none; block: (abandoned \d+)$`)
+	tprAband   = regexp.MustCompile(`^abandoned launch (\d+): stopped before a result \(P-150 \(3iii\)\); reason: [^;\s][^;]*; changed-coverage lines: 0; exit file: none; block: (abandoned \d+)$`)
 	tprFigure  = regexp.MustCompile(`^(?:([0-9.]+)% floor (\d+) complete|>= ([0-9.]+)% floor (\d+) partial \((\d+) of (\d+) test binaries\))$`)
 	tprBinary  = regexp.MustCompile(`^not judged \(test binary (.+)\.test failed\)$`)
 	tprReason  = regexp.MustCompile(`^not judged \((limit|test binary \S+\.test failed|go tool covdata textfmt failed|go test -cover of the packages without tests failed|coverage directory: .+)\)$`)
@@ -92,9 +94,10 @@ func tprRead(cs []tprComment, pr string) (map[string]tprOut, string, error) {
 			idx = append(idx, c)
 		}
 	}
-	if len(idx) != 1 {
-		return nil, "", fmt.Errorf("%d comments begin %q, want one", len(idx), tprIndexHead)
+	if len(idx) != 1 || utf8.RuneCountInString(idx[0].Body) > tprMaxChars {
+		return nil, "", fmt.Errorf("%d comments begin %q, want one of at most %d characters", len(idx), tprIndexHead, tprMaxChars)
 	}
+	fences := map[string][]int{}
 	outs, seen, summary := map[string]tprOut{}, map[string]bool{}, ""
 	var cur string
 	for _, l := range tlpLines(idx[0].Body)[1:] {
@@ -105,8 +108,8 @@ func tprRead(cs []tprComment, pr string) (map[string]tprOut, string, error) {
 		id, _ := strconv.ParseInt(m[1], 10, 64)
 		c, ok := byID[id]
 		ls := tlpLines(c.Body)
-		if !ok || !strings.HasSuffix(c.IssueURL, "/issues/"+pr) || len(ls) == 0 || ls[0] != m[2] || seen[m[2]] {
-			return nil, "", fmt.Errorf("index line %q: the comment is missing, off #%s, repeated or not headed so", l, pr)
+		if !ok || !strings.HasSuffix(c.IssueURL, "/issues/"+pr) || len(ls) == 0 || ls[0] != m[2] || seen[m[2]] || utf8.RuneCountInString(c.Body) > tprMaxChars {
+			return nil, "", fmt.Errorf("index line %q: the comment is missing, off #%s, repeated, not headed so or over %d characters (P-134 (5f))", l, pr, tprMaxChars)
 		}
 		seen[m[2]] = true
 		if m[2] == tprSummary {
@@ -138,6 +141,7 @@ func tprRead(cs []tprComment, pr string) (map[string]tprOut, string, error) {
 			return nil, "", fmt.Errorf("%q: %v", m[2], err)
 		}
 		o.text += text
+		fences[p[1]] = append(fences[p[1]], len(body[0]))
 		outs[p[1]], cur = o, p[1]
 	}
 	if summary == "" {
@@ -147,6 +151,15 @@ func tprRead(cs []tprComment, pr string) (map[string]tprOut, string, error) {
 		sum := sha256.Sum256([]byte(o.text))
 		if o.parts != o.of || hex.EncodeToString(sum[:]) != o.sha || strconv.Itoa(len(o.text)) != o.want {
 			return nil, "", fmt.Errorf("%s: parts %d of %d rebuild to sha256sum %x, count %d; its header names %s, count %s", name, o.parts, o.of, sum[:4], len(o.text), o.sha[:8], o.want)
+		}
+		want := 3
+		for _, run := range regexp.MustCompile("`+").FindAllString(o.text, -1) {
+			want = max(want, len(run)+1)
+		}
+		for k, f := range fences[name] {
+			if f != want {
+				return nil, "", fmt.Errorf("%s part %d's fence is %d backticks; P-134 (5f) wants %d, one more than the text's longest run and at least three", name, k+1, f, want)
+			}
 		}
 		o.count = len(o.text)
 		outs[name] = o
@@ -382,11 +395,13 @@ func tprLaunch(o tprOut) error {
 	return nil
 }
 
-// tprRunName is the one changed-coverage output whose name ends with the run's label.
+// tprRunName is the one output named `changed-coverage <s8> <GOOS> <label>`
+// (P-150 (4)), with <s8> and <GOOS> its own header's squash and host.
 func tprRunName(outs map[string]tprOut, label string) string {
 	var found []string
-	for name := range outs {
-		if strings.HasPrefix(name, "changed-coverage ") && strings.HasSuffix(name, " "+label) {
+	for name, o := range outs {
+		goos, _, _ := strings.Cut(o.host, " ")
+		if len(o.squash) == 40 && name == "changed-coverage "+o.squash[:8]+" "+goos+" "+label {
 			found = append(found, name)
 		}
 	}
@@ -620,7 +635,7 @@ func tprSteps(ctx *godog.ScenarioContext, s *tlpState) {
 	ctx.Step(`^exactly one comment begins "Crew fixes index \(P-150\)", each comment it lists is on that PR and begins with its unique heading, and each output's parts run 1 to n and rebuild to the sha256sum and count of its first part's header$`, r.index)
 	ctx.Step(`^each command line of the summary names one output by its command, exit, sha256sum, count and parts, each run line has its ordinal, its command on the squash's parent B with its limit, its exit, read set and the outcome and accepted packages its output derives by P-150 \(3ii\), each failed binary of an \(n\) run has its passing standalone check listed before the next run, and at most two abandoned launches have outputs with exit none and no changed-coverage: line$`, r.summaryRuns)
 	ctx.Step(`^each package's cover line reads its figure in the six-package cover output and its F\(p\) from the squash's tools/harness-gate/coverage.go, in the read set exactly when under F\(p\) and otherwise accepted by its own-test figure$`, r.cover)
-	ctx.Step(`^the summary's squash line names the squash, H, H' and the host, and its commit list is git rev-list --first-parent from the records commit to H, oldest first, each entry's parents, tree, author, subject and name-status as git prints them, the lanes-end fixes in the "Lanes-end fixes \(P-141\)" block's order ending at H', and each crew fix's one finding a #764 comment at a file it changes or ":0", made before the fix and quoted by a reply made after it$`, r.commits)
+	ctx.Step(`^the summary's squash line names the squash, H, H' and the host, and its commit list is git rev-list --first-parent from the records commit "([0-9a-f]{7,40})", the newest first-parent commit adding a runs/ file, to H, oldest first, each entry's parents, tree, author, subject and name-status as git prints them, the lanes-end fixes in the "Lanes-end fixes \(P-141\)" block's order ending at H', and each crew fix's one finding a #764 comment at a file it changes or ":0", made before the fix and quoted by the first reply made after it$`, r.commits)
 	ctx.Step(`^the merger-resolved merge's output is exactly what its six checks print when rerun: its forge-merger@local author and parents, its second parent on origin/main, merge-tree exit 1, the diff against that tree only in the conflicted files, and each conflicted file at the squash equal to that tree's with its conflict marker lines removed$`, r.merge)
 	ctx.Step(`^every output is on the squash and host, the package checks are the list, scenario list and go test -json commands of each package the crew fixes change, in order with exit 0, the cover command names exactly those packages, no other output is outside the merge and changed-coverage ones, and each changed file's selection and verdict and each test's final Action line are those the outputs derive by P-134 \(5e\) \(e1\), \(e4\)$`, r.packages)
 	ctx.Step(`^"([^"]*)" is the one package neither P-150 \(3i\) nor a run accepts, after the terminal run (\d+) "\(([gnp])\)" accepting none, so P-150 \(5\)'s coverage clause fails on it, and the summary's one plan gap line names the run's command, output, exit 1, B, read set at F\(p\), and the package's line and diagnostic under the FAILED: line its output holds$`, r.gap)
@@ -654,9 +669,9 @@ func tprFixture() []tprComment {
 		cmds = append(cmds, fmt.Sprintf("- `%s` exit %s: sha256sum `%x`, count %d, parts 1 to %d of *Crew fix output (P-150): %s*", cmd, exit, sum, len(text), len(parts), name))
 	}
 	cc := "changed-coverage: " + tprPkg
-	out("changed-coverage 5 windows abandoned 1", tprB+" --limit 180m", "none", tprLaunchText)
-	out("changed-coverage 5 windows run 1", tprB+" --limit 180m", "0", cc+"a/b >= 86.0% floor 85 partial (1 of 2 test binaries)\n", cc+"c/d not judged (test binary "+tprPkg+"e/f.test failed)\n")
-	out("changed-coverage 5 windows run 2", tprB+" --limit 360m", "1", cc+"c/d 84.1% floor 85 complete\nchanged-coverage: FAILED: 1 of 2 changed packages\n", "\t"+tprPkg+"c/d: 84.1% < 85% of statements (1 of 2 covered)\n")
+	out("changed-coverage 55555555 windows abandoned 1", tprB+" --limit 180m", "none", tprLaunchText)
+	out("changed-coverage 55555555 windows run 1", tprB+" --limit 180m", "0", cc+"a/b >= 86.0% floor 85 partial (1 of 2 test binaries)\n", cc+"c/d not judged (test binary "+tprPkg+"e/f.test failed)\n")
+	out("changed-coverage 55555555 windows run 2", tprB+" --limit 360m", "1", cc+"c/d 84.1% floor 85 complete\nchanged-coverage: FAILED: 1 of 2 changed packages\n", "\t"+tprPkg+"c/d: 84.1% < 85% of statements (1 of 2 covered)\n")
 	cov := "GOWORK=off go -C src/harness test -tags= -count=1 -cover"
 	var covered []string
 	for _, p := range []string{"a/b 80.0", "c/d 79.1", "g/h 90.0", "i/j 90.0", "k/l 90.0", "m/n 90.0"} {
@@ -665,7 +680,7 @@ func tprFixture() []tprComment {
 		covered = append(covered, "ok  \t"+tprPkg+f[0]+"\t1.0s\tcoverage: "+f[1]+"% of statements\n")
 	}
 	out("six packages cover windows", cov, "0", strings.Join(covered, ""))
-	out("changed-coverage 5 windows run 1 binary e/f", "GOWORK=off go -C src/harness test -count=1 ./internal/e/f", "0", "ok  \t"+tprPkg+"e/f\t1.0s\n")
+	out("changed-coverage 55555555 windows run 1 binary e/f", "GOWORK=off go -C src/harness test -count=1 ./internal/e/f", "0", "ok  \t"+tprPkg+"e/f\t1.0s\n")
 	sum := []string{tprSummary, "- `internal/a/b`: 80.0% under F(p) 85: read set of P-150 (3ii)", "- `internal/c/d`: 79.1% under F(p) 85: read set of P-150 (3ii)"}
 	for _, p := range []string{"g/h", "i/j", "k/l", "m/n"} {
 		sum = append(sum, "- `internal/"+p+"`: 90.0% at or over F(p) 85: accepted by P-150 (3i) own-test figure 90.0; gate figure not measured")
@@ -674,8 +689,8 @@ func tprFixture() []tprComment {
 		"changed-coverage run 1: limit 180m; outcome (n) 1 of 3; exit 0; read set at start: a/b, c/d; accepted: a/b",
 		"failed binary of run 1: e/f.test, outside the read set; `GOWORK=off go -C src/harness test -count=1 ./internal/e/f` exit 0; block: run 1 binary e/f",
 		"changed-coverage run 2: limit 360m; outcome (g); exit 1; read set at start: c/d; accepted: none",
-		"plan gap of run 2 (P-150 (3ii) (g), P-93 (3)): command `"+tprB+" --limit 360m`; output *Crew fix output (P-150): changed-coverage 5 windows run 2*; exit 1; B `b`; read set c/d at F(p) 85; its line `"+cc+"c/d 84.1% floor 85 complete` and the diagnostic `"+tprPkg+"c/d: 84.1% < 85% of statements (1 of 2 covered)` under `changed-coverage: FAILED: 1 of 2 changed packages`; terminal, no rerun; the raise is a later stage's under P-93 (3)",
-		"abandoned launch 1: stopped before a result (P-150 (3iii)); changed-coverage lines: 0; exit file: none; block: abandoned 1")
+		"plan gap of run 2 (P-150 (3ii) (g), P-93 (3)): command `"+tprB+" --limit 360m`; output *Crew fix output (P-150): changed-coverage 55555555 windows run 2*; exit 1; B `b`; read set c/d at F(p) 85; its line `"+cc+"c/d 84.1% floor 85 complete` and the diagnostic `"+tprPkg+"c/d: 84.1% < 85% of statements (1 of 2 covered)` under `changed-coverage: FAILED: 1 of 2 changed packages`; terminal, no rerun; the raise is a later stage's under P-93 (3)",
+		"abandoned launch 1: stopped before a result (P-150 (3iii)); reason: it ran under PowerShell 5.1; changed-coverage lines: 0; exit file: none; block: abandoned 1")
 	add(tprSummary, strings.Join(sum[1:], "\n"))
 	idx = append(idx[:1], append(idx[len(idx)-1:], idx[1:len(idx)-1]...)...)
 	return append(cs, tprComment{ID: 1, Body: strings.Join(idx, "\n"), IssueURL: "https://api.github.com/repos/o/r/issues/764"})
@@ -772,6 +787,44 @@ func TestTprReadsOneFencePairAndEveryOutputOnce(t *testing.T) {
 			t.Errorf("%s passed", name)
 		}
 	}
+	for name, mut := range map[string]func([]tprComment){
+		"a fence one longer than needed": func(cs []tprComment) {
+			cs[1].Body = strings.ReplaceAll(cs[1].Body, "```", "````")
+		},
+		"a run output named under another squash": func(cs []tprComment) {
+			for i := range cs {
+				cs[i].Body = strings.ReplaceAll(cs[i].Body, "changed-coverage 55555555 windows run 1", "changed-coverage 5 windows run 1")
+			}
+		},
+	} {
+		cs := tprFixture()
+		mut(cs)
+		r := &tprState{s: &tlpState{pr: "764"}, cs: cs, base: "b"}
+		if r.index() == nil && r.summaryRuns() == nil {
+			t.Errorf("%s passed", name)
+		}
+	}
+	one := func(fence, extra string) error {
+		text := "a ``` b\n"
+		sum := sha256.Sum256([]byte(text))
+		u := "https://api.github.com/repos/o/r/issues/764"
+		head := "**Crew fix output (P-150): x windows, part 1 of 1.**"
+		_, _, err := tprRead([]tprComment{
+			{ID: 1, Body: tprIndexHead + "\nEvidence comment 2: " + head + "\nEvidence comment 3: " + tprSummary, IssueURL: u},
+			{ID: 2, Body: head + fmt.Sprintf("\nsquash `%s`; host `windows amd64`; command `c`; exit 0; sha256sum `%x`; count %d\n", strings.Repeat("5", 40), sum, len(text)) + fence + "\n" + text + fence, IssueURL: u},
+			{ID: 3, Body: tprSummary + "\n" + extra, IssueURL: u},
+		}, "764")
+		return err
+	}
+	if err := one("````", strings.Repeat("é", tprMaxChars-len(tprSummary)-1)); err != nil {
+		t.Errorf("a four-backtick fence over a three-backtick run, in a comment of 60,000 characters: %v", err)
+	}
+	if one("```", "") == nil {
+		t.Error("a fence no longer than the text's backtick run passed")
+	}
+	if one("````", strings.Repeat("é", tprMaxChars-len(tprSummary))) == nil {
+		t.Error("a comment of 60,001 characters passed")
+	}
 	o := tprOut{cmd: tprB + " --limit 180m", text: tprLaunchText}
 	if err := tprLaunch(o); err != nil {
 		t.Fatalf("the fixture's launch: %v", err)
@@ -803,7 +856,13 @@ func TestTprReadsOneFencePairAndEveryOutputOnce(t *testing.T) {
 			return strings.Replace(b, "\nabandoned launch 1: stopped", "\nlaunch note 1: stopped", 1)
 		},
 		"an abandoned block of another line": func(b string) string { return strings.Replace(b, "block: abandoned 1", "block: abandoned 2", 1) },
-		"command lines out of index order":   swap,
+		"an abandoned line without its reason": func(b string) string {
+			return strings.Replace(b, "reason: it ran under PowerShell 5.1; ", "", 1)
+		},
+		"an abandoned line of another declaration": func(b string) string {
+			return strings.Replace(b, "stopped before a result (P-150 (3iii))", "stopped (P-150 (3iii))", 1)
+		},
+		"command lines out of index order": swap,
 	} {
 		cs := tprFixture()
 		cs[sm].Body = mut(cs[sm].Body)
@@ -816,7 +875,7 @@ func TestTprReadsOneFencePairAndEveryOutputOnce(t *testing.T) {
 	if err := r.index(); err != nil {
 		t.Fatal(err)
 	}
-	cc, run1 := "changed-coverage: "+tprPkg, "changed-coverage 5 windows run 1"
+	cc, run1 := "changed-coverage: "+tprPkg, "changed-coverage 55555555 windows run 1"
 	o = r.outs[run1]
 	o.text = strings.Replace(o.text, cc+"c/d not judged (test binary "+tprPkg+"e/f.test failed)\n", cc+"c/d not judged (limit)\n"+cc+"z/z not judged (test binary "+tprPkg+"e/f.test failed)\n", 1)
 	r.outs[run1] = o

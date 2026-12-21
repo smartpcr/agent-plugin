@@ -587,22 +587,45 @@ func tlpSaysSuperseded(body, r string) bool {
 
 var tlpNegated = regexp.MustCompile(`(?i)(\bnot|\bnever|\bno longer|n't|\bnor|\bno)\s+(?:been\s+|be\s+|yet\s+|read\s+as\s+)?$`)
 
-// tlpAffirms: text holds phrase (case, backticks and bold ignored) at least
-// once with no negation ("not", "never", "no longer", "n't", "nor", "no")
-// right before it.
+// tlpAffirms: text affirms phrase and never denies it (tlpClaims), so a text
+// that both claims and negates it ("not covered (P-125) ...; covered (P-125)")
+// affirms nothing.
 func tlpAffirms(text, phrase string) bool {
+	yes, no := tlpClaims(text, phrase)
+	return yes && !no
+}
+
+// tlpClaims reads each whole-word occurrence of phrase in text (case,
+// backticks and bold ignored; "uncovered" or "10 held" never match "covered"
+// or "0 held"): yes when one has no negation ("not", "never", "no longer",
+// "n't", "nor", "no") right before it, no when one has.
+func tlpClaims(text, phrase string) (yes, no bool) {
 	t := strings.ToLower(strings.NewReplacer("`", "", "**", "").Replace(text))
 	phrase = strings.ToLower(phrase)
-	for from := 0; ; {
-		i := strings.Index(t[from:], phrase)
-		if i < 0 {
+	word := func(s string, i int) bool {
+		if i < 0 || i >= len(s) {
 			return false
 		}
-		if !tlpNegated.MatchString(t[:from+i]) {
-			return true
-		}
-		from += i + len(phrase)
+		c := s[i]
+		return c == '_' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9'
 	}
+	for from := 0; phrase != ""; {
+		i := strings.Index(t[from:], phrase)
+		if i < 0 {
+			return yes, no
+		}
+		at, end := from+i, from+i+len(phrase)
+		from = at + 1
+		if word(t, at-1) && word(phrase, 0) || word(t, end) && word(phrase, len(phrase)-1) {
+			continue
+		}
+		if tlpNegated.MatchString(t[:at]) {
+			no = true
+		} else {
+			yes = true
+		}
+	}
+	return yes, no
 }
 
 // tlpListedUnder: a line of body names file as a whole name, and it or one of
@@ -1180,8 +1203,13 @@ func TestTlpAffirmsRejectsNegation(t *testing.T) {
 		"it is **`covered (P-125)`** with the line":              true,
 		"but G is never `covered (P-125)` (P-129 (A1))":          false,
 		"the gate is not covered (P-125)":                        false,
-		"not covered (P-125) on run 1; covered (P-125) on run 2": true,
+		"not covered (P-125) on run 1; covered (P-125) on run 2": false,
+		"covered (P-125) on run 2; never covered (P-125) on 1":   false,
 		"was no longer read as superseded":                       false,
+		"it is uncovered (P-125) now":                            false,
+		"a recovered (P-125) gate":                               false,
+		"unsuperseded":                                           false,
+		"superseded, then covered (P-125)":                       true,
 	} {
 		phrase := "covered (p-125)"
 		if strings.Contains(text, "superseded") {
@@ -1190,5 +1218,11 @@ func TestTlpAffirmsRejectsNegation(t *testing.T) {
 		if got := tlpAffirms(text, phrase); got != want {
 			t.Errorf("tlpAffirms(%q) = %v", text, got)
 		}
+	}
+	if !tlpAffirms("Current E: 0 held refusals.", "0 held refusals") || tlpAffirms("Current E: 10 held refusals.", "0 held refusals") {
+		t.Error("a count read inside a larger number")
+	}
+	if yes, no := tlpClaims("not covered (P-125); covered (P-125)", "covered (P-125)"); !yes || !no {
+		t.Errorf("a contradictory claim read as yes %v, no %v", yes, no)
 	}
 }

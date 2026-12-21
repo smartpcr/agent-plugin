@@ -420,9 +420,11 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   the attestation under it beside at most one `information only:` line of the retry's first run,
   P-52's root line under the run, no test covered on two candidates and `<mb>`..E touching only
   coverage.go's soffice and ui/transcript lines (each deleted at most once), and E green as P-133
-  (5a) defines it (not R `7a96e675`; any quoted kill message with its line and both (5a) lines under
-  the run). E's entry has no P-133 line and no kill message, so
-  "E's gate cover read under P-133 holds" has nothing to read on E. The `_lane_proof_p150_test.go`
+  (5a) defines it (not R `7a96e675`): `tpcGreen` admits a kill message only among the green run's
+  own lines, and `tpc5a` then needs its full quoted line and exactly one counted-part and one
+  killed-part line there; `TestTpcGreenAnd5aReadAKilledGreenRunTogether` runs both on one entry.
+  A line that both claims and denies `covered (P-125)`, or an entry claiming green and covered,
+  fails; `tlpAffirms` matches whole words and rejects a negated or contradicted claim. The `_lane_proof_p150_test.go`
   steps (prefix `tpf`) prove P-150 (1) and (1b) in git: `122d037d`..fix 5 is one clean Forge merge
   and the block's Fix list, each fix with one parent and author as its entry quotes them, its
   quoted name-status equal to git's (M or A only, own-diff paths, nothing under tools/harness-gate or
@@ -433,7 +435,10 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   `_lane_proof_p144_test.go` steps (prefix `tpr`) read P-150 (4)'s comments on #764 back by P-144 (3):
   the one `Crew fixes index (P-150)` comment, each listed comment on #764 under its unique heading,
   each output rebuilt from its parts (a heading, part 1's header line, then exactly one fence pair
-  of one length, no content line able to close it early) to the sha256sum and count of its header,
+  one backtick longer than the rebuilt text's longest backtick run and at least three, no content
+  line able to close it early, each comment at most 60,000 characters),
+  each `changed-coverage` output named `changed-coverage <squash8> <GOOS> <label>` from its own header,
+  each abandoned line carrying `stopped before a result (P-150 (3iii)); reason: <sentence>` to the sha256sum and count of its header,
   the summary's command lines in index order, each run, binary and abandoned output used once and
   every `changed-coverage` output used, the abandoned launch's `.ps1`, `.pid` and `.log` sections
   (`GOWORK = 'off'`, the command redirected to its log, one positive pid, a non-empty log; its
@@ -452,13 +457,17 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   P-150 (3i) and the P-150 (5) predicate are derived, not quoted. `TestTpr*` hold its fixtures. The
   `_lane_proof_p150inv_test.go` steps (prefix `tpi`) rebuild P-150's inventory: the squash line
   names the squash, H, H' and the host; the commit list is `git rev-list --first-parent` from the
-  records commit to H with each entry's parents, tree, author, subject and name-status from git,
-  the lanes-end fixes in the block's order ending at H', and each crew fix's one finding a #764
-  comment on a file it changes, made before the fix and quoted by a reply made after it; the
+  records commit `122d037d` (also the newest first-parent non-merge commit adding a `runs/` file, so
+  the summary cannot move its boundary) to H with each entry's parents, tree, author, subject and
+  name-status from git, the lanes-end fixes in the block's order ending at H', and each crew fix's
+  one finding a #764 comment on a file it changes, made before the fix and quoted by the first
+  #764 reply quoting it at or after the fix (P-135 (3c)); the
   merger-resolved merge's output equals its six checks rerun byte for byte; every output is on the
   squash and host, the 18 package checks are the list, scenario-list and `test -json` commands of the
   six packages with exit 0, the cover command names exactly them, and the selection, verdict and
-  per-test final-action lines are derived from those outputs and the squash's `Test*` functions.
+  per-test final-action lines are derived from those outputs and the squash's `Test*` functions; a
+  file built only with `-tags scenario` (no tagged run proves it, (e2)) or a test with events but no
+  final action ((e4)) is a plan gap.
   `TestTpi*` hold its fixtures. The
   `_lane_proof_queue_test.go` steps (prefix `tqr`) prove the queue rollout and P-141's records: the
   eight `-3fd5586-` files at `8f52b424` equal HEAD's by blob hash, the six holds keep P-90 (C6)'s
@@ -472,13 +481,11 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   log and record each ending in the sha256 seal of their preceding bytes, a record `started:` within
   five minutes of the launch stamp and after the queue release (standing in for the process creation
   time, which no file records), and the log's exit; the refusals are
-  matched by file name, stamp and pid; for E `26ce9971`, the two `-26ce997-` records are the same blobs at
+  matched by file name, stamp and pid; a launch with two `--ticket` arguments has no ticket; for E `26ce9971`, the two `-26ce997-` records are the same blobs at
   `122d037d` and HEAD, with the record's `commit:`, `--keep-going` and `sha256:` lines, no `wsl-26ce997-` path exists, no lane
   file is added after `122d037d`, the Lanes end counts equal the files' and both hosts' newest
   `changed-coverage` runs on `7aaeaf1b` pass all five packages. `TestTqr*` hold its fixtures.
-  Outstanding: reconciling `tpcGreen` with `tpc5a`; phrase boundaries in `tlpAffirms` and
-  rejecting contradictory `covered` claims; stale P-133 comments. The suite needs `gh` and network
-  access.
+  The suite needs `gh` and network access.
 
 Each later stage adds its `<feature>.feature` and `<feature>_test.go` pair here. No other file declares a
 `TestMain`. The scenarios a suite exercises against real external programs are the indexed `DH-E-*`

@@ -4,8 +4,9 @@ package e2e
 
 // Stage 10.2's scenario "E's gate evidence meets P-125" on its green branch
 // (P-129 (A2b)), which is E 26ce9971's: its entry carries no "cover read
-// under P-133" line and its green run quotes no Forge kill message, so the
-// scenario "E's gate cover read under P-133 holds" has nothing to read on E.
+// under P-133" line, so the scenario "E's gate cover read under P-133 holds"
+// reads E as its P-133 (5a) green candidate (tpc5a); a Forge kill message its
+// green run quotes is tpcGreen's to place under the run and tpc5a's to judge.
 
 import (
 	"fmt"
@@ -81,7 +82,8 @@ func (c *tpcState) green5a(notGreen string) error { return tpc5a(c.entry, c.s.e,
 // p125-<sha7>- log among names; exactly one raw test log named outside
 // "information only:" lines, as a bullet of its own with the attestation as
 // its sub-bullet; at most one such line, only for a test-retry-<n> run and
-// naming test-<n> with nothing under it; and no Forge kill message quoted.
+// naming test-<n> with nothing under it; and any Forge kill message quoted
+// only among the green run's own lines, where P-133 (5a) (tpc5a) reads it.
 func tpcGreen(e []string, sha string, names []string) error {
 	for _, n := range names {
 		if strings.HasPrefix(n, "p125-"+sha[:7]+"-") {
@@ -93,18 +95,19 @@ func tpcGreen(e []string, sha string, names []string) error {
 		at      int
 	}
 	var infos []info
+	var kills []int
 	run, bullets := map[string]bool{}, 0
 	for i, l := range e {
 		t := strings.Trim(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(l), "- ")), "`")
 		switch {
 		case t == "cover read under P-133":
 			return fmt.Errorf("E's entry carries the line cover read under P-133")
-		case strings.Contains(l, "src/harness") && tlpAffirms(l, "covered (P-125)"):
+		case strings.Contains(l, "src/harness") && tpcClaimed(l, "covered (P-125)"):
 			return fmt.Errorf("E's entry lists its src/harness gate covered: %q", tlpTail(l))
 		case tpcQuote.MatchString(l):
 			return fmt.Errorf("E's entry quotes a failure line: %q", tlpTail(l))
-		case strings.Contains(l, "==== Forge: this command was killed"):
-			return fmt.Errorf("E's entry quotes a Forge kill message, so P-133 (5a) reads it: %q", tlpTail(l))
+		case strings.Contains(l, tpcKillText):
+			kills = append(kills, i)
 		}
 		if m := tpcInfo.FindStringSubmatch(l); m != nil {
 			infos = append(infos, info{m[2], m[3], i})
@@ -133,6 +136,15 @@ func tpcGreen(e []string, sha string, names []string) error {
 	for i, l := range e {
 		if m := tlaTest.FindStringSubmatch(l); m != nil && m[2] == r {
 			if i+1 < len(e) && strings.TrimSpace(e[i+1]) == tpcGreenLine && tpcIndent(e[i+1]) > len(m[1]) {
+				end := i + 1
+				for end < len(e) && tpcIndent(e[end]) > len(m[1]) {
+					end++
+				}
+				for _, k := range kills {
+					if k <= i || k >= end {
+						return fmt.Errorf("a Forge kill message stands outside the green run %s's lines: %q", r, tlpTail(e[k]))
+					}
+				}
 				return nil
 			}
 		}
@@ -238,6 +250,9 @@ func tpcCovers(e []string) ([]string, error) {
 		if tlpAffirms(l, "covered (P-125)") {
 			return nil, fmt.Errorf("the entry affirms covered (P-125) with no cover heading: %q", tlpTail(l))
 		}
+		if tpcClaimed(l, "covered (P-125)") && !tlpAffirms(l, "covered (P-125)") && strings.Contains(l, "src/harness") {
+			return nil, fmt.Errorf("the entry both claims and denies covered (P-125): %q", tlpTail(l))
+		}
 	}
 	return nil, nil
 }
@@ -261,12 +276,31 @@ func tpcCoveredOnce(block string) error {
 	return nil
 }
 
+// Forge's in-log kill-and-rerun message, its (5a) record under the green run
+// ("line <n>: `<message>`", the message verbatim from its opening to its
+// closing words), and (5a)'s two attestation lines.
+const (
+	tpcKillText = "==== Forge: this command was killed"
+	tpcCounted  = "- counted part: no panic, build or setup failure, or kill message (P-133 (1))"
+	tpcKilled   = "- killed part: no failure (P-133 (5a))"
+)
+
+var tpcKillLine = regexp.MustCompile("^\\s*- [Ll]ine [1-9]\\d*: `==== Forge: this command was killed at its [^`]*the result below is the one that counts\\. ====`$")
+
+// tpcClaimed: l claims phrase at least once, even if it also denies it.
+func tpcClaimed(l, phrase string) bool {
+	yes, _ := tlpClaims(l, phrase)
+	return yes
+}
+
 // tpc5a is P-133 (5a)'s green candidate on E's entry e: E is not notGreen
 // (R, which (5a) says is not green), carries no "cover read under P-133"
-// line and has no p125- log; and where its green run quotes a Forge kill
-// message, the lines under that run's name hold it with its line number, the
-// counted-part attestation of (1c) and "killed part: no failure (P-133
-// (5a))", while no information only line carries any of them.
+// line and has no p125- log. Where its green run (the last raw test log
+// bullet) quotes a Forge kill message, the lines under that run's name hold
+// exactly one record of it, "line <n>: `<message>`" with the message whole,
+// the counted-part attestation of (1c) and "killed part: no failure (P-133
+// (5a))"; no kill message, attestation or killed-part line stands elsewhere,
+// and with no kill message neither (5a) line appears.
 func tpc5a(e []string, sha, notGreen string, names []string) error {
 	if strings.HasPrefix(sha, notGreen) {
 		return fmt.Errorf("E is %s, which P-133 (5a) says is not green", notGreen)
@@ -285,33 +319,39 @@ func tpc5a(e []string, sha, notGreen string, names []string) error {
 			run = i
 		}
 	}
-	if !slices.ContainsFunc(e, func(l string) bool { return strings.Contains(l, "==== Forge: this command was killed") }) {
-		return nil
+	end := run + 1
+	for run >= 0 && end < len(e) && tpcIndent(e[end]) > tpcIndent(e[run]) {
+		end++
 	}
-	if run < 0 {
-		return fmt.Errorf("E's entry quotes a kill message and names no green run")
-	}
-	var under []string
-	for _, n := range e[run+1:] {
-		if tpcIndent(n) <= tpcIndent(e[run]) {
-			break
+	count := map[string]int{}
+	for i, l := range e {
+		t := strings.TrimSpace(l)
+		kind := ""
+		switch {
+		case strings.Contains(l, tpcKillText):
+			kind = "kill"
+			if !tpcKillLine.MatchString(l) {
+				return fmt.Errorf("the kill message is not recorded as line <n>: with its text whole: %q", tlpTail(l))
+			}
+		case t == tpcCounted:
+			kind = "counted"
+		case t == tpcKilled:
+			kind = "killed"
+		case strings.Contains(l, "counted part:") || strings.Contains(l, "killed part:"):
+			return fmt.Errorf("a part line is not (5a)'s exact attestation: %q", tlpTail(l))
+		default:
+			continue
 		}
-		under = append(under, n)
-	}
-	kill := regexp.MustCompile("[Ll]ine \\d+[^`]*`==== Forge: this command was killed")
-	for _, want := range []func(string) bool{
-		kill.MatchString,
-		func(l string) bool {
-			return strings.Contains(l, "counted part: no panic, build or setup failure, or kill message (P-133 (1))")
-		},
-		func(l string) bool { return strings.TrimSpace(l) == "- killed part: no failure (P-133 (5a))" },
-	} {
-		if !slices.ContainsFunc(under, want) {
-			return fmt.Errorf("E's green run quotes a kill message without (5a)'s kill line, (1c) attestation and killed-part line under its name")
+		if run < 0 || i <= run || i >= end {
+			return fmt.Errorf("%q stands outside the green run's lines", tlpTail(l))
 		}
+		count[kind]++
 	}
-	if n := slices.IndexFunc(e, func(l string) bool { return strings.Contains(l, "==== Forge: this command was killed") }); n < run || n > run+len(under) {
-		return fmt.Errorf("a kill message stands outside the green run's lines: %q", tlpTail(e[n]))
+	if count["kill"] == 0 && (count["counted"] > 0 || count["killed"] > 0) {
+		return fmt.Errorf("the green run carries (5a)'s attestations with no kill message")
+	}
+	if count["kill"] > 0 && (count["kill"] != 1 || count["counted"] != 1 || count["killed"] != 1) {
+		return fmt.Errorf("the green run's kill message has %d records, %d (1c) attestations and %d killed-part lines, want one each", count["kill"], count["counted"], count["killed"])
 	}
 	return nil
 }
@@ -338,7 +378,7 @@ func tpcIndent(l string) int { return len(l) - len(strings.TrimLeft(l, " ")) }
 func tpcSteps(ctx *godog.ScenarioContext, s *tlpState) {
 	c := &tpcState{s: s}
 	ctx.Step(`^E's entry in the "([^"]*)" block and H's committed p125- and gatetest- logs of E are read$`, c.read)
-	ctx.Step(`^E's src/harness test gate is green under P-129 \(A2b\): no cover read under P-133 line, covered \(P-125\) claim, quoted --- FAIL: line, Forge kill message or p125- log of E, and one raw test log named as the run with "green under P-125 \(1\) \(P-129 \(A2\)\)" under it, beside at most one information only line naming the first run of a retry$`, c.green)
+	ctx.Step(`^E's src/harness test gate is green under P-129 \(A2b\): no cover read under P-133 line, covered \(P-125\) claim, quoted --- FAIL: line, Forge kill message outside the green run's lines or p125- log of E, and one raw test log named as the run with "green under P-125 \(1\) \(P-129 \(A2\)\)" under it, beside at most one information only line naming the first run of a retry$`, c.green)
 	ctx.Step(`^P-52 holds by the root ok line quoted under the green run, or, where the entry says Forge's log holds no tools/harness-gate section, by the newest of at most two committed gatetest- logs of E passing P-124 \(3\)$`, c.p52)
 	ctx.Step(`^no test is in the cover tables of two candidates the block lists as covered \(P-125\)$`, c.coveredOnce)
 	ctx.Step(`^the description names <mb>, E's merge base with origin/main, and from <mb> to E only "([^"]*)" changes under tools/harness-gate, adding no line and deleting at most its "([^"]*)" line and its "([^"]*)" entry line, each once$`, c.mbDiff)
@@ -351,18 +391,18 @@ func TestTpcGreenReadsR3sEntry(t *testing.T) {
 		t.Fatalf("R3's real entry: %v", err)
 	}
 	for name, bad := range map[string][]string{
-		"a cover read under P-133 line": append(slices.Clone(e), "        - cover read under P-133"),
-		"a covered claim":               append(slices.Clone(e), "        - `src/harness` test gate covered (P-125)"),
-		"a quoted failing test":         append(slices.Clone(e), "          - `--- FAIL: TestX (1.00s)`"),
-		"a kill message":                append(slices.Clone(e), "          - Line 9: `==== Forge: this command was killed at its 40-minute limit`"),
-		"a second run log":              append(slices.Clone(e), "        - `test-36-1.log`"),
-		"a second info line":            slices.Insert(slices.Clone(e), 3, "        - information only: test-35-2.log (P-129 (A2b))"),
-		"an info line of another n":     append(append(slices.Clone(e[:3]), "        - information only: test-34-1.log (P-129 (A2b))"), e[4:]...),
-		"an info line with a sub-line":  slices.Insert(slices.Clone(e), 4, "          - green under P-125 (1) (P-129 (A2))"),
-		"no attestation":                append(slices.Clone(e[:5]), e[6]),
-		"the run named in two bullets":  append(slices.Clone(e), "        - `test-retry-35-639333129522149397.log`"),
-		"a quoted FAIL package line":    append(slices.Clone(e), "          - `FAIL\tgithub.com/smartpcr/agent-plugin/src/harness/internal/x 1.0s`"),
-		"a quoted panic":                append(slices.Clone(e), "          - `panic: boom`"),
+		"a cover read under P-133 line":  append(slices.Clone(e), "        - cover read under P-133"),
+		"a covered claim":                append(slices.Clone(e), "        - `src/harness` test gate covered (P-125)"),
+		"a quoted failing test":          append(slices.Clone(e), "          - `--- FAIL: TestX (1.00s)`"),
+		"a kill message outside the run": slices.Insert(slices.Clone(e), 3, "          - line 9: `"+tpcKill+"`"),
+		"a second run log":               append(slices.Clone(e), "        - `test-36-1.log`"),
+		"a second info line":             slices.Insert(slices.Clone(e), 3, "        - information only: test-35-2.log (P-129 (A2b))"),
+		"an info line of another n":      append(append(slices.Clone(e[:3]), "        - information only: test-34-1.log (P-129 (A2b))"), e[4:]...),
+		"an info line with a sub-line":   slices.Insert(slices.Clone(e), 4, "          - green under P-125 (1) (P-129 (A2))"),
+		"no attestation":                 append(slices.Clone(e[:5]), e[6]),
+		"the run named in two bullets":   append(slices.Clone(e), "        - `test-retry-35-639333129522149397.log`"),
+		"a quoted FAIL package line":     append(slices.Clone(e), "          - `FAIL\tgithub.com/smartpcr/agent-plugin/src/harness/internal/x 1.0s`"),
+		"a quoted panic":                 append(slices.Clone(e), "          - `panic: boom`"),
 	} {
 		if err := tpcGreen(bad, tlaR3, nil); err == nil {
 			t.Errorf("an entry with %s passed", name)
@@ -450,18 +490,51 @@ func TestTpc5aChecksTheGreenCandidate(t *testing.T) {
 	if err := tpc5a(e, tlaR3, "7a96e675", []string{"p125-26ce997-x.txt"}); err == nil {
 		t.Error("a green E with a p125- log passed")
 	}
-	kill := "          - Line 9: `==== Forge: this command was killed at its 40-minute limit`"
+}
+
+// tpcKill is Forge's in-log kill-and-rerun message, whole.
+const tpcKill = "==== Forge: this command was killed at its 40-minute limit and run again; the result below is the one that counts. ===="
+
+// A green run whose log holds a kill message passes tpcGreen and tpc5a
+// together only with (5a)'s three lines under its name; each departure fails
+// at least one of the two steps the feature runs on E.
+func TestTpcGreenAnd5aReadAKilledGreenRunTogether(t *testing.T) {
+	e := tlaR3Entry()
+	kill := "          - line 9: `" + tpcKill + "`"
 	att := "          - counted part: no panic, build or setup failure, or kill message (P-133 (1))"
-	ok := append(slices.Clone(e[:6]), kill, att, "          - killed part: no failure (P-133 (5a))", e[6])
-	if err := tpc5a(ok, tlaR3, "7a96e675", nil); err != nil {
-		t.Errorf("a kill message with (5a)'s lines under the run: %v", err)
+	killed := "          - killed part: no failure (P-133 (5a))"
+	both := func(e []string, sha string) error {
+		if err := tpcGreen(e, sha, nil); err != nil {
+			return err
+		}
+		return tpc5a(e, sha, "7a96e675", nil)
 	}
-	if err := tpc5a(append(slices.Clone(e[:6]), kill, att, e[6]), tlaR3, "7a96e675", nil); err == nil {
-		t.Error("a kill message without the killed-part line passed")
+	ok := append(slices.Clone(e[:6]), kill, att, killed, e[6])
+	if err := both(ok, tlaR3); err != nil {
+		t.Fatalf("a killed green run with (5a)'s lines under it: %v", err)
 	}
-	under := slices.Insert(slices.Clone(e), 4, "          - Line 9: `==== Forge: this command was killed at its 40-minute limit`")
-	if err := tpc5a(append(under, att, "          - killed part: no failure (P-133 (5a))"), tlaR3, "7a96e675", nil); err == nil {
-		t.Error("a kill message under the information only line passed")
+	if err := both(e, tlaR3); err != nil {
+		t.Fatalf("R3's real entry: %v", err)
+	}
+	for name, bad := range map[string][]string{
+		"no killed-part line":            append(slices.Clone(e[:6]), kill, att, e[6]),
+		"no (1c) attestation":            append(slices.Clone(e[:6]), kill, killed, e[6]),
+		"a failure in the killed part":   append(slices.Clone(e[:6]), kill, att, killed, "          - `--- FAIL: TestX (1.00s)`", e[6]),
+		"a reworded killed-part line":    append(slices.Clone(e[:6]), kill, att, "          - killed part: no failures (P-133 (5a))", e[6]),
+		"a truncated kill message":       append(slices.Clone(e[:6]), "          - line 9: `==== Forge: this command was killed at its 40-minute limit`", att, killed, e[6]),
+		"a kill message with no line":    append(slices.Clone(e[:6]), "          - `"+tpcKill+"`", att, killed, e[6]),
+		"two kill records":               append(slices.Clone(e[:6]), kill, kill, att, killed, e[6]),
+		"(5a)'s lines with no kill":      append(slices.Clone(e[:6]), att, killed, e[6]),
+		"the kill under the info line":   append(slices.Insert(slices.Clone(e), 4, kill), att, killed),
+		"the kill under the build line":  append(slices.Insert(slices.Clone(e), 3, kill), att, killed),
+		"the attestation under the info": append(slices.Insert(slices.Clone(e[:6]), 4, att), kill, killed, e[6]),
+	} {
+		if err := both(bad, tlaR3); err == nil {
+			t.Errorf("an entry with %s passed both steps", name)
+		}
+	}
+	if err := both(ok, "7a96e67525d305c586f088d59a9113020236f0c0"); err == nil {
+		t.Error("R 7a96e675 passed as a killed green run")
 	}
 }
 

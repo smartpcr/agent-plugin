@@ -422,6 +422,9 @@ func (a *tlaState) eGates(repairs string) error {
 func tlaGates(e []string, sha string, logs map[string]string) error {
 	build, green, covered, p52 := false, false, false, false
 	for i, l := range e {
+		if yes, no := tlpClaims(l, "covered (P-125)"); yes && no && strings.Contains(l, "src/harness") {
+			return fmt.Errorf("a line both claims and denies covered (P-125): %q", tlpTail(l))
+		}
 		build = build || tlaBuild.MatchString(l)
 		if m := tlaTest.FindStringSubmatch(l); m != nil && i+1 < len(e) {
 			next := e[i+1]
@@ -435,6 +438,9 @@ func tlaGates(e []string, sha string, logs map[string]string) error {
 				p52 = true
 			}
 		}
+	}
+	if green && covered {
+		return fmt.Errorf("the entry lists its src/harness test gate both green (P-129 (A2)) and covered (P-125)")
 	}
 	if covered {
 		var p125 []string
@@ -597,6 +603,13 @@ func TestTlaGatesNeedsBuildAndGreenTestUnderTheLogName(t *testing.T) {
 	}
 	if err := tlaGates(append([]string{e[0]}, e[4:]...), tlaR3, nil); err == nil {
 		t.Fatal("an entry with no passing build log passed")
+	}
+	both := append(slices.Clone(e), "        - `src/harness` test gate: **`covered (P-125)`**")
+	if err := tlaGates(both, tlaR3, map[string]string{"p125-26ce997-x.txt": "x"}); err == nil {
+		t.Fatal("an entry both green and covered (P-125) passed")
+	}
+	if err := tlaGates(append(slices.Clone(e), "        - `src/harness` test gate is not covered (P-125); it is covered (P-125)"), tlaR3, nil); err == nil {
+		t.Fatal("a line both denying and claiming covered (P-125) passed")
 	}
 }
 

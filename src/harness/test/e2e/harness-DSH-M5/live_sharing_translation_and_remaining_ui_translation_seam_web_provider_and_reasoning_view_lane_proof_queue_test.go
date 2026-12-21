@@ -36,7 +36,7 @@ var (
 	tqrAcquired = regexp.MustCompile(`(?m)^lanerun: acquired after ([0-9.]+) s$`)
 	tqrCounts   = regexp.MustCompile(`^- Counts: Windows (\d) of 3, WSL (\d) of 3, held refusals (\d) of 6\.$`)
 	tqrStartL   = regexp.MustCompile("^  - (Windows|WSL) \\(`(?:win\\.ps1|wsl\\.sh)` under `harness-gate lanerun ([^`]*)`")
-	tqrTicket   = regexp.MustCompile(`(?:^| )--ticket (\S+)`)
+	tqrTicket   = regexp.MustCompile(`(?:^| )--ticket[= ](\S+)`)
 	tqrHex40    = regexp.MustCompile(`[0-9a-f]{40}`)
 	tqrPids     = regexp.MustCompile("runner pid (\\d+)\\b.*Outer `lanerun` pid \\*\\*(\\d+)\\*\\*")
 	tqrTree     = regexp.MustCompile("worktree `(E:\\\\work\\\\lanes\\\\[^`]+)` \\(`git worktree add --detach \\.\\.\\. ([0-9a-f]{40})`, status clean\\)")
@@ -130,7 +130,7 @@ func tqrStarts(block string) []tqrStart {
 			}
 		case m != nil:
 			lane := map[string]string{"Windows": "win", "WSL": "wsl"}[m[1]]
-			out = append(out, tqrStart{e, lane, tqrAt(tqrTicket.FindStringSubmatch(m[2]), 1), l})
+			out = append(out, tqrStart{e, lane, tqrOneTicket(m[2]), l})
 			cur = len(out) - 1
 		case cur >= 0 && strings.HasPrefix(l, "    "):
 			out[cur].text += "\n" + l
@@ -139,6 +139,19 @@ func tqrStarts(block string) []tqrStart {
 		}
 	}
 	return out
+}
+
+// tqrOneTicket is the launch's one --ticket argument; two or more, even equal
+// ones, read as a ticket no check accepts.
+func tqrOneTicket(args string) string {
+	var ts []string
+	for _, m := range tqrTicket.FindAllStringSubmatch(args, -1) {
+		ts = append(ts, m[1])
+	}
+	if len(ts) > 1 {
+		return "conflicting --ticket " + strings.Join(ts, ", ")
+	}
+	return tqrAt(tqrTicket.FindStringSubmatch(args), 1)
 }
 
 // tqrNamed is the one start that names the file.
@@ -944,6 +957,9 @@ func TestTqrLaunchBindsTheLogToItsOwnTicketAndStart(t *testing.T) {
 		"a missing ticket":               {r(b, "--ticket 26ce997-win ", "", 1), log, rec},
 		"a swapped ticket":               {r(b, "--ticket 26ce997-win", "--ticket 7a96e67-win", 1), log, rec},
 		"a stale ticket":                 {r(b, "--ticket 26ce997-win", "--ticket 3fd5586-win", 1), log, rec},
+		"the old ticket after it":        {r(b, "--ticket 26ce997-win", "--ticket 26ce997-win --ticket 3fd5586-win", 1), log, rec},
+		"the ticket given twice":         {r(b, "--ticket 26ce997-win", "--ticket 26ce997-win --ticket=26ce997-win", 1), log, rec},
+		"an = ticket of another E":       {r(b, "--ticket 26ce997-win", "--ticket=7a96e67-win", 1), log, rec},
 		"the WSL ticket":                 {r(b, "--ticket 26ce997-win", "--ticket 26ce997-wsl", 1), log, rec},
 		"a session-owned start":          {r(b, "`Win32_Process.Create`", "`Start-Job`", 1), log, rec},
 		"no outer pid":                   {r(b, "Outer `lanerun` pid **95356**", "Outer pid unknown", 1), log, rec},
@@ -970,5 +986,8 @@ func TestTqrLaunchBindsTheLogToItsOwnTicketAndStart(t *testing.T) {
 	}
 	if tqrTickets(tqrStarts(r(good[0], "--ticket 26ce997-win", "--ticket 3fd5586-win", 1)), "3fd5586") == nil {
 		t.Error("a launch under the old ticket passed tqrTickets")
+	}
+	if tqrTickets(tqrStarts(r(good[0], "--ticket 26ce997-win", "--ticket 26ce997-win --ticket 3fd5586-win", 1)), "3fd5586") == nil {
+		t.Error("a launch with the old ticket after its own passed tqrTickets")
 	}
 }

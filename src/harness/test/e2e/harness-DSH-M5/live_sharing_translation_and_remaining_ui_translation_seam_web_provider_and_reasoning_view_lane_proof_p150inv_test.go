@@ -68,9 +68,15 @@ func tpiSection(summary, head string) ([]string, error) {
 	return ls, nil
 }
 
+// tpiRuns is where the lane records are committed.
+const tpiRuns = "docs/stories/harness-DSH-M1/evidence/runs/"
+
 // commits checks the summary's squash line and its commit list against git
 // rev-list, each entry's kind against the commit, and each crew fix's finding.
-func (r *tprState) commits() error {
+// The list starts at rec, which must also be the newest non-merge commit on H's
+// first-parent chain adding a lane file, so the summary cannot move its own
+// boundary and drop the entries before it.
+func (r *tprState) commits(rec string) error {
 	var h []string
 	for _, l := range tlpLines(r.summary) {
 		if m := tpiHead.FindStringSubmatch(l); m != nil {
@@ -84,6 +90,10 @@ func (r *tprState) commits() error {
 		return fmt.Errorf("the summary's squash line %q does not name the squash %s and H %s", h, r.s.squash, r.s.head)
 	}
 	r.host = h[5] + " " + h[6]
+	added, code := r.g("log", "--first-parent", "--no-merges", "--diff-filter=A", "--format=%H", "-1", h[2], "--", tpiRuns)
+	if !strings.HasPrefix(h[3], rec) || code != 0 || strings.TrimSpace(added) != h[3] {
+		return fmt.Errorf("the summary's records commit %s is not %s, the newest first-parent non-merge commit adding a file under runs/ (%q)", h[3], rec, strings.TrimSpace(added))
+	}
 	sec, err := tpiSection(r.summary, fmt.Sprintf("Commits of `git rev-list --first-parent %s..%s`, oldest first:", h[3][:8], h[2]))
 	if err != nil {
 		return err
@@ -182,7 +192,9 @@ func (r *tprState) crew(c, parent, date string, subs []string, used map[string]b
 
 // finding: the comment on #pr begins with its location, on a file the fix
 // changes or `:0`; the reply's first line quotes the location and a prefix of
-// the comment ending in an ellipsis; and comment <= fix <= reply in time.
+// the comment ending in an ellipsis; comment <= fix <= reply in time; and the
+// reply is the first on #pr at or after the fix that quotes this comment
+// (P-135 (3c)), so a later reply quoting it cannot stand in.
 func (r *tprState) finding(cid, loc, rid, at string, paths []string, used map[string]bool) error {
 	byID := map[string]tprComment{}
 	for _, c := range r.cs {
@@ -210,6 +222,16 @@ func (r *tprState) finding(cid, loc, rid, at string, paths []string, used map[st
 	tr, e3 := time.Parse(time.RFC3339, rp.CreatedAt)
 	if err := errors.Join(e1, e2, e3); err != nil || tf.Before(tc) || tr.Before(tf) {
 		return fmt.Errorf("comment %s at %s, fix at %s and reply %s at %s are not in that order (%v)", cid, c.CreatedAt, at, rid, rp.CreatedAt, err)
+	}
+	for _, o := range r.cs {
+		to, err := time.Parse(time.RFC3339, o.CreatedAt)
+		first, _, _ := strings.Cut(strings.ReplaceAll(o.Body, "\r\n", "\n"), "\n")
+		oq, ok1 := strings.CutPrefix(first, "> Re: "+loc+" — ")
+		oq, ok2 := strings.CutSuffix(oq, "…")
+		if o.ID == rp.ID || err != nil || !ok1 || !ok2 || oq == "" || !strings.HasPrefix(rest, oq) || !strings.HasSuffix(o.IssueURL, "/issues/"+r.s.pr) || to.Before(tf) || !to.Before(tr) {
+			continue
+		}
+		return fmt.Errorf("reply %d at %s quotes comment %s before reply %s, so it is the finding's reply (P-135 (3c))", o.ID, o.CreatedAt, cid, rid)
 	}
 	return nil
 }
@@ -378,11 +400,14 @@ func (r *tprState) derive(pkgs, files []string, host string) ([]string, []string
 		if err := errors.Join(err1, err2); err != nil {
 			return nil, nil, err
 		}
-		final, last, pkgFinal := map[string]string{}, map[string]string{}, ""
+		final, last, pkgFinal, named := map[string]string{}, map[string]string{}, "", map[string]bool{}
 		for _, l := range tlpLines(r.outs[p+" test "+goos].text) {
 			var e tpiEvent
 			if err := json.Unmarshal([]byte(l), &e); err != nil || e.Package != tprPkg+p {
 				return nil, nil, fmt.Errorf("%s's go test -json line %q is not an event of the package", p, l)
+			}
+			if e.Test != "" {
+				named[e.Test] = true
 			}
 			if t := strings.TrimSpace(e.Output); e.Action == "output" && e.Test != "" && t != "" {
 				last[e.Test] = t
@@ -394,6 +419,11 @@ func (r *tprState) derive(pkgs, files []string, host string) ([]string, []string
 		}
 		if pkgFinal != "pass" {
 			return nil, nil, fmt.Errorf("%s's go test -json ends %q, not pass", p, pkgFinal)
+		}
+		for t := range named {
+			if final[t] == "" {
+				return nil, nil, fmt.Errorf("%s %s has events but no final action: a plan gap of (e4)", p, t)
+			}
 		}
 		defined, byFile := map[string]bool{}, map[string][]string{}
 		for _, kinds := range []map[string]string{plain, tagged} {
@@ -431,7 +461,9 @@ func (r *tprState) derive(pkgs, files []string, host string) ([]string, []string
 				if k := tagged[base]; k == "" || k == "IgnoredGoFiles" {
 					return nil, nil, fmt.Errorf("%s is in neither list's built files: a plan gap of (e1)", f)
 				}
-				sel += " with -tags scenario"
+				// The package checks hold no -tags scenario test run, so the
+				// untagged run cannot prove this file (P-134 (5e) (e2)).
+				return nil, nil, fmt.Errorf("%s is built only with -tags scenario and no tagged run proves it: a plan gap of (e2)", f)
 			}
 			v := "compiled and vetted; proved by its package's (e1) run"
 			if strings.HasSuffix(base, "_test.go") {
@@ -495,21 +527,22 @@ func tpiFixture() *tpiFix {
 			"$ git show "+tree+":"+tpiA+"a.go (lines starting \"<<<<<<< \", equal to \"=======\" or starting \">>>>>>> \" removed)\nexit 0\n"+sum+", 3 removed\nequal\n"),
 	}}
 	f.git = map[string]tpiRes{
-		"rev-list --first-parent --reverse " + rec + ".." + crew:          {clean + "\n" + lanes + "\n" + mrg + "\n" + crew + "\n", 0},
-		"log -1 --format=%P%n%T%n%ae%n%cI%n%s " + clean:                   {rec + " " + h("a") + "\n" + h("d") + "\nforge-merger@local\n2026-12-20T06:00:00-08:00\nMerge main\n", 0},
-		"merge-tree --write-tree " + rec + " " + h("a"):                   {h("d") + "\n", 0},
-		"merge-base --is-ancestor " + h("a") + " origin/main":             {"", 0},
-		"log -1 --format=%P%n%T%n%ae%n%cI%n%s " + lanes:                   {clean + "\n" + h("e") + "\nforge-engineer@local\n2026-12-20T06:30:00-08:00\nfix: lanes\n", 0},
-		"log -1 --format=%P%n%T%n%ae%n%cI%n%s " + mrg:                     {lanes + " " + h("b") + "\n" + h("f") + "\nforge-merger@local\n2026-12-20T07:00:00-08:00\nMerge main\n", 0},
-		"log -1 --format=%P%n%T%n%ae%n%cI%n%s " + crew:                    {mrg + "\n" + h("9") + "\nforge-architect@local\n2026-12-20T07:20:00-08:00\nfix(x): address review comment\n", 0},
-		"diff --name-status " + mrg + " " + crew:                          {"M\t" + tpiA + "a.go\nM\t" + tpiA + "a_test.go\n", 0},
-		"show " + sq + ":" + tpiA + "a_test.go":                           {"package b\n\nfunc TestOne(t *testing.T) {}\n\nfunc TestTwo(t *testing.T) {}\n\nfunc TestMain(m *testing.M) {}\n", 0},
-		"log -1 --format=%ae%n%P " + mrg:                                  {"forge-merger@local\n" + lanes + " " + h("b") + "\n", 0},
-		"merge-base --is-ancestor " + h("b") + " origin/main":             {"", 0},
-		"merge-tree --write-tree --name-only " + mrg + "^1 " + mrg + "^2": {tree + "\n" + tpiA + "a.go\n\nCONFLICT (content): Merge conflict in " + tpiA + "a.go\n", 1},
-		"diff --name-only " + tree + " " + mrg:                            {tpiA + "a.go\n", 0},
-		"show " + sq + ":" + tpiA + "a.go":                                {"package b\n", 0},
-		"show " + tree + ":" + tpiA + "a.go":                              {"<<<<<<< ours\npackage b\n=======\n>>>>>>> theirs\n", 0},
+		"rev-list --first-parent --reverse " + rec + ".." + crew:                                   {clean + "\n" + lanes + "\n" + mrg + "\n" + crew + "\n", 0},
+		"log --first-parent --no-merges --diff-filter=A --format=%H -1 " + crew + " -- " + tpiRuns: {rec + "\n", 0},
+		"log -1 --format=%P%n%T%n%ae%n%cI%n%s " + clean:                                            {rec + " " + h("a") + "\n" + h("d") + "\nforge-merger@local\n2026-12-20T06:00:00-08:00\nMerge main\n", 0},
+		"merge-tree --write-tree " + rec + " " + h("a"):                                            {h("d") + "\n", 0},
+		"merge-base --is-ancestor " + h("a") + " origin/main":                                      {"", 0},
+		"log -1 --format=%P%n%T%n%ae%n%cI%n%s " + lanes:                                            {clean + "\n" + h("e") + "\nforge-engineer@local\n2026-12-20T06:30:00-08:00\nfix: lanes\n", 0},
+		"log -1 --format=%P%n%T%n%ae%n%cI%n%s " + mrg:                                              {lanes + " " + h("b") + "\n" + h("f") + "\nforge-merger@local\n2026-12-20T07:00:00-08:00\nMerge main\n", 0},
+		"log -1 --format=%P%n%T%n%ae%n%cI%n%s " + crew:                                             {mrg + "\n" + h("9") + "\nforge-architect@local\n2026-12-20T07:20:00-08:00\nfix(x): address review comment\n", 0},
+		"diff --name-status " + mrg + " " + crew:                                                   {"M\t" + tpiA + "a.go\nM\t" + tpiA + "a_test.go\n", 0},
+		"show " + sq + ":" + tpiA + "a_test.go":                                                    {"package b\n\nfunc TestOne(t *testing.T) {}\n\nfunc TestTwo(t *testing.T) {}\n\nfunc TestMain(m *testing.M) {}\n", 0},
+		"log -1 --format=%ae%n%P " + mrg:                                                           {"forge-merger@local\n" + lanes + " " + h("b") + "\n", 0},
+		"merge-base --is-ancestor " + h("b") + " origin/main":                                      {"", 0},
+		"merge-tree --write-tree --name-only " + mrg + "^1 " + mrg + "^2":                          {tree + "\n" + tpiA + "a.go\n\nCONFLICT (content): Merge conflict in " + tpiA + "a.go\n", 1},
+		"diff --name-only " + tree + " " + mrg:                                                     {tpiA + "a.go\n", 0},
+		"show " + sq + ":" + tpiA + "a.go":                                                         {"package b\n", 0},
+		"show " + tree + ":" + tpiA + "a.go":                                                       {"<<<<<<< ours\npackage b\n=======\n>>>>>>> theirs\n", 0},
 	}
 	f.cs = []tprComment{
 		{ID: 11, Body: "`" + tpiA + "a.go:3` — Change drops the error.\nMore.", IssueURL: "https://api.github.com/repos/o/r/issues/764", CreatedAt: "2026-12-20T15:00:00Z"},
@@ -548,7 +581,7 @@ func (f *tpiFix) check(fixes ...string) error {
 		}
 		return v.out, v.code, nil
 	}
-	return errors.Join(r.commits(), r.packages(), r.merge())
+	return errors.Join(r.commits("0000000"), r.packages(), r.merge())
 }
 
 func (f *tpiFix) rep(old, new string) {
@@ -614,6 +647,13 @@ func TestTpiRebuildsTheInventoryAndRejectsTampering(t *testing.T) {
 		},
 		"a test file only in the scenario list": func(f *tpiFix) {
 			f.out("a/b list windows", func(o *tprOut) { o.text = strings.Replace(o.text, " TestGoFiles:a_test.go", "", 1) })
+			f.rep("a_test.go`: selection `built on windows/amd64`", "a_test.go`: selection `built on windows/amd64 with -tags scenario`")
+		},
+		"a test run without a final action": func(f *tpiFix) {
+			f.out("a/b test windows", func(o *tprOut) {
+				b, _ := json.Marshal(tpiEvent{Action: "run", Package: tprPkg + "a/b", Test: "TestThree"})
+				o.text = string(b) + "\n" + o.text
+			})
 		},
 		"a selection of another kind": func(f *tpiFix) {
 			f.rep("a.go`: selection `built on windows/amd64`", "a.go`: selection `built on windows/amd64 with -tags scenario`")
@@ -629,8 +669,29 @@ func TestTpiRebuildsTheInventoryAndRejectsTampering(t *testing.T) {
 				f.cs[i].Body = strings.Replace(f.cs[i].Body, "a.go:3", "z.go:3", 1)
 			}
 		},
-		"a reply quoting another comment":   func(f *tpiFix) { f.cs[1].Body = strings.Replace(f.cs[1].Body, "drops…", "keeps…", 1) },
-		"a reply before the fix":            func(f *tpiFix) { f.cs[1].CreatedAt = "2026-12-20T15:10:00Z" },
+		"a reply quoting another comment": func(f *tpiFix) { f.cs[1].Body = strings.Replace(f.cs[1].Body, "drops…", "keeps…", 1) },
+		"a reply before the fix":          func(f *tpiFix) { f.cs[1].CreatedAt = "2026-12-20T15:10:00Z" },
+		"a later reply quoting it named": func(f *tpiFix) {
+			f.cs = append(f.cs, tprComment{ID: 13, Body: f.cs[1].Body, IssueURL: f.cs[1].IssueURL, CreatedAt: "2026-12-20T15:45:00Z"})
+			f.rep("reply `12`", "reply `13`")
+		},
+		"an earlier reply quoting it unnamed": func(f *tpiFix) {
+			f.cs = append(f.cs, tprComment{ID: 13, Body: "> Re: " + tpiA + "a.go:3 — Change…\n\nDone.", IssueURL: f.cs[1].IssueURL, CreatedAt: "2026-12-20T15:25:00Z"})
+		},
+		"the boundary moved with its entry": func(f *tpiFix) {
+			clean := tpiHash("1")
+			f.rep("records commit `"+tpiHash("0")+"`", "records commit `"+clean+"`")
+			f.rep("--first-parent 00000000..", "--first-parent 11111111..")
+			ls := strings.Split(f.sum, "\n")
+			f.sum = strings.Join(slices.DeleteFunc(ls, func(l string) bool { return strings.HasPrefix(l, "1. `"+clean) }), "\n")
+			for i, n := range []string{"2", "3", "4"} {
+				f.rep("\n"+n+". `", "\n"+strconv.Itoa(i+1)+". `")
+			}
+			f.git["rev-list --first-parent --reverse "+clean+".."+tpiHash("4")] = tpiRes{tpiHash("2") + "\n" + tpiHash("3") + "\n" + tpiHash("4") + "\n", 0}
+		},
+		"a records commit git does not show": func(f *tpiFix) {
+			f.git["log --first-parent --no-merges --diff-filter=A --format=%H -1 "+tpiHash("4")+" -- "+tpiRuns] = tpiRes{tpiHash("1") + "\n", 0}
+		},
 		"a finding on another PR":           func(f *tpiFix) { f.cs[0].IssueURL = "https://api.github.com/repos/o/r/issues/765" },
 		"a crew fix of another name-status": func(f *tpiFix) { f.rep("name-status `M "+tpiA+"a.go`", "name-status `A "+tpiA+"a.go`") },
 		"a commit list missing an entry": func(f *tpiFix) {
