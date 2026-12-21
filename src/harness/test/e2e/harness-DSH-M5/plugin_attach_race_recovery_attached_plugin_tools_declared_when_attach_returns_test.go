@@ -1654,8 +1654,15 @@ func (st *atdRepeat) partsPass() error {
 			return fmt.Errorf("the %s part quotes %d command rows, want the release test and three five-package runs", h, len(rows))
 		}
 		for i, r := range rows {
-			if r[3] != "0" {
-				return fmt.Errorf("the %s part's row %s exits %s and quotes no foreign failure", h, r[1], r[3])
+			switch {
+			case r[3] == "1" && i >= 1:
+				// P-151 (1) passes a five-package row with exit 1 when every
+				// failure is foreign and quoted with P, its file and the three
+				// P-151 (0) checks, rerun on C. This suite does not parse
+				// those quotes, so it cannot accept such a row.
+				return fmt.Errorf("the %s part's row %s exits 1; checking a recorded foreign-only pass (its quoted P, file and P-151 (0) checks rerun on C) is not implemented by this suite, so the scenario cannot pass", h, r[1])
+			case r[3] != "0":
+				return fmt.Errorf("the %s part's row %s exits %s, which no P-151 (1) pass allows", h, r[1], r[3])
 			}
 			switch {
 			case i == 0 && (!strings.Contains(r[2], "-count=10 -v -run '^"+atdRelease+"$' ./internal/boot/builtin") || !strings.HasPrefix(r[4], "10 `--- PASS`, 0 `--- FAIL`")):
