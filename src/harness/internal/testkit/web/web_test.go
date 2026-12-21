@@ -256,20 +256,24 @@ func TestStubTreeAndHomeGoAfterAFailedRun(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			report := filepath.Join(t.TempDir(), "report")
+			errReported := errors.New("the stub dsh reported its tree and printed no link")
+			waits := make(chan context.Context, 1)
 			if c.name == "startup timeout" {
 				// A handshake: the wait for the link ends once the stub has
 				// started its child and written its report, never on a clock the
 				// stub's start (slow under a lane's load) can outrun.
-				// LinkTimeout's default still bounds a stub that never reports.
+				// LinkTimeout's default only bounds a stub that never reports,
+				// and that ending fails the case below, apart from its checks.
 				old := linkWait
 				linkWait = func() (context.Context, context.CancelFunc) {
 					ctx, cancel := context.WithTimeout(context.Background(), LinkTimeout)
 					reported, done := context.WithCancelCause(ctx)
 					go func() {
 						if procwait.Poll(ctx, func() bool { return reportWritten(report) }) == nil {
-							done(errors.New("the stub dsh reported its tree and printed no link"))
+							done(errReported)
 						}
 					}()
+					waits <- reported
 					return reported, func() { done(context.Canceled); cancel() }
 				}
 				t.Cleanup(func() { linkWait = old })
@@ -282,6 +286,16 @@ func TestStubTreeAndHomeGoAfterAFailedRun(t *testing.T) {
 					Start(tb, Options{Binary: stub, Replay: recording(t, 2), Env: []string{c.env, "DSH_STUBDSH_REPORT=" + report}}).Stop()
 				})
 			})
+			if c.name == "startup timeout" {
+				select {
+				case waited := <-waits:
+					if cause := context.Cause(waited); !errors.Is(cause, errReported) {
+						t.Fatalf("the wait for the link ended on %v, not on the stub's report: the stub dsh wrote no report within LinkTimeout (%v)", cause, LinkTimeout)
+					}
+				default:
+					t.Fatal("Start never waited for the launch link")
+				}
+			}
 			if got := strings.Join(append(rec.fatals, rec.errs...), "\n"); !strings.Contains(got, c.want) {
 				t.Fatalf("failures %q, want one naming %q", got, c.want)
 			}
