@@ -1279,11 +1279,13 @@ func (st *atdRepeat) checkout(host string) (*pcrHost, error) {
 	return ps.wslCheckout()
 }
 
-// hostRuns runs the labels' commands side by side on one fresh clean checkout
-// of C on host, after a compile-only warm-up of the five packages, so the
-// release test's ten runs overlap the five-package runs and the whole proof
-// fits go test's default ten-minute deadline. One host's commands never
-// overlap the other host's (P-156 (2)). The runs come back in label order.
+// hostRuns runs the labels' commands on one fresh clean checkout of C on
+// host, after a compile-only warm-up of the five packages: the release test's
+// ten runs first and alone, as P-146 (2f) runs it, so no other command of
+// this proof loads the host beside the load-sensitive test; then the
+// five-package runs side by side, so the whole proof fits go test's default
+// ten-minute deadline. One host's commands never overlap the other host's
+// (P-156 (2)). The runs come back in label order.
 func (st *atdRepeat) hostRuns(host string, labels ...string) ([]atdRun, error) {
 	h, err := st.checkout(host)
 	if err != nil {
@@ -1301,19 +1303,26 @@ func (st *atdRepeat) hostRuns(host string, labels ...string) ([]atdRun, error) {
 		fmt.Printf("    | [%s] the warm-up exits %d; the runs below read the build as they find it\n%s\n", host, warm.exit, pcrTail(warm.out, 10))
 	}
 	runs := make([]atdRun, len(labels))
+	run := func(i int) {
+		var r pcrRun
+		if l := labels[i]; l == "release" {
+			r = h.goCmd(ctx, atdReleaseCmd, "-C", "src/harness", "test", "-tags=", "-count=10", "-v", "-run", "^"+atdRelease+"$", "./internal/boot/builtin")
+		} else {
+			r = h.goCmd(ctx, atdFiveCmd+" ("+l+")", five...)
+			r.cmd = atdFiveCmd
+		}
+		runs[i] = atdRun{label: labels[i], cmd: r.cmd, out: r.out, exit: r.exit, took: r.took}
+	}
 	var wg sync.WaitGroup
 	for i, l := range labels {
+		if l == "release" {
+			run(i)
+			continue
+		}
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			var r pcrRun
-			if l == "release" {
-				r = h.goCmd(ctx, atdReleaseCmd, "-C", "src/harness", "test", "-tags=", "-count=10", "-v", "-run", "^"+atdRelease+"$", "./internal/boot/builtin")
-			} else {
-				r = h.goCmd(ctx, atdFiveCmd+" ("+l+")", five...)
-				r.cmd = atdFiveCmd
-			}
-			runs[i] = atdRun{label: l, cmd: r.cmd, out: r.out, exit: r.exit, took: r.took}
+			run(i)
 		}()
 	}
 	wg.Wait()
