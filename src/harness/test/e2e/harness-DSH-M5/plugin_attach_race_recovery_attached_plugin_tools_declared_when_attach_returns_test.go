@@ -28,8 +28,8 @@ import (
 // is checked from its PR description, read with gh pr view, against git, the
 // archived load sessions the Race block names (where this host holds them) and
 // fresh runs on C on the Windows lane host and in WSL. The repeat proof's host
-// commands always run live on fresh clean checkouts of C, so the suite needs
-// -timeout 40m.
+// commands always run live on fresh clean checkouts of C, within go test's
+// default ten-minute deadline.
 
 const (
 	atdFeature  = "plugin_attach_race_recovery_attached_plugin_tools_declared_when_attach_returns.feature"
@@ -44,6 +44,7 @@ const (
 
 	atdReleaseCmd = "GOWORK=off go -C src/harness test -tags= -count=10 -v -run '^" + atdRelease + "$' ./internal/boot/builtin"
 	atdFiveCmd    = "GOWORK=off go -C src/harness test -count=1 ./internal/session/store/allevents/ ./internal/session/upload/ ./internal/ui/msg/ ./internal/ui/feedbackui/ ./internal/boot/builtin/"
+	atdWarmCmd    = "GOWORK=off go -C src/harness test -count=1 -run '^$' ./internal/session/store/allevents/ ./internal/session/upload/ ./internal/ui/msg/ ./internal/ui/feedbackui/ ./internal/boot/builtin/ (compile only)"
 
 	atdScan   = `"docs|/docs|"stories"|stories/|DSH-M5|harness-gate|repoRoot|show-toplevel|"rev-parse"|"\.git"|go\.work|runtime\.Caller|"\.\.", "\.\.", "\.\.", "\.\."|"(\.\./){4,}`
 	atdTagged = `^//go:build (e2e|manual|replay|scenario)( &&[^|]*)?$`
@@ -1237,13 +1238,12 @@ func (st *atdRepeat) checkout(host string) (*pcrHost, error) {
 	return ps.wslCheckout()
 }
 
-// atdRepeatBudget is the time the repeat proof needs left on the suite's
-// deadline: Windows takes up to about ten minutes and WSL two, and a host's one
-// rerun of the five-package runs can add as much again.
-const atdRepeatBudget = 25 * time.Minute
-
-// hostRuns runs the labels' commands on a fresh clean checkout of C on host.
-func (st *atdRepeat) hostRuns(host string, labels []string) ([]atdRun, error) {
+// hostRuns runs the labels' commands side by side on one fresh clean checkout
+// of C on host, after a compile-only warm-up of the five packages, so the
+// release test's ten runs overlap the five-package runs and the whole proof
+// fits go test's default ten-minute deadline. One host's commands never
+// overlap the other host's (P-156 (2)). The runs come back in label order.
+func (st *atdRepeat) hostRuns(host string, labels ...string) ([]atdRun, error) {
 	h, err := st.checkout(host)
 	if err != nil {
 		return nil, err
@@ -1251,23 +1251,52 @@ func (st *atdRepeat) hostRuns(host string, labels []string) ([]atdRun, error) {
 	defer h.remove()
 	ctx, cancel := pcrCtx()
 	defer cancel()
-	var runs []atdRun
-	for _, l := range labels {
-		var r pcrRun
-		if l == "release" {
-			r = h.goCmd(ctx, atdReleaseCmd, "-C", "src/harness", "test", "-tags=", "-count=10", "-v", "-run", "^"+atdRelease+"$", "./internal/boot/builtin")
-		} else {
-			args := []string{"-C", "src/harness", "test", "-count=1"}
-			for _, p := range atdFive {
-				args = append(args, "./"+p+"/")
+	five := []string{"-C", "src/harness", "test", "-count=1"}
+	for _, p := range atdFive {
+		five = append(five, "./"+p+"/")
+	}
+	warm := h.goCmd(ctx, atdWarmCmd, append(slices.Clone(five[:4]), append([]string{"-run", "^$"}, five[4:]...)...)...)
+	if warm.exit != 0 {
+		fmt.Printf("    | [%s] the warm-up exits %d; the runs below read the build as they find it\n%s\n", host, warm.exit, pcrTail(warm.out, 10))
+	}
+	runs := make([]atdRun, len(labels))
+	var wg sync.WaitGroup
+	for i, l := range labels {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			var r pcrRun
+			if l == "release" {
+				r = h.goCmd(ctx, atdReleaseCmd, "-C", "src/harness", "test", "-tags=", "-count=10", "-v", "-run", "^"+atdRelease+"$", "./internal/boot/builtin")
+			} else {
+				r = h.goCmd(ctx, atdFiveCmd+" ("+l+")", five...)
+				r.cmd = atdFiveCmd
 			}
-			r = h.goCmd(ctx, atdFiveCmd, args...)
-		}
-		runs = append(runs, atdRun{label: l, cmd: r.cmd, out: r.out, exit: r.exit, took: r.took})
+			runs[i] = atdRun{label: l, cmd: r.cmd, out: r.out, exit: r.exit, took: r.took}
+		}()
+	}
+	wg.Wait()
+	for _, r := range runs {
+		fmt.Printf("    | [%s] %s: exit %d after %.1fs\n", host, r.label, r.exit, r.took.Seconds())
 	}
 	return runs, nil
 }
 
+// atdRerunLeft fails a host's one rerun before it starts when the suite's
+// deadline cannot hold it: the rerun would be cut off and decide nothing.
+func atdRerunLeft(host string, first []atdRun) error {
+	var need time.Duration
+	for _, r := range first {
+		if r.label != "release" {
+			need = max(need, r.took)
+		}
+	}
+	need += need / 2
+	if left, ok := pcrLeft(); ok && left-time.Minute < need {
+		return fmt.Errorf("%s: the one rerun of the three five-package runs needs about %v and the suite's deadline leaves %v; rerun the suite with a longer -timeout", host, need.Round(time.Second), (left - time.Minute).Round(time.Second))
+	}
+	return nil
+}
 func (st *atdRepeat) fiveOK(r atdRun) error {
 	return atdClassify(r.out, r.exit, atdFive, func(name, dir string) error {
 		_, _, err := st.s.foreign(st.c, name, dir)
@@ -1278,12 +1307,9 @@ func (st *atdRepeat) fiveOK(r atdRun) error {
 // hostCommands runs the repeat proof on C live on each host, Windows first
 // and WSL once Windows' last command has exited (P-156 (2)).
 func (st *atdRepeat) hostCommands() error {
-	if left, ok := pcrLeft(); ok && left < atdRepeatBudget {
-		return fmt.Errorf("the repeat proof runs live on both hosts and needs %v left on the suite's deadline, %v is left: run the suite with -timeout 40m", atdRepeatBudget, left.Round(time.Second))
-	}
 	st.runs, st.classErr = map[string][]atdRun{}, map[string]error{}
 	for _, h := range atdHosts {
-		runs, err := st.hostRuns(h, []string{"release", "five-1", "five-2", "five-3"})
+		runs, err := st.hostRuns(h, "release", "five-1", "five-2", "five-3")
 		if err != nil {
 			return fmt.Errorf("%s: %v", h, err)
 		}
@@ -1293,7 +1319,10 @@ func (st *atdRepeat) hostCommands() error {
 		}
 		if bad != nil {
 			fmt.Printf("    | %v; one rerun of the three five-package runs in a fresh checkout (P-151 (1))\n", bad)
-			again, err := st.hostRuns(h, []string{"five-r1", "five-r2", "five-r3"})
+			if err := atdRerunLeft(h, runs); err != nil {
+				return fmt.Errorf("%v (first outcome: %v)", err, bad)
+			}
+			again, err := st.hostRuns(h, "five-r1", "five-r2", "five-r3")
 			if err != nil {
 				return fmt.Errorf("%s: %v", h, err)
 			}

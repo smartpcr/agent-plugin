@@ -501,12 +501,13 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   checked row by row against `git log` from (d); the squash commit touches only
   `release_attach_test.go` and no gate; and the coverage block's runs on M are judged under P-151.
   The repeat proof's host commands always run live on fresh clean checkouts of C, Windows first and
-  then WSL. A `--- FAIL` of the release test or of another test P-146 (2f) names, in any run, fails
-  the scenario at once; only another non-passing five-package run earns P-151 (1)'s one rerun. Give the
-  suite `-timeout 40m`: with less than 25 minutes left at that step it fails and names the timeout
-  it needs. P-156 (1)'s carried check runs for C and for M as each scenario's last step and fails while the
-  PR head carries #850's `src/harness/test/e2e/harness-DSH-M5/` files after C (proof paths under
-  (iii)); this is raised as a plan question, not loosened. `TestAtd*` hold its fixtures.
+  then WSL; on each host the release test's ten runs and the three five-package runs go side by side
+  on two checkouts, so the suite fits `go test`'s default ten-minute deadline. A `--- FAIL` of the
+  release test or of another test P-146 (2f) names, in any run, fails the scenario at once; only
+  another non-passing five-package run earns P-151 (1)'s one rerun, which fails before it starts when
+  the deadline cannot hold it. P-156 (1)'s carried check runs for C and for M as each scenario's last
+  step and fails while the PR's C or M is not carried to the PR head (proof paths under (iii)).
+  `TestAtd*` hold its fixtures.
 
 Each later stage adds its `<feature>.feature` and `<feature>_test.go` pair here. No other file declares a
 `TestMain`. The scenarios a suite exercises against real external programs are the indexed `DH-E-*`
