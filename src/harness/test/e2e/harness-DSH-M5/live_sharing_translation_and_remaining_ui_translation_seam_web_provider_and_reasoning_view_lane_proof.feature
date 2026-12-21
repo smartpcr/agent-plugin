@@ -62,6 +62,29 @@ Feature: Stage 10.2 repo evidence: review repairs and the ui/transcript pin
     And E is authored "forge-engineer@local"
     And the "Main repairs (P-100)" block names Forge's passing build log on E, its src/harness test gate green under P-129 (A2) or covered (P-125) by E's one committed passing p125- log, and P-52's tools/harness-gate root ok line or E's committed passing gatetest- log
 
+  # P-90 (C6), (C7) and P-141 (1): the rollout revision is "8f52b424", the last commit adding -3fd5586- files.
+  Scenario: Queue rollout resets refusals but preserves the interrupted attempt
+    When the files carrying "-3fd5586-" under runs/ at "8f52b424" are compared by blob hash with the same paths at H
+    Then there are 8, each at H with the same blob, and H holds no other "-3fd5586-" path
+    And the "Lock refusals (P-64)" block lists the "lockbusy-win-3fd5586-" refusals with P-90 (C6)'s stamps and holder pids, each held and each file the three-line refusal with no build line, as historical holds on "3fd55869" excluded from both P-64 (4) counts
+    And the two "20261216T1240Z" files in runs/interrupted/ are one unsealed acquired Windows attempt of "3fd55869f79328c184a09e24cb931d0dea21db87", its only one, which the "Stage 10.2 lanes (P-73)" block lists as its attempt 1 under that E alone
+    And no runs/ file H's own commits add after the rollout carries "-3fd5586-" in its name or the line "commit: 3fd55869f79328c184a09e24cb931d0dea21db87"
+    And no lane has a fourth attempt on a commit, and the first Windows attempt of "26ce9971145cd11bc8c3612201dcc8346a20c3e8" acquired the lock in under 1 s under ticket "26ce997-win", attempt 1 of 3 in the "Stage 10.2 lanes (P-73)" block
+    And H's runs/ holds no path whose last element starts "wsl-26ce997-" or "lanerun-wsl-26ce997-", and the "Stage 10.2 lanes (P-73)" block reads "WSL: not run (lanes end, P-141)"
+    And every outer lanerun- or lockturn- log H's own commits add after the rollout holds the lock line and a build hash on origin/main descending from Stage 3.15's squash "975f3c46", or is an interrupted attempt named "build: missing (interrupted, P-90 (C4))"
+    And H's own commits add no lockbusy- or lockturn- log after the rollout, and the "Lock refusals (P-64)" block counts 0 held refusals for E "26ce9971145cd11bc8c3612201dcc8346a20c3e8"
+
+  # The record clauses of "Windows attempt 1 on 26ce9971 ends Stage 10.2's lanes, and changed-coverage
+  # proves its packages (P-141)". Under P-150 (5) its chain after H' = 7aaeaf1b is the eight commits the
+  # next scenario admits, and its #764 clauses are the read-back scenario's.
+  Scenario: Windows attempt 1 on 26ce9971 ends Stage 10.2's lanes, and changed-coverage passes on H' on both hosts (P-141)
+    When H's runs/ names carrying "-26ce997-" are read with the record commit "122d037d"
+    Then they are exactly "lanerun-win-26ce997-20261219T2208Z.txt" and "win-26ce997-20261219T2208Z.txt", each the same blob at H and at the record commit
+    And the record's line 2 is "commit: 26ce9971145cd11bc8c3612201dcc8346a20c3e8", its line 1418 is "harness-gate: --keep-going: ran 14 of 14 gates, failed 3: test coverage budget" and its last line is "sha256: c101c4906c6a7de51f484c7e900a64b2e7da967b2c069d34acc14aeb6574c6e9"
+    And git log --first-parent --no-merges --diff-filter=A "122d037d"..H prints nothing under runs/
+    And the "Lanes end (P-141)" block names E "26ce9971145cd11bc8c3612201dcc8346a20c3e8", the record and the record commit, the counts H's runs/ gives for E, and the line "Stage 10.2's lanes end on E under P-141 (1); no lane record of E qualifies; the two-lane proof of Stage 10.2's integrated code is Stage 10.3's records."
+    And for each of "Windows, WSL" the newest run the "Changed coverage (P-141)" block lists derives to "(i) pass" on H' "7aaeaf1b", on H's first-parent chain, with exit 0, no FAILED: line and a floor 85 line at 85 or over for each of the five packages
+
   # The git clauses of "Windows attempt 1 on 26ce9971 ends Stage 10.2's lanes, and changed-coverage
   # proves its packages (P-141)", read under P-150 (5) with H0 = H' = 7aaeaf1b. Its #764 comment clauses
   # are read by the scenario "The crew-fix evidence on #764 reads back by P-144 (3) ...".

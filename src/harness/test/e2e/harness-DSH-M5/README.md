@@ -437,10 +437,19 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   outcome and accepted packages derived from its output by P-150 (3ii). Run 2 (`--limit 360m`) is
   (g) on ui/transcript's 84.1% < 85, so the scenario asserts that ui/transcript is accepted nowhere
   and that the summary names the plan gap (P-93 (3)): P-150 (5)'s coverage clause fails there, as a
-  later stage's raise. `TestTpr*` hold its fixtures.
-  Outstanding (not yet scenarios): the queue rollout; P-141's two immutable `-26ce997-` records with
-  their lines, no later lane adds and the lanes-end counts; and both hosts' five-package passes on
-  `7aaeaf1b` read from #764.
+  later stage's raise. Each cover line's figure is read from the six-package cover output and its
+  F(p) from the squash's `tools/harness-gate/coverage.go` (CoverageDebt pin, else CoverageFloor), so
+  P-150 (3i) and the P-150 (5) predicate are derived, not quoted. `TestTpr*` hold its fixtures. The
+  `_lane_proof_queue_test.go` steps (prefix `tqr`) prove the queue rollout and P-141's records: the
+  eight `-3fd5586-` files at `8f52b424` equal HEAD's by blob hash, the six holds keep P-90 (C6)'s
+  stamps, pids and case under `3fd55869` and count toward neither limit, the two `1240Z` files are
+  Windows attempt 1 of `3fd55869` only, no later launch names `3fd5586-`, Stage 10.2's attempts per
+  lane stay at three at most, and every new outer log has a `build` hash descending from Stage 3.15's
+  squash on `origin/main`; for E `26ce9971`, the two `-26ce997-` records are the same blobs at
+  `122d037d` and HEAD, with the record's `commit:`, `--keep-going` and `sha256:` lines, no `wsl-26ce997-` path exists, no lane
+  file is added after `122d037d`, the Lanes end counts equal the files' and both hosts' newest
+  `changed-coverage` runs on `7aaeaf1b` pass all five packages. `TestTqr*` hold its fixtures.
+  Outstanding: P-144's rerun-command check after a binary failure outside the read set.
   These need `gh` and network access.
 
 Each later stage adds its `<feature>.feature` and `<feature>_test.go` pair here. No other file declares a
