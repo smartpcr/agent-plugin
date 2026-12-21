@@ -132,6 +132,21 @@ func TestPreflightVersionFloorAndStartTimeout(t *testing.T) {
 	}
 }
 
+// TestReadVersionSharesThePreflightDeadline pins the one deadline of the
+// preflight: with time left the version is read, and with none left no
+// `--version` child runs, so the version read cannot stretch the start timeout.
+func TestReadVersionSharesThePreflightDeadline(t *testing.T) {
+	bin := stub(t)
+	want := strconv.Itoa(MinMajor) + ".0.7000.1"
+	t.Setenv("DSH_STUBBROWSER_VERSION", want)
+	if got := readVersion(t.Context(), bin, time.Now().Add(StartTimeout)); got != want {
+		t.Fatalf("readVersion with time left = %q, want %q", got, want)
+	}
+	if got := readVersion(t.Context(), bin, time.Now().Add(-time.Second)); got != "" {
+		t.Fatalf("readVersion past the deadline = %q, want none", got)
+	}
+}
+
 func TestReasonsAreValid(t *testing.T) {
 	for _, r := range []herr.Reason{ReasonUnavailable, ReasonTooOld, ReasonStartTimeout} {
 		if !r.Valid() || !strings.HasPrefix(string(r), "browser/") {
