@@ -27,8 +27,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/cucumber/godog"
-
-	hostlaunch "github.com/smartpcr/agent-plugin/src/harness/internal/host/launch"
 )
 
 // Stage 18.1 (P-164 (2)): the e2e suite of the Windows lane test repairs on main.
@@ -352,9 +350,58 @@ func (r *wlrRuns) readDiff() (err error) {
 
 func (r *wlrRuns) passOK() error { return wlrGoTestOK(r.first, wlrPassLines()...) }
 
+// wlrSocketLayout reads PathsFor from the worktree's own launch.go and returns
+// the socket's file name for wlrOrigin, so the bound is the PR head's, not this
+// binary's: it must name "web-" + 12 hex digits of sha256(origin) + ".sock".
+func wlrSocketLayout(wt string) (string, error) {
+	file := filepath.Join(wt, "src", "harness", "internal", "host", "launch", "launch.go")
+	src, err := os.ReadFile(file)
+	if err != nil {
+		return "", err
+	}
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, file, src, 0)
+	if err != nil {
+		return "", err
+	}
+	var body string
+	for _, d := range f.Decls {
+		if fn, ok := d.(*ast.FuncDecl); ok && fn.Recv == nil && fn.Name.Name == "PathsFor" && fn.Body != nil {
+			body = string(src[fset.Position(fn.Body.Pos()).Offset:fset.Position(fn.Body.End()).Offset])
+		}
+	}
+	if body == "" {
+		return "", fmt.Errorf("%s declares no func PathsFor", file)
+	}
+	for _, w := range []string{
+		`(\w+)\s*:=\s*sha256\.Sum256\(\[\]byte\(origin\)\)`,
+		`filepath\.Join\(runDir,\s*"web-"\s*\+\s*hex\.EncodeToString\(\w+\[:6\]\)\)`,
+		`Socket:\s*\w+\s*\+\s*"\.sock"`,
+	} {
+		if !regexp.MustCompile(w).MatchString(body) {
+			return "", fmt.Errorf("PathsFor in %s does not match %s:\n%s", file, w, body)
+		}
+	}
+	sum := sha256.Sum256([]byte(wlrOrigin))
+	return "web-" + hex.EncodeToString(sum[:6]) + ".sock", nil
+}
+
 func (r *wlrRuns) boundOK() error {
+	q := regexp.QuoteMeta
+	var want []string
+	for _, c := range []string{"63-byte_base", "64-byte_base"} {
+		want = append(want, `(?m)^\s+--- PASS: `+wlrTest+`/`+q(c)+` \(`)
+	}
+	if err := wlrGoTestOK(r.first, want...); err != nil {
+		return err
+	}
+	name, err := wlrSocketLayout(r.wt)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("    | the PR head's PathsFor names the socket %s\n", name)
 	worst := func(base string) int {
-		return len(hostlaunch.PathsFor(filepath.Join(base, "dl4294967295", "home", "run"), wlrOrigin).Socket)
+		return len(filepath.Join(base, "dl4294967295", "home", "run", name))
 	}
 	if n := worst(strings.Repeat("x", 63)); n != 107 {
 		return fmt.Errorf("a 63-byte base gives a worst-case socket of %d bytes, want 107", n)
