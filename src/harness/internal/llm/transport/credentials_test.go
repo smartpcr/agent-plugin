@@ -2,13 +2,16 @@ package transport_test
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/sharing"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/transport"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/egress"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 )
@@ -82,5 +85,64 @@ func TestCredentialsGoThroughGatePermits(t *testing.T) {
 	}
 	if served.Load() != 1 {
 		t.Fatalf("served %d after the withdrawal, want 1", served.Load())
+	}
+	var f *vocab.Failure
+	if err := creds.Ready(); !errors.As(err, &f) || f.Code != vocab.CodeInvalidRequest ||
+		err.Error() != f.Error() || !strings.Contains(err.Error(), string(sharing.ReasonOriginNotAllowed)) {
+		t.Fatalf("refusal = %v, want an llm/invalid-request failure naming the gate's reason", err)
+	}
+
+	// Listing the origin again replaces the withdrawn permit with a fresh one.
+	set.Origins = []string{srv.URL}
+	gate.Configure(sharing.Config{Kinds: map[sharing.Kind]sharing.Setting{sharing.ModelRequest: set}})
+	if err := creds.Ready(); err != nil {
+		t.Fatalf("Ready after the origin was listed again = %v", err)
+	}
+	req, _ = http.NewRequest(http.MethodPost, srv.URL+"/token", nil)
+	if resp, err := creds.Do(req); err != nil {
+		t.Fatal(err)
+	} else {
+		resp.Body.Close()
+	}
+	if served.Load() != 2 {
+		t.Fatalf("served %d, want the request under the fresh permit", served.Load())
+	}
+}
+
+func TestCredentialsRefuseMalformedOrigins(t *testing.T) {
+	svc := egress.New(egress.Config{})
+	ask := func(string) (egress.Permit, error) { return nil, errors.New("not asked") }
+	if _, err := transport.NewCredentials(nil, ask, nil, transport.Options{}); err == nil {
+		t.Error("credentials without an egress service were built")
+	}
+	if _, err := transport.NewCredentials(svc, nil, nil, transport.Options{}); err == nil {
+		t.Error("credentials without a gate were built")
+	}
+	for _, raw := range []string{"ftp://sts.example", "https://sts.example/path", "https://u@sts.example", "https://sts.example?q=1", "sts.example"} {
+		if _, err := transport.Origin(raw); err == nil {
+			t.Errorf("Origin(%q) accepted", raw)
+		}
+		if _, err := transport.NewCredentials(svc, ask, []string{raw}, transport.Options{}); err == nil {
+			t.Errorf("NewCredentials accepted the origin %q", raw)
+		}
+	}
+	creds, err := transport.NewCredentials(svc, ask, []string{"HTTPS://STS.Example/", "https://sts.example"}, transport.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := creds.Origins(); len(got) != 1 || got[0] != "https://sts.example" {
+		t.Fatalf("Origins = %v, want the one origin in lower case", got)
+	}
+	if _, err := creds.Client("https://sts.example/token"); herr.Kind(err) != egress.ReasonNotPermitted {
+		t.Fatalf("Client of a URL with a path = %v, want %s", err, egress.ReasonNotPermitted)
+	}
+
+	var none *transport.Credentials
+	if none.Origins() != nil || none.Ready() != nil {
+		t.Fatal("a nil Credentials names an origin or refuses Ready")
+	}
+	req, _ := http.NewRequest(http.MethodPost, "https://sts.example/", strings.NewReader("body"))
+	if _, err := none.Do(req); herr.Kind(err) != egress.ReasonNotPermitted {
+		t.Fatalf("nil Credentials Do = %v, want %s", err, egress.ReasonNotPermitted)
 	}
 }
