@@ -313,7 +313,7 @@ func TestReleaseResumeDoesNotRestoreAnAttachedPlugin(t *testing.T) {
 	}
 	seen := p.Seen()
 	if len(seen) != 2 || !slices.Contains(declared(t, seen[1].Body), greet) {
-		t.Fatalf("after the attach the provider got %d requests; the second must declare %s\n%s", len(seen), greet, first.s.Stderr.String())
+		t.Fatalf("after the attach the provider got %d requests; the second must declare %s\n%s\n%s", len(seen), greet, attachOutcome(t, first.history(ctx, sid), seen), first.s.Stderr.String())
 	}
 	first.kill()
 
@@ -355,4 +355,47 @@ func TestReleaseResumeDoesNotRestoreAnAttachedPlugin(t *testing.T) {
 	if got := detachedOf(t, second.history(ctx, sid), "stub"); len(got) != 1 {
 		t.Errorf("the reactivation after session/close appended detached: %+v", got)
 	}
+}
+
+// outcome is what the attach left for the model and the history (P-146 (2a)):
+// Result is the wire text of call_attach's tool result in the second request,
+// unaltered, or nil when there is no such request or message; Detached are the
+// reasons of stub's plugin-host/detached events in history order.
+type outcome struct {
+	Result   *string  `json:"result"`
+	Detached []string `json:"detached"`
+}
+
+// attachOutcome is the outcome line of the post-attach check's failure message:
+// `attach outcome: ` and the JSON of the outcome, one physical line whatever
+// the wire text holds.
+func attachOutcome(t *testing.T, evs []protocol.Event, seen []model.Seen) string {
+	t.Helper()
+	o := outcome{Detached: []string{}}
+	if len(seen) >= 2 {
+		var req struct {
+			Messages []struct {
+				Role       string  `json:"role"`
+				Content    *string `json:"content"`
+				ToolCallID string  `json:"tool_call_id"`
+			} `json:"messages"`
+		}
+		if json.Unmarshal(seen[1].Body, &req) == nil {
+			for _, m := range req.Messages {
+				if m.Role == "tool" && m.ToolCallID == "call_attach" && m.Content != nil {
+					text := *m.Content
+					o.Result = &text
+					break
+				}
+			}
+		}
+	}
+	for _, d := range detachedOf(t, evs, "stub") {
+		o.Detached = append(o.Detached, d.Reason)
+	}
+	b, err := json.Marshal(o)
+	if err != nil {
+		return fmt.Sprintf("attach outcome: %v", err)
+	}
+	return "attach outcome: " + string(b)
 }
