@@ -23,14 +23,15 @@ import (
 // from the comments the index names, never from the agent's own files.
 
 type tprComment struct {
-	ID       int64  `json:"id"`
-	Body     string `json:"body"`
-	IssueURL string `json:"issue_url"`
+	ID        int64  `json:"id"`
+	Body      string `json:"body"`
+	IssueURL  string `json:"issue_url"`
+	CreatedAt string `json:"created_at"`
 }
 
 type tprOut struct {
-	cmd, exit, sha, want, text string
-	parts, of, count           int
+	cmd, exit, sha, want, text, squash, host string
+	parts, of, count, seq                    int
 }
 
 type tprRun struct {
@@ -48,7 +49,7 @@ const (
 var (
 	tprIdx     = regexp.MustCompile(`^Evidence comment (\d+): (\*\*.+\*\*)$`)
 	tprPart    = regexp.MustCompile(`^\*\*Crew fix output \(P-150\): (.+), part (\d+) of (\d+)\.\*\*$`)
-	tprHeader  = regexp.MustCompile("^squash `[0-9a-f]{40}`; host `[^`]+`; command `(.+)`; exit (\\d+|none); sha256sum `([0-9a-f]{64})`; count (\\d+)$")
+	tprHeader  = regexp.MustCompile("^squash `([0-9a-f]{40})`; host `([^`]+)`; command `(.+)`; exit (\\d+|none); sha256sum `([0-9a-f]{64})`; count (\\d+)$")
 	tprCmd     = regexp.MustCompile("^- `(.+)` exit (\\d+|none): sha256sum `([0-9a-f]{64})`, count (\\d+), parts 1 to (\\d+) of \\*Crew fix output \\(P-150\\): (.+)\\*$")
 	tprCover   = regexp.MustCompile("^- `internal/([a-z/]+)`: ([0-9.]+)% (under|at or over) F\\(p\\) (\\d+): (read set of P-150 \\(3ii\\)|accepted by P-150 \\(3i\\) own-test figure ([0-9.]+); gate figure not measured)$")
 	tprCovOut  = regexp.MustCompile(`^ok  \t` + regexp.QuoteMeta(tprPkg) + `(\S+)\t\S+\tcoverage: ([0-9.]+)% of statements$`)
@@ -58,7 +59,7 @@ var (
 	tprFigure  = regexp.MustCompile(`^(?:([0-9.]+)% floor (\d+) complete|>= ([0-9.]+)% floor (\d+) partial \((\d+) of (\d+) test binaries\))$`)
 	tprBinary  = regexp.MustCompile(`^not judged \(test binary (.+)\.test failed\)$`)
 	tprReason  = regexp.MustCompile(`^not judged \((limit|test binary \S+\.test failed|go tool covdata textfmt failed|go test -cover of the packages without tests failed|coverage directory: .+)\)$`)
-	tprBinFail = regexp.MustCompile(`not judged \(test binary ` + regexp.QuoteMeta(tprPkg) + `(\S+)\.test failed\)`)
+	tprSection = regexp.MustCompile(`^==> (\S+)\.(ps1|pid|log) <==$`)
 	tprBinLine = regexp.MustCompile("^failed binary of run (\\d+): ([a-z/]+)\\.test, outside the read set; `([^`]+)` exit 0; block: (run \\d+ binary [a-z/]+)$")
 )
 
@@ -122,27 +123,21 @@ func tprRead(cs []tprComment, pr string) (map[string]tprOut, string, error) {
 		if (k == 1) != (cur != p[1]) || k != o.parts+1 || (k > 1 && n != o.of) {
 			return nil, "", fmt.Errorf("%q is out of order", m[2])
 		}
+		body := ls[1:]
 		if k == 1 {
 			h := tprHeader.FindStringSubmatch(ls[min(1, len(ls)-1)])
 			if h == nil {
 				return nil, "", fmt.Errorf("%q has no header line", m[2])
 			}
-			o = tprOut{cmd: h[1], exit: h[2], sha: h[3], want: h[4], of: n}
+			o = tprOut{squash: h[1], host: h[2], cmd: h[3], exit: h[4], sha: h[5], want: h[6], of: n, seq: len(outs)}
+			body = ls[2:]
 		}
 		o.parts = k
-		var b strings.Builder
-		in := false
-		for _, fl := range ls[1:] {
-			if strings.HasPrefix(fl, "```") {
-				in = !in
-			} else if in {
-				b.WriteString(fl + "\n")
-			}
+		text, err := tprFenced(body)
+		if err != nil {
+			return nil, "", fmt.Errorf("%q: %v", m[2], err)
 		}
-		if in {
-			return nil, "", fmt.Errorf("%q leaves a fence open", m[2])
-		}
-		o.text += b.String()
+		o.text += text
 		outs[p[1]], cur = o, p[1]
 	}
 	if summary == "" {
@@ -157,6 +152,23 @@ func tprRead(cs []tprComment, pr string) (map[string]tprOut, string, error) {
 		outs[name] = o
 	}
 	return outs, summary, nil
+}
+
+// tprFenced is a part's one fenced block: an opening run of three or more
+// backticks, the content, and a closing line equal to the opening, with no
+// line before or after it and no content line that would close it early.
+func tprFenced(ls []string) (string, error) {
+	if len(ls) < 2 || len(ls[0]) < 3 || strings.Trim(ls[0], "`") != "" || ls[len(ls)-1] != ls[0] {
+		return "", fmt.Errorf("its body is not one fenced block of three or more backticks")
+	}
+	var b strings.Builder
+	for _, l := range ls[1 : len(ls)-1] {
+		if t := strings.TrimRight(l, " "); len(t) >= len(ls[0]) && strings.Trim(t, "`") == "" {
+			return "", fmt.Errorf("content line %q closes its fence early", l)
+		}
+		b.WriteString(l + "\n")
+	}
+	return b.String(), nil
 }
 
 // tprOutcome is P-150 (3ii)'s outcome of one run, the first of (g), (n)
@@ -233,7 +245,12 @@ func tprRuns(summary string, outs map[string]tprOut, b string) ([]tprRun, []stri
 	var read, left []string
 	var runs []tprRun
 	ns, abandoned := 0, 0
-	bins := map[string]bool{}
+	bins, used, prev := map[string]bool{}, map[string]bool{}, -1
+	use := func(name string) bool {
+		ok := name != "" && !used[name]
+		used[name] = true
+		return ok
+	}
 	for _, l := range tlpLines(summary) {
 		if m := tprCover.FindStringSubmatch(l); m != nil {
 			floor[m[1]], _ = strconv.Atoi(m[4])
@@ -242,27 +259,36 @@ func tprRuns(summary string, outs map[string]tprOut, b string) ([]tprRun, []stri
 			}
 		} else if m := tprCmd.FindStringSubmatch(l); m != nil {
 			o, ok := outs[m[6]]
-			if !ok || listed[m[6]] || o.cmd != m[1] || o.exit != m[2] || o.sha != m[3] || strconv.Itoa(o.count) != m[4] || strconv.Itoa(o.parts) != m[5] {
-				return nil, nil, fmt.Errorf("command line %q does not match its output's header and parts", l)
+			if !ok || listed[m[6]] || o.seq < prev || o.cmd != m[1] || o.exit != m[2] || o.sha != m[3] || strconv.Itoa(o.count) != m[4] || strconv.Itoa(o.parts) != m[5] {
+				return nil, nil, fmt.Errorf("command line %q does not match its output's header and parts, or is out of the index's order", l)
 			}
-			listed[m[6]] = true
+			listed[m[6]], prev = true, o.seq
 		} else if m := tprAband.FindStringSubmatch(l); m != nil {
-			o, ok := outs[tprRunName(outs, m[2])]
-			if abandoned++; !ok || o.exit != "none" || (o.cmd != tprCC(b)+"180m" && o.cmd != tprCC(b)+"360m") || strings.Contains("\n"+o.text, "\nchanged-coverage:") || m[1] != strconv.Itoa(abandoned) || abandoned > 2 {
+			name := tprRunName(outs, m[2])
+			o, ok := outs[name]
+			if abandoned++; !ok || !use(name) || m[2] != "abandoned "+m[1] || o.exit != "none" || (o.cmd != tprCC(b)+"180m" && o.cmd != tprCC(b)+"360m") || strings.Contains("\n"+o.text, "\nchanged-coverage:") || m[1] != strconv.Itoa(abandoned) || abandoned > 2 {
 				return nil, nil, fmt.Errorf("abandoned line %q: its output is missing, has an exit, another command or a changed-coverage: line, or is the third", l)
 			}
+			if err := tprLaunch(o); err != nil {
+				return nil, nil, fmt.Errorf("abandoned launch %s: %v", m[1], err)
+			}
 		} else if m := tprBinLine.FindStringSubmatch(l); m != nil {
-			o, ok := outs[tprRunName(outs, m[4])]
+			name := tprRunName(outs, m[4])
+			o, ok := outs[name]
 			cmd := "GOWORK=off go -C src/harness test -count=1 ./internal/" + m[2]
-			if !ok || !bins[m[2]] || m[1] != strconv.Itoa(len(runs)) || m[4] != "run "+m[1]+" binary "+m[2] || m[3] != cmd || o.cmd != cmd || o.exit != "0" || !strings.HasPrefix(o.text, "ok  \t"+tprPkg+m[2]+"\t") || strings.Contains(o.text, "FAIL") {
+			if !ok || !use(name) || !bins[m[2]] || m[1] != strconv.Itoa(len(runs)) || m[4] != "run "+m[1]+" binary "+m[2] || m[3] != cmd || o.cmd != cmd || o.exit != "0" || !strings.HasPrefix(o.text, "ok  \t"+tprPkg+m[2]+"\t") || strings.Contains(o.text, "FAIL") {
 				return nil, nil, fmt.Errorf("failed-binary line %q: want a failed binary of run %d outside the read set, checked by %q with exit 0 and an ok line", l, len(runs), cmd)
 			}
 			delete(bins, m[2])
 		} else if m := tprRunLine.FindStringSubmatch(l); m != nil {
 			n, _ := strconv.Atoi(m[1])
-			o, ok := outs[tprRunName(outs, "run "+m[1])]
+			name := tprRunName(outs, "run "+m[1])
+			o, ok := outs[name]
 			want := map[bool]string{true: "180m", false: "360m"}[n == 1]
-			if !ok || n != len(runs)+1 || m[2] != want || o.cmd != tprCC(b)+want || m[5] != o.exit || m[6] != strings.Join(read, ", ") {
+			if len(read) == 0 {
+				return nil, nil, fmt.Errorf("run line %q: the read set is empty, so P-150 (3i) accepted all six and no run is due", l)
+			}
+			if !ok || !use(name) || n != len(runs)+1 || m[2] != want || o.cmd != tprCC(b)+want || m[5] != o.exit || m[6] != strings.Join(read, ", ") {
 				return nil, nil, fmt.Errorf("run line %q: want ordinal %d, command %q, its output's exit and read set %q", l, len(runs)+1, tprCC(b)+want, read)
 			}
 			if len(runs) > 0 && runs[len(runs)-1].terminal {
@@ -287,8 +313,13 @@ func tprRuns(summary string, outs map[string]tprOut, b string) ([]tprRun, []stri
 				default:
 					label = fmt.Sprintf(" %d of 3", ns)
 				}
-				for _, f := range tprBinFail.FindAllStringSubmatch(o.text, -1) {
-					bins[f[1]] = true
+				for _, ol := range tlpLines(o.text) {
+					for _, p := range read {
+						v, ok := strings.CutPrefix(ol, "changed-coverage: "+tprPkg+p+" ")
+						if f := tprBinary.FindStringSubmatch(v); ok && f != nil {
+							bins[strings.TrimPrefix(f[1], tprPkg)] = true
+						}
+					}
 				}
 			}
 			if m[3] != got || m[4] != label || m[7] != accepted {
@@ -302,6 +333,9 @@ func tprRuns(summary string, outs map[string]tprOut, b string) ([]tprRun, []stri
 		if !listed[name] {
 			return nil, nil, fmt.Errorf("no command line of the summary names output %q", name)
 		}
+		if strings.HasPrefix(name, "changed-coverage ") && !used[name] {
+			return nil, nil, fmt.Errorf("no run, failed-binary or abandoned line of the summary uses output %q", name)
+		}
 	}
 	if len(bins) > 0 {
 		return nil, nil, fmt.Errorf("the last run's failed binaries %v have no standalone checks", slices.Sorted(maps.Keys(bins)))
@@ -311,6 +345,41 @@ func tprRuns(summary string, outs map[string]tprOut, b string) ([]tprRun, []stri
 	}
 	left = append(left, read...)
 	return runs, left, nil
+}
+
+// tprLaunch reads an abandoned launch's output: its script, PID and log
+// sections under one stem, in that order. The script sets GOWORK off and runs
+// the output's command into a quoted .log file; the PID section is one
+// process id; the log is non-empty. The launch's creation time and the log's
+// path on disk are not recorded in the output, so they are not checked.
+func tprLaunch(o tprOut) error {
+	ls := tlpLines(o.text)
+	var at []int
+	stem := ""
+	for i, l := range ls {
+		if m := tprSection.FindStringSubmatch(l); m != nil {
+			if len(at) == 0 {
+				stem = m[1]
+			}
+			if m[1] != stem || len(at) > 2 || m[2] != []string{"ps1", "pid", "log"}[len(at)] {
+				return fmt.Errorf("section %q is not the %s.ps1, .pid and .log sections in order", l, stem)
+			}
+			at = append(at, i)
+		}
+	}
+	if len(at) != 3 || at[0] != 0 || at[2] == len(ls)-1 {
+		return fmt.Errorf("want the script, PID and log sections of one stem, from the first line, with a log, got %d sections", len(at))
+	}
+	script, run := ls[1:at[1]], strings.TrimPrefix(o.cmd, "GOWORK=off ")
+	ok := slices.Contains(script, "$env:GOWORK = 'off'") && slices.ContainsFunc(script, func(l string) bool {
+		v, ok := strings.CutPrefix(l, run+" > '")
+		return ok && strings.HasSuffix(v, ".log' 2>&1")
+	})
+	pid := ls[at[1]+1 : at[2]]
+	if n, err := strconv.Atoi(strings.Join(pid, "")); !ok || len(pid) != 1 || err != nil || n <= 0 {
+		return fmt.Errorf("the script does not set GOWORK off and run %q into a .log file, or the PID section %q is not one process id", run, pid)
+	}
+	return nil
 }
 
 // tprRunName is the one changed-coverage output whose name ends with the run's label.
@@ -428,6 +497,11 @@ type tprState struct {
 	left    []string
 	floor   func(string) (int, error)
 	base    string
+	// The inventory (tpi): a fixture's git and lanes-end fixes, and what
+	// commits() reads for packages() and merge().
+	git            func(args ...string) (string, int, error)
+	fixes, changed []string
+	host, merger   string
 }
 
 // b is P-150 (3ii)'s B, the squash's one parent, unless a fixture set it.
@@ -546,10 +620,16 @@ func tprSteps(ctx *godog.ScenarioContext, s *tlpState) {
 	ctx.Step(`^exactly one comment begins "Crew fixes index \(P-150\)", each comment it lists is on that PR and begins with its unique heading, and each output's parts run 1 to n and rebuild to the sha256sum and count of its first part's header$`, r.index)
 	ctx.Step(`^each command line of the summary names one output by its command, exit, sha256sum, count and parts, each run line has its ordinal, its command on the squash's parent B with its limit, its exit, read set and the outcome and accepted packages its output derives by P-150 \(3ii\), each failed binary of an \(n\) run has its passing standalone check listed before the next run, and at most two abandoned launches have outputs with exit none and no changed-coverage: line$`, r.summaryRuns)
 	ctx.Step(`^each package's cover line reads its figure in the six-package cover output and its F\(p\) from the squash's tools/harness-gate/coverage.go, in the read set exactly when under F\(p\) and otherwise accepted by its own-test figure$`, r.cover)
+	ctx.Step(`^the summary's squash line names the squash, H, H' and the host, and its commit list is git rev-list --first-parent from the records commit to H, oldest first, each entry's parents, tree, author, subject and name-status as git prints them, the lanes-end fixes in the "Lanes-end fixes \(P-141\)" block's order ending at H', and each crew fix's one finding a #764 comment at a file it changes or ":0", made before the fix and quoted by a reply made after it$`, r.commits)
+	ctx.Step(`^the merger-resolved merge's output is exactly what its six checks print when rerun: its forge-merger@local author and parents, its second parent on origin/main, merge-tree exit 1, the diff against that tree only in the conflicted files, and each conflicted file at the squash equal to that tree's with its conflict marker lines removed$`, r.merge)
+	ctx.Step(`^every output is on the squash and host, the package checks are the list, scenario list and go test -json commands of each package the crew fixes change, in order with exit 0, the cover command names exactly those packages, no other output is outside the merge and changed-coverage ones, and each changed file's selection and verdict and each test's final Action line are those the outputs derive by P-134 \(5e\) \(e1\), \(e4\)$`, r.packages)
 	ctx.Step(`^"([^"]*)" is the one package neither P-150 \(3i\) nor a run accepts, after the terminal run (\d+) "\(([gnp])\)" accepting none, so P-150 \(5\)'s coverage clause fails on it, and the summary's one plan gap line names the run's command, output, exit 1, B, read set at F\(p\), and the package's line and diagnostic under the FAILED: line its output holds$`, r.gap)
 }
 
-const tprB = "GOWORK=off go -C tools/harness-gate run . changed-coverage --root ../.. --base b"
+const (
+	tprB          = "GOWORK=off go -C tools/harness-gate run . changed-coverage --root ../.. --base b"
+	tprLaunchText = "==> ps51-run1.ps1 <==\n$env:GOWORK = 'off'\ngo -C tools/harness-gate run . changed-coverage --root ../.. --base b --limit 180m > 'E:\\r\\run1.log' 2>&1\n==> ps51-run1.pid <==\n4242\n==> ps51-run1.log <==\ngo : downloading\n"
+)
 
 // tprFixture is a #764 in miniature: run 1 (n) accepts a/b, run 2 (g)
 // leaves c/d, one abandoned launch, and one output in two parts.
@@ -557,7 +637,7 @@ func tprFixture() []tprComment {
 	cs, idx := []tprComment{}, []string{tprIndexHead}
 	add := func(head, body string) {
 		id := int64(100 + len(cs))
-		cs = append(cs, tprComment{id, head + "\n" + body, "https://api.github.com/repos/o/r/issues/764"})
+		cs = append(cs, tprComment{ID: id, Body: head + "\n" + body, IssueURL: "https://api.github.com/repos/o/r/issues/764"})
 		idx = append(idx, fmt.Sprintf("Evidence comment %d: %s", id, head))
 	}
 	var cmds []string
@@ -574,7 +654,7 @@ func tprFixture() []tprComment {
 		cmds = append(cmds, fmt.Sprintf("- `%s` exit %s: sha256sum `%x`, count %d, parts 1 to %d of *Crew fix output (P-150): %s*", cmd, exit, sum, len(text), len(parts), name))
 	}
 	cc := "changed-coverage: " + tprPkg
-	out("changed-coverage 5 windows abandoned 1", tprB+" --limit 180m", "none", "go: downloading\n")
+	out("changed-coverage 5 windows abandoned 1", tprB+" --limit 180m", "none", tprLaunchText)
 	out("changed-coverage 5 windows run 1", tprB+" --limit 180m", "0", cc+"a/b >= 86.0% floor 85 partial (1 of 2 test binaries)\n", cc+"c/d not judged (test binary "+tprPkg+"e/f.test failed)\n")
 	out("changed-coverage 5 windows run 2", tprB+" --limit 360m", "1", cc+"c/d 84.1% floor 85 complete\nchanged-coverage: FAILED: 1 of 2 changed packages\n", "\t"+tprPkg+"c/d: 84.1% < 85% of statements (1 of 2 covered)\n")
 	cov := "GOWORK=off go -C src/harness test -tags= -count=1 -cover"
@@ -598,7 +678,7 @@ func tprFixture() []tprComment {
 		"abandoned launch 1: stopped before a result (P-150 (3iii)); changed-coverage lines: 0; exit file: none; block: abandoned 1")
 	add(tprSummary, strings.Join(sum[1:], "\n"))
 	idx = append(idx[:1], append(idx[len(idx)-1:], idx[1:len(idx)-1]...)...)
-	return append(cs, tprComment{1, strings.Join(idx, "\n"), "https://api.github.com/repos/o/r/issues/764"})
+	return append(cs, tprComment{ID: 1, Body: strings.Join(idx, "\n"), IssueURL: "https://api.github.com/repos/o/r/issues/764"})
 }
 
 func TestTprReadsBackRunsAndRejectsTampering(t *testing.T) {
@@ -638,7 +718,8 @@ func TestTprReadsBackRunsAndRejectsTampering(t *testing.T) {
 		"the binary checked after run 2": func(cs []tprComment) {
 			ls := strings.Split(cs[sm].Body, "\n")
 			i := slices.IndexFunc(ls, func(l string) bool { return strings.HasPrefix(l, "failed binary") })
-			ls = slices.Insert(slices.Delete(ls, i, i+1), i+1, ls[i])
+			bin := ls[i]
+			ls = slices.Insert(slices.Delete(ls, i, i+1), i+1, bin)
 			cs[sm].Body = strings.Join(ls, "\n")
 		},
 		"an abandoned launch of another command": func(cs []tprComment) {
@@ -676,6 +757,84 @@ func TestTprReadsBackRunsAndRejectsTampering(t *testing.T) {
 	}
 }
 
+func TestTprReadsOneFencePairAndEveryOutputOnce(t *testing.T) {
+	if got, err := tprFenced([]string{"````", "```", "x", "````"}); err != nil || got != "```\nx\n" {
+		t.Errorf("a four-backtick fence holding a three-backtick line: %q, %v", got, err)
+	}
+	for name, ls := range map[string][]string{
+		"a line before the fence":  {"note", "```", "x", "```"},
+		"a line after the fence":   {"```", "x", "```", "note"},
+		"a closing line too short": {"````", "x", "```"},
+		"a second block":           {"```", "x", "```", "```", "y", "```"},
+		"an early close":           {"```", "x", "````", "y", "```"},
+	} {
+		if _, err := tprFenced(ls); err == nil {
+			t.Errorf("%s passed", name)
+		}
+	}
+	o := tprOut{cmd: tprB + " --limit 180m", text: tprLaunchText}
+	if err := tprLaunch(o); err != nil {
+		t.Fatalf("the fixture's launch: %v", err)
+	}
+	for name, c := range map[string][2]string{
+		"no PID":              {"4242\n", ""},
+		"two PIDs":            {"4242\n", "4242\n4243\n"},
+		"another command":     {"--limit 180m >", "--limit 360m >"},
+		"GOWORK left on":      {"$env:GOWORK = 'off'\n", ""},
+		"sections reordered":  {"ps51-run1.pid", "ps51-run1.log"},
+		"another stem":        {"==> ps51-run1.log", "==> ps51-run2.log"},
+		"an empty log":        {"go : downloading\n", ""},
+		"a line before":       {"==> ps51-run1.ps1", "x\n==> ps51-run1.ps1"},
+		"output not redirect": {".log' 2>&1", ".log'"},
+	} {
+		if tprLaunch(tprOut{cmd: o.cmd, text: strings.Replace(o.text, c[0], c[1], 1)}) == nil {
+			t.Errorf("a launch with %s passed", name)
+		}
+	}
+	sm := len(tprFixture()) - 2
+	swap := func(body string) string {
+		ls := strings.Split(body, "\n")
+		i := slices.IndexFunc(ls, func(l string) bool { return strings.HasPrefix(l, "- `"+tprB) })
+		ls[i], ls[i+1] = ls[i+1], ls[i]
+		return strings.Join(ls, "\n")
+	}
+	for name, mut := range map[string]func(string) string{
+		"an omitted abandoned line": func(b string) string {
+			return strings.Replace(b, "\nabandoned launch 1: stopped", "\nlaunch note 1: stopped", 1)
+		},
+		"an abandoned block of another line": func(b string) string { return strings.Replace(b, "block: abandoned 1", "block: abandoned 2", 1) },
+		"command lines out of index order":   swap,
+	} {
+		cs := tprFixture()
+		cs[sm].Body = mut(cs[sm].Body)
+		r := &tprState{s: &tlpState{pr: "764"}, cs: cs, base: "b"}
+		if r.index() != nil || r.summaryRuns() == nil {
+			t.Errorf("%s passed", name)
+		}
+	}
+	r := &tprState{s: &tlpState{pr: "764"}, cs: tprFixture(), base: "b"}
+	if err := r.index(); err != nil {
+		t.Fatal(err)
+	}
+	cc, run1 := "changed-coverage: "+tprPkg, "changed-coverage 5 windows run 1"
+	o = r.outs[run1]
+	o.text = strings.Replace(o.text, cc+"c/d not judged (test binary "+tprPkg+"e/f.test failed)\n", cc+"c/d not judged (limit)\n"+cc+"z/z not judged (test binary "+tprPkg+"e/f.test failed)\n", 1)
+	r.outs[run1] = o
+	if err := r.summaryRuns(); err == nil || !strings.Contains(err.Error(), "failed-binary line") {
+		t.Errorf("a failed binary on a line outside the read set was checked as run 1's: %v", err)
+	}
+	r = &tprState{s: &tlpState{pr: "764"}, cs: tprFixture(), base: "b"}
+	if err := r.index(); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{"a/b`: 80.0%", "c/d`: 79.1%"} {
+		r.summary = strings.Replace(r.summary, p+" under F(p) 85: read set of P-150 (3ii)", p[:5]+": 90.0% at or over F(p) 85: accepted by P-150 (3i) own-test figure 90.0; gate figure not measured", 1)
+	}
+	if err := r.summaryRuns(); err == nil || !strings.Contains(err.Error(), "read set is empty") {
+		t.Errorf("run 1 on an empty read set: %v", err)
+	}
+}
+
 func TestTprCoversDeriveP150ThreeIFromTheCoverOutput(t *testing.T) {
 	f85 := func(string) (int, error) { return 85, nil }
 	r := &tprState{s: &tlpState{pr: "764"}, cs: tprFixture(), floor: f85}
@@ -701,7 +860,7 @@ func TestTprCoversDeriveP150ThreeIFromTheCoverOutput(t *testing.T) {
 		r.summary = s
 	}
 	cs := tprFixture()
-	cs = append(cs[:len(cs)-1], tprComment{9, tprIndexHead, cs[0].IssueURL}, cs[len(cs)-1])
+	cs = append(cs[:len(cs)-1], tprComment{ID: 9, Body: tprIndexHead, IssueURL: cs[0].IssueURL}, cs[len(cs)-1])
 	if _, _, err := tprRead(cs, "764"); err == nil {
 		t.Error("a second index holding only its heading passed")
 	}

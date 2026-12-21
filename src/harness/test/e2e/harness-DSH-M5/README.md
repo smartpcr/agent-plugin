@@ -432,11 +432,16 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   and the kept `msg.go`, and the five-commit suffix; `TestTpf*` hold its fixtures. The
   `_lane_proof_p144_test.go` steps (prefix `tpr`) read P-150 (4)'s comments on #764 back by P-144 (3):
   the one `Crew fixes index (P-150)` comment, each listed comment on #764 under its unique heading,
-  each output rebuilt from its parts' fenced lines to the sha256sum and count of its header, the
-  summary's command lines, and each `changed-coverage` run line's ordinal, full command on B (the
+  each output rebuilt from its parts (a heading, part 1's header line, then exactly one fence pair
+  of one length, no content line able to close it early) to the sha256sum and count of its header,
+  the summary's command lines in index order, each run, binary and abandoned output used once and
+  every `changed-coverage` output used, the abandoned launch's `.ps1`, `.pid` and `.log` sections
+  (`GOWORK = 'off'`, the command redirected to its log, one positive pid, a non-empty log; its
+  creation time and on-disk log path are not recorded), and each `changed-coverage` run line's ordinal, full command on B (the
   squash's one parent) with its limit, exit, read set, outcome and accepted packages derived from its
   output by P-150 (3ii): only changedcov.go's complete and partial (1 <= k < n) figure forms and its
-  five not-judged reasons count, anything else is (g); each failed binary of an (n) run needs its
+  five not-judged reasons count, anything else is (g); a run with an empty read set fails; each
+  failed binary of an (n) run, read only from read-set package lines, needs its
   passing `go test -count=1 ./internal/<p>` output listed before the next run; the last run must be
   (p), and no run is needed when P-150 (3i) accepts all six. Run 2 (`--limit 360m`) is
   (g) on ui/transcript's 84.1% < 85, so the scenario asserts that ui/transcript is accepted nowhere
@@ -445,6 +450,16 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   later stage's raise. Each cover line's figure is read from the six-package cover output and its
   F(p) from the squash's `tools/harness-gate/coverage.go` (CoverageDebt pin, else CoverageFloor), so
   P-150 (3i) and the P-150 (5) predicate are derived, not quoted. `TestTpr*` hold its fixtures. The
+  `_lane_proof_p150inv_test.go` steps (prefix `tpi`) rebuild P-150's inventory: the squash line
+  names the squash, H, H' and the host; the commit list is `git rev-list --first-parent` from the
+  records commit to H with each entry's parents, tree, author, subject and name-status from git,
+  the lanes-end fixes in the block's order ending at H', and each crew fix's one finding a #764
+  comment on a file it changes, made before the fix and quoted by a reply made after it; the
+  merger-resolved merge's output equals its six checks rerun byte for byte; every output is on the
+  squash and host, the 18 package checks are the list, scenario-list and `test -json` commands of the
+  six packages with exit 0, the cover command names exactly them, and the selection, verdict and
+  per-test final-action lines are derived from those outputs and the squash's `Test*` functions.
+  `TestTpi*` hold its fixtures. The
   `_lane_proof_queue_test.go` steps (prefix `tqr`) prove the queue rollout and P-141's records: the
   eight `-3fd5586-` files at `8f52b424` equal HEAD's by blob hash, the six holds keep P-90 (C6)'s
   stamps, pids and case under `3fd55869` and count toward neither limit, the two `1240Z` files are
@@ -453,17 +468,17 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   squash on `origin/main`; each outer `lanerun-` log added after the rollout is the one launch the P-73
   block lists for it, under its own E and ticket `<sha7>-<lane>`, with P-44 (3a)'s detached
   `Win32_Process.Create` start, distinct runner and outer pids, a clean detached worktree, the
-  launcher's `origin/main` build, absolute log paths under that worktree, a record `started:` within
-  five minutes of the launch stamp and after the queue release, and the log's exit; the refusals are
+  launcher's `origin/main` build, absolute `-File` and `--evidence` paths under that worktree, the
+  log and record each ending in the sha256 seal of their preceding bytes, a record `started:` within
+  five minutes of the launch stamp and after the queue release (standing in for the process creation
+  time, which no file records), and the log's exit; the refusals are
   matched by file name, stamp and pid; for E `26ce9971`, the two `-26ce997-` records are the same blobs at
   `122d037d` and HEAD, with the record's `commit:`, `--keep-going` and `sha256:` lines, no `wsl-26ce997-` path exists, no lane
   file is added after `122d037d`, the Lanes end counts equal the files' and both hosts' newest
   `changed-coverage` runs on `7aaeaf1b` pass all five packages. `TestTqr*` hold its fixtures.
-  Outstanding: an inventory of all 18 P-150 package-check outputs with their changed-file selections
-  and final JSON test actions; the 14-commit summary and its five finding/reply pairs; the abandoned
-  launch's script and PID; fence-length matching in `tprRead`; reconciling `tpcGreen` with `tpc5a`;
-  phrase boundaries in `tlpAffirms` and rejecting contradictory `covered` claims; stale P-133 comments.
-  These need `gh` and network access.
+  Outstanding: reconciling `tpcGreen` with `tpc5a`; phrase boundaries in `tlpAffirms` and
+  rejecting contradictory `covered` claims; stale P-133 comments. The suite needs `gh` and network
+  access.
 
 Each later stage adds its `<feature>.feature` and `<feature>_test.go` pair here. No other file declares a
 `TestMain`. The scenarios a suite exercises against real external programs are the indexed `DH-E-*`
