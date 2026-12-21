@@ -66,6 +66,10 @@ type rig struct {
 	ap     *cordis.Fiber
 	ended  chan struct{}
 	calls  int
+	// gate, when set, holds every model call until it is closed; entered
+	// receives one value as each call starts.
+	gate    chan struct{}
+	entered chan struct{}
 }
 
 type modelFunc func(context.Context, session.Request) (title.Attempt, error)
@@ -89,12 +93,16 @@ func newRig(t *testing.T, gen title.GeneratorConfig, replies ...string) *rig {
 	if err := must(root.Use(title.Component, title.ComponentConfig{Title: title.Config{Provider: allprompts.ID}, Generator: gen})).Wait(); err != nil {
 		t.Fatal(err)
 	}
-	r := &rig{root: root, titles: must(title.Key.Get(root)), ended: make(chan struct{}, 16)}
+	r := &rig{root: root, titles: must(title.Key.Get(root)), ended: make(chan struct{}, 16), entered: make(chan struct{}, 16)}
 	r.ap = must(root.Use(allprompts.Component, struct{}{}))
 	if err := r.ap.Wait(); err != nil {
 		t.Fatal(err)
 	}
 	release := r.titles.Use(modelFunc(func(context.Context, session.Request) (title.Attempt, error) {
+		if r.gate != nil {
+			r.entered <- struct{}{}
+			<-r.gate
+		}
 		if r.calls >= len(replies) {
 			return title.Attempt{}, fmt.Errorf("no reply %d", r.calls+1)
 		}
@@ -125,6 +133,15 @@ func (r *rig) create(t *testing.T, hd session.Header) session.Session {
 // generation it was due, if any, has settled.
 func (r *rig) turn(t *testing.T, h session.Session, n int, text string) title.Title {
 	t.Helper()
+	r.end(t, h, n, text)
+	r.titles.Wait()
+	return must(r.titles.Get(bg, h.ID()))
+}
+
+// end appends turn n with the user's prompt and waits until its turn/end is
+// delivered, not for the generation.
+func (r *rig) end(t *testing.T, h session.Session, n int, text string) {
+	t.Helper()
 	user := must(vocab.RestoreMessage(fmt.Sprintf("u%d", n), vocab.RoleUser, nil, vocab.TextBlock(text)))
 	must(h.AppendGroup(bg, []event.Draft{
 		must(event.TurnStartType.Draft(event.TurnStart{Turn: n})),
@@ -139,8 +156,6 @@ func (r *rig) turn(t *testing.T, h session.Session, n int, text string) title.Ti
 	case <-time.After(10 * time.Second):
 		t.Fatal("turn/end was never delivered")
 	}
-	r.titles.Wait()
-	return must(r.titles.Get(bg, h.ID()))
 }
 
 // log is h's title events by type: requests, attempts and titles.
@@ -246,5 +261,72 @@ func TestUnloadUnregisters(t *testing.T) {
 	}
 	if got, err := r.titles.Refresh(bg, h.ID()); err != nil || got.Text != "Login bug" {
 		t.Errorf("Refresh with the provider again = %+v, %v", got, err)
+	}
+}
+
+// A reply that normalises to the current title, whatever its source, is an
+// accepted attempt and no session/title: here the fallback, then a user title
+// renamed and unpinned.
+func TestSameAsFallbackOrUserTitleAppendsNothing(t *testing.T) {
+	r := newRig(t, title.GeneratorConfig{}, "  fix the  login bug ", "Login bug")
+	h := r.create(t, session.Header{})
+	if got := r.turn(t, h, 1, "fix the login bug"); got.Source != title.SourceFallback || got.Text != "fix the login bug" {
+		t.Fatalf("after a reply equal to the fallback = %+v, want the fallback kept", got)
+	}
+	must(r.titles.Rename(bg, h.ID(), "Login  bug"))
+	must(r.titles.Unpin(bg, h.ID()))
+	if got := r.turn(t, h, 2, "and the logout bug"); got.Source != title.SourceUser || got.Text != "Login bug" {
+		t.Fatalf("after a reply equal to the user title = %+v, want it kept", got)
+	}
+	reqs, attempts, titles := log(t, h)
+	if len(reqs) != 2 || len(attempts) != 2 || attempts[0].Outcome != title.OutcomeAccepted || attempts[1].Outcome != title.OutcomeAccepted {
+		t.Fatalf("%d requests, attempts %+v, want two accepted", len(reqs), attempts)
+	}
+	if len(titles) != 2 || titles[0].Source != title.SourceUser || titles[1].Source != title.SourceUser {
+		t.Errorf("session/title events = %+v, want only the rename and the unpin", titles)
+	}
+}
+
+// A turn that ends while the last turn's generation is still running is
+// titled once that settles: the turn never waits, and the second request
+// covers both prompts.
+func TestTurnDuringAGenerationIsTitledAfterIt(t *testing.T) {
+	r := newRig(t, title.GeneratorConfig{}, "Login bug", "Login bug and tests")
+	r.gate = make(chan struct{})
+	h := r.create(t, session.Header{})
+	r.end(t, h, 1, "fix the login bug")
+	select {
+	case <-r.entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the first generation never called the model")
+	}
+	r.end(t, h, 2, "now add a test for it")
+	close(r.gate)
+	r.titles.Wait()
+	reqs, _, titles := log(t, h)
+	if len(reqs) != 2 || len(reqs[1].Messages) != 2 {
+		t.Fatalf("requests = %+v, want a second one covering both prompts", reqs)
+	}
+	if got := must(r.titles.Get(bg, h.ID())); got.Text != "Login bug and tests" || len(titles) != 2 {
+		t.Errorf("title = %+v after %d session/title events, want the second reply", got, len(titles))
+	}
+}
+
+// session.title refuses a provider id no component registers, so a misspelt
+// all-prompts fails the entry instead of silently titling nothing; the
+// all-prompts id itself loads before its component does.
+func TestComponentRefusesAnUnknownProvider(t *testing.T) {
+	for id, want := range map[string]herr.Reason{"all-promts": title.CodeUnknownProvider, allprompts.ID: ""} {
+		root := cordis.New()
+		reg := views.New()
+		must(0, must(root.Apply("views", func(c *cordis.Context) error {
+			_, err := views.Key.Provide(c, reg)
+			return err
+		})).Wait())
+		err := must(root.Use(title.Component, title.ComponentConfig{Title: title.Config{Provider: id}})).Wait()
+		if herr.Kind(err) != want {
+			t.Errorf("provider %q: %v, want %q", id, err, want)
+		}
+		root.Dispose()
 	}
 }

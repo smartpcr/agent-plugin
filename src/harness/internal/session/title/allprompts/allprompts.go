@@ -19,7 +19,7 @@ import (
 
 // ID is the provider id title.Config.Provider selects; Name is the component.
 const (
-	ID   = "all-prompts"
+	ID   = title.AllPromptsID
 	Name = "title.all-prompts"
 )
 

@@ -101,6 +101,10 @@ func (r *Providers) Get(id string) (Provider, error) {
 // FirstPromptID is the id of the default provider.
 const FirstPromptID = "first-prompt"
 
+// AllPromptsID is the id of the all-prompts provider, which component
+// title.all-prompts registers (DH-D-XMISC-4).
+const AllPromptsID = "all-prompts"
+
 // firstPrompt titles a session from its first own prompt; a Refresh summarises
 // all of them.
 type firstPrompt struct{ g GeneratorConfig }

@@ -12,6 +12,7 @@ A feature that is partly on has a part switched off; the owner can switch that p
 
 Optional features in this installation:
 
-- x.reasoning-translation (off): 推理翻译. 按需把模型的推理过程翻译成你的语言，与原文并列显示。
+- x.browser (partly): 通过 MCP 服务器使用浏览器. 让模型通过你配置的 MCP 服务器操作网页浏览器。
+- x.computermcp (off): 电脑操作. 让模型通过你安装的 MCP 服务器查看并操作桌面。
 - x.feature-guide (on): 可选功能指南. 让模型告诉你哪个可选功能符合你的需求，以及在哪里开启它。
-- x.browser-mcp (partly): 通过 MCP 服务器使用浏览器. 让模型通过你配置的 MCP 服务器操作网页浏览器。
+- x.reasoning-translation (off): 推理翻译. 按需把模型的推理过程翻译成你的语言，与原文并列显示。

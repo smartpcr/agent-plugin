@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
@@ -55,11 +57,16 @@ func WithGenerator(g GeneratorConfig) Option { return func(s *Service) { s.gen =
 // WithProvider registers a provider beside first-prompt.
 func WithProvider(p Provider) Option { return func(s *Service) { s.extra = append(s.extra, p) } }
 
-// lateProviders lets New accept a configured provider not registered yet: the
-// component registers the service before the entry that registers the
-// provider (title.all-prompts) can reach it. Until then no title is due and a
-// Refresh fails with title/unknown-provider.
+// lateProviders lets New accept a configured provider that a catalogue
+// component registers later (ComponentProviders): the component registers the
+// service before that entry (title.all-prompts) can reach it. Until then no
+// title is due, the first turn that ends warns once, and a Refresh fails with
+// title/unknown-provider. Any other unknown id is still refused.
 func lateProviders() Option { return func(s *Service) { s.late = true } }
+
+// ComponentProviders are the provider ids a catalogue component registers
+// rather than the service itself.
+var ComponentProviders = []string{AllPromptsID}
 
 // WithWarn sets where a failed automatic generation is reported.
 func WithWarn(f func(format string, args ...any)) Option { return func(s *Service) { s.warn = f } }
@@ -72,6 +79,7 @@ type Service struct {
 	gen       GeneratorConfig
 	extra     []Provider
 	late      bool
+	missing   atomic.Bool // the configured provider's absence was reported
 	reg       *views.Registry
 	th        views.Handle[Title]
 	ih        views.Handle[TitleInput]
@@ -108,6 +116,7 @@ type entry struct {
 	ctx     context.Context
 	cancel  context.CancelFunc
 	running bool // an automatic generation is in flight
+	again   bool // a turn ended while it was: check again once it settles
 }
 
 // New registers the title and titleInput folds in reg and returns the service.
@@ -129,7 +138,7 @@ func New(reg *views.Registry, opts ...Option) (*Service, error) {
 			return nil, err
 		}
 	}
-	if _, err := s.providers.Get(s.cfg.Provider); err != nil && !s.late {
+	if _, err := s.providers.Get(s.cfg.Provider); err != nil && !(s.late && slices.Contains(ComponentProviders, s.cfg.Provider)) {
 		return nil, err
 	}
 	var err error
@@ -439,15 +448,16 @@ func (s *Service) generate(ctx context.Context, e *entry, b *binding, refresh bo
 	return t, out
 }
 
-// unchanged reports whether an accepted text keeps cur, the session's generated
-// title, under a ChangeOnly provider: then no session/title is appended.
+// unchanged reports whether an accepted text, normalised, equals cur's
+// normalised text under a ChangeOnly provider, whatever cur's source (a pinned
+// title never reaches here): then no session/title is appended.
 func (s *Service) unchanged(cur Title, text string) bool {
 	p, err := s.providers.Get(s.cfg.Provider)
 	if err != nil {
 		return false
 	}
 	c, ok := p.(ChangeOnly)
-	return ok && c.ChangeOnly() && cur.Source == SourceGenerated && cur.Text == text
+	return ok && c.ChangeOnly() && Normalize(cur.Text, 0) == Normalize(text, 0)
 }
 
 // Providers is the service's provider registry: a component registers its
@@ -584,6 +594,9 @@ func (s *Service) due(ctx context.Context, e *entry) bool {
 	t, err1 := s.th.Get(snap)
 	in, err2 := s.ih.Get(snap)
 	p, err3 := s.providers.Get(s.cfg.Provider)
+	if err3 != nil && s.missing.CompareAndSwap(false, true) {
+		s.warn("%v: no session is titled until a component registers it", err3)
+	}
 	if err1 != nil || err2 != nil || err3 != nil || t.Pinned || len(t.Pending) != 0 || in.Count == 0 {
 		return false
 	}
@@ -603,35 +616,61 @@ var autoGap func()
 
 // Auto starts an automatic generation of session id's title when it is due and
 // a model is bound, in the background (Wait waits for it). A failure is
-// reported to WithWarn and leaves the fallback in place.
+// reported to WithWarn and leaves the fallback in place. A turn that ends
+// while one runs is not lost: once it settles, Auto's check runs again, so the
+// newer prompt of an every-prompt provider is titled without blocking the turn.
 func (s *Service) Auto(id session.ID) {
 	e, err := s.entry(id)
 	if err != nil {
 		return
 	}
 	e.mu.Lock()
-	if e.running || !s.due(e.ctx, e) {
+	if e.running {
+		e.again = true
 		e.mu.Unlock()
 		return
+	}
+	b := s.startLocked(e)
+	e.mu.Unlock()
+	if b != nil {
+		go s.auto(id, e, b)
+	}
+}
+
+// startLocked, under e.mu, counts a generation on the bound model and marks e
+// running when its title is due; nil when it is not or no model is bound.
+func (s *Service) startLocked(e *entry) *binding {
+	if !s.due(e.ctx, e) {
+		return nil
 	}
 	b, err := s.begin()
 	if err != nil {
-		e.mu.Unlock()
-		return
+		return nil
 	}
 	e.running = true
-	e.mu.Unlock()
-	go func() {
-		defer s.end(b)
+	return b
+}
+
+// auto runs e's automatic generations on b until none is due. The next one is
+// counted before the last ends, so Wait never sees a gap between them.
+func (s *Service) auto(id session.ID, e *entry, b *binding) {
+	for b != nil {
 		if autoGap != nil {
 			autoGap()
 		}
 		_, err := s.generate(e.ctx, e, b, false)
 		e.mu.Lock()
 		e.running = false
+		var next *binding
+		if e.again {
+			e.again = false
+			next = s.startLocked(e)
+		}
 		e.mu.Unlock()
 		if err != nil && !errors.Is(err, errNotDue) {
 			s.warn("title: session %s: %v", id, err)
 		}
-	}()
+		s.end(b)
+		b = next
+	}
 }

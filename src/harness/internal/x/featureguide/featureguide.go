@@ -49,11 +49,12 @@ var policy string
 // (profile.OptionalPrefix, DH-ADR-BOOT-13).
 const optionalPrefix = "x."
 
-// texts are the catalogue keys of each optional bundle's title and description.
+// texts are the catalogue keys of each optional bundle's title and description,
+// by the group id its x.*.yml bundle inserts.
 var texts = map[string][2]msg.Key{
 	"x.reasoning-translation": {msg.FeatureGuideReasoningTranslation, msg.FeatureGuideReasoningTranslationDesc},
 	"x.feature-guide":         {msg.FeatureGuideFeatureGuide, msg.FeatureGuideFeatureGuideDesc},
-	"x.browser-mcp":           {msg.FeatureGuideBrowserMCP, msg.FeatureGuideBrowserMCPDesc},
+	"x.browser":               {msg.FeatureGuideBrowserMCP, msg.FeatureGuideBrowserMCPDesc},
 	"x.computermcp":           {msg.FeatureGuideComputerMCP, msg.FeatureGuideComputerMCPDesc},
 }
 
@@ -173,9 +174,10 @@ func (p Provider) Load(ctx context.Context, _ skill.Lookup, c skill.Candidate) (
 }
 
 // Component is x.feature-guide: it registers the provider with the skill
-// registry for its lifetime. It lists through the running host's profile
-// configuration (plugins.LiveKey), looked up at each load, and registers no
-// tool.
+// registry for its lifetime, and registers no tool. At each load it lists
+// through the running host's profile configuration (plugins.LiveKey), which a
+// reloading profile provides; a profile without reload (headless) lists the
+// loader's composed tree (Tree).
 var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error {
 	if err := cfg.Validate(); err != nil {
 		return err
@@ -185,12 +187,30 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 		return err
 	}
 	p := Provider{Lang: cfg.Language, Plugins: func(context.Context) ([]plugins.Info, error) {
-		live, ok := plugins.LiveKey.Lookup(ctx)
-		if !ok {
-			return nil, fmt.Errorf("no profile configuration is running")
+		if live, ok := plugins.LiveKey.Lookup(ctx); ok {
+			return plugins.List(live.Config, nil, live.Required), nil
 		}
-		return plugins.List(live.Config, nil, live.Required), nil
+		if l, ok := loader.Key.Lookup(ctx); ok {
+			return Tree(l.Snapshot()), nil
+		}
+		return nil, fmt.Errorf("no profile configuration is running")
 	}}
 	_, err = reg.RegisterProvider(ctx, p, Options())
 	return err
 }, cordis.WithInject(skill.Key.Name()))
+
+// Tree is the listing of a composed tree no reload follows: each entry by its
+// tree id, with its name, group and disabled state.
+func Tree(entries []loader.EntryOptions) []plugins.Info {
+	var out []plugins.Info
+	var walk func(prefix string, es []loader.EntryOptions)
+	walk = func(prefix string, es []loader.EntryOptions) {
+		for _, e := range es {
+			id := prefix + e.ID
+			out = append(out, plugins.Info{ID: id, Name: e.Name, Group: e.Group, Disabled: e.Disabled})
+			walk(id+loader.Separator, e.Children)
+		}
+	}
+	walk("", entries)
+	return out
+}

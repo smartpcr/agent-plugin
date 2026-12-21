@@ -2,35 +2,51 @@ package featureguide_test
 
 import (
 	"context"
-	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
+	"github.com/smartpcr/agent-plugin/src/go/loader"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/plugins"
 	plugintool "github.com/smartpcr/agent-plugin/src/harness/internal/boot/plugins/tool"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/profile"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/context/skill"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/golden"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/featureguide"
 )
 
-// tree is a composed tree with three optional bundles (one off, one on, one
-// on with a part off), a group that is not optional, and an "x." group nested
-// in another group, which is no bundle.
-var tree = []plugins.Info{
-	{ID: "core", Group: true},
-	{ID: "core:session", Name: "session.service"},
-	{ID: "x.reasoning-translation", Group: true, Disabled: true},
-	{ID: "x.reasoning-translation:translate", Name: "translate.service"},
-	{ID: "x.feature-guide", Group: true},
-	{ID: "x.feature-guide:feature-guide", Name: featureguide.Name},
-	{ID: "x.browser-mcp", Group: true},
-	{ID: "x.browser-mcp:browser", Name: "x.browser.mcp", Disabled: true},
-	{ID: "plugins", Group: true},
-	{ID: "plugins:x.nested", Group: true},
+// tree is the composed tree of every shipped optional bundle (profile.Bundle),
+// with x.feature-guide on and x.browser on with its server off, beside a group
+// that is not optional and an "x." group nested in another group, which is no
+// bundle.
+func tree(t *testing.T) []plugins.Info {
+	t.Helper()
+	entries := []loader.EntryOptions{
+		{ID: "core", Group: true, Children: []loader.EntryOptions{{ID: "session", Name: "session.service"}}},
+		{ID: "plugins", Group: true, Children: []loader.EntryOptions{{ID: "x.nested", Group: true}}},
+	}
+	for _, name := range profile.BundleNames() {
+		if !strings.HasPrefix(name, profile.OptionalPrefix) {
+			continue
+		}
+		l, err := profile.Bundle(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		entries = append(entries, l.Ops[0].Entries...)
+	}
+	list := featureguide.Tree(entries)
+	for i, e := range list {
+		switch e.ID {
+		case "x.feature-guide", "x.browser":
+			list[i].Disabled = false
+		case "x.browser" + loader.Separator + "mcp":
+			list[i].Disabled = true
+		}
+	}
+	return list
 }
-
 func registry(t *testing.T, p skill.Provider) skill.Registry {
 	t.Helper()
 	c := cordis.New()
@@ -48,7 +64,7 @@ func registry(t *testing.T, p skill.Provider) skill.Registry {
 // command and no tool action.
 func TestCatalogueAndBody(t *testing.T) {
 	for _, lang := range []string{"en", "zh"} {
-		r := registry(t, featureguide.Provider{Lang: lang, Plugins: func(context.Context) ([]plugins.Info, error) { return tree, nil }})
+		r := registry(t, featureguide.Provider{Lang: lang, Plugins: func(context.Context) ([]plugins.Info, error) { return tree(t), nil }})
 		cat, err := r.Snapshot(t.Context(), skill.View{})
 		if err != nil {
 			t.Fatal(err)
@@ -67,7 +83,7 @@ func TestCatalogueAndBody(t *testing.T) {
 			t.Fatal(err)
 		}
 		golden.Assert(t, "skill/optional-features."+lang, d.Body.Text)
-		for _, want := range []string{"plugins page", "dsh plugin enable", "x.reasoning-translation (off)", "x.feature-guide (on)", "x.browser-mcp (partly)"} {
+		for _, want := range []string{"plugins page", "dsh plugin enable", "x.reasoning-translation (off)", "x.feature-guide (on)", "x.browser (partly)", "x.computermcp (off)"} {
 			if !strings.Contains(d.Body.Text, want) {
 				t.Errorf("%s: the body does not hold %q", lang, want)
 			}
@@ -78,28 +94,26 @@ func TestCatalogueAndBody(t *testing.T) {
 			}
 		}
 	}
-	rows := featureguide.Rows(tree, "zh")
-	if len(rows) != 3 || rows[0].Title != "推理翻译" {
-		t.Errorf("zh rows = %+v, want three optional bundles titled in Chinese", rows)
+	for _, lang := range []string{"en", "zh"} {
+		rows := featureguide.Rows(tree(t), lang)
+		if len(rows) != 4 {
+			t.Errorf("%s rows = %+v, want the four shipped optional bundles", lang, rows)
+		}
+		for _, r := range rows {
+			if r.Title == r.ID || r.Description == "" {
+				t.Errorf("%s: %s has no catalogue title or description: %+v", lang, r.ID, r)
+			}
+		}
 	}
 }
 
-// Scenario "Feature guide cannot enable": with the feature guide on, no tool
-// enables a plugin and the skill text names `dsh plugin enable`. The component
-// reaches the skill registry alone, so it registers no tool; plugin_manager,
-// the one tool over the plugins listing, has no enabling action; and with no
-// running profile configuration a load fails rather than guessing.
-func TestFeatureGuideCannotEnable(t *testing.T) {
-	var inject []string
-	for _, d := range featureguide.Component.Inject() {
-		inject = append(inject, d.Name)
-	}
-	if !reflect.DeepEqual(inject, []string{skill.Key.Name()}) {
+// The component registers no tool (it injects the skill registry alone; the
+// tool catalogue of a launch with the guide on is boot's
+// TestFeatureGuideCannotEnable), a load with no composed tree to list fails
+// rather than guessing, and a language the catalogue lacks is refused.
+func TestComponentWithoutATree(t *testing.T) {
+	if inject := featureguide.Component.Inject(); len(inject) != 1 || inject[0].Name != skill.Key.Name() {
 		t.Errorf("%s injects %v, want the skill registry alone", featureguide.Name, inject)
-	}
-	field, _ := reflect.TypeFor[plugintool.In]().FieldByName("Action")
-	if tag := field.Tag.Get("dsh"); !strings.Contains(tag, "enum=") || strings.Contains(tag, "enable") {
-		t.Errorf("%s actions %q: want an enum without an enabling action", plugintool.ToolName, tag)
 	}
 	root := cordis.New()
 	t.Cleanup(root.Dispose)
@@ -114,13 +128,12 @@ func TestFeatureGuideCannotEnable(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := r.Load(t.Context(), skill.View{}, featureguide.SkillName, skill.ByModel); herr.Kind(err) != skill.CodeReadFailed {
-		t.Errorf("load with no running profile configuration: %v, want %s", err, skill.CodeReadFailed)
+		t.Errorf("load with no composed tree: %v, want %s", err, skill.CodeReadFailed)
 	}
 	if err := must(root.Use(featureguide.Component, featureguide.Config{Language: "fr"})).Wait(); err == nil {
 		t.Error("a language the catalogue lacks was accepted")
 	}
 }
-
 func must[T any](v T, err error) T {
 	if err != nil {
 		panic(err)

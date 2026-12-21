@@ -12,6 +12,7 @@ A feature that is partly on has a part switched off; the owner can switch that p
 
 Optional features in this installation:
 
-- x.reasoning-translation (off): Reasoning translation. Translates the model's reasoning into your language, on request, beside the original.
+- x.browser (partly): Browser through an MCP server. Lets the model drive a web browser through an MCP server you configure.
+- x.computermcp (off): Computer use. Lets the model see and control the desktop through an MCP server you install.
 - x.feature-guide (on): Optional feature guide. Lets the model tell you which optional feature fits what you ask for and where to switch it on.
-- x.browser-mcp (partly): Browser through an MCP server. Lets the model drive a web browser through an MCP server you configure.
+- x.reasoning-translation (off): Reasoning translation. Translates the model's reasoning into your language, on request, beside the original.
