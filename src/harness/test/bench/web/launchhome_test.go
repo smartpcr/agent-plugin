@@ -50,17 +50,29 @@ func shortLaunchHome(base string) (string, error) {
 	return root, nil
 }
 
+// removeTries and removeGap are temphome's retry: 40 tries 50 ms apart.
+const (
+	removeTries = 40
+	removeGap   = 50 * time.Millisecond
+)
+
 // removeLaunchHome removes the directory shortLaunchHome made, with temphome's
 // retry (Windows releases a stopped process's handles shortly after it is gone),
-// and fails the test when it survives.
+// and fails the test when it survives. The handles belong to another process,
+// so no in-process signal says they are gone: each try after the first waits
+// for the next tick, as procwait.Poll does.
 func removeLaunchHome(t testing.TB, dir string) {
 	t.Helper()
+	tick := time.NewTicker(removeGap)
+	defer tick.Stop()
 	var err error
-	for range 40 {
+	for i := range removeTries {
+		if i > 0 {
+			<-tick.C
+		}
 		if err = os.RemoveAll(dir); err == nil {
 			break
 		}
-		time.Sleep(50 * time.Millisecond)
 	}
 	if err != nil {
 		t.Errorf("launch home: removing %s: %v", dir, err)
@@ -137,8 +149,12 @@ func TestLaunchHomeKeepsTheSocketShortUnderALongTemp(t *testing.T) {
 		if err != nil {
 			t.Fatalf("binding %s (%d bytes): %v", sock, len(sock), err)
 		}
-		if err := ln.Close(); err != nil {
-			t.Errorf("closing %s: %v", sock, err)
-		}
+		// Registered after the home's removal, so it runs first: the socket is
+		// closed before its directory goes.
+		t.Cleanup(func() {
+			if err := ln.Close(); err != nil {
+				t.Errorf("closing %s: %v", sock, err)
+			}
+		})
 	})
 }
