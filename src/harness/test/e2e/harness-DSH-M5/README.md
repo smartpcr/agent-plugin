@@ -500,10 +500,11 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   `attach_*_test.go` file, hook, regression test or hook patch exists; the staticcheck record is
   checked row by row against `git log` from (d); the squash commit touches only
   `release_attach_test.go` and no gate; and the coverage block's runs on M are judged under P-151.
-  The repeat proof's host runs on C are replayed from the sealed records in `testdata/atd/`
-  (`<host>-<C12>-<label>.txt`, each ending in the sha256 seal of its preceding bytes); a missing record,
-  or `DSH_M5_ATD_LIVE=1`, runs them live on a fresh Windows worktree and in WSL and rewrites the record.
-  P-156 (1)'s carried check runs for C and for M as each scenario's last step and fails while the
+  The repeat proof's host commands always run live on fresh clean checkouts of C, Windows first and
+  then WSL. A `--- FAIL` of the release test or of another test P-146 (2f) names, in any run, fails
+  the scenario at once; only another non-passing five-package run earns P-151 (1)'s one rerun. Give the
+  suite `-timeout 40m`: with less than 25 minutes left at that step it fails and names the timeout
+  it needs. P-156 (1)'s carried check runs for C and for M as each scenario's last step and fails while the
   PR head carries #850's `src/harness/test/e2e/harness-DSH-M5/` files after C (proof paths under
   (iii)); this is raised as a plan question, not loosened. `TestAtd*` hold its fixtures.
 

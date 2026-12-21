@@ -27,9 +27,9 @@ import (
 // Stage 15.1 "Attached Plugin Tools Declared When Attach Returns" (P-146)
 // is checked from its PR description, read with gh pr view, against git, the
 // archived load sessions the Race block names (where this host holds them) and
-// fresh runs on C on the Windows lane host and in WSL. The host runs are slow,
-// so each is sealed under testdata/atd and replayed; DSH_M5_ATD_LIVE=1 (or a
-// missing record) runs them live again and reseals them.
+// fresh runs on C on the Windows lane host and in WSL. The repeat proof's host
+// commands always run live on fresh clean checkouts of C, so the suite needs
+// -timeout 40m.
 
 const (
 	atdFeature  = "plugin_attach_race_recovery_attached_plugin_tools_declared_when_attach_returns.feature"
@@ -39,8 +39,6 @@ const (
 	atdRelease  = "TestReleaseResumeDoesNotRestoreAnAttachedPlugin"
 	atdBuiltin  = pcrModule + "/internal/boot/builtin"
 	atdCoverage = "tools/harness-gate/coverage.go"
-	atdLiveEnv  = "DSH_M5_ATD_LIVE"
-	atdRecords  = "testdata/atd"
 	atdAlpha    = "docs/stories/harness-DSH-M5/"
 	atdBeta     = "tools/harness-gate/test/"
 
@@ -1077,6 +1075,9 @@ func (s *atdSuite) foreign(x, name, dir string) (file string, deps int, err erro
 	return file, len(pcrLines(list)), nil
 }
 
+// atdMsgRe matches a test's message line, `<file>_test.go:<line>: ...`.
+var atdMsgRe = regexp.MustCompile(`^\s+\S+_test\.go:\d+: `)
+
 // atdClassify reads one run of a multi-package go test command under P-151
 // (1): one result line per package, each ok or a FAIL whose own output is
 // foreign-only, and an exit code matching them.
@@ -1103,9 +1104,17 @@ func atdClassify(out string, exit int, pkgs []string, foreign func(name, dir str
 		}
 		if f[0] == "FAIL" {
 			var top []string
-			for _, o := range ls[start:i] {
+			for j, o := range ls[start:i] {
 				if n, ok := strings.CutPrefix(o, "--- FAIL: "); ok {
 					top = append(top, strings.Fields(n)[0])
+					msg := "(none)"
+					for _, m := range ls[start+j+1 : i] {
+						if atdMsgRe.MatchString(m) {
+							msg = strings.TrimSpace(m)
+							break
+						}
+					}
+					fmt.Printf("    | failed test in P = %s: %q, first message line %q\n", dir, o, msg)
 				}
 			}
 			if len(top) == 0 {
@@ -1180,54 +1189,44 @@ func (st *atdRepeat) checks() (err error) {
 	return err
 }
 
-func atdRecordPath(host, c, label string) string {
-	return filepath.Join(atdRecords, fmt.Sprintf("%s-%s-%s.txt", strings.ToLower(host), c[:12], label))
-}
+// atdNamedTests are the tests P-146 (2f) names: a --- FAIL of any of them, at
+// any depth and in any of the host's runs, fails the scenario at once and is
+// never answered by P-151 (1)'s rerun.
+var atdNamedTests = []string{atdRelease, "TestAttachDeclaresTheStubToolOnReturn", "TestAttachWithAnEmptyToolListingStaysRunning", "TestAttachWithARefusedToolListingIsDetached"}
 
-func atdWriteRecord(p, c, host string, r atdRun) error {
-	var b strings.Builder
-	fmt.Fprintf(&b, "atd run record\ncommit: %s\nhost: %s\nlabel: %s\ncommand: %s\nexit: %d\nelapsed: %.1f\n--- output ---\n%s\n--- end of output ---\n",
-		c, host, r.label, r.cmd, r.exit, r.took.Seconds(), strings.TrimRight(r.out, "\n"))
-	sum := sha256.Sum256([]byte(b.String()))
-	b.WriteString("sha256: " + hex.EncodeToString(sum[:]) + "\n")
-	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-		return err
-	}
-	return os.WriteFile(p, []byte(b.String()), 0o644)
-}
-
-func atdReadRecord(p, c, host, label, cmd string) (atdRun, error) {
-	r := atdRun{label: label}
-	b, err := os.ReadFile(p)
-	if err != nil {
-		return r, err
-	}
-	text := strings.ReplaceAll(string(b), "\r\n", "\n")
-	i := strings.LastIndex(text, "sha256: ")
-	if i < 0 {
-		return r, fmt.Errorf("%s has no seal", p)
-	}
-	sum := sha256.Sum256([]byte(text[:i]))
-	if strings.TrimSpace(text[i+len("sha256: "):]) != hex.EncodeToString(sum[:]) {
-		return r, fmt.Errorf("%s does not match its seal", p)
-	}
-	head, rest, ok := strings.Cut(text[:i], "--- output ---\n")
-	out, _, ok2 := strings.Cut(rest, "\n--- end of output ---\n")
-	if !ok || !ok2 {
-		return r, fmt.Errorf("%s has no output section", p)
-	}
-	f := map[string]string{}
-	for _, l := range pcrLines(head) {
-		if k, v, ok := strings.Cut(l, ": "); ok {
-			f[k] = v
+// atdNamedFailure returns the first --- FAIL line of a named test in out.
+func atdNamedFailure(out string) string {
+	for _, l := range strings.Split(strings.ReplaceAll(out, "\r\n", "\n"), "\n") {
+		rest, ok := strings.CutPrefix(strings.TrimSpace(l), "--- FAIL: ")
+		if !ok {
+			continue
+		}
+		name, _, _ := strings.Cut(strings.Fields(rest + " ")[0], "/")
+		if slices.Contains(atdNamedTests, name) {
+			return strings.TrimSpace(l)
 		}
 	}
-	if f["commit"] != c || f["host"] != host || f["label"] != label || f["command"] != cmd {
-		return r, fmt.Errorf("%s records %q on %s (%s, %s), want %q on %s (%s, %s)", p, f["command"], f["commit"], f["host"], f["label"], cmd, c, host, label)
+	return ""
+}
+
+// atdHostVerdict reads one host's runs: fatal names a named-test failure,
+// which no rerun may replace; rerun names the first run P-151 (1) does not
+// pass, which earns the host its one rerun.
+func atdHostVerdict(host string, runs []atdRun, classify func(atdRun) error) (fatal, rerun error) {
+	for _, r := range runs {
+		if l := atdNamedFailure(r.out); l != "" {
+			return fmt.Errorf("%s %s: %q is a failure of a test P-146 (2f) names, which fails the scenario at once, with no rerun", host, r.label, l), nil
+		}
 	}
-	r.cmd, r.out = cmd, out
-	r.exit, err = strconv.Atoi(f["exit"])
-	return r, err
+	for _, r := range runs {
+		if r.label == "release" {
+			continue
+		}
+		if err := classify(r); err != nil {
+			return nil, fmt.Errorf("%s %s: %v", host, r.label, err)
+		}
+	}
+	return nil, nil
 }
 
 func (st *atdRepeat) checkout(host string) (*pcrHost, error) {
@@ -1238,8 +1237,13 @@ func (st *atdRepeat) checkout(host string) (*pcrHost, error) {
 	return ps.wslCheckout()
 }
 
-// liveRuns runs the labels' commands on a fresh checkout of C and seals them.
-func (st *atdRepeat) liveRuns(host string, labels []string) ([]atdRun, error) {
+// atdRepeatBudget is the time the repeat proof needs left on the suite's
+// deadline: Windows takes up to about ten minutes and WSL two, and a host's one
+// rerun of the five-package runs can add as much again.
+const atdRepeatBudget = 25 * time.Minute
+
+// hostRuns runs the labels' commands on a fresh clean checkout of C on host.
+func (st *atdRepeat) hostRuns(host string, labels []string) ([]atdRun, error) {
 	h, err := st.checkout(host)
 	if err != nil {
 		return nil, err
@@ -1259,40 +1263,7 @@ func (st *atdRepeat) liveRuns(host string, labels []string) ([]atdRun, error) {
 			}
 			r = h.goCmd(ctx, atdFiveCmd, args...)
 		}
-		run := atdRun{label: l, cmd: r.cmd, out: r.out, exit: r.exit, took: r.took}
-		if err := atdWriteRecord(atdRecordPath(host, st.c, l), st.c, host, run); err != nil {
-			return nil, err
-		}
-		runs = append(runs, run)
-	}
-	return runs, nil
-}
-
-func (st *atdRepeat) hostRuns(host string, labels []string) ([]atdRun, error) {
-	live := os.Getenv(atdLiveEnv) == "1"
-	var runs []atdRun
-	for _, l := range labels {
-		cmd := atdFiveCmd
-		if l == "release" {
-			cmd = atdReleaseCmd
-		}
-		p := atdRecordPath(host, st.c, l)
-		if live {
-			break
-		}
-		r, err := atdReadRecord(p, st.c, host, l, cmd)
-		if errors.Is(err, os.ErrNotExist) {
-			live = true
-			break
-		}
-		if err != nil {
-			return nil, err
-		}
-		fmt.Printf("    | [%s] replayed sealed record %s: exit %d\n", host, filepath.ToSlash(p), r.exit)
-		runs = append(runs, r)
-	}
-	if live {
-		return st.liveRuns(host, labels)
+		runs = append(runs, atdRun{label: l, cmd: r.cmd, out: r.out, exit: r.exit, took: r.took})
 	}
 	return runs, nil
 }
@@ -1304,33 +1275,32 @@ func (st *atdRepeat) fiveOK(r atdRun) error {
 	})
 }
 
+// hostCommands runs the repeat proof on C live on each host, Windows first
+// and WSL once Windows' last command has exited (P-156 (2)).
 func (st *atdRepeat) hostCommands() error {
+	if left, ok := pcrLeft(); ok && left < atdRepeatBudget {
+		return fmt.Errorf("the repeat proof runs live on both hosts and needs %v left on the suite's deadline, %v is left: run the suite with -timeout 40m", atdRepeatBudget, left.Round(time.Second))
+	}
 	st.runs, st.classErr = map[string][]atdRun{}, map[string]error{}
 	for _, h := range atdHosts {
 		runs, err := st.hostRuns(h, []string{"release", "five-1", "five-2", "five-3"})
 		if err != nil {
 			return fmt.Errorf("%s: %v", h, err)
 		}
-		var bad error
-		for _, r := range runs[1:] {
-			if err := st.fiveOK(r); err != nil {
-				bad = fmt.Errorf("%s run %s: %v", h, r.label, err)
-				break
-			}
+		fatal, bad := atdHostVerdict(h, runs, st.fiveOK)
+		if fatal != nil {
+			return fatal
 		}
-		if bad != nil && !strings.Contains(runs[0].out, "--- FAIL: "+atdRelease) {
+		if bad != nil {
 			fmt.Printf("    | %v; one rerun of the three five-package runs in a fresh checkout (P-151 (1))\n", bad)
 			again, err := st.hostRuns(h, []string{"five-r1", "five-r2", "five-r3"})
 			if err != nil {
 				return fmt.Errorf("%s: %v", h, err)
 			}
-			runs, bad = append(runs[:1], again...), nil
-			for _, r := range again {
-				if err := st.fiveOK(r); err != nil {
-					bad = fmt.Errorf("%s rerun %s: %v", h, r.label, err)
-					break
-				}
+			if fatal, bad = atdHostVerdict(h, again, st.fiveOK); fatal != nil {
+				return fatal
 			}
+			runs = append(runs[:1], again...)
 		}
 		st.runs[h], st.classErr[h] = runs, bad
 	}
@@ -2054,6 +2024,35 @@ func TestAtdClassifiesFivePackageRuns(t *testing.T) {
 	for _, c := range cases {
 		if err := atdClassify(c.out, c.exit, []string{"a", "b"}, foreign); (err == nil) != c.ok {
 			t.Errorf("%s: atdClassify = %v, want ok %v", c.name, err, c.ok)
+		}
+	}
+}
+
+func TestAtdNamedTestFailureIsNeverRerun(t *testing.T) {
+	ok := "ok  \t" + pcrModule + "/internal/boot/builtin\t1.0s\n"
+	classify := func(r atdRun) error {
+		if strings.Contains(r.out, "FAIL") {
+			return errors.New("not foreign")
+		}
+		return nil
+	}
+	nested := "--- FAIL: " + atdRelease + " (9.00s)\nFAIL\nFAIL\t" + pcrModule + "/internal/boot/builtin\t9.0s\n"
+	sub := "--- FAIL: TestOuter (1.00s)\n    --- FAIL: TestAttachWithAnEmptyToolListingStaysRunning/x (1.00s)\n"
+	cases := []struct {
+		name         string
+		runs         []atdRun
+		fatal, rerun bool
+	}{
+		{"all pass", []atdRun{{label: "release", out: "--- PASS: " + atdRelease}, {label: "five-1", out: ok}}, false, false},
+		{"release test fails inside a five-package run", []atdRun{{label: "release"}, {label: "five-2", out: nested}}, true, false},
+		{"named subtest fails at depth", []atdRun{{label: "release"}, {label: "five-1", out: sub}}, true, false},
+		{"release run fails", []atdRun{{label: "release", out: "--- FAIL: " + atdRelease + " (1.00s)"}, {label: "five-1", out: ok}}, true, false},
+		{"other failure earns the rerun", []atdRun{{label: "release"}, {label: "five-1", out: "--- FAIL: TestOther (1.00s)\nFAIL"}}, false, true},
+	}
+	for _, c := range cases {
+		fatal, rerun := atdHostVerdict("Windows", c.runs, classify)
+		if (fatal != nil) != c.fatal || (rerun != nil) != c.rerun {
+			t.Errorf("%s: atdHostVerdict = (%v, %v), want fatal %v, rerun %v", c.name, fatal, rerun, c.fatal, c.rerun)
 		}
 	}
 }
