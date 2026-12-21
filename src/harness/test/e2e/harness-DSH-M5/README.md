@@ -501,9 +501,12 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   checked row by row against `git log` from (d); the squash commit touches only
   `release_attach_test.go` and no gate; and the coverage block's runs on M are judged under P-151.
   The repeat proof's host commands always run live on fresh clean checkouts of C, Windows first and
-  then WSL; on each host the release test's ten runs and the three five-package runs go side by side
-  on two checkouts, so the suite fits `go test`'s default ten-minute deadline. A `--- FAIL` of the
-  release test or of another test P-146 (2f) names, in any run, fails the scenario at once; only
+  then WSL; on each host a compile-only warm-up runs, then the release test's ten runs and the three
+  five-package runs go side by side on one checkout, so the suite fits `go test`'s default ten-minute
+  deadline. Each run's whole output is kept under `%TEMP%\atd-runs\<C sha8>-<time>\` and named in the
+  trace. A `--- FAIL` of the release test or of another test P-146 (2f) names, in any run, fails the
+  scenario at once, quoting that failure's own lines (its message, its `attach outcome:` line and the
+  stderr after it); only
   another non-passing five-package run earns P-151 (1)'s one rerun, which fails before it starts when
   the deadline cannot hold it. P-156 (1)'s carried check runs for C and for M as each scenario's last
   step and fails while the PR's C or M is not carried to the PR head (proof paths under (iii)).

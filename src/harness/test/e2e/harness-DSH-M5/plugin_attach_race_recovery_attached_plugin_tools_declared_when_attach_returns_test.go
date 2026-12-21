@@ -1145,6 +1145,7 @@ func atdClassify(out string, exit int, pkgs []string, foreign func(name, dir str
 
 type atdRun struct {
 	label, cmd, out string
+	file            string // where the whole output is kept
 	exit            int
 	took            time.Duration
 }
@@ -1195,28 +1196,68 @@ func (st *atdRepeat) checks() (err error) {
 // never answered by P-151 (1)'s rerun.
 var atdNamedTests = []string{atdRelease, "TestAttachDeclaresTheStubToolOnReturn", "TestAttachWithAnEmptyToolListingStaysRunning", "TestAttachWithARefusedToolListingIsDetached"}
 
-// atdNamedFailure returns the first --- FAIL line of a named test in out.
-func atdNamedFailure(out string) string {
-	for _, l := range strings.Split(strings.ReplaceAll(out, "\r\n", "\n"), "\n") {
+// atdNamedFailure returns the first --- FAIL line of a named test in out and
+// that failure's own lines.
+func atdNamedFailure(out string) (string, []string) {
+	ls := strings.Split(strings.ReplaceAll(out, "\r\n", "\n"), "\n")
+	for i, l := range ls {
 		rest, ok := strings.CutPrefix(strings.TrimSpace(l), "--- FAIL: ")
 		if !ok {
 			continue
 		}
 		name, _, _ := strings.Cut(strings.Fields(rest + " ")[0], "/")
 		if slices.Contains(atdNamedTests, name) {
-			return strings.TrimSpace(l)
+			return strings.TrimSpace(l), atdFailureLines(ls, i)
 		}
 	}
-	return ""
+	return "", nil
+}
+
+// atdFailureLines returns the own lines of the failure whose --- FAIL: line is
+// ls[i]: with -v the lines from the test's last === RUN, === CONT or === NAME
+// line, and in either mode the indented lines after the --- FAIL: line, so a
+// t.Fatalf message, its attach outcome: line and its stderr are all kept.
+func atdFailureLines(ls []string, i int) []string {
+	name := strings.Fields(strings.TrimPrefix(strings.TrimSpace(ls[i]), "--- FAIL: ") + " ")[0]
+	from := i
+	for j := i - 1; j >= 0; j-- {
+		if f := strings.Fields(ls[j]); len(f) == 3 && f[0] == "===" && f[2] == name && (f[1] == "RUN" || f[1] == "CONT" || f[1] == "NAME") {
+			from = j
+			break
+		}
+		if strings.HasPrefix(strings.TrimSpace(ls[j]), "--- ") && strings.Contains(ls[j], " "+name+" ") {
+			break
+		}
+	}
+	to := i + 1
+	for to < len(ls) && (strings.HasPrefix(ls[to], " ") || strings.HasPrefix(ls[to], "\t")) {
+		to++
+	}
+	return ls[from:to]
+}
+
+// atdOutcome returns the first attach outcome: line of a failure's own lines.
+func atdOutcome(own []string) string {
+	for _, l := range own {
+		if _, o, ok := strings.Cut(l, "attach outcome: "); ok {
+			return "attach outcome: " + strings.TrimSpace(o)
+		}
+	}
+	return "(no attach outcome: line in the failure's own lines)"
 }
 
 // atdHostVerdict reads one host's runs: fatal names a named-test failure,
-// which no rerun may replace; rerun names the first run P-151 (1) does not
-// pass, which earns the host its one rerun.
+// which no rerun may replace, with its own lines; rerun names the first run
+// P-151 (1) does not pass, which earns the host its one rerun.
 func atdHostVerdict(host string, runs []atdRun, classify func(atdRun) error) (fatal, rerun error) {
 	for _, r := range runs {
-		if l := atdNamedFailure(r.out); l != "" {
-			return fmt.Errorf("%s %s: %q is a failure of a test P-146 (2f) names, which fails the scenario at once, with no rerun", host, r.label, l), nil
+		if l, own := atdNamedFailure(r.out); l != "" {
+			kept := ""
+			if r.file != "" {
+				kept = "; the run's whole output is kept in " + r.file
+			}
+			return fmt.Errorf("%s %s: %q is a failure of a test P-146 (2f) names, which fails the scenario at once, with no rerun; %s%s; the failure's own lines:\n%s",
+				host, r.label, l, atdOutcome(own), kept, strings.Join(own, "\n")), nil
 		}
 	}
 	for _, r := range runs {
@@ -1276,10 +1317,32 @@ func (st *atdRepeat) hostRuns(host string, labels ...string) ([]atdRun, error) {
 		}()
 	}
 	wg.Wait()
-	for _, r := range runs {
-		fmt.Printf("    | [%s] %s: exit %d after %.1fs\n", host, r.label, r.exit, r.took.Seconds())
+	dir := filepath.Join(os.TempDir(), "atd-runs", st.c[:8]+"-"+time.Now().UTC().Format("20060102T150405Z"))
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return nil, err
+	}
+	for i, r := range runs {
+		runs[i].file = filepath.Join(dir, host+"-"+r.label+".txt")
+		if err := os.WriteFile(runs[i].file, []byte("$ "+r.cmd+"\n"+r.out+fmt.Sprintf("\nexit: %d\n", r.exit)), 0o644); err != nil {
+			return nil, err
+		}
+		fmt.Printf("    | [%s] %s: exit %d after %.1fs, output kept in %s\n", host, r.label, r.exit, r.took.Seconds(), runs[i].file)
+		if l, own := atdNamedFailure(r.out); l != "" {
+			fmt.Printf("    | [%s] %s: %s, %s; its own lines:\n%s\n", host, r.label, l, atdOutcome(own), atdIndent(own))
+		}
 	}
 	return runs, nil
+}
+
+func atdIndent(ls []string) string {
+	var b strings.Builder
+	for i, l := range ls {
+		if i > 0 {
+			b.WriteByte('\n')
+		}
+		b.WriteString("    |   " + l)
+	}
+	return b.String()
 }
 
 // atdRerunLeft fails a host's one rerun before it starts when the suite's
@@ -2082,6 +2145,33 @@ func TestAtdNamedTestFailureIsNeverRerun(t *testing.T) {
 		fatal, rerun := atdHostVerdict("Windows", c.runs, classify)
 		if (fatal != nil) != c.fatal || (rerun != nil) != c.rerun {
 			t.Errorf("%s: atdHostVerdict = (%v, %v), want fatal %v, rerun %v", c.name, fatal, rerun, c.fatal, c.rerun)
+		}
+	}
+}
+
+func TestAtdNamedFailureQuotesItsAttachOutcome(t *testing.T) {
+	outcome := `attach outcome: {"result":"ok","detached":[]}`
+	verbose := "=== RUN   " + atdRelease + "\n--- PASS: " + atdRelease + " (9.00s)\n" +
+		"=== RUN   " + atdRelease + "\n" +
+		"    release_attach_test.go:316: after the attach the provider got 2 requests; the second must declare plugin__stub__greet\n" +
+		"        " + outcome + "\n        stderr line\n" +
+		"--- FAIL: " + atdRelease + " (11.03s)\n=== RUN   " + atdRelease + "\nFAIL\n"
+	quiet := "--- FAIL: " + atdRelease + " (11.03s)\n" +
+		"    release_attach_test.go:316: after the attach the provider got 2 requests; the second must declare plugin__stub__greet\n" +
+		"        " + outcome + "\nFAIL\n"
+	for name, out := range map[string]string{"-v": verbose, "without -v": quiet} {
+		fatal, _ := atdHostVerdict("Windows", []atdRun{{label: "release", out: out, file: "kept.txt"}}, nil)
+		if fatal == nil {
+			t.Fatalf("%s: no fatal verdict", name)
+		}
+		msg := fatal.Error()
+		for _, want := range []string{"release_attach_test.go:316: after the attach", "; " + outcome + "; ", "kept.txt"} {
+			if !strings.Contains(msg, want) {
+				t.Errorf("%s: the verdict lacks %q:\n%s", name, want, msg)
+			}
+		}
+		if strings.Contains(msg, "--- PASS") || strings.Count(msg, "=== RUN") > 1 {
+			t.Errorf("%s: the verdict quotes lines of another run:\n%s", name, msg)
 		}
 	}
 }
