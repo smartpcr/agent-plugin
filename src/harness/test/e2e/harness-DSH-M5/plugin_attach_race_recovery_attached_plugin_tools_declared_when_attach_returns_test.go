@@ -68,12 +68,15 @@ type atdSuite struct {
 	head, squash, state string
 	body                string
 	listMu              sync.Mutex
-	lists               map[string]atdList // go list -test -deps results by commit and dir
+	lists               map[string]atdList // P-151 (0) results by host, commit and dir
 }
 
 type atdList struct {
-	out string
-	err error
+	host  string
+	funcs map[string][]string // function name -> the paths that declare it in dir
+	diff  []string            // git diff --name-only --no-renames <mb> <x>
+	out   string              // go list -tags= -test -deps ./<dir>
+	err   error
 }
 
 var atd = &atdSuite{}
@@ -1011,58 +1014,102 @@ func (c *atdCarry) check(kind, y string) error {
 
 // ---- P-151 (0): foreign failures ----
 
-// goList is go list -tags= -test -deps ./<dir> on a Windows worktree of c.
-func (s *atdSuite) goList(c, dir string) (string, error) {
+// hostChecks runs P-151 (0)'s git grep, git diff and go list for package dir
+// of x in a fresh checkout of x on host, the host whose run the failure is
+// from, and keeps the result by host, commit and dir.
+func (s *atdSuite) hostChecks(host, x, dir string) atdList {
 	s.listMu.Lock()
 	defer s.listMu.Unlock()
 	if s.lists == nil {
 		s.lists = map[string]atdList{}
 	}
-	key := c + " " + dir
+	key := host + " " + x + " " + dir
 	if r, ok := s.lists[key]; ok {
-		return r.out, r.err
+		return r
 	}
-	h, err := (&pcrSuite{root: s.root, common: s.common, slug: s.slug, head: c}).windowsCheckout("atd-list")
-	if err != nil {
-		return "", err
-	}
-	defer h.remove()
-	ctx, cancel := pcrCtx()
-	defer cancel()
-	fmt.Printf("    $ [Windows] GOWORK=off go -C src/harness list -tags= -test -deps ./%s (worktree of %s)\n", dir, c[:8])
-	r := h.run(ctx, "src/harness", pcrLaneEnv, "go", "list", "-tags=", "-test", "-deps", "./"+dir)
-	if r.exit != 0 {
-		err = fmt.Errorf("go list -tags= -test -deps ./%s on %s exits %d\n%s", dir, c[:8], r.exit, pcrTail(r.out, 15))
-	}
-	s.lists[key] = atdList{r.out, err}
-	return r.out, err
+	r := s.runHostChecks(host, x, dir)
+	s.lists[key] = r
+	return r
 }
 
-// foreign runs P-151 (0)'s checks for test name, of package dir, on x.
-func (s *atdSuite) foreign(x, name, dir string) (file string, deps int, err error) {
+func (s *atdSuite) runHostChecks(host, x, dir string) atdList {
+	mb, err := s.mergeBase(x)
+	if err != nil {
+		return atdList{err: err}
+	}
+	ps := &pcrSuite{root: s.root, common: s.common, slug: s.slug, head: x}
+	var h *pcrHost
+	switch host {
+	case "Windows":
+		h, err = ps.windowsCheckout("atd-list")
+	case "WSL":
+		h, err = ps.wslCheckout()
+	default:
+		err = fmt.Errorf("no lane host %q", host)
+	}
+	if err != nil {
+		return atdList{err: err}
+	}
+	defer h.remove()
+	if host == "WSL" {
+		// The WSL checkout is shallow: fetch the merge base's commit too.
+		src, err := pcrOut(s.root, "wsl.exe", "-d", pcrWSLDistro(), "-e", "wslpath", "-a", filepath.ToSlash(s.common))
+		if err != nil {
+			return atdList{err: err}
+		}
+		if _, err := h.output("", "git", "fetch", "-q", "--depth", "1", strings.TrimSpace(src), mb); err != nil {
+			return atdList{err: err}
+		}
+	}
+	ctx, cancel := pcrCtx()
+	defer cancel()
+	r := atdList{host: host, funcs: map[string][]string{}}
+	fmt.Printf("    $ [%s] git grep -E '^func <name>\\(' %s -- src/harness/%s (checkout %s)\n", host, x[:8], dir, h.dir)
+	gr := h.run(ctx, "", nil, "git", "grep", "-E", `^func [A-Za-z_][A-Za-z0-9_]*\(`, "HEAD", "--", "src/harness/"+dir)
+	if gr.exit != 0 && gr.exit != 1 {
+		return atdList{err: fmt.Errorf("%s: git grep on %s exits %d\n%s", host, x[:8], gr.exit, pcrTail(gr.out, 15))}
+	}
+	for _, l := range pcrLines(gr.out) {
+		p, src, ok := strings.Cut(strings.TrimPrefix(l, "HEAD:"), ":")
+		if !ok {
+			continue
+		}
+		name, _, _ := strings.Cut(strings.TrimPrefix(src, "func "), "(")
+		r.funcs[name] = append(r.funcs[name], p)
+	}
+	fmt.Printf("    $ [%s] git diff --name-only --no-renames %s %s\n", host, mb[:8], x[:8])
+	diff, err := h.output("", "git", "diff", "--name-only", "--no-renames", mb, "HEAD")
+	if err != nil {
+		return atdList{err: err}
+	}
+	r.diff = pcrLines(diff)
+	fmt.Printf("    $ [%s] GOWORK=off go -C src/harness list -tags= -test -deps ./%s (checkout of %s)\n", host, dir, x[:8])
+	lr := h.run(ctx, "src/harness", pcrLaneEnv, "go", "list", "-tags=", "-test", "-deps", "./"+dir)
+	r.out = lr.out
+	if lr.exit != 0 {
+		r.err = fmt.Errorf("%s: go list -tags= -test -deps ./%s on %s exits %d\n%s", host, dir, x[:8], lr.exit, pcrTail(lr.out, 15))
+	}
+	return r
+}
+
+// foreign runs P-151 (0)'s checks for test name, of package dir, on x, on
+// the host whose run printed the failure.
+func (s *atdSuite) foreign(host, x, name, dir string) (file string, deps int, err error) {
 	if slices.Contains(atdNamed, strings.SplitN(name, "/", 2)[0]) {
 		return "", 0, fmt.Errorf("%s is a test P-146 names", name)
 	}
-	out, _ := s.git("grep", "-l", "-E", "^func "+name+`\(`, x, "--", "src/harness/"+dir)
-	ps := pcrLines(out)
+	hc := s.hostChecks(host, x, dir)
+	if hc.err != nil {
+		return "", 0, hc.err
+	}
+	ps := hc.funcs[name]
 	if len(ps) != 1 {
-		return "", 0, fmt.Errorf("git grep for func %s on %s prints %d paths", name, x[:8], len(ps))
+		return "", 0, fmt.Errorf("[%s] git grep for func %s on %s prints %d paths", host, name, x[:8], len(ps))
 	}
-	file = strings.TrimPrefix(ps[0], x+":")
-	mb, err := s.mergeBase(x)
-	if err != nil {
-		return "", 0, err
-	}
-	diff, err := s.lines("diff", "--name-only", "--no-renames", mb, x)
-	if err != nil {
-		return "", 0, err
-	}
+	file = ps[0]
+	diff, list := hc.diff, hc.out
 	if slices.Contains(diff, file) {
-		return "", 0, fmt.Errorf("%s is in the diff of %s", file, x[:8])
-	}
-	list, err := s.goList(x, dir)
-	if err != nil {
-		return "", 0, err
+		return "", 0, fmt.Errorf("[%s] %s is in the diff of %s", host, file, x[:8])
 	}
 	for _, p := range diff {
 		if strings.HasSuffix(p, ".go") && !strings.HasSuffix(p, "_test.go") && strings.HasPrefix(p, "src/harness/") {
@@ -1072,7 +1119,7 @@ func (s *atdSuite) foreign(x, name, dir string) (file string, deps int, err erro
 			}
 		}
 	}
-	fmt.Printf("    | P-151 (0) %s: one path %s outside the diff; go list -tags= -test -deps ./%s exits 0 with %d packages\n", name, file, dir, len(pcrLines(list)))
+	fmt.Printf("    | [%s] P-151 (0) %s: one path %s outside the diff; go list -tags= -test -deps ./%s exits 0 with %d packages\n", host, name, file, dir, len(pcrLines(list)))
 	return file, len(pcrLines(list)), nil
 }
 
@@ -1474,11 +1521,16 @@ func atdRerunLeft(host string, first []atdRun) error {
 	}
 	return nil
 }
-func (st *atdRepeat) fiveOK(r atdRun) error {
-	return atdClassify(r.out, r.exit, atdFive, func(name, dir string) error {
-		_, _, err := st.s.foreign(st.c, name, dir)
-		return err
-	})
+
+// fiveOK classifies one of host's five-package runs, with P-151 (0)'s checks
+// on that host.
+func (st *atdRepeat) fiveOK(host string) func(atdRun) error {
+	return func(r atdRun) error {
+		return atdClassify(r.out, r.exit, atdFive, func(name, dir string) error {
+			_, _, err := st.s.foreign(host, st.c, name, dir)
+			return err
+		})
+	}
 }
 
 // hostCommands runs the repeat proof on C live on both hosts
@@ -1495,7 +1547,7 @@ func (st *atdRepeat) hostCommands() error {
 	}
 	bads := map[string]error{}
 	for _, h := range atdHosts {
-		fatal, bad := atdHostVerdict(h, first[h], st.fiveOK)
+		fatal, bad := atdHostVerdict(h, first[h], st.fiveOK(h))
 		if fatal != nil {
 			return fatal
 		}
@@ -1515,7 +1567,7 @@ func (st *atdRepeat) hostCommands() error {
 			if err != nil && !errors.As(err, &cut) {
 				return err
 			}
-			fatal, b := atdHostVerdict(h, again[h], st.fiveOK)
+			fatal, b := atdHostVerdict(h, again[h], st.fiveOK(h))
 			if fatal != nil {
 				return fatal
 			}
@@ -1803,7 +1855,7 @@ func (st *atdCoverageState) rerunChecks() error {
 		}
 		for dir, names := range r.binaries() {
 			for _, n := range names {
-				file, deps, err := st.s.foreign(st.m, n, dir)
+				file, deps, err := st.s.foreign(r.host, st.m, n, dir)
 				switch {
 				case err != nil:
 				case !strings.Contains(r.text, file):

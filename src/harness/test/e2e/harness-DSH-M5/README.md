@@ -512,7 +512,9 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   scenario at once, quoting that failure's own lines (its message, its `attach outcome:` line and the
   stderr after it); only
   another non-passing five-package run earns P-151 (1)'s one rerun, which fails before it starts when
-  the deadline cannot hold it. P-156 (1)'s carried check runs for C and for M as each scenario's last
+  the deadline cannot hold it. P-151 (0)'s `git grep`, `git diff` and `go list` checks for a foreign
+  failure run in a fresh checkout on the host whose run printed it (WSL's in WSL, after fetching the
+  merge base into its shallow clone), kept by host, commit and package. P-156 (1)'s carried check runs for C and for M as each scenario's last
   step and fails while the PR's C or M is not carried to the PR head (proof paths under (iii)).
   `TestAtd*` hold its fixtures.
 
