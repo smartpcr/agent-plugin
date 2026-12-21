@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/cucumber/godog"
 )
@@ -32,6 +33,13 @@ var (
 	tqrBuild    = regexp.MustCompile(`(?m)^lanerun: build ([0-9a-f]{40})$`)
 	tqrAcquired = regexp.MustCompile(`(?m)^lanerun: acquired after ([0-9.]+) s$`)
 	tqrCounts   = regexp.MustCompile(`^- Counts: Windows (\d) of 3, WSL (\d) of 3, held refusals (\d) of 6\.$`)
+	tqrStartL   = regexp.MustCompile("^  - (Windows|WSL) \\(`(?:win\\.ps1|wsl\\.sh)` under `harness-gate lanerun ([^`]*)`")
+	tqrTicket   = regexp.MustCompile(`(?:^| )--ticket (\S+)`)
+	tqrHex40    = regexp.MustCompile(`[0-9a-f]{40}`)
+	tqrPids     = regexp.MustCompile("runner pid (\\d+)\\b.*Outer `lanerun` pid \\*\\*(\\d+)\\*\\*")
+	tqrTree     = regexp.MustCompile("worktree `(E:\\\\work\\\\lanes\\\\[^`]+)` \\(`git worktree add --detach \\.\\.\\. ([0-9a-f]{40})`, status clean\\)")
+	tqrRelease  = regexp.MustCompile(`(?m)^lanerun: queue state released \d+ (\S+) lane lock free$`)
+	tqrExit     = regexp.MustCompile(`(?m)^lanerun: exit (\d+)$`)
 )
 
 // tqrAttempts counts each lane's attempts per commit from runs/ paths (runs/
@@ -79,9 +87,10 @@ func tqrRefusals(block string) ([]tqrRow, error) {
 	return rows, nil
 }
 
-// tqrHeld: the rows of sha7 are exactly want's stamps and pids, in order, each held.
+// tqrHeld: the rows of sha7 are exactly want's Windows refusals
+// lockbusy-win-<sha7>-<stamp>.txt with its pids, in order, each held.
 func tqrHeld(rows []tqrRow, sha7 string, want [][2]string) error {
-	var got [][2]string
+	var got [][3]string
 	for _, r := range rows {
 		if r.sha7 != sha7 {
 			continue
@@ -89,10 +98,129 @@ func tqrHeld(rows []tqrRow, sha7 string, want [][2]string) error {
 		if !strings.HasPrefix(r.cause, "held") {
 			return fmt.Errorf("%s's case is %q, not held", r.name, r.cause)
 		}
-		got = append(got, [2]string{r.stamp, r.pid})
+		got = append(got, [3]string{r.name, r.stamp, r.pid})
 	}
-	if !slices.Equal(got, want) {
-		return fmt.Errorf("the refusals of %s are %v; P-90 (C6) lists %v", sha7, got, want)
+	var exp [][3]string
+	for _, h := range want {
+		exp = append(exp, [3]string{"lockbusy-win-" + sha7 + "-" + h[0] + ".txt", h[0], h[1]})
+	}
+	if !slices.Equal(got, exp) {
+		return fmt.Errorf("the refusals of %s are %v; P-90 (C6) lists %v", sha7, got, exp)
+	}
+	return nil
+}
+
+// tqrStart is one lane launch a "Lane records of" section lists: the
+// section's E, the lane, the --ticket of its lanerun command and its text
+// with the nested bullets.
+type tqrStart struct{ e, lane, ticket, text string }
+
+func tqrStarts(block string) []tqrStart {
+	var out []tqrStart
+	e, cur := "", -1
+	for _, l := range strings.Split(block, "\n") {
+		l = strings.TrimRight(l, "\r")
+		switch m := tqrStartL.FindStringSubmatch(l); {
+		case strings.HasPrefix(l, "- "):
+			e, cur = "", -1
+			if strings.HasPrefix(l, "- **Lane records of") {
+				e = tqrHex40.FindString(l)
+			}
+		case m != nil:
+			lane := map[string]string{"Windows": "win", "WSL": "wsl"}[m[1]]
+			out = append(out, tqrStart{e, lane, tqrAt(tqrTicket.FindStringSubmatch(m[2]), 1), l})
+			cur = len(out) - 1
+		case cur >= 0 && strings.HasPrefix(l, "    "):
+			out[cur].text += "\n" + l
+		default:
+			cur = -1
+		}
+	}
+	return out
+}
+
+// tqrNamed is the one start that names the file.
+func tqrNamed(starts []tqrStart, name string) (tqrStart, error) {
+	var hit []tqrStart
+	for _, s := range starts {
+		if strings.Contains(s.text, "`"+name+"`") {
+			hit = append(hit, s)
+		}
+	}
+	if len(hit) != 1 {
+		return tqrStart{}, fmt.Errorf("%d launches of the block name %s; want one", len(hit), name)
+	}
+	return hit[0], nil
+}
+
+// tqrLaunchOK binds the outer log name (log its content, rec its gate
+// record's) to its one start: the section's E is the record's commit and the
+// ticket is <sha7>-<lane> (P-90 (C7)); the start quotes P-44 (3a)'s detached
+// launch (Win32_Process.Create outside the agent session's job, a runner and
+// an outer pid, a fresh clean worktree at E), the launcher built from
+// origin/main at the log's build, and the log's build, exit and sha256 lines;
+// the log's command and the record's --evidence path are absolute under that
+// worktree, the record starts within five minutes of the log's stamp and not
+// before the queue release the log reports, and the record's exit is the log's.
+func tqrLaunchOK(starts []tqrStart, name, log, rec string) error {
+	m := tqrLaunch.FindStringSubmatch(name)
+	if m == nil || !strings.HasPrefix(name, "lanerun-") {
+		return fmt.Errorf("%s is not an outer lanerun log", name)
+	}
+	lane, sha7, stamp := m[1], m[2], m[3]
+	s, err := tqrNamed(starts, name)
+	if err != nil {
+		return err
+	}
+	rl := tlpLines(rec)
+	if !strings.HasPrefix(s.e, sha7) || len(rl) < 4 || rl[1] != "commit: "+s.e || s.lane != lane {
+		return fmt.Errorf("%s is listed under E %q, lane %s; its record's commit line is not that E's", name, s.e, s.lane)
+	}
+	if s.ticket != sha7+"-"+lane {
+		return fmt.Errorf("%s runs under ticket %q, not %s-%s (P-90 (C7))", name, s.ticket, sha7, lane)
+	}
+	var start, launcher string
+	for _, l := range tlpLines(s.text) {
+		if strings.Contains(l, "Start (P-44 (3a))") {
+			start = l
+		}
+		if strings.Contains(l, "Launcher (P-90 (C3))") {
+			launcher = l
+		}
+	}
+	p, w := tqrPids.FindStringSubmatch(start), tqrTree.FindStringSubmatch(start)
+	if !strings.Contains(start, "Win32_Process.Create") || !strings.Contains(start, "outside the agent session's job") || p == nil || p[1] == p[2] || w == nil || w[2] != s.e {
+		return fmt.Errorf("%s's start is not P-44 (3a)'s detached launch with runner and outer pids and a fresh worktree at %s", name, s.e[:8])
+	}
+	b, x := tqrBuild.FindStringSubmatch(log), tqrExit.FindStringSubmatch(log)
+	ll := tlpLines(strings.TrimRight(log, "\n"))
+	if b == nil || x == nil || !strings.HasPrefix(ll[len(ll)-1], "sha256: ") {
+		return fmt.Errorf("%s lacks its build, exit or sha256 line", name)
+	}
+	if !strings.Contains(launcher, "`origin/main` `"+b[1]+"`") || !strings.Contains(launcher, "vcs.modified=false") {
+		return fmt.Errorf("%s's launcher is not built clean from origin/main %s", name, b[1][:8])
+	}
+	for _, l := range []string{b[0], x[0], ll[len(ll)-1]} {
+		if !strings.Contains(s.text, "`"+l+"`") {
+			return fmt.Errorf("the launch of %s does not quote %q", name, l)
+		}
+	}
+	ev := "--evidence " + w[1] + `\docs\stories\harness-DSH-M1\evidence\runs\` + strings.TrimPrefix(name, "lanerun-")
+	if !strings.Contains(log, " -File "+w[1]+`\tools\harness-gate\lanes\`) || !strings.HasPrefix(rl[3], "command: ") || !strings.Contains(rl[3], ev) {
+		return fmt.Errorf("%s's command or its record's %q is not under the worktree %s", name, ev, w[1])
+	}
+	if !regexp.MustCompile(`(?m)^exit: `+x[1]+`$`).MatchString(rec) || (x[1] != "0") != strings.Contains(strings.SplitN(s.text, "\n", 2)[0], "failed") {
+		return fmt.Errorf("%s's exit %s is not its record's or its launch's result", name, x[1])
+	}
+	at, _ := time.Parse("20060102T1504Z", stamp)
+	st, err := time.Parse(time.RFC3339, tqrAt(regexp.MustCompile(`(?m)^started: (\S+)$`).FindStringSubmatch(rec), 1))
+	if err != nil || st.Before(at) || st.Sub(at) >= 5*time.Minute {
+		return fmt.Errorf("%s's record started %v, not within five minutes of its stamp %s", name, st, stamp)
+	}
+	if r := tqrRelease.FindStringSubmatch(log); r != nil {
+		if rt, err := time.Parse(time.RFC3339Nano, r[1]); err != nil || st.Before(rt) {
+			return fmt.Errorf("%s's record started before the queue release %s", name, r[1])
+		}
 	}
 	return nil
 }
@@ -263,7 +391,25 @@ func (q *tqrState) interrupted(stamp, old, lanes string) error {
 	return nil
 }
 
-func (q *tqrState) noOldLaunch(mark, old string) error {
+// tqrTickets: no launch runs under a ticket of old, and every ticketed
+// launch runs under its own E's (P-90 (C7)).
+func tqrTickets(starts []tqrStart, old string) error {
+	for _, s := range starts {
+		if strings.HasPrefix(s.ticket, old+"-") || (s.ticket != "" && (len(s.e) < 7 || s.ticket != s.e[:7]+"-"+s.lane)) {
+			return fmt.Errorf("a %s launch under E %q runs under ticket %q", s.lane, s.e, s.ticket)
+		}
+	}
+	return nil
+}
+
+func (q *tqrState) noOldLaunch(mark, old, lanes string) error {
+	b, err := q.s.block(lanes)
+	if err != nil {
+		return err
+	}
+	if err := tqrTickets(tqrStarts(b), old[:7]); err != nil {
+		return err
+	}
 	for _, p := range q.added {
 		out, err := tlpGit("show", q.s.head+":"+p)
 		if err != nil {
@@ -302,8 +448,45 @@ func (q *tqrState) firstAcquired(e, ticket, lanes string) error {
 	if err != nil {
 		return err
 	}
-	if !tlpListedUnder(b, first, "attempt 1 of 3") || !strings.Contains(b, "--ticket "+ticket) {
-		return fmt.Errorf("the %q block does not list %s as attempt 1 of 3 under --ticket %s", lanes, first, ticket)
+	s, err := tqrNamed(tqrStarts(b), first)
+	if err != nil {
+		return err
+	}
+	if s.ticket != ticket || s.e != e || !strings.Contains(strings.SplitN(s.text, "\n", 2)[0], "attempt 1 of 3") {
+		return fmt.Errorf("the %q block lists %s under E %q, ticket %q, not as attempt 1 of 3 of %s under %s", lanes, first, s.e, s.ticket, e[:8], ticket)
+	}
+	return nil
+}
+
+// launches binds every outer lanerun- log H's own commits add after the
+// rollout, outside runs/interrupted/, to its one launch (tqrLaunchOK).
+func (q *tqrState) launches(lanes string) error {
+	b, err := q.s.block(lanes)
+	if err != nil {
+		return err
+	}
+	starts, n := tqrStarts(b), 0
+	for _, p := range q.added {
+		name := path.Base(p)
+		if !strings.HasPrefix(name, "lanerun-") || strings.HasSuffix(name, "-inner.txt") || strings.Contains(p, "/interrupted/") {
+			continue
+		}
+		log, err := tlpGit("show", q.s.head+":"+p)
+		if err != nil {
+			return err
+		}
+		rec, err := tlpGit("show", q.s.head+":"+path.Dir(p)+"/"+strings.TrimPrefix(name, "lanerun-"))
+		if err != nil {
+			return err
+		}
+		if err := tqrLaunchOK(starts, name, log, rec); err != nil {
+			return err
+		}
+		fmt.Printf("    | %s: its launch\n", name)
+		n++
+	}
+	if n == 0 {
+		return fmt.Errorf("H's own commits add no outer lanerun log after the rollout")
 	}
 	return nil
 }
@@ -547,7 +730,8 @@ func tqrSteps(ctx *godog.ScenarioContext, s *tlpState) {
 	ctx.Step(`^there are (\d+), each at H with the same blob, and H holds no other "([^"]*)" path$`, q.same)
 	ctx.Step(`^the "([^"]*)" block lists the "lockbusy-win-([0-9a-f]{7})-" refusals with P-90 \(C6\)'s stamps and holder pids, each held and each file the three-line refusal with no build line, as historical holds on "([0-9a-f]+)" excluded from both P-64 \(4\) counts$`, q.holds)
 	ctx.Step(`^the two "([^"]*)" files in runs/interrupted/ are one unsealed acquired Windows attempt of "([0-9a-f]{40})", its only one, which the "([^"]*)" block lists as its attempt 1 under that E alone$`, q.interrupted)
-	ctx.Step(`^no runs/ file H's own commits add after the rollout carries "([^"]*)" in its name or the line "commit: ([0-9a-f]{40})"$`, q.noOldLaunch)
+	ctx.Step(`^no runs/ file H's own commits add after the rollout carries "([^"]*)" in its name or the line "commit: ([0-9a-f]{40})", and every launch the "([^"]*)" block lists runs under a ticket of its own E, none naming it$`, q.noOldLaunch)
+	ctx.Step(`^each outer lanerun- log H's own commits add after the rollout is the one launch the "([^"]*)" block lists for it, under its E and ticket "<sha7>-<lane>", with P-44 \(3a\)'s detached start, runner and outer pids, worktree, launcher build, absolute log paths, creation time and result$`, q.launches)
 	ctx.Step(`^no lane has a fourth attempt on a commit, and the first Windows attempt of "([0-9a-f]{40})" acquired the lock in under 1 s under ticket "([^"]*)", attempt 1 of 3 in the "([^"]*)" block$`, q.firstAcquired)
 	ctx.Step(`^H's runs/ holds no path whose last element starts "wsl-([0-9a-f]{7})-" or "lanerun-wsl-[0-9a-f]{7}-", and the "([^"]*)" block reads "([^"]*)"$`, q.noWSL)
 	ctx.Step(`^every outer lanerun- or lockturn- log H's own commits add after the rollout holds the lock line and a build hash on origin/main descending from Stage 3\.15's squash "([0-9a-f]+)", or is an interrupted attempt named "([^"]*)"$`, q.builds)
@@ -670,5 +854,80 @@ func TestTqrPassNeedsTheNewestRunOfTheHostOnHPrime(t *testing.T) {
 	runs[1].lines = five("84.9")
 	if tqrPass(runs, "WSL", hp) == nil {
 		t.Error("84.9% was accepted")
+	}
+}
+
+func TestTqrHeldNeedsTheWindowsRefusalNames(t *testing.T) {
+	var ls []string
+	for i, h := range tqrHolds {
+		ls = append(ls, fmt.Sprintf("| %d | `lockbusy-win-3fd5586-%s.txt` | %s | l | g | c | 240m | e | held (2) |", i+1, h[0], h[1]))
+	}
+	tbl := strings.Join(ls, "\n")
+	for name, bad := range map[string]string{
+		"a WSL refusal":  strings.Replace(tbl, "lockbusy-win-3fd5586-20261216T0036Z", "lockbusy-wsl-3fd5586-20261216T0036Z", 1),
+		"a lockturn log": strings.Replace(tbl, "lockbusy-win-3fd5586-20261216T0358Z", "lockturn-win-3fd5586-20261216T0358Z", 1),
+	} {
+		rows, err := tqrRefusals(bad)
+		if err != nil || tqrHeld(rows, "3fd5586", tqrHolds) == nil {
+			t.Errorf("%s with P-90 (C6)'s stamp and pid was accepted (%v)", name, err)
+		}
+	}
+}
+
+// tqrLaunchFixture is a launch shaped like H's 26ce997 entry, its outer log
+// and its record's header.
+func tqrLaunchFixture() (block, log, rec string) {
+	const e, wt = "26ce9971145cd11bc8c3612201dcc8346a20c3e8", `E:\work\lanes\s102-26ce997-win`
+	build := strings.Repeat("c", 40)
+	block = strings.Join([]string{
+		"- **Lane records of E = R3 `" + e + "`:** tickets `26ce997-win` and `26ce997-wsl`.",
+		"  - Windows (`win.ps1` under `harness-gate lanerun --lock C:\\ProgramData\\dsh-lanes\\lanes.lock --ticket 26ce997-win --wait 0s --hold 240m`, P-90 (C7)): **attempt 1 of 3: complete, failed**: `win-26ce997-20261219T2208Z.txt`",
+		"    - Launcher (P-90 (C3)): built from a fresh worktree of `origin/main` `" + build + "` (`vcs.modified=false`).",
+		"    - Start (P-44 (3a)): runner `r.ps1`, started outside the agent session's job through `Win32_Process.Create` (runner pid 119568, affinity `0xFFFF`). Fresh worktree `" + wt + "` (`git worktree add --detach ... " + e + "`, status clean). Outer `lanerun` pid **95356**, declared.",
+		"    - Outer log `lanerun-win-26ce997-20261219T2208Z.txt` (complete): `lanerun: build " + build + "`, `lanerun: exit 1`, `sha256: 5d81`.",
+		"  - WSL: not run (lanes end, P-141).",
+		"- **Lane records of `3fd55869`:**",
+		"  - Windows (`win.ps1` under `harness-gate lanerun --lock C:\\ProgramData\\dsh-lanes\\lanes.lock --wait 0s --hold 240m`): **no complete run**.",
+	}, "\n")
+	log = "lanerun: build " + build + "\n" + tqrLock + "\nlanerun: queue state released 47 2026-12-19T22:08:17.364Z lane lock free\nlanerun: acquired after 0.0 s\n" +
+		"lanerun: command \"pwsh.exe\" -NoProfile -File " + wt + `\tools\harness-gate\lanes\win.ps1` + "\nlanerun: exit 1\nsha256: 5d81\n"
+	rec = "harness-gate evidence record\ncommit: " + e + "\ntree: clean\ncommand: harness-gate --root ../.. --keep-going --evidence " + wt +
+		`\docs\stories\harness-DSH-M1\evidence\runs\win-26ce997-20261219T2208Z.txt` + "\nstarted: 2026-12-19T22:08:36Z\nexit: 1\n"
+	return
+}
+
+func TestTqrLaunchBindsTheLogToItsOwnTicketAndStart(t *testing.T) {
+	const name = "lanerun-win-26ce997-20261219T2208Z.txt"
+	b, log, rec := tqrLaunchFixture()
+	if err := tqrLaunchOK(tqrStarts(b), name, log, rec); err != nil {
+		t.Fatal(err)
+	}
+	if err := tqrTickets(tqrStarts(b), "3fd5586"); err != nil {
+		t.Fatal(err)
+	}
+	r := strings.Replace
+	for what, c := range map[string][3]string{
+		"a missing ticket":            {r(b, "--ticket 26ce997-win ", "", 1), log, rec},
+		"a swapped ticket":            {r(b, "--ticket 26ce997-win", "--ticket 7a96e67-win", 1), log, rec},
+		"a stale ticket":              {r(b, "--ticket 26ce997-win", "--ticket 3fd5586-win", 1), log, rec},
+		"the WSL ticket":              {r(b, "--ticket 26ce997-win", "--ticket 26ce997-wsl", 1), log, rec},
+		"a session-owned start":       {r(b, "`Win32_Process.Create`", "`Start-Job`", 1), log, rec},
+		"no outer pid":                {r(b, "Outer `lanerun` pid **95356**", "Outer pid unknown", 1), log, rec},
+		"a worktree at another E":     {r(b, "add --detach ... 26ce9971", "add --detach ... 7a96e675", 1), log, rec},
+		"a log run in another tree":   {b, r(log, `s102-26ce997-win\tools`, `s102-26ce997-win2\tools`, 1), rec},
+		"a record outside the tree":   {b, log, r(rec, `s102-26ce997-win\docs`, `tmp\docs`, 1)},
+		"a launcher of another build": {r(b, "`origin/main` `ccc", "`origin/main` `ddd", 1), log, rec},
+		"an unquoted exit":            {r(b, "`lanerun: exit 1`", "`lanerun: exit 0`", 1), log, rec},
+		"a record exit 0":             {b, log, r(rec, "exit: 1", "exit: 0", 1)},
+		"a record an hour late":       {b, log, r(rec, "22:08:36Z", "23:08:36Z", 1)},
+		"a record before the release": {b, r(log, "22:08:17.364Z", "22:08:40.000Z", 1), rec},
+		"a second launch naming it":   {b + "\n" + r(strings.SplitN(b, "\n- **Lane records of `3fd", 2)[0], "R3", "R4", 1), log, rec},
+	} {
+		if tqrLaunchOK(tqrStarts(c[0]), name, c[1], c[2]) == nil {
+			t.Errorf("%s was accepted", what)
+		}
+	}
+	if tqrTickets(tqrStarts(r(b, "--ticket 26ce997-win", "--ticket 3fd5586-win", 1)), "3fd5586") == nil {
+		t.Error("a launch under the old ticket passed tqrTickets")
 	}
 }
