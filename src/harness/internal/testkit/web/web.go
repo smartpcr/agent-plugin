@@ -45,6 +45,12 @@ const TermHost = "./internal/testkit/web/testdata/termhost"
 // LinkTimeout bounds the wait for the launch link.
 var LinkTimeout = 2 * time.Minute
 
+// linkWait is the context Start waits for the launch link under: LinkTimeout
+// from now. The kit's own tests replace it to end the wait on a handshake.
+var linkWait = func() (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.Background(), LinkTimeout)
+}
+
 // Options is one run of the lane.
 type Options struct {
 	// Binary is the dsh binary; empty is dshbin.Path(t), this checkout's release build.
@@ -164,7 +170,7 @@ func Start(t testing.TB, o Options) *Instance {
 	in.host = launcher.Spawn(t, launcher.Program{Argv: args, Env: append([]string{"DSH_HOME=" + root}, o.Env...)})
 	t.Cleanup(func() { in.Stop() })
 
-	ctx, cancel := context.WithTimeout(context.Background(), LinkTimeout)
+	ctx, cancel := linkWait()
 	defer cancel()
 	exited := false
 	err := procwait.Poll(ctx, func() bool {
