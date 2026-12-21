@@ -110,6 +110,7 @@ subagent.tools              A12   subagenttools.Limits      -                   
 team.board                  A12   team.Config               team.board                                                          -     all
 team.tools                  A12   struct {}                 -                                                                   -     all
 terminal.service            A09   terminal.Config           world.terminal                                                      -     all
+title.all-prompts           X6    -                         -                                                                   -     all
 tool.ask-user               A03   struct {}                 -                                                                   -     all
 tool.goal                   A03   -                         -                                                                   -     all
 tool.inspect                A03   -                         -                                                                   -     all
@@ -174,3 +175,4 @@ workflow.engine             A11   engine.Config             workflow.engine     
 workflow.tools              A11   tools.Config              -                                                                   -     all
 x.browser.mcp               X     browsermcp.Config         -                                                                   -     all
 x.computer.mcp              X     computermcp.Config        -                                                                   -     all
+x.feature-guide             X     featureguide.Config       -                                                                   -     all

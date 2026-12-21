@@ -55,6 +55,12 @@ func WithGenerator(g GeneratorConfig) Option { return func(s *Service) { s.gen =
 // WithProvider registers a provider beside first-prompt.
 func WithProvider(p Provider) Option { return func(s *Service) { s.extra = append(s.extra, p) } }
 
+// lateProviders lets New accept a configured provider not registered yet: the
+// component registers the service before the entry that registers the
+// provider (title.all-prompts) can reach it. Until then no title is due and a
+// Refresh fails with title/unknown-provider.
+func lateProviders() Option { return func(s *Service) { s.late = true } }
+
 // WithWarn sets where a failed automatic generation is reported.
 func WithWarn(f func(format string, args ...any)) Option { return func(s *Service) { s.warn = f } }
 
@@ -65,6 +71,7 @@ type Service struct {
 	cfg       Config
 	gen       GeneratorConfig
 	extra     []Provider
+	late      bool
 	reg       *views.Registry
 	th        views.Handle[Title]
 	ih        views.Handle[TitleInput]
@@ -122,7 +129,7 @@ func New(reg *views.Registry, opts ...Option) (*Service, error) {
 			return nil, err
 		}
 	}
-	if _, err := s.providers.Get(s.cfg.Provider); err != nil {
+	if _, err := s.providers.Get(s.cfg.Provider); err != nil && !s.late {
 		return nil, err
 	}
 	var err error
@@ -418,7 +425,9 @@ func (s *Service) generate(ctx context.Context, e *entry, b *binding, refresh bo
 		out = herr.New(CodeSuperseded, "title: the title changed while it was generated")
 	default:
 		a.Outcome, a.Text = OutcomeAccepted, text
-		title = &TitlePayload{Title: text, Source: SourceGenerated, MessageSeqs: seqs, RequestSeq: &seq}
+		if !s.unchanged(cur, text) {
+			title = &TitlePayload{Title: text, Source: SourceGenerated, MessageSeqs: seqs, RequestSeq: &seq}
+		}
 	}
 	if err := s.settleLocked(context.WithoutCancel(ctx), e, title, a); err != nil {
 		return Title{}, errors.Join(out, err)
@@ -429,6 +438,25 @@ func (s *Service) generate(ctx context.Context, e *entry, b *binding, refresh bo
 	}
 	return t, out
 }
+
+// unchanged reports whether an accepted text keeps cur, the session's generated
+// title, under a ChangeOnly provider: then no session/title is appended.
+func (s *Service) unchanged(cur Title, text string) bool {
+	p, err := s.providers.Get(s.cfg.Provider)
+	if err != nil {
+		return false
+	}
+	c, ok := p.(ChangeOnly)
+	return ok && c.ChangeOnly() && cur.Source == SourceGenerated && cur.Text == text
+}
+
+// Providers is the service's provider registry: a component registers its
+// provider here for its own lifetime (title.all-prompts).
+func (s *Service) Providers() *Providers { return s.providers }
+
+// Generator is the generator configuration in force, defaults applied; every
+// provider builds its prompt to its targets.
+func (s *Service) Generator() GeneratorConfig { return s.gen }
 
 // requestLocked appends and flushes the next title request; the caller holds
 // e.mu. It returns the request's seq, the revision it made and the prompts' seqs.

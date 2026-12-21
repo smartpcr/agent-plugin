@@ -21,6 +21,7 @@ agent.driver	agent.driver
 agent.presets	agent.presets
 preset.standard	agent.preset
 session.title	session.title
+title.all-prompts	title.all-prompts
 sandbox.local	sandbox.local
 mcp.fleet	mcp.fleet
 skill.registry	skill.registry

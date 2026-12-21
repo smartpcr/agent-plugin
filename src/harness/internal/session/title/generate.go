@@ -42,6 +42,14 @@ type Provider interface {
 	Prompt(in Input) (Prompt, error)
 }
 
+// ChangeOnly is implemented by a provider that regenerates a title the session
+// already has (all-prompts, DH-D-XMISC-4): when its accepted reply equals the
+// current generated title after normalisation, the attempt is still accepted
+// but no session/title is appended.
+type ChangeOnly interface {
+	ChangeOnly() bool
+}
+
 // Providers is the provider registry; configuration selects one by id.
 type Providers struct {
 	mu sync.RWMutex
@@ -63,6 +71,16 @@ func (r *Providers) Register(p Provider) error {
 	}
 	r.m[p.ID()] = p
 	return nil
+}
+
+// Unregister removes p if it is the provider registered under its id; the
+// component that registered it calls it when it leaves.
+func (r *Providers) Unregister(p Provider) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if cur, ok := r.m[p.ID()]; ok && cur == p {
+		delete(r.m, p.ID())
+	}
 }
 
 // Get is the provider id names, or title/unknown-provider.

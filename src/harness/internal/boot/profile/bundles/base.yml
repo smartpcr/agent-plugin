@@ -22,6 +22,11 @@
     # title-boot-wiring; the title model, session.title.llm, stays optional.
     - id: session.title
       name: session.title
+    # The all-prompts title provider (X6, DH-D-XMISC-4, C232): it registers
+    # all-prompts with session.title's provider registry and costs nothing until
+    # session.title's provider is set to all-prompts (x-recommendations-misc.md §6.2).
+    - id: title.all-prompts
+      name: title.all-prompts
     # The local sandbox seam (C37) over this platform's chain, by operator decision
     # mcp-sandbox-seam-in-base: a configured MCP server starts confined through it
     # (DH-ADR-CONNECT-2), and on a platform with no passing backend it is refused.

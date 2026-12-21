@@ -267,6 +267,10 @@
     "name": "session.title"
   },
   {
+    "id": "title.all-prompts",
+    "name": "title.all-prompts"
+  },
+  {
     "id": "sandbox.local",
     "name": "sandbox.local"
   },
@@ -680,6 +684,10 @@
     "name": "session.title"
   },
   {
+    "id": "title.all-prompts",
+    "name": "title.all-prompts"
+  },
+  {
     "id": "sandbox.local",
     "name": "sandbox.local"
   },
@@ -841,6 +849,10 @@
   {
     "id": "session.title",
     "name": "session.title"
+  },
+  {
+    "id": "title.all-prompts",
+    "name": "title.all-prompts"
   },
   {
     "id": "sandbox.local",
@@ -1177,6 +1189,10 @@
   {
     "id": "session.title",
     "name": "session.title"
+  },
+  {
+    "id": "title.all-prompts",
+    "name": "title.all-prompts"
   },
   {
     "id": "sandbox.local",

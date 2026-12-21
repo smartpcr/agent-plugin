@@ -283,6 +283,20 @@ const (
 	TranslateRetry           Key = "translate.retry"
 )
 
+// The optional bundles as the feature guide's catalogue names them (Stage
+// 10.3, C233): each group's title and description, keyed by the group id
+// without its "x." prefix.
+const (
+	FeatureGuideReasoningTranslation     Key = "feature-guide.reasoning-translation"
+	FeatureGuideReasoningTranslationDesc Key = "feature-guide.reasoning-translation.description"
+	FeatureGuideFeatureGuide             Key = "feature-guide.feature-guide"
+	FeatureGuideFeatureGuideDesc         Key = "feature-guide.feature-guide.description"
+	FeatureGuideBrowserMCP               Key = "feature-guide.browser-mcp"
+	FeatureGuideBrowserMCPDesc           Key = "feature-guide.browser-mcp.description"
+	FeatureGuideComputerMCP              Key = "feature-guide.computermcp"
+	FeatureGuideComputerMCPDesc          Key = "feature-guide.computermcp.description"
+)
+
 // The answer-feedback control (Stage 8.4, C152 over C141): the rating pair and
 // its note, the remark form and its categories, the field errors (each takes
 // the byte limit), and what became of a change; nothing is ever sent.
@@ -1183,6 +1197,8 @@ var keys = []Key{
 	TranscriptFailed, TranscriptEarlier, UsertextMasked, RemoteimageLoad, RemoteimageFailed, RemoteimageRefused,
 	TranslateToolbar, TranslateNone, TranslateSettings, TranslateUnavailable, TranslateFailed, TranslateTranslating,
 	TranslateTranslated, TranslateUnwritable, TranslateIdle, TranslateOriginalOnly, TranslateViewOriginal, TranslateViewTranslation, TranslateRetry,
+	FeatureGuideReasoningTranslation, FeatureGuideReasoningTranslationDesc, FeatureGuideFeatureGuide, FeatureGuideFeatureGuideDesc,
+	FeatureGuideBrowserMCP, FeatureGuideBrowserMCPDesc, FeatureGuideComputerMCP, FeatureGuideComputerMCPDesc,
 	FeedbackSessionOpen, FeedbackSessionText, FeedbackAttach, FeedbackSubmit, FeedbackExport, FeedbackNotSent, FeedbackSent, FeedbackNoUpload, FeedbackPending, FeedbackUploading, FeedbackUploadEnded, FeedbackUploadReplaced, FeedbackUploadUnrecorded,
 	FeedbackUp, FeedbackDown, FeedbackClear, FeedbackNote, FeedbackRemark, FeedbackSave, FeedbackCategoryGeneral,
 	FeedbackCategoryBug, FeedbackCategoryIdea, FeedbackTooLong, FeedbackTextLength, FeedbackKept, FeedbackQueued, FeedbackChanged,
