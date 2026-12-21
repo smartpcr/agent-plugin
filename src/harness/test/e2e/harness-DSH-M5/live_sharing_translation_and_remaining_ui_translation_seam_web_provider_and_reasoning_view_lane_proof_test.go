@@ -65,7 +65,7 @@ type tlpRun struct {
 
 type tlpState struct {
 	main, squash, pr, head string
-	body                   string
+	body, mergedAt         string
 	own                    map[string]bool
 	ownBase, ownTree       string          // P-108 (5): new files under ownTree count too
 	pinR                   map[string]bool // Rs named with kind tlpKindP136
@@ -169,18 +169,18 @@ func (s *tlpState) owns(p string) (bool, error) {
 }
 
 func (s *tlpState) prRead() error {
-	out, err := exec.Command("gh", "pr", "view", s.pr, "--json", "body,headRefOid,state").Output()
+	out, err := exec.Command("gh", "pr", "view", s.pr, "--json", "body,headRefOid,mergedAt,state").Output()
 	if err != nil {
 		return fmt.Errorf("gh pr view %s: %v", s.pr, err)
 	}
-	var pr struct{ Body, HeadRefOid, State string }
+	var pr struct{ Body, HeadRefOid, MergedAt, State string }
 	if err := json.Unmarshal(out, &pr); err != nil {
 		return err
 	}
 	if pr.State != "MERGED" || pr.Body == "" {
 		return fmt.Errorf("PR #%s is %s with a %d-byte description", s.pr, pr.State, len(pr.Body))
 	}
-	s.body, s.head = strings.ReplaceAll(pr.Body, "\r\n", "\n"), pr.HeadRefOid
+	s.body, s.head, s.mergedAt = strings.ReplaceAll(pr.Body, "\r\n", "\n"), pr.HeadRefOid, pr.MergedAt
 	if _, err := tlpRev(s.head + "^{commit}"); err != nil {
 		if _, err := tlpGit("fetch", "--no-tags", "--quiet", "origin", "refs/pull/"+s.pr+"/head"); err != nil {
 			return err

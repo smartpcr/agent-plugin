@@ -37,7 +37,8 @@ var (
 	tpiLanes   = regexp.MustCompile("^lanes-end fix of P-141 \\(1a\\); fix (\\d+) of #(\\d+)'s \\*Lanes-end fixes \\(P-141\\)\\* block; author `([^`]+)`; no \\(5e\\) check$")
 	tpiMerger  = regexp.MustCompile("^merger-resolved merge \\(P-150 \\(1b\\)\\); its six checks in \\*Crew fix output \\(P-150\\): (.+)\\*$")
 	tpiCrew    = regexp.MustCompile("^crew fix \\(P-150 \\(1\\)\\); author `([^`]+)`; subject `(.+)`$")
-	tpiFinding = regexp.MustCompile("^   - finding \\(P-135 \\(3c\\)\\): comment `(\\d+)` \\(`([^`]*:\\d+)`\\), reply `(\\d+)`$")
+	tpiFinding = regexp.MustCompile("^   - finding \\(P-135 \\(3c\\)\\): (?:comment `(\\d+)` \\(`([^`]*:\\d+)`\\), reply `(\\d+)`|unpaired)$")
+	tpiLoc     = regexp.MustCompile("^`([^`]*:\\d+)` — ")
 	tpiTestFn  = regexp.MustCompile(`(?m)^func (Test(?:[A-Z0-9_]\w*)?)\(`)
 )
 
@@ -114,7 +115,7 @@ func (r *tprState) commits(rec string) error {
 		}
 	}
 	var got []string
-	lanes, used := 0, map[string]bool{}
+	lanes := 0
 	for i := 0; i < len(sec); i++ {
 		e := tpiEntry.FindStringSubmatch(sec[i])
 		if e == nil || e[1] != strconv.Itoa(len(got)+1) {
@@ -149,7 +150,7 @@ func (r *tprState) commits(rec string) error {
 			r.merger = c
 		} else if m := tpiCrew.FindStringSubmatch(e[3]); m != nil {
 			if bad = len(parents) != 1 || author != m[1] || m[1] != "forge-architect@local" || subject != m[2]; !bad {
-				if err := r.crew(c, parents[0], date, subs, used); err != nil {
+				if err := r.crew(c, parents[0], date, subs); err != nil {
 					return fmt.Errorf("entry %s %s: %v", e[1], c[:8], err)
 				}
 			}
@@ -165,7 +166,7 @@ func (r *tprState) commits(rec string) error {
 }
 
 // crew checks a crew fix's name-status lines against git and its one finding.
-func (r *tprState) crew(c, parent, date string, subs []string, used map[string]bool) error {
+func (r *tprState) crew(c, parent, date string, subs []string) error {
 	ns, code := r.g("diff", "--name-status", parent, c)
 	var want, paths []string
 	for _, l := range tlpLines(ns) {
@@ -179,7 +180,7 @@ func (r *tprState) crew(c, parent, date string, subs []string, used map[string]b
 	if f == nil {
 		return fmt.Errorf("its last line %q is not a finding", subs[len(want)])
 	}
-	if err := r.finding(f[1], f[2], f[3], date, paths, used); err != nil {
+	if err := r.finding(f[1], f[2], f[3], date, paths); err != nil {
 		return err
 	}
 	for _, p := range paths {
@@ -190,48 +191,100 @@ func (r *tprState) crew(c, parent, date string, subs []string, used map[string]b
 	return nil
 }
 
-// finding: the comment on #pr begins with its location, on a file the fix
-// changes or `:0`; the reply's first line quotes the location and a prefix of
-// the comment ending in an ellipsis; comment <= fix <= reply in time; and the
-// reply is the first on #pr at or after the fix that quotes this comment
-// (P-135 (3c)), so a later reply quoting it cannot stand in.
-func (r *tprState) finding(cid, loc, rid, at string, paths []string, used map[string]bool) error {
-	byID := map[string]tprComment{}
+// tpiReply is a finding on #pr and its reply (P-135 (3b)).
+type tpiReply struct {
+	loc   string
+	c, rp tprComment
+	at    time.Time
+}
+
+// replies are #pr's findings with their replies, ordered by the reply's
+// created_at (P-135 (3b), (3c)). A finding is a comment made at or before
+// mergedAt whose first line begins with a backticked location and " — "; its
+// reply is the earliest comment made at or before mergedAt, not before it,
+// whose first line is "> Re: <loc> — " and a prefix of the finding's text
+// ending in an ellipsis, so the two distinct `:0` findings keep their own
+// replies.
+func (r *tprState) replies() ([]tpiReply, error) {
+	if r.pairs != nil {
+		return r.pairs, nil
+	}
+	merged, err := time.Parse(time.RFC3339, r.s.mergedAt)
+	if err != nil {
+		return nil, fmt.Errorf("PR #%s's mergedAt %q: %v", r.s.pr, r.s.mergedAt, err)
+	}
+	type cm struct {
+		c           tprComment
+		t           time.Time
+		first, body string
+	}
+	var cs []cm
 	for _, c := range r.cs {
-		byID[strconv.FormatInt(c.ID, 10)] = c
+		t, err := time.Parse(time.RFC3339, c.CreatedAt)
+		if err != nil {
+			return nil, fmt.Errorf("comment %d's created_at %q: %v", c.ID, c.CreatedAt, err)
+		}
+		if strings.HasSuffix(c.IssueURL, "/issues/"+r.s.pr) && !t.After(merged) {
+			body := strings.ReplaceAll(c.Body, "\r\n", "\n")
+			first, _, _ := strings.Cut(body, "\n")
+			cs = append(cs, cm{c, t, first, body})
+		}
 	}
-	c, ok1 := byID[cid]
-	rp, ok2 := byID[rid]
-	if !ok1 || !ok2 || used[cid] || used[rid] || cid == rid || !strings.HasSuffix(c.IssueURL, "/issues/"+r.s.pr) || !strings.HasSuffix(rp.IssueURL, "/issues/"+r.s.pr) {
-		return fmt.Errorf("finding comment %s or reply %s is missing, off #%s or named twice", cid, rid, r.s.pr)
+	slices.SortStableFunc(cs, func(a, b cm) int { return a.t.Compare(b.t) })
+	pairs := []tpiReply{}
+	for _, f := range cs {
+		m := tpiLoc.FindStringSubmatch(f.first)
+		if m == nil {
+			continue
+		}
+		rest := strings.TrimPrefix(f.body, m[0])
+		for _, o := range cs {
+			q, ok1 := strings.CutPrefix(o.first, "> Re: "+m[1]+" — ")
+			q, ok2 := strings.CutSuffix(q, "…")
+			if ok1 && ok2 && q != "" && strings.HasPrefix(rest, q) && o.c.ID != f.c.ID && !o.t.Before(f.t) {
+				pairs = append(pairs, tpiReply{m[1], f.c, o.c, o.t})
+				break
+			}
+		}
 	}
-	used[cid], used[rid] = true, true
+	slices.SortStableFunc(pairs, func(a, b tpiReply) int { return a.at.Compare(b.at) })
+	r.pairs = pairs
+	return pairs, nil
+}
+
+// finding: the commit at time at belongs to the first reply created at or
+// after it (P-135 (3c)), or is unpaired when none is; the summary must name
+// that reply and its finding (cid, loc, rid all empty for unpaired). A
+// paired finding is on a file the fix changes or `:0`, and made before it.
+func (r *tprState) finding(cid, loc, rid, at string, paths []string) error {
+	pairs, err := r.replies()
+	if err != nil {
+		return err
+	}
+	tf, err := time.Parse(time.RFC3339, at)
+	if err != nil {
+		return fmt.Errorf("committer time %q: %v", at, err)
+	}
+	i := slices.IndexFunc(pairs, func(p tpiReply) bool { return !p.at.Before(tf) })
+	if i < 0 {
+		if cid != "" {
+			return fmt.Errorf("no reply on #%s is made at or after the fix (%s) and before the merge, so it is unpaired, not comment %s and reply %s", r.s.pr, at, cid, rid)
+		}
+		return nil
+	}
+	p := pairs[i]
+	if i+1 < len(pairs) && pairs[i+1].rp.ID == p.rp.ID {
+		return fmt.Errorf("reply %d answers findings %d and %d alike", p.rp.ID, p.c.ID, pairs[i+1].c.ID)
+	}
+	if strconv.FormatInt(p.c.ID, 10) != cid || strconv.FormatInt(p.rp.ID, 10) != rid || p.loc != loc {
+		return fmt.Errorf("the fix at %s belongs to reply %d of comment %d (`%s`), the first reply made at or after it (P-135 (3c)), not to %q %q %q", at, p.rp.ID, p.c.ID, p.loc, cid, loc, rid)
+	}
 	file := loc[:strings.LastIndex(loc, ":")]
 	if (file == "" && loc != ":0") || (file != "" && !slices.Contains(paths, file)) {
 		return fmt.Errorf("finding %s is at %s, not `:0` or a file the fix changes %q", cid, loc, paths)
 	}
-	rest, ok1 := strings.CutPrefix(strings.ReplaceAll(c.Body, "\r\n", "\n"), "`"+loc+"` — ")
-	first, _, _ := strings.Cut(strings.ReplaceAll(rp.Body, "\r\n", "\n"), "\n")
-	q, ok2 := strings.CutPrefix(first, "> Re: "+loc+" — ")
-	q, ok3 := strings.CutSuffix(q, "…")
-	if !ok1 || !ok2 || !ok3 || q == "" || !strings.HasPrefix(rest, q) {
-		return fmt.Errorf("reply %s's first line %q does not quote comment %s at %s", rid, first, cid, loc)
-	}
-	tc, e1 := time.Parse(time.RFC3339, c.CreatedAt)
-	tf, e2 := time.Parse(time.RFC3339, at)
-	tr, e3 := time.Parse(time.RFC3339, rp.CreatedAt)
-	if err := errors.Join(e1, e2, e3); err != nil || tf.Before(tc) || tr.Before(tf) {
-		return fmt.Errorf("comment %s at %s, fix at %s and reply %s at %s are not in that order (%v)", cid, c.CreatedAt, at, rid, rp.CreatedAt, err)
-	}
-	for _, o := range r.cs {
-		to, err := time.Parse(time.RFC3339, o.CreatedAt)
-		first, _, _ := strings.Cut(strings.ReplaceAll(o.Body, "\r\n", "\n"), "\n")
-		oq, ok1 := strings.CutPrefix(first, "> Re: "+loc+" — ")
-		oq, ok2 := strings.CutSuffix(oq, "…")
-		if o.ID == rp.ID || err != nil || !ok1 || !ok2 || oq == "" || !strings.HasPrefix(rest, oq) || !strings.HasSuffix(o.IssueURL, "/issues/"+r.s.pr) || to.Before(tf) || !to.Before(tr) {
-			continue
-		}
-		return fmt.Errorf("reply %d at %s quotes comment %s before reply %s, so it is the finding's reply (P-135 (3c))", o.ID, o.CreatedAt, cid, rid)
+	if tc, _ := time.Parse(time.RFC3339, p.c.CreatedAt); tf.Before(tc) {
+		return fmt.Errorf("finding %s at %s is made after the fix at %s", cid, p.c.CreatedAt, at)
 	}
 	return nil
 }
@@ -420,12 +473,8 @@ func (r *tprState) derive(pkgs, files []string, host string) ([]string, []string
 		if pkgFinal != "pass" {
 			return nil, nil, fmt.Errorf("%s's go test -json ends %q, not pass", p, pkgFinal)
 		}
-		for t := range named {
-			if final[t] == "" {
-				return nil, nil, fmt.Errorf("%s %s has events but no final action: a plan gap of (e4)", p, t)
-			}
-		}
-		defined, byFile := map[string]bool{}, map[string][]string{}
+		// A named test with no final action reads not run (not built) (e4).
+		defined, byFile := maps.Clone(named), map[string][]string{}
 		for _, kinds := range []map[string]string{plain, tagged} {
 			for f, k := range kinds {
 				if (k == "TestGoFiles" || k == "XTestGoFiles") && byFile[f] == nil {
@@ -570,7 +619,7 @@ func tpiFixture() *tpiFix {
 }
 
 func (f *tpiFix) check(fixes ...string) error {
-	r := &tprState{s: &tlpState{pr: "764", squash: tpiHash("5"), head: tpiHash("4")}, outs: f.outs, summary: f.sum, cs: f.cs, fixes: []string{tpiHash("2")}}
+	r := &tprState{s: &tlpState{pr: "764", squash: tpiHash("5"), head: tpiHash("4"), mergedAt: "2026-12-20T16:00:00Z"}, outs: f.outs, summary: f.sum, cs: f.cs, fixes: []string{tpiHash("2")}}
 	if len(fixes) > 0 {
 		r.fixes = fixes
 	}
@@ -606,6 +655,26 @@ func (f *tpiFix) skipTwo() {
 	})
 }
 
+// runThree names TestThree in the JSON with no final action, as -run or a
+// build constraint leaves it.
+func (f *tpiFix) runThree() {
+	f.out("a/b test windows", func(o *tprOut) {
+		b, _ := json.Marshal(tpiEvent{Action: "run", Package: tprPkg + "a/b", Test: "TestThree"})
+		o.text = string(b) + "\n" + o.text
+	})
+}
+
+// zero moves the finding to `:0` and adds a second `:0` finding, made
+// between it and the fix, whose reply is made at at.
+func (f *tpiFix) zero(at string) {
+	for i := range f.cs {
+		f.cs[i].Body = strings.Replace(f.cs[i].Body, tpiA+"a.go:3", ":0", 1)
+	}
+	f.rep("`"+tpiA+"a.go:3`), reply", "`:0`), reply")
+	f.cs = append(f.cs, tprComment{ID: 31, Body: "`:0` — Another point.", IssueURL: f.cs[1].IssueURL, CreatedAt: "2026-12-20T15:01:00Z"},
+		tprComment{ID: 32, Body: "> Re: :0 — Another…", IssueURL: f.cs[1].IssueURL, CreatedAt: at})
+}
+
 func TestTpiRebuildsTheInventoryAndRejectsTampering(t *testing.T) {
 	if err := tpiFixture().check(); err != nil {
 		t.Fatalf("the fixture: %v", err)
@@ -616,6 +685,23 @@ func TestTpiRebuildsTheInventoryAndRejectsTampering(t *testing.T) {
 	f.rep("2 of its 2 tests passed", "1 of its 2 tests passed")
 	if err := f.check(); err != nil {
 		t.Fatalf("a skipped test reported as not run: %v", err)
+	}
+	f = tpiFixture()
+	f.runThree()
+	f.rep("`TestOne`: passed", "`TestOne`: passed\n- `internal/a/b` `TestThree`: not run (not built)")
+	if err := f.check(); err != nil {
+		t.Fatalf("a test with no final action reported as not run (not built): %v", err)
+	}
+	f = tpiFixture()
+	f.zero("2026-12-20T15:40:00Z")
+	if err := f.check(); err != nil {
+		t.Fatalf("two :0 findings, the fix paired with the first reply after it: %v", err)
+	}
+	f = tpiFixture()
+	f.cs[1].CreatedAt = "2026-12-20T16:30:00Z"
+	f.rep("comment `11` (`"+tpiA+"a.go:3`), reply `12`", "unpaired")
+	if err := f.check(); err != nil {
+		t.Fatalf("a fix whose only later reply follows the merge read as unpaired: %v", err)
 	}
 	for name, mut := range map[string]func(*tpiFix){
 		"an output removed with its summary line": func(f *tpiFix) {
@@ -641,7 +727,7 @@ func TestTpiRebuildsTheInventoryAndRejectsTampering(t *testing.T) {
 			f.skipTwo()
 			f.rep("2 of its 2 tests passed", "1 of its 2 tests passed")
 		},
-		"an undefined test listed": func(f *tpiFix) { f.rep("`TestTwo`: passed", "`TestTwo`: passed\n- `internal/a/b` `TestThree`: passed") },
+		"an undefined test listed": func(f *tpiFix) { f.rep("`TestOne`: passed", "`TestOne`: passed\n- `internal/a/b` `TestThree`: passed") },
 		"an InvalidGoFiles token": func(f *tpiFix) {
 			f.out("a/b list windows", func(o *tprOut) { o.text = strings.TrimSuffix(o.text, "\n") + " InvalidGoFiles:x.go\n" })
 		},
@@ -649,11 +735,10 @@ func TestTpiRebuildsTheInventoryAndRejectsTampering(t *testing.T) {
 			f.out("a/b list windows", func(o *tprOut) { o.text = strings.Replace(o.text, " TestGoFiles:a_test.go", "", 1) })
 			f.rep("a_test.go`: selection `built on windows/amd64`", "a_test.go`: selection `built on windows/amd64 with -tags scenario`")
 		},
-		"a test run without a final action": func(f *tpiFix) {
-			f.out("a/b test windows", func(o *tprOut) {
-				b, _ := json.Marshal(tpiEvent{Action: "run", Package: tprPkg + "a/b", Test: "TestThree"})
-				o.text = string(b) + "\n" + o.text
-			})
+		"a test without a final action left out": func(f *tpiFix) { f.runThree() },
+		"a test without a final action claimed passed": func(f *tpiFix) {
+			f.runThree()
+			f.rep("`TestOne`: passed", "`TestOne`: passed\n- `internal/a/b` `TestThree`: passed")
 		},
 		"a selection of another kind": func(f *tpiFix) {
 			f.rep("a.go`: selection `built on windows/amd64`", "a.go`: selection `built on windows/amd64 with -tags scenario`")
@@ -692,8 +777,15 @@ func TestTpiRebuildsTheInventoryAndRejectsTampering(t *testing.T) {
 		"a records commit git does not show": func(f *tpiFix) {
 			f.git["log --first-parent --no-merges --diff-filter=A --format=%H -1 "+tpiHash("4")+" -- "+tpiRuns] = tpiRes{tpiHash("1") + "\n", 0}
 		},
-		"a finding on another PR":           func(f *tpiFix) { f.cs[0].IssueURL = "https://api.github.com/repos/o/r/issues/765" },
-		"a crew fix of another name-status": func(f *tpiFix) { f.rep("name-status `M "+tpiA+"a.go`", "name-status `A "+tpiA+"a.go`") },
+		"an intervening reply to another finding": func(f *tpiFix) {
+			f.cs = append(f.cs, tprComment{ID: 21, Body: "`" + tpiA + "a.go:9` — Other point.", IssueURL: f.cs[1].IssueURL, CreatedAt: "2026-12-20T15:05:00Z"},
+				tprComment{ID: 22, Body: "> Re: " + tpiA + "a.go:9 — Other…", IssueURL: f.cs[1].IssueURL, CreatedAt: "2026-12-20T15:25:00Z"})
+		},
+		"a :0 fix claiming the later of two replies": func(f *tpiFix) { f.zero("2026-12-20T15:25:00Z") },
+		"a claimed reply after the merge":            func(f *tpiFix) { f.cs[1].CreatedAt = "2026-12-20T16:30:00Z" },
+		"an unpaired claim with a reply after it":    func(f *tpiFix) { f.rep("comment `11` (`"+tpiA+"a.go:3`), reply `12`", "unpaired") },
+		"a finding on another PR":                    func(f *tpiFix) { f.cs[0].IssueURL = "https://api.github.com/repos/o/r/issues/765" },
+		"a crew fix of another name-status":          func(f *tpiFix) { f.rep("name-status `M "+tpiA+"a.go`", "name-status `A "+tpiA+"a.go`") },
 		"a commit list missing an entry": func(f *tpiFix) {
 			f.rep("\n2. `"+tpiHash("2")+"`", "\nx. `"+tpiHash("2")+"`")
 		},

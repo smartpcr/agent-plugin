@@ -217,15 +217,19 @@ func tpcAfter(log, sha string, names []string) error {
 
 // tpcCovers is the candidate's cover table: the rows of the "| # | Test |
 // Package |" table under its "- **Cover (P-125 ..." heading that reads
-// **`covered (P-125)`**, as "<package> <test>". An entry that affirms
-// covered (P-125) with no such heading and table is an error.
+// **`covered (P-125)`**, as "<package> <test>". Every line's claim is checked
+// first, table or not: an entry that affirms covered (P-125) with no such
+// heading and table, a src/harness line that both claims and denies it, or one
+// that denies it beside a cover table is an error.
 func tpcCovers(e []string) ([]string, error) {
+	var rows []string
+	found := false
 	for i, l := range e {
 		t := strings.TrimSpace(l)
-		if !strings.HasPrefix(t, "- **Cover (P-125") || !strings.Contains(t, "**`covered (P-125)`**") {
+		if found || !strings.HasPrefix(t, "- **Cover (P-125") || !strings.Contains(t, "**`covered (P-125)`**") {
 			continue
 		}
-		var rows []string
+		found = true
 		in := false
 		for _, n := range e[i+1:] {
 			if tpcIndent(n) <= tpcIndent(l) {
@@ -244,17 +248,17 @@ func tpcCovers(e []string) ([]string, error) {
 		if len(rows) == 0 {
 			return nil, fmt.Errorf("the cover heading %q has no | # | Test | Package | table under it", tlpTail(l))
 		}
-		return rows, nil
 	}
 	for _, l := range e {
-		if tlpAffirms(l, "covered (P-125)") {
+		yes, no := tlpClaims(l, "covered (P-125)")
+		if !found && yes && !no {
 			return nil, fmt.Errorf("the entry affirms covered (P-125) with no cover heading: %q", tlpTail(l))
 		}
-		if tpcClaimed(l, "covered (P-125)") && !tlpAffirms(l, "covered (P-125)") && strings.Contains(l, "src/harness") {
+		if no && (yes || found) && strings.Contains(l, "src/harness") {
 			return nil, fmt.Errorf("the entry both claims and denies covered (P-125): %q", tlpTail(l))
 		}
 	}
-	return nil, nil
+	return rows, nil
 }
 
 // tpcCoveredOnce: no test of a package is in the cover tables of two
@@ -469,6 +473,8 @@ func TestTpcCoveredOnceReadsTheCoverTableUnderItsHeading(t *testing.T) {
 		"a claim with no cover heading":  "  - **R `" + r + "`**: `src/harness` test gate **`covered (P-125)`**\n        | 1 | `TestA` | `agent/driver` |\n",
 		"a table with no Package column": strings.Replace(entry("R", r, "        | 1 | `TestA` | 6 |\n"), "| Package ", "", 1),
 		"a heading with no table":        "  - **R `" + r + "`**\n    - **Cover (P-125 (2))**: **`covered (P-125)`**\n      - no table\n",
+		"a table and a denial after it":  entry("R", r, rowA) + "    - `src/harness` test gate: not `covered (P-125)`; green under P-125 (1)\n",
+		"a table and a denial before it": strings.Replace(entry("R", r, rowA), "It is **`covered (P-125)`**.", "Its `src/harness` test gate is never `covered (P-125)`.", 1),
 	} {
 		if _, err := tpcCovers(tlpLines(e)); err == nil {
 			t.Errorf("%s passed", name)

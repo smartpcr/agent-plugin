@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -50,6 +51,7 @@ const (
 
 var (
 	tprIdx     = regexp.MustCompile(`^Evidence comment (\d+): (\*\*.+\*\*)$`)
+	tprSumPart = regexp.MustCompile(`^\*\*Crew fixes \(P-150\), part (\d+) of (\d+)\.\*\*$`)
 	tprPart    = regexp.MustCompile(`^\*\*Crew fix output \(P-150\): (.+), part (\d+) of (\d+)\.\*\*$`)
 	tprHeader  = regexp.MustCompile("^squash `([0-9a-f]{40})`; host `([^`]+)`; command `(.+)`; exit (\\d+|none); sha256sum `([0-9a-f]{64})`; count (\\d+)$")
 	tprCmd     = regexp.MustCompile("^- `(.+)` exit (\\d+|none): sha256sum `([0-9a-f]{64})`, count (\\d+), parts 1 to (\\d+) of \\*Crew fix output \\(P-150\\): (.+)\\*$")
@@ -84,6 +86,8 @@ func tprFig(v string) (string, int, bool) {
 
 // tprRead checks the index (P-144 (3)) and rebuilds every output from its
 // parts' fenced lines, returning the outputs by name and the summary body.
+// The index lists the summary's part or parts first, then the outputs' parts
+// (P-144 (2)); tprRuns checks the outputs follow the summary's order.
 func tprRead(cs []tprComment, pr string) (map[string]tprOut, string, error) {
 	byID := map[int64]tprComment{}
 	var idx []tprComment
@@ -100,6 +104,7 @@ func tprRead(cs []tprComment, pr string) (map[string]tprOut, string, error) {
 	fences := map[string][]int{}
 	outs, seen, summary := map[string]tprOut{}, map[string]bool{}, ""
 	var cur string
+	sumParts, sumOf := 0, 0
 	for _, l := range tlpLines(idx[0].Body)[1:] {
 		m := tprIdx.FindStringSubmatch(l)
 		if m == nil {
@@ -112,9 +117,25 @@ func tprRead(cs []tprComment, pr string) (map[string]tprOut, string, error) {
 			return nil, "", fmt.Errorf("index line %q: the comment is missing, off #%s, repeated, not headed so or over %d characters (P-134 (5f))", l, pr, tprMaxChars)
 		}
 		seen[m[2]] = true
-		if m[2] == tprSummary {
-			summary = c.Body
+		if sp := tprSumPart.FindStringSubmatch(m[2]); sp != nil || m[2] == tprSummary {
+			k, n := 1, 1
+			if sp != nil {
+				k, _ = strconv.Atoi(sp[1])
+				n, _ = strconv.Atoi(sp[2])
+			}
+			if len(outs) > 0 || k != sumParts+1 || (k > 1 && (n != sumOf || sp == nil)) || (sp == nil && sumParts > 0) {
+				return nil, "", fmt.Errorf("index line %q: the summary's parts come first, in order 1 to n (P-144 (2))", l)
+			}
+			if k == 1 {
+				summary = c.Body
+			} else {
+				summary = strings.TrimSuffix(summary, "\n") + "\n" + strings.Join(ls[1:], "\n")
+			}
+			sumParts, sumOf = k, n
 			continue
+		}
+		if sumParts == 0 {
+			return nil, "", fmt.Errorf("index line %q: an output part listed before the summary (P-144 (2))", l)
 		}
 		p := tprPart.FindStringSubmatch(m[2])
 		if p == nil {
@@ -144,13 +165,15 @@ func tprRead(cs []tprComment, pr string) (map[string]tprOut, string, error) {
 		fences[p[1]] = append(fences[p[1]], len(body[0]))
 		outs[p[1]], cur = o, p[1]
 	}
-	if summary == "" {
-		return nil, "", fmt.Errorf("the index names no %s comment", tprSummary)
+	if summary == "" || sumParts != sumOf {
+		return nil, "", fmt.Errorf("the index names %d of the %d parts of %s", sumParts, sumOf, tprSummary)
 	}
 	for name, o := range outs {
 		sum := sha256.Sum256([]byte(o.text))
-		if o.parts != o.of || hex.EncodeToString(sum[:]) != o.sha || strconv.Itoa(len(o.text)) != o.want {
-			return nil, "", fmt.Errorf("%s: parts %d of %d rebuild to sha256sum %x, count %d; its header names %s, count %s", name, o.parts, o.of, sum[:4], len(o.text), o.sha[:8], o.want)
+		// P-134 (5f) counts characters, not bytes.
+		o.count = utf8.RuneCountInString(o.text)
+		if o.parts != o.of || hex.EncodeToString(sum[:]) != o.sha || strconv.Itoa(o.count) != o.want {
+			return nil, "", fmt.Errorf("%s: parts %d of %d rebuild to sha256sum %x, count %d; its header names %s, count %s", name, o.parts, o.of, sum[:4], o.count, o.sha[:8], o.want)
 		}
 		want := 3
 		for _, run := range regexp.MustCompile("`+").FindAllString(o.text, -1) {
@@ -161,7 +184,6 @@ func tprRead(cs []tprComment, pr string) (map[string]tprOut, string, error) {
 				return nil, "", fmt.Errorf("%s part %d's fence is %d backticks; P-134 (5f) wants %d, one more than the text's longest run and at least three", name, k+1, f, want)
 			}
 		}
-		o.count = len(o.text)
 		outs[name] = o
 	}
 	return outs, summary, nil
@@ -517,6 +539,7 @@ type tprState struct {
 	git            func(args ...string) (string, int, error)
 	fixes, changed []string
 	host, merger   string
+	pairs          []tpiReply
 }
 
 // b is P-150 (3ii)'s B, the squash's one parent, unless a fixture set it.
@@ -635,7 +658,7 @@ func tprSteps(ctx *godog.ScenarioContext, s *tlpState) {
 	ctx.Step(`^exactly one comment begins "Crew fixes index \(P-150\)", each comment it lists is on that PR and begins with its unique heading, and each output's parts run 1 to n and rebuild to the sha256sum and count of its first part's header$`, r.index)
 	ctx.Step(`^each command line of the summary names one output by its command, exit, sha256sum, count and parts, each run line has its ordinal, its command on the squash's parent B with its limit, its exit, read set and the outcome and accepted packages its output derives by P-150 \(3ii\), each failed binary of an \(n\) run has its passing standalone check listed before the next run, and at most two abandoned launches have outputs with exit none and no changed-coverage: line$`, r.summaryRuns)
 	ctx.Step(`^each package's cover line reads its figure in the six-package cover output and its F\(p\) from the squash's tools/harness-gate/coverage.go, in the read set exactly when under F\(p\) and otherwise accepted by its own-test figure$`, r.cover)
-	ctx.Step(`^the summary's squash line names the squash, H, H' and the host, and its commit list is git rev-list --first-parent from the records commit "([0-9a-f]{7,40})", the newest first-parent commit adding a runs/ file, to H, oldest first, each entry's parents, tree, author, subject and name-status as git prints them, the lanes-end fixes in the "Lanes-end fixes \(P-141\)" block's order ending at H', and each crew fix's one finding a #764 comment at a file it changes or ":0", made before the fix and quoted by the first reply made after it$`, r.commits)
+	ctx.Step(`^the summary's squash line names the squash, H, H' and the host, and its commit list is git rev-list --first-parent from the records commit "([0-9a-f]{7,40})", the newest first-parent commit adding a runs/ file, to H, oldest first, each entry's parents, tree, author, subject and name-status as git prints them, the lanes-end fixes in the "Lanes-end fixes \(P-141\)" block's order ending at H', and each crew fix's finding paired by P-135 \(3c\): the finding of the first #764 reply made at or after the fix and before the merge, at a file it changes or ":0" and made before it, or "unpaired" when there is no such reply$`, r.commits)
 	ctx.Step(`^the merger-resolved merge's output is exactly what its six checks print when rerun: its forge-merger@local author and parents, its second parent on origin/main, merge-tree exit 1, the diff against that tree only in the conflicted files, and each conflicted file at the squash equal to that tree's with its conflict marker lines removed$`, r.merge)
 	ctx.Step(`^every output is on the squash and host, the package checks are the list, scenario list and go test -json commands of each package the crew fixes change, in order with exit 0, the cover command names exactly those packages, no other output is outside the merge and changed-coverage ones, and each changed file's selection and verdict and each test's final Action line are those the outputs derive by P-134 \(5e\) \(e1\), \(e4\)$`, r.packages)
 	ctx.Step(`^"([^"]*)" is the one package neither P-150 \(3i\) nor a run accepts, after the terminal run (\d+) "\(([gnp])\)" accepting none, so P-150 \(5\)'s coverage clause fails on it, and the summary's one plan gap line names the run's command, output, exit 1, B, read set at F\(p\), and the package's line and diagnostic under the FAILED: line its output holds$`, r.gap)
@@ -662,11 +685,11 @@ func tprFixture() []tprComment {
 		for k, p := range parts {
 			hdr := ""
 			if k == 0 {
-				hdr = fmt.Sprintf("squash `%s`; host `windows amd64`; command `%s`; exit %s; sha256sum `%x`; count %d\n", strings.Repeat("5", 40), cmd, exit, sum, len(text))
+				hdr = fmt.Sprintf("squash `%s`; host `windows amd64`; command `%s`; exit %s; sha256sum `%x`; count %d\n", strings.Repeat("5", 40), cmd, exit, sum, utf8.RuneCountInString(text))
 			}
 			add(fmt.Sprintf("**Crew fix output (P-150): %s, part %d of %d.**", name, k+1, len(parts)), hdr+"```\n"+p+"```")
 		}
-		cmds = append(cmds, fmt.Sprintf("- `%s` exit %s: sha256sum `%x`, count %d, parts 1 to %d of *Crew fix output (P-150): %s*", cmd, exit, sum, len(text), len(parts), name))
+		cmds = append(cmds, fmt.Sprintf("- `%s` exit %s: sha256sum `%x`, count %d, parts 1 to %d of *Crew fix output (P-150): %s*", cmd, exit, sum, utf8.RuneCountInString(text), len(parts), name))
 	}
 	cc := "changed-coverage: " + tprPkg
 	out("changed-coverage 55555555 windows abandoned 1", tprB+" --limit 180m", "none", tprLaunchText)
@@ -696,6 +719,26 @@ func tprFixture() []tprComment {
 	return append(cs, tprComment{ID: 1, Body: strings.Join(idx, "\n"), IssueURL: "https://api.github.com/repos/o/r/issues/764"})
 }
 
+// tprSplitSummary splits the fixture's summary into two parts at its first
+// command line; late lists part 2 after the first output part.
+func tprSplitSummary(cs []tprComment, late bool) []tprComment {
+	sm, last := len(cs)-2, len(cs)-1
+	ls := strings.Split(cs[sm].Body, "\n")
+	i := slices.IndexFunc(ls, func(l string) bool { return strings.HasPrefix(l, "- `") && strings.Contains(l, "` exit ") })
+	h1, h2 := "**Crew fixes (P-150), part 1 of 2.**", "**Crew fixes (P-150), part 2 of 2.**"
+	cs[sm].Body = strings.Join(append([]string{h1}, ls[1:i]...), "\n")
+	cs = slices.Insert(cs, last, tprComment{ID: 999, Body: h2 + "\n" + strings.Join(ls[i:], "\n"), IssueURL: cs[sm].IssueURL})
+	last++
+	idx := strings.Split(cs[last].Body, "\n")
+	idx[1] = strings.Replace(idx[1], tprSummary, h1, 1)
+	at := 2
+	if late {
+		at = 3
+	}
+	cs[last].Body = strings.Join(slices.Insert(idx, at, "Evidence comment 999: "+h2), "\n")
+	return cs
+}
+
 func TestTprReadsBackRunsAndRejectsTampering(t *testing.T) {
 	r := &tprState{s: &tlpState{pr: "764"}, cs: tprFixture(), base: "b"}
 	if err := r.index(); err != nil {
@@ -718,6 +761,15 @@ func TestTprReadsBackRunsAndRejectsTampering(t *testing.T) {
 		"parts out of order": func(cs []tprComment) {
 			ls := strings.Split(cs[last].Body, "\n")
 			ls[5], ls[6] = ls[6], ls[5]
+			cs[last].Body = strings.Join(ls, "\n")
+		},
+		"the summary listed last": func(cs []tprComment) {
+			ls := strings.Split(cs[last].Body, "\n")
+			cs[last].Body = strings.Join(append(append([]string{ls[0]}, ls[2:]...), ls[1]), "\n")
+		},
+		"the summary between outputs": func(cs []tprComment) {
+			ls := strings.Split(cs[last].Body, "\n")
+			ls[1], ls[2] = ls[2], ls[1]
 			cs[last].Body = strings.Join(ls, "\n")
 		},
 		"a changed output line":  edit(1, "86.0%", "96.0%"),
@@ -749,6 +801,13 @@ func TestTprReadsBackRunsAndRejectsTampering(t *testing.T) {
 		if r.index() == nil && r.summaryRuns() == nil && r.cover() == nil {
 			t.Errorf("%s passed", name)
 		}
+	}
+	split := &tprState{s: &tlpState{pr: "764"}, cs: tprSplitSummary(tprFixture(), false), base: "b"}
+	if err := errors.Join(split.index(), split.summaryRuns()); err != nil || !slices.Equal(split.left, []string{"c/d"}) {
+		t.Errorf("a summary in two parts listed first: %v", err)
+	}
+	if err := (&tprState{s: &tlpState{pr: "764"}, cs: tprSplitSummary(tprFixture(), true), base: "b"}).index(); err == nil || !strings.Contains(err.Error(), "P-144 (2)") {
+		t.Errorf("a summary part listed after an output: %v", err)
 	}
 	if _, _, err := tprRuns(r.summary, r.outs, "c"); err == nil {
 		t.Error("runs on base b passed for B c")
@@ -804,14 +863,15 @@ func TestTprReadsOneFencePairAndEveryOutputOnce(t *testing.T) {
 			t.Errorf("%s passed", name)
 		}
 	}
-	one := func(fence, extra string) error {
-		text := "a ``` b\n"
+	one := func(fence, extra string, count ...int) error {
+		text := "a ``` b — é\n"
 		sum := sha256.Sum256([]byte(text))
 		u := "https://api.github.com/repos/o/r/issues/764"
 		head := "**Crew fix output (P-150): x windows, part 1 of 1.**"
+		n := append(count, utf8.RuneCountInString(text))[0]
 		_, _, err := tprRead([]tprComment{
-			{ID: 1, Body: tprIndexHead + "\nEvidence comment 2: " + head + "\nEvidence comment 3: " + tprSummary, IssueURL: u},
-			{ID: 2, Body: head + fmt.Sprintf("\nsquash `%s`; host `windows amd64`; command `c`; exit 0; sha256sum `%x`; count %d\n", strings.Repeat("5", 40), sum, len(text)) + fence + "\n" + text + fence, IssueURL: u},
+			{ID: 1, Body: tprIndexHead + "\nEvidence comment 3: " + tprSummary + "\nEvidence comment 2: " + head, IssueURL: u},
+			{ID: 2, Body: head + fmt.Sprintf("\nsquash `%s`; host `windows amd64`; command `c`; exit 0; sha256sum `%x`; count %d\n", strings.Repeat("5", 40), sum, n) + fence + "\n" + text + fence, IssueURL: u},
 			{ID: 3, Body: tprSummary + "\n" + extra, IssueURL: u},
 		}, "764")
 		return err
@@ -821,6 +881,9 @@ func TestTprReadsOneFencePairAndEveryOutputOnce(t *testing.T) {
 	}
 	if one("```", "") == nil {
 		t.Error("a fence no longer than the text's backtick run passed")
+	}
+	if one("````", "", len("a ``` b — é\n")) == nil {
+		t.Error("an output counted in bytes, not characters, passed")
 	}
 	if one("````", strings.Repeat("é", tprMaxChars-len(tprSummary))) == nil {
 		t.Error("a comment of 60,001 characters passed")
