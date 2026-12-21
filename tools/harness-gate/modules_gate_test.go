@@ -123,12 +123,13 @@ func stubArchRules(cfg *Config) *int {
 // plan stage 13.4, first half: a scratch copy of the product modules whose
 // src/harness/go.mod gains a replace (reasoned and version-for-version, so tidy and
 // verify still pass) fails the modules gate naming RM-4 (M1-G-TOOL-2;
-// DH-T-TOOLCHAIN-11).
+// DH-T-TOOLCHAIN-11). The copy carries the cloud vendor records the modules gate
+// reads (M5-C-3).
 func TestModulesGateNamesRM4(t *testing.T) {
 	requireSelfGate(t)
 	root := t.TempDir()
 	repo := filepath.Join("..", "..")
-	for _, dir := range []string{"src/go", "src/sdk", "src/harness"} {
+	for _, dir := range []string{"src/go", "src/sdk", "src/harness", "docs/harness/libs"} {
 		copyTree(t, filepath.Join(repo, filepath.FromSlash(dir)), filepath.Join(root, filepath.FromSlash(dir)))
 	}
 	work, err := os.ReadFile(filepath.Join(repo, "go.work"))
