@@ -22,79 +22,100 @@ import (
 
 const diagPkg = repoImportPrefix + "src/m/p"
 
-// diagTpl is diagRepo's repository, made once per test binary (TestMain removes
-// it): its git runs and file writes take seconds on a loaded Windows host, which
-// a -count=100 run of a test calling diagRepo per subtest cannot afford.
-var (
-	diagTplOnce sync.Once
-	diagTplDir  string
-	diagTplHead string
-	diagTplBase string
-	diagTplErr  error
-)
-
-func diagTemplate() (dir, headSHA, baseSHA string, err error) {
-	diagTplOnce.Do(func() {
-		if diagTplDir, diagTplErr = os.MkdirTemp("", "harness-gate-diag-"); diagTplErr != nil {
-			return
-		}
-		git := func(args ...string) string {
-			if diagTplErr != nil {
-				return ""
-			}
-			out, err := exec.Command("git", append([]string{"-C", diagTplDir, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "core.logAllRefUpdates=false"}, args...)...).CombinedOutput()
-			if err != nil {
-				diagTplErr = fmt.Errorf("git %v: %v\n%s", args, err, out)
-			}
-			return strings.TrimSpace(string(out))
-		}
-		write := func(file, text string) {
-			p := filepath.Join(diagTplDir, filepath.FromSlash(file))
-			if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil && diagTplErr == nil {
-				diagTplErr = err
-			}
-			if err := os.WriteFile(p, []byte(text), 0o644); err != nil && diagTplErr == nil {
-				diagTplErr = err
-			}
-		}
-		write("src/m/go.mod", "module "+repoImportPrefix+"src/m\n")
-		write("src/harness/go.mod", "module "+repoImportPrefix+"src/harness\n\ngo "+modcheck.Floor+"\n")
-		write("src/m/p/p.go", "package p\n")
-		write("src/m/p/p_test.go", "package p\n\nimport \"testing\"\n\nfunc TestP(t *testing.T) {}\n")
-		git("init", "-q", "--template=")
-		git("add", "-A")
-		git("commit", "-q", "-m", "base")
-		diagTplBase = git("rev-parse", "HEAD")
-		git("update-ref", "refs/remotes/origin/main", diagTplBase)
-		write("src/m/q/q.go", "package q\n")
-		git("add", "-A")
-		git("commit", "-q", "-m", "head")
-		diagTplHead = git("rev-parse", "HEAD")
-		// Few files to copy: each file a copy creates is slow on a loaded Windows host.
-		git("repack", "-a", "-d", "-q")
-		git("pack-refs", "--all")
-	})
-	return diagTplDir, diagTplHead, diagTplBase, diagTplErr
-}
-
 // diagRepo makes a repository whose base commit holds the module src/m and whose
-// head commit adds src/m/q; it returns worktrees of both and their SHAs. Each
-// call has its own copy of diagTemplate's repository and its own base worktree.
-func diagRepo(t *testing.T) (head, base, headSHA, baseSHA string) {
+// head commit adds src/m/q; it returns worktrees of both and their SHAs.
+func diagRepo(t testing.TB) (head, base, headSHA, baseSHA string) {
 	t.Helper()
-	tpl, headSHA, baseSHA, err := diagTemplate()
-	if err != nil {
-		t.Fatal(err)
-	}
 	root := t.TempDir()
 	head, base = filepath.Join(root, "head"), filepath.Join(root, "base")
-	if err := os.CopyFS(head, os.DirFS(tpl)); err != nil {
-		t.Fatal(err)
+	git := func(dir string, args ...string) string {
+		out, err := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.com"}, args...)...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
 	}
-	if out, err := exec.Command("git", "-C", head, "worktree", "add", "-q", "--detach", base, baseSHA).CombinedOutput(); err != nil {
-		t.Fatalf("git worktree add: %v\n%s", err, out)
+	write := func(file, text string) {
+		p := filepath.Join(head, filepath.FromSlash(file))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
-	return head, base, headSHA, baseSHA
+	write("src/m/go.mod", "module "+repoImportPrefix+"src/m\n")
+	write("src/harness/go.mod", "module "+repoImportPrefix+"src/harness\n\ngo "+modcheck.Floor+"\n")
+	write("src/m/p/p.go", "package p\n")
+	write("src/m/p/p_test.go", "package p\n\nimport \"testing\"\n\nfunc TestP(t *testing.T) {}\n")
+	git(head, "init", "-q")
+	git(head, "add", "-A")
+	git(head, "commit", "-q", "-m", "base")
+	baseSHA = git(head, "rev-parse", "HEAD")
+	git(head, "worktree", "add", "-q", "--detach", base, baseSHA)
+	git(head, "update-ref", "refs/remotes/origin/main", baseSHA)
+	write("src/m/q/q.go", "package q\n")
+	git(head, "add", "-A")
+	git(head, "commit", "-q", "-m", "head")
+	return head, base, git(head, "rev-parse", "HEAD"), baseSHA
+}
+
+// diagPool holds diagRepo repositories that no test holds: a -count=100 run of a
+// test making a fresh one per subtest spends most of its time in git and file
+// creation on a loaded Windows host and passes go test's 10m default timeout.
+// TestMain removes diagPoolRoot.
+var (
+	diagPoolMu   sync.Mutex
+	diagPoolRoot string
+	diagPool     [][4]string
+)
+
+// keptTB is a test whose TempDir lies under diagPoolRoot and outlives the test.
+type keptTB struct {
+	testing.TB
+	root string
+}
+
+func (k keptTB) TempDir() string {
+	dir, err := os.MkdirTemp(k.root, "repo-")
+	if err != nil {
+		k.Fatal(err)
+	}
+	return dir
+}
+
+// leasedDiagRepo is diagRepo's repository held by t alone until t ends: one the
+// pool holds, or else a new one. lanediag's git calls only read it, and each
+// attempt refuses a worktree that is not clean, so a repository returned to the
+// pool is as diagRepo made it. A test that failed does not return it.
+func leasedDiagRepo(t *testing.T) (head, base, headSHA, baseSHA string) {
+	t.Helper()
+	diagPoolMu.Lock()
+	var r [4]string
+	if n := len(diagPool); n > 0 {
+		r, diagPool = diagPool[n-1], diagPool[:n-1]
+	}
+	if diagPoolRoot == "" {
+		dir, err := os.MkdirTemp("", "harness-gate-diag-")
+		if err != nil {
+			diagPoolMu.Unlock()
+			t.Fatal(err)
+		}
+		diagPoolRoot = dir
+	}
+	root := diagPoolRoot
+	diagPoolMu.Unlock()
+	if r[0] == "" {
+		r[0], r[1], r[2], r[3] = diagRepo(keptTB{t, root})
+	}
+	t.Cleanup(func() {
+		if !t.Failed() {
+			diagPoolMu.Lock()
+			diagPool = append(diagPool, r)
+			diagPoolMu.Unlock()
+		}
+	})
+	return r[0], r[1], r[2], r[3]
 }
 
 // diagRecord writes a sealed Windows gate record of commit with output.
@@ -1454,14 +1475,14 @@ func TestLanediagKeepsAFinalVerdictFinal(t *testing.T) {
 
 // TestLanediagCheckBoundsQueueBusy (P-90 (C3) (a), (d)): --check rejects a
 // merge-base file after a queue-busy run, and names the second of two
-// consecutive run queue-busy class files. Each subtest has its own diagRepo, so
-// the parallel subtests share no git worktree.
+// consecutive run queue-busy class files. Each subtest holds its own diagRepo
+// repository (leasedDiagRepo), so the parallel subtests share no git worktree.
 func TestLanediagCheckBoundsQueueBusy(t *testing.T) {
 	t.Parallel()
 	output := append(timedOut(diagPkg, "1"), testGateFailed)
 	t.Run("a merge-base run after a queue busy", func(t *testing.T) {
 		t.Parallel()
-		head, base, headSHA, baseSHA := diagRepo(t)
+		head, base, headSHA, baseSHA := leasedDiagRepo(t)
 		sha7 := headSHA[:7]
 		var calls []string
 		out := t.TempDir()
@@ -1494,7 +1515,7 @@ func TestLanediagCheckBoundsQueueBusy(t *testing.T) {
 	})
 	t.Run("two consecutive queue-busy files", func(t *testing.T) {
 		t.Parallel()
-		head, base, headSHA, _ := diagRepo(t)
+		head, base, headSHA, _ := leasedDiagRepo(t)
 		sha7 := headSHA[:7]
 		var calls []string
 		out := t.TempDir()
