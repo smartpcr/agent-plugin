@@ -1,14 +1,13 @@
 package install_test
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"net"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -184,55 +183,41 @@ func TestTruncatedUploadKeepsTheInstalledHelper(t *testing.T) {
 
 // A cancelled upload whose cleanup ssh also stalls still returns, within the
 // cleanup bound, with the original cause and the cleanup's failure. The upload
-// is cancelled once the remote reports its cat stalled, so a loaded host still
-// connecting cannot end the install before the upload it cancels.
+// is cancelled only once its remote line has run the mkdir before the stalled
+// cat, so a loaded host still connecting cannot end the install before the
+// upload it cancels; the fake's record then shows the cleanup's ssh started and
+// was stopped by the bound while stalled, not ended on its own.
 func TestCancelledUploadWithAStalledCleanupReturns(t *testing.T) {
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var wg sync.WaitGroup
-	t.Cleanup(wg.Wait)
-	t.Cleanup(func() { _ = l.Close() })
-	stalled := make(chan string, 1)
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		for {
-			c, err := l.Accept()
-			if err != nil {
-				return
-			}
-			word, _ := bufio.NewReader(c).ReadString('\n')
-			_ = c.Close()
-			select {
-			case stalled <- strings.TrimSpace(word):
-			default:
-			}
-		}
-	}()
-	o, _, _ := setup(t, fakessh.Options{Stall: []string{"cat", "rm"}, StallNotify: l.Addr().String()})
+	rec := filepath.Join(t.TempDir(), "record")
+	o, root, _ := setup(t, fakessh.Options{Stall: []string{"cat", "rm"}, Record: rec})
 	o.CleanupTimeout = 2 * time.Second
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	done := make(chan error, 1)
+	var wg sync.WaitGroup
+	t.Cleanup(wg.Wait)
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
 		_, err := install.Install(ctx, o)
 		done <- err
 	}()
-	select {
-	case word := <-stalled:
-		if word != "cat" {
-			t.Fatalf("the remote stalled on %q first, want the upload's cat", word)
+	staged := filepath.Join(root, filepath.FromSlash(path.Dir(helperPath)))
+	tick := time.NewTicker(10 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		if _, err := os.Stat(staged); err == nil {
+			break
 		}
-	case err := <-done:
-		t.Fatalf("Install = %v before its upload stalled", err)
+		select {
+		case err := <-done:
+			t.Fatalf("Install = %v before its upload reached the stalled cat", err)
+		case <-tick.C:
+		}
 	}
 	cancel()
 	began := time.Now()
-	err = <-done
+	err := <-done
 	if err == nil {
 		t.Fatal("a stalled upload installed")
 	}
@@ -241,6 +226,13 @@ func TestCancelledUploadWithAStalledCleanupReturns(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "remove the staged upload") {
 		t.Fatalf("Install = %v: want the cleanup failure reported", err)
+	}
+	b, err := os.ReadFile(rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if starts, exits := strings.Count(string(b), "start "), strings.Count(string(b), "exit "); starts != 3 || exits != 1 {
+		t.Fatalf("the fake ssh recorded %q: want uname's run ended and the upload's and the cleanup's stopped while stalled", b)
 	}
 }
 

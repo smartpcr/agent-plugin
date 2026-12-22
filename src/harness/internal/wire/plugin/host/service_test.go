@@ -45,6 +45,12 @@ func (trustedSeam) Prepare(context.Context, sandbox.Policy, []string) (sandbox.L
 // secret store when one is given; rec records its plugin.StateChanged.
 func scoped(t *testing.T, store *secret.Store) (*cordis.Context, tools.Service, *recorder) {
 	t.Helper()
+	return scopedWith(t, store, trustedSeam{})
+}
+
+// scopedWith is scoped with seam as the sandbox seam.
+func scopedWith(t *testing.T, store *secret.Store, seam sandbox.Service) (*cordis.Context, tools.Service, *recorder) {
+	t.Helper()
 	root := cordis.New()
 	root.Loggers().ClearExporters()
 	t.Cleanup(root.Dispose)
@@ -67,7 +73,7 @@ func scoped(t *testing.T, store *secret.Store) (*cordis.Context, tools.Service, 
 	errs := []error{
 		second(tools.Key.Provide(root, svc)),
 		second(sandbox.ResolverKey.Provide(root, sandbox.Resolver(&sandboxtest.Resolver{}))),
-		second(sandbox.ServiceKey.Provide(root, sandbox.Service(trustedSeam{}))),
+		second(sandbox.ServiceKey.Provide(root, seam)),
 	}
 	if store != nil {
 		errs = append(errs, second(secret.Key.Provide(root, store)))

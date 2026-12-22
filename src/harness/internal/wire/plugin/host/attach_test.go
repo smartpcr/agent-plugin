@@ -29,6 +29,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin/host"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin/manifest"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
 )
 
 // owner answers every consent with outcome, counts the asks and keeps the
@@ -99,6 +100,17 @@ type rigOpts struct {
 	pre   func(session.Session)
 	stop  host.StopTree
 	child bool
+	// seam, when set, is the tree's sandbox seam in place of the trusted one.
+	seam sandbox.Service
+}
+
+// heldSeam plans no start until the start's context ends: a plugin that cannot
+// reach running before a stop cancels its start.
+type heldSeam struct{ trustedSeam }
+
+func (heldSeam) Prepare(ctx context.Context, _ sandbox.Policy, _ []string) (sandbox.Launch, error) {
+	<-ctx.Done()
+	return sandbox.Launch{}, ctx.Err()
 }
 
 // rigAttach is plugin.host bound to a tree with sessions, one agent and an
@@ -110,7 +122,11 @@ func rigAttach(t *testing.T, ask human.Registry, safe bool, pre func(session.Ses
 
 func rigWith(t *testing.T, o rigOpts) *attachRig {
 	t.Helper()
-	root, svc, _ := scoped(t, nil)
+	seam := o.seam
+	if seam == nil {
+		seam = trustedSeam{}
+	}
+	root, svc, _ := scopedWith(t, nil, seam)
 	tab, err := scope.TableKey.Get(root)
 	if err != nil {
 		t.Fatal(err)
@@ -657,10 +673,12 @@ func TestHostUnloadDuringAStartEndsTheAttachment(t *testing.T) {
 
 // The unload's stop of a plugin still starting reports its closed status to the
 // waiting attach; that report must not turn the unload's detached{host-unloaded}
-// into detached{start-failed}. The stop is held, its tree gone, until the attach
-// has settled its reason, the order in which the overwrite was seen.
+// into detached{start-failed}. The sandbox seam holds the start until the
+// unload's close cancels it, so the plugin never reaches running, and the stop
+// is held, its tree gone, until the attach has settled its reason, the order in
+// which the overwrite was seen.
 func TestHostUnloadInterruptingAStartKeepsItsReason(t *testing.T) {
-	r := rigWith(t, rigOpts{ask: &owner{outcome: human.OutcomeAllowedOnce}, child: true})
+	r := rigWith(t, rigOpts{ask: &owner{outcome: human.OutcomeAllowedOnce}, child: true, seam: heldSeam{}})
 	src := source(t, stubplugin.Options{Name: "stub", Version: "1.0.0", TextFile: "greeting.txt"}, nil, nil)
 	entered, release, decided := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	var letGo, decide sync.Once
@@ -679,7 +697,8 @@ func TestHostUnloadInterruptingAStartKeepsItsReason(t *testing.T) {
 	go func() {
 		defer wg.Done()
 		_, err := r.m.Attach(context.Background(), plugin.AttachRequest{Agent: r.ag.ref, Dir: src.Dir})
-		// An attach that saw running settles no reason; the stop goes on.
+		// Should the attach return without settling a reason, the stop goes on
+		// and the check below fails rather than the test hanging.
 		settled()
 		attached <- err
 	}()
@@ -693,7 +712,7 @@ func TestHostUnloadInterruptingAStartKeepsItsReason(t *testing.T) {
 	letGo.Do(func() { close(release) })
 	<-unloaded
 	if err := <-attached; err == nil {
-		t.Log("the plugin reached running before the unload stopped it; the start-failed path was not taken")
+		t.Fatal("the attach returned running; the held start must end in the unload's close")
 	}
 	if got := r.lastDetached(t); got != (host.Detached{ID: "stub", Reason: host.DetachHostUnloaded}) {
 		t.Fatalf("last event %+v, want detached{host-unloaded}", got)

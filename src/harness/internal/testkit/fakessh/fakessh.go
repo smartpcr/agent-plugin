@@ -80,10 +80,6 @@ type Options struct {
 	// Stall names the shell commands (cat, rm, ...) that hang instead of running,
 	// as a remote that stopped answering.
 	Stall []string
-	// StallNotify, when set, is a TCP address the fake dials as each stall
-	// begins, writing the stalled command word and a newline, so a test acts
-	// once the remote has stopped answering rather than on a clock.
-	StallNotify string
 	// Receipts is the helper's cleanup receipt directory; empty writes none.
 	Receipts string
 	// Locks, when set, stands for the account's default mutation lock directory
@@ -148,9 +144,6 @@ func (o Options) Env() []string {
 	}
 	if len(o.Stall) > 0 {
 		env = append(env, "FAKE_SSH_STALL="+strings.Join(o.Stall, ","))
-	}
-	if o.StallNotify != "" {
-		env = append(env, "FAKE_SSH_STALL_NOTIFY="+o.StallNotify)
 	}
 	if o.Receipts != "" {
 		env = append(env, "FAKE_SSH_RECEIPTS="+o.Receipts)
