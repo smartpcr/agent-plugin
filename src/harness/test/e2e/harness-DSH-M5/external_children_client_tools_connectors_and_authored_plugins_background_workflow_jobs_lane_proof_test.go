@@ -983,6 +983,11 @@ func (s *bwjState) nothingAfter(stamp string) error {
 
 func bwjParseStamp(st string) (time.Time, error) { return time.Parse(bwjStamp, st) }
 
+// bwjPreRollout reports whether a minute-precision log stamp falls before the
+// queue rollout commit Q. Q is truncated to its minute, so a log stamped in
+// Q's own minute counts as post-rollout and gets the stricter checks.
+func bwjPreRollout(stamp, q time.Time) bool { return stamp.Before(q.Truncate(time.Minute)) }
+
 // outerLogs is P-160 (1) and P-90 (C4) for each record of E's outer log.
 func (s *bwjState) outerLogs() error {
 	qt, err := bwjGit("log", "-1", "--format=%cI", bwjQ)
@@ -1013,11 +1018,12 @@ func (s *bwjState) outerLogs() error {
 		if err != nil {
 			return err
 		}
-		acqAfter, build, err := bwjOuterLock(ls, !st.Before(q))
+		post := !bwjPreRollout(st, q)
+		acqAfter, build, err := bwjOuterLock(ls, post)
 		if err != nil {
 			return fmt.Errorf("%s: %v", lp, err)
 		}
-		if !st.Before(q) && (!bwjHash.MatchString(build) || !bwjAncestor(bwjQ, build) || !bwjAncestor(build, s.main)) {
+		if post && (!bwjHash.MatchString(build) || !bwjAncestor(bwjQ, build) || !bwjAncestor(build, s.main)) {
 			return fmt.Errorf("%s: build %q does not pass P-90 (C4)'s two ancestry checks", lp, build)
 		}
 		// P-160 (1): the Stage 5.8 lane proof (P-59) block quotes <s> on a
@@ -1193,7 +1199,7 @@ func (s *bwjState) lockLogs(want, title string) error {
 				build = v
 			}
 		}
-		pre := stamp.Before(q.Truncate(time.Minute))
+		pre := bwjPreRollout(stamp, q)
 		if pre {
 			par := bwjParent(bl, at)
 			sha := strings.SplitN(strings.TrimPrefix(strings.TrimPrefix(name, "lockbusy-"), "lockturn-"), "-", 3)[1]
