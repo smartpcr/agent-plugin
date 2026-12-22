@@ -1,8 +1,10 @@
 package host_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -60,6 +62,56 @@ func feedLines(ls []map[string]any) []feedLine {
 		out = append(out, feedLine{gap: l["method"] == plugin.MethodEventsGap, seq: p.Seq, from: p.From, to: p.To, session: p.Session})
 	}
 	return out
+}
+
+// awaitGap waits until the stub has noted an events/gap line in file. The stub
+// reaches the gap only after reading every event queued while it stalled, a
+// few KiB each, which takes as long as the host's load makes it, so unlike
+// awaitLines the wait has no deadline of its own: it ends with the test, a
+// minute before go test's -timeout would end the binary, naming what it saw.
+// Each look reads only what the stub appended since the last one.
+func awaitGap(t *testing.T, file string) {
+	t.Helper()
+	ctx := t.Context()
+	if end, ok := t.Deadline(); ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, end.Add(-time.Minute))
+		defer cancel()
+	}
+	tick := time.NewTicker(20 * time.Millisecond)
+	defer tick.Stop()
+	var (
+		off      int64
+		part     []byte
+		notified int
+	)
+	for {
+		if f, err := os.Open(file); err == nil {
+			if _, err := f.Seek(off, io.SeekStart); err == nil {
+				b, _ := io.ReadAll(f)
+				off += int64(len(b))
+				part = append(part, b...)
+			}
+			_ = f.Close()
+		}
+		for i := bytes.IndexByte(part, '\n'); i >= 0; i = bytes.IndexByte(part, '\n') {
+			var l map[string]any
+			if json.Unmarshal(part[:i], &l) == nil {
+				switch l["method"] {
+				case plugin.MethodEventsGap:
+					return
+				case plugin.MethodEventsNotify:
+					notified++
+				}
+			}
+			part = part[i+1:]
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("%s: no %s line after %d %s lines", file, plugin.MethodEventsGap, notified, plugin.MethodEventsNotify)
+		case <-tick.C:
+		}
+	}
 }
 
 // Stage 2.5 "Stalled plugin gets a gap, session continues": a stub that stops
@@ -173,7 +225,7 @@ func TestStalledPluginGetsAGapSessionContinues(t *testing.T) {
 	}
 	// The gap is told once the queue has drained; events committed after it
 	// follow it.
-	awaitLines(t, file, func(ls []map[string]any) bool { return count(ls, "method", plugin.MethodEventsGap) > 0 })
+	awaitGap(t, file)
 	if err := commit(3); err != nil {
 		t.Fatal(err)
 	}
