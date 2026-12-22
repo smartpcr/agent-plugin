@@ -32,12 +32,14 @@ import (
 )
 
 // harness:DSH-M5 Stage 19.1 (P-172 (1)): "harness-gate lanerun --stand <d>".
-// Scenarios 1 and 2 run their go test commands on this Windows host and in the
-// lane machine's WSL distribution (on a copy of HEAD's module on its own file
-// system, the flock path), map each clause to the test that proves it, and drive
-// a harness-gate built from a fixture git repository of HEAD's module over lane
-// locks under a temp directory. Scenario 3 reads this stage's squash commit S191
-// on origin/main, found by content as P-172 (2) finds it, and its PR description.
+// Scenarios 1 and 2 run their go test commands on this Windows host (on a temp
+// copy of HEAD's module, not the working tree) and in the lane machine's WSL
+// distribution (on a copy of HEAD's module on its own file system, the flock
+// path), both from one git archive of HEAD, map each clause to the test that
+// proves it, and drive a harness-gate built from a fixture git repository of
+// HEAD's module over lane locks under a temp directory. Scenario 3 reads this
+// stage's squash commit S191 on origin/main, found by content as P-172 (2)
+// finds it, and its PR description.
 
 const (
 	rslModule    = "github.com/smartpcr/agent-plugin/tools/harness-gate"
@@ -394,13 +396,46 @@ var rslUnit struct {
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
 	jobs   map[string]*rslJob // host + " " + command
+	// The Windows half's copy of HEAD's tools/harness-gate, made once.
+	winOnce sync.Once
+	winDir  string
+	winErr  error
 }
 
 func rslJobKey(host, cmd string) string { return host + " " + cmd }
 
-// rslRunWindows runs one command here.
+// rslWindowsCopy extracts the same git archive of HEAD's tools/harness-gate that
+// the WSL half and the built harness-gate use into a temp directory here, so
+// the Windows half tests HEAD and not the checkout's working tree (uncommitted
+// or untracked changes would otherwise make the two hosts test different code).
+func rslWindowsCopy() (string, error) {
+	rslUnit.winOnce.Do(func() {
+		repo, err := rslRepoRoot()
+		if err != nil {
+			rslUnit.winErr = err
+			return
+		}
+		arch, err := rslArchive(repo)
+		if err != nil {
+			rslUnit.winErr = err
+			return
+		}
+		dir, err := os.MkdirTemp("", "dsh-e2e-rsl-win-")
+		if err != nil {
+			rslUnit.winErr = err
+			return
+		}
+		rslUnit.winDir = dir
+		if err := rslExtract(arch, dir); err != nil {
+			rslUnit.winErr = fmt.Errorf("extract HEAD's tools/harness-gate into %s: %w", dir, err)
+		}
+	})
+	return rslUnit.winDir, rslUnit.winErr
+}
+
+// rslRunWindows runs one command here, in the Windows copy of HEAD's module.
 func rslRunWindows(ctx context.Context, c string) (*rslRun, error) {
-	repo, err := rslRepoRoot()
+	dir, err := rslWindowsCopy()
 	if err != nil {
 		return nil, err
 	}
@@ -408,7 +443,7 @@ func rslRunWindows(ctx context.Context, c string) (*rslRun, error) {
 	if err != nil {
 		return nil, err
 	}
-	res, err := rslExec(ctx, 25*time.Minute, repo, rslEnviron("GOWORK=off", "GOFLAGS=-p=16", "GOMAXPROCS=16"), nil, "go", args...)
+	res, err := rslExec(ctx, 25*time.Minute, dir, rslEnviron("GOWORK=off", "GOFLAGS=-p=16", "GOMAXPROCS=16"), nil, "go", args...)
 	if err != nil {
 		return nil, err
 	}
@@ -534,6 +569,9 @@ func rslStopUnit() {
 	if rslUnit.cancel != nil {
 		rslUnit.cancel()
 		rslUnit.wg.Wait()
+	}
+	if rslUnit.winDir != "" {
+		os.RemoveAll(rslUnit.winDir)
 	}
 }
 
