@@ -702,18 +702,21 @@ func (s *m5bvState) bothLanesRead() error {
 	}
 	S, M, E := sOut[0], m5bvNamed(lanes, "(?m)^- M = `([0-9a-f]{40})`"), s.e
 	c.must(M != "" && M != S, "M %q is S or unnamed", M)
-	code, _ := g.ancestor(S, M)
-	c.must(code == 0, "S is not an ancestor of M (exit %d)", code)
-	code, _ = g.ancestor(S, M+"^1")
-	c.must(code == 1, "S is already an ancestor of M^1 (exit %d)", code)
-	if ok, why, err := m5bvCleanMerge(g, M, ""); err != nil || !ok {
-		c.failf("M %s is not a clean Forge merge (%s %v) and the description has no Agent merge (P-66 (3)) block", M[:8], why, err)
+	// An unnamed M is already recorded above; its git checks would only add noise.
+	if M != "" {
+		code, _ := g.ancestor(S, M)
+		c.must(code == 0, "S is not an ancestor of M (exit %d)", code)
+		code, _ = g.ancestor(S, M+"^1")
+		c.must(code == 1, "S is already an ancestor of M^1 (exit %d)", code)
+		if ok, why, err := m5bvCleanMerge(g, M, ""); err != nil || !ok {
+			c.failf("M %.8s is not a clean Forge merge (%s %v) and the description has no Agent merge (P-66 (3)) block", M, why, err)
+		}
+		code, _ = g.ancestor(M, E)
+		c.must(code == 0 && E != M, "M is not a strict ancestor of E")
 	}
-	code, _ = g.ancestor(M, E)
-	c.must(code == 0 && E != M, "M is not a strict ancestor of E")
 	ae, _ := g.out("log", "-1", "--format=%ae", E)
 	c.must(ae == "forge-engineer@local", "E's author is %q", ae)
-	_, code, _ = g.run("diff", "--quiet", E+"^1", E)
+	_, code, _ := g.run("diff", "--quiet", E+"^1", E)
 	c.must(code == 1, "git diff --quiet E^1 E exited %d, want 1", code)
 	s9, _ := g.lines("log", "origin/main", "--format=%H", "--fixed-strings", "--grep", "[impl] Harness Gate Tests Within the Per Iteration Limit")
 	for _, a := range append(s9, m5bvMRepair) {
