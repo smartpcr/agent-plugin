@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -652,6 +653,16 @@ func TestHostUnloadDuringAStartEndsTheAttachment(t *testing.T) {
 	}
 	if slices.Contains(r.declared(t, tools.Target{Agent: r.ag.ref, Scope: r.ag.ScopeKey()}), host.ToolName("stub", "greet")) {
 		t.Fatal("the attachment started during the unload is still declared")
+	}
+}
+
+// The unload's stop of a plugin still starting reports its closed status to the
+// waiting attach; that report must not turn the unload's detached{host-unloaded}
+// into detached{start-failed}. The race is a scheduling one, so the start is
+// interrupted many times in one test.
+func TestHostUnloadInterruptingAStartKeepsItsReason(t *testing.T) {
+	for i := range 15 {
+		t.Run(fmt.Sprint(i), TestHostUnloadDuringAStartEndsTheAttachment)
 	}
 }
 

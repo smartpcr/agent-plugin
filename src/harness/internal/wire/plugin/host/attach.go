@@ -335,7 +335,11 @@ func (m *Manager) Attach(ctx context.Context, r plugin.AttachRequest) (plugin.De
 		failed = ctx.Err()
 	}
 	m.mu.Lock()
-	a.reason = DetachStartFailed
+	// A stop already claimed (plugin.host's unload, Detach) is what ended the
+	// start: its close reported the plugin's last status, and its reason stays.
+	if a.reason != DetachHostUnloaded && a.reason != DetachDetached {
+		a.reason = DetachStartFailed
+	}
 	m.mu.Unlock()
 	if err := a.close(); err != nil {
 		return plugin.Descriptor{}, errors.Join(failed, err)
