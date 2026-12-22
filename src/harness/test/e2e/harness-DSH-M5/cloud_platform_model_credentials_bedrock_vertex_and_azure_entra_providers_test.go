@@ -558,15 +558,32 @@ func (s *m5bvState) catalogueNoSignIn() error {
 
 // --- tagged lists (M5-TC-57) ---
 
-// m5bvVendors are the cloud vendor path families, by their provider's tag.
-var m5bvVendors = map[string][]string{
-	"dsh_bedrock": {"github.com/aws"},
-	"dsh_vertex":  {"cloud.google.com/go", "google.golang.org/api", "github.com/googleapis", "golang.org/x/oauth2"},
-	"dsh_azure":   {"github.com/Azure", "github.com/AzureAD"},
+// m5bvLoadVendors returns the cloud vendor path families by their provider's tag,
+// read from the gate's registry (modcheck.CloudVendors) so TC-57 and modcheck agree.
+func m5bvLoadVendors() (map[string][]string, error) {
+	repo, err := m5clRepoRoot()
+	if err != nil {
+		return nil, err
+	}
+	list, err := m5clLoadVendors(repo)
+	if err != nil {
+		return nil, err
+	}
+	vendors := map[string][]string{}
+	for _, v := range list {
+		vendors[v.tag] = append(vendors[v.tag], v.prefixes...)
+	}
+	for _, tag := range []string{"dsh_bedrock", "dsh_vertex", "dsh_azure"} {
+		if len(vendors[tag]) == 0 {
+			return nil, fmt.Errorf("modcheck.CloudVendors lists no prefix for tag %s", tag)
+		}
+	}
+	return vendors, nil
 }
 
-func m5bvVendorOf(path string) string {
-	for tag, ps := range m5bvVendors {
+// m5bvVendorOf returns the tag whose vendor holds path, as modcheck.CloudVendorOf does.
+func m5bvVendorOf(vendors map[string][]string, path string) string {
+	for tag, ps := range vendors {
 		for _, p := range ps {
 			if path == p || strings.HasPrefix(path, p+"/") {
 				return tag
@@ -594,6 +611,10 @@ func (s *m5bvState) taggedLists() error {
 	if err != nil {
 		return err
 	}
+	vendors, err := m5bvLoadVendors()
+	if err != nil {
+		return err
+	}
 	owner := map[string]string{"dsh_bedrock": archtest.BedrockPackage, "dsh_vertex": archtest.VertexPackage, "dsh_azure": archtest.AzureEntraPackage}
 	var bad []string
 	for _, tag := range []string{"dsh_bedrock", "dsh_vertex", "dsh_azure"} {
@@ -610,7 +631,7 @@ func (s *m5bvState) taggedLists() error {
 		}
 		own := 0
 		for _, p := range pkgs {
-			v := m5bvVendorOf(p.ImportPath)
+			v := m5bvVendorOf(vendors, p.ImportPath)
 			switch {
 			case v == tag:
 				own++
@@ -621,7 +642,7 @@ func (s *m5bvState) taggedLists() error {
 				continue
 			}
 			for _, imp := range p.Imports {
-				if m5bvVendorOf(imp) != "" && p.ImportPath != owner[tag] {
+				if m5bvVendorOf(vendors, imp) != "" && p.ImportPath != owner[tag] {
 					bad = append(bad, fmt.Sprintf("-tags %s: %s imports %s; only %s may (rule 4)", tag, p.ImportPath, imp, owner[tag]))
 				}
 			}
