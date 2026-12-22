@@ -18,6 +18,7 @@ import (
 	"net/http/httptest"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/logupload"
 )
@@ -92,8 +93,13 @@ func (v *Vendor) Answer(statuses ...int) {
 // a JSON invalid_request_error instead of the event stream.
 func (v *Vendor) AnswerInBand() { v.Answer(InBand) }
 
+// FieldHold is how long the request OnField's hook ran on waits to be cut
+// before it is answered.
+const FieldHold = 10 * time.Second
+
 // OnField runs fn, once, when the next request that carries the field has been
-// read and before it is answered.
+// read and before it is answered. That request then stays in flight until the
+// client cuts it, or for FieldHold, and only then is answered.
 func (v *Vendor) OnField(fn func()) {
 	v.mu.Lock()
 	v.onField = fn
@@ -164,6 +170,15 @@ func (v *Vendor) serve(w http.ResponseWriter, r *http.Request) {
 	v.mu.Unlock()
 	if hook != nil && q.Contributed() {
 		hook()
+		// The request is still in flight: a vendor answers it only after the
+		// client has had its chance to cut it, so a cut the client makes
+		// asynchronously (as transport.Prepared.Bind does, from a
+		// context.AfterFunc goroutine) lands before the response begins.
+		select {
+		case <-r.Context().Done():
+			return
+		case <-time.After(FieldHold):
+		}
 	}
 	if q.Status == InBand {
 		w.Header().Set("Content-Type", "application/json")
