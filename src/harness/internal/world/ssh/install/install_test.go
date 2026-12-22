@@ -6,6 +6,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
@@ -206,8 +208,13 @@ func TestCancelledUploadWithAStalledCleanupReturns(t *testing.T) {
 	tick := time.NewTicker(10 * time.Millisecond)
 	defer tick.Stop()
 	for {
-		if _, err := os.Stat(staged); err == nil {
+		_, err := os.Stat(staged)
+		if err == nil {
 			break
+		}
+		if !errors.Is(err, fs.ErrNotExist) {
+			// The deferred cancel then ends the install and the cleanup joins it.
+			t.Fatalf("stat the staging directory: %v", err)
 		}
 		select {
 		case err := <-done:

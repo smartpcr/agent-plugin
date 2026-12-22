@@ -241,7 +241,13 @@ func TestACPAndDshSDKChildrenMountFromALayer(t *testing.T) {
 			rt, err = subagent.Key.Get(ctx)
 			return err
 		})).Wait())
-		if r := settled(t, must(rt.Start(owner, e.spec("lead")))); r.Stop != subagent.StopCompleted || r.Output != "done" {
+		// The lead's run starts the stubacp child and a freshly built dsh;
+		// its wait ends with the test, not with settled's 10 s.
+		r, err := must(rt.Start(owner, e.spec("lead"))).Result(t.Context())
+		if err != nil {
+			t.Fatalf("result: %v", err)
+		}
+		if r.Stop != subagent.StopCompleted || r.Output != "done" {
 			t.Fatalf("lead settled %+v; tool results %v", r, e.toolResults("lead"))
 		}
 	}
