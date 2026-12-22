@@ -279,6 +279,20 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   (P-127)* block: L, Forge's gates and test-log section on L, every commit of `L..HEAD` checked from git
   as a clean Forge merge and its own matching row in the block, H and no trigger commit (P-93 (3)). Each
   scenario passes only when its trace names every feature step in order, each `-> done.`.
+- `cloud_platform_model_credentials_bedrock_vertex_and_azure_entra_providers.feature` and its `_test.go`
+  and `_lanes_test.go` (Stage 4.2, PR #766). The behavioural scenarios check a SigV4-signed request
+  against `cloudcred` in process, drive `sharing.Gate.PermitTo` through the permit and withdrawal
+  sequence, and run the impl's named tagged tests (`dsh_bedrock`, `dsh_vertex`, `dsh_azure`) as
+  `go test -json` subprocesses, requiring a `pass` for each test and no skip. The golden scenarios cover
+  the senders golden, the catalogue golden and the modcheck golden. TC-57 runs `go list -deps` per tag.
+  The lane-proof scenarios (P-74, P-96, P-102, P-127, P-142, P-163, P-175) read PR #766's description
+  and comments live with `gh` (a failed preflight fails as `fail (preflight: service:github-test-repo)`)
+  and run `git` in a `--no-checkout` temp worktree at the PR's `headRefOid`. They rebuild each
+  *Changed coverage output (P-163)* block from its parts and check its sha256sum and character count.
+  For PR #766 as merged (P-182), the seven `review-crew fix (P-182)` commits after E are their own class,
+  the published *Lanes end* chain is read through `d6170e13` and the rest is checked in git, V is
+  `ae15d94f` with no launch 4, and a leading `& 'C:\Windows\System32\wsl.exe'` token is read as `wsl.exe`.
+  Each scenario passes only when its trace names every feature step in order, each `-> done.`.
 - `senders_uploads_importer_and_updater_fleet_coverage_repair_on_main.feature` and its `_test.go`
   (Stage 3.19, P-119 (3), P-120), with its `_blocks`, `_record`, `_exec`, `_wsl` and `_unit` step
   files, find the stage PR by branch and fetch its head H. They read the PR description with
