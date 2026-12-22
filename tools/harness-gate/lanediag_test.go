@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -21,42 +22,79 @@ import (
 
 const diagPkg = repoImportPrefix + "src/m/p"
 
+// diagTpl is diagRepo's repository, made once per test binary (TestMain removes
+// it): its git runs and file writes take seconds on a loaded Windows host, which
+// a -count=100 run of a test calling diagRepo per subtest cannot afford.
+var (
+	diagTplOnce sync.Once
+	diagTplDir  string
+	diagTplHead string
+	diagTplBase string
+	diagTplErr  error
+)
+
+func diagTemplate() (dir, headSHA, baseSHA string, err error) {
+	diagTplOnce.Do(func() {
+		if diagTplDir, diagTplErr = os.MkdirTemp("", "harness-gate-diag-"); diagTplErr != nil {
+			return
+		}
+		git := func(args ...string) string {
+			if diagTplErr != nil {
+				return ""
+			}
+			out, err := exec.Command("git", append([]string{"-C", diagTplDir, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "core.logAllRefUpdates=false"}, args...)...).CombinedOutput()
+			if err != nil {
+				diagTplErr = fmt.Errorf("git %v: %v\n%s", args, err, out)
+			}
+			return strings.TrimSpace(string(out))
+		}
+		write := func(file, text string) {
+			p := filepath.Join(diagTplDir, filepath.FromSlash(file))
+			if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil && diagTplErr == nil {
+				diagTplErr = err
+			}
+			if err := os.WriteFile(p, []byte(text), 0o644); err != nil && diagTplErr == nil {
+				diagTplErr = err
+			}
+		}
+		write("src/m/go.mod", "module "+repoImportPrefix+"src/m\n")
+		write("src/harness/go.mod", "module "+repoImportPrefix+"src/harness\n\ngo "+modcheck.Floor+"\n")
+		write("src/m/p/p.go", "package p\n")
+		write("src/m/p/p_test.go", "package p\n\nimport \"testing\"\n\nfunc TestP(t *testing.T) {}\n")
+		git("init", "-q", "--template=")
+		git("add", "-A")
+		git("commit", "-q", "-m", "base")
+		diagTplBase = git("rev-parse", "HEAD")
+		git("update-ref", "refs/remotes/origin/main", diagTplBase)
+		write("src/m/q/q.go", "package q\n")
+		git("add", "-A")
+		git("commit", "-q", "-m", "head")
+		diagTplHead = git("rev-parse", "HEAD")
+		// Few files to copy: each file a copy creates is slow on a loaded Windows host.
+		git("repack", "-a", "-d", "-q")
+		git("pack-refs", "--all")
+	})
+	return diagTplDir, diagTplHead, diagTplBase, diagTplErr
+}
+
 // diagRepo makes a repository whose base commit holds the module src/m and whose
-// head commit adds src/m/q; it returns worktrees of both and their SHAs.
+// head commit adds src/m/q; it returns worktrees of both and their SHAs. Each
+// call has its own copy of diagTemplate's repository and its own base worktree.
 func diagRepo(t *testing.T) (head, base, headSHA, baseSHA string) {
 	t.Helper()
+	tpl, headSHA, baseSHA, err := diagTemplate()
+	if err != nil {
+		t.Fatal(err)
+	}
 	root := t.TempDir()
 	head, base = filepath.Join(root, "head"), filepath.Join(root, "base")
-	git := func(dir string, args ...string) string {
-		out, err := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.com"}, args...)...).CombinedOutput()
-		if err != nil {
-			t.Fatalf("git %v: %v\n%s", args, err, out)
-		}
-		return strings.TrimSpace(string(out))
+	if err := os.CopyFS(head, os.DirFS(tpl)); err != nil {
+		t.Fatal(err)
 	}
-	write := func(file, text string) {
-		p := filepath.Join(head, filepath.FromSlash(file))
-		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(p, []byte(text), 0o644); err != nil {
-			t.Fatal(err)
-		}
+	if out, err := exec.Command("git", "-C", head, "worktree", "add", "-q", "--detach", base, baseSHA).CombinedOutput(); err != nil {
+		t.Fatalf("git worktree add: %v\n%s", err, out)
 	}
-	write("src/m/go.mod", "module "+repoImportPrefix+"src/m\n")
-	write("src/harness/go.mod", "module "+repoImportPrefix+"src/harness\n\ngo "+modcheck.Floor+"\n")
-	write("src/m/p/p.go", "package p\n")
-	write("src/m/p/p_test.go", "package p\n\nimport \"testing\"\n\nfunc TestP(t *testing.T) {}\n")
-	git(head, "init", "-q")
-	git(head, "add", "-A")
-	git(head, "commit", "-q", "-m", "base")
-	baseSHA = git(head, "rev-parse", "HEAD")
-	git(head, "worktree", "add", "-q", "--detach", base, baseSHA)
-	git(head, "update-ref", "refs/remotes/origin/main", baseSHA)
-	write("src/m/q/q.go", "package q\n")
-	git(head, "add", "-A")
-	git(head, "commit", "-q", "-m", "head")
-	return head, base, git(head, "rev-parse", "HEAD"), baseSHA
+	return head, base, headSHA, baseSHA
 }
 
 // diagRecord writes a sealed Windows gate record of commit with output.
