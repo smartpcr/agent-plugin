@@ -227,9 +227,7 @@ commit, recorded under `docs/stories/harness-DSH-M1/evidence/runs/` by commit (c
 
 ### Open items
 
-- Commit (c): one P-1 run each of `win.ps1` and `wsl.sh` (both with `--keep-going`, P-45) on this
-  commit (b), under `harness-gate lanerun` and the lane lock (P-44 (3)), judged under P-1, P-33,
-  P-44 and P-45.
+- Commit (c): Stage 2.6 merged as `e8757d148cdcd75627eb14743b75cb707e5b8749` (#775) with Windows attempt 1 on `a772ab28` only (implementation-plan P-138); Stage 14.1's lanes ended at Windows attempt 1 on its E 3 `50a7f5fb` with nothing accepted (implementation-plan P-174), and the two-lane proof of the re-pin is the two qualifying lane records that Stage 17.1's PR names, on a commit that holds `e8757d14` (Stage 14.1 E 3).
 
 ## Owner defaults (M2-C-4)
 
