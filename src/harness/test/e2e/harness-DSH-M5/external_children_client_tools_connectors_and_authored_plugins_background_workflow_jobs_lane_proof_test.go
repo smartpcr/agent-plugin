@@ -60,8 +60,14 @@ const (
 var (
 	// bwjRecord names a lane record: lane, sha7, stamp.
 	bwjRecord = regexp.MustCompile(`^(win|wsl)-([0-9a-f]{7})-(\d{8}T\d{4}Z)(-rehearse)?\.txt$`)
-	// bwjLaneFile names any lane record or lanerun, lockbusy or lockturn log.
-	bwjLaneFile = regexp.MustCompile(`^(?:(?:lanerun|lockbusy|lockturn)-)?(?:win|wsl)-[0-9A-Za-z-]+\.txt$`)
+	// bwjLaneFile names only a lane record (as bwjRecord), a lanerun log
+	// (optionally staged, stamped or -inner) or a lockbusy/lockturn log
+	// (optionally -busy or an -r1 retry); stray notes or bench files fail.
+	bwjLaneFile = regexp.MustCompile(`^(?:` +
+		`(?:win|wsl)-[0-9a-f]{7}-\d{8}T\d{4}Z(?:-rehearse)?` +
+		`|lanerun-(?:win|wsl)-(?:s\d+-)?[0-9a-f]{7}(?:-\d{8}T\d{4}Z)?(?:-inner)?` +
+		`|lock(?:busy|turn)-(?:win|wsl)-[0-9a-f]{7}-\d{8}T\d{4}Z(?:-busy|-r1)?` +
+		`)\.txt$`)
 	bwjStampRe  = regexp.MustCompile(`(\d{8}T\d{4}Z)`)
 	bwjHash     = regexp.MustCompile(`\b[0-9a-f]{40}\b`)
 	bwjPointer  = regexp.MustCompile(`^Evidence comment (\d+): (### .+)$`)
@@ -3603,6 +3609,27 @@ func TestBwjClassifiersRejectWhatTheyMust(t *testing.T) {
 	} {
 		if _, err := bwjStartStamp(v); (err == nil) != ok {
 			t.Errorf("bwjStartStamp(%q): err %v, want ok %v", v, err, ok)
+		}
+	}
+	for name, ok := range map[string]bool{
+		"win-ed7e2ae-20261222T0922Z.txt":                true,
+		"wsl-976c73e-20261214T0532Z-rehearse.txt":       true,
+		"lanerun-win-ed7e2ae-20261222T0922Z.txt":        true,
+		"lanerun-wsl-4fc1a22-20261213T1418Z-inner.txt":  true,
+		"lanerun-wsl-s39-976c73e.txt":                   true,
+		"lanerun-wsl-s511-c66ec89-inner.txt":            true,
+		"lockbusy-win-0228ed9-20261219T1109Z.txt":       true,
+		"lockbusy-win-0228ed9-20261219T1109Z-r1.txt":    true,
+		"lockturn-win-785902c-20261217T0105Z-busy.txt":  true,
+		"win-ed7e2ae-notes.txt":                         false,
+		"wsl-ed7e2ae-bench.txt":                         false,
+		"win-anything.txt":                              false,
+		"lanerun-win-ed7e2ae-notes.txt":                 false,
+		"lockbusy-scenarios-07c88e0-20261215T1841Z.txt": false,
+		"lockturn-win-785902c-20261217T0105Z-inner.txt": false,
+	} {
+		if bwjLaneFile.MatchString(name) != ok {
+			t.Errorf("bwjLaneFile %q: want admitted %v", name, ok)
 		}
 	}
 }
