@@ -22,6 +22,22 @@ import (
 // laneHelperEnv makes the test binary act as TestLanerunHelperProcess's child.
 const laneHelperEnv = "HARNESS_GATE_LANERUN_HELPER"
 
+// laneLockPollEnv is laneLockPoll in a TestLanerunHelperProcess child whose
+// environment names it, so a standing launch tries again every few
+// milliseconds (P-172 (1)).
+const laneLockPollEnv = "HARNESS_GATE_LANERUN_POLL"
+
+// init sets laneLockPoll in a helper child whose environment names it; in any
+// other process it does nothing.
+func init() {
+	if os.Getenv(laneHelperEnv) != "1" {
+		return
+	}
+	if d, err := time.ParseDuration(os.Getenv(laneLockPollEnv)); err == nil {
+		laneLockPoll = d
+	}
+}
+
 // laneHelper is the command line that re-runs this test binary as the helper
 // with args.
 func laneHelper(args ...string) []string {
@@ -437,4 +453,161 @@ func TestLanerunWritesItsBuildLineFirst(t *testing.T) {
 		t.Error("queue busy: a try that never held the queue lock wrote a ticket")
 	}
 	checkLaneLogSeal(t, log)
+}
+
+// TestLanerunStandsThroughABusyLock (P-172 (1)): a standing launch behind a
+// holder keeps its ticket through many busy tries, acquires after the release
+// inside its window, runs its command and removes its ticket.
+func TestLanerunStandsThroughABusyLock(t *testing.T) {
+	t.Parallel()
+	f := newLaneQueueFixture(t, 0)
+	A, B := "aaaaaaa-win", "bbbbbbb-win"
+	a := f.start(A, "release pause", nil)
+	a.reached(t)
+	marker := filepath.Join(f.dir, "marker")
+	b := f.stand(B, time.Minute, "marker", marker)
+	b.logged(t, "\nlanerun: standing: ticket "+B+" first ")
+	time.Sleep(500 * time.Millisecond) // several more busy tries
+	if exists(marker) {
+		t.Fatal("the standing launch ran its command while the lock was held")
+	}
+	a.resume(t)
+	code, log := a.wait(t)
+	wantExit(t, "holder", code, 0, log)
+	code, log = b.wait(t)
+	wantExit(t, "standing launch", code, 0, log)
+	if !strings.Contains(log, "\nlanerun: lock "+f.lock+"\nlanerun: stand 1m0s\n") {
+		t.Errorf("the log lacks the stand line right after the lock line:\n%s", log)
+	}
+	if n := strings.Count(log, "lanerun: standing: ticket "); n != 1 {
+		t.Errorf("the log holds %d standing: ticket lines, want 1:\n%s", n, log)
+	}
+	if !strings.Contains(log, "\nlanerun: acquired after ") || !strings.Contains(log, "\nlanerun: exit 0\n") || strings.Contains(log, "lanerun: stood ") {
+		t.Errorf("the standing launch did not acquire and run:\n%s", log)
+	}
+	if !exists(marker) {
+		t.Error("the standing launch did not run its command")
+	}
+	if f.hasTicket(B) {
+		t.Error("the standing launch kept its ticket after it acquired")
+	}
+	checkLaneLogSeal(t, log)
+	f.laneLockFree("the standing launch")
+}
+
+// TestLanerunStandEndsWithoutTheLock (P-172 (1)): a stand whose every try is
+// refused ends at d as its last try was refused: exit 121 behind a busy lock,
+// keeping its ticket, or 124 with the turn and queue lines behind another
+// ticket's turn.
+func TestLanerunStandEndsWithoutTheLock(t *testing.T) {
+	t.Parallel()
+	A, B, C := "aaaaaaa-win", "bbbbbbb-win", "ccccccc-wsl"
+	t.Run("lock busy", func(t *testing.T) {
+		t.Parallel()
+		f := newLaneQueueFixture(t, 0)
+		a := f.start(A, "release pause", nil)
+		a.reached(t)
+		marker := filepath.Join(f.dir, "marker")
+		start := time.Now()
+		code, log := f.stand(B, time.Second, "marker", marker).wait(t)
+		wantExit(t, "stand behind a busy lock", code, laneExitNotAcquired, log)
+		if took := time.Since(start); took < time.Second {
+			t.Errorf("the stand ended after %s, want 1s", took)
+		}
+		if !strings.Contains(log, "\nlanerun: stood 1s without the lock\nlanerun: not acquired within 1s\n") {
+			t.Errorf("the log does not end the stand with stood and not acquired within:\n%s", log)
+		}
+		if !f.hasTicket(B) || exists(marker) {
+			t.Errorf("ticket kept %v, command ran %v: want the ticket kept and nothing run", f.hasTicket(B), exists(marker))
+		}
+		checkLaneLogSeal(t, log)
+		a.resume(t)
+		code, log = a.wait(t)
+		wantExit(t, "holder", code, 0, log)
+	})
+	t.Run("turn", func(t *testing.T) {
+		t.Parallel()
+		f := newLaneQueueFixture(t, 0)
+		h := f.start("0000000-wsl", "release pause", nil)
+		h.reached(t)
+		code, log := f.try(C)
+		wantExit(t, "C while the lock is held", code, laneExitNotAcquired, log)
+		h.resume(t)
+		code, log = h.wait(t)
+		wantExit(t, "holder", code, 0, log)
+		code, log = f.stand(B, time.Second).wait(t)
+		wantTurn(t, "stand behind C's turn", code, log, C)
+		want := "\nlanerun: queue " + C + " " + stamp(f.readTicket(C).first) + "; " + B + " " + stamp(f.readTicket(B).first) + "\n"
+		if !strings.Contains(log, "\nlanerun: stood 1s without the lock\nlanerun: turn of ccccccc wsl until ") || !strings.Contains(log, want) || strings.Contains(log, "not acquired within") {
+			t.Errorf("the log does not end the stand with stood, the turn line and %q:\n%s", want, log)
+		}
+		checkLaneLogSeal(t, log)
+	})
+}
+
+// TestLanerunStandQueueBusyExitsAtOnce (P-172 (1)): a standing launch whose try
+// finds the queue lock busy exits 125 after the one 10 s wait, prints no stood
+// line and leaves state and every ticket byte-identical.
+func TestLanerunStandQueueBusyExitsAtOnce(t *testing.T) {
+	t.Parallel()
+	f := newLaneQueueFixture(t, 0)
+	a := f.start("aaaaaaa-win", "release pause", nil)
+	a.reached(t)
+	code, log := f.try("bbbbbbb-win")
+	wantExit(t, "B while A holds", code, laneExitNotAcquired, log)
+	a.resume(t)
+	code, log = a.wait(t)
+	wantExit(t, "A", code, 0, log)
+	before := f.snapshot()
+	h := f.holdQueue(12 * time.Second)
+	start := time.Now()
+	code, log = f.stand("ccccccc-win", time.Minute).wait(t)
+	wantExit(t, "stand at a busy queue", code, laneExitQueueBusy, log)
+	if took := time.Since(start); took < laneQueueLockWait || took > 2*laneQueueLockWait {
+		t.Errorf("the stand ended after %s, want one %s wait", took, laneQueueLockWait)
+	}
+	if !strings.Contains(log, "\nlanerun: stand 1m0s\nlanerun: queue busy after 10s\n") || strings.Contains(log, "lanerun: stood ") || strings.Contains(log, "lanerun: standing: ") {
+		t.Errorf("the log is not the stand line then the busy line, with no stood or standing line:\n%s", log)
+	}
+	if after := f.snapshot(); fmt.Sprint(after) != fmt.Sprint(before) {
+		t.Errorf("a stand at a busy queue changed the queue:\nbefore %q\nafter  %q", before, after)
+	}
+	checkLaneLogSeal(t, log)
+	h.wait(t)
+}
+
+// TestLanerunStandUsage (P-172 (1)): --stand at or below 0, above 1440 minutes,
+// with a --wait above 0 or without --lock is a usage error: exit 2 with the
+// usage line and no log.
+func TestLanerunStandUsage(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name string
+		args []string
+	}{
+		{"zero", []string{"--lock", "L", "--ticket", "aaaaaaa-win", "--stand", "0s"}},
+		{"above 1440m", []string{"--lock", "L", "--ticket", "aaaaaaa-win", "--stand", "24h1m0s"}},
+		{"with a wait", []string{"--lock", "L", "--ticket", "aaaaaaa-win", "--stand", "1m", "--wait", "1s"}},
+		{"without a lock", []string{"--stand", "1m"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			for i, a := range c.args {
+				if a == "L" {
+					c.args[i] = filepath.Join(dir, "lanes.lock")
+				}
+			}
+			log, marker := filepath.Join(dir, "log"), filepath.Join(dir, "marker")
+			var out, errb bytes.Buffer
+			args := append(append([]string{"lanerun", "--log", log, "--hold", "60s"}, c.args...), append([]string{"--"}, laneHelper("marker", marker)...)...)
+			if code := run(context.Background(), args, &out, &errb); code != 2 || !strings.HasPrefix(errb.String(), "usage: harness-gate lanerun ") {
+				t.Errorf("%q: exit %d, want 2 with the usage line; stderr:\n%s", c.args, code, errb.String())
+			}
+			for _, p := range []string{log, marker, filepath.Join(dir, "lanes.lock"), filepath.Join(dir, "queue")} {
+				if exists(p) {
+					t.Errorf("%q: %s exists after a usage error", c.args, p)
+				}
+			}
+		})
+	}
 }
