@@ -524,6 +524,7 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   step and fails while the PR's C or M is not carried to the PR head (proof paths under (iii)).
   `TestAtd*` hold its fixtures.
 - `harness_pin_lane_proof_recovery_harness_pin_lane_proof_on_main` (prefix `plp`)
+- `senders_uploads_importer_and_updater_fake_ssh_drop_race_repair_on_main` (prefix `fsd`)
   proves Stage 14.1 (P-174 (6)) from PR #828's body, read with `gh pr view`, against git: the PR is
   found as the one first-parent `[impl] Harness Pin Lane Proof on Main (#<n>)` commit on
   `origin/main`, its description holds the "Lanes end (P-174)" block, so each scenario is read as
