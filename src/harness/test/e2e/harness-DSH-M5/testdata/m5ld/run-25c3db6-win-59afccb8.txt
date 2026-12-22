@@ -1,0 +1,14 @@
+m5ld run record
+commit: 25c3db6ae707f76de1e21369cf119635284fad7e
+command: GOWORK=off go -C tools/harness-gate test -count=100 -timeout 60m -run '^TestLanediagCheckBoundsQueueBusy$' .
+resolved: GOWORK=off GOFLAGS=-p=16 GOMAXPROCS=16 DSH_GATE_SELF= go -C tools/harness-gate test -count=100 -timeout 60m -run ^TestLanediagCheckBoundsQueueBusy$ .
+host: windows/amd64
+go: go version go1.27.5 windows/amd64
+worktree: clean before the run
+started: 2026-12-22T21:34:11Z
+elapsed: 595.8
+exit: 0
+--- output ---
+ok  	github.com/smartpcr/agent-plugin/tools/harness-gate	581.911s
+--- end of output ---
+sha256: c493a241bbca41d9300321297b03e6c104aeff102b0596a4c11e4d735d645706
