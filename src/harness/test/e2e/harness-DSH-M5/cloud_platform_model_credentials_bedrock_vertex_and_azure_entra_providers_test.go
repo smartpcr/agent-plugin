@@ -437,8 +437,12 @@ func (s *m5bvState) permitsHeld() error {
 	return nil
 }
 
-// m5bvSquash is the stage's one squash commit on origin/main.
+// m5bvSquash is the stage's one squash commit on origin/main. It fetches main
+// first: scenario 6 can run before m5bvGitCheckout, the other fetch of main.
 func m5bvSquash() (string, error) {
+	if _, err := m5arGit("fetch", "--quiet", "--no-tags", "origin", "+refs/heads/main:refs/remotes/origin/main"); err != nil {
+		return "", err
+	}
 	out, err := m5arGit("log", "origin/main", "--format=%H", "--fixed-strings", "--grep", "[impl] Bedrock Vertex and Azure Entra Providers")
 	if err != nil {
 		return "", err
