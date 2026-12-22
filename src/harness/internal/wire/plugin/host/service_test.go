@@ -100,7 +100,7 @@ func source(t *testing.T, o stubplugin.Options, creds []plugin.Credential, refs 
 		caps = append(caps, plugin.Capability{Name: plugin.CapCredentialUse, Parameters: &plugin.Parameters{Name: c.Name}})
 	}
 	src := t.TempDir()
-	bin := stubplugin.Build(t)
+	bin := stubPluginBin(t)
 	name := "stub-plugin" + filepath.Ext(bin)
 	b, err := os.ReadFile(bin)
 	if err == nil {
