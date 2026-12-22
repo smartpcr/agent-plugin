@@ -31,6 +31,9 @@ func TestMain(m *testing.M) {
 	if gateDir != "" {
 		os.RemoveAll(gateDir)
 	}
+	if diagPoolRoot != "" {
+		os.RemoveAll(diagPoolRoot)
+	}
 	os.Exit(code)
 }
 
