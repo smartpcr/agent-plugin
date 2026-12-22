@@ -1,0 +1,25 @@
+m5ld run record
+commit: 25c3db6ae707f76de1e21369cf119635284fad7e
+command: GOWORK=off go -C tools/harness-gate test -count=1 -timeout 30m -p=8 -skip '^(TestBudget|TestStageFailureBeforeReadyReprobesOnce$|TestRepositoryPassesEveryGate$)' ./...
+resolved: GOWORK=off GOFLAGS=-p=16 GOMAXPROCS=16 DSH_GATE_SELF= go -C tools/harness-gate test -count=1 -timeout 30m -p=8 -skip ^(TestBudget|TestStageFailureBeforeReadyReprobesOnce$|TestRepositoryPassesEveryGate$) ./...
+host: windows/amd64
+go: go version go1.27.5 windows/amd64
+worktree: clean before the run
+started: 2026-12-22T21:11:58Z
+elapsed: 918.5
+exit: 0
+--- output ---
+ok  	github.com/smartpcr/agent-plugin/tools/harness-gate	907.663s
+ok  	github.com/smartpcr/agent-plugin/tools/harness-gate/acceptance	25.341s
+ok  	github.com/smartpcr/agent-plugin/tools/harness-gate/analyzers	111.985s
+ok  	github.com/smartpcr/agent-plugin/tools/harness-gate/candidate	12.490s
+ok  	github.com/smartpcr/agent-plugin/tools/harness-gate/closure	19.365s
+ok  	github.com/smartpcr/agent-plugin/tools/harness-gate/guarded	1.184s
+ok  	github.com/smartpcr/agent-plugin/tools/harness-gate/inputs	24.638s
+ok  	github.com/smartpcr/agent-plugin/tools/harness-gate/modcheck	493.267s
+ok  	github.com/smartpcr/agent-plugin/tools/harness-gate/publish	190.546s
+ok  	github.com/smartpcr/agent-plugin/tools/harness-gate/sandboxstatus	0.694s
+ok  	github.com/smartpcr/agent-plugin/tools/harness-gate/surface	109.051s
+ok  	github.com/smartpcr/agent-plugin/tools/harness-gate/variants	14.147s
+--- end of output ---
+sha256: 6623541030e24c8c4d162d2aaf06752b019a45ade0703a4a2f4ee08eb72d4631
