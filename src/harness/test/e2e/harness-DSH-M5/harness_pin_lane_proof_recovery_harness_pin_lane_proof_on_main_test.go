@@ -3172,30 +3172,46 @@ func (s *plpState) budgetTmp(under, mark string) error {
 	}
 	judged := 0
 	for _, x := range s.sessions {
-		for _, l := range x.step3 {
-			if x.inv.lane == "wsl" && strings.Contains(l, mark) {
-				return fmt.Errorf("the WSL session at line %d names %s in %q", x.at+1, mark, l)
-			}
+		ok, err := plpCheckBudgetTmp(x, later, under, mark)
+		if err != nil {
+			return err
 		}
-		if x.inv.lane != "win" || !later[x.inv.sha7] || len(x.step3) == 0 {
-			continue
+		if ok {
+			judged++
 		}
-		if x.root == "" {
-			return fmt.Errorf("the session at line %d names no worktree root", x.at+1)
-		}
-		got := map[string]string{}
-		for _, m := range plpTmpRE.FindAllStringSubmatch(x.step3[0], -1) {
-			got[m[1]] = m[2]
-		}
-		for _, v := range []string{"TMP", "TEMP", "TMPDIR"} {
-			if !strings.HasPrefix(got[v], x.root+under) {
-				return fmt.Errorf("the session at line %d: %s=[%s], want under %s%s", x.at+1, v, got[v], x.root, under)
-			}
-		}
-		judged++
 	}
 	fmt.Printf("    %d BudgetEnv sessions of E 2 or E 3 reached step 3 (each under its worktree's .budget-tmp-)\n", judged)
 	return nil
+}
+
+// plpCheckBudgetTmp judges one quoted session for the budgetTmp step: a
+// session of a wsl- record must not name mark in a "step 3:" line, and a
+// BudgetEnv session of a win- record of a later E (E 2 or E 3) that reached
+// step 3 must put TMP, TEMP and TMPDIR under its worktree root + under.
+// Coverage sessions (45m) are not BudgetEnv sessions and are not judged.
+// judged reports whether the session was one the TMP rule applies to.
+func plpCheckBudgetTmp(x *plpSession, later map[string]bool, under, mark string) (judged bool, err error) {
+	for _, l := range x.step3 {
+		if x.inv.lane == "wsl" && strings.Contains(l, mark) {
+			return false, fmt.Errorf("the WSL session at line %d names %s in %q", x.at+1, mark, l)
+		}
+	}
+	if x.inv.lane != "win" || !x.budget() || !later[x.inv.sha7] || len(x.step3) == 0 {
+		return false, nil
+	}
+	if x.root == "" {
+		return false, fmt.Errorf("the session at line %d names no worktree root", x.at+1)
+	}
+	got := map[string]string{}
+	for _, m := range plpTmpRE.FindAllStringSubmatch(x.step3[0], -1) {
+		got[m[1]] = m[2]
+	}
+	for _, v := range []string{"TMP", "TEMP", "TMPDIR"} {
+		if !strings.HasPrefix(got[v], x.root+under) {
+			return false, fmt.Errorf("the session at line %d: %s=[%s], want under %s%s", x.at+1, v, got[v], x.root, under)
+		}
+	}
+	return true, nil
 }
 
 // Step trace.
@@ -3529,6 +3545,33 @@ func TestPLPChecks_harness_pin_lane_proof_on_main(t *testing.T) {
 		x := session("50a7f5f-win", "TestBudgetEnv", "30m")
 		x.head = other.sha
 		want(t, plpCheckSessionLaunch(x, e), false)
+	})
+
+	laterE := map[string]bool{"50a7f5f": true}
+	const under, mark = `\.budget-tmp-`, ".budget-tmp-"
+	tmpSession := func(test, hold, tmp string) *plpSession {
+		x := session("50a7f5f-win", test, hold)
+		x.root = `C:\w\wt-50a7f5f`
+		x.step3 = []string{"step 3: TMP=[" + tmp + "] TEMP=[" + tmp + "] TMPDIR=[" + tmp + "]"}
+		return x
+	}
+	t.Run("tmp/budget-under-budget-tmp", func(t *testing.T) {
+		ok, err := plpCheckBudgetTmp(tmpSession("TestBudgetEnv", "30m", `C:\w\wt-50a7f5f\.budget-tmp-1234`), laterE, under, mark)
+		want(t, err, true)
+		if !ok {
+			t.Fatal("a BudgetEnv session of E 3 was not judged")
+		}
+	})
+	t.Run("tmp/budget-outside-budget-tmp", func(t *testing.T) {
+		_, err := plpCheckBudgetTmp(tmpSession("TestBudgetEnv", "30m", `C:\Users\x\AppData\Local\Temp`), laterE, under, mark)
+		want(t, err, false)
+	})
+	t.Run("tmp/coverage-with-system-tmp", func(t *testing.T) {
+		ok, err := plpCheckBudgetTmp(tmpSession("TestSofficeMain", "45m", `C:\Users\x\AppData\Local\Temp`), laterE, under, mark)
+		want(t, err, true)
+		if ok {
+			t.Fatal("a coverage session was judged by the BudgetEnv TMP rule")
+		}
 	})
 
 	sl := func(stop ...string) []string {
