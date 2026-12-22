@@ -385,14 +385,18 @@ type laneTry struct {
 	turn  string   // refused: another ticket's turn (exit 124) ...
 	until time.Time
 	queue []laneTicket // ... and the live tickets then, oldest first
+	lines []string     // the try's two queue lines, for the log
+	first time.Time    // refused: the first stamp of the ticket the try kept
+	now   time.Time    // the time the try decided at, under the queue lock
 }
 
 // tryLaneQueue is one try at the lane lock at lock under the queue lock in dir
 // (P-90 (C1) (b)): it takes the lane lock non-blocking, recovers a killed
 // holder's release, applies the lapses and the head rule, and on success writes
-// held and removes ticket; a refusal writes or keeps ticket. While it holds the
-// queue lock it logs the queue line to l.
-func tryLaneQueue(l *laneLog, dir, lock, ticket string) (laneTry, error) {
+// held and removes ticket; a refusal writes or keeps ticket. It returns the
+// queue lines of what it read while it held the queue lock, and for a refusal
+// the kept ticket's first stamp (P-172 (1)), for lockedLane to log.
+func tryLaneQueue(dir, lock, ticket string) (laneTry, error) {
 	q, err := openLaneQueue(dir)
 	if err != nil {
 		return laneTry{}, err
@@ -411,8 +415,14 @@ func tryLaneQueue(l *laneLog, dir, lock, ticket string) (laneTry, error) {
 		}
 		return laneTry{}, err
 	}
-	l.printf("lanerun: queue %s head %s", dir, q.head())
-	l.printf("lanerun: queue state %s lane lock %s", seen, map[bool]string{true: "busy", false: "free"}[f == nil])
+	t.now = now
+	t.lines = []string{
+		fmt.Sprintf("lanerun: queue %s head %s", dir, q.head()),
+		fmt.Sprintf("lanerun: queue state %s lane lock %s", seen, map[bool]string{true: "busy", false: "free"}[f == nil]),
+	}
+	if tk, ok := q.ticket(ticket); ok && t.lane == nil {
+		t.first = tk.first
+	}
 	return t, nil
 }
 
