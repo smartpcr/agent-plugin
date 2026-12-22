@@ -1,0 +1,158 @@
+m5ld run record
+commit: 25c3db6ae707f76de1e21369cf119635284fad7e
+command: GOWORK=off go -C tools/harness-gate test -count=100 -run '^TestLanediagCheckBoundsQueueBusy$' .
+resolved: GOWORK=off GOFLAGS=-p=16 GOMAXPROCS=16 DSH_GATE_SELF= go -C tools/harness-gate test -count=100 -run ^TestLanediagCheckBoundsQueueBusy$ .
+host: windows/amd64
+go: go version go1.27.5 windows/amd64
+worktree: clean before the run
+started: 2026-12-22T20:56:34Z
+elapsed: 618.0
+exit: 1
+--- output ---
+panic: test timed out after 10m0s
+	running tests:
+		TestLanediagCheckBoundsQueueBusy/two_consecutive_queue-busy_files (3s)
+
+goroutine 4083 [running]:
+testing.(*M).startAlarm.func1()
+	C:/Program Files/Go/src/testing/testing.go:2961 +0x34a
+created by time.goFunc
+	C:/Program Files/Go/src/time/sleep.go:182 +0x2d
+
+goroutine 1 [chan receive]:
+testing.tRunner.func1()
+	C:/Program Files/Go/src/testing/testing.go:2144 +0x411
+testing.tRunner(0x18b43f724800, 0x18b43f65db90)
+	C:/Program Files/Go/src/testing/testing.go:2201 +0xfc
+testing.runTests({0x7ff78df472fb, 0x33}, {0x7ff78df472fb, 0x33}, 0x18b43f2a0780, {0x7ff78e89c7f8, 0x158, 0x158}, {0xc2c2d77b0fbf19b8, 0x8bb3186869, ...})
+	C:/Program Files/Go/src/testing/testing.go:2742 +0x505
+testing.(*M).Run(0x18b43f5b57c0)
+	C:/Program Files/Go/src/testing/testing.go:2602 +0x6af
+github.com/smartpcr/agent-plugin/tools/harness-gate.TestMain(0x7ff78e8ec900?)
+	C:/Users/XIAODO~1.RED/AppData/Local/Temp/ldr-rec-1358406061/wt/tools/harness-gate/gates_test.go:30 +0x13
+main.main()
+	_testmain.go:734 +0xa5
+
+goroutine 4098 [syscall]:
+syscall.syscalln(0x0?, 0x0?, {0x18b43f7dba98?, 0x7ff78d541a6f?, 0x0?})
+	C:/Program Files/Go/src/runtime/syscall_windows.go:427 +0x48
+syscall.SyscallN(0x18b43f7837d0?, {0x18b43f7dba98?, 0x7ff78d541d69?, 0x7ff78d541b91?})
+	C:/Program Files/Go/src/syscall/dll_windows.go:99 +0x1e
+syscall.readFile(0x6bc, {0x18b43f72a000?, 0x8000, 0x7ff78d58a0ff?}, 0x7ff78e6a2780?, 0x7ff78e6a2780?)
+	C:/Program Files/Go/src/syscall/zsyscall_windows.go:1030 +0xb9
+syscall.ReadFile(...)
+	C:/Program Files/Go/src/syscall/syscall_windows.go:510
+internal/poll.(*FD).Read.func1(0x7ff78e883020?)
+	C:/Program Files/Go/src/internal/poll/fd_windows.go:619 +0x4a
+internal/poll.(*FD).execIO(0x18b43f369e00, 0x72, 0x18b43f7dbce8, {0x18b43f7dbcb8, 0x1, 0x1c338bf3780?})
+	C:/Program Files/Go/src/internal/poll/fd_windows.go:303 +0x1ed
+internal/poll.(*FD).Read(0x18b43f369e00, {0x18b43f72a000, 0x8000, 0x8000})
+	C:/Program Files/Go/src/internal/poll/fd_windows.go:618 +0x2e9
+os.(*File).read(...)
+	C:/Program Files/Go/src/os/file_posix.go:30
+os.(*File).Read(0x18b43f88a0d8, {0x18b43f72a000?, 0x7ff78e74cad0?, 0x18b43f7dbd01?})
+	C:/Program Files/Go/src/os/file.go:144 +0x4f
+io.copyBuffer({0x7ff78e805528, 0x18b43f4e02d0}, {0x7ff78e804be8, 0x18b43f88a0d8}, {0x0, 0x0, 0x0})
+	C:/Program Files/Go/src/io/io.go:429 +0x190
+io.Copy(...)
+	C:/Program Files/Go/src/io/io.go:388
+os.genericWriteTo(0x0?, {0x7ff78e805528?, 0x18b43f4e02d0?})
+	C:/Program Files/Go/src/os/file.go:295 +0x35
+os.(*File).WriteTo(0x7ff78d52be1f?, {0x7ff78e805528?, 0x18b43f4e02d0?})
+	C:/Program Files/Go/src/os/file.go:273 +0x49
+io.copyBuffer({0x7ff78e805528, 0x18b43f4e02d0}, {0x7ff78e804ca8, 0x18b43f88a0d8}, {0x0, 0x0, 0x0})
+	C:/Program Files/Go/src/io/io.go:411 +0x9d
+io.Copy(...)
+	C:/Program Files/Go/src/io/io.go:388
+os/exec.(*Cmd).writerDescriptor.func1()
+	C:/Program Files/Go/src/os/exec/exec.go:613 +0x34
+os/exec.(*Cmd).Start.func2(0x0?)
+	C:/Program Files/Go/src/os/exec/exec.go:768 +0x2c
+created by os/exec.(*Cmd).Start in goroutine 3881
+	C:/Program Files/Go/src/os/exec/exec.go:767 +0x9b7
+
+goroutine 4017 [syscall]:
+syscall.syscalln(0x0?, 0x0?, {0x18b43f82fa40?, 0x7ff78d5339d7?, 0x0?})
+	C:/Program Files/Go/src/runtime/syscall_windows.go:427 +0x48
+syscall.SyscallN(0x1c3388feaa0?, {0x18b43f82fa40?, 0x18b43f82fa50?, 0x7ff78d4c771c?})
+	C:/Program Files/Go/src/syscall/dll_windows.go:99 +0x1e
+syscall.readFile(0xac4, {0x18b43f7f6000?, 0x200, 0x0?}, 0x7ff78e6a2780?, 0x7ff78e6a2780?)
+	C:/Program Files/Go/src/syscall/zsyscall_windows.go:1030 +0xb9
+syscall.ReadFile(...)
+	C:/Program Files/Go/src/syscall/syscall_windows.go:510
+internal/poll.(*FD).Read.func1(0x7ff78e883020?)
+	C:/Program Files/Go/src/internal/poll/fd_windows.go:619 +0x4a
+internal/poll.(*FD).execIO(0x18b43f369c80, 0x72, 0x18b43f82fc90, {0x18b43f82fc60, 0x1, 0x200?})
+	C:/Program Files/Go/src/internal/poll/fd_windows.go:303 +0x1ed
+internal/poll.(*FD).Read(0x18b43f369c80, {0x18b43f7f6000, 0x200, 0x200})
+	C:/Program Files/Go/src/internal/poll/fd_windows.go:618 +0x2e9
+os.(*File).read(...)
+	C:/Program Files/Go/src/os/file_posix.go:30
+os.(*File).Read(0x18b43f88a0c0, {0x18b43f7f6000?, 0x18b43f82fd88?, 0x0?})
+	C:/Program Files/Go/src/os/file.go:144 +0x4f
+bytes.(*Buffer).ReadFrom(0x18b43f83e9f0, {0x7ff78e804be8, 0x18b43f88a0c0})
+	C:/Program Files/Go/src/bytes/buffer.go:229 +0x98
+io.copyBuffer({0x7ff78e804d68, 0x18b43f83e9f0}, {0x7ff78e804be8, 0x18b43f88a0c0}, {0x0, 0x0, 0x0})
+	C:/Program Files/Go/src/io/io.go:415 +0x151
+io.Copy(...)
+	C:/Program Files/Go/src/io/io.go:388
+os.genericWriteTo(0x10000000000?, {0x7ff78e804d68?, 0x18b43f83e9f0?})
+	C:/Program Files/Go/src/os/file.go:295 +0x35
+os.(*File).WriteTo(0x7ff78d52be1f?, {0x7ff78e804d68?, 0x18b43f83e9f0?})
+	C:/Program Files/Go/src/os/file.go:273 +0x49
+io.copyBuffer({0x7ff78e804d68, 0x18b43f83e9f0}, {0x7ff78e804ca8, 0x18b43f88a0c0}, {0x0, 0x0, 0x0})
+	C:/Program Files/Go/src/io/io.go:411 +0x9d
+io.Copy(...)
+	C:/Program Files/Go/src/io/io.go:388
+os/exec.(*Cmd).writerDescriptor.func1()
+	C:/Program Files/Go/src/os/exec/exec.go:613 +0x34
+os/exec.(*Cmd).Start.func2(0x0?)
+	C:/Program Files/Go/src/os/exec/exec.go:768 +0x2c
+created by os/exec.(*Cmd).Start in goroutine 3881
+	C:/Program Files/Go/src/os/exec/exec.go:767 +0x9b7
+
+goroutine 3881 [syscall]:
+syscall.syscalln(0x0?, 0x0?, {0x18b43f7b4708?, 0x18b43f43e120?, 0x0?})
+	C:/Program Files/Go/src/runtime/syscall_windows.go:427 +0x48
+syscall.SyscallN(0x0?, {0x18b43f7b4708?, 0x1000000000001?, 0x2b?})
+	C:/Program Files/Go/src/syscall/dll_windows.go:99 +0x1e
+syscall.WaitForSingleObject(0x638, 0xffffffff)
+	C:/Program Files/Go/src/syscall/zsyscall_windows.go:1159 +0x69
+os.(*Process).wait(0x18b43f4de5c0)
+	C:/Program Files/Go/src/os/exec_windows.go:28 +0x89
+os.(*Process).Wait(...)
+	C:/Program Files/Go/src/os/exec.go:347
+os/exec.(*Cmd).Wait(0x18b43f4c3520)
+	C:/Program Files/Go/src/os/exec/exec.go:944 +0x45
+os/exec.(*Cmd).Run(0x18b43f4c3520)
+	C:/Program Files/Go/src/os/exec/exec.go:643 +0x2d
+os/exec.(*Cmd).Output(0x18b43f4c3520)
+	C:/Program Files/Go/src/os/exec/exec.go:1040 +0xca
+github.com/smartpcr/agent-plugin/tools/harness-gate.gitOut({0x7ff78e80b898, 0x7ff78e8ec900}, {0x18b43f68c060, 0x5a}, {0x18b43f6f5e00, 0x3, 0x3})
+	C:/Users/XIAODO~1.RED/AppData/Local/Temp/ldr-rec-1358406061/wt/tools/harness-gate/lanediag.go:616 +0x145
+github.com/smartpcr/agent-plugin/tools/harness-gate.checkIn.func1({0x7ff78e80b898?, 0x7ff78e8ec900?}, {0x18b43f67c100?, 0x76?}, {0x18b43f6f5e00?, 0x3?, 0x3?})
+	C:/Users/XIAODO~1.RED/AppData/Local/Temp/ldr-rec-1358406061/wt/tools/harness-gate/lanediag_test.go:856 +0xd7
+github.com/smartpcr/agent-plugin/tools/harness-gate.(*lanediag).checkRecordAttempts(0x18b43f7b5bf0, {0x7ff78e80b898, 0x7ff78e8ec900}, {0x18b43f67c100, 0x76}, {{0x18b43f909877, 0x1e}, {0x18b43f909877, 0x3}, {0x18b43f90987b, ...}, ...}, ...)
+	C:/Users/XIAODO~1.RED/AppData/Local/Temp/ldr-rec-1358406061/wt/tools/harness-gate/lanediag.go:1063 +0x311
+github.com/smartpcr/agent-plugin/tools/harness-gate.(*lanediag).check(0x18b43f7b5bf0, {0x7ff78e80b898, 0x7ff78e8ec900}, {0x18b43f67c100, 0x76}, {0x7ff78e804d68, 0x18b43f6f5d10}, {0x7ff78e804d68, 0x18b43f6f5d40})
+	C:/Users/XIAODO~1.RED/AppData/Local/Temp/ldr-rec-1358406061/wt/tools/harness-gate/lanediag.go:1214 +0x2187
+github.com/smartpcr/agent-plugin/tools/harness-gate.diagCheck(0x18b43f7b5e30, {0x18b43f67c100, 0x76}, {0x18b43f68c060, 0x5a})
+	C:/Users/XIAODO~1.RED/AppData/Local/Temp/ldr-rec-1358406061/wt/tools/harness-gate/lanediag_test.go:1359 +0x1ae
+github.com/smartpcr/agent-plugin/tools/harness-gate.TestLanediagCheckBoundsQueueBusy.func2(0x18b43f724e00)
+	C:/Users/XIAODO~1.RED/AppData/Local/Temp/ldr-rec-1358406061/wt/tools/harness-gate/lanediag_test.go:1529 +0x617
+testing.tRunner(0x18b43f724e00, 0x18b43f688480)
+	C:/Program Files/Go/src/testing/testing.go:2195 +0xc3
+created by testing.(*T).Run in goroutine 3879
+	C:/Program Files/Go/src/testing/testing.go:2260 +0x4b4
+
+goroutine 3879 [chan receive]:
+testing.tRunner.func1()
+	C:/Program Files/Go/src/testing/testing.go:2144 +0x411
+testing.tRunner(0x18b43f724a00, 0x7ff78e8109d8)
+	C:/Program Files/Go/src/testing/testing.go:2201 +0xfc
+created by testing.(*T).Run in goroutine 1
+	C:/Program Files/Go/src/testing/testing.go:2260 +0x4b4
+FAIL	github.com/smartpcr/agent-plugin/tools/harness-gate	600.893s
+FAIL
+--- end of output ---
+sha256: 3baf5f82d858f38b7751efb145e91850aa453e2f9c7c3dde986cbff4fc535299
