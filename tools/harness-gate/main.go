@@ -148,12 +148,15 @@
 //	                       and judged as the coverage gate does, within one
 //	                       deadline (P-79 (B); changedcov.go)
 //	lanerun --lock file --ticket sha7-lane [--queue dir] [--turn-follows]
-//	        --wait d --hold d --log file -- command...
+//	        (--wait d | --stand d) --hold d --log file -- command...
 //	                       a lane run under the shared lane lock, taken in the
 //	                       first-come order of the ticket queue beside the lock
 //	                       (P-90 (C)): its log names the launcher's clean build
 //	                       commit; exit 121 the lock busy for --wait, 124 another
-//	                       ticket's turn, 125 the queue lock busy for 10 s; the
+//	                       ticket's turn, 125 the queue lock busy for 10 s;
+//	                       --stand (0 < d <= 1440m, Stage 3.16 only, P-172) keeps
+//	                       the ticket through busy and turn refusals, trying every
+//	                       30 s, and ends with 121 or 124 only after d; the
 //	                       command's whole tree is held and killed at --hold
 //	                       (122); without --lock the Linux supervisor (lanerun.go,
 //	                       lanequeue.go)
