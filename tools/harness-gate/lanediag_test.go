@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -23,7 +24,7 @@ const diagPkg = repoImportPrefix + "src/m/p"
 
 // diagRepo makes a repository whose base commit holds the module src/m and whose
 // head commit adds src/m/q; it returns worktrees of both and their SHAs.
-func diagRepo(t *testing.T) (head, base, headSHA, baseSHA string) {
+func diagRepo(t testing.TB) (head, base, headSHA, baseSHA string) {
 	t.Helper()
 	root := t.TempDir()
 	head, base = filepath.Join(root, "head"), filepath.Join(root, "base")
@@ -57,6 +58,64 @@ func diagRepo(t *testing.T) (head, base, headSHA, baseSHA string) {
 	git(head, "add", "-A")
 	git(head, "commit", "-q", "-m", "head")
 	return head, base, git(head, "rev-parse", "HEAD"), baseSHA
+}
+
+// diagPool holds diagRepo repositories that no test holds: a -count=100 run of a
+// test making a fresh one per subtest spends most of its time in git and file
+// creation on a loaded Windows host and passes go test's 10m default timeout.
+// TestMain removes diagPoolRoot.
+var (
+	diagPoolMu   sync.Mutex
+	diagPoolRoot string
+	diagPool     [][4]string
+)
+
+// keptTB is a test whose TempDir lies under diagPoolRoot and outlives the test.
+type keptTB struct {
+	testing.TB
+	root string
+}
+
+func (k keptTB) TempDir() string {
+	dir, err := os.MkdirTemp(k.root, "repo-")
+	if err != nil {
+		k.Fatal(err)
+	}
+	return dir
+}
+
+// leasedDiagRepo is diagRepo's repository held by t alone until t ends: one the
+// pool holds, or else a new one. lanediag's git calls only read it, and each
+// attempt refuses a worktree that is not clean, so a repository returned to the
+// pool is as diagRepo made it. A test that failed does not return it.
+func leasedDiagRepo(t *testing.T) (head, base, headSHA, baseSHA string) {
+	t.Helper()
+	diagPoolMu.Lock()
+	var r [4]string
+	if n := len(diagPool); n > 0 {
+		r, diagPool = diagPool[n-1], diagPool[:n-1]
+	}
+	if diagPoolRoot == "" {
+		dir, err := os.MkdirTemp("", "harness-gate-diag-")
+		if err != nil {
+			diagPoolMu.Unlock()
+			t.Fatal(err)
+		}
+		diagPoolRoot = dir
+	}
+	root := diagPoolRoot
+	diagPoolMu.Unlock()
+	if r[0] == "" {
+		r[0], r[1], r[2], r[3] = diagRepo(keptTB{t, root})
+	}
+	t.Cleanup(func() {
+		if !t.Failed() {
+			diagPoolMu.Lock()
+			diagPool = append(diagPool, r)
+			diagPoolMu.Unlock()
+		}
+	})
+	return r[0], r[1], r[2], r[3]
 }
 
 // diagRecord writes a sealed Windows gate record of commit with output.
@@ -1416,19 +1475,22 @@ func TestLanediagKeepsAFinalVerdictFinal(t *testing.T) {
 
 // TestLanediagCheckBoundsQueueBusy (P-90 (C3) (a), (d)): --check rejects a
 // merge-base file after a queue-busy run, and names the second of two
-// consecutive run queue-busy class files.
+// consecutive run queue-busy class files. Each subtest holds its own diagRepo
+// repository (leasedDiagRepo), so the parallel subtests share no git worktree.
 func TestLanediagCheckBoundsQueueBusy(t *testing.T) {
 	t.Parallel()
-	head, base, headSHA, baseSHA := diagRepo(t)
 	output := append(timedOut(diagPkg, "1"), testGateFailed)
-	sha7 := headSHA[:7]
 	t.Run("a merge-base run after a queue busy", func(t *testing.T) {
 		t.Parallel()
+		head, base, headSHA, baseSHA := leasedDiagRepo(t)
+		sha7 := headSHA[:7]
 		var calls []string
 		out := t.TempDir()
 		record := diagRecord(t, out, headSHA, output...)
 		d := fakeDiag(head, []diagResult{queueBusyRun}, nil, &calls)
-		diagAttempt(d, record, head, base, out)
+		if code, msg := diagAttempt(d, record, head, base, out); code != 0 {
+			t.Fatalf("diagAttempt: exit %d: %s", code, msg)
+		}
 		same := fmt.Sprintf("diag-win-%s-20261211T0811Z-a1-1.txt", sha7)
 		b, err := os.ReadFile(filepath.Join(out, same))
 		if err != nil {
@@ -1453,6 +1515,8 @@ func TestLanediagCheckBoundsQueueBusy(t *testing.T) {
 	})
 	t.Run("two consecutive queue-busy files", func(t *testing.T) {
 		t.Parallel()
+		head, base, headSHA, _ := leasedDiagRepo(t)
+		sha7 := headSHA[:7]
 		var calls []string
 		out := t.TempDir()
 		record := diagRecord(t, out, headSHA, output...)
