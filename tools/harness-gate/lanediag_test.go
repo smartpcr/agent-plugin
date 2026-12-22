@@ -1428,7 +1428,9 @@ func TestLanediagCheckBoundsQueueBusy(t *testing.T) {
 		out := t.TempDir()
 		record := diagRecord(t, out, headSHA, output...)
 		d := fakeDiag(head, []diagResult{queueBusyRun}, nil, &calls)
-		diagAttempt(d, record, head, base, out)
+		if code, msg := diagAttempt(d, record, head, base, out); code != 0 {
+			t.Fatalf("diagAttempt: exit %d: %s", code, msg)
+		}
 		same := fmt.Sprintf("diag-win-%s-20261211T0811Z-a1-1.txt", sha7)
 		b, err := os.ReadFile(filepath.Join(out, same))
 		if err != nil {
