@@ -289,11 +289,22 @@ func (s *m5bvState) bothRefresh() error {
 	return s.m5bvRequire("dsh_azure", "internal/boot/builtin", "TestReleaseEntraRefreshOnceAcrossDshProcesses")
 }
 
+// oneTokenRequest requires the cross-process test that passed in the When step
+// to still assert that cloudcred's authority saw one token request and that
+// both processes' model requests carried that one issued token.
 func (s *m5bvState) oneTokenRequest() error {
-	if len(s.runs) == 0 || s.runs[len(s.runs)-1].code != 0 {
-		return errors.New("the cross-process Entra test did not pass")
+	const test = "github.com/smartpcr/agent-plugin/src/harness/internal/boot/builtin TestReleaseEntraRefreshOnceAcrossDshProcesses"
+	if len(s.runs) == 0 {
+		return errors.New("the cross-process Entra test was not run")
 	}
-	return nil
+	if r := s.runs[len(s.runs)-1]; r.code != 0 || r.action[test] != "pass" {
+		return fmt.Errorf("the cross-process Entra test did not pass (exit %d, %q)", r.code, r.action[test])
+	}
+	return m5bvSourceHas("internal/boot/builtin/cloud_azure_release_test.go",
+		"issued := cc.EntraTokens()",
+		"n := cc.Requests(cloudcred.Entra); n != 1 || len(issued) != 1",
+		"len(bearers) != 2 || bearers[0] != issued[0] || bearers[1] != issued[0]",
+		"want one token used by both processes")
 }
 
 // --- egress ---
