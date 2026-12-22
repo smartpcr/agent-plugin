@@ -49,7 +49,7 @@ func newMCPFixture(t *testing.T, grants []plugin.Capability) *mcpFixture {
 		t.Fatal(err)
 	}
 	src := t.TempDir()
-	bin := stubmcp.Build(t)
+	bin := stubMCPBin(t)
 	name := "stub-mcp" + filepath.Ext(bin)
 	b, err := os.ReadFile(bin)
 	if err == nil {
