@@ -1622,15 +1622,18 @@ polls or waits for the lock (P-62 (B2), P-90 (C5)).
    `lanerun: standing: turn of <sha7> <lane> until <window end>` only when they
    differ from the previous try's. When d passes with no acquire it logs
    `lanerun: stood <d> without the lock`, then
-   `lanerun: last try at <stamp>` (the time the last try decided at under the
-   queue lock, in UTC), then ends with exit 121 and
+   `lanerun: last try at <stamp>` (the moment the last try judged the queue
+   under the queue lock, in UTC `laneQueueStamp` form,
+   `2006-01-02T15:04:05.000Z`), then ends with exit 121 and
    `lanerun: not acquired within <d>` when its last try found the lane lock
    busy, or with exit 124 and the `turn of` and `queue` lines above when another
    ticket had the turn. An interrupt (Ctrl+C) during a stand's pause ends the
    stand at once, with no further try, as its last try was refused: it logs
    `lanerun: stand interrupted after <elapsed> without the lock`, then the
    `last try at` line, then exits 121 (`lanerun: not acquired within
-   <elapsed>`) or 124 as above, keeping its ticket. Without `--stand` nothing
+   <elapsed>`) or 124 as above, keeping its ticket. No `last try at` line is
+   written when a try acquires or when the stand ends with exit 125 (P-172 (1)).
+   Without `--stand` nothing
    changes. A standing launcher
    waits for the lane lock, which Forge's brief forbids (P-44 (3), P-62 (B),
    (B2)): it is used only where the plan authorizes it, Stage 3.16 alone, on the
@@ -1691,8 +1694,12 @@ at most 10 s and held for one read-modify-write only, never across a lane.
   diagnosis (below); unyielded, it lapses at its window end.
 
 The log (created new; an existing file is refused) holds `lanerun: build`,
-`lanerun: lock`, under `--stand` the `stand`, `standing:` and `stood` lines,
-the queue lines, `lanerun: acquired after <s> s`,
+`lanerun: lock`, under `--stand` the `stand` and `standing:` lines, the queue
+lines, under `--stand` when the stand ends without the lock the `stood` (or
+`stand interrupted`) line, then `lanerun: last try at <stamp>` (the moment the
+last try judged the queue, UTC `laneQueueStamp` form), then the exit 121 or 124
+lines (no `last try at` line is written on an acquire or an exit 125),
+`lanerun: acquired after <s> s`,
 `lanerun: command`, `lanerun: hold`, the outcome line, any
 `lanerun: release unrecorded` line, and last `sha256: <hex>` of the bytes
 before it, as an evidence file ends. A log that cannot be created, or a line, the seal or the close that
