@@ -1416,14 +1416,15 @@ func TestLanediagKeepsAFinalVerdictFinal(t *testing.T) {
 
 // TestLanediagCheckBoundsQueueBusy (P-90 (C3) (a), (d)): --check rejects a
 // merge-base file after a queue-busy run, and names the second of two
-// consecutive run queue-busy class files.
+// consecutive run queue-busy class files. Each subtest has its own diagRepo, so
+// the parallel subtests share no git worktree.
 func TestLanediagCheckBoundsQueueBusy(t *testing.T) {
 	t.Parallel()
-	head, base, headSHA, baseSHA := diagRepo(t)
 	output := append(timedOut(diagPkg, "1"), testGateFailed)
-	sha7 := headSHA[:7]
 	t.Run("a merge-base run after a queue busy", func(t *testing.T) {
 		t.Parallel()
+		head, base, headSHA, baseSHA := diagRepo(t)
+		sha7 := headSHA[:7]
 		var calls []string
 		out := t.TempDir()
 		record := diagRecord(t, out, headSHA, output...)
@@ -1455,6 +1456,8 @@ func TestLanediagCheckBoundsQueueBusy(t *testing.T) {
 	})
 	t.Run("two consecutive queue-busy files", func(t *testing.T) {
 		t.Parallel()
+		head, base, headSHA, _ := diagRepo(t)
+		sha7 := headSHA[:7]
 		var calls []string
 		out := t.TempDir()
 		record := diagRecord(t, out, headSHA, output...)
