@@ -52,6 +52,8 @@ const (
 	fsdEngineer = "forge-engineer@local"
 	fsdMerger   = "forge-merger@local"
 	fsdGoLimit  = 25 * time.Minute
+	fsdMargin   = 2 * time.Minute // kept before the outer deadline for the step's error and t.Cleanup
+	fsdWait     = 10 * time.Second
 	fsdTraceMax = 40
 
 	fsdLine1764 = "harness-gate: --keep-going: ran 14 of 14 gates, failed 3: test coverage budget"
@@ -134,6 +136,41 @@ type fsdSuite struct {
 
 var fsd = &fsdSuite{}
 
+// fsdDeadline is the outer test's deadline; zero when go test runs with
+// -timeout 0.
+var fsdDeadline time.Time
+
+// fsdCtx bounds a command by limit (none when 0) and by fsdDeadline less
+// fsdMargin, so a step returns its error and t.Cleanup removes the worktree
+// before go test's timeout panic would skip both.
+func fsdCtx(limit time.Duration) (context.Context, context.CancelFunc) {
+	var dl time.Time
+	if limit > 0 {
+		dl = time.Now().Add(limit)
+	}
+	if !fsdDeadline.IsZero() {
+		if outer := fsdDeadline.Add(-fsdMargin); dl.IsZero() || outer.Before(dl) {
+			dl = outer
+		}
+	}
+	if dl.IsZero() {
+		return context.WithCancel(context.Background())
+	}
+	return context.WithDeadline(context.Background(), dl)
+}
+
+// fsdBudget checks the outer deadline leaves room for both go test runs and
+// the cleanup margin.
+func fsdBudget(deadline, now time.Time) error {
+	if deadline.IsZero() {
+		return nil
+	}
+	if left, need := deadline.Sub(now), 2*fsdGoLimit+fsdMargin; left < need {
+		return fmt.Errorf("fail (preflight: timeout): the test deadline leaves %s, under the %s the two go test runs (%s each) and cleanup need; run with -timeout 60m", left.Round(time.Second), need, fsdGoLimit)
+	}
+	return nil
+}
+
 func fsdEnv(base []string, set ...string) []string {
 	var env []string
 	for _, kv := range base {
@@ -146,17 +183,22 @@ func fsdEnv(base []string, set ...string) []string {
 }
 
 // fsdExec runs name in dir and returns its exit code, stdout and stderr; err
-// is set only when the command could not run.
+// is set only when the command could not run or outlived the test deadline.
 func fsdExec(dir, name string, args ...string) (int, string, string, error) {
-	cmd := exec.Command(name, args...)
+	ctx, cancel := fsdCtx(0)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Dir = dir
 	cmd.Env = fsdEnv(os.Environ(), "GOWORK=off", "GH_PROMPT_DISABLED=1")
+	cmd.WaitDelay = fsdWait
 	var so, se bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &so, &se
 	err := cmd.Run()
 	out := strings.ReplaceAll(so.String(), "\r\n", "\n")
 	var ee *exec.ExitError
 	switch {
+	case err != nil && ctx.Err() != nil:
+		return -1, out, se.String(), fmt.Errorf("%s %s: no result before the test deadline less %s", name, strings.Join(args, " "), fsdMargin)
 	case err == nil:
 		return 0, out, se.String(), nil
 	case errors.As(err, &ee):
@@ -226,6 +268,9 @@ func (s *fsdSuite) ready() error {
 }
 
 func (s *fsdSuite) setup() error {
+	if err := fsdBudget(fsdDeadline, time.Now()); err != nil {
+		return err
+	}
 	for _, tool := range []string{"git", "gh", "go"} {
 		if _, err := exec.LookPath(tool); err != nil {
 			return fmt.Errorf("fail (preflight: %s): %v", tool, err)
@@ -509,14 +554,27 @@ func (s *fsdSuite) removeWorktree() {
 	if s.wt == "" {
 		return
 	}
-	s.git("worktree", "remove", "--force", s.wt)
+	s.cleanGit("worktree", "remove", "--force", s.wt)
 	os.RemoveAll(s.wtTmp)
-	s.git("worktree", "prune")
+	s.cleanGit("worktree", "prune")
 	s.wt = ""
 }
 
+// cleanGit runs a cleanup git command bounded by fsdMargin alone, not by the
+// test deadline, since it runs in the margin fsdCtx keeps for it.
+func (s *fsdSuite) cleanGit(args ...string) {
+	ctx, cancel := context.WithTimeout(context.Background(), fsdMargin/2)
+	defer cancel()
+	c := exec.CommandContext(ctx, "git", args...)
+	c.Dir = s.root
+	c.Env = fsdEnv(os.Environ(), "GOWORK=off")
+	c.WaitDelay = fsdWait
+	_ = c.Run()
+}
+
 // goTest runs go test under src/harness of the worktree with the lane limits,
-// and checks the worktree is still clean afterwards.
+// and checks the worktree is still clean afterwards. Each run is bounded by
+// fsdGoLimit and by the outer test's deadline less fsdMargin.
 func (s *fsdSuite) goTest(args ...string) fsdGoRun {
 	r := fsdGoRun{cmd: "GOWORK=off go -C src/harness test -tags= " + strings.Join(args, " ")}
 	wt, err := s.worktree()
@@ -524,17 +582,22 @@ func (s *fsdSuite) goTest(args ...string) fsdGoRun {
 		r.err = err
 		return r
 	}
-	fmt.Printf("    $ %s\n", r.cmd)
-	ctx, cancel := context.WithTimeout(context.Background(), fsdGoLimit)
+	ctx, cancel := fsdCtx(fsdGoLimit)
 	defer cancel()
+	dl, _ := ctx.Deadline()
+	budget := time.Until(dl).Round(time.Second)
+	fmt.Printf("    $ %s\n", r.cmd)
+	fmt.Printf("    | bounded at %s (%s, or the test deadline less %s)\n", budget, fsdGoLimit, fsdMargin)
 	c := exec.CommandContext(ctx, "go", append([]string{"-C", filepath.Join(wt, "src", "harness"), "test", "-tags="}, args...)...)
 	c.Env = fsdEnv(os.Environ(), "GOWORK=off", "GOFLAGS=-p=16", "GOMAXPROCS=16")
+	// The killed go command's test binary may still hold the output pipe.
+	c.WaitDelay = fsdWait
 	b, err := c.CombinedOutput()
 	r.out = strings.ReplaceAll(string(b), "\r\n", "\n")
 	var ee *exec.ExitError
 	switch {
 	case ctx.Err() != nil:
-		r.err = fmt.Errorf("%s: no result within %s", r.cmd, fsdGoLimit)
+		r.err = fmt.Errorf("%s: no result within %s (%s, or the test deadline less %s)\n%s", r.cmd, budget, fsdGoLimit, fsdMargin, fsdTail(r.out, 20))
 	case err == nil:
 	case errors.As(err, &ee):
 		r.exit = ee.ExitCode()
@@ -1493,7 +1556,7 @@ func (st *fsdLanesState) lanediag() error {
 		if _, err := s.git("worktree", "add", "--detach", dir, "origin/main"); err != nil {
 			return err
 		}
-		defer s.git("worktree", "remove", "--force", dir)
+		defer s.cleanGit("worktree", "remove", "--force", dir)
 		bin := filepath.Join(tmp, "harness-gate.exe")
 		if bc, bo, bse, berr := fsdExec(filepath.Join(dir, "tools", "harness-gate"), "go", "build", "-o", bin, "."); berr != nil || bc != 0 {
 			return fmt.Errorf("build harness-gate from origin/main: exit %d %v\n%s%s", bc, berr, bo, bse)
@@ -2799,11 +2862,41 @@ func TestLanesEndFailuresReadEveryFragment(t *testing.T) {
 	}
 }
 
+// The inner go runs end before the outer deadline less fsdMargin, and a
+// deadline that cannot hold both runs fails in preflight.
+func TestInnerRunsEndBeforeTheOuterDeadline(t *testing.T) {
+	now := time.Now()
+	if err := fsdBudget(now.Add(10*time.Minute), now); err == nil || !strings.Contains(err.Error(), "fail (preflight: timeout)") {
+		t.Errorf("go test's default 10-minute deadline was read as enough: %v", err)
+	}
+	if err := fsdBudget(now.Add(60*time.Minute), now); err != nil {
+		t.Errorf("the README's -timeout 60m was read as too short: %v", err)
+	}
+	if err := fsdBudget(time.Time{}, now); err != nil {
+		t.Errorf("-timeout 0 was read as too short: %v", err)
+	}
+	saved := fsdDeadline
+	t.Cleanup(func() { fsdDeadline = saved })
+	fsdDeadline = now.Add(5 * time.Minute)
+	ctx, cancel := fsdCtx(fsdGoLimit)
+	defer cancel()
+	if dl, ok := ctx.Deadline(); !ok || dl.After(fsdDeadline.Add(-fsdMargin)) {
+		t.Errorf("a go run's deadline %v outlives the outer deadline less %s", dl, fsdMargin)
+	}
+	fsdDeadline = time.Time{}
+	ctx2, cancel2 := fsdCtx(fsdGoLimit)
+	defer cancel2()
+	if dl, ok := ctx2.Deadline(); !ok || dl.After(time.Now().Add(fsdGoLimit)) {
+		t.Errorf("with no outer deadline a go run is not bounded by %s: %v", fsdGoLimit, dl)
+	}
+}
+
 func TestE2E_senders_uploads_importer_and_updater_fake_ssh_drop_race_repair_on_main(t *testing.T) {
 	var err error
 	if fsdKW, err = fsdKeywords(fsdFeature); err != nil {
 		t.Fatalf("read the feature's step keywords: %v", err)
 	}
+	fsdDeadline, _ = t.Deadline()
 	t.Cleanup(fsd.removeWorktree)
 	suite := godog.TestSuite{
 		Name:                "senders_uploads_importer_and_updater_fake_ssh_drop_race_repair_on_main",

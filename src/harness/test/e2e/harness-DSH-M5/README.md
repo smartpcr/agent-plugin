@@ -557,8 +557,11 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   (`fsd-lanediag-*`), removed when that step ends. `TestStandingLaunchRefusalsFollowP172`,
   `TestGateHistoryNamesEveryGatedHeadAndTheEntryP`, `TestStandingLaunchRowQuotesEveryTicketAndItsEvidence`
   and `TestLanesEndFailuresReadEveryFragment` hold its synthetic negative cases (the cases the PR's
-  history does not hold). The two go test runs do not fit `go test`'s default ten-minute deadline, so
-  run it with
+  history does not hold). The two go test runs do not fit `go test`'s default ten-minute deadline: each
+  run, and every git, gh and harness-gate command, also ends 2 minutes before the outer test's deadline,
+  so a step reports its error and the worktrees are removed before `go test`'s timeout panic. Preflight
+  fails ("fail (preflight: timeout)") when the deadline leaves less than 52 minutes (both 25-minute
+  runs and that margin), so run it with
   `go -C src/harness test -tags e2e -count=1 -timeout 60m -run '^TestE2E_senders_uploads_importer_and_updater_fake_ssh_drop_race_repair_on_main$' ./test/e2e/harness-DSH-M5/`.
 
 Each later stage adds its `<feature>.feature` and `<feature>_test.go` pair here. No other file declares a
