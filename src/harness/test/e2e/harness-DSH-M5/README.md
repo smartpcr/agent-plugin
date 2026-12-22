@@ -160,6 +160,15 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   (P-57, P-71 (5), P-128 (1), (A5)), the PR's file list against P-72, attempt 1 on G kept byte for byte
   from `21e6a78b`, the *Lanes end (P-128)* block and the one pointer commit's rows 49.12 to 49.14. Each
   scenario passes only when its trace names every feature step in order, each `-> done.`.
+- `external_children_client_tools_connectors_and_authored_plugins_background_workflow_jobs_lane_proof.feature`
+  and its `_test.go` (Stage 5.11, P-59 read under P-185; steps prefixed `bwj`) read Stage 5.11's merged
+  PR: they fetch `origin/main` and the PR head, read the description and its evidence comments with
+  `gh` (preflight `gh auth status`, `fail (preflight: gh)`, never skip) and need a full-history clone.
+  They check `persisted.notes` at E, run `TestInventory` on E in a temporary worktree, and check M, E,
+  S2/S17/S16/S18 ancestry, the passing preview hold H on G2, G2's gates under P-169 (1), (m)'s repair
+  and six-test check, the superseded `785902c3` attempt, each lock log's entry, the P-173 compile
+  session and its refused launches, the PR's paths against P-59, the *Earlier records* parts (P-177)
+  and the *Lanes end (P-185)* block, then run the built `lanediag --check`. The run takes about 7 minutes.
 - `later_framework_pieces_and_small_tools_plugin_fiber_owned_events.feature` and its `_test.go`
   (Stage 2.5, DH-D-EXT-9, C173) run the real `plugin.host` Manager on a cordis root with the real
   `testkit/stubplugin` process (`service:stub-plugin`). A slow-consumer stub is committed twice the
