@@ -48,12 +48,12 @@ Feature: Background Workflow Jobs Lane Proof (Stage 5.11, P-59, read under P-185
     When the lane records of E are listed per lane by stamp
     Then E has exactly the Windows records "win-ed7e2ae-20261221T2333Z.txt" and "win-ed7e2ae-20261222T0922Z.txt" and no WSL record
     And each record of E is complete: E's full hash, "tree: clean", an "exit:" line and a sealed "sha256:" line
-    And the "Earlier records (P-84)" block enters "win-ed7e2ae-20261221T2333Z.txt" as a covered attempt, Windows attempt 1 of 3 on G2
-    And the "Earlier records (P-84)" block enters "win-ed7e2ae-20261222T0922Z.txt" with attempt number 2 and the case "budget not covered (P-162 (3)); lanes end (P-185 (1))"
+    And the "Earlier records (P-84)" block enters "win-ed7e2ae-20261221T2333Z.txt" in its own item as a covered attempt, Windows attempt 1 of 3 on G2, not qualifying, its budget gate passing
+    And the "Earlier records (P-84)" block enters "win-ed7e2ae-20261222T0922Z.txt" in its own item with attempt number 2 and the case "budget not covered (P-162 (3)); lanes end (P-185 (1))"
     And no lane record or lanerun, lockbusy or lockturn log of E is stamped after "20261222T0922Z"
-    And each outer lanerun log of E holds the lane lock, one "acquired after" line, one queue line, one "lane lock free" state line, no wait, and a build hash that passes P-90 (C4)'s ancestry checks
-    And every lockbusy log the PR adds holds "lanerun: not acquired within 0s", and every lockbusy and lockturn log it adds is sealed and entered in the "Lock refusals (P-64)" block with its classification, lookup and build
-    And E's held refusals are at most 6 and span at most 1440 minutes
+    And each outer lanerun log of E holds the lane lock, one "acquired after" line, one queue line, one "lane lock free" state line, no wait, and a build hash that passes P-90 (C4)'s ancestry checks, its "acquired after" quoted on a line of the "Stage 5.8 lane proof (P-59)" block naming that run
+    And every lockbusy log the PR adds holds "lanerun: not acquired within 0s", and every lockbusy and lockturn log it adds is sealed and entered in the "Lock refusals (P-64)" block with its P-90 (C2) classification (a turn refusal, exit 124, or queue busy, exit 125), lookup and build
+    And E's held refusals, counted by P-90 (C2), are at most 6 and span at most 1440 minutes
     And the "Earlier records (P-84)" block lists "interrupted/win-e6e2c95-20261215T1841Z.txt" and "interrupted/win-e6e2c95-20261216T1255Z.txt" as attempts 1 and 2 on M, each gate record without an "exit:" or "sha256:" line
     And M's two interrupted lanerun logs hold no build line and have at the PR head the blob of the commit that added or moved them
     And the "Superseded runs (P-69)" block lists the six "c66ec89" run files, each present at the PR head
@@ -81,11 +81,11 @@ Feature: Background Workflow Jobs Lane Proof (Stage 5.11, P-59, read under P-185
     When "git diff --name-only $(git merge-base origin/main ed7e2ae6) ed7e2ae6" and "git diff --name-only cf710b3c~1 cf710b3c" are listed
     Then neither listing names a path under "src/harness/internal/session/store/sqlite/"
     When the compile-session launches for windows/arm64 on ed7e2ae6 are read in launch order across the "Earlier records (P-84)" and "Lock refusals (P-64)" blocks
-    Then every launch carries its "session started:" line directly before its "invocation:" line
+    Then every launch carries its "session started:" line, UTC yyyy-MM-ddTHH:mm:ssZ, directly before its "invocation:" line
     And no launch is quoted in both blocks, and each session is quoted in "Earlier records (P-84)" with the invocation "lanerun --lock C:\ProgramData\dsh-lanes\lanes.lock --ticket ed7e2ae-win --wait 0s --hold 60m"
-    And every launch before the first session with a result is a refused launch quoted only in "Lock refusals (P-64)"
+    And every launch before the first session with a result is a refusal P-173 (4) permits, quoted only in "Lock refusals (P-64)", or a session with no result it permits
     And the first session with a result passes under P-173 (4)
-    And the "Earlier records (P-84)" block enters "win-ed7e2ae-20261221T2333Z.txt" as a covered attempt, Windows attempt 1 of 3 on G2
+    And the "Earlier records (P-84)" block enters "win-ed7e2ae-20261221T2333Z.txt" in its own item as a covered attempt, Windows attempt 1 of 3 on G2, not qualifying, its budget gate passing
     And the "Earlier records (P-84)" block names "TestAPinChangeRedrawsTheRowMenu" and "TestHostUnloadDuringAStartEndsTheAttachment" with their P-33 (2) evidence
     And the paragraph "Windows `cross-compile` of E not covered (P-84 (3) (f), case (b))" is followed by "Settled by P-173: covered attempt."
     And "win-ed7e2ae-20261222T0922Z.txt" started after the session's launcher returned and prints "harness-gate: PASS cross-compile" at its line 1728

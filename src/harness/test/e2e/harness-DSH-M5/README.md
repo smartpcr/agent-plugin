@@ -166,9 +166,14 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   `gh` (preflight `gh auth status`, `fail (preflight: gh)`, never skip) and need a full-history clone.
   They check `persisted.notes` at E, run `TestInventory` on E in a temporary worktree, and check M, E,
   S2/S17/S16/S18 ancestry, the passing preview hold H on G2, G2's gates under P-169 (1), (m)'s repair
-  and six-test check, the superseded `785902c3` attempt, each lock log's entry, the P-173 compile
-  session and its refused launches, the PR's paths against P-59, the *Earlier records* parts (P-177)
-  and the *Lanes end (P-185)* block, then run the built `lanediag --check`. The run takes about 7 minutes.
+  and six-test check, the superseded `785902c3` attempt, each lock log's entry and its P-90 (C2) class
+  (turn refusal exit 124 or queue busy exit 125, held or undeclared, normal handover or queue fault),
+  the P-173 compile session and every launch before it, the PR's paths against P-59, the *Earlier
+  records* parts (P-177) and the *Lanes end (P-185)* block, then run the built `lanediag --check`.
+  `TestBwjClassifiersRejectWhatTheyMust` runs the (C2) and start-line readers on bad lines offline.
+  `testdata/bwj/gate-run.txt` records an uncached gate run, `go test -v -count=1 -tags e2e -run
+  '^TestE2E_..._background_workflow_jobs_lane_proof$' ./...` from `src/harness`, with its output,
+  elapsed time and exit code.
 - `later_framework_pieces_and_small_tools_plugin_fiber_owned_events.feature` and its `_test.go`
   (Stage 2.5, DH-D-EXT-9, C173) run the real `plugin.host` Manager on a cordis root with the real
   `testkit/stubplugin` process (`service:stub-plugin`). A slow-consumer stub is committed twice the

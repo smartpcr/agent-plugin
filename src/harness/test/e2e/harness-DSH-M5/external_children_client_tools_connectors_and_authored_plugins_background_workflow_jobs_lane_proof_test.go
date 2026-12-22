@@ -868,38 +868,95 @@ func bwjNames(line, name string) bool {
 	}
 }
 
+// bwjRoot is the indent-0 list item that holds ls[i].
+func bwjRoot(ls []string, i int) int {
+	for p := bwjParent(ls, i); p >= 0; p = bwjParent(ls, i) {
+		i = p
+	}
+	return i
+}
+
+// bwjOwns holds when line l names record rec by its file name or its stamp.
+func bwjOwns(l, rec string) bool {
+	return bwjNames(l, rec) || strings.Contains(l, "stamp `"+bwjStampRe.FindString(rec)+"`")
+}
+
+// earlierCovered reads the decision of record rec's own list item in the
+// block (every Decided/Decision line under the indent-0 item naming rec that
+// is not superseded): it is a covered attempt, Windows attempt 1 of 3 on G2,
+// not qualifying. The record's budget gate passed: it prints "harness-gate:
+// PASS budget (" and no budget FAIL, and its item quotes that PASS line.
 func (s *bwjState) earlierCovered(title, rec string) error {
 	b, err := s.block(title)
 	if err != nil {
 		return err
 	}
-	if !slices.ContainsFunc(bwjLines(b), func(l string) bool { return bwjNames(l, rec) }) {
-		return fmt.Errorf("the %q block does not name %s", title, rec)
-	}
-	for _, l := range bwjLines(b) {
-		if strings.Contains(l, "covered attempt") && strings.Contains(l, "Windows attempt 1 of 3 on G2") {
-			fmt.Printf("    | %s\n", bwjCut(strings.TrimSpace(l), 140))
-			return nil
+	bl := bwjLines(b)
+	var decided []string
+	roots := map[int]bool{}
+	for i, l := range bl {
+		r := bwjRoot(bl, i)
+		if !bwjOwns(bl[r], rec) {
+			continue
+		}
+		roots[r] = true
+		if (strings.Contains(l, "Decided") || strings.Contains(l, "Decision")) && !strings.Contains(l, "superseded") {
+			decided = append(decided, l)
 		}
 	}
-	return fmt.Errorf("the %q block enters no covered attempt, Windows attempt 1 of 3 on G2", title)
+	if len(decided) == 0 {
+		return fmt.Errorf("the %q block holds no standing decision under an item naming %s", title, rec)
+	}
+	for _, l := range decided {
+		if !strings.Contains(l, "covered attempt") || !strings.Contains(l, "Windows attempt 1 of 3 on G2") || !strings.Contains(l, "not qualifying") && !strings.Contains(l, "never a qualifying record") {
+			return fmt.Errorf("the decision of %s is not a covered attempt, Windows attempt 1 of 3 on G2, not qualifying: %q", rec, bwjCut(strings.TrimSpace(l), 160))
+		}
+		fmt.Printf("    | %s\n", bwjCut(strings.TrimSpace(l), 140))
+	}
+	quoted := false
+	for r := range roots {
+		quoted = quoted || strings.Contains(strings.Join(bwjItem(bl, r), "\n"), "`harness-gate: PASS budget (")
+	}
+	if !quoted {
+		return fmt.Errorf("the item of %s in the %q block does not quote its budget PASS line", rec, title)
+	}
+	ls, err := s.lines(s.head, bwjRuns+"/"+rec)
+	if err != nil {
+		return err
+	}
+	pass := slices.ContainsFunc(ls, func(l string) bool { return strings.HasPrefix(l, "harness-gate: PASS budget (") })
+	fail := slices.ContainsFunc(ls, func(l string) bool { return strings.HasPrefix(l, "harness-gate: FAIL budget") })
+	if !pass || fail {
+		return fmt.Errorf("%s: budget PASS %v, budget FAIL %v; want a passing budget gate", rec, pass, fail)
+	}
+	fmt.Printf("    | %s: budget gate passes in the record and its item\n", rec)
+	return nil
 }
 
+// earlierCase reads the case line of record rec: a line with "attempt number
+// n" and the case whose parent or indent-0 item names rec.
 func (s *bwjState) earlierCase(title, rec, n, kase string) error {
 	b, err := s.block(title)
 	if err != nil {
 		return err
 	}
-	if !slices.ContainsFunc(bwjLines(b), func(l string) bool { return bwjNames(l, rec) }) {
-		return fmt.Errorf("the %q block does not name %s", title, rec)
-	}
-	for _, l := range bwjLines(b) {
-		if strings.Contains(l, "attempt number "+n) && strings.Contains(l, kase) {
-			fmt.Printf("    | %s\n", bwjCut(strings.TrimSpace(l), 140))
-			return nil
+	bl := bwjLines(b)
+	found := 0
+	for i, l := range bl {
+		if !strings.Contains(l, "attempt number "+n) || !strings.Contains(l, kase) {
+			continue
 		}
+		p, r := bwjParent(bl, i), bwjRoot(bl, i)
+		if !bwjOwns(l, rec) && (p < 0 || !bwjOwns(bl[p], rec)) && !bwjOwns(bl[r], rec) {
+			return fmt.Errorf("the %q block gives attempt number %s and the case %q on a line whose item does not name %s: %q", title, n, kase, rec, bwjCut(strings.TrimSpace(l), 140))
+		}
+		found++
+		fmt.Printf("    | %s\n", bwjCut(strings.TrimSpace(l), 140))
 	}
-	return fmt.Errorf("the %q block has no line with attempt number %s and the case %q", title, n, kase)
+	if found == 0 {
+		return fmt.Errorf("the %q block has no line with attempt number %s and the case %q", title, n, kase)
+	}
+	return nil
 }
 
 func (s *bwjState) nothingAfter(stamp string) error {
@@ -930,11 +987,11 @@ func (s *bwjState) outerLogs() error {
 	if err != nil {
 		return err
 	}
-	refusals, err := s.block("Lock refusals (P-64)")
+	proof, err := s.block("Stage 5.8 lane proof (P-59)")
 	if err != nil {
 		return err
 	}
-	rl := bwjLines(refusals)
+	pl := bwjLines(strings.ReplaceAll(proof, "`", ""))
 	for _, p := range s.recordsOfE() {
 		m := bwjRecord.FindStringSubmatch(path.Base(p))
 		lp := path.Join(path.Dir(p), "lanerun-"+m[1]+"-"+m[2]+"-"+m[3]+".txt")
@@ -992,21 +1049,21 @@ func (s *bwjState) outerLogs() error {
 				return fmt.Errorf("%s: build %q does not pass P-90 (C4)'s two ancestry checks", lp, build)
 			}
 		}
-		// The block quotes <s> on the line naming this outer log or one of
-		// the two lines after it.
-		quoted := false
-		for i, l := range rl {
-			if !bwjNames(l, path.Base(lp)) {
-				continue
-			}
-			for _, q := range rl[i:min(len(rl), i+3)] {
-				quoted = quoted || strings.Contains(q, "lanerun: acquired after "+acqs[0]+" s")
+		// P-160 (1): the Stage 5.8 lane proof (P-59) block quotes <s> on a
+		// line that names this run by its log, its stamp or its start minute.
+		acqRe := regexp.MustCompile(`acquired (?:the lock )?after ` + regexp.QuoteMeta(acqs[0]) + ` s\b`)
+		names := []string{path.Base(lp), path.Base(p), "stamp " + m[3], st.Format("2006-01-02 15:04")}
+		quoted := ""
+		for _, l := range pl {
+			if acqRe.MatchString(l) && slices.ContainsFunc(names, func(n string) bool { return strings.Contains(l, n) }) {
+				quoted = l
+				break
 			}
 		}
-		if !quoted {
-			return fmt.Errorf("the Lock refusals (P-64) block does not quote %s's acquired after %s s", path.Base(lp), acqs[0])
+		if quoted == "" {
+			return fmt.Errorf("the Stage 5.8 lane proof (P-59) block quotes no acquired after %s s on a line naming %s (one of %q)", acqs[0], path.Base(lp), names)
 		}
-		fmt.Printf("    | %s: acquired after %s s, build %s\n", path.Base(lp), acqs[0], bwjCut(build, 12))
+		fmt.Printf("    | %s: acquired after %s s, build %s; P-59 quotes it: %s\n", path.Base(lp), acqs[0], bwjCut(build, 12), bwjCut(strings.TrimSpace(quoted), 100))
 	}
 	return nil
 }
@@ -1078,7 +1135,6 @@ func (s *bwjState) lockLogs(want, title string) error {
 		}
 	}
 	norm := func(x []string) string { return strings.ReplaceAll(strings.Join(x, "\n"), "`", "") }
-	turn := regexp.MustCompile(`^lanerun: turn of ([0-9a-f]{7}) (win|wsl) until \d{4}-\d\d-\d\dT(\d\d:\d\d:\d\d\.\d+Z)$`)
 	n := 0
 	for _, p := range added {
 		name := path.Base(p)
@@ -1157,26 +1213,125 @@ func (s *bwjState) lockLogs(want, title string) error {
 			}
 			continue
 		}
-		var m []string
-		for _, l := range ls {
-			if x := turn.FindStringSubmatch(l); x != nil {
-				m = x
-			}
-		}
-		if m == nil || !slices.ContainsFunc(ls, func(l string) bool {
-			return regexp.MustCompile(`^lanerun: queue state released \d+ \S+ lane lock free$`).MatchString(l)
-		}) {
-			return fmt.Errorf("%s holds no released state and turn line", p)
-		}
-		if !regexp.MustCompile(`turn refusal.{0,40}exit 12[45]\b`).MatchString(entry) || !strings.Contains(entry, m[1]+"-"+m[2]) || !strings.Contains(entry, m[3]) {
-			return fmt.Errorf("the entry of %s does not classify it a turn refusal (exit 124 or 125) of %s-%s until %s", name, m[1], m[2], m[3])
-		}
-		if !strings.Contains(entry, "found no") || strings.Contains(entry, "held (") || regexp.MustCompile(`\bpid \d+`).MatchString(entry) {
-			return fmt.Errorf("the entry of %s does not read a lookup that found no holder", name)
+		if err := bwjTurnLog(name, ls, entry, stamp); err != nil {
+			return err
 		}
 	}
 	fmt.Printf("    | %d lockbusy and lockturn logs, each sealed, classified, and listed with its lookup and build\n", n)
 	return nil
+}
+
+var (
+	bwjTurn      = regexp.MustCompile(`^lanerun: turn of ([0-9a-f]{7}) (win|wsl) until (\d{4}-\d\d-\d\dT(\d\d:\d\d:\d\d(?:\.\d+)?Z))$`)
+	bwjQueueHead = regexp.MustCompile(`^lanerun: queue \S.* head (\S+)$`)
+	bwjPid       = regexp.MustCompile(`\bpid \d+`)
+)
+
+const bwjBusyAfter = "lanerun: queue busy after 10s"
+
+// bwjTurnLog is P-90 (C5)'s listing of one lockturn log. An ordinary log,
+// lockturn-<lane>-<sha7>-<stamp>.txt, is a turn refusal, exit 124: one turn
+// line names the head and its window end, the queue head is that ticket, the
+// live tickets include the log's own, and the entry quotes the head, the
+// window end, the lookup and its (C2) case, (i) held with a holder pid or
+// (ii) undeclared with no holder, and (C2) (iii)'s judgement: normal
+// handover when stamped by the window end, a queue fault when stamped more
+// than 60 s after it. A -busy log is exit 125: "lanerun: queue busy after
+// 10s", no turn or acquired line, and an entry with no head, window or lookup.
+func bwjTurnLog(name string, ls []string, entry string, stamp time.Time) error {
+	parts := strings.SplitN(name, "-", 4)
+	own := parts[2] + "-" + parts[1]
+	var turn []string
+	for _, l := range ls {
+		if x := bwjTurn.FindStringSubmatch(l); x != nil {
+			if turn != nil {
+				return fmt.Errorf("%s holds two turn lines", name)
+			}
+			turn = x
+		}
+	}
+	if slices.ContainsFunc(ls, bwjAcquired.MatchString) {
+		return fmt.Errorf("%s acquired the lane lock, so it is no refusal", name)
+	}
+	if strings.HasSuffix(name, "-busy.txt") {
+		if !slices.Contains(ls, bwjBusyAfter) || turn != nil {
+			return fmt.Errorf("%s is no queue-busy log: it needs %q and no turn line", name, bwjBusyAfter)
+		}
+		if !strings.Contains(entry, "exit 125") || strings.Contains(entry, "exit 124") || !regexp.MustCompile(`queue (busy|fault) \(P-90 \(C1\) \(c\)\)`).MatchString(entry) {
+			return fmt.Errorf("the entry of %s does not list it as a queue-busy refusal, exit 125, marked under P-90 (C1) (c)", name)
+		}
+		if regexp.MustCompile(`window end|turn of|Lookup \(P-64|holder found|found no|\bhead [0-9a-f]{7}-(win|wsl)\b`).MatchString(entry) {
+			return fmt.Errorf("the entry of queue-busy %s names a head, window or lookup", name)
+		}
+		return nil
+	}
+	if turn == nil || slices.Contains(ls, bwjBusyAfter) {
+		return fmt.Errorf("%s is no turn refusal: it needs one turn line and no %q", name, bwjBusyAfter)
+	}
+	ticket, head := turn[1]+"-"+turn[2], ""
+	for _, l := range ls {
+		if x := bwjQueueHead.FindStringSubmatch(l); x != nil {
+			head = x[1]
+		}
+	}
+	if head != ticket {
+		return fmt.Errorf("%s names the turn of %s but its queue head is %q", name, ticket, head)
+	}
+	if !slices.ContainsFunc(ls, func(l string) bool {
+		return strings.HasPrefix(l, "lanerun: queue "+ticket+" ") && strings.Contains(l, "; "+own+" ")
+	}) {
+		return fmt.Errorf("%s's live tickets do not start at %s and hold %s", name, ticket, own)
+	}
+	if !strings.Contains(entry, "turn refusal") || !strings.Contains(entry, "exit 124") || strings.Contains(entry, "exit 125") ||
+		!strings.Contains(entry, ticket) || !strings.Contains(entry, turn[4]) {
+		return fmt.Errorf("the entry of %s does not list a turn refusal, exit 124, with head %s and window end %s", name, ticket, turn[4])
+	}
+	i, ii := strings.Contains(entry, "(C2) (i)"), strings.Contains(entry, "(C2) (ii)")
+	switch {
+	case i == ii:
+		return fmt.Errorf("the entry of %s names (C2) (i) %v and (C2) (ii) %v, want exactly one", name, i, ii)
+	case ii && (!strings.Contains(entry, "found no") || !strings.Contains(entry, "undeclared turn refusal") || strings.Contains(entry, "held (") || bwjPid.MatchString(entry)):
+		return fmt.Errorf("the entry of %s is (C2) (ii) without a lookup that found no holder", name)
+	case i && (!strings.Contains(entry, "held (") || !bwjPid.MatchString(entry) || strings.Contains(entry, "found no")):
+		return fmt.Errorf("the entry of %s is (C2) (i) without a held refusal and its holder pid", name)
+	}
+	end, err := time.Parse(time.RFC3339Nano, turn[3])
+	if err != nil {
+		return err
+	}
+	normal := strings.Contains(entry, "normal handover") && strings.Contains(entry, "(C2) (iii)")
+	fault := strings.Contains(entry, "queue fault (P-90 (C2) (iii))")
+	// The file stamp is the try's minute, so the try is in [stamp, stamp+60s).
+	switch {
+	case normal == fault:
+		return fmt.Errorf("the entry of %s judges it normal handover %v and a queue fault %v under (C2) (iii), want exactly one", name, normal, fault)
+	case !stamp.After(end) && !normal:
+		return fmt.Errorf("%s is stamped by its window end %s but its entry is no normal handover", name, turn[3])
+	case stamp.After(end.Add(time.Minute)) && !fault:
+		return fmt.Errorf("%s is stamped over 60 s after its window end %s but its entry is no queue fault", name, turn[3])
+	}
+	return nil
+}
+
+// bwjCounted reads a refusal by its launcher exit and its entry as P-90 (C2)
+// counts it: a held refusal (its lookup found a holder) counts toward P-64
+// (4)'s six and the span; an undeclared 124 and a 125 count toward the span
+// only; a holderless 121 counts toward neither.
+func bwjCounted(exit int, entry string) (held, span bool, err error) {
+	entry = strings.ReplaceAll(entry, "`", "")
+	found := strings.Contains(entry, "held (") || strings.Contains(entry, "holder found")
+	none := strings.Contains(entry, "no holder") || strings.Contains(entry, "found no")
+	switch {
+	case exit == 125:
+		return false, true, nil
+	case found == none:
+		return false, false, fmt.Errorf("an exit %d whose entry reads a holder found %v and none %v", exit, found, none)
+	case exit == 121:
+		return found, found, nil
+	case exit == 124:
+		return found, true, nil
+	}
+	return false, false, fmt.Errorf("exit %d is no refusal", exit)
 }
 
 // superseded785 is the 785902c3 attempt read on its own: the Lock refusals
@@ -1347,48 +1502,111 @@ func (l bwjLaunch) launcherLog() []string {
 	return nil
 }
 
+// heldRefusals is P-64 (4) as P-90 (C2) counts it on E: each lock log of E
+// and each refused session launch of E in the Lock refusals block is read by
+// its exit and its entry (bwjCounted); held refusals count toward the six,
+// held refusals, undeclared turn refusals and queue-busy refusals toward the
+// span, and a holderless 121 toward neither.
 func (s *bwjState) heldRefusals(max, span int) error {
 	b, err := s.block("Lock refusals (P-64)")
 	if err != nil {
 		return err
 	}
-	var at []time.Time
-	for _, p := range s.tree {
-		n := path.Base(p)
-		if strings.HasPrefix(n, "lockbusy-win-"+s.sha7()+"-") || strings.HasPrefix(n, "lockbusy-wsl-"+s.sha7()+"-") || strings.HasPrefix(n, "lockturn-win-"+s.sha7()+"-") || strings.HasPrefix(n, "lockturn-wsl-"+s.sha7()+"-") {
-			t, err := bwjParseStamp(bwjStampRe.FindString(n))
-			if err != nil {
-				return err
-			}
+	bl := bwjLines(b)
+	var held, at []time.Time
+	count := func(what string, t time.Time, exit int, entry string) error {
+		h, sp, err := bwjCounted(exit, entry)
+		if err != nil {
+			return fmt.Errorf("%s: %v", what, err)
+		}
+		if h {
+			held = append(held, t)
+		}
+		if sp {
 			at = append(at, t)
 		}
+		fmt.Printf("    | %s: exit %d, held %v, in span %v\n", what, exit, h, sp)
+		return nil
 	}
-	for _, l := range bwjLaunches(b, "refusals") {
-		if l.ok && strings.Contains(l.invocation, "--ticket "+s.sha7()+"-") && slices.Contains(l.after[:min(4, len(l.after))], "launcher exit: 121") {
-			t, err := time.Parse(time.RFC3339, l.stamp)
-			if err != nil {
-				return err
+	for _, p := range s.tree {
+		n := path.Base(p)
+		exit := 0
+		for _, lane := range []string{"win", "wsl"} {
+			switch {
+			case strings.HasPrefix(n, "lockbusy-"+lane+"-"+s.sha7()+"-"):
+				exit = 121
+			case strings.HasPrefix(n, "lockturn-"+lane+"-"+s.sha7()+"-") && strings.HasSuffix(n, "-busy.txt"):
+				exit = 125
+			case strings.HasPrefix(n, "lockturn-"+lane+"-"+s.sha7()+"-"):
+				exit = 124
 			}
-			at = append(at, t.Truncate(time.Minute))
+		}
+		if exit == 0 {
+			continue
+		}
+		t, err := bwjParseStamp(bwjStampRe.FindString(n))
+		if err != nil {
+			return err
+		}
+		i := slices.IndexFunc(bl, func(l string) bool { return bwjNames(l, n) })
+		if i < 0 {
+			return fmt.Errorf("the Lock refusals block does not list %s", n)
+		}
+		if err := count(n, t, exit, strings.Join(bwjItem(bl, i), "\n")); err != nil {
+			return err
 		}
 	}
-	if len(at) == 0 {
+	exitRe := regexp.MustCompile(`^launcher exit: (\d+)$`)
+	for _, l := range bwjLaunches(b, "refusals") {
+		if !strings.Contains(l.invocation, "--ticket "+s.sha7()+"-") {
+			continue
+		}
+		exit := 0
+		for _, a := range l.after[:min(4, len(l.after))] {
+			if m := exitRe.FindStringSubmatch(a); m != nil {
+				exit, _ = strconv.Atoi(m[1])
+			}
+		}
+		if exit < 121 || exit == 122 || exit == 123 || exit > 125 {
+			continue
+		}
+		t, err := bwjStartStamp(l.stamp)
+		if err != nil {
+			return fmt.Errorf("refused launch %q: %v", l.invocation, err)
+		}
+		if err := count("launch of "+l.stamp, t.Truncate(time.Minute), exit, strings.Join(l.after, "\n")); err != nil {
+			return err
+		}
+	}
+	if len(held) == 0 {
 		return fmt.Errorf("no held refusal of %s found", s.sha7())
 	}
 	sort.Slice(at, func(i, j int) bool { return at[i].Before(at[j]) })
 	mins := int(at[len(at)-1].Sub(at[0]).Minutes())
-	if len(at) > max || mins > span {
-		return fmt.Errorf("%d held refusals over %d minutes, want at most %d over at most %d", len(at), mins, max, span)
+	if len(held) > max || mins > span {
+		return fmt.Errorf("%d held refusals and a span of %d minutes, want at most %d and at most %d", len(held), mins, max, span)
 	}
-	line := fmt.Sprintf("%d of %d", len(at), max)
-	ok := slices.ContainsFunc(bwjLines(b), func(l string) bool {
+	line := fmt.Sprintf("%d of %d", len(held), max)
+	ok := slices.ContainsFunc(bl, func(l string) bool {
 		return strings.Contains(l, "Held refusals on G2") && strings.Contains(l, line) && strings.Contains(l, fmt.Sprintf("%d of %d minutes", mins, span))
 	})
 	if !ok {
 		return fmt.Errorf("the Lock refusals block has no Held refusals on G2 line with %q and %d of %d minutes", line, mins, span)
 	}
-	fmt.Printf("    | %d held refusals, span %d minutes\n", len(at), mins)
+	fmt.Printf("    | %d held refusals, span %d minutes over %d counted stamps\n", len(held), mins, len(at))
 	return nil
+}
+
+var bwjStartRe = regexp.MustCompile(`^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$`)
+
+// bwjStartStamp reads a "session started:" stamp, which P-173 (1) writes as
+// (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'): UTC, whole
+// seconds, no offset.
+func bwjStartStamp(v string) (time.Time, error) {
+	if !bwjStartRe.MatchString(v) {
+		return time.Time{}, fmt.Errorf("session start %q is not yyyy-MM-ddTHH:mm:ssZ", v)
+	}
+	return time.Parse("2006-01-02T15:04:05Z", v)
 }
 
 func (s *bwjState) mInterrupted(title, a, b string) error {
@@ -2045,19 +2263,20 @@ func (s *bwjState) launchesRead(early, refusals string) error {
 }
 
 // launchesPaired holds when every launch is a "session started:" line with
-// its invocation directly after it, its stamp is RFC 3339 and names the
-// minute of the launcher log the invocation writes, and stamps are unique.
+// its invocation directly after it, its stamp is UTC seconds-only
+// yyyy-MM-ddTHH:mm:ssZ and names the minute of the launcher log the
+// invocation writes, and stamps are unique.
 func (s *bwjState) launchesPaired() error {
 	seen := map[string]bool{}
 	for _, l := range s.launches {
 		if !l.ok || l.invocation == "" {
 			return fmt.Errorf("the launch %s in %q has no session started line directly before its invocation", l.stamp, l.where)
 		}
-		t, err := time.Parse(time.RFC3339, l.stamp)
+		t, err := bwjStartStamp(l.stamp)
 		if err != nil {
-			return fmt.Errorf("the launch stamp %q: %v", l.stamp, err)
+			return err
 		}
-		if w := "-" + t.UTC().Format(bwjStamp) + "-session.txt"; !strings.Contains(l.invocation, w) {
+		if w := "-" + t.Format(bwjStamp) + "-session.txt"; !strings.Contains(l.invocation, w) {
 			return fmt.Errorf("the launch %s writes no launcher log %q: %s", l.stamp, w, bwjCut(l.invocation, 200))
 		}
 		if seen[l.stamp] {
@@ -2097,19 +2316,150 @@ func bwjHasResult(l bwjLaunch) bool {
 	return slices.ContainsFunc(l.after, regexp.MustCompile(`^run 1: exit -?\d+$`).MatchString)
 }
 
-// bwjRefused is a launch refused under the lock: its one launcher exit is 121
-// and its sealed launcher log reads a held, busy lane lock not acquired.
-func bwjRefused(l bwjLaunch) bool {
-	n := 0
+// bwjExit is a launch's one "launcher exit: <n>", or -1.
+func bwjExit(l bwjLaunch) int {
+	n, v := 0, -1
 	for _, a := range l.after {
-		if strings.HasPrefix(a, "launcher exit: ") {
+		if x, ok := strings.CutPrefix(a, "launcher exit: "); ok {
 			n++
+			v, _ = strconv.Atoi(x)
 		}
 	}
+	if n != 1 {
+		return -1
+	}
+	return v
+}
+
+// bwjOutcome is P-121 (2)'s (i): the launcher log is sealed, its one outcome
+// line is "lanerun: exit <n>" with n the launcher exit, and no line begins
+// "harness-gate lanerun: log: ".
+func bwjOutcome(l bwjLaunch) bool {
 	log := l.launcherLog()
-	return n == 1 && slices.Contains(l.after, "launcher exit: 121") && slices.Contains(log, "lanerun: not acquired within 0s") &&
-		slices.ContainsFunc(log, bwjHeld.MatchString) && !slices.ContainsFunc(log, bwjAcquired.MatchString) &&
-		bwjSealed(strings.Join(log, "\n")+"\n") == nil
+	var exits []string
+	for _, x := range log {
+		if v, ok := strings.CutPrefix(x, "lanerun: exit "); ok {
+			exits = append(exits, v)
+		}
+	}
+	return bwjSealed(strings.Join(log, "\n")+"\n") == nil && len(exits) == 1 && exits[0] == strconv.Itoa(bwjExit(l)) &&
+		!slices.ContainsFunc(l.after, func(a string) bool { return strings.HasPrefix(a, "harness-gate lanerun: log: ") })
+}
+
+var bwjLogArg = regexp.MustCompile(`--log (\S+)`)
+
+// refusedBefore is P-173 (4) for every launch before the first session with
+// a result, in launch order. Each is either a refusal quoted only in the
+// refusals block (121, 124 or 125, sealed and not acquired, built between Q
+// and origin/main, its lookup read by P-90 (C2): a held 121 finds the holder
+// pid its log names, a holderless 121 is followed at once by its one -r1
+// retry linked "retry of <first log>", a 124 is no queue fault, a 125 is not
+// the second in a row, and none ends the tries) or a session with no result
+// quoted in the Earlier records block (or, for a holderless 121's retry, in
+// the refusals block): the first exit-122 interruption, the first setup stop
+// or the first build-line 120. Anything else is a plan gap and fails.
+func (s *bwjState) refusedBefore(refusals string) error {
+	_, at, err := s.firstSession()
+	if err != nil {
+		return err
+	}
+	rb, err := s.block(refusals)
+	if err != nil {
+		return err
+	}
+	var n122, nStop, n120 int
+	prev, retryOf := -1, ""
+	for _, l := range s.launches[:at] {
+		exit, log := bwjExit(l), l.launcherLog()
+		entry := strings.Join(l.after, "\n")
+		first := ""
+		if m := bwjLogArg.FindStringSubmatch(l.invocation); m != nil {
+			first = path.Base(strings.ReplaceAll(m[1], `\`, "/"))
+		}
+		isRetry := retryOf != "" && strings.Contains(l.invocation, "-r1")
+		if retryOf != "" && !isRetry {
+			return fmt.Errorf("the holderless 121 %s is not followed at once by its -r1 retry", retryOf)
+		}
+		retryOf = ""
+		switch exit {
+		case 121, 124, 125:
+			if l.where != refusals || bwjSealed(strings.Join(log, "\n")+"\n") != nil || slices.ContainsFunc(log, bwjAcquired.MatchString) {
+				return fmt.Errorf("the refused launch %s (exit %d) is not a sealed, unacquired launcher log quoted only in %q", l.stamp, exit, refusals)
+			}
+			if strings.Contains(entry, "no further try") {
+				return fmt.Errorf("the refused launch %s ends the tries, yet a session follows it", l.stamp)
+			}
+			held, _, err := bwjCounted(exit, entry)
+			if err != nil {
+				return fmt.Errorf("the refused launch %s: %v", l.stamp, err)
+			}
+			var pid, build string
+			for _, x := range log {
+				if m := bwjHeld.FindStringSubmatch(x); m != nil {
+					pid = m[1]
+				}
+				if v, ok := strings.CutPrefix(x, "lanerun: build "); ok {
+					build = v
+				}
+			}
+			if !bwjHash.MatchString(build) || len(build) != 40 || !bwjAncestor(bwjQ, build) || !bwjAncestor(build, s.main) {
+				return fmt.Errorf("the refused launch %s's launcher build %q is not between Q and origin/main", l.stamp, build)
+			}
+			if held && (pid == "" || !slices.ContainsFunc(l.after, func(a string) bool {
+				return strings.HasPrefix(a, "Lookup (P-64 (1)): holder found, lanerun pid "+pid+" ")
+			})) {
+				return fmt.Errorf("the refused launch %s's lookup does not find the holder pid %q its log names", l.stamp, pid)
+			}
+			switch exit {
+			case 121:
+				if !slices.Contains(log, "lanerun: not acquired within 0s") {
+					return fmt.Errorf("the refused launch %s (exit 121) holds no not-acquired line", l.stamp)
+				}
+				if !held {
+					if isRetry || first == "" || !strings.Contains(rb, "retry of "+first) && !strings.Contains(rb, "retry of `"+first) {
+						return fmt.Errorf("the holderless 121 %s has no single retry linked to %q", l.stamp, first)
+					}
+					retryOf = first
+				}
+			case 124:
+				if !slices.ContainsFunc(log, bwjTurn.MatchString) || strings.Contains(entry, "queue fault") {
+					return fmt.Errorf("the turn refusal %s names no turn or is a queue fault", l.stamp)
+				}
+			case 125:
+				if !slices.Contains(log, bwjBusyAfter) || prev == 125 {
+					return fmt.Errorf("the queue-busy refusal %s has no busy line or is the second in a row", l.stamp)
+				}
+			}
+			fmt.Printf("    | %s: refused, exit %d, held %v\n", l.stamp, exit, held)
+		default:
+			if l.where == refusals && !isRetry {
+				return fmt.Errorf("the launch %s (exit %d) is no refusal yet is quoted in %q", l.stamp, exit, refusals)
+			}
+			stopped := slices.ContainsFunc(l.after, func(a string) bool { return strings.HasPrefix(a, "setup stop:") })
+			hasRun := slices.ContainsFunc(l.after, func(a string) bool { return strings.HasPrefix(a, "run 1:") })
+			hasBuild := slices.ContainsFunc(log, func(x string) bool { return strings.HasPrefix(x, "lanerun: build ") })
+			switch {
+			case exit == 122 && (slices.Contains(log, "lanerun: killed at hold deadline 1h0m0s") || slices.Contains(log, "lanerun: killed on interrupt")):
+				n122++
+			case bwjOutcome(l) && !hasRun && stopped:
+				nStop++
+			case exit == 120 && !hasBuild:
+				n120++
+			default:
+				return fmt.Errorf("the launch %s before the first session (exit %d) is no refusal, interruption, setup stop or build-line 120 (a plan gap)", l.stamp, exit)
+			}
+			if n122 > 1 || nStop > 1 || n120 > 1 {
+				return fmt.Errorf("the launch %s is a second interruption, setup stop or build-line 120 (a plan gap)", l.stamp)
+			}
+			fmt.Printf("    | %s: no result, exit %d\n", l.stamp, exit)
+		}
+		prev = exit
+	}
+	if retryOf != "" {
+		return fmt.Errorf("the holderless 121 %s is not followed at once by its -r1 retry", retryOf)
+	}
+	fmt.Printf("    | %d launches before the session, each a permitted refusal or no-result session\n", at)
+	return nil
 }
 
 func (s *bwjState) launchesPlaced(early, inv string) error {
@@ -2132,38 +2482,6 @@ func (s *bwjState) firstSession() (bwjLaunch, int, error) {
 		return bwjLaunch{}, 0, errors.New("no compile session with a result is quoted")
 	}
 	return s.launches[i], i, nil
-}
-
-func (s *bwjState) refusedBefore(refusals string) error {
-	_, at, err := s.firstSession()
-	if err != nil {
-		return err
-	}
-	for _, l := range s.launches[:at] {
-		if l.where != refusals || !bwjRefused(l) || bwjHasResult(l) {
-			return fmt.Errorf("the launch %s before the first session is in %q, refused %v", l.stamp, l.where, bwjRefused(l))
-		}
-		log := l.launcherLog()
-		var pid, build string
-		for _, x := range log {
-			if m := bwjHeld.FindStringSubmatch(x); m != nil {
-				pid = m[1]
-			}
-			if v, ok := strings.CutPrefix(x, "lanerun: build "); ok {
-				build = v
-			}
-		}
-		if !slices.ContainsFunc(l.after, func(a string) bool {
-			return strings.HasPrefix(a, "Lookup (P-64 (1)): holder found, lanerun pid "+pid+" ")
-		}) {
-			return fmt.Errorf("the refused launch %s's lookup does not find the holder pid %s its log names", l.stamp, pid)
-		}
-		if !bwjHash.MatchString(build) || len(build) != 40 || !bwjAncestor(bwjQ, build) || !bwjAncestor(build, s.main) {
-			return fmt.Errorf("the refused launch %s's launcher build %q is not between Q and origin/main", l.stamp, build)
-		}
-	}
-	fmt.Printf("    | %d refused launches before the session, each with its holder and build\n", at)
-	return nil
 }
 
 // passes is P-173 (4)'s pass: a result; go1.27.5 windows/amd64 with the
@@ -3067,12 +3385,12 @@ func InitializeScenario_external_children_client_tools_connectors_and_authored_p
 	step("the lane records of E are listed per lane by stamp", s.treeListed)
 	step("E has exactly the Windows records %q and %q and no WSL record", s.exactlyRecords)
 	step(`each record of E is complete: E's full hash, "tree: clean", an "exit:" line and a sealed "sha256:" line`, s.recordsComplete)
-	step("the %q block enters %q as a covered attempt, Windows attempt 1 of 3 on G2", s.earlierCovered)
-	step("the %q block enters %q with attempt number 2 and the case %q", func(t, r, k string) error { return s.earlierCase(t, r, "2", k) })
+	step("the %q block enters %q in its own item as a covered attempt, Windows attempt 1 of 3 on G2, not qualifying, its budget gate passing", s.earlierCovered)
+	step("the %q block enters %q in its own item with attempt number 2 and the case %q", func(t, r, k string) error { return s.earlierCase(t, r, "2", k) })
 	step("no lane record or lanerun, lockbusy or lockturn log of E is stamped after %q", s.nothingAfter)
-	step(`each outer lanerun log of E holds the lane lock, one "acquired after" line, one queue line, one "lane lock free" state line, no wait, and a build hash that passes P-90 (C4)'s ancestry checks`, s.outerLogs)
-	step("every lockbusy log the PR adds holds %q, and every lockbusy and lockturn log it adds is sealed and entered in the %q block with its classification, lookup and build", s.lockLogs)
-	step("E's held refusals are at most 6 and span at most 1440 minutes", func() error { return s.heldRefusals(6, 1440) })
+	step(`each outer lanerun log of E holds the lane lock, one "acquired after" line, one queue line, one "lane lock free" state line, no wait, and a build hash that passes P-90 (C4)'s ancestry checks, its "acquired after" quoted on a line of the "Stage 5.8 lane proof (P-59)" block naming that run`, s.outerLogs)
+	step("every lockbusy log the PR adds holds %q, and every lockbusy and lockturn log it adds is sealed and entered in the %q block with its P-90 (C2) classification (a turn refusal, exit 124, or queue busy, exit 125), lookup and build", s.lockLogs)
+	step("E's held refusals, counted by P-90 (C2), are at most 6 and span at most 1440 minutes", func() error { return s.heldRefusals(6, 1440) })
 	step(`the %q block lists %q and %q as attempts 1 and 2 on M, each gate record without an "exit:" or "sha256:" line`, s.mInterrupted)
 	step("M's two interrupted lanerun logs hold no build line and have at the PR head the blob of the commit that added or moved them", s.mLogs)
 	step("the %q block lists the six %q run files, each present at the PR head", s.superseded)
@@ -3097,9 +3415,9 @@ func InitializeScenario_external_children_client_tools_connectors_and_authored_p
 	step("%q and %q are listed", s.twoListings)
 	step("neither listing names a path under %q", s.noSqlite)
 	step("the compile-session launches for windows/arm64 on ed7e2ae6 are read in launch order across the %q and %q blocks", s.launchesRead)
-	step(`every launch carries its "session started:" line directly before its "invocation:" line`, s.launchesPaired)
+	step(`every launch carries its "session started:" line, UTC yyyy-MM-ddTHH:mm:ssZ, directly before its "invocation:" line`, s.launchesPaired)
 	step("no launch is quoted in both blocks, and each session is quoted in %q with the invocation %q", s.launchesPlaced)
-	step("every launch before the first session with a result is a refused launch quoted only in %q", s.refusedBefore)
+	step("every launch before the first session with a result is a refusal P-173 (4) permits, quoted only in %q, or a session with no result it permits", s.refusedBefore)
 	step("the first session with a result passes under P-173 (4)", s.sessionPasses)
 	step("the %q block names %q and %q with their P-33 (2) evidence", s.p33)
 	step("the paragraph %q is followed by %q", s.paragraph)
@@ -3171,5 +3489,75 @@ func TestE2E_external_children_client_tools_connectors_and_authored_plugins_back
 	}
 	if suite.Run() != 0 {
 		t.Fatal("the Stage 5.11 lane proof scenarios failed")
+	}
+}
+
+// TestBwjClassifiersRejectWhatTheyMust runs the P-90 (C2) and P-173 (1)
+// readers on lines shaped like PR #761's, each case one way they must fail.
+func TestBwjClassifiersRejectWhatTheyMust(t *testing.T) {
+	stamp := time.Date(2026, 12, 17, 1, 5, 0, 0, time.UTC)
+	turnLog := []string{
+		"lanerun: build " + strings.Repeat("a", 40), bwjLock,
+		`lanerun: queue C:\ProgramData\dsh-lanes\queue head f1498b8-win`,
+		"lanerun: queue state released 3 2026-12-17T01:04:00Z lane lock free",
+		"lanerun: turn of f1498b8 win until 2026-12-17T01:09:45.288Z",
+		"lanerun: queue f1498b8-win 2026-12-17T00:59:45Z; 785902c-win 2026-12-17T01:05:50Z",
+	}
+	turnEntry := "turn refusal (exit 124), head f1498b8-win, window end 01:09:45.288Z, normal handover (P-90 (C2) (iii)); " +
+		"lookup found no holder: an undeclared turn refusal (C2) (ii)"
+	busyLog := []string{"lanerun: build " + strings.Repeat("a", 40), bwjLock, bwjBusyAfter}
+	busyEntry := "queue-busy refusal, exit 125, queue busy (P-90 (C1) (c))"
+	with := func(ls []string, i int, l string) []string { c := slices.Clone(ls); c[i] = l; return c }
+	turn := []struct {
+		name, file string
+		ls         []string
+		entry      string
+		at         time.Time
+		ok         bool
+	}{
+		{"ordinary 124 undeclared, stamped in its window", "lockturn-win-785902c-20261217T0105Z.txt", turnLog, turnEntry, stamp, true},
+		{"ordinary turn log entered as exit 125", "lockturn-win-785902c-20261217T0105Z.txt", turnLog, strings.Replace(turnEntry, "exit 124", "exit 125", 1), stamp, false},
+		{"queue head is not the turn's ticket", "lockturn-win-785902c-20261217T0105Z.txt", with(turnLog, 2, `lanerun: queue C:\q head bccc32c-win`), turnEntry, stamp, false},
+		{"own ticket missing from the live tickets", "lockturn-win-785902c-20261217T0105Z.txt", with(turnLog, 5, "lanerun: queue f1498b8-win 2026-12-17T00:59:45Z"), turnEntry, stamp, false},
+		{"undeclared refusal that quotes a holder pid", "lockturn-win-785902c-20261217T0105Z.txt", turnLog, turnEntry + "; pid 4242", stamp, false},
+		{"held (C2) (i) without a holder pid", "lockturn-win-785902c-20261217T0105Z.txt", turnLog, strings.NewReplacer("found no holder: an undeclared turn refusal (C2) (ii)", "held (C2) (i)").Replace(turnEntry), stamp, false},
+		{"stamped 2 min after the window yet normal handover", "lockturn-win-785902c-20261217T0112Z.txt", turnLog, turnEntry, stamp.Add(7 * time.Minute), false},
+		{"stamped 2 min after the window, a queue fault", "lockturn-win-785902c-20261217T0112Z.txt", turnLog, strings.Replace(turnEntry, "normal handover (P-90 (C2) (iii))", "queue fault (P-90 (C2) (iii))", 1), stamp.Add(7 * time.Minute), true},
+		{"queue-busy 125", "lockturn-win-785902c-20261217T0105Z-busy.txt", busyLog, busyEntry, stamp, true},
+		{"queue-busy log with a turn line", "lockturn-win-785902c-20261217T0105Z-busy.txt", append(slices.Clone(busyLog), turnLog[4]), busyEntry, stamp, false},
+		{"queue-busy entry naming a window end", "lockturn-win-785902c-20261217T0105Z-busy.txt", busyLog, busyEntry + ", window end 01:09:45.288Z", stamp, false},
+		{"queue-busy entry as exit 124", "lockturn-win-785902c-20261217T0105Z-busy.txt", busyLog, strings.Replace(busyEntry, "125", "124", 1), stamp, false},
+	}
+	for _, c := range turn {
+		if err := bwjTurnLog(c.file, c.ls, c.entry, c.at); (err == nil) != c.ok {
+			t.Errorf("bwjTurnLog %s: err %v, want ok %v", c.name, err, c.ok)
+		}
+	}
+	counted := []struct {
+		exit             int
+		entry            string
+		held, span, fail bool
+	}{
+		{124, "lookup found no holder, undeclared turn refusal", false, true, false},
+		{124, "held (C2) (i), holder found, pid 7", true, true, false},
+		{121, "no holder (P-64 (3)), retry of x", false, false, false},
+		{121, "held (lanerun pid 7)", true, true, false},
+		{125, "queue busy", false, true, false},
+		{121, "held (pid 7); found no holder", false, false, true},
+		{124, "lookup not read", false, false, true},
+	}
+	for _, c := range counted {
+		h, s, err := bwjCounted(c.exit, c.entry)
+		if (err != nil) != c.fail || err == nil && (h != c.held || s != c.span) {
+			t.Errorf("bwjCounted(%d, %q) = %v, %v, %v; want %v, %v, fail %v", c.exit, c.entry, h, s, err, c.held, c.span, c.fail)
+		}
+	}
+	for v, ok := range map[string]bool{
+		"2026-12-22T04:03:40Z": true, "2026-12-22T04:03:40.5Z": false, "2026-12-22T04:03:40+00:00": false,
+		"2026-12-22T05:03:40+01:00": false, "2026-12-22 04:03:40Z": false,
+	} {
+		if _, err := bwjStartStamp(v); (err == nil) != ok {
+			t.Errorf("bwjStartStamp(%q): err %v, want ok %v", v, err, ok)
+		}
 	}
 }
