@@ -482,7 +482,7 @@ func TestLanerunStandsThroughABusyLock(t *testing.T) {
 	if n := strings.Count(log, "lanerun: standing: ticket "); n != 1 {
 		t.Errorf("the log holds %d standing: ticket lines, want 1:\n%s", n, log)
 	}
-	if !strings.Contains(log, "\nlanerun: acquired after ") || !strings.Contains(log, "\nlanerun: exit 0\n") || strings.Contains(log, "lanerun: stood ") {
+	if !strings.Contains(log, "\nlanerun: acquired after ") || !strings.Contains(log, "\nlanerun: exit 0\n") || strings.Contains(log, "lanerun: stood ") || strings.Contains(log, "lanerun: last try at ") {
 		t.Errorf("the standing launch did not acquire and run:\n%s", log)
 	}
 	if !exists(marker) {
@@ -514,8 +514,8 @@ func TestLanerunStandEndsWithoutTheLock(t *testing.T) {
 		if took := time.Since(start); took < time.Second {
 			t.Errorf("the stand ended after %s, want 1s", took)
 		}
-		if !strings.Contains(log, "\nlanerun: stood 1s without the lock\nlanerun: not acquired within 1s\n") {
-			t.Errorf("the log does not end the stand with stood and not acquired within:\n%s", log)
+		if want := "\nlanerun: stood 1s without the lock\nlanerun: last try at " + stamp(f.readTicket(B).latest) + "\nlanerun: not acquired within 1s\n"; !strings.Contains(log, want) {
+			t.Errorf("the log does not end the stand with %q:\n%s", want, log)
 		}
 		if !f.hasTicket(B) || exists(marker) {
 			t.Errorf("ticket kept %v, command ran %v: want the ticket kept and nothing run", f.hasTicket(B), exists(marker))
@@ -538,8 +538,8 @@ func TestLanerunStandEndsWithoutTheLock(t *testing.T) {
 		code, log = f.stand(B, time.Second).wait(t)
 		wantTurn(t, "stand behind C's turn", code, log, C)
 		want := "\nlanerun: queue " + C + " " + stamp(f.readTicket(C).first) + "; " + B + " " + stamp(f.readTicket(B).first) + "\n"
-		if !strings.Contains(log, "\nlanerun: stood 1s without the lock\nlanerun: turn of ccccccc wsl until ") || !strings.Contains(log, want) || strings.Contains(log, "not acquired within") {
-			t.Errorf("the log does not end the stand with stood, the turn line and %q:\n%s", want, log)
+		if !strings.Contains(log, "\nlanerun: stood 1s without the lock\nlanerun: last try at "+stamp(f.readTicket(B).latest)+"\nlanerun: turn of ccccccc wsl until ") || !strings.Contains(log, want) || strings.Contains(log, "not acquired within") {
+			t.Errorf("the log does not end the stand with stood, the last try, the turn line and %q:\n%s", want, log)
 		}
 		checkLaneLogSeal(t, log)
 	})
@@ -562,7 +562,7 @@ func TestLanerunStandEndsWithoutTheLock(t *testing.T) {
 		if took := time.Since(start); took < 2*time.Second || took > 30*time.Second {
 			t.Errorf("the stand ended after %s, want at its 2s, not at its next try a minute on", took)
 		}
-		if !strings.Contains(log, "\nlanerun: stood 2s without the lock\nlanerun: not acquired within 2s\n") || strings.Contains(log, "lanerun: acquired after") || exists(marker) {
+		if !strings.Contains(log, "\nlanerun: stood 2s without the lock\nlanerun: last try at "+stamp(f.readTicket(B).latest)+"\nlanerun: not acquired within 2s\n") || strings.Contains(log, "lanerun: acquired after") || exists(marker) {
 			t.Errorf("the stand tried again at or after its deadline:\n%s", log)
 		}
 		if tk := f.readTicket(B); !tk.latest.Equal(tk.first) {

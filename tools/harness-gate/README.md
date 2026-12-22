@@ -1621,7 +1621,9 @@ polls or waits for the lock (P-62 (B2), P-90 (C5)).
    the back); and a try's two `queue` lines and, for a turn refusal,
    `lanerun: standing: turn of <sha7> <lane> until <window end>` only when they
    differ from the previous try's. When d passes with no acquire it logs
-   `lanerun: stood <d> without the lock`, then ends with exit 121 and
+   `lanerun: stood <d> without the lock`, then
+   `lanerun: last try at <stamp>` (the time the last try decided at under the
+   queue lock, in UTC), then ends with exit 121 and
    `lanerun: not acquired within <d>` when its last try found the lane lock
    busy, or with exit 124 and the `turn of` and `queue` lines above when another
    ticket had the turn. Without `--stand` nothing changes. A standing launcher

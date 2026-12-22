@@ -387,6 +387,7 @@ type laneTry struct {
 	queue []laneTicket // ... and the live tickets then, oldest first
 	lines []string     // the try's two queue lines, for the log
 	first time.Time    // refused: the first stamp of the ticket the try kept
+	now   time.Time    // the time the try decided at, under the queue lock
 }
 
 // tryLaneQueue is one try at the lane lock at lock under the queue lock in dir
@@ -414,6 +415,7 @@ func tryLaneQueue(dir, lock, ticket string) (laneTry, error) {
 		}
 		return laneTry{}, err
 	}
+	t.now = now
 	t.lines = []string{
 		fmt.Sprintf("lanerun: queue %s head %s", dir, q.head()),
 		fmt.Sprintf("lanerun: queue state %s lane lock %s", seen, map[bool]string{true: "busy", false: "free"}[f == nil]),

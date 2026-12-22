@@ -257,6 +257,7 @@ func lockedLane(ctx context.Context, l *laneLog, path, queueDir, ticket, next st
 				continue
 			}
 			l.printf("lanerun: stood %s without the lock", stand)
+			l.printf("lanerun: last try at %s", t.now.UTC().Format(laneQueueStamp))
 			within = stand
 		} else if left := wait - time.Since(start); t.busy && left > 0 {
 			time.Sleep(min(laneLockPoll, left))
