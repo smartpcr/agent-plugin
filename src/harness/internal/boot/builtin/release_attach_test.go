@@ -244,6 +244,12 @@ func TestReleaseResumeDoesNotRestoreAnAttachedPlugin(t *testing.T) {
 		model.ChatText("listed"),
 	)
 
+	// The layer gives sandbox.local's start-up probe and each confined start a
+	// minute (sandbox-ssh.md sec. 6.2, local.Config), as the operator may: the
+	// gate runs hundreds of test binaries at once, and on a loaded Windows host
+	// the stub's restricted-token stage can pass the 5 s launch default
+	// (sandbox/launch-failed "wait for the stage"), which fails the attach for a
+	// reason this test is not about. Every assertion is unchanged.
 	layout := temphome.New(t)
 	temphome.UserLayer(t, layout.Root(), fmt.Sprintf(`- insert:
     - id: keyed
@@ -265,6 +271,10 @@ func TestReleaseResumeDoesNotRestoreAnAttachedPlugin(t *testing.T) {
       model-request:
         enabled: true
         endpoint: %[1]s
+- id: sandbox.local
+  merge:
+    probeTimeout: 60000000000
+    launchTimeout: 60000000000
 `, jsonQuote(t, p.URL+"/v1"), builtin.OpenAIChatName, creatorDecl(t)))
 	ref, err := secret.Parse("secret://dshtest/attach-key")
 	if err != nil {

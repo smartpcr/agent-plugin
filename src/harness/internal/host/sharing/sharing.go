@@ -84,6 +84,13 @@ var perOrigin = map[Kind]bool{WebFetch: true}
 // PerOrigin reports whether k's permits are per origin (see PermitTo).
 func PerOrigin(k Kind) bool { return perOrigin[k] }
 
+// listedOrigins lists the endpoint kinds that also give PermitTo permits for the
+// origins their setting lists: a cloud route's credential origins (STS, the Entra
+// authority, a Google token endpoint) under model-request (P-60 (b), the
+// operator's answer to cloud-credential-destinations). PermitFor still names the
+// endpoint; each origin permit needs the kind on and its origin listed.
+var listedOrigins = map[Kind]bool{ModelRequest: true}
+
 // table is the complete list of kinds (host-telemetry.md, the sender table). A new
 // sender is a new row.
 var table = []Info{
@@ -124,8 +131,9 @@ func Describe(k Kind) (Info, bool) {
 type Setting struct {
 	Enabled  bool   `json:"enabled"`
 	Endpoint string `json:"endpoint,omitempty"`
-	// Origins are, for a per-origin kind, the origins (scheme://host[:port]) the
-	// operator opted in: PermitTo refuses any other. None is opted in by default.
+	// Origins are, for a per-origin kind or model-request's credential origins,
+	// the origins (scheme://host[:port]) the operator opted in: PermitTo refuses
+	// any other. None is opted in by default.
 	// A present setting must also be Enabled; enabled false turns the kind off
 	// whatever it lists.
 	Origins []string `json:"origins,omitempty"`
@@ -174,9 +182,12 @@ func (s Status) StoppedBySwitch() bool { return s.Reason == ReasonOff }
 // context ends, with a sharing/withdrawn cause, when consent is withdrawn, and
 // with sharing/released when its holder releases it.
 type Permit struct {
-	gate   *Gate
-	kind   Kind
-	dest   string
+	gate *Gate
+	kind Kind
+	dest string
+	// origin marks a PermitTo permit: its destination is a listed origin, not
+	// the kind's endpoint.
+	origin bool
 	ctx    context.Context
 	cancel context.CancelCauseFunc
 	owner  context.Context
@@ -276,15 +287,16 @@ func (g *Gate) PermitFor(owner context.Context, k Kind) (*Permit, error) {
 	return g.permit(owner, k, "")
 }
 
-// PermitTo is PermitFor for a per-origin kind (PerOrigin): the permit names origin
-// (scheme://host[:port]), the one destination the egress client lets it reach.
-// The origin must be one the kind's setting opts in (Setting.Origins; none by
-// default), else sharing/origin-not-allowed. The kind's setting turned off,
-// the origin dropped from the list, or the off-switch refuses the permit and
-// withdraws the live ones, ending their contexts and so every request in flight
-// under them.
+// PermitTo is PermitFor for a per-origin kind (PerOrigin), or for an origin
+// model-request lists (a cloud route's credential origin): the permit names
+// origin (scheme://host[:port]), the one destination the egress client lets it
+// reach. The origin must be one the kind's setting opts in (Setting.Origins;
+// none by default), else sharing/origin-not-allowed. The kind's setting turned
+// off, the origin dropped from the list, or the off-switch refuses the permit
+// and withdraws the live ones, ending their contexts and so every request in
+// flight under them.
 func (g *Gate) PermitTo(owner context.Context, k Kind, origin string) (*Permit, error) {
-	if !PerOrigin(k) {
+	if !PerOrigin(k) && !listedOrigins[k] {
 		if _, ok := Describe(k); !ok {
 			return nil, herr.Newf(ReasonUnregistered, "no permit for %s", k)
 		}
@@ -307,15 +319,16 @@ func (g *Gate) permit(owner context.Context, k Kind, dest string) (*Permit, erro
 		g.mu.Unlock()
 		return nil, herr.Newf(st.Reason, "no permit for %s", k)
 	}
-	if PerOrigin(k) && !g.originAllowed(k, dest) {
+	if dest != "" && !g.originAllowed(k, dest) {
 		g.mu.Unlock()
 		return nil, herr.Newf(ReasonOriginNotAllowed, "%s is not opted in to %s (sharing.kinds.%s.origins)", dest, k, k)
 	}
+	asked := dest
 	if dest == "" {
 		dest = st.Endpoint
 	}
 	ctx, cancel := context.WithCancelCause(context.Background())
-	p := &Permit{gate: g, kind: k, dest: dest, ctx: ctx, cancel: cancel, owner: owner}
+	p := &Permit{gate: g, kind: k, dest: dest, origin: asked != "", ctx: ctx, cancel: cancel, owner: owner}
 	g.permits[p] = struct{}{}
 	g.mu.Unlock()
 	if owner != nil {
@@ -424,8 +437,8 @@ func (g *Gate) configureLocked(cfg Config) {
 	g.cfg = cfg
 	for p := range g.permits {
 		st := g.decide(p.kind)
-		if st.State != StateOn || (!PerOrigin(p.kind) && st.Endpoint != p.dest) ||
-			(PerOrigin(p.kind) && !g.originAllowed(p.kind, p.dest)) {
+		if st.State != StateOn || (!p.origin && st.Endpoint != p.dest) ||
+			(p.origin && !g.originAllowed(p.kind, p.dest)) {
 			p.cancel(herr.Newf(ReasonWithdrawn, "permit for %s withdrawn: %s", p.kind, st.Reason))
 			delete(g.permits, p)
 			if p.stop != nil {
