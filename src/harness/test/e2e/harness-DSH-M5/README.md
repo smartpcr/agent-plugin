@@ -523,6 +523,20 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   removed when the suite ends. P-156 (1)'s carried check runs for C and for M as each scenario's last
   step and fails while the PR's C or M is not carried to the PR head (proof paths under (iii)).
   `TestAtd*` hold its fixtures.
+- `harness_pin_lane_proof_recovery_harness_pin_lane_proof_on_main` (prefix `plp`)
+  proves Stage 14.1 (P-174 (6)) from PR #828's body, read with `gh pr view`, against git: the PR is
+  found as the one first-parent `[impl] Harness Pin Lane Proof on Main (#<n>)` commit on
+  `origin/main`, its description holds the "Lanes end (P-174)" block, so each scenario is read as
+  P-174 (6) says, and the clauses P-174 (6) keeps are checked generically and print their counts.
+  The scenarios check that the PR is evidence commits plus lane files, that both lanes' records on
+  E are read as that block states, that the re-pin lanes ran under the lock in order and within
+  their bounds, and that E 1 ends unaccepted while the final E holds the budget repair. The suite
+  needs a full-history clone (it fails on a shallow one), a signed-in `gh` (`gh auth status` exits
+  0), network access to fetch `origin/main` and `refs/pull/828/head`, and a Go toolchain to build
+  harness-gate from h with `GOWORK=off go -C tools/harness-gate build` in a temporary
+  `git worktree`, which is removed when the step ends. `TestPLPChecks_*` hold its synthetic
+  negative cases (the cases PR #828's history does not hold). Run it with
+  `go -C src/harness test -tags e2e -count=1 -run '^TestE2E_harness_pin_lane_proof_recovery_harness_pin_lane_proof_on_main$' ./test/e2e/harness-DSH-M5/`.
 
 Each later stage adds its `<feature>.feature` and `<feature>_test.go` pair here. No other file declares a
 `TestMain`. The scenarios a suite exercises against real external programs are the indexed `DH-E-*`
