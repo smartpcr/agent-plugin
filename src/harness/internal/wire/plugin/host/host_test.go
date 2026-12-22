@@ -15,6 +15,8 @@ import (
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/dshbin"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/stubmcp"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/stubplugin"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin/host"
@@ -23,13 +25,31 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess"
 )
 
+// The stub programs are built once per test binary (testkit/dshbin), not once
+// per test: an uncached link per test made the package outrun go test's default
+// 10m timeout on a loaded Windows host. dshbin.Main removes the builds.
+func TestMain(m *testing.M) { dshbin.Main(m) }
+
+// stubPluginBin is the stub plugin's program, built once per test binary; every
+// test copies it into its own plugin source directory.
+func stubPluginBin(t testing.TB) string {
+	t.Helper()
+	return dshbin.Program(t, stubplugin.Package)
+}
+
+// stubMCPBin is the stub MCP server's program, built once per test binary.
+func stubMCPBin(t testing.TB) string {
+	t.Helper()
+	return dshbin.Program(t, stubmcp.Package)
+}
+
 var grants = []plugin.Capability{{Name: plugin.CapToolsOffer}}
 
 // approved lays out the stub as an installed plugin on a temp home: a source
 // directory with its manifest and binary, and the approved copy of it.
 func approved(t *testing.T, o stubplugin.Options) (*plugin.Manifest, plugin.Entry, string) {
 	t.Helper()
-	bin := stubplugin.Build(t)
+	bin := stubPluginBin(t)
 	src, home := t.TempDir(), t.TempDir()
 	name := "stub-plugin" + filepath.Ext(bin)
 	b, err := os.ReadFile(bin)
