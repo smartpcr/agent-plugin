@@ -732,6 +732,16 @@ func (p *rslProc) wait(within time.Duration) (int, error) {
 	}
 }
 
+// stop kills the launch if it is still running and waits for it to end.
+func (p *rslProc) stop() {
+	select {
+	case <-p.done:
+	default:
+		p.cmd.Process.Kill()
+		<-p.done
+	}
+}
+
 // rslHolder is a lanerun --wait 0s holding the lane lock until its release file is made.
 type rslHolder struct {
 	p       *rslProc
@@ -1028,6 +1038,7 @@ func (w *rslWorld) standsThroughBusyLock() error {
 		h.end()
 		return err
 	}
+	defer s.stop()
 	if err := s.logged("lanerun: standing: ticket bbbbbbb-win first ", time.Minute); err != nil {
 		h.end()
 		return err
