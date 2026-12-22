@@ -247,8 +247,13 @@ func lockedLane(ctx context.Context, l *laneLog, path, queueDir, ticket, next st
 		}
 		within := wait
 		if stand > 0 {
+			// The next try comes laneLockPoll later only while that is still
+			// inside the stand; a sleep that reaches d ends the stand on this
+			// try's refusal, so no try is made at or after d.
 			if left := stand - time.Since(start); left > 0 {
 				time.Sleep(min(laneLockPoll, left))
+			}
+			if time.Since(start) < stand {
 				continue
 			}
 			l.printf("lanerun: stood %s without the lock", stand)

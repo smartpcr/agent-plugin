@@ -1606,10 +1606,14 @@ polls or waits for the lock (P-62 (B2), P-90 (C5)).
    command under `--hold`, counted from the acquire, and releases as above. A
    queue lock busy for 10 s still ends it at once with exit 125 and
    `lanerun: queue busy after 10s`, unchanged, with no `stood` line. `--stand`
-   takes `0 < d <= 1440m` (a ticket's life, so a stand never outlasts its own
-   place) and goes with `--wait 0s` or no `--wait`; `--stand` without `--lock`,
+   takes `0 < d <= 1440m` (at most a ticket's life; this caps the stand but does
+   not keep its place: a ticket kept from an earlier try can still lapse during
+   a stand, and the next refused try then writes it anew at the back of the
+   queue, P-172 (1)) and goes with `--wait 0s` or no `--wait`; `--stand` without `--lock`,
    with a `--wait` above 0, at or below 0 or above 1440 minutes is a usage
-   error: exit 2 with the usage line, before any log is made. The log holds
+   error: exit 2 with the usage line, before any log is made. No try is made
+   once d has passed: a pause that reaches d ends the stand on the last try's
+   refusal. The log holds
    `lanerun: stand <d>` right after `lanerun: lock <file>`; at the first refused
    try `lanerun: standing: ticket <ticket> first <first stamp>` (the stamp
    `keepTicket` kept, so a ticket written by an earlier refused try keeps its

@@ -543,6 +543,34 @@ func TestLanerunStandEndsWithoutTheLock(t *testing.T) {
 		}
 		checkLaneLogSeal(t, log)
 	})
+	// A lock freed after the stand's last try but before d is not taken: a
+	// sleep that reaches d ends the stand, and no try is made at or after d.
+	t.Run("no try at the deadline", func(t *testing.T) {
+		t.Parallel()
+		f := newLaneQueueFixture(t, 0)
+		a := f.start(A, "release pause", nil)
+		a.reached(t)
+		marker := filepath.Join(f.dir, "marker")
+		start := time.Now()
+		b := f.standEvery(B, 2*time.Second, time.Minute, "marker", marker)
+		b.logged(t, "\nlanerun: standing: ticket "+B+" first ")
+		a.resume(t)
+		code, log := a.wait(t)
+		wantExit(t, "holder", code, 0, log)
+		code, log = b.wait(t)
+		wantExit(t, "stand whose deadline falls before its next try", code, laneExitNotAcquired, log)
+		if took := time.Since(start); took < 2*time.Second || took > 30*time.Second {
+			t.Errorf("the stand ended after %s, want at its 2s, not at its next try a minute on", took)
+		}
+		if !strings.Contains(log, "\nlanerun: stood 2s without the lock\nlanerun: not acquired within 2s\n") || strings.Contains(log, "lanerun: acquired after") || exists(marker) {
+			t.Errorf("the stand tried again at or after its deadline:\n%s", log)
+		}
+		if tk := f.readTicket(B); !tk.latest.Equal(tk.first) {
+			t.Errorf("the ticket's latest stamp %s is after its first %s: a second try was made", stamp(tk.latest), stamp(tk.first))
+		}
+		checkLaneLogSeal(t, log)
+		f.laneLockFree("the ended stand")
+	})
 }
 
 // TestLanerunStandQueueBusyExitsAtOnce (P-172 (1)): a standing launch whose try
@@ -598,9 +626,20 @@ func TestLanerunStandUsage(t *testing.T) {
 				}
 			}
 			log, marker := filepath.Join(dir, "log"), filepath.Join(dir, "marker")
-			var out, errb bytes.Buffer
 			args := append(append([]string{"lanerun", "--log", log, "--hold", "60s"}, c.args...), append([]string{"--"}, laneHelper("marker", marker)...)...)
-			if code := run(context.Background(), args, &out, &errb); code != 2 || !strings.HasPrefix(errb.String(), "usage: harness-gate lanerun ") {
+			h := laneHelper(args...)
+			cmd := exec.Command(h[0], h[1:]...)
+			cmd.Env = append(os.Environ(), laneHelperEnv+"=1", laneLockPollEnv+"=50ms")
+			var errb bytes.Buffer
+			cmd.Stderr = &errb
+			err := cmd.Run()
+			code := 0
+			if ee, ok := err.(*exec.ExitError); ok {
+				code = ee.ExitCode()
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			if code != 2 || !strings.HasPrefix(errb.String(), "usage: harness-gate lanerun ") {
 				t.Errorf("%q: exit %d, want 2 with the usage line; stderr:\n%s", c.args, code, errb.String())
 			}
 			for _, p := range []string{log, marker, filepath.Join(dir, "lanes.lock"), filepath.Join(dir, "queue")} {

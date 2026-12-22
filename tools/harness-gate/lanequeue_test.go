@@ -184,11 +184,17 @@ func (f *laneQueueFixture) try(ticket string, extra ...string) (int, string) {
 // again every 50 ms, running payload (exit 0 when none).
 func (f *laneQueueFixture) stand(ticket string, d time.Duration, payload ...string) *laneQueueProc {
 	f.t.Helper()
+	return f.standEvery(ticket, d, 50*time.Millisecond, payload...)
+}
+
+// standEvery is stand with laneLockPoll poll.
+func (f *laneQueueFixture) standEvery(ticket string, d, poll time.Duration, payload ...string) *laneQueueProc {
+	f.t.Helper()
 	if payload == nil {
 		payload = []string{"exit", "0"}
 	}
 	p := &laneQueueProc{log: f.name(ticket + ".log")}
-	env := []string{laneWindowEnv + "=" + f.window.String(), laneLockPollEnv + "=50ms"}
+	env := []string{laneWindowEnv + "=" + f.window.String(), laneLockPollEnv + "=" + poll.String()}
 	args := []string{"lanerun", "--log", p.log, "--lock", f.lock, "--queue", f.queue, "--ticket", ticket, "--stand", d.String(), "--hold", "60s", "--"}
 	return f.spawn(p, env, laneHelper(append(args, laneHelper(payload...)...)...))
 }
@@ -926,12 +932,22 @@ func TestLanerunStandsThroughAnotherTicketsTurn(t *testing.T) {
 	if exists(mb) {
 		t.Fatal("the standing launch ran in C's turn")
 	}
-	code, log = f.start(C, "", nil, "marker", mc).wait(t)
+	c := f.start(C, "release pause", nil, "marker", mc)
+	c.reached(t)                       // C claimed its turn and ran, and still holds the lane lock
+	time.Sleep(500 * time.Millisecond) // several tries refused while C holds
+	if !exists(mc) || exists(mb) {
+		t.Fatalf("at C's release C ran %v, B ran %v: want C only", exists(mc), exists(mb))
+	}
+	if got, err := os.ReadFile(b.log); err != nil || strings.Contains(string(got), "lanerun: acquired after") {
+		t.Fatalf("the standing launch acquired before C released (%v):\n%s", err, got)
+	}
+	c.resume(t)
+	code, log = c.wait(t)
 	wantExit(t, "C in its turn", code, 0, log)
 	code, log = b.wait(t)
 	wantExit(t, "standing launch", code, 0, log)
-	if !exists(mc) || !exists(mb) {
-		t.Fatalf("C ran %v, B ran %v: want both, C first", exists(mc), exists(mb))
+	if !exists(mb) {
+		t.Fatal("the standing launch did not run after C released")
 	}
 	turn := regexp.MustCompile(`(?m)^lanerun: standing: turn of ccccccc wsl until \d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$`)
 	if n := len(turn.FindAllString(log, -1)); n != 1 || strings.Count(log, "lanerun: standing: ticket ") != 1 {
