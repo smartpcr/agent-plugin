@@ -80,10 +80,11 @@ type Server struct {
 	plain  *httptest.Server
 	secure *httptest.Server
 
-	mu     sync.Mutex
-	counts map[Endpoint]int
-	imds   map[string]bool
-	entra  []string
+	mu        sync.Mutex
+	counts    map[Endpoint]int
+	imds      map[string]bool
+	entra     []string
+	authority []string
 }
 
 // New starts the fakes on loopback ports and closes them when t ends.
@@ -122,7 +123,12 @@ func New(t testing.TB, opts Options) *Server {
 	secure.HandleFunc("POST /{tenant}/oauth2/v2.0/token", s.entraToken)
 	s.plain = httptest.NewServer(plain)
 	t.Cleanup(s.plain.Close)
-	s.secure = httptest.NewTLSServer(secure)
+	s.secure = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.mu.Lock()
+		s.authority = append(s.authority, r.Method+" "+r.URL.Path)
+		s.mu.Unlock()
+		secure.ServeHTTP(w, r)
+	}))
 	t.Cleanup(s.secure.Close)
 	return s
 }
@@ -180,6 +186,14 @@ func (s *Server) Requests(e Endpoint) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.counts[e]
+}
+
+// AuthorityRequests are the requests the Entra authority received, tenant
+// discovery included, each as "METHOD /path", in order.
+func (s *Server) AuthorityRequests() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.authority)
 }
 
 // EntraTokens are the Entra access tokens issued so far, in order.
