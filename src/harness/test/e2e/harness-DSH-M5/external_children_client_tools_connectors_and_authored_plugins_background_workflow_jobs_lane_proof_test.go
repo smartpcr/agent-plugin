@@ -1003,55 +1003,20 @@ func (s *bwjState) outerLogs() error {
 			return fmt.Errorf("%s: %v", lp, err)
 		}
 		ls := bwjLines(raw)
-		lock, acq := slices.Index(ls, bwjLock), -1
-		var acqs []string
-		for i, l := range ls {
-			if a := bwjAcquired.FindStringSubmatch(l); a != nil {
-				acq, acqs = i, append(acqs, a[1])
-			}
-		}
-		if lock < 0 || len(acqs) != 1 || acq < lock {
-			return fmt.Errorf("%s: lock line at %d and %d acquired lines, want the lock then one acquired line", lp, lock+1, len(acqs))
-		}
 		st, err := bwjParseStamp(m[3])
 		if err != nil {
 			return err
 		}
-		build := ""
-		for _, l := range ls {
-			if v, ok := strings.CutPrefix(l, "lanerun: build "); ok {
-				build = v
-			}
+		acqAfter, build, err := bwjOuterLock(ls, !st.Before(q))
+		if err != nil {
+			return fmt.Errorf("%s: %v", lp, err)
 		}
-		if st.Before(q) {
-			if f, _ := strconv.ParseFloat(acqs[0], 64); f >= 1 {
-				return fmt.Errorf("%s (pre-rollout) waited %s s for the lock", lp, acqs[0])
-			}
-		} else {
-			heads, states := 0, 0
-			for _, l := range ls[lock+1 : acq] {
-				switch {
-				case strings.HasPrefix(l, "lanerun: queue state "):
-					states++
-					if !strings.HasSuffix(l, " lane lock free") {
-						return fmt.Errorf("%s: %q", lp, l)
-					}
-				case strings.HasPrefix(l, "lanerun: queue "):
-					heads++
-				case strings.Contains(l, "not acquired within") || strings.Contains(l, "queue busy after"):
-					return fmt.Errorf("%s: %q", lp, l)
-				}
-			}
-			if heads != 1 || states != 1 {
-				return fmt.Errorf("%s: %d queue lines and %d queue state lines between lock and acquired, want 1 and 1", lp, heads, states)
-			}
-			if !bwjHash.MatchString(build) || !bwjAncestor(bwjQ, build) || !bwjAncestor(build, s.main) {
-				return fmt.Errorf("%s: build %q does not pass P-90 (C4)'s two ancestry checks", lp, build)
-			}
+		if !st.Before(q) && (!bwjHash.MatchString(build) || !bwjAncestor(bwjQ, build) || !bwjAncestor(build, s.main)) {
+			return fmt.Errorf("%s: build %q does not pass P-90 (C4)'s two ancestry checks", lp, build)
 		}
 		// P-160 (1): the Stage 5.8 lane proof (P-59) block quotes <s> on a
 		// line that names this run by its log, its stamp or its start minute.
-		acqRe := regexp.MustCompile(`acquired (?:the lock )?after ` + regexp.QuoteMeta(acqs[0]) + ` s\b`)
+		acqRe := regexp.MustCompile(`acquired (?:the lock )?after ` + regexp.QuoteMeta(acqAfter) + ` s\b`)
 		names := []string{path.Base(lp), path.Base(p), "stamp " + m[3], st.Format("2006-01-02 15:04")}
 		quoted := ""
 		for _, l := range pl {
@@ -1061,11 +1026,65 @@ func (s *bwjState) outerLogs() error {
 			}
 		}
 		if quoted == "" {
-			return fmt.Errorf("the Stage 5.8 lane proof (P-59) block quotes no acquired after %s s on a line naming %s (one of %q)", acqs[0], path.Base(lp), names)
+			return fmt.Errorf("the Stage 5.8 lane proof (P-59) block quotes no acquired after %s s on a line naming %s (one of %q)", acqAfter, path.Base(lp), names)
 		}
-		fmt.Printf("    | %s: acquired after %s s, build %s; P-59 quotes it: %s\n", path.Base(lp), acqs[0], bwjCut(build, 12), bwjCut(strings.TrimSpace(quoted), 100))
+		fmt.Printf("    | %s: acquired after %s s, build %s; P-59 quotes it: %s\n", path.Base(lp), acqAfter, bwjCut(build, 12), bwjCut(strings.TrimSpace(quoted), 100))
 	}
 	return nil
+}
+
+// bwjOuterLock reads one outer lanerun log: the lock line, then exactly one
+// "acquired after <s> s" line whose <s> is a number under 1 (no wait, before
+// and after the queue rollout). A post-rollout log also holds, between the
+// two, exactly one well-formed queue head line and one queue state line
+// ending "lane lock free", and no refusal. The head may name a stale ticket:
+// the queue reports the last head it saw even when the lock is free. It
+// returns <s> as written and the build hash.
+func bwjOuterLock(ls []string, post bool) (string, string, error) {
+	lock, acq := slices.Index(ls, bwjLock), -1
+	var acqs []string
+	for i, l := range ls {
+		if a := bwjAcquired.FindStringSubmatch(l); a != nil {
+			acq, acqs = i, append(acqs, a[1])
+		}
+	}
+	if lock < 0 || len(acqs) != 1 || acq < lock {
+		return "", "", fmt.Errorf("lock line at %d and %d acquired lines, want the lock then one acquired line", lock+1, len(acqs))
+	}
+	f, err := strconv.ParseFloat(acqs[0], 64)
+	if err != nil || !(f >= 0 && f < 1) {
+		return "", "", fmt.Errorf("acquired after %s s, want a wait under 1 s", acqs[0])
+	}
+	build := ""
+	for _, l := range ls {
+		if v, ok := strings.CutPrefix(l, "lanerun: build "); ok {
+			build = v
+		}
+	}
+	if !post {
+		return acqs[0], build, nil
+	}
+	heads, states := 0, 0
+	for _, l := range ls[lock+1 : acq] {
+		switch {
+		case strings.HasPrefix(l, "lanerun: queue state "):
+			states++
+			if !strings.HasSuffix(l, " lane lock free") {
+				return "", "", fmt.Errorf("%q", l)
+			}
+		case strings.HasPrefix(l, "lanerun: queue "):
+			heads++
+			if !bwjQueueHead.MatchString(l) {
+				return "", "", fmt.Errorf("queue line %q names no head", l)
+			}
+		case strings.Contains(l, "not acquired within") || strings.Contains(l, "queue busy after"):
+			return "", "", fmt.Errorf("%q", l)
+		}
+	}
+	if heads != 1 || states != 1 {
+		return "", "", fmt.Errorf("%d queue lines and %d queue state lines between lock and acquired, want 1 and 1", heads, states)
+	}
+	return acqs[0], build, nil
 }
 
 func (s *bwjState) addedUnderRuns() ([]string, error) {
@@ -3531,6 +3550,32 @@ func TestBwjClassifiersRejectWhatTheyMust(t *testing.T) {
 	for _, c := range turn {
 		if err := bwjTurnLog(c.file, c.ls, c.entry, c.at); (err == nil) != c.ok {
 			t.Errorf("bwjTurnLog %s: err %v, want ok %v", c.name, err, c.ok)
+		}
+	}
+	outer := []string{
+		"lanerun: build " + strings.Repeat("a", 40), bwjLock,
+		`lanerun: queue C:\ProgramData\dsh-lanes\queue head 50a7f5f-win`,
+		"lanerun: queue state held 88 97068ad win 127808 lane lock free",
+		"lanerun: acquired after 0.0 s",
+		"lanerun: exit 1",
+	}
+	for _, c := range []struct {
+		name string
+		ls   []string
+		post bool
+		ok   bool
+	}{
+		{"post-rollout, stale head, no wait", outer, true, true},
+		{"post-rollout, waited 1800 s", with(outer, 4, "lanerun: acquired after 1800.0 s"), true, false},
+		{"post-rollout, waited exactly 1 s", with(outer, 4, "lanerun: acquired after 1.0 s"), true, false},
+		{"post-rollout, non-numeric wait", with(outer, 4, "lanerun: acquired after soon s"), true, false},
+		{"pre-rollout, NaN wait", with(outer, 4, "lanerun: acquired after NaN s"), false, false},
+		{"pre-rollout, waited 2460 s", with(outer, 4, "lanerun: acquired after 2460.1 s"), false, false},
+		{"post-rollout, queue line names no head", with(outer, 2, `lanerun: queue C:\ProgramData\dsh-lanes\queue`), true, false},
+		{"post-rollout, lock busy", with(outer, 3, "lanerun: queue state held 88 97068ad win 127808 lane lock busy"), true, false},
+	} {
+		if _, _, err := bwjOuterLock(c.ls, c.post); (err == nil) != c.ok {
+			t.Errorf("bwjOuterLock %s: err %v, want ok %v", c.name, err, c.ok)
 		}
 	}
 	counted := []struct {
