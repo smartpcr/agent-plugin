@@ -495,10 +495,40 @@ func TestLanerunStandsThroughABusyLock(t *testing.T) {
 	f.laneLockFree("the standing launch")
 }
 
+// wantLastTry checks that a stand of d that ended without the lock logs, in
+// this order, `lanerun: stood <d> without the lock`, `lanerun: last try at
+// <stamp>` and then exit, the line it exits on (P-172 (1)); that the log holds
+// one last try line; and that its stamp parses with laneQueueStamp and falls
+// between start, taken before the launch, and end, taken after the launcher
+// exited. It returns the stamp.
+func wantLastTry(t *testing.T, log string, d time.Duration, exit string, start, end time.Time) time.Time {
+	t.Helper()
+	re := regexp.MustCompile(`\nlanerun: stood ` + regexp.QuoteMeta(d.String()) + ` without the lock\nlanerun: last try at ([^\n]*)\n` + regexp.QuoteMeta(exit))
+	m := re.FindStringSubmatch(log)
+	if m == nil {
+		t.Errorf("the log does not end the stand with the stood line, the last try line and %q, in that order:\n%s", exit, log)
+		return time.Time{}
+	}
+	if n := strings.Count(log, "lanerun: last try at "); n != 1 {
+		t.Errorf("the log holds %d last try lines, want 1:\n%s", n, log)
+	}
+	at, err := time.Parse(laneQueueStamp, m[1])
+	if err != nil {
+		t.Errorf("the last try stamp %q does not parse with %q: %v", m[1], laneQueueStamp, err)
+		return time.Time{}
+	}
+	// The stamp is cut to the millisecond, so the start is too.
+	if lo := start.Truncate(time.Millisecond); at.Before(lo) || at.After(end) {
+		t.Errorf("the last try at %s is not between the launch at %s and the launcher's exit at %s", m[1], stamp(lo), stamp(end))
+	}
+	return at
+}
+
 // TestLanerunStandEndsWithoutTheLock (P-172 (1)): a stand whose every try is
-// refused ends at d as its last try was refused: exit 121 behind a busy lock,
-// keeping its ticket, or 124 with the turn and queue lines behind another
-// ticket's turn.
+// refused ends at d as its last try was refused, logging the stood line, then
+// the last try line with the time that try decided at, then exit 121 with the
+// not acquired line behind a busy lock, keeping its ticket, or 124 with the
+// turn and queue lines behind another ticket's turn.
 func TestLanerunStandEndsWithoutTheLock(t *testing.T) {
 	t.Parallel()
 	A, B, C := "aaaaaaa-win", "bbbbbbb-win", "ccccccc-wsl"
@@ -510,13 +540,12 @@ func TestLanerunStandEndsWithoutTheLock(t *testing.T) {
 		marker := filepath.Join(f.dir, "marker")
 		start := time.Now()
 		code, log := f.stand(B, time.Second, "marker", marker).wait(t)
+		end := time.Now()
 		wantExit(t, "stand behind a busy lock", code, laneExitNotAcquired, log)
-		if took := time.Since(start); took < time.Second {
+		if took := end.Sub(start); took < time.Second {
 			t.Errorf("the stand ended after %s, want 1s", took)
 		}
-		if want := "\nlanerun: stood 1s without the lock\nlanerun: last try at " + stamp(f.readTicket(B).latest) + "\nlanerun: not acquired within 1s\n"; !strings.Contains(log, want) {
-			t.Errorf("the log does not end the stand with %q:\n%s", want, log)
-		}
+		wantLastTry(t, log, time.Second, "lanerun: not acquired within 1s\n", start, end)
 		if !f.hasTicket(B) || exists(marker) {
 			t.Errorf("ticket kept %v, command ran %v: want the ticket kept and nothing run", f.hasTicket(B), exists(marker))
 		}
@@ -535,11 +564,14 @@ func TestLanerunStandEndsWithoutTheLock(t *testing.T) {
 		h.resume(t)
 		code, log = h.wait(t)
 		wantExit(t, "holder", code, 0, log)
+		start := time.Now()
 		code, log = f.stand(B, time.Second).wait(t)
+		end := time.Now()
 		wantTurn(t, "stand behind C's turn", code, log, C)
+		wantLastTry(t, log, time.Second, "lanerun: turn of ccccccc wsl until ", start, end)
 		want := "\nlanerun: queue " + C + " " + stamp(f.readTicket(C).first) + "; " + B + " " + stamp(f.readTicket(B).first) + "\n"
-		if !strings.Contains(log, "\nlanerun: stood 1s without the lock\nlanerun: last try at "+stamp(f.readTicket(B).latest)+"\nlanerun: turn of ccccccc wsl until ") || !strings.Contains(log, want) || strings.Contains(log, "not acquired within") {
-			t.Errorf("the log does not end the stand with stood, the last try, the turn line and %q:\n%s", want, log)
+		if !strings.Contains(log, want) || strings.Contains(log, "not acquired within") {
+			t.Errorf("the log does not end the stand with the turn line and %q:\n%s", want, log)
 		}
 		checkLaneLogSeal(t, log)
 	})
@@ -558,11 +590,13 @@ func TestLanerunStandEndsWithoutTheLock(t *testing.T) {
 		code, log := a.wait(t)
 		wantExit(t, "holder", code, 0, log)
 		code, log = b.wait(t)
+		end := time.Now()
 		wantExit(t, "stand whose deadline falls before its next try", code, laneExitNotAcquired, log)
-		if took := time.Since(start); took < 2*time.Second || took > 30*time.Second {
+		if took := end.Sub(start); took < 2*time.Second || took > 30*time.Second {
 			t.Errorf("the stand ended after %s, want at its 2s, not at its next try a minute on", took)
 		}
-		if !strings.Contains(log, "\nlanerun: stood 2s without the lock\nlanerun: last try at "+stamp(f.readTicket(B).latest)+"\nlanerun: not acquired within 2s\n") || strings.Contains(log, "lanerun: acquired after") || exists(marker) {
+		wantLastTry(t, log, 2*time.Second, "lanerun: not acquired within 2s\n", start, end)
+		if strings.Contains(log, "lanerun: acquired after") || exists(marker) {
 			t.Errorf("the stand tried again at or after its deadline:\n%s", log)
 		}
 		if tk := f.readTicket(B); !tk.latest.Equal(tk.first) {
@@ -575,7 +609,7 @@ func TestLanerunStandEndsWithoutTheLock(t *testing.T) {
 
 // TestLanerunStandQueueBusyExitsAtOnce (P-172 (1)): a standing launch whose try
 // finds the queue lock busy exits 125 after the one 10 s wait, prints no stood
-// line and leaves state and every ticket byte-identical.
+// or last try line and leaves state and every ticket byte-identical.
 func TestLanerunStandQueueBusyExitsAtOnce(t *testing.T) {
 	t.Parallel()
 	f := newLaneQueueFixture(t, 0)
@@ -594,8 +628,8 @@ func TestLanerunStandQueueBusyExitsAtOnce(t *testing.T) {
 	if took := time.Since(start); took < laneQueueLockWait || took > 2*laneQueueLockWait {
 		t.Errorf("the stand ended after %s, want one %s wait", took, laneQueueLockWait)
 	}
-	if !strings.Contains(log, "\nlanerun: stand 1m0s\nlanerun: queue busy after 10s\n") || strings.Contains(log, "lanerun: stood ") || strings.Contains(log, "lanerun: standing: ") {
-		t.Errorf("the log is not the stand line then the busy line, with no stood or standing line:\n%s", log)
+	if !strings.Contains(log, "\nlanerun: stand 1m0s\nlanerun: queue busy after 10s\n") || strings.Contains(log, "lanerun: stood ") || strings.Contains(log, "lanerun: last try at ") || strings.Contains(log, "lanerun: standing: ") {
+		t.Errorf("the log is not the stand line then the busy line, with no stood, last try or standing line:\n%s", log)
 	}
 	if after := f.snapshot(); fmt.Sprint(after) != fmt.Sprint(before) {
 		t.Errorf("a stand at a busy queue changed the queue:\nbefore %q\nafter  %q", before, after)
