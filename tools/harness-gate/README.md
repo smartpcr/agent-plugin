@@ -1626,7 +1626,12 @@ polls or waits for the lock (P-62 (B2), P-90 (C5)).
    queue lock, in UTC), then ends with exit 121 and
    `lanerun: not acquired within <d>` when its last try found the lane lock
    busy, or with exit 124 and the `turn of` and `queue` lines above when another
-   ticket had the turn. Without `--stand` nothing changes. A standing launcher
+   ticket had the turn. An interrupt (Ctrl+C) during a stand's pause ends the
+   stand at once, with no further try, as its last try was refused: it logs
+   `lanerun: stand interrupted after <elapsed> without the lock`, then the
+   `last try at` line, then exits 121 (`lanerun: not acquired within
+   <elapsed>`) or 124 as above, keeping its ticket. Without `--stand` nothing
+   changes. A standing launcher
    waits for the lane lock, which Forge's brief forbids (P-44 (3), P-62 (B),
    (B2)): it is used only where the plan authorizes it, Stage 3.16 alone, on the
    operator's answer A to `stage-3-16-standing-launch-exception` (P-172 (0)); no

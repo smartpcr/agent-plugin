@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -605,6 +606,82 @@ func TestLanerunStandEndsWithoutTheLock(t *testing.T) {
 		checkLaneLogSeal(t, log)
 		f.laneLockFree("the ended stand")
 	})
+}
+
+// TestLanerunStandEndsOnAnInterrupt (P-172 (1)): an interrupt (ctx ended, as
+// main's signal.NotifyContext ends it on Ctrl+C) during a stand's pause ends the
+// stand at once as its last try was refused, without waiting for the next try:
+// exit 121 with the interrupted, last try and not acquired lines, the ticket
+// kept, nothing acquired and the command never run. The launch runs in this
+// process, whose laneLockPoll stays 30 s, so a stand that ignored the interrupt
+// would not end before the test's bound.
+func TestLanerunStandEndsOnAnInterrupt(t *testing.T) {
+	t.Parallel()
+	f := newLaneQueueFixture(t, 0)
+	A, B := "aaaaaaa-win", "bbbbbbb-win"
+	a := f.start(A, "release pause", nil)
+	a.reached(t)
+	p := &laneQueueProc{log: f.name(B + ".log")}
+	marker := filepath.Join(f.dir, "marker")
+	l, err := createLaneLog(p.log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan int, 1)
+	start := time.Now()
+	go func() {
+		done <- lockedLane(ctx, l, f.lock, f.queue, B, "", 0, time.Hour, time.Minute, laneHelper("marker", marker), io.Discard, io.Discard)
+	}()
+	for end := time.Now().Add(2 * time.Minute); ; time.Sleep(20 * time.Millisecond) {
+		if b, err := os.ReadFile(p.log); err == nil && strings.Contains(string(b), "\nlanerun: standing: ticket "+B+" first ") {
+			break
+		}
+		if time.Now().After(end) {
+			t.Fatal("the stand never logged its standing: ticket line")
+		}
+	}
+	interrupted := time.Now()
+	cancel()
+	var code int
+	select {
+	case code = <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatalf("the stand did not end within 10s of the interrupt (laneLockPoll %s)", laneLockPoll)
+	}
+	end := time.Now()
+	if err := l.close(); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(p.log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	log := string(b)
+	wantExit(t, "interrupted stand", code, laneExitNotAcquired, log)
+	if took := end.Sub(interrupted); took > 5*time.Second {
+		t.Errorf("the stand ended %s after the interrupt, want at once", took)
+	}
+	re := regexp.MustCompile(`\nlanerun: stand interrupted after [^\n]* without the lock\nlanerun: last try at ([^\n]*)\nlanerun: not acquired within [^\n]*\nsha256: `)
+	m := re.FindStringSubmatch(log)
+	if m == nil {
+		t.Fatalf("the log does not end the stand with the interrupted, last try and not acquired lines, in that order:\n%s", log)
+	}
+	if at, err := time.Parse(laneQueueStamp, m[1]); err != nil || at.Before(start.Truncate(time.Millisecond)) || at.After(interrupted) {
+		t.Errorf("the last try at %s is not a stamp between the launch and the interrupt (%v)", m[1], err)
+	}
+	if strings.Contains(log, "lanerun: acquired after") || strings.Contains(log, "lanerun: stood ") || strings.Contains(log, "lanerun: command ") || exists(marker) {
+		t.Errorf("the interrupted stand acquired, ran or stood on:\n%s", log)
+	}
+	if !f.hasTicket(B) {
+		t.Error("the interrupted stand removed its ticket, want it kept as a refusal keeps it")
+	}
+	checkLaneLogSeal(t, log)
+	a.resume(t)
+	code, log = a.wait(t)
+	wantExit(t, "holder", code, 0, log)
+	f.laneLockFree("the interrupted stand")
 }
 
 // TestLanerunStandQueueBusyExitsAtOnce (P-172 (1)): a standing launch whose try

@@ -211,9 +211,10 @@ func logFailedExit(code int) int {
 // again every laneLockPoll until wait has passed, and one refused because
 // another ticket has the turn ends at once with exit 124 (P-90 (C2)), whatever
 // wait is. Under stand (--stand, P-172 (1)), a try refused for either reason is
-// tried again every laneLockPoll until stand has passed since the first try,
-// and the log holds only what changed from one try to the next (laneStanding);
-// a stand that ends without the lock exits as its last try was refused. next,
+// tried again every laneLockPoll until stand has passed since the first try
+// or ctx ends (an interrupt), and the log holds only what changed from one try
+// to the next (laneStanding); a stand that ends without the lock exits as its
+// last try was refused. next,
 // when set, is the ticket the release keeps the turn for (--turn-follows, P-90
 // (C8)).
 func lockedLane(ctx context.Context, l *laneLog, path, queueDir, ticket, next string, wait, stand, hold time.Duration, command []string, stdout, stderr io.Writer) int {
@@ -248,17 +249,31 @@ func lockedLane(ctx context.Context, l *laneLog, path, queueDir, ticket, next st
 		within := wait
 		if stand > 0 {
 			// The next try comes laneLockPoll later only while that is still
-			// inside the stand; a sleep that reaches d ends the stand on this
-			// try's refusal, so no try is made at or after d.
+			// inside the stand; a pause that reaches d ends the stand on this
+			// try's refusal, so no try is made at or after d. An interrupt
+			// (ctx) ends the pause and the stand at once on this try's
+			// refusal, so a stand that cannot be used is never kept or turned
+			// into a turn that holdLane would kill at its start.
+			interrupted := false
 			if left := stand - time.Since(start); left > 0 {
-				time.Sleep(min(laneLockPoll, left))
+				pause := time.NewTimer(min(laneLockPoll, left))
+				select {
+				case <-ctx.Done():
+					interrupted = true
+				case <-pause.C:
+				}
+				pause.Stop()
 			}
-			if time.Since(start) < stand {
+			if interrupted {
+				within = time.Since(start).Round(time.Millisecond)
+				l.printf("lanerun: stand interrupted after %s without the lock", within)
+			} else if time.Since(start) < stand {
 				continue
+			} else {
+				l.printf("lanerun: stood %s without the lock", stand)
+				within = stand
 			}
-			l.printf("lanerun: stood %s without the lock", stand)
 			l.printf("lanerun: last try at %s", t.now.UTC().Format(laneQueueStamp))
-			within = stand
 		} else if left := wait - time.Since(start); t.busy && left > 0 {
 			time.Sleep(min(laneLockPoll, left))
 			continue
