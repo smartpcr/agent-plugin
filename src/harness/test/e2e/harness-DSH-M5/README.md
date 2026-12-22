@@ -623,8 +623,8 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
 
   The records are made once per host by the recorder, outside Forge's run: with `M5LD_RECORD=1` a
   scenario's When step first runs each of this host's commands that has no record yet in its own fresh
-  `git worktree add --detach` of the head under the temp dir (checked: `rev-parse HEAD` is the head,
-  `status --porcelain` is empty), with `GOWORK=off GOFLAGS=-p=16 GOMAXPROCS=16 DSH_GATE_SELF=`
+  `git worktree add --detach` of the head under the temp dir (checked: `rev-parse HEAD` and
+  `status --porcelain` both exit 0, the first printing the head and the second nothing; `go version` exits 0), with `GOWORK=off GOFLAGS=-p=16 GOMAXPROCS=16 DSH_GATE_SELF=`
   (and `CGO_ENABLED=1` for `-race`), and writes its record; a record is never remade, so a failing run
   stays failing. It takes no lane lock and quotes P-64 (1)'s lookup of
   `C:\ProgramData\dsh-lanes\lanes.lock` as a disclosure. Run it detached, pinned to 16 cores
