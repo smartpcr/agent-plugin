@@ -341,6 +341,9 @@ func (m *Manager) Attach(ctx context.Context, r plugin.AttachRequest) (plugin.De
 		a.reason = DetachStartFailed
 	}
 	m.mu.Unlock()
+	if m.startSettled != nil {
+		m.startSettled()
+	}
 	if err := a.close(); err != nil {
 		return plugin.Descriptor{}, errors.Join(failed, err)
 	}
@@ -545,6 +548,9 @@ func (m *Manager) startAttached(scope *cordis.Context, key attachKey, a *attachm
 			})
 			if err := p.Close(ctx); err != nil {
 				return plugin.Errorf(plugin.ReasonUnavailable, fmt.Sprintf("plugin %s: its stop is not confirmed, so it stays attached: %v", key.id, err))
+			}
+			if m.beforeStopReason != nil {
+				m.beforeStopReason()
 			}
 			m.mu.Lock()
 			reason := a.reason

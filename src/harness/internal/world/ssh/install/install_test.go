@@ -1,11 +1,13 @@
 package install_test
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -181,14 +183,56 @@ func TestTruncatedUploadKeepsTheInstalledHelper(t *testing.T) {
 }
 
 // A cancelled upload whose cleanup ssh also stalls still returns, within the
-// cleanup bound, with the original cause and the cleanup's failure.
+// cleanup bound, with the original cause and the cleanup's failure. The upload
+// is cancelled once the remote reports its cat stalled, so a loaded host still
+// connecting cannot end the install before the upload it cancels.
 func TestCancelledUploadWithAStalledCleanupReturns(t *testing.T) {
-	o, _, _ := setup(t, fakessh.Options{Stall: []string{"cat", "rm"}})
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	t.Cleanup(wg.Wait)
+	t.Cleanup(func() { _ = l.Close() })
+	stalled := make(chan string, 1)
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			word, _ := bufio.NewReader(c).ReadString('\n')
+			_ = c.Close()
+			select {
+			case stalled <- strings.TrimSpace(word):
+			default:
+			}
+		}
+	}()
+	o, _, _ := setup(t, fakessh.Options{Stall: []string{"cat", "rm"}, StallNotify: l.Addr().String()})
 	o.CleanupTimeout = 2 * time.Second
-	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
+	done := make(chan error, 1)
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		_, err := install.Install(ctx, o)
+		done <- err
+	}()
+	select {
+	case word := <-stalled:
+		if word != "cat" {
+			t.Fatalf("the remote stalled on %q first, want the upload's cat", word)
+		}
+	case err := <-done:
+		t.Fatalf("Install = %v before its upload stalled", err)
+	}
+	cancel()
 	began := time.Now()
-	_, err := install.Install(ctx, o)
+	err = <-done
 	if err == nil {
 		t.Fatal("a stalled upload installed")
 	}

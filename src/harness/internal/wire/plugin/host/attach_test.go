@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -658,11 +657,49 @@ func TestHostUnloadDuringAStartEndsTheAttachment(t *testing.T) {
 
 // The unload's stop of a plugin still starting reports its closed status to the
 // waiting attach; that report must not turn the unload's detached{host-unloaded}
-// into detached{start-failed}. The race is a scheduling one, so the start is
-// interrupted many times in one test.
+// into detached{start-failed}. The stop is held, its tree gone, until the attach
+// has settled its reason, the order in which the overwrite was seen.
 func TestHostUnloadInterruptingAStartKeepsItsReason(t *testing.T) {
-	for i := range 15 {
-		t.Run(fmt.Sprint(i), TestHostUnloadDuringAStartEndsTheAttachment)
+	r := rigWith(t, rigOpts{ask: &owner{outcome: human.OutcomeAllowedOnce}, child: true})
+	src := source(t, stubplugin.Options{Name: "stub", Version: "1.0.0", TextFile: "greeting.txt"}, nil, nil)
+	entered, release, decided := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	var letGo, decide sync.Once
+	settled := func() { decide.Do(func() { close(decided) }) }
+	host.SetBeforeStart(r.m, func() { close(entered); <-release })
+	host.SetStartSettled(r.m, settled)
+	host.SetBeforeStopReason(r.m, func() { <-decided })
+	var wg sync.WaitGroup
+	t.Cleanup(func() {
+		letGo.Do(func() { close(release) })
+		settled()
+		wg.Wait()
+	})
+	attached, unloaded := make(chan error, 1), make(chan struct{})
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		_, err := r.m.Attach(context.Background(), plugin.AttachRequest{Agent: r.ag.ref, Dir: src.Dir})
+		// An attach that saw running settles no reason; the stop goes on.
+		settled()
+		attached <- err
+	}()
+	<-entered
+	go func() {
+		defer wg.Done()
+		r.host.Dispose()
+		close(unloaded)
+	}()
+	eventually(t, "the unload to begin", func() bool { return host.Unbound(r.m) })
+	letGo.Do(func() { close(release) })
+	<-unloaded
+	if err := <-attached; err == nil {
+		t.Log("the plugin reached running before the unload stopped it; the start-failed path was not taken")
+	}
+	if got := r.lastDetached(t); got != (host.Detached{ID: "stub", Reason: host.DetachHostUnloaded}) {
+		t.Fatalf("last event %+v, want detached{host-unloaded}", got)
+	}
+	if got := r.m.Attachments(r.ag.ref); len(got) != 0 {
+		t.Fatalf("attachments after the unload: %+v", got)
 	}
 }
 

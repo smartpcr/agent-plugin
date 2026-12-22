@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin"
@@ -75,29 +76,29 @@ func connect(t *testing.T) (*jsonrpc.Conn, *host) {
 	return c, h
 }
 
-// lines waits until file holds n JSON lines and returns them decoded.
+// lines returns file's JSON lines, decoded, once every goroutine of the test's
+// bubble is blocked: the stub has noted all it will until the test acts again.
+// It fails unless there are n of them.
 func lines(t *testing.T, file string, n int) []map[string]any {
 	t.Helper()
-	deadline := time.Now().Add(30 * time.Second)
-	for {
-		b, _ := os.ReadFile(file)
-		raw := strings.Split(strings.TrimSpace(string(b)), "\n")
-		if len(b) > 0 && len(raw) >= n {
-			out := make([]map[string]any, len(raw))
-			for i, l := range raw {
-				if err := json.Unmarshal([]byte(l), &out[i]); err != nil {
-					t.Fatalf("line %d of %s: %v: %s", i+1, file, err, l)
-				}
-			}
-			return out
+	synctest.Wait()
+	b, _ := os.ReadFile(file)
+	var out []map[string]any
+	for i, l := range strings.Split(strings.TrimSpace(string(b)), "\n") {
+		if l == "" {
+			continue
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("%s never held %d lines:\n%s", file, n, b)
+		var m map[string]any
+		if err := json.Unmarshal([]byte(l), &m); err != nil {
+			t.Fatalf("line %d of %s: %v: %s", i+1, file, err, l)
 		}
-		time.Sleep(10 * time.Millisecond)
+		out = append(out, m)
 	}
+	if len(out) != n {
+		t.Fatalf("%s holds %d lines, want %d:\n%s", file, len(out), n, b)
+	}
+	return out
 }
-
 func TestOutcomeOf(t *testing.T) {
 	refused := &jsonrpc.Error{Reason: plugin.ReasonCapabilityDenied, Details: json.RawMessage(`{"capability":"session.events.read"}`)}
 	if got, want := outcomeOf(refused), `plugin/capability-denied {"capability":"session.events.read"}`; got != want {
@@ -109,53 +110,62 @@ func TestOutcomeOf(t *testing.T) {
 }
 
 func TestSlowHoldsTheReaderUntilTheFileExists(t *testing.T) {
-	dir := t.TempDir()
-	until, file := filepath.Join(dir, "release"), filepath.Join(dir, "events.jsonl")
-	var mu sync.Mutex
-	var passed []string
-	p := kit.Plugin{Notified: func(_ *jsonrpc.Conn, method string, _ json.RawMessage) {
+	synctest.Test(t, func(t *testing.T) {
+		dir := t.TempDir()
+		until, file := filepath.Join(dir, "release"), filepath.Join(dir, "events.jsonl")
+		var mu sync.Mutex
+		var passed []string
+		p := kit.Plugin{Notified: func(_ *jsonrpc.Conn, method string, _ json.RawMessage) {
+			mu.Lock()
+			passed = append(passed, method)
+			mu.Unlock()
+		}}
+		slow(&p, until, file)
+
+		release := sync.OnceValue(func() error { return os.WriteFile(until, nil, 0o600) })
+		returned := make(chan struct{})
+		// However the test ends, the held notification is let go and joined.
+		t.Cleanup(func() {
+			_ = release()
+			<-returned
+		})
+		go func() {
+			defer close(returned)
+			p.Notified(nil, plugin.MethodEventsNotify, json.RawMessage(`{}`))
+		}()
+		if got := lines(t, file, 1); got[0]["stalled"] != plugin.MethodEventsNotify {
+			t.Fatalf("events file %v, want one {\"stalled\":%q}", got, plugin.MethodEventsNotify)
+		}
+		// The holder polls for the file in virtual time: a second passes, and
+		// it is still held.
+		<-time.After(time.Second)
+		synctest.Wait()
+		select {
+		case <-returned:
+			t.Fatal("the first notification returned before the release file existed")
+		default:
+		}
+		if err := release(); err != nil {
+			t.Fatal(err)
+		}
+		<-returned
+
+		// Later notifications pass straight through, and are noted no more.
+		p.Notified(nil, plugin.MethodToolsChanged, json.RawMessage(`{}`))
 		mu.Lock()
-		passed = append(passed, method)
+		got := append([]string(nil), passed...)
 		mu.Unlock()
-	}}
-	slow(&p, until, file)
-
-	returned := make(chan struct{})
-	go func() {
-		defer close(returned)
-		p.Notified(nil, plugin.MethodEventsNotify, json.RawMessage(`{}`))
-	}()
-	if got := lines(t, file, 1); len(got) != 1 || got[0]["stalled"] != plugin.MethodEventsNotify {
-		t.Fatalf("events file %v, want one {\"stalled\":%q}", got, plugin.MethodEventsNotify)
-	}
-	select {
-	case <-returned:
-		t.Fatal("the first notification returned before the release file existed")
-	default:
-	}
-	if err := os.WriteFile(until, nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case <-returned:
-	case <-time.After(30 * time.Second):
-		t.Fatal("the first notification never returned after the release file was written")
-	}
-
-	// Later notifications pass straight through, and are noted no more.
-	p.Notified(nil, plugin.MethodToolsChanged, json.RawMessage(`{}`))
-	mu.Lock()
-	got := append([]string(nil), passed...)
-	mu.Unlock()
-	if want := []string{plugin.MethodEventsNotify, plugin.MethodToolsChanged}; strings.Join(got, ",") != strings.Join(want, ",") {
-		t.Errorf("passed on %v, want %v", got, want)
-	}
-	if n := len(lines(t, file, 1)); n != 1 {
-		t.Errorf("events file has %d lines, want the one stalled note", n)
-	}
+		if want := []string{plugin.MethodEventsNotify, plugin.MethodToolsChanged}; strings.Join(got, ",") != strings.Join(want, ",") {
+			t.Errorf("passed on %v, want %v", got, want)
+		}
+		lines(t, file, 1)
+	})
+}
+func TestEventsSubscribesAndRecords(t *testing.T) {
+	synctest.Test(t, testEventsSubscribesAndRecords)
 }
 
-func TestEventsSubscribesAndRecords(t *testing.T) {
+func testEventsSubscribesAndRecords(t *testing.T) {
 	c, h := connect(t)
 	file := filepath.Join(t.TempDir(), "events.jsonl")
 	p := kit.Plugin{}
@@ -199,6 +209,10 @@ func TestEventsSubscribesAndRecords(t *testing.T) {
 }
 
 func TestEventsSendsAForgedOwner(t *testing.T) {
+	synctest.Test(t, testEventsSendsAForgedOwner)
+}
+
+func testEventsSendsAForgedOwner(t *testing.T) {
 	c, h := connect(t)
 	file := filepath.Join(t.TempDir(), "events.jsonl")
 	p := kit.Plugin{}

@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
@@ -332,6 +333,12 @@ func shell(root string, words []string) int {
 		}
 		w = slices.DeleteFunc(slices.Clone(w), func(x string) bool { return x == "2>/dev/null" })
 		if len(w) > 0 && slices.Contains(strings.Split(os.Getenv("FAKE_SSH_STALL"), ","), w[0]) {
+			if addr := os.Getenv("FAKE_SSH_STALL_NOTIFY"); addr != "" {
+				if c, err := net.Dial("tcp", addr); err == nil {
+					_, _ = io.WriteString(c, w[0]+"\n")
+					_ = c.Close()
+				}
+			}
 			time.Sleep(time.Hour)
 		}
 		var err error
