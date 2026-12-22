@@ -1599,6 +1599,46 @@ polls or waits for the lock (P-62 (B2), P-90 (C5)).
    `lanerun: queue <ticket> <first stamp>; ...`. A queue lock still busy after
    10 s ends it with exit 125 and `lanerun: queue busy after 10s`, having read
    and written nothing. The command never starts in any of these.
+   **Standing launch** (`--stand <d>`, P-172 (1)). With `--stand`, a try
+   refused because the lane lock is busy or because another ticket has the turn
+   keeps its ticket (its first stamp kept) and is tried again 30 seconds later,
+   until d has passed since the first try; the first try that acquires runs the
+   command under `--hold`, counted from the acquire, and releases as above. A
+   queue lock busy for 10 s still ends it at once with exit 125 and
+   `lanerun: queue busy after 10s`, unchanged, with no `stood` line. `--stand`
+   takes `0 < d <= 1440m` (at most a ticket's life; this caps the stand but does
+   not keep its place: a ticket kept from an earlier try can still lapse during
+   a stand, and the next refused try then writes it anew at the back of the
+   queue, P-172 (1)) and goes with `--wait 0s` or no `--wait`; `--stand` without `--lock`,
+   with a `--wait` above 0, at or below 0 or above 1440 minutes is a usage
+   error: exit 2 with the usage line, before any log is made. No try is made
+   once d has passed: a pause that reaches d ends the stand on the last try's
+   refusal. The log holds
+   `lanerun: stand <d>` right after `lanerun: lock <file>`; at the first refused
+   try `lanerun: standing: ticket <ticket> first <first stamp>` (the stamp
+   `keepTicket` kept, so a ticket written by an earlier refused try keeps its
+   stamp), again only when that stamp changes (a lapsed ticket written anew at
+   the back); and a try's two `queue` lines and, for a turn refusal,
+   `lanerun: standing: turn of <sha7> <lane> until <window end>` only when they
+   differ from the previous try's. When d passes with no acquire it logs
+   `lanerun: stood <d> without the lock`, then
+   `lanerun: last try at <stamp>` (the moment the last try judged the queue
+   under the queue lock, in UTC `laneQueueStamp` form,
+   `2006-01-02T15:04:05.000Z`), then ends with exit 121 and
+   `lanerun: not acquired within <d>` when its last try found the lane lock
+   busy, or with exit 124 and the `turn of` and `queue` lines above when another
+   ticket had the turn. An interrupt (Ctrl+C) during a stand's pause ends the
+   stand at once, with no further try, as its last try was refused: it logs
+   `lanerun: stand interrupted after <elapsed> without the lock`, then the
+   `last try at` line, then exits 121 (`lanerun: not acquired within
+   <elapsed>`) or 124 as above, keeping its ticket. No `last try at` line is
+   written when a try acquires or when the stand ends with exit 125 (P-172 (1)).
+   Without `--stand` nothing
+   changes. A standing launcher
+   waits for the lane lock, which Forge's brief forbids (P-44 (3), P-62 (B),
+   (B2)): it is used only where the plan authorizes it, Stage 3.16 alone, on the
+   operator's answer A to `stage-3-16-standing-launch-exception` (P-172 (0)); no
+   other stage's command passes `--stand`.
 3. **Hold.** The command runs with every process it starts in one tree: a job
    object marked kill-on-close on Windows (`tree_windows.go`), so the tree dies
    if `lanerun` itself dies; a process group on Unix. Its standard input is a
@@ -1621,7 +1661,7 @@ at most 10 s and held for one read-modify-write only, never across a lane.
 - `state` is one line: `gen <n>`, `held <n> <sha7> <lane> <pid>`,
   `released <n> <stamp>` or `released <n> <stamp> next <ticket>`. Every change
   raises `n` by one and is written to a temporary file in the folder and renamed
-  over the old one. While it holds the queue lock, a try logs
+  over the old one. While it holds the queue lock, a try reads what it logs as
   `lanerun: queue <dir> head <ticket or none>` and
   `lanerun: queue state <state it read> lane lock free|busy`.
 - A try refused for any reason writes, or keeps, `<sha7>-<lane>.ticket`
@@ -1654,7 +1694,12 @@ at most 10 s and held for one read-modify-write only, never across a lane.
   diagnosis (below); unyielded, it lapses at its window end.
 
 The log (created new; an existing file is refused) holds `lanerun: build`,
-`lanerun: lock`, the queue lines, `lanerun: acquired after <s> s`,
+`lanerun: lock`, under `--stand` the `stand` and `standing:` lines, the queue
+lines, under `--stand` when the stand ends without the lock the `stood` (or
+`stand interrupted`) line, then `lanerun: last try at <stamp>` (the moment the
+last try judged the queue, UTC `laneQueueStamp` form), then the exit 121 or 124
+lines (no `last try at` line is written on an acquire or an exit 125),
+`lanerun: acquired after <s> s`,
 `lanerun: command`, `lanerun: hold`, the outcome line, any
 `lanerun: release unrecorded` line, and last `sha256: <hex>` of the bytes
 before it, as an evidence file ends. A log that cannot be created, or a line, the seal or the close that
