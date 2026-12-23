@@ -34,6 +34,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/product"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/shell"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/theme"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/x/voiceinput"
 )
 
 type owner struct{}
@@ -148,6 +149,10 @@ func pages(t *testing.T) []string {
 	apply("island", func(ctx *cordis.Context) error {
 		s, err := shell.Key.Get(ctx)
 		if err != nil {
+			return err
+		}
+		// The dictation island, which x.voice-input registers.
+		if err := s.AddIsland(ctx, voiceinput.Island()); err != nil {
 			return err
 		}
 		// The island borrows a tree file as its module, so the frame document it

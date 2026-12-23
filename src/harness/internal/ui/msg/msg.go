@@ -1006,6 +1006,10 @@ const (
 	SettingsFieldFetchProviderHelp  Key = "settings.field.web.service.config.fetchProvider.help"
 	SettingsFieldModelAuthored      Key = "settings.field.plugin.host.config.modelAuthored"
 	SettingsFieldModelAuthoredHelp  Key = "settings.field.plugin.host.config.modelAuthored.help"
+	SettingsFieldSpeechProvider     Key = "settings.field.x.speech.config.defaultProvider"
+	SettingsFieldSpeechProviderHelp Key = "settings.field.x.speech.config.defaultProvider.help"
+	SettingsFieldSpeechLanguage     Key = "settings.field.x.speech.config.language"
+	SettingsFieldSpeechLanguageHelp Key = "settings.field.x.speech.config.language.help"
 )
 
 // The kit gallery (Stage 3.13, C75): its title and introduction, and the sample
@@ -1298,6 +1302,7 @@ var keys = []Key{
 	SettingsConnectionsWebProv, SettingsConnectionsWebAutoC, SettingsConnectionsWebSave, SettingsConnectionsWebSaved, SettingsConnectionsWebFailed,
 	SettingsFieldSearchProvider, SettingsFieldSearchProviderHelp, SettingsFieldFetchProvider, SettingsFieldFetchProviderHelp,
 	SettingsFieldModelAuthored, SettingsFieldModelAuthoredHelp,
+	SettingsFieldSpeechProvider, SettingsFieldSpeechProviderHelp, SettingsFieldSpeechLanguage, SettingsFieldSpeechLanguageHelp,
 	SettingsPermissions, SettingsPermissionsOff, SettingsPermissionsDefault, SettingsPermissionsDefaultHelp,
 	SettingsPermissionsDefaultRO, SettingsPermissionsSave, SettingsPermissionsSessions, SettingsPermissionsNoSessions,
 	SettingsPermissionsCurrent, SettingsPermissionsGrants, SettingsPermissionsSwitch, SettingsPermissionsSwitched,

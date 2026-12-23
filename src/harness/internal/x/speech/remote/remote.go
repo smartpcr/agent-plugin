@@ -85,6 +85,23 @@ func loopback(host string) bool {
 	return strings.EqualFold(host, "localhost") || err == nil && a.IsLoopback()
 }
 
+// clearText is the guard of a client for endpoint. Over http it lets only a
+// loopback address be dialled, and never through a proxy: what the name localhost
+// resolves to is the resolver's answer, so WithDefaults's check of the name alone
+// does not keep the recording and the token on this machine. An https endpoint
+// has no guard.
+func clearText(endpoint string) egress.Guard {
+	if u, err := url.Parse(endpoint); err == nil && u.Scheme == "https" {
+		return nil
+	}
+	return func(addr netip.AddrPort) error {
+		if addr.Addr().Unmap().IsLoopback() {
+			return nil
+		}
+		return herr.New(egress.ReasonNotPermitted, "http is sent to a loopback address only")
+	}
+}
+
 // withoutURL is err without the request URL net/http quotes in it: its query
 // may hold what the operator keeps private, and the error reaches the log.
 func withoutURL(err error) error {
@@ -191,7 +208,7 @@ func (p *Provider) Transcribe(ctx context.Context, wav []byte, language string) 
 			return speech.Transcript{}, unread(err)
 		}
 	}
-	client, err := p.o.Egress.Client(string(sharing.SpeechAudio), permit, egress.Options{Label: "x.speech.remote", Owner: ctx})
+	client, err := p.o.Egress.Client(string(sharing.SpeechAudio), permit, egress.Options{Label: "x.speech.remote", Owner: ctx, Guard: clearText(c.URL)})
 	if err != nil {
 		return speech.Transcript{}, herr.Wrap(speech.ReasonSharingOff, err, "speech audio may not be sent; nothing was sent")
 	}

@@ -498,6 +498,95 @@ func TestDictationDiscardedWhilePending(t *testing.T) {
 	}
 }
 
+// One recording is handled at a time. While a transcript is awaited, while its
+// text is being stored and while it is offered, Record is off and starts
+// nothing, so a later recording cannot drop the text of the one before it. A
+// discard turns Record on at once, and the answer to the discarded recording,
+// come late, changes nothing of the recording made since.
+//
+//dsh:test DH-T-XCUA-10
+func TestDictationRecordsOnlyOnceTheLastTextIsPlaced(t *testing.T) {
+	ctx, who := context.Background(), access.OwnerPrincipal()
+	store := composer.NewMemory()
+	r := newRig(t, store, false)
+	r.eval(`(() => {
+		const md = navigator.mediaDevices, open = md.getUserMedia.bind(md);
+		window.opened = 0;
+		md.getUserMedia = (c) => { window.opened++; return open(c); };
+		return '';
+	})()`)
+	r.watchVoice()
+	recordOff := func(during string, opened int) {
+		t.Helper()
+		// A click, and a start that no disabled button stops.
+		r.eval(`(() => { const v = document.querySelector('dsh-voice'); window.off = null; v.record.click(); v.start().then(() => { window.off = v.record.disabled && !v.stream; }); return ''; })()`)
+		r.wait("Record off "+during, `window.off === true`)
+		if got := r.eval(`String(window.opened)`); got != fmt.Sprint(opened) {
+			t.Fatalf("%s the microphone was opened: %s times in all, want %d", during, got, opened)
+		}
+	}
+	const recordOn = `(() => { const v = document.querySelector('dsh-voice[data-ready="yes"]'); return !!v && !v.record.disabled && !v.record.hidden; })()`
+	const transcribing = `document.querySelector('dsh-voice').dataset.state === 'transcribing'`
+
+	// Awaited, then stored: the save is held after the answer came.
+	answer, save := make(chan struct{}), make(chan struct{})
+	r.heard.hold.Store(&answer)
+	r.holdSaves.Store(&save)
+	r.record(func() {})
+	r.wait("transcribing", transcribing)
+	recordOff("while the transcript is awaited", 1)
+	release(&r.heard.hold)
+	r.wait("the text being stored", `!document.querySelector('dsh-voice').dataset.state && document.querySelector('#composer-text').readOnly`)
+	recordOff("while the text is stored", 1)
+	release(r.holdSaves)
+	r.wait("the first text in the draft", draftText+` === 'hello world'`)
+	r.wait("Record on again", recordOn)
+
+	// Offered: the draft moved while recording. The offer outlives the attempt.
+	r.watchVoice()
+	r.record(func() {
+		cur, err := store.Get(ctx, who, "s1")
+		if err == nil {
+			_, err = store.Save(ctx, who, "s1", "moved ", cur.Rev, cur.RequestID)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	})
+	const offered = `!!document.querySelector('dsh-voice .voice-offer:not([hidden]) .voice-insert')`
+	r.wait("offered", offered)
+	recordOff("while a text is offered", 2)
+	r.wait("still offered", offered)
+	if err := r.b.Click(`dsh-voice .voice-offer .voice-insert`); err != nil {
+		t.Fatal(err)
+	}
+	r.wait("the second text in the draft", draftText+` === 'moved hello world'`)
+	r.wait("Record on after Insert", recordOn)
+
+	// Discarded while awaited: the next recording starts at once, and the old
+	// answer, come while it runs, neither ends it nor adds its text.
+	r.watchVoice()
+	answer = make(chan struct{})
+	r.heard.hold.Store(&answer)
+	r.record(func() {})
+	r.wait("transcribing", transcribing)
+	if err := r.b.PressChord("Escape"); err != nil {
+		t.Fatal(err)
+	}
+	r.wait("Record on after a discard", recordOn)
+	r.record(func() {
+		release(&r.heard.hold)
+		r.wait("the discarded transcription to finish", `window.voiceDone.post === 1`)
+		if got := r.eval(`document.querySelector('dsh-voice').dataset.state || ''`); got != "recording" {
+			t.Fatalf("the discarded recording's answer left the later one %q, want recording", got)
+		}
+	})
+	r.wait("the later text in the draft", draftText+` === 'moved hello worldhello world'`)
+	if n := r.sends.Load(); n != 0 {
+		t.Fatalf("dictation sent the draft %d times", n)
+	}
+}
+
 // With no composer island to take dsh:insert-text, the dictation island
 // appends through composer.draft at the captured revision and redraws through
 // composer.view: a draft at revision 3 is at revision 4 with the text. A draft

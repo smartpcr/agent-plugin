@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strings"
 	"testing"
 	"time"
@@ -201,6 +202,60 @@ func TestRemoteRefusesClearText(t *testing.T) {
 		if err != nil && (strings.Contains(err.Error(), ref) || strings.Contains(err.Error(), u)) {
 			t.Errorf("url %q: the error repeats the configuration: %v", u, err)
 		}
+	}
+}
+
+// guards is an egress service that records the guard of each client it is asked for.
+type guards struct {
+	*egress.Service
+	asked []egress.Guard
+}
+
+func (g *guards) Client(kind string, p egress.Permit, o egress.Options) (*http.Client, error) {
+	g.asked = append(g.asked, o.Guard)
+	return g.Service.Client(kind, p, o)
+}
+
+// The name localhost is accepted for http, but its address is the resolver's
+// answer: the client a call uses dials loopback addresses only, so an answer
+// naming another machine gets neither the audio nor the token (P-202 (11)). An
+// https endpoint may be anywhere.
+func TestRemoteClearTextDialsLoopbackOnly(t *testing.T) {
+	ep := speechstub.NewEndpoint(t)
+	called := func(endpoint, origin string) egress.Guard {
+		t.Helper()
+		g := &guards{Service: egress.New(egress.Config{Observe: func(r *http.Request) error {
+			if r.URL.Scheme == "https" {
+				return errors.New("not sent by this test")
+			}
+			return nil
+		}})}
+		p, err := remote.New(remote.Options{Config: remote.Config{URL: endpoint}, Gate: sharing.New(shared(origin, true), nil), Egress: g})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := p.Transcribe(context.Background(), wave.Silence(time.Second), speech.AutoLanguage); (err == nil) != (endpoint == ep.URL()) {
+			t.Fatalf("a call to %s: %v", endpoint, err)
+		}
+		if len(g.asked) != 1 {
+			t.Fatalf("a call to %s asked for %d clients, want 1", endpoint, len(g.asked))
+		}
+		return g.asked[0]
+	}
+	guard := called(ep.URL(), ep.Origin())
+	if guard == nil {
+		t.Fatal("an http client has no guard on the address it dials")
+	}
+	for addr, ok := range map[string]bool{
+		"127.0.0.1:80": true, "127.0.0.2:80": true, "[::1]:80": true, "[::ffff:127.0.0.1]:80": true,
+		"192.0.2.10:80": false, "10.0.0.1:80": false, "169.254.169.254:80": false, "0.0.0.0:80": false, "[2001:db8::1]:80": false,
+	} {
+		if err := guard(netip.MustParseAddrPort(addr)); (err == nil) != ok || err != nil && !egress.IsNotPermitted(err) {
+			t.Errorf("dialling %s: %v, want allowed = %v", addr, err, ok)
+		}
+	}
+	if called("https://speech.example/v1", "https://speech.example") != nil {
+		t.Error("an https client is limited to loopback addresses")
 	}
 }
 

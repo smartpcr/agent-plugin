@@ -1074,3 +1074,46 @@ No fields.
 | `unconfined` | boolean |  |  |  |
 | `snapshotMaxNodes` | integer |  |  |  |
 | `snapshotMaxDepth` | integer |  |  |  |
+
+## x.speech
+
+| Field | Kind | Required | Live | Secret |
+|---|---|---|---|---|
+| `defaultProvider` | string |  | yes |  |
+| `language` | string |  | yes |  |
+| `maxAudioBytes` | integer |  |  |  |
+| `maxDurationSeconds` | integer |  |  |  |
+
+## x.speech.command
+
+| Field | Kind | Required | Live | Secret |
+|---|---|---|---|---|
+| `id` | string |  |  |  |
+| `name` | string |  |  |  |
+| `command` | string | yes |  |  |
+| `args` | array or null | yes |  |  |
+| `languages` | array or null |  |  |  |
+| `output` | string |  |  |  |
+| `timeout` | string |  |  |  |
+| `maxPending` | integer |  |  |  |
+| `maxOutputBytes` | integer |  |  |  |
+| `confinement` | string |  |  |  |
+
+## x.speech.remote
+
+| Field | Kind | Required | Live | Secret |
+|---|---|---|---|---|
+| `id` | string |  |  |  |
+| `name` | string |  |  |  |
+| `url` | string | yes |  |  |
+| `model` | string |  |  |  |
+| `credential` | string |  |  |  |
+| `languages` | array or null |  |  |  |
+| `timeout` | string |  |  |  |
+
+## x.voice-input
+
+| Field | Kind | Required | Live | Secret |
+|---|---|---|---|---|
+| `maxBytes` | integer |  |  |  |
+| `maxSeconds` | integer |  |  |  |

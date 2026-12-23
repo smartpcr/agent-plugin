@@ -13,6 +13,9 @@
 // with Insert and Discard; without the island, Insert keeps text typed on the
 // page and not yet stored. A discard also drops a microphone still being opened
 // and a transcription still in flight: neither starts nor inserts after it.
+// One recording is handled at a time: Record is off from Stop until its text is
+// in the draft, discarded or failed, and while a text is offered, so a later
+// recording never drops an earlier one's text.
 // It never writes into the textarea and never sends.
 const RATE = 16000;
 const DEVICE = 'dsh.voice:device';
@@ -34,7 +37,8 @@ export default class Voice extends HTMLElement {
     this.note.className = 'voice-note';
     this.note.setAttribute('role', 'status');
     this.append(this.record, this.bar, this.offer, this.note);
-    this.gen = 0;
+    this.gen = this.gen || 0;
+    this.busy = null;
     this.onKey = (e) => { if (e.key === 'Escape' && (this.stream || this.opening || this.dataset.state)) this.stop(false); };
     this.onHide = () => { if (document.visibilityState === 'hidden') this.stop(false); };
     document.addEventListener('keydown', this.onKey);
@@ -61,14 +65,29 @@ export default class Voice extends HTMLElement {
 
   form() { return document.getElementById(this.getAttribute('for') || 'composer-form'); }
 
+  // hold keeps Record off until free is given what it returned. A discard frees
+  // it earlier, after which the older operation's free changes nothing.
+  hold() {
+    this.busy = {};
+    this.gate();
+    return this.busy;
+  }
+
+  free(op) {
+    if (this.busy !== op) return;
+    this.busy = null;
+    this.gate();
+  }
+
+  gate() { if (this.record) this.record.disabled = !!this.busy || !this.offer.hidden; }
+
   async start() {
     const form = this.form();
-    if (this.stream || this.opening || !form) return;
+    if (this.stream || this.opening || this.busy || !this.offer.hidden || !form) return;
     this.rev = form.dataset.rev;
     this.draft = form.elements.text ? form.elements.text.value : '';
     const gen = this.gen;
     this.note.textContent = '';
-    this.offer.hidden = true;
     const id = device();
     this.opening = true;
     let stream;
@@ -124,12 +143,18 @@ export default class Voice extends HTMLElement {
   // in flight (the generation they captured is no longer current).
   stop(keep) {
     this.gen++;
-    if (!keep && this.dataset.state === 'transcribing') delete this.dataset.state;
+    if (!keep && this.dataset.state === 'transcribing') {
+      delete this.dataset.state;
+      this.free(this.busy);
+    }
     if (!this.stream) return;
     const rate = this.ctx.sampleRate;
     const chunks = this.chunks;
     this.release();
-    if (keep) this.post(wav(chunks, rate), this.rev, this.draft);
+    if (!keep) return;
+    const body = wav(chunks, rate);
+    const op = this.hold();
+    this.post(body, this.rev, this.draft).finally(() => this.free(op));
   }
 
   // release lets the microphone and the audio context go, however far capture
@@ -175,7 +200,7 @@ export default class Voice extends HTMLElement {
       this.note.textContent = why || this.getAttribute('label-failed') || '';
       return;
     }
-    this.place(out.textContent, out.dataset.revision, draft);
+    await this.place(out.textContent, out.dataset.revision, draft);
   }
 
   // place gives text to the composer when the form still carries the revision
@@ -201,10 +226,13 @@ export default class Voice extends HTMLElement {
     this.note.textContent = this.getAttribute(why === 'stale' ? 'label-changed' : 'label-failed') || '';
     const kept = document.createElement('q');
     kept.textContent = text;
-    const done = () => { this.offer.replaceChildren(); this.offer.hidden = true; this.note.textContent = ''; };
+    const done = () => { this.offer.replaceChildren(); this.offer.hidden = true; this.note.textContent = ''; this.gate(); };
     const ins = this.button('insert', async () => {
+      if (this.busy) return;
+      const op = this.hold();
       const f = this.form();
       const got = f ? await deliver(f, text, null) : 'failed';
+      this.free(op);
       if (got === 'done' || got === 'saved') done();
       if (got === 'done') return;
       if (got === 'saved') this.saved();
@@ -212,6 +240,7 @@ export default class Voice extends HTMLElement {
     });
     this.offer.replaceChildren(kept, ins, this.button('discard', done));
     this.offer.hidden = false;
+    this.gate();
   }
 }
 
