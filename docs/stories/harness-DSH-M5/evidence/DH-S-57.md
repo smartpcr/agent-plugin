@@ -17,9 +17,9 @@ Evidence record of [impl.md DH-S-57](../../../harness/impl.md#dh-s-57), a build 
 | 57.7 | DH-D-XMISC-4 |  |  |
 | 57.8 | DH-D-XMISC-5 |  |  |
 | 57.9 | DH-D-XMISC-6 |  |  |
-| 57.10 | DH-D-UICHAT-9 |  |  |
-| 57.11 | DH-D-UISET-10 |  |  |
-| 57.12 | DH-D-UICORE-10 |  |  |
+| 57.10 | DH-D-UICHAT-9 |  | On the stage 10.4 branch, not merged: one gallery for user, assistant, tool-result and trajectory rows; modal lightbox, download, copy (host-made PNG) and drag-out over the A19 byte routes; a dragged image is staged by reference. Tests: `TestLaneImageOpensAndFileDragsOut`, `TestE2E_viewer_and_preview`, `TestComposerHoldsSendWhileAReferenceStages`. |
+| 57.11 | DH-D-UISET-10 |  | On the stage 10.4 branch, not merged: restart preview and apply at the previewed revision, with the `subagent.manager` card offered (P-20). Tests: `ui/settingspage/restart_test.go`, `TestRestartPreviewCancelClosesWithoutApplying`. |
+| 57.12 | DH-D-UICORE-10 |  | On the stage 10.4 branch, not merged: `Catalog.Register`, `Languages`, `Text` and `Match`, and the six added catalogues. Key snapshots: `ui/msg/catalogue_keys_test.go` (M5-TC-46). |
 
 ## Scenarios
 

@@ -270,7 +270,15 @@ func (s *vapState) opensPage() error {
 	return nil
 }
 
-func (s *vapState) clicksImage() error { return s.b.Click(`dsh-filedrag a[data-lightbox]`) }
+// clicksImage clicks the thumbnail once it is drawn: it loads lazily and moves
+// the page as it takes its size, so an earlier click could land beside it.
+func (s *vapState) clicksImage() error {
+	const thumb = `document.querySelector('dsh-filedrag a[data-lightbox] .fa-thumb')`
+	if err := s.until(thumb+`.complete && `+thumb+`.naturalWidth > 0`, "the thumbnail"); err != nil {
+		return err
+	}
+	return s.b.Click(`dsh-filedrag a[data-lightbox]`)
+}
 
 const vapFull = `document.querySelector('#dialogs dialog.fa-lightbox .fa-full')`
 

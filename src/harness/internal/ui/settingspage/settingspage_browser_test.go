@@ -63,6 +63,9 @@ func TestRestartPreviewCancelClosesWithoutApplying(t *testing.T) {
 			html.EscapeString(s.who.FormToken()), html.EscapeString(rev))
 	})
 
+	// htmx binds a swapped form when the swap settles; a click before that is a
+	// plain submit that leaves the page.
+	const shown = `document.querySelector('#probe-preview dialog.restart-preview[open]') && !document.querySelector('.htmx-settling')`
 	b := scenario.OpenBrowserWithin(t, filepath.Join(t.TempDir(), "profile"), 2*time.Minute)
 	if err := b.Navigate(s.srv.URL + "/test/page"); err != nil {
 		t.Fatal(err)
@@ -71,7 +74,7 @@ func TestRestartPreviewCancelClosesWithoutApplying(t *testing.T) {
 	if err := b.Click(`#open`); err != nil {
 		t.Fatal(err)
 	}
-	until(t, b, `document.querySelector('#probe-preview dialog.restart-preview[open]')`, "the preview opens")
+	until(t, b, shown, "the preview opens")
 	// Cancel is the dialog's last button, wherever its form puts it.
 	if _, err := scenario.Eval[bool](b, `(() => { const bs = document.querySelectorAll('#probe-preview dialog.restart-preview button'); bs[bs.length - 1].id = 'cancel'; return true; })()`); err != nil {
 		t.Fatal(err)
@@ -90,7 +93,7 @@ func TestRestartPreviewCancelClosesWithoutApplying(t *testing.T) {
 	if err := b.Click(`#open`); err != nil {
 		t.Fatal(err)
 	}
-	until(t, b, `document.querySelector('#probe-preview dialog.restart-preview[open]')`, "the second preview opens")
+	until(t, b, shown, "the second preview opens")
 	if err := b.Click(`#probe-preview dialog.restart-preview form[hx-post] button[type="submit"]`); err != nil {
 		t.Fatal(err)
 	}
