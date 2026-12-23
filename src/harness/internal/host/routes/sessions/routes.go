@@ -1150,7 +1150,9 @@ func (h *handlers) attachment(rq *web.Request) web.Response {
 			}
 			return h.fail(rq, err)
 		}
-		return web.Bytes("image/png", bytes.NewReader(out), opts...)
+		// Not a seekable body: ranges of one would be answered as a multipart,
+		// which is not a PNG.
+		return web.Bytes("image/png", bytes.NewBuffer(out), opts...)
 	}
 	if name := query1(rq, "download"); name != "" {
 		opts = append(opts, web.Disposition(name))

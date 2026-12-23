@@ -13,10 +13,11 @@ import (
 )
 
 // ClipboardPNG is a stored image as PNG, the one image type every browser's
-// clipboard accepts (DH-ADR-UICHAT-9): a PNG is returned byte for byte; any
-// other of ImageTypes is bounded as AdmitImage bounds it (bytes, pixels and
-// sides from its header) and decoded, inside recover and the shared pixel
-// budget, then encoded as PNG. Bytes that do not sniff as an image are
+// clipboard accepts (DH-ADR-UICHAT-9): one of ImageTypes, bounded as AdmitImage
+// bounds it (bytes, pixels and sides from its header) and decoded, inside
+// recover and the shared pixel budget, then encoded as PNG. A stored PNG takes
+// the same way, so what an uploader put after its end or in its text chunks is
+// never answered. Bytes that do not sniff as an image are
 // attachment/unsupported-type.
 func ClipboardPNG(ctx context.Context, data []byte, lim ImageLimits) ([]byte, error) {
 	if int64(len(data)) > lim.MaxBytes {
@@ -25,9 +26,6 @@ func ClipboardPNG(ctx context.Context, data []byte, lim ImageLimits) ([]byte, er
 	typ := http.DetectContentType(data)
 	if !slices.Contains(ImageTypes, typ) {
 		return nil, herr.Newf(ReasonUnsupportedType, "%s, not an image (png, jpeg, gif or webp)", typ)
-	}
-	if typ == "image/png" {
-		return data, nil
 	}
 	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
 	if err != nil {

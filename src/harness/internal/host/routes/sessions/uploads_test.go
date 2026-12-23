@@ -419,9 +419,14 @@ func TestAttachmentPNGVariantForCopy(t *testing.T) {
 	if err := jpeg.Encode(&jb, image.NewRGBA(image.Rect(0, 0, 6, 4)), nil); err != nil {
 		t.Fatal(err)
 	}
-	rec := postUpload(routes, []file{{"photo.jpg", jb.Bytes()}, {"plan.txt", []byte("the plan")}}, false)
+	var tailed bytes.Buffer
+	if err := png.Encode(&tailed, image.NewRGBA(image.Rect(0, 0, 3, 3))); err != nil {
+		t.Fatal(err)
+	}
+	tailed.WriteString("<script>alert(1)</script>")
+	rec := postUpload(routes, []file{{"photo.jpg", jb.Bytes()}, {"plan.txt", []byte("the plan")}, {"tail.png", tailed.Bytes()}}, false)
 	var up struct{ Attachments []sessions.Attachment }
-	if err := json.Unmarshal(rec.Body.Bytes(), &up); err != nil || len(up.Attachments) != 2 {
+	if err := json.Unmarshal(rec.Body.Bytes(), &up); err != nil || len(up.Attachments) != 3 {
 		t.Fatalf("upload: %d %s", rec.Code, rec.Body)
 	}
 	get := httptest.NewRecorder()
@@ -432,6 +437,20 @@ func TestAttachmentPNGVariantForCopy(t *testing.T) {
 	img, err := png.Decode(get.Body)
 	if err != nil || img.Bounds() != image.Rect(0, 0, 6, 4) {
 		t.Fatalf("png variant decodes as %v, %v; want 6x4", img, err)
+	}
+	tail := httptest.NewRecorder()
+	routes.ServeHTTP(tail, httptest.NewRequest(http.MethodGet, "/sessions/s1/attachments/"+up.Attachments[2].Ref+"?variant=png", nil))
+	if tail.Code != http.StatusOK || bytes.Contains(tail.Body.Bytes(), []byte("script")) {
+		t.Fatalf("png variant of a PNG with bytes after its end: %d %q", tail.Code, tail.Body)
+	}
+	for query, typ := range map[string]string{"?variant=png": "image/png", "?download=tail.png": "application/octet-stream"} {
+		rq := httptest.NewRequest(http.MethodGet, "/sessions/s1/attachments/"+up.Attachments[2].Ref+query, nil)
+		rq.Header.Set("Range", "bytes=0-1,4-5")
+		ranged := httptest.NewRecorder()
+		routes.ServeHTTP(ranged, rq)
+		if ranged.Code != http.StatusOK || ranged.Header().Get("Content-Type") != typ {
+			t.Errorf("%s with two ranges: %d %q, want the whole file as %s", query, ranged.Code, ranged.Header().Get("Content-Type"), typ)
+		}
 	}
 	txt := httptest.NewRecorder()
 	routes.ServeHTTP(txt, httptest.NewRequest(http.MethodGet, "/sessions/s1/attachments/"+up.Attachments[1].Ref+"?variant=png", nil))
