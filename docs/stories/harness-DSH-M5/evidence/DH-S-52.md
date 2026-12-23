@@ -53,6 +53,10 @@ A `later` row is authored by this stage and runs at its DH-S-58 step; its result
 | 52.2 | One task ("Reply with the single word: ok") delegated to the installed Claude Code 2.1.346 (`claude.exe`, Windows 11) through `claudecode.Runner` as an owned child of a parent agent (host-launch confinement of the package tests) | Run settled `completed`, output `ok`, cleanup `ok`; `subagent/settled` carried usage input 2, cache read 23511, cache write 20291, output 4, total 43808; no child process left | Forge engineer agent (E9) | iteration 3 on 03c4119f | manual |
 | 52.2 | The same task delegated to the installed Codex through `codex.Runner` | Blocked by preflight, not run: the npm `codex.cmd` shim is refused ("is a batch shim; configure the path of the codex executable itself"); the vendored `codex.exe` reports `codex-cli 0.153.0-alpha.6`, refused as `subagent/unavailable` (`llm/client-upgrade-required`, at least 0.153.4 required) before any task text was sent. Rerun on a Codex at or above 0.153.4. | Forge engineer agent (E9) | iteration 3 on 03c4119f | manual |
 
+## Security review (P-37)
+
+P-37 review of Stage 5.4's files (P-135): reviewer Forge's review crew on #820 (Stage 13.1), verdicts by Stage 13.1's agent in reviews/P-37.md at dae0334; reviewed commit dafe9616e49fc261f75c8a0e947e2fd72717fa33; files: src/harness/internal/connect/mcp/oauth/oauth.go, src/harness/internal/connect/mcp/oauth/link.go, src/harness/internal/connect/mcp/accounts.go, src/harness/internal/connect/mcp/connectors.go, src/harness/internal/connect/mcp/component.go, src/harness/internal/connect/mcp/bridge.go, src/harness/internal/connect/connector/connector.go, src/harness/internal/connect/connector/hosted/hosted.go, src/harness/internal/connect/connector/cliaccount/cliaccount.go, src/harness/internal/connect/connector/cliaccount/component.go, src/harness/internal/connect/connector/skillset/skillset.go, src/harness/internal/connect/connector/skillset/component.go, src/harness/internal/archtest/secrets.go; (1) pass; (2) pass; (3) pass; (4) pass; (5) pass.
+
 ## Owner defaults (M2-C-4)
 
 | Default | Raised in | Confirmed | By | Commit |
