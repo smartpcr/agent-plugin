@@ -130,8 +130,8 @@ func (s *Opener) locate(ctx context.Context, e Entry) []string {
 		}
 	}
 	if e.Desktop != "" {
-		if p := s.desktop(e.Desktop); p != "" {
-			return []string{p}
+		if argv := s.desktop(e.Desktop); argv != nil {
+			return argv
 		}
 	}
 	if e.Bundle != "" {
@@ -214,8 +214,9 @@ func (s *Opener) appPath(ctx context.Context, exe string) string {
 	return ""
 }
 
-// desktop is the program of the desktop entry id: the first word of its Exec.
-func (s *Opener) desktop(id string) string {
+// desktop is the command of the desktop entry id, its program resolved: a
+// wrapper (flatpak run, env) opens nothing without the entry's own arguments.
+func (s *Opener) desktop(id string) []string {
 	dirs := []string{s.env.Get("XDG_DATA_HOME")}
 	if dirs[0] == "" {
 		dirs[0] = filepath.Join(s.env.Get("HOME"), ".local", "share")
@@ -239,18 +240,76 @@ func (s *Opener) desktop(id string) string {
 			if !ok {
 				continue
 			}
-			v = strings.TrimSpace(v)
-			if q, ok := strings.CutPrefix(v, `"`); ok {
-				v, _, _ = strings.Cut(q, `"`)
-			} else {
-				v, _, _ = strings.Cut(v, " ")
+			argv := execArgs(v)
+			if argv == nil {
+				continue
 			}
-			if p, err := subprocess.Lookup(v, s.env); err == nil && isProgram(p) {
-				return p
+			if p, err := subprocess.Lookup(argv[0], s.env); err == nil && isProgram(p) {
+				argv[0] = p
+				return argv
 			}
 		}
 	}
-	return ""
+	return nil
+}
+
+// execEscapes are the escapes of a desktop entry's string value, which are
+// undone before the quoting of Exec is read.
+var execEscapes = strings.NewReplacer(`\\`, `\`, `\s`, " ", `\n`, "\n", `\t`, "\t", `\r`, "\r")
+
+// execArgs is the fixed arguments of an Exec value, program first: without the
+// field codes and the @@ and @@u Flatpak puts around them. It is nil when a
+// quote is left open, or when a field code is only part of an argument, which
+// would be wrong without its value.
+func execArgs(v string) []string {
+	var argv []string
+	for _, w := range splitExec(execEscapes.Replace(strings.TrimSpace(v))) {
+		if w == "@@" || w == "@@u" || len(w) == 2 && w[0] == '%' && strings.Contains("fFuUdDnNickvm", w[1:]) {
+			continue
+		}
+		if strings.Contains(strings.ReplaceAll(w, "%%", ""), "%") {
+			return nil
+		}
+		argv = append(argv, strings.ReplaceAll(w, "%%", "%"))
+	}
+	return argv
+}
+
+// splitExec splits v at the blanks outside quotes; nil when a quote is left
+// open. Single quotes and a backslash outside quotes are not in the
+// specification, but desktops read them as a shell does, so entries use them.
+func splitExec(v string) []string {
+	var words []string
+	var word []byte
+	var quote byte
+	open := false
+	for i := 0; i < len(v); i++ {
+		c := v[i]
+		switch {
+		case quote == 0 && (c == ' ' || c == '\t' || c == '\n' || c == '\r'):
+			if open {
+				words, word, open = append(words, string(word)), nil, false
+			}
+			continue
+		case quote == 0 && (c == '"' || c == '\''):
+			quote = c
+		case quote != 0 && c == quote:
+			quote = 0
+		case c == '\\' && i+1 < len(v) && (quote == 0 || quote == '"' && strings.IndexByte("\"`$\\", v[i+1]) >= 0):
+			i++
+			word = append(word, v[i])
+		default:
+			word = append(word, c)
+		}
+		open = true
+	}
+	if quote != 0 {
+		return nil
+	}
+	if open {
+		words = append(words, string(word))
+	}
+	return words
 }
 
 // bundle is the application bundle of e: in its usual places, else the first

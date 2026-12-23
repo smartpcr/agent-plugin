@@ -441,9 +441,52 @@ func TestWindowsAppPathsAndDesktopEntries(t *testing.T) {
 		}
 		return "\r\nHKEY_LOCAL_MACHINE\\...\r\n    (Default)    REG_SZ    " + m.exe + "\r\n", nil
 	}
-	m.write(filepath.Join(root, "applications", "desk.desktop"), "[Desktop Entry]\nName=Desk\nExec=\""+m.exe+"\" %F\n[Desktop Action new]\nExec=/none\n")
+	m.write(filepath.Join(root, "applications", "desk.desktop"), "[Desktop Entry]\nName=Desk\nExec="+execQuote(m.exe)+" %F\n[Desktop Action new]\nExec=/none\n")
 	if got := m.ids(New(m.o)); !slices.Equal(got, []string{"reg", "desk"}) {
 		t.Errorf("found %v", got)
+	}
+}
+
+// execQuote is p as a quoted argument of Exec, escaped once for the quotes and
+// once for the string value.
+func execQuote(p string) string {
+	return `"` + strings.ReplaceAll(p, `\`, `\\\\`) + `"`
+}
+
+// A desktop entry is started with its own arguments, so a wrapped application
+// opens; one whose Exec cannot be read is not offered.
+func TestDesktopEntryKeepsItsArguments(t *testing.T) {
+	for exec, want := range map[string][]string{
+		"EXE":                  {},
+		"EXE run --flag id %F": {"run", "--flag", "id"},
+		"EXE run --file-forwarding dev.zed.Zed @@u %U @@": {"run", "--file-forwarding", "dev.zed.Zed"},
+		"editor.exe VAR=x app %i %F":                      {"VAR=x", "app"},
+		"EXE %F --no-sandbox":                             {"--no-sandbox"},
+		`EXE "a b" "" 100%% "\\$x\\\\" 'c d'`:             {"a b", "", "100%", `$x\`, "c d"},
+		`EXE "open %F`:                                    nil,
+		"EXE --file=%f":                                   nil,
+		"%F":                                              nil,
+		"":                                                nil,
+	} {
+		m := newMachine(t)
+		root := filepath.Dir(m.w)
+		m.o.Environ = append(m.o.Environ, "XDG_DATA_HOME="+root)
+		m.o.Catalogue = []Entry{{App: App{"desk", "Desk", Editor}, Desktop: "desk"}}
+		m.write(filepath.Join(root, "applications", "desk.desktop"), "[Desktop Entry]\nExec="+strings.Replace(exec, "EXE", execQuote(m.exe), 1)+"\n")
+		err := New(m.o).Open(bg, access.OwnerPrincipal(), "desk", m.w)
+		if want == nil {
+			if !herr.Has(err, ReasonUnknownApp) || len(m.started) != 0 {
+				t.Errorf("Exec=%s: %v, %d starts", exec, err, len(m.started))
+			}
+			continue
+		}
+		if err != nil || len(m.started) != 1 {
+			t.Errorf("Exec=%s: %v, %d starts", exec, err, len(m.started))
+			continue
+		}
+		if got, want := m.started[0].Argv, slices.Concat([]string{m.exe}, want, []string{m.w}); !slices.Equal(got, want) {
+			t.Errorf("Exec=%s: argv %q, want %q", exec, got, want)
+		}
 	}
 }
 
