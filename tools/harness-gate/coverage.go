@@ -44,7 +44,6 @@ var CoverageDebt = map[string]int{
 	"github.com/smartpcr/agent-plugin/src/harness/internal/context/compact/basic":                    82,
 	"github.com/smartpcr/agent-plugin/src/harness/internal/context/compact/command":                  81,
 	"github.com/smartpcr/agent-plugin/src/harness/internal/context/fileref":                          78,
-	"github.com/smartpcr/agent-plugin/src/harness/internal/context/skill/fsprovider":                 84,
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/goal/command":                    79,
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/goal/rounds":                     80,
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/goal/tools":                      62,
