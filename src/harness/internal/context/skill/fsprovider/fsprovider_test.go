@@ -2,6 +2,8 @@ package fsprovider_test
 
 import (
 	"context"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -424,4 +426,240 @@ func TestReadFailureKeepsRootOrderWithinAProvider(t *testing.T) {
 	check("agents home down", "lint", "home lint", true)
 	seam.down = nil
 	check("recovered", "review", "dsh review", false)
+}
+
+// scripted is the local seam with the answers of ReadDir and OpenBounded that a
+// test replaces; a nil one is the local seam's.
+type scripted struct {
+	*local.FS
+	readDir func(r fs.Ref, limit int) ([]fs.DirEntry, bool, error)
+	open    func(r fs.Ref) (io.ReadCloser, fs.Info, error)
+}
+
+func (s *scripted) ReadDir(ctx context.Context, r fs.Ref, limit int) ([]fs.DirEntry, bool, error) {
+	if s.readDir != nil {
+		return s.readDir(r, limit)
+	}
+	return s.FS.ReadDir(ctx, r, limit)
+}
+
+func (s *scripted) OpenBounded(ctx context.Context, r fs.Ref, within string, limit int64) (io.ReadCloser, fs.Info, error) {
+	if s.open != nil {
+		return s.open(r)
+	}
+	return s.FS.OpenBounded(ctx, r, within, limit)
+}
+
+// only is the one provider that cfg includes, over seam.
+func only(t *testing.T, seam fs.FS, cfg fsprovider.Config) skill.Provider {
+	t.Helper()
+	f, err := fsprovider.New(seam, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	regs := f.Registrations()
+	if len(regs) != 1 {
+		t.Fatalf("%d providers, want one", len(regs))
+	}
+	return regs[0].Provider
+}
+
+func list(t *testing.T, p skill.Provider, dir string) skill.Observation {
+	t.Helper()
+	o, err := p.List(context.Background(), skill.Lookup{Dir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return o
+}
+
+// New refuses a seam that cannot bound a read and a directory that is not
+// absolute, naming it.
+func TestNewRefusesAnUnusableSeamOrConfig(t *testing.T) {
+	if _, err := fsprovider.New(struct{ fs.FS }{local.New()}, fsprovider.Default()); err == nil || !strings.Contains(err.Error(), "bounded prefix") {
+		t.Errorf("a seam without bounded reads: %v", err)
+	}
+	for name, cfg := range map[string]fsprovider.Config{
+		"custom":  {CustomDirs: []string{t.TempDir(), "relative"}},
+		"harness": {HarnessHome: "relative"},
+		"agents":  {AgentsHome: "relative"},
+	} {
+		if _, err := fsprovider.New(local.New(), cfg); err == nil || !strings.Contains(err.Error(), `"relative" is not absolute`) {
+			t.Errorf("%s: %v; want the relative directory refused", name, err)
+		}
+	}
+}
+
+// The project provider lists nothing without a working directory, refuses a
+// relative one at list and at load, and takes the working directory itself as
+// the project root when no marker is found above it.
+func TestProjectRootOfALookup(t *testing.T) {
+	wd := t.TempDir()
+	put(t, filepath.Join(wd, ".dsh", "skills", "lint.md"), skillMD("lint"))
+	p := only(t, local.New(), fsprovider.Config{IncludeProjectRoots: true, ProjectRootMarkers: []string{"no-such-marker-of-this-test"}})
+
+	if o := list(t, p, ""); len(o.Candidates) != 0 || len(o.Skipped) != 0 || o.Incomplete {
+		t.Errorf("no working directory: %+v, want an empty listing", o)
+	}
+	if _, err := p.List(context.Background(), skill.Lookup{Dir: "relative"}); herr.Kind(err) != fs.CodeInvalidPath {
+		t.Errorf("List in a relative directory: %v", err)
+	}
+	o := list(t, p, wd)
+	if len(o.Candidates) != 1 || o.Candidates[0].Name != "lint" {
+		t.Fatalf("no marker: %+v, want the working directory's lint", o)
+	}
+	if _, err := p.Load(context.Background(), skill.Lookup{Dir: "relative"}, o.Candidates[0]); herr.Kind(err) != fs.CodeInvalidPath {
+		t.Errorf("Load in a relative directory: %v", err)
+	}
+}
+
+// Custom directories list in their order. A root that is a file and an entry
+// that is a directory named like a skill file are skipped for good; a root whose
+// entries cannot be read, or are more than the bound, leaves the listing
+// incomplete, and only the first is a transient skip.
+func TestCustomRootsSkipWhatIsNotASkill(t *testing.T) {
+	file, first, second := filepath.Join(t.TempDir(), "file"), t.TempDir(), t.TempDir()
+	put(t, file, "not a directory")
+	put(t, filepath.Join(first, "b.md"), skillMD("b"))
+	put(t, filepath.Join(first, "folder.md", "inner.txt"), "x")
+	put(t, filepath.Join(second, "a.md"), skillMD("a"))
+	seam := &scripted{FS: local.New()}
+	p := only(t, seam, fsprovider.Config{CustomDirs: []string{file, first, second}})
+
+	o := list(t, p, "")
+	if len(o.Candidates) != 2 || o.Candidates[0].Name != "b" || o.Candidates[1].Name != "a" || o.Incomplete {
+		t.Fatalf("listing = %+v, want b then a, complete", o)
+	}
+	if len(o.Skipped) != 2 ||
+		o.Skipped[0].Path != file || o.Skipped[0].Reason != string(fs.CodeNotDirectory) || o.Skipped[0].Transient ||
+		o.Skipped[1].Name != "folder" || !strings.HasPrefix(o.Skipped[1].Reason, string(fs.CodeNotRegularFile)) || o.Skipped[1].Transient {
+		t.Errorf("skipped = %+v, want the file root and folder.md", o.Skipped)
+	}
+
+	seam.readDir = func(r fs.Ref, limit int) ([]fs.DirEntry, bool, error) {
+		if r.Path == first {
+			return nil, false, herr.New(fs.CodePermission, "no listing")
+		}
+		ents, _, err := seam.FS.ReadDir(context.Background(), r, limit)
+		return ents, false, err
+	}
+	o = list(t, p, "")
+	if len(o.Candidates) != 1 || o.Candidates[0].Name != "a" || !o.Incomplete {
+		t.Errorf("an unlistable root: %+v, want a alone, incomplete", o)
+	}
+	if n := len(o.Skipped); n != 2 || o.Skipped[1].Path != first || !o.Skipped[1].Transient || !strings.HasPrefix(o.Skipped[1].Reason, string(fs.CodePermission)) {
+		t.Errorf("an unlistable root: skipped = %+v, want it transient with its reason", o.Skipped)
+	}
+
+	seam.readDir = func(r fs.Ref, limit int) ([]fs.DirEntry, bool, error) {
+		if limit != fsprovider.MaxEntries {
+			t.Errorf("a root is read with the limit %d, want %d", limit, fsprovider.MaxEntries)
+		}
+		ents, _, err := seam.FS.ReadDir(context.Background(), r, limit)
+		return ents, true, err
+	}
+	if o = list(t, p, ""); len(o.Candidates) != 2 || !o.Incomplete || len(o.Skipped) != 2 {
+		t.Errorf("more entries than the bound: %+v, want what was read, incomplete", o)
+	}
+}
+
+// A load reads the file again: one deleted, unreadable or broken since its
+// listing is an error with its reason, never an empty body.
+func TestLoadOfAFileChangedSinceItsListing(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "lint.md")
+	put(t, path, skillMD("lint"))
+	seam := &scripted{FS: local.New()}
+	p := only(t, seam, fsprovider.Config{CustomDirs: []string{dir}})
+	c := list(t, p, "").Candidates[0]
+	load := func() error {
+		_, err := p.Load(context.Background(), skill.Lookup{}, c)
+		return err
+	}
+
+	seam.open = func(fs.Ref) (io.ReadCloser, fs.Info, error) {
+		return nil, fs.Info{}, herr.New(fs.CodeIO, "the share went away")
+	}
+	if err := load(); herr.Kind(err) != fs.CodeIO {
+		t.Errorf("a file that does not open: %v", err)
+	}
+	seam.open = nil
+	put(t, path, "---\ndescription: [not text]\n---\n")
+	if err := load(); herr.Kind(err) != skill.CodeReadFailed || !strings.Contains(err.Error(), "description must be text") {
+		t.Errorf("a file broken since: %v", err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := load(); herr.Kind(err) != fs.CodeNotFound {
+		t.Errorf("a file deleted since: %v", err)
+	}
+}
+
+// A load names its bundle's other files, a directory with a trailing slash, and
+// says when it names only the first MaxResources.
+func TestLoadListsTheBundle(t *testing.T) {
+	dir := t.TempDir()
+	bundle := filepath.Join(dir, "review")
+	put(t, filepath.Join(bundle, "SKILL.md"), skillMD("review"))
+	put(t, filepath.Join(bundle, "assets", "logo.txt"), "x")
+	put(t, filepath.Join(bundle, "notes.md"), "x")
+	seam := &scripted{FS: local.New()}
+	p := only(t, seam, fsprovider.Config{CustomDirs: []string{dir}})
+	c := list(t, p, "").Candidates[0]
+
+	b, err := p.Load(context.Background(), skill.Lookup{}, c)
+	if err != nil || !slices.Equal(b.Resources, []string{"assets/", "notes.md"}) || b.ResourcesTruncated {
+		t.Errorf("resources = %q truncated=%v (%v)", b.Resources, b.ResourcesTruncated, err)
+	}
+	seam.readDir = func(_ fs.Ref, limit int) ([]fs.DirEntry, bool, error) {
+		ents := make([]fs.DirEntry, limit)
+		for i := range ents {
+			ents[i] = fs.DirEntry{Name: fmt.Sprintf("r%04d", i), Type: fs.TypeFile}
+		}
+		return ents, true, nil
+	}
+	b, err = p.Load(context.Background(), skill.Lookup{}, c)
+	if err != nil || len(b.Resources) != fsprovider.MaxResources || !b.ResourcesTruncated {
+		t.Errorf("%d resources, truncated=%v (%v); want the first %d, truncated", len(b.Resources), b.ResourcesTruncated, err, fsprovider.MaxResources)
+	}
+}
+
+// A project file that is swapped for one outside the project between its check
+// and its open is refused by where the open file really is, and its text is not
+// listed.
+func TestFileRetargetedAtOpenIsRefused(t *testing.T) {
+	project, wd, _ := homes(t)
+	put(t, filepath.Join(project, ".dsh", "skills", "lint.md"), skillMD("lint"))
+	outside := filepath.Join(t.TempDir(), "secret.md")
+	put(t, outside, skillMD("secret"))
+	seam := &scripted{FS: local.New()}
+	seam.open = func(fs.Ref) (io.ReadCloser, fs.Info, error) {
+		return seam.FS.OpenBounded(context.Background(), fs.Ref{Path: outside}, "", fsprovider.MaxFileBytes)
+	}
+	p := only(t, seam, fsprovider.Config{IncludeProjectRoots: true, ProjectRootMarkers: []string{".git"}})
+
+	o := list(t, p, wd)
+	if len(o.Candidates) != 0 || len(o.Skipped) != 1 || !strings.HasPrefix(o.Skipped[0].Reason, string(fs.CodeSandboxDenied)) || o.Skipped[0].Transient {
+		t.Fatalf("listing = %+v, want lint refused with %s", o, fs.CodeSandboxDenied)
+	}
+}
+
+// when_to_use is read like whenToUse, which wins when both are given, and is
+// refused when it is not text.
+func TestWhenToUseSpellings(t *testing.T) {
+	for _, tc := range []struct{ lines, want, reason string }{
+		{lines: "when_to_use: on review", want: "on review"},
+		{lines: "whenToUse: first\nwhen_to_use: second", want: "first"},
+		{lines: "when_to_use: [a, b]", reason: "when_to_use must be text"},
+	} {
+		c, _, err := fsprovider.Parse([]byte(skillMD("d", tc.lines)), "n")
+		if tc.reason != "" {
+			if err == nil || !strings.Contains(err.Error(), tc.reason) {
+				t.Errorf("%q: %v, want %q", tc.lines, err, tc.reason)
+			}
+		} else if err != nil || c.WhenToUse != tc.want {
+			t.Errorf("%q: %q (%v), want %q", tc.lines, c.WhenToUse, err, tc.want)
+		}
+	}
 }
