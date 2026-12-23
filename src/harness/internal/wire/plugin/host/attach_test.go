@@ -722,6 +722,49 @@ func TestHostUnloadInterruptingAStartKeepsItsReason(t *testing.T) {
 	}
 }
 
+// The agent's disposal of a plugin still starting is held to the same order as
+// the unload above: the closed status its stop reports to the waiting attach
+// must not turn detached{agent-disposed} into detached{start-failed}.
+func TestAgentDisposalInterruptingAStartKeepsItsReason(t *testing.T) {
+	r := rigWith(t, rigOpts{ask: &owner{outcome: human.OutcomeAllowedOnce}, seam: heldSeam{}})
+	src := source(t, stubplugin.Options{Name: "stub", Version: "1.0.0", TextFile: "greeting.txt"}, nil, nil)
+	decided := make(chan struct{})
+	var decide sync.Once
+	settled := func() { decide.Do(func() { close(decided) }) }
+	host.SetStartSettled(r.m, settled)
+	host.SetBeforeStopReason(r.m, func() { <-decided })
+	ctx, cancel := context.WithCancel(context.Background())
+	attached := make(chan error, 1)
+	var wg sync.WaitGroup
+	t.Cleanup(func() {
+		cancel()
+		settled()
+		wg.Wait()
+	})
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		_, err := r.m.Attach(ctx, plugin.AttachRequest{Agent: r.ag.ref, Dir: src.Dir})
+		// As above: an attach that settles no reason fails the check below
+		// rather than hanging the stop.
+		settled()
+		attached <- err
+	}()
+	eventually(t, "the start to publish", func() bool { return len(r.m.Attachments(r.ag.ref)) == 1 })
+	if err := r.ag.Close(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-attached; err == nil {
+		t.Fatal("the attach returned running; the held start must end in the disposal's close")
+	}
+	if got := r.lastDetached(t); got != (host.Detached{ID: "stub", Reason: host.DetachAgentEnded}) {
+		t.Fatalf("last event %+v, want detached{agent-disposed}", got)
+	}
+	if got := r.m.Attachments(r.ag.ref); len(got) != 0 {
+		t.Fatalf("attachments after the disposal: %+v", got)
+	}
+}
+
 // The host's plugins inspection keeps installed and attached apart without
 // hiding either: list and get read the installed plugins, attachments lists
 // every session's attachments with its agent and model-authored trust, and
