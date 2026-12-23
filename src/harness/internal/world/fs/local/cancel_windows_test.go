@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"golang.org/x/sys/windows"
 
@@ -37,8 +36,8 @@ func TestCancellationDuringPublishRetryPublishesNothing(t *testing.T) {
 			return ctx, cancel, cancel
 		}},
 		{name: "deadline", code: fs.CodeTimeout, ctx: func() (context.Context, func(), func()) {
-			ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
-			return ctx, func() { <-ctx.Done() }, cancel
+			ctx := passable()
+			return ctx, ctx.pass, ctx.pass
 		}},
 	} {
 		for _, versioned := range []bool{false, true} {

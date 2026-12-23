@@ -74,3 +74,23 @@ func TestClosersEndOpenRunsInterrupted(t *testing.T) {
 		t.Fatal("a duplicate run-start changed the fold")
 	}
 }
+
+// DH-D-PTC-6: a background run's run-start names its job and the
+// workflow.runs row carries it, the key the run node and the jobs list share;
+// a run-start that is background without a job, or names a job without being
+// background, is refused.
+func TestBackgroundRunRowCarriesItsJob(t *testing.T) {
+	meta := workflow.Meta{Name: "n", Description: "d"}
+	start := workflow.RunStart{RunID: "wf-j", HostingCall: "c1", Meta: meta, Interpreter: "bash", ScriptSHA256: "ab", Background: true, JobID: "workflow-1"}
+	s := fold(stamp(t, 1, must(workflow.RunStartType.Draft(start))))
+	row, ok := s.Run("wf-j")
+	if !ok || !row.Background || row.JobID != "workflow-1" || row.State != workflow.StateRunning {
+		t.Fatalf("row %+v", row)
+	}
+	for _, bad := range []workflow.RunStart{{Background: true}, {JobID: "workflow-1"}} {
+		bad.RunID, bad.HostingCall, bad.Interpreter, bad.ScriptSHA256 = "wf-x", "c1", "bash", "ab"
+		if _, err := workflow.RunStartType.Draft(bad); err == nil {
+			t.Errorf("run-start %+v was accepted", bad)
+		}
+	}
+}

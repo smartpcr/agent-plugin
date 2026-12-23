@@ -2,6 +2,8 @@ package archtest
 
 import (
 	"bytes"
+	"errors"
+	"flag"
 	"fmt"
 	"go/parser"
 	"go/token"
@@ -9,9 +11,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"testing/fstest"
 )
@@ -36,25 +40,120 @@ func goListDir(t *testing.T, dir string, env ...string) []Package {
 	return goListDeps(t, dir, "./...", env...)
 }
 
+// packageFields and loadedFields name the `go list -json` fields Parse and
+// ParseLoaded read: the fields of Package and Loaded. Asking for no others keeps
+// their output identical and spares the go tool the rest.
+const (
+	packageFields = "-json=ImportPath,Name,Standard,DepOnly,GoFiles,Imports,TestImports,XTestImports,Module"
+	loadedFields  = "-json=ImportPath,Dir,DepOnly,GoFiles,Export,ImportMap"
+)
+
+// harnessListing is the one query over every package of the harness module, with
+// the fields of Package and Loaded together. goListDeps and goLoad both read the
+// module's ./... from it, Parse and ParseLoaded each decoding only their own
+// fields, so the whole tree is listed once, not by two go processes side by side.
+var harnessListing = []string{"list", "-export", "-deps", "-json=ImportPath,Name,Standard,DepOnly,Dir,GoFiles,Imports,TestImports,XTestImports,Module,Export,ImportMap", "./..."}
+
+// isHarnessListing reports whether a query of patterns in dir with env added is the
+// harness module's ./... in the default environment, which harnessListing answers.
+func isHarnessListing(dir string, env []string, patterns ...string) bool {
+	if len(env) > 0 || !slices.Equal(patterns, []string{"./..."}) {
+		return false
+	}
+	a, errA := filepath.Abs(dir)
+	b, errB := filepath.Abs(moduleDirs[HarnessModule])
+	return errA == nil && errB == nil && a == b
+}
+
+// TestMain starts the harness tree query when the binary starts, while the
+// sequential tests run, so the parallel tests that read it do not start it only
+// after them. A run narrowed by -run may need none of it, so it starts nothing.
+func TestMain(m *testing.M) {
+	flag.Parse()
+	if flag.Lookup("test.run").Value.String() == "" && flag.Lookup("test.list").Value.String() == "" {
+		go goQuery(moduleDirs[HarnessModule], nil, harnessListing...)
+	}
+	os.Exit(m.Run())
+}
+
+// goQueryKey identifies one go-tool query: its directory, its arguments and the
+// environment it adds.
+type goQueryKey struct {
+	dir, args, env string
+}
+
+// goQueryResult is the output of one query, or its first error.
+type goQueryResult struct {
+	once sync.Once
+	out  []byte
+	err  error
+}
+
+var (
+	goQueriesMu sync.Mutex
+	goQueries   = map[goQueryKey]*goQueryResult{}
+)
+
+// runGo runs `go args...` in dir, with env added to the environment, once per
+// test binary: every later asker of the same query gets the same output, or
+// fails with the first run's error. Callers parse the bytes, so each gets its
+// own copy.
+func runGo(t *testing.T, dir string, env []string, args ...string) []byte {
+	t.Helper()
+	r := goQuery(dir, env, args...)
+	if r.err != nil {
+		t.Fatal(r.err)
+	}
+	return r.out
+}
+
+// goQuery runs `go args...` in dir, with env added to the environment, the first
+// time it is asked, and returns that run's result to every asker.
+func goQuery(dir string, env []string, args ...string) *goQueryResult {
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return &goQueryResult{err: err}
+	}
+	key := goQueryKey{dir: abs, args: strings.Join(args, "\x00"), env: strings.Join(env, "\x00")}
+	goQueriesMu.Lock()
+	r, ok := goQueries[key]
+	if !ok {
+		r = &goQueryResult{}
+		goQueries[key] = r
+	}
+	goQueriesMu.Unlock()
+	r.once.Do(func() {
+		tool, err := exec.LookPath("go")
+		if err != nil {
+			r.err = fmt.Errorf("the go tool is required: %v", err)
+			return
+		}
+		cmd := exec.Command(tool, args...)
+		cmd.Dir = dir
+		if len(env) > 0 {
+			cmd.Env = append(os.Environ(), env...)
+		}
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		out, err := cmd.Output()
+		if err != nil {
+			r.err = fmt.Errorf("go list in %s: %v\n%s", cmd.Dir, err, stderr.String())
+			return
+		}
+		r.out = out
+	})
+	return r
+}
+
 // goListDeps runs `go list -deps -json pattern` in dir, with env added to the
-// environment.
+// environment. The harness module's ./... is read from harnessListing.
 func goListDeps(t *testing.T, dir, pattern string, env ...string) []Package {
 	t.Helper()
-	tool, err := exec.LookPath("go")
-	if err != nil {
-		t.Fatalf("the go tool is required: %v", err)
+	args := []string{"list", "-deps", packageFields, pattern}
+	if isHarnessListing(dir, env, pattern) {
+		args = harnessListing
 	}
-	cmd := exec.Command(tool, "list", "-deps", "-json", pattern)
-	cmd.Dir = dir
-	if len(env) > 0 {
-		cmd.Env = append(os.Environ(), env...)
-	}
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	out, err := cmd.Output()
-	if err != nil {
-		t.Fatalf("go list in %s: %v\n%s", cmd.Dir, err, stderr.String())
-	}
+	out := runGo(t, dir, env, args...)
 	pkgs, err := Parse(bytes.NewReader(out))
 	if err != nil {
 		t.Fatal(err)
@@ -62,11 +161,52 @@ func goListDeps(t *testing.T, dir, pattern string, env ...string) []Package {
 	return pkgs
 }
 
+// harnessSource reads, once per test binary, every file of the harness module the
+// source rules parse: each non-test Go file outside testdata and hidden
+// directories, at its slash-separated path. Every rule walks it as it would
+// os.DirFS of the module, so each file is read from disk once, not once per rule.
+var harnessSource = sync.OnceValues(func() (fs.FS, error) {
+	root := os.DirFS(moduleDirs[HarnessModule])
+	tree := fstest.MapFS{}
+	err := fs.WalkDir(root, ".", func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			if d.Name() == "testdata" || (p != "." && strings.HasPrefix(d.Name(), ".")) {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(p, ".go") || strings.HasSuffix(p, "_test.go") {
+			return nil
+		}
+		data, err := fs.ReadFile(root, p)
+		if err != nil {
+			return err
+		}
+		tree[p] = &fstest.MapFile{Data: data}
+		return nil
+	})
+	return tree, err
+})
+
+// harnessTree is the harness module tree the source rules check.
+func harnessTree(t *testing.T) fs.FS {
+	t.Helper()
+	tree, err := harnessSource()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tree
+}
+
 // TestImportDirection runs every rule against the real modules. The src/sdk rule is
 // the stage scenario "src/sdk imports nothing of the product" (DH-S-4 exit evidence).
 //
 //dsh:test DH-T-UTIL-11, DH-T-LLM-1, DH-T-YAML-1, DH-T-CONTEXT-25
 func TestImportDirection(t *testing.T) {
+	t.Parallel()
 	listed := map[string][]Package{}
 	for _, r := range Rules {
 		t.Run(r.Name, func(t *testing.T) {
@@ -136,6 +276,7 @@ func rule9(t *testing.T) Rule {
 // module: the product's dependency list has no chromedp path, and the browser
 // test kit, which does import chromedp, is the only importer (M3-C-5).
 func TestDshDependsOnNoChromedp(t *testing.T) {
+	t.Parallel()
 	dir := moduleDirs[HarnessModule]
 	deps := goListDeps(t, dir, "./cmd/dsh")
 	if !slices.ContainsFunc(deps, func(p Package) bool { return p.ImportPath == DshCommand }) {
@@ -158,8 +299,9 @@ func TestDshDependsOnNoChromedp(t *testing.T) {
 
 // TestSeededTreeFailsRule9 loads the committed testdata/chromedp module, where
 // internal/ui imports a chromedp stand-in and cmd/dsh imports internal/ui, and
-// runs every harness rule over it: exactly the two halves of rule 9 fail, and
-// internal/testkit/browser importing chromedp passes (TC-10s).
+// runs every harness rule over it: exactly rule 9 (cmd/dsh links chromedp) and
+// M5 rule 4 (a second importer) fail, and internal/testkit/browser importing
+// chromedp passes (TC-10s).
 func TestSeededTreeFailsRule9(t *testing.T) {
 	pkgs := goListDir(t, filepath.Join("testdata", "chromedp"), "GOWORK=off")
 	var got []string
@@ -170,10 +312,11 @@ func TestSeededTreeFailsRule9(t *testing.T) {
 	}
 	ui := HarnessModule + "/internal/ui"
 	chromedp := ChromedpModule + "/chromedp"
+	owners := BrowserPackage + " or " + BrowserCDPPackage
 	want := []string{
-		ui + " imports " + chromedp + "; only " + BrowserPackage + " may",
-		ui + " test imports " + chromedp + "; only " + BrowserPackage + " may",
-		HarnessModule + "/internal/report test imports " + chromedp + "; only " + BrowserPackage + " may",
+		ui + " imports " + chromedp + "; only " + owners + " may",
+		ui + " test imports " + chromedp + "; only " + owners + " may",
+		HarnessModule + "/internal/report test imports " + chromedp + "; only " + owners + " may",
 		DshCommand + " depends on " + chromedp + " through " + DshCommand + " -> " + ui + " -> " + chromedp,
 	}
 	slices.Sort(got)
@@ -183,12 +326,114 @@ func TestSeededTreeFailsRule9(t *testing.T) {
 	}
 }
 
+// TestSecondChromedpImporterRejected is the stage 1.3 scenario "Second chromedp
+// importer rejected": in an in-memory graph where internal/media/browser/tools
+// imports chromedp beside its two owners, M5 rule 4 reports exactly one
+// violation, naming internal/media/browser/tools.
+func TestSecondChromedpImporterRejected(t *testing.T) {
+	r := ruleNamed(t, "M5 rule 4: single importer")
+	tools := HarnessModule + "/internal/media/browser/tools"
+	got := r.Check([]Package{
+		{ImportPath: BrowserPackage, Imports: []string{ChromedpModule + "/chromedp"}},
+		{ImportPath: BrowserCDPPackage, Imports: []string{ChromedpModule + "/cdproto/page"}},
+		{ImportPath: tools, Imports: []string{"fmt", ChromedpModule + "/chromedp"}},
+		{ImportPath: UpstreamImportPackage, Imports: []string{ZstdModule}},
+		{ImportPath: ListenPackage, Imports: []string{ZstdModule, "github.com/klauspost/compress/gzhttp"}},
+	})
+	if len(got) != 1 || !strings.HasPrefix(got[0], tools+" imports "+ChromedpModule+"/chromedp; only ") {
+		t.Fatalf("%s = %q, want one violation naming %s", r.Name, got, tools)
+	}
+	if got := r.Check([]Package{{ImportPath: HarnessModule + "/internal/session/store", TestImports: []string{ZstdModule}}}); len(got) != 1 {
+		t.Fatalf("a test-side zstd import outside its owners = %q, want one violation", got)
+	}
+}
+
+// TestCloudImportPerTag is the stage 1.3 scenario "Build-tag rule flags a
+// misplaced cloud import": over in-memory graphs per tag, an untagged package
+// importing an AWS SDK path is the one violation, and the dsh_bedrock graph
+// importing it only from internal/llm/provider/bedrock passes. The provider
+// importing its SDK in a graph without its tag fails rule 3, and so does a
+// default cmd/dsh that links a cloud SDK.
+func TestCloudImportPerTag(t *testing.T) {
+	aws := "github.com/aws/aws-sdk-go-v2/config"
+	misplaced := HarnessModule + "/internal/llm/route"
+	evaluate := func(tag string, pkgs []Package) []string {
+		var got []string
+		for _, r := range TaggedRules(tag) {
+			if strings.HasPrefix(r.Name, "M5 rule") {
+				got = append(got, r.Check(pkgs)...)
+			}
+		}
+		return got
+	}
+	def := evaluate("", []Package{{ImportPath: misplaced, Imports: []string{aws}}})
+	if len(def) != 1 || !strings.HasPrefix(def[0], misplaced+" imports "+aws+"; only "+BedrockPackage+" may") {
+		t.Fatalf("default graph: %q, want one violation naming %s", def, misplaced)
+	}
+	if got := evaluate("dsh_bedrock", []Package{{ImportPath: DshCommand, Imports: []string{BedrockPackage}}, {ImportPath: BedrockPackage, Imports: []string{aws}}, {ImportPath: aws}}); len(got) != 0 {
+		t.Fatalf("dsh_bedrock graph: %q, want no violation", got)
+	}
+	got := evaluate("dsh_vertex", []Package{{ImportPath: BedrockPackage, Imports: []string{aws}}})
+	if len(got) != 1 || !strings.Contains(got[0], "compiles only under -tags dsh_bedrock") {
+		t.Fatalf("bedrock in the dsh_vertex graph: %q, want the rule 3 violation", got)
+	}
+	got = evaluate("", []Package{{ImportPath: DshCommand, Imports: []string{BedrockPackage}}, {ImportPath: BedrockPackage, Imports: []string{aws}}, {ImportPath: aws}})
+	if len(got) != 2 || !strings.Contains(got[0], "in the default build") || !strings.HasPrefix(got[1], DshCommand+" depends on "+aws) {
+		t.Fatalf("bedrock in the default graph: %q, want the provider and cmd/dsh named", got)
+	}
+	if got := evaluate("", []Package{{ImportPath: BedrockPackage, GoFiles: []string{"bedrock.go"}, Imports: []string{"net/http"}}}); len(got) != 1 || got[0] != BedrockPackage+" compiles in the default build; it compiles only under -tags dsh_bedrock" {
+		t.Fatalf("bedrock compiling without its SDK import in the default graph: %q, want the provider named", got)
+	}
+	if got := evaluate("dsh_bedrock", []Package{{ImportPath: BedrockPackage, GoFiles: []string{"bedrock.go"}}, {ImportPath: VertexPackage, GoFiles: []string{"vertex.go"}}}); len(got) != 1 || !strings.HasPrefix(got[0], VertexPackage+" compiles in the -tags dsh_bedrock build") {
+		t.Fatalf("vertex compiling in the dsh_bedrock graph: %q, want only vertex named", got)
+	}
+	if len(TaggedRules("")) <= 3 || len(TaggedRules("dsh_azure")) != 3 {
+		t.Fatal("the default build runs every harness rule and a tagged build M4 rule 1 and M5 rules 3 and 4")
+	}
+}
+
+// A second mcp-go or acp-go-sdk importer is refused in a tagged graph too: M4
+// rule 1's owners hold under every build tag.
+func TestForeignProtocolOwnersHoldUnderEveryTag(t *testing.T) {
+	hidden := HarnessModule + "/internal/llm/provider/bedrock/mcpbridge"
+	for _, tag := range BuildTags[1:] {
+		var got []string
+		for _, r := range TaggedRules(tag) {
+			got = append(got, r.Check([]Package{
+				{ImportPath: hidden, Imports: []string{MCPModule + "/client"}},
+				{ImportPath: HarnessModule + "/internal/x/acpbridge", Imports: []string{ACPModule}},
+			})...)
+		}
+		if len(got) != 2 || !strings.HasPrefix(got[0], hidden+" ") || !strings.HasPrefix(got[1], HarnessModule+"/internal/x/acpbridge ") {
+			t.Errorf("-tags %s: %q, want the mcp-go and acp-go-sdk importers named", tag, got)
+		}
+	}
+}
+
+// TestDshDefaultBuildLinksNoCloudModule is the stage 1.3 scenario "Default build
+// links no cloud module" over the real module: `go list -deps ./cmd/dsh` with no
+// tag lists no AWS, Google Cloud or Azure SDK path (INV-M5-6, M5-TC-57).
+func TestDshDefaultBuildLinksNoCloudModule(t *testing.T) {
+	deps := goListDeps(t, moduleDirs[HarnessModule], "./cmd/dsh")
+	if !slices.ContainsFunc(deps, func(p Package) bool { return p.ImportPath == DshCommand }) {
+		t.Fatalf("go list -deps ./cmd/dsh did not list %s", DshCommand)
+	}
+	for _, p := range deps {
+		for _, cm := range CloudModules {
+			if within(p.ImportPath, cm.Module) {
+				t.Errorf("the default build links %s (module %s, owner %s under -tags %s)", p.ImportPath, cm.Module, cm.Owner, cm.Tag)
+			}
+		}
+	}
+}
+
 // TestOnlyRenderImportsTheSanitizer is rule 1 over the real module: internal/ui/render
 // imports goldmark and bluemonday, so the rule guards edges that exist, and no
 // other package or test does (C76, TC-10s).
 //
 //dsh:test DH-T-UICONV-8
 func TestOnlyRenderImportsTheSanitizer(t *testing.T) {
+	t.Parallel()
 	all := goList(t, HarnessModule)
 	i := slices.IndexFunc(all, func(p Package) bool { return p.ImportPath == RenderPackage })
 	if i < 0 {
@@ -240,6 +485,7 @@ func TestSeededTreeFailsRule1(t *testing.T) {
 // imports internal/ui, so the rule guards an edge that exists, and its import graph
 // holds no internal/ui/<feature> package (TC-10s).
 func TestStreamImportsOnlyTheRootUIContract(t *testing.T) {
+	t.Parallel()
 	all := goList(t, HarnessModule)
 	i := slices.IndexFunc(all, func(p Package) bool { return p.ImportPath == StreamPackage })
 	if i < 0 || !slices.Contains(all[i].Imports, UIPackage) {
@@ -398,6 +644,7 @@ func hugoRule(t *testing.T) Rule {
 // real module: it passes, while the goldmark extension module of the same owner
 // (github.com/gohugoio/hugo-goldmark-extensions) is not mistaken for Hugo.
 func TestDshDependsOnNoHugo(t *testing.T) {
+	t.Parallel()
 	deps := goListDeps(t, moduleDirs[HarnessModule], "./cmd/dsh")
 	if !slices.ContainsFunc(deps, func(p Package) bool { return p.ImportPath == DshCommand }) {
 		t.Fatalf("go list -deps ./cmd/dsh did not list %s", DshCommand)
@@ -713,7 +960,8 @@ func TestRequestTypes(t *testing.T) {
 //
 //dsh:test DH-T-EXEC-1, DH-T-NODEPROC-10
 func TestNoSpawnOutsideSubprocess(t *testing.T) {
-	found, err := Spawns(os.DirFS(moduleDirs[HarnessModule]))
+	t.Parallel()
+	found, err := Spawns(harnessTree(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -755,6 +1003,58 @@ func TestSpawns(t *testing.T) {
 	}
 }
 
+// TestNoDetachOutsideTheAllowList is C242 rule 7 over the real harness module:
+// only the directories of DetachAllowed set subprocess.Spec.Detach (INV-M5-17).
+func TestNoDetachOutsideTheAllowList(t *testing.T) {
+	found, err := Detaches(os.DirFS(moduleDirs[HarnessModule]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range found {
+		t.Error(f)
+	}
+}
+
+// TestDetaches is the stage 1.3 scenario "Detach outside the allow-list
+// rejected": in an in-memory tree where internal/x/oar and internal/host/openpath
+// both set Detach: true, exactly one violation names internal/x/oar; the other
+// cases prove each form is found and each exemption honoured.
+func TestDetaches(t *testing.T) {
+	const sp = `import "` + SubprocessPackage + `"` + "\n"
+	file := func(src string) *fstest.MapFile { return &fstest.MapFile{Data: []byte("package p\n" + src)} }
+	detached := file(sp + `var _ = subprocess.Spec{Argv: nil, Detach: true}`)
+	found, err := Detaches(fstest.MapFS{"internal/x/oar/oar.go": detached, "internal/host/openpath/open.go": detached})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(found) != 1 || !strings.HasPrefix(found[0], "internal/x/oar sets subprocess.Spec.Detach (internal/x/oar/oar.go:3:") {
+		t.Fatalf("Detaches = %q, want one violation naming internal/x/oar", found)
+	}
+	for _, tc := range []struct {
+		name  string
+		files fstest.MapFS
+		found int
+	}{
+		{"every allowed directory", fstest.MapFS{"internal/host/launch/a.go": detached, "internal/world/subprocess/subprocesstest/a.go": detached, "internal/testkit/scenariodriver/a.go": detached}, 0},
+		{"false is owned", fstest.MapFS{"a/a.go": file(sp + `var _ = subprocess.Spec{Detach: false}`)}, 0},
+		{"a variable", fstest.MapFS{"a/a.go": file(sp + `func f(on bool) subprocess.Spec { return subprocess.Spec{Detach: on} }`)}, 1},
+		{"renamed import, pointer", fstest.MapFS{"a/a.go": file(`import s "` + SubprocessPackage + `"` + "\n" + `var _ = &s.Spec{Detach: true}`)}, 1},
+		{"an assignment", fstest.MapFS{"a/a.go": file(sp + `func f(s *subprocess.Spec) { s.Detach = true }`)}, 1},
+		{"two places, one directory", fstest.MapFS{"a/a.go": detached, "a/b.go": detached}, 1},
+		{"inside the spawn package", fstest.MapFS{SpawnOwner + "/a.go": file(`type Spec struct{ Detach bool }; var _ = Spec{Detach: true}`)}, 1},
+		{"a Detach of another type", fstest.MapFS{"a/a.go": file(`type w struct{ Detach bool }; func f(x w) { x.Detach = true }; var _ = w{Detach: true}`)}, 0},
+		{"reading it", fstest.MapFS{"a/a.go": file(sp + `func f(s subprocess.Spec) bool { return s.Detach }`)}, 0},
+		{"tests and testdata are exempt", fstest.MapFS{"a/a.go": file(""), "a/a_test.go": detached, "a/testdata/x.go": detached}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			found, err := Detaches(tc.files)
+			if err != nil || len(found) != tc.found {
+				t.Fatalf("Detaches = %q, %v; want %d", found, err, tc.found)
+			}
+		})
+	}
+}
+
 // TestNoHTTPClientOutsideEgress is DH-T-UNDICI-8 and the source half of
 // DH-T-HOST-19 over the real harness module: no non-test file outside
 // internal/util/egress and internal/testkit builds an HTTP client or sends through
@@ -762,7 +1062,8 @@ func TestSpawns(t *testing.T) {
 //
 //dsh:test DH-T-UNDICI-8, DH-T-HOST-19
 func TestNoHTTPClientOutsideEgress(t *testing.T) {
-	found, err := HTTPClients(os.DirFS(moduleDirs[HarnessModule]))
+	t.Parallel()
+	found, err := HTTPClients(harnessTree(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -777,7 +1078,8 @@ func TestNoHTTPClientOutsideEgress(t *testing.T) {
 //
 //dsh:test DH-T-HOST-19
 func TestNoTestSeamOutsideTests(t *testing.T) {
-	found, err := SeamCalls(os.DirFS(moduleDirs[HarnessModule]))
+	t.Parallel()
+	found, err := SeamCalls(harnessTree(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -912,7 +1214,8 @@ func TestEgressRulesExemptions(t *testing.T) {
 //
 //dsh:test DH-T-API-2
 func TestOnlyWebWritesSecurityHeaders(t *testing.T) {
-	found, err := SecurityHeaderWrites(os.DirFS(moduleDirs[HarnessModule]))
+	t.Parallel()
+	found, err := SecurityHeaderWrites(harnessTree(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -926,7 +1229,8 @@ func TestOnlyWebWritesSecurityHeaders(t *testing.T) {
 //
 //dsh:test DH-T-API-1
 func TestEveryRouteLiteralHasAccess(t *testing.T) {
-	found, err := RoutesWithoutAccess(os.DirFS(moduleDirs[HarnessModule]))
+	t.Parallel()
+	found, err := RoutesWithoutAccess(harnessTree(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -982,21 +1286,15 @@ func TestSeededTreeFailsTheWebRules(t *testing.T) {
 }
 
 // goLoad runs `go list -export -deps -json patterns` in dir: the ephemeral package
-// loader rule 2 type-checks over, with every dependency's export data built.
+// loader rule 2 type-checks over, with every dependency's export data built. The
+// harness module's ./... is read from harnessListing.
 func goLoad(t *testing.T, dir string, patterns ...string) []Loaded {
 	t.Helper()
-	tool, err := exec.LookPath("go")
-	if err != nil {
-		t.Fatalf("the go tool is required: %v", err)
+	args := append([]string{"list", "-export", "-deps", loadedFields}, patterns...)
+	if isHarnessListing(dir, nil, patterns...) {
+		args = harnessListing
 	}
-	cmd := exec.Command(tool, append([]string{"list", "-export", "-deps", "-json"}, patterns...)...)
-	cmd.Dir = dir
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	out, err := cmd.Output()
-	if err != nil {
-		t.Fatalf("go list in %s: %v\n%s", dir, err, stderr.String())
-	}
+	out := runGo(t, dir, nil, args...)
 	pkgs, err := ParseLoaded(bytes.NewReader(out))
 	if err != nil {
 		t.Fatal(err)
@@ -1010,14 +1308,52 @@ func goLoad(t *testing.T, dir string, patterns ...string) []Loaded {
 //
 //dsh:test DH-T-UICORE-1
 func TestNoHTMLConversionOutsideUI(t *testing.T) {
+	t.Parallel()
 	dir := moduleDirs[HarnessModule]
-	found, err := SafeHTMLForgeries(dir, goLoad(t, dir, "./..."))
+	found, err := forgeriesSharded(dir, goLoad(t, dir, "./..."))
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, f := range found {
 		t.Error(f)
 	}
+}
+
+// forgeriesSharded is SafeHTMLForgeries over the real module, type-checked in
+// parallel shards: each shard checks its share of the listed packages and sees
+// the rest as dependencies only. A finding belongs to the one package it is in,
+// and the real internal/ui is a sanitizer in every shard (uiPath), so the
+// sorted union is what one call over pkgs reports.
+func forgeriesSharded(base string, pkgs []Loaded) ([]string, error) {
+	var listed []int
+	for i, p := range pkgs {
+		if !p.DepOnly && len(p.GoFiles) > 0 {
+			listed = append(listed, i)
+		}
+	}
+	n := min(runtime.GOMAXPROCS(0), len(listed))
+	if n <= 1 {
+		return SafeHTMLForgeries(base, pkgs)
+	}
+	results := make([][]string, n)
+	errs := make([]error, n)
+	var wg sync.WaitGroup
+	for s := range n {
+		shard := slices.Clone(pkgs)
+		for k, i := range listed {
+			if k%n != s {
+				shard[i].DepOnly = true
+			}
+		}
+		wg.Go(func() { results[s], errs[s] = SafeHTMLForgeries(base, shard) })
+	}
+	wg.Wait()
+	if err := errors.Join(errs...); err != nil {
+		return nil, err
+	}
+	found := slices.Concat(results...)
+	slices.Sort(found)
+	return found, nil
 }
 
 // TestSeededTreeFailsRule2 is the stage scenario "SafeHTML cannot be forged": the

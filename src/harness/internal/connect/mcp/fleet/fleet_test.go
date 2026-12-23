@@ -4,7 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -118,6 +121,44 @@ func TestCrashedServerRestartedWithinBudget(t *testing.T) {
 	}
 }
 
+// TestCallAtRefusesAReplacement: a call bound to a connection's generation is
+// refused, with nothing sent to the server, once a restarted connection has
+// replaced it, even though the entry is connected again.
+func TestCallAtRefusesAReplacement(t *testing.T) {
+	bin := stubmcp.Build(t)
+	count := filepath.Join(t.TempDir(), "calls")
+	opts := stubmcp.Options{CrashFrom: 2, CountFile: count}
+	f := New(Options{Version: "test"})
+	rec := record(f)
+	closeFleet(t, f)
+	ctx := context.Background()
+	if err := f.Add(ctx, Entry{
+		Name: "stub", Argv: append([]string{bin}, opts.Flags()...),
+		Launch:  sandbox.Trusted("fleet test: the stub MCP server built by the test"),
+		Restart: Budget{MaxRestarts: 1, InitialDelay: 10 * time.Millisecond},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	first, _ := f.Status("stub")
+	if res, err := f.CallAt(ctx, "stub", first.Generation, "echo", echo); err != nil || res.Blocks[0].Text != "hi" {
+		t.Fatalf("call on the current generation = %+v, %v", res, err)
+	}
+	if _, err := f.CallAt(ctx, "stub", first.Generation, "echo", echo); conn.KindOf(err) != conn.ServerRestarted {
+		t.Fatalf("crashing call: %v, want %s", err, conn.ServerRestarted)
+	}
+	rec.wait(t, Connected, 2)
+	now, _ := f.Status("stub")
+	if now.State != Connected || now.Generation == first.Generation {
+		t.Fatalf("after the restart: %+v, want a new connected generation", now)
+	}
+	if _, err := f.CallAt(ctx, "stub", first.Generation, "echo", echo); conn.KindOf(err) != conn.ServerUnavailable {
+		t.Fatalf("a call bound to the replaced generation: %v, want %s", err, conn.ServerUnavailable)
+	}
+	if b, err := os.ReadFile(count); err != nil || strings.TrimSpace(string(b)) != "2" {
+		t.Fatalf("calls the server received = %q (%v), want 2: the refused call reached it", b, err)
+	}
+}
+
 func TestHTTPEntryAndRemove(t *testing.T) {
 	spec := stubmcp.HTTP(t, stubmcp.Options{Tools: 3})
 	f := New(Options{})
@@ -219,6 +260,69 @@ func failStops(f *Fleet, n int) *int {
 		return real(ctx, p, grace)
 	}
 	return failed
+}
+
+// TestSentTellsTheWrittenRequest: Entry.Sent hears a tool call's request once
+// it is written to the child's standard input.
+func TestSentTellsTheWrittenRequest(t *testing.T) {
+	bin := stubmcp.Build(t)
+	var mu sync.Mutex
+	var sent []string
+	f := New(Options{Version: "test"})
+	closeFleet(t, f)
+	ctx := context.Background()
+	if err := f.Add(ctx, Entry{
+		Name: "stub", Argv: []string{bin},
+		Launch: sandbox.Trusted("fleet test: the stub MCP server built by the test"),
+		Sent: func(b []byte) {
+			mu.Lock()
+			defer mu.Unlock()
+			sent = append(sent, string(b))
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Call(ctx, "stub", "echo", echo); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if !slices.ContainsFunc(sent, func(m string) bool {
+		return strings.Contains(m, `"tools/call"`) && strings.Contains(m, `"echo"`)
+	}) {
+		t.Fatalf("Sent heard no echo tools/call request: %q", sent)
+	}
+}
+
+// TestOutputKeepsTheEndedProcess: once the server's process has ended and no
+// replacement runs, Output still reports that process's standard error and
+// pid, for the failure report of whoever started it.
+func TestOutputKeepsTheEndedProcess(t *testing.T) {
+	bin := stubmcp.Build(t)
+	opts := stubmcp.Options{CrashFrom: 1}
+	f := New(Options{Version: "test"})
+	rec := record(f)
+	closeFleet(t, f)
+	ctx := context.Background()
+	if err := f.Add(ctx, Entry{
+		Name: "stub", Argv: append([]string{bin}, opts.Flags()...),
+		Launch:  sandbox.Trusted("fleet test: the stub MCP server built by the test"),
+		Restart: Budget{MaxRestarts: 0},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_, running := f.Output("stub")
+	if running == 0 {
+		t.Fatal("no pid for the running server")
+	}
+	if _, err := f.Call(ctx, "stub", "echo", echo); err == nil {
+		t.Fatal("the crashing call succeeded")
+	}
+	rec.wait(t, Failed, 1)
+	stderr, pid := f.Output("stub")
+	if pid != running || !strings.Contains(stderr, "stub-mcp: crashing on a tool call") {
+		t.Fatalf("Output after the server ended = %q, %d; want its stderr and pid %d", stderr, pid, running)
+	}
 }
 
 // DH-ADR-CONNECT-3: a server that ended and whose tree cannot be confirmed

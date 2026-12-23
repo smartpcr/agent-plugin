@@ -41,10 +41,12 @@ const presetName = "agent.preset"
 const sharingName = sharing.Name
 
 // perOriginSenders names, per per-origin sharing kind (sharing.PerOrigin), the
-// component that sends it. Such a kind needs no endpoint and its setting is on by
-// default (each origin still needs the operator's opt-in), so it is in a tree's
-// egress set only when the tree mounts its sender (C132).
-var perOriginSenders = map[sharing.Kind]string{sharing.WebFetch: "web.fetch.http"}
+// components that send it: web-fetch is sent by the fetch provider and by the
+// browser MCP's guard proxy (x.browser.mcp). Such a kind needs no endpoint and
+// its setting is on by default (each origin still needs the operator's opt-in),
+// so it is in a tree's egress set only when the tree mounts one of its senders
+// (C132).
+var perOriginSenders = map[sharing.Kind][]string{sharing.WebFetch: {"web.fetch.http", "x.browser.mcp"}}
 
 // OptionalItem is one row of the optional list.
 type OptionalItem struct {
@@ -56,14 +58,25 @@ type OptionalItem struct {
 	Reason string `json:"reason"`
 }
 
-// Optional returns the embedded optional list, in file order.
+// cloudOptional is the optional rows of the cloud routes a dsh_bedrock, dsh_vertex
+// or dsh_azure build compiles in (optional_*.go, DH-D-LLM-7 to -9): no shipped
+// layer mounts them (INV-M5-11). Empty in the default build, whose catalogue has no
+// cloud route, so optional.yml carries no row for them (D-M5-3).
+var cloudOptional []OptionalItem
+
+// Optional returns the embedded optional list, in file order, then the rows of the
+// cloud routes this build compiles in (cloudOptional).
 func Optional() ([]OptionalItem, error) {
 	file := "bundles/" + OptionalName + ".yml"
 	data, err := bundles.ReadFile(file)
 	if err != nil {
 		return nil, herr.Wrap(ReasonBadOptional, err, "optional list")
 	}
-	return ParseOptional(file, data)
+	items, err := ParseOptional(file, data)
+	if err != nil {
+		return nil, err
+	}
+	return append(items, cloudOptional...), nil
 }
 
 // ParseOptional decodes an optional list: a YAML sequence of rows, each with a
@@ -255,7 +268,7 @@ func Coverage(catalogue []string) error {
 // environment is not read: DSH_SHARING_OFF only shrinks the set. A config that
 // does not decode strictly (an expression included) is ReasonBadSharing. A
 // per-origin kind (web-fetch) is listed only when the tree mounts, enabled, the
-// component that sends it (perOriginSenders).
+// components that send it (perOriginSenders).
 func Egress(tree []loader.EntryOptions) ([]sharing.Status, error) {
 	mounted := map[string]bool{}
 	var names func([]loader.EntryOptions)
@@ -285,7 +298,7 @@ func Egress(tree []loader.EntryOptions) ([]sharing.Status, error) {
 					}
 				}
 				for _, st := range sharing.New(cfg, nil).Senders() {
-					if sender, ok := perOriginSenders[st.Kind]; ok && !mounted[sender] {
+					if senders, ok := perOriginSenders[st.Kind]; ok && !slices.ContainsFunc(senders, func(s string) bool { return mounted[s] }) {
 						continue
 					}
 					if st.State == sharing.StateOn {

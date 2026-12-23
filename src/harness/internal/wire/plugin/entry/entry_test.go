@@ -126,7 +126,7 @@ func newRig(t *testing.T, safe bool, o stubplugin.Options) *rig {
 			t.Fatal(err)
 		}
 	}
-	wait(t)(root.Use(host.Component, cordis.None{}))
+	wait(t)(root.Use(host.Component, nil))
 
 	grants := []plugin.Capability{{Name: plugin.CapToolsOffer},
 		{Name: plugin.CapToolsCall, Parameters: &plugin.Parameters{Tools: []string{"echo_parent"}}}}

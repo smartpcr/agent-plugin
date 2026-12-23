@@ -22,6 +22,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools/core"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools/endpoint"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools/scriptwire"
+	"github.com/smartpcr/agent-plugin/src/sdk/jsonrpc"
 )
 
 // recLog is a tools.Log that keeps every draft in memory.
@@ -372,7 +373,62 @@ func TestRevokeScriptEnv(t *testing.T) {
 	})
 }
 
-// Without AllowScriptCalls naming the tool, no token is minted.
+// DH-ADR-29 at the endpoint: a call-hosting tool may not hand its token over;
+// a job-form tool may, once, and then the token outlives the call and its
+// step view, ScriptEnv refuses to mint for the call again, and the revoke the
+// hand-over returned (the job settling or stopped) kills the token.
+func TestHandOverScriptEnvToAJob(t *testing.T) {
+	var env []string
+	var revoke func()
+	var body func(run tools.Run)
+	jobHost := tools.Define(tools.Spec[hostIn, readOut]{Name: "job_host", Description: "Hands its token to a job.", HostsScripts: tools.HostsJob,
+		Run: func(_ context.Context, _ hostIn, run tools.Run) (readOut, error) { body(run); return readOut{}, nil }})
+	e := newEnv(t, endpoint.Config{}, true, jobHost)
+	if _, err := e.svc.AllowScriptCalls(e.root, "job_host"); err != nil {
+		t.Fatal(err)
+	}
+	e.host(t, &recLog{}, func(run tools.Run) (string, error) {
+		if _, _, err := run.HandOverScriptEnv(); !errors.Is(err, &tools.Error{Code: tools.CodeEndpointUnavailable}) {
+			t.Errorf("a call-hosting tool handed its token over: %v", err)
+		}
+		return "", nil
+	})
+
+	v, err := e.svc.Resolve(context.Background(), tools.Target{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var handErr, againErr, envErr error
+	body = func(run tools.Run) {
+		env, revoke, handErr = run.HandOverScriptEnv()
+		_, _, againErr = run.HandOverScriptEnv()
+		_, envErr = run.ScriptEnv()
+	}
+	args, _ := json.Marshal(hostIn{Script: "x"})
+	if _, err := e.svc.ExecuteBatch(context.Background(), tools.Batch{View: v, Log: &recLog{},
+		Calls: []tools.CallRequest{{ID: "outer-job", Name: "job_host", Arguments: string(args)}}}); err != nil {
+		t.Fatal(err)
+	}
+	v.Release()
+	if handErr != nil {
+		t.Fatal(handErr)
+	}
+	for _, err := range []error{againErr, envErr} {
+		if !errors.Is(err, &tools.Error{Code: tools.CodeTokenRejected}) {
+			t.Errorf("after the hand-over: %v, want token-rejected", err)
+		}
+	}
+	address, token := envOf(t, env)
+	call := scriptwire.Request{Token: token, Name: "read_file", Args: json.RawMessage(`{"path":"a.txt"}`)}
+	if r := send(t, address, scriptwire.MethodCall, call); r.Outcome != scriptwire.OK {
+		t.Fatalf("the handed token after the call and its view ended: %+v", r)
+	}
+	revoke()
+	revoke()
+	if r := send(t, address, scriptwire.MethodCall, call); r.Outcome != scriptwire.TokenRejected {
+		t.Fatalf("the handed token after its revoke: %+v", r)
+	}
+}
 func TestNotAllowedMintsNothing(t *testing.T) {
 	e := newEnv(t, endpoint.Config{}, false)
 	e.host(t, &recLog{}, func(run tools.Run) (string, error) {
@@ -686,17 +742,58 @@ func TestConnectionsBounded(t *testing.T) {
 		return c
 	}
 	dial() // holds the one served connection, idle
-	r, err := scriptwire.Send(context.Background(), address, scriptwire.MethodList, scriptwire.Request{Token: "x"})
-	if err != nil || r.Outcome != scriptwire.Limit || r.Error.Limit != "maxConnections" {
-		t.Fatalf("over the bound: %+v, %v", r, err)
-	}
+	// Every refusal slot is held before the next connection, and none is
+	// answered until after it: an answered refusal frees its slot only once its
+	// goroutine ends, so a later connection could take it.
+	refusals := make([]net.Conn, 0, endpoint.MaxRefusals)
 	for range endpoint.MaxRefusals {
-		dial()
+		refusals = append(refusals, dial())
 	}
 	c := dial()
-	_ = c.SetReadDeadline(time.Now().Add(endpoint.RefusalTimeout / 2))
-	_, err = c.Read(make([]byte, 1))
+	// Short reads until the close shows: on Windows a read already pending
+	// when the endpoint closes the connection can miss it, though the next
+	// read sees it. A refused connection would stay open for RefusalTimeout.
+	var err error
+	for until := time.Now().Add(endpoint.RefusalTimeout / 2); ; {
+		_ = c.SetReadDeadline(time.Now().Add(50 * time.Millisecond))
+		_, err = c.Read(make([]byte, 1))
+		if ne, ok := err.(net.Error); !ok || !ne.Timeout() || time.Now().After(until) {
+			break
+		}
+	}
 	if ne, ok := err.(net.Error); err == nil || (ok && ne.Timeout()) {
 		t.Fatalf("a connection past the refusals read %v, want it closed unread", err)
 	}
+	r, err := askOn(refusals[0], scriptwire.MethodList, scriptwire.Request{Token: "x"})
+	if err != nil || r.Outcome != scriptwire.Limit || r.Error == nil || r.Error.Limit != "maxConnections" {
+		t.Fatalf("over the bound: %+v, %v", r, err)
+	}
+}
+
+// askOn sends one request on the open connection c and reads its reply, as
+// scriptwire.Send does on a connection it dials.
+func askOn(c net.Conn, method string, req scriptwire.Request) (scriptwire.Reply, error) {
+	req.V = scriptwire.Version
+	_ = c.SetDeadline(time.Now().Add(endpoint.RefusalTimeout))
+	params, err := json.Marshal(req)
+	if err != nil {
+		return scriptwire.Reply{}, err
+	}
+	if err := jsonrpc.NewWriter(c, scriptwire.MaxFrameBytes).Write(&jsonrpc.Request{ID: jsonrpc.Int64ID(1), Method: method, Params: params}); err != nil {
+		return scriptwire.Reply{}, err
+	}
+	f, err := jsonrpc.NewReader(c, scriptwire.MaxFrameBytes).Read()
+	if err != nil {
+		return scriptwire.Reply{}, err
+	}
+	resp, ok := f.(*jsonrpc.Response)
+	if !ok {
+		return scriptwire.Reply{}, fmt.Errorf("answered with a %T, not a response", f)
+	}
+	if resp.Error != nil {
+		return scriptwire.Reply{}, resp.Error
+	}
+	var r scriptwire.Reply
+	err = json.Unmarshal(resp.Result, &r)
+	return r, err
 }

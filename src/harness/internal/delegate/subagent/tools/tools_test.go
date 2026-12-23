@@ -151,6 +151,73 @@ func TestDelegationToolRefusesAnUnknownRoute(t *testing.T) {
 	}
 }
 
+// DH-D-SUBAGENT-8, architecture F6: a target whose runner names an external
+// provider starts its children through the runner published as of the call;
+// with none published (no layer mounts it, or --safe) the call is refused
+// subagent/unavailable and starts nothing.
+type namedRunner struct{ subagent.Runner }
+
+func (namedRunner) Provider() string { return "codex" }
+
+func TestDelegationToolRunsTheNamedProvider(t *testing.T) {
+	rt := &fakeRT{}
+	var published subagent.Runner
+	tg := subagenttools.NewTarget(rt, nil, subagenttools.Config{Instance: "codex", Runner: "codex"}, nil, local.Spawn()).
+		WithRunners(func(p string) subagent.Runner {
+			if p != "codex" {
+				t.Errorf("looked up %q", p)
+			}
+			return published
+		})
+	in := subagenttools.DelegateIn{Description: "fix", Prompt: "fix the test"}
+	if _, err := tg.Delegate(context.Background(), in, lead); !errors.Is(err, subagent.ErrUnavailable) || len(rt.starts) != 0 {
+		t.Fatalf("no runner published = %v, %d starts", err, len(rt.starts))
+	}
+	published = namedRunner{}
+	if _, err := tg.Delegate(context.Background(), in, lead); err != nil {
+		t.Fatal(err)
+	}
+	if s := rt.starts[0]; s.Runner != published || s.Provider != nil || s.Creator != lead.Agent || s.Prompt != in.Prompt {
+		t.Fatalf("the started spec = %+v", s)
+	}
+}
+
+// DH-D-SUBAGENT-8, limits claude-code.8 and codex.8: a foreign product takes
+// no harness preset and no per-call model choice, so a target whose published
+// runner lacks those capabilities is refused when it loads, as is any runner
+// target with a fork; a runner that declares them (dsh-sdk) takes them.
+type capableRunner struct {
+	subagent.Runner
+	caps subagent.Capabilities
+}
+
+func (r capableRunner) Capabilities() subagent.Capabilities { return r.caps }
+
+func TestRunnerTargetRefusesWhatItsRunnerLacks(t *testing.T) {
+	load := func(c subagenttools.Config, caps subagent.Capabilities) error {
+		c.Runner = "codex"
+		_, err := subagenttools.NewTarget(&fakeRT{}, nil, c, nil, local.Spawn()).
+			WithRunners(func(string) subagent.Runner { return capableRunner{caps: caps} }).Declaration()
+		return err
+	}
+	all := subagent.Capabilities{Continuable: true, Preset: true, ModelOptions: true, CanAsk: true}
+	for name, c := range map[string]subagenttools.Config{
+		"preset":  {Preset: "reviewer"},
+		"presets": {Presets: []string{"reviewer"}},
+		"routes":  {Routes: []vocab.RouteID{"vendor/model-a"}},
+	} {
+		if err := load(c, subagent.Capabilities{}); err == nil {
+			t.Errorf("a runner target with %s loaded although its runner lacks it", name)
+		}
+		if err := load(c, all); err != nil {
+			t.Errorf("a runner target with %s whose runner declares it = %v", name, err)
+		}
+	}
+	if err := load(subagenttools.Config{Fork: true}, all); err == nil {
+		t.Error("a runner target with fork loaded")
+	}
+}
+
 // With wait the tool returns the settled run with its answer cut to the
 // notice bound, and a cancelled call disposes the child.
 func TestDelegationToolWait(t *testing.T) {

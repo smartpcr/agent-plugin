@@ -14,9 +14,12 @@ import (
 const lanePanes = `(() => { const p = [...document.querySelectorAll('#side.side-split > .side-pane')].map((e) => e.getBoundingClientRect()); return p.length === 2 && p[0].width > 0 && p[1].width > 0 ? p : null; })()`
 
 // laneReady is the start of an expression that holds once the page has loaded,
-// htmx (whose forms the side panel's controls are) is ready and the stream has
-// drawn the aside, so a click does not land on a node about to be replaced.
-const laneReady = `document.readyState === 'complete' && !!window.htmx && document.getElementById('ui-state')?.dataset.state === 'live' && document.getElementById('ui-state').dataset.epoch !== '0' && `
+// htmx (whose forms the side panel's controls are) is ready, the stream has
+// drawn the aside and every framed island in the aside (a terminal tab) shows
+// its frame, so a click does not land on a node about to be replaced or moved:
+// the island loader keeps a frame hidden until it mounts, then shows it, which
+// pushes the controls below it down by the frame's height.
+const laneReady = `document.readyState === 'complete' && !!window.htmx && document.getElementById('ui-state')?.dataset.state === 'live' && document.getElementById('ui-state').dataset.epoch !== '0' && ![...document.querySelectorAll('#aside [data-island][data-frame]')].some((el) => !el.querySelector(':scope > iframe:not([hidden])')) && `
 
 // TestLaneSidePanesSplit is the side panel's layout (DH-D-UISIDE-3) in the
 // browser: three terminal tabs, the panel split and two tabs moved to the

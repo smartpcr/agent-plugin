@@ -1,12 +1,30 @@
 module github.com/smartpcr/agent-plugin/src/harness
 
-go 1.27.4
+go 1.27.5
 
 require (
+	// The Azure Entra route's authentication, internal/llm/provider/azureentra (DH-D-LLM-9,
+	// C186): chosen by docs/harness/libs/azure-sdk-for-go-azidentity.md for the
+	// non-interactive Entra token credentials (azidentity) and their option and token
+	// types (azcore). Linked only under the dsh_azure tag (D-M5-3, INV-M5-6) and imported
+	// only by that package (archtest CloudModules rule 4); MIT, no cgo.
+	github.com/Azure/azure-sdk-for-go/sdk/azcore v1.24.1
+	// The Entra token credentials of the Azure Entra route (DH-D-LLM-9); as above.
+	github.com/Azure/azure-sdk-for-go/sdk/azidentity v1.15.0
 	// One semantic-version dialect for internal/util/version (DH-D-UTIL-4): chosen by
 	// docs/harness/libs/semver.md DH-ADR-SEMVER-1 for npm-style ranges with
 	// prereleases on request; MIT, no dependencies (RM-10).
 	github.com/Masterminds/semver/v3 v3.5.0
+	// The Bedrock route's authentication, internal/llm/provider/bedrock (DH-D-LLM-7, C184):
+	// chosen by docs/harness/libs/aws-sdk-go-v2.md for the standard credential chain
+	// (config), SigV4 (aws/signer/v4) and the response framing (aws/protocol/eventstream);
+	// no service client. Linked only under the dsh_bedrock tag (D-M5-3, INV-M5-6) and
+	// imported only by that package (archtest CloudModules rule 4); Apache-2.0, no cgo.
+	github.com/aws/aws-sdk-go-v2 v1.49.0
+	// The vnd.amazon.eventstream decoder of the Bedrock route (DH-D-LLM-7); as above.
+	github.com/aws/aws-sdk-go-v2/aws/protocol/eventstream v1.7.29
+	// The AWS standard credential chain of the Bedrock route (DH-D-LLM-7); as above.
+	github.com/aws/aws-sdk-go-v2/config v1.33.27
 	// Line diffs for internal/util/textdiff (DH-D-FS-2): chosen by
 	// docs/harness/libs/diff.md; BSD-3-Clause and MIT, no requirements.
 	github.com/aymanbagabas/go-udiff v0.4.2
@@ -76,7 +94,9 @@ require (
 	github.com/hashicorp/yamux v0.1.2
 	// Opt-in response gzip of host.listen, internal/host/listen (DH-D-HOST-1): chosen by
 	// docs/harness/libs/compression.md DH-ADR-COMPRESSION-1 (package gzhttp, zstd
-	// disabled); BSD-3-Clause and Apache-2.0, no requirements (RM-10), no cgo.
+	// disabled); BSD-3-Clause and Apache-2.0, no requirements (RM-10), no cgo. Its
+	// zstd decoder reads upstream format-4 sessions in internal/session/upstreamimport
+	// (DH-D-STORE-10): docs/harness/libs/klauspost-compress-zstd.md.
 	github.com/klauspost/compress v1.20.4
 	// The Landlock ruleset of the launch stage, internal/world/sandbox/launch (DH-D-SANDBOX-4):
 	// chosen by docs/harness/libs/node-addon-system.md (DH-LIB-GOLANDLOCK, DH-ADR-NATIVESYSTEM-1)
@@ -98,7 +118,7 @@ require (
 	// The cordis port (packages cordis, loader, timer) the harness is built on
 	// (design.md sec. 4.2, DH-ADR-26, RM-4): pinned to a committed revision, never
 	// replaced, so a GOWORK=off release build resolves it from this go.mod and go.sum.
-	github.com/smartpcr/agent-plugin/src/go v0.1.5-0.20261203113005-95e86469926c
+	github.com/smartpcr/agent-plugin/src/go v0.1.5
 	// The SDK module (jsonrpc codec, protocol message types and schema) the harness
 	// serves (design.md sec. 4.2, DH-ADR-26, RM-4): pinned the same way.
 	github.com/smartpcr/agent-plugin/src/sdk v0.0.0-20261203110653-1fc3ec8610ce
@@ -129,7 +149,7 @@ require (
 	// test/e2e/harness-DSH-M4 only): the operator's OpenSSH client reaches it on loopback.
 	// Test code only, never linked into dsh, whose ssh world runs OpenSSH (DH-ADR-SANDBOX-7);
 	// BSD-3-Clause, requires golang.org/x/sys at the version pinned here.
-	golang.org/x/crypto v0.59.0
+	golang.org/x/crypto v0.60.0
 	// The HTML tokenizer bluemonday sanitizes with, held at a current release so its
 	// parser fixes reach the sanitizer; the render tests parse the output with its html
 	// package (DH-T-UICONV-8); BSD-3-Clause.
@@ -140,7 +160,16 @@ require (
 	golang.org/x/image v0.48.0
 	// Also the charset decoding of fetched pages in internal/connect/web/httpfetch
 	// (golang.org/x/net/html/charset, DH-ADR-CONNECT-9, DH-LIB-CONNECT); BSD-3-Clause.
-	golang.org/x/net v0.63.0
+	// v0.64.0 fixes GO-2026-7052, which govulncheck reported against v0.63.0; it
+	// requires golang.org/x/crypto v0.60.0, pinned above.
+	golang.org/x/net v0.64.0
+	// The Vertex route's authentication, internal/llm/provider/vertex (DH-D-LLM-8, C185):
+	// chosen by docs/harness/libs/golang-oauth2-google.md for the Google
+	// application-default credentials (oauth2/google) and their refreshing token
+	// source; it requires cloud.google.com/go/compute/metadata v0.3.0. Linked only under
+	// the dsh_vertex tag (D-M5-3, INV-M5-6) and imported only by that package (archtest
+	// CloudModules rule 4); BSD-3-Clause, no cgo.
+	golang.org/x/oauth2 v0.38.0
 	// File identity, locks, POSIX rename and filesystem type for internal/util/fsx
 	// (DH-D-FS-1): docs/harness/libs/node-fs-path-os-zlib.md; BSD-3-Clause.
 	golang.org/x/sys v0.50.0
@@ -148,7 +177,8 @@ require (
 	// character before it as go-headless-term keeps one rune per cell (DH-T-XTERM-9),
 	// and the NFKD/NFC folding of the pick-list filter (DH-LIB-FUZZYSORT, chosen by
 	// docs/harness/libs/fuzzysort.md); imported only by internal/world/terminal/screen
-	// and internal/util/textsearch; BSD-3-Clause, already in the module graph (RM-10).
+	// and internal/util/textsearch, and its language tags by internal/x/translate
+	// (x-recommendations-misc.md §6.1); BSD-3-Clause, already in the module graph (RM-10).
 	golang.org/x/text v0.44.0
 	// The session store's engine, imported only by internal/session/store/sqlite
 	// (DH-D-STORE-2): chosen by docs/harness/libs/sqlite.md DH-ADR-SQLITE-1 as pure
@@ -159,6 +189,21 @@ require (
 )
 
 require (
+	cloud.google.com/go/compute/metadata v0.3.0 // indirect
+	github.com/Azure/azure-sdk-for-go/sdk/internal v1.13.1 // indirect
+	github.com/AzureAD/microsoft-authentication-library-for-go v1.10.1 // indirect
+	github.com/aws/aws-sdk-go-v2/credentials v1.21.8 // indirect
+	github.com/aws/aws-sdk-go-v2/feature/ec2/imds v1.20.12 // indirect
+	github.com/aws/aws-sdk-go-v2/internal/configsources v1.5.15 // indirect
+	github.com/aws/aws-sdk-go-v2/internal/endpoints/v2 v2.8.15 // indirect
+	github.com/aws/aws-sdk-go-v2/internal/v4a v1.5.15 // indirect
+	github.com/aws/aws-sdk-go-v2/service/internal/accept-encoding v1.13.27 // indirect
+	github.com/aws/aws-sdk-go-v2/service/internal/presigned-url v1.14.15 // indirect
+	github.com/aws/aws-sdk-go-v2/service/signin v1.14.3 // indirect
+	github.com/aws/aws-sdk-go-v2/service/sso v1.39.8 // indirect
+	github.com/aws/aws-sdk-go-v2/service/ssooidc v1.44.8 // indirect
+	github.com/aws/aws-sdk-go-v2/service/sts v1.55.0 // indirect
+	github.com/aws/smithy-go v1.28.11 // indirect
 	// CSS parsing bluemonday links; the render policy allows no style, so it parses nothing
 	// (DH-D-UICONV-2); MIT.
 	github.com/aymerick/douceur v0.2.0 // indirect
@@ -175,6 +220,7 @@ require (
 	// The session-bus client go-keyring reaches the Linux Secret Service with: a unix socket,
 	// pure Go (DH-LIB-HUMANKEYRING); BSD-2-Clause.
 	github.com/godbus/dbus/v5 v5.2.2 // indirect
+	github.com/golang-jwt/jwt/v5 v5.4.0 // indirect
 	github.com/google/uuid v1.6.0 // indirect
 	// The CSS scanner douceur requires (DH-D-UICONV-2); BSD-3-Clause.
 	github.com/gorilla/css v1.0.1 // indirect
@@ -182,13 +228,16 @@ require (
 	github.com/hashicorp/go-memdb v1.3.5 // indirect
 	github.com/hashicorp/golang-lru v0.5.4 // indirect
 	github.com/inconshreveable/mousetrap v1.1.0 // indirect
+	github.com/kylelemons/godebug v1.1.0 // indirect
 	github.com/mattn/go-isatty v0.0.24 // indirect
 	github.com/ncruces/go-strftime v1.1.0 // indirect
+	github.com/pkg/browser v0.0.0-20240102092130-5ac0b6a4141c // indirect
 	github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec // indirect
 	github.com/santhosh-tekuri/jsonschema/v6 v6.0.2 // indirect
 	github.com/spf13/cast v1.7.1 // indirect
 	github.com/unilibs/uniwidth v0.1.0 // indirect
 	github.com/yosida95/uritemplate/v3 v3.0.2 // indirect
+	golang.org/x/sync v0.25.0 // indirect
 	// Required by go-landlock's all-threads path, which the harness never calls; without cgo it
 	// uses syscall.AllThreadsSyscall and compiles no C (node-addon-system.md); BSD-3-Clause OR
 	// GPL-2.0-only.

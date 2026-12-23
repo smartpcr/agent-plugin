@@ -2,7 +2,9 @@
 // tool, which starts one foreground run on workflow.Service and returns one
 // bounded result when it settles. It hosts scripts for its own call: the run's
 // script receives the call's script environment, and the token is revoked on
-// every way the run ends and when the call leaves execution (INV-11).
+// every way the run ends and when the call leaves execution (INV-11). Where a
+// jobs registry is mounted it also has the background form (DH-D-PTC-6,
+// background.go): the call's token is handed to a registered job.
 package tools
 
 import (
@@ -17,6 +19,7 @@ import (
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/catalog"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/jobs"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/workflow"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/workflow/engine"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
@@ -35,8 +38,8 @@ const ToolName = "workflow"
 // DefaultMaxResultBytes bounds the standard output the result carries.
 const DefaultMaxResultBytes = 50_000
 
-// Config is workflow/tools.Config. The background form (DH-D-PTC-6) is not
-// mounted yet, so the tool has no run_in_background argument.
+// Config is workflow/tools.Config. The background form (DH-D-PTC-6) is offered
+// when a jobs registry is mounted, not by configuration.
 type Config struct {
 	ToolName       string `json:"toolName,omitempty"`
 	MaxResultBytes int    `json:"maxResultBytes,omitempty" dsh:"min=0"`
@@ -76,8 +79,10 @@ type In struct {
 	MaxAgents      int `json:"maxAgents,omitempty" dsh:"min=0" jsonschema:"the most subagents the run may start; may only lower the configured cap"`
 }
 
-// Result is the structured result of a run that completed.
+// Result is the structured result of a run that completed, or of a background
+// run that started (JobID set, Stop "running").
 type Result struct {
+	JobID         string           `json:"jobId,omitempty"`
 	RunID         workflow.RunID   `json:"runId"`
 	Stop          string           `json:"stop"`
 	ExitCode      int              `json:"exitCode"`
@@ -94,13 +99,16 @@ type Result struct {
 // ModelText is the text the model reads.
 func (r Result) ModelText() (string, error) { return r.text, nil }
 
-// Deps are what the tool runs with; Workdir may be nil.
+// Deps are what the tool runs with; Workdir may be nil. Jobs, when set, is the
+// registry the background form (DH-D-PTC-6) registers its runs in: only then
+// does the tool declare the job form and offer run_in_background.
 type Deps struct {
 	Engine workflow.Service
 	// Log is the live session a run's events go to.
 	Log      func(session.ID) (workflow.Log, bool)
 	Resolver sandbox.Resolver
 	Workdir  workdir.Lookup
+	Jobs     jobs.Registry
 }
 
 type tool struct {
@@ -118,6 +126,18 @@ func Declare(deps Deps, cfg Config) *htools.Declaration {
 	// The engine's budget and stop ladder end the run before the pipeline's
 	// budget does, so the result, not tools/timeout, reports it.
 	ladder := t.eng.Grace + t.eng.SettleTimeout + 5*time.Second
+	if deps.Jobs != nil {
+		return htools.Define(htools.Spec[BackgroundIn, Result]{
+			Name:            t.cfg.ToolName,
+			Description:     t.description() + backgroundDescription,
+			Run:             t.runEither,
+			Timeout:         t.eng.MaxRuntime + ladder,
+			Grace:           min(ladder, htools.MaxGrace),
+			BoundsOwnOutput: true,
+			Effects:         []htools.Effect{htools.EffectFiles, htools.EffectProcess, htools.EffectNetwork},
+			HostsScripts:    htools.HostsJob,
+		})
+	}
 	return htools.Define(htools.Spec[In, Result]{
 		Name:            t.cfg.ToolName,
 		Description:     t.description(),
@@ -152,20 +172,42 @@ func (t *tool) description() string {
 func (t *tool) run(ctx context.Context, in In, run htools.Run) (Result, error) {
 	// Whatever happens below, the call's token dies with the call.
 	defer run.RevokeScriptEnv()
+	req, err := t.prepare(ctx, in, run)
+	if err != nil {
+		return Result{}, err
+	}
+	if req.ScriptEnv, err = run.ScriptEnv(); err != nil {
+		return Result{}, fail(workflow.CodeUnavailable, "no script environment: "+err.Error())
+	}
+	req.Revoke = run.RevokeScriptEnv
+	r, err := t.deps.Engine.Start(ctx, req)
+	if err != nil {
+		return Result{}, asFail(err)
+	}
+	// The engine watches ctx: the call's end stops the run, and Done follows
+	// its stop ladder and workflow/run-end.
+	<-r.Done()
+	return t.result(req.Meta, r.Info().ID, r.Result())
+}
+
+// prepare is the request of a run of in, its script environment and revoke
+// left to the caller: the hosting session, its launch policy with the
+// endpoint's directory admitted, the working directory and the decoded meta.
+func (t *tool) prepare(ctx context.Context, in In, run htools.Run) (workflow.Request, error) {
 	sess := run.Agent.Session
 	if sess == "" || t.deps.Engine == nil || t.deps.Log == nil || t.deps.Resolver == nil {
-		return Result{}, fail(workflow.CodeUnavailable, "a workflow needs a session, the engine and the sandbox policy")
+		return workflow.Request{}, fail(workflow.CodeUnavailable, "a workflow needs a session, the engine and the sandbox policy")
 	}
 	log, ok := t.deps.Log(sess)
 	if !ok {
-		return Result{}, fail(workflow.CodeUnavailable, fmt.Sprintf("session %s is not live here", sess))
+		return workflow.Request{}, fail(workflow.CodeUnavailable, fmt.Sprintf("session %s is not live here", sess))
 	}
 	pol, err := t.deps.Resolver.Resolve(ctx, sandbox.Request{Session: sess})
 	if err == nil {
 		err = pol.Validate()
 	}
 	if err != nil {
-		return Result{}, fail(workflow.CodeUnavailable, "no launch policy: "+err.Error())
+		return workflow.Request{}, fail(workflow.CodeUnavailable, "no launch policy: "+err.Error())
 	}
 	var dir string
 	if t.deps.Workdir != nil {
@@ -174,40 +216,28 @@ func (t *tool) run(ctx context.Context, in In, run htools.Run) (Result, error) {
 			dir, err = a.Path()
 		}
 		if err != nil {
-			return Result{}, fail(workflow.CodeUnavailable, "the working directory: "+err.Error())
+			return workflow.Request{}, fail(workflow.CodeUnavailable, "the working directory: "+err.Error())
 		}
-	}
-	scriptEnv, err := run.ScriptEnv()
-	if err != nil {
-		return Result{}, fail(workflow.CodeUnavailable, "no script environment: "+err.Error())
 	}
 	// The confined script reaches the endpoint only if its backend admits the
 	// endpoint's directory (DH-D-SANDBOX-7).
 	if d := run.ScriptDir(); d != "" {
 		if pol, err = pol.WithEndpoint(d); err != nil {
-			return Result{}, fail(workflow.CodeUnavailable, err.Error())
+			return workflow.Request{}, fail(workflow.CodeUnavailable, err.Error())
 		}
 	}
 	meta := workflow.Meta{Name: in.Meta.Name, Description: in.Meta.Description, WhenToUse: in.Meta.WhenToUse}
 	if len(in.Meta.Phases) > 0 && string(in.Meta.Phases) != "null" {
 		if err := json.Unmarshal(in.Meta.Phases, &meta.Phases); err != nil {
-			return Result{}, fail(workflow.CodeInvalidMeta, "meta.phases is not a list of {title, detail}: "+err.Error())
+			return workflow.Request{}, fail(workflow.CodeInvalidMeta, "meta.phases is not a list of {title, detail}: "+err.Error())
 		}
 	}
-	r, err := t.deps.Engine.Start(ctx, workflow.Request{
+	return workflow.Request{
 		Owner: run.Agent, Hosting: run.CallID, Meta: meta,
 		Script: workflow.Script{Text: in.Script, Interpreter: in.Interpreter},
 		Args:   in.Args, Budget: time.Duration(in.TimeoutMinutes) * time.Minute, MaxAgents: in.MaxAgents,
-		Dir: dir, Env: baseEnv(), Policy: pol, ScriptEnv: scriptEnv,
-		Revoke: run.RevokeScriptEnv, Log: log,
-	})
-	if err != nil {
-		return Result{}, asFail(err)
-	}
-	// The engine watches ctx: the call's end stops the run, and Done follows
-	// its stop ladder and workflow/run-end.
-	<-r.Done()
-	return t.result(meta, r.Info().ID, r.Result())
+		Dir: dir, Env: baseEnv(), Policy: pol, Log: log,
+	}, nil
 }
 
 // baseEnv is the scrubbed host environment with the running dsh first on PATH,
@@ -316,6 +346,12 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 	}}
 	if wd, ok := workdir.Key.Lookup(ctx); ok {
 		deps.Workdir = wd
+	}
+	if jr, ok := jobs.Key.Lookup(ctx); ok && jr != nil {
+		if _, err := jr.RegisterKind(ctx, JobKind); err != nil {
+			return err
+		}
+		deps.Jobs = jr
 	}
 	cfg = cfg.WithDefaults()
 	d := Declare(deps, cfg)

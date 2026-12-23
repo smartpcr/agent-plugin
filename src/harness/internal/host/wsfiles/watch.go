@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/watch"
 )
 
@@ -22,9 +23,12 @@ func (s *Service) WithWatch(e watch.Engine) *Service {
 // inside the directory) until ctx ends. A change comes from the watch engine
 // where one is given and accepts the file, else from comparing Stat every
 // Config.Poll. The channel holds at most one pending change; it is closed when
-// ctx ends, or earlier when polling cannot read the file's metadata, which
-// marks the view stale. Watch answers once the polling baseline is taken: a
-// change after it returns is never missed.
+// ctx ends. A Stat that fails while polling is a change too, and polling goes
+// on: the reader's next read says why, and the file's next state is reported.
+// On Windows a file deleted while another handle holds it is denied to Stat
+// until that handle closes; ending the watch there drew the removed file as
+// stale instead of saying it was gone. Watch answers once the polling
+// baseline is taken: a change after it returns is never missed.
 func (s *Service) Watch(ctx context.Context, root, p string) (<-chan struct{}, error) {
 	c, err := s.fence(ctx, root, p)
 	if err != nil {
@@ -71,7 +75,10 @@ func (s *Service) poll(ctx context.Context, root, c, last string, out chan struc
 		}
 		sig, err := s.signature(ctx, root, c)
 		if err != nil {
-			return
+			if ctx.Err() != nil {
+				return
+			}
+			sig = "error " + string(herr.Kind(err))
 		}
 		if sig != last {
 			last = sig

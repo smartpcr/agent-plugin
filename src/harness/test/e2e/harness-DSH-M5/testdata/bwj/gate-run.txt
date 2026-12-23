@@ -1,0 +1,1499 @@
+gate run: Forge e2e gate command for stage background-workflow-jobs-lane-proof (harness:DSH-M5 Stage 5.11)
+command: go test -v -count=1 -tags e2e -run ^TestE2E_external_children_client_tools_connectors_and_authored_plugins_background_workflow_jobs_lane_proof$ ./...
+dir: src/harness (module github.com/smartpcr/agent-plugin/src/harness)
+head: 1ce585804642c9cb448caa388324908886e51c0c
+tree (git status --short; the stage's uncommitted files are in the run):
+   M src/harness/test/e2e/harness-DSH-M5/README.md
+   M src/harness/test/e2e/harness-DSH-M5/external_children_client_tools_connectors_and_authored_plugins_background_workflow_jobs_lane_proof.feature
+   M src/harness/test/e2e/harness-DSH-M5/external_children_client_tools_connectors_and_authored_plugins_background_workflow_jobs_lane_proof_test.go
+go: go version go1.27.5 windows/amd64
+GOWORK: E:\work\github\ai\agent-plugin\.worktree\stage-5.11-background-workflow-jobs-lane-proof-e2e\go.work
+limits: GOFLAGS= GOMAXPROCS= NUMBER_OF_PROCESSORS=32
+start: 2026-12-22T19:37:25Z
+--- output ---
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/cmd/dsh	2.808s [no tests to run]
+?   	github.com/smartpcr/agent-plugin/src/harness/internal	[no test files]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/agent	1.895s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/agent/driver	0.404s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/archtest	1.643s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/boot	2.360s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/boot/agentpreset	0.497s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/boot/agentpreset/persona	1.666s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/boot/builtin	0.918s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/boot/catalog	0.925s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/boot/config	1.700s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/boot/expr	1.165s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/boot/launch	0.979s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/boot/logging	1.531s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/boot/plugins	0.495s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/boot/plugins/tool	0.629s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/boot/profile	0.604s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/boot/profile/bundles	1.233s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/boot/watchdog	1.232s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/boot/yamlx	1.447s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/cli	1.421s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/cli/cmdline	1.244s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/cli/headless	0.335s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/cli/hostclient	1.938s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/cli/lifecycle	2.096s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/cli/output	1.578s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/cli/toolcmd	2.099s [no tests to run]
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/connect/connector	[no test files]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/connect/connector/cliaccount	2.094s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/connect/connector/hosted	1.779s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/connect/connector/skillset	1.417s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/connect/lsp	2.189s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/connect/lsp/stdio	1.168s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/connect/lsp/tool	0.944s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp	0.948s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp/conn	0.736s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp/fleet	2.179s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp/oauth	0.950s [no tests to run]
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp/resources	[no test files]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/connect/web	1.949s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/connect/web/deepseekapi	1.825s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/connect/web/deepseeksearch	1.574s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/connect/web/guard	1.857s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/connect/web/httpfetch	1.234s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/connect/web/tools	0.741s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/context/clock	2.207s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/context/compact	1.837s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/context/compact/basic	1.827s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/context/compact/command	1.699s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/context/compact/imageoffload	2.260s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/context/compact/prune	1.938s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/context/compact/recall	2.201s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/context/fileref	1.715s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/context/instructions	0.889s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/context/request	2.436s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/context/sessionref	2.074s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/context/skill	1.263s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/context/skill/fsprovider	1.431s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/context/skill/harnessdocs	1.953s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/context/skill/office	1.527s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/context/skill/tool	1.881s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/context/tmux	0.528s [no tests to run]
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/authority	[no test files]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/goal	1.411s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/goal/command	0.547s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/goal/rounds	0.501s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/goal/tools	2.012s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/jobs	1.670s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/jobs/local	1.760s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/jobs/tools	2.545s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/plan	0.607s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/schedule	0.534s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/schedule/tools	0.526s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/steer	1.474s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent	2.750s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent/acp	1.415s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent/claudecode	7.541s [no tests to run]
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent/codex	[no test files]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent/external	1.197s [no tests to run]
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent/local	[no test files]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent/m5xcprobe	0.617s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent/sdkchild	1.304s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent/tools	1.258s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/team	1.352s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/team/tools	1.431s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/workflow	1.425s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/workflow/engine	1.593s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/workflow/tools	1.100s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/access	0.901s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/assets	0.732s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/auth	0.680s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/conversation	0.693s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/diag	1.836s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/diag/crashtest	1.379s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/dirbrowse	0.966s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/dirbrowse/local	1.208s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/inspect	0.440s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/inspect/inspecttest	0.454s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/inspect/tool	1.857s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/inventory	0.431s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/launch	0.357s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/listen	0.365s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/files	1.520s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/jobs	0.453s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/sessions	1.021s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/settings	0.714s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/terminals	1.791s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/workspaces	0.490s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/sharing	0.788s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/stream	0.557s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/telemetry/otlplog	0.459s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/telemetry/report	0.411s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/userterm	8.316s [no tests to run]
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/host/userterm/usertermtest	[no test files]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/web	0.510s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/wsconn	1.779s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/wsfiles	1.787s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/human	1.582s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/human/account	1.717s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/human/approval	1.306s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/human/command	1.532s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/human/feedback	0.828s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/human/identity	1.895s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/human/permission	1.617s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/human/question	0.924s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/human/question/tool	1.651s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/human/secret	2.140s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/human/secret/file	1.574s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/human/secret/keychain	1.754s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/human/secret/redact	1.632s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm	1.059s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/meter	1.805s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/claudecode	1.843s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/clientroute	2.080s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/clientroute/listing	1.800s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/copilot	1.380s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/deepseek	1.959s [no tests to run]
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/gemini	[no test files]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/keyed	1.766s [no tests to run]
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/openaichat	[no test files]
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/openairesp	[no test files]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/replay	1.894s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/retry	1.834s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/titlemodel	2.332s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/transport	1.605s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab	1.155s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/wire/anthropic	1.834s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/wire/gemini	1.606s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/wire/jsontext	1.123s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/wire/openaichat	1.330s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/wire/openairesp	1.337s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/media/browser	0.582s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/media/browser/conformance	1.180s [no tests to run]
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/media/browser/fake	[no test files]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/media/browser/tools	1.377s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/media/computer	1.002s [no tests to run]
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/media/computer/fake	[no test files]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/media/computer/tools	1.937s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/media/office	2.793s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/media/office/core	1.546s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/media/office/raster	2.665s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/media/office/soffice	0.754s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/media/office/tools	0.648s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/program	0.643s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/release/catalogs	0.660s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/release/lifecycle	1.134s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/release/pywheel	1.100s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/release/pywheel/cmd/pywheel	1.299s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/schema	1.206s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session	1.931s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/checkpoint	1.905s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/event	1.872s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/logupload	1.047s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/query	2.063s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/query/tools	1.718s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/scope	1.591s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/search	1.705s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/store	1.876s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/store/allevents	1.688s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/store/memstore	2.050s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite	2.619s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/store/storetest	2.702s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/surface	2.646s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/title	1.951s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/transcript	2.002s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/upload	1.404s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/upstreamimport	1.884s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/views	1.471s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/workdir	2.585s [no tests to run]
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/session/workdir/workdirtest	[no test files]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/storage/attachments	1.952s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/storage/attachments/quarantine	0.966s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/storage/blob	1.620s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/storage/home	1.719s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/storage/kv	1.533s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/storage/retention	0.931s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/storage/settings	1.884s [no tests to run]
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/storage/spill	[no test files]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/storage/spill/local	2.028s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/storage/spill/policy	1.797s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/storage/spill/tool	1.798s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/storage/workspace	2.114s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit	1.957s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/answerer	2.028s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/archcheck	1.190s [no tests to run]
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/archcheck/fixtureroutes	[no test files]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/bench	1.480s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/browser	1.551s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/claudestandin	1.475s [no tests to run]
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/claudestandin/cmd/claude-standin	[no test files]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/claudestandin/standin	1.682s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/clock	1.602s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/cloudcred	2.516s [no tests to run]
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/codexstandin	[no test files]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/compose	1.150s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/corpus	1.321s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/corpus/cmd/gentree	1.526s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/corpus/corpussqlite	1.304s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/dshbin	0.840s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/egresstest	1.878s [no tests to run]
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/fakeoauth	[no test files]
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/fakesoffice	[no test files]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/fakesoffice/cmd/soffice	1.768s [no tests to run]
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/fakessh	[no test files]
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/fakessh/cmd/ssh	[no test files]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/faultserver	1.770s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/fixture	2.262s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/golden	1.539s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/launcher	2.060s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/layercheck	1.354s [no tests to run]
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/logonlyrole	[no test files]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/model	1.653s [no tests to run]
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/otlpsink	[no test files]
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/permit	[no test files]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/probe	1.743s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/procwait	1.313s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/redact	1.477s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario	0.841s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenariodriver	1.755s [no tests to run]
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenarios	[no test files]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/stubacp	1.638s [no tests to run]
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/stubchildren	[no test files]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/stublsp	1.364s [no tests to run]
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/stublsp/cmd/stub-lsp	[no test files]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/stubmcp	0.883s [no tests to run]
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/stubmcp/cmd/stub-mcp	[no test files]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/stubplugin	1.574s [no tests to run]
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/stubplugin/cmd/stub-plugin	[no test files]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/temphome	1.744s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/uploadsink	1.420s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/vendorlog	0.770s [no tests to run]
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/vendorsearch	[no test files]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/web	0.558s [no tests to run]
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/widen	[no test files]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/tools	1.861s [no tests to run]
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/tools/conform	[no test files]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/tools/core	1.844s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/tools/discover	3.170s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/tools/endpoint	1.572s [no tests to run]
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/tools/guard/repeat	[no test files]
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/tools/internal/body	[no test files]
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/tools/items	[no test files]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/tools/items/todo	2.117s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/tools/prompt	2.321s [no tests to run]
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/tools/scriptwire	[no test files]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui	1.814s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/assets	1.796s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/brand	1.363s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/chat	1.396s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/complete	2.072s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/composer	1.203s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/dirpick	1.036s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/dock	1.870s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/docks	0.981s [no tests to run]
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/ui/entries	[no test files]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/feedbackui	0.853s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/frame	1.432s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/gallery	0.833s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/interaction	1.155s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/keyhelp	1.144s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/keys	1.131s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/kit	1.849s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/kit/dock	1.822s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/mask	1.705s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/menu	1.091s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/modelpicker	1.084s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/msg	0.903s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/nav	0.912s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/nav/reading	1.559s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/prefs	0.841s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/preview	2.427s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/product	1.517s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/remoteimage	3.617s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/render	1.585s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/sessionpanel	0.829s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/settings	1.082s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/setup	0.997s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/shell	0.941s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/side	0.900s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/term	0.911s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/theme	1.149s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/toolcard	1.155s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/transcript	0.906s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/transcript/live	0.754s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/usage	1.475s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/usertext	1.944s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/vendor	1.875s [no tests to run]
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/ui/work	[no test files]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/board	0.740s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/files	1.113s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/jobs	0.712s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/preset	1.054s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/run	1.320s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/schedules	2.414s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/trajectory	1.029s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/tree	1.007s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/caltime	1.780s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/egress	1.797s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/fsx	1.935s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/glob	1.669s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/herr	1.912s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/homedir	1.341s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/ident	1.498s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/jsonscan	1.901s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/mediatype	1.573s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/recur	1.936s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/retain	1.333s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/search	3.780s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/textdiff	1.335s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/textdiff/patch	1.817s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/textsearch	1.508s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/version	1.976s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/watch	1.682s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/watch/watchfiber	2.498s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/watch/watchtest	1.757s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/wire/acpserver	1.087s [no tests to run]
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/wire/acpwire	[no test files]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin	3.544s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin/entry	1.071s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin/host	0.921s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin/kit	2.324s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin/manifest	1.860s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin/proto	2.187s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/wire/protoschema	1.863s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/wire/protoschema/cmd/genref	1.316s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/wire/sdkserver	1.124s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/wire/stdio	1.558s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/wire/tsgen	1.208s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/wire/tsgen/cmd/tsgen	2.539s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/deliver/present	1.033s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/fs	1.966s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/changes	1.009s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/fstest	1.940s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/local	1.797s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/observe	2.051s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/ops	1.528s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/tools	1.053s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/proc	1.482s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox	2.141s [no tests to run]
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/internal/mint	[no test files]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/launch	2.140s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/local	2.141s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/policy	0.991s [no tests to run]
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/remote	[no test files]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/sandboxtest	2.409s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/winacl	2.005s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/shellexec	1.590s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/shellexec/bash	1.425s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/shellexec/env	1.659s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/shellexec/pwsh	1.281s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/shellexec/tools	0.748s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/ssh	18.801s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/ssh/helper	0.715s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/ssh/install	18.799s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/ssh/remoteexec	18.399s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/ssh/remotefs	18.542s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess	2.224s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess/subprocesstest	1.576s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/terminal	2.229s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/terminal/screen	1.514s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/terminal/shellpty	2.232s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/x/browsermcp	0.870s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/x/computermcp	2.362s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/x/translate	1.776s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/x/translate/model	1.922s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/x/translate/view	1.601s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/x/translate/web	2.745s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/test/bench/web	1.101s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/test/e2e/harness-DSH	3.732s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/test/e2e/harness-DSH-M2	3.072s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/test/e2e/harness-DSH-M2-GAPS	3.067s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/test/e2e/harness-DSH-M3	1.916s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/test/e2e/harness-DSH-M4	2.342s [no tests to run]
+=== RUN   TestE2E_external_children_client_tools_connectors_and_authored_plugins_background_workflow_jobs_lane_proof
+=== RUN   TestE2E_external_children_client_tools_connectors_and_authored_plugins_background_workflow_jobs_lane_proof/Final_evidence_commit_holds_main's_five_notes_before_the_run-start_line
+Scenario: Final evidence commit holds main's five notes before the run-start line
+  Given git is on PATH and this clone has full history
+    | git version 2.45.1.windows.1
+  -> done. (1.345s)
+  And origin/main is fetched fresh with "git fetch origin main"
+    | origin/main 05e4e1d59184
+  -> done. (2.977s)
+  And Stage 5.11's merged PR "Background Workflow Jobs Lane Proof" and its head are fetched from origin
+    | PR #761: squash 05e4e1d59184, head 4b31d1942af0, merge base with origin/main dc3fc4c421ac
+  -> done. (9.768s)
+  And E is the commit named by the latest-stamped lane record the PR head adds under runs/
+    | E ed7e2ae6fb2e6f8f91cee0c5851e6bd068f8a243, named by win-ed7e2ae-20261222T0922Z.txt
+  -> done. (0.937s)
+  When persisted.notes is read at E and at "4894a60b"
+    | persisted.notes: 86 lines at E, 72 at 4894a60b
+  -> done. (1.361s)
+  Then after "schedule/seen 0->1" E's file holds, in order, each line exactly as at "4894a60b":
+    | 75 subagent/started 1->1 4c62226a
+    | 76 subagent/started 1->1 362eb8eb
+    | 77 approval/asked 2->2 c4742aca
+    | 78 grant/created 1->1 567af466
+    | 79 browser/state 0->1 9304a1a9
+  -> done. (0.000s)
+  And the next line is "workflow/run-start 1->1" with digest "32cb1c65"
+    | 80 workflow/run-start 1->1 sha256:32cb1c654b7f6c1e334815982bf610cc61e55f328ce5cc275...
+  -> done. (0.000s)
+  And P-158 (2) holds: every line of the file at "git merge-base origin/main E" is present at E
+    | merge base 1f1d4484af28: all 86 lines present at ed7e2ae6fb2e
+  -> done. (1.144s)
+  And P-158 (3) holds: every line of the file at "git merge-base origin/main HEAD" is present at the PR head
+    | merge base dc3fc4c421ac: all 86 lines present at 4b31d1942af0
+  -> done. (1.207s)
+=== RUN   TestE2E_external_children_client_tools_connectors_and_authored_plugins_background_workflow_jobs_lane_proof/Inventory_accounts_for_every_persisted_type_at_the_final_evidence_commit
+Scenario: Inventory accounts for every persisted type at the final evidence commit
+  Given git is on PATH and this clone has full history
+    | git version 2.45.1.windows.1
+  -> done. (1.059s)
+  And origin/main is fetched fresh with "git fetch origin main"
+    | origin/main 05e4e1d59184
+  -> done. (1.914s)
+  And Stage 5.11's merged PR "Background Workflow Jobs Lane Proof" and its head are fetched from origin
+    | PR #761: squash 05e4e1d59184, head 4b31d1942af0, merge base with origin/main dc3fc4c421ac
+  -> done. (3.783s)
+  And E is the commit named by the latest-stamped lane record the PR head adds under runs/
+    | E ed7e2ae6fb2e6f8f91cee0c5851e6bd068f8a243, named by win-ed7e2ae-20261222T0922Z.txt
+  -> done. (0.326s)
+  Given E is checked out in a temporary worktree
+    | worktree C:\Users\XIAODO~1.RED\AppData\Local\Temp\bwj-e-ed7e2ae6fb2e\w at ed7e2ae6fb2e
+  -> done. (7.276s)
+  When "GOWORK=off go -C src/harness test -count=1 -run 'TestInventory$' ./internal/session/store/allevents" runs in it
+    | GOWORK=off go -C src/harness test -count=1 -run 'TestInventory$' ./internal/session/store/allevents: exit 0 in 10.9s
+  -> done. (10.879s)
+  Then it exits 0 with no "has no line in persisted.notes" problem
+    | ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/store/allevents	0.281s
+  -> done. (0.001s)
+=== RUN   TestE2E_external_children_client_tools_connectors_and_authored_plugins_background_workflow_jobs_lane_proof/Both_lanes_prove_the_integrated_Stage_5.8_code
+Scenario: Both lanes prove the integrated Stage 5.8 code
+  Given git is on PATH and this clone has full history
+    | git version 2.45.1.windows.1
+  -> done. (0.221s)
+  And origin/main is fetched fresh with "git fetch origin main"
+    | origin/main 05e4e1d59184
+  -> done. (1.433s)
+  And Stage 5.11's merged PR "Background Workflow Jobs Lane Proof" and its head are fetched from origin
+    | PR #761: squash 05e4e1d59184, head 4b31d1942af0, merge base with origin/main dc3fc4c421ac
+  -> done. (1.767s)
+  And E is the commit named by the latest-stamped lane record the PR head adds under runs/
+    | E ed7e2ae6fb2e6f8f91cee0c5851e6bd068f8a243, named by win-ed7e2ae-20261222T0922Z.txt
+  -> done. (0.335s)
+  Given gh is authenticated and the PR description and its evidence comments are read
+    | PR #761's description: 164 lines, 5 evidence comments
+  -> done. (7.113s)
+  And the PR description holds a "**Lanes end (P-185).**" block naming E's full hash as G2
+    | - E is G2 `ed7e2ae6fb2e6f8f91cee0c5851e6bd068f8a243`. Its record commit for Windows attempt 2 is `5dc4516c307874b50cf961...
+  -> done. (0.000s)
+  When the integration merge M and E are checked with git
+    | E ed7e2ae6fb2e, origin/main 05e4e1d59184, PR head 4b31d1942af0
+  -> done. (0.000s)
+  Then M is "e6e2c95d", the first commit of "git rev-list --first-parent --reverse origin/main..HEAD" that holds Stage 3.12's squash "[impl] Operator Test Gate Commit on Main", and a clean Forge merge of main
+    | M e6e2c95d917b holds S 3c1706b6dd2d and is a clean Forge merge
+  -> done. (2.097s)
+  And E is a single-parent "forge-engineer@local" commit whose own diff is not empty, never M nor a merge
+    | E ed7e2ae6fb2e: one parent eb7a714581c4, author forge-engineer@local, own diff not empty
+  -> done. (0.419s)
+  And "git grep -F testkit/fakesoffice/cmd/soffice E -- tools/harness-gate/coverage.go" prints nothing
+    | exit 1, nothing printed
+  -> done. (0.110s)
+  And M, "cf710b3c" and Stage 3.12's squash are ancestors of E
+    | e6e2c95d917b is an ancestor of E
+    | cf710b3cb5e4 is an ancestor of E
+    | 3c1706b6dd2d is an ancestor of E
+  -> done. (0.802s)
+  And E's DH-S-52.md holds ", S16 <S16>, S18 <S18>" once, and S16, S18 and "dc722122" are ancestors of E
+    | S16 fb5e0f72aedd, S18 ac95daf4c081 and dc722122 are ancestors of E
+  -> done. (0.789s)
+  And S2 and S17 of E's "Lane evidence base (P-112):" line are ancestors of E, and the line names no R
+    | S2 e9fe714df952 and S17 5e8b7354e390 are ancestors of E; no R
+  -> done. (0.646s)
+  And the "Preview hold (P-112 (8))" block holds a passing H on G2 for E, and its (i) and (ii) hold on E
+    | H on G2 ed7e2ae6 passed; (i) and (ii) hold on E now
+  -> done. (0.218s)
+  And the "Stage 5.8 lane proof (P-59)" block lists G2's Forge gates as passed under P-169 (1), never carried and never with P-106 (4)'s label, and E's own diff names only docs evidence paths
+    | gates passed (P-169 (1)); E's own diff: 33 docs evidence paths
+  -> done. (0.346s)
+  And the "Main repairs (P-98)" block names (m) "785902c3", whose own diff deletes only the soffice line of coverage.go
+    | (m) 785902c3e8e4: 0 1 tools/harness-gate/coverage.go, the soffice line
+    | six-test check of (m): exit 0, six PASS, no FAIL; each test is in (m)
+  -> done. (1.708s)
+  And the superseded (m) "785902c3" attempt and its three tries are listed and count for nothing on G
+    | 431 files under runs/ at the PR head
+    | 785902c3e8e4: three tries and attempt 1 listed, none counted for G; record and outer log sealed
+  -> done. (0.669s)
+  When the lane records of E are listed per lane by stamp
+    | 431 files under runs/ at the PR head
+  -> done. (0.104s)
+  Then E has exactly the Windows records "win-ed7e2ae-20261221T2333Z.txt" and "win-ed7e2ae-20261222T0922Z.txt" and no WSL record
+    | ["win-ed7e2ae-20261221T2333Z.txt" "win-ed7e2ae-20261222T0922Z.txt"]
+  -> done. (0.000s)
+  And each record of E is complete: E's full hash, "tree: clean", an "exit:" line and a sealed "sha256:" line
+    | win-ed7e2ae-20261221T2333Z.txt: complete and sealed
+    | win-ed7e2ae-20261222T0922Z.txt: complete and sealed
+  -> done. (0.521s)
+  And the "Earlier records (P-84)" block enters "win-ed7e2ae-20261221T2333Z.txt" in its own item as a covered attempt, Windows attempt 1 of 3 on G2, not qualifying, its budget gate passing
+    | - **Decided (iteration 49): covered attempt**, Windows attempt 1 of 3 on G2, not qualifying: `test` covered under P-33 (2), `cross-compile` ...
+    | win-ed7e2ae-20261221T2333Z.txt: budget gate passes in the record and its item
+  -> done. (0.119s)
+  And the "Earlier records (P-84)" block enters "win-ed7e2ae-20261222T0922Z.txt" in its own item with attempt number 2 and the case "budget not covered (P-162 (3)); lanes end (P-185 (1))"
+    | - Case (iteration 55, P-185 (1)), attempt number 2: `budget not covered (P-162 (3)); lanes end (P-185 (1))`. Its `BudgetEnv` session (2026-1...
+  -> done. (0.000s)
+  And no lane record or lanerun, lockbusy or lockturn log of E is stamped after "20261222T0922Z"
+    | 6 files of ed7e2ae, none after 20261222T0922Z
+  -> done. (0.000s)
+  And each outer lanerun log of E holds the lane lock, one "acquired after" line, one queue line, one "lane lock free" state line, no wait, and a build hash that passes P-90 (C4)'s ancestry checks, its "acquired after" quoted on a line of the "Stage 5.8 lane proof (P-59)" block naming that run
+    | lanerun-win-ed7e2ae-20261221T2333Z.txt: acquired after 0.0 s, build 9d22d324ebd9...; P-59 quotes it: - Iteration 45: E = G2 ed7e2ae6fb2e6f8f91cee0c5851e6bd068f8a243. At 23:32:39Z pid 127808 had ended (...
+    | lanerun-win-ed7e2ae-20261222T0922Z.txt: acquired after 0.0 s, build 2aa2af6dbbb4...; P-59 quotes it: - Iteration 51: Windows try 4 on G2 at 2026-12-22 09:22:19Z (launcher from origin/main 2aa2af6d, P-1...
+  -> done. (0.799s)
+  And every lockbusy log the PR adds holds "lanerun: not acquired within 0s", and every lockbusy and lockturn log it adds is sealed and entered in the "Lock refusals (P-64)" block with its P-90 (C2) classification (a turn refusal, exit 124, or queue busy, exit 125), lookup and build
+    | 20 lockbusy and lockturn logs, each sealed, classified, and listed with its lookup and build
+  -> done. (4.858s)
+  And E's held refusals, counted by P-90 (C2), are at most 6 and span at most 1440 minutes
+    | lockbusy-win-ed7e2ae-20261221T2023Z.txt: exit 121, held true, in span true
+    | lockbusy-win-ed7e2ae-20261222T0746Z.txt: exit 121, held true, in span true
+    | launch of 2026-12-22T04:03:40Z: exit 121, held true, in span true
+    | launch of 2026-12-22T05:10:02Z: exit 121, held true, in span true
+    | 4 held refusals, span 683 minutes over 4 counted stamps
+  -> done. (0.001s)
+  And the "Earlier records (P-84)" block lists "interrupted/win-e6e2c95-20261215T1841Z.txt" and "interrupted/win-e6e2c95-20261216T1255Z.txt" as attempts 1 and 2 on M, each gate record without an "exit:" or "sha256:" line
+    | win-e6e2c95-20261215T1841Z.txt: attempt 1 on M, 1374 lines, no exit or seal
+    | win-e6e2c95-20261216T1255Z.txt: attempt 2 on M, 1415 lines, no exit or seal
+  -> done. (0.214s)
+  And M's two interrupted lanerun logs hold no build line and have at the PR head the blob of the commit that added or moved them
+    | lanerun-win-e6e2c95-20261215T1841Z.txt: no build line, blob 5d5034328926 as added
+    | lanerun-win-e6e2c95-20261216T1255Z.txt: no build line, blob 5d5034328926 as added
+  -> done. (1.233s)
+  And the "Superseded runs (P-69)" block lists the six "c66ec89" run files, each present at the PR head
+    | six files, each at the PR head
+  -> done. (0.641s)
+  And "wsl-c66ec89-20261214T0606Z.txt" and "wsl-c66ec89-20261214T0606Z-rehearse.txt" are under runs/
+    | both under runs/
+  -> done. (0.001s)
+  When lanediag --check runs by P-90 (C3)'s rule for the launcher on a checkout of the PR head
+    | worktree C:\Users\XIAODO~1.RED\AppData\Local\Temp\bwj-head-4b31d1942af0\w at 4b31d1942af0
+    | worktree C:\Users\XIAODO~1.RED\AppData\Local\Temp\bwj-main-05e4e1d59184\w at 05e4e1d59184
+    | built from origin/main 05e4e1d59184: exit 0: lanediag: check: 1 records, every class recomputes
+  -> done. (16.867s)
+  Then it exits 0
+  -> done. (0.000s)
+  And the "Stage 5.8 lane proof (P-59)" block names the built lanediag --check command, an origin/main build hash and exit 0
+    | built from dc3fc4c421ac, exit 0
+  -> done. (0.521s)
+=== RUN   TestE2E_external_children_client_tools_connectors_and_authored_plugins_background_workflow_jobs_lane_proof/Proof_PR_changes_only_what_P-59_allows
+Scenario: Proof PR changes only what P-59 allows
+  Given git is on PATH and this clone has full history
+    | git version 2.45.1.windows.1
+  -> done. (0.207s)
+  And origin/main is fetched fresh with "git fetch origin main"
+    | origin/main 05e4e1d59184
+  -> done. (1.517s)
+  And Stage 5.11's merged PR "Background Workflow Jobs Lane Proof" and its head are fetched from origin
+    | PR #761: squash 05e4e1d59184, head 4b31d1942af0, merge base with origin/main dc3fc4c421ac
+  -> done. (1.885s)
+  And E is the commit named by the latest-stamped lane record the PR head adds under runs/
+    | E ed7e2ae6fb2e6f8f91cee0c5851e6bd068f8a243, named by win-ed7e2ae-20261222T0922Z.txt
+  -> done. (0.615s)
+  Given gh is authenticated and the PR description and its evidence comments are read
+    | PR #761's description: 164 lines, 5 evidence comments
+  -> done. (9.600s)
+  When "git diff --name-only $(git merge-base origin/main HEAD) HEAD" is listed on the PR head
+    | 39 paths between dc3fc4c421ac and the PR head
+  -> done. (0.109s)
+  Then each merge commit of the range is a clean Forge merge of main
+    | 40 merges, each a clean Forge merge of main
+  -> done. (44.989s)
+  And it names only "docs/stories/harness-DSH-M5/evidence/DH-S-52.md", lane records and lanerun, lockbusy and lockturn logs under runs/, and step 2's fix set of "cf710b3c"
+    | all 39 paths admitted
+  -> done. (0.110s)
+  And it names no path under tools/ other than "tools/harness-gate/coverage.go"
+  -> done. (0.000s)
+  And coverage.go's "-U0" diff adds no line and deletes only its soffice and preview pin lines, its numstat matching
+    | coverage.go: 0 lines deleted, none added
+  -> done. (0.220s)
+  And the "Preview hold (P-112 (8))" block names no R, so "src/harness/internal/ui/preview/preview_cover_test.go" is not named
+    | no R, preview_cover_test.go not changed
+  -> done. (0.001s)
+  And the "Main repairs (P-98)" block names (m) "785902c3", whose own diff deletes only the soffice line of coverage.go
+    | (m) 785902c3e8e4: 0 1 tools/harness-gate/coverage.go, the soffice line
+    | six-test check of (m): exit 0, six PASS, no FAIL; each test is in (m)
+  -> done. (1.707s)
+=== RUN   TestE2E_external_children_client_tools_connectors_and_authored_plugins_background_workflow_jobs_lane_proof/The_ed7e2ae6_compiler_crash_is_a_covered_attempt_only_after_three_clean_rebuilds_(P-173)
+Scenario: The ed7e2ae6 compiler crash is a covered attempt only after three clean rebuilds (P-173)
+  Given git is on PATH and this clone has full history
+    | git version 2.45.1.windows.1
+  -> done. (0.217s)
+  And origin/main is fetched fresh with "git fetch origin main"
+    | origin/main 05e4e1d59184
+  -> done. (1.448s)
+  And Stage 5.11's merged PR "Background Workflow Jobs Lane Proof" and its head are fetched from origin
+    | PR #761: squash 05e4e1d59184, head 4b31d1942af0, merge base with origin/main dc3fc4c421ac
+  -> done. (1.720s)
+  And E is the commit named by the latest-stamped lane record the PR head adds under runs/
+    | E ed7e2ae6fb2e6f8f91cee0c5851e6bd068f8a243, named by win-ed7e2ae-20261222T0922Z.txt
+  -> done. (0.325s)
+  Given gh is authenticated and the PR description and its evidence comments are read
+    | PR #761's description: 164 lines, 5 evidence comments
+  -> done. (10.166s)
+  When the lines of "win-ed7e2ae-20261221T2333Z.txt" and its outer log "lanerun-win-ed7e2ae-20261221T2333Z.txt" are read
+    | win-ed7e2ae-20261221T2333Z.txt: 1770 lines; lanerun-win-ed7e2ae-20261221T2333Z.txt: 9 lines
+  -> done. (0.222s)
+  Then the record names "commit: ed7e2ae6fb2e6f8f91cee0c5851e6bd068f8a243", "tree: clean", "harness-gate: --keep-going: ran 14 of 14 gates, failed 2: test cross-compile", "exit: 1" and a sealed "sha256:" line
+    | harness-gate: --keep-going: ran 14 of 14 gates, failed 2: test cross-compile; exit: 1; sealed
+  -> done. (0.001s)
+  And its cross-compile section's only FAIL line names "dsh-windows-arm64.exe ./cmd/dsh" and is followed by "# github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite" and a line beginning "C:\Program Files\Go\src\sync\atomic\type.go:47:6: internal compiler error:"
+    | FAIL src/harness: go build -o C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-cross-1173735595...
+    | # github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite
+    | C:\Program Files\Go\src\sync\atomic\type.go:47:6: internal compiler error: panic: runtime error: inv...
+  -> done. (0.000s)
+  And every other build and listing line of that section begins "ok"
+    | 21 other lines, each ok
+  -> done. (0.000s)
+  When "git diff --name-only $(git merge-base origin/main ed7e2ae6) ed7e2ae6" and "git diff --name-only cf710b3c~1 cf710b3c" are listed
+    | git diff --name-only $(git merge-base origin/main ed7e2ae6) ed7e2ae6: 33 paths; git diff --name-only cf710b3c~1 cf710b3c: 35 paths
+  -> done. (0.354s)
+  Then neither listing names a path under "src/harness/internal/session/store/sqlite/"
+  -> done. (0.000s)
+  When the compile-session launches for windows/arm64 on ed7e2ae6 are read in launch order across the "Earlier records (P-84)" and "Lock refusals (P-64)" blocks
+    | 2026-12-22T04:03:40Z in Lock refusals (P-64)
+    | 2026-12-22T05:10:02Z in Lock refusals (P-64)
+    | 2026-12-22T07:17:29Z in Earlier records (P-84)
+  -> done. (0.001s)
+  Then every launch carries its "session started:" line, UTC yyyy-MM-ddTHH:mm:ssZ, directly before its "invocation:" line
+  -> done. (0.000s)
+  And no launch is quoted in both blocks, and each session is quoted in "Earlier records (P-84)" with the invocation "lanerun --lock C:\ProgramData\dsh-lanes\lanes.lock --ticket ed7e2ae-win --wait 0s --hold 60m"
+  -> done. (0.000s)
+  And every launch before the first session with a result is a refusal P-173 (4) permits, quoted only in "Lock refusals (P-64)", or a session with no result it permits
+    | 2026-12-22T04:03:40Z: refused, exit 121, held true
+    | 2026-12-22T05:10:02Z: refused, exit 121, held true
+    | 2 launches before the session, each a permitted refusal or no-result session
+  -> done. (0.769s)
+  And the first session with a result passes under P-173 (4)
+    | 2026-12-22T07:17:29Z: go1.27.5, go env as set, three -a builds exit 0, launcher exit 0, log sealed
+  -> done. (0.000s)
+  And the "Earlier records (P-84)" block enters "win-ed7e2ae-20261221T2333Z.txt" in its own item as a covered attempt, Windows attempt 1 of 3 on G2, not qualifying, its budget gate passing
+    | - **Decided (iteration 49): covered attempt**, Windows attempt 1 of 3 on G2, not qualifying: `test` covered under P-33 (2), `cross-compile` ...
+    | win-ed7e2ae-20261221T2333Z.txt: budget gate passes in the record and its item
+  -> done. (0.121s)
+  And the "Earlier records (P-84)" block names "TestAPinChangeRedrawsTheRowMenu" and "TestHostUnloadDuringAStartEndsTheAttachment" with their P-33 (2) evidence
+    | TestAPinChangeRedrawsTheRowMenu: lines 403 and 406, internal/ui/nav, outside both diffs
+    | TestHostUnloadDuringAStartEndsTheAttachment: lines 459 and 462, internal/wire/plugin/host, outside both diffs
+  -> done. (0.454s)
+  And the paragraph "Windows `cross-compile` of E not covered (P-84 (3) (f), case (b))" is followed by "Settled by P-173: covered attempt."
+    | Settled by P-173: covered attempt.
+  -> done. (0.000s)
+  And "win-ed7e2ae-20261222T0922Z.txt" started after the session's launcher returned and prints "harness-gate: PASS cross-compile" at its line 1728
+    | started 2026-12-22T09:22:23Z after 2026-12-22T07:19:23Z; line 1728 harness-gate: PASS cross-compile (48.285s)
+  -> done. (0.108s)
+=== RUN   TestE2E_external_children_client_tools_connectors_and_authored_plugins_background_workflow_jobs_lane_proof/The_Earlier_records_(P-84)_parts_stay_bounded_and_in_place_(P-177)
+Scenario: The Earlier records (P-84) parts stay bounded and in place (P-177)
+  Given git is on PATH and this clone has full history
+    | git version 2.45.1.windows.1
+  -> done. (0.202s)
+  And origin/main is fetched fresh with "git fetch origin main"
+    | origin/main 05e4e1d59184
+  -> done. (1.640s)
+  And Stage 5.11's merged PR "Background Workflow Jobs Lane Proof" and its head are fetched from origin
+    | PR #761: squash 05e4e1d59184, head 4b31d1942af0, merge base with origin/main dc3fc4c421ac
+  -> done. (1.721s)
+  And E is the commit named by the latest-stamped lane record the PR head adds under runs/
+    | E ed7e2ae6fb2e6f8f91cee0c5851e6bd068f8a243, named by win-ed7e2ae-20261222T0922Z.txt
+  -> done. (0.332s)
+  Given gh is authenticated and the PR description and its evidence comments are read
+    | PR #761's description: 164 lines, 5 evidence comments
+  -> done. (8.801s)
+  When the body's pointer lines whose heading begins "### Earlier records (P-84), part " are listed and each comment is read with gh api
+    | 3 parts
+  -> done. (0.000s)
+  Then those pointer lines are consecutive and numbered 1 to n in order with one n
+  -> done. (0.000s)
+  And comment "7923987747" is part 1 and comment "7923988605" is part 2
+  -> done. (0.000s)
+  And each part's issue_url ends in "/issues/761", its body begins with its "### Earlier records (P-84), part <k> of <n>" heading and holds at most 60000 characters
+    | 7923987747: 59896 characters
+    | 7923988605: 58958 characters
+    | 7960238905: 15921 characters
+  -> done. (0.001s)
+  And part 1's "####" headings are exactly "ed7e2ae6 (G2, E; P-162 (2), P-169 (1))" then "dc722122 (P-162)"
+  -> done. (0.000s)
+  And part 2 holds the "####" headings "`785902c3` ((m), superseded by P-112)", "`e6e2c95d` (M, superseded by P-98)" and "ed7e2ae6 (G2), continued: compile session for windows/arm64 (P-173 (4))" in that order
+  -> done. (0.000s)
+  And every record of G2 other than "win-ed7e2ae-20261221T2333Z.txt" is entered only under a "#### ed7e2ae6 (G2), continued: " heading after the compile-session section, never in part 1
+    | 431 files under runs/ at the PR head
+    | win-ed7e2ae-20261222T0922Z.txt: 4 lines, each under a continued heading
+  -> done. (0.104s)
+=== RUN   TestE2E_external_children_client_tools_connectors_and_authored_plugins_background_workflow_jobs_lane_proof/Windows_attempt_2_on_ed7e2ae6_ends_Stage_5.11's_lanes_(P-185)
+Scenario: Windows attempt 2 on ed7e2ae6 ends Stage 5.11's lanes (P-185)
+  Given git is on PATH and this clone has full history
+    | git version 2.45.1.windows.1
+  -> done. (0.201s)
+  And origin/main is fetched fresh with "git fetch origin main"
+    | origin/main 05e4e1d59184
+  -> done. (1.661s)
+  And Stage 5.11's merged PR "Background Workflow Jobs Lane Proof" and its head are fetched from origin
+    | PR #761: squash 05e4e1d59184, head 4b31d1942af0, merge base with origin/main dc3fc4c421ac
+  -> done. (1.889s)
+  And E is the commit named by the latest-stamped lane record the PR head adds under runs/
+    | E ed7e2ae6fb2e6f8f91cee0c5851e6bd068f8a243, named by win-ed7e2ae-20261222T0922Z.txt
+  -> done. (0.424s)
+  Given gh is authenticated and the PR description and its evidence comments are read
+    | PR #761's description: 164 lines, 5 evidence comments
+  -> done. (9.526s)
+  When "win-ed7e2ae-20261222T0922Z.txt" is read at the PR head
+    | 1742 lines
+  -> done. (0.106s)
+  Then it names "commit: ed7e2ae6fb2e6f8f91cee0c5851e6bd068f8a243" and "tree: clean" and holds "harness-gate: --keep-going: ran 14 of 14 gates, failed 1: budget"
+  -> done. (0.000s)
+  And its only top-level "--- FAIL:" line names "TestBudgetDirSourceFirstMatches"
+    | --- FAIL: TestBudgetDirSourceFirstMatches (160.18s)
+  -> done. (0.000s)
+  When "git ls-tree -r --name-only <h> -- docs/stories/harness-DSH-M1/evidence/runs" is listed
+    | 431 files under runs/ at the PR head
+  -> done. (0.105s)
+  Then it holds exactly the two "win-ed7e2ae-" records "20261221T2333Z" and "20261222T0922Z" and no "wsl-ed7e2ae-" file
+  -> done. (0.000s)
+  When the first-parent non-merge commits of "5dc4516c307874b50cf9615dba0efb2046d35fbe..<h>" are listed with their own diffs
+    | 4b31d1942af0: ["docs/stories/harness-DSH-M5/evidence/DH-S-52.md"]
+  -> done. (0.522s)
+  Then none of them changes a path under "docs/stories/harness-DSH-M1/evidence/runs"
+  -> done. (0.000s)
+  And every line of "git ls-tree -r 5dc4516c307874b50cf9615dba0efb2046d35fbe" under runs/ appears unchanged at the PR head
+    | 431 entries unchanged
+  -> done. (0.220s)
+  And each of them changes only paths P-59 admits
+  -> done. (0.109s)
+  And the step table's 52.10 evidence (Notes) cell of DH-S-52.md at the PR head ends, after the DH-S-52 step's sentence, with "Lanes end (P-185): Stage 5.11 ran no qualifying lane; the two-lane proof of the integrated code is Stage 17.1's qualifying records." held once, and no other line or cell holds it
+  -> done. (0.113s)
+  And the "Earlier records (P-84)" block quotes the session "2026-12-22T17:00:11Z" with three "--- FAIL: TestBudgetDirSourceFirstMatches" runs and "lanerun: exit 1", marked "session failed under the lane lock (P-162 (3)); lanes end (P-185 (1))" on a Mark line of the section that quotes it
+    | 2026-12-22T17:00:11Z: three FAIL runs, lanerun: exit 1, marked in its own section
+  -> done. (0.001s)
+  And the "**Lanes end (P-185).**" block names G2's full hash, "5dc4516c", both records with their gate lines and the session "2026-12-22T17:00:11Z"
+    | win-ed7e2ae-20261221T2333Z.txt with its gate line
+    | win-ed7e2ae-20261222T0922Z.txt with its gate line
+  -> done. (0.340s)
+  And the "**Lanes end (P-185).**" block holds "Windows 2 of 3", "WSL 0 of 3" and "held refusals 4 of 6"
+  -> done. (0.000s)
+  And the "**Lanes end (P-185).**" block holds "ed7e2ae6 ends at Windows attempt 2 (P-185 (1)); nothing accepted."
+  -> done. (0.000s)
+  And the "**Lanes end (P-185).**" block holds "The two-lane proof of Stage 5.8's integrated code is Stage 17.1's qualifying records on its E (P-185 (2))."
+  -> done. (0.000s)
+--- PASS: TestE2E_external_children_client_tools_connectors_and_authored_plugins_background_workflow_jobs_lane_proof (201.27s)
+    --- PASS: TestE2E_external_children_client_tools_connectors_and_authored_plugins_background_workflow_jobs_lane_proof/Final_evidence_commit_holds_main's_five_notes_before_the_run-start_line (18.74s)
+    --- PASS: TestE2E_external_children_client_tools_connectors_and_authored_plugins_background_workflow_jobs_lane_proof/Inventory_accounts_for_every_persisted_type_at_the_final_evidence_commit (27.91s)
+    --- PASS: TestE2E_external_children_client_tools_connectors_and_authored_plugins_background_workflow_jobs_lane_proof/Both_lanes_prove_the_integrated_Stage_5.8_code (49.38s)
+    --- PASS: TestE2E_external_children_client_tools_connectors_and_authored_plugins_background_workflow_jobs_lane_proof/Proof_PR_changes_only_what_P-59_allows (60.96s)
+    --- PASS: TestE2E_external_children_client_tools_connectors_and_authored_plugins_background_workflow_jobs_lane_proof/The_ed7e2ae6_compiler_crash_is_a_covered_attempt_only_after_three_clean_rebuilds_(P-173) (15.90s)
+    --- PASS: TestE2E_external_children_client_tools_connectors_and_authored_plugins_background_workflow_jobs_lane_proof/The_Earlier_records_(P-84)_parts_stay_bounded_and_in_place_(P-177) (12.80s)
+    --- PASS: TestE2E_external_children_client_tools_connectors_and_authored_plugins_background_workflow_jobs_lane_proof/Windows_attempt_2_on_ed7e2ae6_ends_Stage_5.11's_lanes_(P-185) (15.22s)
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/test/e2e/harness-DSH-M5	203.761s
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/test/e2e/harness-DSH-VET-BASE	2.078s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/tools/catalog	0.949s [no tests to run]
+--- end ---
+end: 2026-12-22T19:42:46Z
+elapsed: 321.289s
+exit: 0

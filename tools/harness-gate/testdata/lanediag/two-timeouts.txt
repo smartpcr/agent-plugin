@@ -1,0 +1,17 @@
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/boot	12.301s
+-test.shuffle 1765432101
+panic: test timed out after 30m0s
+	running tests:
+		TestStdioServerAnswers (29m58s)
+
+goroutine 1 [running]:
+testing.(*M).startAlarm.func1()
+FAIL	github.com/smartpcr/agent-plugin/src/harness/internal/connect/lsp/stdio	1800.112s
+-test.shuffle 1765432177
+panic: test timed out after 30m0s
+	running tests:
+		TestCensus (2m1s)
+FAIL	github.com/smartpcr/agent-plugin/src/harness/internal/archtest	1800.231s
+FAIL
+harness-gate: FAIL test (34m)
+harness-gate: FAILED at gate test

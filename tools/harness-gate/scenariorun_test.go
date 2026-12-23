@@ -91,6 +91,7 @@ func TestScenarioGatesStopWhenSignedOut(t *testing.T) {
 // run under -tags scenario with their output in the record; a skip fails the run
 // (DH-ADR-TOOLCHAIN-6), and a stage of none entries probes nothing.
 func TestScenarioGatesRunThePlan(t *testing.T) {
+	requireSelfGate(t)
 	if testing.Short() {
 		t.Skip("runs go test on a scratch module")
 	}
@@ -241,6 +242,7 @@ func budgetFree(out string) string {
 // copilot-cli leg in a recorded run of its own, so a copilot-cli failure passes the
 // gate with the failure in the record (M2-DEC-4).
 func TestScenarioGatesS17OrderAndRecordedLeg(t *testing.T) {
+	requireSelfGate(t)
 	if testing.Short() {
 		t.Skip("runs go test on a scratch module")
 	}
@@ -289,6 +291,7 @@ func TestScenarioGatesS17OrderAndRecordedLeg(t *testing.T) {
 // the recorded copilot-cli run dies before its leg leaves a result; the gate fails,
 // naming the leg not run, since the recorded leg must run (M2-DEC-4).
 func TestScenarioGatesS17RecordedLegNeverRan(t *testing.T) {
+	requireSelfGate(t)
 	if testing.Short() {
 		t.Skip("runs go test on a scratch module")
 	}
@@ -319,6 +322,7 @@ func TestScenarioGatesS17RecordedLegNeverRan(t *testing.T) {
 // cleanup the way the test kit fails a report row it cannot write, fails the gate:
 // the copilot-cli failure is recorded and never stands in for the parent's.
 func TestScenarioGatesS17ParentFailureWithRecordedLeg(t *testing.T) {
+	requireSelfGate(t)
 	if testing.Short() {
 		t.Skip("runs go test on a scratch module")
 	}
@@ -496,6 +500,7 @@ const s18Index = "built-through: DH-S-18\nstages:\n  DH-S-18:\n" +
 // rehearsal that did not pass hands nothing on, and the later scenario is not run
 // rather than run on a build of its own (impl.md 18.1).
 func TestScenarioGatesS18RehearsalHandoff(t *testing.T) {
+	requireSelfGate(t)
 	if testing.Short() {
 		t.Skip("runs go test on a scratch module")
 	}
@@ -559,6 +564,7 @@ func variantPlan(t *testing.T, c *Config, ids string) acceptance.Plan {
 // TOOLCHAIN-2 runs on the binary a rehearsing run verified in --rehearsal, and
 // with no verified rehearsal there it runs nothing (impl.md 18.1).
 func TestVariantRunS18Handoff(t *testing.T) {
+	requireSelfGate(t)
 	if testing.Short() {
 		t.Skip("runs go test on a scratch module")
 	}

@@ -88,12 +88,34 @@ No fields.
 | `maxConsecutiveFailures` | integer |  |  |  |
 | `pruneChars` | integer |  |  |  |
 
+## compact.recall
+
+| Field | Kind | Required | Live | Secret |
+|---|---|---|---|---|
+| `pageSize` | integer |  |  |  |
+| `maxEventChars` | integer |  |  |  |
+
 ## computer.service
 
 | Field | Kind | Required | Live | Secret |
 |---|---|---|---|---|
 | `allowedSensitiveTargets` | array or null |  |  |  |
 | `preGrantedApps` | array or null |  |  |  |
+
+## connector.cli
+
+| Field | Kind | Required | Live | Secret |
+|---|---|---|---|---|
+| `commandTimeout` | string |  |  |  |
+| `interactiveTimeout` | string |  |  |  |
+| `maxStdoutBytes` | integer |  |  |  |
+
+## connector.skillset
+
+| Field | Kind | Required | Live | Secret |
+|---|---|---|---|---|
+| `root` | string |  |  |  |
+| `sets` | array or null |  |  |  |
 
 ## context.clock
 
@@ -130,6 +152,13 @@ No fields.
 |---|---|---|---|---|
 | `maxReferences` | integer |  |  |  |
 | `maxReferenceBytes` | integer |  |  |  |
+
+## context.tmux
+
+| Field | Kind | Required | Live | Secret |
+|---|---|---|---|---|
+| `refreshInterval` | string |  |  |  |
+| `timeout` | string |  |  |  |
 
 ## dirbrowse.local
 
@@ -169,6 +198,10 @@ No fields.
 | Field | Kind | Required | Live | Secret |
 |---|---|---|---|---|
 | `applyPatch` | boolean or null |  |  |  |
+| `editor` | object |  |  |  |
+| `editor/enabled` | boolean |  |  |  |
+| `editor/maxOutputChars` | integer |  |  |  |
+| `editor/description` | string |  |  |  |
 | `readImage` | boolean or null |  |  |  |
 | `tools` | array or null |  |  |  |
 | `readLimit` | integer |  |  |  |
@@ -475,6 +508,7 @@ No fields.
 | `servers` | object |  |  |  |
 | `deferAbove` | integer |  |  |  |
 | `maxInstructionBytes` | integer |  |  |  |
+| `connectors` | object |  |  |  |
 
 ## office.libreoffice
 
@@ -533,6 +567,12 @@ No fields.
 | `acceptUnenforced` | boolean |  |  |  |
 | `generation` | integer |  |  |  |
 
+## plugin.host
+
+| Field | Kind | Required | Live | Secret |
+|---|---|---|---|---|
+| `modelAuthored` | string |  | yes |  |
+
 ## program.mode
 
 | Field | Kind | Required | Live | Secret |
@@ -560,6 +600,13 @@ No fields.
 | `require` | string |  |  |  |
 | `platform` | string |  |  |  |
 
+## session.logupload
+
+| Field | Kind | Required | Live | Secret |
+|---|---|---|---|---|
+| `enabled` | boolean |  |  |  |
+| `maxBytes` | integer |  |  |  |
+
 ## session.title
 
 | Field | Kind | Required | Live | Secret |
@@ -584,6 +631,14 @@ No fields.
 |---|---|---|---|---|
 | `hidden` | boolean |  |  |  |
 | `all_workspaces` | boolean |  |  |  |
+
+## session.upload
+
+| Field | Kind | Required | Live | Secret |
+|---|---|---|---|---|
+| `maxBatchRecords` | integer |  |  |  |
+| `maxRecords` | integer |  |  |  |
+| `maxAttempts` | integer |  |  |  |
 
 ## shellexec.ssh
 
@@ -663,6 +718,42 @@ No fields.
 | `imageTokenFallback` | integer |  |  |  |
 | `readTool` | string |  |  |  |
 
+## subagent.acp
+
+| Field | Kind | Required | Live | Secret |
+|---|---|---|---|---|
+| `name` | string |  |  |  |
+| `command` | string | yes |  |  |
+| `args` | array or null |  |  |  |
+| `permission` | string |  |  |  |
+| `env` | array or null |  |  |  |
+| `maxDuration` | string |  |  |  |
+| `stopGrace` | string |  |  |  |
+
+## subagent.claude-code
+
+| Field | Kind | Required | Live | Secret |
+|---|---|---|---|---|
+| `name` | string |  |  |  |
+| `command` | string |  |  |  |
+| `model` | string |  |  |  |
+| `mode` | string |  |  |  |
+| `env` | array or null |  |  |  |
+| `maxDuration` | string |  |  |  |
+| `stopGrace` | string |  |  |  |
+
+## subagent.codex
+
+| Field | Kind | Required | Live | Secret |
+|---|---|---|---|---|
+| `name` | string |  |  |  |
+| `command` | string |  |  |  |
+| `model` | string |  |  |  |
+| `mode` | string |  |  |  |
+| `env` | array or null |  |  |  |
+| `maxDuration` | string |  |  |  |
+| `stopGrace` | string |  |  |  |
+
 ## subagent.manager
 
 | Field | Kind | Required | Live | Secret |
@@ -671,6 +762,18 @@ No fields.
 | `maxDepth` | integer |  |  |  |
 | `maxStartsPerTree` | integer |  |  |  |
 | `noticeMaxBytes` | integer |  |  |  |
+
+## subagent.sdk-child
+
+| Field | Kind | Required | Live | Secret |
+|---|---|---|---|---|
+| `name` | string |  |  |  |
+| `binary` | string |  |  |  |
+| `profile` | string |  |  |  |
+| `home` | string | yes |  |  |
+| `env` | array or null |  |  |  |
+| `maxDuration` | string |  |  |  |
+| `stopGrace` | string |  |  |  |
 
 ## subagent.tools
 
@@ -736,6 +839,7 @@ No fields.
 | `presets` | array or null |  |  |  |
 | `routes` | array or null |  |  |  |
 | `noticeMaxBytes` | integer |  |  |  |
+| `runner` | string |  |  |  |
 
 ## tool.todo
 
@@ -782,6 +886,38 @@ No fields.
 | `include` | array or null |  |  |  |
 | `exclude` | array or null |  |  |  |
 | `argumentsPreviewChars` | integer |  |  |  |
+
+## translate.model
+
+| Field | Kind | Required | Live | Secret |
+|---|---|---|---|---|
+| `route` | string |  |  |  |
+| `model` | string |  |  |  |
+| `maxOutputTokens` | integer |  |  |  |
+| `timeout` | string |  |  |  |
+
+## translate.service
+
+| Field | Kind | Required | Live | Secret |
+|---|---|---|---|---|
+| `maxTextRunes` | integer |  |  |  |
+| `timeout` | string |  |  |  |
+
+## translate.view
+
+| Field | Kind | Required | Live | Secret |
+|---|---|---|---|---|
+| `provider` | string |  |  |  |
+| `targetLanguage` | string |  |  |  |
+
+## translate.web
+
+| Field | Kind | Required | Live | Secret |
+|---|---|---|---|---|
+| `enabled` | boolean |  |  |  |
+| `bingEndpoint` | string |  |  |  |
+| `googleEndpoint` | string |  |  |  |
+| `maxResponseBytes` | integer |  |  |  |
 
 ## ui.brand
 
@@ -861,6 +997,18 @@ Type `watch.Options` is set by code, not in a layer.
 | `fetchCredential` | string |  |  |  |
 | `inferenceOrigin` | string |  |  |  |
 
+## web.vendor.search
+
+| Field | Kind | Required | Live | Secret |
+|---|---|---|---|---|
+| `credential` | string |  |  |  |
+| `baseURL` | string |  |  |  |
+| `model` | string |  |  |  |
+| `apiVersion` | string |  |  |  |
+| `maxTokens` | integer |  |  |  |
+| `maxUses` | integer |  |  |  |
+| `inferenceOrigin` | string |  |  |  |
+
 ## wire.sdk
 
 | Field | Kind | Required | Live | Secret |
@@ -899,3 +1047,30 @@ No fields.
 |---|---|---|---|---|
 | `toolName` | string |  |  |  |
 | `maxResultBytes` | integer |  |  |  |
+
+## x.browser.mcp
+
+| Field | Kind | Required | Live | Secret |
+|---|---|---|---|---|
+| `recipe` | string | yes |  |  |
+| `command` | string |  |  |  |
+| `args` | array or null |  |  |  |
+| `serverEntry` | string |  |  |  |
+| `headless` | boolean or null |  |  |  |
+| `executablePath` | string |  |  |  |
+| `callTimeout` | string |  |  |  |
+| `allowPrivateAddresses` | boolean |  |  |  |
+
+## x.computer.mcp
+
+| Field | Kind | Required | Live | Secret |
+|---|---|---|---|---|
+| `recipe` | string |  |  |  |
+| `command` | string |  |  |  |
+| `args` | array or null |  |  |  |
+| `callTimeout` | string |  |  |  |
+| `maxRestarts` | integer |  |  |  |
+| `network` | boolean |  |  |  |
+| `unconfined` | boolean |  |  |  |
+| `snapshotMaxNodes` | integer |  |  |  |
+| `snapshotMaxDepth` | integer |  |  |  |

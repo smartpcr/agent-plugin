@@ -26,6 +26,13 @@ dist/
 
 .worktree/
 .forge/
+# The budget gate's Windows temporary directories under the gate root; one a
+# killed run left stays in place.
+/.budget-tmp-*/
+# Go coverage profiles written by a PowerShell command whose '$o'/'$p'
+# variable stayed literal inside single quotes. They are run output, not
+# source; tracked ones are unaffected and must be removed with git rm.
+/src/harness/$*
 
 # Python (src/sdk/python, C145)
 __pycache__/

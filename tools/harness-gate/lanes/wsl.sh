@@ -253,7 +253,10 @@ set +e
 rehearse=$(awk '/^exit: / { code = $2 } END { print code + 0 }' "$scratch")
 
 mkdir -p "$runs"
-GOWORK=off go -C tools/harness-gate run . --root ../.. --evidence "$record"
+# --keep-going: a record whose test gate failed still shows every later gate's
+# result, so a failure outside the stage's diff can be weighed with every other
+# gate proved in the same run (docs/stories/harness-DSH-M5 implementation-plan, P-45).
+GOWORK=off go -C tools/harness-gate run . --root ../.. --keep-going --evidence "$record"
 gate=$?
 set -e
 cp "$scratch" "$rehearsal"
