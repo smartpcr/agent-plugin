@@ -270,8 +270,9 @@ func TestRestartPendingSeesAnEqualSizeReplacementWithItsTimestampKept(t *testing
 
 // Every page and every stream draw reads the status, so the program file (over
 // 100 MB in a release) is read again only when its change time moved, is too
-// fresh to rely on or is not kept by the file system: a settled file that was only
-// touched is read once, then not again. In each case a replacement of equal size with its timestamp put back is seen.
+// fresh to rely on or is not kept by the file system: a settled file that was
+// only touched is read once, then not again. In each case a replacement of
+// equal size with its timestamp put back is seen, by its change time alone.
 func TestStatusReadsTheProgramFileOnlyWhenItMayHaveChanged(t *testing.T) {
 	written := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
@@ -286,11 +287,20 @@ func TestStatusReadsTheProgramFileOnlyWhenItMayHaveChanged(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "dsh")
+			mtime := written
 			write := func(s string) {
 				t.Helper()
-				if err := errors.Join(os.WriteFile(path, []byte(s), 0o755), os.Chtimes(path, written, written)); err != nil {
+				if err := errors.Join(os.WriteFile(path, []byte(s), 0o755), os.Chtimes(path, mtime, mtime)); err != nil {
 					t.Fatal(err)
 				}
+			}
+			stat := func() os.FileInfo {
+				t.Helper()
+				info, err := os.Stat(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return info
 			}
 			write("program one")
 			ctime, asked := tc.ctime, tc.asked
@@ -312,8 +322,8 @@ func TestStatusReadsTheProgramFileOnlyWhenItMayHaveChanged(t *testing.T) {
 			if got := look(3, false); got != tc.reads {
 				t.Fatalf("the unchanged file was read %d times in 3 looks, want %d", got, tc.reads)
 			}
-			touch := written.Add(time.Hour)
-			if err := os.Chtimes(path, touch, touch); err != nil {
+			mtime = written.Add(time.Hour)
+			if err := os.Chtimes(path, mtime, mtime); err != nil {
 				t.Fatal(err)
 			}
 			asked = asked.Add(time.Hour)
@@ -323,7 +333,11 @@ func TestStatusReadsTheProgramFileOnlyWhenItMayHaveChanged(t *testing.T) {
 			if got := look(3, false); got != tc.touched {
 				t.Fatalf("the touched file was read %d times in 3 looks, want %d", got, tc.touched)
 			}
+			before := stat()
 			write("program two")
+			if after := stat(); !os.SameFile(after, before) || after.Size() != before.Size() || !after.ModTime().Equal(before.ModTime()) {
+				t.Fatalf("setup: identity, size or mtime differ (%d %v, %d %v)", before.Size(), before.ModTime(), after.Size(), after.ModTime())
+			}
 			if !ctime.IsZero() {
 				ctime = ctime.Add(time.Nanosecond)
 			}
