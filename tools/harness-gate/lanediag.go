@@ -27,7 +27,7 @@ const (
 	diagTimeout      = 30 * time.Minute
 	diagPassWithin   = 900 * time.Second
 	diagHold         = 45 * time.Minute
-	diagLockWait     = 480 * time.Minute
+	diagLockWait     = 0 * time.Minute // one try, no wait: a busy lock is exit 121 (P-62 (B4))
 	diagLock         = `C:\ProgramData\dsh-lanes\lanes.lock`
 	diagBound        = 3
 	repoImportPrefix = "github.com/smartpcr/agent-plugin/"
@@ -36,14 +36,20 @@ const (
 
 // The verdicts of P-44 (6) and the classes of (5).
 const (
-	verdictLoad   = "run load-interrupted"
-	verdictUndiag = "run undiagnosed"
-	verdictNot    = "run not-load-interrupted"
-	classLoad     = "load"
-	classOwn      = "own"
-	classMain     = "main"
-	classUndiag   = "undiagnosed"
+	verdictLoad      = "run load-interrupted"
+	verdictUndiag    = "run undiagnosed"
+	verdictNot       = "run not-load-interrupted"
+	verdictQueueBusy = "run queue-busy" // no attempt and not final (P-90 (C3) (c))
+	classLoad        = "load"
+	classOwn         = "own"
+	classMain        = "main"
+	classUndiag      = "undiagnosed"
+	classQueueBusy   = "queue-busy" // a run's lanerun found the queue lock busy, exit 125 (P-90 (C3) (a))
 )
+
+// retryable reports a class file verdict after which the gate record's next
+// diagnosis may be made (P-44 (5) (c), P-90 (C3) (c)).
+func retryable(verdict string) bool { return verdict == verdictUndiag || verdict == verdictQueueBusy }
 
 var (
 	gateRecordName = regexp.MustCompile(`^(win|wsl)-([0-9a-f]{7})-(\d{8}T\d{4}Z)\.txt$`)
@@ -171,9 +177,90 @@ func classVerdict(file string) (string, error) {
 	return "", fmt.Errorf("%s: no verdict line", filepath.Base(file))
 }
 
+// interruptedDir is the subdirectory of the runs directory that holds the
+// interrupted runs moved there whole (P-62 (B6)).
+const interruptedDir = "interrupted"
+
+// runFileName is any file of one lane run, named by its <lane>-<sha7>-<stamp>:
+// its gate record, WSL rehearsal record, lanerun logs, class and diagnosis files
+// (P-62 (B6)). A lockbusy- log is a refusal, never a run's file (P-62 (B2)).
+var runFileName = regexp.MustCompile(`^(?:class-|diag-|lanerun-)?(win|wsl)-([0-9a-f]{7})-(\d{8}T\d{4}Z)(?:-[0-9a-z-]+)?\.txt$`)
+
+// laneRun is one lane run: its lane, commit and stamp.
+type laneRun struct{ lane, sha7, stamp string }
+
+func (r laneRun) String() string { return r.lane + "-" + r.sha7 + "-" + r.stamp }
+
+// laneRuns groups the run files in dir by their run; a missing dir has none.
+func laneRuns(dir string) (map[laneRun][]string, error) {
+	ents, err := os.ReadDir(dir)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
+	}
+	runs := map[laneRun][]string{}
+	for _, e := range ents {
+		if m := runFileName.FindStringSubmatch(e.Name()); m != nil && !e.IsDir() {
+			r := laneRun{m[1], m[2], m[3]}
+			runs[r] = append(runs[r], e.Name())
+		}
+	}
+	return runs, nil
+}
+
 // laneAttempts lists the files that are the attempts of P-44 (7) of lane on the
-// commit sha7 in dir, and the highest class file of each gate record (by stamp).
+// commit sha7 in dir, and the highest class file of each gate record (by stamp)
+// in dir. The attempts include those of the runs in dir's interrupted/
+// (interruptedAttempts), so moving a run there never lowers the count.
 func laneAttempts(dir, lane, sha7 string) (attempts []string, current map[string]int, err error) {
+	attempts, current, err = dirAttempts(dir, lane, sha7, false)
+	if err != nil {
+		return nil, nil, err
+	}
+	moved, err := interruptedAttempts(filepath.Join(dir, interruptedDir), lane, sha7)
+	if err != nil {
+		return nil, nil, err
+	}
+	attempts = append(attempts, moved...)
+	slices.Sort(attempts)
+	return attempts, current, nil
+}
+
+// interruptedAttempts are the attempts of lane on sha7 among the runs in dir,
+// the interrupted/ directory (P-62 (B6) (a)): what dirAttempts's per-file rules
+// count there, and one more for each run there that none of them counts, as its
+// interruption is an attempt (P-62 (B3)). Each is named interrupted/<file>, or
+// interrupted/<lane>-<sha7>-<stamp> for a run counted as a whole. The read is
+// lenient (P-77 (1) (b)): an unsealed or truncated class file there counts
+// nothing by itself, so its run gets the whole-run attempt.
+func interruptedAttempts(dir, lane, sha7 string) ([]string, error) {
+	counted, _, err := dirAttempts(dir, lane, sha7, true)
+	if err != nil {
+		return nil, err
+	}
+	runs, err := laneRuns(dir)
+	if err != nil {
+		return nil, err
+	}
+	stamps := map[string]bool{}
+	var attempts []string
+	for _, name := range counted {
+		if m := runFileName.FindStringSubmatch(name); m != nil {
+			stamps[m[3]] = true
+		}
+		attempts = append(attempts, interruptedDir+"/"+name)
+	}
+	for r := range runs {
+		if r.lane == lane && r.sha7 == sha7 && !stamps[r.stamp] {
+			attempts = append(attempts, interruptedDir+"/"+r.String())
+		}
+	}
+	return attempts, nil
+}
+
+// dirAttempts applies laneAttempts's per-file rules to the entries of dir only.
+// A class file whose verdict cannot be read is an error, or, when lenient, is
+// skipped.
+func dirAttempts(dir, lane, sha7 string, lenient bool) (attempts []string, current map[string]int, err error) {
 	ents, err := os.ReadDir(dir)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, nil, err
@@ -184,7 +271,9 @@ func laneAttempts(dir, lane, sha7 string) (attempts []string, current map[string
 		name := e.Name()
 		if m := classFileName.FindStringSubmatch(name); m != nil && m[1] == lane && m[2] == sha7 {
 			v, err := classVerdict(filepath.Join(dir, name))
-			if err != nil {
+			if err != nil && lenient {
+				continue
+			} else if err != nil {
 				return nil, nil, err
 			}
 			if v == verdictUndiag {
@@ -259,6 +348,10 @@ func laneLogOutcome(lines []string) (code int, killed bool) {
 			return laneExitKilled, true
 		case strings.HasPrefix(l, "lanerun: not acquired within "):
 			return laneExitNotAcquired, false
+		case strings.HasPrefix(l, "lanerun: turn of "):
+			return laneExitTurn, false
+		case strings.HasPrefix(l, "lanerun: queue busy after "):
+			return laneExitQueueBusy, false
 		case strings.HasPrefix(l, "lanerun: tree not emptied"):
 			return laneExitNotEmptied, false
 		}
@@ -279,6 +372,7 @@ type lanediag struct {
 	floor     string   // the go floor every diagnosis runs on, e.g. "1.27.5"
 	environ   []string // the Windows lane's environment before pins: the floor's (Toolchain.Environ); nil is os.Environ()
 	goVersion string   // the "go version" line of the toolchain the diagnoses run
+	ticket    string   // the gate record's <sha7>-<lane>, every run's --ticket (P-90 (C7))
 }
 
 // pins are the variables every diagnosis command sets, as the test gate's
@@ -462,9 +556,9 @@ func (d *lanediag) localDiagRun(ctx context.Context, moduleDir string, goArgs []
 	}
 	defer os.RemoveAll(tmp)
 	log := filepath.Join(tmp, "lanerun.log")
-	args := append(slices.Clone(self[1:]), "lanerun", "--lock", d.lock, "--wait", diagLockWait.String(), "--hold", hold.String(), "--log", log, "--")
 	command, innerLog := d.diagCommand(moduleDir, goArgs, hold, tmp)
-	args = append(args, command...)
+	args := append(slices.Clone(self[1:]), "lanerun")
+	args = append(args, diagLanerunArgs(d.lock, d.ticket, hold, log, command)...)
 	cmd := exec.CommandContext(ctx, self[0], args...)
 	environ := d.environ
 	if environ == nil {
@@ -494,6 +588,28 @@ func (d *lanediag) localDiagRun(ctx context.Context, moduleDir string, goArgs []
 	inner, innerErr := os.ReadFile(innerLog)
 	res.lanerun, res.sealed = mergeLaneLogs(b, inner, innerErr)
 	return res, nil
+}
+
+// diagLanerunArgs is the argument list of a diagnosis's `harness-gate lanerun`:
+// the lane lock tried once with no wait (diagLockWait, P-62 (B4)) under the
+// gate record's ticket, keeping the turn for the diagnosis's next run (P-90
+// (C7), (C8)), the hold, the log and the command.
+func diagLanerunArgs(lock, ticket string, hold time.Duration, log string, command []string) []string {
+	args := []string{"--lock", lock, "--ticket", ticket, "--turn-follows", "--wait", diagLockWait.String(), "--hold", hold.String(), "--log", log, "--"}
+	return append(args, command...)
+}
+
+// yieldTurn gives back the turn the diagnosis's runs, or its separate probe,
+// kept (P-90 (C8)), on every way out of the diagnosis, an error before its first
+// run included: state's "next <ticket>" of this diagnosis ends at once, and any
+// other state is left as it is.
+func (d *lanediag) yieldTurn(stderr io.Writer) {
+	if d.lock == "" || d.ticket == "" {
+		return
+	}
+	if err := yieldLaneTurn(laneQueueDir(d.lock, ""), d.ticket); err != nil {
+		fmt.Fprintf(stderr, "lanediag: yield %s: %v (its turn lapses at its window end)\n", d.ticket, err)
+	}
 }
 
 func gitOut(ctx context.Context, dir string, args ...string) (string, error) {
@@ -544,15 +660,20 @@ func outsideDiff(r gateRecord, diff []string) bool {
 	return true
 }
 
-// runVerdict is the one rule of P-44 (6) over every package timeout's class.
+// runVerdict is the one rule of P-44 (6) over every package timeout's class, in
+// P-90 (C3) (b)'s order: any own, then any undiagnosed, then any queue-busy.
 func runVerdict(r gateRecord, classes []string, diff []string) string {
 	has := func(c string) bool { return slices.Contains(classes, c) }
 	loadOrMain := !slices.ContainsFunc(classes, func(c string) bool { return c != classLoad && c != classMain })
 	switch {
+	case has(classOwn):
+		return verdictNot
+	case has(classUndiag):
+		return verdictUndiag
+	case has(classQueueBusy):
+		return verdictQueueBusy
 	case r.lastLine == testGateFailed && loadOrMain && has(classLoad) && outsideDiff(r, diff):
 		return verdictLoad
-	case !has(classOwn) && has(classUndiag):
-		return verdictUndiag
 	}
 	return verdictNot
 }
@@ -615,6 +736,8 @@ func (d *lanediag) attempt(ctx context.Context, record, lane, head, base, out st
 	if r.lane != lane {
 		return fail(2, "record: %s is a %s record, not %s", r.name, r.lane, lane)
 	}
+	d.ticket = r.sha7 + "-" + r.lane
+	defer d.yieldTurn(stderr)
 	attempts, current, err := laneAttempts(out, r.lane, r.sha7)
 	if err != nil {
 		return fail(1, "%v", err)
@@ -633,7 +756,7 @@ func (d *lanediag) attempt(ctx context.Context, record, lane, head, base, out st
 		if err != nil {
 			return fail(1, "%v", err)
 		}
-		if v != verdictUndiag {
+		if !retryable(v) {
 			return fail(2, "verdict final: %s", v)
 		}
 	}
@@ -769,8 +892,10 @@ func (d *lanediag) diagnose(ctx context.Context, r gateRecord, t pkgResult, n, k
 		return "", files, err
 	case broken || code == laneExitSetup || code == laneExitNotEmptied:
 		return "", files, nil
-	case code == laneExitNotAcquired:
+	case code == laneExitNotAcquired || code == laneExitTurn: // a turn refusal is busy too (P-90 (C3))
 		return classUndiag, files, nil
+	case code == laneExitQueueBusy: // no merge-base run after it (P-90 (C3) (a))
+		return classQueueBusy, files, nil
 	case t.seed != "none" && !killed && code == 0 && res.acquired() && res.elapsed <= d.passWithin &&
 		slices.ContainsFunc(results(res), func(p pkgResult) bool { return p.status == "ok" && p.path == t.path }):
 		return classLoad, files, nil
@@ -781,8 +906,10 @@ func (d *lanediag) diagnose(ctx context.Context, r gateRecord, t pkgResult, n, k
 		return "", files, err
 	case broken || code == laneExitSetup || code == laneExitNotEmptied:
 		return "", files, nil
-	case code == laneExitNotAcquired:
+	case code == laneExitNotAcquired || code == laneExitTurn:
 		return classUndiag, files, nil
+	case code == laneExitQueueBusy:
+		return classQueueBusy, files, nil
 	case !killed && res.acquired() && slices.ContainsFunc(results(res), func(p pkgResult) bool { return p.timeout && p.path == t.path }):
 		return classMain, files, nil
 	}
@@ -877,7 +1004,11 @@ func (d *lanediag) checkClass(out string, r gateRecord, t pkgResult, n int, base
 		dfs = append(dfs, f)
 	}
 	acquired := func(f diagFile) bool { return diagResult{lanerun: f.lanerun}.acquired() }
-	waited := func(f diagFile) bool { c, _ := laneLogOutcome(f.lanerun); return c == laneExitNotAcquired }
+	waited := func(f diagFile) bool {
+		c, _ := laneLogOutcome(f.lanerun)
+		return c == laneExitNotAcquired || c == laneExitTurn
+	}
+	queueBusy := func(f diagFile) bool { c, _ := laneLogOutcome(f.lanerun); return c == laneExitQueueBusy }
 	results := func(f diagFile) []pkgResult { return parsePackageResults(f.output, d.timeout) }
 	same := dfs[0]
 	elapsed, err := strconv.ParseFloat(same.field["elapsed"], 64)
@@ -887,6 +1018,11 @@ func (d *lanediag) checkClass(out string, r gateRecord, t pkgResult, n int, base
 			return "", fmt.Errorf("%s: a merge-base run after a wait expiry", files[1])
 		}
 		return classUndiag, nil
+	case queueBusy(same):
+		if len(dfs) > 1 {
+			return "", fmt.Errorf("%s: a merge-base run after a queue busy", files[1])
+		}
+		return classQueueBusy, nil
 	case t.seed != "none" && same.field["exit"] == "0" && acquired(same) && err == nil && elapsed <= d.passWithin.Seconds() &&
 		slices.ContainsFunc(results(same), func(p pkgResult) bool { return p.status == "ok" && p.path == t.path }):
 		if len(dfs) > 1 {
@@ -900,6 +1036,8 @@ func (d *lanediag) checkClass(out string, r gateRecord, t pkgResult, n int, base
 	switch {
 	case waited(base):
 		return classUndiag, nil
+	case queueBusy(base):
+		return classQueueBusy, nil
 	case base.field["exit"] != "killed" && acquired(base) && slices.ContainsFunc(results(base), func(p pkgResult) bool { return p.timeout && p.path == t.path }):
 		return classMain, nil
 	}
@@ -931,6 +1069,7 @@ func (d *lanediag) checkRecordAttempts(ctx context.Context, out string, r gateRe
 		return []string{fmt.Sprintf("%s: %v", r.name, err)}
 	}
 	timeouts := r.timeouts()
+	prevQueueBusy := false
 	for i, n := range attempts {
 		name := fmt.Sprintf("class-%s-%s-%s-a%d.txt", r.lane, r.sha7, r.stamp, n)
 		if n != i+1 {
@@ -961,9 +1100,13 @@ func (d *lanediag) checkRecordAttempts(ctx context.Context, out string, r gateRe
 		if v := runVerdict(r, classes, strings.Fields(diffOut)); lines[len(lines)-1] != v {
 			bad = append(bad, fmt.Sprintf("%s: verdict %q, its classes give %q", name, lines[len(lines)-1], v))
 		}
-		if i < len(attempts)-1 && lines[len(lines)-1] != verdictUndiag {
+		if i < len(attempts)-1 && !retryable(lines[len(lines)-1]) {
 			bad = append(bad, fmt.Sprintf("%s: an attempt after %s", name, lines[len(lines)-1]))
 		}
+		if lines[len(lines)-1] == verdictQueueBusy && prevQueueBusy { // a fault of the queue (P-90 (C3) (d))
+			bad = append(bad, fmt.Sprintf("%s: a second consecutive %s", name, verdictQueueBusy))
+		}
+		prevQueueBusy = lines[len(lines)-1] == verdictQueueBusy
 		slices.Sort(used)
 		if got := slices.Sorted(slices.Values(diags[n])); !slices.Equal(got, used) {
 			bad = append(bad, fmt.Sprintf("%s: names %v, the attempt's diagnosis files are %v", name, used, got))
@@ -977,7 +1120,8 @@ func (d *lanediag) checkRecordAttempts(ctx context.Context, out string, r gateRe
 }
 
 // check is `lanediag --check`: every committed diagnosis and class file in out is
-// sealed and recomputes from the files (P-44 (5), (6), (7), (10)).
+// sealed and recomputes from the files (P-44 (5), (6), (7), (10)), and every run
+// in out/interrupted/ is whole and incomplete (P-62 (B6)).
 func (d *lanediag) check(ctx context.Context, out string, stdout, stderr io.Writer) int {
 	ents, err := os.ReadDir(out)
 	if err != nil {
@@ -1028,6 +1172,23 @@ func (d *lanediag) check(ctx context.Context, out string, stdout, stderr io.Writ
 			commits[[2]string{dm[1], dm[2]}] = true
 		}
 	}
+	// P-62 (B6) (b): a run in interrupted/ is moved whole and is incomplete; its
+	// commit is bounded with the others.
+	moved, err := laneRuns(filepath.Join(out, interruptedDir))
+	if err != nil {
+		bad = append(bad, err.Error())
+	}
+	for r, files := range moved {
+		commits[[2]string{r.lane, r.sha7}] = true
+		for _, name := range names {
+			if m := runFileName.FindStringSubmatch(name); m != nil && (laneRun{m[1], m[2], m[3]}) == r {
+				bad = append(bad, fmt.Sprintf("%s: interrupted run %s is split", name, r))
+			}
+		}
+		if runComplete(filepath.Join(out, interruptedDir), files) {
+			bad = append(bad, fmt.Sprintf("%s/%s: every file is sealed and paired", interruptedDir, r))
+		}
+	}
 	for _, name := range records { // P-44 (5): every test-gate timeout is classed
 		r, err := readGateRecord(filepath.Join(out, name), d.timeout)
 		if err != nil {
@@ -1067,6 +1228,22 @@ func (d *lanediag) check(ctx context.Context, out string, stdout, stderr io.Writ
 	}
 	fmt.Fprintf(stdout, "lanediag: check: %d records, every class recomputes\n", len(attempts))
 	return 0
+}
+
+// runComplete reports a run whose files in dir are each sealed, with every
+// lanerun log paired as checkLaneLogPair requires: such a run is not
+// interrupted, so it never belongs in interrupted/ (P-62 (B6)).
+func runComplete(dir string, files []string) bool {
+	for _, name := range files {
+		b, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil || checkSeal(b) != nil {
+			return false
+		}
+		if m := laneLogName.FindStringSubmatch(name); m != nil && len(checkLaneLogPair(dir, name, m, b)) > 0 {
+			return false
+		}
+	}
+	return true
 }
 
 // laneOutcomes is the outcome of every line of lanerun's log lines that names

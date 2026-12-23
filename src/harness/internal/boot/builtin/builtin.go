@@ -35,6 +35,10 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/schedule"
 	scheduletools "github.com/smartpcr/agent-plugin/src/harness/internal/delegate/schedule/tools"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent/acp"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent/claudecode"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent/codex"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent/sdkchild"
 	subagenttools "github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent/tools"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/team"
 	teamtools "github.com/smartpcr/agent-plugin/src/harness/internal/delegate/team/tools"
@@ -91,6 +95,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/scope"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/title"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/upload"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/workdir"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/kv"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/settings"
@@ -295,8 +300,10 @@ func UI() []catalog.Item {
 // titles (C56): session.title, mounted by base.yml (title-boot-wiring), and
 // session.title.llm, the model call the sdk profile switches off; and the
 // model's list_session and list_workspace (session.tools, DH-D-VIEW-7), which a
-// preset mounts to offer them; and session-log contribution
-// (session.logupload, C177), which no profile mounts and whose setting is off.
+// preset mounts to offer them; session-log contribution (session.logupload,
+// C177), which no profile mounts and whose setting is off; and the consented
+// session upload over host.otlplog (session.upload, C176), which no shipped
+// profile mounts.
 // titles_test.go composes both from the catalogue, with and without the model.
 func Session() []catalog.Item {
 	return []catalog.Item{
@@ -309,6 +316,7 @@ func Session() []catalog.Item {
 		{Name: titlemodel.Name, Component: titlemodel.Component},
 		{Name: qtools.Name, Component: qtools.Component, Config: reflect.TypeFor[qtools.Config]()},
 		logupload.Item(),
+		upload.Item(),
 	}
 }
 
@@ -343,11 +351,18 @@ func Jobs() []catalog.Item {
 
 // Subagent is the subagent family's items (A12): the delegation manager and the
 // control tools over a tree (send_message, wait_agent, interrupt_agent,
-// list_agents); optional.yml covers them until a shipped preset mounts them.
+// list_agents) and the external providers a target names as its runner,
+// subagent.sdk-child and subagent.acp (DH-D-SUBAGENT-7), subagent.claude-code
+// and subagent.codex (DH-D-SUBAGENT-8); optional.yml
+// covers them until a shipped preset mounts them.
 func Subagent() []catalog.Item {
 	return []catalog.Item{
 		{Name: subagent.Name, Component: subagent.Component, Config: reflect.TypeFor[subagent.Config](), Provides: []string{subagent.Key.Name()}},
 		subagenttools.ControlItem(),
+		sdkchild.Item(),
+		acp.Item(),
+		claudecode.Item(),
+		codex.Item(),
 	}
 }
 
@@ -366,8 +381,9 @@ func Workflow() []catalog.Item {
 }
 
 // LLM is the llm family's items: the runtime, the claude-code and DeepSeek route
-// items (routes.go) and the keyless replay of a recorded session (DH-D-UTIL-7),
-// which `dsh headless --replay` inserts; no shipped profile mounts any of them.
+// items (routes.go), the keyless replay of a recorded session (DH-D-UTIL-7),
+// which `dsh headless --replay` inserts, and the cloud routes a dsh_bedrock,
+// dsh_vertex or dsh_azure build adds (cloud); no shipped profile mounts any of them.
 func LLM() []catalog.Item {
 	items := []catalog.Item{
 		{Name: llm.Name, Component: llm.Component, Provides: []string{llm.RuntimeKey.Name(), transport.ContributionsKey.Name()}},
@@ -376,7 +392,8 @@ func LLM() []catalog.Item {
 		deepSeekItem(),
 		{Name: replay.Name, Component: replay.Component, Config: reflect.TypeFor[replay.Config]()},
 	}
-	return append(items, keyedItems()...)
+	items = append(items, keyedItems()...)
+	return append(items, cloud...)
 }
 
 // Tools is the tools family's items: the tool registry and the prompt assembly.
@@ -526,13 +543,17 @@ func CLI() []catalog.Item {
 // extra is the items a testhook build adds (testhook.go); empty otherwise.
 var extra []catalog.Item
 
+// cloud is the llm family's cloud route items a dsh_bedrock, dsh_vertex or dsh_azure
+// build adds (cloud_*.go, DH-D-LLM-7 to -9); empty in the default build (D-M5-3).
+var cloud []catalog.Item
+
 // Sets is every family's items.
 func Sets() [][]catalog.Item {
 	sets := [][]catalog.Item{Boot(), Host(), Util(), Session(), Agent(), Jobs(), Subagent(), Team(), Workflow(), Context(), Skill(), Compact(), LLM(), Tools(), FS(), Sandbox(), Human(), Tool(), MCP(), Connector(), LSP(), Plugin(), Web(), Program(), Office(), Browser(), Computer(), X(), Permission(), Wire(), CLI(), Storage(), UI(), Dirbrowse(), Terminal(), Shellexec()}
 	if len(extra) > 0 {
-		sets = append(sets, extra)
+		return append(sets, Translate(), extra)
 	}
-	return sets
+	return append(sets, Translate())
 }
 
 // Catalog builds the catalogue of this binary.

@@ -39,21 +39,23 @@ const (
 
 // views is the closed view set: each built-in Page route's view.
 var views = map[string]string{
-	"home":            "home",
-	"session.open":    "session",
-	"dirpick.view":    "directory",
-	"gallery":         "gallery",
-	"ui.keymap":       "keymap",
-	"preview.files":   "files",
-	"product.about":   "about",
-	"ui.settings":     "settings",
-	"setup.show":      "setup",
-	"side.page":       "side",
-	"team.messages":   "team",
-	"schedule.list":   "schedules",
-	"schedule.new":    "schedules",
-	"schedule.read":   "schedules",
-	"trajectory.open": "trajectory",
+	"home":                   "home",
+	"session.open":           "session",
+	"feedback.form":          "session", // an answer's feedback forms, opened as a page without script
+	"feedback.upload.status": "session", // a session's feedback upload, its preview and status
+	"dirpick.view":           "directory",
+	"gallery":                "gallery",
+	"ui.keymap":              "keymap",
+	"preview.files":          "files",
+	"product.about":          "about",
+	"ui.settings":            "settings",
+	"setup.show":             "setup",
+	"side.page":              "side",
+	"team.messages":          "team",
+	"schedule.list":          "schedules",
+	"schedule.new":           "schedules",
+	"schedule.read":          "schedules",
+	"trajectory.open":        "trajectory",
 }
 
 // Commands are the built-in commands a shortcut use names: ui.keys' own and

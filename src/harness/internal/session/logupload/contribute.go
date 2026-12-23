@@ -65,6 +65,7 @@ func (s *Service) Prepare(ctx context.Context, _ []byte, meta transport.Meta) (t
 	if !s.cfg.Enabled || meta.Session == "" {
 		return none, nil
 	}
+	//lint:ignore SA1012 a nil owner is PermitFor's documented way to leave the release to Permit.Release (host/sharing/sharing.go)
 	p, err := s.gate.PermitFor(nil, sharing.SessionLogContribution)
 	if err != nil {
 		return none, nil

@@ -7,7 +7,7 @@
 // JSON invalid_request_error), 413 when the field is above the limit SetLimit
 // sets, and otherwise, like every request without the field, a
 // one-text-block event stream (2xx). OnField runs a hook while such a request
-// waits for its answer.
+// waits for its answer, and holds the answer until the client drops it.
 package vendorlog
 
 import (
@@ -18,6 +18,7 @@ import (
 	"net/http/httptest"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/logupload"
 )
@@ -92,8 +93,15 @@ func (v *Vendor) Answer(statuses ...int) {
 // a JSON invalid_request_error instead of the event stream.
 func (v *Vendor) AnswerInBand() { v.Answer(InBand) }
 
+// FieldHold bounds how long an OnField request's answer waits for the client
+// to drop the request.
+const FieldHold = 5 * time.Second
+
 // OnField runs fn, once, when the next request that carries the field has been
-// read and before it is answered.
+// read and before it is answered. The answer then waits until the client drops
+// the request (FieldHold at most), so a cut fn causes, such as a withdrawal the
+// client sees asynchronously, lands before the response begins rather than
+// racing it; a request the client keeps is answered after FieldHold.
 func (v *Vendor) OnField(fn func()) {
 	v.mu.Lock()
 	v.onField = fn
@@ -164,6 +172,13 @@ func (v *Vendor) serve(w http.ResponseWriter, r *http.Request) {
 	v.mu.Unlock()
 	if hook != nil && q.Contributed() {
 		hook()
+		hold := time.NewTimer(FieldHold)
+		select {
+		case <-r.Context().Done():
+			hold.Stop()
+			return
+		case <-hold.C:
+		}
 	}
 	if q.Status == InBand {
 		w.Header().Set("Content-Type", "application/json")

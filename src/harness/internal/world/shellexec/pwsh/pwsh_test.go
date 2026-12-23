@@ -213,7 +213,11 @@ func TestPwshExecutor(t *testing.T) {
 	if p.Edition != pwsh.Core {
 		t.Fatalf("Find = %+v, want PowerShell 7", p)
 	}
-	s, err := local.New(context.Background(), local.Config{}, nil)
+	// Each start's stage is this test binary re-executed; on a loaded Windows
+	// host its first starts reach the 5 s launch default (sandbox/launch-failed
+	// "wait for the stage"), a reason this test is not about. Passing runs took
+	// up to about 4.6 s per command.
+	s, err := local.New(context.Background(), local.Config{LaunchTimeout: 3 * local.DefaultLaunchTimeout}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

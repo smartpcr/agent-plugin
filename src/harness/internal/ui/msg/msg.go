@@ -265,6 +265,24 @@ const (
 	RemoteimageRefused Key = "remoteimage.refused"
 )
 
+// A reasoning block's translation toolbar (Stage 10.2, C231): the switch, the
+// retry, and the status line of each state.
+const (
+	TranslateToolbar         Key = "translate.toolbar"
+	TranslateNone            Key = "translate.none"
+	TranslateSettings        Key = "translate.settings"
+	TranslateUnavailable     Key = "translate.unavailable"
+	TranslateFailed          Key = "translate.failed"
+	TranslateTranslating     Key = "translate.translating"
+	TranslateTranslated      Key = "translate.translated"
+	TranslateUnwritable      Key = "translate.unwritable"
+	TranslateIdle            Key = "translate.idle"
+	TranslateOriginalOnly    Key = "translate.original-only"
+	TranslateViewOriginal    Key = "translate.view-original"
+	TranslateViewTranslation Key = "translate.view-translation"
+	TranslateRetry           Key = "translate.retry"
+)
+
 // The answer-feedback control (Stage 8.4, C152 over C141): the rating pair and
 // its note, the remark form and its categories, the field errors (each takes
 // the byte limit), and what became of a change; nothing is ever sent.
@@ -281,8 +299,26 @@ const (
 	FeedbackTooLong         Key = "feedback.too-long"
 	FeedbackTextLength      Key = "feedback.text-length"
 	FeedbackKept            Key = "feedback.kept"
-	FeedbackQueued          Key = "feedback.queued"
-	FeedbackChanged         Key = "feedback.changed"
+	FeedbackSessionOpen     Key = "feedback.session.open"
+	FeedbackSessionText     Key = "feedback.session.text"
+	FeedbackAttach          Key = "feedback.attach"
+	FeedbackSubmit          Key = "feedback.submit"
+	FeedbackExport          Key = "feedback.export"
+	FeedbackNotSent         Key = "feedback.not-sent"
+	FeedbackSent            Key = "feedback.sent"
+	FeedbackNoUpload        Key = "feedback.no-upload"
+	FeedbackPending         Key = "feedback.pending"
+	FeedbackUploading       Key = "feedback.uploading"
+	FeedbackUploadEnded     Key = "feedback.upload-ended"
+	FeedbackUploadReplaced  Key = "feedback.upload-replaced"
+	// FeedbackUploadUnrecorded: the upload stopped but its end is not in the
+	// log (upload.State.Unrecorded); the result neither polls nor reads sent.
+	FeedbackUploadUnrecorded Key = "feedback.upload-unrecorded"
+	FeedbackQueued           Key = "feedback.queued"
+	FeedbackChanged          Key = "feedback.changed"
+	FeedbackOpen             Key = "feedback.open"
+	FeedbackTitle            Key = "feedback.title"
+	FeedbackBack             Key = "feedback.back"
 )
 
 // The steering region (DH-D-UICONV-7, Stage 8.4): plan mode, the goal strip
@@ -370,6 +406,18 @@ const (
 	SessionpanelModeFullAccess Key = "sessionpanel.mode.danger-full-access"
 	SessionpanelDock           Key = "sessionpanel.dock"
 	SessionpanelUndock         Key = "sessionpanel.undock"
+	// The upload section (C176): the preview's record count, digest and
+	// destination, the records past the drawn page, and the confirm button.
+	SessionpanelUpload            Key = "sessionpanel.upload"
+	SessionpanelUploadCount       Key = "sessionpanel.upload.count"
+	SessionpanelUploadDigest      Key = "sessionpanel.upload.digest"
+	SessionpanelUploadDestination Key = "sessionpanel.upload.destination"
+	SessionpanelUploadMore        Key = "sessionpanel.upload.more"
+	SessionpanelUploadEarlier     Key = "sessionpanel.upload.earlier"
+	SessionpanelUploadSend        Key = "sessionpanel.upload.send"
+	SessionpanelUploadIdentity    Key = "sessionpanel.upload.identity"
+	SessionpanelUploadIdentityNew Key = "sessionpanel.upload.identity.new"
+	SessionpanelUploadCancel      Key = "sessionpanel.upload.cancel"
 
 	// The side panel (ui/side, DH-D-UISIDE-4).
 	SideTitle    Key = "side.title"
@@ -490,6 +538,7 @@ const (
 	WorkTreeStateAborted     Key = "work.tree.state.aborted"
 	WorkTreeStateError       Key = "work.tree.state.error"
 	WorkTreeStateStartFailed Key = "work.tree.state.start-failed"
+	WorkTreeStateMaxTokens   Key = "work.tree.state.max-tokens"
 	WorkTreeStateInterrupted Key = "work.tree.state.interrupted"
 	WorkFilesTitle           Key = "work.files.title"
 	WorkFilesChanged         Key = "work.files.changed"
@@ -1132,8 +1181,12 @@ var keys = []Key{
 	StateLabel, StateConnecting, StateLive, StateReconnecting, StateStalled, StateParked, StateReset,
 	StateOffline, StateStopped, StateRetry,
 	TranscriptFailed, TranscriptEarlier, UsertextMasked, RemoteimageLoad, RemoteimageFailed, RemoteimageRefused,
+	TranslateToolbar, TranslateNone, TranslateSettings, TranslateUnavailable, TranslateFailed, TranslateTranslating,
+	TranslateTranslated, TranslateUnwritable, TranslateIdle, TranslateOriginalOnly, TranslateViewOriginal, TranslateViewTranslation, TranslateRetry,
+	FeedbackSessionOpen, FeedbackSessionText, FeedbackAttach, FeedbackSubmit, FeedbackExport, FeedbackNotSent, FeedbackSent, FeedbackNoUpload, FeedbackPending, FeedbackUploading, FeedbackUploadEnded, FeedbackUploadReplaced, FeedbackUploadUnrecorded,
 	FeedbackUp, FeedbackDown, FeedbackClear, FeedbackNote, FeedbackRemark, FeedbackSave, FeedbackCategoryGeneral,
 	FeedbackCategoryBug, FeedbackCategoryIdea, FeedbackTooLong, FeedbackTextLength, FeedbackKept, FeedbackQueued, FeedbackChanged,
+	FeedbackOpen, FeedbackTitle, FeedbackBack,
 	DocksTitle, DocksIdle, DocksMissing, DocksPlan, DocksPlanOn, DocksPlanOff, DocksPlanEnter, DocksPlanLeave,
 	DocksGoal, DocksGoalNone, DocksGoalRounds, DocksGoalBlocked, DocksGoalObjective, DocksGoalMaxRounds, DocksGoalSave,
 	DocksGoalPause, DocksGoalResume, DocksGoalClear, DocksGoalChanged, DocksGoalRefused, DocksGoalInvalid,
@@ -1147,6 +1200,9 @@ var keys = []Key{
 	SessionpanelToggle, SessionpanelTitle, SessionpanelEnvironment, SessionpanelFolder, SessionpanelWorld,
 	SessionpanelWorldLocal, SessionpanelWorldSSH, SessionpanelMode, SessionpanelModeReadOnly,
 	SessionpanelModeWorkspace, SessionpanelModeFullAccess, SessionpanelDock, SessionpanelUndock,
+	SessionpanelUpload, SessionpanelUploadCount, SessionpanelUploadDigest, SessionpanelUploadDestination,
+	SessionpanelUploadMore, SessionpanelUploadEarlier, SessionpanelUploadSend,
+	SessionpanelUploadIdentity, SessionpanelUploadIdentityNew, SessionpanelUploadCancel,
 	SideTitle, SideClose, SidePopOut, SideEmpty, SideGone, SideFull, SideBusy, SideBusyGo, SideBusyKeep, SideSplit, SideUnsplit, SideMove, SideKindFile, SideAgent,
 	TermTitle, TermNew, TermGone, TermNoScript, TermDisconnected, TermEnded, TermControl, TermViewer, TermAgent,
 	WorkRunTitle, WorkRunStarting, WorkRunRunning, WorkRunStopping, WorkRunCompleted, WorkRunFailed, WorkRunCancelled,
@@ -1160,7 +1216,7 @@ var keys = []Key{
 	WorkTrajStep, WorkTrajDuration, WorkTrajTokens, WorkTrajFailedAttempts, WorkTrajInspect, WorkTrajEarlier, WorkTrajNewer,
 	WorkTrajQuery, WorkTrajSearch, WorkTrajHits, WorkTrajCut, WorkTrajSearchMore, WorkTrajEmpty, WorkTrajRange, WorkTrajPageEarlier,
 	WorkTrajPageLater,
-	WorkTreeTitle, WorkTreeRunningCount, WorkTreeRuns, WorkTreeCleanupFailed, WorkTreeStop, WorkTreeStateRunning, WorkTreeStateCompleted, WorkTreeStateAborted, WorkTreeStateError, WorkTreeStateStartFailed, WorkTreeStateInterrupted,
+	WorkTreeTitle, WorkTreeRunningCount, WorkTreeRuns, WorkTreeCleanupFailed, WorkTreeStop, WorkTreeStateRunning, WorkTreeStateCompleted, WorkTreeStateAborted, WorkTreeStateError, WorkTreeStateStartFailed, WorkTreeStateMaxTokens, WorkTreeStateInterrupted,
 	WorkFilesTitle, WorkFilesChanged, WorkFilesPresented, WorkFilesReview, WorkFilesPreview, WorkFilesDownload, WorkFilesMore, WorkFilesEarlier, WorkFilesKeptCopy, WorkFilesSourceChanged, WorkFilesSourceMissing, WorkFilesSourceNotFile, WorkFilesNoPreview, WorkFilesCut, WorkFilesUnrecorded, WorkFilesAdded, WorkFilesModified, WorkFilesDeleted, WorkFilesTypeChanged,
 	WorkPresetTitle, WorkPresetUse, WorkPresetLocked, WorkPresetBroken,
 	WorkBoardTitle, WorkBoardTurnOn, WorkBoardTurnOff, WorkBoardConfirm, WorkBoardSubject, WorkBoardDescription, WorkBoardCreate, WorkBoardEmpty, WorkBoardPending, WorkBoardInProgress, WorkBoardCompleted, WorkBoardBlocked, WorkBoardUnowned, WorkBoardAdvisory, WorkBoardComplete, WorkBoardRelease, WorkBoardReopen, WorkBoardDelete, WorkBoardReassign, WorkBoardTimeline, WorkBoardUnread, WorkBoardPartial, WorkBoardNoMessages, WorkBoardOpen, WorkBoardOlder,

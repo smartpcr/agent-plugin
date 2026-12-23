@@ -396,6 +396,15 @@ var codes = map[herr.Reason]int{
 	"title/unavailable":      Unavailable,
 	"title/unknown-provider": Config,
 
+	"translate/bad-response":       Failed,
+	"translate/duplicate-provider": Config,
+	"translate/failed":             Failed,
+	"translate/invalid":            Invalid,
+	"translate/no-route":           Unavailable,
+	"translate/not-translatable":   Invalid,
+	"translate/unavailable":        Unavailable,
+	"translate/unknown-provider":   Config,
+
 	"workdir/invalid":            Invalid,
 	"workdir/notice-undelivered": Unavailable,
 	"workdir/unavailable":        Unavailable,
@@ -446,6 +455,14 @@ var codes = map[herr.Reason]int{
 	"feedback/stale":     Busy,
 	"feedback/unknown":   Invalid,
 	"feedback/withdrawn": Cancelled,
+
+	"upload/busy":                 Busy,
+	"upload/invalid":              Invalid,
+	"upload/needs-reconfirmation": Busy,
+	"upload/none":                 Invalid,
+	"upload/redactor":             Failed,
+	"upload/unavailable":          Unavailable,
+	"upload/unrecorded":           Failed,
 
 	"goal/completion-rejected": Denied,
 	"goal/exists":              Busy,

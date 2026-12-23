@@ -150,6 +150,12 @@ func (c *Config) testTimeout() time.Duration {
 // (M1-G-TOOL-14). Every child then runs the floor's own go binary with
 // Toolchain.Environ.
 func NewConfig(root string) (*Config, error) {
+	return newConfig(context.Background(), root, runCommand)
+}
+
+// newConfig is NewConfig with the toolchain probe bound by ctx and its go commands
+// run by run.
+func newConfig(ctx context.Context, root string, run commandRunner) (*Config, error) {
 	root, err := filepath.Abs(root)
 	if err != nil {
 		return nil, err
@@ -175,7 +181,7 @@ func NewConfig(root string) (*Config, error) {
 	if err != nil {
 		rel = source
 	}
-	tc, err := ResolveToolchain(context.Background(), gobin, root, os.Environ(), floor, filepath.ToSlash(rel))
+	tc, err := resolveToolchain(ctx, run, gobin, root, os.Environ(), floor, filepath.ToSlash(rel))
 	if err != nil {
 		return nil, err
 	}
@@ -600,17 +606,11 @@ func (c *Config) coverageGate(ctx context.Context, w io.Writer) error {
 // profiles of the test binary itself). A package without test files gets its 0%
 // entries from "go test -cover -coverprofile", so no package escapes the floor.
 func (c *Config) moduleCoverage(ctx context.Context, w io.Writer, mod string) ([]PackageCoverage, error) {
-	tmp, err := os.MkdirTemp("", "harness-gate-cover-")
+	work, err := newCoverWork()
 	if err != nil {
 		return nil, err
 	}
-	defer os.RemoveAll(tmp)
-	covdir, bindir := filepath.Join(tmp, "covdata"), filepath.Join(tmp, "bin")
-	for _, d := range []string{covdir, bindir} {
-		if err := os.Mkdir(d, 0o755); err != nil {
-			return nil, err
-		}
-	}
+	defer work.remove()
 	pkgs, err := c.listPackages(ctx, mod)
 	if err != nil {
 		return nil, err
@@ -622,23 +622,7 @@ func (c *Config) moduleCoverage(ctx context.Context, w io.Writer, mod string) ([
 			untested = append(untested, pkg.ImportPath)
 			continue
 		}
-		bin := filepath.Join(bindir, fmt.Sprintf("pkg%d.test", i))
-		if runtime.GOOS == "windows" {
-			bin += ".exe"
-		}
-		if err := c.goStep(ctx, w, mod, c.env(), "test", "-c", noTags, "-cover", "-covermode=set", "-coverpkg=./...", "-o", bin, pkg.ImportPath); err != nil {
-			errs = append(errs, err)
-			continue
-		}
-		env := c.env("GOCOVERDIR=" + covdir)
-		label := pkg.ImportPath + ".test"
-		// -test.timeout makes the binary panic with every goroutine's stack and name the
-		// running test; the context deadline backs it up should the binary not exit.
-		timeout := c.testTimeout()
-		runCtx, cancel := context.WithTimeout(ctx, timeout+time.Minute)
-		err := c.step(runCtx, w, pkg.Dir, env, label, bin, "-test.count=1", "-test.timeout="+timeout.String(), "-test.skip="+budgetPattern, "-test.gocoverdir="+covdir)
-		cancel()
-		if err != nil {
+		if err := c.coverBinary(ctx, w, mod, pkg, work.binary(i), work.covdir); err != nil {
 			errs = append(errs, err)
 		}
 	}
@@ -647,22 +631,13 @@ func (c *Config) moduleCoverage(ctx context.Context, w io.Writer, mod string) ([
 	}
 
 	var profiles []*Profile
-	merged := filepath.Join(tmp, "covdata.out")
-	if err := c.goStep(ctx, w, mod, c.env(), "tool", "covdata", "textfmt", "-i="+covdir, "-o="+merged); err != nil {
+	p, err := c.mergeCoverData(ctx, w, mod, work.covdir, filepath.Join(work.dir, "covdata.out"))
+	if err != nil {
 		return nil, err
 	}
-	if p, err := readProfile(merged); err != nil {
-		return nil, err
-	} else {
-		profiles = append(profiles, p)
-	}
+	profiles = append(profiles, p)
 	if len(untested) > 0 {
-		zero := filepath.Join(tmp, "untested.out")
-		args := append([]string{"test", noTags, "-cover", "-covermode=set", "-coverprofile=" + zero}, untested...)
-		if err := c.goStep(ctx, w, mod, c.env(), args...); err != nil {
-			return nil, err
-		}
-		p, err := readProfile(zero)
+		p, err := c.untestedProfile(ctx, w, mod, untested, filepath.Join(work.dir, "untested.out"))
 		if err != nil {
 			return nil, err
 		}
@@ -673,6 +648,89 @@ func (c *Config) moduleCoverage(ctx context.Context, w io.Writer, mod string) ([
 		listed[i] = pkg.ImportPath
 	}
 	return OfPackages(Coverage(profiles...), listed), nil
+}
+
+// coverWork is the scratch directory of one module's coverage measurement: the
+// coverage directory every test binary writes its counters to (covdir), the test
+// binaries (bin) and the merged profiles (dir).
+type coverWork struct {
+	dir, covdir, bindir string
+}
+
+// newCoverWork makes a coverWork under the temporary directory; remove deletes it.
+func newCoverWork() (*coverWork, error) {
+	tmp, err := os.MkdirTemp("", "harness-gate-cover-")
+	if err != nil {
+		return nil, err
+	}
+	w := &coverWork{dir: tmp, covdir: filepath.Join(tmp, "covdata"), bindir: filepath.Join(tmp, "bin")}
+	for _, d := range []string{w.covdir, w.bindir} {
+		if err := os.Mkdir(d, 0o755); err != nil {
+			os.RemoveAll(tmp)
+			return nil, err
+		}
+	}
+	return w, nil
+}
+
+func (w *coverWork) remove() { os.RemoveAll(w.dir) }
+
+// binary is the path of the test binary of the module's i-th listed package.
+func (w *coverWork) binary(i int) string {
+	bin := filepath.Join(w.bindir, fmt.Sprintf("pkg%d.test", i))
+	if runtime.GOOS == "windows" {
+		bin += ".exe"
+	}
+	return bin
+}
+
+// coverBinary compiles pkg of mod once with "go test -c -cover -covermode=set
+// -coverpkg=./..." into bin and runs it in the package directory with GOCOVERDIR
+// and -test.gocoverdir both set to covdir, leaving out the budget tests. A binary
+// that does not build is not run. See moduleCoverage.
+func (c *Config) coverBinary(ctx context.Context, w io.Writer, mod string, pkg goPackage, bin, covdir string) error {
+	if err := c.buildCoverBinary(ctx, w, mod, pkg, bin); err != nil {
+		return err
+	}
+	return c.runCoverBinary(ctx, w, pkg, bin, covdir)
+}
+
+// buildCoverBinary is coverBinary's build: "go test -c -cover -covermode=set
+// -coverpkg=./..." of pkg of mod into bin.
+func (c *Config) buildCoverBinary(ctx context.Context, w io.Writer, mod string, pkg goPackage, bin string) error {
+	return c.goStep(ctx, w, mod, c.env(), "test", "-c", noTags, "-cover", "-covermode=set", "-coverpkg=./...", "-o", bin, pkg.ImportPath)
+}
+
+// runCoverBinary is coverBinary's run of the built test binary bin of pkg into
+// covdir.
+func (c *Config) runCoverBinary(ctx context.Context, w io.Writer, pkg goPackage, bin, covdir string) error {
+	env := c.env("GOCOVERDIR=" + covdir)
+	label := pkg.ImportPath + ".test"
+	// -test.timeout makes the binary panic with every goroutine's stack and name the
+	// running test; the context deadline backs it up should the binary not exit.
+	timeout := c.testTimeout()
+	runCtx, cancel := context.WithTimeout(ctx, timeout+time.Minute)
+	defer cancel()
+	return c.step(runCtx, w, pkg.Dir, env, label, bin, "-test.count=1", "-test.timeout="+timeout.String(), "-test.skip="+budgetPattern, "-test.gocoverdir="+covdir)
+}
+
+// mergeCoverData merges the counters in covdir with "go tool covdata textfmt" into
+// the text profile out and reads it.
+func (c *Config) mergeCoverData(ctx context.Context, w io.Writer, mod, covdir, out string) (*Profile, error) {
+	if err := c.goStep(ctx, w, mod, c.env(), "tool", "covdata", "textfmt", "-i="+covdir, "-o="+out); err != nil {
+		return nil, err
+	}
+	return readProfile(out)
+}
+
+// untestedProfile is the 0% profile of the packages of mod without test files,
+// from "go test -cover -coverprofile" into out, so no package escapes the floor.
+func (c *Config) untestedProfile(ctx context.Context, w io.Writer, mod string, untested []string, out string) (*Profile, error) {
+	args := append([]string{"test", noTags, "-cover", "-covermode=set", "-coverprofile=" + out}, untested...)
+	if err := c.goStep(ctx, w, mod, c.env(), args...); err != nil {
+		return nil, err
+	}
+	return readProfile(out)
 }
 
 // goPackage is one package of a module as "go list" reports it.
@@ -794,15 +852,101 @@ func (c *Config) acceptance() (*acceptance.Index, []acceptance.Scenario, error) 
 // budgetGate runs the performance-budget tests. Their budgets are compiled in; the
 // child environment has every DSH_* and GO* variable removed, so no override can
 // relax them (QG-7).
+//
+// They run alone. Only the packages that declare a budget test are built, and
+// -p=1 runs one build or test binary at a time, so no compile, link or other
+// package's test shares the host with a timed budget. "go test ./..." ran a
+// package's tests while it was still building and linking the others: on a
+// 4-vCPU windows-latest runner TestBudgetDirSourceFirstMatches's first timed
+// search ("TODO", a whole-tree scan) took 3.2-3.4 s there and failed its 3 s
+// budget, while the same search later in the run met it.
 func (c *Config) budgetGate(ctx context.Context, w io.Writer) error {
-	env := BudgetEnv(c.Environ)
+	dir, cleanup, err := budgetTempDir(c.Root, budgetGOOS, c.Environ)
+	if err != nil {
+		return err
+	}
+	defer cleanup()
+	env := BudgetEnvIn(c.Environ, dir)
 	var errs []error
 	for _, mod := range c.Modules {
-		if err := c.goStep(ctx, w, mod, env, "test", "-count=1", "-run", budgetPattern, "./..."); err != nil {
+		pkgs, err := c.budgetPackages(ctx, mod, env)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		if len(pkgs) == 0 {
+			fmt.Fprintf(w, "ok   %s: no %s tests\n", c.rel(mod), budgetPattern)
+			continue
+		}
+		args := append([]string{"test", "-count=1", "-p=1", "-run", budgetPattern}, pkgs...)
+		if err := c.goStep(ctx, w, mod, env, args...); err != nil {
 			errs = append(errs, err)
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// budgetGOOS is the operating system budgetGate makes its temporary directory
+// for; only tests change it.
+var budgetGOOS = runtime.GOOS
+
+// budgetTempDir returns the temporary directory of the budget child. On windows
+// without RUNNER_TEMP in environ it makes one new directory .budget-tmp-* under
+// root, which the host's work-tree exclusion covers, and returns its absolute
+// path and a cleanup that removes that directory and nothing else; otherwise it
+// returns "" and a no-op cleanup and creates nothing. No other entry of root is
+// read, renamed or removed: another .budget-tmp-* directory may be a gate that
+// is still running, and one a killed run left stays, ignored by .gitignore.
+func budgetTempDir(root, goos string, environ []string) (dir string, cleanup func(), err error) {
+	noop := func() {}
+	if goos != "windows" || slices.ContainsFunc(environ, func(kv string) bool { return envKey(kv) == "RUNNER_TEMP" }) {
+		return "", noop, nil
+	}
+	made, err := os.MkdirTemp(root, ".budget-tmp-")
+	if err != nil {
+		return "", noop, fmt.Errorf("budget: temporary directory under %s: %w", root, err)
+	}
+	abs, err := filepath.Abs(made)
+	if err != nil {
+		_ = os.Remove(made)
+		return "", noop, fmt.Errorf("budget: temporary directory %s: %w", made, err)
+	}
+	return abs, func() { _ = os.RemoveAll(abs) }, nil
+}
+
+// budgetFunc matches the declaration of a test budgetPattern selects.
+var budgetFunc = regexp.MustCompile(`(?m)^func TestBudget\w*\(`)
+
+// budgetPackages returns the import paths of mod's packages whose test files,
+// as go list selects them in the budget child's environment env (build
+// constraints applied), declare a test budgetPattern selects.
+func (c *Config) budgetPackages(ctx context.Context, mod string, env []string) ([]string, error) {
+	const format = `{{.ImportPath}}{{"\t"}}{{.Dir}}{{range .TestGoFiles}}{{"\t"}}{{.}}{{end}}{{range .XTestGoFiles}}{{"\t"}}{{.}}{{end}}`
+	out, err := c.command(ctx, mod, env, c.Go, "list", "-f", format, "./...")
+	if err != nil {
+		return nil, fmt.Errorf("%s: go list: %w\n%s", c.rel(mod), err, out)
+	}
+	var pkgs []string
+	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		f := strings.Split(strings.TrimSpace(line), "\t")
+		if len(f) < 2 {
+			return nil, fmt.Errorf("%s: go list: unexpected line %q", c.rel(mod), line)
+		}
+		for _, name := range f[2:] {
+			src, err := os.ReadFile(filepath.Join(f[1], name))
+			if err != nil {
+				return nil, err
+			}
+			if budgetFunc.Match(src) {
+				pkgs = append(pkgs, f[0])
+				break
+			}
+		}
+	}
+	return pkgs, nil
 }
 
 // keptGoVars are the GO* variables a budget child keeps: where the toolchain and
@@ -819,28 +963,42 @@ var keptGoVars = []string{"GOROOT", "GOPATH", "GOMODCACHE", "GOCACHE", "GOTMPDIR
 // TMP, TEMP and TMPDIR name RUNNER_TEMP, so a budget that writes under
 // t.TempDir measures the runner's workspace disk. On windows-latest the default
 // TEMP is on the OS disk, whose synced writes stall now and then far past any
-// budget (DH-S-7, "Budgets"). This chooses only where the files go; no budget
-// changes.
+// budget (DH-S-7, "Budgets").
+// This chooses only where the files go; no budget changes.
+// On Windows without RUNNER_TEMP the budget gate passes BudgetEnvIn a directory
+// under the gate root instead, which the host's work-tree exclusion covers.
 func BudgetEnv(parent []string) []string {
+	return BudgetEnvIn(parent, "")
+}
+
+// BudgetEnvIn is BudgetEnv with the temporary directory dir: when RUNNER_TEMP is
+// unset and dir is not empty, every TMP, TEMP and TMPDIR entry of parent is
+// removed and each of the three is set once to dir. RUNNER_TEMP, when set, still
+// wins.
+func BudgetEnvIn(parent []string, dir string) []string {
 	runnerTemp := ""
 	for _, kv := range parent {
 		if envKey(kv) == "RUNNER_TEMP" {
 			runnerTemp = strings.TrimPrefix(kv, "RUNNER_TEMP=")
 		}
 	}
+	temp := runnerTemp
+	if temp == "" {
+		temp = dir
+	}
 	env := slices.DeleteFunc(slices.Clone(parent), func(kv string) bool {
 		key := envKey(kv)
 		if strings.HasPrefix(key, "DSH_") {
 			return true
 		}
-		if runnerTemp != "" && slices.Contains(tempVars, key) {
+		if temp != "" && slices.Contains(tempVars, key) {
 			return true
 		}
 		return strings.HasPrefix(key, "GO") && !slices.Contains(keptGoVars, key)
 	})
-	if runnerTemp != "" {
+	if temp != "" {
 		for _, key := range tempVars {
-			env = append(env, key+"="+runnerTemp)
+			env = append(env, key+"="+temp)
 		}
 	}
 	return append(env, "GOENV=off", "GOFLAGS=", "GOWORK=off", "GOTOOLCHAIN=local")

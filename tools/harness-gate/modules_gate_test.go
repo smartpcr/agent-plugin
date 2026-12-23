@@ -123,12 +123,13 @@ func stubArchRules(cfg *Config) *int {
 // plan stage 13.4, first half: a scratch copy of the product modules whose
 // src/harness/go.mod gains a replace (reasoned and version-for-version, so tidy and
 // verify still pass) fails the modules gate naming RM-4 (M1-G-TOOL-2;
-// DH-T-TOOLCHAIN-11).
+// DH-T-TOOLCHAIN-11). The copy carries the cloud vendor records the modules gate
+// reads (M5-C-3).
 func TestModulesGateNamesRM4(t *testing.T) {
 	requireSelfGate(t)
 	root := t.TempDir()
 	repo := filepath.Join("..", "..")
-	for _, dir := range []string{"src/go", "src/sdk", "src/harness"} {
+	for _, dir := range []string{"src/go", "src/sdk", "src/harness", "docs/harness/libs"} {
 		copyTree(t, filepath.Join(repo, filepath.FromSlash(dir)), filepath.Join(root, filepath.FromSlash(dir)))
 	}
 	work, err := os.ReadFile(filepath.Join(repo, "go.work"))
@@ -183,6 +184,7 @@ func TestModulesGateNamesRM4(t *testing.T) {
 // no reason comment fails the modules gate, naming the file and line (M1-G-TOOL-2;
 // DH-T-TOOLCHAIN-11).
 func TestModulesGateNamesUnreasonedPin(t *testing.T) {
+	requireSelfGate(t)
 	root := t.TempDir()
 	mod := "module example.com/unreasoned\n\ngo 1.27.5\n\nrequire golang.org/x/mod v0.43.0\n"
 	writeFiles(t, root, map[string]string{
@@ -223,6 +225,7 @@ func selfRoot(t *testing.T, test string) *Config {
 // pass, never runs TestRepositoryPassesEveryGate (it would recurse), and fails naming
 // a gate test that fails (M1-G-TOOL-3; DH-T-TOOLCHAIN-9).
 func TestSelfGateRunsTheGateTests(t *testing.T) {
+	requireSelfGate(t)
 	const head = "package s\n\nimport \"testing\"\n\nfunc TestRepositoryPassesEveryGate(t *testing.T) { t.Fatal(\"recursed\") }\n\nfunc TestRule(t *testing.T) {}\n"
 	cfg := selfRoot(t, head)
 	var out bytes.Buffer
@@ -257,6 +260,7 @@ func TestSelfGateFailsWithoutModule(t *testing.T) {
 // (M1-G-TOOL-5; DH-T-TOOLCHAIN-11). govulncheck is only built: its -version reads
 // the vulnerability database over the network.
 func TestToolPinsResolveOffline(t *testing.T) {
+	requireSelfGate(t)
 	cfg := newTestConfig(t, filepath.Join("..", ".."))
 	env := cfg.env("GOPROXY=off", "GOFLAGS=-mod=readonly")
 	out, err := cfg.command(context.Background(), ".", env, cfg.Go, "tool", "staticcheck", "-version")

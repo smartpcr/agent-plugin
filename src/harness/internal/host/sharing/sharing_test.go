@@ -497,3 +497,60 @@ func TestConfiguredKeyOrdersALoadTimeSender(t *testing.T) {
 		t.Fatalf("live permits = %d after host.sharing unloaded, want 0", n)
 	}
 }
+
+// TestModelRequestCredentialOrigins: a cloud route's credential origin gets a
+// model-request permit only once listed under sharing.kinds.model-request.origins
+// (P-60 (b)); the endpoint permit is unchanged, and the origin permit is withdrawn
+// when its origin is dropped, the kind turned off or the off-switch set -- but not
+// when only the endpoint changes.
+func TestModelRequestCredentialOrigins(t *testing.T) {
+	const sts = "https://sts.us-east-1.amazonaws.com"
+	on := sharing.Setting{Enabled: true, Endpoint: "https://bedrock-runtime.us-east-1.amazonaws.com", Origins: []string{sts}}
+	g := sharing.New(sharing.Config{Kinds: map[sharing.Kind]sharing.Setting{sharing.ModelRequest: on}}, nil)
+	if _, err := g.PermitTo(context.Background(), sharing.ModelRequest, "https://login.microsoftonline.com"); herr.Kind(err) != sharing.ReasonOriginNotAllowed {
+		t.Fatalf("PermitTo(unlisted origin) err = %v, want %s", err, sharing.ReasonOriginNotAllowed)
+	}
+	ep, err := g.Permit(sharing.ModelRequest)
+	if err != nil || ep.Destination() != on.Endpoint {
+		t.Fatalf("endpoint permit = %v, %v; want the endpoint", ep.Destination(), err)
+	}
+	ask := func() *sharing.Permit {
+		t.Helper()
+		p, err := g.PermitTo(context.Background(), sharing.ModelRequest, sts+"/")
+		if err != nil || p.Destination() != sts+"/" || p.DataKind() != sharing.ModelRequest {
+			t.Fatalf("PermitTo(listed origin) = %v, %v", p.Destination(), err)
+		}
+		return p
+	}
+	p := ask()
+	moved := on
+	moved.Endpoint = "https://bedrock-runtime.us-west-2.amazonaws.com"
+	g.Configure(sharing.Config{Kinds: map[sharing.Kind]sharing.Setting{sharing.ModelRequest: moved}})
+	if p.Context().Err() != nil || ep.Context().Err() == nil {
+		t.Fatalf("an endpoint change: origin permit ended %v, endpoint permit ended %v; want only the endpoint's", p.Context().Err(), ep.Context().Err())
+	}
+	dropped := moved
+	dropped.Origins = nil
+	g.Configure(sharing.Config{Kinds: map[sharing.Kind]sharing.Setting{sharing.ModelRequest: dropped}})
+	if herr.Kind(context.Cause(p.Context())) != sharing.ReasonWithdrawn {
+		t.Fatalf("origin dropped: cause = %v, want %s", context.Cause(p.Context()), sharing.ReasonWithdrawn)
+	}
+	g.Configure(sharing.Config{Kinds: map[sharing.Kind]sharing.Setting{sharing.ModelRequest: moved}})
+	p = ask()
+	g.SetOff(true)
+	if p.Context().Err() == nil {
+		t.Fatal("the off-switch left the origin permit live")
+	}
+	if _, err := g.PermitTo(context.Background(), sharing.ModelRequest, sts); herr.Kind(err) != sharing.ReasonOff {
+		t.Fatalf("PermitTo under the off-switch err = %v, want %s", err, sharing.ReasonOff)
+	}
+	g.SetOff(false)
+	p = ask()
+	g.Configure(sharing.Config{Kinds: map[sharing.Kind]sharing.Setting{sharing.ModelRequest: {Origins: []string{sts}}}})
+	if p.Context().Err() == nil {
+		t.Fatal("model-request turned off left the origin permit live")
+	}
+	if _, err := g.PermitTo(context.Background(), sharing.ModelRequest, sts); herr.Kind(err) != sharing.ReasonDisabled {
+		t.Fatalf("PermitTo with model-request off err = %v, want %s", err, sharing.ReasonDisabled)
+	}
+}

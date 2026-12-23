@@ -31,6 +31,9 @@ func TestMain(m *testing.M) {
 	if gateDir != "" {
 		os.RemoveAll(gateDir)
 	}
+	if diagPoolRoot != "" {
+		os.RemoveAll(diagPoolRoot)
+	}
 	os.Exit(code)
 }
 
@@ -197,6 +200,7 @@ func TestCoverageMergesChildProcesses(t *testing.T) {
 // TestCoverageBinaryIsBounded runs the coverage gate on a test that never returns:
 // the binary's -test.timeout fails the gate and names the test instead of hanging.
 func TestCoverageBinaryIsBounded(t *testing.T) {
+	requireSelfGate(t)
 	cfg := newTestConfig(t, scratch(t, "coverage-blocked"))
 	cfg.TestTimeout = 3 * time.Second
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
@@ -237,6 +241,7 @@ func TestNoExemptionFileIsHonoured(t *testing.T) {
 }
 
 func TestOwnAnalyzersRunInVetGate(t *testing.T) {
+	requireSelfGate(t)
 	root := t.TempDir()
 	files := map[string]string{
 		"go.mod":    "module example.com/vetseeded\n\ngo 1.27.5\n",
@@ -311,6 +316,7 @@ func TestLayerTaggedTestsAreExcludedFromDefaultGate(t *testing.T) {
 // marked package whose test files go vet analyzes with it: seeded, it passes;
 // without seeds_test.go, the fuzzcheck finding fails the gate.
 func TestFuzzCheckRunsInVetGate(t *testing.T) {
+	requireSelfGate(t)
 	root := t.TempDir()
 	files := map[string]string{
 		"go.mod":        "module example.com/fuzzseeded\n\ngo 1.27.5\n",
@@ -371,6 +377,72 @@ func TestBudgetGateClearsOverrides(t *testing.T) {
 	}
 }
 
+// TestBudgetGateRunsBudgetsAlone: the budget gate builds only the packages whose
+// test files declare a test -run ^TestBudget selects (an external test package
+// counts, and so does TestBudgeting, as for go test) and runs them with -p=1, so
+// no other package's build, link or test shares the host with a timed budget; a
+// module without one runs no go test at all.
+func TestBudgetGateRunsBudgetsAlone(t *testing.T) {
+	root := t.TempDir()
+	files := map[string]string{
+		"a/a_test.go":     "package a\n\nfunc TestBudgetA(t *testing.T) {}\n",
+		"b/b_test.go":     "package b\n\nfunc TestOther(t *testing.T) {}\n\n// func TestBudgetInComment(t *testing.T) {}\n",
+		"c/c_x_test.go":   "package c_test\n\nfunc TestBudgetC(t *testing.T) {}\n",
+		"d/d_test.go":     "package d\n\nfunc TestBudgeting(t *testing.T) {}\n",
+		"e/e_test.go":     "package e\n",
+		"none/none.go":    "package none\n",
+		"other/x_test.go": "package x\n\nfunc TestX(t *testing.T) {}\n",
+	}
+	for name, body := range files {
+		p := filepath.Join(root, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mod, other := filepath.Join(root, "mod"), filepath.Join(root, "othermod")
+	lists := map[string]string{
+		mod: strings.Join([]string{
+			"m/a\t" + filepath.Join(root, "a") + "\ta_test.go",
+			"m/b\t" + filepath.Join(root, "b") + "\tb_test.go",
+			"m/c\t" + filepath.Join(root, "c") + "\tc_x_test.go",
+			"m/d\t" + filepath.Join(root, "d") + "\td_test.go",
+			"m/e\t" + filepath.Join(root, "e") + "\te_test.go",
+			"m/none\t" + filepath.Join(root, "none"),
+		}, "\n") + "\n",
+		other: "o/x\t" + filepath.Join(root, "other") + "\tx_test.go\n",
+	}
+	var tests [][]string
+	cfg := &Config{
+		Root:    root,
+		Modules: []string{mod, other},
+		Go:      "go",
+		Environ: []string{"PATH=" + os.Getenv("PATH")},
+		Runner: func(_ context.Context, dir string, _ []string, name string, args ...string) (string, error) {
+			switch args[0] {
+			case "list":
+				return lists[dir], nil
+			case "test":
+				tests = append(tests, append([]string{dir}, args...))
+			}
+			return "", nil
+		},
+	}
+	var out bytes.Buffer
+	if err := cfg.budgetGate(context.Background(), &out); err != nil {
+		t.Fatalf("budget gate: %v\n%s", err, out.String())
+	}
+	want := [][]string{{mod, "test", "-count=1", "-p=1", "-run", budgetPattern, "m/a", "m/c", "m/d"}}
+	if !slices.EqualFunc(tests, want, slices.Equal) {
+		t.Errorf("go test calls = %q, want %q", tests, want)
+	}
+	if !strings.Contains(out.String(), "no "+budgetPattern+" tests") {
+		t.Errorf("the module without budget tests is not reported:\n%s", out.String())
+	}
+}
+
 // TestBudgetEnv: the budget child's environment drops every DSH_* and tuning GO*
 // variable of the parent, so no override can change a compiled-in budget.
 //
@@ -399,6 +471,225 @@ func TestBudgetEnvMeasuresOnTheRunnerTemp(t *testing.T) {
 	if !slices.Contains(local, "TMPDIR=/tmp/x") || slices.ContainsFunc(local, func(kv string) bool { return strings.HasPrefix(kv, "TMP=") }) {
 		t.Errorf("without RUNNER_TEMP the temporary directory changed: %v", local)
 	}
+}
+
+// TestTempDirOfBudgetEnvIn: BudgetEnvIn names dir once for each of TMP, TEMP and
+// TMPDIR in place of the parent's, is BudgetEnv for an empty dir, and still
+// yields to RUNNER_TEMP.
+func TestTempDirOfBudgetEnvIn(t *testing.T) {
+	const d = `E:\root\.budget-tmp-1`
+	parent := []string{"PATH=/bin", `TMP=C:\t`, `TEMP=C:\u`, "TMPDIR=/tmp/x", "DSH_X=1"}
+	got := BudgetEnvIn(parent, d)
+	for _, key := range tempVars {
+		if vals := envValues(got, key); !slices.Equal(vals, []string{d}) {
+			t.Errorf("BudgetEnvIn %s = %q, want [%q]\nenv: %v", key, vals, d, got)
+		}
+	}
+	if empty, plain := BudgetEnvIn(parent, ""), BudgetEnv(parent); !slices.Equal(empty, plain) {
+		t.Errorf("BudgetEnvIn(parent, \"\") = %v\nBudgetEnv(parent)       = %v", empty, plain)
+	}
+	runner := BudgetEnvIn(append(slices.Clone(parent), `RUNNER_TEMP=D:\a\_temp`), d)
+	for _, key := range tempVars {
+		if vals := envValues(runner, key); !slices.Equal(vals, []string{`D:\a\_temp`}) {
+			t.Errorf("with RUNNER_TEMP, BudgetEnvIn %s = %q, want RUNNER_TEMP's\nenv: %v", key, vals, runner)
+		}
+	}
+}
+
+// TestTempDirOfBudgetGateUnderTheRoot: on Windows without RUNNER_TEMP,
+// budgetTempDir makes one .budget-tmp-* directory directly under the root and
+// its cleanup removes that one only; another run's directory and every other
+// entry stay. Elsewhere, or with RUNNER_TEMP, it makes nothing.
+func TestTempDirOfBudgetGateUnderTheRoot(t *testing.T) {
+	root := t.TempDir()
+	writeTree(t, root, ".budget-tmp-other/f")
+	if err := os.Mkdir(filepath.Join(root, "keep"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	before := treeListing(t, root)
+
+	dir, cleanup, err := budgetTempDir(root, "windows", []string{"PATH=/bin"})
+	if err != nil {
+		t.Fatalf("budgetTempDir: %v", err)
+	}
+	if fi, err := os.Stat(dir); err != nil || !fi.IsDir() {
+		t.Fatalf("returned directory %q: %v", dir, err)
+	}
+	if !filepath.IsAbs(dir) || filepath.Dir(dir) != root || !strings.HasPrefix(filepath.Base(dir), ".budget-tmp-") {
+		t.Errorf("returned directory %q, want an absolute .budget-tmp-* directly under %q", dir, root)
+	}
+	for _, p := range []string{".budget-tmp-other/f", "keep"} {
+		if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(p))); err != nil {
+			t.Errorf("%s: %v", p, err)
+		}
+	}
+	cleanup()
+	if _, err := os.Stat(dir); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("after cleanup %q: %v, want it gone", dir, err)
+	}
+	if after := treeListing(t, root); !slices.Equal(after, before) {
+		t.Errorf("root after cleanup = %q, want %q", after, before)
+	}
+
+	for _, c := range []struct {
+		goos    string
+		environ []string
+	}{
+		{"linux", []string{"PATH=/bin"}},
+		{"windows", []string{"PATH=/bin", "RUNNER_TEMP=" + t.TempDir()}},
+	} {
+		dir, cleanup, err := budgetTempDir(root, c.goos, c.environ)
+		if err != nil || dir != "" {
+			t.Errorf("%s %v: budgetTempDir = %q, %v, want \"\", nil", c.goos, c.environ, dir, err)
+		}
+		cleanup()
+		if after := treeListing(t, root); !slices.Equal(after, before) {
+			t.Errorf("%s %v: root = %q, want %q", c.goos, c.environ, after, before)
+		}
+	}
+}
+
+// TestTempDirOfBudgetGateReachesTheChild: through the real budgetGate wiring, the
+// Windows budget child gets one .budget-tmp-* directory under the root as TMP,
+// TEMP and TMPDIR, which exists while it runs and is gone after the gate
+// returns, with every other entry of the root in place; with RUNNER_TEMP the
+// child gets RUNNER_TEMP and the root is untouched.
+func TestTempDirOfBudgetGateReachesTheChild(t *testing.T) {
+	saved := budgetGOOS
+	budgetGOOS = "windows"
+	t.Cleanup(func() { budgetGOOS = saved })
+
+	run := func(t *testing.T, extra []string, check func(t *testing.T, root, d string)) {
+		root := t.TempDir()
+		writeTree(t, root, ".budget-tmp-other/f", "keep/f")
+		if err := os.MkdirAll(filepath.Join(root, "a"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, "a", "a_test.go"), []byte("package a\n\nfunc TestBudgetA(t *testing.T) {}\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		before := treeListing(t, root)
+		mod := filepath.Join(root, "mod")
+		other := t.TempDir()
+		var (
+			tests int
+			d     string
+		)
+		cfg := &Config{
+			Root:    root,
+			Modules: []string{mod},
+			Go:      "go",
+			Environ: append([]string{"PATH=" + os.Getenv("PATH"), "TMP=" + other, "TEMP=" + other}, extra...),
+			Runner: func(_ context.Context, dir string, env []string, name string, args ...string) (string, error) {
+				switch args[0] {
+				case "list":
+					return "m/a\t" + filepath.Join(root, "a") + "\ta_test.go\n", nil
+				case "test":
+					tests++
+					for i, key := range tempVars {
+						vals := envValues(env, key)
+						if len(vals) != 1 {
+							t.Errorf("child %s = %q, want one value\nenv: %v", key, vals, env)
+							continue
+						}
+						if i == 0 {
+							d = vals[0]
+						} else if vals[0] != d {
+							t.Errorf("child %s = %q, want %q (TMP's)", key, vals[0], d)
+						}
+					}
+					check(t, root, d)
+				}
+				return "", nil
+			},
+		}
+		var out bytes.Buffer
+		if err := cfg.budgetGate(context.Background(), &out); err != nil {
+			t.Fatalf("budget gate: %v\n%s", err, out.String())
+		}
+		if tests != 1 {
+			t.Errorf("go test calls = %d, want 1", tests)
+		}
+		if d != "" && filepath.Dir(d) == root {
+			if _, err := os.Stat(d); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("after the gate %q: %v, want it gone", d, err)
+			}
+		}
+		for _, p := range []string{".budget-tmp-other/f", "keep/f"} {
+			if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(p))); err != nil {
+				t.Errorf("%s: %v", p, err)
+			}
+		}
+		if after := treeListing(t, root); !slices.Equal(after, before) {
+			t.Errorf("root after the gate = %q, want %q", after, before)
+		}
+	}
+
+	t.Run("under the root", func(t *testing.T) {
+		run(t, nil, func(t *testing.T, root, d string) {
+			if fi, err := os.Stat(d); err != nil || !fi.IsDir() {
+				t.Errorf("child temporary directory %q: %v, want a directory", d, err)
+			}
+			if filepath.Dir(d) != root || !strings.HasPrefix(filepath.Base(d), ".budget-tmp-") {
+				t.Errorf("child temporary directory %q, want a .budget-tmp-* directly under %q", d, root)
+			}
+		})
+	})
+	t.Run("runner temp", func(t *testing.T) {
+		r := t.TempDir()
+		run(t, []string{"RUNNER_TEMP=" + r}, func(t *testing.T, _, d string) {
+			if d != r {
+				t.Errorf("child temporary directory %q, want RUNNER_TEMP %q", d, r)
+			}
+		})
+	})
+}
+
+// envValues returns the values env gives key, in order.
+func envValues(env []string, key string) []string {
+	var vals []string
+	for _, kv := range env {
+		if envKey(kv) == key {
+			vals = append(vals, strings.TrimPrefix(kv, key+"="))
+		}
+	}
+	return vals
+}
+
+// writeTree makes each slash-separated file under root, empty, with its parents.
+func writeTree(t *testing.T, root string, files ...string) {
+	t.Helper()
+	for _, name := range files {
+		p := filepath.Join(root, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// treeListing returns every path under root, slash-separated and relative, in
+// walk order.
+func treeListing(t *testing.T, root string) []string {
+	t.Helper()
+	var list []string
+	err := filepath.WalkDir(root, func(p string, _ fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(root, p)
+		if err != nil {
+			return err
+		}
+		list = append(list, filepath.ToSlash(rel))
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return list
 }
 
 // TestRaceUnavailableFailsTheTestGate: a lane where -race cannot run fails the gate,
@@ -685,6 +976,7 @@ func TestCrossCompileRejectsAHiddenCgoDependency(t *testing.T) {
 //
 //dsh:test DH-T-AWSSDK-1
 func TestCrossCompileRejectsACloudImportBehindNotCgo(t *testing.T) {
+	requireSelfGate(t)
 	cfg := newTestConfig(t, scratch(t, "cross-cloud"))
 	cfg.CrossOut = t.TempDir()
 	var out bytes.Buffer
@@ -744,6 +1036,7 @@ func TestCrossCompileEnvironments(t *testing.T) {
 }
 
 func TestCrossCompileNamesFailingTarget(t *testing.T) {
+	requireSelfGate(t)
 	cfg := newTestConfig(t, scratch(t, "cross-broken"))
 	err := cfg.crossCompileGate(context.Background(), &bytes.Buffer{})
 	if err == nil {

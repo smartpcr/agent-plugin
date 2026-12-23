@@ -1262,6 +1262,239 @@ collected:
 `testdata/coverage-child` exercises both: its package reaches 100% only with both
 children merged, and 70% without either (`TestCoverageMergesChildProcesses`).
 
+### Changed packages (`changed-coverage`, P-79 (B))
+
+```sh
+GOWORK=off go -C tools/harness-gate run . changed-coverage --root ../.. [--base origin/main] [--limit 10m] [--complete]
+```
+
+A fast check for a branch, like `--through`: it is never a gate and never a full
+gate pass. It is not in the gate list, and nothing under `lanes/` runs it (P-79 (B)
+6). It is meant to run in Forge's build gate after `--through staticcheck`, once the
+operator adds it there after Stage 3.14 merges (P-79 (B)); nothing in this repository
+wires it in. The default `--limit` below is sized for that (`changedcov.go`).
+
+Flags: `--root`, the repository root (default `../..`); `--base`, the ref whose
+merge base with `HEAD` the branch is compared with (default `origin/main`);
+`--limit`, the deadline of the whole command (default `changedDefaultLimit`, below);
+`--complete`, which turns off the early stops so every judged figure is complete.
+
+**Which packages.** It takes `B = git merge-base <base> HEAD` and lists the changed
+paths with `git diff --name-only --relative --no-renames -z B`, run in `--root`.
+`--relative` makes the paths relative to `--root` and leaves out those outside it, so
+a `--root` below the top level of its git repository (a single module such as
+`src/harness`) still finds its changed packages. `--no-renames` lists both sides
+of a move: with rename detection `git diff --name-only` lists only the destination,
+and a package that loses a file to another would not be measured. A path's package
+is the directory that holds it or, for a path inside a `testdata/` directory, the
+directory that holds that `testdata/`. It counts only when it lies in a product
+module (`src/go`, `src/sdk`, `src/harness`; on a single-module `--root`, that module)
+and `go list -tags= ./...` lists that package for the module. So a deleted file
+counts while its directory is still a package, and a document in a directory
+without a package counts for none. A branch that changes no package prints
+`changed-coverage: no changed package` and exits 0. Its discovery runs only the
+toolchain probes every gate run starts with (`go version` and `go env GOROOT`,
+`ResolveToolchain` in `toolchain.go`), `git merge-base`, `git diff` and
+`go list`. It builds and runs no test binary.
+
+**How they are measured.** Exactly as the coverage gate measures them, by the same
+functions of `gates.go` (`coverBinary`, `mergeCoverData`, `untestedProfile`): the
+same build flags, budget-test skip, `GOCOVERDIR` and `-test.gocoverdir`,
+`covdata textfmt` merge and 0% profile of a package without tests. Per module it runs
+each changed package's own test binary first, then those of the packages whose test
+binaries link a changed package (`go list -tags= -test -deps`), then every other
+test binary of the module, merging after each. Each package is judged by
+`CheckCoverageDebt` with `CoverageFloor`, `CoverageDebt` and `runtime.GOOS`.
+
+**Complete and partial figures.** Merged counters only add up, so a package's figure
+only rises as more binaries run, and equals the gate's once every test binary of its
+module has run. A package's runs therefore stop early only where the gate's verdict
+is already certain:
+
+- a package without a `CoverageDebt` pin stops once it reaches 85%, which the gate
+  passes too; its figure is *partial*, a lower bound of the gate's, printed
+  `changed-coverage: <package> >= <percent>% floor <floor> partial (<n> of <m> test binaries)`;
+- a pinned package stops early only at 85% or more, which the gate fails, naming
+  the `CoverageDebt` entry to remove; under 85% it waits for every binary, because a
+  later one may still lift it to 85%;
+- every other package runs until every test binary of its module has run: its
+  figure is *complete*, the gate's figure and verdict for the same tree, printed
+  `changed-coverage: <package> <percent>% floor <floor> complete`.
+
+`<floor>` is 85 or the package's pin. `--complete` turns off the two early stops.
+
+**Not judged.** A package whose verdict is not yet certain when the deadline ends
+the runs is printed `changed-coverage: <package> not judged (limit)`, and one a
+failed test binary was run for `changed-coverage: <package> not judged (test binary
+<pkg>.test failed)` (the `test` gate reports that failure). Neither fails.
+
+**`--limit`.** One deadline for the whole command, from its start to its last line,
+in two phases. If it expires during discovery (the toolchain check, `git merge-base`,
+`git diff`, `go list`), the command prints
+`changed-coverage: not judged (limit during discovery)` and exits 0, having built and
+run no test binary, within 30 seconds of the expiry: every discovery command, the
+toolchain's `go version` and `go env GOROOT` included, is read for at most 10 s once
+the deadline has ended its process, even when a child of it still holds its output
+pipe. If it expires during the runs, it ends the running process at
+once, prints each undecided package as `not judged (limit)` and returns within 30
+seconds of the expiry: a child's output is read for at most 10 s once its process is
+ended (`changedWaitDelay`), and nothing else starts. Running out of time never makes
+the command fail.
+
+**Exit codes.** 1 when a judged package is under its floor or pin, or is pinned and
+at 85% or more; a `changed-coverage: FAILED:` line then lists each such failure,
+naming the package. 0 otherwise. 2 on a usage or setup error.
+
+**The default limit (P-79 (B) 5).** Once the operator adds this command (P-79 (B)),
+Forge's build gate will run
+`GOWORK=off go -C tools/harness-gate run . --root ../.. --through staticcheck` and
+then this command, so both will share the build gate's time limit `L`. `L` is 40 minutes:
+answer (A) to Open Question `forge-build-gate-limit` (2026-12-15). `T_s`, the time
+of the `--through staticcheck` command, is taken as P-86 (1) says: the largest time
+in Forge's own build-gate logs of Stage 3.14's iterations 1 to N in which that
+command exited 0, rounded up to the next whole minute, never a run timed on the
+shared host. `changedDefaultLimit` is
+the smaller of 10 minutes and `L - T_s - 3m30s` (3 minutes for process start and
+Forge's own steps, 30 s for the shutdown bound), rounded down to whole minutes:
+10 minutes whenever `T_s` is at most 26m30s. Then `T_s` plus any run is at most
+`L - 3m`. The default is benchmarked on three stage-sized diffs, the squash commits
+of #707, #721 and #723 against their first parents. A benchmark run is valid only
+when its exit code is 1 exactly when a judged package fails a coverage rule (and it
+names each), 0 otherwise; it prints no `limit during discovery` and no
+`no changed package` line; it prints exactly one line per expected package (the
+packages of `git diff --name-only --no-renames -z <commit>~1 <commit>` mapped as
+above, recorded before the run) and no other, each a `complete` or `partial` figure
+with its floor or `not judged (<reason>)`; and it ends within the default plus 30
+seconds, with `T_s` plus its time at most `L`. Those diffs change packages under
+their floor, whose verdict needs every test binary of `src/harness`, so
+`not judged (limit)` lines are expected there.
+
+Measured times (P-79 (B) 5, P-86), Windows lane host (XD003).
+
+`L` = 40 minutes, answer (A) to Open Question `forge-build-gate-limit`.
+
+`T_s` (P-86 (1)): the cutoff N is 4. Iteration 5 set `changedDefaultLimit`, and
+iteration 4 was the last one whose Forge build-gate log had finished by then
+(P-86 (1a)).
+
+| Iteration | P-86 (1a) disposition | Forge build-gate log lines |
+|---|---|---|
+| 1 | `included`, 12m32.3s, rounded up to 13m | `harness-gate: PASS vet (7m52.742s)`, `harness-gate: PASS staticcheck (4m39.607s)`, `harness-gate: PASSED all 3 gates` (`.forge/logs/build-1-639329590783838937.log`) |
+| 2 | `not run` | the generator stopped (`generator-inactive`); no commit, no build gate |
+| 3 | `log unavailable` | commit `3ef73d6d`; its build-gate log is no longer in the worktree's `.forge/logs` |
+| 4 | `log unavailable` | commit `833c09ff`; same |
+
+The iteration-1 quote is the log's last 25 lines, which give no total wall time and
+no `gofmt` time. The 12m32.3s is the sum of the two gate times reported there. A
+`gofmt` gate of up to 27 s still rounds up to 13m, and it took 7.6 s in the host-load
+run below. `T_s` = 13m, the largest (and only) `included` time.
+
+Outside the measurement window (P-86 (1a)): iteration 5's log (commit `f23bd9b1`,
+`.forge/logs/build-5-639329843116607458.log`) finished after the default was set.
+It reports `harness-gate: PASS gofmt (4.956s)`, `harness-gate: PASS vet (3m31.263s)`,
+`harness-gate: PASS staticcheck (2m28.817s)` and `harness-gate: PASSED all 3 gates`,
+and it changes nothing set above.
+
+`changedDefaultLimit` = min(10m, 40m - 13m - 3m30s = 23m30s) = **10m**.
+
+Host-load run, not `T_s` (P-86 (1a)): the agent's own run of the same command on
+`488c8d45` plus that iteration's diff exited 0 in 39m58s (gofmt 7.6 s, vet
+31m14.6s, staticcheck 7m51.3s). It ran on 16 of the host's 32 cores
+(`GOFLAGS=-p=16`, `GOMAXPROCS=16`, affinity `0xFFFF`) while other stages ran. It
+sets nothing.
+
+Benchmarks (P-86 (4)): branch binary built from `5b1a29ca`, run under the 10m default
+on the same host, with `GOFLAGS=-p=16`, `GOMAXPROCS=16` and affinity `0xFFFF`.
+Each runs `harness-gate.exe changed-coverage --root <worktree> --base <commit>~1`:
+
+| PR | Commit | Expected packages | Exit | Time | `T_s` + time (≤ 40m) | Valid |
+|----|--------|-------------------|------|------|----------------------|-------|
+| #707 | `0a529e9e` | 14 | 0 | 600.3 s (≤ 630 s) | 780 s + 600.3 s = 1,380.3 s | yes |
+| #721 | `1ede2346` | 10 | 0 | 600.1 s (≤ 630 s) | 780 s + 600.1 s = 1,380.1 s | yes |
+| #723 | `8f6d14f6` | 12 | 0 | 431.8 s (≤ 630 s) | 780 s + 431.8 s = 1,211.8 s | yes |
+
+All three runs are valid by P-79 (B) 5:
+- no judged package failed a coverage rule, and each exited 0;
+- none printed `limit during discovery` or `no changed package`;
+- each printed exactly one line per expected package and no others;
+- each ended within 630 s, and each combined time is under 2,400 s (40m).
+
+The import paths below are shortened to the part after
+`github.com/smartpcr/agent-plugin/src/harness/internal/`. Every other line of
+the output is `changed-coverage: <import path> <result>`.
+
+#707 expected set, all under `src/harness/internal/`: `archtest`, `boot/builtin`,
+`boot/catalog`, `boot/profile/bundles`, `cli/output`, `connect/connector`,
+`connect/connector/cliaccount`, `connect/connector/hosted`,
+`connect/connector/skillset`, `connect/mcp`, `connect/mcp/oauth`,
+`storage/retention`, `testkit/fakeoauth`, `testkit/stubmcp`. It printed one line per
+expected package and no others. There was no `limit during discovery` or
+`no changed package` line:
+
+```text
+archtest                       >= 96.1% floor 85 partial (1 of 337 test binaries)
+boot/builtin                   not judged (limit)
+boot/catalog                   not judged (limit)
+boot/profile/bundles           not judged (limit)
+cli/output                     not judged (limit)
+connect/connector              not judged (limit)
+connect/connector/cliaccount   not judged (limit)
+connect/connector/hosted       not judged (limit)
+connect/connector/skillset     not judged (limit)
+connect/mcp                    not judged (limit)
+connect/mcp/oauth              not judged (limit)
+storage/retention              not judged (limit)
+testkit/fakeoauth              not judged (limit)
+testkit/stubmcp                not judged (limit)
+```
+
+#721 expected set, under `src/harness/internal/`: `archtest`, `boot/builtin`,
+`boot/catalog`, `boot/profile`, `boot/profile/bundles`, `media/browser`,
+`testkit/scenarios`, `testkit/stubmcp`, `testkit/stubmcp/cmd/stub-mcp`,
+`x/browsermcp`. It printed one line per expected package and no others, with no
+discovery-limit line:
+
+```text
+archtest                       >= 96.1% floor 85 partial (1 of 327 test binaries)
+boot/builtin                   not judged (limit)
+boot/catalog                   >= 96.1% floor 85 partial (3 of 327 test binaries)
+boot/profile                   >= 91.3% floor 85 partial (4 of 327 test binaries)
+boot/profile/bundles           not judged (limit)
+media/browser                  >= 87.1% floor 85 partial (8 of 327 test binaries)
+testkit/scenarios              not judged (limit)
+testkit/stubmcp                not judged (limit)
+testkit/stubmcp/cmd/stub-mcp   >= 89.6% floor 85 partial (8 of 327 test binaries)
+x/browsermcp                   not judged (limit)
+```
+
+#723 expected set, under `src/harness/internal/`: `boot/builtin`, `boot/catalog`,
+`boot/profile`, `boot/profile/bundles`, `connect/mcp/fleet`, `media/computer`,
+`media/computer/tools`, `testkit/scenario`, `testkit/scenarios`, `testkit/stubmcp`,
+`testkit/stubmcp/cmd/stub-mcp`, `x/computermcp`. It printed one line per expected
+package and no others, with no discovery-limit line.
+
+The `boot/profile` test binary failed at that commit
+(`--- FAIL: TestBuiltinProfilesCompose`,
+`builtins_test.go:106: optional bundle x.browser-mcp switched on: mcp: injects host.sharing, which has no declared provider`).
+The coverage of every package not yet decided was then uncertain, so the runs
+stopped and left those packages `not judged` with that binary as the reason.
+`boot/catalog` had already reached its floor:
+
+```text
+boot/builtin                   not judged (test binary .../boot/profile.test failed)
+boot/catalog                   >= 96.1% floor 85 partial (2 of 328 test binaries)
+boot/profile                   not judged (test binary .../boot/profile.test failed)
+boot/profile/bundles           not judged (test binary .../boot/profile.test failed)
+connect/mcp/fleet              not judged (test binary .../boot/profile.test failed)
+media/computer                 not judged (test binary .../boot/profile.test failed)
+media/computer/tools           not judged (test binary .../boot/profile.test failed)
+testkit/scenario               not judged (test binary .../boot/profile.test failed)
+testkit/scenarios              not judged (test binary .../boot/profile.test failed)
+testkit/stubmcp                not judged (test binary .../boot/profile.test failed)
+testkit/stubmcp/cmd/stub-mcp   not judged (test binary .../boot/profile.test failed)
+x/computermcp                  not judged (test binary .../boot/profile.test failed)
+```
+
 ## Performance budgets (QG-7)
 
 Budget tests are named `TestBudget*` and their budgets are constants compiled into
@@ -1273,7 +1506,13 @@ path). The `coverage` gate leaves them out. The `budget` gate runs them alone,
 uninstrumented, with every `DSH_*` and `GO*` variable removed from the child
 environment (only the locations `GOROOT`, `GOPATH`, `GOMODCACHE`, `GOCACHE`,
 `GOTMPDIR` are kept, and `GOWORK=off`, `GOTOOLCHAIN=local` are set), so no
-override can relax a budget.
+override can relax a budget. "Alone" also means alone on the host: the gate
+builds only the packages whose test files declare a test `-run '^TestBudget'`
+selects, and runs `go test -count=1 -p=1 -run '^TestBudget' <those packages>`,
+so no other package's compile, link or test runs while a budget is timed. With
+`./...` and the default `-p`, a 4-vCPU `windows-latest` runner was still linking
+other test binaries during `TestBudgetDirSourceFirstMatches`'s first search,
+which then missed its 3 s budget by 0.2-0.4 s.
 
 ## Seeded-violation modules (`testdata/`)
 
@@ -1312,20 +1551,94 @@ pwsh -File tools/harness-gate/lanes/win.ps1             # on the Windows host
 ### The lane lock (`lanerun`, P-44 (2), (3))
 
 The lanes of every stage share one Windows machine, so every lane run, first
-run or rerun, runs under the lane lock:
+run or rerun, runs under the lane lock, tried once with no wait (P-62 (B)):
 
 ```sh
-GOWORK=off go -C <worktree>/tools/harness-gate run . lanerun --lock C:\ProgramData\dsh-lanes\lanes.lock \
-  --wait 480m --hold 240m --log <lanerun log> -- <lane command...>
+git worktree add --detach <dir> origin/main
+GOWORK=off go -C <dir>/tools/harness-gate build -o <bin>\harness-gate.exe .
+<bin>\harness-gate.exe lanerun --lock C:\ProgramData\dsh-lanes\lanes.lock --ticket <sha7>-<lane> \
+  --wait 0s --hold 240m --log <lanerun log> -- <lane command...>
 ```
 
-1. **Set-up.** It makes the lock's parent directory and opens the lock file for
-   reading, creating it if missing. Any error ends it at once with exit 120 and
+The launcher is built from `origin/main` (P-90 (C3)): every runner builds it
+once per iteration from a fresh worktree of `origin/main`, as above, and runs
+that binary around the lane started in its own fresh worktree. `--ticket` is
+`<sha7>-<lane>` of the commit the lane runs on (P-90 (C7)). A refused try is
+not an attempt, and the runner commits its log by the refusal's exit:
+
+| Exit | Refusal | Committed log |
+|---|---|---|
+| 121 | the lane lock is busy | `lockbusy-<lane>-<sha7>-<stamp>.txt` |
+| 124 | the lane lock is free, but it is another ticket's turn (P-90 (C2)) | `lockturn-<lane>-<sha7>-<stamp>.txt` |
+| 125 | the queue lock stayed busy for 10 s (P-90 (C1) (c)) | `lockturn-<lane>-<sha7>-<stamp>-busy.txt` |
+
+None of the three is an attempt: `laneAttempts` and `lanediag --check` do not
+count them. A 121 or a 124 is followed by P-64 (1)'s lookup, and is one of
+P-64 (4)'s six held refusals only when the lookup finds a holder. A 125 is
+neither a held nor a turn refusal: it makes no lookup and the iteration ends
+undeclared, and two consecutive `-busy` logs of one commit and lane are a fault
+of the queue. The runner tries again in a later iteration; no process sleeps,
+polls or waits for the lock (P-62 (B2), P-90 (C5)).
+
+1. **Set-up.** Without a valid `--ticket` it ends with exit 120 and
+   `lanerun: lock error: --ticket required with --lock`. It reads its own build
+   commit (`vcs.revision` of `runtime/debug.ReadBuildInfo`) and refuses with exit
+   120 and `lanerun: lock error: build: no clean vcs.revision` when it is missing
+   or `vcs.modified` is `true`; otherwise its first log line is
+   `lanerun: build <full commit hash>` (P-90 (C4)). It makes the lock's parent
+   directory and opens the lock file for reading, creating it if missing. Any
+   error ends it at once with exit 120 and
    `lanerun: lock error: <operation>: <error>`; the command never starts.
-2. **Acquire.** It tries an exclusive, non-blocking `LockFileEx` (`flock` on
-   Unix) at once and every 30 seconds. A busy lock is the only error retried; a
-   lock still busy after `--wait` ends it with exit 121 and
-   `lanerun: not acquired within <w>`, and the command never starts.
+2. **Acquire.** Each try goes through the ticket queue (below): it tries an
+   exclusive, non-blocking `LockFileEx` (`flock` on Unix) under the queue lock.
+   A busy lane lock is the only refusal retried, every 30 seconds; a lock still
+   busy after `--wait` ends it with exit 121 and
+   `lanerun: not acquired within <w>`. A free lock that is another ticket's turn
+   ends it at once, whatever `--wait`, with exit 124,
+   `lanerun: turn of <sha7> <lane> until <window end>` and
+   `lanerun: queue <ticket> <first stamp>; ...`. A queue lock still busy after
+   10 s ends it with exit 125 and `lanerun: queue busy after 10s`, having read
+   and written nothing. The command never starts in any of these.
+   **Standing launch** (`--stand <d>`, P-172 (1)). With `--stand`, a try
+   refused because the lane lock is busy or because another ticket has the turn
+   keeps its ticket (its first stamp kept) and is tried again 30 seconds later,
+   until d has passed since the first try; the first try that acquires runs the
+   command under `--hold`, counted from the acquire, and releases as above. A
+   queue lock busy for 10 s still ends it at once with exit 125 and
+   `lanerun: queue busy after 10s`, unchanged, with no `stood` line. `--stand`
+   takes `0 < d <= 1440m` (at most a ticket's life; this caps the stand but does
+   not keep its place: a ticket kept from an earlier try can still lapse during
+   a stand, and the next refused try then writes it anew at the back of the
+   queue, P-172 (1)) and goes with `--wait 0s` or no `--wait`; `--stand` without `--lock`,
+   with a `--wait` above 0, at or below 0 or above 1440 minutes is a usage
+   error: exit 2 with the usage line, before any log is made. No try is made
+   once d has passed: a pause that reaches d ends the stand on the last try's
+   refusal. The log holds
+   `lanerun: stand <d>` right after `lanerun: lock <file>`; at the first refused
+   try `lanerun: standing: ticket <ticket> first <first stamp>` (the stamp
+   `keepTicket` kept, so a ticket written by an earlier refused try keeps its
+   stamp), again only when that stamp changes (a lapsed ticket written anew at
+   the back); and a try's two `queue` lines and, for a turn refusal,
+   `lanerun: standing: turn of <sha7> <lane> until <window end>` only when they
+   differ from the previous try's. When d passes with no acquire it logs
+   `lanerun: stood <d> without the lock`, then
+   `lanerun: last try at <stamp>` (the moment the last try judged the queue
+   under the queue lock, in UTC `laneQueueStamp` form,
+   `2006-01-02T15:04:05.000Z`), then ends with exit 121 and
+   `lanerun: not acquired within <d>` when its last try found the lane lock
+   busy, or with exit 124 and the `turn of` and `queue` lines above when another
+   ticket had the turn. An interrupt (Ctrl+C) during a stand's pause ends the
+   stand at once, with no further try, as its last try was refused: it logs
+   `lanerun: stand interrupted after <elapsed> without the lock`, then the
+   `last try at` line, then exits 121 (`lanerun: not acquired within
+   <elapsed>`) or 124 as above, keeping its ticket. No `last try at` line is
+   written when a try acquires or when the stand ends with exit 125 (P-172 (1)).
+   Without `--stand` nothing
+   changes. A standing launcher
+   waits for the lane lock, which Forge's brief forbids (P-44 (3), P-62 (B),
+   (B2)): it is used only where the plan authorizes it, Stage 3.16 alone, on the
+   operator's answer A to `stage-3-16-standing-launch-exception` (P-172 (0)); no
+   other stage's command passes `--stand`.
 3. **Hold.** The command runs with every process it starts in one tree: a job
    object marked kill-on-close on Windows (`tree_windows.go`), so the tree dies
    if `lanerun` itself dies; a process group on Unix. Its standard input is a
@@ -1335,17 +1648,66 @@ GOWORK=off go -C <worktree>/tools/harness-gate run . lanerun --lock C:\ProgramDa
    otherwise with the command's exit. In both cases what is left of the tree is
    killed, and a process still alive 60 seconds after the kill ends it with
    exit 123 and `lanerun: tree not emptied: <pids>`.
-4. **Release.** The lock is closed only after the tree is gone.
+4. **Release.** The lock is closed only after the tree is gone, through the
+   queue (below).
 
-The log (created new; an existing file is refused) holds `lanerun: lock`,
-`lanerun: acquired after <s> s`, `lanerun: command`, `lanerun: hold`, the
-outcome line, and last `sha256: <hex>` of the bytes before it, as an evidence
-file ends. A log that cannot be created, or a line, the seal or the close that
+**Ticket queue** (`lanequeue.go`, P-90 (C1), (C2), (C8)). The queue folder is
+`queue` beside the `--lock` file (`C:\ProgramData\dsh-lanes\queue\`), or
+`--queue <dir>` (tests); it is made if missing. Every read or change of
+`queue\state` or of a ticket happens only while the process holds
+`queue\queue.lock`, taken with the lane lock's primitive, tried every 50 ms for
+at most 10 s and held for one read-modify-write only, never across a lane.
+
+- `state` is one line: `gen <n>`, `held <n> <sha7> <lane> <pid>`,
+  `released <n> <stamp>` or `released <n> <stamp> next <ticket>`. Every change
+  raises `n` by one and is written to a temporary file in the folder and renamed
+  over the old one. While it holds the queue lock, a try reads what it logs as
+  `lanerun: queue <dir> head <ticket or none>` and
+  `lanerun: queue state <state it read> lane lock free|busy`.
+- A try refused for any reason writes, or keeps, `<sha7>-<lane>.ticket`
+  (commit, lane, first and latest refusal stamps); a repeated try keeps its
+  first stamp, and a new ticket's first stamp is always after every live one's,
+  so first come is first served even within one millisecond.
+- The oldest live ticket is the head. Its handover window is 5 minutes from the
+  release stamp, or from the moment a try sees the lock free with no release
+  recorded (a killed holder: `held`, or `gen` with tickets waiting, becomes
+  `released <n+1> <now>`). A try that finds the lane lock free takes it only if
+  it is the head's ticket or no ticket exists; taking it writes `held` and
+  removes its ticket. A head whose window ends unclaimed lapses and the next
+  ticket's window starts at that moment; a ticket also lapses 1440 minutes after
+  its first stamp. Lapses are applied in the order they fell due, by whichever
+  process next holds the queue lock: a try applies them all; a release or a
+  yield, which writes no `state` beyond its own release or yield line, removes
+  every ticket that lapsed by its age at any point of that order (also behind a
+  kept turn that has ended), and leaves to the next try a head whose window
+  ended unclaimed, since that lapse moves a released window's start.
+- The release writes `released <n+1> <stamp>` only while `state` still says
+  `held` at the generation the holder wrote, then closes the lane lock, then lets
+  the queue lock go. A queue lock busy for 10 s at the release logs
+  `lanerun: release unrecorded: queue busy after 10s`, closes the lane lock and
+  keeps the run's own exit; the next try then counts the window from its
+  observation.
+- `--turn-follows` (diagnosis runs only) releases as
+  `released <n+1> <stamp> next <ticket>`: in that window only `--ticket
+  <ticket>` may take the lock, writing no ticket, and every other try is a turn
+  refusal naming it. `lanediag` yields that turn on every way out of a
+  diagnosis (below); unyielded, it lapses at its window end.
+
+The log (created new; an existing file is refused) holds `lanerun: build`,
+`lanerun: lock`, under `--stand` the `stand` and `standing:` lines, the queue
+lines, under `--stand` when the stand ends without the lock the `stood` (or
+`stand interrupted`) line, then `lanerun: last try at <stamp>` (the moment the
+last try judged the queue, UTC `laneQueueStamp` form), then the exit 121 or 124
+lines (no `last try at` line is written on an acquire or an exit 125),
+`lanerun: acquired after <s> s`,
+`lanerun: command`, `lanerun: hold`, the outcome line, any
+`lanerun: release unrecorded` line, and last `sha256: <hex>` of the bytes
+before it, as an evidence file ends. A log that cannot be created, or a line, the seal or the close that
 cannot be written, ends `lanerun` with exit 2 and
 `harness-gate lanerun: log: <error> (the run's exit was <n>)` on standard error
 when the run would otherwise have given the command's own exit (0 included): a
 run is never reported whole with an incomplete log. `lanerun`'s own exits 120 to
-123 are kept, with the same message, because each already stops the caller and
+125 are kept, with the same message, because each already stops the caller and
 120 and 123 say the tree may not be gone.
 
 **Linux supervisor** (P-44 (2) (e)). Without `--lock`, `lanerun` takes no lock
@@ -1354,9 +1716,19 @@ mode is a set-up error, exit 120). The WSL lane runs it inside the distribution,
 under the Windows `lanerun` around `wsl.exe`:
 
 ```sh
-GOWORK=off go -C tools/harness-gate run . lanerun --hold 235m --end-on-stdin-eof \
-  [--tree-state <file>] --log <inner log> -- tools/harness-gate/lanes/wsl.sh
+cd <wdir> && GOWORK=off go -C tools/harness-gate build -o <wdir>/../harness-gate-<sha7> .
+cd <wdir> && exec <wdir>/../harness-gate-<sha7> lanerun --hold 235m --end-on-stdin-eof \
+  [--tree-state <file>] --log <inner log> -- bash <wdir>/tools/harness-gate/lanes/wsl.sh
 ```
+
+Both run in the distribution from `<wdir>`, the absolute worktree of the commit,
+and the script path is absolute because `go -C` makes `tools/harness-gate` the
+working directory, where a relative script path is not found (P-117). The
+supervisor is a prebuilt binary started with `exec` because `go run` exits 1 for
+every non-zero exit of its program, which `lanediag --check` rejects as hiding
+the supervisor's exit. The build is made outside the lane lock, and
+`go version -m <wdir>/../harness-gate-<sha7>` must show the commit's
+`vcs.revision` and `vcs.modified=false`.
 
 At set-up it makes itself child subreaper (`PR_SET_CHILD_SUBREAPER`), reads the
 tree-state file (default `~/.cache/dsh-lanes/tree-state`, lines `<pid> <start>`)
@@ -1395,7 +1767,9 @@ least one package timeout: a `FAIL` result after `panic: test timed out after
 30m0s`, with the `-test.shuffle` seed printed for that package (or `none`). The
 record and both worktrees (below) are checked first. For each timeout in record
 order it runs, under `harness-gate lanerun
---lock C:\ProgramData\dsh-lanes\lanes.lock --wait 480m --hold 45m`,
+--lock C:\ProgramData\dsh-lanes\lanes.lock --ticket <sha7>-<lane> --turn-follows
+--wait 0s --hold 45m` (one try of the lock, no wait: a busy lock ends the
+diagnosis with exit 121, P-62 (B4); the ticket is the record's, P-90 (C7)),
 `GOTOOLCHAIN=go<floor> CGO_ENABLED=1 GOFLAGS= GOWORK=off go -C <module> test
 -tags= -race -shuffle=<seed> -count=1 -timeout 30m <pkg>`, in the test gate's
 environment: the floor is the go line of `src/harness/go.mod` in `--head`,
@@ -1410,8 +1784,10 @@ dropped (an off-floor toolchain exits 2 with `lanediag: toolchain:`):
 - otherwise on the base (with `-shuffle=on` when there is no seed): a timeout of
   the same package that was not killed classes it `main`, anything else (a pass,
   a failure, a kill at the hold, even after timeout output) `own`;
-- lanerun's exit 121 (the lock not acquired) classes it and every later timeout
-  `undiagnosed` without running them; exit 120 or 123, or a lanerun log that is
+- lanerun's exit 121 (the lock not acquired) or 124 (another ticket's turn,
+  P-90 (C3)) classes it and every later timeout
+  `undiagnosed` without running them; exit 125 (the queue lock busy) classes it
+  `queue-busy` with no merge-base run after it; exit 120 or 123, or a lanerun log that is
   not sealed or names an outcome other than lanerun's own exit (a log failure),
   stops the attempt with exit 1, `lanediag: stopped:` and no class file. A
   lock error or a tree not emptied (in a `diag-` file or a lanerun log of the
@@ -1427,19 +1803,28 @@ lane record, attempt, package, seed, `base:` (`-` or the base SHA; a `-base`
 run's `commit:` is that base SHA), lanerun's log
 lines, `go version:` (the floor's `go version` line), the command, its output, `exit:` (or `killed`) and `elapsed:`. The attempt
 ends in `class-<lane>-<sha7>-<stamp>-a<n>.txt`: one `class <pkg> <class> <diag
-files>` line per timeout and the verdict, one rule over all classes:
+files>` line per timeout and the verdict, one rule over all classes in this
+order (P-90 (C3) (b)): `run not-load-interrupted` when some class is `own`;
+else `run undiagnosed` when some class is `undiagnosed`; else `run queue-busy`
+when some class is `queue-busy`, even beside `load` or `main`; else
 `run load-interrupted` when every class is `load` or `main` with at least one
 `load` and every other failed package is outside the diff from the base (it
 builds and its directory and `testdata/` hold no changed path; a failure that is
-not a timeout is never taken as main), else `run undiagnosed` when some class is
-`undiagnosed` and none is `own`, else `run not-load-interrupted`. Every file is
-created new and ends in a `sha256:` line.
+not a timeout is never taken as main), else `run not-load-interrupted`. Every
+file is created new and ends in a `sha256:` line. On every way out of the
+attempt (a class file, an error or a refused run) lanediag yields the turn its
+runs kept: under the queue lock, a `state` of `released <g> <stamp> next
+<its ticket>` becomes `released <g+1> <now>`, so the head's window starts at
+once; any other `state` (another ticket's `next`, `held`, a `released` line
+without `next`), or a queue lock busy for 10 s, is left byte-identical
+(P-90 (C8)).
 
 Exits: 0 the class file was written (its verdict printed); 1 an error or a stop;
 2 a usage or record error, a toolchain that is not the floor, an existing `diag-` or class file of the attempt, or a
-final verdict (`lanediag: verdict final:`; only `run undiagnosed` takes another
-attempt); 3 the bound (`lanediag: bound reached: <files>`): three attempts of the
-lane on the commit, counting undiagnosed class files, a load-interrupted current
+final verdict (`lanediag: verdict final:`; only `run undiagnosed` and
+`run queue-busy` take another attempt); 3 the bound (`lanediag: bound reached: <files>`): three attempts of the
+lane on the commit, counting undiagnosed class files (never a `run queue-busy`
+one, which still takes its number `a<n>`), a load-interrupted current
 class file, and `lanerun-<lane>-<sha7>-<stamp>.txt` logs whose outcome (the
 first `lanerun:` outcome line) is 122 killed, including a WSL supervisor's 122
 the Windows `lanerun` passed on as `lanerun: exit 122`, or 121 not acquired. A
@@ -1479,7 +1864,9 @@ or `-shuffle=on`, and a `run load-interrupted` over an `own` class.
 `harness-gate lanediag --check --out <runs dir>` recomputes every committed
 attempt instead of running one: each `diag-` and class file must be sealed;
 each gate record's attempts are numbered 1..N with every earlier one
-`run undiagnosed`; each class line names the record's timeouts in order and
+`run undiagnosed` or `run queue-busy`, and no two consecutive ones
+`run queue-busy` (`<class file>: a second consecutive run queue-busy`, a fault
+of the queue, P-90 (C3) (d)); each class line names the record's timeouts in order and
 exactly the attempt's `diag-` files, whose headers (commit, lane record,
 attempt, package, seed, base, `-shuffle=<seed or on>`) match; each class
 follows from those files by the rules above (with the default `--timeout` and
@@ -1489,7 +1876,8 @@ each classed `diag-` file's lanerun logs name one outcome (both lanerun of a
 WSL diagnosis agree), never a lock error or a tree not emptied, and its
 `exit:` line is that outcome; a WSL diagnosis whose Windows `lanerun` acquired
 the lock holds both layers, each with one outcome; no package after a wait
-expiry has a `diag-` file; every `lanerun-*.txt` log is sealed, each `-inner`
+expiry has a `diag-` file, and no `-base` file follows a wait expiry or a queue
+busy; every `lanerun-*.txt` log is sealed, each `-inner`
 log has its Windows `lanerun` log of the same stamp, and a WSL lane's Windows
 `lanerun` log that acquired the lock has its `-inner` log, whose outcome equals
 the Windows `lanerun`'s whenever that is the command's own exit (not 120 to
@@ -1503,6 +1891,25 @@ after a lock error or tree not emptied in any layer (a supervisor's exit 0
 followed by the Windows `lanerun`'s tree not emptied is still terminal). Exit 0 prints
 `lanediag: check: N records, every class recomputes`; exit 1 prints one
 `lanediag: check:` line for each failure; 2 is a usage error.
+
+**Interrupted runs (`<runs dir>/interrupted/`, P-62 (B6)).** A run whose files
+`--check` rejects in the runs directory (a gate record or log with no
+`sha256:` line, or an incomplete WSL pair) moves there **whole**: every file
+named by its `<lane>-<sha7>-<stamp>` (gate record, rehearsal record, `lanerun`
+logs, class and diagnosis files), byte for byte under its own name, and none
+stays behind. The attempt count reads `interrupted/` too, by the same per-file
+rules (each `run undiagnosed` class file, each `lanerun` log with exit 121 or
+122 read with its `-inner` log), plus one attempt for each run there that none
+of them counts, so moving a run never lowers its lane's count. `--check` bounds
+the commits of `interrupted/` with the others and fails with
+`<name>: interrupted run <lane>-<sha7>-<stamp> is split` when a file of a run
+there is still in the runs directory, and with
+`interrupted/<lane>-<sha7>-<stamp>: every file is sealed and paired` when a run
+there is complete; every other rule reads only the runs directory itself.
+That read of `interrupted/` is lenient (P-77): a class file there whose verdict
+cannot be read (unsealed or truncated) counts nothing and does not stop the
+count, so its run still gets its one attempt, while the same file in the runs
+directory is an error.
 
 ### The go floor (M1-G-TOOL-14)
 

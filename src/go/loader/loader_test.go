@@ -2,11 +2,15 @@ package loader_test
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	. "github.com/smartpcr/agent-plugin/src/go/internal/testkit"
@@ -88,9 +92,17 @@ func writeFile(t *testing.T, path, text string) {
 	NoError(t, os.WriteFile(path, []byte(text), 0o644))
 }
 
+// readFile reads path. On Windows a read that races ConfigFile.writeAtomic's
+// rename over path fails with ERROR_SHARING_VIOLATION, so it is retried at
+// most 100 times 10 ms apart.
 func readFile(t *testing.T, path string) string {
 	t.Helper()
 	data, err := os.ReadFile(path)
+	for i := 0; i < 100 && runtime.GOOS == "windows" && errors.Is(err, syscall.Errno(32)); i++ {
+		//lint:ignore nosleep a real NTFS sharing violation from writeAtomic's rename on another goroutine; no virtual clock or signal ends it, so the bounded 10 ms backoff of P-68 waits on the wall clock
+		time.Sleep(10 * time.Millisecond)
+		data, err = os.ReadFile(path)
+	}
 	NoError(t, err)
 	return string(data)
 }

@@ -5,9 +5,12 @@
 // Recording is local and only local (DH-ADR-HUMAN-13, INV-14): an operation
 // records one attributed event through session.Service.RecordLogOnly and
 // acknowledges an applied one from the fold, or reports it pending, refused or
-// expired when another process holds the session. The
-// package holds no client, imports nothing that dials and offers no upload
-// control; sending, preview and export are separate steps of area A06.
+// expired when another process holds the session. The package holds no client
+// and imports nothing that dials. A report can attach the session (C182,
+// DH-D-HUMAN-10, attach.go) only through C176's Preview, Records and
+// Authorise: the attachment is previewed and exported from the redacted
+// records, sent by C176 under the session-upload permit, and named in the
+// report by its authorised digest, never by records.
 package feedback
 
 import (

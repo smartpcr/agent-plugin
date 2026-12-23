@@ -49,6 +49,35 @@ type Config struct {
 	Routes []vocab.RouteID `json:"routes,omitempty"`
 	// NoticeMaxBytes bounds the answer a wait returns.
 	NoticeMaxBytes int `json:"noticeMaxBytes,omitempty"`
+	// Runner names the external provider the target's children run as
+	// ("codex", "claude-code": the name a subagent.codex or
+	// subagent.claude-code entry publishes), looked up at each call; "" runs
+	// them in process. Such a target takes no fork, and a preset, presets or
+	// routes only when the runner declares the Preset or ModelOptions
+	// capability (a foreign product such as Claude Code or Codex does not).
+	Runner string `json:"runner,omitempty"`
+}
+
+// Validate refuses a configuration whose calls could never succeed. caps are
+// the declared capabilities of the runner c names, nil when c names none or
+// it is not published yet (its calls are then checked as they start).
+func (c Config) Validate(caps *subagent.Capabilities) error {
+	if c.Runner == "" {
+		return nil
+	}
+	if c.Fork {
+		return fmt.Errorf("subagent tools: a target with runner %q takes no fork", c.Runner)
+	}
+	if caps == nil {
+		return nil
+	}
+	if (c.Preset != "" || len(c.Presets) > 0) && !caps.Preset {
+		return fmt.Errorf("subagent tools: runner %q takes no harness preset, so its target takes no preset or presets", c.Runner)
+	}
+	if len(c.Routes) > 0 && !caps.ModelOptions {
+		return fmt.Errorf("subagent tools: runner %q takes no per-call model, so its target takes no routes", c.Runner)
+	}
+	return nil
 }
 
 var instanceRE = regexp.MustCompile(`^[a-z0-9]+(?:[-_][a-z0-9]+)*$`)
@@ -75,6 +104,14 @@ type Target struct {
 	cat    Catalogue
 	prep   subagent.Preparer
 	spills func() spill.Store
+	runner func(provider string) subagent.Runner
+}
+
+// WithRunners is t whose external provider, Config.Runner, is the runner r
+// returns for it as of the call (nil when none is published).
+func (t *Target) WithRunners(r func(provider string) subagent.Runner) *Target {
+	t.runner = r
+	return t
 }
 
 // WithSpill is t whose cut answers are saved whole through the spill store s
@@ -177,10 +214,22 @@ func (t *Target) Delegate(ctx context.Context, in DelegateIn, run tools.Run) (De
 		}
 		preset = in.AgentPreset
 	}
-	act, err := t.rt.Start(t.owner, subagent.Spec{
+	spec := subagent.Spec{
 		Name: in.Name, Preset: preset, Creator: run.Agent, Prompt: in.Prompt, Model: model,
 		ToolCall: run.CallID, Provider: t.prep, Notify: !in.Wait,
-	})
+	}
+	if t.cfg.Runner != "" {
+		var r subagent.Runner
+		if t.runner != nil {
+			r = t.runner(t.cfg.Runner)
+		}
+		if r == nil {
+			return DelegateOut{}, &subagent.Error{Code: subagent.CodeUnavailable,
+				Msg: fmt.Sprintf("provider %q is not loaded (no layer mounts it, or --safe turned it off)", t.cfg.Runner)}
+		}
+		spec.Runner, spec.Provider = r, nil
+	}
+	act, err := t.rt.Start(t.owner, spec)
 	if err != nil {
 		return DelegateOut{}, err
 	}
@@ -233,6 +282,16 @@ func cut(s string, n int) (string, bool) {
 
 // Declaration is the target's tool.
 func (t *Target) Declaration() (*tools.Declaration, error) {
+	var caps *subagent.Capabilities
+	if t.cfg.Runner != "" && t.runner != nil {
+		if r := t.runner(t.cfg.Runner); r != nil {
+			c := r.Capabilities()
+			caps = &c
+		}
+	}
+	if err := t.cfg.Validate(caps); err != nil {
+		return nil, err
+	}
 	name, err := t.cfg.ToolName()
 	if err != nil {
 		return nil, err

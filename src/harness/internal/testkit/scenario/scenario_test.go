@@ -663,7 +663,9 @@ func TestDeclaredTestIsTrackedFromEntry(t *testing.T) {
 // abandonAfter later ends the test binary.
 func TestTrackedTestPastItsDeadline(t *testing.T) {
 	oldDeadline, oldAfter, oldAbandon := trackDeadline, abandonAfter, abandon
-	trackDeadline, abandonAfter = 3*time.Second, 2*time.Second
+	// abandonAfter stays the package's own for the blocked child: a slow host may
+	// still be starting it at the deadline, and it is released only once started.
+	trackDeadline = 3 * time.Second
 	abandoned := make(chan string, 1)
 	abandon = func(msg string) { abandoned <- msg }
 	t.Cleanup(func() { trackDeadline, abandonAfter, abandon = oldDeadline, oldAfter, oldAbandon })
@@ -702,6 +704,7 @@ func TestTrackedTestPastItsDeadline(t *testing.T) {
 	default:
 	}
 
+	abandonAfter = 2 * time.Second
 	q := filepath.Join(dir, "stuck.jsonl")
 	t.Run("stuck", func(t *testing.T) {
 		t.Setenv(ReportEnv, q)
@@ -721,6 +724,69 @@ func TestTrackedTestPastItsDeadline(t *testing.T) {
 	})
 	if row := one(t, q); row.Result != Failed {
 		t.Errorf("row = %+v, want failed", row)
+	}
+}
+
+// A tracked test that starts a child only after its deadline has stopped its
+// trees does not keep that child: it is stopped as it starts, so the test returns
+// instead of waiting on a child that no stop would reach. The mark ends with the
+// test: the next test of the same name runs its children.
+func TestTrackedTestSpawningPastItsDeadline(t *testing.T) {
+	oldDeadline, oldAfter, oldAbandon := trackDeadline, abandonAfter, abandon
+	trackDeadline, abandonAfter = 50*time.Millisecond, time.Millisecond
+	// abandon is called only after the deadline has stopped the trees, while the
+	// test still runs: here it is the signal that the stop is over, not an end.
+	stopped := make(chan string, 1)
+	abandon = func(msg string) { stopped <- msg }
+	t.Cleanup(func() { trackDeadline, abandonAfter, abandon = oldDeadline, oldAfter, oldAbandon })
+	dir := t.TempDir()
+	bin := launcher.Build(t, "../launcher", "./testdata/echo")
+
+	p := filepath.Join(dir, "late.jsonl")
+	spawned, exited := false, false
+	t.Run("late child", func(t *testing.T) {
+		t.Setenv(ReportEnv, p)
+		t.Setenv(RequireEnv, "")
+		r := &recorder{TB: t}
+		r.run(func() {
+			track(r)
+			select {
+			case <-stopped:
+			case <-time.After(time.Minute):
+				return
+			}
+			h := launcher.Spawn(r, launcher.Program{Argv: []string{bin, "sleep"}})
+			// The program sleeps for an hour: it exits only if it is stopped.
+			spawned, exited = true, h.Await(time.Minute)
+		})
+		if failures := r.recorded(); len(failures) != 1 || !strings.Contains(failures[0], "past the scenario deadline") {
+			t.Errorf("failures = %q, want the deadline alone", failures)
+		}
+	})
+	if !spawned {
+		t.Fatal("the deadline's stop was not signalled within a minute")
+	}
+	if !exited {
+		t.Error("a child started after the deadline's stop still ran a minute later")
+	}
+	if row := one(t, p); row.Result != Failed || !strings.Contains(row.Reason, "deadline") {
+		t.Errorf("row = %+v, want failed at its deadline", row)
+	}
+
+	trackDeadline = 0
+	q := filepath.Join(dir, "next.jsonl")
+	t.Run("next test", func(t *testing.T) {
+		t.Setenv(ReportEnv, q)
+		t.Setenv(RequireEnv, "")
+		track(t)
+		// "home" prints DSH_HOME and exits 0 by itself, unless it is stopped first.
+		h, err := launcher.Run(t, time.Minute, launcher.Program{Argv: []string{bin, "home"}, Env: []string{"DSH_HOME=ran"}})
+		if got := strings.TrimSpace(h.Stdout.String()); err != nil || got != "ran" {
+			t.Errorf("the next test's child printed %q (%v); want it left to run", got, err)
+		}
+	})
+	if row := one(t, q); row.Result != Passed {
+		t.Errorf("row = %+v, want passed", row)
 	}
 }
 
@@ -820,6 +886,38 @@ func TestLegacyReportWriterKeepsEarlierRows(t *testing.T) {
 	declared := map[string]string{"TestA": "DH-E-A-1", "TestB": "DH-E-B-1"}
 	if code := verify(0, p, "DH-E-A-1,DH-E-B-1", declared); code != 0 {
 		t.Errorf("verify = %d, want 0: the earlier row was lost", code)
+	}
+}
+
+// A tree Spawn starts runs the scenario's binary in its home and workspace and
+// is stopped among the scenario's cleanups.
+func TestSpawnStopsItsTreeAtCleanup(t *testing.T) {
+	bin := launcher.Build(t, "../launcher", "./testdata/echo")
+	p := filepath.Join(t.TempDir(), "report.jsonl")
+	var h *launcher.Host
+	t.Run("run", func(t *testing.T) {
+		t.Setenv(ReportEnv, p)
+		t.Setenv(RequireEnv, "")
+		t.Setenv(BinEnv, bin)
+		Run(t, "DH-E-T-5", Needs{Bin: true}, func(s *S) {
+			h = s.Spawn(nil, "sleep")
+			select {
+			case <-h.Process.Exited():
+				t.Error("the spawned tree exited before the scenario ended")
+			default:
+			}
+		})
+	})
+	if h == nil {
+		t.Fatal("Spawn returned no host; the run subtest's failure above says why")
+	}
+	select {
+	case <-h.Process.Exited():
+	case <-time.After(30 * time.Second):
+		t.Error("the spawned tree still ran after the scenario")
+	}
+	if row := one(t, p); row.Result != Passed {
+		t.Errorf("row = %+v, want passed", row)
 	}
 }
 

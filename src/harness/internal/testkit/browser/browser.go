@@ -79,6 +79,12 @@ type Request struct {
 	// MIME type; empty when no response arrived.
 	Protocol string
 	MIME     string
+	// Loader is the id of the document load the request belongs to: a
+	// document's own request carries the id its subresources (and the
+	// browser's fetches for it, a manifest's icons) carry. A navigation that
+	// replaces the document can leave the old document's requests with no
+	// answer: Chromium reports none for a manifest icon it was fetching.
+	Loader string
 }
 
 // Message is one event-stream message the page received.
@@ -297,7 +303,7 @@ func (b *Browser) record(ev any) {
 				b.unawaitLocked(ev.RequestID, i)
 			}
 		}
-		r := Request{Type: string(ev.Type)}
+		r := Request{Type: string(ev.Type), Loader: string(ev.LoaderID)}
 		if ev.Request != nil {
 			r.Method, r.URL = ev.Request.Method, ev.Request.URL
 		}
