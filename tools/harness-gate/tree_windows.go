@@ -80,12 +80,13 @@ func (j *jobTree) end() error {
 	var errs []error
 	errs = append(errs, j.refuseNew())
 	held := map[int]windows.Handle{}
-	_, err := j.hold(held)
+	_, err := j.hold(held, time.Time{})
 	errs = append(errs, err)
 	if treeKillListed != nil {
 		errs = append(errs, treeKillListed())
 	}
-	errs = append(errs, j.kill(), j.awaitEnd(held), j.close())
+	errs = append(errs, j.kill())
+	errs = append(errs, j.awaitEnd(held, time.Now().Add(treeEndWithin)), j.close())
 	return errors.Join(errs...)
 }
 
@@ -103,9 +104,10 @@ func (j *jobTree) refuseNew() error {
 
 // hold opens for waiting each process the job lists that held lacks, and returns
 // the pids it lacked. A process that has already ended is passed over. One that
-// cannot be opened is an error, reported once: it is held without a handle.
-func (j *jobTree) hold(held map[int]windows.Handle) (lacked []int, err error) {
-	pids, err := j.list()
+// cannot be opened is an error, reported once: it is held without a handle. Once
+// the deadline has passed it opens no more; a zero deadline never passes.
+func (j *jobTree) hold(held map[int]windows.Handle, deadline time.Time) (lacked []int, err error) {
+	pids, err := j.list(deadline)
 	if err != nil {
 		return nil, err
 	}
@@ -115,6 +117,9 @@ func (j *jobTree) hold(held map[int]windows.Handle) (lacked []int, err error) {
 			continue
 		}
 		lacked = append(lacked, pid)
+		if pastDeadline(deadline) {
+			continue
+		}
 		h, err := windows.OpenProcess(windows.SYNCHRONIZE, false, uint32(pid))
 		if errors.Is(err, windows.ERROR_INVALID_PARAMETER) { // no such process
 			continue
@@ -127,25 +132,30 @@ func (j *jobTree) hold(held map[int]windows.Handle) (lacked []int, err error) {
 	return lacked, errors.Join(errs...)
 }
 
-// awaitEnd waits, for treeEndWithin in all, until the terminated job lists no
-// process that held lacks and every process of held has ended, and closes the
-// handles of held.
-func (j *jobTree) awaitEnd(held map[int]windows.Handle) error {
+// pastDeadline reports whether the deadline, if there is one, has passed.
+func pastDeadline(deadline time.Time) bool {
+	return !deadline.IsZero() && !time.Now().Before(deadline)
+}
+
+// awaitEnd waits until the terminated job lists no process that held lacks and
+// every process of held has ended, and closes the handles of held. The deadline
+// bounds all of it; past it the error names the processes still running.
+func (j *jobTree) awaitEnd(held map[int]windows.Handle, deadline time.Time) error {
 	var errs []error
 	var running []int
-	deadline := time.Now().Add(treeEndWithin)
+	late := false
 	for {
-		lacked, err := j.hold(held)
+		lacked, err := j.hold(held, deadline)
 		errs = append(errs, err)
-		if len(lacked) == 0 {
-			break
-		}
-		if !time.Now().Before(deadline) {
+		if late = pastDeadline(deadline); late {
 			for _, pid := range lacked {
 				if _, ok := held[pid]; !ok {
 					running = append(running, pid)
 				}
 			}
+			break
+		}
+		if len(lacked) == 0 {
 			break
 		}
 		time.Sleep(time.Millisecond)
@@ -165,27 +175,29 @@ func (j *jobTree) awaitEnd(held map[int]windows.Handle) error {
 			errs = append(errs, fmt.Errorf("CloseHandle %d: %w", pid, err))
 		}
 	}
-	if len(running) > 0 {
+	if late || len(running) > 0 {
 		slices.Sort(running)
-		errs = append(errs, fmt.Errorf("processes of the killed tree still running after %s: %v", treeEndWithin, running))
+		errs = append(errs, fmt.Errorf("the killed tree was not seen to end within %s; processes still running: %v", treeEndWithin, running))
 	}
 	return errors.Join(errs...)
 }
 
-// list is the pids of every process in the job, however many there are.
-func (j *jobTree) list() ([]int, error) {
+// list is the pids of every process in the job, however many there are. Once the
+// deadline has passed it asks no more, and returns those its last buffer held.
+func (j *jobTree) list(deadline time.Time) ([]int, error) {
 	// JOBOBJECT_BASIC_PROCESS_ID_LIST: two uint32 counts, then the pids.
 	const counts = 8 / unsafe.Sizeof(uintptr(0))
 	for size := 64; ; size *= 2 {
 		buf := make([]uintptr, int(counts)+size)
 		err := windows.QueryInformationJobObject(j.job, windows.JobObjectBasicProcessIdList, uintptr(unsafe.Pointer(&buf[0])), uint32(len(buf))*uint32(unsafe.Sizeof(buf[0])), nil)
-		if errors.Is(err, windows.ERROR_MORE_DATA) {
+		more := errors.Is(err, windows.ERROR_MORE_DATA)
+		if more && !pastDeadline(deadline) {
 			continue
 		}
-		if err != nil {
+		if err != nil && !more {
 			return nil, fmt.Errorf("QueryInformationJobObject: %w", err)
 		}
-		inList := (*[2]uint32)(unsafe.Pointer(&buf[0]))[1]
+		inList := min(int((*[2]uint32)(unsafe.Pointer(&buf[0]))[1]), size)
 		pids := make([]int, 0, inList)
 		for _, id := range buf[counts:][:inList] {
 			pids = append(pids, int(id))

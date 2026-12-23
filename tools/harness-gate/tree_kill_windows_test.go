@@ -5,14 +5,19 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/windows"
 )
 
 // hookTreeKill sets treeKillListed for the rest of the test.
@@ -73,35 +78,49 @@ func killSpawningRound(t *testing.T, script string) (made string, removal error)
 	if err := os.Mkdir(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	exists := func(flag string) bool {
+	// Only os.ErrNotExist says that a flag is absent.
+	exists := func(flag string) (bool, error) {
 		_, err := os.Stat(filepath.Join(flags, flag))
-		return err == nil
+		if errors.Is(err, os.ErrNotExist) {
+			return false, nil
+		}
+		return err == nil, err
+	}
+	var statErr error
+	appears := func(flag string) bool {
+		return waitUntil(func() bool {
+			var ok bool
+			ok, statErr = exists(flag)
+			return ok || statErr != nil
+		}) && statErr == nil
 	}
 	cmd := exec.Command(script)
 	cmd.Dir, cmd.Env = dir, append(os.Environ(), "FLAGS="+flags)
 	var hookErr error
 	hookTreeKill(t, func() error {
-		if hookErr = os.WriteFile(filepath.Join(flags, "go"), nil, 0o600); hookErr == nil {
-			waitUntil(func() bool { return exists("tried") })
+		if hookErr = os.WriteFile(filepath.Join(flags, "go"), nil, 0o600); hookErr == nil && !appears("tried") {
+			hookErr = fmt.Errorf("the script did not try to start a process within %s of the kill's listing (last stat: %v)", treeTestWait, statErr)
 		}
 		return nil
 	})
 	kill := startTree(t, cmd)
-	defer cmd.Wait()
-	ready := waitUntil(func() bool { return exists("ready") })
+	if !appears("ready") {
+		_ = kill()
+		t.Fatalf("the script wrote no ready within %s (last stat: %v)", treeTestWait, statErr)
+	}
 	kerr := kill()
 	removal = os.Remove(dir)
-	switch {
-	case !ready:
-		t.Fatalf("the script wrote no ready within %s", treeTestWait)
-	case kerr != nil:
-		t.Fatalf("kill: %v", kerr)
-	case hookErr != nil:
-		t.Fatal(hookErr)
-	case !exists("tried"):
-		t.Fatalf("the script did not try to start a process within %s of the kill's listing", treeTestWait)
+	if err := errors.Join(kerr, hookErr); err != nil {
+		t.Fatalf("kill: %v", err)
 	}
-	if exists("made") {
+	if tried, err := exists("tried"); !tried || err != nil {
+		t.Fatalf("tried exists = %v, %v after the kill, want it to exist", tried, err)
+	}
+	ran, err := exists("made")
+	if err != nil {
+		t.Fatalf("whether the process that the tree started ran is unknown: %v", err)
+	}
+	if ran {
 		made = filepath.Join(flags, "made")
 	}
 	return made, removal
@@ -132,9 +151,9 @@ func TestHoldTreeKillReportsItsErrorToEveryCall(t *testing.T) {
 		var calls sync.WaitGroup
 		t.Cleanup(func() {
 			letGo()
-			_ = kill()
-			calls.Wait()
-			_ = cmd.Wait()
+			if !returns(func() { _ = kill(); calls.Wait() }) {
+				t.Errorf("the calls of the kill did not return within %s", treeTestWait)
+			}
 		})
 		call := func() <-chan error {
 			got := make(chan error, 1)
@@ -157,19 +176,20 @@ func TestHoldTreeKillReportsItsErrorToEveryCall(t *testing.T) {
 		case <-time.After(200 * time.Millisecond):
 		}
 		letGo()
-		for _, c := range []struct {
-			name string
-			got  <-chan error
-		}{{"first", first}, {"concurrent", second}, {"later", call()}} {
+		check := func(name string, got <-chan error) {
+			t.Helper()
 			select {
-			case err := <-c.got:
+			case err := <-got:
 				if !errors.Is(err, planted) {
-					t.Errorf("the %s call returned %v, want the planted error", c.name, err)
+					t.Errorf("the %s call returned %v, want the planted error", name, err)
 				}
 			case <-time.After(treeTestWait):
-				t.Fatalf("the %s call did not return within %s", c.name, treeTestWait)
+				t.Fatalf("the %s call did not return within %s", name, treeTestWait)
 			}
 		}
+		check("first", first)
+		check("concurrent", second)
+		check("later", call()) // made once both others have returned
 		if n := ran.Load(); n != 1 {
 			t.Errorf("the hook ran %d times, want once", n)
 		}
@@ -179,9 +199,44 @@ func TestHoldTreeKillReportsItsErrorToEveryCall(t *testing.T) {
 		hookTreeKill(t, func() error { return planted })
 		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 		defer cancel()
-		err := runTree(ctx, t.TempDir(), os.Environ(), io.Discard, "ping", "-n", "60", "127.0.0.1")
+		dir := t.TempDir()
+		var err error
+		if !returns(func() { err = runTree(ctx, dir, os.Environ(), io.Discard, "ping", "-n", "60", "127.0.0.1") }) {
+			t.Fatalf("runTree did not return within %s", treeTestWait)
+		}
 		if !errors.Is(err, context.DeadlineExceeded) || !errors.Is(err, planted) {
 			t.Errorf("runTree past its deadline = %v, want the deadline and the planted error", err)
 		}
 	})
+}
+
+// TestHoldTreeKillNamesWhatOutlivesItsLimit: past its deadline the wait returns at
+// once with an error naming a process of the job that still runs, whether it holds
+// that process already or first sees it then.
+func TestHoldTreeKillNamesWhatOutlivesItsLimit(t *testing.T) {
+	for name, listed := range map[string]bool{"held": true, "first seen": false} {
+		t.Run(name, func(t *testing.T) {
+			cmd := exec.Command("ping", "-n", "60", "127.0.0.1")
+			ownTree(cmd)
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { reap(t, cmd) })
+			j, err := newJobTree(cmd)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = j.close() })
+			held := map[int]windows.Handle{}
+			if listed {
+				if _, err := j.hold(held, time.Time{}); err != nil || len(held) == 0 {
+					t.Fatalf("hold = %v with %d processes held", err, len(held))
+				}
+			}
+			err = j.awaitEnd(held, time.Now())
+			if err == nil || !strings.Contains(err.Error(), strconv.Itoa(cmd.Process.Pid)) {
+				t.Errorf("the wait past its deadline = %v, want an error naming %d", err, cmd.Process.Pid)
+			}
+		})
+	}
 }

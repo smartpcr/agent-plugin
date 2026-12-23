@@ -101,7 +101,6 @@ func killTreeRound(t *testing.T, script string) (running int, removal error) {
 	cmd := exec.Command(script)
 	cmd.Dir = dir
 	kill := startTree(t, cmd)
-	defer cmd.Wait()
 	tree, err := openTree(uint32(cmd.Process.Pid), map[string]int{"cmd.exe": 2, "ping.exe": 2})
 	defer func() {
 		for _, h := range tree {
@@ -128,20 +127,44 @@ func killTreeRound(t *testing.T, script string) (running int, removal error) {
 	return running, removal
 }
 
-// startTree starts cmd in the job of holdTree and returns the job's kill.
+// startTree starts cmd in the job of holdTree and returns the job's kill. The
+// test's clean-up reaps the child, also when a later step fails.
 func startTree(t *testing.T, cmd *exec.Cmd) (kill func() error) {
 	t.Helper()
 	ownTree(cmd)
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { reap(t, cmd) })
 	kill, err := holdTree(cmd)
 	if err != nil {
-		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
 		t.Fatal(err)
 	}
 	return kill
+}
+
+// returns runs f and reports whether it returned within treeTestWait.
+func returns(f func()) bool {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		f()
+	}()
+	select {
+	case <-done:
+		return true
+	case <-time.After(treeTestWait):
+		return false
+	}
+}
+
+// reap ends the child of cmd, if the kill of its tree did not, and waits for it.
+func reap(t *testing.T, cmd *exec.Cmd) {
+	t.Helper()
+	_ = cmd.Process.Kill()
+	if !returns(func() { _ = cmd.Wait() }) {
+		t.Errorf("the child %d did not end within %s", cmd.Process.Pid, treeTestWait)
+	}
 }
 
 // waitUntil polls cond until it holds, and reports whether it did within
