@@ -21,7 +21,7 @@ func releaseFeed(t *testing.T, v updatefeed.Variant, version string) *updatefeed
 	if err != nil {
 		t.Fatal(err)
 	}
-	return updatefeed.New(t, updatefeed.Options{Version: version, Variant: v,
+	return updatefeed.New(t, feedKeys(t), updatefeed.Options{Version: version, Variant: v,
 		Archives: map[string][]byte{runtime.GOOS + "/" + runtime.GOARCH: archive}})
 }
 
@@ -134,7 +134,7 @@ func TestUpdateRefusesANewProgramThatFailsItsProbe(t *testing.T) {
 
 // --channel chooses the feed's channel directory, and the hint names it.
 func TestUpdateReadsTheChannelAskedFor(t *testing.T) {
-	f := updatefeed.New(t, updatefeed.Options{Channel: "nightly", Version: "2.0.0"})
+	f := updatefeed.New(t, feedKeys(t), updatefeed.Options{Channel: "nightly", Version: "2.0.0"})
 	r := dispatchUpdate(t, f.Origin(), "--channel", "nightly", "--check")
 	if r.status != output.OK || !strings.Contains(r.stdout, "run `dsh update --channel nightly` to install it") {
 		t.Fatalf("status %d, stdout %q, stderr %q", r.status, r.stdout, r.stderr)
@@ -156,7 +156,7 @@ func TestUpdateRefusesAReleaseOfAnotherChannel(t *testing.T) {
 	for _, tc := range []struct{ asked, named string }{{"stable", "nightly"}, {"nightly", "stable"}} {
 		for _, mode := range []string{"--check", "--yes"} {
 			t.Run(tc.asked+" "+mode, func(t *testing.T) {
-				f := updatefeed.New(t, updatefeed.Options{Channel: tc.asked, ManifestChannel: tc.named, Version: "2.0.0"})
+				f := updatefeed.New(t, feedKeys(t), updatefeed.Options{Channel: tc.asked, ManifestChannel: tc.named, Version: "2.0.0"})
 				r := dispatchUpdate(t, f.Origin(), "--channel", tc.asked, mode, "--json")
 				if r.status != output.Failed || !strings.Contains(r.stdout, string(update.ReasonManifest)) || strings.Contains(r.stdout, `"available"`) {
 					t.Fatalf("status %d, stdout %q, stderr %q", r.status, r.stdout, r.stderr)

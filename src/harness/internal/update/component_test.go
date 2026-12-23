@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -63,7 +64,7 @@ func mountHost(t *testing.T, s rigSpec) hostRig {
 	if db == nil {
 		db = openHome(t, filepath.Join(t.TempDir(), "home.db"))
 	}
-	f := updatefeed.New(t, updatefeed.Options{Version: "2.0.0", Rollout: s.rollout, Channel: cfg.Channel, ManifestChannel: s.named})
+	f := updatefeed.New(t, feedKeys(t), updatefeed.Options{Version: "2.0.0", Rollout: s.rollout, Channel: cfg.Channel, ManifestChannel: s.named})
 	gate := sharing.New(sharing.Config{Kinds: map[sharing.Kind]sharing.Setting{
 		sharing.UpdateCheck: {Enabled: enabled, Endpoint: f.Origin()}}}, nil)
 	clk := clock.NewManual(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
@@ -297,6 +298,27 @@ func TestTheCheckerReadsItsChannelAndRefusesAnother(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// The host's channel setting is held to the channels dsh update takes: on any
+// other, even one whose feed serves a release properly signed for it, both
+// checks send nothing and name the channel, so no notice offers a command the
+// CLI refuses.
+func TestAnUnsupportedChannelSendsNothing(t *testing.T) {
+	r := mountHost(t, rigSpec{cfg: update.Config{Check: true, Channel: "beta"}, enabled: true,
+		host: update.Host{Running: "1.0.0", Executable: func() (string, error) { return "", context.Canceled }}})
+	expectWait(t, r.clk, r.c, update.StartDelay)
+	auto := r.c.Status()
+	now, err := r.c.Check(context.Background())
+	wantReason(t, err, update.ReasonNoSource)
+	for _, s := range []update.Status{auto, now} {
+		if s.Result != update.ResultNone || s.Notice() || !strings.Contains(s.Detail, `"beta" is not one of stable, nightly`) {
+			t.Fatalf("status = %+v, want no source, no notice and the channel named", s)
+		}
+	}
+	if got := r.feed.Requests(); len(got) != 0 {
+		t.Fatalf("requests = %q, want none", got)
 	}
 }
 

@@ -32,7 +32,8 @@ type Config struct {
 	// Check turns the automatic schedule on; off (the default) makes no
 	// request unless the person asks with "check now".
 	Check bool `json:"check"`
-	// Channel is the feed's channel directory; empty is DefaultChannel.
+	// Channel is the feed's channel directory, one of Channels; empty is
+	// DefaultChannel. A check on any other makes no request.
 	Channel string `json:"channel,omitempty"`
 }
 
@@ -102,6 +103,9 @@ func NewComponent(host func() Host) *cordis.Component {
 		if err != nil {
 			return err
 		}
+		if err := CheckChannel(cfg.Channel); err != nil {
+			ctx.Logger().Warnf("update.check: %v", err)
+		}
 		h := host()
 		if h.Running == "" {
 			h.Running = running(ctx)
@@ -158,24 +162,17 @@ func openBaseline(exe func() (string, error)) (*Image, error) {
 	return img, nil
 }
 
-// watchImage looks at the program file every ImagePoll: a cheap stat, and
-// the digest only when the stat moved. Once the file differs from the image
-// recorded at start it notifies the Checker's readers and stops; the change is
-// sticky until a restart. The first stat is compared with that image's own, so
-// a swap made before this goroutine ran is seen at the first look.
+// watchImage looks at the program file every ImagePoll. Once it differs from
+// the image recorded at start, a swap made before this goroutine ran included,
+// it notifies the Checker's readers and stops; the change is sticky until a
+// restart.
 func watchImage(ctx context.Context, clk Clock, c *Checker) {
-	last := c.Image.info
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-clk.After(ImagePoll):
 		}
-		now, err := os.Stat(c.Image.Path())
-		if err == nil && last != nil && os.SameFile(last, now) && now.Size() == last.Size() && now.ModTime().Equal(last.ModTime()) {
-			continue
-		}
-		last = now
 		if c.Image.Changed() {
 			c.Notify()
 			return
@@ -200,12 +197,15 @@ func sender(gate *sharing.Gate) sharing.Status {
 // manual check ("check now") is an explicit request, run whatever the
 // off-switch says (DH-ADR-27, DH-T-WEBAPP-15), under a permit for the
 // configured endpoint's origin alone; with no endpoint there is no source.
-// Without a trust root nothing is dialled. The permit and client end with the
-// check.
+// Without a trust root, or for a channel that is not one of Channels, nothing is
+// dialled. The permit and client end with the check.
 func GateDial(gate *sharing.Gate, svc *egress.Service, channel string, root TrustRoot) Dial {
 	return func(ctx context.Context, manual bool) (Source, func(), error) {
 		if root.Empty() {
 			return Source{}, nil, herr.New(ReasonNoSource, "no update source: this build trusts no update key")
+		}
+		if err := CheckChannel(channel); err != nil {
+			return Source{}, nil, err
 		}
 		var (
 			permit  egress.Permit

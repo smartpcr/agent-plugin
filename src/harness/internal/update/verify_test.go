@@ -15,6 +15,13 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 )
 
+// feedKeys are updatefeed's committed signing keys; only test files name them.
+func feedKeys(t testing.TB) updatefeed.Keys {
+	t.Helper()
+	dir := filepath.Join("..", "testkit", "updatefeed", "testdata")
+	return updatefeed.LoadKeys(t, filepath.Join(dir, "test.key"), filepath.Join(dir, "foreign.key"))
+}
+
 // source is f's channel behind an egress client under an update-check permit.
 func source(t *testing.T, f *updatefeed.Feed) update.Source {
 	t.Helper()
@@ -40,14 +47,14 @@ func TestTheSignatureIsCheckedBeforeTheManifestIsParsed(t *testing.T) {
 	garbage := []byte("{not json")
 	_, err := verifier.Manifest(garbage, []byte("bm90IGEgc2lnbmF0dXJl"))
 	wantReason(t, err, update.ReasonSignature)
-	_, err = verifier.Manifest(garbage, updatefeed.Sign(updatefeed.TestPrivate(), garbage))
+	_, err = verifier.Manifest(garbage, updatefeed.Sign(feedKeys(t).Test, garbage))
 	wantReason(t, err, update.ReasonManifest)
-	_, err = verifier.Manifest(garbage, updatefeed.Sign(updatefeed.ForeignPrivate(), garbage))
+	_, err = verifier.Manifest(garbage, updatefeed.Sign(feedKeys(t).Foreign, garbage))
 	wantReason(t, err, update.ReasonSignature)
 }
 
 func TestAnEmptyTrustRootHasNoSourceAndSendsNothing(t *testing.T) {
-	f := updatefeed.New(t, updatefeed.Options{})
+	f := updatefeed.New(t, feedKeys(t), updatefeed.Options{})
 	_, err := source(t, f).Manifest(context.Background(), update.Verifier{})
 	wantReason(t, err, update.ReasonNoSource)
 	if got := f.Requests(); len(got) != 0 {
@@ -117,7 +124,7 @@ func TestArchiveIsCheckedAgainstTheManifestAndTheSignedChecksums(t *testing.T) {
 		{updatefeed.AlteredArchive, update.ReasonDigest},
 	} {
 		t.Run(tc.variant.String(), func(t *testing.T) {
-			f := updatefeed.New(t, updatefeed.Options{Variant: tc.variant, Archives: map[string][]byte{"linux/amd64": archive}})
+			f := updatefeed.New(t, feedKeys(t), updatefeed.Options{Variant: tc.variant, Archives: map[string][]byte{"linux/amd64": archive}})
 			src := source(t, f)
 			m, err := src.Manifest(context.Background(), verifier)
 			if err != nil {
@@ -148,7 +155,7 @@ func TestArchiveIsCheckedAgainstTheManifestAndTheSignedChecksums(t *testing.T) {
 }
 
 func TestAForeignSignedFeedRefusesTheManifestAndTheChecksums(t *testing.T) {
-	f := updatefeed.New(t, updatefeed.Options{Variant: updatefeed.ForeignKey})
+	f := updatefeed.New(t, feedKeys(t), updatefeed.Options{Variant: updatefeed.ForeignKey})
 	src := source(t, f)
 	_, err := src.Manifest(context.Background(), verifier)
 	wantReason(t, err, update.ReasonSignature)

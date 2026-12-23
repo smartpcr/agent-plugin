@@ -28,3 +28,12 @@ func WatchImage(ctx context.Context, clk Clock, c *Checker) { watchImage(ctx, cl
 // OnJoined runs f in a manual caller that joined an automatic check, after
 // that check ended and before the caller writes the status.
 func (c *Checker) OnJoined(f func()) { c.joined = f }
+
+// CountReads makes i take each look for settled, and counts the times it
+// reads the whole file from here on.
+func (i *Image) CountReads() *int {
+	n, read := 0, i.digest
+	i.settle = -time.Hour // whatever step the two clocks differ by
+	i.digest = func(path string) (string, imageStat, error) { n++; return read(path) }
+	return &n
+}

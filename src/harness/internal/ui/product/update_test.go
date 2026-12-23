@@ -49,6 +49,13 @@ func updateChecker(t *testing.T, f *updatefeed.Feed) (*update.Checker, string) {
 	}, exe
 }
 
+// feedKeys are updatefeed's committed signing keys; only test files name them.
+func feedKeys(t testing.TB) updatefeed.Keys {
+	t.Helper()
+	dir := filepath.Join("..", "..", "testkit", "updatefeed", "testdata")
+	return updatefeed.LoadKeys(t, filepath.Join(dir, "test.key"), filepath.Join(dir, "foreign.key"))
+}
+
 func withChecker(c *update.Checker) *product.Service {
 	return product.New(product.Deps{Status: func() product.Status { return product.Status{Release: "1.0.0"} },
 		Update: func() *update.Checker { return c }})
@@ -59,7 +66,7 @@ func withChecker(c *update.Checker) *product.Service {
 // signature only, answers the section, and the verified result becomes a row
 // in #product-status, which an open page redraws without a reload.
 func TestCheckNowShowsTheVerifiedResult(t *testing.T) {
-	f := updatefeed.New(t, updatefeed.Options{Version: "1.2.0"})
+	f := updatefeed.New(t, feedKeys(t), updatefeed.Options{Version: "1.2.0"})
 	c, _ := updateChecker(t, f)
 	s := withChecker(c)
 	srv := serve(t, own, s)
@@ -108,7 +115,7 @@ func TestCheckNowShowsTheVerifiedResult(t *testing.T) {
 func TestCheckNowRefusedIsNoNotice(t *testing.T) {
 	for _, v := range []updatefeed.Variant{updatefeed.Tampered, updatefeed.ForeignKey} {
 		t.Run(v.String(), func(t *testing.T) {
-			c, _ := updateChecker(t, updatefeed.New(t, updatefeed.Options{Version: "1.2.0", Variant: v}))
+			c, _ := updateChecker(t, updatefeed.New(t, feedKeys(t), updatefeed.Options{Version: "1.2.0", Variant: v}))
 			s := withChecker(c)
 			_, b := get(t, serve(t, own, s), own, http.MethodPost, product.UpdateCheckPath, "", url.Values{})
 			if !strings.Contains(b, `data-update-result="failed"`) {
@@ -124,7 +131,7 @@ func TestCheckNowRefusedIsNoNotice(t *testing.T) {
 // The restart-pending row follows the program file being replaced while the
 // host runs, and an unreadable baseline is a row instead of silence.
 func TestRestartPendingAndBaselineRows(t *testing.T) {
-	c, exe := updateChecker(t, updatefeed.New(t, updatefeed.Options{Version: "1.0.0"}))
+	c, exe := updateChecker(t, updatefeed.New(t, feedKeys(t), updatefeed.Options{Version: "1.0.0"}))
 	s := withChecker(c)
 	if h, _ := s.Notice(context.Background(), ui.Req{Lang: "en"}); strings.Contains(h.String(), "data-product-row") {
 		t.Fatalf("rows before any change: %s", h)
@@ -144,7 +151,7 @@ func TestRestartPendingAndBaselineRows(t *testing.T) {
 
 // "check now" is the owner's, and answers 404 without update.check.
 func TestCheckNowIsTheOwnersAndNeedsTheChecker(t *testing.T) {
-	f := updatefeed.New(t, updatefeed.Options{})
+	f := updatefeed.New(t, feedKeys(t), updatefeed.Options{})
 	c, _ := updateChecker(t, f)
 	if code, _ := get(t, serve(t, guest, withChecker(c)), guest, http.MethodPost, product.UpdateCheckPath, "", url.Values{}); code != http.StatusForbidden {
 		t.Errorf("guest check now = %d, want 403", code)
@@ -162,7 +169,7 @@ func TestCheckNowIsTheOwnersAndNeedsTheChecker(t *testing.T) {
 // The section a check-now answers with still says the automatic check is on:
 // the result of a check carries what is read now, not only what was fetched.
 func TestCheckNowKeepsTheAutomaticState(t *testing.T) {
-	c, _ := updateChecker(t, updatefeed.New(t, updatefeed.Options{Version: "1.2.0"}))
+	c, _ := updateChecker(t, updatefeed.New(t, feedKeys(t), updatefeed.Options{Version: "1.2.0"}))
 	c.Automatic = func() bool { return true }
 	_, b := get(t, serve(t, own, withChecker(c)), own, http.MethodPost, product.UpdateCheckPath, "", url.Values{})
 	if !strings.Contains(b, `data-update-auto="on"`) || strings.Contains(b, `data-update-auto="off"`) {
@@ -190,7 +197,7 @@ func TestAnUnsupportedReleaseIsToldAndNotBlocked(t *testing.T) {
 		{name: "at the minimum, automatic outside the rollout", minimum: "1.0.0", rollout: &none, automatic: true, result: "no-offer"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			c, _ := updateChecker(t, updatefeed.New(t, updatefeed.Options{Version: "1.2.0", MinimumVersion: tc.minimum, Rollout: tc.rollout}))
+			c, _ := updateChecker(t, updatefeed.New(t, feedKeys(t), updatefeed.Options{Version: "1.2.0", MinimumVersion: tc.minimum, Rollout: tc.rollout}))
 			s := withChecker(c)
 			if tc.automatic {
 				runScheduledCheck(t, c)
@@ -243,7 +250,7 @@ func TestOnlyAReleaseNoNewerIsTheLatest(t *testing.T) {
 		{"newer, no build for this platform", "1.2.0", "plan9", "no-offer", "No update is offered to this installation now", "目前没有向此安装提供更新"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			c, _ := updateChecker(t, updatefeed.New(t, updatefeed.Options{Version: tc.version}))
+			c, _ := updateChecker(t, updatefeed.New(t, feedKeys(t), updatefeed.Options{Version: tc.version}))
 			c.GOOS, c.GOARCH = tc.goos, "amd64"
 			if _, err := c.Check(t.Context()); err != nil {
 				t.Fatal(err)
@@ -267,7 +274,7 @@ func TestOnlyAReleaseNoNewerIsTheLatest(t *testing.T) {
 func TestNoticesNameTheVerifiedChannelsCommand(t *testing.T) {
 	for _, tc := range []struct{ channel, command string }{{"stable", "dsh update"}, {"nightly", "dsh update --channel nightly"}} {
 		t.Run(tc.channel, func(t *testing.T) {
-			f := updatefeed.New(t, updatefeed.Options{Version: "1.2.0", MinimumVersion: "1.1.0", Channel: tc.channel})
+			f := updatefeed.New(t, feedKeys(t), updatefeed.Options{Version: "1.2.0", MinimumVersion: "1.1.0", Channel: tc.channel})
 			c, _ := updateChecker(t, f)
 			dial := c.Dial
 			c.Dial = func(ctx context.Context, manual bool) (update.Source, func(), error) {

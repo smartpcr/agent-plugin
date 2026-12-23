@@ -19,6 +19,13 @@ import (
 // development build, which counts as older than every release.
 const laneNextRelease = "0.50.8"
 
+// feedKeys are updatefeed's committed signing keys; only test files name them.
+func feedKeys(t testing.TB) updatefeed.Keys {
+	t.Helper()
+	dir := filepath.Join("..", "updatefeed", "testdata")
+	return updatefeed.LoadKeys(t, filepath.Join(dir, "test.key"), filepath.Join(dir, "foreign.key"))
+}
+
 // TestLaneUpdateStatusCheckNow is the browser part of M5-TC-12 (tech-spec sec.
 // 2.5, P-47 part 3; DH-D-WEBAPP-10): on a host whose update.check is on, "check
 // now" on the product page shows the notice naming release N+1 and the dsh
@@ -32,7 +39,7 @@ func TestLaneUpdateStatusCheckNow(t *testing.T) {
 	if bin := os.Getenv(LaneBinEnv); bin != "" {
 		t.Fatalf("%s names a release build (%s), which has no update source (D-M5-6): this test needs its own dsh_testupdatekey build", LaneBinEnv, bin)
 	}
-	feed := updatefeed.New(t, updatefeed.Options{Version: laneNextRelease})
+	feed := updatefeed.New(t, feedKeys(t), updatefeed.Options{Version: laneNextRelease})
 	short := shortT{t}
 	layer := filepath.Join(short.TempDir(), "update.yml")
 	// The web profile mounts update.check, off; its source and its permit are the

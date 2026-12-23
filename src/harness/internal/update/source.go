@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -41,6 +42,22 @@ type Source struct {
 
 // DefaultChannel is the channel read when none is named.
 const DefaultChannel = "stable"
+
+// channels are the release channels a dsh build reads (app-cli.md).
+var channels = []string{DefaultChannel, "nightly"}
+
+// Channels lists them, the default first: the choices of dsh update --channel.
+func Channels() []string { return slices.Clone(channels) }
+
+// CheckChannel refuses a channel that is not one of Channels, so the host's
+// configured channel is held to the list the command's flag has; empty is
+// DefaultChannel.
+func CheckChannel(channel string) error {
+	if channel == "" || slices.Contains(channels, channel) {
+		return nil
+	}
+	return herr.Newf(ReasonNoSource, "no update source: channel %q is not one of %s", channel, strings.Join(channels, ", "))
+}
 
 // ChannelSource is channel's feed under root, the feed's root address: its files
 // are at <root>/<channel>/. An empty channel is DefaultChannel.

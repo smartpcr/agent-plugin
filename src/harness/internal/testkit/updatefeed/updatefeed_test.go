@@ -16,14 +16,21 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/update"
 )
 
+// feedKeys are updatefeed's committed signing keys; only test files name them.
+func feedKeys(t testing.TB) updatefeed.Keys {
+	t.Helper()
+	dir := "testdata"
+	return updatefeed.LoadKeys(t, filepath.Join(dir, "test.key"), filepath.Join(dir, "foreign.key"))
+}
+
 // The committed key files are pairs, and the public test key is the one the
 // dsh_testupdatekey build compiles in (read as source, so the check runs in an
 // untagged test run too).
 func TestKeyPairsMatchAndTheTaggedBuildTrustsTheTestKey(t *testing.T) {
-	if !bytes.Equal(updatefeed.TestPrivate().Public().(ed25519.PublicKey), updatefeed.TestPublic()) {
+	if !bytes.Equal(feedKeys(t).Test.Public().(ed25519.PublicKey), updatefeed.TestPublic()) {
 		t.Fatal("testdata/test.key and test.pub are not a pair")
 	}
-	if !bytes.Equal(updatefeed.ForeignPrivate().Public().(ed25519.PublicKey), updatefeed.ForeignPublic()) {
+	if !bytes.Equal(feedKeys(t).Foreign.Public().(ed25519.PublicKey), updatefeed.ForeignPublic()) {
 		t.Fatal("testdata/foreign.key and foreign.pub are not a pair")
 	}
 	if bytes.Equal(updatefeed.TestPublic(), updatefeed.ForeignPublic()) {
@@ -75,7 +82,7 @@ func TestTheTestPairIsThePublishersCopy(t *testing.T) {
 	if err != nil || len(pub) != ed25519.PublicKeySize {
 		t.Fatalf("the publisher's test.pub is not a base64 Ed25519 key: %v", err)
 	}
-	files, err := updatefeed.Build(updatefeed.Options{Channel: "stable", Version: "2.0.0",
+	files, err := updatefeed.Build(feedKeys(t), updatefeed.Options{Channel: "stable", Version: "2.0.0",
 		Archives: map[string][]byte{"linux/amd64": []byte("archive bytes")}})
 	if err != nil {
 		t.Fatal(err)
@@ -98,7 +105,7 @@ func TestVariantsVerifyOnlyWhenValid(t *testing.T) {
 		{updatefeed.AlteredArchive, true, true},
 	} {
 		t.Run(tc.variant.String(), func(t *testing.T) {
-			files, err := updatefeed.Build(updatefeed.Options{Channel: "stable", Version: "2.0.0", Variant: tc.variant,
+			files, err := updatefeed.Build(feedKeys(t), updatefeed.Options{Channel: "stable", Version: "2.0.0", Variant: tc.variant,
 				Archives: map[string][]byte{"linux/amd64": []byte("archive bytes")}})
 			if err != nil {
 				t.Fatal(err)
@@ -123,7 +130,7 @@ func TestVariantsVerifyOnlyWhenValid(t *testing.T) {
 }
 
 func TestFeedServesItsFilesAndRecordsRequests(t *testing.T) {
-	f := updatefeed.New(t, updatefeed.Options{})
+	f := updatefeed.New(t, feedKeys(t), updatefeed.Options{})
 	for _, name := range []string{update.ManifestFile, update.ManifestSigFile, "nothing-here"} {
 		resp, err := http.Get(f.URL() + "/" + name)
 		if err != nil {

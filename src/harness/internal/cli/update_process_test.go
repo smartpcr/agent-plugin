@@ -139,6 +139,13 @@ func procCopy(t *testing.T, src string) string {
 	return exe
 }
 
+// feedKeys are updatefeed's committed signing keys; only test files name them.
+func feedKeys(t testing.TB) updatefeed.Keys {
+	t.Helper()
+	dir := filepath.Join("..", "testkit", "updatefeed", "testdata")
+	return updatefeed.LoadKeys(t, filepath.Join(dir, "test.key"), filepath.Join(dir, "foreign.key"))
+}
+
 // procFeed serves release next, whose archive holds the program at bin.
 func procFeed(t *testing.T, v updatefeed.Variant, next, bin string) *updatefeed.Feed {
 	t.Helper()
@@ -150,7 +157,7 @@ func procFeed(t *testing.T, v updatefeed.Variant, next, bin string) *updatefeed.
 	if err != nil {
 		t.Fatal(err)
 	}
-	return updatefeed.New(t, updatefeed.Options{Version: next, Variant: v,
+	return updatefeed.New(t, feedKeys(t), updatefeed.Options{Version: next, Variant: v,
 		Archives: map[string][]byte{runtime.GOOS + "/" + runtime.GOARCH: archive}})
 }
 

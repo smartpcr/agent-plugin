@@ -71,7 +71,7 @@ func newTree() *tree {
 					"terminal unless --yes. A build without an update key has no update source.",
 				Options: []cmdline.Option{
 					{Name: "check", Kind: cmdline.Bool, Help: "Only report whether a newer release exists"},
-					{Name: "channel", Kind: cmdline.Choice, Choices: updateChannels, Default: update.DefaultChannel,
+					{Name: "channel", Kind: cmdline.Choice, Choices: update.Channels(), Default: update.DefaultChannel,
 						Help: "Release channel to read; changing it never installs an older release"},
 					{Name: "yes", Kind: cmdline.Bool, Help: "Replace the program without asking"},
 					jsonOption(),

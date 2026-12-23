@@ -1,7 +1,6 @@
 // Package updatefeed is a loopback update feed for tests (architecture.md
 // C241): it serves update.json, SHA256SUMS, their .sig files and release
-// archives, signed at test time with the Ed25519 test key pair committed under
-// testdata, and the variants a verifier must refuse: a tampered manifest, a
+// archives, signed at test time with the Ed25519 keys its caller loads, and the variants a verifier must refuse: a tampered manifest, a
 // feed signed with a foreign key, and an archive that is not the one the
 // signed files name. It records every request so a test can assert that a
 // check fetched only the manifest and its signature.
@@ -22,6 +21,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"runtime"
 	"slices"
 	"strings"
@@ -32,8 +32,38 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/update"
 )
 
-//go:embed testdata/*.key testdata/*.pub
-var keys embed.FS
+// Only the public halves are embedded: the private ones are read by test files
+// (LoadKeys), so no source outside a test holds or names them.
+//
+//go:embed testdata/*.pub
+var publicKeys embed.FS
+
+// Keys are the private halves a feed signs with: Test is the key every
+// dsh_testupdatekey build trusts, Foreign one that no build does.
+type Keys struct{ Test, Foreign ed25519.PrivateKey }
+
+// LoadKeys reads the base64 seed files at test and foreign, which the calling
+// test file names, and requires them to be the pairs of TestPublic and
+// ForeignPublic.
+func LoadKeys(t testing.TB, test, foreign string) Keys {
+	t.Helper()
+	load := func(path string, public ed25519.PublicKey) ed25519.PrivateKey {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("updatefeed: %v", err)
+		}
+		seed, err := decodeKey(raw)
+		if err != nil {
+			t.Fatalf("updatefeed: %s: %v", path, err)
+		}
+		key := ed25519.NewKeyFromSeed(seed)
+		if !public.Equal(key.Public()) {
+			t.Fatalf("updatefeed: %s is not the private half of the committed public key", path)
+		}
+		return key
+	}
+	return Keys{Test: load(test, TestPublic()), Foreign: load(foreign, ForeignPublic())}
+}
 
 // Variant chooses what the feed serves.
 type Variant int
@@ -81,8 +111,8 @@ type Feed struct {
 	reqs []string
 }
 
-// New starts a feed for o; it stops when t ends.
-func New(t testing.TB, o Options) *Feed {
+// New starts a feed for o signed with keys; it stops when t ends.
+func New(t testing.TB, keys Keys, o Options) *Feed {
 	t.Helper()
 	if o.Channel == "" {
 		o.Channel = "stable"
@@ -93,7 +123,7 @@ func New(t testing.TB, o Options) *Feed {
 	if o.Archives == nil {
 		o.Archives = map[string][]byte{runtime.GOOS + "/" + runtime.GOARCH: []byte("dsh updatefeed placeholder archive\n")}
 	}
-	files, err := Build(o)
+	files, err := Build(keys, o)
 	if err != nil {
 		t.Fatalf("updatefeed: %v", err)
 	}
@@ -103,8 +133,16 @@ func New(t testing.TB, o Options) *Feed {
 	return f
 }
 
-// Build signs and returns the feed's files by name, without serving them.
-func Build(o Options) (map[string][]byte, error) {
+// Build signs the feed's files with keys and returns them by name, without
+// serving them.
+func Build(keys Keys, o Options) (map[string][]byte, error) {
+	signer := keys.Test
+	if o.Variant == ForeignKey {
+		signer = keys.Foreign
+	}
+	if len(signer) != ed25519.PrivateKeySize {
+		return nil, fmt.Errorf("the %s feed has no signing key: load it with LoadKeys", o.Variant)
+	}
 	named := o.ManifestChannel
 	if named == "" {
 		named = o.Channel
@@ -134,10 +172,6 @@ func Build(o Options) (map[string][]byte, error) {
 	manifest, err := json.MarshalIndent(m, "", "  ")
 	if err != nil {
 		return nil, err
-	}
-	signer := TestPrivate()
-	if o.Variant == ForeignKey {
-		signer = ForeignPrivate()
 	}
 	files[update.ManifestFile] = manifest
 	files[update.ManifestSigFile] = Sign(signer, manifest)
@@ -204,19 +238,11 @@ func Sign(key ed25519.PrivateKey, data []byte) []byte {
 	return []byte(base64.StdEncoding.EncodeToString(ed25519.Sign(key, data)) + "\n")
 }
 
-// TestPrivate is the test key every dsh_testupdatekey build trusts.
-func TestPrivate() ed25519.PrivateKey { return ed25519.NewKeyFromSeed(readKey("testdata/test.key")) }
+// TestPublic is Keys.Test's public half.
+func TestPublic() ed25519.PublicKey { return readPublic("testdata/test.pub") }
 
-// TestPublic is TestPrivate's public half.
-func TestPublic() ed25519.PublicKey { return ed25519.PublicKey(readKey("testdata/test.pub")) }
-
-// ForeignPrivate is a key no build trusts.
-func ForeignPrivate() ed25519.PrivateKey {
-	return ed25519.NewKeyFromSeed(readKey("testdata/foreign.key"))
-}
-
-// ForeignPublic is ForeignPrivate's public half.
-func ForeignPublic() ed25519.PublicKey { return ed25519.PublicKey(readKey("testdata/foreign.pub")) }
+// ForeignPublic is Keys.Foreign's public half.
+func ForeignPublic() ed25519.PublicKey { return readPublic("testdata/foreign.pub") }
 
 // TrustRoot trusts the test key, as a dsh_testupdatekey build does.
 func TrustRoot() update.TrustRoot {
@@ -262,19 +288,27 @@ func Archive(goos string, bin []byte) ([]byte, error) {
 	return buf.Bytes(), err
 }
 
-// readKey decodes one base64 key file of testdata: a 32-byte seed or public key.
-func readKey(name string) []byte {
-	raw, err := keys.ReadFile(name)
+// readPublic decodes one embedded public key.
+func readPublic(name string) ed25519.PublicKey {
+	raw, err := publicKeys.ReadFile(name)
 	if err != nil {
 		panic(err)
 	}
-	b, err := base64.StdEncoding.DecodeString(strings.TrimSpace(string(raw)))
+	b, err := decodeKey(raw)
 	if err != nil {
 		panic(fmt.Sprintf("updatefeed: %s: %v", name, err))
 	}
-	return b
+	return ed25519.PublicKey(b)
 }
 
+// decodeKey decodes a base64 key file: a 32-byte seed or public key.
+func decodeKey(raw []byte) ([]byte, error) {
+	b, err := base64.StdEncoding.DecodeString(strings.TrimSpace(string(raw)))
+	if err == nil && len(b) != ed25519.SeedSize {
+		err = fmt.Errorf("%d bytes, want %d", len(b), ed25519.SeedSize)
+	}
+	return b, err
+}
 func bumped(v string) string {
 	i := strings.LastIndexByte(v, '.')
 	var n int

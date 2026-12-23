@@ -32,7 +32,7 @@ func checker(t *testing.T, f *updatefeed.Feed) *update.Checker {
 // DH-T-ELECTRONUPDATER-2: a check requests the manifest and its signature and
 // nothing else.
 func TestACheckFetchesOnlyTheManifestAndItsSignature(t *testing.T) {
-	f := updatefeed.New(t, updatefeed.Options{Version: "1.2.0"})
+	f := updatefeed.New(t, feedKeys(t), updatefeed.Options{Version: "1.2.0"})
 	c := checker(t, f)
 	if got := c.Status(); got.Result != update.ResultNone || got.Notice() {
 		t.Fatalf("before a check: %+v", got)
@@ -52,7 +52,7 @@ func TestACheckFetchesOnlyTheManifestAndItsSignature(t *testing.T) {
 func TestATamperedOrForeignManifestIsRefusedWithoutANotice(t *testing.T) {
 	for _, v := range []updatefeed.Variant{updatefeed.Tampered, updatefeed.ForeignKey} {
 		t.Run(v.String(), func(t *testing.T) {
-			s, err := checker(t, updatefeed.New(t, updatefeed.Options{Variant: v})).Check(context.Background())
+			s, err := checker(t, updatefeed.New(t, feedKeys(t), updatefeed.Options{Variant: v})).Check(context.Background())
 			wantReason(t, err, update.ReasonSignature)
 			if s.Result != update.ResultRefused || s.Notice() || s.Available != "" || s.Reason != string(update.ReasonSignature) {
 				t.Fatalf("status = %+v", s)
@@ -62,18 +62,18 @@ func TestATamperedOrForeignManifestIsRefusedWithoutANotice(t *testing.T) {
 }
 
 func TestNothingNewerOrNoArchiveForThisPlatformIsCurrent(t *testing.T) {
-	c := checker(t, updatefeed.New(t, updatefeed.Options{Version: "1.0.0"}))
+	c := checker(t, updatefeed.New(t, feedKeys(t), updatefeed.Options{Version: "1.0.0"}))
 	if s, err := c.Check(context.Background()); err != nil || s.Result != update.ResultCurrent || s.Notice() {
 		t.Fatalf("same version: %+v, %v", s, err)
 	}
-	c = checker(t, updatefeed.New(t, updatefeed.Options{Version: "2.0.0", Archives: map[string][]byte{"plan9/386": []byte("x")}}))
+	c = checker(t, updatefeed.New(t, feedKeys(t), updatefeed.Options{Version: "2.0.0", Archives: map[string][]byte{"plan9/386": []byte("x")}}))
 	if s, err := c.Check(context.Background()); err != nil || s.Result != update.ResultCurrent || s.Reason != string(update.ReasonNoPlatform) {
 		t.Fatalf("no platform: %+v, %v", s, err)
 	}
 }
 
 func TestMinimumVersionMarksAnUnsupportedInstall(t *testing.T) {
-	c := checker(t, updatefeed.New(t, updatefeed.Options{Version: "3.0.0", MinimumVersion: "2.0.0"}))
+	c := checker(t, updatefeed.New(t, feedKeys(t), updatefeed.Options{Version: "3.0.0", MinimumVersion: "2.0.0"}))
 	if s, _ := c.Check(context.Background()); !s.Required || s.Result != update.ResultAvailable {
 		t.Fatalf("status = %+v", s)
 	}
@@ -102,7 +102,7 @@ func (m *memFeed) RoundTrip(req *http.Request) (*http.Response, error) {
 // A manual check joins the check in flight rather than starting a second one.
 func TestAManualCheckJoinsTheCheckInFlight(t *testing.T) {
 	clock.Run(t, func(t *testing.T) {
-		files, err := updatefeed.Build(updatefeed.Options{Channel: "stable", Version: "2.0.0",
+		files, err := updatefeed.Build(feedKeys(t), updatefeed.Options{Channel: "stable", Version: "2.0.0",
 			Archives: map[string][]byte{runtime.GOOS + "/" + runtime.GOARCH: []byte("x")}})
 		if err != nil {
 			t.Fatal(err)
@@ -162,7 +162,7 @@ func expectWait(t *testing.T, clk *clock.Manual, c *update.Checker, d time.Durat
 func TestTheScheduleBacksOffToItsCapAndHonoursTheRollout(t *testing.T) {
 	update.SetJitter(t, 37*time.Minute)
 	rollout := 10
-	f := updatefeed.New(t, updatefeed.Options{Rollout: &rollout})
+	f := updatefeed.New(t, feedKeys(t), updatefeed.Options{Rollout: &rollout})
 	src := source(t, f)
 	clk := clock.NewManual(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
 	var checks atomic.Int32
@@ -267,6 +267,41 @@ func TestRestartPendingSeesAnEqualSizeReplacementWithItsTimestampKept(t *testing
 	}
 }
 
+// Every page and every stream draw reads the status, so an unmoved program
+// file (over 100 MB in a release) is not read again for it.
+func TestStatusDoesNotReadAnUnmovedProgramFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "dsh")
+	if err := os.WriteFile(path, []byte("program one"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	img, err := update.OpenImage(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reads := img.CountReads()
+	c := &update.Checker{Image: img}
+	for range 5 {
+		if c.Status().RestartPending {
+			t.Fatal("restart pending before any change")
+		}
+	}
+	if *reads != 0 {
+		t.Fatalf("the unmoved program file was read %d times", *reads)
+	}
+	later := time.Now().Add(time.Hour)
+	if err := os.Chtimes(path, later, later); err != nil {
+		t.Fatal(err)
+	}
+	for range 5 {
+		if c.Status().RestartPending {
+			t.Fatal("a touched but identical file is a change")
+		}
+	}
+	if *reads != 1 {
+		t.Fatalf("a touched file was read %d times, want once", *reads)
+	}
+}
+
 // stallFeed serves files from memory, or, while stalled, holds each request
 // until its context ends and then reports the release.
 type stallFeed struct {
@@ -286,7 +321,7 @@ func (s *stallFeed) RoundTrip(req *http.Request) (*http.Response, error) {
 
 func stallChecker(t *testing.T) (*update.Checker, *stallFeed) {
 	t.Helper()
-	files, err := updatefeed.Build(updatefeed.Options{Channel: "stable", Version: "2.0.0",
+	files, err := updatefeed.Build(feedKeys(t), updatefeed.Options{Channel: "stable", Version: "2.0.0",
 		Archives: map[string][]byte{runtime.GOOS + "/" + runtime.GOARCH: []byte("x")}})
 	if err != nil {
 		t.Fatal(err)
@@ -341,8 +376,8 @@ func TestAStalledCheckEndsAtItsTimeout(t *testing.T) {
 // Item 9: every caller gets the status and error of the same check, even when
 // checks follow each other closely and alternate between refused and available.
 func TestEachCallerGetsTheStatusOfItsOwnCheck(t *testing.T) {
-	good := source(t, updatefeed.New(t, updatefeed.Options{Version: "2.0.0"}))
-	bad := source(t, updatefeed.New(t, updatefeed.Options{Variant: updatefeed.Tampered}))
+	good := source(t, updatefeed.New(t, feedKeys(t), updatefeed.Options{Version: "2.0.0"}))
+	bad := source(t, updatefeed.New(t, feedKeys(t), updatefeed.Options{Variant: updatefeed.Tampered}))
 	var n atomic.Int32
 	c := &update.Checker{Verifier: verifier, Running: "1.0.0",
 		Dial: func(context.Context, bool) (update.Source, func(), error) {
@@ -376,7 +411,7 @@ func TestEachCallerGetsTheStatusOfItsOwnCheck(t *testing.T) {
 func TestAManualCallerJoiningAnAutomaticCheckIgnoresTheRollout(t *testing.T) {
 	clock.Run(t, func(t *testing.T) {
 		rollout := 10
-		files, err := updatefeed.Build(updatefeed.Options{Channel: "stable", Version: "2.0.0", Rollout: &rollout,
+		files, err := updatefeed.Build(feedKeys(t), updatefeed.Options{Channel: "stable", Version: "2.0.0", Rollout: &rollout,
 			Archives: map[string][]byte{runtime.GOOS + "/" + runtime.GOARCH: []byte("x")}})
 		if err != nil {
 			t.Fatal(err)
@@ -420,7 +455,7 @@ func TestALaterRefusalOutlivesAnOlderManualJoiner(t *testing.T) {
 	clock.Run(t, func(t *testing.T) {
 		rollout := 10
 		build := func(v updatefeed.Variant) map[string][]byte {
-			files, err := updatefeed.Build(updatefeed.Options{Channel: "stable", Version: "2.0.0", Rollout: &rollout, Variant: v,
+			files, err := updatefeed.Build(feedKeys(t), updatefeed.Options{Channel: "stable", Version: "2.0.0", Rollout: &rollout, Variant: v,
 				Archives: map[string][]byte{runtime.GOOS + "/" + runtime.GOARCH: []byte("x")}})
 			if err != nil {
 				t.Fatal(err)

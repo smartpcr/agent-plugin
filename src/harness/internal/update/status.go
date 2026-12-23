@@ -76,18 +76,40 @@ type Image struct {
 	path string
 	info os.FileInfo
 	sum  string
+	// digest is fileDigest, and settle imageSettle, outside tests.
+	digest func(string) (string, imageStat, error)
+	settle time.Duration
 
 	mu      sync.Mutex
+	seen    imageStat // the file when it last had sum
 	changed bool
+}
+
+// imageStat is what the file system says of the program file, and when it was
+// asked. Any write moves ctime, which no caller can put back; it is zero where
+// the file system keeps none.
+type imageStat struct {
+	info      os.FileInfo
+	ctime, at time.Time
+}
+
+// imageSettle is how much older than its reading a file's ctime must be to be
+// relied on: a write within the file system's clock step leaves it unmoved.
+const imageSettle = 2 * time.Second
+
+// same reports whether now is certainly the file s describes, unwritten since.
+func (s imageStat) same(now imageStat, settle time.Duration) bool {
+	return !s.ctime.IsZero() && s.at.Sub(s.ctime) >= settle && now.ctime.Equal(s.ctime) && os.SameFile(now.info, s.info) &&
+		now.info.Size() == s.info.Size() && now.info.ModTime().Equal(s.info.ModTime())
 }
 
 // OpenImage records path's file identity and SHA-256.
 func OpenImage(path string) (*Image, error) {
-	sum, info, err := fileDigest(path)
+	sum, seen, err := fileDigest(path)
 	if err != nil {
 		return nil, err
 	}
-	return &Image{path: path, info: info, sum: sum}, nil
+	return &Image{path: path, info: seen.info, sum: sum, digest: fileDigest, settle: imageSettle, seen: seen}, nil
 }
 
 // Path is the program file.
@@ -100,7 +122,8 @@ func (i *Image) Digest() string { return i.sum }
 // start: another file (a swap renames a new one into place) or other bytes in
 // the same file, whatever its size and modification time say. Once changed it
 // stays changed: a later swap back still needs a restart to be known. A file
-// that is gone or unreadable counts as changed.
+// that is gone or unreadable counts as changed. Every page and stream draw asks,
+// so the file is read again only when its imageStat moved or is too fresh.
 func (i *Image) Changed() bool {
 	if i == nil {
 		return false
@@ -110,25 +133,50 @@ func (i *Image) Changed() bool {
 	if i.changed {
 		return true
 	}
-	sum, info, err := fileDigest(i.path)
-	if err != nil || !os.SameFile(info, i.info) || sum != i.sum {
+	if now, err := statImage(i.path); err == nil && i.seen.same(now, i.settle) {
+		return false
+	}
+	sum, seen, err := i.digest(i.path)
+	if err != nil || !os.SameFile(seen.info, i.info) || sum != i.sum {
 		i.changed = true
 	}
+	i.seen = seen
 	return i.changed
 }
-func fileDigest(path string) (string, os.FileInfo, error) {
+
+// statImage reads path's imageStat without reading its bytes.
+func statImage(path string) (imageStat, error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return "", nil, err
+		return imageStat{}, err
 	}
 	defer f.Close()
+	return statOpen(f)
+}
+
+func statOpen(f *os.File) (imageStat, error) {
+	at := time.Now()
 	info, err := f.Stat()
 	if err != nil {
-		return "", nil, err
+		return imageStat{}, err
+	}
+	return imageStat{info: info, ctime: changeTime(f), at: at}, nil
+}
+
+// fileDigest is path's SHA-256 and its imageStat from before the read.
+func fileDigest(path string) (string, imageStat, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", imageStat{}, err
+	}
+	defer f.Close()
+	seen, err := statOpen(f)
+	if err != nil {
+		return "", imageStat{}, err
 	}
 	h := sha256.New()
 	if _, err := io.Copy(h, f); err != nil {
-		return "", nil, err
+		return "", imageStat{}, err
 	}
-	return hex.EncodeToString(h.Sum(nil)), info, nil
+	return hex.EncodeToString(h.Sum(nil)), seen, nil
 }

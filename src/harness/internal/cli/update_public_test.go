@@ -13,7 +13,7 @@ import (
 // D-M5-6: a public build trusts no update key, so it has no update source and
 // asks no feed, even one that is configured.
 func TestAPublicBuildHasNoUpdateSource(t *testing.T) {
-	f := updatefeed.New(t, updatefeed.Options{})
+	f := updatefeed.New(t, feedKeys(t), updatefeed.Options{})
 	for _, args := range [][]string{nil, {"--yes"}, {"--check"}} {
 		r := dispatchUpdate(t, f.Origin(), args...)
 		if r.status != output.Unavailable || !strings.Contains(r.stderr, "no update source") {

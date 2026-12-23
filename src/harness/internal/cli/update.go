@@ -22,9 +22,6 @@ import (
 // (D-M5-6): a build without a compiled key has no update source whatever it says.
 const FeedEnv = "DSH_UPDATE_FEED_URL"
 
-// updateChannels are the channels `dsh update --channel` takes (app-cli.md).
-var updateChannels = []string{update.DefaultChannel, "nightly"}
-
 type updateDoc struct {
 	Result    string `json:"result"`
 	Running   string `json:"running"`
