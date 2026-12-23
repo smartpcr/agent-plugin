@@ -38,8 +38,10 @@ github.com/smartpcr/agent-plugin/src/harness/internal/host/conversation	never di
 github.com/smartpcr/agent-plugin/src/harness/internal/host/inspect	never dials: an inbound http.Handler route
 github.com/smartpcr/agent-plugin/src/harness/internal/host/launch	local only: listens on and accepts the host's unix control socket
 github.com/smartpcr/agent-plugin/src/harness/internal/host/listen	never dials: owns the host's inbound listener and its TLS configuration (net.Listen, tls.Config), outbound clients are egress's
+github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/creator	never dials: inbound http.Handler routes
 github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/files	never dials: inbound http.Handler routes
 github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/jobs	never dials: inbound http.Handler routes
+github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/openin	never dials: inbound http.Handler routes
 github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/sessions	never dials: inbound http.Handler routes
 github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/settings	never dials: inbound http.Handler routes
 github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/terminals	never dials: inbound http.Handler routes and their accepted WebSocket
@@ -73,6 +75,7 @@ github.com/smartpcr/agent-plugin/src/harness/internal/ui/keyhelp	never dials: in
 github.com/smartpcr/agent-plugin/src/harness/internal/ui/keys	never dials: inbound http.Handler fragments
 github.com/smartpcr/agent-plugin/src/harness/internal/ui/modelpicker	never dials: inbound http.Handler model.picker fragment
 github.com/smartpcr/agent-plugin/src/harness/internal/ui/nav	never dials: inbound http.Handler nav column fragments and its find and moves routes
+github.com/smartpcr/agent-plugin/src/harness/internal/ui/openin	never dials: inbound http.Handler open-in menu fragment
 github.com/smartpcr/agent-plugin/src/harness/internal/ui/preview	never dials: inbound http.Handler fragments over host.wsfiles and office.service
 github.com/smartpcr/agent-plugin/src/harness/internal/ui/product	never dials: inbound http.Handler about, stop and this-browser routes; its status stream source is served by host/stream; net/http otherwise only parses the notify cookie of an inbound request
 github.com/smartpcr/agent-plugin/src/harness/internal/ui/sessionpanel	never dials: inbound http.Handler fragment and #header contribution
