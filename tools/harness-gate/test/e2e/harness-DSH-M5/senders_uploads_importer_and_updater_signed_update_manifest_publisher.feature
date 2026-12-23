@@ -6,8 +6,8 @@ Feature: Signed update manifest publisher
   runs without it and records "update metadata: none (D-M5-6)"; once invoked it fails
   closed without a key, the test key is refused for a public release, and a harness-gate
   built without dsh_testupdatekey (as release.yml builds it) refuses the test key (P-15).
-  Forge's review crew records its security review of the update-signing files in
-  DH-S-50.md against a commit after which none of those files changed (P-16).
+  DH-S-50.md records the P-16 verdict review of the update-signing files on Stage 3.20's
+  PR, against a commit after which none of those files changed (P-131).
 
   Scenario: Manifest rendered and verifiable
     Given the committed fixed candidate and the committed test key pair
@@ -50,11 +50,18 @@ Feature: Signed update manifest publisher
     Then it exits non-zero naming "publish/test-key-untagged"
     And none of update.json, update.json.sig, SHA256SUMS, SHA256SUMS.sig exists in the release directory
 
-  Scenario: Security review recorded against the merged files (P-16)
-    Given this stage's PR head with "origin/main" fetched and the outcome row in docs/stories/harness-DSH-M5/evidence/DH-S-50.md
-    When the row is read and "git diff --name-only <reviewed commit>..HEAD" runs
-    Then the row names reviewer "Forge review crew" with the review's link or id
-    And the row names a reviewed commit, as a full hash, that is an ancestor of HEAD
-    And the row lists every P-16 file
-    And the row gives verdict "pass" for each of the four P-16 checklist items and overall verdict "approved"
-    And the diff lists none of the P-16 files
+  Scenario: Review-crew outcome recorded against the merged files (P-16)
+    Given this stage's PR head with full history and "origin/main" fetched, and the P-16 row in docs/stories/harness-DSH-M5/evidence/DH-S-50.md
+    And Stage 3.20's PR 818 read through gh with its commits, reviews, review comments and issue comments
+    When the row is read against the PR and git
+    And the P-131 item tests run with go test -json in a worktree of the reviewed commit
+    Then PR 818 is "MERGED" and the row's reviewed commit and squash commit are its headRefOid and mergeCommit
+    And the squash commit is an ancestor of HEAD and holds every item file as the reviewed commit does
+    And the row copies the PR's one verdict review, which counts by P-131 (4) (e) with "pass" for each of the four items
+    And the row names the reviewer as P-131 (4) gives it and quotes who the verdict review says reviewed
+    And the row's lists of issue comments, other reviews and review comments are exactly the PR's, with no open finding
+    And the row records baseline "53ed7849", the P-16 file list and the repair diff as recomputed
+    And the row gives each of the four items state "pass", its review-file evidence as recomputed and its tests' pass events
+    And the row's overall outcome is "approved" and no review has state "CHANGES_REQUESTED"
+    And the commit that adds the row is the branch's first own commit and changes only the evidence file
+    And git diff from the reviewed commit to HEAD lists none of the P-16 files
