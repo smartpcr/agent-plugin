@@ -463,6 +463,30 @@ func TestStaleFormOverABrokenFileIsAConflict(t *testing.T) {
 	}
 }
 
+// While the service shuts down, an apply over files that changed since its preview
+// is the same 409, one over unchanged files is 422, and neither writes.
+func TestStaleApplyDuringShutdownIsAConflict(t *testing.T) {
+	s := newSite(t)
+	form := level(s.cs.Revision(), "debug")
+	code, shown := s.post(t, "/settings/probe/preview", form)
+	if code != http.StatusOK {
+		t.Fatalf("preview: %d %s", code, shown)
+	}
+	s.cs.Close()
+	apply := confirmed(t, form, shown)
+	before := s.read(t)
+	if code, body := s.post(t, "/settings/probe/apply", apply); code != http.StatusUnprocessableEntity || s.read(t) != before {
+		t.Errorf("unchanged files: %d %s, want 422 and nothing written", code, body)
+	}
+	changed := before + "# changed by another writer\n"
+	if err := os.WriteFile(s.file, []byte(changed), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := s.post(t, "/settings/probe/apply", apply); code != http.StatusConflict || !strings.Contains(body, web.CodeSettingsConflict) || s.read(t) != changed {
+		t.Errorf("changed files: %d %s, want 409 %s and nothing written", code, body, web.CodeSettingsConflict)
+	}
+}
+
 // Apply takes only the edit its preview showed: without a preview, or with the
 // signature of one of another value, entry, field set or revision, it is 400 and writes nothing, so no restart happens unannounced.
 func TestApplyRefusesWhatWasNotPreviewed(t *testing.T) {

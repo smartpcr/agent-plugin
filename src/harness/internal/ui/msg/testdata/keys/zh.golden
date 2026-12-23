@@ -1,4 +1,4 @@
-# zh: 40 namespaces, 897 keys
+# zh: 42 namespaces, 908 keys
 
 [attention] 3
 attention.approval
@@ -51,6 +51,10 @@ conversation.preset
 conversation.subagent-session
 conversation.unknown-model
 conversation.writer-held
+
+[creator] 2
+creator.draft
+creator.no-workspace
 
 [dirpick] 13
 dirpick.add
@@ -269,6 +273,17 @@ nav.truncated
 nav.ungrouped
 nav.unpin
 nav.untitled
+
+[openin] 9
+openin.failed
+openin.item
+openin.opened
+openin.owner-local
+openin.path-refused
+openin.plugins
+openin.title
+openin.unknown-app
+openin.unregistered
 
 [preview] 21
 preview.changed

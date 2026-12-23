@@ -213,8 +213,8 @@ func NewService(opts ServiceOptions) (*Service, error) {
 	return s, nil
 }
 
-// Close stops admitting reloads and edits: each is then ReasonStopping. One in
-// flight finishes.
+// Close stops admitting reloads and edits: each is then ReasonStopping (an edit
+// that is stale already is ReasonStale). One in flight finishes.
 func (s *Service) Close() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1085,18 +1085,20 @@ func (s *Service) Apply(ctx context.Context, edit Edit) (string, error) {
 func (s *Service) apply(ctx context.Context, edit Edit) (func() error, string, error) {
 	none := func() error { return nil }
 	if err := s.stopping(); err != nil {
-		return none, "", err
+		return none, "", s.unlessStale(edit, err)
 	}
 	path := s.Current().Writable()
 	if path == "" {
-		return none, "", herr.New(ReasonNotWritable, "no writable layer")
+		return none, "", s.unlessStale(edit, herr.New(ReasonNotWritable, "no writable layer"))
 	}
 	guard := s.opts.Guard
 	if guard == nil {
 		guard = LockGuard(ctx, s.opts.LockTimeout)
 	}
 	var adopted *Snapshot
+	entered := false
 	err := guard(path, func() error {
+		entered = true
 		snap, err := s.read()
 		if err != nil {
 			return s.unparsed(snap, edit, err)
@@ -1114,16 +1116,22 @@ func (s *Service) apply(ctx context.Context, edit Edit) (func() error, string, e
 		adopted, err = s.read()
 		return err
 	})
-	if herr.Has(err, ReasonBusy) {
-		// Trying again helps only an edit that is not stale already.
-		if _, stale := s.Candidate(edit); herr.Has(stale, ReasonStale) {
-			err = stale
-		}
+	if err != nil && !entered {
+		err = s.unlessStale(edit, err)
 	}
 	if err != nil {
 		return none, "", err
 	}
 	return s.adopt(adopted), adopted.Revision, nil
+}
+
+// unlessStale is why edit is refused before the layers are read for it: err, unless
+// they show that edit is stale already, since making it again then does not help.
+func (s *Service) unlessStale(edit Edit, err error) error {
+	if _, stale := s.Candidate(edit); herr.Has(stale, ReasonStale) {
+		return stale
+	}
+	return err
 }
 
 // LockGuard is the default write guard: it takes the operating-system lock on
