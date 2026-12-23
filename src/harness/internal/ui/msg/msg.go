@@ -1014,6 +1014,16 @@ const (
 	SettingsPluginsSourceChanged    Key = "settings.plugins.source-changed"
 	SettingsPluginsExit             Key = "settings.plugins.exit"
 	SettingsPluginsRestarts         Key = "settings.plugins.restarts"
+	SettingsPluginsFeatures         Key = "settings.plugins.features"
+	SettingsPluginsFeaturesHelp     Key = "settings.plugins.features.help"
+	SettingsPluginsFeatureOn        Key = "settings.plugins.features.on"
+	SettingsPluginsFeatureOff       Key = "settings.plugins.features.off"
+	SettingsPluginsFeatureHeld      Key = "settings.plugins.features.held"
+	SettingsPluginsFeatureTurnOn    Key = "settings.plugins.features.turn-on"
+	SettingsPluginsFeatureTurnOff   Key = "settings.plugins.features.turn-off"
+	SettingsPluginsFeatureSwitched  Key = "settings.plugins.features.switched"
+	SettingsPluginsFeatureRefused   Key = "settings.plugins.features.refused"
+	SettingsPluginsFeatureUnknown   Key = "settings.plugins.features.unknown"
 	SettingsFieldSearchProvider     Key = "settings.field.web.service.config.searchProvider"
 	SettingsFieldSearchProviderHelp Key = "settings.field.web.service.config.searchProvider.help"
 	SettingsFieldFetchProvider      Key = "settings.field.web.service.config.fetchProvider"
@@ -1281,6 +1291,8 @@ var keys = []Key{
 	SettingsConnectionsMCPUnlist, SettingsConnectionsWeb, SettingsConnectionsWebOff, SettingsConnectionsWebSearch,
 	SettingsConnectionsWebFetch, SettingsConnectionsWebAuto, SettingsConnectionsWebNone, SettingsConnectionsHeld,
 	SettingsPluginsSourceChanged, SettingsPluginsExit, SettingsPluginsRestarts,
+	SettingsPluginsFeatures, SettingsPluginsFeaturesHelp, SettingsPluginsFeatureOn, SettingsPluginsFeatureOff, SettingsPluginsFeatureHeld,
+	SettingsPluginsFeatureTurnOn, SettingsPluginsFeatureTurnOff, SettingsPluginsFeatureSwitched, SettingsPluginsFeatureRefused, SettingsPluginsFeatureUnknown,
 	SettingsConnectionsWebProv, SettingsConnectionsWebAutoC, SettingsConnectionsWebSave, SettingsConnectionsWebSaved, SettingsConnectionsWebFailed,
 	SettingsFieldSearchProvider, SettingsFieldSearchProviderHelp, SettingsFieldFetchProvider, SettingsFieldFetchProviderHelp,
 	SettingsFieldModelAuthored, SettingsFieldModelAuthoredHelp,

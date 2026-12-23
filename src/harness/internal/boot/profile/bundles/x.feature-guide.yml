@@ -1,6 +1,8 @@
 # x.feature-guide: the optional bundle of the feature guide (X6, DH-D-XMISC-6,
 # C234, x-recommendations-misc.md §6.1), off by default (M5-OPT-1): no shipped
-# profile stacks it. Switched on, it registers the optional-features skill,
+# profile stacks it. The owner switches it on under Optional features on the
+# plugins page, or per profile with `dsh plugin enable --profile web x.feature-guide`
+# or `dsh plugin enable --profile headless x.feature-guide`. Switched on, it registers the optional-features skill,
 # which lists this installation's optional bundles for the model and says where
 # the owner switches one on. It registers no tool: only the owner enables a
 # plugin.

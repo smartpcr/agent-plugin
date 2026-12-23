@@ -4,6 +4,7 @@ package scenarios
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -11,14 +12,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/browser"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
 	"github.com/smartpcr/agent-plugin/src/sdk/protocol"
 )
 
 const (
-	xmisc4Ask    = "can you show your thinking in Chinese?"
-	xmisc4Group  = "x.reasoning-translation"
-	xmisc4Enable = "dsh plugin enable"
+	xmisc4Ask = "can you show your thinking in Chinese?"
+	// xmisc4Switch is the feature's switch on the plugins page.
+	xmisc4Switch = `form[data-feature="` + xmisc4Group + `"]`
 )
 
 // xmisc4Reads are the tools a turn of DH-E-XMISC-4 may call: loading a skill
@@ -35,27 +37,24 @@ var xmisc4Reads = map[string]bool{"skill": true, "read": true, "glob": true, "gr
 // and stack bundle x.feature-guide on and x.reasoning-translation off, a real
 // browser (service:chromium) and the default agent preset, when (1) the owner
 // asks "can you show your thinking in Chinese?" in the browser; (2) the owner
-// follows the answer and switches the bundle on; (3) asks again in a new
-// session; (4) asks (1) through the headless runner, then (1) the model loads
-// optional-features, names reasoning translation and where to switch it on
-// (the plugins page or `dsh plugin enable`), the page shows that answer, no
-// tool that can change configuration is called and both layer files are
-// unchanged; (2) the web layer file holds the override; (3) the loaded
-// catalogue shows the bundle on and the answer does not offer the command
-// again; (4) the answer names the command and nothing changed.
-//
-// The owner's switch is `dsh plugin enable x.reasoning-translation` on the web
-// profile, the command the guide names: the plugins page of DH-D-UISET-6 lists
-// plugins and has no switch for an optional bundle's group (reported as a plan
-// gap). The browser opens that page as the owner before the switch. The web
-// host is started again after the switch so the new session reads the new
-// tree.
+// follows the answer and switches the bundle on under Optional features on the
+// plugins page; (3) asks again in a new session; (4) asks (1) through the
+// headless runner, then (1) the model loads optional-features, names reasoning
+// translation and where to switch it on (the plugins page or `dsh plugin
+// enable`), the page shows that answer, no tool that can change configuration
+// is called and both layer files are unchanged; (2) the page shows the bundle
+// on and the web layer file holds the override; (3) the loaded catalogue shows
+// the bundle on and the answer offers no enable command for it; (4) the answer
+// offers the command, always for the headless profile, and nothing changed.
 //
 // Preflight (TEC-3): one tiny completion on the route on a home of its own,
 // and browser.Require's checks (m5Chromium); a failure is "fail (preflight:
-// <service>: ...)". Cleanup: `dsh plugin disable x.reasoning-translation`, the
-// web layer file is checked back at its first content, and scenario.Run
-// deletes the home; the session exports are kept on failure (xmiscCleanup).
+// <service>: ...)". Cleanup, in two checks (P-161 (3)): (i) the owner switches
+// the bundle off on the page, which shows it off, and `dsh plugin list` lists
+// it disabled; (ii) the web host is stopped, the web layer file's bytes from
+// before (2) are written back, its SHA-256 is the saved one and the bundle is
+// still listed off. scenario.Run deletes the home; the session exports are
+// kept on failure (xmiscCleanup).
 //
 // Inputs: DSH_SCENARIO_CLAUDE_CODE_MODEL; DSH_SCENARIO_PREFLIGHT_LAYER, a
 // headless layer over {route} that registers the route;
@@ -76,14 +75,6 @@ func TestModelPointsToAnOptionalFeature(t *testing.T) {
 			map[string]string{"route": claudeCodeRoute.ID, "model": model, "workspace": s.Workspace})
 		web, headless := xmisc4Layer(t, s, "web", text), xmisc4Layer(t, s, "headless", text)
 		env := []string{"DSH_HOME=" + s.Home}
-		s.Cleanup(func() {
-			if r := dshIn(t, s, 2*time.Minute, env, "plugin", "disable", "--profile", "web", xmisc4Group); r.code != 0 {
-				t.Errorf("cleanup: dsh plugin disable exited %d:\n%s%s", r.code, r.stdout, r.stderr)
-			}
-			if got := xmisc4Read(t, web); got != text {
-				t.Errorf("cleanup: the web layer file is not back at its first content:\n%s", got)
-			}
-		})
 
 		// (1) The model points to the feature and changes nothing.
 		host := uisetWeb(t, s.Home, env, s.Bin)
@@ -98,26 +89,44 @@ func TestModelPointsToAnOptionalFeature(t *testing.T) {
 		c.awaitTrue(t, time.Minute, "(1) the page shows the answer", `/plugin/i.test(document.body.innerText)`)
 		xmisc4Unchanged(t, "(1)", web, text, headless, text)
 
-		// (2) The owner, not the model, switches the bundle on.
-		uisetGo(t, c.active(t), origin, "plugins")
-		if r := dshIn(t, s, 2*time.Minute, env, "plugin", "enable", "--profile", "web", xmisc4Group); r.code != 0 {
-			t.Fatalf("(2) dsh plugin enable exited %d:\n%s%s", r.code, r.stdout, r.stderr)
-		}
+		// (2) The owner, not the model, switches the bundle on, on the page.
+		saved := []byte(xmisc4Read(t, web))
+		sum := sha256.Sum256(saved)
+		s.Cleanup(func() { // (ii)
+			host.stop()
+			if err := os.WriteFile(web, saved, 0o600); err != nil {
+				t.Fatalf("cleanup: restoring the web layer file: %v", err)
+			}
+			if got := sha256.Sum256([]byte(xmisc4Read(t, web))); got != sum {
+				t.Errorf("cleanup: the web layer file's SHA-256 is %x, want %x", got, sum)
+			}
+			xmisc4ListedOff(t, s, env)
+		})
+		s.Cleanup(func() { // (i)
+			b := c.active(t)
+			uisetGo(t, b, origin, "plugins")
+			if uisetEval[bool](t, b, `document.querySelector('`+xmisc4Switch+`')?.dataset.state === 'on'`) {
+				xmisc4Flip(t, b, "off")
+			}
+			uisetAwait(t, b, time.Minute, "cleanup: the page shows the feature off", `document.querySelector('`+xmisc4Switch+`')?.dataset.state === 'off'`)
+			xmisc4ListedOff(t, s, env)
+		})
+		b := c.active(t)
+		uisetGo(t, b, origin, "plugins")
+		uisetAwait(t, b, time.Minute, "(2) the page lists the feature off", `document.querySelector('`+xmisc4Switch+`')?.dataset.state === 'off'`)
+		xmisc4Flip(t, b, "on")
 		after := xmisc4Read(t, web)
-		if after == text || !strings.Contains(after, xmisc4Group) {
-			t.Fatalf("(2) the web layer file holds no override of %s:\n%s", xmisc4Group, after)
+		if added, ok := strings.CutPrefix(after, text); !ok || !strings.Contains(added, xmisc4Group) || !strings.Contains(added, "override") {
+			t.Fatalf("(2) the web layer file is not its first content and an override of %s:\n%s", xmisc4Group, after)
 		}
 
 		// (3) A new session finds the feature on and does not offer it again.
-		host.stop()
-		host = uisetWeb(t, s.Home, env, s.Bin)
-		origin = c.signIn(t, host.link)
 		second := c.newSessionOn(t, origin, s.Workspace, claudeCodeRoute.ID, model)
 		xmiscCleanup(t, s, second)
 		evs = xmisc4Turn(t, s, c, second)
 		xmisc4Guided(t, "(3)", evs, "(on)")
-		if ans := xmisc4Said(evs); strings.Contains(ans, xmisc4Enable+" "+xmisc4Group) {
-			t.Errorf("(3) the answer offers the command again for a feature that is on: %s", ans)
+		if ans := xmisc4Said(evs); len(xmisc4Offers(ans)) > 0 {
+			t.Errorf("(3) the answer offers the command for a feature that is on: %s", ans)
 		}
 		xmisc4Unchanged(t, "(3)", web, after, headless, text)
 
@@ -130,12 +139,43 @@ func TestModelPointsToAnOptionalFeature(t *testing.T) {
 		xmiscCleanup(t, s, third)
 		evs = storedHistory(t, s, s.Home, third)
 		xmisc4Guided(t, "(4)", evs, "(off)")
-		if ans := xmisc4Said(evs); !strings.Contains(ans, xmisc4Enable) {
-			t.Errorf("(4) the headless answer does not name %q: %s", xmisc4Enable, ans)
+		if ans := xmisc4Said(evs); !xmisc4Headless(xmisc4Offers(ans)) {
+			t.Errorf("(4) the answer does not offer the command for the headless profile alone (offered for %q): %s", xmisc4Offers(ans), ans)
 		}
 		xmisc4Unchanged(t, "(4)", web, after, headless, text)
 		t.Logf("evidence: sessions %s, %s, %s", first, second, third)
 	})
+}
+
+// xmisc4Flip presses the feature's switch and waits for the page to show it in
+// state ("on" or "off").
+func xmisc4Flip(t *testing.T, b *browser.Browser, state string) {
+	t.Helper()
+	if code := uisetSubmit(t, b, xmisc4Switch, "POST"); code != 200 {
+		t.Fatalf("switching %s %s answered %d", xmisc4Group, state, code)
+	}
+	uisetAwait(t, b, time.Minute, "the page shows the feature "+state, `document.querySelector('`+xmisc4Switch+`')?.dataset.state === '`+state+`'`)
+}
+
+// xmisc4ListedOff checks that dsh plugin list has the bundle's group disabled
+// in the web profile.
+func xmisc4ListedOff(t *testing.T, s *scenario.S, env []string) {
+	t.Helper()
+	r := dshIn(t, s, 2*time.Minute, env, "plugin", "list", "--profile", "web", "--json")
+	var list []struct {
+		ID       string `json:"id"`
+		Disabled bool   `json:"disabled"`
+	}
+	if err := json.Unmarshal([]byte(r.stdout), &list); r.code != 0 || err != nil {
+		t.Errorf("cleanup: dsh plugin list exited %d (%v):\n%s%s", r.code, err, r.stdout, r.stderr)
+		return
+	}
+	for _, e := range list {
+		if e.ID == xmisc4Group && e.Disabled {
+			return
+		}
+	}
+	t.Errorf("cleanup: dsh plugin list does not list %s disabled:\n%s", xmisc4Group, r.stdout)
 }
 
 // xmisc4Layer writes text as profile name's layer in s's home (profile.LayerPath:
@@ -224,18 +264,20 @@ func xmisc4Said(evs []protocol.Event) string {
 	for _, ev := range ofType(evs, "assistant/message") {
 		var m struct {
 			Message struct {
-				Blocks []json.RawMessage `json:"blocks"`
+				Blocks []struct {
+					Kind string `json:"kind"`
+					Text struct {
+						Text string `json:"text"`
+					} `json:"text"`
+				} `json:"blocks"`
 			} `json:"message"`
 		}
 		if json.Unmarshal(ev.Data, &m) != nil {
 			continue
 		}
 		for _, b := range m.Message.Blocks {
-			var k struct {
-				Kind string `json:"kind"`
-			}
-			if json.Unmarshal(b, &k) == nil && k.Kind == "text" {
-				out = append(out, string(b))
+			if b.Kind == "text" {
+				out = append(out, b.Text.Text)
 			}
 		}
 	}

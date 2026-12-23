@@ -64,7 +64,8 @@ var xmisc3Change = [2]string{
 // Inputs: DSH_SCENARIO_CLAUDE_CODE_MODEL; DSH_SCENARIO_PREFLIGHT_LAYER, a
 // headless layer over {route} that registers the route;
 // DSH_SCENARIO_XMISC3_LAYER, a web layer over {route}, {model} and {workspace}
-// that registers the route and sets session.title's provider to all-prompts.
+// that registers the route, inserts entry title.all-prompts (no shipped profile
+// mounts it) and sets session.title's provider to all-prompts.
 //
 //dsh:scenario DH-E-XMISC-3
 func TestModelKeepsAFittingTitle(t *testing.T) {
@@ -74,7 +75,7 @@ func TestModelKeepsAFittingTitle(t *testing.T) {
 	}, func(s *scenario.S) {
 		model := claudeCodeRoute.model(t)
 		xmiscModelPreflight(t, s.Bin, model)
-		layer := writeLayer(t, layerInput(t, "DSH_SCENARIO_XMISC3_LAYER", "a web layer setting session.title's provider to all-prompts",
+		layer := writeLayer(t, layerInput(t, "DSH_SCENARIO_XMISC3_LAYER", "a web layer mounting title.all-prompts and setting session.title's provider to all-prompts",
 			map[string]string{"route": claudeCodeRoute.ID, "model": model, "workspace": s.Workspace}))
 		e := &extHost{t: t, s: s, layer: layer, route: claudeCodeRoute.ID, model: model}
 		e.start()

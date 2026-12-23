@@ -409,6 +409,14 @@
     The reasoning block's original/translation switch and the per-viewer
     reasoning.view preference; default off, inserted by the optional
     reasoning-translation bundle with translate.service.
+# The all-prompts title provider (X6, DH-D-XMISC-4, C232). M5-TC-44 keeps every
+# shipped composed tree as it was, so base mounts session.title alone.
+- name: title.all-prompts
+  owner: X6
+  reason: >-
+    The title regenerated after each prompt from all prompts; off by default. A
+    layer that selects it inserts this entry and sets session.title's provider
+    to all-prompts.
 # The feature guide (X6, DH-D-XMISC-5, C233) is the optional-features skill;
 # only its own default-off bundle, x.feature-guide.yml, mounts it.
 - name: x.feature-guide

@@ -39,7 +39,24 @@ const helloManifest = `{
   ]
 }`
 
-const pluginLayer = "- insert:\n    - id: keep\n      name: x.probe\n"
+// pluginLayer holds an entry that is no plugin and two optional features, one
+// on with an entry off and one off with its entry's own switch on.
+const pluginLayer = `- insert:
+    - id: keep
+      name: x.probe
+    - id: x.browser
+      group: true
+      children:
+        - id: mcp
+          name: x.probe
+          disabled: true
+    - id: x.reasoning-translation
+      group: true
+      disabled: true
+      children:
+        - id: view
+          name: x.probe
+`
 
 type pluginEnv struct {
 	root, layer, src string

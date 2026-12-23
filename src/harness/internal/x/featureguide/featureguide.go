@@ -5,8 +5,11 @@
 // (plugins.List, the listing plugins.Manager.List answers): one row per
 // optional bundle with its id, title and description in the configured
 // language, and its state. The component registers no tool, so the model can
-// point to a feature and never switch one on: the owner does, on the plugins
-// page or with `dsh plugin enable <group>`.
+// point to a feature and never switch one on: the owner does, under
+// Optional features on the plugins page or with `dsh plugin enable --profile
+// <profile> <id>`, such as
+// `dsh plugin enable --profile web x.reasoning-translation` (the web host) or
+// `dsh plugin enable --profile headless x.reasoning-translation` (headless).
 package featureguide
 
 import (
@@ -49,15 +52,6 @@ var policy string
 // (profile.OptionalPrefix, DH-ADR-BOOT-13).
 const optionalPrefix = "x."
 
-// texts are the catalogue keys of each optional bundle's title and description,
-// by the group id its x.*.yml bundle inserts.
-var texts = map[string][2]msg.Key{
-	"x.reasoning-translation": {msg.FeatureGuideReasoningTranslation, msg.FeatureGuideReasoningTranslationDesc},
-	"x.feature-guide":         {msg.FeatureGuideFeatureGuide, msg.FeatureGuideFeatureGuideDesc},
-	"x.browser":               {msg.FeatureGuideBrowserMCP, msg.FeatureGuideBrowserMCPDesc},
-	"x.computermcp":           {msg.FeatureGuideComputerMCP, msg.FeatureGuideComputerMCPDesc},
-}
-
 // Config is the component's configuration.
 type Config struct {
 	// Language is the language of the catalogue's titles and descriptions,
@@ -91,8 +85,8 @@ func Rows(list []plugins.Info, lang string) []Row {
 			continue
 		}
 		r := Row{ID: g.ID, Title: g.ID, State: StateOff}
-		if k, ok := texts[g.ID]; ok {
-			r.Title, r.Description = text(lang, k[0]), text(lang, k[1])
+		if title, desc, ok := msg.OptionalFeature(g.ID); ok {
+			r.Title, r.Description = text(lang, title), text(lang, desc)
 		}
 		if !g.Disabled {
 			r.State = StateOn

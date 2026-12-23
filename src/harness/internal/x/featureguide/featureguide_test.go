@@ -2,6 +2,8 @@ package featureguide_test
 
 import (
 	"context"
+	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -47,6 +49,27 @@ func tree(t *testing.T) []plugins.Info {
 	}
 	return list
 }
+
+// runnable fails unless every `dsh plugin enable` of text names a shipped
+// profile right after it (the command is refused without one, P-161 (4)) and
+// both examples are there.
+func runnable(t *testing.T, what, text string) {
+	t.Helper()
+	const enable = "dsh plugin enable"
+	for _, after := range strings.Split(text, enable)[1:] {
+		rest, ok := strings.CutPrefix(after, " --profile ")
+		name, _, _ := strings.Cut(rest, " ")
+		if !ok || !slices.Contains(profile.Names(), name) {
+			t.Errorf("%s: %q does not name a profile", what, enable+strings.SplitN(after, "\n", 2)[0])
+		}
+	}
+	for _, name := range []string{profile.Web, profile.Headless} {
+		if want := enable + " --profile " + name + " x.reasoning-translation"; !strings.Contains(text, want) {
+			t.Errorf("%s does not hold %q", what, want)
+		}
+	}
+}
+
 func registry(t *testing.T, p skill.Provider) skill.Registry {
 	t.Helper()
 	c := cordis.New()
@@ -83,6 +106,11 @@ func TestCatalogueAndBody(t *testing.T) {
 			t.Fatal(err)
 		}
 		golden.Assert(t, "skill/optional-features."+lang, d.Body.Text)
+		committed, err := os.ReadFile(golden.Path("skill/optional-features." + lang))
+		if err != nil {
+			t.Fatal(err)
+		}
+		runnable(t, "the committed "+lang+" snapshot", string(committed))
 		for _, want := range []string{"plugins page", "dsh plugin enable", "x.reasoning-translation (off)", "x.feature-guide (on)", "x.browser (partly)", "x.computermcp (off)"} {
 			if !strings.Contains(d.Body.Text, want) {
 				t.Errorf("%s: the body does not hold %q", lang, want)

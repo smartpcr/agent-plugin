@@ -1,0 +1,17 @@
+package msg
+
+// optional are the title and description of each optional bundle, by the id of
+// the group its x.*.yml inserts.
+var optional = map[string][2]Key{
+	"x.reasoning-translation": {FeatureGuideReasoningTranslation, FeatureGuideReasoningTranslationDesc},
+	"x.feature-guide":         {FeatureGuideFeatureGuide, FeatureGuideFeatureGuideDesc},
+	"x.browser":               {FeatureGuideBrowserMCP, FeatureGuideBrowserMCPDesc},
+	"x.computermcp":           {FeatureGuideComputerMCP, FeatureGuideComputerMCPDesc},
+}
+
+// OptionalFeature is the title and description of the optional bundle whose
+// group is id; ok is false for a group the catalogue does not describe.
+func OptionalFeature(id string) (title, description Key, ok bool) {
+	k, ok := optional[id]
+	return k[0], k[1], ok
+}

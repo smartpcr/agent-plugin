@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"slices"
-	"strings"
 
 	"github.com/smartpcr/agent-plugin/src/go/loader"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/agentpreset"
@@ -21,7 +20,7 @@ import (
 // static check over its composed tree, the labels of the layers it composed, in
 // order, the launch environment it was read under, and the layer issues a valid
 // configuration carries (a built-in bundle's operation that matches no entry,
-// see Tolerated), which the report's issues leave out. Every other layer issue is
+// see config.Tolerated), which the report's issues leave out. Every other layer issue is
 // in the report.
 type Preview struct {
 	Report *config.Report
@@ -99,7 +98,7 @@ func PreviewLaunch(ctx context.Context, o Options, defaults bool) (*Preview, err
 		issues := append(slices.Clone(s.Issues), r.Issues[:n]...)
 		var faults []loader.Issue
 		for _, i := range issues {
-			if Tolerated(i) {
+			if config.Tolerated(i) {
 				p.Notes = append(p.Notes, i)
 			} else {
 				faults = append(faults, i)
@@ -137,11 +136,4 @@ func dedupe(issues []loader.Issue, tree map[loader.Issue]bool) []loader.Issue {
 		seen[i] = true
 		return dup
 	})
-}
-
-// Tolerated reports whether a layer issue is one a valid configuration carries: a
-// built-in bundle's operation on an entry the profile leaves out, which matches no
-// entry (headless drops human.secrets). Any other layer issue is a fault.
-func Tolerated(i loader.Issue) bool {
-	return strings.HasPrefix(i.Path, "layer bundle:") && strings.HasSuffix(i.Message, "matches no entry")
 }

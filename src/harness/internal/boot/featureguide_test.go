@@ -184,5 +184,25 @@ func TestFeatureGuideCannotEnable(t *testing.T) {
 			t.Errorf("the body does not hold %q:\n%s", want, d.Body.Text)
 		}
 	}
+	// The text in each language, rendered in memory: every enable command names
+	// a shipped profile right after `enable`.
+	for _, lang := range []string{"en", "zh"} {
+		text := featureguide.Body(featureguide.Rows(featureguide.Tree(tree), lang))
+		commands := strings.Split(text, "dsh plugin enable")[1:]
+		if len(commands) == 0 {
+			t.Errorf("%s: the text names no enable command", lang)
+		}
+		for _, after := range commands {
+			rest, ok := strings.CutPrefix(after, " --profile ")
+			if name, _, _ := strings.Cut(rest, " "); !ok || !slices.Contains(profile.Names(), name) {
+				t.Errorf("%s: `dsh plugin enable%.40s` names no profile", lang, after)
+			}
+		}
+		for _, name := range []string{profile.Web, profile.Headless} {
+			if want := "dsh plugin enable --profile " + name + " x.reasoning-translation"; !strings.Contains(text, want) {
+				t.Errorf("%s: the text does not hold %q", lang, want)
+			}
+		}
+	}
 	t.Logf("the default agent's tools: %v", names)
 }

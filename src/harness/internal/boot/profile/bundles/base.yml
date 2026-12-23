@@ -12,8 +12,8 @@
 # web.service and web.fetch.http, office.service and
 # office.libreoffice, terminal.service and both shells, shellexec.env,
 # tools.endpoint, tools.repeat-guard, compact.imageoffload, boot.plugins and its
-# plugins group, plugin.host, host.inspect, host.otlplog, host.report,
-# host.inventory and title.all-prompts; and, as disabled: true entries,
+# plugins group, plugin.host, host.inspect, host.otlplog, host.report
+# and host.inventory; and, as disabled: true entries,
 # session.logupload and session.upload. There is no vendor-account entry: DH-ADR-41
 # withdrew vendor sign-in, and model routes use API keys only. Each experimental
 # feature is an optional bundle (DH-D-BUNDLE-6), not an entry here.
@@ -22,11 +22,6 @@
     # title-boot-wiring; the title model, session.title.llm, stays optional.
     - id: session.title
       name: session.title
-    # The all-prompts title provider (X6, DH-D-XMISC-4, C232): it registers
-    # all-prompts with session.title's provider registry and costs nothing until
-    # session.title's provider is set to all-prompts (x-recommendations-misc.md §6.2).
-    - id: title.all-prompts
-      name: title.all-prompts
     # The local sandbox seam (C37) over this platform's chain, by operator decision
     # mcp-sandbox-seam-in-base: a configured MCP server starts confined through it
     # (DH-ADR-CONNECT-2), and on a platform with no passing backend it is refused.
