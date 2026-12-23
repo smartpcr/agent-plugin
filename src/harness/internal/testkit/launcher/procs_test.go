@@ -41,6 +41,11 @@ func TestTree(t *testing.T) {
 	if got := Tree(ps, 1); !slices.Equal(got, []int{1, 2, 3}) {
 		t.Errorf("tree %v, want [1 2 3]", got)
 	}
+	// 5 was started by an earlier process 2.
+	ps = []Proc{{PID: 2, Parent: 1, Started: 20}, {PID: 5, Parent: 2, Started: 10}, {PID: 6, Parent: 5, Started: 11}, {PID: 7, Parent: 2, Started: 20}}
+	if got := Tree(ps, 2); !slices.Equal(got, []int{2, 7}) {
+		t.Errorf("tree %v, want [2 7]: a process older than its parent's pid is another's child", got)
+	}
 }
 
 // An error of one object ends a PowerShell query with a failure, not with a list
@@ -75,6 +80,12 @@ func TestListsThatCannotBeReadAreErrors(t *testing.T) {
 	}
 	if got, err := parseProcesses("1 0 a\nb c\n2 1 d\n"); err != nil || !slices.Equal(got, []Proc{{PID: 1, Args: "a b c"}, {PID: 2, Parent: 1, Args: "d"}}) {
 		t.Errorf("processes %+v, %v", got, err)
+	}
+	if got, err := parseProcesses("1 0@5 a\n2 1@7\n"); err != nil || !slices.Equal(got, []Proc{{PID: 1, Started: 5, Args: "a"}, {PID: 2, Parent: 1, Started: 7}}) {
+		t.Errorf("dated processes %+v, %v", got, err)
+	}
+	if got, err := parseProcesses("1 0@x a\n"); err == nil {
+		t.Errorf("an unreadable start names %+v and no error", got)
 	}
 	if got, err := parseProcesses("Access is denied.\n"); err == nil {
 		t.Errorf("an unreadable list names %+v and no error", got)

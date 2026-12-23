@@ -23,6 +23,9 @@ const queryWithin = time.Minute
 // Proc is one process of the machine.
 type Proc struct {
 	PID, Parent int
+	// Started orders processes by their start. It is set only on Windows, where a
+	// process keeps its parent's pid after the parent ended and another took it.
+	Started int64
 	// Args is the command line.
 	Args string
 }
@@ -32,7 +35,7 @@ func Processes(t testing.TB) []Proc {
 	t.Helper()
 	argv := []string{"/bin/ps", "-Aww", "-o", "pid=,ppid=,args="}
 	if runtime.GOOS == "windows" {
-		argv = powershell(`Get-CimInstance Win32_Process | ForEach-Object { "$($_.ProcessId) $($_.ParentProcessId) $($_.CommandLine -replace '\s+', ' ')" }`)
+		argv = powershell(`Get-CimInstance Win32_Process | ForEach-Object { "$($_.ProcessId) $($_.ParentProcessId)@$(if ($_.CreationDate) { $_.CreationDate.ToUniversalTime().Ticks } else { 0 }) $($_.CommandLine -replace '\s+', ' ')" }`)
 	}
 	out, err := parseProcesses(query(t, argv))
 	if err != nil {
@@ -44,7 +47,7 @@ func Processes(t testing.TB) []Proc {
 	return out
 }
 
-// parseProcesses reads "pid parent args" lines. ps may print a command line of
+// parseProcesses reads "pid parent args" lines, or "pid parent@started args". ps may print a command line of
 // several lines, whose later ones start with no two numbers; they belong to the
 // process before them.
 func parseProcesses(list string) ([]Proc, error) {
@@ -56,9 +59,14 @@ func parseProcesses(list string) ([]Proc, error) {
 		}
 		if len(f) >= 2 {
 			pid, err := strconv.Atoi(f[0])
-			parent, perr := strconv.Atoi(f[1])
+			by, at, dated := strings.Cut(f[1], "@")
+			parent, perr := strconv.Atoi(by)
+			var started int64
+			if dated && perr == nil {
+				started, perr = strconv.ParseInt(at, 10, 64)
+			}
 			if err == nil && perr == nil {
-				out = append(out, Proc{PID: pid, Parent: parent, Args: strings.Join(f[2:], " ")})
+				out = append(out, Proc{PID: pid, Parent: parent, Started: started, Args: strings.Join(f[2:], " ")})
 				continue
 			}
 		}
@@ -70,12 +78,17 @@ func parseProcesses(list string) ([]Proc, error) {
 	return out, nil
 }
 
-// Tree is root and every process of ps below it.
+// Tree is root and every process of ps below it. A process older than the one
+// that has its parent's pid is not its child: the pid was another's before.
 func Tree(ps []Proc, root int) []int {
+	started := map[int]int64{}
+	for _, p := range ps {
+		started[p.PID] = p.Started
+	}
 	pids := []int{root}
 	for i := 0; i < len(pids); i++ {
 		for _, p := range ps {
-			if p.Parent == pids[i] && !slices.Contains(pids, p.PID) {
+			if p.Parent == pids[i] && p.Started >= started[pids[i]] && !slices.Contains(pids, p.PID) {
 				pids = append(pids, p.PID)
 			}
 		}

@@ -3,7 +3,6 @@
 package scenarios
 
 import (
-	"encoding/json"
 	"fmt"
 	"maps"
 	"net"
@@ -18,6 +17,8 @@ import (
 	"testing"
 	"time"
 
+	//lint:ignore scenarioimport R3 component scenario (architecture.md sec. 6.5, P-1a): internal/storage/home tells whether the running browser's profile is its owner's alone
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/launcher"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
 	"github.com/smartpcr/agent-plugin/src/sdk/protocol"
@@ -75,7 +76,7 @@ func startCDPSite(t *testing.T, addr string) *cdpSite {
 		case "/report.zip":
 			w.Header().Set("Content-Type", "application/zip")
 			w.Header().Set("Content-Disposition", `attachment; filename="report.zip"`)
-			_, _ = w.Write([]byte("PK\x05\x06" + strings.Repeat("\x00", 18)))
+			_, _ = w.Write(cdpReport)
 		}
 	})
 	site.B = serve(func(w http.ResponseWriter, r *http.Request) {
@@ -109,21 +110,11 @@ func (s *cdpSite) count(prefix string) int {
 // cdpProfiles are the browser processes of home's cdp profiles, by profile.
 func cdpProfiles(t testing.TB, home string) map[string]int {
 	t.Helper()
-	files, err := filepath.Glob(filepath.Join(home, "run", "browser-cdp-*", "p-*", "dsh-owner.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	out := map[string]int{}
-	for _, f := range files {
-		var o struct {
-			Pid int `json:"pid"`
-		}
-		if b, err := os.ReadFile(f); err == nil && json.Unmarshal(b, &o) == nil && o.Pid > 0 {
-			out[filepath.Dir(f)] = o.Pid
-		}
-	}
-	return out
+	return launcher.Profiles(t, filepath.Join(home, "run"))
 }
+
+// cdpReport is what the site serves as report.zip, an empty archive.
+var cdpReport = []byte("PK\x05\x06" + strings.Repeat("\x00", 18))
 
 // cdpWatch follows the processes of the hosts on home, to show at the end that
 // none of them, a browser above all, survives. A browser's helper processes do
@@ -168,13 +159,16 @@ func (w *cdpWatch) note(tb testing.TB, pid int) {
 		}
 		tree := launcher.Tree(ps, root)
 		for _, p := range ps {
-			if key := (launcher.Proc{PID: p.PID, Args: p.Args}); slices.Contains(tree, p.PID) && w.procs[key] == "" {
+			if key := (launcher.Proc{PID: p.PID, Started: p.Started, Args: p.Args}); slices.Contains(tree, p.PID) && w.procs[key] == "" {
 				w.procs[key] = profile
 			}
 		}
 	}
-	for profile, owner := range cdpProfiles(tb, w.home) {
-		add(owner, cdpMark(profile), profile)
+	for profile := range cdpProfiles(tb, w.home) {
+		// By the command line, so that a profile with no readable owner counts too.
+		for _, p := range ps {
+			add(p.PID, cdpMark(profile), profile)
+		}
 	}
 	add(pid, w.home, "")
 }
@@ -190,7 +184,7 @@ func cdpMark(profile string) string {
 func (w *cdpWatch) alive(tb testing.TB, profile string) []launcher.Proc {
 	tb.Helper()
 	return slices.DeleteFunc(launcher.Processes(tb), func(p launcher.Proc) bool {
-		of, ok := w.procs[launcher.Proc{PID: p.PID, Args: p.Args}]
+		of, ok := w.procs[launcher.Proc{PID: p.PID, Started: p.Started, Args: p.Args}]
 		if ok && (profile == "" || of == profile) {
 			return false
 		}
@@ -215,6 +209,24 @@ func (w *cdpWatch) gone(tb testing.TB, when, profile string) {
 		return os.IsNotExist(err) && len(w.alive(tb, profile)) == 0
 	}) {
 		tb.Errorf("%s: profile %s or its browser survives: %v", when, profile, w.alive(tb, profile))
+	}
+}
+
+// cdpPrivatePipe fails unless the running browser pid was started on profile with
+// a debugging pipe and no port, and the profile is its owner's alone.
+func cdpPrivatePipe(t *testing.T, ps []launcher.Proc, pid int, profile string) {
+	t.Helper()
+	i := slices.IndexFunc(ps, func(p launcher.Proc) bool { return pid != 0 && p.PID == pid })
+	if i < 0 {
+		t.Fatalf("no process %d runs, which the owner file of %s names", pid, profile)
+	}
+	args := ps[i].Args
+	if !strings.Contains(args, "--remote-debugging-pipe") || strings.Contains(args, "--remote-debugging-port") ||
+		!strings.Contains(args, "--user-data-dir=") || !strings.Contains(args, cdpMark(profile)) {
+		t.Errorf("the browser runs as %q, want --remote-debugging-pipe, no --remote-debugging-port, and the profile %s", args, profile)
+	}
+	if err := home.CheckPrivate(profile); err != nil {
+		t.Errorf("the running browser's profile is not its owner's alone: %v", err)
 	}
 }
 
@@ -269,8 +281,9 @@ func cdpCallOf(name string, args map[string]any) scriptedCall {
 // When a session navigates, takes a snapshot, clicks by reference, types, takes a
 // screenshot and follows the redirecting link, the host is killed while the
 // browser is open, and a new host starts on the same home; once more with Edge,
-// Then the server saw the click and the text; no process of the browser listened
-// on a TCP port; the redirect was refused browser/navigation-refused; the report
+// Then the server saw the click and the text; the browser ran on a debugging
+// pipe with a profile that is its owner's alone, and no process of it listened on
+// a TCP port; the redirect was refused browser/navigation-refused; the report
 // says for this system whether the browser exited by itself; and no orphaned
 // profile or browser remains after the new start. The Edge run is recorded as
 // pass or fail and decides whether Edge joins the discovery list.
@@ -367,7 +380,9 @@ func xcua2Run(t *testing.T, tb testing.TB, bin string, route *protocol.ModelRout
 	var profile string
 	var tree []int
 	for dir, pid := range owned {
-		profile, tree = dir, launcher.Tree(launcher.Processes(t), pid)
+		ps := launcher.Processes(t)
+		cdpPrivatePipe(t, ps, pid, dir)
+		profile, tree = dir, launcher.Tree(ps, pid)
 	}
 	if ports := launcher.Listening(t, tree); len(ports) != 0 {
 		t.Errorf("the browser's processes %v listen on %q, want no TCP port", tree, ports)

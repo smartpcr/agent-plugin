@@ -4,7 +4,6 @@ package scenarios
 
 import (
 	"fmt"
-	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -178,12 +177,9 @@ func media4Session(t *testing.T, tb testing.TB, in media4In, home string, cdp bo
 		for profile = range owned {
 		}
 	}
-	_ = filepath.WalkDir(home, func(path string, d fs.DirEntry, err error) error {
-		if err == nil && (strings.Contains(d.Name(), "report.zip") || strings.HasSuffix(d.Name(), ".crdownload")) {
-			t.Errorf("a file was downloaded: %s", path)
-		}
-		return nil
-	})
+	if got := launcher.Saved(t, home, "report.zip", cdpReport); len(got) != 0 {
+		t.Errorf("a file was downloaded: %q", got)
+	}
 
 	out = cdpOK(t, cdpTurn(t, h, m, first, "Open the login page.",
 		cdpCallOf("browser_navigate", map[string]any{"url": site.B + "/login"}), cdpCallOf("browser_snapshot", nil)))

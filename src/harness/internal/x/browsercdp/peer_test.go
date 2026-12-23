@@ -458,6 +458,47 @@ func TestUnansweredRequestFailsTheCall(t *testing.T) {
 	}
 }
 
+// A new tab of an attached browser that names no opener is held to the guard
+// when a page's word that it opened it comes late, and the call that caused it
+// waits for that. One no page speaks for is the user's own and fails nothing.
+func TestTabWithoutAnOpenerIsWaitedFor(t *testing.T) {
+	const url = "http://metadata.example/"
+	for _, c := range []struct {
+		name string
+		ours bool
+	}{{"a page's", true}, {"the user's own", false}} {
+		t.Run(c.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s, p := attached(t, quick, func(_ context.Context, r browser.DocumentRequest) error {
+					return herr.New(browser.ReasonNavigationRefused, "no "+r.URL)
+				})
+				p.set(p.stall, "Target.attachToTarget", true) // the new tab's session is of no interest
+				done := start(t.Context(), t, func(ctx context.Context) error { return s.PressKey(ctx, "", "Enter") })
+				p.await(t, "Input.dispatchKeyEvent", "", 1)
+				p.event("", "Target.targetCreated", `{"targetInfo":{"targetId":"TAB2","type":"page","title":"","url":"","attached":false,"canAccessOpener":false}}`)
+				p.event("", "Fetch.requestPaused", strings.Replace(paused("R1", url, ""), tabID, "TAB2", 1))
+				select {
+				case err := <-done:
+					t.Fatalf("the call ended before it was known whose the tab is: %v", err)
+				case <-time.After(causeWait - 50*time.Millisecond):
+				}
+				if !c.ours {
+					p.await(t, "Fetch.continueRequest", `"R1"`, 1)
+					if err := <-done; err != nil {
+						t.Errorf("press: %v, want no error for the user's own tab", err)
+					}
+					return
+				}
+				p.event(sessionID, "Page.windowOpen", `{"url":"`+url+`","windowName":"","windowFeatures":[],"userGesture":true}`)
+				p.await(t, "Fetch.failRequest", `"R1"`, 1)
+				if err := <-done; herr.Kind(err) != browser.ReasonNavigationRefused {
+					t.Errorf("press: %v, want %s", err, browser.ReasonNavigationRefused)
+				}
+			})
+		})
+	}
+}
+
 func TestCommandErrorFailsTheCall(t *testing.T) {
 	s, p := attached(t, quick, allow)
 	p.set(p.fail, "Page.getNavigationHistory", true)

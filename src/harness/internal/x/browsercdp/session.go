@@ -68,8 +68,8 @@ type session struct {
 	refused  error
 	download string
 	moved    time.Time // the last document request
-	// undecided is how many of the tabs' paused requests the browser has not
-	// taken an answer for yet.
+	// undecided is how many paused requests are open: a tab's until the browser
+	// takes an answer for it, a stray's until it is known whose it is.
 	undecided int
 	closed    bool
 
@@ -383,10 +383,12 @@ func (s *session) paused(e *fetch.EventRequestPaused) {
 			t.model = ""
 		}
 		t.loading, t.awaits, s.moved = true, time.Now(), time.Now()
-		s.undecided++
 	}
 	stray := s.strays[id]
 	delete(s.strays, id)
+	if t != nil || stray {
+		s.undecided++ // before the call that caused it can look
+	}
 	s.mu.Unlock()
 	go func() {
 		var why *ask
@@ -395,9 +397,12 @@ func (s *session) paused(e *fetch.EventRequestPaused) {
 				t = s.addTab(id, why.from.id, "")
 				s.mu.Lock()
 				t.loading, t.awaits, s.moved = true, time.Now(), time.Now()
-				s.undecided++
 				s.mu.Unlock()
 				go s.attachTab(s.root, t)
+			} else {
+				s.mu.Lock()
+				s.undecided-- // the user's own tab
+				s.mu.Unlock()
 			}
 		}
 		var err error
@@ -599,7 +604,8 @@ func (s *session) begin() {
 
 // settle waits for what an action caused: a refused request, one the browser
 // took no answer for, or a download fails it, and a document it asked for is
-// waited for up to loadWait. An undecided request is waited for until ctx ends.
+// waited for up to loadWait. An undecided request, or one it is not yet known
+// whose, is waited for until ctx ends.
 func (s *session) settle(ctx context.Context) error {
 	start := time.Now()
 	tick := time.NewTicker(10 * time.Millisecond)

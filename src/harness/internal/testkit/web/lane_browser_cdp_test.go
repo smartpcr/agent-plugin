@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -88,28 +87,12 @@ func TestLaneBrowserCDPConformance(t *testing.T) {
 	})
 }
 
-// cdpOwned is the browser process of each profile under run, by profile.
-func cdpOwned(t *testing.T, run string) map[string]int {
-	t.Helper()
-	files, err := filepath.Glob(filepath.Join(run, "browser-cdp-*", "p-*", "dsh-owner.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	out := map[string]int{}
-	for _, f := range files {
-		var o struct {
-			Pid int `json:"pid"`
-		}
-		if b, err := os.ReadFile(f); err == nil && json.Unmarshal(b, &o) == nil && o.Pid > 0 {
-			out[filepath.Dir(f)] = o.Pid
-		}
-	}
-	return out
-}
-
 // noPort fails when a process of the browser's tree listens on a TCP port.
 func noPort(t *testing.T, pid int) {
 	t.Helper()
+	if pid == 0 {
+		t.Fatal("the profile's owner file names no process")
+	}
 	tree := launcher.Tree(launcher.Processes(t), pid)
 	if len(tree) < 2 {
 		t.Fatalf("Chrome (pid %d) has no child process: %v", pid, tree)
@@ -135,7 +118,7 @@ func TestLaneBrowserCDPPipeAndDownload(t *testing.T) {
 			t.Errorf("close: %v", err)
 		}
 	}()
-	owned := cdpOwned(t, run)
+	owned := launcher.Profiles(t, run)
 	if len(owned) != 1 {
 		t.Fatalf("profiles %v, want one", owned)
 	}
@@ -155,41 +138,15 @@ func TestLaneBrowserCDPPipeAndDownload(t *testing.T) {
 		if _, err := b.Page(t.Context(), ""); err != nil {
 			t.Fatal(err)
 		}
-		if got := downloads(t, profile); len(got) != 0 {
+		if got := launcher.Saved(t, profile, "report.zip", siteReport); len(got) != 0 {
 			t.Errorf("the refused download left %q", got)
 		}
 		noPort(t, pid)
 	}
 }
 
-// downloads are the files under profile that hold, or are named for, the
-// fixture's report.zip, finished or not.
-func downloads(t *testing.T, profile string) []string {
-	t.Helper()
-	var out []string
-	seen := 0
-	err := filepath.WalkDir(profile, func(path string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
-			return nil // Chrome replaces files while it runs
-		}
-		seen++
-		name := strings.ToLower(d.Name())
-		if strings.Contains(name, "report.zip") || strings.HasSuffix(name, ".crdownload") || strings.HasSuffix(name, ".zip") {
-			out = append(out, path)
-			return nil
-		}
-		if i, err := d.Info(); err == nil && i.Size() == 22 {
-			if b, err := os.ReadFile(path); err == nil && strings.HasPrefix(string(b), "PK\x05\x06") {
-				out = append(out, path)
-			}
-		}
-		return nil
-	})
-	if err != nil || seen == 0 {
-		t.Fatalf("looking through the profile %s: %d files, %v", profile, seen, err)
-	}
-	return out
-}
+// siteReport is what the fixture site serves as report.zip, an empty archive.
+var siteReport = []byte("PK\x05\x06" + strings.Repeat("\x00", 18))
 
 // cdpModel answers the first request of a turn with one browser_navigate to
 // url, and the request that brings its result with a text (Anthropic Messages).
@@ -297,7 +254,7 @@ func TestLaneBrowserCDPHostKill(t *testing.T) {
 	case <-time.After(2 * time.Minute):
 		t.Fatalf("the browser did not reach the site; dsh wrote:\n%s", host.Stderr.String())
 	}
-	owned := cdpOwned(t, home.Run())
+	owned := launcher.Profiles(t, home.Run())
 	if len(owned) != 1 {
 		t.Fatalf("profiles %v, want one", owned)
 	}
@@ -337,7 +294,7 @@ func TestLaneBrowserCDPHostKill(t *testing.T) {
 	if left := alive(); len(left) != 0 {
 		t.Errorf("Chrome survives the restart: %v", left)
 	}
-	if left := cdpOwned(t, home.Run()); len(left) != 0 {
+	if left := launcher.Profiles(t, home.Run()); len(left) != 0 {
 		t.Errorf("profiles left: %v", left)
 	}
 }
