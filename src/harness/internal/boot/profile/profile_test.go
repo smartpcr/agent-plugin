@@ -330,10 +330,8 @@ func TestBundlesParseAndResolve(t *testing.T) {
 		}
 	}
 	for _, name := range BundleNames() {
-		// An experimental bundle (x.*) is default-off: an operator stacks it,
-		// no profile may.
-		if experimental := strings.HasPrefix(name, "x."); used[name] == experimental {
-			t.Errorf("bundle %s: used by a profile = %v, experimental = %v", name, used[name], experimental)
+		if !used[name] {
+			t.Errorf("bundle %s is used by no profile", name)
 		}
 		layer, err := Bundle(name)
 		if err != nil {

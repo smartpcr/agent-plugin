@@ -5,7 +5,9 @@
 // configured program through internal/world/subprocess with the {wav} and
 // {language} placeholders filled, under a read-only policy whose only write
 // root is that directory and with the network denied, reads bounded output as
-// the transcript, and removes the directory before it returns. Nothing is
+// the transcript, and removes the directory before it returns. A start the
+// sandbox reports as failed is made once more, never a third time (P-202); a
+// program that ran is never started again. Nothing is
 // fetched: no program or model is ever downloaded, and nothing is kept.
 package command
 
@@ -144,6 +146,8 @@ type Options struct {
 	Plan Planner
 	// Remove deletes a recording's directory; nil is os.RemoveAll.
 	Remove func(dir string) error
+	// Run starts the program and waits for it; nil is subprocess.Run.
+	Run func(ctx context.Context, spec subprocess.Spec, o subprocess.RunOptions) (subprocess.Result, error)
 }
 
 // Provider is the command speech.Provider.
@@ -181,6 +185,9 @@ func New(o Options) (*Provider, error) {
 	}
 	if o.Remove == nil {
 		o.Remove = os.RemoveAll
+	}
+	if o.Run == nil {
+		o.Run = subprocess.Run
 	}
 	stop, halt := context.WithCancel(context.Background())
 	return &Provider{o: o, pending: make(chan struct{}, cfg.MaxPending), running: make(chan struct{}, 1), stop: stop, halt: halt}, nil
@@ -268,8 +275,11 @@ func (p *Provider) Close() {
 	p.calls.Wait()
 }
 
-func (p *Provider) run(ctx context.Context, wav []byte, language string) (t speech.Transcript, err error) {
-	c := p.o.Config
+// run transcribes one recording. When the first start fails as once reports and
+// the call is still wanted, it starts the program a second time, with a new
+// recording directory and a new plan; the configured timeout is one deadline
+// over both starts.
+func (p *Provider) run(ctx context.Context, wav []byte, language string) (speech.Transcript, error) {
 	prog, err := p.program()
 	if err != nil {
 		return speech.Transcript{}, err
@@ -280,47 +290,88 @@ func (p *Provider) run(ctx context.Context, wav []byte, language string) (t spee
 	if err := os.MkdirAll(p.o.RunDir, 0o700); err != nil {
 		return speech.Transcript{}, err
 	}
+	ctx, cancel := context.WithTimeout(ctx, p.o.Config.Timeout)
+	defer cancel()
+	t, startFailed, err := p.once(ctx, prog, wav, language)
+	if startFailed && ctx.Err() == nil {
+		t, startFailed, err = p.once(ctx, prog, wav, language)
+	}
+	switch {
+	case !startFailed:
+		return t, err
+	case ctx.Err() != nil:
+		return speech.Transcript{}, p.ended(ctx, false, err)
+	}
+	return speech.Transcript{}, herr.Wrap(speech.ReasonUnavailable, err, "the recognition program could not be started, twice")
+}
+
+// once writes the recording to a new directory, starts the program on it once
+// and removes the directory. startFailed says the sandbox could not start the
+// program and left nothing of it running, the one failure run may repeat; err is
+// then the start's own error.
+func (p *Provider) once(ctx context.Context, prog string, wav []byte, language string) (t speech.Transcript, startFailed bool, err error) {
+	c := p.o.Config
 	dir, err := os.MkdirTemp(p.o.RunDir, "speech-")
 	if err != nil {
-		return speech.Transcript{}, err
+		return speech.Transcript{}, false, err
 	}
 	// A recording that cannot be removed fails the call, whatever the program
 	// answered: nothing of the audio may outlive it.
 	defer func() {
 		if rmErr := p.o.Remove(dir); rmErr != nil {
-			t, err = speech.Transcript{}, herr.Wrap(speech.ReasonFailed, errors.Join(rmErr, err),
+			t, startFailed, err = speech.Transcript{}, false, herr.Wrap(speech.ReasonFailed, errors.Join(rmErr, err),
 				fmt.Sprintf("the recording under %s could not be removed", dir))
 		}
 	}()
 	file := filepath.Join(dir, "recording.wav")
 	if err := os.WriteFile(file, wav, 0o600); err != nil {
-		return speech.Transcript{}, err
+		return speech.Transcript{}, false, err
 	}
 	argv := []string{prog}
 	for _, a := range c.Args {
 		argv = append(argv, strings.NewReplacer(PlaceholderWAV, file, PlaceholderLanguage, language).Replace(a))
 	}
 	launch, err := p.o.Plan(ctx, argv, []string{dir})
-	if err != nil {
-		return speech.Transcript{}, herr.Wrap(speech.ReasonUnavailable, err, "the recognition program cannot be confined")
+	switch {
+	case err != nil && ctx.Err() != nil:
+		return speech.Transcript{}, false, p.ended(ctx, false, err)
+	case err != nil:
+		return speech.Transcript{}, false, herr.Wrap(speech.ReasonUnavailable, err, "the recognition program cannot be confined")
 	}
 	start := time.Now()
-	r, err := subprocess.Run(ctx, subprocess.Spec{Argv: argv, Dir: dir, Env: p.o.Env, Launch: launch},
-		subprocess.RunOptions{Timeout: c.Timeout, MaxOutput: c.MaxOutputBytes})
+	r, err := p.o.Run(ctx, subprocess.Spec{Argv: argv, Dir: dir, Env: p.o.Env, Launch: launch},
+		subprocess.RunOptions{MaxOutput: c.MaxOutputBytes})
 	took := time.Since(start).Seconds()
 	switch {
-	case herr.Has(err, subprocess.ReasonDeadline):
-		return speech.Transcript{}, herr.Wrap(speech.ReasonTimeout, err, fmt.Sprintf("the recognition program ran past %s", c.Timeout))
+	case err != nil && !r.Started && herr.Has(err, sandbox.CodeLaunchFailed) && !herr.Has(err, subprocess.ReasonSurvivors):
+		return speech.Transcript{}, true, err
 	case err != nil:
-		return speech.Transcript{}, herr.Wrap(speech.ReasonFailed, err, "the recognition program did not finish")
+		return speech.Transcript{}, false, p.ended(ctx, r.Started, err)
 	case r.ExitCode != 0:
-		return speech.Transcript{}, herr.Newf(speech.ReasonFailed, "the recognition program exited %d", r.ExitCode)
+		return speech.Transcript{}, false, herr.Newf(speech.ReasonFailed, "the recognition program exited %d", r.ExitCode)
 	}
 	text, err := p.parse(r.Stdout.Bytes)
 	if err != nil {
-		return speech.Transcript{}, err
+		return speech.Transcript{}, false, err
 	}
-	return speech.Transcript{Text: text, RecognitionSeconds: took}, nil
+	return speech.Transcript{Text: text, RecognitionSeconds: took}, false, nil
+}
+
+// ended gives a run that did not finish its reason. A program that started says
+// itself in err what ended it; for one that did not, err is only the failed
+// start and the context says whether the deadline or an unload was behind it.
+func (p *Provider) ended(ctx context.Context, started bool, err error) error {
+	why := err
+	if cause := context.Cause(ctx); !started && cause != nil {
+		why = errors.Join(cause, err)
+	}
+	switch {
+	case herr.Has(why, subprocess.ReasonDeadline), !started && errors.Is(context.Cause(ctx), context.DeadlineExceeded):
+		return herr.Wrap(speech.ReasonTimeout, why, fmt.Sprintf("the recognition program ran past %s", p.o.Config.Timeout))
+	case herr.Has(why, speech.ReasonUnavailable):
+		return herr.Wrap(speech.ReasonUnavailable, why, "the recognition program was stopped")
+	}
+	return herr.Wrap(speech.ReasonFailed, why, "the recognition program did not finish")
 }
 
 // parse reads the transcript from the program's output; output with no text in

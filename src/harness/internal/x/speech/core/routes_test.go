@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -24,6 +26,9 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/settings"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/temphome"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/speech"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/speech/command"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/speech/core"
@@ -220,6 +225,40 @@ func TestTranscribeRouteOutlivesTheProviderDeadline(t *testing.T) {
 	}
 	if want := command.DefaultMaxPending * command.DefaultTimeout; p.left < want {
 		t.Fatalf("the provider has %s, want at least %s", p.left, want)
+	}
+}
+
+// Scenario: Two failed starts end the call (P-202 (5)). The route answers 503
+// with Retry-After, not 500, and no recording is left.
+func TestTranscribeRouteTwoFailedStarts(t *testing.T) {
+	prog, runDir, starts := filepath.Join(t.TempDir(), "recogniser"), t.TempDir(), 0
+	if err := os.WriteFile(prog, nil, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	p, err := command.New(command.Options{Config: command.Config{Command: prog, Args: []string{command.PlaceholderWAV}}, RunDir: runDir,
+		Plan: func(context.Context, []string, []string) (sandbox.Launch, error) { return sandbox.Launch{}, nil },
+		Run: func(context.Context, subprocess.Spec, subprocess.RunOptions) (subprocess.Result, error) {
+			starts++
+			return subprocess.Result{ExitCode: -1}, herr.New(sandbox.CodeLaunchFailed, "wait for the stage")
+		}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := newRouteRig(t, p)
+	rec := r.dictate(t, "s1", "", wave.Silence(time.Second))
+	if rec.Code != http.StatusServiceUnavailable || rec.Header().Get("Retry-After") == "" || reasonOf(t, rec) != string(speech.ReasonUnavailable) {
+		t.Errorf("transcribe: %d, Retry-After %q: %s", rec.Code, rec.Header().Get("Retry-After"), rec.Body)
+	}
+	if starts != 2 {
+		t.Errorf("the program was started %d times, want 2", starts)
+	}
+	_, err = r.reg.Transcribe(t.Context(), speech.Request{WAV: wave.Silence(time.Second)})
+	var own *herr.Error
+	if !errors.As(err, &own) || herr.Reason(own.Reason()) != speech.ReasonUnavailable || !herr.Has(err, sandbox.CodeLaunchFailed) {
+		t.Errorf("the error is %v, want speech/unavailable over sandbox/launch-failed", err)
+	}
+	if left, err := os.ReadDir(runDir); err != nil || len(left) != 0 {
+		t.Errorf("the run directory holds %v, %v", left, err)
 	}
 }
 

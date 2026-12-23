@@ -17,6 +17,7 @@ import (
 	"io"
 	"mime/multipart"
 	"net/http"
+	"net/netip"
 	"net/textproto"
 	"net/url"
 	"strings"
@@ -40,7 +41,8 @@ const (
 type Config struct {
 	ID   string `json:"id,omitempty"`
 	Name string `json:"name,omitempty"`
-	// URL is the transcription endpoint (https, or http on loopback for tests);
+	// URL is the transcription endpoint: https, or http to localhost or a
+	// loopback address only, so audio and token never leave in clear text;
 	// its origin must be the speech-audio endpoint the sharing settings name,
 	// else egress refuses the request.
 	URL   string `json:"url"`
@@ -65,11 +67,20 @@ func (c Config) WithDefaults() (Config, error) {
 	if c.Timeout <= 0 {
 		c.Timeout = DefaultTimeout
 	}
+	// The errors name the rule and repeat nothing that was configured.
 	u, err := url.Parse(c.URL)
-	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
-		return c, fmt.Errorf("x.speech.remote: url %q is not an http(s) URL", c.URL)
+	switch {
+	case err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Hostname() == "":
+		return c, errors.New("x.speech.remote: url is not an https URL")
+	case u.Scheme == "http" && !loopback(u.Hostname()):
+		return c, errors.New("x.speech.remote: url must be https; http is accepted for localhost or a loopback address only")
 	}
 	return c, nil
+}
+
+func loopback(host string) bool {
+	a, err := netip.ParseAddr(host)
+	return strings.EqualFold(host, "localhost") || err == nil && a.IsLoopback()
 }
 
 // Gate is what the provider asks of the sharing gate; *sharing.Gate is one.

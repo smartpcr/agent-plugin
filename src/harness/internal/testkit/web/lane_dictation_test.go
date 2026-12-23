@@ -49,7 +49,10 @@ func TestLaneDictationIntoTheComposer(t *testing.T) {
 	insert := "    - id: x.speech\n      name: x.speech\n      config: {\"defaultProvider\": \"local\"}\n" +
 		"    - id: x.speech.command\n      name: x.speech.command\n      config: " + string(cfg) + "\n" +
 		"    - id: x.voice-input\n      name: x.voice-input\n"
-	r := startLaneFlags(t, insert, "", nil, nil, scenario.FakeMicrophone(clip))
+	// This test is not about the sandbox's start limit, which a loaded machine
+	// can pass (P-202 (7)).
+	const startLimit = "- id: sandbox.local\n  merge:\n    launchTimeout: 15000000000\n"
+	r := startLaneFlags(t, insert, startLimit, nil, nil, scenario.FakeMicrophone(clip))
 	t.Cleanup(func() {
 		if t.Failed() {
 			logSpeechErrors(t, r.in)

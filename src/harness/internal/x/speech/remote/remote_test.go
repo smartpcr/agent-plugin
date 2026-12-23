@@ -181,10 +181,32 @@ func TestRemoteRefusesAnotherEndpoint(t *testing.T) {
 	}
 }
 
+// Scenario: Audio and token never leave in clear text (P-202 (11)).
+func TestRemoteRefusesClearText(t *testing.T) {
+	const ref = "secret:speech-key"
+	for u, ok := range map[string]bool{
+		"http://speech.example/v1":    false,
+		"http://192.0.2.10/v1":        false,
+		"http://localhost.example/v1": false,
+		"http://127.0.0.1:8080/v1":    true,
+		"http://[::1]:8080/v1":        true,
+		"http://localhost:8080/v1":    true,
+		"https://speech.example/v1":   true,
+	} {
+		_, err := remote.Config{URL: u, Credential: ref}.WithDefaults()
+		if (err == nil) != ok {
+			t.Errorf("url %q: %v, want accepted = %v", u, err, ok)
+		}
+		if err != nil && (strings.Contains(err.Error(), ref) || strings.Contains(err.Error(), u)) {
+			t.Errorf("url %q: the error repeats the configuration: %v", u, err)
+		}
+	}
+}
+
 func TestRemoteConfig(t *testing.T) {
-	for _, u := range []string{"", "ftp://x", "not a url", "https://"} {
-		if _, err := (remote.Config{URL: u}).WithDefaults(); err == nil {
-			t.Errorf("url %q accepted", u)
+	for _, u := range []string{"", "ftp://x", "not a url", "https://", "https://:443/v1", "https://user:hunter2@%zz/v1"} {
+		if _, err := (remote.Config{URL: u}).WithDefaults(); err == nil || u != "" && strings.Contains(err.Error(), u) {
+			t.Errorf("url %q: %v", u, err)
 		}
 	}
 	c, err := remote.Config{URL: "https://speech.example/v1"}.WithDefaults()
