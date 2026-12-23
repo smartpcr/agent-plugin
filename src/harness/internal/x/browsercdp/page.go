@@ -51,10 +51,14 @@ func (s *session) Tabs(ctx context.Context, op browser.TabOp) ([]browser.Tab, er
 	if op.Action == browser.TabList || op.Action == browser.TabNew {
 		id = ""
 	}
+	none := len(s.pages()) == 0
 	var out []browser.Tab
 	err := s.on(ctx, id, func(c context.Context, t *tab) error {
 		switch op.Action {
 		case browser.TabNew:
+			if none {
+				break // t is new already
+			}
 			n, err := s.newTab(c)
 			if err != nil {
 				return err

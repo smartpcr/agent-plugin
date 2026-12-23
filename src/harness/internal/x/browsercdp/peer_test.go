@@ -527,6 +527,61 @@ func TestTabWithoutAnOpenerIsWaitedFor(t *testing.T) {
 	}
 }
 
+// When the user closes the only tab of an attached browser, the next call that
+// names no tab opens one and runs on it; the closed one stays unknown.
+func TestClosedOnlyTabIsReplaced(t *testing.T) {
+	tabs := func(a browser.TabAction) func(ctx context.Context, s *session) error {
+		return func(ctx context.Context, s *session) error {
+			got, err := s.Tabs(ctx, browser.TabOp{Action: a})
+			if err == nil && (len(got) != 1 || got[0].ID != "TAB2" || !got[0].Active) {
+				t.Errorf("tabs %s: %+v, want only TAB2, active", a, got)
+			}
+			return err
+		}
+	}
+	for _, c := range []struct {
+		name string
+		do   func(ctx context.Context, s *session) error
+	}{
+		{"list", tabs(browser.TabList)},
+		{"new", tabs(browser.TabNew)},
+		{"navigate", func(ctx context.Context, s *session) error {
+			pg, err := s.Navigate(ctx, "", "http://a.example/")
+			if err == nil && pg.Tab != "TAB2" {
+				t.Errorf("navigated %q, want TAB2", pg.Tab)
+			}
+			return err
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s, p := attached(t, quick, allow)
+			p.mu.Lock()
+			for m, a := range p.answers {
+				p.answers[m] = strings.NewReplacer(tabID, "TAB2", `"`+sessionID+`"`, `"S2"`).Replace(a)
+			}
+			p.mu.Unlock()
+			p.event("", "Target.targetDestroyed", `{"targetId":"`+tabID+`"}`)
+			for end := time.Now().Add(10 * time.Second); len(s.pages()) > 0; time.Sleep(time.Millisecond) {
+				if time.Now().After(end) {
+					t.Fatal("the closed tab is still there")
+				}
+			}
+			if _, err := s.Page(t.Context(), tabID); herr.Kind(err) != browser.ReasonUnknownTab {
+				t.Errorf("page of the closed tab: %v, want %s", err, browser.ReasonUnknownTab)
+			}
+			if err := c.do(t.Context(), s); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.Page(t.Context(), ""); err != nil {
+				t.Errorf("the call after it: %v", err)
+			}
+			if n := p.count("Target.createTarget"); n != 2 {
+				t.Errorf("%d tabs were asked for, want the first and one more", n)
+			}
+		})
+	}
+}
+
 func TestCommandErrorFailsTheCall(t *testing.T) {
 	s, p := attached(t, quick, allow)
 	p.set(p.fail, "Page.getNavigationHistory", true)

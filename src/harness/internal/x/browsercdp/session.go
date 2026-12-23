@@ -638,8 +638,8 @@ func errLost() error {
 	return herr.New(browser.ReasonLost, "Chrome was closed or lost; the next call opens a fresh browser, without earlier pages or logins")
 }
 
-// on runs fn on tab id ("" the active one) within callTimeout. A failure after
-// the connection has gone is browser/lost.
+// on runs fn on tab id ("" the active one, an empty new one when none is left)
+// within callTimeout. A failure after the connection has gone is browser/lost.
 func (s *session) on(ctx context.Context, id string, fn func(ctx context.Context, t *tab) error) error {
 	select {
 	case <-s.lost:
@@ -647,7 +647,8 @@ func (s *session) on(ctx context.Context, id string, fn func(ctx context.Context
 	default:
 	}
 	s.mu.Lock()
-	if id == "" {
+	unnamed := id == ""
+	if unnamed {
 		id = string(s.active)
 	}
 	t, closed := s.find(target.ID(id)), s.closed
@@ -659,12 +660,23 @@ func (s *session) on(ctx context.Context, id string, fn func(ctx context.Context
 	if closed {
 		return errLost()
 	}
-	if t == nil {
+	if t == nil && !unnamed {
 		return herr.Newf(browser.ReasonUnknownTab, "no tab %q", id)
 	}
 	limit, cancel := context.WithTimeout(ctx, s.cfg.CallTimeout)
 	defer cancel()
-	tctx, err := s.attachTab(limit, t)
+	var err error
+	if t == nil { // the user closed the last tab of an attached browser
+		if t, err = s.newTab(limit); err == nil {
+			s.mu.Lock()
+			s.active = t.id
+			s.mu.Unlock()
+		}
+	}
+	var tctx context.Context
+	if err == nil {
+		tctx, err = s.attachTab(limit, t)
+	}
 	if err == nil {
 		c, cancel := bound(tctx, limit, s.cfg.CallTimeout)
 		defer cancel()
