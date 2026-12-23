@@ -1,7 +1,7 @@
 // Package creator is the "Create your plugin" route (DH-D-UISIDE-9): it opens a
-// session with the creator agent preset and a first draft. Its component
-// registers it only while the preset registry has that preset, so without it
-// the More menus and the session panel draw no such item.
+// session with the creator agent preset and a first draft. The route is absent
+// while the preset registry has no usable preset of that name, so without it the
+// More menus and the session panel draw no such item.
 package creator
 
 import (
@@ -35,6 +35,9 @@ type Deps struct {
 	// Draft stores text as the new session's draft; nil stores none.
 	Draft func(ctx context.Context, who access.Principal, id session.ID, text string) error
 	Log   func(format string, args ...any)
+	// Ready reports whether the creator preset can be used now; while it cannot,
+	// the route is absent. nil is always.
+	Ready func() bool
 }
 
 type createForm struct {
@@ -46,7 +49,8 @@ type createForm struct {
 // Route is plugins.create, the owner's only.
 func Route(d Deps) web.Route {
 	return web.Route{Name: entries.RouteCreate, Method: http.MethodPost, Pattern: "/plugins/create", Kind: web.Action,
-		Access: access.Owner(), Form: &createForm{}, Handle: d.create}
+		Access: access.Owner(), Form: &createForm{}, Handle: d.create,
+		Absent: func() bool { return d.Ready != nil && !d.Ready() }}
 }
 
 func (d Deps) create(rq *web.Request) web.Response {
@@ -110,10 +114,13 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 	if err != nil {
 		return err
 	}
-	if in, err := presets.Resolve(Preset); err != nil || in.Broken != "" {
-		return nil
-	}
 	_, err = routes.Handle(ctx, Route(Deps{
+		// The presets are entries of their own, declared after this one may have
+		// loaded, and wait for host services.
+		Ready: func() bool {
+			in, err := presets.Resolve(Preset)
+			return err == nil && in.Broken == ""
+		},
 		Commands: func() (conversation.Commands, bool) { return conversation.Key.Lookup(ctx) },
 		Workspaces: func(rc context.Context) (*workspace.Registry, error) {
 			db, ok := kv.DBKey.Lookup(ctx)

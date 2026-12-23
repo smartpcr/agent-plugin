@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -24,7 +25,8 @@ import (
 // remotely nothing is drawn and the route answers "not found".
 //
 // The row's "filter by a prefix" is not driven: the chooser draws no filter
-// (ui/dirpick), so the run records that part as unsupported.
+// (ui/dirpick). Until it does, a run that gets through everything else fails
+// with the row "incomplete (unsupported: chooser prefix filter)".
 //
 // TEC-3 preflight: chromium, host-desktop-apps and second-machine-browser. An
 // input the run lacks records "dropped (environment unavailable: <service>)",
@@ -55,7 +57,7 @@ func TestChooseAFolderAndOpenItFromEitherMachine(t *testing.T) {
 		h, origin := m5Launch(t, s, drive, []string{"ANTHROPIC_API_KEY=" + openInCanary}, writeLayer(t, layer))
 		_, editor := preflightDesktopApps(t, drive)
 		dir := uiside4Choose(t, drive, origin, root, "picked-here")
-		drive.newSession(t, origin, dir)
+		drive.newSessionIn(t, origin, dir)
 		drive.eval(t, `(document.querySelector('.nav-row .nav-menu').open = true)`, new(bool))
 		button := `.nav-openin [data-app="` + editor + `"] button`
 		drive.awaitTrue(t, time.Minute, "the editor in the session's row", `document.querySelector(`+jsString(button)+`)`)
@@ -68,8 +70,12 @@ func TestChooseAFolderAndOpenItFromEitherMachine(t *testing.T) {
 
 		origin = m5OverSSH(t, s, remote, writeLayer(t, s19NoOpen+layer))
 		dir = uiside4Choose(t, remote, origin, root, "picked-away")
-		remote.newSession(t, origin, dir)
+		remote.newSessionIn(t, origin, dir)
 		wantNoOpenIn(t, remote, editor)
+
+		const incomplete = "incomplete (unsupported: chooser prefix filter): every other step of DH-E-UISIDE-4 was driven"
+		scenario.Cause(t, incomplete)
+		t.Error(incomplete)
 	})
 }
 
@@ -89,10 +95,32 @@ func uiside4Choose(t *testing.T, c *chromium, origin, root, name string) string 
 	made := chooserCreate(t, c, origin, root, name)
 	chooserPick(t, c, origin, made)
 
-	var status int
-	c.eval(t, `fetch(`+jsString(chooserURL(origin, filepath.Join(root, "a-file.txt")))+`).then((a) => a.status)`, &status)
-	if status < http.StatusBadRequest || status >= http.StatusInternalServerError {
-		t.Errorf("the path of a file answers %d, want a refusal", status)
+	file := filepath.Join(root, "a-file.txt")
+	b := c.active(t)
+	if err := b.Navigate(chooserURL(origin, root)); err != nil {
+		t.Fatal(err)
+	}
+	// The field holds the level's path.
+	c.eval(t, `(document.querySelector('#dirpick-path').value = '', true)`, new(bool))
+	if err := b.SendKeys("#dirpick-path", file); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Click("#dirpick-go"); err != nil {
+		t.Fatal(err)
+	}
+	c.awaitTrue(t, time.Minute, "the answer to the typed path",
+		`new URLSearchParams(location.search).get('path') === `+jsString(file)+` && document.readyState === 'complete'`)
+	var got struct {
+		Status int
+		Text   string
+	}
+	c.eval(t, `({Status: performance.getEntriesByType('navigation')[0].responseStatus, Text: document.body.innerText})`, &got)
+	if got.Status != http.StatusNotFound || !strings.Contains(got.Text, noSuchFolder) {
+		t.Errorf("typing the path of a file answers %d %q, want 404 %q", got.Status, got.Text, noSuchFolder)
 	}
 	return made
 }
+
+// noSuchFolder is the chooser's refusal of a path that is no directory
+// (dirbrowse/not-found, workspaces.refused.directory-not-found in English).
+const noSuchFolder = "the folder does not exist"

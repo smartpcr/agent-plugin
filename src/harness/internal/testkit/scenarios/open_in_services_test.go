@@ -4,12 +4,14 @@ package scenarios
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -28,13 +30,33 @@ const (
 // host starts may hold it.
 const openInCanary = "dsh-canary-open-in"
 
-// m5SecondMachine is the driver of the browser on the second machine. Its
-// health check needs a running host: m5OverSSH does it.
+// m5SecondMachine is the driver of the browser on the second machine, attached.
+// The rest of its health check needs a running host: m5OverSSH does it.
 func m5SecondMachine(t *testing.T) *chromium {
 	t.Helper()
 	addr := m5Input(t, svcSecondMachine, "DSH_SCENARIO_HOST2_BROWSER", "the DevTools address (ws:// or http://host:port) of the Chromium on the second machine")
-	notThisMachine(t, addr)
-	return chromiumOn(t, addr)
+	m5Preflight(t, svcSecondMachine, onAnotherMachine(addr))
+	c := chromiumOn(t, addr)
+	m5Preflight(t, svcSecondMachine, c.attach())
+	return c
+}
+
+// secondMachineSees checks that c's active tab, not signed in, gets the host's sign-in page
+// (401 auth/unauthorized) at link's origin, and that link then signs it in. No
+// error holds the link, which carries a launch token.
+func secondMachineSees(c *chromium, link string) error {
+	origin := originOf(link)
+	st, text, err := c.loaded(origin)
+	switch {
+	case err != nil:
+		return fmt.Errorf("the second machine's browser at %s: %w", origin, err)
+	case st != http.StatusUnauthorized || !strings.Contains(text, "auth/unauthorized"):
+		return fmt.Errorf("the second machine's browser at %s: status %d, want the sign-in page (401 auth/unauthorized)", origin, st)
+	}
+	if st, _, err = c.loaded(link); err != nil || st != http.StatusOK {
+		return fmt.Errorf("the second machine's browser opening the launch link at %s: status %d, loaded %v", origin, st, err == nil)
+	}
+	return nil
 }
 
 // m5OverSSH starts the host over SSH from the second machine with a forwarded
@@ -47,17 +69,47 @@ func m5OverSSH(t *testing.T, s *scenario.S, remote *chromium, layer string) stri
 		"a command over {bin}, {home} and {layer} that, from the second machine, runs `{bin} --home {home} --layer {layer} web` on this one through ssh -tt with the port forwarded, and prints its output")
 	h := startShellTree(t, expand(line, map[string]string{"bin": s.Bin, "home": s.Home, "layer": layer}))
 	var link string
-	waitUntil(t, 2*time.Minute, "launch link from the host started over SSH", func() bool {
+	if !pollUntil(2*time.Minute, 200*time.Millisecond, func() bool {
 		link = launchLink.FindString(plainText(h.Stdout.String()))
 		return link != ""
-	})
-	var err error
-	if st := remote.step(t, "second machine", "open", originOf(link)); st.Status == 0 || st.Status >= http.StatusInternalServerError {
-		err = fmt.Errorf("the second machine's browser at %s: status %d", st.URL, st.Status)
+	}) {
+		m5Preflight(t, svcSecondMachine, errors.New("the host started over SSH printed no launch link within 2m"))
 	}
-	m5Preflight(t, svcSecondMachine, err)
-	t.Logf("preflight %s: %s loaded the sign-in page", svcSecondMachine, originOf(link))
-	return remote.signIn(t, link)
+	m5Preflight(t, svcSecondMachine, secondMachineSees(remote, link))
+	t.Logf("preflight %s: %s showed the sign-in page and signed in", svcSecondMachine, originOf(link))
+	return originOf(link)
+}
+
+// newSessionIn starts a session in dir, already a workspace of the host, from
+// the signed-in page at origin and opens it. newSession adds the workspace
+// itself, which the host refuses for a registered folder.
+func (c *chromium) newSessionIn(t *testing.T, origin, dir string) {
+	t.Helper()
+	// A refusal's page, which may be the one shown, holds no form token.
+	if err := c.active(t).Navigate(origin + "/"); err != nil {
+		t.Fatal(err)
+	}
+	id := c.workspaceIn(t, dir)
+	var made struct{ Session, Problem string }
+	c.eval(t, fmt.Sprintf(`fetch('/sessions', {method: 'POST', body: 'workspace=' + encodeURIComponent(%s) + '&requestId=open-in-' + Date.now(),
+		headers: {'X-DSH-Token': %s, 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json'}})
+		.then((r) => r.json()).then((s) => ({Session: s.session || '', Problem: JSON.stringify(s)}))`, jsString(id), chromiumToken), &made)
+	if made.Session == "" {
+		t.Fatalf("no session started in workspace %s (%s): %s", id, dir, made.Problem)
+	}
+	c.openSession(t, origin, made.Session)
+}
+
+// workspaceIn is the id of the host's workspace at dir.
+func (c *chromium) workspaceIn(t *testing.T, dir string) string {
+	t.Helper()
+	var listed []storageWorkspaceView
+	c.eval(t, `fetch('/workspaces', {headers: {Accept: 'application/json'}}).then((r) => r.json())`, &listed)
+	i := slices.IndexFunc(listed, func(w storageWorkspaceView) bool { return sameDir(w.Path, dir) })
+	if i < 0 {
+		t.Fatalf("%s is not among the host's workspaces %+v", dir, listed)
+	}
+	return listed[i].ID
 }
 
 // chooserRoots is a layer that lets the chooser browse dirs.
@@ -163,9 +215,11 @@ func chooserPick(t *testing.T, c *chromium, origin, dir string) {
 	if err := b.Click("#dirpick-add-button"); err != nil {
 		t.Fatal(err)
 	}
-	c.awaitTrue(t, time.Minute, "the page after picking "+dir, `location.pathname === '/'`)
-	c.awaitTrue(t, time.Minute, "the workspace "+dir+" in the sidebar",
-		`document.getElementById('nav-list').textContent.includes(`+jsString(filepath.Base(dir))+`)`)
+	// The pick leads home, which a host with no model answers with /setup, a page
+	// without the sidebar: the host's own list says what was registered.
+	c.awaitTrue(t, time.Minute, "the page after picking "+dir,
+		`['/', '/setup'].includes(location.pathname) && document.readyState === 'complete'`)
+	c.workspaceIn(t, dir)
 }
 
 // desktopApp is one application GET /open-in answers.

@@ -232,7 +232,7 @@ func TestOnlyAProgramIsALauncher(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer l.Close()
+		t.Cleanup(func() { _ = l.Close() })
 		bad = append(bad, sock)
 	}
 	for _, p := range bad {

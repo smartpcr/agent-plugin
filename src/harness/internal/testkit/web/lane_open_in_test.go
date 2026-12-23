@@ -5,8 +5,10 @@ package web
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
@@ -17,7 +19,8 @@ import (
 // what GET /open-in answers, an operator application among them, in the panel,
 // in the sidebar row's actions and in the file browser's header, and "Create
 // your plugin" lands on a new session with the creator preset and a first
-// draft. It opens no application: that is DH-E-HOST-10's.
+// draft. The web profile declares only the standard preset, so the lane inserts
+// the shipped creator beside it. It opens no application: that is DH-E-HOST-10's.
 func TestLaneOpenInAndCreatePlugin(t *testing.T) {
 	if runtime.GOOS == "linux" && os.Getenv("DISPLAY") == "" {
 		// The host offers "open in" only with a display; nothing is drawn on it.
@@ -28,7 +31,7 @@ func TestLaneOpenInAndCreatePlugin(t *testing.T) {
 		t.Fatal(err)
 	}
 	edits := "- id: host.openpath\n  merge:\n    apps:\n      - id: lane-app\n        label: Lane App\n        kind: editor\n        command: ['" + filepath.ToSlash(exe) + "']\n"
-	r := startLaneEdits(t, "", edits, nil, nil, laneText("m1", "Ready."))
+	r := startLaneEdits(t, laneCreatorInsert(t), edits, nil, nil, laneText("m1", "Ready."))
 	r.open(t)
 	// Wide enough for the sidebar to be drawn beside the session.
 	if err := r.b.Viewport(1440, 900); err != nil {
@@ -73,6 +76,7 @@ func TestLaneOpenInAndCreatePlugin(t *testing.T) {
 	if err := r.b.Click("#session-panel-toggle"); err != nil {
 		t.Fatal(err)
 	}
+	r.waitFor(t, "\"Create your plugin\" in the panel", `document.querySelector('#session-panel form[data-route="plugins.create"] button').getBoundingClientRect().height > 0`)
 	if err := r.b.Click(`#session-panel form[data-route="plugins.create"] button`); err != nil {
 		t.Fatal(err)
 	}
@@ -81,4 +85,16 @@ func TestLaneOpenInAndCreatePlugin(t *testing.T) {
 	if w := r.in.Stop(); !w.Empty() {
 		t.Errorf("tripwires %+v", w)
 	}
+}
+
+// laneCreatorInsert is an entry declaring the shipped creator preset
+// (agentpreset/presets/creator.yml).
+func laneCreatorInsert(t *testing.T) string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.FromSlash("../../boot/agentpreset/presets/creator.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return "    - id: preset.creator\n      name: agent.preset\n      config:\n" +
+		regexp.MustCompile(`(?m)^(.)`).ReplaceAllString(strings.ReplaceAll(string(b), "\r\n", "\n"), "        $1")
 }

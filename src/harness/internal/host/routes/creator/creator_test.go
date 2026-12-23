@@ -58,6 +58,7 @@ func (c *commands) Create(_ context.Context, r conversation.CreateRequest) (conv
 }
 
 type env struct {
+	root   *cordis.Context
 	routes *web.Routes
 	cmds   *commands
 	reg    *workspace.Registry
@@ -73,7 +74,7 @@ func newEnv(t *testing.T, who access.Principal, presets ...string) *env {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = st.Close(bg) })
-	e := &env{cmds: &commands{sessions: session.NewService(root, st, session.Config{})}, drafts: composer.NewMemory()}
+	e := &env{root: root, cmds: &commands{sessions: session.NewService(root, st, session.Config{})}, drafts: composer.NewMemory()}
 	if e.reg, err = workspace.Open(bg, st); err != nil {
 		t.Fatal(err)
 	}
@@ -175,7 +176,23 @@ func TestCreateRefusals(t *testing.T) {
 
 func TestNoRouteWithoutTheCreatorPreset(t *testing.T) {
 	e := newEnv(t, access.OwnerPrincipal(), "standard")
-	if n := len(e.routes.List()); n != 0 {
-		t.Errorf("%d routes", n)
+	e.add(t)
+	if rec := e.post(""); len(e.routes.List()) != 0 || rec.Code != http.StatusNotFound || len(e.cmds.created) != 0 {
+		t.Errorf("%d routes, the post answers %d, created %+v", len(e.routes.List()), rec.Code, e.cmds.created)
+	}
+
+	// On a host the preset is an entry of its own, declared after this one loaded.
+	reg, _ := agentpreset.Key.Lookup(e.root)
+	f, err := e.root.Apply("preset.creator", func(ctx *cordis.Context) error {
+		return reg.Declare(ctx, agentpreset.Declaration{ID: creator.Preset})
+	})
+	if err == nil {
+		err = f.Wait()
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec := e.post(""); len(e.routes.List()) != 1 || rec.Header().Get("Location") != "/sessions/new-1" {
+		t.Errorf("with the preset declared later: %d routes, the post answers %d", len(e.routes.List()), rec.Code)
 	}
 }

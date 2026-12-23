@@ -113,6 +113,57 @@ func (c *chromium) tab(t *testing.T) *browser.Browser {
 	return b
 }
 
+// attach makes the first page of the Chromium at c.remote the normal window.
+func (c *chromium) attach() error {
+	b, err := browser.Attach(c.ctx, c.remote)
+	if err != nil {
+		return err
+	}
+	c.normal, c.tabs, c.opened = b, []*browser.Browser{b}, append(c.opened, b)
+	return nil
+}
+
+// twoTabs starts c's normal window and opens a second tab in it; each has run a
+// script.
+func (c *chromium) twoTabs() (one, two *browser.Browser, err error) {
+	if one, err = browser.New(c.ctx, filepath.Join(c.dir, "normal")); err != nil {
+		return nil, nil, err
+	}
+	c.normal, c.opened = one, append(c.opened, one)
+	if two, err = one.NewTab(); err != nil {
+		return nil, nil, fmt.Errorf("the second tab: %w", err)
+	}
+	c.opened = append(c.opened, two)
+	for i, b := range []*browser.Browser{one, two} {
+		if n, err := browser.Eval[int](b, "1 + 1"); err != nil || n != 2 {
+			return nil, nil, fmt.Errorf("tab %d runs no script: %d, %v", i+1, n, err)
+		}
+	}
+	return one, two, nil
+}
+
+// loaded opens at in the active tab and is the status and the text of the page it shows.
+func (c *chromium) loaded(at string) (status int, text string, err error) {
+	b := c.tabs[len(c.tabs)-1]
+	// A 4xx page can fail the navigation; its status decides.
+	navErr := b.Navigate(at)
+	raw, err := browser.Eval[json.RawMessage](b, `({Status: performance.getEntriesByType('navigation')[0].responseStatus, HTML: document.documentElement.outerHTML})`)
+	if err != nil {
+		return 0, "", errors.Join(navErr, err)
+	}
+	var page struct {
+		Status int
+		HTML   string
+	}
+	if err := json.Unmarshal(raw, &page); err != nil {
+		return 0, "", err
+	}
+	if page.Status == 0 {
+		return 0, "", errors.Join(navErr, errors.New("no answer"))
+	}
+	return page.Status, page.HTML, nil
+}
+
 // active is the normal window's active tab.
 func (c *chromium) active(t *testing.T) *browser.Browser {
 	t.Helper()

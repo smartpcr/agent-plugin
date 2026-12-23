@@ -166,6 +166,10 @@ type Route struct {
 	Form any
 	// Limits overrides Config's body and handler-time limits.
 	Limits Limits
+	// Absent, when set and true, makes the route as if it were not registered: List
+	// omits it and a request answers 404. It is asked on each call, so a route can
+	// follow a service that becomes ready after its owner loaded.
+	Absent func() bool
 	// Handle is the handler; required. Its request's context ends with the client,
 	// the listener, the handler timeout or the owner's effect.
 	Handle func(rq *Request) Response
@@ -582,11 +586,14 @@ func (r *Routes) remove(g *group) {
 	}
 }
 
-// List is every registered route, sorted by name.
+// List is every registered route that is not Absent now, sorted by name.
 func (r *Routes) List() []Info {
 	t := r.table.Load()
 	out := make([]Info, 0, len(t.entries))
 	for _, e := range t.entries {
+		if e.absent() {
+			continue
+		}
 		out = append(out, Info{Name: e.route.Name, Method: e.route.Method, Pattern: e.route.Pattern,
 			Kind: e.route.Kind, Access: e.route.Access, Activation: e.route.Activation, Params: wildcards(e.route.Pattern),
 			Owner: e.owner})
@@ -745,6 +752,10 @@ func (r *Routes) Refuse(w http.ResponseWriter, req *http.Request, status int, re
 // stream handler runs ungated or compressed. The opposite mismatch only gates a
 // non-stream route more strictly and is served.
 func (e *entry) ServeHTTP(w http.ResponseWriter, req *http.Request) {
+	if e.absent() {
+		e.routes.reply(w, req, e, &Problem{Status: http.StatusNotFound})
+		return
+	}
 	if e.route.Kind.longLived() {
 		if stream, ok := listen.Streaming(req.Context()); ok && !stream {
 			e.routes.reply(w, req, e, &Problem{Status: http.StatusServiceUnavailable, Key: msgRouteChanged, RetryAfter: 1})
@@ -763,6 +774,8 @@ func (e *entry) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	defer stop()
 	e.routes.serve(w, req.WithContext(ctx), e)
 }
+
+func (e *entry) absent() bool { return e.route.Absent != nil && e.route.Absent() }
 
 // group is the lifetime of the routes of one Handle call and their handlers.
 type group struct {

@@ -61,7 +61,7 @@ func TestOpenAWorkspaceInAnApplicationOnlyAtTheMachine(t *testing.T) {
 		m5CloseApps(t)
 
 		origin = m5OverSSH(t, s, remote, writeLayer(t, s19NoOpen))
-		remote.newSession(t, origin, dir)
+		remote.newSessionIn(t, origin, dir)
 		wantNoOpenIn(t, remote, editor)
 		for _, app := range []string{files, editor} {
 			if p := appProcess(t, app, dir); p.Started {
