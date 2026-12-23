@@ -582,7 +582,8 @@ func TestViewerAccessOverEveryRegisteredRoute(t *testing.T) {
 	}
 	// A share another host process on this home holds is shown to the owner
 	// read-only: no stop control this process could not honour.
-	other := must(sessionshare.New(context.Background(), must(kv.DBKey.Get(p.ctx)), sessionshare.Options{Origin: "http://127.0.0.1:1"}))
+	const servedAt = "http://127.0.0.1:1"
+	other := must(sessionshare.New(context.Background(), must(kv.DBKey.Get(p.ctx)), sessionshare.Options{Origin: servedAt}))
 	foreign, _, err := other.Create(context.Background(), ownerPeer, sessionshare.CreateRequest{Session: "shared", Lifetime: time.Hour, Acknowledged: true})
 	if err != nil {
 		t.Fatal(err)
@@ -591,10 +592,14 @@ func TestViewerAccessOverEveryRegisteredRoute(t *testing.T) {
 	if !strings.Contains(got, `data-share-readonly="`+string(foreign.ID)+`"`) || strings.Contains(got, `data-share-stop="`+string(foreign.ID)+`"`) {
 		t.Errorf("the owner's page does not show the other process's share %s read-only", foreign.ID)
 	}
+	// The badge names the listener that serves it, where the owner can stop it.
+	if want := `data-share-readonly="` + string(foreign.ID) + `">held by the dsh process at ` + servedAt + `; stop it there</span>`; !strings.Contains(got, want) {
+		t.Errorf("the other process's share is shown without its listener, want %s", want)
+	}
 	// A stop asked of this process is refused, and the share lives on.
 	foreignStop := "/sessions/shared/shares/" + string(foreign.ID)
-	if code, body := p.send(t, http.MethodDelete, foreignStop, owner, ownerToken); code != http.StatusConflict || !strings.Contains(body, string(sessionshare.ReasonElsewhere)) {
-		t.Errorf("stopping the other process's live share: %d %s, want 409 %s", code, body, sessionshare.ReasonElsewhere)
+	if code, body := p.send(t, http.MethodDelete, foreignStop, owner, ownerToken); code != http.StatusConflict || !strings.Contains(body, string(sessionshare.ReasonElsewhere)) || !strings.Contains(body, " "+servedAt+";") {
+		t.Errorf("stopping the other process's live share: %d %s, want 409 %s naming %s", code, body, sessionshare.ReasonElsewhere, servedAt)
 	}
 	if live := other.List("shared"); len(live) != 1 || live[0].ID != foreign.ID {
 		t.Errorf("after the refused stop the other process holds %+v, want %s", live, foreign.ID)

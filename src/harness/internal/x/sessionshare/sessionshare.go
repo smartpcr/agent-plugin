@@ -170,7 +170,10 @@ func (s Share) Principal() access.Principal {
 type CreateRequest struct {
 	Session session.ID
 	Label   string
-	// Lifetime is the share's lifetime; zero is Config.DefaultLifetime.
+	// Lifetime is the share's lifetime, more than zero and at most
+	// Config.MaxLifetime. There is no default here: zero is refused as
+	// ReasonInvalidLifetime. Config.DefaultLifetime is only what the owner's form
+	// starts with.
 	Lifetime time.Duration
 	// Acknowledged is the ticked acknowledgement under the exposure statement.
 	Acknowledged bool

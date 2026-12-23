@@ -56,6 +56,7 @@ var views = map[string]string{
 	"schedule.new":           "schedules",
 	"schedule.read":          "schedules",
 	"trajectory.open":        "trajectory",
+	"share.join":             "session", // an invitation: it draws no page and redirects to the shared session
 }
 
 // Commands are the built-in commands a shortcut use names: ui.keys' own and

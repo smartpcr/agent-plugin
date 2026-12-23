@@ -29,9 +29,10 @@ type badge struct {
 
 // shareRow is one share as the owner's surfaces draw it. Stop is the stop
 // control's path; it is empty for a share this host process does not hold (a
-// row another process left open in the shared audit), which is shown read-only.
+// row another process left open in the shared audit), which is shown read-only
+// with the origin of the Listener that serves it.
 type shareRow struct {
-	ID, Label, State, Until, Joined, Stop string
+	ID, Label, State, Until, Joined, Stop, Listener string
 }
 
 type panelView struct {
@@ -44,6 +45,8 @@ type panelView struct {
 	Token      string
 	Headers    string
 	Invite     string
+	// Local draws the notice that the link works on this machine only.
+	Local bool
 }
 
 type listView struct {
@@ -59,7 +62,7 @@ type auditRow struct {
 }
 
 var views = template.Must(ui.Template("sessionshare").Funcs(template.FuncMap{"stopOf": stopOf, "requestID": requestID}).Parse(
-	`{{define "share.stop"}}{{if .Stop}}<form class="share-stop" method="post" action="{{.Stop}}" hx-delete="{{.Stop}}" hx-headers="{{.Headers}}"><input type="hidden" name="_token" value="{{.Token}}"><button type="submit" class="k-button" data-variant="ghost" data-share-stop="{{.ID}}">{{t "share.stop"}}</button></form>{{else}}<span class="share-readonly" data-share-readonly="{{.ID}}">{{t "share.elsewhere"}}</span>{{end}}{{end}}` +
+	`{{define "share.stop"}}{{if .Stop}}<form class="share-stop" method="post" action="{{.Stop}}" hx-delete="{{.Stop}}" hx-headers="{{.Headers}}"><input type="hidden" name="_token" value="{{.Token}}"><button type="submit" class="k-button" data-variant="ghost" data-share-stop="{{.ID}}">{{t "share.stop"}}</button></form>{{else}}<span class="share-readonly" data-share-readonly="{{.ID}}">{{t "share.elsewhere" .Listener}}</span>{{end}}{{end}}` +
 		`{{define "share.row"}}<li class="share-row" data-share="{{.ID}}" data-state="{{.State}}"><span class="share-label">{{if .Label}}{{.Label}}{{else}}{{t "share.unlabelled"}}{{end}}</span> <span class="share-state">{{if .Joined}}{{t "share.joined"}}{{else}}{{t "share.waiting"}}{{end}}</span> <time class="share-until" datetime="{{.Until}}">{{t "share.until" .Until}}</time></li>{{end}}` +
 		`{{define "share.status"}}<div class="share-status" id="share-status" data-session="{{.Session}}" role="status">` +
 		`{{if .Viewer}}{{range .Shares}}<p class="share-banner" id="share-banner" data-share="{{.ID}}">{{t "share.banner" $.Session .Until}}</p>{{end}}` +
@@ -70,6 +73,7 @@ var views = template.Must(ui.Template("sessionshare").Funcs(template.FuncMap{"st
 		`<div class="share-exposure" id="share-exposure"><p>{{t "share.exposure"}}</p><ul>{{range .Operations}}<li data-op="{{.}}">{{.}}</li>{{end}}</ul><p class="share-not-redacted">{{t "share.not-redacted"}}</p></div>` +
 		`{{if .Invite}}<p class="share-invite" id="share-invite">{{t "share.invite"}} <input type="text" readonly value="{{.Invite}}" id="share-invite-link"></p>{{end}}` +
 		`<form class="share-create" id="share-create" method="post" action="{{.Action}}" hx-post="{{.Action}}" hx-headers="{{.Headers}}" hx-target="#share-panel" hx-swap="outerHTML"><input type="hidden" name="_token" value="{{.Token}}"><input type="hidden" name="requestId" value="{{requestID}}">` +
+		`{{if .Local}}<p class="share-local" id="share-local">{{t "share.local"}}</p>{{end}}` +
 		`<label for="share-label">{{t "share.label"}}</label> <input type="text" id="share-label" name="label" maxlength="80">` +
 		`<label for="share-lifetime">{{t "share.lifetime"}}</label> <input type="number" id="share-lifetime" name="lifetime" min="1" max="{{.Max}}" value="{{.Default}}" required>` +
 		`<label class="share-ack"><input type="checkbox" id="share-acknowledged" name="acknowledged" value="true" required> {{t "share.acknowledge"}}</label>` +
@@ -81,11 +85,11 @@ var views = template.Must(ui.Template("sessionshare").Funcs(template.FuncMap{"st
 
 // stopControl is one share's stop control.
 type stopControl struct {
-	ID, Stop, Token, Headers string
+	ID, Stop, Listener, Token, Headers string
 }
 
 func stopOf(r shareRow, token, headers string) stopControl {
-	return stopControl{ID: r.ID, Stop: r.Stop, Token: token, Headers: headers}
+	return stopControl{ID: r.ID, Stop: r.Stop, Listener: r.Listener, Token: token, Headers: headers}
 }
 
 // requestID makes each drawn create form one request: a resubmitted form is

@@ -114,6 +114,12 @@ func New(ctx context.Context, db kv.DB, o Options) (*Registry, error) {
 // Config is the registry's config with its defaults filled.
 func (r *Registry) Config() Config { return r.cfg }
 
+// local reports a listener only this machine reaches, so an invitation link works
+// elsewhere only through a forward the operator set up.
+func (r *Registry) local() bool {
+	return r.opts.Transport == nil || r.opts.Transport.Mode() == listen.Local
+}
+
 func randomBytes(n int) ([]byte, error) {
 	b := make([]byte, n)
 	_, err := rand.Read(b)

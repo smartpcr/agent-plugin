@@ -78,7 +78,9 @@ type Panel struct {
 	NotRedacted     bool     `json:"notRedacted"`
 	DefaultLifetime int      `json:"defaultLifetime"`
 	MaxLifetime     int      `json:"maxLifetime"`
-	Shares          []Share  `json:"shares"`
+	// Local says the link works only on this machine or through a forward.
+	Local  bool    `json:"local"`
+	Shares []Share `json:"shares"`
 }
 
 // Created is share.create's answer; Invite is shown once and is empty for a
@@ -116,12 +118,12 @@ func (h *handlers) drawPanel(rq *web.Request, v ui.View[panelView], invite strin
 	if wantsJSON(rq) {
 		return answerJSON(Panel{Operations: ViewerRole().Actions, NotRedacted: true,
 			DefaultLifetime: int(cfg.DefaultLifetime / time.Minute), MaxLifetime: int(cfg.MaxLifetime / time.Minute),
-			Shares: nonNil(shares)})
+			Local: h.reg.local(), Shares: nonNil(shares)})
 	}
 	env := rq.Env()
 	return web.View(v, panelView{Session: sid, Operations: ViewerRole().Actions,
 		Default: int(cfg.DefaultLifetime / time.Minute), Max: int(cfg.MaxLifetime / time.Minute),
-		Action: "/sessions/" + sid + "/shares", Shares: h.rows(shares), Token: env.FormToken, Headers: formHeaders(env), Invite: invite})
+		Action: "/sessions/" + sid + "/shares", Shares: h.rows(shares), Token: env.FormToken, Headers: formHeaders(env), Invite: invite, Local: h.reg.local()})
 }
 
 func (h *handlers) create(rq *web.Request) web.Response {
@@ -158,8 +160,8 @@ func (h *handlers) stop(rq *web.Request) web.Response {
 	if err != nil {
 		return h.refuse(rq, err)
 	}
-	if slices.ContainsFunc(rows, func(r AuditRow) bool { return r.Share == id }) {
-		return h.refuse(rq, herr.Newf(ReasonElsewhere, "share %s is held by another dsh process on this home; stop it there", id))
+	if i := slices.IndexFunc(rows, func(r AuditRow) bool { return r.Share == id }); i >= 0 {
+		return h.refuse(rq, herr.Newf(ReasonElsewhere, "share %s is held by the dsh process at %s; stop it there", id, rows[i].Listener))
 	}
 	return web.NoContent()
 }
@@ -233,7 +235,7 @@ func (h *handlers) badgeOf(env ui.Req, sid session.ID, st Status) badge {
 	b := badge{Viewer: st.Viewer, Session: string(sid), Shares: h.rows(st.Shares), Token: env.FormToken, Headers: formHeaders(env),
 		Panel: "/sessions/" + string(sid) + "/share"}
 	for _, a := range st.Elsewhere {
-		b.Shares = append(b.Shares, shareRow{ID: string(a.Share), Label: a.Label, State: string(stateOf(a)), Until: stamp(a.Until), Joined: stamp(a.Joined)})
+		b.Shares = append(b.Shares, shareRow{ID: string(a.Share), Label: a.Label, State: string(stateOf(a)), Until: stamp(a.Until), Joined: stamp(a.Joined), Listener: a.Listener})
 	}
 	return b
 }

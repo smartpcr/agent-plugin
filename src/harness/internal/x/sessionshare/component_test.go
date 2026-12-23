@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -63,6 +64,13 @@ func must[T any](v T, err error) T {
 
 func newRig(t *testing.T) *rig {
 	t.Helper()
+	return newRigOn(t, listen.Config{})
+}
+
+// newRigOn is newRig with the listener of cfg, on a free port.
+func newRigOn(t *testing.T, cfg listen.Config) *rig {
+	t.Helper()
+	cfg.Port = new(uint16(0))
 	h := &rig{root: cordis.New(), db: openDB(t)}
 	r := h.root
 	r.Loggers().ClearExporters()
@@ -72,7 +80,7 @@ func newRig(t *testing.T) *rig {
 		c   *cordis.Component
 		cfg any
 	}{
-		{listen.Component, listen.Config{Port: new(uint16(0))}},
+		{listen.Component, cfg},
 		{access.Component, cordis.None{}},
 		{web.Component, web.Config{}},
 		{auth.Component, auth.Config{}},
@@ -298,6 +306,44 @@ func TestShareJoinViewAndStopOverTheHost(t *testing.T) {
 	}
 	if got := h.status(t, http.MethodGet, "/sessions/s1/share/status", h.owner, nil); got != http.StatusOK {
 		t.Fatalf("owner share.status: %d", got)
+	}
+}
+
+// In local mode the create form says that the link works on this machine only, or
+// through a forward the operator set up; on a listener other machines reach it
+// does not (x-liveshare-webworker.md sec. 6.2, "Transport").
+func TestPanelSaysWhenTheLinkIsLocal(t *testing.T) {
+	form := regexp.MustCompile(`(?s)<form class="share-create".*?</form>`)
+	for name, c := range map[string]struct {
+		cfg   listen.Config
+		local bool
+	}{
+		"local":  {listen.Config{}, true},
+		"remote": {listen.Config{TrustedHosts: []string{"dsh.example"}}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newRigOn(t, c.cfg)
+			var p map[string]any
+			if err := json.Unmarshal(h.read(t, h.do(t, http.MethodGet, h.origin+"/sessions/s1/share", h.owner, nil)), &p); err != nil {
+				t.Fatal(err)
+			}
+			if p["local"] != c.local {
+				t.Errorf("the panel's JSON says local %v, want %v", p["local"], c.local)
+			}
+			for lang, text := range map[string]string{"en": "or through a forward you set up", "zh": "或通过你设置的转发使用"} {
+				req := must(http.NewRequest(http.MethodGet, h.origin+"/sessions/s1/share", nil))
+				req.Header.Set("Accept", "text/html")
+				req.Header.Set("Accept-Language", lang)
+				req.AddCookie(h.owner)
+				got := form.FindString(string(h.read(t, must(h.client.Do(req)))))
+				if got == "" {
+					t.Fatalf("%s: the panel has no create form", lang)
+				}
+				if strings.Contains(got, `id="share-local"`) != c.local || strings.Contains(got, text) != c.local {
+					t.Errorf("%s: the form carries the local notice: want %v\n%s", lang, c.local, got)
+				}
+			}
+		})
 	}
 }
 
