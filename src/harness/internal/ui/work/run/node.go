@@ -68,13 +68,16 @@ func row(s transcript.State) workflow.Row {
 // Def is the workflow-run node definition (DH-D-UIWORK-6): one node per run,
 // in the transcript at its start, redrawn on each member and on the end. The
 // node is drawn through Closed, the hook that knows the session: a run in
-// flight carries the turn's Stop, which is how a foreground run ends
-// (ui-work.md §6.2, run.read: "a foreground run ends with session.cancel").
+// flight carries its Stop (ui-work.md §6.2, run.read): "a foreground run ends
+// with A19's session.cancel, a background run with job.kill of its job".
 func Def() transcript.NodeDef {
 	draw := func(s transcript.State, sid string, env ui.Req) transcript.Node {
 		n := Build(row(s))
 		if sid != "" && !n.Settled {
-			n.Stop = "/sessions/" + url.PathEscape(sid) + "/cancel"
+			n.Stop, n.StopRoute = "/sessions/"+url.PathEscape(sid)+"/cancel", "session.cancel"
+			if n.Job != "" {
+				n.Stop, n.StopRoute = "/sessions/"+url.PathEscape(sid)+"/jobs/"+url.PathEscape(n.Job)+"/stop", "work.job.stop"
+			}
 			n.Token = env.FormToken
 		}
 		h, err := HTML(env, n)
