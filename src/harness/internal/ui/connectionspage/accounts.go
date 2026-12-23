@@ -46,6 +46,8 @@ type Accounts interface {
 	// opens to authorize it.
 	Link(ctx context.Context, server string) (string, error)
 	Unlink(ctx context.Context, server string) error
+	// Accounts is called on every interval of every watching tab, so it must
+	// not read the saved grants each time (oauth.GrantsEvery).
 	Accounts(ctx context.Context) []oauth.Account
 }
 
@@ -66,7 +68,7 @@ type Deps struct {
 	// Accounts is nil while no account service is mounted.
 	Accounts Accounts
 	// Hosted picks the hosted connectors' accounts out of what Accounts
-	// answered, so one read of the saved grants draws both; nil when none is.
+	// answered, so one answer draws both; nil when none is.
 	Hosted func([]oauth.Account) []connector.AccountView
 	// Connectors are the other mounted sources that answer from memory;
 	// SkillSets, nil while not mounted, reads the disk.
@@ -299,9 +301,11 @@ func (a action) handle(rq *web.Request, d Deps) web.Response {
 // accounts and the connectors are compared with what the tab shows and redrawn
 // when they changed. The web providers are not: a redraw would undo a choice
 // being made. The skill sets are read again every SetsEvery and after each action
-// of Routes. A row that appears brings its answer slot. Once an account no longer waits for its
-// authorization, the link in its slot is spent and is taken away; any other
-// answer in the slot stays, such as the reason an unlink failed.
+// of Routes, the saved grants every oauth.GrantsEvery and after each change of
+// an account. A row that appears brings its answer slot. Once an
+// account no longer waits for its authorization, the link in its slot is spent
+// and is taken away; any other answer in the slot stays, such as the reason an
+// unlink failed.
 func Source(interval time.Duration, deps func() Deps) stream.Source {
 	return stream.Source{Topic: Topic, Class: stream.State, Access: access.Owner(),
 		Open: func(sub stream.Subscription) error {

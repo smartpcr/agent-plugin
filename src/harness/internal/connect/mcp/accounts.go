@@ -151,7 +151,8 @@ func (a *Accounts) offline() (*oauth.Manager, error) {
 	return oauth.New(oauth.Options{Secrets: store, Origin: a.callbackOrigin, Ledger: a.ledger, Log: a.log}, a.servers...)
 }
 
-// Accounts is the token-free view of every oauth server's account.
+// Accounts is the token-free view of every oauth server's account. It may be
+// called often (oauth.Manager.Accounts).
 func (a *Accounts) Accounts(ctx context.Context) []oauth.Account {
 	if m := a.m.Load(); m != nil {
 		return m.Accounts(ctx)
@@ -164,7 +165,7 @@ func (a *Accounts) Accounts(ctx context.Context) []oauth.Account {
 }
 
 // Connectors is the hosted connectors' part of accounts, an answer of
-// Accounts. It reads nothing: each Accounts call resolves every saved grant.
+// Accounts. It reads nothing.
 func (a *Accounts) Connectors(accounts []oauth.Account) []connector.AccountView {
 	return hosted.Views(slices.DeleteFunc(slices.Clone(accounts), func(v oauth.Account) bool { return !a.connectors[v.Server] }))
 }

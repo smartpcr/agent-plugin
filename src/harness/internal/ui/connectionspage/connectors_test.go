@@ -29,6 +29,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/listen"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/stream"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/human/secret"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/connectionspage"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/settings"
@@ -251,14 +252,13 @@ func TestSkillSetPhasesAndActions(t *testing.T) {
 	}
 }
 
-type countedAccounts struct {
-	fixedAccounts
-	reads *atomic.Int32
-}
+// countedSecrets is a secret source that holds nothing.
+type countedSecrets struct{ reads atomic.Int32 }
 
-func (c countedAccounts) Accounts(context.Context) []oauth.Account {
+func (*countedSecrets) Origin() string { return "counted" }
+func (c *countedSecrets) Lookup(context.Context, secret.Ref) (secret.Value, bool, error) {
 	c.reads.Add(1)
-	return c.fixedAccounts
+	return secret.Value{}, false, nil
 }
 
 type countedSets struct {
@@ -527,20 +527,26 @@ func firstAndLastService(t *testing.T) {
 	}
 }
 
-// Watching the accounts reads them once per interval, for the servers' rows and
-// the hosted connectors' together, never asks a web provider, and verifies the skill sets only every SetsEvery.
+// Watching reads each saved grant once per oauth.GrantsEvery, however many tabs
+// watch and for the servers' rows and the hosted connectors' together, never
+// asks a web provider, and verifies the skill sets only every SetsEvery.
 func TestWatchingReadsOnlyWhatItDraws(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		var reads, checks atomic.Int32
+		var checks atomic.Int32
+		grants := &countedSecrets{}
+		accounts, err := oauth.New(oauth.Options{Secrets: secret.NewStore(grants), Origin: func() string { return "http://127.0.0.1:7777" }},
+			oauth.Server{Name: "wiki", Issuer: "https://auth.example.com", Resource: "https://wiki.example.com"},
+			oauth.Server{Name: "tickets", Issuer: "https://auth.example.com", Resource: "https://tickets.example.com"})
+		if err != nil {
+			t.Fatal(err)
+		}
 		sets := &countedSets{views: views{{Connector: "notes", Kind: connector.SkillSet, Phase: connector.Connected}}}
 		svc := connweb.New(connweb.Config{})
 		if _, err := svc.RegisterSearch(countedWeb{checks: &checks}); err != nil {
 			t.Fatal(err)
 		}
 		d := settings.Deps{
-			Accounts: func() (connectionspage.Accounts, bool) {
-				return countedAccounts{fixedAccounts{{Server: "wiki", Phase: oauth.Unlinked}}, &reads}, true
-			},
+			Accounts:  func() (connectionspage.Accounts, bool) { return accounts, true },
 			Hosted:    hosted.Views,
 			SkillSets: func() (connectionspage.SkillSets, bool) { return sets, true },
 			Web:       func() (connweb.Service, bool) { return svc, true },
@@ -549,24 +555,28 @@ func TestWatchingReadsOnlyWhatItDraws(t *testing.T) {
 		if checks.Load() == 0 {
 			t.Fatal("the page itself does not ask the provider, so the test proves nothing")
 		}
+		<-time.After(oauth.GrantsEvery)
 		checks.Store(0)
-		reads.Store(0)
+		grants.reads.Store(0)
 		sets.reads.Store(0)
-		w := watch(t, d)
+		w, other := watch(t, d), watch(t, d)
 		<-time.After(connectionspage.SetsEvery + time.Second)
+		if !strings.Contains(other.since(0), `id="account-wiki"`) {
+			t.Fatalf("the second tab drew no account:\n%s", other.since(0))
+		}
 		for _, row := range []string{`id="account-wiki"`, `id="connector-wiki"`, `id="connector-notes"`} {
 			if !strings.Contains(w.since(0), row) {
 				t.Fatalf("the stream drew no %s:\n%s", row, w.since(0))
 			}
 		}
-		if n := reads.Load(); n < 40 || n > 46 {
-			t.Errorf("%d account reads in 11 s, want one per 250 ms", n)
+		if n := grants.reads.Load(); n != 4 {
+			t.Errorf("two tabs read the grants of two servers %d times in 11 s, want 4", n)
 		}
 		if n := checks.Load(); n != 0 {
 			t.Errorf("watching asked the web provider %d times", n)
 		}
-		if n := sets.reads.Load(); n != 2 {
-			t.Errorf("the skill sets were verified %d times in 11 s, want 2", n)
+		if n := sets.reads.Load(); n != 4 {
+			t.Errorf("two tabs verified the skill sets %d times in 11 s, want 4", n)
 		}
 	})
 }
