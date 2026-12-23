@@ -1,0 +1,59 @@
+run: test TestTrackedTestPastItsDeadline
+command: CGO_ENABLED=1 GOWORK=off go -C src/harness test -tags= -race -shuffle=on -v -count=3 -timeout 30m -run '^TestTrackedTestPastItsDeadline$' ./internal/testkit/scenario
+commit: d6fb10f6d177ecbe6ea3a93e3915c57525f2ac3a
+tree: clean
+started: 2026-12-23T09:40:53Z
+-test.shuffle 1798018957859641600
+=== RUN   TestTrackedTestPastItsDeadline
+=== RUN   TestTrackedTestPastItsDeadline/blocked_child
+=== NAME  TestTrackedTestPastItsDeadline
+    scenario_test.go:694: the child exited false after 1m6.2260313s; want it stopped soon after the deadline
+    scenario_test.go:701: the released test was abandoned: scenario: TestTrackedTestPastItsDeadline (TestTrackedTestPastItsDeadline) still runs 2s after its deadline of 3s and the stop of its trees
+=== RUN   TestTrackedTestPastItsDeadline/stuck
+--- FAIL: TestTrackedTestPastItsDeadline (86.24s)
+    --- PASS: TestTrackedTestPastItsDeadline/blocked_child (66.23s)
+    --- PASS: TestTrackedTestPastItsDeadline/stuck (5.02s)
+=== RUN   TestTrackedTestPastItsDeadline
+=== RUN   TestTrackedTestPastItsDeadline/blocked_child
+=== NAME  TestTrackedTestPastItsDeadline
+    scenario_test.go:694: the child exited false after 1m5.1993615s; want it stopped soon after the deadline
+    scenario_test.go:701: the released test was abandoned: scenario: TestTrackedTestPastItsDeadline (TestTrackedTestPastItsDeadline) still runs 2s after its deadline of 3s and the stop of its trees
+=== RUN   TestTrackedTestPastItsDeadline/stuck
+--- FAIL: TestTrackedTestPastItsDeadline (94.32s)
+    --- PASS: TestTrackedTestPastItsDeadline/blocked_child (65.20s)
+    --- PASS: TestTrackedTestPastItsDeadline/stuck (5.18s)
+=== RUN   TestTrackedTestPastItsDeadline
+=== RUN   TestTrackedTestPastItsDeadline/blocked_child
+=== RUN   TestTrackedTestPastItsDeadline/stuck
+--- PASS: TestTrackedTestPastItsDeadline (18.33s)
+    --- PASS: TestTrackedTestPastItsDeadline/blocked_child (3.05s)
+    --- PASS: TestTrackedTestPastItsDeadline/stuck (5.00s)
+FAIL
+FAIL	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario	200.027s
+FAIL
+ended: 2026-12-23T09:45:57Z
+exit: 1
+run: test TestDisconnectDuringMCPStartupEndsTheWait
+command: CGO_ENABLED=1 GOWORK=off go -C src/harness test -tags= -race -shuffle=on -v -count=3 -timeout 30m -run '^TestDisconnectDuringMCPStartupEndsTheWait$' ./internal/wire/acpserver
+commit: d6fb10f6d177ecbe6ea3a93e3915c57525f2ac3a
+tree: clean
+started: 2026-12-23T09:46:00Z
+-test.shuffle 1798019226110651800
+=== RUN   TestDisconnectDuringMCPStartupEndsTheWait
+2026/12/23 01:47:06 INFO connection closed cause="peer connection closed"
+    mcp_test.go:183: Serve still waits 5.0002171s after the disconnect; the MCP wait ignores it
+2026/12/23 01:47:11 INFO connection closed cause="io: read/write on closed pipe"
+--- FAIL: TestDisconnectDuringMCPStartupEndsTheWait (10.27s)
+=== RUN   TestDisconnectDuringMCPStartupEndsTheWait
+2026/12/23 01:47:16 INFO connection closed cause="peer connection closed"
+2026/12/23 01:47:18 INFO connection closed cause="io: read/write on closed pipe"
+--- PASS: TestDisconnectDuringMCPStartupEndsTheWait (2.35s)
+=== RUN   TestDisconnectDuringMCPStartupEndsTheWait
+2026/12/23 01:47:18 INFO connection closed cause="peer connection closed"
+2026/12/23 01:47:21 INFO connection closed cause="io: read/write on closed pipe"
+--- PASS: TestDisconnectDuringMCPStartupEndsTheWait (2.34s)
+FAIL
+FAIL	github.com/smartpcr/agent-plugin/src/harness/internal/wire/acpserver	18.688s
+FAIL
+ended: 2026-12-23T09:47:21Z
+exit: 1
