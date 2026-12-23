@@ -33,11 +33,11 @@ const openInCanary = "dsh-canary-open-in"
 
 // m5SecondMachine is the driver of the browser on the second machine, attached.
 // The rest of its health check needs a running host: m5OverSSH does it.
-func m5SecondMachine(t *testing.T) *chromium {
+func m5SecondMachine(t *testing.T, s *scenario.S) *chromium {
 	t.Helper()
 	addr := m5Input(t, svcSecondMachine, "DSH_SCENARIO_HOST2_BROWSER", "the DevTools address (ws:// or http://host:port) of the Chromium on the second machine")
 	m5Preflight(t, svcSecondMachine, onAnotherMachine(addr))
-	c := chromiumOn(t, addr)
+	c := m5Closes(s, chromiumOn(t, addr))
 	m5Preflight(t, svcSecondMachine, c.attach())
 	return c
 }

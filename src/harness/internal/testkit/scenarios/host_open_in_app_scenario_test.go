@@ -38,9 +38,9 @@ import (
 //dsh:scenario DH-E-HOST-10
 func TestOpenAWorkspaceInAnApplicationOnlyAtTheMachine(t *testing.T) {
 	scenario.Run(t, "DH-E-HOST-10", scenario.Needs{Bin: true, Deadline: 30 * time.Minute}, func(s *scenario.S) {
-		m5Cleanup(t, "DSH_SCENARIO_HOST10_CLEANUP", "closes the opened applications and the SSH session; {keep} is true when the process list is kept")
-		drive := m5Chromium(t)
-		remote := m5SecondMachine(t)
+		m5Cleanup(t, s, "DSH_SCENARIO_HOST10_CLEANUP", "closes the opened applications and the SSH session; {keep} is true when the process list is kept")
+		drive := m5Chromium(t, s)
+		remote := m5SecondMachine(t, s)
 
 		dir := realDir(t, s.Workspace)
 		h, origin := m5Launch(t, s, drive, []string{"ANTHROPIC_API_KEY=" + openInCanary})

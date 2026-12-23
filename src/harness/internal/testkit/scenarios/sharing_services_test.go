@@ -72,22 +72,31 @@ func m5End(t *testing.T, row, record string) {
 
 // m5Chromium is the chromium preflight (browser.Require's checks, recorded as
 // the row's preflight failure) and the driver over it.
-func m5Chromium(t *testing.T) *chromium {
+func m5Chromium(t *testing.T, s *scenario.S) *chromium {
 	t.Helper()
 	info, err := scenario.BrowserPreflight(t.Context())
 	m5Preflight(t, svcChromium, err)
 	t.Logf("preflight %s: %s %s", svcChromium, info.Path, info.Version)
-	return newChromium(t)
+	return m5Closes(s, newChromium(t))
+}
+
+// m5Closes closes c among the scenario's cleanups, so that a fault in its
+// evidence reaches the row, and before m5Cleanup's command ends what c uses.
+func m5Closes(s *scenario.S, c *chromium) *chromium {
+	s.Cleanup(c.close)
+	return c
 }
 
 // m5Cleanup registers the operator's cleanup command, input name, over {keep}:
 // "true" when the scenario failed, so the command keeps the capture and the
-// collector's file as evidence; else it deletes them. The home is a temp
-// directory, removed by the test.
-func m5Cleanup(t *testing.T, name, what string) {
+// collector's file as evidence; else it deletes them. It is one of the
+// scenario's cleanups (S.Cleanup), not of the test's, which run once the row is
+// written: a command that fails fails the row. A scenario calls it first, so it
+// runs last, before the workspace and the home go.
+func m5Cleanup(t *testing.T, s *scenario.S, name, what string) {
 	t.Helper()
 	line := need(t, name, what)
-	t.Cleanup(func() {
+	s.Cleanup(func() {
 		keep := fmt.Sprint(t.Failed())
 		if h, err := shellTree(t, expand(line, map[string]string{"keep": keep}), cleanupShellWithin); err != nil {
 			t.Errorf("cleanup %s: %v\n%s%s", name, err, h.Stdout.String(), h.Stderr.String())

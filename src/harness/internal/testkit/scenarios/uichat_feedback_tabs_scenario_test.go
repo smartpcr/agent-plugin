@@ -58,10 +58,10 @@ type uichat6Viewer struct {
 //dsh:scenario DH-E-UICHAT-6
 func TestFeedbackFromTwoTabsAndAFileOutOfThePage(t *testing.T) {
 	scenario.Run(t, "DH-E-UICHAT-6", scenario.Needs{Bin: true, Deadline: 30 * time.Minute}, func(s *scenario.S) {
-		m5Cleanup(t, "DSH_SCENARIO_UICHAT6_CLEANUP", "deletes the desktop file and stops the collector and the proxy; {keep} is true when their files are kept")
+		m5Cleanup(t, s, "DSH_SCENARIO_UICHAT6_CLEANUP", "deletes the desktop file and stops the collector and the proxy; {keep} is true when their files are kept")
 		proxy := preflightTLSProxy(t)
 		col := preflightCollector(t, proxy)
-		drive := m5Chromium(t)
+		drive := m5Chromium(t, s)
 		one, two, err := drive.twoTabs()
 		m5Preflight(t, svcChromium, err)
 
@@ -105,7 +105,7 @@ func TestFeedbackFromTwoTabsAndAFileOutOfThePage(t *testing.T) {
 		}
 		drive.awaitTrue(t, time.Minute, "the retraction in tab two", `window.dshNotReloaded && !document.querySelector('.fb-rated')`)
 
-		download := filepath.Join(t.TempDir(), "image")
+		download := filepath.Join(s.TempDir(), "image")
 		var seen uichat6Viewer
 		operatorJSON(t, "DSH_SCENARIO_UICHAT6_VIEWER", "opens the image, switches it to actual size, downloads it to {download}, copies and drags it, and writes {\"focusStayed\",\"actualSize\",\"clipboardPNG\",\"chip\",\"uploads\",\"desktop\"} to {out}",
 			map[string]string{"origin": origin, "session": seeded.Session, "download": download}, &seen)

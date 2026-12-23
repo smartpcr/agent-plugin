@@ -59,23 +59,29 @@ func newRemoteChromium(t *testing.T, env string) *chromium {
 // chromiumOn is the driver over remote (empty: Chromium here). Its browsers
 // live on a context of their own, not t.Context: testing cancels that before
 // the cleanups run, and a browser whose context ended cannot drain its page,
-// so every Close would report missing events. Cleanup closes each page, newest
-// first, and fails the scenario on any fault: incomplete evidence is no pass.
+// so every Close would report missing events. Cleanup closes the driver (close).
 func chromiumOn(t *testing.T, remote string) *chromium {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	c := &chromium{ctx: ctx, dir: t.TempDir(), remote: remote, fail: t.Errorf}
 	t.Cleanup(func() {
 		defer cancel()
-		var errs []error
-		for i := len(c.opened) - 1; i >= 0; i-- {
-			errs = append(errs, c.opened[i].Close())
-		}
-		if err := errors.Join(errs...); err != nil {
-			c.fail("closing Chromium: the browser evidence is incomplete: %v", err)
-		}
+		c.close()
 	})
 	return c
+}
+
+// close closes each page still open, newest first, and fails the scenario on
+// any fault: incomplete evidence is no pass. Closed pages are not closed again.
+func (c *chromium) close() {
+	var errs []error
+	for i := len(c.opened) - 1; i >= 0; i-- {
+		errs = append(errs, c.opened[i].Close())
+	}
+	c.opened = nil
+	if err := errors.Join(errs...); err != nil {
+		c.fail("closing Chromium: the browser evidence is incomplete: %v", err)
+	}
 }
 
 // start opens a browser on a fresh profile under the driver's directory, or a

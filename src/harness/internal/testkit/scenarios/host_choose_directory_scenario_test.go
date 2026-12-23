@@ -45,9 +45,9 @@ const host5Children = 1001
 //dsh:scenario DH-E-HOST-5
 func TestChooseADirectoryAtTheMachineAndAwayFromIt(t *testing.T) {
 	scenario.Run(t, "DH-E-HOST-5", scenario.Needs{Bin: true, Deadline: 30 * time.Minute}, func(s *scenario.S) {
-		m5Cleanup(t, "DSH_SCENARIO_HOST5_CLEANUP", "ends the second machine's SSH session; {keep} is true when the scenario failed")
-		drive := m5Chromium(t)
-		remote := m5SecondMachine(t)
+		m5Cleanup(t, s, "DSH_SCENARIO_HOST5_CLEANUP", "ends the second machine's SSH session; {keep} is true when the scenario failed")
+		drive := m5Chromium(t, s)
+		remote := m5SecondMachine(t, s)
 
 		root := realDir(t, s.Workspace)
 		hidden := host5Tree(t, root)
