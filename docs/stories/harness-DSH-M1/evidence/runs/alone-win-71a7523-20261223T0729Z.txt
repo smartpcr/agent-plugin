@@ -1,0 +1,237 @@
+run: test TestPreflightVersionFloorAndStartTimeout
+command: CGO_ENABLED=1 GOWORK=off go -C src/harness test -tags= -race -shuffle=on -v -count=3 -timeout 30m -run '^TestPreflightVersionFloorAndStartTimeout$' ./internal/testkit/browser
+commit: 71a752348fa8e516e291b5d0b01e5be6067f8a2d
+tree: clean
+started: 2026-12-23T11:42:32.371Z
+-test.shuffle 1798026175870766500
+=== RUN   TestPreflightVersionFloorAndStartTimeout
+--- PASS: TestPreflightVersionFloorAndStartTimeout (18.47s)
+=== RUN   TestPreflightVersionFloorAndStartTimeout
+--- PASS: TestPreflightVersionFloorAndStartTimeout (10.25s)
+=== RUN   TestPreflightVersionFloorAndStartTimeout
+--- PASS: TestPreflightVersionFloorAndStartTimeout (10.86s)
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/browser	41.111s
+ended: 2026-12-23T11:43:36.582Z
+exit: 0
+run: test TestFenceHoldsThroughASwappedLink
+command: CGO_ENABLED=1 GOWORK=off go -C src/harness test -tags= -race -shuffle=on -v -count=3 -timeout 30m -run '^TestFenceHoldsThroughASwappedLink$' ./internal/world/fs/local
+commit: 71a752348fa8e516e291b5d0b01e5be6067f8a2d
+tree: clean
+started: 2026-12-23T11:43:36.967Z
+-test.shuffle 1798026225865195000
+=== RUN   TestFenceHoldsThroughASwappedLink
+    local_test.go:139: swap race uses a junction for R/sub -> O
+    local_test.go:244: swaps=1000 linked=1000 swapErrors=2186 assistedMoves=81 writes=map[fs/sandbox-denied:9 written:323]
+--- PASS: TestFenceHoldsThroughASwappedLink (17.72s)
+=== RUN   TestFenceHoldsThroughASwappedLink
+    local_test.go:139: swap race uses a junction for R/sub -> O
+    local_test.go:244: swaps=1000 linked=1000 swapErrors=893 assistedMoves=40 writes=map[fs/sandbox-denied:5 written:108]
+--- PASS: TestFenceHoldsThroughASwappedLink (12.33s)
+=== RUN   TestFenceHoldsThroughASwappedLink
+    local_test.go:139: swap race uses a junction for R/sub -> O
+    local_test.go:244: swaps=1000 linked=1000 swapErrors=1052 assistedMoves=53 writes=map[fs/sandbox-denied:4 written:116]
+--- PASS: TestFenceHoldsThroughASwappedLink (10.74s)
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/local	41.969s
+ended: 2026-12-23T11:44:27.804Z
+exit: 0
+run: self TestAckProbeJoinsTheSender
+command: DSH_GATE_SELF=1 GOWORK=off go -C tools/harness-gate test -tags= -v -count=3 -timeout=110m -skip '^TestRepositoryPassesEveryGate$' -run '^TestAckProbeJoinsTheSender$' ./.
+commit: 71a752348fa8e516e291b5d0b01e5be6067f8a2d
+tree: clean
+started: 2026-12-23T11:45:10.585Z
+=== RUN   TestAckProbeJoinsTheSender
+=== RUN   TestAckProbeJoinsTheSender/sends_and_exits
+=== RUN   TestAckProbeJoinsTheSender/fails
+=== RUN   TestAckProbeJoinsTheSender/still_running
+--- PASS: TestAckProbeJoinsTheSender (4.99s)
+    --- PASS: TestAckProbeJoinsTheSender/sends_and_exits (1.51s)
+    --- PASS: TestAckProbeJoinsTheSender/fails (0.47s)
+    --- PASS: TestAckProbeJoinsTheSender/still_running (3.01s)
+=== RUN   TestAckProbeJoinsTheSender
+=== RUN   TestAckProbeJoinsTheSender/sends_and_exits
+=== RUN   TestAckProbeJoinsTheSender/fails
+=== RUN   TestAckProbeJoinsTheSender/still_running
+--- PASS: TestAckProbeJoinsTheSender (3.11s)
+    --- PASS: TestAckProbeJoinsTheSender/sends_and_exits (0.07s)
+    --- PASS: TestAckProbeJoinsTheSender/fails (0.03s)
+    --- PASS: TestAckProbeJoinsTheSender/still_running (3.01s)
+=== RUN   TestAckProbeJoinsTheSender
+=== RUN   TestAckProbeJoinsTheSender/sends_and_exits
+=== RUN   TestAckProbeJoinsTheSender/fails
+=== RUN   TestAckProbeJoinsTheSender/still_running
+--- PASS: TestAckProbeJoinsTheSender (3.15s)
+    --- PASS: TestAckProbeJoinsTheSender/sends_and_exits (0.11s)
+    --- PASS: TestAckProbeJoinsTheSender/fails (0.03s)
+    --- PASS: TestAckProbeJoinsTheSender/still_running (3.01s)
+PASS
+ok  	github.com/smartpcr/agent-plugin/tools/harness-gate	11.667s
+ended: 2026-12-23T11:45:32.414Z
+exit: 0
+run: self TestLanediagPassesItsTicketAndYields
+command: DSH_GATE_SELF=1 GOWORK=off go -C tools/harness-gate test -tags= -v -count=3 -timeout=110m -skip '^TestRepositoryPassesEveryGate$' -run '^TestLanediagPassesItsTicketAndYields$' ./.
+commit: 71a752348fa8e516e291b5d0b01e5be6067f8a2d
+tree: clean
+started: 2026-12-23T11:45:32.712Z
+=== RUN   TestLanediagPassesItsTicketAndYields
+=== PAUSE TestLanediagPassesItsTicketAndYields
+=== CONT  TestLanediagPassesItsTicketAndYields
+=== RUN   TestLanediagPassesItsTicketAndYields/its_diagnosis_ends_in_success
+=== PAUSE TestLanediagPassesItsTicketAndYields/its_diagnosis_ends_in_success
+=== RUN   TestLanediagPassesItsTicketAndYields/its_diagnosis_ends_in_an_error_before_its_first_run
+=== PAUSE TestLanediagPassesItsTicketAndYields/its_diagnosis_ends_in_an_error_before_its_first_run
+=== RUN   TestLanediagPassesItsTicketAndYields/its_diagnosis_ends_in_a_refused_run
+=== PAUSE TestLanediagPassesItsTicketAndYields/its_diagnosis_ends_in_a_refused_run
+=== RUN   TestLanediagPassesItsTicketAndYields/another_ticket_owns_the_turn
+=== PAUSE TestLanediagPassesItsTicketAndYields/another_ticket_owns_the_turn
+=== RUN   TestLanediagPassesItsTicketAndYields/the_queue_lock_is_busy_at_its_yield
+=== PAUSE TestLanediagPassesItsTicketAndYields/the_queue_lock_is_busy_at_its_yield
+=== CONT  TestLanediagPassesItsTicketAndYields/its_diagnosis_ends_in_success
+=== CONT  TestLanediagPassesItsTicketAndYields/another_ticket_owns_the_turn
+=== CONT  TestLanediagPassesItsTicketAndYields/its_diagnosis_ends_in_a_refused_run
+=== CONT  TestLanediagPassesItsTicketAndYields/the_queue_lock_is_busy_at_its_yield
+=== CONT  TestLanediagPassesItsTicketAndYields/its_diagnosis_ends_in_an_error_before_its_first_run
+--- PASS: TestLanediagPassesItsTicketAndYields (0.78s)
+    --- PASS: TestLanediagPassesItsTicketAndYields/its_diagnosis_ends_in_an_error_before_its_first_run (0.72s)
+    --- PASS: TestLanediagPassesItsTicketAndYields/its_diagnosis_ends_in_a_refused_run (0.72s)
+    --- PASS: TestLanediagPassesItsTicketAndYields/its_diagnosis_ends_in_success (0.86s)
+    --- PASS: TestLanediagPassesItsTicketAndYields/another_ticket_owns_the_turn (1.56s)
+    --- PASS: TestLanediagPassesItsTicketAndYields/the_queue_lock_is_busy_at_its_yield (42.06s)
+=== RUN   TestLanediagPassesItsTicketAndYields
+=== PAUSE TestLanediagPassesItsTicketAndYields
+=== CONT  TestLanediagPassesItsTicketAndYields
+=== RUN   TestLanediagPassesItsTicketAndYields/its_diagnosis_ends_in_success
+=== PAUSE TestLanediagPassesItsTicketAndYields/its_diagnosis_ends_in_success
+=== RUN   TestLanediagPassesItsTicketAndYields/its_diagnosis_ends_in_an_error_before_its_first_run
+=== PAUSE TestLanediagPassesItsTicketAndYields/its_diagnosis_ends_in_an_error_before_its_first_run
+=== RUN   TestLanediagPassesItsTicketAndYields/its_diagnosis_ends_in_a_refused_run
+=== PAUSE TestLanediagPassesItsTicketAndYields/its_diagnosis_ends_in_a_refused_run
+=== RUN   TestLanediagPassesItsTicketAndYields/another_ticket_owns_the_turn
+=== PAUSE TestLanediagPassesItsTicketAndYields/another_ticket_owns_the_turn
+=== RUN   TestLanediagPassesItsTicketAndYields/the_queue_lock_is_busy_at_its_yield
+=== PAUSE TestLanediagPassesItsTicketAndYields/the_queue_lock_is_busy_at_its_yield
+=== CONT  TestLanediagPassesItsTicketAndYields/its_diagnosis_ends_in_success
+=== CONT  TestLanediagPassesItsTicketAndYields/another_ticket_owns_the_turn
+=== CONT  TestLanediagPassesItsTicketAndYields/its_diagnosis_ends_in_a_refused_run
+=== CONT  TestLanediagPassesItsTicketAndYields/its_diagnosis_ends_in_an_error_before_its_first_run
+=== CONT  TestLanediagPassesItsTicketAndYields/the_queue_lock_is_busy_at_its_yield
+--- PASS: TestLanediagPassesItsTicketAndYields (3.00s)
+    --- PASS: TestLanediagPassesItsTicketAndYields/its_diagnosis_ends_in_an_error_before_its_first_run (0.85s)
+    --- PASS: TestLanediagPassesItsTicketAndYields/its_diagnosis_ends_in_success (1.50s)
+    --- PASS: TestLanediagPassesItsTicketAndYields/its_diagnosis_ends_in_a_refused_run (1.72s)
+    --- PASS: TestLanediagPassesItsTicketAndYields/another_ticket_owns_the_turn (2.01s)
+    --- PASS: TestLanediagPassesItsTicketAndYields/the_queue_lock_is_busy_at_its_yield (43.66s)
+=== RUN   TestLanediagPassesItsTicketAndYields
+=== PAUSE TestLanediagPassesItsTicketAndYields
+=== CONT  TestLanediagPassesItsTicketAndYields
+=== RUN   TestLanediagPassesItsTicketAndYields/its_diagnosis_ends_in_success
+=== PAUSE TestLanediagPassesItsTicketAndYields/its_diagnosis_ends_in_success
+=== RUN   TestLanediagPassesItsTicketAndYields/its_diagnosis_ends_in_an_error_before_its_first_run
+=== PAUSE TestLanediagPassesItsTicketAndYields/its_diagnosis_ends_in_an_error_before_its_first_run
+=== RUN   TestLanediagPassesItsTicketAndYields/its_diagnosis_ends_in_a_refused_run
+=== PAUSE TestLanediagPassesItsTicketAndYields/its_diagnosis_ends_in_a_refused_run
+=== RUN   TestLanediagPassesItsTicketAndYields/another_ticket_owns_the_turn
+=== PAUSE TestLanediagPassesItsTicketAndYields/another_ticket_owns_the_turn
+=== RUN   TestLanediagPassesItsTicketAndYields/the_queue_lock_is_busy_at_its_yield
+=== PAUSE TestLanediagPassesItsTicketAndYields/the_queue_lock_is_busy_at_its_yield
+=== CONT  TestLanediagPassesItsTicketAndYields/its_diagnosis_ends_in_success
+=== CONT  TestLanediagPassesItsTicketAndYields/another_ticket_owns_the_turn
+=== CONT  TestLanediagPassesItsTicketAndYields/its_diagnosis_ends_in_a_refused_run
+=== CONT  TestLanediagPassesItsTicketAndYields/its_diagnosis_ends_in_an_error_before_its_first_run
+=== CONT  TestLanediagPassesItsTicketAndYields/the_queue_lock_is_busy_at_its_yield
+--- PASS: TestLanediagPassesItsTicketAndYields (13.05s)
+    --- PASS: TestLanediagPassesItsTicketAndYields/its_diagnosis_ends_in_an_error_before_its_first_run (1.55s)
+    --- PASS: TestLanediagPassesItsTicketAndYields/its_diagnosis_ends_in_success (2.14s)
+    --- PASS: TestLanediagPassesItsTicketAndYields/its_diagnosis_ends_in_a_refused_run (2.19s)
+    --- PASS: TestLanediagPassesItsTicketAndYields/another_ticket_owns_the_turn (3.81s)
+    --- PASS: TestLanediagPassesItsTicketAndYields/the_queue_lock_is_busy_at_its_yield (40.95s)
+PASS
+ok  	github.com/smartpcr/agent-plugin/tools/harness-gate	143.971s
+ended: 2026-12-23T11:47:57.682Z
+exit: 0
+run: coverage TestServerThatStopsReadingCannotHoldTheClient
+command: GOWORK=off go -C src/harness test -c -tags= -cover -covermode=set -coverpkg=./... -o E:\work\lanes\s171-alone-cov-1-20261223T114802\alone.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/connect/lsp/stdio
+command: E:\work\lanes\s171-alone-cov-1-20261223T114802\alone.test.exe '-test.v' '-test.count=3' '-test.timeout=10m0s' '-test.skip=^TestBudget' '-test.run=^TestServerThatStopsReadingCannotHoldTheClient$' '-test.gocoverdir=E:\work\lanes\s171-alone-cov-1-20261223T114802\covdata'
+GOCOVERDIR: E:\work\lanes\s171-alone-cov-1-20261223T114802\covdata
+commit: 71a752348fa8e516e291b5d0b01e5be6067f8a2d
+tree: clean
+started: 2026-12-23T11:48:02.158Z
+=== RUN   TestServerThatStopsReadingCannotHoldTheClient
+--- PASS: TestServerThatStopsReadingCannotHoldTheClient (6.53s)
+=== RUN   TestServerThatStopsReadingCannotHoldTheClient
+--- PASS: TestServerThatStopsReadingCannotHoldTheClient (8.97s)
+=== RUN   TestServerThatStopsReadingCannotHoldTheClient
+--- PASS: TestServerThatStopsReadingCannotHoldTheClient (9.97s)
+PASS
+coverage: 6.1% of statements in ./...
+ended: 2026-12-23T11:48:54.473Z
+exit: 0
+run: coverage TestStdioServerOutlivesStartup
+command: GOWORK=off go -C src/harness test -c -tags= -cover -covermode=set -coverpkg=./... -o E:\work\lanes\s171-alone-cov-2-20261223T114854\alone.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp/fleet
+command: E:\work\lanes\s171-alone-cov-2-20261223T114854\alone.test.exe '-test.v' '-test.count=3' '-test.timeout=10m0s' '-test.skip=^TestBudget' '-test.run=^TestStdioServerOutlivesStartup$' '-test.gocoverdir=E:\work\lanes\s171-alone-cov-2-20261223T114854\covdata'
+GOCOVERDIR: E:\work\lanes\s171-alone-cov-2-20261223T114854\covdata
+commit: 71a752348fa8e516e291b5d0b01e5be6067f8a2d
+tree: clean
+started: 2026-12-23T11:48:54.898Z
+=== RUN   TestStdioServerOutlivesStartup
+--- PASS: TestStdioServerOutlivesStartup (10.04s)
+=== RUN   TestStdioServerOutlivesStartup
+--- PASS: TestStdioServerOutlivesStartup (7.02s)
+=== RUN   TestStdioServerOutlivesStartup
+--- PASS: TestStdioServerOutlivesStartup (6.78s)
+PASS
+coverage: 6.3% of statements in ./...
+ended: 2026-12-23T11:49:31.148Z
+exit: 0
+run: coverage TestShellProbeRunsUnderTheSessionPolicy
+command: GOWORK=off go -C src/harness test -c -tags= -cover -covermode=set -coverpkg=./... -o E:\work\lanes\s171-alone-cov-3-20261223T114932\alone.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/context/tmux
+command: E:\work\lanes\s171-alone-cov-3-20261223T114932\alone.test.exe '-test.v' '-test.count=3' '-test.timeout=10m0s' '-test.skip=^TestBudget' '-test.run=^TestShellProbeRunsUnderTheSessionPolicy$' '-test.gocoverdir=E:\work\lanes\s171-alone-cov-3-20261223T114932\covdata'
+GOCOVERDIR: E:\work\lanes\s171-alone-cov-3-20261223T114932\covdata
+commit: 71a752348fa8e516e291b5d0b01e5be6067f8a2d
+tree: clean
+started: 2026-12-23T11:49:32.118Z
+=== RUN   TestShellProbeRunsUnderTheSessionPolicy
+--- PASS: TestShellProbeRunsUnderTheSessionPolicy (1.63s)
+=== RUN   TestShellProbeRunsUnderTheSessionPolicy
+--- PASS: TestShellProbeRunsUnderTheSessionPolicy (1.53s)
+=== RUN   TestShellProbeRunsUnderTheSessionPolicy
+--- PASS: TestShellProbeRunsUnderTheSessionPolicy (1.59s)
+PASS
+coverage: 7.3% of statements in ./...
+ended: 2026-12-23T11:49:48.184Z
+exit: 0
+run: coverage TestPreflightVersionFloorAndStartTimeout
+command: GOWORK=off go -C src/harness test -c -tags= -cover -covermode=set -coverpkg=./... -o E:\work\lanes\s171-alone-cov-4-20261223T114948\alone.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/testkit/browser
+command: E:\work\lanes\s171-alone-cov-4-20261223T114948\alone.test.exe '-test.v' '-test.count=3' '-test.timeout=10m0s' '-test.skip=^TestBudget' '-test.run=^TestPreflightVersionFloorAndStartTimeout$' '-test.gocoverdir=E:\work\lanes\s171-alone-cov-4-20261223T114948\covdata'
+GOCOVERDIR: E:\work\lanes\s171-alone-cov-4-20261223T114948\covdata
+commit: 71a752348fa8e516e291b5d0b01e5be6067f8a2d
+tree: clean
+started: 2026-12-23T11:49:48.814Z
+=== RUN   TestPreflightVersionFloorAndStartTimeout
+--- PASS: TestPreflightVersionFloorAndStartTimeout (16.71s)
+=== RUN   TestPreflightVersionFloorAndStartTimeout
+--- PASS: TestPreflightVersionFloorAndStartTimeout (10.37s)
+=== RUN   TestPreflightVersionFloorAndStartTimeout
+--- PASS: TestPreflightVersionFloorAndStartTimeout (10.85s)
+PASS
+coverage: 7.6% of statements in ./...
+ended: 2026-12-23T11:50:30.301Z
+exit: 0
+run: coverage TestRestrictedTokenCallsTools
+command: GOWORK=off go -C src/harness test -c -tags= -cover -covermode=set -coverpkg=./... -o E:\work\lanes\s171-alone-cov-5-20261223T115031\alone.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/world/shellexec/tools
+command: E:\work\lanes\s171-alone-cov-5-20261223T115031\alone.test.exe '-test.v' '-test.count=3' '-test.timeout=10m0s' '-test.skip=^TestBudget' '-test.run=^TestRestrictedTokenCallsTools$' '-test.gocoverdir=E:\work\lanes\s171-alone-cov-5-20261223T115031\covdata'
+GOCOVERDIR: E:\work\lanes\s171-alone-cov-5-20261223T115031\covdata
+commit: 71a752348fa8e516e291b5d0b01e5be6067f8a2d
+tree: clean
+started: 2026-12-23T11:50:31.151Z
+=== RUN   TestRestrictedTokenCallsTools
+--- PASS: TestRestrictedTokenCallsTools (38.87s)
+=== RUN   TestRestrictedTokenCallsTools
+--- PASS: TestRestrictedTokenCallsTools (1.05s)
+=== RUN   TestRestrictedTokenCallsTools
+--- PASS: TestRestrictedTokenCallsTools (0.94s)
+PASS
+coverage: 16.8% of statements in ./...
+ended: 2026-12-23T11:51:19.705Z
+exit: 0
