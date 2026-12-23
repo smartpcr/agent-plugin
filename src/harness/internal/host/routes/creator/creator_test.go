@@ -3,6 +3,8 @@ package creator_test
 import (
 	"context"
 	"errors"
+	"fmt"
+	"html"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -18,6 +20,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/listen"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/creator"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/scope"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite"
@@ -166,6 +169,19 @@ func TestCreateRefusals(t *testing.T) {
 	e.cmds.fail = errors.New("no model")
 	if rec := e.post(""); rec.Code != http.StatusInternalServerError {
 		t.Errorf("a failed create: %d", rec.Code)
+	}
+	for _, c := range []struct {
+		err    error
+		status int
+	}{
+		{fmt.Errorf("create: %w", agentpreset.ErrInvalid), http.StatusUnprocessableEntity},
+		{fmt.Errorf("create: %w", &llm.UnknownRouteError{ID: "nope-1"}), http.StatusBadRequest},
+	} {
+		e.cmds.fail = c.err
+		rec, detail := e.post(""), conversation.ProblemOf(c.err, "en").Detail
+		if rec.Code != c.status || !strings.Contains(html.UnescapeString(rec.Body.String()), detail) {
+			t.Errorf("%v: %d %s, want %d with %q", c.err, rec.Code, rec.Body, c.status, detail)
+		}
 	}
 	lan := newEnv(t, access.Principal{Kind: "guest", ID: "lan"}, creator.Preset)
 	lan.add(t)

@@ -56,10 +56,11 @@ func Route(d Deps) web.Route {
 func (d Deps) create(rq *web.Request) web.Response {
 	ctx := rq.Context()
 	fail := func(err error) web.Response {
-		if d.Log != nil {
+		p := conversation.ProblemOf(err, rq.Env().Lang)
+		if p.Status == http.StatusInternalServerError && d.Log != nil {
 			d.Log("routes/creator: route %q (request %s): %v", rq.Route(), rq.RequestID(), err)
 		}
-		return &web.Problem{Status: http.StatusInternalServerError, Code: web.CodeInternal}
+		return p
 	}
 	f, bad := web.FormAs[*createForm](rq)
 	if bad != nil {
