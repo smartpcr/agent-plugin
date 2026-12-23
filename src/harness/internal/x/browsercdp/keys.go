@@ -27,7 +27,7 @@ var named = map[string]key{
 var modifiers = map[string]int64{"alt": 1, "control": 2, "ctrl": 2, "meta": 4, "shift": 8}
 
 // parseKey reads a key: a name (Enter, ArrowDown, F5), one character, or either
-// after modifiers (Shift+Tab, Control+a).
+// after modifiers (Shift+Tab, Control+a). Shift makes a letter upper-case.
 func parseKey(s string) (key, int64, error) {
 	rest, mods := strings.TrimSpace(s), int64(0)
 	for {
@@ -47,6 +47,9 @@ func parseKey(s string) (key, int64, error) {
 		return key{name, name, "", 111 + n}, mods, nil
 	}
 	if r := []rune(rest); len(r) == 1 {
+		if mods&modifiers["shift"] != 0 {
+			rest = strings.ToUpper(rest)
+		}
 		k := key{name: rest, text: rest}
 		switch up := strings.ToUpper(rest); {
 		case up >= "A" && up <= "Z":

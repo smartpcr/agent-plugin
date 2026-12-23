@@ -291,6 +291,10 @@ func TestInput(t *testing.T) {
 		t.Fatal(err)
 	}
 	wait("key:ArrowDown")
+	if err := b.PressKey(ctx, "", "Shift+a"); err != nil {
+		t.Fatal(err)
+	}
+	wait("key:A [hélloA]")
 	if err := b.PressKey(ctx, "", "NoSuchKey"); err == nil {
 		t.Error("an unknown key was pressed")
 	}
