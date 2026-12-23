@@ -73,6 +73,7 @@ github.com/smartpcr/agent-plugin/src/harness/internal/ui/keyhelp	never dials: in
 github.com/smartpcr/agent-plugin/src/harness/internal/ui/keys	never dials: inbound http.Handler fragments
 github.com/smartpcr/agent-plugin/src/harness/internal/ui/modelpicker	never dials: inbound http.Handler model.picker fragment
 github.com/smartpcr/agent-plugin/src/harness/internal/ui/nav	never dials: inbound http.Handler nav column fragments and its find and moves routes
+github.com/smartpcr/agent-plugin/src/harness/internal/ui/openin	never dials: inbound http.Handler open-in menu fragment
 github.com/smartpcr/agent-plugin/src/harness/internal/ui/preview	never dials: inbound http.Handler fragments over host.wsfiles and office.service
 github.com/smartpcr/agent-plugin/src/harness/internal/ui/product	never dials: inbound http.Handler about, stop and this-browser routes; its status stream source is served by host/stream; net/http otherwise only parses the notify cookie of an inbound request
 github.com/smartpcr/agent-plugin/src/harness/internal/ui/sessionpanel	never dials: inbound http.Handler fragment and #header contribution

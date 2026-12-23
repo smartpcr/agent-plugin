@@ -67,6 +67,9 @@ type Deps struct {
 	// names its session menu (data-menu, DH-D-UIKIT-7) only when "session" has
 	// one, so a right-click elsewhere keeps the browser's menu.
 	Menus func(kind string) bool
+	// OpenIn, optional, is the address of a session's "Open in" items for who;
+	// "" draws none (entries.OpenInSlot).
+	OpenIn func(who ui.Principal, sid string) string
 	// RequestID is the requestId a new-session form carries; random by default.
 	RequestID func() string
 	// Interval is how often the facts are read for a change; DefaultInterval
@@ -237,6 +240,8 @@ type (
 		Token  string
 		// Menu is the row's context-menu address, "" when it has none.
 		Menu string
+		// OpenIn is where the row's "Open in" items load from, "" for none.
+		OpenIn string
 	}
 	// sideView is the column: the find field and its results, the list, then
 	// the context-menu host when rows name a menu.
@@ -303,7 +308,7 @@ const templates = `{{define "nav.side"}}
 <form class="nav-fork" id="{{.ID}}-fork" method="post" action="{{.Href}}/fork" hx-post="{{.Href}}/fork" hx-swap="none">{{template "nav.token" .}}<button type="submit" class="k-button" data-size="small">{{t "nav.fork"}}</button></form>
 {{- if .Pinned}}<form class="nav-pin" id="{{.ID}}-pin" hx-delete="{{.Href}}/pin" hx-swap="none"><button type="submit" class="k-button" data-size="small">{{t "nav.unpin"}}</button></form>
 {{- else}}<form class="nav-pin" id="{{.ID}}-pin" hx-put="{{.Href}}/pin" hx-swap="none"><button type="submit" class="k-button" data-size="small">{{t "nav.pin"}}</button></form>{{end -}}
-{{- /**/ -}}<div class="nav-moves" id="{{.ID}}-moves" hx-get="/nav/moves?sid={{.Session}}" hx-trigger="toggle from:closest details"></div><form class="nav-archive" id="{{.ID}}-archive" method="post" action="{{.Href}}/archive" hx-post="{{.Href}}/archive" hx-target="#notices" hx-swap="beforeend">{{template "nav.token" .}}<button type="submit" class="k-button" data-size="small">{{t "nav.archive"}}</button></form>
+{{- /**/ -}}<div class="nav-moves" id="{{.ID}}-moves" hx-get="/nav/moves?sid={{.Session}}" hx-trigger="toggle from:closest details"></div>{{with .OpenIn}}<div class="nav-openin" id="{{$.ID}}-openin" hx-get="{{.}}" hx-trigger="toggle from:closest details"></div>{{end}}<form class="nav-archive" id="{{.ID}}-archive" method="post" action="{{.Href}}/archive" hx-post="{{.Href}}/archive" hx-target="#notices" hx-swap="beforeend">{{template "nav.token" .}}<button type="submit" class="k-button" data-size="small">{{t "nav.archive"}}</button></form>
 {{- /**/ -}}
 <form class="nav-delete" id="{{.ID}}-delete" hx-delete="{{.Href}}" hx-swap="none" hx-confirm="{{t "nav.delete-confirm"}}"><button type="submit" class="k-button" data-variant="danger" data-size="small">{{t "nav.delete"}}</button></form></details>{{end}}
 {{define "nav.moves"}}{{template "nav.move" .Up}}{{template "nav.move" .Down}}{{end}}
@@ -357,6 +362,9 @@ func (n *Nav) model(ctx context.Context, rq ui.Req, current session.ID, drawn ui
 			}
 			if menus {
 				rv.Menu = rv.Href + "/menus/session"
+			}
+			if n.d.OpenIn != nil {
+				rv.OpenIn = n.d.OpenIn(rq.Principal, string(r.ID))
 			}
 			rv.Badge = rv.Status.badge()
 			gv.Rows = append(gv.Rows, rv)

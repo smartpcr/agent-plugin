@@ -232,10 +232,8 @@ func (r Route) check() (reason herr.Reason, issues []string) {
 	}
 	wild := wildcards(r.Pattern)
 	var named []string
-	if r.Access.Kind() == access.RuleOn {
-		for _, f := range r.Access.From() {
-			named = append(named, f.Param())
-		}
+	for _, f := range r.Access.From() {
+		named = append(named, f.Param())
 	}
 	for _, w := range wild {
 		if !slices.Contains(named, w) {

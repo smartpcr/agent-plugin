@@ -2,6 +2,7 @@ package openin_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -21,6 +22,8 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/workspace"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/golden"
+	view "github.com/smartpcr/agent-plugin/src/harness/internal/ui/openin"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/prefs"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess"
 )
 
@@ -53,9 +56,11 @@ func (running) ExitCode() int           { return -1 }
 // host is the component over a real opener whose starter records.
 type host struct {
 	srv     *httptest.Server
+	choice  prefs.Pref[string]
 	routes  *web.Routes
 	w       string
 	started []subprocess.Spec
+	fail    error // what the starter answers
 }
 
 func newHost(t *testing.T, who access.Principal, acc access.Service, local bool) *host {
@@ -80,7 +85,7 @@ func newHost(t *testing.T, who access.Principal, acc access.Service, local bool)
 		},
 		Start: func(_ context.Context, s subprocess.Spec) (openpath.Process, error) {
 			h.started = append(h.started, s)
-			return running{}, nil
+			return running{}, h.fail
 		},
 	})
 	root := testkit.Tree(t)
@@ -91,6 +96,22 @@ func newHost(t *testing.T, who access.Principal, acc access.Service, local bool)
 		t.Fatal(err)
 	}
 	if _, err := web.Key.Provide(root, h.routes); err != nil {
+		t.Fatal(err)
+	}
+	pf, err := root.Apply("choice", func(ctx *cordis.Context) error {
+		if _, err := prefs.Key.Provide(ctx, prefs.NewMemory()); err != nil {
+			return err
+		}
+		if h.choice, err = prefs.Declare(ctx, view.ChoicePref, ""); err != nil {
+			return err
+		}
+		_, err := view.ChoiceKey.Provide(ctx, h.choice)
+		return err
+	})
+	if err == nil {
+		err = pf.Wait()
+	}
+	if err != nil {
 		t.Fatal(err)
 	}
 	f, err := root.Use(openin.Component, cordis.None{})
@@ -104,6 +125,16 @@ func newHost(t *testing.T, who access.Principal, acc access.Service, local bool)
 	t.Cleanup(h.srv.Close)
 	origin = h.srv.URL
 	return h
+}
+
+// open posts the open of dir, "" for the workspace's own, and answers it.
+func (h *host) open(t *testing.T, wid, app, dir string) (int, string) {
+	t.Helper()
+	p := view.OpenPath(wid, app, dir)
+	if dir == "" {
+		p, _, _ = strings.Cut(p, "?")
+	}
+	return h.do(t, http.MethodPost, p, url.Values{})
 }
 
 func (h *host) do(t *testing.T, method, path string, form url.Values) (int, string) {
@@ -136,7 +167,7 @@ func TestRoutesGolden(t *testing.T) {
 		for _, f := range in.Access.From() {
 			from = append(from, f.Kind().String()+":"+f.Param())
 		}
-		fmt.Fprintf(&b, "%s %s %s kind=%s access=%s(%s) guard=owner\n", in.Name, in.Method, in.Pattern, in.Kind, in.Access.Kind(), strings.Join(from, ","))
+		fmt.Fprintf(&b, "%s %s %s kind=%s access=%s(%s)\n", in.Name, in.Method, in.Pattern, in.Kind, in.Access.Kind(), strings.Join(from, ","))
 	}
 	golden.Assert(t, "routes", b.String())
 }
@@ -146,12 +177,36 @@ func TestOwnerListsAndOpens(t *testing.T) {
 	if code, body := h.do(t, http.MethodGet, "/open-in", nil); code != http.StatusOK || body != `[{"id":"editor","label":"Editor","kind":"editor"}]` {
 		t.Errorf("list %d %s", code, body)
 	}
-	code, body := h.do(t, http.MethodPost, "/workspaces/w1/open-in/editor", url.Values{})
-	if code != http.StatusOK || !strings.Contains(body, "Editor") {
-		t.Fatalf("open %d %s", code, body)
+	nested := filepath.Join(h.w, "a & b")
+	if err := os.Mkdir(nested, 0o755); err != nil {
+		t.Fatal(err)
 	}
-	if len(h.started) != 1 || !h.started[0].Detach || h.started[0].Argv[len(h.started[0].Argv)-1] != h.w {
-		t.Errorf("started %+v", h.started)
+	for i, dir := range []string{"", nested} {
+		code, body := h.open(t, "w1", "editor", dir)
+		if code != http.StatusOK || !strings.Contains(body, "Editor") {
+			t.Fatalf("open %q: %d %s", dir, code, body)
+		}
+		if dir == "" {
+			dir = h.w
+		}
+		if len(h.started) != i+1 || !h.started[i].Detach || h.started[i].Argv[len(h.started[i].Argv)-1] != dir {
+			t.Errorf("open %q started %+v", dir, h.started)
+		}
+	}
+	if got := h.choice.Get(context.Background(), access.OwnerPrincipal()); got != "editor" {
+		t.Errorf("the last choice is %q", got)
+	}
+}
+
+// An application that does not start says so, and is not the next first choice.
+func TestAFailedStartIsToldAndNotRemembered(t *testing.T) {
+	h := newHost(t, access.OwnerPrincipal(), nil, true)
+	h.fail = errors.New("no such program")
+	if code, body := h.open(t, "w1", "editor", ""); code != http.StatusServiceUnavailable || !strings.Contains(body, "The application did not start") {
+		t.Errorf("%d %s", code, body)
+	}
+	if got := h.choice.Get(context.Background(), access.OwnerPrincipal()); got != "" {
+		t.Errorf("the last choice is %q", got)
 	}
 }
 
@@ -160,20 +215,20 @@ func TestOwnerListsAndOpens(t *testing.T) {
 func TestRefusals(t *testing.T) {
 	h := newHost(t, access.OwnerPrincipal(), nil, true)
 	for name, c := range map[string]struct {
-		path, dir string
-		code      int
+		wid, app, dir string
+		code          int
 	}{
-		"unregistered path":   {"/workspaces/w1/open-in/editor", filepath.Dir(h.w), http.StatusUnprocessableEntity},
-		"another workspace":   {"/workspaces/w1/open-in/editor", filepath.Join(h.w, "sub"), http.StatusUnprocessableEntity},
-		"unknown workspace":   {"/workspaces/nope/open-in/editor", "", http.StatusUnprocessableEntity},
-		"unknown application": {"/workspaces/w1/open-in/sh", "", http.StatusNotFound},
+		"unregistered path":   {"w1", "editor", filepath.Dir(h.w), http.StatusUnprocessableEntity},
+		"another workspace":   {"w1", "editor", filepath.Join(h.w, "sub"), http.StatusUnprocessableEntity},
+		"unknown workspace":   {"nope", "editor", "", http.StatusUnprocessableEntity},
+		"unknown application": {"w1", "sh", "", http.StatusNotFound},
 	} {
-		if code, body := h.do(t, http.MethodPost, c.path, url.Values{"path": {c.dir}}); code != c.code {
+		if code, body := h.open(t, c.wid, c.app, c.dir); code != c.code {
 			t.Errorf("%s: %d %s, want %d", name, code, body, c.code)
 		}
 	}
-	if len(h.started) != 0 {
-		t.Errorf("a refused open started %+v", h.started)
+	if len(h.started) != 0 || h.choice.Get(context.Background(), access.OwnerPrincipal()) != "" {
+		t.Errorf("a refused open started %+v or was remembered", h.started)
 	}
 }
 

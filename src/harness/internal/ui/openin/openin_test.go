@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -46,7 +47,8 @@ func (o opener) Locate(_ context.Context, dir string) (workspace.Workspace, stri
 	return workspace.Workspace{ID: "w 1", Path: "/home/ada/src/app"}, dir, nil
 }
 
-func folder(context.Context, session.ID) (string, error) { return "/home/ada/src/app", nil }
+// folder is a directory below the workspace's own.
+func folder(context.Context, session.ID) (string, error) { return "/home/ada/src/app/web", nil }
 
 // served is a route table with the named routes.
 func served(t *testing.T, root *cordis.Context, names ...string) *web.Routes {
@@ -60,7 +62,7 @@ func served(t *testing.T, root *cordis.Context, names ...string) *web.Routes {
 			}
 			a := access.Owner()
 			if n == openin.RouteOpen {
-				a = access.On(access.Workspace("wid"), access.Opaque("app"))
+				a = access.Owner(access.Workspace("wid"), access.Opaque("app"))
 			}
 			if _, err := routes.Handle(ctx, web.Route{Name: n, Method: http.MethodPost, Pattern: p, Kind: web.Action, Access: a,
 				Handle: func(*web.Request) web.Response { return web.Go("/") }}); err != nil {
@@ -123,7 +125,7 @@ func TestOnlyTheOwnersPanelHasOpenIn(t *testing.T) {
 	own, other := panel(t, local(), owner, openin.RouteOpen, entries.RouteCreate), panel(t, local(), lan, openin.RouteOpen, entries.RouteCreate)
 	golden.Assert(t, "panel_owner", own)
 	golden.Assert(t, "panel_lan", other)
-	for _, s := range []string{"Open in", "Create your plugin", `action="/workspaces/w%201/open-in/editor"`, "Editor &lt;1&gt;"} {
+	for _, s := range []string{"Open in", "Create your plugin", `action="/workspaces/w%201/open-in/editor?path=%2Fhome%2Fada%2Fsrc%2Fapp%2Fweb"`, "Editor &lt;1&gt;"} {
 		if !strings.Contains(own, s) {
 			t.Errorf("the owner's panel lacks %q", s)
 		}
@@ -175,6 +177,7 @@ func TestComponentFillsTheSessionMenu(t *testing.T) {
 		func() error { _, err := shell.Key.Provide(root, sh); return err }(),
 		func() error { _, err := web.Key.Provide(root, table); return err }(),
 		func() error { _, err := menu.RegistryKey.Provide(root, menus); return err }(),
+		func() error { _, err := prefs.Key.Provide(root, prefs.NewMemory()); return err }(),
 		sh.Declare(root, shell.Region{Name: sessionpanel.RegionSection, Kind: shell.List}),
 	} {
 		if err != nil {
@@ -187,6 +190,9 @@ func TestComponentFillsTheSessionMenu(t *testing.T) {
 	}
 	if err != nil {
 		t.Fatal(err)
+	}
+	if c, ok := openin.ChoiceKey.Lookup(root); !ok || c.Set(bg, owner, "term") != nil || c.Get(bg, owner) != "term" {
+		t.Error("the component keeps no last choice")
 	}
 	if !menus.Has("session") {
 		t.Fatal("the component adds nothing to the session menu")
@@ -202,10 +208,71 @@ func TestComponentFillsTheSessionMenu(t *testing.T) {
 	if err != nil || len(items) != 3 {
 		t.Fatalf("items %+v, %v", items, err)
 	}
-	if it := items[0]; it.ID != "open-in-editor" || it.Do.Route != openin.RouteOpen || it.Do.Path != "/workspaces/w%201/open-in/editor" || it.Do.Token != "tok" {
+	if it := items[0]; it.ID != "open-in-editor" || it.Do.Route != openin.RouteOpen || it.Do.Path != "/workspaces/w%201/open-in/editor?path=%2Fhome%2Fada%2Fsrc%2Fapp%2Fweb" || it.Do.Token != "tok" {
 		t.Errorf("item %+v do %+v", it, it.Do)
 	}
 	if items, err := openin.MenuItems(d).Resolve(bg, lan, menu.Target{Kind: "session", Session: "s1"}); err != nil || len(items) != 0 {
 		t.Errorf("a LAN principal's items %+v, %v", items, err)
+	}
+}
+
+type resolver struct{}
+
+func (resolver) Resolve(_ context.Context, _ access.From, v string) ([]access.Resource, error) {
+	return []access.Resource{{Kind: "session", ID: v}}, nil
+}
+
+type peer struct{ p access.Principal }
+
+func (p peer) ID() string                  { return p.p.ID }
+func (p peer) Principal() access.Principal { return p.p }
+func (peer) Context() context.Context      { return bg }
+func (peer) FormToken() string             { return "form-1" }
+
+// allowAll is a registered policy that allows every principal everything.
+type allowAll struct{ access.Service }
+
+func (allowAll) Decide(context.Context, access.Principal, string, []access.Resource) access.Decision {
+	return access.Decision{Allowed: true}
+}
+
+// The items a row's actions and the file browser load: the owner's, the last
+// choice first, refused to a LAN principal under any policy, and not found on a
+// host where the "open in" route is absent.
+func TestItemsRoute(t *testing.T) {
+	for name, c := range map[string]struct {
+		who    access.Principal
+		routes []string
+		code   int
+	}{
+		"owner":           {owner, []string{openin.RouteOpen}, http.StatusOK},
+		"LAN principal":   {lan, []string{openin.RouteOpen}, http.StatusForbidden},
+		"another machine": {owner, nil, http.StatusNotFound},
+	} {
+		root := testkit.Tree(t)
+		table := served(t, root, c.routes...)
+		d := local()
+		d.Routes = func() *web.Routes { return table }
+		d.Choice = func(context.Context, access.Principal) string { return "term" }
+		page := web.New(web.Config{}, web.Options{Resolver: resolver{}, Access: allowAll{}, Origin: func() string { return "http://dsh.test" },
+			Peer: func(*http.Request) (listen.Peer, bool) { return peer{c.who}, true }})
+		f, err := root.Apply("items", func(ctx *cordis.Context) error { _, err := page.Handle(ctx, openin.Route(d)); return err })
+		if err == nil {
+			err = f.Wait()
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		rq := httptest.NewRequest(http.MethodGet, "http://dsh.test/sessions/s1/open-in", nil)
+		rq.Header.Set("HX-Request", "true")
+		w := httptest.NewRecorder()
+		page.ServeHTTP(w, rq)
+		body := w.Body.String()
+		if w.Code != c.code || strings.Contains(body, "data-app") != (c.code == http.StatusOK) {
+			t.Errorf("%s: %d %s", name, w.Code, body)
+		}
+		if c.code == http.StatusOK && (strings.Index(body, `data-app="term"`) > strings.Index(body, `data-app="editor"`) || strings.Count(body, "data-app") != 3) {
+			t.Errorf("the last choice is not first: %s", body)
+		}
 	}
 }

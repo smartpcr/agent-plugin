@@ -7,6 +7,7 @@ package openin
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"slices"
@@ -26,11 +27,6 @@ const Name = "host.routes.openin"
 // RouteList answers the applications found on this machine.
 const RouteList = "openpath.apps"
 
-type openForm struct {
-	// Path is a directory in the workspace; "" is the workspace's own.
-	Path string `json:"path,omitempty"`
-}
-
 var refusals = map[herr.Reason]struct {
 	status int
 	key    msg.Key
@@ -39,11 +35,12 @@ var refusals = map[herr.Reason]struct {
 	openpath.ReasonUnregistered: {http.StatusUnprocessableEntity, msg.OpeninUnregistered},
 	openpath.ReasonUnknownApp:   {http.StatusNotFound, msg.OpeninUnknownApp},
 	openpath.ReasonPath:         {http.StatusUnprocessableEntity, msg.OpeninPathRefused},
-	openpath.ReasonFailed:       {http.StatusBadGateway, msg.OpeninFailed},
+	openpath.ReasonFailed:       {http.StatusServiceUnavailable, msg.OpeninFailed},
 }
 
-// Routes are openpath.apps and workspace.open-in over s.
-func Routes(s openpath.Service, log func(string, ...any)) []web.Route {
+// Routes are openpath.apps and workspace.open-in over s. chosen, when not nil,
+// remembers the application a person opened last.
+func Routes(s openpath.Service, chosen func(ctx context.Context, who access.Principal, app string) error, log func(string, ...any)) []web.Route {
 	fail := func(rq *web.Request, err error) web.Response {
 		if log != nil {
 			log("routes/openin: route %q (request %s): %v", rq.Route(), rq.RequestID(), err)
@@ -51,8 +48,11 @@ func Routes(s openpath.Service, log func(string, ...any)) []web.Route {
 		for reason, r := range refusals {
 			if herr.Has(err, reason) {
 				p := &web.Problem{Status: r.status, Key: r.key, Reason: string(reason)}
-				if reason == openpath.ReasonOwnerLocal {
+				switch reason {
+				case openpath.ReasonOwnerLocal:
 					p.Code = web.CodeDenied
+				case openpath.ReasonFailed:
+					p.RetryAfter = 1
 				}
 				return p
 			}
@@ -83,20 +83,17 @@ func Routes(s openpath.Service, log func(string, ...any)) []web.Route {
 				return web.Bytes("application/json", bytes.NewReader(b), web.CacheControl("no-store"))
 			})},
 		{Name: view.RouteOpen, Method: http.MethodPost, Pattern: "/workspaces/{wid}/open-in/{app}", Kind: web.Action,
-			Access: access.On(access.Workspace("wid"), access.Opaque("app")), Form: &openForm{},
+			Access: access.Owner(access.Workspace("wid"), access.Opaque("app")),
 			Handle: ownerLocal(func(rq *web.Request) web.Response {
-				f, bad := web.FormAs[*openForm](rq)
-				if bad != nil {
-					return bad
-				}
-				ctx, id, app := rq.Context(), string(rq.Workspace("wid")), rq.Param("app")
+				ctx, id, app := rq.Context(), rq.Workspace("wid"), rq.Param("app")
 				w, err := s.Workspace(ctx, id)
 				if err != nil {
 					return fail(rq, err)
 				}
 				dir := w.Path
-				if f.Path != "" {
-					dir = f.Path
+				u := rq.URL()
+				if p := u.Query().Get(view.PathParam); p != "" {
+					dir = p
 					in, _, err := s.Locate(ctx, dir)
 					if err != nil {
 						return fail(rq, err)
@@ -107,6 +104,11 @@ func Routes(s openpath.Service, log func(string, ...any)) []web.Route {
 				}
 				if err := s.Open(ctx, rq.Principal(), app, dir); err != nil {
 					return fail(rq, err)
+				}
+				if chosen != nil {
+					if err := chosen(ctx, rq.Principal(), app); err != nil && log != nil {
+						log("routes/openin: remember %s: %v", app, err)
+					}
 				}
 				label := app
 				if apps, err := s.Apps(ctx); err == nil {
@@ -132,6 +134,13 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 	if !s.Eligible() {
 		return nil
 	}
-	_, err = routes.Handle(ctx, Routes(s, ctx.Logger().Errorf)...)
+	chosen := func(c context.Context, who access.Principal, app string) error {
+		p, ok := view.ChoiceKey.Lookup(ctx)
+		if !ok {
+			return nil
+		}
+		return p.Set(c, who, app)
+	}
+	_, err = routes.Handle(ctx, Routes(s, chosen, ctx.Logger().Errorf)...)
 	return err
 }, cordis.WithInject(openpath.Key.Name(), web.Key.Name()))

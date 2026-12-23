@@ -6,13 +6,14 @@
 // a control to hide it. "Browse plugins" is drawn when area C7's page is
 // registered and "Create your plugin" when the creator preset's action is.
 // "Open in" is not an entry of these menus: it is about a session, so ui/openin
-// draws it in the session's panel and menu.
+// draws it where a session is (OpenInSlot).
 package entries
 
 import (
 	"context"
 	"html/template"
 	"net/http"
+	"net/url"
 	"slices"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
@@ -30,6 +31,21 @@ const (
 	RoutePlugins = "plugins.page"
 	RouteCreate  = "plugins.create"
 )
+
+// RouteOpenIn opens a workspace directory in an application of the machine the
+// host runs on (host/routes/openin); it is registered only where that works.
+const RouteOpenIn = "workspace.open-in"
+
+// OpenInSlot is the address the "Open in" items of session sid are read from
+// (ui/openin), for the menus that are drawn before they are opened; "" when p
+// is not the owner or this host opens nothing.
+func OpenInSlot(routes *web.Routes, p ui.Principal, sid string) string {
+	if routes == nil || p.Kind != access.KindOwner ||
+		!slices.ContainsFunc(routes.List(), func(i web.Info) bool { return i.Name == RouteOpenIn }) {
+		return ""
+	}
+	return "/sessions/" + url.PathEscape(sid) + "/open-in"
+}
 
 // MaxHidden bounds a stored list.
 const MaxHidden = 64
@@ -86,9 +102,9 @@ func Draw(rq ui.Req, m Menu) (ui.SafeHTML, error) {
 	return menuView.HTML(rq, d)
 }
 
-// Links are the conditional items' addresses on routes: a registered page and
-// action draw their items.
-func Links(routes *web.Routes) (plugins, create string) {
+// Links are the conditional items' addresses on routes for p: a registered page
+// and action draw their items, the creator's for the owner only, as its route is.
+func Links(routes *web.Routes, p ui.Principal) (plugins, create string) {
 	if routes == nil {
 		return "", ""
 	}
@@ -96,7 +112,7 @@ func Links(routes *web.Routes) (plugins, create string) {
 		switch {
 		case r.Name == RoutePlugins && r.Method == http.MethodGet:
 			plugins = r.Pattern
-		case r.Name == RouteCreate && r.Method == http.MethodPost:
+		case r.Name == RouteCreate && r.Method == http.MethodPost && p.Kind == access.KindOwner:
 			create = r.Pattern
 		}
 	}

@@ -2,9 +2,11 @@ package openpath
 
 import (
 	"context"
+	"net"
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -203,6 +205,66 @@ func TestOnlyALocalHostWithADisplayIsEligible(t *testing.T) {
 	m.o.GOOS, m.o.Environ = "windows", nil
 	if !New(m.o).Eligible() {
 		t.Error("windows needs no DISPLAY")
+	}
+}
+
+// Only a file this system runs is offered, and one that stops being such a file
+// after the look is refused at the open.
+func TestOnlyAProgramIsALauncher(t *testing.T) {
+	m := newMachine(t)
+	dir := filepath.Dir(m.w)
+	notes := filepath.Join(dir, "notes.txt")
+	if err := os.WriteFile(notes, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	folder := filepath.Join(dir, "folder.exe")
+	if err := os.Mkdir(folder, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	batch := filepath.Join(dir, "batch.cmd")
+	if err := os.WriteFile(batch, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	bad := []string{notes, folder, batch, os.DevNull}
+	if runtime.GOOS != "windows" {
+		sock := filepath.Join(dir, "s")
+		l, err := net.Listen("unix", sock)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer l.Close()
+		bad = append(bad, sock)
+	}
+	for _, p := range bad {
+		m.o.Catalogue = []Entry{{App: App{"bad", "Bad", Editor}, Files: []string{p}}}
+		m.o.Config.Apps = []AppConfig{{ID: "mine", Command: []string{p}}}
+		s := New(m.o)
+		if got := m.ids(s); len(got) != 0 {
+			t.Errorf("%s: offered %v", p, got)
+		}
+		for _, app := range []string{"bad", "mine"} {
+			if err := s.Open(bg, access.OwnerPrincipal(), app, m.w); !herr.Has(err, ReasonUnknownApp) {
+				t.Errorf("%s: open %s: %v", p, app, err)
+			}
+		}
+	}
+
+	m.o.Catalogue, m.o.Config.Apps = []Entry{{App: App{"editor", "Editor", Editor}, Files: []string{m.exe}}}, nil
+	s := New(m.o)
+	if got := m.ids(s); !slices.Equal(got, []string{"editor"}) {
+		t.Fatalf("offered %v", got)
+	}
+	if err := os.Remove(m.exe); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(m.exe, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Open(bg, access.OwnerPrincipal(), "editor", m.w); !herr.Has(err, ReasonUnknownApp) {
+		t.Errorf("a launcher that became a directory: %v", err)
+	}
+	if len(m.started) != 0 {
+		t.Errorf("started %v", m.started)
 	}
 }
 

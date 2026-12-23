@@ -280,7 +280,7 @@ func UI() []catalog.Item {
 		{Name: docks.Name, Component: docks.Component},
 		{Name: preview.Name, Component: preview.Component},
 		{Name: sessionpanel.Name, Component: sessionpanel.Component},
-		{Name: openin.Name, Component: openin.Component},
+		{Name: openin.Name, Component: openin.Component, Provides: []string{openin.ChoiceKey.Name()}},
 		{Name: workjobs.Name, Component: workjobs.Component},
 		{Name: workfiles.Name, Component: workfiles.Component},
 		{Name: workpreset.Name, Component: workpreset.Component},

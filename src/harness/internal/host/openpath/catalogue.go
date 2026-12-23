@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -157,8 +158,10 @@ func (s *Opener) expand(p string) (string, bool) {
 	}
 }
 
-// isProgram reports whether p is there and no directory. A Windows app alias
-// (wt.exe) is a reparse point Stat cannot follow, so its own entry is enough.
+// isProgram reports whether p is a file this system runs: elsewhere than on
+// Windows a regular file with an execute bit, there one with a program's
+// extension, not a batch file, whose arguments cmd.exe would parse. A Windows app alias (wt.exe) is a reparse point Stat cannot follow,
+// so its own entry is enough.
 func isProgram(p string) bool {
 	fi, err := os.Lstat(p)
 	if err != nil {
@@ -169,7 +172,11 @@ func isProgram(p string) bool {
 			return false
 		}
 	}
-	return !fi.IsDir()
+	if runtime.GOOS == "windows" {
+		return fi.Mode().Type()&^os.ModeIrregular == 0 &&
+			slices.Contains([]string{".exe", ".com"}, strings.ToLower(filepath.Ext(p)))
+	}
+	return fi.Mode().IsRegular() && fi.Mode().Perm()&0o111 != 0
 }
 
 // probe runs a system program that answers where an application is; a failure,

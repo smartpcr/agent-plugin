@@ -1,16 +1,20 @@
 // Package openin is what a session page offers of DH-D-UISIDE-9 besides the
 // session's facts (C183): the "Open in" section of the session panel and the
 // same applications in the session's menu, which post to the "open in" route of
-// host/routes/openin; and "Create your plugin", which posts to the creator
-// route. All of it is the owner's. "Open in" is drawn only where that route is
-// registered, which it is only on a host the owner sits at, and only for a
-// session whose folder is on this machine.
+// host/routes/openin, with the items the sidebar row's actions and the file
+// browser's header load when they are opened (entries.OpenInSlot); and "Create
+// your plugin", which posts to the creator route. All of it is the owner's.
+// "Open in" is drawn only where that route is registered, which it is only on a
+// host the owner sits at, and only for a session whose folder is on this machine.
 package openin
 
 import (
 	"context"
 	"html/template"
+	"net/http"
 	"net/url"
+	"slices"
+	"strings"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
@@ -24,6 +28,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/kit"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/menu"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/msg"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/prefs"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/sessionpanel"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/shell"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/work"
@@ -34,14 +39,29 @@ import (
 const Name = "ui.openin"
 
 // RouteOpen is the route the items post to (host/routes/openin).
-const RouteOpen = "workspace.open-in"
+const RouteOpen = entries.RouteOpenIn
+
+// RouteItems answers a session's applications, for a menu that loads them.
+const RouteItems = "openin.items"
+
+// ChoicePref is the application a person opened last; it is offered first.
+const ChoicePref = "openin.choice"
+
+// ChoiceKey is ChoicePref, which the route sets once an application opened.
+var ChoiceKey = cordis.NewServiceKey[prefs.Pref[string]]("ui.openin.choice")
+
+// PathParam is the query parameter of RouteOpen that names the directory; the
+// route opens the workspace's own without it.
+const PathParam = "path"
 
 // SectionOrder places the sections after the session panel's work sections.
 const SectionOrder = 90
 
-// OpenPath is RouteOpen's address for app on the workspace wid.
-func OpenPath(wid, app string) string {
-	return "/workspaces/" + url.PathEscape(wid) + "/open-in/" + url.PathEscape(app)
+// OpenPath is RouteOpen's address for app on dir, a directory of the workspace
+// wid. The directory is in the address, so a menu item, which carries no field,
+// opens the same one as a form.
+func OpenPath(wid, app, dir string) string {
+	return "/workspaces/" + url.PathEscape(wid) + "/open-in/" + url.PathEscape(app) + "?" + url.Values{PathParam: {dir}}.Encode()
 }
 
 // Opener is the part of host.openpath the items are drawn from.
@@ -58,12 +78,18 @@ type Deps struct {
 	Folder func(ctx context.Context, id session.ID) (string, error)
 	// Routes is the table that says whether the routes are served.
 	Routes func() *web.Routes
+	// Choice is the application who opened last, "" for none; nil reads as none.
+	Choice func(ctx context.Context, who access.Principal) string
 }
 
 type appForm struct {
 	openpath.App
-	Action, Path, Token, Result string
+	Action, Token, Result string
 }
+
+// items are the applications a menu loaded; the answer goes to the page's
+// notices.
+type items struct{ Apps []appForm }
 
 type section struct {
 	ID     string
@@ -79,16 +105,18 @@ type Opened struct{ Label string }
 var (
 	sections = template.Must(kit.Template("openin").Parse(
 		`{{define "openin/section"}}{{if .Apps}}<section class="sp-section" id="{{.ID}}" aria-label="{{t "openin.title"}}">` +
-			`<h3 class="sp-section-title">{{t "openin.title"}}</h3><ul class="openin-apps" role="list">` +
-			`{{range .Apps}}<li data-app="{{.ID}}" data-kind="{{.Kind}}"><form method="post" action="{{.Action}}" hx-post="{{.Action}}" hx-target="#{{.Result}}" hx-swap="innerHTML" data-route="` + RouteOpen + `">` +
-			`<input type="hidden" name="_token" value="{{.Token}}"><input type="hidden" name="path" value="{{.Path}}">` +
-			`<button type="submit" class="k-button" data-size="sm"><span aria-hidden="true">{{.Glyph}}</span> <span class="k-button-label">{{.Label}}</span></button></form></li>{{end}}` +
-			`</ul><div id="{{.ID}}-result" role="status"></div></section>{{end}}` +
+			`<h3 class="sp-section-title">{{t "openin.title"}}</h3>{{template "openin/apps" .Apps}}<div id="{{.ID}}-result" role="status"></div></section>{{end}}` +
 			`{{if .Create}}<section class="sp-section" id="{{.ID}}-create" aria-label="{{t "openin.plugins"}}">` +
 			`<h3 class="sp-section-title">{{t "openin.plugins"}}</h3><form method="post" action="{{.Create}}" hx-post="{{.Create}}" data-route="` + entries.RouteCreate + `">` +
 			`<input type="hidden" name="_token" value="{{.Token}}"><button type="submit" class="k-button" data-size="sm"><span class="k-button-label">{{t "nav.create-plugin"}}</span></button></form></section>{{end}}{{end}}` +
+			`{{define "openin/items"}}{{if .Apps}}{{template "openin/apps" .Apps}}{{else}}<p class="openin-none">{{t "openin.unregistered"}}</p>{{end}}{{end}}` +
+			`{{define "openin/apps"}}<ul class="openin-apps" role="list" aria-label="{{t "openin.title"}}">{{range .}}<li data-app="{{.ID}}" data-kind="{{.Kind}}"><form method="post" action="{{.Action}}" hx-post="{{.Action}}" hx-target="#{{.Result}}" hx-swap="innerHTML" data-route="` + RouteOpen + `">` +
+			`<input type="hidden" name="_token" value="{{.Token}}">` +
+			`<button type="submit" class="k-button" data-size="sm"><span aria-hidden="true">{{.Glyph}}</span> <span class="k-button-label">{{.Label}}</span></button></form></li>{{end}}` +
+			`</ul>{{end}}` +
 			`{{define "openin/opened"}}<p class="openin-opened">{{t "openin.opened" .Label}}</p>{{end}}`))
 	sectionView = ui.Register[section]("openin/section", sections)
+	itemsView   = ui.Register[items]("openin/items", sections)
 	// OpenedView draws an Opened.
 	OpenedView = ui.Register[Opened]("openin/opened", sections)
 )
@@ -104,10 +132,11 @@ func (a appForm) Glyph() string {
 	return "✎"
 }
 
-// apps is the applications offered for sid, with the workspace and the folder
-// they open; none when the route is not served, when the session's folder is
-// not in a registered workspace, or when a fact cannot be read.
-func (d Deps) apps(ctx context.Context, sid session.ID) ([]openpath.App, string, string) {
+// apps is the applications offered to who for sid, the last choice first, with
+// the workspace and the folder they open; none when the route is not served, when
+// the session's folder is not in a registered workspace, or when a fact cannot be
+// read.
+func (d Deps) apps(ctx context.Context, who access.Principal, sid session.ID) ([]openpath.App, string, string) {
 	if !d.serves(RouteOpen) || d.Opener == nil || d.Folder == nil {
 		return nil, "", ""
 	}
@@ -124,6 +153,12 @@ func (d Deps) apps(ctx context.Context, sid session.ID) ([]openpath.App, string,
 		return nil, "", ""
 	}
 	apps, _ := o.Apps(ctx)
+	if d.Choice != nil {
+		last := d.Choice(ctx, who)
+		if i := slices.IndexFunc(apps, func(a openpath.App) bool { return a.ID == last }); i > 0 {
+			apps = slices.Insert(slices.Delete(slices.Clone(apps), i, i+1), 0, apps[i])
+		}
+	}
 	return apps, w.ID, dir
 }
 
@@ -143,6 +178,28 @@ func (d Deps) serves(route string) bool {
 	return false
 }
 
+// forms are the applications offered to rq's principal for sid, their answers
+// placed in the element result.
+func (d Deps) forms(ctx context.Context, rq ui.Req, sid, result string) []appForm {
+	apps, wid, dir := d.apps(ctx, access.Principal{Kind: rq.Principal.Kind, ID: rq.Principal.ID}, session.ID(sid))
+	out := make([]appForm, 0, len(apps))
+	for _, a := range apps {
+		out = append(out, appForm{App: a, Action: OpenPath(wid, a.ID, dir), Token: rq.FormToken, Result: result})
+	}
+	return out
+}
+
+// Route is openin.items, the owner's; 404 on a host that opens nothing.
+func Route(d Deps) web.Route {
+	return web.Route{Name: RouteItems, Method: http.MethodGet, Pattern: "/sessions/{sid}/open-in", Kind: web.Fragment,
+		Access: access.Owner(access.Session("sid")), Handle: func(rq *web.Request) web.Response {
+			if !d.serves(RouteOpen) {
+				return &web.Problem{Status: http.StatusNotFound}
+			}
+			return web.View(itemsView, items{Apps: d.forms(rq.Context(), rq.Env(), rq.Session("sid"), strings.TrimPrefix(web.Notices, "#"))})
+		}}
+}
+
 // Contributions are the two sections, drawn for the owner on a session's page.
 func Contributions(d Deps) []shell.Contribution {
 	return []shell.Contribution{{Region: sessionpanel.RegionSection, ID: Name, Order: SectionOrder,
@@ -152,12 +209,9 @@ func Contributions(d Deps) []shell.Contribution {
 			}
 			s := section{ID: "openin-" + sc.Session, Token: rq.FormToken}
 			if d.Routes != nil {
-				_, s.Create = entries.Links(d.Routes())
+				_, s.Create = entries.Links(d.Routes(), rq.Principal)
 			}
-			apps, wid, dir := d.apps(ctx, session.ID(sc.Session))
-			for _, a := range apps {
-				s.Apps = append(s.Apps, appForm{App: a, Action: OpenPath(wid, a.ID), Path: dir, Token: rq.FormToken, Result: s.ID + "-result"})
-			}
+			s.Apps = d.forms(ctx, rq, sc.Session, s.ID+"-result")
 			if len(s.Apps) == 0 && s.Create == "" {
 				return ui.SafeHTML{}, nil
 			}
@@ -166,18 +220,18 @@ func Contributions(d Deps) []shell.Contribution {
 }
 
 // MenuItems offers the applications in a session's menu; they open its
-// workspace. The registry leaves them out for whom the route is not allowed.
+// folder. The registry leaves them out for whom the route is not allowed.
 func MenuItems(d Deps) menu.Contribution {
 	return menu.Contribution{ID: Name, Kind: "session", Order: SectionOrder,
 		Resolve: func(ctx context.Context, p access.Principal, t menu.Target) ([]menu.Item, error) {
 			if !p.IsOwner() {
 				return nil, nil
 			}
-			apps, wid, _ := d.apps(ctx, t.Session)
+			apps, wid, dir := d.apps(ctx, p, t.Session)
 			items := make([]menu.Item, 0, len(apps))
 			for _, a := range apps {
 				items = append(items, menu.Item{ID: "open-in-" + a.ID, Label: kit.Msg(msg.OpeninItem, a.Label),
-					Do: &kit.Request{Route: RouteOpen, Path: OpenPath(wid, a.ID), Token: t.Token, Target: web.Notices, Swap: "innerHTML"}})
+					Do: &kit.Request{Route: RouteOpen, Path: OpenPath(wid, a.ID, dir), Token: t.Token, Target: web.Notices, Swap: "innerHTML"}})
 			}
 			return items, nil
 		}}
@@ -193,9 +247,21 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 	if err != nil {
 		return err
 	}
+	routes, err := web.Key.Get(ctx)
+	if err != nil {
+		return err
+	}
+	choice, err := prefs.Declare(ctx, ChoicePref, "")
+	if err != nil {
+		return err
+	}
+	if _, err := ChoiceKey.Provide(ctx, choice); err != nil {
+		return err
+	}
 	d := Deps{
+		Choice: choice.Get,
 		Opener: func() (Opener, bool) { s, ok := openpath.Key.Lookup(ctx); return s, ok && s != nil },
-		Routes: func() *web.Routes { rt, _ := web.Key.Lookup(ctx); return rt },
+		Routes: func() *web.Routes { return routes },
 		Folder: func(_ context.Context, id session.ID) (string, error) {
 			if c, ok := remotefs.ConnectionKey.Lookup(ctx); ok && c != nil {
 				return "", nil
@@ -214,5 +280,8 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 	if err := menus.Register(ctx, MenuItems(d)); err != nil {
 		return err
 	}
+	if _, err := routes.Handle(ctx, Route(d)); err != nil {
+		return err
+	}
 	return work.Contribute(ctx, sh, Contributions(d))
-}, cordis.WithInject(shell.Key.Name(), menu.RegistryKey.Name()))
+}, cordis.WithInject(shell.Key.Name(), menu.RegistryKey.Name(), web.Key.Name(), prefs.Key.Name()))
