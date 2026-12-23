@@ -221,6 +221,129 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   Each scenario passes only when its trace names every feature step in order, each `-> done.`, and every
   cleanup it registered (process trees, hosts, temp dirs) passes. The entrypoint's first subtest,
   `cleanup_failures_fail_the_scenario`, checks that a failing cleanup fails its scenario.
+- `senders_uploads_importer_and_updater_operator_test_gate_commit_on_main.feature` (Stage 3.12) runs on
+  two step files. `_test.go` fetches `origin/main` and the stage PR's head (`refs/pull/<n>/head`, found by
+  branch with `gh pr list`). Its go commands run in this checkout when its `src` and `tools` equal that
+  head, else in a temporary `git worktree` of it. It holds the diff, package-test, staticcheck and
+  loader-race rows. `_lane_test.go` reads the browser-lane run of the proof commit with `gh api`:
+  attempts, jobs and each job's `lane.json` artifact. It applies P-62 (A2) to every commit after the proof
+  commit, P-76 to a third attempt that failed, and P-75 to the `lint:ignore` commits. It also compares
+  `lanediag.go`'s declarations commit by commit for P-62 (B4), (B6) and P-77 (1). P-80 adds four rules.
+  For PR #746, Forge's four review fixes get the case `review fix (P-80)`. The browser lane is proved
+  again by a re-proof commit R on the e2e branch, checked against that branch's `HEAD` alone. A Windows
+  `TestBudgetStoreAppend` p95 failure passes only on a `-count=3` rerun in a fresh worktree of `3c1706b6`.
+  A loader round that fails only with `readFile`'s missing-file line gets one more round of twelve.
+  A failed go command's error names its `--- FAIL`, `FAIL <package>`, `panic:` and build-error lines, and
+  only the lines failed tests logged, before its tail; `_report_test.go` pins that report and its bounds.
+  The suite needs an
+  authenticated `gh`, a full-history clone, and cgo (`gcc`) for the `-race` loader build. Run it with
+  `-count=1 -timeout 60m`. Each scenario passes only when its trace names every feature step in order,
+  each `-> done.`.
+- `senders_uploads_importer_and_updater_dispatch_only_test_signing_workflow_on_main.feature` and its
+  `_test.go` (Stage 3.10; P-39, P-61, P-139, P-148) read git and `gh` only (`service:repo-files`): no
+  lab, no build and no go command. Setup checks that `git` and `gh` are on `PATH` and that
+  `gh auth status` passes, unshallows a shallow clone (`git fetch --unshallow origin`), and fetches
+  `origin/main`. It finds the stage PR by branch with `gh pr list --state all` (PR #760 when written)
+  and fetches its head H (`refs/pull/<n>/head`), which must equal the PR's `headRefOid`. The PR
+  description is read as P-87 (3) reads it: the body from `gh pr view`, each `Evidence comment <id>:`
+  line replaced by that comment, read with `gh api` and checked to belong to the PR. The five scenarios:
+  - the workflow on H is dispatch-only (`workflow_dispatch` with the `testsign`/`updater2-windows`
+    choice), `contents: read`, and holds no `secrets.` and no `environment:`;
+  - its diff from Stage 3.6's `a66f5f94` is only the trigger, the testsign job's `if:`, its checkout
+    ref and header comment, and the stage's diff from `origin/main` lists only the files P-100 (2),
+    P-106 (3), P-108 (7) and P-126 admit, nothing else under `.github/`;
+  - the lanes' commit E holds Stage 3.12's and Stage 3.9's squash commits and `805a750a`, is the one
+    P-108 (5c) selects, and the PR's *Main repairs (P-100)*, *Gate failures outside the diff (P-108)*,
+    *Diagnostic baseline* blocks and the six `9364d1e` files superseded by P-61 match git;
+  - the lane tries on E over two spans (P-139): every refusal and outer `lanerun-` log is one entry,
+    attempts are numbered per lane, and T1/T bound the spans;
+  - the lanes end on E `0228ed97` under P-148 at Windows attempt 2: the record commit K, its four lane
+    files, the Windows record's P-148 (2) fragments, and only workflow edits after K.
+  The suite needs an authenticated `gh`, network access to `origin`, and a full-history clone. Run it
+  with `go test -v -count=1 -tags e2e -run '^TestE2E_..._dispatch_only_test_signing_workflow_on_main$' ./...`
+  from `src/harness`; the `TestDts*` unit tests in the same file pin the log, bound, section and
+  lane-file readers without `gh`. Each scenario passes only when its trace names every feature step in
+  order, each `-> done.`.
+- `senders_uploads_importer_and_updater_preview_coverage_repair_on_main.feature` and its `_test.go`
+  (Stage 3.17, P-112 (3)) find the stage PR by branch with `gh pr list` and fetch its head
+  (`refs/pull/<n>/head`). The first scenario runs the preview package's coverage and `-count=3`
+  `TestPreviewCover` commands in two fresh clean checkouts of that head: a `git worktree` on the Windows
+  host and a shallow ext4 checkout in the WSL distribution (`Ubuntu-24.04`, or `DSH_E2E_PCR_WSL_DISTRO`,
+  with `/usr/local/go/bin`). It counts each profile, written to a temporary directory and then removed.
+  The second scenario checks the stage's diff from its merge base with `origin/main` (each merge after
+  it a clean Forge merge of `main`, P-57), the pin deletion in T and the six-test check. It reads the
+  PR's *Preview repair (P-112)* block. It runs `changed-coverage` live in a fresh worktree, rerunning
+  an inconclusive run up to three runs, when the suite's deadline leaves two hours before each run (a
+  live run took 98 minutes). A run the suite's deadline stops fails the step with advice to rerun with
+  `-timeout 240m`, not as an outcome. Otherwise it
+  replays the sha256-sealed records of a live run on that head in `testdata/pcr/`. Either way every run
+  but the last must be inconclusive, each rerun after another package's failed test binary follows that
+  package's own `go test -count=1` run, and the last run is (a). The PR block's changed-coverage table is
+  read the same way, row by row with its exit codes and the other packages' outputs. A run with
+  `DSH_M5_PCR_RECORD=1 -timeout 240m` writes those records. Each scenario passes only when its trace
+  names every feature step in order, each `-> done.`.
+- `cloud_platform_model_credentials_default_build_cloud_module_check_on_main.feature` and its
+  `_test.go` (Stage 4.3, P-127) find the stage PR by branch with `gh pr list` and fetch its head. The
+  first scenario checks the branch's name-status diff from its merge base with `origin/main` (each
+  first-parent merge a clean Forge merge of `main`, P-57) and the two modcheck blobs of `a88ed931`.
+  The second runs `TestDefaultBuildHasNoCloudModule` and `TestDefaultBuildFilterUsesTheRegistry`
+  without `-update` in a fresh `git worktree` on the Windows host and a shallow ext4 checkout in WSL
+  (`Ubuntu-24.04`, or `DSH_E2E_DBC_WSL_DISTRO`, with `/usr/local/go/bin`), and checks the golden's blob,
+  its one line and that each checkout stays clean. The third reads the PR's *Default-build cloud check
+  (P-127)* block: L, Forge's gates and test-log section on L, every commit of `L..HEAD` checked from git
+  as a clean Forge merge and its own matching row in the block, H and no trigger commit (P-93 (3)). Each
+  scenario passes only when its trace names every feature step in order, each `-> done.`.
+- `cloud_platform_model_credentials_bedrock_vertex_and_azure_entra_providers.feature` and its `_test.go`
+  and `_lanes_test.go` (Stage 4.2, PR #766). The behavioural scenarios check a SigV4-signed request
+  against `cloudcred` in process, drive `sharing.Gate.PermitTo` through the permit and withdrawal
+  sequence, and run the impl's named tagged tests (`dsh_bedrock`, `dsh_vertex`, `dsh_azure`) as
+  `go test -json` subprocesses, requiring a `pass` for each test and no skip. The golden scenarios cover
+  the senders golden, the catalogue golden and the modcheck golden. TC-57 runs `go list -deps` per tag.
+  The lane-proof scenarios (P-74, P-96, P-102, P-127, P-142, P-163, P-175) read PR #766's description
+  and comments live with `gh` (a failed preflight fails as `fail (preflight: service:github-test-repo)`)
+  and run `git` in a `--no-checkout` temp worktree at the PR's `headRefOid`. They rebuild each
+  *Changed coverage output (P-163)* block from its parts and check its sha256sum and character count.
+  For PR #766 as merged (P-182), the seven `review-crew fix (P-182)` commits after E are their own class,
+  the published *Lanes end* chain is read through `d6170e13` and the rest is checked in git, V is
+  `ae15d94f` with no launch 4, and a leading `& 'C:\Windows\System32\wsl.exe'` token is read as `wsl.exe`.
+  Each scenario passes only when its trace names every feature step in order, each `-> done.`.
+- `senders_uploads_importer_and_updater_fleet_coverage_repair_on_main.feature` and its `_test.go`
+  (Stage 3.19, P-119 (3), P-120), with its `_blocks`, `_record`, `_exec`, `_wsl` and `_unit` step
+  files, find the stage PR by branch and fetch its head H. They read the PR description with
+  `gh pr view` and its evidence comments with `gh api`, and rebuild every *Fleet run output (P-120)*
+  and *Fleet qualifying profile (P-120)* block from its parts. Each rebuilt file's sha256 must equal
+  the one its block names. The Windows check of T and both hosts' `changed-coverage` settlements are
+  read from the *Fleet repair on main (P-119)* block, and a recorded run is never repeated. Each
+  recorded head must be H or a head H stands on (P-120 (2): `go.mod`/`go.sum` unchanged, and no
+  changed path in H's fleet run directories, listed with `go list` in a temporary worktree).
+  - A partial Windows record (a case-F coverage run without (i) and (ii)) runs only (i) and (ii),
+    once each, on H. With no Windows record for H or a head it stands on, the Windows check of T runs
+    once on H: the coverage command, the `TestFleetBranch` run, and (i) and (ii) if the coverage run
+    is case F. Each run's output and any qualifying profile are published as evidence comments
+    (`gh pr comment`) and its row is added to the block (`gh pr edit`). The record is read again
+    after each run, so a fresh case-F check ends complete after its four runs. The profile is removed
+    only after counting and publication. A run whose publication fails is kept, output and profile,
+    in its temporary directory (named in the error) to publish by hand without another run.
+  - `changed-coverage` runs are grouped by head and host, at most three per head on each host. Every
+    head is checked first: one with a fourth run, misnumbered runs, a run after its pass, a plan
+    gap, or three runs that do not settle it (no case F, or case F without a qualifying Windows
+    profile) fails the host whatever another head holds. Each row's published output must name the
+    row's host (the first word of its `Host` field), so a Windows row cannot read a WSL output. A host is then settled by any head with H's
+    measurement inputs; `covered (P-120 (3))` needs that head's
+    complete qualifying Windows proof. A host that is not settled, with fewer than three runs on H,
+    runs `changed-coverage` once more on H and appends it the same way, to the description as read
+    again after the previous host's publication. The run starts only when the
+    deadline leaves 120 minutes (`-timeout 240m`). In WSL it gets the full history and `origin/main`,
+    and `DSH_PYTHON` comes from `DSH_M5_FCR_PYTHON`, which a WSL run requires: when it is unset the
+    run fails its preflight before the checkout, and `<py> -m pip --version` must pass in the
+    checkout before the run starts, so a missing pip never spends one of the host's three runs.
+  - The e2e agent's four WSL runs on H (P-120 (2)) are the coverage and `-race` `TestFleetBranch`
+    runs, and the coverage runs on a fresh checkout and on its scratch copy without
+    `fleet_branches_test.go`. They ran once with `DSH_M5_FCR_LIVE=1 -timeout 60m` and are sealed, with
+    their profiles, in `testdata/fcr/`; each profile is counted before its temporary directory is
+    removed. Every later run replays them and never runs them again on that head. A missing record
+    fails with that advice.
+  - Each scenario passes only when its trace names every feature step in order, each `-> done.`.
 - `external_children_client_tools_connectors_and_authored_plugins_background_workflow_jobs.feature`
   (Stage 5.8, background workflow jobs) runs on two step files:
   - `_test.go`: the composed catalogue's job-form list (`catalogs.Live`), and an in-process `workflow`
