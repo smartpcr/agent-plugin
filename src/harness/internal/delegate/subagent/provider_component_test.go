@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/go/loader"
@@ -241,7 +242,22 @@ func TestACPAndDshSDKChildrenMountFromALayer(t *testing.T) {
 			rt, err = subagent.Key.Get(ctx)
 			return err
 		})).Wait())
-		if r := settled(t, must(rt.Start(owner, e.spec("lead")))); r.Stop != subagent.StopCompleted || r.Output != "done" {
+		// The lead's run starts the stubacp child and a freshly built dsh, which
+		// takes as long as the host's load makes it, so the wait has no fixed
+		// bound: it ends a minute (or a tenth of what is left, when shorter)
+		// before go test's -timeout, so a hang fails here and not as the
+		// binary's timeout panic.
+		ctx := t.Context()
+		if end, ok := t.Deadline(); ok {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithDeadline(ctx, end.Add(-min(time.Minute, time.Until(end)/10)))
+			defer cancel()
+		}
+		r, err := must(rt.Start(owner, e.spec("lead"))).Result(ctx)
+		if err != nil {
+			t.Fatalf("result: %v; tool results %v", err, e.toolResults("lead"))
+		}
+		if r.Stop != subagent.StopCompleted || r.Output != "done" {
 			t.Fatalf("lead settled %+v; tool results %v", r, e.toolResults("lead"))
 		}
 	}
