@@ -22,6 +22,14 @@ func NewManagerWithStop(home, version string, stop StopTree) *Manager {
 // SetBeforeStart makes m run f just before each attach starts its plugin.
 func SetBeforeStart(m *Manager, f func()) { m.beforeStart = f }
 
+// SetStartSettled makes m run f once an attach whose plugin did not reach
+// running has settled the reason its detached event will carry.
+func SetStartSettled(m *Manager, f func()) { m.startSettled = f }
+
+// SetBeforeStopReason makes m run f in each attachment's stop once its tree is
+// gone, just before the stop reads the reason it appends in detached.
+func SetBeforeStopReason(m *Manager, f func()) { m.beforeStopReason = f }
+
 // SetShareEnded makes m run f once each plugin's share has ended: its
 // subscriptions, feed, tools and skills are released.
 func SetShareEnded(m *Manager, f func(plugin.ID)) { m.shareEnded = f }

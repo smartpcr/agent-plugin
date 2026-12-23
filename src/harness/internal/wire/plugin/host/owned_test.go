@@ -1,8 +1,12 @@
 package host_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -60,6 +64,83 @@ func feedLines(ls []map[string]any) []feedLine {
 		out = append(out, feedLine{gap: l["method"] == plugin.MethodEventsGap, seq: p.Seq, from: p.From, to: p.To, session: p.Session})
 	}
 	return out
+}
+
+// awaitGap waits until the stub has noted an events/gap line in file. The stub
+// reaches the gap only after reading every event queued while it stalled, a
+// few KiB each, which takes as long as the host's load makes it, so unlike
+// awaitLines the wait has no deadline of its own: it ends with the test, or
+// shortly before go test's -timeout would end the binary (gapMargin), naming
+// what it saw. Each look reads only what the stub appended since the last one;
+// a record without its newline yet is kept for the next look, while a read
+// error or a complete line that is not JSON fails the test at once.
+func awaitGap(t *testing.T, file string) {
+	t.Helper()
+	ctx := t.Context()
+	if end, ok := t.Deadline(); ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, end.Add(-gapMargin(time.Until(end))))
+		defer cancel()
+	}
+	tick := time.NewTicker(20 * time.Millisecond)
+	defer tick.Stop()
+	var (
+		off      int64
+		part     []byte
+		lines    int
+		notified int
+	)
+	for {
+		b, err := readFrom(file, off)
+		if err != nil {
+			t.Fatalf("%s: read after %d lines: %v", file, lines, err)
+		}
+		off += int64(len(b))
+		part = append(part, b...)
+		for i := bytes.IndexByte(part, '\n'); i >= 0; i = bytes.IndexByte(part, '\n') {
+			lines++
+			var l map[string]any
+			if err := json.Unmarshal(part[:i], &l); err != nil {
+				t.Fatalf("%s: line %d is not a JSON record (%v): %.200q", file, lines, err, part[:i])
+			}
+			switch l["method"] {
+			case plugin.MethodEventsGap:
+				return
+			case plugin.MethodEventsNotify:
+				notified++
+			}
+			part = part[i+1:]
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("%s: no %s line after %d %s lines", file, plugin.MethodEventsGap, notified, plugin.MethodEventsNotify)
+		case <-tick.C:
+		}
+	}
+}
+
+// gapMargin is how long before go test's deadline awaitGap gives up, so its
+// own report, not the binary's timeout panic, ends the test: a minute, or a
+// tenth of what is left when that is shorter, never more than is left.
+func gapMargin(left time.Duration) time.Duration {
+	return max(min(time.Minute, left/10), 0)
+}
+
+// readFrom returns file's bytes from off on. A file the stub has not created
+// yet reads as empty; any other failure is returned.
+func readFrom(file string, off int64) ([]byte, error) {
+	f, err := os.Open(file)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	if _, err := f.Seek(off, io.SeekStart); err != nil {
+		return nil, err
+	}
+	return io.ReadAll(f)
 }
 
 // Stage 2.5 "Stalled plugin gets a gap, session continues": a stub that stops
@@ -173,7 +254,7 @@ func TestStalledPluginGetsAGapSessionContinues(t *testing.T) {
 	}
 	// The gap is told once the queue has drained; events committed after it
 	// follow it.
-	awaitLines(t, file, func(ls []map[string]any) bool { return count(ls, "method", plugin.MethodEventsGap) > 0 })
+	awaitGap(t, file)
 	if err := commit(3); err != nil {
 		t.Fatal(err)
 	}
