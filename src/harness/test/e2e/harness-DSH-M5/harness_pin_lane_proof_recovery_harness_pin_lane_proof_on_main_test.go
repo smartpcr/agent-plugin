@@ -3220,8 +3220,10 @@ func plpCheckBudgetTmp(x *plpSession, later map[string]bool, under, mark string)
 // first: godog's pickle steps carry no keyword.
 var plpKW map[string][]string
 
-func plpKeywords() (map[string][]string, error) {
-	f, err := os.Open(plpFeature)
+func plpKeywords() (map[string][]string, error) { return plpKeywordsOf(plpFeature) }
+
+func plpKeywordsOf(feature string) (map[string][]string, error) {
+	f, err := os.Open(feature)
 	if err != nil {
 		return nil, err
 	}

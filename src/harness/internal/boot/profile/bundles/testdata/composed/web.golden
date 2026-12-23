@@ -76,6 +76,10 @@ host.wsfiles	host.wsfiles
 host.routes.files	host.routes.files
 ui.preview	ui.preview
 ui.sessionpanel	ui.sessionpanel
+host.openpath	host.openpath
+host.routes.openin	host.routes.openin
+host.routes.creator	host.routes.creator
+ui.openin	ui.openin
 ui.jobs	ui.jobs
 ui.files	ui.files
 ui.preset	ui.preset

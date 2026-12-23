@@ -1,0 +1,2 @@
+openpath.apps GET /open-in kind=fragment access=owner()
+workspace.open-in POST /workspaces/{wid}/open-in/{app} kind=action access=owner(workspace:wid,opaque:app)
