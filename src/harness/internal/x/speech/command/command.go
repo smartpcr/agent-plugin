@@ -144,7 +144,7 @@ type Options struct {
 	LookPath func(name string, env subprocess.Env) (string, error)
 	// Plan is the sandbox plan seam; nil refuses every run as unavailable.
 	Plan Planner
-	// Remove deletes a recording's directory; nil is os.RemoveAll.
+	// Remove deletes a recording's directory; nil is removeAll.
 	Remove func(dir string) error
 	// Run starts the program and waits for it; nil is subprocess.Run.
 	Run func(ctx context.Context, spec subprocess.Spec, o subprocess.RunOptions) (subprocess.Result, error)
@@ -184,7 +184,7 @@ func New(o Options) (*Provider, error) {
 		o.LookPath = subprocess.Lookup
 	}
 	if o.Remove == nil {
-		o.Remove = os.RemoveAll
+		o.Remove = removeAll
 	}
 	if o.Run == nil {
 		o.Run = subprocess.Run
@@ -265,7 +265,8 @@ func (p *Provider) Transcribe(ctx context.Context, wav []byte, language string) 
 }
 
 // Close cancels every admitted call, queued or running, waits until each has
-// ended (its program stopped and its recording removed) and admits no more:
+// ended (its program stopped, its recording removed or its call failed for that)
+// and admits no more:
 // after it the run directory can be removed with nothing writing to it.
 func (p *Provider) Close() {
 	p.mu.Lock()
@@ -273,6 +274,27 @@ func (p *Provider) Close() {
 	p.mu.Unlock()
 	p.halt()
 	p.calls.Wait()
+}
+
+// removeWaits are the waits between attempts to remove a recording another
+// program, such as a virus scanner, holds open for a moment: under a second.
+var removeWaits = []time.Duration{
+	20 * time.Millisecond, 40 * time.Millisecond, 80 * time.Millisecond,
+	160 * time.Millisecond, 320 * time.Millisecond, 320 * time.Millisecond,
+}
+
+// removeAll is os.RemoveAll, tried again after each of removeWaits. It takes no
+// context: a cancelled call removes its recording all the same.
+func removeAll(dir string) error {
+	err := os.RemoveAll(dir)
+	for _, wait := range removeWaits {
+		if err == nil {
+			return nil
+		}
+		time.Sleep(wait)
+		err = os.RemoveAll(dir)
+	}
+	return err
 }
 
 // run transcribes one recording. When the first start fails as once reports and

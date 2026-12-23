@@ -225,7 +225,7 @@ func TestDictationIntoTheComposer(t *testing.T) {
 	scenario.Run(t, "DH-E-XCUA-4", scenario.Needs{Bin: true, Deadline: 30 * time.Minute}, func(s *scenario.S) {
 		rec := preflightSpeechRecogniser(t)
 		proxy := preflightTLSProxy(t)
-		drive := m5Chromium(t)
+		drive := m5Chromium(t, s)
 		mark := proxy.mark(t)
 		dictationCases(t, s, rec, drive, proxy.env())
 		if urls := proxy.urls(t, mark); len(urls) != 0 {

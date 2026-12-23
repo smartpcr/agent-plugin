@@ -1,6 +1,7 @@
 package egress_test
 
 import (
+	"bufio"
 	"io"
 	"log"
 	"net"
@@ -36,23 +37,28 @@ func TestStdLogQuotesNoUnsolicitedResponse(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	read, idle, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
-	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		c, _, err := w.(http.Hijacker).Hijack()
+	t.Cleanup(func() { ln.Close() })
+	idle, served := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(served)
+		c, err := ln.Accept()
 		if err != nil {
-			t.Error(err)
 			return
 		}
-		defer close(done)
 		defer c.Close()
+		c.SetDeadline(time.Now().Add(10 * time.Second))
+		http.ReadRequest(bufio.NewReader(c))
 		io.WriteString(c, "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
-		<-idle
-		io.WriteString(c, "Bearer token-7f3a")
-		<-read
-	})}
-	go srv.Serve(ln)
-	t.Cleanup(func() { srv.Close(); <-done })
-	defer close(read)
+		select {
+		case <-idle:
+			io.WriteString(c, "Bearer token-7f3a")
+		case <-t.Context().Done():
+		}
+		<-t.Context().Done()
+	}()
+	// The endpoint ends however the test does: the closed listener ends Accept, the
+	// deadline a read, and the test's context, done before any cleanup, the rest.
+	t.Cleanup(func() { ln.Close(); <-served })
 
 	tr := &http.Transport{}
 	t.Cleanup(tr.CloseIdleConnections)

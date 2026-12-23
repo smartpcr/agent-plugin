@@ -2,6 +2,7 @@ package command_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io/fs"
 	"os"
@@ -140,9 +141,14 @@ func TestCommandJSONOutputAndLanguage(t *testing.T) {
 // Output that is not the configured JSON is the transcript all the same, so the
 // failure, which reaches the log, quotes none of it.
 func TestCommandErrorQuotesNoOutput(t *testing.T) {
-	p := newProvider(t, t.TempDir(), command.Config{Output: "json:text"}, speechstub.Options{Text: "\u00e9t\u00e9"})
-	if _, err := p.Transcribe(context.Background(), wave.Silence(time.Second/4), "auto"); outer(err) != speech.ReasonFailed || strings.Contains(err.Error(), "\u00e9") {
+	p := newProvider(t, t.TempDir(), command.Config{Output: "json:text"}, speechstub.Options{Text: "Zebra"})
+	_, err := p.Transcribe(context.Background(), wave.Silence(time.Second/4), "auto")
+	if outer(err) != speech.ReasonFailed {
 		t.Fatalf("plain text for json:text: %v", err)
+	}
+	// encoding/json quotes the character it stopped at, here the text's first.
+	if _, ok := errors.AsType[*json.SyntaxError](err); ok || strings.Contains(err.Error(), "Z") {
+		t.Fatalf("the error quotes the output: %v", err)
 	}
 }
 

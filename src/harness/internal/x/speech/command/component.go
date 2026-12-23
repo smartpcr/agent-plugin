@@ -48,7 +48,7 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 		}
 		// Unregistered first, so no new call reaches it; Close then stops and
 		// drains the admitted ones before their directory goes.
-		return func() error { unregister(); p.Close(); return os.RemoveAll(dir) }, nil
+		return func() error { unregister(); p.Close(); return removeAll(dir) }, nil
 	})
 	if err != nil {
 		os.RemoveAll(dir)
