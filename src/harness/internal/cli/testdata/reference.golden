@@ -1048,4 +1048,4 @@ Examples:
 
 ## Reserved words
 
-No profile may be called: `__complete`, `__completeNoDesc`, `catalog`, `completion`, `config`, `crash`, `help`, `plugin`, `sandbox`, `sandbox-launch`, `secret`, `session`, `ssh`, `ssh-helper`, `status`, `store`, `tool`, `update`, `version`.
+No profile may be called: `__complete`, `__completeNoDesc`, `catalog`, `completion`, `config`, `crash`, `help`, `plugin`, `sandbox`, `sandbox-launch`, `secret`, `session`, `ssh`, `ssh-helper`, `status`, `store`, `tool`, `version`.
