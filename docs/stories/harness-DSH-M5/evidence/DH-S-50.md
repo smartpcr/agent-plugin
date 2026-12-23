@@ -1459,8 +1459,8 @@ A failure in code this stage does not touch, recorded and not investigated (open
 
 Recorded by the e2e agent of Stage 3.7's re-run 1 from git and from GitHub's API, after Stage 3.20's PR merged. The PR body was not read.
 
-- Reviewer: `Forge review crew (one COMMENT review on Stage 3.20's PR, operator answer B to p16-verdict-record); supporting evidence by Stage 3.20's implementation agent in docs/stories/harness-DSH-M5/reviews/P-16.md`. This is the field text that P-131 (4) fixes; the next line says who reviewed.
-- Provenance: the verdict review says that an independent reviewer agent gave these verdicts, not Forge's review crew. It counts below because it meets every rule of P-131 (4) (e), and those rules do not test who ran the review. This recorder cannot confirm the operator approval it cites. The review's own words:
+- Reviewer: `independent reviewer agent that wrote none of the P-16 files, started on the operator's approval of 2026-12-22 and accepted by the operator on 2026-12-23 (COMMENT review 6475331302 on #818); supporting evidence by Stage 3.20's implementation agent in docs/stories/harness-DSH-M5/reviews/P-16.md`.
+- Provenance: an independent reviewer agent gave these verdicts, not Forge's review crew. Asked whether a person accepts this review, the operator answered yes on 2026-12-23 at 02:22 PT, so it counts as the crew's verdict review (P-131 (7), plan revision #900). The operator did not read the P-16 files personally. The review's own words:
 
   ```text
   Who reviewed: an independent reviewer agent that wrote none of these files. The operator's assistant started it on the operator's approval of 2026-12-22, because Forge's review crew has no setting that submits a review object. It read each item's files at this commit, ran the item tests on the untagged build and with `-tags dsh_testupdatekey`, ran the publish command with 10 key values for each release kind on both builds (signing variables removed, so nothing was published), and scanned the listed files for other encodings of the committed test key.

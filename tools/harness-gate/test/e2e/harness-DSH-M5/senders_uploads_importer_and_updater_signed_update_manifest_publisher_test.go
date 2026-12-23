@@ -1310,7 +1310,8 @@ const (
 	sumpGateRel     = "tools/harness-gate/"
 	sumpKeyDirRel   = "tools/harness-gate/publish/testdata/updatekey/"
 	sumpFeedRel     = "src/harness/internal/testkit/updatefeed/testdata/"
-	sumpReviewer    = "Forge review crew (one COMMENT review on Stage 3.20's PR, operator answer B to p16-verdict-record); supporting evidence by Stage 3.20's implementation agent in " + sumpReviewRel
+	sumpReviewer    = "independent reviewer agent that wrote none of the P-16 files, started on the operator's approval of 2026-12-22 and accepted by the operator on 2026-12-23 (COMMENT review 6475331302 on #818); supporting evidence by Stage 3.20's implementation agent in " + sumpReviewRel
+	sumpAcceptedBy  = "the operator answered yes on 2026-12-23 at 02:22 PT, so it counts as the crew's verdict review (P-131 (7), plan revision #900)"
 	sumpGitHubFail  = "fail (preflight: service:github-test-repo)"
 )
 
@@ -1479,9 +1480,15 @@ func (w *sumpWorld) p16PRHead(mainRef string) error {
 	if n := strings.Count(doc, "\n"+sumpRowHeading+"\n"); n != 1 {
 		return fmt.Errorf("%s at HEAD %s holds %d P-16 rows (%q), want 1", sumpEvidenceRel, w.prHead, n, sumpRowHeading)
 	}
-	_, row, _ := strings.Cut(doc, "\n"+sumpRowHeading)
-	w.row, _, _ = strings.Cut(row, "\n## ")
+	w.row = sumpRowOf(doc)
 	return nil
+}
+
+// sumpRowOf is the P-16 row of an evidence file, without its heading.
+func sumpRowOf(doc string) string {
+	_, row, _ := strings.Cut(doc, "\n"+sumpRowHeading)
+	row, _, _ = strings.Cut(row, "\n## ")
+	return row
 }
 
 // needCommit makes rev resolve in the checkout, fetching ref from origin when it does not.
@@ -1632,8 +1639,11 @@ func (w *sumpWorld) p16SquashHeld() error {
 	return nil
 }
 
-func (w *sumpWorld) p16VerdictReview(verdict string) error {
+func (w *sumpWorld) p16VerdictReview(id int64, commit, verdict string) error {
 	v := w.verdict
+	if v.ID != id || v.CommitID != commit {
+		return fmt.Errorf("the verdict review is %d at %s, the operator accepted %d at %s", v.ID, v.CommitID, id, commit)
+	}
 	var want []string
 	for k := range sumpP16Items {
 		want = append(want, fmt.Sprintf("P-16 item (%d): %s", k+1, verdict))
@@ -1666,10 +1676,17 @@ func (w *sumpWorld) p16Reviewer() error {
 	}
 	for _, l := range strings.Split(strings.ReplaceAll(w.verdict.Body, "\r\n", "\n"), "\n") {
 		if strings.HasPrefix(l, "Who reviewed:") {
-			return w.rowHas("  " + strings.TrimSpace(l))
+			if err := w.rowHas("  " + strings.TrimSpace(l)); err != nil {
+				return err
+			}
+			provenance, err := w.rowBlock("- Provenance: ", "")
+			if err == nil && !strings.Contains(provenance, sumpAcceptedBy) {
+				err = fmt.Errorf("the row's Provenance line does not cite the operator's acceptance: %q", provenance)
+			}
+			return err
 		}
 	}
-	return nil
+	return fmt.Errorf("verdict review %d does not say who reviewed", w.verdict.ID)
 }
 
 // sumpItemsOf are the items a finding on path belongs to by P-131 (2)'s file map.
@@ -1943,7 +1960,19 @@ func (w *sumpWorld) p16RowCommit() error {
 	if want := "M\t" + sumpEvidenceRel; st != want {
 		return fmt.Errorf("the row's commit %s changes %q, want %q", c, st, want)
 	}
+	doc, err := sumpGit(w.repo, "show", c+":"+sumpEvidenceRel)
+	if err != nil {
+		return err
+	}
+	if sumpUncorrected(sumpRowOf(doc)) != sumpUncorrected(w.row) {
+		return fmt.Errorf("the row changed since %s outside its Reviewer and Provenance lines", c)
+	}
 	return nil
+}
+
+// sumpUncorrected is the row without the text of the two lines P-131 (7) corrects.
+func sumpUncorrected(row string) string {
+	return strings.TrimSpace(regexp.MustCompile("(?m)^- (Reviewer|Provenance): .*$").ReplaceAllString(row, "- $1:"))
 }
 
 func (w *sumpWorld) p16DiffClean() error {
@@ -2187,14 +2216,14 @@ func InitializeScenario_senders_uploads_importer_and_updater_signed_update_manif
 	ctx.Step(sumpStep("the P-131 item tests run with go test -json in a worktree of the reviewed commit"), w.p16ItemTests)
 	ctx.Step(`^PR (\d+) is "([^"]*)" and the row's reviewed commit and squash commit are its headRefOid and mergeCommit$`, w.p16Merged)
 	ctx.Step(sumpStep("the squash commit is an ancestor of HEAD and its tree is the reviewed commit's own tree"), w.p16SquashHeld)
-	ctx.Step(`^the row copies the PR's one verdict review, which counts by P-131 \(4\) \(e\) with "([^"]*)" for each of the four items$`, w.p16VerdictReview)
-	ctx.Step(sumpStep("the row names the reviewer as P-131 (4) gives it and quotes who the verdict review says reviewed"), w.p16Reviewer)
+	ctx.Step(`^the row copies the PR's one verdict review, (\d+) at "([0-9a-f]{40})" as P-131 \(7\) accepts it, which counts by P-131 \(4\) \(e\) with "([^"]*)" for each of the four items$`, w.p16VerdictReview)
+	ctx.Step(sumpStep("the row names the reviewer as P-131 (4) gives it, cites the operator's acceptance and quotes who the verdict review says reviewed"), w.p16Reviewer)
 	ctx.Step(sumpStep("the row's lists of issue comments, other reviews and review comments are exactly the PR's, with no open finding"), w.p16Comments)
 	ctx.Step(`^the row's test commit <t> and review commit <r> are the ones P-131 \(2a\) takes from git, and <r>'s review file gives "([^"]*)" at <t> for each item$`, w.p16TestAndReviewCommits)
 	ctx.Step(`^the row records baseline "([^"]*)", the P-16 file list and the repair diff as recomputed$`, w.p16RepairDiff)
 	ctx.Step(`^the row gives each of the four items state "([^"]*)", its review-file evidence as recomputed and its tests' pass events$`, w.p16Items)
 	ctx.Step(`^the row's overall outcome is "([^"]*)" and no review has state "([^"]*)"$`, w.p16Overall)
-	ctx.Step(sumpStep("the commit that adds the row is the branch's first own commit and changes only the evidence file"), w.p16RowCommit)
+	ctx.Step(sumpStep("the commit that adds the row is the branch's first own commit, changes only the evidence file, and only the row's Reviewer and Provenance lines changed since"), w.p16RowCommit)
 	ctx.Step(sumpStep("git diff from the reviewed commit to HEAD lists none of the P-16 files"), w.p16DiffClean)
 }
 
