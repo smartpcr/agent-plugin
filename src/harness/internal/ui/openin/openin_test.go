@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -14,6 +15,9 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/openpath"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/workdir"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/kv"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/workspace"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/golden"
@@ -213,6 +217,94 @@ func TestComponentFillsTheSessionMenu(t *testing.T) {
 	}
 	if items, err := openin.MenuItems(d).Resolve(bg, lan, menu.Target{Kind: "session", Session: "s1"}); err != nil || len(items) != 0 {
 		t.Errorf("a LAN principal's items %+v, %v", items, err)
+	}
+}
+
+// folders is a working-directory service that knows the sessions in it.
+type folders map[session.ID]string
+
+func (f folders) Access(id session.ID) (workdir.Access, error) {
+	if f[id] == "" {
+		return nil, errors.New("not resumed")
+	}
+	return at{path: f[id]}, nil
+}
+
+type at struct {
+	workdir.Access
+	path string
+}
+
+func (a at) Path() (string, error) { return a.path, nil }
+
+// "Create your plugin" in a session's panel posts the session's own workspace,
+// not the first: the one that holds its folder, on a host that opens no
+// application too, and the one it is listed in while it has no folder here. A
+// session in no workspace posts none.
+func TestCreatePostsTheSessionsWorkspace(t *testing.T) {
+	root, sh := testkit.Tree(t), shell.New()
+	st, err := sqlite.Open(bg, filepath.Join(t.TempDir(), "dsh.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close(bg) })
+	reg, err := workspace.Open(bg, st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := reg.Add(bg, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := reg.Add(bg, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := session.NewService(root, st, session.Config{}).Create(bg, nil, session.CreateOptions{Header: session.Header{ID: "listed", Cwd: second.Path}})
+	if err == nil {
+		err = errors.Join(h.Close(bg), reg.Attach(bg, second.ID, "listed"))
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	elsewhere := openpath.New(openpath.Options{Workspaces: reg.List, Lifetime: bg, Local: func() bool { return false }})
+	for _, err := range []error{
+		func() error { _, err := shell.Key.Provide(root, sh); return err }(),
+		func() error { _, err := web.Key.Provide(root, served(t, root, entries.RouteCreate)); return err }(),
+		func() error {
+			_, err := menu.RegistryKey.Provide(root, menu.NewRegistry(menu.RegistryOptions{}))
+			return err
+		}(),
+		func() error { _, err := prefs.Key.Provide(root, prefs.NewMemory()); return err }(),
+		func() error { _, err := kv.DBKey.Provide(root, kv.DB(st)); return err }(),
+		func() error { _, err := openpath.Key.Provide(root, elsewhere); return err }(),
+		func() error {
+			_, err := workdir.Key.Provide(root, workdir.Lookup(folders{"running": second.Path}))
+			return err
+		}(),
+		sh.Declare(root, shell.Region{Name: sessionpanel.RegionSection, Kind: shell.List}),
+	} {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	f, err := root.Use(openin.Component, cordis.None{})
+	if err == nil {
+		err = f.Wait()
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	rq := ui.Req{Lang: "en", Principal: ui.Principal{Kind: owner.Kind, ID: owner.ID}, FormToken: "form-1"}
+	for sid, want := range map[string]string{"running": second.ID, "listed": second.ID, "ungrouped": ""} {
+		body := sh.RenderRegion(bg, rq, sessionpanel.RegionSection, shell.Scope{Session: sid}, ui.SafeHTML{}).String()
+		if !strings.Contains(body, "Create your plugin") {
+			t.Fatalf("%s: no form in %s", sid, body)
+		}
+		_, got, _ := strings.Cut(body, `name="workspace" value="`)
+		if got, _, _ = strings.Cut(got, `"`); got != want {
+			t.Errorf("%s: posts workspace %q, want %q (the first is %q)", sid, got, want, first.ID)
+		}
 	}
 }
 

@@ -3,7 +3,8 @@
 // same applications in the session's menu, which post to the "open in" route of
 // host/routes/openin, with the items the sidebar row's actions and the file
 // browser's header load when they are opened (entries.OpenInSlot); and "Create
-// your plugin", which posts to the creator route. All of it is the owner's.
+// your plugin", which posts the session's own workspace to the creator route. All
+// of it is the owner's.
 // "Open in" is drawn only where that route is registered, which it is only on a
 // host the owner sits at, and only for a session whose folder is on this machine.
 package openin
@@ -15,6 +16,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
@@ -22,6 +24,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/workdir"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/kv"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/workspace"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/entries"
@@ -76,6 +79,10 @@ type Deps struct {
 	// Folder is the session's folder on this machine; "" for a session that
 	// runs on another.
 	Folder func(ctx context.Context, id session.ID) (string, error)
+	// Member is the id of the workspace the session is listed in, "" for none. It
+	// answers where Folder does not: for a session that has not run since the host
+	// started, or that runs on another machine. nil answers none.
+	Member func(ctx context.Context, id session.ID) (string, error)
 	// Routes is the table that says whether the routes are served.
 	Routes func() *web.Routes
 	// Choice is the application who opened last, "" for none; nil reads as none.
@@ -95,7 +102,10 @@ type section struct {
 	ID     string
 	Apps   []appForm
 	Create string
-	Token  string
+	// Workspace is the session's own, which "Create your plugin" opens its session
+	// in; "" leaves the choice to the route.
+	Workspace string
+	Token     string
 }
 
 // Opened is the answer to a successful open: which application opened, and that
@@ -108,7 +118,8 @@ var (
 			`<h3 class="sp-section-title">{{t "openin.title"}}</h3>{{template "openin/apps" .Apps}}<div id="{{.ID}}-result" role="status"></div></section>{{end}}` +
 			`{{if .Create}}<section class="sp-section" id="{{.ID}}-create" aria-label="{{t "openin.plugins"}}">` +
 			`<h3 class="sp-section-title">{{t "openin.plugins"}}</h3><form method="post" action="{{.Create}}" hx-post="{{.Create}}" data-route="` + entries.RouteCreate + `">` +
-			`<input type="hidden" name="_token" value="{{.Token}}"><button type="submit" class="k-button" data-size="sm"><span class="k-button-label">{{t "nav.create-plugin"}}</span></button></form></section>{{end}}{{end}}` +
+			`<input type="hidden" name="_token" value="{{.Token}}">{{with .Workspace}}<input type="hidden" name="workspace" value="{{.}}">{{end}}` +
+			`<button type="submit" class="k-button" data-size="sm"><span class="k-button-label">{{t "nav.create-plugin"}}</span></button></form></section>{{end}}{{end}}` +
 			`{{define "openin/items"}}{{if .Apps}}{{template "openin/apps" .Apps}}{{else}}<p class="openin-none">{{t "openin.unregistered"}}</p>{{end}}{{end}}` +
 			`{{define "openin/apps"}}<ul class="openin-apps" role="list" aria-label="{{t "openin.title"}}">{{range .}}<li data-app="{{.ID}}" data-kind="{{.Kind}}"><form method="post" action="{{.Action}}" hx-post="{{.Action}}" hx-target="#{{.Result}}" hx-swap="innerHTML" data-route="` + RouteOpen + `">` +
 			`<input type="hidden" name="_token" value="{{.Token}}">` +
@@ -132,12 +143,11 @@ func (a appForm) Glyph() string {
 	return "✎"
 }
 
-// apps is the applications offered to who for sid, the last choice first, with
-// the workspace and the folder they open; none when the route is not served, when
-// the session's folder is not in a registered workspace, or when a fact cannot be
-// read.
-func (d Deps) apps(ctx context.Context, who access.Principal, sid session.ID) ([]openpath.App, string, string) {
-	if !d.serves(RouteOpen) || d.Opener == nil || d.Folder == nil {
+// place is the registered workspace that holds sid's folder on this machine and
+// that folder, with the opener that found them; "" when there is none or a fact
+// cannot be read. It does not need a host that opens applications.
+func (d Deps) place(ctx context.Context, sid session.ID) (o Opener, wid, dir string) {
+	if d.Opener == nil || d.Folder == nil {
 		return nil, "", ""
 	}
 	o, ok := d.Opener()
@@ -152,6 +162,37 @@ func (d Deps) apps(ctx context.Context, who access.Principal, sid session.ID) ([
 	if err != nil {
 		return nil, "", ""
 	}
+	return o, w.ID, dir
+}
+
+// workspace is the id of sid's workspace: the one that holds its folder, else
+// the one it is listed in; "" when neither is known.
+func (d Deps) workspace(ctx context.Context, sid session.ID) string {
+	if _, wid, _ := d.place(ctx, sid); wid != "" {
+		return wid
+	}
+	if d.Member == nil {
+		return ""
+	}
+	wid, err := d.Member(ctx, sid)
+	if err != nil {
+		return ""
+	}
+	return wid
+}
+
+// apps is the applications offered to who for sid, the last choice first, with
+// the workspace and the folder they open; none when the route is not served, when
+// the session's folder is not in a registered workspace, or when a fact cannot be
+// read.
+func (d Deps) apps(ctx context.Context, who access.Principal, sid session.ID) ([]openpath.App, string, string) {
+	if !d.serves(RouteOpen) {
+		return nil, "", ""
+	}
+	o, wid, dir := d.place(ctx, sid)
+	if wid == "" {
+		return nil, "", ""
+	}
 	apps, _ := o.Apps(ctx)
 	if d.Choice != nil {
 		last := d.Choice(ctx, who)
@@ -159,7 +200,7 @@ func (d Deps) apps(ctx context.Context, who access.Principal, sid session.ID) ([
 			apps = slices.Insert(slices.Delete(slices.Clone(apps), i, i+1), 0, apps[i])
 		}
 	}
-	return apps, w.ID, dir
+	return apps, wid, dir
 }
 
 func (d Deps) serves(route string) bool {
@@ -211,6 +252,9 @@ func Contributions(d Deps) []shell.Contribution {
 			if d.Routes != nil {
 				_, s.Create = entries.Links(d.Routes(), rq.Principal)
 			}
+			if s.Create != "" {
+				s.Workspace = d.workspace(ctx, session.ID(sc.Session))
+			}
 			s.Apps = d.forms(ctx, rq, sc.Session, s.ID+"-result")
 			if len(s.Apps) == 0 && s.Create == "" {
 				return ui.SafeHTML{}, nil
@@ -235,6 +279,43 @@ func MenuItems(d Deps) menu.Contribution {
 			}
 			return items, nil
 		}}
+}
+
+// members reads the workspace registry of the tree's database, opened once per
+// database: opening it writes.
+type members struct {
+	ctx *cordis.Context
+
+	mu  sync.Mutex
+	db  kv.DB
+	reg *workspace.Registry
+}
+
+func (m *members) registry(ctx context.Context) (*workspace.Registry, error) {
+	db, ok := kv.DBKey.Lookup(m.ctx)
+	if !ok || db == nil {
+		return nil, nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.reg == nil || m.db != db {
+		reg, err := workspace.Open(ctx, db)
+		if err != nil {
+			return nil, err
+		}
+		m.db, m.reg = db, reg
+	}
+	return m.reg, nil
+}
+
+// of is Deps.Member.
+func (m *members) of(ctx context.Context, id session.ID) (string, error) {
+	reg, err := m.registry(ctx)
+	if err != nil || reg == nil {
+		return "", err
+	}
+	wid, _, err := reg.WorkspaceOf(ctx, id)
+	return wid, err
 }
 
 // Component is ui.openin.
@@ -276,6 +357,7 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 			}
 			return a.Path()
 		},
+		Member: (&members{ctx: ctx}).of,
 	}
 	if err := menus.Register(ctx, MenuItems(d)); err != nil {
 		return err
