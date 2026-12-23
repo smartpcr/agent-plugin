@@ -717,6 +717,17 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   the first run on a machine takes about 11 minutes and so needs the `-timeout` below, a later one less.
   `TestLcs*` hold the synthetic negative cases:
   `GOWORK=off go -C src/harness test -v -count=1 -timeout 30m -tags e2e -run '^TestE2E_lane_proof_test_repair_recovery_late_child_stop_and_mcp_disconnect_test_repairs_on_main$' ./test/e2e/harness-DSH-M5/`.
+- `cloud_provider_lane_proof_recovery_cloud_provider_lane_proof_on_main` (prefix `clp`) proves Stage 17.1
+  (P-163, mode R): PR #879 adds only evidence lines and lane files, and its two lane records and two
+  tagged-provider sessions of E 3 `71a75234` are the lane proof of Stages 4.2, 5.2, 3.16 and 5.8 and of
+  PR #766's review-crew commits. It runs no lane: it reads PRs #879 and #766 live with `gh` (with their
+  evidence comments), and the committed files at the PR's head with `git`. A failed gate of the Windows
+  record counts only when P-194 sets every one of its failures aside, which the suite works out from the
+  record, its `alone-` file and E's diff, not from the PR's word. It needs a full-history clone, a
+  signed-in `gh`, network access and `pwsh` (for P-200's scan); a missing one fails, never skips. It
+  takes about 5 minutes. `TestClp*` hold the negative cases, most of them a committed file with one line
+  broken:
+  `GOWORK=off go -C src/harness test -v -count=1 -tags e2e -run '^TestE2E_cloud_provider_lane_proof_recovery_cloud_provider_lane_proof_on_main$' ./test/e2e/harness-DSH-M5/`.
 
 Each later stage adds its `<feature>.feature` and `<feature>_test.go` pair here. No other file declares a
 `TestMain`. The scenarios a suite exercises against real external programs are the indexed `DH-E-*`
