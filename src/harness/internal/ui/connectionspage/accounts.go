@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"reflect"
 	"slices"
+	"sync/atomic"
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/connector"
@@ -29,7 +30,8 @@ const (
 )
 
 // SetsEvery is how often a watching tab reads the skill sets again: each read
-// hashes every installed file, so they are not read on each interval.
+// hashes every installed file, so they are not read on each interval. An action
+// of this page makes the next interval read them, see Deps.Acted.
 const SetsEvery = 10 * time.Second
 
 // Topic and Key are the live interest the section's tab watches.
@@ -70,7 +72,19 @@ type Deps struct {
 	// SkillSets, nil while not mounted, reads the disk.
 	Connectors []connector.AccountSource
 	SkillSets  SkillSets
-	Audit      func(format string, args ...any)
+	// Acted counts the finished actions of Routes, failed ones included. Routes
+	// and Source share it, so that a watching tab reads the skill sets again
+	// after an action and does not redraw them as they were before it. Without
+	// it a tab reads them only every SetsEvery.
+	Acted *atomic.Uint64
+	Audit func(format string, args ...any)
+}
+
+func (d Deps) acted() uint64 {
+	if d.Acted == nil {
+		return 0
+	}
+	return d.Acted.Load()
 }
 
 // Account is a server's account row.
@@ -265,6 +279,9 @@ func (a action) handle(rq *web.Request, d Deps) web.Response {
 		return &web.Problem{Status: http.StatusNotFound, Detail: "no account or skill set of this name"}
 	}
 	ans, err := a.run(rq.Context(), d, name)
+	if d.Acted != nil {
+		d.Acted.Add(1)
+	}
 	if err != nil {
 		// The error text can quote the authorization server; its code cannot.
 		ans = Answer{Outcome: "failed", Problem: cmp.Or(string(herr.Kind(err)), "connections/action-failed")}
@@ -281,8 +298,8 @@ func (a action) handle(rq *web.Request, d Deps) web.Response {
 // Source is the section's live interest: every interval the servers, their
 // accounts and the connectors are compared with what the tab shows and redrawn
 // when they changed. The web providers are not: a redraw would undo a choice
-// being made. The skill sets are read again every SetsEvery. A row that appears
-// brings its answer slot. Once an account no longer waits for its
+// being made. The skill sets are read again every SetsEvery and after each action
+// of Routes. A row that appears brings its answer slot. Once an account no longer waits for its
 // authorization, the link in its slot is spent and is taken away; any other
 // answer in the slot stays, such as the reason an unlink failed.
 func Source(interval time.Duration, deps func() Deps) stream.Source {
@@ -302,12 +319,15 @@ func follow(sub stream.Subscription, interval time.Duration, deps func() Deps) {
 	var last Data
 	var sets []connector.AccountView
 	var setsRead time.Time
+	var setsActed uint64
 	for drawn := false; ; drawn = true {
 		d := deps()
 		if d.SkillSets == nil {
 			sets, setsRead = nil, time.Time{}
-		} else if setsRead.IsZero() || time.Since(setsRead) >= SetsEvery {
-			sets, setsRead = d.sets(ctx), time.Now()
+		} else if acted := d.acted(); setsRead.IsZero() || acted != setsActed || time.Since(setsRead) >= SetsEvery {
+			// acted was counted before the read, so an action that ends during
+			// the read makes the next interval read again.
+			sets, setsRead, setsActed = d.sets(ctx), time.Now(), acted
 		}
 		m := d.live(ctx, sub.Env(), sets)
 		if ctx.Err() != nil {

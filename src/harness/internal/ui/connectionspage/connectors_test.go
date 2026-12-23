@@ -140,7 +140,8 @@ func gh(t *testing.T) *cliaccount.Service {
 }
 
 // The settings page as the catalogue mounts it lists the connectors of the
-// services in its tree, here without the MCP fleet.
+// services in its tree, here without the MCP fleet, and a tab watching it
+// follows an install made on the page before the skill sets' own interval.
 func TestMountedPageListsTheConnectorsOfItsTree(t *testing.T) {
 	set, _ := notes(t, t.TempDir())
 	root := cordis.New()
@@ -151,7 +152,8 @@ func TestMountedPageListsTheConnectorsOfItsTree(t *testing.T) {
 	routes := web.New(web.Config{}, web.Options{Origin: func() string { return origin }, Peer: func(*http.Request) (listen.Peer, bool) { return owner, true }})
 	_, err := web.Key.Provide(root, routes)
 	errs := []error{err}
-	_, err = stream.Key.Provide(root, stream.New())
+	hub := stream.New()
+	_, err = stream.Key.Provide(root, hub)
 	errs = append(errs, err)
 	_, err = cliaccount.Key.Provide(root, gh(t))
 	errs = append(errs, err)
@@ -181,6 +183,19 @@ func TestMountedPageListsTheConnectorsOfItsTree(t *testing.T) {
 			t.Errorf("the mounted page (%d) lacks %q", resp.StatusCode, want)
 		}
 	}
+
+	w := watchOn(t, hub)
+	w.after(t, 0, `id="connector-notes"[^>]* data-phase="off"`)
+	at := w.len()
+	installed, err := srv.Client().Do(posted(t, srv.URL, "/connectors/notes/install", url.Values{web.TokenField: {owner.FormToken()}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = installed.Body.Close()
+	if installed.StatusCode != http.StatusOK {
+		t.Fatalf("install = %d", installed.StatusCode)
+	}
+	w.after(t, at, `id="connector-notes"[^>]* data-phase="connected"`)
 }
 
 // A skill set's row follows its files: not installed, installed, changed on
@@ -256,6 +271,75 @@ func (c *countedSets) Accounts(context.Context) []connector.AccountView {
 	return c.views
 }
 func (*countedSets) Do(context.Context, string, connector.Action) error { return nil }
+
+// installable is the skill set "notes", off until it is installed.
+type installable struct{ installed atomic.Bool }
+
+func (s *installable) Accounts(context.Context) []connector.AccountView {
+	v := connector.AccountView{Connector: "notes", Kind: connector.SkillSet, Phase: connector.Off, Actions: []connector.Action{connector.Install}}
+	if s.installed.Load() {
+		v.Phase = connector.Connected
+	}
+	return []connector.AccountView{v}
+}
+
+func (s *installable) Do(context.Context, string, connector.Action) error {
+	s.installed.Store(true)
+	return nil
+}
+
+// What an action's answer shows of a skill set stays when another row changes
+// before the tab's next regular read of the sets: the set the action installed,
+// and one installed elsewhere that an account's answer was the first to show.
+func TestRedrawKeepsWhatAnActionShowed(t *testing.T) {
+	const connected, off = `id="connector-notes" data-connector="notes" data-kind="skillset" data-phase="connected"`,
+		`id="connector-notes" data-connector="notes" data-kind="skillset" data-phase="off"`
+	for name, c := range map[string]struct {
+		path      string
+		elsewhere bool
+	}{
+		"install":        {"/connectors/notes/install", false},
+		"account action": {"/connections/wiki/sign-out", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var accounts atomic.Pointer[fixedAccounts]
+				accounts.Store(&fixedAccounts{{Server: "wiki", Phase: oauth.Linking}})
+				set := &installable{}
+				d := settings.Deps{
+					Accounts:          func() (connectionspage.Accounts, bool) { return *accounts.Load(), true },
+					SkillSets:         func() (connectionspage.SkillSets, bool) { return set, true },
+					ConnectionActions: new(atomic.Uint64),
+				}
+				w := watch(t, d)
+				<-time.After(time.Second)
+				if s := w.since(0); !strings.Contains(s, off) {
+					t.Fatalf("the first frames do not show the set off:\n%s", s)
+				}
+
+				at := w.len()
+				set.installed.Store(c.elsewhere)
+				// A server's connections would keep the bubble's clock from advancing.
+				const origin = "http://127.0.0.1:7777"
+				owner, rec := peer{access.OwnerPrincipal()}, httptest.NewRecorder()
+				mount(t, owner, func() string { return origin }, settings.ConnectionAccountRoutes(d)).
+					ServeHTTP(rec, posted(t, origin, c.path, url.Values{web.TokenField: {owner.FormToken()}}))
+				if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), connected) {
+					t.Fatalf("%s = %d without the set connected:\n%s", c.path, rec.Code, rec.Body)
+				}
+				accounts.Store(&fixedAccounts{{Server: "wiki", Phase: oauth.Linked}})
+				<-time.After(connectionspage.SetsEvery / 2)
+				s := w.since(at)
+				if !strings.Contains(s, `id="account-wiki" data-phase="linked"`) {
+					t.Fatalf("the account's change drew nothing:\n%s", s)
+				}
+				if !strings.Contains(s, connected) || strings.Contains(s, off) {
+					t.Errorf("the redraw took back what the action showed:\n%s", s)
+				}
+			})
+		})
+	}
+}
 
 type countedWeb struct {
 	noKey

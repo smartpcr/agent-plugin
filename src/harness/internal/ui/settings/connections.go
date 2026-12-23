@@ -95,7 +95,7 @@ func (d Deps) webProviders(ctx context.Context, c *connectionspage.Data) {
 // section read: the servers, accounts and connectors, and nothing of the web
 // providers or the settings form.
 func (d Deps) live() connectionspage.Deps {
-	v := connectionspage.Deps{MCPOff: true, Hosted: d.Hosted, Audit: d.Audit}
+	v := connectionspage.Deps{MCPOff: true, Hosted: d.Hosted, Acted: d.ConnectionActions, Audit: d.Audit}
 	if d.MCP != nil {
 		if servers, ok := d.MCP(); ok {
 			v.MCPOff = false

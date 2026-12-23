@@ -187,7 +187,26 @@ func (p peer) FormToken() string           { return "form-" + p.p.ID }
 func serve(t *testing.T, p peer, rs []web.Route) func(path string, fields url.Values) (int, string) {
 	t.Helper()
 	var origin string
-	routes := web.New(web.Config{}, web.Options{Origin: func() string { return origin }, Peer: func(*http.Request) (listen.Peer, bool) { return p, true }})
+	routes := mount(t, p, func() string { return origin }, rs)
+	srv := httptest.NewServer(routes)
+	t.Cleanup(srv.Close)
+	origin = srv.URL
+	return func(path string, fields url.Values) (int, string) {
+		t.Helper()
+		resp, err := srv.Client().Do(posted(t, srv.URL, path, fields))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		b, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(b)
+	}
+}
+
+// mount is a web service at origin that answers p with rs.
+func mount(t *testing.T, p peer, origin func() string, rs []web.Route) *web.Routes {
+	t.Helper()
+	routes := web.New(web.Config{}, web.Options{Origin: origin, Peer: func(*http.Request) (listen.Peer, bool) { return p, true }})
 	f, err := testkit.Tree(t).Apply("routes", func(ctx *cordis.Context) error {
 		_, err := routes.Handle(ctx, rs...)
 		return err
@@ -198,26 +217,20 @@ func serve(t *testing.T, p peer, rs []web.Route) func(path string, fields url.Va
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := httptest.NewServer(routes)
-	t.Cleanup(srv.Close)
-	origin = srv.URL
-	return func(path string, fields url.Values) (int, string) {
-		t.Helper()
-		req, err := http.NewRequest(http.MethodPost, srv.URL+path, strings.NewReader(fields.Encode()))
-		if err != nil {
-			t.Fatal(err)
-		}
-		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-		req.Header.Set("Origin", srv.URL)
-		req.Header.Set("HX-Request", "true")
-		resp, err := srv.Client().Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer func() { _ = resp.Body.Close() }()
-		b, _ := io.ReadAll(resp.Body)
-		return resp.StatusCode, string(b)
+	return routes
+}
+
+// posted is the page at origin posting fields to path.
+func posted(t *testing.T, origin, path string, fields url.Values) *http.Request {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodPost, origin+path, strings.NewReader(fields.Encode()))
+	if err != nil {
+		t.Fatal(err)
 	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Origin", origin)
+	req.Header.Set("HX-Request", "true")
+	return req
 }
 
 var authorizeRE = regexp.MustCompile(`<a id="account-wiki-authorize" href="([^"]+)" target="_blank" rel="noopener noreferrer">`)
@@ -337,6 +350,12 @@ func watch(t *testing.T, d settings.Deps) *wire {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return watchOn(t, hub)
+}
+
+// watchOn opens the section's live stream of hub in a tab of the owner.
+func watchOn(t *testing.T, hub stream.Hub) *wire {
+	t.Helper()
 	tab, w := hub.NewTab(access.OwnerPrincipal()), newWire()
 	c, err := hub.Connect(t.Context(), stream.Request{Tab: tab.ID(), Kind: stream.KindShell, Principal: access.OwnerPrincipal(),
 		Env: ui.Req{Lang: "en", FormToken: "form-owner"}, Writer: w})

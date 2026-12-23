@@ -44,6 +44,7 @@ import (
 	"net/url"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
@@ -136,6 +137,10 @@ type Deps struct {
 	Connectors func() []connector.AccountSource
 	// SkillSets is the skill-set registrant (connector/skillset.Key).
 	SkillSets func() (connectionspage.SkillSets, bool)
+	// ConnectionActions counts the finished account and skill-set actions, for
+	// the connections section's routes and live interest to share
+	// (connectionspage.Deps.Acted).
+	ConnectionActions *atomic.Uint64
 	// Web is the web search and fetch service (connect/web.Key).
 	Web func() (connweb.Service, bool)
 	// Permissions is the permission preset service (human/permission.Key).

@@ -3,6 +3,7 @@ package settings
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
@@ -86,8 +87,9 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 			}
 			return nil
 		},
-		SkillSets: func() (connectionspage.SkillSets, bool) { return SkillSets(skillset.Key.Lookup(ctx)) },
-		Web:       func() (connweb.Service, bool) { return connweb.Key.Lookup(ctx) },
+		SkillSets:         func() (connectionspage.SkillSets, bool) { return SkillSets(skillset.Key.Lookup(ctx)) },
+		ConnectionActions: new(atomic.Uint64),
+		Web:               func() (connweb.Service, bool) { return connweb.Key.Lookup(ctx) },
 		Permissions: func() (PermissionService, bool) {
 			svc, ok := permission.Key.Lookup(ctx)
 			return svc, ok && svc != nil
