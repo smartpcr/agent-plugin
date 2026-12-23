@@ -10,6 +10,7 @@ Lane evidence base (P-104): S9 f72d427dfcbf557948cc68531ac0fdf9a7703622, M 6c495
 Lane evidence base (P-142): G a88ed931c09f34bb205ac58034ae8719fd13cf8d superseded (its iteration-20 raw test logs are gone), S43 7d3ca8e9e54f36bff8554a5e84fded687a26d28f.
 Lane evidence base (P-163): S42 2aa2af6dbbb4272706ccd8e796bfeb8e1bc92c2f (#766); two-lane proof of Stage 4.2's integrated code, M5-TC-14 included (Stage 17.1 E 1).
 Lane evidence base (P-184): S42 2aa2af6dbbb4272706ccd8e796bfeb8e1bc92c2f (#766); two-lane proof of Stage 4.2's integrated code, M5-TC-14 included, on the CoverageDebt repair 9e6183c79f713e53b26a59a2bd816bd3fca21596 (Stage 17.1 E 2).
+Lane evidence base (P-189): S42 2aa2af6dbbb4272706ccd8e796bfeb8e1bc92c2f (#766); S21 1da516e67454bb4adff7c5e9969fa323d26c5fef (#885); two-lane proof of Stage 4.2's integrated code, M5-TC-14 included, after Stage 21.1's repairs (Stage 17.1 E 3).
 ## Steps
 
 | Step | Deliverable | Commit | Notes |
