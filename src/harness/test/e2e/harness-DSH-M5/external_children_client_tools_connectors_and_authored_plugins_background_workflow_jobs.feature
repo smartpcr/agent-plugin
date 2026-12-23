@@ -7,18 +7,26 @@ Feature: Background workflow jobs (harness:DSH-M5 Stage 5.8)
   the hosting call id as parent and the run names its job by workflow/run-start
   jobId (P-21); a call with the token of a stopped or settled job is refused
   tools/token-rejected (P-22). Stage 5.8 merged as cf710b3c (#709) without
-  main's persisted.notes lines and without a two-lane proof; Stage 5.11 "Background
-  Workflow Jobs Lane Proof" gives that proof (P-59).
+  main's persisted.notes lines and without a two-lane proof. Stage 5.11 "Background
+  Workflow Jobs Lane Proof" was to give that proof (P-59), but its lanes ended;
+  the proof is Stage 17.1's qualifying record of each lane (P-185).
 
-  # proof: service:repo-files; deps: full-history checkout (fetch-depth: 0) of origin/main holding Stage 5.11's squash, its committed lane records under docs/stories/harness-DSH-M1/evidence/runs/, and its PR description read with gh pr view
+  # proof: service:github-test-repo, service:repo-files; deps: gh signed in (gh auth status, else fail (preflight: gh)); full-history checkout (fetch-depth: 0) of origin/main holding the squashes of Stages 5.11 and 17.1; refs/pull/<n>/head of Stage 17.1's PR fetched from origin, which holds its final evidence commit and its lane records under docs/stories/harness-DSH-M1/evidence/runs/
   Scenario: Integrated notes pass the inventory on both lanes
-    Given the merged PR of Stage 5.11 "Background Workflow Jobs Lane Proof" and its final evidence commit
+    Given Stage 5.11's merged PR "Background Workflow Jobs Lane Proof" holds a "**Lanes end (P-185).**" block
+    And Stage 17.1's merged PR "Cloud Provider Lane Proof on Main", its head and its final evidence commit
     And the final evidence commit holds "cf710b3c" and "4894a60b"
-    And the committed P-1 lane records naming that commit
+    And the P-1 lane records of that commit committed at the PR head
     When persisted.notes is read at that commit
-    And each lane's latest complete run is read
+    And the qualifying record the PR's proof blocks name for each lane is read
     Then after "schedule/seen 0->1" the file holds main's five lines in order with the text they have at "4894a60b", followed by "workflow/run-start 1->1"
-    And each lane's latest complete run names that commit with gate "exit: 0" and "tree: clean", or is accepted under P-33 or P-45 as the PR names
+    And each qualifying record names that commit with "tree: clean", and each of its 14 gates passed or failed only by failures set aside under P-194
+    And the "Earlier records (P-163)" block names every earlier record of that commit
+    And the "test" gate of both lanes has an ok line for each package:
+      | src/harness/internal/session/store/allevents   |
+      | src/harness/internal/delegate/workflow/tools   |
+      | src/harness/internal/delegate/workflow/engine  |
+      | src/harness/tools/catalog                      |
     And TestInventory passed in the "test" gate of both lanes
 
   # proof: in-process; deps: none

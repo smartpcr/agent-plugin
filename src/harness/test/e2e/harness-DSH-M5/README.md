@@ -231,17 +231,20 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
     `workflow/run-start` carrying `jobId` (P-21). They also kill a `dsh headless` (tags `testhook`),
     which holds a running job against a fake model route, and restart it on the same session; the job
     is then recorded `failed` and its token refused.
-  - `_lanes_test.go`: Stage 5.11's merged PR (P-59, found with `gh pr list` by its branch), the final
-    evidence commit its description names, `persisted.notes` at that commit against `4894a60b`, and
-    each lane's latest complete record of that commit. It fails with `fail (preflight: Stage 5.11 PR)`
-    until Stage 5.11 merges. A run is complete only when its sealed `sha256:` trailers check (for wsl, its
-    rehearsal's too), and the latest is the one whose gate record says it `started` last (P-45 (3)). A
-    wsl run also needs its rehearsal to name the commit with `exit: 0`. A failed run passes only when the
-    block says `accepted under P-33` or `P-45` for it and the record is a `--keep-going` run of all 14
-    gates in which only `test` failed, outside the stage's diff (P-45 (2) (a), (5)).
-    `TestBWJNotesCheckRefusesTheSquashWithoutMainsLines` pins the notes check against `4894a60b` and
-    `cf710b3c`, and four more `TestBWJ*` tests pin record reading, run selection, acceptance and the
-    rehearsal check.
+  - `_lanes_test.go`: the plan's path P-185. Stage 5.11's merged PR must say its lanes ended and refer to
+    Stage 17.1's records. The steps then find Stage 17.1's merged PR with `gh pr list` by its branch,
+    fetch its head, and read there its final evidence commit E 3, `persisted.notes` at E against
+    `4894a60b`, and the one record of each lane that both of the PR's proof blocks name. That record must
+    be the lane's latest complete run: its sealed `sha256:` trailer checks (for wsl, its rehearsal's too,
+    with `exit: 0`) and it `started` last. All 14 gates must have passed, or failed only by failures P-194
+    sets aside: named tests with an entry in the PR's *Other failures seen (P-194)* block, in files
+    outside Stage 17.1's diff and Stage 5.8's packages, that passed alone 3 of 3 in the record's `alone-`
+    file, or the pending `TestBudgetDirSourceFirstMatches` (P-153 (2)). The scenario needs `gh` signed in
+    (`fail (preflight: gh)`) and a full-history checkout with `origin` on GitHub.
+    `TestBWFJNotesCheckRefusesTheSquashWithoutMainsLines` pins the notes check against `4894a60b` and
+    `cf710b3c`, and six more `TestBWFJ*` tests pin record reading, run selection, the gate results, the
+    P-194 reading and the rehearsal check.
+  - Both files prefix every package-level identifier with `bwfj`; `bwj` is Stage 5.11's suite.
 - `testdata/` holds the suites' fixtures.
 - `consented_upload.feature` and its `_test.go` (Stage 3.2, C176 and C182) run `session/upload` on a temp
   home's modernc store against an `uploadsink` fronted by a sink that can hold requests. The restart

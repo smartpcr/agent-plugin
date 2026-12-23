@@ -57,17 +57,17 @@ import (
 // jobs registry and a SQLite store in the scenario's temp home, with the
 // testdata/bwjscript program as the interpreter; one runs the built dsh.
 
-var bwjOuterT *testing.T
+var bwfjOuterT *testing.T
 
-const bwjFeature = "external_children_client_tools_connectors_and_authored_plugins_background_workflow_jobs.feature"
+const bwfjFeature = "external_children_client_tools_connectors_and_authored_plugins_background_workflow_jobs.feature"
 
-// bwjOwner is the agent that owns the in-process runs and jobs.
-var bwjOwner = agent.Ref{Session: "s-bwj", Incarnation: 1}
+// bwfjOwner is the agent that owns the in-process runs and jobs.
+var bwfjOwner = agent.Ref{Session: "s-bwj", Incarnation: 1}
 
-type bwjState struct {
+type bwfjState struct {
 	w        *m5World
 	cleanups []func() error
-	proof    bwjProof
+	proof    bwfjProof
 
 	jobForm, all []string
 
@@ -87,17 +87,19 @@ type bwjState struct {
 	events  []event.Event
 
 	// The dsh host.
-	model   *bwjModel
+	model   *bwfjModel
 	env     []string
 	session string
 	job     jobs.ID
 	runID   string
 }
 
-func (s *bwjState) later(f func()) { s.cleanups = append(s.cleanups, func() error { f(); return nil }) }
+func (s *bwfjState) later(f func()) {
+	s.cleanups = append(s.cleanups, func() error { f(); return nil })
+}
 
 // check registers a cleanup whose error fails the scenario.
-func (s *bwjState) check(what string, f func() error) {
+func (s *bwfjState) check(what string, f func() error) {
 	s.cleanups = append(s.cleanups, func() error {
 		if err := f(); err != nil {
 			return fmt.Errorf("cleanup: %s: %w", what, err)
@@ -107,7 +109,7 @@ func (s *bwjState) check(what string, f func() error) {
 }
 
 // cleanup runs every cleanup, last registered first, and joins their errors.
-func (s *bwjState) cleanup() error {
+func (s *bwfjState) cleanup() error {
 	var errs []error
 	for i := len(s.cleanups) - 1; i >= 0; i-- {
 		errs = append(errs, s.cleanups[i]())
@@ -119,7 +121,7 @@ func (s *bwjState) cleanup() error {
 // Scenario "Only workflow declares the job form": the catalogue of the shipped
 // presets with the optional script-hosting and delegation families mounted.
 
-func (s *bwjState) composedCatalogue() error {
+func (s *bwfjState) composedCatalogue() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 	var mount []catalog.Item
@@ -139,7 +141,7 @@ func (s *bwjState) composedCatalogue() error {
 	return nil
 }
 
-func (s *bwjState) listJobForm() error {
+func (s *bwfjState) listJobForm() error {
 	if len(s.all) == 0 {
 		return errors.New("the composed catalogue declares no tool")
 	}
@@ -147,7 +149,7 @@ func (s *bwjState) listJobForm() error {
 	return nil
 }
 
-func (s *bwjState) listIs(want string) error {
+func (s *bwfjState) listIs(want string) error {
 	if got := fmt.Sprint(s.jobForm); got != want {
 		return fmt.Errorf("tools declaring the job form %s, want %s; catalogue %v", got, want, s.all)
 	}
@@ -156,44 +158,44 @@ func (s *bwjState) listIs(want string) error {
 
 // The in-process rig.
 
-// bwjAgent is the runs' owner as the jobs registry resolves it: live, its
+// bwfjAgent is the runs' owner as the jobs registry resolves it: live, its
 // scope the rig's root.
-type bwjAgent struct{ ctx *cordis.Context }
+type bwfjAgent struct{ ctx *cordis.Context }
 
-func (bwjAgent) Send(context.Context, agent.List, agent.InboxMessage) (agent.Receipt, error) {
+func (bwfjAgent) Send(context.Context, agent.List, agent.InboxMessage) (agent.Receipt, error) {
 	return agent.Receipt{}, errors.New("takes no input")
 }
-func (bwjAgent) Ref() agent.Ref               { return bwjOwner }
-func (bwjAgent) Session() session.ReadSession { return nil }
-func (a bwjAgent) Scope() *cordis.Context     { return a.ctx }
-func (bwjAgent) ScopeKey() scope.Key          { return scope.Key{} }
-func (bwjAgent) Status() agent.Status         { return agent.StatusIdle }
-func (bwjAgent) State() agent.State           { return agent.StateLive }
-func (bwjAgent) Close(context.Context) error  { return nil }
-func (a bwjAgent) Resolve(r agent.Ref) (agent.Agent, error) {
-	if r != bwjOwner {
+func (bwfjAgent) Ref() agent.Ref               { return bwfjOwner }
+func (bwfjAgent) Session() session.ReadSession { return nil }
+func (a bwfjAgent) Scope() *cordis.Context     { return a.ctx }
+func (bwfjAgent) ScopeKey() scope.Key          { return scope.Key{} }
+func (bwfjAgent) Status() agent.Status         { return agent.StatusIdle }
+func (bwfjAgent) State() agent.State           { return agent.StateLive }
+func (bwfjAgent) Close(context.Context) error  { return nil }
+func (a bwfjAgent) Resolve(r agent.Ref) (agent.Agent, error) {
+	if r != bwfjOwner {
 		return nil, errors.New("no such agent")
 	}
 	return a, nil
 }
 
-type bwjReadIn struct {
+type bwfjReadIn struct {
 	Path string `json:"path" dsh:"required"`
 }
 
-type bwjReadOut struct {
+type bwfjReadOut struct {
 	Text string `json:"text"`
 }
 
-type bwjTrusted struct{ sandbox.Service }
+type bwfjTrusted struct{ sandbox.Service }
 
-func (bwjTrusted) Prepare(context.Context, sandbox.Policy, []string) (sandbox.Launch, error) {
+func (bwfjTrusted) Prepare(context.Context, sandbox.Policy, []string) (sandbox.Launch, error) {
 	return sandbox.Trusted("background workflow jobs e2e"), nil
 }
 
 // openStore opens the SQLite store of the scenario's temp home and a session
 // service over it.
-func (s *bwjState) openStore() (session.Service, error) {
+func (s *bwfjState) openStore() (session.Service, error) {
 	h, err := sqlite.Open(context.Background(), s.db)
 	if err != nil {
 		return nil, err
@@ -212,8 +214,8 @@ func (s *bwjState) openStore() (session.Service, error) {
 // engine (interpreter: bwjscript) with a jobs registry holding the workflow
 // kind, and read_file for the script; the run's log is a session in the
 // scenario's temp home store whose turn asks for workflow call id.
-func (s *bwjState) rig(id string, in map[string]any) error {
-	script := dshbin.Program(bwjOuterT, "./test/e2e/harness-DSH-M5/testdata/bwjscript")
+func (s *bwfjState) rig(id string, in map[string]any) error {
+	script := dshbin.Program(bwfjOuterT, "./test/e2e/harness-DSH-M5/testdata/bwjscript")
 	s.db = s.w.home().DB()
 	ss, err := s.openStore()
 	if err != nil {
@@ -226,7 +228,7 @@ func (s *bwjState) rig(id string, in map[string]any) error {
 	s.close = sync.OnceValue(func() error { return handle.Close(context.Background()) })
 	s.check("close the session", s.close)
 	s.sess, _ = ss.Get(s.handle.ID())
-	if err := bwjAsk(s.sess, id, in); err != nil {
+	if err := bwfjAsk(s.sess, id, in); err != nil {
 		return err
 	}
 
@@ -276,13 +278,13 @@ func (s *bwjState) rig(id string, in map[string]any) error {
 	}
 	s.check("remove the run root", func() error { return os.RemoveAll(runRoot) })
 	eng, err := engine.New(engine.Config{Grace: 200 * time.Millisecond, SettleTimeout: 10 * time.Second},
-		engine.Options{Supervisor: &engine.Processes{Sandbox: bwjTrusted{}, Settle: 10 * time.Second, Drain: time.Second},
+		engine.Options{Supervisor: &engine.Processes{Sandbox: bwfjTrusted{}, Settle: 10 * time.Second, Drain: time.Second},
 			RunRoot: runRoot, Interpreters: []engine.Interpreter{{Name: "bwj", Argv: []string{script}, Ext: ".txt"}}})
 	if err != nil {
 		return err
 	}
 	s.check("close the engine", func() error { return eng.Close(context.Background()) })
-	s.reg = local.New(bwjAgent{ctx: root})
+	s.reg = local.New(bwfjAgent{ctx: root})
 	s.later(s.reg.Close)
 	if _, err := s.reg.RegisterKind(root, wtools.JobKind); err != nil {
 		return err
@@ -292,9 +294,9 @@ func (s *bwjState) rig(id string, in map[string]any) error {
 	}
 	d := wtools.Declare(wtools.Deps{Engine: eng, Resolver: &sandboxtest.Resolver{Default: sandbox.DangerFullAccess},
 		Log: func(session.ID) (workflow.Log, bool) { return s.sess, true }, Jobs: s.reg}, wtools.Config{})
-	read := tools.Define(tools.Spec[bwjReadIn, bwjReadOut]{Name: "read_file", Description: "Reads a file.",
-		Run: func(_ context.Context, in bwjReadIn, _ tools.Run) (bwjReadOut, error) {
-			return bwjReadOut{Text: "contents of " + in.Path}, nil
+	read := tools.Define(tools.Spec[bwfjReadIn, bwfjReadOut]{Name: "read_file", Description: "Reads a file.",
+		Run: func(_ context.Context, in bwfjReadIn, _ tools.Run) (bwfjReadOut, error) {
+			return bwfjReadOut{Text: "contents of " + in.Path}, nil
 		}})
 	if _, err := s.svc.RegisterSet(root, []*tools.Declaration{d, read}); err != nil {
 		return err
@@ -303,9 +305,9 @@ func (s *bwjState) rig(id string, in map[string]any) error {
 	return err
 }
 
-// bwjAsk appends the turn whose assistant message asks for workflow call id
+// bwfjAsk appends the turn whose assistant message asks for workflow call id
 // with args in, so the pipeline's tool/call answers it.
-func bwjAsk(sess session.Session, id string, in map[string]any) error {
+func bwfjAsk(sess session.Session, id string, in map[string]any) error {
 	args, _ := json.Marshal(in)
 	user, err := vocab.RestoreMessage("u1", vocab.RoleUser, nil, vocab.TextBlock("go"))
 	if err != nil {
@@ -338,14 +340,14 @@ func bwjAsk(sess session.Session, id string, in map[string]any) error {
 
 // startBackground runs workflow call id with script in the background on a
 // fresh rig; the call's turn ends as soon as it returns.
-func (s *bwjState) startBackground(id, script string) error {
+func (s *bwfjState) startBackground(id, script string) error {
 	s.call = id
 	in := map[string]any{"meta": map[string]string{"name": "bwj", "description": "a background run"},
 		"script": script, "interpreter": "bwj", "run_in_background": true}
 	if err := s.rig(id, in); err != nil {
 		return err
 	}
-	v, err := s.svc.Resolve(context.Background(), tools.Target{Agent: bwjOwner})
+	v, err := s.svc.Resolve(context.Background(), tools.Target{Agent: bwfjOwner})
 	if err != nil {
 		return err
 	}
@@ -368,12 +370,12 @@ func (s *bwjState) startBackground(id, script string) error {
 	return nil
 }
 
-func (s *bwjState) jobHoldingToken() error {
-	s.keep = filepath.Join(bwjOuterT.TempDir(), "kept")
+func (s *bwfjState) jobHoldingToken() error {
+	s.keep = filepath.Join(bwfjOuterT.TempDir(), "kept")
 	if err := s.startBackground("wf-call-1", "keep "+s.keep+"\nhang\n"); err != nil {
 		return err
 	}
-	if err := bwjAwait(func() bool { _, err := os.Stat(s.keep); return err == nil }, 30*time.Second); err != nil {
+	if err := bwfjAwait(func() bool { _, err := os.Stat(s.keep); return err == nil }, 30*time.Second); err != nil {
 		return fmt.Errorf("the job's script never kept its token: %w", err)
 	}
 	r, err := s.present()
@@ -383,7 +385,7 @@ func (s *bwjState) jobHoldingToken() error {
 	if r.Outcome != scriptwire.OK {
 		return fmt.Errorf("the running job's token T was refused: %+v", r)
 	}
-	v, err := s.reg.Get(jobs.ID(s.out.JobID), jobs.AgentCaller(bwjOwner))
+	v, err := s.reg.Get(jobs.ID(s.out.JobID), jobs.AgentCaller(bwfjOwner))
 	if err != nil || v.Kind != wtools.JobKind || v.Status != jobs.StatusRunning || v.ToolCall.CallID != s.call {
 		return fmt.Errorf("job %+v, %v; want a running workflow job of call %s", v, err, s.call)
 	}
@@ -391,7 +393,7 @@ func (s *bwjState) jobHoldingToken() error {
 }
 
 // present calls read_file through the endpoint with the kept token T.
-func (s *bwjState) present() (scriptwire.Reply, error) {
+func (s *bwfjState) present() (scriptwire.Reply, error) {
 	b, err := os.ReadFile(s.keep)
 	if err != nil {
 		return scriptwire.Reply{}, err
@@ -406,27 +408,27 @@ func (s *bwjState) present() (scriptwire.Reply, error) {
 		scriptwire.Request{Token: token, Name: "read_file", Args: json.RawMessage(`{"path":"late"}`)})
 }
 
-func (s *bwjState) stopJob() error {
-	_, err := s.reg.Kill(jobs.ID(s.out.JobID), jobs.AgentCaller(bwjOwner), "stopped from the jobs list")
+func (s *bwfjState) stopJob() error {
+	_, err := s.reg.Kill(jobs.ID(s.out.JobID), jobs.AgentCaller(bwfjOwner), "stopped from the jobs list")
 	return err
 }
 
-func (s *bwjState) presentT() (err error) {
+func (s *bwfjState) presentT() (err error) {
 	s.reply, err = s.present()
 	return err
 }
 
-func (s *bwjState) refused(code string) error {
+func (s *bwfjState) refused(code string) error {
 	if s.reply.Outcome != scriptwire.TokenRejected || s.reply.Error == nil || s.reply.Error.Code != code {
 		return fmt.Errorf("the call with T got %+v (error %+v), want %s", s.reply, s.reply.Error, code)
 	}
 	return nil
 }
 
-func (s *bwjState) outcome(want string) error {
+func (s *bwfjState) outcome(want string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	v, err := s.reg.Wait(ctx, jobs.ID(s.out.JobID), jobs.AgentCaller(bwjOwner))
+	v, err := s.reg.Wait(ctx, jobs.ID(s.out.JobID), jobs.AgentCaller(bwfjOwner))
 	if err != nil || string(v.Status) != want {
 		return fmt.Errorf("job %s settled %+v, %v; want %s", s.out.JobID, v, err, want)
 	}
@@ -435,7 +437,7 @@ func (s *bwjState) outcome(want string) error {
 
 // reread closes the session and the store, reopens the temp home's store and
 // reads every event the session stored.
-func (s *bwjState) reread() error {
+func (s *bwfjState) reread() error {
 	ctx := context.Background()
 	if err := s.close(); err != nil {
 		return err
@@ -456,7 +458,7 @@ func (s *bwjState) reread() error {
 	return err
 }
 
-func (s *bwjState) runSettled(stop string) error {
+func (s *bwfjState) runSettled(stop string) error {
 	if err := s.reread(); err != nil {
 		return err
 	}
@@ -476,12 +478,12 @@ func (s *bwjState) runSettled(stop string) error {
 // Scenario P-21: the script makes its nested call only once the test releases
 // it, after call C has returned.
 
-func (s *bwjState) runOfCall(c string) error {
-	s.gate = filepath.Join(bwjOuterT.TempDir(), "gate")
+func (s *bwfjState) runOfCall(c string) error {
+	s.gate = filepath.Join(bwfjOuterT.TempDir(), "gate")
 	return s.startBackground(c, "await "+s.gate+"\ncall read_file {\"path\":\"late.txt\"}\n")
 }
 
-func (s *bwjState) nestedAfterReturn(c string) error {
+func (s *bwfjState) nestedAfterReturn(c string) error {
 	if s.call != c {
 		return fmt.Errorf("the run was started by %s, not %s", s.call, c)
 	}
@@ -494,7 +496,7 @@ func (s *bwjState) nestedAfterReturn(c string) error {
 	return s.reread()
 }
 
-func (s *bwjState) nestedParent(callType, resultType, c string) error {
+func (s *bwfjState) nestedParent(callType, resultType, c string) error {
 	n := map[string]int{}
 	for _, ev := range s.events {
 		var parent string
@@ -525,7 +527,7 @@ func (s *bwjState) nestedParent(callType, resultType, c string) error {
 	return nil
 }
 
-func (s *bwjState) runStartJob(typ string) error {
+func (s *bwfjState) runStartJob(typ string) error {
 	var starts []workflow.RunStart
 	for _, ev := range s.events {
 		if ev.Type() == typ {
@@ -547,17 +549,17 @@ func (s *bwjState) runStartJob(typ string) error {
 // and then testkit_sleep; the restarted host's first reply runs a foreground
 // workflow whose script presents the job's old token through the built dsh.
 
-var bwjRunLine = regexp.MustCompile(`dsh headless: run (ses_[0-9a-f]+) on route`)
+var bwfjRunLine = regexp.MustCompile(`dsh headless: run (ses_[0-9a-f]+) on route`)
 
-type bwjModel struct {
+type bwfjModel struct {
 	mu      sync.Mutex
 	resumed bool
 	n       int
 	url     string
 }
 
-func newBWJModel(interpreter, jobScript, lateScript string) *bwjModel {
-	m := &bwjModel{}
+func newBWFJModel(interpreter, jobScript, lateScript string) *bwfjModel {
+	m := &bwfjModel{}
 	call := func(id string, args map[string]any) string {
 		b, _ := json.Marshal(map[string]any{"id": id, "name": "workflow", "args": args})
 		return "event: tool\ndata: " + string(b) + "\n\n"
@@ -584,15 +586,15 @@ func newBWJModel(interpreter, jobScript, lateScript string) *bwjModel {
 			fmt.Fprint(w, "event: text\ndata: {\"text\":\"ok\"}\n\nevent: finish\ndata: {\"reason\":\"stop\"}\n\n")
 		}
 	}))
-	bwjOuterT.Cleanup(srv.Close)
+	bwfjOuterT.Cleanup(srv.Close)
 	m.url = srv.URL
 	return m
 }
 
-// bwjScripts are the job's script, which keeps its pid, endpoint and token and
+// bwfjScripts are the job's script, which keeps its pid, endpoint and token and
 // sleeps, and the late script, which calls a tool through its own host's
 // endpoint with the kept token and prints the reply and exit status.
-func bwjScripts(bin, root, keep string) (interpreter, job, late string) {
+func bwfjScripts(bin, root, keep string) (interpreter, job, late string) {
 	if runtime.GOOS == "windows" {
 		q := func(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }
 		job = "Set-Content -LiteralPath " + q(keep+".tmp") + " -Value @(\"$PID\", $env:" + tools.EnvEndpoint + ", $env:" + tools.EnvToken + ")\n" +
@@ -615,7 +617,7 @@ func bwjScripts(bin, root, keep string) (interpreter, job, late string) {
 	return "bash", job, late
 }
 
-func bwjLayer(url string) string {
+func bwfjLayer(url string) string {
 	return fmt.Sprintf(`- insert:
     - id: route
       name: llm.testkit-route
@@ -652,23 +654,23 @@ func bwjLayer(url string) string {
 }
 
 // spawn starts dsh headless args on the scenario's home as the world's host.
-func (s *bwjState) spawn(args ...string) {
-	dir := bwjOuterT.TempDir()
-	s.w.host = s.w.shared.Spawn(bwjOuterT, launcher.Program{Argv: append([]string{s.w.bin, "headless"}, args...), Dir: dir, Env: s.env})
+func (s *bwfjState) spawn(args ...string) {
+	dir := bwfjOuterT.TempDir()
+	s.w.host = s.w.shared.Spawn(bwfjOuterT, launcher.Program{Argv: append([]string{s.w.bin, "headless"}, args...), Dir: dir, Env: s.env})
 }
 
-func (s *bwjState) runningJob() error {
+func (s *bwfjState) runningJob() error {
 	if s.w.bin == "" {
 		return errors.New("dsh is not built: add the step \"the dsh binary is built with tags \\\"testhook\\\"\" first")
 	}
 	root := s.w.home().Root()
-	s.keep = filepath.Join(bwjOuterT.TempDir(), "kept")
-	interpreter, jobScript, lateScript := bwjScripts(s.w.bin, root, s.keep)
+	s.keep = filepath.Join(bwfjOuterT.TempDir(), "kept")
+	interpreter, jobScript, lateScript := bwfjScripts(s.w.bin, root, s.keep)
 	if _, err := exec.LookPath(interpreter); err != nil {
 		return fmt.Errorf("fail (preflight: %s): the workflow interpreter is not installed: %w", interpreter, err)
 	}
-	s.model = newBWJModel(interpreter, jobScript, lateScript)
-	temphome.Layer(bwjOuterT, root, profile.Headless, bwjLayer(s.model.url))
+	s.model = newBWFJModel(interpreter, jobScript, lateScript)
+	temphome.Layer(bwfjOuterT, root, profile.Headless, bwfjLayer(s.model.url))
 	s.env = []string{tools.EnvEndpoint + "=", tools.EnvToken + "=", "ANTHROPIC_API_KEY=", "OPENAI_API_KEY="}
 	if runtime.GOOS != "windows" {
 		// The endpoint's Unix socket path must stay under sun_path's bound.
@@ -691,14 +693,14 @@ func (s *bwjState) runningJob() error {
 		}
 	})
 	s.spawn("start the background workflow")
-	err := bwjAwait(func() bool {
+	err := bwfjAwait(func() bool {
 		b, _ := os.ReadFile(s.keep)
 		return strings.Contains(s.w.host.Stderr.String(), "testkit_sleep: running") && len(strings.Fields(string(b))) == 3
 	}, 2*time.Minute)
 	if err != nil {
 		return fmt.Errorf("the background job never ran its script: %w\nstderr:\n%s", err, s.w.host.Stderr.String())
 	}
-	m := bwjRunLine.FindStringSubmatch(s.w.host.Stderr.String())
+	m := bwfjRunLine.FindStringSubmatch(s.w.host.Stderr.String())
 	if m == nil {
 		return fmt.Errorf("no run line on dsh's stderr:\n%s", s.w.host.Stderr.String())
 	}
@@ -707,7 +709,7 @@ func (s *bwjState) runningJob() error {
 	return nil
 }
 
-func (s *bwjState) restart() error {
+func (s *bwfjState) restart() error {
 	if s.session == "" {
 		return errors.New("no killed session to restart")
 	}
@@ -715,16 +717,16 @@ func (s *bwjState) restart() error {
 	if err != nil {
 		return err
 	}
-	for _, r := range bwjOf[jobs.Registered](recs, jobs.RegisteredType.Name()) {
+	for _, r := range bwfjOf[jobs.Registered](recs, jobs.RegisteredType.Name()) {
 		if r.Kind == wtools.JobKind {
 			s.job = r.JobID
 		}
 	}
-	starts := bwjOf[workflow.RunStart](recs, workflow.RunStartType.Name())
+	starts := bwfjOf[workflow.RunStart](recs, workflow.RunStartType.Name())
 	if s.job == "" || len(starts) != 1 || !starts[0].Background || starts[0].JobID != string(s.job) {
 		return fmt.Errorf("the killed host left job %q and run starts %+v, want one background run of the workflow job", s.job, starts)
 	}
-	if st := bwjOf[jobs.Settled](recs, jobs.SettledType.Name()); len(st) != 0 {
+	if st := bwfjOf[jobs.Settled](recs, jobs.SettledType.Name()); len(st) != 0 {
 		return fmt.Errorf("the killed host settled %+v, want the job open", st)
 	}
 	s.runID = string(starts[0].RunID)
@@ -742,7 +744,7 @@ func (s *bwjState) restart() error {
 }
 
 // records is the session's stored events, read from the home's database.
-func (s *bwjState) records() ([]event.Record, error) {
+func (s *bwfjState) records() ([]event.Record, error) {
 	ctx := context.Background()
 	st, err := sqlite.Open(ctx, s.w.home().DB())
 	if err != nil {
@@ -757,7 +759,7 @@ func (s *bwjState) records() ([]event.Record, error) {
 	return rd.Read(ctx, 0, 0, store.ReadOptions{})
 }
 
-func bwjOf[T any](recs []event.Record, typ string) []T {
+func bwfjOf[T any](recs []event.Record, typ string) []T {
 	var out []T
 	for _, r := range recs {
 		var v T
@@ -768,13 +770,13 @@ func bwjOf[T any](recs []event.Record, typ string) []T {
 	return out
 }
 
-func (s *bwjState) jobRecorded(want string) error {
+func (s *bwfjState) jobRecorded(want string) error {
 	recs, err := s.records()
 	if err != nil {
 		return err
 	}
 	var settled []jobs.Settled
-	for _, st := range bwjOf[jobs.Settled](recs, jobs.SettledType.Name()) {
+	for _, st := range bwfjOf[jobs.Settled](recs, jobs.SettledType.Name()) {
 		if st.JobID == s.job {
 			settled = append(settled, st)
 		}
@@ -782,7 +784,7 @@ func (s *bwjState) jobRecorded(want string) error {
 	if len(settled) != 1 || string(settled[0].Status) != want || settled[0].Cause != jobs.CauseHostExit {
 		return fmt.Errorf("job %s settled %+v, want once %s with cause %s", s.job, settled, want, jobs.CauseHostExit)
 	}
-	for _, e := range bwjOf[workflow.RunEnd](recs, workflow.RunEndType.Name()) {
+	for _, e := range bwfjOf[workflow.RunEnd](recs, workflow.RunEndType.Name()) {
 		if string(e.RunID) == s.runID && e.Stop == workflow.StopInterrupted {
 			return nil
 		}
@@ -790,9 +792,9 @@ func (s *bwjState) jobRecorded(want string) error {
 	return fmt.Errorf("run %s of job %s did not end interrupted", s.runID, s.job)
 }
 
-var bwjLateExit = regexp.MustCompile(`late call exit=(\d+)`)
+var bwfjLateExit = regexp.MustCompile(`late call exit=(\d+)`)
 
-func (s *bwjState) tokenRefused(code string) error {
+func (s *bwfjState) tokenRefused(code string) error {
 	recs, err := s.records()
 	if err != nil {
 		return err
@@ -801,7 +803,7 @@ func (s *bwjState) tokenRefused(code string) error {
 		if r.Type != "tool/result" {
 			continue
 		}
-		if m := bwjLateExit.FindStringSubmatch(r.Payload); m != nil {
+		if m := bwfjLateExit.FindStringSubmatch(r.Payload); m != nil {
 			if m[1] == "0" || !strings.Contains(r.Payload, code) {
 				return fmt.Errorf("the old token of job %s at the new host: %s, want a failed call refused %s", s.job, r.Payload, code)
 			}
@@ -811,8 +813,8 @@ func (s *bwjState) tokenRefused(code string) error {
 	return fmt.Errorf("no tool/result of the late call; stderr:\n%s", s.w.host.Stderr.String())
 }
 
-// bwjAwait polls done until it holds or within passes.
-func bwjAwait(done func() bool, within time.Duration) error {
+// bwfjAwait polls done until it holds or within passes.
+func bwfjAwait(done func() bool, within time.Duration) error {
 	tick := time.NewTicker(20 * time.Millisecond)
 	defer tick.Stop()
 	deadline := time.After(within)
@@ -827,20 +829,23 @@ func bwjAwait(done func() bool, within time.Duration) error {
 }
 
 func InitializeScenario_external_children_client_tools_connectors_and_authored_plugins_background_workflow_jobs(ctx *godog.ScenarioContext) {
-	s := &bwjState{w: newM5World(bwjOuterT)}
+	s := &bwfjState{w: newM5World(bwfjOuterT)}
 	m5SharedSteps(ctx, s.w)
 	ctx.After(func(c context.Context, _ *godog.Scenario, _ error) (context.Context, error) {
 		return c, s.cleanup()
 	})
 
 	p := &s.proof
-	ctx.Step(`^the merged PR of Stage 5\.11 "([^"]*)" and its final evidence commit$`, p.proofPR)
+	ctx.Step(`^Stage 5\.11's merged PR "([^"]*)" holds a "([^"]*)" block$`, p.lanesEnded)
+	ctx.Step(`^Stage 17\.1's merged PR "([^"]*)", its head and its final evidence commit$`, p.proofPR)
 	ctx.Step(`^the final evidence commit holds "([^"]*)" and "([^"]*)"$`, p.holds)
-	ctx.Step(`^the committed P-1 lane records naming that commit$`, p.laneRecords)
+	ctx.Step(`^the P-1 lane records of that commit committed at the PR head$`, p.laneRecords)
 	ctx.Step(`^persisted\.notes is read at that commit$`, p.readNotes)
-	ctx.Step(`^each lane's latest complete run is read$`, p.latestRuns)
+	ctx.Step(`^the qualifying record the PR's proof blocks name for each lane is read$`, p.qualifyingRuns)
 	ctx.Step(`^after "schedule/seen 0->1" the file holds main's five lines in order with the text they have at "([^"]*)", followed by "workflow/run-start 1->1"$`, p.notesHold)
-	ctx.Step(`^each lane's latest complete run names that commit with gate "([^"]*)" and "([^"]*)", or is accepted under P-33 or P-45 as the PR names$`, p.runsPass)
+	ctx.Step(`^each qualifying record names that commit with "([^"]*)", and each of its 14 gates passed or failed only by failures set aside under P-194$`, p.recordsQualify)
+	ctx.Step(`^the "([^"]*)" block names every earlier record of that commit$`, p.earlierNamed)
+	ctx.Step(`^the "([^"]*)" gate of both lanes has an ok line for each package:$`, p.packagesOK)
 	ctx.Step(`^TestInventory passed in the "([^"]*)" gate of both lanes$`, p.inventoryPassed)
 
 	ctx.Step(`^the composed tool catalogue$`, s.composedCatalogue)
@@ -866,13 +871,13 @@ func InitializeScenario_external_children_client_tools_connectors_and_authored_p
 }
 
 func TestE2E_external_children_client_tools_connectors_and_authored_plugins_background_workflow_jobs(t *testing.T) {
-	bwjOuterT = t
+	bwfjOuterT = t
 	suite := godog.TestSuite{
 		Name:                "external_children_client_tools_connectors_and_authored_plugins_background_workflow_jobs",
 		ScenarioInitializer: InitializeScenario_external_children_client_tools_connectors_and_authored_plugins_background_workflow_jobs,
 		Options: &godog.Options{
 			Format:   "pretty",
-			Paths:    []string{bwjFeature},
+			Paths:    []string{bwfjFeature},
 			TestingT: t,
 			Strict:   true,
 		},
