@@ -230,11 +230,14 @@ func (p *product) sendKind(t *testing.T, kind web.Kind, method, path string, coo
 	return resp.StatusCode, string(b)
 }
 
-// denied checks that an answer is the access refusal: 403 access/denied, not 404
-// and not the forgery check's 403.
+// denied checks that an answer is the access refusal: a 403 problem whose code is
+// access/denied, not 404 and not the forgery check's 403.
 func denied(t *testing.T, what string, code int, body string) {
 	t.Helper()
-	if code != http.StatusForbidden || !strings.Contains(body, string(web.CodeDenied)) {
+	var problem struct{ Code string }
+	if err := json.Unmarshal([]byte(body), &problem); err != nil {
+		t.Errorf("%s: %d with a body that is not a problem: %v: %s", what, code, err, body)
+	} else if code != http.StatusForbidden || problem.Code != web.CodeDenied {
 		t.Errorf("%s: %d %s, want 403 %s", what, code, body, web.CodeDenied)
 	}
 }
@@ -612,7 +615,7 @@ func TestViewerAccessOverEveryRegisteredRoute(t *testing.T) {
 	// to a page it may not open. The owner's page draws each of them.
 	ownerPage, viewerPage := page("/sessions/shared", owner), page("/sessions/shared", viewer)
 	for _, control := range []string{`id="nav-find"`, `id="nav-list"`, `action="/sessions"`, `action="/nav/entries"`, `href="/sessions/`, `id="dirpick-open"`, `id="composer"`, `class="traj-link"`,
-		`<form`, `id="theme-menu"`, `id="keymap-open"`, `&#34;commands&#34;:[{`, `href="/settings`} {
+		`<form`, `<a class="brand"`, `id="theme-menu"`, `id="keymap-open"`, `&#34;commands&#34;:[{`, `href="/settings`} {
 		if !strings.Contains(ownerPage, control) {
 			t.Errorf("the owner's page has no %s: the check of the viewer's page proves nothing", control)
 		}
@@ -620,21 +623,19 @@ func TestViewerAccessOverEveryRegisteredRoute(t *testing.T) {
 			t.Errorf("the viewer's page has the control %s", control)
 		}
 	}
-	// Every request a link or an htmx control of the viewer's page makes is one the
-	// host answers it, so a control for a refused route fails here whoever draws it.
-	drawn := regexp.MustCompile(`\s(href|action|hx-(?:get|post|put|patch|delete))="(/[^"]*)"`).FindAllStringSubmatch(viewerPage, -1)
+	// Every address an attribute of the viewer's page holds, a link, an htmx control,
+	// a script, an island's module or a stream, is one the host answers it, so markup
+	// for a refused route fails here whoever draws it.
+	drawn := regexp.MustCompile(`\s([a-z][a-z-]*)="(/[^"]*)"`).FindAllStringSubmatch(viewerPage, -1)
 	if len(drawn) == 0 {
 		t.Error("no link was found on the viewer's page")
 	}
 	for _, m := range drawn {
 		attr, at := m[1], html.UnescapeString(m[2])
-		if at == "/" {
-			continue // the product mark, which every page links home
-		}
-		if attr != "href" && attr != "hx-get" {
+		if slices.Contains([]string{"action", "formaction", "hx-post", "hx-put", "hx-patch", "hx-delete"}, attr) {
 			t.Errorf("the viewer's page has %s=%s", attr, at)
 		} else if code, _ := p.send(t, http.MethodGet, at, viewer, ""); code != http.StatusOK {
-			t.Errorf("the viewer's page links %s, which answers it %d", at, code)
+			t.Errorf("the viewer's page has %s=%s, which answers it %d", attr, at, code)
 		}
 	}
 	if !regexp.MustCompile(`<nav id="nav"[^>]* hidden></nav>`).MatchString(viewerPage) {

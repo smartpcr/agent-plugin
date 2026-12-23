@@ -37,13 +37,17 @@ func TestNeverDialsReplacesThePermitKindUnderX(t *testing.T) {
 	}
 	cases := []entry{
 		{"a claim with a reason", viewPackage, inbound, []string{httpPath}, ""},
+		{"a claim that also names a kind", viewPackage, inbound + ", sent under permit:translation", []string{httpPath}, ""},
 		{"no reason", viewPackage, neverDialsMark, []string{httpPath}, "names no permit kind"},
 		{"not at the start", viewPackage, "inbound routes; never dials: it only serves", []string{httpPath}, "names no permit kind"},
 		{"a sender outside internal/x", HarnessModule + "/internal/session/upload", inbound, []string{httpPath}, strings.Join(PermitKinds, ", ")},
 	}
 	for _, imp := range DialPackages {
 		if imp != httpPath {
-			cases = append(cases, entry{"also imports " + imp, viewPackage, inbound, []string{httpPath, imp}, "names no permit kind"})
+			cases = append(cases, entry{"also imports " + imp, viewPackage, inbound, []string{httpPath, imp}, "names no permit kind"},
+				// A kind in a claim describes another package's sending: it lifts nothing.
+				entry{"names a kind and also imports " + imp, viewPackage, inbound + ", sent under permit:translation", []string{httpPath, imp}, imp},
+				entry{"names a kind and imports only " + imp, viewPackage, inbound + ", sent under permit:translation", []string{imp}, imp})
 		}
 	}
 	for _, c := range cases {

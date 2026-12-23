@@ -109,7 +109,7 @@ func TestInvitedBrowserWatchesLiveReadOnly(t *testing.T) {
 	// Each control is on the owner's page, so its absence from the viewer's is
 	// the viewer's, not a renamed selector.
 	for _, sel := range []string{"#composer-text", ".ri-slot form", "#share-action", "[data-share-stop]", `a[href="/sessions/other"]`,
-		"form", "#theme-menu", "#keymap-open", `form[action="/auth/sign-out"]`} {
+		"a.brand", "form", "#theme-menu", "#keymap-open", "dsh-notify"} {
 		if count(owner, sel) == 0 {
 			t.Errorf("the owner's page has no %s", sel)
 		}
@@ -117,10 +117,15 @@ func TestInvitedBrowserWatchesLiveReadOnly(t *testing.T) {
 			t.Errorf("the viewer's page has %d of %s, want none", n, sel)
 		}
 	}
-	for _, sel := range []string{".ia form", ".ia button", ".grant-strip button", ".ri-slot img"} {
+	for _, sel := range []string{".ia form", ".ia button", ".grant-strip button", ".ri-slot img", `[hx-post="/auth/sign-out"]`} {
 		if n := count(viewer, sel); n != 0 {
 			t.Errorf("the viewer's page has %d of %s, want none", n, sel)
 		}
+	}
+
+	// Read before the stop, whose reload is answered 401.
+	if errs := viewer.Evidence().ConsoleErrors; len(errs) != 0 {
+		t.Errorf("the viewer's console shows %q, want no error while it watches", errs)
 	}
 
 	// The owner stops the share from its page: the badge goes, and the viewer's

@@ -18,9 +18,12 @@ import (
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/listen"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/stream"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/kv"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/clock"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/temphome"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
@@ -227,21 +230,47 @@ func TestShareEndsOnTime(t *testing.T) {
 	})
 }
 
-// At the cap of 8 a ninth share is refused by the cap and takes none away; each of
-// the 8 joined viewers is cut off, and recorded as expired, at its own end.
+// sseWire is the page end of a viewer's event stream.
+type sseWire struct{ testkit.Buffer }
+
+func (*sseWire) Flush() error { return nil }
+
+// At the cap of 8 a ninth share is refused by the cap and disturbs none of the 8
+// viewers' open follow streams; each stream closes as revoked, and each share is
+// recorded as expired, at the share's own end.
 func TestShareCapLeavesTheLiveSharesAlone(t *testing.T) {
 	db := openDB(t)
 	clock.Run(t, func(t *testing.T) {
-		r := newRegistry(t, db, sessionshare.Options{})
+		svc := access.NewService(nil)
+		// MaxAge is past the shares' hour, so nothing but a share's end closes a stream.
+		hub := stream.New(stream.Options{Config: web.Config{MaxAge: 2 * time.Hour}, Access: svc})
+		// The component's OnEnd: the hub rechecks a principal the access service invalidates.
+		r := newRegistry(t, db, sessionshare.Options{OnEnd: func(sh sessionshare.Share) {
+			p := sh.Principal()
+			svc.Invalidate(&p)
+			hub.Recheck(&p)
+		}})
+		if err := svc.RegisterPolicy(nil, sessionshare.PrincipalKind, r); err != nil {
+			t.Fatal(err)
+		}
 		const limit = 8
-		var streams []<-chan struct{}
+		var streams []*stream.Connection
+		var wires []*sseWire
 		var shares []sessionshare.Share
 		for range limit {
 			sh, token := create(t, r, "s1", time.Hour)
 			if _, err := r.Redeem(bg, token); err != nil {
 				t.Fatal(err)
 			}
-			shares, streams = append(shares, sh), append(streams, r.Done(sh.ID))
+			viewer, w := sh.Principal(), &sseWire{}
+			c, err := hub.Connect(bg, stream.Request{Tab: hub.NewTab(viewer).ID(), Peer: string(sh.ID), Kind: stream.KindSession,
+				Principal: viewer, Session: "s1", Access: access.On(access.Session("sid")), Action: "session.follow",
+				Resources: []access.Resource{{Kind: access.ResourceSession, ID: "s1"}}, Writer: w})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(c.Close)
+			shares, streams, wires = append(shares, sh), append(streams, c), append(wires, w)
 		}
 		live := r.List("")
 		_, inv, err := r.Create(bg, ownerPeer, sessionshare.CreateRequest{Session: "s1", Lifetime: time.Hour, Acknowledged: true})
@@ -252,24 +281,40 @@ func TestShareCapLeavesTheLiveSharesAlone(t *testing.T) {
 			t.Fatalf("live shares after the refusal: %+v, want them unchanged: %+v", got, live)
 		}
 		closed := func() (n int) {
-			for _, s := range streams {
+			clock.Settle()
+			for _, c := range streams {
 				select {
-				case <-s:
+				case <-c.Done():
 					n++
 				default:
 				}
 			}
 			return n
 		}
+		if n := closed(); n != 0 {
+			t.Fatalf("the refused ninth share closed %d of the viewers' streams", n)
+		}
+		wrote := make([]int, limit)
+		for i, w := range wires {
+			wrote[i] = len(w.String())
+		}
 		clock.Advance(time.Hour - time.Nanosecond)
 		if n := closed(); n != 0 {
-			t.Fatalf("%d viewers were cut off before the hour", n)
+			t.Fatalf("%d viewers' streams closed before the hour", n)
+		}
+		for i, w := range wires {
+			if len(w.String()) <= wrote[i] {
+				t.Errorf("stream %d wrote nothing after the refusal, not even a heartbeat", i)
+			}
 		}
 		clock.Advance(time.Nanosecond)
 		if n := closed(); n != limit {
-			t.Fatalf("%d of %d viewers were cut off after the hour", n, limit)
+			t.Fatalf("%d of %d viewers' streams closed after the hour", n, limit)
 		}
-		for _, sh := range shares {
+		for i, sh := range shares {
+			if err := streams[i].Err(); !errors.Is(err, stream.ErrRevoked) || !strings.HasSuffix(wires[i].String(), "event: "+stream.EventRevoked+"\ndata: \n\n") {
+				t.Errorf("stream %d ended with %v, want %v and the event %s last", i, err, stream.ErrRevoked, stream.EventRevoked)
+			}
 			if row := auditRow(t, r, sh.ID); row.Reason != sessionshare.Expired || !row.Ended.Equal(sh.Until) {
 				t.Errorf("audit row %+v, want ended %q at %v", row, sessionshare.Expired, sh.Until)
 			}

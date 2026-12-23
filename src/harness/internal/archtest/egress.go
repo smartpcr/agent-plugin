@@ -429,9 +429,9 @@ func CheckCensus(graph []Dialer, census []CensusEntry) []string {
 // CheckSenders is C242 rule 1 beyond the dsh graph, which CheckCensus covers:
 // each sender of wider (every package of the module under every tag) that dsh
 // does not hold needs an entry in outside, SenderCensusFile's entries, naming
-// its permit kind or claiming that it never dials; and each entry of outside must be such a sender, so an entry
-// for a package dsh now links belongs in CensusFile and an entry for a package
-// that stopped being a sender is removed. The two files never list one package
+// its permit kind or claiming that it never dials (P-205); and each entry of
+// outside must be such a sender, so an entry for a package dsh now links belongs
+// in CensusFile and an entry for a package that stopped being a sender is removed. The two files never list one package
 // twice, so each scope's stale-entry check stays exact.
 func CheckSenders(dsh, wider []Dialer, outside []CensusEntry) []string {
 	inDsh := map[string]bool{}
@@ -481,19 +481,24 @@ func NeverDials(e CensusEntry) bool {
 	return ok && within(rel, neverDialsDir) && strings.HasPrefix(e.Supply, neverDialsMark)
 }
 
-// senderKind is the violation of the entry of the sender d in file, or "": it
-// names no valid permit kind, and is not a claim with a reason that a package
-// whose one dial-capable import is net/http never dials (P-205 (1), (2)).
+// senderKind is the violation of the entry of the sender d in file, or "". A
+// claim that the package never dials needs a reason and net/http as the one
+// dial-capable import, even when it names a permit kind: that kind describes what
+// another package sends (P-205 (1), (2)). Any other entry names a valid permit kind.
 func senderKind(d Dialer, e CensusEntry, file string) string {
 	kind, ok := PermitKind(e.Supply)
-	if ok {
+	claim := NeverDials(e)
+	if claim && strings.TrimSpace(e.Supply[len(neverDialsMark):]) != "" && slices.Equal(d.Via, []string{httpPath}) {
 		return ""
 	}
-	if NeverDials(e) && strings.TrimSpace(e.Supply[len(neverDialsMark):]) != "" && slices.Equal(d.Via, []string{httpPath}) {
+	if ok && !claim {
 		return ""
 	}
 	named := "names no permit kind"
-	if kind != "" {
+	switch {
+	case ok:
+		named = "says that it never dials, but the package imports " + strings.Join(d.Via, ", ")
+	case kind != "":
 		named = "names permit:" + kind + ", which is not a host/sharing kind"
 	}
 	return fmt.Sprintf("%s:%d: %s is a sender (C242 rule 1) and its entry %s: write permit:<kind> with one of %s",
