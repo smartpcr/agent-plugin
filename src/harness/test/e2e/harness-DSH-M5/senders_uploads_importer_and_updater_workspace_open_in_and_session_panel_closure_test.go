@@ -65,6 +65,10 @@ const (
 	woiWait = 60 * time.Second
 )
 
+// woiNoSSH, appended to an environment, hides an SSH login the suite is run
+// from: "open in" is offered only outside one.
+var woiNoSSH = []string{"SSH_CONNECTION=", "SSH_CLIENT=", "SSH_TTY="}
+
 // woiOuterT is the suite's *testing.T, which names the test to the kit.
 var woiOuterT *testing.T
 
@@ -175,7 +179,7 @@ func (s *woiState) registeredWorkspace(id string) error {
 		}
 		s.opener = openpath.New(openpath.Options{
 			Config: openpath.Config{LaunchWatch: time.Millisecond}, Local: func() bool { return true }, GOOS: "linux",
-			Environ:   append(os.Environ(), "DISPLAY=:0", "ANTHROPIC_API_KEY="+woiSecret, "DSH_TOKEN="+woiSecret),
+			Environ:   slices.Concat(os.Environ(), woiNoSSH, []string{"DISPLAY=:0", "ANTHROPIC_API_KEY=" + woiSecret, "DSH_TOKEN=" + woiSecret}),
 			Catalogue: s.catalogue, Start: s.start,
 			Workspaces: func(context.Context) ([]workspace.Workspace, error) {
 				return []workspace.Workspace{{ID: id, Path: s.ws}}, nil
@@ -555,7 +559,7 @@ func (s *woiState) releaseHost(app string) error {
 			"- id: dirbrowse.local\n  merge:\n    roots: [" + strconv.Quote(base) + "]\n" +
 			"- id: host.openpath\n  merge:\n    apps:\n      - id: " + app + "\n        label: E2E App\n        kind: editor\n        command: ['" + filepath.ToSlash(exe) + "']\n"
 		s.must(os.WriteFile(layer, []byte(text), 0o600))
-		var env []string
+		env := slices.Clone(woiNoSSH)
 		if os.Getenv("DISPLAY") == "" {
 			env = append(env, "DISPLAY=:0") // Linux offers "open in" only with a display; nothing is drawn on it
 		}
