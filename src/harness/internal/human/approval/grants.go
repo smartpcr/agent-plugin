@@ -16,6 +16,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/tools"
 )
 
 // ScopeKind is what a session grant covers.
@@ -25,10 +26,13 @@ type ScopeKind string
 const (
 	ScopeDirectory   ScopeKind = "directory"
 	ScopeApplication ScopeKind = "application"
+	// ScopeWebsite is one exact web origin, for browser use only (DH-ADR-33).
+	ScopeWebsite ScopeKind = "website"
 )
 
 // Subject is what a call needs, offered for a grant and matched against grants:
-// one directory (Path), or one application (Provider and App both). A process
+// one directory (Path), one application (Provider and App both), or one website
+// (Origin). A process
 // id is never a subject. Label is how a person is shown the scope ("writes
 // under /repo/build"): the answerer shows it with the session choice and a grant
 // keeps it for its listing, but nothing ever matches on it.
@@ -38,6 +42,7 @@ type Subject struct {
 	Provider string    `json:"provider,omitempty"`
 	App      string    `json:"app,omitempty"`
 	PID      int       `json:"pid,omitempty"`
+	Origin   string    `json:"origin,omitempty"`
 	Label    string    `json:"label,omitempty"`
 }
 
@@ -58,8 +63,17 @@ func (s Subject) canonical() (Subject, error) {
 			return Subject{}, errors.New("approval: an application subject names its provider and its app")
 		}
 		return Subject{Kind: ScopeApplication, Provider: s.Provider, App: s.App, Label: s.Label}, nil
+	case ScopeWebsite:
+		if s.PID != 0 || s.Path != "" || s.Provider != "" || s.App != "" {
+			return Subject{}, errors.New("approval: a website subject names its origin only")
+		}
+		o, err := tools.WebOrigin(s.Origin)
+		if err != nil || o != s.Origin {
+			return Subject{}, fmt.Errorf("approval: a website subject names one exact origin, not %q", s.Origin)
+		}
+		return Subject{Kind: ScopeWebsite, Origin: o, Label: s.Label}, nil
 	}
-	return Subject{}, fmt.Errorf("approval: scope kind %q is not directory or application", s.Kind)
+	return Subject{}, fmt.Errorf("approval: scope kind %q is not directory, application or website", s.Kind)
 }
 
 // Grantable reports whether an allowed-session answer to a request of kind k
@@ -126,6 +140,8 @@ func (g Subject) matches(s Subject) bool {
 		return within(g.Path, s.Path)
 	case ScopeApplication:
 		return g.Provider == s.Provider && g.App == s.App
+	case ScopeWebsite:
+		return g.Origin == s.Origin
 	}
 	return false
 }

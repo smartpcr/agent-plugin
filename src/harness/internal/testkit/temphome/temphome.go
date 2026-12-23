@@ -34,6 +34,23 @@ func Dir(t testing.TB) string {
 	return root
 }
 
+// Short is a fresh, existing directory directly under the process's temp
+// directory, removed when the test ends. t.TempDir() nests the test's name, and a
+// Unix socket path under it can outgrow the 108-byte sun_path.
+func Short(t testing.TB) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "th")
+	if err != nil {
+		t.Fatalf("temphome: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := removeAll(dir); err != nil {
+			t.Errorf("temphome: removing %s: %v", dir, err)
+		}
+	})
+	return dir
+}
+
 // removeAll retries for up to two seconds: Windows releases a stopped process's
 // handles on the home (its working directory, open files) shortly after the
 // process is reported gone.

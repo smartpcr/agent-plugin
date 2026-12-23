@@ -22,13 +22,13 @@ const (
 
 // CapabilityInfo is one row of the capability table.
 type CapabilityInfo struct {
-	Name  string
-	Param string // ParamNone, or the one Parameters field it requires
+	Name  string `json:"name"`
+	Param string `json:"param,omitempty"` // ParamNone, or the one Parameters field it requires
 	// Attachable: a model-authored (attached) plugin may hold it.
-	Attachable bool
+	Attachable bool `json:"attachable"`
 	// MCP: a protocol "mcp" plugin may hold it.
-	MCP    bool
-	Grants string // what a grant allows, as shown to the operator
+	MCP    bool   `json:"mcp"`
+	Grants string `json:"grants"` // what a grant allows, as shown to the operator
 }
 
 // Capabilities is the closed capability table, in documentation order.
@@ -86,10 +86,10 @@ const (
 
 // MethodInfo is one row of the method table.
 type MethodInfo struct {
-	Method       string
-	Direction    Direction
-	Notification bool
-	Needs        string // the capability a plugin-to-host message needs; "" is none
+	Method       string    `json:"method"`
+	Direction    Direction `json:"direction"`
+	Notification bool      `json:"notification"`
+	Needs        string    `json:"needs,omitempty"` // the capability a plugin-to-host message needs; "" is none
 }
 
 // Methods is the method table of protocol version 1 (extensions.md §6.2). Every

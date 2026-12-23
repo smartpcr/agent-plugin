@@ -28,6 +28,7 @@ type tracker struct {
 
 	mu      sync.Mutex
 	reason  string
+	open    string // CredentialPolicy's why: the row is open, not skipped
 	build   string
 	byRun   bool // Run writes the rows of this test
 	done    bool // finish has run
@@ -97,6 +98,13 @@ func (tr *tracker) cause() string {
 	tr.mu.Lock()
 	defer tr.mu.Unlock()
 	return tr.reason
+}
+
+// opened is CredentialPolicy's reason, empty when the scenario is not open.
+func (tr *tracker) opened() string {
+	tr.mu.Lock()
+	defer tr.mu.Unlock()
+	return tr.open
 }
 
 func (tr *tracker) built(sum string) {
@@ -206,6 +214,8 @@ func (tr *tracker) finish(t testing.TB, name string) {
 		if row.Reason == "" {
 			row.Reason = "the test failed"
 		}
+	case t.Skipped() && tr.open != "":
+		row.Result, row.Reason = OpenCredentialPolicy, tr.open
 	case t.Skipped():
 		row.Result, row.Reason = Skipped, tr.reason
 		if row.Reason == "" {

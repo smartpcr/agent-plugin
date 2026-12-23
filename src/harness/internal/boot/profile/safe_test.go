@@ -3,6 +3,7 @@ package profile
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -26,18 +27,18 @@ func writeFile(t *testing.T, path, text string) {
 }
 
 // safeProfileText is a profile layer with an installed plugin in the plugins
-// group, a first-party entry outside it, and an entry whose owner switches it off
-// in safe mode itself (`disabled: !expr launch.safe`, as MCP servers do).
+// group (base's, P-25), a first-party entry outside it, and an entry whose owner
+// switches it off in safe mode itself (`disabled: !expr launch.safe`, as MCP
+// servers do).
 const safeProfileText = `# a person's profile layer
+- id: plugins
+  insert:
+    - id: demo
+      name: plugin.entry
+      disabled: true
+      config:
+        dir: plugins/demo
 - insert:
-    - id: plugins
-      group: true
-      children:
-        - id: demo
-          name: plugin.entry
-          disabled: true
-          config:
-            dir: plugins/demo
     - id: mine
       name: boot.logging
       config:
@@ -128,15 +129,29 @@ func TestSafeModeDisablesPluginsAndOptionalBundlesOnly(t *testing.T) {
 	if got := OptionalGroups(loader.Layer{Label: ProfileLabel, Ops: opt.Ops}); len(got) != 0 {
 		t.Errorf("a profile layer's x. group counted as an optional bundle: %v", got)
 	}
-	bare, _, err := Stack(def, Sources{Home: t.TempDir(), Safe: true})
+	// Base mounts the plugins group (P-25), so the stack without one is
+	// sdk-minimal's, which stacks no base.
+	minimal, err := Lookup(SDKMinimal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// sdk-minimal's own composition reports issues of its own (it is disabled
+	// until DH-E-BUNDLE-5), so the check is that safe mode adds none to them.
+	home := t.TempDir()
+	plain, _, err := Stack(minimal, Sources{Home: home})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bare, _, err := Stack(minimal, Sources{Home: home, Safe: true})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if l := top(bare); len(l.Ops) != 0 {
 		t.Errorf("no plugins group, yet the launcher holds %v", l.Ops)
 	}
-	if _, _, issues := loader.Compose(bare); len(issues) > 0 {
-		t.Errorf("safe compose of a bare home: %v", issues)
+	_, _, want := loader.Compose(plain)
+	if _, _, issues := loader.Compose(bare); fmt.Sprint(issues) != fmt.Sprint(want) {
+		t.Errorf("safe compose of a bare home: %v, want the ordinary %v", issues, want)
 	}
 
 	// launch.safe reads the flag, and the entry that reads it keeps its expression.

@@ -118,6 +118,8 @@ func ScopeLabel(s approval.Subject) string {
 		return s.Path
 	case s.Provider != "" || s.App != "":
 		return s.Provider + ":" + s.App
+	case s.Origin != "":
+		return s.Origin
 	}
 	return string(s.Kind)
 }

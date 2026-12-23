@@ -1,0 +1,35 @@
+{
+  "channel": "stable",
+  "version": "1.2.3",
+  "publishedAt": "2026-12-01T12:00:00Z",
+  "platforms": [
+    {
+      "os": "linux",
+      "arch": "amd64",
+      "file": "dsh_1.2.3_linux_amd64.tar.gz",
+      "size": 3097,
+      "sha256": "dd72d1ef51cc1ba37ad7ce4e6fb06394bdc080d3b40a937fcff0d8a22bd75cf6"
+    },
+    {
+      "os": "linux",
+      "arch": "arm64",
+      "file": "dsh_1.2.3_linux_arm64.tar.gz",
+      "size": 3097,
+      "sha256": "2e7c46626bca19f941a1227403acb98e69d2478b581e52edfbfc6c38594d4204"
+    },
+    {
+      "os": "windows",
+      "arch": "amd64",
+      "file": "dsh_1.2.3_windows_amd64.zip",
+      "size": 294,
+      "sha256": "4d65a69c0173320f5226b736829780375fb2416e63675a7abca572013fdf061e"
+    },
+    {
+      "os": "windows",
+      "arch": "arm64",
+      "file": "dsh_1.2.3_windows_arm64.zip",
+      "size": 294,
+      "sha256": "93ec0658d1cb44ab3f57bd0d84b6aae2892674fefa53f42db6eb331b469c4869"
+    }
+  ]
+}

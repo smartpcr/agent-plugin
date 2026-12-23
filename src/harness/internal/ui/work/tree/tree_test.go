@@ -7,6 +7,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/msg"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/tree"
 )
 
@@ -74,9 +75,12 @@ func TestTreeFromTheLedger(t *testing.T) {
 		t.Fatalf("tree\n got %+v\nwant %+v", got, want)
 	}
 	states := map[tree.State]bool{}
-	for _, s := range []tree.State{tree.StateRunning, tree.StateCompleted, tree.StateAborted, tree.StateError, tree.StateStartFailed, tree.StateInterrupted} {
+	for _, s := range []tree.State{tree.StateRunning, tree.StateCompleted, tree.StateAborted, tree.StateError, tree.StateStartFailed, tree.StateMaxTokens, tree.StateInterrupted} {
 		if states[s] {
 			t.Errorf("state %q is not distinct", s)
+		}
+		if k := msg.Key("work.tree.state." + string(s)); !msg.Has(k) {
+			t.Errorf("state %q has no label %q", s, k)
 		}
 		states[s] = true
 	}

@@ -277,6 +277,52 @@ func TestGrantMatching(t *testing.T) {
 	}
 }
 
+// A website grant (DH-ADR-33) covers one exact origin: not another scheme, port
+// or subdomain. A subject that is not a canonical origin, or names more than an
+// origin, is refused as a subject, so the call is approved once and no grant is
+// made.
+//
+//dsh:test DH-T-MEDIA-11
+func TestWebsiteGrantMatchesOneExactOrigin(t *testing.T) {
+	ctx := context.Background()
+	svc, grants, _, _ := granting(t, "cli", []agent.Ref{me}, answerer.AllowSession(), answerer.AllowSession(), answerer.AllowSession())
+	log := &recLog{}
+	site := approval.Request{Agent: me, Tool: "browser_click", Call: "c1",
+		Subject: &approval.Subject{Kind: approval.ScopeWebsite, Origin: "https://a.example"}}
+	if _, err := svc.Request(ctx, log, site); err != nil {
+		t.Fatal(err)
+	}
+	for i, s := range []*approval.Subject{
+		{Kind: approval.ScopeWebsite, Origin: "https://A.example/path"},
+		{Kind: approval.ScopeWebsite, Origin: "https://b.example", Path: "/x"},
+	} {
+		r := approval.Request{Agent: me, Tool: "browser_click", Call: "bad" + string(rune('0'+i)), Subject: s}
+		if d, err := svc.Request(ctx, log, r); err != nil || !d.Approved() || strings.HasPrefix(d.Detail, approval.DetailGranted) {
+			t.Fatalf("invalid website subject %+v: %+v, %v", s, d, err)
+		}
+	}
+	if n := len(grants.List(me)); n != 1 {
+		t.Fatalf("%d grants, want 1", n)
+	}
+	for _, tc := range []struct {
+		origin string
+		want   bool
+	}{
+		{"https://a.example", true},
+		{"http://a.example", false},
+		{"https://a.example:8443", false},
+		{"https://sub.a.example", false},
+		{"https://b.example", false},
+	} {
+		if _, ok := grants.Match(me, &approval.Subject{Kind: approval.ScopeWebsite, Origin: tc.origin}); ok != tc.want {
+			t.Errorf("%s: match = %v, want %v", tc.origin, ok, tc.want)
+		}
+	}
+	if _, ok := grants.Match(me, &approval.Subject{Kind: approval.ScopeDirectory, Path: "https://a.example"}); ok {
+		t.Error("a directory subject matched a website grant")
+	}
+}
+
 // DH-T-HUMAN-6 (subset): revocation stops a grant and logs who; an sdk answer
 // cannot create one; the cap is enforced.
 //

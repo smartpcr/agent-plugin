@@ -1,0 +1,65 @@
+ 1 model-request
+   setting:  sharing.kinds.model-request.enabled
+   endpoint: sharing.kinds.model-request.endpoint
+   fresh:    off (sharing/disabled)
+   about:    A model request to the provider route the user configured (A04)
+ 2 session-upload
+   setting:  sharing.kinds.session-upload.enabled
+   endpoint: sharing.kinds.session-upload.endpoint
+   fresh:    off (sharing/disabled)
+   about:    Session events on a confirmed feedback submission (A06)
+ 3 session-log-contribution
+   setting:  sharing.kinds.session-log-contribution.enabled
+   endpoint: sharing.kinds.session-log-contribution.endpoint
+   fresh:    off (sharing/disabled)
+   about:    Session-log lines attached to a vendor's model request (A05)
+ 4 model-request-extras
+   setting:  sharing.kinds.model-request-extras.enabled
+   endpoint: sharing.kinds.model-request-extras.endpoint
+   fresh:    off (sharing/disabled)
+   about:    Installation id, session id and purpose, inventory, client name and version (A04)
+ 5 feedback
+   setting:  sharing.kinds.feedback.enabled
+   endpoint: sharing.kinds.feedback.endpoint
+   fresh:    off (sharing/disabled)
+   about:    Feedback text and rating (A17)
+ 6 analytics
+   setting:  sharing.kinds.analytics.enabled
+   endpoint: sharing.kinds.analytics.endpoint
+   fresh:    off (sharing/disabled)
+   about:    Product usage events (A18)
+ 7 telemetry
+   setting:  sharing.kinds.telemetry.enabled
+   endpoint: sharing.kinds.telemetry.endpoint
+   fresh:    off (sharing/disabled)
+   about:    Operational events (A18)
+ 8 update-check
+   setting:  sharing.kinds.update-check.enabled
+   endpoint: sharing.kinds.update-check.endpoint
+   fresh:    off (sharing/disabled)
+   about:    The automatic version query (A24)
+ 9 account-notices
+   setting:  sharing.kinds.account-notices.enabled
+   endpoint: sharing.kinds.account-notices.endpoint
+   fresh:    off (sharing/disabled)
+   about:    Polling the vendor account for notices, and the notice reports (A17)
+10 translation
+   setting:  sharing.kinds.translation.enabled
+   endpoint: sharing.kinds.translation.endpoint
+   fresh:    off (sharing/disabled)
+   about:    One paragraph of model reasoning and two language codes to a translation endpoint (X6)
+11 speech-audio
+   setting:  sharing.kinds.speech-audio.enabled
+   endpoint: sharing.kinds.speech-audio.endpoint
+   fresh:    off (sharing/disabled)
+   about:    One recording to the remote speech provider the user configured (X4)
+12 mcp
+   setting:  sharing.kinds.mcp.enabled
+   endpoint: sharing.kinds.mcp.endpoint
+   fresh:    off (sharing/disabled)
+   about:    Tool calls, resource reads and prompt requests to an HTTP MCP server the user configured (C130)
+13 web-fetch
+   setting:  sharing.kinds.web-fetch.enabled
+   endpoint: sharing.kinds.web-fetch.endpoint
+   fresh:    on
+   about:    A GET of the URL the model passed to web_fetch, with no cookie or credential; only to origins opted in (C132)

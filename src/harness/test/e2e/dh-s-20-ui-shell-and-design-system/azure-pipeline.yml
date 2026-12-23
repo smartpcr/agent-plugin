@@ -75,7 +75,7 @@ jobs:
       - checkout: self
       - task: GoTool@0
         inputs:
-          version: "1.27.4"
+          version: "1.27.5"
       - bash: |
           set -o pipefail
           log="$(Build.ArtifactStagingDirectory)/dh-s-20-message-catalogue.txt"
@@ -111,7 +111,7 @@ jobs:
       - checkout: self
       - task: GoTool@0
         inputs:
-          version: "1.27.4"
+          version: "1.27.5"
       - bash: |
           set -o pipefail
           log="$(Build.ArtifactStagingDirectory)/dh-s-20-ui-root-contract.txt"
@@ -147,7 +147,7 @@ jobs:
       - checkout: self
       - task: GoTool@0
         inputs:
-          version: "1.27.4"
+          version: "1.27.5"
       - bash: |
           set -o pipefail
           log="$(Build.ArtifactStagingDirectory)/dh-s-20-component-inventory.txt"
@@ -183,7 +183,19 @@ jobs:
       - checkout: self
       - task: GoTool@0
         inputs:
-          version: "1.27.4"
+          version: "1.27.5"
+      # The first launch of the agent's preinstalled Chrome is cold and has taken
+      # over the preflight's 10 s start bound (M3-C-15); one ignored headless
+      # launch warms it, and browser.Preflight in the test still decides.
+      - bash: |
+          if [ -n "${DSH_BROWSER:-}" ]; then chrome="$DSH_BROWSER"
+          elif [ "$(Agent.OS)" = "Windows_NT" ]; then chrome='C:\Program Files\Google\Chrome\Application\chrome.exe'
+          else chrome="$(command -v google-chrome-stable || command -v google-chrome || true)"; fi
+          start=$(date +%s)
+          timeout 60 "$chrome" --headless --no-first-run --disable-gpu --user-data-dir="$(Agent.TempDirectory)/chrome-warm" --dump-dom about:blank >/dev/null 2>&1 \
+            || echo "the warm-up launch of '$chrome' exited $?"
+          echo "the warm-up launch took $(( $(date +%s) - start ))s"
+        displayName: Warm the browser's first launch
       - bash: |
           set -o pipefail
           log="$(Build.ArtifactStagingDirectory)/dh-s-20-asset-tree-stream.txt"
@@ -219,7 +231,7 @@ jobs:
       - checkout: self
       - task: GoTool@0
         inputs:
-          version: "1.27.4"
+          version: "1.27.5"
       - bash: |
           set -o pipefail
           log="$(Build.ArtifactStagingDirectory)/dh-s-20-contribution-points.txt"
@@ -255,7 +267,7 @@ jobs:
       - checkout: self
       - task: GoTool@0
         inputs:
-          version: "1.27.4"
+          version: "1.27.5"
       - bash: |
           set -o pipefail
           log="$(Build.ArtifactStagingDirectory)/dh-s-20-icons-and-product-mark.txt"
@@ -291,7 +303,7 @@ jobs:
       - checkout: self
       - task: GoTool@0
         inputs:
-          version: "1.27.4"
+          version: "1.27.5"
       - bash: |
           set -o pipefail
           log="$(Build.ArtifactStagingDirectory)/dh-s-20-stored-ui-preferences.txt"
@@ -327,7 +339,7 @@ jobs:
       - checkout: self
       - task: GoTool@0
         inputs:
-          version: "1.27.4"
+          version: "1.27.5"
       - bash: |
           set -o pipefail
           log="$(Build.ArtifactStagingDirectory)/dh-s-20-islands-and-import-map.txt"
@@ -363,7 +375,7 @@ jobs:
       - checkout: self
       - task: GoTool@0
         inputs:
-          version: "1.27.4"
+          version: "1.27.5"
       - bash: |
           set -o pipefail
           log="$(Build.ArtifactStagingDirectory)/dh-s-20-stylesheet-tokens-and-appearance.txt"
@@ -399,7 +411,7 @@ jobs:
       - checkout: self
       - task: GoTool@0
         inputs:
-          version: "1.27.4"
+          version: "1.27.5"
       - bash: |
           set -o pipefail
           log="$(Build.ArtifactStagingDirectory)/dh-s-20-keyboard-widgets-and-region-layout.txt"
@@ -435,7 +447,7 @@ jobs:
       - checkout: self
       - task: GoTool@0
         inputs:
-          version: "1.27.4"
+          version: "1.27.5"
       - bash: |
           set -o pipefail
           log="$(Build.ArtifactStagingDirectory)/dh-s-20-gallery-and-golden-pins.txt"
@@ -471,7 +483,7 @@ jobs:
       - checkout: self
       - task: GoTool@0
         inputs:
-          version: "1.27.4"
+          version: "1.27.5"
       - bash: |
           set -o pipefail
           log="$(Build.ArtifactStagingDirectory)/dh-s-20-gallery-walk-and-stage-record.txt"

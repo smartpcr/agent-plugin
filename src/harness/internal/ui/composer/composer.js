@@ -42,8 +42,11 @@ export default class Composer extends HTMLElement {
     document.addEventListener('visibilitychange', this.onHide);
     window.addEventListener('pagehide', this.onLeave);
     this.restore();
-    this.dataset.ready = 'yes';
-    this.mount(form);
+    // Ready once the editor is laid over the textarea, or the page has none:
+    // laying it moves Send, so a click aimed before it would land elsewhere.
+    this.mount(form).finally(() => {
+      if (this.form === form && !this.sending) this.dataset.ready = 'yes';
+    });
   }
 
   // mount lays the Lexical editor (DH-ADR-21) over the form's textarea, which
@@ -130,6 +133,9 @@ export default class Composer extends HTMLElement {
     if (e.defaultPrevented || !(form instanceof HTMLFormElement) || form.method !== 'post' || form.hasAttribute('hx-post')) return;
     e.preventDefault();
     if (this.sending || (form === this.form && this.uploading)) return;
+    // The key that submitted, read now: the post below may wait for a save.
+    const keys = window.dshKeys;
+    const shortcut = keys && typeof keys.shortcut === 'function' ? keys.shortcut() : '';
     // Sent: no longer ready for input until the page the answer leads to is.
     delete this.dataset.ready;
     const by = e.submitter;
@@ -163,7 +169,8 @@ export default class Composer extends HTMLElement {
       if (field) field.value = gone.map((li) => li.dataset.ref).join(' ');
       const body = new FormData(form, by);
       try {
-        r = await fetch(form.action, { method: 'POST', body, credentials: 'same-origin' });
+        const headers = shortcut ? { 'X-Dsh-Shortcut': shortcut } : {};
+        r = await fetch(form.action, { method: 'POST', body, headers, credentials: 'same-origin' });
       } catch (_) {
         // No answer: leave it to the browser, as without the island.
         form.submit();

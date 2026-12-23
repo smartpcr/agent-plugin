@@ -31,7 +31,23 @@ func (r Result) Passed() bool { return r.Err == nil }
 // started. It prints every gate as it starts and ends, and on failure a final line
 // naming the failed gate. It returns the results of the gates that ran.
 func Run(ctx context.Context, w io.Writer, gates []Gate) []Result {
+	return runGates(ctx, w, gates, false)
+}
+
+// RunKeepGoing executes every gate in order whatever the earlier ones found
+// (harness-gate --keep-going), so one run shows the result of each gate: a lane
+// whose test gate failed still proves or fails every gate after it, instead of
+// leaving them unrun. A cancelled context starts no further gate. When a gate
+// failed, the run ends with a line listing every failed gate and then Run's own
+// final line, naming the first failed gate, so a reader of that line classifies
+// the run as it classifies a run that stopped there.
+func RunKeepGoing(ctx context.Context, w io.Writer, gates []Gate) []Result {
+	return runGates(ctx, w, gates, true)
+}
+
+func runGates(ctx context.Context, w io.Writer, gates []Gate, keepGoing bool) []Result {
 	var results []Result
+	var failed []string
 	for i, g := range gates {
 		fmt.Fprintf(w, "harness-gate: gate %d/%d %s -- %s\n", i+1, len(gates), g.Name, g.Title)
 		start := time.Now()
@@ -41,14 +57,24 @@ func Run(ctx context.Context, w io.Writer, gates []Gate) []Result {
 		}
 		r := Result{Name: g.Name, Err: err, Elapsed: time.Since(start).Round(time.Millisecond)}
 		results = append(results, r)
-		if err != nil {
-			fmt.Fprintf(w, "harness-gate: FAIL %s (%s)\n%v\n", g.Name, r.Elapsed, err)
-			fmt.Fprintf(w, "harness-gate: FAILED at gate %s\n", g.Name)
-			return results
+		if err == nil {
+			fmt.Fprintf(w, "harness-gate: PASS %s (%s)\n", g.Name, r.Elapsed)
+			continue
 		}
-		fmt.Fprintf(w, "harness-gate: PASS %s (%s)\n", g.Name, r.Elapsed)
+		fmt.Fprintf(w, "harness-gate: FAIL %s (%s)\n%v\n", g.Name, r.Elapsed, err)
+		failed = append(failed, g.Name)
+		if !keepGoing || ctx.Err() != nil {
+			break
+		}
 	}
-	fmt.Fprintf(w, "harness-gate: PASSED all %d gates\n", len(gates))
+	if len(failed) == 0 {
+		fmt.Fprintf(w, "harness-gate: PASSED all %d gates\n", len(gates))
+		return results
+	}
+	if keepGoing {
+		fmt.Fprintf(w, "harness-gate: --keep-going: ran %d of %d gates, failed %d: %s\n", len(results), len(gates), len(failed), strings.Join(failed, " "))
+	}
+	fmt.Fprintf(w, "harness-gate: FAILED at gate %s\n", failed[0])
 	return results
 }
 

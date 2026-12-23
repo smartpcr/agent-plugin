@@ -335,6 +335,50 @@ func TestBodyCauseIsTheRowReason(t *testing.T) {
 	}
 }
 
+// A D-M5-3 scenario without its credential writes one open (credential policy)
+// row with the reason, under Run and as a tracked test, and the body stops
+// there; one listed as required fails instead (DH-E-CONNECT-8 preflight).
+func TestCredentialPolicyRowIsOpen(t *testing.T) {
+	for _, c := range []struct {
+		name     string
+		required bool
+		byRun    bool
+		want     Result
+	}{
+		{"run", false, true, OpenCredentialPolicy},
+		{"tracked", false, false, OpenCredentialPolicy},
+		{"required", true, true, Failed},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			p := report(t)
+			if c.required {
+				t.Setenv(RequireEnv, "DH-E-X-12")
+			}
+			after := false
+			body := func(tb testing.TB) {
+				CredentialPolicy(tb, "no vendor key (D-M5-3)")
+				after = true
+			}
+			var r *recorder
+			t.Run("scenario", func(t *testing.T) {
+				r = &recorder{TB: t}
+				if c.byRun {
+					r.run(func() { Run(r, "DH-E-X-12", Needs{}, func(s *S) { body(s) }) })
+				} else {
+					r.run(func() { body(r) })
+				}
+			})
+			row := one(t, p)
+			if row.Result != c.want || !strings.Contains(row.Reason, "no vendor key (D-M5-3)") || after {
+				t.Errorf("row = %+v, body went on = %v; want %s naming the policy, body stopped", row, after, c.want)
+			}
+			if c.required != (len(r.failures) > 0) {
+				t.Errorf("failures %q, want some only when required", r.failures)
+			}
+		})
+	}
+}
+
 // A body that ignores its context is not waited for past the deadline and the
 // grace that follows it: the scenario fails and Run returns.
 func TestBodyThatIgnoresItsDeadlineIsAbandoned(t *testing.T) {
@@ -776,6 +820,38 @@ func TestLegacyReportWriterKeepsEarlierRows(t *testing.T) {
 	declared := map[string]string{"TestA": "DH-E-A-1", "TestB": "DH-E-B-1"}
 	if code := verify(0, p, "DH-E-A-1,DH-E-B-1", declared); code != 0 {
 		t.Errorf("verify = %d, want 0: the earlier row was lost", code)
+	}
+}
+
+// A tree Spawn starts runs the scenario's binary in its home and workspace and
+// is stopped among the scenario's cleanups.
+func TestSpawnStopsItsTreeAtCleanup(t *testing.T) {
+	bin := launcher.Build(t, "../launcher", "./testdata/echo")
+	p := filepath.Join(t.TempDir(), "report.jsonl")
+	var h *launcher.Host
+	t.Run("run", func(t *testing.T) {
+		t.Setenv(ReportEnv, p)
+		t.Setenv(RequireEnv, "")
+		t.Setenv(BinEnv, bin)
+		Run(t, "DH-E-T-5", Needs{Bin: true}, func(s *S) {
+			h = s.Spawn(nil, "sleep")
+			select {
+			case <-h.Process.Exited():
+				t.Error("the spawned tree exited before the scenario ended")
+			default:
+			}
+		})
+	})
+	if h == nil {
+		t.Fatal("Spawn returned no host; the run subtest's failure above says why")
+	}
+	select {
+	case <-h.Process.Exited():
+	case <-time.After(30 * time.Second):
+		t.Error("the spawned tree still ran after the scenario")
+	}
+	if row := one(t, p); row.Result != Passed {
+		t.Errorf("row = %+v, want passed", row)
 	}
 }
 

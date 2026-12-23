@@ -15,7 +15,8 @@
 // one form, downscaled when it is larger than the normalized size
 // (DH-D-STORAGE-4); this package is the only decoder of untrusted images. Not
 // yet here: EXIF orientation, metadata stripping, colour conversion and Crop
-// (DH-D-STORAGE-4), the draft record and quarantine (DH-D-STORAGE-10).
+// (DH-D-STORAGE-4) and the draft record. Sub-package quarantine sets aside an
+// image of a session's history that can no longer be read (DH-D-STORAGE-10).
 package attachments
 
 import (
@@ -180,17 +181,37 @@ func (s *Store) Open(ctx context.Context, ref blob.Ref) (io.ReadCloser, error) {
 
 // OpenRef opens the object a reference string names (kind:digest, the form a
 // message carries, which has no size): the object's own size is taken from the
-// store and its bytes are still checked against the digest while read.
+// store and its bytes are still checked against the digest while read. Only a
+// missing object is attachment/not-found; a failed metadata read is
+// attachment/read-failed.
 func (s *Store) OpenRef(ctx context.Context, r string) (io.ReadCloser, error) {
 	ref, ok := ParseRef(r)
 	if !ok {
 		return nil, herr.Newf(blob.ReasonCorrupt, "attachments: %q is not a stored reference", r)
 	}
-	path, _ := s.blobs.Path(ref)
-	if ref, ok = s.blobs.Lookup(path); !ok {
-		return nil, herr.Newf(blob.ReasonNotFound, "attachments: %s is not stored", r)
+	ref, err := s.blobs.Stat(ref)
+	if err != nil {
+		return nil, fmt.Errorf("attachments: %s: %w", r, err)
 	}
 	return s.blobs.Open(ctx, ref)
+}
+
+// DisplayName is the name a stored file was saved under, from its named link;
+// empty when it has none.
+func (s *Store) DisplayName(ref blob.Ref) string {
+	if !ref.Valid() {
+		return ""
+	}
+	ents, err := os.ReadDir(s.nameDir(ref))
+	if err != nil {
+		return ""
+	}
+	for _, e := range ents {
+		if home.SafeSegment(e.Name(), MaxNameLen, DefaultName) == e.Name() {
+			return e.Name()
+		}
+	}
+	return ""
 }
 
 // HostPath is the path a file tool reads a stored file by: its named link when
@@ -274,9 +295,9 @@ func (s *Store) CopyRequestImages(ctx context.Context, dir string, msgs []vocab.
 		}
 		// The reference form carries no size; the object's own is checked
 		// against its digest while it is copied.
-		path, _ := s.blobs.Path(ref)
-		if ref, ok = s.blobs.Lookup(path); !ok {
-			return wrote, herr.Newf(blob.ReasonNotFound, "attachments: request image %s is not stored", r)
+		ref, err := s.blobs.Stat(ref)
+		if err != nil {
+			return wrote, fmt.Errorf("attachments: request image %s: %w", r, err)
 		}
 		done, err := s.copyTo(ctx, ref, filepath.Join(dir, ref.Digest))
 		if err != nil {

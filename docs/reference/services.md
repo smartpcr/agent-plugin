@@ -14,6 +14,9 @@ A service is a key a component provides to the tree; another component injects i
 |---|---|
 | `agent.agents` | `agent.registry` |
 | `agent.presets` | `agent.presets` |
+| `browser.service` | `browser.service` |
+| `computer.service` | `computer.service` |
+| `connector.cli` | `connector.cli` |
 | `context.fileref` | `context.fileref` |
 | `context.request` | `context.instructions` |
 | `dirbrowse` | `dirbrowse.local` |
@@ -27,10 +30,12 @@ A service is a key a component provides to the tree; another component injects i
 | `host.access` | `host.access` |
 | `host.auth` | `host.auth` |
 | `host.conversation` | `host.conversation` |
+| `host.inspect` | `host.inspect` |
 | `host.inventory` | `host.inventory` |
 | `host.launch` | `host.launch` |
 | `host.listen` | `host.listen` |
 | `host.otlplog` | `host.otlplog` |
+| `host.report` | `host.report` |
 | `host.routes.sessions.drafts` | `ui.composer` |
 | `host.routes.settings.view` | `ui.settings` |
 | `host.sharing.configured` | `host.sharing` |
@@ -46,7 +51,10 @@ A service is a key a component provides to the tree; another component injects i
 | `jobs.plan-mode` | `jobs.plan-mode` |
 | `jobs.registry` | `jobs.registry` |
 | `llm.catalogue` | `llm.catalogue` |
+| `llm.contributions` | `llm.runtime` |
 | `llm.runtime` | `llm.runtime` |
+| `lsp` | `lsp.service` |
+| `mcp.fleet.accounts` | `mcp.fleet` |
 | `mcp.fleet.health` | `mcp.fleet` |
 | `mcp.fleet.service` | `mcp.fleet` |
 | `office.engine` | `office.libreoffice` |
@@ -60,9 +68,11 @@ A service is a key a component provides to the tree; another component injects i
 | `schedule.service` | `jobs.schedule` |
 | `secret.store` | `human.secrets` |
 | `session.core` | `session.core` |
+| `session.logupload` | `session.logupload` |
 | `session.scope` | `session.scope` |
 | `session.store` | `session.store` |
 | `session.title` | `session.title` |
+| `session.upload` | `session.upload` |
 | `session.views` | `session.views` |
 | `session.workdir` | `session.workdir` |
 | `session.workdir.service` | `session.workdir` |
@@ -78,6 +88,7 @@ A service is a key a component provides to the tree; another component injects i
 | `tools` | `tools.registry` |
 | `tools.prompt` | `tools.prompt` |
 | `tools.repeat-guard` | `tools.repeat-guard` |
+| `translate` | `translate.service` |
 | `ui.brand` | `ui.brand` |
 | `ui.complete` | `ui.composer` |
 | `ui.composer` | `ui.composer` |
@@ -110,12 +121,20 @@ Every component a layer may name, the config type it takes, the services it prov
 | `agent.registry` |  | `agent.agents` |  | all |
 | `boot.logging` | `logging.Config` |  |  | all |
 | `boot.plugins.tool` |  |  |  | all |
+| `browser.service` | `browser.Config` | `browser.service` |  | all |
+| `browser.tools` | `struct {}` |  |  | all |
 | `cli.headless` | `headless.Config` | `human.interactions`, `human.approval`, `human.command` |  | all |
 | `compact.basic` | `builtin.CompactConfig` |  |  | all |
+| `compact.recall` | `recall.Config` |  |  | all |
+| `computer.service` | `computer.Config` | `computer.service` |  | all |
+| `computer.tools` |  |  |  | all |
+| `connector.cli` | `cliaccount.Limits` | `connector.cli` |  | all |
+| `connector.skillset` | `skillset.Config` |  |  | all |
 | `context.clock` | `builtin.ClockConfig` |  |  | all |
 | `context.fileref` | `fileref.Config` | `context.fileref` |  | all |
 | `context.instructions` | `instructions.Config` | `context.request` |  | all |
 | `context.sessionref` | `sessionref.Config` |  |  | all |
+| `context.tmux` | `tmux.Config` |  |  | all |
 | `dirbrowse.local` | `dirbrowse.Config` | `dirbrowse` |  | all |
 | `fs.changes` | `changes.Config` | `fs.changes` |  | all |
 | `fs.local` | `local.Options` | `fs` |  | all |
@@ -127,10 +146,13 @@ Every component a layer may name, the config type it takes, the services it prov
 | `host.assets` |  |  |  | all |
 | `host.auth` | `auth.Config` | `host.auth` |  | all |
 | `host.conversation` | `conversation.Config` | `host.conversation` |  | all |
+| `host.inspect` |  | `host.inspect` |  | all |
+| `host.inspect.route` |  |  |  | all |
 | `host.inventory` |  | `host.inventory` |  | all |
 | `host.launch` | `launch.Config` | `host.launch` |  | all |
 | `host.listen` | `listen.Config` | `host.listen` |  | all |
 | `host.otlplog` | `struct {}` | `host.otlplog` |  | all |
+| `host.report` | `report.Config` | `host.report` |  | all |
 | `host.routes.files` |  |  |  | all |
 | `host.routes.jobs` | `jobs.Config` |  |  | all |
 | `host.routes.sessions` | `sessions.Config` |  |  | all |
@@ -158,28 +180,33 @@ Every component a layer may name, the config type it takes, the services it prov
 | `llm.openai-chat` | `builtin.KeyedConfig` |  |  | all |
 | `llm.openai-responses` | `builtin.KeyedConfig` |  |  | all |
 | `llm.replay` | `replay.Config` |  |  | all |
-| `llm.runtime` |  | `llm.runtime` |  | all |
-| `mcp.fleet` | `mcp.Config` | `mcp.fleet.health`, `mcp.fleet.service` |  | all |
+| `llm.runtime` |  | `llm.runtime`, `llm.contributions` |  | all |
+| `lsp.service` | `lsp.Config` | `lsp` |  | all |
+| `lsp.stdio` | `stdio.Config` |  |  | all |
+| `mcp.fleet` | `mcp.Config` | `mcp.fleet.health`, `mcp.fleet.service`, `mcp.fleet.accounts` |  | all |
 | `office.libreoffice` | `soffice.Config` | `office.engine` |  | all |
 | `office.service` | `core.Config` | `office.service` |  | all |
 | `office.tools` | `tools.Config` |  |  | all |
 | `permission.presets` | `permission.Config` | `permission.presets` |  | all |
 | `plugin.entry` | `plugin.Entry` |  |  | all |
-| `plugin.host` |  | `plugin` |  | all |
+| `plugin.host` | `host.Config` | `plugin` |  | all |
 | `program.mode` | `program.Config` |  |  | all |
 | `sandbox.local` | `local.Config` | `sandbox` |  | all |
 | `sandbox.policy` | `policy.Config` | `sandbox.policy` |  | all |
 | `session.core` |  | `session.core` |  | all |
+| `session.logupload` | `logupload.Config` | `session.logupload` |  | all |
 | `session.scope` |  | `session.scope` |  | all |
 | `session.store` |  | `session.store` |  | all |
 | `session.title` | `title.ComponentConfig` | `session.title` |  | all |
 | `session.title.llm` |  |  |  | all |
 | `session.tools` | `tools.Config` |  |  | all |
+| `session.upload` | `upload.ComponentConfig` | `session.upload` |  | all |
 | `session.views` |  | `session.views` |  | all |
 | `session.workdir` |  | `session.workdir`, `session.workdir.service` |  | all |
 | `shellexec.ssh` | `remoteexec.Config` | `sandbox`, `shellexec` |  | all |
 | `shellexec.tools-persistent` | `tools.PersistentConfig` |  |  | all |
 | `skill.filesystem` | `fsprovider.Config` |  |  | all |
+| `skill.harness-docs` |  |  |  | all |
 | `skill.office` |  |  |  | all |
 | `skill.registry` | `skill.Config` | `skill.registry` |  | all |
 | `skill.tool` | `skilltool.Config` |  |  | all |
@@ -189,14 +216,20 @@ Every component a layer may name, the config type it takes, the services it prov
 | `storage.retention` | `builtin.RetentionConfig` | `storage.retention` |  | all |
 | `storage.spill` | `builtin.SpillConfig` | `storage.spill` |  | all |
 | `storage.spill.policy` | `builtin.SpillSeatConfig` |  |  | all |
+| `subagent.acp` | `acp.Config` |  |  | all |
+| `subagent.claude-code` | `claudecode.Config` |  |  | all |
+| `subagent.codex` | `codex.Config` |  |  | all |
 | `subagent.manager` | `subagent.Config` | `subagent.manager` |  | all |
+| `subagent.sdk-child` | `sdkchild.Config` |  |  | all |
 | `subagent.tools` | `subagenttools.Limits` |  |  | all |
 | `team.board` | `team.Config` | `team.board` |  | all |
 | `team.tools` | `struct {}` |  |  | all |
 | `terminal.service` | `terminal.Config` | `world.terminal` |  | all |
 | `tool.ask-user` | `struct {}` |  |  | all |
 | `tool.goal` |  |  |  | all |
+| `tool.inspect` |  |  |  | all |
 | `tool.jobs` | `jobtools.Config` |  |  | all |
+| `tool.lsp` | `lsptool.Config` |  |  | all |
 | `tool.present` | `present.Config` |  |  | all |
 | `tool.schedule` |  |  |  | all |
 | `tool.subagent` | `subagenttools.Config` |  |  | all |
@@ -206,6 +239,10 @@ Every component a layer may name, the config type it takes, the services it prov
 | `tools.prompt` | `prompt.Config` | `tools.prompt` |  | all |
 | `tools.registry` |  | `tools` |  | all |
 | `tools.repeat-guard` | `repeat.Config` | `tools.repeat-guard` |  | all |
+| `translate.model` | `model.Config` |  |  | all |
+| `translate.service` | `translate.Config` | `translate` |  | all |
+| `translate.view` | `view.Config` |  |  | all |
+| `translate.web` | `web.Config` |  |  | all |
 | `ui.brand` | `brand.Config` | `ui.brand` |  | all |
 | `ui.composer` |  | `ui.composer`, `host.routes.sessions.drafts`, `ui.complete` |  | all |
 | `ui.dirpick` |  |  |  | all |
@@ -236,15 +273,19 @@ Every component a layer may name, the config type it takes, the services it prov
 | `ui.toolcard` |  |  |  | all |
 | `ui.trajectory` |  |  |  | all |
 | `ui.transcript` | `transcript.Config` | `ui.transcript` |  | all |
+| `ui.usage` |  |  |  | all |
 | `ui.workflow-run` |  |  |  | all |
 | `util.egress` | `egress.Config` | `egress` |  | all |
 | `util.watch` | `watch.Options` | `watch` |  | all |
 | `web.fetch.http` | `httpfetch.Config` |  |  | all |
 | `web.service` | `web.Config` | `web` |  | all |
 | `web.vendor.api` | `deepseekapi.Config` |  |  | all |
+| `web.vendor.search` | `deepseeksearch.Config` |  |  | all |
 | `wire.acp` |  | `human.interactions`, `human.approval` |  | all |
 | `wire.sdk` | `sdkserver.Config` | `human.interactions`, `human.approval`, `human.command`, `schedule.activator` |  | all |
 | `wire.stdio` | `stdio.Settings` | `wire.stdio` |  | all |
 | `workflow.agent` | `struct {}` |  |  | all |
 | `workflow.engine` | `engine.Config` | `workflow.engine` |  | all |
 | `workflow.tools` | `tools.Config` |  |  | all |
+| `x.browser.mcp` | `browsermcp.Config` |  |  | all |
+| `x.computer.mcp` | `computermcp.Config` |  |  | all |

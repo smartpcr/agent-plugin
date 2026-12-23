@@ -293,6 +293,11 @@ func (s *Session) Notify(method string, params any) error {
 	return s.conn.Notify(method, params)
 }
 
+// Written returns once every frame sent before it has been written to the
+// plugin, so a sender paced by it waits on a plugin that reads slowly instead
+// of piling frames up in the connection's queue.
+func (s *Session) Written(ctx context.Context) error { return s.conn.Barrier(ctx) }
+
 func (s *Session) outbound(method string, notification bool) error {
 	row, ok := plugin.LookupMethod(method)
 	if !ok || row.Direction == plugin.PluginToHost || row.Notification != notification {

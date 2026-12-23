@@ -1,0 +1,117 @@
+Accepted failures (P-54): Stage 1.3's Windows lane record on 4fc1a226, under the operator's answer (A) to win-lane-4fc1a226
+commit: 4fc1a2269b4b8d62003abc2e91b837b6aa555769 (Stage 1.3's final evidence commit)
+host: XD003, Windows lane host; fresh git worktree E:\work\lanes\p54-4fc1a226 of that commit, tree clean, removed afterwards
+answer: (A), open question win-lane-4fc1a226, answered 2026-12-13T17:08:23Z (implementation-plan.md P-54)
+
+record: docs/stories/harness-DSH-M1/evidence/runs/win-4fc1a22-20261213T1418Z.txt, sha256 6f57de04463facdedb5b0e90bb723d816fbb22ebd3a1a14818b5305c0c89c899
+  ends: harness-gate: --keep-going: ran 14 of 14 gates, failed 3: test coverage budget
+WSL record: docs/stories/harness-DSH-M1/evidence/runs/wsl-4fc1a22-20261213T1558Z.txt ends harness-gate: PASSED all 14 gates
+
+package results in the Windows record:
+  gate test (line 414):      FAIL	github.com/smartpcr/agent-plugin/src/harness/internal/util/fsx	98.664s  (TestReplaceNeverExposesPartialFile, replace_test.go:72)
+  gate coverage (line 1266): src/harness/internal/world/terminal: ... exit status 1; failing tests: TestScreenFailsDuringASend  (terminal_test.go:445)
+  gate budget (line 1457):   FAIL	github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite	19.779s  (TestBudgetStoreAppend, open p95 743.8088ms over 250ms)
+
+diff checks (branch worktree, HEAD b2ca0ecc57c5d232a565b723c694eb507b1d1d5b):
+  $ git diff --stat 4fc1a226 HEAD -- src/harness/internal/util/fsx
+  (empty, exit 0)
+  $ git diff --stat 4fc1a226 HEAD -- src/harness/internal/world/terminal
+  (empty, exit 0)
+  $ git diff --stat 4fc1a226 HEAD -- src/harness/internal/session/store/sqlite
+  (empty, exit 0)
+  $ git diff --name-only origin/main...4fc1a226 -- src/harness/internal/util/fsx src/harness/internal/world/terminal src/harness/internal/session/store/sqlite
+  src/harness/internal/world/terminal/shellpty/shellpty.go
+  (package shellpty only; no non-test file of world/terminal imports it, so all three packages lie outside the diff, P-33 (2) (iii))
+
+3-of-3 runs alone on 4fc1a226 (full output in the log below):
+  $ GOWORK=off go -C src/harness test -tags= -race -count=3 -v -run '^TestReplaceNeverExposesPartialFile$' ./internal/util/fsx
+  ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/fsx	9.120s   (3 x --- PASS)
+  $ GOWORK=off go -C src/harness test -tags= -count=3 -v -run '^TestScreenFailsDuringASend$' ./internal/world/terminal
+  ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/terminal	0.103s   (3 x --- PASS)
+  $ GOENV=off GOFLAGS= GOWORK=off GOTOOLCHAIN=local GOROOT=<go1.27.5 floor toolchain> go -C src/harness test -count=3 -v -run '^TestBudgetStoreAppend$' ./internal/session/store/sqlite
+  ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite	9.581s   (3 x --- PASS; budget form of P-46 (iv): DSH_* and other GO* cleared)
+  The first budget attempt used go 1.27.4 from PATH and stopped before compiling (go.mod requires go >= 1.27.5); the test did not run, so it is not a test result.
+
+source log: E:\work\lanes\p54-4fc1a226.log, 4526 bytes, sha256 8cbd55814033913cbaf71e4a11c935d5f01d5e315b94cefe8e054f568176047f.
+It is copied below unchanged except CRLF -> LF (the repository stores text with LF, .gitattributes); turning each LF of the log section back into CRLF gives those bytes.
+The three non-ASCII sequences are the console's mis-decoding of the micro sign of the unit microseconds, kept as written.
+--- log ---
+worktree: E:\work\lanes\p54-4fc1a226
+commit: 4fc1a2269b4b8d62003abc2e91b837b6aa555769
+tree: clean
+host: XD003 go version go1.27.5 windows/amd64
+started: 2026-12-13T17:13:12Z
+
+=== TestReplaceNeverExposesPartialFile (P-45 (2) (d))
+$ -C src/harness test -tags= -race -count=3 -v -run ^TestReplaceNeverExposesPartialFile$ ./internal/util/fsx
+start: 2026-12-13T17:13:12Z
+=== RUN   TestReplaceNeverExposesPartialFile
+--- PASS: TestReplaceNeverExposesPartialFile (3.59s)
+=== RUN   TestReplaceNeverExposesPartialFile
+--- PASS: TestReplaceNeverExposesPartialFile (2.12s)
+=== RUN   TestReplaceNeverExposesPartialFile
+--- PASS: TestReplaceNeverExposesPartialFile (2.29s)
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/fsx	9.120s
+exit: 0
+end: 2026-12-13T17:13:26Z
+
+=== TestScreenFailsDuringASend (coverage form, no -race)
+$ -C src/harness test -tags= -count=3 -v -run ^TestScreenFailsDuringASend$ ./internal/world/terminal
+start: 2026-12-13T17:13:26Z
+=== RUN   TestScreenFailsDuringASend
+--- PASS: TestScreenFailsDuringASend (0.00s)
+=== RUN   TestScreenFailsDuringASend
+--- PASS: TestScreenFailsDuringASend (0.00s)
+=== RUN   TestScreenFailsDuringASend
+--- PASS: TestScreenFailsDuringASend (0.00s)
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/terminal	0.103s
+exit: 0
+end: 2026-12-13T17:13:33Z
+
+budget env: GOENV=off GOFLAGS= GOPATH=C:\Users\xiaodoli.REDMOND\go GOTOOLCHAIN=local GOWORK=off
+
+=== TestBudgetStoreAppend (budget form, P-46 (iv))
+$ -C src/harness test -count=3 -v -run ^TestBudgetStoreAppend$ ./internal/session/store/sqlite
+start: 2026-12-13T17:13:33Z
+go: go.mod requires go >= 1.27.5 (running go 1.27.4; GOTOOLCHAIN=local)
+exit: 1
+end: 2026-12-13T17:13:33Z
+
+all done: 2026-12-13T17:13:33Z
+
+=== TestBudgetStoreAppend (budget form, P-46 (iv)), attempt 2: the floor toolchain's go.exe, as the gate runs it (toolchain.go:100); attempt 1 used go 1.27.4 from PATH and stopped before compiling
+commit: 4fc1a2269b4b8d62003abc2e91b837b6aa555769  tree: clean
+budget env: GOENV=off GOFLAGS= GOPATH=C:\Users\xiaodoli.REDMOND\go GOROOT=C:\Users\xiaodoli.REDMOND\go\pkg\mod\golang.org\toolchain@v0.0.1-go1.27.5.windows-amd64 GOTOOLCHAIN=local GOWORK=off
+$ C:\Users\xiaodoli.REDMOND\go\pkg\mod\golang.org\toolchain@v0.0.1-go1.27.5.windows-amd64\bin\go.exe version: go version go1.27.5 windows/amd64
+$ go -C src/harness test -count=3 -v -run ^TestBudgetStoreAppend$ ./internal/session/store/sqlite
+start: 2026-12-13T17:14:06Z
+=== RUN   TestBudgetStoreAppend
+    budget_test.go:110: F-2 open (new, migrate)  n=  20 p50=19.9774ms p95=51.4521ms p99=51.4521ms max=93.3015ms
+    budget_test.go:110: F-2 open (existing)      n=  20 p50=6.5687ms p95=253.2574ms p99=253.2574ms max=282.023ms
+    budget_test.go:110: F-2 append               n=1000 p50=1.0308ms p95=4.0054ms p99=7.8807ms max=13.0508ms
+    budget_test.go:110: F-2 flush                n=1000 p50=0s p95=516.6┬╡s p99=1.6211ms max=5.5232ms
+    budget_test.go:110: F-2 append+flush         n=1000 p50=1.0612ms p95=4.2431ms p99=7.8807ms max=13.0508ms
+--- PASS: TestBudgetStoreAppend (3.11s)
+=== RUN   TestBudgetStoreAppend
+    budget_test.go:110: F-2 open (new, migrate)  n=  20 p50=29.1389ms p95=84.1566ms p99=84.1566ms max=107.5033ms
+    budget_test.go:110: F-2 open (existing)      n=  20 p50=8.4701ms p95=62.7211ms p99=62.7211ms max=139.3086ms
+    budget_test.go:110: F-2 append               n=1000 p50=1.067ms p95=3.6146ms p99=7.1824ms max=11.5578ms
+    budget_test.go:110: F-2 flush                n=1000 p50=0s p95=526.2┬╡s p99=1.4842ms max=10.0139ms
+    budget_test.go:110: F-2 append+flush         n=1000 p50=1.1074ms p95=3.6982ms p99=7.265ms max=12.5831ms
+--- PASS: TestBudgetStoreAppend (3.37s)
+=== RUN   TestBudgetStoreAppend
+    budget_test.go:110: F-2 open (new, migrate)  n=  20 p50=20.9219ms p95=123.2ms p99=123.2ms max=140.8815ms
+    budget_test.go:110: F-2 open (existing)      n=  20 p50=7.7163ms p95=23.3547ms p99=23.3547ms max=88.8949ms
+    budget_test.go:110: F-2 append               n=1000 p50=1.0458ms p95=3.2174ms p99=6.2885ms max=10.4645ms
+    budget_test.go:110: F-2 flush                n=1000 p50=0s p95=518┬╡s p99=1.0206ms max=5.1069ms
+    budget_test.go:110: F-2 append+flush         n=1000 p50=1.0677ms p95=3.46ms p99=6.5299ms max=10.4645ms
+--- PASS: TestBudgetStoreAppend (2.83s)
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite	9.581s
+exit: 0
+end: 2026-12-13T17:14:19Z
+budget done
+--- end of log ---
+sha256: b29c2abbdf5ac04e19af621e382d8c6a0d11cd6d5937230e51a09662a3887944

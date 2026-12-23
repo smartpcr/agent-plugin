@@ -15,6 +15,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/catalog"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/sharing"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
+	translateweb "github.com/smartpcr/agent-plugin/src/harness/internal/x/translate/web"
 )
 
 func catalogueNames(cat *catalog.Catalog) []string {
@@ -143,7 +144,20 @@ func TestMountsCountPresetChildrenAndDisabledEntries(t *testing.T) {
 // only a layer the user adds (testdata/claude-code-select.yml in boot/builtin)
 // selects it. It is in the release catalogue, and on the optional list.
 func TestNoShippedProfileMountsClaudeCode(t *testing.T) {
-	const name = builtin.ClaudeCodeName
+	assertShippedNowhere(t, builtin.ClaudeCodeName)
+}
+
+// DH-ADR-36: the web translation providers send model output to a third party,
+// so no shipped profile, bundle or preset mounts translate.web; it is in the
+// release catalogue and on the optional list.
+func TestNoShippedLayerMountsWebTranslation(t *testing.T) {
+	assertShippedNowhere(t, translateweb.Name)
+}
+
+// assertShippedNowhere fails t unless name is in the release catalogue, on the
+// optional list, and mounted by no shipped profile, bundle or preset child.
+func assertShippedNowhere(t *testing.T, name string) {
+	t.Helper()
 	if !slices.Contains(catalogueNames(mustCatalog(t)), name) {
 		t.Fatalf("the release catalogue lacks %s", name)
 	}
@@ -290,19 +304,22 @@ func TestDefaultProfilesSendNothing(t *testing.T) {
 	}
 
 	// The per-origin web-fetch kind's setting is on by default, so it is in the set
-	// as soon as the tree mounts its sender, and out of it when its setting turns it off.
-	gate := loader.EntryOptions{ID: "sharing", Name: sharing.Name, Config: json.RawMessage(`{}`)}
-	fetch := loader.EntryOptions{ID: "fetch", Name: perOriginSenders[sharing.WebFetch]}
-	if got, err := Egress([]loader.EntryOptions{gate, fetch}); err != nil || len(got) != 1 || got[0].Kind != sharing.WebFetch {
-		t.Fatalf("web fetch mounted: %+v, %v; want only %s", got, err, sharing.WebFetch)
-	}
-	fetch.Disabled = true
-	if got, err := Egress([]loader.EntryOptions{gate, fetch}); err != nil || len(got) != 0 {
-		t.Fatalf("web fetch disabled: %+v, %v; want empty", got, err)
-	}
-	fetch.Disabled = false
-	gate.Config = json.RawMessage(`{"kinds":{"web-fetch":{"enabled":false}}}`)
-	if got, err := Egress([]loader.EntryOptions{gate, fetch}); err != nil || len(got) != 0 {
-		t.Fatalf("web fetch turned off: %+v, %v; want empty", got, err)
+	// as soon as the tree mounts one of its senders (the fetch provider, the
+	// browser MCP), and out of it when its setting turns it off.
+	for _, sender := range []string{"web.fetch.http", "x.browser.mcp"} {
+		gate := loader.EntryOptions{ID: "sharing", Name: sharing.Name, Config: json.RawMessage(`{}`)}
+		fetch := loader.EntryOptions{ID: "fetch", Name: sender}
+		if got, err := Egress([]loader.EntryOptions{gate, fetch}); err != nil || len(got) != 1 || got[0].Kind != sharing.WebFetch {
+			t.Fatalf("%s mounted: %+v, %v; want only %s", sender, got, err, sharing.WebFetch)
+		}
+		fetch.Disabled = true
+		if got, err := Egress([]loader.EntryOptions{gate, fetch}); err != nil || len(got) != 0 {
+			t.Fatalf("%s disabled: %+v, %v; want empty", sender, got, err)
+		}
+		fetch.Disabled = false
+		gate.Config = json.RawMessage(`{"kinds":{"web-fetch":{"enabled":false}}}`)
+		if got, err := Egress([]loader.EntryOptions{gate, fetch}); err != nil || len(got) != 0 {
+			t.Fatalf("%s with web fetch turned off: %+v, %v; want empty", sender, got, err)
+		}
 	}
 }

@@ -19,7 +19,7 @@ import (
 	"time"
 )
 
-var update = flag.Bool("update", false, "rewrite testdata/release/manifest.golden from the fixture release")
+var update = flag.Bool("update", false, "rewrite testdata/release/manifest.golden and testdata/update.json.golden from their fixtures")
 
 const (
 	testVersion = "1.2.3"

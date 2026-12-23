@@ -65,6 +65,7 @@ var sessionLine = regexp.MustCompile(`testkit-session: (\d+) (\S+)`)
 // the mid-turn one with session/owned (6), leaving it whole. The host keeps
 // serving throughout.
 func TestSessionDeleteBesideALiveHost(t *testing.T) {
+	buildTestDsh(t) // before the deadline, which bounds the host and not the build shared by the test binary
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 	dir, err := os.MkdirTemp("", "dshd-") // a short home: the control socket's path is bounded

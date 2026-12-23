@@ -20,6 +20,7 @@ from . import runtime as _runtime
 from . import wire
 from .errors import HarnessError, ProtocolError, SlowConsumerError, TransportClosedError, VersionMismatchError
 from .runtime import Runtime, normalize_version, reported_version
+from .tools import Tool, ToolSet
 from .transport import StdioTransport
 
 HANDSHAKE_TIMEOUT = 30.0
@@ -145,6 +146,7 @@ class Harness:
         on_approval: Optional[ApprovalHandler] = None,
         on_question: Optional[QuestionHandler] = None,
         on_event: Optional[Callable[[wire.SessionEventNotification], None]] = None,
+        tools: Sequence[Tool] = (),
         handshake_timeout: float = HANDSHAKE_TIMEOUT,
         shutdown_grace: float = SHUTDOWN_GRACE,
         run_event_limit: int = RUN_EVENT_LIMIT,
@@ -152,6 +154,10 @@ class Harness:
         if not home:
             raise HarnessError("home is required: the client never starts dsh against the user's own home")
         self.home = home
+        self._tools = ToolSet(tools)
+        if self._tools and on_approval is None:
+            raise HarnessError("tools need an on_approval handler: the host asks for approval of every "
+                               "call to a client tool, and without one every call is refused")
         self._dsh_bin = dsh_bin
         self._argv = list(argv) if argv else None
         self._profile = profile
@@ -203,13 +209,16 @@ class Harness:
                 handlers["approval/request"] = self._typed(self._on_approval, wire.ApprovalRequest)
             if self._on_question is not None:
                 handlers["question/ask"] = self._typed(self._on_question, wire.QuestionRequest)
+            if self._tools:
+                handlers["tool/call"] = self._tools.handle
             t = StdioTransport(argv, env=env, cwd=self._cwd, handlers=handlers,
                                on_frame=self._frame, on_notification=self._notification if self._on_event else None,
                                on_close=self._closed)
             self._transport = t
             self.methods = wire.Methods(t)
             caps = wire.ClientCapabilities(approvals=self._on_approval is not None,
-                                           questions=self._on_question is not None, stream=False)
+                                           questions=self._on_question is not None, stream=False,
+                                           tools=self._tools.declarations() or None)
             params = wire.InitializeParams(protocol_versions=[wire.PROTOCOL_VERSION],
                                            client_info=wire.Implementation(name=CLIENT_NAME, version=CLIENT_VERSION),
                                            capabilities=caps)
@@ -223,6 +232,9 @@ class Harness:
                                        f"{self._handshake_timeout}s; standard error ends:\n{tail}") from None
                 if res.protocol_version != wire.PROTOCOL_VERSION:
                     raise VersionMismatchError(f"dsh speaks protocol {res.protocol_version}, this client {wire.PROTOCOL_VERSION}")
+                if self._tools and not res.capabilities.client_tools:
+                    raise HarnessError("dsh does not accept tools declared by a client: the profile must switch "
+                                       "on wire.sdk clientTools")
                 reported = res.server_info.version
                 if rt is not None and rt.bundled and not normalize_version(reported):
                     reported = probe_build(prefix, env, min(self._handshake_timeout, VERSION_PROBE_TIMEOUT))

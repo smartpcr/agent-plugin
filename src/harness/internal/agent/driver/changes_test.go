@@ -73,7 +73,7 @@ func TestTurnRecordsChangedFiles(t *testing.T) {
 		fakemodel.Calls(fakemodel.Tool("c1", "touch", `{"text":"made.txt"}`)), fakemodel.Reply("done"),
 	}})
 	r.send(agent.ListNextTurn, "make a file")
-	r.idle()
+	r.idleEvent()
 	waitFor(t, recorded, 1)
 	ps := recordedChanges(r)
 	want := []changes.File{{Path: "made.txt", Status: "A", Source: "other", Added: 1}}
@@ -114,9 +114,11 @@ func TestTurnChangesSurviveLaggingDelivery(t *testing.T) {
 	must(session.Committed.On(root, func(_ *cordis.Context, a session.CommittedArgs) error {
 		if a.Event.Type() == event.TurnEndType.Name() && !held {
 			held = true
+			ctx, cancel := eventContext(t)
+			defer cancel()
 			select {
 			case <-release:
-			case <-time.After(30 * time.Second):
+			case <-ctx.Done():
 				t.Error("the second turn's tool never ran while the first turn/end was held")
 			}
 		}
@@ -131,9 +133,9 @@ func TestTurnChangesSurviveLaggingDelivery(t *testing.T) {
 		fakemodel.Calls(fakemodel.Tool("c2", "touch", `{"text":"b.txt"}`)), fakemodel.Reply("two"),
 	}})
 	r.send(agent.ListNextTurn, "first")
-	r.idle()
+	r.idleEvent()
 	r.send(agent.ListNextTurn, "second")
-	r.idle()
+	r.idleEvent()
 	waitFor(t, recorded, 2)
 	ps := recordedChanges(r)
 	got := map[int][]changes.File{}
@@ -165,14 +167,37 @@ func changesCommitted(t *testing.T, root *cordis.Context) <-chan struct{} {
 	return ch
 }
 
-// waitFor waits for n signals of ch, failing the test after 30 seconds.
+// eventContext bounds a wait for work that starts real git processes, which
+// takes as long as the host's load makes it, so the wait has no fixed limit: it
+// ends with the test, or a minute (or a tenth of what is left, when shorter)
+// before go test's -timeout, so a hang fails in the test's own words and not as
+// the binary's timeout panic.
+func eventContext(t *testing.T) (context.Context, context.CancelFunc) {
+	if end, ok := t.Deadline(); ok {
+		return context.WithDeadline(t.Context(), end.Add(-min(time.Minute, time.Until(end)/10)))
+	}
+	return context.WithCancel(t.Context())
+}
+
+// idleEvent is idle without its fixed limit, for turns that run real git.
+func (r *rig) idleEvent() {
+	r.t.Helper()
+	ctx, cancel := eventContext(r.t)
+	defer cancel()
+	if err := r.drv.WaitIdle(ctx); err != nil {
+		r.t.Fatalf("wait idle: %v", err)
+	}
+}
+
+// waitFor waits for n signals of ch.
 func waitFor(t *testing.T, ch <-chan struct{}, n int) {
 	t.Helper()
-	timeout := time.After(30 * time.Second)
+	ctx, cancel := eventContext(t)
+	defer cancel()
 	for range n {
 		select {
 		case <-ch:
-		case <-timeout:
+		case <-ctx.Done():
 			t.Fatalf("fewer than %d workspace/changes events were committed", n)
 		}
 	}

@@ -3,7 +3,9 @@ package sdkserver_test
 import (
 	"context"
 	"encoding/json"
+	"iter"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
@@ -56,7 +58,9 @@ type rig struct {
 	svc session.Service
 	st  store.Store
 	tr  *fakemodel.Transport
-	o   sdkserver.Options
+	// sent is the messages of every model request, in the order they were made.
+	sent *requestLog
+	o    sdkserver.Options
 }
 
 func newRig(t *testing.T, turns ...fakemodel.Turn) *rig {
@@ -69,7 +73,11 @@ func newRig(t *testing.T, turns ...fakemodel.Turn) *rig {
 		must(0, must(root.Use(c, cordis.None{})).Wait())
 	}
 	var tsvc tools.Service
-	must(0, must(root.Inject([]string{tools.Key.Name()}, func(c *cordis.Context) (err error) {
+	var scopes scope.Table
+	must(0, must(root.Inject([]string{tools.Key.Name(), scope.TableKey.Name()}, func(c *cordis.Context) (err error) {
+		if scopes, err = scope.TableKey.Get(c); err != nil {
+			return err
+		}
 		tsvc, err = tools.Key.Get(c)
 		return err
 	})).Wait())
@@ -78,11 +86,17 @@ func newRig(t *testing.T, turns ...fakemodel.Turn) *rig {
 	reg := agent.NewRegistry(root)
 	rt := llm.New()
 	tr := fakemodel.NewTransport(t, turns...)
-	fakemodel.Register(t, rt, route, tr)
+	sent := &requestLog{}
+	modelReg := must(rt.Register("testkit", llm.Route{
+		ID: route, Models: []llm.Model{{Name: fakemodel.ModelName}}, Adapter: recordingAdapter{inner: fakemodel.NewAdapter(tr), log: sent},
+	}))
+	t.Cleanup(modelReg.Close)
 	var drvCtx *cordis.Context
 	must(0, must(root.Apply("driver", func(c *cordis.Context) error { drvCtx = c; return nil })).Wait())
 	f := must(driver.NewFactory(driver.FactoryOptions{
-		Context: drvCtx, Sessions: svc, Scopes: scope.NewTable(root), Models: rt, Tools: tsvc, Prompt: stubPrompt{},
+		// The tool service's own scope table, as in production (scope.TableKey),
+		// so a tool or policy filed in an agent's scope is the one its calls see.
+		Context: drvCtx, Sessions: svc, Scopes: scopes, Models: rt, Tools: tsvc, Prompt: stubPrompt{},
 		// The host default a session resumed with no selection (a schedule's
 		// activation) runs on.
 		Defaults: agent.DefaultModelsFunc(func(scope.Key) (agent.ModelSelection, bool, error) {
@@ -90,13 +104,60 @@ func newRig(t *testing.T, turns ...fakemodel.Turn) *rig {
 		}),
 	}))
 	must(reg.SetFactory(root, f))
-	return &rig{reg: reg, svc: svc, st: st, tr: tr, o: sdkserver.Options{
+	return &rig{reg: reg, svc: svc, st: st, tr: tr, sent: sent, o: sdkserver.Options{
 		Owner: root, Agents: reg, Sessions: svc, Routes: rt,
 		Info: protocol.Implementation{Name: "dsh", Version: "test"}, Limits: protocol.Limits{MaxFrameBytes: 1 << 20},
 	}}
 }
 
 func (r *rig) server() *sdkserver.Server { return must(sdkserver.New(r.o)) }
+
+// requestLog is the messages of every model request a rig's route was sent.
+type requestLog struct {
+	mu   sync.Mutex
+	msgs [][]vocab.Message
+}
+
+// at is the messages of the i-th request (from 0).
+func (l *requestLog) at(t *testing.T, i int) []vocab.Message {
+	t.Helper()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if i >= len(l.msgs) {
+		t.Fatalf("the model was sent %d request(s), want request %d", len(l.msgs), i+1)
+	}
+	return l.msgs[i]
+}
+
+// recordingAdapter is inner, recording each attempt's messages in log first.
+type recordingAdapter struct {
+	inner llm.Adapter
+	log   *requestLog
+}
+
+func (a recordingAdapter) Prepare(ctx context.Context, r vocab.RouteID, model string, cfg vocab.CallConfig) (llm.Call, error) {
+	c, err := a.inner.Prepare(ctx, r, model, cfg)
+	if err != nil {
+		return nil, err
+	}
+	return recordingCall{inner: c, log: a.log}, nil
+}
+
+type recordingCall struct {
+	inner llm.Call
+	log   *requestLog
+}
+
+func (c recordingCall) Attempt(ctx context.Context, req session.Request) iter.Seq2[vocab.Chunk, error] {
+	msgs, err := req.Messages()
+	if err != nil {
+		panic(err)
+	}
+	c.log.mu.Lock()
+	c.log.msgs = append(c.log.msgs, msgs)
+	c.log.mu.Unlock()
+	return c.inner.Attempt(ctx, req)
+}
 
 func newServer(t *testing.T, turns ...fakemodel.Turn) *sdkserver.Server {
 	return newRig(t, turns...).server()
