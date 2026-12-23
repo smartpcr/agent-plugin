@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -63,6 +64,8 @@ type routeRig struct {
 	who    access.Principal
 	// form, when set, is the live settings form speech.select stores through.
 	form *settings.Service
+	// logged is what the routes logged.
+	logged []string
 }
 
 // newRouteRig mounts the speech routes over a registry holding ps, with a
@@ -92,7 +95,8 @@ func newRouteRig(t *testing.T, ps ...speech.Provider) *routeRig {
 	r := &routeRig{reg: reg, who: access.OwnerPrincipal()}
 	r.routes = web.New(web.Config{}, web.Options{Access: acc, Resolver: anySession{},
 		Peer: func(*http.Request) (listen.Peer, bool) { return who{r.who}, true }})
-	if _, err := r.routes.Handle(root, core.Routes(core.RouteDeps{Registry: reg, Log: t.Logf,
+	if _, err := r.routes.Handle(root, core.Routes(core.RouteDeps{Registry: reg,
+		Log:      func(format string, args ...any) { r.logged = append(r.logged, fmt.Sprintf(format, args...)) },
 		Settings: func() (*settings.Service, bool) { return r.form, r.form != nil }})...); err != nil {
 		t.Fatal(err)
 	}
@@ -198,6 +202,25 @@ func TestTranscribeRoute(t *testing.T) {
 	l.err = context.DeadlineExceeded
 	if rec := r.dictate(t, "s1", "", clip); rec.Code != http.StatusServiceUnavailable || reasonOf(t, rec) != string(speech.ReasonTimeout) || rec.Header().Get("Retry-After") == "" {
 		t.Fatalf("timeout: %d %v %s", rec.Code, rec.Header(), rec.Body)
+	}
+}
+
+// A malformed upload is refused, and the log says so without the piece of the
+// recording that the multipart reader quotes (P-202 (10) (6)).
+func TestTranscribeLogsNothingOfAMalformedUpload(t *testing.T) {
+	l := local()
+	r := newRouteRig(t, l)
+	body := "--b\r\nContent-Disposition: form-data; name=\"" + web.TokenField + "\"\r\n\r\n" + who{r.who}.FormToken() +
+		"\r\n--b\r\nContent-Disposition: form-data; name=\"" + core.AudioPart + "\"\r\nRIFF-recorded-samples\r\n--b--\r\n"
+	req := httptest.NewRequest(http.MethodPost, "/sessions/s1/speech", strings.NewReader(body))
+	req.Header.Set("Content-Type", "multipart/form-data; boundary=b")
+	req.Header.Set("Accept", web.MediaProblem+", text/html")
+	rec := r.serve(req)
+	if rec.Code != http.StatusUnprocessableEntity || reasonOf(t, rec) != string(speech.ReasonInvalidAudio) || l.calls != 0 {
+		t.Fatalf("a malformed upload: %d %s after %d calls", rec.Code, rec.Body, l.calls)
+	}
+	if len(r.logged) != 1 || strings.Contains(r.logged[0]+rec.Body.String(), "RIFF") {
+		t.Fatalf("logged %q, answered %s", r.logged, rec.Body)
 	}
 }
 

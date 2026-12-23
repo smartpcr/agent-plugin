@@ -387,7 +387,8 @@ func (p *Provider) parse(out []byte) (string, error) {
 	}
 	var obj map[string]json.RawMessage
 	if err := json.NewDecoder(bytes.NewReader(out)).Decode(&obj); err != nil {
-		return "", herr.Wrap(speech.ReasonFailed, err, "the recognition program's output is not a JSON object")
+		// The decoder's error quotes the output, which is the transcript.
+		return "", herr.New(speech.ReasonFailed, "the recognition program's output is not a JSON object")
 	}
 	var text string
 	if raw, ok := obj[field]; !ok || json.Unmarshal(raw, &text) != nil {

@@ -34,20 +34,21 @@ type Recording struct {
 func (r Recording) Seconds() float64 { return r.Duration.Seconds() }
 
 // Parse checks that b is a canonical recording and returns its length. The
-// error says what is wrong; the caller attaches its own reason.
+// error says what is wrong and quotes none of b, for it reaches the log; the
+// caller attaches its own reason.
 func Parse(b []byte) (Recording, error) {
 	if len(b) < 12 || string(b[0:4]) != "RIFF" || string(b[8:12]) != "WAVE" {
 		return Recording{}, fmt.Errorf("not a RIFF WAVE file")
 	}
 	if riff := int(binary.LittleEndian.Uint32(b[4:8])); riff != len(b)-8 {
-		return Recording{}, fmt.Errorf("the RIFF size %d does not match the %d bytes received", riff, len(b)-8)
+		return Recording{}, fmt.Errorf("the RIFF size is not that of the %d bytes received", len(b))
 	}
 	var sawFormat bool
 	for off := 12; off+8 <= len(b); {
 		id, size := string(b[off:off+4]), int(binary.LittleEndian.Uint32(b[off+4:off+8]))
 		body := off + 8
 		if size < 0 || size > len(b)-body {
-			return Recording{}, fmt.Errorf("chunk %q runs past the end of the file", id)
+			return Recording{}, fmt.Errorf("the chunk at byte %d runs past the end of the file", off)
 		}
 		switch id {
 		case "fmt ":
@@ -85,15 +86,15 @@ func checkFormat(f []byte) error {
 	bits := binary.LittleEndian.Uint16(f[14:16])
 	switch {
 	case format != pcm:
-		return fmt.Errorf("format %d is not PCM", format)
+		return fmt.Errorf("the format is not PCM")
 	case channels != Channels:
-		return fmt.Errorf("%d channels, want one", channels)
+		return fmt.Errorf("the recording has not one channel")
 	case rate != SampleRate:
-		return fmt.Errorf("%d samples per second, want %d", rate, SampleRate)
+		return fmt.Errorf("the sample rate is not %d", SampleRate)
 	case bits != BitsPerSample:
-		return fmt.Errorf("%d-bit samples, want %d-bit", bits, BitsPerSample)
+		return fmt.Errorf("the samples are not %d-bit", BitsPerSample)
 	case align != Channels*BitsPerSample/8 || byteRate != BytesPerSecond:
-		return fmt.Errorf("the block align %d or byte rate %d disagree with the format", align, byteRate)
+		return fmt.Errorf("the block align or the byte rate disagrees with the format")
 	}
 	return nil
 }

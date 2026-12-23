@@ -1,10 +1,13 @@
 package main
 
 import (
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/egress"
 )
 
 // runMain runs main as `dsh <args...>` with os.Stdout redirected to a file and
@@ -39,6 +42,18 @@ func TestMainPrintsReleaseVersion(t *testing.T) {
 	got, status := runMain(t, "--version")
 	if status != 0 || !strings.HasPrefix(got, "dsh v1.2.3 (") {
 		t.Errorf("main printed %q with status %d, want \"dsh v1.2.3 (...)\" and 0", got, status)
+	}
+}
+
+// The process's standard logger writes through egress.StdLog, so a line of
+// net/http's own quotes nothing an endpoint sent.
+func TestMainFiltersTheStandardLogger(t *testing.T) {
+	was := log.Writer()
+	t.Cleanup(func() { log.SetOutput(was) })
+	log.SetOutput(os.Stderr)
+	runMain(t, "--version")
+	if log.Writer() != egress.StdLog(os.Stderr) {
+		t.Errorf("the standard logger writes to %T", log.Writer())
 	}
 }
 

@@ -1,8 +1,12 @@
 package remote_test
 
 import (
+	"bufio"
 	"context"
 	"errors"
+	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -296,6 +300,81 @@ func TestRemoteErrorsRepeatNothingConfigured(t *testing.T) {
 				if strings.Contains(err.Error(), private) {
 					t.Errorf("the error repeats %q: %v", private, err)
 				}
+			}
+			if n := gate.Live(); n != 0 {
+				t.Errorf("the permit was kept: %d live", n)
+			}
+		})
+	}
+}
+
+// broken is an endpoint that answers each request with the bytes answer gives for
+// it, then ends the connection.
+func broken(t *testing.T, answer func(*http.Request) string) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	t.Cleanup(func() { ln.Close(); <-done })
+	go func() {
+		defer close(done)
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			if r, err := http.ReadRequest(bufio.NewReader(c)); err == nil {
+				io.Copy(io.Discard, r.Body)
+				io.WriteString(c, answer(r))
+			}
+			c.Close()
+		}
+	}()
+	return "http://" + ln.Addr().String()
+}
+
+// An answer net/http cannot parse is quoted in net/http's error. The provider's
+// error, which reaches the log, repeats neither the transcript nor the token such
+// an answer holds (P-202 (10) (3), (6)), and no connection is kept on which
+// net/http would log what the endpoint sends later.
+func TestRemoteErrorsRepeatNothingAnswered(t *testing.T) {
+	const token, text = "token-7f3a", "meet me at noon"
+	for name, answer := range map[string]string{
+		"no blank line":     "HTTP/1.1 200 OK\r\n{\"text\": \"%[1]s\"}\r\n\r\n",
+		"token echoed":      "HTTP/1.1 200 OK\r\n%[2]s\r\n\r\n",
+		"status line":       "%[1]s %[2]s\r\n\r\n",
+		"status code":       "HTTP/1.1 %[1]s\r\n\r\n",
+		"content length":    "HTTP/1.1 200 OK\r\nContent-Length: %[1]s\r\n\r\n",
+		"transfer encoding": "HTTP/1.1 200 OK\r\nTransfer-Encoding: %[2]s\r\n\r\n",
+		"chunk size":        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n%[1]s\r\n",
+		"cut off":           "HTTP/1.1 200 OK\r\nContent-Length: 99\r\n\r\n{\"text\": \"%[1]s\"}",
+		"not JSON":          "HTTP/1.1 200 OK\r\n\r\n%[1]s %[2]s",
+	} {
+		t.Run(name, func(t *testing.T) {
+			kept := make(chan bool, 1)
+			endpoint := broken(t, func(r *http.Request) string {
+				kept <- !r.Close
+				return fmt.Sprintf(answer+"%[3]s", text, r.Header.Get("Authorization"), "")
+			})
+			gate := sharing.New(shared(endpoint, true), nil)
+			p, err := remote.New(remote.Options{Config: remote.Config{URL: endpoint, Credential: "secret://speech/key"}, Gate: gate, Egress: egress.New(egress.Config{}),
+				Credential: func(context.Context, string) (string, error) { return token, nil }})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = p.Transcribe(t.Context(), wave.Silence(time.Second), speech.AutoLanguage)
+			if outer(err) != speech.ReasonFailed {
+				t.Fatalf("Transcribe: %v, want speech/failed", err)
+			}
+			for _, private := range []string{token, "meet", "noon"} {
+				if strings.Contains(err.Error(), private) {
+					t.Errorf("the error repeats %q: %v", private, err)
+				}
+			}
+			if <-kept {
+				t.Error("the request asks to keep its connection")
 			}
 			if n := gate.Live(); n != 0 {
 				t.Errorf("the permit was kept: %d live", n)

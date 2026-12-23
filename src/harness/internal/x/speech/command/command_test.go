@@ -137,6 +137,15 @@ func TestCommandJSONOutputAndLanguage(t *testing.T) {
 	}
 }
 
+// Output that is not the configured JSON is the transcript all the same, so the
+// failure, which reaches the log, quotes none of it.
+func TestCommandErrorQuotesNoOutput(t *testing.T) {
+	p := newProvider(t, t.TempDir(), command.Config{Output: "json:text"}, speechstub.Options{Text: "\u00e9t\u00e9"})
+	if _, err := p.Transcribe(context.Background(), wave.Silence(time.Second/4), "auto"); outer(err) != speech.ReasonFailed || strings.Contains(err.Error(), "\u00e9") {
+		t.Fatalf("plain text for json:text: %v", err)
+	}
+}
+
 func TestCommandFailures(t *testing.T) {
 	ctx, wav, bin := context.Background(), wave.Silence(time.Second/4), stub(t)
 

@@ -2,6 +2,7 @@ package wave_test
 
 import (
 	"encoding/binary"
+	"strings"
 	"testing"
 	"time"
 
@@ -62,5 +63,19 @@ func TestParseRefusesBadRecordings(t *testing.T) {
 		if r, err := wave.Parse(b); err == nil {
 			t.Errorf("%s: accepted as %+v", name, r)
 		}
+	}
+	// In a malformed file a chunk's name may be samples: the error has none.
+	b := set32(40, 1<<20)
+	copy(b[36:], "talk")
+	if _, err := wave.Parse(b); err == nil || strings.Contains(err.Error(), "talk") {
+		t.Errorf("an overrun of an unknown chunk: %v", err)
+	}
+	b = set32(4, 0x6b6c6174)
+	if _, err := wave.Parse(b); err == nil || strings.Contains(err.Error(), "1802264948") {
+		t.Errorf("a RIFF size of other bytes: %v", err)
+	}
+	b = set32(24, 0x6b6c6174)
+	if _, err := wave.Parse(b); err == nil || strings.Contains(err.Error(), "1802264948") {
+		t.Errorf("a sample rate of other bytes: %v", err)
 	}
 }

@@ -91,6 +91,8 @@ func (d RouteDeps) transcribe(rq *web.Request) web.Response {
 
 // audioOf reads the AudioPart part, at most limit bytes; any other part is
 // skipped. A missing part is speech/invalid-audio, a longer one speech/too-large.
+// A body that cannot be read is reported without the reader's own text, which
+// quotes the body, so a piece of the recording never reaches the log.
 func audioOf(mr *multipart.Reader, limit int64) ([]byte, error) {
 	if mr == nil {
 		return nil, herr.New(speech.ReasonInvalidAudio, "the request carries no recording")
@@ -101,7 +103,7 @@ func audioOf(mr *multipart.Reader, limit int64) ([]byte, error) {
 			return nil, herr.New(speech.ReasonInvalidAudio, "the request carries no recording")
 		}
 		if err != nil {
-			return nil, herr.Wrap(speech.ReasonInvalidAudio, err, "the recording could not be read")
+			return nil, unreadable(err)
 		}
 		if part.FormName() != AudioPart {
 			part.Close()
@@ -111,12 +113,21 @@ func audioOf(mr *multipart.Reader, limit int64) ([]byte, error) {
 		part.Close()
 		switch {
 		case err != nil:
-			return nil, herr.Wrap(speech.ReasonInvalidAudio, err, "the recording could not be read")
+			return nil, unreadable(err)
 		case int64(len(b)) > limit:
 			return nil, herr.Newf(speech.ReasonTooLarge, "the recording is over the limit of %d bytes", limit)
 		}
 		return b, nil
 	}
+}
+
+func unreadable(err error) error {
+	for _, end := range []error{context.Canceled, context.DeadlineExceeded, io.ErrUnexpectedEOF} {
+		if errors.Is(err, end) {
+			return herr.Wrap(speech.ReasonInvalidAudio, end, "the recording could not be read")
+		}
+	}
+	return herr.New(speech.ReasonInvalidAudio, "the recording could not be read: the upload is not well-formed multipart")
 }
 
 func (d RouteDeps) view(*web.Request) web.Response {

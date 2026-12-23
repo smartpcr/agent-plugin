@@ -11,16 +11,19 @@ package remote
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"mime/multipart"
+	"net"
 	"net/http"
 	"net/netip"
 	"net/textproto"
 	"net/url"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/sharing"
@@ -102,14 +105,32 @@ func clearText(endpoint string) egress.Guard {
 	}
 }
 
-// withoutURL is err without the request URL net/http quotes in it: its query
-// may hold what the operator keeps private, and the error reaches the log.
-func withoutURL(err error) error {
-	var ue *url.Error
-	if errors.As(err, &ue) {
-		return ue.Err
+// unquoted is what kind of failure ended the exchange, never err's own text, for
+// the error reaches the log. net/http quotes the URL and the bytes it could not
+// parse, which a broken endpoint may fill with the transcript or with the token
+// it was sent, and egress prints that text in a refusal of its own.
+func unquoted(err error) error {
+	for _, end := range []error{context.Canceled, context.DeadlineExceeded, io.ErrUnexpectedEOF, io.EOF} {
+		if errors.Is(err, end) {
+			return end
+		}
 	}
-	return err
+	var (
+		dns  *net.DNSError
+		cert *tls.CertificateVerificationError
+		sys  syscall.Errno
+	)
+	switch {
+	case egress.IsNotPermitted(err):
+		return herr.New(egress.ReasonNotPermitted, "egress refused the request or its permit was withdrawn")
+	case errors.As(err, &dns):
+		return errors.New("its name was not resolved")
+	case errors.As(err, &cert):
+		return errors.New("its certificate was not accepted")
+	case errors.As(err, &sys):
+		return sys
+	}
+	return errors.New("the connection failed or its answer is not HTTP")
 }
 
 // unread is the failure of the credential's lookup. It keeps the store's reason
@@ -219,32 +240,34 @@ func (p *Provider) Transcribe(ctx context.Context, wav []byte, language string) 
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.URL, bytes.NewReader(body))
 	if err != nil {
-		return speech.Transcript{}, herr.Wrap(speech.ReasonFailed, withoutURL(err), "the speech request cannot be built")
+		return speech.Transcript{}, herr.New(speech.ReasonFailed, "the speech request cannot be built")
 	}
 	req.Header.Set("Content-Type", contentType)
 	req.Header.Set("Accept", "application/json")
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
+	// One request per connection, so that what an endpoint sends after its answer
+	// is not read, and logged, as an answer nobody asked for (egress.StdLog).
+	req.Close = true
 	start := time.Now()
 	resp, err := client.Do(req)
-	err = withoutURL(err)
 	switch {
 	case err != nil && egress.IsNotPermitted(err):
-		return speech.Transcript{}, herr.Wrap(speech.ReasonSharingOff, err, "speech audio may not be sent to this endpoint")
+		return speech.Transcript{}, herr.Wrap(speech.ReasonSharingOff, unquoted(err), "speech audio may not be sent to this endpoint")
 	case err != nil && deadline(ctx, err):
-		return speech.Transcript{}, herr.Wrap(speech.ReasonTimeout, err, fmt.Sprintf("the speech endpoint did not answer within %s", c.Timeout))
+		return speech.Transcript{}, herr.Wrap(speech.ReasonTimeout, unquoted(err), fmt.Sprintf("the speech endpoint did not answer within %s", c.Timeout))
 	case err != nil:
-		return speech.Transcript{}, herr.Wrap(speech.ReasonFailed, err, "the speech endpoint could not be reached")
+		return speech.Transcript{}, herr.Wrap(speech.ReasonFailed, unquoted(err), "the speech endpoint gave no answer")
 	}
 	defer resp.Body.Close()
 	answer, err := io.ReadAll(io.LimitReader(resp.Body, maxAnswer+1))
 	took := time.Since(start).Seconds()
 	switch {
 	case err != nil && deadline(ctx, err):
-		return speech.Transcript{}, herr.Wrap(speech.ReasonTimeout, err, fmt.Sprintf("the speech endpoint did not finish its answer within %s", c.Timeout))
+		return speech.Transcript{}, herr.Wrap(speech.ReasonTimeout, unquoted(err), fmt.Sprintf("the speech endpoint did not finish its answer within %s", c.Timeout))
 	case err != nil:
-		return speech.Transcript{}, herr.Wrap(speech.ReasonFailed, err, "the speech endpoint's answer was cut off")
+		return speech.Transcript{}, herr.Wrap(speech.ReasonFailed, unquoted(err), "the speech endpoint's answer was cut off")
 	case resp.StatusCode != http.StatusOK:
 		return speech.Transcript{}, herr.Newf(speech.ReasonFailed, "the speech endpoint answered %d", resp.StatusCode)
 	case len(answer) > maxAnswer:
