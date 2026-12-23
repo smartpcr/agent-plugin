@@ -15,6 +15,7 @@ import (
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/dshbin"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess"
 )
 
 func TestMain(m *testing.M) { dshbin.Main(m) }
@@ -135,15 +136,40 @@ func TestPreflightVersionFloorAndStartTimeout(t *testing.T) {
 // TestReadVersionSharesThePreflightDeadline pins the one deadline of the
 // preflight: with time left the version is read, and with none left no
 // `--version` child runs, so the version read cannot stretch the start timeout.
+// The real child runs without its bound, which the test checks instead: on a
+// loaded host the child can start slower than versionTimeout.
 func TestReadVersionSharesThePreflightDeadline(t *testing.T) {
 	bin := stub(t)
 	want := strconv.Itoa(MinMajor) + ".0.7000.1"
 	t.Setenv("DSH_STUBBROWSER_VERSION", want)
-	if got := readVersion(t.Context(), bin, time.Now().Add(StartTimeout)); got != want {
+	var bounds []time.Duration
+	run := func(ctx context.Context, spec subprocess.Spec, opts subprocess.RunOptions) (subprocess.Result, error) {
+		bounds = append(bounds, opts.Timeout)
+		opts.Timeout = 0
+		return subprocess.Run(ctx, spec, opts)
+	}
+	if got := readVersion(t.Context(), bin, time.Now().Add(StartTimeout), run); got != want {
 		t.Fatalf("readVersion with time left = %q, want %q", got, want)
 	}
-	if got := readVersion(t.Context(), bin, time.Now().Add(-time.Second)); got != "" {
+	if len(bounds) != 1 || bounds[0] <= 0 || bounds[0] > versionTimeout {
+		t.Fatalf("--version bounds with time left = %v, want one within %s", bounds, versionTimeout)
+	}
+
+	bounds = nil
+	left := versionTimeout / 2
+	readVersion(t.Context(), bin, time.Now().Add(left), run)
+	for _, b := range bounds {
+		if b <= 0 || b > left {
+			t.Fatalf("--version bound with %s left = %s, want no more than the time left", left, b)
+		}
+	}
+
+	bounds = nil
+	if got := readVersion(t.Context(), bin, time.Now().Add(-time.Second), run); got != "" {
 		t.Fatalf("readVersion past the deadline = %q, want none", got)
+	}
+	if len(bounds) != 0 {
+		t.Fatalf("readVersion past the deadline ran --version with bounds %v, want no run", bounds)
 	}
 }
 

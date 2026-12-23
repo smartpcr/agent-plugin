@@ -113,7 +113,7 @@ func (p Probe) Preflight(ctx context.Context) (Info, error) {
 		return Info{}, err
 	}
 	floor := cmp.Or(p.MinMajor, MinMajor)
-	info.Version = readVersion(ctx, info.Path, deadline)
+	info.Version = readVersion(ctx, info.Path, deadline, subprocess.Run)
 	if info.Version != "" {
 		if info.Major, err = majorOf(info.Version); err != nil {
 			return info, herr.Newf(ReasonUnavailable, "%s: %v", info.Path, err)
@@ -232,11 +232,15 @@ var versionPattern = regexp.MustCompile(`\b(\d+)(?:\.\d+){1,3}\b`)
 // version manifest (Chrome for Testing) beside chrome.exe.
 var siblingVersion = regexp.MustCompile(`^(\d+\.\d+\.\d+\.\d+)(?:\.manifest)?$`)
 
+// runFunc is the signature of subprocess.Run.
+type runFunc func(context.Context, subprocess.Spec, subprocess.RunOptions) (subprocess.Result, error)
+
 // readVersion reads the browser's version without starting it, or "" when it
 // cannot: on Windows from the version beside the binary (chrome.exe prints no
 // `--version`), else from `<path> --version`, bounded by the lesser of
-// versionTimeout and the time left before deadline.
-func readVersion(ctx context.Context, path string, deadline time.Time) string {
+// versionTimeout and the time left before deadline. run is subprocess.Run; a test
+// wraps it to see the bound the child gets without racing it.
+func readVersion(ctx context.Context, path string, deadline time.Time, run runFunc) string {
 	if runtime.GOOS == "windows" {
 		if v := besideVersion(filepath.Dir(path)); v != "" {
 			return v
@@ -247,7 +251,7 @@ func readVersion(ctx context.Context, path string, deadline time.Time) string {
 	if timeout <= 0 {
 		return ""
 	}
-	res, err := subprocess.Run(ctx, subprocess.Spec{
+	res, err := run(ctx, subprocess.Spec{
 		Argv:   []string{path, "--version"},
 		Env:    subprocess.Env(os.Environ()),
 		Launch: sandbox.Trusted("testkit/browser: the version of the test browser, a provided service"),
