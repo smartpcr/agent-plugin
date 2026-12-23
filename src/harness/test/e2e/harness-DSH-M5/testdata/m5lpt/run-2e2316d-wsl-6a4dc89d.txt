@@ -1,0 +1,55 @@
+m5ld run record
+commit: 2e2316daf0a56ac913424166823c40ee0e135f1f
+command: GOWORK=off go -C src/harness test -tags= -race -v -count=20 -timeout 120m -run '^TestHostUnloadDuringAStartEndsTheAttachment$' ./internal/wire/plugin/host
+resolved: GOWORK=off GOFLAGS=-p=16 GOMAXPROCS=16 DSH_GATE_SELF= CGO_ENABLED=1 go -C src/harness test -tags= -race -v -count=20 -timeout 120m -run ^TestHostUnloadDuringAStartEndsTheAttachment$ ./internal/wire/plugin/host
+host: linux/amd64
+go: go version go1.27.5 linux/amd64
+worktree: clean before the run
+started: 2026-12-23T06:29:37Z
+elapsed: 15.9
+exit: 0
+--- output ---
+=== RUN   TestHostUnloadDuringAStartEndsTheAttachment
+--- PASS: TestHostUnloadDuringAStartEndsTheAttachment (2.60s)
+=== RUN   TestHostUnloadDuringAStartEndsTheAttachment
+--- PASS: TestHostUnloadDuringAStartEndsTheAttachment (0.12s)
+=== RUN   TestHostUnloadDuringAStartEndsTheAttachment
+--- PASS: TestHostUnloadDuringAStartEndsTheAttachment (0.10s)
+=== RUN   TestHostUnloadDuringAStartEndsTheAttachment
+--- PASS: TestHostUnloadDuringAStartEndsTheAttachment (0.10s)
+=== RUN   TestHostUnloadDuringAStartEndsTheAttachment
+--- PASS: TestHostUnloadDuringAStartEndsTheAttachment (0.11s)
+=== RUN   TestHostUnloadDuringAStartEndsTheAttachment
+--- PASS: TestHostUnloadDuringAStartEndsTheAttachment (0.10s)
+=== RUN   TestHostUnloadDuringAStartEndsTheAttachment
+--- PASS: TestHostUnloadDuringAStartEndsTheAttachment (0.10s)
+=== RUN   TestHostUnloadDuringAStartEndsTheAttachment
+--- PASS: TestHostUnloadDuringAStartEndsTheAttachment (0.10s)
+=== RUN   TestHostUnloadDuringAStartEndsTheAttachment
+--- PASS: TestHostUnloadDuringAStartEndsTheAttachment (0.10s)
+=== RUN   TestHostUnloadDuringAStartEndsTheAttachment
+--- PASS: TestHostUnloadDuringAStartEndsTheAttachment (0.10s)
+=== RUN   TestHostUnloadDuringAStartEndsTheAttachment
+--- PASS: TestHostUnloadDuringAStartEndsTheAttachment (0.10s)
+=== RUN   TestHostUnloadDuringAStartEndsTheAttachment
+--- PASS: TestHostUnloadDuringAStartEndsTheAttachment (0.10s)
+=== RUN   TestHostUnloadDuringAStartEndsTheAttachment
+--- PASS: TestHostUnloadDuringAStartEndsTheAttachment (0.10s)
+=== RUN   TestHostUnloadDuringAStartEndsTheAttachment
+--- PASS: TestHostUnloadDuringAStartEndsTheAttachment (0.10s)
+=== RUN   TestHostUnloadDuringAStartEndsTheAttachment
+--- PASS: TestHostUnloadDuringAStartEndsTheAttachment (0.10s)
+=== RUN   TestHostUnloadDuringAStartEndsTheAttachment
+--- PASS: TestHostUnloadDuringAStartEndsTheAttachment (0.11s)
+=== RUN   TestHostUnloadDuringAStartEndsTheAttachment
+--- PASS: TestHostUnloadDuringAStartEndsTheAttachment (0.10s)
+=== RUN   TestHostUnloadDuringAStartEndsTheAttachment
+--- PASS: TestHostUnloadDuringAStartEndsTheAttachment (0.10s)
+=== RUN   TestHostUnloadDuringAStartEndsTheAttachment
+--- PASS: TestHostUnloadDuringAStartEndsTheAttachment (0.10s)
+=== RUN   TestHostUnloadDuringAStartEndsTheAttachment
+--- PASS: TestHostUnloadDuringAStartEndsTheAttachment (0.11s)
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin/host	5.740s
+--- end of output ---
+sha256: e90d9bbc22bfb0f4e9fb9ec316a8c3cc11bdcc79da892329245a6c9c5ae66b1c
