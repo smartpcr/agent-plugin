@@ -284,7 +284,8 @@ func (r *rig) caretAt(n int) {
 	r.wait(fmt.Sprintf("the caret at %d", n), fmt.Sprintf(`document.querySelector('#composer-text').selectionStart === %d`, n))
 }
 
-// settled waits until the store holds text and the page carries its revision.
+// settled waits until the store holds text, the page carries its revision and
+// the composer island has no edit unsaved and no save or read in flight.
 func (r *rig) settled(store *composer.Store, text string) {
 	r.t.Helper()
 	ctx, cancel := context.WithTimeout(r.t.Context(), 30*time.Second)
@@ -295,11 +296,35 @@ func (r *rig) settled(store *composer.Store, text string) {
 		if d, err = store.Get(ctx, access.OwnerPrincipal(), "s1"); err != nil || d.Text != text {
 			return false
 		}
-		rev, err := scenario.Eval[string](r.b, revText)
-		return err == nil && rev == fmt.Sprint(d.Rev)
+		ok, err := scenario.Eval[bool](r.b, fmt.Sprintf(`(() => {
+			const c = document.querySelector('dsh-composer');
+			return c.text.value === %[1]q && c.stored === %[1]q && !c.dirty && !c.saving && !c.syncing && c.form.dataset.rev === '%[2]d';
+		})()`, text, d.Rev))
+		return err == nil && ok
 	}); err != nil {
 		r.t.Fatalf("the draft %q never settled: stored %+v, page revision %s", text, d, r.eval(revText))
 	}
+}
+
+// watchVoice counts, in window.voiceDone, each of the dictation island's
+// asynchronous operations (start, post, place) as its promise settles, and in
+// window.voicePending those still running: a completion signal for a test of
+// an operation whose outcome must be that nothing happens.
+func (r *rig) watchVoice() {
+	r.t.Helper()
+	r.eval(`(() => {
+		const v = document.querySelector('dsh-voice');
+		window.voiceDone = { start: 0, post: 0, place: 0 };
+		window.voicePending = 0;
+		for (const op of Object.keys(window.voiceDone)) {
+			const run = v[op];
+			v[op] = async function (...a) {
+				window.voicePending++;
+				try { return await run.apply(this, a); } finally { window.voicePending--; window.voiceDone[op]++; }
+			};
+		}
+		return '';
+	})()`)
 }
 
 // editor waits for the composer island's production editor (Lexical).
@@ -412,6 +437,7 @@ func TestDictationDiscardedWhilePending(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.settled(store, "kept")
+	r.watchVoice()
 
 	// The microphone is granted only once the test lets it.
 	r.eval(`(() => {
@@ -427,24 +453,18 @@ func TestDictationDiscardedWhilePending(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.eval(`(() => { window.releaseMic(); delete navigator.mediaDevices.getUserMedia; return ''; })()`)
-	r.wait("the late microphone released unused", `(() => {
+	r.wait("the discarded start to finish", `window.voiceDone.start === 1 && window.voicePending === 0`)
+	if got := r.eval(`(() => {
 		const v = document.querySelector('dsh-voice');
-		return window.heldMic.getTracks().every((t) => t.readyState === 'ended') && !v.opening && !v.stream && !v.dataset.state && v.bar.hidden && !v.record.hidden;
-	})()`)
-	time.Sleep(300 * time.Millisecond)
-	if got := r.eval(`String(document.querySelector('dsh-voice').dataset.state || '') + String(!!document.querySelector('dsh-voice').stream)`); got != "false" {
-		t.Fatalf("after Escape the control is %q, want idle with no microphone", got)
+		return JSON.stringify({ live: window.heldMic.getTracks().filter((t) => t.readyState !== 'ended').length,
+			opening: v.opening, stream: !!v.stream, state: v.dataset.state || '', bar: !v.bar.hidden, record: !v.record.hidden });
+	})()`); got != `{"live":0,"opening":false,"stream":false,"state":"","bar":false,"record":true}` {
+		t.Fatalf("after Escape the control is %s, want idle and the late microphone released unused", got)
 	}
 
 	// The recogniser answers only after the page was hidden.
 	hold := make(chan struct{})
 	r.heard.hold.Store(&hold)
-	r.eval(`(() => {
-		const f = window.fetch;
-		window.answers = 0;
-		window.fetch = async (...a) => { const res = await f(...a); res.clone().text().finally(() => { window.answers++; }); return res; };
-		return '';
-	})()`)
 	r.record(func() {})
 	r.wait("transcribing", `document.querySelector('dsh-voice').dataset.state === 'transcribing'`)
 	r.eval(`(() => {
@@ -455,8 +475,7 @@ func TestDictationDiscardedWhilePending(t *testing.T) {
 	})()`)
 	r.wait("the transcription discarded", `!document.querySelector('dsh-voice').dataset.state`)
 	release(&r.heard.hold)
-	r.wait("the late answer", `window.answers === 1`)
-	time.Sleep(500 * time.Millisecond)
+	r.wait("the discarded transcription to finish", `window.voiceDone.post === 1 && window.voicePending === 0`)
 	if got := r.eval(draftText); got != "kept" {
 		t.Fatalf("a transcript answered after the page was hidden changed the draft to %q", got)
 	}

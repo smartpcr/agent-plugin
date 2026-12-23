@@ -5,12 +5,22 @@ package web
 import (
 	"encoding/json"
 	"fmt"
+	"io/fs"
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
-	"time"
 
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/launcher"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/speechstub"
+)
+
+// speechStubPackage is the test kit's recogniser (C241), a program this
+// scenario builds and runs but does not import (DH-D-UTIL-8); speechStubText is
+// what it answers to any recording.
+const (
+	speechStubPackage = "github.com/smartpcr/agent-plugin/src/harness/internal/testkit/speechstub/cmd/recogniser"
+	speechStubText    = "hello from the speech stub"
 )
 
 // laneProbeClip is DH-E-XCUA-4's committed one-second probe clip (P-34), what
@@ -33,7 +43,7 @@ func TestLaneDictationIntoTheComposer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg, err := json.Marshal(map[string]any{"command": speechstub.Build(t), "args": []string{"{wav}"}})
+	cfg, err := json.Marshal(map[string]any{"command": launcher.Build(t, ".", speechStubPackage), "args": []string{"{wav}"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -41,6 +51,11 @@ func TestLaneDictationIntoTheComposer(t *testing.T) {
 		"    - id: x.speech.command\n      name: x.speech.command\n      config: " + string(cfg) + "\n" +
 		"    - id: x.voice-input\n      name: x.voice-input\n"
 	r := startLaneFlags(t, insert, "", nil, nil, scenario.FakeMicrophone(clip))
+	t.Cleanup(func() {
+		if t.Failed() {
+			logSpeechErrors(t, r.home)
+		}
+	})
 	r.open(t)
 	before := r.transcript(t)
 
@@ -71,20 +86,14 @@ func TestLaneDictationIntoTheComposer(t *testing.T) {
 		})()`, n))
 		r.waitFor(t, fmt.Sprintf("the caret at %d", n), fmt.Sprintf(`document.querySelector('#composer-text').selectionStart === %d`, n))
 	}
-	// settled waits for text in the draft and its revision to hold for longer
-	// than the composer's save delay, so no save is still to come.
+	// settled waits until the host acknowledged saving text (the composer
+	// island's stored) with no edit unsaved and no save or read in flight.
 	settled := func(text string) {
 		t.Helper()
-		q, _ := json.Marshal(text)
-		r.waitFor(t, "the draft "+string(q), draft+` === `+string(q))
-		for last, deadline := eval(rev), time.Now().Add(laneWait); ; {
-			time.Sleep(1500 * time.Millisecond)
-			if now := eval(rev); now == last {
-				return
-			} else if last = now; time.Now().After(deadline) {
-				t.Fatalf("the draft %q never settled", text)
-			}
-		}
+		r.waitFor(t, fmt.Sprintf("the draft %q saved", text), fmt.Sprintf(`(() => {
+			const c = document.querySelector('dsh-composer');
+			return c.text.value === %[1]q && c.stored === %[1]q && !c.dirty && !c.saving && !c.syncing;
+		})()`, text))
 	}
 	record := func(during func()) {
 		t.Helper()
@@ -109,7 +118,7 @@ func TestLaneDictationIntoTheComposer(t *testing.T) {
 	settled("before after")
 	caretAt(len("before "))
 	record(func() {})
-	want := "before " + speechstub.Text + "after"
+	want := "before " + speechStubText + "after"
 	r.waitFor(t, "the transcript at the caret", fmt.Sprintf(`%s === %q && document.querySelector('#composer-editor').textContent === %q`, draft, want, want))
 	eval(`(() => { document.querySelector('#composer-editor').focus(); return ''; })()`)
 	if err := r.b.PressChord("Ctrl+z"); err != nil {
@@ -132,8 +141,8 @@ func TestLaneDictationIntoTheComposer(t *testing.T) {
 	if got := eval(draft); got != typed {
 		t.Fatalf("a stale transcript changed the draft to %q, want %q", got, typed)
 	}
-	if got := eval(`document.querySelector('dsh-voice .voice-offer q').textContent`); got != speechstub.Text {
-		t.Fatalf("offered %q, want %q", got, speechstub.Text)
+	if got := eval(`document.querySelector('dsh-voice .voice-offer q').textContent`); got != speechStubText {
+		t.Fatalf("offered %q, want %q", got, speechStubText)
 	}
 	if err := r.b.Click("dsh-voice .voice-offer .voice-discard"); err != nil {
 		t.Fatal(err)
@@ -144,5 +153,29 @@ func TestLaneDictationIntoTheComposer(t *testing.T) {
 	}
 	if after := r.transcript(t); len(after) != len(before) {
 		t.Fatalf("dictation sent: the transcript went from %q to %q", before, after)
+	}
+}
+
+// logSpeechErrors logs the host's own x.speech lines under home: the page
+// shows a failed transcription's reason, only the host's log its cause.
+func logSpeechErrors(t *testing.T, home string) {
+	t.Helper()
+	err := filepath.WalkDir(home, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || !strings.Contains(filepath.Base(path), "log") {
+			return err
+		}
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		for line := range strings.Lines(string(b)) {
+			if strings.Contains(line, "x.speech:") {
+				t.Logf("%s: %s", filepath.Base(path), strings.TrimSpace(line))
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Logf("reading the host's logs: %v", err)
 	}
 }

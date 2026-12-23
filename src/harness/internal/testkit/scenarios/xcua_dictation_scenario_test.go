@@ -265,19 +265,14 @@ func dictationCases(t *testing.T, s *scenario.S, rec speechRecogniser, drive *ch
 		})()`, n), &value)
 		drive.awaitTrue(t, time.Minute, fmt.Sprintf("the caret at %d", n), fmt.Sprintf(`document.querySelector('#composer-text').selectionStart === %d`, n))
 	}
-	// settled waits until the draft reads text and its revision has held for
-	// longer than the composer's save delay, so no save is still to come.
+	// settled waits until the host acknowledged saving text (the composer
+	// island's stored) with no edit unsaved and no save or read in flight.
 	settled := func(what, text string) {
 		t.Helper()
-		drive.awaitTrue(t, time.Minute, what, fmt.Sprintf(`document.querySelector('#composer-text').value === %q`, text))
-		for last, deadline := revision(), time.Now().Add(time.Minute); ; {
-			time.Sleep(1500 * time.Millisecond)
-			if now := revision(); now == last {
-				return
-			} else if last = now; time.Now().After(deadline) {
-				t.Fatalf("%s: the draft revision never settled", what)
-			}
-		}
+		drive.awaitTrue(t, time.Minute, what, fmt.Sprintf(`(() => {
+			const c = document.querySelector('dsh-composer');
+			return c.text.value === %[1]q && c.stored === %[1]q && !c.dirty && !c.saving && !c.syncing;
+		})()`, text))
 	}
 	// record clicks the microphone, lets it hear more than the clip's
 	// second, runs during and stops. The shell loads an island's module when
