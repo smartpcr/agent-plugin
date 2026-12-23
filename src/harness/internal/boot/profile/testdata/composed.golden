@@ -504,6 +504,22 @@
     "name": "ui.sessionpanel"
   },
   {
+    "id": "host.openpath",
+    "name": "host.openpath"
+  },
+  {
+    "id": "host.routes.openin",
+    "name": "host.routes.openin"
+  },
+  {
+    "id": "host.routes.creator",
+    "name": "host.routes.creator"
+  },
+  {
+    "id": "ui.openin",
+    "name": "ui.openin"
+  },
+  {
     "id": "ui.jobs",
     "name": "ui.jobs"
   },

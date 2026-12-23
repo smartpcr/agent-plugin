@@ -132,7 +132,14 @@ func (s *S) Cleanup(f func()) {
 // TempDir is a fresh directory removed by the scenario's cleanup (Cleanup).
 func (s *S) TempDir() string {
 	s.Helper()
-	d, err := os.MkdirTemp("", "dsh-scenario-")
+	return s.TempDirIn("")
+}
+
+// TempDirIn is TempDir in the existing directory parent, which it leaves as it
+// was: for a directory an operator lends the run, on another drive say.
+func (s *S) TempDirIn(parent string) string {
+	s.Helper()
+	d, err := os.MkdirTemp(parent, "dsh-scenario-")
 	if err != nil {
 		s.Fatalf("scenario: %v", err)
 	}

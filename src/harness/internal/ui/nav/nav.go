@@ -23,6 +23,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/query"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/entries"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/kit"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/menu"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/msg"
@@ -67,6 +68,9 @@ type Deps struct {
 	// names its session menu (data-menu, DH-D-UIKIT-7) only when "session" has
 	// one, so a right-click elsewhere keeps the browser's menu.
 	Menus func(kind string) bool
+	// OpenIn, optional, reports whether who's rows offer "Open in"
+	// (entries.OpensIn); it is asked once per draw of the list, not per row.
+	OpenIn func(who ui.Principal) bool
 	// RequestID is the requestId a new-session form carries; random by default.
 	RequestID func() string
 	// Interval is how often the facts are read for a change; DefaultInterval
@@ -237,6 +241,8 @@ type (
 		Token  string
 		// Menu is the row's context-menu address, "" when it has none.
 		Menu string
+		// OpenIn is where the row's "Open in" items load from, "" for none.
+		OpenIn string
 	}
 	// sideView is the column: the find field and its results, the list, then
 	// the context-menu host when rows name a menu.
@@ -303,7 +309,7 @@ const templates = `{{define "nav.side"}}
 <form class="nav-fork" id="{{.ID}}-fork" method="post" action="{{.Href}}/fork" hx-post="{{.Href}}/fork" hx-swap="none">{{template "nav.token" .}}<button type="submit" class="k-button" data-size="small">{{t "nav.fork"}}</button></form>
 {{- if .Pinned}}<form class="nav-pin" id="{{.ID}}-pin" hx-delete="{{.Href}}/pin" hx-swap="none"><button type="submit" class="k-button" data-size="small">{{t "nav.unpin"}}</button></form>
 {{- else}}<form class="nav-pin" id="{{.ID}}-pin" hx-put="{{.Href}}/pin" hx-swap="none"><button type="submit" class="k-button" data-size="small">{{t "nav.pin"}}</button></form>{{end -}}
-{{- /**/ -}}<div class="nav-moves" id="{{.ID}}-moves" hx-get="/nav/moves?sid={{.Session}}" hx-trigger="toggle from:closest details"></div><form class="nav-archive" id="{{.ID}}-archive" method="post" action="{{.Href}}/archive" hx-post="{{.Href}}/archive" hx-target="#notices" hx-swap="beforeend">{{template "nav.token" .}}<button type="submit" class="k-button" data-size="small">{{t "nav.archive"}}</button></form>
+{{- /**/ -}}<div class="nav-moves" id="{{.ID}}-moves" hx-get="/nav/moves?sid={{.Session}}" hx-trigger="toggle from:closest details"></div>{{with .OpenIn}}<div class="nav-openin" id="{{$.ID}}-openin" hx-get="{{.}}" hx-trigger="toggle from:closest details"></div>{{end}}<form class="nav-archive" id="{{.ID}}-archive" method="post" action="{{.Href}}/archive" hx-post="{{.Href}}/archive" hx-target="#notices" hx-swap="beforeend">{{template "nav.token" .}}<button type="submit" class="k-button" data-size="small">{{t "nav.archive"}}</button></form>
 {{- /**/ -}}
 <form class="nav-delete" id="{{.ID}}-delete" hx-delete="{{.Href}}" hx-swap="none" hx-confirm="{{t "nav.delete-confirm"}}"><button type="submit" class="k-button" data-variant="danger" data-size="small">{{t "nav.delete"}}</button></form></details>{{end}}
 {{define "nav.moves"}}{{template "nav.move" .Up}}{{template "nav.move" .Down}}{{end}}
@@ -331,6 +337,7 @@ func (n *Nav) model(ctx context.Context, rq ui.Req, current session.ID, drawn ui
 	who := reading.Principal(rq.Principal.Kind, rq.Principal.ID)
 	out := listView{Truncated: s.Truncated}
 	menus := n.d.Menus != nil && n.d.Menus("session")
+	openIn := n.d.OpenIn != nil && n.d.OpenIn(rq.Principal)
 	for _, g := range s.Groups {
 		if g.Workspace != "" && !workspaces.Allows(g.Workspace) {
 			continue
@@ -357,6 +364,9 @@ func (n *Nav) model(ctx context.Context, rq ui.Req, current session.ID, drawn ui
 			}
 			if menus {
 				rv.Menu = rv.Href + "/menus/session"
+			}
+			if openIn {
+				rv.OpenIn = entries.OpenInPath(string(r.ID))
 			}
 			rv.Badge = rv.Status.badge()
 			gv.Rows = append(gv.Rows, rv)

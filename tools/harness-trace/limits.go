@@ -118,9 +118,8 @@ var limitSurfaces = map[string]limitSurface{
 // is no longer P2, so the mark goes when the feature lands.
 type plannedFeature struct{ Unit, Dir, Design string }
 
-var limitPlanned = []plannedFeature{
-	{"UP-DEBT-limit.packages.host.open-in-app.", "src/harness/internal/host/openpath", "dh-d-host-9"},
-}
+// Empty since host.openpath shipped (DSH-M5 step 50.6).
+var limitPlanned = []plannedFeature{}
 
 // planned returns the P2 feature a row describes, if any.
 func planned(id string) (plannedFeature, bool) {
