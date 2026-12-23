@@ -61,6 +61,11 @@ const (
 	DefaultAuthorizationTimeout = 10 * time.Minute
 	// refreshSkew refreshes a token slightly before the issuer's expiry.
 	refreshSkew = 30 * time.Second
+	// GrantsEvery is how long Accounts answers from the grant record it last
+	// read. A change made through a manager of the same Ledger ends that at
+	// once; the interval bounds how long one made elsewhere, such as by another
+	// process, goes unseen.
+	GrantsEvery = 10 * time.Second
 	// maxBody bounds an authorization-server response that is read.
 	maxBody = 1 << 20
 )
@@ -186,6 +191,18 @@ type slot struct {
 	expired bool
 	// epoch counts unlinks; an attempt from an earlier epoch cannot complete.
 	epoch uint64
+	// last is the latest read of the grant record; nil after a change to it.
+	last *reading
+}
+
+// reading is what a read of a grant record from a store answered. A grant
+// record holds no token.
+type reading struct {
+	from *secret.Store
+	at   time.Time
+	g    grant
+	ok   bool
+	err  error
 }
 
 // Manager links, refreshes and unlinks the accounts of the configured servers.

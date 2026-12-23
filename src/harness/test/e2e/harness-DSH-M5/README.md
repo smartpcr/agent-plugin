@@ -765,6 +765,11 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   as a small program the suite builds, beside an ordinary child the registry must hold. It needs Chrome
   (`DSH_BROWSER`, or the installed one) and fails without it; it opens no desktop application:
   `GOWORK=off go -C src/harness test -v -count=1 -tags e2e -run '^TestE2E_senders_uploads_importer_and_updater_workspace_open_in_and_session_panel_closure$' ./test/e2e/harness-DSH-M5/`.
+- `connections_and_jobs.feature`: Stage 5.9 (M5-TC-22). The connections page's and the background run
+  node's goldens, and `TestLaneConnectionsAndRunNode` in Chrome: link and unlink a stub OAuth server, then
+  a background run whose node shows its job. Each scenario runs the owning package's test uncached. Set
+  `DSH_BROWSER` to a Chrome; without it the last scenario fails:
+  `GOWORK=off go -C src/harness test -v -count=1 -timeout 15m -tags e2e -run '^TestE2E_connections_and_jobs$' ./test/e2e/harness-DSH-M5/`.
 
 Each later stage adds its `<feature>.feature` and `<feature>_test.go` pair here. No other file declares a
 `TestMain`. The scenarios a suite exercises against real external programs are the indexed `DH-E-*`

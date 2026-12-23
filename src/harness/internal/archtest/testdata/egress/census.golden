@@ -64,6 +64,7 @@ github.com/smartpcr/agent-plugin/src/harness/internal/storage/attachments	never 
 github.com/smartpcr/agent-plugin/src/harness/internal/tools/endpoint	local only: listens on a Unix socket in its private per-instance directory for the `dsh tool` requests of a hosting tool's scripts (DH-D-TOOLS-4) and serves them in process; it never dials
 github.com/smartpcr/agent-plugin/src/harness/internal/tools/scriptwire	local only: Send dials the tool endpoint's Unix socket at the address the hosting tool handed the script, never a network address; it builds no HTTP client
 github.com/smartpcr/agent-plugin/src/harness/internal/ui/composer	never dials: inbound http.Handler fragments
+github.com/smartpcr/agent-plugin/src/harness/internal/ui/connectionspage	never dials: inbound http.Handler account link and unlink routes and the settings.connections stream source; the account manager they call dials through the egress client of connect/mcp
 github.com/smartpcr/agent-plugin/src/harness/internal/ui/dirpick	never dials: inbound http.Handler fragments
 github.com/smartpcr/agent-plugin/src/harness/internal/ui/docks	never dials: inbound http.Handler fragments over the plan, goal and todo state of the session log
 github.com/smartpcr/agent-plugin/src/harness/internal/ui/entries	never dials: inbound http.Handler toggle route for hidden entries
