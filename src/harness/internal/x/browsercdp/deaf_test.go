@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -26,7 +27,7 @@ func TestMain(m *testing.M) {
 	case out == "":
 		os.Exit(m.Run())
 	case len(os.Args) == 1: // the child
-		time.Sleep(5 * time.Minute)
+		untilStopped()
 	default:
 		child := exec.Command(os.Args[0])
 		if err := child.Start(); err != nil {
@@ -36,8 +37,18 @@ func TestMain(m *testing.M) {
 		if os.WriteFile(out+".tmp", []byte(pids), 0o600) != nil || os.Rename(out+".tmp", out) != nil {
 			os.Exit(3)
 		}
-		time.Sleep(5 * time.Minute)
+		untilStopped()
 	}
+}
+
+// untilStopped waits to be interrupted; a test that fails to stop the process
+// leaves it for five minutes at most.
+func untilStopped() {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	ctx, stop := signal.NotifyContext(ctx, os.Interrupt)
+	defer stop()
+	<-ctx.Done()
 }
 
 // A browser that starts and never answers is stopped at startTimeout, its whole

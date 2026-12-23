@@ -18,19 +18,32 @@ import (
 	"testing"
 	"time"
 
+	//lint:ignore scenarioimport R3 component scenario (architecture.md sec. 6.5, P-1a): internal/agent names the agent whose browser session the conformance lane opens
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
+	//lint:ignore scenarioimport R3 component scenario (architecture.md sec. 6.5, P-1a): internal/human/secret stores the scripted route's key in the lane's home before the built dsh starts on it
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/secret"
+	//lint:ignore scenarioimport R3 component scenario (architecture.md sec. 6.5, P-1a): internal/human/secret/file is the file store of the lane's home that holds the scripted route's key
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/secret/file"
+	//lint:ignore scenarioimport R3 component scenario (architecture.md sec. 6.5, P-1a): internal/media/browser is the provider seam the lane drives the cdp provider through
 	mediabrowser "github.com/smartpcr/agent-plugin/src/harness/internal/media/browser"
+	//lint:ignore scenarioimport R3 component scenario (architecture.md sec. 6.5, P-1a): internal/media/browser/conformance is the provider suite the lane runs on real Chrome
 	"github.com/smartpcr/agent-plugin/src/harness/internal/media/browser/conformance"
+	//lint:ignore scenarioimport R3 component scenario (architecture.md sec. 6.5, P-1a): internal/testkit/browser finds the lane's own Chrome (DSH_BROWSER)
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/browser"
+	//lint:ignore scenarioimport R3 component scenario (architecture.md sec. 6.5, P-1a): internal/testkit/dshbin builds the dsh the host-kill lane runs
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/dshbin"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/launcher"
+	//lint:ignore scenarioimport R3 component scenario (architecture.md sec. 6.5, P-1a): internal/testkit/procwait bounds the wait for Chrome's processes to end
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/procwait"
+	//lint:ignore scenarioimport R3 component scenario (architecture.md sec. 6.5, P-1a): internal/testkit/stubmcp serves the fixture site the conformance suite visits
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/stubmcp"
+	//lint:ignore scenarioimport R3 component scenario (architecture.md sec. 6.5, P-1a): internal/testkit/temphome makes the home the killed and the restarted dsh share
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/temphome"
+	//lint:ignore scenarioimport R3 component scenario (architecture.md sec. 6.5, P-1a): internal/util/herr reads the reason code of a refused download
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
+	//lint:ignore scenarioimport R3 component scenario (architecture.md sec. 6.5, P-1a): internal/world/sandbox plans the launch of the lane's Chrome
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
+	//lint:ignore scenarioimport R3 component scenario (architecture.md sec. 6.5, P-1a): internal/x/browsercdp is the provider under test
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/browsercdp"
 	"github.com/smartpcr/agent-plugin/src/sdk/jsonrpc"
 	"github.com/smartpcr/agent-plugin/src/sdk/protocol"

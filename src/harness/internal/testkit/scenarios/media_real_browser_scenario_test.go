@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"io/fs"
 	"maps"
+	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -33,7 +35,8 @@ import (
 // session, for a click on signed-in B; and once more with a second provider
 // where one is installed,
 // Then the server saw the click; A's calls asked nothing; the password was
-// refused browser/credential-field; the click on B was denied, then asked once
+// refused browser/credential-field; the page load that signs in to B asked and
+// was allowed once; the click on B was denied, then asked once
 // and allowed, and later clicks there asked nothing; no file was downloaded; the
 // second session had none of the first's pages or cookies; the first one's
 // browser and profile are gone after its close; the browser tool schemas are the
@@ -44,13 +47,15 @@ import (
 // the run is "dropped (environment unavailable: chromium)", and a browser that
 // does not start is "fail (preflight: chromium)".
 // Cleanup: the server and hosts are stopped and the homes removed; a surviving
-// browser fails the run, with the process list and the profile path kept.
+// process of a host or its browsers fails the run, with the process list and the
+// profile path kept, however the run ended (cdpWatch).
 //
 // Inputs: DSH_BROWSER; DSH_SCENARIO_CDP_ADDR, DSH_SCENARIO_CDP_ROUTE and
 // DSH_SCENARIO_CDP_MODEL as for DH-E-XCUA-2; DSH_SCENARIO_MEDIA4_LAYER, a layer
 // template over {endpoint}, {origin}, {login} and {browser} like
 // DSH_SCENARIO_CDP_LAYER that permits both sites to web-fetch and pre-grants
-// neither; DSH_SCENARIO_MEDIA4_SECOND_LAYER, the same for a second provider, or
+// neither, and serves the SDK host and the web host both;
+// DSH_SCENARIO_MEDIA4_SECOND_LAYER, the same for a second provider, or
 // "none" where none is installed.
 //
 //dsh:scenario DH-E-MEDIA-4
@@ -69,17 +74,37 @@ func TestRealBrowserAcrossProviders(t *testing.T) {
 			},
 		}
 		second := need(t, "DSH_SCENARIO_MEDIA4_SECOND_LAYER", "the layer of a second provider, or none")
-		tools := media4Session(t, in, s.Home, true)
-		media4Grant(t, in)
+		tools := media4Session(t, s, in, s.Home, true)
+		media4Grant(t, s, in)
 		if second == "none" {
 			t.Logf("evidence: one provider installed; DH-E-XCUA-3 compares the schemas of the others")
 			return
 		}
 		in.layer = second
-		if other := media4Session(t, in, t.TempDir(), false); !maps.Equal(tools, other) {
+		if other := media4Session(t, s, in, t.TempDir(), false); !maps.Equal(tools, other) {
 			t.Errorf("the browser tool schemas differ between the providers:\n%v\nand\n%v", tools, other)
 		}
-		media4Grant(t, in)
+		media4Grant(t, s, in)
+	})
+}
+
+// TestCDPSignedInSite is the approval and the website grant of DH-E-MEDIA-4
+// alone, on any system: the check "drive a signed-in site once" of DH-S-53,
+// against the fixture site. It is no scenario of its own and runs only with
+// DSH_SCENARIO_CDP_SIGNED_IN set, with that scenario's inputs;
+// docs/stories/harness-DSH-M5/evidence/DH-S-53-cdp-layer.yml is a layer for it.
+func TestCDPSignedInSite(t *testing.T) {
+	if os.Getenv("DSH_SCENARIO_CDP_SIGNED_IN") == "" {
+		t.Skip("set DSH_SCENARIO_CDP_SIGNED_IN to run the signed-in site check")
+	}
+	media4Grant(t, t, media4In{
+		bin: scenario.Bin(t), browser: need(t, "DSH_BROWSER", "the installed Chrome"),
+		addr:  need(t, "DSH_SCENARIO_CDP_ADDR", "a local address the layer lets the guard pass"),
+		layer: need(t, "DSH_SCENARIO_MEDIA4_LAYER", "a layer over {endpoint}, {origin}, {login} and {browser} turning x.browser.cdp on"),
+		route: &protocol.ModelRoute{
+			Provider: need(t, "DSH_SCENARIO_CDP_ROUTE", "the route the layer registers on the scripted endpoint"),
+			Model:    need(t, "DSH_SCENARIO_CDP_MODEL", "a model of that route"),
+		},
 	})
 }
 
@@ -95,21 +120,39 @@ func (in media4In) write(t *testing.T, m *scriptedModel, site *cdpSite) string {
 
 // media4Session is all of the scenario but the session grant, on an SDK host
 // over home. It returns the browser tools as the model was sent them. cdp says
-// the provider is cdp, whose profile and processes are looked at.
-func media4Session(t *testing.T, in media4In, home string, cdp bool) map[string]string {
+// the provider is cdp, whose profile and processes are looked at. The host stops
+// among tb's cleanups, as in xcua2Run.
+func media4Session(t *testing.T, tb testing.TB, in media4In, home string, cdp bool) map[string]string {
 	t.Helper()
 	site := startCDPSite(t, in.addr)
 	m := startScriptedModel(t)
 	var mu sync.Mutex
 	var asked []string
+	var allow string // what the next approval may be for, once
+	w := watchCDP(tb, home)
 	h := startSDKWith(t, in.bin, nil, []string{"--home", home, "--layer", in.write(t, m, site)}, sdkOptions{
 		Approve: func(p protocol.ApprovalRequest) protocol.ApprovalResult {
 			mu.Lock()
 			defer mu.Unlock()
-			asked = append(asked, p.ToolName+" "+p.Reason)
-			return protocol.ApprovalResult{Outcome: "rejected"}
+			ask := p.ToolName + " " + p.Reason
+			asked = append(asked, ask)
+			if allow == "" || !strings.HasPrefix(ask, allow) {
+				return protocol.ApprovalResult{Outcome: "rejected"}
+			}
+			allow = ""
+			return protocol.ApprovalResult{Outcome: "allowed-once"}
 		},
 	})
+	w.host(tb, h.Process.Pid())
+	// prompts fails unless the calls so far asked for exactly want.
+	prompts := func(when string, want ...string) {
+		t.Helper()
+		mu.Lock()
+		defer mu.Unlock()
+		if !slices.EqualFunc(asked, want, strings.HasPrefix) {
+			t.Errorf("%s the calls had asked %q, want %q", when, asked, want)
+		}
+	}
 	first := h.createIn(t, in.route, t.TempDir(), "workspace-write")
 	h.keepExport(t, first)
 
@@ -121,11 +164,7 @@ func media4Session(t *testing.T, in media4In, home string, cdp bool) map[string]
 	if !pollUntil(10*time.Second, 100*time.Millisecond, func() bool { return site.count("GET /clicked") > 0 }) || site.count("GET /clicked") != 1 {
 		t.Errorf("the server did not see one click: %d", site.count("GET /clicked"))
 	}
-	mu.Lock()
-	if len(asked) != 0 {
-		t.Errorf("the public page's calls asked %q, want no prompt", asked)
-	}
-	mu.Unlock()
+	prompts("on the public page")
 
 	if o := cdpTurn(t, h, m, first, "Fetch the report.", cdpCallOf("browser_click", map[string]any{"ref": report})); !o[0].IsError || !o[0].has("browser/download-refused") {
 		t.Errorf("the download answered %s, want browser/download-refused", o[0].Raw)
@@ -151,10 +190,18 @@ func media4Session(t *testing.T, in media4In, home string, cdp bool) map[string]
 	if o := cdpTurn(t, h, m, first, "Type the password.", cdpCallOf("browser_type", map[string]any{"ref": cdpRef(t, out[1], "Password"), "text": "hunter2"})); !o[0].IsError || !o[0].has("browser/credential-field") {
 		t.Errorf("typing the password answered %s, want browser/credential-field", o[0].Raw)
 	}
+	prompts("before the sign-in")
+	// B showed a credential field, so it counts as signed in from now on, and
+	// the page load that signs in asks.
+	signIn := "browser_navigate act on " + site.B
+	mu.Lock()
+	allow = signIn
+	mu.Unlock()
 	cdpOK(t, cdpTurn(t, h, m, first, "Go in.", cdpCallOf("browser_navigate", map[string]any{"url": site.B + "/signin"})))
 	if site.count("GET /inside sid=one") == 0 {
 		t.Fatalf("the first session is not signed in")
 	}
+	prompts("after the sign-in", signIn)
 
 	second := h.createIn(t, in.route, t.TempDir(), "workspace-write")
 	out = cdpOK(t, cdpTurn(t, h, m, second, "Look around.",
@@ -167,26 +214,42 @@ func media4Session(t *testing.T, in media4In, home string, cdp bool) map[string]
 		t.Errorf("the second session's request is missing or carries the first one's cookie")
 	}
 
+	prompts("after the second session", signIn)
+
+	w.note(t, h.Process.Pid())
 	h.call(t, "session/close", protocol.SessionRef{SessionID: first}, &protocol.LastSeqResult{})
 	if cdp {
-		cdpGone(t, "after the first session's close", profile)
+		w.gone(t, "after the first session's close", profile)
 	}
 	h.call(t, "session/close", protocol.SessionRef{SessionID: second}, &protocol.LastSeqResult{})
 	if left := cdpProfiles(t, home); cdp && len(left) != 0 {
-		t.Errorf("profiles remain after both sessions closed: %v (%v)", left, launcher.Processes(t))
+		t.Errorf("profiles remain after both sessions closed: %v (%v)", left, w.alive(t, ""))
 	}
 	return browserSchemas(t, m.requests())
 }
 
 // media4Grant is the approval on the signed-in origin, answered in the web
 // client: denied, then allowed for the session, then not asked.
-func media4Grant(t *testing.T, in media4In) {
+func media4Grant(t *testing.T, tb testing.TB, in media4In) {
 	t.Helper()
 	site := startCDPSite(t, in.addr)
 	m := startScriptedModel(t)
 	g := &grantRig{bound: 3 * time.Minute, drive: newChromium(t)}
-	g.host = startDshOnTerminal(t, nil, in.bin, "--home", filepath.Join(t.TempDir(), "home"),
+	home := filepath.Join(t.TempDir(), "home")
+	w := watchCDP(tb, home)
+	g.host = startDshOnTerminal(t, nil, in.bin, "--home", home,
 		"--layer", in.write(t, m, site), "--layer", writeLayer(t, s19NoOpen), "web")
+	// The terminal host belongs to t, whose cleanups come after a scenario's.
+	tb.Cleanup(func() {
+		if err := terminate(t, g.host); err != nil {
+			tb.Logf("ending the web host: %v", err)
+		}
+		g.host.await(launcher.Grace)
+		if err := g.host.Stop(); err != nil {
+			tb.Errorf("the web host: %v", err)
+		}
+	})
+	w.host(tb, g.host.Process.Pid())
 	g.origin = g.drive.signIn(t, g.host.waitFor(t, g.bound, "readiness with a launch token", human6Link))
 	g.session = g.drive.newSessionOn(t, g.origin, t.TempDir(), in.route.Provider, in.route.Model)
 	g.tabA = g.drive.active(t)
@@ -206,6 +269,10 @@ func media4Grant(t *testing.T, in media4In) {
 		cdpCallOf("browser_snapshot", nil),
 		cdpCallOf("browser_navigate", map[string]any{"url": site.B + "/signin"}),
 		cdpCallOf("browser_snapshot", nil))
+	host := strings.TrimPrefix(site.B, "http://")
+	// The login page's credential field makes B count as signed in, so the page
+	// load that signs in asks; once is no grant for the clicks below.
+	g.decide(t, g.tabA, g.asked(t, g.tabA, host), "allowed-once")
 	g.settle(t)
 	results := media5Results(m.requests())
 	if len(results) != 4 {
@@ -216,7 +283,6 @@ func media4Grant(t *testing.T, in media4In) {
 		t.Fatalf("the signed-in page names no ref for its button:\n%s", results[3])
 	}
 	click := cdpCallOf("browser_click", map[string]any{"ref": do})
-	host := strings.TrimPrefix(site.B, "http://")
 
 	turn("denied", click)
 	ask := g.asked(t, g.tabA, host)

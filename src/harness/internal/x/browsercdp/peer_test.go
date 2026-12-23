@@ -8,11 +8,12 @@ import (
 	"errors"
 	"image"
 	"image/png"
-	"os"
+	"io"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/chromedp/chromedp"
@@ -36,16 +37,17 @@ type command struct {
 // answers[method], else by an empty result; stall holds a method's answer back,
 // and fail answers it with an error.
 type peer struct {
-	r *os.File
+	r *io.PipeReader
 
 	mu      sync.Mutex
-	w       *os.File
+	w       *io.PipeWriter
 	got     []command
 	seen    chan struct{} // closed and replaced at each command
 	answers map[string]string
 	stall   map[string]bool
 	held    []command
 	fail    map[string]bool
+	message string // of a failure, "" for the peer's own
 }
 
 const (
@@ -55,14 +57,9 @@ const (
 
 func newPeer(t *testing.T) (*peer, context.Context, func()) {
 	t.Helper()
-	hostR, w, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	r, hostW, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
+	// In-memory pipes, so that a synctest bubble sees a wait on them.
+	hostR, w := io.Pipe()
+	r, hostW := io.Pipe()
 	var img bytes.Buffer
 	if err := png.Encode(&img, image.NewRGBA(image.Rect(0, 0, 200, 100))); err != nil {
 		t.Fatal(err)
@@ -89,14 +86,23 @@ func newPeer(t *testing.T) (*peer, context.Context, func()) {
 		"DOM.getContentQuads":    `{"quads":[[10,10,30,10,30,20,10,20]]}`,
 		"DOM.describeNode":       `{"node":{"nodeId":0,"backendNodeId":5,"nodeType":1,"nodeName":"INPUT","localName":"input","nodeValue":"","attributes":["type","text"]}}`,
 	}}
-	go p.serve()
+	served := make(chan struct{})
+	t.Cleanup(func() {
+		for _, c := range []io.Closer{r, w, hostR, hostW} {
+			c.Close()
+		}
+		<-served
+	})
+	go func() { defer close(served); p.serve() }()
 	alloc, stop := chromedp.NewAllocatorContext(context.Background(), pipeOf{hostR, hostW})
-	t.Cleanup(func() { r.Close(); w.Close(); hostR.Close(); hostW.Close() })
 	return p, alloc, stop
 }
 
 // pipeOf is an allocator over a pipe that is there already.
-type pipeOf struct{ r, w *os.File }
+type pipeOf struct {
+	r *io.PipeReader
+	w *io.PipeWriter
+}
 
 func (a pipeOf) Allocate(ctx context.Context, opts ...chromedp.BrowserOption) (*chromedp.Browser, error) {
 	return chromedp.NewBrowserTransport(ctx, chromedp.NewPipeConn(a.r, a.w), opts...)
@@ -136,7 +142,11 @@ func (p *peer) answer(c command) {
 	}
 	if p.fail[c.Method] {
 		delete(m, "result")
-		m["error"] = map[string]any{"code": -32000, "message": "the peer refuses " + c.Method}
+		message := p.message
+		if message == "" {
+			message = "the peer refuses " + c.Method
+		}
+		m["error"] = map[string]any{"code": -32000, "message": message}
 	}
 	if c.Session != "" {
 		m["sessionId"] = c.Session
@@ -212,6 +222,34 @@ func (p *peer) since(n int) []string {
 		out = append(out, c.Method)
 	}
 	return out
+}
+
+// count is how many commands of method came.
+func (p *peer) count(method string) int {
+	return len(slices.DeleteFunc(p.since(0), func(m string) bool { return m != method }))
+}
+
+// start runs call in the background and returns where its error comes. When the
+// test ends, an early end included, the call is cancelled and waited for.
+func start(ctx context.Context, t *testing.T, call func(ctx context.Context) error) <-chan error {
+	t.Helper()
+	ctx, cancel := context.WithCancel(ctx)
+	done, ended := make(chan error, 1), make(chan struct{})
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case <-ended:
+		case <-time.After(10 * time.Second):
+			t.Error("the call outlived its test")
+		}
+	})
+	go func() { defer close(ended); done <- call(ctx) }()
+	return done
+}
+
+// paused is a Fetch.requestPaused event's parameters for a document of the tab.
+func paused(id, url, more string) string {
+	return `{"requestId":"` + id + `","request":{"url":"` + url + `","method":"GET","headers":{},"initialPriority":"High","referrerPolicy":"no-referrer"},"frameId":"` + tabID + `","resourceType":"Document"` + more + `}`
 }
 
 func allow(context.Context, browser.DocumentRequest) error { return nil }
@@ -313,12 +351,8 @@ func TestPausedRequestsReachTheGuard(t *testing.T) {
 		return nil
 	})
 	p.set(p.stall, "Page.navigate", true)
-	done := make(chan error, 1)
-	go func() { _, err := s.Navigate(t.Context(), "", "http://a.example/go"); done <- err }()
+	done := start(t.Context(), t, func(ctx context.Context) error { _, err := s.Navigate(ctx, "", "http://a.example/go"); return err })
 	p.await(t, "Page.navigate", "a.example/go", 1)
-	paused := func(id, url, redirected string) string {
-		return `{"requestId":"` + id + `","request":{"url":"` + url + `","method":"GET","headers":{},"initialPriority":"High","referrerPolicy":"no-referrer"},"frameId":"` + tabID + `","resourceType":"Document"` + redirected + `}`
-	}
 	p.event("", "Fetch.requestPaused", paused("R1", "http://a.example/go", ""))
 	p.await(t, "Fetch.continueRequest", `"R1"`, 1)
 	p.event("", "Fetch.requestPaused", paused("R2", "http://metadata.example/", `,"redirectedRequestId":"R1"`))
@@ -341,8 +375,7 @@ func TestPausedRequestsReachTheGuard(t *testing.T) {
 func TestDownloadFailsTheCall(t *testing.T) {
 	s, p := attached(t, quick, allow)
 	p.set(p.stall, "Input.dispatchKeyEvent", true)
-	done := make(chan error, 1)
-	go func() { done <- s.PressKey(t.Context(), "", "Enter") }()
+	done := start(t.Context(), t, func(ctx context.Context) error { return s.PressKey(ctx, "", "Enter") })
 	p.await(t, "Input.dispatchKeyEvent", "", 1)
 	p.event("", "Browser.downloadWillBegin", `{"frameId":"`+tabID+`","guid":"g","url":"http://a.example/f.zip","suggestedFilename":"f.zip"}`)
 	p.release("Input.dispatchKeyEvent")
@@ -352,22 +385,76 @@ func TestDownloadFailsTheCall(t *testing.T) {
 }
 
 // A slow answer that turns out to be a download: the page has stopped loading
-// by the time the browser says so.
+// by the time the browser says so. The delays are virtual.
 func TestLateDownloadFailsTheCall(t *testing.T) {
-	s, p := attached(t, quick, allow)
-	p.set(p.stall, "Input.dispatchKeyEvent", true)
-	done := make(chan error, 1)
-	go func() { done <- s.PressKey(t.Context(), "", "Enter") }()
-	p.await(t, "Input.dispatchKeyEvent", "", 1)
-	p.event("", "Fetch.requestPaused", `{"requestId":"R1","request":{"url":"http://a.example/f.zip","method":"GET","headers":{},"initialPriority":"High","referrerPolicy":"no-referrer"},"frameId":"`+tabID+`","resourceType":"Document"}`)
-	p.await(t, "Fetch.continueRequest", `"R1"`, 1)
-	p.release("Input.dispatchKeyEvent")
-	time.Sleep(2 * quiet)
-	p.event(sessionID, "Page.frameStoppedLoading", `{"frameId":"`+tabID+`"}`)
-	time.Sleep(3 * quiet)
-	p.event("", "Browser.downloadWillBegin", `{"frameId":"`+tabID+`","guid":"g","url":"http://a.example/f.zip","suggestedFilename":"f.zip"}`)
-	if err := <-done; herr.Kind(err) != browser.ReasonDownloadRefused {
-		t.Fatalf("press: %v, want %s", err, browser.ReasonDownloadRefused)
+	synctest.Test(t, func(t *testing.T) {
+		s, p := attached(t, quick, allow)
+		done := start(t.Context(), t, func(ctx context.Context) error { return s.PressKey(ctx, "", "Enter") })
+		p.await(t, "Input.dispatchKeyEvent", "", 1)
+		p.event("", "Fetch.requestPaused", paused("R1", "http://a.example/f.zip", ""))
+		p.await(t, "Fetch.continueRequest", `"R1"`, 1)
+		still := func(d time.Duration, what string) {
+			t.Helper()
+			select {
+			case err := <-done:
+				t.Fatalf("the call ended %s: %v", what, err)
+			case <-time.After(d):
+			}
+		}
+		still(2*quiet, "while the document was loading")
+		p.event(sessionID, "Page.frameStoppedLoading", `{"frameId":"`+tabID+`"}`)
+		still(3*quiet, "before the document came to anything")
+		p.event("", "Browser.downloadWillBegin", `{"frameId":"`+tabID+`","guid":"g","url":"http://a.example/f.zip","suggestedFilename":"f.zip"}`)
+		if err := <-done; herr.Kind(err) != browser.ReasonDownloadRefused {
+			t.Fatalf("press: %v, want %s", err, browser.ReasonDownloadRefused)
+		}
+	})
+}
+
+// A paused request the browser takes no answer for is still held, so the call
+// that caused it fails; one that is gone, because its page went elsewhere, is not.
+func TestUnansweredRequestFailsTheCall(t *testing.T) {
+	refuse := func(context.Context, browser.DocumentRequest) error {
+		return herr.New(browser.ReasonNavigationRefused, "no")
+	}
+	for _, c := range []struct {
+		name, method, message string
+		guard                 browser.NavigationGuard
+		stall                 bool
+		want                  string // "" for success
+		kind                  herr.Reason
+	}{
+		{name: "continue", method: "Fetch.continueRequest", guard: allow, want: "the peer refuses Fetch.continueRequest"},
+		{name: "fail", method: "Fetch.failRequest", guard: refuse, want: "the peer refuses Fetch.failRequest", kind: browser.ReasonNavigationRefused},
+		{name: "superseded", method: "Fetch.continueRequest", message: "Invalid InterceptionId.", guard: allow},
+		{name: "never answered", method: "Fetch.continueRequest", guard: allow, stall: true, want: "deadline exceeded"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				cfg := quick
+				cfg.CallTimeout = 2 * loadWait // a call may not succeed at loadWait instead
+				s, p := attached(t, cfg, c.guard)
+				if c.stall {
+					p.set(p.stall, c.method, true)
+				} else {
+					p.set(p.fail, c.method, true)
+				}
+				p.mu.Lock()
+				p.message = c.message
+				p.mu.Unlock()
+				done := start(t.Context(), t, func(ctx context.Context) error { return s.PressKey(ctx, "", "Enter") })
+				p.await(t, "Input.dispatchKeyEvent", "", 1)
+				p.event("", "Fetch.requestPaused", paused("R1", "http://a.example/next", ""))
+				p.await(t, c.method, `"R1"`, 1)
+				err := <-done
+				if c.want == "" && err != nil || c.want != "" && (err == nil || !strings.Contains(err.Error(), c.want)) {
+					t.Errorf("press: %v, want %q", err, c.want)
+				}
+				if c.kind != "" && herr.Kind(err) != c.kind {
+					t.Errorf("press: %v, want %s", err, c.kind)
+				}
+			})
+		})
 	}
 }
 
@@ -398,14 +485,16 @@ func TestStalledPeerEndsTheCall(t *testing.T) {
 		t.Run(method, func(t *testing.T) {
 			s, p := attached(t, Config{StartTimeout: 5 * time.Second, CallTimeout: 300 * time.Millisecond}, allow)
 			p.set(p.stall, method, true)
+			before := p.count(method)
 			if err := call(t.Context(), s); !errors.Is(err, context.DeadlineExceeded) {
 				t.Errorf("past callTimeout: %v", err)
 			}
+			p.await(t, method, "", before+1)
 			s.cfg.CallTimeout = time.Minute
 			ctx, cancel := context.WithCancel(t.Context())
-			done := make(chan error, 1)
-			go func() { done <- call(ctx, s) }()
-			p.await(t, method, "", len(slices.DeleteFunc(p.since(0), func(m string) bool { return m != method }))+1)
+			defer cancel()
+			done := start(ctx, t, func(ctx context.Context) error { return call(ctx, s) })
+			p.await(t, method, "", before+2)
 			cancel()
 			select {
 			case err := <-done:
@@ -479,11 +568,10 @@ func TestFailedAttachRestoresTheBrowser(t *testing.T) {
 		t.Helper()
 		p, alloc, end := newPeer(t)
 		set(p)
-		done := make(chan error, 1)
-		go func() {
+		done := start(ctx, t, func(ctx context.Context) error {
 			_, err := connect(ctx, quick, browser.OpenRequest{Mode: browser.ModeAttach, Guard: allow}, alloc, end)
-			done <- err
-		}()
+			return err
+		})
 		then(p)
 		err := <-done
 		if err == nil {

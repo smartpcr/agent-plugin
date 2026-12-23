@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/chromedp/cdproto"
 	cdpbrowser "github.com/chromedp/cdproto/browser"
 	"github.com/chromedp/cdproto/fetch"
 	"github.com/chromedp/cdproto/network"
@@ -67,7 +68,10 @@ type session struct {
 	refused  error
 	download string
 	moved    time.Time // the last document request
-	closed   bool
+	// undecided is how many of the tabs' paused requests the browser has not
+	// taken an answer for yet.
+	undecided int
+	closed    bool
 
 	// making are the tabs asked for whose answer is still open: one that comes
 	// after its caller left is the session's all the same.
@@ -366,8 +370,9 @@ func (s *session) created(i *target.Info) {
 }
 
 // paused decides one paused document request. A request of a frame that is not
-// a tab's top one is held to the address rules alone, and does not fail the
-// call; the user's own tabs of an attached browser are left alone.
+// a tab's top one is held to the address rules alone, and its refusal does not
+// fail the call; a request the browser takes no answer for does, since it stays
+// held. The user's own tabs of an attached browser are left alone.
 func (s *session) paused(e *fetch.EventRequestPaused) {
 	id := target.ID(e.FrameID)
 	s.mu.Lock()
@@ -378,6 +383,7 @@ func (s *session) paused(e *fetch.EventRequestPaused) {
 			t.model = ""
 		}
 		t.loading, t.awaits, s.moved = true, time.Now(), time.Now()
+		s.undecided++
 	}
 	stray := s.strays[id]
 	delete(s.strays, id)
@@ -389,6 +395,7 @@ func (s *session) paused(e *fetch.EventRequestPaused) {
 				t = s.addTab(id, why.from.id, "")
 				s.mu.Lock()
 				t.loading, t.awaits, s.moved = true, time.Now(), time.Now()
+				s.undecided++
 				s.mu.Unlock()
 				go s.attachTab(s.root, t)
 			}
@@ -404,18 +411,38 @@ func (s *session) paused(e *fetch.EventRequestPaused) {
 		asked()
 		c, cancel := context.WithTimeout(s.root, s.cfg.CallTimeout)
 		defer cancel()
+		var unanswered error
 		if err == nil {
-			_, _ = chromedp.CallBrowser(c, fetch.ContinueRequest, fetch.ContinueRequestParams{RequestID: e.RequestID})
-			return
+			_, unanswered = chromedp.CallBrowser(c, fetch.ContinueRequest, fetch.ContinueRequestParams{RequestID: e.RequestID})
+		} else {
+			// Aborted, unlike a block, leaves the tab on the page it shows.
+			_, unanswered = chromedp.CallBrowser(c, fetch.FailRequest, fetch.FailRequestParams{RequestID: e.RequestID, ErrorReason: network.ErrorReasonAborted})
 		}
-		// Aborted, unlike a block, leaves the tab on the page it shows.
-		_, _ = chromedp.CallBrowser(c, fetch.FailRequest, fetch.FailRequestParams{RequestID: e.RequestID, ErrorReason: network.ErrorReasonAborted})
+		if t == nil {
+			err = nil
+		}
+		if unanswered != nil && !superseded(unanswered) && (t != nil || !s.attach) {
+			err = errors.Join(err, fmt.Errorf("browser: Chrome did not take the answer for %s, which stays held: %w", e.Request.URL, unanswered))
+		}
+		s.mu.Lock()
+		defer s.mu.Unlock()
 		if t != nil {
-			s.mu.Lock()
-			s.refused, t.loading, t.awaits = err, false, time.Time{}
-			s.mu.Unlock()
+			s.undecided--
+		}
+		if err != nil {
+			s.refused = err
+			if t != nil {
+				t.loading, t.awaits = false, time.Time{}
+			}
 		}
 	}()
+}
+
+// superseded reports whether err is Chrome's word that the paused request is
+// gone: its page went elsewhere meanwhile, so nothing is held.
+func superseded(err error) bool {
+	var e *cdproto.Error
+	return errors.As(err, &e) && strings.Contains(e.Message, "Invalid InterceptionId")
 }
 
 // request describes a tab's paused document request to the guard. why is what
@@ -570,15 +597,16 @@ func (s *session) begin() {
 	}
 }
 
-// settle waits for what an action caused: a refused request or a download fails
-// it, and a document it asked for is waited for up to loadWait.
+// settle waits for what an action caused: a refused request, one the browser
+// took no answer for, or a download fails it, and a document it asked for is
+// waited for up to loadWait. An undecided request is waited for until ctx ends.
 func (s *session) settle(ctx context.Context) error {
 	start := time.Now()
 	tick := time.NewTicker(10 * time.Millisecond)
 	defer tick.Stop()
 	for {
 		s.mu.Lock()
-		refused, download, since := s.refused, s.download, time.Since(s.moved)
+		refused, download, since, undecided := s.refused, s.download, time.Since(s.moved), s.undecided > 0
 		loading := slices.ContainsFunc(s.tabs, func(t *tab) bool { return t.loading || time.Since(t.awaits) < verdictWait })
 		s.mu.Unlock()
 		switch {
@@ -586,6 +614,7 @@ func (s *session) settle(ctx context.Context) error {
 			return refused
 		case download != "":
 			return herr.Newf(browser.ReasonDownloadRefused, "%s is a download, which the browser refuses; no file was saved", download)
+		case undecided:
 		case !loading && since > quiet && time.Since(start) > quiet, time.Since(start) > loadWait:
 			return nil
 		}

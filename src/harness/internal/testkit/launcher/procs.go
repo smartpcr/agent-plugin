@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -31,24 +32,42 @@ func Processes(t testing.TB) []Proc {
 	t.Helper()
 	argv := []string{"/bin/ps", "-Aww", "-o", "pid=,ppid=,args="}
 	if runtime.GOOS == "windows" {
-		argv = powershell(`Get-CimInstance Win32_Process | ForEach-Object { "$($_.ProcessId) $($_.ParentProcessId) $($_.CommandLine)" }`)
+		argv = powershell(`Get-CimInstance Win32_Process | ForEach-Object { "$($_.ProcessId) $($_.ParentProcessId) $($_.CommandLine -replace '\s+', ' ')" }`)
 	}
-	var out []Proc
-	for line := range strings.Lines(query(t, argv)) {
-		f := strings.Fields(line)
-		if len(f) < 2 {
-			continue
-		}
-		pid, err := strconv.Atoi(f[0])
-		parent, perr := strconv.Atoi(f[1])
-		if err == nil && perr == nil {
-			out = append(out, Proc{PID: pid, Parent: parent, Args: strings.Join(f[2:], " ")})
-		}
+	out, err := parseProcesses(query(t, argv))
+	if err != nil {
+		t.Fatalf("launcher: the process list: %v", err)
 	}
 	if !slices.ContainsFunc(out, func(p Proc) bool { return p.PID == os.Getpid() }) {
 		t.Fatalf("launcher: the process list of %d entries lacks this process", len(out))
 	}
 	return out
+}
+
+// parseProcesses reads "pid parent args" lines. ps may print a command line of
+// several lines, whose later ones start with no two numbers; they belong to the
+// process before them.
+func parseProcesses(list string) ([]Proc, error) {
+	var out []Proc
+	for line := range strings.Lines(list) {
+		f := strings.Fields(line)
+		if len(f) == 0 {
+			continue
+		}
+		if len(f) >= 2 {
+			pid, err := strconv.Atoi(f[0])
+			parent, perr := strconv.Atoi(f[1])
+			if err == nil && perr == nil {
+				out = append(out, Proc{PID: pid, Parent: parent, Args: strings.Join(f[2:], " ")})
+				continue
+			}
+		}
+		if len(out) == 0 {
+			return nil, fmt.Errorf("unreadable line %q", line)
+		}
+		out[len(out)-1].Args += " " + strings.Join(f, " ")
+	}
+	return out, nil
 }
 
 // Tree is root and every process of ps below it.
@@ -68,92 +87,149 @@ func Tree(ps []Proc, root int) []int {
 // it fails t when it cannot tell.
 func Listening(t testing.TB, pids []int) []string {
 	t.Helper()
+	var out []string
+	var err error
 	switch runtime.GOOS {
 	case "linux":
-		out, err := procListeners(pids)
-		if err != nil {
-			t.Fatalf("launcher: the listening ports of %v: %v", pids, err)
-		}
-		return out
+		out, err = procListeners("/proc", os.Readlink, pids)
 	case "windows":
-		var out []string
-		for line := range strings.Lines(query(t, powershell(`Get-NetTCPConnection -State Listen | ForEach-Object { "$($_.OwningProcess) $($_.LocalAddress):$($_.LocalPort)" }`))) {
-			pid, _, _ := strings.Cut(line, " ")
-			if n, err := strconv.Atoi(pid); err == nil && slices.Contains(pids, n) {
-				out = append(out, strings.TrimSpace(line))
-			}
-		}
-		return out
+		out, err = ownedLines(query(t, powershell(`Get-NetTCPConnection -State Listen | ForEach-Object { "$($_.OwningProcess) $($_.LocalAddress):$($_.LocalPort)" }`)), pids)
+	default:
+		out, err = lsofListeners(query(t, []string{"/usr/sbin/lsof", "-nP", "-iTCP", "-sTCP:LISTEN", "-Fpn"}), pids)
 	}
-	// lsof -F names a process on a p line and each of its sockets on an n line.
-	var out []string
-	pid := 0
-	for line := range strings.Lines(query(t, []string{"/usr/sbin/lsof", "-nP", "-iTCP", "-sTCP:LISTEN", "-Fpn"})) {
-		switch line = strings.TrimSpace(line); {
-		case strings.HasPrefix(line, "p"):
-			pid, _ = strconv.Atoi(line[1:])
-		case strings.HasPrefix(line, "n") && slices.Contains(pids, pid):
-			out = append(out, strconv.Itoa(pid)+" "+line[1:])
-		}
+	if err != nil {
+		t.Fatalf("launcher: the listening ports of %v: %v", pids, err)
 	}
 	return out
 }
 
+// ownedLines are the "pid addr:port" lines of list whose pid is one of pids. A
+// list with no line at all is an error: a machine listens on some port.
+func ownedLines(list string, pids []int) ([]string, error) {
+	var out []string
+	n := 0
+	for line := range strings.Lines(list) {
+		if line = strings.TrimSpace(line); line == "" {
+			continue
+		}
+		owner, addr, _ := strings.Cut(line, " ")
+		pid, err := strconv.Atoi(owner)
+		if err != nil || addr == "" {
+			return nil, fmt.Errorf("unreadable line %q", line)
+		}
+		if n++; slices.Contains(pids, pid) {
+			out = append(out, line)
+		}
+	}
+	if n == 0 {
+		return nil, errors.New("the machine's list of listeners is empty")
+	}
+	return out, nil
+}
+
+// lsofListeners reads lsof -F, which names a process on a p line and each of its
+// sockets on an n line.
+func lsofListeners(list string, pids []int) ([]string, error) {
+	var out []string
+	pid := 0
+	for line := range strings.Lines(list) {
+		switch line = strings.TrimSpace(line); {
+		case strings.HasPrefix(line, "p"):
+			var err error
+			if pid, err = strconv.Atoi(line[1:]); err != nil {
+				return nil, fmt.Errorf("unreadable line %q", line)
+			}
+		case strings.HasPrefix(line, "n") && slices.Contains(pids, pid):
+			out = append(out, strconv.Itoa(pid)+" "+line[1:])
+		}
+	}
+	return out, nil
+}
+
+// powershell runs script, whose every error, of a single object too, ends it
+// with a non-zero exit.
 func powershell(script string) []string {
-	return []string{filepath.Join(os.Getenv("SystemRoot"), "System32", "WindowsPowerShell", "v1.0", "powershell.exe"), "-NoProfile", "-NonInteractive", "-Command", script}
+	return []string{filepath.Join(os.Getenv("SystemRoot"), "System32", "WindowsPowerShell", "v1.0", "powershell.exe"), "-NoProfile", "-NonInteractive", "-Command", "$ErrorActionPreference = 'Stop'; " + script}
 }
 
 func query(t testing.TB, argv []string) string {
 	t.Helper()
 	h, err := Run(t, queryWithin, Program{Argv: argv})
-	if err != nil || h.Process.ExitCode() != 0 {
-		t.Fatalf("launcher: %s: %v (exit %d)\n%s", argv[0], err, h.Process.ExitCode(), h.Stderr.String())
+	if err != nil {
+		t.Fatalf("launcher: %s: %v", argv[0], err)
+	}
+	if code := h.Process.ExitCode(); code != 0 {
+		t.Fatalf("launcher: %s exited %d:\n%s", argv[0], code, h.Stderr.String())
 	}
 	return h.Stdout.String()
 }
 
 // procListeners matches the sockets the processes hold with the listening rows
-// (state 0A) of /proc/net. A process that has gone holds none; one whose
-// sockets may not be read is an error.
-func procListeners(pids []int) ([]string, error) {
+// (state 0A) of proc/net. A process or a descriptor that has gone holds none;
+// anything else that cannot be read is an error, never "no listener".
+func procListeners(proc string, readlink func(string) (string, error), pids []int) ([]string, error) {
 	holder := map[string]int{}
 	for _, pid := range pids {
-		dir := fmt.Sprintf("/proc/%d/fd", pid)
-		fds, err := os.ReadDir(dir)
+		dir := filepath.Join(proc, strconv.Itoa(pid))
+		fds, err := os.ReadDir(filepath.Join(dir, "fd"))
 		if err != nil {
-			if errors.Is(err, fs.ErrNotExist) {
+			if procEnded(dir, err) {
 				continue
 			}
 			return nil, err
 		}
 		for _, fd := range fds {
-			if link, err := os.Readlink(filepath.Join(dir, fd.Name())); err == nil {
-				if inode, ok := strings.CutPrefix(link, "socket:["); ok {
-					holder[strings.TrimSuffix(inode, "]")] = pid
+			link, err := readlink(filepath.Join(dir, "fd", fd.Name()))
+			if err != nil {
+				if procEnded(dir, err) {
+					continue
 				}
+				return nil, err
+			}
+			if inode, ok := strings.CutPrefix(link, "socket:["); ok {
+				holder[strings.TrimSuffix(inode, "]")] = pid
 			}
 		}
 	}
 	var out []string
-	for _, table := range []string{"/proc/net/tcp", "/proc/net/tcp6"} {
-		b, err := os.ReadFile(table)
-		if errors.Is(err, fs.ErrNotExist) {
+	for _, table := range []string{"tcp", "tcp6"} {
+		b, err := os.ReadFile(filepath.Join(proc, "net", table))
+		if table == "tcp6" && errors.Is(err, fs.ErrNotExist) {
 			continue // no IPv6
 		}
 		if err != nil {
 			return nil, err
 		}
-		for line := range strings.Lines(string(b)) {
+		for i, line := range slices.Collect(strings.Lines(string(b))) {
 			f := strings.Fields(line)
-			if len(f) < 10 || f[3] != "0A" {
-				continue
+			if i == 0 {
+				continue // the headings
 			}
-			if pid, ok := holder[f[9]]; ok {
+			if len(f) < 10 {
+				return nil, fmt.Errorf("unreadable line %q of net/%s", line, table)
+			}
+			if pid, ok := holder[f[9]]; ok && f[3] == "0A" {
 				out = append(out, fmt.Sprintf("%d %s", pid, procAddr(f[1])))
 			}
 		}
 	}
 	return out, nil
+}
+
+// procEnded reports whether err, met below the process directory dir, says that
+// what it names has gone. The descriptors of a process that has ended and waits
+// for its parent may not be read, and it holds none.
+func procEnded(dir string, err error) bool {
+	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ESRCH) {
+		return true
+	}
+	stat, serr := os.ReadFile(filepath.Join(dir, "stat"))
+	if serr != nil {
+		return errors.Is(serr, fs.ErrNotExist)
+	}
+	// "pid (name) state ...", where the name may hold anything.
+	_, state, _ := strings.Cut(string(stat[max(0, strings.LastIndex(string(stat), ")")):]), " ")
+	return errors.Is(err, fs.ErrPermission) && (strings.HasPrefix(state, "Z") || strings.HasPrefix(state, "X"))
 }
 
 // procAddr reads an address of /proc/net: 32-bit words in the machine's order

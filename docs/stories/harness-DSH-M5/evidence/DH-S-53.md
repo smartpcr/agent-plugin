@@ -11,7 +11,7 @@ Evidence record of [impl.md DH-S-53](../../../harness/impl.md#dh-s-53), a build 
 | 53.1 | DH-D-MEDIA-5 |  |  |
 | 53.2 | DH-D-MEDIA-6 |  |  |
 | 53.3 | DH-D-XCUA-1 |  |  |
-| 53.4 | DH-D-XCUA-2 |  | in progress: provider, bundle, archtest rules, lane tests (`internal/testkit/web/lane_browser_cdp_test.go`) and both scenarios written; the signed-in site check is open and needs a person |
+| 53.4 | DH-D-XCUA-2 |  | in progress: provider, bundle, archtest rules, lane tests (`internal/testkit/web/lane_browser_cdp_test.go`) and both scenarios written; both manual checks seen by the agent. Seen on the way: Edge 159.0.4402.55 on Windows ends when started with `--remote-debugging-pipe` (`browser/unavailable`, EOF on the pipe), so Edge stays out of the discovery list; DH-E-XCUA-2 records its result |
 | 53.5 | DH-D-XCUA-3 |  |  |
 | 53.6 | DH-D-XCUA-4 |  |  |
 | 53.7 | DH-D-XCUA-5 |  |  |
@@ -34,7 +34,7 @@ A `later` row is authored by this stage and runs at its DH-S-58 step; its result
 | Step | Check | Seen | Operator | Commit | Label |
 | --- | --- | --- | --- | --- | --- |
 | 53.4 | Kill the host while its session's browser is open; see no browser process survive (DH-D-XCUA-2). | Built `dsh sdk` on a temp home, Windows, installed Chrome 159 headless, a scripted model whose `browser_navigate` opened a local page. The `dsh` process alone was killed, not its tree. All 11 Chrome processes exited by themselves within 10 s; the profile stayed. After a new `dsh` started on the same home, the profile and its run directory were gone and no Chrome process of it remained. | agent (Copilot), automated via `TestLaneBrowserCDPHostKill`; no person has looked yet | `af003c8f` + the iteration-2 worktree (committed with this row) | seen-by-agent |
-| 53.4 | Drive a signed-in site once. | Not done: it needs a person to sign in to a real site. |  |  | open |
+| 53.4 | Drive a signed-in site once; record the approval and the website grant (DH-D-XCUA-2, DH-D-MEDIA-5). | Built `dsh web` on a temp home, Windows, installed Chrome 159.0.8154.113 headless, a scripted model, and the fixture's login site on 127.0.0.1 (not a public site), whose sign-in answers with a session cookie. After the login page showed its password field, the page load that signs in asked "act on http://127.0.0.1:<port>, where you are signed in" and was allowed once. The click on the signed-in page asked again: denied, the card read `approval/rejected` and the server saw no request. The next click asked and was allowed for the session; two more clicks ran `allowed-by-grant` with no new approval, and the server saw three clicks, each with the cookie. No process of the host or its browser remained. | agent (Copilot), automated via `TestCDPSignedInSite` with [DH-S-53-cdp-layer.yml](DH-S-53-cdp-layer.yml); no person has looked yet | `9fc26a35` + the iteration-3 worktree (committed with this row) | seen-by-agent |
 
 ## Owner defaults (M2-C-4)
 

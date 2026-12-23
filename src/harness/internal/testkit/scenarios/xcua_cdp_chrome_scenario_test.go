@@ -5,6 +5,7 @@ package scenarios
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -42,6 +43,7 @@ func startCDPSite(t *testing.T, addr string) *cdpSite {
 		if err != nil {
 			t.Fatal(err)
 		}
+		t.Cleanup(func() { ln.Close() })
 		srv := httptest.NewUnstartedServer(h)
 		srv.Listener.Close()
 		srv.Listener = ln
@@ -105,7 +107,7 @@ func (s *cdpSite) count(prefix string) int {
 }
 
 // cdpProfiles are the browser processes of home's cdp profiles, by profile.
-func cdpProfiles(t *testing.T, home string) map[string]int {
+func cdpProfiles(t testing.TB, home string) map[string]int {
 	t.Helper()
 	files, err := filepath.Glob(filepath.Join(home, "run", "browser-cdp-*", "p-*", "dsh-owner.json"))
 	if err != nil {
@@ -123,21 +125,96 @@ func cdpProfiles(t *testing.T, home string) map[string]int {
 	return out
 }
 
-// cdpUsing are the processes started with profile.
-func cdpUsing(t *testing.T, profile string) []launcher.Proc {
-	t.Helper()
-	return slices.DeleteFunc(launcher.Processes(t), func(p launcher.Proc) bool { return !strings.Contains(p.Args, profile) })
+// cdpWatch follows the processes of the hosts on home, to show at the end that
+// none of them, a browser above all, survives. A browser's helper processes do
+// not all name its profile, so they are followed by their place in the tree.
+type cdpWatch struct {
+	home  string
+	procs map[launcher.Proc]string // without Parent; its profile, or "" outside a browser of the provider
 }
 
-// cdpGone fails, keeping the process list and the profile path, unless profile
-// and every process using it are gone within a minute.
-func cdpGone(t *testing.T, when, profile string) {
-	t.Helper()
+// watchCDP follows home, and fails tb at its cleanup if a process seen there is
+// still running. It is called before the first host starts, so that the check
+// comes after the hosts have stopped.
+func watchCDP(tb testing.TB, home string) *cdpWatch {
+	tb.Helper()
+	w := &cdpWatch{home: home, procs: map[launcher.Proc]string{}}
+	tb.Cleanup(func() {
+		var left []launcher.Proc
+		if !pollUntil(time.Minute, 500*time.Millisecond, func() bool {
+			left = w.alive(tb, "")
+			return len(left) == 0
+		}) {
+			tb.Errorf("processes of the hosts on %s survive them: %v; profiles: %v", home, left, slices.Collect(maps.Values(w.procs)))
+		}
+	})
+	return w
+}
+
+// host follows the host whose root process is pid. Its cleanup looks once more
+// before the host is stopped, so an early exit of the scenario is covered.
+func (w *cdpWatch) host(tb testing.TB, pid int) {
+	tb.Helper()
+	tb.Cleanup(func() { w.note(tb, pid) })
+}
+
+// note records what runs below the host pid and in the profiles of home.
+func (w *cdpWatch) note(tb testing.TB, pid int) {
+	tb.Helper()
+	ps := launcher.Processes(tb)
+	add := func(root int, mark, profile string) {
+		if !slices.ContainsFunc(ps, func(p launcher.Proc) bool { return p.PID == root && strings.Contains(p.Args, mark) }) {
+			return // it has ended, and its pid may be another's now
+		}
+		tree := launcher.Tree(ps, root)
+		for _, p := range ps {
+			if key := (launcher.Proc{PID: p.PID, Args: p.Args}); slices.Contains(tree, p.PID) && w.procs[key] == "" {
+				w.procs[key] = profile
+			}
+		}
+	}
+	for profile, owner := range cdpProfiles(tb, w.home) {
+		add(owner, cdpMark(profile), profile)
+	}
+	add(pid, w.home, "")
+}
+
+// cdpMark is the part of a profile's path no other profile has. The path before
+// it can be spelled otherwise on a command line (a Windows short name).
+func cdpMark(profile string) string {
+	return filepath.Join(filepath.Base(filepath.Dir(profile)), filepath.Base(profile))
+}
+
+// alive are the followed processes that still run: those of profile, or all
+// when it is empty.
+func (w *cdpWatch) alive(tb testing.TB, profile string) []launcher.Proc {
+	tb.Helper()
+	return slices.DeleteFunc(launcher.Processes(tb), func(p launcher.Proc) bool {
+		of, ok := w.procs[launcher.Proc{PID: p.PID, Args: p.Args}]
+		if ok && (profile == "" || of == profile) {
+			return false
+		}
+		for _, of := range w.procs {
+			if of != "" && (profile == "" || of == profile) && strings.Contains(p.Args, cdpMark(of)) {
+				return false
+			}
+		}
+		return true
+	})
+}
+
+// gone fails, keeping the process list and the profile path, unless profile and
+// every process of its browser are gone within a minute.
+func (w *cdpWatch) gone(tb testing.TB, when, profile string) {
+	tb.Helper()
+	if !slices.Contains(slices.Collect(maps.Values(w.procs)), profile) {
+		tb.Errorf("%s: no process of profile %s was seen while it was open", when, profile)
+	}
 	if !pollUntil(time.Minute, 500*time.Millisecond, func() bool {
 		_, err := os.Stat(profile)
-		return os.IsNotExist(err) && len(cdpUsing(t, profile)) == 0
+		return os.IsNotExist(err) && len(w.alive(tb, profile)) == 0
 	}) {
-		t.Errorf("%s: profile %s or its browser survives: %v", when, profile, cdpUsing(t, profile))
+		tb.Errorf("%s: profile %s or its browser survives: %v", when, profile, w.alive(tb, profile))
 	}
 }
 
@@ -202,8 +279,9 @@ func cdpCallOf(name string, args map[string]any) scriptedCall {
 // Preflight (TEC-3): scenario.BrowserPreflight on Chrome; without DSH_BROWSER
 // the run is "dropped (environment unavailable: chromium)", and a browser that
 // does not start is "fail (preflight: chromium)".
-// Cleanup: the hosts are stopped and the home removed; a surviving browser
-// fails the run, with the process list and the profile path kept.
+// Cleanup: the hosts are stopped and the home removed; a surviving process of a
+// host or its browser fails the run, with the process list and the profile path
+// kept, however the run ended (cdpWatch).
 //
 // Inputs: DSH_BROWSER; DSH_SCENARIO_CDP_ADDR, an address of this machine outside
 // the ranges the guard refuses, for the test server; DSH_SCENARIO_CDP_LAYER, a
@@ -227,19 +305,47 @@ func TestCDPOnRealChrome(t *testing.T) {
 			Provider: need(t, "DSH_SCENARIO_CDP_ROUTE", "the route the layer registers on the scripted endpoint"),
 			Model:    need(t, "DSH_SCENARIO_CDP_MODEL", "a model of that route"),
 		}
-		xcua2Run(t, s, route, s.Home, addr, layer, info.Path)
+		xcua2Run(t, s, s.Bin, route, s.Home, addr, layer, info.Path)
 		if edge == "none" {
 			t.Logf("evidence: Edge: not run, this machine has none")
 			return
 		}
-		// Edge's result is a finding, not a condition of the scenario.
-		failed := t.Failed()
-		t.Run("edge", func(t *testing.T) { xcua2Run(t, s, route, t.TempDir(), addr, layer, edge) })
-		t.Logf("evidence: Edge on %s: passed %v", runtime.GOOS, failed == t.Failed())
+		// Edge's result is a finding, not a condition of the scenario, so it runs
+		// in a process of its own, which writes no row.
+		self, err := os.Executable()
+		if err != nil {
+			t.Fatal(err)
+		}
+		h, err := launcher.Run(s, 25*time.Minute, launcher.Program{
+			Argv: []string{self, "-test.run=^TestCDPOnEdge$", "-test.v", "-test.timeout=20m"},
+			Env:  []string{cdpEdgeRun + "=1", scenario.ReportEnv + "=", scenario.RequireEnv + "="},
+		})
+		out := h.Stdout.String()
+		passed := err == nil && h.Process.ExitCode() == 0 && strings.Contains(out, "--- PASS: TestCDPOnEdge")
+		t.Logf("evidence: Edge on %s: passed %v (%v)\n%s%s", runtime.GOOS, passed, err, out, h.Stderr.String())
 	})
 }
 
-func xcua2Run(t *testing.T, s *scenario.S, route *protocol.ModelRoute, home, addr, layer, browser string) {
+// cdpEdgeRun marks the process TestCDPOnRealChrome starts for Edge.
+const cdpEdgeRun = "DSH_SCENARIO_CDP_EDGE_RUN"
+
+// TestCDPOnEdge is DH-E-XCUA-2's Edge run, in the process that scenario starts
+// for it. It is no scenario of its own.
+func TestCDPOnEdge(t *testing.T) {
+	if os.Getenv(cdpEdgeRun) == "" {
+		t.Skip("TestCDPOnRealChrome runs it in a process of its own")
+	}
+	xcua2Run(t, t, scenario.Bin(t), &protocol.ModelRoute{
+		Provider: need(t, "DSH_SCENARIO_CDP_ROUTE", "the route the layer registers on the scripted endpoint"),
+		Model:    need(t, "DSH_SCENARIO_CDP_MODEL", "a model of that route"),
+	}, t.TempDir(), need(t, "DSH_SCENARIO_CDP_ADDR", "a local address outside the guard's refused ranges"),
+		need(t, "DSH_SCENARIO_CDP_LAYER", "a layer over {endpoint}, {origin} and {browser} turning x.browser.cdp on"),
+		need(t, "DSH_SCENARIO_CDP_EDGE", "the path of Edge"))
+}
+
+// xcua2Run is the scenario on browser. The hosts stop, and the survivors are
+// looked for, among the cleanups of tb: the scenario, or the test outside one.
+func xcua2Run(t *testing.T, tb testing.TB, bin string, route *protocol.ModelRoute, home, addr, layer, browser string) {
 	t.Helper()
 	site := startCDPSite(t, addr)
 	m := startScriptedModel(t)
@@ -247,7 +353,9 @@ func xcua2Run(t *testing.T, s *scenario.S, route *protocol.ModelRoute, home, add
 	allow := sdkOptions{Approve: func(protocol.ApprovalRequest) protocol.ApprovalResult {
 		return protocol.ApprovalResult{Outcome: "allowed-once"}
 	}}
-	h := startSDKWith(t, s.Bin, nil, args, allow)
+	w := watchCDP(tb, home)
+	h := startSDKWith(t, bin, nil, args, allow)
+	w.host(tb, h.Process.Pid())
 	id := h.createIn(t, route, t.TempDir(), "workspace-write")
 
 	out := cdpOK(t, cdpTurn(t, h, m, id, "Open the site.",
@@ -282,6 +390,7 @@ func xcua2Run(t *testing.T, s *scenario.S, route *protocol.ModelRoute, home, add
 		t.Errorf("the redirecting link was asked for %d times, want once", n)
 	}
 
+	w.note(t, h.Process.Pid())
 	// The host alone, not its tree.
 	p, err := os.FindProcess(h.Process.Pid())
 	if err != nil {
@@ -290,11 +399,12 @@ func xcua2Run(t *testing.T, s *scenario.S, route *protocol.ModelRoute, home, add
 	if err := p.Kill(); err != nil {
 		t.Fatal(err)
 	}
-	byItself := pollUntil(15*time.Second, 500*time.Millisecond, func() bool { return len(cdpUsing(t, profile)) == 0 })
+	byItself := pollUntil(15*time.Second, 500*time.Millisecond, func() bool { return len(w.alive(t, profile)) == 0 })
 	t.Logf("evidence: %s: after the host was killed the browser exited by itself: %v", runtime.GOOS, byItself)
-	h = startSDKWith(t, s.Bin, nil, args, allow)
+	h = startSDKWith(t, bin, nil, args, allow)
+	w.host(tb, h.Process.Pid())
 	h.createIn(t, route, t.TempDir(), "workspace-write")
-	cdpGone(t, "after a new start", profile)
+	w.gone(t, "after a new start", profile)
 	if left := cdpProfiles(t, home); len(left) != 0 {
 		t.Errorf("orphaned profiles remain: %v", left)
 	}
