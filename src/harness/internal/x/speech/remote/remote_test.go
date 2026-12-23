@@ -11,7 +11,10 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/sharing"
@@ -45,7 +48,12 @@ func selected(t *testing.T, ep *speechstub.Endpoint, gate *sharing.Gate, cfg rem
 		cfg.URL = ep.URL()
 	}
 	p, err := remote.New(remote.Options{Config: cfg, Gate: gate, Egress: egress.New(egress.Config{}),
-		Credential: func(_ context.Context, ref string) (string, error) { return "token-for-" + ref, nil }})
+		Credential: func(_ context.Context, ref string) (string, error) {
+			if gate.Live() == 0 {
+				t.Error("the credential was read without a permit")
+			}
+			return "token-for-" + ref, nil
+		}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,7 +85,7 @@ func TestRemoteProviderIsASender(t *testing.T) {
 			s.Endpoint = ep.Origin()
 			tc.cfg.Kinds[sharing.SpeechAudio] = s
 			gate := sharing.New(tc.cfg, tc.lookup)
-			reg, p := selected(t, ep, gate, remote.Config{})
+			reg, p := selected(t, ep, gate, remote.Config{Credential: "speech"})
 			if st := p.Status(); st.State != speech.StateUnavailable || !strings.Contains(st.Reason, string(tc.cause)) {
 				t.Errorf("Status = %+v", st)
 			}
@@ -171,6 +179,128 @@ func TestRemoteBodyStallIsATimeout(t *testing.T) {
 	}
 	if n := gate.Live(); n != 0 {
 		t.Errorf("the permit was kept: %d live", n)
+	}
+}
+
+// silent is an endpoint that reads a request, says so on the channel and answers
+// nothing until the caller hangs up or the test ends.
+func silent(t *testing.T) (origin string, arrived <-chan struct{}) {
+	t.Helper()
+	got := make(chan struct{}, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		io.Copy(io.Discard, r.Body)
+		select {
+		case got <- struct{}{}:
+		default:
+		}
+		select {
+		case <-r.Context().Done():
+		case <-t.Context().Done():
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL, got
+}
+
+// A call cut while its request runs says what cut it. The caller's cancellation
+// also releases the permit, and is not reported as sharing turned off.
+func TestRemoteCutInFlightSaysWhy(t *testing.T) {
+	for name, tc := range map[string]struct {
+		cut   func(cancel func(), g *sharing.Gate, p *remote.Provider)
+		want  herr.Reason
+		cause error
+	}{
+		"the caller cancels": {func(cancel func(), _ *sharing.Gate, _ *remote.Provider) { cancel() }, speech.ReasonFailed, context.Canceled},
+		"sharing turned off": {func(_ func(), g *sharing.Gate, _ *remote.Provider) { g.Configure(sharing.Config{Off: true}) }, speech.ReasonSharingOff, nil},
+		"unloaded":           {func(_ func(), _ *sharing.Gate, p *remote.Provider) { p.Close() }, speech.ReasonUnavailable, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			origin, arrived := silent(t)
+			gate := sharing.New(shared(origin, true), nil)
+			p, err := remote.New(remote.Options{Config: remote.Config{URL: origin, Timeout: 20 * time.Second}, Gate: gate, Egress: egress.New(egress.Config{})})
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			done, finished := make(chan error, 1), make(chan struct{})
+			t.Cleanup(func() { cancel(); <-finished })
+			go func() {
+				defer close(finished)
+				_, err := p.Transcribe(ctx, wave.Silence(time.Second), speech.AutoLanguage)
+				done <- err
+			}()
+			select {
+			case <-arrived:
+			case err := <-done:
+				t.Fatalf("the call ended before it was cut: %v", err)
+			}
+			tc.cut(cancel, gate, p)
+			err = <-done
+			if outer(err) != tc.want || tc.cause != nil && !errors.Is(err, tc.cause) {
+				t.Errorf("Transcribe: %v, want %s over %v", err, tc.want, tc.cause)
+			}
+			if n := gate.Live(); n != 0 {
+				t.Errorf("the permit was kept: %d live", n)
+			}
+		})
+	}
+}
+
+// Close returns only once a running call has ended, and none is admitted after.
+func TestCloseWaitsForTheRunningCall(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const origin = "https://speech.example"
+		cut, release := false, make(chan struct{})
+		letGo := sync.OnceFunc(func() { close(release) })
+		p, err := remote.New(remote.Options{Config: remote.Config{URL: origin, Credential: "speech"}, Gate: sharing.New(shared(origin, true), nil), Egress: egress.New(egress.Config{}),
+			Credential: func(ctx context.Context, _ string) (string, error) {
+				<-ctx.Done()
+				cut = true
+				<-release
+				return "", ctx.Err()
+			}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		done, closed := make(chan error, 1), false
+		transcribe := func() error {
+			_, err := p.Transcribe(t.Context(), wave.Silence(time.Second), speech.AutoLanguage)
+			return err
+		}
+		var running sync.WaitGroup
+		t.Cleanup(func() { letGo(); p.Close(); running.Wait() })
+		running.Go(func() { done <- transcribe() })
+		synctest.Wait()
+		running.Go(func() { p.Close(); closed = true })
+		synctest.Wait()
+		if !cut || closed {
+			t.Errorf("while the call runs: cancelled %v, Close returned %v; want true, false", cut, closed)
+		}
+		letGo()
+		synctest.Wait()
+		if !closed {
+			t.Error("Close did not return after the call ended")
+		}
+		for name, err := range map[string]error{"cut by Close": <-done, "after Close": transcribe()} {
+			if outer(err) != speech.ReasonUnavailable {
+				t.Errorf("a call %s: %v, want speech/unavailable", name, err)
+			}
+		}
+	})
+}
+
+// A call whose caller has already gone is a cancelled call, though the gate
+// refuses it a permit, and nothing is sent.
+func TestRemoteCancelledBeforeItsPermit(t *testing.T) {
+	ep := speechstub.NewEndpoint(t)
+	_, p := selected(t, ep, sharing.New(shared(ep.Origin(), true), nil), remote.Config{})
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := p.Transcribe(ctx, wave.Silence(time.Second), speech.AutoLanguage); outer(err) != speech.ReasonFailed || !errors.Is(err, context.Canceled) {
+		t.Errorf("Transcribe: %v, want speech/failed over a cancellation", err)
+	}
+	if n := len(ep.Requests()); n != 0 {
+		t.Errorf("%d requests were sent", n)
 	}
 }
 
@@ -296,7 +426,7 @@ func TestRemoteErrorsRepeatNothingConfigured(t *testing.T) {
 			if outer(err) != tc.want || tc.cause != "" && !herr.Has(err, tc.cause) {
 				t.Fatalf("Transcribe: %v, want %s over %q", err, tc.want, tc.cause)
 			}
-			for _, private := range []string{ref, token, query} {
+			for _, private := range []string{tc.url, ref, token, query} {
 				if strings.Contains(err.Error(), private) {
 					t.Errorf("the error repeats %q: %v", private, err)
 				}
@@ -353,9 +483,12 @@ func TestRemoteErrorsRepeatNothingAnswered(t *testing.T) {
 		"not JSON":          "HTTP/1.1 200 OK\r\n\r\n%[1]s %[2]s",
 	} {
 		t.Run(name, func(t *testing.T) {
-			kept := make(chan bool, 1)
+			var arrived, kept atomic.Bool
 			endpoint := broken(t, func(r *http.Request) string {
-				kept <- !r.Close
+				arrived.Store(true)
+				if !r.Close {
+					kept.Store(true)
+				}
 				return fmt.Sprintf(answer+"%[3]s", text, r.Header.Get("Authorization"), "")
 			})
 			gate := sharing.New(shared(endpoint, true), nil)
@@ -373,8 +506,8 @@ func TestRemoteErrorsRepeatNothingAnswered(t *testing.T) {
 					t.Errorf("the error repeats %q: %v", private, err)
 				}
 			}
-			if <-kept {
-				t.Error("the request asks to keep its connection")
+			if !arrived.Load() || kept.Load() {
+				t.Errorf("a request arrived: %v, asking to keep its connection: %v; want one that closes it", arrived.Load(), kept.Load())
 			}
 			if n := gate.Live(); n != 0 {
 				t.Errorf("the permit was kept: %d live", n)

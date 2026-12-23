@@ -205,6 +205,16 @@ func TestTranscribeRoute(t *testing.T) {
 	}
 }
 
+// A selected provider that is not registered (its entry was removed) is named in
+// the answer, though the request named none.
+func TestTranscribeRouteNamesTheMissingSelection(t *testing.T) {
+	r := newRouteRig(t, cloud())
+	rec := r.dictate(t, "s1", "", wave.Silence(time.Second))
+	if rec.Code != http.StatusNotFound || !strings.Contains(rec.Body.String(), "No speech provider is called local.") {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+}
+
 // A malformed upload is refused, and the log says so without the piece of the
 // recording that the multipart reader quotes (P-202 (10) (6)).
 func TestTranscribeLogsNothingOfAMalformedUpload(t *testing.T) {

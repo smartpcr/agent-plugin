@@ -38,7 +38,8 @@ const (
 	// ReasonFailed is a recognition that ran and failed.
 	ReasonFailed herr.Reason = "speech/failed"
 	// ReasonSharingOff is a cloud provider asked to send while the sharing gate
-	// does not permit speech audio; nothing was sent.
+	// does not permit speech audio, and nothing was sent; or the gate withdrew its
+	// permit while the request ran, and the endpoint may have part of the audio.
 	ReasonSharingOff herr.Reason = "speech/sharing-off"
 )
 

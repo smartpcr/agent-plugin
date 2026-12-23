@@ -121,6 +121,10 @@ func TestCommandStartsNothingElseAgain(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	var s *starts
+	// Bounds the cases that wait for the provider to end their call; its cause is
+	// not the deadline the provider's own timeout gives.
+	bounded, stop := context.WithTimeoutCause(t.Context(), time.Minute, errors.New("the provider did not end the call"))
+	defer stop()
 	var closing sync.WaitGroup
 	t.Cleanup(closing.Wait)
 	for name, c := range map[string]struct {
@@ -162,7 +166,7 @@ func TestCommandStartsNothingElseAgain(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			s = startWith(t, command.Config{Command: prog, Timeout: c.timeout}, func(int) runFunc { return c.run })
 			if c.ctx == nil {
-				c.ctx = t.Context()
+				c.ctx = bounded
 			}
 			got, err := s.p.Transcribe(c.ctx, wave.Silence(time.Second/4), "auto")
 			if outer(err) != c.want || got.Text != "" {

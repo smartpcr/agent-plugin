@@ -222,11 +222,11 @@ func (d RouteDeps) problemOf(err error, provider, language string) *web.Problem 
 		Key: msg.Key(strings.Replace(string(reason), "/", ".", 1))}
 	switch reason {
 	case speech.ReasonUnavailable:
-		p.Status, p.RetryAfter, p.Args = http.StatusServiceUnavailable, 5, []any{cmp.Or(provider, "-")}
+		p.Status, p.RetryAfter, p.Args = http.StatusServiceUnavailable, 5, []any{cmp.Or(provider, d.Registry.Catalog().Selected, "-")}
 	case speech.ReasonBusy, speech.ReasonTimeout:
 		p.Status, p.RetryAfter = http.StatusServiceUnavailable, 1
 	case speech.ReasonUnknownProvider:
-		p.Status, p.Args = http.StatusNotFound, []any{provider}
+		p.Status, p.Args = http.StatusNotFound, []any{cmp.Or(provider, d.Registry.Catalog().Selected, "-")}
 	case speech.ReasonUnsupportedLanguage:
 		p.Status, p.Args = http.StatusUnprocessableEntity, []any{cmp.Or(language, speech.AutoLanguage)}
 	case speech.ReasonInvalidAudio:

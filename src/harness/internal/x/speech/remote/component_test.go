@@ -21,8 +21,8 @@ import (
 )
 
 // deps is a tree with the registry, egress and a gate that permits speech audio
-// to ep, and with store when it is set.
-func deps(t *testing.T, ep *speechstub.Endpoint, store *secret.Store) (*cordis.Context, *core.Registry) {
+// to origin, and with store when it is set.
+func deps(t *testing.T, origin string, store *secret.Store) (*cordis.Context, *core.Registry) {
 	t.Helper()
 	reg, err := core.New(core.Config{DefaultProvider: remote.DefaultID}, nil)
 	if err != nil {
@@ -41,7 +41,7 @@ func deps(t *testing.T, ep *speechstub.Endpoint, store *secret.Store) (*cordis.C
 				return err
 			}
 		}
-		_, err := sharing.Key.Provide(ctx, sharing.New(shared(ep.Origin(), true), nil))
+		_, err := sharing.Key.Provide(ctx, sharing.New(shared(origin, true), nil))
 		return err
 	})
 	if err != nil || f.Wait() != nil {
@@ -58,7 +58,7 @@ func TestMountedCredentialIsResolvedAtEachCall(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "secrets")
 	store := secret.NewStore(file.New(dir, file.Options{Keys: keychain.Key(keychain.NewMemory(), dir)}))
 	ref := secret.MustParse("secret://speech/token")
-	root, reg := deps(t, ep, store)
+	root, reg := deps(t, ep.Origin(), store)
 	f, err := root.Use(remote.Component, remote.Config{URL: ep.URL(), Credential: ref.String()})
 	if err != nil || f.Wait() != nil {
 		t.Fatal(err, f.Wait())
@@ -93,7 +93,7 @@ func TestMountedCredentialIsResolvedAtEachCall(t *testing.T) {
 // address stops the entry.
 func TestMountedWithoutItsCredentialSendsNothing(t *testing.T) {
 	ep := speechstub.NewEndpoint(t)
-	root, reg := deps(t, ep, nil)
+	root, reg := deps(t, ep.Origin(), nil)
 	for name, cfg := range map[string]remote.Config{
 		"malformed reference": {URL: ep.URL(), Credential: "../token"},
 		"refused address":     {URL: "http://speech.example"},
@@ -114,5 +114,31 @@ func TestMountedWithoutItsCredentialSendsNothing(t *testing.T) {
 	}
 	if _, err := reg.Transcribe(t.Context(), speech.Request{WAV: wave.Silence(time.Second)}); !herr.Has(err, speech.ReasonUnavailable) || len(ep.Requests()) != 0 {
 		t.Fatalf("without its credential: %v after %d requests", err, len(ep.Requests()))
+	}
+}
+
+// Unloading the entry cancels the request in flight.
+func TestUnloadEndsTheRequestInFlight(t *testing.T) {
+	origin, arrived := silent(t)
+	root, reg := deps(t, origin, nil)
+	f, err := root.Use(remote.Component, remote.Config{URL: origin, Timeout: 20 * time.Second})
+	if err != nil || f.Wait() != nil {
+		t.Fatal(err, f.Wait())
+	}
+	done, finished := make(chan error, 1), make(chan struct{})
+	t.Cleanup(func() { <-finished }) // the test's context, done by then, ends the call
+	go func() {
+		defer close(finished)
+		_, err := reg.Transcribe(t.Context(), speech.Request{WAV: wave.Silence(time.Second)})
+		done <- err
+	}()
+	select {
+	case <-arrived:
+	case err := <-done:
+		t.Fatalf("the call ended before the unload: %v", err)
+	}
+	f.Dispose()
+	if err := <-done; outer(err) != speech.ReasonUnavailable {
+		t.Errorf("a call cut by the unload: %v, want speech/unavailable", err)
 	}
 }

@@ -198,10 +198,13 @@ func TestCommandQueueIsBounded(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The plan seam holds the running recording until release closes.
-	entered, release := make(chan struct{}, 1), make(chan struct{})
-	held := func(context.Context, []string, []string) (sandbox.Launch, error) {
+	entered, release := make(chan struct{}, 3), make(chan struct{})
+	held := func(ctx context.Context, _, _ []string) (sandbox.Launch, error) {
 		entered <- struct{}{}
-		<-release
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
 		return sandbox.Launch{}, errors.New("held")
 	}
 	p, err := command.New(command.Options{Config: command.Config{Command: prog, Args: []string{command.PlaceholderWAV}, MaxPending: 1},
@@ -210,33 +213,38 @@ func TestCommandQueueIsBounded(t *testing.T) {
 		t.Fatal(err)
 	}
 	wav := wave.Silence(time.Second / 4)
-	done := make(chan error, 1)
-	t.Cleanup(func() {
-		select {
-		case <-release:
-		default:
-			close(release)
-		}
-		<-done
-	})
+	done, finished := make(chan error, 1), make(chan struct{})
+	letGo := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(func() { letGo(); <-finished })
 	go func() {
+		defer close(finished)
 		_, err := p.Transcribe(context.Background(), wav, "auto")
 		done <- err
 	}()
-	<-entered
-	if _, err := p.Transcribe(context.Background(), wav, "auto"); outer(err) != speech.ReasonBusy {
+	select {
+	case <-entered:
+	case err := <-done:
+		t.Fatalf("the first recording ended before its plan: %v", err)
+	}
+	// A second recording admitted by mistake would wait for the first.
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	if _, err := p.Transcribe(ctx, wav, "auto"); outer(err) != speech.ReasonBusy {
 		t.Errorf("second recording with a full queue: %v", err)
 	}
-	close(release)
+	letGo()
 	if err := <-done; outer(err) != speech.ReasonUnavailable {
 		t.Errorf("first recording: %v", err)
 	}
-	done <- nil
 	// The token is given back: a later recording is admitted again.
-	if _, err := p.Transcribe(context.Background(), wav, "auto"); outer(err) != speech.ReasonUnavailable {
+	if _, err := p.Transcribe(t.Context(), wav, "auto"); outer(err) != speech.ReasonUnavailable {
 		t.Errorf("recording after the queue drained: %v", err)
 	}
-	<-entered
+	select {
+	case <-entered:
+	default:
+		t.Error("the recording after the queue drained never reached its plan")
+	}
 }
 
 func TestCommandConfig(t *testing.T) {

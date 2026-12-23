@@ -18,7 +18,7 @@ import (
 // its removal meanwhile: the recording is still gone when the call returns.
 func TestCommandRemovesABrieflyHeldRecording(t *testing.T) {
 	runDir := t.TempDir()
-	closed := make(chan error, 1)
+	closed, held := make(chan error, 1), false
 	p, err := command.New(command.Options{
 		Config: command.Config{Command: stub(t), Args: []string{command.PlaceholderWAV}},
 		RunDir: runDir, Plan: unconfined(),
@@ -34,6 +34,7 @@ func TestCommandRemovesABrieflyHeldRecording(t *testing.T) {
 			if err := os.RemoveAll(spec.Dir); err == nil {
 				t.Error("the held recording could be removed: the test holds nothing")
 			}
+			held = true
 			time.AfterFunc(100*time.Millisecond, func() { closed <- windows.CloseHandle(h) })
 			r := subprocess.Result{Started: true}
 			r.Stdout.Bytes = []byte("hello")
@@ -49,6 +50,10 @@ func TestCommandRemovesABrieflyHeldRecording(t *testing.T) {
 	}
 	if left, err := os.ReadDir(runDir); err != nil || len(left) != 0 {
 		t.Errorf("the run directory holds %v, %v after the call", left, err)
+	}
+	// Only a held recording is ever closed: without one nothing would be sent.
+	if !held {
+		t.Fatal("the recording was never held open")
 	}
 	if err := <-closed; err != nil {
 		t.Error(err)

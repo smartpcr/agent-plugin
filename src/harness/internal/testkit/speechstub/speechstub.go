@@ -84,7 +84,8 @@ func (o Options) Env() []string {
 	return env
 }
 
-// Records reads the record file's lines; none when it does not exist.
+// Records reads the record file's lines; none when it does not exist or is still
+// empty.
 func Records(t testing.TB, path string) []string {
 	t.Helper()
 	b, err := os.ReadFile(filepath.Clean(path))
@@ -94,7 +95,11 @@ func Records(t testing.TB, path string) []string {
 	if err != nil {
 		t.Fatalf("speechstub: read records: %v", err)
 	}
-	return strings.Split(strings.TrimRight(string(b), "\n"), "\n")
+	text := strings.TrimRight(string(b), "\n")
+	if text == "" {
+		return nil
+	}
+	return strings.Split(text, "\n")
 }
 
 // Request is one request the endpoint received.

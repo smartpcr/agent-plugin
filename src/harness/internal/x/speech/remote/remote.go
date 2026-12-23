@@ -4,8 +4,10 @@
 // a speech-audio permit from the sharing gate (A18). It is explicit and never a
 // fallback: the core calls it only when it is the provider named or selected.
 // A refused permit is speech/sharing-off wrapping the gate's own error, returned
-// before any request is built, so nothing leaves the machine (P-18). Nothing is
-// kept: the recording and the text live for one call.
+// before any request is built, so nothing leaves the machine (P-18); a permit
+// withdrawn while a request runs ends that request with the same reason. Nothing
+// is kept: the recording and the text live for one call, and Close ends the calls
+// still running.
 package remote
 
 import (
@@ -23,6 +25,7 @@ import (
 	"net/textproto"
 	"net/url"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -167,7 +170,19 @@ type Options struct {
 }
 
 // Provider is the remote speech.Provider.
-type Provider struct{ o Options }
+type Provider struct {
+	o Options
+	// stop is cancelled by Close, which then waits on calls: every running call
+	// ends, its permit released, before Close returns, and none starts after.
+	stop   context.Context
+	halt   context.CancelFunc
+	mu     sync.Mutex
+	closed bool
+	calls  sync.WaitGroup
+}
+
+// errUnloaded is the cause of a call Close cut.
+var errUnloaded = herr.New(speech.ReasonUnavailable, "the speech provider was unloaded")
 
 var _ speech.Provider = (*Provider)(nil)
 
@@ -181,7 +196,18 @@ func New(o Options) (*Provider, error) {
 		return nil, errors.New("x.speech.remote: the sharing gate and the egress service are required")
 	}
 	o.Config = cfg
-	return &Provider{o: o}, nil
+	stop, halt := context.WithCancel(context.Background())
+	return &Provider{o: o, stop: stop, halt: halt}, nil
+}
+
+// Close cancels every running call, waits until each has ended and admits no
+// more: after it nothing is sent and no recording or token is held.
+func (p *Provider) Close() {
+	p.mu.Lock()
+	p.closed = true
+	p.mu.Unlock()
+	p.halt()
+	p.calls.Wait()
 }
 
 // Info implements speech.Provider.
@@ -212,9 +238,23 @@ func (p *Provider) Status() speech.Status {
 // Transcribe implements speech.Provider. The permit is asked for first: a
 // refusal returns before any request is built.
 func (p *Provider) Transcribe(ctx context.Context, wav []byte, language string) (speech.Transcript, error) {
+	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		return speech.Transcript{}, errUnloaded
+	}
+	p.calls.Add(1)
+	p.mu.Unlock()
+	defer p.calls.Done()
+	ctx, end := context.WithCancelCause(ctx)
+	defer end(nil)
+	defer context.AfterFunc(p.stop, func() { end(errUnloaded) })()
 	c := p.o.Config
 	permit, err := p.o.Gate.PermitFor(ctx, sharing.SpeechAudio)
-	if err != nil {
+	switch {
+	case err != nil && ctx.Err() != nil:
+		return speech.Transcript{}, failed(ctx, err, "")
+	case err != nil:
 		return speech.Transcript{}, herr.Wrap(speech.ReasonSharingOff, err, "speech audio may not be sent; nothing was sent")
 	}
 	defer permit.Release()
@@ -225,12 +265,19 @@ func (p *Provider) Transcribe(ctx context.Context, wav []byte, language string) 
 		if p.o.Credential == nil {
 			return speech.Transcript{}, herr.New(speech.ReasonUnavailable, "no credential resolver is mounted")
 		}
-		if token, err = p.o.Credential(ctx, c.Credential); err != nil {
+		token, err = p.o.Credential(ctx, c.Credential)
+		switch {
+		case err != nil && ctx.Err() != nil:
+			return speech.Transcript{}, failed(ctx, err, "")
+		case err != nil:
 			return speech.Transcript{}, unread(err)
 		}
 	}
 	client, err := p.o.Egress.Client(string(sharing.SpeechAudio), permit, egress.Options{Label: "x.speech.remote", Owner: ctx, Guard: clearText(c.URL)})
-	if err != nil {
+	switch {
+	case err != nil && ctx.Err() != nil:
+		return speech.Transcript{}, failed(ctx, err, "")
+	case err != nil:
 		return speech.Transcript{}, herr.Wrap(speech.ReasonSharingOff, err, "speech audio may not be sent; nothing was sent")
 	}
 	defer p.o.Egress.Release(client)
@@ -252,22 +299,15 @@ func (p *Provider) Transcribe(ctx context.Context, wav []byte, language string) 
 	req.Close = true
 	start := time.Now()
 	resp, err := client.Do(req)
-	switch {
-	case err != nil && egress.IsNotPermitted(err):
-		return speech.Transcript{}, herr.Wrap(speech.ReasonSharingOff, unquoted(err), "speech audio may not be sent to this endpoint")
-	case err != nil && deadline(ctx, err):
-		return speech.Transcript{}, herr.Wrap(speech.ReasonTimeout, unquoted(err), fmt.Sprintf("the speech endpoint did not answer within %s", c.Timeout))
-	case err != nil:
-		return speech.Transcript{}, herr.Wrap(speech.ReasonFailed, unquoted(err), "the speech endpoint gave no answer")
+	if err != nil {
+		return speech.Transcript{}, failed(ctx, err, "the speech endpoint gave no answer")
 	}
 	defer resp.Body.Close()
 	answer, err := io.ReadAll(io.LimitReader(resp.Body, maxAnswer+1))
 	took := time.Since(start).Seconds()
 	switch {
-	case err != nil && deadline(ctx, err):
-		return speech.Transcript{}, herr.Wrap(speech.ReasonTimeout, unquoted(err), fmt.Sprintf("the speech endpoint did not finish its answer within %s", c.Timeout))
 	case err != nil:
-		return speech.Transcript{}, herr.Wrap(speech.ReasonFailed, unquoted(err), "the speech endpoint's answer was cut off")
+		return speech.Transcript{}, failed(ctx, err, "the speech endpoint's answer was cut off")
 	case resp.StatusCode != http.StatusOK:
 		return speech.Transcript{}, herr.Newf(speech.ReasonFailed, "the speech endpoint answered %d", resp.StatusCode)
 	case len(answer) > maxAnswer:
@@ -282,12 +322,22 @@ func (p *Provider) Transcribe(ctx context.Context, wav []byte, language string) 
 	return speech.Transcript{Text: strings.TrimSpace(*out.Text), RecognitionSeconds: took}, nil
 }
 
-// deadline reports whether err ends the exchange because its deadline passed,
-// whether while waiting for the headers or while reading the body: a body read
-// cut by the deadline may surface as a plain read error, so the context's
-// cause is checked as well.
-func deadline(ctx context.Context, err error) bool {
-	return errors.Is(err, context.DeadlineExceeded) || errors.Is(context.Cause(ctx), context.DeadlineExceeded)
+// failed gives err, which ended a call at any step, its reason; what describes a
+// failure that is none of the known ones. Whether the call's own context is over
+// is asked first: its end also releases the permit, so the gate's or egress's
+// error then says that speech audio may not be sent, which is not what happened.
+func failed(ctx context.Context, err error, what string) error {
+	switch cause := context.Cause(ctx); {
+	case errors.Is(cause, errUnloaded):
+		return errUnloaded
+	case errors.Is(cause, context.DeadlineExceeded), errors.Is(err, context.DeadlineExceeded):
+		return herr.Wrap(speech.ReasonTimeout, context.DeadlineExceeded, "the speech request ran out of time")
+	case cause != nil:
+		return herr.Wrap(speech.ReasonFailed, context.Canceled, "the speech request was cancelled")
+	case egress.IsNotPermitted(err):
+		return herr.Wrap(speech.ReasonSharingOff, unquoted(err), "speech audio may not be sent to this endpoint")
+	}
+	return herr.Wrap(speech.ReasonFailed, unquoted(err), what)
 }
 
 // form is the multipart body: the recording as the file part, the model and,

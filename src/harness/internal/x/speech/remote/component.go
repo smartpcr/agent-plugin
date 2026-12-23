@@ -20,7 +20,8 @@ const Name = "x.speech.remote"
 // the sharing gate's speech-audio permit, registered in x.speech while mounted.
 // Its credential is a secret reference resolved through the secret store at
 // each call; with the store not mounted a configured credential leaves the
-// provider unavailable rather than sending without it.
+// provider unavailable rather than sending without it. On unload the running
+// calls are cancelled and drained.
 var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error {
 	reg, err := speech.Key.Get(ctx)
 	if err != nil {
@@ -60,7 +61,8 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 		if err != nil {
 			return nil, err
 		}
-		return func() error { unregister(); return nil }, nil
+		// Unregistered first, so no new call reaches it.
+		return func() error { unregister(); p.Close(); return nil }, nil
 	})
 	return err
 }, cordis.WithInject(speech.Key.Name(), egress.Key.Name(), sharing.Key.Name()))

@@ -4,7 +4,8 @@
 // owner-only file in a fresh directory under its run directory, starts the
 // configured program through internal/world/subprocess with the {wav} and
 // {language} placeholders filled, under a read-only policy whose only write
-// root is that directory and with the network denied, reads bounded output as
+// root is that directory and with the network denied (confinementNotes names
+// the two confinements that leave it reachable), reads bounded output as
 // the transcript, and removes the directory before it returns. A start the
 // sandbox reports as failed is made once more, never a third time (P-202); a
 // program that ran is never started again. Nothing is
@@ -129,7 +130,7 @@ func jsonField(output string) string {
 }
 
 // Planner returns the sandbox plan of one run: argv is the command and
-// writeRoots the only directories it may write. The network is never granted.
+// writeRoots the only directories it may write.
 type Planner func(ctx context.Context, argv, writeRoots []string) (sandbox.Launch, error)
 
 // Options are what a Provider is built over.
