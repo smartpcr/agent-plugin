@@ -110,12 +110,10 @@ type Answer struct {
 	// Slot is the prefix of the slot's element id; Server names the server or
 	// the skill set.
 	Slot, Server string
-	// Outcome is "authorize", "unlinked", "installed", "verified" or "failed";
-	// "" is an empty slot.
+	// Outcome is "authorize", "unlinked", "installed", "verified" or "failed".
 	Outcome string
 	// URL is the authorization page; Problem is an error code.
 	URL, Problem string
-	OOB          bool
 }
 
 type acted struct {
@@ -285,7 +283,8 @@ func (a action) handle(rq *web.Request, d Deps) web.Response {
 // when they changed. The web providers are not: a redraw would undo a choice
 // being made. The skill sets are read again every SetsEvery. A row that appears
 // brings its answer slot. Once an account no longer waits for its
-// authorization, the link in its slot is spent and the slot is emptied.
+// authorization, the link in its slot is spent and is taken away; any other
+// answer in the slot stays, such as the reason an unlink failed.
 func Source(interval time.Duration, deps func() Deps) stream.Source {
 	return stream.Source{Topic: Topic, Class: stream.State, Access: access.Owner(),
 		Open: func(sub stream.Subscription) error {
@@ -319,9 +318,7 @@ func follow(sub stream.Subscription, interval time.Duration, deps func() Deps) {
 			sub.Replace("#connections-mcp", func() (ui.SafeHTML, error) { return mcpView.HTML(sub.Env(), m) })
 			sub.Replace("#connections-connectors", func() (ui.SafeHTML, error) { return connectorsView.HTML(sub.Env(), m) })
 			for _, server := range spent(last, m) {
-				sub.Replace("#account-"+server+"-answer", func() (ui.SafeHTML, error) {
-					return answerView.HTML(sub.Env(), Answer{Slot: accountSlot(server), Server: server, OOB: true})
-				})
+				sub.Replace("#account-"+server+"-authorize", func() (ui.SafeHTML, error) { return spentView.HTML(sub.Env(), server) })
 			}
 		}
 		last = m

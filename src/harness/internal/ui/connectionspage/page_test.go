@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -349,6 +350,9 @@ func watch(t *testing.T, d settings.Deps) *wire {
 	return w
 }
 
+// spentLink takes the used-up authorization link of "wiki" out of its slot.
+const spentLink = `<div id="account-wiki-authorize" hx-swap-oob="delete"></div>`
+
 // A watching tab's phases follow a link and an unlink made elsewhere, without
 // a request of its own; the link that was used up is taken away.
 func TestPhasesUpdateOnTheStream(t *testing.T) {
@@ -366,10 +370,63 @@ func TestPhasesUpdateOnTheStream(t *testing.T) {
 	at = w.len()
 	r.approve(t, "wiki", u)
 	w.after(t, at, `id="account-wiki" data-phase="linked"`)
-	w.after(t, at, `id="account-wiki-answer" role="status" hx-swap-oob="true"></div>`)
+	w.after(t, at, spentLink)
 	at = w.len()
 	if err := r.m.Unlink(t.Context(), "wiki"); err != nil {
 		t.Fatal(err)
 	}
 	w.after(t, at, `id="account-wiki" data-phase="unlinked"`)
+}
+
+// linkingAccount is "wiki" waiting for its authorization; Unlink ends the wait
+// in the phase after and answers err.
+type linkingAccount struct {
+	fixedAccounts
+	ended atomic.Bool
+	after oauth.Phase
+	err   error
+}
+
+func (l *linkingAccount) Accounts(context.Context) []oauth.Account {
+	if l.ended.Load() {
+		return []oauth.Account{{Server: "wiki", Phase: l.after}}
+	}
+	return []oauth.Account{{Server: "wiki", Phase: oauth.Linking}}
+}
+
+func (l *linkingAccount) Unlink(context.Context, string) error {
+	l.ended.Store(true)
+	return l.err
+}
+
+// The answer to an unlink made while the account waits for its authorization
+// outlives the wait: the stream takes away the spent link, not the slot. A
+// failed unlink of an account being re-linked leaves it linked.
+func TestUnlinkAnswerOutlivesTheWait(t *testing.T) {
+	owner := peer{access.OwnerPrincipal()}
+	for _, c := range []struct {
+		after  oauth.Phase
+		err    error
+		answer string
+	}{
+		{oauth.Unlinked, nil, `data-outcome="unlinked"`},
+		{oauth.Linked, herr.New("secret/unwritable", "the store is read-only"), `<code>secret/unwritable</code>`},
+	} {
+		t.Run(string(c.after), func(t *testing.T) {
+			l := &linkingAccount{after: c.after, err: c.err}
+			d := settings.Deps{Accounts: func() (connectionspage.Accounts, bool) { return l, true }}
+			w := watch(t, d)
+			w.after(t, 0, `id="account-wiki" data-phase="linking"`)
+			at := w.len()
+			code, body := serve(t, owner, settings.ConnectionAccountRoutes(d))("/connections/wiki/sign-out", url.Values{web.TokenField: {owner.FormToken()}})
+			if code != http.StatusOK || !strings.Contains(body, c.answer) {
+				t.Fatalf("sign-out = %d without %s:\n%s", code, c.answer, body)
+			}
+			w.after(t, at, `id="account-wiki" data-phase="`+string(c.after)+`"`)
+			w.after(t, at, spentLink)
+			if s := w.since(at); strings.Contains(s, `id="account-wiki-answer" role="status" hx-swap-oob`) {
+				t.Errorf("the stream replaced the answer:\n%s", s)
+			}
+		})
+	}
 }
