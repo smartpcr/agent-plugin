@@ -297,6 +297,15 @@ func (s *session) Screenshot(ctx context.Context, id string, o browser.ShotOptio
 		if err != nil {
 			return err
 		}
+		// Not the image's width over the viewport's: the image includes a classic
+		// scrollbar and the viewport's width does not.
+		var scale float64
+		if err := evaluate(c, "window.devicePixelRatio", &scale); err != nil {
+			return err
+		}
+		if !o.FullPage {
+			scale *= m.CSSVisualViewport.Scale // the pinch zoom, which a full page is without
+		}
 		r, err := chromedp.Call(c, page.CaptureScreenshot, page.CaptureScreenshotParams{Format: page.CaptureScreenshotFormatPng, CaptureBeyondViewport: new(o.FullPage)})
 		if err != nil {
 			return err
@@ -306,12 +315,8 @@ func (s *session) Screenshot(ctx context.Context, id string, o browser.ShotOptio
 			return fmt.Errorf("browser: the screenshot: %w", err)
 		}
 		img = browser.Image{MIME: a.MediaType, Data: a.Data, Width: a.Width, Height: a.Height}
-		width := m.CSSVisualViewport.ClientWidth
-		if o.FullPage {
-			width = m.CSSContentSize.Width
-		}
 		s.mu.Lock()
-		t.shot = shot{scale: float64(a.Width) / max(width, 1), full: o.FullPage}
+		t.shot = shot{scale: scale, full: o.FullPage}
 		s.mu.Unlock()
 		return nil
 	})

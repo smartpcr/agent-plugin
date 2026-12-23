@@ -1,6 +1,7 @@
 package browsercdp_test
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -322,6 +324,91 @@ func TestInput(t *testing.T) {
 	if err := b.Click(ctx, "", browser.Target{Ref: "s0e1"}); herr.Kind(err) != browser.ReasonStaleReference {
 		t.Errorf("an unknown ref: %v", err)
 	}
+}
+
+// attachable starts a Chrome that shows its scrollbars, which a headless launch
+// hides, and returns its DevTools endpoint.
+func attachable(t *testing.T, hostRules string) string {
+	t.Helper()
+	cmd := exec.Command(chrome(t), "--headless=new", "--remote-debugging-port=0", "--no-first-run", "--window-size=1000,800",
+		"--force-device-scale-factor=2", "--host-resolver-rules="+hostRules, "--user-data-dir="+filepath.Join(t.TempDir(), "profile"), "about:blank")
+	stderr, err := cmd.StderrPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+	endpoint := make(chan string, 1)
+	go func() {
+		for sc := bufio.NewScanner(stderr); sc.Scan(); {
+			if _, ws, ok := strings.Cut(sc.Text(), "DevTools listening on "); ok {
+				endpoint <- strings.TrimSpace(ws)
+			}
+		}
+	}()
+	select {
+	case ws := <-endpoint:
+		return ws
+	case <-time.After(30 * time.Second):
+		t.Fatal("Chrome printed no DevTools endpoint")
+		return ""
+	}
+}
+
+// TestPointBesideScrollbar: a point in a screenshot is the point on the page
+// when a scrollbar takes part of the window, in an attached browser.
+func TestPointBesideScrollbar(t *testing.T) {
+	// The styled scrollbar takes its room on every system, overlay ones too.
+	rules := serve(t, pages(map[string]string{
+		"a.example/": `<style>::-webkit-scrollbar{width:40px}body{margin:0;height:4000px}#log{position:fixed}
+				button{position:absolute;left:800px;width:16px;height:16px;padding:0}</style>
+			<div id=log></div><button style="top:500px" onclick="log.textContent+=' top'"></button>
+			<button style="top:1100px" onclick="log.textContent+=' lower'"></button>
+			<script>log.textContent='gutter '+(innerWidth-document.documentElement.clientWidth)
+			onscroll=()=>{if(scrollY==600)log.textContent+=' scrolled'}</script>`,
+	}))
+	g := &guarded{asked: make(chan browser.DocumentRequest, 100)}
+	p := provider(t, browsercdp.Options{Config: browsercdp.Config{CallTimeout: 15 * time.Second}})
+	ctx := t.Context()
+	b, err := p.Open(ctx, browser.OpenRequest{Session: me, Mode: browser.ModeAttach, AttachEndpoint: attachable(t, rules), Downloads: browser.DownloadsDeny, Guard: g.check})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := b.Close(context.Background()); err != nil {
+			t.Errorf("close: %v", err)
+		}
+	})
+	navigate(t, b, "http://a.example/")
+	wait := func(text string) {
+		t.Helper()
+		if err := b.WaitFor(ctx, "", browser.Condition{Text: text, Timeout: 3 * time.Second}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	click := func(full bool, x, y int) {
+		t.Helper()
+		if _, err := b.Screenshot(ctx, "", browser.ShotOptions{FullPage: full}); err != nil {
+			t.Fatal(err)
+		}
+		if err := b.Click(ctx, "", browser.Target{X: x, Y: y}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wait("gutter 40")
+	// The middle of a button, at two image pixels to the page's one.
+	click(false, 2*808, 2*508)
+	wait("gutter 40 top")
+	if err := b.Scroll(ctx, "", browser.Target{}, 0, 600); err != nil {
+		t.Fatal(err)
+	}
+	wait("top scrolled")
+	click(false, 2*808, 2*508)
+	wait("scrolled lower")
+	click(true, 2*808, 2*1108)
+	wait("lower lower")
 }
 
 func TestTabs(t *testing.T) {

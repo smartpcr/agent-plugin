@@ -306,12 +306,17 @@ func TestMethodsSendTheirCommands(t *testing.T) {
 			t.Errorf("%s sent %q, want %q", c.name, got, c.want)
 		}
 	}
+	// Two device pixels to a CSS pixel, a pinch zoom of 1.5 and a scrollbar beside
+	// the viewport: the image has three pixels to the page's one.
+	p.mu.Lock()
+	p.answers["Runtime.evaluate"] = `{"result":{"type":"number","value":2}}`
+	p.answers["Page.getLayoutMetrics"] = `{"cssVisualViewport":{"offsetX":0,"offsetY":0,"pageX":0,"pageY":0,"clientWidth":60,"clientHeight":33,"scale":1.5,"zoom":1},"cssContentSize":{"x":0,"y":0,"width":90,"height":50}}`
+	p.mu.Unlock()
 	img, err := s.Screenshot(t.Context(), "", browser.ShotOptions{})
 	if err != nil || img.MIME != "image/png" || img.Width != 200 || img.Height != 100 {
 		t.Fatalf("screenshot %s %dx%d, %v", img.MIME, img.Width, img.Height, err)
 	}
-	// A point of the image, which has two pixels to the page's one.
-	if err := s.Click(t.Context(), "", browser.Target{X: 60, Y: 40}); err != nil {
+	if err := s.Click(t.Context(), "", browser.Target{X: 90, Y: 60}); err != nil {
 		t.Fatal(err)
 	}
 	p.await(t, "Input.dispatchMouseEvent", `"mousePressed","x":30,"y":20`, 1)
