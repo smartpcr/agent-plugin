@@ -34,6 +34,7 @@ A service is a key a component provides to the tree; another component injects i
 | `host.inventory` | `host.inventory` |
 | `host.launch` | `host.launch` |
 | `host.listen` | `host.listen` |
+| `host.openpath` | `host.openpath` |
 | `host.otlplog` | `host.otlplog` |
 | `host.report` | `host.report` |
 | `host.routes.sessions.drafts` | `ui.composer` |
@@ -153,10 +154,13 @@ Every component a layer may name, the config type it takes, the services it prov
 | `host.inventory` |  | `host.inventory` |  | all |
 | `host.launch` | `launch.Config` | `host.launch` |  | all |
 | `host.listen` | `listen.Config` | `host.listen` |  | all |
+| `host.openpath` | `openpath.Config` | `host.openpath` |  | all |
 | `host.otlplog` | `struct {}` | `host.otlplog` |  | all |
 | `host.report` | `report.Config` | `host.report` |  | all |
+| `host.routes.creator` |  |  |  | all |
 | `host.routes.files` |  |  |  | all |
 | `host.routes.jobs` | `jobs.Config` |  |  | all |
+| `host.routes.openin` |  |  |  | all |
 | `host.routes.sessions` | `sessions.Config` |  |  | all |
 | `host.routes.settings` |  |  |  | all |
 | `host.routes.terminals` |  |  |  | all |

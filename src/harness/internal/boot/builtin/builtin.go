@@ -55,8 +55,11 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/inventory"
 	hostlaunch "github.com/smartpcr/agent-plugin/src/harness/internal/host/launch"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/listen"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/openpath"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/creator"
 	fileroutes "github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/files"
 	jobroutes "github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/jobs"
+	openinroutes "github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/openin"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/sessions"
 	settingroutes "github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/settings"
 	termroutes "github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/terminals"
@@ -111,6 +114,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/keys"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/menu"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/nav"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/openin"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/prefs"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/preview"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/product"
@@ -177,7 +181,8 @@ func Util() []catalog.Item {
 // Host is the host family's items: the sharing gate, and the host plane the web
 // profile mounts (the listener, admission, assets, the route table, the runtime
 // record, access, the stream hub, the conversation commands, the session routes, the workspace routes, the job routes, the settings and
-// credential routes, the session file reader and its routes, and the component inventory), and the
+// credential routes, the session file reader and its routes, the machine's applications and the "open in" route,
+// the "Create your plugin" route, and the component inventory), and the
 // optional OTLP log exporter (host.otlplog) and the typed reporting channels
 // over it (host.report), which no profile loads and which have no default
 // destination.
@@ -196,6 +201,9 @@ func Host() []catalog.Item {
 		{Name: workspaces.Name, Component: workspaces.Component, Config: reflect.TypeFor[workspaces.Config]()},
 		{Name: jobroutes.Name, Component: jobroutes.Component, Config: reflect.TypeFor[jobroutes.Config]()},
 		{Name: settingroutes.Name, Component: settingroutes.Component},
+		{Name: openpath.Name, Component: openpath.Component, Config: reflect.TypeFor[openpath.Config](), Provides: []string{openpath.Key.Name()}},
+		{Name: openinroutes.Name, Component: openinroutes.Component},
+		{Name: creator.Name, Component: creator.Component},
 		{Name: wsfiles.Name, Component: wsfiles.Component, Config: reflect.TypeFor[wsfiles.Config](), Provides: []string{wsfiles.Key.Name()}},
 		{Name: fileroutes.Name, Component: fileroutes.Component},
 		{Name: userterm.Name, Component: userterm.Component, Config: reflect.TypeFor[userterm.Config](), Provides: []string{userterm.Key.Name()}},
@@ -273,6 +281,7 @@ func UI() []catalog.Item {
 		{Name: docks.Name, Component: docks.Component},
 		{Name: preview.Name, Component: preview.Component},
 		{Name: sessionpanel.Name, Component: sessionpanel.Component},
+		{Name: openin.Name, Component: openin.Component, Provides: []string{openin.ChoiceKey.Name()}},
 		{Name: workjobs.Name, Component: workjobs.Component},
 		{Name: workfiles.Name, Component: workfiles.Component},
 		{Name: workpreset.Name, Component: workpreset.Component},

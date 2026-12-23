@@ -59,23 +59,29 @@ func newRemoteChromium(t *testing.T, env string) *chromium {
 // chromiumOn is the driver over remote (empty: Chromium here). Its browsers
 // live on a context of their own, not t.Context: testing cancels that before
 // the cleanups run, and a browser whose context ended cannot drain its page,
-// so every Close would report missing events. Cleanup closes each page, newest
-// first, and fails the scenario on any fault: incomplete evidence is no pass.
+// so every Close would report missing events. Cleanup closes the driver (close).
 func chromiumOn(t *testing.T, remote string) *chromium {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	c := &chromium{ctx: ctx, dir: t.TempDir(), remote: remote, fail: t.Errorf}
 	t.Cleanup(func() {
 		defer cancel()
-		var errs []error
-		for i := len(c.opened) - 1; i >= 0; i-- {
-			errs = append(errs, c.opened[i].Close())
-		}
-		if err := errors.Join(errs...); err != nil {
-			c.fail("closing Chromium: the browser evidence is incomplete: %v", err)
-		}
+		c.close()
 	})
 	return c
+}
+
+// close closes each page still open, newest first, and fails the scenario on
+// any fault: incomplete evidence is no pass. Closed pages are not closed again.
+func (c *chromium) close() {
+	var errs []error
+	for i := len(c.opened) - 1; i >= 0; i-- {
+		errs = append(errs, c.opened[i].Close())
+	}
+	c.opened = nil
+	if err := errors.Join(errs...); err != nil {
+		c.fail("closing Chromium: the browser evidence is incomplete: %v", err)
+	}
 }
 
 // start opens a browser on a fresh profile under the driver's directory, or a
@@ -111,6 +117,57 @@ func (c *chromium) tab(t *testing.T) *browser.Browser {
 	c.tabs = append(c.tabs, b)
 	c.opened = append(c.opened, b)
 	return b
+}
+
+// attach makes the first page of the Chromium at c.remote the normal window.
+func (c *chromium) attach() error {
+	b, err := browser.Attach(c.ctx, c.remote)
+	if err != nil {
+		return err
+	}
+	c.normal, c.tabs, c.opened = b, []*browser.Browser{b}, append(c.opened, b)
+	return nil
+}
+
+// twoTabs starts c's normal window and opens a second tab in it; each has run a
+// script.
+func (c *chromium) twoTabs() (one, two *browser.Browser, err error) {
+	if one, err = browser.New(c.ctx, filepath.Join(c.dir, "normal")); err != nil {
+		return nil, nil, err
+	}
+	c.normal, c.opened = one, append(c.opened, one)
+	if two, err = one.NewTab(); err != nil {
+		return nil, nil, fmt.Errorf("the second tab: %w", err)
+	}
+	c.opened = append(c.opened, two)
+	for i, b := range []*browser.Browser{one, two} {
+		if n, err := browser.Eval[int](b, "1 + 1"); err != nil || n != 2 {
+			return nil, nil, fmt.Errorf("tab %d runs no script: %d, %v", i+1, n, err)
+		}
+	}
+	return one, two, nil
+}
+
+// loaded opens at in the active tab and is the status and the text of the page it shows.
+func (c *chromium) loaded(at string) (status int, text string, err error) {
+	b := c.tabs[len(c.tabs)-1]
+	// A 4xx page can fail the navigation; its status decides.
+	navErr := b.Navigate(at)
+	raw, err := browser.Eval[json.RawMessage](b, `({Status: performance.getEntriesByType('navigation')[0].responseStatus, HTML: document.documentElement.outerHTML})`)
+	if err != nil {
+		return 0, "", errors.Join(navErr, err)
+	}
+	var page struct {
+		Status int
+		HTML   string
+	}
+	if err := json.Unmarshal(raw, &page); err != nil {
+		return 0, "", err
+	}
+	if page.Status == 0 {
+		return 0, "", errors.Join(navErr, errors.New("no answer"))
+	}
+	return page.Status, page.HTML, nil
 }
 
 // active is the normal window's active tab.
@@ -525,13 +582,21 @@ func (c *chromium) prompt(t *testing.T, text string) {
 // eval evaluates expr in the active tab and decodes its JSON value into out.
 func (c *chromium) eval(t *testing.T, expr string, out any) {
 	t.Helper()
-	raw, err := browser.Eval[json.RawMessage](c.active(t), expr)
-	if err == nil {
-		err = json.Unmarshal(raw, out)
-	}
-	if err != nil {
+	if err := c.tryEval(expr, out); err != nil {
 		t.Fatalf("evaluating in the page: %v", err)
 	}
+}
+
+// tryEval is eval with its failure returned, for a preflight that records it.
+func (c *chromium) tryEval(expr string, out any) error {
+	if len(c.tabs) == 0 {
+		return errors.New("the normal window has no tab yet: open the printed link first")
+	}
+	raw, err := browser.Eval[json.RawMessage](c.tabs[len(c.tabs)-1], expr)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(raw, out)
 }
 
 // press sends key (a browser.Key* or text) to whatever has focus in the

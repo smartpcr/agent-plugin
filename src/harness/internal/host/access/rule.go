@@ -63,8 +63,12 @@ type Rule struct {
 	reason string
 }
 
-// Owner is the rule that admits the owner only.
-func Owner() Rule { return Rule{kind: RuleOwner} }
+// Owner is the rule that admits the owner only, whatever a policy allows. from
+// binds the pattern's path parameters for the handler; none is resolved to a
+// resource, so the handler answers an unknown one.
+func Owner(from ...From) Rule {
+	return Rule{kind: RuleOwner, from: append([]From(nil), from...)}
+}
 
 // On is the rule that decides the route's action on the resources from resolves to;
 // with no from it decides on the global resource.
@@ -102,7 +106,8 @@ func (r Rule) IsZero() bool { return r.kind == ruleNone }
 // Kind is r's shape.
 func (r Rule) Kind() RuleKind { return r.kind }
 
-// From is where an On rule's resources come from; empty means global.
+// From is where an On rule's resources come from (empty means global), or the
+// path parameters an Owner rule binds.
 func (r Rule) From() []From { return append([]From(nil), r.from...) }
 
 // Class is a Public rule's class.

@@ -188,7 +188,7 @@ type Response interface{ response() } // closed: View, NoContent, Go(url), Probl
 
 // package access
 type Principal struct{ Kind, ID string }; type Resource struct{ Kind, ID string } // Kind "owner" is built in; "global" has no ID
-func Owner() Rule                        // owner only
+func Owner(from ...From) Rule            // owner only; from binds path parameters, resolving nothing
 func On(from ...From) Rule               // the route's Name on these resources; none means global
 func Admitted() Rule; func Public(class, reason string) Rule // every admitted principal, owner or not (per-principal pages of C1, C2); no principal needed, class is A18's "anonymous" or "callback"
 func Session(param string) From; func Workspace(param string) From; func Opaque(param string) From

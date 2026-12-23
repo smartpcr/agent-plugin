@@ -202,6 +202,33 @@ func TestARowNamesItsMenuOnlyWhenOneIsContributed(t *testing.T) {
 	}
 }
 
+// Whether rows offer "Open in" is asked once for the whole list, for the person
+// it is drawn for, and each row then loads its own session's items.
+func TestOpenInIsAskedOncePerDraw(t *testing.T) {
+	l, r := fixture()
+	for _, offered := range []bool{false, true} {
+		var asked []ui.Principal
+		n := nav.New(nav.Deps{
+			Sessions: func() (nav.Lister, bool) { return l, true },
+			Access:   func() (access.Service, bool) { return access.NewService(nil), true },
+			Reads:    r,
+			OpenIn:   func(who ui.Principal) bool { asked = append(asked, who); return offered },
+		})
+		h, err := n.Render(context.Background(), ui.Req{Lang: "en", Principal: ownerReq}, shell.Scope{}, ui.SafeHTML{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(asked) != 1 || asked[0] != ownerReq {
+			t.Errorf("offered %v: asked for %+v, want the owner once", offered, asked)
+		}
+		for _, sid := range []string{"a1", "a2", "a3", "b1", "b2", "b3"} {
+			if want := `hx-get="/sessions/` + sid + `/open-in"`; strings.Contains(string(h.HTML()), want) != offered {
+				t.Errorf("offered %v: the row of %s has %s: %v", offered, sid, want, !offered)
+			}
+		}
+	}
+}
+
 // A title that fails to read is logged once per distinct failure, not every
 // poll, and its row falls back to the preview; a good read draws the title and
 // forgets the failure, so the next one is logged again.

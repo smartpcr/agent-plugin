@@ -56,10 +56,10 @@ var reportResource = []string{"dsh.installation.id", "host.arch", "os.type", "se
 //dsh:scenario DH-E-HOST-12
 func TestAnalyticsSendsExactlyTheDeclaredCatalog(t *testing.T) {
 	scenario.Run(t, "DH-E-HOST-12", scenario.Needs{Bin: true, Deadline: time.Hour}, func(s *scenario.S) {
-		m5Cleanup(t, "DSH_SCENARIO_HOST12_CLEANUP", "stops the collector and the proxy and deletes the collector's file; {keep} is true when the file is kept")
+		m5Cleanup(t, s, "DSH_SCENARIO_HOST12_CLEANUP", "stops the collector and the proxy and deletes the collector's file; {keep} is true when the file is kept")
 		proxy := preflightTLSProxy(t)
 		col := preflightCollector(t, proxy)
-		drive := m5Chromium(t)
+		drive := m5Chromium(t, s)
 		r := m5RouteInputs(t, s, proxy)
 
 		_, origin := m5Launch(t, s, drive, proxy.env(), r.layer, writeLayer(t, reportLayer(col.url)))

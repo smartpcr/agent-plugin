@@ -93,8 +93,8 @@ func local() sessionpanel.Deps {
 
 // TestPanelGoldenHasNoOpenIn is TC-31 (DH-T-UISIDE-18): the session panel of a
 // local session draws the Environment rows folder, world and mode, equals the
-// committed golden, and carries no "open in" control or route while H-20 is
-// open (INV-14).
+// committed golden, and carries no "open in" control or route: that is a
+// section ui/openin contributes to the page's panel, for the owner only.
 func TestPanelGoldenHasNoOpenIn(t *testing.T) {
 	srv := serve(t, local())
 	code, body := get(t, srv, "/sessions/s1/panel", "en")

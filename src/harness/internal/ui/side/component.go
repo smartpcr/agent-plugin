@@ -11,6 +11,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/kv"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/entries"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/prefs"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/shell"
@@ -50,7 +51,7 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 		return err
 	}
 	s := &Surface{Kinds: &Registry{}, Tabs: tabs, Log: ctx.Logger().Errorf,
-		Entries: &Entries{List: entries.List{Get: hidden.Get, Set: hidden.Set}, Links: func() (string, string) { return entries.Links(routes) }}}
+		Entries: &Entries{List: entries.List{Get: hidden.Get, Set: hidden.Set}, Links: func(p ui.Principal) (string, string) { return entries.Links(routes, p) }}}
 	if err := s.Kinds.Register(ctx, FileKind); err != nil {
 		return err
 	}
