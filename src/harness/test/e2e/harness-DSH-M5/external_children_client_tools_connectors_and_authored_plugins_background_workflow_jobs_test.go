@@ -408,9 +408,19 @@ func (s *bwfjState) present() (scriptwire.Reply, error) {
 		scriptwire.Request{Token: token, Name: "read_file", Args: json.RawMessage(`{"path":"late"}`)})
 }
 
+// stopJob kills the job and waits for it to settle: Kill only marks it stopping,
+// and the engine revokes T afterwards on the run's own goroutine.
 func (s *bwfjState) stopJob() error {
-	_, err := s.reg.Kill(jobs.ID(s.out.JobID), jobs.AgentCaller(bwfjOwner), "stopped from the jobs list")
-	return err
+	id, caller := jobs.ID(s.out.JobID), jobs.AgentCaller(bwfjOwner)
+	if _, err := s.reg.Kill(id, caller, "stopped from the jobs list"); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	if v, err := s.reg.Wait(ctx, id, caller); err != nil {
+		return fmt.Errorf("stopped job %s did not settle: %+v, %w", id, v, err)
+	}
+	return nil
 }
 
 func (s *bwfjState) presentT() (err error) {
