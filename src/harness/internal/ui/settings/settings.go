@@ -26,8 +26,8 @@
 // The Plugins section (DH-D-UISET-6) lists the installed plugins and adds one
 // from a local directory after its inspection, with the ticked subset of the
 // capabilities it requests. The Connections section (DH-D-UISET-7) shows the
-// MCP servers and the web providers, each with why it is unusable; account
-// linking and connectors are held open (H-16, H-17) and have no control.
+// MCP servers with their OAuth accounts, the connectors and the web providers,
+// each with why it is unusable; ui/connectionspage draws it.
 //
 // The Permissions section (DH-D-UISET-8) sets the preset new sessions are
 // pinned to and switches each running session's preset; the Skills section
@@ -47,6 +47,7 @@ import (
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/connector"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp"
 	connweb "github.com/smartpcr/agent-plugin/src/harness/internal/connect/web"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/context/skill"
@@ -59,6 +60,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	form "github.com/smartpcr/agent-plugin/src/harness/internal/storage/settings"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/connectionspage"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/msg"
 )
 
@@ -121,6 +123,12 @@ type Deps struct {
 	Plugins func() (PluginManager, bool)
 	// MCP is the health of the configured MCP servers (connect/mcp.HealthKey).
 	MCP func() ([]mcp.ServerHealth, bool)
+	// Accounts links and unlinks the MCP servers' OAuth accounts
+	// (connect/mcp.AccountsKey); without it the connections section offers no
+	// account control.
+	Accounts func() (connectionspage.Accounts, bool)
+	// Connectors lists the connectors' accounts, ordered by name.
+	Connectors func(context.Context) []connector.AccountView
 	// Web is the web search and fetch service (connect/web.Key).
 	Web func() (connweb.Service, bool)
 	// Permissions is the permission preset service (human/permission.Key).
@@ -566,7 +574,7 @@ func model(ctx context.Context, rq ui.Req, d Deps, section string) (page, error)
 		return page{}, err
 	}
 	p := page{Section: section, Body: body}
-	if section == Live || section == Sharing || section == Plugins {
+	if section == Live || section == Sharing || section == Plugins || section == Connections {
 		p.Watch = Href(section) + "&watch=1"
 	}
 	for _, s := range Sections {
@@ -623,6 +631,8 @@ func Route(d Deps) web.Route {
 				_ = rq.Tab().Watch(SharingTopic, SharingKey)
 			case Plugins:
 				_ = rq.Tab().Watch(PluginsTopic, PluginsKey)
+			case Connections:
+				_ = rq.Tab().Watch(connectionspage.Topic, connectionspage.Key)
 			}
 			if u.Query().Get("watch") != "" {
 				return web.NoContent()

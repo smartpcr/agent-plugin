@@ -106,7 +106,8 @@ var (
 )
 
 // TestNoAccountLinkingControlWhileHeld is scenario "No account-linking control
-// while H-16 and H-17 are open" (INV-14): the connections section's only
+// while H-16 and H-17 are open" (INV-14) on a host without an account service:
+// the connections section's only
 // control is the provider choice, which writes web.service's provider fields
 // through /settings/connections and nothing else: no link, no other request,
 // no other field. No settings route links an account, adds a connector,

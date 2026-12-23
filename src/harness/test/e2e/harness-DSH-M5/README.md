@@ -743,6 +743,11 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   the first run on a machine takes about 11 minutes and so needs the `-timeout` below, a later one less.
   `TestLcs*` hold the synthetic negative cases:
   `GOWORK=off go -C src/harness test -v -count=1 -timeout 30m -tags e2e -run '^TestE2E_lane_proof_test_repair_recovery_late_child_stop_and_mcp_disconnect_test_repairs_on_main$' ./test/e2e/harness-DSH-M5/`.
+- `connections_and_jobs.feature`: Stage 5.9 (M5-TC-22). The connections page's and the background run
+  node's goldens, and `TestLaneConnectionsAndRunNode` in Chrome: link and unlink a stub OAuth server, then
+  a background run whose node shows its job. Each scenario runs the owning package's test uncached. Set
+  `DSH_BROWSER` to a Chrome; without it the last scenario fails:
+  `GOWORK=off go -C src/harness test -v -count=1 -timeout 15m -tags e2e -run '^TestE2E_connections_and_jobs$' ./test/e2e/harness-DSH-M5/`.
 
 Each later stage adds its `<feature>.feature` and `<feature>_test.go` pair here. No other file declares a
 `TestMain`. The scenarios a suite exercises against real external programs are the indexed `DH-E-*`

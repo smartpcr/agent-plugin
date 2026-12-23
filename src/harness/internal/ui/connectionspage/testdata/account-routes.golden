@@ -1,0 +1,2 @@
+POST /connections/{name}/authorize connections.authorize
+POST /connections/{name}/sign-out connections.sign-out
