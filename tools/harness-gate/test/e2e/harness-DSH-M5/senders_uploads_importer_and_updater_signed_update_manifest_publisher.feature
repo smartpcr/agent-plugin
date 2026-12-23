@@ -50,13 +50,17 @@ Feature: Signed update manifest publisher
     Then it exits non-zero naming "publish/test-key-untagged"
     And none of update.json, update.json.sig, SHA256SUMS, SHA256SUMS.sig exists in the release directory
 
+  # P-131 replaced this scenario's earlier "a reviewed commit that is an ancestor of HEAD".
+  # The reviewed commit is PR 818's head, which main received as a squash, so it is on no
+  # branch that starts from main. The squash commit's ancestry and its identical tree prove
+  # what that clause was for: HEAD descends from exactly the content that was reviewed.
   Scenario: Review-crew outcome recorded against the merged files (P-16)
     Given this stage's PR head with full history and "origin/main" fetched, and the P-16 row in docs/stories/harness-DSH-M5/evidence/DH-S-50.md
     And Stage 3.20's PR 818 read through gh with its commits, reviews, review comments and issue comments
     When the row is read against the PR and git
     And the P-131 item tests run with go test -json in a worktree of the reviewed commit
     Then PR 818 is "MERGED" and the row's reviewed commit and squash commit are its headRefOid and mergeCommit
-    And the squash commit is an ancestor of HEAD and holds every item file as the reviewed commit does
+    And the squash commit is an ancestor of HEAD and its tree is the reviewed commit's own tree
     And the row copies the PR's one verdict review, which counts by P-131 (4) (e) with "pass" for each of the four items
     And the row names the reviewer as P-131 (4) gives it and quotes who the verdict review says reviewed
     And the row's lists of issue comments, other reviews and review comments are exactly the PR's, with no open finding

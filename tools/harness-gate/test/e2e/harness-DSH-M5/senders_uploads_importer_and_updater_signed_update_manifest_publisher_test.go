@@ -1611,12 +1611,23 @@ func (w *sumpWorld) p16Merged(number int, state string) error {
 		"- Squash commit on main: `"+w.pr.MergeCommit.Oid+"`")
 }
 
+// p16SquashHeld proves that HEAD descends from the reviewed content. PR 818 was squash-merged,
+// so its reviewed head is never itself an ancestor of HEAD; the squash commit with the same
+// tree is.
 func (w *sumpWorld) p16SquashHeld() error {
 	if _, err := sumpGit(w.repo, "merge-base", "--is-ancestor", w.pr.MergeCommit.Oid, "HEAD"); err != nil {
 		return fmt.Errorf("squash commit %s is not an ancestor of HEAD %s: %w", w.pr.MergeCommit.Oid, w.prHead, err)
 	}
-	if d, err := w.diffFiles(w.reviewed, w.pr.MergeCommit.Oid, sumpItemFiles); err != nil || d != "" {
-		return fmt.Errorf("the squash commit's item files differ from the reviewed commit's: %q %v", d, err)
+	reviewed, err := sumpGit(w.repo, "rev-parse", "--verify", w.reviewed+"^{tree}")
+	if err != nil {
+		return err
+	}
+	squash, err := sumpGit(w.repo, "rev-parse", "--verify", w.pr.MergeCommit.Oid+"^{tree}")
+	if err != nil {
+		return err
+	}
+	if squash != reviewed {
+		return fmt.Errorf("squash commit %s has tree %s, reviewed commit %s has tree %s", w.pr.MergeCommit.Oid, squash, w.reviewed, reviewed)
 	}
 	return nil
 }
@@ -2175,7 +2186,7 @@ func InitializeScenario_senders_uploads_importer_and_updater_signed_update_manif
 	ctx.Step(sumpStep("the row is read against the PR and git"), w.p16ReadRow)
 	ctx.Step(sumpStep("the P-131 item tests run with go test -json in a worktree of the reviewed commit"), w.p16ItemTests)
 	ctx.Step(`^PR (\d+) is "([^"]*)" and the row's reviewed commit and squash commit are its headRefOid and mergeCommit$`, w.p16Merged)
-	ctx.Step(sumpStep("the squash commit is an ancestor of HEAD and holds every item file as the reviewed commit does"), w.p16SquashHeld)
+	ctx.Step(sumpStep("the squash commit is an ancestor of HEAD and its tree is the reviewed commit's own tree"), w.p16SquashHeld)
 	ctx.Step(`^the row copies the PR's one verdict review, which counts by P-131 \(4\) \(e\) with "([^"]*)" for each of the four items$`, w.p16VerdictReview)
 	ctx.Step(sumpStep("the row names the reviewer as P-131 (4) gives it and quotes who the verdict review says reviewed"), w.p16Reviewer)
 	ctx.Step(sumpStep("the row's lists of issue comments, other reviews and review comments are exactly the PR's, with no open finding"), w.p16Comments)
