@@ -11,7 +11,7 @@ Evidence record of [impl.md DH-S-53](../../../harness/impl.md#dh-s-53), a build 
 | 53.1 | DH-D-MEDIA-5 |  |  |
 | 53.2 | DH-D-MEDIA-6 |  |  |
 | 53.3 | DH-D-XCUA-1 |  |  |
-| 53.4 | DH-D-XCUA-2 |  |  |
+| 53.4 | DH-D-XCUA-2 |  | in progress: provider, bundle and archtest rules written; lane tests, scenarios and manual checks open |
 | 53.5 | DH-D-XCUA-3 |  |  |
 | 53.6 | DH-D-XCUA-4 |  |  |
 | 53.7 | DH-D-XCUA-5 |  |  |

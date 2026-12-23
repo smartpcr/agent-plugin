@@ -153,6 +153,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/ssh/remoteexec"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/ssh/remotefs"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/terminal"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/x/browsercdp"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/browsermcp"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/computermcp"
 )
@@ -480,13 +481,18 @@ func Computer() []catalog.Item { return []catalog.Item{computer.Item(), computer
 // X is the experimental family's items (M5-OPT-1), each mounted only by its own
 // default-off optional bundle, which no shipped profile stacks, and listed in
 // optional.yml:
+//   - x.browser.cdp (DH-D-XCUA-2, C204), the installed stable Chrome over the
+//     DevTools pipe in the browser seam's slot, inserted by
+//     bundles/x.browser-cdp.yml;
 //   - x.browser.mcp (DH-D-XCUA-3, C205), a Node browser server (Playwright MCP
 //     or Chrome DevTools MCP) in the browser seam's slot, inserted by
 //     bundles/x.browser-mcp.yml;
 //   - x.computer.mcp (X4, DH-D-XCUA-1, C203), the computer-use adapter, one
 //     provider over the operator's computer-use MCP server, inserted by
 //     bundles/x.computermcp.yml.
-func X() []catalog.Item { return []catalog.Item{browsermcp.Item(), computermcp.Item()} }
+func X() []catalog.Item {
+	return []catalog.Item{browsercdp.Item(), browsermcp.Item(), computermcp.Item()}
+}
 
 // Sandbox is the sandbox family's items: the resolver, whose item comes from ops,
 // the one package allowed to import it, and the local seam (C37) the admin tree's
