@@ -54,8 +54,9 @@ type Data struct {
 	// settings form holds web.service's live fields (no choice is drawn).
 	Token, Revision string
 	// ShowConnectors is set when an account service or a connector source is
-	// mounted: the connectors are drawn, and the note that accounts and
-	// connectors are not available is not.
+	// mounted. Without it the connectors' card says that accounts and
+	// connectors are not available: the card is always on the page, so the
+	// stream can redraw it when the first one is mounted or the last one goes.
 	ShowConnectors bool
 	Connectors     []Connector
 	// OOB marks the parts a stream frame or an answer redraws in place.
@@ -66,9 +67,7 @@ type Data struct {
 
 var views = template.Must(ui.Template("connectionspage").Parse(
 	`{{define "settings.connections"}}<div class="settings-connections" id="{{.ID}}">` +
-		`{{template "connections.mcp" .}}{{if .ShowConnectors}}{{template "connections.connectors" .}}{{end}}{{template "connections.web" .}}` +
-		`{{if not .ShowConnectors}}<p class="settings-note" id="connections-held">{{t "settings.connections.held"}}</p>{{end}}` +
-		`</div>{{end}}` +
+		`{{template "connections.mcp" .}}{{template "connections.connectors" .}}{{template "connections.web" .}}</div>{{end}}` +
 		`{{define "connections.web"}}<section class="settings-card" id="connections-web"{{if .Outcome}} data-outcome="{{.Outcome}}"{{end}} aria-labelledby="connections-web-title"><h2 id="connections-web-title">{{t "settings.connections.web"}}</h2>` +
 		`{{if .WebOff}}<p class="settings-none" id="connections-web-off">{{t "settings.connections.web.off"}}</p>` +
 		`{{else}}{{range $k := .Kinds}}<div class="settings-row" id="web-{{.Kind}}" data-kind="{{.Kind}}"><h3>{{if eq .Kind "search"}}{{t "settings.connections.web.search"}}{{else}}{{t "settings.connections.web.fetch"}}{{end}}</h3>` +
@@ -104,11 +103,12 @@ var views = template.Must(ui.Template("connectionspage").Parse(
 		`{{else if eq .Outcome "unlinked"}}{{t "settings.connections.account.done" .Server}}{{else if eq .Outcome "installed"}}{{t "settings.connections.connectors.installed" .Server}}` +
 		`{{else if eq .Outcome "verified"}}{{t "settings.connections.connectors.verified" .Server}}{{else if .Problem}}{{t "settings.connections.account.failed"}} <code>{{.Problem}}</code>{{end}}</div>{{end}}` +
 		`{{define "connections.connectors"}}<section class="settings-card" id="connections-connectors" aria-labelledby="connections-connectors-title"{{if .OOB}} hx-swap-oob="true"{{end}}><h2 id="connections-connectors-title">{{t "settings.connections.connectors"}}</h2>` +
-		`{{range .Connectors}}<div class="settings-row" id="connector-{{.Connector}}" data-connector="{{.Connector}}" data-kind="{{.Kind}}" data-phase="{{.Phase}}"><code>{{.Connector}}</code> <span>{{.Kind}}</span> · <span>{{.Phase}}</span>{{if .Problem}} · <code>{{.Problem}}</code>{{end}}` +
+		`{{if not .ShowConnectors}}<p class="settings-note" id="connections-held">{{t "settings.connections.held"}}</p>` +
+		`{{else}}{{range .Connectors}}<div class="settings-row" id="connector-{{.Connector}}" data-connector="{{.Connector}}" data-kind="{{.Kind}}" data-phase="{{.Phase}}"><code>{{.Connector}}</code> <span>{{.Kind}}</span> · <span>{{.Phase}}</span>{{if .Problem}} · <code>{{.Problem}}</code>{{end}}` +
 		`{{if .Elsewhere}}<p class="settings-help" id="connector-{{.Connector}}-elsewhere">{{t "settings.connections.connectors.elsewhere"}}{{range .Elsewhere}} <span>{{t .}}</span>{{end}}</p>{{end}}` +
 		`{{if .Buttons}}<form class="settings-field" id="connector-{{.Connector}}-form" hx-swap="outerHTML"><input type="hidden" name="_token" value="{{$.Token}}">` +
 		`{{range .Buttons}}<button type="submit" class="k-button" data-size="sm" data-action="{{.Action}}" hx-post="{{.Path}}" hx-target="#{{.Slot}}-answer">{{t .Label}}</button> {{end}}</form>{{end}}{{if .Slot}}{{template "connections.slot" .Slot}}{{end}}</div>` +
-		`{{else}}<p class="settings-none" id="connections-connectors-none">{{t "settings.connections.connectors.none"}}</p>{{end}}</section>{{end}}` +
+		`{{else}}<p class="settings-none" id="connections-connectors-none">{{t "settings.connections.connectors.none"}}</p>{{end}}{{end}}</section>{{end}}` +
 		`{{define "connections.live"}}{{template "connections.mcp" .}}{{template "connections.connectors" .}}{{end}}` +
 		`{{define "connections.acted"}}{{template "connections.answer" .Answer}}{{template "connections.live" .Live}}{{end}}`))
 

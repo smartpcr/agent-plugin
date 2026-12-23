@@ -310,6 +310,8 @@ func slotIDs(s string) string {
 // action's answer, and leave with them. Each slot asks the browser to keep the
 // one it shows, so a redraw for one row never takes another's link away.
 func TestRowsBringTheirAnswerSlots(t *testing.T) {
+	t.Run("first service mounted, last withdrawn", firstAndLastService)
+
 	var accounts atomic.Pointer[fixedAccounts]
 	var set atomic.Pointer[countedSets]
 	accounts.Store(&fixedAccounts{{Server: "wiki", Phase: oauth.Linking}})
@@ -357,6 +359,87 @@ func TestRowsBringTheirAnswerSlots(t *testing.T) {
 	}
 	if got := aimed(t, live); got != all {
 		t.Errorf("slots beside an answer: %q, want %q", got, all)
+	}
+}
+
+// A page opened with no account or connector service says so in the card that
+// the stream later redraws: the first service of any kind replaces the note
+// with its rows, and the note comes back when the last one is withdrawn.
+func firstAndLastService(t *testing.T) {
+	accounts := func() (connectionspage.Accounts, bool) {
+		return fixedAccounts{{Server: "wiki", Phase: oauth.Unlinked}}, true
+	}
+	set := &countedSets{views: views{{Connector: "notes", Kind: connector.SkillSet, Actions: []connector.Action{connector.Install}}}}
+	for _, c := range []struct {
+		name, row, slots string
+		mounted          settings.Deps
+	}{
+		{"accounts", "connector-wiki", "account-wiki-answer", settings.Deps{Accounts: accounts, Hosted: hosted.Views}},
+		{"skill sets", "connector-notes", "connector-notes-answer",
+			settings.Deps{SkillSets: func() (connectionspage.SkillSets, bool) { return set, true }}},
+		{"CLI accounts", "connector-gh", "", settings.Deps{Connectors: sources(views{{Connector: "gh", Kind: connector.CLIAccount}})}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var now atomic.Pointer[settings.Deps]
+				now.Store(&settings.Deps{})
+				d := settings.Deps{
+					Accounts: func() (connectionspage.Accounts, bool) {
+						if f := now.Load().Accounts; f != nil {
+							return f()
+						}
+						return nil, false
+					},
+					Hosted: hosted.Views,
+					Connectors: func() []connector.AccountSource {
+						if f := now.Load().Connectors; f != nil {
+							return f()
+						}
+						return nil
+					},
+					SkillSets: func() (connectionspage.SkillSets, bool) {
+						if f := now.Load().SkillSets; f != nil {
+							return f()
+						}
+						return nil, false
+					},
+				}
+				page := cards(t, d)
+				// shows checks the connectors' card s holds last, which must
+				// name an element the first page has.
+				shows := func(when, s string, held bool) {
+					t.Helper()
+					at := strings.LastIndex(s, `<section class="settings-card" id="connections-connectors"`)
+					if at < 0 || strings.Count(page, `id="connections-connectors"`) != 1 {
+						t.Fatalf("%s: no connectors' card to draw in place:\n%s\non the page\n%s", when, s, page)
+					}
+					card, _, _ := strings.Cut(s[at:], "</section>")
+					if strings.Contains(card, `id="connections-held"`) != held || strings.Contains(card, `id="`+c.row+`"`) == held {
+						t.Errorf("%s: want the unavailable note %v and the row %v:\n%s", when, held, !held, card)
+					}
+				}
+				shows("the first page", page, true)
+				w := watch(t, d)
+				<-time.After(time.Second)
+				shows("the first frame", w.since(0), true)
+
+				at := w.len()
+				now.Store(&c.mounted)
+				<-time.After(time.Second)
+				shows("the first service mounted", w.since(at), false)
+				if got := aimed(t, w.since(at)); got != c.slots {
+					t.Errorf("slots of the first service: %q, want %q", got, c.slots)
+				}
+
+				at = w.len()
+				now.Store(&settings.Deps{})
+				<-time.After(time.Second)
+				shows("the last service withdrawn", w.since(at), true)
+				if got := aimed(t, w.since(at)); got != "" {
+					t.Errorf("slots with no service: %q, want none", got)
+				}
+			})
+		})
 	}
 }
 

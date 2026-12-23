@@ -317,9 +317,7 @@ func follow(sub stream.Subscription, interval time.Duration, deps func() Deps) {
 		m.OOB = true
 		if !drawn || !reflect.DeepEqual(last, m) {
 			sub.Replace("#connections-mcp", func() (ui.SafeHTML, error) { return mcpView.HTML(sub.Env(), m) })
-			if m.ShowConnectors || last.ShowConnectors {
-				sub.Replace("#connections-connectors", func() (ui.SafeHTML, error) { return connectorsView.HTML(sub.Env(), m) })
-			}
+			sub.Replace("#connections-connectors", func() (ui.SafeHTML, error) { return connectorsView.HTML(sub.Env(), m) })
 			for _, server := range spent(last, m) {
 				sub.Replace("#account-"+server+"-answer", func() (ui.SafeHTML, error) {
 					return answerView.HTML(sub.Env(), Answer{Slot: accountSlot(server), Server: server, OOB: true})
