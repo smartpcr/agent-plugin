@@ -701,6 +701,22 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   "Every lane test passes on both images" fails and names the run, the artifact and that date. It takes
   2 to 4 minutes. `TestBlr*` hold the synthetic negative cases:
   `GOWORK=off go -C src/harness test -v -count=1 -timeout 30m -tags e2e -run '^TestE2E_senders_uploads_importer_and_updater_browser_lane_repair_on_main$' ./test/e2e/harness-DSH-M5/`.
+- `lane_proof_test_repair_recovery_late_child_stop_and_mcp_disconnect_test_repairs_on_main` (prefix `lcs`)
+  proves Stage 21.3 (P-193 (2)): the late child stop, the MCP disconnect test and the skill file
+  provider's deleted coverage debt. It judges the head of the stage's PR, found by its branch with
+  `gh pr list`. The slow start and ignored disconnect overlays, the launcher test, the provider's
+  coverage and Forge's test command run live on that head in one temporary worktree, which the suite
+  removes. The runs on the merge base, on commit T, in WSL, repeated and of the whole module are read
+  from the PR description's *Repairs (P-193)* and *Other failures seen (P-193)*. The second must list
+  exactly the failures in `lcsRan`, which were read from the whole outputs of the proof head's runs; a
+  new proof head needs a new `lcsRan`. A live run in which
+  Microsoft Defender blocked a test's own program is no result (P-197): its step fails and names the
+  file, and the run is made again in the next iteration, never by the suite. The suite needs Windows,
+  a C toolchain for `-race`, a full-history clone, a signed-in `gh` and network access; a missing one
+  fails, never skips. The worktree's path is fixed by the head, so go's build cache serves the next run:
+  the first run on a machine takes about 11 minutes and so needs the `-timeout` below, a later one less.
+  `TestLcs*` hold the synthetic negative cases:
+  `GOWORK=off go -C src/harness test -v -count=1 -timeout 30m -tags e2e -run '^TestE2E_lane_proof_test_repair_recovery_late_child_stop_and_mcp_disconnect_test_repairs_on_main$' ./test/e2e/harness-DSH-M5/`.
 
 Each later stage adds its `<feature>.feature` and `<feature>_test.go` pair here. No other file declares a
 `TestMain`. The scenarios a suite exercises against real external programs are the indexed `DH-E-*`

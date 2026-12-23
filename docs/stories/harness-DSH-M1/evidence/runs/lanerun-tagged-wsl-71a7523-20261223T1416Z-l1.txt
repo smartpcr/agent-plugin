@@ -1,0 +1,9 @@
+lanerun: build bce3093402ec704e7745afcc48e7c56728e85ef7
+lanerun: lock C:\ProgramData\dsh-lanes\lanes.lock
+lanerun: queue C:\ProgramData\dsh-lanes\queue head none
+lanerun: queue state released 124 2026-12-23T14:15:13.252Z lane lock free
+lanerun: acquired after 0.0 s
+lanerun: command C:\Windows\System32\wsl.exe -e bash -lc "cd /home/dsh/src/s171-71a7523-tw && read -r -a st < /proc/$$/stat && echo $$ ${st[21]} > /home/dsh/src/s171-71a7523-tw/../supervisor-71a7523-tagged-20261223T1416Z-l1.pid && exec /home/dsh/src/s171-71a7523-tw/../harness-gate-71a7523-session lanerun --hold 28m --end-on-stdin-eof --tree-state /home/dsh/src/s171-71a7523-tw/../tree-state-71a7523-tagged-20261223T1416Z-l1 --log /home/dsh/src/s171-71a7523-tw/../lanerun-wsl-71a7523-tagged-20261223T1416Z-l1-session-inner.txt -- bash /mnt/e/work/lanes/tagged-wsl-71a7523-20261223T1416Z-l1.sh"
+lanerun: hold 30m0s
+lanerun: exit 0
+sha256: 7ea248d5ea683b1f7e919830bf3fd22ebe6345e8a35e3bcb1c454a6fb535af38
