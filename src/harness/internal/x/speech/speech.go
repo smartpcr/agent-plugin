@@ -154,7 +154,8 @@ type Service interface {
 	// Transcribe validates the request and calls exactly one provider.
 	Transcribe(ctx context.Context, r Request) (Transcript, error)
 	// Select makes id the default provider; an unknown id fails with
-	// ReasonUnknownProvider and "" clears the selection.
+	// ReasonUnknownProvider, one that does not list the default language with
+	// ReasonUnsupportedLanguage, and "" clears the selection.
 	Select(id string) error
 }
 

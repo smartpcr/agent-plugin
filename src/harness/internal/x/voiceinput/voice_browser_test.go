@@ -41,10 +41,11 @@ import (
 )
 
 // heard is a host-local provider that hears one sentence in any recording and
-// counts the recordings it was given; while hold is set it answers only once
-// hold is closed.
+// counts the recordings it was given and the bytes of the last one; while hold
+// is set it answers only once hold is closed.
 type heard struct {
 	calls atomic.Int32
+	bytes atomic.Int64
 	hold  atomic.Pointer[chan struct{}]
 }
 
@@ -54,6 +55,7 @@ func (*heard) Info() speech.Info {
 func (*heard) Status() speech.Status { return speech.Status{State: speech.StateReady} }
 func (h *heard) Transcribe(ctx context.Context, wav []byte, _ string) (speech.Transcript, error) {
 	h.calls.Add(1)
+	h.bytes.Store(int64(len(wav)))
 	if p := h.hold.Load(); p != nil {
 		select {
 		case <-*p:
@@ -95,6 +97,12 @@ type rig struct {
 // production editor (composer.Libraries: the vendored Lexical modules),
 // without it nothing handles dsh:insert-text.
 func newRig(t *testing.T, store *composer.Store, withComposer bool) *rig {
+	return newRigWithin(t, store, withComposer, core.DefaultMaxDurationSeconds)
+}
+
+// newRigWithin is newRig whose control stops a recording at seconds, the
+// longest the registry takes.
+func newRigWithin(t *testing.T, store *composer.Store, withComposer bool, seconds int) *rig {
 	clip := filepath.Join(t.TempDir(), "clip.wav")
 	if err := os.WriteFile(clip, wave.Silence(2*time.Second), 0o600); err != nil {
 		t.Fatal(err)
@@ -102,7 +110,7 @@ func newRig(t *testing.T, store *composer.Store, withComposer bool) *rig {
 	h := &heard{}
 	var sends atomic.Int32
 	var holdSaves atomic.Pointer[chan struct{}]
-	reg, err := core.New(core.Config{DefaultProvider: "local"}, nil)
+	reg, err := core.New(core.Config{DefaultProvider: "local", MaxDurationSeconds: seconds}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -154,7 +162,7 @@ func newRig(t *testing.T, store *composer.Store, withComposer bool) *rig {
 		if err := composer.DeclareControls(ctx, s); err != nil {
 			return err
 		}
-		for _, c := range []shell.Contribution{voiceinput.Seat(reg.Catalog, voiceinput.Config{}), pickerStub} {
+		for _, c := range []shell.Contribution{voiceinput.Seat(reg.Catalog, voiceinput.Config{MaxSeconds: seconds}), pickerStub} {
 			if err := s.Contribute(ctx, c); err != nil {
 				return err
 			}
@@ -492,9 +500,11 @@ func TestDictationDiscardedWhilePending(t *testing.T) {
 
 // With no composer island to take dsh:insert-text, the dictation island
 // appends through composer.draft at the captured revision and redraws through
-// composer.view; a draft another tab moved past that revision answers 409, and
-// the text is kept with Insert, which appends over the draft as stored, and
-// Discard (P-35). Nothing is sent.
+// composer.view: a draft at revision 3 is at revision 4 with the text. A draft
+// another tab moved past that revision answers 409, and the text is kept with
+// Insert, which appends over the draft as stored, and Discard (P-35). Insert
+// keeps what was typed on the page and never stored, and where another tab saved
+// too it overwrites neither. Nothing is sent.
 //
 //dsh:test DH-T-XCUA-10
 func TestDictationWithoutTheComposerIsland(t *testing.T) {
@@ -504,18 +514,59 @@ func TestDictationWithoutTheComposerIsland(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if d, err = store.Save(ctx, who, "s1", "typed ", d.Rev, d.RequestID); err != nil {
-		t.Fatal(err)
+	for _, text := range []string{"first ", "typed "} {
+		if d, err = store.Save(ctx, who, "s1", text, d.Rev, d.RequestID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if d.Rev != 3 {
+		t.Fatalf("the draft is seeded at revision %d, want 3", d.Rev)
 	}
 	r := newRig(t, store, false)
 	if got := r.eval(`String(document.querySelector('dsh-composer') === null)`); got != "true" {
 		t.Fatal("the composer island is on the page")
 	}
+	// Every composer.draft save the page makes, with the route's own answer.
+	r.eval(`(() => {
+		const real = window.fetch;
+		window.saves = [];
+		window.fetch = async (url, o) => {
+			const res = await real(url, o);
+			if (o && o.method === 'PUT') {
+				const d = res.ok ? await res.clone().json() : {};
+				window.saves.push([o.body.get('rev'), res.status, d.rev || 0, d.text || ''].join('|'));
+			}
+			return res;
+		};
+		return '';
+	})()`)
+	lastSave := func(want string) {
+		t.Helper()
+		if got := r.eval(`window.saves[window.saves.length - 1] || 'none'`); got != want {
+			t.Fatalf("the last composer.draft save (revision|status|stored revision|stored text) is %q, want %q", got, want)
+		}
+	}
+	offered := func() {
+		t.Helper()
+		r.wait("offered with Insert and Discard", `(() => {
+			const o = document.querySelector('dsh-voice .voice-offer');
+			return !o.hidden && !!o.querySelector('.voice-insert') && !!o.querySelector('.voice-discard');
+		})()`)
+	}
+	// typeMore types s at the end of the plain textarea; nothing stores it.
+	typeMore := func(s string) {
+		t.Helper()
+		r.eval(`(() => { const a = document.querySelector('#composer-text'); a.focus(); a.setSelectionRange(a.value.length, a.value.length); return ''; })()`)
+		if err := r.b.SendKeys("#composer-text", s); err != nil {
+			t.Fatal(err)
+		}
+	}
 	r.record(func() {})
 	r.wait("appended and redrawn", draftText+` === 'typed hello world'`)
-	if got, err := store.Get(ctx, who, "s1"); err != nil || got.Text != "typed hello world" || got.Rev != d.Rev+1 {
-		t.Fatalf("stored %+v (%v), want the text appended at revision %d", got, err, d.Rev+1)
+	if got, err := store.Get(ctx, who, "s1"); err != nil || got.Text != "typed hello world" || got.Rev != 4 {
+		t.Fatalf("stored %+v (%v), want the text appended at revision 4", got, err)
 	}
+	lastSave("3|200|4|typed hello world")
 
 	// Another tab saves while recording: the append at the captured revision
 	// is refused and the text kept.
@@ -528,7 +579,8 @@ func TestDictationWithoutTheComposerIsland(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
-	r.wait("offered", `!document.querySelector('dsh-voice .voice-offer').hidden`)
+	offered()
+	lastSave("4|409|0|")
 	moved, err := store.Get(ctx, who, "s1")
 	if err != nil || moved.Text != "moved " {
 		t.Fatalf("a stale transcript changed the stored draft: %+v (%v)", moved, err)
@@ -540,6 +592,104 @@ func TestDictationWithoutTheComposerIsland(t *testing.T) {
 	if got, err := store.Get(ctx, who, "s1"); err != nil || got.Text != "moved hello world" || got.Rev != moved.Rev+1 {
 		t.Fatalf("stored %+v (%v), want the text appended at revision %d", got, err, moved.Rev+1)
 	}
+
+	// Typed on the page while recording and stored nowhere: Insert keeps it.
+	r.record(func() { typeMore(" and typed ") })
+	offered()
+	if err := r.b.Click(`dsh-voice .voice-offer .voice-insert`); err != nil {
+		t.Fatal(err)
+	}
+	const kept = "moved hello world and typed hello world"
+	r.wait("inserted after the unsaved edit", fmt.Sprintf(`%s === %q && document.querySelector('#composer-text').defaultValue === %q`, draftText, kept, kept))
+	cur, err := store.Get(ctx, who, "s1")
+	if err != nil || cur.Text != kept {
+		t.Fatalf("stored %+v (%v), want the unsaved edit and the text", cur, err)
+	}
+
+	// Typed on the page and saved by another tab too: Insert overwrites neither.
+	r.record(func() {
+		typeMore("!")
+		if _, err := store.Save(ctx, who, "s1", "elsewhere", cur.Rev, cur.RequestID); err != nil {
+			t.Fatal(err)
+		}
+	})
+	offered()
+	if err := r.b.Click(`dsh-voice .voice-offer .voice-insert`); err != nil {
+		t.Fatal(err)
+	}
+	r.wait("the insert over both edits refused", fmt.Sprintf(`window.saves[window.saves.length - 1] === '%d|409|0|'`, cur.Rev))
+	offered()
+	if got := r.eval(draftText); got != kept+"!" {
+		t.Fatalf("a refused insert changed the page's text to %q", got)
+	}
+	if got, err := store.Get(ctx, who, "s1"); err != nil || got.Text != "elsewhere" {
+		t.Fatalf("a refused insert changed the stored draft: %+v (%v)", got, err)
+	}
+	if n := r.sends.Load(); n != 0 {
+		t.Fatalf("dictation sent the draft %d times", n)
+	}
+}
+
+// A recording left running stops by itself at exactly the longest the registry
+// takes and is transcribed. A page that may not store the device id still
+// records; an audio context that cannot be opened releases the microphone just
+// granted and leaves the control ready for another try.
+//
+//dsh:test DH-T-XCUA-10
+func TestDictationStopsAtTheLimitAndReleasesTheMicrophone(t *testing.T) {
+	r := newRigWithin(t, composer.NewMemory(), false, 1)
+	r.eval(`(() => {
+		const md = navigator.mediaDevices, open = md.getUserMedia.bind(md);
+		window.mics = [];
+		md.getUserMedia = async (c) => { const s = await open(c); window.mics.push(s); return s; };
+		return '';
+	})()`)
+	click := func() {
+		t.Helper()
+		r.wait("the control ready", `!!document.querySelector('dsh-voice[data-ready="yes"] .voice-record')`)
+		if err := r.b.Click(`dsh-voice .voice-record`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	released := func(want int) {
+		t.Helper()
+		if got := r.eval(`window.mics.length + ' opened, ' + window.mics.flatMap((s) => s.getTracks()).filter((t) => t.readyState !== 'ended').length + ' live'`); got != fmt.Sprintf("%d opened, 0 live", want) {
+			t.Fatalf("microphones: %s, want %d opened and none live", got, want)
+		}
+	}
+
+	click()
+	r.wait("stopped at the limit and inserted", draftText+` === 'hello world'`)
+	if got, want := r.heard.bytes.Load(), int64(len(wave.Silence(time.Second))); got != want {
+		t.Fatalf("the automatic stop posted %d bytes, want the one second allowed (%d)", got, want)
+	}
+	released(1)
+
+	r.eval(`(() => {
+		window.realSet = Storage.prototype.setItem;
+		Storage.prototype.setItem = () => { throw new DOMException('full', 'QuotaExceededError'); };
+		return '';
+	})()`)
+	click()
+	r.wait("recorded without storing the device", draftText+` === 'hello worldhello world'`)
+	r.eval(`(() => { Storage.prototype.setItem = window.realSet; return ''; })()`)
+	released(2)
+
+	r.eval(`(() => {
+		window.realAudio = window.AudioContext;
+		window.AudioContext = function () { throw new Error('no audio hardware'); };
+		return '';
+	})()`)
+	click()
+	r.wait("the failure shown and the control idle", `(() => {
+		const v = document.querySelector('dsh-voice');
+		return v.note.textContent.includes('no audio hardware') && !v.stream && !v.opening && !v.dataset.state && v.bar.hidden && !v.record.hidden;
+	})()`)
+	released(3)
+	r.eval(`(() => { window.AudioContext = window.realAudio; return ''; })()`)
+	click()
+	r.wait("recorded after the failure", draftText+` === 'hello worldhello worldhello world'`)
+	released(4)
 	if n := r.sends.Load(); n != 0 {
 		t.Fatalf("dictation sent the draft %d times", n)
 	}

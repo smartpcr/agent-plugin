@@ -8,16 +8,24 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
+	"github.com/smartpcr/agent-plugin/src/go/loader"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/catalog"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/config"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/profile"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/listen"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/settings"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/temphome"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/speech"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/x/speech/command"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/speech/core"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/speech/wave"
 )
@@ -48,6 +56,8 @@ type routeRig struct {
 	routes *web.Routes
 	reg    *core.Registry
 	who    access.Principal
+	// form, when set, is the live settings form speech.select stores through.
+	form *settings.Service
 }
 
 // newRouteRig mounts the speech routes over a registry holding ps, with a
@@ -77,7 +87,8 @@ func newRouteRig(t *testing.T, ps ...speech.Provider) *routeRig {
 	r := &routeRig{reg: reg, who: access.OwnerPrincipal()}
 	r.routes = web.New(web.Config{}, web.Options{Access: acc, Resolver: anySession{},
 		Peer: func(*http.Request) (listen.Peer, bool) { return who{r.who}, true }})
-	if _, err := r.routes.Handle(root, core.Routes(core.RouteDeps{Registry: reg, Log: t.Logf})...); err != nil {
+	if _, err := r.routes.Handle(root, core.Routes(core.RouteDeps{Registry: reg, Log: t.Logf,
+		Settings: func() (*settings.Service, bool) { return r.form, r.form != nil }})...); err != nil {
 		t.Fatal(err)
 	}
 	return r
@@ -185,6 +196,33 @@ func TestTranscribeRoute(t *testing.T) {
 	}
 }
 
+// timed is a provider that notes how long its call may take.
+type timed struct {
+	*fake
+	left time.Duration
+}
+
+func (p *timed) Transcribe(ctx context.Context, wav []byte, lang string) (speech.Transcript, error) {
+	if at, ok := ctx.Deadline(); ok {
+		p.left = time.Until(at)
+	}
+	return p.fake.Transcribe(ctx, wav, lang)
+}
+
+// The request outlives a provider's own deadline, even behind a full queue of
+// the command provider, so speech/timeout is the provider's to answer and a slow
+// recognition is not cut short by the web layer's handler timeout.
+func TestTranscribeRouteOutlivesTheProviderDeadline(t *testing.T) {
+	p := &timed{fake: local()}
+	r := newRouteRig(t, p)
+	if rec := r.dictate(t, "s1", "", wave.Silence(time.Second)); rec.Code != http.StatusOK {
+		t.Fatalf("transcribe: %d %s", rec.Code, rec.Body)
+	}
+	if want := command.DefaultMaxPending * command.DefaultTimeout; p.left < want {
+		t.Fatalf("the provider has %s, want at least %s", p.left, want)
+	}
+}
+
 // speech.view lists each provider with its location and the selection for any
 // admitted principal; speech.select is the owner's, checks the provider and
 // language before changing anything, and applies both.
@@ -232,6 +270,58 @@ func TestViewAndSelectRoutes(t *testing.T) {
 	}
 	if rec := r.dictate(t, "s1", "", wave.Silence(time.Second)); !strings.Contains(rec.Body.String(), "hello from remote") {
 		t.Fatalf("after select: %d %s", rec.Code, rec.Body)
+	}
+}
+
+// With the settings form mounted, speech.select writes the provider and the
+// language as one edit: a language a higher layer shadows refuses the pair, and
+// neither the layer file nor the running selection changes.
+func TestSelectStoresBothOrNeither(t *testing.T) {
+	home := temphome.Dir(t)
+	def := profile.Definition{Name: "speech"}
+	layer, user := profile.LayerPath(home, def.Name), profile.UserLayerPath(home)
+	temphome.Write(t, layer, "- insert:\n    - id: speech\n      name: x.speech\n      config:\n        defaultProvider: local\n")
+	cat, err := catalog.Build([]catalog.Item{core.Item()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cs, err := config.NewService(config.ServiceOptions{Catalog: cat, Stack: func(read config.ReadFile) ([]loader.Layer, []loader.Issue, error) {
+		return profile.Stack(def, profile.Sources{Home: home, Read: profile.ReadFile(read)})
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := newRouteRig(t, local(), cloud())
+	r.form = settings.New(cs, cat)
+	stored := func() string {
+		t.Helper()
+		b, err := os.ReadFile(layer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+
+	before := stored()
+	temphome.Write(t, user, "- id: speech\n  merge:\n    language: en\n")
+	if rec := r.choose("remote", "zh"); rec.Code == http.StatusOK {
+		t.Fatalf("a shadowed language was accepted: %s", rec.Body)
+	}
+	if got := stored(); got != before {
+		t.Fatalf("a refused selection was partly stored:\n%s", got)
+	}
+	if r.reg.Catalog().Selected != "local" || r.reg.Language() != speech.AutoLanguage {
+		t.Fatalf("a refused selection was partly applied: %q %q", r.reg.Catalog().Selected, r.reg.Language())
+	}
+
+	if err := os.Remove(user); err != nil {
+		t.Fatal(err)
+	}
+	if rec := r.choose("remote", "zh"); rec.Code != http.StatusOK || r.reg.Catalog().Selected != "remote" || r.reg.Language() != "zh" {
+		t.Fatalf("select: %d %s", rec.Code, rec.Body)
+	}
+	if got := stored(); !strings.Contains(got, "remote") || !strings.Contains(got, "zh") {
+		t.Fatalf("the selection was not stored:\n%s", got)
 	}
 }
 

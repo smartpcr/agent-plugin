@@ -123,16 +123,34 @@ func (r *Registry) catalogLocked() speech.Catalog {
 	return c
 }
 
-// Select implements speech.Service.
+// Select implements speech.Service, keeping the default language.
 func (r *Registry) Select(id string) error {
 	r.mu.Lock()
-	if _, ok := r.providers[id]; id != "" && !ok {
-		r.mu.Unlock()
-		return herr.Newf(speech.ReasonUnknownProvider, "no speech provider %q is registered", id)
+	if id != "" {
+		if err := accepts(r.providers[id], id, r.language); err != nil {
+			r.mu.Unlock()
+			return err
+		}
 	}
 	r.selected = id
 	r.mu.Unlock()
 	r.announce()
+	return nil
+}
+
+// accepts reports whether p, registered as id (nil: not registered), recognises
+// lang, auto when it is empty: a provider that does not list auto is usable only
+// with one of the languages it lists.
+func accepts(p speech.Provider, id, lang string) error {
+	if p == nil {
+		return herr.Newf(speech.ReasonUnknownProvider, "no speech provider %q is registered", id)
+	}
+	if lang == "" {
+		lang = speech.AutoLanguage
+	}
+	if !p.Info().Supports(lang) {
+		return herr.Newf(speech.ReasonUnsupportedLanguage, "speech provider %q does not list language %q", id, lang)
+	}
 	return nil
 }
 
@@ -147,23 +165,19 @@ func (r *Registry) Language() string {
 }
 
 // Check reports whether Configure(id, lang) would be accepted: id is empty
-// (no provider) or registered, and lang, when set, is auto or one of that
-// provider's listed languages.
+// (no provider, with no language but auto), or it is registered and lists
+// lang (auto when empty), as Transcribe will require of it.
 func (r *Registry) Check(id, lang string) error {
-	r.mu.Lock()
-	p, ok := r.providers[id]
-	r.mu.Unlock()
-	switch {
-	case id != "" && !ok:
-		return herr.Newf(speech.ReasonUnknownProvider, "no speech provider %q is registered", id)
-	case lang == "" || lang == speech.AutoLanguage:
-		return nil
-	case id == "":
+	if id == "" {
+		if lang == "" || lang == speech.AutoLanguage {
+			return nil
+		}
 		return herr.Newf(speech.ReasonUnsupportedLanguage, "no speech provider is selected to recognise %q", lang)
-	case !p.Info().Supports(lang):
-		return herr.Newf(speech.ReasonUnsupportedLanguage, "speech provider %q does not list language %q", id, lang)
 	}
-	return nil
+	r.mu.Lock()
+	p := r.providers[id]
+	r.mu.Unlock()
+	return accepts(p, id, lang)
 }
 
 // Update accepts c in place when only its live fields (DefaultProvider,
@@ -229,8 +243,8 @@ func (r *Registry) Transcribe(ctx context.Context, req speech.Request) (speech.T
 		lang = r.language
 		r.mu.Unlock()
 	}
-	if !p.Info().Supports(lang) {
-		return speech.Transcript{}, herr.Newf(speech.ReasonUnsupportedLanguage, "speech provider %q does not list language %q", id, lang)
+	if err := accepts(p, id, lang); err != nil {
+		return speech.Transcript{}, err
 	}
 	start := r.now()
 	t, err := p.Transcribe(ctx, req.WAV, lang)

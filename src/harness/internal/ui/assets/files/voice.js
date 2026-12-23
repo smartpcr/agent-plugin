@@ -10,7 +10,8 @@
 // undo step (P-35); with no island to take it, the text is appended to the
 // stored draft through composer.draft at that revision and the composer is
 // redrawn through composer.view. A moved draft (a 409) keeps the text here
-// with Insert and Discard. A discard also drops a microphone still being opened
+// with Insert and Discard; without the island, Insert keeps text typed on the
+// page and not yet stored. A discard also drops a microphone still being opened
 // and a transcription still in flight: neither starts nor inserts after it.
 // It never writes into the textarea and never sends.
 const RATE = 16000;
@@ -68,7 +69,7 @@ export default class Voice extends HTMLElement {
     const gen = this.gen;
     this.note.textContent = '';
     this.offer.hidden = true;
-    const id = localStorage.getItem(DEVICE);
+    const id = device();
     this.opening = true;
     let stream;
     try {
@@ -82,9 +83,19 @@ export default class Voice extends HTMLElement {
     // Discarded while the microphone was being opened: release it unused.
     if (gen !== this.gen || !this.isConnected) { stream.getTracks().forEach((t) => t.stop()); return; }
     this.stream = stream;
+    try {
+      this.capture(stream);
+    } catch (e) {
+      this.release();
+      this.note.textContent = (this.getAttribute('label-failed') || '') + ' ' + ((e && e.message) || '');
+    }
+  }
+
+  // capture records stream, at most max-seconds of it: the block that reaches
+  // the limit is cut there, so an automatic stop is never over it.
+  capture(stream) {
     const track = stream.getAudioTracks()[0];
-    const dev = track && track.getSettings().deviceId;
-    if (dev) localStorage.setItem(DEVICE, dev);
+    device(track && track.getSettings().deviceId);
     this.ctx = new AudioContext();
     const src = this.ctx.createMediaStreamSource(stream);
     const node = this.ctx.createScriptProcessor(4096, 1, 1);
@@ -93,7 +104,7 @@ export default class Voice extends HTMLElement {
     this.samples = 0;
     node.onaudioprocess = (e) => {
       if (!this.chunks) return;
-      const d = e.inputBuffer.getChannelData(0);
+      const d = e.inputBuffer.getChannelData(0).subarray(0, limit - this.samples);
       this.chunks.push(new Float32Array(d));
       this.samples += d.length;
       let peak = 0;
@@ -115,17 +126,23 @@ export default class Voice extends HTMLElement {
     this.gen++;
     if (!keep && this.dataset.state === 'transcribing') delete this.dataset.state;
     if (!this.stream) return;
+    const rate = this.ctx.sampleRate;
+    const chunks = this.chunks;
+    this.release();
+    if (keep) this.post(wav(chunks, rate), this.rev, this.draft);
+  }
+
+  // release lets the microphone and the audio context go, however far capture
+  // got with them, and shows the control idle.
+  release() {
     this.stream.getTracks().forEach((t) => t.stop());
     this.stream = null;
-    const rate = this.ctx.sampleRate;
-    this.ctx.close();
+    if (this.ctx) this.ctx.close();
     this.ctx = null;
-    const chunks = this.chunks;
     this.chunks = null;
     this.bar.hidden = true;
     this.record.hidden = false;
     delete this.dataset.state;
-    if (keep) this.post(wav(chunks, rate), this.rev, this.draft);
   }
 
   async post(body, rev, draft) {
@@ -190,15 +207,19 @@ export default class Voice extends HTMLElement {
 // deliver gives text to the composer of form: 'done' once the composer island
 // took the dsh:insert-text event (it calls preventDefault) or, with none to
 // take it, once composer.draft stored the draft's text with text appended at
-// rev (the stored revision when rev is null) and the composer was redrawn;
-// 'stale' for a draft moved past rev (409); 'failed' otherwise.
+// rev and the composer was redrawn; 'stale' for a draft moved past rev (409);
+// 'failed' otherwise. A null rev appends to the stored draft at its revision,
+// or, when the form holds text it was not drawn with, to that text at the form's
+// revision, so neither it nor a draft saved elsewhere is overwritten. The field
+// is read-only meanwhile: text typed then would be lost to the redraw.
 async function deliver(form, text, rev) {
   const ev = new CustomEvent('dsh:insert-text', { detail: { text }, bubbles: true, cancelable: true });
   if (!form.dispatchEvent(ev)) return 'done';
   const f = form.elements;
-  let draft = { text: f.text ? f.text.value : '', rev, requestId: f.requestId ? f.requestId.value : '' };
+  let draft = { text: f.text ? f.text.value : '', rev: rev === null ? form.dataset.rev : rev, requestId: f.requestId ? f.requestId.value : '' };
+  if (f.text) f.text.readOnly = true;
   try {
-    if (rev === null) draft = await stored(form);
+    if (rev === null && (!f.text || f.text.value === f.text.defaultValue)) draft = await stored(form);
     const body = new URLSearchParams({ _token: f._token.value, text: draft.text + text, rev: draft.rev, requestId: draft.requestId });
     const r = await fetch(form.dataset.draft, { method: 'PUT', body, credentials: 'same-origin', headers: { Accept: 'application/json' } });
     if (r.status === 409) return 'stale';
@@ -207,6 +228,19 @@ async function deliver(form, text, rev) {
     return 'done';
   } catch (_) {
     return 'failed';
+  } finally {
+    if (f.text) f.text.readOnly = false;
+  }
+}
+
+// device is the microphone used last, remembering id when given; where the page
+// may not store (or the store is full) nothing is remembered.
+function device(id) {
+  try {
+    if (id) localStorage.setItem(DEVICE, id);
+    return localStorage.getItem(DEVICE);
+  } catch (_) {
+    return null;
   }
 }
 

@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
@@ -33,6 +34,11 @@ const (
 	AudioPart = "audio"
 	// formSlack is what the multipart framing and the token may add to a body.
 	formSlack = 64 << 10
+	// transcribeTimeout bounds a transcription request: a full queue of the
+	// command provider (4 recordings of up to 120 s each by default) and a
+	// minute for the upload. The web layer's own default (60 s) would answer 503
+	// before a provider's deadline could.
+	transcribeTimeout = 9 * time.Minute
 )
 
 // RouteDeps are what the routes call: the registry, and the live settings form
@@ -56,7 +62,7 @@ type selectForm struct {
 func Routes(d RouteDeps) []web.Route {
 	return []web.Route{
 		{Name: RouteTranscribe, Method: http.MethodPost, Pattern: "/sessions/{sid}/speech", Kind: web.Upload,
-			Access: access.On(access.Session("sid")), Limits: web.Limits{MaxFormBytes: d.Registry.MaxAudioBytes() + formSlack},
+			Access: access.On(access.Session("sid")), Limits: web.Limits{MaxFormBytes: d.Registry.MaxAudioBytes() + formSlack, HandlerTimeout: transcribeTimeout},
 			Handle: d.transcribe},
 		{Name: RouteView, Method: http.MethodGet, Pattern: ViewPath, Kind: web.Fragment, Access: access.Admitted(), Handle: d.view},
 		{Name: RouteSelect, Method: http.MethodPut, Pattern: SelectionPath, Kind: web.Action, Access: access.Owner(),
@@ -137,7 +143,8 @@ func (d RouteDeps) choose(rq *web.Request) web.Response {
 }
 
 // store writes defaultProvider and language to the x.speech entry of the
-// writable layer; without a settings form nothing is stored.
+// writable layer as one edit, so a refusal leaves both as they were; without a
+// settings form nothing is stored.
 func (d RouteDeps) store(ctx context.Context, f *selectForm) *web.Problem {
 	if d.Settings == nil {
 		return nil
@@ -159,23 +166,26 @@ func (d RouteDeps) store(ctx context.Context, f *selectForm) *web.Problem {
 	if id == "" {
 		return d.internal("find the x.speech entry", errors.New("no live x.speech entry"))
 	}
-	rev := form.Revision
-	for _, field := range []struct{ path, value string }{{"config.defaultProvider", f.Provider}, {"config.language", f.Language}} {
-		v, _ := json.Marshal(field.value)
-		if field.value == "" {
-			v = []byte("null")
-		}
-		res := s.Apply(ctx, rev, id, field.path, v)
-		switch res.Status {
-		case settings.Applied:
-			rev = res.Revision
-		case settings.Stale:
-			return &web.Problem{Status: http.StatusConflict, Code: web.CodeSettingsConflict, Version: res.Revision}
-		default:
-			return d.internal("store "+field.path, res.Err)
-		}
+	res := s.ApplyAll(ctx, form.Revision, id, []settings.Change{
+		{Path: "config.defaultProvider", Value: orNull(f.Provider)},
+		{Path: "config.language", Value: orNull(f.Language)},
+	})
+	switch res.Status {
+	case settings.Applied:
+		return nil
+	case settings.Stale:
+		return &web.Problem{Status: http.StatusConflict, Code: web.CodeSettingsConflict, Version: res.Revision}
 	}
-	return nil
+	return d.internal("store the selection", res.Err)
+}
+
+// orNull is v as JSON, or null (reset the setting) when it is empty.
+func orNull(v string) json.RawMessage {
+	if v == "" {
+		return json.RawMessage("null")
+	}
+	b, _ := json.Marshal(v)
+	return b
 }
 
 func (d RouteDeps) internal(what string, err error) *web.Problem {
@@ -207,7 +217,7 @@ func (d RouteDeps) problemOf(err error, provider, language string) *web.Problem 
 	case speech.ReasonUnknownProvider:
 		p.Status, p.Args = http.StatusNotFound, []any{provider}
 	case speech.ReasonUnsupportedLanguage:
-		p.Status, p.Args = http.StatusUnprocessableEntity, []any{language}
+		p.Status, p.Args = http.StatusUnprocessableEntity, []any{cmp.Or(language, speech.AutoLanguage)}
 	case speech.ReasonInvalidAudio:
 		p.Status = http.StatusUnprocessableEntity
 	case speech.ReasonTooLarge:

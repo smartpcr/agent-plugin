@@ -91,6 +91,34 @@ func TestRegisterSelectCatalog(t *testing.T) {
 	}
 }
 
+// A provider that lists no auto is selectable only with a language it lists:
+// every accepted selection transcribes a request naming no language, and a
+// refused one changes nothing.
+func TestSelectionNeedsALanguageTheProviderLists(t *testing.T) {
+	explicit := &fake{info: speech.Info{ID: "explicit", Location: speech.HostLocal, Languages: []string{"en", "zh"}}}
+	r, _ := newRegistry(t, core.Config{DefaultProvider: "local"}, local(), explicit)
+	for _, lang := range []string{"", speech.AutoLanguage, "fr"} {
+		if err := r.Check("explicit", lang); !herr.Has(err, speech.ReasonUnsupportedLanguage) {
+			t.Errorf("check %q: %v", lang, err)
+		}
+		if err := r.Configure("explicit", lang); !herr.Has(err, speech.ReasonUnsupportedLanguage) {
+			t.Errorf("configure %q: %v", lang, err)
+		}
+	}
+	if err := r.Select("explicit"); !herr.Has(err, speech.ReasonUnsupportedLanguage) {
+		t.Errorf("select while the default language is auto: %v", err)
+	}
+	if r.Catalog().Selected != "local" || r.Language() != speech.AutoLanguage {
+		t.Fatalf("a refused selection left %q %q", r.Catalog().Selected, r.Language())
+	}
+	if err := r.Configure("explicit", "zh"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Transcribe(t.Context(), speech.Request{WAV: wave.Silence(time.Second)}); err != nil || explicit.langs[0] != "zh" {
+		t.Fatalf("after an accepted selection: %v, languages %v", err, explicit.langs)
+	}
+}
+
 func TestTranscribeResolvesExactlyOneProvider(t *testing.T) {
 	l, c := local(), cloud()
 	r, _ := newRegistry(t, core.Config{DefaultProvider: "local"}, l, c)

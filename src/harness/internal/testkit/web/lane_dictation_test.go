@@ -5,8 +5,6 @@ package web
 import (
 	"encoding/json"
 	"fmt"
-	"io/fs"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -31,7 +29,8 @@ var laneProbeClip = filepath.Join("..", "scenarios", "testdata", "xcua4", "probe
 // (DH-D-XCUA-4, C207, P-35): the built dsh web with x.speech, x.speech.command
 // (the test kit's recogniser, C241) and x.voice-input enabled, in Chromium
 // whose microphone is fed by --use-fake-device-for-media-stream. On the lane
-// session's page the microphone is in #composer-controls; a recording stopped
+// session's page the microphone is in #composer-controls after the model
+// picker, and nowhere else; a recording stopped
 // over a saved draft is inserted at the caret set in the composer's visible
 // editor, as one undo step; one stopped after typing moved the draft to a
 // later revision leaves the draft as typed and is offered with Insert and
@@ -53,7 +52,7 @@ func TestLaneDictationIntoTheComposer(t *testing.T) {
 	r := startLaneFlags(t, insert, "", nil, nil, scenario.FakeMicrophone(clip))
 	t.Cleanup(func() {
 		if t.Failed() {
-			logSpeechErrors(t, r.home)
+			logSpeechErrors(t, r.in)
 		}
 	})
 	r.open(t)
@@ -109,7 +108,11 @@ func TestLaneDictationIntoTheComposer(t *testing.T) {
 		}
 	}
 
-	r.waitFor(t, "the microphone in composer.controls", `!!document.querySelector('#composer-controls dsh-voice')`)
+	r.waitFor(t, "the microphone after the model picker in #composer-controls and nowhere else", `(() => {
+		const c = document.querySelector('#composer-controls'), all = document.querySelectorAll('dsh-voice');
+		const p = c && c.querySelector('#model-picker');
+		return !!p && all.length === 1 && c.contains(all[0]) && !!(p.compareDocumentPosition(all[0]) & Node.DOCUMENT_POSITION_FOLLOWING);
+	})()`)
 	r.waitFor(t, "the composer's editor", `!!document.querySelector('dsh-composer[data-ready="yes"] #composer-editor[contenteditable="true"]')`)
 	caretAt(0)
 	if err := r.b.SendKeys("#composer-editor", "before after"); err != nil {
@@ -156,26 +159,15 @@ func TestLaneDictationIntoTheComposer(t *testing.T) {
 	}
 }
 
-// logSpeechErrors logs the host's own x.speech lines under home: the page
-// shows a failed transcription's reason, only the host's log its cause.
-func logSpeechErrors(t *testing.T, home string) {
+// logSpeechErrors logs the host's own x.speech lines, each with the line its
+// terminal may have wrapped it onto: the page shows a failed transcription's
+// reason, only the host's log its cause.
+func logSpeechErrors(t *testing.T, in *Instance) {
 	t.Helper()
-	err := filepath.WalkDir(home, func(path string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() || !strings.Contains(filepath.Base(path), "log") {
-			return err
+	lines := strings.Split(redact(in.terminal()), "\n")
+	for i, line := range lines {
+		if strings.Contains(line, "x.speech:") {
+			t.Logf("host: %s", strings.Join(lines[i:min(i+3, len(lines))], " "))
 		}
-		b, err := os.ReadFile(path)
-		if err != nil {
-			return err
-		}
-		for line := range strings.Lines(string(b)) {
-			if strings.Contains(line, "x.speech:") {
-				t.Logf("%s: %s", filepath.Base(path), strings.TrimSpace(line))
-			}
-		}
-		return nil
-	})
-	if err != nil {
-		t.Logf("reading the host's logs: %v", err)
 	}
 }
