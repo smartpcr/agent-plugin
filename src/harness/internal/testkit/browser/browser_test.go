@@ -7,6 +7,7 @@ import (
 	"net"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -134,42 +135,49 @@ func TestPreflightVersionFloorAndStartTimeout(t *testing.T) {
 }
 
 // TestReadVersionSharesThePreflightDeadline pins the one deadline of the
-// preflight: with time left the version is read, and with none left no
-// `--version` child runs, so the version read cannot stretch the start timeout.
-// The real child runs without its bound, which the test checks instead: on a
-// loaded host the child can start slower than versionTimeout.
+// preflight: with time left the version is read once, bounded by the lesser of
+// versionTimeout and the time left, and with none left no `--version` child runs,
+// so the version read cannot stretch the start timeout. The runner is simulated,
+// so host load cannot change the result; the too-old case of
+// TestPreflightVersionFloorAndStartTimeout reads the version from a real child
+// under its enforced bound.
 func TestReadVersionSharesThePreflightDeadline(t *testing.T) {
-	bin := stub(t)
+	bin := filepath.Join(t.TempDir(), "browser")
 	want := strconv.Itoa(MinMajor) + ".0.7000.1"
-	t.Setenv("DSH_STUBBROWSER_VERSION", want)
-	var bounds []time.Duration
-	run := func(ctx context.Context, spec subprocess.Spec, opts subprocess.RunOptions) (subprocess.Result, error) {
-		bounds = append(bounds, opts.Timeout)
-		opts.Timeout = 0
-		return subprocess.Run(ctx, spec, opts)
-	}
-	if got := readVersion(t.Context(), bin, time.Now().Add(StartTimeout), run); got != want {
-		t.Fatalf("readVersion with time left = %q, want %q", got, want)
-	}
-	if len(bounds) != 1 || bounds[0] <= 0 || bounds[0] > versionTimeout {
-		t.Fatalf("--version bounds with time left = %v, want one within %s", bounds, versionTimeout)
-	}
-
-	bounds = nil
-	left := versionTimeout / 2
-	readVersion(t.Context(), bin, time.Now().Add(left), run)
-	for _, b := range bounds {
-		if b <= 0 || b > left {
-			t.Fatalf("--version bound with %s left = %s, want no more than the time left", left, b)
-		}
-	}
-
-	bounds = nil
-	if got := readVersion(t.Context(), bin, time.Now().Add(-time.Second), run); got != "" {
-		t.Fatalf("readVersion past the deadline = %q, want none", got)
-	}
-	if len(bounds) != 0 {
-		t.Fatalf("readVersion past the deadline ran --version with bounds %v, want no run", bounds)
+	for _, c := range []struct {
+		name string
+		left time.Duration
+		max  time.Duration // zero wants no run and no version
+	}{
+		{"time left", StartTimeout, versionTimeout},
+		{"less than versionTimeout left", versionTimeout / 2, versionTimeout / 2},
+		{"past the deadline", -time.Second, 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var argvs [][]string
+			var bounds []time.Duration
+			run := func(_ context.Context, spec subprocess.Spec, opts subprocess.RunOptions) (subprocess.Result, error) {
+				argvs = append(argvs, spec.Argv)
+				bounds = append(bounds, opts.Timeout)
+				return subprocess.Result{Stdout: subprocess.Output{Bytes: []byte("Chromium " + want + "\n")}}, nil
+			}
+			got := readVersion(t.Context(), bin, time.Now().Add(c.left), run)
+			if c.max == 0 {
+				if got != "" || len(argvs) != 0 {
+					t.Fatalf("readVersion past the deadline = %q after runs %q, want none and no run", got, argvs)
+				}
+				return
+			}
+			if got != want {
+				t.Fatalf("readVersion with %s left = %q, want %q", c.left, got, want)
+			}
+			if len(argvs) != 1 || !slices.Equal(argvs[0], []string{bin, "--version"}) {
+				t.Fatalf("readVersion with %s left ran %q, want one %s --version", c.left, argvs, bin)
+			}
+			if bounds[0] <= 0 || bounds[0] > c.max {
+				t.Fatalf("--version bound with %s left = %s, want above 0 and within %s", c.left, bounds[0], c.max)
+			}
+		})
 	}
 }
 

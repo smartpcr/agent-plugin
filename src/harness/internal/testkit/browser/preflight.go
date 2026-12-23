@@ -239,7 +239,7 @@ type runFunc func(context.Context, subprocess.Spec, subprocess.RunOptions) (subp
 // cannot: on Windows from the version beside the binary (chrome.exe prints no
 // `--version`), else from `<path> --version`, bounded by the lesser of
 // versionTimeout and the time left before deadline. run is subprocess.Run; a test
-// wraps it to see the bound the child gets without racing it.
+// passes a simulated one to see the bound the child gets without racing it.
 func readVersion(ctx context.Context, path string, deadline time.Time, run runFunc) string {
 	if runtime.GOOS == "windows" {
 		if v := besideVersion(filepath.Dir(path)); v != "" {
