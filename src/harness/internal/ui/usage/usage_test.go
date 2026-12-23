@@ -59,6 +59,7 @@ func TestEveryBuiltinPageHasAView(t *testing.T) {
 		"ui/keyhelp.KeymapRouteName":   keyhelp.KeymapRouteName,
 		"ui/settings.RouteName":        settings.RouteName,
 		"ui/feedbackui.RouteForm":      feedbackui.RouteForm,
+		"ui/feedbackui.RouteStatus":    feedbackui.RouteStatus,
 		"ui/gallery.OverlayRoute(e)":   "",
 	}
 	root := filepath.Join("..", "..")

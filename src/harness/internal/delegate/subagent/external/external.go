@@ -19,6 +19,8 @@ import (
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess"
 )
 
@@ -61,7 +63,15 @@ type Options struct {
 	// host's shutdown stops it with every other tree it owns.
 	Registry *subprocess.Registry
 	Config   Config
+	// AwaitReady makes Start return only once the driver called Conn.Ready:
+	// a run that ends first is a failed start, returned after its tree is
+	// gone (DH-LIB-CODEX-R1, DH-LIB-CLAUDEAGENTSDK-R9).
+	AwaitReady bool
 }
+
+// ErrNotReady is the start error of a run that ended before its driver
+// called Conn.Ready.
+var ErrNotReady = errors.New("the external child ended before it was ready")
 
 // Conn is the driver's end of the child's standard streams.
 type Conn struct {
@@ -74,6 +84,17 @@ type Conn struct {
 	// OnStop sets the protocol request to stop (the ladder's ask rung), such
 	// as an ACP session/cancel; the last one set is used.
 	OnStop func(ask func(ctx context.Context) error)
+	// Usage records the tokens the child's product reports for the task so
+	// far; the last one recorded is the result's Usage, whatever the stop
+	// (DH-D-SUBAGENT-8).
+	Usage func(u vocab.Usage)
+	// Ready hands the run to its owner, under Options.AwaitReady; later calls
+	// do nothing.
+	Ready func()
+	// Exit waits until the direct child has exited and returns its exit
+	// status (-1 when a signal ended it), or ctx's error, for a product whose
+	// success needs status 0 (DH-LIB-CLAUDEAGENTSDK-R5).
+	Exit func(ctx context.Context) (int, error)
 }
 
 // Drive runs the child's task over c and returns its final text. It returns
@@ -94,12 +115,17 @@ type Run struct {
 	stderr *subprocess.Collector
 	done   chan struct{}
 	result subagent.Result
+	usage  atomic.Pointer[vocab.Usage]
+	ready  chan struct{}
+	// startErr is why a run that never became ready ended, set before done
+	// is closed.
+	startErr error
 }
 
 var _ subagent.Running = (*Run)(nil)
 
 // Start starts the child of o, hands drive its streams and returns once the
-// process is started. ctx is the run's lifetime and bounds its start too: a
+// process is started, or under o.AwaitReady once the driver called Ready. ctx is the run's lifetime and bounds its start too: a
 // start still waiting (a staged launch's Confirm) when ctx ends or the time
 // limit passes fails with that cause. Once started, the run is stopped when ctx
 // ends, with context.Cause(ctx), and settles aborted.
@@ -163,7 +189,19 @@ func Start(ctx context.Context, o Options, drive Drive) (*Run, error) {
 	if o.Registry != nil {
 		remove = o.Registry.Add(p)
 	}
-	conn := Conn{In: inW, Out: outR, Pid: p.Pid(), OnStop: func(f func(context.Context) error) { ask.Store(&f) }}
+	r.ready = make(chan struct{})
+	var readyOnce sync.Once
+	conn := Conn{In: inW, Out: outR, Pid: p.Pid(), OnStop: func(f func(context.Context) error) { ask.Store(&f) },
+		Usage: func(u vocab.Usage) { r.usage.Store(&u) },
+		Ready: func() { readyOnce.Do(func() { close(r.ready) }) },
+		Exit: func(ctx context.Context) (int, error) {
+			select {
+			case <-p.Exited():
+				return p.ExitCode(), nil
+			case <-ctx.Done():
+				return -1, context.Cause(ctx)
+			}
+		}}
 	go func() {
 		defer close(r.done)
 		defer limit.Stop()
@@ -177,7 +215,30 @@ func Start(ctx context.Context, o Options, drive Drive) (*Run, error) {
 		endInput()
 		_ = outR.Close()
 	}()
-	return r, nil
+	if !o.AwaitReady {
+		return r, nil
+	}
+	select {
+	case <-r.ready:
+		return r, nil
+	case <-r.done:
+	}
+	// Ready and the end may race: a run that became ready is the owner's.
+	select {
+	case <-r.ready:
+		return r, nil
+	default:
+	}
+	err = r.startErr
+	if err == nil {
+		err = ErrNotReady
+	} else {
+		err = fmt.Errorf("%w: %w", ErrNotReady, err)
+	}
+	if r.result.Cleanup == subagent.CleanupFailed {
+		err = fmt.Errorf("%w (its process tree outlived its stop, pid %d)", err, r.p.Pid())
+	}
+	return nil, err
 }
 
 type driven struct {
@@ -221,7 +282,12 @@ func (r *Run) run(ctx context.Context, cancel context.CancelCauseFunc, drive Dri
 		case <-time.After(cfg.StopGrace):
 		}
 	}
-	out := subagent.Result{Cleanup: subagent.CleanupOK, Output: d.out}
+	out := subagent.Result{Cleanup: subagent.CleanupOK, Output: d.out, Usage: r.usage.Load(),
+		Confined: confined(r.p.Confinement())}
+	r.startErr = d.err
+	if aborted {
+		r.startErr = cause
+	}
 	var ended *Ended
 	switch {
 	case aborted:
@@ -229,7 +295,7 @@ func (r *Run) run(ctx context.Context, cancel context.CancelCauseFunc, drive Dri
 	case d.err == nil:
 		out.Stop = subagent.StopCompleted
 	case errors.As(d.err, &ended):
-		out.Stop, out.Diagnostic, out.Output = ended.Stop, ended.Diagnostic, ""
+		out.Stop, out.Diagnostic, out.Output = ended.Stop, ended.Diagnostic, ended.Output
 	default:
 		out.Stop, out.Diagnostic = subagent.StopError, r.failText(d.err)
 	}
@@ -246,10 +312,12 @@ var ErrProtocol = errors.New("the external child broke its protocol")
 
 // Ended is a driver's error for a task the child itself ended without
 // success, as its protocol reported it: the run settles with Stop and the
-// fixed Diagnostic, and no output.
+// fixed Diagnostic, and with Output, which is empty but for a stop that keeps
+// the partial answer (max-tokens, DH-LIB-CODEX-R6).
 type Ended struct {
 	Stop       subagent.StopReason
 	Diagnostic string
+	Output     string
 }
 
 func (e *Ended) Error() string { return e.Diagnostic }
@@ -298,3 +366,17 @@ func (r *Run) Pid() int { return r.p.Pid() }
 
 // StopRecord is what the stop ladder did to the child's tree.
 func (r *Run) StopRecord() subprocess.StopRecord { return r.p.StopRecord() }
+
+// confined is the subagent/settled confinement of a start the host confirmed
+// as c: by-product when it ran unconfined, else its state; "" claims nothing.
+func confined(c sandbox.Confinement) subagent.Confined {
+	switch c.State {
+	case sandbox.StateFull:
+		return subagent.ConfinedFull
+	case sandbox.StatePartial:
+		return subagent.ConfinedPartial
+	case sandbox.StateUnconfined:
+		return subagent.ConfinedByProduct
+	}
+	return ""
+}

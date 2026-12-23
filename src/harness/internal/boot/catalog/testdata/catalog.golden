@@ -85,6 +85,7 @@ session.store               A01   -                         session.store       
 session.title               A01   title.ComponentConfig     session.title                                                       -     all
 session.title.llm           A01   -                         -                                                                   -     all
 session.tools               A01   tools.Config              -                                                                   -     all
+session.upload              A01   upload.ComponentConfig    session.upload                                                      -     all
 session.views               A01   -                         session.views                                                       -     all
 session.workdir             A01   -                         session.workdir,session.workdir.service                             -     all
 shellexec.ssh               A09   remoteexec.Config         sandbox,shellexec                                                   -     all
@@ -100,7 +101,11 @@ storage.default-model       A07   -                         storage.default-mode
 storage.retention           A07   builtin.RetentionConfig   storage.retention                                                   -     all
 storage.spill               A07   builtin.SpillConfig       storage.spill                                                       -     all
 storage.spill.policy        A07   builtin.SpillSeatConfig   -                                                                   -     all
+subagent.acp                A12   acp.Config                -                                                                   -     all
+subagent.claude-code        A12   claudecode.Config         -                                                                   -     all
+subagent.codex              A12   codex.Config              -                                                                   -     all
 subagent.manager            A12   subagent.Config           subagent.manager                                                    -     all
+subagent.sdk-child          A12   sdkchild.Config           -                                                                   -     all
 subagent.tools              A12   subagenttools.Limits      -                                                                   -     all
 team.board                  A12   team.Config               team.board                                                          -     all
 team.tools                  A12   struct {}                 -                                                                   -     all
@@ -119,6 +124,10 @@ tools.endpoint              A03   endpoint.Config           -                   
 tools.prompt                A03   prompt.Config             tools.prompt                                                        -     all
 tools.registry              A03   -                         tools                                                               -     all
 tools.repeat-guard          A03   repeat.Config             tools.repeat-guard                                                  -     all
+translate.model             X6    model.Config              -                                                                   -     all
+translate.service           X6    translate.Config          translate                                                           -     all
+translate.view              X6    view.Config               -                                                                   -     all
+translate.web               X6    web.Config                -                                                                   -     all
 ui.brand                    C1    brand.Config              ui.brand                                                            -     all
 ui.composer                 C1    -                         ui.composer,host.routes.sessions.drafts,ui.complete                 -     all
 ui.dirpick                  C1    -                         -                                                                   -     all

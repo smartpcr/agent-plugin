@@ -1,0 +1,97 @@
+m5ld run record
+commit: 2e2316daf0a56ac913424166823c40ee0e135f1f
+command: GOWORK=off go -C src/harness test -tags= -race -v -count=20 -timeout 120m -run '^(TestPwshExecutor|TestCancelledUploadWithAStalledCleanupReturns)$' ./internal/world/shellexec/pwsh ./internal/world/ssh/install
+resolved: GOWORK=off GOFLAGS=-p=16 GOMAXPROCS=16 DSH_GATE_SELF= CGO_ENABLED=1 go -C src/harness test -tags= -race -v -count=20 -timeout 120m -run ^(TestPwshExecutor|TestCancelledUploadWithAStalledCleanupReturns)$ ./internal/world/shellexec/pwsh ./internal/world/ssh/install
+host: linux/amd64
+go: go version go1.27.5 linux/amd64
+worktree: clean before the run
+started: 2026-12-23T06:27:24Z
+elapsed: 132.3
+exit: 0
+--- output ---
+=== RUN   TestPwshExecutor
+--- PASS: TestPwshExecutor (2.60s)
+=== RUN   TestPwshExecutor
+--- PASS: TestPwshExecutor (2.35s)
+=== RUN   TestPwshExecutor
+--- PASS: TestPwshExecutor (2.53s)
+=== RUN   TestPwshExecutor
+--- PASS: TestPwshExecutor (2.35s)
+=== RUN   TestPwshExecutor
+--- PASS: TestPwshExecutor (1.86s)
+=== RUN   TestPwshExecutor
+--- PASS: TestPwshExecutor (1.71s)
+=== RUN   TestPwshExecutor
+--- PASS: TestPwshExecutor (1.68s)
+=== RUN   TestPwshExecutor
+--- PASS: TestPwshExecutor (1.72s)
+=== RUN   TestPwshExecutor
+--- PASS: TestPwshExecutor (1.74s)
+=== RUN   TestPwshExecutor
+--- PASS: TestPwshExecutor (2.19s)
+=== RUN   TestPwshExecutor
+--- PASS: TestPwshExecutor (1.81s)
+=== RUN   TestPwshExecutor
+--- PASS: TestPwshExecutor (1.93s)
+=== RUN   TestPwshExecutor
+--- PASS: TestPwshExecutor (1.91s)
+=== RUN   TestPwshExecutor
+--- PASS: TestPwshExecutor (2.05s)
+=== RUN   TestPwshExecutor
+--- PASS: TestPwshExecutor (2.18s)
+=== RUN   TestPwshExecutor
+--- PASS: TestPwshExecutor (1.90s)
+=== RUN   TestPwshExecutor
+--- PASS: TestPwshExecutor (1.84s)
+=== RUN   TestPwshExecutor
+--- PASS: TestPwshExecutor (2.15s)
+=== RUN   TestPwshExecutor
+--- PASS: TestPwshExecutor (2.06s)
+=== RUN   TestPwshExecutor
+--- PASS: TestPwshExecutor (2.09s)
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/shellexec/pwsh	41.818s
+=== RUN   TestCancelledUploadWithAStalledCleanupReturns
+--- PASS: TestCancelledUploadWithAStalledCleanupReturns (6.07s)
+=== RUN   TestCancelledUploadWithAStalledCleanupReturns
+--- PASS: TestCancelledUploadWithAStalledCleanupReturns (6.06s)
+=== RUN   TestCancelledUploadWithAStalledCleanupReturns
+--- PASS: TestCancelledUploadWithAStalledCleanupReturns (6.05s)
+=== RUN   TestCancelledUploadWithAStalledCleanupReturns
+--- PASS: TestCancelledUploadWithAStalledCleanupReturns (6.06s)
+=== RUN   TestCancelledUploadWithAStalledCleanupReturns
+--- PASS: TestCancelledUploadWithAStalledCleanupReturns (6.05s)
+=== RUN   TestCancelledUploadWithAStalledCleanupReturns
+--- PASS: TestCancelledUploadWithAStalledCleanupReturns (6.06s)
+=== RUN   TestCancelledUploadWithAStalledCleanupReturns
+--- PASS: TestCancelledUploadWithAStalledCleanupReturns (6.06s)
+=== RUN   TestCancelledUploadWithAStalledCleanupReturns
+--- PASS: TestCancelledUploadWithAStalledCleanupReturns (6.05s)
+=== RUN   TestCancelledUploadWithAStalledCleanupReturns
+--- PASS: TestCancelledUploadWithAStalledCleanupReturns (6.06s)
+=== RUN   TestCancelledUploadWithAStalledCleanupReturns
+--- PASS: TestCancelledUploadWithAStalledCleanupReturns (6.05s)
+=== RUN   TestCancelledUploadWithAStalledCleanupReturns
+--- PASS: TestCancelledUploadWithAStalledCleanupReturns (6.05s)
+=== RUN   TestCancelledUploadWithAStalledCleanupReturns
+--- PASS: TestCancelledUploadWithAStalledCleanupReturns (6.05s)
+=== RUN   TestCancelledUploadWithAStalledCleanupReturns
+--- PASS: TestCancelledUploadWithAStalledCleanupReturns (6.06s)
+=== RUN   TestCancelledUploadWithAStalledCleanupReturns
+--- PASS: TestCancelledUploadWithAStalledCleanupReturns (6.05s)
+=== RUN   TestCancelledUploadWithAStalledCleanupReturns
+--- PASS: TestCancelledUploadWithAStalledCleanupReturns (6.04s)
+=== RUN   TestCancelledUploadWithAStalledCleanupReturns
+--- PASS: TestCancelledUploadWithAStalledCleanupReturns (6.04s)
+=== RUN   TestCancelledUploadWithAStalledCleanupReturns
+--- PASS: TestCancelledUploadWithAStalledCleanupReturns (6.04s)
+=== RUN   TestCancelledUploadWithAStalledCleanupReturns
+--- PASS: TestCancelledUploadWithAStalledCleanupReturns (6.05s)
+=== RUN   TestCancelledUploadWithAStalledCleanupReturns
+--- PASS: TestCancelledUploadWithAStalledCleanupReturns (6.06s)
+=== RUN   TestCancelledUploadWithAStalledCleanupReturns
+--- PASS: TestCancelledUploadWithAStalledCleanupReturns (6.05s)
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/ssh/install	126.249s
+--- end of output ---
+sha256: 0041a407b540c1f1e2cc68183be5b1f255fad6d1711b491b79e44a108f66e55e

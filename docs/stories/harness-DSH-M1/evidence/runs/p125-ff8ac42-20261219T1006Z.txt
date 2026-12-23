@@ -1,0 +1,11 @@
+commit: ff8ac4235e7bacb47269d4976777b118f9dbe3ed
+tree: clean
+command: GOWORK=off go -C src/harness test -tags= -race -count=3 -run '^TestDirectoryDepth$' ./internal/util/watch
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/watch	104.419s
+exit: 0
+command: GOWORK=off go -C src/harness test -tags= -race -count=3 -run '^TestRemoteWatchResyncsAfterReconnect$' ./internal/world/ssh
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/ssh	27.618s
+exit: 0
+command: GOWORK=off go -C src/harness test -tags= -race -count=3 -run '^TestReplaceNeverExposesPartialFile$' ./internal/util/fsx
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/fsx	165.823s
+exit: 0

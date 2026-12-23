@@ -16,7 +16,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/sdk/protocol"
 )
 
-func prepare(context.Context, sandbox.Mode, []string) (sandbox.Launch, error) {
+func prepare(context.Context, subagent.RunRequest, []string) (sandbox.Launch, error) {
 	return sandbox.Launch{}, nil
 }
 
@@ -68,8 +68,8 @@ func TestStartFailsWhenTheSandboxRefuses(t *testing.T) {
 	var gotMode sandbox.Mode
 	var gotArgv []string
 	r, err := New(Options{Config: Config{Binary: "dsh", Home: t.TempDir()},
-		Prepare: func(_ context.Context, mode sandbox.Mode, argv []string) (sandbox.Launch, error) {
-			gotMode, gotArgv = mode, argv
+		Prepare: func(_ context.Context, q subagent.RunRequest, argv []string) (sandbox.Launch, error) {
+			gotMode, gotArgv = q.Sandbox, argv
 			return sandbox.Launch{}, refused
 		}})
 	if err != nil {

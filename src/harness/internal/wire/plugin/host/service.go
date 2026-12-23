@@ -125,6 +125,13 @@ type Manager struct {
 	starting sync.WaitGroup
 	// beforeStart, set only by tests, runs just before an attach starts.
 	beforeStart func()
+	// startSettled and beforeStopReason, set only by tests, run once an
+	// attach whose plugin did not reach running has settled its detached
+	// reason, and as a stop, its tree gone, is about to read that reason.
+	startSettled, beforeStopReason func()
+	// shareEnded, set only by tests, runs once a plugin's share (its
+	// subscriptions, feed, tools and skills) has ended.
+	shareEnded func(plugin.ID)
 	// attachOff is Config.ModelAuthored == off, read by each Attach.
 	attachOff atomic.Bool
 }
@@ -295,18 +302,30 @@ func (m *Manager) Run(owner *cordis.Context, e plugin.Entry) (*cordis.EffectHand
 		notify := Notifier(owner)
 		b := newBridge(owner, svc, reg, id, notify)
 		started := markStarting(svc)
+		var o *owned
 		fail := func(err error) (cordis.Disposer, error) {
 			started()
-			b.close()
+			if o != nil {
+				o.end()
+			} else {
+				b.close()
+			}
 			m.release(r)
 			m.drop(id)
 			return nil, err
 		}
-		var feedH *cordis.EffectHandle
+		// The plugin's share ends with owner's fiber (DH-D-EXT-9): its
+		// committed-event subscription, feed, tools and skills.
+		o, err := own(owner, b, m.shareEnded)
+		if err != nil {
+			return fail(err)
+		}
 		if slices.ContainsFunc(e.Grants, func(c plugin.Capability) bool { return c.Name == plugin.CapEventsRead }) {
-			if feedH, err = session.Committed.On(owner, b.feed.committed); err != nil {
+			h, err := session.Committed.On(owner, b.feed.committed)
+			if err != nil {
 				return fail(err)
 			}
+			o.add(h)
 		}
 		s := spec
 		s.Prepare = Confined(owner, state, e)
@@ -327,9 +346,6 @@ func (m *Manager) Run(owner *cordis.Context, e plugin.Entry) (*cordis.EffectHand
 		}
 		p, err := start(context.Background(), s, m.stopTree)
 		if err != nil {
-			if feedH != nil {
-				feedH.Dispose()
-			}
 			return fail(err)
 		}
 		b.attach(p)
@@ -341,10 +357,7 @@ func (m *Manager) Run(owner *cordis.Context, e plugin.Entry) (*cordis.EffectHand
 			defer cancel()
 			defer b.withdraw()
 			started()
-			if feedH != nil {
-				feedH.Dispose()
-			}
-			b.close()
+			o.end()
 			return m.finish(ctx, id, r)
 		}, nil
 	})
