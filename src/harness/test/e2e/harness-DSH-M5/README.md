@@ -660,6 +660,19 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   `testdata/lpt/gate-run.txt` records an uncached gate run, the same test with `./...` from `src/harness`,
   with the suite files' SHA-256, its output, elapsed time and exit code.
 
+- `lane_proof_test_repair_recovery_turn_change_and_registry_stop_test_repairs_on_main` (prefix `tcr`)
+  proves Stage 21.2 (P-192): the repairs of the two turn change tests and the registry stop test. H is
+  the stage PR's head, found by its branch with `gh pr list`. Both forced orders (*slow git* and *tree
+  gone first*) and Forge's test command run live on H in one temporary worktree, which the suite
+  removes; go silently ignores an overlay whose path is spelled differently (such as an 8.3 name in
+  `TEMP`), so each overlay is first proven to be read. The runs on the merge base, in WSL and of the
+  whole module are read from the PR description's *Repairs (P-192)* block. The suite needs Windows, a
+  C toolchain for `-race`, a full-history clone, a signed-in `gh` and network access; a missing one
+  fails, never skips. It takes 4 to 7 minutes. `TestTcr*` hold the synthetic negative cases:
+  `go -C src/harness test -tags e2e -count=1 -v -run '^TestE2E_lane_proof_test_repair_recovery_turn_change_and_registry_stop_test_repairs_on_main$' ./test/e2e/harness-DSH-M5/`.
+  `testdata/tcr/gate-run.txt` records an uncached gate run, the same test without `-v` and with `./...`
+  from `src/harness`, with the suite files' SHA-256, its output, elapsed time and exit code.
+
 Each later stage adds its `<feature>.feature` and `<feature>_test.go` pair here. No other file declares a
 `TestMain`. The scenarios a suite exercises against real external programs are the indexed `DH-E-*`
 scenario tests in `src/harness/internal/testkit/scenarios`, not these suites; their evidence is recorded
