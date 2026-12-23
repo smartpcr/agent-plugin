@@ -1,2 +1,4 @@
 POST /connections/{name}/authorize connections.authorize
 POST /connections/{name}/sign-out connections.sign-out
+POST /connectors/{name}/install connectors.install
+POST /connectors/{name}/verify connectors.verify

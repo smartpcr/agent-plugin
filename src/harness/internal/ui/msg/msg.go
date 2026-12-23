@@ -964,6 +964,11 @@ const (
 	SettingsConnectionsAcctFailed   Key = "settings.connections.account.failed"
 	SettingsConnectionsConnectors   Key = "settings.connections.connectors"
 	SettingsConnectionsConnectorsNo Key = "settings.connections.connectors.none"
+	SettingsConnectionsSetInstall   Key = "settings.connections.connectors.install"
+	SettingsConnectionsSetVerify    Key = "settings.connections.connectors.verify"
+	SettingsConnectionsSetInstalled Key = "settings.connections.connectors.installed"
+	SettingsConnectionsSetVerified  Key = "settings.connections.connectors.verified"
+	SettingsConnectionsElsewhere    Key = "settings.connections.connectors.elsewhere"
 )
 
 // The permissions section (DH-D-UISET-8) and the skills section (DH-D-UISET-9).
@@ -1282,6 +1287,7 @@ var keys = []Key{
 	SettingsPluginsSourceChanged, SettingsPluginsExit, SettingsPluginsRestarts,
 	SettingsConnectionsWebProv, SettingsConnectionsWebAutoC, SettingsConnectionsWebSave, SettingsConnectionsWebSaved, SettingsConnectionsWebFailed,
 	SettingsConnectionsAcct, SettingsConnectionsAcctUnlinked, SettingsConnectionsAcctLinking, SettingsConnectionsAcctLinked, SettingsConnectionsAcctExpired, SettingsConnectionsAcctUnavail, SettingsConnectionsAcctLink, SettingsConnectionsAcctRelink, SettingsConnectionsAcctUnlink, SettingsConnectionsAcctOpen, SettingsConnectionsAcctDone, SettingsConnectionsAcctFailed, SettingsConnectionsConnectors, SettingsConnectionsConnectorsNo,
+	SettingsConnectionsSetInstall, SettingsConnectionsSetVerify, SettingsConnectionsSetInstalled, SettingsConnectionsSetVerified, SettingsConnectionsElsewhere,
 	SettingsFieldSearchProvider, SettingsFieldSearchProviderHelp, SettingsFieldFetchProvider, SettingsFieldFetchProviderHelp,
 	SettingsFieldModelAuthored, SettingsFieldModelAuthoredHelp,
 	SettingsPermissions, SettingsPermissionsOff, SettingsPermissionsDefault, SettingsPermissionsDefaultHelp,

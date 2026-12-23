@@ -141,3 +141,24 @@ func TestRecordedBackgroundRunNode(t *testing.T) {
 		t.Errorf("the Stop does not stop job %s:\n%s", job[1], node)
 	}
 }
+
+// TestRunNodeWithoutASession: a node drawn with no session to address offers
+// no Stop, though its run is in flight, and a stored state that is not a row
+// is refused by the fold instead of being replaced.
+func TestRunNodeWithoutASession(t *testing.T) {
+	r, err := started(t, "wr1").Stamp(1, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := run.Fold(nil, event.Of(r))
+	if err != nil {
+		t.Fatal(err)
+	}
+	node := run.Def().View(s, ui.Req{Lang: "en", FormToken: "form-p1"}).Shell.String()
+	if !strings.Contains(node, `data-state="running"`) || strings.Contains(node, "<form") || strings.Contains(node, "form-p1") {
+		t.Errorf("node without a session:\n%s", node)
+	}
+	if got, err := run.Fold(transcript.State("{"), event.Of(r)); err == nil {
+		t.Errorf("Fold on a broken state = %s, want an error", got)
+	}
+}

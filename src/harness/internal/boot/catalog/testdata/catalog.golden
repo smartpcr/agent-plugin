@@ -14,7 +14,7 @@ compact.recall              A14   recall.Config             -                   
 computer.service            A16   computer.Config           computer.service                                                    -     all
 computer.tools              A16   -                         -                                                                   -     all
 connector.cli               A15   cliaccount.Limits         connector.cli                                                       -     all
-connector.skillset          A15   skillset.Config           -                                                                   -     all
+connector.skillset          A15   skillset.Config           connector.skillset                                                  -     all
 context.clock               A14   builtin.ClockConfig       -                                                                   -     all
 context.fileref             A14   fileref.Config            context.fileref                                                     -     all
 context.instructions        A14   instructions.Config       context.request                                                     -     all

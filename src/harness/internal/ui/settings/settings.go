@@ -127,8 +127,10 @@ type Deps struct {
 	// (connect/mcp.AccountsKey); without it the connections section offers no
 	// account control.
 	Accounts func() (connectionspage.Accounts, bool)
-	// Connectors lists the connectors' accounts, ordered by name.
-	Connectors func(context.Context) []connector.AccountView
+	// Connectors are the mounted connector sources that answer from memory.
+	Connectors func() []connector.AccountSource
+	// SkillSets is the skill-set registrant (connector/skillset.Key).
+	SkillSets func() (connectionspage.SkillSets, bool)
 	// Web is the web search and fetch service (connect/web.Key).
 	Web func() (connweb.Service, bool)
 	// Permissions is the permission preset service (human/permission.Key).

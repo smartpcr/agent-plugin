@@ -3,7 +3,6 @@
 package web
 
 import (
-	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -13,9 +12,7 @@ import (
 
 	//lint:ignore scenarioimport R3 component scenario (architecture.md sec. 6.5, P-1a): internal/llm/vocab builds the replay recording's assistant messages the lane and its workflow members answer with
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/fakeoauth"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/stubmcp"
 )
 
 // LaneRunSessionEnv names a file TestLaneConnectionsAndRunNode exports its
@@ -46,8 +43,7 @@ func laneMemberWorkflow(id, call, bin string) vocab.Message {
 // workflow, whose run node shows its job id, links its members to their
 // sessions, and stops the job and not the turn.
 func TestLaneConnectionsAndRunNode(t *testing.T) {
-	iss := fakeoauth.New(t, fakeoauth.Options{ClientID: "dsh"})
-	mcp := stubmcp.HTTPOAuth(t, stubmcp.Options{}, iss.URL, iss.Valid)
+	server, issuer := scenario.StartOAuthMCP(t, "dsh")
 	edits := fmt.Sprintf(`- id: sandbox.policy
   merge:
     defaultMode: danger-full-access
@@ -69,7 +65,7 @@ func TestLaneConnectionsAndRunNode(t *testing.T) {
         oauth:
           issuer: %q
           clientId: dsh
-`, mcp.HTTP.URL, iss.URL)
+`, server, issuer)
 	// sandbox.local gets a minute per start, as laneSandboxProbe explains: on a
 	// loaded host the script's stage can pass the 5 s launch default.
 	const started, noticed = "The members run in the background.", "The background workflow was stopped."
@@ -117,8 +113,14 @@ func TestLaneConnectionsAndRunNode(t *testing.T) {
 	r.waitFor(t, "the unlinked account", phase("unlinked"))
 	r.kept(t, "linking and unlinking")
 
-	// The run node.
+	// The run node, with the session panel docked so its jobs list is drawn too.
 	r.open(t)
+	r.waitFor(t, "the panel's keep-docked form", laneReady+`!!document.querySelector('#session-panel form.sp-dock')`)
+	if code, err := scenario.Eval[int](r.b, `(async () => { const f = document.querySelector('#session-panel form.sp-dock'); return (await fetch(f.action, {method: 'POST', body: new URLSearchParams(new FormData(f)), credentials: 'same-origin', redirect: 'manual'})).status; })()`); err != nil || code >= 400 {
+		t.Fatalf("keep docked: %d %v", code, err)
+	}
+	r.open(t)
+	r.waitFor(t, "the docked panel", laneReady+`document.getElementById('session-panel')?.hasAttribute('data-docked')`)
 	r.send(t, "Check both parts in the background.")
 	r.waitFor(t, "the model's answer after starting the workflow", shows(started)+` && `+idle)
 	node := `document.querySelector('#transcript details.wr[data-node="workflow-run"]')`
@@ -134,8 +136,13 @@ func TestLaneConnectionsAndRunNode(t *testing.T) {
 			t.Fatalf("export the session: %v\n%s", err, out)
 		}
 	}
-	q, _ := json.Marshal(job)
-	r.waitFor(t, "the job of that id in the jobs list or on the node", `[...document.querySelectorAll('[data-job]')].some((n) => n.dataset.job === `+string(q)+`)`)
+	// The jobs list is drawn by another renderer from the jobs service: its one
+	// running row names the job the node must name.
+	running := `#sp-jobs li.wj-row[data-status="running"]`
+	r.waitFor(t, "the running job's row in the jobs list", `document.querySelectorAll('`+running+`').length === 1`)
+	if listed, err := scenario.Eval[string](r.b, `document.querySelector('`+running+`').dataset.job`); err != nil || listed != job {
+		t.Fatalf("the run node shows job %q; the jobs list runs %q (%v)", job, listed, err)
+	}
 	r.keep(t)
 	if err := r.b.Click(`#transcript details.wr[data-node="workflow-run"] form.wr-stop button`); err != nil {
 		t.Fatalf("stop the run from its node: %v", err)

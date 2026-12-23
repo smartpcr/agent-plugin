@@ -22,6 +22,10 @@ import (
 // ComponentName is the catalogue name of the skill-set registrant.
 const ComponentName = "connector.skillset"
 
+// Key is the running registrant: its sets' accounts, and their install and
+// verify actions.
+var Key = cordis.NewServiceKey[*Service]("connector.skillset")
+
 // StaleAfter is how long an installed set no longer configured, or a staging
 // copy an interrupted install left, stays before retention removes it.
 const StaleAfter = 24 * time.Hour
@@ -36,7 +40,7 @@ type Config struct {
 // Component is connector.skillset (DH-D-CONNECT-9): it installs each
 // configured set from its local source, checked against its pin, and
 // registers its skills in skill.registry, each listing and load verifying the
-// installed copy first. A set that is refused fails the load.
+// installed copy first, and provides Key. A set that is refused fails the load.
 var Component = cordis.Define(ComponentName, func(ctx *cordis.Context, cfg Config) error {
 	reg, err := skill.Key.Get(ctx)
 	if err != nil {
@@ -58,6 +62,9 @@ var Component = cordis.Define(ComponentName, func(ctx *cordis.Context, cfg Confi
 		if err := s.Register(set); err != nil {
 			return err
 		}
+	}
+	if _, err := Key.Provide(ctx, s); err != nil {
+		return err
 	}
 	// The sweep follows the collector: registered when one is provided, even
 	// later, and moved to a collector that replaces it.
@@ -94,7 +101,8 @@ var Component = cordis.Define(ComponentName, func(ctx *cordis.Context, cfg Confi
 
 // Item is connector.skillset's catalogue item.
 func Item() catalog.Item {
-	return catalog.Item{Name: ComponentName, Component: Component, Config: reflect.TypeFor[Config]()}
+	return catalog.Item{Name: ComponentName, Component: Component, Config: reflect.TypeFor[Config](),
+		Provides: []string{Key.Name()}}
 }
 
 // provider lists and loads the skills of one installed set: each directory

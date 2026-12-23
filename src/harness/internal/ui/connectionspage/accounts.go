@@ -19,11 +19,18 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 )
 
-// The account routes; {name} is a configured server with an OAuth account.
+// The account routes, whose {name} is a configured server with an OAuth
+// account, and the skill-set routes, whose {name} is a registered skill set.
 const (
-	LinkPattern   = "/connections/{name}/authorize"
-	UnlinkPattern = "/connections/{name}/sign-out"
+	LinkPattern    = "/connections/{name}/authorize"
+	UnlinkPattern  = "/connections/{name}/sign-out"
+	InstallPattern = "/connectors/{name}/install"
+	VerifyPattern  = "/connectors/{name}/verify"
 )
+
+// SetsEvery is how often a watching tab reads the skill sets again: each read
+// hashes every installed file, so they are not read on each interval.
+const SetsEvery = 10 * time.Second
 
 // Topic and Key are the live interest the section's tab watches.
 const (
@@ -40,11 +47,26 @@ type Accounts interface {
 	Accounts(ctx context.Context) []oauth.Account
 }
 
-// Deps is what the account rows and routes read; Accounts is nil while no
-// account service is mounted.
+// SkillSets are the skill-set connectors and what a person can do to one.
+type SkillSets interface {
+	connector.AccountSource
+	// Do installs or verifies the registered set name.
+	Do(ctx context.Context, name string, action connector.Action) error
+}
+
+// Deps is what the servers' and connectors' parts of the section and their
+// routes read.
 type Deps struct {
-	Accounts   Accounts
-	Connectors func(context.Context) []connector.AccountView
+	// Servers are the configured MCP servers; MCPOff is set while no MCP
+	// service is mounted.
+	Servers []Server
+	MCPOff  bool
+	// Accounts is nil while no account service is mounted.
+	Accounts Accounts
+	// Connectors are the mounted sources that answer from memory; SkillSets,
+	// nil while not mounted, reads the disk.
+	Connectors []connector.AccountSource
+	SkillSets  SkillSets
 	Audit      func(format string, args ...any)
 }
 
@@ -59,10 +81,29 @@ type Account struct {
 	Path, Token string
 }
 
-// Answer is the slot an account action answers into.
+// Connector is a connector's row.
+type Connector struct {
+	connector.AccountView
+	// Buttons are the actions this page can run; Elsewhere are those the
+	// connector offers and only its own command-line tool runs.
+	Buttons   []Button
+	Elsewhere []msg.Key
+}
+
+// Button posts to Path and shows the answer in the slot Slot.
+type Button struct {
+	Action     connector.Action
+	Label      msg.Key
+	Path, Slot string
+}
+
+// Answer is the slot an account or connector action answers into.
 type Answer struct {
-	Server string
-	// Outcome is "authorize", "unlinked" or "failed"; "" is an empty slot.
+	// Slot is the prefix of the slot's element id; Server names the server or
+	// the skill set.
+	Slot, Server string
+	// Outcome is "authorize", "unlinked", "installed", "verified" or "failed";
+	// "" is an empty slot.
 	Outcome string
 	// URL is the authorization page; Problem is an error code.
 	URL, Problem string
@@ -93,104 +134,184 @@ func row(a oauth.Account, token string) *Account {
 	return r
 }
 
-// Fill adds the accounts and connectors of d to c. An account whose server is
-// not among c.Servers gets a row of its own.
-func (d Deps) Fill(ctx context.Context, env ui.Req, c Data) Data {
-	c.Accounts, c.MCPOff = true, false
-	accounts := slices.SortedFunc(slices.Values(d.Accounts.Accounts(ctx)), func(a, b oauth.Account) int { return cmp.Compare(a.Server, b.Server) })
-	for _, a := range accounts {
-		i := slices.IndexFunc(c.Servers, func(s Server) bool { return s.Name == a.Server })
-		if i < 0 {
-			c.Servers = append(c.Servers, Server{Name: a.Server})
-			i = len(c.Servers) - 1
-		}
-		c.Servers[i].Account = row(a, env.FormToken)
-		c.Pending = append(c.Pending, Answer{Server: a.Server})
+func accountSlot(server string) string { return "account-" + server }
+func setSlot(name string) string       { return "connector-" + name }
+
+var actionLabels = map[connector.Action]msg.Key{connector.Link: msg.SettingsConnectionsAcctLink, connector.Unlink: msg.SettingsConnectionsAcctUnlink,
+	connector.Install: msg.SettingsConnectionsSetInstall, connector.Verify: msg.SettingsConnectionsSetVerify}
+
+// connectorRow draws v's actions as given: a hosted connector's run through
+// the account routes of its server, a skill set's through its own routes.
+func connectorRow(v connector.AccountView) Connector {
+	name := url.PathEscape(v.Connector)
+	path := map[connector.Kind]map[connector.Action]string{
+		connector.Hosted:   {connector.Link: "/connections/" + name + "/authorize", connector.Unlink: "/connections/" + name + "/sign-out"},
+		connector.SkillSet: {connector.Install: "/connectors/" + name + "/install", connector.Verify: "/connectors/" + name + "/verify"},
+	}[v.Kind]
+	slot := setSlot(v.Connector)
+	if v.Kind == connector.Hosted {
+		slot = accountSlot(v.Connector)
 	}
-	if d.Connectors != nil {
-		c.Connectors = d.Connectors(ctx)
+	c := Connector{AccountView: v}
+	for _, a := range v.Actions {
+		if p := path[a]; p != "" {
+			c.Buttons = append(c.Buttons, Button{Action: a, Label: actionLabels[a], Path: p, Slot: slot})
+		} else if l := actionLabels[a]; l != "" {
+			c.Elsewhere = append(c.Elsewhere, l)
+		}
 	}
 	return c
 }
 
-// Model builds the section's data for env.
-type Model func(ctx context.Context, env ui.Req) Data
+// Live is the part of the section a stream frame redraws: the servers, their
+// accounts and the connectors. An account whose server is not among d.Servers
+// gets a row of its own. It verifies the skill sets.
+func (d Deps) Live(ctx context.Context, env ui.Req) Data {
+	return d.live(ctx, env, d.sets(ctx))
+}
+
+func (d Deps) sets(ctx context.Context) []connector.AccountView {
+	if d.SkillSets == nil {
+		return nil
+	}
+	return d.SkillSets.Accounts(ctx)
+}
+
+func (d Deps) live(ctx context.Context, env ui.Req, sets []connector.AccountView) Data {
+	c := Data{Token: env.FormToken, MCPOff: d.MCPOff && d.Accounts == nil, Servers: slices.Clone(d.Servers),
+		ShowConnectors: d.Accounts != nil || len(d.Connectors) > 0 || d.SkillSets != nil}
+	if d.Accounts != nil {
+		accounts := slices.SortedFunc(slices.Values(d.Accounts.Accounts(ctx)), func(a, b oauth.Account) int { return cmp.Compare(a.Server, b.Server) })
+		for _, a := range accounts {
+			i := slices.IndexFunc(c.Servers, func(s Server) bool { return s.Name == a.Server })
+			if i < 0 {
+				c.Servers = append(c.Servers, Server{Name: a.Server})
+				i = len(c.Servers) - 1
+			}
+			c.Servers[i].Account = row(a, env.FormToken)
+			c.Pending = append(c.Pending, Answer{Slot: accountSlot(a.Server), Server: a.Server})
+		}
+	}
+	for _, v := range sets {
+		c.Pending = append(c.Pending, Answer{Slot: setSlot(v.Connector), Server: v.Connector})
+	}
+	for _, v := range connector.Accounts(ctx, append(slices.Clone(d.Connectors), read(sets))...) {
+		c.Connectors = append(c.Connectors, connectorRow(v))
+	}
+	return c
+}
+
+// read is a list of accounts already read, as a source.
+type read []connector.AccountView
+
+func (r read) Accounts(context.Context) []connector.AccountView { return r }
 
 type tokenForm struct{}
 
-// Routes are the account actions over deps, which is read on each request;
-// model redraws the servers beside the answer. They are the owner's, whatever
-// an access policy allows, and carry the form token.
-func Routes(deps func() Deps, model Model) []web.Route {
-	route := func(name, pattern, verb string, act func(context.Context, Accounts, string) (Answer, error)) web.Route {
-		return web.Route{Name: name, Method: http.MethodPost, Pattern: pattern, Kind: web.Action, Access: access.On(access.Opaque("name")), Form: &tokenForm{},
-			Handle: func(rq *web.Request) web.Response {
-				if !rq.Principal().IsOwner() {
-					return &web.Problem{Status: http.StatusForbidden, Code: web.CodeDenied, Detail: "accounts are the owner's"}
-				}
-				d, server := deps(), rq.Param("name")
-				if d.Accounts == nil || !slices.ContainsFunc(d.Accounts.Accounts(rq.Context()), func(a oauth.Account) bool { return a.Server == server }) {
-					return &web.Problem{Status: http.StatusNotFound, Detail: "no server of this name has an account"}
-				}
-				ans, err := act(rq.Context(), d.Accounts, server)
-				ans.Server = server
-				if err != nil {
-					// The error text can quote the authorization server; its code cannot.
-					ans = Answer{Server: server, Outcome: "failed", Problem: cmp.Or(string(herr.Kind(err)), "mcp/account-failed")}
-				}
-				if d.Audit != nil {
-					d.Audit("connections: %s %s account of %q: %s %s", rq.Principal().ID, verb, server, ans.Outcome, ans.Problem)
-				}
-				live := model(rq.Context(), rq.Env())
-				live.OOB = true
-				return web.View(actedView, acted{Answer: ans, Live: live})
-			}}
+// action is one owner's action on the server or skill set of a route's {name}.
+type action struct {
+	name, pattern, verb, slot string
+	known                     func(context.Context, Deps, string) bool
+	run                       func(context.Context, Deps, string) (Answer, error)
+}
+
+// Routes are the account and skill-set actions over deps, which is read on
+// each request; the servers and connectors are redrawn beside the answer. They
+// are the owner's, whatever an access policy allows, and carry the form token.
+func Routes(deps func() Deps) []web.Route {
+	account := func(ctx context.Context, d Deps, server string) bool {
+		return d.Accounts != nil && slices.ContainsFunc(d.Accounts.Accounts(ctx), func(a oauth.Account) bool { return a.Server == server })
 	}
-	return []web.Route{
-		route("connections.authorize", LinkPattern, "link", func(ctx context.Context, a Accounts, server string) (Answer, error) {
-			u, err := a.Link(ctx, server)
+	set := func(ctx context.Context, d Deps, name string) bool {
+		return slices.ContainsFunc(d.sets(ctx), func(v connector.AccountView) bool { return v.Connector == name })
+	}
+	do := func(a connector.Action, outcome string) func(context.Context, Deps, string) (Answer, error) {
+		return func(ctx context.Context, d Deps, name string) (Answer, error) {
+			return Answer{Outcome: outcome}, d.SkillSets.Do(ctx, name, a)
+		}
+	}
+	var out []web.Route
+	for _, a := range []action{
+		{"connections.authorize", LinkPattern, "link account of", accountSlot(""), account, func(ctx context.Context, d Deps, server string) (Answer, error) {
+			u, err := d.Accounts.Link(ctx, server)
 			return Answer{Outcome: "authorize", URL: u}, err
-		}),
-		route("connections.sign-out", UnlinkPattern, "unlink", func(ctx context.Context, a Accounts, server string) (Answer, error) {
-			return Answer{Outcome: "unlinked"}, a.Unlink(ctx, server)
-		}),
+		}},
+		{"connections.sign-out", UnlinkPattern, "unlink account of", accountSlot(""), account, func(ctx context.Context, d Deps, server string) (Answer, error) {
+			return Answer{Outcome: "unlinked"}, d.Accounts.Unlink(ctx, server)
+		}},
+		{"connectors.install", InstallPattern, "install skill set", setSlot(""), set, do(connector.Install, "installed")},
+		{"connectors.verify", VerifyPattern, "verify skill set", setSlot(""), set, do(connector.Verify, "verified")},
+	} {
+		out = append(out, web.Route{Name: a.name, Method: http.MethodPost, Pattern: a.pattern, Kind: web.Action, Access: access.On(access.Opaque("name")), Form: &tokenForm{},
+			Handle: func(rq *web.Request) web.Response { return a.handle(rq, deps()) }})
 	}
+	return out
+}
+
+func (a action) handle(rq *web.Request, d Deps) web.Response {
+	if !rq.Principal().IsOwner() {
+		return &web.Problem{Status: http.StatusForbidden, Code: web.CodeDenied, Detail: "accounts and connectors are the owner's"}
+	}
+	name := rq.Param("name")
+	if !a.known(rq.Context(), d, name) {
+		return &web.Problem{Status: http.StatusNotFound, Detail: "no account or skill set of this name"}
+	}
+	ans, err := a.run(rq.Context(), d, name)
+	if err != nil {
+		// The error text can quote the authorization server; its code cannot.
+		ans = Answer{Outcome: "failed", Problem: cmp.Or(string(herr.Kind(err)), "connections/action-failed")}
+	}
+	ans.Slot, ans.Server = a.slot+name, name
+	if d.Audit != nil {
+		d.Audit("connections: %s %s %q: %s %s", rq.Principal().ID, a.verb, name, ans.Outcome, ans.Problem)
+	}
+	live := d.Live(rq.Context(), rq.Env())
+	live.OOB = true
+	return web.View(actedView, acted{Answer: ans, Live: live})
 }
 
 // Source is the section's live interest: every interval the servers, their
 // accounts and the connectors are compared with what the tab shows and redrawn
 // when they changed. The web providers are not: a redraw would undo a choice
-// being made. Once an account no longer waits for its authorization, the link
+// being made. The skill sets are read again every SetsEvery. Once an account no longer waits for its authorization, the link
 // in its answer slot is spent and the slot is emptied.
-func Source(interval time.Duration, model Model) stream.Source {
+func Source(interval time.Duration, deps func() Deps) stream.Source {
 	return stream.Source{Topic: Topic, Class: stream.State, Access: access.Owner(),
 		Open: func(sub stream.Subscription) error {
 			if sub.Key() != "" {
-				go follow(sub, interval, model)
+				go follow(sub, interval, deps)
 			}
 			return nil
 		}}
 }
 
-func follow(sub stream.Subscription, interval time.Duration, model Model) {
+func follow(sub stream.Subscription, interval time.Duration, deps func() Deps) {
 	ctx := sub.Context()
 	t := time.NewTicker(interval)
 	defer t.Stop()
 	var last Data
+	var sets []connector.AccountView
+	var setsRead time.Time
 	for drawn := false; ; drawn = true {
-		all := model(ctx, sub.Env())
+		d := deps()
+		if d.SkillSets == nil {
+			sets, setsRead = nil, time.Time{}
+		} else if setsRead.IsZero() || time.Since(setsRead) >= SetsEvery {
+			sets, setsRead = d.sets(ctx), time.Now()
+		}
+		m := d.live(ctx, sub.Env(), sets)
 		if ctx.Err() != nil {
 			return
 		}
-		m := Data{OOB: true, MCPOff: all.MCPOff, Servers: all.Servers, Accounts: all.Accounts, Connectors: all.Connectors}
+		m.OOB = true
 		if !drawn || !reflect.DeepEqual(last, m) {
 			sub.Replace("#connections-mcp", func() (ui.SafeHTML, error) { return mcpView.HTML(sub.Env(), m) })
-			if m.Accounts {
+			if m.ShowConnectors || last.ShowConnectors {
 				sub.Replace("#connections-connectors", func() (ui.SafeHTML, error) { return connectorsView.HTML(sub.Env(), m) })
 			}
 			for _, server := range spent(last, m) {
 				sub.Replace("#account-"+server+"-answer", func() (ui.SafeHTML, error) {
-					return answerView.HTML(sub.Env(), Answer{Server: server, OOB: true})
+					return answerView.HTML(sub.Env(), Answer{Slot: accountSlot(server), Server: server, OOB: true})
 				})
 			}
 		}

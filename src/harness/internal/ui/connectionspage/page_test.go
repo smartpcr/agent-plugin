@@ -18,6 +18,7 @@ import (
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/connector"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/connector/hosted"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp/fleet"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp/oauth"
@@ -86,9 +87,9 @@ func newAccountsRig(t *testing.T) *accountsRig {
 			}, true
 		},
 		Accounts: func() (connectionspage.Accounts, bool) { return r.m, true },
-		Connectors: func(context.Context) []connector.AccountView {
-			return []connector.AccountView{{Connector: "gh", Kind: connector.CLIAccount, Phase: connector.Failed, Problem: "connector/tool-missing"},
-				{Connector: "tickets", Kind: connector.Hosted, Phase: connector.Connected}}
+		Connectors: func() []connector.AccountSource {
+			return []connector.AccountSource{hosted.Accounts{M: r.m}, views{{Connector: "gh", Kind: connector.CLIAccount, Phase: connector.Failed,
+				Problem: "connector/tool-missing", Actions: []connector.Action{connector.Link, connector.Unlink}}}}
 		},
 		Web: func() (connweb.Service, bool) { return svc, true },
 		Audit: func(format string, args ...any) {
@@ -141,6 +142,10 @@ func TestConnectionsPage(t *testing.T) {
 		t.Error("the page holds the access token")
 	}
 }
+
+type views []connector.AccountView
+
+func (v views) Accounts(context.Context) []connector.AccountView { return v }
 
 type fixedAccounts []oauth.Account
 
@@ -280,48 +285,59 @@ func TestFailedLinkShowsItsCodeOnly(t *testing.T) {
 	}
 }
 
+// wire keeps what a stream writes; wrote is signalled after each write.
 type wire struct {
-	mu  sync.Mutex
-	buf strings.Builder
+	mu    sync.Mutex
+	buf   strings.Builder
+	wrote chan struct{}
 }
+
+func newWire() *wire { return &wire{wrote: make(chan struct{}, 1)} }
 
 func (w *wire) Write(p []byte) (int, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	defer func() {
+		select {
+		case w.wrote <- struct{}{}:
+		default:
+		}
+	}()
 	return w.buf.Write(p)
 }
 func (*wire) Flush() error { return nil }
-func (w *wire) len() int   { w.mu.Lock(); defer w.mu.Unlock(); return w.buf.Len() }
+func (w *wire) since(from int) string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.buf.String()[from:]
+}
+func (w *wire) len() int { return len(w.since(0)) }
 
 // after waits until what w wrote past from matches re.
 func (w *wire) after(t *testing.T, from int, re string) {
 	t.Helper()
-	for end := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
-		w.mu.Lock()
-		s := w.buf.String()[from:]
-		w.mu.Unlock()
-		if regexp.MustCompile(re).MatchString(s) {
-			return
-		}
-		if time.Now().After(end) {
-			t.Fatalf("the stream did not write %s:\n%s", re, s)
+	want, end := regexp.MustCompile(re), time.After(5*time.Second)
+	for !want.MatchString(w.since(from)) {
+		select {
+		case <-w.wrote:
+		case <-end:
+			t.Fatalf("the stream did not write %s:\n%s", re, w.since(from))
 		}
 	}
 }
 
-// A watching tab's phases follow a link and an unlink made elsewhere, without
-// a request of its own; the link that was used up is taken away.
-func TestPhasesUpdateOnTheStream(t *testing.T) {
-	r := newAccountsRig(t)
+// watch opens the section's live stream over d in a tab of the owner.
+func watch(t *testing.T, d settings.Deps) *wire {
+	t.Helper()
 	hub := stream.New()
-	f, err := testkit.Tree(t).Apply("connections", func(c *cordis.Context) error { return hub.Register(c, settings.ConnectionsSource(r.deps)) })
+	f, err := testkit.Tree(t).Apply("connections", func(c *cordis.Context) error { return hub.Register(c, settings.ConnectionsSource(d)) })
 	if err == nil {
 		err = f.Wait()
 	}
 	if err != nil {
 		t.Fatal(err)
 	}
-	tab, w := hub.NewTab(access.OwnerPrincipal()), &wire{}
+	tab, w := hub.NewTab(access.OwnerPrincipal()), newWire()
 	c, err := hub.Connect(t.Context(), stream.Request{Tab: tab.ID(), Kind: stream.KindShell, Principal: access.OwnerPrincipal(),
 		Env: ui.Req{Lang: "en", FormToken: "form-owner"}, Writer: w})
 	if err != nil {
@@ -331,6 +347,14 @@ func TestPhasesUpdateOnTheStream(t *testing.T) {
 	if err := tab.Watch(connectionspage.Topic, connectionspage.Key); err != nil {
 		t.Fatal(err)
 	}
+	return w
+}
+
+// A watching tab's phases follow a link and an unlink made elsewhere, without
+// a request of its own; the link that was used up is taken away.
+func TestPhasesUpdateOnTheStream(t *testing.T) {
+	r := newAccountsRig(t)
+	w := watch(t, r.deps)
 	w.after(t, 0, `id="account-wiki" data-phase="unlinked"`)
 	w.after(t, 0, `id="connections-connectors"`)
 

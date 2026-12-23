@@ -3,10 +3,13 @@ package settings
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"slices"
 	"strings"
 
+	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/connector"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/connector/skillset"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp"
 	connweb "github.com/smartpcr/agent-plugin/src/harness/internal/connect/web"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
@@ -25,8 +28,8 @@ import (
 // registered provider and its own reason. The owner picks the provider of
 // each kind (or automatic) through web.service's live searchProvider and
 // fetchProvider fields. This file builds the section's model and owns that
-// write; ui/connectionspage draws the section and owns the account actions,
-// which exist only while an account service is mounted (Deps.Accounts).
+// write; ui/connectionspage draws the section and owns the account and connector
+// actions, each of which exists only while its service is mounted.
 
 // ConnectionsRegion is the section's element.
 const ConnectionsRegion = connectionspage.Region
@@ -40,7 +43,8 @@ func ConnectionCards(ctx context.Context, env ui.Req, d Deps) (ui.SafeHTML, erro
 }
 
 func (d Deps) connections(ctx context.Context, env ui.Req) connectionspage.Data {
-	c := connectionspage.Data{ID: ConnectionsRegion, MCPOff: true, WebOff: true, Token: env.FormToken}
+	c := d.live().Live(ctx, env)
+	c.ID, c.WebOff = ConnectionsRegion, true
 	pinned, editable := map[string]string{}, map[string]bool{}
 	if f := d.form(); f != nil {
 		if desc, err := f.Describe(); err == nil {
@@ -54,24 +58,6 @@ func (d Deps) connections(ctx context.Context, env ui.Req) connectionspage.Data 
 				}
 			}
 		}
-	}
-	if d.MCP != nil {
-		if servers, ok := d.MCP(); ok {
-			c.MCPOff = false
-			for _, s := range servers {
-				row := connectionspage.Server{Name: s.Name, State: string(s.Status.State), Tools: s.Status.Tools, Reason: s.Status.Message}
-				if !s.Listed {
-					row.State = ""
-				}
-				if s.Err != nil {
-					row.Reason = strings.TrimSpace(strings.Join([]string{row.Reason, s.Err.Error()}, " "))
-				}
-				c.Servers = append(c.Servers, row)
-			}
-		}
-	}
-	if v := d.accounts(); v.Accounts != nil {
-		c = v.Fill(ctx, env, c)
 	}
 	if d.Web == nil {
 		return c
@@ -99,27 +85,74 @@ func (d Deps) connections(ctx context.Context, env ui.Req) connectionspage.Data 
 	return c
 }
 
-// accounts is what the account routes and the live source of the section read.
-func (d Deps) accounts() connectionspage.Deps {
-	v := connectionspage.Deps{Audit: d.Audit, Connectors: d.Connectors}
+// live is what the account and skill-set routes and the live source of the
+// section read: the servers, accounts and connectors, and nothing of the web
+// providers or the settings form.
+func (d Deps) live() connectionspage.Deps {
+	v := connectionspage.Deps{MCPOff: true, Audit: d.Audit}
+	if d.MCP != nil {
+		if servers, ok := d.MCP(); ok {
+			v.MCPOff = false
+			for _, s := range servers {
+				row := connectionspage.Server{Name: s.Name, State: string(s.Status.State), Tools: s.Status.Tools, Reason: s.Status.Message}
+				if !s.Listed {
+					row.State = ""
+				}
+				if s.Err != nil {
+					row.Reason = strings.TrimSpace(strings.Join([]string{row.Reason, s.Err.Error()}, " "))
+				}
+				v.Servers = append(v.Servers, row)
+			}
+		}
+	}
 	if d.Accounts != nil {
 		if a, ok := d.Accounts(); ok {
 			v.Accounts = a
 		}
 	}
+	if d.Connectors != nil {
+		v.Connectors = d.Connectors()
+	}
+	if d.SkillSets != nil {
+		if s, ok := d.SkillSets(); ok {
+			v.SkillSets = s
+		}
+	}
 	return v
 }
 
-// ConnectionAccountRoutes are the owner's account actions: link (and re-link)
-// and unlink of a configured server's OAuth account.
-func ConnectionAccountRoutes(d Deps) []web.Route {
-	return connectionspage.Routes(d.accounts, d.connections)
-}
+// ConnectionAccountRoutes are the owner's account and connector actions: link
+// (and re-link) and unlink of a configured server's OAuth account, install and
+// verify of a skill set.
+func ConnectionAccountRoutes(d Deps) []web.Route { return connectionspage.Routes(d.live) }
 
 // ConnectionsSource is the section's live interest: each watching tab's
 // servers, accounts and connectors are redrawn when they change.
 func ConnectionsSource(d Deps) stream.Source {
-	return connectionspage.Source(settingroutes.Interval, d.connections)
+	return connectionspage.Source(settingroutes.Interval, d.live)
+}
+
+type skillSets struct{ *skillset.Service }
+
+func (s skillSets) Do(ctx context.Context, name string, a connector.Action) error {
+	var err error
+	switch a {
+	case connector.Install:
+		_, err = s.Install(ctx, name)
+	case connector.Verify:
+		_, err = s.Verify(ctx, name)
+	default:
+		err = errors.New("ui/settings: a skill set has no action " + string(a))
+	}
+	return err
+}
+
+// SkillSets is the skill-set registrant s, for Deps.SkillSets.
+func SkillSets(s *skillset.Service, ok bool) (connectionspage.SkillSets, bool) {
+	if !ok || s == nil {
+		return nil, false
+	}
+	return skillSets{s}, true
 }
 
 // MCPServers is the health of the MCP servers of h, for Deps.MCP.
