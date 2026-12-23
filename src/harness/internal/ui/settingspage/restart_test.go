@@ -193,8 +193,15 @@ func maxActive(rev, v string) url.Values {
 // writes nothing, then applies it at the previewed revision.
 func previewThenApply(t *testing.T, s *site, entry string, want []string) {
 	t.Helper()
+	previewThenSet(t, s, entry, "config.maxActive", "4", want)
+}
+
+// previewThenSet is previewThenApply of field=v.
+func previewThenSet(t *testing.T, s *site, entry, field, v string, want []string) {
+	t.Helper()
 	before, rev := s.read(t), s.cs.Revision()
-	code, body := s.post(t, "/settings/"+entry+"/preview", maxActive(rev, "4"))
+	form := func() url.Values { return url.Values{"revision": {rev}, "field": {field}, "value": {v}} }
+	code, body := s.post(t, "/settings/"+entry+"/preview", form())
 	if code != http.StatusOK {
 		t.Fatalf("preview %s: %d %s", entry, code, body)
 	}
@@ -204,7 +211,7 @@ func previewThenApply(t *testing.T, s *site, entry string, want []string) {
 	if s.read(t) != before || s.cs.Revision() != rev {
 		t.Fatal("the preview wrote the settings file")
 	}
-	if code, body := s.post(t, "/settings/"+entry+"/apply", confirmed(t, maxActive(rev, "4"), body)); code != http.StatusOK {
+	if code, body := s.post(t, "/settings/"+entry+"/apply", confirmed(t, form(), body)); code != http.StatusOK {
 		t.Fatalf("apply %s: %d %s", entry, code, body)
 	}
 }
@@ -249,6 +256,106 @@ func TestRestartPreviewStaysInsideTheRealm(t *testing.T) {
 	bl, bu, _ = c.snapshot()
 	previewThenApply(t, s, "iso:subagent.manager", []string{"iso:subagent.manager", "iso:inner:probe"})
 	c.await(t, bl, bu, []string{"manager2", "x.probe-two"}, all)
+}
+
+// feedKey is the service the bridge and the sources of chainLayer provide.
+var feedKey = cordis.NewServiceKey[string]("x.feed")
+
+// chainItems are subagentItems with the parts of a two-step chain: x.bridge
+// injects subagent.Key and provides feedKey, x.source provides feedKey and
+// injects nothing, and x.leaf declares no inject of its own. A source and a leaf
+// count under their configured level, so each entry has its own key.
+func chainItems(c *counts) []catalog.Item {
+	cfg := reflect.TypeFor[probeConfig]()
+	feeds := []string{feedKey.Name()}
+	bridge := cordis.Define("x.bridge", func(ctx *cordis.Context, _ cordis.None) error {
+		if err := c.loaded(ctx, "bridge"); err != nil {
+			return err
+		}
+		_, err := feedKey.Provide(ctx, "bridge")
+		return err
+	}, cordis.WithInject(subagent.Key.Name()))
+	source := cordis.Define("x.source", func(ctx *cordis.Context, p probeConfig) error {
+		if err := c.loaded(ctx, p.Level); err != nil {
+			return err
+		}
+		_, err := feedKey.Provide(ctx, p.Level)
+		return err
+	})
+	leaf := cordis.Define("x.leaf", func(ctx *cordis.Context, p probeConfig) error { return c.loaded(ctx, p.Level) })
+	return append(subagentItems(c),
+		catalog.Item{Name: "x.bridge", Component: bridge, Provides: feeds},
+		catalog.Item{Name: "x.source", Component: source, Config: cfg, Provides: feeds},
+		catalog.Item{Name: "x.leaf", Component: leaf, Config: cfg})
+}
+
+// chainLayer holds the leaf entries that declare x.feed in the tree: one in the
+// bridge's realm, one in a private realm with its own source, and one in the
+// realm "east" that a group elsewhere shares with its source.
+const chainLayer = `- insert:
+    - id: leaf
+      name: x.leaf
+      inject: [x.feed]
+      config: {level: leaf}
+    - id: subagent.manager
+      name: subagent.manager
+      config: {maxActive: 2}
+    - id: bridge
+      name: x.bridge
+    - id: idle
+      name: x.leaf
+      config: {level: idle}
+    - id: private
+      group: true
+      isolate: {x.feed: true}
+      children:
+        - id: source
+          name: x.source
+          config: {level: private-source}
+        - id: leaf
+          name: x.leaf
+          inject: [x.feed]
+          config: {level: private-leaf}
+    - id: east
+      group: true
+      isolate: {x.feed: east}
+      children:
+        - id: source
+          name: x.source
+          config: {level: east-source}
+    - id: annex
+      group: true
+      isolate: {x.feed: east}
+      children:
+        - id: leaf
+          name: x.leaf
+          inject: [x.feed]
+          config: {level: annex-leaf}
+`
+
+// The dialog closes over dependents transitively and over tree-declared injects
+// (P-20): editing the manager restarts the bridge that injects it and then the
+// leaf that only its tree entry ties to the bridge's service. The leaves whose
+// x.feed resolves to another realm, and one that declares no inject, are neither
+// listed nor reloaded; a source edited in the shared realm "east" takes the leaf
+// of the other group of that realm, and no other.
+func TestRestartsFollowTheChainAndTreeInjects(t *testing.T) {
+	c := newCounts()
+	s := serve(t, chainLayer, chainItems(c), settings.RestartCard,
+		settingspage.Card{Entry: "x.source", Fields: []settingspage.Field{{Path: "config.port", Restart: true}}})
+	all := []string{"manager0", "bridge", "leaf", "idle", "private-source", "private-leaf", "east-source", "annex-leaf"}
+	bl, bu, _ := c.snapshot()
+	for _, k := range all {
+		if bl[k] != 1 {
+			t.Fatalf("%s loaded %d times before any edit, want 1: %v", k, bl[k], bl)
+		}
+	}
+	previewThenApply(t, s, "subagent.manager", []string{"leaf", "subagent.manager", "bridge"})
+	c.await(t, bl, bu, []string{"manager0", "bridge", "leaf"}, all)
+
+	bl, bu, _ = c.snapshot()
+	previewThenSet(t, s, "east:source", "config.port", "7", []string{"east:source", "annex:leaf"})
+	c.await(t, bl, bu, []string{"east-source", "annex-leaf"}, all)
 }
 
 // Restart routes refuse a field no card offers (P-20): an entry whose component

@@ -21,7 +21,6 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/profile"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/listen"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/host/stream"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/approval"
@@ -243,34 +242,13 @@ func TestSettingsComponentShowsTheSandboxGapsOfItsTree(t *testing.T) {
 	e := newPermEnv(t)
 	load := func(sb sandbox.Service) string {
 		t.Helper()
-		root := cordis.New()
-		root.Loggers().ClearExporters()
-		t.Cleanup(root.Dispose)
-		owner := peer{access.OwnerPrincipal()}
-		var origin string
-		routes := web.New(web.Config{}, web.Options{Origin: func() string { return origin }, Resolver: storedSessions{},
-			Peer: func(*http.Request) (listen.Peer, bool) { return owner, true }})
-		errs := []error{}
-		_, err := web.Key.Provide(root, routes)
-		errs = append(errs, err)
-		_, err = stream.Key.Provide(root, stream.New())
-		errs = append(errs, err)
-		_, err = permission.Key.Provide(root, e.svc)
-		errs = append(errs, err)
-		if sb != nil {
-			_, err = sandbox.ServiceKey.Provide(root, sb)
-			errs = append(errs, err)
-		}
-		f, err := root.Use(settings.Component, cordis.None{})
-		if err == nil {
-			err = f.Wait()
-		}
-		if err = errors.Join(append(errs, err)...); err != nil {
-			t.Fatal(err)
-		}
-		srv := httptest.NewServer(routes)
-		t.Cleanup(srv.Close)
-		origin = srv.URL
+		srv := mounted(t, func(root *cordis.Context) error {
+			_, err := permission.Key.Provide(root, e.svc)
+			if err == nil && sb != nil {
+				_, err = sandbox.ServiceKey.Provide(root, sb)
+			}
+			return err
+		})
 		code, body := send(t, srv, http.MethodGet, settings.Href(settings.Permissions), nil, nil)
 		if code != http.StatusOK || !strings.Contains(body, `id="permissions-sessions"`) {
 			t.Fatalf("GET permissions = %d:\n%s", code, body)

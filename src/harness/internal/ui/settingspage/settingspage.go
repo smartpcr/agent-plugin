@@ -4,7 +4,8 @@
 // config.Service.Candidate, writes nothing and answers a dialog naming every
 // entry that would restart; POST /settings/{entry}/apply applies the same
 // fields with config.Service.Apply at the revision the preview was taken at. A
-// stale revision is 409 and leaves the layer file unchanged. The preview signs
+// stale revision is 409 and leaves the layer file unchanged, also when the entry
+// it names was removed or replaced since. The preview signs
 // what it showed (entry, fields, values, revision) and apply takes only a form
 // that carries that signature, so no restart happens that was not announced.
 // Both a successful apply and a 409 redraw the cards at the current revision,
@@ -311,14 +312,14 @@ func (d Deps) apply(rq *web.Request) web.Response {
 	if unformed != nil {
 		return unformed
 	}
-	if !hmac.Equal([]byte(f.Preview), []byte(d.sign(rq.Principal().ID, entry, edit.Revision, posted))) {
+	if !d.signed(rq, f, entry, posted) {
 		return refused("this edit of %s was not previewed: preview it, then apply what the preview shows", entry)
 	}
 	rev, err := cfg.Apply(rq.Context(), edit)
 	if err != nil {
 		return d.failed(rq, cfg, err)
 	}
-	fs := current(rq.Env().FormToken, cfg, d.Cards())
+	fs := current(rq.Env().FormToken, cfg, d.cards())
 	fs.Applied = &Applied{Entry: entry, Revision: rev}
 	return web.View(formsView, fs)
 }
@@ -334,12 +335,26 @@ func (d Deps) sign(who, entry, revision string, posted []Posted) string {
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
+// signed reports whether f carries the signature of a preview rq's person took
+// of exactly this edit: posted into entry at f's revision.
+func (d Deps) signed(rq *web.Request, f *restartForm, entry string, posted []Posted) bool {
+	return hmac.Equal([]byte(f.Preview), []byte(d.sign(rq.Principal().ID, entry, f.Revision, posted)))
+}
+
+// cards are the written cards, none when d has no source of them.
+func (d Deps) cards() []Card {
+	if d.Cards == nil {
+		return nil
+	}
+	return d.Cards()
+}
+
 // failed is problem(err); a stale revision also redraws the cards at the
 // current one, closing the preview, so the person can save again in place.
 func (d Deps) failed(rq *web.Request, cfg Config, err error) web.Response {
 	p := problem(err)
 	if p.Status == http.StatusConflict {
-		fs := current(rq.Env().FormToken, cfg, d.Cards())
+		fs := current(rq.Env().FormToken, cfg, d.cards())
 		fs.Conflict = true
 		if h, herr := formsView.HTML(rq.Env(), fs); herr == nil {
 			p.OOB = h
@@ -354,7 +369,9 @@ func refused(format string, args ...any) *web.Problem {
 }
 
 // edit is the config edit the request posts: one merge of every posted field
-// into the entry's config, at the posted revision.
+// into the entry's config, at the posted revision. A form whose target is gone
+// or no longer takes its fields because the settings moved on is a conflict,
+// not a bad request.
 func (d Deps) edit(rq *web.Request) (Config, string, config.Edit, []Posted, web.Response) {
 	entry := rq.Param(EntryParam)
 	var cfg Config
@@ -364,29 +381,6 @@ func (d Deps) edit(rq *web.Request) (Config, string, config.Edit, []Posted, web.
 	}
 	if !ok || cfg == nil {
 		return nil, entry, config.Edit{}, nil, &web.Problem{Status: http.StatusServiceUnavailable, Code: web.CodeInternal, Detail: "no config service"}
-	}
-	var name string
-	if snap := cfg.Current(); snap != nil && snap.Report != nil {
-		for _, e := range snap.Report.Entries() {
-			if e.ID == entry && !e.Group {
-				name = e.Name
-			}
-		}
-	}
-	if name == "" {
-		return nil, entry, config.Edit{}, nil, refused("no entry %q in the composed tree", entry)
-	}
-	var card Card
-	found := false
-	if d.Cards != nil {
-		for _, c := range d.Cards() {
-			if c.Entry == name {
-				card, found = c, true
-			}
-		}
-	}
-	if !found {
-		return nil, entry, config.Edit{}, nil, refused("entry %q (%s) has no written card", entry, name)
 	}
 	f, bad := web.FormAs[*restartForm](rq)
 	if bad != nil {
@@ -398,28 +392,58 @@ func (d Deps) edit(rq *web.Request) (Config, string, config.Edit, []Posted, web.
 	if len(f.Field) != len(f.Value) {
 		return nil, entry, config.Edit{}, nil, refused("%d fields with %d values", len(f.Field), len(f.Value))
 	}
+	posted := filled(f)
+	snap := cfg.Current()
+	// mismatch refuses a form the tree of snap does not take. At an older
+	// revision the tree changed under it: a preview, or an apply of what a
+	// preview showed, is then stale. An apply nobody previewed stays refused.
+	mismatch := func(format string, args ...any) web.Response {
+		if snap != nil && f.Revision != snap.Revision &&
+			(rq.Param(StepParam) == StepPreview || d.signed(rq, f, entry, posted)) {
+			return d.failed(rq, cfg, herr.Newf(config.ReasonStale, "the settings changed since this form was drawn: "+format, args...))
+		}
+		return refused(format, args...)
+	}
+	var name string
+	if snap != nil && snap.Report != nil {
+		for _, e := range snap.Report.Entries() {
+			if e.ID == entry && !e.Group {
+				name = e.Name
+			}
+		}
+	}
+	if name == "" {
+		return nil, entry, config.Edit{}, nil, mismatch("no entry %q in the composed tree", entry)
+	}
+	var card Card
+	found := false
+	for _, c := range d.cards() {
+		if c.Entry == name {
+			card, found = c, true
+		}
+	}
+	if !found {
+		return nil, entry, config.Edit{}, nil, mismatch("entry %q (%s) has no written card", entry, name)
+	}
 	patch := map[string]any{}
-	posted := make([]Posted, 0, len(f.Field))
 	for i, k := range f.Field {
 		at := slices.IndexFunc(card.Fields, func(fl Field) bool { return fl.Path == k })
 		if at < 0 {
-			return nil, entry, config.Edit{}, nil, refused("unknown key %q for %s", k, entry)
+			return nil, entry, config.Edit{}, nil, mismatch("unknown key %q for %s", k, entry)
 		}
 		if !card.Fields[at].Restart {
-			return nil, entry, config.Edit{}, nil, refused("field %q of %s is not marked Restart", k, entry)
+			return nil, entry, config.Edit{}, nil, mismatch("field %q of %s is not marked Restart", k, entry)
 		}
 		steps, ok := strings.CutPrefix(k, "config.")
 		if !ok || steps == "" {
 			return nil, entry, config.Edit{}, nil, refused("field %q is not a config field", k)
 		}
-		// an empty input of a drawn card leaves its field as it is
 		if f.Value[i] == "" {
 			continue
 		}
 		if msg := put(patch, strings.Split(steps, "."), value(f.Value[i])); msg != "" {
 			return nil, entry, config.Edit{}, nil, refused("%s", msg)
 		}
-		posted = append(posted, Posted{Path: k, Value: f.Value[i]})
 	}
 	if len(posted) == 0 {
 		return nil, entry, config.Edit{}, nil, refused("no field has a value")
@@ -429,6 +453,18 @@ func (d Deps) edit(rq *web.Request) (Config, string, config.Edit, []Posted, web.
 		return nil, entry, config.Edit{}, nil, problem(err)
 	}
 	return cfg, entry, config.Edit{Revision: f.Revision, Ops: []loader.Op{{Kind: loader.OpMerge, ID: entry, Patch: raw}}}, posted, nil
+}
+
+// filled are f's fields with a value; an empty input of a drawn card leaves its
+// field as it is.
+func filled(f *restartForm) []Posted {
+	posted := make([]Posted, 0, len(f.Field))
+	for i, k := range f.Field {
+		if f.Value[i] != "" {
+			posted = append(posted, Posted{Path: k, Value: f.Value[i]})
+		}
+	}
+	return posted
 }
 
 // value is v itself when it is JSON, else v as a JSON string.

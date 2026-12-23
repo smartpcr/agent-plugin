@@ -91,8 +91,13 @@ func (s *site) cards() (string, error) {
 // editElsewhere moves the settings to the next revision, as another writer does.
 func (s *site) editElsewhere(t *testing.T) {
 	t.Helper()
-	if _, err := s.cs.Apply(context.Background(), config.Edit{Revision: s.cs.Revision(),
-		Ops: []loader.Op{{Kind: loader.OpMerge, ID: "other", Patch: json.RawMessage(`{"port":2}`)}}}); err != nil {
+	s.write(t, loader.Op{Kind: loader.OpMerge, ID: "other", Patch: json.RawMessage(`{"port":2}`)})
+}
+
+// write applies ops at the current revision, past the routes.
+func (s *site) write(t *testing.T, ops ...loader.Op) {
+	t.Helper()
+	if _, err := s.cs.Apply(context.Background(), config.Edit{Revision: s.cs.Revision(), Ops: ops}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -297,6 +302,61 @@ func TestApplyRefusedAtStaleRevision(t *testing.T) {
 	}
 	if code, _ := s.post(t, "/settings/probe/preview", level(previewed, "debug")); code != http.StatusConflict {
 		t.Errorf("stale preview: %d, want 409", code)
+	}
+}
+
+// A preview whose entry another writer removed, or replaced with a component no
+// card edits, is a conflict like any other stale one: preview and apply answer
+// 409 with the cards redrawn and leave the file as that writer did. An apply
+// nobody previewed is still refused as such, and once the form is at the current
+// revision the missing entry is a bad request.
+func TestStalePreviewOfAGoneEntryIsAConflict(t *testing.T) {
+	remove := loader.Op{Kind: loader.OpRemove, ID: "probe"}
+	for name, c := range map[string]struct {
+		ops  []loader.Op
+		want string
+	}{
+		"removed": {[]loader.Op{remove}, "no entry"},
+		"replaced": {[]loader.Op{remove, {Kind: loader.OpInsert, Entries: []loader.EntryOptions{
+			{ID: "probe", Name: "x.other", Config: json.RawMessage(`{"port":3}`)}}}}, "has no written card"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newSite(t)
+			rev := s.cs.Revision()
+			code, shown := s.post(t, "/settings/probe/preview", level(rev, "debug"))
+			if code != http.StatusOK {
+				t.Fatalf("preview: %d %s", code, shown)
+			}
+			s.write(t, c.ops...)
+			changed, now := s.read(t), s.cs.Revision()
+			if now == rev {
+				t.Fatal("the revision did not move")
+			}
+			for step, form := range map[string]url.Values{
+				"apply":   confirmed(t, level(rev, "debug"), shown),
+				"preview": level(rev, "debug"),
+			} {
+				code, body := s.post(t, "/settings/probe/"+step, form)
+				if code != http.StatusConflict || !strings.Contains(body, web.CodeSettingsConflict) || !strings.Contains(body, c.want) {
+					t.Errorf("stale %s: %d %s, want 409 %s naming %q", step, code, body, web.CodeSettingsConflict, c.want)
+				}
+				if !strings.Contains(body, `id="restart-cards" hx-swap-oob="true"`) || strings.Contains(body, `data-entry="probe"`) {
+					t.Errorf("stale %s does not redraw the cards without the gone entry:\n%s", step, body)
+				}
+			}
+			for what, form := range map[string]url.Values{
+				"no preview":           level(rev, "debug"),
+				"changed value":        confirmed(t, level(rev, "trace"), shown),
+				"the current revision": confirmed(t, level(now, "debug"), shown),
+			} {
+				if code, body := s.post(t, "/settings/probe/apply", form); code != http.StatusBadRequest {
+					t.Errorf("%s: %d %s, want 400", what, code, body)
+				}
+			}
+			if s.read(t) != changed || s.cs.Revision() != now {
+				t.Fatalf("a refused request changed the file:\n%s", s.read(t))
+			}
+		})
 	}
 }
 
