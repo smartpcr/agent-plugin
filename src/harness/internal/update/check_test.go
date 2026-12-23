@@ -3,6 +3,7 @@ package update_test
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"os"
@@ -267,38 +268,57 @@ func TestRestartPendingSeesAnEqualSizeReplacementWithItsTimestampKept(t *testing
 	}
 }
 
-// Every page and every stream draw reads the status, so an unmoved program
-// file (over 100 MB in a release) is not read again for it.
-func TestStatusDoesNotReadAnUnmovedProgramFile(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "dsh")
-	if err := os.WriteFile(path, []byte("program one"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	img, err := update.OpenImage(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	reads := img.CountReads()
-	c := &update.Checker{Image: img}
-	for range 5 {
-		if c.Status().RestartPending {
-			t.Fatal("restart pending before any change")
-		}
-	}
-	if *reads != 0 {
-		t.Fatalf("the unmoved program file was read %d times", *reads)
-	}
-	later := time.Now().Add(time.Hour)
-	if err := os.Chtimes(path, later, later); err != nil {
-		t.Fatal(err)
-	}
-	for range 5 {
-		if c.Status().RestartPending {
-			t.Fatal("a touched but identical file is a change")
-		}
-	}
-	if *reads != 1 {
-		t.Fatalf("a touched file was read %d times, want once", *reads)
+// Every page and every stream draw reads the status, so the program file (over
+// 100 MB in a release) is read again only when its change time moved, is too
+// fresh to rely on or is not kept by the file system. In each case a
+// replacement of equal size with its timestamp put back is seen.
+func TestStatusReadsTheProgramFileOnlyWhenItMayHaveChanged(t *testing.T) {
+	written := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name         string
+		ctime, asked time.Time
+		reads        int // of three looks at the unchanged file
+	}{
+		{"settled change time", written, written.Add(update.ImageSettle), 0},
+		{"fresh change time", written, written.Add(update.ImageSettle - time.Nanosecond), 3},
+		{"no change time", time.Time{}, written.Add(time.Hour), 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "dsh")
+			write := func(s string) {
+				t.Helper()
+				if err := errors.Join(os.WriteFile(path, []byte(s), 0o755), os.Chtimes(path, written, written)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			write("program one")
+			ctime := tc.ctime
+			img, reads, err := update.OpenImageAt(path, func() time.Time { return ctime }, func() time.Time { return tc.asked })
+			if err != nil {
+				t.Fatal(err)
+			}
+			c := &update.Checker{Image: img}
+			look := func(times int, pending bool) int {
+				t.Helper()
+				before := *reads
+				for range times {
+					if got := c.Status().RestartPending; got != pending {
+						t.Fatalf("RestartPending = %v, want %v", got, pending)
+					}
+				}
+				return *reads - before
+			}
+			if got := look(3, false); got != tc.reads {
+				t.Fatalf("the unchanged file was read %d times in 3 looks, want %d", got, tc.reads)
+			}
+			write("program two")
+			if !ctime.IsZero() {
+				ctime = ctime.Add(time.Nanosecond)
+			}
+			if got := look(3, true); got != 1 {
+				t.Fatalf("the replaced file was read %d times, want once", got)
+			}
+		})
 	}
 }
 

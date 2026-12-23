@@ -7,12 +7,13 @@
 # its tool cards, the local answer feedback, the interaction plane and its
 # approvals and questions, the
 # session routes, the workspace routes, the job, settings, file and terminal
-# routes, the component inventory and the release check.
+# routes and the component inventory.
 #
 # The entries of components this build has. Each later deliverable that builds one
 # of the others adds its entry here in the same change: boot.reload, the other route
 # components, host.openpath,
-# deliver.changes, context.fileref, context.sessionref and the page components of areas C1 to C7.
+# deliver.changes, context.fileref, context.sessionref, update.check (off) and the
+# page components of areas C1 to C7.
 
 # The carriers (C38 to C41). Required, after profile.Spine.
 - insert:

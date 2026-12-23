@@ -2,6 +2,8 @@ package update
 
 import (
 	"context"
+	"io"
+	"os"
 	"testing"
 	"time"
 )
@@ -29,11 +31,17 @@ func WatchImage(ctx context.Context, clk Clock, c *Checker) { watchImage(ctx, cl
 // that check ended and before the caller writes the status.
 func (c *Checker) OnJoined(f func()) { c.joined = f }
 
-// CountReads makes i take each look for settled, and counts the times it
-// reads the whole file from here on.
-func (i *Image) CountReads() *int {
-	n, read := 0, i.digest
-	i.settle = -time.Hour // whatever step the two clocks differ by
-	i.digest = func(path string) (string, imageStat, error) { n++; return read(path) }
-	return &n
+// ImageSettle is how old a change time must be to be relied on.
+const ImageSettle = imageSettle
+
+// SystemChangeTime is the running platform's change time of f.
+func SystemChangeTime(f *os.File) time.Time { return changeTime(f) }
+
+// OpenImageAt is OpenImage with the file system's change time and the clock
+// given by ctime and now; reads counts the whole-file reads, the first included.
+func OpenImageAt(path string, ctime, now func() time.Time) (img *Image, reads *int, err error) {
+	n := 0
+	img, err = openImage(path, imageProbe{ctime: func(*os.File) time.Time { return ctime() }, now: now,
+		digest: func(r io.Reader) (string, error) { n++; return sha256Hex(r) }})
+	return img, &n, err
 }

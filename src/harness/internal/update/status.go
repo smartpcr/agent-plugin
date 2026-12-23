@@ -73,17 +73,24 @@ func (s Status) Notice() bool { return s.Result == ResultAvailable }
 // Nothing is written to the home (DH-R-ELECTRONUPDATER-10): the record is the
 // start-time identity and digest held in memory.
 type Image struct {
-	path string
-	info os.FileInfo
-	sum  string
-	// digest is fileDigest, and settle imageSettle, outside tests.
-	digest func(string) (string, imageStat, error)
-	settle time.Duration
+	path  string
+	info  os.FileInfo
+	sum   string
+	probe imageProbe
 
 	mu      sync.Mutex
 	seen    imageStat // the file when it last had sum
 	changed bool
 }
+
+// imageProbe is how an Image looks at its file: systemProbe outside tests.
+type imageProbe struct {
+	ctime  func(*os.File) time.Time
+	now    func() time.Time
+	digest func(io.Reader) (string, error)
+}
+
+var systemProbe = imageProbe{ctime: changeTime, now: time.Now, digest: sha256Hex}
 
 // imageStat is what the file system says of the program file, and when it was
 // asked. Any write moves ctime, which no caller can put back; it is zero where
@@ -98,18 +105,20 @@ type imageStat struct {
 const imageSettle = 2 * time.Second
 
 // same reports whether now is certainly the file s describes, unwritten since.
-func (s imageStat) same(now imageStat, settle time.Duration) bool {
-	return !s.ctime.IsZero() && s.at.Sub(s.ctime) >= settle && now.ctime.Equal(s.ctime) && os.SameFile(now.info, s.info) &&
+func (s imageStat) same(now imageStat) bool {
+	return !s.ctime.IsZero() && s.at.Sub(s.ctime) >= imageSettle && now.ctime.Equal(s.ctime) && os.SameFile(now.info, s.info) &&
 		now.info.Size() == s.info.Size() && now.info.ModTime().Equal(s.info.ModTime())
 }
 
 // OpenImage records path's file identity and SHA-256.
-func OpenImage(path string) (*Image, error) {
-	sum, seen, err := fileDigest(path)
+func OpenImage(path string) (*Image, error) { return openImage(path, systemProbe) }
+
+func openImage(path string, p imageProbe) (*Image, error) {
+	sum, seen, err := p.read(path)
 	if err != nil {
 		return nil, err
 	}
-	return &Image{path: path, info: seen.info, sum: sum, digest: fileDigest, settle: imageSettle, seen: seen}, nil
+	return &Image{path: path, info: seen.info, sum: sum, probe: p, seen: seen}, nil
 }
 
 // Path is the program file.
@@ -133,10 +142,10 @@ func (i *Image) Changed() bool {
 	if i.changed {
 		return true
 	}
-	if now, err := statImage(i.path); err == nil && i.seen.same(now, i.settle) {
+	if now, err := i.probe.stat(i.path); err == nil && i.seen.same(now) {
 		return false
 	}
-	sum, seen, err := i.digest(i.path)
+	sum, seen, err := i.probe.read(i.path)
 	if err != nil || !os.SameFile(seen.info, i.info) || sum != i.sum {
 		i.changed = true
 	}
@@ -144,39 +153,44 @@ func (i *Image) Changed() bool {
 	return i.changed
 }
 
-// statImage reads path's imageStat without reading its bytes.
-func statImage(path string) (imageStat, error) {
+// stat is path's imageStat, without reading its bytes.
+func (p imageProbe) stat(path string) (imageStat, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return imageStat{}, err
 	}
 	defer f.Close()
-	return statOpen(f)
+	return p.statOpen(f)
 }
 
-func statOpen(f *os.File) (imageStat, error) {
-	at := time.Now()
+func (p imageProbe) statOpen(f *os.File) (imageStat, error) {
+	at := p.now()
 	info, err := f.Stat()
 	if err != nil {
 		return imageStat{}, err
 	}
-	return imageStat{info: info, ctime: changeTime(f), at: at}, nil
+	return imageStat{info: info, ctime: p.ctime(f), at: at}, nil
 }
 
-// fileDigest is path's SHA-256 and its imageStat from before the read.
-func fileDigest(path string) (string, imageStat, error) {
+// read is path's digest and its imageStat from before the read.
+func (p imageProbe) read(path string) (string, imageStat, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return "", imageStat{}, err
 	}
 	defer f.Close()
-	seen, err := statOpen(f)
+	seen, err := p.statOpen(f)
 	if err != nil {
 		return "", imageStat{}, err
 	}
+	sum, err := p.digest(f)
+	return sum, seen, err
+}
+
+func sha256Hex(r io.Reader) (string, error) {
 	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
-		return "", imageStat{}, err
+	if _, err := io.Copy(h, r); err != nil {
+		return "", err
 	}
-	return hex.EncodeToString(h.Sum(nil)), seen, nil
+	return hex.EncodeToString(h.Sum(nil)), nil
 }

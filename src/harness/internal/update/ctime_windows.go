@@ -3,6 +3,7 @@ package update
 import (
 	"os"
 	"time"
+	//lint:ignore typeassert GetFileInformationByHandleEx(FileBasicInfo) fills a FILE_BASIC_INFO passed as a *byte made with unsafe.Pointer, sized by unsafe.Sizeof
 	"unsafe"
 
 	"golang.org/x/sys/windows"
