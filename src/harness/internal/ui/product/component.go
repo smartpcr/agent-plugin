@@ -115,12 +115,14 @@ func (w Work) Parts() []Row {
 	return rows
 }
 
-// Row is one notice of Status: its id, message and argument.
+// Row is one notice of Status: its id, message and arguments; Command, when
+// set, is the command the message names after Arg.
 type Row struct {
-	ID  string
-	Key msg.Key
-	Arg string
-	N   int
+	ID      string
+	Key     msg.Key
+	Arg     string
+	Command string
+	N       int
 }
 
 // Rows are s's notices, in a fixed order; a healthy local host has none.
@@ -137,10 +139,10 @@ func (s Status) Rows() []Row {
 	}
 	if u := s.Update; u != nil {
 		if u.Notice() {
-			rows = append(rows, Row{ID: "update-available", Key: msg.ProductUpdateAvailable, Arg: u.Available})
+			rows = append(rows, Row{ID: "update-available", Key: msg.ProductUpdateAvailable, Arg: u.Available, Command: update.InstallCommand(u.Channel)})
 		}
 		if u.Required {
-			rows = append(rows, Row{ID: "update-unsupported", Key: msg.ProductUpdateUnsupported, Arg: u.Running})
+			rows = append(rows, Row{ID: "update-unsupported", Key: msg.ProductUpdateUnsupported, Arg: u.Running, Command: update.InstallCommand(u.Channel)})
 		}
 		if u.RestartPending {
 			rows = append(rows, Row{ID: "update-restart", Key: msg.ProductUpdateRestart})
@@ -510,19 +512,22 @@ type aboutData struct {
 // updateData is the "check now" section: the automatic check's state, the
 // last result and the form; absent while update.check is not mounted.
 type updateData struct {
-	Update          *update.Status
-	Current, Failed bool
-	Failure         string
-	Token, Headers  string
+	Update *update.Status
+	// Current: the running release is the latest. NoOffer: the check verified a
+	// feed that offers this installation nothing, without saying it is the latest.
+	Current, NoOffer, Failed bool
+	Failure                  string
+	Token, Headers           string
 }
 
 func (s *Service) updateSection(rq *web.Request, st *update.Status, err error) updateData {
 	env := rq.Env()
 	d := updateData{Update: st, Token: env.FormToken, Headers: tokenHeaders(env.FormToken)}
 	if st != nil {
-		// A release below the minimum is not "the latest", even when an automatic
-		// check's rollout holds the newer one back.
-		d.Current = st.Result == update.ResultCurrent && !st.Required
+		// Below the minimum, the unsupported row is the answer: it says to
+		// update, which neither of these lines may contradict.
+		d.Current = st.Latest() && !st.Required
+		d.NoOffer = st.Result == update.ResultCurrent && !st.Latest() && !st.Required
 		d.Failed = err != nil || st.Result == update.ResultFailed || st.Result == update.ResultRefused
 		d.Failure = st.Detail
 		if err != nil {

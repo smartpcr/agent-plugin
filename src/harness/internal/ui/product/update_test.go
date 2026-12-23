@@ -6,11 +6,13 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/clock"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/egresstest"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/permit"
@@ -180,12 +182,12 @@ func TestAnUnsupportedReleaseIsToldAndNotBlocked(t *testing.T) {
 		rollout       *int
 		automatic     bool
 		told, offered bool
-		latest        bool
+		result        string // data-update-result on /about; empty when no line says it
 	}{
 		{name: "below, check now", minimum: "1.1.0", rollout: &none, told: true, offered: true},
 		{name: "below, automatic outside the rollout", minimum: "1.1.0", rollout: &none, automatic: true, told: true},
 		{name: "at the minimum", minimum: "1.0.0", offered: true},
-		{name: "at the minimum, automatic outside the rollout", minimum: "1.0.0", rollout: &none, automatic: true, latest: true},
+		{name: "at the minimum, automatic outside the rollout", minimum: "1.0.0", rollout: &none, automatic: true, result: "no-offer"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c, _ := updateChecker(t, updatefeed.New(t, updatefeed.Options{Version: "1.2.0", MinimumVersion: tc.minimum, Rollout: tc.rollout}))
@@ -211,11 +213,84 @@ func TestAnUnsupportedReleaseIsToldAndNotBlocked(t *testing.T) {
 					t.Errorf("%s offers the release: %v, want %v: %s", where, got, tc.offered, h)
 				}
 			}
-			if got := strings.Contains(about, `data-update-result="current"`); got != tc.latest {
-				t.Errorf("/about calls the running release the latest: %v, want %v", got, tc.latest)
-			}
+			wantResult(t, about, tc.result)
 			if zh, _ := s.Notice(t.Context(), ui.Req{Lang: "zh"}); strings.Contains(zh.String(), "dsh 1.0.0 已不再受支持") != tc.told {
 				t.Errorf("zh notice = %s, want told %v", zh, tc.told)
+			}
+		})
+	}
+}
+
+// wantResult requires /about's result line to be result, or to be absent when
+// result is empty.
+func wantResult(t *testing.T, about, result string) {
+	t.Helper()
+	got := ""
+	if m := regexp.MustCompile(`data-update-result="([^"]*)"`).FindStringSubmatch(about); m != nil {
+		got = m[1]
+	}
+	if got != result {
+		t.Errorf("/about's result line is %q, want %q: %s", got, result, about)
+	}
+}
+
+// Only a verified release that is no newer makes the running one "the latest".
+// A newer one without a build for this platform is neither offered nor hidden
+// behind that claim: the page says the check finished with no offer.
+func TestOnlyAReleaseNoNewerIsTheLatest(t *testing.T) {
+	for _, tc := range []struct{ name, version, goos, result, en, zh string }{
+		{"no newer release", "1.0.0", "", "current", "dsh 1.0.0 is the latest release", "dsh 1.0.0 是最新版本"},
+		{"newer, no build for this platform", "1.2.0", "plan9", "no-offer", "No update is offered to this installation now", "目前没有向此安装提供更新"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _ := updateChecker(t, updatefeed.New(t, updatefeed.Options{Version: tc.version}))
+			c.GOOS, c.GOARCH = tc.goos, "amd64"
+			if _, err := c.Check(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			for lang, want := range map[string]string{"en": tc.en, "zh": tc.zh} {
+				_, about := get(t, serve(t, own, withChecker(c)), own, http.MethodGet, product.AboutPath, web.CookieLang+"="+lang, nil)
+				wantResult(t, about, tc.result)
+				if !strings.Contains(about, want) {
+					t.Errorf("%s: /about lacks %q: %s", lang, want, about)
+				}
+				if strings.Contains(about, "1.2.0") || strings.Contains(about, `data-product-row="update-available"`) {
+					t.Errorf("%s: /about shows a release it cannot install: %s", lang, about)
+				}
+			}
+		})
+	}
+}
+
+// DH-D-WEBAPP-10: a notice names the command that installs the release it
+// tells of, so one from another channel than stable names that channel.
+func TestNoticesNameTheVerifiedChannelsCommand(t *testing.T) {
+	for _, tc := range []struct{ channel, command string }{{"stable", "dsh update"}, {"nightly", "dsh update --channel nightly"}} {
+		t.Run(tc.channel, func(t *testing.T) {
+			f := updatefeed.New(t, updatefeed.Options{Version: "1.2.0", MinimumVersion: "1.1.0", Channel: tc.channel})
+			c, _ := updateChecker(t, f)
+			dial := c.Dial
+			c.Dial = func(ctx context.Context, manual bool) (update.Source, func(), error) {
+				src, release, err := dial(ctx, manual)
+				src.Channel = tc.channel
+				return src, release, err
+			}
+			if _, err := c.Check(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			for lang, want := range map[string][]string{
+				"en": {"dsh 1.2.0 is available. Install it with " + tc.command + ".", "install a newer release with " + tc.command + "."},
+				"zh": {"dsh 1.2.0 已发布。请用 " + tc.command + " 安装。", "请用 " + tc.command + " 安装较新的版本。"},
+			} {
+				h, err := withChecker(c).Notice(t.Context(), ui.Req{Lang: lang})
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, w := range want {
+					if !strings.Contains(h.String(), w) {
+						t.Errorf("%s: the notices lack %q: %s", lang, w, h)
+					}
+				}
 			}
 		})
 	}

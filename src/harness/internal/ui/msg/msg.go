@@ -1110,6 +1110,7 @@ const (
 	ProductUpdateAutoOff     Key = "product.update.auto-off"
 	ProductUpdateCheck       Key = "product.update.check"
 	ProductUpdateCurrent     Key = "product.update.current"
+	ProductUpdateNoOffer     Key = "product.update.no-offer"
 	ProductUpdateFailed      Key = "product.update.failed"
 )
 
@@ -1306,7 +1307,7 @@ var keys = []Key{
 	ProductStopAgents, ProductStopQueued, ProductStopJobs, ProductStopSchedules, ProductStopFailed, ProductStopUnread, AttentionApproval, AttentionQuestion, AttentionTurn, ProductAboutPeerRule,
 	ProductAboutExposed, ProductAboutExposedNo, ProductAboutNotices,
 	ProductUpdateAvailable, ProductUpdateUnsupported, ProductUpdateRestart, ProductUpdateBaseline, ProductUpdateAutoOn, ProductUpdateAutoOff,
-	ProductUpdateCheck, ProductUpdateCurrent, ProductUpdateFailed,
+	ProductUpdateCheck, ProductUpdateCurrent, ProductUpdateNoOffer, ProductUpdateFailed,
 }
 
 // Keys are the typed keys, in declaration order.

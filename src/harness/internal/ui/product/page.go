@@ -8,7 +8,7 @@ import (
 
 // #product-status is replaced whole: it always renders; its rows are empty when
 // healthy, and its facts name the peer rule and the sandbox exposures.
-const rowsTmpl = `{{range .Rows}}<p class="product-row" data-product-row="{{.ID}}">{{if .Arg}}{{t .Key .Arg}}{{else}}{{t .Key}}{{end}}</p>{{end}}`
+const rowsTmpl = `{{range .Rows}}<p class="product-row" data-product-row="{{.ID}}">{{if .Command}}{{t .Key .Arg .Command}}{{else if .Arg}}{{t .Key .Arg}}{{else}}{{t .Key}}{{end}}</p>{{end}}`
 
 var views = template.Must(ui.Template("product").Parse(
 	`{{define "product.status"}}<div id="product-status" class="product-status" role="status" aria-live="polite"{{if .OOB}} hx-swap-oob="true"{{end}}>` + rowsTmpl +
@@ -23,7 +23,7 @@ var views = template.Must(ui.Template("product").Parse(
 		`<div id="about-status">` + rowsTmpl + `</div>{{template "product.update" .Check}}<details id="about-notices"><summary>{{t "product.about.notices"}}</summary><pre>{{.Notices}}</pre></details>{{template "product.stop.entry" .}}</section>{{end}}` +
 		`{{define "product.update"}}{{with .Update}}<section class="product-update" id="about-update" aria-live="polite">` +
 		`<p data-update-auto="{{if .Automatic}}on{{else}}off{{end}}">{{if .Automatic}}{{t "product.update.auto-on"}}{{else}}{{t "product.update.auto-off"}}{{end}}</p>` +
-		`{{if $.Current}}<p data-update-result="current">{{t "product.update.current" .Running}}</p>{{else if $.Failed}}<p data-update-result="failed" role="alert">{{t "product.update.failed" $.Failure}}</p>{{end}}` +
+		`{{if $.Current}}<p data-update-result="current">{{t "product.update.current" .Running}}</p>{{else if $.NoOffer}}<p data-update-result="no-offer">{{t "product.update.no-offer"}}</p>{{else if $.Failed}}<p data-update-result="failed" role="alert">{{t "product.update.failed" $.Failure}}</p>{{end}}` +
 		`<form id="update-check" hx-post="` + UpdateCheckPath + `" hx-headers="{{$.Headers}}" hx-target="#about-update" hx-swap="outerHTML"><input type="hidden" name="_token" value="{{$.Token}}">` +
 		`<button type="submit" class="k-button" id="update-check-now">{{t "product.update.check"}}</button></form></section>{{end}}{{end}}` +
 		`{{define "product.stop.entry"}}{{if .CanStop}}<button type="button" class="k-button" data-variant="danger" id="host-stop-open" hx-get="` + StopPath + `" hx-target="#host-stop-slot" hx-swap="innerHTML">{{t "product.stop"}}</button><div id="host-stop-slot"></div>{{end}}{{end}}` +

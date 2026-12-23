@@ -103,11 +103,7 @@ func runUpdate(st *state, v *cmdline.Values) error {
 	}
 	if v.Bool("check") {
 		doc.Result = "available"
-		install := "dsh update"
-		if m.Channel != update.DefaultChannel {
-			install += " --channel " + m.Channel
-		}
-		return updateResult(st, doc, fmt.Sprintf("dsh %s is available (running %s); run `%s` to install it", m.Version, doc.Running, install))
+		return updateResult(st, doc, fmt.Sprintf("dsh %s is available (running %s); run `%s` to install it", m.Version, doc.Running, update.InstallCommand(m.Channel)))
 	}
 	if err := update.Owned(exe); err != nil {
 		return err

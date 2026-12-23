@@ -49,6 +49,21 @@ type Status struct {
 	Baseline string `json:"baseline,omitempty"`
 }
 
+// Latest reports whether the verified release is no newer than Running. A
+// newer one this installation is not offered (outside the staged rollout, or
+// no build for this platform) is ResultCurrent too, and is not the latest.
+func (s Status) Latest() bool {
+	return s.Result == ResultCurrent && s.Reason == string(ReasonNotNewer)
+}
+
+// InstallCommand is the command that installs the release channel offers.
+func InstallCommand(channel string) string {
+	if channel == "" || channel == DefaultChannel {
+		return "dsh update"
+	}
+	return "dsh update --channel " + channel
+}
+
 // Notice reports whether the status is one a person is told about.
 func (s Status) Notice() bool { return s.Result == ResultAvailable }
 
