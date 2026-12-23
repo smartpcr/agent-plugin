@@ -111,8 +111,8 @@ func TestCommandRecogniserTranscribesNothingKept(t *testing.T) {
 }
 
 func TestCommandJSONOutputAndLanguage(t *testing.T) {
-	rec := filepath.Join(t.TempDir(), "record")
-	p := newProvider(t, t.TempDir(), command.Config{Output: "json:text", Languages: []string{"en", "zh"}},
+	bin, rec := stub(t), filepath.Join(t.TempDir(), "record")
+	p := newProvider(t, t.TempDir(), command.Config{Command: bin, Output: "json:text", Languages: []string{"en", "zh"}},
 		speechstub.Options{Text: "  bonjour  ", JSONField: "text", Record: rec})
 	got, err := p.Transcribe(context.Background(), wave.Silence(time.Second/4), "zh")
 	if err != nil || got.Text != "bonjour" {
@@ -130,7 +130,7 @@ func TestCommandJSONOutputAndLanguage(t *testing.T) {
 		"blank JSON field":   {"json:text", speechstub.Options{JSONField: "text", Text: "   "}},
 		"blank text":         {"text", speechstub.Options{Blank: true}},
 	} {
-		p = newProvider(t, t.TempDir(), command.Config{Output: o.output}, o.stub)
+		p = newProvider(t, t.TempDir(), command.Config{Command: bin, Output: o.output}, o.stub)
 		if got, err := p.Transcribe(context.Background(), wave.Silence(time.Second/4), "auto"); outer(err) != speech.ReasonFailed || got.Text != "" {
 			t.Errorf("%s: Transcribe = %+v, %v; want speech/failed", name, got, err)
 		}
@@ -333,9 +333,9 @@ func (s *seam) Prepare(_ context.Context, p sandbox.Policy, _ []string) (sandbox
 // The production planner asks for a read-only helper whose one write root is
 // the recording's own directory, with no network (DH-T-XCUA-8).
 func TestSandboxPlannerConfinesTheRecogniser(t *testing.T) {
-	runDir, wav := t.TempDir(), wave.Silence(time.Second/4)
+	bin, runDir, wav := stub(t), t.TempDir(), wave.Silence(time.Second/4)
 	transcribe := func(plan command.Planner) error {
-		p, err := command.New(command.Options{Config: command.Config{Command: stub(t), Args: []string{command.PlaceholderWAV}},
+		p, err := command.New(command.Options{Config: command.Config{Command: bin, Args: []string{command.PlaceholderWAV}},
 			RunDir: runDir, Env: subprocess.BuildEnv(os.Environ(), subprocess.EnvOptions{}), Plan: plan})
 		if err != nil {
 			t.Fatal(err)

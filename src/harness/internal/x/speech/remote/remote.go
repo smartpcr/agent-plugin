@@ -72,6 +72,8 @@ func (c Config) WithDefaults() (Config, error) {
 	switch {
 	case err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Hostname() == "":
 		return c, errors.New("x.speech.remote: url is not an https URL")
+	case u.User != nil:
+		return c, errors.New("x.speech.remote: url may hold no user or password; credential names the secret")
 	case u.Scheme == "http" && !loopback(u.Hostname()):
 		return c, errors.New("x.speech.remote: url must be https; http is accepted for localhost or a loopback address only")
 	}
@@ -81,6 +83,27 @@ func (c Config) WithDefaults() (Config, error) {
 func loopback(host string) bool {
 	a, err := netip.ParseAddr(host)
 	return strings.EqualFold(host, "localhost") || err == nil && a.IsLoopback()
+}
+
+// withoutURL is err without the request URL net/http quotes in it: its query
+// may hold what the operator keeps private, and the error reaches the log.
+func withoutURL(err error) error {
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		return ue.Err
+	}
+	return err
+}
+
+// unread is the failure of the credential's lookup. It keeps the store's reason
+// and not its text, which names the configured reference.
+func unread(err error) error {
+	if k := herr.Kind(err); k != "" {
+		err = herr.New(k, "the secret store refused")
+	} else {
+		err = errors.New("the secret store failed")
+	}
+	return herr.Wrap(speech.ReasonUnavailable, err, "the speech credential cannot be read")
 }
 
 // Gate is what the provider asks of the sharing gate; *sharing.Gate is one.
@@ -165,7 +188,7 @@ func (p *Provider) Transcribe(ctx context.Context, wav []byte, language string) 
 			return speech.Transcript{}, herr.New(speech.ReasonUnavailable, "no credential resolver is mounted")
 		}
 		if token, err = p.o.Credential(ctx, c.Credential); err != nil {
-			return speech.Transcript{}, herr.Wrap(speech.ReasonUnavailable, err, "the speech credential cannot be read")
+			return speech.Transcript{}, unread(err)
 		}
 	}
 	client, err := p.o.Egress.Client(string(sharing.SpeechAudio), permit, egress.Options{Label: "x.speech.remote", Owner: ctx})
@@ -179,7 +202,7 @@ func (p *Provider) Transcribe(ctx context.Context, wav []byte, language string) 
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.URL, bytes.NewReader(body))
 	if err != nil {
-		return speech.Transcript{}, herr.Wrap(speech.ReasonFailed, err, "the speech request cannot be built")
+		return speech.Transcript{}, herr.Wrap(speech.ReasonFailed, withoutURL(err), "the speech request cannot be built")
 	}
 	req.Header.Set("Content-Type", contentType)
 	req.Header.Set("Accept", "application/json")
@@ -188,6 +211,7 @@ func (p *Provider) Transcribe(ctx context.Context, wav []byte, language string) 
 	}
 	start := time.Now()
 	resp, err := client.Do(req)
+	err = withoutURL(err)
 	switch {
 	case err != nil && egress.IsNotPermitted(err):
 		return speech.Transcript{}, herr.Wrap(speech.ReasonSharingOff, err, "speech audio may not be sent to this endpoint")
@@ -205,7 +229,7 @@ func (p *Provider) Transcribe(ctx context.Context, wav []byte, language string) 
 	case err != nil:
 		return speech.Transcript{}, herr.Wrap(speech.ReasonFailed, err, "the speech endpoint's answer was cut off")
 	case resp.StatusCode != http.StatusOK:
-		return speech.Transcript{}, herr.Newf(speech.ReasonFailed, "the speech endpoint answered %s", resp.Status)
+		return speech.Transcript{}, herr.Newf(speech.ReasonFailed, "the speech endpoint answered %d", resp.StatusCode)
 	case len(answer) > maxAnswer:
 		return speech.Transcript{}, herr.Newf(speech.ReasonFailed, "the speech endpoint's answer is over %d bytes", maxAnswer)
 	}

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/sharing"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/human/secret"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/speechstub"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/egress"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
@@ -203,9 +204,54 @@ func TestRemoteRefusesClearText(t *testing.T) {
 	}
 }
 
+// An error of a call that reached the network, the endpoint or the secret store
+// names neither the configured URL, the reference nor the token (P-202 (10) (3)).
+func TestRemoteErrorsRepeatNothingConfigured(t *testing.T) {
+	const ref, token, query = "secret://speech/key", "token-7f3a", "key=in-the-query"
+	gone := httptest.NewServer(http.NotFoundHandler())
+	t.Cleanup(gone.Close)
+	gone.Close()
+	denies := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, r.Header.Get("Authorization")+r.URL.String(), http.StatusUnauthorized)
+	}))
+	t.Cleanup(denies.Close)
+	for name, tc := range map[string]struct {
+		url    string
+		lookup error
+		want   herr.Reason
+		cause  herr.Reason
+	}{
+		"endpoint gone":       {url: gone.URL, want: speech.ReasonFailed},
+		"endpoint refuses":    {url: denies.URL, want: speech.ReasonFailed},
+		"secret not set":      {url: denies.URL, lookup: herr.New(secret.ReasonNotConfigured, ref+" is not configured"), want: speech.ReasonUnavailable, cause: secret.ReasonNotConfigured},
+		"secret not readable": {url: denies.URL, lookup: errors.New("open " + ref), want: speech.ReasonUnavailable},
+	} {
+		t.Run(name, func(t *testing.T) {
+			gate := sharing.New(shared(tc.url, true), nil)
+			p, err := remote.New(remote.Options{Config: remote.Config{URL: tc.url + "/v1?" + query, Credential: ref}, Gate: gate, Egress: egress.New(egress.Config{}),
+				Credential: func(context.Context, string) (string, error) { return token, tc.lookup }})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = p.Transcribe(t.Context(), wave.Silence(time.Second), speech.AutoLanguage)
+			if outer(err) != tc.want || tc.cause != "" && !herr.Has(err, tc.cause) {
+				t.Fatalf("Transcribe: %v, want %s over %q", err, tc.want, tc.cause)
+			}
+			for _, private := range []string{ref, token, query} {
+				if strings.Contains(err.Error(), private) {
+					t.Errorf("the error repeats %q: %v", private, err)
+				}
+			}
+			if n := gate.Live(); n != 0 {
+				t.Errorf("the permit was kept: %d live", n)
+			}
+		})
+	}
+}
+
 func TestRemoteConfig(t *testing.T) {
-	for _, u := range []string{"", "ftp://x", "not a url", "https://", "https://:443/v1", "https://user:hunter2@%zz/v1"} {
-		if _, err := (remote.Config{URL: u}).WithDefaults(); err == nil || u != "" && strings.Contains(err.Error(), u) {
+	for _, u := range []string{"", "ftp://x", "not a url", "https://", "https://:443/v1", "https://user:hunter2@%zz/v1", "https://user:hunter2@speech.example/v1"} {
+		if _, err := (remote.Config{URL: u}).WithDefaults(); err == nil || u != "" && strings.Contains(err.Error(), u) || strings.Contains(err.Error(), "hunter2") {
 			t.Errorf("url %q: %v", u, err)
 		}
 	}
