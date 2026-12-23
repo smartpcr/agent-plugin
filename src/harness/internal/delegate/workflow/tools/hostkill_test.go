@@ -121,7 +121,10 @@ func hkScripts(bin, root, keep string) (interpreter, job, late string) {
 }
 
 // hkLayer mounts the workflow components and the testkit sleep tool on the
-// fake route, with the sandbox open so the script reaches the endpoint. No
+// fake route, with the sandbox open so the script reaches the endpoint, and
+// each confined start given three times sandbox.local's 5 s launch default: a
+// freshly built dsh's stage can pass it on a loaded Windows host, which fails
+// the job at its start (sandbox/launch-failed "wait for the stage"). No
 // profile mounts the shipped preset's tools yet: the layer gives the standard
 // preset its job controls, the jobs controller a job needs.
 func hkLayer(url string) string {
@@ -152,6 +155,9 @@ func hkLayer(url string) string {
 - id: sandbox.policy
   merge:
     defaultMode: danger-full-access
+- id: sandbox.local
+  merge:
+    launchTimeout: 15000000000
 - id: preset.standard
   name: agent.preset
   merge:

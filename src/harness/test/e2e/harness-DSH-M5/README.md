@@ -160,6 +160,20 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   (P-57, P-71 (5), P-128 (1), (A5)), the PR's file list against P-72, attempt 1 on G kept byte for byte
   from `21e6a78b`, the *Lanes end (P-128)* block and the one pointer commit's rows 49.12 to 49.14. Each
   scenario passes only when its trace names every feature step in order, each `-> done.`.
+- `external_children_client_tools_connectors_and_authored_plugins_background_workflow_jobs_lane_proof.feature`
+  and its `_test.go` (Stage 5.11, P-59 read under P-185; steps prefixed `bwj`) read Stage 5.11's merged
+  PR: they fetch `origin/main` and the PR head, read the description and its evidence comments with
+  `gh` (preflight `gh auth status`, `fail (preflight: gh)`, never skip) and need a full-history clone.
+  They check `persisted.notes` at E, run `TestInventory` on E in a temporary worktree, and check M, E,
+  S2/S17/S16/S18 ancestry, the passing preview hold H on G2, G2's gates under P-169 (1), (m)'s repair
+  and six-test check, the superseded `785902c3` attempt, each lock log's entry and its P-90 (C2) class
+  (turn refusal exit 124 or queue busy exit 125, held or undeclared, normal handover or queue fault),
+  the P-173 compile session and every launch before it, the PR's paths against P-59, the *Earlier
+  records* parts (P-177) and the *Lanes end (P-185)* block, then run the built `lanediag --check`.
+  `TestBwjClassifiersRejectWhatTheyMust` runs the (C2) and start-line readers on bad lines offline.
+  `testdata/bwj/gate-run.txt` records an uncached gate run, `go test -v -count=1 -tags e2e -run
+  '^TestE2E_..._background_workflow_jobs_lane_proof$' ./...` from `src/harness`, with its output,
+  elapsed time and exit code.
 - `later_framework_pieces_and_small_tools_plugin_fiber_owned_events.feature` and its `_test.go`
   (Stage 2.5, DH-D-EXT-9, C173) run the real `plugin.host` Manager on a cordis root with the real
   `testkit/stubplugin` process (`service:stub-plugin`). A slow-consumer stub is committed twice the
@@ -279,6 +293,20 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   (P-127)* block: L, Forge's gates and test-log section on L, every commit of `L..HEAD` checked from git
   as a clean Forge merge and its own matching row in the block, H and no trigger commit (P-93 (3)). Each
   scenario passes only when its trace names every feature step in order, each `-> done.`.
+- `cloud_platform_model_credentials_bedrock_vertex_and_azure_entra_providers.feature` and its `_test.go`
+  and `_lanes_test.go` (Stage 4.2, PR #766). The behavioural scenarios check a SigV4-signed request
+  against `cloudcred` in process, drive `sharing.Gate.PermitTo` through the permit and withdrawal
+  sequence, and run the impl's named tagged tests (`dsh_bedrock`, `dsh_vertex`, `dsh_azure`) as
+  `go test -json` subprocesses, requiring a `pass` for each test and no skip. The golden scenarios cover
+  the senders golden, the catalogue golden and the modcheck golden. TC-57 runs `go list -deps` per tag.
+  The lane-proof scenarios (P-74, P-96, P-102, P-127, P-142, P-163, P-175) read PR #766's description
+  and comments live with `gh` (a failed preflight fails as `fail (preflight: service:github-test-repo)`)
+  and run `git` in a `--no-checkout` temp worktree at the PR's `headRefOid`. They rebuild each
+  *Changed coverage output (P-163)* block from its parts and check its sha256sum and character count.
+  For PR #766 as merged (P-182), the seven `review-crew fix (P-182)` commits after E are their own class,
+  the published *Lanes end* chain is read through `d6170e13` and the rest is checked in git, V is
+  `ae15d94f` with no launch 4, and a leading `& 'C:\Windows\System32\wsl.exe'` token is read as `wsl.exe`.
+  Each scenario passes only when its trace names every feature step in order, each `-> done.`.
 - `senders_uploads_importer_and_updater_fleet_coverage_repair_on_main.feature` and its `_test.go`
   (Stage 3.19, P-119 (3), P-120), with its `_blocks`, `_record`, `_exec`, `_wsl` and `_unit` step
   files, find the stage PR by branch and fetch its head H. They read the PR description with
@@ -492,6 +520,187 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   file is added after `122d037d`, the Lanes end counts equal the files' and both hosts' newest
   `changed-coverage` runs on `7aaeaf1b` pass all five packages. `TestTqr*` hold its fixtures.
   The suite needs `gh` and network access.
+- `plugin_attach_race_recovery_attached_plugin_tools_declared_when_attach_returns` (prefix `atd`)
+  proves Stage 15.1 (P-146) from PR #838's body, read with `gh pr view`, against git: the diagnostic
+  commit (d) changes only the line-316 `t.Fatalf`; the *Race* block's quoted load sessions are valid
+  (wrapper times ordered, one builtin result line, ten probe passes) and give class (N) with no later
+  class, cross-checked against the archive directories under `E:\p146\` when present; in (N) no
+  `attach_*_test.go` file, hook, regression test or hook patch exists; the staticcheck record is
+  checked row by row against `git log` from (d); the squash commit touches only
+  `release_attach_test.go` and no gate; and the coverage block's runs on M are judged under P-151.
+  The repeat proof's host commands always run live on fresh clean checkouts of C, one on Windows and
+  one in WSL, made and warmed up (compile only) side by side; then every test command runs alone, one
+  after another: Windows' release test's ten runs, WSL's, then Windows' three five-package runs, then
+  WSL's (P-146 (2f), P-156 (2)). The five-package command includes `./internal/boot/builtin/` and so
+  the load-sensitive release test, so no two of the proof's test runs load the machine at once; a
+  host's one P-151 (1) rerun runs its three five-package runs one after another too. That does not
+  fit `go test`'s default ten-minute deadline, so run the suite with
+  `go -C src/harness test -tags e2e -timeout 20m -run '^TestE2E_plugin_attach_race_recovery_attached_plugin_tools_declared_when_attach_returns$' ./test/e2e/harness-DSH-M5/`.
+  The proof's commands are bounded by the suite's deadline less a minute for cleanups and two
+  minutes kept for the later scenarios, so a slow proof never starves their git and `go list` checks;
+  a run cut off by that budget fails the scenario as a cut-off on a loaded host (after any failure of
+  a named test is reported), never as a P-151 (1) outcome. Each run's whole output is kept under `%TEMP%\atd-runs\<C sha8>-<time>\` and named in the
+  trace. A `--- FAIL` of the release test or of another test P-146 (2f) names, in any run, fails the
+  scenario at once, quoting that failure's own lines (its message, its `attach outcome:` line and the
+  stderr after it); only
+  another non-passing five-package run earns P-151 (1)'s one rerun, which fails before it starts when
+  the deadline cannot hold it. P-151 (0)'s `git grep`, `git diff` and `go list` checks for a foreign
+  failure run in a fresh checkout on the host whose run printed it (WSL's in WSL, after fetching the
+  merge base into its shallow clone), kept by host, commit and package; that run's (U1) and (U2)
+  `git diff` checks run in the same host checkout, which is opened once per host and commit and
+  removed when the suite ends. P-156 (1)'s carried check runs for C and for M as each scenario's last
+  step and fails while the PR's C or M is not carried to the PR head (proof paths under (iii)).
+  `TestAtd*` hold its fixtures.
+- `harness_pin_lane_proof_recovery_harness_pin_lane_proof_on_main` (prefix `plp`)
+  proves Stage 14.1 (P-174 (6)) from PR #828's body, read with `gh pr view`, against git: the PR is
+  found as the one first-parent `[impl] Harness Pin Lane Proof on Main (#<n>)` commit on
+  `origin/main`, its description holds the "Lanes end (P-174)" block, so each scenario is read as
+  P-174 (6) says, and the clauses P-174 (6) keeps are checked generically and print their counts.
+  The scenarios check that the PR is evidence commits plus lane files, that both lanes' records on
+  E are read as that block states, that the re-pin lanes ran under the lock in order and within
+  their bounds, and that E 1 ends unaccepted while the final E holds the budget repair. The suite
+  needs a full-history clone (it fails on a shallow one), a signed-in `gh` (`gh auth status` exits
+  0), network access to fetch `origin/main` and `refs/pull/828/head`, and a Go toolchain to build
+  harness-gate from h with `GOWORK=off go -C tools/harness-gate build` in a temporary
+  `git worktree`, which is removed when the step ends. `TestPLPChecks_*` hold its synthetic
+  negative cases (the cases PR #828's history does not hold). Run it with
+  `go -C src/harness test -tags e2e -count=1 -run '^TestE2E_harness_pin_lane_proof_recovery_harness_pin_lane_proof_on_main$' ./test/e2e/harness-DSH-M5/`.
+- `senders_uploads_importer_and_updater_fake_ssh_drop_race_repair_on_main` (prefix `fsd`)
+  proves Stage 3.16 (P-94 (B), P-172, P-179, P-181): the fake ssh client answers nothing once it has
+  recorded a cut, so `TestRemoteWatchPollResyncsAfterADropBetweenPolls` (M5-TC-05) cannot pass a call
+  on a dropped connection. "This stage's PR head" is the stage PR's head, found by its branch with
+  `gh pr list` and fetched as `refs/pull/<n>/head`; its description is read with `gh pr view`, and
+  every other fact is read from git. The scenarios check that the repair's commits touch only the
+  fake's `main.go` (and at most the `coverage.go` soffice line), that the drop test prints 100
+  `--- PASS` lines and no `--- FAIL` and every `world/ssh` package reports `ok` in a fresh clean
+  worktree of the head, that no `world/ssh` test moves, that the lane tries after Stage 19.1 are
+  standing launches read as P-172 gives them, that the lanes end on G at Windows attempt 3 with
+  nothing accepted (P-179), and that the integration merge M takes main's output gate whole (P-181).
+  The suite needs a full-history clone (it fails on a shallow one), a signed-in `gh` (`gh auth status`
+  exits 0; a failure is "fail (preflight)", never a skip), network access to fetch `origin/main` and
+  `refs/pull/<n>/head`, and a Go toolchain. Its go test runs (`GOWORK=off`, each bounded at 25 minutes)
+  build and start `testkit/fakessh` in one temporary `git worktree` of the head under `%TEMP%`
+  (`fsd-e2e-*`), which is removed when the suite ends; when the Lanes block's `lanediag --check` must
+  run from main, harness-gate is built from `origin/main` in a second temporary worktree
+  (`fsd-lanediag-*`), removed when that step ends. `TestStandingLaunchRefusalsFollowP172`,
+  `TestGateHistoryNamesEveryGatedHeadAndTheEntryP`, `TestStandingLaunchRowQuotesEveryTicketAndItsEvidence`
+  and `TestLanesEndFailuresReadEveryFragment` hold its synthetic negative cases (the cases the PR's
+  history does not hold). The two go test runs do not fit `go test`'s default ten-minute deadline: each
+  run, and every git, gh and harness-gate command, also ends 2 minutes before the outer test's deadline,
+  so a step reports its error and the worktrees are removed before `go test`'s timeout panic. Preflight
+  fails ("fail (preflight: timeout)") when the deadline leaves less than 52 minutes (both 25-minute
+  runs and that margin), so run it with
+  `go -C src/harness test -tags e2e -count=1 -timeout 60m -run '^TestE2E_senders_uploads_importer_and_updater_fake_ssh_drop_race_repair_on_main$' ./test/e2e/harness-DSH-M5/`.
+- `lane_diagnosis_and_upload_test_recovery_lane_diagnosis_and_withdrawn_consent_test_repairs_on_main`
+  (prefix `ldr`) proves Stage 20.1 (P-178 (2), P-183): the lanediag and withdrawn-consent test repairs.
+  "This stage's branch head" is the stage PR's head, found by its branch with `gh pr list` and fetched
+  as `refs/pull/<n>/head`; its *Repairs (P-178)* block is read with `gh pr view`, and every other fact
+  is read from git. No `go test` command of a scenario runs live (P-187): each command's run on each
+  host the scenario names is read from its sealed record of the head `25c3db6a`,
+  `testdata/m5ld/run-25c3db6-<win|wsl>-<first 4 bytes, hex, of the SHA-256 of the command text>.txt`
+  (lanediag, consent with `-race` and consent without on both hosts; Forge's two per-iteration test
+  commands on the Windows lane host only). The lanediag command is P-188 (1)'s, with its own
+  `-timeout 60m` after `-count=100`; the two records of the block's (i) text under `go test`'s
+  default limit stay committed as superseded evidence and are never read (P-188 (3)). A record has
+  the m5cn record's fields (`commit:`,
+  `command:` as the scenario writes it, `resolved:`, `host:`, `go:`, `worktree: clean before the run`,
+  `started:`, `elapsed:`, `exit:`, the output between `--- output ---` and `--- end of output ---`)
+  and a last `sha256:` line sealing the bytes before it. A missing record, a broken seal, another
+  commit, command, host or toolchain, or a dirty worktree line fails the scenario, and so does a
+  record whose exit is not 0 or whose output has a `--- FAIL` line, a `panic: test timed out` line or
+  no `ok` line its Then wants. S3's packages are read from git, as `./...` finds them: each package
+  with an unconstrained `_test.go` file needs an `ok` line, each without test files a `[no test
+  files]` line. The suite then checks the head's sources (each diag-reading subtest checks
+  `diagAttempt`'s exit code first; the in flight subtest keeps its two-request check), the three-dot
+  diff's limits, the block's four proof commands on both hosts on one proof tree, and every proof
+  `self` run's evidence, assessment and outcome as P-183 gives them. It needs a full-history clone, a
+  signed-in `gh` (a failure is "fail (preflight)", never a skip) and network access to fetch
+  `origin/main` and `refs/pull/<n>/head`; it takes about a minute and a half, well inside `go test`'s
+  default deadline. `TestLdr*` hold its synthetic negative cases on a fixture block, a fake git and
+  synthetic records. Run it with Forge's command, no `-timeout` needed:
+  `go -C src/harness test -tags e2e -count=1 -v -run '^TestE2E_lane_diagnosis_and_upload_test_recovery_lane_diagnosis_and_withdrawn_consent_test_repairs_on_main$' ./test/e2e/harness-DSH-M5/`;
+  add `/<row>` to `-run` (for example `/^Each_proof`) to run one row.
+
+  The records are made once per host by the recorder, outside Forge's run: with `M5LD_RECORD=1` a
+  scenario's When step first runs each of this host's commands that has no record yet in its own fresh
+  `git worktree add --detach` of the head under the temp dir (checked: `rev-parse HEAD` and
+  `status --porcelain` both exit 0, the first printing the head and the second nothing; `go version` exits 0), with `GOWORK=off GOFLAGS=-p=16 GOMAXPROCS=16 DSH_GATE_SELF=`
+  (and `CGO_ENABLED=1` for `-race`), and writes its record; a record is never remade, so a failing run
+  stays failing. It takes no lane lock and quotes P-64 (1)'s lookup of
+  `C:\ProgramData\dsh-lanes\lanes.lock` as a disclosure. Run it detached, pinned to 16 cores
+  (`ProcessorAffinity` `0xFFFF`; `taskset -c 0-15` in WSL, with a `gh` wrapper that runs the Windows
+  `gh.exe` when WSL has none):
+  `M5LD_RECORD=1 GOWORK=off go -C src/harness test -tags=e2e -count=1 -timeout 3h -run '^TestE2E_lane_diagnosis_and_upload_test_recovery_lane_diagnosis_and_withdrawn_consent_test_repairs_on_main$' ./test/e2e/harness-DSH-M5/`,
+  then commit the new records in a commit that adds nothing else.
+- `lane_proof_test_repair_recovery_lane_proof_timeout_and_plugin_start_repairs_on_main` (prefix `lpt`)
+  proves Stage 21.1 (P-186 (2), P-189 (2), P-190, P-191): the six test repairs of the lane proof and
+  `stub-plugin`'s Linux coverage. H is the stage PR's head, found by its branch with `gh pr list` and
+  fetched as `refs/pull/<n>/head`. The suite runs no `go` command. The four 20-run `-race` repetitions
+  (Windows lane host and WSL), Forge's per-iteration test command (Windows) and P-186 (2) (c) (ii)
+  (o1)'s `go test -list` runs, one per package, on H and the merge base are read from sealed records
+  `testdata/m5lpt/run-<sha7>-<win|wsl>-<hash8>.txt` in P-187 (2)'s form. The gate module's command has
+  a record only when the diff lists `coverage.go`. The whole-module and `changed-coverage` runs are read
+  from the output lines quoted in the PR description's *Proof steps on H* and *Other failures seen on H*
+  blocks (P-191 (3)), not from their summary table; the suite fails when *Limits* paths or measurement
+  inputs changed between a quoted run's head and H. Raised deadlines are evaluated from the source on H
+  and on the merge base; the three event waits of P-191 (1) are checked on H's syntax tree and against
+  their entries in *Repairs as merged*. The two leaves of P-192 must name `owner: Stage 21.2 (P-192)` in *Other failures*.
+  `TestLpt*` hold the synthetic negative cases.
+
+  The recorder makes the missing records of its own host, one run at a time, each in a fresh clean
+  worktree; a record is never remade, so a failing run stays failing. `M5LPT_RUNS` lists that host's
+  whole-module and `changed-coverage` outputs on H, whose failing leaves name the packages to list.
+  Start it detached, pinned to 16 cores, when no proof run is going:
+  `M5LPT_RECORD=1 GOWORK=off go -C src/harness test -tags=e2e -count=1 -timeout 3h -run '^TestE2E_lane_proof_test_repair_recovery_lane_proof_timeout_and_plugin_start_repairs_on_main$' ./test/e2e/harness-DSH-M5/`,
+  then commit the new records in a commit that adds nothing else.
+
+  The suite needs a full-history clone, a signed-in `gh` and network access; a missing one fails, never
+  skips. Only the recorder needs a C toolchain, `pwsh` on Windows, and a clone in WSL:
+  `go -C src/harness test -tags e2e -count=1 -v -run '^TestE2E_lane_proof_test_repair_recovery_lane_proof_timeout_and_plugin_start_repairs_on_main$' ./test/e2e/harness-DSH-M5/`.
+  `testdata/lpt/gate-run.txt` records an uncached gate run, the same test with `./...` from `src/harness`,
+  with the suite files' SHA-256, its output, elapsed time and exit code.
+- `account_linking_review_recovery_account_linking_security_review` (prefix `alr`) proves Stage 13.1
+  (P-37, P-135): the cited verdicts of `reviews/P-37.md`, and the row in `evidence/DH-S-52.md` with the
+  findings record `reviews/P-37-findings.md` that this stage's first commit adds. The PR and its squash
+  commit come from the commit that added the review file to `origin/main`. The row code (pairing, record
+  comparison and P-135 (4)'s failure tokens) also runs on PR #707's comments and on fixture repositories
+  under the temp dir. The cited tests run in a detached worktree of the reviewed commit, removed
+  afterwards. The suite needs a full-history clone, a signed-in `gh` and network access; a missing one
+  fails, never skips:
+  `go -C src/harness test -tags e2e -count=1 -v -run '^TestE2E_account_linking_review_recovery_account_linking_security_review$' ./test/e2e/harness-DSH-M5/`.
+  The feature's two tables give the row text of each fixture review and each record difference; every
+  `fail` must be reported as a plan gap. `testdata/alr/gate-run.txt` records an uncached gate run, the same
+  test with `./...` from `src/harness`, with the suite files' SHA-256, its output, elapsed time and exit code.
+
+- `lane_proof_test_repair_recovery_turn_change_and_registry_stop_test_repairs_on_main` (prefix `tcr`)
+  proves Stage 21.2 (P-192): the repairs of the two turn change tests and the registry stop test. H is
+  the stage PR's head, found by its branch with `gh pr list`. Both forced orders (*slow git* and *tree
+  gone first*) and Forge's test command run live on H in one temporary worktree, which the suite
+  removes; go silently ignores an overlay whose path is spelled differently (such as an 8.3 name in
+  `TEMP`), so each overlay is first proven to be read. The runs on the merge base, in WSL and of the
+  whole module are read from the PR description's *Repairs (P-192)* block. The suite needs Windows, a
+  C toolchain for `-race`, a full-history clone, a signed-in `gh` and network access; a missing one
+  fails, never skips. It takes 4 to 8 minutes, more on a loaded host. Each live run ends 2 minutes
+  before the test's own deadline at the latest, so a slow one fails in its step and the worktree is
+  still removed; go's default 10 minutes leave 8 for the runs. `TestTcr*` hold the synthetic negative cases:
+  `go -C src/harness test -tags e2e -count=1 -timeout 30m -v -run '^TestE2E_lane_proof_test_repair_recovery_turn_change_and_registry_stop_test_repairs_on_main$' ./test/e2e/harness-DSH-M5/`.
+  `testdata/tcr/gate-run.txt` records an uncached gate run, the same test with `./...` from `src/harness`,
+  with the suite files' SHA-256, its output, elapsed time and exit code. Its `-v` trace names the PR, H,
+  the proof head, each scenario and the results of the three live runs.
+- `senders_uploads_importer_and_updater_browser_lane_repair_on_main` (prefix `blr`) proves Stage 3.11
+  (P-47): the browser lane repairs, LibreOffice in both lane jobs, the base notes G to G4 (P-114, P-154,
+  P-164, P-178) and how the lanes ended. It judges PR #763 as merged (P-198 (3)): head `ab0f5bbd`, fetched
+  as `refs/pull/763/head`, merge base `be41d8e3`, and E `d6fb10f6`, whose one Windows attempt does not
+  qualify. The two-lane proof is Stage 3.13's; no scenario waits for it. The suite reads the lane records
+  and the notes from git, and with `gh` the PR description, the browser run's artifacts and the one comment
+  `### Lanes end (P-198)` on #763, which must stay as published. It runs the two go tests and the lane test
+  listing live in temporary worktrees, which it removes; it starts no browser and no gate lane. It needs a
+  full-history clone, a signed-in `gh` and network access; a missing one fails, never skips. It also needs
+  the artifacts `browser-lane-linux` and `browser-lane-windows` of the pinned browser run `51315418152`,
+  which GitHub keeps until 2027-03-23T10:59:23Z. No new run can replace them, so from then on the scenario
+  "Every lane test passes on both images" fails and names the run, the artifact and that date. It takes
+  2 to 4 minutes. `TestBlr*` hold the synthetic negative cases:
+  `GOWORK=off go -C src/harness test -v -count=1 -timeout 30m -tags e2e -run '^TestE2E_senders_uploads_importer_and_updater_browser_lane_repair_on_main$' ./test/e2e/harness-DSH-M5/`.
 
 Each later stage adds its `<feature>.feature` and `<feature>_test.go` pair here. No other file declares a
 `TestMain`. The scenarios a suite exercises against real external programs are the indexed `DH-E-*`

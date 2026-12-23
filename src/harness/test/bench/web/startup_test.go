@@ -15,7 +15,6 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/dshbin"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/launcher"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/procwait"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/temphome"
 )
 
 func TestMain(m *testing.M) { dshbin.Main(m) }
@@ -141,7 +140,14 @@ func TestBudgetLaunchToURL(t *testing.T) {
 // launch runs `dsh web` on a fresh home until it prints its launch link and
 // returns how long that took.
 func launch(t *testing.T, host, bin string) (time.Duration, error) {
-	root := temphome.New(t).Root()
+	// A home under t.TempDir() can put dsh web's socket past the AF_UNIX path
+	// limit under a long TMP (the budget gate's), so it sits directly under the
+	// temp directory.
+	root, err := shortLaunchHome(os.TempDir())
+	if err != nil {
+		t.Fatalf("launch home: %v", err)
+	}
+	t.Cleanup(func() { removeLaunchHome(t, filepath.Dir(root)) })
 	start := time.Now()
 	h := launcher.Spawn(t, launcher.Program{
 		Argv: []string{host, bin, "--home", root, "web", "--port", "0", "--no-open"},
@@ -150,7 +156,7 @@ func launch(t *testing.T, host, bin string) (time.Duration, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	var took time.Duration
-	err := procwait.Poll(ctx, func() bool {
+	err = procwait.Poll(ctx, func() bool {
 		if launchLink.MatchString(control.ReplaceAllString(h.Stderr.String(), "")) {
 			took = time.Since(start)
 			return true
