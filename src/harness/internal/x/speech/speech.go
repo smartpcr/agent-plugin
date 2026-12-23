@@ -163,6 +163,7 @@ type Service interface {
 // Key is the service the core provides.
 var Key = cordis.NewServiceKey[Service]("x.speech")
 
-// StatusChanged carries the whole catalogue whenever a provider is registered,
-// removed or selected.
+// StatusChanged carries the whole catalogue after a provider is registered,
+// removed or selected. Changes made while one is told are told together, so the
+// last catalogue told is the current one.
 var StatusChanged = cordis.NewEvent[Catalog]("speech.StatusChanged")

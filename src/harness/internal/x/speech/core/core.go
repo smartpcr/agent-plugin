@@ -66,13 +66,16 @@ type Registry struct {
 	providers map[string]speech.Provider
 	selected  string
 	language  string
+	changed   bool // the catalogue changed since it was last told
+	telling   bool // a call of announce is telling
 }
 
 var _ speech.Service = (*Registry)(nil)
 
 // New returns a registry with cfg (after WithDefaults) selecting
-// cfg.DefaultProvider. notify, when set, is called with the catalogue after
-// every change, outside the registry's lock.
+// cfg.DefaultProvider. notify, when set, is called with the catalogue after a
+// change, outside the registry's lock and never twice at once; changes made
+// while it runs are told together.
 func New(cfg Config, notify func(speech.Catalog)) (*Registry, error) {
 	cfg, err := cfg.WithDefaults()
 	if err != nil {
@@ -216,34 +219,42 @@ func (r *Registry) Configure(id, lang string) error {
 
 // Transcribe implements speech.Service.
 func (r *Registry) Transcribe(ctx context.Context, req speech.Request) (speech.Transcript, error) {
+	t, _, err := r.transcribe(ctx, req)
+	return t, err
+}
+
+// transcribe is Transcribe that also returns req with the provider and language
+// the call used: the selection may have changed by the time it fails.
+func (r *Registry) transcribe(ctx context.Context, req speech.Request) (speech.Transcript, speech.Request, error) {
 	if int64(len(req.WAV)) > r.cfg.MaxAudioBytes {
-		return speech.Transcript{}, herr.Newf(speech.ReasonTooLarge, "the recording is %d bytes, over the limit of %d", len(req.WAV), r.cfg.MaxAudioBytes)
+		return speech.Transcript{}, req, herr.Newf(speech.ReasonTooLarge, "the recording is %d bytes, over the limit of %d", len(req.WAV), r.cfg.MaxAudioBytes)
 	}
 	rec, err := wave.Parse(req.WAV)
 	if err != nil {
-		return speech.Transcript{}, herr.Wrap(speech.ReasonInvalidAudio, err, "the recording is not a canonical recording")
+		return speech.Transcript{}, req, herr.Wrap(speech.ReasonInvalidAudio, err, "the recording is not a canonical recording")
 	}
 	if limit := time.Duration(r.cfg.MaxDurationSeconds) * time.Second; rec.Duration > limit {
-		return speech.Transcript{}, herr.Newf(speech.ReasonInvalidAudio, "the recording lasts %s, over the limit of %s", rec.Duration, limit)
+		return speech.Transcript{}, req, herr.Newf(speech.ReasonInvalidAudio, "the recording lasts %s, over the limit of %s", rec.Duration, limit)
 	}
 	// One read of the selection: its provider goes with its language.
 	r.mu.Lock()
-	id, lang := cmp.Or(req.Provider, r.selected), cmp.Or(req.Language, r.language)
+	req.Provider, req.Language = cmp.Or(req.Provider, r.selected), cmp.Or(req.Language, r.language)
+	id, lang := req.Provider, req.Language
 	p, ok := r.providers[id]
 	r.mu.Unlock()
 	switch {
 	case id == "":
-		return speech.Transcript{}, herr.New(speech.ReasonUnavailable, "no speech provider is selected")
+		return speech.Transcript{}, req, herr.New(speech.ReasonUnavailable, "no speech provider is selected")
 	case !ok:
-		return speech.Transcript{}, herr.Newf(speech.ReasonUnknownProvider, "no speech provider %q is registered", id)
+		return speech.Transcript{}, req, herr.Newf(speech.ReasonUnknownProvider, "no speech provider %q is registered", id)
 	}
 	if err := accepts(p, id, lang); err != nil {
-		return speech.Transcript{}, err
+		return speech.Transcript{}, req, err
 	}
 	start := r.now()
 	t, err := p.Transcribe(ctx, req.WAV, lang)
 	if err != nil {
-		return speech.Transcript{}, asSpeechError(id, err)
+		return speech.Transcript{}, req, asSpeechError(id, err)
 	}
 	if t.AudioSeconds == 0 {
 		t.AudioSeconds = rec.Seconds()
@@ -251,7 +262,7 @@ func (r *Registry) Transcribe(ctx context.Context, req speech.Request) (speech.T
 	if t.RecognitionSeconds == 0 {
 		t.RecognitionSeconds = r.now().Sub(start).Seconds()
 	}
-	return t, nil
+	return t, req, nil
 }
 
 // asSpeechError keeps a provider's speech reason and gives any other failure
@@ -269,9 +280,29 @@ func asSpeechError(id string, err error) error {
 	return herr.Wrap(speech.ReasonFailed, err, fmt.Sprintf("speech provider %q failed", id))
 }
 
+// announce tells notify the catalogue. One call tells at a time and tells again
+// what changed meanwhile, so the last catalogue told is always the current one.
 func (r *Registry) announce() {
 	if r.notify == nil {
 		return
 	}
-	r.notify(r.Catalog())
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.changed = true
+	if r.telling {
+		return
+	}
+	r.telling = true
+	defer func() { r.telling = false }()
+	for r.changed {
+		r.changed = false
+		r.tell(r.catalogLocked())
+	}
+}
+
+// tell calls notify outside the lock, which its caller holds.
+func (r *Registry) tell(c speech.Catalog) {
+	r.mu.Unlock()
+	defer r.mu.Lock()
+	r.notify(c)
 }

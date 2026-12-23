@@ -16,7 +16,7 @@ import (
 const Name = "x.speech"
 
 // Component is x.speech (x-cua-browser-voice.md §6.1): the registry under
-// speech.Key, speech.StatusChanged whenever the catalogue changes, and the
+// speech.Key, speech.StatusChanged after the catalogue changes, and the
 // routes speech.transcribe, speech.view and speech.select. Providers register
 // themselves from their own components. The selection is stored through the
 // live settings form when storage.settings is mounted and taken in place.

@@ -3,6 +3,7 @@ package core_test
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -89,6 +90,35 @@ func TestRegisterSelectCatalog(t *testing.T) {
 	// two registrations, a selection and one removal were announced
 	if len(*seen) != 4 {
 		t.Fatalf("announced %d catalogues, want 4", len(*seen))
+	}
+}
+
+// A change made while another one is being told is told after it, so the last
+// catalogue told is the current one.
+func TestTheLastCatalogueToldIsCurrent(t *testing.T) {
+	var r *core.Registry
+	var told []string
+	r, err := core.New(core.Config{}, func(c speech.Catalog) {
+		if c.Selected == "local" {
+			if err := r.Select("remote"); err != nil {
+				t.Error(err)
+			}
+		}
+		told = append(told, c.Selected)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []speech.Provider{local(), cloud()} {
+		if _, err := r.Register(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := r.Select("local"); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"", "", "local", "remote"}; !slices.Equal(told, want) {
+		t.Fatalf("told %q, want %q", told, want)
 	}
 }
 

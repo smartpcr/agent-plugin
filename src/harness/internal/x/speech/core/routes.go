@@ -82,9 +82,9 @@ func (d RouteDeps) transcribe(rq *web.Request) web.Response {
 		return d.problemOf(err, req.Provider, req.Language)
 	}
 	req.WAV = wav
-	t, err := d.Registry.Transcribe(rq.Context(), req)
+	t, used, err := d.Registry.transcribe(rq.Context(), req)
 	if err != nil {
-		return d.problemOf(err, req.Provider, req.Language)
+		return d.problemOf(err, used.Provider, used.Language)
 	}
 	return web.View(transcriptView, transcriptData{Text: t.Text, Revision: q.Get("revision")})
 }
@@ -206,9 +206,9 @@ func (d RouteDeps) internal(what string, err error) *web.Problem {
 	return &web.Problem{Status: http.StatusInternalServerError, Code: web.CodeInternal}
 }
 
-// problemOf answers a speech error: the status of its own (outermost) reason,
-// the reason named for a client and the reason's message in the request's
-// language; the error's detail goes only to the log.
+// problemOf answers a speech error of a call that used provider and language:
+// the status of its own (outermost) reason, the reason named for a client and
+// the reason's message; the error's detail goes only to the log.
 func (d RouteDeps) problemOf(err error, provider, language string) *web.Problem {
 	reason := speech.ReasonFailed
 	var e *herr.Error
@@ -222,11 +222,11 @@ func (d RouteDeps) problemOf(err error, provider, language string) *web.Problem 
 		Key: msg.Key(strings.Replace(string(reason), "/", ".", 1))}
 	switch reason {
 	case speech.ReasonUnavailable:
-		p.Status, p.RetryAfter, p.Args = http.StatusServiceUnavailable, 5, []any{cmp.Or(provider, d.Registry.Catalog().Selected, "-")}
+		p.Status, p.RetryAfter, p.Args = http.StatusServiceUnavailable, 5, []any{cmp.Or(provider, "-")}
 	case speech.ReasonBusy, speech.ReasonTimeout:
 		p.Status, p.RetryAfter = http.StatusServiceUnavailable, 1
 	case speech.ReasonUnknownProvider:
-		p.Status, p.Args = http.StatusNotFound, []any{cmp.Or(provider, d.Registry.Catalog().Selected, "-")}
+		p.Status, p.Args = http.StatusNotFound, []any{cmp.Or(provider, "-")}
 	case speech.ReasonUnsupportedLanguage:
 		p.Status, p.Args = http.StatusUnprocessableEntity, []any{cmp.Or(language, speech.AutoLanguage)}
 	case speech.ReasonInvalidAudio:

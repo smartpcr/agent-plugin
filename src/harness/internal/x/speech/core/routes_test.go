@@ -75,7 +75,10 @@ func newRouteRig(t *testing.T, ps ...speech.Provider) *routeRig {
 	reg, _ := newRegistry(t, core.Config{DefaultProvider: "local", MaxAudioBytes: 64 << 10}, ps...)
 	root := testkit.Tree(t)
 	f, err := root.Use(access.Component, cordis.None{})
-	if err != nil || f.Wait() != nil {
+	if err == nil {
+		err = f.Wait()
+	}
+	if err != nil {
 		t.Fatal(err)
 	}
 	acc, err := access.Key.Get(root)
@@ -212,6 +215,51 @@ func TestTranscribeRouteNamesTheMissingSelection(t *testing.T) {
 	rec := r.dictate(t, "s1", "", wave.Silence(time.Second))
 	if rec.Code != http.StatusNotFound || !strings.Contains(rec.Body.String(), "No speech provider is called local.") {
 		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+}
+
+// reselecting is a provider during whose call the owner selects another one.
+type reselecting struct {
+	*fake
+	during func()
+}
+
+func (p *reselecting) Transcribe(ctx context.Context, wav []byte, lang string) (speech.Transcript, error) {
+	p.during()
+	return p.fake.Transcribe(ctx, wav, lang)
+}
+
+// A failed call is answered with the provider and language it used, not with a
+// selection made while it ran.
+func TestTranscribeRouteNamesTheProviderItUsed(t *testing.T) {
+	for _, tc := range []struct {
+		reason herr.Reason
+		want   string
+	}{
+		{speech.ReasonUnavailable, "Speech recognition is not available: local"},
+		{speech.ReasonUnknownProvider, "No speech provider is called local."},
+		{speech.ReasonUnsupportedLanguage, "does not recognise the language en."},
+	} {
+		t.Run(string(tc.reason), func(t *testing.T) {
+			p := &reselecting{fake: local()}
+			p.err = herr.New(tc.reason, "refused")
+			r := newRouteRig(t, p, cloud())
+			if err := r.reg.Configure("local", "en"); err != nil {
+				t.Fatal(err)
+			}
+			p.during = func() {
+				if err := r.reg.Configure("remote", "zh"); err != nil {
+					t.Error(err)
+				}
+			}
+			rec := r.dictate(t, "s1", "", wave.Silence(time.Second))
+			if p.calls != 1 || r.reg.Catalog().Selected != "remote" {
+				t.Fatalf("%d calls, selected %q", p.calls, r.reg.Catalog().Selected)
+			}
+			if reasonOf(t, rec) != string(tc.reason) || !strings.Contains(rec.Body.String(), tc.want) {
+				t.Fatalf("%d %s, want %q", rec.Code, rec.Body, tc.want)
+			}
+		})
 	}
 }
 
