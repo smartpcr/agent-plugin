@@ -29,6 +29,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin/host"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin/manifest"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
 )
 
 // owner answers every consent with outcome, counts the asks and keeps the
@@ -99,6 +100,17 @@ type rigOpts struct {
 	pre   func(session.Session)
 	stop  host.StopTree
 	child bool
+	// seam, when set, is the tree's sandbox seam in place of the trusted one.
+	seam sandbox.Service
+}
+
+// heldSeam plans no start until the start's context ends: a plugin that cannot
+// reach running before a stop cancels its start.
+type heldSeam struct{ trustedSeam }
+
+func (heldSeam) Prepare(ctx context.Context, _ sandbox.Policy, _ []string) (sandbox.Launch, error) {
+	<-ctx.Done()
+	return sandbox.Launch{}, ctx.Err()
 }
 
 // rigAttach is plugin.host bound to a tree with sessions, one agent and an
@@ -110,7 +122,11 @@ func rigAttach(t *testing.T, ask human.Registry, safe bool, pre func(session.Ses
 
 func rigWith(t *testing.T, o rigOpts) *attachRig {
 	t.Helper()
-	root, svc, _ := scoped(t, nil)
+	seam := o.seam
+	if seam == nil {
+		seam = trustedSeam{}
+	}
+	root, svc, _ := scopedWith(t, nil, seam)
 	tab, err := scope.TableKey.Get(root)
 	if err != nil {
 		t.Fatal(err)
@@ -652,6 +668,100 @@ func TestHostUnloadDuringAStartEndsTheAttachment(t *testing.T) {
 	}
 	if slices.Contains(r.declared(t, tools.Target{Agent: r.ag.ref, Scope: r.ag.ScopeKey()}), host.ToolName("stub", "greet")) {
 		t.Fatal("the attachment started during the unload is still declared")
+	}
+}
+
+// The unload's stop of a plugin still starting reports its closed status to the
+// waiting attach; that report must not turn the unload's detached{host-unloaded}
+// into detached{start-failed}. The sandbox seam holds the start until the
+// unload's close cancels it, so the plugin never reaches running, and the stop
+// is held, its tree gone, until the attach has settled its reason, the order in
+// which the overwrite was seen.
+func TestHostUnloadInterruptingAStartKeepsItsReason(t *testing.T) {
+	r := rigWith(t, rigOpts{ask: &owner{outcome: human.OutcomeAllowedOnce}, child: true, seam: heldSeam{}})
+	src := source(t, stubplugin.Options{Name: "stub", Version: "1.0.0", TextFile: "greeting.txt"}, nil, nil)
+	entered, release, decided := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	var letGo, decide sync.Once
+	settled := func() { decide.Do(func() { close(decided) }) }
+	host.SetBeforeStart(r.m, func() { close(entered); <-release })
+	host.SetStartSettled(r.m, settled)
+	host.SetBeforeStopReason(r.m, func() { <-decided })
+	var wg sync.WaitGroup
+	t.Cleanup(func() {
+		letGo.Do(func() { close(release) })
+		settled()
+		wg.Wait()
+	})
+	attached, unloaded := make(chan error, 1), make(chan struct{})
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		_, err := r.m.Attach(context.Background(), plugin.AttachRequest{Agent: r.ag.ref, Dir: src.Dir})
+		// Should the attach return without settling a reason, the stop goes on
+		// and the check below fails rather than the test hanging.
+		settled()
+		attached <- err
+	}()
+	<-entered
+	go func() {
+		defer wg.Done()
+		r.host.Dispose()
+		close(unloaded)
+	}()
+	eventually(t, "the unload to begin", func() bool { return host.Unbound(r.m) })
+	letGo.Do(func() { close(release) })
+	<-unloaded
+	if err := <-attached; err == nil {
+		t.Fatal("the attach returned running; the held start must end in the unload's close")
+	}
+	if got := r.lastDetached(t); got != (host.Detached{ID: "stub", Reason: host.DetachHostUnloaded}) {
+		t.Fatalf("last event %+v, want detached{host-unloaded}", got)
+	}
+	if got := r.m.Attachments(r.ag.ref); len(got) != 0 {
+		t.Fatalf("attachments after the unload: %+v", got)
+	}
+}
+
+// The agent's disposal of a plugin still starting is held to the same order as
+// the unload above: the closed status its stop reports to the waiting attach
+// must not turn detached{agent-disposed} into detached{start-failed}.
+func TestAgentDisposalInterruptingAStartKeepsItsReason(t *testing.T) {
+	r := rigWith(t, rigOpts{ask: &owner{outcome: human.OutcomeAllowedOnce}, seam: heldSeam{}})
+	src := source(t, stubplugin.Options{Name: "stub", Version: "1.0.0", TextFile: "greeting.txt"}, nil, nil)
+	decided := make(chan struct{})
+	var decide sync.Once
+	settled := func() { decide.Do(func() { close(decided) }) }
+	host.SetStartSettled(r.m, settled)
+	host.SetBeforeStopReason(r.m, func() { <-decided })
+	ctx, cancel := context.WithCancel(context.Background())
+	attached := make(chan error, 1)
+	var wg sync.WaitGroup
+	t.Cleanup(func() {
+		cancel()
+		settled()
+		wg.Wait()
+	})
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		_, err := r.m.Attach(ctx, plugin.AttachRequest{Agent: r.ag.ref, Dir: src.Dir})
+		// As above: an attach that settles no reason fails the check below
+		// rather than hanging the stop.
+		settled()
+		attached <- err
+	}()
+	eventually(t, "the start to publish", func() bool { return len(r.m.Attachments(r.ag.ref)) == 1 })
+	if err := r.ag.Close(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-attached; err == nil {
+		t.Fatal("the attach returned running; the held start must end in the disposal's close")
+	}
+	if got := r.lastDetached(t); got != (host.Detached{ID: "stub", Reason: host.DetachAgentEnded}) {
+		t.Fatalf("last event %+v, want detached{agent-disposed}", got)
+	}
+	if got := r.m.Attachments(r.ag.ref); len(got) != 0 {
+		t.Fatalf("attachments after the disposal: %+v", got)
 	}
 }
 

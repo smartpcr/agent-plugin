@@ -76,12 +76,15 @@ type attachKey struct {
 // (pending, no stop) from the cap check on, so a concurrent attach of the same
 // id or past the cap is refused while this one waits for the owner.
 type attachment struct {
-	agent  agent.Ref
-	root   string // <home>/plugins/attached/<session>/<id>
-	d      plugin.Descriptor
-	p      *Plugin
-	h      *cordis.EffectHandle
-	reason string // why it is stopped; DetachAgentEnded unless set
+	agent agent.Ref
+	root  string // <home>/plugins/attached/<session>/<id>
+	d     plugin.Descriptor
+	p     *Plugin
+	h     *cordis.EffectHandle
+	// reason is why it is stopped, under Manager.mu: empty until a stop claims
+	// it, which each does before calling close. A failed start and the agent's
+	// disposal claim it only while it is empty (claimLocked).
+	reason string
 	// settled takes the plugin's first report past starting.
 	settled chan plugin.Descriptor
 	// stop ends the process and, once its tree is confirmed gone, removes the
@@ -100,6 +103,14 @@ func (a *attachment) descriptor() plugin.Descriptor {
 		return a.p.Descriptor()
 	}
 	return a.d.Clone()
+}
+
+// claimLocked makes reason why a is stopped unless a stop has already claimed
+// it. The caller holds Manager.mu.
+func (a *attachment) claimLocked(reason string) {
+	if a.reason == "" {
+		a.reason = reason
+	}
 }
 
 // close runs a's stop until one is confirmed; later calls do nothing.
@@ -335,8 +346,14 @@ func (m *Manager) Attach(ctx context.Context, r plugin.AttachRequest) (plugin.De
 		failed = ctx.Err()
 	}
 	m.mu.Lock()
-	a.reason = DetachStartFailed
+	// A stop already claimed (plugin.host's unload, Detach, the agent's
+	// disposal) is what ended the start: its close reported the plugin's last
+	// status, and its reason stays.
+	a.claimLocked(DetachStartFailed)
 	m.mu.Unlock()
+	if m.startSettled != nil {
+		m.startSettled()
+	}
 	if err := a.close(); err != nil {
 		return plugin.Descriptor{}, errors.Join(failed, err)
 	}
@@ -382,7 +399,7 @@ func (m *Manager) reserve(key attachKey, ag agent.Ref) (*attachment, error) {
 	if n >= MaxAttachedPerSession {
 		return nil, plugin.Errorf(plugin.ReasonOverloaded, fmt.Sprintf("a session may attach at most %d plugins", MaxAttachedPerSession))
 	}
-	a := &attachment{agent: ag, reason: DetachAgentEnded, settled: make(chan plugin.Descriptor, 1),
+	a := &attachment{agent: ag, settled: make(chan plugin.Descriptor, 1),
 		d: plugin.Descriptor{ID: key.id, Trust: TrustModelAuthored, Status: plugin.Status{State: plugin.StateStarting}}}
 	m.attached[key] = a
 	return a, nil
@@ -542,6 +559,9 @@ func (m *Manager) startAttached(scope *cordis.Context, key attachKey, a *attachm
 			if err := p.Close(ctx); err != nil {
 				return plugin.Errorf(plugin.ReasonUnavailable, fmt.Sprintf("plugin %s: its stop is not confirmed, so it stays attached: %v", key.id, err))
 			}
+			if m.beforeStopReason != nil {
+				m.beforeStopReason()
+			}
 			m.mu.Lock()
 			reason := a.reason
 			if m.attached[key] == a {
@@ -555,7 +575,14 @@ func (m *Manager) startAttached(scope *cordis.Context, key attachKey, a *attachm
 		m.mu.Lock()
 		a.p, a.stop = p, stop
 		m.mu.Unlock()
-		return a.close, nil
+		// Run by the agent's disposal, and by a.h.Dispose after another stop,
+		// whose reason stays.
+		return func() error {
+			m.mu.Lock()
+			a.claimLocked(DetachAgentEnded)
+			m.mu.Unlock()
+			return a.close()
+		}, nil
 	})
 	if err != nil {
 		return err
