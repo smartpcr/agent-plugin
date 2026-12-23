@@ -3,8 +3,10 @@ package sessionshare_test
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
+	"html"
 	"io"
 	"maps"
 	"mime/multipart"
@@ -53,6 +55,24 @@ var selfOnly = []string{"auth.sign-out", "keys.rebind", "nav.entries", "side.ent
 func isSelfOnly(name string) bool {
 	return slices.ContainsFunc(selfOnly, func(s string) bool { return name == s || strings.HasSuffix(s, ".") && strings.HasPrefix(name, s) })
 }
+
+// selfOnlyForms are the forms the sweep submits to the self-only actions: each
+// is one the route accepts, so a refusal is never the form's.
+var selfOnlyForms = map[string]url.Values{
+	"auth.sign-out": {},
+	"keys.rebind":   {"command": {composer.CommandSubmit}, "chord": {"Alt+Enter"}},
+	"nav.entries":   {"id": {navEntry}, "hide": {"on"}},
+	"side.entries":  {"id": {"term"}, "hide": {"on"}},
+	"ui.appearance": {"appearance": {"dark"}, "size": {"20"}, "font": {"serif"}},
+}
+
+// navEntry is a hideable entry of the navigation column (ui/work/schedules).
+const navEntry = "ui.schedule"
+
+// publicRoutes is the closed list of routes that need no principal, and what
+// each answers the sweep's request: an unknown asset, an unknown invitation.
+// Another public route is one more way in, so it fails here until it is judged.
+var publicRoutes = map[string]int{"assets.file": http.StatusNotFound, "share.join": http.StatusNotFound}
 
 // contentHash is a module's content hash in its path: the table names the route,
 // not the build of its script.
@@ -454,8 +474,19 @@ func TestViewerAccessOverEveryRegisteredRoute(t *testing.T) {
 	if !strings.Contains(got, `data-share-readonly="`+string(foreign.ID)+`"`) || strings.Contains(got, `data-share-stop="`+string(foreign.ID)+`"`) {
 		t.Errorf("the owner's page does not show the other process's share %s read-only", foreign.ID)
 	}
+	// A stop asked of this process is refused, and the share lives on.
+	foreignStop := "/sessions/shared/shares/" + string(foreign.ID)
+	if code, body := p.send(t, http.MethodDelete, foreignStop, owner, ownerToken); code != http.StatusConflict || !strings.Contains(body, string(sessionshare.ReasonElsewhere)) {
+		t.Errorf("stopping the other process's live share: %d %s, want 409 %s", code, body, sessionshare.ReasonElsewhere)
+	}
+	if live := other.List("shared"); len(live) != 1 || live[0].ID != foreign.ID {
+		t.Errorf("after the refused stop the other process holds %+v, want %s", live, foreign.ID)
+	}
 	if err := other.Close(context.Background()); err != nil {
 		t.Fatal(err)
+	}
+	if code, body := p.send(t, http.MethodDelete, foreignStop, owner, ownerToken); code != http.StatusNoContent {
+		t.Errorf("stopping the other process's ended share: %d %s, want 204", code, body)
 	}
 	if got := page("/sessions/shared", owner); strings.Contains(got, `data-share-readonly="`+string(foreign.ID)+`"`) {
 		t.Errorf("the other process's share %s is still shown after it ended", foreign.ID)
@@ -463,19 +494,92 @@ func TestViewerAccessOverEveryRegisteredRoute(t *testing.T) {
 	if got := page("/sessions/shared", viewer); !strings.Contains(got, `id="share-banner"`) || strings.Contains(got, "data-share-stop=") {
 		t.Errorf("the viewer's page has no banner, or a stop control")
 	}
+	// The viewer's page is the transcript alone: no navigation, composer or link
+	// to a page it may not open. The owner's page draws each of them.
+	ownerPage, viewerPage := page("/sessions/shared", owner), page("/sessions/shared", viewer)
+	for _, control := range []string{`id="nav-find"`, `id="nav-list"`, `action="/sessions"`, `action="/nav/entries"`, `href="/sessions/`, `id="dirpick-open"`, `id="composer"`, `class="traj-link"`} {
+		if !strings.Contains(ownerPage, control) {
+			t.Errorf("the owner's page has no %s: the check of the viewer's page proves nothing", control)
+		}
+		if strings.Contains(viewerPage, control) {
+			t.Errorf("the viewer's page has the control %s", control)
+		}
+	}
+	// Every link the viewer is drawn opens for it and every form is a self-only
+	// action's, so a control for a refused request fails here whoever draws it.
+	selfOnly := map[string]bool{}
+	for _, in := range p.routes.List() {
+		if _, ok := selfOnlyForms[in.Name]; ok {
+			selfOnly[in.Pattern] = true
+		}
+	}
+	drawn := regexp.MustCompile(`<(a|form)\b[^>]*?\s(?:href|action)="(/[^"]*)"`).FindAllStringSubmatch(viewerPage, -1)
+	if len(drawn) == 0 {
+		t.Error("no link or form was found on the viewer's page")
+	}
+	for _, m := range drawn {
+		tag, at := m[1], html.UnescapeString(m[2])
+		if at == "/" {
+			continue // the product mark, which every page links home
+		}
+		if tag == "form" {
+			if !selfOnly[at] {
+				t.Errorf("the viewer's page has a form for %s", at)
+			}
+		} else if code, _ := p.send(t, http.MethodGet, at, viewer, ""); code != http.StatusOK {
+			t.Errorf("the viewer's page links %s, which answers it %d", at, code)
+		}
+	}
+	if !regexp.MustCompile(`<nav id="nav"[^>]* hidden></nav>`).MatchString(viewerPage) {
+		t.Errorf("the viewer's page draws the navigation column")
+	}
 
 	named := ViewerOps()
 	var lines []string
-	// The self-only routes are requested last: auth.sign-out ends the viewer's
-	// browser session.
+	// The self-only routes are swept after the others, sign-out last of all:
+	// it ends the browser session every other answer depends on.
 	list := p.routes.List()
-	slices.SortStableFunc(list, func(a, b web.Info) int {
-		return cmpBool(a.Access.Kind() == access.RuleAdmitted, b.Access.Kind() == access.RuleAdmitted)
-	})
+	last := func(in web.Info) int {
+		switch {
+		case in.Name == "auth.sign-out":
+			return 2
+		case in.Access.Kind() == access.RuleAdmitted:
+			return 1
+		}
+		return 0
+	}
+	slices.SortStableFunc(list, func(a, b web.Info) int { return last(a) - last(b) })
+	// peer is another sign-in of the owner's: a self-only route answers the
+	// viewer what it answers any signed-in browser.
+	peer, peerToken := p.signInOwner(t)
+	public := map[string]bool{}
 	for _, in := range list {
 		pattern := contentHash.ReplaceAllString(in.Pattern, "/{hash}-")
 		if (in.Access.Kind() == access.RuleAdmitted) != isSelfOnly(in.Name) {
 			t.Errorf("%s %s has access rule %s: the self-only list of P-42 (2) is closed", in.Name, pattern, in.Access.Kind())
+		}
+		if in.Access.Kind() == access.RuleAdmitted {
+			target := path(in.Pattern, "shared", wid)
+			ask := func(ck *http.Cookie, token string) int {
+				if in.Method == http.MethodGet {
+					code, _ := p.send(t, in.Method, target, ck, "")
+					return code
+				}
+				form, ok := selfOnlyForms[in.Name]
+				if !ok || in.Method != http.MethodPost {
+					t.Fatalf("no form for the self-only action %s %s", in.Method, in.Name)
+				}
+				form = maps.Clone(form)
+				form.Set(web.TokenField, token)
+				code, _ := p.post(t, target, ck, form)
+				return code
+			}
+			got, want := ask(viewer, viewerToken), ask(peer, peerToken)
+			if got >= http.StatusBadRequest || got != want {
+				t.Errorf("viewer %s %s: %d, want the owner's %d, a success: a self-only route answers any signed-in user", in.Method, pattern, got, want)
+			}
+			lines = append(lines, fmt.Sprintf("%s %s %s self-only", in.Name, in.Method, pattern))
+			continue
 		}
 		for _, sid := range []string{"shared", "other"} {
 			if sid == "other" && !slices.Contains(in.Params, "sid") {
@@ -494,15 +598,18 @@ func TestViewerAccessOverEveryRegisteredRoute(t *testing.T) {
 			}
 			switch {
 			case in.Access.Kind() == access.RulePublic:
-				if sid == "shared" {
-					lines = append(lines, fmt.Sprintf("%s %s %s public", in.Name, in.Method, pattern))
+				if sid != "shared" {
+					t.Errorf("the public route %s %s names a session", in.Method, pattern)
+					continue
 				}
-				continue
-			case isSelfOnly(in.Name):
-				if code == http.StatusForbidden {
-					t.Errorf("viewer %s %s: 403, but a self-only route answers any signed-in user", in.Method, pattern)
+				want, ok := publicRoutes[in.Name]
+				if !ok {
+					t.Errorf("%s %s is public, and not on the closed list of public routes", in.Name, pattern)
+				} else if code != want {
+					t.Errorf("public %s %s: %d, want %d", in.Method, pattern, code, want)
 				}
-				lines = append(lines, fmt.Sprintf("%s %s %s self-only", in.Name, in.Method, pattern))
+				public[in.Name] = true
+				lines = append(lines, fmt.Sprintf("%s %s %s public", in.Name, in.Method, pattern))
 				continue
 			case sid == "shared" && slices.Contains(named, in.Name) && in.Name != sessionshare.OpSessionAttachment:
 				// A viewer operation on its session is served, not merely past
@@ -526,6 +633,14 @@ func TestViewerAccessOverEveryRegisteredRoute(t *testing.T) {
 			lines = append(lines, fmt.Sprintf("%s %s %s %s:%s", in.Name, in.Method, pattern, sid, got))
 		}
 	}
+	for name := range publicRoutes {
+		if !public[name] {
+			t.Errorf("the public route %s is not registered", name)
+		}
+	}
+	if code, _ := p.send(t, http.MethodGet, "/sessions/shared", viewer, ""); code != http.StatusUnauthorized {
+		t.Errorf("the viewer after the sweep's sign-out: %d, want 401", code)
+	}
 	slices.Sort(lines)
 	golden.Assert(t, viewerGolden, "# M5-TC-42: the share-viewer over every registered route of the composed web product\n"+
 		"# (shared: its session; other: another session; public: no principal needed;\n"+
@@ -545,7 +660,9 @@ var volatile = regexp.MustCompile(`(X-Dsh-Tab&#34;:&#34;[^&]*)|(name="requestId"
 //dsh:test DH-T-XSHARE-3
 func TestSelfOnlyRoutesChangeNothingOfTheOwners(t *testing.T) {
 	p := bootWeb(t)
-	h := must(must(session.Key.Get(p.ctx)).Create(bg, nil, session.CreateOptions{Header: session.Header{ID: "shared", Cwd: t.TempDir()}}))
+	h := p.session(t, "shared")
+	say(t, h, vocab.RoleUser, "u1", "a question")
+	say(t, h, vocab.RoleAssistant, "a1", "an answer")
 	if err := h.Close(bg); err != nil {
 		t.Fatal(err)
 	}
@@ -560,23 +677,18 @@ func TestSelfOnlyRoutesChangeNothingOfTheOwners(t *testing.T) {
 		return out
 	}
 	before := drawn(owner, "/sessions/shared", "/ui/keymap", "/settings?section=general")
-	files := p.files(t)
+	files, journal := p.files(t), p.journal(t, "shared")
 	viewers := drawn(viewer, "/sessions/shared", "/ui/keymap")
 
-	entry := regexp.MustCompile(`action="/nav/entries"[^\x00]*?name="id" value="([^"]+)"`).FindStringSubmatch(viewers["/sessions/shared"])
-	if entry == nil {
-		t.Fatal("the viewer's page offers no navigation entry to hide")
+	if strings.Contains(viewers["/sessions/shared"], `action="/nav/entries"`) {
+		t.Error("the viewer's page draws the navigation's entry controls")
 	}
-	for _, c := range []struct {
-		path string
-		form url.Values
-	}{
-		{"/ui/appearance", url.Values{"appearance": {"dark"}, "size": {"20"}, "font": {"serif"}}},
-		{"/keys", url.Values{"command": {composer.CommandSubmit}, "chord": {"Alt+Enter"}}},
-		{"/nav/entries", url.Values{"id": {entry[1]}, "hide": {"on"}}},
+	for _, c := range []struct{ path, name string }{
+		{"/ui/appearance", "ui.appearance"}, {"/keys", "keys.rebind"}, {"/nav/entries", "nav.entries"}, {"/side/entries", "side.entries"},
 	} {
-		c.form.Set(web.TokenField, token)
-		if code, body := p.post(t, c.path, viewer, c.form); code >= 400 {
+		form := maps.Clone(selfOnlyForms[c.name])
+		form.Set(web.TokenField, token)
+		if code, body := p.post(t, c.path, viewer, form); code >= 400 {
 			t.Fatalf("viewer POST %s: %d %s", c.path, code, body)
 		}
 	}
@@ -599,7 +711,115 @@ func TestSelfOnlyRoutesChangeNothingOfTheOwners(t *testing.T) {
 		}
 	}
 	if now := p.files(t); !maps.Equal(now, files) {
-		t.Errorf("the configuration files or the journal changed:\nbefore %v\nafter  %v", slices.Sorted(maps.Keys(files)), slices.Sorted(maps.Keys(now)))
+		t.Errorf("the configuration files changed:\nbefore %v\nafter  %v", slices.Sorted(maps.Keys(files)), slices.Sorted(maps.Keys(now)))
+	}
+	if now := p.journal(t, "shared"); now != journal {
+		t.Errorf("the shared session's journal changed:\n%s", golden.Diff(journal, now))
+	}
+}
+
+// journal is every stored column of the session id's row and of its events, in
+// order: what the SQLite store holds of it.
+func (p *product) journal(t *testing.T, id string) string {
+	t.Helper()
+	var out strings.Builder
+	if err := must(kv.DBKey.Get(p.ctx)).ReadTx(bg, func(tx *sql.Tx) error {
+		for _, q := range []string{
+			`SELECT * FROM sessions WHERE id = ?`,
+			`SELECT e.* FROM events e JOIN sessions s ON s.uid = e.session WHERE s.id = ? ORDER BY e.seq`,
+		} {
+			n, err := dump(&out, tx, q, id)
+			if err != nil {
+				return err
+			}
+			if n == 0 {
+				t.Fatalf("the store holds nothing of session %s: %s", id, q)
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return out.String()
+}
+
+// dump writes q's rows to out, one line each, and answers how many.
+func dump(out *strings.Builder, tx *sql.Tx, q string, args ...any) (int, error) {
+	rows, err := tx.QueryContext(bg, q, args...)
+	if err != nil {
+		return 0, err
+	}
+	defer rows.Close()
+	cols, err := rows.Columns()
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	for ; rows.Next(); n++ {
+		row, into := make([]sql.NullString, len(cols)), make([]any, len(cols))
+		for i := range row {
+			into[i] = &row[i]
+		}
+		if err := rows.Scan(into...); err != nil {
+			return n, err
+		}
+		for i, c := range cols {
+			fmt.Fprintf(out, "%s=%q ", c, row[i].String)
+		}
+		out.WriteByte('\n')
+	}
+	return n, rows.Err()
+}
+
+// An expiring share ends the follow stream the viewer is reading, at its time
+// and not before, over the composed host; the audit row records expired and the
+// viewer's cookie opens nothing afterwards.
+//
+//dsh:test DH-T-XSHARE-3
+func TestExpiryClosesTheViewersFollowStream(t *testing.T) {
+	p := bootWeb(t)
+	if err := p.session(t, "shared").Close(bg); err != nil {
+		t.Fatal(err)
+	}
+	reg := must(sessionshare.Key.Get(p.ctx))
+	sh, inv, err := reg.Create(bg, ownerPeer, sessionshare.CreateRequest{Session: "shared", Lifetime: 5 * time.Second, Acknowledged: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	viewer, _ := p.join(t, inv.URL())
+
+	ctx, cancel := context.WithDeadline(bg, sh.Until.Add(30*time.Second))
+	defer cancel()
+	req := must(http.NewRequestWithContext(ctx, http.MethodGet, p.origin+"/sessions/shared/live?tab=expiry", nil))
+	req.Header.Set("Accept", "text/event-stream")
+	req.AddCookie(viewer)
+	client := &http.Client{Transport: p.client.Transport}
+	resp := must(client.Do(req))
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
+		t.Fatalf("the viewer's follow stream: %d %s", resp.StatusCode, resp.Header.Get("Content-Type"))
+	}
+	if _, err := resp.Body.Read(make([]byte, 1)); err != nil {
+		t.Fatalf("the follow stream sent nothing before the share expired: %v", err)
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	at := time.Now()
+	if ctx.Err() != nil {
+		t.Fatalf("the follow stream was still open 30s after the share's end at %s", sh.Until)
+	}
+	if at.Before(sh.Until) {
+		t.Errorf("the follow stream closed %s before the share's end", sh.Until.Sub(at))
+	}
+	// The stream closes before the row is written: the end denies first.
+	row := auditRow(t, reg, sh.ID)
+	for end := time.Now().Add(10 * time.Second); row.Open() && time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+		row = auditRow(t, reg, sh.ID)
+	}
+	if row.Reason != sessionshare.Expired || row.Ended.Before(sh.Until) || row.StoppedBy != "" {
+		t.Errorf("audit row %+v, want ended %q at or after %s by nobody", row, sessionshare.Expired, sh.Until)
+	}
+	if code, _ := p.send(t, http.MethodGet, "/sessions/shared", viewer, ""); code != http.StatusUnauthorized {
+		t.Errorf("the viewer after expiry: %d, want 401", code)
 	}
 }
 
@@ -626,16 +846,6 @@ func (p *product) files(t *testing.T) map[string]string {
 		t.Fatal("no configuration file under the product's root")
 	}
 	return out
-}
-
-func cmpBool(a, b bool) int {
-	switch {
-	case a == b:
-		return 0
-	case a:
-		return 1
-	}
-	return -1
 }
 
 // ViewerOps are ViewerRole's actions, sorted.

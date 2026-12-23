@@ -118,6 +118,7 @@ const (
 	ReasonNoSession        herr.Reason = "share/no-session"
 	ReasonInvite           herr.Reason = "share/invite"
 	ReasonClosed           herr.Reason = "share/closed"
+	ReasonElsewhere        herr.Reason = "share/elsewhere"
 )
 
 // ID names one share. It is the ID of the viewer's principal.

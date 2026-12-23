@@ -55,7 +55,7 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 		return err
 	}
 	for _, c := range append(s.Asides(), s.Toggle()) {
-		if err := sh.Contribute(ctx, c); err != nil {
+		if err := sh.Contribute(ctx, shell.Permitted(ctx, "side.show", c)); err != nil {
 			return err
 		}
 	}

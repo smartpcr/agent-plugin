@@ -18,7 +18,7 @@ type xshare2Report struct {
 	ViewerStatus   int            `json:"viewerStatus"`   // the viewer's next request with its cookie
 	OwnerBadge     *bool          `json:"ownerBadge"`     // the owner's page shows a badge
 	OwnerStreaming *bool          `json:"ownerStreaming"` // the owner's open page showed an event sent after the edit
-	ShareRoutes    map[string]int `json:"shareRoutes"`    // each share route's status for the owner
+	ShareRoutes    map[string]int `json:"shareRoutes"`    // each of the seven share routes' status for the owner
 	Audit          []xshareAudit  `json:"audit"`          // the share audit page's rows
 	Second         *xshare2Second `json:"second"`         // phase "second"
 }
@@ -65,7 +65,8 @@ type xshare2Second struct {
 // {origin}, {signIn}, {phase} (expire, before-kill, after-restart,
 // before-disable, disabled, before-second, second), {share} (the share the
 // phase is about, empty when it creates one), {firstOrigin} (the host that
-// holds it) and {out} that drives the owner and viewer browsers through the
+// holds it), {network} (the directory it adds each browser's network log to) and
+// {out} that drives the owner and viewer browsers through the
 // phase and writes an xshare2Report. The browsers stay open between phases.
 //
 //dsh:scenario DH-E-XSHARE-2
@@ -77,6 +78,7 @@ func TestShareEndsByItself(t *testing.T) {
 	}, func(s *scenario.S) {
 		var origin string
 		var hosts []*dshHost
+		network := xshareKeep(t, s, &hosts)
 		stop := xshareCleanup(t, s, &origin, &hosts)
 		s.Cleanup(func() {
 			// stop runs even when the layer cannot be restored.
@@ -88,7 +90,7 @@ func TestShareEndsByItself(t *testing.T) {
 			t.Helper()
 			var r xshare2Report
 			operatorJSON(t, "DSH_SCENARIO_XSHARE2_UI", "drives the "+name+" phase",
-				map[string]string{"origin": origin, "signIn": signIn, "phase": name, "share": share, "firstOrigin": firstOrigin}, &r)
+				map[string]string{"origin": origin, "signIn": signIn, "phase": name, "share": share, "firstOrigin": firstOrigin, "network": network}, &r)
 			return r
 		}
 		// watched runs a phase that creates and joins a share, and answers its id.
@@ -128,7 +130,7 @@ func TestShareEndsByItself(t *testing.T) {
 		third, _ := watched(origin, signIn, "before-disable")
 		xshareLayer(t, s, "DSH_SCENARIO_XSHARE2_DISABLED")
 		d := phase(origin, signIn, "disabled", third, origin)
-		for _, route := range []string{"share.panel", "share.create", "share.list", "share.status", "share.join"} {
+		for _, route := range []string{"share.panel", "share.create", "share.stop", "share.stop-all", "share.list", "share.status", "share.join"} {
 			if code, ok := d.ShareRoutes[route]; !ok || code != http.StatusNotFound {
 				t.Errorf("(3) disabled: %s answered %d (reported %v), want 404", route, code, ok)
 			}
@@ -163,8 +165,8 @@ func TestShareEndsByItself(t *testing.T) {
 			t.Error("(4) the phase reported nothing about the second process")
 		case r.BadgeShare != fourth || !is(r.ReadOnly, true):
 			t.Errorf("(4) the second process's badge names %q, read-only %v; want %s read-only", r.BadgeShare, is(r.ReadOnly, true), fourth)
-		case r.StopStatus < 400 || !is(r.StillWatched, true):
-			t.Errorf("(4) stopping %s from the second process answered %d, still watched %v; want a refusal and the viewer still watching",
+		case r.StopStatus != http.StatusConflict || !is(r.StillWatched, true):
+			t.Errorf("(4) stopping %s from the second process answered %d, still watched %v; want 409 and the viewer still watching",
 				fourth, r.StopStatus, is(r.StillWatched, true))
 		}
 	})

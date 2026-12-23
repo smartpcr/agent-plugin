@@ -49,6 +49,16 @@ func TestInvitedBrowserWatchesLiveReadOnly(t *testing.T) {
 	if at := must(scenario.Eval[string](owner, `location.pathname + " htmx " + typeof window.htmx`)); at != "/sessions/shared htmx object" {
 		t.Fatalf("the Share action took the owner's page to %s, want the panel opened in the session page", at)
 	}
+	// htmx binds what it swapped in once the swap settles.
+	settled := func() {
+		t.Helper()
+		for end := time.Now().Add(10 * time.Second); !must(scenario.Eval[bool](owner, `!document.querySelector(".htmx-request, .htmx-added, .htmx-settling, .htmx-swapping")`)); time.Sleep(20 * time.Millisecond) {
+			if time.Now().After(end) {
+				t.Fatal("the owner's page never settled")
+			}
+		}
+	}
+	settled()
 	ok(owner.Click("#share-acknowledged"))
 	ok(owner.Click("#share-create-submit"))
 	ok(owner.WaitVisible("#share-invite-link"))
@@ -56,6 +66,14 @@ func TestInvitedBrowserWatchesLiveReadOnly(t *testing.T) {
 	if at := must(scenario.Eval[string](owner, `location.pathname`)); at != "/sessions/shared" {
 		t.Fatalf("sharing took the owner's page to %s, want it to stay on the session", at)
 	}
+	// The create redraws the header (the badge); the panel with the one-time link
+	// must outlive it, then close.
+	ok(owner.WaitVisible(".share-badge"))
+	if !must(scenario.Eval[bool](owner, `!!document.querySelector("#share-invite-link")`)) {
+		t.Fatal("the invitation went when the badge was drawn")
+	}
+	settled()
+	ok(owner.Click("#share-panel-close"))
 	if !strings.HasPrefix(invite, p.origin+"/") {
 		t.Fatalf("the panel shows the invitation %q, want one of %s", invite, p.origin)
 	}

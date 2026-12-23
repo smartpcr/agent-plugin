@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -99,12 +100,14 @@ func (h *handlers) panel(rq *web.Request) web.Response {
 	if !rq.Principal().IsOwner() {
 		return denied()
 	}
-	return h.drawPanel(rq, "")
+	return h.drawPanel(rq, dialogHTML, "")
 }
 
-// drawPanel is the owner's panel; invite is the link a create just made, shown
-// once.
-func (h *handlers) drawPanel(rq *web.Request, invite string) web.Response {
+// drawPanel is the owner's panel as v: the dialog the Share action opens in
+// #dialogs, or the panel alone, which a create swaps in the open dialog. It is
+// never in the page's header, which every change of a share redraws. invite is
+// the link a create just made, shown once.
+func (h *handlers) drawPanel(rq *web.Request, v ui.View[panelView], invite string) web.Response {
 	cfg := h.reg.Config()
 	sid := rq.Session("sid")
 	shares := h.reg.List(session.ID(sid))
@@ -114,7 +117,7 @@ func (h *handlers) drawPanel(rq *web.Request, invite string) web.Response {
 			Shares: nonNil(shares)})
 	}
 	env := rq.Env()
-	return web.View(panelHTML, panelView{Session: sid, Operations: ViewerRole().Actions,
+	return web.View(v, panelView{Session: sid, Operations: ViewerRole().Actions,
 		Default: int(cfg.DefaultLifetime / time.Minute), Max: int(cfg.MaxLifetime / time.Minute),
 		Action: "/sessions/" + sid + "/shares", Shares: h.rows(shares), Token: env.FormToken, Headers: formHeaders(env), Invite: invite})
 }
@@ -133,20 +136,28 @@ func (h *handlers) create(rq *web.Request) web.Response {
 		h.changed(sh)
 	}
 	if !wantsJSON(rq) {
-		return h.drawPanel(rq, inv.URL())
+		return h.drawPanel(rq, panelHTML, inv.URL())
 	}
 	return answerJSON(Created{Share: sh, Invite: inv.URL()})
 }
 
+// stop ends a share this process holds. One that already ended, or never was, is
+// 204 like a stop just made; a live one another process on this home holds is
+// refused, since only that process can end it.
 func (h *handlers) stop(rq *web.Request) web.Response {
-	id := ID(rq.Param("shid"))
-	for _, sh := range h.reg.List(session.ID(rq.Session("sid"))) {
-		if sh.ID == id {
-			if err := h.reg.Stop(rq.Context(), rq.Peer(), id); err != nil {
-				return h.refuse(rq, err)
-			}
-			break
+	id, sid := ID(rq.Param("shid")), session.ID(rq.Session("sid"))
+	if slices.ContainsFunc(h.reg.List(sid), func(sh Share) bool { return sh.ID == id }) {
+		if err := h.reg.Stop(rq.Context(), rq.Peer(), id); err != nil {
+			return h.refuse(rq, err)
 		}
+		return web.NoContent()
+	}
+	rows, err := h.reg.Elsewhere(rq.Context(), sid)
+	if err != nil {
+		return h.refuse(rq, err)
+	}
+	if slices.ContainsFunc(rows, func(r AuditRow) bool { return r.Share == id }) {
+		return h.refuse(rq, herr.Newf(ReasonElsewhere, "share %s is held by another dsh process on this home; stop it there", id))
 	}
 	return web.NoContent()
 }
@@ -285,7 +296,7 @@ func (h *handlers) refuse(rq *web.Request, err error) web.Response {
 		return denied()
 	case ReasonNotAcknowledged, ReasonInvalidLifetime, ReasonNoSession:
 		return &web.Problem{Status: http.StatusUnprocessableEntity, Code: web.CodeBadRequest, Reason: string(reason), Detail: err.Error()}
-	case ReasonLimit, ReasonInsecureListener:
+	case ReasonLimit, ReasonInsecureListener, ReasonElsewhere:
 		return &web.Problem{Status: http.StatusConflict, Reason: string(reason), Detail: err.Error()}
 	case ReasonClosed:
 		return &web.Problem{Status: http.StatusServiceUnavailable, Reason: string(reason), RetryAfter: 1}

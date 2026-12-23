@@ -42,6 +42,9 @@ const (
 // Deps are what the panel reads each time it is drawn. A nil func, or one that
 // fails, leaves its row out.
 type Deps struct {
+	// May reports whether rq's principal may open sid's panel; one who may not is
+	// drawn no header entry. Nil draws it for everyone.
+	May func(ctx context.Context, rq ui.Req, sid string) bool
 	// Folder is the session's working directory (A06).
 	Folder func(ctx context.Context, id session.ID) (string, error)
 	// World is the SSH host the session runs on; "" is this machine.

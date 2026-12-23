@@ -13,3 +13,6 @@
 *.jpg binary
 *.jpeg binary
 *.jpg.golden binary
+# Temporary (Stage 10.1): main and the session share both add this table's last rows.
+# Remove it, and regenerate the golden, in the first change after main is merged.
+src/harness/internal/boot/catalog/testdata/catalog.golden merge=union

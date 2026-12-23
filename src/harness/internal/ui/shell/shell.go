@@ -270,6 +270,8 @@ type shell struct {
 	product string // the <title>'s product name; "" draws shell.product
 	look    func(ctx context.Context, rq ui.Req) Look
 	hidden  map[string]func(ctx context.Context, rq ui.Req) []string // List region -> its hidden ids
+	// navigates reports whether rq's principal is drawn the navigation; nil draws it for everyone.
+	navigates func(ctx context.Context, rq ui.Req) bool
 }
 
 // placed is one declared instance of a region: redeclaring a name makes a new one.
@@ -289,6 +291,13 @@ type Option func(*shell)
 // WithTabIDs replaces how a page without a tab mints its tab id (16 random hex
 // characters); goldens fix it.
 func WithTabIDs(next func() string) Option { return func(s *shell) { s.tabID = next } }
+
+// WithNavigation draws the navigation column only for the principals may admits:
+// someone who may list no sessions, such as a share's viewer, gets the page
+// without it.
+func WithNavigation(may func(ctx context.Context, rq ui.Req) bool) Option {
+	return func(s *shell) { s.navigates = may }
+}
 
 // WithLog sets where a contribution's failure is logged, once per registration;
 // by default it is dropped. Component logs to its fiber's logger.
@@ -538,7 +547,14 @@ func (r Region) admits(c Contribution) error {
 	return nil
 }
 
+func (s *shell) noNav(ctx context.Context, rq ui.Req) bool {
+	return s.navigates != nil && !s.navigates(ctx, rq)
+}
+
 func (s *shell) RenderRegion(ctx context.Context, rq ui.Req, name string, sc Scope, inner ui.SafeHTML) ui.SafeHTML {
+	if name == RegionNav && s.noNav(ctx, rq) {
+		return ui.SafeHTML{}
+	}
 	r, items, ok := s.sorted(name)
 	if !ok {
 		return ui.SafeHTML{}
@@ -623,6 +639,7 @@ type layout struct {
 	Below                             ui.SafeHTML
 	Keys                              ui.SafeHTML
 	Dock                              dock.Body
+	NoNav                             bool
 }
 
 // htmxConfig is the htmx configuration the page carries: no eval, no script in
@@ -639,9 +656,9 @@ var views = template.Must(ui.Template("shell").Parse(`{{define "shell.unavailabl
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="{{.Look.ColorScheme}}"><title>{{with .Page.Title}}{{.}} · {{end}}{{with .Product}}{{.}}{{else}}{{t "shell.product"}}{{end}}</title><meta name="htmx-config" content="{{.HTMXConfig}}">{{.ImportMap.HTML}}<script src="{{.HTMX}}" integrity="{{.HTMXIntegrity}}" defer></script><script src="{{.Stream}}" integrity="{{.StreamIntegrity}}" defer></script>{{.Head.HTML}}</head>
 <body hx-headers="{{.Headers}}"{{with .Page.Session}} data-session="{{.}}"{{end}}{{if .Page.Session}} data-cursor="{{.Page.Cursor}}"{{end}}{{with .Dock}}{{if .Rail}} data-nav="rail"{{end}}{{with .NavWidth}} data-nav-width="{{.}}"{{end}}{{with .AsideWidth}} data-aside-width="{{.}}"{{end}}{{if .MainFront}} data-main-front{{end}}{{end}}>
 <a class="skip" href="#main">{{t "shell.skip"}}</a>
-<k-dock class="frame-dock" data-island><a class="frame-drawer-open" href="#nav" aria-controls="nav" aria-expanded="false">{{t "shell.nav"}}</a><a class="frame-drawer-close" href="#main">{{t "kit.close"}}</a></k-dock>
+<k-dock class="frame-dock" data-island><a class="frame-drawer-open" href="#nav" aria-controls="nav" aria-expanded="false"{{if .NoNav}} hidden{{end}}>{{t "shell.nav"}}</a><a class="frame-drawer-close" href="#main">{{t "kit.close"}}</a></k-dock>
 <div id="notices" role="region" aria-label="{{t "shell.notices"}}"><div id="shell-notices">{{.Notices.HTML}}</div></div>
-<nav id="nav" aria-label="{{t "shell.nav"}}">{{.Nav.HTML}}</nav>
+<nav id="nav" aria-label="{{t "shell.nav"}}"{{if .NoNav}} hidden{{end}}>{{.Nav.HTML}}</nav>
 <header id="header"><h1>{{.Page.Title}}</h1><div id="shell-header">{{.Header.HTML}}</div></header>
 <main id="main">{{.Page.Main.HTML}}{{.Below.HTML}}</main>
 <aside id="aside" aria-label="{{t "shell.aside"}}">{{.Aside.HTML}}</aside>
@@ -704,7 +721,7 @@ func (s *shell) Render(ctx context.Context, w io.Writer, rq ui.Req, p Page) erro
 	rq.Theme = look.Scheme
 	var b bytes.Buffer
 	err = pageView.Render(&b, rq, layout{
-		Env: rq, Look: look, Page: p, Headers: string(headers), Product: s.productName(), State: state, Dock: dock.BodyOf(look.Dock),
+		Env: rq, Look: look, Page: p, Headers: string(headers), Product: s.productName(), State: state, Dock: dock.BodyOf(look.Dock), NoNav: s.noNav(ctx, rq),
 		HTMX: assets.URL(assets.HTMX), HTMXConfig: htmxConfig, Stream: assets.URL(assets.Stream),
 		HTMXIntegrity: assets.Integrity(assets.HTMX), StreamIntegrity: assets.Integrity(assets.Stream),
 		ImportMap: web.ImportMapOf(ctx).Script(),
@@ -746,6 +763,38 @@ var landmarks = []Region{
 	{Name: RegionMain, Kind: List, Doc: "#main beneath the page's view: the interaction region, a session's composer"},
 }
 
+// Permitted is c drawn only for a principal that may do action (May) on the
+// page's session: a control whose request would be refused is not drawn.
+func Permitted(ctx *cordis.Context, action string, c Contribution) Contribution {
+	render := c.Render
+	c.Render = func(rc context.Context, rq ui.Req, sc Scope, inner ui.SafeHTML) (ui.SafeHTML, error) {
+		if !May(ctx, rc, rq, action, sc.Session) {
+			return ui.SafeHTML{}, nil
+		}
+		return render(rc, rq, sc, inner)
+	}
+	return c
+}
+
+// May reports whether rq's principal may do action, a route's name, on session
+// sid ("" for an action on none), by host.access of ctx's tree; without one
+// nobody may.
+func May(ctx *cordis.Context, rc context.Context, rq ui.Req, action, sid string) bool {
+	acc, ok := access.Key.Lookup(ctx)
+	if !ok || acc == nil {
+		return false
+	}
+	var on []access.Resource
+	if sid != "" {
+		on = []access.Resource{{Kind: access.ResourceSession, ID: sid}}
+	}
+	return acc.Decide(rc, access.Principal{Kind: rq.Principal.Kind, ID: rq.Principal.ID}, action, on).Allowed
+}
+
+// listSessions is the operation the navigation column is for: a principal
+// without it is drawn no column (WithNavigation).
+const listSessions = "session.list"
+
 // Component is ui.shell: it provides the shell under Key, registers the page
 // scripts on the route table (so their hashes join the page policy) and lets
 // islands register their modules there, declares the regions
@@ -757,7 +806,8 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 	if err != nil {
 		return err
 	}
-	if _, err := access.Key.Get(ctx); err != nil {
+	acc, err := access.Key.Get(ctx)
+	if err != nil {
 		return err
 	}
 	hub, err := stream.Key.Get(ctx)
@@ -776,7 +826,10 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 	if d, ok := bootlaunch.DataKey.Lookup(ctx); ok {
 		release = d.Version
 	}
-	s := New(WithLog(log.Warnf), WithReconnectGiveUp(cfg.ReconnectGiveUp), WithRoutes(routes), WithRelease(release))
+	s := New(WithLog(log.Warnf), WithReconnectGiveUp(cfg.ReconnectGiveUp), WithRoutes(routes), WithRelease(release),
+		WithNavigation(func(ctx context.Context, rq ui.Req) bool {
+			return acc.Decide(ctx, access.Principal{Kind: rq.Principal.Kind, ID: rq.Principal.ID}, listSessions, nil).Allowed
+		}))
 	if _, err := Key.Provide(ctx, s); err != nil {
 		return err
 	}

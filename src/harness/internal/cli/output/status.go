@@ -218,6 +218,7 @@ var codes = map[herr.Reason]int{
 
 	"share/closed":            Invalid,
 	"share/config":            Config,
+	"share/elsewhere":         Unavailable,
 	"share/insecure-listener": Unavailable,
 	"share/invalid-lifetime":  Invalid,
 	"share/invite":            Denied,

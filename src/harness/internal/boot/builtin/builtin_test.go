@@ -24,12 +24,12 @@ func TestSetsBuild(t *testing.T) {
 		"boot": Boot(), "host": Host(), "util": Util(),
 		"session": Session(), "agent": Agent(), "jobs": Jobs(), "subagent": Subagent(), "team": Team(), "workflow": Workflow(), "llm": LLM(), "tools": Tools(),
 		"fs": FS(), "sandbox": Sandbox(), "human": Human(), "tool": Tool(), "mcp": MCP(), "plugin": Plugin(), "web": Web(), "program": Program(), "office": Office(), "permission": Permission(), "context": Context(), "skill": Skill(), "compact": Compact(),
-		"wire": Wire(), "cli": CLI(), "storage": Storage(), "ui": UI(), "dirbrowse": Dirbrowse(), "terminal": Terminal(), "shellexec": Shellexec(), "x": X(),
+		"wire": Wire(), "cli": CLI(), "storage": Storage(), "ui": UI(), "dirbrowse": Dirbrowse(), "terminal": Terminal(), "shellexec": Shellexec(),
 	}
 	total := 0
 	for family, items := range families {
 		for _, item := range items {
-			if got, _, _ := strings.Cut(item.Name, "."); got != family {
+			if got, _, _ := strings.Cut(item.Name, "."); got != family && item.Name != sessionShare().Name {
 				t.Fatalf("%s is listed under family %s", item.Name, family)
 			}
 			if _, ok := c.Resolve(item.Name); !ok {
