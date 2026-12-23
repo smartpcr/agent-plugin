@@ -776,6 +776,19 @@ func Permitted(ctx *cordis.Context, action string, c Contribution) Contribution 
 	return c
 }
 
+// ForAdmitted is c drawn only for a principal the Admitted rule admits: a control
+// of an Admitted route is not drawn for a share viewer, whom the route refuses.
+func ForAdmitted(c Contribution) Contribution {
+	render := c.Render
+	c.Render = func(rc context.Context, rq ui.Req, sc Scope, inner ui.SafeHTML) (ui.SafeHTML, error) {
+		if (access.Principal{Kind: rq.Principal.Kind, ID: rq.Principal.ID}).RoleOnly() {
+			return ui.SafeHTML{}, nil
+		}
+		return render(rc, rq, sc, inner)
+	}
+	return c
+}
+
 // May reports whether rq's principal may do action, a route's name, on session
 // sid ("" for an action on none), by host.access of ctx's tree; without one
 // nobody may.

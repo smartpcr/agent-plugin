@@ -1,10 +1,10 @@
-# M5-TC-42: the share-viewer over every registered route of the composed web product
-# (shared: its session; other: another session; public: no principal needed;
-# self-only: the closed list of P-42 (2), which answers any signed-in user about its own state only)
+# M5-TC-41: the share-viewer over every registered route of the composed web product
+# (shared: its session; other: another session; public: no principal needed). A session's
+# attachment is 403 here because no message references the ref the sweep asks for.
 # viewer operations: session.attachment session.follow session.history session.open share.status
 assets.file GET /assets/ public
 auth.revoke-all POST /auth/revoke-all shared:403
-auth.sign-out POST /auth/sign-out self-only
+auth.sign-out POST /auth/sign-out shared:403
 board.create POST /sessions/{sid}/board/tasks other:403
 board.create POST /sessions/{sid}/board/tasks shared:403
 board.mode PUT /sessions/{sid}/team-mode other:403
@@ -78,13 +78,13 @@ interaction.answer POST /interactions/{iid} shared:403
 job.cancel POST /api/jobs/{id}/cancel shared:403
 job.get GET /api/jobs/{id} shared:403
 job.list GET /api/jobs shared:403
-keys.rebind POST /keys self-only
+keys.rebind POST /keys shared:403
 menu.session GET /sessions/{sid}/menus/{kind} other:403
 menu.session GET /sessions/{sid}/menus/{kind} shared:403
 menu.workspace GET /workspaces/{wid}/menus/{kind} shared:403
 model.picker GET /sessions/{sid}/model other:403
 model.picker GET /sessions/{sid}/model shared:403
-nav.entries POST /nav/entries self-only
+nav.entries POST /nav/entries shared:403
 nav.find GET /nav/find shared:403
 nav.moves GET /nav/moves shared:403
 permission.default PUT /settings/permissions shared:403
@@ -141,7 +141,7 @@ schedule.update PUT /schedules/{id} shared:403
 session.archive POST /sessions/{sid}/archive other:403
 session.archive POST /sessions/{sid}/archive shared:403
 session.attachment GET /sessions/{sid}/attachments/{ref} other:403
-session.attachment GET /sessions/{sid}/attachments/{ref} shared:404
+session.attachment GET /sessions/{sid}/attachments/{ref} shared:403
 session.cancel POST /sessions/{sid}/cancel other:403
 session.cancel POST /sessions/{sid}/cancel shared:403
 session.complete GET /sessions/{sid}/completions/{kind} other:403
@@ -206,7 +206,7 @@ share.stop DELETE /sessions/{sid}/shares/{shid} shared:403
 share.stop-all DELETE /shares shared:403
 side.close DELETE /sessions/{sid}/side/tabs/{tab} other:403
 side.close DELETE /sessions/{sid}/side/tabs/{tab} shared:403
-side.entries POST /side/entries self-only
+side.entries POST /side/entries shared:403
 side.layout PUT /sessions/{sid}/side/layout other:403
 side.layout PUT /sessions/{sid}/side/layout shared:403
 side.open POST /sessions/{sid}/side/tabs other:403
@@ -238,11 +238,11 @@ trajectory.rows GET /sessions/{sid}/trajectory/rows other:403
 trajectory.rows GET /sessions/{sid}/trajectory/rows shared:403
 tree.read GET /sessions/{sid}/tree other:403
 tree.read GET /sessions/{sid}/tree shared:403
-ui.appearance POST /ui/appearance self-only
-ui.frame.dsh-terminal GET /ui/frames/dsh-terminal self-only
-ui.keymap GET /ui/keymap self-only
+ui.appearance POST /ui/appearance shared:403
+ui.frame.dsh-terminal GET /ui/frames/dsh-terminal shared:403
+ui.keymap GET /ui/keymap shared:403
 ui.settings GET /settings shared:403
-ui.shortcuts GET /ui/shortcuts self-only
+ui.shortcuts GET /ui/shortcuts shared:403
 web.provider PUT /settings/connections shared:403
 work.job.output GET /sessions/{sid}/jobs/{id}/output other:403
 work.job.output GET /sessions/{sid}/jobs/{id}/output shared:403

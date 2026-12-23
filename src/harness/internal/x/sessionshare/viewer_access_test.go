@@ -16,7 +16,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -39,26 +38,20 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/kv"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/golden"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/procwait"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/temphome"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/composer"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/prefs"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/sessionshare"
 )
 
-// viewerGolden is the committed viewer access table (M5-TC-42).
+// viewerGolden is the committed viewer access table (M5-TC-41).
 const viewerGolden = "viewer_access"
 
-// selfOnly is the closed list of routes outside the role table that answer any
-// signed-in principal and change only its own state (P-42 (2)); a name ending in
-// "." is a family. Another Admitted route is a plan change, not an entry here.
-var selfOnly = []string{"auth.sign-out", "keys.rebind", "nav.entries", "side.entries", "ui.appearance", "ui.frame.", "ui.keymap", "ui.shortcuts"}
-
-func isSelfOnly(name string) bool {
-	return slices.ContainsFunc(selfOnly, func(s string) bool { return name == s || strings.HasSuffix(s, ".") && strings.HasPrefix(name, s) })
-}
-
-// selfOnlyForms are the forms the sweep submits to the self-only actions: each
-// is one the route accepts, so a refusal is never the form's.
-var selfOnlyForms = map[string]url.Values{
+// admittedForms are the forms the sweep submits to the actions any signed-in
+// owner may do to its own preferences: each is one the route accepts from the
+// owner, so a refusal is never the form's (P-42 (2)).
+var admittedForms = map[string]url.Values{
 	"auth.sign-out": {},
 	"keys.rebind":   {"command": {composer.CommandSubmit}, "chord": {"Alt+Enter"}},
 	"nav.entries":   {"id": {navEntry}, "hide": {"on"}},
@@ -100,7 +93,9 @@ type product struct {
 	root   string
 	origin string
 	signIn auth.Service
+	db     kv.DB
 	client *http.Client
+	shares int // the shares p.create has asked for
 }
 
 func bootWeb(t *testing.T) *product {
@@ -165,9 +160,8 @@ func bootWeb(t *testing.T) *product {
 	p.origin = l.Origin()
 	p.routes = must(web.Key.Get(p.ctx))
 	p.signIn = must(auth.Key.Get(p.ctx))
-	p.client = &http.Client{Transport: &http.Transport{}, Timeout: 10 * time.Second,
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	t.Cleanup(p.client.CloseIdleConnections)
+	p.db = must(kv.DBKey.Get(p.ctx))
+	p.client = newClient(t)
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("host log:\n%s", stderr.String())
@@ -176,16 +170,25 @@ func bootWeb(t *testing.T) *product {
 	return p
 }
 
+// newClient is a browser's HTTP client: it follows no redirect.
+func newClient(t *testing.T) *http.Client {
+	c := &http.Client{Transport: &http.Transport{}, Timeout: 30 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	t.Cleanup(c.CloseIdleConnections)
+	return c
+}
+
 // send is one request as cookie; a state-changing one carries the caller's form
 // token and comes from the origin. It answers the status and the body.
 func (p *product) send(t *testing.T, method, path string, cookie *http.Cookie, token string) (int, string) {
 	t.Helper()
-	return p.sendKind(t, web.Page, method, path, cookie, token)
+	return p.sendKind(t, web.Page, method, path, cookie, token, nil)
 }
 
 // sendKind is send for a route of kind: an Upload carries a multipart body with
-// one file, so the request reaches the access decision.
-func (p *product) sendKind(t *testing.T, kind web.Kind, method, path string, cookie *http.Cookie, token string) (int, string) {
+// one file, any other state-changing request form. Each carries the host's origin,
+// so it is refused for its access and never for forgery.
+func (p *product) sendKind(t *testing.T, kind web.Kind, method, path string, cookie *http.Cookie, token string, form url.Values) (int, string) {
 	t.Helper()
 	var body io.Reader
 	contentType := "application/x-www-form-urlencoded"
@@ -199,15 +202,17 @@ func (p *product) sendKind(t *testing.T, kind web.Kind, method, path string, coo
 		_ = mw.Close()
 		body, contentType = &mp, mw.FormDataContentType()
 	case method != http.MethodGet && method != http.MethodHead:
-		body = strings.NewReader(url.Values{web.TokenField: {token}}.Encode())
+		v := url.Values{web.TokenField: {token}}
+		maps.Copy(v, form)
+		body = strings.NewReader(v.Encode())
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	req := must(http.NewRequestWithContext(ctx, method, p.origin+path, body))
 	if body != nil {
 		req.Header.Set("Content-Type", contentType)
-		req.Header.Set("Origin", p.origin)
 	}
+	req.Header.Set("Origin", p.origin)
 	req.Header.Set("Accept", "application/json")
 	if cookie != nil {
 		req.AddCookie(cookie)
@@ -225,8 +230,89 @@ func (p *product) sendKind(t *testing.T, kind web.Kind, method, path string, coo
 	return resp.StatusCode, string(b)
 }
 
+// denied checks that an answer is the access refusal: 403 access/denied, not 404
+// and not the forgery check's 403.
+func denied(t *testing.T, what string, code int, body string) {
+	t.Helper()
+	if code != http.StatusForbidden || !strings.Contains(body, string(web.CodeDenied)) {
+		t.Errorf("%s: %d %s, want 403 %s", what, code, body, web.CodeDenied)
+	}
+}
+
+var (
+	pageToken = regexp.MustCompile(web.HeaderToken + `&#34;:&#34;([^&]+)&#34;`)
+	pageTab   = regexp.MustCompile(web.HeaderTab + `&#34;:&#34;([^&]+)&#34;`)
+)
+
+// envelope is the form token and the tab id of the page the host served, which
+// its scripts send with each request.
+func envelope(t *testing.T, page string) (token, tab string) {
+	t.Helper()
+	tok, tb := pageToken.FindStringSubmatch(page), pageTab.FindStringSubmatch(page)
+	if tok == nil || tb == nil {
+		t.Fatal("the page carries no form token or tab id in its hx-headers")
+	}
+	return html.UnescapeString(tok[1]), html.UnescapeString(tb[1])
+}
+
+// following is an open follow stream and what it has delivered.
+type following struct {
+	got   testkit.Buffer
+	ended chan struct{}
+}
+
+// follow opens the follow stream at path as cookie's browser, until t ends.
+func (p *product) follow(t *testing.T, path string, cookie *http.Cookie) *following {
+	t.Helper()
+	ctx, cancel := context.WithCancel(bg)
+	req := must(http.NewRequestWithContext(ctx, http.MethodGet, p.origin+path, nil))
+	req.Header.Set("Accept", "text/event-stream")
+	req.Header.Set("Origin", p.origin)
+	req.AddCookie(cookie)
+	resp, err := (&http.Client{Transport: p.client.Transport}).Do(req)
+	if err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	f := &following{ended: make(chan struct{})}
+	go func() {
+		defer close(f.ended)
+		defer resp.Body.Close()
+		_, _ = io.Copy(&f.got, resp.Body)
+	}()
+	t.Cleanup(func() { cancel(); <-f.ended })
+	if resp.StatusCode != http.StatusOK || !strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
+		t.Fatalf("GET %s: %d %s, want an open stream", path, resp.StatusCode, resp.Header.Get("Content-Type"))
+	}
+	return f
+}
+
+// shows waits for the stream to deliver text.
+func (f *following) shows(t *testing.T, text string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(bg, 30*time.Second)
+	defer cancel()
+	if err := procwait.Poll(ctx, func() bool { return strings.Contains(f.got.String(), text) }); err != nil {
+		t.Errorf("the follow stream never delivered %q: %v\n%s", text, err, f.got.String())
+	}
+}
+
+// open reports whether the stream is still open.
+func (f *following) open() bool {
+	select {
+	case <-f.ended:
+		return false
+	default:
+		return true
+	}
+}
+
 func (p *product) token(t *testing.T, cookie *http.Cookie) string {
 	t.Helper()
+	if p.ctx == nil { // a real process has no /probe
+		token, _ := envelope(t, p.page(t, "/sessions/shared", cookie))
+		return token
+	}
 	_, b := p.send(t, http.MethodGet, "/probe", cookie, "")
 	return b
 }
@@ -279,7 +365,13 @@ func say(t *testing.T, h session.Handle, role vocab.Role, id, text string) {
 // signInOwner signs a browser in as the owner: its cookie and form token.
 func (p *product) signInOwner(t *testing.T) (*http.Cookie, string) {
 	t.Helper()
-	resp := must(p.client.Get(must(p.signIn.Mint())))
+	return p.signInBy(t, must(p.signIn.Mint()))
+}
+
+// signInBy is signInOwner by the launch link the host printed.
+func (p *product) signInBy(t *testing.T, link string) (*http.Cookie, string) {
+	t.Helper()
+	resp := must(p.client.Get(link))
 	resp.Body.Close()
 	for _, ck := range resp.Cookies() {
 		if ck.Name == auth.CookieName(p.origin) {
@@ -309,12 +401,19 @@ func (p *product) join(t *testing.T, link string) (*http.Cookie, string) {
 // create posts the create form at path as the owner and answers the invitation.
 func (p *product) create(t *testing.T, path string, owner *http.Cookie, token string) string {
 	t.Helper()
-	code, body := p.post(t, path, owner, url.Values{web.TokenField: {token}, "lifetime": {"60"}, "acknowledged": {"true"}, "requestId": {"sweep"}})
+	return p.share(t, path, owner, token).Invite
+}
+
+// share is create's whole answer.
+func (p *product) share(t *testing.T, path string, owner *http.Cookie, token string) sessionshare.Created {
+	t.Helper()
+	p.shares++
+	code, body := p.post(t, path, owner, url.Values{web.TokenField: {token}, "lifetime": {"60"}, "acknowledged": {"true"}, "requestId": {fmt.Sprintf("share-%d", p.shares)}})
 	var c sessionshare.Created
 	if err := json.Unmarshal([]byte(body), &c); code != http.StatusOK || err != nil || c.Invite == "" {
 		t.Fatalf("share.create: %d %s", code, body)
 	}
-	return c.Invite
+	return c
 }
 
 var wildcard = regexp.MustCompile(`\{([^{}.]*)(\.\.\.)?\}`)
@@ -336,7 +435,10 @@ func path(pattern, sid, wid string) string {
 	})
 }
 
-// M5-TC-42: over the composed web product, a share-viewer is allowed exactly
+// requestID is the part of a refusal that differs from one request to the next.
+var requestID = regexp.MustCompile(`"requestId":"[^"]*"`)
+
+// M5-TC-41: over the composed web product, a share-viewer is allowed exactly
 // the routes of the viewer operations on its shared session; every other
 // registered route that is not public answers it 403, every route of another
 // session too, and an upload the shared transcript never referenced is not
@@ -359,7 +461,7 @@ func TestViewerAccessOverEveryRegisteredRoute(t *testing.T) {
 	}
 	wid := ws.ID
 
-	upload := func(name, body string) string {
+	uploadTo := func(sid, name, body string) string {
 		t.Helper()
 		var mp bytes.Buffer
 		mw := multipart.NewWriter(&mp)
@@ -367,7 +469,7 @@ func TestViewerAccessOverEveryRegisteredRoute(t *testing.T) {
 		fw := must(mw.CreateFormFile("file", name))
 		_, _ = fw.Write([]byte(body))
 		_ = mw.Close()
-		up := must(http.NewRequest(http.MethodPost, p.origin+"/sessions/shared/uploads", &mp))
+		up := must(http.NewRequest(http.MethodPost, p.origin+"/sessions/"+sid+"/uploads", &mp))
 		up.Header.Set("Content-Type", mw.FormDataContentType())
 		up.Header.Set("Origin", p.origin)
 		up.Header.Set("Accept", "application/json")
@@ -381,6 +483,8 @@ func TestViewerAccessOverEveryRegisteredRoute(t *testing.T) {
 		}
 		return ref[1]
 	}
+	upload := func(name, body string) string { t.Helper(); return uploadTo("shared", name, body) }
+	elsewhere := uploadTo("other", "elsewhere.txt", "another session's")
 	// The owner stages one upload and never sends it, and sends another in a
 	// message, so the shared transcript references that one.
 	staged := upload("staged.txt", "never sent")
@@ -417,23 +521,28 @@ func TestViewerAccessOverEveryRegisteredRoute(t *testing.T) {
 	}
 	viewer, viewerToken := p.join(t, p.create(t, create[1], owner, ownerToken))
 
-	if code, _ := p.send(t, http.MethodGet, "/sessions/shared/attachments/"+staged, viewer, ""); code != http.StatusNotFound {
-		t.Errorf("the viewer reads an upload the transcript never referenced: %d, want 404", code)
+	// The one refusal: it does not tell an upload of the owner's from one that
+	// does not exist.
+	unknown := strings.Repeat("0", len(staged))
+	refusals := map[string]string{}
+	for name, ref := range map[string]string{"staged": staged, "another session's": elsewhere, "only named": mentioned, "unknown": unknown} {
+		code, body := p.send(t, http.MethodGet, "/sessions/shared/attachments/"+ref, viewer, "")
+		denied(t, "the viewer reads the "+name+" upload", code, body)
+		refusals[requestID.ReplaceAllString(body, "")] = name
+	}
+	if len(refusals) != 1 {
+		t.Errorf("the refusals of the viewer's uploads differ: %q", refusals)
 	}
 	if code, body := p.send(t, http.MethodGet, "/sessions/shared/attachments/"+sent, viewer, ""); code != http.StatusOK || body != "was sent" {
 		t.Errorf("the viewer reads an upload the transcript references: %d %q, want 200 %q", code, body, "was sent")
-	}
-	if code, _ := p.send(t, http.MethodGet, "/sessions/shared/attachments/"+mentioned, viewer, ""); code != http.StatusNotFound {
-		t.Errorf("the viewer reads an upload a message only names in its words: %d, want 404", code)
 	}
 	for range 2 {
 		if code, body := p.send(t, http.MethodGet, "/sessions/shared/attachments/"+legacy, viewer, ""); code != http.StatusOK || body != "sent before" {
 			t.Errorf("the viewer reads an upload a message sent before the record references: %d %q, want 200", code, body)
 		}
 	}
-	if code, _ := p.send(t, http.MethodGet, "/sessions/shared/attachments/"+staged, viewer, ""); code != http.StatusNotFound {
-		t.Errorf("after the journal fallback, the staged upload is served to the viewer: %d, want 404", code)
-	}
+	code, body := p.send(t, http.MethodGet, "/sessions/shared/attachments/"+staged, viewer, "")
+	denied(t, "after the journal fallback, the viewer reads the staged upload", code, body)
 
 	// The rendered surfaces (DH-D-XSHARE-2): the owner's session page carries the
 	// badge with its stop control, the panel the exposure statement of exactly
@@ -502,7 +611,8 @@ func TestViewerAccessOverEveryRegisteredRoute(t *testing.T) {
 	// The viewer's page is the transcript alone: no navigation, composer or link
 	// to a page it may not open. The owner's page draws each of them.
 	ownerPage, viewerPage := page("/sessions/shared", owner), page("/sessions/shared", viewer)
-	for _, control := range []string{`id="nav-find"`, `id="nav-list"`, `action="/sessions"`, `action="/nav/entries"`, `href="/sessions/`, `id="dirpick-open"`, `id="composer"`, `class="traj-link"`} {
+	for _, control := range []string{`id="nav-find"`, `id="nav-list"`, `action="/sessions"`, `action="/nav/entries"`, `href="/sessions/`, `id="dirpick-open"`, `id="composer"`, `class="traj-link"`,
+		`<form`, `id="theme-menu"`, `id="keymap-open"`, `&#34;commands&#34;:[{`, `href="/settings`} {
 		if !strings.Contains(ownerPage, control) {
 			t.Errorf("the owner's page has no %s: the check of the viewer's page proves nothing", control)
 		}
@@ -510,27 +620,19 @@ func TestViewerAccessOverEveryRegisteredRoute(t *testing.T) {
 			t.Errorf("the viewer's page has the control %s", control)
 		}
 	}
-	// Every link the viewer is drawn opens for it and every form is a self-only
-	// action's, so a control for a refused request fails here whoever draws it.
-	selfOnly := map[string]bool{}
-	for _, in := range p.routes.List() {
-		if _, ok := selfOnlyForms[in.Name]; ok {
-			selfOnly[in.Pattern] = true
-		}
-	}
-	drawn := regexp.MustCompile(`<(a|form)\b[^>]*?\s(?:href|action)="(/[^"]*)"`).FindAllStringSubmatch(viewerPage, -1)
+	// Every request a link or an htmx control of the viewer's page makes is one the
+	// host answers it, so a control for a refused route fails here whoever draws it.
+	drawn := regexp.MustCompile(`\s(href|action|hx-(?:get|post|put|patch|delete))="(/[^"]*)"`).FindAllStringSubmatch(viewerPage, -1)
 	if len(drawn) == 0 {
-		t.Error("no link or form was found on the viewer's page")
+		t.Error("no link was found on the viewer's page")
 	}
 	for _, m := range drawn {
-		tag, at := m[1], html.UnescapeString(m[2])
+		attr, at := m[1], html.UnescapeString(m[2])
 		if at == "/" {
 			continue // the product mark, which every page links home
 		}
-		if tag == "form" {
-			if !selfOnly[at] {
-				t.Errorf("the viewer's page has a form for %s", at)
-			}
+		if attr != "href" && attr != "hx-get" {
+			t.Errorf("the viewer's page has %s=%s", attr, at)
 		} else if code, _ := p.send(t, http.MethodGet, at, viewer, ""); code != http.StatusOK {
 			t.Errorf("the viewer's page links %s, which answers it %d", at, code)
 		}
@@ -539,53 +641,29 @@ func TestViewerAccessOverEveryRegisteredRoute(t *testing.T) {
 		t.Errorf("the viewer's page draws the navigation column")
 	}
 
-	named := ViewerOps()
-	var lines []string
-	// The self-only routes are swept after the others, sign-out last of all:
-	// it ends the browser session every other answer depends on.
-	list := p.routes.List()
-	last := func(in web.Info) int {
-		switch {
-		case in.Name == "auth.sign-out":
-			return 2
-		case in.Access.Kind() == access.RuleAdmitted:
-			return 1
-		}
-		return 0
+	if token, _ := envelope(t, viewerPage); token != viewerToken {
+		t.Error("the viewer's page carries another form token than its sign-in's")
 	}
-	slices.SortStableFunc(list, func(a, b web.Info) int { return last(a) - last(b) })
-	// peer is another sign-in of the owner's: a self-only route answers the
-	// viewer what it answers any signed-in browser.
-	peer, peerToken := p.signInOwner(t)
+	lines := p.sweep(t, viewer, viewerToken, wid)
+	if code, _ := p.send(t, http.MethodGet, "/sessions/shared", viewer, ""); code != http.StatusOK {
+		t.Errorf("the viewer after the sweep: %d, want its page still", code)
+	}
+	golden.Assert(t, viewerGolden, "# M5-TC-41: the share-viewer over every registered route of the composed web product\n"+
+		"# (shared: its session; other: another session; public: no principal needed). A session's\n"+
+		"# attachment is 403 here because no message references the ref the sweep asks for.\n"+
+		"# viewer operations: "+strings.Join(ViewerOps(), " ")+"\n"+strings.Join(lines, "\n")+"\n")
+}
+
+// sweep requests every route of p.routes as the share viewer of the session
+// "shared", a route that names a session again on "other", and answers the
+// access table's lines, sorted. A route that is neither a viewer operation on its
+// session nor public is refused 403 access/denied, every admitted route included.
+func (p *product) sweep(t *testing.T, viewer *http.Cookie, token, wid string) []string {
+	t.Helper()
+	var lines []string
 	public := map[string]bool{}
-	for _, in := range list {
+	for _, in := range p.routes.List() {
 		pattern := contentHash.ReplaceAllString(in.Pattern, "/{hash}-")
-		if (in.Access.Kind() == access.RuleAdmitted) != isSelfOnly(in.Name) {
-			t.Errorf("%s %s has access rule %s: the self-only list of P-42 (2) is closed", in.Name, pattern, in.Access.Kind())
-		}
-		if in.Access.Kind() == access.RuleAdmitted {
-			target := path(in.Pattern, "shared", wid)
-			ask := func(ck *http.Cookie, token string) int {
-				if in.Method == http.MethodGet {
-					code, _ := p.send(t, in.Method, target, ck, "")
-					return code
-				}
-				form, ok := selfOnlyForms[in.Name]
-				if !ok || in.Method != http.MethodPost {
-					t.Fatalf("no form for the self-only action %s %s", in.Method, in.Name)
-				}
-				form = maps.Clone(form)
-				form.Set(web.TokenField, token)
-				code, _ := p.post(t, target, ck, form)
-				return code
-			}
-			got, want := ask(viewer, viewerToken), ask(peer, peerToken)
-			if got >= http.StatusBadRequest || got != want {
-				t.Errorf("viewer %s %s: %d, want the owner's %d, a success: a self-only route answers any signed-in user", in.Method, pattern, got, want)
-			}
-			lines = append(lines, fmt.Sprintf("%s %s %s self-only", in.Name, in.Method, pattern))
-			continue
-		}
 		for _, sid := range []string{"shared", "other"} {
 			if sid == "other" && !slices.Contains(in.Params, "sid") {
 				continue
@@ -596,19 +674,10 @@ func TestViewerAccessOverEveryRegisteredRoute(t *testing.T) {
 				// answers 400 before it serves.
 				target += "?tab=sweep"
 			}
-			code, _ := p.sendKind(t, in.Kind, in.Method, target, viewer, viewerToken)
-			got := "403"
-			if code != http.StatusForbidden {
-				got = "allowed"
-			}
-			switch {
-			case in.Access.Kind() == access.RulePublic:
-				if sid != "shared" {
-					t.Errorf("the public route %s %s names a session", in.Method, pattern)
-					continue
-				}
+			code, body := p.sendKind(t, in.Kind, in.Method, target, viewer, token, admittedForms[in.Name])
+			if in.Access.Kind() == access.RulePublic {
 				want, ok := publicRoutes[in.Name]
-				if !ok {
+				if !ok || sid != "shared" {
 					t.Errorf("%s %s is public, and not on the closed list of public routes", in.Name, pattern)
 				} else if code != want {
 					t.Errorf("public %s %s: %d, want %d", in.Method, pattern, code, want)
@@ -616,26 +685,17 @@ func TestViewerAccessOverEveryRegisteredRoute(t *testing.T) {
 				public[in.Name] = true
 				lines = append(lines, fmt.Sprintf("%s %s %s public", in.Name, in.Method, pattern))
 				continue
-			case sid == "shared" && slices.Contains(named, in.Name) && in.Name != sessionshare.OpSessionAttachment:
+			}
+			if sid == "shared" && slices.Contains(ViewerOps(), in.Name) && in.Name != sessionshare.OpSessionAttachment {
 				// A viewer operation on its session is served, not merely past
 				// the access check.
-				got = strconv.Itoa(code)
 				if code != http.StatusOK {
-					t.Errorf("viewer %s %s on its session: %d, want 200", in.Method, target, code)
+					t.Errorf("viewer %s %s on its session: %d %s, want 200", in.Method, target, code, body)
 				}
-			case sid == "shared" && in.Name == sessionshare.OpSessionAttachment:
-				// The unknown ref is 404 past the access check; a referenced
-				// upload is served above.
-				got = strconv.Itoa(code)
-				if code != http.StatusNotFound {
-					t.Errorf("viewer %s %s: %d, want 404 (an unreferenced ref)", in.Method, in.Pattern, code)
-				}
-			default:
-				if code != http.StatusForbidden {
-					t.Errorf("viewer %s %s on session %s: %d, want 403", in.Method, in.Pattern, sid, code)
-				}
+			} else {
+				denied(t, "viewer "+in.Name+" "+in.Method+" "+target, code, body)
 			}
-			lines = append(lines, fmt.Sprintf("%s %s %s %s:%s", in.Name, in.Method, pattern, sid, got))
+			lines = append(lines, fmt.Sprintf("%s %s %s %s:%d", in.Name, in.Method, pattern, sid, code))
 		}
 	}
 	for name := range publicRoutes {
@@ -643,83 +703,103 @@ func TestViewerAccessOverEveryRegisteredRoute(t *testing.T) {
 			t.Errorf("the public route %s is not registered", name)
 		}
 	}
-	if code, _ := p.send(t, http.MethodGet, "/sessions/shared", viewer, ""); code != http.StatusUnauthorized {
-		t.Errorf("the viewer after the sweep's sign-out: %d, want 401", code)
-	}
 	slices.Sort(lines)
-	golden.Assert(t, viewerGolden, "# M5-TC-42: the share-viewer over every registered route of the composed web product\n"+
-		"# (shared: its session; other: another session; public: no principal needed;\n"+
-		"# self-only: the closed list of P-42 (2), which answers any signed-in user about its own state only)\n"+
-		"# viewer operations: "+strings.Join(named, " ")+"\n"+strings.Join(lines, "\n")+"\n")
+	return lines
 }
 
-// volatile is what differs between two drawings of the same page: its tab, its
-// request ids and its composition epoch.
-var volatile = regexp.MustCompile(`(X-Dsh-Tab&#34;:&#34;[^&]*)|(name="requestId" value="[^"]*")|(data-epoch="[^"]*")`)
-
-// P-42 (2): the self-only routes answer a share viewer, but change only the
-// viewer's own state. The owner's appearance, key bindings, hidden entries and
-// session pages, the journal and the configuration files are the same bytes
-// before and after, and signing out ends only the viewer's sign-in.
+// P-42 (2): a share viewer is refused what every other signed-in person may do to
+// its own preferences and sign-in, and a refusal changes nothing: the stored
+// preferences, the shared session and the configuration files are the same bytes
+// before and after, and the viewer still follows the session. The kind decides,
+// so the refusal holds once x.session-share is unloaded. The owner's same
+// requests succeed.
 //
 //dsh:test DH-T-XSHARE-3
-func TestSelfOnlyRoutesChangeNothingOfTheOwners(t *testing.T) {
+func TestViewerIsRefusedTheAdmittedRoutesAndChangesNothing(t *testing.T) {
 	p := bootWeb(t)
 	h := p.session(t, "shared")
 	say(t, h, vocab.RoleUser, "u1", "a question")
 	say(t, h, vocab.RoleAssistant, "a1", "an answer")
+	owner, ownerToken := p.signInOwner(t)
+	viewer, _ := p.join(t, p.create(t, "/sessions/shared/shares", owner, ownerToken))
+	// The owner holds a preference already, so there is a row to change.
+	if code, body := p.post(t, "/ui/appearance", owner, url.Values{web.TokenField: {ownerToken}, "appearance": {"light"}, "size": {"16"}, "font": {"serif"}}); code >= 400 {
+		t.Fatalf("the owner's appearance: %d %s", code, body)
+	}
+	token, tab := envelope(t, p.page(t, "/sessions/shared", viewer))
+	live := p.follow(t, "/sessions/shared/live?after=0&tab="+tab, viewer)
+	live.shows(t, "an answer")
+
+	stored := func() string {
+		return p.rows(t, `SELECT * FROM kv WHERE namespace = ? ORDER BY key`, prefs.Namespace)
+	}
+	files, journal, preferences := p.files(t), p.journal(t, "shared"), stored()
+	same := func(when string) {
+		t.Helper()
+		if now := stored(); now != preferences {
+			t.Errorf("%s the stored preferences changed:\n%s", when, golden.Diff(preferences, now))
+		}
+		if now := p.files(t); !maps.Equal(now, files) {
+			t.Errorf("%s the configuration files changed:\nbefore %v\nafter  %v", when, slices.Sorted(maps.Keys(files)), slices.Sorted(maps.Keys(now)))
+		}
+		if now := p.journal(t, "shared"); now != journal {
+			t.Errorf("%s the shared session's journal changed:\n%s", when, golden.Diff(journal, now))
+		}
+	}
+
+	var admitted []web.Info
+	for _, in := range p.routes.List() {
+		if in.Access.Kind() == access.RuleAdmitted {
+			admitted = append(admitted, in)
+		}
+	}
+	names := make([]string, len(admitted))
+	for i, in := range admitted {
+		names[i] = in.Name
+		code, body := p.sendKind(t, in.Kind, in.Method, in.Pattern, viewer, token, admittedForms[in.Name])
+		denied(t, "viewer "+in.Name, code, body)
+	}
+	slices.Sort(names)
+	if want := []string{"auth.sign-out", "keys.rebind", "nav.entries", "side.entries", "ui.appearance", "ui.frame.dsh-terminal", "ui.keymap", "ui.shortcuts"}; !slices.Equal(names, want) {
+		t.Errorf("the admitted routes are %q, want %q", names, want)
+	}
+	same("after the viewer's requests")
+	// The viewer is still signed in and its stream still delivers.
+	p.page(t, "/sessions/shared", viewer)
+	say(t, h, vocab.RoleAssistant, "a2", "said after the refusals")
+	live.shows(t, "said after the refusals")
+	if !live.open() {
+		t.Error("the viewer's follow stream ended at a refusal")
+	}
 	if err := h.Close(bg); err != nil {
 		t.Fatal(err)
 	}
-	owner, ownerToken := p.signInOwner(t)
-	viewer, token := p.join(t, p.create(t, "/sessions/shared/shares", owner, ownerToken))
+	journal = p.journal(t, "shared")
 
-	drawn := func(ck *http.Cookie, at ...string) map[string]string {
-		out := map[string]string{}
-		for _, at := range at {
-			out[at] = volatile.ReplaceAllString(p.page(t, at, ck), "")
-		}
-		return out
+	issued := must(p.signIn.Issue(bg, access.Principal{Kind: access.KindShareViewer, ID: "issued"}, time.Hour))
+	issuedToken := p.token(t, issued)
+	p.ctx.Registry().Remove(sessionshare.Component)
+	if slices.ContainsFunc(p.routes.List(), func(in web.Info) bool { return strings.HasPrefix(in.Name, "share.") }) {
+		t.Fatal("x.session-share is still loaded")
 	}
-	before := drawn(owner, "/sessions/shared", "/ui/keymap", "/settings?section=general")
-	files, journal := p.files(t), p.journal(t, "shared")
-	viewers := drawn(viewer, "/sessions/shared", "/ui/keymap")
+	dark := maps.Clone(admittedForms["ui.appearance"])
+	code, body := p.sendKind(t, web.Action, http.MethodPost, "/ui/appearance", issued, issuedToken, dark)
+	denied(t, "a share viewer with x.session-share unloaded", code, body)
+	same("after the unload")
 
-	if strings.Contains(viewers["/sessions/shared"], `action="/nav/entries"`) {
-		t.Error("the viewer's page draws the navigation's entry controls")
-	}
-	for _, c := range []struct{ path, name string }{
-		{"/ui/appearance", "ui.appearance"}, {"/keys", "keys.rebind"}, {"/nav/entries", "nav.entries"}, {"/side/entries", "side.entries"},
-	} {
-		form := maps.Clone(selfOnlyForms[c.name])
-		form.Set(web.TokenField, token)
-		if code, body := p.post(t, c.path, viewer, form); code >= 400 {
-			t.Fatalf("viewer POST %s: %d %s", c.path, code, body)
+	for _, in := range admitted {
+		if in.Name == "auth.sign-out" {
+			continue
+		}
+		if code, body := p.sendKind(t, in.Kind, in.Method, in.Pattern, owner, ownerToken, admittedForms[in.Name]); code >= 400 {
+			t.Errorf("the owner's %s: %d %s", in.Name, code, body)
 		}
 	}
-	// The viewer's own pages changed, so the posts did something.
-	for at, was := range viewers {
-		if now := volatile.ReplaceAllString(p.page(t, at, viewer), ""); now == was {
-			t.Errorf("the viewer's %s is unchanged by its own preferences", at)
-		}
+	if stored() == preferences {
+		t.Error("the owner's requests stored nothing: the comparison above proves nothing")
 	}
-	if code, body := p.post(t, auth.SignOutPath, viewer, url.Values{web.TokenField: {token}}); code >= 400 {
-		t.Fatalf("viewer sign-out: %d %s", code, body)
-	}
-	if code, _ := p.send(t, http.MethodGet, "/sessions/shared", viewer, ""); code != http.StatusUnauthorized {
-		t.Errorf("the viewer after its sign-out: %d, want 401", code)
-	}
-
-	for at, was := range before {
-		if now := volatile.ReplaceAllString(p.page(t, at, owner), ""); now != was {
-			t.Errorf("the owner's %s changed:\n%s", at, golden.Diff(was, now))
-		}
-	}
-	if now := p.files(t); !maps.Equal(now, files) {
-		t.Errorf("the configuration files changed:\nbefore %v\nafter  %v", slices.Sorted(maps.Keys(files)), slices.Sorted(maps.Keys(now)))
-	}
-	if now := p.journal(t, "shared"); now != journal {
-		t.Errorf("the shared session's journal changed:\n%s", golden.Diff(journal, now))
+	if code, body := p.sendKind(t, web.Action, http.MethodPost, auth.SignOutPath, owner, ownerToken, nil); code >= 400 {
+		t.Errorf("the owner's sign-out: %d %s", code, body)
 	}
 }
 
@@ -727,21 +807,20 @@ func TestSelfOnlyRoutesChangeNothingOfTheOwners(t *testing.T) {
 // order: what the SQLite store holds of it.
 func (p *product) journal(t *testing.T, id string) string {
 	t.Helper()
+	return p.rows(t, `SELECT * FROM sessions WHERE id = ?`, id) +
+		p.rows(t, `SELECT e.* FROM events e JOIN sessions s ON s.uid = e.session WHERE s.id = ? ORDER BY e.seq`, id)
+}
+
+// rows is every row q answers, a line each; none fails t.
+func (p *product) rows(t *testing.T, q string, args ...any) string {
+	t.Helper()
 	var out strings.Builder
-	if err := must(kv.DBKey.Get(p.ctx)).ReadTx(bg, func(tx *sql.Tx) error {
-		for _, q := range []string{
-			`SELECT * FROM sessions WHERE id = ?`,
-			`SELECT e.* FROM events e JOIN sessions s ON s.uid = e.session WHERE s.id = ? ORDER BY e.seq`,
-		} {
-			n, err := dump(&out, tx, q, id)
-			if err != nil {
-				return err
-			}
-			if n == 0 {
-				t.Fatalf("the store holds nothing of session %s: %s", id, q)
-			}
+	if err := p.db.ReadTx(bg, func(tx *sql.Tx) error {
+		n, err := dump(&out, tx, q, args...)
+		if err == nil && n == 0 {
+			t.Fatalf("the store holds nothing for %s %v", q, args)
 		}
-		return nil
+		return err
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -860,8 +939,8 @@ func (p *product) refused(t *testing.T, ck *http.Cookie, ended bool) {
 	}
 }
 
-// The browser of a stopped share is told that it ended. A viewer that signed out
-// of a live share, and a cookie this host never issued, get the plain refusal.
+// The browser of a stopped share is told that it ended. A viewer the host signed
+// out of a live share, and a cookie this host never issued, get the plain refusal.
 //
 //dsh:test DH-T-XSHARE-3
 func TestAnEndedShareSaysSo(t *testing.T) {
@@ -878,9 +957,10 @@ func TestAnEndedShareSaysSo(t *testing.T) {
 	}
 	p.refused(t, stopped, true)
 
-	left, token := p.join(t, p.create(t, "/sessions/shared/shares", owner, ownerToken))
-	if code, body := p.post(t, auth.SignOutPath, left, url.Values{web.TokenField: {token}}); code >= 400 {
-		t.Fatalf("viewer sign-out: %d %s", code, body)
+	left, _ := p.join(t, p.create(t, "/sessions/shared/shares", owner, ownerToken))
+	viewing := reg.List("shared")[0].Principal()
+	if n, err := p.signIn.SignOutPrincipals(bg, viewing.Kind, viewing.ID); n != 1 || err != nil {
+		t.Fatalf("signing the viewer out: %d, %v", n, err)
 	}
 	p.refused(t, left, false)
 	p.refused(t, &http.Cookie{Name: stopped.Name, Value: left.Value + "x"}, false)

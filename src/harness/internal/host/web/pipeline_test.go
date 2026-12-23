@@ -200,6 +200,21 @@ func TestAccessStub(t *testing.T) {
 	if rec := serve(routes, httptest.NewRequest(http.MethodGet, "/admitted", nil)); rec.Code != http.StatusOK {
 		t.Fatalf("guest on an admitted rule: %d", rec.Code)
 	}
+	viewer := listen.Peer(viewerPeer{})
+	who.Store(&viewer)
+	if rec := serve(routes, jsonReq(httptest.NewRequest(http.MethodGet, "/admitted", nil))); rec.Code != http.StatusForbidden || problem(t, rec).Code != web.CodeDenied {
+		t.Fatalf("share viewer on an admitted rule: %d %s", rec.Code, rec.Body)
+	}
+	if rec := serve(routes, httptest.NewRequest(http.MethodGet, "/public", nil)); rec.Code != http.StatusOK {
+		t.Fatalf("share viewer on a public rule: %d", rec.Code)
+	}
+}
+
+// viewerPeer is a share viewer: its role names all it may do.
+type viewerPeer struct{ guestPeer }
+
+func (viewerPeer) Principal() access.Principal {
+	return access.Principal{Kind: access.KindShareViewer, ID: "v1"}
 }
 
 type guestPeer struct{}

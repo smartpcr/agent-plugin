@@ -1089,7 +1089,8 @@ func (h *handlers) attachment(rq *web.Request) web.Response {
 			}
 		}
 		if !ok {
-			return &web.Problem{Status: http.StatusNotFound, Detail: "no such attachment"}
+			// The same answer whether the upload exists or not (P-42 (2)).
+			return &web.Problem{Status: http.StatusForbidden, Code: web.CodeDenied}
 		}
 	}
 	_, body, err := at.Open(rq.Context(), sid, ref)

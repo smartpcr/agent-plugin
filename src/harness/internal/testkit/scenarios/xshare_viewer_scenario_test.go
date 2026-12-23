@@ -218,7 +218,6 @@ type xshare1Report struct {
 	SecretShown    bool           `json:"secretShown"`    // (3) the released secret appears on the viewer's page
 	ImageLoaded    bool           `json:"imageLoaded"`    // (3) the remote image loaded on the viewer's page
 	Refused        map[string]int `json:"refused"`        // (4) each {refusals} line and its status
-	SelfOnly       map[string]int `json:"selfOnly"`       // (4) each {selfOnly} line and its status, sign-out in a browser of its own
 	Changed        []string       `json:"changed"`        // (4) anything those requests changed on the host
 	ThirdStatus    int            `json:"thirdStatus"`    // (5) the spent link's status in a fresh profile
 	ThirdCookie    bool           `json:"thirdCookie"`    // (5) that answer set a cookie
@@ -257,18 +256,18 @@ type xshareAudit struct {
 // Then (2) the viewer sees the banner and the transcript with no composer and
 // no sidebar, and the owner's badge says joined; (3) both see every event once
 // and in order, the approval card has no buttons, the secret is masked and the
-// image is a placeholder; (4) every such request is refused 403 and changes nothing,
-// while the self-only routes (P-42 (2)) answer the viewer about its own state; (5)
-// shows the refusal page and sets no cookie; (6) the viewer's stream ends, a
+// image is a placeholder; (4) every such request, those the owner makes about its
+// own preferences and its sign-out included (P-42 (2)), is refused 403 and
+// changes nothing; (5) shows the refusal page and sets no cookie; (6) the viewer's stream ends, a
 // reload says the share ended, and the audit lists the share with its creator,
 // join time and reason; the host made no outbound connection for the share.
 // Cleanup: xshareCleanup's.
 //
 // Inputs: xshareInputs; DSH_SCENARIO_XSHARE1_UI, a command over {origin},
-// {signIn} (the owner-only file holding the launch link), {refusals} and
-// {selfOnly} (JSON arrays of the access table's lines, "<operation> <method>
-// <pattern> <scope>" and "<operation> <method> <pattern>"), {network} (the
-// directory it writes each browser's network log to) and {out} that drives the
+// {signIn} (the owner-only file holding the launch link), {refusals} (a JSON
+// array of the access table's refused lines, "<operation> <method> <pattern>
+// <scope>": every request that is neither public nor a viewer operation on the
+// shared session), {network} (the directory it writes each browser's network log to) and {out} that drives the
 // three browsers through steps (1) to (6) and writes an xshare1Report.
 //
 //dsh:scenario DH-E-XSHARE-1
@@ -281,48 +280,46 @@ func TestShareViewerWatchesReadOnly(t *testing.T) {
 		var hosts []*dshHost
 		network := xshareKeep(t, s, &hosts)
 		s.Cleanup(xshareCleanup(t, s, &origin, &hosts))
-		refused, selfOnly := xshareOperations(t)
+		refused := xshareOperations(t)
 		origin, signIn, h := xshareHost(t, s, "0")
 		hosts = append(hosts, h)
 		xsharePreflight(t, origin)
 		var r xshare1Report
 		operatorJSON(t, "DSH_SCENARIO_XSHARE1_UI", "drives the owner, viewer and third browsers",
 			map[string]string{"origin": origin, "signIn": signIn, "network": network,
-				"refusals": xshareList(t, refused), "selfOnly": xshareList(t, selfOnly)}, &r)
-		for _, miss := range xshare1Misses(r, refused, selfOnly) {
+				"refusals": xshareList(t, refused)}, &r)
+		for _, miss := range xshare1Misses(r, refused) {
 			t.Error(miss)
 		}
 	})
 }
 
-// xshareTable is the committed viewer access table (M5-TC-42): every registered
+// xshareTable is the committed viewer access table (M5-TC-41): every registered
 // route of the web product and what it answers a share viewer. The unit suite
 // keeps it equal to the running route table, so step (4) covers them all.
 var xshareTable = filepath.Join("..", "..", "x", "sessionshare", "testdata", "viewer_access.golden")
 
 // xshareOperations are xshareTable's refused requests, a line per operation and
-// scope (shared: the shared session; other: another session), and its self-only
-// routes, which P-42 (2) leaves open to any signed-in user.
-func xshareOperations(t *testing.T) (refused, selfOnly []string) {
+// scope (shared: the shared session; other: another session).
+func xshareOperations(t *testing.T) []string {
 	t.Helper()
 	text, err := os.ReadFile(xshareTable)
 	if err != nil {
 		t.Fatal(err)
 	}
+	var refused []string
 	for _, line := range strings.Split(string(text), "\n") {
 		if strings.HasPrefix(line, "#") {
 			continue
 		}
 		if op, ok := strings.CutSuffix(line, ":403"); ok {
 			refused = append(refused, op)
-		} else if op, ok := strings.CutSuffix(line, " self-only"); ok {
-			selfOnly = append(selfOnly, op)
 		}
 	}
-	if len(refused) == 0 || len(selfOnly) == 0 {
-		t.Fatalf("%s lists %d refused requests and %d self-only routes", xshareTable, len(refused), len(selfOnly))
+	if len(refused) == 0 {
+		t.Fatalf("%s lists no refused request", xshareTable)
 	}
-	return refused, selfOnly
+	return refused
 }
 
 // xshareList writes ops as a JSON array to a file for the driver.
@@ -340,7 +337,7 @@ func xshareList(t *testing.T, ops []string) string {
 }
 
 // xshare1Misses names every way r breaks DH-E-XSHARE-1's Then.
-func xshare1Misses(r xshare1Report, refused, selfOnly []string) []string {
+func xshare1Misses(r xshare1Report, refused []string) []string {
 	var miss []string
 	add := func(format string, args ...any) { miss = append(miss, fmt.Sprintf(format, args...)) }
 	if strings.TrimSpace(r.Exposure) == "" {
@@ -368,11 +365,6 @@ func xshare1Misses(r xshare1Report, refused, selfOnly []string) []string {
 	for _, op := range refused {
 		if code, ok := r.Refused[op]; !ok || code != http.StatusForbidden {
 			add("(4) %s answered %d (reported %v), want 403", op, code, ok)
-		}
-	}
-	for _, op := range selfOnly {
-		if code, ok := r.SelfOnly[op]; !ok || code < http.StatusOK || code >= http.StatusBadRequest {
-			add("(4) the self-only %s answered %d (reported %v), want it served", op, code, ok)
 		}
 	}
 	if len(r.Changed) > 0 {

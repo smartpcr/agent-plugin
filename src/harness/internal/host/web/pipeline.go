@@ -625,8 +625,8 @@ func (b *bodyReader) overflow(ctx context.Context, stop func()) *Problem {
 }
 
 // decide is the access decision of the request (DH-D-API-3): a Public route
-// admits anyone; any other needs a peer; Admitted admits every peer and Owner the
-// owner only. An On rule resolves its From to resources first, so an unknown
+// admits anyone; any other needs a peer; Admitted admits every peer that is not
+// RoleOnly and Owner the owner only. An On rule resolves its From to resources first, so an unknown
 // resource is 404 before any decision, then host.access decides; a denial is 403
 // access/denied with the decision's reason.
 func (r *Routes) decide(rq *Request, e *entry) *Problem {
@@ -639,6 +639,9 @@ func (r *Routes) decide(rq *Request, e *entry) *Problem {
 	}
 	switch rule.Kind() {
 	case access.RuleAdmitted:
+		if rq.peer.Principal().RoleOnly() {
+			return &Problem{Status: http.StatusForbidden, Code: CodeDenied}
+		}
 		return nil
 	case access.RuleOwner:
 		if rq.peer.Principal().IsOwner() {

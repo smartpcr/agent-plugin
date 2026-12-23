@@ -108,7 +108,8 @@ func TestInvitedBrowserWatchesLiveReadOnly(t *testing.T) {
 	}
 	// Each control is on the owner's page, so its absence from the viewer's is
 	// the viewer's, not a renamed selector.
-	for _, sel := range []string{"#composer-text", ".ri-slot form", "#share-action", "[data-share-stop]", `a[href="/sessions/other"]`} {
+	for _, sel := range []string{"#composer-text", ".ri-slot form", "#share-action", "[data-share-stop]", `a[href="/sessions/other"]`,
+		"form", "#theme-menu", "#keymap-open", `form[action="/auth/sign-out"]`} {
 		if count(owner, sel) == 0 {
 			t.Errorf("the owner's page has no %s", sel)
 		}

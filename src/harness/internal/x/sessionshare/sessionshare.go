@@ -29,7 +29,7 @@ import (
 const Name = "x.session-share"
 
 // PrincipalKind is the kind of a viewer's principal; its ID is the share's ID.
-const PrincipalKind = "share-viewer"
+const PrincipalKind = access.KindShareViewer
 
 // RoleName is the name of the one role a viewer holds.
 const RoleName = "share-viewer"

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/url"
+	"reflect"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -222,6 +223,56 @@ func TestShareEndsOnTime(t *testing.T) {
 		}
 		if len(r.List("")) != 0 {
 			t.Fatalf("live shares after expiry: %+v", r.List(""))
+		}
+	})
+}
+
+// At the cap of 8 a ninth share is refused by the cap and takes none away; each of
+// the 8 joined viewers is cut off, and recorded as expired, at its own end.
+func TestShareCapLeavesTheLiveSharesAlone(t *testing.T) {
+	db := openDB(t)
+	clock.Run(t, func(t *testing.T) {
+		r := newRegistry(t, db, sessionshare.Options{})
+		const limit = 8
+		var streams []<-chan struct{}
+		var shares []sessionshare.Share
+		for range limit {
+			sh, token := create(t, r, "s1", time.Hour)
+			if _, err := r.Redeem(bg, token); err != nil {
+				t.Fatal(err)
+			}
+			shares, streams = append(shares, sh), append(streams, r.Done(sh.ID))
+		}
+		live := r.List("")
+		_, inv, err := r.Create(bg, ownerPeer, sessionshare.CreateRequest{Session: "s1", Lifetime: time.Hour, Acknowledged: true})
+		if !herr.Has(err, sessionshare.ReasonLimit) || !inv.IsZero() || !strings.Contains(err.Error(), "8") {
+			t.Fatalf("a ninth share: %v with a link %t, want %s naming the cap of 8", err, !inv.IsZero(), sessionshare.ReasonLimit)
+		}
+		if got := r.List(""); len(got) != limit || !reflect.DeepEqual(got, live) {
+			t.Fatalf("live shares after the refusal: %+v, want them unchanged: %+v", got, live)
+		}
+		closed := func() (n int) {
+			for _, s := range streams {
+				select {
+				case <-s:
+					n++
+				default:
+				}
+			}
+			return n
+		}
+		clock.Advance(time.Hour - time.Nanosecond)
+		if n := closed(); n != 0 {
+			t.Fatalf("%d viewers were cut off before the hour", n)
+		}
+		clock.Advance(time.Nanosecond)
+		if n := closed(); n != limit {
+			t.Fatalf("%d of %d viewers were cut off after the hour", n, limit)
+		}
+		for _, sh := range shares {
+			if row := auditRow(t, r, sh.ID); row.Reason != sessionshare.Expired || !row.Ended.Equal(sh.Until) {
+				t.Errorf("audit row %+v, want ended %q at %v", row, sessionshare.Expired, sh.Until)
+			}
 		}
 	})
 }

@@ -345,14 +345,14 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 		Render: func(_ context.Context, rq ui.Req, _ shell.Scope, _ ui.SafeHTML) (ui.SafeHTML, error) { return Head(rq) }}); err != nil {
 		return err
 	}
-	if err := s.Contribute(ctx, shell.Contribution{Region: shell.RegionHeader, ID: "theme.menu", Order: HeaderOrder,
+	if err := s.Contribute(ctx, shell.ForAdmitted(shell.Contribution{Region: shell.RegionHeader, ID: "theme.menu", Order: HeaderOrder,
 		Render: func(c context.Context, rq ui.Req, _ shell.Scope, _ ui.SafeHTML) (ui.SafeHTML, error) {
 			m := p.model(c, rq, "theme")
 			if !shell.May(ctx, c, rq, "ui.settings", "") {
 				m.General = ""
 			}
 			return menuView.HTML(rq, m)
-		}}); err != nil {
+		}})); err != nil {
 		return err
 	}
 	if _, err = routes.Handle(ctx, p.Route()); err != nil {
