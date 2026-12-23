@@ -9,6 +9,7 @@ import (
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/creator"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
@@ -80,7 +81,7 @@ func TestStartPageEntries(t *testing.T) {
 		ok := func(*web.Request) web.Response { return web.Go("/") }
 		_, err := routes.Handle(c,
 			web.Route{Name: entries.RoutePlugins, Method: http.MethodGet, Pattern: "/plugins", Kind: web.Page, Access: access.Admitted(), Handle: ok},
-			web.Route{Name: entries.RouteCreate, Method: http.MethodPost, Pattern: "/plugins/create", Kind: web.Action, Access: access.Admitted(), Handle: ok})
+			creator.Route(creator.Deps{}))
 		return err
 	})
 	if err == nil {
@@ -91,6 +92,10 @@ func TestStartPageEntries(t *testing.T) {
 	}
 	if body = aside(rq, "t1"); !strings.Contains(body, `<a href="/plugins">Browse plugins</a>`) || !strings.Contains(body, `action="/plugins/create"`) {
 		t.Fatalf("plugin links missing with their routes registered:\n%s", body)
+	}
+	guest := ui.Req{Lang: "en", Principal: ui.Principal{Kind: "guest", ID: "lan-1"}}
+	if body = aside(guest, "t2"); !strings.Contains(body, `>Browse plugins</a>`) || strings.Contains(body, "Create your plugin") || strings.Contains(body, entries.RouteCreate) {
+		t.Fatalf("a LAN principal's More menu offers the owner's creator:\n%s", body)
 	}
 
 	if code := toggle("note", "off"); code != http.StatusSeeOther {

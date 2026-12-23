@@ -40,6 +40,7 @@ func fileRoutes(d Deps) []web.Route {
 type (
 	browserData struct {
 		Search, Query string
+		OpenIn        string
 		List          listData
 	}
 	listData struct {
@@ -75,6 +76,7 @@ var browserViews = template.Must(kit.Template("preview.files").Parse(
 		`<form class="fb-search" id="fb-search" role="search" action="{{.Search}}" method="get" hx-get="{{.Search}}" hx-target="#fb-list" hx-swap="outerHTML">` +
 		`<input type="search" id="fb-q" name="q" value="{{.Query}}" aria-label="{{t "preview.files.search"}}" placeholder="{{t "preview.files.search"}}">` +
 		`</form>` +
+		`{{with .OpenIn}}<details class="fb-openin"><summary>{{t "openin.title"}}</summary><div id="fb-openin" hx-get="{{.}}" hx-trigger="toggle from:closest details"></div></details>{{end}}` +
 		`{{template "preview/files.list" .List}}</nav><section class="pv" id="pv"></section></div>{{end}}` +
 		`{{define "preview/files.list"}}<div class="fb-list" id="fb-list">` +
 		`{{if .Shown}}<input type="hidden" name="hidden" value="1" form="fb-search">{{end}}` +
@@ -196,7 +198,11 @@ func (d Deps) files(rq *web.Request) web.Response {
 	}
 	// A page: the sidebar row links here, so it is drawn inside the shell
 	// (and its htmx), and alone for an htmx request.
-	return web.PageView(browserView, browserData{Search: browseOf(rq.Session("sid")).sp + "/files/search", List: l},
+	b := browserData{Search: browseOf(rq.Session("sid")).sp + "/files/search", List: l}
+	if d.OpenIn != nil {
+		b.OpenIn = d.OpenIn(rq.Env().Principal, rq.Session("sid"))
+	}
+	return web.PageView(browserView, b,
 		ui.Page{Title: rq.Env().T(msg.PreviewFiles)})
 }
 

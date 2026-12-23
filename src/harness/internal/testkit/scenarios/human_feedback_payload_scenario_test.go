@@ -66,8 +66,8 @@ const human5Mask = "[redacted]"
 //dsh:scenario DH-E-HUMAN-5
 func TestTheFeedbackFormShowsItsPayloadBeforeAnythingIsSent(t *testing.T) {
 	scenario.Run(t, "DH-E-HUMAN-5", scenario.Needs{Bin: true, Deadline: time.Hour}, func(s *scenario.S) {
-		m5Cleanup(t, "DSH_SCENARIO_HUMAN5_CLEANUP", "deletes the uploaded test feedback and the proxy's capture; {keep} is true when the capture is kept")
-		drive := m5Chromium(t)
+		m5Cleanup(t, s, "DSH_SCENARIO_HUMAN5_CLEANUP", "deletes the uploaded test feedback and the proxy's capture; {keep} is true when the capture is kept")
+		drive := m5Chromium(t, s)
 		proxy := preflightTLSProxy(t)
 		endpoint := human5Preflight(t)
 		secret := need(t, "DSH_SCENARIO_HUMAN5_SECRET", "the planted secret value the home's secret store holds")

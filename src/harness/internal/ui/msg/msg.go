@@ -414,6 +414,20 @@ const (
 	SessionpanelUploadIdentityNew Key = "sessionpanel.upload.identity.new"
 	SessionpanelUploadCancel      Key = "sessionpanel.upload.cancel"
 
+	// "Open in" and "Create your plugin" (ui/openin, host/routes/openin and
+	// host/routes/creator; DH-D-UISIDE-9).
+	OpeninTitle        Key = "openin.title"
+	OpeninItem         Key = "openin.item"
+	OpeninOpened       Key = "openin.opened"
+	OpeninOwnerLocal   Key = "openin.owner-local"
+	OpeninUnregistered Key = "openin.unregistered"
+	OpeninUnknownApp   Key = "openin.unknown-app"
+	OpeninPathRefused  Key = "openin.path-refused"
+	OpeninFailed       Key = "openin.failed"
+	OpeninPlugins      Key = "openin.plugins"
+	CreatorDraft       Key = "creator.draft"
+	CreatorNoWorkspace Key = "creator.no-workspace"
+
 	// The side panel (ui/side, DH-D-UISIDE-4).
 	SideTitle    Key = "side.title"
 	SideClose    Key = "side.close"
@@ -1218,6 +1232,8 @@ var keys = []Key{
 	SessionpanelUpload, SessionpanelUploadCount, SessionpanelUploadDigest, SessionpanelUploadDestination,
 	SessionpanelUploadMore, SessionpanelUploadEarlier, SessionpanelUploadSend,
 	SessionpanelUploadIdentity, SessionpanelUploadIdentityNew, SessionpanelUploadCancel,
+	OpeninTitle, OpeninItem, OpeninOpened, OpeninOwnerLocal, OpeninUnregistered, OpeninUnknownApp,
+	OpeninPathRefused, OpeninFailed, OpeninPlugins, CreatorDraft, CreatorNoWorkspace,
 	SideTitle, SideClose, SidePopOut, SideEmpty, SideGone, SideFull, SideBusy, SideBusyGo, SideBusyKeep, SideSplit, SideUnsplit, SideMove, SideKindFile, SideAgent,
 	TermTitle, TermNew, TermGone, TermNoScript, TermDisconnected, TermEnded, TermControl, TermViewer, TermAgent,
 	WorkRunTitle, WorkRunStarting, WorkRunRunning, WorkRunStopping, WorkRunCompleted, WorkRunFailed, WorkRunCancelled,

@@ -238,9 +238,6 @@ func (rq *Request) Session(name string) string { return rq.from(access.FromSessi
 func (rq *Request) Workspace(name string) string { return rq.from(access.FromWorkspace, name) }
 
 func (rq *Request) from(kind access.FromKind, name string) string {
-	if rq.route.Access.Kind() != access.RuleOn {
-		return ""
-	}
 	for _, f := range rq.route.Access.From() {
 		if f.Kind() == kind && f.Param() == name {
 			return rq.http.PathValue(name)
