@@ -28,6 +28,7 @@ type tracker struct {
 
 	mu      sync.Mutex
 	reason  string
+	open    string // CredentialPolicy's why: the row is open, not skipped
 	build   string
 	byRun   bool // Run writes the rows of this test
 	done    bool // finish has run
@@ -99,6 +100,13 @@ func (tr *tracker) cause() string {
 	return tr.reason
 }
 
+// opened is CredentialPolicy's reason, empty when the scenario is not open.
+func (tr *tracker) opened() string {
+	tr.mu.Lock()
+	defer tr.mu.Unlock()
+	return tr.open
+}
+
 func (tr *tracker) built(sum string) {
 	tr.mu.Lock()
 	defer tr.mu.Unlock()
@@ -145,8 +153,10 @@ func track(t testing.TB) *tracker {
 // writes
 // the test's failed row at once, fails the test and force-stops every process
 // tree the test started through the launcher, so a test blocked on a child is
-// released. A test still running abandonAfter later ends the test binary
-// (abandon), its row already written. Run's tests keep Run's own deadline.
+// released; a tree the test's body starts from then on is stopped as it starts
+// (launcher.Expire), until the test ends. A test still running abandonAfter
+// later ends the test binary (abandon), its row already written. Run's tests
+// keep Run's own deadline.
 func (tr *tracker) expire(t testing.TB, name string) {
 	tr.mu.Lock()
 	if tr.done || tr.byRun {
@@ -159,7 +169,9 @@ func (tr *tracker) expire(t testing.TB, name string) {
 	tr.written = true
 	write(t, Row{Kind: RowKind, ID: tr.id, OS: runtime.GOOS, Build: tr.build, Result: Failed, Reason: tr.reason, DurationMS: time.Since(tr.start).Milliseconds()})
 	t.Errorf("%s: the test ran past the scenario deadline of %s; stopping its process trees", tr.id, tr.deadline)
-	if err := launcher.StopTrees(name); err != nil {
+	// Expire, not StopTrees: the deadline can pass while the test is between two
+	// children or still starting one, and that child must be stopped as well.
+	if err := launcher.Expire(name); err != nil {
 		t.Errorf("%s: stopping its process trees: %v", tr.id, err)
 	}
 	tr.mu.Unlock()
@@ -195,6 +207,11 @@ func (tr *tracker) finish(t testing.TB, name string) {
 	if tr.timer != nil {
 		tr.timer.Stop()
 	}
+	if tr.written {
+		// expire marked the test's trees expired (launcher.Expire); the mark ends
+		// with the test, so the next test of this name starts its children.
+		launcher.Renew(name)
+	}
 	if tr.byRun || tr.written {
 		return
 	}
@@ -206,6 +223,8 @@ func (tr *tracker) finish(t testing.TB, name string) {
 		if row.Reason == "" {
 			row.Reason = "the test failed"
 		}
+	case t.Skipped() && tr.open != "":
+		row.Result, row.Reason = OpenCredentialPolicy, tr.open
 	case t.Skipped():
 		row.Result, row.Reason = Skipped, tr.reason
 		if row.Reason == "" {

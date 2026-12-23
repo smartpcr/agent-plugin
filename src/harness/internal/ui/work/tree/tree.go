@@ -23,6 +23,7 @@ const (
 	StateAborted     State = State(subagent.StopAborted)
 	StateError       State = State(subagent.StopError)
 	StateStartFailed State = State(subagent.StopStartFailed)
+	StateMaxTokens   State = State(subagent.StopMaxTokens)
 	StateInterrupted State = State(subagent.StopInterrupted)
 )
 

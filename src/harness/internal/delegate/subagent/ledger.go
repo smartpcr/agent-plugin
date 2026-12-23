@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/views"
@@ -22,6 +23,12 @@ type Started struct {
 	Kind     string     `json:"kind"`
 	Depth    int        `json:"depth"`
 	Route    string     `json:"route,omitempty"`
+	// Continues is the child's previous run, for a run that resumes it
+	// (U-K1-4).
+	Continues string `json:"continues,omitempty"`
+	// Message is the id of the message a follow-up run of an external child
+	// takes as its task (Send): a resend of it is that run's, never another.
+	Message string `json:"message,omitempty"`
 }
 
 // Settled is subagent/settled: the one end of a run (S5), flushed before the
@@ -33,6 +40,12 @@ type Settled struct {
 	Diagnostic string       `json:"diagnostic,omitempty"`
 	Output     string       `json:"output,omitempty"`
 	Cleanup    CleanupState `json:"cleanup,omitempty"`
+	// Usage is the tokens an external child's product reported for the run
+	// (DH-D-SUBAGENT-8); absent when it reported none.
+	Usage *vocab.Usage `json:"usage,omitempty"`
+	// Confined is how the host confirmed an external run's start was confined;
+	// absent for a local run.
+	Confined Confined `json:"confined,omitempty"`
 }
 
 // The run kinds of subagent/started.
@@ -78,6 +91,8 @@ type Run struct {
 	Stop       StopReason   `json:"stop,omitempty"`
 	Diagnostic string       `json:"diagnostic,omitempty"`
 	Cleanup    CleanupState `json:"cleanup,omitempty"`
+	Usage      *vocab.Usage `json:"usage,omitempty"`
+	Confined   Confined     `json:"confined,omitempty"`
 }
 
 // Ledger is the delegation fold of a root's log: every run in start order.
@@ -99,6 +114,44 @@ func (l Ledger) Running() []Run {
 		}
 	}
 	return out
+}
+
+// Usage is the tokens the tree's external children reported, summed over
+// its settled runs (DH-D-SUBAGENT-8): what the tree spent outside its own
+// sessions.
+func (l Ledger) Usage() vocab.Usage {
+	var u vocab.Usage
+	for _, r := range l.Runs {
+		if r.Usage != nil {
+			u.Input += r.Usage.Input
+			u.CacheRead += r.Usage.CacheRead
+			u.CacheWrite += r.Usage.CacheWrite
+			u.Output += r.Usage.Output
+			u.Total += r.Usage.Total
+		}
+	}
+	return u
+}
+
+// Child is the latest subagent/started of child id in this tree (P-19).
+func (l Ledger) Child(id session.ID) (Started, bool) {
+	for i := len(l.Runs) - 1; i >= 0; i-- {
+		if l.Runs[i].Child == id {
+			return l.Runs[i].Started, true
+		}
+	}
+	return Started{}, false
+}
+
+// Took is the latest run of child id that took the message of id message as
+// its task (Started.Message); never one for "".
+func (l Ledger) Took(id session.ID, message string) (Run, bool) {
+	for i := len(l.Runs) - 1; i >= 0 && message != ""; i-- {
+		if r := l.Runs[i]; r.Child == id && r.Message == message {
+			return r, true
+		}
+	}
+	return Run{}, false
 }
 
 func applyLedger(l Ledger, ev event.Event) (Ledger, bool) {
@@ -124,7 +177,7 @@ func applyLedger(l Ledger, ev event.Event) (Ledger, bool) {
 		}
 		l.Runs = slices.Clone(l.Runs)
 		r := &l.Runs[i]
-		r.Settled, r.Stop, r.Diagnostic, r.Cleanup = true, s.Stop, s.Diagnostic, s.Cleanup
+		r.Settled, r.Stop, r.Diagnostic, r.Cleanup, r.Usage, r.Confined = true, s.Stop, s.Diagnostic, s.Cleanup, s.Usage, s.Confined
 		return l, true
 	}
 	return l, false

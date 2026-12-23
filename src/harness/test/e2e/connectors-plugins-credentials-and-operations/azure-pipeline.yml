@@ -38,7 +38,7 @@ jobs:
       - checkout: self
       - task: GoTool@0
         inputs:
-          version: "1.27.4"
+          version: "1.27.5"
       - pwsh: |
           $log = "$(Build.ArtifactStagingDirectory)/guarded-35-7-windows.txt"
           "commit $(Build.SourceVersion)" | Tee-Object -FilePath $log
@@ -71,7 +71,7 @@ jobs:
       - checkout: self
       - task: GoTool@0
         inputs:
-          version: "1.27.4"
+          version: "1.27.5"
       - bash: |
           set -o pipefail
           log="$(Build.ArtifactStagingDirectory)/guarded-35-7-wsl.txt"

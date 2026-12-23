@@ -23,6 +23,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/query"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/scope"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/upload"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/views"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/egresstest"
@@ -43,11 +44,13 @@ func (owner) Context() context.Context    { return bg }
 func (owner) FormToken() string           { return "form-p1" }
 
 type rig struct {
-	svc    *feedback.Service
-	sid    string
-	deps   feedbackui.Deps
-	routes *web.Routes
-	q      *query.Service
+	svc      *feedback.Service
+	sid      string
+	deps     feedbackui.Deps
+	routes   *web.Routes
+	q        *query.Service
+	sessions session.Service
+	folds    *views.Registry
 }
 
 // newRig is human.feedback over a SQLite session store with one live session,
@@ -64,6 +67,11 @@ func newRig(t *testing.T) rig {
 	t.Cleanup(root.Dispose)
 	reg := views.New()
 	if f, err := root.Apply("views", func(c *cordis.Context) error { _, err := views.Key.Provide(c, reg); return err }); err != nil || f.Wait() != nil {
+		t.Fatal(err)
+	}
+	// The upload fold registers before the first session folds (the registry
+	// seals then), so a test may stand C176 up over this rig.
+	if _, err := views.Ensure(reg, upload.Fold()); err != nil {
 		t.Fatal(err)
 	}
 	sessions := session.NewService(root, st, session.Config{Folder: reg})
@@ -98,7 +106,7 @@ func newRig(t *testing.T) rig {
 	if _, err := routes.Handle(testkit.Tree(t), feedbackui.Routes(d)...); err != nil {
 		t.Fatal(err)
 	}
-	return rig{svc: svc, sid: string(h.ID()), deps: d, routes: routes, q: query.New(st)}
+	return rig{svc: svc, sid: string(h.ID()), deps: d, routes: routes, q: query.New(st), sessions: sessions, folds: reg}
 }
 
 // records is sid's committed records of type typ, in order, read through a
@@ -135,11 +143,34 @@ func (r rig) records(t *testing.T, typ string) []event.Event {
 
 func (r rig) post(t *testing.T, what string, form url.Values) *httptest.ResponseRecorder {
 	t.Helper()
+	return r.submit(t, what, form, true)
+}
+
+// submit posts form to the feedback route what, as htmx posts it when hx is set
+// and as a form without script otherwise.
+func (r rig) submit(t *testing.T, what string, form url.Values, hx bool) *httptest.ResponseRecorder {
+	t.Helper()
 	form.Set(web.TokenField, "form-p1")
 	req := httptest.NewRequest(http.MethodPost, "/sessions/"+r.sid+"/feedback/"+what, strings.NewReader(form.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Sec-Fetch-Site", "same-origin")
-	req.Header.Set("HX-Request", "true")
+	if hx {
+		req.Header.Set("HX-Request", "true")
+	}
+	rec := httptest.NewRecorder()
+	r.routes.ServeHTTP(rec, req)
+	return rec
+}
+
+// get is GET path through the routes, as htmx asks it when hx is set and as a
+// navigation without script otherwise.
+func (r rig) get(t *testing.T, path string, hx bool) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodGet, path, nil)
+	req.Header.Set("Sec-Fetch-Site", "same-origin")
+	if hx {
+		req.Header.Set("HX-Request", "true")
+	}
 	rec := httptest.NewRecorder()
 	r.routes.ServeHTTP(rec, req)
 	return rec
@@ -160,11 +191,12 @@ func (r rig) rating(t *testing.T) feedback.Item {
 }
 
 // DH-T-UICHAT-16 (the gate half of 41.6): the control is absent for a
-// principal who may not rate; a rating is saved locally and redraws the
-// control; a rating made against a stale version is a 409 that redraws the
-// control as the log holds it; an over-long note is a 422 beside the field,
-// keeping what was typed and recording nothing; a remark cites the message.
-// No request and no lookup leaves the process.
+// principal who may not rate, and holds no form: its link fetches the forms
+// (feedback.form); a rating is saved locally and redraws the forms; a rating
+// made against a stale version is a 409 that redraws the forms as the log
+// holds them; an over-long note is a 422 beside the field, keeping what was
+// typed and recording nothing; a remark cites the message. No request and no
+// lookup leaves the process.
 func TestRatingAndRemarkStayLocal(t *testing.T) {
 	net := egresstest.New(t)
 	r := newRig(t)
@@ -174,13 +206,21 @@ func TestRatingAndRemarkStayLocal(t *testing.T) {
 		t.Fatal(err)
 	}
 	golden.Assert(t, "control", strings.ReplaceAll(c.String(), "><", ">\n<"))
+	if strings.Contains(c.String(), "<form") || !strings.Contains(c.String(), `hx-get="/sessions/`+r.sid+`/feedback?seq=3"`) {
+		t.Errorf("the control draws a form or links to no forms: %s", c)
+	}
+	rec := r.get(t, "/sessions/"+r.sid+"/feedback?seq=3", true)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("the forms: %d %s", rec.Code, rec.Body)
+	}
+	golden.Assert(t, "form", strings.ReplaceAll(rec.Body.String(), "><", ">\n<"))
 	guest := env
 	guest.Principal = ui.Principal{Kind: "guest", ID: "g1"}
 	if c, err := r.deps.Control(bg, guest, r.sid, 3); err != nil || c.String() != "" {
 		t.Errorf("a guest sees the control: %q, %v", c, err)
 	}
 
-	rec := r.post(t, "ratings", url.Values{"seq": {"3"}, "version": {"0"}, "rating": {"up"}})
+	rec = r.post(t, "ratings", url.Values{"seq": {"3"}, "version": {"0"}, "rating": {"up"}})
 	body := rec.Body.String()
 	if rec.Code != http.StatusOK || !strings.Contains(body, `value="up" aria-pressed="true"`) || !strings.Contains(body, `name="version" value="1"`) ||
 		!strings.Contains(body, "Nothing was sent.") {
@@ -192,7 +232,7 @@ func TestRatingAndRemarkStayLocal(t *testing.T) {
 
 	rec = r.post(t, "ratings", url.Values{"seq": {"3"}, "version": {"0"}, "rating": {"down"}})
 	body = rec.Body.String()
-	if rec.Code != http.StatusConflict || !strings.Contains(body, `<div id="fb-3" class="fb-control" hx-swap-oob="true">`) ||
+	if rec.Code != http.StatusConflict || !strings.Contains(body, `<div id="fb-3" class="fb-control" data-open="true" hx-swap-oob="true">`) ||
 		!strings.Contains(body, `value="up" aria-pressed="true"`) || !strings.Contains(body, "changed elsewhere first") {
 		t.Errorf("a stale rating: %d %s", rec.Code, body)
 	}
@@ -238,9 +278,9 @@ func TestRatingAndRemarkStayLocal(t *testing.T) {
 
 // DH-T-UICHAT-16 (second connection): a committed rating record redraws the
 // control of the message it rates out of band in another connection following
-// the session, with that connection's form token and the log's state; a
-// removal redraws it unrated; a remark and a principal who may not rate redraw
-// nothing.
+// the session, with the log's state and its forms closed; a removal redraws it
+// unrated; a remark and a principal who may not rate redraw nothing. The forms
+// that connection opens next carry its own form token and the log's version.
 func TestCommittedRatingRedrawsAnotherConnection(t *testing.T) {
 	r := newRig(t)
 	if rec := r.post(t, "ratings", url.Values{"seq": {"3"}, "version": {"0"}, "rating": {"up"}}); rec.Code != http.StatusOK {
@@ -258,11 +298,14 @@ func TestCommittedRatingRedrawsAnotherConnection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{`<div id="fb-3" class="fb-control" hx-swap-oob="true">`, `value="up" aria-pressed="true"`,
-		`name="version" value="1"`, `name="_token" value="form-p2"`} {
+	for _, want := range []string{`<div id="fb-3" class="fb-control" hx-swap-oob="true">`, `<span class="fb-rated" data-rating="up">Helpful</span>`,
+		`hx-get="/sessions/` + r.sid + `/feedback?seq=3"`} {
 		if !strings.Contains(got.String(), want) {
 			t.Errorf("the other connection's redraw has no %s:\n%s", want, got)
 		}
+	}
+	if strings.Contains(got.String(), "<form") {
+		t.Errorf("the other connection's redraw opens the forms:\n%s", got)
 	}
 	if strings.Contains(got.String(), "fb-status") {
 		t.Errorf("the other connection is told the outcome of a change it did not make:\n%s", got)
@@ -286,15 +329,71 @@ func TestCommittedRatingRedrawsAnotherConnection(t *testing.T) {
 		t.Fatalf("%d removal records, want 1", len(dels))
 	}
 	got, err = r.deps.Redraw(bg, other, r.sid, dels[0])
-	if err != nil || !strings.Contains(got.String(), `hx-swap-oob="true"`) || strings.Contains(got.String(), `aria-pressed="true"`) ||
-		!strings.Contains(got.String(), `name="version" value="2"`) {
+	if err != nil || !strings.Contains(got.String(), `hx-swap-oob="true"`) || strings.Contains(got.String(), "fb-rated") {
 		t.Errorf("the removal redraws %v:\n%s", err, got)
+	}
+	form, err := r.deps.Form(bg, other, r.sid, 3)
+	if err != nil || !strings.Contains(form.String(), `name="version" value="2"`) || !strings.Contains(form.String(), `name="_token" value="form-p2"`) ||
+		strings.Contains(form.String(), `aria-pressed="true"`) {
+		t.Errorf("the forms after the removal %v:\n%s", err, form)
 	}
 }
 
-// Recording calls no preview and no upload: the package links nothing that
-// exports or sends (H-15 keeps that exit unreachable until 50.8).
+// DH-T-UICHAT-16 (the forms route): GET feedback.form answers the forms of an
+// assistant message in place of its control for htmx, and as a page linking
+// back to the session without script, where a change redirects back to that
+// page; a seq naming no assistant message is a
+// 404 and a missing or malformed one a 400, before any form is drawn.
+func TestFormRoute(t *testing.T) {
+	r := newRig(t)
+	path := "/sessions/" + r.sid + "/feedback?seq=3"
+	rec := r.get(t, path, true)
+	body := rec.Body.String()
+	if rec.Code != http.StatusOK || !strings.HasPrefix(body, `<div id="fb-3" class="fb-control" data-open="true">`) ||
+		strings.Count(body, "<form") != 2 || strings.Contains(body, "fb-back") {
+		t.Errorf("the forms for htmx: %d %s", rec.Code, body)
+	}
+	rec = r.get(t, path, false)
+	body = rec.Body.String()
+	if rec.Code != http.StatusOK || strings.Count(body, "<form") != 2 || !strings.Contains(body, `<a class="fb-back" href="/sessions/`+r.sid+`">`) {
+		t.Errorf("the forms without script: %d %s", rec.Code, body)
+	}
+	// A change posted without script redirects to the forms' page (post,
+	// redirect, get), which links back to the session; it is not a bare
+	// fragment.
+	for what, form := range map[string]url.Values{
+		"ratings": {"seq": {"3"}, "version": {"0"}, "rating": {"up"}},
+		"remarks": {"seq": {"3"}, "category": {"bug"}, "text": {"cut off"}},
+	} {
+		rec = r.submit(t, what, form, false)
+		if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != path || strings.Contains(rec.Body.String(), "<form") {
+			t.Errorf("POST %s without script: %d %q %s", what, rec.Code, rec.Header().Get("Location"), rec.Body)
+		}
+	}
+	if it := r.rating(t); it.Current.Rating != feedback.Up {
+		t.Errorf("the rating posted without script was not kept: %+v", it.Current)
+	}
+	rec = r.get(t, rec.Header().Get("Location"), false)
+	if body = rec.Body.String(); rec.Code != http.StatusOK || !strings.Contains(body, `value="up" aria-pressed="true"`) ||
+		!strings.Contains(body, `<a class="fb-back" href="/sessions/`+r.sid+`">`) {
+		t.Errorf("the forms after a change without script: %d %s", rec.Code, body)
+	}
+	for q, code := range map[string]int{"?seq=4": http.StatusNotFound, "?seq=x": http.StatusBadRequest, "": http.StatusBadRequest} {
+		if rec := r.get(t, "/sessions/"+r.sid+"/feedback"+q, true); rec.Code != code || strings.Contains(rec.Body.String(), "<form") {
+			t.Errorf("GET feedback%s: %d, want %d: %s", q, rec.Code, code, rec.Body)
+		}
+	}
+}
+
+// Recording calls no preview and no upload: no file links anything that
+// exports or sends, and only the session form (session.go) reaches C176 --
+// session/upload and the panel's upload section -- the one send exit, which
+// needs the owner's confirmation of a preview (C182).
 func TestPackageReachesNoUploadOrNetwork(t *testing.T) {
+	c176 := map[string]bool{
+		"github.com/smartpcr/agent-plugin/src/harness/internal/session/upload":  true,
+		"github.com/smartpcr/agent-plugin/src/harness/internal/ui/sessionpanel": true,
+	}
 	files, err := filepath.Glob("*.go")
 	if err != nil {
 		t.Fatal(err)
@@ -309,6 +408,9 @@ func TestPackageReachesNoUploadOrNetwork(t *testing.T) {
 		}
 		for _, imp := range pf.Imports {
 			p := strings.Trim(imp.Path.Value, `"`)
+			if c176[p] && f == "session.go" {
+				continue
+			}
 			for _, bad := range []string{"upload", "egress", "/connect/", "net/http/httputil"} {
 				if strings.Contains(p, bad) {
 					t.Errorf("%s imports %s", f, p)

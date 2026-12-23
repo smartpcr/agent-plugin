@@ -42,8 +42,11 @@ export default class Composer extends HTMLElement {
     document.addEventListener('visibilitychange', this.onHide);
     window.addEventListener('pagehide', this.onLeave);
     this.restore();
-    this.dataset.ready = 'yes';
-    this.mount(form);
+    // Ready once the editor is laid over the textarea, or the page has none:
+    // laying it moves Send, so a click aimed before it would land elsewhere.
+    this.mount(form).finally(() => {
+      if (this.form === form && !this.sending) this.dataset.ready = 'yes';
+    });
   }
 
   // mount lays the Lexical editor (DH-ADR-21) over the form's textarea, which

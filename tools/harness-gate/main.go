@@ -141,6 +141,31 @@
 //	                       bwrap, state Full; anything else exits 1, never a
 //	                       skip; --service decides an S18 sandbox service's
 //	                       preflight instead (sandboxpreflight.go)
+//	changed-coverage [--base ref] [--limit d] [--complete]
+//	                       a fast check for a branch, like --through, never a gate
+//	                       or a full pass: the coverage of the product-module
+//	                       packages changed since git merge-base ref HEAD, measured
+//	                       and judged as the coverage gate does, within one
+//	                       deadline (P-79 (B); changedcov.go)
+//	lanerun --lock file --ticket sha7-lane [--queue dir] [--turn-follows]
+//	        (--wait d | --stand d) --hold d --log file -- command...
+//	                       a lane run under the shared lane lock, taken in the
+//	                       first-come order of the ticket queue beside the lock
+//	                       (P-90 (C)): its log names the launcher's clean build
+//	                       commit; exit 121 the lock busy for --wait, 124 another
+//	                       ticket's turn, 125 the queue lock busy for 10 s;
+//	                       --stand (0 < d <= 1440m, Stage 3.16 only, P-172) keeps
+//	                       the ticket through busy and turn refusals, trying every
+//	                       30 s, and ends with 121 or 124 only after d; the
+//	                       command's whole tree is held and killed at --hold
+//	                       (122); without --lock the Linux supervisor (lanerun.go,
+//	                       lanequeue.go)
+//	lanediag --record file --lane win|wsl --head dir --base dir --out dir
+//	                       one diagnosis attempt of a lane record's package
+//	                       timeouts under lanerun --lock --ticket <its record's
+//	                       sha7-lane> --turn-follows, yielding that turn on every
+//	                       way out; --check recomputes every committed attempt
+//	                       (P-44, P-90 (C3), (C8); lanediag.go)
 package main
 
 import (
@@ -229,6 +254,12 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			return runInputs(args[1:], stdout, stderr)
 		case "vet-baseline":
 			return runVetBaseline(ctx, args[1:], stdout, stderr)
+		case "lanerun":
+			return runLanerun(ctx, args[1:], stdout, stderr)
+		case "lanediag":
+			return runLanediag(ctx, args[1:], stdout, stderr)
+		case "changed-coverage":
+			return runChangedCoverage(ctx, args[1:], stdout, stderr)
 		}
 	}
 	flags := flag.NewFlagSet("harness-gate", flag.ContinueOnError)
@@ -236,6 +267,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	root := flags.String("root", ".", "repository root, or the directory of a single module to gate")
 	evidence := flags.String("evidence", "", "write an evidence record of the run (header, full output, exit status, SHA-256) to this file; refused on a tree that is not clean")
 	through := flags.String("through", "", "run the gates in their fixed order only up to and including this one (for example vet); a partial run, never a full pass, and refused with --evidence")
+	keepGoing := flags.Bool("keep-going", false, "run every gate even after one failed, so the run shows each gate's result; it still fails when any gate failed, and its last line names the first failed gate")
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
@@ -254,7 +286,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	if *evidence != "" {
-		return runEvidence(ctx, *root, *evidence, args, stdout, stderr)
+		return runEvidence(ctx, *root, *evidence, args, *keepGoing, stdout, stderr)
 	}
 	cfg, err := NewConfig(*root)
 	if err != nil {
@@ -263,11 +295,15 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	}
 	printToolchain(stdout, cfg)
 	gates := Gates(cfg)
+	run := Run
+	if *keepGoing {
+		run = RunKeepGoing
+	}
 	if *through == "" {
-		return ExitCode(Run(ctx, stdout, gates))
+		return ExitCode(run(ctx, stdout, gates))
 	}
 	prefix, _ := GatesThrough(gates, *through)
-	code := ExitCode(Run(ctx, stdout, prefix))
+	code := ExitCode(run(ctx, stdout, prefix))
 	if code == 0 {
 		fmt.Fprintf(stdout, "harness-gate: --through %s ran %d of %d gates; this is not a full gate pass\n", *through, len(prefix), len(gates))
 	}
@@ -276,8 +312,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 
 // runEvidence is "harness-gate --root dir --evidence file": the clean-tree check
 // first (exit 2 naming the dirty paths, no file written and no gate started), then
-// the floor check of NewConfig, then the gates recorded through Config.RunEvidence.
-func runEvidence(ctx context.Context, root, path string, args []string, stdout, stderr io.Writer) int {
+// the floor check of NewConfig, then the gates recorded through Config.RunEvidence,
+// every one of them when keepGoing is set.
+func runEvidence(ctx context.Context, root, path string, args []string, keepGoing bool, stdout, stderr io.Writer) int {
 	abs, err := filepath.Abs(root)
 	if err != nil {
 		fmt.Fprintf(stderr, "harness-gate: %v\n", err)
@@ -297,6 +334,7 @@ func runEvidence(ctx context.Context, root, path string, args []string, stdout, 
 		fmt.Fprintf(stderr, "harness-gate: %v\n", err)
 		return 2
 	}
+	cfg.KeepGoing = keepGoing
 	return cfg.RunEvidence(ctx, path, commit, args, Gates, stdout, stderr)
 }
 

@@ -8,9 +8,7 @@
 # a layer entry or a row here in the same change.
 #
 # Rows of design (bundle-preset.md §6.2) join as their components are built:
-# computer.service and computer.tools, the per-host, per-server and per-connector
-# components, and subagent.sdk-child, subagent.acp, subagent.claude-code and
-# subagent.codex.
+# the per-host, per-server and per-connector components.
 #
 # The rows below are the title model (C56) and the permission table (C34). Each
 # belongs to base.yml; the title model's layer entry lands with its own follow-up
@@ -106,6 +104,34 @@
   reason: >-
     Preset child, one per delegation target, over subagent.manager; mounted
     once the shipped presets layer lands.
+# subagent.sdk-child and subagent.acp (DH-D-SUBAGENT-7) run a dsh child over the
+# SDK protocol and a configured ACP agent as owned children of a target whose
+# runner names them; only a layer the user adds inserts them, and --safe turns
+# them off.
+- name: subagent.sdk-child
+  owner: A12
+  reason: >-
+    External provider over a dsh child speaking the SDK protocol; only a layer
+    the user adds inserts it, with a tool.subagent target naming it.
+- name: subagent.acp
+  owner: A12
+  reason: >-
+    External provider over a configured ACP agent; only a layer the user adds
+    inserts it, with a tool.subagent target naming it.
+# subagent.claude-code and subagent.codex (DH-D-SUBAGENT-8) run the user's
+# installed Claude Code and Codex as owned children of a target whose runner
+# names them; both send the task off the machine, so only a layer the user adds
+# inserts them, and --safe turns them off.
+- name: subagent.claude-code
+  owner: A12
+  reason: >-
+    External provider over the user's installed, signed-in Claude Code; only a
+    layer the user adds inserts it, with a tool.subagent target naming it.
+- name: subagent.codex
+  owner: A12
+  reason: >-
+    External provider over the user's installed, signed-in Codex; only a layer
+    the user adds inserts it, with a tool.subagent target naming it.
 # team.board (DH-D-SUBAGENT-9) keeps a delegation tree's task board in its root's
 # log; team.tools are the four task tools and the team policy, shown only while
 # the root's team mode is on. A layer mounts them with delegation.
@@ -270,11 +296,48 @@
     The vendor search and fetch providers (DH-D-CONNECT-8); send queries to the
     vendor's origin under the model-request permit with the stored vendor key,
     so a layer that offers web access inserts them with web.service.
+- name: web.vendor.search
+  owner: A15
+  reason: >-
+    The vendor's model-backed search provider (DH-D-CONNECT-11); sends each query
+    as an auxiliary model request under the model-request permit with the stored
+    vendor key, off unless that key is configured (D-M5-3).
+# Connectors (DH-D-CONNECT-9, C192): a skill set is turned on by naming it with
+# its pin, so no shipped layer mounts the registrant with an empty list.
+- name: connector.skillset
+  owner: A15
+  reason: >-
+    Installs operator-pinned skill sets from local archives or directories and
+    registers their skills in skill.registry; a layer that names sets inserts it.
+- name: connector.cli
+  owner: A15
+  reason: >-
+    The CLI-account service (cliaccount.Key) a vendor CLI's registrant registers
+    with; it has no registrant of its own, so a layer inserts it with one.
 - name: tool.web
   owner: A03
   reason: >-
     Preset child offering web_search and web_fetch with web_fetch's policy
     listener; mounted by a layer that offers web access.
+# Code navigation (C193, DH-D-CONNECT-5). lsp.stdio starts the operator's
+# language servers, programs dsh does not ship, so no shipped layer can name
+# one; a layer that configures a server inserts lsp.service and lsp.stdio, and
+# tool.lsp as a preset child.
+- name: lsp.service
+  owner: A15
+  reason: >-
+    The language-server seam (lsp.Key) that lsp.stdio registers into; inserted
+    by a layer together with a configured lsp.stdio server.
+- name: lsp.stdio
+  owner: A15
+  reason: >-
+    Starts each configured language server confined; needs a server program
+    the operator installs, so only a layer that configures one inserts it.
+- name: tool.lsp
+  owner: A03
+  reason: >-
+    Preset child offering the lsp navigation tool while a provider is
+    registered; mounted by a layer that configures a language server.
 # The basic compaction engine (DH-D-CONTEXT-5, C103) reads each route's window
 # from llm.catalogue, which only a layer inserts (M4-C-10); without it no route
 # is ever compacted, so it joins the standard preset with the catalogue.
@@ -283,6 +346,13 @@
   reason: >-
     Pressure compaction over the preset's request pipeline (Stage 2.7, plan 25.3);
     a layer adds it to a preset beside llm.catalogue, whose windows it measures.
+# The recall tools (DH-D-CONTEXT-10, C164) read back what compact.basic
+# replaced, from the caller's own session only; they join a preset with it.
+- name: compact.recall
+  owner: A14
+  reason: >-
+    history_read and history_search over the caller's compacted span (Stage 2.2,
+    plan 49.6); a layer adds it to a preset beside compact.basic.
 # The clock contributor (DH-D-CONTEXT-3, C101) adds the time and zone to a step;
 # it changes every request's bytes over time, so the shipped presets wait on the
 # owner's call on recorded scenarios before carrying it.
@@ -290,7 +360,15 @@
   owner: A14
   reason: >-
     Time and zone of each step (Stage 2.7, plan 25.1); a layer adds it to a
-    preset; the terminal location stays off (M4-C-10).
+    preset; the terminal location is context.tmux, which stays off.
+# The terminal-location contributor (DH-D-CONTEXT-11, C165) runs one read-only
+# tmux command through the shell seam; it is off by default (impl.md sec. 9.1),
+# so only a layer that names it mounts it.
+- name: context.tmux
+  owner: A14
+  reason: >-
+    Terminal location from a probe the tmux pane answers (Stage 2.3, plan
+    49.9); off by default, a layer adds it to a preset.
 # The session mention contributor (DH-D-CONTEXT-4, C102) reads a cited session
 # through session/query as the citing principal may see it; it waits on a
 # reviewed principal policy before the shipped presets carry it.
@@ -306,6 +384,31 @@
     25.2). Off until the completion stage adds its consumer (operator answer);
     a layer that opts in inserts it as a top-level entry beside
     host.routes.files, since a preset child would isolate fileref.Key.
+# Reasoning translation (X6, DH-D-XMISC-1): default-off, so no shipped profile
+# mounts it; the optional reasoning-translation bundle (x.reasoning-translation,
+# x-recommendations-misc.md §6.2) inserts the seam and the model provider.
+- name: translate.service
+  owner: X6
+  reason: >-
+    The translation seam (requests, outcomes, the translations fold); default
+    off, inserted by the optional reasoning-translation bundle.
+- name: translate.model
+  owner: X6
+  reason: >-
+    Translation by the session's own model route; default off, inserted by the
+    optional reasoning-translation bundle with translate.service.
+- name: translate.web
+  owner: X6
+  reason: >-
+    Sends one paragraph to the bing or google endpoint under a translation
+    permit (DH-ADR-36): never mounted by a shipped layer; web.enabled is off
+    by default and the sharing gate's translation sender is off too.
+- name: translate.view
+  owner: X6
+  reason: >-
+    The reasoning block's original/translation switch and the per-viewer
+    reasoning.view preference; default off, inserted by the optional
+    reasoning-translation bundle with translate.service.
 - name: fs.ssh
   owner: A08
   reason: >-
@@ -318,14 +421,10 @@
     The remote world's process, terminal and sandbox providers over fs.ssh's
     connection (DH-S-28.2), mounted beside fs.ssh in place of sandbox.local by
     the same operator layer; no shipped profile reaches a remote host.
-# plugin.host and plugin.entry (C134, DH-D-EXT-4/-5) run installed plugins; the
-# plugin manager (internal/boot/plugins, step 34.7) mounts them from the
-# writable layer's plugin entries, so no shipped layer does.
-- name: plugin.host
-  owner: A21
-  reason: >-
-    The plugin host (plugin.Service); mounted in the group plugins by the plugin
-    manager once a plugin is installed.
+# plugin.entry (C134, DH-D-EXT-5) runs one installed plugin; the plugin manager
+# (internal/boot/plugins, step 34.7) mounts it from the writable layer's plugin
+# entries, so no shipped layer does. plugin.host is in bundles/base.yml, in the
+# group plugins (P-25).
 - name: plugin.entry
   owner: A21
   reason: >-
@@ -334,8 +433,16 @@
 - name: boot.plugins.tool
   owner: A21
   reason: >-
-    The read-only plugin_manager tool (list, inspect) over plugin.host's
-    service; mounted beside plugin.host by the plugin manager.
+    The plugin_manager tool over plugin.host's service; a child of the shipped
+    creator agent preset (creator.yml, DH-D-BUNDLE-10), or inserted beside the
+    base plugin host by the first `dsh plugin add`; base carries no model-facing
+    row, so no profile layer mounts it.
+- name: skill.harness-docs
+  owner: A14
+  reason: >-
+    The embedded harness-docs skill (how to write, inspect and attach a plugin); a
+    child of the shipped creator agent preset only (creator.yml, DH-D-BUNDLE-10),
+    so it is listed while no profile layer mounts it.
 # office.libreoffice and office.service are in bundles/base.yml (DH-S-36).
 - name: office.tools
   owner: A16
@@ -343,6 +450,48 @@
     Preset child offering office_render, office_convert and office_recalculate
     over office.service, declared once a session loads an Office skill; a base
     preset carries no model-facing row, so a layer adds it to a preset.
+# Browser use (DH-D-MEDIA-5, C201) is off by default: no shipped layer mounts the
+# seam, and an operator who installs a provider adds it.
+- name: browser.service
+  owner: A16
+  reason: >-
+    The browser-use seam (one provider slot, one browser per session, website
+    approval); off by default, so only a layer that installs a browser-use
+    provider mounts it.
+- name: browser.tools
+  owner: A16
+  reason: >-
+    The nine exclusive browser_* tools over browser.service, screenshots kept
+    as attachments; off by default with the seam it drives.
+# Computer use (DH-D-MEDIA-5) has no built-in provider; x.computermcp registers
+# one, so no shipped layer mounts the seam.
+- name: computer.service
+  owner: A16
+  reason: >-
+    The computer-use seam (one provider slot, desktop lease, app and window
+    approval); off by default, mounted by a layer that installs a provider.
+- name: computer.tools
+  owner: A16
+  reason: >-
+    The eight exclusive computer_* tools over computer.service; off by default
+    with the seam it drives.
+# The computer-use adapter (X4, DH-D-XCUA-1, C203) starts the operator's
+# computer-use MCP server and drives the desktop; only the default-off optional
+# bundle x.computermcp mounts it, which no shipped profile stacks.
+- name: x.computer.mcp
+  owner: X4
+  reason: >-
+    One computer-use provider over the operator's computer-use MCP server (the
+    Cua Driver recipe); mounted only by the optional bundle x.computermcp,
+    disabled by default and stacked by no shipped profile.
+# The Node browser server (DH-D-XCUA-3, C205) is experimental (M5-OPT-1): its own
+# bundle, x.browser-mcp.yml, inserts it disabled, and no shipped profile stacks it.
+- name: x.browser.mcp
+  owner: X4
+  reason: >-
+    Playwright MCP or Chrome DevTools MCP in browser.service's provider slot, one
+    server per session behind a guard proxy; needs the operator's Node install,
+    so only x.browser-mcp.yml, turned on, mounts it.
 # The OTLP log exporter (DH-D-HOST-5, C140) sends records off the machine to an
 # endpoint the user names; it has no default destination (NG-M4-8), so no
 # shipped profile mounts it and a layer that configures an endpoint inserts it.
@@ -379,6 +528,16 @@
   reason: >-
     Typed product and operational event channels over host.otlplog; analytics
     and telemetry are off by default, so only a layer the user adds inserts it.
+# The consented session upload (DH-D-VIEW-9, C176) sends a session's redacted
+# records through host.otlplog under the session-upload permit, only after the
+# owner authorises a preview; the kind is off by default with no endpoint, so no
+# shipped profile mounts it and a layer that turns it on inserts it with
+# host.otlplog.
+- name: session.upload
+  owner: A01
+  reason: >-
+    Consented session upload over host.otlplog; session-upload is off by default
+    with no endpoint, so only a layer the user adds inserts it.
 # Shell usage counting (DH-D-UICORE-9, C175) records page views and shortcut
 # uses through host.report, which no shipped profile mounts, so a layer that
 # turns analytics on inserts it with host.report.
@@ -387,3 +546,12 @@
   reason: >-
     Page-view and shortcut events through host.report; analytics is off by
     default, so only a layer the user adds inserts it.
+# Session-log contribution (DH-D-STORE-9, C177) sends bounded export lines under
+# the session-log-contribution permit; the kind and the setting are off by
+# default and no vendor key exists (D-M5-3, DH-E-STORE-4 open), so no shipped
+# profile mounts it.
+- name: session.logupload
+  owner: A01
+  reason: >-
+    Session-log contribution to the vendor under its sharing permit; off by
+    default with no endpoint, so only a layer the user adds inserts it.

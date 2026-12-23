@@ -1,0 +1,21 @@
+# x.browser-mcp: the optional bundle of x.browser.mcp (DH-D-XCUA-3, C205,
+# x-cua-browser-voice.md §6.1), off by default (M5-OPT-1): no shipped profile
+# stacks it. An operator who has Node and Playwright MCP or Chrome DevTools MCP
+# installed turns the group on and sets the recipe and serverEntry; the browser
+# seam, its tools and the provider then mount together, and the browser_* tools
+# drive the Node server. Each origin the browser reaches still needs the
+# operator's web-fetch opt-in (host.sharing), and browser.service's guard asks
+# about every request the server's browser makes, through the provider's proxy.
+- insert:
+    - id: x.browser
+      group: true
+      disabled: true
+      children:
+        - id: service
+          name: browser.service
+        - id: tools
+          name: browser.tools
+        - id: mcp
+          name: x.browser.mcp
+          config:
+            recipe: playwright

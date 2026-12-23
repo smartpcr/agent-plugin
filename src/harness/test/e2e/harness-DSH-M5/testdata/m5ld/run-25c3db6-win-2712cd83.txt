@@ -1,0 +1,15 @@
+m5ld run record
+commit: 25c3db6ae707f76de1e21369cf119635284fad7e
+command: GOWORK=off go -C src/harness test -count=1 -timeout 30m -p=8 -skip '^(TestBudget|TestStageFailureBeforeReadyReprobesOnce$|TestRepositoryPassesEveryGate$)' ./internal/session/logupload ./internal/testkit/vendorlog
+resolved: GOWORK=off GOFLAGS=-p=16 GOMAXPROCS=16 DSH_GATE_SELF= go -C src/harness test -count=1 -timeout 30m -p=8 -skip ^(TestBudget|TestStageFailureBeforeReadyReprobesOnce$|TestRepositoryPassesEveryGate$) ./internal/session/logupload ./internal/testkit/vendorlog
+host: windows/amd64
+go: go version go1.27.5 windows/amd64
+worktree: clean before the run
+started: 2026-12-22T21:27:22Z
+elapsed: 9.5
+exit: 0
+--- output ---
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/logupload	2.148s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/vendorlog	0.235s
+--- end of output ---
+sha256: 1ba41dfc183ea3714f67754627a46a10eadf6ddd47149e6ca1023221a4bfcde1

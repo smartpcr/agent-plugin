@@ -3,6 +3,7 @@ package builtin
 import (
 	"context"
 	"fmt"
+	"os"
 	"reflect"
 	"time"
 
@@ -14,10 +15,12 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/context/compact/basic"
 	compactcmd "github.com/smartpcr/agent-plugin/src/harness/internal/context/compact/command"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/context/compact/imageoffload"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/context/compact/recall"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/context/fileref"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/context/instructions"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/context/request"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/context/sessionref"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/context/tmux"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/team"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/workflow"
@@ -39,6 +42,8 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/watch"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/fs"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/ops"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/shellexec"
 )
 
 // ViewsName is the catalogue name of the process's fold registry (DH-D-VIEW-1,
@@ -214,6 +219,36 @@ var compactBasic = cordis.Define(CompactName, func(ctx *cordis.Context, c Compac
 	return err
 }, cordis.WithDefaults(defaultCompactConfig), cordis.WithInject(request.Key.Name(), llm.RuntimeKey.Name(), agent.Agents.Name(), views.Key.Name()))
 
+// RecallName is the catalogue name of the compaction recall tools
+// (DH-D-CONTEXT-10, C164).
+const RecallName = "compact.recall"
+
+// compactRecall is compact.recall: a preset child beside compact.basic that
+// registers history_read and history_search in the revision's scope. Each
+// call reads the calling agent's live session only (recall.Sessions), so the
+// tools never open another session. Its config is recall.Config.
+var compactRecall = cordis.Define(RecallName, func(ctx *cordis.Context, cfg recall.Config) error {
+	svc, err := tools.Key.Get(ctx)
+	if err != nil {
+		return err
+	}
+	agents, err := agent.Agents.Get(ctx)
+	if err != nil {
+		return err
+	}
+	live := liveSessions(agents)
+	rc, err := recall.New(func(_ context.Context, caller agent.Ref) (recall.Log, error) { return live(caller) }, cfg)
+	if err != nil {
+		return err
+	}
+	for _, d := range rc.Declarations() {
+		if _, err := svc.Register(ctx, d); err != nil {
+			return err
+		}
+	}
+	return nil
+}, cordis.WithDefaults(recall.Default), cordis.WithInject(tools.Key.Name(), agent.Agents.Name()))
+
 // liveSessions is the live session of an agent in the registry.
 func liveSessions(reg agent.Registry) func(agent.Ref) (session.Session, error) {
 	return func(r agent.Ref) (session.Session, error) {
@@ -310,8 +345,8 @@ func (c ClockConfig) Validate() error { return c.Config.Validate() }
 // contextClock is context.clock: it registers clock.Contributor on the
 // revision's request pipeline, so each step carries the time and the user's
 // zone. The clock is the one under clock.NowKey, else time.Now. The terminal
-// location is a separate contributor and stays off (M4-C-10). Its config is
-// ClockConfig.
+// location is context.tmux, a separate contributor that is off by default. Its
+// config is ClockConfig.
 var contextClock = cordis.Define(ClockName, func(ctx *cordis.Context, c ClockConfig) error {
 	cfg := c.Config
 	pipe, err := request.Key.Get(ctx)
@@ -325,6 +360,34 @@ var contextClock = cordis.Define(ClockName, func(ctx *cordis.Context, c ClockCon
 	_, err = pipe.Register(ctx, clock.Contributor{Config: cfg, Now: now})
 	return err
 }, cordis.WithDefaults(defaultClockConfig), cordis.WithInject(request.Key.Name()))
+
+// TmuxName is the catalogue name of the terminal-location contributor
+// (DH-D-CONTEXT-11, C165).
+const TmuxName = "context.tmux"
+
+// contextTmux is context.tmux: it registers tmux.Contributor on the revision's
+// request pipeline, probing through the bash executor under the session's
+// sandbox policy, for the pane the host's own environment and terminal name.
+// No shipped layer mounts it (off by default, impl.md sec. 9.1).
+var contextTmux = cordis.Define(TmuxName, func(ctx *cordis.Context, cfg tmux.Config) error {
+	if err := cfg.Validate(); err != nil {
+		return err
+	}
+	pipe, err := request.Key.Get(ctx)
+	if err != nil {
+		return err
+	}
+	shells, err := shellexec.Key.Get(ctx)
+	if err != nil {
+		return err
+	}
+	resolver, err := sandbox.ResolverKey.Get(ctx)
+	if err != nil {
+		return err
+	}
+	_, err = pipe.Register(ctx, tmux.Contributor{Config: cfg, Host: tmux.HostFromEnv(os.Getenv), Probe: tmux.ShellProbe{Shells: shells, Resolver: resolver}})
+	return err
+}, cordis.WithInject(request.Key.Name(), shellexec.Key.Name(), sandbox.ResolverKey.Name()))
 
 // userHomes fills the user-global chain's homes the config leaves empty
 // (context-compaction-skill.md sec. 6.2): HarnessHome is the launch's home
@@ -366,6 +429,7 @@ func Context() []catalog.Item {
 	return []catalog.Item{
 		{Name: InstructionsName, Component: contextInstructions, Config: reflect.TypeFor[instructions.Config](), Provides: []string{request.Key.Name()}},
 		{Name: ClockName, Component: contextClock, Config: reflect.TypeFor[ClockConfig]()},
+		{Name: TmuxName, Component: contextTmux, Config: reflect.TypeFor[tmux.Config]()},
 		{Name: SessionRefName, Component: contextSessionRef, Config: reflect.TypeFor[sessionref.Config]()},
 		{Name: FileRefName, Component: contextFileRef, Config: reflect.TypeFor[fileref.Config](), Provides: []string{fileref.Key.Name()}},
 	}
@@ -447,9 +511,10 @@ func storeQuery(ctx *cordis.Context) func(context.Context) (*query.Service, erro
 }
 
 // Compact is the compaction family's items: the basic engine, a preset child
-// beside context.instructions.
+// beside context.instructions, and the recall tools over what it replaced.
 func Compact() []catalog.Item {
 	return []catalog.Item{
 		{Name: CompactName, Component: compactBasic, Config: reflect.TypeFor[CompactConfig]()},
+		{Name: RecallName, Component: compactRecall, Config: reflect.TypeFor[recall.Config]()},
 	}
 }

@@ -1,0 +1,14 @@
+fcr run record
+label: s1-race
+commit: 721165f7ab83eb452f4c37aa28f69500c0011f20
+host: WSL Ubuntu-24.04
+go: go version go1.27.5 linux/amd64
+checkout: fresh clean shallow checkout /home/dsh/.cache/dsh-e2e/pcr.Khn0jP/r in WSL Ubuntu-24.04 at 721165f7ab83eb452f4c37aa28f69500c0011f20; git status --porcelain --untracked-files=all printed nothing
+command: GOWORK=off go -C src/harness test -tags= -count=3 -race -run '^TestFleetBranch' ./internal/connect/mcp/fleet
+started: 2026-12-18T20:48:34Z
+elapsed: 14.6
+exit: 0
+--- output ---
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp/fleet	9.160s
+--- end of output ---
+sha256: c3b35cbff9e672ead47c15399c2555753cfa40a41a91460ccfe9e4c390a58c1c

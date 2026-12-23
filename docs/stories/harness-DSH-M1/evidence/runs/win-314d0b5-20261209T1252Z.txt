@@ -1,0 +1,64 @@
+harness-gate evidence record
+commit: 314d0b5f385b0a23ae09b4272fa31379f40111bd
+tree: clean (git status --porcelain --untracked-files=all is empty)
+command: harness-gate --root ../.. --evidence E:\work\lanes\dhs14m5-314d0b5\docs\stories\harness-DSH-M1\evidence\runs\win-314d0b5-20261209T1252Z.txt
+goos/goarch: windows/amd64
+go version: go version go1.27.4 windows/amd64
+go floor: go1.27.4 (src/harness/go.mod); children run with GOTOOLCHAIN=go1.27.4
+goroot: C:\Program Files\Go
+cc: gcc
+cc --version: gcc (Rev5, Built by MSYS2 project) 16.1.0
+host os: Microsoft Windows [Version 10.0.28000.3501]
+children: CI=1
+started: 2026-12-09T12:52:52Z
+--- output ---
+harness-gate: toolchain go1.27.4 (the go floor of src/harness/go.mod; children run with GOTOOLCHAIN=go1.27.4, GOROOT=C:\Program Files\Go)
+harness-gate: gate 1/14 gofmt -- every Go file is gofmt-formatted
+gofmt: 2818 files checked
+harness-gate: PASS gofmt (3.066s)
+harness-gate: gate 2/14 vet -- go vet and the project's own analyzers (nosleep, onespawn, cleanup, fuzzcheck, rootcall, typeassert, scenarioimport, lintignore), also on the e2e layer; prints the //lint:ignore exception total
+ok   src/go: go vet -tags= ./...
+ok   src/go: go vet -tags=replay,scenario,bench ./...
+ok   src/go: go vet -tags=e2e ./...
+ok   src/sdk: go vet -tags= ./...
+ok   src/sdk: go vet -tags=replay,scenario,bench ./...
+ok   src/sdk: go vet -tags=e2e ./...
+ok   src/harness: go vet -tags= ./...
+ok   src/harness: go vet -tags=replay,scenario,bench ./...
+ok   src/harness: go vet -tags=e2e ./...
+ok   src/go: go vet -tags= -vettool=C:\Users\XIAODO~1.RED\AppData\Local\Temp\go-build2910335219\b001\exe\harness-gate.exe ./...: 2 findings, checked against the vet baseline below
+ok   src/go: go vet -tags=replay,scenario,bench -vettool=C:\Users\XIAODO~1.RED\AppData\Local\Temp\go-build2910335219\b001\exe\harness-gate.exe ./...: 2 findings, checked against the vet baseline below
+ok   src/go: go vet -tags=e2e -vettool=C:\Users\XIAODO~1.RED\AppData\Local\Temp\go-build2910335219\b001\exe\harness-gate.exe ./...: 2 findings, checked against the vet baseline below
+ok   src/sdk: go vet -tags= -vettool=C:\Users\XIAODO~1.RED\AppData\Local\Temp\go-build2910335219\b001\exe\harness-gate.exe ./...
+ok   src/sdk: go vet -tags=replay,scenario,bench -vettool=C:\Users\XIAODO~1.RED\AppData\Local\Temp\go-build2910335219\b001\exe\harness-gate.exe ./...
+ok   src/sdk: go vet -tags=e2e -vettool=C:\Users\XIAODO~1.RED\AppData\Local\Temp\go-build2910335219\b001\exe\harness-gate.exe ./...
+ok   src/harness: go vet -tags= -vettool=C:\Users\XIAODO~1.RED\AppData\Local\Temp\go-build2910335219\b001\exe\harness-gate.exe ./...: 133 findings, checked against the vet baseline below
+ok   src/harness: go vet -tags=replay,scenario,bench -vettool=C:\Users\XIAODO~1.RED\AppData\Local\Temp\go-build2910335219\b001\exe\harness-gate.exe ./...: 156 findings, checked against the vet baseline below
+ok   src/harness: go vet -tags=e2e -vettool=C:\Users\XIAODO~1.RED\AppData\Local\Temp\go-build2910335219\b001\exe\harness-gate.exe ./...: 156 findings, checked against the vet baseline below
+vet baseline: 0 new, 181 known (tools/harness-gate/vet-baseline.txt), 13 fixed and removable
+vet baseline: remove the fixed entries with: harness-gate vet-baseline
+exceptions: 201 (SA1019 3, SA2001 1, U1000 2, cleanup 2, errdiscard 3, onespawn 1, scenarioimport 128, typeassert 61)
+harness-gate: PASS vet (2m53.047s)
+harness-gate: gate 3/14 staticcheck -- the pinned staticcheck per module, with -tags= and -tags=replay,scenario,bench
+FAIL src/go: staticcheck -tags= ./...
+cordis\subscribe_test.go:120:2: this value of kids is never used (SA4006)
+FAIL src/go: staticcheck -tags=replay,scenario,bench ./...
+cordis\subscribe_test.go:120:2: this value of kids is never used (SA4006)
+ok   src/sdk: staticcheck -tags= ./...
+ok   src/sdk: staticcheck -tags=replay,scenario,bench ./...
+FAIL src/harness: staticcheck -tags= ./...
+internal\host\telemetry\report\report_test.go:21:5: var pageView is unused (U1000)
+internal\media\computer\policy.go:85:21: should convert a (type args) to WindowRef instead of using struct literal (S1016)
+FAIL src/harness: staticcheck -tags=replay,scenario,bench ./...
+internal\host\telemetry\report\report_test.go:21:5: var pageView is unused (U1000)
+internal\media\computer\policy.go:85:21: should convert a (type args) to WindowRef instead of using struct literal (S1016)
+harness-gate: FAIL staticcheck (1m39.669s)
+src/go: staticcheck -tags= ./...: exit status 1
+src/go: staticcheck -tags=replay,scenario,bench ./...: exit status 1
+src/harness: staticcheck -tags= ./...: exit status 1
+src/harness: staticcheck -tags=replay,scenario,bench ./...: exit status 1
+harness-gate: FAILED at gate staticcheck
+--- end of output ---
+ended: 2026-12-09T12:57:28Z
+exit: 1
+sha256: f11d1b1836e47c045ab65688c89a22dbb6fed15e0418334b7e863328c01e2968

@@ -14,7 +14,6 @@ import (
 	"maps"
 	"runtime"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -101,6 +100,9 @@ type Options struct {
 	// ParallelTools lists, per server, the raw tool names whose calls may
 	// overlap with others; every other tool runs exclusive (parallelTools).
 	ParallelTools map[string][]string
+	// Disclosure fixes, per server, how its tools are declared whatever their
+	// count; a server not listed follows DeferAbove.
+	Disclosure map[string]tools.Disclosure
 	// DiscoverTimeout bounds a prompt listing: 0 is DefaultDiscoverTimeout.
 	DiscoverTimeout time.Duration
 	// RetryDelay: 0 is DefaultRetryDelay.
@@ -499,9 +501,12 @@ func (b *Bridge) build(name string) (ds []*tools.Declaration, text string, warn 
 		}
 	}
 	listed := b.o.Fleet.Tools(name)
-	disclosure := tools.Full
-	if b.o.DeferAbove > 0 && len(listed) > b.o.DeferAbove {
-		disclosure = tools.Deferred
+	disclosure, fixed := b.o.Disclosure[name]
+	if !fixed {
+		disclosure = tools.Full
+		if b.o.DeferAbove > 0 && len(listed) > b.o.DeferAbove {
+			disclosure = tools.Deferred
+		}
 	}
 	for _, t := range listed {
 		ds = append(ds, b.declare(name, t, disclosure))
@@ -552,35 +557,9 @@ func (b *Bridge) declare(server string, t conn.Tool, d tools.Disclosure) *tools.
 	})
 }
 
-// render is a result as the model reads it (the connector's Result
-// projection): text blocks as they are; an embedded text resource as its text
-// under a line naming its URI and the server; a resource link by name and URI;
-// any other content (image, audio, binary) as a line naming its type, media type
-// and size, since a tool result carries no binary part to a model.
-func render(server string, r conn.Result) string {
-	var parts []string
-	for _, bl := range r.Blocks {
-		switch {
-		case bl.Type == "text":
-			parts = append(parts, bl.Text)
-		case bl.Type == "resource" && bl.Data == "":
-			parts = append(parts, "["+words("resource", bl.URI, bl.MIMEType, "from MCP server", strconv.Quote(server))+"]", bl.Text)
-		case bl.Type == "resource_link":
-			parts = append(parts, "["+words("resource link", bl.Name, bl.URI, bl.MIMEType)+"]")
-		default:
-			parts = append(parts, fmt.Sprintf("[%s content, %d base64 bytes, not shown]", words(bl.Type, bl.URI, bl.MIMEType), len(bl.Data)))
-		}
-	}
-	if len(parts) == 0 && len(r.Structured) > 0 {
-		return string(r.Structured)
-	}
-	return strings.Join(parts, "\n")
-}
-
-// words joins the non-empty ws with spaces.
-func words(ws ...string) string {
-	return strings.Join(slices.DeleteFunc(ws, func(w string) bool { return w == "" }), " ")
-}
+// render is a result as the model reads it: fleet.Render, the projection the
+// prompt bridge also uses.
+func render(server string, r conn.Result) string { return fleet.Render(server, r) }
 
 // SetPrompt attaches the prompt service, or detaches it with nil, for a host
 // whose prompt service is provided or withdrawn after the bridge started. Every
