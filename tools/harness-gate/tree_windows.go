@@ -8,8 +8,10 @@ import (
 	"fmt"
 	"io"
 	"os/exec"
+	"slices"
 	"sync"
 	"syscall"
+	"time"
 
 	"golang.org/x/sys/windows"
 
@@ -49,18 +51,147 @@ func ownTree(cmd *exec.Cmd) {
 
 // holdTree puts the started, still suspended child of cmd in a new job object,
 // which every process it starts joins, then resumes it, and returns the kill of
-// the whole job; the first call also closes the job. The job is kill-on-close, so
-// the tree also dies if this process dies before calling the kill.
+// the whole job, which also closes the job. The job is kill-on-close, so the tree
+// also dies if this process dies before calling the kill.
+//
+// A process that is still ending holds its working directory open, so the kill
+// returns only when every process it killed has ended, or with an error naming
+// those still running after treeEndWithin. The kill runs once: a call made
+// meanwhile waits for it, and every call returns the first one's result.
 func holdTree(cmd *exec.Cmd) (kill func() error, err error) {
 	j, err := newJobTree(cmd)
 	if err != nil {
 		return nil, err
 	}
-	var once sync.Once
-	return func() (err error) {
-		once.Do(func() { err = errors.Join(j.kill(), j.close()) })
-		return err
-	}, nil
+	return sync.OnceValue(j.end), nil
+}
+
+// treeEndWithin bounds the wait of holdTree's kill for the processes it killed.
+const treeEndWithin = 10 * time.Second
+
+// treeKillListed is nil outside tests. holdTree's kill calls it once it holds
+// every process the job lists, before it terminates the job, and its error is
+// part of the kill's.
+var treeKillListed func() error
+
+// end closes the job to new processes, terminates it, waits until each of its
+// processes has ended and closes it.
+func (j *jobTree) end() error {
+	var errs []error
+	errs = append(errs, j.refuseNew())
+	held := map[int]windows.Handle{}
+	_, err := j.hold(held)
+	errs = append(errs, err)
+	if treeKillListed != nil {
+		errs = append(errs, treeKillListed())
+	}
+	errs = append(errs, j.kill(), j.awaitEnd(held), j.close())
+	return errors.Join(errs...)
+}
+
+// refuseNew makes every later attempt of the job's processes to start another one
+// fail. Windows accepts the limit below the number already running.
+func (j *jobTree) refuseNew() error {
+	limit := windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION{}
+	limit.BasicLimitInformation.LimitFlags = windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | windows.JOB_OBJECT_LIMIT_ACTIVE_PROCESS
+	limit.BasicLimitInformation.ActiveProcessLimit = 1
+	if _, err := windows.SetInformationJobObject(j.job, windows.JobObjectExtendedLimitInformation, uintptr(unsafe.Pointer(&limit)), uint32(unsafe.Sizeof(limit))); err != nil {
+		return fmt.Errorf("SetInformationJobObject: active-process limit: %w", err)
+	}
+	return nil
+}
+
+// hold opens for waiting each process the job lists that held lacks, and returns
+// the pids it lacked. A process that has already ended is passed over. One that
+// cannot be opened is an error, reported once: it is held without a handle.
+func (j *jobTree) hold(held map[int]windows.Handle) (lacked []int, err error) {
+	pids, err := j.list()
+	if err != nil {
+		return nil, err
+	}
+	var errs []error
+	for _, pid := range pids {
+		if _, ok := held[pid]; ok {
+			continue
+		}
+		lacked = append(lacked, pid)
+		h, err := windows.OpenProcess(windows.SYNCHRONIZE, false, uint32(pid))
+		if errors.Is(err, windows.ERROR_INVALID_PARAMETER) { // no such process
+			continue
+		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("OpenProcess %d: %w", pid, err))
+		}
+		held[pid] = h
+	}
+	return lacked, errors.Join(errs...)
+}
+
+// awaitEnd waits, for treeEndWithin in all, until the terminated job lists no
+// process that held lacks and every process of held has ended, and closes the
+// handles of held.
+func (j *jobTree) awaitEnd(held map[int]windows.Handle) error {
+	var errs []error
+	var running []int
+	deadline := time.Now().Add(treeEndWithin)
+	for {
+		lacked, err := j.hold(held)
+		errs = append(errs, err)
+		if len(lacked) == 0 {
+			break
+		}
+		if !time.Now().Before(deadline) {
+			for _, pid := range lacked {
+				if _, ok := held[pid]; !ok {
+					running = append(running, pid)
+				}
+			}
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	for pid, h := range held {
+		if h == 0 {
+			continue
+		}
+		left := max(time.Until(deadline), 0)
+		switch ev, err := windows.WaitForSingleObject(h, uint32(left.Milliseconds())); {
+		case err != nil:
+			errs = append(errs, fmt.Errorf("WaitForSingleObject %d: %w", pid, err))
+		case ev != windows.WAIT_OBJECT_0:
+			running = append(running, pid)
+		}
+		if err := windows.CloseHandle(h); err != nil {
+			errs = append(errs, fmt.Errorf("CloseHandle %d: %w", pid, err))
+		}
+	}
+	if len(running) > 0 {
+		slices.Sort(running)
+		errs = append(errs, fmt.Errorf("processes of the killed tree still running after %s: %v", treeEndWithin, running))
+	}
+	return errors.Join(errs...)
+}
+
+// list is the pids of every process in the job, however many there are.
+func (j *jobTree) list() ([]int, error) {
+	// JOBOBJECT_BASIC_PROCESS_ID_LIST: two uint32 counts, then the pids.
+	const counts = 8 / unsafe.Sizeof(uintptr(0))
+	for size := 64; ; size *= 2 {
+		buf := make([]uintptr, int(counts)+size)
+		err := windows.QueryInformationJobObject(j.job, windows.JobObjectBasicProcessIdList, uintptr(unsafe.Pointer(&buf[0])), uint32(len(buf))*uint32(unsafe.Sizeof(buf[0])), nil)
+		if errors.Is(err, windows.ERROR_MORE_DATA) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("QueryInformationJobObject: %w", err)
+		}
+		inList := (*[2]uint32)(unsafe.Pointer(&buf[0]))[1]
+		pids := make([]int, 0, inList)
+		for _, id := range buf[counts:][:inList] {
+			pids = append(pids, int(id))
+		}
+		return pids, nil
+	}
 }
 
 // holdLaneTree is holdTree for lanerun, which also asks which processes of the
