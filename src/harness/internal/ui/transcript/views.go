@@ -187,9 +187,13 @@ func (s *Service) node(ctx context.Context, env ui.Req, r Row, oob bool, foot fu
 	// A node's attachments are drawn by the gallery partial after it
 	// (DH-D-UICHAT-9): images open in the lightbox, files download, copy and
 	// drag out, all on the session.attachment byte route, which answers only a
-	// ref this session holds.
+	// ref this session holds. A name is masked as sent text is; the text itself
+	// is not, for a masked one no longer reads as a chip.
 	if d.Files != nil {
 		if files := fileactions.Attached(r.Session, d.Files(r.Body)); len(files) > 0 {
+			for i := range files {
+				files[i].Name = s.mask.Text(files[i].Name)
+			}
 			n.Shell = ui.Join(n.Shell, viewOf(fileactions.Gallery(env, n.ID+"-files", files)))
 		}
 	}

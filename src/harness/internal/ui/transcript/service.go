@@ -40,8 +40,8 @@ type Options struct {
 	// with its cause, an update before its start); nil drops the reports.
 	Warn func(format string, args ...any)
 	// Known masks the credential values the secret store has released
-	// (secret.Store.MaskString) in sent user text, beside the format table of
-	// internal/ui/mask; nil masks the format table's matches only.
+	// (secret.Store.MaskString) in sent user text and in the names of the files
+	// a node carries, beside the format table of internal/ui/mask; nil masks the format table's matches only.
 	Known func(string) string
 	// Footer is called once per session a render draws, and what it returns
 	// draws what follows each assistant message at seq in sid for env: the
@@ -68,6 +68,8 @@ type Service struct {
 	o    Options
 	page conversation.Config
 	mem  *memBackend
+	// mask masks credentials in sent text and in the gallery's file names.
+	mask mask.Masker
 	// locks serializes the fold of one session in this process; commit's mark
 	// check covers another process folding the same session.
 	locksMu sync.Mutex
@@ -123,9 +125,9 @@ var _ stream.Renderer = (*Service)(nil)
 
 // New is a Service over o with the built-in node kinds registered.
 func New(o Options) *Service {
-	s := &Service{reg: newRegistry(), o: o, page: o.Page.WithDefaults(), mem: newMemBackend(), tails: &live.Tails{}, locks: map[string]*sync.Mutex{},
+	s := &Service{reg: newRegistry(), o: o, page: o.Page.WithDefaults(), mem: newMemBackend(), mask: mask.New(o.Known), tails: &live.Tails{}, locks: map[string]*sync.Mutex{},
 		region: &region{sh: o.Shell}}
-	for _, d := range builtins(mask.New(o.Known)) {
+	for _, d := range builtins(s.mask) {
 		if _, err := s.reg.define(d); err != nil {
 			panic(err)
 		}

@@ -22,6 +22,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/golden"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/temphome"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/mask"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/shell"
 )
 
@@ -353,6 +354,30 @@ func TestGalleryFollowsEveryNodeThatCarriesFiles(t *testing.T) {
 	// The remote image still waits for consent: never an <img> of its address.
 	if strings.Contains(h, `src="https://example.com/x.png"`) {
 		t.Errorf("a remote image is drawn without consent:\n%s", h)
+	}
+}
+
+// The gallery masks a credential in a file's name as the message above it does
+// (H-8), a key of the format table and a value the secret store released; the
+// file keeps its address and its kind.
+func TestGalleryMasksCredentialsInNames(t *testing.T) {
+	apiKey := "sk-proj-" + strings.Repeat("Ab3x", 8)
+	r := record(t)
+	r.user(t, "u1", "see ["+apiKey+".png](dsh-attachment:image:aa) and [hunter2 notes.txt](dsh-attachment:file:bb)")
+	s := New(Options{Query: func() (*query.Service, bool) { return r.q, true },
+		Known: func(s string) string { return strings.ReplaceAll(s, "hunter2", mask.Redacted) }})
+	h := ok(s.Page(bg, ui.Req{}, "s1")).Main.String()
+	if strings.Contains(h, apiKey) || strings.Contains(h, "hunter2") {
+		t.Errorf("a credential in a file's name is drawn:\n%s", h)
+	}
+	for _, want := range []string{
+		`data-name="` + mask.Redacted + `.png" data-ref="image:aa"`,
+		`href="/sessions/s1/attachments/image:aa" data-lightbox=`,
+		`data-name="` + mask.Redacted + ` notes.txt" data-ref="file:bb"`,
+	} {
+		if !strings.Contains(h, want) {
+			t.Errorf("the gallery lacks %s:\n%s", want, h)
+		}
 	}
 }
 
