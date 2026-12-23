@@ -2,6 +2,7 @@ package sessionshare
 
 import (
 	"context"
+	"time"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
@@ -11,6 +12,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/kv"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/nav"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/shell"
 )
 
@@ -94,8 +96,19 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 		if err := sh.Contribute(ctx, h.header()); err != nil {
 			return err
 		}
-		_, err = Changed.On(ctx, func(*cordis.Context, Share) error { sh.Refresh(); return nil })
+		_, err = Changed.On(ctx, func(*cordis.Context, Share) error { h.forget(); sh.Refresh(); return nil })
 		return err
+	}); err != nil {
+		return err
+	}
+	// The session list is optional too: its rows are marked while ui.nav, which
+	// declares the region, is loaded.
+	if _, err := ctx.Inject([]string{shell.Key.Name(), nav.Key.Name()}, func(ctx *cordis.Context) error {
+		sh, err := shell.Key.Get(ctx)
+		if err != nil {
+			return err
+		}
+		return sh.Contribute(ctx, h.mark())
 	}); err != nil {
 		return err
 	}
@@ -124,4 +137,49 @@ func (h *handlers) header() shell.Contribution {
 			}
 			return statusView.HTML(rq, h.badgeOf(rq, session.ID(sc.Session), st))
 		}}
+}
+
+// mark is the owner's mark on the session list row of every session with a live
+// share, whichever host process on this home holds it.
+func (h *handlers) mark() shell.Contribution {
+	return shell.Contribution{Region: nav.RegionMark, ID: Name + "/mark",
+		Render: func(ctx context.Context, rq ui.Req, sc shell.Scope, _ ui.SafeHTML) (ui.SafeHTML, error) {
+			p := access.Principal{Kind: rq.Principal.Kind, ID: rq.Principal.ID}
+			if sc.Session == "" || !p.IsOwner() || !h.shared(ctx, session.ID(sc.Session)) {
+				return ui.SafeHTML{}, nil
+			}
+			return markView.HTML(rq, sc.Session)
+		}}
+}
+
+// elsewhereFor is how long one read of the other processes' shares serves the
+// session list, which asks once per row.
+const elsewhereFor = time.Second
+
+// shared reports a live share of sid, held here or by another host process.
+func (h *handlers) shared(ctx context.Context, sid session.ID) bool {
+	if len(h.reg.List(sid)) > 0 {
+		return true
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.elsewhere == nil || time.Since(h.elsewhereAt) > elsewhereFor {
+		rows, err := h.reg.Elsewhere(ctx, "")
+		if err != nil {
+			h.log("%s: reading the share audit: %v", Name, err)
+			return false
+		}
+		h.elsewhere, h.elsewhereAt = map[session.ID]bool{}, time.Now()
+		for _, a := range rows {
+			h.elsewhere[a.Session] = true
+		}
+	}
+	return h.elsewhere[sid]
+}
+
+// forget drops the last read of the other processes' shares.
+func (h *handlers) forget() {
+	h.mu.Lock()
+	h.elsewhere = nil
+	h.mu.Unlock()
 }

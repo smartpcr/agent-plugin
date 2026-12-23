@@ -151,6 +151,10 @@ func domID(k NodeKey) string {
 	return b.String()
 }
 
+func (s *Service) canLoadImage(env ui.Req, sid string) bool {
+	return s.o.CanLoadImage == nil || s.o.CanLoadImage(env, sid)
+}
+
 // node is r drawn by its definition, an assistant message followed by what
 // foot draws for it; a failed fold, a kind no longer registered or a View that
 // panics is the one "could not render" row.
@@ -185,7 +189,7 @@ func (s *Service) node(env ui.Req, r Row, oob bool, foot func(int64) (ui.SafeHTM
 	// slot each after the message, none of them an <img>.
 	if r.Kind == KindAssistant {
 		if addrs := render.RemoteImages(Text(r)); len(addrs) > 0 {
-			n.Shell = ui.Join(n.Shell, viewOf(remoteimage.Slots(env, r.Session, int64(r.Seq), addrs)))
+			n.Shell = ui.Join(n.Shell, viewOf(remoteimage.Slots(env, r.Session, int64(r.Seq), addrs, s.canLoadImage(env, r.Session))))
 		}
 		if foot != nil {
 			f, err := foot(int64(r.Seq))

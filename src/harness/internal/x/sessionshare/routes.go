@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
@@ -42,6 +43,11 @@ type handlers struct {
 	signIn  auth.Service
 	changed func(Share)
 	log     func(format string, args ...any)
+
+	// elsewhere are the sessions another host process shares, as last read.
+	mu          sync.Mutex
+	elsewhere   map[session.ID]bool
+	elsewhereAt time.Time
 }
 
 func (h *handlers) routes() []web.Route {

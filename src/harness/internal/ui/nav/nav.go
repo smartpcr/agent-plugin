@@ -67,6 +67,9 @@ type Deps struct {
 	// names its session menu (data-menu, DH-D-UIKIT-7) only when "session" has
 	// one, so a right-click elsewhere keeps the browser's menu.
 	Menus func(kind string) bool
+	// Marks is what other components mark session sid's row with, drawn in its
+	// status cell (RegionMark); empty draws nothing.
+	Marks func(ctx context.Context, rq ui.Req, sid session.ID) ui.SafeHTML
 	// RequestID is the requestId a new-session form carries; random by default.
 	RequestID func() string
 	// Interval is how often the facts are read for a change; DefaultInterval
@@ -228,6 +231,8 @@ type (
 		Title   kit.Text
 		Status  Status
 		Badge   *kit.Badge
+		// Marks are the contributed marks beside the badge (RegionMark).
+		Marks   ui.SafeHTML
 		Current bool
 		OOB     bool
 		// The row's menu: Name prefills rename, Pinned picks pin or unpin, Token
@@ -291,7 +296,7 @@ const templates = `{{define "nav.side"}}
 <button type="submit" class="k-button" data-variant="secondary" data-size="small">{{t "nav.new-session"}}</button></form>{{end}}
 {{define "nav.row"}}<li class="k-row nav-row" id="{{.ID}}"{{with .Status}} data-status="{{.}}"{{end}}{{if .OOB}} hx-swap-oob="true"{{end}}>
 {{- /**/ -}}
-<a href="{{.Href}}"{{if .Current}} aria-current="page"{{end}}{{with .Menu}} data-menu="{{.}}"{{end}}>{{template "kit/text" .Title}}</a>{{if .Spinning}} <span class="nav-spinner" aria-hidden="true"></span>{{end}}{{with .Badge}} {{template "kit/badge" .}}{{end}}
+<a href="{{.Href}}"{{if .Current}} aria-current="page"{{end}}{{with .Menu}} data-menu="{{.}}"{{end}}>{{template "kit/text" .Title}}</a>{{if .Spinning}} <span class="nav-spinner" aria-hidden="true"></span>{{end}}{{with .Badge}} {{template "kit/badge" .}}{{end}}{{with .Marks.HTML}} <span class="nav-marks">{{.}}</span>{{end}}
 {{- /* the session's workspace files and previews (ui/preview) */ -}} <a class="nav-files" id="{{.ID}}-files" href="{{.Href}}/files">{{t "preview.files"}}</a>{{template "nav.menu" .}}</li>{{end}}
 {{- /* the row's actions, over the session and workspace routes (DH-D-UISIDE-2) */ -}}
 {{- /* the move forms carry the group's whole order, so they are read when the menu opens (nav.moves), never drawn per row.
@@ -359,6 +364,9 @@ func (n *Nav) model(ctx context.Context, rq ui.Req, current session.ID, drawn ui
 				rv.Menu = rv.Href + "/menus/session"
 			}
 			rv.Badge = rv.Status.badge()
+			if n.d.Marks != nil {
+				rv.Marks = n.d.Marks(ctx, rq, r.ID)
+			}
 			gv.Rows = append(gv.Rows, rv)
 		}
 		if g.Workspace == "" && len(gv.Rows) == 0 {

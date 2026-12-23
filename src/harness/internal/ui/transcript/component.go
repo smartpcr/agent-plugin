@@ -54,6 +54,9 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 	fb := feedbackui.Deps{Service: func() (*feedback.Service, bool) { return feedback.Key.Lookup(ctx) },
 		Can: feedbackui.AccessCan(func() (access.Service, bool) { return access.Key.Lookup(ctx) }), Log: ctx.Logger().Warnf}
 	s := New(Options{Query: t.query, DB: func() (kv.DB, bool) { return kv.DBKey.Lookup(ctx) }, Page: cfg.page(), Warn: ctx.Logger().Warnf, Known: t.known,
+		CanLoadImage: func(env ui.Req, sid string) bool {
+			return fb.Can(context.Background(), access.Principal{Kind: env.Principal.Kind, ID: env.Principal.ID}, remoteimage.RouteLoad, sid)
+		},
 		Footer: func(env ui.Req, sid string) func(int64) (ui.SafeHTML, error) {
 			return fb.Controls(context.Background(), env, sid)
 		},

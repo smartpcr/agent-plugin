@@ -114,7 +114,7 @@ ui.jobs                     C1    -                         -                   
 ui.keyhelp                  C1    -                         -                                                                   -     all
 ui.keys                     C1    -                         ui.keys                                                             -     all
 ui.menu                     C1    -                         ui.menu.registry                                                    -     all
-ui.nav                      C1    -                         -                                                                   -     all
+ui.nav                      C1    -                         ui.nav                                                              -     all
 ui.prefs                    C1    -                         ui.prefs                                                            -     all
 ui.preset                   C1    -                         -                                                                   -     all
 ui.preview                  C1    -                         -                                                                   -     all

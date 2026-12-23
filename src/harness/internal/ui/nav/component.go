@@ -19,6 +19,7 @@ import (
 	sviews "github.com/smartpcr/agent-plugin/src/harness/internal/session/views"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/kv"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/workspace"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/menu"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/nav/reading"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/prefs"
@@ -31,6 +32,26 @@ const Name = "ui.nav"
 
 // ContributionID is the list's contribution to shell.nav.
 const ContributionID = "nav.sessions"
+
+// RegionMark is the List region in each session row's status cell, scoped to
+// that row's session: another component's mark on the session (P-42 (1)).
+const RegionMark = "nav.session.mark"
+
+// Key is the component's service. It is provided once RegionMark is declared and
+// withdrawn with it, so a component that marks rows injects Key and follows the
+// list whenever it loads.
+var Key = cordis.NewServiceKey[*Nav](Name)
+
+// DeclareMarks declares RegionMark on s as an effect of ctx and answers the
+// Deps.Marks that draws it.
+func DeclareMarks(ctx *cordis.Context, s shell.Shell) (func(context.Context, ui.Req, session.ID) ui.SafeHTML, error) {
+	if err := s.Declare(ctx, shell.Region{Name: RegionMark, Kind: shell.List, Doc: "marks in a session row's status cell"}); err != nil {
+		return nil, err
+	}
+	return func(ctx context.Context, rq ui.Req, sid session.ID) ui.SafeHTML {
+		return s.RenderRegion(ctx, rq, RegionMark, shell.Scope{Session: string(sid)}, ui.SafeHTML{})
+	}, nil
+}
 
 // Component is ui.nav: it opens the reading records on storage.db, contributes
 // the list to shell.nav, registers its stream topic and runs its watcher. The
@@ -51,6 +72,10 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 		return err
 	}
 	reads, err := reading.Open(context.Background(), db)
+	if err != nil {
+		return err
+	}
+	marks, err := DeclareMarks(ctx, s)
 	if err != nil {
 		return err
 	}
@@ -83,7 +108,8 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 			r, ok := menu.RegistryKey.Lookup(ctx)
 			return ok && r != nil && r.Has(kind)
 		},
-		Log: ctx.Logger().Warnf,
+		Marks: marks,
+		Log:   ctx.Logger().Warnf,
 	})
 	if err := s.Contribute(ctx, shell.Contribution{Region: shell.RegionNav, ID: ContributionID, Render: n.Render}); err != nil {
 		return err
@@ -107,6 +133,10 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 		go func() { defer close(done); n.Watch(wctx) }()
 		return func() error { cancel(); <-done; return nil }, nil
 	})
+	if err != nil {
+		return err
+	}
+	_, err = Key.Provide(ctx, n)
 	return err
 }, cordis.WithInject(shell.Key.Name(), stream.Key.Name(), kv.DBKey.Name(), web.Key.Name(), prefs.Key.Name()))
 

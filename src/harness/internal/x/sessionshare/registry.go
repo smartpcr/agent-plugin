@@ -410,7 +410,8 @@ func (r *Registry) Audit(ctx context.Context) ([]AuditRow, error) { return r.aud
 
 // Elsewhere are id's shares another host process on the same home holds: audit
 // rows of another listener that record no end and whose Until has not passed.
-// This process cannot stop them; the owner sees them read-only.
+// This process cannot stop them; the owner sees them read-only. An empty id is
+// every session.
 func (r *Registry) Elsewhere(ctx context.Context, id session.ID) ([]AuditRow, error) {
 	rows, err := r.audit.rows(ctx)
 	if err != nil {
@@ -419,7 +420,7 @@ func (r *Registry) Elsewhere(ctx context.Context, id session.ID) ([]AuditRow, er
 	now := time.Now()
 	var out []AuditRow
 	for _, a := range rows {
-		if a.Session == id && a.Open() && a.Listener != r.opts.Origin && now.Before(a.Until) {
+		if (id == "" || a.Session == id) && a.Open() && a.Listener != r.opts.Origin && now.Before(a.Until) {
 			out = append(out, a)
 		}
 	}

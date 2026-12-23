@@ -16,8 +16,14 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/auth"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/listen"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/query"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/views"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/kv"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/workspace"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/golden"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/nav"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/shell"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/sessionshare"
 )
@@ -367,4 +373,100 @@ func TestHeaderFollowsAShellThatLoadsAfterSharing(t *testing.T) {
 	}
 	handle.Dispose()
 	await(func(s string) bool { return !strings.Contains(s, "share-") }, "the share header stays contributed to a shell that unloaded")
+}
+
+// twoSessions lists s1 and s2 in one workspace.
+type twoSessions struct{}
+
+func (twoSessions) ListByProject(context.Context, query.ListOptions) (query.Listing, error) {
+	g := query.Group{Workspace: workspace.Workspace{ID: "w1", Path: "/src/alpha", Title: "alpha"}}
+	for _, id := range []string{"s1", "s2"} {
+		g.Sessions = append(g.Sessions, query.Entry{ID: session.ID(id), Workspace: "w1", Events: 1, Summary: views.ListSummary{Preview: "work on " + id}})
+	}
+	return query.Listing{Groups: []query.Group{g}}, nil
+}
+
+// P-42 (1): the owner's session list marks the shared session's row and no
+// other, for a share of this host or of another process on the home, whether
+// the list loads before or after sharing; nothing else in the list changes, and
+// a list with no live share, or after x.session-share unloads, is as before.
+func TestSharedSessionIsMarkedInTheSessionList(t *testing.T) {
+	h := newRig(t)
+	sh := shell.New()
+	if err := sh.Declare(h.root, shell.Region{Name: shell.RegionHeader, Kind: shell.List}); err != nil {
+		t.Fatal(err)
+	}
+	must(shell.Key.Provide(h.root, sh))
+	marks := must(nav.DeclareMarks(h.root, sh))
+	n := nav.New(nav.Deps{
+		Sessions:  func() (nav.Lister, bool) { return twoSessions{}, true },
+		Access:    func() (access.Service, bool) { return access.NewService(nil), true },
+		RequestID: func() string { return "req" },
+		Marks:     marks,
+	})
+	must(nav.Key.Provide(h.root, n))
+	list := func(p access.Principal) string {
+		t.Helper()
+		return must(n.Render(bg, ui.Req{Lang: "en", Principal: ui.Principal{Kind: p.Kind, ID: p.ID}, FormToken: "form"}, shell.Scope{}, ui.SafeHTML{})).String()
+	}
+	owner := access.OwnerPrincipal()
+	contributed := func() bool {
+		for _, c := range sh.Contributions() {
+			if c.Region == nav.RegionMark {
+				return true
+			}
+		}
+		return false
+	}
+	await := func(want bool) {
+		t.Helper()
+		timeout := time.After(5 * time.Second)
+		for {
+			changed := sh.Changed()
+			if contributed() == want {
+				return
+			}
+			select {
+			case <-changed:
+			case <-timeout:
+				t.Fatalf("the mark's contribution: want %v", want)
+			}
+		}
+	}
+	await(true)
+	bare := list(owner)
+	if strings.Contains(bare, "nav-marks") || strings.Contains(bare, "share-mark") {
+		t.Fatalf("the list is marked with no share: %s", bare)
+	}
+
+	share, _ := h.share(t, "s1", "mark")
+	marked := list(owner)
+	golden.Assert(t, "nav_share_mark", marked+"\n")
+	const mark = ` <span class="nav-marks"><span class="share-mark" data-share-mark="s1">Shared read-only</span></span>`
+	if strings.Count(marked, mark) != 1 || strings.Replace(marked, mark, "", 1) != bare {
+		t.Errorf("sharing s1 changed more than its row's mark:\n%s", marked)
+	}
+	// A viewer gets no list row to mark; were it drawn one, it carries no mark.
+	v := share.Principal()
+	if got := sh.RenderRegion(bg, ui.Req{Lang: "en", Principal: ui.Principal{Kind: v.Kind, ID: v.ID}}, nav.RegionMark, shell.Scope{Session: "s1"}, ui.SafeHTML{}); !got.IsZero() {
+		t.Errorf("a viewer's row is marked: %s", got)
+	}
+
+	// Another host process on this home shares s2.
+	other := must(sessionshare.New(bg, h.db, sessionshare.Options{Origin: "http://127.0.0.1:1"}))
+	if _, _, err := other.Create(bg, ownerPeer, sessionshare.CreateRequest{Session: "s2", Lifetime: time.Hour, Acknowledged: true}); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.status(t, http.MethodDelete, "/sessions/s1/shares/"+string(share.ID), h.owner, url.Values{web.TokenField: {h.token}}); got >= 300 {
+		t.Fatalf("share.stop: %d", got)
+	}
+	if got := list(owner); strings.Contains(got, `data-share-mark="s1"`) || !strings.Contains(got, `data-share-mark="s2"`) {
+		t.Errorf("after s1's share stopped and another process shared s2, the marks are wrong:\n%s", got)
+	}
+	h.fiber.Dispose()
+	await(false)
+	if got := list(owner); got != bare {
+		t.Errorf("the list keeps a mark after x.session-share unloaded:\n%s", got)
+	}
+	_ = other.Close(bg)
 }

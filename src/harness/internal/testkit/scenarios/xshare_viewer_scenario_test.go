@@ -60,13 +60,15 @@ func xsharePreflight(t *testing.T, origin string) {
 // xshareHost starts the built dsh web on s's home, on a terminal of its own
 // (the host prints its launch link only there) through testkit/launcher, with
 // DSH_SCENARIO_XSHARE_LAYER (x.session-share enabled, the network address bound
-// with the test certificate, the replay route) and the extra layers, on port
+// with the test certificate, the replay route) as the home's layer, which the
+// running host follows (xshareLayer), and the extra layers over it, on port
 // ("0" picks one; a restart passes the first host's port so the listener origin,
 // which the share audit is kept under, is the same). The tree is force-stopped
 // at the test's end if still running.
 func xshareHost(t *testing.T, s *scenario.S, port string, extra ...string) (origin, signIn string, h *dshHost) {
 	t.Helper()
-	args := []string{"--home", s.Home, "--layer", writeLayer(t, need(t, "DSH_SCENARIO_XSHARE_LAYER", "layer enabling x.session-share on the network address"))}
+	xshareLayer(t, s, "DSH_SCENARIO_XSHARE_LAYER")
+	args := []string{"--home", s.Home}
 	for _, layer := range extra {
 		args = append(args, "--layer", writeLayer(t, layer))
 	}
@@ -77,6 +79,20 @@ func xshareHost(t *testing.T, s *scenario.S, port string, extra ...string) (orig
 		t.Fatal(err)
 	}
 	return originOf(link), signIn, h
+}
+
+// xshareLayer writes the layer text of input as the home's layer,
+// <home>/config/layer.yml, which a running host reloads. The --layer files lie
+// over it, so an entry it disables stays disabled.
+func xshareLayer(t *testing.T, s *scenario.S, input string) {
+	t.Helper()
+	dir := filepath.Join(s.Home, "config")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "layer.yml"), []byte(need(t, input, "a layer text")), 0o600); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // xsharePort is the port of origin, for a restart on the same listener origin.
@@ -163,8 +179,8 @@ type xshareAudit struct {
 // When (1) the owner opens the share panel, reads the exposure statement and
 // creates a 30-minute share; (2) the viewer opens the link; (3) the owner
 // prompts and approves the tool call; (4) the viewer requests /sessions,
-// another session, the shared session's files and terminal, and posts a prompt
-// and an approval answer; (5) a third fresh profile opens the link again; (6)
+// another session, the shared session's files and terminal, and posts a prompt,
+// an approval answer and the owner's other changes (xshare1Refusals); (5) a third fresh profile opens the link again; (6)
 // the owner presses stop,
 // Then (2) the viewer sees the banner and the transcript with no composer and
 // no sidebar, and the owner's badge says joined; (3) both see every event once
@@ -200,6 +216,16 @@ func TestShareViewerWatchesReadOnly(t *testing.T) {
 	})
 }
 
+// xshare1Refusals are the requests step (4) makes as the viewer: the reads of
+// anything but the shared session, and the requests that would change what the
+// owner has. A route that touches only the viewer's own browser session or
+// device settings (implementation-plan.md P-42 (2)) is not refused and is not
+// listed.
+var xshare1Refusals = []string{
+	"sessions", "other-session", "files", "terminal",
+	"prompt", "approval", "upload", "rename", "fork", "delete", "share-create", "share-stop",
+}
+
 // xshare1Misses names every way r breaks DH-E-XSHARE-1's Then.
 func xshare1Misses(r xshare1Report) []string {
 	var miss []string
@@ -226,7 +252,7 @@ func xshare1Misses(r xshare1Report) []string {
 	if r.ApprovalButton != 0 || r.SecretShown || r.ImageLoaded {
 		add("(3) viewer: %d approval controls, secret shown %v, image loaded %v", r.ApprovalButton, r.SecretShown, r.ImageLoaded)
 	}
-	for _, req := range []string{"sessions", "other-session", "files", "terminal", "prompt", "approval"} {
+	for _, req := range xshare1Refusals {
 		if code, ok := r.Refused[req]; !ok || code < 400 || code == http.StatusNotModified {
 			add("(4) %s answered %d (reported %v), want a refusal", req, code, ok)
 		}

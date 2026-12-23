@@ -227,7 +227,7 @@ func UI() []catalog.Item {
 		{Name: shell.Name, Component: shell.Component, Provides: []string{shell.Key.Name()}},
 		{Name: brand.Name, Component: brand.Component, Config: reflect.TypeFor[brand.Config](), Provides: []string{brand.Key.Name()}},
 		{Name: prefs.Name, Component: prefs.Component, Provides: []string{prefs.Key.Name()}},
-		{Name: nav.Name, Component: nav.Component},
+		{Name: nav.Name, Component: nav.Component, Provides: []string{nav.Key.Name()}},
 		{Name: keys.Name, Component: keys.Component, Provides: []string{keys.Key.Name()}},
 		{Name: keyhelp.Name, Component: keyhelp.Component},
 		{Name: menu.Name, Component: menu.Component, Provides: []string{menu.RegistryKey.Name()}},

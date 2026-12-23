@@ -64,6 +64,7 @@ var views = template.Must(ui.Template("sessionshare").Funcs(template.FuncMap{"st
 		`{{define "share.status"}}<div class="share-status" id="share-status" data-session="{{.Session}}" role="status">` +
 		`{{if .Viewer}}{{range .Shares}}<p class="share-banner" id="share-banner" data-share="{{.ID}}">{{t "share.banner" $.Session .Until}}</p>{{end}}` +
 		`{{else}}{{range .Shares}}<span class="share-badge" id="share-badge-{{.ID}}" data-share="{{.ID}}" data-state="{{.State}}">{{t "share.badge"}} <span class="share-label">{{.Label}}</span> <span class="share-state">{{if .Joined}}{{t "share.joined"}}{{else}}{{t "share.waiting"}}{{end}}</span> <time datetime="{{.Until}}">{{t "share.until" .Until}}</time> {{template "share.stop" (stopOf . $.Token $.Headers)}}</span>{{end}}<a class="share-action k-button" id="share-action" data-variant="ghost" href="{{.Panel}}" hx-get="{{.Panel}}" hx-target="#share-panel-slot" hx-swap="innerHTML">{{t "share.action"}}</a><div id="share-panel-slot"></div>{{end}}</div>{{end}}` +
+		`{{define "share.mark"}}<span class="share-mark" data-share-mark="{{.}}">{{t "share.badge"}}</span>{{end}}` +
 		`{{define "share.panel"}}<section class="share-panel" id="share-panel" data-session="{{.Session}}" aria-labelledby="share-panel-title"><h2 id="share-panel-title">{{t "share.panel.title"}}</h2>` +
 		`<div class="share-exposure" id="share-exposure"><p>{{t "share.exposure"}}</p><ul>{{range .Operations}}<li data-op="{{.}}">{{.}}</li>{{end}}</ul><p class="share-not-redacted">{{t "share.not-redacted"}}</p></div>` +
 		`{{if .Invite}}<p class="share-invite" id="share-invite">{{t "share.invite"}} <input type="text" readonly value="{{.Invite}}" id="share-invite-link"></p>{{end}}` +
@@ -98,6 +99,7 @@ func requestID() string {
 
 var (
 	statusView = ui.Register[badge]("share.status", views)
+	markView   = ui.Register[string]("share.mark", views)
 	panelHTML  = ui.Register[panelView]("share.panel", views)
 	listHTML   = ui.Register[listView]("share.list", views)
 )

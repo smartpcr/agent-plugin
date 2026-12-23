@@ -71,6 +71,7 @@ type (
 		ID, Session, Address, Token string
 		Seq                         int64
 		N                           int
+		CanLoad                     bool
 		Error                       msg.Key
 	}
 	loadedData struct{ ID, Address, Src string }
@@ -79,9 +80,9 @@ type (
 var views = template.Must(kit.Template("remoteimage").Parse(
 	`{{define "remoteimage/slot"}}<figure id="{{.ID}}" class="ri-slot"><code class="ri-address">{{.Address}}</code>` +
 		`{{with .Error}}<p class="ri-error" role="alert">{{t .}}</p>{{end}}` +
-		`<form method="post" action="/sessions/{{.Session}}/images" hx-post="/sessions/{{.Session}}/images" hx-target="#{{.ID}}" hx-swap="outerHTML">` +
+		`{{if .CanLoad}}<form method="post" action="/sessions/{{.Session}}/images" hx-post="/sessions/{{.Session}}/images" hx-target="#{{.ID}}" hx-swap="outerHTML">` +
 		`<input type="hidden" name="_token" value="{{.Token}}"><input type="hidden" name="seq" value="{{.Seq}}"><input type="hidden" name="n" value="{{.N}}">` +
-		`<button type="submit">[{{.N}}] {{t "remoteimage.load"}}</button></form></figure>{{end}}` +
+		`<button type="submit">[{{.N}}] {{t "remoteimage.load"}}</button></form>{{end}}</figure>{{end}}` +
 		`{{define "remoteimage/slots"}}<div class="ri-slots">{{range .}}{{template "remoteimage/slot" .}}{{end}}</div>{{end}}` +
 		`{{define "remoteimage/loaded"}}<figure id="{{.ID}}" class="ri-slot ri-loaded"><img src="{{.Src}}" alt="{{.Address}}" referrerpolicy="no-referrer"><figcaption><code class="ri-address">{{.Address}}</code></figcaption></figure>{{end}}`))
 
@@ -92,20 +93,22 @@ var (
 )
 
 // Slots are the slots of the remote images addrs of the message at seq in
-// sid, in marker order; none for none. No slot holds an <img>.
-func Slots(env ui.Req, sid string, seq int64, addrs []string) (ui.SafeHTML, error) {
+// sid, in marker order; none for none. No slot holds an <img>; without canLoad,
+// the principal's decision on RouteLoad, a slot is its address alone.
+func Slots(env ui.Req, sid string, seq int64, addrs []string, canLoad bool) (ui.SafeHTML, error) {
 	if len(addrs) == 0 {
 		return ui.SafeHTML{}, nil
 	}
 	out := make([]slotData, len(addrs))
 	for i, a := range addrs {
 		out[i] = slot(env.FormToken, sid, seq, i+1, a)
+		out[i].CanLoad = canLoad
 	}
 	return slotsView.HTML(env, out)
 }
 
 func slot(token, sid string, seq int64, n int, addr string) slotData {
-	return slotData{ID: "ri-" + strconv.FormatInt(seq, 10) + "-" + strconv.Itoa(n), Session: sid, Address: addr, Token: token, Seq: seq, N: n}
+	return slotData{ID: "ri-" + strconv.FormatInt(seq, 10) + "-" + strconv.Itoa(n), Session: sid, Address: addr, Token: token, Seq: seq, N: n, CanLoad: true}
 }
 
 // Raster is the type of body when it is a PNG, JPEG, GIF or WebP picture, by
