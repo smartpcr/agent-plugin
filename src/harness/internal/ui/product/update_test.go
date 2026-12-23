@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/clock"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/egresstest"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/permit"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/updatefeed"
@@ -164,5 +165,78 @@ func TestCheckNowKeepsTheAutomaticState(t *testing.T) {
 	_, b := get(t, serve(t, own, withChecker(c)), own, http.MethodPost, product.UpdateCheckPath, "", url.Values{})
 	if !strings.Contains(b, `data-update-auto="on"`) || strings.Contains(b, `data-update-auto="off"`) {
 		t.Fatalf("check now with the automatic check on: %s", b)
+	}
+}
+
+// DH-ADR-ELECTRONUPDATER-4: a release below the manifest's minimumVersion is
+// told so on #product-status and /about, in the page's language, and nothing is
+// blocked. An automatic check outside the rollout hides the newer release but
+// not that notice, and the page does not call the old one the latest.
+func TestAnUnsupportedReleaseIsToldAndNotBlocked(t *testing.T) {
+	const row = `data-product-row="update-unsupported"`
+	none := 0
+	for _, tc := range []struct {
+		name, minimum string
+		rollout       *int
+		automatic     bool
+		told, offered bool
+		latest        bool
+	}{
+		{name: "below, check now", minimum: "1.1.0", rollout: &none, told: true, offered: true},
+		{name: "below, automatic outside the rollout", minimum: "1.1.0", rollout: &none, automatic: true, told: true},
+		{name: "at the minimum", minimum: "1.0.0", offered: true},
+		{name: "at the minimum, automatic outside the rollout", minimum: "1.0.0", rollout: &none, automatic: true, latest: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _ := updateChecker(t, updatefeed.New(t, updatefeed.Options{Version: "1.2.0", MinimumVersion: tc.minimum, Rollout: tc.rollout}))
+			s := withChecker(c)
+			if tc.automatic {
+				runScheduledCheck(t, c)
+			} else if _, err := c.Check(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			code, about := get(t, serve(t, own, s), own, http.MethodGet, product.AboutPath, "", nil)
+			if code != http.StatusOK || !strings.Contains(about, `id="update-check-now"`) {
+				t.Fatalf("/about = %d, want the page with its controls: %s", code, about)
+			}
+			en, err := s.Notice(t.Context(), ui.Req{Lang: "en"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for where, h := range map[string]string{"/about": about, "#product-status": en.String()} {
+				if got := strings.Contains(h, row) && strings.Contains(h, "dsh 1.0.0 is no longer supported"); got != tc.told {
+					t.Errorf("%s says unsupported: %v, want %v: %s", where, got, tc.told, h)
+				}
+				if got := strings.Contains(h, `data-product-row="update-available"`); got != tc.offered {
+					t.Errorf("%s offers the release: %v, want %v: %s", where, got, tc.offered, h)
+				}
+			}
+			if got := strings.Contains(about, `data-update-result="current"`); got != tc.latest {
+				t.Errorf("/about calls the running release the latest: %v, want %v", got, tc.latest)
+			}
+			if zh, _ := s.Notice(t.Context(), ui.Req{Lang: "zh"}); strings.Contains(zh.String(), "dsh 1.0.0 已不再受支持") != tc.told {
+				t.Errorf("zh notice = %s, want told %v", zh, tc.told)
+			}
+		})
+	}
+}
+
+// runScheduledCheck runs c's automatic schedule until its first check ended.
+func runScheduledCheck(t *testing.T, c *update.Checker) {
+	t.Helper()
+	clk := clock.NewManual(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	changed := c.Changed()
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	t.Cleanup(func() { cancel(); <-done })
+	go func() { defer close(done); c.Run(ctx, clk) }()
+	if !clk.BlockUntil(1, 5*time.Second) {
+		t.Fatal("the schedule set no timer")
+	}
+	clk.Advance(update.StartDelay)
+	select {
+	case <-changed:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the scheduled check did not end")
 	}
 }

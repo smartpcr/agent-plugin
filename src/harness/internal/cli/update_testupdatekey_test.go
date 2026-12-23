@@ -131,3 +131,40 @@ func TestUpdateRefusesANewProgramThatFailsItsProbe(t *testing.T) {
 		})
 	}
 }
+
+// --channel chooses the feed's channel directory, and the hint names it.
+func TestUpdateReadsTheChannelAskedFor(t *testing.T) {
+	f := updatefeed.New(t, updatefeed.Options{Channel: "nightly", Version: "2.0.0"})
+	r := dispatchUpdate(t, f.Origin(), "--channel", "nightly", "--check")
+	if r.status != output.OK || !strings.Contains(r.stdout, "run `dsh update --channel nightly` to install it") {
+		t.Fatalf("status %d, stdout %q, stderr %q", r.status, r.stdout, r.stderr)
+	}
+	if !strings.HasPrefix(r.stderr, "dsh update: reading "+f.URL()+"\n") {
+		t.Fatalf("stderr = %q; want the nightly feed named", r.stderr)
+	}
+	if got := f.Requests(); !slices.Equal(got, []string{update.ManifestFile, update.ManifestSigFile}) {
+		t.Fatalf("requests = %q", got)
+	}
+	if r := dispatchUpdate(t, f.Origin(), "--channel", "beta", "--check"); r.status != output.Usage {
+		t.Fatalf("--channel beta: status %d, stderr %q; want a usage error", r.status, r.stderr)
+	}
+}
+
+// A release signed for one channel and served as another is refused before it
+// is offered or its archive is read.
+func TestUpdateRefusesAReleaseOfAnotherChannel(t *testing.T) {
+	for _, tc := range []struct{ asked, named string }{{"stable", "nightly"}, {"nightly", "stable"}} {
+		for _, mode := range []string{"--check", "--yes"} {
+			t.Run(tc.asked+" "+mode, func(t *testing.T) {
+				f := updatefeed.New(t, updatefeed.Options{Channel: tc.asked, ManifestChannel: tc.named, Version: "2.0.0"})
+				r := dispatchUpdate(t, f.Origin(), "--channel", tc.asked, mode, "--json")
+				if r.status != output.Failed || !strings.Contains(r.stdout, string(update.ReasonManifest)) || strings.Contains(r.stdout, `"available"`) {
+					t.Fatalf("status %d, stdout %q, stderr %q", r.status, r.stdout, r.stderr)
+				}
+				if fileSum(t, r.exe) != oldProgramSum || f.Count(update.SumsFile) != 0 {
+					t.Fatalf("requests = %q; want no archive and the program unchanged", f.Requests())
+				}
+			})
+		}
+	}
+}

@@ -22,6 +22,9 @@ func (in Install) WithRename(f func(oldpath, newpath string) error) Install {
 // CheckAutomatic runs a check as the schedule does, held to the rollout.
 func (c *Checker) CheckAutomatic(ctx context.Context) (Status, error) { return c.run(ctx, false) }
 
+// WatchImage is the program-file watch of the mounted component.
+func WatchImage(ctx context.Context, clk Clock, c *Checker) { watchImage(ctx, clk, c) }
+
 // OnJoined runs f in a manual caller that joined an automatic check, after
 // that check ended and before the caller writes the status.
 func (c *Checker) OnJoined(f func()) { c.joined = f }

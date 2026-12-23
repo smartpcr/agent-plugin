@@ -115,6 +115,16 @@
           "help": "Only report whether a newer release exists"
         },
         {
+          "name": "channel",
+          "kind": "choice",
+          "default": "stable",
+          "choices": [
+            "stable",
+            "nightly"
+          ],
+          "help": "Release channel to read; changing it never installs an older release"
+        },
+        {
           "name": "yes",
           "kind": "bool",
           "help": "Replace the program without asking"

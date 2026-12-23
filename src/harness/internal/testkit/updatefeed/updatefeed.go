@@ -58,6 +58,9 @@ func (v Variant) String() string {
 type Options struct {
 	// Channel defaults to "stable"; the feed's base URL ends in it.
 	Channel string
+	// ManifestChannel is the channel update.json names; it defaults to Channel.
+	// Another value is a signed release published under the wrong channel.
+	ManifestChannel string
 	// Version defaults to "99.0.0", newer than any build a test runs.
 	Version string
 	// Archives maps "goos/goarch" to archive bytes (see Archive). Nil offers one
@@ -102,8 +105,12 @@ func New(t testing.TB, o Options) *Feed {
 
 // Build signs and returns the feed's files by name, without serving them.
 func Build(o Options) (map[string][]byte, error) {
+	named := o.ManifestChannel
+	if named == "" {
+		named = o.Channel
+	}
 	m := update.Manifest{
-		Channel: o.Channel, Version: o.Version, Rollout: o.Rollout, MinimumVersion: o.MinimumVersion,
+		Channel: named, Version: o.Version, Rollout: o.Rollout, MinimumVersion: o.MinimumVersion,
 		PublishedAt: time.Date(2026, 11, 18, 0, 0, 0, 0, time.UTC),
 	}
 	files := map[string][]byte{}

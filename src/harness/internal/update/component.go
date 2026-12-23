@@ -7,7 +7,6 @@ import (
 	"os"
 	"reflect"
 	"runtime/debug"
-	"strings"
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
@@ -33,7 +32,7 @@ type Config struct {
 	// Check turns the automatic schedule on; off (the default) makes no
 	// request unless the person asks with "check now".
 	Check bool `json:"check"`
-	// Channel is the feed's channel directory; empty is "stable".
+	// Channel is the feed's channel directory; empty is DefaultChannel.
 	Channel string `json:"channel,omitempty"`
 }
 
@@ -162,9 +161,10 @@ func openBaseline(exe func() (string, error)) (*Image, error) {
 // watchImage looks at the program file every ImagePoll: a cheap stat, and
 // the digest only when the stat moved. Once the file differs from the image
 // recorded at start it notifies the Checker's readers and stops; the change is
-// sticky until a restart.
+// sticky until a restart. The first stat is compared with that image's own, so
+// a swap made before this goroutine ran is seen at the first look.
 func watchImage(ctx context.Context, clk Clock, c *Checker) {
-	last, _ := os.Stat(c.Image.Path())
+	last := c.Image.info
 	for {
 		select {
 		case <-ctx.Done():
@@ -203,9 +203,6 @@ func sender(gate *sharing.Gate) sharing.Status {
 // Without a trust root nothing is dialled. The permit and client end with the
 // check.
 func GateDial(gate *sharing.Gate, svc *egress.Service, channel string, root TrustRoot) Dial {
-	if channel == "" {
-		channel = "stable"
-	}
 	return func(ctx context.Context, manual bool) (Source, func(), error) {
 		if root.Empty() {
 			return Source{}, nil, herr.New(ReasonNoSource, "no update source: this build trusts no update key")
@@ -234,7 +231,8 @@ func GateDial(gate *sharing.Gate, svc *egress.Service, channel string, root Trus
 			release()
 			return Source{}, nil, herr.Wrap(ReasonNoSource, err, "update-check is not permitted")
 		}
-		src := Source{Base: strings.TrimSuffix(dest, "/") + "/" + channel, Client: client}
+		src := ChannelSource(dest, channel)
+		src.Client = client
 		return src, func() { svc.Release(client); release() }, nil
 	}
 }

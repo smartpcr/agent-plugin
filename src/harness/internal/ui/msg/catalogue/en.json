@@ -632,6 +632,7 @@
   "product.safe": "Started with --safe: plugins and optional bundles are off for this launch.",
   "product.plain": "Other machines reach this host without TLS (%s).",
   "product.update.available": "dsh %s is available. Install it with dsh update.",
+  "product.update.unsupported": "dsh %s is no longer supported. It keeps working; install a newer release with dsh update.",
   "product.update.restart": "Restart to finish updating: the program file was replaced while this host runs.",
   "product.update.baseline": "Whether a restart is needed cannot be told: %s.",
   "product.update.auto-on": "The automatic update check is on.",

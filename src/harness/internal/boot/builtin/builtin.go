@@ -212,8 +212,6 @@ func Host() []catalog.Item {
 // off by default in the web profile.
 func Update() []catalog.Item { return []catalog.Item{update.CatalogItem()} }
 
-func init() { extra = append(extra, Update()...) }
-
 // Dirbrowse is the dirbrowse family's items: the host's directory browser over the
 // OS filesystem, which the web profile mounts.
 func Dirbrowse() []catalog.Item {
@@ -556,7 +554,7 @@ var cloud []catalog.Item
 
 // Sets is every family's items.
 func Sets() [][]catalog.Item {
-	sets := [][]catalog.Item{Boot(), Host(), Util(), Session(), Agent(), Jobs(), Subagent(), Team(), Workflow(), Context(), Skill(), Compact(), LLM(), Tools(), FS(), Sandbox(), Human(), Tool(), MCP(), Connector(), LSP(), Plugin(), Web(), Program(), Office(), Browser(), Computer(), X(), Permission(), Wire(), CLI(), Storage(), UI(), Dirbrowse(), Terminal(), Shellexec()}
+	sets := [][]catalog.Item{Boot(), Host(), Util(), Session(), Agent(), Jobs(), Subagent(), Team(), Workflow(), Context(), Skill(), Compact(), LLM(), Tools(), FS(), Sandbox(), Human(), Tool(), MCP(), Connector(), LSP(), Plugin(), Web(), Program(), Office(), Browser(), Computer(), X(), Permission(), Wire(), CLI(), Storage(), UI(), Dirbrowse(), Terminal(), Shellexec(), Update()}
 	if len(extra) > 0 {
 		return append(sets, Translate(), extra)
 	}

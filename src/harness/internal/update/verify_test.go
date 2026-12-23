@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/egresstest"
@@ -54,17 +55,37 @@ func TestAnEmptyTrustRootHasNoSourceAndSendsNothing(t *testing.T) {
 	}
 }
 
+// Each manifest is the valid one with one fault, and is refused for that fault.
 func TestManifestFieldsAreChecked(t *testing.T) {
-	for name, raw := range map[string]string{
-		"no channel":   `{"version":"1.0.0","platforms":[]}`,
-		"bad version":  `{"channel":"stable","version":"v1","platforms":[]}`,
-		"rollout":      `{"channel":"stable","version":"1.0.0","rollout":101}`,
-		"path in file": `{"channel":"stable","version":"1.0.0","platforms":[{"os":"linux","arch":"amd64","file":"../dsh","size":1,"sha256":"` + zeros + `"}]}`,
-		"short digest": `{"channel":"stable","version":"1.0.0","platforms":[{"os":"linux","arch":"amd64","file":"a.tar.gz","size":1,"sha256":"00"}]}`,
-		"two values":   `{"channel":"stable","version":"1.0.0"} {}`,
+	const (
+		head     = `{"channel":"stable","version":"1.0.0"`
+		when     = `,"publishedAt":"2026-11-18T00:00:00Z"`
+		platform = `{"os":"linux","arch":"amd64","file":"a.tar.gz","size":1,"sha256":"` + zeros + `"}`
+		archives = `,"platforms":[` + platform + `]`
+		valid    = head + when + archives + `}`
+	)
+	if m, err := update.ParseManifest([]byte(valid + "\n")); err != nil || m.Version != "1.0.0" {
+		t.Fatalf("the valid manifest: %+v, %v", m, err)
+	}
+	for name, tc := range map[string]struct{ raw, says string }{
+		"no channel":           {`{"version":"1.0.0"` + when + archives + `}`, "names no channel"},
+		"bad version":          {`{"channel":"stable","version":"v1"` + when + archives + `}`, "version"},
+		"rollout":              {head + when + archives + `,"rollout":101}`, "rollout 101"},
+		"no publishedAt":       {head + archives + `}`, "publishedAt"},
+		"null publishedAt":     {head + `,"publishedAt":null` + archives + `}`, "publishedAt"},
+		"bad publishedAt":      {head + `,"publishedAt":"today"` + archives + `}`, "does not parse"},
+		"no platforms":         {head + when + `}`, "no platforms"},
+		"empty platforms":      {head + when + `,"platforms":[]}`, "no platforms"},
+		"path in file":         {strings.Replace(valid, "a.tar.gz", "../dsh", 1), "names a path"},
+		"short digest":         {strings.Replace(valid, zeros, "00", 1), "SHA-256"},
+		"two values":           {valid + ` {}`, "more than one value"},
+		"trailing brace":       {valid + `}`, "more than one value"},
+		"trailing bracket":     {valid + `]`, "more than one value"},
+		"trailing non-JSON":    {valid + ` x`, "more than one value"},
+		"nothing but a prefix": {head, "does not parse"},
 	} {
-		if _, err := update.ParseManifest([]byte(raw)); herr.Kind(err) != update.ReasonManifest {
-			t.Errorf("%s: err = %v", name, err)
+		if _, err := update.ParseManifest([]byte(tc.raw)); herr.Kind(err) != update.ReasonManifest || !strings.Contains(err.Error(), tc.says) {
+			t.Errorf("%s: err = %v, want %s saying %q", name, err, update.ReasonManifest, tc.says)
 		}
 	}
 }

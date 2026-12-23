@@ -1,88 +1,26 @@
 package cli
 
 import (
-	"bytes"
 	"context"
 	"os"
-	"regexp"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/updatefeed"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/update"
-	wproc "github.com/smartpcr/agent-plugin/src/harness/internal/world/proc"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess"
 )
 
-// procVT matches the escape sequences a pseudoconsole writes around the text.
-var procVT = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(\x07|\x1b\\)`)
-
-// procScreen is what a pseudoconsole showed, safe to read while it is written.
-type procScreen struct {
-	mu sync.Mutex
-	b  bytes.Buffer
-}
-
-func (s *procScreen) Write(p []byte) (int, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.b.Write(p)
-}
-
-// text is the screen without its escape sequences.
-func (s *procScreen) text() string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return procVT.ReplaceAllString(s.b.String(), "")
-}
-
-// procStartHost starts `<exe> --home home web --port 0 --no-open` on a
-// pseudoconsole of its own (subprocess.StartTerminal), so its standard error is
-// a console and it prints its launch link there, and signs in with it; stop
-// closes the pseudoconsole, which the host receives as CTRL_CLOSE_EVENT, its
-// SIGTERM.
+// procStartHost starts the host on a pseudoconsole; stop closes it, which the
+// host receives as CTRL_CLOSE_EVENT, its SIGTERM.
 func procStartHost(t *testing.T, exe, home string) *procHost {
 	t.Helper()
-	term, err := subprocess.StartTerminal(t.Context(), subprocess.Spec{
-		Argv:   []string{exe, "--home", home, "web", "--port", "0", "--no-open"},
-		Dir:    t.TempDir(),
-		Env:    subprocess.BuildEnv(os.Environ(), subprocess.EnvOptions{}),
-		Launch: sandbox.Trusted("the P-27 process proofs' own dsh build"),
-	}, wproc.Size{Cols: 512, Rows: 64}) // wide enough that the link is not wrapped
-	if err != nil {
-		t.Fatal(err)
-	}
-	var screen procScreen
-	read := make(chan struct{})
-	go func() {
-		defer close(read)
-		buf := make([]byte, 4096)
-		for {
-			n, err := term.Read(buf)
-			_, _ = screen.Write(buf[:n])
-			if err != nil {
-				return
-			}
-		}
-	}()
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-		defer cancel()
-		if err := term.Close(ctx); err != nil {
-			t.Errorf("closing the host's console: %v", err)
-		}
-		<-read
-	})
-	p := &procHost{t: t, exited: term.Exited(), end: func() error {
+	return procStartInTerminal(t, exe, home, func(term *subprocess.Terminal) error {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
 		return term.PTY().Hangup(ctx)
-	}}
-	p.signIn(screen.text, func() string { return "" })
-	return p
+	})
 }
 
 // Scenario "Windows refuses two unsigned builds (P-27)": neither N nor N+1

@@ -1102,14 +1102,15 @@ const (
 
 // The update rows and "check now" of the web product (DH-D-WEBAPP-10).
 const (
-	ProductUpdateAvailable Key = "product.update.available"
-	ProductUpdateRestart   Key = "product.update.restart"
-	ProductUpdateBaseline  Key = "product.update.baseline"
-	ProductUpdateAutoOn    Key = "product.update.auto-on"
-	ProductUpdateAutoOff   Key = "product.update.auto-off"
-	ProductUpdateCheck     Key = "product.update.check"
-	ProductUpdateCurrent   Key = "product.update.current"
-	ProductUpdateFailed    Key = "product.update.failed"
+	ProductUpdateAvailable   Key = "product.update.available"
+	ProductUpdateUnsupported Key = "product.update.unsupported"
+	ProductUpdateRestart     Key = "product.update.restart"
+	ProductUpdateBaseline    Key = "product.update.baseline"
+	ProductUpdateAutoOn      Key = "product.update.auto-on"
+	ProductUpdateAutoOff     Key = "product.update.auto-off"
+	ProductUpdateCheck       Key = "product.update.check"
+	ProductUpdateCurrent     Key = "product.update.current"
+	ProductUpdateFailed      Key = "product.update.failed"
 )
 
 // The web product's status, about page, stop and "this browser" card
@@ -1304,7 +1305,7 @@ var keys = []Key{
 	ProductNotifyTurnOn, ProductNotifyTurnOff, ProductNotifyTest, ProductNotifyTestText, ProductInstallHint, ProductSignOut,
 	ProductStopAgents, ProductStopQueued, ProductStopJobs, ProductStopSchedules, ProductStopFailed, ProductStopUnread, AttentionApproval, AttentionQuestion, AttentionTurn, ProductAboutPeerRule,
 	ProductAboutExposed, ProductAboutExposedNo, ProductAboutNotices,
-	ProductUpdateAvailable, ProductUpdateRestart, ProductUpdateBaseline, ProductUpdateAutoOn, ProductUpdateAutoOff,
+	ProductUpdateAvailable, ProductUpdateUnsupported, ProductUpdateRestart, ProductUpdateBaseline, ProductUpdateAutoOn, ProductUpdateAutoOff,
 	ProductUpdateCheck, ProductUpdateCurrent, ProductUpdateFailed,
 }
 

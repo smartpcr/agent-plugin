@@ -32,8 +32,23 @@ const (
 type Source struct {
 	Base   string
 	Client *http.Client
+	// Channel is the channel asked for, which the verified manifest must name;
+	// empty is DefaultChannel.
+	Channel string
 	// Silence bounds the gap between bytes of a body; zero is MaxSilence.
 	Silence time.Duration
+}
+
+// DefaultChannel is the channel read when none is named.
+const DefaultChannel = "stable"
+
+// ChannelSource is channel's feed under root, the feed's root address: its files
+// are at <root>/<channel>/. An empty channel is DefaultChannel.
+func ChannelSource(root, channel string) Source {
+	if channel == "" {
+		channel = DefaultChannel
+	}
+	return Source{Base: strings.TrimSuffix(root, "/") + "/" + channel, Channel: channel}
 }
 
 // URL is the address of file in the feed.
@@ -156,7 +171,9 @@ func (b *idleBody) Close() error {
 }
 
 // Manifest fetches update.json and its signature and verifies them: the whole
-// of what an automatic or a "check now" check sends (architecture.md F4).
+// of what an automatic or a "check now" check sends (architecture.md F4). A
+// release signed for another channel is refused: the signature says who
+// published it, not that it was meant for this channel.
 func (s Source) Manifest(ctx context.Context, v Verifier) (Manifest, error) {
 	if v.Root.Empty() {
 		return Manifest{}, herr.New(ReasonNoSource, "no update source: this build has no update key")
@@ -169,7 +186,18 @@ func (s Source) Manifest(ctx context.Context, v Verifier) (Manifest, error) {
 	if err != nil {
 		return Manifest{}, err
 	}
-	return v.Manifest(raw, sig)
+	m, err := v.Manifest(raw, sig)
+	if err != nil {
+		return Manifest{}, err
+	}
+	want := s.Channel
+	if want == "" {
+		want = DefaultChannel
+	}
+	if m.Channel != want {
+		return Manifest{}, malformed(fmt.Sprintf("update.json is channel %q, not the %q asked for", m.Channel, want), nil)
+	}
+	return m, nil
 }
 
 // Archive fetches SHA256SUMS and its signature, then p's archive into a file in

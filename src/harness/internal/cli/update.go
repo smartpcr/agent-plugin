@@ -22,8 +22,8 @@ import (
 // (D-M5-6): a build without a compiled key has no update source whatever it says.
 const FeedEnv = "DSH_UPDATE_FEED_URL"
 
-// updateChannel is the channel `dsh update` reads.
-const updateChannel = "stable"
+// updateChannels are the channels `dsh update --channel` takes (app-cli.md).
+var updateChannels = []string{update.DefaultChannel, "nightly"}
 
 type updateDoc struct {
 	Result    string `json:"result"`
@@ -54,8 +54,8 @@ func runUpdate(st *state, v *cmdline.Values) error {
 	if feed == "" {
 		return herr.Newf(update.ReasonNoSource, "no update source: %s is not set", FeedEnv)
 	}
-	doc.Source = strings.TrimSuffix(feed, "/") + "/" + updateChannel
-	src := update.Source{Base: doc.Source}
+	src := update.ChannelSource(feed, v.String("channel"))
+	doc.Source = src.Base
 	origin := src.Origin()
 	if origin == "" {
 		return herr.Newf(update.ReasonNoSource, "no update source: %s is not an http or https URL", FeedEnv)
@@ -103,7 +103,11 @@ func runUpdate(st *state, v *cmdline.Values) error {
 	}
 	if v.Bool("check") {
 		doc.Result = "available"
-		return updateResult(st, doc, fmt.Sprintf("dsh %s is available (running %s); run `dsh update` to install it", m.Version, doc.Running))
+		install := "dsh update"
+		if m.Channel != update.DefaultChannel {
+			install += " --channel " + m.Channel
+		}
+		return updateResult(st, doc, fmt.Sprintf("dsh %s is available (running %s); run `%s` to install it", m.Version, doc.Running, install))
 	}
 	if err := update.Owned(exe); err != nil {
 		return err

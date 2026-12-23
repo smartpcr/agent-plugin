@@ -30,10 +30,12 @@ const (
 // verified result of the latest check and whether the program file on disk is
 // no longer the one this process started from.
 type Status struct {
-	Result         Result    `json:"result"`
-	Running        string    `json:"running"`
-	Available      string    `json:"available,omitempty"`
-	Channel        string    `json:"channel,omitempty"`
+	Result    Result `json:"result"`
+	Running   string `json:"running"`
+	Available string `json:"available,omitempty"`
+	Channel   string `json:"channel,omitempty"`
+	// Required: Running is below the manifest's minimumVersion. It is told to
+	// the person whatever the rollout, and blocks nothing.
 	Required       bool      `json:"required,omitempty"`
 	Reason         string    `json:"reason,omitempty"`
 	Detail         string    `json:"detail,omitempty"`

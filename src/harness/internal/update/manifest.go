@@ -14,7 +14,9 @@ import (
 	"bytes"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"strings"
 	"time"
 
@@ -77,7 +79,7 @@ func ParseManifest(raw []byte) (Manifest, error) {
 	if err := dec.Decode(&m); err != nil {
 		return Manifest{}, malformed("update.json does not parse", err)
 	}
-	if dec.More() {
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
 		return Manifest{}, malformed("update.json holds more than one value", nil)
 	}
 	if m.Channel == "" {
@@ -88,6 +90,12 @@ func ParseManifest(raw []byte) (Manifest, error) {
 	}
 	if m.Rollout != nil && (*m.Rollout < 0 || *m.Rollout > 100) {
 		return Manifest{}, malformed(fmt.Sprintf("update.json's rollout %d is not 0 to 100", *m.Rollout), nil)
+	}
+	if m.PublishedAt.IsZero() {
+		return Manifest{}, malformed("update.json has no publishedAt", nil)
+	}
+	if len(m.Platforms) == 0 {
+		return Manifest{}, malformed("update.json names no platforms", nil)
 	}
 	for i, p := range m.Platforms {
 		if p.OS == "" || p.Arch == "" || p.File == "" || p.Size <= 0 || strings.ContainsAny(p.File, `/\`) || p.File == ".." {

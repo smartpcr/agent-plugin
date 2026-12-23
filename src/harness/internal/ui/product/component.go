@@ -139,6 +139,9 @@ func (s Status) Rows() []Row {
 		if u.Notice() {
 			rows = append(rows, Row{ID: "update-available", Key: msg.ProductUpdateAvailable, Arg: u.Available})
 		}
+		if u.Required {
+			rows = append(rows, Row{ID: "update-unsupported", Key: msg.ProductUpdateUnsupported, Arg: u.Running})
+		}
 		if u.RestartPending {
 			rows = append(rows, Row{ID: "update-restart", Key: msg.ProductUpdateRestart})
 		}
@@ -517,7 +520,9 @@ func (s *Service) updateSection(rq *web.Request, st *update.Status, err error) u
 	env := rq.Env()
 	d := updateData{Update: st, Token: env.FormToken, Headers: tokenHeaders(env.FormToken)}
 	if st != nil {
-		d.Current = st.Result == update.ResultCurrent
+		// A release below the minimum is not "the latest", even when an automatic
+		// check's rollout holds the newer one back.
+		d.Current = st.Result == update.ResultCurrent && !st.Required
 		d.Failed = err != nil || st.Result == update.ResultFailed || st.Result == update.ResultRefused
 		d.Failure = st.Detail
 		if err != nil {

@@ -20,6 +20,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/updatefeed"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/update"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/egress"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 )
 
 type hostRig struct {
@@ -42,14 +43,16 @@ func newHostRigWith(t *testing.T, cfg update.Config, enabled bool, h update.Host
 	return mountHost(t, rigSpec{cfg: cfg, enabled: enabled, host: h, data: data})
 }
 
-// rigSpec is one mount of update.check: db nil is a fresh home database, and
-// rollout is the feed's percentage (nil has none).
+// rigSpec is one mount of update.check: db nil is a fresh home database,
+// rollout is the feed's percentage (nil has none), and named is the channel the
+// feed's manifest names ("" is the configured one).
 type rigSpec struct {
 	cfg     update.Config
 	enabled bool
 	host    update.Host
 	data    *bootlaunch.Data
 	rollout *int
+	named   string
 	db      kv.DB
 }
 
@@ -60,7 +63,7 @@ func mountHost(t *testing.T, s rigSpec) hostRig {
 	if db == nil {
 		db = openHome(t, filepath.Join(t.TempDir(), "home.db"))
 	}
-	f := updatefeed.New(t, updatefeed.Options{Version: "2.0.0", Rollout: s.rollout})
+	f := updatefeed.New(t, updatefeed.Options{Version: "2.0.0", Rollout: s.rollout, Channel: cfg.Channel, ManifestChannel: s.named})
 	gate := sharing.New(sharing.Config{Kinds: map[sharing.Kind]sharing.Setting{
 		sharing.UpdateCheck: {Enabled: enabled, Endpoint: f.Origin()}}}, nil)
 	clk := clock.NewManual(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
@@ -204,6 +207,42 @@ func TestAReplacedProgramFileRaisesRestartPending(t *testing.T) {
 		t.Fatalf("at start: %+v", s)
 	}
 	changed := r.c.Changed()
+	if !r.clk.BlockUntil(1, 5*time.Second) {
+		t.Fatal("the image watch set no timer")
+	}
+	replaceProgram(t, exe)
+	expectRestartNotice(t, r.clk, r.c, changed)
+}
+
+// A swap between the start-time image and the watch's first look is still a
+// swap: the watch compares with the image, not with the file it finds.
+func TestAProgramReplacedBeforeTheWatchStartsRaisesRestartPending(t *testing.T) {
+	exe := filepath.Join(t.TempDir(), "dsh")
+	if err := os.WriteFile(exe, []byte("build N"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	img, err := update.OpenImage(exe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replaceProgram(t, exe)
+
+	c := &update.Checker{Running: "1.0.0", Image: img}
+	changed := c.Changed()
+	clk := clock.NewManual(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() { defer close(done); update.WatchImage(ctx, clk, c) }()
+	t.Cleanup(func() { cancel(); <-done })
+	if !clk.BlockUntil(1, 5*time.Second) {
+		t.Fatal("the image watch set no timer")
+	}
+	expectRestartNotice(t, clk, c, changed)
+}
+
+// replaceProgram renames a new file over exe, as `dsh update` does.
+func replaceProgram(t *testing.T, exe string) {
+	t.Helper()
 	next := exe + ".new"
 	if err := os.WriteFile(next, []byte("build N+1"), 0o755); err != nil {
 		t.Fatal(err)
@@ -211,17 +250,53 @@ func TestAReplacedProgramFileRaisesRestartPending(t *testing.T) {
 	if err := os.Rename(next, exe); err != nil {
 		t.Fatal(err)
 	}
-	if !r.clk.BlockUntil(1, 5*time.Second) {
-		t.Fatal("the image watch set no timer")
-	}
-	r.clk.Advance(update.ImagePoll)
+}
+
+// expectRestartNotice passes one ImagePoll and wants changed closed and
+// RestartPending set.
+func expectRestartNotice(t *testing.T, clk *clock.Manual, c *update.Checker, changed <-chan struct{}) {
+	t.Helper()
+	clk.Advance(update.ImagePoll)
 	select {
 	case <-changed:
 	case <-time.After(5 * time.Second):
 		t.Fatal("no notice after the program file was replaced")
 	}
-	if !r.c.Status().RestartPending {
+	if !c.Status().RestartPending {
 		t.Fatal("RestartPending is false after the program file was replaced")
+	}
+}
+
+// The schedule and "check now" read the configured channel's directory and
+// refuse a verified release that names another channel.
+func TestTheCheckerReadsItsChannelAndRefusesAnother(t *testing.T) {
+	for _, tc := range []struct {
+		name, channel, named string
+		reason               herr.Reason
+	}{
+		{"nightly", "nightly", "", ""},
+		{"stable feed serving a nightly release", "", "nightly", update.ReasonManifest},
+		{"nightly feed serving a stable release", "nightly", "stable", update.ReasonManifest},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := mountHost(t, rigSpec{cfg: update.Config{Check: true, Channel: tc.channel}, enabled: true, named: tc.named,
+				host: update.Host{Running: "1.0.0", Executable: func() (string, error) { return "", context.Canceled }}})
+			expectWait(t, r.clk, r.c, update.StartDelay)
+			auto := r.c.Status()
+			s, err := r.c.Check(context.Background())
+			if tc.reason == "" {
+				if err != nil || !s.Notice() || !auto.Notice() || s.Channel != tc.channel {
+					t.Fatalf("automatic %+v, check now %+v, %v; want the %s release", auto, s, err, tc.channel)
+				}
+				return
+			}
+			wantReason(t, err, tc.reason)
+			for _, s := range []update.Status{auto, s} {
+				if s.Result != update.ResultRefused || s.Notice() || s.Available != "" {
+					t.Fatalf("status = %+v, want refused and no release named", s)
+				}
+			}
+		})
 	}
 }
 

@@ -14,6 +14,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/profile"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/cli/cmdline"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/cli/output"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/update"
 )
 
 // hiddenModes are private modes of the binary: dispatched on the exact first word
@@ -70,10 +71,13 @@ func newTree() *tree {
 					"terminal unless --yes. A build without an update key has no update source.",
 				Options: []cmdline.Option{
 					{Name: "check", Kind: cmdline.Bool, Help: "Only report whether a newer release exists"},
+					{Name: "channel", Kind: cmdline.Choice, Choices: updateChannels, Default: update.DefaultChannel,
+						Help: "Release channel to read; changing it never installs an older release"},
 					{Name: "yes", Kind: cmdline.Bool, Help: "Replace the program without asking"},
 					jsonOption(),
 				},
-				Examples: []cmdline.Example{{Command: "dsh update --check"}, {Command: "dsh update --yes"}}},
+				Examples: []cmdline.Example{{Command: "dsh update --check"}, {Command: "dsh update --yes"},
+					{Command: "dsh update --channel nightly --check"}}},
 			run: runUpdate,
 		},
 		{

@@ -105,14 +105,16 @@ one file; a running host keeps its program until it is restarted. Asks on a
 terminal unless --yes. A build without an update key has no update source.
 
 Options:
-      --check  Only report whether a newer release exists
-      --yes    Replace the program without asking
-      --json   Print the result as one JSON value
-  -h, --help   Show this help
+      --check                     Only report whether a newer release exists
+      --channel <stable|nightly>  Release channel to read; changing it never installs an older release (default stable)
+      --yes                       Replace the program without asking
+      --json                      Print the result as one JSON value
+  -h, --help                      Show this help
 
 Examples:
   dsh update --check
   dsh update --yes
+  dsh update --channel nightly --check
 ```
 
 ## dsh catalog
@@ -1098,4 +1100,4 @@ Examples:
 
 ## Reserved words
 
-No profile may be called: `__complete`, `__completeNoDesc`, `catalog`, `completion`, `config`, `crash`, `help`, `import`, `plugin`, `sandbox`, `sandbox-launch`, `secret`, `session`, `ssh`, `ssh-helper`, `status`, `store`, `tool`, `version`.
+No profile may be called: `__complete`, `__completeNoDesc`, `catalog`, `completion`, `config`, `crash`, `help`, `import`, `plugin`, `sandbox`, `sandbox-launch`, `secret`, `session`, `ssh`, `ssh-helper`, `status`, `store`, `tool`, `update`, `version`.

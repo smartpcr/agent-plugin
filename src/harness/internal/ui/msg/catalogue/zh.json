@@ -635,6 +635,7 @@
   "product.safe": "本次以 --safe 启动：插件和可选组件已关闭。",
   "product.plain": "其他计算机可以不经 TLS 访问此主机（%s）。",
   "product.update.available": "dsh %s 已发布。请用 dsh update 安装。",
+  "product.update.unsupported": "dsh %s 已不再受支持。它仍可使用；请用 dsh update 安装较新的版本。",
   "product.update.restart": "重新启动以完成更新：此主机运行期间程序文件已被替换。",
   "product.update.baseline": "无法判断是否需要重新启动：%s。",
   "product.update.auto-on": "自动检查更新已开启。",
