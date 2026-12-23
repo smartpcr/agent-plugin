@@ -1,0 +1,20 @@
+m5ld run record
+commit: 2e2316daf0a56ac913424166823c40ee0e135f1f
+command: GOWORK=off go -C src/harness test -count=1 -timeout 30m -p=8 -skip '^(TestBudget|TestStageFailureBeforeReadyReprobesOnce$|TestRepositoryPassesEveryGate$)' ./internal/delegate/subagent ./internal/delegate/workflow/tools ./internal/world/shellexec/pwsh ./internal/world/ssh/install ./internal/wire/plugin/host ./internal/testkit/stubplugin/...
+resolved: GOWORK=off GOFLAGS=-p=16 GOMAXPROCS=16 DSH_GATE_SELF= go -C src/harness test -count=1 -timeout 30m -p=8 -skip ^(TestBudget|TestStageFailureBeforeReadyReprobesOnce$|TestRepositoryPassesEveryGate$) ./internal/delegate/subagent ./internal/delegate/workflow/tools ./internal/world/shellexec/pwsh ./internal/world/ssh/install ./internal/wire/plugin/host ./internal/testkit/stubplugin/...
+host: windows/amd64
+go: go version go1.27.5 windows/amd64
+worktree: clean before the run
+started: 2026-12-23T06:20:55Z
+elapsed: 208.1
+exit: 0
+--- output ---
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent	75.694s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/workflow/tools	64.021s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/shellexec/pwsh	6.423s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/ssh/install	45.378s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin/host	103.489s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/stubplugin	10.197s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/stubplugin/cmd/stub-plugin	0.799s
+--- end of output ---
+sha256: 6aef7775996d17a897e08fe362a4fbe0ffeaa16faea9c42b2a958cd92bcb7889

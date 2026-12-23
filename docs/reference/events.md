@@ -55,6 +55,9 @@ Generated from the event registry (event.Default) by `go -C src/harness generate
 | `sandbox/mode` | 1 |  |  | `sha256:4592ef1a6a2674693a6a6cd2187a84e08df4594f7b6f7e67f957e9168b706ede` |
 | `schedule/seen` | 1 |  |  | `sha256:0cbbb0639e94e711126629308226f8735023ec97a6aa2da76a1fe52d59fae176` |
 | `search/request` | 1 |  |  | `sha256:e607766333de3087808668aeeddd2c9c10a417f6f9b07a345461651eb11dc405` |
+| `session-upload/authorised` | 1 | detached |  | `sha256:dfbc43f59adc352f352d4202e68f1a0d58f12639a2971f92ad78133ad0e6699e` |
+| `session-upload/delivered` | 1 | detached |  | `sha256:32c3b1ad0e9cf91b4f2011794bceaf9f86f52c3d41ac0f648bd2e814ae1bc4bd` |
+| `session-upload/ended` | 1 | detached |  | `sha256:97463005be667e62318fff4fad7779eb08ee3bf3cffbf1460c21eeb0c96b6de0` |
 | `session/end-seed` | 1 | reserved, no-sources |  | `sha256:195c10bf93e2ff493dd9bf52803cb4f3159d3dc90ecb67bcf90a0d1d641bbca1` |
 | `session/projection` | 1 | reserved, no-sources |  | `sha256:890869cde4e44b64a01f5b320208f48951f888ac2872abd7976f9b7f6eec8ec8` |
 | `session/title` | 1 | no-sources, detached |  | `sha256:c4f9b72a7d0fba04849e547934e19bcb92de9e58a6430a842cafc7ee0234e497` |
@@ -62,7 +65,7 @@ Generated from the event registry (event.Default) by `go -C src/harness generate
 | `session/title-request` | 1 | no-sources, detached |  | `sha256:8c7a25eafa06f2fb6472a6f6d7702c617573d04fdea28c1119091f3cff09c8af` |
 | `step/end` | 2 | no-sources |  | `sha256:1ff5f6c145bc42aa624e88165d203195161df0c02e28763304d311c24c1595e3` |
 | `step/start` | 1 | no-sources |  | `sha256:febf2e23826b30ae309db16be41bdafaeb156993a2efa8b0ba190e510d6f9241` |
-| `subagent/settled` | 1 | no-sources, detached |  | `sha256:0b3de1eff4996111ae2c43a64b6541ef83a8284a9d655b2a15a8a6ed82c762a3` |
+| `subagent/settled` | 1 | no-sources, detached |  | `sha256:8d177fa2f24ced59f2344ce5f6b68682f864411885411499c129b9637bb572d3` |
 | `subagent/started` | 1 | no-sources, detached |  | `sha256:362eb8eb5aae4d9497a5faf0030b3f6781786d68321157e8a0cbb8bd9c19176a` |
 | `system/message` | 1 | surface |  | `sha256:0a45a9cc3ab72f1b017f35613329a2dd89d875f94110b3a21ff27c26958bf4ed` |
 | `team/mode` | 1 | no-sources, detached |  | `sha256:db12e0b46f68672bc69462dd32de1f5b1cf742569f0f50455fb420607156b895` |
@@ -76,6 +79,8 @@ Generated from the event registry (event.Default) by `go -C src/harness generate
 | `tool/nested-result` | 1 |  |  | `sha256:a480441a8ec2ff8d88d415adebfbdad5a44cda0b4996dde2f44d5e74dc9ee655` |
 | `tool/repeat` | 1 |  |  | `sha256:5c8aca50aa0d4ffe6f0dd58c7ca7ac933032b39287b9163d433ddda0d0242e1e` |
 | `tool/result` | 2 | surface |  | `sha256:f8d2367c143c96f8012f9e3bab8d0feb3139a111cdd17b355df8d73d9b187760` |
+| `translation/outcome` | 1 | ignorable, no-sources, detached |  | `sha256:131291dd4f8b692ca7425ae4fe7bcfef906aff97dcb04930b794dbac0db73905` |
+| `translation/request` | 1 | ignorable, no-sources, detached |  | `sha256:f39ce2d0a74313c500af432a984147e0ac4847822eb1298e2f54ce25ce59c6b5` |
 | `turn/end` | 2 | no-sources |  | `sha256:832b302bfb87e5ae2555766763cfca718b7ae075564e899c3a55ba02fc42fec9` |
 | `turn/start` | 1 | no-sources |  | `sha256:e76b840e621a2c94959cd6e174161d9e8b74f916cf0ce1198b10b23a55cc8883` |
 | `user/message` | 1 | surface |  | `sha256:e13a040cc2bd93d7d6e2ebdeda222e9a63a8058c10c423065528995800cfc28e` |

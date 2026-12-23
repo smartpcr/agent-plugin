@@ -31,6 +31,9 @@ func TestMain(m *testing.M) {
 	if gateDir != "" {
 		os.RemoveAll(gateDir)
 	}
+	if diagPoolRoot != "" {
+		os.RemoveAll(diagPoolRoot)
+	}
 	os.Exit(code)
 }
 
@@ -468,6 +471,225 @@ func TestBudgetEnvMeasuresOnTheRunnerTemp(t *testing.T) {
 	if !slices.Contains(local, "TMPDIR=/tmp/x") || slices.ContainsFunc(local, func(kv string) bool { return strings.HasPrefix(kv, "TMP=") }) {
 		t.Errorf("without RUNNER_TEMP the temporary directory changed: %v", local)
 	}
+}
+
+// TestTempDirOfBudgetEnvIn: BudgetEnvIn names dir once for each of TMP, TEMP and
+// TMPDIR in place of the parent's, is BudgetEnv for an empty dir, and still
+// yields to RUNNER_TEMP.
+func TestTempDirOfBudgetEnvIn(t *testing.T) {
+	const d = `E:\root\.budget-tmp-1`
+	parent := []string{"PATH=/bin", `TMP=C:\t`, `TEMP=C:\u`, "TMPDIR=/tmp/x", "DSH_X=1"}
+	got := BudgetEnvIn(parent, d)
+	for _, key := range tempVars {
+		if vals := envValues(got, key); !slices.Equal(vals, []string{d}) {
+			t.Errorf("BudgetEnvIn %s = %q, want [%q]\nenv: %v", key, vals, d, got)
+		}
+	}
+	if empty, plain := BudgetEnvIn(parent, ""), BudgetEnv(parent); !slices.Equal(empty, plain) {
+		t.Errorf("BudgetEnvIn(parent, \"\") = %v\nBudgetEnv(parent)       = %v", empty, plain)
+	}
+	runner := BudgetEnvIn(append(slices.Clone(parent), `RUNNER_TEMP=D:\a\_temp`), d)
+	for _, key := range tempVars {
+		if vals := envValues(runner, key); !slices.Equal(vals, []string{`D:\a\_temp`}) {
+			t.Errorf("with RUNNER_TEMP, BudgetEnvIn %s = %q, want RUNNER_TEMP's\nenv: %v", key, vals, runner)
+		}
+	}
+}
+
+// TestTempDirOfBudgetGateUnderTheRoot: on Windows without RUNNER_TEMP,
+// budgetTempDir makes one .budget-tmp-* directory directly under the root and
+// its cleanup removes that one only; another run's directory and every other
+// entry stay. Elsewhere, or with RUNNER_TEMP, it makes nothing.
+func TestTempDirOfBudgetGateUnderTheRoot(t *testing.T) {
+	root := t.TempDir()
+	writeTree(t, root, ".budget-tmp-other/f")
+	if err := os.Mkdir(filepath.Join(root, "keep"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	before := treeListing(t, root)
+
+	dir, cleanup, err := budgetTempDir(root, "windows", []string{"PATH=/bin"})
+	if err != nil {
+		t.Fatalf("budgetTempDir: %v", err)
+	}
+	if fi, err := os.Stat(dir); err != nil || !fi.IsDir() {
+		t.Fatalf("returned directory %q: %v", dir, err)
+	}
+	if !filepath.IsAbs(dir) || filepath.Dir(dir) != root || !strings.HasPrefix(filepath.Base(dir), ".budget-tmp-") {
+		t.Errorf("returned directory %q, want an absolute .budget-tmp-* directly under %q", dir, root)
+	}
+	for _, p := range []string{".budget-tmp-other/f", "keep"} {
+		if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(p))); err != nil {
+			t.Errorf("%s: %v", p, err)
+		}
+	}
+	cleanup()
+	if _, err := os.Stat(dir); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("after cleanup %q: %v, want it gone", dir, err)
+	}
+	if after := treeListing(t, root); !slices.Equal(after, before) {
+		t.Errorf("root after cleanup = %q, want %q", after, before)
+	}
+
+	for _, c := range []struct {
+		goos    string
+		environ []string
+	}{
+		{"linux", []string{"PATH=/bin"}},
+		{"windows", []string{"PATH=/bin", "RUNNER_TEMP=" + t.TempDir()}},
+	} {
+		dir, cleanup, err := budgetTempDir(root, c.goos, c.environ)
+		if err != nil || dir != "" {
+			t.Errorf("%s %v: budgetTempDir = %q, %v, want \"\", nil", c.goos, c.environ, dir, err)
+		}
+		cleanup()
+		if after := treeListing(t, root); !slices.Equal(after, before) {
+			t.Errorf("%s %v: root = %q, want %q", c.goos, c.environ, after, before)
+		}
+	}
+}
+
+// TestTempDirOfBudgetGateReachesTheChild: through the real budgetGate wiring, the
+// Windows budget child gets one .budget-tmp-* directory under the root as TMP,
+// TEMP and TMPDIR, which exists while it runs and is gone after the gate
+// returns, with every other entry of the root in place; with RUNNER_TEMP the
+// child gets RUNNER_TEMP and the root is untouched.
+func TestTempDirOfBudgetGateReachesTheChild(t *testing.T) {
+	saved := budgetGOOS
+	budgetGOOS = "windows"
+	t.Cleanup(func() { budgetGOOS = saved })
+
+	run := func(t *testing.T, extra []string, check func(t *testing.T, root, d string)) {
+		root := t.TempDir()
+		writeTree(t, root, ".budget-tmp-other/f", "keep/f")
+		if err := os.MkdirAll(filepath.Join(root, "a"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, "a", "a_test.go"), []byte("package a\n\nfunc TestBudgetA(t *testing.T) {}\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		before := treeListing(t, root)
+		mod := filepath.Join(root, "mod")
+		other := t.TempDir()
+		var (
+			tests int
+			d     string
+		)
+		cfg := &Config{
+			Root:    root,
+			Modules: []string{mod},
+			Go:      "go",
+			Environ: append([]string{"PATH=" + os.Getenv("PATH"), "TMP=" + other, "TEMP=" + other}, extra...),
+			Runner: func(_ context.Context, dir string, env []string, name string, args ...string) (string, error) {
+				switch args[0] {
+				case "list":
+					return "m/a\t" + filepath.Join(root, "a") + "\ta_test.go\n", nil
+				case "test":
+					tests++
+					for i, key := range tempVars {
+						vals := envValues(env, key)
+						if len(vals) != 1 {
+							t.Errorf("child %s = %q, want one value\nenv: %v", key, vals, env)
+							continue
+						}
+						if i == 0 {
+							d = vals[0]
+						} else if vals[0] != d {
+							t.Errorf("child %s = %q, want %q (TMP's)", key, vals[0], d)
+						}
+					}
+					check(t, root, d)
+				}
+				return "", nil
+			},
+		}
+		var out bytes.Buffer
+		if err := cfg.budgetGate(context.Background(), &out); err != nil {
+			t.Fatalf("budget gate: %v\n%s", err, out.String())
+		}
+		if tests != 1 {
+			t.Errorf("go test calls = %d, want 1", tests)
+		}
+		if d != "" && filepath.Dir(d) == root {
+			if _, err := os.Stat(d); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("after the gate %q: %v, want it gone", d, err)
+			}
+		}
+		for _, p := range []string{".budget-tmp-other/f", "keep/f"} {
+			if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(p))); err != nil {
+				t.Errorf("%s: %v", p, err)
+			}
+		}
+		if after := treeListing(t, root); !slices.Equal(after, before) {
+			t.Errorf("root after the gate = %q, want %q", after, before)
+		}
+	}
+
+	t.Run("under the root", func(t *testing.T) {
+		run(t, nil, func(t *testing.T, root, d string) {
+			if fi, err := os.Stat(d); err != nil || !fi.IsDir() {
+				t.Errorf("child temporary directory %q: %v, want a directory", d, err)
+			}
+			if filepath.Dir(d) != root || !strings.HasPrefix(filepath.Base(d), ".budget-tmp-") {
+				t.Errorf("child temporary directory %q, want a .budget-tmp-* directly under %q", d, root)
+			}
+		})
+	})
+	t.Run("runner temp", func(t *testing.T) {
+		r := t.TempDir()
+		run(t, []string{"RUNNER_TEMP=" + r}, func(t *testing.T, _, d string) {
+			if d != r {
+				t.Errorf("child temporary directory %q, want RUNNER_TEMP %q", d, r)
+			}
+		})
+	})
+}
+
+// envValues returns the values env gives key, in order.
+func envValues(env []string, key string) []string {
+	var vals []string
+	for _, kv := range env {
+		if envKey(kv) == key {
+			vals = append(vals, strings.TrimPrefix(kv, key+"="))
+		}
+	}
+	return vals
+}
+
+// writeTree makes each slash-separated file under root, empty, with its parents.
+func writeTree(t *testing.T, root string, files ...string) {
+	t.Helper()
+	for _, name := range files {
+		p := filepath.Join(root, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// treeListing returns every path under root, slash-separated and relative, in
+// walk order.
+func treeListing(t *testing.T, root string) []string {
+	t.Helper()
+	var list []string
+	err := filepath.WalkDir(root, func(p string, _ fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(root, p)
+		if err != nil {
+			return err
+		}
+		list = append(list, filepath.ToSlash(rel))
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return list
 }
 
 // TestRaceUnavailableFailsTheTestGate: a lane where -race cannot run fails the gate,

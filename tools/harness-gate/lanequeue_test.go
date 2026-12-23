@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -177,6 +178,60 @@ func (f *laneQueueFixture) start(ticket, hook string, extra []string, payload ..
 func (f *laneQueueFixture) try(ticket string, extra ...string) (int, string) {
 	f.t.Helper()
 	return f.start(ticket, "", extra).wait(f.t)
+}
+
+// stand starts a standing launch for ticket (--stand d, P-172 (1)) that tries
+// again every 50 ms, running payload (exit 0 when none).
+func (f *laneQueueFixture) stand(ticket string, d time.Duration, payload ...string) *laneQueueProc {
+	f.t.Helper()
+	return f.standEvery(ticket, d, 50*time.Millisecond, payload...)
+}
+
+// standEvery is stand with laneLockPoll poll.
+func (f *laneQueueFixture) standEvery(ticket string, d, poll time.Duration, payload ...string) *laneQueueProc {
+	f.t.Helper()
+	if payload == nil {
+		payload = []string{"exit", "0"}
+	}
+	p := &laneQueueProc{log: f.name(ticket + ".log")}
+	env := []string{laneWindowEnv + "=" + f.window.String(), laneLockPollEnv + "=" + poll.String()}
+	args := []string{"lanerun", "--log", p.log, "--lock", f.lock, "--queue", f.queue, "--ticket", ticket, "--stand", d.String(), "--hold", "60s", "--"}
+	return f.spawn(p, env, laneHelper(append(args, laneHelper(payload...)...)...))
+}
+
+// readTicket is ticket name's file as parsed, failing the test when it is
+// missing or malformed.
+func (f *laneQueueFixture) readTicket(name string) laneTicket {
+	f.t.Helper()
+	b, err := os.ReadFile(filepath.Join(f.queue, name+laneTicketSuffix))
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	tk, err := parseLaneTicket(name, b)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return tk
+}
+
+// logged waits until the process's log holds s.
+func (p *laneQueueProc) logged(t *testing.T, s string) {
+	t.Helper()
+	for end := time.Now().Add(2 * time.Minute); ; time.Sleep(20 * time.Millisecond) {
+		if b, err := os.ReadFile(p.log); err == nil && strings.Contains(string(b), s) {
+			return
+		}
+		select {
+		case code := <-p.done:
+			p.done <- code
+			b, _ := os.ReadFile(p.log)
+			t.Fatalf("process exited %d before its log held %q:\n%s", code, s, b)
+		default:
+		}
+		if time.Now().After(end) {
+			t.Fatalf("the log never held %q", s)
+		}
+	}
 }
 
 // holdQueue is P-90 (C1) (e)'s hook process holding the queue lock for d, once
@@ -854,4 +909,103 @@ func TestLaneQueueYieldLapsesOnlyWhatKeepsState(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestLanerunStandsThroughAnotherTicketsTurn (P-172 (1)): a standing launch
+// behind head C stands through C's turn, naming it once, and acquires only after
+// C claimed, ran and released, so the order is C then B.
+func TestLanerunStandsThroughAnotherTicketsTurn(t *testing.T) {
+	t.Parallel()
+	f := newLaneQueueFixture(t, 0)
+	B, C := "bbbbbbb-win", "ccccccc-wsl"
+	h := f.start("0000000-wsl", "release pause", nil)
+	h.reached(t)
+	code, log := f.try(C)
+	wantExit(t, "C while the lock is held", code, laneExitNotAcquired, log)
+	h.resume(t)
+	code, log = h.wait(t)
+	wantExit(t, "holder", code, 0, log)
+	mb, mc := filepath.Join(f.dir, "marker-b"), filepath.Join(f.dir, "marker-c")
+	b := f.stand(B, time.Minute, "marker", mb)
+	b.logged(t, "\nlanerun: standing: turn of ccccccc wsl until ")
+	time.Sleep(500 * time.Millisecond) // several more turn refusals
+	if exists(mb) {
+		t.Fatal("the standing launch ran in C's turn")
+	}
+	c := f.start(C, "release pause", nil, "marker", mc)
+	c.reached(t)                       // C claimed its turn and ran, and still holds the lane lock
+	time.Sleep(500 * time.Millisecond) // several tries refused while C holds
+	if !exists(mc) || exists(mb) {
+		t.Fatalf("at C's release C ran %v, B ran %v: want C only", exists(mc), exists(mb))
+	}
+	if got, err := os.ReadFile(b.log); err != nil || strings.Contains(string(got), "lanerun: acquired after") {
+		t.Fatalf("the standing launch acquired before C released (%v):\n%s", err, got)
+	}
+	c.resume(t)
+	code, log = c.wait(t)
+	wantExit(t, "C in its turn", code, 0, log)
+	code, log = b.wait(t)
+	wantExit(t, "standing launch", code, 0, log)
+	if !exists(mb) {
+		t.Fatal("the standing launch did not run after C released")
+	}
+	turn := regexp.MustCompile(`(?m)^lanerun: standing: turn of ccccccc wsl until \d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$`)
+	if n := len(turn.FindAllString(log, -1)); n != 1 || strings.Count(log, "lanerun: standing: ticket ") != 1 {
+		t.Errorf("the log holds %d standing: turn of C lines, want 1, and one standing: ticket line:\n%s", n, log)
+	}
+	if i, j := strings.Index(log, "lanerun: standing: turn of "), strings.Index(log, "\nlanerun: acquired after "); i < 0 || j < i {
+		t.Errorf("the standing launch did not acquire after C's turn:\n%s", log)
+	}
+	for _, tk := range []string{B, C} {
+		if f.hasTicket(tk) {
+			t.Errorf("%s's ticket was kept after its run took the lock", tk)
+		}
+	}
+}
+
+// TestLanerunStandLogsOnlyChanges (P-172 (1)): a stand of many tries against one
+// unchanged holder writes one pair of queue lines.
+func TestLanerunStandLogsOnlyChanges(t *testing.T) {
+	t.Parallel()
+	f := newLaneQueueFixture(t, 0)
+	B := "bbbbbbb-win"
+	a := f.start("aaaaaaa-win", "release pause", nil)
+	a.reached(t)
+	code, log := f.stand(B, 1500*time.Millisecond).wait(t)
+	wantExit(t, "stand behind a busy lock", code, laneExitNotAcquired, log)
+	if tk := f.readTicket(B); tk.latest.Sub(tk.first) < time.Second {
+		t.Errorf("the ticket's tries span %s, want many tries over the stand", tk.latest.Sub(tk.first))
+	}
+	if h, s := strings.Count(log, "lanerun: queue "+f.queue+" head "), strings.Count(log, "lanerun: queue state "); h != 1 || s != 1 {
+		t.Errorf("the log holds %d head and %d state queue lines, want one pair:\n%s", h, s, log)
+	}
+	a.resume(t)
+	code, log = a.wait(t)
+	wantExit(t, "holder", code, 0, log)
+}
+
+// TestLanerunStandKeepsAnEarlierTicket (P-172 (1)): a ticket written at T by an
+// earlier refused --wait 0s try keeps T, and the standing launch's standing:
+// ticket line prints T.
+func TestLanerunStandKeepsAnEarlierTicket(t *testing.T) {
+	t.Parallel()
+	f := newLaneQueueFixture(t, 0)
+	B := "bbbbbbb-win"
+	a := f.start("aaaaaaa-win", "release pause", nil)
+	a.reached(t)
+	code, log := f.try(B)
+	wantExit(t, "B while A holds", code, laneExitNotAcquired, log)
+	T := f.readTicket(B).first
+	time.Sleep(100 * time.Millisecond)
+	code, log = f.stand(B, 500*time.Millisecond).wait(t)
+	wantExit(t, "stand behind a busy lock", code, laneExitNotAcquired, log)
+	if want := "\nlanerun: standing: ticket " + B + " first " + stamp(T) + "\n"; !strings.Contains(log, want) || strings.Count(log, "lanerun: standing: ticket ") != 1 {
+		t.Errorf("the log does not hold the one standing: ticket line %q:\n%s", want, log)
+	}
+	if first := f.readTicket(B).first; !first.Equal(T) {
+		t.Errorf("the ticket's first stamp is %s, want %s", stamp(first), stamp(T))
+	}
+	a.resume(t)
+	code, log = a.wait(t)
+	wantExit(t, "holder", code, 0, log)
 }
