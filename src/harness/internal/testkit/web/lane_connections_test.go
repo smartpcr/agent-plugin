@@ -39,7 +39,8 @@ func laneMemberWorkflow(id, call, bin string) vocab.Message {
 // TestLaneConnectionsAndRunNode is M5-TC-22's browser half: on the connections
 // page of the built dsh web the owner links the account of a stub OAuth MCP
 // server through the server's authorization page and unlinks it, and each
-// phase is drawn on the same document; then the model starts a background
+// phase is drawn on the same document, where a provider choice answered
+// meanwhile keeps the authorization link; then the model starts a background
 // workflow, whose run node shows its job id, links its members to their
 // sessions, and stops the job and not the turn.
 func TestLaneConnectionsAndRunNode(t *testing.T) {
@@ -65,11 +66,14 @@ func TestLaneConnectionsAndRunNode(t *testing.T) {
         oauth:
           issuer: %q
           clientId: dsh
+    connectors:
+      helpdesk:
+        url: https://helpdesk.invalid/mcp
 `, server, issuer)
 	// sandbox.local gets a minute per start, as laneSandboxProbe explains: on a
 	// loaded host the script's stage can pass the 5 s launch default.
 	const started, noticed = "The members run in the background.", "The background workflow was stopped."
-	r := startLaneEdits(t, laneWorkInsert+"- insert:\n    - id: subagents\n      name: subagent.manager\n    - id: workflow.agent\n      name: workflow.agent\n", edits, nil,
+	r := startLaneEdits(t, laneWorkInsert+"- insert:\n    - id: web.service\n      name: web.service\n    - id: subagents\n      name: subagent.manager\n    - id: workflow.agent\n      name: workflow.agent\n", edits, nil,
 		[][]vocab.Message{{laneText("c1", "api is fine")}, {laneText("c2", "ui is fine")}},
 		laneMemberWorkflow("m1", "call_lane_members", scenario.BinTagged(t, "testhook")),
 		laneText("m2", started), laneText("m3", noticed))
@@ -92,9 +96,26 @@ func TestLaneConnectionsAndRunNode(t *testing.T) {
 		}
 	}
 	r.waitFor(t, "the unlinked account", `document.getElementById('ui-state')?.dataset.state === 'live' && !!window.htmx && `+phase("unlinked"))
+	// The hosted connector is the host's own; tickets is a server and no
+	// connector. No permit reaches helpdesk's origin.
+	r.waitFor(t, "the hosted connector's row", `document.getElementById('connector-helpdesk')?.dataset.kind === 'hosted' && !document.getElementById('connector-tickets')`)
 	r.keep(t)
+	// A row the page does not have arrives on the stream with the slot its
+	// buttons answer into: the row is taken off the page, and a link started
+	// apart from it changes the account.
+	if code, err := scenario.Eval[int](r.b, `(async () => { const f = document.getElementById('account-tickets-form'), body = new URLSearchParams(new FormData(f)), to = document.getElementById('account-tickets-link').getAttribute('hx-post'); `+
+		`document.getElementById('mcp-tickets').remove(); return (await fetch(to, {method: 'POST', body, credentials: 'same-origin'})).status; })()`); err != nil || code != 200 {
+		t.Fatalf("start a link apart from the page: %d %v", code, err)
+	}
+	r.waitFor(t, "the row back with an empty answer slot", phase("linking")+` && document.getElementById('account-tickets-answer')?.childElementCount === 0`)
 	click("account-tickets-link")
 	r.waitFor(t, "the account being linked, with its authorization link", phase("linking")+` && !!document.getElementById('account-tickets-authorize')`)
+	// The answer to a provider choice leaves the link where it is. Here it is a
+	// refusal, because the lane's layer inserts items the profile already has;
+	// the page draws it as it draws a saved choice
+	// (ui/settings TestProviderChoiceKeepsAPendingLink).
+	click("web-search-save")
+	r.waitFor(t, "the provider choice answered, the authorization link kept", `document.getElementById('connections-web')?.dataset.outcome === 'failed' && `+phase("linking")+` && !!document.getElementById('account-tickets-authorize')`)
 	auth, err := scenario.Eval[string](r.b, `document.getElementById('account-tickets-authorize').href`)
 	if err != nil {
 		t.Fatal(err)

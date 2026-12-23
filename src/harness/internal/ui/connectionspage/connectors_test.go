@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -67,7 +69,7 @@ func TestConnectorActionsAsGiven(t *testing.T) {
 	install, verify := "install /connectors/notes/install #connector-notes-answer", "verify /connectors/notes/verify #connector-notes-answer"
 	account := func(p oauth.Phase) settings.Deps {
 		a := fixedAccounts{{Server: "wiki", Phase: p}}
-		return settings.Deps{Accounts: func() (connectionspage.Accounts, bool) { return a, true }, Connectors: sources(views(hosted.Views(a)))}
+		return settings.Deps{Accounts: func() (connectionspage.Accounts, bool) { return a, true }, Hosted: hosted.Views}
 	}
 	set := func(as ...connector.Action) settings.Deps {
 		return settings.Deps{SkillSets: func() (connectionspage.SkillSets, bool) {
@@ -265,8 +267,101 @@ func (c countedWeb) Check(ctx context.Context, s string) connweb.Availability {
 	return c.noKey.Check(ctx, s)
 }
 
-// Watching the accounts reads them on every interval, once each, never asks a
-// web provider, and verifies the skill sets only every SetsEvery.
+var (
+	targetRE = regexp.MustCompile(`hx-target="#([^"]+)"`)
+	slotRE   = regexp.MustCompile(`<div class="settings-note" id="([^"]+)" role="status" hx-preserve="true"></div>`)
+)
+
+// aimed is the answer slots s holds, after checking that they are exactly the
+// ones its buttons answer into, each once.
+func aimed(t *testing.T, s string) string {
+	t.Helper()
+	targets, slots := map[string]bool{}, map[string]int{}
+	for _, m := range targetRE.FindAllStringSubmatch(s, -1) {
+		targets[m[1]] = true
+	}
+	for _, m := range slotRE.FindAllStringSubmatch(s, -1) {
+		slots[m[1]]++
+	}
+	for id := range targets {
+		if slots[id] != 1 {
+			t.Errorf("%d slots %s for the buttons that answer into it:\n%s", slots[id], id, s)
+		}
+	}
+	for id := range slots {
+		if !targets[id] {
+			t.Errorf("slot %s has no button:\n%s", id, s)
+		}
+	}
+	return slotIDs(s)
+}
+
+// slotIDs is each slot s holds, once and in order.
+func slotIDs(s string) string {
+	ids := map[string]bool{}
+	for _, m := range slotRE.FindAllStringSubmatch(s, -1) {
+		ids[m[1]] = true
+	}
+	return strings.Join(slices.Sorted(maps.Keys(ids)), " ")
+}
+
+// An account and a skill set that appear while the page is open arrive with
+// the slots their buttons answer into, on the stream and beside another
+// action's answer, and leave with them. Each slot asks the browser to keep the
+// one it shows, so a redraw for one row never takes another's link away.
+func TestRowsBringTheirAnswerSlots(t *testing.T) {
+	var accounts atomic.Pointer[fixedAccounts]
+	var set atomic.Pointer[countedSets]
+	accounts.Store(&fixedAccounts{{Server: "wiki", Phase: oauth.Linking}})
+	set.Store(&countedSets{})
+	d := settings.Deps{
+		Accounts:  func() (connectionspage.Accounts, bool) { return *accounts.Load(), true },
+		Hosted:    hosted.Views,
+		SkillSets: func() (connectionspage.SkillSets, bool) { return set.Load(), true },
+	}
+	appear := func() {
+		accounts.Store(&fixedAccounts{{Server: "tickets", Phase: oauth.Unlinked}, {Server: "wiki", Phase: oauth.Linking}})
+		set.Store(&countedSets{views: views{{Connector: "notes", Kind: connector.SkillSet, Actions: []connector.Action{connector.Install}}}})
+	}
+	const one, all = "account-wiki-answer", "account-tickets-answer account-wiki-answer connector-notes-answer"
+	if got := aimed(t, cards(t, d)); got != one {
+		t.Fatalf("slots of the first page: %q, want %q", got, one)
+	}
+	synctest.Test(t, func(t *testing.T) {
+		w := watch(t, d)
+		<-time.After(time.Second)
+		if got := aimed(t, w.since(0)); got != one {
+			t.Fatalf("slots of the first frames: %q, want %q", got, one)
+		}
+		at := w.len()
+		appear()
+		<-time.After(connectionspage.SetsEvery + time.Second)
+		if got := slotIDs(w.since(at)); got != all {
+			t.Errorf("slots after two sources appeared: %q, want %q", got, all)
+		}
+		at = w.len()
+		accounts.Store(&fixedAccounts{{Server: "wiki", Phase: oauth.Linking}})
+		set.Store(&countedSets{})
+		<-time.After(connectionspage.SetsEvery + time.Second)
+		if last := w.since(at); !strings.Contains(last, `id="connections-mcp"`) || slotIDs(last[strings.LastIndex(last, `id="connections-mcp"`):]) != one {
+			t.Errorf("slots after they went away, want %q:\n%s", one, last)
+		}
+	})
+
+	appear()
+	owner := peer{access.OwnerPrincipal()}
+	_, body := serve(t, owner, settings.ConnectionAccountRoutes(d))("/connections/wiki/sign-out", url.Values{web.TokenField: {owner.FormToken()}})
+	answer, live, _ := strings.Cut(body, "<section")
+	if !strings.Contains(answer, `id="account-wiki-answer" role="status" data-outcome="unlinked"`) || strings.Contains(answer, "hx-preserve") {
+		t.Errorf("the answer does not take its slot's place:\n%s", answer)
+	}
+	if got := aimed(t, live); got != all {
+		t.Errorf("slots beside an answer: %q, want %q", got, all)
+	}
+}
+
+// Watching the accounts reads them once per interval, for the servers' rows and
+// the hosted connectors' together, never asks a web provider, and verifies the skill sets only every SetsEvery.
 func TestWatchingReadsOnlyWhatItDraws(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var reads, checks atomic.Int32
@@ -279,6 +374,7 @@ func TestWatchingReadsOnlyWhatItDraws(t *testing.T) {
 			Accounts: func() (connectionspage.Accounts, bool) {
 				return countedAccounts{fixedAccounts{{Server: "wiki", Phase: oauth.Unlinked}}, &reads}, true
 			},
+			Hosted:    hosted.Views,
 			SkillSets: func() (connectionspage.SkillSets, bool) { return sets, true },
 			Web:       func() (connweb.Service, bool) { return svc, true },
 		}
@@ -291,8 +387,10 @@ func TestWatchingReadsOnlyWhatItDraws(t *testing.T) {
 		sets.reads.Store(0)
 		w := watch(t, d)
 		<-time.After(connectionspage.SetsEvery + time.Second)
-		if !strings.Contains(w.since(0), `id="connector-notes"`) {
-			t.Fatalf("the stream drew no connector:\n%s", w.since(0))
+		for _, row := range []string{`id="account-wiki"`, `id="connector-wiki"`, `id="connector-notes"`} {
+			if !strings.Contains(w.since(0), row) {
+				t.Fatalf("the stream drew no %s:\n%s", row, w.since(0))
+			}
 		}
 		if n := reads.Load(); n < 40 || n > 46 {
 			t.Errorf("%d account reads in 11 s, want one per 250 ms", n)

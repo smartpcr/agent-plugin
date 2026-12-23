@@ -44,7 +44,14 @@ func ConnectionCards(ctx context.Context, env ui.Req, d Deps) (ui.SafeHTML, erro
 
 func (d Deps) connections(ctx context.Context, env ui.Req) connectionspage.Data {
 	c := d.live().Live(ctx, env)
-	c.ID, c.WebOff = ConnectionsRegion, true
+	c.ID = ConnectionsRegion
+	d.webProviders(ctx, &c)
+	return c
+}
+
+// webProviders fills c's web providers and what their choice posts.
+func (d Deps) webProviders(ctx context.Context, c *connectionspage.Data) {
+	c.WebOff = true
 	pinned, editable := map[string]string{}, map[string]bool{}
 	if f := d.form(); f != nil {
 		if desc, err := f.Describe(); err == nil {
@@ -60,11 +67,11 @@ func (d Deps) connections(ctx context.Context, env ui.Req) connectionspage.Data 
 		}
 	}
 	if d.Web == nil {
-		return c
+		return
 	}
 	svc, ok := d.Web()
 	if !ok || svc == nil {
-		return c
+		return
 	}
 	c.WebOff = false
 	for _, kind := range []connweb.Kind{connweb.KindSearch, connweb.KindFetch} {
@@ -82,14 +89,13 @@ func (d Deps) connections(ctx context.Context, env ui.Req) connectionspage.Data 
 		}
 		c.Kinds = append(c.Kinds, k)
 	}
-	return c
 }
 
 // live is what the account and skill-set routes and the live source of the
 // section read: the servers, accounts and connectors, and nothing of the web
 // providers or the settings form.
 func (d Deps) live() connectionspage.Deps {
-	v := connectionspage.Deps{MCPOff: true, Audit: d.Audit}
+	v := connectionspage.Deps{MCPOff: true, Hosted: d.Hosted, Audit: d.Audit}
 	if d.MCP != nil {
 		if servers, ok := d.MCP(); ok {
 			v.MCPOff = false
@@ -197,7 +203,8 @@ func ConnectionRoutes(d Deps) []web.Route {
 }
 
 // setWebProvider writes the provider choice into web.service's live field
-// against the form revision the page drew, audits it, and redraws the section.
+// against the form revision the page drew, audits it, and redraws the web
+// providers only: the account rows can hold a link not yet clicked.
 func (d Deps) setWebProvider(rq *web.Request) web.Response {
 	v, bad := web.FormAs[*webProviderForm](rq)
 	if bad != nil {
@@ -249,9 +256,9 @@ func (d Deps) setWebProvider(rq *web.Request) web.Response {
 			}
 		}
 	}
-	c := d.connections(rq.Context(), rq.Env())
-	c.Outcome, c.Problem = outcome, problem
-	return web.View(connectionspage.View, c)
+	c := connectionspage.Data{Token: rq.Env().FormToken, Outcome: outcome, Problem: problem}
+	d.webProviders(rq.Context(), &c)
+	return web.View(connectionspage.WebView, c)
 }
 
 func registered(ctx context.Context, svc connweb.Service, kind connweb.Kind, id string) bool {

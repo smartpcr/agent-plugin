@@ -63,8 +63,11 @@ type Deps struct {
 	MCPOff  bool
 	// Accounts is nil while no account service is mounted.
 	Accounts Accounts
-	// Connectors are the mounted sources that answer from memory; SkillSets,
-	// nil while not mounted, reads the disk.
+	// Hosted picks the hosted connectors' accounts out of what Accounts
+	// answered, so one read of the saved grants draws both; nil when none is.
+	Hosted func([]oauth.Account) []connector.AccountView
+	// Connectors are the other mounted sources that answer from memory;
+	// SkillSets, nil while not mounted, reads the disk.
 	Connectors []connector.AccountSource
 	SkillSets  SkillSets
 	Audit      func(format string, args ...any)
@@ -77,6 +80,8 @@ type Account struct {
 	// Link is the link button's text, "" when the account cannot be linked now.
 	Link   msg.Key
 	Unlink bool
+	// Slot is the prefix of the account's answer slot.
+	Slot string
 	// Path is the prefix of the account's routes.
 	Path, Token string
 }
@@ -88,6 +93,9 @@ type Connector struct {
 	// connector offers and only its own command-line tool runs.
 	Buttons   []Button
 	Elsewhere []msg.Key
+	// Slot is the prefix of the row's own answer slot; a hosted connector has
+	// none, since its buttons answer into its server's account row.
+	Slot string
 }
 
 // Button posts to Path and shows the answer in the slot Slot.
@@ -116,7 +124,7 @@ type acted struct {
 }
 
 func row(a oauth.Account, token string) *Account {
-	r := &Account{Server: a.Server, Phase: string(a.Phase), Problem: a.Problem,
+	r := &Account{Server: a.Server, Phase: string(a.Phase), Problem: a.Problem, Slot: accountSlot(a.Server),
 		Path: "/connections/" + url.PathEscape(a.Server), Token: token}
 	switch a.Phase {
 	case oauth.Unlinked:
@@ -148,11 +156,13 @@ func connectorRow(v connector.AccountView) Connector {
 		connector.Hosted:   {connector.Link: "/connections/" + name + "/authorize", connector.Unlink: "/connections/" + name + "/sign-out"},
 		connector.SkillSet: {connector.Install: "/connectors/" + name + "/install", connector.Verify: "/connectors/" + name + "/verify"},
 	}[v.Kind]
-	slot := setSlot(v.Connector)
-	if v.Kind == connector.Hosted {
+	c, slot := Connector{AccountView: v}, setSlot(v.Connector)
+	switch v.Kind {
+	case connector.Hosted:
 		slot = accountSlot(v.Connector)
+	case connector.SkillSet:
+		c.Slot = slot
 	}
-	c := Connector{AccountView: v}
 	for _, a := range v.Actions {
 		if p := path[a]; p != "" {
 			c.Buttons = append(c.Buttons, Button{Action: a, Label: actionLabels[a], Path: p, Slot: slot})
@@ -180,6 +190,7 @@ func (d Deps) sets(ctx context.Context) []connector.AccountView {
 func (d Deps) live(ctx context.Context, env ui.Req, sets []connector.AccountView) Data {
 	c := Data{Token: env.FormToken, MCPOff: d.MCPOff && d.Accounts == nil, Servers: slices.Clone(d.Servers),
 		ShowConnectors: d.Accounts != nil || len(d.Connectors) > 0 || d.SkillSets != nil}
+	var hosted []connector.AccountView
 	if d.Accounts != nil {
 		accounts := slices.SortedFunc(slices.Values(d.Accounts.Accounts(ctx)), func(a, b oauth.Account) int { return cmp.Compare(a.Server, b.Server) })
 		for _, a := range accounts {
@@ -189,13 +200,12 @@ func (d Deps) live(ctx context.Context, env ui.Req, sets []connector.AccountView
 				i = len(c.Servers) - 1
 			}
 			c.Servers[i].Account = row(a, env.FormToken)
-			c.Pending = append(c.Pending, Answer{Slot: accountSlot(a.Server), Server: a.Server})
+		}
+		if d.Hosted != nil {
+			hosted = d.Hosted(accounts)
 		}
 	}
-	for _, v := range sets {
-		c.Pending = append(c.Pending, Answer{Slot: setSlot(v.Connector), Server: v.Connector})
-	}
-	for _, v := range connector.Accounts(ctx, append(slices.Clone(d.Connectors), read(sets))...) {
+	for _, v := range connector.Accounts(ctx, append(slices.Clone(d.Connectors), read(hosted), read(sets))...) {
 		c.Connectors = append(c.Connectors, connectorRow(v))
 	}
 	return c
@@ -273,8 +283,9 @@ func (a action) handle(rq *web.Request, d Deps) web.Response {
 // Source is the section's live interest: every interval the servers, their
 // accounts and the connectors are compared with what the tab shows and redrawn
 // when they changed. The web providers are not: a redraw would undo a choice
-// being made. The skill sets are read again every SetsEvery. Once an account no longer waits for its authorization, the link
-// in its answer slot is spent and the slot is emptied.
+// being made. The skill sets are read again every SetsEvery. A row that appears
+// brings its answer slot. Once an account no longer waits for its
+// authorization, the link in its slot is spent and the slot is emptied.
 func Source(interval time.Duration, deps func() Deps) stream.Source {
 	return stream.Source{Topic: Topic, Class: stream.State, Access: access.Owner(),
 		Open: func(sub stream.Subscription) error {

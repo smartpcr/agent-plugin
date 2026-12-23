@@ -87,10 +87,9 @@ func newAccountsRig(t *testing.T) *accountsRig {
 			}, true
 		},
 		Accounts: func() (connectionspage.Accounts, bool) { return r.m, true },
-		Connectors: func() []connector.AccountSource {
-			return []connector.AccountSource{hosted.Accounts{M: r.m}, views{{Connector: "gh", Kind: connector.CLIAccount, Phase: connector.Failed,
-				Problem: "connector/tool-missing", Actions: []connector.Action{connector.Link, connector.Unlink}}}}
-		},
+		Hosted:   hosted.Views,
+		Connectors: sources(views{{Connector: "gh", Kind: connector.CLIAccount, Phase: connector.Failed,
+			Problem: "connector/tool-missing", Actions: []connector.Action{connector.Link, connector.Unlink}}}),
 		Web: func() (connweb.Service, bool) { return svc, true },
 		Audit: func(format string, args ...any) {
 			r.mu.Lock()

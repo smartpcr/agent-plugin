@@ -12,6 +12,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/connector/cliaccount"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/connector/skillset"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp/oauth"
 	connweb "github.com/smartpcr/agent-plugin/src/harness/internal/connect/web"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/context/skill"
 	settingroutes "github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/settings"
@@ -72,15 +73,18 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 			a, ok := mcp.AccountsKey.Lookup(ctx)
 			return a, ok && a != nil
 		},
+		Hosted: func(accounts []oauth.Account) []connector.AccountView {
+			a, ok := mcp.AccountsKey.Lookup(ctx)
+			if !ok || a == nil {
+				return nil
+			}
+			return a.Connectors(accounts)
+		},
 		Connectors: func() []connector.AccountSource {
-			var sources []connector.AccountSource
-			if a, ok := mcp.AccountsKey.Lookup(ctx); ok && a != nil {
-				sources = append(sources, a.Connectors())
-			}
 			if s, ok := cliaccount.Key.Lookup(ctx); ok && s != nil {
-				sources = append(sources, s)
+				return []connector.AccountSource{s}
 			}
-			return sources
+			return nil
 		},
 		SkillSets: func() (connectionspage.SkillSets, bool) { return SkillSets(skillset.Key.Lookup(ctx)) },
 		Web:       func() (connweb.Service, bool) { return connweb.Key.Lookup(ctx) },

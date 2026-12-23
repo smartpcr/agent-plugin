@@ -163,13 +163,10 @@ func (a *Accounts) Accounts(ctx context.Context) []oauth.Account {
 	return out
 }
 
-// Connectors is the token-free view of the hosted connectors' accounts only.
-func (a *Accounts) Connectors() connector.AccountSource { return connectorAccounts{a} }
-
-type connectorAccounts struct{ a *Accounts }
-
-func (c connectorAccounts) Accounts(ctx context.Context) []connector.AccountView {
-	return hosted.Views(slices.DeleteFunc(c.a.Accounts(ctx), func(v oauth.Account) bool { return !c.a.connectors[v.Server] }))
+// Connectors is the hosted connectors' part of accounts, an answer of
+// Accounts. It reads nothing: each Accounts call resolves every saved grant.
+func (a *Accounts) Connectors(accounts []oauth.Account) []connector.AccountView {
+	return hosted.Views(slices.DeleteFunc(slices.Clone(accounts), func(v oauth.Account) bool { return !a.connectors[v.Server] }))
 }
 
 func (a *Accounts) callbackOrigin() string {

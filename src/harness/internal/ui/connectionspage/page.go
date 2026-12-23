@@ -58,9 +58,6 @@ type Data struct {
 	// connectors are not available is not.
 	ShowConnectors bool
 	Connectors     []Connector
-	// Pending is one empty answer slot per account and skill set, outside the parts a stream
-	// frame redraws, so a redraw never takes away a link not yet clicked.
-	Pending []Answer
 	// OOB marks the parts a stream frame or an answer redraws in place.
 	OOB bool
 	// Outcome is "saved" or "failed"; Problem says why it failed.
@@ -68,24 +65,29 @@ type Data struct {
 }
 
 var views = template.Must(ui.Template("connectionspage").Parse(
-	`{{define "settings.connections"}}<div class="settings-connections" id="{{.ID}}"{{if .Outcome}} data-outcome="{{.Outcome}}"{{end}}>` +
-		`{{range .Pending}}{{template "connections.answer" .}}{{end}}{{template "connections.mcp" .}}{{if .ShowConnectors}}{{template "connections.connectors" .}}{{end}}` +
-		`<section class="settings-card" id="connections-web" aria-labelledby="connections-web-title"><h2 id="connections-web-title">{{t "settings.connections.web"}}</h2>` +
+	`{{define "settings.connections"}}<div class="settings-connections" id="{{.ID}}">` +
+		`{{template "connections.mcp" .}}{{if .ShowConnectors}}{{template "connections.connectors" .}}{{end}}{{template "connections.web" .}}` +
+		`{{if not .ShowConnectors}}<p class="settings-note" id="connections-held">{{t "settings.connections.held"}}</p>{{end}}` +
+		`</div>{{end}}` +
+		`{{define "connections.web"}}<section class="settings-card" id="connections-web"{{if .Outcome}} data-outcome="{{.Outcome}}"{{end}} aria-labelledby="connections-web-title"><h2 id="connections-web-title">{{t "settings.connections.web"}}</h2>` +
 		`{{if .WebOff}}<p class="settings-none" id="connections-web-off">{{t "settings.connections.web.off"}}</p>` +
 		`{{else}}{{range $k := .Kinds}}<div class="settings-row" id="web-{{.Kind}}" data-kind="{{.Kind}}"><h3>{{if eq .Kind "search"}}{{t "settings.connections.web.search"}}{{else}}{{t "settings.connections.web.fetch"}}{{end}}</h3>` +
 		`<p id="web-{{.Kind}}-auto">{{t "settings.connections.web.auto"}} {{if .Auto}}<code>{{.Auto}}</code>{{else}}<code>{{.Reason}}</code> {{.Detail}}{{end}}</p>` +
 		`<ul role="list">{{range .Providers}}<li id="web-{{$k.Kind}}-{{.ID}}" data-provider="{{.ID}}" data-usable="{{if .Usable}}true{{else}}false{{end}}"><code>{{.ID}}</code>{{if .Label}} {{.Label}}{{end}}` +
 		`{{if not .Usable}} · <code>{{.Reason}}</code> {{.Detail}}{{end}}</li>{{else}}<li>{{t "settings.connections.web.none"}}</li>{{end}}</ul>` +
-		`{{if and $.Revision .Editable}}<form class="settings-field" id="web-{{.Kind}}-form" hx-put="/settings/connections" hx-target="#{{$.ID}}" hx-swap="outerHTML">` +
+		`{{if and $.Revision .Editable}}<form class="settings-field" id="web-{{.Kind}}-form" hx-put="/settings/connections" hx-target="#connections-web" hx-swap="outerHTML">` +
 		`<input type="hidden" name="_token" value="{{$.Token}}"><input type="hidden" name="revision" value="{{$.Revision}}"><input type="hidden" name="kind" value="{{.Kind}}">` +
 		`<label for="web-{{.Kind}}-provider">{{t "settings.connections.web.provider"}}</label> <select id="web-{{.Kind}}-provider" name="provider">` +
 		`<option value=""{{if not .Pinned}} selected{{end}}>{{t "settings.connections.web.automatic"}}</option>` +
 		`{{range .Providers}}<option value="{{.ID}}"{{if eq .ID $k.Pinned}} selected{{end}}>{{.ID}}{{if not .Usable}} ({{.Reason}}){{end}}</option>{{end}}</select> ` +
 		`<button type="submit" class="k-button" data-size="sm" id="web-{{.Kind}}-save">{{t "settings.connections.web.save"}}</button></form>{{end}}</div>{{end}}` +
 		`{{if eq .Outcome "saved"}}<p class="settings-note" id="connections-outcome" role="status">{{t "settings.connections.web.saved"}}</p>` +
-		`{{else if eq .Outcome "failed"}}<p class="settings-note" id="connections-outcome" role="alert">{{t "settings.connections.web.failed"}} {{.Problem}}</p>{{end}}{{end}}</section>` +
-		`{{if not .ShowConnectors}}<p class="settings-note" id="connections-held">{{t "settings.connections.held"}}</p>{{end}}` +
-		`</div>{{end}}` +
+		`{{else if eq .Outcome "failed"}}<p class="settings-note" id="connections-outcome" role="alert">{{t "settings.connections.web.failed"}} {{.Problem}}</p>{{end}}{{end}}</section>{{end}}` +
+		// A row's answer slot is in the row, so it comes and goes with the
+		// buttons that fill it. A redraw keeps the slot the document has
+		// (hx-preserve) and with it a link not yet clicked; an answer is drawn
+		// without the attribute, so it takes the slot's place.
+		`{{define "connections.slot"}}<div class="settings-note" id="{{.}}-answer" role="status" hx-preserve="true"></div>{{end}}` +
 		`{{define "connections.mcp"}}` +
 		`<section class="settings-card" id="connections-mcp" aria-labelledby="connections-mcp-title"{{if .OOB}} hx-swap-oob="true"{{end}}><h2 id="connections-mcp-title">{{t "settings.connections.mcp"}}</h2>` +
 		`{{if .MCPOff}}<p class="settings-none" id="connections-mcp-off">{{t "settings.connections.mcp.off"}}</p>` +
@@ -96,7 +98,7 @@ var views = template.Must(ui.Template("connectionspage").Parse(
 		`{{define "connections.account"}}<div class="settings-account" id="account-{{.Server}}" data-phase="{{.Phase}}"><p>{{t "settings.connections.account"}} <span id="account-{{.Server}}-phase">{{t .Label}}</span>{{if .Problem}} · <code>{{.Problem}}</code>{{end}}</p>` +
 		`<form class="settings-field" id="account-{{.Server}}-form" hx-target="#account-{{.Server}}-answer" hx-swap="outerHTML"><input type="hidden" name="_token" value="{{.Token}}">` +
 		`{{if .Link}}<button type="submit" class="k-button" data-size="sm" id="account-{{.Server}}-link" hx-post="{{.Path}}/authorize">{{t .Link}}</button> {{end}}` +
-		`{{if .Unlink}}<button type="submit" class="k-button" data-size="sm" id="account-{{.Server}}-unlink" hx-post="{{.Path}}/sign-out">{{t "settings.connections.account.unlink"}}</button>{{end}}</form></div>{{end}}` +
+		`{{if .Unlink}}<button type="submit" class="k-button" data-size="sm" id="account-{{.Server}}-unlink" hx-post="{{.Path}}/sign-out">{{t "settings.connections.account.unlink"}}</button>{{end}}</form>{{template "connections.slot" .Slot}}</div>{{end}}` +
 		`{{define "connections.answer"}}<div class="settings-note" id="{{.Slot}}-answer" role="status"{{if .OOB}} hx-swap-oob="true"{{end}}{{if .Outcome}} data-outcome="{{.Outcome}}"{{end}}>` +
 		`{{if .URL}}<a id="account-{{.Server}}-authorize" href="{{.URL}}" target="_blank" rel="noopener noreferrer">{{t "settings.connections.account.open" .Server}}</a>` +
 		`{{else if eq .Outcome "unlinked"}}{{t "settings.connections.account.done" .Server}}{{else if eq .Outcome "installed"}}{{t "settings.connections.connectors.installed" .Server}}` +
@@ -105,13 +107,17 @@ var views = template.Must(ui.Template("connectionspage").Parse(
 		`{{range .Connectors}}<div class="settings-row" id="connector-{{.Connector}}" data-connector="{{.Connector}}" data-kind="{{.Kind}}" data-phase="{{.Phase}}"><code>{{.Connector}}</code> <span>{{.Kind}}</span> · <span>{{.Phase}}</span>{{if .Problem}} · <code>{{.Problem}}</code>{{end}}` +
 		`{{if .Elsewhere}}<p class="settings-help" id="connector-{{.Connector}}-elsewhere">{{t "settings.connections.connectors.elsewhere"}}{{range .Elsewhere}} <span>{{t .}}</span>{{end}}</p>{{end}}` +
 		`{{if .Buttons}}<form class="settings-field" id="connector-{{.Connector}}-form" hx-swap="outerHTML"><input type="hidden" name="_token" value="{{$.Token}}">` +
-		`{{range .Buttons}}<button type="submit" class="k-button" data-size="sm" data-action="{{.Action}}" hx-post="{{.Path}}" hx-target="#{{.Slot}}-answer">{{t .Label}}</button> {{end}}</form>{{end}}</div>` +
+		`{{range .Buttons}}<button type="submit" class="k-button" data-size="sm" data-action="{{.Action}}" hx-post="{{.Path}}" hx-target="#{{.Slot}}-answer">{{t .Label}}</button> {{end}}</form>{{end}}{{if .Slot}}{{template "connections.slot" .Slot}}{{end}}</div>` +
 		`{{else}}<p class="settings-none" id="connections-connectors-none">{{t "settings.connections.connectors.none"}}</p>{{end}}</section>{{end}}` +
 		`{{define "connections.live"}}{{template "connections.mcp" .}}{{template "connections.connectors" .}}{{end}}` +
 		`{{define "connections.acted"}}{{template "connections.answer" .Answer}}{{template "connections.live" .Live}}{{end}}`))
 
-// View draws the whole section.
-var View = ui.Register[Data]("settings.connections", views)
+// View draws the whole section; WebView only its web providers, all that a
+// provider choice redraws.
+var (
+	View    = ui.Register[Data]("settings.connections", views)
+	WebView = ui.Register[Data]("connections.web", views)
+)
 
 var (
 	mcpView        = ui.Register[Data]("connections.mcp", views)

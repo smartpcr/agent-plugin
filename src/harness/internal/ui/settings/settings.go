@@ -49,6 +49,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/connector"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp/oauth"
 	connweb "github.com/smartpcr/agent-plugin/src/harness/internal/connect/web"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/context/skill"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
@@ -127,7 +128,11 @@ type Deps struct {
 	// (connect/mcp.AccountsKey); without it the connections section offers no
 	// account control.
 	Accounts func() (connectionspage.Accounts, bool)
-	// Connectors are the mounted connector sources that answer from memory.
+	// Hosted picks the hosted connectors' accounts out of what Accounts
+	// answered (mcp.Accounts.Connectors).
+	Hosted func([]oauth.Account) []connector.AccountView
+	// Connectors are the other mounted connector sources that answer from
+	// memory.
 	Connectors func() []connector.AccountSource
 	// SkillSets is the skill-set registrant (connector/skillset.Key).
 	SkillSets func() (connectionspage.SkillSets, bool)
