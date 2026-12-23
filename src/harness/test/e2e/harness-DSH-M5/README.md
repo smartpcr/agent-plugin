@@ -743,6 +743,28 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   the first run on a machine takes about 11 minutes and so needs the `-timeout` below, a later one less.
   `TestLcs*` hold the synthetic negative cases:
   `GOWORK=off go -C src/harness test -v -count=1 -timeout 30m -tags e2e -run '^TestE2E_lane_proof_test_repair_recovery_late_child_stop_and_mcp_disconnect_test_repairs_on_main$' ./test/e2e/harness-DSH-M5/`.
+- `cloud_provider_lane_proof_recovery_cloud_provider_lane_proof_on_main` (prefix `clp`) proves Stage 17.1
+  (P-163, mode R): PR #879 adds only evidence lines and lane files, and its two lane records and two
+  tagged-provider sessions of E 3 `71a75234` are the lane proof of Stages 4.2, 5.2, 3.16 and 5.8 and of
+  PR #766's review-crew commits. It runs no lane: it reads PRs #879 and #766 live with `gh` (with their
+  evidence comments), and the committed files at the PR's head with `git`. A failed gate of the Windows
+  record counts only when P-194 sets every one of its failures aside, which the suite works out from the
+  record, its `alone-` file and E's diff, not from the PR's word. It needs a full-history clone, a
+  signed-in `gh`, network access and `pwsh` (for P-200's scan); a missing one fails, never skips. It
+  takes about 5 minutes. `TestClp*` hold the negative cases, most of them a committed file with one line
+  broken:
+  `GOWORK=off go -C src/harness test -v -count=1 -tags e2e -run '^TestE2E_cloud_provider_lane_proof_recovery_cloud_provider_lane_proof_on_main$' ./test/e2e/harness-DSH-M5/`.
+
+- `open_in.feature` and its `_test.go` (Stage 3.5, C179 and C183) run the package tests of `host/openpath`,
+  `host/routes/openin` and `ui/openin`, and the browser-lane test `TestLaneOpenInAndCreatePlugin`, which needs
+  Chrome as `DSH_BROWSER` and fails without it.
+- `senders_uploads_importer_and_updater_workspace_open_in_and_session_panel_closure` (prefix `woi`) drives
+  Stage 3.5 (C179, C183) itself: the real opener behind its HTTP route with a recording starter, the session
+  panel against `internal/ui/openin/testdata`'s goldens, and a release-built `dsh web` in Chrome, whose
+  "Create your plugin" session is then read back from the home. The recorded `Spec` is also started for real,
+  as a small program the suite builds, beside an ordinary child the registry must hold. It needs Chrome
+  (`DSH_BROWSER`, or the installed one) and fails without it; it opens no desktop application:
+  `GOWORK=off go -C src/harness test -v -count=1 -tags e2e -run '^TestE2E_senders_uploads_importer_and_updater_workspace_open_in_and_session_panel_closure$' ./test/e2e/harness-DSH-M5/`.
 - `connections_and_jobs.feature`: Stage 5.9 (M5-TC-22). The connections page's and the background run
   node's goldens, and `TestLaneConnectionsAndRunNode` in Chrome: link and unlink a stub OAuth server, then
   a background run whose node shows its job. Each scenario runs the owning package's test uncached. Set
