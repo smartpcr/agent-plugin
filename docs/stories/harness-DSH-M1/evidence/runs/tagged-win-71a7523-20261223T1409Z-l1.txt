@@ -1,0 +1,36 @@
+script: E:\work\lanes\tagged-win-71a7523-20261223T1409Z-l1.ps1
+$E = '71a752348fa8e516e291b5d0b01e5be6067f8a2d'
+$h = (git rev-parse HEAD).Trim()
+"commit: $h"
+if ($h -ne $E) { 'setup stop: commit'; exit 3 }
+$s = git status --porcelain
+if ($s) { 'setup stop: tree'; exit 3 }
+'tree: clean'
+# (s0) the floor go first on PATH
+$env:GOTOOLCHAIN = "go1.27.5"; $r = (go env GOROOT).Trim(); $env:PATH = "$r\bin;$env:PATH"
+# (s4a) the toolchain check
+$g = (Get-Command go).Source; $g
+if ($g -ne "$r\bin\go.exe") { 'setup stop: go path'; exit 3 }
+$v = go version; $v
+if ($v -ne 'go version go1.27.5 windows/amd64') { 'setup stop: go version'; exit 3 }
+$q = (go env GOROOT).Trim(); $q
+if ($q -ne $r) { 'setup stop: goroot'; exit 3 }
+$env:GOWORK = 'off'
+'step 5: GOWORK=off go -C src/harness test -count=1 -tags=dsh_bedrock,dsh_vertex,dsh_azure -timeout 25m ./internal/llm/provider/bedrock/... ./internal/llm/provider/vertex/... ./internal/llm/provider/azureentra/... ./internal/testkit/cloudcred/... ./internal/boot/builtin/...'
+go -C src/harness test -count=1 '-tags=dsh_bedrock,dsh_vertex,dsh_azure' -timeout 25m ./internal/llm/provider/bedrock/... ./internal/llm/provider/vertex/... ./internal/llm/provider/azureentra/... ./internal/testkit/cloudcred/... ./internal/boot/builtin/...
+exit $LASTEXITCODE
+invocation: E:\work\lanes\s171-launcher-bin-20261223T1407Z\harness-gate.exe lanerun --lock C:\ProgramData\dsh-lanes\lanes.lock --ticket 71a7523-win --wait 0s --hold 30m --log E:\work\lanes\lanerun-tagged-win-71a7523-20261223T1409Z-l1.txt -- pwsh -NoProfile -File E:\work\lanes\tagged-win-71a7523-20261223T1409Z-l1.ps1
+commit: 71a752348fa8e516e291b5d0b01e5be6067f8a2d
+tree: clean
+C:\Program Files\Go\bin\go.exe
+go version go1.27.5 windows/amd64
+C:\Program Files\Go
+step 5: GOWORK=off go -C src/harness test -count=1 -tags=dsh_bedrock,dsh_vertex,dsh_azure -timeout 25m ./internal/llm/provider/bedrock/... ./internal/llm/provider/vertex/... ./internal/llm/provider/azureentra/... ./internal/testkit/cloudcred/... ./internal/boot/builtin/...
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/bedrock	1.396s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/vertex	3.575s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/azureentra	1.576s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/cloudcred	2.356s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/boot/builtin	254.597s
+launcher exit: 0
+launcher log present: True
+launcher returned: 2026-12-23T14:15:13Z

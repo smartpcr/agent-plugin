@@ -1,0 +1,9 @@
+lanerun: build bce3093402ec704e7745afcc48e7c56728e85ef7
+lanerun: lock C:\ProgramData\dsh-lanes\lanes.lock
+lanerun: queue C:\ProgramData\dsh-lanes\queue head none
+lanerun: queue state released 122 2026-12-23T12:44:35.104Z lane lock free
+lanerun: acquired after 0.0 s
+lanerun: command pwsh -NoProfile -File E:\work\lanes\tagged-win-71a7523-20261223T1409Z-l1.ps1
+lanerun: hold 30m0s
+lanerun: exit 0
+sha256: a0c1012308924b0edcb680317654f010393bf80ea4da5e7dfe0669e7a922b3e4
