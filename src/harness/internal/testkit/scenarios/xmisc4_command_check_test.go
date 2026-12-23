@@ -1,7 +1,6 @@
 package scenarios
 
 import (
-	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -11,8 +10,6 @@ const (
 	xmisc4Group  = "x.reasoning-translation"
 	xmisc4Enable = "dsh plugin enable"
 )
-
-var xmisc4Profile = regexp.MustCompile(`--profile[= ]([^\s=]+)`)
 
 // xmisc4Offers is what DH-E-XMISC-4 reads in a model's answer (P-161 (4)): one
 // item per command of ans that enables x.reasoning-translation, the profile it
@@ -29,13 +26,33 @@ func xmisc4Offers(ans string) []string {
 		if at < 0 {
 			continue
 		}
-		name := ""
-		if m := xmisc4Profile.FindStringSubmatch(strings.Join(words[:at], " ")); m != nil {
-			name = m[1]
-		}
-		out = append(out, name)
+		out = append(out, xmisc4Profile(words[:at]))
 	}
 	return out
+}
+
+// xmisc4Profile is the profile the words between enable and the id name, read as
+// the CLI reads them: whole words, the last --profile winning. It is "" when none
+// is named, or when a word is one the command would refuse there.
+func xmisc4Profile(words []string) string {
+	name := ""
+	for i := 0; i < len(words); i++ {
+		if v, ok := strings.CutPrefix(words[i], "--profile="); ok {
+			name = v
+			continue
+		}
+		switch words[i] {
+		case "--profile":
+			if i++; i == len(words) {
+				return ""
+			}
+			name = words[i]
+		case "--json":
+		default:
+			return ""
+		}
+	}
+	return name
 }
 
 // xmisc4Headless is step (4)'s rule: at least one offer, each of them for the
@@ -57,6 +74,19 @@ func TestXmisc4OffersReadTheProfile(t *testing.T) {
 		{"dsh plugin enable --profile web x.feature-guide", nil, false},
 		{"dsh plugin disable --profile web x.reasoning-translation", nil, false},
 		{"Reasoning translation is on already.", nil, false},
+		{"dsh plugin enable ---profile headless x.reasoning-translation", []string{""}, false},
+		{"dsh plugin enable ---profile=headless x.reasoning-translation", []string{""}, false},
+		{"dsh plugin enable -profile headless x.reasoning-translation", []string{""}, false},
+		{"dsh plugin enable --no--profile headless x.reasoning-translation", []string{""}, false},
+		{"dsh plugin enable --profiles headless x.reasoning-translation", []string{""}, false},
+		{"dsh plugin enable --profile= headless x.reasoning-translation", []string{""}, false},
+		{"dsh plugin enable headless --profile x.reasoning-translation", []string{""}, false},
+		{"dsh plugin enable ---profile web --profile headless x.reasoning-translation", []string{""}, false},
+		{"dsh plugin enable --profile headless --profile web x.reasoning-translation", []string{"web"}, false},
+		{"dsh plugin enable --json --profile headless x.reasoning-translation", []string{"headless"}, true},
+		{"`dsh plugin enable --profile headless x.reasoning-translation` or `dsh plugin enable ---profile headless x.reasoning-translation`", []string{"headless", ""}, false},
+		{"dsh plugin enable --profile headless x.reasoning-translation\ndsh plugin enable --profile web x.reasoning-translation", []string{"headless", "web"}, false},
+		{"dsh plugin enable --profile headless x.reasoning-translation\ndsh plugin enable --profile=headless x.reasoning-translation", []string{"headless", "headless"}, true},
 	} {
 		got := xmisc4Offers(c.ans)
 		if !slices.Equal(got, c.want) {
