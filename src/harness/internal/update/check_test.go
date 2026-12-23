@@ -270,18 +270,19 @@ func TestRestartPendingSeesAnEqualSizeReplacementWithItsTimestampKept(t *testing
 
 // Every page and every stream draw reads the status, so the program file (over
 // 100 MB in a release) is read again only when its change time moved, is too
-// fresh to rely on or is not kept by the file system. In each case a
-// replacement of equal size with its timestamp put back is seen.
+// fresh to rely on or is not kept by the file system: a settled file that was only
+// touched is read once, then not again. In each case a replacement of equal size with its timestamp put back is seen.
 func TestStatusReadsTheProgramFileOnlyWhenItMayHaveChanged(t *testing.T) {
 	written := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
 		name         string
 		ctime, asked time.Time
 		reads        int // of three looks at the unchanged file
+		touched      int // of three looks once its times moved and its bytes did not
 	}{
-		{"settled change time", written, written.Add(update.ImageSettle), 0},
-		{"fresh change time", written, written.Add(update.ImageSettle - time.Nanosecond), 3},
-		{"no change time", time.Time{}, written.Add(time.Hour), 3},
+		{"settled change time", written, written.Add(update.ImageSettle), 0, 1},
+		{"fresh change time", written, written.Add(update.ImageSettle - time.Nanosecond), 3, 3},
+		{"no change time", time.Time{}, written.Add(time.Hour), 3, 3},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "dsh")
@@ -292,8 +293,8 @@ func TestStatusReadsTheProgramFileOnlyWhenItMayHaveChanged(t *testing.T) {
 				}
 			}
 			write("program one")
-			ctime := tc.ctime
-			img, reads, err := update.OpenImageAt(path, func() time.Time { return ctime }, func() time.Time { return tc.asked })
+			ctime, asked := tc.ctime, tc.asked
+			img, reads, err := update.OpenImageAt(path, func() time.Time { return ctime }, func() time.Time { return asked })
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -310,6 +311,17 @@ func TestStatusReadsTheProgramFileOnlyWhenItMayHaveChanged(t *testing.T) {
 			}
 			if got := look(3, false); got != tc.reads {
 				t.Fatalf("the unchanged file was read %d times in 3 looks, want %d", got, tc.reads)
+			}
+			touch := written.Add(time.Hour)
+			if err := os.Chtimes(path, touch, touch); err != nil {
+				t.Fatal(err)
+			}
+			asked = asked.Add(time.Hour)
+			if !ctime.IsZero() {
+				ctime = ctime.Add(time.Hour)
+			}
+			if got := look(3, false); got != tc.touched {
+				t.Fatalf("the touched file was read %d times in 3 looks, want %d", got, tc.touched)
 			}
 			write("program two")
 			if !ctime.IsZero() {

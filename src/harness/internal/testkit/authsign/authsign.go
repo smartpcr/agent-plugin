@@ -115,7 +115,10 @@ func Preflight(ctx context.Context, o Options) (Cert, error) {
 	return c.certificate(ctx)
 }
 
-const certScript = `$c = Get-Item -LiteralPath ('Cert:\CurrentUser\My\' + $env:` + psThumbEnv + `) -ErrorAction SilentlyContinue
+// certScript fails when the store itself cannot be read, so "missing" is only ever
+// said of a store that was.
+const certScript = `$null = Get-Item -LiteralPath 'Cert:\CurrentUser\My' -ErrorAction Stop
+$c = Get-Item -LiteralPath ('Cert:\CurrentUser\My\' + $env:` + psThumbEnv + `) -ErrorAction SilentlyContinue
 if ($null -eq $c) { 'missing'; exit 0 }
 '{0}|{1}|{2}|{3}' -f $c.Thumbprint, $c.HasPrivateKey, (($c.EnhancedKeyUsageList | ForEach-Object { $_.ObjectId }) -join ','), $c.Subject`
 
@@ -157,7 +160,8 @@ func Sign(ctx context.Context, o Options, path string) error {
 	return nil
 }
 
-const verifyScript = `$s = Get-AuthenticodeSignature -LiteralPath $env:` + psFileEnv + `
+const verifyScript = `$ErrorActionPreference = 'Stop'
+$s = Get-AuthenticodeSignature -LiteralPath $env:` + psFileEnv + `
 '{0}|{1}|{2}' -f $s.Status, $s.SignerCertificate.Thumbprint, $s.SignerCertificate.Subject`
 
 // Verify checks path's signature twice: `signtool verify /pa` accepts it, and
@@ -221,11 +225,15 @@ func findSignTool() (string, error) {
 const runTimeout = 2 * time.Minute
 
 // Run is the Runner of world/subprocess: argv in a tree of its own with the
-// host's environment and env, its output captured, bounded by runTimeout.
+// host's environment and env, its output captured, bounded by runTimeout. It
+// drops the host's PSModulePath: below PowerShell 7 (the lane's pwsh) that lists
+// PowerShell 7's modules first, which Windows PowerShell cannot load, and it then
+// has neither the Cert: drive nor Get-AuthenticodeSignature. Without the variable
+// Windows PowerShell uses its own.
 func Run(ctx context.Context, argv, env []string) (string, error) {
 	res, err := subprocess.Run(ctx, subprocess.Spec{
 		Argv:   argv,
-		Env:    subprocess.BuildEnv(os.Environ(), subprocess.EnvOptions{Entries: env}),
+		Env:    subprocess.BuildEnv(os.Environ(), subprocess.EnvOptions{Deny: []string{"PSMODULEPATH"}, Entries: env}),
 		Launch: sandbox.Trusted("authsign: signtool and PowerShell on a test build, given only its path and the certificate thumbprint"),
 	}, subprocess.RunOptions{Timeout: runTimeout})
 	if err != nil {
