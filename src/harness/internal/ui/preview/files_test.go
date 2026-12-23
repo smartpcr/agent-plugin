@@ -10,8 +10,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/wsfiles"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/golden"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/kit"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/local"
 )
@@ -180,6 +182,25 @@ func TestFileBrowserOpensBeside(t *testing.T) {
 		}
 		if strings.Contains(top, "fb-side") {
 			t.Errorf("a directory row has an open-beside form:\n%s", top)
+		}
+	}
+}
+
+// The browser's header offers "Open in" where the host gives an address for the
+// session's items to who asks, and nothing without one.
+func TestFileBrowserHeaderOffersOpenIn(t *testing.T) {
+	for _, addr := range []string{"/sessions/s1/open-in", ""} {
+		d := deps(t.TempDir(), missing)
+		d.OpenIn = func(who ui.Principal, sid string) string {
+			if who.Kind != access.KindOwner || sid != "s1" {
+				t.Errorf("OpenIn(%+v, %q)", who, sid)
+			}
+			return addr
+		}
+		_, body := get(t, serve(t, d), "/sessions/s1/files")
+		head, _, _ := strings.Cut(body, `id="fb-list"`)
+		if got := strings.Contains(head, `hx-get="/sessions/s1/open-in"`); got != (addr != "") || strings.Contains(body, "fb-openin") != got {
+			t.Errorf("address %q: open in drawn %v:\n%s", addr, got, body)
 		}
 	}
 }

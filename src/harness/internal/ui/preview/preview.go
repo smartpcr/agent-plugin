@@ -125,6 +125,9 @@ type Deps struct {
 	// a file row of the browser then opens the file in a side tab. An empty
 	// path draws no such control.
 	Beside func(sid string) string
+	// OpenIn, optional, is the address of the session's "Open in" items for who,
+	// drawn in the file browser's header; "" draws none (entries.OpenInSlot).
+	OpenIn func(who ui.Principal, sid string) string
 	// Log reports a failure answered 500.
 	Log func(format string, args ...any)
 }
