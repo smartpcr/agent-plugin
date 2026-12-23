@@ -1,0 +1,117 @@
+m5ld run record
+commit: 2e2316daf0a56ac913424166823c40ee0e135f1f
+command: GOWORK=off go -C src/harness test -tags= -race -v -count=20 -timeout 120m -run '^(TestACPAndDshSDKChildrenMountFromALayer|TestKilledHostSettlesTheBackgroundWorkflowJob)$' ./internal/delegate/subagent ./internal/delegate/workflow/tools
+resolved: GOWORK=off GOFLAGS=-p=16 GOMAXPROCS=16 DSH_GATE_SELF= CGO_ENABLED=1 go -C src/harness test -tags= -race -v -count=20 -timeout 120m -run ^(TestACPAndDshSDKChildrenMountFromALayer|TestKilledHostSettlesTheBackgroundWorkflowJob)$ ./internal/delegate/subagent ./internal/delegate/workflow/tools
+host: windows/amd64
+go: go version go1.27.5 windows/amd64
+worktree: clean before the run
+started: 2026-12-23T06:03:31Z
+elapsed: 433.4
+exit: 0
+--- output ---
+=== RUN   TestACPAndDshSDKChildrenMountFromALayer
+2026/12/22 22:04:52 INFO connection closed cause="peer connection closed"
+--- PASS: TestACPAndDshSDKChildrenMountFromALayer (34.11s)
+=== RUN   TestACPAndDshSDKChildrenMountFromALayer
+2026/12/22 22:04:57 INFO connection closed cause="peer connection closed"
+--- PASS: TestACPAndDshSDKChildrenMountFromALayer (2.28s)
+=== RUN   TestACPAndDshSDKChildrenMountFromALayer
+2026/12/22 22:04:59 INFO connection closed cause="peer connection closed"
+--- PASS: TestACPAndDshSDKChildrenMountFromALayer (4.11s)
+=== RUN   TestACPAndDshSDKChildrenMountFromALayer
+2026/12/22 22:05:03 INFO connection closed cause="peer connection closed"
+--- PASS: TestACPAndDshSDKChildrenMountFromALayer (3.35s)
+=== RUN   TestACPAndDshSDKChildrenMountFromALayer
+2026/12/22 22:05:07 INFO connection closed cause="peer connection closed"
+--- PASS: TestACPAndDshSDKChildrenMountFromALayer (3.36s)
+=== RUN   TestACPAndDshSDKChildrenMountFromALayer
+2026/12/22 22:05:11 INFO connection closed cause="peer connection closed"
+--- PASS: TestACPAndDshSDKChildrenMountFromALayer (4.21s)
+=== RUN   TestACPAndDshSDKChildrenMountFromALayer
+2026/12/22 22:05:15 INFO connection closed cause="peer connection closed"
+--- PASS: TestACPAndDshSDKChildrenMountFromALayer (5.08s)
+=== RUN   TestACPAndDshSDKChildrenMountFromALayer
+2026/12/22 22:05:21 INFO connection closed cause="peer connection closed"
+--- PASS: TestACPAndDshSDKChildrenMountFromALayer (7.99s)
+=== RUN   TestACPAndDshSDKChildrenMountFromALayer
+2026/12/22 22:05:30 INFO connection closed cause="peer connection closed"
+--- PASS: TestACPAndDshSDKChildrenMountFromALayer (10.31s)
+=== RUN   TestACPAndDshSDKChildrenMountFromALayer
+2026/12/22 22:05:41 INFO connection closed cause="peer connection closed"
+--- PASS: TestACPAndDshSDKChildrenMountFromALayer (13.97s)
+=== RUN   TestACPAndDshSDKChildrenMountFromALayer
+2026/12/22 22:05:57 INFO connection closed cause="peer connection closed"
+--- PASS: TestACPAndDshSDKChildrenMountFromALayer (15.68s)
+=== RUN   TestACPAndDshSDKChildrenMountFromALayer
+2026/12/22 22:06:09 INFO connection closed cause="peer connection closed"
+--- PASS: TestACPAndDshSDKChildrenMountFromALayer (5.80s)
+=== RUN   TestACPAndDshSDKChildrenMountFromALayer
+2026/12/22 22:06:15 INFO connection closed cause="peer connection closed"
+--- PASS: TestACPAndDshSDKChildrenMountFromALayer (6.90s)
+=== RUN   TestACPAndDshSDKChildrenMountFromALayer
+2026/12/22 22:06:21 INFO connection closed cause="peer connection closed"
+--- PASS: TestACPAndDshSDKChildrenMountFromALayer (5.00s)
+=== RUN   TestACPAndDshSDKChildrenMountFromALayer
+2026/12/22 22:06:26 INFO connection closed cause="peer connection closed"
+--- PASS: TestACPAndDshSDKChildrenMountFromALayer (8.85s)
+=== RUN   TestACPAndDshSDKChildrenMountFromALayer
+2026/12/22 22:06:34 INFO connection closed cause="peer connection closed"
+--- PASS: TestACPAndDshSDKChildrenMountFromALayer (2.90s)
+=== RUN   TestACPAndDshSDKChildrenMountFromALayer
+2026/12/22 22:06:37 INFO connection closed cause="peer connection closed"
+--- PASS: TestACPAndDshSDKChildrenMountFromALayer (3.95s)
+=== RUN   TestACPAndDshSDKChildrenMountFromALayer
+2026/12/22 22:06:41 INFO connection closed cause="peer connection closed"
+--- PASS: TestACPAndDshSDKChildrenMountFromALayer (4.25s)
+=== RUN   TestACPAndDshSDKChildrenMountFromALayer
+2026/12/22 22:06:46 INFO connection closed cause="peer connection closed"
+--- PASS: TestACPAndDshSDKChildrenMountFromALayer (3.91s)
+=== RUN   TestACPAndDshSDKChildrenMountFromALayer
+2026/12/22 22:06:49 INFO connection closed cause="peer connection closed"
+--- PASS: TestACPAndDshSDKChildrenMountFromALayer (3.46s)
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent	151.057s
+=== RUN   TestKilledHostSettlesTheBackgroundWorkflowJob
+--- PASS: TestKilledHostSettlesTheBackgroundWorkflowJob (22.14s)
+=== RUN   TestKilledHostSettlesTheBackgroundWorkflowJob
+--- PASS: TestKilledHostSettlesTheBackgroundWorkflowJob (9.45s)
+=== RUN   TestKilledHostSettlesTheBackgroundWorkflowJob
+--- PASS: TestKilledHostSettlesTheBackgroundWorkflowJob (17.41s)
+=== RUN   TestKilledHostSettlesTheBackgroundWorkflowJob
+--- PASS: TestKilledHostSettlesTheBackgroundWorkflowJob (49.89s)
+=== RUN   TestKilledHostSettlesTheBackgroundWorkflowJob
+--- PASS: TestKilledHostSettlesTheBackgroundWorkflowJob (26.90s)
+=== RUN   TestKilledHostSettlesTheBackgroundWorkflowJob
+--- PASS: TestKilledHostSettlesTheBackgroundWorkflowJob (23.06s)
+=== RUN   TestKilledHostSettlesTheBackgroundWorkflowJob
+--- PASS: TestKilledHostSettlesTheBackgroundWorkflowJob (18.85s)
+=== RUN   TestKilledHostSettlesTheBackgroundWorkflowJob
+--- PASS: TestKilledHostSettlesTheBackgroundWorkflowJob (10.52s)
+=== RUN   TestKilledHostSettlesTheBackgroundWorkflowJob
+--- PASS: TestKilledHostSettlesTheBackgroundWorkflowJob (23.97s)
+=== RUN   TestKilledHostSettlesTheBackgroundWorkflowJob
+--- PASS: TestKilledHostSettlesTheBackgroundWorkflowJob (19.03s)
+=== RUN   TestKilledHostSettlesTheBackgroundWorkflowJob
+--- PASS: TestKilledHostSettlesTheBackgroundWorkflowJob (11.95s)
+=== RUN   TestKilledHostSettlesTheBackgroundWorkflowJob
+--- PASS: TestKilledHostSettlesTheBackgroundWorkflowJob (9.50s)
+=== RUN   TestKilledHostSettlesTheBackgroundWorkflowJob
+--- PASS: TestKilledHostSettlesTheBackgroundWorkflowJob (9.73s)
+=== RUN   TestKilledHostSettlesTheBackgroundWorkflowJob
+--- PASS: TestKilledHostSettlesTheBackgroundWorkflowJob (12.53s)
+=== RUN   TestKilledHostSettlesTheBackgroundWorkflowJob
+--- PASS: TestKilledHostSettlesTheBackgroundWorkflowJob (7.20s)
+=== RUN   TestKilledHostSettlesTheBackgroundWorkflowJob
+--- PASS: TestKilledHostSettlesTheBackgroundWorkflowJob (7.71s)
+=== RUN   TestKilledHostSettlesTheBackgroundWorkflowJob
+--- PASS: TestKilledHostSettlesTheBackgroundWorkflowJob (21.54s)
+=== RUN   TestKilledHostSettlesTheBackgroundWorkflowJob
+--- PASS: TestKilledHostSettlesTheBackgroundWorkflowJob (17.76s)
+=== RUN   TestKilledHostSettlesTheBackgroundWorkflowJob
+--- PASS: TestKilledHostSettlesTheBackgroundWorkflowJob (25.62s)
+=== RUN   TestKilledHostSettlesTheBackgroundWorkflowJob
+--- PASS: TestKilledHostSettlesTheBackgroundWorkflowJob (27.79s)
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/workflow/tools	374.344s
+--- end of output ---
+sha256: ca21cdeb28a2f7575db34b74d11a19c9cec33bd387cd5cb3357c59ea2dc43d4a
