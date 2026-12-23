@@ -109,6 +109,16 @@ func (m *machine) ids(s *Opener) []string {
 	return ids
 }
 
+// settle waits for the look that runs in the background, if any.
+func settle(s *Opener) {
+	s.mu.Lock()
+	done := s.looking
+	s.mu.Unlock()
+	if done != nil {
+		<-done
+	}
+}
+
 // The owner's open starts the locator with the workspace directory and nothing
 // else: detached, on the null device, with no variable the host keeps private.
 func TestOpenStartsDetachedWithOnlyCatalogueArguments(t *testing.T) {
@@ -269,7 +279,7 @@ func TestOnlyAProgramIsALauncher(t *testing.T) {
 }
 
 // The found applications are kept for RefreshAfter; a launcher that is gone is
-// refused at once and dropped at the next look.
+// refused at once and dropped by the look that the first request after it starts.
 func TestCatalogueIsRefreshed(t *testing.T) {
 	m := newMachine(t)
 	later := filepath.Join(filepath.Dir(m.w), "later.exe")
@@ -290,8 +300,45 @@ func TestCatalogueIsRefreshed(t *testing.T) {
 		t.Errorf("a removed launcher: %v", err)
 	}
 	m.now = m.now.Add(2 * time.Second)
+	m.ids(s)
+	settle(s)
 	if got := m.ids(s); !slices.Equal(got, []string{"later"}) {
 		t.Errorf("after RefreshAfter %v", got)
+	}
+}
+
+// Once a list exists, a slow probe delays no request, and the requests that
+// come meanwhile start no second look.
+func TestStaleCatalogueDoesNotWaitForANewLook(t *testing.T) {
+	m := newMachine(t)
+	m.o.Catalogue = append(m.o.Catalogue, Entry{App: App{"b", "B", Editor}, Bundle: "x"})
+	m.answer = func([]string) (string, error) { return "", nil }
+	s := New(m.o)
+	if got := m.ids(s); !slices.Equal(got, []string{"editor"}) {
+		t.Fatalf("first look %v", got)
+	}
+	first := len(m.ran)
+	if first == 0 {
+		t.Fatal("the first look ran no probe")
+	}
+	hold := make(chan struct{})
+	m.answer = func([]string) (string, error) { <-hold; return "", nil }
+	m.now = m.now.Add(2 * time.Minute)
+	ctx, cancel := context.WithTimeout(bg, 5*time.Second)
+	defer cancel()
+	for range 3 {
+		apps, err := s.Apps(ctx)
+		if err != nil || len(apps) != 1 || apps[0].ID != "editor" {
+			t.Errorf("during a look %v, %v", apps, err)
+		}
+	}
+	if ctx.Err() != nil {
+		t.Error("Apps waited for the held probe")
+	}
+	close(hold)
+	settle(s)
+	if got := len(m.ran); got != 2*first {
+		t.Errorf("%d probes after two looks, want %d", got, 2*first)
 	}
 }
 

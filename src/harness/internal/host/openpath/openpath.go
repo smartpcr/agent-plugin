@@ -68,9 +68,9 @@ type Process interface {
 type Service interface {
 	// Eligible reports whether this host opens windows at all.
 	Eligible() bool
-	// Apps is the applications found on this machine, looked for again once the
-	// last look is older than RefreshAfter. When ctx ends first it is the
-	// result of the last look.
+	// Apps is the applications the last look found on this machine. Once that
+	// look is older than RefreshAfter, a new one starts in the background; only
+	// the first look is waited for, until ctx ends.
 	Apps(ctx context.Context) ([]App, error)
 	// Locate is the registered workspace dir is in, and dir with its links
 	// resolved; ReasonUnregistered when it is in none.
@@ -162,9 +162,10 @@ func (s *Opener) Apps(ctx context.Context) ([]App, error) {
 	return apps, err
 }
 
-// look is the applications found, after a new look when the last is too old.
-// One look runs at a time, under the service's lifetime, so a request that gives
-// up does not end the look the others wait for.
+// look is the applications the last look found; it starts a new look when that
+// one is too old, and waits only when none has finished yet. One look runs at a
+// time, under the service's lifetime, so a request that gives up does not end
+// the look the others wait for.
 func (s *Opener) look(ctx context.Context) ([]located, error) {
 	if !s.Eligible() {
 		return nil, herr.New(ReasonOwnerLocal, "this host opens no application")
@@ -186,7 +187,11 @@ func (s *Opener) look(ctx context.Context) ([]located, error) {
 			close(done)
 		}()
 	}
+	found, looked := s.found, s.looked
 	s.mu.Unlock()
+	if looked {
+		return found, nil
+	}
 	var ended error
 	select {
 	case <-done:
