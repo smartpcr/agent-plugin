@@ -668,8 +668,10 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   `TEMP`), so each overlay is first proven to be read. The runs on the merge base, in WSL and of the
   whole module are read from the PR description's *Repairs (P-192)* block. The suite needs Windows, a
   C toolchain for `-race`, a full-history clone, a signed-in `gh` and network access; a missing one
-  fails, never skips. It takes 4 to 7 minutes. `TestTcr*` hold the synthetic negative cases:
-  `go -C src/harness test -tags e2e -count=1 -v -run '^TestE2E_lane_proof_test_repair_recovery_turn_change_and_registry_stop_test_repairs_on_main$' ./test/e2e/harness-DSH-M5/`.
+  fails, never skips. It takes 4 to 8 minutes, more on a loaded host. Each live run ends 2 minutes
+  before the test's own deadline at the latest, so a slow one fails in its step and the worktree is
+  still removed; go's default 10 minutes leave 8 for the runs. `TestTcr*` hold the synthetic negative cases:
+  `go -C src/harness test -tags e2e -count=1 -timeout 30m -v -run '^TestE2E_lane_proof_test_repair_recovery_turn_change_and_registry_stop_test_repairs_on_main$' ./test/e2e/harness-DSH-M5/`.
   `testdata/tcr/gate-run.txt` records an uncached gate run, the same test without `-v` and with `./...`
   from `src/harness`, with the suite files' SHA-256, its output, elapsed time and exit code.
 

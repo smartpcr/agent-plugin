@@ -3,6 +3,8 @@
 package e2e
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +13,7 @@ import (
 	"go/token"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -544,6 +547,68 @@ func tcrGoneFirst(src string) (string, error) {
 
 // ---- the live runs ----
 
+// tcrMargin is kept before the outer deadline for the step's error and t.Cleanup.
+const tcrMargin = 2 * time.Minute
+
+// tcrEnd is the outer test's deadline; zero when go test runs with -timeout 0.
+var tcrEnd time.Time
+
+// tcrLimit is limit, or what is left before end less tcrMargin when that is
+// shorter, so a slow run fails in its own step and t.Cleanup removes the
+// worktree before go test's timeout panic would skip both.
+func tcrLimit(limit time.Duration, end, now time.Time) (time.Duration, error) {
+	if end.IsZero() {
+		return limit, nil
+	}
+	left := end.Add(-tcrMargin).Sub(now)
+	if left <= 0 {
+		return 0, fmt.Errorf("no time left before the test deadline less %s; run with -timeout 30m", tcrMargin)
+	}
+	return min(limit, left), nil
+}
+
+// tcrGoCmd is a go command that ends with ctx, together with every process it
+// started: a test binary that outlives go keeps its directory in the worktree
+// open, and Windows then refuses to remove it.
+func tcrGoCmd(ctx context.Context, dir string, env []string, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, "go", args...)
+	cmd.Dir, cmd.Env, cmd.WaitDelay = dir, env, 10*time.Second
+	cmd.Cancel = func() error {
+		if runtime.GOOS == "windows" && exec.Command("taskkill", "/T", "/F", "/PID", strconv.Itoa(cmd.Process.Pid)).Run() == nil {
+			return nil
+		}
+		return cmd.Process.Kill()
+	}
+	return cmd
+}
+
+// tcrGo is ldrExec for go, bounded by tcrLimit.
+func tcrGo(limit time.Duration, dir string, env []string, args ...string) (int, string, string, error) {
+	text := "go " + strings.Join(args, " ")
+	limit, err := tcrLimit(limit, tcrEnd, time.Now())
+	if err != nil {
+		return -1, "", "", fmt.Errorf("%s: not run: %w", text, err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), limit)
+	defer cancel()
+	cmd := tcrGoCmd(ctx, dir, env, args...)
+	var so, se bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &so, &se
+	err = cmd.Run()
+	out, eout := strings.ReplaceAll(so.String(), "\r\n", "\n"), strings.ReplaceAll(se.String(), "\r\n", "\n")
+	var ee *exec.ExitError
+	switch {
+	case err == nil:
+		return 0, out, eout, nil
+	case ctx.Err() != nil:
+		return -1, out, eout, fmt.Errorf("%s: no result within %s (the step's limit, or the test deadline less %s)\n%s", text, limit.Round(time.Second), tcrMargin, fsdTail(out+eout, 20))
+	case errors.As(err, &ee):
+		return ee.ExitCode(), out, eout, nil
+	default:
+		return -1, out, eout, fmt.Errorf("%s: %w", text, err)
+	}
+}
+
 // worktree makes the suite's one worktree of H. EvalSymlinks also expands a
 // Windows 8.3 name in TEMP.
 func (s *tcrSuite) worktree() error {
@@ -587,7 +652,7 @@ func tcrOverlay(mod, pkg, file, src, tmp string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	code, _, se, err := ldrExec(2*time.Minute, mod, ldrGoEnv(), "go", "list", "-overlay", broken, pkg)
+	code, _, se, err := tcrGo(2*time.Minute, mod, ldrGoEnv(), "list", "-overlay", broken, pkg)
 	if err != nil {
 		return "", err
 	}
@@ -642,7 +707,7 @@ func (st *tcrState) live(c tcrCmd) func() error {
 		fmt.Printf("    $ %s\n", strings.Replace(c.text, "<overlay>", st.overlay, 1))
 		start := time.Now()
 		var se string
-		st.code, st.out, se, err = ldrExec(8*time.Minute, tcr.wt, ldrGoEnv("CGO_ENABLED=1"), "go", args...)
+		st.code, st.out, se, err = tcrGo(8*time.Minute, tcr.wt, ldrGoEnv("CGO_ENABLED=1"), args...)
 		st.out += se
 		fmt.Printf("    | exit %d after %s\n", st.code, time.Since(start).Round(time.Second))
 		for _, l := range fsdLines(st.out) {
@@ -908,6 +973,7 @@ func TestE2E_lane_proof_test_repair_recovery_turn_change_and_registry_stop_test_
 	if tcrKW, err = fsdKeywords(tcrTop + ".feature"); err != nil {
 		t.Fatalf("read the feature's step keywords: %v", err)
 	}
+	tcrEnd, _ = t.Deadline()
 	t.Cleanup(func() {
 		if tcr.dir != "" {
 			tcr.removeWorktree(tcr.dir)
@@ -948,6 +1014,67 @@ func TestTcrAnOverlayGoDoesNotReadIsRefused(t *testing.T) {
 	// Another spelling of the directory, as an 8.3 name in TEMP is.
 	if _, err := tcrOverlay(mod, ".", filepath.Join(mod+"~1", "x.go"), "package x\n", t.TempDir()); err == nil {
 		t.Error("an overlay go ignores is accepted")
+	}
+}
+
+func TestTcrALiveRunEndsBeforeTheOuterDeadline(t *testing.T) {
+	now := time.Now()
+	for name, c := range map[string]struct {
+		end  time.Time
+		want time.Duration // 0: refused
+	}{
+		"no deadline":     {time.Time{}, 8 * time.Minute},
+		"far off":         {now.Add(30 * time.Minute), 8 * time.Minute},
+		"close":           {now.Add(5 * time.Minute), 5*time.Minute - tcrMargin},
+		"only the margin": {now.Add(tcrMargin), 0},
+		"in the margin":   {now.Add(tcrMargin / 2), 0},
+	} {
+		if got, err := tcrLimit(8*time.Minute, c.end, now); got != c.want || (err == nil) != (c.want > 0) {
+			t.Errorf("%s: %s, %v; want %s", name, got, err, c.want)
+		}
+	}
+}
+
+func TestTcrAnEndedRunLeavesNoTestBinary(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("only Windows refuses to remove a running process's directory, and the live runs need Windows")
+	}
+	dir := filepath.Join(t.TempDir(), "m")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, text := range map[string]string{
+		"go.mod":    "module x\n\ngo 1.25\n",
+		"x_test.go": "package x\n\nimport (\n\t\"os\"\n\t\"testing\"\n\t\"time\"\n)\n\nfunc TestHang(t *testing.T) {\n\tos.WriteFile(\"started\", nil, 0o644)\n\ttime.Sleep(time.Minute)\n}\n",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	cmd := tcrGoCmd(ctx, dir, ldrGoEnv(), "test", "-v", "-count=1", ".")
+	var out bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &out
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	ended := make(chan error, 1)
+	go func() { ended <- cmd.Wait() }()
+	for {
+		if _, err := os.Stat(filepath.Join(dir, "started")); err == nil {
+			break
+		}
+		select {
+		case err := <-ended:
+			t.Fatalf("go test ended before its test started: %v\n%s", err, out.String())
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+	cancel()
+	<-ended
+	if err := os.RemoveAll(dir); err != nil {
+		t.Errorf("the ended run still holds its directory: %v", err)
 	}
 }
 
