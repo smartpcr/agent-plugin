@@ -1060,7 +1060,18 @@ func TestTcrAnEndedRunLeavesNoTestBinary(t *testing.T) {
 		t.Fatal(err)
 	}
 	ended := make(chan error, 1)
-	go func() { ended <- cmd.Wait() }()
+	go func() {
+		ended <- cmd.Wait()
+		close(ended)
+	}()
+	// Runs before t.TempDir's removal, which a live test binary would fail.
+	t.Cleanup(func() {
+		cancel()
+		<-ended
+		if cmd.ProcessState == nil {
+			t.Error("go test was not reaped")
+		}
+	})
 	for {
 		if _, err := os.Stat(filepath.Join(dir, "started")); err == nil {
 			break
