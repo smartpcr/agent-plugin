@@ -11,9 +11,9 @@
 // send, their count, digest and destination, and a "send exactly this" form
 // that authorises that preview and no other (session.panel.upload).
 //
-// There is no "open in" control and no route for one: A18's openpath route is
-// not built in M4, so the panel draws nothing that would hand the folder to a
-// program on the host (INV-14; held open as H-20 until step 50.8).
+// "Open in" and "Create your plugin" are sections ui/openin contributes
+// (RegionSection, closing H-20): the page draws them, and session.panel, which
+// answers this package's sections alone, does not.
 package sessionpanel
 
 import (

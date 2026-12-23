@@ -570,6 +570,31 @@ func TestRunOwnsTheRowsOfItsTest(t *testing.T) {
 	}
 }
 
+// A directory lent to the scenario keeps what it held: only the scenario's own
+// directory in it goes.
+func TestTempDirInLeavesTheLentDirectoryAsItWas(t *testing.T) {
+	report(t)
+	lent := t.TempDir()
+	kept := filepath.Join(lent, "made-here")
+	if err := os.Mkdir(kept, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	var own string
+	Run(t, "DH-E-X-3", Needs{}, func(s *S) {
+		own = s.TempDirIn(lent)
+		if filepath.Dir(own) != lent || own == kept {
+			t.Errorf("own directory = %s, want a new one in %s", own, lent)
+		}
+		if err := os.Mkdir(filepath.Join(own, "made-here"), 0o700); err != nil {
+			t.Error(err)
+		}
+	})
+	left, err := os.ReadDir(lent)
+	if err != nil || len(left) != 1 || left[0].Name() != "made-here" {
+		t.Errorf("%s holds %v (%v) after the scenario, want only what it held before", lent, left, err)
+	}
+}
+
 // The row is written after the scenario's cleanups: a body that passed followed
 // by a cleanup that fails, or that ends its goroutine, gives one failed row, and
 // the cleanups after it, the home and the workspace still go.

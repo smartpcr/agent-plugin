@@ -50,6 +50,10 @@ func TestRuleConstructors(t *testing.T) {
 		t.Errorf("On().From() = %+v; want none (global)", got)
 	}
 
+	if got := access.Owner(access.Workspace("wid")).From(); len(got) != 1 || got[0].Param() != "wid" {
+		t.Errorf("Owner(Workspace).From() = %+v; want the bound parameter", got)
+	}
+
 	from := []access.From{access.Session("sid"), access.Workspace("wid"), access.Opaque("mid")}
 	on := access.On(from...)
 	from[0] = access.Opaque("changed")
