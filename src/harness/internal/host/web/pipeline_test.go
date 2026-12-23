@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
@@ -891,6 +892,29 @@ func TestDownloadRefusalsAreProblems(t *testing.T) {
 	}
 	if rec := serve(routes, get("/download", "If-Match", `"v1"`)); rec.Code != http.StatusOK || rec.Body.String() != "0123456789" {
 		t.Errorf("matching If-Match = %d %q", rec.Code, rec.Body)
+	}
+}
+
+// A streamed body that fails after its 200 drops the connection, so a client
+// never takes the bytes sent so far for the whole download.
+//
+//dsh:test DH-T-API-2
+func TestDownloadThatFailsMidStreamIsAborted(t *testing.T) {
+	routes, r, _ := table(t, web.Config{})
+	dl := route("test.cut", http.MethodGet, "/cut", web.Download)
+	dl.Handle = func(*web.Request) web.Response {
+		return web.Bytes("application/octet-stream", io.MultiReader(strings.NewReader(strings.Repeat("x", 64<<10)), iotest.ErrReader(errors.New("disk gone"))))
+	}
+	register(t, r, routes, dl)
+	srv := httptest.NewServer(routes)
+	t.Cleanup(srv.Close)
+	res, err := srv.Client().Get(srv.URL + "/cut")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	if b, err := io.ReadAll(res.Body); err == nil {
+		t.Fatalf("the cut download reads as %d complete bytes", len(b))
 	}
 }
 

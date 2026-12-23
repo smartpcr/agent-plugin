@@ -352,19 +352,59 @@ func TestAttachByReferenceStagesWithoutUpload(t *testing.T) {
 	if rec := postAttach(routes, "file:"+strings.Repeat("0", 64), "x.txt"); rec.Code != http.StatusNotFound {
 		t.Fatalf("unknown ref: %d %s, want 404", rec.Code, rec.Body)
 	}
-	r, _ := attachments.ParseRef(old.Ref)
-	path, _ := as.HostPath(attachments.FileRef{Ref: r})
-	if err := os.Chmod(path, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, []byte("OLD notes"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	overwrite(t, as, old.Ref, []byte("OLD notes"))
 	if rec := postAttach(routes, old.Ref, "old.txt"); rec.Code != http.StatusUnprocessableEntity {
 		t.Fatalf("unreadable object: %d %s, want 422", rec.Code, rec.Body)
 	}
 	if l := drafts.list(); len(l) != 3 {
 		t.Fatalf("refused attaches listed on the draft: %q", l)
+	}
+}
+
+// overwrite replaces the stored bytes of ref behind the store's back.
+func overwrite(t *testing.T, as *attachments.Store, ref string, data []byte) {
+	t.Helper()
+	r, _ := attachments.ParseRef(ref)
+	path, _ := as.HostPath(attachments.FileRef{Ref: r})
+	if err := os.Chmod(path, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Stored bytes that no longer verify, whether changed, cut or longer, are
+// refused by every read of the attachment, and none of them is sent (P-206
+// item 4).
+//
+//dsh:test DH-T-UICHAT-17
+func TestDamagedAttachmentIsNeverSent(t *testing.T) {
+	routes, as, _, _ := uploadRig(t)
+	pic := pngOf(t, 4, 4)
+	rec := postUpload(routes, []file{{"old.txt", []byte("old notes")}, {"dot.png", pic}}, false)
+	var up struct{ Attachments []sessions.Attachment }
+	if err := json.Unmarshal(rec.Body.Bytes(), &up); err != nil || len(up.Attachments) != 2 {
+		t.Fatalf("upload: %d %s", rec.Code, rec.Body)
+	}
+	changed := bytes.Clone(pic)
+	changed[len(changed)-1] ^= 1
+	for _, c := range []struct {
+		name, ref, query string
+		data             []byte
+	}{
+		{"download, changed", up.Attachments[0].Ref, "?download=old.txt", []byte("OLD notes")},
+		{"download, cut", up.Attachments[0].Ref, "?download=old.txt", []byte("old")},
+		{"download, longer", up.Attachments[0].Ref, "?download=old.txt", []byte("old notes and more")},
+		{"inline, changed", up.Attachments[0].Ref, "", []byte("OLD notes")},
+		{"png variant, changed", up.Attachments[1].Ref, "?variant=png", changed},
+	} {
+		overwrite(t, as, c.ref, c.data)
+		get := httptest.NewRecorder()
+		routes.ServeHTTP(get, httptest.NewRequest(http.MethodGet, "/sessions/s1/attachments/"+c.ref+c.query, nil))
+		if get.Code != http.StatusUnprocessableEntity || bytes.Contains(get.Body.Bytes(), c.data) || get.Header().Get("Content-Disposition") != "" {
+			t.Errorf("%s: %d %q %q, want 422 without the bytes", c.name, get.Code, get.Header().Get("Content-Disposition"), get.Body)
+		}
 	}
 }
 

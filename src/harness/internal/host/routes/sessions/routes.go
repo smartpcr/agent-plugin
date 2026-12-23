@@ -1080,17 +1080,9 @@ func (h *handlers) attach(rq *web.Request) web.Response {
 	if bad != nil {
 		return bad
 	}
-	_, body, err := at.Open(rq.Context(), sessionOf(rq), af.Ref)
-	var size int64
-	if err == nil {
-		size, err = io.Copy(io.Discard, body)
-		_ = body.Close()
-	}
-	if err != nil {
-		if p := attachmentProblem(err); p != nil {
-			return p
-		}
-		return &web.Problem{Status: http.StatusUnprocessableEntity, Code: web.CodeBadRequest, Detail: "the attachment cannot be read"}
+	size, bad := verifyAttachment(rq, at, af.Ref)
+	if bad != nil {
+		return bad
 	}
 	if err := d.Attached(rq.Context(), rq.Principal(), sessionOf(rq), af.Ref, af.Name); err != nil {
 		return h.fail(rq, err)
@@ -1100,9 +1092,35 @@ func (h *handlers) attach(rq *web.Request) web.Response {
 	}{[]Attachment{{Ref: af.Ref, Name: af.Name, Size: size}}})
 }
 
+// verifyAttachment reads the object ref names through once and answers its
+// size, or the refusal of a ref the session does not hold (404) or whose stored
+// bytes no longer verify (422).
+func verifyAttachment(rq *web.Request, at Attachments, ref string) (int64, web.Response) {
+	_, body, err := at.Open(rq.Context(), sessionOf(rq), ref)
+	var size int64
+	if err == nil {
+		size, err = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}
+	if err != nil {
+		if p := attachmentProblem(err); p != nil {
+			return 0, p
+		}
+		return 0, &web.Problem{Status: http.StatusUnprocessableEntity, Code: web.CodeBadRequest, Detail: "the attachment cannot be read"}
+	}
+	return size, nil
+}
+
+// attachment answers a stored attachment's bytes, only once they have verified:
+// a digest is known at the end of the object, after a streamed answer has sent
+// its 200. An object that changes between the two reads fails the stream, which
+// host/web then aborts.
 func (h *handlers) attachment(rq *web.Request) web.Response {
 	at, bad := need(h.d.Attachments, "attachment store")
 	if bad != nil {
+		return bad
+	}
+	if _, bad := verifyAttachment(rq, at, rq.Param("ref")); bad != nil {
 		return bad
 	}
 	_, body, err := at.Open(rq.Context(), sessionOf(rq), rq.Param("ref"))

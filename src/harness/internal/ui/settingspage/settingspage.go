@@ -300,7 +300,7 @@ func (d Deps) preview(rq *web.Request) web.Response {
 	}
 	return web.View(dialogView, Dialog{Entry: entry, Revision: edit.Revision, Token: rq.Env().FormToken,
 		Preview: d.sign(rq.Principal().ID, entry, edit.Revision, posted), Request: rq.RequestID(),
-		Action: "/settings/" + entry + "/" + StepApply, Fields: posted, Restarts: Restarts(cfg.Catalog(), current, cand.Report)})
+		Action: "/settings/" + url.PathEscape(entry) + "/" + StepApply, Fields: posted, Restarts: Restarts(cfg.Catalog(), current, cand.Report)})
 }
 
 func (d Deps) apply(rq *web.Request) web.Response {
