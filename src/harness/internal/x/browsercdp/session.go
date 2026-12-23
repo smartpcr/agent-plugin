@@ -13,6 +13,8 @@ import (
 
 	"github.com/chromedp/cdproto"
 	cdpbrowser "github.com/chromedp/cdproto/browser"
+	"github.com/chromedp/cdproto/cdp"
+	"github.com/chromedp/cdproto/dom"
 	"github.com/chromedp/cdproto/fetch"
 	"github.com/chromedp/cdproto/network"
 	"github.com/chromedp/cdproto/page"
@@ -37,7 +39,8 @@ const (
 	// causeWait bounds the wait for the page's own word on why it asked for a
 	// document, which comes over another session than the paused request.
 	causeWait = 500 * time.Millisecond
-	// frameWait bounds one look into a cross-site frame.
+	// frameWait bounds one look into a cross-site frame, and the search for the
+	// tab a frame is in.
 	frameWait = 2 * time.Second
 	// maxAsks is how many unexplained navigation requests are remembered.
 	maxAsks = 32
@@ -62,7 +65,8 @@ type session struct {
 	minted int
 	// asks are what the tabs' pages said they ask for, until a request takes it.
 	asks []ask
-	// strays are an attached browser's new tabs that name no opener.
+	// strays are an attached browser's tabs that name no opener of the session's:
+	// true until the first request shows whose one is, then false, the user's own.
 	strays map[target.ID]bool
 	// refused and download are what the current call's requests came to.
 	refused  error
@@ -372,7 +376,8 @@ func (s *session) created(i *target.Info) {
 // paused decides one paused document request. A request of a frame that is not
 // a tab's top one is held to the address rules alone, and its refusal does not
 // fail the call; a request the browser takes no answer for does, since it stays
-// held. The user's own tabs of an attached browser are left alone.
+// held. The user's own tabs of an attached browser, and the frames in them, are
+// left alone.
 func (s *session) paused(e *fetch.EventRequestPaused) {
 	id := target.ID(e.FrameID)
 	s.mu.Lock()
@@ -384,8 +389,10 @@ func (s *session) paused(e *fetch.EventRequestPaused) {
 		}
 		t.loading, t.awaits, s.moved = true, time.Now(), time.Now()
 	}
-	stray := s.strays[id]
-	delete(s.strays, id)
+	stray, others := s.strays[id]
+	if stray {
+		s.strays[id] = false
+	}
 	if t != nil || stray {
 		s.undecided++ // before the call that caused it can look
 	}
@@ -405,12 +412,14 @@ func (s *session) paused(e *fetch.EventRequestPaused) {
 				s.mu.Unlock()
 			}
 		}
+		web := strings.HasPrefix(e.Request.URL, "http")
+		ours := t != nil || !s.attach || web && !others && s.framed(e.FrameID)
 		var err error
 		asking, asked := context.WithTimeout(s.root, s.cfg.CallTimeout)
 		switch {
 		case t != nil:
 			err = s.guard(asking, s.request(t, e, why))
-		case !s.attach && strings.HasPrefix(e.Request.URL, "http"):
+		case ours && web:
 			err = s.guard(asking, browser.DocumentRequest{URL: e.Request.URL})
 		}
 		asked()
@@ -426,7 +435,7 @@ func (s *session) paused(e *fetch.EventRequestPaused) {
 		if t == nil {
 			err = nil
 		}
-		if unanswered != nil && !superseded(unanswered) && (t != nil || !s.attach) {
+		if unanswered != nil && !superseded(unanswered) && ours {
 			err = errors.Join(err, fmt.Errorf("browser: Chrome did not take the answer for %s, which stays held: %w", e.Request.URL, unanswered))
 		}
 		s.mu.Lock()
@@ -441,6 +450,34 @@ func (s *session) paused(e *fetch.EventRequestPaused) {
 			}
 		}
 	}()
+}
+
+// framed reports whether a frame of an attached browser is in one of the
+// session's tabs. A tab's renderer knows every frame of its page, a cross-site
+// one too, and says so of one it does not. A tab that gives no such answer within
+// frameWait may hold the frame, so it counts as holding it.
+func (s *session) framed(id cdp.FrameID) bool {
+	ctx, cancel := context.WithTimeout(s.root, frameWait)
+	defer cancel()
+	for _, t := range s.pages() {
+		tctx, err := s.attachTab(ctx, t)
+		if err == nil {
+			c, stop := bound(tctx, ctx, frameWait)
+			_, err = chromedp.Call(c, dom.GetFrameOwner, dom.GetFrameOwnerParams{FrameID: id})
+			stop()
+		}
+		var e *cdproto.Error
+		if errors.As(err, &e) && strings.Contains(e.Message, "Frame with the given id was not found") {
+			continue
+		}
+		s.mu.Lock()
+		open := s.find(t.id) != nil
+		s.mu.Unlock()
+		if open {
+			return true
+		}
+	}
+	return false
 }
 
 // superseded reports whether err is Chrome's word that the paused request is

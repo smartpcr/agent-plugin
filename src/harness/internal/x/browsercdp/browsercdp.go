@@ -2,10 +2,11 @@
 // DH-D-XCUA-2, x-cua-browser-voice.md §6.1): it drives the installed stable
 // Chrome over the DevTools protocol with chromedp, one browser and one private
 // profile per session, over an inherited pipe and never a port. It asks the
-// seam's guard before every top-level document request, denies every download,
-// and names a page's password and one-time-code fields. In attach mode it works
-// in tabs of its own in the browser at the configured endpoint. Package launch
-// finds, starts, stops and sweeps the browser.
+// seam's guard before every document request of a tab or a frame in one, denies
+// every download, and names a page's password and one-time-code fields. In attach
+// mode it works in tabs of its own in the browser at the configured endpoint, and
+// leaves the documents of the user's tabs alone. Package launch finds, starts,
+// stops and sweeps the browser.
 package browsercdp
 
 import (

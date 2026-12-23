@@ -415,6 +415,79 @@ func TestPointBesideScrollbar(t *testing.T) {
 	wait("lower lower")
 }
 
+// TestFramesOfAnAttachedBrowser: in attach mode the guard decides the documents
+// of frames in the session's tab, at any depth and across sites, and is not
+// asked about those in the user's tab, which load.
+func TestFramesOfAnAttachedBrowser(t *testing.T) {
+	site := map[string]string{}
+	for _, who := range []string{"my-", "user-"} {
+		site[who+"a.example/"] = `<iframe src="/same"></iframe><iframe src="http://` + who + `b.example/cross"></iframe>`
+		site[who+"a.example/same"] = `<iframe src="http://` + who + `c.example/refused-in-same"></iframe>`
+		site[who+"b.example/cross"] = `<iframe src="/deep"></iframe>`
+		site[who+"b.example/deep"] = `<iframe src="http://` + who + `c.example/refused-in-deep"></iframe>`
+	}
+	served := make(chan string, 100)
+	endpoint := attachable(t, serve(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		served <- r.Host + r.URL.Path
+		pages(site).ServeHTTP(w, r)
+	})))
+	g := &guarded{asked: make(chan browser.DocumentRequest, 100), refuse: "refused"}
+	p := provider(t, browsercdp.Options{Config: browsercdp.Config{CallTimeout: 15 * time.Second}})
+	b, err := p.Open(t.Context(), browser.OpenRequest{Session: me, Mode: browser.ModeAttach, AttachEndpoint: endpoint, Downloads: browser.DownloadsDeny, Guard: g.check})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := b.Close(context.Background()); err != nil {
+			t.Errorf("close: %v", err)
+		}
+	})
+	navigate(t, b, "http://my-a.example/")
+	host, _, _ := strings.Cut(strings.TrimPrefix(endpoint, "ws://"), "/")
+	userTab := func() {
+		t.Helper()
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPut, "http://"+host+"/json/new?http://user-a.example/", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		if res.StatusCode != http.StatusOK {
+			t.Fatalf("the user's tab: %s", res.Status)
+		}
+	}
+	userTab()
+	// About one new tab in a hundred does not load beside an attached session,
+	// frames in it or not, so another is opened when it takes long.
+	again := time.NewTicker(5 * time.Second)
+	defer again.Stop()
+	asked := map[string]bool{"/same": true, "/cross": true, "/deep": true, "/refused-in-same": true, "/refused-in-deep": true}
+	loaded := map[string]bool{"/refused-in-same": true, "/refused-in-deep": true}
+	for end := time.After(30 * time.Second); len(asked)+len(loaded) > 0; {
+		select {
+		case r := <-g.asked:
+			if strings.Contains(r.URL, "user-") {
+				t.Errorf("the guard was asked about the user's %s", r.URL)
+			}
+			delete(asked, r.URL[strings.LastIndex(r.URL, "/"):])
+		case u := <-served:
+			mine, path := strings.HasPrefix(u, "my-"), u[strings.LastIndex(u, "/"):]
+			if mine && strings.Contains(path, "refused") {
+				t.Errorf("the session's tab loaded %s", u)
+			}
+			if !mine {
+				delete(loaded, path)
+			}
+		case <-again.C:
+			userTab()
+		case <-end:
+			t.Fatalf("the guard was not asked about %v, the user's tab did not load %v", asked, loaded)
+		}
+	}
+}
 func TestTabs(t *testing.T) {
 	g := &guarded{}
 	b := open(t, pages(map[string]string{"a.example/": "one"}), g)

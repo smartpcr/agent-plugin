@@ -532,6 +532,43 @@ func TestTabWithoutAnOpenerIsWaitedFor(t *testing.T) {
 	}
 }
 
+// A frame's document in an attached browser is held to the guard unless every
+// tab of the session says the frame is not its own; a refusal fails no call.
+func TestFrameIsGuardedUnlessItIsTheUsers(t *testing.T) {
+	const method = "DOM.getFrameOwner"
+	for _, c := range []struct {
+		name, message string // of the tab's failure, "" for none
+		stall         bool
+		want          string
+	}{
+		{name: "the session's", want: "Fetch.failRequest"},
+		{name: "the session's, in a cross-site frame", message: "Frame with the given id does not belong to the target.", want: "Fetch.failRequest"},
+		{name: "no answer", stall: true, want: "Fetch.failRequest"},
+		{name: "the user's", message: "Frame with the given id was not found.", want: "Fetch.continueRequest"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s, p := attached(t, quick, func(_ context.Context, r browser.DocumentRequest) error {
+					return herr.New(browser.ReasonNavigationRefused, "no "+r.URL)
+				})
+				p.set(p.stall, method, c.stall)
+				p.set(p.fail, method, c.message != "")
+				p.mu.Lock()
+				p.message = c.message
+				p.mu.Unlock()
+				done := start(t.Context(), t, func(ctx context.Context) error { return s.PressKey(ctx, "", "Enter") })
+				p.await(t, "Input.dispatchKeyEvent", "", 1)
+				p.event("", "Fetch.requestPaused", strings.Replace(paused("R1", "http://metadata.example/", ""), tabID, "FRAME1", 1))
+				p.await(t, method, `"FRAME1"`, 1)
+				p.await(t, c.want, `"R1"`, 1)
+				if err := <-done; err != nil {
+					t.Errorf("press: %v", err)
+				}
+			})
+		})
+	}
+}
+
 // When the user closes the only tab of an attached browser, the next call that
 // names no tab opens one and runs on it; the closed one stays unknown.
 func TestClosedOnlyTabIsReplaced(t *testing.T) {

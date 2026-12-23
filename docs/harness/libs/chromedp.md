@@ -42,7 +42,10 @@ protocol messages.
 
 - `Fetch.enable` on the browser target pauses redirects, frames and a new window's first request.
 - Chrome suspends a page's session while a navigation of that page is paused. A command sent to the
-  page then waits for the guard, so the provider never needs one to decide the request.
+  page then waits for the guard, so the provider never needs one to decide that request.
+- A paused request names its frame but not the tab the frame is in. `DOM.getFrameOwner` on a tab tells: it
+  fails with `Frame with the given id was not found` only for a frame of another page, and it knows
+  cross-site frames and those nested in them.
 - `Page.frameRequestedNavigation` gives the reason for a navigation in the same tab. A new window is
   reported by `Page.windowOpen` only, without saying whether a link or a form asked for it, and a
   `noopener` window's target names no opener. A request that nothing explains counts as a form.
@@ -55,6 +58,10 @@ protocol messages.
 
 - In attach mode the download refusal covers the whole browser until the session closes, because the
   protocol sets it per browser.
+- In attach mode a frame's document is held to the address rules when the frame is in one of the session's
+  tabs, and left alone in the user's. While a tab of the session does not say within two seconds whether a
+  frame is its own, the frame counts as the session's, so a private address framed in a user's tab can be
+  refused then.
 - A cross-site frame's content is not in a snapshot; it is only checked for credential fields, and one
   that cannot be read counts as having one.
 - A form inside a closed shadow root, or a script's `window.open` to another origin, counts as a form.
@@ -66,6 +73,6 @@ update is made only with the conformance suite passing on the browser lane.
 
 ## 7. Verification
 
-`TestConformance`, `TestGuardSeesInitiatorAndForm`, `TestCredentialFields`, `TestInput` and `TestTabs`
-in `internal/x/browsercdp` run against an installed Chrome (`DSH_BROWSER`, else the stable one) and skip
-without one. Rule 9 and M5 rule 4 in `internal/archtest` hold who may import the library.
+`TestConformance`, `TestGuardSeesInitiatorAndForm`, `TestFramesOfAnAttachedBrowser`,
+`TestCredentialFields`, `TestInput` and `TestTabs` in `internal/x/browsercdp` run against an installed
+Chrome (`DSH_BROWSER`, else the stable one) and skip without one. Rule 9 and M5 rule 4 in `internal/archtest` hold who may import the library.
