@@ -3,8 +3,10 @@ package acpserver_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"slices"
 	"sync"
 	"testing"
@@ -53,12 +55,32 @@ func (s *seam) prepared() int {
 // never answers, so the handshake stalls until the server is stopped.
 const silentEnv = "ACPSERVER_TEST_SILENT_MCP"
 
+// silentReadEnv names the file the silent server writes once it has read the
+// first byte of its first request: from then on the handshake is under way.
+const silentReadEnv = "ACPSERVER_TEST_SILENT_MCP_READ"
+
 func TestMain(m *testing.M) {
 	if os.Getenv(silentEnv) != "" {
-		_, _ = io.Copy(io.Discard, os.Stdin)
+		if err := serveSilently(os.Stdin, os.Getenv(silentReadEnv)); err != nil {
+			fmt.Fprintln(os.Stderr, "silent MCP server:", err)
+			os.Exit(1)
+		}
 		return
 	}
 	m.Run()
+}
+
+// serveSilently reads in to its end without answering, and writes the file
+// marker after the first byte.
+func serveSilently(in io.Reader, marker string) error {
+	if _, err := io.ReadFull(in, make([]byte, 1)); err != nil {
+		return err
+	}
+	if err := os.WriteFile(marker, nil, 0o600); err != nil {
+		return err
+	}
+	_, err := io.Copy(io.Discard, in)
+	return err
 }
 
 // mcpRig is a connection whose agents may mount MCP servers confined by sm.
@@ -161,25 +183,33 @@ func TestDisconnectDuringMCPStartupEndsTheWait(t *testing.T) {
 	go func() { served <- srv.Serve(context.Background(), acpwire.Info{Name: "dsh"}, sr, sw) }()
 	c := acpwire.Dial(cr, cw, nil)
 	exe := must(os.Executable())
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	marker := filepath.Join(t.TempDir(), "read")
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	must(c.Initialize(ctx))
 	go func() {
-		_, _ = c.NewSessionWith(ctx, t.TempDir(), []acpwire.MCPServer{{Name: "silent", Command: exe, Env: []string{silentEnv + "=1"}}})
+		_, _ = c.NewSessionWith(ctx, t.TempDir(), []acpwire.MCPServer{{Name: "silent", Command: exe, Env: []string{silentEnv + "=1", silentReadEnv + "=" + marker}}})
 	}()
-	for sm.prepared() == 0 {
+	// The server has started and is into the handshake it never answers once it
+	// has read its first request byte, however long the host took to start it.
+	for {
+		if _, err := os.Stat(marker); err == nil {
+			break
+		}
 		select {
 		case <-ctx.Done():
-			t.Fatal("the MCP server was never started")
+			t.Fatal("the MCP server never read its first request")
 		case <-time.After(10 * time.Millisecond):
 		}
 	}
-	time.Sleep(200 * time.Millisecond) // into the handshake the server never answers
 	start := time.Now()
 	_ = cw.Close()
+	// The bound lies between the fleet's 5-second close timeout, which discarding
+	// the half-started server may take, and its 30-second startup timeout, which
+	// would end even a wait that ignores the disconnect.
 	select {
 	case <-served:
-	case <-time.After(5 * time.Second):
+	case <-time.After(15 * time.Second):
 		t.Fatalf("Serve still waits %s after the disconnect; the MCP wait ignores it", time.Since(start))
 	}
 	if n := len(reg.List()); n != 0 {

@@ -121,7 +121,9 @@ type Session struct {
 // Start launches p against a fresh temp home. When the test ends the client is
 // closed, the program's standard input reaches end of file, and the program has
 // Grace to exit before its whole tree is stopped; a tree that outlives the stop
-// fails the test, as does a home that cannot be removed.
+// fails the test, as does a home that cannot be removed. A program the test's
+// body starts after its trees were stopped at its deadline (Expire) is stopped
+// before Start returns.
 func Start(t testing.TB, p Program) *Session {
 	t.Helper()
 	if len(p.Argv) == 0 {
