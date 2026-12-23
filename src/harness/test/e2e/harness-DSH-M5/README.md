@@ -672,8 +672,9 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   before the test's own deadline at the latest, so a slow one fails in its step and the worktree is
   still removed; go's default 10 minutes leave 8 for the runs. `TestTcr*` hold the synthetic negative cases:
   `go -C src/harness test -tags e2e -count=1 -timeout 30m -v -run '^TestE2E_lane_proof_test_repair_recovery_turn_change_and_registry_stop_test_repairs_on_main$' ./test/e2e/harness-DSH-M5/`.
-  `testdata/tcr/gate-run.txt` records an uncached gate run, the same test without `-v` and with `./...`
-  from `src/harness`, with the suite files' SHA-256, its output, elapsed time and exit code.
+  `testdata/tcr/gate-run.txt` records an uncached gate run, the same test with `./...` from `src/harness`,
+  with the suite files' SHA-256, its output, elapsed time and exit code. Its `-v` trace names the PR, H,
+  the proof head, each scenario and the results of the three live runs.
 
 Each later stage adds its `<feature>.feature` and `<feature>_test.go` pair here. No other file declares a
 `TestMain`. The scenarios a suite exercises against real external programs are the indexed `DH-E-*`
