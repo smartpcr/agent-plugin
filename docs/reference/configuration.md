@@ -263,6 +263,16 @@ No fields.
 | `maxHeaderBytes` | integer |  |  |  |
 | `shutdownGrace` | string |  |  |  |
 
+## host.openpath
+
+| Field | Kind | Required | Live | Secret |
+|---|---|---|---|---|
+| `enabled` | boolean or null |  |  |  |
+| `probeTimeout` | string |  |  |  |
+| `launchWatch` | string |  |  |  |
+| `refreshAfter` | string |  |  |  |
+| `apps` | array or null |  |  |  |
+
 ## host.otlplog
 
 No fields.

@@ -37,7 +37,7 @@ func moreEntries(owner *cordis.Context, sh shell.Shell, routes *web.Routes) erro
 	}
 	if err := sh.Contribute(owner, shell.Contribution{Region: shell.RegionNav, ID: MoreID, Order: moreOrder,
 		Render: func(ctx context.Context, rq ui.Req, sc shell.Scope, _ ui.SafeHTML) (ui.SafeHTML, error) {
-			plugins, create := entries.Links(routes)
+			plugins, create := entries.Links(routes, rq.Principal)
 			return entries.Draw(rq, entries.Menu{ID: MoreID, Action: PathEntries, Token: rq.FormToken,
 				Entries: sh.Entries(ctx, rq, shell.RegionNav, sc), Plugins: plugins, Create: create})
 		}}); err != nil {

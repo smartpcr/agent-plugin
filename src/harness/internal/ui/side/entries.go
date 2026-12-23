@@ -23,7 +23,7 @@ const (
 // Entries are the start page's hideable entries.
 type Entries struct {
 	List  entries.List
-	Links func() (plugins, create string)
+	Links func(p ui.Principal) (plugins, create string)
 }
 
 // newEntries are the "new" buttons of the registered kinds for rq, each drawn
@@ -57,7 +57,7 @@ func (s Surface) more(rq ui.Req, es []shell.Entry) (ui.SafeHTML, error) {
 	}
 	m := entries.Menu{ID: MoreID, Action: PathEntries, Token: rq.FormToken, Entries: es}
 	if s.Entries.Links != nil {
-		m.Plugins, m.Create = s.Entries.Links()
+		m.Plugins, m.Create = s.Entries.Links(rq.Principal)
 	}
 	return entries.Draw(rq, m)
 }
