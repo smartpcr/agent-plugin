@@ -632,6 +632,33 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   `gh.exe` when WSL has none):
   `M5LD_RECORD=1 GOWORK=off go -C src/harness test -tags=e2e -count=1 -timeout 3h -run '^TestE2E_lane_diagnosis_and_upload_test_recovery_lane_diagnosis_and_withdrawn_consent_test_repairs_on_main$' ./test/e2e/harness-DSH-M5/`,
   then commit the new records in a commit that adds nothing else.
+- `lane_proof_test_repair_recovery_lane_proof_timeout_and_plugin_start_repairs_on_main` (prefix `lpt`)
+  proves Stage 21.1 (P-186 (2), P-189 (2), P-190, P-191): the six test repairs of the lane proof and
+  `stub-plugin`'s Linux coverage. H is the stage PR's head, found by its branch with `gh pr list` and
+  fetched as `refs/pull/<n>/head`. The suite runs no `go` command. The four 20-run `-race` repetitions
+  (Windows lane host and WSL), Forge's per-iteration test command (Windows) and P-186 (2) (c) (ii)
+  (o1)'s `go test -list` runs, one per package, on H and the merge base are read from sealed records
+  `testdata/m5lpt/run-<sha7>-<win|wsl>-<hash8>.txt` in P-187 (2)'s form. The gate module's command has
+  a record only when the diff lists `coverage.go`. The whole-module and `changed-coverage` runs are read
+  from the output lines quoted in the PR description's *Proof steps on H* and *Other failures seen on H*
+  blocks (P-191 (3)), not from their summary table; the suite fails when *Limits* paths or measurement
+  inputs changed between a quoted run's head and H. Raised deadlines are evaluated from the source on H
+  and on the merge base; the three event waits of P-191 (1) are checked on H's syntax tree and against
+  their entries in *Repairs as merged*. The two leaves of P-192 must name `owner: Stage 21.2 (P-192)` in *Other failures*.
+  `TestLpt*` hold the synthetic negative cases.
+
+  The recorder makes the missing records of its own host, one run at a time, each in a fresh clean
+  worktree; a record is never remade, so a failing run stays failing. `M5LPT_RUNS` lists that host's
+  whole-module and `changed-coverage` outputs on H, whose failing leaves name the packages to list.
+  Start it detached, pinned to 16 cores, when no proof run is going:
+  `M5LPT_RECORD=1 GOWORK=off go -C src/harness test -tags=e2e -count=1 -timeout 3h -run '^TestE2E_lane_proof_test_repair_recovery_lane_proof_timeout_and_plugin_start_repairs_on_main$' ./test/e2e/harness-DSH-M5/`,
+  then commit the new records in a commit that adds nothing else.
+
+  The suite needs a full-history clone, a signed-in `gh` and network access; a missing one fails, never
+  skips. Only the recorder needs a C toolchain, `pwsh` on Windows, and a clone in WSL:
+  `go -C src/harness test -tags e2e -count=1 -v -run '^TestE2E_lane_proof_test_repair_recovery_lane_proof_timeout_and_plugin_start_repairs_on_main$' ./test/e2e/harness-DSH-M5/`.
+  `testdata/lpt/gate-run.txt` records an uncached gate run, the same test with `./...` from `src/harness`,
+  with the suite files' SHA-256, its output, elapsed time and exit code.
 
 Each later stage adds its `<feature>.feature` and `<feature>_test.go` pair here. No other file declares a
 `TestMain`. The scenarios a suite exercises against real external programs are the indexed `DH-E-*`
