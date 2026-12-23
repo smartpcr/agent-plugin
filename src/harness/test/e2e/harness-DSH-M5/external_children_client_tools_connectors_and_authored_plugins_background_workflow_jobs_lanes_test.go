@@ -31,7 +31,8 @@ import (
 // "Cloud Provider Lane Proof on Main". So the scenario reads Stage 17.1's merged
 // PR, its final evidence commit E 3, persisted.notes at E and the qualifying
 // record of each lane. E and the records are read at the PR's head: Forge
-// squash-merges, so main's history never holds E.
+// squash-merges, so main's history never holds E. Both PR descriptions are read
+// as P-87 (3) says, with their evidence comments in place of the pointer lines.
 
 const (
 	bwfjRepo          = "smartpcr/agent-plugin"
@@ -114,8 +115,8 @@ type bwfjPR struct {
 	MergeCommit struct{ Oid string }
 }
 
-// bwfjMerged finds the one merged PR of a stage by its branch and checks that
-// its squash is on origin/main.
+// bwfjMerged finds the one merged PR of a stage by its branch, rebuilds its
+// description and checks that its squash is on origin/main.
 func bwfjMerged(title, branch string) (bwfjPR, error) {
 	if out, code, err := bwfjExec("", "gh", "auth", "status"); err != nil || code != 0 {
 		return bwfjPR{}, fmt.Errorf("fail (preflight: gh): gh is not signed in: %v %s", err, out)
@@ -133,7 +134,9 @@ func bwfjMerged(title, branch string) (bwfjPR, error) {
 		return bwfjPR{}, fmt.Errorf("%q has %d merged PRs from %s, want 1", title, len(prs), branch)
 	}
 	pr := prs[0]
-	pr.Body = strings.ReplaceAll(pr.Body, "\r\n", "\n")
+	if pr.Body, err = bwfjDescription(pr.Number, pr.Body, bwfjComment); err != nil {
+		return bwfjPR{}, err
+	}
 	if _, err := bwfjGit("fetch", "-q", "origin", "main"); err != nil {
 		return bwfjPR{}, err
 	}
@@ -141,6 +144,50 @@ func bwfjMerged(title, branch string) (bwfjPR, error) {
 		return bwfjPR{}, fmt.Errorf("PR #%d's squash %s is not on origin/main: %w", pr.Number, pr.MergeCommit.Oid, err)
 	}
 	return pr, nil
+}
+
+// bwfjPointer is the line a PR body holds in place of a block that was moved to
+// an evidence comment.
+var bwfjPointer = regexp.MustCompile(`^Evidence comment (\d+): (.+)$`)
+
+type bwfjEvidence struct {
+	IssueURL string `json:"issue_url"`
+	Body     string `json:"body"`
+}
+
+func bwfjComment(id string) (bwfjEvidence, error) {
+	var c bwfjEvidence
+	out, code, err := bwfjExec("", "gh", "api", "repos/"+bwfjRepo+"/issues/comments/"+id)
+	if err != nil || code != 0 {
+		return c, fmt.Errorf("gh api issues/comments/%s: %v %s", id, err, out)
+	}
+	return c, json.Unmarshal([]byte(out), &c)
+}
+
+// bwfjDescription is PR pr's description as P-87 (3) reads it: body with each
+// pointer line replaced by its evidence comment, which must be a comment of that
+// PR and begin with the pointer's heading.
+func bwfjDescription(pr int, body string, comment func(id string) (bwfjEvidence, error)) (string, error) {
+	lines := strings.Split(strings.ReplaceAll(body, "\r\n", "\n"), "\n")
+	for i, l := range lines {
+		m := bwfjPointer.FindStringSubmatch(l)
+		if m == nil {
+			continue
+		}
+		c, err := comment(m[1])
+		if err != nil {
+			return "", fmt.Errorf("PR #%d's evidence comment %s: %w", pr, m[1], err)
+		}
+		if !strings.HasSuffix(c.IssueURL, fmt.Sprintf("/issues/%d", pr)) {
+			return "", fmt.Errorf("evidence comment %s is on %s, not on PR #%d", m[1], c.IssueURL, pr)
+		}
+		text := strings.ReplaceAll(c.Body, "\r\n", "\n")
+		if !strings.HasPrefix(text, m[2]) {
+			return "", fmt.Errorf("PR #%d's evidence comment %s does not begin with %q", pr, m[1], m[2])
+		}
+		lines[i] = text
+	}
+	return strings.Join(lines, "\n"), nil
 }
 
 // lanesEnded checks that Stage 5.11's merged PR says its lanes ended and refers
@@ -902,6 +949,36 @@ func TestBWFJRecordsAtReadsTheCommittedRuns(t *testing.T) {
 	}
 	if bwfjExit(recs[win]) != 1 || bwfjExit(recs[wsl]) != 1 {
 		t.Fatalf("exits %d and %d, want 1 and 1", bwfjExit(recs[win]), bwfjExit(recs[wsl]))
+	}
+}
+
+// A block moved to an evidence comment is read in place of its pointer line, and
+// a pointer to a missing comment, another PR's comment or another block fails.
+func TestBWFJDescriptionReadsTheEvidenceComments(t *testing.T) {
+	const url = "https://api.github.com/repos/" + bwfjRepo + "/issues/"
+	body := "## [impl] x\r\nEvidence comment 7: ### " + bwfjLaneBlock + "\r\n### Next\r\nlast"
+	moved := "### " + bwfjLaneBlock + "\r\n\r\n- Mode: **R**."
+	for _, c := range []struct {
+		name    string
+		comment bwfjEvidence
+		err     error
+		want    string
+	}{
+		{"moved block", bwfjEvidence{url + "879", moved}, nil, ""},
+		{"no such comment", bwfjEvidence{}, errors.New("HTTP 404"), "HTTP 404"},
+		{"another PR's comment", bwfjEvidence{url + "1879", moved}, nil, "not on PR #879"},
+		{"another block", bwfjEvidence{url + "879", "### Other\n" + moved}, nil, "does not begin with"},
+	} {
+		got, err := bwfjDescription(879, body, func(id string) (bwfjEvidence, error) {
+			if id != "7" {
+				t.Errorf("%s: comment %s was read, want 7", c.name, id)
+			}
+			return c.comment, c.err
+		})
+		bwfjWant(t, c.name, err, c.want)
+		if want := "### " + bwfjLaneBlock + "\n\n- Mode: **R**."; c.want == "" && bwfjBlock(got, bwfjLaneBlock) != want {
+			t.Errorf("%s: the block reads %q, want %q", c.name, bwfjBlock(got, bwfjLaneBlock), want)
+		}
 	}
 }
 

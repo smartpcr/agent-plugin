@@ -355,7 +355,9 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
     which holds a running job against a fake model route, and restart it on the same session; the job
     is then recorded `failed` and its token refused.
   - `_lanes_test.go`: the plan's path P-185. Stage 5.11's merged PR must say its lanes ended and refer to
-    Stage 17.1's records. The steps then find Stage 17.1's merged PR with `gh pr list` by its branch,
+    Stage 17.1's records. Each PR description is read as P-87 (3) says: every `Evidence comment <id>:
+    <heading>` line is replaced by that comment, which must be on the same PR and begin with the
+    heading, or the step fails. The steps then find Stage 17.1's merged PR with `gh pr list` by its branch,
     fetch its head, and read there its final evidence commit E 3, `persisted.notes` at E against
     `4894a60b`, and the one record of each lane that both of the PR's proof blocks name. That record must
     be the lane's latest complete run: its sealed `sha256:` trailer checks (for wsl, its rehearsal's too,
@@ -365,7 +367,7 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
     file, or the pending `TestBudgetDirSourceFirstMatches` (P-153 (2)). The scenario needs `gh` signed in
     (`fail (preflight: gh)`) and a full-history checkout with `origin` on GitHub.
     `TestBWFJNotesCheckRefusesTheSquashWithoutMainsLines` pins the notes check against `4894a60b` and
-    `cf710b3c`, and six more `TestBWFJ*` tests pin record reading, run selection, the gate results, the
+    `cf710b3c`, and seven more `TestBWFJ*` tests pin the description rebuild, record reading, run selection, the gate results, the
     P-194 reading and the rehearsal check.
   - Both files prefix every package-level identifier with `bwfj`; `bwj` is Stage 5.11's suite.
 - `testdata/` holds the suites' fixtures.

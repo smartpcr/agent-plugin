@@ -11,7 +11,7 @@ Feature: Background workflow jobs (harness:DSH-M5 Stage 5.8)
   Workflow Jobs Lane Proof" was to give that proof (P-59), but its lanes ended;
   the proof is Stage 17.1's qualifying record of each lane (P-185).
 
-  # proof: service:github-test-repo, service:repo-files; deps: gh signed in (gh auth status, else fail (preflight: gh)); full-history checkout (fetch-depth: 0) of origin/main holding the squashes of Stages 5.11 and 17.1; refs/pull/<n>/head of Stage 17.1's PR fetched from origin, which holds its final evidence commit and its lane records under docs/stories/harness-DSH-M1/evidence/runs/
+  # proof: service:github-test-repo, service:repo-files; deps: gh signed in (gh auth status, else fail (preflight: gh)); full-history checkout (fetch-depth: 0) of origin/main holding the squashes of Stages 5.11 and 17.1; both PR descriptions, each rebuilt from its evidence comments (P-87 (3)); refs/pull/<n>/head of Stage 17.1's PR fetched from origin, which holds its final evidence commit and its lane records under docs/stories/harness-DSH-M1/evidence/runs/
   Scenario: Integrated notes pass the inventory on both lanes
     Given Stage 5.11's merged PR "Background Workflow Jobs Lane Proof" holds a "**Lanes end (P-185).**" block
     And Stage 17.1's merged PR "Cloud Provider Lane Proof on Main", its head and its final evidence commit
