@@ -205,6 +205,16 @@ func TestCancelledUploadWithAStalledCleanupReturns(t *testing.T) {
 		done <- err
 	}()
 	staged := filepath.Join(root, filepath.FromSlash(path.Dir(helperPath)))
+	// Reaching the mkdir takes as long as the host's load makes it, so the wait
+	// has no fixed bound: it ends a minute (or a tenth of what is left, when
+	// shorter) before go test's -timeout, so a hang fails here and not as the
+	// binary's timeout panic.
+	wait := t.Context()
+	if end, ok := t.Deadline(); ok {
+		var stop context.CancelFunc
+		wait, stop = context.WithDeadline(wait, end.Add(-min(time.Minute, time.Until(end)/10)))
+		defer stop()
+	}
 	tick := time.NewTicker(10 * time.Millisecond)
 	defer tick.Stop()
 	for {
@@ -219,6 +229,9 @@ func TestCancelledUploadWithAStalledCleanupReturns(t *testing.T) {
 		select {
 		case err := <-done:
 			t.Fatalf("Install = %v before its upload reached the stalled cat", err)
+		case <-wait.Done():
+			b, _ := os.ReadFile(rec)
+			t.Fatalf("Install did not reach its upload's mkdir of %s: %v; the fake ssh recorded %q", staged, wait.Err(), b)
 		case <-tick.C:
 		}
 	}
