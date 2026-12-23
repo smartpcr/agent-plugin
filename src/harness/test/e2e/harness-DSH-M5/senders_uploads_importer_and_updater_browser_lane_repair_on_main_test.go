@@ -1335,34 +1335,34 @@ func (s *blrSuite) strays() error {
 	return ldrJoin(errs)
 }
 
-// ---- the runs of a lane ----
+// ---- the Windows runs of a commit ----
 
-// blrRun is one run of a lane on one commit: its files by kind ("lanerun-",
-// "lanerun--inner", "" for the gate record, "-rehearse", "class--a1"), their
-// paths under runs/ and their texts.
+// blrRun is one Windows run on one commit: its files by kind ("lanerun-" for
+// the outer log, "" for the gate record), their paths under runs/ and their
+// texts.
 type blrRun struct {
 	log, stamp string // the stamps of its lanerun log and of its record
 	path, text map[string]string
 }
 
-var blrRunRe = regexp.MustCompile(`^(?:interrupted/)?(lanerun-|class-)?(win|wsl)-([0-9a-f]{7})-(\d{8}T\d{4}Z)(-inner|-rehearse|-a\d+)?\.txt$`)
+var blrRunRe = regexp.MustCompile(`^(?:interrupted/)?(lanerun-)?win-([0-9a-f]{7})-(\d{8}T\d{4}Z)\.txt$`)
 
-// blrRunsOf groups files, path to text, into lane's runs on sha7, oldest first.
+// blrRunsOf groups files, path to text, into the runs on sha7, oldest first.
 // A record is stamped when the lane starts, up to some minutes after its
 // lanerun log; a run may have only one of them.
-func blrRunsOf(lane, sha7 string, files map[string]string) []*blrRun {
+func blrRunsOf(sha7 string, files map[string]string) []*blrRun {
 	type file struct{ path, kind, stamp string }
 	var fs []file
 	for p := range files {
-		if m := blrRunRe.FindStringSubmatch(p); m != nil && m[2] == lane && m[3] == sha7 {
-			fs = append(fs, file{p, m[1] + m[5], m[4]})
+		if m := blrRunRe.FindStringSubmatch(p); m != nil && m[2] == sha7 {
+			fs = append(fs, file{p, m[1], m[3]})
 		}
 	}
 	rank := func(f file) string { // a log before the record of the same minute
-		if strings.HasPrefix(f.kind, "lanerun-") {
-			return f.stamp + "0" + f.kind
+		if f.kind == "lanerun-" {
+			return f.stamp + "0"
 		}
-		return f.stamp + "1" + f.kind
+		return f.stamp + "1"
 	}
 	slices.SortFunc(fs, func(a, b file) int { return strings.Compare(rank(a), rank(b)) })
 	near := func(log, stamp string) bool {
@@ -1372,7 +1372,7 @@ func blrRunsOf(lane, sha7 string, files map[string]string) []*blrRun {
 	}
 	var runs []*blrRun
 	for _, f := range fs {
-		isLog := strings.HasPrefix(f.kind, "lanerun-")
+		isLog := f.kind == "lanerun-"
 		i := slices.IndexFunc(runs, func(r *blrRun) bool { return isLog && r.log == f.stamp || !isLog && r.stamp == f.stamp })
 		if n := len(runs) - 1; i < 0 && !isLog && n >= 0 && runs[n].stamp == "" && near(runs[n].log, f.stamp) {
 			i = n
@@ -1390,108 +1390,29 @@ func blrRunsOf(lane, sha7 string, files map[string]string) []*blrRun {
 	return runs
 }
 
-// blrRehearsed says whether text is a sealed rehearsal record with exit 0.
-func blrRehearsed(text string) bool {
-	return blrSealed(text) && regexp.MustCompile(`\nexit: 0\nended: \S+Z\nsha256: \S+\n$`).MatchString(text)
-}
-
-// interruption says why the run counts as interrupted (P-33 (1), P-62 (B3),
-// P-44 (5)), which of its files are missing or have no trailer, and whether
-// P-62 (B6) wants it whole under interrupted/.
-func (r *blrRun) interruption(lane string) (why, lacks []string, moved bool) {
+// interruption says why the run counts as interrupted (P-33 (1), P-62 (B3)),
+// which of its files are missing or have no trailer, and whether P-62 (B6)
+// wants it whole under interrupted/.
+func (r *blrRun) interruption() (why, lacks []string, moved bool) {
 	for kind, text := range r.text {
 		if !blrSealed(text) {
 			why, lacks, moved = append(why, path.Base(r.path[kind])+" has no trailer"), append(lacks, path.Base(r.path[kind])), true
 		}
 	}
-	need := func(kind, name string) {
-		if _, ok := r.path[kind]; !ok {
-			why, lacks = append(why, name+" is missing"), append(lacks, name)
-		}
+	if _, ok := r.path[""]; !ok {
+		name := strings.TrimPrefix(path.Base(r.path["lanerun-"]), "lanerun-")
+		why, lacks = append(why, name+" is missing"), append(lacks, name)
 	}
-	id := lane + "-" + r.sha7() + "-"
-	record := id + r.stamp
-	if r.stamp == "" {
-		record = id + r.log
-	}
-	need("", record+".txt")
-	if lane == "wsl" {
-		need("-rehearse", record+"-rehearse.txt")
-	}
-	log, logged := r.text["lanerun-"]
-	inner, paired := r.text["lanerun--inner"]
-	if !logged {
+	if _, ok := r.path["lanerun-"]; !ok {
 		why = append(why, "it ran without the lane lock")
-		moved = moved || paired
 	}
-	if lane == "wsl" && strings.Contains(log, "\nlanerun: acquired ") && !paired {
-		need("lanerun--inner", "lanerun-"+id+r.log+"-inner.txt")
-		moved = true
-	}
-	if m := regexp.MustCompile(`(?m)^lanerun: exit (122|137)$`).FindString(log + "\n" + inner); m != "" {
+	if m := regexp.MustCompile(`(?m)^lanerun: exit (122|137)$`).FindString(r.text["lanerun-"]); m != "" {
 		why = append(why, m)
 	}
 	if m := regexp.MustCompile(`(?:fatal|runtime)(?: error)?: out of memory`).FindString(r.text[""]); m != "" {
 		why = append(why, m)
 	}
-	last := ""
-	for _, k := range slices.Sorted(maps.Keys(r.text)) {
-		if strings.HasPrefix(k, "class-") {
-			last = r.text[k]
-		}
-	}
-	if strings.Contains(last, "\nrun load-interrupted\n") {
-		why = append(why, "run load-interrupted")
-	}
 	return why, lacks, moved
-}
-
-func (r *blrRun) sha7() string {
-	for _, p := range r.path {
-		return blrRunRe.FindStringSubmatch(p)[3]
-	}
-	return ""
-}
-
-// uncovered says why the complete run r of commit e is no covered attempt
-// (P-114 (6) (c)), given its entry in the PR's Earlier records block.
-func (r *blrRun) uncovered(lane, e, entry string) (errs []string) {
-	rec := blrReadRecord(r.text[""])
-	if rec.commit != e || rec.exit < 1 || len(rec.failed) == 0 {
-		errs = append(errs, fmt.Sprintf("its record names %s, exit %d, failed gates %q", ldrShort(rec.commit), rec.exit, rec.failed))
-	}
-	if m := regexp.MustCompile(`(?m)^panic:.*$|^.*\[(?:build|setup) failed\]$`).FindString(rec.text); m != "" {
-		errs = append(errs, fmt.Sprintf("its record holds %q", m))
-	}
-	if lane == "wsl" && !blrRehearsed(r.text["-rehearse"]) {
-		errs = append(errs, "its rehearsal record is not sealed with exit 0")
-	}
-	shown := map[string]bool{}
-	for _, f := range rec.failures() {
-		switch {
-		case f.gate == "test" && slices.ContainsFunc(strings.Split(entry, "\n"), func(l string) bool {
-			return strings.Contains(l, "-count=3") && strings.Contains(l, "^"+f.test+"$")
-		}):
-		case f.gate == "budget" && (f.test == "TestBudgetStoreAppend" || f.test == blrPending) && strings.Contains(entry, f.test) && strings.Contains(entry, "BudgetEnv"):
-		default:
-			errs = append(errs, fmt.Sprintf("its entry covers no failure of %s in the %s gate", f.test, f.gate))
-		}
-		shown[f.gate] = true
-	}
-	for _, l := range strings.Split(rec.text, "\n") {
-		if m := blrDebtRe.FindStringSubmatch(l); m != nil {
-			if m[1] != "src/harness/internal/ui/preview" || !strings.Contains(entry, "ui/preview") {
-				errs = append(errs, "its entry covers no debt line of "+m[1])
-			}
-			shown["coverage"] = true
-		}
-	}
-	for _, g := range rec.failed {
-		if !shown[g] || !slices.Contains([]string{"test", "budget", "coverage"}, g) {
-			errs = append(errs, "nothing covers its failed gate "+g)
-		}
-	}
-	return errs
 }
 
 // blrEntry is the part of block from the line that names file to the next
@@ -1509,23 +1430,16 @@ func blrEntry(block, file string) string {
 	return strings.Join(out, "\n")
 }
 
-// blrEarlier wants at most three attempts of lane on commit e, and block to
-// list every run but the latest by its number as what its files show it to be:
-// an interruption or a covered attempt.
-func blrEarlier(lane, e string, runs []*blrRun, block string) (attempts int, errs []string) {
+// blrEarlier wants block to list every run but the latest by its number as the
+// interruption that its files show, and every run in the directory P-62 (B6)
+// gives it.
+func blrEarlier(runs []*blrRun, block string) (errs []string) {
 	for i, r := range runs {
-		attempts++
-		number := attempts
-		for _, k := range slices.Sorted(maps.Keys(r.text)) { // P-44 (7): an undiagnosed class file is an attempt too
-			if strings.HasPrefix(k, "class-") && strings.Contains(r.text[k], "\nrun undiagnosed\n") {
-				attempts++
-			}
-		}
 		name := path.Base(r.path[""])
 		if r.path[""] == "" {
-			name = path.Base(r.path[slices.Min(slices.Collect(maps.Keys(r.path)))])
+			name = path.Base(r.path["lanerun-"])
 		}
-		why, lacks, moved := r.interruption(lane)
+		why, lacks, moved := r.interruption()
 		for _, p := range r.path {
 			if strings.HasPrefix(p, "interrupted/") != moved {
 				errs = append(errs, fmt.Sprintf("%s: %s is in the wrong directory for a run that is interrupted by %q (P-62 (B6))", name, p, why))
@@ -1540,38 +1454,27 @@ func blrEarlier(lane, e string, runs []*blrRun, block string) (attempts int, err
 			continue
 		}
 		said, _, _ := strings.Cut(strings.ReplaceAll(entry, "interrupted/", ""), "\n")
-		if !regexp.MustCompile(fmt.Sprintf(`(?i)\battempt %d\b`, number)).MatchString(said) {
-			errs = append(errs, fmt.Sprintf("%s: its entry does not say attempt %d", name, number))
+		if !regexp.MustCompile(fmt.Sprintf(`(?i)\battempt %d\b`, i+1)).MatchString(said) {
+			errs = append(errs, fmt.Sprintf("%s: its entry does not say attempt %d", name, i+1))
 		}
-		interrupted, covered := strings.Contains(said, "interrupted"), strings.Contains(said, "covered attempt")
-		switch {
-		case interrupted == covered:
-			errs = append(errs, name+": its entry does not mark it as either interrupted or a covered attempt")
-		case covered && len(why) > 0:
-			errs = append(errs, fmt.Sprintf("%s: called a covered attempt, but it is interrupted: %q", name, why))
-		case covered:
-			for _, u := range r.uncovered(lane, e, entry) {
-				errs = append(errs, name+": "+u)
-			}
-		case len(why) == 0:
-			errs = append(errs, name+": called interrupted, but its files are complete")
-		default:
-			for _, l := range lacks {
-				if !strings.Contains(entry, l) {
-					errs = append(errs, fmt.Sprintf("%s: its entry does not name %s, which is missing or has no trailer", name, l))
-				}
+		if !strings.Contains(said, "interrupted") {
+			errs = append(errs, name+": its entry does not mark it as interrupted")
+		}
+		if len(why) == 0 {
+			errs = append(errs, name+": it is not the latest attempt, but its files are complete")
+		}
+		for _, l := range lacks {
+			if !strings.Contains(entry, l) {
+				errs = append(errs, fmt.Sprintf("%s: its entry does not name %s, which is missing or has no trailer", name, l))
 			}
 		}
 	}
-	if attempts > 3 {
-		errs = append(errs, fmt.Sprintf("%s has %d attempts on %s, want at most 3", lane, attempts, ldrShort(e)))
-	}
-	return attempts, errs
+	return errs
 }
 
-// runs reads lane's runs on commit c from the PR head. A file that was once
-// committed must still be there, in runs/ or, moved, in interrupted/.
-func (s *blrSuite) runs(lane, c string) ([]*blrRun, error) {
+// runs reads the Windows runs on commit c from the PR head. A file that was
+// once committed must still be there, in runs/ or, moved, in interrupted/.
+func (s *blrSuite) runs(c string) ([]*blrRun, error) {
 	names, err := s.lines("ls-tree", "-r", "--name-only", s.head, "--", blrRuns)
 	if err != nil {
 		return nil, err
@@ -1579,7 +1482,7 @@ func (s *blrSuite) runs(lane, c string) ([]*blrRun, error) {
 	files, bases := map[string]string{}, map[string]bool{}
 	for _, n := range names {
 		n = strings.TrimPrefix(n, blrRuns)
-		if m := blrRunRe.FindStringSubmatch(n); m != nil && m[2] == lane && m[3] == c[:7] {
+		if m := blrRunRe.FindStringSubmatch(n); m != nil && m[2] == c[:7] {
 			if files[n], err = s.blob(s.head, n); err != nil {
 				return nil, err
 			}
@@ -1591,11 +1494,11 @@ func (s *blrSuite) runs(lane, c string) ([]*blrRun, error) {
 		return nil, err
 	}
 	for f := range once {
-		if m := blrRunRe.FindStringSubmatch(f); m != nil && m[2] == lane && !bases[path.Base(f)] {
+		if blrRunRe.MatchString(f) && !bases[path.Base(f)] {
 			return nil, fmt.Errorf("%s was committed and is gone from the PR head", f)
 		}
 	}
-	return blrRunsOf(lane, c[:7], files), nil
+	return blrRunsOf(c[:7], files), nil
 }
 
 // ---- E and its end (P-198) ----
@@ -1974,7 +1877,7 @@ func (st *blrState) listed194() error {
 // both tests that failed alone, and no text to say otherwise.
 func (st *blrState) notQualifying() error {
 	s := blr
-	runs, err := s.runs("win", s.e)
+	runs, err := s.runs(s.e)
 	if err != nil {
 		return err
 	}
@@ -1982,7 +1885,7 @@ func (st *blrState) notQualifying() error {
 		return fmt.Errorf("E has %d Windows runs, want the one of %s", len(runs), blrG4Record)
 	}
 	var errs []string
-	if why, _, _ := runs[0].interruption("win"); len(why) > 0 {
+	if why, _, _ := runs[0].interruption(); len(why) > 0 {
 		errs = append(errs, fmt.Sprintf("the run is not complete: %q", why))
 	}
 	if r := st.rec; !r.sealed || r.commit != s.e || r.exit != 1 || !slices.Equal(r.failed, []string{"test", "coverage", "budget"}) {
@@ -2123,7 +2026,7 @@ func (st *blrState) interrupted() error {
 	if last := blrLast(outer); last != "lanerun: hold 4h0m0s" || strings.Contains(outer, "lanerun: exit") {
 		return fmt.Errorf("the interrupted run's outer log ends %q", last)
 	}
-	runs, err := blr.runs("win", blrBases["G4"].prev)
+	runs, err := blr.runs(blrBases["G4"].prev)
 	if err != nil {
 		return err
 	}
@@ -2131,9 +2034,9 @@ func (st *blrState) interrupted() error {
 	if err != nil {
 		return err
 	}
-	n, errs := blrEarlier("win", blrBases["G4"].prev, runs, block)
-	if n != 2 {
-		errs = append(errs, fmt.Sprintf("G3 has %d Windows attempts, want 2", n))
+	errs := blrEarlier(runs, block)
+	if len(runs) != 2 {
+		errs = append(errs, fmt.Sprintf("G3 has %d Windows attempts, want 2", len(runs)))
 	}
 	return ldrJoin(errs)
 }
@@ -2663,91 +2566,37 @@ func TestBlrAnotherCommitOrAttemptAfterEIsRefused(t *testing.T) {
 	}
 }
 
-func TestBlrAnEarlierAttemptIsAnInterruptionOrACoveredAttempt(t *testing.T) {
-	e := strings.Repeat("e", 40)
+func TestBlrAnEarlierWindowsAttemptIsAListedInterruption(t *testing.T) {
 	seal := func(text string) string {
 		sum := sha256.Sum256([]byte(text))
 		return text + "sha256: " + hex.EncodeToString(sum[:]) + "\n"
 	}
-	record := func(body, exit string) string {
-		return seal("commit: " + e + "\n" + body + "\n--- end of output ---\nended: 2026-01-01T00:00:00Z\nexit: " + exit + "\n")
-	}
-	rehearsal := func(exit string) string {
-		return seal("commit: " + e + "\nexit: " + exit + "\nended: 2026-01-01T00:00:00Z\n")
-	}
-	const fail = "harness-gate: gate 5/14 test -- go test\n--- FAIL: TestX (1s)\n    x_test.go:1: boom\n" +
-		"FAIL\tgithub.com/smartpcr/agent-plugin/src/harness/internal/x\t1s\nharness-gate: --keep-going: ran 14 of 14 gates, failed 1: test"
-	const s1, s2 = "eeeeeee-20260101T0102Z", "eeeeeee-20260102T0102Z"
-	const l1 = "eeeeeee-20260101T0100Z"
-	log := seal("lanerun: lock x\nlanerun: acquired after 0.0 s\nlanerun: exit 1\n")
-	last := map[string]string{
-		"lanerun-wsl-" + s2 + ".txt": log, "lanerun-wsl-" + s2 + "-inner.txt": log,
-		"wsl-" + s2 + ".txt": record("harness-gate: PASSED all 14 gates", "0"), "wsl-" + s2 + "-rehearse.txt": rehearsal("0"),
-	}
-	// first is attempt 1 whole, with over's files instead; an empty text drops a file.
-	first := func(over map[string]string) map[string]string {
-		m := map[string]string{
-			"lanerun-wsl-" + l1 + ".txt": log, "lanerun-wsl-" + l1 + "-inner.txt": log,
-			"wsl-" + s1 + ".txt": record(fail, "1"), "wsl-" + s1 + "-rehearse.txt": rehearsal("0"),
+	const name, log = "win-eeeeeee-20260101T0102Z.txt", "lanerun-win-eeeeeee-20260101T0100Z.txt"
+	const cut = "- **Attempt 1, interrupted (P-62 (B3)).** `runs/interrupted/" + name + "` and `runs/interrupted/" + log + "`\n"
+	// judge reads attempt 1's files before a complete attempt 2.
+	judge := func(first map[string]string, block string) []string {
+		files := map[string]string{
+			"lanerun-win-eeeeeee-20260102T0100Z.txt": seal("lanerun: exit 1\n"),
+			"win-eeeeeee-20260102T0102Z.txt":         seal("exit: 1\n"),
+			"win-fffffff-20260101T0102Z.txt":         "another commit's\n",
 		}
-		maps.Copy(m, last)
-		maps.Copy(m, over)
-		maps.DeleteFunc(m, func(_, text string) bool { return text == "" })
-		return m
+		maps.Copy(files, first)
+		return blrEarlier(blrRunsOf("eeeeeee", files), block)
 	}
-	moved := map[string]string{} // attempt 1 whole under interrupted/, its record without a trailer
-	for f, text := range first(nil) {
-		if _, ok := last[f]; !ok {
-			moved[f], moved["interrupted/"+f] = "", text
-		}
-	}
-	moved["interrupted/wsl-"+s1+".txt"] = "commit: " + e + "\n"
-	split := maps.Clone(moved)
-	split["lanerun-wsl-"+l1+".txt"], split["interrupted/lanerun-wsl-"+l1+".txt"] = log, ""
-
-	const name = "wsl-" + s1 + ".txt"
-	const covered = "- **Attempt 1, covered attempt.** `" + name + "`\n  `go test -tags= -race -count=3 -run '^TestX$' ./internal/x` exits 0\n"
-	const cut = "- **Attempt 1, interrupted (P-62 (B3)).** `runs/interrupted/" + name + "`\n"
-	judge := func(files map[string]string, block string) []string {
-		_, errs := blrEarlier("wsl", e, blrRunsOf("wsl", "eeeeeee", files), block)
-		return errs
-	}
-	noRehearsal := map[string]string{"wsl-" + s1 + "-rehearse.txt": ""}
-	oom := map[string]string{name: record("fatal error: out of memory\n"+fail, "1")}
-	for what, errs := range map[string][]string{
-		"covered":                judge(first(nil), covered),
-		"interrupted":            judge(first(moved), cut),
-		"no rehearsal, named":    judge(first(noRehearsal), cut+"  wsl-"+s1+"-rehearse.txt is missing\n"),
-		"out of memory":          judge(first(oom), cut),
-		"one attempt, unlisted":  judge(last, ""),
-		"another commit's files": judge(map[string]string{"wsl-fffffff-20260101T0102Z.txt": "x"}, ""),
-	} {
-		if len(errs) > 0 {
-			t.Errorf("%s: refused: %q", what, errs)
-		}
-	}
-	undiagnosed := map[string]string{}
-	for _, a := range []string{"-a1", "-a2"} {
-		undiagnosed["class-wsl-"+s1+a+".txt"] = seal("attempt: 1\nrun undiagnosed\n")
+	moved := map[string]string{"interrupted/" + name: "gate 2/14 vet\n", "interrupted/" + log: "lanerun: hold 4h0m0s\n"}
+	if errs := judge(moved, cut); len(errs) > 0 {
+		t.Errorf("interrupted: refused: %q", errs)
 	}
 	for what, errs := range map[string][]string{
-		"not listed":                         judge(first(nil), "none"),
-		"listed with no class":               judge(first(nil), "- **Attempt 1.** `"+name+"`\n"),
-		"the wrong number":                   judge(first(nil), strings.Replace(covered, "1", "2", 1)),
-		"complete but called interrupted":    judge(first(nil), cut),
-		"interrupted but called covered":     judge(first(oom), covered),
-		"covered with no run of its test":    judge(first(nil), "- **Attempt 1, covered attempt.** `"+name+"`\n"),
-		"its evidence under another attempt": judge(first(nil), "- **Attempt 1, covered attempt.** `"+name+"`\n"+strings.Replace(covered, name, "other", 1)),
-		"covered, its rehearsal failed":      judge(first(map[string]string{"wsl-" + s1 + "-rehearse.txt": rehearsal("1")}), covered),
-		"covered with a panic":               judge(first(map[string]string{name: record("panic: x\n"+fail, "1")}), covered),
-		"covered with vet failed too":        judge(first(map[string]string{name: record(strings.Replace(fail, "1: test", "2: test vet", 1), "1")}), covered),
-		"a missing rehearsal, not named":     judge(first(noRehearsal), cut),
-		"an unsealed record left in runs":    judge(first(map[string]string{name: "commit: " + e + "\n"}), cut),
-		"a split run":                        judge(first(split), cut),
-		"four attempts":                      judge(first(undiagnosed), covered),
+		"not listed":             judge(moved, "none"),
+		"the wrong number":       judge(moved, strings.Replace(cut, "Attempt 1", "Attempt 2", 1)),
+		"not said interrupted":   judge(moved, strings.Replace(cut, ", interrupted", "", 1)),
+		"its log not named":      judge(moved, strings.Replace(cut, log, "the outer log", 1)),
+		"split":                  judge(map[string]string{"interrupted/" + name: "gate 2/14 vet\n", log: "lanerun: hold 4h0m0s\n"}, cut),
+		"complete, not the last": judge(map[string]string{name: seal("exit: 1\n"), log: seal("lanerun: exit 1\n")}, cut),
 	} {
-		if len(errs) == 0 {
-			t.Errorf("%s: accepted", what)
+		if len(errs) != 1 {
+			t.Errorf("%s: %q, want one error", what, errs)
 		}
 	}
 }
