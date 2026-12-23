@@ -702,6 +702,10 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   2 to 4 minutes. `TestBlr*` hold the synthetic negative cases:
   `GOWORK=off go -C src/harness test -v -count=1 -timeout 30m -tags e2e -run '^TestE2E_senders_uploads_importer_and_updater_browser_lane_repair_on_main$' ./test/e2e/harness-DSH-M5/`.
 
+- `open_in.feature` and its `_test.go` (Stage 3.5, C179 and C183) run the package tests of `host/openpath`,
+  `host/routes/openin` and `ui/openin`, and the browser-lane test `TestLaneOpenInAndCreatePlugin`, which needs
+  Chrome as `DSH_BROWSER` and fails without it.
+
 Each later stage adds its `<feature>.feature` and `<feature>_test.go` pair here. No other file declares a
 `TestMain`. The scenarios a suite exercises against real external programs are the indexed `DH-E-*`
 scenario tests in `src/harness/internal/testkit/scenarios`, not these suites; their evidence is recorded

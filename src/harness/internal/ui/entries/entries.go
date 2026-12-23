@@ -5,7 +5,8 @@
 // opens stays reachable, with a control to show it again; each shown entry has
 // a control to hide it. "Browse plugins" is drawn when area C7's page is
 // registered and "Create your plugin" when the creator preset's action is.
-// Nothing here opens a folder in a host program (INV-14).
+// "Open in" is not an entry of these menus: it is about a session, so ui/openin
+// draws it in the session's panel and menu.
 package entries
 
 import (
