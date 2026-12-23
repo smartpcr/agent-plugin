@@ -576,13 +576,21 @@ func (c *chromium) prompt(t *testing.T, text string) {
 // eval evaluates expr in the active tab and decodes its JSON value into out.
 func (c *chromium) eval(t *testing.T, expr string, out any) {
 	t.Helper()
-	raw, err := browser.Eval[json.RawMessage](c.active(t), expr)
-	if err == nil {
-		err = json.Unmarshal(raw, out)
-	}
-	if err != nil {
+	if err := c.tryEval(expr, out); err != nil {
 		t.Fatalf("evaluating in the page: %v", err)
 	}
+}
+
+// tryEval is eval with its failure returned, for a preflight that records it.
+func (c *chromium) tryEval(expr string, out any) error {
+	if len(c.tabs) == 0 {
+		return errors.New("the normal window has no tab yet: open the printed link first")
+	}
+	raw, err := browser.Eval[json.RawMessage](c.tabs[len(c.tabs)-1], expr)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(raw, out)
 }
 
 // press sends key (a browser.Key* or text) to whatever has focus in the

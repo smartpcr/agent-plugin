@@ -23,6 +23,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/query"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/entries"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/kit"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/menu"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/msg"
@@ -67,9 +68,9 @@ type Deps struct {
 	// names its session menu (data-menu, DH-D-UIKIT-7) only when "session" has
 	// one, so a right-click elsewhere keeps the browser's menu.
 	Menus func(kind string) bool
-	// OpenIn, optional, is the address of a session's "Open in" items for who;
-	// "" draws none (entries.OpenInSlot).
-	OpenIn func(who ui.Principal, sid string) string
+	// OpenIn, optional, reports whether who's rows offer "Open in"
+	// (entries.OpensIn); it is asked once per draw of the list, not per row.
+	OpenIn func(who ui.Principal) bool
 	// RequestID is the requestId a new-session form carries; random by default.
 	RequestID func() string
 	// Interval is how often the facts are read for a change; DefaultInterval
@@ -336,6 +337,7 @@ func (n *Nav) model(ctx context.Context, rq ui.Req, current session.ID, drawn ui
 	who := reading.Principal(rq.Principal.Kind, rq.Principal.ID)
 	out := listView{Truncated: s.Truncated}
 	menus := n.d.Menus != nil && n.d.Menus("session")
+	openIn := n.d.OpenIn != nil && n.d.OpenIn(rq.Principal)
 	for _, g := range s.Groups {
 		if g.Workspace != "" && !workspaces.Allows(g.Workspace) {
 			continue
@@ -363,8 +365,8 @@ func (n *Nav) model(ctx context.Context, rq ui.Req, current session.ID, drawn ui
 			if menus {
 				rv.Menu = rv.Href + "/menus/session"
 			}
-			if n.d.OpenIn != nil {
-				rv.OpenIn = n.d.OpenIn(rq.Principal, string(r.ID))
+			if openIn {
+				rv.OpenIn = entries.OpenInPath(string(r.ID))
 			}
 			rv.Badge = rv.Status.badge()
 			gv.Rows = append(gv.Rows, rv)

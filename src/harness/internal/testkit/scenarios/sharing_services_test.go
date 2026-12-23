@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/launcher"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
 )
 
@@ -604,8 +605,20 @@ func m5Launch(t *testing.T, s *scenario.S, drive *chromium, env []string, layers
 		args = append(args, "--layer", l)
 	}
 	h := startDshOnTerminal(t, append([]string{"DSH_HOME=" + s.Home}, env...), s.Bin, append(args, "web")...)
+	m5StopFirst(t, s, h.Host)
 	link := h.waitFor(t, 2*time.Minute, "a launch link", func(out string) string { return launchLink.FindString(plainText(out)) })
 	return h, drive.signIn(t, link)
+}
+
+// m5StopFirst stops h, if it still runs, among the scenario's cleanups: before
+// the scenario removes the home h has open, which Windows refuses, failing the
+// row. Spawn's own stop is the test's and comes after.
+func m5StopFirst(t *testing.T, s *scenario.S, h *launcher.Host) {
+	s.Cleanup(func() {
+		if err := h.Stop(); err != nil {
+			t.Errorf("stopping the host before its home is removed: %v", err)
+		}
+	})
 }
 
 // m5Turn sends text in session sid and waits for the turn: its model request

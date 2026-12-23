@@ -36,7 +36,8 @@ import (
 // the SSH session; the created folders and the home are removed with the test.
 //
 // Inputs: DSH_BROWSER, DSH_SCENARIO_HOST2_BROWSER, DSH_SCENARIO_M5_SSH_HOST,
-// DSH_SCENARIO_M5_APP_PROCESS, DSH_SCENARIO_UISIDE4_CLEANUP.
+// DSH_SCENARIO_M5_APP_PROCESS, DSH_SCENARIO_M5_CLOSE_APPS,
+// DSH_SCENARIO_UISIDE4_CLEANUP.
 //
 //dsh:scenario DH-E-UISIDE-4
 func TestChooseAFolderAndOpenItFromEitherMachine(t *testing.T) {
@@ -67,6 +68,7 @@ func TestChooseAFolderAndOpenItFromEitherMachine(t *testing.T) {
 		drive.awaitTrue(t, time.Minute, "the notice that the editor opened", `document.querySelector('.openin-opened')`)
 		wantOpened(t, editor, dir)
 		stopHost(t, h)
+		m5CloseApps(t) // an editor open in the workspace keeps it from being removed
 
 		origin = m5OverSSH(t, s, remote, writeLayer(t, s19NoOpen+layer))
 		dir = uiside4Choose(t, remote, origin, root, "picked-away")

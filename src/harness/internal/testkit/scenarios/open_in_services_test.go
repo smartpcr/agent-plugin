@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"net/url"
 	"os"
@@ -68,6 +69,7 @@ func m5OverSSH(t *testing.T, s *scenario.S, remote *chromium, layer string) stri
 	line := m5Input(t, svcSecondMachine, "DSH_SCENARIO_M5_SSH_HOST",
 		"a command over {bin}, {home} and {layer} that, from the second machine, runs `{bin} --home {home} --layer {layer} web` on this one through ssh -tt with the port forwarded, and prints its output")
 	h := startShellTree(t, expand(line, map[string]string{"bin": s.Bin, "home": s.Home, "layer": layer}))
+	m5StopFirst(t, s, h)
 	var link string
 	if !pollUntil(2*time.Minute, 200*time.Millisecond, func() bool {
 		link = launchLink.FindString(plainText(h.Stdout.String()))
@@ -184,9 +186,14 @@ func realDir(t *testing.T, dir string) string {
 	return real
 }
 
-// chooserCreate makes the folder name in parent with the chooser's form.
+// chooserCreate makes the folder name in parent with the chooser's form. The
+// folder must not exist before, or finding it after would prove nothing.
 func chooserCreate(t *testing.T, c *chromium, origin, parent, name string) string {
 	t.Helper()
+	made := filepath.Join(parent, name)
+	if _, err := os.Lstat(made); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("%s before the chooser creates it: %v, want it absent", made, err)
+	}
 	b := c.active(t)
 	if err := b.Navigate(chooserURL(origin, parent)); err != nil {
 		t.Fatal(err)
@@ -197,7 +204,6 @@ func chooserCreate(t *testing.T, c *chromium, origin, parent, name string) strin
 	if err := b.Click("#dirpick-create"); err != nil {
 		t.Fatal(err)
 	}
-	made := filepath.Join(parent, name)
 	waitUntil(t, time.Minute, "folder "+made+" on the host", func() bool {
 		info, err := os.Stat(made)
 		return err == nil && info.IsDir()
@@ -232,8 +238,22 @@ type desktopApp struct {
 // catalogue finds a file manager and an editor. It returns their ids.
 func preflightDesktopApps(t *testing.T, c *chromium) (files, editor string) {
 	t.Helper()
+	files, editor, err := desktopApps(c)
+	m5Preflight(t, svcDesktopApps, err)
+	t.Logf("preflight %s: file manager %s, editor %s", svcDesktopApps, files, editor)
+	return files, editor
+}
+
+// desktopApps asks the host for its catalogue; an answer that is not one, or
+// that lacks a file manager or an editor, is the error.
+func desktopApps(c *chromium) (files, editor string, err error) {
 	var apps []desktopApp
-	c.eval(t, `fetch('/open-in', {credentials: 'same-origin'}).then((a) => a.ok ? a.json() : [])`, &apps)
+	if err := c.tryEval(`fetch('/open-in', {credentials: 'same-origin'}).then((a) => {
+		if (!a.ok) throw new Error('GET /open-in answers ' + a.status);
+		return a.json();
+	})`, &apps); err != nil {
+		return "", "", fmt.Errorf("reading the catalogue: %w", err)
+	}
 	for _, a := range apps {
 		switch {
 		case a.Kind == "file-manager" && files == "":
@@ -242,13 +262,10 @@ func preflightDesktopApps(t *testing.T, c *chromium) (files, editor string) {
 			editor = a.ID
 		}
 	}
-	var err error
 	if files == "" || editor == "" {
-		err = fmt.Errorf("the catalogue holds %+v: want a file manager and an editor", apps)
+		return "", "", fmt.Errorf("the catalogue holds %+v: want a file manager and an editor", apps)
 	}
-	m5Preflight(t, svcDesktopApps, err)
-	t.Logf("preflight %s: file manager %s, editor %s", svcDesktopApps, files, editor)
-	return files, editor
+	return files, editor, nil
 }
 
 // startedApp is what the operator's process listing says of an application.

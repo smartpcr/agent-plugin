@@ -34,8 +34,9 @@ const host5Children = 1001
 // failing check "fail (preflight: <service>)"; neither skips.
 //
 // Cleanup: DSH_SCENARIO_HOST5_CLEANUP (over {keep}) ends the second machine's
-// SSH session; the created directories and the home are removed with the test,
-// the one on the second drive by the scenario.
+// SSH session. Every directory the run browses or creates is under a directory
+// of its own (scenario.S), the one on the second drive too, and is removed with
+// it; nothing else in DSH_SCENARIO_HOST5_DRIVE is touched.
 //
 // Inputs: DSH_BROWSER, DSH_SCENARIO_HOST2_BROWSER, DSH_SCENARIO_M5_SSH_HOST,
 // DSH_SCENARIO_HOST5_CLEANUP and, on Windows, DSH_SCENARIO_HOST5_DRIVE (an
@@ -52,7 +53,7 @@ func TestChooseADirectoryAtTheMachineAndAwayFromIt(t *testing.T) {
 		hidden := host5Tree(t, root)
 		roots := []string{root}
 		if runtime.GOOS == "windows" {
-			second := realDir(t, need(t, "DSH_SCENARIO_HOST5_DRIVE", "an existing directory on a second drive"))
+			second := realDir(t, s.TempDirIn(need(t, "DSH_SCENARIO_HOST5_DRIVE", "an existing directory on a second drive")))
 			if samePath(filepath.VolumeName(second), filepath.VolumeName(root)) {
 				t.Fatalf("DSH_SCENARIO_HOST5_DRIVE %s is on the drive of %s", second, root)
 			}
@@ -130,7 +131,6 @@ func host5Browse(t *testing.T, c *chromium, origin string, roots, hidden []strin
 		t.Errorf("the large level came in %d windows holding %d folders, want more than one window and %d", windows, len(large), host5Children)
 	}
 	for _, r := range roots {
-		made := chooserCreate(t, c, origin, r, name)
-		t.Cleanup(func() { _ = os.Remove(made) })
+		chooserCreate(t, c, origin, r, name)
 	}
 }

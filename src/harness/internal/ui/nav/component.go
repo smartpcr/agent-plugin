@@ -85,9 +85,9 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 			r, ok := menu.RegistryKey.Lookup(ctx)
 			return ok && r != nil && r.Has(kind)
 		},
-		OpenIn: func(who ui.Principal, sid string) string {
+		OpenIn: func(who ui.Principal) bool {
 			rt, _ := web.Key.Lookup(ctx)
-			return entries.OpenInSlot(rt, who, sid)
+			return entries.OpensIn(rt, who)
 		},
 		Log: ctx.Logger().Warnf,
 	})
