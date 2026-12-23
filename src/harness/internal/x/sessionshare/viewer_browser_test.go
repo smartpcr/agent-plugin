@@ -8,7 +8,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	//lint:ignore scenarioimport R3 component scenario (architecture.md sec. 6.5, P-1a): internal/llm/vocab names the roles of the messages the owner's session records while the viewer watches
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
@@ -18,7 +17,8 @@ import (
 // Two Chrome profiles on the composed web product: the owner shares a session
 // through its Share action, and the invited browser gets the live transcript
 // under the banner, and nothing it could act with: no composer, no session
-// list, no answer or image-load control, no share control.
+// list, no answer or image-load control, no share control. After the owner stops the
+// share, a reload says that it ended.
 //
 //dsh:test DH-T-XSHARE-4
 func TestInvitedBrowserWatchesLiveReadOnly(t *testing.T) {
@@ -44,7 +44,8 @@ func TestInvitedBrowserWatchesLiveReadOnly(t *testing.T) {
 	// The action is a link until the page's scripts have run; then it opens the
 	// panel in place.
 	ok(must2(scenario.Eval[bool](owner, `new Promise(done => { const go = () => setTimeout(() => done(true)); document.readyState === "complete" ? go() : addEventListener("load", go) })`)))
-	ok(owner.Click("#share-action"))
+	// Clicked in one script: the stream's first header update may replace the link.
+	ok(must2(scenario.Eval[bool](owner, `document.querySelector("#share-action").click(), true`)))
 	ok(owner.WaitVisible("#share-acknowledged"))
 	if at := must(scenario.Eval[string](owner, `location.pathname + " htmx " + typeof window.htmx`)); at != "/sessions/shared htmx object" {
 		t.Fatalf("the Share action took the owner's page to %s, want the panel opened in the session page", at)
@@ -52,10 +53,8 @@ func TestInvitedBrowserWatchesLiveReadOnly(t *testing.T) {
 	// htmx binds what it swapped in once the swap settles.
 	settled := func() {
 		t.Helper()
-		for end := time.Now().Add(10 * time.Second); !must(scenario.Eval[bool](owner, `!document.querySelector(".htmx-request, .htmx-added, .htmx-settling, .htmx-swapping")`)); time.Sleep(20 * time.Millisecond) {
-			if time.Now().After(end) {
-				t.Fatal("the owner's page never settled")
-			}
+		if !becomes(owner, `!document.querySelector(".htmx-request, .htmx-added, .htmx-settling, .htmx-swapping")`) {
+			t.Fatal("the owner's page never settled")
 		}
 	}
 	settled()
@@ -84,13 +83,8 @@ func TestInvitedBrowserWatchesLiveReadOnly(t *testing.T) {
 	// shows waits for want in b's page, which is never reloaded.
 	shows := func(who string, b *scenario.Browser, want string) {
 		t.Helper()
-		for end := time.Now().Add(30 * time.Second); ; time.Sleep(100 * time.Millisecond) {
-			if must(scenario.Eval[bool](b, `document.body.innerText.includes(`+strconv.Quote(want)+`)`)) {
-				return
-			}
-			if time.Now().After(end) {
-				t.Fatalf("the %s's page never showed %q:\n%s", who, want, must(b.Text("body")))
-			}
+		if !becomes(b, `document.body.innerText.includes(`+strconv.Quote(want)+`)`) {
+			t.Fatalf("the %s's page never showed %q:\n%s", who, want, must(b.Text("body")))
 		}
 	}
 	shows("viewer", viewer, "before the share")
@@ -127,6 +121,29 @@ func TestInvitedBrowserWatchesLiveReadOnly(t *testing.T) {
 			t.Errorf("the viewer's page has %d of %s, want none", n, sel)
 		}
 	}
+
+	// The owner stops the share from its page: the badge goes, and the viewer's
+	// reload says why it can read no more.
+	settled()
+	ok(owner.Click("[data-share-stop]"))
+	if !becomes(owner, `!document.querySelector(".share-badge")`) {
+		t.Fatal("the owner's page still shows the badge of the stopped share")
+	}
+	ok(viewer.Navigate(p.origin + "/sessions/shared"))
+	shows("viewer", viewer, "This share has ended.")
+	if text := must(viewer.Text("body")); strings.Contains(text, "before the share") {
+		t.Errorf("the viewer still reads the transcript after the stop:\n%s", text)
+	}
+}
+
+// becomes waits, in b's page, until the script condition cond holds, and reports
+// whether it did within 20 s.
+func becomes(b *scenario.Browser, cond string) bool {
+	return must(scenario.Eval[bool](b, `new Promise(done => {
+		const end = Date.now() + 20000;
+		const look = () => (`+cond+`) ? done(true) : Date.now() > end ? done(false) : setTimeout(look, 50);
+		look();
+	})`))
 }
 
 // must2 drops a script's value and keeps its error.

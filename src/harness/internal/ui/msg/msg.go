@@ -1169,6 +1169,7 @@ const (
 	ShareListTitle   Key = "share.list.title"
 	ShareAudit       Key = "share.audit"
 	ShareOpen        Key = "share.open"
+	ShareEnded       Key = "share.ended"
 )
 
 var keys = []Key{
@@ -1319,7 +1320,7 @@ var keys = []Key{
 	ProductNotifyTurnOn, ProductNotifyTurnOff, ProductNotifyTest, ProductNotifyTestText, ProductInstallHint, ProductSignOut,
 	ProductStopAgents, ProductStopQueued, ProductStopJobs, ProductStopSchedules, ProductStopFailed, ProductStopUnread, AttentionApproval, AttentionQuestion, AttentionTurn, ProductAboutPeerRule,
 	ProductAboutExposed, ProductAboutExposedNo, ProductAboutNotices,
-	ShareBadge, ShareBanner, ShareUntil, ShareJoined, ShareWaiting, ShareStop, ShareAction, ShareElsewhere, ShareUnlabelled, SharePanelTitle, ShareExposure, ShareNotRedacted, ShareInvite, ShareLabel, ShareLifetime, ShareAcknowledge, ShareCreate, ShareLive, ShareNone, ShareListTitle, ShareAudit, ShareOpen,
+	ShareBadge, ShareBanner, ShareUntil, ShareJoined, ShareWaiting, ShareStop, ShareAction, ShareElsewhere, ShareUnlabelled, SharePanelTitle, ShareExposure, ShareNotRedacted, ShareInvite, ShareLabel, ShareLifetime, ShareAcknowledge, ShareCreate, ShareLive, ShareNone, ShareListTitle, ShareAudit, ShareOpen, ShareEnded,
 }
 
 // Keys are the typed keys, in declaration order.

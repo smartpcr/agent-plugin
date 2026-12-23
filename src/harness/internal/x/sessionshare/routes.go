@@ -44,6 +44,8 @@ type handlers struct {
 	signIn  auth.Service
 	changed func(Share)
 	log     func(format string, args ...any)
+	// viewers explain a refusal to the browser of a share that ended.
+	viewers viewers
 
 	// elsewhere are the sessions another host process shares, as last read.
 	mu          sync.Mutex
@@ -276,6 +278,7 @@ func (h *handlers) join(rq *web.Request) web.Response {
 		_, _ = h.reg.end(rq.Context(), sh.ID, Stopped, "")
 		return joinFailed()
 	}
+	h.viewers.remember(c, sh)
 	h.changed(sh)
 	return web.GoSetting("/sessions/"+string(sh.Session), c)
 }

@@ -378,8 +378,8 @@ func xshare1Misses(r xshare1Report, refused, selfOnly []string) []string {
 	if len(r.Changed) > 0 {
 		add("(4) the viewer's requests changed the host: %v", r.Changed)
 	}
-	if r.ThirdStatus < 400 || r.ThirdCookie {
-		add("(5) the spent link answered %d and set a cookie %v; want the refusal page and no cookie", r.ThirdStatus, r.ThirdCookie)
+	if r.ThirdStatus != http.StatusNotFound || r.ThirdCookie {
+		add("(5) the spent link answered %d and set a cookie %v; want the refusal page, 404, and no cookie", r.ThirdStatus, r.ThirdCookie)
 	}
 	if !r.StreamEnded || !r.EndedShown {
 		add("(6) after stop: stream ended %v, reload says ended %v", r.StreamEnded, r.EndedShown)

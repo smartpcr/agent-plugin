@@ -48,7 +48,8 @@ type xshare2Second struct {
 // restored, a fourth share is watched, and a second dsh process is started on
 // the same home,
 // Then (1) the stream ends, the owner's badge goes without a reload, the
-// viewer's next request is refused and the audit reason is expired; (2) the
+// viewer's next request is refused 401 (every refusal of an ended share's cookie
+// here is: its browser session is gone) and the audit reason is expired; (2) the
 // viewer's cookie is refused after the restart, the owner's page shows no badge
 // and the audit records that very share as host-stopped; (3) in the same
 // process the viewer's stream ends and its next request is refused, every share
@@ -108,8 +109,8 @@ func TestShareEndsByItself(t *testing.T) {
 		origin, signIn, h = xshareHost(t, s, "0", short)
 		hosts = append(hosts, h)
 		xsharePreflight(t, origin)
-		if id, r := watched(origin, signIn, "expire"); !is(r.StreamEnded, true) || !is(r.OwnerBadge, false) || r.ViewerStatus < 400 || !xshareEndedAs(r, id, "expired") {
-			t.Errorf("(1) expiry: %+v; want the stream ended, no badge, the viewer refused and %s ended expired", r, id)
+		if id, r := watched(origin, signIn, "expire"); !is(r.StreamEnded, true) || !is(r.OwnerBadge, false) || r.ViewerStatus != http.StatusUnauthorized || !xshareEndedAs(r, id, "expired") {
+			t.Errorf("(1) expiry: %+v; want the stream ended, no badge, the viewer refused 401 and %s ended expired", r, id)
 		}
 
 		killed, _ := watched(origin, signIn, "before-kill")
@@ -123,8 +124,8 @@ func TestShareEndsByItself(t *testing.T) {
 		}
 		origin, signIn, h = xshareHost(t, s, port, short)
 		hosts = append(hosts, h)
-		if a := phase(origin, signIn, "after-restart", killed, origin); a.ViewerStatus < 400 || !is(a.OwnerBadge, false) || !xshareEndedAs(a, killed, "host-stopped") {
-			t.Errorf("(2) restart: %+v; want the viewer refused, no badge and %s ended host-stopped", a, killed)
+		if a := phase(origin, signIn, "after-restart", killed, origin); a.ViewerStatus != http.StatusUnauthorized || !is(a.OwnerBadge, false) || !xshareEndedAs(a, killed, "host-stopped") {
+			t.Errorf("(2) restart: %+v; want the viewer refused 401, no badge and %s ended host-stopped", a, killed)
 		}
 
 		third, _ := watched(origin, signIn, "before-disable")
@@ -135,8 +136,8 @@ func TestShareEndsByItself(t *testing.T) {
 				t.Errorf("(3) disabled: %s answered %d (reported %v), want 404", route, code, ok)
 			}
 		}
-		if !is(d.StreamEnded, true) || d.ViewerStatus < 400 {
-			t.Errorf("(3) disabled: stream ended %v, viewer %d; want ended and refused", is(d.StreamEnded, true), d.ViewerStatus)
+		if !is(d.StreamEnded, true) || d.ViewerStatus != http.StatusUnauthorized {
+			t.Errorf("(3) disabled: stream ended %v, viewer %d; want ended and refused 401", is(d.StreamEnded, true), d.ViewerStatus)
 		}
 		if !is(d.OwnerStreaming, true) {
 			t.Error("(3) disabled: the owner's conversation did not keep streaming")

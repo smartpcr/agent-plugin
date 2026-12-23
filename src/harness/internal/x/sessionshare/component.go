@@ -82,6 +82,14 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 	if _, err := routes.Handle(ctx, h.routes()...); err != nil {
 		return err
 	}
+	// Once the component unloads no share can be named, and the listener's own
+	// refusal stands.
+	if _, err := ctx.Effect("ended share refusal", func() (cordis.Disposer, error) {
+		routes.SetSignedOut(h.viewers.explain(reg))
+		return func() error { routes.SetSignedOut(nil); return nil }, nil
+	}); err != nil {
+		return err
+	}
 	// On the web product the owner's badge, or the viewer's banner, is drawn in
 	// every shared session page's header, and a create, a join or an end redraws
 	// every open page.

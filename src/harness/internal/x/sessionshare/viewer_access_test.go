@@ -298,7 +298,7 @@ func (p *product) join(t *testing.T, link string) (*http.Cookie, string) {
 	resp.Body.Close()
 	for _, ck := range resp.Cookies() {
 		if resp.StatusCode == http.StatusSeeOther && ck.Name == auth.CookieName(p.origin)+"-"+sessionshare.PrincipalKind {
-			viewer := &http.Cookie{Name: ck.Name, Value: ck.Value}
+			viewer := &http.Cookie{Name: ck.Name, Value: ck.Value, Expires: ck.Expires, MaxAge: ck.MaxAge}
 			return viewer, p.token(t, viewer)
 		}
 	}
@@ -391,6 +391,9 @@ func TestViewerAccessOverEveryRegisteredRoute(t *testing.T) {
 	// holds the message, the record nothing.
 	legacy := upload("legacy.txt", "sent before")
 	say(t, legacyWriter, vocab.RoleUser, "legacy", "[legacy.txt](dsh-attachment:"+legacy+")")
+	// Words that hold a ref, but no attachment of it, reference nothing.
+	mentioned := upload("mentioned.txt", "only named")
+	say(t, legacyWriter, vocab.RoleUser, "mention", "do not open "+mentioned+", dsh-attachment:"+mentioned+" or [it](dsh-attachment:"+mentioned+"0)")
 	if err := legacyWriter.Close(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -420,6 +423,9 @@ func TestViewerAccessOverEveryRegisteredRoute(t *testing.T) {
 	if code, body := p.send(t, http.MethodGet, "/sessions/shared/attachments/"+sent, viewer, ""); code != http.StatusOK || body != "was sent" {
 		t.Errorf("the viewer reads an upload the transcript references: %d %q, want 200 %q", code, body, "was sent")
 	}
+	if code, _ := p.send(t, http.MethodGet, "/sessions/shared/attachments/"+mentioned, viewer, ""); code != http.StatusNotFound {
+		t.Errorf("the viewer reads an upload a message only names in its words: %d, want 404", code)
+	}
 	for range 2 {
 		if code, body := p.send(t, http.MethodGet, "/sessions/shared/attachments/"+legacy, viewer, ""); code != http.StatusOK || body != "sent before" {
 			t.Errorf("the viewer reads an upload a message sent before the record references: %d %q, want 200", code, body)
@@ -439,7 +445,6 @@ func TestViewerAccessOverEveryRegisteredRoute(t *testing.T) {
 	// The session list marks the shared session's row only, for the owner only.
 	// The list's index follows the journal, so the row can arrive after the send.
 	for end := time.Now().Add(10 * time.Second); time.Now().Before(end) && !strings.Contains(page("/sessions/shared", owner), `href="/sessions/shared"`); {
-		time.Sleep(50 * time.Millisecond)
 	}
 	if got := page("/sessions/shared", owner); strings.Count(got, "data-share-mark=") != 1 || !strings.Contains(got, `data-share-mark="shared"`) {
 		t.Errorf("the owner's session list does not mark exactly the shared session: %d marks, row listed %v",
@@ -782,6 +787,15 @@ func TestExpiryClosesTheViewersFollowStream(t *testing.T) {
 		t.Fatal(err)
 	}
 	reg := must(sessionshare.Key.Get(p.ctx))
+	ended := make(chan struct{})
+	if _, err := sessionshare.Changed.On(p.ctx, func(_ *cordis.Context, sh sessionshare.Share) error {
+		if sh.State == sessionshare.Ended {
+			close(ended)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 	sh, inv, err := reg.Create(bg, ownerPeer, sessionshare.CreateRequest{Session: "shared", Lifetime: 5 * time.Second, Acknowledged: true})
 	if err != nil {
 		t.Fatal(err)
@@ -810,17 +824,67 @@ func TestExpiryClosesTheViewersFollowStream(t *testing.T) {
 	if at.Before(sh.Until) {
 		t.Errorf("the follow stream closed %s before the share's end", sh.Until.Sub(at))
 	}
-	// The stream closes before the row is written: the end denies first.
-	row := auditRow(t, reg, sh.ID)
-	for end := time.Now().Add(10 * time.Second); row.Open() && time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
-		row = auditRow(t, reg, sh.ID)
+	// The stream closes before the row is written (the end denies first); the
+	// change is raised after.
+	select {
+	case <-ended:
+	case <-ctx.Done():
+		t.Fatal("the expired share's end was never raised")
 	}
+	row := auditRow(t, reg, sh.ID)
 	if row.Reason != sessionshare.Expired || row.Ended.Before(sh.Until) || row.StoppedBy != "" {
 		t.Errorf("audit row %+v, want ended %q at or after %s by nobody", row, sessionshare.Expired, sh.Until)
 	}
-	if code, _ := p.send(t, http.MethodGet, "/sessions/shared", viewer, ""); code != http.StatusUnauthorized {
-		t.Errorf("the viewer after expiry: %d, want 401", code)
+	p.refused(t, viewer, true)
+	// The browser still holds the cookie then, so its reload is told why.
+	if keep := time.Until(viewer.Expires); keep < 30*time.Minute || viewer.MaxAge < int(keep/time.Second) {
+		t.Errorf("the viewer's cookie outlives the share by %s, MaxAge %d; want the browser to keep it", keep, viewer.MaxAge)
 	}
+}
+
+// refused checks that ck's browser is refused the shared session, by a page that
+// says the share ended exactly when ended is true.
+func (p *product) refused(t *testing.T, ck *http.Cookie, ended bool) {
+	t.Helper()
+	req := must(http.NewRequest(http.MethodGet, p.origin+"/sessions/shared", nil))
+	req.Header.Set("Accept", "text/html")
+	req.AddCookie(ck)
+	resp := must(p.client.Do(req))
+	defer resp.Body.Close()
+	body := string(must(io.ReadAll(resp.Body)))
+	if resp.StatusCode != http.StatusUnauthorized || !strings.HasPrefix(resp.Header.Get("Content-Type"), "text/html") {
+		t.Errorf("the viewer's reload: %d %s, want a 401 page", resp.StatusCode, resp.Header.Get("Content-Type"))
+	}
+	if got := strings.Contains(body, "This share has ended."); got != ended {
+		t.Errorf("the viewer's reload says the share ended: %v, want %v:\n%s", got, ended, body)
+	}
+}
+
+// The browser of a stopped share is told that it ended. A viewer that signed out
+// of a live share, and a cookie this host never issued, get the plain refusal.
+//
+//dsh:test DH-T-XSHARE-3
+func TestAnEndedShareSaysSo(t *testing.T) {
+	p := bootWeb(t)
+	if err := p.session(t, "shared").Close(bg); err != nil {
+		t.Fatal(err)
+	}
+	owner, ownerToken := p.signInOwner(t)
+	stopped, _ := p.join(t, p.create(t, "/sessions/shared/shares", owner, ownerToken))
+	reg := must(sessionshare.Key.Get(p.ctx))
+	id := reg.List("shared")[0].ID
+	if code, body := p.send(t, http.MethodDelete, "/sessions/shared/shares/"+string(id), owner, ownerToken); code != http.StatusNoContent {
+		t.Fatalf("stop: %d %s", code, body)
+	}
+	p.refused(t, stopped, true)
+
+	left, token := p.join(t, p.create(t, "/sessions/shared/shares", owner, ownerToken))
+	if code, body := p.post(t, auth.SignOutPath, left, url.Values{web.TokenField: {token}}); code >= 400 {
+		t.Fatalf("viewer sign-out: %d %s", code, body)
+	}
+	p.refused(t, left, false)
+	p.refused(t, &http.Cookie{Name: stopped.Name, Value: left.Value + "x"}, false)
+	p.refused(t, &http.Cookie{Name: owner.Name, Value: stopped.Value}, false)
 }
 
 // files is the content of every configuration layer and journal file under the

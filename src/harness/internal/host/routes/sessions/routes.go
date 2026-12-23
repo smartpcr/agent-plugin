@@ -1104,8 +1104,8 @@ func (h *handlers) attachment(rq *web.Request) web.Response {
 }
 
 // namedByTranscript reports whether a user message in session sid's journal
-// carries ref (as an attachment token of its text or as an image). A staged
-// upload never sent is in no message, so it stays unreferenced.
+// carries ref (messageRefs); a message that only mentions the ref in its words
+// does not. A staged upload never sent is in no message, so it stays unreferenced.
 func (h *handlers) namedByTranscript(ctx context.Context, sid session.ID, ref string) (bool, error) {
 	st, ok := h.d.Store()
 	if !ok || ref == "" {
@@ -1123,7 +1123,14 @@ func (h *handlers) namedByTranscript(ctx context.Context, sid session.ID, ref st
 			return false, err
 		}
 		for _, r := range recs {
-			if r.Type == event.UserMessage.Name() && strings.Contains(r.Payload, ref) {
+			if r.Type != event.UserMessage.Name() {
+				continue
+			}
+			p, err := event.UserMessage.Decode(r)
+			if err != nil {
+				continue // no page can draw it, so it shows no attachment
+			}
+			if slices.Contains(messageRefs(p.Message), ref) {
 				return true, nil
 			}
 		}

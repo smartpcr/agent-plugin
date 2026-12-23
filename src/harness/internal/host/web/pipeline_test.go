@@ -699,6 +699,39 @@ func TestProblemCodeMatchesStatus(t *testing.T) {
 	}
 }
 
+// The owner of ended sessions may say why a browser is signed out: the words of the
+// 401 change, its status and reason do not, no other refusal asks, and an unknown
+// browser and a removed explanation get the listener's own words.
+func TestRefuseSaysWhyASessionEnded(t *testing.T) {
+	routes, _, _ := table(t, web.Config{})
+	routes.SetSignedOut(func(req *http.Request) (ui.MsgKey, bool) { return msg.ShareEnded, req.URL.Path == "/known" })
+	detail := func(path string, status int, reason herr.Reason) string {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		routes.Refuse(rec, jsonReq(httptest.NewRequest(http.MethodGet, path, nil)), status, reason)
+		p := problem(t, rec)
+		if rec.Code != status || p.Reason != string(reason) {
+			t.Errorf("%s: %d %q, want %d %q", path, rec.Code, p.Reason, status, reason)
+		}
+		return p.Detail
+	}
+	ended := msg.T(ui.Req{Lang: "en"}, msg.ShareEnded)
+	plain := msg.T(ui.Req{Lang: "en"}, msg.WebRefuseUnauthorized, string(listen.ReasonUnauthorized))
+	if got := detail("/known", http.StatusUnauthorized, listen.ReasonUnauthorized); got != ended {
+		t.Errorf("a known ended session: %q, want %q", got, ended)
+	}
+	if got := detail("/other", http.StatusUnauthorized, listen.ReasonUnauthorized); got != plain {
+		t.Errorf("an unknown browser: %q, want %q", got, plain)
+	}
+	if got := detail("/known", http.StatusForbidden, listen.ReasonDenied); got == ended {
+		t.Errorf("a denied request says %q", got)
+	}
+	routes.SetSignedOut(nil)
+	if got := detail("/known", http.StatusUnauthorized, listen.ReasonUnauthorized); got != plain {
+		t.Errorf("after the explanation is removed: %q, want %q", got, plain)
+	}
+}
+
 // Every refusal the listener decides is a Problem with a request id and the
 // security headers, its reason in a Detail in the request's language: problem+json for a JSON client, a
 // #notices fragment for htmx, a page for a navigation; a 503 carries Retry-After.

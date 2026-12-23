@@ -906,5 +906,6 @@
   "share.none": "没有进行中的共享。",
   "share.list.title": "会话共享",
   "share.audit": "最近的共享",
-  "share.open": "未结束"
+  "share.open": "未结束",
+  "share.ended": "此共享已结束。请向共享会话的人索取新的邀请。"
 }

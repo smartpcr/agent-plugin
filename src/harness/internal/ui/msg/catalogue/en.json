@@ -903,5 +903,6 @@
   "share.none": "No live share.",
   "share.list.title": "Session shares",
   "share.audit": "Recent shares",
-  "share.open": "not ended"
+  "share.open": "not ended",
+  "share.ended": "This share has ended. Ask the person who shared the session for a new invitation."
 }

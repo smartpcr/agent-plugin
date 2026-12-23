@@ -30,7 +30,7 @@ func TestSetsBuild(t *testing.T) {
 	total := 0
 	for family, items := range families {
 		for _, item := range items {
-			if got, _, _ := strings.Cut(item.Name, "."); got != family && item.Name != sessionShare().Name {
+			if got, _, _ := strings.Cut(item.Name, "."); got != family {
 				t.Fatalf("%s is listed under family %s", item.Name, family)
 			}
 			if _, ok := c.Resolve(item.Name); !ok {
