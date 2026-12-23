@@ -40,15 +40,15 @@ func profiles(run fs.FS) (map[string]int, error) {
 		return nil, err
 	}
 	for _, h := range hosts {
-		if !strings.HasPrefix(h.Name(), "browser-cdp-") {
-			continue
+		if !h.IsDir() || !strings.HasPrefix(h.Name(), "browser-cdp-") {
+			continue // a root's lock file stands beside it
 		}
 		dirs, err := fs.ReadDir(run, h.Name())
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return nil, err
 		}
 		for _, d := range dirs {
-			if !strings.HasPrefix(d.Name(), "p-") {
+			if !d.IsDir() || !strings.HasPrefix(d.Name(), "p-") {
 				continue
 			}
 			dir := path.Join(h.Name(), d.Name())

@@ -3,6 +3,8 @@ package launcher
 import (
 	"io/fs"
 	"maps"
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 	"testing/fstest"
@@ -71,10 +73,13 @@ func TestSaved(t *testing.T) {
 }
 
 // A profile whose owner cannot be read is still a profile, and a directory that
-// cannot be read is not an empty one.
+// cannot be read is not an empty one. The lock file beside each root is neither.
 func TestProfiles(t *testing.T) {
 	const owner = "/dsh-owner.json"
 	run := fstest.MapFS{
+		"browser-cdp-1.lock":        {},
+		"browser-cdp-3.lock":        {}, // its root could not be made, or is gone
+		"browser-cdp-1/p-6.tmp":     {},
 		"browser-cdp-1/p-1" + owner: {Data: []byte(`{"pid":7}`)},
 		"browser-cdp-1/p-2" + owner: {Data: []byte(`{"pid":`)},
 		"browser-cdp-1/p-3" + owner: {Data: []byte(`{"pid":9}`)},
@@ -93,5 +98,22 @@ func TestProfiles(t *testing.T) {
 		if got, err := profiles(brokenFS{run, map[string]error{dir: fs.ErrPermission}}); err == nil {
 			t.Errorf("with %s unreadable: %v and no error", dir, got)
 		}
+	}
+}
+
+// The same on the disk, where systems differ in the error of listing a file.
+func TestProfilesBesideTheirLock(t *testing.T) {
+	run := t.TempDir()
+	profile := filepath.Join(run, "browser-cdp-1", "p-1")
+	if err := os.MkdirAll(profile, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for file, text := range map[string]string{filepath.Join(run, "browser-cdp-1.lock"): "", filepath.Join(profile, "dsh-owner.json"): `{"pid":7}`} {
+		if err := os.WriteFile(file, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := Profiles(t, run); !maps.Equal(got, map[string]int{profile: 7}) {
+		t.Errorf("profiles %v, want only %s", got, profile)
 	}
 }
