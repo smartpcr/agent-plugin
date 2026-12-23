@@ -531,6 +531,7 @@ type writer struct {
 	prefix     string
 	max        int
 	credential map[cdp.BackendNodeID]bool
+	values     []string // what the credential fields of the current tree hold
 
 	text      strings.Builder
 	written   int
@@ -545,6 +546,12 @@ func (w *writer) tree(nodes []*accessibility.Node) {
 	for _, n := range nodes {
 		byID[n.NodeID] = n
 	}
+	w.values = nil
+	for _, n := range nodes {
+		if v := words(n.Value); v != "" && w.credential[n.BackendDOMNodeID] {
+			w.values = append(w.values, v)
+		}
+	}
 	for _, n := range nodes {
 		if byID[n.ParentID] == nil {
 			w.node(byID, n, 0, "")
@@ -556,9 +563,14 @@ func (w *writer) node(byID map[accessibility.NodeID]*accessibility.Node, n *acce
 	if w.truncated {
 		return
 	}
-	role, name := str(n.Role), strings.Join(strings.Fields(str(n.Name)), " ")
+	role, name := str(n.Role), words(n.Name)
 	if role == "InlineTextBox" {
 		return
+	}
+	// A name computed from content, a heading's or a label's, includes the value
+	// of a field in it. The content's own text is still written.
+	if role != "StaticText" && slices.ContainsFunc(w.values, func(v string) bool { return strings.Contains(name, v) }) {
+		name = ""
 	}
 	acts := !n.Ignored && role != "RootWebArea" && role != "Iframe" && n.BackendDOMNodeID != 0 && (actionable[role] || focusable(n))
 	if !n.Ignored && (acts || name != "" && !(role == "StaticText" && name == parent)) {
@@ -569,6 +581,9 @@ func (w *writer) node(byID map[accessibility.NodeID]*accessibility.Node, n *acce
 		w.written++
 		w.line(n, depth, role, name, acts)
 		depth, parent = depth+1, name
+	}
+	if w.credential[n.BackendDOMNodeID] {
+		return // its children are the text of its value
 	}
 	for _, id := range n.ChildIDs {
 		if c := byID[id]; c != nil {
@@ -604,6 +619,9 @@ func focusable(n *accessibility.Node) bool {
 		return p.Name == accessibility.PropertyNameFocusable && p.Value != nil && decode(p.Value.Value, &on) == nil && on
 	})
 }
+
+// words is an accessibility value as text, with its white space collapsed.
+func words(v *accessibility.Value) string { return strings.Join(strings.Fields(str(v)), " ") }
 
 // str is an accessibility value as text.
 func str(v *accessibility.Value) string {

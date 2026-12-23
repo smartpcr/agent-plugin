@@ -220,7 +220,7 @@ func TestGuardSeesInitiatorAndForm(t *testing.T) {
 
 // TestCredentialFields: a password or one-time-code field anywhere on the page,
 // a shadow root and a cross-site frame included, and one that turned after the
-// snapshot.
+// snapshot; and no snapshot holds what is in one.
 func TestCredentialFields(t *testing.T) {
 	g := &guarded{}
 	b := open(t, pages(map[string]string{
@@ -229,15 +229,27 @@ func TestCredentialFields(t *testing.T) {
 		"a.example/shadow": `<div id=h></div><script>h.attachShadow({mode:"closed"}).innerHTML="<input type=password>"</script>`,
 		"a.example/frame":  `<iframe src="http://b.example/in"></iframe>`,
 		"b.example/in":     `<input type=password>`,
-		"a.example/turns":  `<input id=f aria-label="field"><button onclick="f.type='password'">turn</button>`,
+		"a.example/filled": `<input autocomplete="one-time-code" aria-label="code" value="493817">
+			<input autocomplete="current-password" aria-label="shown" value="493817"><input type=password aria-label="hidden" value="493817">
+			<h2>Heading <input autocomplete="one-time-code" value="493817"></h2>
+			<label><input type=checkbox>Check <input autocomplete="one-time-code" value="493817"></label>`,
+		"a.example/turns": `<input id=f aria-label="field"><button onclick="f.type='password'">turn</button>`,
 	}), g)
 	for path, want := range map[string]bool{"plain": false, "code": true, "shadow": true, "frame": true} {
 		if p := navigate(t, b, "http://a.example/"+path); p.HasCredentialField != want {
 			t.Errorf("%s: HasCredentialField %v, want %v", path, p.HasCredentialField, want)
 		}
 	}
-	navigate(t, b, "http://a.example/turns")
+	navigate(t, b, "http://a.example/filled")
 	sn, err := b.Snapshot(t.Context(), "", browser.SnapshotOptions{})
+	if err != nil || len(sn.Credential) != 5 {
+		t.Fatalf("snapshot %+v, %v", sn, err)
+	}
+	if strings.Contains(sn.Text, "493817") || strings.Contains(sn.Text, "•") || !strings.Contains(sn.Text, "Heading") || !strings.Contains(sn.Text, "Check") {
+		t.Errorf("the snapshot of filled credential fields:\n%s", sn.Text)
+	}
+	navigate(t, b, "http://a.example/turns")
+	sn, err = b.Snapshot(t.Context(), "", browser.SnapshotOptions{})
 	if err != nil || len(sn.Refs) != 2 || len(sn.Credential) != 0 {
 		t.Fatalf("snapshot %+v, %v", sn, err)
 	}

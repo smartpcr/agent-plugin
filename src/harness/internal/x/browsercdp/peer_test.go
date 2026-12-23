@@ -339,6 +339,34 @@ func TestSnapshotIsBounded(t *testing.T) {
 	}
 }
 
+// A credential field's value is in neither the text under the field nor a name
+// computed from content that holds the field; what is around it stays.
+func TestSnapshotOmitsCredentialValues(t *testing.T) {
+	s, p := attached(t, quick, allow)
+	p.mu.Lock()
+	p.answers["Accessibility.getFullAXTree"] = `{"nodes":[
+		{"nodeId":"1","ignored":false,"role":{"type":"role","value":"RootWebArea"},"name":{"type":"computedString","value":"A"},"childIds":["2","6"],"backendDOMNodeId":1},
+		{"nodeId":"2","parentId":"1","ignored":false,"role":{"type":"role","value":"button"},"name":{"type":"computedString","value":"Code 49 38"},"childIds":["3","4"],"backendDOMNodeId":5},
+		{"nodeId":"3","parentId":"2","ignored":false,"role":{"type":"role","value":"StaticText"},"name":{"type":"computedString","value":"Code"},"backendDOMNodeId":6},
+		{"nodeId":"4","parentId":"2","ignored":false,"role":{"type":"role","value":"textbox"},"name":{"type":"computedString","value":"Secret"},"value":{"type":"string","value":"49  38"},"childIds":["5"],"backendDOMNodeId":7},
+		{"nodeId":"5","parentId":"4","ignored":false,"role":{"type":"role","value":"StaticText"},"name":{"type":"computedString","value":"49  38"},"backendDOMNodeId":8},
+		{"nodeId":"6","parentId":"1","ignored":false,"role":{"type":"role","value":"textbox"},"name":{"type":"computedString","value":"City"},"value":{"type":"string","value":"Oslo"},"backendDOMNodeId":9}]}`
+	p.mu.Unlock()
+	sn, err := s.Snapshot(t.Context(), "", browser.SnapshotOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `- RootWebArea "A"
+  - button [ref=s1e1]
+    - StaticText "Code"
+    - textbox "Secret" [ref=s1e2]
+  - textbox "City" [ref=s1e3]: "Oslo"
+`
+	if sn.Text != want {
+		t.Errorf("snapshot:\n%s\nwant:\n%s", sn.Text, want)
+	}
+}
+
 // Every paused document request, a redirect too, is asked about; a refusal
 // fails the request and the call.
 func TestPausedRequestsReachTheGuard(t *testing.T) {
