@@ -1455,6 +1455,150 @@ A failure in code this stage does not touch, recorded and not investigated (open
   `1be07108` holds F (see "Iteration 32"). In command 2 on X it passed: no `--- FAIL` line, root `ok` 398.510 s
   (see "Iteration 33: the results on X").
 
+### P-16 review outcome (P-131 (4))
+
+Recorded by the e2e agent of Stage 3.7's re-run 1 from git and from GitHub's API, after Stage 3.20's PR merged. The PR body was not read.
+
+- Reviewer: `independent reviewer agent that wrote none of the P-16 files, started on the operator's approval of 2026-12-22 and accepted by the operator on 2026-12-23 (COMMENT review 6475331302 on #818); supporting evidence by Stage 3.20's implementation agent in docs/stories/harness-DSH-M5/reviews/P-16.md`.
+- Provenance: an independent reviewer agent gave these verdicts, not Forge's review crew. Asked whether a person accepts this review, the operator answered yes on 2026-12-23 at 02:22 PT, so it counts as the crew's verdict review (P-131 (7), plan revision #900). The operator did not read the P-16 files personally. The review's own words:
+
+  ```text
+  Who reviewed: an independent reviewer agent that wrote none of these files. The operator's assistant started it on the operator's approval of 2026-12-22, because Forge's review crew has no setting that submits a review object. It read each item's files at this commit, ran the item tests on the untagged build and with `-tags dsh_testupdatekey`, ran the publish command with 10 key values for each release kind on both builds (signing variables removed, so nothing was published), and scanned the listed files for other encodings of the committed test key.
+  ```
+
+- Verdict review: id `6475331302` (https://github.com/smartpcr/agent-plugin/pull/818#pullrequestreview-6475331302), user `xiaodoli`, state `COMMENTED`, commit_id `23656e654176d435aaf736831c3af22a8ba9058e`, submitted_at `2026-12-23T07:53:45Z`. Its four verdict lines:
+
+  ```text
+  P-16 item (1): pass
+  P-16 item (2): pass
+  P-16 item (3): pass
+  P-16 item (4): pass
+  ```
+
+- Verdict review, rules of (e): the only review on the PR with verdict lines; its commit_id is in the PR's commit list; `git diff --name-only <commit_id> <reviewed commit> -- <item files>` printed nothing.
+- Stage 3.20's PR: #818 (https://github.com/smartpcr/agent-plugin/pull/818), state `MERGED`
+- Test commit `<t>`: `ebfd44fb6cdcada6c609ef39feebb72bc557ab4a`
+- Review commit `<r>`: `b0f8a37f119e581d886320cdab77f9ce305f8c29`
+- Reviewed commit: `9923f27a9dcae4c71b8162496a800078587d67cb` (the PR's headRefOid)
+- Squash commit on main: `8c1d65c4e53b299522e4f0a2dd74e47f17fc59fb`
+- Baseline: `53ed7849`
+- Repair diff: `empty`; no review-fix commit changed a P-16 file
+- P-16 file list:
+  - `tools/harness-gate/publish/updatemanifest.go`
+  - `tools/harness-gate/publish/testupdatekey_on.go`
+  - `tools/harness-gate/publish/testupdatekey_off.go`
+  - `tools/harness-gate/publish/testdata/updatekey/`
+  - `tools/harness-gate/publishcmd.go`
+  - `.github/workflows/release.yml`
+- Issue crew comments:
+  - id `7871628551`, created_at `2026-12-19T17:37:40Z`, finding of items (3) and (4), class `before the verdict review`. First line:
+
+    ````text
+    `tools/harness-gate/publish/updatekey_review_test.go:308` — Item (4)'s 'no build embeds the private key' guard can be bypassed. A non-test Go file is rejected only when it contains the literal `updatekey/test.key` or `"updatekey", "test.key"`. These pass unnoticed: (a) `//go:embed testdata/updatekey` or `//go:embed testdata` in a non-test file, which compiles test.key into every build; (b) `filepath.Join(keyDir, "test.key")`; (c) the base64 seed pasted in as a string constant. The copy scan (line 295) also matches only files whose whole content is byte-for-byte equal to test.key, so a fixture that holds the seed inside other content is missed. P-16.md item (4) clauses 3-4 use this test to say 'only tests read it' and 'no build embeds the private key', which claims more than the test checks. Fix: for non-test .go files, (1) fail if `bytes.Contains(data, bytes.TrimSpace(key))`; (2) parse every `//go:embed` pattern, resolve it against the file's directory, and fail if it is the key directory, one of its parents, or a glob that matches test.key. Add a subtest for each bypass, as statListed already has. Then reword P-16.md (4).3 to match what is checked.
+    ````
+
+  - id `7871628672`, created_at `2026-12-19T17:37:40Z`, finding of items (3) and (4), class `before the verdict review`. First line:
+
+    ````text
+    `tools/harness-gate/publish/updatekey_review_test.go:157` — Item (3) says DSH_UPDATE_KEY is visible only in the Publish dsh step's env, but the scan finds only lines that contain the text `DSH_UPDATE_KEY`. `${{ toJSON(secrets) }}` in any step's env or script, or `secrets: inherit` on a reusable-workflow job, exposes DSH_UPDATE_KEY to other steps or jobs without naming it, and this test would still pass. Today's release.yml has neither, so the verdict holds at ebfd44fb, but this test is meant to catch that kind of later change. Fix: in the same loop, also fail on any non-comment line that contains `toJSON(secrets)`, `secrets: inherit`, or `secrets[` (dynamic lookup). Add a value/... style subtest for each.
+    ````
+
+- Excluded issue comments:
+  - id `7871836843`, excluded by rule (c): its body begins with `> Re: `
+  - id `7871866396`, excluded by rule (c): its body begins with `> Re: `
+- Other reviews: `none`
+- Review comments: `none`
+- Review-derived crew comments: `none`
+- Reviews with state CHANGES_REQUESTED: `none`
+
+Item tests, run once in a worktree of the reviewed commit on 2026-12-23 (windows/amd64); both commands exited 0, with no `skip` or `fail` event:
+
+- `GOWORK=off go -C tools/harness-gate test -json -count=1 -run '^(TestReleaseKindCheck|TestUpdateMetadataWithoutKeyFailsClosed|TestReleaseWorkflowScopesUpdateKey|TestCommittedUpdateKeyIsTestOnly)$' ./publish`
+- `GOWORK=off go -C tools/harness-gate test -json -count=1 -run '^TestPublishUntaggedRefusesTestKey$' .`
+
+#### P-16 item (1)
+
+- Crew verdict line: `P-16 item (1): pass`
+- Review-file section, supporting evidence, read stale: `git log --format=%H <reviewed commit> -- docs/stories/harness-DSH-M5/reviews/P-16.md` prints three hashes, not two (review-fix commit `fdeac19b9a4f9653b1cda0c4b8bffb5e6e0048ad` follows `<r>`). Its verdict line and citations:
+
+  ````text
+  P-16 item (1): pass at ebfd44fb6cdcada6c609ef39feebb72bc557ab4a
+  1. `tools/harness-gate/publish/updatemanifest.go:143` CheckReleaseKind returns publish/test-key-public for a public (or kindless) release whenever the key IsTestUpdateKey; for a test-key release the key is accepted only when testKeyBuild is set (line 152), which publishcmd.go:110 passes as TestUpdateKeyBuild, true only under //go:build dsh_testupdatekey (testupdatekey_on.go:1, 7).
+  2. `tools/harness-gate/publish/updatemanifest.go:153` a test-key release with the test key and testKeyBuild false fails with publish/test-key-untagged; an untagged build has TestUpdateKeyBuild = false (testupdatekey_off.go:6), and publishcmd.go:108-110 runs this check before any file is opened.
+  ````
+
+- Test evidence:
+
+  ```text
+  {"Time":"2026-12-23T00:08:34.5868647-08:00","Action":"pass","Package":"github.com/smartpcr/agent-plugin/tools/harness-gate/publish","Test":"TestReleaseKindCheck","Elapsed":0.21}
+  {"Time":"2026-12-23T00:08:47.6066444-08:00","Action":"pass","Package":"github.com/smartpcr/agent-plugin/tools/harness-gate","Test":"TestPublishUntaggedRefusesTestKey","Elapsed":0.03}
+  ```
+
+- State: `pass`
+
+#### P-16 item (2)
+
+- Crew verdict line: `P-16 item (2): pass`
+- Review-file section, supporting evidence, read stale: `git log --format=%H <reviewed commit> -- docs/stories/harness-DSH-M5/reviews/P-16.md` prints three hashes, not two (review-fix commit `fdeac19b9a4f9653b1cda0c4b8bffb5e6e0048ad` follows `<r>`). Its verdict line and citations:
+
+  ````text
+  P-16 item (2): pass at ebfd44fb6cdcada6c609ef39feebb72bc557ab4a
+  1. `tools/harness-gate/publish/updatemanifest.go:149` a test-key release with no key fails closed with publish/update-key-missing and never falls back to the test key: ParseUpdateKey returns no key for an absent or empty DSH_UPDATE_KEY (line 108) and an error for an unparsable one, which publishcmd.go:108-113 reports as FAILED before any file is opened; no production code loads or embeds test.key (only the public half, line 83, is compiled in), and Write signs only with u.Key after this check (line 176).
+  ````
+
+- Test evidence:
+
+  ```text
+  {"Time":"2026-12-23T00:08:34.3728077-08:00","Action":"pass","Package":"github.com/smartpcr/agent-plugin/tools/harness-gate/publish","Test":"TestUpdateMetadataWithoutKeyFailsClosed","Elapsed":1.19}
+  ```
+
+- State: `pass`
+
+#### P-16 item (3)
+
+- Crew verdict line: `P-16 item (3): pass`
+- Review-file section, supporting evidence, read stale: `git log --format=%H <reviewed commit> -- docs/stories/harness-DSH-M5/reviews/P-16.md` prints three hashes, not two (review-fix commit `fdeac19b9a4f9653b1cda0c4b8bffb5e6e0048ad` follows `<r>`). Its verdict line and citations:
+
+  ````text
+  P-16 item (3): pass at ebfd44fb6cdcada6c609ef39feebb72bc557ab4a
+  1. `.github/workflows/release.yml:183` the only non-comment line naming DSH_UPDATE_KEY is this env entry of the step "Publish dsh" (line 175), whose run script (lines 184-190) runs harness-gate publish; its value is exactly ${{ env.update_metadata == 'true' && secrets.DSH_UPDATE_KEY || '' }}, so it is the secret only when update_metadata is 'true' and '' otherwise, and the job sets update_metadata "false" (line 142). The test judges this value with conditionalUpdateKey (updatekey_review_test.go:187, defined at line 123), which accepts only that exact expression after blank normalisation.
+  2. `.github/workflows/release.yml:184` the step's run script passes only --root, --version, --commit, --out and --release-kind and names no DSH_UPDATE_KEY; no run, echo, GITHUB_OUTPUT or GITHUB_ENV line in the workflow names it, so the key is never echoed or written to a file or step output.
+  3. `.github/workflows/release.yml:154` DSH_SIGN_PFX is set only in the env of the separate step "Import the signing certificate" (line 151), and the DSH_UPDATE_KEY entry names no DSH_SIGN_PFX; updatemanifest.go:64 reads the key from DSH_UPDATE_KEY alone.
+  ````
+
+- Test evidence:
+
+  ```text
+  {"Time":"2026-12-23T00:06:47.4967505-08:00","Action":"pass","Package":"github.com/smartpcr/agent-plugin/tools/harness-gate/publish","Test":"TestReleaseWorkflowScopesUpdateKey","Elapsed":0.05}
+  ```
+
+- State: `pass`
+
+#### P-16 item (4)
+
+- Crew verdict line: `P-16 item (4): pass`
+- Review-file section, supporting evidence, read stale: `git log --format=%H <reviewed commit> -- docs/stories/harness-DSH-M5/reviews/P-16.md` prints three hashes, not two (review-fix commit `fdeac19b9a4f9653b1cda0c4b8bffb5e6e0048ad` follows `<r>`). Its verdict line and citations:
+
+  ````text
+  P-16 item (4): pass, re-read after review hardening (see the evidence note below)
+  1. `tools/harness-gate/publish/updatekey_review_test.go:367` the key's base64 text (test.key with surrounding blanks trimmed) occurs, alone or inside other content, only in files under tools/harness-gate/publish/testdata/updatekey/ or src/harness/internal/testkit/updatefeed/testdata/ among every tracked and untracked, not ignored file (listedKeyLeaks, line 500); every listed path is stat'ed through statListed (line 451, defined at line 316), which skips only absent paths and non-regular files and fails the test on any other stat error, so no listed file goes unscanned; the only such file is tools/harness-gate/publish/testdata/updatekey/test.key.
+  2. `tools/harness-gate/publish/updatemanifest.go:128` IsTestUpdateKey compares the key's public half with TestUpdatePublicKey (line 83), the content of testdata/updatekey/test.pub, and the test checks that test.key's seed is recognised (updatekey_review_test.go:377).
+  3. `tools/harness-gate/publish/updatekey_review_test.go:483` no non-test Go file, in any directory and under any build tag, holds the key's base64 text or names the file test.key as a word, however the path around it is built (goSourceKeyLeaks, line 216); and none has a //go:embed pattern that, resolved against the file's directory, is or matches a file holding the key's text or any directory above one (goEmbedKeyLeaks, line 295). Subtests at line 381 show that each of these forms is caught: a seed constant, filepath.Join(keyDir, "test.key"), an embed of the key directory, of its parent, of an all: pattern and of a glob; and that test.pub and other directories are not. The dsh_testupdatekey path receives the key only through DSH_UPDATE_KEY (publishcmd.go:108). Scope: the checks find the key's literal base64 text, the file name and embed patterns; they do not detect a key assembled at run time from pieces, re-encoded (for example as hex or a byte slice) or read through a computed file name.
+  4. `tools/harness-gate/publish/testupdatekey_off.go:6` an untagged build sets TestUpdateKeyBuild = false, so CheckReleaseKind refuses the test key (updatemanifest.go:153), and a public release refuses it on any build (updatemanifest.go:143); only the key's public half is compiled in on purpose (updatemanifest.go:83), and within the scope of clause 3 no non-test Go source embeds or holds the private key.
+  ````
+
+- Test evidence:
+
+  ```text
+  {"Time":"2026-12-23T00:08:33.1796635-08:00","Action":"pass","Package":"github.com/smartpcr/agent-plugin/tools/harness-gate/publish","Test":"TestCommittedUpdateKeyIsTestOnly","Elapsed":105.68}
+  ```
+
+- State: `pass`
+
+#### P-16 overall outcome
+
+Overall: `approved`. All four items are `pass`, no item has an open finding, and no review has state `CHANGES_REQUESTED`.
+
 ## ClosureRecord
 
 New E (P-119): S19 `0bb13901a20573e85bea487b5d6bba47560390e3` (Stage 3.19 "Fleet Coverage Repair on Main", #803) is in this branch, so this iteration's commit, G, replaces E' `9776dc174483d947493da565ec0797a1ff452f9e` as Stage 3.9's E; E''s last record commit is `0be6e1cc`.
