@@ -4,7 +4,11 @@
 // config.Service.Candidate, writes nothing and answers a dialog naming every
 // entry that would restart; POST /settings/{entry}/apply applies the same
 // fields with config.Service.Apply at the revision the preview was taken at. A
-// stale revision is 409 and leaves the layer file unchanged.
+// stale revision is 409 and leaves the layer file unchanged. The preview signs
+// what it showed (entry, fields, values, revision) and apply takes only a form
+// that carries that signature, so no restart happens that was not announced.
+// Both a successful apply and a 409 redraw the cards at the current revision,
+// so the next edit needs no reload.
 //
 // Both routes are registered through web.Routes (ui.settings does), so the
 // pipeline admits them: the owner's only, with the same-origin and form-token
@@ -16,6 +20,10 @@ package settingspage
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"html/template"
@@ -107,19 +115,26 @@ type Config interface {
 type Deps struct {
 	Config func() (Config, bool)
 	Cards  func() []Card
+	// key signs the previews of these routes; Routes draws it, so a preview
+	// taken before the routes were registered again must be taken again.
+	key []byte
 }
 
 // restartForm is both steps' form: the revision the preview was taken at and
-// the posted fields, Field[i] set to Value[i]. The pipeline decodes it
-// strictly, so any other key is refused.
+// the posted fields, Field[i] set to Value[i]; Preview is the signature the
+// preview answered, which apply requires. The pipeline decodes it strictly, so
+// any other key is refused.
 type restartForm struct {
 	Revision string   `json:"revision" dsh:"min=1"`
 	Field    []string `json:"field"`
 	Value    []string `json:"value"`
+	Preview  string   `json:"preview,omitempty"`
 }
 
 // Routes are the two steps over d, the owner's.
 func Routes(d Deps) []web.Route {
+	d.key = make([]byte, sha256.Size)
+	_, _ = rand.Read(d.key) // crypto/rand.Read never returns an error
 	return []web.Route{{Name: RouteName, Method: http.MethodPost, Pattern: Pattern, Kind: web.Action,
 		Access: access.On(access.Opaque(EntryParam), access.Opaque(StepParam)), Form: &restartForm{},
 		Handle: owner(func(rq *web.Request) web.Response {
@@ -143,12 +158,13 @@ func owner(next func(*web.Request) web.Response) func(*web.Request) web.Response
 }
 
 // Dialog is what the preview answers: the revision and form token the apply
-// carries, the posted fields, every entry that would restart and the id of the
-// preview request.
+// carries, the posted fields and their signature, every entry that would restart
+// and the id of the preview request.
 type Dialog struct {
 	Entry    string
 	Revision string
 	Token    string
+	Preview  string
 	Request  string
 	Action   string
 	Fields   []Posted
@@ -166,8 +182,9 @@ var (
 		`<dialog class="restart-preview" open aria-labelledby="restart-title" data-request="{{.Request}}">`+
 			`<h2 id="restart-title">{{t "settings.restart.title"}}</h2>`+
 			`{{if .Restarts}}<ul class="restarts">{{range .Restarts}}<li>{{.}}</li>{{end}}</ul>{{else}}<p>{{t "settings.restart.none"}}</p>{{end}}`+
-			`<form method="post" action="{{.Action}}" hx-post="{{.Action}}">`+
+			`<form method="post" action="{{.Action}}" hx-post="{{.Action}}" hx-target="#`+CardsID+`" hx-swap="outerHTML">`+
 			`<input type="hidden" name="_token" value="{{.Token}}">`+
+			`<input type="hidden" name="preview" value="{{.Preview}}">`+
 			`<input type="hidden" name="revision" value="{{.Revision}}">`+
 			`{{range .Fields}}<input type="hidden" name="field" value="{{.Path}}"><input type="hidden" name="value" value="{{.Value}}">{{end}}`+
 			`<button type="submit">{{t "settings.restart.apply"}}</button></form>`+
@@ -175,17 +192,22 @@ var (
 			// of the hx-post form above and would keep the dialog open.
 			`<form method="dialog" class="restart-cancel"><button type="submit">{{t "kit.cancel"}}</button></form>`+
 			`</dialog>`)))
-	appliedView = ui.Register[Applied]("settingspage.applied", template.Must(ui.Template("settingspage.applied").Parse(
-		`<p class="restart-applied" data-entry="{{.Entry}}" data-revision="{{.Revision}}">{{t "settings.live.pending"}}</p>`)))
 	formsView = ui.Register[forms]("settingspage.cards", template.Must(ui.Template("settingspage.cards").Parse(
-		`{{range .Forms}}{{$e := .Elem}}<section class="settings-card restart-card" id="{{$e}}" data-entry="{{.ID}}"><h2><code>{{.ID}}</code></h2>`+
+		`<div class="restart-cards" id="`+CardsID+`"{{if .Conflict}} hx-swap-oob="true"{{end}}>`+
+			`{{with .Applied}}<p class="restart-applied" role="status" data-entry="{{.Entry}}" data-revision="{{.Revision}}"><code>{{.Entry}}</code> {{t "settings.restart.applied"}}</p>{{end}}`+
+			`{{if .Conflict}}<p class="restart-conflict" role="status">{{t "settings.restart.conflict"}}</p>{{end}}`+
+			`{{range .Forms}}{{$e := .Elem}}<section class="settings-card restart-card" id="{{$e}}" data-entry="{{.ID}}"><h2><code>{{.ID}}</code></h2>`+
 			`<form method="post" action="{{.Action}}" hx-post="{{.Action}}" hx-target="#{{$e}}-preview" hx-swap="innerHTML">`+
 			`<input type="hidden" name="_token" value="{{.Token}}"><input type="hidden" name="revision" value="{{.Revision}}">`+
 			`{{range $i, $f := .Fields}}<p><label for="{{$e}}-{{$i}}"><code>{{$f.Path}}</code></label>`+
 			`<input type="hidden" name="field" value="{{$f.Path}}"><input id="{{$e}}-{{$i}}" name="value" value="{{$f.Value}}" inputmode="numeric"></p>{{end}}`+
 			`<button type="submit" class="k-button" data-size="sm" id="{{$e}}-preview-open">{{t "settings.live.save"}}</button></form>`+
-			`<div id="{{$e}}-preview"></div></section>{{end}}`)))
+			`<div id="{{$e}}-preview"></div></section>{{end}}</div>`)))
 )
+
+// CardsID is the element holding every written card. A successful apply and a
+// conflict replace it whole: the revision is the settings', not one card's.
+const CardsID = "restart-cards"
 
 // Form is one written card drawn for one entry: its Restart fields with their
 // composed values, posted to the entry's preview.
@@ -194,25 +216,40 @@ type Form struct {
 	Fields                            []Posted
 }
 
-type forms struct{ Forms []Form }
+// forms are the cards, with what the last apply did when they answer one:
+// Applied it, or Conflict refused it at a stale revision.
+type forms struct {
+	Forms    []Form
+	Applied  *Applied
+	Conflict bool
+}
 
 // Forms draws the written cards for every enabled entry of cfg's current tree
 // whose component takes one, in tree order; nothing when none does.
 func Forms(rq ui.Req, cfg Config, cards []Card) (ui.SafeHTML, error) {
+	fs := current(rq.FormToken, cfg, cards)
+	if len(fs.Forms) == 0 {
+		return ui.SafeHTML{}, nil
+	}
+	return formsView.HTML(rq, fs)
+}
+
+// current are the cards of cfg's current tree, posting token.
+func current(token string, cfg Config, cards []Card) forms {
+	var fs forms
 	var snap *config.Snapshot
 	if cfg != nil {
 		snap = cfg.Current()
 	}
 	if snap == nil || snap.Report == nil {
-		return ui.SafeHTML{}, nil
+		return fs
 	}
-	var fs forms
 	for _, e := range snap.Report.Entries() {
 		at := slices.IndexFunc(cards, func(c Card) bool { return c.Entry == e.Name })
 		if e.Group || e.Disabled || at < 0 {
 			continue
 		}
-		f := Form{Elem: fmt.Sprintf("restart-card-%d", len(fs.Forms)), ID: e.ID, Token: rq.FormToken, Revision: snap.Revision,
+		f := Form{Elem: fmt.Sprintf("restart-card-%d", len(fs.Forms)), ID: e.ID, Token: token, Revision: snap.Revision,
 			Action: "/settings/" + url.PathEscape(e.ID) + "/" + StepPreview}
 		for _, fl := range cards[at].Fields {
 			if fl.Restart {
@@ -221,10 +258,7 @@ func Forms(rq ui.Req, cfg Config, cards []Card) (ui.SafeHTML, error) {
 		}
 		fs.Forms = append(fs.Forms, f)
 	}
-	if len(fs.Forms) == 0 {
-		return ui.SafeHTML{}, nil
-	}
-	return formsView.HTML(rq, fs)
+	return fs
 }
 
 // composed is the JSON text of the field at path ("config.a.b") of an entry's
@@ -254,7 +288,7 @@ func (d Deps) preview(rq *web.Request) web.Response {
 	}
 	cand, err := cfg.Candidate(edit)
 	if err != nil {
-		return problem(err)
+		return d.failed(rq, cfg, err)
 	}
 	if err := cand.Report.Err(); err != nil {
 		return problem(herr.Wrap(config.ReasonRejected, err, "edit rejected"))
@@ -263,20 +297,55 @@ func (d Deps) preview(rq *web.Request) web.Response {
 	if snap := cfg.Current(); snap != nil {
 		current = snap.Report
 	}
-	return web.View(dialogView, Dialog{Entry: entry, Revision: edit.Revision, Token: rq.Env().FormToken, Request: rq.RequestID(),
+	return web.View(dialogView, Dialog{Entry: entry, Revision: edit.Revision, Token: rq.Env().FormToken,
+		Preview: d.sign(rq.Principal().ID, entry, edit.Revision, posted), Request: rq.RequestID(),
 		Action: "/settings/" + entry + "/" + StepApply, Fields: posted, Restarts: Restarts(cfg.Catalog(), current, cand.Report)})
 }
 
 func (d Deps) apply(rq *web.Request) web.Response {
-	cfg, entry, edit, _, bad := d.edit(rq)
+	cfg, entry, edit, posted, bad := d.edit(rq)
 	if bad != nil {
 		return bad
 	}
+	f, unformed := web.FormAs[*restartForm](rq)
+	if unformed != nil {
+		return unformed
+	}
+	if !hmac.Equal([]byte(f.Preview), []byte(d.sign(rq.Principal().ID, entry, edit.Revision, posted))) {
+		return refused("this edit of %s was not previewed: preview it, then apply what the preview shows", entry)
+	}
 	rev, err := cfg.Apply(rq.Context(), edit)
 	if err != nil {
-		return problem(err)
+		return d.failed(rq, cfg, err)
 	}
-	return web.View(appliedView, Applied{Entry: entry, Revision: rev})
+	fs := current(rq.Env().FormToken, cfg, d.Cards())
+	fs.Applied = &Applied{Entry: entry, Revision: rev}
+	return web.View(formsView, fs)
+}
+
+// sign is the signature of one preview: who took it, the entry, the revision
+// and every field with its value, each quoted so no two edits sign alike.
+func (d Deps) sign(who, entry, revision string, posted []Posted) string {
+	mac := hmac.New(sha256.New, d.key)
+	fmt.Fprintf(mac, "%q %q %q", who, entry, revision)
+	for _, p := range posted {
+		fmt.Fprintf(mac, " %q=%q", p.Path, p.Value)
+	}
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+// failed is problem(err); a stale revision also redraws the cards at the
+// current one, closing the preview, so the person can save again in place.
+func (d Deps) failed(rq *web.Request, cfg Config, err error) web.Response {
+	p := problem(err)
+	if p.Status == http.StatusConflict {
+		fs := current(rq.Env().FormToken, cfg, d.Cards())
+		fs.Conflict = true
+		if h, herr := formsView.HTML(rq.Env(), fs); herr == nil {
+			p.OOB = h
+		}
+	}
+	return p
 }
 
 // refused is a 400 naming why.
@@ -523,7 +592,7 @@ func same(a, b config.PreviewEntry) bool {
 
 // problem answers a refusal of the config service: 409 for a stale revision,
 // 422 otherwise.
-func problem(err error) web.Response {
+func problem(err error) *web.Problem {
 	if herr.Has(err, config.ReasonStale) {
 		return &web.Problem{Status: http.StatusConflict, Code: web.CodeSettingsConflict, Detail: err.Error()}
 	}

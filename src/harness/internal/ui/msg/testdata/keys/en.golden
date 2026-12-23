@@ -1,4 +1,4 @@
-# en: 39 namespaces, 848 keys
+# en: 40 namespaces, 897 keys
 
 [attention] 3
 attention.approval
@@ -8,12 +8,16 @@ attention.turn
 [brand] 1
 brand.home
 
-[chat] 5
+[chat] 9
 chat.file.actual
 chat.file.copied
 chat.file.copy
+chat.file.copy-failed
+chat.file.copy-image
 chat.file.download
 chat.file.fit
+chat.file.image-copied
+chat.file.link-instead
 
 [composer] 14
 composer.attachments
@@ -95,21 +99,37 @@ docks.tasks
 docks.tasks.none
 docks.title
 
-[feedback] 14
+[feedback] 30
+feedback.attach
+feedback.back
 feedback.category.bug
 feedback.category.general
 feedback.category.idea
 feedback.changed
 feedback.clear
 feedback.down
+feedback.export
 feedback.kept
+feedback.no-upload
+feedback.not-sent
 feedback.note
+feedback.open
+feedback.pending
 feedback.queued
 feedback.remark
 feedback.save
+feedback.sent
+feedback.session.open
+feedback.session.text
+feedback.submit
 feedback.text-length
+feedback.title
 feedback.too-long
 feedback.up
+feedback.upload-ended
+feedback.upload-replaced
+feedback.upload-unrecorded
+feedback.uploading
 
 [gallery] 13
 gallery.described
@@ -153,7 +173,7 @@ interaction.session-wide
 interaction.settled
 interaction.via
 
-[inventory] 15
+[inventory] 16
 inventory.column.bundle
 inventory.column.component
 inventory.column.kind
@@ -167,6 +187,7 @@ inventory.kind.region
 inventory.kind.route
 inventory.kind.source
 inventory.plugins
+inventory.plugins.attached
 inventory.plugins.not-available-yet
 inventory.title
 
@@ -334,7 +355,7 @@ review.changes
 review.changes.label
 review.dismiss
 
-[sessionpanel] 13
+[sessionpanel] 23
 sessionpanel.dock
 sessionpanel.environment
 sessionpanel.folder
@@ -345,6 +366,16 @@ sessionpanel.mode.workspace-write
 sessionpanel.title
 sessionpanel.toggle
 sessionpanel.undock
+sessionpanel.upload
+sessionpanel.upload.cancel
+sessionpanel.upload.count
+sessionpanel.upload.destination
+sessionpanel.upload.digest
+sessionpanel.upload.earlier
+sessionpanel.upload.identity
+sessionpanel.upload.identity.new
+sessionpanel.upload.more
+sessionpanel.upload.send
 sessionpanel.world
 sessionpanel.world.local
 sessionpanel.world.ssh
@@ -353,7 +384,7 @@ sessionpanel.world.ssh
 sessions.title.home
 sessions.title.session
 
-[settings] 175
+[settings] 179
 settings.connections
 settings.connections.held
 settings.connections.mcp
@@ -378,6 +409,8 @@ settings.field.host.sharing.config.off
 settings.field.host.sharing.config.off.help
 settings.field.permission.presets.config.defaultPreset
 settings.field.permission.presets.config.defaultPreset.help
+settings.field.plugin.host.config.modelAuthored
+settings.field.plugin.host.config.modelAuthored.help
 settings.field.tools.prompt.config.personaPrefix
 settings.field.tools.prompt.config.personaPrefix.help
 settings.field.tools.prompt.config.personaSuffix
@@ -491,7 +524,9 @@ settings.providers.remove.key
 settings.providers.saved
 settings.providers.stale
 settings.providers.vendor-default
+settings.restart.applied
 settings.restart.apply
+settings.restart.conflict
 settings.restart.none
 settings.restart.title
 settings.sections
@@ -635,6 +670,21 @@ toolcard.waiting-approval.hint
 transcript.earlier
 transcript.failed
 
+[translate] 13
+translate.failed
+translate.idle
+translate.none
+translate.original-only
+translate.retry
+translate.settings
+translate.toolbar
+translate.translated
+translate.translating
+translate.unavailable
+translate.unwritable
+translate.view-original
+translate.view-translation
+
 [ui] 10
 ui.state.connecting
 ui.state.label
@@ -715,7 +765,7 @@ web.status.500
 web.status.503
 web.upload.not-multipart
 
-[work] 168
+[work] 169
 work.board.advisory
 work.board.blocked
 work.board.confirm
@@ -880,6 +930,7 @@ work.tree.state.aborted
 work.tree.state.completed
 work.tree.state.error
 work.tree.state.interrupted
+work.tree.state.max-tokens
 work.tree.state.running
 work.tree.state.start-failed
 work.tree.stop

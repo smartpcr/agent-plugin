@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -409,6 +410,36 @@ func (s *vapState) clipboardHoldsPNG() error {
 	if got["kind"] != "item" || got["types"] != "image/png" || got["type"] != "image/png" ||
 		got["w"] != float64(vapImageW) || got["h"] != float64(vapImageH) {
 		return fmt.Errorf("the copy wrote %v, want one image/png item of %dx%d", got, vapImageW, vapImageH)
+	}
+	return s.copyFeedback()
+}
+
+// copyFeedback checks what the page says beside the button for each outcome of
+// an image copy: the image, its link where the browser refuses the image, and
+// neither.
+func (s *vapState) copyFeedback() error {
+	got, err := browser.Eval[[]string](s.b, `(async () => {
+		const fig = document.querySelector('dsh-filedrag figure:has([data-lightbox])');
+		const status = fig.querySelector('.fa-status');
+		const press = (image, text) => new Promise((resolve) => {
+			navigator.clipboard.write = image;
+			navigator.clipboard.writeText = text;
+			const seen = new MutationObserver(() => {
+				if (status.textContent) { seen.disconnect(); resolve(status.textContent); }
+			});
+			seen.observe(status, {childList: true, characterData: true, subtree: true});
+			fig.querySelector('button.fa-copy').click();
+		});
+		const yes = () => Promise.resolve();
+		const no = () => Promise.reject(new Error('refused'));
+		return [fig.querySelector('button.fa-copy').textContent, await press(yes, yes), await press(no, yes), await press(no, no)];
+	})()`)
+	if err != nil {
+		return err
+	}
+	want := []string{"Copy image", "Image copied", "Could not copy the image; its link is copied", "Could not copy"}
+	if !slices.Equal(got, want) {
+		return fmt.Errorf("the image's copy button and its feedback read %q, want %q", got, want)
 	}
 	return nil
 }

@@ -34,8 +34,9 @@ type File struct {
 }
 
 // imageExt are the names drawn as images; the store admits only these image
-// types (attachments.ImageTypes), so any other is a file.
-var imageExt = map[string]bool{".png": true, ".jpg": true, ".jpeg": true, ".gif": true, ".webp": true}
+// types (attachments.ImageTypes) and keeps a name whose extension is one of
+// these, so any other is a file.
+var imageExt = map[string]bool{".png": true, ".jpg": true, ".jpeg": true, ".jpe": true, ".jfif": true, ".gif": true, ".webp": true}
 
 // Image reports whether f is drawn as an image.
 func (f File) Image() bool { return imageExt[strings.ToLower(path.Ext(f.Name))] }
@@ -86,7 +87,9 @@ var view = ui.Register[Data]("chat/gallery", template.Must(ui.Template("chat.gal
 		`<form method="dialog"><button type="submit">{{t "kit.close"}}</button></form></div></dialog></k-dialog></template>`+
 		`{{else}}<a class="fa-name" href="{{$f.DownloadURL}}" download="{{$f.Name}}" data-drag="{{$f.URL}}" draggable="true">{{$f.Name}}</a>{{end}}`+
 		`<figcaption><a class="fa-download" href="{{$f.DownloadURL}}" download="{{$f.Name}}">{{t "chat.file.download"}}</a>`+
-		` <button type="button" class="fa-copy" data-copy="{{$f.URL}}" data-copied="{{t "chat.file.copied"}}">{{t "chat.file.copy"}}</button></figcaption>`+
+		` {{if $f.Image}}<button type="button" class="fa-copy" data-copy="{{$f.URL}}" data-copy-image data-copied="{{t "chat.file.image-copied"}}" data-copied-link="{{t "chat.file.link-instead"}}" data-copy-failed="{{t "chat.file.copy-failed"}}">{{t "chat.file.copy-image"}}</button>`+
+		`{{else}}<button type="button" class="fa-copy" data-copy="{{$f.URL}}" data-copied="{{t "chat.file.copied"}}" data-copy-failed="{{t "chat.file.copy-failed"}}">{{t "chat.file.copy"}}</button>{{end}}`+
+		` <span class="fa-status" role="status"></span></figcaption>`+
 		`</figure>{{end}}</`+Tag+`>{{end}}`)))
 
 // View is the gallery partial.

@@ -204,7 +204,7 @@ func previewThenApply(t *testing.T, s *site, entry string, want []string) {
 	if s.read(t) != before || s.cs.Revision() != rev {
 		t.Fatal("the preview wrote the settings file")
 	}
-	if code, body := s.post(t, "/settings/"+entry+"/apply", maxActive(rev, "4")); code != http.StatusOK {
+	if code, body := s.post(t, "/settings/"+entry+"/apply", confirmed(t, maxActive(rev, "4"), body)); code != http.StatusOK {
 		t.Fatalf("apply %s: %d %s", entry, code, body)
 	}
 }

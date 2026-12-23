@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"reflect"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -23,6 +24,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/temphome"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
 	_ "github.com/smartpcr/agent-plugin/src/harness/internal/ui/msg"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/settingspage"
 )
@@ -60,12 +62,6 @@ type site struct {
 	posts []string
 }
 
-func (s *site) posted() []string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return append([]string(nil), s.posts...)
-}
-
 type peer struct{ p access.Principal }
 
 func (p *peer) ID() string                  { return p.p.ID }
@@ -81,7 +77,24 @@ func newSite(t *testing.T) *site {
 	other := cordis.Define("x.other", func(*cordis.Context, probeConfig) error { return nil })
 	return serve(t, layerText, []catalog.Item{{Name: "x.probe", Component: probe, Config: reflect.TypeFor[probeConfig]()},
 		{Name: "x.other", Component: other, Config: reflect.TypeFor[probeConfig]()}},
-		settingspage.Card{Entry: "x.probe", Fields: []settingspage.Field{{Path: "config.level", Restart: true}, {Path: "config.port"}}})
+		probeCard)
+}
+
+var probeCard = settingspage.Card{Entry: "x.probe", Fields: []settingspage.Field{{Path: "config.level", Restart: true}, {Path: "config.port"}}}
+
+// cards is newSite's card as the settings page draws it now.
+func (s *site) cards() (string, error) {
+	h, err := settingspage.Forms(ui.Req{Lang: "en", FormToken: s.who.FormToken()}, s.cs, []settingspage.Card{probeCard})
+	return h.String(), err
+}
+
+// editElsewhere moves the settings to the next revision, as another writer does.
+func (s *site) editElsewhere(t *testing.T) {
+	t.Helper()
+	if _, err := s.cs.Apply(context.Background(), config.Edit{Revision: s.cs.Revision(),
+		Ops: []loader.Op{{Kind: loader.OpMerge, ID: "other", Patch: json.RawMessage(`{"port":2}`)}}}); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // serve loads layer over items in a temp home and serves the routes with cards.
@@ -184,6 +197,21 @@ func (s *site) post(t *testing.T, path string, form url.Values) (int, string) {
 func level(rev, v string) url.Values {
 	return url.Values{"revision": {rev}, "field": {"config.level"}, "value": {v}}
 }
+
+var previewKey = regexp.MustCompile(`name="preview" value="([0-9a-f]{64})"`)
+
+// confirmed is form as the dialog in body posts it to apply: with the
+// signature of what the preview showed.
+func confirmed(t *testing.T, form url.Values, body string) url.Values {
+	t.Helper()
+	m := previewKey.FindStringSubmatch(body)
+	if m == nil {
+		t.Fatalf("the preview carries no signature:\n%s", body)
+	}
+	form.Set("preview", m[1])
+	return form
+}
+
 func (s *site) read(t *testing.T) string {
 	t.Helper()
 	b, err := os.ReadFile(s.file)
@@ -219,9 +247,20 @@ func TestPreviewThenApply(t *testing.T) {
 	if s.read(t) != before || s.cs.Revision() != rev {
 		t.Fatal("the preview wrote the settings file")
 	}
-	code, body = s.post(t, "/settings/probe/apply", level(rev, "debug"))
+	code, body = s.post(t, "/settings/probe/apply", confirmed(t, level(rev, "debug"), body))
 	if code != http.StatusOK {
 		t.Fatalf("apply: %d %s", code, body)
+	}
+	if strings.Contains(body, "waiting to be applied") || !strings.Contains(body, "Saved and applied.") {
+		t.Errorf("apply returns once the edit runs, and answered:\n%s", body)
+	}
+	drawn, err := s.cards()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, card, _ := strings.Cut(drawn, "<section")
+	if card == "" || !strings.Contains(body, `id="restart-cards"`) || !strings.HasSuffix(body, card) {
+		t.Errorf("apply answered:\n%s\nwant the cards as the page draws them now:\n%s", body, drawn)
 	}
 	if now := s.cs.Revision(); now == rev || !strings.Contains(body, `data-revision="`+now+`"`) {
 		t.Fatalf("apply answered %s, want the new revision %s", body, now)
@@ -237,25 +276,67 @@ func TestPreviewThenApply(t *testing.T) {
 func TestApplyRefusedAtStaleRevision(t *testing.T) {
 	s := newSite(t)
 	previewed := s.cs.Revision()
-	if code, body := s.post(t, "/settings/probe/preview", level(previewed, "debug")); code != http.StatusOK {
-		t.Fatalf("preview: %d %s", code, body)
+	code, preview := s.post(t, "/settings/probe/preview", level(previewed, "debug"))
+	if code != http.StatusOK {
+		t.Fatalf("preview: %d %s", code, preview)
 	}
-	if _, err := s.cs.Apply(context.Background(), config.Edit{Revision: previewed, Ops: []loader.Op{{Kind: loader.OpMerge, ID: "other", Patch: json.RawMessage(`{"port":2}`)}}}); err != nil {
-		t.Fatal(err)
-	}
+	s.editElsewhere(t)
 	changed := s.read(t)
 	if s.cs.Revision() == previewed {
 		t.Fatal("the revision did not move")
 	}
-	code, body := s.post(t, "/settings/probe/apply", level(previewed, "debug"))
+	code, body := s.post(t, "/settings/probe/apply", confirmed(t, level(previewed, "debug"), preview))
 	if code != http.StatusConflict || !strings.Contains(body, web.CodeSettingsConflict) {
 		t.Fatalf("stale apply: %d %s, want 409 %s", code, body, web.CodeSettingsConflict)
+	}
+	if !strings.Contains(body, `id="restart-cards" hx-swap-oob="true"`) || !strings.Contains(body, `name="revision" value="`+s.cs.Revision()+`"`) {
+		t.Errorf("the refusal does not redraw the cards at the current revision:\n%s", body)
 	}
 	if after := s.read(t); after != changed || strings.Contains(after, "debug") {
 		t.Fatalf("the stale apply changed the file:\n%s", after)
 	}
 	if code, _ := s.post(t, "/settings/probe/preview", level(previewed, "debug")); code != http.StatusConflict {
 		t.Errorf("stale preview: %d, want 409", code)
+	}
+}
+
+// Apply takes only the edit its preview showed: without a preview, or with the
+// signature of one of another value, entry, field set or revision, it is 400 and writes nothing, so no restart happens unannounced.
+func TestApplyRefusesWhatWasNotPreviewed(t *testing.T) {
+	two := []settingspage.Field{{Path: "config.level", Restart: true}, {Path: "config.port", Restart: true}}
+	item := func(name string) catalog.Item {
+		return catalog.Item{Name: name, Config: reflect.TypeFor[probeConfig](),
+			Component: cordis.Define(name, func(*cordis.Context, probeConfig) error { return nil })}
+	}
+	s := serve(t, layerText, []catalog.Item{item("x.probe"), item("x.other")},
+		settingspage.Card{Entry: "x.probe", Fields: two}, settingspage.Card{Entry: "x.other", Fields: two})
+	before, rev := s.read(t), s.cs.Revision()
+	code, shown := s.post(t, "/settings/probe/preview", level(rev, "debug"))
+	if code != http.StatusOK {
+		t.Fatalf("preview: %d %s", code, shown)
+	}
+	more := level(rev, "debug")
+	more.Add("field", "config.port")
+	more.Add("value", "9")
+	for name, c := range map[string]struct {
+		path string
+		form url.Values
+	}{
+		"no preview":          {"/settings/probe/apply", level(rev, "debug")},
+		"changed value":       {"/settings/probe/apply", confirmed(t, level(rev, "trace"), shown)},
+		"another field added": {"/settings/probe/apply", confirmed(t, more, shown)},
+		"another entry":       {"/settings/other/apply", confirmed(t, level(rev, "debug"), shown)},
+		"another revision":    {"/settings/probe/apply", confirmed(t, level(rev+"0", "debug"), shown)},
+	} {
+		if code, body := s.post(t, c.path, c.form); code != http.StatusBadRequest || !strings.Contains(body, "was not previewed") {
+			t.Errorf("%s: %d %q, want 400 not previewed", name, code, body)
+		}
+	}
+	if s.read(t) != before || s.cs.Revision() != rev {
+		t.Fatal("an edit nobody previewed was written")
+	}
+	if code, body := s.post(t, "/settings/probe/apply", confirmed(t, level(rev, "debug"), shown)); code != http.StatusOK {
+		t.Fatalf("the previewed edit: %d %s", code, body)
 	}
 }
 

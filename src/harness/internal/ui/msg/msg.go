@@ -823,6 +823,9 @@ const (
 	SettingsRestartTitle Key = "settings.restart.title"
 	SettingsRestartNone  Key = "settings.restart.none"
 	SettingsRestartApply Key = "settings.restart.apply"
+	// What an apply did: it is running, or the settings had moved on.
+	SettingsRestartApplied  Key = "settings.restart.applied"
+	SettingsRestartConflict Key = "settings.restart.conflict"
 
 	// The gallery's file actions (DH-D-UICHAT-9).
 	ChatFileFit      Key = "chat.file.fit"
@@ -830,6 +833,11 @@ const (
 	ChatFileDownload Key = "chat.file.download"
 	ChatFileCopy     Key = "chat.file.copy"
 	ChatFileCopied   Key = "chat.file.copied"
+	// An image is copied as pixels; where the browser refuses that, its link is.
+	ChatFileCopyImage   Key = "chat.file.copy-image"
+	ChatFileImageCopied Key = "chat.file.image-copied"
+	ChatFileLinkInstead Key = "chat.file.link-instead"
+	ChatFileCopyFailed  Key = "chat.file.copy-failed"
 )
 
 // The settings page's data sharing section (step 43.3, DH-D-UISET-3): the
@@ -1250,7 +1258,7 @@ var keys = []Key{
 	ThemeMenu, ThemeScheme, ThemeLight, ThemeDark, ThemeSystem, ThemeSize, ThemeFont,
 	ThemeFontSystem, ThemeFontSerif, ThemeFontMono, ThemeApply, ThemeGeneral,
 	SettingsTitle, SettingsSections, SettingsGeneral, SettingsLive, SettingsLayer, SettingsLayerNone,
-	SettingsKeys, SettingsKeysOpen, SettingsRestartTitle, SettingsRestartNone, SettingsRestartApply, ChatFileFit, ChatFileActual, ChatFileDownload, ChatFileCopy, ChatFileCopied, SettingsLiveNone, SettingsLiveOff, SettingsLivePending, SettingsLiveValue,
+	SettingsKeys, SettingsKeysOpen, SettingsRestartTitle, SettingsRestartNone, SettingsRestartApply, SettingsRestartApplied, SettingsRestartConflict, ChatFileFit, ChatFileActual, ChatFileDownload, ChatFileCopy, ChatFileCopied, ChatFileCopyImage, ChatFileImageCopied, ChatFileLinkInstead, ChatFileCopyFailed, SettingsLiveNone, SettingsLiveOff, SettingsLivePending, SettingsLiveValue,
 	SettingsLiveFrom, SettingsLiveSave, SettingsLiveComputed, SettingsLiveSecret,
 	SettingsLiveReset, SettingsLiveConflict, SettingsLiveTrue, SettingsLiveFalse, SettingsLiveSharing,
 	SettingsSharing, SettingsSharingNone, SettingsSharingOff, SettingsSharingOffHelp, SettingsSharingLocked,

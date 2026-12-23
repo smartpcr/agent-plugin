@@ -2,7 +2,8 @@
 // link opens its lightbox template in #dialogs, where k-dialog shows it modal;
 // the lightbox's buttons switch fit and actual size. Dragging a marked element
 // carries its byte route as DownloadURL (absolute on this origin) and as a
-// link; the copy button puts the absolute byte route on the clipboard. Without
+// link; the copy button puts a file's absolute byte route, or an image's PNG, on
+// the clipboard and says beside it which of the two it was, or that it failed. Without
 // script the image link opens the bytes and the download link downloads.
 const absolute = (u) => new URL(u, location.origin).href;
 
@@ -57,13 +58,24 @@ export default class extends HTMLElement {
         return;
       }
       const copy = e.target.closest('button[data-copy]');
-      if (copy && this.contains(copy) && navigator.clipboard) {
-        const done = () => {
-          copy.textContent = copy.dataset.copied || copy.textContent;
+      if (copy && this.contains(copy)) {
+        const status = copy.parentElement.querySelector('.fa-status');
+        const say = (text) => {
+          if (status) {
+            status.textContent = text || '';
+          }
         };
-        const link = () => navigator.clipboard.writeText(absolute(copy.dataset.copy)).then(done, () => {});
-        const fig = copy.closest('figure');
-        if (fig && fig.querySelector('[data-lightbox]') && typeof ClipboardItem === 'function' && navigator.clipboard.write) {
+        say('');
+        const image = copy.hasAttribute('data-copy-image');
+        const failed = () => say(copy.dataset.copyFailed);
+        // Off a secure context the page has no clipboard at all.
+        if (!navigator.clipboard) {
+          failed();
+          return;
+        }
+        const link = () => navigator.clipboard.writeText(absolute(copy.dataset.copy))
+          .then(() => say(image ? copy.dataset.copiedLink : copy.dataset.copied), failed);
+        if (image && typeof ClipboardItem === 'function' && navigator.clipboard.write) {
           // An image is copied as the host-made PNG (DH-ADR-UICHAT-9); the
           // item takes the pending blob so the write stays in the click.
           const png = fetch(copy.dataset.copy + '?variant=png', { credentials: 'same-origin' }).then((r) => {
@@ -72,7 +84,7 @@ export default class extends HTMLElement {
             }
             return r.blob();
           });
-          navigator.clipboard.write([new ClipboardItem({ 'image/png': png })]).then(done, link);
+          navigator.clipboard.write([new ClipboardItem({ 'image/png': png })]).then(() => say(copy.dataset.copied), link);
           return;
         }
         link();

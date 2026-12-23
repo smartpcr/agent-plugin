@@ -47,7 +47,8 @@ func TestGallery(t *testing.T) {
 		`<a class="fa-download" href="/sessions/s1/attachments/img:1?download=pic.png" download="pic.png">Download</a>`,
 		`<form method="dialog"><button type="submit">Close</button></form>`,
 		`<a class="fa-name" href="/sessions/s1/attachments/file:2?download=notes.txt" download="notes.txt" data-drag="/sessions/s1/attachments/file:2" draggable="true">notes.txt</a>`,
-		`<button type="button" class="fa-copy" data-copy="/sessions/s1/attachments/file:2" data-copied="Link copied">Copy link</button>`,
+		`<button type="button" class="fa-copy" data-copy="/sessions/s1/attachments/file:2" data-copied="Link copied" data-copy-failed="Could not copy">Copy link</button> <span class="fa-status" role="status"></span>`,
+		`<button type="button" class="fa-copy" data-copy="/sessions/s1/attachments/img:1" data-copy-image data-copied="Image copied" data-copied-link="Could not copy the image; its link is copied" data-copy-failed="Could not copy">Copy image</button>`,
 	} {
 		if !strings.Contains(s, want) {
 			t.Errorf("gallery lacks %s:\n%s", want, s)
@@ -68,7 +69,27 @@ func TestGallery(t *testing.T) {
 		t.Errorf("no files drew %q, %v", h.String(), err)
 	}
 	zh, err := fileactions.Gallery(ui.Req{Lang: "zh"}, "n1-files", files)
-	if err != nil || !strings.Contains(zh.String(), ">下载</a>") {
+	if err != nil || !strings.Contains(zh.String(), ">下载</a>") || !strings.Contains(zh.String(), ">复制图片</button>") {
 		t.Errorf("zh gallery: %v\n%s", err, zh.String())
+	}
+}
+
+// Every image extension the store keeps on an admitted name is drawn as an
+// image, in any case; the .jpe and .jfif spellings of JPEG are among them.
+func TestImageNames(t *testing.T) {
+	for name, want := range map[string]bool{"a.png": true, "a.jpg": true, "a.jpeg": true, "a.jpe": true, "a.jfif": true, "A.JFIF": true,
+		"a.gif": true, "a.webp": true, "a.svg": false, "a.txt": false, "jfif": false} {
+		files := fileactions.Attached("s1", "["+name+"](dsh-attachment:x:1)")
+		if len(files) != 1 || files[0].Image() != want {
+			t.Errorf("%s: %+v, want an image: %v", name, files, want)
+			continue
+		}
+		h, err := fileactions.Gallery(ui.Req{Lang: "en"}, "g", files)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s := h.String(); strings.Contains(s, "data-lightbox=") != want || strings.Contains(s, "data-copy-image") != want {
+			t.Errorf("%s: lightbox and image copy drawn, want %v:\n%s", name, want, s)
+		}
 	}
 }
