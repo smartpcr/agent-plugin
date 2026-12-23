@@ -695,7 +695,10 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   and the notes from git, and with `gh` the PR description, the browser run's artifacts and the one comment
   `### Lanes end (P-198)` on #763, which must stay as published. It runs the two go tests and the lane test
   listing live in temporary worktrees, which it removes; it starts no browser and no gate lane. It needs a
-  full-history clone, a signed-in `gh` and network access; a missing one fails, never skips. It takes
+  full-history clone, a signed-in `gh` and network access; a missing one fails, never skips. It also needs
+  the artifacts `browser-lane-linux` and `browser-lane-windows` of the pinned browser run `51315418152`,
+  which GitHub keeps until 2027-03-23T10:59:23Z. No new run can replace them, so from then on the scenario
+  "Every lane test passes on both images" fails and names the run, the artifact and that date. It takes
   2 to 4 minutes. `TestBlr*` hold the synthetic negative cases:
   `GOWORK=off go -C src/harness test -v -count=1 -timeout 30m -tags e2e -run '^TestE2E_senders_uploads_importer_and_updater_browser_lane_repair_on_main$' ./test/e2e/harness-DSH-M5/`.
 

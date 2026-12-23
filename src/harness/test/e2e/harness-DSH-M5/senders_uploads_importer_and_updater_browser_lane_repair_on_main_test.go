@@ -42,7 +42,8 @@ const (
 	blrPR     = 763
 	blrHead   = "ab0f5bbd1fac0f63a3102ab60787a911f981b9f7"
 	blrMB     = "be41d8e33bb5561e74a8b6d8c80a0d537b7da514"
-	blrBrowse = 51315418152 // the browser run of blrHead
+	blrBrowse = 51315418152            // the browser run of blrHead
+	blrExpiry = "2027-03-23T10:59:23Z" // of blrBrowse's artifacts
 
 	blrRuns     = "docs/stories/harness-DSH-M1/evidence/runs/"
 	blrWeb      = "src/harness/internal/testkit/web/"
@@ -1050,6 +1051,32 @@ func (s *blrSuite) findRun() (int64, int, error) {
 	return r.DatabaseID, r.Attempt, nil
 }
 
+type blrArtifact struct {
+	Name      string
+	CreatedAt time.Time `json:"created_at"`
+	Expired   bool
+	ExpiresAt time.Time `json:"expires_at"`
+}
+
+// blrNewest is the run's newest artifact of a name, the one gh downloads. The
+// run is pinned, so once GitHub drops its artifacts no later run replaces them:
+// the error says so instead of leaving it to a failed download.
+func blrNewest(run int64, name string, arts []blrArtifact) (blrArtifact, error) {
+	var newest blrArtifact
+	for _, a := range arts {
+		if a.Name == name && a.CreatedAt.After(newest.CreatedAt) {
+			newest = a
+		}
+	}
+	if newest.Name == "" {
+		return newest, fmt.Errorf("run %d lists no artifact %s: GitHub removes artifacts that expired, and those of run %d expire on %s", run, name, blrBrowse, blrExpiry)
+	}
+	if newest.Expired {
+		return newest, fmt.Errorf("artifact %s of run %d expired on %s, so its lane.json can no longer be read; this is not an auth or network fault", name, run, newest.ExpiresAt.Format(time.RFC3339))
+	}
+	return newest, nil
+}
+
 // proving finds each job's first successful attempt and reads the lane.json of
 // the artifact that attempt uploaded.
 func (s *blrSuite) proving(run int64, attempts int) (map[string]map[string][]string, error) {
@@ -1070,12 +1097,7 @@ func (s *blrSuite) proving(run int64, attempts int) (map[string]map[string][]str
 			}
 		}
 	}
-	var arts struct {
-		Artifacts []struct {
-			Name      string
-			CreatedAt time.Time `json:"created_at"`
-		}
-	}
+	var arts struct{ Artifacts []blrArtifact }
 	if err := s.gh(&arts, "api", fmt.Sprintf("repos/%s/actions/runs/%d/artifacts?per_page=100", s.slug, run)); err != nil {
 		return nil, err
 	}
@@ -1085,14 +1107,12 @@ func (s *blrSuite) proving(run int64, attempts int) (map[string]map[string][]str
 		if !ok {
 			return nil, fmt.Errorf("job %q concluded success in none of its first three attempts", name)
 		}
-		var newest time.Time // gh downloads the newest of a name
-		for _, a := range arts.Artifacts {
-			if a.Name == artifact && a.CreatedAt.After(newest) {
-				newest = a.CreatedAt
-			}
+		a, err := blrNewest(run, artifact, arts.Artifacts)
+		if err != nil {
+			return nil, err
 		}
-		if newest.Before(j.StartedAt) || newest.After(j.CompletedAt.Add(time.Minute)) {
-			return nil, fmt.Errorf("the newest %s is of %s, outside the proving attempt %s to %s", artifact, newest, j.StartedAt, j.CompletedAt)
+		if a.CreatedAt.Before(j.StartedAt) || a.CreatedAt.After(j.CompletedAt.Add(time.Minute)) {
+			return nil, fmt.Errorf("the newest %s is of %s, outside the proving attempt %s to %s", artifact, a.CreatedAt, j.StartedAt, j.CompletedAt)
 		}
 		dir, err := os.MkdirTemp("", "blr-art-")
 		if err != nil {
@@ -2776,6 +2796,35 @@ func TestBlrASkippedSubtestOrAMissingLaneTestIsRefused(t *testing.T) {
 	}
 	if _, err := blrLane("no event\n"); err == nil {
 		t.Error("a broken lane.json is accepted")
+	}
+}
+
+func TestBlrAnExpiredArtifactIsNamedWithItsDate(t *testing.T) {
+	list := func(expired bool) []blrArtifact {
+		var v struct{ Artifacts []blrArtifact }
+		if err := json.Unmarshal(fmt.Appendf(nil, `{"artifacts": [
+			{"name": "lane", "created_at": "2026-12-23T11:39:56Z", "expired": %t, "expires_at": "2027-03-23T10:59:23Z"},
+			{"name": "lane", "created_at": "2026-12-22T11:39:56Z", "expired": true, "expires_at": "2027-03-22T10:59:23Z"}]}`, expired), &v); err != nil {
+			t.Fatal(err)
+		}
+		return v.Artifacts
+	}
+	if a, err := blrNewest(7, "lane", list(false)); err != nil || a.CreatedAt.Day() != 23 {
+		t.Errorf("the live newest artifact is refused: %+v, %v", a, err)
+	}
+	for name, c := range map[string]struct {
+		arts []blrArtifact
+		want []string
+	}{
+		"expired":          {list(true), []string{"run 7", "lane", "expired on 2027-03-23T10:59:23Z"}},
+		"no longer listed": {nil, []string{"run 7", "lane", "lists no artifact", blrExpiry}},
+	} {
+		_, err := blrNewest(7, "lane", c.arts)
+		for _, w := range c.want {
+			if err == nil || !strings.Contains(err.Error(), w) {
+				t.Errorf("%s: the error %v does not say %q", name, err, w)
+			}
+		}
 	}
 }
 
