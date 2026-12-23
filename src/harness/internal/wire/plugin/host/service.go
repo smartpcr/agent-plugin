@@ -125,6 +125,10 @@ type Manager struct {
 	starting sync.WaitGroup
 	// beforeStart, set only by tests, runs just before an attach starts.
 	beforeStart func()
+	// startSettled and beforeStopReason, set only by tests, run once an
+	// attach whose plugin did not reach running has settled its detached
+	// reason, and as a stop, its tree gone, is about to read that reason.
+	startSettled, beforeStopReason func()
 	// shareEnded, set only by tests, runs once a plugin's share (its
 	// subscriptions, feed, tools and skills) has ended.
 	shareEnded func(plugin.ID)

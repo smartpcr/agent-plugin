@@ -6,7 +6,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -181,14 +184,60 @@ func TestTruncatedUploadKeepsTheInstalledHelper(t *testing.T) {
 }
 
 // A cancelled upload whose cleanup ssh also stalls still returns, within the
-// cleanup bound, with the original cause and the cleanup's failure.
+// cleanup bound, with the original cause and the cleanup's failure. The upload
+// is cancelled only once its remote line has run the mkdir before the stalled
+// cat, so a loaded host still connecting cannot end the install before the
+// upload it cancels; the fake's record then shows the cleanup's ssh started and
+// was stopped by the bound while stalled, not ended on its own.
 func TestCancelledUploadWithAStalledCleanupReturns(t *testing.T) {
-	o, _, _ := setup(t, fakessh.Options{Stall: []string{"cat", "rm"}})
+	rec := filepath.Join(t.TempDir(), "record")
+	o, root, _ := setup(t, fakessh.Options{Stall: []string{"cat", "rm"}, Record: rec})
 	o.CleanupTimeout = 2 * time.Second
-	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
+	done := make(chan error, 1)
+	var wg sync.WaitGroup
+	t.Cleanup(wg.Wait)
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		_, err := install.Install(ctx, o)
+		done <- err
+	}()
+	staged := filepath.Join(root, filepath.FromSlash(path.Dir(helperPath)))
+	// Reaching the mkdir takes as long as the host's load makes it, so the wait
+	// has no fixed bound: it ends a minute (or a tenth of what is left, when
+	// shorter) before go test's -timeout, so a hang fails here and not as the
+	// binary's timeout panic.
+	wait := t.Context()
+	if end, ok := t.Deadline(); ok {
+		var stop context.CancelFunc
+		wait, stop = context.WithDeadline(wait, end.Add(-min(time.Minute, time.Until(end)/10)))
+		defer stop()
+	}
+	tick := time.NewTicker(10 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		_, err := os.Stat(staged)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, fs.ErrNotExist) {
+			// The deferred cancel then ends the install and the cleanup joins it.
+			t.Fatalf("stat the staging directory: %v", err)
+		}
+		select {
+		case err := <-done:
+			t.Fatalf("Install = %v before its upload reached the stalled cat", err)
+		case <-wait.Done():
+			b, _ := os.ReadFile(rec)
+			t.Fatalf("Install did not reach its upload's mkdir of %s: %v; the fake ssh recorded %q", staged, wait.Err(), b)
+		case <-tick.C:
+		}
+	}
+	cancel()
 	began := time.Now()
-	_, err := install.Install(ctx, o)
+	err := <-done
 	if err == nil {
 		t.Fatal("a stalled upload installed")
 	}
@@ -197,6 +246,13 @@ func TestCancelledUploadWithAStalledCleanupReturns(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "remove the staged upload") {
 		t.Fatalf("Install = %v: want the cleanup failure reported", err)
+	}
+	b, err := os.ReadFile(rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if starts, exits := strings.Count(string(b), "start "), strings.Count(string(b), "exit "); starts != 3 || exits != 1 {
+		t.Fatalf("the fake ssh recorded %q: want uname's run ended and the upload's and the cleanup's stopped while stalled", b)
 	}
 }
 
