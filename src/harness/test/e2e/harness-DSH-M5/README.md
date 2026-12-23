@@ -344,6 +344,32 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
     removed. Every later run replays them and never runs them again on that head. A missing record
     fails with that advice.
   - Each scenario passes only when its trace names every feature step in order, each `-> done.`.
+- `external_children_client_tools_connectors_and_authored_plugins_background_workflow_jobs.feature`
+  (Stage 5.8, background workflow jobs) runs on two step files:
+  - `_test.go`: the composed catalogue's job-form list (`catalogs.Live`), and an in-process `workflow`
+    tool on the real engine and job registry. Its interpreter is the `testdata/bwjscript` program
+    (`dshbin.Program`), and its session lives in the temp home's SQLite store, which the steps read back.
+    The steps cover a stopped job's token refused `tools/token-rejected` with outcome `killed` (P-22), and
+    a background nested call that keeps the hosting call as `parent`, with the run's
+    `workflow/run-start` carrying `jobId` (P-21). They also kill a `dsh headless` (tags `testhook`),
+    which holds a running job against a fake model route, and restart it on the same session; the job
+    is then recorded `failed` and its token refused.
+  - `_lanes_test.go`: the plan's path P-185. Stage 5.11's merged PR must say its lanes ended and refer to
+    Stage 17.1's records. Each PR description is read as P-87 (3) says: every `Evidence comment <id>:
+    <heading>` line is replaced by that comment, which must be on the same PR and begin with the
+    heading, or the step fails. The steps then find Stage 17.1's merged PR with `gh pr list` by its branch,
+    fetch its head, and read there its final evidence commit E 3, `persisted.notes` at E against
+    `4894a60b`, and the one record of each lane that both of the PR's proof blocks name. That record must
+    be the lane's latest complete run: its sealed `sha256:` trailer checks (for wsl, its rehearsal's too,
+    with `exit: 0`) and it `started` last. All 14 gates must have passed, or failed only by failures P-194
+    sets aside: named tests with an entry in the PR's *Other failures seen (P-194)* block, in files
+    outside Stage 17.1's diff and Stage 5.8's packages, that passed alone 3 of 3 in the record's `alone-`
+    file, or the pending `TestBudgetDirSourceFirstMatches` (P-153 (2)). The scenario needs `gh` signed in
+    (`fail (preflight: gh)`) and a full-history checkout with `origin` on GitHub.
+    `TestBWFJNotesCheckRefusesTheSquashWithoutMainsLines` pins the notes check against `4894a60b` and
+    `cf710b3c`, and seven more `TestBWFJ*` tests pin the description rebuild, record reading, run selection, the gate results, the
+    P-194 reading and the rehearsal check.
+  - Both files prefix every package-level identifier with `bwfj`; `bwj` is Stage 5.11's suite.
 - `testdata/` holds the suites' fixtures.
 - `consented_upload.feature` and its `_test.go` (Stage 3.2, C176 and C182) run `session/upload` on a temp
   home's modernc store against an `uploadsink` fronted by a sink that can hold requests. The restart
@@ -701,6 +727,22 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   "Every lane test passes on both images" fails and names the run, the artifact and that date. It takes
   2 to 4 minutes. `TestBlr*` hold the synthetic negative cases:
   `GOWORK=off go -C src/harness test -v -count=1 -timeout 30m -tags e2e -run '^TestE2E_senders_uploads_importer_and_updater_browser_lane_repair_on_main$' ./test/e2e/harness-DSH-M5/`.
+- `lane_proof_test_repair_recovery_late_child_stop_and_mcp_disconnect_test_repairs_on_main` (prefix `lcs`)
+  proves Stage 21.3 (P-193 (2)): the late child stop, the MCP disconnect test and the skill file
+  provider's deleted coverage debt. It judges the head of the stage's PR, found by its branch with
+  `gh pr list`. The slow start and ignored disconnect overlays, the launcher test, the provider's
+  coverage and Forge's test command run live on that head in one temporary worktree, which the suite
+  removes. The runs on the merge base, on commit T, in WSL, repeated and of the whole module are read
+  from the PR description's *Repairs (P-193)* and *Other failures seen (P-193)*. The second must list
+  exactly the failures in `lcsRan`, which were read from the whole outputs of the proof head's runs; a
+  new proof head needs a new `lcsRan`. A live run in which
+  Microsoft Defender blocked a test's own program is no result (P-197): its step fails and names the
+  file, and the run is made again in the next iteration, never by the suite. The suite needs Windows,
+  a C toolchain for `-race`, a full-history clone, a signed-in `gh` and network access; a missing one
+  fails, never skips. The worktree's path is fixed by the head, so go's build cache serves the next run:
+  the first run on a machine takes about 11 minutes and so needs the `-timeout` below, a later one less.
+  `TestLcs*` hold the synthetic negative cases:
+  `GOWORK=off go -C src/harness test -v -count=1 -timeout 30m -tags e2e -run '^TestE2E_lane_proof_test_repair_recovery_late_child_stop_and_mcp_disconnect_test_repairs_on_main$' ./test/e2e/harness-DSH-M5/`.
 
 Each later stage adds its `<feature>.feature` and `<feature>_test.go` pair here. No other file declares a
 `TestMain`. The scenarios a suite exercises against real external programs are the indexed `DH-E-*`
