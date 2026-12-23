@@ -60,6 +60,7 @@ Feature: Signed update manifest publisher
     And the row copies the PR's one verdict review, which counts by P-131 (4) (e) with "pass" for each of the four items
     And the row names the reviewer as P-131 (4) gives it and quotes who the verdict review says reviewed
     And the row's lists of issue comments, other reviews and review comments are exactly the PR's, with no open finding
+    And the row's test commit <t> and review commit <r> are the ones P-131 (2a) takes from git, and <r>'s review file gives "pass" at <t> for each item
     And the row records baseline "53ed7849", the P-16 file list and the repair diff as recomputed
     And the row gives each of the four items state "pass", its review-file evidence as recomputed and its tests' pass events
     And the row's overall outcome is "approved" and no review has state "CHANGES_REQUESTED"

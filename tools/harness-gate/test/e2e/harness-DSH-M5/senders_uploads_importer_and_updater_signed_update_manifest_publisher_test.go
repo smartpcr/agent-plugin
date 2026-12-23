@@ -1303,6 +1303,9 @@ const (
 	sumpEvidenceRel = "docs/stories/harness-DSH-M5/evidence/DH-S-50.md"
 	sumpReviewRel   = "docs/stories/harness-DSH-M5/reviews/P-16.md"
 	sumpRowHeading  = "### P-16 review outcome (P-131 (4))"
+	sumpReviewTest  = "tools/harness-gate/publish/updatekey_review_test.go"
+	sumpT0          = "bfca331bc9ad8bd632641e9f352726c82a9625b1" // P-131 (2)'s <t0>, superseded by <t>
+	sumpR0          = "f7939e1cabce2d6f5bf15c4a2fe02eef65837c0f" // P-131 (2)'s <r0>, superseded by <r>
 	sumpRepoSlug    = "smartpcr/agent-plugin"
 	sumpGateRel     = "tools/harness-gate/"
 	sumpKeyDirRel   = "tools/harness-gate/publish/testdata/updatekey/"
@@ -1325,7 +1328,7 @@ var sumpP16Files = []string{
 var sumpItemFiles = append(slices.Clone(sumpP16Files),
 	"tools/harness-gate/publish/updatemanifest_test.go",
 	"tools/harness-gate/publishcmd_untagged_test.go",
-	"tools/harness-gate/publish/updatekey_review_test.go",
+	sumpReviewTest,
 	sumpFeedRel,
 )
 
@@ -1750,6 +1753,80 @@ func (w *sumpWorld) p16Comments() error {
 	return errors.Join(errs...)
 }
 
+// p16TestAndReviewCommits derives <t> and <r> as P-131 (2a) does, the first commit after
+// <t0> that changes the test file and the first after <r0> that changes the review file,
+// so a later review-fix commit is never taken for either.
+func (w *sumpWorld) p16TestAndReviewCommits(verdict string) error {
+	var errs []error
+	derive := func(name, after, file string) (string, error) {
+		log, err := sumpGit(w.repo, "log", "--reverse", "--format=%H", after+".."+w.reviewed, "--", file)
+		if err != nil {
+			return "", err
+		}
+		c, _, _ := strings.Cut(log, "\n")
+		if c == "" {
+			return "", fmt.Errorf("no commit after %s changes %s, so there is no %s", after, file, name)
+		}
+		if !slices.Contains(w.pr.commits, c) {
+			errs = append(errs, fmt.Errorf("%s %s is not one of the PR's commits", name, c))
+		}
+		if st, err := sumpGit(w.repo, "diff", "--name-status", c+"^", c); err != nil || st != "M\t"+file {
+			errs = append(errs, fmt.Errorf("%s %s changes %q, want only %s: %v", name, c, st, file, err))
+		}
+		return c, nil
+	}
+	t, err := derive("<t>", sumpT0, sumpReviewTest)
+	if err != nil {
+		return err
+	}
+	r, err := derive("<r>", sumpR0, sumpReviewRel)
+	if err != nil {
+		return err
+	}
+	errs = append(errs,
+		w.rowHas("- Test commit `<t>`: `"+t+"`", "- Review commit `<r>`: `"+r+"`"),
+		w.onlyCleanMainMerges(sumpR0, t+"^"),
+		w.onlyCleanMainMerges(t, r+"^"))
+	if d, err := w.diffFiles(t, r+"^", sumpItemFiles); err != nil || d != "" {
+		errs = append(errs, fmt.Errorf("item files changed between <t> %s and <r>'s parent: %q %v", t, d, err))
+	}
+	doc, err := sumpGit(w.repo, "show", r+":"+sumpReviewRel)
+	if err != nil {
+		return errors.Join(append(errs, err)...)
+	}
+	var want []string
+	for k := range sumpP16Items {
+		want = append(want, fmt.Sprintf("P-16 item (%d): %s at %s", k+1, verdict, t))
+	}
+	if got := sumpVerdictLines(doc); !slices.Equal(got, want) {
+		errs = append(errs, fmt.Errorf("the review file at <r> %s holds the lines %q, want %q", r, got, want))
+	}
+	return errors.Join(errs...)
+}
+
+// onlyCleanMainMerges checks that every first-parent commit of from..to is Forge's clean
+// merge of main (P-131 (2) Intervening merges).
+func (w *sumpWorld) onlyCleanMainMerges(from, to string) error {
+	list, err := sumpGit(w.repo, "rev-list", "--first-parent", from+".."+to)
+	if err != nil {
+		return err
+	}
+	for _, m := range strings.Fields(list) {
+		info, err := sumpGit(w.repo, "log", "-1", "--format=%ae %T %P", m)
+		if err != nil {
+			return err
+		}
+		p := strings.Fields(info)
+		if len(p) != 4 || p[0] != "forge-merger@local" {
+			return fmt.Errorf("%s in %s..%s is not a Forge merge of two parents: %q", m, from, to, info)
+		}
+		if tree, err := sumpGit(w.repo, "merge-tree", "--write-tree", p[2], p[3]); err != nil || tree != p[1] {
+			return fmt.Errorf("merge %s has tree %s, a clean merge of its parents gives %q %v", m, p[1], tree, err)
+		}
+	}
+	return nil
+}
+
 func (w *sumpWorld) p16RepairDiff(baseline string) error {
 	d, err := w.diffFiles(baseline, w.reviewed, sumpP16Files)
 	if err != nil {
@@ -1778,9 +1855,6 @@ func (w *sumpWorld) p16Items(state string) error {
 	hashes := strings.Fields(log)
 	if len(hashes) != 3 {
 		return fmt.Errorf("git log of %s at %s prints %d hashes, the row's stale reading rests on 3", sumpReviewRel, w.reviewed, len(hashes))
-	}
-	if err := w.rowHas("- Review commit `<r>`: `" + hashes[1] + "`"); err != nil {
-		return err
 	}
 	stale := fmt.Sprintf("- Review-file section, supporting evidence, read stale: `git log --format=%%H <reviewed commit> -- %s` prints three hashes, not two (review-fix commit `%s` follows `<r>`).", sumpReviewRel, hashes[0])
 	doc, err := sumpGit(w.repo, "show", w.reviewed+":"+sumpReviewRel)
@@ -2105,6 +2179,7 @@ func InitializeScenario_senders_uploads_importer_and_updater_signed_update_manif
 	ctx.Step(`^the row copies the PR's one verdict review, which counts by P-131 \(4\) \(e\) with "([^"]*)" for each of the four items$`, w.p16VerdictReview)
 	ctx.Step(sumpStep("the row names the reviewer as P-131 (4) gives it and quotes who the verdict review says reviewed"), w.p16Reviewer)
 	ctx.Step(sumpStep("the row's lists of issue comments, other reviews and review comments are exactly the PR's, with no open finding"), w.p16Comments)
+	ctx.Step(`^the row's test commit <t> and review commit <r> are the ones P-131 \(2a\) takes from git, and <r>'s review file gives "([^"]*)" at <t> for each item$`, w.p16TestAndReviewCommits)
 	ctx.Step(`^the row records baseline "([^"]*)", the P-16 file list and the repair diff as recomputed$`, w.p16RepairDiff)
 	ctx.Step(`^the row gives each of the four items state "([^"]*)", its review-file evidence as recomputed and its tests' pass events$`, w.p16Items)
 	ctx.Step(`^the row's overall outcome is "([^"]*)" and no review has state "([^"]*)"$`, w.p16Overall)
