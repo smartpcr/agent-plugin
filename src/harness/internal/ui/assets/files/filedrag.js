@@ -97,7 +97,10 @@ export default class extends HTMLElement {
       }
       const fig = el.closest('[data-name]');
       const href = absolute(el.dataset.drag);
-      e.dataTransfer.setData('DownloadURL', 'application/octet-stream:' + (fig ? fig.dataset.name : '') + ':' + href);
+      // DownloadURL is <type>:<name>:<url>: a colon in the name, which message
+      // text chooses, would put another address in the url's place.
+      const name = (fig ? fig.dataset.name : '').replace(/[:\p{Cc}]/gu, '_');
+      e.dataTransfer.setData('DownloadURL', 'application/octet-stream:' + name + ':' + href);
       e.dataTransfer.setData('text/uri-list', href);
       e.dataTransfer.setData('text/plain', href);
       if (fig && fig.dataset.ref) {

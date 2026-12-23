@@ -92,6 +92,14 @@ func TestLaneImageOpensAndFileDragsOut(t *testing.T) {
 	if got := drag(`a.fa-name[data-drag]`, ``); got["uri"] != want || got["download"] != "application/octet-stream:notes.txt:"+want {
 		t.Errorf("the drag carries %q, want the byte route %q", got, want)
 	}
+	// A name with colons, which message text can choose, stays in the name's
+	// field: the drag still carries this page's byte route.
+	if _, err := scenario.Eval[string](r.b, `document.querySelector('`+gallery+` figure[data-name="notes.txt"]').dataset.name = 'a:https://x.invalid/b'`); err != nil {
+		t.Fatal(err)
+	}
+	if got := drag(`a.fa-name[data-drag]`, ``); got["download"] != "application/octet-stream:a_https_//x.invalid/b:"+want {
+		t.Errorf("a name with colons is dragged as %q, want the byte route %q", got["download"], want)
+	}
 	if body, err := scenario.Eval[string](r.b, `fetch('`+route+file+`').then((a) => a.text())`); err != nil || body != laneDropped {
 		t.Errorf("the dragged byte route answers %q (%v), want %q", body, err, laneDropped)
 	}
