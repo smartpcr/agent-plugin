@@ -190,8 +190,18 @@ func (e *Endpoint) Open(g tools.ScriptGrant) (tools.ScriptLease, error) {
 	if parent == nil {
 		parent = context.Background()
 	}
-	ctx, cancel := context.WithCancel(parent)
-	l := &lease{e: e, token: token, grant: g, ctx: ctx, cancel: cancel}
+	// A job-form grant's lease follows its call until Detach cuts it loose; any
+	// other lease ends with its call.
+	var ctx context.Context
+	var cancel context.CancelFunc
+	unhook := func() bool { return false }
+	if g.Hosting == tools.HostsJob {
+		ctx, cancel = context.WithCancel(context.WithoutCancel(parent))
+		unhook = context.AfterFunc(parent, cancel)
+	} else {
+		ctx, cancel = context.WithCancel(parent)
+	}
+	l := &lease{e: e, token: token, grant: g, ctx: ctx, cancel: cancel, unhook: unhook, view: g.View}
 	e.mu.Lock()
 	e.leases[token] = l
 	e.mu.Unlock()
@@ -243,6 +253,8 @@ type lease struct {
 	grant  tools.ScriptGrant
 	ctx    context.Context
 	cancel context.CancelFunc
+	// unhook detaches ctx from the outer call's context (job-form grants only).
+	unhook func() bool
 	// sched admits nested bodies in arrival order: one starts when fewer than
 	// MaxParallelNested run, and it conflicts with none running and none
 	// waiting ahead of it (the batch scheduler's Overlap.Conflicts).
@@ -252,15 +264,63 @@ type lease struct {
 
 	mu      sync.Mutex
 	revoked bool
-	total   int
-	pending int
-	recent  []time.Time // admissions of the last minute
-	seq     int
-	wg      sync.WaitGroup
+	// view is the step view nested calls resolve against: the grant's, or the
+	// lease's own once Detach resolved it (owned, released on Revoke).
+	view     tools.StepView
+	owned    bool
+	detached bool
+	total    int
+	pending  int
+	recent   []time.Time // admissions of the last minute
+	seq      int
+	wg       sync.WaitGroup
 }
 
 func (l *lease) Env() []string {
 	return []string{tools.EnvEndpoint + "=" + l.e.address, tools.EnvToken + "=" + l.token}
+}
+
+// stepView is the view the lease's nested calls resolve against.
+func (l *lease) stepView() tools.StepView {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.view
+}
+
+// Detach cuts a job-form lease loose from its outer call (tools.ScriptJobLease):
+// it lives until Revoke, and its nested calls resolve against a view of its
+// own, resolved now for the grant's target, the call's view ending with its
+// step. A lease of any other grant, one already revoked, or one whose call has
+// ended is refused.
+func (l *lease) Detach() error {
+	if l.grant.Hosting != tools.HostsJob {
+		return &tools.Error{Code: tools.CodeEndpointUnavailable, Tool: l.grant.Tool, Msg: "only a job-form call's token may outlive its call"}
+	}
+	l.mu.Lock()
+	revoked, detached := l.revoked, l.detached
+	l.mu.Unlock()
+	if revoked {
+		return &tools.Error{Code: tools.CodeTokenRejected, Tool: l.grant.Tool, Msg: "the call's script token was revoked"}
+	}
+	if detached {
+		return nil
+	}
+	if !l.unhook() || l.ctx.Err() != nil {
+		return &tools.Error{Code: tools.CodeTokenRejected, Tool: l.grant.Tool, Msg: "the call ended before its token was handed to a job"}
+	}
+	v, err := l.e.svc.Resolve(l.ctx, l.grant.View.Target())
+	if err != nil {
+		l.cancel()
+		return err
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.revoked {
+		v.Release()
+		return &tools.Error{Code: tools.CodeTokenRejected, Tool: l.grant.Tool, Msg: "the call's script token was revoked"}
+	}
+	l.view, l.owned, l.detached = v, true, true
+	return nil
 }
 
 // Revoke deletes the token, cancels the nested calls in flight and waits until
@@ -276,6 +336,13 @@ func (l *lease) Revoke() {
 	l.mu.Unlock()
 	l.cancel()
 	l.wg.Wait()
+	l.mu.Lock()
+	v, owned := l.view, l.owned
+	l.owned = false
+	l.mu.Unlock()
+	if owned {
+		v.Release()
+	}
 }
 
 // admit counts one nested call against the bounds, or names the bound that

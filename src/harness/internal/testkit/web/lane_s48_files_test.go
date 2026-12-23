@@ -158,13 +158,15 @@ func laneS48Hostile(rec string) string {
 		`<div class='lanehostile' hx-get='/api/files/` + laneSession + `/list' hx-trigger='load'>host</div>`
 }
 
-// laneS48Answered reports whether every request b logged from index from on,
-// but its event streams, has an answer: a response or a failure. A stream is
-// the page's live subscription, open for as long as the page is; what it draws
-// is waited for on the page.
-func laneS48Answered(b *scenario.Browser, from int) bool {
+// laneS48Answered reports whether every request b logged from index from on
+// for the document load loader, but its event streams, has an answer: a
+// response or a failure. A stream is the page's live subscription, open for as
+// long as the page is; what it draws is waited for on the page. A request of
+// the page navigated away from is not the loaded page's: Chromium can leave it
+// with no answer at all (a manifest icon it was fetching when the page went).
+func laneS48Answered(b *scenario.Browser, from int, loader string) bool {
 	for _, q := range b.Evidence().Requests[from:] {
-		if q.Status == 0 && q.Failed == "" && q.Type != "EventSource" {
+		if q.Loader == loader && q.Status == 0 && q.Failed == "" && q.Type != "EventSource" {
 			return false
 		}
 	}
@@ -205,9 +207,18 @@ func TestLaneS48HostilePreview(t *testing.T) {
 	r.send(t, "Are you ready?")
 	r.waitFor(t, "the answer", shows("Ready.")+` && `+idle)
 	from := len(r.b.Evidence().Requests)
-	if err := r.b.Navigate(r.proxy.URL() + "/sessions/" + laneSession + "/files"); err != nil {
+	files := r.proxy.URL() + "/sessions/" + laneSession + "/files"
+	if err := r.b.Navigate(files); err != nil {
 		t.Fatal(err)
 	}
+	// The Files page's requests are those of its document's load.
+	doc := slices.IndexFunc(r.b.Evidence().Requests[from:], func(q scenario.BrowserRequest) bool {
+		return q.Type == "Document" && q.URL == files
+	})
+	if doc < 0 || r.b.Evidence().Requests[from+doc].Loader == "" {
+		t.Fatalf("the browser logged no document load of %s", files)
+	}
+	loader := r.b.Evidence().Requests[from+doc].Loader
 	settled := `!document.querySelector('.htmx-request, .htmx-swapping, .htmx-settling')`
 	row := func(name string) string {
 		return `[...document.querySelectorAll('#fb-list li.fb-row a')].find((a) => a.textContent === ` + jsStr(name) + `)`
@@ -217,14 +228,16 @@ func TestLaneS48HostilePreview(t *testing.T) {
 	// title (from its first prompt) is drawn in the navigation when the host
 	// has set it; the requests that count are those made once all that is
 	// done: every custom element defined, every image and font loaded, the
-	// title drawn, and every request the page sent answered.
-	loaded := `({ready: document.readyState === 'complete', defined: !document.querySelector(':not(:defined)'), images: [...document.images].every((i) => i.complete), fonts: document.fonts.status === 'loaded', title: document.querySelector('#sess-` + laneSession + ` > a')?.textContent === 'Are you ready?', settled: ` + settled + `})`
+	// title drawn, every request the page sent answered, and the attention
+	// lock granted to the page's notifier (notify.js marks it data-leading
+	// when the lock the page left gives it, after the page has loaded).
+	loaded := `({ready: document.readyState === 'complete', defined: !document.querySelector(':not(:defined)'), images: [...document.images].every((i) => i.complete), fonts: document.fonts.status === 'loaded', title: document.querySelector('#sess-` + laneSession + ` > a')?.textContent === 'Are you ready?', settled: ` + settled + `, leading: [...document.querySelectorAll('dsh-notify')].every((n) => !n.querySelector('[data-attention-stream]') || 'leading' in n.dataset)})`
 	var page map[string]bool
 	look, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	if scenario.Poll(look, func() bool {
 		var err error
-		if page, err = scenario.Eval[map[string]bool](r.b, loaded); err != nil || !laneS48Answered(r.b, from) {
+		if page, err = scenario.Eval[map[string]bool](r.b, loaded); err != nil || !laneS48Answered(r.b, from, loader) {
 			return false
 		}
 		for _, ok := range page {
@@ -236,7 +249,7 @@ func TestLaneS48HostilePreview(t *testing.T) {
 	}) != nil {
 		var open []string
 		for _, q := range r.b.Evidence().Requests[from:] {
-			if q.Status == 0 && q.Failed == "" && q.Type != "EventSource" {
+			if q.Loader == loader && q.Status == 0 && q.Failed == "" && q.Type != "EventSource" {
 				open = append(open, q.Type+" "+q.URL)
 			}
 		}

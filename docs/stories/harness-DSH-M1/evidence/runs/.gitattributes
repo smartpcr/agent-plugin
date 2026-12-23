@@ -1,0 +1,4 @@
+# Lane records are sealed: their last line is the SHA-256 of every byte before it,
+# including any CRLF a tool printed (Python's unittest on Windows). Keep them byte-exact.
+/win-*.txt -text
+/wsl-*.txt -text

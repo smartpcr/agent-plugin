@@ -271,7 +271,7 @@ func (a *activation) recordStart(s Spec) error {
 		return nil
 	}
 	v := Started{Run: a.run, Child: a.child, Creator: s.Creator.Session, ToolCall: s.ToolCall, Name: a.name,
-		Provider: ProviderLocal, Kind: a.seed.Kind, Depth: a.depth}
+		Provider: a.provider, Kind: a.seed.Kind, Depth: a.depth, Continues: a.continues, Message: a.message}
 	if s.Model != nil {
 		v.Route = string(s.Model.Route)
 	}
@@ -281,6 +281,9 @@ func (a *activation) recordStart(s Spec) error {
 		a.m.mu.Unlock()
 		return errorf(CodeLedger, err, "recording the start of %q in root %q", a.child, a.root)
 	}
+	a.m.mu.Lock()
+	a.m.placeLocked(a)
+	a.m.mu.Unlock()
 	a.mu.Lock()
 	a.recorded = true
 	a.mu.Unlock()
@@ -304,7 +307,7 @@ func (a *activation) recordSettled(r Result) error {
 		return nil
 	}
 	v := Settled{Run: a.run, Child: a.child, Stop: r.Stop, Diagnostic: r.Diagnostic,
-		Output: bound(r.Output, a.m.cfg.NoticeMaxBytes), Cleanup: r.Cleanup}
+		Output: bound(r.Output, a.m.cfg.NoticeMaxBytes), Cleanup: r.Cleanup, Usage: r.Usage, Confined: r.Confined}
 	ctx := context.Background()
 	wait, appended := a.m.retry, false
 	for {

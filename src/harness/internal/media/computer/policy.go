@@ -82,7 +82,7 @@ func (s *Seam) Guard(_ context.Context, c tools.Call) *tools.Denial {
 	} else if l := s.seen[c.Agent()]; c.Name() == ToolListWindows {
 		err = s.appListed(l, a.App)
 	} else {
-		err = s.listed(l, WindowRef{App: a.App, Window: a.Window})
+		err = s.listed(l, WindowRef(a))
 	}
 	if err == nil {
 		return nil

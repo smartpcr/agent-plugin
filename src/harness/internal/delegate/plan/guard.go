@@ -145,12 +145,13 @@ func (g *Guard) Check(ctx context.Context, c tools.Call) *tools.Denial {
 		g.uncap(ref.Session)
 		return nil
 	}
-	if g.cfg.Enforcement == EnforceGuidance || g.admits(c) {
+	effects := callEffects(c)
+	if g.cfg.Enforcement == EnforceGuidance || g.admits(c, effects) {
 		return nil
 	}
-	if d := c.Tool(); d != nil && slices.Contains(d.Effects(), tools.EffectProcess) {
-		// A command: whatever else it declares, the sandbox it runs in bounds
-		// what it writes, so it runs under the read-only clamp or not at all.
+	if sandboxed(effects) {
+		// A command: the sandbox it runs in bounds what it writes, so it runs
+		// under the read-only clamp or not at all.
 		if err := g.capRead(ref.Session); err != nil {
 			return &tools.Denial{Code: CodeReadOnly, Reason: fmt.Sprintf(
 				"plan mode runs commands only under a read-only sandbox, which cannot be applied (%v); leave plan mode with %s", err, ExitTool)}
@@ -159,6 +160,36 @@ func (g *Guard) Check(ctx context.Context, c tools.Call) *tools.Denial {
 	}
 	return &tools.Denial{Code: CodeReadOnly, Reason: fmt.Sprintf(
 		"plan mode is active: %s may change state; submit the plan with %s to leave plan mode", c.Name(), ExitTool)}
+}
+
+// boundedBySandbox are the effects the session sandbox, and so the read-only
+// clamp, bounds: a session or config change happens outside it.
+var boundedBySandbox = []tools.Effect{tools.EffectFiles, tools.EffectProcess, tools.EffectNetwork}
+
+// callEffects is the effects of c (tools.Declaration.EffectsOf), nil for a call
+// refused at resolve.
+func callEffects(c tools.Call) []tools.Effect {
+	d := c.Tool()
+	if d == nil {
+		return nil
+	}
+	return d.EffectsOf(c.Arguments())
+}
+
+// sandboxed reports whether a call with effects is a command the session
+// sandbox wholly bounds: it starts a process, and every effect it declares is
+// one the clamp governs. A call that also changes the session (attaching a
+// plugin, whose process runs under its own confinement) is not one.
+func sandboxed(effects []tools.Effect) bool {
+	if !slices.Contains(effects, tools.EffectProcess) {
+		return false
+	}
+	for _, e := range effects {
+		if !slices.Contains(boundedBySandbox, e) {
+			return false
+		}
+	}
+	return true
 }
 
 // stateOf is the plan state of ref's step: the captured one, or with none
@@ -189,12 +220,11 @@ func (g *Guard) Section(ctx context.Context, ref agent.Ref) string {
 	return ""
 }
 
-func (g *Guard) admits(c tools.Call) bool {
+func (g *Guard) admits(c tools.Call, effects []tools.Effect) bool {
 	if slices.Contains(conversational, c.Name()) || slices.Contains(g.cfg.AllowTools, c.Name()) {
 		return true
 	}
-	d := c.Tool()
-	return d != nil && slices.Equal(d.Effects(), []tools.Effect{tools.EffectNone})
+	return slices.Equal(effects, []tools.Effect{tools.EffectNone})
 }
 
 // capRead clamps session s to read-only until plan mode is left.

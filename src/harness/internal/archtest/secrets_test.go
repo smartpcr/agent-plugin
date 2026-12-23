@@ -1,7 +1,6 @@
 package archtest
 
 import (
-	"os"
 	"testing"
 	"testing/fstest"
 )
@@ -12,7 +11,8 @@ import (
 //
 //dsh:test DH-T-HUMAN-10
 func TestRevealOnlyFromListedCallers(t *testing.T) {
-	found, err := Reveals(os.DirFS(moduleDirs[HarnessModule]))
+	t.Parallel()
+	found, err := Reveals(harnessTree(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -27,7 +27,8 @@ func TestRevealOnlyFromListedCallers(t *testing.T) {
 //
 //dsh:test DH-T-HUMAN-12
 func TestNoSetenvOutsideTheStarter(t *testing.T) {
-	found, err := EnvWrites(os.DirFS(moduleDirs[HarnessModule]))
+	t.Parallel()
+	found, err := EnvWrites(harnessTree(t))
 	if err != nil {
 		t.Fatal(err)
 	}

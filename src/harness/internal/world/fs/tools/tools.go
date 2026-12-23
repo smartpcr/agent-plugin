@@ -2,7 +2,8 @@
 // sec. 6.2 "Tools exposed to the model"): the six file tools read, write, edit,
 // apply_patch, glob and grep, each declared from a Go argument struct and
 // registered in tools.Service, plus read_image (DH-D-FS-7) while the
-// attachment store is mounted. Every file access goes through the operation
+// attachment store is mounted, and the optional str_replace_editor (DH-D-FS-8,
+// editor.go), off by default. Every file access goes through the operation
 // service (world/fs/ops), so every mutation is fenced by the session's policy
 // and every read and write is observed; no tool imports a provider.
 //
@@ -59,6 +60,7 @@ const (
 	ApplyPatchName = "apply_patch"
 	GlobName       = "glob"
 	GrepName       = "grep"
+	EditorName     = "str_replace_editor"
 )
 
 // Defaults of Config (filesystem.md sec. 6.1 tools.Config, and the tool table).
@@ -78,11 +80,14 @@ const (
 type Config struct {
 	// ApplyPatch registers apply_patch; nil is true (DH-ADR-35: on by default).
 	ApplyPatch *bool `json:"applyPatch,omitempty"`
+	// Editor configures str_replace_editor, which is off by default.
+	Editor EditorConfig `json:"editor,omitempty"`
 	// ReadImage registers read_image while the attachment store
 	// (attachments.Key) is mounted; nil is true (DH-D-FS-7).
 	ReadImage *bool `json:"readImage,omitempty"`
 	// Tools, when not empty, are the only tools registered, by model-facing name
-	// (read, write, edit, apply_patch, glob, grep, read_image); the switches
+	// (read, write, edit, apply_patch, glob, grep, read_image,
+	// str_replace_editor); the switches
 	// above still apply. A preset's small capability set uses it, as minimal's
 	// read_image only (bundle-preset.md §6.2). An unknown name is an error.
 	Tools []string `json:"tools,omitempty"`
@@ -125,6 +130,7 @@ func (c Config) normalized() Config {
 	c.GrepMaxLineBytes = or(c.GrepMaxLineBytes, DefaultGrepMaxLineBytes)
 	c.SpillMaxMatches = max(or(c.SpillMaxMatches, DefaultSpillMaxMatches), c.GrepMaxMatches)
 	c.SearchMaxBytes = or(c.SearchMaxBytes, DefaultSearchMaxBytes)
+	c.Editor.MaxOutputChars = or(c.Editor.MaxOutputChars, DefaultEditorMaxOutputChars)
 	return c
 }
 
@@ -134,6 +140,7 @@ type files struct {
 	ops   *ops.Service
 	spill spill.Store
 	cfg   Config
+	undo  *history // str_replace_editor's undo_edit
 }
 
 // Declarations are the enabled tools over o; store may be nil (read then has
@@ -145,12 +152,15 @@ func Declarations(o *ops.Service, store spill.Store, cfg Config) ([]*htools.Decl
 	if o == nil {
 		return nil, errors.New("fs.tools: the operation service is required")
 	}
-	f := &files{ops: o, spill: store, cfg: cfg.normalized()}
+	f := &files{ops: o, spill: store, cfg: cfg.normalized(), undo: newHistory()}
 	all := []*htools.Declaration{f.read(), f.write(), f.edit()}
 	if cfg.ApplyPatch == nil || *cfg.ApplyPatch {
 		all = append(all, f.applyPatch())
 	}
 	all = append(all, f.glob(), f.grep())
+	if cfg.Editor.Enabled {
+		all = append(all, f.editor())
+	}
 	var ds []*htools.Declaration
 	for _, d := range all {
 		if err := d.Err(); err != nil {
@@ -164,7 +174,7 @@ func Declarations(o *ops.Service, store spill.Store, cfg Config) ([]*htools.Decl
 }
 
 // toolNames are the names Config.Tools may list.
-var toolNames = []string{ReadName, WriteName, EditName, ApplyPatchName, GlobName, GrepName, ReadImageName}
+var toolNames = []string{ReadName, WriteName, EditName, ApplyPatchName, GlobName, GrepName, ReadImageName, EditorName}
 
 func (c Config) checkTools() error {
 	for _, n := range c.Tools {
@@ -237,6 +247,11 @@ func outsideRoots(o *ops.Service) htools.Policy {
 			path = in.FilePath
 		case *EditIn:
 			path = in.FilePath
+		case EditorIn:
+			if !in.mutates() {
+				return htools.Allow()
+			}
+			path = in.Path
 		default:
 			return htools.Allow()
 		}

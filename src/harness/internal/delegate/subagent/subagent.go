@@ -8,6 +8,7 @@ import (
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
@@ -50,6 +51,10 @@ type Spec struct {
 	// Provider prepares a fresh child (A4): nil spawns it with an empty log;
 	// package local has the spawn and fork providers. A resume prepares nothing.
 	Provider Preparer
+	// Runner, when set, runs the child as another process (DH-D-SUBAGENT-7)
+	// instead of an in-process agent; Provider must then be nil. The child's
+	// Activation has no Agent.
+	Runner Runner
 	// Sandbox is the mode the child asks for; "" is its creator's. The child
 	// runs at most at its creator's mode whatever it asks (the delegation cap).
 	Sandbox sandbox.Mode
@@ -65,6 +70,11 @@ type Spec struct {
 	// it at S3; a child that answers outside it is sent one repair message,
 	// and an answer still invalid settles StopError.
 	OutputSchema json.RawMessage
+
+	// continues is the previous run of a resumed child (Started.Continues);
+	// message the id of the message a follow-up run takes (Started.Message).
+	continues string
+	message   string
 }
 
 // Capabilities are the start-time facts a provider declares
@@ -92,6 +102,8 @@ type Capable interface {
 // lacks names the first capability s needs that c does not have, "" for none.
 func (c Capabilities) lacks(s Spec) string {
 	switch {
+	case s.Resume && !c.Continuable:
+		return "continuable"
 	case s.Preset != "" && !c.Preset:
 		return "preset"
 	case s.Model != nil && !c.ModelOptions:
@@ -167,12 +179,16 @@ func over(n, limit int) bool { return limit >= 0 && n >= limit }
 // StopReason is how a run ended.
 type StopReason string
 
-// The stop reasons.
+// The stop reasons. Each needs a ui/work/tree State and a
+// work.tree.state.<reason> label in the message catalogue.
 const (
 	StopCompleted   StopReason = "completed"
 	StopAborted     StopReason = "aborted"
 	StopError       StopReason = "error"
 	StopStartFailed StopReason = "start-failed"
+	// StopMaxTokens ends a run whose child ran out of context; its partial
+	// answer is the output (DH-LIB-CODEX-R6).
+	StopMaxTokens StopReason = "max-tokens"
 	// StopInterrupted closes a run a dead host left open (ledger only).
 	StopInterrupted StopReason = "interrupted"
 )
@@ -194,14 +210,35 @@ type Result struct {
 	// Diagnostic explains an error, an abort's cause or a failed cleanup.
 	Diagnostic string
 	Cleanup    CleanupState
+	// Usage is the tokens an external child's product reported for the run
+	// (DH-D-SUBAGENT-8), copied into subagent/settled; nil when it reported
+	// none. A local child's usage is in its own session.
+	Usage *vocab.Usage
+	// Confined is how the host confirmed an external run's start was
+	// confined, copied into subagent/settled; "" for a local child.
+	Confined Confined
 }
+
+// Confined is an external run's confinement in subagent/settled: what the
+// host confirmed for its start, never more (subagent-team.md open item 1).
+type Confined string
+
+// The confinements of an external run.
+const (
+	ConfinedFull    Confined = "full"
+	ConfinedPartial Confined = "partial"
+	// ConfinedByProduct: the host started it unconfined, so the product
+	// applies its own mode (DH-ADR-SUBAGENT-7).
+	ConfinedByProduct Confined = "by-product"
+)
 
 // Activation is one child run.
 type Activation interface {
 	// Child is the child's session id; Name its label among the owner's children.
 	Child() session.ID
 	Name() string
-	// Agent is the child agent; it gives no way to dispose it.
+	// Agent is the child agent; it gives no way to dispose it. It is nil for a
+	// child run by a Runner, which is another process.
 	Agent() agent.Agent
 	// Result blocks until the run has settled, never before the child was
 	// released.
@@ -244,6 +281,13 @@ type Runtime interface {
 // Key is the delegation runtime's service key.
 var Key = cordis.NewServiceKey[Runtime]("subagent.manager")
 
+// RunnerKey is the key a provider component publishes its Runner under,
+// "subagent.runner." + its provider name; a delegation target naming the
+// provider looks it up at each call.
+func RunnerKey(provider string) cordis.ServiceKey[Runner] {
+	return cordis.NewServiceKey[Runner]("subagent.runner." + provider)
+}
+
 // Code is a closed subagent error code.
 type Code string
 
@@ -277,6 +321,17 @@ const (
 	// CodeUnsupported refuses at A1 a request the provider lacks the
 	// capability for; nothing of the child exists.
 	CodeUnsupported Code = "subagent/unsupported-capability"
+	// CodeNotContinuable refuses a message to a settled external child whose
+	// provider keeps no session to resume (DH-T-SUBAGENT-33).
+	CodeNotContinuable Code = "subagent/not-continuable"
+	// CodeDeliveryUnknown refuses a resend of a message whose external
+	// follow-up run a host that exited left open: whether the child took it
+	// is unknown, so it is neither acknowledged nor sent again.
+	CodeDeliveryUnknown Code = "subagent/delivery-unknown"
+	// CodeUnavailable: an external provider's product is missing, cannot be
+	// started directly or is older than its minimum version; refused before
+	// any task text is sent (DH-D-SUBAGENT-8).
+	CodeUnavailable Code = "subagent/unavailable"
 )
 
 // Error is a subagent error with a closed code.
@@ -320,6 +375,9 @@ var (
 	ErrNotAncestor    = &Error{Code: CodeNotAncestor}
 	ErrTargetInactive = &Error{Code: CodeTargetInactive}
 	ErrUnsupported    = &Error{Code: CodeUnsupported}
+	// ErrUnavailable is wrapped by a Runner's start error for a product that
+	// is not there; the start then fails with CodeUnavailable.
+	ErrUnavailable = &Error{Code: CodeUnavailable}
 )
 
 func errorf(c Code, err error, format string, args ...any) error {

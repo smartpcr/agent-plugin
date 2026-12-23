@@ -51,6 +51,9 @@ func run(args []string) int {
 	if len(args) > 1 && args[0] == "fake-hold" {
 		return hold(args[1])
 	}
+	if v := os.Getenv("FAKE_SSH_HOLD"); v != "" {
+		waitWhile(v)
+	}
 	record("start")
 	defer record("exit")
 	if msg := os.Getenv("FAKE_SSH_REFUSE"); msg != "" {
@@ -140,9 +143,6 @@ func serve(words []string) int {
 	o.Digest = os.Getenv("FAKE_SSH_DIGEST")
 	o.NoWatch = os.Getenv("FAKE_SSH_NO_WATCH") != ""
 	o.NoWatchMethod = os.Getenv("FAKE_SSH_OLD_HELPER") != ""
-	if v := os.Getenv("FAKE_SSH_DROP"); v != "" {
-		go dropOn(v)
-	}
 	if v := os.Getenv("FAKE_SSH_STOP_FAULT"); v != "" {
 		o.StopFault = errors.New(v)
 	}
@@ -165,6 +165,11 @@ func serve(words []string) int {
 	if v := os.Getenv("FAKE_SSH_EXIT_AFTER"); v != "" {
 		n, _ := strconv.ParseInt(v, 10, 64)
 		out = &cutoff{w: os.Stdout, left: n}
+	}
+	if v := os.Getenv("FAKE_SSH_DROP"); v != "" {
+		g := &gate{w: out}
+		out = g
+		go dropOn(v, g)
 	}
 	if err := helper.Serve(context.Background(), helper.Pipe(os.Stdin, out), o); err != nil {
 		fmt.Fprintln(os.Stderr, "fake ssh: helper:", err)
@@ -197,16 +202,46 @@ func (c *cutoff) Write(b []byte) (int, error) {
 
 func (c *cutoff) Close() error { return c.w.Close() }
 
+// gate passes writes through until dropOn shuts it for good.
+type gate struct {
+	mu sync.Mutex
+	w  io.WriteCloser
+}
+
+func (g *gate) Write(b []byte) (int, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.w.Write(b)
+}
+
+func (g *gate) Close() error { return g.w.Close() }
+
+// shut blocks every later write, so nothing more reaches the host.
+func (g *gate) shut() { g.mu.Lock() }
+
 // dropOn ends the process as a dropped connection once it removed the file
-// path; only one fake wins the removal, so the redial is served.
-func dropOn(path string) {
+// path; only one fake wins the removal, so the redial is served. The output is
+// shut before "cut" is recorded: a test that saw the cut knows no reply was
+// served after it, so the next call cannot succeed on the dropped connection.
+func dropOn(path string, out *gate) {
 	tick := time.NewTicker(20 * time.Millisecond)
 	defer tick.Stop()
 	for range tick.C {
 		if os.Remove(path) == nil {
+			out.shut()
 			record("cut")
 			record("exit")
 			os.Exit(255)
+		}
+	}
+}
+
+// waitWhile waits, at most a minute, while the file path exists: a remote not
+// reachable yet, so a test can order what happens before a redial is served.
+func waitWhile(path string) {
+	for deadline := time.Now().Add(time.Minute); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		if _, err := os.Stat(path); os.IsNotExist(err) {
+			return
 		}
 	}
 }

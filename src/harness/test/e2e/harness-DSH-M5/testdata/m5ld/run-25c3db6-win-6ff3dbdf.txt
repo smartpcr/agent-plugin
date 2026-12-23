@@ -1,0 +1,14 @@
+m5ld run record
+commit: 25c3db6ae707f76de1e21369cf119635284fad7e
+command: GOWORK=off go -C src/harness test -tags= -count=200 -run '^TestWithdrawnConsentDropsTheField$' ./internal/session/logupload
+resolved: GOWORK=off GOFLAGS=-p=16 GOMAXPROCS=16 DSH_GATE_SELF= go -C src/harness test -tags= -count=200 -run ^TestWithdrawnConsentDropsTheField$ ./internal/session/logupload
+host: windows/amd64
+go: go version go1.27.5 windows/amd64
+worktree: clean before the run
+started: 2026-12-22T21:31:26Z
+elapsed: 71.2
+exit: 0
+--- output ---
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/logupload	61.497s
+--- end of output ---
+sha256: 9051cda21d032fcb3d8a5a34ef21086a2efec776aedb6098ab5360530fdfcc42

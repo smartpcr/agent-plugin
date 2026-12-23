@@ -22,12 +22,16 @@ import (
 //dsh:test DH-T-NODEPROC-5
 func TestRunTimeoutStopsTheTreeHoldingItsOutput(t *testing.T) {
 	bin := launcher.Build(t, ".", "./testdata/echo")
+	// The bound leaves the freshly built program time to start, start its
+	// grandchild and print the pid on a loaded machine (go test -p=8, a first
+	// run's malware scan on Windows); the program hangs, so it always expires.
+	const within = 10 * time.Second
 	start := time.Now()
-	h, err := launcher.Run(t, 2*time.Second, launcher.Program{Argv: []string{bin, "tree"}})
+	h, err := launcher.Run(t, within, launcher.Program{Argv: []string{bin, "tree"}})
 	if !errors.Is(err, launcher.ErrTimeout) {
 		t.Fatalf("Run = %v, want ErrTimeout", err)
 	}
-	if took := time.Since(start); took > 2*time.Second+3*launcher.Grace {
+	if took := time.Since(start); took > within+3*launcher.Grace {
 		t.Errorf("the timed-out run took %s to return", took)
 	}
 	grandchild, perr := strconv.Atoi(strings.TrimSpace(h.Stdout.String()))
@@ -222,6 +226,42 @@ func TestSpawnCleanupStopsASurvivingTree(t *testing.T) {
 	if !subprocesstest.Exited(h.Process.Pid()) {
 		t.Fatalf("pid %d outlived its cleanup", h.Process.Pid())
 	}
+}
+
+// Once a test's trees were stopped at its deadline (Expire), a tree its body
+// starts is stopped before Spawn returns: the stop that would have ended it is
+// already over, so nothing else would. A tree one of its cleanups starts is left
+// to run, and so is any tree once the mark is renewed.
+func TestTreeStartedAfterExpireIsStopped(t *testing.T) {
+	bin := launcher.Build(t, ".", "./testdata/echo")
+	// "home" prints DSH_HOME and exits 0 by itself: its output shows it was not
+	// stopped on the way.
+	ran := func(t *testing.T, when string) {
+		t.Helper()
+		h, err := launcher.Run(t, 30*time.Second, launcher.Program{Argv: []string{bin, "home"}, Env: []string{"DSH_HOME=ran"}})
+		if got := strings.TrimSpace(h.Stdout.String()); err != nil || got != "ran" || h.Process.ExitCode() != 0 {
+			t.Errorf("a program started %s printed %q and exited %d (%v); want it left to run", when, got, h.Process.ExitCode(), err)
+		}
+	}
+	if err := launcher.Expire(t.Name()); err != nil {
+		t.Fatalf("Expire with no tree running: %v", err)
+	}
+	t.Cleanup(func() { launcher.Renew(t.Name()) })
+	t.Run("body", func(t *testing.T) {
+		h := launcher.Spawn(t, launcher.Program{Argv: []string{bin, "sleep"}})
+		// The program sleeps for an hour: it has exited only if it was stopped.
+		if !h.Await(3 * launcher.Grace) {
+			t.Fatal("a tree the body started after Expire still runs")
+		}
+		if !subprocesstest.Exited(h.Process.Pid()) {
+			t.Fatalf("pid %d outlived the stop", h.Process.Pid())
+		}
+	})
+	t.Run("cleanup", func(t *testing.T) {
+		t.Cleanup(func() { ran(t, "from a cleanup after Expire") })
+	})
+	launcher.Renew(t.Name())
+	ran(t, "after Renew")
 }
 
 // A launched program that does not exit when its standard input closes is

@@ -10,14 +10,17 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"io/fs"
 	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -37,6 +40,7 @@ import (
 // once without dsh_testupdatekey as release.yml builds it.
 
 const (
+	sumpFeature   = "senders_uploads_importer_and_updater_signed_update_manifest_publisher.feature"
 	sumpModule    = "github.com/smartpcr/agent-plugin/tools/harness-gate"
 	sumpVersion   = "1.2.3"
 	sumpChannel   = "stable"
@@ -312,6 +316,16 @@ type sumpWorld struct {
 	gateRun    sumpRun
 	releaseDir string
 	keyText    string
+
+	// P-16
+	repo     string
+	prHead   string
+	row      string
+	pr       sumpPR
+	verdict  sumpReview
+	reviewed string
+	worktree string
+	passed   map[string]bool
 }
 
 func (w *sumpWorld) mkdir(name string) (string, error) {
@@ -994,8 +1008,7 @@ func (w *sumpWorld) gateExitsReporting(code int, line string) error {
 // command's summary carries the candidate's update-metadata line: Step.updateMetadata
 // records publish.NoUpdateMetadata only on the branch that returns before calling the
 // step, while a call that succeeds records its four files "(test-key, C243)" and one that
-// fails exits 1. The in-process spy on runPublish is TestPublishReleaseKind
-// (publishcmd_test.go).
+// fails exits 1. The direct zero-call spy assertion is publishStepSpyNeverCalled.
 func (w *sumpWorld) updateStepNeverRan(line string) error {
 	if line != publish.NoUpdateMetadata {
 		return fmt.Errorf("the scenario expects %q, but a release that skips the step records %q", line, publish.NoUpdateMetadata)
@@ -1029,6 +1042,56 @@ func (w *sumpWorld) updateStepNeverRan(line string) error {
 	}
 	if strings.Contains(w.gateRun.out, "("+string(publish.ReleaseTestKey)+", C243)") {
 		return fmt.Errorf("harness-gate publish reports update-metadata assets:\n%s", w.gateRun.out)
+	}
+	return nil
+}
+
+// publishStepSpyNeverCalled runs in-process the publish.Step that runPublish builds for
+// the scenario's release kind with no DSH_UPDATE_KEY, its UpdateMetadata (the seam
+// runPublish fills from publishUpdateMetadata) a counting spy around the real step, and
+// asserts the spy recorded zero calls while the release was still published.
+func (w *sumpWorld) publishStepSpyNeverCalled(kind string) error {
+	k, err := publish.ParseReleaseKind(kind)
+	if err != nil {
+		return err
+	}
+	if k != w.kind {
+		return fmt.Errorf("the scenario's release kind is %q, not %q", w.kind, k)
+	}
+	key, err := publish.ParseUpdateKey(os.Getenv(publish.UpdateKeyEnv))
+	if err != nil {
+		return err
+	}
+	if key != nil {
+		return fmt.Errorf("%s is set; the scenario configures no update key", publish.UpdateKeyEnv)
+	}
+	out, client := w.out, w.client
+	defer func() { w.out, w.client = out, client }()
+	p, err := w.plan("public-in-process")
+	if err != nil {
+		return err
+	}
+	w.calls = 0
+	c, err := w.step(key, "stable").Run(context.Background(), p)
+	if err != nil {
+		return fmt.Errorf("the in-process %s release failed: %w", k, err)
+	}
+	if w.calls != 0 {
+		return fmt.Errorf("the update-metadata spy recorded %d calls for a %s release, want 0", w.calls, k)
+	}
+	if len(w.client.releases) != 1 {
+		return fmt.Errorf("the in-process %s release created %d releases, want 1", k, len(w.client.releases))
+	}
+	for _, a := range w.client.releases[0].Assets {
+		if slices.Contains(publish.UpdateMetadataFiles, a.Name) {
+			return fmt.Errorf("the in-process %s release attaches %s", k, a.Name)
+		}
+	}
+	if f := sumpUpdateFiles(w.out); len(f) != 0 {
+		return fmt.Errorf("the in-process %s release wrote update-metadata files: %q", k, f)
+	}
+	if c.UpdateMetadata != publish.NoUpdateMetadata {
+		return fmt.Errorf("the in-process %s release records %q, want %q", k, c.UpdateMetadata, publish.NoUpdateMetadata)
 	}
 	return nil
 }
@@ -1233,10 +1296,864 @@ func (w *sumpWorld) noUpdateFilesInRelease() error {
 	return nil
 }
 
+// ---------------------------------------------------------------------------
+// Scenario: Review-crew outcome recorded against the merged files (P-16, P-131).
+
+const (
+	sumpEvidenceRel = "docs/stories/harness-DSH-M5/evidence/DH-S-50.md"
+	sumpReviewRel   = "docs/stories/harness-DSH-M5/reviews/P-16.md"
+	sumpRowHeading  = "### P-16 review outcome (P-131 (4))"
+	sumpReviewTest  = "tools/harness-gate/publish/updatekey_review_test.go"
+	sumpT0          = "bfca331bc9ad8bd632641e9f352726c82a9625b1" // P-131 (2)'s <t0>, superseded by <t>
+	sumpR0          = "f7939e1cabce2d6f5bf15c4a2fe02eef65837c0f" // P-131 (2)'s <r0>, superseded by <r>
+	sumpRepoSlug    = "smartpcr/agent-plugin"
+	sumpGateRel     = "tools/harness-gate/"
+	sumpKeyDirRel   = "tools/harness-gate/publish/testdata/updatekey/"
+	sumpFeedRel     = "src/harness/internal/testkit/updatefeed/testdata/"
+	sumpReviewer    = "independent reviewer agent that wrote none of the P-16 files, started on the operator's approval of 2026-12-22 and accepted by the operator on 2026-12-23 (COMMENT review 6475331302 on #818); supporting evidence by Stage 3.20's implementation agent in " + sumpReviewRel
+	sumpAcceptedBy  = "the operator answered yes on 2026-12-23 at 02:22 PT, so it counts as the crew's verdict review (P-131 (7), plan revision #900)"
+	sumpGitHubFail  = "fail (preflight: service:github-test-repo)"
+)
+
+// sumpP16Files are the files P-16's review covers; a name ending in "/" is a directory.
+var sumpP16Files = []string{
+	"tools/harness-gate/publish/updatemanifest.go",
+	"tools/harness-gate/publish/testupdatekey_on.go",
+	"tools/harness-gate/publish/testupdatekey_off.go",
+	sumpKeyDirRel,
+	"tools/harness-gate/publishcmd.go",
+	".github/workflows/release.yml",
+}
+
+// sumpItemFiles is P-131 (2)'s item-file pathspec.
+var sumpItemFiles = append(slices.Clone(sumpP16Files),
+	"tools/harness-gate/publish/updatemanifest_test.go",
+	"tools/harness-gate/publishcmd_untagged_test.go",
+	sumpReviewTest,
+	sumpFeedRel,
+)
+
+// sumpP16Items is P-131 (2)'s file map and P-131 (4)'s item tests, by item number.
+var sumpP16Items = []struct{ files, tests []string }{
+	{append(slices.Clone(sumpP16Files[:5]), sumpItemFiles[6], sumpItemFiles[7]), []string{"TestReleaseKindCheck", "TestPublishUntaggedRefusesTestKey"}},
+	{append(slices.Clone(sumpP16Files[:5]), sumpItemFiles[6]), []string{"TestUpdateMetadataWithoutKeyFailsClosed"}},
+	{[]string{sumpP16Files[5], sumpP16Files[4], sumpP16Files[0], sumpItemFiles[8]}, []string{"TestReleaseWorkflowScopesUpdateKey"}},
+	{append(slices.Clone(sumpP16Files[:5]), sumpItemFiles[8], sumpFeedRel), []string{"TestCommittedUpdateKeyIsTestOnly"}},
+}
+
+type sumpComment struct {
+	ID       int64  `json:"id"`
+	Body     string `json:"body"`
+	Path     string `json:"path"`
+	ReviewID int64  `json:"pull_request_review_id"`
+	Created  string `json:"created_at"`
+	User     struct {
+		Login string `json:"login"`
+	} `json:"user"`
+}
+
+type sumpReview struct {
+	ID        int64  `json:"id"`
+	Body      string `json:"body"`
+	State     string `json:"state"`
+	CommitID  string `json:"commit_id"`
+	Submitted string `json:"submitted_at"`
+	User      struct {
+		Login string `json:"login"`
+	} `json:"user"`
+}
+
+type sumpPR struct {
+	number         int
+	State          string `json:"state"`
+	HeadRefOid     string `json:"headRefOid"`
+	MergeCommit    struct{ Oid string }
+	commits        []string
+	reviews        []sumpReview
+	reviewComments []sumpComment
+	issueComments  []sumpComment
+}
+
+var (
+	sumpFindingRe = regexp.MustCompile("^`([^`]+):\\d+` \u2014 ")
+	sumpListedRe  = regexp.MustCompile("(?m)^  - id `(\\d+)`.*$")
+)
+
+func sumpGit(dir string, args ...string) (string, error) {
+	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		return "", fmt.Errorf("git %s: %v: %s", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
+func sumpGh(dir string, args ...string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "gh", args...)
+	cmd.Dir, cmd.Env = dir, append(os.Environ(), "GH_PROMPT_DISABLED=1")
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("%s: gh %s: %v: %s", sumpGitHubFail, strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
+	}
+	return out, nil
+}
+
+// sumpGhList reads every page of a list endpoint; gh may print one array per page.
+func sumpGhList[T any](dir, path string) ([]T, error) {
+	out, err := sumpGh(dir, "api", "--paginate", "repos/"+sumpRepoSlug+"/"+path)
+	if err != nil {
+		return nil, err
+	}
+	var all []T
+	for dec := json.NewDecoder(bytes.NewReader(out)); dec.More(); {
+		var page []T
+		if err := dec.Decode(&page); err != nil {
+			return nil, fmt.Errorf("decode %s: %w", path, err)
+		}
+		all = append(all, page...)
+	}
+	return all, nil
+}
+
+// diffFiles is git diff --name-only a b over the given files.
+func (w *sumpWorld) diffFiles(a, b string, files []string) (string, error) {
+	return sumpGit(w.repo, append([]string{"diff", "--name-only", a, b, "--"}, files...)...)
+}
+
+// rowHas checks that the row holds each text as a whole line, or as the start of one
+// followed by a space.
+func (w *sumpWorld) rowHas(lines ...string) error {
+	var errs []error
+	for _, l := range lines {
+		if !strings.Contains(w.row+"\n", "\n"+l+"\n") && !strings.Contains(w.row, "\n"+l+" ") {
+			errs = append(errs, fmt.Errorf("the P-16 row has no line %q", l))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// rowBlock is the row's text from the line start marks up to the next line that begins
+// with one of ends.
+func (w *sumpWorld) rowBlock(start string, ends ...string) (string, error) {
+	_, rest, ok := strings.Cut(w.row, "\n"+start)
+	if !ok {
+		return "", fmt.Errorf("the P-16 row has no %q", start)
+	}
+	stop := len(rest)
+	for _, e := range ends {
+		if i := strings.Index(rest, "\n"+e); i >= 0 {
+			stop = min(stop, i)
+		}
+	}
+	return rest[:stop], nil
+}
+
+func (w *sumpWorld) p16PRHead(mainRef string) error {
+	root, err := sumpModuleRoot()
+	if err != nil {
+		return err
+	}
+	if w.repo, err = sumpGit(root, "rev-parse", "--show-toplevel"); err != nil {
+		return err
+	}
+	if shallow, err := sumpGit(w.repo, "rev-parse", "--is-shallow-repository"); err != nil {
+		return err
+	} else if shallow != "false" {
+		return errors.New("the checkout is shallow; P-16 needs its full history (fetch-depth: 0)")
+	}
+	if err := w.needCommit(mainRef, "main"); err != nil {
+		return err
+	}
+	if w.prHead, err = sumpGit(w.repo, "rev-parse", "HEAD"); err != nil {
+		return err
+	}
+	doc, err := sumpGit(w.repo, "show", "HEAD:"+sumpEvidenceRel)
+	if err != nil {
+		return err
+	}
+	if n := strings.Count(doc, "\n"+sumpRowHeading+"\n"); n != 1 {
+		return fmt.Errorf("%s at HEAD %s holds %d P-16 rows (%q), want 1", sumpEvidenceRel, w.prHead, n, sumpRowHeading)
+	}
+	w.row = sumpRowOf(doc)
+	return nil
+}
+
+// sumpRowOf is the P-16 row of an evidence file, without its heading.
+func sumpRowOf(doc string) string {
+	_, row, _ := strings.Cut(doc, "\n"+sumpRowHeading)
+	row, _, _ = strings.Cut(row, "\n## ")
+	return row
+}
+
+// needCommit makes rev resolve in the checkout, fetching ref from origin when it does not.
+func (w *sumpWorld) needCommit(rev, ref string) error {
+	if _, err := sumpGit(w.repo, "cat-file", "-e", rev+"^{commit}"); err == nil {
+		return nil
+	}
+	if _, err := sumpGit(w.repo, "fetch", "--quiet", "origin", ref); err != nil {
+		return err
+	}
+	_, err := sumpGit(w.repo, "cat-file", "-e", rev+"^{commit}")
+	return err
+}
+
+func (w *sumpWorld) p16ReadPR(number int) error {
+	if _, err := sumpGh(w.repo, "auth", "status"); err != nil {
+		return err
+	}
+	out, err := sumpGh(w.repo, "pr", "view", strconv.Itoa(number), "--repo", sumpRepoSlug, "--json", "headRefOid,mergeCommit,state")
+	if err != nil {
+		return err
+	}
+	w.pr = sumpPR{number: number}
+	if err := json.Unmarshal(out, &w.pr); err != nil {
+		return err
+	}
+	pulls := fmt.Sprintf("pulls/%d/", number)
+	commits, err := sumpGhList[struct{ Sha string }](w.repo, pulls+"commits")
+	if err != nil {
+		return err
+	}
+	for _, c := range commits {
+		w.pr.commits = append(w.pr.commits, c.Sha)
+	}
+	if w.pr.reviews, err = sumpGhList[sumpReview](w.repo, pulls+"reviews"); err != nil {
+		return err
+	}
+	if w.pr.reviewComments, err = sumpGhList[sumpComment](w.repo, pulls+"comments"); err != nil {
+		return err
+	}
+	w.pr.issueComments, err = sumpGhList[sumpComment](w.repo, fmt.Sprintf("issues/%d/comments", number))
+	return err
+}
+
+func sumpVerdictLines(body string) []string {
+	var out []string
+	for _, l := range strings.Split(strings.ReplaceAll(body, "\r\n", "\n"), "\n") {
+		if strings.HasPrefix(l, "P-16 item (") {
+			out = append(out, strings.TrimRight(l, " \t"))
+		}
+	}
+	return out
+}
+
+func (w *sumpWorld) p16ReadRow() error {
+	m := regexp.MustCompile("(?m)^- Reviewed commit: `([0-9a-f]{40})`").FindStringSubmatch(w.row)
+	if m == nil {
+		return errors.New("the P-16 row names no reviewed commit as a full hash")
+	}
+	w.reviewed = m[1]
+	if err := w.needCommit(w.reviewed, fmt.Sprintf("refs/pull/%d/head", w.pr.number)); err != nil {
+		return err
+	}
+	verdicts := slices.DeleteFunc(slices.Clone(w.pr.reviews), func(r sumpReview) bool { return len(sumpVerdictLines(r.Body)) == 0 })
+	if len(verdicts) != 1 {
+		return fmt.Errorf("PR %d has %d reviews with P-16 verdict lines, want exactly 1 (P-131 (4) (e))", w.pr.number, len(verdicts))
+	}
+	w.verdict = verdicts[0]
+	return nil
+}
+
+// p16ItemTests runs P-131 (4)'s two item-test commands in a worktree of the reviewed
+// commit; a test passed only with a pass event, no skip or fail event and exit code 0.
+func (w *sumpWorld) p16ItemTests() error {
+	dir, err := w.mkdir("reviewed")
+	if err != nil {
+		return err
+	}
+	if _, err := sumpGit(w.repo, "worktree", "add", "--quiet", "--detach", filepath.Join(dir, "wt"), w.reviewed); err != nil {
+		return err
+	}
+	w.worktree = filepath.Join(dir, "wt")
+	env := slices.DeleteFunc(os.Environ(), func(kv string) bool {
+		k, _, _ := strings.Cut(kv, "=")
+		return strings.EqualFold(k, publish.UpdateKeyEnv) || strings.EqualFold(k, "GOWORK")
+	})
+	w.passed = map[string]bool{}
+	for _, c := range []struct{ run, dir, pkg string }{
+		{"^(TestReleaseKindCheck|TestUpdateMetadataWithoutKeyFailsClosed|TestReleaseWorkflowScopesUpdateKey|TestCommittedUpdateKeyIsTestOnly)$", "./publish", sumpModule + "/publish"},
+		{"^TestPublishUntaggedRefusesTestKey$", ".", sumpModule},
+	} {
+		cmd := exec.Command("go", "-C", filepath.Join(w.worktree, "tools", "harness-gate"), "test", "-json", "-count=1", "-run", c.run, c.dir)
+		cmd.Env = append(slices.Clone(env), "GOWORK=off")
+		out, err := cmd.Output()
+		if err != nil {
+			return fmt.Errorf("the item tests in %s at %s failed: %v\n%s", c.dir, w.reviewed, err, out)
+		}
+		bad := map[string]bool{}
+		for _, line := range bytes.Split(out, []byte("\n")) {
+			var e struct{ Action, Package, Test string }
+			if json.Unmarshal(line, &e) != nil || e.Package != c.pkg || e.Test == "" {
+				continue
+			}
+			switch e.Action {
+			case "pass":
+				w.passed[e.Test] = true
+			case "skip", "fail":
+				bad[e.Test] = true
+			}
+		}
+		for name := range bad {
+			delete(w.passed, name)
+		}
+	}
+	return nil
+}
+
+func (w *sumpWorld) p16Merged(number int, state string) error {
+	if number != w.pr.number || w.pr.State != state {
+		return fmt.Errorf("PR %d is %q, want PR %d %q", w.pr.number, w.pr.State, number, state)
+	}
+	if w.reviewed != w.pr.HeadRefOid {
+		return fmt.Errorf("the row's reviewed commit is %s, the PR's headRefOid %s", w.reviewed, w.pr.HeadRefOid)
+	}
+	return w.rowHas(
+		fmt.Sprintf("- Stage 3.20's PR: #%d (https://github.com/%s/pull/%d), state `%s`", number, sumpRepoSlug, number, state),
+		"- Squash commit on main: `"+w.pr.MergeCommit.Oid+"`")
+}
+
+// p16SquashHeld proves that HEAD descends from the reviewed content. PR 818 was squash-merged,
+// so its reviewed head is never itself an ancestor of HEAD; the squash commit with the same
+// tree is.
+func (w *sumpWorld) p16SquashHeld() error {
+	if _, err := sumpGit(w.repo, "merge-base", "--is-ancestor", w.pr.MergeCommit.Oid, "HEAD"); err != nil {
+		return fmt.Errorf("squash commit %s is not an ancestor of HEAD %s: %w", w.pr.MergeCommit.Oid, w.prHead, err)
+	}
+	reviewed, err := sumpGit(w.repo, "rev-parse", "--verify", w.reviewed+"^{tree}")
+	if err != nil {
+		return err
+	}
+	squash, err := sumpGit(w.repo, "rev-parse", "--verify", w.pr.MergeCommit.Oid+"^{tree}")
+	if err != nil {
+		return err
+	}
+	if squash != reviewed {
+		return fmt.Errorf("squash commit %s has tree %s, reviewed commit %s has tree %s", w.pr.MergeCommit.Oid, squash, w.reviewed, reviewed)
+	}
+	return nil
+}
+
+func (w *sumpWorld) p16VerdictReview(id int64, commit, verdict string) error {
+	v := w.verdict
+	if v.ID != id || v.CommitID != commit {
+		return fmt.Errorf("the verdict review is %d at %s, the operator accepted %d at %s", v.ID, v.CommitID, id, commit)
+	}
+	var want []string
+	for k := range sumpP16Items {
+		want = append(want, fmt.Sprintf("P-16 item (%d): %s", k+1, verdict))
+	}
+	got := sumpVerdictLines(v.Body)
+	slices.Sort(got)
+	if !slices.Equal(got, want) {
+		return fmt.Errorf("verdict review %d holds the lines %q, want %q", v.ID, got, want)
+	}
+	if v.User.Login != "xiaodoli" || v.State != "COMMENTED" {
+		return fmt.Errorf("verdict review %d is by %q in state %q, want xiaodoli, COMMENTED", v.ID, v.User.Login, v.State)
+	}
+	if !slices.Contains(w.pr.commits, v.CommitID) {
+		return fmt.Errorf("verdict review %d is of %s, not one of the PR's commits", v.ID, v.CommitID)
+	}
+	if d, err := w.diffFiles(v.CommitID, w.reviewed, sumpItemFiles); err != nil || d != "" {
+		return fmt.Errorf("item files changed between the verdict's commit %s and the reviewed commit: %q %v", v.CommitID, d, err)
+	}
+	if err := w.rowHas("  " + strings.Join(want, "\n  ")); err != nil {
+		return err
+	}
+	line := fmt.Sprintf("- Verdict review: id `%d` (https://github.com/%s/pull/%d#pullrequestreview-%d), user `%s`, state `%s`, commit_id `%s`, submitted_at `%s`.",
+		v.ID, sumpRepoSlug, w.pr.number, v.ID, v.User.Login, v.State, v.CommitID, v.Submitted)
+	return w.rowHas(line)
+}
+
+func (w *sumpWorld) p16Reviewer() error {
+	if err := w.rowHas("- Reviewer: `" + sumpReviewer + "`."); err != nil {
+		return err
+	}
+	for _, l := range strings.Split(strings.ReplaceAll(w.verdict.Body, "\r\n", "\n"), "\n") {
+		if strings.HasPrefix(l, "Who reviewed:") {
+			if err := w.rowHas("  " + strings.TrimSpace(l)); err != nil {
+				return err
+			}
+			provenance, err := w.rowBlock("- Provenance: ", "")
+			if err == nil && !strings.Contains(provenance, sumpAcceptedBy) {
+				err = fmt.Errorf("the row's Provenance line does not cite the operator's acceptance: %q", provenance)
+			}
+			return err
+		}
+	}
+	return fmt.Errorf("verdict review %d does not say who reviewed", w.verdict.ID)
+}
+
+// sumpItemsOf are the items a finding on path belongs to by P-131 (2)'s file map.
+func sumpItemsOf(path string) string {
+	path = strings.TrimPrefix(path, "./")
+	matches := func(files []string) bool {
+		return slices.ContainsFunc(files, func(f string) bool {
+			if dir, ok := strings.CutSuffix(f, "/"); ok {
+				return strings.Contains("/"+path+"/", "/"+strings.TrimPrefix(dir, sumpGateRel)+"/")
+			}
+			return f == path || strings.HasSuffix(f, "/"+path)
+		})
+	}
+	var in []string
+	for k, it := range sumpP16Items {
+		if matches(it.files) || matches([]string{sumpReviewRel}) {
+			in = append(in, fmt.Sprintf("(%d)", k+1))
+		}
+	}
+	switch len(in) {
+	case 0:
+		return "finding of no P-16 item"
+	case 1:
+		return "finding of item " + in[0]
+	}
+	return "finding of items " + strings.Join(in[:len(in)-1], ", ") + " and " + in[len(in)-1]
+}
+
+// p16Comments rebuilds the row's lists from the live PR: the issue crew comments and the
+// excluded ones partition its issue comments by P-131 (4) (a) to (d). GitHub's
+// timestamps are UTC in one fixed layout, so they compare as text.
+func (w *sumpWorld) p16Comments() error {
+	var crew, excluded, open []string
+	var errs []error
+	for _, c := range w.pr.issueComments {
+		first, _, _ := strings.Cut(strings.ReplaceAll(c.Body, "\r\n", "\n"), "\n")
+		finding := sumpFindingRe.FindStringSubmatch(first)
+		rule := ""
+		switch {
+		case c.User.Login != "xiaodoli":
+			rule = "(a)"
+		case strings.HasPrefix(first, "#"), strings.HasPrefix(first, "*"), strings.HasPrefix(first, "Evidence comment"):
+			rule = "(b)"
+		case strings.HasPrefix(c.Body, "> Re: "):
+			rule = "(c)"
+		case finding == nil:
+			rule = "(d)"
+		}
+		if rule != "" {
+			excluded = append(excluded, fmt.Sprintf("  - id `%d`, excluded by rule %s", c.ID, rule))
+			continue
+		}
+		if c.Created >= w.verdict.Submitted {
+			open = append(open, fmt.Sprintf("issue comment %d", c.ID))
+		}
+		crew = append(crew, fmt.Sprintf("  - id `%d`, created_at `%s`, %s, class `before the verdict review`", c.ID, c.Created, sumpItemsOf(finding[1])))
+		errs = append(errs, w.rowHas("    "+strings.TrimSpace(first)))
+	}
+	for _, c := range w.pr.reviewComments {
+		if c.ReviewID != w.verdict.ID && c.Created >= w.verdict.Submitted {
+			open = append(open, fmt.Sprintf("review comment %d", c.ID))
+		}
+	}
+	if len(open) > 0 {
+		errs = append(errs, fmt.Errorf("open findings, made at or after the verdict review: %q", open))
+	}
+	for _, l := range []struct {
+		start, end string
+		want       []string
+	}{
+		{"- Issue crew comments:", "- Excluded issue comments:", crew},
+		{"- Excluded issue comments:", "- Other reviews:", excluded},
+	} {
+		block, err := w.rowBlock(l.start, l.end)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		got := sumpListedRe.FindAllString(block, -1)
+		if !slices.EqualFunc(got, l.want, strings.HasPrefix) {
+			errs = append(errs, fmt.Errorf("the row's %q list is %q, the PR gives %q", l.start, got, l.want))
+		}
+	}
+	// The recorded row lists neither kind, so a later entry on the PR must fail here.
+	if n := len(w.pr.reviews) - 1; n != 0 {
+		errs = append(errs, fmt.Errorf("the PR has %d other reviews, the row lists none", n))
+	}
+	if n := len(w.pr.reviewComments); n != 0 {
+		errs = append(errs, fmt.Errorf("the PR has %d review comments, the row lists none", n))
+	}
+	errs = append(errs, w.rowHas("- Other reviews: `none`", "- Review comments: `none`", "- Review-derived crew comments: `none`"))
+	return errors.Join(errs...)
+}
+
+// p16TestAndReviewCommits derives <t> and <r> as P-131 (2a) does, the first commit after
+// <t0> that changes the test file and the first after <r0> that changes the review file,
+// so a later review-fix commit is never taken for either.
+func (w *sumpWorld) p16TestAndReviewCommits(verdict string) error {
+	var errs []error
+	derive := func(name, after, file string) (string, error) {
+		log, err := sumpGit(w.repo, "log", "--reverse", "--format=%H", after+".."+w.reviewed, "--", file)
+		if err != nil {
+			return "", err
+		}
+		c, _, _ := strings.Cut(log, "\n")
+		if c == "" {
+			return "", fmt.Errorf("no commit after %s changes %s, so there is no %s", after, file, name)
+		}
+		if !slices.Contains(w.pr.commits, c) {
+			errs = append(errs, fmt.Errorf("%s %s is not one of the PR's commits", name, c))
+		}
+		if st, err := sumpGit(w.repo, "diff", "--name-status", c+"^", c); err != nil || st != "M\t"+file {
+			errs = append(errs, fmt.Errorf("%s %s changes %q, want only %s: %v", name, c, st, file, err))
+		}
+		return c, nil
+	}
+	t, err := derive("<t>", sumpT0, sumpReviewTest)
+	if err != nil {
+		return err
+	}
+	r, err := derive("<r>", sumpR0, sumpReviewRel)
+	if err != nil {
+		return err
+	}
+	errs = append(errs,
+		w.rowHas("- Test commit `<t>`: `"+t+"`", "- Review commit `<r>`: `"+r+"`"),
+		w.onlyCleanMainMerges(sumpR0, t+"^"),
+		w.onlyCleanMainMerges(t, r+"^"))
+	if d, err := w.diffFiles(t, r+"^", sumpItemFiles); err != nil || d != "" {
+		errs = append(errs, fmt.Errorf("item files changed between <t> %s and <r>'s parent: %q %v", t, d, err))
+	}
+	doc, err := sumpGit(w.repo, "show", r+":"+sumpReviewRel)
+	if err != nil {
+		return errors.Join(append(errs, err)...)
+	}
+	var want []string
+	for k := range sumpP16Items {
+		want = append(want, fmt.Sprintf("P-16 item (%d): %s at %s", k+1, verdict, t))
+	}
+	if got := sumpVerdictLines(doc); !slices.Equal(got, want) {
+		errs = append(errs, fmt.Errorf("the review file at <r> %s holds the lines %q, want %q", r, got, want))
+	}
+	return errors.Join(errs...)
+}
+
+// onlyCleanMainMerges checks that every first-parent commit of from..to is Forge's clean
+// merge of main (P-131 (2) Intervening merges).
+func (w *sumpWorld) onlyCleanMainMerges(from, to string) error {
+	list, err := sumpGit(w.repo, "rev-list", "--first-parent", from+".."+to)
+	if err != nil {
+		return err
+	}
+	for _, m := range strings.Fields(list) {
+		info, err := sumpGit(w.repo, "log", "-1", "--format=%ae %T %P", m)
+		if err != nil {
+			return err
+		}
+		p := strings.Fields(info)
+		if len(p) != 4 || p[0] != "forge-merger@local" {
+			return fmt.Errorf("%s in %s..%s is not a Forge merge of two parents: %q", m, from, to, info)
+		}
+		if tree, err := sumpGit(w.repo, "merge-tree", "--write-tree", p[2], p[3]); err != nil || tree != p[1] {
+			return fmt.Errorf("merge %s has tree %s, a clean merge of its parents gives %q %v", m, p[1], tree, err)
+		}
+	}
+	return nil
+}
+
+func (w *sumpWorld) p16RepairDiff(baseline string) error {
+	d, err := w.diffFiles(baseline, w.reviewed, sumpP16Files)
+	if err != nil {
+		return err
+	}
+	if d != "" {
+		return fmt.Errorf("the repair diff is %q, the row records it empty", d)
+	}
+	block, err := w.rowBlock("- P-16 file list:", "- ")
+	if err != nil {
+		return err
+	}
+	if want := "\n  - `" + strings.Join(sumpP16Files, "`\n  - `") + "`"; block != want {
+		return fmt.Errorf("the row's P-16 file list is %q, want %q", block, want)
+	}
+	return w.rowHas("- Baseline: `"+baseline+"`", "- Repair diff: `empty`;")
+}
+
+func (w *sumpWorld) p16Items(state string) error {
+	log, err := sumpGit(w.repo, "log", "--format=%H", w.reviewed, "--", sumpReviewRel)
+	if err != nil {
+		return err
+	}
+	// The reviewed commit is fixed, and its first `current` check already fails: a
+	// review-fix commit follows <r>. Every section is therefore stale for that reason.
+	hashes := strings.Fields(log)
+	if len(hashes) != 3 {
+		return fmt.Errorf("git log of %s at %s prints %d hashes, the row's stale reading rests on 3", sumpReviewRel, w.reviewed, len(hashes))
+	}
+	stale := fmt.Sprintf("- Review-file section, supporting evidence, read stale: `git log --format=%%H <reviewed commit> -- %s` prints three hashes, not two (review-fix commit `%s` follows `<r>`).", sumpReviewRel, hashes[0])
+	doc, err := sumpGit(w.repo, "show", w.reviewed+":"+sumpReviewRel)
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for k, it := range sumpP16Items {
+		n := fmt.Sprintf("(%d)", k+1)
+		block, err := w.rowBlock("#### P-16 item "+n, "#### ")
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		_, sec, _ := strings.Cut(doc, "\n## Item "+n+"\n")
+		sec, _, _ = strings.Cut(sec, "\n## ")
+		var evidence []string
+		for i, l := range strings.Split(sec, "\n") {
+			if i == 0 || regexp.MustCompile("^\\d+\\. `").MatchString(l) {
+				evidence = append(evidence, "  "+strings.TrimRight(l, " \r"))
+			}
+		}
+		for _, want := range []string{"\n- Crew verdict line: `P-16 item " + n + ": pass`\n", "\n" + stale, "\n" + strings.Join(evidence, "\n") + "\n", "\n- State: `" + state + "`"} {
+			if !strings.Contains(block+"\n", want) {
+				errs = append(errs, fmt.Errorf("item %s of the row lacks %q", n, want))
+			}
+		}
+		for _, name := range it.tests {
+			if !w.passed[name] {
+				errs = append(errs, fmt.Errorf("item %s: %s has no clean pass event at %s", n, name, w.reviewed))
+			}
+			if !regexp.MustCompile(`"Action":"pass","Package":"[^"]*","Test":"` + name + `"`).MatchString(block) {
+				errs = append(errs, fmt.Errorf("item %s of the row copies no pass event of %s", n, name))
+			}
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func (w *sumpWorld) p16Overall(outcome, blocking string) error {
+	for _, r := range w.pr.reviews {
+		if r.State == blocking {
+			return fmt.Errorf("review %d has state %s", r.ID, blocking)
+		}
+	}
+	return w.rowHas("Overall: `"+outcome+"`.", "- Reviews with state "+blocking+": `none`")
+}
+
+// p16RowCommit checks the evidence-only first commit. Once a squash merge has put the row
+// on main the branch's order is gone, so there it checks only that the commit adds the row.
+func (w *sumpWorld) p16RowCommit() error {
+	added, err := sumpGit(w.repo, "log", "--reverse", "--format=%H", "-S"+sumpRowHeading, "HEAD", "--", sumpEvidenceRel)
+	if err != nil {
+		return err
+	}
+	c, _, _ := strings.Cut(added, "\n")
+	if c == "" {
+		return errors.New("no commit adds the P-16 row")
+	}
+	if _, err := sumpGit(w.repo, "merge-base", "--is-ancestor", c, "origin/main"); err == nil {
+		fmt.Printf("    (%s holds the row on origin/main; its branch order is not checked)\n", c)
+		return nil
+	}
+	own, err := sumpGit(w.repo, "rev-list", "--reverse", "--no-merges", "origin/main..HEAD")
+	if err != nil {
+		return err
+	}
+	if first, _, _ := strings.Cut(own, "\n"); first != c {
+		return fmt.Errorf("the row is added by %s, the branch's first own commit is %s", c, first)
+	}
+	st, err := sumpGit(w.repo, "diff", "--name-status", c+"^", c)
+	if err != nil {
+		return err
+	}
+	if want := "M\t" + sumpEvidenceRel; st != want {
+		return fmt.Errorf("the row's commit %s changes %q, want %q", c, st, want)
+	}
+	doc, err := sumpGit(w.repo, "show", c+":"+sumpEvidenceRel)
+	if err != nil {
+		return err
+	}
+	if sumpUncorrected(sumpRowOf(doc)) != sumpUncorrected(w.row) {
+		return fmt.Errorf("the row changed since %s outside its Reviewer and Provenance lines", c)
+	}
+	return nil
+}
+
+// sumpUncorrected is the row without the text of the two lines P-131 (7) corrects.
+func sumpUncorrected(row string) string {
+	return strings.TrimSpace(regexp.MustCompile("(?m)^- (Reviewer|Provenance): .*$").ReplaceAllString(row, "- $1:"))
+}
+
+func (w *sumpWorld) p16DiffClean() error {
+	if d, err := w.diffFiles(w.reviewed, "HEAD", sumpP16Files); err != nil || d != "" {
+		return fmt.Errorf("P-16 files changed after reviewed commit %s: %q %v", w.reviewed, d, err)
+	}
+	return nil
+}
+
+// ---------------------------------------------------------------------------
+// Step trace (Forge's QA / E2E tab) and its check in the driver.
+
+type sumpTraceStep struct {
+	line   string // "<Keyword> <text>"
+	status string // "done", "error", "skipped" or "" when it printed nothing
+}
+
+type sumpTraceScenario struct {
+	title string
+	steps []sumpTraceStep
+}
+
+type sumpFeatureScenario struct {
+	title string
+	steps []string // "<Keyword> <text>", in order
+}
+
+var (
+	sumpTraceMu  sync.Mutex
+	sumpTraceLog []*sumpTraceScenario
+)
+
+func sumpReadFeature() ([]sumpFeatureScenario, error) {
+	data, err := os.ReadFile(sumpFeature)
+	if err != nil {
+		return nil, err
+	}
+	var out []sumpFeatureScenario
+	for _, line := range strings.Split(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n") {
+		line = strings.TrimSpace(line)
+		if title, ok := strings.CutPrefix(line, "Scenario:"); ok {
+			out = append(out, sumpFeatureScenario{title: strings.TrimSpace(title)})
+			continue
+		}
+		for _, kw := range []string{"Given", "When", "Then", "And", "But"} {
+			if _, ok := strings.CutPrefix(line, kw+" "); ok && len(out) > 0 {
+				out[len(out)-1].steps = append(out[len(out)-1].steps, line)
+			}
+		}
+	}
+	return out, nil
+}
+
+// sumpTracer prints each step and its outcome, taking the keyword from the step's
+// position in the feature; after a failed step the later steps print nothing.
+type sumpTracer struct {
+	feature []sumpFeatureScenario
+	want    []string
+	current *sumpTraceScenario
+	start   time.Time
+	failed  bool
+}
+
+func (tr *sumpTracer) beforeScenario(sc *godog.Scenario) {
+	tr.current = &sumpTraceScenario{title: sc.Name}
+	tr.failed = false
+	tr.want = nil
+	if i := slices.IndexFunc(tr.feature, func(f sumpFeatureScenario) bool { return f.title == sc.Name }); i >= 0 {
+		tr.want = tr.feature[i].steps
+	}
+	sumpTraceMu.Lock()
+	sumpTraceLog = append(sumpTraceLog, tr.current)
+	sumpTraceMu.Unlock()
+	fmt.Printf("Scenario: %s\n", sc.Name)
+}
+
+func (tr *sumpTracer) beforeStep(st *godog.Step) {
+	if tr.failed || tr.current == nil {
+		return
+	}
+	line := "Step " + st.Text
+	if i := len(tr.current.steps); i < len(tr.want) {
+		if kw, text, _ := strings.Cut(tr.want[i], " "); text == st.Text {
+			line = kw + " " + text
+		}
+	}
+	tr.current.steps = append(tr.current.steps, sumpTraceStep{line: line})
+	fmt.Printf("  %s\n", line)
+	tr.start = time.Now()
+}
+
+func (tr *sumpTracer) afterStep(status godog.StepResultStatus, err error) {
+	if tr.failed || tr.current == nil || len(tr.current.steps) == 0 {
+		return
+	}
+	last := &tr.current.steps[len(tr.current.steps)-1]
+	secs := strconv.FormatFloat(time.Since(tr.start).Seconds(), 'f', 3, 64) + "s"
+	switch {
+	case err == nil && status == godog.StepPassed:
+		last.status = "done"
+		fmt.Printf("  -> done. (%s)\n", secs)
+	case status == godog.StepSkipped:
+		last.status = "skipped"
+		fmt.Printf("  -> skipped: %v (%s)\n", err, secs)
+		tr.failed = true
+	default:
+		msg := fmt.Sprintf("step %s", status)
+		if err != nil {
+			msg, _, _ = strings.Cut(err.Error(), "\n")
+		}
+		last.status = "error"
+		fmt.Printf("  -> error: %s (%s)\n", msg, secs)
+		tr.failed = true
+	}
+}
+
+// sumpCheckTrace checks that every wanted scenario ran and traced every one of its
+// steps, in order, each done.
+func sumpCheckTrace(want []sumpFeatureScenario) error {
+	sumpTraceMu.Lock()
+	defer sumpTraceMu.Unlock()
+	var errs []error
+	for _, sc := range want {
+		i := slices.IndexFunc(sumpTraceLog, func(t *sumpTraceScenario) bool { return t.title == sc.title })
+		if i < 0 {
+			errs = append(errs, fmt.Errorf("scenario %q did not run", sc.title))
+			continue
+		}
+		got := sumpTraceLog[i].steps
+		for j, line := range sc.steps {
+			switch {
+			case j >= len(got):
+				errs = append(errs, fmt.Errorf("scenario %q: step %q printed nothing", sc.title, line))
+			case got[j].line != line:
+				errs = append(errs, fmt.Errorf("scenario %q: step %d traced as %q, want %q", sc.title, j+1, got[j].line, line))
+			case got[j].status != "done":
+				errs = append(errs, fmt.Errorf("scenario %q: step %q ended %q, want done", sc.title, line, got[j].status))
+			}
+		}
+		if len(got) > len(sc.steps) {
+			errs = append(errs, fmt.Errorf("scenario %q traced %d steps, the feature has %d", sc.title, len(got), len(sc.steps)))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// sumpSelectsScenario reports whether go test's -run filter selects the subtest of
+// the scenario titled title.
+func sumpSelectsScenario(title string) bool {
+	f := flag.Lookup("test.run")
+	if f == nil {
+		return true
+	}
+	parts := strings.SplitN(f.Value.String(), "/", 2)
+	if len(parts) < 2 {
+		return true
+	}
+	re, err := regexp.Compile(parts[1])
+	if err != nil {
+		return true
+	}
+	return re.MatchString(strings.ReplaceAll(title, " ", "_"))
+}
+
+func sumpStep(text string) string { return "^" + regexp.QuoteMeta(text) + "$" }
+
 func InitializeScenario_senders_uploads_importer_and_updater_signed_update_manifest_publisher(ctx *godog.ScenarioContext) {
 	w := &sumpWorld{}
-	ctx.Before(func(c context.Context, _ *godog.Scenario) (context.Context, error) {
+	feature, _ := sumpReadFeature()
+	tr := &sumpTracer{feature: feature}
+	ctx.Before(func(c context.Context, sc *godog.Scenario) (context.Context, error) {
 		*w = sumpWorld{}
+		tr.beforeScenario(sc)
+		return c, nil
+	})
+	ctx.StepContext().Before(func(c context.Context, st *godog.Step) (context.Context, error) {
+		tr.beforeStep(st)
+		return c, nil
+	})
+	ctx.StepContext().After(func(c context.Context, _ *godog.Step, status godog.StepResultStatus, err error) (context.Context, error) {
+		tr.afterStep(status, err)
 		return c, nil
 	})
 	ctx.After(func(c context.Context, _ *godog.Scenario, err error) (context.Context, error) {
@@ -1245,6 +2162,11 @@ func InitializeScenario_senders_uploads_importer_and_updater_signed_update_manif
 				os.Unsetenv(publish.UpdateKeyEnv)
 			} else {
 				os.Setenv(publish.UpdateKeyEnv, *w.savedKey)
+			}
+		}
+		if w.worktree != "" {
+			if _, rerr := sumpGit(w.repo, "worktree", "remove", "--force", w.worktree); rerr != nil {
+				err = errors.Join(err, rerr)
 			}
 		}
 		if w.tmp != "" {
@@ -1271,6 +2193,7 @@ func InitializeScenario_senders_uploads_importer_and_updater_signed_update_manif
 	ctx.Step(`^harness-gate publish runs the release into a temp release directory and a temp evidence directory$`, w.gatePublicRelease)
 	ctx.Step(`^harness-gate publish exits (\d+) and reports "([^"]*)"$`, w.gateExitsReporting)
 	ctx.Step(`^that run never ran the update-metadata step: it made no update directory and every update-metadata line it printed is "([^"]*)"$`, w.updateStepNeverRan)
+	ctx.Step(`^the publish step run in-process for release kind "([^"]*)" with no update key publishes the release while its update-metadata spy records zero calls$`, w.publishStepSpyNeverCalled)
 	ctx.Step(`^none of the four update-metadata files is written under the release directory$`, w.noUpdateFilesUnderOut)
 	ctx.Step(`^none of the four update-metadata files is attached to the release or listed in its attached-asset manifest$`, w.noneAttached)
 	ctx.Step(`^the release evidence file contains "([^"]*)"$`, w.evidenceContains)
@@ -1286,14 +2209,37 @@ func InitializeScenario_senders_uploads_importer_and_updater_signed_update_manif
 	ctx.Step(`^harness-gate publish runs into a temp release directory$`, w.gatePublishRuns)
 	ctx.Step(`^it exits non-zero naming "([^"]*)"$`, w.gateExitsNaming)
 	ctx.Step(`^none of update\.json, update\.json\.sig, SHA256SUMS, SHA256SUMS\.sig exists in the release directory$`, w.noUpdateFilesInRelease)
+
+	ctx.Step(`^this stage's PR head with full history and "([^"]*)" fetched, and the P-16 row in docs/stories/harness-DSH-M5/evidence/DH-S-50\.md$`, w.p16PRHead)
+	ctx.Step(`^Stage 3\.20's PR (\d+) read through gh with its commits, reviews, review comments and issue comments$`, w.p16ReadPR)
+	ctx.Step(sumpStep("the row is read against the PR and git"), w.p16ReadRow)
+	ctx.Step(sumpStep("the P-131 item tests run with go test -json in a worktree of the reviewed commit"), w.p16ItemTests)
+	ctx.Step(`^PR (\d+) is "([^"]*)" and the row's reviewed commit and squash commit are its headRefOid and mergeCommit$`, w.p16Merged)
+	ctx.Step(sumpStep("the squash commit is an ancestor of HEAD and its tree is the reviewed commit's own tree"), w.p16SquashHeld)
+	ctx.Step(`^the row copies the PR's one verdict review, (\d+) at "([0-9a-f]{40})" as P-131 \(7\) accepts it, which counts by P-131 \(4\) \(e\) with "([^"]*)" for each of the four items$`, w.p16VerdictReview)
+	ctx.Step(sumpStep("the row names the reviewer as P-131 (4) gives it, cites the operator's acceptance and quotes who the verdict review says reviewed"), w.p16Reviewer)
+	ctx.Step(sumpStep("the row's lists of issue comments, other reviews and review comments are exactly the PR's, with no open finding"), w.p16Comments)
+	ctx.Step(`^the row's test commit <t> and review commit <r> are the ones P-131 \(2a\) takes from git, and <r>'s review file gives "([^"]*)" at <t> for each item$`, w.p16TestAndReviewCommits)
+	ctx.Step(`^the row records baseline "([^"]*)", the P-16 file list and the repair diff as recomputed$`, w.p16RepairDiff)
+	ctx.Step(`^the row gives each of the four items state "([^"]*)", its review-file evidence as recomputed and its tests' pass events$`, w.p16Items)
+	ctx.Step(`^the row's overall outcome is "([^"]*)" and no review has state "([^"]*)"$`, w.p16Overall)
+	ctx.Step(sumpStep("the commit that adds the row is the branch's first own commit, changes only the evidence file, and only the row's Reviewer and Provenance lines changed since"), w.p16RowCommit)
+	ctx.Step(sumpStep("git diff from the reviewed commit to HEAD lists none of the P-16 files"), w.p16DiffClean)
 }
 
 func TestE2E_senders_uploads_importer_and_updater_signed_update_manifest_publisher(t *testing.T) {
+	want, err := sumpReadFeature()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sumpTraceMu.Lock()
+	sumpTraceLog = nil
+	sumpTraceMu.Unlock()
 	suite := godog.TestSuite{
 		ScenarioInitializer: InitializeScenario_senders_uploads_importer_and_updater_signed_update_manifest_publisher,
 		Options: &godog.Options{
 			Format:   "pretty",
-			Paths:    []string{"senders_uploads_importer_and_updater_signed_update_manifest_publisher.feature"},
+			Paths:    []string{sumpFeature},
 			TestingT: t,
 			Strict:   true,
 		},
@@ -1310,5 +2256,13 @@ func TestE2E_senders_uploads_importer_and_updater_signed_update_manifest_publish
 	})
 	if suite.Run() != 0 {
 		t.Fatal("non-zero status returned, failed to run feature tests")
+	}
+	// Only a scenario a subtest filter (-run '^TestE2E_...$/<row>') deselects is left out.
+	want = slices.DeleteFunc(want, func(sc sumpFeatureScenario) bool { return !sumpSelectsScenario(sc.title) })
+	if len(want) == 0 {
+		t.Fatal("the -run filter selects no scenario of the feature")
+	}
+	if err := sumpCheckTrace(want); err != nil {
+		t.Fatalf("step trace: %v", err)
 	}
 }

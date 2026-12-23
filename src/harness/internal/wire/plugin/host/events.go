@@ -36,15 +36,17 @@ type feed struct {
 	send   func(method string, params any) error // the current process, or an error
 	failed func(method string, err error)        // a send the process did not take; may be nil
 
-	mu     sync.Mutex
-	types  map[string]bool
-	q      []feedItem
-	gaps   map[string]*proto.GapParams
-	order  []string        // sessions with a pending gap, first dropped first
-	seen   map[string]bool // sessions an event was sent from or a call served in
-	wake   chan struct{}
-	done   chan struct{}
-	closed bool
+	mu      sync.Mutex
+	types   map[string]bool
+	q       []feedItem
+	gaps    map[string]*proto.GapParams
+	order   []string        // sessions with a pending gap, first dropped first
+	seen    map[string]bool // sessions an event was sent from or a call served in
+	sending string          // the session whose event is being written
+	sent    chan struct{}   // closed once that write has its outcome
+	wake    chan struct{}
+	done    chan struct{}
+	closed  bool
 }
 
 type feedItem struct {
@@ -112,7 +114,33 @@ func (f *feed) drain() {
 			if !ok {
 				break
 			}
+			// A record the plugin sends in answer to an event, before the
+			// write of that event has returned, waits for its outcome (admit):
+			// the session is known once its event is sent, never by a write
+			// that failed.
+			e, isEvent := it.params.(proto.EventParams)
+			if isEvent {
+				f.mu.Lock()
+				f.sending, f.sent = e.Session, make(chan struct{})
+				f.mu.Unlock()
+			}
 			err := f.send(it.method, it.params)
+			f.mu.Lock()
+			if isEvent {
+				if err == nil {
+					f.seen[e.Session] = true
+				}
+				close(f.sent)
+				f.sending, f.sent = "", nil
+			}
+			closed := f.closed
+			f.mu.Unlock()
+			if closed {
+				// Unloaded while the write waited: its outcome (usually the
+				// plugin's life cancelled) is the teardown, not a delivery
+				// failure, and nothing is reported for a withdrawn plugin.
+				return
+			}
 			if errors.Is(err, errNotRunning) {
 				// Subscribed during the handshake: held until running pokes.
 				f.mu.Lock()
@@ -126,7 +154,7 @@ func (f *feed) drain() {
 				// Not sent (too large a frame, a closed connection): the event
 				// is accounted as a gap told before anything after it, never
 				// lost silently, and the failure is reported.
-				if e, ok := it.params.(proto.EventParams); ok {
+				if isEvent {
 					f.mu.Lock()
 					if !f.closed {
 						f.q = slices.Insert(f.q, 0, feedItem{plugin.MethodEventsGap, proto.GapParams{Session: e.Session, From: e.Seq, To: e.Seq}})
@@ -136,12 +164,6 @@ func (f *feed) drain() {
 				if f.failed != nil {
 					f.failed(it.method, err)
 				}
-				continue
-			}
-			if e, ok := it.params.(proto.EventParams); ok {
-				f.mu.Lock()
-				f.seen[e.Session] = true
-				f.mu.Unlock()
 			}
 		}
 	}
@@ -209,10 +231,32 @@ func (f *feed) served(sess string) {
 	f.seen[sess] = true
 }
 
+// knows is whether the plugin may write records into sess: a session it was
+// sent an event from or served a call in; none once the plugin unloaded.
 func (f *feed) knows(sess string) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.seen[sess]
+	return !f.closed && f.seen[sess]
+}
+
+// admit is knows for a record request: while an event of sess is being
+// written, which the plugin may already have read and answered, it waits for
+// that write's outcome (or ctx, or the plugin's unload), so only an event that
+// was sent admits the record.
+func (f *feed) admit(ctx context.Context, sess string) bool {
+	f.mu.Lock()
+	sent := f.sent
+	pending := !f.closed && !f.seen[sess] && sess != "" && f.sending == sess
+	f.mu.Unlock()
+	if pending {
+		select {
+		case <-sent:
+		case <-f.done:
+		case <-ctx.Done():
+			return false
+		}
+	}
+	return f.knows(sess)
 }
 
 // close ends delivery for good: the plugin unloaded.
@@ -242,7 +286,8 @@ func (b *bridge) subscribeHandler(on bool) func(context.Context, json.RawMessage
 // appendRecord is host/appendRecord (session.records.write): one record of at
 // most MaxRecordBytes into a live session the plugin served a call in or was
 // sent an event from, typed plugin:<id>/<record>. The host sets the owner
-// segment; the plugin names only the record.
+// segment from the session's plugin; the plugin names only the record, and
+// any owner it sends besides is ignored, so it cannot write as another plugin.
 func (b *bridge) appendRecord(ctx context.Context, raw json.RawMessage) (any, error) {
 	var in proto.AppendRecordParams
 	if err := json.Unmarshal(raw, &in); err != nil {
@@ -251,7 +296,7 @@ func (b *bridge) appendRecord(ctx context.Context, raw json.RawMessage) (any, er
 	if len(in.Payload) > MaxRecordBytes {
 		return nil, plugin.Errorf(plugin.ReasonTooLarge, fmt.Sprintf("record %s is %d bytes; at most %d", in.Record, len(in.Payload), MaxRecordBytes))
 	}
-	if !b.feed.knows(in.Session) {
+	if !b.feed.admit(ctx, in.Session) {
 		return nil, plugin.Errorf(plugin.ReasonCapabilityDenied, fmt.Sprintf("session %q is not one plugin %s served a call in or was sent an event from", in.Session, b.id))
 	}
 	typ, err := event.PluginType(string(b.id), in.Record)

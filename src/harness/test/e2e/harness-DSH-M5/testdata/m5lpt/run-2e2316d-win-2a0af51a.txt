@@ -1,0 +1,55 @@
+m5ld run record
+commit: 2e2316daf0a56ac913424166823c40ee0e135f1f
+command: GOWORK=off go -C src/harness test -tags= -race -v -count=20 -timeout 120m -run '^TestStalledPluginGetsAGapSessionContinues$' ./internal/wire/plugin/host
+resolved: GOWORK=off GOFLAGS=-p=16 GOMAXPROCS=16 DSH_GATE_SELF= CGO_ENABLED=1 go -C src/harness test -tags= -race -v -count=20 -timeout 120m -run ^TestStalledPluginGetsAGapSessionContinues$ ./internal/wire/plugin/host
+host: windows/amd64
+go: go version go1.27.5 windows/amd64
+worktree: clean before the run
+started: 2026-12-23T06:18:22Z
+elapsed: 141.0
+exit: 0
+--- output ---
+=== RUN   TestStalledPluginGetsAGapSessionContinues
+--- PASS: TestStalledPluginGetsAGapSessionContinues (23.41s)
+=== RUN   TestStalledPluginGetsAGapSessionContinues
+--- PASS: TestStalledPluginGetsAGapSessionContinues (4.67s)
+=== RUN   TestStalledPluginGetsAGapSessionContinues
+--- PASS: TestStalledPluginGetsAGapSessionContinues (4.92s)
+=== RUN   TestStalledPluginGetsAGapSessionContinues
+--- PASS: TestStalledPluginGetsAGapSessionContinues (3.25s)
+=== RUN   TestStalledPluginGetsAGapSessionContinues
+--- PASS: TestStalledPluginGetsAGapSessionContinues (2.64s)
+=== RUN   TestStalledPluginGetsAGapSessionContinues
+--- PASS: TestStalledPluginGetsAGapSessionContinues (2.18s)
+=== RUN   TestStalledPluginGetsAGapSessionContinues
+--- PASS: TestStalledPluginGetsAGapSessionContinues (2.19s)
+=== RUN   TestStalledPluginGetsAGapSessionContinues
+--- PASS: TestStalledPluginGetsAGapSessionContinues (2.20s)
+=== RUN   TestStalledPluginGetsAGapSessionContinues
+--- PASS: TestStalledPluginGetsAGapSessionContinues (5.82s)
+=== RUN   TestStalledPluginGetsAGapSessionContinues
+--- PASS: TestStalledPluginGetsAGapSessionContinues (2.81s)
+=== RUN   TestStalledPluginGetsAGapSessionContinues
+--- PASS: TestStalledPluginGetsAGapSessionContinues (1.92s)
+=== RUN   TestStalledPluginGetsAGapSessionContinues
+--- PASS: TestStalledPluginGetsAGapSessionContinues (3.10s)
+=== RUN   TestStalledPluginGetsAGapSessionContinues
+--- PASS: TestStalledPluginGetsAGapSessionContinues (6.19s)
+=== RUN   TestStalledPluginGetsAGapSessionContinues
+--- PASS: TestStalledPluginGetsAGapSessionContinues (4.60s)
+=== RUN   TestStalledPluginGetsAGapSessionContinues
+--- PASS: TestStalledPluginGetsAGapSessionContinues (3.93s)
+=== RUN   TestStalledPluginGetsAGapSessionContinues
+--- PASS: TestStalledPluginGetsAGapSessionContinues (7.71s)
+=== RUN   TestStalledPluginGetsAGapSessionContinues
+--- PASS: TestStalledPluginGetsAGapSessionContinues (3.53s)
+=== RUN   TestStalledPluginGetsAGapSessionContinues
+--- PASS: TestStalledPluginGetsAGapSessionContinues (4.84s)
+=== RUN   TestStalledPluginGetsAGapSessionContinues
+--- PASS: TestStalledPluginGetsAGapSessionContinues (4.15s)
+=== RUN   TestStalledPluginGetsAGapSessionContinues
+--- PASS: TestStalledPluginGetsAGapSessionContinues (5.49s)
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin/host	101.313s
+--- end of output ---
+sha256: 84d942fc29b2c7057b85aab494cb6c8a95e72f918ecc66432e6acc402c5307eb

@@ -384,6 +384,55 @@ func TestAChangeRightAfterWatchReturnsIsReported(t *testing.T) {
 	}
 }
 
+// statDenied is a provider whose Stat of a.txt is refused while denied is set,
+// as Windows refuses a file deleted while another handle still holds it.
+type statDenied struct {
+	fs.FS
+	denied atomic.Bool
+}
+
+func (f *statDenied) Stat(ctx context.Context, r fs.Ref) (fs.Info, error) {
+	if r.Path == "a.txt" && f.denied.Load() {
+		return fs.Info{}, herr.New(fs.CodePermission, "access is denied: a.txt is being deleted")
+	}
+	return f.FS.Stat(ctx, r)
+}
+
+// A Stat refused while polling is reported as a change and the watch goes on,
+// so the removal that follows is reported too: a watch that ended at the
+// refusal left a removed file's preview stale instead of saying it was gone
+// (TestAPreviewThatCannotFollowSaysSo on the Windows lane).
+func TestARefusedStatIsAChangeAndTheWatchGoesOn(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, "a.txt", "one\n")
+	f := &statDenied{FS: local.New()}
+	svc := wsfiles.New(f, wsfiles.Config{Poll: 5 * time.Millisecond})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	changes, err := svc.Watch(ctx, root, "a.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := func(what string) {
+		t.Helper()
+		select {
+		case _, ok := <-changes:
+			if !ok {
+				t.Fatalf("the watch ended instead of reporting %s", what)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%s was never reported", what)
+		}
+	}
+	f.denied.Store(true)
+	next("the refused Stat")
+	if err := os.Remove(filepath.Join(root, "a.txt")); err != nil {
+		t.Fatal(err)
+	}
+	f.denied.Store(false)
+	next("the removal")
+}
+
 // A page budget under one rune is refused by Validate, and a service built
 // with one answers a rune over it with an explicit error, never more bytes
 // than the budget; an ASCII line still pages within it.

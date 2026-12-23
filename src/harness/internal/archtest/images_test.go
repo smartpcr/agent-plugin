@@ -1,7 +1,6 @@
 package archtest
 
 import (
-	"os"
 	"testing"
 	"testing/fstest"
 )
@@ -11,7 +10,8 @@ import (
 // internal/storage/attachments and internal/testkit decodes an image or
 // registers an image decoder.
 func TestOnlyAttachmentsDecodeImages(t *testing.T) {
-	found, err := ImageDecoders(os.DirFS(moduleDirs[HarnessModule]))
+	t.Parallel()
+	found, err := ImageDecoders(harnessTree(t))
 	if err != nil {
 		t.Fatal(err)
 	}
