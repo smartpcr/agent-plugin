@@ -184,7 +184,16 @@ export default class Voice extends HTMLElement {
     const form = this.form();
     const same = form && rev === form.dataset.rev && (!form.elements.text || form.elements.text.value === draft);
     const got = text && same ? await deliver(form, text, rev) : 'stale';
-    if (got !== 'done' && this.isConnected) this.keep(text, got);
+    if (got === 'saved') this.saved();
+    else if (got !== 'done' && this.isConnected) this.keep(text, got);
+  }
+
+  // saved says the draft holds the text though the page does not show it. The
+  // text is not offered, for Insert would append it again. The form keeps the
+  // revision it was drawn at, so nothing saved from it overwrites the text: a
+  // later append is refused (409) and offered over the draft as stored.
+  saved() {
+    this.note.textContent = this.getAttribute('label-saved') || '';
   }
 
   // keep offers text with Insert, over the draft as it now is, and Discard.
@@ -196,7 +205,9 @@ export default class Voice extends HTMLElement {
     const ins = this.button('insert', async () => {
       const f = this.form();
       const got = f ? await deliver(f, text, null) : 'failed';
-      if (got === 'done') done();
+      if (got === 'done' || got === 'saved') done();
+      if (got === 'done') return;
+      if (got === 'saved') this.saved();
       else if (this.isConnected) this.note.textContent = this.getAttribute(got === 'stale' ? 'label-changed' : 'label-failed') || '';
     });
     this.offer.replaceChildren(kept, ins, this.button('discard', done));
@@ -207,8 +218,8 @@ export default class Voice extends HTMLElement {
 // deliver gives text to the composer of form: 'done' once the composer island
 // took the dsh:insert-text event (it calls preventDefault) or, with none to
 // take it, once composer.draft stored the draft's text with text appended at
-// rev and the composer was redrawn; 'stale' for a draft moved past rev (409);
-// 'failed' otherwise. A null rev appends to the stored draft at its revision,
+// rev and the composer was redrawn; 'saved' when the draft was stored but not
+// redrawn; 'stale' for a draft moved past rev (409); 'failed' otherwise. A null rev appends to the stored draft at its revision,
 // or, when the form holds text it was not drawn with, to that text at the form's
 // revision, so neither it nor a draft saved elsewhere is overwritten. The field
 // is read-only meanwhile: text typed then would be lost to the redraw.
@@ -218,16 +229,18 @@ async function deliver(form, text, rev) {
   const f = form.elements;
   let draft = { text: f.text ? f.text.value : '', rev: rev === null ? form.dataset.rev : rev, requestId: f.requestId ? f.requestId.value : '' };
   if (f.text) f.text.readOnly = true;
+  let got = 'failed';
   try {
     if (rev === null && (!f.text || f.text.value === f.text.defaultValue)) draft = await stored(form);
     const body = new URLSearchParams({ _token: f._token.value, text: draft.text + text, rev: draft.rev, requestId: draft.requestId });
     const r = await fetch(form.dataset.draft, { method: 'PUT', body, credentials: 'same-origin', headers: { Accept: 'application/json' } });
     if (r.status === 409) return 'stale';
-    if (!r.ok) return 'failed';
+    if (!r.ok) return got;
+    got = 'saved';
     await redraw(form);
     return 'done';
   } catch (_) {
-    return 'failed';
+    return got;
   } finally {
     if (f.text) f.text.readOnly = false;
   }

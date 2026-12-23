@@ -7,6 +7,7 @@
 package core
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -168,16 +169,19 @@ func (r *Registry) Language() string {
 // (no provider, with no language but auto), or it is registered and lists
 // lang (auto when empty), as Transcribe will require of it.
 func (r *Registry) Check(id, lang string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.checkLocked(id, lang)
+}
+
+func (r *Registry) checkLocked(id, lang string) error {
 	if id == "" {
 		if lang == "" || lang == speech.AutoLanguage {
 			return nil
 		}
 		return herr.Newf(speech.ReasonUnsupportedLanguage, "no speech provider is selected to recognise %q", lang)
 	}
-	r.mu.Lock()
-	p := r.providers[id]
-	r.mu.Unlock()
-	return accepts(p, id, lang)
+	return accepts(r.providers[id], id, lang)
 }
 
 // Update accepts c in place when only its live fields (DefaultProvider,
@@ -199,14 +203,12 @@ func (r *Registry) Update(c Config) bool {
 // Configure selects id and makes lang (auto when empty) the default language,
 // as the owner's selection route does.
 func (r *Registry) Configure(id, lang string) error {
-	if err := r.Check(id, lang); err != nil {
+	r.mu.Lock()
+	if err := r.checkLocked(id, lang); err != nil {
+		r.mu.Unlock()
 		return err
 	}
-	if lang == "" {
-		lang = speech.AutoLanguage
-	}
-	r.mu.Lock()
-	r.selected, r.language = id, lang
+	r.selected, r.language = id, cmp.Or(lang, speech.AutoLanguage)
 	r.mu.Unlock()
 	r.announce()
 	return nil
@@ -224,11 +226,9 @@ func (r *Registry) Transcribe(ctx context.Context, req speech.Request) (speech.T
 	if limit := time.Duration(r.cfg.MaxDurationSeconds) * time.Second; rec.Duration > limit {
 		return speech.Transcript{}, herr.Newf(speech.ReasonInvalidAudio, "the recording lasts %s, over the limit of %s", rec.Duration, limit)
 	}
+	// One read of the selection: its provider goes with its language.
 	r.mu.Lock()
-	id := req.Provider
-	if id == "" {
-		id = r.selected
-	}
+	id, lang := cmp.Or(req.Provider, r.selected), cmp.Or(req.Language, r.language)
 	p, ok := r.providers[id]
 	r.mu.Unlock()
 	switch {
@@ -236,12 +236,6 @@ func (r *Registry) Transcribe(ctx context.Context, req speech.Request) (speech.T
 		return speech.Transcript{}, herr.New(speech.ReasonUnavailable, "no speech provider is selected")
 	case !ok:
 		return speech.Transcript{}, herr.Newf(speech.ReasonUnknownProvider, "no speech provider %q is registered", id)
-	}
-	lang := req.Language
-	if lang == "" {
-		r.mu.Lock()
-		lang = r.language
-		r.mu.Unlock()
 	}
 	if err := accepts(p, id, lang); err != nil {
 		return speech.Transcript{}, err

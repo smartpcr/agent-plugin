@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -103,13 +104,18 @@ func (p Probe) Require(t testing.TB) Info {
 // preinstalled Chrome; checks its major version is at least the floor; and starts
 // it headless over the DevTools pipe on a throwaway profile within the start
 // timeout. Its error carries ReasonUnavailable, ReasonTooOld or ReasonStartTimeout.
+// The start timeout counts from the call: the version read and the headless start
+// share one deadline, so a failed start returns soon after it (M3-C-15).
 func (p Probe) Preflight(ctx context.Context) (Info, error) {
+	timeout := cmp.Or(p.StartTimeout, StartTimeout)
+	deadline := time.Now().Add(timeout)
 	info, err := p.resolve()
 	if err != nil {
 		return Info{}, err
 	}
+	reread := func() string { return "" }
 	floor := cmp.Or(p.MinMajor, MinMajor)
-	info.Version = readVersion(ctx, info.Path)
+	info.Version = readVersion(ctx, info.Path, deadline, subprocess.Run)
 	if info.Version != "" {
 		if info.Major, err = majorOf(info.Version); err != nil {
 			return info, herr.Newf(ReasonUnavailable, "%s: %v", info.Path, err)
@@ -117,9 +123,17 @@ func (p Probe) Preflight(ctx context.Context) (Info, error) {
 		if info.Major < floor {
 			return info, herr.Newf(ReasonTooOld, "%s is version %s; the floor is major %d", info.Path, info.Version, floor)
 		}
+	} else {
+		var stop func()
+		reread, stop = versionBeside(ctx, info.Path, deadline)
+		defer stop()
 	}
-	product, err := startHeadless(ctx, info.Path, cmp.Or(p.StartTimeout, StartTimeout))
+	product, err := startHeadless(ctx, info.Path, deadline, timeout)
 	if err != nil {
+		if major, verr := majorOf(reread()); verr == nil && major < floor {
+			info.Version, info.Major = reread(), major
+			return info, herr.Newf(ReasonTooOld, "%s is version %s; the floor is major %d", info.Path, info.Version, floor)
+		}
 		return info, err
 	}
 	info.Product = product
@@ -228,24 +242,44 @@ var versionPattern = regexp.MustCompile(`\b(\d+)(?:\.\d+){1,3}\b`)
 // version manifest (Chrome for Testing) beside chrome.exe.
 var siblingVersion = regexp.MustCompile(`^(\d+\.\d+\.\d+\.\d+)(?:\.manifest)?$`)
 
+// runFunc is the signature of subprocess.Run.
+type runFunc func(context.Context, subprocess.Spec, subprocess.RunOptions) (subprocess.Result, error)
+
 // readVersion reads the browser's version without starting it, or "" when it
 // cannot: on Windows from the version beside the binary (chrome.exe prints no
-// `--version`), else from `<path> --version`.
-func readVersion(ctx context.Context, path string) string {
+// `--version`), else from `<path> --version`, bounded by the lesser of
+// versionTimeout and the time left before deadline. run is subprocess.Run; a test
+// passes a simulated one to see the bound the child gets without racing it.
+func readVersion(ctx context.Context, path string, deadline time.Time, run runFunc) string {
 	if runtime.GOOS == "windows" {
 		if v := besideVersion(filepath.Dir(path)); v != "" {
 			return v
 		}
 	}
-	res, err := subprocess.Run(ctx, subprocess.Spec{
+	// A zero Timeout would leave the child unbounded, so no time left runs none.
+	timeout := min(versionTimeout, time.Until(deadline))
+	if timeout <= 0 {
+		return ""
+	}
+	res, err := run(ctx, subprocess.Spec{
 		Argv:   []string{path, "--version"},
 		Env:    subprocess.Env(os.Environ()),
 		Launch: sandbox.Trusted("testkit/browser: the version of the test browser, a provided service"),
-	}, subprocess.RunOptions{Timeout: versionTimeout, MaxOutput: 4 << 10})
+	}, subprocess.RunOptions{Timeout: timeout, MaxOutput: 4 << 10})
 	if err != nil || res.ExitCode != 0 {
 		return ""
 	}
 	return versionPattern.FindString(string(res.Stdout.Bytes))
+}
+
+// versionBeside reads path's version once more beside its headless start, for a
+// loaded machine on which the first read ran out of its time: a browser that then
+// fails to start is still told too old. version waits for the read; stop ends it.
+func versionBeside(ctx context.Context, path string, deadline time.Time) (version func() string, stop func()) {
+	ctx, cancel := context.WithCancel(ctx)
+	version = sync.OnceValue(func() string { return readVersion(ctx, path, deadline, subprocess.Run) })
+	go version()
+	return version, func() { cancel(); version() }
 }
 
 // besideVersion is the highest version named by an entry of dir, or "".
@@ -289,15 +323,16 @@ func majorOf(v string) (int, error) {
 }
 
 // startHeadless starts path headless over the DevTools pipe on a throwaway
-// profile, asks it for its product within timeout, and closes it.
-func startHeadless(ctx context.Context, path string, timeout time.Duration) (string, error) {
+// profile, asks it for its product before deadline, and closes it; timeout is
+// the start timeout deadline was made from, named in a start-timeout error.
+func startHeadless(ctx context.Context, path string, deadline time.Time, timeout time.Duration) (string, error) {
 	profile, err := os.MkdirTemp("", "dsh-preflight-")
 	if err != nil {
 		return "", herr.Wrap(ReasonUnavailable, err, "the preflight profile")
 	}
 	defer os.RemoveAll(profile)
 	parent := ctx
-	ctx, cancel := context.WithTimeout(parent, timeout)
+	ctx, cancel := context.WithDeadline(parent, deadline)
 	defer cancel()
 	actx, acancel := chromedp.NewExecAllocator(ctx, allocatorOptions(path, profile)...)
 	defer acancel()

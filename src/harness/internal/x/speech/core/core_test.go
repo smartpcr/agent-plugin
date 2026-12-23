@@ -3,6 +3,7 @@ package core_test
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -116,6 +117,50 @@ func TestSelectionNeedsALanguageTheProviderLists(t *testing.T) {
 	}
 	if _, err := r.Transcribe(t.Context(), speech.Request{WAV: wave.Silence(time.Second)}); err != nil || explicit.langs[0] != "zh" {
 		t.Fatalf("after an accepted selection: %v, languages %v", err, explicit.langs)
+	}
+}
+
+// A selection changed while requests run is taken whole: a request that names
+// neither never pairs the old provider with the new language, which two providers
+// listing no language in common would refuse.
+func TestTranscribeReadsTheSelectionWhole(t *testing.T) {
+	en := &fake{info: speech.Info{ID: "english", Location: speech.HostLocal, Languages: []string{"en"}}}
+	zh := &fake{info: speech.Info{ID: "chinese", Location: speech.HostLocal, Languages: []string{"zh"}}}
+	r, _ := newRegistry(t, core.Config{}, en, zh)
+	if err := r.Configure("english", "en"); err != nil {
+		t.Fatal(err)
+	}
+	stop, done := make(chan struct{}), make(chan error, 1)
+	release := sync.OnceFunc(func() { close(stop) })
+	t.Cleanup(release)
+	go func() {
+		for {
+			select {
+			case <-stop:
+				done <- nil
+				return
+			default:
+			}
+			if err := errors.Join(r.Configure("chinese", "zh"), r.Configure("english", "en")); err != nil {
+				done <- err
+				return
+			}
+			if !r.Update(core.Config{DefaultProvider: "chinese", Language: "zh"}) {
+				done <- errors.New("the live update was not taken")
+				return
+			}
+		}
+	}()
+	clip := wave.Silence(10 * time.Millisecond)
+	for range 100_000 {
+		if _, err := r.Transcribe(t.Context(), speech.Request{WAV: clip}); err != nil {
+			t.Errorf("a request during a change of selection: %v", err)
+			break
+		}
+	}
+	release()
+	if err := <-done; err != nil {
+		t.Fatal(err)
 	}
 }
 

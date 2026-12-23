@@ -905,6 +905,7 @@
   "voice.cancel": "取消",
   "voice.insert": "插入",
   "voice.discard": "丢弃",
+  "voice.saved": "文本已保存到草稿，但未能显示；请重新加载页面查看。",
   "voice.changed": "录音期间草稿已更改；请自行插入文本或将其丢弃。",
   "voice.failed": "无法转写该录音。",
   "voice.denied": "浏览器未授予麦克风访问权限。",

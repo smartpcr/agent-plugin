@@ -630,6 +630,72 @@ func TestDictationWithoutTheComposerIsland(t *testing.T) {
 	}
 }
 
+// A save the draft took is not undone by a redraw that fails: the page says the
+// text is saved and offers nothing to insert, so the text is in the draft once,
+// for the first append and for one made by Insert. The page keeps the revision it
+// was drawn at, so the next dictation is offered over the draft as stored.
+//
+//dsh:test DH-T-XCUA-10
+func TestDictationSavedButNotRedrawnIsNotOfferedAgain(t *testing.T) {
+	ctx, who := context.Background(), access.OwnerPrincipal()
+	store := composer.NewMemory()
+	d, err := store.Get(ctx, who, "s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Save(ctx, who, "s1", "typed ", d.Rev, d.RequestID); err != nil {
+		t.Fatal(err)
+	}
+	r := newRig(t, store, false)
+	// While failViews is set, the composer.view read after a save fails.
+	r.eval(`(() => {
+		const real = window.fetch;
+		const view = document.querySelector('#composer-form').dataset.view;
+		let saved = false;
+		window.failViews = true;
+		window.fetch = async (url, o) => {
+			if (window.failViews && saved && url === view) { saved = false; throw new TypeError('view lost'); }
+			const res = await real(url, o);
+			if (o && o.method === 'PUT') saved = res.ok;
+			return res;
+		};
+		return '';
+	})()`)
+	savedOnce := func(want string) {
+		t.Helper()
+		r.wait("saved and not offered", `(() => {
+			const v = document.querySelector('dsh-voice');
+			return !v.dataset.state && v.note.textContent === v.getAttribute('label-saved') && v.note.textContent !== '' &&
+				v.offer.hidden && !v.querySelector('.voice-insert') && !document.querySelector('#composer-text').readOnly;
+		})()`)
+		if got, err := store.Get(ctx, who, "s1"); err != nil || got.Text != want {
+			t.Fatalf("stored %+v (%v), want %q", got, err, want)
+		}
+	}
+	insert := func() {
+		t.Helper()
+		r.wait("offered", `!!document.querySelector('dsh-voice .voice-offer:not([hidden]) .voice-insert')`)
+		if err := r.b.Click(`dsh-voice .voice-offer .voice-insert`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r.record(func() {})
+	savedOnce("typed hello world")
+
+	r.record(func() {})
+	insert()
+	savedOnce("typed hello worldhello world")
+
+	r.eval(`(() => { window.failViews = false; return ''; })()`)
+	r.record(func() {})
+	insert()
+	const all = "typed hello worldhello worldhello world"
+	r.wait("the draft shown whole", fmt.Sprintf(`%s === %q`, draftText, all))
+	if got, err := store.Get(ctx, who, "s1"); err != nil || got.Text != all {
+		t.Fatalf("stored %+v (%v), want %q", got, err, all)
+	}
+}
+
 // A recording left running stops by itself at exactly the longest the registry
 // takes and is transcribed. A page that may not store the device id still
 // records; an audio context that cannot be opened releases the microphone just

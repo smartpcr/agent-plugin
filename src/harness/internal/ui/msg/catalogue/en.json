@@ -902,6 +902,7 @@
   "voice.cancel": "Cancel",
   "voice.insert": "Insert",
   "voice.discard": "Discard",
+  "voice.saved": "The text is saved in the draft but could not be shown; reload the page to see it.",
   "voice.changed": "The draft changed while you were speaking; insert the text yourself or discard it.",
   "voice.failed": "The recording could not be transcribed.",
   "voice.denied": "The browser did not give access to the microphone.",

@@ -81,7 +81,7 @@ var controlView = ui.Register[Control]("voice/control", template.Must(ui.Templat
 	`{{define "voice/control"}}<div class="voice-control" data-owner="`+Name+`">`+
 		`{{if .Usable}}<dsh-voice data-island="" for="`+Form+`" action="{{.Action}}" max-bytes="{{.MaxBytes}}" max-seconds="{{.MaxSeconds}}"`+
 		` label-record="{{t "voice.record"}}" label-stop="{{t "voice.stop"}}" label-cancel="{{t "voice.cancel"}}"`+
-		` label-insert="{{t "voice.insert"}}" label-discard="{{t "voice.discard"}}" label-changed="{{t "voice.changed"}}"`+
+		` label-insert="{{t "voice.insert"}}" label-discard="{{t "voice.discard"}}" label-changed="{{t "voice.changed"}}" label-saved="{{t "voice.saved"}}"`+
 		` label-failed="{{t "voice.failed"}}" label-denied="{{t "voice.denied"}}"></dsh-voice>`+
 		`{{else}}<a class="voice-setup" href="{{.Settings}}">{{t "voice.setup"}}</a>{{end}}`+
 		`</div>{{end}}`)))

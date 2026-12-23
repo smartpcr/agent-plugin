@@ -1168,6 +1168,7 @@ const (
 	VoiceInsert               Key = "voice.insert"
 	VoiceDiscard              Key = "voice.discard"
 	VoiceChanged              Key = "voice.changed"
+	VoiceSaved                Key = "voice.saved"
 	VoiceFailed               Key = "voice.failed"
 	VoiceDenied               Key = "voice.denied"
 	VoiceSetup                Key = "voice.setup"
@@ -1324,7 +1325,7 @@ var keys = []Key{
 	SpeechUnavailable, SpeechUnknownProvider, SpeechUnsupportedLanguage, SpeechInvalidAudio, SpeechTooLarge,
 	SpeechBusy, SpeechTimeout, SpeechFailed, SpeechSharingOff, SpeechProviders, SpeechNone, SpeechSelected,
 	SpeechLocation, SpeechLanguages, SpeechConfinement, VoiceRecord, VoiceStop, VoiceCancel, VoiceInsert, VoiceDiscard,
-	VoiceChanged, VoiceFailed, VoiceDenied, VoiceSetup,
+	VoiceChanged, VoiceSaved, VoiceFailed, VoiceDenied, VoiceSetup,
 }
 
 // Keys are the typed keys, in declaration order.
