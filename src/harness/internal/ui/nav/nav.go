@@ -68,6 +68,9 @@ type Deps struct {
 	// names its session menu (data-menu, DH-D-UIKIT-7) only when "session" has
 	// one, so a right-click elsewhere keeps the browser's menu.
 	Menus func(kind string) bool
+	// OpenIn, optional, reports whether who's rows offer "Open in"
+	// (entries.OpensIn); it is asked once per draw of the list, not per row.
+	OpenIn func(who ui.Principal) bool
 	// Marks is what other components mark session sid's row with, drawn in its
 	// status cell (RegionMark); empty draws nothing.
 	Marks func(ctx context.Context, rq ui.Req, sid session.ID) ui.SafeHTML

@@ -20,6 +20,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/kv"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/workspace"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/entries"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/menu"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/nav/reading"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/prefs"
@@ -107,6 +108,10 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 		Menus: func(kind string) bool {
 			r, ok := menu.RegistryKey.Lookup(ctx)
 			return ok && r != nil && r.Has(kind)
+		},
+		OpenIn: func(who ui.Principal) bool {
+			rt, _ := web.Key.Lookup(ctx)
+			return entries.OpensIn(rt, who)
 		},
 		Marks: marks,
 		Log:   ctx.Logger().Warnf,

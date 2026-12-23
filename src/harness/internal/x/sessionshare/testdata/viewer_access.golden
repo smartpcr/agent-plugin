@@ -87,6 +87,9 @@ model.picker GET /sessions/{sid}/model shared:403
 nav.entries POST /nav/entries shared:403
 nav.find GET /nav/find shared:403
 nav.moves GET /nav/moves shared:403
+openin.items GET /sessions/{sid}/open-in other:403
+openin.items GET /sessions/{sid}/open-in shared:403
+openpath.apps GET /open-in shared:403
 permission.default PUT /settings/permissions shared:403
 permission.set POST /settings/permissions/{sid} other:403
 permission.set POST /settings/permissions/{sid} shared:403
@@ -251,6 +254,7 @@ work.job.stop POST /sessions/{sid}/jobs/{id}/stop shared:403
 workspace.add POST /workspaces shared:403
 workspace.default POST /workspaces/default shared:403
 workspace.list GET /workspaces shared:403
+workspace.open-in POST /workspaces/{wid}/open-in/{app} shared:403
 workspace.order PUT /workspaces/order shared:403
 workspace.remove DELETE /workspaces/{wid} shared:403
 workspace.sessions-order PUT /workspaces/{wid}/sessions/order shared:403

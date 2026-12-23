@@ -97,6 +97,7 @@ A service is a key a component provides to the tree; another component injects i
 | `ui.keys` | `ui.keys` |
 | `ui.menu.registry` | `ui.menu` |
 | `ui.nav` | `ui.nav` |
+| `ui.openin.choice` | `ui.openin` |
 | `ui.prefs` | `ui.prefs` |
 | `ui.setup` | `ui.setup` |
 | `ui.shell` | `ui.shell` |
@@ -262,6 +263,7 @@ Every component a layer may name, the config type it takes, the services it prov
 | `ui.keys` |  | `ui.keys` |  | all |
 | `ui.menu` |  | `ui.menu.registry` |  | all |
 | `ui.nav` |  | `ui.nav` |  | all |
+| `ui.openin` |  | `ui.openin.choice` |  | all |
 | `ui.prefs` |  | `ui.prefs` |  | all |
 | `ui.preset` |  |  |  | all |
 | `ui.preview` |  |  |  | all |
