@@ -687,6 +687,17 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   `testdata/tcr/gate-run.txt` records an uncached gate run, the same test with `./...` from `src/harness`,
   with the suite files' SHA-256, its output, elapsed time and exit code. Its `-v` trace names the PR, H,
   the proof head, each scenario and the results of the three live runs.
+- `senders_uploads_importer_and_updater_browser_lane_repair_on_main` (prefix `blr`) proves Stage 3.11
+  (P-47): the browser lane repairs, LibreOffice in both lane jobs, the base notes G to G4 (P-114, P-154,
+  P-164, P-178) and how the lanes ended. It judges PR #763 as merged (P-198 (3)): head `ab0f5bbd`, fetched
+  as `refs/pull/763/head`, merge base `be41d8e3`, and E `d6fb10f6`, whose one Windows attempt does not
+  qualify. The two-lane proof is Stage 3.13's; no scenario waits for it. The suite reads the lane records
+  and the notes from git, and with `gh` the PR description, the browser run's artifacts and the one comment
+  `### Lanes end (P-198)` on #763, which must stay as published. It runs the two go tests and the lane test
+  listing live in temporary worktrees, which it removes; it starts no browser and no gate lane. It needs a
+  full-history clone, a signed-in `gh` and network access; a missing one fails, never skips. It takes
+  2 to 4 minutes. `TestBlr*` hold the synthetic negative cases:
+  `GOWORK=off go -C src/harness test -v -count=1 -timeout 30m -tags e2e -run '^TestE2E_senders_uploads_importer_and_updater_browser_lane_repair_on_main$' ./test/e2e/harness-DSH-M5/`.
 
 Each later stage adds its `<feature>.feature` and `<feature>_test.go` pair here. No other file declares a
 `TestMain`. The scenarios a suite exercises against real external programs are the indexed `DH-E-*`
