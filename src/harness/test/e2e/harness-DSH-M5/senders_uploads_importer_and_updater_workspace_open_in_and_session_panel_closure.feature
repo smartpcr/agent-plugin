@@ -50,5 +50,5 @@ Feature: Workspace open in and session panel closure
     When the owner presses "Create your plugin"
     Then the browser lands on a new session with a first draft
     And the page shows the new session's preset "creator"
-    And the stored session's preset is "creator"
     And the page raised no error and the host stopped cleanly
+    And the stored session's preset is "creator"

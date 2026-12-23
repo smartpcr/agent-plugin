@@ -659,11 +659,10 @@ func (s *woiState) pageShowsPreset(preset string) error {
 	})
 }
 
-// storedPreset stops the host, whose tripwires the next step reads, and reads
-// both sessions from the home it leaves.
+// storedPreset reads both sessions from the home of the host that noTripwires,
+// the step before it, stopped.
 func (s *woiState) storedPreset(preset string) error {
 	return s.tb.run(func() {
-		s.in.Stop()
 		s.withSessions(func(svc session.Service) error {
 			for id, want := range map[session.ID]string{s.created: preset, woiSession: "standard"} {
 				r, release, err := svc.OpenRead(context.Background(), id)
@@ -684,6 +683,8 @@ func (s *woiState) storedPreset(preset string) error {
 	})
 }
 
+// noTripwires makes the first call of Stop, which records its failures on the
+// running step: a page error or a failed host stop is this step's failure.
 func (s *woiState) noTripwires() error {
 	return s.tb.run(func() {
 		if w := s.in.Stop(); !w.Empty() {
