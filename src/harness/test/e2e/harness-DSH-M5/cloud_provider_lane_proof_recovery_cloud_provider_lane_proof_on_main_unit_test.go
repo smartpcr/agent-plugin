@@ -100,6 +100,26 @@ func TestClpSetAside(t *testing.T) {
 	})
 }
 
+func TestClpNoOwned(t *testing.T) {
+	const all = "src/harness/internal/session/store/allevents"
+	for _, c := range []struct{ name, file, pkg, want string }{
+		{"a diff of only the package's testdata", all + "/testdata/persisted.notes", all, "a package of the diff"},
+		{"a directory inside testdata", all + "/testdata/old/persisted.notes", all, "a package of the diff"},
+		{"a source file", all + "/allevents.go", all, "a package of the diff"},
+		{"the parent of the changed package", all + "/testdata/persisted.notes", "src/harness/internal/session/store", ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s := &clpState{clpWorld: &clpWorld{
+				recs:  map[string]*clpRec{"win": {name: "win.txt", lane: "win"}, "wsl": {name: "wsl.txt", lane: "wsl"}},
+				fails: map[string][]clpFailure{"wsl": {{gate: "coverage", test: "TestX", pkg: clpMod + c.pkg}}},
+			}}
+			k := &m5bvChk{}
+			s.noOwned(k, []string{c.file})
+			clpRefuses(t, k.bad, c.want)
+		})
+	}
+}
+
 func TestClpWholeRecord(t *testing.T) {
 	const wsl = "wsl-71a7523-20261223T1155Z.txt"
 	rec := clpCommitted(t, wsl)

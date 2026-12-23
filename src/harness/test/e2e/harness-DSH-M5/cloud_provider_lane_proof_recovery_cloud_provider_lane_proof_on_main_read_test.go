@@ -761,11 +761,17 @@ func clpScan(cmd, dir, name, text string) error {
 	return nil
 }
 
-// clpPkgDirs is the set of directories of the changed files under src and tools.
+// clpPkgDirs is the set of package directories of the changed files under src and tools.
+// A file under testdata belongs to the package that holds the testdata directory.
 func clpPkgDirs(files []string) map[string]bool {
 	m := map[string]bool{}
 	for _, f := range files {
-		if strings.HasPrefix(f, "src/") || strings.HasPrefix(f, "tools/") {
+		if !strings.HasPrefix(f, "src/") && !strings.HasPrefix(f, "tools/") {
+			continue
+		}
+		if pkg, _, ok := strings.Cut(f, "/testdata/"); ok {
+			m[pkg] = true
+		} else {
 			m[path.Dir(f)] = true
 		}
 	}
