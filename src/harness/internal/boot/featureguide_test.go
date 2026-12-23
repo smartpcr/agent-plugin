@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"io"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -16,6 +15,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/agentpreset"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/catalog"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/config"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/launch"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/profile"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/cli/output"
@@ -30,11 +30,12 @@ import (
 
 // Scenario "Feature guide cannot enable" (DH-D-XMISC-5, C233): a headless
 // launch, which has no reload and so no running plugins configuration, stacks
-// both optional bundles from their shipped files with x.feature-guide switched
-// on and starts one standing agent on the default preset, given the shipped
-// standard preset's children. The tool view of that agent and every registered
-// tool are listed: none is named for enabling or offers an enable action, and
-// plugin_manager, the tool over the plugins listing, is not in the view. The
+// both optional bundles, as the build embeds them (profile.Bundle; no committed
+// file is read), with x.feature-guide switched on, and starts one standing
+// agent on the default preset, given the shipped standard preset's children. The
+// tool view of that agent and every registered tool are listed: none is named
+// for enabling or offers an enable action, and plugin_manager, the tool over the
+// plugins listing, is not in the view. The
 // model loads optional-features from the composed tree; its text names
 // `dsh plugin enable` and the guide on and the translation bundle off.
 func TestFeatureGuideCannotEnable(t *testing.T) {
@@ -54,14 +55,20 @@ func TestFeatureGuideCannotEnable(t *testing.T) {
 	if opts.Catalog, err = catalog.Build(opts.Catalog.Items(), []catalog.Item{probe}); err != nil {
 		t.Fatal(err)
 	}
-	var layer strings.Builder
+	var ops []loader.Op
 	for _, name := range []string{"x.reasoning-translation", "x.feature-guide"} {
-		b, err := os.ReadFile(filepath.Join("profile", "bundles", name+".yml"))
+		b, err := profile.Bundle(name)
 		if err != nil {
 			t.Fatal(err)
 		}
-		layer.Write(b)
+		ops = append(ops, b.Ops...)
 	}
+	bundles, err := config.YAML.EncodeLayer(nil, ops)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var layer strings.Builder
+	layer.Write(bundles)
 	// The kernel's standard declaration holds no tool; the shipped standard
 	// preset's children (presets/standard.yml) that this build's catalogue holds
 	// are merged in, so the agent has the default agent's tools.

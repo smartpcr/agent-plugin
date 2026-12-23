@@ -312,6 +312,32 @@ func TestTurnDuringAGenerationIsTitledAfterIt(t *testing.T) {
 	}
 }
 
+// Unloading title.all-prompts while its request is with the model keeps the
+// provider's change-only policy for that request: a reply equal to the current
+// title is an accepted attempt and appends no session/title.
+func TestUnloadDuringAGenerationKeepsChangeOnly(t *testing.T) {
+	r := newRig(t, title.GeneratorConfig{}, "Login bug", " Login  bug ")
+	h := r.create(t, session.Header{})
+	r.turn(t, h, 1, "fix the login bug")
+	r.gate = make(chan struct{})
+	r.end(t, h, 2, "thanks, continue")
+	select {
+	case <-r.entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the second generation never called the model")
+	}
+	r.ap.Dispose()
+	close(r.gate)
+	r.titles.Wait()
+	_, attempts, titles := log(t, h)
+	if len(attempts) != 2 || attempts[1].Outcome != title.OutcomeAccepted {
+		t.Fatalf("attempts = %+v, want the second accepted", attempts)
+	}
+	if len(titles) != 1 {
+		t.Errorf("session/title events = %+v, want only the first", titles)
+	}
+}
+
 // session.title refuses a provider id no component registers, so a misspelt
 // all-prompts fails the entry instead of silently titling nothing; the
 // all-prompts id itself loads before its component does.

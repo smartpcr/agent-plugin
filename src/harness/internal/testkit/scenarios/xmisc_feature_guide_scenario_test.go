@@ -12,7 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/browser"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
 	"github.com/smartpcr/agent-plugin/src/sdk/protocol"
 )
@@ -149,7 +148,7 @@ func TestModelPointsToAnOptionalFeature(t *testing.T) {
 
 // xmisc4Flip presses the feature's switch and waits for the page to show it in
 // state ("on" or "off").
-func xmisc4Flip(t *testing.T, b *browser.Browser, state string) {
+func xmisc4Flip(t *testing.T, b *scenario.Browser, state string) {
 	t.Helper()
 	if code := uisetSubmit(t, b, xmisc4Switch, "POST"); code != 200 {
 		t.Fatalf("switching %s %s answered %d", xmisc4Group, state, code)

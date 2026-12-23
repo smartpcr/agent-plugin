@@ -372,7 +372,7 @@ func (s *Service) generate(ctx context.Context, e *entry, b *binding, refresh bo
 	defer cancel()
 	defer context.AfterFunc(b.ctx, cancel)()
 	e.mu.Lock()
-	seq, rev, seqs, err := s.requestLocked(ctx, e, refresh)
+	iss, err := s.requestLocked(ctx, e, refresh)
 	sess := e.s
 	e.mu.Unlock()
 	if err != nil {
@@ -380,13 +380,13 @@ func (s *Service) generate(ctx context.Context, e *entry, b *binding, refresh bo
 	}
 	var rec Attempt
 	start := time.Now()
-	req, err := sess.RequestFrom(seq)
+	req, err := sess.RequestFrom(iss.seq)
 	if err == nil {
 		cctx, cancel := context.WithTimeout(ctx, s.gen.Timeout)
 		rec, err = b.m.Attempt(cctx, req)
 		cancel()
 	}
-	a := AttemptPayload{RequestSeq: seq, DurationMs: time.Since(start).Milliseconds()}
+	a := AttemptPayload{RequestSeq: iss.seq, DurationMs: time.Since(start).Milliseconds()}
 	var reply string
 	if err == nil {
 		asOf := rec.RequestAsOf
@@ -429,13 +429,13 @@ func (s *Service) generate(ctx context.Context, e *entry, b *binding, refresh bo
 	case !ok:
 		a.Outcome, a.Text = OutcomeRejected, clip(reply, s.cfg.MaxTitleBytes)
 		out = herr.Newf(CodeRejected, "title: the reply %q is not a title", a.Text)
-	case cur.Revision != rev || cur.Pinned:
+	case cur.Revision != iss.rev || cur.Pinned:
 		a.Outcome, a.Text = OutcomeSuperseded, text
 		out = herr.New(CodeSuperseded, "title: the title changed while it was generated")
 	default:
 		a.Outcome, a.Text = OutcomeAccepted, text
-		if !s.unchanged(cur, text) {
-			title = &TitlePayload{Title: text, Source: SourceGenerated, MessageSeqs: seqs, RequestSeq: &seq}
+		if !iss.changeOnly || Normalize(cur.Text, 0) != Normalize(text, 0) {
+			title = &TitlePayload{Title: text, Source: SourceGenerated, MessageSeqs: iss.seqs, RequestSeq: &iss.seq}
 		}
 	}
 	if err := s.settleLocked(context.WithoutCancel(ctx), e, title, a); err != nil {
@@ -448,16 +448,18 @@ func (s *Service) generate(ctx context.Context, e *entry, b *binding, refresh bo
 	return t, out
 }
 
-// unchanged reports whether an accepted text, normalised, equals cur's
-// normalised text under a ChangeOnly provider, whatever cur's source (a pinned
-// title never reaches here): then no session/title is appended.
-func (s *Service) unchanged(cur Title, text string) bool {
-	p, err := s.providers.Get(s.cfg.Provider)
-	if err != nil {
-		return false
-	}
-	c, ok := p.(ChangeOnly)
-	return ok && c.ChangeOnly() && Normalize(cur.Text, 0) == Normalize(text, 0)
+// issued is one title request in the log, as its generation settles it.
+type issued struct {
+	seq event.Seq
+	// rev is the title revision the request made.
+	rev int64
+	// seqs are the prompts the request covers.
+	seqs []event.Seq
+	// changeOnly is the asking provider's ChangeOnly policy, read when the
+	// request is built: the provider may be unregistered before the reply. An
+	// accepted text that normalises to the current one, whatever its source,
+	// then appends no session/title.
+	changeOnly bool
 }
 
 // Providers is the service's provider registry: a component registers its
@@ -469,35 +471,35 @@ func (s *Service) Providers() *Providers { return s.providers }
 func (s *Service) Generator() GeneratorConfig { return s.gen }
 
 // requestLocked appends and flushes the next title request; the caller holds
-// e.mu. It returns the request's seq, the revision it made and the prompts' seqs.
-func (s *Service) requestLocked(ctx context.Context, e *entry, refresh bool) (event.Seq, int64, []event.Seq, error) {
+// e.mu.
+func (s *Service) requestLocked(ctx context.Context, e *entry, refresh bool) (issued, error) {
 	t, err := s.title(ctx, e)
 	if err != nil {
-		return 0, 0, nil, err
+		return issued{}, err
 	}
 	if refresh && t.Pinned {
-		return 0, 0, nil, herr.New(CodePinned, "title: the title is pinned; Unpin it first")
+		return issued{}, herr.New(CodePinned, "title: the title is pinned; Unpin it first")
 	}
 	// Auto decided under an earlier hold of e.mu; a Rename, Pin or Refresh
 	// since then must stop the automatic request before it is logged or sent.
 	if !refresh && !s.due(ctx, e) {
-		return 0, 0, nil, errNotDue
+		return issued{}, errNotDue
 	}
 	p, err := s.providers.Get(s.cfg.Provider)
 	if err != nil {
-		return 0, 0, nil, err
+		return issued{}, err
 	}
 	prompts, err := s.prompts(ctx, e, t.Own)
 	if err != nil {
-		return 0, 0, nil, err
+		return issued{}, err
 	}
 	pr, err := p.Prompt(Input{Prompts: prompts, Current: t, Refresh: refresh})
 	if err != nil {
-		return 0, 0, nil, err
+		return issued{}, err
 	}
 	msgs := reduce(pr.Messages, s.gen.MaxInputBytes)
 	if len(msgs) == 0 {
-		return 0, 0, nil, herr.New(CodeNoInput, "title: the provider sent no prompt")
+		return issued{}, herr.New(CodeNoInput, "title: the provider sent no prompt")
 	}
 	route := vocab.RouteID(s.gen.Route)
 	if route == "" {
@@ -506,7 +508,7 @@ func (s *Service) requestLocked(ctx context.Context, e *entry, refresh bool) (ev
 		}
 	}
 	if route == "" {
-		return 0, 0, nil, herr.New(CodeNoRoute, "title: no title route is configured and the session logged none")
+		return issued{}, herr.New(CodeNoRoute, "title: no title route is configured and the session logged none")
 	}
 	rp := RequestPayload{Provider: p.ID(), Route: route, System: pr.System, MaxOutputTokens: s.gen.MaxOutputTokens,
 		Effort: s.gen.effort(), Purpose: Purpose}
@@ -515,17 +517,18 @@ func (s *Service) requestLocked(ctx context.Context, e *entry, refresh bool) (ev
 	}
 	d, err := RequestType.Draft(rp)
 	if err != nil {
-		return 0, 0, nil, err
+		return issued{}, err
 	}
 	r, err := e.s.Append(ctx, d)
 	if err != nil {
-		return 0, 0, nil, err
+		return issued{}, err
 	}
 	if _, err := e.s.Flush(ctx); err != nil {
-		return 0, 0, nil, err
+		return issued{}, err
 	}
 	t, err = s.title(ctx, e)
-	return r.Seq, t.Revision, rp.MessageSeqs, err
+	c, ok := p.(ChangeOnly)
+	return issued{seq: r.Seq, rev: t.Revision, seqs: rp.MessageSeqs, changeOnly: ok && c.ChangeOnly()}, err
 }
 
 // settleLocked appends the attempts, and the title when one is accepted, as one
