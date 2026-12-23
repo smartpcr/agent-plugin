@@ -1,0 +1,44 @@
+script: E:\work\lanes\tagged-wsl-71a7523-20261223T1416Z-l1.sh
+export PATH=/home/dsh/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.27.5.linux-amd64/bin:$PATH
+E=71a752348fa8e516e291b5d0b01e5be6067f8a2d
+h=$(git rev-parse HEAD)
+echo "commit: $h"
+[ "$h" = "$E" ] || { echo 'setup stop: commit'; exit 3; }
+s=$(git status --porcelain) || { echo 'setup stop: tree'; exit 3; }
+[ -z "$s" ] || { echo 'setup stop: tree'; exit 3; }
+echo 'tree: clean'
+# (s0) the floor go is first on PATH since line 1
+r=/home/dsh/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.27.5.linux-amd64
+# (s4a) the toolchain check
+g=$(command -v go); echo "$g"
+[ "$g" = "$r/bin/go" ] || { echo 'setup stop: go path'; exit 3; }
+v=$(go version); echo "$v"
+[ "$v" = 'go version go1.27.5 linux/amd64' ] || { echo 'setup stop: go version'; exit 3; }
+q=$(go env GOROOT); echo "$q"
+[ "$q" = "$r" ] || { echo 'setup stop: goroot'; exit 3; }
+export GOWORK=off GOMAXPROCS=16 GOFLAGS=-p=16
+echo 'step 5: GOWORK=off go -C src/harness test -count=1 -tags=dsh_bedrock,dsh_vertex,dsh_azure -timeout 25m ./internal/llm/provider/bedrock/... ./internal/llm/provider/vertex/... ./internal/llm/provider/azureentra/... ./internal/testkit/cloudcred/... ./internal/boot/builtin/...'
+exec go -C src/harness test -count=1 -tags=dsh_bedrock,dsh_vertex,dsh_azure -timeout 25m ./internal/llm/provider/bedrock/... ./internal/llm/provider/vertex/... ./internal/llm/provider/azureentra/... ./internal/testkit/cloudcred/... ./internal/boot/builtin/...
+invocation: E:\work\lanes\s171-launcher-bin-20261223T1407Z\harness-gate.exe lanerun --lock C:\ProgramData\dsh-lanes\lanes.lock --ticket 71a7523-wsl --wait 0s --hold 30m --log E:\work\lanes\lanerun-tagged-wsl-71a7523-20261223T1416Z-l1.txt -- C:\Windows\System32\wsl.exe -e bash -lc cd /home/dsh/src/s171-71a7523-tw && read -r -a st < /proc/$$/stat && echo $$ ${st[21]} > /home/dsh/src/s171-71a7523-tw/../supervisor-71a7523-tagged-20261223T1416Z-l1.pid && exec /home/dsh/src/s171-71a7523-tw/../harness-gate-71a7523-session lanerun --hold 28m --end-on-stdin-eof --tree-state /home/dsh/src/s171-71a7523-tw/../tree-state-71a7523-tagged-20261223T1416Z-l1 --log /home/dsh/src/s171-71a7523-tw/../lanerun-wsl-71a7523-tagged-20261223T1416Z-l1-session-inner.txt -- bash /mnt/e/work/lanes/tagged-wsl-71a7523-20261223T1416Z-l1.sh
+commit: 71a752348fa8e516e291b5d0b01e5be6067f8a2d
+tree: clean
+/home/dsh/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.27.5.linux-amd64/bin/go
+go version go1.27.5 linux/amd64
+/home/dsh/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.27.5.linux-amd64
+step 5: GOWORK=off go -C src/harness test -count=1 -tags=dsh_bedrock,dsh_vertex,dsh_azure -timeout 25m ./internal/llm/provider/bedrock/... ./internal/llm/provider/vertex/... ./internal/llm/provider/azureentra/... ./internal/testkit/cloudcred/... ./internal/boot/builtin/...
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/bedrock	0.177s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/vertex	1.595s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/azureentra	0.448s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/cloudcred	0.195s
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/boot/builtin	37.935s
+launcher exit: 0
+launcher log present: True
+launcher returned: 2026-12-23T14:17:46Z
+sl 0
+ts 0
+lanerun: command bash /mnt/e/work/lanes/tagged-wsl-71a7523-20261223T1416Z-l1.sh
+lanerun: hold 28m0s
+lanerun: swept 0 processes
+lanerun: exit 0
+sha256: a869b7b4e3a7851398cc85e45d169ce94426ddc3f04ad9487e9665df9ff93fc8
+0
