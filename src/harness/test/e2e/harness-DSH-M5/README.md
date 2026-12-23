@@ -659,6 +659,18 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   `go -C src/harness test -tags e2e -count=1 -v -run '^TestE2E_lane_proof_test_repair_recovery_lane_proof_timeout_and_plugin_start_repairs_on_main$' ./test/e2e/harness-DSH-M5/`.
   `testdata/lpt/gate-run.txt` records an uncached gate run, the same test with `./...` from `src/harness`,
   with the suite files' SHA-256, its output, elapsed time and exit code.
+- `account_linking_review_recovery_account_linking_security_review` (prefix `alr`) proves Stage 13.1
+  (P-37, P-135): the cited verdicts of `reviews/P-37.md`, and the row in `evidence/DH-S-52.md` with the
+  findings record `reviews/P-37-findings.md` that this stage's first commit adds. The PR and its squash
+  commit come from the commit that added the review file to `origin/main`. The row code (pairing, record
+  comparison and P-135 (4)'s failure tokens) also runs on PR #707's comments and on fixture repositories
+  under the temp dir. The cited tests run in a detached worktree of the reviewed commit, removed
+  afterwards. The suite needs a full-history clone, a signed-in `gh` and network access; a missing one
+  fails, never skips:
+  `go -C src/harness test -tags e2e -count=1 -v -run '^TestE2E_account_linking_review_recovery_account_linking_security_review$' ./test/e2e/harness-DSH-M5/`.
+  The feature's two tables give the row text of each fixture review and each record difference; every
+  `fail` must be reported as a plan gap. `testdata/alr/gate-run.txt` records an uncached gate run, the same
+  test with `./...` from `src/harness`, with the suite files' SHA-256, its output, elapsed time and exit code.
 
 Each later stage adds its `<feature>.feature` and `<feature>_test.go` pair here. No other file declares a
 `TestMain`. The scenarios a suite exercises against real external programs are the indexed `DH-E-*`
