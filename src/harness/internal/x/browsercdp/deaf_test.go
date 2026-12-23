@@ -1,0 +1,79 @@
+package browsercdp
+
+import (
+	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/smartpcr/agent-plugin/src/harness/internal/media/browser"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess"
+)
+
+// deafEnv makes the test binary a browser that never answers: it starts a child
+// of its own, writes both pids to the file the variable names, and outlives its
+// pipe.
+const deafEnv = "BROWSERCDP_TEST_DEAF"
+
+func TestMain(m *testing.M) {
+	switch out := os.Getenv(deafEnv); {
+	case out == "":
+		os.Exit(m.Run())
+	case len(os.Args) == 1: // the child
+		time.Sleep(5 * time.Minute)
+	default:
+		child := exec.Command(os.Args[0])
+		if err := child.Start(); err != nil {
+			os.Exit(3)
+		}
+		pids := strconv.Itoa(os.Getpid()) + " " + strconv.Itoa(child.Process.Pid)
+		if os.WriteFile(out+".tmp", []byte(pids), 0o600) != nil || os.Rename(out+".tmp", out) != nil {
+			os.Exit(3)
+		}
+		time.Sleep(5 * time.Minute)
+	}
+}
+
+// A browser that starts and never answers is stopped at startTimeout, its whole
+// tree with it, and its profile is gone when Open returns.
+func TestDeafBrowserIsStopped(t *testing.T) {
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pids := filepath.Join(t.TempDir(), "pids")
+	t.Setenv(deafEnv, pids)
+	run := filepath.Join(t.TempDir(), "run")
+	p, err := New(Options{Config: Config{Path: self, StartTimeout: 5 * time.Second}, RunDir: run,
+		Plan: func(context.Context) (sandbox.Launch, error) { return sandbox.Untrusted("a test's browser"), nil }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := p.Close(context.Background()); err != nil {
+			t.Error(err)
+		}
+	})
+	if _, err := p.Open(t.Context(), browser.OpenRequest{Mode: browser.ModeLaunch, Guard: allow}); herr.Kind(err) != browser.ReasonUnavailable || !strings.Contains(err.Error(), "did not answer on its pipe") {
+		t.Fatalf("open: %v, want %s", err, browser.ReasonUnavailable)
+	}
+	b, err := os.ReadFile(pids)
+	if err != nil {
+		t.Fatalf("the browser did not start: %v", err)
+	}
+	for f := range strings.FieldsSeq(string(b)) {
+		pid, _ := strconv.Atoi(f)
+		if s := subprocess.PidStart(pid); s != "" {
+			t.Errorf("process %d of the browser still runs (%s)", pid, s)
+		}
+	}
+	if left, err := os.ReadDir(p.root.Dir()); err != nil || len(left) != 0 {
+		t.Errorf("profiles left: %v, %v", left, err)
+	}
+}

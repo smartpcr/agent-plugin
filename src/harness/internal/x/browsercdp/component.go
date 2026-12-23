@@ -28,6 +28,12 @@ var unconfinedHelpers = map[string]string{
 	HelperKind: "Chrome brings its own sandbox, which does not start inside another one; the browser runs unconfined on a private profile (DH-ADR-XCUA-2)",
 }
 
+// Resolver is the component's own policy resolver: HelperKind is the one kind it
+// lets run unconfined.
+func Resolver(ctx *cordis.Context) (sandbox.Resolver, error) {
+	return ops.HelperResolver(ctx, unconfinedHelpers)
+}
+
 // Component is x.browser.cdp (C204): the provider "cdp" in browser.service's one
 // slot while mounted. Mounting it first sweeps the browsers and profiles of
 // hosts that died; unmounting releases the slot, which closes every open
@@ -46,7 +52,7 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 	if err != nil {
 		return err
 	}
-	res, err := ops.HelperResolver(ctx, unconfinedHelpers)
+	res, err := Resolver(ctx)
 	if err != nil {
 		return err
 	}

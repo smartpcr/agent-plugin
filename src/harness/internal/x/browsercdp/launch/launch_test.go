@@ -5,7 +5,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
-	"strings"
 	"testing"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
@@ -63,15 +62,44 @@ func TestSweep(t *testing.T) {
 	}
 }
 
-// Chrome gets a pipe and a private profile, and no flag opens a port.
+// Chrome's exact arguments: a pipe and a private profile, and no flag that
+// opens a port or drops its sandbox.
 func TestArgs(t *testing.T) {
-	args := Args(Options{}, filepath.Join("p", "x"), "")
-	if !slices.Contains(args, "--remote-debugging-pipe") || !slices.Contains(args, "--user-data-dir="+filepath.Join("p", "x")) {
-		t.Fatalf("args %q", args)
+	base := []string{"--user-data-dir=PROFILE", "--no-first-run", "--no-default-browser-check", "--disable-background-networking", "--disable-breakpad",
+		"--disable-component-update", "--disable-default-apps", "--disable-extensions", "--disable-sync", "--password-store=basic", "--use-mock-keychain"}
+	headless := []string{"--headless=new", "--hide-scrollbars", "--mute-audio"}
+	for _, c := range []struct {
+		name string
+		got  []string
+		want [][]string
+	}{
+		{"linux", Args(Options{}, "PROFILE", ""), [][]string{{"--remote-debugging-pipe"}, base, headless, {"about:blank"}}},
+		{"windows", Args(Options{}, "PROFILE", "12,16"), [][]string{{"--remote-debugging-pipe", "--remote-debugging-io-pipes=12,16"}, base, headless, {"about:blank"}}},
+		{"headed", Args(Options{Headed: true}, "PROFILE", ""), [][]string{{"--remote-debugging-pipe"}, base, {"about:blank"}}},
+	} {
+		if want := slices.Concat(c.want...); !slices.Equal(c.got, want) {
+			t.Errorf("%s: args\n%q\nwant\n%q", c.name, c.got, want)
+		}
 	}
-	for _, a := range args {
-		if strings.HasPrefix(a, "--remote-debugging-port") || strings.HasPrefix(a, "--no-sandbox") {
-			t.Errorf("args hold %s", a)
+}
+
+// Each system's stable Chrome, and nothing of another browser or channel.
+func TestPlaces(t *testing.T) {
+	env := func(m map[string]string) func(string) string { return func(k string) string { return m[k] } }
+	chrome := filepath.Join("Google", "Chrome", "Application", "chrome.exe")
+	for _, c := range []struct {
+		goos string
+		env  map[string]string
+		want []string
+	}{
+		{"windows", map[string]string{"ProgramFiles": "P", "ProgramFiles(x86)": "P86", "LocalAppData": "L"},
+			[]string{filepath.Join("P", chrome), filepath.Join("P86", chrome), filepath.Join("L", chrome)}},
+		{"windows", map[string]string{"ProgramFiles": "P"}, []string{filepath.Join("P", chrome)}},
+		{"darwin", nil, []string{"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"}},
+		{"linux", nil, []string{"/opt/google/chrome/chrome", "/usr/bin/google-chrome-stable", "/usr/bin/google-chrome"}},
+	} {
+		if got := places(c.goos, env(c.env)); !slices.Equal(got, c.want) {
+			t.Errorf("%s: %q, want %q", c.goos, got, c.want)
 		}
 	}
 }

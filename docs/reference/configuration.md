@@ -1048,6 +1048,15 @@ No fields.
 | `toolName` | string |  |  |  |
 | `maxResultBytes` | integer |  |  |  |
 
+## x.browser.cdp
+
+| Field | Kind | Required | Live | Secret |
+|---|---|---|---|---|
+| `path` | string |  |  |  |
+| `headless` | boolean or null |  |  |  |
+| `startTimeout` | string |  |  |  |
+| `callTimeout` | string |  |  |  |
+
 ## x.browser.mcp
 
 | Field | Kind | Required | Live | Secret |

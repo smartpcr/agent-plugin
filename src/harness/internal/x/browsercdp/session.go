@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/url"
 	"slices"
 	"strings"
@@ -26,6 +27,9 @@ import (
 const (
 	// quiet is how long an action's effects are watched for a request it causes.
 	quiet = 200 * time.Millisecond
+	// verdictWait bounds the wait for what a requested document came to: a page, a
+	// refusal or a download. An answer without a body (204) comes to none of them.
+	verdictWait = 3 * time.Second
 	// loadWait bounds the wait for a document an action asked for: a page that
 	// never finishes loading is still a page.
 	loadWait = 10 * time.Second
@@ -64,6 +68,12 @@ type session struct {
 	download string
 	moved    time.Time // the last document request
 	closed   bool
+
+	// making are the tabs asked for whose answer is still open: one that comes
+	// after its caller left is the session's all the same.
+	making sync.WaitGroup
+	// denied says an attached browser's downloads were set, to be given back.
+	denied bool
 }
 
 // ask is a page's own report of a document it asks for: in its tab, or in a new
@@ -82,11 +92,12 @@ type tab struct {
 	own    bool
 	opener target.ID
 	url    string
-	// ctx is the tab's DevTools session, nil until attached; attaching is held
-	// while it is made.
+	// ctx is the tab's DevTools session, nil until attached; attaching holds a
+	// token while it is made.
 	ctx       context.Context
-	attaching sync.Mutex
+	attaching chan struct{}
 	loading   bool
+	awaits    time.Time // since when a requested document has come to nothing yet
 	// model is the URL the model asked for, until its request is seen; asked
 	// says the request chain now under way is the model's.
 	model string
@@ -100,50 +111,74 @@ var (
 	_ browser.Versioned = (*session)(nil)
 )
 
-// connect opens a session over alloc, ended by end. On an error it has ended.
+// connect opens a session over alloc, ended by end. On an error it has ended,
+// and an attached browser has back what the session had changed, or the error
+// says what it has not.
 func connect(ctx context.Context, cfg Config, req browser.OpenRequest, alloc context.Context, end func()) (*session, error) {
 	root, cancel := chromedp.NewContext(alloc)
 	s := &session{cfg: cfg, guard: req.Guard, attach: req.Mode == browser.ModeAttach, root: root, frames: map[target.ID]context.Context{}, strays: map[target.ID]bool{},
-		end: func() { cancel(); end() }, stop: func(context.Context) error { return nil }}
-	done := make(chan error, 1)
-	go func() { done <- s.open() }()
-	var err error
+		end: sync.OnceFunc(func() { cancel(); end() }), stop: func(context.Context) error { return nil }}
+	// The connection lives as long as the context of the call that makes it, so
+	// this first one runs on root; it changes nothing.
+	answered := make(chan error, 1)
+	go func() {
+		v, err := version(root)
+		s.version = v
+		answered <- err
+	}()
 	select {
-	case err = <-done:
+	case err := <-answered:
+		if err != nil {
+			s.end()
+			return nil, err
+		}
 	case <-ctx.Done():
-		err = ctx.Err()
+		s.end()
+		return nil, ctx.Err()
 	}
-	if err != nil {
+	s.lost = chromedp.FromContext(root).Browser.LostConnection
+	c, stop := bound(root, ctx, cfg.StartTimeout)
+	defer stop()
+	if err := s.open(c); err != nil {
+		if ctx.Err() != nil {
+			err = ctx.Err()
+		}
+		if s.attach {
+			err = errors.Join(err, s.leave(context.WithoutCancel(ctx)))
+		}
 		s.end()
 		return nil, err
 	}
 	return s, nil
 }
 
+// bound is session, a DevTools context, ended by caller too and after d.
+func bound(session, caller context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	c, cancel := context.WithTimeout(session, d)
+	stop := context.AfterFunc(caller, cancel)
+	return c, func() { stop(); cancel() }
+}
+
 // open installs the guard and the download refusal before the first tab.
-func (s *session) open() error {
-	v, err := version(s.root)
-	if err != nil {
-		return err
-	}
-	s.version = v
-	s.lost = chromedp.FromContext(s.root).Browser.LostConnection
+func (s *session) open(ctx context.Context) error {
+	// On root: the listener lives as long as its context.
 	if err := chromedp.ListenBrowser(s.root, s.onBrowser); err != nil {
 		return err
 	}
 	document := []*fetch.RequestPattern{{URLPattern: "*", ResourceType: network.ResourceTypeDocument}}
-	if _, err := chromedp.CallBrowser(s.root, fetch.Enable, fetch.EnableParams{Patterns: document}); err != nil {
+	if _, err := chromedp.CallBrowser(ctx, fetch.Enable, fetch.EnableParams{Patterns: document}); err != nil {
 		return err
 	}
-	if _, err := chromedp.CallBrowser(s.root, cdpbrowser.SetDownloadBehavior, cdpbrowser.SetDownloadBehaviorParams{
+	s.denied = true // even with no answer: the browser may have done it
+	if _, err := chromedp.CallBrowser(ctx, cdpbrowser.SetDownloadBehavior, cdpbrowser.SetDownloadBehaviorParams{
 		Behavior: cdpbrowser.SetDownloadBehaviorBehaviorDeny, EventsEnabled: new(true)}); err != nil {
 		return err
 	}
-	if _, err := chromedp.CallBrowser(s.root, target.SetDiscoverTargets, target.SetDiscoverTargetsParams{Discover: true}); err != nil {
+	if _, err := chromedp.CallBrowser(ctx, target.SetDiscoverTargets, target.SetDiscoverTargetsParams{Discover: true}); err != nil {
 		return err
 	}
 	if !s.attach {
-		infos, err := chromedp.Targets(s.root)
+		infos, err := chromedp.Targets(ctx)
 		if err != nil {
 			return err
 		}
@@ -154,7 +189,7 @@ func (s *session) open() error {
 		}
 	}
 	if len(s.pages()) == 0 {
-		if _, err := s.newTab(s.root); err != nil {
+		if _, err := s.newTab(ctx); err != nil {
 			return err
 		}
 	}
@@ -162,7 +197,7 @@ func (s *session) open() error {
 	s.mu.Lock()
 	s.active = t.id
 	s.mu.Unlock()
-	_, err = s.attachTab(t)
+	_, err := s.attachTab(ctx, t)
 	return err
 }
 
@@ -182,7 +217,7 @@ func (s *session) addTab(id, opener target.ID, url string) *tab {
 	if t := s.find(id); t != nil {
 		return t
 	}
-	t := &tab{id: id, opener: opener, url: url}
+	t := &tab{id: id, opener: opener, url: url, attaching: make(chan struct{}, 1)}
 	s.tabs = append(s.tabs, t)
 	return t
 }
@@ -195,12 +230,26 @@ func (s *session) find(id target.ID) *tab {
 	return nil
 }
 
+// newTab opens an empty tab of the session's own. ctx ends the wait, not the
+// request: a tab that is made after all is the session's, and is closed with it.
 func (s *session) newTab(ctx context.Context) (*tab, error) {
-	r, err := chromedp.CallBrowser(ctx, target.CreateTarget, target.CreateTargetParams{URL: "about:blank"})
-	if err != nil {
-		return nil, err
+	var t *tab
+	made := make(chan error, 1)
+	s.making.Go(func() {
+		c, cancel := context.WithTimeout(s.root, s.cfg.CallTimeout)
+		defer cancel()
+		r, err := chromedp.CallBrowser(c, target.CreateTarget, target.CreateTargetParams{URL: "about:blank"})
+		if err == nil {
+			t = s.ownTab(r.TargetID, "about:blank")
+		}
+		made <- err
+	})
+	select {
+	case err := <-made:
+		return t, err
+	case <-ctx.Done():
+		return nil, ctx.Err()
 	}
-	return s.ownTab(r.TargetID, "about:blank"), nil
 }
 
 func (s *session) ownTab(id target.ID, url string) *tab {
@@ -212,44 +261,54 @@ func (s *session) ownTab(id target.ID, url string) *tab {
 	return t
 }
 
-// attachTab opens the tab's DevTools session, once.
-func (s *session) attachTab(t *tab) (context.Context, error) {
-	t.attaching.Lock()
-	defer t.attaching.Unlock()
+// attachTab opens the tab's DevTools session, once, within ctx and callTimeout.
+func (s *session) attachTab(ctx context.Context, t *tab) (context.Context, error) {
+	select {
+	case t.attaching <- struct{}{}:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	defer func() { <-t.attaching }()
 	if t.ctx != nil {
 		return t.ctx, nil
 	}
-	ctx, err := s.listen(t.id, s.cfg.CallTimeout, func(ev any) { s.onTab(t, ev) })
+	tctx, err := s.listen(ctx, t.id, s.cfg.CallTimeout, func(ev any) { s.onTab(t, ev) })
 	if err != nil {
 		return nil, err
 	}
 	s.mu.Lock()
-	t.ctx = ctx
+	t.ctx = tctx
 	s.mu.Unlock()
 	// A document that finished before the session was there says so only now.
+	c, cancel := bound(tctx, ctx, s.cfg.CallTimeout)
+	defer cancel()
 	var state string
-	if err := evaluate(ctx, "document.readyState", &state); err == nil && state == "complete" {
+	if err := evaluate(c, "document.readyState", &state); err == nil && state == "complete" {
 		s.mu.Lock()
 		t.loading = false
 		s.mu.Unlock()
 	}
-	return ctx, nil
+	return tctx, nil
 }
 
 // listen attaches to a target. The session lives as long as the context of the
-// call that made it, so the call itself has no deadline: a timer ends it.
-func (s *session) listen(id target.ID, limit time.Duration, fn func(ev any)) (context.Context, error) {
-	ctx, cancel := chromedp.NewContext(s.root, chromedp.WithTargetID(id))
-	timer := time.AfterFunc(limit, cancel)
-	err := chromedp.Listen(ctx, fn)
-	if !timer.Stop() && err == nil {
+// call that made it, so that context has no deadline: a timer, or the end of
+// ctx, cancels it while it is made. Its end detaches and leaves the target open.
+func (s *session) listen(ctx context.Context, id target.ID, limit time.Duration, fn func(ev any)) (context.Context, error) {
+	tctx, cancel := chromedp.NewContext(s.root, chromedp.WithTargetID(id), chromedp.WithDetachOnCancel())
+	timer, stop := time.AfterFunc(limit, cancel), context.AfterFunc(ctx, cancel)
+	err := chromedp.Listen(tctx, fn)
+	if late := !timer.Stop(); late {
 		err = context.DeadlineExceeded
+	}
+	if left := !stop(); left {
+		err = ctx.Err()
 	}
 	if err != nil {
 		cancel()
 		return nil, err
 	}
-	return ctx, nil
+	return tctx, nil
 }
 
 // onBrowser follows the browser's own events. It runs in the order the browser
@@ -276,7 +335,7 @@ func (s *session) onBrowser(ev any) {
 			s.download = e.URL
 		}
 		if t := s.find(target.ID(e.FrameID)); t != nil {
-			t.loading = false
+			t.loading, t.awaits = false, time.Time{}
 		}
 		s.mu.Unlock()
 	case *fetch.EventRequestPaused:
@@ -301,7 +360,7 @@ func (s *session) created(i *target.Info) {
 		s.mu.Unlock()
 		if ours {
 			t := s.addTab(i.TargetID, i.OpenerID, i.URL)
-			go s.attachTab(t)
+			go s.attachTab(s.root, t)
 		}
 	}
 }
@@ -318,7 +377,7 @@ func (s *session) paused(e *fetch.EventRequestPaused) {
 			t.asked = t.model != "" && sameURL(t.model, e.Request.URL)
 			t.model = ""
 		}
-		t.loading, s.moved = true, time.Now()
+		t.loading, t.awaits, s.moved = true, time.Now(), time.Now()
 	}
 	stray := s.strays[id]
 	delete(s.strays, id)
@@ -329,27 +388,31 @@ func (s *session) paused(e *fetch.EventRequestPaused) {
 			if why = s.cause(nil, e.Request.URL); why != nil {
 				t = s.addTab(id, why.from.id, "")
 				s.mu.Lock()
-				t.loading, s.moved = true, time.Now()
+				t.loading, t.awaits, s.moved = true, time.Now(), time.Now()
 				s.mu.Unlock()
-				go s.attachTab(t)
+				go s.attachTab(s.root, t)
 			}
 		}
 		var err error
+		asking, asked := context.WithTimeout(s.root, s.cfg.CallTimeout)
 		switch {
 		case t != nil:
-			err = s.guard(s.root, s.request(t, e, why))
+			err = s.guard(asking, s.request(t, e, why))
 		case !s.attach && strings.HasPrefix(e.Request.URL, "http"):
-			err = s.guard(s.root, browser.DocumentRequest{URL: e.Request.URL})
+			err = s.guard(asking, browser.DocumentRequest{URL: e.Request.URL})
 		}
+		asked()
+		c, cancel := context.WithTimeout(s.root, s.cfg.CallTimeout)
+		defer cancel()
 		if err == nil {
-			_, _ = chromedp.CallBrowser(s.root, fetch.ContinueRequest, fetch.ContinueRequestParams{RequestID: e.RequestID})
+			_, _ = chromedp.CallBrowser(c, fetch.ContinueRequest, fetch.ContinueRequestParams{RequestID: e.RequestID})
 			return
 		}
 		// Aborted, unlike a block, leaves the tab on the page it shows.
-		_, _ = chromedp.CallBrowser(s.root, fetch.FailRequest, fetch.FailRequestParams{RequestID: e.RequestID, ErrorReason: network.ErrorReasonAborted})
+		_, _ = chromedp.CallBrowser(c, fetch.FailRequest, fetch.FailRequestParams{RequestID: e.RequestID, ErrorReason: network.ErrorReasonAborted})
 		if t != nil {
 			s.mu.Lock()
-			s.refused, t.loading = err, false
+			s.refused, t.loading, t.awaits = err, false, time.Time{}
 			s.mu.Unlock()
 		}
 	}()
@@ -451,6 +514,9 @@ func (s *session) onTab(t *tab, ev any) {
 	case *page.EventFrameRequestedNavigation:
 		s.mu.Lock()
 		if target.ID(e.FrameID) == t.id {
+			if e.Disposition == page.ClientNavigationDispositionCurrentTab {
+				t.awaits = time.Now() // its request may be paused much later
+			}
 			s.remember(ask{from: t, url: e.URL, form: e.Reason == page.ClientNavigationReasonFormSubmissionGet || e.Reason == page.ClientNavigationReasonFormSubmissionPost})
 		}
 		if e.Disposition == page.ClientNavigationDispositionDownload {
@@ -464,24 +530,32 @@ func (s *session) onTab(t *tab, ev any) {
 	case *page.EventFrameNavigated:
 		if target.ID(e.Frame.ID) == t.id {
 			s.mu.Lock()
-			t.url = e.Frame.URL
+			t.url, t.awaits = e.Frame.URL, time.Time{}
 			s.mu.Unlock()
 		}
 	case *page.EventFrameStoppedLoading:
 		if target.ID(e.FrameID) == t.id {
 			s.mu.Lock()
-			t.loading = false
+			if t.loading {
+				// The browser's word that it was a download comes after this one.
+				t.loading, s.moved = false, time.Now()
+				if !t.awaits.IsZero() {
+					t.awaits = time.Now()
+				}
+			}
 			s.mu.Unlock()
 		}
 	case *page.EventJavascriptDialogOpening:
 		// A dialog stops the page and every command to it. Only the question
 		// whether to leave the page is agreed to.
 		go func() {
-			ctx, err := s.attachTab(t)
+			ctx, err := s.attachTab(s.root, t)
 			if err != nil {
 				return
 			}
-			_, _ = chromedp.Call(ctx, page.HandleJavaScriptDialog, page.HandleJavaScriptDialogParams{Accept: e.Type == page.DialogTypeBeforeunload})
+			c, cancel := context.WithTimeout(ctx, s.cfg.CallTimeout)
+			defer cancel()
+			_, _ = chromedp.Call(c, page.HandleJavaScriptDialog, page.HandleJavaScriptDialogParams{Accept: e.Type == page.DialogTypeBeforeunload})
 		}()
 	}
 }
@@ -491,6 +565,9 @@ func (s *session) begin() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.refused, s.download, s.moved = nil, "", time.Now()
+	for _, t := range s.tabs {
+		t.awaits = time.Time{}
+	}
 }
 
 // settle waits for what an action caused: a refused request or a download fails
@@ -502,7 +579,7 @@ func (s *session) settle(ctx context.Context) error {
 	for {
 		s.mu.Lock()
 		refused, download, since := s.refused, s.download, time.Since(s.moved)
-		loading := slices.ContainsFunc(s.tabs, func(t *tab) bool { return t.loading })
+		loading := slices.ContainsFunc(s.tabs, func(t *tab) bool { return t.loading || time.Since(t.awaits) < verdictWait })
 		s.mu.Unlock()
 		switch {
 		case refused != nil:
@@ -550,11 +627,12 @@ func (s *session) on(ctx context.Context, id string, fn func(ctx context.Context
 	if t == nil {
 		return herr.Newf(browser.ReasonUnknownTab, "no tab %q", id)
 	}
-	tctx, err := s.attachTab(t)
+	limit, cancel := context.WithTimeout(ctx, s.cfg.CallTimeout)
+	defer cancel()
+	tctx, err := s.attachTab(limit, t)
 	if err == nil {
-		c, cancel := context.WithTimeout(tctx, s.cfg.CallTimeout)
+		c, cancel := bound(tctx, limit, s.cfg.CallTimeout)
 		defer cancel()
-		defer context.AfterFunc(ctx, cancel)()
 		err = fn(c, t)
 	}
 	if err == nil {
@@ -568,36 +646,79 @@ func (s *session) on(ctx context.Context, id string, fn func(ctx context.Context
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
+	// An element is not stale because the browser did not answer about it.
+	if reason, _ := herr.ReasonOf(err); limit.Err() != nil && (reason == browser.ReasonStaleReference || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
+		return fmt.Errorf("browser: Chrome did not finish the call within %v: %w", s.cfg.CallTimeout, context.DeadlineExceeded)
+	}
 	return err
 }
 
 // Close stops the launched browser and removes its profile; of an attached one
-// it closes the session's own tabs, gives downloads back, and disconnects.
+// it closes the session's own tabs, gives downloads back, and disconnects. After
+// an error it is still connected, and a later Close tries what is left again.
 func (s *session) Close(ctx context.Context) error {
 	s.mu.Lock()
-	first := !s.closed
 	s.closed = true
 	s.mu.Unlock()
-	if first {
-		if s.attach {
-			s.leave(ctx)
+	if s.attach {
+		if err := s.leave(ctx); err != nil {
+			return err
 		}
-		// The process goes first: ending the DevTools session waits for it.
-		err := s.stop(ctx)
-		s.end()
-		return err
 	}
-	return s.stop(ctx)
+	// The process goes first: ending the DevTools session waits for it.
+	err := s.stop(ctx)
+	s.end()
+	return err
 }
 
-func (s *session) leave(ctx context.Context) {
-	c, cancel := context.WithTimeout(s.root, s.cfg.CallTimeout)
-	defer cancel()
-	defer context.AfterFunc(ctx, cancel)()
-	for _, t := range s.pages() {
-		_, _ = chromedp.CallBrowser(c, target.CloseTarget, target.CloseTargetParams{TargetID: t.id})
+// leave undoes in an attached browser what the session did there. One whose
+// connection has gone is out of reach, and was reported lost.
+func (s *session) leave(ctx context.Context) error {
+	if s.gone() {
+		return nil
 	}
-	_, _ = chromedp.CallBrowser(c, cdpbrowser.SetDownloadBehavior, cdpbrowser.SetDownloadBehaviorParams{Behavior: cdpbrowser.SetDownloadBehaviorBehaviorDefault})
+	c, cancel := bound(s.root, ctx, s.cfg.CallTimeout)
+	defer cancel()
+	made := make(chan struct{})
+	go func() { s.making.Wait(); close(made) }()
+	var errs []error
+	select {
+	case <-made:
+	case <-c.Done():
+		errs = append(errs, errors.New("a tab it asked for may still open"))
+	}
+	for _, t := range s.pages() {
+		if _, err := chromedp.CallBrowser(c, target.CloseTarget, target.CloseTargetParams{TargetID: t.id}); err != nil && s.shows(c, t.id) {
+			errs = append(errs, fmt.Errorf("its tab %s was not closed: %w", t.id, err))
+		}
+	}
+	if s.denied {
+		if _, err := chromedp.CallBrowser(c, cdpbrowser.SetDownloadBehavior, cdpbrowser.SetDownloadBehaviorParams{Behavior: cdpbrowser.SetDownloadBehaviorBehaviorDefault}); err != nil {
+			errs = append(errs, fmt.Errorf("its refusal of downloads was not undone: %w", err))
+		} else {
+			s.denied = false
+		}
+	}
+	if len(errs) == 0 || s.gone() {
+		return nil
+	}
+	return fmt.Errorf("browser: the attached browser was not left as it was: %w", errors.Join(errs...))
+}
+
+// gone reports whether the connection to the browser has ended.
+func (s *session) gone() bool {
+	select {
+	case <-s.lost:
+		return true
+	default:
+		return false
+	}
+}
+
+// shows reports whether the browser still has the target, or cannot say.
+func (s *session) shows(ctx context.Context, id target.ID) bool {
+	infos, err := chromedp.Targets(ctx)
+	return err != nil || slices.ContainsFunc(infos, func(i *target.Info) bool { return i.TargetID == id })
 }
 
 // evaluate runs a constant expression in the page and decodes its value.

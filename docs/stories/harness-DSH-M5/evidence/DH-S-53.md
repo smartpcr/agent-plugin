@@ -11,7 +11,7 @@ Evidence record of [impl.md DH-S-53](../../../harness/impl.md#dh-s-53), a build 
 | 53.1 | DH-D-MEDIA-5 |  |  |
 | 53.2 | DH-D-MEDIA-6 |  |  |
 | 53.3 | DH-D-XCUA-1 |  |  |
-| 53.4 | DH-D-XCUA-2 |  | in progress: provider, bundle and archtest rules written; lane tests, scenarios and manual checks open |
+| 53.4 | DH-D-XCUA-2 |  | in progress: provider, bundle, archtest rules, lane tests (`internal/testkit/web/lane_browser_cdp_test.go`) and both scenarios written; the signed-in site check is open and needs a person |
 | 53.5 | DH-D-XCUA-3 |  |  |
 | 53.6 | DH-D-XCUA-4 |  |  |
 | 53.7 | DH-D-XCUA-5 |  |  |
@@ -33,6 +33,8 @@ A `later` row is authored by this stage and runs at its DH-S-58 step; its result
 
 | Step | Check | Seen | Operator | Commit | Label |
 | --- | --- | --- | --- | --- | --- |
+| 53.4 | Kill the host while its session's browser is open; see no browser process survive (DH-D-XCUA-2). | Built `dsh sdk` on a temp home, Windows, installed Chrome 159 headless, a scripted model whose `browser_navigate` opened a local page. The `dsh` process alone was killed, not its tree. All 11 Chrome processes exited by themselves within 10 s; the profile stayed. After a new `dsh` started on the same home, the profile and its run directory were gone and no Chrome process of it remained. | agent (Copilot), automated via `TestLaneBrowserCDPHostKill`; no person has looked yet | `af003c8f` + the iteration-2 worktree (committed with this row) | seen-by-agent |
+| 53.4 | Drive a signed-in site once. | Not done: it needs a person to sign in to a real site. |  |  | open |
 
 ## Owner defaults (M2-C-4)
 

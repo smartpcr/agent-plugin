@@ -200,17 +200,36 @@ func TestReleaseUnconfinedHelpersAreClaudeCodeOnly(t *testing.T) {
 
 	root := cordis.New()
 	t.Cleanup(root.Dispose)
-	r, err := ops.HelperResolver(root, unconfinedHelpers)
+	ctx := context.Background()
+	claude, err := ops.HelperResolver(root, unconfinedHelpers)
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx := context.Background()
-	for _, kind := range []string{"mcp", browsercdp.HelperKind} {
-		if _, err := r.ForHelper(ctx, sandbox.HelperRequest{Session: "s", Kind: kind, Unconfined: true}); herr.Kind(err) != sandbox.CodeUnavailable {
-			t.Errorf("%s unconfined through claude-code's resolver: %v, want %s", kind, err, sandbox.CodeUnavailable)
+	cdp, err := browsercdp.Resolver(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name string
+		r    sandbox.Resolver
+		own  string
+	}{{"claude-code", claude, string(claudecode.RouteID)}, {"browser-cdp", cdp, browsercdp.HelperKind}} {
+		for _, kind := range []string{"mcp", "lsp", "", string(claudecode.RouteID), browsercdp.HelperKind} {
+			p, err := c.r.ForHelper(ctx, sandbox.HelperRequest{Session: "s", Kind: kind, Unconfined: true})
+			switch {
+			case kind == c.own && (err != nil || p.Mode() != sandbox.DangerFullAccess):
+				t.Errorf("%s unconfined through its own resolver: %s, %v", kind, p.Mode(), err)
+			case kind != c.own && herr.Kind(err) != sandbox.CodeUnavailable:
+				t.Errorf("%q unconfined through %s's resolver: %v, want %s", kind, c.name, err, sandbox.CodeUnavailable)
+			}
 		}
 	}
-	if p, err := r.ForHelper(ctx, sandbox.HelperRequest{Session: "s", Kind: string(claudecode.RouteID), Unconfined: true}); err != nil || p.Mode() != sandbox.DangerFullAccess {
-		t.Errorf("claude-code unconfined: %s, %v", p.Mode(), err)
+	// The browser's launch is reported unconfined, by name.
+	plan, err := browsercdp.Planner(cdp)(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan.Confinement().State != sandbox.StateUnconfined || !strings.Contains(plan.Reason(), browsercdp.HelperKind) {
+		t.Errorf("the browser's launch reports %v, reason %q", plan.Confinement(), plan.Reason())
 	}
 }

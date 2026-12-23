@@ -1,12 +1,10 @@
 package browsercdp
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"image/png"
 	"math"
 	"slices"
 	"strings"
@@ -21,12 +19,21 @@ import (
 	"github.com/chromedp/chromedp"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/media/browser"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/attachments"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 )
 
 // waitPoll is how often WaitFor reads the page.
 const waitPoll = 100 * time.Millisecond
+
+// shotLimits admit a screenshot within the default bounds as it is: the seam's
+// tools fit it to the model's budget.
+var shotLimits = func() attachments.ImageLimits {
+	l := attachments.DefaultImageLimits
+	l.BudgetPixels, l.MaxLongEdge, l.TargetBytes = l.MaxPixels, l.MaxSide, int(l.MaxBytes)
+	return l
+}()
 
 // snapshot is what a tab's last snapshot named: its refs' DOM nodes.
 type snapshot struct{ refs map[string]cdp.BackendNodeID }
@@ -94,7 +101,7 @@ func (s *session) closeTab(ctx context.Context, t *tab) error {
 }
 
 func (s *session) list(ctx context.Context) ([]browser.Tab, error) {
-	infos, err := chromedp.Targets(s.root)
+	infos, err := chromedp.Targets(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -185,16 +192,15 @@ func (s *session) foreignCredential(ctx context.Context, id target.ID) bool {
 	s.mu.Unlock()
 	if fctx == nil {
 		var err error
-		if fctx, err = s.listen(id, frameWait, func(any) {}); err != nil {
+		if fctx, err = s.listen(ctx, id, frameWait, func(any) {}); err != nil {
 			return true
 		}
 		s.mu.Lock()
 		s.frames[id] = fctx
 		s.mu.Unlock()
 	}
-	c, cancel := context.WithTimeout(fctx, frameWait)
+	c, cancel := bound(fctx, ctx, frameWait)
 	defer cancel()
-	defer context.AfterFunc(ctx, cancel)()
 	in, err := s.contents(c)
 	return err != nil || in.foreign || len(in.credential) > 0
 }
@@ -224,7 +230,7 @@ func (s *session) Navigate(ctx context.Context, id, url string) (browser.Page, e
 	var p browser.Page
 	err := s.on(ctx, id, func(c context.Context, t *tab) error {
 		// A request that is not of the web never pauses, so ask here too.
-		if err := s.guard(ctx, browser.DocumentRequest{URL: url}); err != nil {
+		if err := s.guard(c, browser.DocumentRequest{URL: url}); err != nil {
 			return err
 		}
 		s.begin()
@@ -291,17 +297,17 @@ func (s *session) Screenshot(ctx context.Context, id string, o browser.ShotOptio
 		if err != nil {
 			return err
 		}
-		conf, err := png.DecodeConfig(bytes.NewReader(r.Data))
+		a, err := attachments.AdmitImage(c, r.Data, shotLimits)
 		if err != nil {
 			return fmt.Errorf("browser: the screenshot: %w", err)
 		}
-		img = browser.Image{MIME: "image/png", Data: r.Data, Width: conf.Width, Height: conf.Height}
+		img = browser.Image{MIME: a.MediaType, Data: a.Data, Width: a.Width, Height: a.Height}
 		width := m.CSSVisualViewport.ClientWidth
 		if o.FullPage {
 			width = m.CSSContentSize.Width
 		}
 		s.mu.Lock()
-		t.shot = shot{scale: float64(conf.Width) / max(width, 1), full: o.FullPage}
+		t.shot = shot{scale: float64(a.Width) / max(width, 1), full: o.FullPage}
 		s.mu.Unlock()
 		return nil
 	})
