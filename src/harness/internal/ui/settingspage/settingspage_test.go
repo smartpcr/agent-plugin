@@ -337,8 +337,8 @@ func TestStalePreviewOfAGoneEntryIsAConflict(t *testing.T) {
 				"preview": level(rev, "debug"),
 			} {
 				code, body := s.post(t, "/settings/probe/"+step, form)
-				if code != http.StatusConflict || !strings.Contains(body, web.CodeSettingsConflict) || !strings.Contains(body, c.want) {
-					t.Errorf("stale %s: %d %s, want 409 %s naming %q", step, code, body, web.CodeSettingsConflict, c.want)
+				if code != http.StatusConflict || !strings.Contains(body, web.CodeSettingsConflict) || !strings.Contains(body, "the settings changed since this form was drawn") {
+					t.Errorf("stale %s: %d %s, want 409 %s", step, code, body, web.CodeSettingsConflict)
 				}
 				if !strings.Contains(body, `id="restart-cards" hx-swap-oob="true"`) || strings.Contains(body, `data-entry="probe"`) {
 					t.Errorf("stale %s does not redraw the cards without the gone entry:\n%s", step, body)
@@ -353,10 +353,113 @@ func TestStalePreviewOfAGoneEntryIsAConflict(t *testing.T) {
 					t.Errorf("%s: %d %s, want 400", what, code, body)
 				}
 			}
+			if code, body := s.post(t, "/settings/probe/preview", level(now, "debug")); code != http.StatusBadRequest || !strings.Contains(body, c.want) {
+				t.Errorf("preview at the current revision: %d %s, want 400 naming %q", code, body, c.want)
+			}
 			if s.read(t) != changed || s.cs.Revision() != now {
 				t.Fatalf("a refused request changed the file:\n%s", s.read(t))
 			}
 		})
+	}
+}
+
+// While the files and the running tree differ, no form is judged on one and
+// composed on the other: "other" takes the card in the running tree, the files
+// are back at a revision where it does not, and a preview at either revision is
+// a conflict. Once the files are read again, the same form is a bad request.
+func TestCardIsCheckedOnTheTreeTheEditIsComposedOn(t *testing.T) {
+	s := newSite(t)
+	onDisk, rev := s.read(t), s.cs.Revision()
+	if err := os.WriteFile(s.file, []byte(strings.Replace(onDisk, "name: x.other", "name: x.probe", 1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.cs.Reload(); err != nil {
+		t.Fatal(err)
+	}
+	running := s.cs.Current().Revision
+	if running == rev {
+		t.Fatal("the revision did not move")
+	}
+	if err := os.WriteFile(s.file, []byte(onDisk), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, at := range []string{rev, running} {
+		if code, body := s.post(t, "/settings/other/preview", level(at, "debug")); code != http.StatusConflict || !strings.Contains(body, web.CodeSettingsConflict) {
+			t.Errorf("preview at %s, running %s: %d %s, want 409 %s", at, running, code, body, web.CodeSettingsConflict)
+		}
+	}
+	if err := s.cs.Reload(); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := s.post(t, "/settings/other/preview", level(rev, "debug")); code != http.StatusBadRequest || !strings.Contains(body, "has no written card") {
+		t.Errorf("preview once the files are read again: %d %s, want 400", code, body)
+	}
+	if s.read(t) != onDisk {
+		t.Fatalf("a refused preview changed the file:\n%s", s.read(t))
+	}
+}
+
+// An entry whose tree id another entry has too takes no card and no edit: the
+// loader would merge into the first of them, whatever its component.
+func TestAnEntryOfASharedIDIsNotEditable(t *testing.T) {
+	const child = `
+      children:
+        - {id: dup, name: x.probe, config: {level: info}}
+`
+	for name, layer := range map[string]string{
+		"group without an id": `- insert:
+    - {id: dup, name: x.other, config: {level: info}}
+    - group: true` + child,
+		"id that reads as a path": `- insert:
+    - {id: "g:dup", name: x.other, config: {level: info}}
+    - id: g
+      group: true` + child,
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newSite(t)
+			if err := os.WriteFile(s.file, []byte(layer), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.cs.Reload(); err != nil {
+				t.Fatal(err)
+			}
+			id := "dup"
+			if strings.Contains(layer, "g:dup") {
+				id = "g:dup"
+			}
+			if code, body := s.post(t, "/settings/"+id+"/preview", level(s.cs.Revision(), "debug")); code != http.StatusBadRequest || !strings.Contains(body, "or more than one") {
+				t.Errorf("preview of %s: %d %s, want 400", id, code, body)
+			}
+			if cards, err := s.cards(); err != nil || strings.Contains(cards, "restart-card-0") {
+				t.Errorf("a card is drawn for %s (%v):\n%s", id, err, cards)
+			}
+			if s.read(t) != layer {
+				t.Fatalf("a refused preview changed the file:\n%s", s.read(t))
+			}
+		})
+	}
+}
+
+// A form at a stale revision is a conflict also when the files no longer parse,
+// and the answer says what is wrong with them.
+func TestStaleFormOverABrokenFileIsAConflict(t *testing.T) {
+	s := newSite(t)
+	rev := s.cs.Revision()
+	code, shown := s.post(t, "/settings/probe/preview", level(rev, "debug"))
+	if code != http.StatusOK {
+		t.Fatalf("preview: %d %s", code, shown)
+	}
+	const broken = "- insert: [\n"
+	if err := os.WriteFile(s.file, []byte(broken), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for step, form := range map[string]url.Values{"apply": confirmed(t, level(rev, "debug"), shown), "preview": level(rev, "debug")} {
+		if code, body := s.post(t, "/settings/probe/"+step, form); code != http.StatusConflict || !strings.Contains(body, web.CodeSettingsConflict) || !strings.Contains(body, "do not compose now") {
+			t.Errorf("%s: %d %s, want 409 %s", step, code, body, web.CodeSettingsConflict)
+		}
+	}
+	if s.read(t) != broken {
+		t.Fatalf("a refused request changed the file:\n%s", s.read(t))
 	}
 }
 
@@ -378,6 +481,9 @@ func TestApplyRefusesWhatWasNotPreviewed(t *testing.T) {
 	more := level(rev, "debug")
 	more.Add("field", "config.port")
 	more.Add("value", "9")
+	empty := level(rev, "debug")
+	empty.Add("field", "config.port")
+	empty.Add("value", "")
 	for name, c := range map[string]struct {
 		path string
 		form url.Values
@@ -385,6 +491,7 @@ func TestApplyRefusesWhatWasNotPreviewed(t *testing.T) {
 		"no preview":          {"/settings/probe/apply", level(rev, "debug")},
 		"changed value":       {"/settings/probe/apply", confirmed(t, level(rev, "trace"), shown)},
 		"another field added": {"/settings/probe/apply", confirmed(t, more, shown)},
+		"empty field added":   {"/settings/probe/apply", confirmed(t, empty, shown)},
 		"another entry":       {"/settings/other/apply", confirmed(t, level(rev, "debug"), shown)},
 		"another revision":    {"/settings/probe/apply", confirmed(t, level(rev+"0", "debug"), shown)},
 	} {
@@ -434,6 +541,10 @@ func TestUnknownKeysRefused(t *testing.T) {
 		}
 	}
 	s.who.p = access.OwnerPrincipal()
+	// Two values that differ in a byte that is not UTF-8 must not sign alike.
+	if code, body := s.post(t, "/settings/probe/preview", level(rev, "a\xff")); code != 400 || !strings.Contains(body, "not valid UTF-8") {
+		t.Errorf("not UTF-8: %d %q, want 400", code, body)
+	}
 	unpaired := level(rev, "debug")
 	unpaired.Add("value", "info")
 	if code, body := s.post(t, "/settings/probe/apply", unpaired); code != 400 || !strings.Contains(body, "1 fields with 2 values") {

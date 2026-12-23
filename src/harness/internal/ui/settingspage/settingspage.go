@@ -34,6 +34,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"github.com/smartpcr/agent-plugin/src/go/loader"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/config"
@@ -245,9 +246,13 @@ func current(token string, cfg Config, cards []Card) forms {
 	if snap == nil || snap.Report == nil {
 		return fs
 	}
-	for _, e := range snap.Report.Entries() {
+	entries := snap.Report.Entries()
+	for _, e := range entries {
 		at := slices.IndexFunc(cards, func(c Card) bool { return c.Entry == e.Name })
-		if e.Group || e.Disabled || at < 0 {
+		if e.Disabled || at < 0 {
+			continue
+		}
+		if _, ok := sole(entries, e.ID); !ok {
 			continue
 		}
 		f := Form{Elem: fmt.Sprintf("restart-card-%d", len(fs.Forms)), ID: e.ID, Token: token, Revision: snap.Revision,
@@ -304,7 +309,7 @@ func (d Deps) preview(rq *web.Request) web.Response {
 }
 
 func (d Deps) apply(rq *web.Request) web.Response {
-	cfg, entry, edit, posted, bad := d.edit(rq)
+	cfg, entry, edit, _, bad := d.edit(rq)
 	if bad != nil {
 		return bad
 	}
@@ -312,8 +317,8 @@ func (d Deps) apply(rq *web.Request) web.Response {
 	if unformed != nil {
 		return unformed
 	}
-	if !d.signed(rq, f, entry, posted) {
-		return refused("this edit of %s was not previewed: preview it, then apply what the preview shows", entry)
+	if !d.signed(rq, f, entry) {
+		return notPreviewed(entry)
 	}
 	rev, err := cfg.Apply(rq.Context(), edit)
 	if err != nil {
@@ -336,8 +341,14 @@ func (d Deps) sign(who, entry, revision string, posted []Posted) string {
 }
 
 // signed reports whether f carries the signature of a preview rq's person took
-// of exactly this edit: posted into entry at f's revision.
-func (d Deps) signed(rq *web.Request, f *restartForm, entry string, posted []Posted) bool {
+// of exactly this form: its fields into entry at its revision. A preview posts
+// no empty field, so f with one added is another form. f's fields and values
+// are paired.
+func (d Deps) signed(rq *web.Request, f *restartForm, entry string) bool {
+	posted := make([]Posted, len(f.Field))
+	for i, k := range f.Field {
+		posted[i] = Posted{Path: k, Value: f.Value[i]}
+	}
 	return hmac.Equal([]byte(f.Preview), []byte(d.sign(rq.Principal().ID, entry, f.Revision, posted)))
 }
 
@@ -368,10 +379,14 @@ func refused(format string, args ...any) *web.Problem {
 	return &web.Problem{Status: http.StatusBadRequest, Code: web.CodeBadRequest, Detail: fmt.Sprintf(format, args...)}
 }
 
+// notPreviewed refuses an apply that carries no signature of its own edit.
+func notPreviewed(entry string) *web.Problem {
+	return refused("this edit of %s was not previewed: preview it, then apply what the preview shows", entry)
+}
+
 // edit is the config edit the request posts: one merge of every posted field
-// into the entry's config, at the posted revision. A form whose target is gone
-// or no longer takes its fields because the settings moved on is a conflict,
-// not a bad request.
+// into the entry's config, at the posted revision. A form at another revision
+// than the running tree's is a conflict, unless it is an apply nobody previewed.
 func (d Deps) edit(rq *web.Request) (Config, string, config.Edit, []Posted, web.Response) {
 	entry := rq.Param(EntryParam)
 	var cfg Config
@@ -392,47 +407,51 @@ func (d Deps) edit(rq *web.Request) (Config, string, config.Edit, []Posted, web.
 	if len(f.Field) != len(f.Value) {
 		return nil, entry, config.Edit{}, nil, refused("%d fields with %d values", len(f.Field), len(f.Value))
 	}
+	for _, s := range slices.Concat(f.Field, f.Value) {
+		// The decoder puts this rune in place of any byte that is not UTF-8, so
+		// two different forms would reach the signature as one.
+		if strings.ContainsRune(s, utf8.RuneError) {
+			return nil, entry, config.Edit{}, nil, refused("a field or value is not valid UTF-8")
+		}
+	}
 	posted := filled(f)
 	snap := cfg.Current()
-	// mismatch refuses a form the tree of snap does not take. At an older
-	// revision the tree changed under it: a preview, or an apply of what a
-	// preview showed, is then stale. An apply nobody previewed stays refused.
-	mismatch := func(format string, args ...any) web.Response {
-		if snap != nil && f.Revision != snap.Revision &&
-			(rq.Param(StepParam) == StepPreview || d.signed(rq, f, entry, posted)) {
-			return d.failed(rq, cfg, herr.Newf(config.ReasonStale, "the settings changed since this form was drawn: "+format, args...))
+	// The card is checked on snap, the edit is composed on the files. Both must be
+	// at the form's revision: only then are they the same tree. An apply nobody
+	// previewed is refused as such, not as stale.
+	if snap != nil && f.Revision != snap.Revision {
+		if rq.Param(StepParam) == StepApply && !d.signed(rq, f, entry) {
+			return nil, entry, config.Edit{}, nil, notPreviewed(entry)
 		}
-		return refused(format, args...)
+		return nil, entry, config.Edit{}, nil, d.failed(rq, cfg, herr.New(config.ReasonStale, "the settings changed since this form was drawn"))
 	}
-	var name string
-	if snap != nil && snap.Report != nil {
-		for _, e := range snap.Report.Entries() {
-			if e.ID == entry && !e.Group {
-				name = e.Name
-			}
-		}
-	}
-	if name == "" {
-		return nil, entry, config.Edit{}, nil, mismatch("no entry %q in the composed tree", entry)
-	}
-	var card Card
+	var target config.PreviewEntry
 	found := false
+	if snap != nil && snap.Report != nil {
+		target, found = sole(snap.Report.Entries(), entry)
+	}
+	if !found {
+		return nil, entry, config.Edit{}, nil, refused("no entry %q in the composed tree, or more than one", entry)
+	}
+	name := target.Name
+	var card Card
+	found = false
 	for _, c := range d.cards() {
 		if c.Entry == name {
 			card, found = c, true
 		}
 	}
 	if !found {
-		return nil, entry, config.Edit{}, nil, mismatch("entry %q (%s) has no written card", entry, name)
+		return nil, entry, config.Edit{}, nil, refused("entry %q (%s) has no written card", entry, name)
 	}
 	patch := map[string]any{}
 	for i, k := range f.Field {
 		at := slices.IndexFunc(card.Fields, func(fl Field) bool { return fl.Path == k })
 		if at < 0 {
-			return nil, entry, config.Edit{}, nil, mismatch("unknown key %q for %s", k, entry)
+			return nil, entry, config.Edit{}, nil, refused("unknown key %q for %s", k, entry)
 		}
 		if !card.Fields[at].Restart {
-			return nil, entry, config.Edit{}, nil, mismatch("field %q of %s is not marked Restart", k, entry)
+			return nil, entry, config.Edit{}, nil, refused("field %q of %s is not marked Restart", k, entry)
 		}
 		steps, ok := strings.CutPrefix(k, "config.")
 		if !ok || steps == "" {
@@ -453,6 +472,21 @@ func (d Deps) edit(rq *web.Request) (Config, string, config.Edit, []Posted, web.
 		return nil, entry, config.Edit{}, nil, problem(err)
 	}
 	return cfg, entry, config.Edit{Revision: f.Revision, Ops: []loader.Op{{Kind: loader.OpMerge, ID: entry, Patch: raw}}}, posted, nil
+}
+
+// sole is the entry of tree id id when it is a component and no other entry has
+// that id, a group included: the loader merges into the first of several, which
+// need not be the one whose card was checked.
+func sole(entries []config.PreviewEntry, id string) (config.PreviewEntry, bool) {
+	var one config.PreviewEntry
+	n := 0
+	for _, e := range entries {
+		if e.ID == id {
+			one = e
+			n++
+		}
+	}
+	return one, n == 1 && !one.Group
 }
 
 // filled are f's fields with a value; an empty input of a drawn card leaves its

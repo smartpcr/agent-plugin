@@ -821,9 +821,21 @@ type Clear struct{ ID, Path string }
 func (s *Service) Candidate(edit Edit) (*Snapshot, error) {
 	snap, err := s.read()
 	if err != nil {
-		return nil, err
+		return nil, unparsed(snap, edit, err)
 	}
 	return s.candidate(snap, edit)
+}
+
+// unparsed is why edit is refused when the layers do not compose now: their
+// content changed since its revision, which did compose, so it is stale and err
+// says what is wrong with them. A file that could not be read says nothing of its
+// content, so that is err itself.
+func unparsed(snap *Snapshot, edit Edit, err error) error {
+	var file *fs.PathError
+	if errors.As(err, &file) || edit.Revision == snap.Revision {
+		return err
+	}
+	return herr.Wrap(ReasonStale, err, "layers changed since revision "+short(edit.Revision)+" and do not compose now")
 }
 
 func (s *Service) candidate(snap *Snapshot, edit Edit) (*Snapshot, error) {
@@ -1059,7 +1071,7 @@ func (s *Service) apply(ctx context.Context, edit Edit) (func() error, string, e
 	err := guard(path, func() error {
 		snap, err := s.read()
 		if err != nil {
-			return err
+			return unparsed(snap, edit, err)
 		}
 		cand, err := s.candidate(snap, edit)
 		if err != nil {
