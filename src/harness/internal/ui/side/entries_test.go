@@ -93,6 +93,20 @@ func TestStartPageEntries(t *testing.T) {
 	if body = aside(rq, "t1"); !strings.Contains(body, `<a href="/plugins">Browse plugins</a>`) || !strings.Contains(body, `action="/plugins/create"`) {
 		t.Fatalf("plugin links missing with their routes registered:\n%s", body)
 	}
+	// The LAN principal may see the side panel, so what it lacks is the menu's own
+	// choice.
+	acc, err := access.Key.Get(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := acc.RegisterPolicy(nil, "guest", access.PolicyFunc(func(access.Principal) []access.Binding {
+		return []access.Binding{{
+			Role:     access.Role{Name: "side", ResourceKind: access.ResourceSession, Actions: []string{"side.show"}},
+			Resource: access.Resource{Kind: access.ResourceSession, ID: "s1"},
+		}}
+	})); err != nil {
+		t.Fatal(err)
+	}
 	guest := ui.Req{Lang: "en", Principal: ui.Principal{Kind: "guest", ID: "lan-1"}}
 	if body = aside(guest, "t2"); !strings.Contains(body, `>Browse plugins</a>`) || strings.Contains(body, "Create your plugin") || strings.Contains(body, entries.RouteCreate) {
 		t.Fatalf("a LAN principal's More menu offers the owner's creator:\n%s", body)

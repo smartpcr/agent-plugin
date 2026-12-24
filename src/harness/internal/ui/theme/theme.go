@@ -223,7 +223,7 @@ var views = template.Must(ui.Template("theme").Parse(
 		`<label for="{{.P}}-font">{{t "theme.font"}}</label><select id="{{.P}}-font" name="font">{{range .Fonts}}<option value="{{.Value}}"{{if .Checked}} selected{{end}}>{{t .Key}}</option>{{end}}</select>` +
 		`<button type="submit" id="{{.P}}-apply" class="k-button" data-variant="primary" data-size="sm">{{t "theme.apply"}}</button></form>{{end}}` +
 		`{{define "theme.menu"}}<details class="theme-menu" id="theme-menu"><summary id="theme-menu-summary">{{t "theme.menu"}}</summary>` +
-		`{{template "theme.form" .}}<a class="theme-general" id="theme-general" href="{{.General}}">{{t "theme.general"}}</a></details>{{end}}` +
+		`{{template "theme.form" .}}{{if .General}}<a class="theme-general" id="theme-general" href="{{.General}}">{{t "theme.general"}}</a>{{end}}</details>{{end}}` +
 		`{{define "theme.section"}}<section class="settings-card" id="general-appearance" aria-labelledby="general-appearance-title">` +
 		`<h2 id="general-appearance-title">{{t "theme.menu"}}</h2>{{template "theme.form" .}}</section>{{end}}`))
 
@@ -345,10 +345,14 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 		Render: func(_ context.Context, rq ui.Req, _ shell.Scope, _ ui.SafeHTML) (ui.SafeHTML, error) { return Head(rq) }}); err != nil {
 		return err
 	}
-	if err := s.Contribute(ctx, shell.Contribution{Region: shell.RegionHeader, ID: "theme.menu", Order: HeaderOrder,
+	if err := s.Contribute(ctx, shell.ForAdmitted(shell.Contribution{Region: shell.RegionHeader, ID: "theme.menu", Order: HeaderOrder,
 		Render: func(c context.Context, rq ui.Req, _ shell.Scope, _ ui.SafeHTML) (ui.SafeHTML, error) {
-			return p.Menu(c, rq)
-		}}); err != nil {
+			m := p.model(c, rq, "theme")
+			if !shell.May(ctx, c, rq, "ui.settings", "") {
+				m.General = ""
+			}
+			return menuView.HTML(rq, m)
+		}})); err != nil {
 		return err
 	}
 	if _, err = routes.Handle(ctx, p.Route()); err != nil {
