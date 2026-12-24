@@ -16,7 +16,7 @@ import (
 )
 
 // run starts program from PATH as x/forge's providers do.
-func run(t *testing.T, program string, o subprocess.RunOptions, args ...string) (subprocess.Result, error) {
+func run(ctx context.Context, t *testing.T, program string, o subprocess.RunOptions, args ...string) (subprocess.Result, error) {
 	t.Helper()
 	env := subprocess.BuildEnv(os.Environ(), subprocess.EnvOptions{})
 	path, err := subprocess.Lookup(program, env)
@@ -26,7 +26,7 @@ func run(t *testing.T, program string, o subprocess.RunOptions, args ...string) 
 	if o.Timeout == 0 {
 		o.Timeout = time.Minute
 	}
-	return subprocess.Run(context.Background(), subprocess.Spec{Argv: append([]string{path}, args...),
+	return subprocess.Run(ctx, subprocess.Spec{Argv: append([]string{path}, args...),
 		Env: env, Launch: sandbox.Trusted("stubforge test")}, o)
 }
 
@@ -53,14 +53,14 @@ func TestStubAnswersItsScriptAndRefusesWrites(t *testing.T) {
 		{"glab", []string{"mr", "merge", "7"}, stubforge.ExitRefused, ""},
 		{"glab", nil, stubforge.ExitRefused, ""},
 	} {
-		r, err := run(t, c.program, subprocess.RunOptions{}, c.args...)
+		r, err := run(context.Background(), t, c.program, subprocess.RunOptions{}, c.args...)
 		if err != nil || r.ExitCode != c.exit || string(r.Stdout.Bytes) != c.stdout {
 			t.Errorf("%s %v = exit %d, stdout %q, %v; want exit %d, %q", c.program, c.args, r.ExitCode, r.Stdout.Bytes, err, c.exit, c.stdout)
 		}
 	}
 
 	s.Script(stubforge.GH, stubforge.Reply{Verb: "pr view", Stdout: "second"})
-	if r, err := run(t, "gh", subprocess.RunOptions{}, "pr", "view", "7"); err != nil || string(r.Stdout.Bytes) != "second" {
+	if r, err := run(context.Background(), t, "gh", subprocess.RunOptions{}, "pr", "view", "7"); err != nil || string(r.Stdout.Bytes) != "second" {
 		t.Errorf("after a new script: %q, %v", r.Stdout.Bytes, err)
 	}
 
@@ -83,9 +83,17 @@ func TestSlowAndFloodingStubsAreEndedByTheReader(t *testing.T) {
 		stubforge.Reply{Verb: "mr view", Slow: time.Hour},
 		stubforge.Reply{Verb: "mr list", Flood: 2 << 20})
 
-	_, slow := run(t, "glab", subprocess.RunOptions{Timeout: 2 * time.Second}, "mr", "view")
-	_, flood := run(t, "glab", subprocess.RunOptions{MaxOutput: 1 << 20}, "mr", "list")
-	if !herr.Has(slow, subprocess.ReasonDeadline) || !herr.Has(flood, subprocess.ReasonOutputLimit) {
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	go func() { // stop the slow stub once it has logged its call, however slowly it starts
+		defer cancel()
+		for len(s.Calls()) == 0 && ctx.Err() == nil {
+			<-time.After(20 * time.Millisecond)
+		}
+	}()
+	_, slow := run(ctx, t, "glab", subprocess.RunOptions{}, "mr", "view")
+	_, flood := run(context.Background(), t, "glab", subprocess.RunOptions{MaxOutput: 1 << 20}, "mr", "list")
+	if !herr.Has(slow, subprocess.ReasonCanceled) || !herr.Has(flood, subprocess.ReasonOutputLimit) {
 		t.Errorf("slow: %v; flood: %v", slow, flood)
 	}
 	calls := s.Calls()

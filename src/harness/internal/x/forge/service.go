@@ -3,6 +3,7 @@ package forge
 import (
 	"cmp"
 	"context"
+	"fmt"
 	"maps"
 	"reflect"
 	"slices"
@@ -33,8 +34,9 @@ type entry struct {
 	// due is when the next poll is wanted; zero when none is.
 	due      time.Time
 	failures int
-	// read numbers the last read that answered for it.
-	read uint64
+	// read numbers the last read that answered for it, refreshing the Refresh
+	// reading it now, zero when none is.
+	read, refreshing uint64
 }
 
 type service struct {
@@ -109,7 +111,7 @@ func (s *service) dispatch(now time.Time) (next time.Time) {
 	batch := map[Family][]Ref{}
 	for _, e := range s.entries {
 		r := e.update.Ref
-		if e.due.IsZero() || s.families[r.Family] == nil {
+		if e.due.IsZero() || s.serving(r.Repository) == nil {
 			continue
 		}
 		if lim := s.limit(r.Host); lim != nil && lim.RetryAt.After(e.due) {
@@ -276,8 +278,17 @@ func (u Update) clone() Update {
 	return u
 }
 
-func noProvider(f Family) *Failure {
-	return &Failure{Reason: ReasonUnavailable, Message: "no provider for " + string(f) + " is loaded"}
+// serving is the provider that may read repo: its family's, and only for a host
+// that provider listed (DH-ADR-XFORGE-3). The caller holds mu.
+func (s *service) serving(repo Repository) *family {
+	if s.hosts[repo.Host] != repo.Family {
+		return nil
+	}
+	return s.families[repo.Family]
+}
+
+func noProvider(repo Repository) *Failure {
+	return &Failure{Reason: ReasonUnavailable, Message: fmt.Sprintf("no provider for %s on host %q is loaded", repo.Family, repo.Host)}
 }
 
 func (s *service) Register(owner *cordis.Context, p Provider) error {
@@ -320,7 +331,7 @@ func (s *service) register(p Provider, d Description) (*family, error) {
 	}
 	now := time.Now()
 	for _, e := range s.entries {
-		if e.update.Ref.Family == d.Family && len(e.watchers) > 0 {
+		if len(e.watchers) > 0 && s.serving(e.update.Ref.Repository) == f {
 			e.due, e.failures = now, 0
 		}
 	}
@@ -346,7 +357,7 @@ func (s *service) unregister(f *family) {
 	if s.families[f.desc.Family] == nil {
 		for _, e := range s.entries {
 			if e.update.Ref.Family == f.desc.Family && len(e.watchers) > 0 {
-				e.due, e.update.Failure = time.Time{}, noProvider(f.desc.Family)
+				e.due, e.update.Failure = time.Time{}, noProvider(e.update.Ref.Repository)
 				out = append(out, notice{e.update, watchersOf(e)})
 			}
 		}
@@ -366,8 +377,8 @@ func (s *service) Watch(owner *cordis.Context, r Ref, fn func(Update)) error {
 		e := s.entry(r)
 		if len(e.watchers) == 0 {
 			e.due, e.failures = time.Now(), 0
-			if s.families[r.Family] == nil {
-				e.update.Failure = noProvider(r.Family)
+			if s.serving(r.Repository) == nil {
+				e.update.Failure = noProvider(r.Repository)
 			} else if lim := s.limit(r.Host); lim != nil {
 				e.update.Failure = lim
 			}
@@ -412,54 +423,60 @@ func (s *service) Latest(r Ref) (Update, bool) {
 
 func (s *service) Refresh(ctx context.Context, r Ref) error {
 	s.mu.Lock()
-	f, since := s.families[r.Family], s.reads
+	f, since := s.serving(r.Repository), s.reads
+	if e := s.entries[r.Key()]; e != nil && e.refreshing != 0 {
+		since = e.refreshing - 1 // the Refresh under way serves this caller too
+	}
 	s.mu.Unlock()
 	if f == nil {
-		return noProvider(r.Family).Err()
+		return noProvider(r.Repository).Err()
 	}
 	select {
 	case f.slot <- struct{}{}:
 	case <-f.ctx.Done():
-		return noProvider(r.Family).Err()
+		return noProvider(r.Repository).Err()
 	case <-ctx.Done():
 		return context.Cause(ctx)
 	}
 	defer s.release(f)
 	s.mu.Lock()
 	e := s.entry(r)
-	if e.read > since { // read while this caller waited
+	if e.read > since { // read while this caller waited; one given up answered nothing
 		fail := e.update.Failure
 		s.mu.Unlock()
 		return fail.Err()
 	}
-	lim := s.limit(r.Host)
-	s.reads++
-	read := s.reads
-	s.mu.Unlock()
-	if lim != nil {
+	if lim := s.limit(r.Host); lim != nil {
+		s.mu.Unlock()
 		return lim.Err()
 	}
 	if f.ctx.Err() != nil {
-		return noProvider(r.Family).Err()
+		s.mu.Unlock()
+		return noProvider(r.Repository).Err()
 	}
+	s.reads++
+	read := s.reads
+	e.refreshing = read
+	s.mu.Unlock()
 	s.fetch(ctx, f, []Ref{r}, read)
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	e.refreshing = 0
 	if e.read == read {
 		return e.update.Failure.Err()
 	}
 	if err := context.Cause(ctx); err != nil {
 		return err
 	}
-	return noProvider(r.Family).Err()
+	return noProvider(r.Repository).Err()
 }
 
-// ask runs a question to the provider of name under the fetch timeout; false
-// when there is none.
-func (s *service) ask(ctx context.Context, name Family, fn func(context.Context, Provider)) bool {
+// ask runs a question to the provider serving repo under the fetch timeout;
+// false when there is none.
+func (s *service) ask(ctx context.Context, repo Repository, fn func(context.Context, Provider)) bool {
 	s.mu.Lock()
-	f := s.families[name]
+	f := s.serving(repo)
 	s.mu.Unlock()
 	if f == nil {
 		return false
@@ -472,15 +489,15 @@ func (s *service) ask(ctx context.Context, name Family, fn func(context.Context,
 }
 
 func (s *service) FindByHead(ctx context.Context, repo Repository, branch string) (refs []Ref, err error) {
-	if !s.ask(ctx, repo.Family, func(ctx context.Context, p Provider) { refs, err = p.FindByHead(ctx, repo, branch) }) {
-		return nil, noProvider(repo.Family).Err()
+	if !s.ask(ctx, repo, func(ctx context.Context, p Provider) { refs, err = p.FindByHead(ctx, repo, branch) }) {
+		return nil, noProvider(repo).Err()
 	}
 	return refs, err
 }
 
 func (s *service) Readiness(ctx context.Context, repo Repository) (r Readiness) {
-	if !s.ask(ctx, repo.Family, func(ctx context.Context, p Provider) { r = p.Readiness(ctx, repo.Host) }) {
-		return Readiness{State: Unavailable, Reason: noProvider(repo.Family).Message}
+	if !s.ask(ctx, repo, func(ctx context.Context, p Provider) { r = p.Readiness(ctx, repo.Host) }) {
+		return Readiness{State: Unavailable, Reason: noProvider(repo).Message}
 	}
 	return r
 }
@@ -516,7 +533,7 @@ func (s *service) Resolve(url string) (Ref, bool) {
 
 func (s *service) URL(r Ref) (string, bool) {
 	s.mu.Lock()
-	f := s.families[r.Family]
+	f := s.serving(r.Repository)
 	s.mu.Unlock()
 	if f == nil {
 		return "", false

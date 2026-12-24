@@ -209,7 +209,8 @@ type Provider interface {
 	Readiness(ctx context.Context, host string) Readiness
 }
 
-// Service is the registry consumers use, under Key.
+// Service is the registry consumers use, under Key. A Ref or Repository whose
+// host no provider listed is ReasonUnavailable, and no provider is asked.
 type Service interface {
 	// Register serves p's family and hosts until owner unloads; its watchers
 	// are then told the family is unavailable.
@@ -228,7 +229,8 @@ type Service interface {
 	// Latest is what memory holds of r, else the stored snapshot with its time.
 	Latest(r Ref) (Update, bool)
 	// Refresh reads r now and returns the read's failure. Callers waiting
-	// together share one read, and a rate limit still in force fails without one.
+	// together share one read, one that a Refresh already started included, and
+	// a rate limit still in force fails without one.
 	Refresh(ctx context.Context, r Ref) error
 	FindByHead(ctx context.Context, repo Repository, branch string) ([]Ref, error)
 	Readiness(ctx context.Context, repo Repository) Readiness

@@ -32,6 +32,7 @@ type host struct {
 	answer  func(forge.Ref) (forge.Result, bool)
 	hold    chan struct{}
 	fetches [][]forge.Ref
+	asked   int // FindByHead and Readiness calls
 	times   []time.Time
 	active  int
 	most    int
@@ -58,10 +59,12 @@ func (h *host) URL(r forge.Ref) string {
 }
 
 func (h *host) FindByHead(_ context.Context, repo forge.Repository, branch string) ([]forge.Ref, error) {
+	h.asked++
 	return []forge.Ref{{Repository: repo, Number: len(branch)}}, nil
 }
 
 func (h *host) Readiness(context.Context, string) forge.Readiness {
+	h.asked++
 	return forge.Readiness{State: forge.Ready}
 }
 
@@ -358,6 +361,79 @@ func TestRefreshesShareOneReadInFlight(t *testing.T) {
 		}
 		if u, _ := r.svc.Latest(ref(1)); u.Failure != nil {
 			t.Errorf("a read given up published %+v", u.Failure)
+		}
+	})
+}
+
+// A Refresh joins one already reading the same change request, but not one
+// given up, which answered nothing.
+func TestRefreshJoinsTheRefreshUnderWay(t *testing.T) {
+	inBubble(t, func(t *testing.T, r *rig, h *host) {
+		hold := make(chan struct{})
+		h.set(always(passing), hold)
+		r.register(h)
+		first := r.refresh(1)
+		clock.Settle() // the first Refresh is reading
+		second := r.refresh(1)
+		clock.Settle()
+		close(hold)
+		if err := errors.Join(<-first, <-second); err != nil {
+			t.Error(err)
+		}
+		if n := h.calls(); n != 1 {
+			t.Errorf("%d reads, want one for both", n)
+		}
+
+		h.set(always(pending), make(chan struct{}))
+		short, stop := context.WithTimeout(bg, time.Second)
+		defer stop()
+		third := make(chan error, 1)
+		context.AfterFunc(short, func() { h.set(always(pending), nil) })
+		go func() { third <- r.svc.Refresh(short, ref(1)) }()
+		t.Cleanup(stop)
+		clock.Settle()
+		fourth := r.refresh(1)
+		clock.Advance(time.Second)
+		if err := <-third; !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("the Refresh given up = %v", err)
+		}
+		if err := <-fourth; err != nil || h.calls() != 3 {
+			t.Errorf("the Refresh behind it = %v after %d reads, want its own", err, h.calls())
+		}
+	})
+}
+
+// A host the provider did not list is refused before the provider is asked
+// anything, though its family is served.
+func TestAnUnlistedHostNeverReachesTheProvider(t *testing.T) {
+	inBubble(t, func(t *testing.T, r *rig, h *host) {
+		r.register(h)
+		r.register(&host{family: "gitlab", hosts: []string{"gitlab.com"}, answer: always(passing)})
+		for _, name := range []string{"unlisted.example", "gitlab.com", ""} {
+			other := ref(1)
+			other.Host = name
+			if err := r.svc.Refresh(bg, other); !herr.Has(err, forge.ReasonUnavailable) || !strings.Contains(err.Error(), strconv.Quote(name)) {
+				t.Errorf("Refresh on %q = %v", name, err)
+			}
+			if _, err := r.svc.FindByHead(bg, other.Repository, "fix"); !herr.Has(err, forge.ReasonUnavailable) {
+				t.Errorf("FindByHead on %q = %v", name, err)
+			}
+			if s := r.svc.Readiness(bg, other.Repository); s.State != forge.Unavailable {
+				t.Errorf("Readiness of %q = %+v", name, s)
+			}
+			if u, ok := r.svc.URL(other); ok {
+				t.Errorf("URL on %q = %q", name, u)
+			}
+			if err := r.svc.Watch(r.root, other, func(forge.Update) {}); err != nil {
+				t.Fatal(err)
+			}
+			clock.Advance(time.Hour)
+			if u, _ := r.svc.Latest(other); u.Failure == nil || u.Failure.Reason != forge.ReasonUnavailable {
+				t.Errorf("Latest on %q = %+v", name, u)
+			}
+		}
+		if h.calls() != 0 || h.asked != 0 {
+			t.Errorf("the provider was asked %d reads and %d questions, want none", h.calls(), h.asked)
 		}
 	})
 }

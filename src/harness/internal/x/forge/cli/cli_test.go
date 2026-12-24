@@ -1,0 +1,168 @@
+package cli_test
+
+import (
+	"context"
+	"os"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/clock"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/stubforge"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/egress"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/x/forge"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/x/forge/cli"
+)
+
+func client(t *testing.T, cfg cli.Config) *cli.Client {
+	t.Helper()
+	c, err := cli.New(cli.Tool{Family: "github", Program: "gh", Aliases: map[string]string{"ssh.github.com": "github.com"},
+		Drop: []string{"GH_HOST"}, Set: []string{"NO_COLOR=1"}}, "github.com", cfg, egress.New(egress.Config{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+// Each way a run fails has its reason; a number in the text is not taken for an
+// HTTP status.
+//
+//dsh:test DH-T-XFORGE-8
+func TestFailuresHaveTheirReason(t *testing.T) {
+	stub := stubforge.Install(t)
+	stub.UsePath(t)
+	run := func(c *cli.Client) (subprocess.Result, *forge.Failure) {
+		env := c.Env()
+		path, err := subprocess.Lookup("gh", env)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c.Run(context.Background(), "github.com", subprocess.Spec{Argv: []string{path, "pr", "view"}, Env: env, Launch: sandbox.Trusted("cli test")})
+	}
+	c := client(t, cli.Config{})
+	for _, tc := range []struct {
+		stderr string
+		want   herr.Reason
+		signIn string
+	}{
+		{"GraphQL: API rate limit exceeded for user ID 1.", forge.ReasonRateLimited, ""},
+		{"GET https://gitlab.com/api/v4/projects: 429 Too Many Requests", forge.ReasonRateLimited, ""},
+		{"To get started with GitHub CLI, please run:  gh auth login", forge.ReasonUnauthenticated, "gh auth login --hostname github.com"},
+		{"HTTP 401: Bad credentials (https://api.github.com/graphql)", forge.ReasonUnauthenticated, "gh auth login --hostname github.com"},
+		{"GraphQL: Could not resolve to a PullRequest with the number of 401. (repository.pullRequest)", forge.ReasonNotFound, ""},
+		{"404 Not Found", forge.ReasonNotFound, ""},
+		{"error connecting to api.github.com\ncheck your internet connection" + strings.Repeat("x", 400), forge.ReasonUnavailable, ""},
+		{strings.Repeat("é", 400), forge.ReasonUnavailable, ""},
+	} {
+		stub.Script(stubforge.GH, stubforge.Reply{Verb: "pr view", Stderr: tc.stderr, Exit: 1})
+		_, f := run(c)
+		first, _, _ := strings.Cut(tc.stderr, "\n")
+		if f == nil || f.Reason != tc.want || f.SignIn != tc.signIn || len([]rune(f.Message)) > 330 || !strings.Contains(f.Message, string([]rune(first)[:10])) {
+			t.Errorf("%.60q: %+v, want %s", tc.stderr, f, tc.want)
+		}
+	}
+
+	stub.Script(stubforge.GH, stubforge.Reply{Verb: "pr view", Slow: time.Hour})
+	if _, f := run(client(t, cli.Config{Timeout: time.Second})); f == nil || f.Reason != forge.ReasonUnavailable || !strings.Contains(f.Message, "in time") {
+		t.Errorf("a run past its limit: %+v", f)
+	}
+	stub.Script(stubforge.GH, stubforge.Reply{Verb: "pr view", Stdout: "12345"})
+	if _, f := run(client(t, cli.Config{MaxOutputBytes: 4})); f == nil || f.Reason != forge.ReasonOutputTooLarge {
+		t.Errorf("a run past its cap: %+v", f)
+	}
+	ended, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, f := c.Run(ended, "github.com", subprocess.Spec{Argv: []string{os.Args[0]}, Launch: sandbox.Trusted("cli test")}); f == nil || f.Reason != forge.ReasonUnavailable {
+		t.Errorf("a run that could not start: %+v", f)
+	}
+	if f := c.Decode([]byte("not JSON"), &struct{}{}); f == nil || f.Reason != forge.ReasonUnavailable {
+		t.Errorf("an answer that is not JSON: %+v", f)
+	}
+}
+
+// Every form of a Git remote names its host and path, without its user.
+//
+//dsh:test DH-T-XFORGE-9
+func TestRemoteAndPageAddresses(t *testing.T) {
+	c := client(t, cli.Config{Hosts: []string{"github.com", "Git.Example:8443"}})
+	for raw, want := range map[string]string{
+		"https://github.com/Owner/Repo.git":          "github.com owner/repo",
+		"https://user:pass@github.com:443/o/r/":      "github.com o/r",
+		"http://github.com:80/o/r":                   "github.com o/r",
+		"https://git.example:8443/o/r":               "git.example:8443 o/r",
+		"git@github.com:o/r.git":                     "github.com o/r",
+		"github.com:o/r":                             "github.com o/r",
+		"ssh://git@github.com:22/o/r.git":            "github.com o/r",
+		"ssh://git@ssh.github.com:443/o/.github.git": "github.com o/.github",
+		"git://github.com/o/r":                       "github.com o/r",
+		"https://git.example/o/r":                    "",
+		"git@evil.example:github.com/o/r":            "",
+		"https://github.com.evil.example/o/r":        "",
+		"https://github.com/o/../r":                  "",
+		"https://github.com/o/-r":                    "",
+		"https://github.com/o/r%20x":                 "",
+		"file:///github.com/o/r":                     "",
+		"C:\\src\\repo":                              "",
+		"https://github.com/%zz":                     "",
+		"":                                           "",
+	} {
+		host, path, ok := c.Remote(raw)
+		if got := host + " " + strings.Join(path, "/"); ok != (want != "") || ok && got != want {
+			t.Errorf("Remote(%q) = %q, %v; want %q", raw, got, ok, want)
+		}
+	}
+	for raw, want := range map[string]bool{
+		"https://github.com/o/r/pull/7?x=1#y": true,
+		"https://user@github.com/o/r/pull/7":  false,
+		"ssh://github.com/o/r/pull/7":         false,
+		"https://other.example/o/r/pull/7":    false,
+		"https://github.com/%zz":              false,
+	} {
+		if _, path, ok := c.Page(raw); ok != want || ok && !slices.Equal(path, []string{"o", "r", "pull", "7"}) {
+			t.Errorf("Page(%q) = %v, %v; want %v", raw, path, ok, want)
+		}
+	}
+}
+
+// At most MaxConcurrentRequests runs are open at once, and an unlisted host
+// gets its failure without one.
+func TestEachBoundsTheRunsOpenAtOnce(t *testing.T) {
+	clock.Run(t, func(t *testing.T) {
+		c := client(t, cli.Config{MaxConcurrentRequests: 2})
+		refs := []forge.Ref{{Repository: forge.Repository{Host: "unlisted.example"}}}
+		for n := range 6 {
+			refs = append(refs, forge.Ref{Repository: forge.Repository{Host: "github.com"}, Number: n})
+		}
+		var active, most, runs atomic.Int32
+		start := time.Now()
+		got := c.Each(context.Background(), refs, func(context.Context, forge.Ref) (forge.Snapshot, *forge.Failure) {
+			runs.Add(1)
+			if n := active.Add(1); n > most.Load() {
+				most.Store(n)
+			}
+			<-time.After(time.Second)
+			active.Add(-1)
+			return forge.Snapshot{State: forge.StateOpen}, nil
+		})
+		if runs.Load() != 6 || most.Load() != 2 || time.Since(start) != 3*time.Second {
+			t.Errorf("%d runs, at most %d at once, in %s; want 6, 2 and 3s", runs.Load(), most.Load(), time.Since(start))
+		}
+		if len(got) != 7 || got[refs[0].Key()].Failure == nil || got[refs[1].Key()].Snapshot.State != forge.StateOpen {
+			t.Errorf("answers %+v", got)
+		}
+	})
+}
+
+func TestConfigIsChecked(t *testing.T) {
+	for _, cfg := range []cli.Config{{Timeout: -1}, {MaxOutputBytes: -1}, {MaxConcurrentRequests: -1},
+		{Hosts: []string{"https://github.com"}}, {Hosts: []string{"-x"}}, {Hosts: []string{""}}} {
+		if _, err := cli.New(cli.Tool{Family: "github"}, "github.com", cfg, egress.New(egress.Config{})); err == nil {
+			t.Errorf("config %+v accepted", cfg)
+		}
+	}
+}
