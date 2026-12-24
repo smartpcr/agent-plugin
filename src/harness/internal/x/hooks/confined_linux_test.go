@@ -5,11 +5,13 @@ package hooks_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/workdir/workdirtest"
@@ -19,6 +21,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/launch"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/local"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/sandboxtest"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/shellexec"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess/subprocesstest"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/hooks"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/hooks/dialect"
@@ -101,18 +104,24 @@ func confinedIn(t *testing.T, dir string, policy sandbox.Mode, backend local.Bac
 	}}
 }
 
-// The sandbox turns a signal into an exit code. A confined line still tells an
-// interrupted program, which fails as onFailure says, from one that chose the
-// code; so do its input and a missing program's failure.
-func TestConfinedLineTellsASignalFromACode(t *testing.T) {
+// The sandbox turns a signal into an exit code. A confined hook, whether a line, what
+// a line's exec put in its place, or a program without a shell, still tells a signal,
+// which fails as onFailure says, from the same code chosen by the program; so do its
+// input and a missing program's failure.
+func TestConfinedHookTellsASignalFromACode(t *testing.T) {
 	dir := t.TempDir()
 	r := confinedIn(t, dir, sandbox.WorkspaceWrite, local.Bwrap())
 	for name, body := range map[string]string{"int": "kill -INT $$; sleep 1", "pipe": "kill -PIPE $$; sleep 1", "kill": "kill -9 $$",
 		"own": "exit $1", "echo": "cat; exit 0"} {
 		must(0, os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\n"+body+"\n"), 0o700))
 	}
+	must(0, os.WriteFile(filepath.Join(dir, "bad"), []byte("#!/no/such/interpreter\n"), 0o700))
+	argv := func(name string, args ...string) hooks.Command {
+		return hooks.Command{Argv: append([]string{filepath.Join(dir, name)}, args...)}
+	}
 	for _, c := range []struct {
 		line string
+		argv hooks.Command
 		exit int
 		want hooks.Failure
 	}{
@@ -121,18 +130,60 @@ func TestConfinedLineTellsASignalFromACode(t *testing.T) {
 		{line: "./own 127", exit: 127}, {line: "./no-such", want: hooks.FailureStart},
 		{line: "./echo"},
 		{line: "./int; exit $?", want: hooks.FailureKilled}, {line: "set -o pipefail; ./pipe | cat", want: hooks.FailureKilled},
-		{line: "true && ./kill", want: hooks.FailureKilled}, {line: "exec ./int", want: hooks.FailureKilled},
+		{line: "true && ./kill", want: hooks.FailureKilled},
 		{line: "./own 130; exit $?", exit: 130}, {line: "set -o pipefail; ./own 141 | cat", exit: 141},
+
+		{line: "exec ./int", want: hooks.FailureKilled}, {line: "exec ./own 130", exit: 130},
+		{line: "exec ./pipe", want: hooks.FailureKilled}, {line: "exec ./own 141", exit: 141},
+		{line: "exec ./kill", want: hooks.FailureKilled}, {line: "exec ./own 137", exit: 137},
+		{line: "true; exec ./int 2>/dev/null", want: hooks.FailureKilled}, {line: "./int; exec ./own 130 2>/dev/null", exit: 130},
+		{line: "exec ./own 2", exit: 2}, {line: "exec ./no-such", want: hooks.FailureStart},
+		{line: "true; kill -9 $$", want: hooks.FailureKilled}, {line: "true; exit 137", exit: 137},
+
+		{argv: argv("kill"), want: hooks.FailureKilled}, {argv: argv("own", "137"), exit: 137},
+		{argv: argv("int"), want: hooks.FailureKilled}, {argv: argv("own", "130"), exit: 130},
+		{argv: argv("pipe"), want: hooks.FailureKilled}, {argv: argv("own", "141"), exit: 141},
+		{argv: argv("own", "2"), exit: 2}, {argv: argv("own", "127"), exit: 127},
+		{argv: argv("bad"), want: hooks.FailureStart}, {argv: argv("echo")},
 	} {
-		out, _ := r.Run(t.Context(), hooks.Command{Line: c.line, Dir: dir, Session: "s"}, []byte(`{"systemMessage":"read"}`), hooks.RunOptions{Point: hooks.PreToolUse})
+		hook := c.argv
+		hook.Line, hook.Dir, hook.Session = c.line, dir, "s"
+		name := c.line + strings.Join(hook.Argv, " ")
+		out, _ := r.Run(t.Context(), hook, []byte(`{"systemMessage":"read"}`), hooks.RunOptions{Point: hooks.PreToolUse})
 		if out.Failure != c.want || c.want == "" && (out.Exit == nil || *out.Exit != c.exit) {
-			t.Errorf("%s: %+v", c.line, out)
+			t.Errorf("%s: %+v", name, out)
 		}
-		if strings.Contains(out.Stderr, "[1]") {
-			t.Errorf("%s: the job's status shows in %q", c.line, out.Stderr)
+		if strings.Contains(out.Stderr, "[1]") || strings.Contains(out.Stderr+out.Detail, "dsh-hook-") {
+			t.Errorf("%s: the job's status or the shell's name shows in %+v", name, out)
 		}
-		if c.line == "./echo" && !strings.Contains(fmt.Sprintf("%+v", out), "read") {
-			t.Errorf("the job did not read its input: %+v", out)
+		if strings.HasSuffix(name, "/echo") && !strings.Contains(fmt.Sprintf("%+v", out), "read") {
+			t.Errorf("%s did not read its input: %+v", name, out)
+		}
+	}
+
+	// With no bash to watch it a program still runs, and a code that may be a
+	// signal's is not taken for an answer.
+	r.Shell = func(shellexec.Host) (shellexec.Program, error) { return shellexec.Program{}, errors.New("no bash") }
+	for code, want := range map[string]hooks.Failure{"7": "", "137": hooks.FailureKilled} {
+		hook := argv("own", code)
+		hook.Dir, hook.Session = dir, "s"
+		if out, _ := r.Run(t.Context(), hook, nil, hooks.RunOptions{Point: hooks.PreToolUse}); out.Failure != want {
+			t.Errorf("exit %s without bash: %+v", code, out)
+		}
+	}
+}
+
+// The watcher's reports share standard error with a confined program. They neither
+// raise its bound nor let it hang past it, also when the byte too many could begin one.
+func TestConfinedProgramIsStoppedAtTheBound(t *testing.T) {
+	const bound = 4096
+	dir := t.TempDir()
+	r := confinedIn(t, dir, sandbox.WorkspaceWrite, local.Bwrap())
+	for tail, want := range map[string]hooks.Failure{"; exit 137": "", "x; sleep 100": hooks.FailureOversize, "d; sleep 100": hooks.FailureOversize} {
+		out, took := r.Run(t.Context(), hooks.Command{Argv: []string{"/bin/sh", "-c", fmt.Sprintf("printf '%%%ds' x >&2; printf %%s >&2 ", bound) + tail}, Dir: dir, Session: "s"},
+			nil, hooks.RunOptions{Point: hooks.PreToolUse, MaxOutput: bound, Timeout: 90 * time.Second})
+		if out.Failure != want || took > 60*time.Second {
+			t.Errorf("%s: %s (%s) after %v", tail, out.Failure, out.Detail, took)
 		}
 	}
 }
@@ -162,12 +213,15 @@ func TestLineStaysInTheHooksProcessGroup(t *testing.T) {
 					t.Errorf("%s: the program left the hook's process group: %+v", line, out)
 				}
 			}
-			for i, tail := range []string{"", "; exit $?"} {
+			for i, tail := range []string{"", "; exit $?", "argv"} {
 				rec := filepath.Join(dir, fmt.Sprintf("rec%d", i))
 				run := whenRunning(t, rec)
 				run.Confine = r.Confine
 				hook := line(bin, stubhook.Options{Record: rec, Hang: true, Child: true})
 				hook.Line, hook.Dir, hook.Session, hook.Unconfined = hook.Line+tail, dir, "s", false
+				if tail == "argv" {
+					hook.Line, hook.Argv = "", stub(bin, stubhook.Options{Record: rec, Hang: true, Child: true}).Argv
+				}
 				out, _ := run.Run(t.Context(), hook, nil, hooks.RunOptions{Point: hooks.PreToolUse, Timeout: limit})
 				runs := stubhook.Records(t, rec)
 				if out.Failure != hooks.FailureTimeout || len(runs) != 1 || runs[0].Child == 0 {

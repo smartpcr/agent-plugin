@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -91,9 +92,10 @@ func (r *Runner) run(ctx context.Context, c Command, stdin []byte, o RunOptions)
 	// The first byte past the bound ends the hook, which may hang after it.
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
-	// A program without a shell has no reports to tell from its own bytes.
+	// A program neither run by a shell nor watched by one has no reports to tell
+	// from its own bytes.
 	name := ""
-	if c.Line != "" {
+	if c.Line != "" || c.watched() {
 		name = shellName()
 	}
 	spec, err := r.spec(ctx, c, name, stdin)
@@ -117,7 +119,7 @@ func (r *Runner) run(ctx context.Context, c Command, stdin []byte, o RunOptions)
 		f.Stderr = text(stderr)
 		return f
 	}
-	if d := noAnswer(res.ExitCode, c.Line != "", c.Unconfined, said); d.Failure != "" {
+	if d := noAnswer(res.ExitCode, c.Line != "", c.watched(), said); d.Failure != "" {
 		d.Stderr = text(stderr)
 		if d.Stderr != "" {
 			d.Detail += ": " + cut(d.Stderr, detailBytes)
@@ -147,8 +149,12 @@ func failed(ctx context.Context, err error) Output {
 	return Output{Failure: f, Detail: err.Error()}
 }
 
-// spec plans c's process. name is bash's $0 for a command line, which starts
-// every message bash itself writes.
+// watched reports whether c runs under shellWatch: a sandbox stands between it and
+// this process, on a system that has signals.
+func (c Command) watched() bool { return !c.Unconfined && runtime.GOOS != "windows" }
+
+// spec plans c's process. name is bash's $0 for a command line and for shellWatch,
+// which starts every message bash itself writes.
 func (r *Runner) spec(ctx context.Context, c Command, name string, stdin []byte) (spec subprocess.Spec, err error) {
 	if (c.Line == "") == (len(c.Argv) == 0) {
 		return spec, errors.New("a hook command is either a command line or a program with arguments")
@@ -165,7 +171,7 @@ func (r *Runner) spec(ctx context.Context, c Command, name string, stdin []byte)
 		if err != nil {
 			return spec, err
 		}
-		argv = append([]string{sh.Path}, shellArgs(c.Line, name, c.Unconfined)...)
+		argv = append([]string{sh.Path}, shellArgs(c.Line, name)...)
 	} else {
 		p, err := subprocess.LookupProgram(c.Argv[0], env)
 		if err != nil {
@@ -174,6 +180,13 @@ func (r *Runner) spec(ctx context.Context, c Command, name string, stdin []byte)
 		argv = append([]string{p.Path}, c.Argv[1:]...)
 		if p.Batch {
 			batch = subprocess.AllowChecked
+		}
+	}
+	if c.watched() {
+		// Without bash the program still runs; noAnswer then takes a code a signal
+		// could have given for a signal's.
+		if sh, err := r.shell(env); err == nil {
+			argv = append([]string{sh.Path, "-c", shellWatch, name}, argv...)
 		}
 	}
 	launch, err := r.launch(ctx, c, argv)

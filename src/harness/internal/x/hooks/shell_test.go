@@ -105,6 +105,18 @@ func TestShellLineOutcome(t *testing.T) {
 		{line: "x=130; exit $x", exit: 130},
 		{line: "for i in 1 2; do ./own130 $i; done", exit: 130},
 		{line: "true; exec ./own130", exit: 130},
+		// exec and command do not hide how their program ended.
+		{line: "./int; exec ./own130 >/dev/null", exit: 130},
+		{line: "(exec ./own130); exit $?", exit: 130},
+		{line: "(exec ./int); exit $?", want: hooks.FailureKilled},
+		{line: "set -o pipefail; exec ./own141 | cat", exit: 141},
+		{line: "x=$(exec ./own141 2>&1); exit $?", exit: 141},
+		{line: "(exec ./no-such) 2>/dev/null; exit $?", want: hooks.FailureStart},
+		{line: "exec ./bad 2>/dev/null", want: hooks.FailureStart},
+		{line: "exec 3>&1 >/dev/null; ./own130", exit: 130},
+		{line: "command ./own130; exit $?", exit: 130},
+		{line: "command './a b'; exit $?", want: hooks.FailureKilled},
+		{line: "command exec 2>/dev/null; command cd . && command ./own141", exit: 141},
 		{line: "true; " + stub + " -exit=130", exit: 130},
 		// The program keeps its input, and the line its own jobs.
 		{line: "[ \"$(echo in | ./echo)\" = in ] && ./echo >/dev/null && exit 3", exit: 3},

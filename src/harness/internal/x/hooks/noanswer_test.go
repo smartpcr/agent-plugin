@@ -14,11 +14,11 @@ func TestNoAnswerReadsTheExitCode(t *testing.T) {
 		return shellReport{codes: map[int]string{n: how}, message: killed.message}
 	}
 	for _, c := range []struct {
-		code       int
-		shell      bool
-		unconfined bool
-		said       shellReport
-		want       Failure
+		code    int
+		shell   bool
+		watched bool
+		said    shellReport
+		want    Failure
 	}{
 		{code: -1, want: FailureKilled},
 		{code: 0xC000013A, want: FailureKilled},
@@ -36,13 +36,19 @@ func TestNoAnswerReadsTheExitCode(t *testing.T) {
 		// A command ended with the code and nothing says how it came by it.
 		{code: 141, shell: true, said: shellReport{seen: map[int]bool{141: true}}, want: FailureKilled},
 		{code: 143, shell: true, said: shellReport{seen: map[int]bool{143: true}}},
-		// A program in the shell's place: its signal is direct without a sandbox.
-		{code: 130, shell: true, said: shellReport{execs: true}, want: FailureKilled},
-		{code: 130, shell: true, unconfined: true, said: shellReport{execs: true}},
+		// In a sandbox only the watcher knows a signal from a code, and says so for
+		// a program and for a shell or what replaced it alike.
+		{code: 137, watched: true, said: shellReport{end: codeKilled}, want: FailureKilled},
+		{code: 137, watched: true, said: shellReport{end: codeOwn}},
+		{code: 130, shell: true, watched: true, said: shellReport{end: codeKilled}, want: FailureKilled},
+		{code: 130, shell: true, watched: true, said: shellReport{end: codeOwn}},
+		{code: 130, shell: true, watched: true, said: shellReport{end: codeOwn, codes: map[int]string{130: codeKilled}}, want: FailureKilled},
+		{code: 127, watched: true, said: shellReport{end: codeStart}, want: FailureStart},
+		{code: 137, watched: true, want: FailureKilled}, {code: 7, watched: true}, {code: 127, watched: true},
 		{code: 0, shell: true, said: killed}, {code: 1, shell: true, said: killed}, {code: 2, shell: true, said: gone},
 		{code: 512, shell: true, want: FailureKilled},
 	} {
-		if got := noAnswer(c.code, c.shell, c.unconfined, c.said); got.Failure != c.want || (c.want != "") != (got.Detail != "") {
+		if got := noAnswer(c.code, c.shell, c.watched, c.said); got.Failure != c.want || (c.want != "") != (got.Detail != "") {
 			t.Errorf("%+v: %+v", c, got)
 		}
 	}
@@ -56,6 +62,7 @@ func TestReadShellCodes(t *testing.T) {
 		"N!code 127 own\nN!code 127 start\n":            {127: codeStart},
 		"N!code 130 own\nN!unsure\nN!code 141 killed\n": {141: codeKilled},
 		"N!code 130 own\nN!exec\n":                      {},
+		"N!code 130 killed\nN!end 130 own\n":            {130: codeKilled},
 	} {
 		if _, got := readShell("N", []byte(in)); !maps.Equal(got.codes, want) {
 			t.Errorf("%q: %v, want %v", in, got.codes, want)
