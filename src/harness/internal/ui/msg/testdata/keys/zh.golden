@@ -1,4 +1,4 @@
-# zh: 43 namespaces, 953 keys
+# zh: 43 namespaces, 957 keys
 
 [attention] 3
 attention.approval
@@ -399,7 +399,7 @@ sessionpanel.world.ssh
 sessions.title.home
 sessions.title.session
 
-[settings] 198
+[settings] 202
 settings.connections
 settings.connections.account
 settings.connections.account.done
@@ -410,9 +410,13 @@ settings.connections.account.linked
 settings.connections.account.linking
 settings.connections.account.open
 settings.connections.account.relink
+settings.connections.account.remove
+settings.connections.account.revoked
 settings.connections.account.unavailable
+settings.connections.account.unconfirmed
 settings.connections.account.unlink
 settings.connections.account.unlinked
+settings.connections.account.unrevocable
 settings.connections.connectors
 settings.connections.connectors.elsewhere
 settings.connections.connectors.install
