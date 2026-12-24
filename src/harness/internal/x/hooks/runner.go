@@ -92,15 +92,15 @@ func (r *Runner) run(ctx context.Context, c Command, stdin []byte, o RunOptions)
 	// The first byte past the bound ends the hook, which may hang after it.
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
-	// A program neither run by a shell nor watched by one has no reports to tell
-	// from its own bytes.
-	name := ""
-	if c.Line != "" || c.watched() {
-		name = shellName()
-	}
-	spec, err := r.spec(ctx, c, name, stdin)
+	name := shellName()
+	spec, watched, err := r.spec(ctx, c, name, stdin)
 	if err != nil {
 		return failed(ctx, err)
+	}
+	// A program neither run by a shell nor watched by one has no reports to tell
+	// from its own bytes.
+	if c.Line == "" && !watched {
+		name = ""
 	}
 	stdout, errout := &capture{bound: o.MaxOutput, over: stop}, &capture{bound: o.MaxOutput, over: stop, name: name}
 	spec.Stdout, spec.Stderr = stdout, errout
@@ -119,7 +119,7 @@ func (r *Runner) run(ctx context.Context, c Command, stdin []byte, o RunOptions)
 		f.Stderr = text(stderr)
 		return f
 	}
-	if d := noAnswer(res.ExitCode, c.Line != "", c.watched(), said); d.Failure != "" {
+	if d := noAnswer(res.ExitCode, c.Line != "", watched, said); d.Failure != "" {
 		d.Stderr = text(stderr)
 		if d.Stderr != "" {
 			d.Detail += ": " + cut(d.Stderr, detailBytes)
@@ -149,15 +149,13 @@ func failed(ctx context.Context, err error) Output {
 	return Output{Failure: f, Detail: err.Error()}
 }
 
-// watched reports whether c runs under shellWatch: a sandbox stands between it and
-// this process, on a system that has signals.
-func (c Command) watched() bool { return !c.Unconfined && runtime.GOOS != "windows" }
-
 // spec plans c's process. name is bash's $0 for a command line and for shellWatch,
-// which starts every message bash itself writes.
-func (r *Runner) spec(ctx context.Context, c Command, name string, stdin []byte) (spec subprocess.Spec, err error) {
+// which starts every message bash itself writes. watched says that shellWatch runs
+// the hook: a sandbox may stand between it and this process, on a system that has
+// signals.
+func (r *Runner) spec(ctx context.Context, c Command, name string, stdin []byte) (spec subprocess.Spec, watched bool, err error) {
 	if (c.Line == "") == (len(c.Argv) == 0) {
-		return spec, errors.New("a hook command is either a command line or a program with arguments")
+		return spec, false, errors.New("a hook command is either a command line or a program with arguments")
 	}
 	host := os.Environ
 	if r.Host != nil {
@@ -169,31 +167,39 @@ func (r *Runner) spec(ctx context.Context, c Command, name string, stdin []byte)
 	if c.Line != "" {
 		sh, err := r.shell(env)
 		if err != nil {
-			return spec, err
+			return spec, false, err
 		}
 		argv = append([]string{sh.Path}, shellArgs(c.Line, name)...)
 	} else {
 		p, err := subprocess.LookupProgram(c.Argv[0], env)
 		if err != nil {
-			return spec, err
+			return spec, false, err
 		}
 		argv = append([]string{p.Path}, c.Argv[1:]...)
 		if p.Batch {
 			batch = subprocess.AllowChecked
 		}
 	}
-	if c.watched() {
-		// Without bash the program still runs; noAnswer then takes a code a signal
-		// could have given for a signal's.
-		if sh, err := r.shell(env); err == nil {
+	var noBash error
+	if !c.Unconfined && runtime.GOOS != "windows" {
+		sh, err := r.shell(env)
+		if watched, noBash = err == nil, err; watched {
 			argv = append([]string{sh.Path, "-c", shellWatch, name}, argv...)
 		}
 	}
 	launch, err := r.launch(ctx, c, argv)
 	if err != nil {
-		return spec, err
+		return spec, false, err
 	}
-	return subprocess.Spec{Argv: argv, Dir: c.Dir, Env: env, Stdin: subprocess.StdinData(stdin), Batch: batch, Launch: launch}, nil
+	// A sandbox may turn a signal into an exit code (bubblewrap does), and the plan
+	// does not say which one confines the hook: with nothing to tell the two apart,
+	// it does not start. Under an unconfined session policy the stage becomes the
+	// program itself, whose end this process sees.
+	if st := launch.Stage(); noBash != nil && st != nil && launch.Policy().Mode() != sandbox.DangerFullAccess {
+		err := fmt.Errorf("a confined hook needs bash to tell a signal from an exit code: %w", noBash)
+		return spec, false, errors.Join(err, st.Release(context.WithoutCancel(ctx)))
+	}
+	return subprocess.Spec{Argv: argv, Dir: c.Dir, Env: env, Stdin: subprocess.StdinData(stdin), Batch: batch, Launch: launch}, watched, nil
 }
 
 func (r *Runner) launch(ctx context.Context, c Command, argv []string) (sandbox.Launch, error) {

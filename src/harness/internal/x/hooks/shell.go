@@ -213,8 +213,7 @@ func (r shellReport) concerns() bool {
 // hook's own answer. A hook file whose program is gone must not exit 127 and
 // silently stop protecting (DH-ADR-XHOOKS-2), and a script's own exit 137 must
 // not deny. watched says that shellWatch ran the hook: it reports on every code
-// a signal could have given, so with no report the watcher itself was killed, or
-// there was no bash to watch with.
+// a signal could have given, so with no report a signal ended the watcher itself.
 func noAnswer(code int, shell, watched bool, said shellReport) Output {
 	switch {
 	case code < 0:
@@ -228,7 +227,7 @@ func noAnswer(code int, shell, watched bool, said shellReport) Output {
 	case code > shellSignal && said.end == codeKilled:
 		return Output{Failure: FailureKilled, Detail: fmt.Sprintf("signal %d ended the hook", code-shellSignal)}
 	case code > shellSignal && watched && said.end == "":
-		return Output{Failure: FailureKilled, Detail: fmt.Sprintf("a signal may have ended the hook (exit code %d)", code)}
+		return Output{Failure: FailureKilled, Detail: fmt.Sprintf("signal %d ended the shell that watched the hook", code-shellSignal)}
 	case !shell || said.codes[code] == codeOwn:
 	case said.codes[code] == codeStart:
 		return Output{Failure: FailureStart, Detail: fmt.Sprintf("the shell could not execute the command (exit code %d)", code)}

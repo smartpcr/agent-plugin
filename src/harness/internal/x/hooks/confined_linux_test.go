@@ -160,16 +160,53 @@ func TestConfinedHookTellsASignalFromACode(t *testing.T) {
 			t.Errorf("%s did not read its input: %+v", name, out)
 		}
 	}
+}
 
-	// With no bash to watch it a program still runs, and a code that may be a
-	// signal's is not taken for an answer.
-	r.Shell = func(shellexec.Host) (shellexec.Program, error) { return shellexec.Program{}, errors.New("no bash") }
-	for code, want := range map[string]hooks.Failure{"7": "", "137": hooks.FailureKilled} {
-		hook := argv("own", code)
-		hook.Dir, hook.Session = dir, "s"
-		if out, _ := r.Run(t.Context(), hook, nil, hooks.RunOptions{Point: hooks.PreToolUse}); out.Failure != want {
-			t.Errorf("exit %s without bash: %+v", code, out)
-		}
+// Without bash nothing in the sandbox can tell a signal from a code. A program that
+// the sandbox confines is then refused before it starts; one that it does not, or
+// whose source says confine: none, runs, and its own end tells the two apart.
+func TestProgramWithoutBash(t *testing.T) {
+	for name, c := range map[string]struct {
+		policy     sandbox.Mode
+		unconfined bool
+		refused    bool
+	}{
+		"confined":              {policy: sandbox.WorkspaceWrite, refused: true},
+		"an unconfined session": {policy: sandbox.DangerFullAccess},
+		"confine: none":         {policy: sandbox.WorkspaceWrite, unconfined: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			prog, ran := filepath.Join(dir, "prog"), filepath.Join(dir, "ran")
+			must(0, os.WriteFile(prog, []byte("#!/bin/sh\necho >>'"+ran+"'\n[ $1 = exit ] && exit $2\nkill -$2 $$; sleep 1\n"), 0o700))
+			r := confinedIn(t, dir, c.policy, local.Bwrap())
+			r.Shell = func(shellexec.Host) (shellexec.Program, error) {
+				return shellexec.Program{}, errors.New("no bash here")
+			}
+			for _, end := range []struct {
+				how, n string
+				exit   int
+				want   hooks.Failure
+			}{
+				{"exit", "7", 7, ""}, {"exit", "130", 130, ""}, {"exit", "137", 137, ""}, {"exit", "141", 141, ""},
+				{"kill", "INT", 0, hooks.FailureKilled}, {"kill", "KILL", 0, hooks.FailureKilled}, {"kill", "PIPE", 0, hooks.FailureKilled},
+			} {
+				_ = os.Remove(ran)
+				out, _ := r.Run(t.Context(), hooks.Command{Argv: []string{prog, end.how, end.n}, Dir: dir, Session: "s", Unconfined: c.unconfined}, nil,
+					hooks.RunOptions{Point: hooks.PreToolUse})
+				_, err := os.Stat(ran)
+				if (err == nil) == c.refused {
+					t.Errorf("%s %s: the program ran: %v", end.how, end.n, err == nil)
+				}
+				want := end.want
+				if c.refused {
+					want = hooks.FailureStart
+				}
+				if out.Failure != want || want == "" && (out.Exit == nil || *out.Exit != end.exit) || c.refused && !strings.Contains(out.Detail, "no bash here") {
+					t.Errorf("%s %s: %+v", end.how, end.n, out)
+				}
+			}
+		})
 	}
 }
 
