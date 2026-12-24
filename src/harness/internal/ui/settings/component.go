@@ -118,8 +118,8 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 	}
 	all := append([]web.Route{Route(d)}, ProviderRoutes(d)...)
 	all = append(all, PluginRoutes(d)...)
-	all = append(all, ConnectionRoutes(d)...)
 	all = append(all, settingspage.Routes(d.Restart)...)
+	all = append(all, ConnectionRoutes(d)...)
 	for _, r := range append(all, PermissionRoutes(d)...) {
 		if _, err := routes.Handle(ctx, r); err != nil {
 			return err
