@@ -47,6 +47,8 @@ func TestNoAnswerReadsTheExitCode(t *testing.T) {
 		{code: 137, watched: true, want: FailureKilled}, {code: 7, watched: true}, {code: 127, watched: true},
 		{code: 0, shell: true, said: killed}, {code: 1, shell: true, said: killed}, {code: 2, shell: true, said: gone},
 		{code: 512, shell: true, want: FailureKilled},
+		{code: 1, said: shellReport{absent: true}, want: FailureStart},
+		{code: 0, said: shellReport{absent: true}}, {code: 2, said: shellReport{absent: true}},
 	} {
 		if got := noAnswer(c.code, c.shell, c.watched, c.said); got.Failure != c.want || (c.want != "") != (got.Detail != "") {
 			t.Errorf("%+v: %+v", c, got)

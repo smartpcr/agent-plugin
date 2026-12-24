@@ -142,8 +142,8 @@ type Runtime interface {
 | The hook's outcome | Meaning |
 |---|---|
 | Exit 0 | If standard output is a JSON object, a structured answer: `continue`, `stopReason`, `systemMessage`, `decision: "block"`, `reason`, and `hookSpecificOutput` with `hookEventName` (must name the firing point, or the block is ignored), `permissionDecision` (`deny` or `ask`; `allow` is read as no decision), `permissionDecisionReason`, `additionalContext`. Any other output is context at `SessionStart` and `UserPromptSubmit` and ignored elsewhere |
-| Exit 2; any other exit code | Exit 2 blocks, with standard error as the reason. Any other code is the script's own "error, do not block": the action proceeds and the error is logged |
-| Could not start, timed out, was killed, or wrote more than `maxOutputBytes` | The host got no answer: `onFailure` applies ([ADR-2](#dh-adr-xhooks-2)) |
+| Exit 2; any other exit code | Exit 2 blocks, with standard error as the reason. Any other code is the script's own "error, do not block": the action proceeds and the error is logged. With `shell: "powershell"` the code is that of the script or program the line ended with, not the 1 `pwsh -Command` gives for any failure |
+| Could not start (in either shell, also when the program the line names is missing), timed out, was killed, or wrote more than `maxOutputBytes` | The host got no answer: `onFailure` applies ([ADR-2](#dh-adr-xhooks-2)) |
 
 Answers of the hooks that matched one event merge as deny over ask over none, in any order; context is joined in file order; the first `continue: false` wins. Context reaches the model as a logged message with source `{kind: "hook", source, point}`, at most `maxContextBytes`. `continue: false` at any point in a turn cancels that turn through `Agent.Cancel` with cause `extension`, inbox kept, and `stopReason` as the recorded reason. Nested calls from the tool command line pass `tools.Decide` and `tools.Shape` like any call, so hooks see them too.
 

@@ -25,10 +25,13 @@ const (
 	DefaultParallel  = 4
 )
 
-// Command is one hook command. Exactly one of Line and Argv is set.
+// Command is one hook command. Exactly one of Line, PowerShell and Argv is set.
 type Command struct {
 	// Line is a shell command line, run by bash as both hook products run it.
 	Line string
+	// PowerShell is a command line run by pwsh, which is looked up on the child's
+	// PATH.
+	PowerShell string
 	// Argv is a program and its arguments, started without a shell; a program
 	// that is no absolute path is looked up on the child's PATH.
 	Argv []string
@@ -99,7 +102,7 @@ func (r *Runner) run(ctx context.Context, c Command, stdin []byte, o RunOptions)
 	}
 	// A program neither run by a shell nor watched by one has no reports to tell
 	// from its own bytes.
-	if c.Line == "" && !watched {
+	if c.Line == "" && c.PowerShell == "" && !watched {
 		name = ""
 	}
 	stdout, errout := &capture{bound: o.MaxOutput, over: stop}, &capture{bound: o.MaxOutput, over: stop, name: name}
@@ -150,11 +153,18 @@ func failed(ctx context.Context, err error) Output {
 }
 
 // spec plans c's process. name is bash's $0 for a command line and for shellWatch,
-// which starts every message bash itself writes. watched says that shellWatch runs
+// which starts every message bash itself writes, and every report of a PowerShell
+// line. watched says that shellWatch runs
 // the hook: a sandbox may stand between it and this process, on a system that has
 // signals.
 func (r *Runner) spec(ctx context.Context, c Command, name string, stdin []byte) (spec subprocess.Spec, watched bool, err error) {
-	if (c.Line == "") == (len(c.Argv) == 0) {
+	forms := 0
+	for _, set := range []bool{c.Line != "", c.PowerShell != "", len(c.Argv) > 0} {
+		if set {
+			forms++
+		}
+	}
+	if forms != 1 {
 		return spec, false, errors.New("a hook command is either a command line or a program with arguments")
 	}
 	host := os.Environ
@@ -171,6 +181,9 @@ func (r *Runner) spec(ctx context.Context, c Command, name string, stdin []byte)
 		}
 		argv = append([]string{sh.Path}, shellArgs(c.Line, name)...)
 	} else {
+		if c.PowerShell != "" {
+			c.Argv = powershellArgv(c.PowerShell, name)
+		}
 		p, err := subprocess.LookupProgram(c.Argv[0], env)
 		if err != nil {
 			return spec, false, err

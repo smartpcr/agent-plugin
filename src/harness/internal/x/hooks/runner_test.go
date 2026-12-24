@@ -231,6 +231,7 @@ func TestARunThatCannotBePlannedFailsToStart(t *testing.T) {
 	for name, c := range map[string]hooks.Command{
 		"no command":   {Unconfined: true},
 		"two commands": {Line: "x", Argv: []string{"x"}, Unconfined: true},
+		"two shells":   {Line: "x", PowerShell: "x", Unconfined: true},
 		"no shell":     {Line: "x", Unconfined: true},
 	} {
 		if out, _ := noShell.Run(t.Context(), c, nil, hooks.RunOptions{Point: hooks.PreToolUse}); out.Failure != hooks.FailureStart {

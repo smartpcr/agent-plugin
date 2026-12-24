@@ -141,6 +141,8 @@ type shellReport struct {
 	// ended with an ordinary code.
 	end           string
 	missing, lost bool
+	// absent says that a PowerShell line ended because its program could not start.
+	absent bool
 	// last is the last command's first word, "" when it is not known.
 	last string
 	// message is standard error from bash's last own message on; ends says that
@@ -182,6 +184,8 @@ func readShell(name string, stderr []byte) ([]byte, shellReport) {
 			clear(r.seen)
 		case "missing":
 			r.missing = true
+		case "absent":
+			r.absent = true
 		case "lost":
 			r.lost = true
 		case "last":
@@ -222,6 +226,8 @@ func noAnswer(code int, shell, watched bool, said shellReport) Output {
 		return Output{Failure: FailureKilled, Detail: fmt.Sprintf("the process ended with status %#x", code)}
 	case shell && code > shellMaxExit:
 		return Output{Failure: FailureKilled, Detail: fmt.Sprintf("the shell ended with status %#x", code)}
+	case code == powershellFailed && said.absent:
+		return Output{Failure: FailureStart, Detail: "PowerShell could not start the command"}
 	case said.end == codeStart:
 		return Output{Failure: FailureStart, Detail: fmt.Sprintf("the sandbox could not execute the command (exit code %d)", code)}
 	case code > shellSignal && said.end == codeKilled:

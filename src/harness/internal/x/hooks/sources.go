@@ -340,7 +340,7 @@ func (l loaded) command(r dialect.Rule, f facts) Command {
 			c.Argv = append(c.Argv, expand.Replace(a))
 		}
 	case r.Shell == "powershell":
-		c.Argv = []string{"pwsh", "-NoProfile", "-NonInteractive", "-Command", r.Command}
+		c.PowerShell = r.Command
 	default:
 		c.Line = r.Command
 	}
