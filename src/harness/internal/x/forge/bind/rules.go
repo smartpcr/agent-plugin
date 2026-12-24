@@ -36,14 +36,17 @@ var (
 // read applies the rules to one call's commands and output (DH-ADR-XFORGE-4).
 // ok says that the line ended with status 0. The output is read only when every
 // command of the line is known to print nothing else that looks like an answer.
-func read(f forge.Service, cmds []command, ok bool, output []string) (named []found, pushed []push) {
-	creates, pushes, clean, tags := false, false, true, false
+// The reports of several pushes cannot be told apart, so one that is not known
+// to have succeeded, or that only tried, leaves them all unread.
+func read(f forge.Service, cmds []command, ok bool, out output) (named []found, pushed []push) {
+	creates, pushes, unsure, clean, tags := false, false, false, true, false
 	for _, c := range cmds {
 		switch git := gitArgs(c); {
 		case c.is("gh", "pr", "create"), c.is("glab", "mr", "create"):
 			creates = creates || ok && c.done
 		case len(git) > 0 && git[0] == "push":
 			pushes = true
+			unsure = unsure || !ok || !c.done || dryRun(git) || c.cut || c.piped && (out.cut || out.failed())
 			tags = tags || slices.ContainsFunc(git, func(w string) bool {
 				return w == "tag" || w == "--tags" || w == "--follow-tags" || strings.Contains(w, "refs/tags/")
 			})
@@ -60,15 +63,23 @@ func read(f forge.Service, cmds []command, ok bool, output []string) (named []fo
 	if !clean {
 		return named, nil
 	}
-	for _, text := range output {
+	for _, text := range out.texts {
 		if creates {
 			named = append(named, printed(f, text)...)
 		}
-		if pushes {
+		if pushes && !unsure {
 			pushed = append(pushed, pushedBranches(f, text, tags)...)
 		}
 	}
 	return named, pushed
+}
+
+// dryRun reports whether a git push only tries. git takes an unambiguous start
+// of a long option and joined short ones; an n in any of these counts.
+func dryRun(push []string) bool {
+	return slices.ContainsFunc(push, func(w string) bool {
+		return strings.HasPrefix(w, "--dr") || strings.HasPrefix(w, "-") && !strings.HasPrefix(w, "--") && strings.Contains(w, "n")
+	})
 }
 
 // gitArgs are c's words from its git subcommand on.
@@ -168,6 +179,41 @@ func printed(f forge.Service, text string) []found {
 	return out
 }
 
+// output is what is read of a call's output: at most a number of bytes over all
+// its texts.
+type output struct {
+	texts []string
+	left  int64
+	// cut says that something was left unread.
+	cut bool
+}
+
+// add reads text from its start. A line the bound falls into is not read at all:
+// the start of an address can be another address.
+func (o *output) add(text string) {
+	if int64(len(text)) > o.left {
+		text = text[:o.left]
+		text = text[:strings.LastIndexByte(text, '\n')+1]
+		o.left, o.cut = 0, true
+	} else {
+		o.left -= int64(len(text))
+	}
+	o.texts = append(o.texts, text)
+}
+
+// failed reports whether git says that a push, or a part of it, failed. It says
+// so after what succeeded.
+func (o output) failed() bool {
+	for _, text := range o.texts {
+		for line := range strings.Lines(text) {
+			if strings.HasPrefix(line, "error:") || strings.HasPrefix(line, "fatal:") || strings.HasPrefix(line, " ! ") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // pushLine is git's report of one branch pushed: new, moved forward, or forced.
 // A new tag has "[new tag]" in the second place and is no branch.
 var pushLine = regexp.MustCompile(`^ ([ +*]) (?:\[new branch\]|[0-9a-f]+\.\.\.?[0-9a-f]+) +\S+ -> (\S+)`)
@@ -182,6 +228,10 @@ func pushedBranches(f forge.Service, text string, tags bool) (out []push) {
 		line = strings.TrimRight(line, "\r\n")
 		if to, ok := strings.CutPrefix(line, "To "); ok {
 			repo, known = f.Repository(to)
+			continue
+		}
+		if strings.HasPrefix(line, "From ") { // a fetch reports in the same form
+			known = false
 			continue
 		}
 		m := pushLine.FindStringSubmatch(line)

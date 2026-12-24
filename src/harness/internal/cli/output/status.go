@@ -224,6 +224,16 @@ var codes = map[herr.Reason]int{
 	"connector/tree-survivors":   Failed,
 	"connector/unknown-cli":      Invalid,
 
+	"forge/address-unknown":   Invalid,
+	"forge/not-bound":         Invalid,
+	"forge/not-found":         Invalid,
+	"forge/output-too-large":  Limit,
+	"forge/provider-conflict": Config,
+	"forge/provider-invalid":  Invalid,
+	"forge/rate-limited":      Limit,
+	"forge/unauthenticated":   Denied,
+	"forge/unavailable":       Unavailable,
+
 	"listen/bind-invalid":     Config,
 	"listen/bind-unspecified": Config,
 	"listen/insecure-remote":  Config,

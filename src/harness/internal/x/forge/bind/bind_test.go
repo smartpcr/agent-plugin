@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
@@ -50,9 +51,15 @@ type host struct {
 	forge.Provider
 	heads map[string][]int
 	err   error
+	asked atomic.Int32
+	ask   func() // called by each lookup, if set
 }
 
 func (h *host) FindByHead(_ context.Context, r forge.Repository, branch string) (refs []forge.Ref, err error) {
+	h.asked.Add(1)
+	if h.ask != nil {
+		h.ask()
+	}
 	for _, n := range h.heads[branch] {
 		refs = append(refs, forge.Ref{Repository: r, Number: n})
 	}
@@ -80,7 +87,7 @@ type rig struct {
 }
 
 // launch is one process over the database at path, with its own fold registry.
-func launch(t *testing.T, path string) (*rig, func()) {
+func launch(t *testing.T, path string, cfg bind.Config) (*rig, func()) {
 	t.Helper()
 	db := must(sqlite.Open(bg, path))
 	root := testkit.Tree(t)
@@ -93,7 +100,7 @@ func launch(t *testing.T, path string) (*rig, func()) {
 	for _, c := range []struct {
 		component *cordis.Component
 		cfg       any
-	}{{forge.Component, forge.Config{}}, {bind.Component, bind.Config{}}} {
+	}{{forge.Component, forge.Config{}}, {bind.Component, cfg}} {
 		if err := must(root.Use(c.component, c.cfg)).Wait(); err != nil {
 			t.Fatal(err)
 		}
@@ -111,8 +118,8 @@ func launch(t *testing.T, path string) (*rig, func()) {
 	return r, stop
 }
 
-func newRig(t *testing.T) *rig {
-	r, _ := launch(t, filepath.Join(t.TempDir(), "dsh.db"))
+func newRig(t *testing.T, cfg ...bind.Config) *rig {
+	r, _ := launch(t, filepath.Join(t.TempDir(), "dsh.db"), append(cfg, bind.Config{})[0])
 	return r
 }
 
@@ -211,6 +218,163 @@ func TestCommandsAndOutputsBindWhatTheyName(t *testing.T) {
 	}
 }
 
+// Only a push that is known to have happened is looked up: its status, or what
+// git printed when a pager took the status, says so.
+//
+//dsh:test DH-T-XFORGE-10
+func TestOnlyAConfirmedPushIsLookedUp(t *testing.T) {
+	r := newRig(t)
+	r.gh.heads["fix/a"] = []int{8}
+	partly := pushed + " ! [rejected]        main -> main (fetch first)\nerror: failed to push some refs to 'github.com:o/r.git'\nhint: Updates were rejected\n"
+	failed := ran("git push --all", "", partly)
+	failed.ExitCode = 1
+	killed := ran("git push", "", pushed)
+	killed.Outcome = "timed-out"
+	for i, c := range []struct {
+		name   string
+		result any
+		found  bool
+	}{
+		{"succeeded", ran("git push -u origin fix/a", "", pushed), true},
+		{"succeeded, then more", ran("git push && git status", "", pushed), true},
+		{"succeeded, by its words", ran("git push 2>&1 | tail -n 5", pushed, ""), true},
+		{"failed in part", failed, false},
+		{"killed", killed, false},
+		{"status hidden by the next command", ran("git push; git status", "", pushed), false},
+		{"status hidden by ||", ran("git push || git status", "", pushed), false},
+		{"in the background", ran("git push &", "", pushed), false},
+		{"failed before tail", ran("git push --all 2>&1 | tail -n 9", partly, ""), false},
+		{"failed before cat, told on stderr", ran("git push --all | cat", "", partly), false},
+		{"end dropped by head", ran("git push --all 2>&1 | head -n 2", pushed, ""), false},
+		{"end dropped by head, then tail", ran("git push --all 2>&1 | head -n 2 | tail -n 2", pushed, ""), false},
+		{"--dry-run", ran("git push --dry-run origin fix/a", "", pushed), false},
+		{"--dry-run cut short", ran("git push --dry", "", pushed), false},
+		{"-n", ran("git push -n", "", pushed), false},
+		{"-n joined", ran("git push -un origin fix/a", "", pushed), false},
+		{"--dry-run, then another", ran("git push -n origin fix/a && git push origin b", "", pushed+"To github.com:o/r.git\n * [new branch]      b -> b\n"), false},
+		{"a fetch after it", ran("git push && git fetch", "", "To github.com:o/r.git\n - [deleted]         x\nFrom github.com:o/r\n * [new branch]      fix/a -> fix/a\n"), false},
+	} {
+		id := fmt.Sprint("s", i)
+		r.session(id, session.Header{})
+		r.gh.asked.Store(0)
+		r.settle(id, c.result)
+		if asked, l := r.gh.asked.Load() > 0, r.list(id); asked != c.found || (len(l) == 1) != c.found {
+			t.Errorf("%s: asked %v, list %q; want %v", c.name, asked, l, c.found)
+		}
+	}
+}
+
+// A push and a creation on one line can lead to the same change request; the
+// line created it, however fast the lookup is.
+//
+//dsh:test DH-T-XFORGE-10
+func TestDirectEvidenceComesBeforeTheLookup(t *testing.T) {
+	r := newRig(t)
+	r.gh.heads["fix/a"] = []int{7}
+	for i := range 20 {
+		id := fmt.Sprint("s", i)
+		r.session(id, session.Header{})
+		r.gh.ask = func() {
+			if l := r.list(id); len(l) != 1 {
+				t.Errorf("%s: %q recorded when the lookup began, want the creation", id, l)
+			}
+		}
+		call := r.settle(id, ran("git push && gh pr create --fill", pr7, pushed))
+		l := must(r.bind.ChangeRequests(bg, session.ID(id))).Items
+		if len(l) != 1 || l[0].Action != bind.Created || l[0].CallID != call {
+			t.Fatalf("%s: %+v, want %s created by %s", id, l, url7, call)
+		}
+	}
+	if n := r.gh.asked.Load(); n != 20 {
+		t.Errorf("%d lookups, want 20", n)
+	}
+}
+
+// maxScanBytes bounds one call's or job's output as a whole, and a line it falls
+// into is not read: pull/71 is not pull/7.
+//
+//dsh:test DH-T-XFORGE-10
+func TestTheScanCeilingHoldsForEveryOutput(t *testing.T) {
+	const limit = 200
+	r := newRig(t, bind.Config{MaxScanBytes: limit})
+	l := home.New(filepath.Join(t.TempDir(), "home"))
+	if err := home.Ensure(l); err != nil {
+		t.Fatal(err)
+	}
+	st := must(spilllocal.New(l, spilllocal.DefaultConfig))
+	must(spill.Key.Provide(r.root, spill.Store(st)))
+	f := &fakeJobs{out: map[jobs.ID]jobs.OutputRead{}}
+	must(jobs.Key.Provide(r.root, jobs.Registry(f)))
+	settled := r.jobsSettled()
+
+	pad := func(n int) string { return strings.Repeat("x", n-1) + "\n" }
+	in, past := pad(limit-len(pr7))+pr7, pad(limit-len(pr7)+1)+pr7
+	inside := strings.TrimSuffix(pr7, "\n") + "1" // the bound falls between 7 and 1
+	split := pad(limit-len(inside)+1) + inside
+	const create = "gh pr create --fill"
+	streams := func(id, out, errs string, saved ...string) shelltools.Result {
+		res := ran(create, out, errs)
+		for i, text := range saved {
+			_, ref, err := spill.Save(bg, st, id, fmt.Sprint("o", i), []byte(text), 10)
+			if err != nil {
+				t.Fatal(err)
+			}
+			to := []*shelltools.Stream{&res.Stdout, &res.Stderr}[i]
+			to.Truncated, to.Spill = true, &shelltools.SpillRef{ID: ref.Path}
+		}
+		return res
+	}
+	for i, c := range []struct {
+		name   string
+		result func(id string) any
+		found  bool
+	}{
+		{"stdout, inside", func(id string) any { return streams(id, in, "") }, true},
+		{"stdout, past", func(id string) any { return streams(id, past, "") }, false},
+		{"stdout, inside an address", func(id string) any { return streams(id, split, "") }, false},
+		{"stderr, inside", func(id string) any { return streams(id, pad(limit-len(pr7)), pr7) }, true},
+		{"stderr, past what stdout left", func(id string) any { return streams(id, pad(limit-len(pr7)+1), pr7) }, false},
+		{"saved, inside", func(id string) any { return streams(id, "", "", in) }, true},
+		{"saved, past", func(id string) any { return streams(id, "", "", past) }, false},
+		{"saved, inside an address", func(id string) any { return streams(id, "", "", split) }, false},
+		{"saved, past what the tail left", func(id string) any { return streams(id, "x\n", "", in) }, false},
+		{"the second saved, past what the first left", func(id string) any { return streams(id, "", "", pad(limit), pr7) }, false},
+		{"persistent shell, inside", func(string) any {
+			return shelltools.PersistentResult{Shell: "bash", Command: create, Outcome: "exited", Output: in}
+		}, true},
+		{"persistent shell, past", func(string) any {
+			return shelltools.PersistentResult{Shell: "bash", Command: create, Outcome: "exited", Output: past}
+		}, false},
+		{"job, inside", func(string) any { return jobs.OutputRead{Text: []byte(in)} }, true},
+		{"job, past", func(string) any { return jobs.OutputRead{Text: []byte(past)} }, false},
+		{"job, saved past what was kept", func(id string) any {
+			return jobs.OutputRead{Text: []byte("x\n"), Lossy: true, Spills: []string{streams(id, "", "", in).Stdout.Spill.ID}}
+		}, false},
+	} {
+		id := fmt.Sprint("s", i)
+		s := r.session(id, session.Header{})
+		res := c.result(id)
+		if o, ok := res.(jobs.OutputRead); ok {
+			f.out[jobs.ID(id)] = o
+			r.runJob(s, jobs.ID(id), "call", create, 0)
+			<-settled
+			r.bind.Idle()
+		} else {
+			r.settle(id, res)
+		}
+		if l := r.list(id); (len(l) == 1) != c.found || len(l) == 1 && l[0] != "created "+url7 {
+			t.Errorf("%s: list %q, want found %v", c.name, l, c.found)
+		}
+	}
+	// A push whose status a pager took needs all of the output.
+	r.gh.heads["fix/a"] = []int{8}
+	r.session("push", session.Header{})
+	r.settle("push", ran("git push 2>&1 | cat", pushed+pad(limit)+"error: failed to push some refs\n", ""))
+	if l := r.list("push"); l != nil {
+		t.Errorf("a push whose end was not read gave %q", l)
+	}
+}
+
 //dsh:test DH-T-SHELLQUOTE-1
 func TestOnlyLiteralLinesAreRead(t *testing.T) {
 	for _, line := range []string{"gh $A", `gh "$A"`, "gh ${A}", "gh $(a)", "gh `a`", "gh $((1+1))", "gh *", "gh a?", "gh [ab]", "gh {a,b}", "gh ~/x", "gh $'a'",
@@ -285,6 +449,36 @@ func (f *fakeJobs) ReadAt(id jobs.ID, _ int64, _ jobs.Caller) (jobs.OutputRead, 
 	return jobs.OutputRead{}, errors.New("no such job")
 }
 
+// jobsSettled receives once the bindings have been told that a job settled:
+// commits are announced after Append returns, to this listener after theirs.
+func (r *rig) jobsSettled() <-chan struct{} {
+	settled := make(chan struct{}, 1)
+	must(session.Committed.On(r.root, func(_ *cordis.Context, a session.CommittedArgs) error {
+		if a.Event.Type() == jobs.SettledType.Name() {
+			settled <- struct{}{}
+		}
+		return nil
+	}))
+	return settled
+}
+
+// runJob logs a background job of s from its shell call, if any, to its end.
+func (r *rig) runJob(s session.Handle, id jobs.ID, call, line string, exit int) {
+	r.t.Helper()
+	add := func(d event.Draft, err error) {
+		r.t.Helper()
+		must(s.Append(bg, must(d, err)))
+	}
+	if call != "" {
+		args := string(must(json.Marshal(map[string]any{"command": line, "background": true})))
+		add(event.AssistantMessage.Draft(event.Append(), event.AssistantMessagePayload{
+			Message: must(vocab.NewMessage(vocab.RoleAssistant, vocab.ToolUseBlock(call, "bash", json.RawMessage(args))))}))
+		add(event.ToolCall.Draft(event.ToolCallPayload{CallID: call, Name: "bash", Arguments: args}))
+	}
+	add(jobs.RegisteredType.Draft(jobs.Registered{JobID: id, Owner: string(s.ID()), Kind: "shell", ToolCall: jobs.ToolCallRef{CallID: call}}))
+	add(jobs.SettledType.Draft(jobs.Settled{JobID: id, Status: "completed", ExitCode: &exit}))
+}
+
 // U-K2-12: the settle record of a job that a shell call started leads to its
 // command and its output, read once.
 //
@@ -294,28 +488,10 @@ func TestASettledBackgroundJobIsReadOnce(t *testing.T) {
 	f := &fakeJobs{out: map[jobs.ID]jobs.OutputRead{"j-ok": {Text: []byte(pr7)}, "j-no-call": {Text: []byte(pr7)}, "j-failed": {Text: []byte(pr7)}}}
 	must(jobs.Key.Provide(r.root, jobs.Registry(f)))
 	s := r.session("s", session.Header{})
-	// Commits are announced after Append returns, to this listener after the bindings'.
-	settled := make(chan struct{}, 1)
-	must(session.Committed.On(r.root, func(_ *cordis.Context, a session.CommittedArgs) error {
-		if a.Event.Type() == jobs.SettledType.Name() {
-			settled <- struct{}{}
-		}
-		return nil
-	}))
-	add := func(d event.Draft, err error) {
-		t.Helper()
-		must(s.Append(bg, must(d, err)))
-	}
+	settled := r.jobsSettled()
 	run := func(id jobs.ID, call string, exit int) {
 		t.Helper()
-		if call != "" {
-			args := `{"command":"gh pr create --fill","background":true}`
-			add(event.AssistantMessage.Draft(event.Append(), event.AssistantMessagePayload{
-				Message: must(vocab.NewMessage(vocab.RoleAssistant, vocab.ToolUseBlock(call, "bash", json.RawMessage(args))))}))
-			add(event.ToolCall.Draft(event.ToolCallPayload{CallID: call, Name: "bash", Arguments: args}))
-		}
-		add(jobs.RegisteredType.Draft(jobs.Registered{JobID: id, Owner: "s", Kind: "shell", ToolCall: jobs.ToolCallRef{CallID: call}}))
-		add(jobs.SettledType.Draft(jobs.Settled{JobID: id, Status: "completed", ExitCode: &exit}))
+		r.runJob(s, id, call, "gh pr create --fill", exit)
 		<-settled
 		r.bind.Idle()
 	}
@@ -417,7 +593,7 @@ func TestAWatchFollowsTheListAndItsStatus(t *testing.T) {
 //dsh:test DH-T-XFORGE-10
 func TestABindingSurvivesResumeAndFork(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "dsh.db")
-	first, stop := launch(t, path)
+	first, stop := launch(t, path, bind.Config{})
 	s := first.session("parent", session.Header{})
 	call := first.settle("parent", ran("gh pr create --fill", pr7, ""))
 	first.settle("parent", ran("gh pr view 9 -R o/r", "", ""))
@@ -433,7 +609,7 @@ func TestABindingSurvivesResumeAndFork(t *testing.T) {
 	}
 	stop()
 
-	second, _ := launch(t, path)
+	second, _ := launch(t, path, bind.Config{})
 	resumed, _, err := second.sessions.Open(bg, nil, "parent", session.OpenOptions{})
 	if err != nil {
 		t.Fatal(err)

@@ -14,6 +14,10 @@ type command struct {
 	// followed by one that hides how it ended, except a pipe into head, tail or
 	// cat.
 	done bool
+	// piped says that status 0 is a pager's instead, so a failure shows only in
+	// the output; cut, that the pager may have dropped the end of the output, and
+	// with it the failure.
+	piped, cut bool
 }
 
 // is reports whether c starts with words.
@@ -105,7 +109,11 @@ func walk(s *syntax.Stmt, done bool, out *[]command) bool {
 			}
 			if !passes {
 				*out = append(*out, to[0])
+				return true
 			}
+			// What a pipe reads is one command here: a group is not analysable.
+			last := &(*out)[len(*out)-1]
+			last.piped, last.cut = true, last.cut || to[0].is("head")
 			return true
 		}
 	}

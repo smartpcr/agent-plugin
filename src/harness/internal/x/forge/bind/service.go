@@ -38,7 +38,9 @@ const (
 type Config struct {
 	// DiscoveryTimeout (30s) bounds one branch lookup.
 	DiscoveryTimeout time.Duration `json:"discoveryTimeout,omitempty"`
-	// MaxScanBytes (1 MiB) bounds what is read of one saved output.
+	// MaxScanBytes (1 MiB) bounds what is read of the output of one call or job,
+	// over its streams and saved outputs together: what the result holds comes
+	// first, then each saved output from its start.
 	MaxScanBytes int64 `json:"maxScanBytes,omitempty"`
 }
 
@@ -154,57 +156,64 @@ func (s *Service) settled(t tools.Settlement) error {
 	id := c.Agent().Session
 	var line, shell string
 	var ok bool
-	var output []string
+	out := output{left: s.cfg.MaxScanBytes}
 	switch r := t.Result().Value.(type) {
 	case shelltools.Result:
 		line, shell, ok = r.Command, r.Shell, r.Outcome == "exited" && r.ExitCode == 0
+		out.add(r.Stdout.Tail)
+		out.add(r.Stderr.Tail)
 		for _, st := range []shelltools.Stream{r.Stdout, r.Stderr} {
-			output = append(output, st.Tail)
 			if st.Truncated && st.Spill != nil {
-				output = append(output, s.saved(s.ctx.Lifetime(), id, st.Spill.ID))
+				s.saved(s.ctx.Lifetime(), id, st.Spill.ID, &out)
 			}
 		}
 	case shelltools.PersistentResult:
-		line, shell, ok, output = r.Command, r.Shell, r.Outcome == "exited" && r.ExitCode == 0, []string{r.Output}
+		line, shell, ok = r.Command, r.Shell, r.Outcome == "exited" && r.ExitCode == 0
+		out.add(r.Output)
 	default:
 		return nil
 	}
-	return s.scan(s.ctx.Lifetime(), id, c.ID(), line, shell, ok, output)
+	return s.scan(s.ctx.Lifetime(), id, c.ID(), line, shell, ok, out)
 }
 
-// saved is the start of a saved output, "" when it cannot be read: the call's
-// own tail is read in any case.
-func (s *Service) saved(ctx context.Context, id session.ID, ref string) string {
+// saved adds a saved output to out. One that cannot be read counts as cut: what
+// the result itself holds is read in any case.
+func (s *Service) saved(ctx context.Context, id session.ID, ref string, out *output) {
 	st, ok := spill.Key.Lookup(s.ctx)
-	if !ok {
-		return ""
+	if !ok || out.left == 0 {
+		out.cut = true
+		return
 	}
 	r, err := st.Open(ctx, string(id), ref)
-	if err != nil {
-		s.ctx.Logger().Warnf("x.forge.bind: saved output of session %s: %v", id, err)
-		return ""
+	if err == nil {
+		defer func() { _ = r.Close() }()
+		var b []byte
+		if b, err = io.ReadAll(io.LimitReader(r, out.left+1)); err == nil {
+			out.add(string(b))
+			return
+		}
 	}
-	defer func() { _ = r.Close() }()
-	b, err := io.ReadAll(io.LimitReader(r, s.cfg.MaxScanBytes))
-	if err != nil {
-		s.ctx.Logger().Warnf("x.forge.bind: saved output of session %s: %v", id, err)
-	}
-	return string(b)
+	out.cut = true
+	s.ctx.Logger().Warnf("x.forge.bind: saved output of session %s: %v", id, err)
 }
 
-// scan binds what one call's command and output are evidence of, and looks up
-// the branches it pushed in the background.
-func (s *Service) scan(ctx context.Context, id session.ID, call, line, shell string, ok bool, output []string) error {
+// scan binds what one call's command and output are evidence of, and then looks
+// up the branches it pushed in the background: a lookup may find the change
+// request the call created, and the first evidence is the one kept.
+func (s *Service) scan(ctx context.Context, id session.ID, call, line, shell string, ok bool, out output) error {
 	cmds, readable := parse(line, shell == shelltools.PwshName)
 	if !readable {
 		return nil
 	}
-	named, pushed := read(s.forge, cmds, ok, output)
+	named, pushed := read(s.forge, cmds, ok, out)
+	if err := s.bind(ctx, id, call, named); err != nil {
+		return err
+	}
 	slices.SortFunc(pushed, func(a, b push) int { return cmp.Compare(a.repo.Path+" "+a.branch, b.repo.Path+" "+b.branch) })
 	for _, p := range slices.Compact(pushed) {
 		s.start(func(ctx context.Context) { _ = s.discover(ctx, id, p, call) }) // kept in failed
 	}
-	return s.bind(ctx, id, call, named)
+	return nil
 }
 
 // bind appends an event for each of named that the session does not list yet.
@@ -330,13 +339,14 @@ func (s *Service) jobSettled(ctx context.Context, log session.ReadSession, end j
 	if err != nil {
 		return // forgotten: branch discovery and Track remain
 	}
-	output := []string{string(out.Text)}
+	texts := output{left: s.cfg.MaxScanBytes}
+	texts.add(string(out.Text))
 	if out.Lossy {
 		for _, ref := range out.Spills {
-			output = append(output, s.saved(ctx, log.ID(), ref))
+			s.saved(ctx, log.ID(), ref, &texts)
 		}
 	}
-	if err := s.scan(ctx, log.ID(), call, in.Command, made.Name, end.ExitCode != nil && *end.ExitCode == 0, output); err != nil {
+	if err := s.scan(ctx, log.ID(), call, in.Command, made.Name, end.ExitCode != nil && *end.ExitCode == 0, texts); err != nil {
 		s.ctx.Logger().Warnf("x.forge.bind: job %s: %v", end.JobID, err)
 	}
 }

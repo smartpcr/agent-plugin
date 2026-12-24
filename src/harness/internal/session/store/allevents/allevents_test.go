@@ -49,6 +49,7 @@ import (
 	_ "github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/changes"
 	_ "github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/observe"
 	_ "github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/policy"
+	_ "github.com/smartpcr/agent-plugin/src/harness/internal/x/forge/bind"
 	_ "github.com/smartpcr/agent-plugin/src/harness/internal/x/translate"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/schema"
