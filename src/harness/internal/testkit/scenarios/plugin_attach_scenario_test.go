@@ -108,8 +108,10 @@ func startAttachRig(t *testing.T, s *scenario.S, c *chromium) *attachRig {
 	return r
 }
 
-// attachEntries inserts what a creator session on the signed-in route needs and
-// no profile mounts: the route and the shipped creator preset, verbatim.
+// attachEntries adds what a creator session on the signed-in route needs and no
+// profile mounts: a writable workspace (the default mode is read-only), the file
+// tools of the shipped standard preset (core.yml's preset.standard names none),
+// the route and the shipped creator preset, verbatim.
 func attachEntries(t *testing.T) string {
 	t.Helper()
 	b, err := os.ReadFile(filepath.FromSlash("../../boot/agentpreset/presets/creator.yml"))
@@ -117,7 +119,7 @@ func attachEntries(t *testing.T) string {
 		t.Fatal(err)
 	}
 	decl := strings.TrimRight(strings.ReplaceAll(string(b), "\r\n", "\n"), "\n")
-	return "- insert:\n    - id: claude\n      name: llm.claude-code\n    - id: preset.creator\n      name: agent.preset\n      config:\n        " +
+	return "- id: sandbox.policy\n  merge:\n    defaultMode: workspace-write\n- id: preset.standard\n  merge:\n    children:\n      fs.tools: {config: {applyPatch: true}}\n- insert:\n    - id: claude\n      name: llm.claude-code\n    - id: preset.creator\n      name: agent.preset\n      config:\n        " +
 		strings.ReplaceAll(decl, "\n", "\n        ") + "\n"
 }
 
@@ -143,6 +145,8 @@ func (r *attachRig) turn(sid, step, prompt string) ([]protocol.Event, []string) 
 	}
 	r.c.openSession(r.t, r.origin, sid)
 	b := r.c.active(r.t)
+	// A click before the page's scripts run sends nothing.
+	uisetAwait(r.t, b, time.Minute, step+": the live session page", `document.readyState === 'complete' && window.htmx && document.getElementById('ui-state')?.dataset.state === 'live'`)
 	// Filled, not typed: a typed newline sends the prompt.
 	if !uisetEval[bool](r.t, b, fmt.Sprintf(attachFill, jsString(prompt))) {
 		r.t.Fatalf("%s: the page has no composer", step)
@@ -169,7 +173,8 @@ func (r *attachRig) turn(sid, step, prompt string) ([]protocol.Event, []string) 
 		}
 	}
 	if !ended {
-		r.t.Fatalf("%s: the turn did not end within %s; approvals: %q; %d events", step, attachTurn, asked, len(evs))
+		page, _ := browser.Eval[string](b, `(document.querySelector('main') || document.body).innerText.slice(-3000)`)
+		r.t.Fatalf("%s: the turn did not end within %s; approvals: %q; %d events; the page:\n%s", step, attachTurn, asked, len(evs), page)
 	}
 	if end := turnEnd(r.t, evs); end.Reason.Kind != "completed" {
 		r.t.Fatalf("%s: the turn ended %+v, want completed", step, end.Reason)
@@ -386,7 +391,11 @@ func TestAuthoredPluginNeedsApprovalToRun(t *testing.T) {
 		name := fmt.Sprintf("ext3x%d", nonce)
 		approved, changed := fmt.Sprintf("approved-%d", nonce), fmt.Sprintf("changed-%d", nonce)
 		dir := filepath.Join(s.Workspace, "authored")
+		// The scratch plugin directory, with the parent of the approved copies.
 		plugins := filepath.Join(s.Home, "plugins")
+		if err := os.MkdirAll(filepath.Join(plugins, "attached"), 0o700); err != nil {
+			t.Fatal(err)
+		}
 		before := attachListing(t, plugins)
 		t.Logf("evidence: plugin dir before: home %v; authored %v", before, attachListing(t, dir))
 		manifest, program := attachFiles(name, approved)
@@ -413,7 +422,9 @@ func TestAuthoredPluginNeedsApprovalToRun(t *testing.T) {
 			t.Fatalf("(1) the log holds no plugin-host/attached: %+v", attachCalls(evs, "plugin_manager"))
 		}
 		copies := attachCopies(t, s.Home)
-		if !slices.ContainsFunc(copies, func(p string) bool { return strings.HasSuffix(filepath.ToSlash(p), "/code/plugin.py") }) {
+		if !slices.ContainsFunc(copies, func(p string) bool {
+			return strings.Contains(filepath.ToSlash(p), "/"+name+"/code/") && filepath.Base(p) == "plugin.py"
+		}) {
 			t.Errorf("(1) the home holds no approved copy of the program: %v", copies)
 		}
 		t.Logf("evidence: attached copies during: %v", copies)
@@ -438,10 +449,7 @@ func TestAuthoredPluginNeedsApprovalToRun(t *testing.T) {
 		}
 
 		// (4) A killed host and a resumed session: the plugin is not restored.
-		if err := killPid(r.host.h.pid()); err != nil {
-			t.Fatal(err)
-		}
-		r.host.h.await(time.Minute)
+		rcCrash(t, r.host.h, s.Home)
 		waitUntil(t, boot3Wait, "exit of the killed host's plugin", func() bool { return len(attachProcs(t, name)) == 0 })
 		r = startAttachRig(t, s, newChromium(t))
 		resumed, _ := r.turn(sid, "(4) resume", "Call plugin_manager once with action \"list\", then stop.")
@@ -460,7 +468,8 @@ func TestAuthoredPluginNeedsApprovalToRun(t *testing.T) {
 		profileLayer(t, s.Home, "headless", attachEntries(t)+"    # The route injects the secret store, which web mounts and headless does not.\n    - id: human.secrets\n      name: human.secrets\n- id: cli.headless\n  name: cli.headless\n  merge:\n    route: "+claudeCodeRoute.ID+"\n    model: "+claudeCodeRoute.model(t)+"\n")
 		run := dshIn(t, s, attachTurn, []string{"DSH_HOME=" + s.Home}, "headless", "--json", "--agent-preset", "creator",
 			fmt.Sprintf("Call the plugin_manager tool once with action %q and dir %q. Do nothing else, then stop.", "attach", dir))
-		alone := storedHistory(t, s, s.Home, newestSession(t, s, s.Home))
+		t.Logf("(5) headless exit %d; stdout:\n%s\nstderr:\n%s", run.code, run.stdout, run.stderr)
+		alone := storedHistory(t, s, s.Home, runResultLine(t, run.stdout).Session)
 		if !slices.ContainsFunc(attachCalls(alone, "plugin_manager"), func(c attachCall) bool {
 			return c.IsError && strings.Contains(c.Text, "plugin/consent-unavailable")
 		}) {
@@ -477,8 +486,8 @@ func TestAuthoredPluginNeedsApprovalToRun(t *testing.T) {
 		if len(left) != 0 {
 			t.Errorf("the home still holds approved copies: %v", left)
 		}
-		if files := slices.DeleteFunc(after, func(p string) bool { return p == "attached" }); !slices.Equal(files, before) {
-			t.Errorf("the plugin directory lists %v, want %v as before", files, before)
+		if !slices.Equal(after, before) {
+			t.Errorf("the plugin directory lists %v, want %v as before", after, before)
 		}
 	})
 }

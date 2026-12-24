@@ -1000,8 +1000,8 @@ func TestGuardedBatch5214Listings(t *testing.T) {
 }
 
 // A 52.14 run is a rehearsal while DH-S-48 is open, and says so in the line the
-// stage record copies; the stage's own entry line still refuses it while a stage
-// it needs is not built.
+// stage record copies; a stage it needs that is not built does not refuse it, and is
+// named as not counted (P-213).
 func TestGuardedM5EntryIsARehearsal(t *testing.T) {
 	tree := func(through string) string {
 		root := t.TempDir()
@@ -1024,7 +1024,7 @@ func TestGuardedM5EntryIsARehearsal(t *testing.T) {
 	}
 	w.Reset()
 	err := guardedM5Entry(tree("DH-S-37"), "DH-S-52", "52.14", &w)
-	if err == nil || !strings.Contains(err.Error(), "DH-S-52 step 52.14 refused") || !strings.Contains(w.String(), "entry needs DH-S-43 built") || strings.Contains(w.String(), "Run kind") {
+	if err != nil || !strings.Contains(w.String(), "entry: not counted: DH-S-52: entry needs DH-S-43 built") || !strings.HasSuffix(w.String(), "\nRun kind: rehearsal\n") {
 		t.Errorf("with DH-S-43 not built: %v\n%s", err, w.String())
 	}
 }
