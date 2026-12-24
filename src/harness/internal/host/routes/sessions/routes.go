@@ -1120,15 +1120,16 @@ func (h *handlers) attachment(rq *web.Request) web.Response {
 	if bad != nil {
 		return bad
 	}
-	if _, bad := verifyAttachment(rq, at, rq.Param("ref")); bad != nil {
-		return bad
-	}
 	_, body, err := at.Open(rq.Context(), sessionOf(rq), rq.Param("ref"))
 	if err != nil {
 		if p := attachmentProblem(err); p != nil {
 			return p
 		}
 		return h.fail(rq, err)
+	}
+	if _, bad := verifyAttachment(rq, at, rq.Param("ref")); bad != nil {
+		_ = body.Close()
+		return bad
 	}
 	// Streamed, not buffered: web.Bytes copies body and closes it after the write.
 	// ?download=<name> is the gallery's download link (DH-D-UICHAT-9): the same

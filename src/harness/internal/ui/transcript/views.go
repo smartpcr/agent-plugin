@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
@@ -188,8 +189,11 @@ func (s *Service) node(ctx context.Context, env ui.Req, r Row, oob bool, foot fu
 	// (DH-D-UICHAT-9): images open in the lightbox, files download, copy and
 	// drag out, all on the session.attachment byte route, which answers only a
 	// ref this session holds. A name is masked as sent text is; the text itself
-	// is not, for a masked one no longer reads as a chip.
-	if d.Files != nil {
+	// is not, for a masked one no longer reads as a chip. Only the owner gets it:
+	// a chip can name a ref the byte route refuses to anyone else, and such a
+	// reader's page offers no control it may not use (DH-T-XSHARE-4); the chip in
+	// the text still names the file.
+	if d.Files != nil && env.Principal.Kind == access.KindOwner {
 		if files := fileactions.Attached(r.Session, d.Files(r.Body)); len(files) > 0 {
 			for i := range files {
 				files[i].Name = s.mask.Text(files[i].Name)

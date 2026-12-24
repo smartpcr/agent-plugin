@@ -12,6 +12,7 @@ import (
 	"golang.org/x/net/html/atom"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/stream"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
@@ -27,6 +28,9 @@ import (
 )
 
 var bg = context.Background()
+
+// asOwner is the owner's request, the only one a gallery is drawn for.
+var asOwner = ui.Req{Principal: ui.Principal{Kind: access.KindOwner}}
 
 func ok[T any](v T, err error) T {
 	if err != nil {
@@ -212,7 +216,7 @@ func agreeOn(t *testing.T, sh shell.Shell, script func(*recorded, *testing.T), d
 	r := record(t)
 	r.sh = sh
 	live := r.svc(nil, defs...)
-	first := ok(live.Page(bg, ui.Req{}, "s1"))
+	first := ok(live.Page(bg, asOwner, "s1"))
 	if first.Cursor != 0 {
 		t.Fatalf("empty session cursor %d", first.Cursor)
 	}
@@ -220,9 +224,9 @@ func agreeOn(t *testing.T, sh shell.Shell, script func(*recorded, *testing.T), d
 	script(r, t)
 	obs := ok(r.q.Observe(bg, "s1", query.Window{}))
 	for _, rec := range obs.Events {
-		streamed.swap(t, live.Events(ui.Req{}, []stream.Event{{Name: "session", ID: fmt.Sprintf("s1:%d", rec.Seq), Record: rec}}))
+		streamed.swap(t, live.Events(asOwner, []stream.Event{{Name: "session", ID: fmt.Sprintf("s1:%d", rec.Seq), Record: rec}}))
 	}
-	final := ok(r.svc(nil, defs...).Page(bg, ui.Req{}, "s1"))
+	final := ok(r.svc(nil, defs...).Page(bg, asOwner, "s1"))
 	paged := newDOM(t, final.Main)
 	got := paged.render(t, "transcript")
 	if s := streamed.render(t, "transcript"); s != got {
@@ -336,7 +340,7 @@ func TestGalleryFollowsEveryNodeThatCarriesFiles(t *testing.T) {
 		View:  func(State, ui.Req) Node { return Node{} },
 		Files: stateText,
 	}
-	h := ok(r.svc(nil, result).Page(bg, ui.Req{}, "s1")).Main.String()
+	h := ok(r.svc(nil, result).Page(bg, asOwner, "s1")).Main.String()
 	for _, want := range []string{
 		`<dsh-filedrag data-island="" class="fa-gallery" id="t-user_3a`,
 		`href="/sessions/s1/attachments/image:aa" data-lightbox=`,
@@ -357,6 +361,34 @@ func TestGalleryFollowsEveryNodeThatCarriesFiles(t *testing.T) {
 	}
 }
 
+// A share viewer's page and stream carry no gallery (DH-T-XSHARE-4): a chip can
+// name a ref the byte route refuses to it. The chip still names the file, and the
+// owner of the same transcript has the controls.
+func TestGalleryIsForTheOwnerOnly(t *testing.T) {
+	r := record(t)
+	r.user(t, "u1", "see [in.png](dsh-attachment:image:aa)")
+	r.assistant(t, "a1", "made [out.txt](dsh-attachment:file:bb)")
+	obs := ok(r.q.Observe(bg, "s1", query.Window{}))
+	draw := func(env ui.Req) string {
+		s := r.svc(nil)
+		h := ok(s.Page(bg, env, "s1")).Main.String()
+		for _, rec := range obs.Events {
+			h += s.Events(env, []stream.Event{{Name: "session", ID: fmt.Sprintf("s1:%d", rec.Seq), Record: rec}}).String()
+		}
+		return h
+	}
+	if h := draw(asOwner); strings.Count(h, "/sessions/s1/attachments/file:bb") < 2 {
+		t.Fatalf("the owner has no file controls:\n%s", h)
+	}
+	h := draw(ui.Req{Principal: ui.Principal{Kind: "share-viewer", ID: "sh1"}})
+	if strings.Contains(h, "/attachments/") || strings.Contains(h, "<dsh-filedrag") {
+		t.Errorf("a share viewer is offered file controls:\n%s", h)
+	}
+	if !strings.Contains(h, ">in.png<") || !strings.Contains(h, "out.txt") {
+		t.Errorf("a share viewer does not see the files named:\n%s", h)
+	}
+}
+
 // The gallery masks a credential in a file's name as the message above it does
 // (H-8), a key of the format table and a value the secret store released; the
 // file keeps its address and its kind.
@@ -366,7 +398,7 @@ func TestGalleryMasksCredentialsInNames(t *testing.T) {
 	r.user(t, "u1", "see ["+apiKey+".png](dsh-attachment:image:aa) and [hunter2 notes.txt](dsh-attachment:file:bb)")
 	s := New(Options{Query: func() (*query.Service, bool) { return r.q, true },
 		Known: func(s string) string { return strings.ReplaceAll(s, "hunter2", mask.Redacted) }})
-	h := ok(s.Page(bg, ui.Req{}, "s1")).Main.String()
+	h := ok(s.Page(bg, asOwner, "s1")).Main.String()
 	if strings.Contains(h, apiKey) || strings.Contains(h, "hunter2") {
 		t.Errorf("a credential in a file's name is drawn:\n%s", h)
 	}
@@ -399,7 +431,7 @@ func TestSentTextMasksCredentials(t *testing.T) {
 	s := New(Options{Query: func() (*query.Service, bool) { return r.q, true },
 		Known: func(s string) string { return strings.ReplaceAll(s, "hunter2", "[redacted]") }})
 	for _, lang := range ui.Langs {
-		h := ok(s.Page(bg, ui.Req{Lang: lang}, "s1")).Main.String()
+		h := ok(s.Page(bg, ui.Req{Lang: lang, Principal: asOwner.Principal}, "s1")).Main.String()
 		if strings.Contains(h, apiKey) || strings.Contains(h, "hunter2") || strings.Contains(h, "data-held-open") {
 			t.Errorf("%s: a credential or the H-8 notice is drawn:\n%s", lang, h)
 		}
