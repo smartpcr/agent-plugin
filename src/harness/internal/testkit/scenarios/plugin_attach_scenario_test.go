@@ -272,7 +272,7 @@ func attachVersions(t *testing.T, c *chromium, evs []protocol.Event) {
 		t.Fatal("the turn holds no assistant/message")
 	}
 	inv := requireInvocation(t, msgs[len(msgs)-1], claudeCodeRoute)
-	t.Logf("evidence: versions: Claude Code %s; %s", inv.Version, uisetEval[string](t, c.active(t), `navigator.userAgent`))
+	t.Logf("evidence: versions: Claude Code %s; Chromium %s", inv.Version, s19Version(t, c.active(t)))
 }
 
 // attachDetached reports whether evs hold plugin-host/detached of id with one

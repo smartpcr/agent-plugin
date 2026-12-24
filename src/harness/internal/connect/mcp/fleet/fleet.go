@@ -66,9 +66,11 @@ type Status struct {
 	Confinement string // Connected, stdio: the sandbox state the child runs under
 	Attempt     int    // Reconnecting: the restart being attempted, from 1
 	Next        time.Time
-	Stage       string    // Failed: start or restart
-	Message     string    // Failed, StoppingUnconfirmed: why
-	Kind        conn.Kind // Failed: the kind of the last start's error, if it has one
+	Stage       string // Failed: start or restart
+	Message     string // Failed, StoppingUnconfirmed: why
+	// Kind, when Reconnecting or Failed, is the kind of the last start's error,
+	// if a start failed and its error has one.
+	Kind conn.Kind
 }
 
 // Budget bounds restarts: MaxRestarts over the entry's lifetime, each after a
@@ -716,7 +718,7 @@ func (s *server) restart() (*instance, bool) {
 		}
 		s.restarts++
 		delay := backoff(s.e.Restart, s.restarts)
-		s.setLocked(Status{State: Reconnecting, Attempt: s.restarts, Next: time.Now().Add(delay)})
+		s.setLocked(Status{State: Reconnecting, Attempt: s.restarts, Next: time.Now().Add(delay), Kind: conn.KindOf(lastErr)})
 		s.mu.Unlock()
 
 		t := time.NewTimer(delay)

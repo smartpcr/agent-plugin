@@ -81,7 +81,8 @@ type Batch struct {
 	Provided map[string]ProvidedService
 	// Listings maps an ID to the listings its scenario logs as evidence lines
 	// ("evidence: <listing>: ..."): scratch plugin directories before and after,
-	// or a hosted service's authorisations. A planned ID without one fails.
+	// a hosted service's authorisations, or ListVersions. A planned ID without one
+	// fails.
 	Listings map[string][]string
 }
 
@@ -215,13 +216,13 @@ var Batches = map[string]Batch{
 		Environment: "scratch homes and plugin dirs, pinned Chrome and the signed-in Claude Code route",
 		SecretScan:  true,
 		Provided: map[string]ProvidedService{
-			"hosted-oauth-mcp": {Input: HostedMCPInput, IDs: []string{"DH-E-CONNECT-3", "DH-E-UISET-5"}},
+			"hosted-oauth-mcp": {Input: HostedMCPInput, IDs: []string{"DH-E-CONNECT-3", "DH-E-UISET-5"}, Account: "hosted test account"},
 		},
 		Listings: map[string][]string{
-			"DH-E-BOOT-5":    {ListPluginsBefore, ListPluginsAfter, ListCopiesAfter},
-			"DH-E-EXT-3":     {ListPluginsBefore, ListPluginsAfter, ListCopiesAfter},
-			"DH-E-CONNECT-3": {ListLinked, ListUnlinked},
-			"DH-E-UISET-5":   {ListLinked, ListUnlinked},
+			"DH-E-BOOT-5":    {ListPluginsBefore, ListPluginsAfter, ListCopiesAfter, ListVersions},
+			"DH-E-EXT-3":     {ListPluginsBefore, ListPluginsAfter, ListCopiesAfter, ListVersions},
+			"DH-E-CONNECT-3": {ListLinked, ListUnlinked, ListVersions},
+			"DH-E-UISET-5":   {ListLinked, ListUnlinked, ListVersions},
 		},
 	},
 }

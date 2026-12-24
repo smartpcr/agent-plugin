@@ -574,7 +574,7 @@ func (b *Bridge) unlinked(ctx context.Context, name string, d *tools.Declaration
 // refusal is why nothing can be sent to server for want of an account, or nil.
 func (b *Bridge) refusal(ctx context.Context, server string) *tools.Error {
 	st, _ := b.o.Fleet.Status(server)
-	refused := st.State == fleet.Failed && st.Kind == conn.AuthorizationRequired
+	refused := (st.State == fleet.Failed || st.State == fleet.Reconnecting) && st.Kind == conn.AuthorizationRequired
 	if !refused && (b.o.NeedsLink == nil || !b.o.NeedsLink(ctx, server)) {
 		return nil
 	}

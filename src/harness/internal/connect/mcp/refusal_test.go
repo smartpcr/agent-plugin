@@ -3,10 +3,12 @@ package mcp_test
 import (
 	"context"
 	"net/http"
-	"net/http/httptest"
+	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp"
@@ -15,12 +17,17 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp/oauth"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/sharing"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/approval"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/human/secret"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/human/secret/file"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/human/secret/keychain"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/scope"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/fakeoauth"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/stubmcp"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/tools/core"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/egress"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
 )
 
 const unlinkedText = `mcp/authorization-required: MCP server "web" needs its account linked; nothing was sent`
@@ -226,23 +233,133 @@ func TestSignOutIsNotToldToAnAgentThatMayNotUseTheServer(t *testing.T) {
 	}
 }
 
+// P-214 (5), while the restarts go on: the last start was refused for want of
+// authorization, so the server's held tool is refused at resolve although the
+// account is linked here and a restart is still to come; once a start is
+// admitted the tool answers.
+func TestCallWhileRestartsAreRefused(t *testing.T) {
+	reg := &approver{}
+	root, svc := newService(t, core.Config{Approval: approval.New(approval.Config{Registry: reg})})
+	bin := stubmcp.Build(t) // before the fleet, so the program is removed after its last process
+	f := fleet.New(fleet.Options{Version: "test"})
+	t.Cleanup(func() { _ = f.Close(context.Background()) })
+	var refuse atomic.Bool
+	crash := stubmcp.Options{CrashOnce: "echo", CountFile: filepath.Join(t.TempDir(), "calls")}
+	if err := f.Add(context.Background(), fleet.Entry{Name: "web", Argv: append([]string{bin}, crash.Flags()...),
+		// Only a child's end restarts an entry, so a start is refused here; the
+		// fleet's own test has the refusal of an HTTP server's 401.
+		Prepare: func(context.Context) (sandbox.Launch, error) {
+			if refuse.Load() {
+				return sandbox.Launch{}, &conn.Error{Kind: conn.AuthorizationRequired, Message: "the server refused the token"}
+			}
+			return sandbox.Trusted("bridge test: the stub MCP server built by the test"), nil
+		},
+		Restart: fleet.Budget{MaxRestarts: 4, InitialDelay: time.Second},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	b, err := mcp.New(mcp.Options{Fleet: f, Tools: svc, Scope: root, DeferAbove: -1, Servers: []string{"web"},
+		NeedsLink: func(context.Context, string) bool { return false }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(b.Close)
+	eventually(t, "the server's tools", func() bool { full, _ := declared(t, svc); return slices.Contains(full, "mcp__web__echo") })
+	refuse.Store(true)
+	if res := call(t, svc, &log{}, "mcp__web__echo", `{"text":"hi"}`); res.Code != tools.Code(conn.ServerRestarted) {
+		t.Fatalf("the call that ends the server: %+v", res)
+	}
+	eventually(t, "a refused restart", func() bool { st, _ := f.Status("web"); return st.Attempt >= 2 })
+	asks, l := reg.asks.Load(), &log{}
+	res := callIn(t, svc, stepAt(t, svc, scope.Key{}), l, "mcp__web__echo")
+	if st, _ := f.Status("web"); st.State != fleet.Reconnecting {
+		t.Fatalf("status %+v: the call was not made between two restarts", st)
+	}
+	if res.Text != unlinkedText || res.Stage != tools.StageResolve || l.count(event.ToolCall.Name()) != 0 || reg.asks.Load() != asks {
+		t.Fatalf("%+v; want %q at resolve with no tool/call and no approval", res, unlinkedText)
+	}
+	refuse.Store(false)
+	eventually(t, "the admitted restart's answer", func() bool { return !call(t, svc, &log{}, "mcp__web__echo", `{"text":"hi"}`).IsError })
+}
+
+// linkedFleet is a fleet of oauth servers, each with its own account linked at
+// one issuer.
+type linkedFleet struct {
+	*fleet.Fleet
+	m       *oauth.Manager
+	entries map[string]fleet.Entry
+	reached atomic.Int32 // requests that reached a server with a live token
+}
+
+func linkFleet(t *testing.T, o stubmcp.Options, servers ...string) *linkedFleet {
+	t.Helper()
+	ctx := context.Background()
+	iss := fakeoauth.New(t, fakeoauth.Options{ClientID: "dsh"})
+	lf := &linkedFleet{Fleet: fleet.New(fleet.Options{Version: "test"}), entries: map[string]fleet.Entry{}}
+	t.Cleanup(func() { _ = lf.Close(context.Background()) })
+	at := map[string]*conn.HTTP{}
+	var accounts []oauth.Server
+	for _, s := range servers {
+		at[s] = stubmcp.HTTPOAuth(t, o, iss.URL, func(tok string) bool { lf.reached.Add(1); return iss.Valid(tok) }).HTTP
+		accounts = append(accounts, oauth.Server{Name: s, Issuer: iss.URL, Resource: at[s].URL, ClientID: "dsh"})
+	}
+	dir := filepath.Join(t.TempDir(), "secrets")
+	var err error
+	if lf.m, err = oauth.New(oauth.Options{Secrets: secret.NewStore(file.New(dir, file.Options{Keys: keychain.Key(keychain.NewMemory(), dir)})),
+		Client: iss.Client(), Origin: func() string { return "http://127.0.0.1:7777" }}, accounts...); err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range servers {
+		authURL, err := lf.m.Link(ctx, s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		back, err := iss.Approve(authURL)
+		if err == nil {
+			err = lf.m.Callback(ctx, s, back.Query())
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		lf.entries[s] = fleet.Entry{Name: s, HTTP: &conn.HTTP{URL: at[s].URL, Client: &http.Client{Transport: lf.m.Transport(s, at[s].Client.Transport)}}}
+		if err := lf.Add(ctx, lf.entries[s]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return lf
+}
+
+// signOut signs server's account out and starts the server again without it, as
+// the component does: the start is refused and the tools are withdrawn.
+func (lf *linkedFleet) signOut(t *testing.T, server string) {
+	t.Helper()
+	ctx := context.Background()
+	if rev, err := lf.m.SignOut(ctx, server); err != nil || rev.Outcome != oauth.RevocationAccepted {
+		t.Fatalf("sign-out of %s: %+v, %v", server, rev, err)
+	}
+	if err := lf.Remove(ctx, server); err != nil {
+		t.Fatal(err)
+	}
+	if err := lf.Add(ctx, lf.entries[server]); conn.KindOf(err) != conn.AuthorizationRequired {
+		t.Fatalf("%s started without its account: %v", server, err)
+	}
+}
+
 // P-214 (5): which server a missed name is of. A name the bridge published stays
-// its server's after the withdrawal, cut names included. After a restart nothing
-// was published, and a name is only a configured server's whose whole prefix lies
-// in the part of the name that was not cut: a server of 45 characters is not told
-// from another, and one of 44 is.
+// its server's after the withdrawal, cut names included, whichever other accounts
+// are linked. After a restart nothing was published, and a name is only a
+// configured server's whose whole prefix lies in the part of the name that was not
+// cut: a server of 45 characters is not told from another, and one of 44 is.
+// Every answer comes at resolve, with no tool/call, no approval and no request.
 func TestMissedNameIsNeverAnotherServers(t *testing.T) {
 	a, tool := strings.Repeat("a", 45), strings.Repeat("t", 60)
 	b, c, l := a+"_b", strings.Repeat("c", 44), strings.Repeat("l", 64)
-	ctx := context.Background()
-	root, svc := newService(t)
-	f := fleet.New(fleet.Options{Version: "test"})
-	t.Cleanup(func() { _ = f.Close(context.Background()) })
-	unlinked := map[string]bool{}
+	reg := &approver{}
+	root, svc := newService(t, core.Config{Approval: approval.New(approval.Config{Registry: reg})})
+	lf := linkFleet(t, stubmcp.Options{Named: []string{tool}}, a, b, c, l)
 	mount := func(servers ...string) *mcp.Bridge {
 		t.Helper()
-		b, err := mcp.New(mcp.Options{Fleet: f, Tools: svc, Scope: root, DeferAbove: -1, Servers: servers,
-			NeedsLink: func(_ context.Context, s string) bool { return unlinked[s] }})
+		b, err := mcp.New(mcp.Options{Fleet: lf.Fleet, Tools: svc, Scope: root, DeferAbove: -1, Servers: servers, NeedsLink: lf.m.NeedsLink})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -250,48 +367,47 @@ func TestMissedNameIsNeverAnotherServers(t *testing.T) {
 	}
 	expect := func(when, server, raw, want string) {
 		t.Helper()
-		name := mcp.ToolName(server, raw)
-		res := callIn(t, svc, stepAt(t, svc, scope.Key{}), &log{}, name)
+		name, lg := mcp.ToolName(server, raw), &log{}
+		asks, reached := reg.asks.Load(), lf.reached.Load()
+		res := callIn(t, svc, stepAt(t, svc, scope.Key{}), lg, name)
 		code, text := tools.CodeNotStarted, "is not a registered tool"
 		if want != "" {
 			code, text = "mcp/authorization-required", `MCP server "`+want+`" needs`
 		}
-		if res.Code != code || !strings.Contains(res.Text, text) {
-			t.Errorf("%s: %s of %s reads %q; want server %q", when, name, server, res.Text, want)
+		if res.Code != code || !strings.Contains(res.Text, text) || res.Stage != tools.StageResolve {
+			t.Errorf("%s: %s of %s reads %q at %s; want server %q at resolve", when, name, server, res.Text, res.Stage, want)
 		}
+		if n, r := lg.count(event.ToolCall.Name()), lg.count(event.ToolResult.Name()); n != 0 || r != 1 {
+			t.Errorf("%s: %s logged %d tool/call and %d tool/result; want 0 and 1", when, name, n, r)
+		}
+		if n, r := reg.asks.Load()-asks, lf.reached.Load()-reached; n != 0 || r != 0 {
+			t.Errorf("%s: %s asked %d times and made %d requests", when, name, n, r)
+		}
+	}
+	offered := func(n int) func() bool {
+		return func() bool { full, _ := declared(t, svc); return len(full) == n }
 	}
 
-	live := mount(a, b, l)
+	live := mount(a, b, c, l)
+	eventually(t, "the four servers' tools", offered(8))
+	lf.signOut(t, b)
+	lf.signOut(t, l)
+	eventually(t, "the withdrawal of B and L", offered(4))
+	expect("A linked", b, tool, b)
+	expect("A linked", l, tool, l)
+	if res := callIn(t, svc, stepAt(t, svc, scope.Key{}), &log{}, mcp.ToolName(a, tool)); res.IsError {
+		t.Errorf("a call of A, still linked: %+v", res)
+	}
+	expect("A linked, never published", l, "other", "")
+	lf.signOut(t, a)
+	eventually(t, "the withdrawal of A", offered(2))
 	for _, s := range []string{a, b, l} {
-		hs := httptest.NewServer(stubmcp.New(stubmcp.Options{Named: []string{tool}}).HTTPHandler())
-		t.Cleanup(hs.Close)
-		if err := f.Add(ctx, fleet.Entry{Name: s, HTTP: &conn.HTTP{URL: hs.URL, Client: hs.Client()}}); err != nil {
-			t.Fatal(err)
-		}
+		expect("all signed out", s, tool, s)
 	}
-	eventually(t, "the three servers' tools", func() bool { full, _ := declared(t, svc); return len(full) == 6 })
-	unlinked[a] = true
-	for _, s := range []string{b, l} {
-		if res := callIn(t, svc, stepAt(t, svc, scope.Key{}), &log{}, mcp.ToolName(s, tool)); res.IsError {
-			t.Errorf("a call of %s while %s is signed out: %+v", s, a, res)
-		}
-	}
-	expect("held", a, tool, a)
-	for _, s := range []string{a, b, l} {
-		if err := f.Remove(ctx, s); err != nil {
-			t.Fatal(err)
-		}
-	}
-	eventually(t, "the withdrawal", func() bool { full, _ := declared(t, svc); return len(full) == 0 })
-	expect("withdrawn", a, tool, a)
-	expect("withdrawn, another server's account", b, tool, "")
-	unlinked[b], unlinked[c], unlinked[l] = true, true, true
-	expect("withdrawn", b, tool, b)
-	expect("withdrawn", l, tool, l)
-	expect("withdrawn, never published", l, "other", "")
 
 	// After a restart the names are not on record.
 	live.Close()
+	lf.signOut(t, c)
 	again := mount(a, b, c, l)
 	expect("restarted", a, tool, "")
 	expect("restarted", b, tool, "")

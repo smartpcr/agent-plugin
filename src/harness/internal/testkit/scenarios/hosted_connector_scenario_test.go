@@ -3,6 +3,8 @@
 package scenarios
 
 import (
+	"cmp"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -27,6 +29,8 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
 	//lint:ignore scenarioimport the driver's own check calls the kit's stub MCP server behind that authorization server
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/stubmcp"
+	//lint:ignore scenarioimport R3 component scenario (architecture.md sec. 6.5, P-1a): internal/util/herr tells a reference the store does not hold from a store that cannot be read
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 )
 
 // The hosted-account scenarios of step 52.14 (e2e-scenarios.md, DH-E-CONNECT-3
@@ -53,15 +57,17 @@ const (
 // hostedInputs name the service, its account and what the account holds.
 var hostedInputs = []string{
 	hostedBrowser, "DSH_HOSTED_OAUTH_MCP_URL", "DSH_HOSTED_OAUTH_MCP_ISSUER", "DSH_HOSTED_OAUTH_MCP_CLIENT_ID",
-	"DSH_HOSTED_OAUTH_MCP_ACCOUNT_PAGE", "DSH_HOSTED_OAUTH_MCP_APP", "DSH_HOSTED_OAUTH_MCP_TOOL", "DSH_HOSTED_OAUTH_MCP_ARGS", "DSH_HOSTED_OAUTH_MCP_ITEM",
+	"DSH_HOSTED_OAUTH_MCP_ACCOUNT_PAGE", "DSH_HOSTED_OAUTH_MCP_APP", "DSH_HOSTED_OAUTH_MCP_ANCHOR", "DSH_HOSTED_OAUTH_MCP_TOOL", "DSH_HOSTED_OAUTH_MCP_ARGS", "DSH_HOSTED_OAUTH_MCP_ITEM",
 }
 
 // hostedService is one OAuth-protected MCP service and its test account.
 type hostedService struct {
 	URL, Issuer, Client string
 	// Page is the service's page listing the account's authorised applications;
-	// App is the name it lists this client under.
-	Page, App string
+	// App is the name it lists this client under and Anchor that of another
+	// application the account keeps authorised: the page shows it once its list
+	// has loaded for the signed-in account, whether or not App is in it.
+	Page, App, Anchor string
 	// Tool, called with Args (JSON), lists something of the account; its answer
 	// names Item.
 	Tool, Args, Item string
@@ -73,7 +79,8 @@ func hostedFromEnv(t *testing.T) hostedService {
 	return hostedService{
 		URL: in("URL", "the hosted MCP server"), Issuer: in("ISSUER", "its authorization server"), Client: in("CLIENT_ID", "the client registered there"),
 		Page: in("ACCOUNT_PAGE", "the service's page of authorised applications"), App: in("APP", "the client's name on that page"),
-		Tool: in("TOOL", "a tool listing the account's items"), Args: in("ARGS", "its arguments, JSON"), Item: in("ITEM", "text its answer holds"),
+		Anchor: in("ANCHOR", "another application that page keeps listing"),
+		Tool:   in("TOOL", "a tool listing the account's items"), Args: in("ARGS", "its arguments, JSON"), Item: in("ITEM", "text its answer holds"),
 	}
 }
 
@@ -88,10 +95,12 @@ type hostedRig struct {
 	listed *browser.Browser // the service's account page
 	// granted holds from the approval until the service no longer lists the
 	// application; seen is the listing that last named it and took how long that
-	// one needed to show it.
+	// one needed to show it. load bounds the wait for one reading's list; zero is
+	// half of hostedWait.
 	granted bool
 	seen    hostedListing
 	took    time.Duration
+	load    time.Duration
 }
 
 func startHosted(t *testing.T, s *scenario.S, c *chromium, svc hostedService) *hostedRig {
@@ -129,6 +138,7 @@ func startHosted(t *testing.T, s *scenario.S, c *chromium, svc hostedService) *h
 	r := &hostedRig{svc: svc, drive: c, extHost: &extHost{t: t, s: s, m: m, layer: writeLayer(t, s19NoOpen), route: "deepseek-official", model: "deepseek-chat",
 		env: []string{secret.MustParse(hostedModel).EnvName() + "=dshtest-scripted"}}}
 	r.boot()
+	t.Logf("evidence: versions: Chromium %s", s19Version(t, r.page))
 	return r
 }
 
@@ -149,6 +159,9 @@ func (r *hostedRig) disconnect() {
 	if r.phase() == "linked" {
 		r.click("unlink")
 		r.until("the account signed out by cleanup", r.is("unlinked"))
+	}
+	if len(r.grant()) > 0 {
+		r.t.Error("cleanup: the grant is still in the home")
 	}
 }
 
@@ -240,6 +253,9 @@ func (r *hostedRig) unlink() (said, revocation string) {
 	if text, ok := hostedRevoked[revocation]; !ok || !strings.Contains(said, text) {
 		r.t.Errorf("after sign-out the view answers %q with data-revocation %q; want an outcome of the revocation and its text", said, revocation)
 	}
+	if len(r.grant()) > 0 {
+		r.t.Error("after sign-out the grant is still in the home")
+	}
 	left := r.expect(false)
 	r.granted = len(left) > 0
 	r.t.Logf("evidence: authorisations after unlink: %q", left)
@@ -284,45 +300,81 @@ type hostedListing struct {
 	Head   string // its first heading
 	SignIn bool   // it asks for a password
 	Apps   []string
+	Loaded bool // it shows the anchor
+	// Rows, when it shows both, is whether the anchor and the application are
+	// entries of one list: like elements of one parent.
+	Rows bool
 }
 
-// listing opens the account page and reads it until it names the application or
-// has not done so for long enough. Naming none is an error unless the page is
-// the listing that named it before: signed in, loaded, and given three times as
-// long as that one took.
+// hostedRead evaluates to the hostedListing of the page shown.
+const hostedRead = `(() => {
+	const app = %s, anchor = %s;
+	const shows = (text) => [...document.body?.querySelectorAll('*') ?? []].findLast((e) => !e.matches('script, style, template') && e.checkVisibility() && e.innerText?.includes(text));
+	const a = shows(anchor), b = shows(app);
+	let row = a;
+	while (row && b && row.parentElement && !row.parentElement.contains(b)) row = row.parentElement;
+	const other = row && b && !row.contains(b) ? [...row.parentElement.children].find((e) => e.contains(b)) : null;
+	return {
+		At: location.origin + location.pathname, Status: performance.getEntriesByType('navigation')[0]?.responseStatus ?? 0,
+		Title: document.title, Head: document.querySelector('h1')?.innerText ?? '', SignIn: !!document.querySelector('input[type=password]'),
+		Apps: (document.body?.innerText ?? '').split('\n').filter((l) => l.includes(app)),
+		Loaded: !!a, Rows: !!other && other.tagName === row.tagName && other.className === row.className };
+})()`
+
+// proves is nil when got is the account's loaded listing, so what it names and
+// what it lacks are both evidence: the service answered it, signed in, and it
+// shows the anchor. The anchor must have been an entry of the list that named the
+// application, not text the page has before its list; a listing without the
+// application must be that same page.
+func (r *hostedRig) proves(got hostedListing) error {
+	switch {
+	case got.Status != http.StatusOK || got.SignIn:
+		return fmt.Errorf("%+v is not the page of a signed-in account", got)
+	case !got.Loaded:
+		return fmt.Errorf("%+v does not show %s, so its list has not loaded", got, r.svc.Anchor)
+	case len(got.Apps) > 0 && !got.Rows:
+		return fmt.Errorf("%s is no entry of the list that names %s, so it does not show that the list has loaded: %+v", r.svc.Anchor, r.svc.App, got)
+	case len(got.Apps) == 0 && r.seen.At == "":
+		return fmt.Errorf("it never listed %s, so naming none proves nothing", r.svc.App)
+	case len(got.Apps) == 0 && (got.At != r.seen.At || got.Title != r.seen.Title || got.Head != r.seen.Head):
+		return fmt.Errorf("%+v is not the listing that named %s, %+v", got, r.svc.App, r.seen)
+	}
+	return nil
+}
+
+// listing opens the account page and reads it until it proves that the
+// application is listed, or has proved for long enough that it is not: three
+// times as long as the listing that named it took. A page that proves neither
+// within load is an error; want accepts no absence as the answer before that.
 func (r *hostedRig) listing(want bool) (got hostedListing, err error) {
 	if err := r.listed.Navigate(r.svc.Page); err != nil {
 		return got, err
 	}
-	hold := max(3*time.Second, 3*r.took)
-	if want {
-		hold = hostedWait / 4
-	}
-	for began := time.Now(); time.Since(began) < hold; {
+	began, hold := time.Now(), max(3*time.Second, 3*r.took)
+	var gone time.Time // since when it proves the absence
+	for limit := began.Add(cmp.Or(r.load, hostedWait/2)); ; {
 		<-time.After(250 * time.Millisecond)
-		got, err = browser.Eval[hostedListing](r.listed, `({
-			At: location.origin + location.pathname, Status: performance.getEntriesByType('navigation')[0]?.responseStatus ?? 0,
-			Title: document.title, Head: document.querySelector('h1')?.innerText ?? '', SignIn: !!document.querySelector('input[type=password]'),
-			Apps: (document.body?.innerText ?? '').split('\n').filter((l) => l.includes(`+jsString(r.svc.App)+`))})`)
-		if err != nil {
+		if got, err = browser.Eval[hostedListing](r.listed, fmt.Sprintf(hostedRead, jsString(r.svc.App), jsString(r.svc.Anchor))); err != nil {
 			return got, err
 		}
-		if len(got.Apps) > 0 {
+		err = r.proves(got)
+		switch now := time.Now(); {
+		case err == nil && len(got.Apps) > 0:
 			if want {
-				r.seen, r.took = got, time.Since(began)
+				r.seen, r.took = got, now.Sub(began)
 			}
+			return got, nil
+		case err != nil:
+			gone = time.Time{}
+			if now.After(limit) {
+				return got, err
+			}
+		case gone.IsZero():
+			gone = now
+		case now.Sub(gone) >= hold:
 			return got, nil
 		}
 	}
-	switch {
-	case want:
-		return got, nil
-	case r.seen.At == "":
-		return got, fmt.Errorf("it never listed %s, so naming none proves nothing", r.svc.App)
-	case got.Status != http.StatusOK || got.SignIn || got.At != r.seen.At || got.Title != r.seen.Title || got.Head != r.seen.Head:
-		return got, fmt.Errorf("%+v is not the signed-in listing that named %s, %+v", got, r.svc.App, r.seen)
-	}
-	return got, nil
 }
 
 // tools are the service's tools in the newest model request that declares any:
@@ -348,37 +400,56 @@ func (r *hostedRig) list() connectResult {
 	return got["list"]
 }
 
-// grant is the saved grant's tokens; false once the home holds no grant record.
-func (r *hostedRig) grant() ([]string, bool) {
+// grant is the saved grant's tokens; none once the home holds nothing of it. A
+// store that cannot say fails the scenario.
+func (r *hostedRig) grant() []string {
 	r.t.Helper()
-	store := secret.NewStore(file.New(filepath.Join(r.s.Home, "secrets"), file.Options{}))
-	read := func(part string) (string, bool) {
-		v, _, err := store.Resolve(r.t.Context(), secret.MustParse("secret://mcp/"+hostedServer+"/"+part))
-		if err != nil {
-			r.t.Logf("secret://mcp/%s/%s: %v", hostedServer, part, err)
-		}
-		return v.Reveal(), err == nil
+	tokens, err := hostedGrant(r.t.Context(), file.New(filepath.Join(r.s.Home, "secrets"), file.Options{}))
+	if err != nil {
+		r.t.Fatal(err)
 	}
-	record, ok := read("grant")
-	if !ok {
-		return nil, false
+	return tokens
+}
+
+// hostedGrant is the tokens of the grant store holds. It has none only when the
+// store says that it holds no grant record and lists nothing else of the
+// account; a failed read, and a token without its record, are errors.
+func hostedGrant(ctx context.Context, store *file.Store) ([]string, error) {
+	const base = "secret://mcp/" + hostedServer + "/"
+	record, err := store.Get(ctx, secret.MustParse(base+"grant"))
+	if herr.Has(err, secret.ReasonNotConfigured) {
+		refs, err := store.Stored(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("listing the home's secret store: %w", err)
+		}
+		if refs = slices.DeleteFunc(refs, func(r secret.Ref) bool { return !strings.HasPrefix(r.String(), base) }); len(refs) > 0 {
+			return nil, fmt.Errorf("the home holds no grant record and still %v", refs)
+		}
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("reading %sgrant: %w", base, err)
 	}
 	var g struct {
 		Generation int `json:"generation"`
 	}
-	if err := json.Unmarshal([]byte(record), &g); err != nil {
-		r.t.Fatalf("the grant record: %v", err)
+	if err := json.Unmarshal([]byte(record.Reveal()), &g); err != nil {
+		return nil, fmt.Errorf("the grant record: %w", err)
 	}
 	var tokens []string
 	for _, part := range []string{"access", "refresh"} {
-		if v, ok := read(fmt.Sprintf("g%d/%s", g.Generation, part)); ok {
-			tokens = append(tokens, v)
+		v, err := store.Get(ctx, secret.MustParse(fmt.Sprintf("%sg%d/%s", base, g.Generation, part)))
+		switch {
+		case err == nil:
+			tokens = append(tokens, v.Reveal())
+		case !herr.Has(err, secret.ReasonNotConfigured):
+			return nil, fmt.Errorf("reading the grant's %s token: %w", part, err)
 		}
 	}
 	if len(tokens) == 0 {
-		r.t.Fatal("the grant record names no stored token")
+		return nil, fmt.Errorf("the grant record names no stored token")
 	}
-	return tokens, true
+	return tokens, nil
 }
 
 // hostedLocal fails for each page request that left the machine.
@@ -418,8 +489,7 @@ func restartHosted(t *testing.T, s *scenario.S, c *chromium, svc hostedService) 
 	if got := r.list(); got.Error || !strings.Contains(got.Text, svc.Item) {
 		t.Fatalf("listing answered %+v, want %q in it", got, svc.Item)
 	}
-	var ok bool
-	if tokens, ok = r.grant(); !ok {
+	if tokens = r.grant(); len(tokens) == 0 {
 		t.Fatal("the linked account saved no grant")
 	}
 
@@ -435,10 +505,7 @@ func restartHosted(t *testing.T, s *scenario.S, c *chromium, svc hostedService) 
 		t.Fatalf("after the restart listing answered %+v, want %q in it", got, svc.Item)
 	}
 	// A refresh may have replaced the tokens.
-	if now, ok := r.grant(); ok {
-		tokens = append(tokens, now...)
-	}
-	return r, tokens, first
+	return r, append(tokens, r.grant()...), first
 }
 
 // connectHosted is DH-E-CONNECT-3 on svc. It returns the outcome of the
@@ -449,9 +516,6 @@ func connectHosted(t *testing.T, s *scenario.S, c *chromium, svc hostedService) 
 
 	r.open()
 	said, revocation := r.unlink()
-	if _, ok := r.grant(); ok {
-		t.Error("the grant record is still in the home after sign-out")
-	}
 	call := r.list()
 	if !call.Error || !strings.HasPrefix(call.Text, "mcp/authorization-required: ") {
 		t.Errorf("a call after sign-out answered %+v, want mcp/authorization-required", call)
@@ -498,9 +562,6 @@ func uisetHosted(t *testing.T, s *scenario.S, c *chromium, svc hostedService) {
 	}
 
 	r.unlink() // (4)
-	if _, ok := r.grant(); ok {
-		t.Error("(4) the account record is still in the home")
-	}
 }
 
 // TestHostedAccountLinkedUsedAndUnlinked is DH-E-CONNECT-3 (TC-23).
@@ -566,10 +627,15 @@ func TestHostedCleanupSignsOutAfterARestart(t *testing.T) {
 	}
 }
 
-// TestHostedListingTakesNoOtherPageForAbsence: only the listing that named the
-// application shows that it is gone.
-func TestHostedListingTakesNoOtherPageForAbsence(t *testing.T) {
-	const listing = "<!doctype html><title>Applications</title><h1>Applications</h1><ul></ul>"
+// TestHostedListingNeedsItsLoadedList: only the signed-in account's page, with
+// its list loaded, shows that the application is listed or is gone.
+func TestHostedListingNeedsItsLoadedList(t *testing.T) {
+	const (
+		shell = "<!doctype html><title>Applications</title><h1>Applications</h1><ul></ul>"
+		kept  = "<li>kept app</li>"
+		app   = "<li>dsh check</li>"
+	)
+	listing := func(rows string) string { return strings.Replace(shell, "<ul>", "<ul>"+rows, 1) }
 	show := func(status int, html string) http.HandlerFunc {
 		return func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Type", "text/html")
@@ -577,45 +643,95 @@ func TestHostedListingTakesNoOtherPageForAbsence(t *testing.T) {
 			fmt.Fprint(w, html)
 		}
 	}
-	late := func(ms int) http.HandlerFunc {
-		return show(http.StatusOK, listing+fmt.Sprintf("<script>setTimeout(() => { document.querySelector(`ul`).innerHTML = `<li>dsh check</li>` }, %d)</script>", ms))
+	late := func(ms int, rows string) http.HandlerFunc {
+		return show(http.StatusOK, shell+fmt.Sprintf("<script>setTimeout(() => { document.querySelector(`ul`).innerHTML = `%s` }, %d)</script>", rows, ms))
 	}
 	var serve atomic.Value
 	mux := http.NewServeMux()
 	mux.HandleFunc("/apps", func(w http.ResponseWriter, q *http.Request) { serve.Load().(http.HandlerFunc)(w, q) })
-	mux.HandleFunc("/login", show(http.StatusOK, "<!doctype html><title>Sign in</title><h1>Sign in</h1>"))
+	mux.HandleFunc("/login", show(http.StatusOK, "<!doctype html><title>Sign in</title><h1>Sign in to list dsh check and kept app</h1>"))
 	page := httptest.NewServer(mux)
 	t.Cleanup(page.Close)
 
-	r := &hostedRig{svc: hostedService{Page: page.URL + "/apps", App: "dsh check"}, listed: newChromium(t).tab(t)}
-	gone := show(http.StatusOK, listing)
-	serve.Store(gone)
-	if got, err := r.listing(false); err == nil {
-		t.Errorf("a page that never named the application shows its absence: %+v", got)
+	r := &hostedRig{svc: hostedService{Page: page.URL + "/apps", App: "dsh check", Anchor: "kept app"}, listed: newChromium(t).tab(t), load: time.Second}
+	refuses := func(name string, h http.HandlerFunc, wants ...bool) {
+		t.Helper()
+		serve.Store(h)
+		for _, want := range wants {
+			if got, err := r.listing(want); err == nil {
+				t.Errorf("%s is taken for the listing (want it listed: %v): %+v", name, want, got)
+			}
+		}
 	}
-	serve.Store(late(1500))
+	refuses("a page that never named the application", show(http.StatusOK, listing(kept)), false)
+	refuses("a page naming the application without the anchor", show(http.StatusOK, listing(app)), true, false)
+	refuses("an anchor outside the list", show(http.StatusOK, "<p>kept app</p>"+listing(app)), true)
+
+	serve.Store(late(500, kept+app))
 	if got, err := r.listing(true); err != nil || len(got.Apps) != 1 {
 		t.Fatalf("the listing: %+v, %v", got, err)
 	}
-	for name, h := range map[string]http.HandlerFunc{
-		"a redirect to the sign-in": func(w http.ResponseWriter, q *http.Request) { http.Redirect(w, q, "/login", http.StatusFound) },
-		"a sign-in in place":        show(http.StatusOK, listing+"<input type=password>"),
-		"an error page":             show(http.StatusInternalServerError, listing),
-		"another page":              show(http.StatusOK, "<!doctype html><title>Applications</title><h1>Try again later</h1>"),
-	} {
-		serve.Store(h)
-		if got, err := r.listing(false); err == nil {
-			t.Errorf("%s shows the application's absence: %+v", name, got)
+	both := []bool{true, false}
+	refuses("a redirect to the sign-in", func(w http.ResponseWriter, q *http.Request) { http.Redirect(w, q, "/login", http.StatusFound) }, both...)
+	refuses("a sign-in in place", show(http.StatusOK, listing(kept+app)+"<input type=password>"), both...)
+	refuses("an error page", show(http.StatusInternalServerError, listing(kept+app)), both...)
+	refuses("another page", show(http.StatusOK, "<!doctype html><title>Applications</title><h1>Try again later</h1><p>kept app</p>"), false)
+
+	// The list arrives after any delay the listing before it would suggest.
+	const slow = 8 * time.Second
+	hold := max(3*time.Second, 3*r.took)
+	if slow <= hold {
+		t.Fatalf("the slow list of %s comes within the hold of %s", slow, hold)
+	}
+	refuses("a list still loading", late(int(slow.Milliseconds()), kept+app), false)
+	r.load = 2 * slow
+	if got, err := r.listing(false); err != nil || len(got.Apps) != 1 {
+		t.Errorf("a slow list: %+v, %v; want the application found", got, err)
+	}
+	serve.Store(show(http.StatusOK, listing(kept)))
+	if got, err := r.listing(false); err != nil || len(got.Apps) != 0 {
+		t.Errorf("the list without the application: %+v, %v", got, err)
+	}
+}
+
+// TestHostedGrantReadFailureIsNotAbsence: the home holds nothing of the account
+// only when its store can be read and lists nothing of it.
+func TestHostedGrantReadFailureIsNotAbsence(t *testing.T) {
+	ctx, dir := t.Context(), filepath.Join(t.TempDir(), "secrets")
+	store := file.New(dir, file.Options{})
+	set := func(part, v string) {
+		t.Helper()
+		if _, err := store.Set(ctx, secret.MustParse("secret://mcp/"+hostedServer+"/"+part), secret.NewValue(v), ""); err != nil {
+			t.Fatal(err)
 		}
 	}
-	serve.Store(late(3500))
-	if got, err := r.listing(false); err != nil || len(got.Apps) != 1 {
-		t.Errorf("a listing still loading: %+v, %v; want the application found", got, err)
+	unset := func(part string) {
+		t.Helper()
+		if err := store.Unset(ctx, secret.MustParse("secret://mcp/"+hostedServer+"/"+part)); err != nil {
+			t.Fatal(err)
+		}
 	}
-	serve.Store(gone)
-	if got, err := r.listing(false); err != nil || len(got.Apps) != 0 {
-		t.Errorf("the emptied listing: %+v, %v", got, err)
+	expect := func(when string, want []string, fails bool) {
+		t.Helper()
+		if got, err := hostedGrant(ctx, store); !slices.Equal(got, want) || (err != nil) != fails {
+			t.Errorf("%s: %d tokens, %v; want %d, an error: %v", when, len(got), err, len(want), fails)
+		}
 	}
+	expect("an empty home", nil, false)
+	set("grant", `{"generation":2}`)
+	expect("a record without tokens", nil, true)
+	set("g2/access", "a")
+	set("g2/refresh", "r")
+	expect("a linked account", []string{"a", "r"}, false)
+	unset("grant")
+	expect("tokens without their record", nil, true)
+	unset("g2/access")
+	expect("a refresh token without its record", nil, true)
+	unset("g2/refresh")
+	expect("a signed-out account", nil, false)
+	set("grant", `{"generation":2}`)
+	store = file.New(dir, file.Options{Keys: file.KeyFile(filepath.Join(t.TempDir(), "key"))})
+	expect("a store its key does not open", nil, true)
 }
 
 // hostedStub is the kit's OAuth MCP server with an account page listing the
@@ -630,8 +746,8 @@ func hostedStub(t *testing.T) hostedService {
 		if n := iss.Counts(); n.Exchanges > n.Revocations {
 			app = "<li>dsh check</li>"
 		}
-		fmt.Fprintf(w, "<!doctype html><title>Applications</title><ul>%s</ul>", app)
+		fmt.Fprintf(w, "<!doctype html><title>Applications</title><ul><li>kept app</li>%s</ul>", app)
 	}))
 	t.Cleanup(page.Close)
-	return hostedService{URL: mcp.HTTP.URL, Issuer: iss.URL, Client: "dsh", Page: page.URL, App: "dsh check", Tool: "echo", Args: `{"text":"item-1"}`, Item: "item-1"}
+	return hostedService{URL: mcp.HTTP.URL, Issuer: iss.URL, Client: "dsh", Page: page.URL, App: "dsh check", Anchor: "kept app", Tool: "echo", Args: `{"text":"item-1"}`, Item: "item-1"}
 }

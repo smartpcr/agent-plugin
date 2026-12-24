@@ -16,10 +16,12 @@ import (
 )
 
 // ProvidedService is an outside service of a batch: the run-time input that
-// alone names it, and the scenarios that need it.
+// alone names it, the scenarios that need it, and the class of the account they
+// run on, as their record rows name it.
 type ProvidedService struct {
-	Input string
-	IDs   []string
+	Input   string
+	IDs     []string
+	Account string
 }
 
 // HostedMCPInput names the hosted OAuth MCP service of the test account
@@ -34,6 +36,24 @@ const (
 	ListLinked        = "authorisations after link"
 	ListUnlinked      = "authorisations after unlink"
 )
+
+// ListVersions is the evidence line that names the external programs of a run,
+// each as "<program> <version>": the Versions cell of its record row.
+const ListVersions = "versions"
+
+// AccountClass is the class of the account id runs on, never the account: the
+// client's own sign-in, a provided test account, or none.
+func (b Batch) AccountClass(id string) string {
+	if _, ok := RoutePreflight[id]; ok {
+		return "signed-in-route"
+	}
+	for _, svc := range b.Provided {
+		if slices.Contains(svc.IDs, id) {
+			return svc.Account
+		}
+	}
+	return "none"
+}
 
 // Unprovided splits run into what starts and, by service name, the IDs whose
 // service nobody provided: its input is unset in lookup.

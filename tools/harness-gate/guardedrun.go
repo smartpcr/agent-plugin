@@ -985,7 +985,7 @@ func execGoTest(ctx context.Context, c *Config, dir string, env, args []string, 
 func (g *guardedRun) scenarios(ctx context.Context, c *Config, w io.Writer) error {
 	if len(g.plan.Scenarios) == 0 {
 		fmt.Fprintln(w, "scenarios: the lane runs no scenario of", g.stage)
-		g.rows(w, nil)
+		g.rows(w, nil, nil)
 		return nil
 	}
 	mod := c.moduleOf(filepath.Join(c.Root, filepath.FromSlash(g.plan.Scenarios[0].File)))
@@ -1019,7 +1019,7 @@ func (g *guardedRun) scenarios(ctx context.Context, c *Config, w io.Writer) erro
 		fmt.Fprintln(w, "cleanup evidence:", l)
 	}
 	got := reportResults(report)
-	g.rows(w, got)
+	g.rows(w, got, ev)
 	verdict := errors.Join(scenarioVerdict(out, g.plan.Tests(), runErr), aclErr, g.listings(ev))
 	if verdict != nil {
 		fmt.Fprintf(w, "scratch kept: %s\n", filepath.ToSlash(g.scratch))
@@ -1074,7 +1074,11 @@ func (g *guardedRun) compareACLs(ctx context.Context, w io.Writer, before map[st
 // rows are written into. No cell is inferred: a row without a record (a run
 // that writes none) keeps its Artifacts cell empty, and the M3 closure refuses
 // such a row as evidence ("ran but records no artifacts", M2-DEC-5).
-func (g *guardedRun) rows(w io.Writer, got map[string]string) {
+//
+// A harness:DSH-M5 row of a scenario that ran names the external programs its
+// evidence line in ev lists (versions) and its account class; one that did not
+// run used neither, so its Versions cell is empty and its class none.
+func (g *guardedRun) rows(w io.Writer, got map[string]string, ev []string) {
 	sha7 := g.commit
 	if len(sha7) > 7 {
 		sha7 = sha7[:7]
@@ -1089,11 +1093,14 @@ func (g *guardedRun) rows(w io.Writer, got map[string]string) {
 			return
 		}
 		if g.story == closure.M5Story {
-			account := "none"
-			if _, ok := guarded.RoutePreflight[id]; ok {
-				account = "signed-in-route"
+			programs, account := "", "none"
+			if result == "passed" || result == "failed" {
+				programs = g.versions(id, ev)
+				if g.batch != nil {
+					account = g.batch.AccountClass(id)
+				}
 			}
-			fmt.Fprintf(w, "row: | %s | %s | %s | guarded | %s | %s | %s | %s |  | %s |\n", id, g.batchStep(), variant, environment, commit, result, g.record, account)
+			fmt.Fprintf(w, "row: | %s | %s | %s | guarded | %s | %s | %s | %s | %s | %s |\n", id, g.batchStep(), variant, environment, commit, result, g.record, programs, account)
 			return
 		}
 		fmt.Fprintf(w, "row: | %s | %s | guarded | required | %s | %s | %s | |\n", id, variant, environment, commit, result)
@@ -1113,6 +1120,21 @@ func (g *guardedRun) rows(w io.Writer, got map[string]string) {
 			row(id, "macOS", "", "", closure.ResultMacOSReturnStage)
 		}
 	}
+}
+
+// versions is what id's scenario test logged under guarded.ListVersions, each
+// distinct line once; "" when it logged none.
+func (g *guardedRun) versions(id string, ev []string) string {
+	var seen []string
+	for _, s := range g.plan.Scenarios {
+		for _, l := range ev {
+			v, ok := strings.CutPrefix(l, s.Test+": "+guarded.ListVersions+": ")
+			if s.ID == id && ok && !slices.Contains(seen, v) {
+				seen = append(seen, v)
+			}
+		}
+	}
+	return strings.ReplaceAll(strings.Join(seen, "; "), "|", `\|`)
 }
 
 // m3Story is harness:DSH-M3, whose stage records carry an Evidence column.
