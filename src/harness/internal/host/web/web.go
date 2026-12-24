@@ -427,11 +427,11 @@ type Routes struct {
 	tabs      atomic.Pointer[Tabs]
 	layout    atomic.Pointer[Layout]
 	usage     atomic.Pointer[Usage]
-	// features is the Permissions-Policy with the allowances AllowFeature holds.
-	features features
 
 	mu    sync.Mutex // serialises swaps
 	table atomic.Pointer[table]
+	// features is the Permissions-Policy with the allowances AllowFeature holds.
+	features features
 }
 
 // New returns an empty table.

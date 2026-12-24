@@ -78,6 +78,9 @@ type Probe struct {
 	MinMajor int
 	// StartTimeout bounds the headless start; zero is StartTimeout.
 	StartTimeout time.Duration
+
+	// run runs the version reads; nil is subprocess.Run.
+	run runFunc
 }
 
 // Preflight is Probe{}.Preflight.
@@ -113,9 +116,13 @@ func (p Probe) Preflight(ctx context.Context) (Info, error) {
 	if err != nil {
 		return Info{}, err
 	}
+	run := p.run
+	if run == nil {
+		run = subprocess.Run
+	}
 	reread := func() string { return "" }
 	floor := cmp.Or(p.MinMajor, MinMajor)
-	info.Version = readVersion(ctx, info.Path, deadline, subprocess.Run)
+	info.Version = readVersion(ctx, info.Path, deadline, run)
 	if info.Version != "" {
 		if info.Major, err = majorOf(info.Version); err != nil {
 			return info, herr.Newf(ReasonUnavailable, "%s: %v", info.Path, err)
@@ -125,7 +132,7 @@ func (p Probe) Preflight(ctx context.Context) (Info, error) {
 		}
 	} else {
 		var stop func()
-		reread, stop = versionBeside(ctx, info.Path, deadline)
+		reread, stop = versionBeside(ctx, info.Path, deadline, run)
 		defer stop()
 	}
 	product, err := startHeadless(ctx, info.Path, deadline, timeout)
@@ -275,9 +282,9 @@ func readVersion(ctx context.Context, path string, deadline time.Time, run runFu
 // versionBeside reads path's version once more beside its headless start, for a
 // loaded machine on which the first read ran out of its time: a browser that then
 // fails to start is still told too old. version waits for the read; stop ends it.
-func versionBeside(ctx context.Context, path string, deadline time.Time) (version func() string, stop func()) {
+func versionBeside(ctx context.Context, path string, deadline time.Time, run runFunc) (version func() string, stop func()) {
 	ctx, cancel := context.WithCancel(ctx)
-	version = sync.OnceValue(func() string { return readVersion(ctx, path, deadline, subprocess.Run) })
+	version = sync.OnceValue(func() string { return readVersion(ctx, path, deadline, run) })
 	go version()
 	return version, func() { cancel(); version() }
 }
