@@ -1094,3 +1094,11 @@ No fields.
 | `inviteTTL` | string |  |  |  |
 | `maxShares` | integer |  |  |  |
 | `auditKept` | integer |  |  |  |
+
+## x.terminal.tools
+
+| Field | Kind | Required | Live | Secret |
+|---|---|---|---|---|
+| `enableBackground` | boolean or null |  |  |  |
+| `maxResultBytes` | integer |  |  |  |
+| `readUserTerminals` | boolean |  |  |  |

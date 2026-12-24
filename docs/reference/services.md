@@ -299,3 +299,4 @@ Every component a layer may name, the config type it takes, the services it prov
 | `x.browser.mcp` | `browsermcp.Config` |  |  | all |
 | `x.computer.mcp` | `computermcp.Config` |  |  | all |
 | `x.session-share` | `sessionshare.Config` | `x.session-share` |  | all |
+| `x.terminal.tools` | `termtools.Config` |  |  | all |

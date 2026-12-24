@@ -258,6 +258,53 @@ func TestTerminalTab(t *testing.T) {
 	if err := terms.Close(bg, "s1#1", ai.ID); err != nil {
 		t.Fatal(err)
 	}
+
+	// One the agent shares draws the island and has no revision, which would
+	// redraw it under the person. Taken over, it is listed once, loses the
+	// mark and closes like the user's own.
+	kind := term.Kind(term.Deps{Terms: func() (*userterm.Service, bool) { return svc, true }})
+	si, err := terms.Open(bg, "echo", terminal.StartRequest{Owner: "s1#1", Session: "s1", Size: proc.Size{Cols: 160, Rows: 40}, Shared: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stab, sid := term.AgentPrefix+si.ID, userterm.AgentID(si.ID)
+	body = aside(owner, stab)
+	if !strings.Contains(body, "<dsh-terminal") || !strings.Contains(body, term.Socket("s1", sid)) || !strings.Contains(body, "Type to take over") {
+		t.Errorf("a shared agent terminal's tab:\n%s", body)
+	}
+	if strings.Contains(aside(guest, stab), si.ID) {
+		t.Error("a guest sees the shared agent terminal")
+	}
+	entry := func() side.Tab {
+		t.Helper()
+		var found []side.Tab
+		for _, x := range kind.Tabs(bg, me.p, "s1") {
+			if x.ID == stab || x.ID == term.Prefix+sid {
+				found = append(found, x)
+			}
+		}
+		if len(found) != 1 || found[0].Rev != "" {
+			t.Fatalf("the shared terminal's tabs: %+v", found)
+		}
+		return found[0]
+	}
+	if !entry().Mark || kind.Close(bg, me.p, "s1", stab) == nil {
+		t.Error("the agent's shared terminal is not marked, or its tab could be closed")
+	}
+	hold, err := svc.Attach("s1", sid, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := hold.Input([]byte("x")); err != nil {
+		t.Fatal(err)
+	}
+	hold.Release()
+	if entry().Mark || !kind.Busy(bg, me.p, "s1", stab) {
+		t.Error("a terminal taken over keeps the agent's mark, or is not asked about")
+	}
+	if err := kind.Close(bg, me.p, "s1", stab); err != nil || len(svc.Agents("s1")) != 0 {
+		t.Errorf("closing the taken terminal: %v, left %+v", err, svc.Agents("s1"))
+	}
 	if h := header(owner); strings.Contains(h, "data-mark") {
 		t.Errorf("the mark outlives the agent terminal:\n%s", h)
 	}

@@ -6,7 +6,11 @@
 // output; this island sends input (byte 0, then the bytes typed) and its size
 // (byte 1, then columns and rows as big-endian uint16). The latest attachment
 // owns input; the socket (opened with ctl=1) frames its messages: byte 0 then
-// output, or byte 1 then {owner, cols, rows}, sent first and at each change.
+// output, or byte 1 then {owner, cols, rows, control}, sent first and at each
+// change. control is set for a terminal an agent opened: while it is "agent",
+// everyone follows the host's grid, and the first thing typed takes the
+// terminal over ("person"). So what xterm reports of the pointer and the focus,
+// which nobody typed, goes out as byte 2.
 // An owner fits the pane and sends its size; a viewer is read-only, follows the
 // host's grid and offers "Take control", which attaches again. An unexpected close shows
 // "disconnected" and reattaches with growing delays, in the role it had: a
@@ -24,6 +28,16 @@ const decoder = new TextDecoder();
 const maxSize = 32767;
 // Window reports (CSI Ps t) that xterm answers.
 const windowReports = new Set([11, 13, 14, 15, 16, 18, 19, 20, 21]);
+
+// What xterm sends for a pointer or a focus change: the focus report, the SGR
+// and X10 mouse reports, or, for the wheel over a full-screen program, arrow
+// keys, which only the event under way tells from typed ones.
+const pointing = /^\x1b\[(?:[IO]|<[\d;]+[Mm]|M[\s\S]{3})$/;
+const pointers = new Set(['wheel', 'mousedown', 'mouseup', 'mousemove', 'focus', 'blur', 'focusin', 'focusout']);
+
+export function reported(data, event) {
+  return pointing.test(data) || (!!event && pointers.has(event.type));
+}
 
 // mute registers handlers that consume the queries xterm would otherwise
 // answer through onData: status and cursor reports, device attributes, mode
@@ -86,8 +100,8 @@ export default class DshTerminal extends HTMLElement {
     this.term.loadAddon(this.fit);
     mute(this.term);
     this.term.open(this.screen);
-    this.term.onData((s) => this.owner && this.send(0, encoder.encode(s)));
-    this.term.onResize(() => this.owner && this.sendSize());
+    this.term.onData((s) => this.owner && this.send(reported(s, window.event) ? 2 : 0, encoder.encode(s)));
+    this.term.onResize(() => this.owner && this.by !== 'agent' && this.sendSize());
     this.sizer = new ResizeObserver(() => this.refit());
     this.sizer.observe(this.screen);
     this.connect(false);
@@ -121,8 +135,8 @@ export default class DshTerminal extends HTMLElement {
   }
 
   refit() {
-    if (!this.owner || this.screen.clientWidth === 0 || this.screen.clientHeight === 0) {
-      return false; // a viewer, or hidden: keep the host's size
+    if (!this.owner || this.by === 'agent' || this.screen.clientWidth === 0 || this.screen.clientHeight === 0) {
+      return false; // a viewer, the agent's, or hidden: keep the host's size
     }
     try {
       this.fit.fit();
@@ -142,14 +156,16 @@ export default class DshTerminal extends HTMLElement {
 
   show(state) {
     this.dataset.state = state;
-    const label = state === 'connected' ? (this.owner ? '' : (this.labels.viewer || 'viewer')) : (this.labels[state] || state);
+    const label = state === 'connected' ? (this.owner ? (this.labels[this.by] || '') : (this.labels.viewer || 'viewer')) : (this.labels[state] || state);
     this.status.textContent = label;
   }
 
   // govern applies the host's word on who owns input and the size.
   govern(ctl) {
     this.owner = !!ctl.owner;
+    this.by = ctl.control || '';
     this.dataset.owner = String(this.owner);
+    this.dataset.control = this.by;
     this.term.options.disableStdin = !this.owner;
     this.control.hidden = this.owner;
     this.show(this.dataset.state || 'connected');

@@ -748,6 +748,8 @@
   "term.control": "Take control",
   "term.viewer": "Viewing: another page has control.",
   "term.agent": "Agent terminal (read-only)",
+  "term.by-agent": "The agent has control. Type to take over.",
+  "term.by-person": "You have control. The agent can only read.",
   "work.run.title": "Workflow",
   "work.run.state.starting": "Starting",
   "work.run.state.running": "Running",

@@ -51,6 +51,8 @@ type env struct {
 	srv  *httptest.Server
 	svc  *userterm.Service
 	echo *usertermtest.Echo
+	// terms is the world service svc runs over, where an agent opens its own.
+	terms *terminal.Service
 }
 
 func newEnv(t *testing.T) *env { t.Helper(); return newEnvAs(t, owner) }
@@ -80,7 +82,7 @@ func newEnvAs(t *testing.T, p peer) *env {
 	}
 	srv := httptest.NewServer(routes)
 	t.Cleanup(srv.Close)
-	e := &env{srv: srv, svc: svc, echo: echo, tok: p.FormToken()}
+	e := &env{srv: srv, svc: svc, echo: echo, terms: terms, tok: p.FormToken()}
 	origin = e.srv.URL
 	return e
 }
@@ -435,5 +437,32 @@ func TestOnlyTheOwnerReachesTerminals(t *testing.T) {
 	}
 	if l := e.svc.List("s1"); l[0].Holds != 0 {
 		t.Fatal("a refused attach holds the terminal")
+	}
+}
+
+// TestAMessageTypedIntoAnAgentTerminalTakesControl: the socket of an agent's
+// terminal says who controls it; a report and a resize change nothing, input
+// hands it to the person.
+func TestAMessageTypedIntoAnAgentTerminalTakesControl(t *testing.T) {
+	e := newEnv(t)
+	ti, err := e.terms.Open(context.Background(), "echo", terminal.StartRequest{Owner: "agent", Session: "s1", Size: proc.Size{Cols: 160, Rows: 40}, Shared: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, _, err := e.dial(t, "/api/terminals/s1/"+url.PathEscape(userterm.AgentID(ti.ID))+"/socket?ctl=1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	awaitControl(t, c, terminals.Control{Owner: true, Cols: 160, Rows: 40, Control: userterm.ControlAgent})
+	for _, m := range [][]byte{append([]byte{terminals.MsgReport}, "\x1b[I"...), {terminals.MsgResize, 0, 90, 0, 20}, append([]byte{terminals.MsgInput}, "ls"...)} {
+		if err := c.Send(context.Background(), m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The resize before the input was dropped: the size is still the agent's.
+	awaitControl(t, c, terminals.Control{Owner: true, Cols: 160, Rows: 40, Control: userterm.ControlPerson})
+	if status, body := e.post(t, "/api/terminals/s1/"+url.PathEscape(userterm.AgentID(ti.ID))+"/close", nil); status != http.StatusNoContent {
+		t.Fatalf("close = %d %s", status, body)
 	}
 }

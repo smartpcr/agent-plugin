@@ -1,0 +1,20 @@
+# x.termtools: the model's terminals (X5, DH-D-XHOOKS-8, C220), an optional bundle
+# (DH-ADR-BUNDLE-1): one group, disabled by default, that no shipped profile
+# stacks. A layer that stacks it and sets `disabled: false` on x.termtools gives
+# the model terminal_open, _send, _read, _signal, _close and _list over the
+# terminal service. A person can watch such a terminal in the browser and take it
+# over by typing; the model can then read it and release it, nothing more.
+# readUserTerminals adds user_terminal_list and user_terminal_read, which read the
+# person's own terminals: what the model reads is logged and sent to its provider,
+# so it stays off until a layer turns it on.
+- insert:
+    - id: x.termtools
+      group: true
+      disabled: true
+      children:
+        - id: tools
+          name: x.terminal.tools
+          config:
+            enableBackground: true
+            maxResultBytes: 262144
+            readUserTerminals: false

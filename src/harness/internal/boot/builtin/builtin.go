@@ -160,6 +160,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/browsermcp"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/computermcp"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/sessionshare"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/x/termtools"
 )
 
 // Boot is the boot family's items.
@@ -497,12 +498,15 @@ func Computer() []catalog.Item { return []catalog.Item{computer.Item(), computer
 //     provider over the operator's computer-use MCP server, inserted by
 //     bundles/x.computermcp.yml;
 //   - x.session-share (C228, DH-D-XSHARE-1), the read-only live session share, which
-//     a layer inserts.
+//     a layer inserts;
+//   - x.terminal.tools (DH-D-XHOOKS-8, C220), the model's terminals, which a person
+//     can take over, inserted by bundles/x.termtools.yml.
 func X() []catalog.Item {
 	return []catalog.Item{
 		browsermcp.Item(),
 		computermcp.Item(),
 		{Name: sessionshare.Name, Component: sessionshare.Component, Config: reflect.TypeFor[sessionshare.Config](), Provides: []string{sessionshare.Key.Name()}},
+		termtools.Item(),
 	}
 }
 

@@ -4,9 +4,9 @@
 // each numbered chunk in order; only the latest live attachment's input and
 // resize reach the terminal, an earlier socket stays a viewer. A socket opened
 // with ?ctl=1 is told whether it owns input and the terminal's size, at once and
-// at each change (FrameControl). The socket closes when the terminal ends (1000), when
-// the peer or the host goes, or with 1011 on a message that is neither input
-// nor a resize. An attach to a closed terminal is answered 409, or, on a
+// at each change (FrameControl). A terminal an agent shares is attached to as
+// userterm.AgentID, and the first MsgInput takes it over from the agent. The socket closes when the terminal ends (1000), when
+// the peer or the host goes, or with 1011 on any other message. An attach to a closed terminal is answered 409, or, on a
 // ?ctl=1 socket, accepted and closed 1000 at once. It imports no other route
 // package (archtest rule 7).
 package terminals
@@ -34,6 +34,9 @@ const (
 	MsgInput byte = 0
 	// MsgResize is followed by the columns and rows, each a big-endian uint16.
 	MsgResize byte = 1
+	// MsgReport is followed by bytes the page's terminal reports that nobody
+	// typed (pointer and focus reports, the wheel): input that takes no control.
+	MsgReport byte = 2
 )
 
 // The first byte of a server message to a socket that opened with ?ctl=1; an
@@ -46,11 +49,15 @@ const (
 )
 
 // Control tells a typed socket whether it owns input and the terminal's size,
-// first and again at each change: a viewer follows the host's grid.
+// first and again at each change: a viewer follows the host's grid, and so does
+// everyone while an agent controls the terminal.
 type Control struct {
 	Owner bool `json:"owner"`
 	Cols  int  `json:"cols"`
 	Rows  int  `json:"rows"`
+	// Control is who types into a terminal an agent opened
+	// (userterm.ControlAgent or ControlPerson), absent for the user's own.
+	Control string `json:"control,omitempty"`
 }
 
 // Deps are what the routes read on each request.
@@ -194,7 +201,7 @@ func pump(a *userterm.Attached, down chan<- []byte, stop <-chan struct{}, typed 
 	control := func() bool {
 		changed = a.Changed()
 		owner, size := a.View()
-		b, _ := json.Marshal(Control{Owner: owner, Cols: size.Cols, Rows: size.Rows})
+		b, _ := json.Marshal(Control{Owner: owner, Cols: size.Cols, Rows: size.Rows, Control: a.Control()})
 		select {
 		case down <- append([]byte{FrameControl}, b...):
 			return true
@@ -234,7 +241,7 @@ out:
 	}
 }
 
-var errMessage = errors.New("routes/terminals: a message is neither input nor a resize")
+var errMessage = errors.New("routes/terminals: a message is neither input, a resize nor a report")
 
 // message applies one client message; a superseded socket's input and resize
 // are dropped, its output goes on. So is a message that races the terminal's
@@ -256,6 +263,8 @@ func apply(a *userterm.Attached, p []byte) error {
 	switch p[0] {
 	case MsgInput:
 		return a.Input(p[1:])
+	case MsgReport:
+		return a.Report(p[1:])
 	case MsgResize:
 		if len(p) != 5 {
 			return errMessage

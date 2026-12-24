@@ -113,8 +113,11 @@ func claim(addr string) bool {
 }
 
 // AgentPrefix starts the address of an agent's terminal tab: the roster lists
-// the session's agent terminals after the user's, marked, and their body is
-// the screen, read-only (DH-ADR-UISIDE-7).
+// the session's agent terminals after the user's, marked. A shell tool's body
+// is the screen, read-only (DH-ADR-UISIDE-7); one the agent shares draws the
+// island, and a person who types into it owns it from then on
+// (DH-ADR-XHOOKS-8): the tab keeps its address, loses the mark and closes as
+// the user's own.
 const AgentPrefix = "aterm:"
 
 type agentData struct{ Label, Screen string }
@@ -156,6 +159,9 @@ func Kind(d Deps) side.Kind {
 			if id, ok := strings.CutPrefix(addr, AgentPrefix); ok {
 				svc, up := d.terms()
 				if up && isOwner(rq.Principal) {
+					if a, ok := agentTerm(svc, string(sid), id); ok && a.Control != "" && !a.Exited {
+						return d.island(ctx, rq, sid, userterm.AgentID(id)), nil
+					}
 					if screen, ok := svc.AgentScreen(string(sid), id); ok {
 						return agentView.HTML(rq, agentData{Label: rq.T(msg.TermAgent), Screen: screen})
 					}
@@ -166,15 +172,7 @@ func Kind(d Deps) side.Kind {
 			if !isOwner(rq.Principal) || !d.running(string(sid), id) {
 				return goneView.HTML(rq, goneData{New: NewPath(string(sid)), Token: rq.FormToken})
 			}
-			return d.Shell.RenderIsland(ctx, rq, Tag, shell.Scope{Session: string(sid), Key: id, Data: Init{
-				Socket: Socket(string(sid), id),
-				Labels: map[string]string{
-					"disconnected": rq.T(msg.TermDisconnected),
-					"ended":        rq.T(msg.TermEnded),
-					"control":      rq.T(msg.TermControl),
-					"viewer":       rq.T(msg.TermViewer),
-				},
-			}}), nil
+			return d.island(ctx, rq, sid, id), nil
 		},
 		Tabs: func(_ context.Context, who access.Principal, sid session.ID) []side.Tab {
 			svc, ok := d.terms()
@@ -183,12 +181,19 @@ func Kind(d Deps) side.Kind {
 			}
 			var out []side.Tab
 			for _, i := range svc.List(string(sid)) {
-				out = append(out, side.Tab{ID: Prefix + i.ID, Addr: Prefix + i.ID})
+				if i.Control == "" { // else it is among Agents
+					out = append(out, side.Tab{ID: Prefix + i.ID, Addr: Prefix + i.ID})
+				}
 			}
 			for _, a := range svc.Agents(string(sid)) {
-				if !a.Exited {
-					out = append(out, side.Tab{ID: AgentPrefix + a.ID, Addr: AgentPrefix + a.ID, Mark: true, Rev: strconv.FormatUint(a.Seq, 10)})
+				if a.Exited {
+					continue
 				}
+				t := side.Tab{ID: AgentPrefix + a.ID, Addr: AgentPrefix + a.ID, Mark: a.Control != userterm.ControlPerson}
+				if a.Control == "" { // the island draws its own output
+					t.Rev = strconv.FormatUint(a.Seq, 10)
+				}
+				out = append(out, t)
 			}
 			return out
 		},
@@ -197,7 +202,7 @@ func Kind(d Deps) side.Kind {
 			if !ok || !who.IsOwner() {
 				return false
 			}
-			id := strings.TrimPrefix(addr, Prefix)
+			id := userID(addr)
 			return slices.ContainsFunc(svc.List(string(sid)), func(i userterm.Info) bool {
 				return i.ID == id && !i.Exited && i.Activity != string(terminal.Idle)
 			})
@@ -206,20 +211,55 @@ func Kind(d Deps) side.Kind {
 			if !who.IsOwner() {
 				return nil
 			}
-			// The agent owns its terminal; refuse rather than let the tab reappear.
-			if strings.HasPrefix(addr, AgentPrefix) {
-				return errors.New("term: an agent terminal closes only when its agent exits")
-			}
 			svc, ok := d.terms()
 			if !ok {
 				return errors.New("term: terminals are not running")
 			}
-			id := strings.TrimPrefix(addr, Prefix)
+			id := userID(addr)
+			// The agent owns its terminal until a person takes it over; refuse
+			// rather than let the tab reappear.
+			if term, ok := strings.CutPrefix(addr, AgentPrefix); ok {
+				if a, ok := agentTerm(svc, string(sid), term); ok && a.Control != userterm.ControlPerson {
+					return errors.New("term: an agent terminal closes only when its agent exits")
+				}
+			}
 			if !slices.ContainsFunc(svc.List(string(sid)), func(i userterm.Info) bool { return i.ID == id }) {
 				return nil
 			}
 			return svc.Close(ctx, string(sid), id)
 		}}
+}
+
+// userID is the user terminal id of a tab's address.
+func userID(addr string) string {
+	if term, ok := strings.CutPrefix(addr, AgentPrefix); ok {
+		return userterm.AgentID(term)
+	}
+	return strings.TrimPrefix(addr, Prefix)
+}
+
+func agentTerm(svc *userterm.Service, sid, id string) (userterm.AgentTerm, bool) {
+	all := svc.Agents(sid)
+	i := slices.IndexFunc(all, func(a userterm.AgentTerm) bool { return a.ID == id })
+	if i < 0 {
+		return userterm.AgentTerm{}, false
+	}
+	return all[i], true
+}
+
+// island is <dsh-terminal> attached to user terminal id of sid.
+func (d Deps) island(ctx context.Context, rq ui.Req, sid session.ID, id string) ui.SafeHTML {
+	return d.Shell.RenderIsland(ctx, rq, Tag, shell.Scope{Session: string(sid), Key: id, Data: Init{
+		Socket: Socket(string(sid), id),
+		Labels: map[string]string{
+			"disconnected": rq.T(msg.TermDisconnected),
+			"ended":        rq.T(msg.TermEnded),
+			"control":      rq.T(msg.TermControl),
+			"viewer":       rq.T(msg.TermViewer),
+			"agent":        rq.T(msg.TermByAgent),
+			"person":       rq.T(msg.TermByPerson),
+		},
+	}})
 }
 
 func (d Deps) terms() (*userterm.Service, bool) {
