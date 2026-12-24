@@ -95,7 +95,7 @@ type Options struct {
 	// Client reaches authorization servers (an egress client). Redirects are
 	// refused whatever its CheckRedirect says. Nil makes the manager offline:
 	// it sends nothing, so Link and refresh fail ReasonAuthorizationRequired,
-	// and Unlink deletes the grant without revoking it.
+	// and SignOut deletes the grant without revoking it.
 	Client *http.Client
 	// Origin is the host listener's origin ("http://127.0.0.1:7777"). The
 	// redirect URI is Origin() + CallbackPath(server).
@@ -154,6 +154,28 @@ type Account struct {
 	Expires time.Time
 	// Problem is the error code of an Unavailable account, never a value.
 	Problem string
+}
+
+// RevocationOutcome is what became of the revocation a sign-out asks for.
+type RevocationOutcome string
+
+const (
+	// RevocationAccepted: the revocation endpoint answered success.
+	RevocationAccepted RevocationOutcome = "accepted"
+	// RevocationFailed: the service did not confirm it, or nothing could be
+	// sent; the authorization may still stand there.
+	RevocationFailed RevocationOutcome = "failed"
+	// RevocationUnsupported: the grant names no revocation endpoint.
+	RevocationUnsupported RevocationOutcome = "unsupported"
+	// RevocationNone: there was no saved grant.
+	RevocationNone RevocationOutcome = "none"
+)
+
+// Revocation is the outcome of a sign-out's revocation. Reason is the error
+// code of a failed one, never the service's text, an address or a token.
+type Revocation struct {
+	Outcome RevocationOutcome
+	Reason  string
 }
 
 // grant is the non-token part of a saved grant (the /grant entry).

@@ -245,8 +245,12 @@ func TestUnlinkWhileSharingIsOff(t *testing.T) {
 		t.Fatal("the linked account saved nothing under secret://mcp/web")
 	}
 	w.sharingOff(t)
-	if err := w.accts.Unlink(ctx, "web"); err != nil {
-		t.Fatalf("unlink while sharing is off = %v; want the grant deleted", err)
+	rev, err := w.accts.SignOut(ctx, "web")
+	if err != nil {
+		t.Fatalf("sign-out while sharing is off = %v; want the grant deleted", err)
+	}
+	if want := (oauth.Revocation{Outcome: oauth.RevocationFailed, Reason: string(oauth.ReasonAuthorizationRequired)}); rev != want {
+		t.Fatalf("revocation = %+v; want %+v", rev, want)
 	}
 	if left := w.saved(t); len(left) != 0 {
 		t.Fatalf("unlink left %v", left)
@@ -257,22 +261,48 @@ func TestUnlinkWhileSharingIsOff(t *testing.T) {
 	w.revokeWarning(t, string(oauth.ReasonAuthorizationRequired))
 }
 
-// P-37 (4) on the production path: the issuer refuses the revocation. The
-// failure reaches the host log as one warning that names the server and the
-// reason only, no token is in any log message, and the grant and every token
-// are deleted anyway.
+// P-37 (4) and P-214 (1) on the production path: the issuer refuses the
+// revocation, or the saved token or grant record cannot be read, so nothing is
+// sent. The failure is returned and reaches the host log as one warning that
+// names the server and the reason only, no token is in any log message, and the
+// grant and every token are deleted anyway.
 func TestFailedRevokeIsLoggedByReason(t *testing.T) {
-	w := linkWeb(t, fakeoauth.Options{AccessTokens: []string{"tok-XYZ"}, RevokeStatus: http.StatusServiceUnavailable})
-	if err := w.accts.Unlink(context.Background(), "web"); err != nil {
-		t.Fatalf("unlink after a refused revocation = %v; want the grant deleted", err)
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name   string
+		breaks func(linkedWeb) error
+		asked  int
+		reason string
+	}{
+		{"refused", nil, 1, string(oauth.ReasonIssuer)},
+		{"token unreadable", func(w linkedWeb) error {
+			return w.store.Unset(ctx, secret.MustParse("secret://mcp/web/g1/refresh"))
+		}, 0, string(secret.ReasonNotConfigured)},
+		{"grant unreadable", func(w linkedWeb) error {
+			_, err := w.store.Set(ctx, secret.MustParse("secret://mcp/web/grant"), secret.NewValue("not json"), secret.AnyRevision)
+			return err
+		}, 0, string(oauth.ReasonAuthorizationRequired)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := linkWeb(t, fakeoauth.Options{AccessTokens: []string{"tok-XYZ"}, RevokeStatus: http.StatusServiceUnavailable})
+			if tc.breaks != nil {
+				if err := tc.breaks(w); err != nil {
+					t.Fatal(err)
+				}
+			}
+			rev, err := w.accts.SignOut(ctx, "web")
+			if want := (oauth.Revocation{Outcome: oauth.RevocationFailed, Reason: tc.reason}); err != nil || rev != want {
+				t.Fatalf("sign-out = %+v, %v; want %+v and the grant deleted", rev, err, want)
+			}
+			if c := w.iss.Counts(); c.Revocations != tc.asked {
+				t.Fatalf("issuer counts %+v; want %d revocations", c, tc.asked)
+			}
+			if left := w.saved(t); len(left) != 0 {
+				t.Fatalf("sign-out left %v", left)
+			}
+			w.revokeWarning(t, tc.reason)
+		})
 	}
-	if c := w.iss.Counts(); c.Revocations != 1 {
-		t.Fatalf("issuer counts %+v; want one revocation", c)
-	}
-	if left := w.saved(t); len(left) != 0 {
-		t.Fatalf("unlink left %v", left)
-	}
-	w.revokeWarning(t, string(oauth.ReasonIssuer))
 }
 
 // revokeWarning checks the host log: exactly one revocation warning, naming
@@ -351,7 +381,7 @@ func TestUnlinkWaitsForAWithdrawnLink(t *testing.T) {
 			return true
 		}
 		for _, g := range goroutines() {
-			if strings.Contains(g, "[sync.Mutex.Lock") && strings.Contains(g, "oauth.(*Manager).Unlink") {
+			if strings.Contains(g, "[sync.Mutex.Lock") && strings.Contains(g, "oauth.(*Manager).SignOut") {
 				return true
 			}
 		}

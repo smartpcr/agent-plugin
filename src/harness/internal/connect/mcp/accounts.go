@@ -123,20 +123,27 @@ func (a *Accounts) Link(ctx context.Context, server string) (string, error) {
 	return m.Link(ctx, server)
 }
 
-// Unlink revokes and forgets server's grant; the server is reached again,
-// without it. Forgetting needs only the secret store: while the sharing gate
-// or the egress service withholds the issuer client, the revocation is not
-// sent and the grant is deleted anyway.
+// Unlink is SignOut without the revocation's outcome.
 func (a *Accounts) Unlink(ctx context.Context, server string) error {
+	_, err := a.SignOut(ctx, server)
+	return err
+}
+
+// SignOut revokes and forgets server's grant and says what became of the
+// revocation; the server is reached again, without the grant. Forgetting needs
+// only the secret store: while the sharing gate or the egress service withholds
+// the issuer client, the revocation is not sent, which is a failed one, and the
+// grant is deleted anyway.
+func (a *Accounts) SignOut(ctx context.Context, server string) (oauth.Revocation, error) {
 	m, err := a.manager()
 	if err != nil {
 		if m, err = a.offline(); err != nil {
-			return err
+			return oauth.Revocation{}, err
 		}
 	}
-	err = m.Unlink(ctx, server)
+	rev, err := m.SignOut(ctx, server)
 	a.changed(server)
-	return err
+	return rev, err
 }
 
 // offline is a manager over the secret store without a client (it sends
