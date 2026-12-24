@@ -85,13 +85,22 @@ func served(t *testing.T, root *cordis.Context, names ...string) *web.Routes {
 }
 
 // panel is the header's session panel of s1, with the sections of d, as who
-// sees it.
+// sees it. The LAN principal may open the panel, so what it lacks is the
+// sections' own choice.
 func panel(t *testing.T, d openin.Deps, who access.Principal, routes ...string) string {
 	t.Helper()
 	root, sh := testkit.Tree(t), shell.New()
 	table := served(t, root, routes...)
 	d.Routes = func() *web.Routes { return table }
+	acc := access.NewService(root)
 	for _, err := range []error{
+		acc.RegisterPolicy(nil, lan.Kind, access.PolicyFunc(func(access.Principal) []access.Binding {
+			return []access.Binding{{
+				Role:     access.Role{Name: "panel", ResourceKind: access.ResourceSession, Actions: []string{sessionpanel.RouteName}},
+				Resource: access.Resource{Kind: access.ResourceSession, ID: "s1"},
+			}}
+		})),
+		func() error { _, err := access.Key.Provide(root, acc); return err }(),
 		func() error { _, err := shell.Key.Provide(root, sh); return err }(),
 		func() error { _, err := web.Key.Provide(root, table); return err }(),
 		func() error { _, err := prefs.Key.Provide(root, prefs.NewMemory()); return err }(),

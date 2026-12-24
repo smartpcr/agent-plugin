@@ -39,6 +39,7 @@ func TestComponentWiring(t *testing.T) {
 		Peer: func(*http.Request) (listen.Peer, bool) { return me, true }})
 	for _, err := range []error{
 		func() error { _, err := shell.Key.Provide(root, sh); return err }(),
+		func() error { _, err := access.Key.Provide(root, access.NewService(root)); return err }(),
 		func() error { _, err := web.Key.Provide(root, routes); return err }(),
 		func() error { _, err := prefs.Key.Provide(root, store); return err }(),
 		sh.Declare(root, shell.Region{Name: shell.RegionHeader, Kind: shell.List}),
@@ -137,8 +138,8 @@ func TestComponentWiring(t *testing.T) {
 	if !strings.Contains(body, `data-session="s1" data-docked`) || !strings.Contains(body, `name="docked" value="off"`) || !strings.Contains(body, "Undock") {
 		t.Errorf("a stored keep-docked does not dock the panel:\n%s", body)
 	}
-	if other := sh.RenderRegion(context.Background(), ui.Req{Lang: "en", Principal: ui.Principal{Kind: "peer", ID: "p2"}},
-		shell.RegionHeader, shell.Scope{Session: "s1"}, ui.SafeHTML{}).String(); strings.Contains(other, "data-docked") {
+	if other := sh.RenderRegion(context.Background(), ui.Req{Lang: "en", Principal: ui.Principal{Kind: me.p.Kind, ID: "p2"}},
+		shell.RegionHeader, shell.Scope{Session: "s1"}, ui.SafeHTML{}).String(); strings.Contains(other, "data-docked") || !strings.Contains(other, `id="session-panel-toggle"`) {
 		t.Errorf("one person's keep-docked docks another's panel:\n%s", other)
 	}
 	if code := post("s1", "sideways"); code < 400 {

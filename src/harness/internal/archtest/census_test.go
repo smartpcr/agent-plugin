@@ -33,6 +33,20 @@ func TestEgressCensus(t *testing.T) {
 	for _, v := range CheckCensus(graph, census) {
 		t.Error(v)
 	}
+	provesNeverDials(t, census)
+}
+
+// provesNeverDials checks the module's source against every claim of census that
+// a package never dials (P-205 (3)).
+func provesNeverDials(t *testing.T, census []CensusEntry) {
+	t.Helper()
+	bad, err := NeverDialsSources(os.DirFS(moduleDirs[HarnessModule]), census)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range bad {
+		t.Error(v)
+	}
 }
 
 func readCensus(t *testing.T, file string) []CensusEntry {
@@ -170,9 +184,11 @@ func TestSendersHoldAKindInEveryGraph(t *testing.T) {
 	if t.Failed() {
 		return
 	}
-	for _, v := range CheckSenders(DialCapable(dsh), DialCapable(wider), readCensus(t, SenderCensusFile)) {
+	outside := readCensus(t, SenderCensusFile)
+	for _, v := range CheckSenders(DialCapable(dsh), DialCapable(wider), outside) {
 		t.Error(v)
 	}
+	provesNeverDials(t, outside)
 }
 
 // A sender only a tagged or unlinked graph holds fails CheckSenders with no
