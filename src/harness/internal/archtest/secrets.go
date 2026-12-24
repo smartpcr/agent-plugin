@@ -41,7 +41,7 @@ var RevealCallers = []string{
 	// linked server. serverForm puts a token into the form of the authorization
 	// server's own endpoints: the refresh token for the refresh grant, and for
 	// revocation the refresh token, or the access token when the grant has
-	// none. load decodes the grant record, which holds no token.
+	// none. read decodes the grant record, which holds no token.
 	"internal/connect/mcp/oauth",
 }
 

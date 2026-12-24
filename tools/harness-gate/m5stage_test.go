@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,7 +15,8 @@ import (
 // m5Fixture is a committed harness:DSH-M5 fixture root: open (DH-S-48 open, batch
 // 54.7 rehearsed), closed (DH-S-48's golden ClosureRecord, DH-S-49..DH-S-57 built by
 // open records while built-through reads DH-S-11, batches 50.9, 52.14, 54.7 and 56.10
-// counted) or skeletons (the eleven stage records with a row per owed step).
+// counted), skeletons (the eleven stage records with a row per owed step) or unbuilt
+// (DH-S-48 open, built-through DH-S-11, no other record: P-213).
 func m5Fixture(name string) string { return filepath.Join("closure", "testdata", "m5", name) }
 
 func runM5(t *testing.T, cmd func([]string, *bytes.Buffer, *bytes.Buffer) int, args ...string) (int, string) {
@@ -32,13 +34,37 @@ func milestoneCmd(args []string, out, errb *bytes.Buffer) int { return runMilest
 // Scenario: Entry refuses DH-S-58 while DH-S-48 is open (e2e-scenarios.md Phase 1):
 // exit 1 naming DH-S-48 and D-M5-1 on the open fixture, 0 on the closed one; a build
 // start, a rehearsal and a gate row are admitted while DH-S-48 is open, a counted
-// guarded record is not.
+// guarded record is not. On the unbuilt fixture (P-213) a rehearsal of a stage with a
+// guarded batch starts and names what its counted run waits for; every run that
+// counts, a build start and a rehearsal of any other stage are refused.
 func TestM5EntryWaitsForDHS48(t *testing.T) {
+	const s48 = "is refused while DH-S-48 has no closed ClosureRecord"
+	unbuilt := func(prefix, stage string, needs ...int) []string {
+		var out []string
+		for _, n := range needs {
+			out = append(out, fmt.Sprintf("%s%s: entry needs DH-S-%d built; it is not\n", prefix, stage, n))
+		}
+		return out
+	}
+	const open = "not counted: "
+	seven := []int{25, 29, 31, 33, 34, 37, 43}
+	refusedSeven := func(blockers int) []string {
+		return append(unbuilt("  - ", "DH-S-52", seven...), fmt.Sprintf("%d blockers", blockers))
+	}
 	for _, c := range []struct {
 		root, stage, run string
 		code             int
 		want             []string
 	}{
+		{"unbuilt", "DH-S-52", "rehearsal", 0, append(unbuilt(open, "DH-S-52", seven...), open+"DH-S-52: a guarded record marked counted "+s48, "admitted: a rehearsal never counts")},
+		{"unbuilt", "DH-S-52", "counted", 1, append(refusedSeven(8), "a guarded record marked counted "+s48)},
+		{"unbuilt", "DH-S-52", "closure", 1, append(refusedSeven(8), "a stage closure record "+s48)},
+		{"unbuilt", "DH-S-52", "build", 1, refusedSeven(7)},
+		{"unbuilt", "DH-S-50", "rehearsal", 0, []string{open + "DH-S-50: a guarded record marked counted " + s48}},
+		{"unbuilt", "DH-S-54", "rehearsal", 0, unbuilt(open, "DH-S-54", 13, 26, 41, 42, 52)},
+		{"unbuilt", "DH-S-56", "rehearsal", 0, unbuilt(open, "DH-S-56", 38, 44, 49, 50, 52)},
+		{"unbuilt", "DH-S-51", "rehearsal", 1, append(unbuilt("  - ", "DH-S-51", 35, 43), "2 blockers")},
+		{"unbuilt", "DH-S-59", "rehearsal", 1, []string{"entry needs DH-S-58 closed", "DH-S-48 has no closed ClosureRecord (D-M5-1)"}},
 		{"open", "DH-S-58", "", 1, []string{"DH-S-58 run refused", "DH-S-48 has no closed ClosureRecord (D-M5-1)", "guarded batch 54.7 complete; it is rehearsed, not counted"}},
 		{"closed", "DH-S-58", "", 0, []string{"DH-S-58 run admitted"}},
 		{"open", "DH-S-58", "gate", 0, []string{"DH-S-58 gate row admitted"}},
@@ -55,6 +81,9 @@ func TestM5EntryWaitsForDHS48(t *testing.T) {
 		code, out := runM5(t, entryCmd, args...)
 		if code != c.code || !m4Contains(out, c.want...) {
 			t.Errorf("entry %s %s --run %q: exit %d\n%s\nwant exit %d naming %q", c.root, c.stage, c.run, code, out, c.code, c.want)
+		}
+		if c.code != 0 && (strings.Contains(out, "admitted") || strings.Contains(out, open)) {
+			t.Errorf("entry %s %s --run %q is refused, yet prints an admission:\n%s", c.root, c.stage, c.run, out)
 		}
 	}
 	for _, args := range [][]string{

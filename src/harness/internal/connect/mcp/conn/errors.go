@@ -4,9 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/mark3labs/mcp-go/client/transport"
 	"github.com/mark3labs/mcp-go/mcp"
+
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 )
 
 // Kind is the closed set of MCP failure kinds (area doc §6.2, outcome codes
@@ -98,6 +101,8 @@ func classify(ctx context.Context, t *trace, err error) error {
 		errors.Is(err, transport.ErrOAuthAuthorizationRequired),
 		errors.Is(err, transport.ErrUnauthorized):
 		return &Error{Kind: AuthorizationRequired, Message: err.Error(), Err: err}
+	case herr.Has(err, herr.Reason(AuthorizationRequired)):
+		return &Error{Kind: AuthorizationRequired, Message: unsent(err), Err: err}
 	case t.rpcErr != nil:
 		return &Error{Kind: RequestFailed, Code: t.rpcErr.Code, Message: t.rpcErr.Message, Err: err}
 	case t.answered:
@@ -107,6 +112,17 @@ func classify(ctx context.Context, t *trace, err error) error {
 	default:
 		return &Error{Kind: ConnectionClosed, Message: "the connection closed during the request; whether it took effect is unknown", Err: err}
 	}
+}
+
+// unsent is the text of the account's own refusal in err, without the reason
+// (Error adds it) and without the request's address, which http.Client puts
+// around it.
+func unsent(err error) string {
+	var own *herr.Error
+	if !errors.As(err, &own) {
+		return ""
+	}
+	return strings.TrimPrefix(own.Error(), string(AuthorizationRequired)+": ")
 }
 
 func invalid(format string, args ...any) error {

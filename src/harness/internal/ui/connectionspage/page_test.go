@@ -1,11 +1,13 @@
 package connectionspage_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"html"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -57,6 +59,8 @@ func (noKey) Search(context.Context, connweb.SearchRequest) (connweb.SearchResul
 // of the OAuth servers "tickets" and "wiki" behind the stub issuer.
 type accountsRig struct {
 	iss   *fakeoauth.Issuer
+	store *secret.Store
+	log   bytes.Buffer
 	m     *oauth.Manager
 	deps  settings.Deps
 	mu    sync.Mutex
@@ -65,16 +69,17 @@ type accountsRig struct {
 
 func newAccountsRig(t *testing.T) *accountsRig {
 	t.Helper()
-	r := &accountsRig{iss: fakeoauth.New(t, fakeoauth.Options{ClientID: "dsh", AccessTokens: []string{accessToken}})}
+	return newAccountsRigWith(t, fakeoauth.Options{})
+}
+
+// newAccountsRigWith is newAccountsRig with the issuer configured by o.
+func newAccountsRigWith(t *testing.T, o fakeoauth.Options) *accountsRig {
+	t.Helper()
+	o.ClientID, o.AccessTokens = "dsh", []string{accessToken}
+	r := &accountsRig{iss: fakeoauth.New(t, o)}
 	dir := filepath.Join(t.TempDir(), "secrets")
-	store := secret.NewStore(file.New(dir, file.Options{Keys: keychain.Key(keychain.NewMemory(), dir)}))
-	var err error
-	r.m, err = oauth.New(oauth.Options{Secrets: store, Client: r.iss.Client(), Origin: func() string { return "http://127.0.0.1:7777" }},
-		oauth.Server{Name: "wiki", Issuer: r.iss.URL, Resource: "http://127.0.0.1:9/wiki", ClientID: "dsh"},
-		oauth.Server{Name: "tickets", Issuer: r.iss.URL, Resource: "http://127.0.0.1:9/tickets", ClientID: "dsh"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	r.store = secret.NewStore(file.New(dir, file.Options{Keys: keychain.Key(keychain.NewMemory(), dir)}))
+	r.m = r.manager(t, r.iss.Client())
 	svc := connweb.New(connweb.Config{})
 	if _, err := svc.RegisterSearch(noKey{}); err != nil {
 		t.Fatal(err)
@@ -99,6 +104,20 @@ func newAccountsRig(t *testing.T) *accountsRig {
 		},
 	}
 	return r
+}
+
+// manager is the rig's accounts over its store; without a client it is the
+// manager of an account service whose MCP sharing is off.
+func (r *accountsRig) manager(t *testing.T, client *http.Client) *oauth.Manager {
+	t.Helper()
+	m, err := oauth.New(oauth.Options{Secrets: r.store, Client: client, Origin: func() string { return "http://127.0.0.1:7777" },
+		Log: slog.New(slog.NewTextHandler(&r.log, nil))},
+		oauth.Server{Name: "wiki", Issuer: r.iss.URL, Resource: "http://127.0.0.1:9/wiki", ClientID: "dsh"},
+		oauth.Server{Name: "tickets", Issuer: r.iss.URL, Resource: "http://127.0.0.1:9/tickets", ClientID: "dsh"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return m
 }
 
 // approve is the person authorizing the page authURL in a browser.
@@ -150,7 +169,9 @@ func (v views) Accounts(context.Context) []connector.AccountView { return v }
 type fixedAccounts []oauth.Account
 
 func (f fixedAccounts) Accounts(context.Context) []oauth.Account { return f }
-func (fixedAccounts) Unlink(context.Context, string) error       { return nil }
+func (fixedAccounts) SignOut(context.Context, string) (oauth.Revocation, error) {
+	return oauth.Revocation{Outcome: oauth.RevocationNone}, nil
+}
 func (fixedAccounts) Link(context.Context, string) (string, error) {
 	return "", herr.New("oauth/issuer", "the server said token=quoted-secret")
 }
@@ -257,7 +278,7 @@ func TestLinkAndUnlinkRoutes(t *testing.T) {
 	}
 	r.approve(t, "wiki", html.UnescapeString(m[1]))
 	code, body = post("/connections/wiki/sign-out", fields)
-	if code != http.StatusOK || !strings.Contains(body, `data-outcome="unlinked"`) || !strings.Contains(body, `id="account-wiki" data-phase="unlinked"`) {
+	if code != http.StatusOK || !strings.Contains(body, `data-outcome="unlinked" data-revocation="accepted"`) || !strings.Contains(body, `id="account-wiki" data-phase="unlinked"`) {
 		t.Fatalf("sign-out = %d:\n%s", code, body)
 	}
 	if r.iss.Counts().Revocations == 0 {
@@ -280,6 +301,90 @@ func TestLinkAndUnlinkRoutes(t *testing.T) {
 	}
 	if code, _ := serve(t, owner, settings.ConnectionAccountRoutes(settings.Deps{}))("/connections/wiki/sign-out", fields); code != http.StatusNotFound {
 		t.Errorf("without an account service = %d, want 404", code)
+	}
+}
+
+// Scenario "Sign-out says what became of the revocation" (P-214 (1), (2)): the
+// answer names the revocation's outcome, and a failed one its reason code and
+// what to do at the service. The issuer is asked at most once; the grant and
+// its tokens go in every case; and each failed revocation is one warning with
+// the server's name and the code only.
+func TestSignOutSaysWhatBecameOfTheRevocation(t *testing.T) {
+	const grant, accessRef, refreshRef = "secret://mcp/wiki/grant", "secret://mcp/wiki/g1/access", "secret://mcp/wiki/g1/refresh"
+	forget := func(t *testing.T, r *accountsRig) {
+		for _, ref := range []string{accessRef, refreshRef} {
+			if err := r.store.Unset(t.Context(), secret.MustParse(ref)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	record := func(v string) func(*testing.T, *accountsRig) {
+		return func(t *testing.T, r *accountsRig) {
+			if _, err := r.store.Set(t.Context(), secret.MustParse(grant), secret.NewValue(v), secret.AnyRevision); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	const remove = " Remove the authorization at the service."
+	for _, c := range []struct {
+		name     string
+		issuer   fakeoauth.Options
+		unlinked bool
+		breaks   func(*testing.T, *accountsRig)
+		outcome  string
+		reason   string
+		text     string
+		asked    int
+	}{
+		{name: "accepted", outcome: "accepted", text: " The service accepted the revocation.", asked: 1},
+		{name: "refused", issuer: fakeoauth.Options{RevokeStatus: http.StatusServiceUnavailable}, outcome: "failed", reason: "oauth/issuer-failed", asked: 1},
+		{name: "sharing off", breaks: func(t *testing.T, r *accountsRig) { r.m = r.manager(t, nil) }, outcome: "failed", reason: "mcp/authorization-required"},
+		{name: "tokens gone", breaks: forget, outcome: "failed", reason: "secret/not-configured"},
+		{name: "grant not JSON", breaks: record("not json"), outcome: "failed", reason: "mcp/authorization-required"},
+		{name: "refused address", breaks: record(`{"revocationEndpoint":"http://issuer.example/revoke","hasRefresh":true,"generation":1}`), outcome: "failed", reason: "oauth/insecure-endpoint"},
+		{name: "no endpoint", issuer: fakeoauth.Options{NoRevoke: true}, outcome: "unsupported", text: " The service offers no revocation." + remove},
+		{name: "no grant", unlinked: true, outcome: "none"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := newAccountsRigWith(t, c.issuer)
+			if !c.unlinked {
+				r.link(t, "wiki")
+			}
+			if c.breaks != nil {
+				c.breaks(t, r)
+			}
+			owner := peer{access.OwnerPrincipal()}
+			code, body := serve(t, owner, settings.ConnectionAccountRoutes(r.deps))("/connections/wiki/sign-out", url.Values{web.TokenField: {owner.FormToken()}})
+			text := c.text
+			if c.outcome == "failed" {
+				text = " The revocation was not confirmed: <code>" + c.reason + "</code>." + remove
+			}
+			want := `<div class="settings-note" id="account-wiki-answer" role="status" data-outcome="unlinked" data-revocation="` + c.outcome + `">wiki is unlinked.` + text + `</div>`
+			if code != http.StatusOK || !strings.Contains(body, want) {
+				t.Errorf("sign-out = %d, want %s in:\n%s", code, want, body)
+			}
+			if n := r.iss.Counts().Revocations; n != c.asked {
+				t.Errorf("the issuer was asked for %d revocations, want %d", n, c.asked)
+			}
+			left, err := r.store.Stored(t.Context())
+			if err != nil || len(left) != 0 {
+				t.Errorf("the store keeps %v (%v)", left, err)
+			}
+			var warned []string
+			for line := range strings.Lines(r.log.String()) {
+				if strings.Contains(line, "level=WARN") {
+					warned = append(warned, line)
+				}
+			}
+			if c.outcome != "failed" && len(warned) != 0 || c.outcome == "failed" && (len(warned) != 1 || !strings.HasSuffix(warned[0], " server=wiki reason="+c.reason+"\n")) {
+				t.Errorf("warnings %q; want one for a failed revocation, naming wiki and %s", warned, c.reason)
+			}
+			for _, hidden := range []string{accessToken, "refresh-", fakeoauth.RefusedText, "issuer.example", r.iss.URL} {
+				if strings.Contains(body+r.log.String(), hidden) {
+					t.Errorf("the answer or the log holds %q", hidden)
+				}
+			}
+		})
 	}
 }
 
@@ -397,7 +502,7 @@ func TestPhasesUpdateOnTheStream(t *testing.T) {
 	w.after(t, at, `id="account-wiki" data-phase="unlinked"`)
 }
 
-// linkingAccount is "wiki" waiting for its authorization; Unlink ends the wait
+// linkingAccount is "wiki" waiting for its authorization; SignOut ends the wait
 // in the phase after and answers err.
 type linkingAccount struct {
 	fixedAccounts
@@ -413,9 +518,9 @@ func (l *linkingAccount) Accounts(context.Context) []oauth.Account {
 	return []oauth.Account{{Server: "wiki", Phase: oauth.Linking}}
 }
 
-func (l *linkingAccount) Unlink(context.Context, string) error {
+func (l *linkingAccount) SignOut(context.Context, string) (oauth.Revocation, error) {
 	l.ended.Store(true)
-	return l.err
+	return oauth.Revocation{Outcome: oauth.RevocationNone}, l.err
 }
 
 // The answer to an unlink made while the account waits for its authorization

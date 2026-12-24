@@ -620,3 +620,33 @@ func TestFleetBranchPromptCommand(t *testing.T) {
 		t.Fatalf("Run with no agent inbox = %q, %v; want the send refused", out, err)
 	}
 }
+
+// A start that an HTTP server refuses for want of authorization gives its reason
+// to the wait before the next one, not only to the failure that ends them; a
+// first wait has none.
+func TestReconnectingKeepsTheLastRefusal(t *testing.T) {
+	var refuse atomic.Bool
+	spec := stubmcp.HTTPOAuth(t, stubmcp.Options{}, "http://127.0.0.1/", func(string) bool { return !refuse.Load() })
+	spec.HTTP.Headers = map[string]string{"Authorization": "Bearer live"}
+	f := New(Options{Version: "test"})
+	closeFleet(t, f)
+	rec := record(f)
+	if err := f.Add(context.Background(), Entry{Name: "web", HTTP: spec.HTTP, Restart: Budget{MaxRestarts: 2, InitialDelay: 10 * time.Millisecond}}); err != nil {
+		t.Fatal(err)
+	}
+	refuse.Store(true)
+	_, inst := curInstance(t, f, "web")
+	inst.sess.Close(context.Background())
+	rec.wait(t, Failed, 1)
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	var got []conn.Kind
+	for _, st := range rec.seen {
+		if st.State == Reconnecting || st.State == Failed {
+			got = append(got, st.Kind)
+		}
+	}
+	if want := []conn.Kind{"", conn.AuthorizationRequired, conn.AuthorizationRequired}; !slices.Equal(got, want) {
+		t.Fatalf("the kinds of two waits and the failure are %q; want %q", got, want)
+	}
+}
