@@ -246,6 +246,10 @@ func (m *Manager) Attach(ctx context.Context, r plugin.AttachRequest) (plugin.De
 		return plugin.Descriptor{}, plugin.Errorf(plugin.ReasonCapabilityDenied,
 			fmt.Sprintf("an attached plugin may not hold %s", strings.Join(append(denied, credentialNote(man)...), ", ")))
 	}
+	dir, ok := m.attachedDir(r.Agent.Session)
+	if !ok {
+		return plugin.Descriptor{}, plugin.Errorf(plugin.ReasonUnavailable, fmt.Sprintf("session %q cannot hold a plugin: its id is not a directory name", r.Agent.Session))
+	}
 	key := attachKey{sess: r.Agent.Session, id: id}
 	a, err := m.reserve(key, r.Agent)
 	if err != nil {
@@ -279,7 +283,7 @@ func (m *Manager) Attach(ctx context.Context, r plugin.AttachRequest) (plugin.De
 		return plugin.Descriptor{}, err
 	}
 
-	root := filepath.Join(m.home, "plugins", "attached", string(r.Agent.Session), string(id))
+	root := filepath.Join(dir, string(id))
 	code, err := manifest.Copy(r.Dir, filepath.Join(root, "code"), rep.Digest)
 	if err != nil {
 		_ = os.RemoveAll(root)
@@ -618,21 +622,42 @@ func (m *Manager) dropCopy(sess session.ID, root string) error {
 	return nil
 }
 
+// attachedDir is the directory of sess's approved copies,
+// <home>/plugins/attached/<session>. An id can come from a client, so one that
+// does not name exactly one directory there has none: a separator or ".." leads
+// elsewhere, and Windows reads a trailing dot or space as another session's name.
+func (m *Manager) attachedDir(sess session.ID) (string, bool) {
+	s := string(sess)
+	if !filepath.IsLocal(s) || strings.ContainsAny(s, `/\:`) || strings.TrimRight(s, ". ") != s {
+		return "", false
+	}
+	return filepath.Join(m.home, "plugins", "attached", s), true
+}
+
 // dropLeft removes what an earlier host left of sess's attachments, unless this
 // host holds one. The lock keeps an attach from reserving, and so from copying,
-// meanwhile.
+// meanwhile. Only a directory of exactly sess's name goes: where a file system
+// ignores case, another session's directory answers to it too.
 func (m *Manager) dropLeft(sess session.ID) error {
-	if m.home == "" || sess == "" {
+	dir, ok := m.attachedDir(sess)
+	if m.home == "" || !ok {
 		return nil
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for k := range m.attached {
-		if k.sess == sess {
+		if strings.EqualFold(string(k.sess), string(sess)) {
 			return nil
 		}
 	}
-	return os.RemoveAll(filepath.Join(m.home, "plugins", "attached", string(sess)))
+	all, err := os.ReadDir(filepath.Dir(dir))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil || !slices.ContainsFunc(all, func(e os.DirEntry) bool { return e.Name() == string(sess) }) {
+		return err
+	}
+	return os.RemoveAll(dir)
 }
 
 // removeSoon removes dir, retrying briefly while a just-stopped tree's files

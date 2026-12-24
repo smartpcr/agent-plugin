@@ -13,7 +13,9 @@ import (
 // open with their shape, a row for every step owed and no commit ticked, every
 // scenario pending, the guarded batches, the DH-S-58 list of the index and the later
 // rows each build stage authors, and pass
-// "records --story harness:DSH-M5" while DH-S-48 is open; none reads built.
+// "records --story harness:DSH-M5" while DH-S-48 is open; none reads built. A stage
+// with a guarded batch may hold its rehearsal, which never counts (D-M5-1, P-213):
+// then each of its guarded rows has an outcome, and every other row is still pending.
 func TestCommittedM5SkeletonRecords(t *testing.T) {
 	root := filepath.Join("..", "..", "..")
 	x, err := acceptance.ReadIndex(root)
@@ -41,8 +43,9 @@ func TestCommittedM5SkeletonRecords(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if rec.Status != StatusOpen || rec.RunKind != "" {
-			t.Errorf("%s: status %s, run kind %q; want open with no run kind", stage, rec.Status, rec.RunKind)
+		rehearsed := rec.RunKind == RunKindRehearsal && len(guarded[stage]) > 0
+		if rec.Status != StatusOpen || rec.RunKind != "" && !rehearsed {
+			t.Errorf("%s: status %s, run kind %q; want open with no run kind, or a guarded batch's rehearsal", stage, rec.Status, rec.RunKind)
 		}
 		if p := M5ShapeProblems(rec); len(p) != 0 {
 			t.Errorf("%s: shape %q", stage, p)
@@ -60,8 +63,8 @@ func TestCommittedM5SkeletonRecords(t *testing.T) {
 		}
 		var g, acc, later []string
 		for _, r := range rec.Scenarios.Rows {
-			if res := r.Get("result"); res != ResultPending {
-				t.Errorf("%s:%d: %s reads %q, want %s", rec.Path, r.Line, r.Get("scenario"), res, ResultPending)
+			if res, ran := r.Get("result"), rehearsed && r.Get("venue") == "guarded"; (res == ResultPending) == ran {
+				t.Errorf("%s:%d: %s reads %q; want %s, or an outcome in a rehearsed batch", rec.Path, r.Line, r.Get("scenario"), res, ResultPending)
 			}
 			switch r.Get("venue") {
 			case "guarded":

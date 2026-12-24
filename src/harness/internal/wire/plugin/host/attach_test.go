@@ -450,6 +450,54 @@ func TestResumeDropsTheCopiesAKilledHostLeft(t *testing.T) {
 		})
 	}
 }
+
+// A resume removes the directory of exactly its own session. An id that names
+// none, which a client can choose, removes nothing and may attach nothing.
+func TestResumeLeavesOtherSessionsCopies(t *testing.T) {
+	kept := []string{"plugins/attached/a/p/code", "plugins/attached/other/p/code", "plugins/installed", "config"}
+	for id, gone := range map[session.ID]string{
+		"a": kept[0], "A": "", "a.": "", "a/p": "", `a\p`: "", "a/": "",
+		".": "", "..": "", "../attached/other": "", "../..": "", "none": "",
+	} {
+		t.Run(string(id), func(t *testing.T) {
+			ask := &owner{outcome: human.OutcomeAllowedOnce}
+			r := rigAttach(t, ask, false, nil)
+			ctx := context.Background()
+			for _, f := range kept {
+				p := filepath.Join(r.home, filepath.FromSlash(f))
+				if err := errors.Join(os.MkdirAll(filepath.Dir(p), 0o700), os.WriteFile(p, []byte("x"), 0o600)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := r.sessions.Create(ctx, nil, session.CreateOptions{Header: session.Header{ID: string(id)}}); err != nil {
+				t.Fatal(err)
+			}
+			reg, err := agent.Agents.Get(r.root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			h, err := reg.Create(r.root, agent.CreateOptions{Session: id})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = h.Dispose(ctx) })
+			for _, f := range kept {
+				if _, err := os.Stat(filepath.Join(r.home, filepath.FromSlash(f))); errors.Is(err, os.ErrNotExist) != (f == gone) {
+					t.Errorf("after the resume of %q, %s: %v", id, f, err)
+				}
+			}
+			if id == "a" || id == "A" || id == "none" {
+				return
+			}
+			src := source(t, stubplugin.Options{Name: "stub", Version: "1.0.0", TextFile: "greeting.txt"}, nil, nil)
+			_, err = r.m.Attach(ctx, plugin.AttachRequest{Agent: r.ag.ref, Dir: src.Dir})
+			if !isReason(err, plugin.ReasonUnavailable) || !strings.Contains(err.Error(), "not a directory name") || ask.asks.Load() != 0 {
+				t.Errorf("attach to %q = %v after %d consents; want it refused before any", id, err, ask.asks.Load())
+			}
+		})
+	}
+}
+
 func isReason(err error, reason string) bool {
 	var pe *plugin.Error
 	return errors.As(err, &pe) && pe.Reason() == reason

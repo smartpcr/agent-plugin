@@ -153,6 +153,17 @@ type pausing struct {
 	mu      sync.Mutex
 	reached chan struct{}
 	release chan struct{}
+	unset   error // what each Unset answers, when set
+}
+
+func (p *pausing) Unset(ctx context.Context, r secret.Ref) error {
+	p.mu.Lock()
+	err := p.unset
+	p.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	return p.Store.Unset(ctx, r)
 }
 
 // arm pauses the next access-token write; reached closes when it waits, and
@@ -306,6 +317,51 @@ func TestFailedRevokeIsLoggedByReason(t *testing.T) {
 				t.Fatalf("sign-out left %v", left)
 			}
 			w.revokeWarning(t, tc.reason)
+		})
+	}
+}
+
+// The host log says a server is unlinked only when its grant is deleted, and
+// otherwise gives the reason code. A request that has ended does not keep the
+// grant.
+func TestSignOutLogsWhatTheDeletionDid(t *testing.T) {
+	const done, not = "mcp account unlinked", "mcp account not unlinked"
+	for _, tc := range []struct {
+		name  string
+		unset error
+		ended bool
+		says  string
+	}{
+		{"store refuses", herr.New(secret.ReasonBusy, "tok-XYZ is in the store's text"), false, not},
+		{"request ended", nil, true, done},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := linkWeb(t, fakeoauth.Options{AccessTokens: []string{"tok-XYZ"}})
+			w.pause.mu.Lock()
+			w.pause.unset = tc.unset
+			w.pause.mu.Unlock()
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			if tc.ended {
+				cancel()
+			}
+			_, err := w.accts.SignOut(ctx, "web")
+			if (err != nil) != (tc.says == not) || (len(w.saved(t)) != 0) != (tc.says == not) {
+				t.Fatalf("sign-out = %v, and the store holds %v", err, w.saved(t))
+			}
+			var said []string
+			for _, m := range w.logs.Messages() {
+				if strings.Contains(m.Text, "tok-XYZ") {
+					t.Errorf("the host log holds the store's text: %s", m.Text)
+				}
+				if strings.Contains(m.Text, done) || strings.Contains(m.Text, not) {
+					said = append(said, m.Text)
+				}
+			}
+			if len(said) != 1 || !strings.Contains(said[0], tc.says) || !strings.Contains(said[0], "server=web") ||
+				tc.unset != nil && !strings.Contains(said[0], "reason="+string(secret.ReasonBusy)) {
+				t.Fatalf("the host log says %q; want one line with %q", said, tc.says)
+			}
 		})
 	}
 }

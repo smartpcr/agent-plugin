@@ -346,7 +346,8 @@ func (m *Manager) Unlink(ctx context.Context, server string) error {
 // revocation's outcome: the grant record first, so a partial failure leaves no
 // usable grant, then every token of the credential. Open link attempts end with
 // it. A failed revocation is not an error: it is returned, and logged once by
-// its reason code. The error is that of the local deletion.
+// its reason code. The error is that of the local deletion, which goes on when
+// ctx ends: the request may be gone while its grant is already revoked.
 func (m *Manager) SignOut(ctx context.Context, server string) (Revocation, error) {
 	a, err := m.account(server)
 	if err != nil {
@@ -364,9 +365,9 @@ func (m *Manager) SignOut(ctx context.Context, server string) (Revocation, error
 	m.mu.Unlock()
 	rev := m.revokeGrant(ctx, a)
 	if rev.Outcome == RevocationFailed {
-		m.o.Log.WarnContext(ctx, "mcp account revocation failed; the local grant is deleted anyway",
-			"server", server, "reason", rev.Reason)
+		m.o.Log.WarnContext(ctx, "mcp account revocation failed", "server", server, "reason", rev.Reason)
 	}
+	ctx = context.WithoutCancel(ctx)
 	a.last = nil
 	errs := []error{m.o.Secrets.Unset(ctx, a.grantRef())}
 	stored, err := m.o.Secrets.Stored(ctx)
@@ -377,8 +378,13 @@ func (m *Manager) SignOut(ctx context.Context, server string) (Revocation, error
 		}
 	}
 	a.expired = false
+	if err := errors.Join(errs...); err != nil {
+		m.o.Log.WarnContext(ctx, "mcp account not unlinked: deleting its saved grant or tokens failed",
+			"server", server, "reason", cmp.Or(string(herr.Kind(err)), "secret/unwritable"))
+		return rev, err
+	}
 	m.o.Log.InfoContext(ctx, "mcp account unlinked", "server", server)
-	return rev, errors.Join(errs...)
+	return rev, nil
 }
 
 // revokeGrant sends the one revocation request of a's saved grant, when the
