@@ -777,6 +777,14 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   checked against `/api/jobs` and the stored session. It needs Chrome (`DSH_BROWSER`, or the installed one)
   and fails without it. Its Chrome and trace helpers are the `woi` suite's:
   `GOWORK=off go -C src/harness test -v -count=1 -timeout 15m -tags e2e -run '^TestE2E_external_children_client_tools_connectors_and_authored_plugins_connections_page_and_run_node_job_closures$' ./test/e2e/harness-DSH-M5/`.
+- `live_sharing_translation_and_remaining_ui_read_only_live_session_share` (prefix `lss`) drives Stage 10.1
+  (M5-TC-41, M5-TC-42, P-42, P-205): a share viewer against every route of the in-process web product and of a
+  `dsh web` process built from this checkout, with a restart; the stream hub; the nav's share mark; the share
+  registry on a fake clock; two Chrome profiles; and the egress census checks. The access table, the nav list
+  and the mark are compared with their packages' goldens. It needs Chrome (`DSH_BROWSER`, or the installed
+  one) and fails without it. The census scenario reads `origin/main` and pull request 918's head, and
+  fetches them when the checkout lacks them:
+  `GOWORK=off go -C src/harness test -v -count=1 -timeout 30m -tags e2e -run '^TestE2E_live_sharing_translation_and_remaining_ui_read_only_live_session_share$' ./test/e2e/harness-DSH-M5/`.
 
 Each later stage adds its `<feature>.feature` and `<feature>_test.go` pair here. No other file declares a
 `TestMain`. The scenarios a suite exercises against real external programs are the indexed `DH-E-*`
