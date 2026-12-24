@@ -821,6 +821,15 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   (P-214)* block; before it exists, the block is read from the description it is to have,
   `.forge/pr-description.md` (git-ignored). `TestPcg*` holds the cases that block must refuse:
   `GOWORK=off go -C src/harness test -v -count=1 -timeout 30m -tags e2e -run '^TestE2E_external_children_client_tools_connectors_and_authored_plugins_plugin_and_connector_guarded_rehearsal$' ./test/e2e/harness-DSH-M5/`.
+- `hooks_review_webhooks_loops_oar_and_agent_terminals_hook_runner_and_hook_file_dialects` (prefix `hrd`)
+  proves Stage 8.1: `x.hooks` over the real tools, driver and session log, with Claude Code hook files whose
+  hooks are real `stubhook` processes and a scripted model. The hung-hook rows wait out the product's own 2 s
+  limit. The confinement row runs on the host's own backend and fails when there is none that governs file
+  writes: on WSL it must be bubblewrap (install `bwrap`), on Windows it is the restricted token under a
+  read-only session. Every lane also checks the bwrap argv, and that a host without a backend reports
+  unconfined and refuses the confined hook. It needs bash (Git's on Windows) and no network, and uses the
+  `mapc` suite's scenario TB and the `mcr` suite's step trace:
+  `GOWORK=off go -C src/harness test -v -count=1 -tags e2e -run '^TestE2E_hooks_review_webhooks_loops_oar_and_agent_terminals_hook_runner_and_hook_file_dialects$' ./test/e2e/harness-DSH-M5/`.
 
 Each later stage adds its `<feature>.feature` and `<feature>_test.go` pair here. No other file declares a
 `TestMain`. The scenarios a suite exercises against real external programs are the indexed `DH-E-*`
