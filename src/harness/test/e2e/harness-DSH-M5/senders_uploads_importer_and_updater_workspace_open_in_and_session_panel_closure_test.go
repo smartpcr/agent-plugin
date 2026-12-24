@@ -702,8 +702,8 @@ func (s *woiState) noTripwires() error {
 // woiKW is each scenario's step keywords in feature order: godog's steps carry none.
 var woiKW map[string][]string
 
-func woiKeywords() (map[string][]string, error) {
-	b, err := os.ReadFile(woiFeature)
+func woiKeywords(feature string) (map[string][]string, error) {
+	b, err := os.ReadFile(feature)
 	if err != nil {
 		return nil, err
 	}
@@ -827,7 +827,7 @@ func InitializeScenario_senders_uploads_importer_and_updater_workspace_open_in_a
 func TestE2E_senders_uploads_importer_and_updater_workspace_open_in_and_session_panel_closure(t *testing.T) {
 	woiOuterT = t
 	var err error
-	if woiKW, err = woiKeywords(); err != nil {
+	if woiKW, err = woiKeywords(woiFeature); err != nil {
 		t.Fatalf("read the feature's step keywords: %v", err)
 	}
 	suite := godog.TestSuite{
