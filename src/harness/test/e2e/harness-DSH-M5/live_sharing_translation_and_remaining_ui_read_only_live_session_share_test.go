@@ -114,6 +114,7 @@ var (
 	lssPageToken   = regexp.MustCompile(web.HeaderToken + `&#34;:&#34;([^&]+)&#34;`)
 	lssPageTab     = regexp.MustCompile(web.HeaderTab + `&#34;:&#34;([^&]+)&#34;`)
 	lssLaunchLink  = regexp.MustCompile(`https?://[^\s"'<>]+/\?token=[A-Za-z0-9_\-]+`)
+	lssLinkSecret  = regexp.MustCompile(`([?&](?:token|invite)=)[^\s"'&<>]+`)
 	lssRefusalID   = regexp.MustCompile("[0-9a-f]{16}")
 	lssControls    = regexp.MustCompile(`\x1b(\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(\x07|\x1b\\)|[@-Z\\-_])`)
 )
@@ -122,12 +123,24 @@ var (
 func lssMust[T any](v T, err error) T {
 	if err != nil {
 		_, file, line, _ := runtime.Caller(1)
-		lssTB.Fatalf("%s:%d: %v", filepath.Base(file), line, err)
+		lssTB.Fatalf("%s:%d: %s", filepath.Base(file), line, lssPublishable(err.Error()))
 	}
 	return v
 }
 
 func lssOK(err error) { lssMust(0, err) }
+
+// lssPublishable is text without the secret of any sign-in or invitation link:
+// the suite's output is quoted in a pull request.
+func lssPublishable(text string) string {
+	return lssLinkSecret.ReplaceAllString(lssControls.ReplaceAllString(text, ""), "${1}<removed>")
+}
+
+// lssHostTB is the scenario's TB for a real host, whose log the launcher prints
+// at the end with the launch link in it.
+type lssHostTB struct{ *pfoTB }
+
+func (t lssHostTB) Logf(f string, a ...any) { t.pfoTB.Logf("%s", lssPublishable(fmt.Sprintf(f, a...))) }
 
 // lssSoon waits up to 30 s of wall time for ok.
 func lssSoon(ok func() bool) bool {
@@ -744,7 +757,7 @@ func (s *lssState) realHost() error {
 // prints its launch link nowhere else), and signs the owner in.
 func (s *lssState) start(table *web.Routes) {
 	root := s.layout.Root()
-	s.proc = launcher.Spawn(s.tb, launcher.Program{
+	s.proc = launcher.Spawn(lssHostTB{s.tb}, launcher.Program{
 		Argv: []string{dshbin.Program(s.tb, webkit.TermHost), dshbin.Path(s.tb), "--home", root, "web", "--port", s.port, "--no-open"},
 		Env:  []string{"DSH_HOME=" + root},
 	})
