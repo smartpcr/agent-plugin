@@ -18,6 +18,10 @@ composer.draft PUT /sessions/{sid}/draft shared:403
 composer.module GET /ui/composer/{hash}-composer.js shared:403
 composer.view GET /sessions/{sid}/composer other:403
 composer.view GET /sessions/{sid}/composer shared:403
+connections.authorize POST /connections/{name}/authorize shared:403
+connections.sign-out POST /connections/{name}/sign-out shared:403
+connectors.install POST /connectors/{name}/install shared:403
+connectors.verify POST /connectors/{name}/verify shared:403
 conversation.body GET /sessions/{sid}/nodes/{key}/body other:403
 conversation.body GET /sessions/{sid}/nodes/{key}/body shared:403
 conversation.docks GET /sessions/{sid}/docks other:403

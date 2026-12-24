@@ -449,6 +449,12 @@ var requestID = regexp.MustCompile(`"requestId":"[^"]*"`)
 //
 //dsh:test DH-T-XSHARE-3
 func TestViewerAccessOverEveryRegisteredRoute(t *testing.T) {
+	// The "open in" routes are registered only on a desktop that is not reached
+	// through SSH; the table holds them whatever machine runs the test.
+	for _, name := range []string{"SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"} {
+		t.Setenv(name, "")
+	}
+	t.Setenv("DISPLAY", ":0")
 	p := bootWeb(t)
 	legacyWriter := p.session(t, "shared")
 	if err := p.session(t, "other").Close(context.Background()); err != nil {

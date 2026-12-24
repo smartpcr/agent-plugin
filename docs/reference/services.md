@@ -17,6 +17,7 @@ A service is a key a component provides to the tree; another component injects i
 | `browser.service` | `browser.service` |
 | `computer.service` | `computer.service` |
 | `connector.cli` | `connector.cli` |
+| `connector.skillset` | `connector.skillset` |
 | `context.fileref` | `context.fileref` |
 | `context.request` | `context.instructions` |
 | `dirbrowse` | `dirbrowse.local` |
@@ -133,7 +134,7 @@ Every component a layer may name, the config type it takes, the services it prov
 | `computer.service` | `computer.Config` | `computer.service` |  | all |
 | `computer.tools` |  |  |  | all |
 | `connector.cli` | `cliaccount.Limits` | `connector.cli` |  | all |
-| `connector.skillset` | `skillset.Config` |  |  | all |
+| `connector.skillset` | `skillset.Config` | `connector.skillset` |  | all |
 | `context.clock` | `builtin.ClockConfig` |  |  | all |
 | `context.fileref` | `fileref.Config` | `context.fileref` |  | all |
 | `context.instructions` | `instructions.Config` | `context.request` |  | all |
