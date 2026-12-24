@@ -147,6 +147,8 @@ schedule.rows GET /schedules/rows shared:403
 schedule.update PUT /schedules/{id} shared:403
 session.archive POST /sessions/{sid}/archive other:403
 session.archive POST /sessions/{sid}/archive shared:403
+session.attach POST /sessions/{sid}/attachments other:403
+session.attach POST /sessions/{sid}/attachments shared:403
 session.attachment GET /sessions/{sid}/attachments/{ref} other:403
 session.attachment GET /sessions/{sid}/attachments/{ref} shared:403
 session.cancel POST /sessions/{sid}/cancel other:403
@@ -197,6 +199,7 @@ session.upload POST /sessions/{sid}/uploads shared:403
 settings.clear DELETE /api/settings/{layer} shared:403
 settings.get GET /api/settings/{layer} shared:403
 settings.put PUT /api/settings/{layer} shared:403
+settings.restart POST /settings/{entry}/{step} shared:403
 setup.later POST /setup/later shared:403
 setup.save POST /setup/credential shared:403
 setup.show GET /setup shared:403

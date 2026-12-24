@@ -1,4 +1,4 @@
-# en: 42 namespaces, 928 keys
+# en: 43 namespaces, 953 keys
 
 [attention] 3
 attention.approval
@@ -621,6 +621,32 @@ setup.save
 setup.title
 setup.unchecked
 
+[share] 24
+share.acknowledge
+share.action
+share.audit
+share.badge
+share.banner
+share.create
+share.elsewhere
+share.ended
+share.exposure
+share.invite
+share.joined
+share.label
+share.lifetime
+share.list.title
+share.live
+share.local
+share.none
+share.not-redacted
+share.open
+share.panel.title
+share.stop
+share.unlabelled
+share.until
+share.waiting
+
 [shell] 6
 shell.aside
 shell.nav
@@ -741,7 +767,7 @@ upload.too-large
 [usertext] 1
 usertext.masked
 
-[web] 56
+[web] 57
 web.access.denied
 web.access.no-policy
 web.body.too-large
@@ -768,6 +794,7 @@ web.form.no-fields
 web.form.not-urlencoded
 web.form.unparsable
 web.handler.timeout
+web.onward
 web.problem.request
 web.refuse.denied
 web.refuse.host
