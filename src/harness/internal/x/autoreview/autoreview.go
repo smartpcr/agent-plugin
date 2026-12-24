@@ -21,6 +21,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/catalog"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/launch"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/approval"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/permission"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm"
@@ -63,8 +64,9 @@ func Item() catalog.Item {
 
 // Component is x.autoreview. While it is loaded the preset auto is offered. When
 // it unloads, the reviews in flight are cancelled, each refusing its call, and
-// every live auto session is switched to read-only; at the host's shutdown the
-// sessions keep their preset.
+// every live auto session is switched to read-only. Once the launch's app is
+// stopping, which boot announces before it unloads the tree, the sessions keep
+// their preset; a tree without an app counts every unload as the layer's own.
 var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error {
 	r := &reviewer{passed: map[passKey]bool{}}
 	r.base, r.stop = context.WithCancel(context.Background())
@@ -94,14 +96,24 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 	}); err != nil {
 		return err
 	}
+	// A call another policy or guard refused never reaches permission.guard, so
+	// its pass ends with the call.
+	if _, err := tools.Settled.On(ctx, func(_ *cordis.Context, s tools.Settlement) error {
+		c := s.Call()
+		r.Reviewed(c.Agent(), c.ID())
+		return nil
+	}); err != nil {
+		return err
+	}
 	if _, err := permission.ReviewerKey.Provide(ctx, r); err != nil {
 		return err
 	}
+	app, _ := launch.AppKey.Lookup(ctx)
 	// Filed last, so it runs first: no review outlives the policy listener.
 	_, err := ctx.Effect("autoreview.drain", func() (cordis.Disposer, error) {
 		return func() error {
 			r.drain()
-			if s := ctx.Root().Fiber().State(); s == cordis.Unloading || s == cordis.Disposed {
+			if stopping(app) {
 				return nil
 			}
 			return r.tighten()
@@ -111,6 +123,19 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 }, cordis.WithInject(tools.Key.Name(), session.Key.Name(), llm.RuntimeKey.Name(), permission.Key.Name(),
 	permission.SelectionsKey.Name(), approval.Key.Name(), agent.Agents.Name()),
 	cordis.WithDefaults(DefaultConfig))
+
+// stopping reports whether app, nil for none, was asked to stop.
+func stopping(app launch.App) bool {
+	if app == nil {
+		return false
+	}
+	select {
+	case <-app.Stopping():
+		return true
+	default:
+		return false
+	}
+}
 
 func get[T any](ctx *cordis.Context, k cordis.ServiceKey[T], to *T) (err error) {
 	*to, err = k.Get(ctx)
@@ -187,7 +212,8 @@ func (r *reviewer) drain() {
 }
 
 // tighten switches every live auto session to read-only. A session whose switch
-// is refused stays auto, and permission.guard refuses its calls.
+// is refused, also because the operator's read-only entry is not a read-only
+// sandbox, stays auto, and permission.guard refuses its calls.
 func (r *reviewer) tighten() error {
 	ctx := context.Background()
 	var errs []error
@@ -198,7 +224,7 @@ func (r *reviewer) tighten() error {
 		}
 		auto, err := r.selections.Auto(ctx, h)
 		if err == nil && auto {
-			_, err = r.presets.Set(ctx, a.Ref(), permission.PresetReadOnly, approval.By{Principal: permission.PrincipalHarness})
+			err = r.presets.SetReadOnly(ctx, a.Ref(), approval.By{Principal: permission.PrincipalHarness})
 		}
 		if err != nil {
 			errs = append(errs, fmt.Errorf("autoreview: switch %s from auto to read-only: %w", a.Ref(), err))

@@ -215,3 +215,36 @@ func TestSubagentOfAnAutoSessionIsAuto(t *testing.T) {
 		t.Fatal("a subagent of a session not live was created")
 	}
 }
+
+// SetReadOnly switches to the read-only entry only while it is a read-only
+// sandbox; otherwise it writes nothing.
+func TestSetReadOnlyNeedsAReadOnlySandbox(t *testing.T) {
+	by := approval.By{Principal: "alice"}
+	with := func(mode sandbox.Mode) permission.Config {
+		c := table()
+		c.Presets = append(c.Presets, permission.Preset{Name: permission.PresetReadOnly, Mode: mode, Approval: approval.PolicyAsk})
+		return c
+	}
+	for name, c := range map[string]struct {
+		cfg permission.Config
+		ok  bool
+	}{"read-only": {with(sandbox.ReadOnly), true}, "wider": {with(sandbox.WorkspaceWrite), false}, "missing": {table(), false}} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t, c.cfg)
+			h := w.live(t, me.Session)
+			if _, err := w.svc.Set(bg, me, permission.Auto, by); err != nil {
+				t.Fatal(err)
+			}
+			before := h.Len()
+			if err := w.svc.SetReadOnly(bg, me, by); (err == nil) != c.ok {
+				t.Fatalf("SetReadOnly: %v", err)
+			}
+			if wrote := h.Len() != before; wrote != c.ok {
+				t.Fatalf("wrote events: %t", wrote)
+			}
+			if m, err := w.resolver.Mode(bg, me.Session); err != nil || (m == sandbox.ReadOnly) != c.ok {
+				t.Fatalf("mode %s, %v", m, err)
+			}
+		})
+	}
+}

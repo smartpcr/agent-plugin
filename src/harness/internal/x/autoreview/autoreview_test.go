@@ -12,6 +12,7 @@ import (
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/launch"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/approval"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/command"
@@ -73,6 +74,7 @@ func (a *liveAgent) Close(ctx context.Context) error {
 type rig struct {
 	t        *testing.T
 	root     *cordis.Context
+	app      *launch.Control
 	home     *cordis.Context
 	store    *memstore.Store
 	sessions session.Service
@@ -97,11 +99,16 @@ type editIn struct {
 
 func newRig(t *testing.T, timeout time.Duration, replies []answerer.Reply, scripts ...tkmodel.Script) *rig {
 	t.Helper()
+	return newRigWith(t, permission.DefaultConfig(), timeout, replies, scripts...)
+}
+
+func newRigWith(t *testing.T, table permission.Config, timeout time.Duration, replies []answerer.Reply, scripts ...tkmodel.Script) *rig {
+	t.Helper()
 	root := cordis.New()
 	root.Loggers().ClearExporters()
 	root.Loggers().AddExporter(&cordis.MemoryExporter{})
 	t.Cleanup(root.Dispose)
-	r := &rig{t: t, root: root, store: memstore.New(), registry: human.New(), model: tkmodel.NewScripted(t, scripts...)}
+	r := &rig{t: t, root: root, app: launch.NewApp(), store: memstore.New(), registry: human.New(), model: tkmodel.NewScripted(t, scripts...)}
 	t.Cleanup(r.registry.Close)
 	tab := scope.NewTable(root)
 	r.sessions = session.NewService(root, r.store, session.Config{})
@@ -129,6 +136,7 @@ func newRig(t *testing.T, timeout time.Duration, replies []answerer.Reply, scrip
 	rt := llm.New()
 	tkmodel.RegisterScripted(t, rt, route, r.model)
 	r.use(root.Apply("test.providers", func(c *cordis.Context) error {
+		must(launch.AppKey.Provide(c, launch.App(r.app)))
 		must(session.Key.Provide(c, r.sessions))
 		must(views.Key.Provide(c, views.New()))
 		must(sandbox.ResolverKey.Provide(c, sandbox.Resolver(resolver)))
@@ -142,7 +150,7 @@ func newRig(t *testing.T, timeout time.Duration, replies []answerer.Reply, scrip
 	// The agents' owner starts before the layer, so at shutdown it ends after it.
 	r.use(root.Apply("test.agents", func(c *cordis.Context) error { r.home = c; return nil }))
 	r.use(root.Use(permission.GuardComponent, cordis.None{}))
-	r.use(root.Use(permission.Component, permission.DefaultConfig()))
+	r.use(root.Use(permission.Component, table))
 	r.presets = must(permission.Key.Get(root))
 	r.layer = r.use(root.Use(autoreview.Component, autoreview.Config{Timeout: timeout}))
 	r.ref, r.h = r.create("s-review", agent.Ref{})
@@ -369,6 +377,30 @@ func TestOtherDenialsHold(t *testing.T) {
 	}
 }
 
+// A review's pass ends with its call: calls another policy refuses after the
+// review passed them, or asked about them, leave nothing behind.
+//
+//dsh:test DH-T-XHOOKS-6
+func TestAnUnusedPassEndsWithItsCall(t *testing.T) {
+	r := newRig(t, time.Minute, nil, tkmodel.Answer(allowLow), tkmodel.Answer(denyHigh), tkmodel.Answer(allowLow))
+	r.set(permission.Auto)
+	must(r.tools.Decide(r.root, "strict", func(context.Context, tools.Call) tools.Decision { return tools.Deny("test/strict", "no") }))
+	reviewer := must(permission.ReviewerKey.Get(r.root))
+	for i := range 3 {
+		if res := r.call(tools.Batch{}); res.By != "strict" {
+			t.Fatalf("call %d: %+v", i, res)
+		}
+	}
+	if _, decided := r.reviews(); len(decided) != 3 {
+		t.Fatalf("%d reviews, want 3", len(decided))
+	}
+	for i := range r.calls {
+		if id := fmt.Sprintf("c%d", i+1); reviewer.Reviewed(r.ref, id) {
+			t.Errorf("the pass of the refused call %s is still held", id)
+		}
+	}
+}
+
 // A call a running body makes is reviewed with its origin, and the request sent
 // is the one the log rebuilds: only the person's words are instructions, and a
 // hook's text stays inside its own record.
@@ -426,8 +458,15 @@ func TestNestedCallAndRequest(t *testing.T) {
 func TestUnloadCancelsAndTightens(t *testing.T) {
 	r := newRig(t, time.Minute, nil, tkmodel.Blocks())
 	r.set(permission.Auto)
-	done := make(chan tools.Result, 1)
-	go func() { done <- r.call(tools.Batch{}) }()
+	done, ended := make(chan tools.Result, 1), make(chan struct{})
+	t.Cleanup(func() {
+		r.layer.Dispose() // cancels the blocked review
+		<-ended
+	})
+	go func() {
+		defer close(ended)
+		done <- r.call(tools.Batch{})
+	}()
 	ctx, cancel := context.WithTimeout(bg, 30*time.Second)
 	defer cancel()
 	if err := r.model.WaitAttempts(ctx, 1); err != nil {
@@ -451,9 +490,35 @@ func TestUnloadCancelsAndTightens(t *testing.T) {
 	}
 }
 
-// Shutting the host down leaves the session's preset, and a session that
-// recorded auto runs no tool while no review layer is mounted. A switch away
-// whose sandbox write is refused keeps it so.
+// An operator's read-only entry with a wider sandbox is no way out of auto: the
+// session keeps auto and its access, and runs no tool.
+//
+//dsh:test DH-T-XHOOKS-6
+func TestUnloadRefusesAWiderReadOnly(t *testing.T) {
+	for _, mode := range []sandbox.Mode{sandbox.WorkspaceWrite, sandbox.DangerFullAccess} {
+		t.Run(string(mode), func(t *testing.T) {
+			table := permission.DefaultConfig()
+			for i := range table.Presets {
+				if table.Presets[i].Name == permission.PresetReadOnly {
+					table.Presets[i].Mode = mode
+				}
+			}
+			r := newRigWith(t, table, time.Minute, nil)
+			r.set(permission.Auto)
+			before := len(r.types(r.h))
+			r.layer.Dispose()
+			if ts := r.types(r.h); len(ts) != before {
+				t.Fatalf("the unload wrote %v", ts[before:])
+			}
+			if res := r.call(tools.Batch{}); res.Code != permission.CodeNoReviewer || len(r.ran) != 0 {
+				t.Fatalf("a call after the unload: %+v", res)
+			}
+		})
+	}
+}
+
+// A session that recorded auto runs no tool while no review layer is mounted. A
+// switch away whose sandbox write is refused keeps it so.
 //
 //dsh:test DH-T-XHOOKS-6
 func TestAutoWithoutTheLayerRunsNothing(t *testing.T) {
@@ -481,9 +546,12 @@ func TestAutoWithoutTheLayerRunsNothing(t *testing.T) {
 	}
 }
 
+// The host's shutdown leaves the session's preset. As boot does, the app is
+// stopped before the tree unloads.
 func TestShutdownKeepsThePreset(t *testing.T) {
 	r := newRig(t, time.Minute, nil)
 	r.set(permission.Auto)
+	r.app.Stop(launch.Requested, 0)
 	r.root.Dispose()
 	next := cordis.New()
 	t.Cleanup(next.Dispose)
