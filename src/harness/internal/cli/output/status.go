@@ -490,6 +490,12 @@ var codes = map[herr.Reason]int{
 	"office/unavailable":              Unavailable,
 	"office/unsupported-format":       Invalid,
 
+	"openpath/owner-local":  Denied,
+	"openpath/path-refused": Invalid,
+	"openpath/start-failed": Failed,
+	"openpath/unknown-app":  Invalid,
+	"openpath/unregistered": Invalid,
+
 	"otlplog/closed":    Unavailable,
 	"otlplog/no-permit": Denied,
 	"otlplog/options":   Config,
