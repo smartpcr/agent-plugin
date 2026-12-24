@@ -3,6 +3,11 @@
 package scenarios
 
 import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
 	neturl "net/url"
 	"os"
 	"path/filepath"
@@ -50,9 +55,12 @@ var xhooks5SessionID = regexp.MustCompile(`"sessionId":\s*"([^"]+)"`)
 // control, the send fails terminal/person-control, the read shows the person's
 // command, and the close reports released while the program keeps running. No
 // typed command reaches the person's shell history file.
-// Preflight (TEC-3): the replay model's layer and browser.Require's checks; an
-// input the run lacks records "dropped (environment unavailable: <service>)"
-// (D-M5-5), a failing preflight "fail (preflight: <service>)".
+// Preflight (TEC-3): browser.Require's checks, and the replay model provider: the
+// scripted endpoint starts and answers, dsh accepts the layer and composes it
+// with the endpoint and x.terminal.tools on, and a session on the route and
+// model reaches the endpoint. An input the run lacks records "dropped
+// (environment unavailable: <service>)" (D-M5-5), a failing preflight "fail
+// (preflight: <service>)".
 // Cleanup: the person closes the terminal in the browser and no process of it
 // remains; the host is stopped and the home removed by the scenario's cleanups.
 //
@@ -69,7 +77,7 @@ func TestPersonTakesControlOfAnAgentTerminal(t *testing.T) {
 		route := m5Input(t, svcReplayModel, "DSH_SCENARIO_XHOOKS5_ROUTE", "the route the layer registers on the scripted endpoint")
 		model := m5Input(t, svcReplayModel, "DSH_SCENARIO_XHOOKS5_MODEL", "a model of that route")
 		drive := m5Chromium(t, s)
-		m := startScriptedModel(t)
+		m, layerFile := xhooks5Replay(t, s, layer)
 
 		// One number marks everything this run types or starts.
 		mark := strconv.FormatInt(time.Now().UnixNano(), 10)
@@ -88,11 +96,11 @@ func TestPersonTakesControlOfAnAgentTerminal(t *testing.T) {
 			}
 		})
 
-		_, origin := m5Launch(t, s, drive, nil, writeLayer(t, expand(layer, map[string]string{"endpoint": m.URL})))
+		_, origin := m5Launch(t, s, drive, nil, layerFile)
 		if err := drive.active(t).Viewport(1440, 900); err != nil {
 			t.Fatal(err)
 		}
-		sid := drive.newSessionOn(t, origin, s.Workspace, route, model)
+		sid := xhooks5Session(t, m, drive, origin, s.Workspace, route, model)
 
 		opened := xhooks5Results(t, m, drive, "Open a terminal.", scriptedCall{Name: "terminal_open", Args: map[string]any{"name": "build"}, Tag: "open"})["open"]
 		id := xhooks5SessionID.FindStringSubmatch(opened.Text)
@@ -176,6 +184,146 @@ func TestPersonTakesControlOfAnAgentTerminal(t *testing.T) {
 			t.Errorf("processes of the terminal remain after the person closed it: %v", serverPIDs(t, program))
 		}
 	})
+}
+
+// xhooks5Replay is the replay model provider's preflight before the host starts:
+// it starts the scripted endpoint and checks the layer over it with dsh itself.
+// It returns the endpoint and the layer's file.
+func xhooks5Replay(t *testing.T, s *scenario.S, layer string) (*scriptedModel, string) {
+	t.Helper()
+	if !strings.Contains(layer, "{endpoint}") {
+		m5Preflight(t, svcReplayModel, errors.New("DSH_SCENARIO_XHOOKS5_LAYER does not name {endpoint}, so no route of it reaches the scripted endpoint"))
+	}
+	m, err := tryScriptedModel(t)
+	m5Preflight(t, svcReplayModel, err)
+	m5Preflight(t, svcReplayModel, scriptedModelAnswers(m.URL))
+	file := writeLayer(t, expand(layer, map[string]string{"endpoint": m.URL}))
+	dsh := func(home string, args ...string) string {
+		r, err := tryDsh(t, 2*time.Minute, nil, s.Bin, append([]string{"--home", home, "config"}, args...)...)
+		if err == nil && r.code != 0 {
+			err = fmt.Errorf("dsh config %s refuses the layer (exit %d): %s", args[0], r.code, r.stderr)
+		}
+		m5Preflight(t, svcReplayModel, err)
+		return r.stdout
+	}
+	dsh(s.TempDir(), "validate", "--profile", "web", file)
+	// config show composes the layer of a home, so the file is one's user layer.
+	home := s.TempDir()
+	config := filepath.Join(home, "config")
+	text, err := os.ReadFile(file)
+	if err == nil {
+		err = os.Mkdir(config, 0o700)
+	}
+	if err == nil {
+		err = os.WriteFile(filepath.Join(config, "layer.yml"), text, 0o600)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	m5Preflight(t, svcReplayModel, xhooks5Composed(dsh(home, "show", "web", "--json"), m.URL))
+	return m, file
+}
+
+// scriptedModelAnswers asks the endpoint at url for its models and for one reply
+// without tools, which consumes no scripted call.
+func scriptedModelAnswers(url string) error {
+	c := &http.Client{Timeout: 30 * time.Second}
+	for _, ask := range []struct {
+		path, want string
+		do         func(url string) (*http.Response, error)
+	}{
+		{"/models", `"data"`, c.Get},
+		{"/v1/messages", "message_stop", func(url string) (*http.Response, error) {
+			return c.Post(url, "application/json", strings.NewReader(`{"messages":[]}`))
+		}},
+	} {
+		resp, err := ask.do(url + ask.path)
+		if err != nil {
+			return fmt.Errorf("the scripted endpoint: %w", err)
+		}
+		body, err := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if err != nil || resp.StatusCode != http.StatusOK || !strings.Contains(string(body), ask.want) {
+			return fmt.Errorf("the scripted endpoint answered %s with %s and no %s: %.200q (%v)", ask.path, resp.Status, ask.want, body, err)
+		}
+	}
+	return nil
+}
+
+// xhooks5Composed reads `dsh config show --json`: why the composed tree cannot run the
+// scenario on endpoint, nil when it can.
+func xhooks5Composed(doc, endpoint string) error {
+	var tree struct {
+		Issues  []string `json:"issues"`
+		Entries []struct {
+			ID           string          `json:"id"`
+			Name         string          `json:"name"`
+			Disabled     bool            `json:"disabled"`
+			DisabledExpr string          `json:"disabledExpr"`
+			Config       json.RawMessage `json:"config"`
+		} `json:"entries"`
+	}
+	if err := json.Unmarshal([]byte(doc), &tree); err != nil {
+		return fmt.Errorf("dsh config show --json: %w", err)
+	}
+	if len(tree.Issues) > 0 {
+		return fmt.Errorf("the layer composes with issues: %s", strings.Join(tree.Issues, "; "))
+	}
+	off := map[string]bool{}
+	for _, e := range tree.Entries {
+		off[e.ID] = e.Disabled || e.DisabledExpr != ""
+	}
+	// An entry's id starts with those of its groups, and a disabled group
+	// disables it.
+	on := func(id string) bool {
+		for i := range id + ":" {
+			if (i == len(id) || id[i] == ':') && off[id[:i]] {
+				return false
+			}
+		}
+		return true
+	}
+	var tools, routed bool
+	for _, e := range tree.Entries {
+		if !on(e.ID) {
+			continue
+		}
+		tools = tools || e.Name == "x.terminal.tools"
+		routed = routed || strings.Contains(string(e.Config), endpoint)
+	}
+	switch {
+	case !tools:
+		return errors.New("the layer does not turn x.terminal.tools on")
+	case !routed:
+		return errors.New("no enabled entry of the layer uses the scripted endpoint")
+	}
+	return nil
+}
+
+// xhooks5Session is the last part of the replay model's preflight: a session on
+// route and model whose first turn reaches the scripted endpoint.
+func xhooks5Session(t *testing.T, m *scriptedModel, drive *chromium, origin, dir, route, model string) string {
+	t.Helper()
+	var sid string
+	err := drive.tryEval(fmt.Sprintf(chromiumNewSessionOn, jsString(dir), jsString(route), jsString(model)), &sid)
+	if err == nil && sid == "" {
+		err = fmt.Errorf("the host refuses a session on route %q, model %q", route, model)
+	}
+	m5Preflight(t, svcReplayModel, err)
+	drive.openSession(t, origin, sid)
+	from := len(m.requests())
+	drive.prompt(t, "Hello.")
+	if !pollUntil(xhooks5Turn, 200*time.Millisecond, func() bool {
+		for _, body := range m.requests()[from:] {
+			if strings.Contains(body, `"tools"`) {
+				return true
+			}
+		}
+		return false
+	}) {
+		m5Preflight(t, svcReplayModel, fmt.Errorf("no turn on route %q, model %q reached the scripted endpoint within %s", route, model, xhooks5Turn))
+	}
+	return sid
 }
 
 // xhooks5Results scripts calls, sends prompt from the page and returns each

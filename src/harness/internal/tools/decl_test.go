@@ -163,3 +163,32 @@ func TestHostsScriptsDeclaration(t *testing.T) {
 		t.Fatalf("session hosting: %v; want tools/invalid-declaration naming hostsScripts", bad.Err())
 	}
 }
+
+// A form that could never be shown, or that would show another tool, is refused
+// at registration.
+func TestWithFormRefusals(t *testing.T) {
+	def := func(name string, when func(tools.Target) (bool, error)) *tools.Declaration {
+		return tools.Define(tools.Spec[readIn, readOut]{Name: name, Description: "Read.", Run: runRead, When: when})
+	}
+	good := def("formed", nil)
+	if d := good.WithForm(def("formed", nil), "other"); d.Err() != nil {
+		t.Fatal(d.Err())
+	}
+	for what, d := range map[string]*tools.Declaration{
+		"no form":            good.WithForm(nil, "other"),
+		"a broken form":      good.WithForm(&tools.Declaration{}, "other"),
+		"another name":       good.WithForm(def("formed2", nil), "other"),
+		"its own condition":  good.WithForm(def("formed", func(tools.Target) (bool, error) { return true, nil }), "other"),
+		"a form of its own":  good.WithForm(good.WithForm(def("formed", nil), "other"), "other"),
+		"nothing it needs":   good.WithForm(def("formed", nil)),
+		"a broken base tool": (&tools.Declaration{}).WithForm(good, "other"),
+	} {
+		var te *tools.Error
+		if !errors.As(d.Err(), &te) || te.Code != tools.CodeInvalidDeclaration {
+			t.Errorf("%s: %v; want tools/invalid-declaration", what, d.Err())
+		}
+	}
+	if good.Err() != nil {
+		t.Fatalf("WithForm changed its receiver: %v", good.Err())
+	}
+}

@@ -51,9 +51,20 @@ type scriptedModel struct {
 // startScriptedModel serves a scripted endpoint on a loopback port until cleanup.
 func startScriptedModel(t *testing.T) *scriptedModel {
 	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	m, err := tryScriptedModel(t)
 	if err != nil {
 		t.Fatal(err)
+	}
+	return m
+}
+
+// tryScriptedModel is startScriptedModel with its failure returned, for a
+// preflight that records it.
+func tryScriptedModel(t *testing.T) (*scriptedModel, error) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return nil, err
 	}
 	m := &scriptedModel{URL: "http://" + ln.Addr().String(), sent: map[string]scriptedCall{}}
 	srv := &http.Server{Handler: http.HandlerFunc(m.serve)}
@@ -67,7 +78,7 @@ func startScriptedModel(t *testing.T) *scriptedModel {
 		<-done
 		_ = ln.Close()
 	})
-	return m
+	return m, nil
 }
 
 // script queues calls; the endpoint answers them one per request, in order.

@@ -1,19 +1,19 @@
 package termtools
 
 import (
-	"bytes"
 	"context"
-	"os"
-	"os/exec"
 	"regexp"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/userterm"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/workdir/workdirtest"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/sandboxtest"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess/subprocesstest"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/terminal"
 )
 
@@ -36,10 +36,21 @@ func hasLine(text, want string) bool {
 	return slices.ContainsFunc(strings.Split(text, "\n"), func(l string) bool { return strings.TrimSpace(l) == want })
 }
 
+// ptyLimit bounds each wait on the real shell. A close returns once the shell's
+// process tree has ended, so its context is the wait for the process.
+const ptyLimit = 15 * time.Second
+
+func limited(t *testing.T) context.Context {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), ptyLimit)
+	t.Cleanup(cancel)
+	return ctx
+}
+
 var pidLine = regexp.MustCompile(`pid=(\d+)`)
 
 // shellPid asks the terminal's shell for its process id.
-func shellPid(t *testing.T, tl *Tools, id string) string {
+func shellPid(t *testing.T, tl *Tools, id string) int {
 	t.Helper()
 	v := "$$"
 	if runtime.GOOS == "windows" {
@@ -53,19 +64,35 @@ func shellPid(t *testing.T, tl *Tools, id string) string {
 	if m == nil {
 		t.Fatalf("the shell printed no pid: %+v", out)
 	}
-	return m[1]
+	pid, err := strconv.Atoi(m[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pid
 }
 
-func alive(pid string) bool {
-	if runtime.GOOS == "windows" {
-		out, _ := exec.Command("tasklist", "/FI", "PID eq "+pid, "/NH").Output()
-		return bytes.Contains(out, []byte(" "+pid+" "))
+// waitScreen reads the terminal as the model does, now and after each chunk a
+// receives, until shown accepts the text.
+func waitScreen(t *testing.T, tl *Tools, id string, a *terminal.Attachment, what string, shown func(text string) bool) {
+	t.Helper()
+	for limit := time.After(ptyLimit); ; {
+		r, err := tl.Read(context.Background(), ReadIn{SessionID: id}, caller)
+		if err != nil {
+			t.Fatalf("the model's read: %v", err)
+		}
+		if shown(r.Text) {
+			return
+		}
+		select {
+		case ev, ok := <-a.C:
+			if !ok {
+				t.Fatalf("the terminal ended before %s:\n%s", what, r.Text)
+			}
+			a.Ack(len(ev.Bytes))
+		case <-limit:
+			t.Fatalf("%s: not within %s:\n%s", what, ptyLimit, r.Text)
+		}
 	}
-	stat, err := os.ReadFile("/proc/" + pid + "/stat")
-	if err != nil {
-		return false
-	}
-	return !strings.HasPrefix(string(stat[bytes.LastIndexByte(stat, ')')+1:]), " Z")
 }
 
 // Stage 8.5, "Model terminal round-trip".
@@ -74,8 +101,8 @@ func TestModelTerminalRoundTrip(t *testing.T) {
 	ctx := context.Background()
 	id := open(t, tl, OpenIn{}).Terminal.SessionID
 	pid := shellPid(t, tl, id)
-	if !alive(pid) {
-		t.Fatalf("the shell %s is not running", pid)
+	if !subprocesstest.Alive(pid) {
+		t.Fatalf("the shell %d is not running", pid)
 	}
 	if out, err := tl.Send(ctx, SendIn{SessionID: id, Text: "echo hi", Submit: true}, caller); err != nil || out.Reason != string(terminal.Prompt) {
 		t.Fatalf("send = %+v, %v; want the prompt back", out, err)
@@ -83,10 +110,12 @@ func TestModelTerminalRoundTrip(t *testing.T) {
 	if r, err := tl.Read(ctx, ReadIn{SessionID: id}, caller); err != nil || !hasLine(r.Text, "hi") {
 		t.Fatalf("read = %+v, %v; want a line hi", r, err)
 	}
-	if out, err := tl.End(ctx, SessionIn{SessionID: id}, caller); err != nil || out.Status != "closed" {
+	if out, err := tl.End(limited(t), SessionIn{SessionID: id}, caller); err != nil || out.Status != "closed" {
 		t.Fatalf("close = %+v, %v", out, err)
 	}
-	eventually(t, "the shell's end", func() bool { return !alive(pid) })
+	if !subprocesstest.Exited(pid) {
+		t.Fatalf("the shell %d outlived its terminal", pid)
+	}
 }
 
 // Stage 8.5, "Takeover transfers control", with the person's input coming in
@@ -103,6 +132,11 @@ func TestTakeoverTransfersControl(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer person.Release()
+	watch, err := terms.Attach(ownerOf(caller.Agent), id, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer watch.Close()
 	if person.Control() != userterm.ControlAgent {
 		t.Fatalf("watching took control: %s", person.Control())
 	}
@@ -114,15 +148,11 @@ func TestTakeoverTransfersControl(t *testing.T) {
 	}
 	_, err = tl.Send(ctx, SendIn{SessionID: id, Text: "echo model", Submit: true}, caller)
 	wantCode(t, "the model's send", err, terminal.ReasonPersonControl)
-	eventually(t, "the person's command on the model's screen", func() bool {
-		r, err := tl.Read(ctx, ReadIn{SessionID: id}, caller)
-		if err != nil {
-			t.Fatalf("the model's read: %v", err)
+	waitScreen(t, tl, id, watch, "the person's command on the model's screen", func(text string) bool {
+		if strings.Contains(text, "echo model") {
+			t.Fatalf("the refused send reached the terminal:\n%s", text)
 		}
-		if strings.Contains(r.Text, "echo model") {
-			t.Fatalf("the refused send reached the terminal:\n%s", r.Text)
-		}
-		return hasLine(r.Text, "mine")
+		return hasLine(text, "mine")
 	})
 	if out, err := tl.End(ctx, SessionIn{SessionID: id}, caller); err != nil || out.Status != "released" {
 		t.Fatalf("close = %+v, %v; want released", out, err)
@@ -130,11 +160,13 @@ func TestTakeoverTransfersControl(t *testing.T) {
 	if err := tl.Close(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if !alive(pid) {
+	if !subprocesstest.Alive(pid) {
 		t.Fatal("the person's shell ended with the model's tools")
 	}
-	if err := user.Close(ctx, string(sid), userterm.AgentID(id)); err != nil {
+	if err := user.Close(limited(t), string(sid), userterm.AgentID(id)); err != nil {
 		t.Fatalf("the person's close: %v", err)
 	}
-	eventually(t, "the shell's end", func() bool { return !alive(pid) })
+	if !subprocesstest.Exited(pid) {
+		t.Fatalf("the shell %d outlived its terminal", pid)
+	}
 }

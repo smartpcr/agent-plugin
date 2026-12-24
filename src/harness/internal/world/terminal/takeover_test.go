@@ -2,6 +2,7 @@ package terminal_test
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -114,40 +115,82 @@ func TestTakeOverEndsAWaitingSend(t *testing.T) {
 	}
 }
 
-// Input longer than one chunk stops at the take-over: no byte of the opener's
-// follows the person's.
+// chunk is how much of an opener's input is typed at a time.
+const chunk = 1024
+
+// A take-over while the program is not reading its terminal ends the opener's
+// send with what it had read, and the rest of the opener's input is never typed:
+// the person's key comes last.
 func TestTakeOverStopsTheOpenersTyping(t *testing.T) {
 	b := &fakeBackend{}
 	s := newService(t, b)
 	in := openShared(t, s)
 	c := b.conn(0)
+	c.hold = make(chan struct{})
+	takenOver := make(chan struct{})
+	personTyped := make(chan struct{})
 	c.onTyped(t, func() {
+		defer close(personTyped)
+		c.write(t, "partial")()
+		waitSeq(t, s, agentOwner, in.ID, 1)
 		if err := s.TakeOver(personOwner, in.ID); err != nil {
 			t.Error(err)
 		}
+		<-takenOver // the send ended while its write was still blocked
+		close(c.hold)
 		if err := s.Input(personOwner, in.ID, []byte("P")); err != nil {
 			t.Error(err)
 		}
 	})
-	// The fake holds 64 unread writes, so the opener cannot finish before the
-	// take-over: 1 MiB is far more chunks than that.
-	_, err := s.Send(context.Background(), agentOwner, in.ID, terminal.SendRequest{Input: []byte(strings.Repeat("a", 1<<20)), Timeout: 20 * time.Second})
+	res, err := s.Send(context.Background(), agentOwner, in.ID, terminal.SendRequest{Input: []byte(strings.Repeat("a", 3*chunk)), Timeout: 20 * time.Second})
+	close(takenOver)
 	wantReason(t, "the interrupted send", err, terminal.ReasonPersonControl)
-	go func() { // drain what the fake still announces
-		for {
-			select {
-			case <-c.typed:
-			case <-c.exited:
-				return
+	if !strings.Contains(res.Text, "partial") || res.Seq == 0 {
+		t.Fatalf("the interrupted send returned %+v; want what it had read", res)
+	}
+	joinWithin(t, personTyped)
+	if got, want := c.typedText(), strings.Repeat("a", chunk)+"P"; got != want {
+		t.Fatalf("the program was typed %d bytes ending in %q; want one chunk, then the person's key", len(got), got[max(0, len(got)-3):])
+	}
+}
+
+// A send that is cancelled or runs out of time while the program is not reading
+// types nothing more: the input that follows comes right after the chunk that was
+// under way.
+func TestAnEndedSendStopsTyping(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		timeout time.Duration
+		cancel  bool
+		want    func(error) bool
+	}{
+		{"cancelled", 20 * time.Second, true, func(err error) bool { return errors.Is(err, context.Canceled) }},
+		{"timed out", 20 * time.Millisecond, false, func(err error) bool { return herr.Has(err, terminal.ReasonSendBusy) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := &fakeBackend{}
+			s := newService(t, b)
+			in := openShared(t, s)
+			c := b.conn(0)
+			c.hold = make(chan struct{})
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			if tc.cancel {
+				c.onTyped(t, cancel)
 			}
-		}
-	}()
-	deadline := time.Now().Add(10 * time.Second)
-	for !strings.HasSuffix(c.typedText(), "P") {
-		if time.Now().After(deadline) {
-			t.Fatal("the person's key never came last")
-		}
-		time.Sleep(5 * time.Millisecond)
+			_, err := s.Send(ctx, agentOwner, in.ID, terminal.SendRequest{Input: []byte(strings.Repeat("a", 3*chunk)), Timeout: tc.timeout})
+			if !tc.want(err) {
+				t.Fatalf("the ended send: %v", err)
+			}
+			close(c.hold)
+			// Input waits for the write under way to end.
+			if err := s.Input(agentOwner, in.ID, []byte("next")); err != nil {
+				t.Fatal(err)
+			}
+			if got, want := c.typedText(), strings.Repeat("a", chunk)+"next"; got != want {
+				t.Fatalf("the program was typed %d bytes; want %d: one chunk, then the next input", len(got), len(want))
+			}
+		})
 	}
 }
 

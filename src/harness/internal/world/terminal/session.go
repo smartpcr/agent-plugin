@@ -188,8 +188,10 @@ const typeChunk = 1024
 
 // typeAs writes p for owner in the background, so a program that does not read
 // its terminal holds neither the caller nor a take-over. The answer comes on
-// the channel; the terminal is send-busy until the write ends.
-func (s *session) typeAs(owner Owner, p []byte) (<-chan error, error) {
+// the channel; the terminal is send-busy until the write ends. Nothing more is
+// typed once ctx ends or owner loses control: at most the chunk the program is
+// taking then still arrives.
+func (s *session) typeAs(ctx context.Context, owner Owner, p []byte) (<-chan error, error) {
 	if !s.writeMu.TryLock() {
 		if s.lost(owner) {
 			return nil, personControl(s.id)
@@ -202,6 +204,10 @@ func (s *session) typeAs(owner Owner, p []byte) (<-chan error, error) {
 		for len(p) > 0 {
 			if s.lost(owner) {
 				done <- personControl(s.id)
+				return
+			}
+			if ctx.Err() != nil {
+				done <- context.Cause(ctx)
 				return
 			}
 			n := min(typeChunk, len(p))
@@ -417,13 +423,16 @@ func (s *session) awaitPrompt(ctx context.Context, limit time.Duration) error {
 }
 
 // typeWithin types a send's input: as one write into a terminal nobody can take
-// over, else as typeAs does, for as long as the send may last.
+// over, else as typeAs does, for as long as the send may last. What is not typed
+// when it returns is dropped, never typed later.
 func (s *session) typeWithin(ctx context.Context, owner Owner, p []byte, taken <-chan struct{}, deadline <-chan time.Time) error {
 	if !s.shared {
 		_, err := s.conn.Write(p)
 		return err
 	}
-	done, err := s.typeAs(owner, p)
+	typing, stop := context.WithCancel(ctx)
+	defer stop()
+	done, err := s.typeAs(typing, owner, p)
 	if err != nil {
 		return err
 	}
@@ -435,7 +444,7 @@ func (s *session) typeWithin(ctx context.Context, owner Owner, p []byte, taken <
 	case <-s.conn.Exited():
 		return nil // the wait that follows reports the exit
 	case <-deadline:
-		return herr.New(ReasonSendBusy, "the program has not read its input in time; the rest is still being typed")
+		return herr.New(ReasonSendBusy, "the program has not read its input in time; the rest was not typed")
 	case <-ctx.Done():
 		return context.Cause(ctx)
 	}
@@ -473,7 +482,7 @@ func (s *session) send(ctx context.Context, owner Owner, req SendRequest) (Resul
 	defer deadline.Stop()
 	if len(req.Input) > 0 {
 		if err := s.typeWithin(ctx, owner, req.Input, taken, deadline.C); err != nil {
-			return Result{}, err
+			return s.since(mark), err
 		}
 	}
 	// drained: the program exited and the pump has had its chance to deliver
@@ -553,6 +562,17 @@ func (s *session) send(ctx context.Context, owner Owner, req SendRequest) (Resul
 		}
 		idleTimer.Stop()
 	}
+}
+
+// since is what the screen shows after mark; a broken screen gives no text.
+func (s *session) since(mark screen.Mark) Result {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.screenErr() != nil {
+		return Result{Seq: s.seq}
+	}
+	lines, trunc := s.scr.Lines(mark)
+	return Result{Text: strings.Join(lines, "\n"), Truncated: trunc, Seq: s.seq}
 }
 
 // stdinWait reports whether the terminal's foreground group is provably

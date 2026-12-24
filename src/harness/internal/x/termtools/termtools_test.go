@@ -5,7 +5,6 @@ import (
 	"errors"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/userterm"
@@ -229,15 +228,4 @@ func TestUserTerminalsAreForTheTopAgentOnly(t *testing.T) {
 	off, _, _ := echoTools(t, Config{}, set)
 	_, err = off.UserList(ctx, NoIn{}, caller)
 	wantCode(t, "the list while turned off", err, terminal.ReasonNotFound)
-}
-
-func eventually(t *testing.T, what string, ok func() bool) {
-	t.Helper()
-	deadline := time.Now().Add(15 * time.Second)
-	for !ok() {
-		if time.Now().After(deadline) {
-			t.Fatalf("%s: not within 15s", what)
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
 }

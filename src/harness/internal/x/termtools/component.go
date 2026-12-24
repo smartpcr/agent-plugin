@@ -41,7 +41,9 @@ const sendText = "Type into one of your terminals: text, then keys, then Enter w
 
 const jobText = " With run_in_background true it returns a job id at once, and the job ends when the terminal waits for input again; job_output reads what it showed."
 
-// Declarations is the tool set; reg, when set, gives terminal_send the job form.
+// Declarations is the tool set; reg, when set, gives terminal_send its job form
+// in a step view that holds the job tools too: without them the model could
+// neither read nor stop the job.
 func (t *Tools) Declarations(reg jobs.Registry) []*htools.Declaration {
 	starts := []htools.Effect{htools.EffectFiles, htools.EffectProcess, htools.EffectNetwork}
 	process := []htools.Effect{htools.EffectProcess}
@@ -49,13 +51,13 @@ func (t *Tools) Declarations(reg jobs.Registry) []*htools.Declaration {
 	free := func(NoIn) htools.Overlap { return htools.Free }
 	send := htools.Define(htools.Spec[SendIn, SendOut]{Name: SendName, Run: t.Send, Timeout: callTimeout, BoundsOwnOutput: true, Effects: starts, Description: sendText})
 	if reg != nil {
-		send = htools.Define(htools.Spec[BackgroundSendIn, SendOut]{Name: SendName, Timeout: callTimeout, BoundsOwnOutput: true, Effects: starts, Description: sendText + jobText,
+		send = send.WithForm(htools.Define(htools.Spec[BackgroundSendIn, SendOut]{Name: SendName, Timeout: callTimeout, BoundsOwnOutput: true, Effects: starts, Description: sendText + jobText,
 			Run: func(ctx context.Context, in BackgroundSendIn, run htools.Run) (SendOut, error) {
 				if in.RunInBackground {
 					return t.sendJob(ctx, reg, in.in(), run)
 				}
 				return t.Send(ctx, in.in(), run)
-			}})
+			}}), jobtools.OutputName, jobtools.ListName, jobtools.KillName)
 	}
 	ds := []*htools.Declaration{
 		htools.Define(htools.Spec[OpenIn, OpenOut]{Name: OpenName, Run: t.Open, Timeout: callTimeout, BoundsOwnOutput: true, Effects: starts,
@@ -84,8 +86,9 @@ func (t *Tools) Declarations(reg jobs.Registry) []*htools.Declaration {
 			Description: "Read the newest lines of one of the person's terminals as they are now. Read one only when the person's request needs it: it may show private text."}))
 }
 
-// filing keeps the registered set in step with the job tools: terminal_send
-// has its job form only while they and the jobs registry are there.
+// filing keeps the registered set in step with the jobs registry: terminal_send
+// has a job form only while there is one. The job tools inject it, so their
+// arrival (Changed) comes after it.
 type filing struct {
 	ctx   *cordis.Context
 	svc   htools.Service
@@ -116,10 +119,7 @@ func (f *filing) wanted() jobs.Registry {
 	if !f.tools.cfg.background() {
 		return nil
 	}
-	reg, ok := jobs.Key.Lookup(f.ctx)
-	if !ok || !slices.ContainsFunc(f.svc.Catalogue(), func(e htools.Entry) bool { return e.Name == jobtools.OutputName }) {
-		return nil
-	}
+	reg, _ := jobs.Key.Lookup(f.ctx)
 	return reg
 }
 

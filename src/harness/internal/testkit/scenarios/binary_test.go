@@ -3,6 +3,7 @@
 package scenarios
 
 import (
+	"fmt"
 	"testing"
 	"time"
 
@@ -37,11 +38,21 @@ type dshRun struct {
 // hangs, or a descendant holds its output -- is stopped whole and fails the scenario.
 func runDsh(t *testing.T, within time.Duration, env []string, bin string, args ...string) dshRun {
 	t.Helper()
+	r, err := tryDsh(t, within, env, bin, args...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+// tryDsh is runDsh with its failure returned, for a preflight that records it.
+func tryDsh(t *testing.T, within time.Duration, env []string, bin string, args ...string) (dshRun, error) {
+	t.Helper()
 	h, err := launcher.Run(t, within, launcher.Program{Argv: append([]string{bin}, args...), Env: env})
 	if err != nil {
-		t.Fatalf("%s %v: %v within %s\nstdout:\n%s\nstderr:\n%s", bin, args, err, within, h.Stdout.String(), h.Stderr.String())
+		return dshRun{}, fmt.Errorf("%s %v: %w within %s\nstdout:\n%s\nstderr:\n%s", bin, args, err, within, h.Stdout.String(), h.Stderr.String())
 	}
-	return dshRun{stdout: h.Stdout.String(), stderr: h.Stderr.String(), code: h.Process.ExitCode(), took: time.Since(h.Started)}
+	return dshRun{stdout: h.Stdout.String(), stderr: h.Stderr.String(), code: h.Process.ExitCode(), took: time.Since(h.Started)}, nil
 }
 
 // dshHost is a running instance of the binary in a process tree of its own
