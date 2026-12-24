@@ -267,6 +267,9 @@ func TestAttachConsentedRunsInTheAgentScopeOnly(t *testing.T) {
 	if _, err := os.Stat(copyDir); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("Detach returned with the copy still there: %v", err)
 	}
+	if _, err := os.Stat(filepath.Dir(copyDir)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("Detach left the session's empty directory: %v", err)
+	}
 	if slices.Contains(r.declared(t, mine), greet) {
 		t.Fatal("the detached plugin's tool is still declared")
 	}

@@ -249,11 +249,17 @@ func TestAttachOnAFreshHomeLeavesTheProfileUnchanged(t *testing.T) {
 	if slices.Contains(declared(other), greet) {
 		t.Fatalf("another session's agent sees %s", greet)
 	}
-	// list shows the attachment to its own session only, apart from installed entries.
+	// list shows the attachment to its own session only, apart from installed
+	// entries, and says so once the source differs from the approved bytes.
 	for _, c := range []struct {
-		who  *member
-		want bool
-	}{{caller, true}, {other, false}} {
+		who           *member
+		want, changed bool
+	}{{caller, true, false}, {other, false, false}, {caller, true, true}} {
+		if c.changed {
+			if err := os.WriteFile(filepath.Join(src, "greeting.txt"), []byte("changed"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
 		v, err := ts.Resolve(ctx, tools.Target{Agent: c.who.ref, Scope: c.who.ScopeKey()})
 		if err != nil {
 			t.Fatal(err)
@@ -266,6 +272,9 @@ func TestAttachOnAFreshHomeLeavesTheProfileUnchanged(t *testing.T) {
 		}
 		if got := strings.Contains(res.Results[0].Text, `{"id":"stub","attached":true,`); got != c.want {
 			t.Fatalf("list by %s shows the attachment %v, want %v: %s", c.who.ref, got, c.want, res.Results[0].Text)
+		}
+		if got := strings.Contains(res.Results[0].Text, `"sourceChanged":true`); got != c.changed {
+			t.Fatalf("list by %s reports a changed source %v, want %v: %s", c.who.ref, got, c.changed, res.Results[0].Text)
 		}
 	}
 	if n := cs.applied.Load(); n != 0 {

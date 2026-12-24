@@ -6,9 +6,11 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+
+	"github.com/smartpcr/agent-plugin/tools/harness-gate/closure"
 )
 
-// Batch is one guarded step of a harness:DSH-M4 build stage (impl.md 27.8, 27.9, 28.3, 30.8, 34.9, 38.4):
+// Batch is one guarded step of a harness:DSH-M4 or harness:DSH-M5 build stage (impl.md 27.8 to 52.14):
 // the scenarios it runs, the lanes that run it, and what its run checks besides
 // the scenarios' own verdicts. "harness-gate guarded --batch <step>" runs one.
 type Batch struct {
@@ -73,6 +75,14 @@ type Batch struct {
 	// whatever they found, the record is scanned for a known key or token value
 	// (M4-C-4, SP-11), and a hit fails it.
 	SecretScan bool
+	// Provided maps an outside service (its service: name) someone must provide
+	// for the run to the IDs that need it. While its input is unset those IDs are
+	// recorded dropped and start nothing; the others run (harness:DSH-M5 D-M5-5).
+	Provided map[string]ProvidedService
+	// Listings maps an ID to the listings its scenario logs as evidence lines
+	// ("evidence: <listing>: ..."): scratch plugin directories before and after,
+	// or a hosted service's authorisations. A planned ID without one fails.
+	Listings map[string][]string
 }
 
 // ScratchListing is the remote command that lists the scratch account's home,
@@ -193,6 +203,26 @@ var Batches = map[string]Batch{
 		NonElevated:  true,
 		StandardUser: true,
 		CleanMachine: true,
+	},
+	// harness:DSH-M5 Stage 5.10: a plugin attached by the agent on the signed-in
+	// Claude Code route (D-M5-3: no vendor key) and an account linked at a hosted
+	// OAuth MCP service. WSL only: an attached plugin starts confined or not at
+	// all, and Windows cannot confine one that asks for no network.
+	"52.14": {
+		Step: "52.14", Story: closure.M5Story, Stage: "DH-S-52",
+		IDs:         []string{"DH-E-BOOT-5", "DH-E-EXT-3", "DH-E-CONNECT-3", "DH-E-UISET-5"},
+		Lanes:       []Lane{WSL},
+		Environment: "scratch homes and plugin dirs, pinned Chrome and the signed-in Claude Code route",
+		SecretScan:  true,
+		Provided: map[string]ProvidedService{
+			"hosted-oauth-mcp": {Input: HostedMCPInput, IDs: []string{"DH-E-CONNECT-3", "DH-E-UISET-5"}},
+		},
+		Listings: map[string][]string{
+			"DH-E-BOOT-5":    {ListPluginsBefore, ListPluginsAfter, ListCopiesAfter},
+			"DH-E-EXT-3":     {ListPluginsBefore, ListPluginsAfter, ListCopiesAfter},
+			"DH-E-CONNECT-3": {ListLinked, ListUnlinked},
+			"DH-E-UISET-5":   {ListLinked, ListUnlinked},
+		},
 	},
 }
 

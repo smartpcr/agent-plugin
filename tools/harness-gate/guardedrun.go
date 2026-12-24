@@ -13,6 +13,8 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -67,6 +69,11 @@ import (
 // and FS-3 runs 2,000 edits.
 const guardedTimeout = "90m"
 
+// A harness:DSH-M5 batch (52.14) enters under rule D-M5-1: while DH-S-48 is open
+// the run is a rehearsal and says so. An ID whose outside service nobody provided
+// is recorded dropped (guarded.Batch.Provided), and each scenario must log the
+// listings its batch names (guarded.Batch.Listings).
+
 // runGuarded is "harness-gate guarded". It returns 2 on a usage or setup error (a
 // dirty tree included), 1 when a gate fails and 0 when every planned scenario
 // passed.
@@ -77,7 +84,7 @@ func runGuarded(ctx context.Context, args []string, stdout, stderr io.Writer) in
 		f.StringVar(&stage, "stage", "", "the build stage whose guarded scenarios run (default DH-S-16, or the batch's stage)")
 		f.StringVar(&evidence, "evidence", "", "the evidence record to write (required)")
 		f.StringVar(&story, "story", "", "the story whose entry condition is checked first (default "+closure.DefaultStory+", or the batch's story)")
-		f.StringVar(&batchFlag, "batch", "", "harness:DSH-M4: the guarded step to run, one of "+guarded.Known())
+		f.StringVar(&batchFlag, "batch", "", "harness:DSH-M4 and harness:DSH-M5: the guarded step to run, one of "+guarded.Known())
 	})
 	if !ok {
 		return 2
@@ -186,6 +193,9 @@ func guardedScope(story, stage string, lane guarded.Lane, batch *guarded.Batch) 
 		if !known {
 			return fmt.Errorf("unknown story %q", story)
 		}
+		if batch == nil && story == closure.M5Story {
+			return fmt.Errorf("a %s guarded run is one batch (--batch %s)", story, guarded.Known())
+		}
 		if built, known := s.Built(stage); !known || !built {
 			return fmt.Errorf("--stage %q is not a build stage of %s (%s)", stage, story, strings.Join(s.BuildStages, ", "))
 		}
@@ -253,10 +263,13 @@ func (g *guardedRun) gates(c *Config) []Gate {
 			if g.story == m4Story {
 				return guardedM4Entry(c.Root, g.stage, g.batchStep(), w)
 			}
+			if g.story == closure.M5Story {
+				return guardedM5Entry(c.Root, g.stage, g.batchStep(), w)
+			}
 			return guardedEntry(c.Root, g.story, w)
 		}},
 		{Name: "require", Title: "harness-gate require --stage " + g.stage + ", the lane's selection and the index", Run: func(ctx context.Context, w io.Writer) error {
-			return g.require(c, w)
+			return g.require(ctx, c, w)
 		}},
 		{Name: "inputs", Title: "every run-time input of the planned scenarios set, programs resolved, sign-ins checked", Run: func(ctx context.Context, w io.Writer) error {
 			return g.inputs(ctx, c, w)
@@ -313,6 +326,35 @@ func guardedM4Entry(root, stage, step string, w io.Writer) error {
 	return nil
 }
 
+// guardedM5Entry applies rule D-M5-1 to a guarded run of stage: counted once
+// DH-S-48 is closed, else a rehearsal, which never counts. It prints the run
+// kind the stage record must state.
+func guardedM5Entry(root, stage, step string, w io.Writer) error {
+	counted, err := closure.CheckM5StageEntryAt(root, stage, closure.M5GuardedCounted, m5Lint(root))
+	if err != nil {
+		return err
+	}
+	if len(counted) == 0 {
+		fmt.Fprintf(w, "entry: %s: %s step %s admitted\nRun kind: %s\n", closure.M5Story, stage, step, closure.RunKindCounted)
+		return nil
+	}
+	refused, err := closure.CheckM5StageEntryAt(root, stage, closure.M5GuardedRehearsal, m5Lint(root))
+	if err != nil {
+		return err
+	}
+	for _, r := range refused {
+		fmt.Fprintf(w, "entry: blocker: %s\n", r)
+	}
+	if len(refused) > 0 {
+		return fmt.Errorf("%s: %s step %s refused; no scenario may start, %d blockers: %s", closure.M5Story, stage, step, len(refused), strings.Join(refused, "; "))
+	}
+	for _, r := range counted {
+		fmt.Fprintf(w, "entry: not counted: %s\n", r)
+	}
+	fmt.Fprintf(w, "entry: %s: %s step %s admitted as a rehearsal, which never counts (D-M5-1)\nRun kind: %s\n", closure.M5Story, stage, step, closure.RunKindRehearsal)
+	return nil
+}
+
 func (g *guardedRun) batchStep() string {
 	if g.batch == nil {
 		return ""
@@ -320,7 +362,7 @@ func (g *guardedRun) batchStep() string {
 	return g.batch.Step
 }
 
-func (g *guardedRun) require(c *Config, w io.Writer) error {
+func (g *guardedRun) require(ctx context.Context, c *Config, w io.Writer) error {
 	x, scenarios, err := c.acceptance()
 	if err != nil {
 		return err
@@ -334,6 +376,9 @@ func (g *guardedRun) require(c *Config, w io.Writer) error {
 	var run []string
 	if g.batch != nil {
 		if run, err = g.batchRun(ids, x.Required, w); err != nil {
+			return err
+		}
+		if run, err = g.provided(ctx, run, environLookup(c), w); err != nil {
 			return err
 		}
 	} else {
@@ -391,6 +436,35 @@ func (g *guardedRun) batchRun(ids []string, stageIDs func(string) ([]string, err
 	return run, nil
 }
 
+// provided is run less each ID whose outside service nobody provided, recorded
+// dropped (closure.DroppedEnvironment). A provided service must serve its
+// discovery document, else the batch starts nothing (TEC-5 rule 3). The
+// address is never printed: only its input's name is.
+func (g *guardedRun) provided(ctx context.Context, run []string, lookup func(string) (string, bool), w io.Writer) ([]string, error) {
+	start, dropped := g.batch.Unprovided(run, lookup)
+	var errs []error
+	for _, name := range slices.Sorted(maps.Keys(g.batch.Provided)) {
+		svc := g.batch.Provided[name]
+		if ids := dropped[name]; len(ids) > 0 {
+			fmt.Fprintf(w, "preflight: service:%s: %s is unset: nobody provided it; %s start nothing\n", name, svc.Input, strings.Join(ids, ", "))
+			for _, id := range ids {
+				g.out = append(g.out, guarded.Excluded{ID: id, Row: closure.DroppedEnvironment(name)})
+			}
+			continue
+		}
+		v, _ := lookup(svc.Input)
+		if _, err := guarded.Discover(ctx, http.DefaultClient, v); err != nil {
+			errs = append(errs, fmt.Errorf("batch %s: %s: %s: %w", g.batch.Step, closure.PreflightFailure(name), svc.Input, err))
+			continue
+		}
+		fmt.Fprintf(w, "preflight: service:%s: the discovery document of %s loads\n", name, svc.Input)
+	}
+	if err := errors.Join(errs...); err != nil {
+		return nil, fmt.Errorf("no scenario is started: %w", err)
+	}
+	return start, nil
+}
+
 // pickScenario is the scenario test of id, or, when the batch runs id in a
 // form (guarded.Batch.Forms), the form test of that name: a variant marked
 // acceptance.VariantDirective, never the scenario's own test in its place.
@@ -407,10 +481,10 @@ func pickScenario(scenarios, forms []acceptance.Scenario, id, form string) (acce
 	return acceptance.Scenario{}, fmt.Errorf("required scenario %s has no scenario test", id)
 }
 
-// requiresBuilt is guarded.RequiresBuilt; a harness:DSH-M4 run judges each
-// requirement built by its record, as the entry gate does (closure.ReadStageStates).
+// requiresBuilt is guarded.RequiresBuilt; a harness:DSH-M4 or harness:DSH-M5 run
+// judges each requirement built by its record, as the entry gate does (closure.ReadStageStates).
 func (g *guardedRun) requiresBuilt(c *Config, x *acceptance.Index, run []string) error {
-	if g.story != m4Story {
+	if g.story != m4Story && g.story != closure.M5Story {
 		return guarded.RequiresBuilt(x, g.stage, run)
 	}
 	var reqs []string
@@ -427,8 +501,9 @@ func (g *guardedRun) requiresBuilt(c *Config, x *acceptance.Index, run []string)
 	return guarded.RequiresBuiltBy(x, g.stage, run, func(s string) bool { return states[s].Built }, "its evidence record is neither closed nor built")
 }
 
-func (g *guardedRun) inputs(ctx context.Context, c *Config, w io.Writer) error {
-	lookup := func(name string) (string, bool) {
+// environLookup reads a variable of c's environment, the last setting winning.
+func environLookup(c *Config) func(string) (string, bool) {
+	return func(name string) (string, bool) {
 		for _, kv := range slices.Backward(c.Environ) {
 			if envKey(kv) == envKey(name+"=") {
 				return kv[len(name)+1:], true
@@ -436,6 +511,10 @@ func (g *guardedRun) inputs(ctx context.Context, c *Config, w io.Writer) error {
 		}
 		return "", false
 	}
+}
+
+func (g *guardedRun) inputs(ctx context.Context, c *Config, w io.Writer) error {
+	lookup := environLookup(c)
 	var errs []error
 	// The committed editor goes into the scenario bin directory before any
 	// program input is resolved, so DSH_SCENARIO_FS3_EDITOR resolves on the
@@ -941,11 +1020,27 @@ func (g *guardedRun) scenarios(ctx context.Context, c *Config, w io.Writer) erro
 	}
 	got := reportResults(report)
 	g.rows(w, got)
-	verdict := errors.Join(scenarioVerdict(out, g.plan.Tests(), runErr), aclErr)
+	verdict := errors.Join(scenarioVerdict(out, g.plan.Tests(), runErr), aclErr, g.listings(ev))
 	if verdict != nil {
 		fmt.Fprintf(w, "scratch kept: %s\n", filepath.ToSlash(g.scratch))
 	}
 	return verdict
+}
+
+// listings fails naming each planned scenario that logged no listing its batch
+// requires (guarded.Batch.Listings), so a pass never stands without its cleanup
+// evidence.
+func (g *guardedRun) listings(ev []string) error {
+	if g.batch == nil {
+		return nil
+	}
+	var errs []error
+	for _, s := range g.plan.Scenarios {
+		if missing := g.batch.MissingListings(s.ID, s.Test, ev); len(missing) > 0 {
+			errs = append(errs, fmt.Errorf("batch %s: %s logged no listing %q", g.batch.Step, s.ID, missing))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // compareACLs lists the batch's directories again and fails naming each whose
@@ -991,6 +1086,14 @@ func (g *guardedRun) rows(w io.Writer, got map[string]string) {
 	row := func(id, variant, environment, commit, result string) {
 		if g.story == m3Story {
 			fmt.Fprintf(w, "row: | %s | %s | guarded | required | %s | %s | %s | %s | %s |\n", id, variant, g.evidence(id), environment, commit, result, g.record)
+			return
+		}
+		if g.story == closure.M5Story {
+			account := "none"
+			if _, ok := guarded.RoutePreflight[id]; ok {
+				account = "signed-in-route"
+			}
+			fmt.Fprintf(w, "row: | %s | %s | %s | guarded | %s | %s | %s | %s |  | %s |\n", id, g.batchStep(), variant, environment, commit, result, g.record, account)
 			return
 		}
 		fmt.Fprintf(w, "row: | %s | %s | guarded | required | %s | %s | %s | |\n", id, variant, environment, commit, result)

@@ -570,7 +570,7 @@ func (m *Manager) startAttached(scope *cordis.Context, key attachKey, a *attachm
 			m.mu.Unlock()
 			// An attach still waiting for the first report learns of the stop.
 			settle(p.Descriptor())
-			return errors.Join(removeSoon(a.root), appendDetached(ctx, log, key.id, reason))
+			return errors.Join(m.dropCopy(key.sess, a.root), appendDetached(ctx, log, key.id, reason))
 		}
 		m.mu.Lock()
 		a.p, a.stop = p, stop
@@ -590,6 +590,24 @@ func (m *Manager) startAttached(scope *cordis.Context, key attachKey, a *attachm
 	m.mu.Lock()
 	a.h, a.live = h, true
 	m.mu.Unlock()
+	return nil
+}
+
+// dropCopy removes the approved copy at root and, once no attachment of sess is
+// reserved, the session's directory. A reservation comes before its copy, so an
+// attach under way keeps the directory.
+func (m *Manager) dropCopy(sess session.ID, root string) error {
+	if err := removeSoon(root); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for k := range m.attached {
+		if k.sess == sess {
+			return nil
+		}
+	}
+	_ = os.Remove(filepath.Dir(root)) // it stays while anything is in it
 	return nil
 }
 
