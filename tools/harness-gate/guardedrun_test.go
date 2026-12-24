@@ -974,8 +974,8 @@ func TestGuardedBatch5214Provided(t *testing.T) {
 		switch tc.name {
 		case "unset":
 			got["DH-E-BOOT-5"] = "passed"
-			ev = append(ev, "Test0: versions: Claude Code 2.1; Chromium 150.0.7000.9")
-			row("DH-E-BOOT-5", "passed | r.txt | Claude Code 2.1; Chromium 150.0.7000.9 | signed-in-route")
+			ev = append(ev, "Test0: versions: Claude Code 2.1; Chromium 150.0.7000.9; Python 3.12.3")
+			row("DH-E-BOOT-5", "passed | r.txt | Claude Code 2.1; Chromium 150.0.7000.9; Python 3.12.3 | signed-in-route")
 			row("DH-E-EXT-3", "not run (no report row) | r.txt |  | none")
 			row("DH-E-CONNECT-3", "dropped (environment unavailable: hosted-oauth-mcp) | r.txt |  | none")
 			row("DH-E-UISET-5", "dropped (environment unavailable: hosted-oauth-mcp) | r.txt |  | none")

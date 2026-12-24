@@ -130,8 +130,9 @@ func (a *attachment) close() error {
 // Bind ties the manager to plugin.host's context ctx: attaches read the agents,
 // sessions and approval service there, and every agent created (resumed) gets
 // plugin-host/detached{not-restored} for each attachment its log left open,
-// since an attachment lives in its host's memory and is never restored. When
-// ctx unloads, every attachment is stopped with detached{host-unloaded}, though
+// since an attachment lives in its host's memory and is never restored; the
+// copies and state a killed host left go with it (extensions.md §6.3). When ctx
+// unloads, every attachment is stopped with detached{host-unloaded}, though
 // its agent lives on.
 func (m *Manager) Bind(ctx *cordis.Context) error {
 	m.root = ctx
@@ -147,8 +148,14 @@ func (m *Manager) Bind(ctx *cordis.Context) error {
 		if !ok {
 			return nil
 		}
-		_, err := CloseNotRestored(context.Background(), log)
-		return err
+		if _, err := CloseNotRestored(context.Background(), log); err != nil {
+			return err
+		}
+		// A file still held must not fail the resume; the next one tries again.
+		if err := m.dropLeft(log.ID()); err != nil {
+			ctx.Logger().Warnf("plugin.host: removing the attached copies session %s left: %v", log.ID(), err)
+		}
+		return nil
 	})
 	return err
 }
@@ -609,6 +616,23 @@ func (m *Manager) dropCopy(sess session.ID, root string) error {
 	}
 	_ = os.Remove(filepath.Dir(root)) // it stays while anything is in it
 	return nil
+}
+
+// dropLeft removes what an earlier host left of sess's attachments, unless this
+// host holds one. The lock keeps an attach from reserving, and so from copying,
+// meanwhile.
+func (m *Manager) dropLeft(sess session.ID) error {
+	if m.home == "" || sess == "" {
+		return nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for k := range m.attached {
+		if k.sess == sess {
+			return nil
+		}
+	}
+	return os.RemoveAll(filepath.Join(m.home, "plugins", "attached", string(sess)))
 }
 
 // removeSoon removes dir, retrying briefly while a just-stopped tree's files

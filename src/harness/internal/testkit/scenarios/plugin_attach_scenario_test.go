@@ -11,6 +11,7 @@ import (
 	"maps"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -79,14 +80,28 @@ const attachApprove = `(() => {
   return text;
 })()`
 
-// attachFill puts its text into the composer.
+// attachFill puts its text into the composer and marks the page, which the send
+// leaves.
 const attachFill = `((text) => {
   const f = document.querySelector('#composer-text');
   if (!f) return false;
+  window.dshAttachFilled = true;
   f.value = text;
   f.dispatchEvent(new Event('input', { bubbles: true }));
   return true;
 })(%s)`
+
+// attachDrawn is true once the editor shows the end of a prompt and Send is in view.
+const attachDrawn = `(document.querySelector('#composer-send').scrollIntoView({block: 'nearest'}), (document.querySelector('#composer-editor') || {}).textContent?.includes(%s) === true)`
+
+// attachSendState is what the page shows of a prompt being sent: the composer's
+// text and form, its button and the page's connection state.
+const attachSendState = `JSON.stringify({
+  composer: document.querySelector('#composer-text')?.value ?? null,
+  form: document.querySelector('#composer-text')?.form?.className ?? null,
+  send: document.querySelector('#composer-send')?.outerHTML ?? null,
+  state: document.getElementById('ui-state')?.dataset ?? null,
+})`
 
 // attachRig is one web host on the signed-in route, driven from Chromium.
 type attachRig struct {
@@ -145,14 +160,23 @@ func (r *attachRig) turn(sid, step, prompt string) ([]protocol.Event, []string) 
 	}
 	r.c.openSession(r.t, r.origin, sid)
 	b := r.c.active(r.t)
-	// A click before the page's scripts run sends nothing.
-	uisetAwait(r.t, b, time.Minute, step+": the live session page", `document.readyState === 'complete' && window.htmx && document.getElementById('ui-state')?.dataset.state === 'live'`)
+	// Laying the editor moves Send, and so does drawing a long prompt in it: a
+	// click aimed before either lands elsewhere and sends nothing.
+	tcWait(r.t, b, step+": the composer and the live stream", tcComposerReady)
 	// Filled, not typed: a typed newline sends the prompt.
 	if !uisetEval[bool](r.t, b, fmt.Sprintf(attachFill, jsString(prompt))) {
 		r.t.Fatalf("%s: the page has no composer", step)
 	}
+	uisetAwait(r.t, b, time.Minute, step+": the prompt drawn in the editor", fmt.Sprintf(attachDrawn, jsString(prompt[max(0, len(prompt)-20):])))
 	if err := b.Click("#composer-send"); err != nil {
 		r.t.Fatalf("%s: sending the prompt: %v", step, err)
+	}
+	if !uisetPoll(r.t, time.Minute, func() bool {
+		ok, err := browser.Eval[bool](b, `!window.dshAttachFilled && `+tcComposerReady)
+		return err == nil && ok
+	}) {
+		now, _ := browser.Eval[string](b, attachSendState)
+		r.t.Fatalf("%s: no page came of the send: %s", step, now)
 	}
 	var asked []string
 	var evs []protocol.Event
@@ -264,15 +288,20 @@ func attachConsent(t *testing.T, step, name string, asked []string) {
 	}
 }
 
-// attachVersions logs the external runtimes of the run for the record.
+// attachVersions logs the external runtimes of the run for the record: the
+// model's client, the browser and the interpreter the plugin's manifest names.
 func attachVersions(t *testing.T, c *chromium, evs []protocol.Event) {
 	t.Helper()
+	python, err := exec.Command(extPython(), "--version").Output()
+	if err != nil || !strings.HasPrefix(string(python), "Python ") {
+		t.Fatalf("%s --version answered %q: %v", extPython(), python, err)
+	}
 	msgs := ofType(evs, "assistant/message")
 	if len(msgs) == 0 {
 		t.Fatal("the turn holds no assistant/message")
 	}
 	inv := requireInvocation(t, msgs[len(msgs)-1], claudeCodeRoute)
-	t.Logf("evidence: versions: Claude Code %s; Chromium %s", inv.Version, s19Version(t, c.active(t)))
+	t.Logf("evidence: versions: Claude Code %s; Chromium %s; %s", inv.Version, s19Version(t, c.active(t)), strings.TrimSpace(string(python)))
 }
 
 // attachDetached reports whether evs hold plugin-host/detached of id with one
