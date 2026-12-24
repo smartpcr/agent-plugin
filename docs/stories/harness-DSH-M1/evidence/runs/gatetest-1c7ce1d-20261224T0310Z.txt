@@ -1,0 +1,23 @@
+command: GOWORK=off go -C tools/harness-gate test -count=1 -timeout 30m -p=8 -skip '^(TestBudget|TestStageFailureBeforeReadyReprobesOnce$|TestRepositoryPassesEveryGate$)' ./...
+commit: 1c7ce1d44553316bc689e7b0c8344e591f023df7
+tree: clean
+started: 2026-12-24T03:10:24Z
+--- FAIL: TestLanediagOrdersQueueBusyClasses (2.18s)
+    --- FAIL: TestLanediagOrdersQueueBusyClasses/own_and_queue-busy (0.88s)
+        lanediag_test.go:1391: exit 2: lanediag: C:\Users\XIAODO~1.RED\AppData\Local\Temp\TestLanediagOrdersQueueBusyClasses26324214\001\base is not a clean worktree of its commit: "" (git -C C:\Users\XIAODO~1.RED\AppData\Local\Temp\TestLanediagOrdersQueueBusyClasses26324214\001\base status --porcelain --untracked-files=all: exit status 128)
+FAIL
+FAIL	github.com/smartpcr/agent-plugin/tools/harness-gate	980.682s
+ok  	github.com/smartpcr/agent-plugin/tools/harness-gate/acceptance	43.160s
+ok  	github.com/smartpcr/agent-plugin/tools/harness-gate/analyzers	132.549s
+ok  	github.com/smartpcr/agent-plugin/tools/harness-gate/candidate	5.639s
+ok  	github.com/smartpcr/agent-plugin/tools/harness-gate/closure	16.230s
+ok  	github.com/smartpcr/agent-plugin/tools/harness-gate/guarded	0.197s
+ok  	github.com/smartpcr/agent-plugin/tools/harness-gate/inputs	35.433s
+ok  	github.com/smartpcr/agent-plugin/tools/harness-gate/modcheck	371.301s
+ok  	github.com/smartpcr/agent-plugin/tools/harness-gate/publish	297.872s
+ok  	github.com/smartpcr/agent-plugin/tools/harness-gate/sandboxstatus	1.209s
+ok  	github.com/smartpcr/agent-plugin/tools/harness-gate/surface	119.012s
+ok  	github.com/smartpcr/agent-plugin/tools/harness-gate/variants	8.257s
+FAIL
+ended: 2026-12-24T03:26:56Z
+exit: 1
