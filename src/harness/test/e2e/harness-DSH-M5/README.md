@@ -777,6 +777,24 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   checked against `/api/jobs` and the stored session. It needs Chrome (`DSH_BROWSER`, or the installed one)
   and fails without it. Its Chrome and trace helpers are the `woi` suite's:
   `GOWORK=off go -C src/harness test -v -count=1 -timeout 15m -tags e2e -run '^TestE2E_external_children_client_tools_connectors_and_authored_plugins_connections_page_and_run_node_job_closures$' ./test/e2e/harness-DSH-M5/`.
+- `live_sharing_translation_and_remaining_ui_read_only_live_session_share` (prefix `lss`) drives Stage 10.1
+  (M5-TC-41, M5-TC-42, P-42, P-205): a share viewer against every route of the in-process web product and of a
+  `dsh web` process built from this checkout, with a restart; the stream hub; the nav's share mark; the share
+  registry on a fake clock; two Chrome profiles; and the egress census checks. The access table, the nav list
+  and the mark are compared with their packages' goldens. It needs Chrome (`DSH_BROWSER`, or the installed
+  one) and fails without it. The census scenario reads `origin/main` and pull request 918's head, and
+  fetches them when the checkout lacks them:
+  `GOWORK=off go -C src/harness test -v -count=1 -timeout 30m -tags e2e -run '^TestE2E_live_sharing_translation_and_remaining_ui_read_only_live_session_share$' ./test/e2e/harness-DSH-M5/`.
+- `evidence_record_repair_recovery_share_manual_check_row_repair_on_main` (prefix `mcr`) proves Stage 22.1
+  (P-216): the two `\|` of the 57.1 manual-check row in `DH-S-57.md`. Scenario 1 runs the `records` command
+  and the `closure` and `acceptance` tests in a clean worktree of the merged PR's head, from git objects
+  alone. Scenario 2 checks commit C's diff and the PR's *Row repair (P-216)* block, with `records` run again
+  at C and at its parent, which must still fail; only this scenario needs a signed-in `gh` and network
+  access, and it fails without them. Scenario 3 covers P-216 (1a), which the PR is not: it makes that case's
+  commit in a temporary repository whose `main` holds the real repair, and judges it with the same steps.
+  All need a full-history clone. `TestMcr*` hold the negative cases:
+  `GOWORK=off go -C src/harness test -v -count=1 -tags e2e -run '^TestE2E_evidence_record_repair_recovery_share_manual_check_row_repair_on_main$' ./test/e2e/harness-DSH-M5/`.
+  `testdata/mcr/gate-run.txt` is a whole run of the `./...` form of that command, with the SHA-256 of both files.
 
 Each later stage adds its `<feature>.feature` and `<feature>_test.go` pair here. No other file declares a
 `TestMain`. The scenarios a suite exercises against real external programs are the indexed `DH-E-*`

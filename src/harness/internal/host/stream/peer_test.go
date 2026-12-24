@@ -551,6 +551,55 @@ func TestRevokedSessionStreamEnds(t *testing.T) {
 	}
 }
 
+// The Admitted rule admits a guest and not a share viewer (P-42 (2)), whose role
+// names all it may do: a source or a stream under it never opens for the viewer,
+// while what the access service allows the viewer stays open.
+func TestAdmittedRuleHoldsNothingForAShareViewer(t *testing.T) {
+	clk := newClock()
+	hub := stream.New(stream.Options{Now: clk.Now, Access: &deciding{Service: access.NewService(nil)}})
+	hub.SetRenderer(renderer{})
+	var admitted, on keys
+	register(t, hub, admitted.source("admitted", access.Admitted()))
+	register(t, hub, on.source("on", access.On()))
+	viewer, guest := access.Principal{Kind: access.KindShareViewer, ID: "v1"}, access.Principal{Kind: "guest", ID: "g1"}
+
+	held, _ := open(t, hub, clk, viewer, "v1", stream.KindSession, true)
+	other, _ := open(t, hub, clk, guest, "g1", stream.KindSession, true)
+	opened := func() bool {
+		return on.count(viewer.Kind+"/") == 1 && on.count(guest.Kind+"/") == 1 && admitted.count(guest.Kind+"/") == 1
+	}
+	eventually(t, "the allowed sources", opened)
+	hub.Recheck(nil)
+	eventually(t, "the allowed sources after the re-check", opened)
+	if n := admitted.opens.Load(); n != 1 {
+		t.Errorf("the admitted source was opened %d times, want once, for the guest", n)
+	}
+	if done(held) || done(other) {
+		t.Fatalf("re-check ended a stream: viewer %v, guest %v", done(held), done(other))
+	}
+
+	streamOf := func(p access.Principal) (*stream.Connection, *wire) {
+		w := &wire{}
+		c, err := hub.Connect(context.Background(), stream.Request{Tab: hub.NewTab(p).ID(), Peer: p.ID, TLS: true, Kind: stream.KindSession,
+			Principal: p, Session: "s1", Journal: newFollower(), Writer: w, Access: access.Admitted()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(c.Close)
+		return c, w
+	}
+	refused, wrote := streamOf(viewer)
+	kept, _ := streamOf(guest)
+	hub.Recheck(nil)
+	wait(t, refused)
+	if evs := wrote.events(); !errors.Is(refused.Err(), stream.ErrRevoked) || len(evs) == 0 || evs[len(evs)-1].name != stream.EventRevoked {
+		t.Errorf("the viewer's admitted stream: %v after %q, want ErrRevoked with %s last", refused.Err(), names(evs), stream.EventRevoked)
+	}
+	if done(kept) || done(held) {
+		t.Errorf("the re-check ended the guest's stream %v, the viewer's allowed one %v", done(kept), done(held))
+	}
+}
+
 // A non-owner admitted by a policy binding follows its session; when the binding
 // is revoked the re-check ends the stream with revoked and its reconnect is
 // denied, while the stream on a session it still holds stays open.

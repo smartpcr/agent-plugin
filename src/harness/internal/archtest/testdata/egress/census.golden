@@ -10,7 +10,10 @@
 # A sender (archtest.SenderDirs: internal/x/..., session/upload, session/logupload,
 # host/telemetry/report, update, connect/web/deepseeksearch, llm/provider/{bedrock,vertex,azureentra})
 # also names its host/sharing permit kind as permit:<kind>, one of the 13 registry kinds
-# (C242 rule 1); a sender line without one fails TestEgressCensus.
+# (C242 rule 1); a sender line without one fails TestEgressCensus. A package at or
+# below internal/x that sends nothing may say so in place of a kind: its supply starts
+# with "never dials:" and gives a reason, net/http is its one dial-capable import, and
+# its non-test source uses none of the client side (P-205, archtest.NeverDialsSources).
 github.com/coder/websocket	no client of its own: the host only accepts upgrades (host/wsconn.Accept); its dialer runs only through host/wsconn.Dial with the caller's http.Client, which Dial requires
 github.com/godbus/dbus/v5	no network egress: imported only through go-keyring by human/secret/keychain on Linux, it connects to the user's session bus at the address DBUS_SESSION_BUS_ADDRESS names (a local unix socket) to reach the Secret Service; it sends no request to a remote host and builds no HTTP client
 github.com/google/uuid	never dials: imports net only for net.Interfaces, to read a hardware address for version 1 identifiers
@@ -98,6 +101,7 @@ github.com/smartpcr/agent-plugin/src/harness/internal/util/egress	the supplier: 
 github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/launch	local only: dials the session bus over a unix socket on Linux
 github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess	never dials: reads the peer process of an accepted local connection (net.Conn, net.Addr)
 github.com/smartpcr/agent-plugin/src/harness/internal/x/browsermcp	supplied by egress: the per-session guard proxy sends what the navigation guard allows through egress.Service.Client under a per-origin permit:web-fetch sharing permit (GatePermits), dialling through egress.DenyPrivate unless the operator sets allowPrivateAddresses; it builds no client of its own and listens on loopback for its server's browser only. It ends each CONNECT tunnel itself: it presents the browser a per-host certificate signed by a key held only in memory for the proxy's life, and sends every request inside the tunnel through the same guard, permit and egress client, where egress verifies the real site's certificate, so no raw tunnel leaves outside egress. The browser is launched with certificate checks disabled (--ignore-https-errors or --accept-insecure-certs) because every connection it makes goes through this proxy
+github.com/smartpcr/agent-plugin/src/harness/internal/x/sessionshare	never dials: inbound http.Handler share routes over the host's own listener, and the cookie of the invitation exchange; it sends nothing itself, so it asks for no permit
 github.com/smartpcr/agent-plugin/src/harness/internal/x/translate/view	never dials: inbound http.Handler reasoning-translation routes and the conversation.reasoning-body contribution; a translation is sent only by the provider the x/translate service resolves, under permit:translation
 github.com/smartpcr/agent-plugin/src/harness/internal/x/translate/web	supplied by egress: the bing and google providers send through egress.Service.Client under a permit:translation sharing permit per request; imports net only to recognise a loopback endpoint host and builds no client of its own
 github.com/spf13/pflag	never dials: imports net only for net.IP and net.IPNet flag values

@@ -394,7 +394,8 @@ func IsSender(pkg string) bool {
 // CheckCensus is the import-graph gate of DH-T-UTIL-22 (INV-8): every package of
 // graph needs a census entry with a stated supply path, and every entry must name a
 // package still in graph. A sender (IsSender) must also name its host/sharing
-// permit kind as "permit:<kind>" (C242 rule 1). Each violation names the package.
+// permit kind as "permit:<kind>" (C242 rule 1), or claim that it never dials
+// (NeverDials, P-205). Each violation names the package.
 func CheckCensus(graph []Dialer, census []CensusEntry) []string {
 	var bad []string
 	listed := map[string]CensusEntry{}
@@ -412,7 +413,7 @@ func CheckCensus(graph []Dialer, census []CensusEntry) []string {
 		case e.Supply == "":
 			bad = append(bad, fmt.Sprintf("%s:%d: the entry for %s states no supply path", CensusFile, e.Line, d.Package))
 		case IsSender(d.Package):
-			if v := senderKind(e, CensusFile); v != "" {
+			if v := senderKind(d, e, CensusFile); v != "" {
 				bad = append(bad, v)
 			}
 		}
@@ -428,9 +429,9 @@ func CheckCensus(graph []Dialer, census []CensusEntry) []string {
 // CheckSenders is C242 rule 1 beyond the dsh graph, which CheckCensus covers:
 // each sender of wider (every package of the module under every tag) that dsh
 // does not hold needs an entry in outside, SenderCensusFile's entries, naming
-// its permit kind; and each entry of outside must be such a sender, so an entry
-// for a package dsh now links belongs in CensusFile and an entry for a package
-// that stopped being a sender is removed. The two files never list one package
+// its permit kind or claiming that it never dials (P-205); and each entry of
+// outside must be such a sender, so an entry for a package dsh now links belongs
+// in CensusFile and an entry for a package that stopped being a sender is removed. The two files never list one package
 // twice, so each scope's stale-entry check stays exact.
 func CheckSenders(dsh, wider []Dialer, outside []CensusEntry) []string {
 	inDsh := map[string]bool{}
@@ -451,7 +452,7 @@ func CheckSenders(dsh, wider []Dialer, outside []CensusEntry) []string {
 		if e, ok := listed[d.Package]; !ok {
 			bad = append(bad, fmt.Sprintf("%s is a sender (C242 rule 1) outside the dsh graph that can open a connection (imports %s) and has no entry in %s: add one naming permit:<kind> with one of %s",
 				d.Package, strings.Join(d.Via, ", "), SenderCensusFile, strings.Join(PermitKinds, ", ")))
-		} else if v := senderKind(e, SenderCensusFile); v != "" {
+		} else if v := senderKind(d, e, SenderCensusFile); v != "" {
 			bad = append(bad, v)
 		}
 	}
@@ -466,17 +467,123 @@ func CheckSenders(dsh, wider []Dialer, outside []CensusEntry) []string {
 	return bad
 }
 
-// senderKind is the violation of a sender's entry in file that names no valid
-// permit kind, or "".
-func senderKind(e CensusEntry, file string) string {
+// neverDialsMark opens the supply of a package that sends nothing.
+const neverDialsMark = "never dials:"
+
+// neverDialsDir is where a sender may claim that it never dials (P-205 (1)).
+const neverDialsDir = "internal/x"
+
+// NeverDials reports whether e claims, for a package at or below internal/x, that
+// it never dials (P-205): its supply starts with "never dials:". NeverDialsSources
+// proves the claim from the package's source.
+func NeverDials(e CensusEntry) bool {
+	rel, ok := strings.CutPrefix(e.Package, HarnessModule+"/")
+	return ok && within(rel, neverDialsDir) && strings.HasPrefix(e.Supply, neverDialsMark)
+}
+
+// senderKind is the violation of the entry of the sender d in file, or "". A
+// claim that the package never dials needs a reason and net/http as the one
+// dial-capable import, even when it names a permit kind: that kind describes what
+// another package sends (P-205 (1), (2)). Any other entry names a valid permit kind.
+func senderKind(d Dialer, e CensusEntry, file string) string {
 	kind, ok := PermitKind(e.Supply)
-	if ok {
+	claim := NeverDials(e)
+	if claim && strings.TrimSpace(e.Supply[len(neverDialsMark):]) != "" && slices.Equal(d.Via, []string{httpPath}) {
+		return ""
+	}
+	if ok && !claim {
 		return ""
 	}
 	named := "names no permit kind"
-	if kind != "" {
+	switch {
+	case ok:
+		named = "says that it never dials, but the package imports " + strings.Join(d.Via, ", ")
+	case kind != "":
 		named = "names permit:" + kind + ", which is not a host/sharing kind"
 	}
 	return fmt.Sprintf("%s:%d: %s is a sender (C242 rule 1) and its entry %s: write permit:<kind> with one of %s",
 		file, e.Line, e.Package, named, strings.Join(PermitKinds, ", "))
+}
+
+// neverDialsImports are the harness packages that hand out or open a connection,
+// which a package that never dials does not import (P-205 (3)).
+var neverDialsImports = []string{EgressPackage, LLMTransportPackage, HarnessModule + "/internal/host/wsconn"}
+
+// neverDialsNames are the net/http names of the client side, which a package that
+// never dials does not use, beside httpDefaults (P-205 (3)).
+var neverDialsNames = []string{"Client", "Transport", "RoundTripper", "Response", "NewRequest", "NewRequestWithContext"}
+
+// NeverDialsSources is the source check of P-205 (3): for each entry of census
+// that claims it never dials (NeverDials), it parses every non-test Go file of the
+// package's own directory in fsys (the harness module tree), whatever its build
+// tag, and names each import of a DialPackages package other than net/http or of
+// neverDialsImports, each dot import of net/http and each net/http name of
+// neverDialsNames or httpDefaults. A claim with no source to prove it is a
+// violation too. Each violation names the package.
+func NeverDialsSources(fsys fs.FS, census []CensusEntry) ([]string, error) {
+	var bad []string
+	for _, e := range census {
+		if !NeverDials(e) {
+			continue
+		}
+		dir := strings.TrimPrefix(e.Package, HarnessModule+"/")
+		files, err := fs.Glob(fsys, dir+"/*.go")
+		if err != nil {
+			return nil, err
+		}
+		files = slices.DeleteFunc(files, func(p string) bool { return strings.HasSuffix(p, "_test.go") })
+		if len(files) == 0 {
+			bad = append(bad, fmt.Sprintf("%s claims it never dials and %s holds no non-test Go file to prove it", e.Package, dir))
+		}
+		fset := token.NewFileSet()
+		for _, p := range files {
+			f, err := parseFile(fsys, fset, p)
+			if err != nil {
+				return nil, err
+			}
+			for _, name := range dialsIn(f) {
+				bad = append(bad, fmt.Sprintf("%s claims it never dials and %s uses %s (P-205 (3))", e.Package, p, name))
+			}
+		}
+	}
+	return bad, nil
+}
+
+// dialsIn is each import and net/http name of f that a package that never dials
+// does not use, once.
+func dialsIn(f *ast.File) []string {
+	var found []string
+	add := func(s string) {
+		if !slices.Contains(found, s) {
+			found = append(found, s)
+		}
+	}
+	local := map[string]bool{}
+	for _, imp := range f.Imports {
+		p, err := strconv.Unquote(imp.Path.Value)
+		switch {
+		case err != nil:
+		case p != httpPath:
+			if slices.Contains(DialPackages, p) || slices.Contains(neverDialsImports, p) {
+				add(p)
+			}
+		case imp.Name == nil:
+			local[path.Base(httpPath)] = true
+		case imp.Name.Name == ".":
+			add("a dot import of " + httpPath)
+		default:
+			local[imp.Name.Name] = true
+		}
+	}
+	ast.Inspect(f, func(n ast.Node) bool {
+		sel, ok := n.(*ast.SelectorExpr)
+		if !ok {
+			return true
+		}
+		if id, ok := sel.X.(*ast.Ident); ok && local[id.Name] && (slices.Contains(neverDialsNames, sel.Sel.Name) || slices.Contains(httpDefaults, sel.Sel.Name)) {
+			add(httpPath + "." + sel.Sel.Name)
+		}
+		return true
+	})
+	return found
 }

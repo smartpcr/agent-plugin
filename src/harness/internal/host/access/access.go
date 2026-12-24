@@ -15,9 +15,17 @@ type Principal struct {
 // KindOwner is the person who started the host.
 const KindOwner = "owner"
 
+// KindShareViewer is a person watching one shared session (x/sessionshare).
+const KindShareViewer = "share-viewer"
+
 // OwnerPrincipal is the owner principal. The name Owner belongs to the owner-only
 // Rule (api.md §6.1; architecture.md §4.2).
 func OwnerPrincipal() Principal { return Principal{Kind: KindOwner} }
 
 // IsOwner reports whether p is the owner.
 func (p Principal) IsOwner() bool { return p.Kind == KindOwner }
+
+// RoleOnly reports whether p may do only what its role names, so the Admitted
+// rule does not admit it: true for a share viewer alone. The kind decides, not a
+// registered policy, so it holds while x/sessionshare is unloaded too.
+func (p Principal) RoleOnly() bool { return p.Kind == KindShareViewer }

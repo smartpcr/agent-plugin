@@ -39,6 +39,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/side"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/usage"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/trajectory"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/x/sessionshare"
 )
 
 var bg = context.Background()
@@ -60,6 +61,7 @@ func TestEveryBuiltinPageHasAView(t *testing.T) {
 		"ui/settings.RouteName":        settings.RouteName,
 		"ui/feedbackui.RouteForm":      feedbackui.RouteForm,
 		"ui/feedbackui.RouteStatus":    feedbackui.RouteStatus,
+		"x/sessionshare.RouteJoin":     sessionshare.RouteJoin,
 		"ui/gallery.OverlayRoute(e)":   "",
 	}
 	root := filepath.Join("..", "..")
