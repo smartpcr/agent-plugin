@@ -1084,9 +1084,3 @@ No fields.
 | `unconfined` | boolean |  |  |  |
 | `snapshotMaxNodes` | integer |  |  |  |
 | `snapshotMaxDepth` | integer |  |  |  |
-
-## x.feature-guide
-
-| Field | Kind | Required | Live | Secret |
-|---|---|---|---|---|
-| `language` | string |  |  |  |

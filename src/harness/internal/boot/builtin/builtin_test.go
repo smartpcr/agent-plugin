@@ -28,6 +28,7 @@ func TestSetsBuild(t *testing.T) {
 	}
 	families["translate"] = Translate()
 	families["title"] = Title()
+	families["x"] = append(families["x"], FeatureGuide()...)
 	total := 0
 	for family, items := range families {
 		for _, item := range items {

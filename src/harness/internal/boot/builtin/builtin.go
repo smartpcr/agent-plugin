@@ -159,7 +159,6 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/terminal"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/browsermcp"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/computermcp"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/x/featureguide"
 )
 
 // Boot is the boot family's items.
@@ -495,12 +494,8 @@ func Computer() []catalog.Item { return []catalog.Item{computer.Item(), computer
 //     bundles/x.browser-mcp.yml;
 //   - x.computer.mcp (X4, DH-D-XCUA-1, C203), the computer-use adapter, one
 //     provider over the operator's computer-use MCP server, inserted by
-//     bundles/x.computermcp.yml;
-//   - x.feature-guide (DH-D-XMISC-5, C233), the optional-features skill
-//     provider, inserted by bundles/x.feature-guide.yml.
-func X() []catalog.Item {
-	return []catalog.Item{browsermcp.Item(), computermcp.Item(), {Name: featureguide.Name, Component: featureguide.Component, Config: reflect.TypeFor[featureguide.Config]()}}
-}
+//     bundles/x.computermcp.yml.
+func X() []catalog.Item { return []catalog.Item{browsermcp.Item(), computermcp.Item()} }
 
 // Sandbox is the sandbox family's items: the resolver, whose item comes from ops,
 // the one package allowed to import it, and the local seam (C37) the admin tree's
@@ -563,7 +558,7 @@ var cloud []catalog.Item
 
 // Sets is every family's items.
 func Sets() [][]catalog.Item {
-	sets := [][]catalog.Item{Boot(), Host(), Util(), Session(), Agent(), Jobs(), Subagent(), Team(), Workflow(), Context(), Skill(), Compact(), LLM(), Tools(), FS(), Sandbox(), Human(), Tool(), MCP(), Connector(), LSP(), Plugin(), Web(), Program(), Office(), Browser(), Computer(), X(), Permission(), Wire(), CLI(), Storage(), UI(), Dirbrowse(), Terminal(), Shellexec()}
+	sets := [][]catalog.Item{Boot(), Host(), Util(), Session(), Agent(), Jobs(), Subagent(), Team(), Workflow(), Context(), Skill(), Compact(), LLM(), Tools(), FS(), Sandbox(), Human(), Tool(), MCP(), Connector(), LSP(), Plugin(), Web(), Program(), Office(), Browser(), Computer(), append(X(), FeatureGuide()...), Permission(), Wire(), CLI(), Storage(), UI(), Dirbrowse(), Terminal(), Shellexec()}
 	if len(extra) > 0 {
 		return append(sets, Translate(), Title(), extra)
 	}

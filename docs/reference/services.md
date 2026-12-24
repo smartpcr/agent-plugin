@@ -297,4 +297,3 @@ Every component a layer may name, the config type it takes, the services it prov
 | `workflow.tools` | `tools.Config` |  |  | all |
 | `x.browser.mcp` | `browsermcp.Config` |  |  | all |
 | `x.computer.mcp` | `computermcp.Config` |  |  | all |
-| `x.feature-guide` | `featureguide.Config` |  |  | all |
