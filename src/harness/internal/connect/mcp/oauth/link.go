@@ -205,6 +205,7 @@ var afterTake func()
 // allows, saves no expiry rather than keeping g's past one, which would make
 // every later request refresh. The caller holds a.mu.
 func (m *Manager) save(ctx context.Context, a *account, prev, g grant, tr tokenResponse) error {
+	a.last = nil
 	g.Gen = prev.Gen + 1
 	if tr.Scope != "" {
 		g.Scope = tr.Scope
@@ -250,8 +251,28 @@ func (m *Manager) save(ctx context.Context, a *account, prev, g grant, tr tokenR
 	return nil
 }
 
-// load reads the saved grant of a; ok is false when there is none.
+// load reads the saved grant of a; ok is false when there is none. It keeps
+// the answer for recent, except the failure of a caller that gave up. The
+// caller holds a.mu.
 func (m *Manager) load(ctx context.Context, a *account) (grant, bool, error) {
+	g, ok, err := m.read(ctx, a)
+	if err == nil || ctx.Err() == nil {
+		a.last = &reading{from: m.o.Secrets, at: m.o.Now(), g: g, ok: ok, err: err}
+	}
+	return g, ok, err
+}
+
+// recent is load, answered from the last read while that is younger than
+// GrantsEvery. It is for showing an account; whatever uses a grant loads it.
+// The caller holds a.mu.
+func (m *Manager) recent(ctx context.Context, a *account) (grant, bool, error) {
+	if r := a.last; r != nil && r.from == m.o.Secrets && m.o.Now().Sub(r.at) < GrantsEvery {
+		return r.g, r.ok, r.err
+	}
+	return m.load(ctx, a)
+}
+
+func (m *Manager) read(ctx context.Context, a *account) (grant, bool, error) {
 	var g grant
 	v, _, err := m.o.Secrets.Resolve(ctx, a.grantRef())
 	if herr.Has(err, secret.ReasonNotConfigured) {
@@ -350,6 +371,7 @@ func (m *Manager) Unlink(ctx context.Context, server string) error {
 				"server", server, "reason", string(herr.Kind(err)))
 		}
 	}
+	a.last = nil
 	errs := []error{m.o.Secrets.Unset(ctx, a.grantRef())}
 	stored, err := m.o.Secrets.Stored(ctx)
 	errs = append(errs, err)
@@ -366,7 +388,8 @@ func (m *Manager) Unlink(ctx context.Context, server string) error {
 // Accounts is the view of every configured server's account, derived from
 // config and the saved grants, in no particular order. A grant the secret
 // store cannot read is Unavailable, with the store's error code as Problem,
-// not Unlinked.
+// not Unlinked. It may be called often: a grant is read again only after a
+// change to it or after GrantsEvery, while the phase is derived on each call.
 func (m *Manager) Accounts(ctx context.Context) []Account {
 	m.mu.Lock()
 	linking := map[string]bool{}
@@ -379,7 +402,7 @@ func (m *Manager) Accounts(ctx context.Context) []Account {
 	var out []Account
 	for name, a := range m.accounts {
 		a.mu.Lock()
-		g, ok, err := m.load(ctx, a)
+		g, ok, err := m.recent(ctx, a)
 		v := Account{Server: name, Phase: Unlinked}
 		switch {
 		case err != nil:

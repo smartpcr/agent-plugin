@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -424,6 +425,76 @@ func TestNestedCredentialsAreRefused(t *testing.T) {
 	if _, err := oauth.New(o, srv("a", "secret://mcp/shared"), srv("b", "secret://mcp/shared-other")); err != nil {
 		t.Fatalf("sibling credentials refused: %v", err)
 	}
+}
+
+// countedGrants is the managed store that counts the reads of grant records and
+// fails a read whose caller gave up.
+type countedGrants struct {
+	*file.Store
+	reads atomic.Int32
+}
+
+func (c *countedGrants) Lookup(ctx context.Context, r secret.Ref) (secret.Value, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return secret.Value{}, false, err
+	}
+	if strings.HasSuffix(r.String(), "/grant") {
+		c.reads.Add(1)
+	}
+	return c.Store.Lookup(ctx, r)
+}
+
+// Accounts reads a grant once, then again only after a link, refresh or unlink,
+// which it shows at once, or after GrantsEvery, which shows a change made
+// elsewhere. A read its caller gave up on is not kept.
+func TestAccountsReadsAGrantOnlyAfterAChange(t *testing.T) {
+	r := newRig(t)
+	c := &countedGrants{Store: r.file}
+	r.store = secret.NewStore(c)
+	r.m = r.manager(t, r.store, r.spec.HTTP.URL)
+	shows := func(when string, want oauth.Phase, reads int32) {
+		t.Helper()
+		before := c.reads.Load()
+		for range 20 {
+			if p := phase(r.m); p != want {
+				t.Fatalf("%s: phase = %s, want %s", when, p, want)
+			}
+		}
+		if n := c.reads.Load() - before; n != reads {
+			t.Errorf("%s: 20 views read the grant %d times, want %d", when, n, reads)
+		}
+	}
+	shows("at first", oauth.Unlinked, 1)
+	r.link(t)
+	shows("after a link", oauth.Linked, 1)
+
+	r.clk.Advance(2 * time.Hour)
+	shows("after the interval", oauth.Linked, 1)
+	if err := r.reach(); err != nil {
+		t.Fatal(err)
+	}
+	if a := r.m.Accounts(context.Background()); len(a) != 1 || !a[0].Expires.After(r.clk.Now()) {
+		t.Errorf("after a refresh: accounts = %+v, want the new expiry", a)
+	}
+
+	r.clk.Advance(oauth.GrantsEvery)
+	gone, cancel := context.WithCancel(context.Background())
+	cancel()
+	r.m.Accounts(gone)
+	shows("after a view whose caller gave up", oauth.Linked, 1)
+
+	if err := r.m.Unlink(context.Background(), server); err != nil {
+		t.Fatal(err)
+	}
+	shows("after an unlink", oauth.Unlinked, 1)
+
+	r.link(t)
+	shows("after a second link", oauth.Linked, 1)
+	if err := r.manager(t, r.store, r.spec.HTTP.URL).Unlink(context.Background(), server); err != nil {
+		t.Fatal(err)
+	}
+	r.clk.Advance(oauth.GrantsEvery)
+	shows("after an unlink elsewhere", oauth.Unlinked, 1)
 }
 
 // failingWriter is the managed store with one Set that fails: the first whose
