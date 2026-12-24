@@ -596,30 +596,31 @@ func TestClosedOnlyTabIsReplaced(t *testing.T) {
 		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			s, p := attached(t, quick, allow)
-			p.mu.Lock()
-			for m, a := range p.answers {
-				p.answers[m] = strings.NewReplacer(tabID, "TAB2", `"`+sessionID+`"`, `"S2"`).Replace(a)
-			}
-			p.mu.Unlock()
-			p.event("", "Target.targetDestroyed", `{"targetId":"`+tabID+`"}`)
-			for end := time.Now().Add(10 * time.Second); len(s.pages()) > 0; time.Sleep(time.Millisecond) {
-				if time.Now().After(end) {
-					t.Fatal("the closed tab is still there")
+			synctest.Test(t, func(t *testing.T) {
+				s, p := attached(t, quick, allow)
+				p.mu.Lock()
+				for m, a := range p.answers {
+					p.answers[m] = strings.NewReplacer(tabID, "TAB2", `"`+sessionID+`"`, `"S2"`).Replace(a)
 				}
-			}
-			if _, err := s.Page(t.Context(), tabID); herr.Kind(err) != browser.ReasonUnknownTab {
-				t.Errorf("page of the closed tab: %v, want %s", err, browser.ReasonUnknownTab)
-			}
-			if err := c.do(t.Context(), s); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := s.Page(t.Context(), ""); err != nil {
-				t.Errorf("the call after it: %v", err)
-			}
-			if n := p.count("Target.createTarget"); n != 2 {
-				t.Errorf("%d tabs were asked for, want the first and one more", n)
-			}
+				p.mu.Unlock()
+				p.event("", "Target.targetDestroyed", `{"targetId":"`+tabID+`"}`)
+				synctest.Wait()
+				if n := len(s.pages()); n != 0 {
+					t.Fatalf("%d tabs after the only one closed, want none", n)
+				}
+				if _, err := s.Page(t.Context(), tabID); herr.Kind(err) != browser.ReasonUnknownTab {
+					t.Errorf("page of the closed tab: %v, want %s", err, browser.ReasonUnknownTab)
+				}
+				if err := c.do(t.Context(), s); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := s.Page(t.Context(), ""); err != nil {
+					t.Errorf("the call after it: %v", err)
+				}
+				if n := p.count("Target.createTarget"); n != 2 {
+					t.Errorf("%d tabs were asked for, want the first and one more", n)
+				}
+			})
 		})
 	}
 }
