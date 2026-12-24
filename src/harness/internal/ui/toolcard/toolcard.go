@@ -132,10 +132,21 @@ func Call(ev event.Event) (id string, start, ok bool) {
 	return "", false, false
 }
 
+// codeAuthorization is the MCP bridge's refusal of a call whose server needs its
+// account linked (conn.AuthorizationRequired, which a view does not import).
+const codeAuthorization = "mcp/authorization-required"
+
 // uncalled reports whether a tool/result settles a call no tool/call began:
 // refused at resolve, or closed as not started.
 func uncalled(m meta, sourceKind string) bool {
-	return m.Code == string(tools.CodeNotStarted) && (m.Stage == string(tools.StageResolve) || sourceKind == "closer")
+	return unlinked(m.Code, m.Stage) ||
+		m.Code == string(tools.CodeNotStarted) && (m.Stage == string(tools.StageResolve) || sourceKind == "closer")
+}
+
+// unlinked reports whether a call was refused at resolve for want of a linked
+// account. The same code from the body is a call that started and failed.
+func unlinked(code, stage string) bool {
+	return code == codeAuthorization && stage == string(tools.StageResolve)
 }
 
 // Fold is f with ev applied; prev is the zero Facts for the event that starts
@@ -195,7 +206,7 @@ func Fold(f Facts, ev event.Event) (Facts, error) {
 			code = string(tools.CodeFailed)
 		}
 		if !f.State.Settled() {
-			f.State = settled(code, p.IsError)
+			f.State = settled(code, m.Stage, p.IsError)
 		}
 		f.Result = &Result{Code: code, By: m.By, Text: resultText(p.Message), Truncated: m.Truncated}
 	case tools.LateReturnType.Name():
@@ -223,14 +234,14 @@ func decided(o approval.Outcome) State {
 	return Denied
 }
 
-// settled is the final state of a tool/result with code.
-func settled(code string, isError bool) State {
+// settled is the final state of a tool/result with code, given at stage.
+func settled(code, stage string, isError bool) State {
 	switch {
 	case code == "" && !isError:
 		return Finished
 	case code == string(tools.CodeOutcomeUnknown):
 		return OutcomeUnknown
-	case code == string(tools.CodeNotStarted), code == string(tools.CodeBusy):
+	case code == string(tools.CodeNotStarted), code == string(tools.CodeBusy), unlinked(code, stage):
 		return NotStarted
 	case code == string(tools.CodeDenied), code == string(tools.CodeApprovalRejected), code == string(tools.CodeApprovalUnavailable):
 		return Denied

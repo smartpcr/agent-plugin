@@ -977,6 +977,10 @@ const (
 	SettingsConnectionsAcctOpen     Key = "settings.connections.account.open"
 	SettingsConnectionsAcctDone     Key = "settings.connections.account.done"
 	SettingsConnectionsAcctFailed   Key = "settings.connections.account.failed"
+	SettingsConnectionsAcctRevoked  Key = "settings.connections.account.revoked"
+	SettingsConnectionsAcctUnconf   Key = "settings.connections.account.unconfirmed"
+	SettingsConnectionsAcctNoRevoke Key = "settings.connections.account.unrevocable"
+	SettingsConnectionsAcctRemove   Key = "settings.connections.account.remove"
 	SettingsConnectionsConnectors   Key = "settings.connections.connectors"
 	SettingsConnectionsConnectorsNo Key = "settings.connections.connectors.none"
 	SettingsConnectionsSetInstall   Key = "settings.connections.connectors.install"
@@ -1347,6 +1351,7 @@ var keys = []Key{
 	SettingsPluginsSourceChanged, SettingsPluginsExit, SettingsPluginsRestarts,
 	SettingsConnectionsWebProv, SettingsConnectionsWebAutoC, SettingsConnectionsWebSave, SettingsConnectionsWebSaved, SettingsConnectionsWebFailed,
 	SettingsConnectionsAcct, SettingsConnectionsAcctUnlinked, SettingsConnectionsAcctLinking, SettingsConnectionsAcctLinked, SettingsConnectionsAcctExpired, SettingsConnectionsAcctUnavail, SettingsConnectionsAcctLink, SettingsConnectionsAcctRelink, SettingsConnectionsAcctUnlink, SettingsConnectionsAcctOpen, SettingsConnectionsAcctDone, SettingsConnectionsAcctFailed, SettingsConnectionsConnectors, SettingsConnectionsConnectorsNo,
+	SettingsConnectionsAcctRevoked, SettingsConnectionsAcctUnconf, SettingsConnectionsAcctNoRevoke, SettingsConnectionsAcctRemove,
 	SettingsConnectionsSetInstall, SettingsConnectionsSetVerify, SettingsConnectionsSetInstalled, SettingsConnectionsSetVerified, SettingsConnectionsElsewhere,
 	SettingsFieldSearchProvider, SettingsFieldSearchProviderHelp, SettingsFieldFetchProvider, SettingsFieldFetchProviderHelp,
 	SettingsFieldModelAuthored, SettingsFieldModelAuthoredHelp,

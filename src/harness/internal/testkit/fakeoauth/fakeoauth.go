@@ -32,6 +32,9 @@ const (
 	RevokePath    = "/revoke"
 )
 
+// RefusedText is the body of a refused revocation (Options.RevokeStatus).
+const RefusedText = "fakeoauth: revocation refused"
+
 // Options configures an issuer.
 type Options struct {
 	// Now is the issuer's clock; nil is time.Now.
@@ -43,9 +46,12 @@ type Options struct {
 	AccessTokens []string
 	// ClientID, when set, is the only client the issuer accepts.
 	ClientID string
-	// RevokeStatus, when set, answers every revocation with that status and
-	// revokes nothing: a revocation endpoint that fails.
+	// RevokeStatus, when set, answers every revocation with that status and the
+	// text RefusedText, and revokes nothing: a revocation endpoint that fails.
 	RevokeStatus int
+	// NoRevoke leaves revocation_endpoint out of the metadata, which RFC 8414
+	// allows.
+	NoRevoke bool
 	// NoRefreshExpiry leaves expires_in out of refresh responses, which RFC
 	// 6749 §5.1 allows. The issued token still expires after TTL.
 	NoRefreshExpiry bool
@@ -139,7 +145,7 @@ func (i *Issuer) Approve(authURL string) (*url.URL, error) {
 }
 
 func (i *Issuer) metadata(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{
+	doc := map[string]any{
 		"issuer":                           i.URL,
 		"authorization_endpoint":           i.URL + AuthorizePath,
 		"token_endpoint":                   i.URL + TokenPath,
@@ -147,7 +153,11 @@ func (i *Issuer) metadata(w http.ResponseWriter, _ *http.Request) {
 		"response_types_supported":         []string{"code"},
 		"grant_types_supported":            []string{"authorization_code", "refresh_token"},
 		"code_challenge_methods_supported": []string{"S256"},
-	})
+	}
+	if i.o.NoRevoke {
+		delete(doc, "revocation_endpoint")
+	}
+	writeJSON(w, http.StatusOK, doc)
 }
 
 func (i *Issuer) authorize(w http.ResponseWriter, r *http.Request) {
@@ -249,7 +259,7 @@ func (i *Issuer) revoke(w http.ResponseWriter, r *http.Request) {
 	defer i.mu.Unlock()
 	i.counts.Revocations++
 	if i.o.RevokeStatus != 0 {
-		w.WriteHeader(i.o.RevokeStatus)
+		http.Error(w, RefusedText, i.o.RevokeStatus)
 		return
 	}
 	tok := r.PostForm.Get("token")

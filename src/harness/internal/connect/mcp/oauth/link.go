@@ -2,6 +2,7 @@ package oauth
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -334,16 +335,27 @@ func serverForm(a *account, field string, v secret.Value, extra ...string) url.V
 	return form
 }
 
-// Unlink tries to revoke the grant at the authorization server (an offline
-// manager does not), then deletes the saved grant whatever the revocation's
-// outcome: the grant record first,
-// so a partial failure leaves no usable grant, then every token of the
-// credential. Open link attempts end with it.
+// Unlink is SignOut without the revocation's outcome.
 func (m *Manager) Unlink(ctx context.Context, server string) error {
+	_, err := m.SignOut(ctx, server)
+	return err
+}
+
+// SignOut asks the authorization server once to revoke the grant (an offline
+// manager sends nothing), then deletes the saved grant whatever the
+// revocation's outcome: the grant record first, so a partial failure leaves no
+// usable grant, then every token of the credential. Open link attempts end with
+// it. A failed revocation is not an error: it is returned, and logged once by
+// its reason code. The error is that of the local deletion. Neither step ends
+// with ctx: a person who asked to sign out may close the browser, and a grant
+// deleted here unrevoked would live on at the service. The revocation is bounded
+// by the server's RequestTimeout instead.
+func (m *Manager) SignOut(ctx context.Context, server string) (Revocation, error) {
 	a, err := m.account(server)
 	if err != nil {
-		return err
+		return Revocation{}, err
 	}
+	ctx = context.WithoutCancel(ctx)
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.epoch++
@@ -354,22 +366,9 @@ func (m *Manager) Unlink(ctx context.Context, server string) error {
 		}
 	}
 	m.mu.Unlock()
-	if g, ok, _ := m.load(ctx, a); ok && g.RevokeURL != "" {
-		part := "access"
-		if g.HasRefresh {
-			part = "refresh"
-		}
-		err := m.offline()
-		if err == nil {
-			var v secret.Value
-			if v, _, err = m.o.Secrets.Resolve(ctx, a.tokenRef(g.Gen, part)); err == nil {
-				err = m.revoke(ctx, a.cfg, g.RevokeURL, serverForm(a, "token", v, "token_type_hint", part+"_token"))
-			}
-		}
-		if err != nil {
-			m.o.Log.WarnContext(ctx, "mcp account revocation failed; the local grant is deleted anyway",
-				"server", server, "reason", string(herr.Kind(err)))
-		}
+	rev := m.revokeGrant(ctx, a)
+	if rev.Outcome == RevocationFailed {
+		m.o.Log.WarnContext(ctx, "mcp account revocation failed", "server", server, "reason", rev.Reason)
 	}
 	a.last = nil
 	errs := []error{m.o.Secrets.Unset(ctx, a.grantRef())}
@@ -381,8 +380,46 @@ func (m *Manager) Unlink(ctx context.Context, server string) error {
 		}
 	}
 	a.expired = false
+	if err := errors.Join(errs...); err != nil {
+		m.o.Log.WarnContext(ctx, "mcp account not unlinked: deleting its saved grant or tokens failed",
+			"server", server, "reason", cmp.Or(string(herr.Kind(err)), "secret/unwritable"))
+		return rev, err
+	}
 	m.o.Log.InfoContext(ctx, "mcp account unlinked", "server", server)
-	return errors.Join(errs...)
+	return rev, nil
+}
+
+// revokeGrant sends the one revocation request of a's saved grant, when the
+// grant and its token can be read, it names an endpoint, and the manager has a
+// client. The caller holds a.mu.
+func (m *Manager) revokeGrant(ctx context.Context, a *account) Revocation {
+	failed := func(err error) Revocation {
+		return Revocation{Outcome: RevocationFailed, Reason: cmp.Or(string(herr.Kind(err)), "secret/unreadable")}
+	}
+	g, ok, err := m.load(ctx, a)
+	switch {
+	case err != nil:
+		return failed(err)
+	case !ok:
+		return Revocation{Outcome: RevocationNone}
+	case g.RevokeURL == "":
+		return Revocation{Outcome: RevocationUnsupported}
+	}
+	if err := m.offline(); err != nil {
+		return failed(err)
+	}
+	part := "access"
+	if g.HasRefresh {
+		part = "refresh"
+	}
+	v, _, err := m.o.Secrets.Resolve(ctx, a.tokenRef(g.Gen, part))
+	if err == nil {
+		err = m.revoke(ctx, a.cfg, g.RevokeURL, serverForm(a, "token", v, "token_type_hint", part+"_token"))
+	}
+	if err != nil {
+		return failed(err)
+	}
+	return Revocation{Outcome: RevocationAccepted}
 }
 
 // Accounts is the view of every configured server's account, derived from
@@ -410,7 +447,7 @@ func (m *Manager) Accounts(ctx context.Context) []Account {
 			if v.Problem == "" {
 				v.Problem = "secret/unreadable"
 			}
-		case ok && (a.expired || !g.HasRefresh && !g.Expires.IsZero() && !m.o.Now().Before(g.Expires)):
+		case ok && m.lapsed(a, g):
 			v.Phase, v.Scope, v.Expires = Expired, g.Scope, g.Expires
 		case ok:
 			v.Phase, v.Scope, v.Expires = Linked, g.Scope, g.Expires
@@ -422,6 +459,31 @@ func (m *Manager) Accounts(ctx context.Context) []Account {
 		out = append(out, v)
 	}
 	return out
+}
+
+// NeedsLink reports whether a request to server would be refused for want of a
+// usable grant: there is none, or it expired and cannot be refreshed. A link that
+// has started changes nothing until it is saved. It is false for a server without
+// an account here and for a grant the secret store cannot read. Like Accounts it
+// sends nothing and may be called often.
+func (m *Manager) NeedsLink(ctx context.Context, server string) bool {
+	a := m.accounts[server]
+	if a == nil {
+		return false
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	g, ok, err := m.recent(ctx, a)
+	if err != nil {
+		return herr.Has(err, ReasonAuthorizationRequired)
+	}
+	return !ok || m.lapsed(a, g)
+}
+
+// lapsed reports whether a's grant g no longer serves and cannot be refreshed.
+// The caller holds a.mu.
+func (m *Manager) lapsed(a *account, g grant) bool {
+	return a.expired || !g.HasRefresh && !g.Expires.IsZero() && !m.o.Now().Before(g.Expires)
 }
 
 // Transport is the round tripper of requests to server: each request carries
