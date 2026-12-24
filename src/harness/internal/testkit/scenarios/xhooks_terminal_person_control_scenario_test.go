@@ -53,8 +53,9 @@ var xhooks5SessionID = regexp.MustCompile(`"sessionId":\s*"([^"]+)"`)
 // Then the click and the scrolling leave control with the agent, whose next send
 // works; after the typed command the page and terminal_list show the person in
 // control, the send fails terminal/person-control, the read shows the person's
-// command, and the close reports released while the program keeps running. No
-// typed command reaches the person's shell history file.
+// command, and the close reports released while the program keeps running. The
+// person's shell history files are, once the terminal and the host have ended,
+// what they were before the host started: a shell can write its history on exit.
 // Preflight (TEC-3): browser.Require's checks, and the replay model provider: the
 // scripted endpoint starts and answers, dsh accepts the layer and composes it
 // with the endpoint and x.terminal.tools on, and a session on the route and
@@ -86,7 +87,23 @@ func TestPersonTakesControlOfAnAgentTerminal(t *testing.T) {
 		if runtime.GOOS == "windows" {
 			start = `Start-Process -NoNewWindow powershell -ArgumentList '-NoProfile','-Command','Start-Sleep 86400 #` + program + `'`
 		}
-		// Registered before the host's stop, so it runs after it.
+		// Both cleanups are registered before the host's stop, so they run after it,
+		// the history's last: no shell of this run is left to write one.
+		histories := xhooks5Histories(t)
+		before, err := xhooks5ReadHistories(histories)
+		if err != nil {
+			t.Fatalf("reading the shell history before the run: %v", err)
+		}
+		s.Cleanup(func() {
+			after, err := xhooks5ReadHistories(histories)
+			if err != nil {
+				t.Errorf("reading the shell history after the run: %v", err)
+				return
+			}
+			for _, change := range xhooks5HistoryChanges(before, after, mark) {
+				t.Error(change)
+			}
+		})
 		s.Cleanup(func() {
 			for _, pid := range serverPIDs(t, program) {
 				t.Errorf("cleanup: the terminal's program (pid %d) outlived the host", pid)
@@ -155,13 +172,6 @@ func TestPersonTakesControlOfAnAgentTerminal(t *testing.T) {
 		}
 		if len(serverPIDs(t, program)) == 0 {
 			t.Error("the program ended when the model released the terminal")
-		}
-		for _, path := range xhooks5Histories(t) {
-			if data, err := os.ReadFile(path); err == nil && strings.Contains(string(data), mark) {
-				t.Errorf("the shell history %s holds a command typed into the agent's terminal", path)
-			} else if err != nil && !os.IsNotExist(err) {
-				t.Errorf("reading the shell history: %v", err)
-			}
 		}
 		t.Logf("evidence: terminal %s: send %q; close %q", id[1], got["send"].Text, got["close"].Text)
 
@@ -367,6 +377,47 @@ func xhooks5Histories(t *testing.T) []string {
 			t.Fatal(err)
 		}
 		out = append(out, filepath.Join(config, "Microsoft", "Windows", "PowerShell", "PSReadLine", "ConsoleHost_history.txt"))
+	}
+	return out
+}
+
+// xhooks5ReadHistories reads the history files that exist; a missing one has no
+// entry, which tells it from an empty one.
+func xhooks5ReadHistories(paths []string) (map[string]string, error) {
+	out := map[string]string{}
+	for _, path := range paths {
+		data, err := os.ReadFile(path)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		out[path] = string(data)
+	}
+	return out, nil
+}
+
+// xhooks5HistoryChanges names each history file created, changed or removed
+// between two readings, and says whether it now holds this run's mark. It never
+// quotes a file: a history can hold secrets.
+func xhooks5HistoryChanges(before, after map[string]string, mark string) []string {
+	var out []string
+	for path, now := range after {
+		was, existed := before[path]
+		if existed && was == now {
+			continue
+		}
+		what := "changed"
+		if !existed {
+			what = "was created"
+		}
+		out = append(out, fmt.Sprintf("the shell history %s %s during the run (%d to %d bytes; holds a command of this run: %t)", path, what, len(was), len(now), strings.Contains(now, mark)))
+	}
+	for path := range before {
+		if _, ok := after[path]; !ok {
+			out = append(out, fmt.Sprintf("the shell history %s was removed during the run", path))
+		}
 	}
 	return out
 }

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
@@ -156,7 +157,9 @@ func TestTakeOverStopsTheOpenersTyping(t *testing.T) {
 
 // A send that is cancelled or runs out of time while the program is not reading
 // types nothing more: the input that follows comes right after the chunk that was
-// under way.
+// under way. It runs in a synctest bubble: the clock moves only once every
+// goroutine is blocked, so the time runs out with the first chunk under way,
+// however busy the machine is.
 func TestAnEndedSendStopsTyping(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -168,28 +171,37 @@ func TestAnEndedSendStopsTyping(t *testing.T) {
 		{"timed out", 20 * time.Millisecond, false, func(err error) bool { return herr.Has(err, terminal.ReasonSendBusy) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			b := &fakeBackend{}
-			s := newService(t, b)
-			in := openShared(t, s)
-			c := b.conn(0)
-			c.hold = make(chan struct{})
-			ctx, cancel := context.WithCancel(context.Background())
-			defer cancel()
-			if tc.cancel {
-				c.onTyped(t, cancel)
-			}
-			_, err := s.Send(ctx, agentOwner, in.ID, terminal.SendRequest{Input: []byte(strings.Repeat("a", 3*chunk)), Timeout: tc.timeout})
-			if !tc.want(err) {
-				t.Fatalf("the ended send: %v", err)
-			}
-			close(c.hold)
-			// Input waits for the write under way to end.
-			if err := s.Input(agentOwner, in.ID, []byte("next")); err != nil {
-				t.Fatal(err)
-			}
-			if got, want := c.typedText(), strings.Repeat("a", chunk)+"next"; got != want {
-				t.Fatalf("the program was typed %d bytes; want %d: one chunk, then the next input", len(got), len(want))
-			}
+			synctest.Test(t, func(t *testing.T) {
+				b := &fakeBackend{}
+				s := newService(t, b)
+				in := openShared(t, s)
+				c := b.conn(0)
+				c.hold = make(chan struct{})
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				if tc.cancel {
+					c.onTyped(t, cancel)
+				}
+				start := time.Now()
+				_, err := s.Send(ctx, agentOwner, in.ID, terminal.SendRequest{Input: []byte(strings.Repeat("a", 3*chunk)), Timeout: tc.timeout})
+				if !tc.want(err) {
+					t.Fatalf("the ended send: %v", err)
+				}
+				if took := time.Since(start); !tc.cancel && took != tc.timeout {
+					t.Fatalf("the send ended after %s; want its timeout, %s", took, tc.timeout)
+				}
+				if got := len(c.typedText()); got != chunk {
+					t.Fatalf("%d bytes were typed when the send ended; want the chunk under way, %d", got, chunk)
+				}
+				close(c.hold)
+				// Input waits for the write under way to end.
+				if err := s.Input(agentOwner, in.ID, []byte("next")); err != nil {
+					t.Fatal(err)
+				}
+				if got, want := c.typedText(), strings.Repeat("a", chunk)+"next"; got != want {
+					t.Fatalf("the program was typed %d bytes; want %d: one chunk, then the next input", len(got), len(want))
+				}
+			})
 		})
 	}
 }
