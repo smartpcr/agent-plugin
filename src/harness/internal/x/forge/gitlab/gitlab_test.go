@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/smartpcr/agent-plugin/src/harness/internal/human/secret"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/forgetest"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/procwait"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/stubforge"
@@ -25,11 +26,11 @@ func ref(n int) forge.Ref {
 	return forge.Ref{Repository: forge.Repository{Family: gitlab.Family, Host: "gitlab.com", Path: "g/sub/p"}, Number: n}
 }
 
-func mount(t *testing.T, cfg cli.Config) (*stubforge.Stub, forge.Service) {
+func mount(t *testing.T, cfg cli.Config, secrets ...secret.Ref) (*stubforge.Stub, forge.Service) {
 	t.Helper()
 	stub := stubforge.Install(t)
 	stub.UsePath(t)
-	return stub, forgetest.Mount(t, gitlab.Component, cfg)
+	return stub, forgetest.Mount(t, gitlab.Component, cfg, secrets...)
 }
 
 // 9 MiB from glab passes the default 8 MiB cap: the read fails with its own
@@ -53,26 +54,26 @@ func TestOutputCapEnforced(t *testing.T) {
 }
 
 func TestStatusFieldsMapToTheSnapshot(t *testing.T) {
-	for _, name := range []string{"GITLAB_TOKEN", "GITLAB_HOST", "GITLAB_API_HOST"} {
+	for _, name := range []string{"GITLAB_PAT", "GITLAB_TOKEN", "GITLAB_HOST", "GITLAB_API_HOST"} {
 		t.Setenv(name, "canary")
 	}
-	stub, svc := mount(t, cli.Config{})
+	stub, svc := mount(t, cli.Config{}, secret.MustParse("secret://gitlab/pat"))
 	for i, c := range []struct {
 		json string
 		want forge.Snapshot
 	}{
 		{`{"title":"Add x","state":"opened","detailed_merge_status":"mergeable","head_pipeline":{"status":"success"},"pipeline":{"status":"failed"}}`,
 			forge.Snapshot{Title: "Add x", State: forge.StateOpen, Checks: forge.ChecksPassing, Review: forge.ReviewNone, Mergeability: forge.MergeClean}},
-		{`{"state":"opened","draft":true,"detailed_merge_status":"not_approved","pipeline":{"status":"running"}}`,
-			forge.Snapshot{State: forge.StateDraft, Checks: forge.ChecksPending, Review: forge.ReviewRequired, Mergeability: forge.MergeClean}},
-		{`{"state":"closed","has_conflicts":true,"detailed_merge_status":"requested_changes","head_pipeline":{"status":"failed"}}`,
-			forge.Snapshot{State: forge.StateClosed, Checks: forge.ChecksFailing, Review: forge.ReviewChangesRequested, Mergeability: forge.MergeConflicting}},
-		{`{"state":"merged","detailed_merge_status":"checking","head_pipeline":{"status":"manual"}}`,
-			forge.Snapshot{State: forge.StateMerged, Checks: forge.ChecksNone, Review: forge.ReviewNone, Mergeability: forge.MergeUnknown}},
-		{`{"state":"opened","merge_status":"unchecked"}`,
-			forge.Snapshot{State: forge.StateOpen, Checks: forge.ChecksNone, Review: forge.ReviewNone, Mergeability: forge.MergeUnknown}},
-		{`{"state":"opened","merge_status":"cannot_be_merged"}`,
-			forge.Snapshot{State: forge.StateOpen, Checks: forge.ChecksNone, Review: forge.ReviewNone, Mergeability: forge.MergeConflicting}},
+		{`{"title":"T","state":"opened","draft":true,"detailed_merge_status":"not_approved","pipeline":{"status":"running"}}`,
+			forge.Snapshot{Title: "T", State: forge.StateDraft, Checks: forge.ChecksPending, Review: forge.ReviewRequired, Mergeability: forge.MergeClean}},
+		{`{"title":"T","state":"closed","has_conflicts":true,"detailed_merge_status":"requested_changes","head_pipeline":{"status":"failed"}}`,
+			forge.Snapshot{Title: "T", State: forge.StateClosed, Checks: forge.ChecksFailing, Review: forge.ReviewChangesRequested, Mergeability: forge.MergeConflicting}},
+		{`{"title":"T","state":"merged","detailed_merge_status":"checking","head_pipeline":{"status":"manual"}}`,
+			forge.Snapshot{Title: "T", State: forge.StateMerged, Checks: forge.ChecksNone, Review: forge.ReviewNone, Mergeability: forge.MergeUnknown}},
+		{`{"title":"T","state":"opened","merge_status":"unchecked"}`,
+			forge.Snapshot{Title: "T", State: forge.StateOpen, Checks: forge.ChecksNone, Review: forge.ReviewNone, Mergeability: forge.MergeUnknown}},
+		{`{"title":"T","state":"opened","merge_status":"cannot_be_merged"}`,
+			forge.Snapshot{Title: "T", State: forge.StateOpen, Checks: forge.ChecksNone, Review: forge.ReviewNone, Mergeability: forge.MergeConflicting}},
 	} {
 		stub.Script(stubforge.GLab, stubforge.Reply{Verb: "mr view", Contains: "https://gitlab.com/g/sub/p", Stdout: c.json})
 		err := svc.Refresh(bg, ref(i+1))
@@ -91,15 +92,42 @@ func TestStatusFieldsMapToTheSnapshot(t *testing.T) {
 	}
 }
 
+// An answer that is JSON but no status is a failure, and the last status read
+// stays; a branch lookup never makes a change request of one either.
+func TestAnAnswerWithoutAStatusIsRefused(t *testing.T) {
+	stub, svc := mount(t, cli.Config{})
+	stub.Script(stubforge.GLab, stubforge.Reply{Verb: "mr view", Stdout: `{"title":"T","state":"opened"}`})
+	if err := svc.Refresh(bg, ref(7)); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := svc.Latest(ref(7))
+	for _, answer := range []string{`{}`, `null`, `{"title":"T"}`, `{"title":"T","state":"OPEN"}`} {
+		stub.Script(stubforge.GLab, stubforge.Reply{Verb: "mr view", Stdout: answer}, stubforge.Reply{Verb: "mr list", Stdout: "[" + answer + "]"})
+		if err := svc.Refresh(bg, ref(7)); !herr.Has(err, forge.ReasonUnavailable) {
+			t.Errorf("Refresh of %s = %v", answer, err)
+		}
+		if u, ok := svc.Latest(ref(7)); !ok || u.Failure == nil || !reflect.DeepEqual(u.Snapshot, before.Snapshot) || !u.FetchedAt.Equal(before.FetchedAt) {
+			t.Errorf("after %s: Latest = %+v, want the snapshot of %+v", answer, u, before)
+		}
+		if refs, err := svc.FindByHead(bg, ref(7).Repository, "b"); !herr.Has(err, forge.ReasonUnavailable) {
+			t.Errorf("FindByHead of [%s] = %v, %v", answer, refs, err)
+		}
+	}
+	stub.Script(stubforge.GLab, stubforge.Reply{Verb: "mr list", Stdout: "null"})
+	if refs, err := svc.FindByHead(bg, ref(7).Repository, "b"); !herr.Has(err, forge.ReasonUnavailable) {
+		t.Errorf("FindByHead of null = %v, %v", refs, err)
+	}
+}
+
 // One slow merge request fails alone.
 func TestASlowMergeRequestFailsAlone(t *testing.T) {
 	stub := stubforge.Install(t)
 	stub.UsePath(t)
-	p, err := gitlab.New(cli.Config{Timeout: 10 * time.Second}, egress.New(egress.Config{}))
+	p, err := gitlab.New(cli.Config{Timeout: 10 * time.Second}, egress.New(egress.Config{}), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	stub.Script(stubforge.GLab, stubforge.Reply{Verb: "mr view", Contains: "slow", Slow: time.Hour}, stubforge.Reply{Verb: "mr view", Stdout: `{"state":"merged"}`})
+	stub.Script(stubforge.GLab, stubforge.Reply{Verb: "mr view", Contains: "slow", Slow: time.Hour}, stubforge.Reply{Verb: "mr view", Stdout: `{"title":"T","state":"merged"}`})
 	slow := ref(1)
 	slow.Path = "g/slow"
 	got := p.Fetch(bg, []forge.Ref{slow, ref(2)})
@@ -170,7 +198,7 @@ func TestAddresses(t *testing.T) {
 			t.Errorf("Repository(%q) = %+v, %v", remote, r, ok)
 		}
 	}
-	p, err := gitlab.New(cli.Config{}, egress.New(egress.Config{}))
+	p, err := gitlab.New(cli.Config{}, egress.New(egress.Config{}), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

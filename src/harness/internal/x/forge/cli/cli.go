@@ -4,7 +4,8 @@
 //
 // The harness holds no code-host credential (DH-ADR-XFORGE-2): the CLI signs in
 // from its own store, and its environment is BuildEnv's, which drops every
-// variable named like a credential, GH_TOKEN and GITLAB_TOKEN included.
+// variable named like a credential, GH_TOKEN and GITLAB_TOKEN included, and
+// every one that a configured secret reference names, GITHUB_PAT for example.
 package cli
 
 import (
@@ -21,6 +22,7 @@ import (
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/human/secret"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/egress"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess"
@@ -32,12 +34,19 @@ type Config struct {
 	// Hosts are the hosts read, by default the family's public one. No other
 	// host is ever contacted.
 	Hosts []string `json:"hosts,omitempty"`
-	// Timeout (30s) and MaxOutputBytes (8 MiB) bound one run of the CLI, and
-	// MaxConcurrentRequests (4) the runs of one read.
+	// Timeout and MaxOutputBytes bound one run of the CLI; their defaults, 30s
+	// and 8 MiB, are also the most they may be. MaxConcurrentRequests (4) bounds
+	// the runs of one read.
 	Timeout               time.Duration `json:"timeout,omitempty"`
 	MaxOutputBytes        int           `json:"maxOutputBytes,omitempty"`
 	MaxConcurrentRequests int           `json:"maxConcurrentRequests,omitempty"`
 }
+
+// The caps of one run.
+const (
+	maxTimeout     = 30 * time.Second
+	maxOutputBytes = 8 << 20
+)
 
 // Tool is one family's CLI.
 type Tool struct {
@@ -53,7 +62,7 @@ type Tool struct {
 
 // Component is the component name: it registers the provider New makes with the
 // registry until it unloads.
-func Component(name string, New func(Config, *egress.Service) (forge.Provider, error)) *cordis.Component {
+func Component(name string, New func(Config, *egress.Service, subprocess.SecretNames) (forge.Provider, error)) *cordis.Component {
 	return cordis.Define(name, func(ctx *cordis.Context, cfg Config) error {
 		reg, err := forge.Key.Get(ctx)
 		if err != nil {
@@ -63,33 +72,42 @@ func Component(name string, New func(Config, *egress.Service) (forge.Provider, e
 		if err != nil {
 			return err
 		}
-		p, err := New(cfg, eg)
+		secrets, err := secret.Key.Get(ctx)
+		if err != nil {
+			return err
+		}
+		p, err := New(cfg, eg, secrets)
 		if err != nil {
 			return err
 		}
 		return reg.Register(ctx, p)
-	}, cordis.WithInject(forge.Key.Name(), egress.Key.Name()))
+	}, cordis.WithInject(forge.Key.Name(), egress.Key.Name(), secret.Key.Name()))
 }
 
 // Client runs one Tool.
 type Client struct {
 	Tool
-	Hosts []string
-	cfg   Config
-	eg    *egress.Service
+	Hosts   []string
+	cfg     Config
+	eg      *egress.Service
+	secrets subprocess.SecretNames
 }
 
 var hostName = regexp.MustCompile(`^[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:[0-9]{1,5})?$`)
 
-// New checks cfg, whose Hosts default to host.
-func New(t Tool, host string, cfg Config, eg *egress.Service) (*Client, error) {
+// New checks cfg, whose Hosts default to host. secrets names the variables that
+// hold configured secrets; no value is resolved.
+func New(t Tool, host string, cfg Config, eg *egress.Service, secrets subprocess.SecretNames) (*Client, error) {
 	if cfg.Timeout < 0 || cfg.MaxOutputBytes < 0 || cfg.MaxConcurrentRequests < 0 {
 		return nil, fmt.Errorf("x.forge.%s: a limit is negative", t.Family)
 	}
-	cfg.Timeout = cmp.Or(cfg.Timeout, 30*time.Second)
-	cfg.MaxOutputBytes = cmp.Or(cfg.MaxOutputBytes, 8<<20)
+	if cfg.Timeout > maxTimeout || cfg.MaxOutputBytes > maxOutputBytes {
+		return nil, fmt.Errorf("x.forge.%s: timeout may be at most %s and maxOutputBytes at most %d", t.Family, maxTimeout, maxOutputBytes)
+	}
+	cfg.Timeout = cmp.Or(cfg.Timeout, maxTimeout)
+	cfg.MaxOutputBytes = cmp.Or(cfg.MaxOutputBytes, maxOutputBytes)
 	cfg.MaxConcurrentRequests = cmp.Or(cfg.MaxConcurrentRequests, 4)
-	c := &Client{Tool: t, cfg: cfg, eg: eg}
+	c := &Client{Tool: t, cfg: cfg, eg: eg, secrets: secrets}
 	for _, h := range cfg.Hosts {
 		h = strings.ToLower(h)
 		if !hostName.MatchString(h) {
@@ -106,7 +124,7 @@ func New(t Tool, host string, cfg Config, eg *egress.Service) (*Client, error) {
 // Env is the environment the CLI is looked up and run in.
 func (c *Client) Env() subprocess.Env {
 	proxy, _ := c.eg.ChildEnv(egress.Trusted) // Trusted omits nothing, so it reports nothing
-	return subprocess.BuildEnv(os.Environ(), subprocess.EnvOptions{Deny: c.Drop, Entries: c.Set, Managed: proxy})
+	return subprocess.BuildEnv(os.Environ(), subprocess.EnvOptions{Deny: c.Drop, Secrets: c.secrets, Entries: c.Set, Managed: proxy})
 }
 
 // Run runs spec about host; a run that failed also gives its failure. The CLI runs in an
@@ -130,6 +148,30 @@ func (c *Client) Run(ctx context.Context, host string, spec subprocess.Spec) (su
 		return r, c.failure(host, r)
 	}
 	return r, nil
+}
+
+// State reads a change request's state from word, the host's name for it. An
+// answer without a title or with a state not in known says nothing about the
+// change request, so it is a failure and never a guess.
+func (c *Client) State(title, word string, known map[string]forge.State) (forge.State, *forge.Failure) {
+	s, ok := known[word]
+	if !ok || title == "" {
+		return "", unavailable("%s gave no status: title %t, state %.40q", c.Program, title != "", word)
+	}
+	return s, nil
+}
+
+// Refs are the change requests numbers names in repo; an answer that is no list
+// of numbers is a failure.
+func (c *Client) Refs(repo forge.Repository, numbers []int, isList bool) ([]forge.Ref, error) {
+	if !isList || slices.ContainsFunc(numbers, func(n int) bool { return n <= 0 }) {
+		return nil, unavailable("%s gave no list of change requests", c.Program).Err()
+	}
+	var refs []forge.Ref
+	for _, n := range numbers {
+		refs = append(refs, forge.Ref{Repository: repo, Number: n})
+	}
+	return refs, nil
 }
 
 // Missing is the failure of a CLI that Lookup did not find.

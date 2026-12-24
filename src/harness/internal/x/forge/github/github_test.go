@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/smartpcr/agent-plugin/src/harness/internal/human/secret"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/forgetest"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/stubforge"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/egress"
@@ -22,11 +23,11 @@ func ref(n int) forge.Ref {
 	return forge.Ref{Repository: forge.Repository{Family: github.Family, Host: "github.com", Path: "o/r"}, Number: n}
 }
 
-func mount(t *testing.T) (*stubforge.Stub, forge.Service) {
+func mount(t *testing.T, secrets ...secret.Ref) (*stubforge.Stub, forge.Service) {
 	t.Helper()
 	stub := stubforge.Install(t)
 	stub.UsePath(t)
-	return stub, forgetest.Mount(t, github.Component, cli.Config{})
+	return stub, forgetest.Mount(t, github.Component, cli.Config{}, secrets...)
 }
 
 const open = `{"title":"Add x","state":"OPEN","isDraft":false,"reviewDecision":"APPROVED","mergeable":"MERGEABLE","additions":12,"deletions":3,
@@ -40,11 +41,12 @@ const open = `{"title":"Add x","state":"OPEN","isDraft":false,"reviewDecision":"
 //
 //dsh:test DH-T-XFORGE-8
 func TestStatusReadThroughTheStubCLI(t *testing.T) {
-	credentials := []string{"GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITLAB_TOKEN", "DSH_API_KEY"}
+	// GITHUB_PAT looks like no credential; only the configured reference names it.
+	credentials := []string{"GITHUB_PAT", "GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITLAB_TOKEN", "DSH_API_KEY"}
 	for _, name := range append(credentials, "GH_HOST", "GH_REPO") {
 		t.Setenv(name, "canary-"+name)
 	}
-	stub, svc := mount(t)
+	stub, svc := mount(t, secret.MustParse("secret://github/pat"))
 	stub.Script(stubforge.GH, stubforge.Reply{Verb: "pr view", Contains: "https://github.com/o/r/pull/7", Stdout: open})
 
 	if err := svc.Refresh(bg, ref(7)); err != nil {
@@ -84,14 +86,14 @@ func TestStatusFieldsMapToTheSnapshot(t *testing.T) {
 		json string
 		want forge.Snapshot
 	}{
-		{`{"state":"OPEN","isDraft":true,"mergeable":"UNKNOWN","reviewDecision":"REVIEW_REQUIRED","statusCheckRollup":[` + run("COMPLETED", "SUCCESS") + `,` + run("IN_PROGRESS", "") + `]}`,
-			forge.Snapshot{State: forge.StateDraft, Checks: forge.ChecksPending, Review: forge.ReviewRequired, Mergeability: forge.MergeUnknown}},
-		{`{"state":"CLOSED","isDraft":true,"mergeable":"CONFLICTING","reviewDecision":"CHANGES_REQUESTED","statusCheckRollup":[` + run("COMPLETED", "TIMED_OUT") + `,` + run("QUEUED", "") + `,{"state":"SUCCESS"}]}`,
-			forge.Snapshot{State: forge.StateClosed, Checks: forge.ChecksFailing, Review: forge.ReviewChangesRequested, Mergeability: forge.MergeConflicting}},
-		{`{"state":"MERGED","reviewDecision":"","statusCheckRollup":[{"state":"PENDING"},{"state":"ERROR"}]}`,
-			forge.Snapshot{State: forge.StateMerged, Checks: forge.ChecksFailing, Review: forge.ReviewNone, Mergeability: forge.MergeUnknown}},
-		{`{"state":"OPEN","statusCheckRollup":null}`,
-			forge.Snapshot{State: forge.StateOpen, Checks: forge.ChecksNone, Review: forge.ReviewNone, Mergeability: forge.MergeUnknown}},
+		{`{"title":"T","state":"OPEN","isDraft":true,"mergeable":"UNKNOWN","reviewDecision":"REVIEW_REQUIRED","statusCheckRollup":[` + run("COMPLETED", "SUCCESS") + `,` + run("IN_PROGRESS", "") + `]}`,
+			forge.Snapshot{Title: "T", State: forge.StateDraft, Checks: forge.ChecksPending, Review: forge.ReviewRequired, Mergeability: forge.MergeUnknown}},
+		{`{"title":"T","state":"CLOSED","isDraft":true,"mergeable":"CONFLICTING","reviewDecision":"CHANGES_REQUESTED","statusCheckRollup":[` + run("COMPLETED", "TIMED_OUT") + `,` + run("QUEUED", "") + `,{"state":"SUCCESS"}]}`,
+			forge.Snapshot{Title: "T", State: forge.StateClosed, Checks: forge.ChecksFailing, Review: forge.ReviewChangesRequested, Mergeability: forge.MergeConflicting}},
+		{`{"title":"T","state":"MERGED","reviewDecision":"","statusCheckRollup":[{"state":"PENDING"},{"state":"ERROR"}]}`,
+			forge.Snapshot{Title: "T", State: forge.StateMerged, Checks: forge.ChecksFailing, Review: forge.ReviewNone, Mergeability: forge.MergeUnknown}},
+		{`{"title":"T","state":"OPEN","statusCheckRollup":null}`,
+			forge.Snapshot{Title: "T", State: forge.StateOpen, Checks: forge.ChecksNone, Review: forge.ReviewNone, Mergeability: forge.MergeUnknown}},
 	} {
 		stub.Script(stubforge.GH, stubforge.Reply{Verb: "pr view", Stdout: c.json})
 		err := svc.Refresh(bg, ref(i+1))
@@ -102,6 +104,33 @@ func TestStatusFieldsMapToTheSnapshot(t *testing.T) {
 	stub.Script(stubforge.GH, stubforge.Reply{Verb: "pr view", Stdout: "<html>"})
 	if err := svc.Refresh(bg, ref(9)); !herr.Has(err, forge.ReasonUnavailable) {
 		t.Errorf("an answer that is not JSON = %v", err)
+	}
+}
+
+// An answer that is JSON but no status is a failure, and the last status read
+// stays; a branch lookup never makes a change request of one either.
+func TestAnAnswerWithoutAStatusIsRefused(t *testing.T) {
+	stub, svc := mount(t)
+	stub.Script(stubforge.GH, stubforge.Reply{Verb: "pr view", Stdout: open})
+	if err := svc.Refresh(bg, ref(7)); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := svc.Latest(ref(7))
+	for _, answer := range []string{`{}`, `null`, `{"title":"T"}`, `{"title":"T","state":"DRAFTED"}`} {
+		stub.Script(stubforge.GH, stubforge.Reply{Verb: "pr view", Stdout: answer}, stubforge.Reply{Verb: "pr list", Stdout: "[" + answer + "]"})
+		if err := svc.Refresh(bg, ref(7)); !herr.Has(err, forge.ReasonUnavailable) {
+			t.Errorf("Refresh of %s = %v", answer, err)
+		}
+		if u, ok := svc.Latest(ref(7)); !ok || u.Failure == nil || !reflect.DeepEqual(u.Snapshot, before.Snapshot) || !u.FetchedAt.Equal(before.FetchedAt) {
+			t.Errorf("after %s: Latest = %+v, want the snapshot of %+v", answer, u, before)
+		}
+		if refs, err := svc.FindByHead(bg, ref(7).Repository, "b"); !herr.Has(err, forge.ReasonUnavailable) {
+			t.Errorf("FindByHead of [%s] = %v, %v", answer, refs, err)
+		}
+	}
+	stub.Script(stubforge.GH, stubforge.Reply{Verb: "pr list", Stdout: "null"})
+	if refs, err := svc.FindByHead(bg, ref(7).Repository, "b"); !herr.Has(err, forge.ReasonUnavailable) {
+		t.Errorf("FindByHead of null = %v, %v", refs, err)
 	}
 }
 
@@ -174,7 +203,7 @@ func TestAddresses(t *testing.T) {
 	}
 
 	// The provider refuses an unlisted host too, whoever asks it.
-	p, err := github.New(cli.Config{}, egress.New(egress.Config{}))
+	p, err := github.New(cli.Config{}, egress.New(egress.Config{}), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

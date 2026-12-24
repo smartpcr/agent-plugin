@@ -22,7 +22,7 @@ import (
 func client(t *testing.T, cfg cli.Config) *cli.Client {
 	t.Helper()
 	c, err := cli.New(cli.Tool{Family: "github", Program: "gh", Aliases: map[string]string{"ssh.github.com": "github.com"},
-		Drop: []string{"GH_HOST"}, Set: []string{"NO_COLOR=1"}}, "github.com", cfg, egress.New(egress.Config{}))
+		Drop: []string{"GH_HOST"}, Set: []string{"NO_COLOR=1"}}, "github.com", cfg, egress.New(egress.Config{}), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -160,9 +160,11 @@ func TestEachBoundsTheRunsOpenAtOnce(t *testing.T) {
 
 func TestConfigIsChecked(t *testing.T) {
 	for _, cfg := range []cli.Config{{Timeout: -1}, {MaxOutputBytes: -1}, {MaxConcurrentRequests: -1},
-		{Hosts: []string{"https://github.com"}}, {Hosts: []string{"-x"}}, {Hosts: []string{""}}} {
-		if _, err := cli.New(cli.Tool{Family: "github"}, "github.com", cfg, egress.New(egress.Config{})); err == nil {
+		{Timeout: 30*time.Second + 1}, {MaxOutputBytes: 8<<20 + 1}, {Hosts: []string{"https://github.com"}}, {Hosts: []string{"-x"}}, {Hosts: []string{""}}} {
+		if _, err := cli.New(cli.Tool{Family: "github"}, "github.com", cfg, egress.New(egress.Config{}), nil); err == nil {
 			t.Errorf("config %+v accepted", cfg)
 		}
 	}
+	client(t, cli.Config{Timeout: 30 * time.Second, MaxOutputBytes: 8 << 20})
+	client(t, cli.Config{Timeout: 1, MaxOutputBytes: 1, MaxConcurrentRequests: 1})
 }

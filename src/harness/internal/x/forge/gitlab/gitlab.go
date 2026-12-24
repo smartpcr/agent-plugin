@@ -28,12 +28,12 @@ var Component = cli.Component(Name, New)
 type provider struct{ *cli.Client }
 
 // New is the provider.
-func New(cfg cli.Config, eg *egress.Service) (forge.Provider, error) {
+func New(cfg cli.Config, eg *egress.Service, secrets subprocess.SecretNames) (forge.Provider, error) {
 	c, err := cli.New(cli.Tool{Family: Family, Program: "glab",
 		Aliases: map[string]string{"altssh.gitlab.com": "gitlab.com"},
 		Drop:    []string{"GITLAB_HOST", "GITLAB_URI", "GITLAB_API_HOST", "GL_HOST", "GITLAB_REPO", "GITLAB_GROUP", "DEBUG", "CLICOLOR_FORCE"},
 		Set:     []string{"NO_PROMPT=1", "GLAB_CHECK_UPDATE=false", "GLAB_SEND_TELEMETRY=false", "NO_COLOR=1"},
-	}, "gitlab.com", cfg, eg)
+	}, "gitlab.com", cfg, eg, secrets)
 	if err != nil {
 		return nil, err
 	}
@@ -101,7 +101,14 @@ func (p provider) Fetch(ctx context.Context, refs []forge.Ref) map[forge.RefKey]
 		if f := p.Decode(res.Stdout.Bytes, &mr); f != nil {
 			return s, f
 		}
-		return mr.snapshot(), nil
+		state, f := p.State(mr.Title, mr.State, states)
+		if f != nil {
+			return s, f
+		}
+		if state == forge.StateOpen && mr.Draft {
+			state = forge.StateDraft
+		}
+		return mr.snapshot(state), nil
 	})
 }
 
@@ -117,11 +124,11 @@ func (p provider) FindByHead(ctx context.Context, repo forge.Repository, branch 
 	if f := p.Decode(res.Stdout.Bytes, &mrs); f != nil {
 		return nil, f.Err()
 	}
-	var refs []forge.Ref
+	var numbers []int
 	for _, mr := range mrs {
-		refs = append(refs, forge.Ref{Repository: repo, Number: mr.IID})
+		numbers = append(numbers, mr.IID)
 	}
-	return refs, nil
+	return p.Refs(repo, numbers, mrs != nil)
 }
 
 func (p provider) Readiness(ctx context.Context, host string) forge.Readiness {
@@ -146,16 +153,11 @@ type merge struct {
 	Pipeline       *pipeline
 }
 
-func (mr merge) snapshot() forge.Snapshot {
-	s := forge.Snapshot{Title: mr.Title, State: forge.StateOpen, Checks: forge.ChecksNone, Review: forge.ReviewNone, Mergeability: forge.MergeClean}
-	switch {
-	case mr.State == "merged":
-		s.State = forge.StateMerged
-	case mr.State == "closed":
-		s.State = forge.StateClosed
-	case mr.Draft:
-		s.State = forge.StateDraft
-	}
+// states are GitLab's; a locked merge request is one being merged.
+var states = map[string]forge.State{"opened": forge.StateOpen, "locked": forge.StateOpen, "closed": forge.StateClosed, "merged": forge.StateMerged}
+
+func (mr merge) snapshot(state forge.State) forge.Snapshot {
+	s := forge.Snapshot{Title: mr.Title, State: state, Checks: forge.ChecksNone, Review: forge.ReviewNone, Mergeability: forge.MergeClean}
 	run := mr.HeadPipeline
 	if run == nil {
 		run = mr.Pipeline

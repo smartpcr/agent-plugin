@@ -27,12 +27,12 @@ var Component = cli.Component(Name, New)
 type provider struct{ *cli.Client }
 
 // New is the provider.
-func New(cfg cli.Config, eg *egress.Service) (forge.Provider, error) {
+func New(cfg cli.Config, eg *egress.Service, secrets subprocess.SecretNames) (forge.Provider, error) {
 	c, err := cli.New(cli.Tool{Family: Family, Program: "gh",
 		Aliases: map[string]string{"ssh.github.com": "github.com"},
 		Drop:    []string{"GH_HOST", "GH_REPO", "GH_DEBUG", "GH_FORCE_TTY", "CLICOLOR_FORCE"},
 		Set:     []string{"GH_PROMPT_DISABLED=1", "GH_NO_UPDATE_NOTIFIER=1", "GH_TELEMETRY=false", "NO_COLOR=1"},
-	}, "github.com", cfg, eg)
+	}, "github.com", cfg, eg, secrets)
 	if err != nil {
 		return nil, err
 	}
@@ -87,7 +87,14 @@ func (p provider) Fetch(ctx context.Context, refs []forge.Ref) map[forge.RefKey]
 		if f := p.Decode(res.Stdout.Bytes, &pr); f != nil {
 			return s, f
 		}
-		return pr.snapshot(r.Path), nil
+		state, f := p.State(pr.Title, pr.State, states)
+		if f != nil {
+			return s, f
+		}
+		if state == forge.StateOpen && pr.IsDraft {
+			state = forge.StateDraft
+		}
+		return pr.snapshot(state, r.Path), nil
 	})
 }
 
@@ -103,11 +110,11 @@ func (p provider) FindByHead(ctx context.Context, repo forge.Repository, branch 
 	if f := p.Decode(res.Stdout.Bytes, &prs); f != nil {
 		return nil, f.Err()
 	}
-	var refs []forge.Ref
+	var numbers []int
 	for _, pr := range prs {
-		refs = append(refs, forge.Ref{Repository: repo, Number: pr.Number})
+		numbers = append(numbers, pr.Number)
 	}
-	return refs, nil
+	return p.Refs(repo, numbers, prs != nil)
 }
 
 // Readiness checks the active account only, and does not let gh rotate its
@@ -141,17 +148,11 @@ type pull struct {
 	}
 }
 
-func (pr pull) snapshot(path string) forge.Snapshot {
-	s := forge.Snapshot{Title: pr.Title, State: forge.StateOpen, Checks: forge.ChecksNone, Review: forge.ReviewNone,
+var states = map[string]forge.State{"OPEN": forge.StateOpen, "CLOSED": forge.StateClosed, "MERGED": forge.StateMerged}
+
+func (pr pull) snapshot(state forge.State, path string) forge.Snapshot {
+	s := forge.Snapshot{Title: pr.Title, State: state, Checks: forge.ChecksNone, Review: forge.ReviewNone,
 		Mergeability: forge.MergeUnknown, Additions: pr.Additions, Deletions: pr.Deletions}
-	switch {
-	case pr.State == "MERGED":
-		s.State = forge.StateMerged
-	case pr.State == "CLOSED":
-		s.State = forge.StateClosed
-	case pr.IsDraft:
-		s.State = forge.StateDraft
-	}
 	for _, c := range pr.StatusCheckRollup {
 		result := c.State
 		if result == "" && c.Status == "COMPLETED" {
