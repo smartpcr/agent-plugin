@@ -704,11 +704,17 @@ func (s *lssState) readsSent() error {
 }
 
 // refusedAttachments also checks that the refusal does not tell an attachment of
-// the owner's from one that does not exist.
+// the owner's from one that does not exist. As the answers are the same, the owner
+// first reads both refused attachments: the host has them, and refuses the viewer.
 func (s *lssState) refusedAttachments() error {
 	return s.tb.run(func() {
-		if code, body := s.h.get("/sessions/shared/attachments/"+s.refs.staged, s.owner); s.h.ctx != nil && code != http.StatusOK {
-			s.tb.Errorf("the owner's own unreferenced attachment: %d %s, want 200", code, body)
+		for path, want := range map[string]string{
+			"/sessions/shared/attachments/" + s.refs.staged:   "never sent",
+			"/sessions/other/attachments/" + s.refs.elsewhere: "another session's",
+		} {
+			if code, body := s.h.get(path, s.owner); code != http.StatusOK || body != want {
+				s.tb.Errorf("the owner's GET %s: %d %q, want 200 %q", path, code, body, want)
+			}
 		}
 		bodies := map[string]bool{}
 		for name, ref := range map[string]string{"another session's": s.refs.elsewhere, "the unreferenced": s.refs.staged, "an unknown": strings.Repeat("0", len(s.refs.staged))} {
