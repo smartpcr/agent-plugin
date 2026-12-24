@@ -75,6 +75,7 @@ mcp.fleet                   A15   mcp.Config                mcp.fleet.health,mcp
 office.libreoffice          A16   soffice.Config            office.engine                                                       -     all
 office.service              A16   core.Config               office.service                                                      -     all
 office.tools                A16   tools.Config              -                                                                   -     all
+permission.guard            A17   -                         permission.selections                                               -     all
 permission.presets          A17   permission.Config         permission.presets                                                  -     all
 plugin.entry                A21   plugin.Entry              -                                                                   -     all
 plugin.host                 A21   host.Config               plugin                                                              -     all
@@ -176,6 +177,7 @@ wire.stdio                  A20   stdio.Settings            wire.stdio          
 workflow.agent              A11   struct {}                 -                                                                   -     all
 workflow.engine             A11   engine.Config             workflow.engine                                                     -     all
 workflow.tools              A11   tools.Config              -                                                                   -     all
+x.autoreview                X     autoreview.Config         permission.reviewer                                                 -     all
 x.browser.mcp               X     browsermcp.Config         -                                                                   -     all
 x.computer.mcp              X     computermcp.Config        -                                                                   -     all
 x.session-share             X     sessionshare.Config       x.session-share                                                     -     all

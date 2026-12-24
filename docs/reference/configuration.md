@@ -1058,6 +1058,12 @@ No fields.
 | `toolName` | string |  |  |  |
 | `maxResultBytes` | integer |  |  |  |
 
+## x.autoreview
+
+| Field | Kind | Required | Live | Secret |
+|---|---|---|---|---|
+| `timeout` | string |  |  |  |
+
 ## x.browser.mcp
 
 | Field | Kind | Required | Live | Secret |

@@ -65,8 +65,9 @@ type Service struct {
 	deps Deps
 	view views.Handle[State]
 
-	mu  sync.Mutex // guards cfg
-	cfg Config
+	mu   sync.Mutex // guards cfg and auto
+	cfg  Config
+	auto bool // a review layer offers the preset auto (OfferAuto)
 	// setMu serializes switches and pins, so a selection and its knob writes are
 	// one step.
 	setMu sync.Mutex
@@ -111,10 +112,17 @@ func (s *Service) reconfigure(cfg Config) {
 	s.cfg = clone(cfg)
 }
 
+// config is the table in force: the configured one and, while a review layer
+// offers it, auto, unless the operator named an entry auto.
 func (s *Service) config() Config {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.cfg
+	c := s.cfg
+	if _, ok := c.lookup(Auto); s.auto && !ok {
+		c = clone(c)
+		c.Presets = append(c.Presets, autoPreset())
+	}
+	return c
 }
 
 // Presets is a copy of the table, in its order.

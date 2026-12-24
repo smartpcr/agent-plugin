@@ -109,6 +109,10 @@
     "name": "tools.registry"
   },
   {
+    "id": "permission.guard",
+    "name": "permission.guard"
+  },
+  {
     "id": "tools.prompt",
     "name": "tools.prompt"
   },
@@ -124,7 +128,8 @@
     "id": "agent.driver",
     "name": "agent.driver",
     "inject": [
-      "session.workdir.service"
+      "session.workdir.service",
+      "permission.selections"
     ]
   },
   {
@@ -225,6 +230,10 @@
     "name": "tools.registry"
   },
   {
+    "id": "permission.guard",
+    "name": "permission.guard"
+  },
+  {
     "id": "tools.prompt",
     "name": "tools.prompt"
   },
@@ -240,7 +249,8 @@
     "id": "agent.driver",
     "name": "agent.driver",
     "inject": [
-      "session.workdir.service"
+      "session.workdir.service",
+      "permission.selections"
     ]
   },
   {
@@ -654,6 +664,10 @@
     "name": "tools.registry"
   },
   {
+    "id": "permission.guard",
+    "name": "permission.guard"
+  },
+  {
     "id": "tools.prompt",
     "name": "tools.prompt"
   },
@@ -669,7 +683,8 @@
     "id": "agent.driver",
     "name": "agent.driver",
     "inject": [
-      "session.workdir.service"
+      "session.workdir.service",
+      "permission.selections"
     ]
   },
   {
@@ -817,6 +832,10 @@
     "name": "tools.registry"
   },
   {
+    "id": "permission.guard",
+    "name": "permission.guard"
+  },
+  {
     "id": "tools.prompt",
     "name": "tools.prompt"
   },
@@ -832,7 +851,8 @@
     "id": "agent.driver",
     "name": "agent.driver",
     "inject": [
-      "session.workdir.service"
+      "session.workdir.service",
+      "permission.selections"
     ]
   },
   {
@@ -984,6 +1004,10 @@
     "name": "tools.registry"
   },
   {
+    "id": "permission.guard",
+    "name": "permission.guard"
+  },
+  {
     "id": "tools.prompt",
     "name": "tools.prompt"
   },
@@ -999,7 +1023,8 @@
     "id": "agent.driver",
     "name": "agent.driver",
     "inject": [
-      "session.workdir.service"
+      "session.workdir.service",
+      "permission.selections"
     ]
   },
   {
@@ -1153,6 +1178,10 @@
     "name": "tools.registry"
   },
   {
+    "id": "permission.guard",
+    "name": "permission.guard"
+  },
+  {
     "id": "tools.prompt",
     "name": "tools.prompt"
   },
@@ -1168,7 +1197,8 @@
     "id": "agent.driver",
     "name": "agent.driver",
     "inject": [
-      "session.workdir.service"
+      "session.workdir.service",
+      "permission.selections"
     ]
   },
   {

@@ -157,6 +157,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/ssh/remoteexec"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/ssh/remotefs"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/terminal"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/x/autoreview"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/browsermcp"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/computermcp"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/sessionshare"
@@ -490,6 +491,8 @@ func Computer() []catalog.Item { return []catalog.Item{computer.Item(), computer
 // X is the experimental family's items (M5-OPT-1), each mounted only by its own
 // default-off optional bundle, which no shipped profile stacks, and listed in
 // optional.yml:
+//   - x.autoreview (DH-D-XHOOKS-3, C215), the model review of every tool call in
+//     the permission preset auto, inserted by bundles/x.autoreview.yml;
 //   - x.browser.mcp (DH-D-XCUA-3, C205), a Node browser server (Playwright MCP
 //     or Chrome DevTools MCP) in the browser seam's slot, inserted by
 //     bundles/x.browser-mcp.yml;
@@ -500,6 +503,7 @@ func Computer() []catalog.Item { return []catalog.Item{computer.Item(), computer
 //     a layer inserts.
 func X() []catalog.Item {
 	return []catalog.Item{
+		autoreview.Item(),
 		browsermcp.Item(),
 		computermcp.Item(),
 		{Name: sessionshare.Name, Component: sessionshare.Component, Config: reflect.TypeFor[sessionshare.Config](), Provides: []string{sessionshare.Key.Name()}},
@@ -530,13 +534,13 @@ func Human() []catalog.Item {
 	}
 }
 
-// Permission is the permission family's items: the permission preset table
-// (C34). Registered in the build catalogue so a layer's table is checked at
-// config load (a default that names no preset is status 78); like cycle C-3 it
-// waits on inject in the dsh binary until session.core, human.approval and
-// human.command have catalogue items.
+// Permission is the permission family's items: the guard of the preset auto, which
+// core.yml mounts in every profile, and the permission preset table (C34).
+// Registered in the build catalogue so a layer's table is checked at config load
+// (a default that names no preset is status 78).
 func Permission() []catalog.Item {
 	return []catalog.Item{
+		{Name: permission.GuardName, Component: permission.GuardComponent, Provides: []string{permission.SelectionsKey.Name()}},
 		{Name: permission.Name, Component: permission.Component, Config: reflect.TypeFor[permission.Config](), Provides: []string{permission.Key.Name()}},
 	}
 }
