@@ -68,7 +68,9 @@ type Options struct {
 	Runner *Runner
 	// Select returns the hooks that match an event, in file order, each with its
 	// input encoded.
-	Select   func(context.Context, Event) []Hook
+	Select func(context.Context, Event) []Hook
+	// Forget, when set, is told that a session's SessionEnd hooks have ended.
+	Forget   func(session.ID)
 	Tools    tools.Service
 	Sessions Recorder
 	Agents   Agents
@@ -534,6 +536,9 @@ func (e *engine) committed(_ *cordis.Context, a session.CommittedArgs) error {
 // disposed fires SessionEnd and forgets the session.
 func (e *engine) disposed(_ *cordis.Context, n agent.DisposedNotice) error {
 	e.fire(e.base, Event{Point: SessionEnd, Session: n.Ref.Session})
+	if e.Forget != nil {
+		e.Forget(n.Ref.Session)
+	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	delete(e.sessions, n.Ref.Session)

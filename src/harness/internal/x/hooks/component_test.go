@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -27,6 +28,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/memstore"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/views"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/workdir"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/workdir/workdirtest"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
@@ -37,7 +39,9 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools/core"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/local"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/policy"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/sandboxtest"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/shellexec"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/hooks"
@@ -76,6 +80,28 @@ func newPlant(t *testing.T, project string, box sandbox.Service, cfg hooks.Confi
 // newPlantOn keeps the sessions in st.
 func newPlantOn(t *testing.T, st store.Store, project string, box sandbox.Service, cfg hooks.Config, turns ...fakemodel.Turn) *plant {
 	t.Helper()
+	dirs := workdirtest.New()
+	for _, id := range []session.ID{"lead", "child"} {
+		dirs.Set(id, project, project)
+	}
+	return newPlantIn(t, st, world{dirs: dirs, resolver: func(*plant) sandbox.Resolver {
+		return &sandboxtest.Resolver{Default: sandbox.WorkspaceWrite, Workdir: dirs}
+	}}, project, box, cfg, turns...)
+}
+
+// world is where a plant's sessions take their directory and policy from.
+type world struct {
+	dirs     workdir.Lookup
+	resolver func(*plant) sandbox.Resolver
+	// folder and workdir are set when the driver attaches each session to a real
+	// working-directory service, and detaches it at the session's end.
+	folder  *views.Registry
+	workdir driver.Workdir
+}
+
+// newPlantIn is newPlantOn in the world w.
+func newPlantIn(t *testing.T, st store.Store, w world, project string, box sandbox.Service, cfg hooks.Config, turns ...fakemodel.Turn) *plant {
+	t.Helper()
 	p := &plant{rig: &rig{t: t, root: cordis.New()}, project: project}
 	t.Cleanup(p.root.Dispose)
 	for _, c := range []*cordis.Component{scope.Component, core.Component} {
@@ -92,22 +118,29 @@ func newPlantOn(t *testing.T, st store.Store, project string, box sandbox.Servic
 		Run: func(context.Context, struct{}, tools.Run) (string, error) {
 			return "", herr.New("test/broke", "it broke")
 		}})))
-	dirs := workdirtest.New()
-	for _, id := range []session.ID{"lead", "child"} {
-		dirs.Set(id, project, project)
-	}
 	p.agents = agent.NewRegistry(p.root)
-	p.sessions = session.NewService(p.root, st, session.Config{})
+	var sessions session.Config
+	if w.folder != nil {
+		sessions.Folder = w.folder
+	}
+	p.sessions = session.NewService(p.root, st, sessions)
 	must(session.StoreKey.Provide(p.root, st))
 	must(session.Key.Provide(p.root, p.sessions))
 	must(agent.Agents.Provide(p.root, p.agents))
-	must(workdir.Key.Provide(p.root, workdir.Lookup(dirs)))
-	must(sandbox.ResolverKey.Provide(p.root, sandbox.Resolver(&sandboxtest.Resolver{Default: sandbox.WorkspaceWrite, Workdir: dirs})))
+	must(workdir.Key.Provide(p.root, w.dirs))
+	must(sandbox.ResolverKey.Provide(p.root, w.resolver(p)))
 	must(sandbox.ServiceKey.Provide(p.root, box))
 	models := llm.New()
 	fakemodel.Register(t, models, "r/a", fakemodel.NewTransport(t, turns...))
-	must(p.agents.SetFactory(p.root, must(driver.NewFactory(driver.FactoryOptions{Context: p.root, Scopes: scope.NewTable(p.root),
-		Models: spy{models, p.rig}, Tools: svc, Prompt: prompter{}, Sessions: p.sessions}))))
+	// The working-directory guard is filed in the agent's scope, so the scopes come
+	// from the table the tools service layers by.
+	var scopes scope.Table
+	must(0, must(p.root.Inject([]string{scope.TableKey.Name()}, func(c *cordis.Context) (err error) {
+		scopes, err = scope.TableKey.Get(c)
+		return err
+	})).Wait())
+	must(p.agents.SetFactory(p.root, must(driver.NewFactory(driver.FactoryOptions{Context: p.root, Scopes: scopes,
+		Models: spy{models, p.rig}, Tools: svc, Prompt: prompter{}, Sessions: p.sessions, Workdir: w.workdir}))))
 	cfg.Bash = must(gitBash(t)(shellexec.LocalHost(os.Environ()))).Path
 	p.fiber = must(p.root.Use(hooks.Component, cfg))
 	must(0, p.fiber.Wait())
@@ -115,7 +148,7 @@ func newPlantOn(t *testing.T, st store.Store, project string, box sandbox.Servic
 		p.hooks, err = hooks.Key.Get(c)
 		return err
 	})).Wait())
-	p.lead = must(p.agents.Create(p.root, agent.CreateOptions{Session: "lead", Model: agent.ModelSelection{Route: "r/a"}}))
+	p.lead = must(p.agents.Create(p.root, agent.CreateOptions{Session: "lead", Cwd: project, Model: agent.ModelSelection{Route: "r/a"}}))
 	s, ok := p.sessions.Get("lead")
 	if !ok {
 		t.Fatal("lead has no session")
@@ -222,11 +255,89 @@ func TestClaudeCodeFileFiresAtNinePoints(t *testing.T) {
 	golden.Assert(t, "nine_points", got.String())
 }
 
+// noting is a sandbox seam that notes the policy of each start and runs the program
+// as it is.
+type noting struct {
+	sandbox.Service
+	mu  sync.Mutex
+	got []sandbox.Policy
+}
+
+func (n *noting) Prepare(_ context.Context, p sandbox.Policy, _ []string) (sandbox.Launch, error) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.got = append(n.got, p)
+	return sandbox.Untrusted("the test notes the policy"), nil
+}
+
+// A confined SessionEnd hook runs although the session's working directory is
+// detached by then, also when it is the session's only hook. Its policy is the
+// session's, and never wider than the mode the session ended in.
+//
+//dsh:test DH-T-XHOOKS-5
+func TestConfinedSessionEndRunsAfterTheDirectoryIsDetached(t *testing.T) {
+	for name, c := range map[string]struct {
+		mode sandbox.Mode
+		// before runs between SessionStart and the session's end.
+		before func(*plant, *policy.Resolver)
+		turns  []fakemodel.Turn
+		want   sandbox.Mode
+	}{
+		"workspace-write": {mode: sandbox.WorkspaceWrite, want: sandbox.WorkspaceWrite},
+		"narrowed after the last event": {mode: sandbox.DangerFullAccess, want: sandbox.WorkspaceWrite,
+			before: func(_ *plant, r *policy.Resolver) { must(0, r.SetMode(t.Context(), "lead", sandbox.WorkspaceWrite)) }},
+		"clamped at the last event": {mode: sandbox.WorkspaceWrite, want: sandbox.ReadOnly, turns: []fakemodel.Turn{fakemodel.Reply("done")},
+			before: func(p *plant, r *policy.Resolver) {
+				release := must(r.Clamp("lead", sandbox.ReadOnly))
+				p.ask("go")
+				release()
+			}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			project := must(filepath.EvalSymlinks(t.TempDir()))
+			path := filepath.Join(t.TempDir(), "hooks.json")
+			writeAt(t, path, hooks.SessionEnd, "cat >ended")
+			folds := views.New()
+			dirs := must(workdir.New(folds, local.New()))
+			box := &noting{}
+			var resolver *policy.Resolver
+			p := newPlantIn(t, memstore.New(), world{dirs: dirs, folder: folds, workdir: dirs, resolver: func(p *plant) sandbox.Resolver {
+				resolver = must(policy.New(policy.Config{DefaultMode: c.mode}, policy.Deps{Owner: p.root, Sessions: p.sessions, Workdir: dirs, FS: local.New()}))
+				return resolver
+			}}, project, box, hooks.Config{Sources: []hooks.Source{{Dialect: dialect.ClaudeCode, Path: path}}}, c.turns...)
+			root := must(must(dirs.Access("lead")).Root())
+			if c.before != nil {
+				c.before(p, resolver)
+			}
+			must(0, p.lead.Dispose(t.Context()))
+
+			if _, err := dirs.Access("lead"); !herr.Has(err, workdir.CodeUnavailable) {
+				t.Fatalf("the directory is still attached: %v", err)
+			}
+			if in, err := os.ReadFile(filepath.Join(project, "ended")); err != nil || !strings.Contains(string(in), `"hook_event_name":"SessionEnd"`) {
+				t.Errorf("the hook read %q: %v", in, err)
+			}
+			if len(box.got) != 1 || box.got[0].Mode() != c.want {
+				t.Fatalf("policies %+v, want one of mode %s", box.got, c.want)
+			}
+			if roots := box.got[0].WriteRoots(); c.want == sandbox.WorkspaceWrite && (len(roots) != 1 || roots[0].Path != root) {
+				t.Errorf("write roots %+v, want %s", roots, root)
+			}
+		})
+	}
+}
+
 // write puts a hook file with one PreToolUse command in dir and returns its path
 // and digest.
 func write(t *testing.T, path, line string) hooks.Digest {
 	t.Helper()
-	b := must(json.Marshal(map[string]any{"hooks": map[string]any{"PreToolUse": []any{map[string]any{
+	return writeAt(t, path, hooks.PreToolUse, line)
+}
+
+// writeAt is write for the point at.
+func writeAt(t *testing.T, path string, at hooks.Point, line string) hooks.Digest {
+	t.Helper()
+	b := must(json.Marshal(map[string]any{"hooks": map[string]any{string(at): []any{map[string]any{
 		"hooks": []any{map[string]any{"type": "command", "command": line}}}}}}))
 	must(0, os.MkdirAll(filepath.Dir(path), 0o700))
 	must(0, os.WriteFile(path, b, 0o600))

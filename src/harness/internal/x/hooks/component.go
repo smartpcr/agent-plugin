@@ -111,6 +111,11 @@ func (c Config) aliases() map[string]string {
 	return a
 }
 
+// confines reports whether a hook may run under its session's sandbox policy.
+func (c Config) confines() bool {
+	return c.DiscoverProject || slices.ContainsFunc(c.Sources, func(s Source) bool { return s.Confine != ConfineNone })
+}
+
 // Service is what x.hooks offers in the process.
 type Service interface {
 	// Sources lists the hook files read, with why one does not run.
@@ -211,11 +216,12 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 	if err != nil {
 		return err
 	}
+	kept := newPolicies(resolver)
 	svc := &service{
 		sources: newSources(cfg, liveFacts(ctx, sessions, agents, dirs)),
 		run: &Runner{
 			Confine: func(ctx context.Context, id session.ID, argv []string) (sandbox.Launch, error) {
-				p, err := resolver.Resolve(ctx, sandbox.Request{Session: id})
+				p, err := kept.resolve(ctx, id)
 				if err != nil {
 					return sandbox.Launch{}, err
 				}
@@ -239,7 +245,13 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 	}, false); err != nil {
 		return err
 	}
-	if err := Mount(ctx, Options{Runner: svc.run, Select: svc.hooks, Tools: registry, Sessions: sessions, Agents: agents,
+	choose := func(ctx context.Context, ev Event) []Hook {
+		if cfg.confines() {
+			kept.note(ctx, ev)
+		}
+		return svc.hooks(ctx, ev)
+	}
+	if err := Mount(ctx, Options{Runner: svc.run, Select: choose, Forget: kept.forget, Tools: registry, Sessions: sessions, Agents: agents,
 		MaxParallel: cfg.MaxParallel, MaxContext: cfg.MaxContextBytes, StderrSummary: cfg.StderrSummaryBytes,
 		MaxStopContinuations: cfg.MaxStopContinuations}); err != nil {
 		return err
