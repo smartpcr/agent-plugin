@@ -90,8 +90,7 @@ func TestFinishedRunNode(t *testing.T) {
 }
 
 // TestRunNodeHasNoJobID: the finished node renders to its golden and carries
-// no job id field or job control: the background-run job id waits on
-// DH-D-PTC-6 (H-18 held open).
+// no job id field or job control: only a background run has a job.
 func TestRunNodeHasNoJobID(t *testing.T) {
 	for _, lang := range []string{"en", "zh"} {
 		h, err := run.HTML(ui.Req{Lang: lang}, run.Build(finished(t)))

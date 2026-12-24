@@ -338,6 +338,11 @@ func TestRegistrantLoadsCheckedSkills(t *testing.T) {
 	if err := use(skillset.Set{Name: "vendor", Source: src, Digest: in.Digest}); err != nil {
 		t.Fatal(err)
 	}
+	if s, ok := skillset.Key.Lookup(root); !ok {
+		t.Fatal("the registrant provides no service")
+	} else if v := s.Accounts(ctx); len(v) != 1 || v[0].Connector != "vendor" || v[0].Phase != connector.Connected {
+		t.Fatalf("accounts %+v; want vendor, connected", v)
+	}
 	cat, err := reg.Snapshot(ctx, skill.View{})
 	if err != nil {
 		t.Fatal(err)

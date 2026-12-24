@@ -9,6 +9,8 @@ import (
 	"sync/atomic"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/connector"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/connector/hosted"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp/oauth"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/listen"
@@ -40,6 +42,8 @@ var AccountsKey = cordis.NewServiceKey[*Accounts]("mcp.fleet.accounts")
 // oauth never waits for it.
 type Accounts struct {
 	servers []oauth.Server
+	// connectors names the servers that come from a hosted connector.
+	connectors map[string]bool
 	// ledger outlives each manager: the networked managers that replace one
 	// another and the offline one an Unlink makes all serialize on one
 	// account lock and see one unlink count, so a withdrawn manager's
@@ -147,7 +151,8 @@ func (a *Accounts) offline() (*oauth.Manager, error) {
 	return oauth.New(oauth.Options{Secrets: store, Origin: a.callbackOrigin, Ledger: a.ledger, Log: a.log}, a.servers...)
 }
 
-// Accounts is the token-free view of every oauth server's account.
+// Accounts is the token-free view of every oauth server's account. It may be
+// called often (oauth.Manager.Accounts).
 func (a *Accounts) Accounts(ctx context.Context) []oauth.Account {
 	if m := a.m.Load(); m != nil {
 		return m.Accounts(ctx)
@@ -157,6 +162,12 @@ func (a *Accounts) Accounts(ctx context.Context) []oauth.Account {
 		out = append(out, oauth.Account{Server: s.Name, Phase: oauth.Unavailable, Problem: string(oauth.ReasonAuthorizationRequired)})
 	}
 	return out
+}
+
+// Connectors is the hosted connectors' part of accounts, an answer of
+// Accounts. It reads nothing.
+func (a *Accounts) Connectors(accounts []oauth.Account) []connector.AccountView {
+	return hosted.Views(slices.DeleteFunc(slices.Clone(accounts), func(v oauth.Account) bool { return !a.connectors[v.Server] }))
 }
 
 func (a *Accounts) callbackOrigin() string {

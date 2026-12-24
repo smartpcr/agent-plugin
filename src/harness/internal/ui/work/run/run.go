@@ -5,10 +5,10 @@
 // no end left by a dead host reads interrupted after the resume closers, never
 // "running".
 //
-// Held open (H-18, impl.md DH-S-44): the node is built without the job id of a
-// background run, which needs DH-D-PTC-6 (P2, step 52.13). At M4 every run is
-// foreground (workflow.RunStart.Background is always false), so the node draws
-// no job field and offers no job control.
+// A background run (DH-D-PTC-6) names the job that hosts it, the id its row in
+// the session panel's Background jobs carries, and its Stop is that job's
+// (work.job.stop). A foreground run names no job and stops with its turn
+// (session.cancel).
 package run
 
 import (
@@ -54,6 +54,9 @@ type Node struct {
 	StateKey msg.Key
 	Code     workflow.Code
 	Settled  bool
+	// Job is the registry id of the job hosting a background run; "" is a
+	// foreground run.
+	Job string
 	// Open is the disclosure default: open while running and when the run
 	// did not complete.
 	Open bool
@@ -61,10 +64,11 @@ type Node struct {
 	CleanupIncomplete bool
 	Survivors         int
 	Phases            []Phase
-	// Stop is the session.cancel path of the run's session while it runs,
-	// with the peer's form Token; "" draws no Stop. Build leaves both empty.
-	Stop  string
-	Token string
+	// Stop is the path that stops the run while it runs, StopRoute its route
+	// name (session.cancel, or work.job.stop for a background run) and Token
+	// the peer's form token; "" draws no Stop. Build leaves all three empty.
+	Stop, StopRoute string
+	Token           string
 }
 
 var stateKeys = map[string]msg.Key{
@@ -89,6 +93,9 @@ var outcomeKeys = map[string]msg.Key{
 func Build(r workflow.Row) Node {
 	n := Node{ID: r.ID, Name: r.Name, Interpreter: r.Interpreter, State: string(r.State), Code: r.Code,
 		Settled: r.State == workflow.StateSettled}
+	if r.Background {
+		n.Job = r.JobID
+	}
 	if n.Settled {
 		n.State = string(r.Stop)
 		n.CleanupIncomplete = r.Cleanup.State == workflow.CleanupIncomplete
@@ -125,9 +132,10 @@ var (
 			`<summary class="wr-head"><span class="wr-label">{{t "work.run.title"}}</span> <span class="wr-name">{{.Name}}</span> ` +
 			`<span class="wr-state" data-state="{{.State}}">{{if .StateKey}}{{t .StateKey}}{{else}}{{.State}}{{end}}</span>` +
 			`{{if .Code}} <code class="wr-code">{{.Code}}</code>{{end}}</summary>` +
-			`{{if .Stop}}<form class="wr-stop" method="post" action="{{.Stop}}" data-route="session.cancel" hx-post="{{.Stop}}" hx-swap="none">` +
+			`{{if .Stop}}<form class="wr-stop" method="post" action="{{.Stop}}" data-route="{{.StopRoute}}" hx-post="{{.Stop}}" hx-swap="none">` +
 			`<input type="hidden" name="_token" value="{{.Token}}"><button type="submit" id="run-{{.ID}}-stop" class="k-button" data-variant="danger" data-size="sm">` +
 			`<span class="k-button-label">{{t "work.run.cancel"}}</span></button></form>{{end}}` +
+			`{{if .Job}}<p class="wr-job" data-job="{{.Job}}">{{t "work.run.job"}} <code>{{.Job}}</code></p>{{end}}` +
 			`{{if .CleanupIncomplete}}<p class="wr-cleanup">{{t "work.run.cleanup-incomplete" .Survivors}}</p>{{end}}` +
 			`{{if .Phases}}<section class="wr-members" aria-label="{{t "work.run.members"}}">{{range .Phases}}<div class="wr-phase">` +
 			`<h4 class="wr-phase-title">{{if .Title}}{{.Title}}{{else}}{{t "work.run.phase.none"}}{{end}}</h4><ul>` +
