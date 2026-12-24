@@ -5,11 +5,11 @@ import (
 	"os"
 	"slices"
 	"strings"
-	"sync/atomic"
+	"sync"
 	"testing"
 	"time"
 
-	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/clock"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/procwait"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/stubforge"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/egress"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
@@ -129,33 +129,64 @@ func TestRemoteAndPageAddresses(t *testing.T) {
 	}
 }
 
-// At most MaxConcurrentRequests runs are open at once, and an unlisted host
-// gets its failure without one.
-func TestEachBoundsTheRunsOpenAtOnce(t *testing.T) {
-	clock.Run(t, func(t *testing.T) {
-		c := client(t, cli.Config{MaxConcurrentRequests: 2})
-		refs := []forge.Ref{{Repository: forge.Repository{Host: "unlisted.example"}}}
-		for n := range 6 {
-			refs = append(refs, forge.Ref{Repository: forge.Repository{Host: "github.com"}, Number: n})
+// At most MaxConcurrentRequests programs are open at once over status reads and
+// other runs; a run that gives up waiting starts none, nor does an unlisted host.
+//
+//dsh:test DH-T-XFORGE-8
+func TestRunsOfAllKindsShareOneBound(t *testing.T) {
+	stub := stubforge.Install(t)
+	stub.UsePath(t)
+	stub.Script(stubforge.GH, stubforge.Reply{Verb: "pr view", Slow: time.Hour}, stubforge.Reply{Verb: "pr list", Slow: time.Hour})
+	c := client(t, cli.Config{MaxConcurrentRequests: 2})
+	run := func(ctx context.Context, verb string) *forge.Failure {
+		env := c.Env()
+		path, err := subprocess.Lookup("gh", env)
+		if err != nil {
+			t.Error(err)
+			return nil
 		}
-		var active, most, runs atomic.Int32
-		start := time.Now()
-		got := c.Each(context.Background(), refs, func(context.Context, forge.Ref) (forge.Snapshot, *forge.Failure) {
-			runs.Add(1)
-			if n := active.Add(1); n > most.Load() {
-				most.Store(n)
-			}
-			<-time.After(time.Second)
-			active.Add(-1)
-			return forge.Snapshot{State: forge.StateOpen}, nil
+		_, f := c.Run(ctx, "github.com", subprocess.Spec{Argv: []string{path, "pr", verb}, Env: env, Launch: sandbox.Trusted("cli test")})
+		return f
+	}
+	refs := []forge.Ref{{Repository: forge.Repository{Host: "unlisted.example"}}}
+	for n := range 4 {
+		refs = append(refs, forge.Ref{Repository: forge.Repository{Host: "github.com"}, Number: n})
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var wg sync.WaitGroup
+	t.Cleanup(func() { cancel(); wg.Wait() })
+	var got map[forge.RefKey]forge.Result
+	wg.Go(func() {
+		got = c.Each(ctx, refs, func(ctx context.Context, _ forge.Ref) (forge.Snapshot, *forge.Failure) {
+			return forge.Snapshot{}, run(ctx, "view")
 		})
-		if runs.Load() != 6 || most.Load() != 2 || time.Since(start) != 3*time.Second {
-			t.Errorf("%d runs, at most %d at once, in %s; want 6, 2 and 3s", runs.Load(), most.Load(), time.Since(start))
-		}
-		if len(got) != 7 || got[refs[0].Key()].Failure == nil || got[refs[1].Key()].Snapshot.State != forge.StateOpen {
-			t.Errorf("answers %+v", got)
-		}
 	})
+	for range 4 {
+		wg.Go(func() { run(ctx, "list") })
+	}
+	procwait.Until(ctx, t, func() bool { return len(stub.Calls()) >= 2 })
+	soon, stop := context.WithTimeout(ctx, time.Second)
+	defer stop()
+	if f := run(soon, "list"); f == nil || f.Reason != forge.ReasonUnavailable || !strings.Contains(f.Message, "still running") {
+		t.Errorf("a run without a slot: %+v", f)
+	}
+	cancel()
+	wg.Wait()
+	if n := len(stub.Calls()); n != 2 {
+		t.Errorf("%d programs ran, want 2", n)
+	}
+	if len(got) != 5 || got[refs[0].Key()].Failure == nil {
+		t.Errorf("answers %+v", got)
+	}
+
+	// The slots are free again.
+	stub.Script(stubforge.GH, stubforge.Reply{Verb: "pr list"})
+	for range 3 {
+		if f := run(context.Background(), "list"); f != nil {
+			t.Errorf("a run after the others ended: %+v", f)
+		}
+	}
 }
 
 func TestConfigIsChecked(t *testing.T) {

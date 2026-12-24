@@ -52,13 +52,13 @@ type host struct {
 	heads map[string][]int
 	err   error
 	asked atomic.Int32
-	ask   func() // called by each lookup, if set
+	ask   func(context.Context) // called by each lookup, if set
 }
 
-func (h *host) FindByHead(_ context.Context, r forge.Repository, branch string) (refs []forge.Ref, err error) {
+func (h *host) FindByHead(ctx context.Context, r forge.Repository, branch string) (refs []forge.Ref, err error) {
 	h.asked.Add(1)
 	if h.ask != nil {
-		h.ask()
+		h.ask(ctx)
 	}
 	for _, n := range h.heads[branch] {
 		refs = append(refs, forge.Ref{Repository: r, Number: n})
@@ -133,11 +133,17 @@ func (r *rig) session(id string, h session.Header) session.Handle {
 
 // settle is the shell tool's call c-n settling in session id.
 func (r *rig) settle(id string, res any) string {
+	call := r.notify(id, res)
+	r.bind.Idle()
+	return call
+}
+
+// notify is settle without the wait for what the call starts.
+func (r *rig) notify(id string, res any) string {
 	r.calls++
 	call := fmt.Sprintf("c-%d", r.calls)
 	c := tools.NewCall(call, "bash", []byte("{}"), tools.OriginModel, "", agent.Ref{Session: session.ID(id)}, nil, nil)
 	tools.Settled.Notify(r.root, scope.Key{}, tools.NewSettlement(c, tools.Result{CallID: call, Name: "bash", Value: res}, "{}"))
-	r.bind.Idle()
 	return call
 }
 
@@ -177,6 +183,12 @@ func TestCommandsAndOutputsBindWhatTheyName(t *testing.T) {
 			"[fix/a 1a2b3c4] see https://github.com/o/r/pull/1\n"+pushed+pr7, ""), []string{"created " + url7, "discovered github.com/o/r/pull/8"}},
 		{"create in glab's words", ran("glab mr create --fill --yes", "\n!12 Add x (fix)\n https://gitlab.com/g/s/p/-/merge_requests/12\n", ""), []string{"created gitlab.com/g/s/p/-/merge_requests/12"}},
 		{"create of one that was there", ran("gh pr create --fill 2>&1 | cat", "a pull request for branch \"a\" into branch \"main\" already exists:\n"+pr7, ""), []string{"referenced " + url7}},
+		{"create into a pager's lines", ran("gh pr create --fill 2>&1 | tail -n 5 | head -3 | cat -", pr7, ""), []string{"created " + url7}},
+		{"create beside a file named like a number", ran("gh pr create --fill | cat 123", pr7, ""), nil},
+		{"create beside a file after head's number", ran("gh pr create --fill | head -n 5 123", pr7, ""), nil},
+		{"create beside a file after tail's number", ran("gh pr create --fill | tail -5 123", pr7, ""), nil},
+		{"create cut within its address", ran("gh pr create --fill | head -c 29", "https://github.com/o/r/pull/7", ""), nil},
+		{"push beside a file named like a number", ran("git push 2>&1 | tail 123", pushed, ""), nil},
 		{"create that failed", shelltools.Result{Command: "gh pr create", Outcome: "exited", ExitCode: 1, Stdout: shelltools.Stream{Tail: pr7}}, nil},
 		{"create that was cut off", shelltools.Result{Command: "gh pr create", Outcome: "timed-out", Stdout: shelltools.Stream{Tail: pr7}}, nil},
 		{"create whose end is hidden", ran("gh pr create || true", pr7, ""), nil},
@@ -274,7 +286,7 @@ func TestDirectEvidenceComesBeforeTheLookup(t *testing.T) {
 	for i := range 20 {
 		id := fmt.Sprint("s", i)
 		r.session(id, session.Header{})
-		r.gh.ask = func() {
+		r.gh.ask = func(context.Context) {
 			if l := r.list(id); len(l) != 1 {
 				t.Errorf("%s: %q recorded when the lookup began, want the creation", id, l)
 			}
@@ -287,6 +299,65 @@ func TestDirectEvidenceComesBeforeTheLookup(t *testing.T) {
 	}
 	if n := r.gh.asked.Load(); n != 20 {
 		t.Errorf("%d lookups, want 20", n)
+	}
+}
+
+// However many branches are pushed, and by however many sessions, two lookups
+// are open at once; the others wait, and unloading drops them.
+//
+//dsh:test DH-T-XFORGE-10
+func TestPushesOfManyBranchesAreLookedUpTwoAtATime(t *testing.T) {
+	r, stop := launch(t, filepath.Join(t.TempDir(), "dsh.db"), bind.Config{})
+	const branches = 8
+	report := "To github.com:o/r.git\n"
+	for i := range branches {
+		b := fmt.Sprint("b", i)
+		report += " * [new branch]      " + b + " -> " + b + "\n"
+		r.gh.heads[b] = []int{i + 1}
+	}
+	var open, most atomic.Int32
+	began, end := make(chan struct{}, 4*branches), make(chan struct{})
+	r.gh.ask = func(ctx context.Context) {
+		n := open.Add(1)
+		for m := most.Load(); n > m && !most.CompareAndSwap(m, n); m = most.Load() {
+		}
+		began <- struct{}{}
+		select {
+		case <-end:
+		case <-ctx.Done():
+		}
+		open.Add(-1)
+	}
+	push := func(ids ...string) {
+		for _, id := range ids {
+			r.session(id, session.Header{})
+			r.notify(id, ran("git push --all", "", report))
+		}
+		<-began
+		<-began
+	}
+	push("a", "b")
+	for range 2*branches - 2 { // one ends, the next begins
+		end <- struct{}{}
+		<-began
+	}
+	end <- struct{}{}
+	end <- struct{}{}
+	r.bind.Idle()
+	if most.Load() != 2 || r.gh.asked.Load() != 2*branches {
+		t.Errorf("%d lookups, at most %d at once; want %d and 2", r.gh.asked.Load(), most.Load(), 2*branches)
+	}
+	for _, id := range []string{"a", "b"} {
+		if l := r.list(id); len(l) != branches {
+			t.Errorf("session %s lists %q, want %d", id, l, branches)
+		}
+	}
+
+	r.gh.asked.Store(0)
+	push("c")
+	stop()
+	if n := r.gh.asked.Load(); n != 2 {
+		t.Errorf("%d lookups began before the unload ended, want the 2 open ones", n)
 	}
 }
 
@@ -372,6 +443,25 @@ func TestTheScanCeilingHoldsForEveryOutput(t *testing.T) {
 	r.settle("push", ran("git push 2>&1 | cat", pushed+pad(limit)+"error: failed to push some refs\n", ""))
 	if l := r.list("push"); l != nil {
 		t.Errorf("a push whose end was not read gave %q", l)
+	}
+}
+
+// A pager passes on whole lines of what it is piped, and reads no file.
+//
+//dsh:test DH-T-SHELLQUOTE-1
+func TestPagersAreHeadTailAndCatOverStandardInput(t *testing.T) {
+	for line, want := range map[string]bool{
+		"cat": true, "cat -": true, "head": true, "head -": true, "tail -5": true, "head -n 5": true, "head -n5": true, "head -n -5": true,
+		"tail -n +2": true, "tail --lines=5": true, "tail --lines 5 -": true, "'tail' '-n' '5'": true,
+		"cat 123": false, "cat - 123": false, "cat 123 -": false, "cat -n": false, "cat -- 5": false, "head 5": false, "tail +5": false,
+		"head -n 5 6": false, "head -5 6": false, "head -n": false, "head -n - 5": false, "head -n '5 6'": false, "head '-n 5'": true,
+		"head --lines=5 6": false, "head -c 5": false, "tail -c5": false, "tail --bytes=5": false, "tail -5c": false,
+		"tail -q": false, "tail --help": false, "less": false, "env cat": false,
+	} {
+		words, done, ok := bind.Parse("a | "+line, false)
+		if got := ok && len(words) == 1 && done[0]; got != want {
+			t.Errorf("%q is a pager: %v, want %v", line, got, want)
+		}
 	}
 }
 

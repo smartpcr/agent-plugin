@@ -36,7 +36,8 @@ type Config struct {
 	Hosts []string `json:"hosts,omitempty"`
 	// Timeout and MaxOutputBytes bound one run of the CLI; their defaults, 30s
 	// and 8 MiB, are also the most they may be. MaxConcurrentRequests (4) bounds
-	// the runs of one read.
+	// the provider's runs open at once: status reads, branch lookups and sign-in
+	// checks together.
 	Timeout               time.Duration `json:"timeout,omitempty"`
 	MaxOutputBytes        int           `json:"maxOutputBytes,omitempty"`
 	MaxConcurrentRequests int           `json:"maxConcurrentRequests,omitempty"`
@@ -91,6 +92,7 @@ type Client struct {
 	cfg     Config
 	eg      *egress.Service
 	secrets subprocess.SecretNames
+	slots   chan struct{} // one is held by each run
 }
 
 var hostName = regexp.MustCompile(`^[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:[0-9]{1,5})?$`)
@@ -107,7 +109,7 @@ func New(t Tool, host string, cfg Config, eg *egress.Service, secrets subprocess
 	cfg.Timeout = cmp.Or(cfg.Timeout, maxTimeout)
 	cfg.MaxOutputBytes = cmp.Or(cfg.MaxOutputBytes, maxOutputBytes)
 	cfg.MaxConcurrentRequests = cmp.Or(cfg.MaxConcurrentRequests, 4)
-	c := &Client{Tool: t, cfg: cfg, eg: eg, secrets: secrets}
+	c := &Client{Tool: t, cfg: cfg, eg: eg, secrets: secrets, slots: make(chan struct{}, cfg.MaxConcurrentRequests)}
 	for _, h := range cfg.Hosts {
 		h = strings.ToLower(h)
 		if !hostName.MatchString(h) {
@@ -127,9 +129,17 @@ func (c *Client) Env() subprocess.Env {
 	return subprocess.BuildEnv(os.Environ(), subprocess.EnvOptions{Deny: c.Drop, Secrets: c.secrets, Entries: c.Set, Managed: proxy})
 }
 
-// Run runs spec about host; a run that failed also gives its failure. The CLI runs in an
-// empty directory of its own, so no checkout's configuration redirects it.
+// Run runs spec about host once fewer than MaxConcurrentRequests runs are open;
+// a run that failed also gives its failure. Its time limit starts with the
+// program. The CLI runs in an empty directory of its own, so no checkout's
+// configuration redirects it.
 func (c *Client) Run(ctx context.Context, host string, spec subprocess.Spec) (subprocess.Result, *forge.Failure) {
+	select {
+	case c.slots <- struct{}{}:
+		defer func() { <-c.slots }()
+	case <-ctx.Done():
+		return subprocess.Result{}, unavailable("%s was not asked about %s: other requests were still running", c.Program, host)
+	}
 	dir, err := os.MkdirTemp("", "dsh-forge-")
 	if err != nil {
 		return subprocess.Result{}, unavailable("%s could not run: %v", c.Program, err)
@@ -237,19 +247,16 @@ func (c *Client) Unlisted(host string) *forge.Failure {
 	return unavailable("host %q is not one x.forge.%s may contact", host, c.Family)
 }
 
-// Each reads refs with at most MaxConcurrentRequests runs at once; each gets an
-// answer of its own, and one for an unlisted host starts no run.
+// Each reads refs side by side, as far as Run lets them; each gets an answer of
+// its own, and one for an unlisted host starts no run.
 func (c *Client) Each(ctx context.Context, refs []forge.Ref, read func(context.Context, forge.Ref) (forge.Snapshot, *forge.Failure)) map[forge.RefKey]forge.Result {
 	var (
-		mu   sync.Mutex
-		wg   sync.WaitGroup
-		out  = make(map[forge.RefKey]forge.Result, len(refs))
-		slot = make(chan struct{}, c.cfg.MaxConcurrentRequests)
+		mu  sync.Mutex
+		wg  sync.WaitGroup
+		out = make(map[forge.RefKey]forge.Result, len(refs))
 	)
 	for _, r := range refs {
 		wg.Go(func() {
-			slot <- struct{}{}
-			defer func() { <-slot }()
 			var res forge.Result
 			if c.Listed(r.Host) {
 				res.Snapshot, res.Failure = read(ctx, r)

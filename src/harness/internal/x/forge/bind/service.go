@@ -84,7 +84,13 @@ type Service struct {
 	closed  bool
 	running sync.WaitGroup
 	failed  map[session.ID]map[push]error
+	lookups chan struct{} // one is held by each lookup of a pushed branch
 }
+
+// maxLookups bounds the lookups of pushed branches open at once, over all
+// sessions. It is below a provider's own bound on its requests, so a push of
+// many branches leaves room for status reads.
+const maxLookups = 2
 
 // Key is the service's key.
 var Key = cordis.NewServiceKey[*Service]("forge.bind")
@@ -100,7 +106,7 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 	}
 	cfg.DiscoveryTimeout = cmp.Or(cfg.DiscoveryTimeout, 30*time.Second)
 	cfg.MaxScanBytes = cmp.Or(cfg.MaxScanBytes, 1<<20)
-	s := &Service{ctx: ctx, cfg: cfg, failed: map[session.ID]map[push]error{}}
+	s := &Service{ctx: ctx, cfg: cfg, failed: map[session.ID]map[push]error{}, lookups: make(chan struct{}, maxLookups)}
 	var err error
 	if s.forge, err = forge.Key.Get(ctx); err != nil {
 		return err
@@ -211,7 +217,14 @@ func (s *Service) scan(ctx context.Context, id session.ID, call, line, shell str
 	}
 	slices.SortFunc(pushed, func(a, b push) int { return cmp.Compare(a.repo.Path+" "+a.branch, b.repo.Path+" "+b.branch) })
 	for _, p := range slices.Compact(pushed) {
-		s.start(func(ctx context.Context) { _ = s.discover(ctx, id, p, call) }) // kept in failed
+		s.start(func(ctx context.Context) {
+			select { // before discover, whose time limit is for the lookup alone
+			case s.lookups <- struct{}{}:
+				defer func() { <-s.lookups }()
+				_ = s.discover(ctx, id, p, call) // kept in failed
+			case <-ctx.Done():
+			}
+		})
 	}
 	return nil
 }

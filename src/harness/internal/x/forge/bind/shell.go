@@ -1,6 +1,7 @@
 package bind
 
 import (
+	"regexp"
 	"strings"
 
 	"mvdan.cc/sh/v3/syntax"
@@ -120,17 +121,26 @@ func walk(s *syntax.Stmt, done bool, out *[]command) bool {
 	return false
 }
 
-// pager reports whether c only shortens what it is piped.
+// lines are the ways to give head and tail a number of lines, as one or two
+// words.
+var lines = regexp.MustCompile(`^(?:-[0-9]+|(?:-n ?|--lines[= ])[+-]?[0-9]+)$`)
+
+// pager reports whether c passes on whole lines of what it is piped and nothing
+// else: cat, or head or tail with at most a number of lines. Any other word can
+// be a file, whose text is not the piped command's, and a number of bytes can cut
+// an address into another one.
 func pager(c command) bool {
-	if !c.is("head") && !c.is("tail") && !c.is("cat") {
-		return false
+	args := c.words[min(1, len(c.words)):]
+	if len(args) > 0 && args[len(args)-1] == "-" { // standard input
+		args = args[:len(args)-1]
 	}
-	for _, w := range c.words[1:] {
-		if strings.Trim(w, "0123456789") != "" && !strings.HasPrefix(w, "-") {
-			return false
-		}
+	switch {
+	case c.is("cat"):
+		return len(args) == 0
+	case c.is("head"), c.is("tail"):
+		return len(args) == 0 || lines.MatchString(strings.Join(args, " "))
 	}
-	return true
+	return false
 }
 
 // literal is the text of a word no part of which the shell expands.
