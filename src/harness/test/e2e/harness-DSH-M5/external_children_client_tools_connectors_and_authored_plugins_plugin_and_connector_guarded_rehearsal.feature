@@ -2,8 +2,9 @@
 Feature: Plugin and connector guarded rehearsal
   Stage 5.10 of harness:DSH-M5 (DH-S-52, P-213, P-214). The two attach scenarios run dsh of the checkout in
   the installed Chrome with a stand-in for the model's choice of call; the signed-in Claude Code runs only
-  when DSH_SCENARIO_CLAUDE_CODE_MODEL names its model. The hosted scenario runs on the service that
-  DSH_HOSTED_OAUTH_MCP_URL names, else on the kit's stub, which is no hosted acceptance. In the cut-name
+  when DSH_SCENARIO_CLAUDE_CODE_MODEL names its model. The @hosted scenario is registered only when
+  DSH_HOSTED_OAUTH_MCP_URL names a service. While it is unset that scenario is dropped (P-6), not passed, and
+  the @hosted-dropped one runs instead: the driver's checks on the kit's stub. In the cut-name
   scenarios server A is named 45 times "a", B is A followed by "_b", L has 64 characters and C has 44.
 
   Scenario: Agent attaches a plugin after browser consent
@@ -27,12 +28,21 @@ Feature: Plugin and connector guarded rehearsal
     And both plugin dir listings after equal the listings before
     And "DH-E-EXT-3" passed with the signed-in Claude Code: here when its model is named, else in the sealed record of the merged code
 
+  @hosted
   Scenario: Hosted MCP authorisation created and revoked
     Given dsh built from the checkout and the installed Chrome
-    When DH-E-CONNECT-3 and DH-E-UISET-5 run on the configured hosted service, or their steps on the stub when none is configured
+    When DH-E-CONNECT-3 and DH-E-UISET-5 run on the configured hosted service
     Then in both the service lists the authorisation after link and none after unlink
     And the web provider's menu shows that it has no credential
-    And both hosted scenarios passed on the configured service, or the run is recorded as no hosted acceptance
+    And both hosted scenarios passed on the configured service
+
+  @hosted-dropped
+  Scenario: Hosted MCP authorisation: dropped, driver checked on the stub
+    Given dsh built from the checkout and the installed Chrome
+    When the hosted driver runs the steps of DH-E-CONNECT-3 and DH-E-UISET-5 with no hosted service configured for it
+    Then in both the stub lists the authorisation after link and none after unlink
+    And the web provider's menu shows that it has no credential
+    And the rehearsal's record has DH-E-CONNECT-3 and DH-E-UISET-5 as dropped, for want of the hosted service
 
   Scenario: A rehearsal starts over unbuilt prerequisites and nothing that counts does
     Given the harness-gate program and the fixture "unbuilt"

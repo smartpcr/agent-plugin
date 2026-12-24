@@ -810,11 +810,13 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   The two attach scenarios run `dsh web` of the checkout on a scratch home in Chrome, with a stand-in model on
   loopback that makes the call a step names. The signed-in Claude Code runs only when
   `DSH_SCENARIO_CLAUDE_CODE_MODEL` names its model (Linux only); else the sealed record of the stage's live
-  rehearsal (`evidence/runs/DH-S-52-guarded-wsl-4eb7e26.txt`) is the evidence for that route. The hosted
-  scenario runs `DH-E-CONNECT-3` and `DH-E-UISET-5` when `DSH_HOSTED_OAUTH_MCP_URL` is set, with the inputs
-  those tests name and a person who approves at the service (use `-timeout 90m`); else `TestHostedAccountDriver`
-  on the stub, which is no pass of either. It needs Chrome, a signed-in `gh`, network access and a full-history
-  clone, and fails without them. Chrome's preflight runs once per suite, in a process of its own, before any host
+  rehearsal (`evidence/runs/DH-S-52-guarded-wsl-4eb7e26.txt`) is the evidence for that route. *Hosted
+  MCP authorisation created and revoked* (`@hosted`) runs `DH-E-CONNECT-3` and `DH-E-UISET-5`, and only when
+  `DSH_HOSTED_OAUTH_MCP_URL` is set, with the inputs those tests name and a person who approves at the service
+  (use `-timeout 90m`). While it is unset that scenario is **dropped, not passed** (P-6, P-214 (11)): it is not
+  among the results, and *Hosted MCP authorisation: dropped, driver checked on the stub* runs
+  `TestHostedAccountDriver` in its place, which is no pass of either row. The suite needs Chrome, a
+  signed-in `gh`, network access and a full-history clone, and fails without them. Chrome's preflight runs once per suite, in a process of its own, before any host
   starts. The stage's own pull request must hold the *Security review after the merge
   (P-214)* block; before it exists, the block is read from the description it is to have,
   `.forge/pr-description.md` (git-ignored). `TestPcg*` holds the cases that block must refuse:

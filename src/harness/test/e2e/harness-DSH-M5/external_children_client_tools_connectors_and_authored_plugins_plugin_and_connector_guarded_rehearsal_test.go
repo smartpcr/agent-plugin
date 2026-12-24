@@ -101,8 +101,9 @@ const (
 	pcgDraft      = ".forge/pr-description.md"
 	pcgAfterMerge = "Security review after the merge (P-214)"
 
-	// What names the signed-in route's model and the hosted service; unset, the
-	// record and the stub stand in, and the steps say so.
+	// What names the signed-in route's model and the hosted service. With the
+	// first unset the record stands in, and the step says so; with the second
+	// unset the hosted scenario is not registered (pcgTags).
 	pcgRoute     = "DSH_SCENARIO_CLAUDE_CODE_MODEL"
 	pcgHostedURL = "DSH_HOSTED_OAUTH_MCP_URL"
 	pcgKey       = "secret://dshtest/attach-key"
@@ -669,19 +670,19 @@ func (s *pcgState) evidence(re string) string {
 	return m[0][1]
 }
 
-// acceptance says what the hosted run counts as: with a configured service the
-// two scenarios themselves passed, on the stub the rehearsal dropped both.
-func (s *pcgState) acceptance() {
-	if os.Getenv(pcgHostedURL) != "" {
-		s.onlyPassed("TestConnectionsSectionLinksAHostedAccount", "TestHostedAccountLinkedUsedAndUnlinked")
-		s.reportRows("DH-E-CONNECT-3", "DH-E-UISET-5")
-		return
-	}
+// hostedPassed needs the two hosted scenarios themselves to have passed.
+func (s *pcgState) hostedPassed() {
+	s.onlyPassed("TestConnectionsSectionLinksAHostedAccount", "TestHostedAccountLinkedUsedAndUnlinked")
+	s.reportRows("DH-E-CONNECT-3", "DH-E-UISET-5")
+}
+
+// hostedDropped needs the rehearsal to have dropped both: a run on the stub is
+// never their result (P-6, P-214 (11)).
+func (s *pcgState) hostedDropped() {
 	s.readRecord()
 	for _, id := range []string{"DH-E-CONNECT-3", "DH-E-UISET-5"} {
 		s.need(slices.Contains(s.record, "require: "+id+" on the wsl lane: dropped (environment unavailable: hosted-oauth-mcp)"), "%s is not dropped in the record", id)
 	}
-	s.tb.Logf("%s is not set: this run is on the stub and is no hosted acceptance (P-214 (11))", pcgHostedURL)
 }
 
 // ---- Programs built from the checkout --------------------------------------
@@ -819,12 +820,8 @@ func (s *pcgState) driver(withBin bool) {
 }
 
 // hosted runs both hosted scenarios on the configured service, where the
-// account's holder approves in the browser, or the same steps on the stub.
+// account's holder approves in the browser.
 func (s *pcgState) hosted() {
-	if os.Getenv(pcgHostedURL) == "" {
-		s.driver(true)
-		return
-	}
 	s.scenarios("hosted", "^(TestHostedAccountLinkedUsedAndUnlinked|TestConnectionsSectionLinksAHostedAccount)$", "DH-E-CONNECT-3,DH-E-UISET-5", true, 65*time.Minute)
 }
 
@@ -1831,10 +1828,11 @@ func InitializeScenario_external_children_client_tools_connectors_and_authored_p
 
 	ctx.Step(`^dsh built from the checkout and the installed Chrome$`, s.step(s.driverReady))
 	ctx.Step(`^the hosted driver runs the steps of DH-E-CONNECT-3 and DH-E-UISET-5 with no hosted service configured for it$`, s.step(func() { s.driver(true) }))
-	ctx.Step(`^in both the service lists the authorisation after link and none after unlink$`, s.step(s.authorisations))
-	ctx.Step(`^DH-E-CONNECT-3 and DH-E-UISET-5 run on the configured hosted service, or their steps on the stub when none is configured$`, s.step(s.hosted))
+	ctx.Step(`^in both the (?:service|stub) lists the authorisation after link and none after unlink$`, s.step(s.authorisations))
+	ctx.Step(`^DH-E-CONNECT-3 and DH-E-UISET-5 run on the configured hosted service$`, s.step(s.hosted))
 	ctx.Step(`^the web provider's menu shows that it has no credential$`, s.step(s.noCredentialShown))
-	ctx.Step(`^both hosted scenarios passed on the configured service, or the run is recorded as no hosted acceptance$`, s.step(s.acceptance))
+	ctx.Step(`^both hosted scenarios passed on the configured service$`, s.step(s.hostedPassed))
+	ctx.Step(`^the rehearsal's record has DH-E-CONNECT-3 and DH-E-UISET-5 as dropped, for want of the hosted service$`, s.step(s.hostedDropped))
 	ctx.Step(`^it exits 0 with a PASS line for the test and both parts and no SKIP line$`, s.step(func() { s.onlyPassed(append([]string{pcgDriver}, strings.Split(pcgRequired, ",")...)...) }))
 	ctx.Step(`^both report rows read passed for the SHA-256 of that dsh$`, s.step(func() { s.reportRows(strings.Split(pcgRequired, ",")...) }))
 	ctx.Step(`^the call after sign-out needs authorization and the view says the service accepted the revocation$`, s.step(s.driverSignOut))
@@ -1916,6 +1914,15 @@ func InitializeScenario_external_children_client_tools_connectors_and_authored_p
 	ctx.Step(`^the ids are equal and this stage's own pull request says covered by that review, or it holds a sound review of the squash commit and says replaced by it$`, s.step(s.ownBlock))
 }
 
+// pcgTags leaves out the hosted scenario when no service is configured, and the
+// one that reports it as dropped when one is.
+func pcgTags(hostedURL string) string {
+	if hostedURL == "" {
+		return "~@hosted"
+	}
+	return "~@hosted-dropped"
+}
+
 func TestE2E_external_children_client_tools_connectors_and_authored_plugins_plugin_and_connector_guarded_rehearsal(t *testing.T) {
 	pcgOuterT = t
 	pcgBins, pcgRuns, pcgSeen = map[string]string{}, map[string]*pcgRun{}, nil
@@ -1931,6 +1938,10 @@ func TestE2E_external_children_client_tools_connectors_and_authored_plugins_plug
 			t.Errorf("removing %s: %v", pcgTmp, err)
 		}
 	})
+	hostedURL := os.Getenv(pcgHostedURL)
+	if hostedURL == "" {
+		fmt.Printf("Dropped (P-6; environment unavailable: hosted-oauth-mcp): the @hosted scenario does not run; set %s to run it.\n", pcgHostedURL)
+	}
 	suite := godog.TestSuite{
 		Name:                "external_children_client_tools_connectors_and_authored_plugins_plugin_and_connector_guarded_rehearsal",
 		ScenarioInitializer: InitializeScenario_external_children_client_tools_connectors_and_authored_plugins_plugin_and_connector_guarded_rehearsal,
@@ -1939,12 +1950,34 @@ func TestE2E_external_children_client_tools_connectors_and_authored_plugins_plug
 			Paths:    []string{"external_children_client_tools_connectors_and_authored_plugins_plugin_and_connector_guarded_rehearsal.feature"},
 			TestingT: t,
 			Strict:   true,
+			Tags:     pcgTags(hostedURL),
 			// The steps print the trace; godog's own report would repeat it out of order.
 			Output: io.Discard,
 		},
 	}
 	if suite.Run() != 0 {
 		t.Fatal("the plugin and connector guarded rehearsal scenarios failed")
+	}
+}
+
+func TestPcgTheHostedScenarioIsRegisteredOnlyWithAService(t *testing.T) {
+	const hosted, dropped = "Hosted MCP authorisation created and revoked", "Hosted MCP authorisation: dropped, driver checked on the stub"
+	for url, want := range map[string]string{"": dropped, "https://mcp.example": hosted} {
+		features, err := godog.TestSuite{Options: &godog.Options{Paths: []string{pcgFeature}, Tags: pcgTags(url)}}.RetrieveFeatures()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, f := range features {
+			for _, p := range f.Pickles {
+				if strings.HasPrefix(p.Name, "Hosted MCP authorisation") {
+					got = append(got, p.Name)
+				}
+			}
+		}
+		if !slices.Equal(got, []string{want}) {
+			t.Errorf("with the service %q the suite runs %q, want only %q", url, got, want)
+		}
 	}
 }
 
