@@ -411,6 +411,10 @@ var Component = cordis.Define(ComponentName, func(ctx *cordis.Context, cfg Confi
 		return err
 	}
 	accts := newAccounts(oauthServers(remote), ctx.Logger())
+	accts.connectors = map[string]bool{}
+	for n := range cfg.Connectors {
+		accts.connectors[n] = true
+	}
 	if _, err := AccountsKey.Provide(ctx, accts); err != nil {
 		return err
 	}

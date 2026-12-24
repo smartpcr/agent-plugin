@@ -3,12 +3,17 @@ package settings
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/launch"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/plugins"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/connector"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/connector/cliaccount"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/connector/skillset"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp/oauth"
 	connweb "github.com/smartpcr/agent-plugin/src/harness/internal/connect/web"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/context/skill"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent"
@@ -23,6 +28,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/workdir"
 	form "github.com/smartpcr/agent-plugin/src/harness/internal/storage/settings"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/connectionspage"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/keyhelp"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/product"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/settingspage"
@@ -66,7 +72,26 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 			return plugins.New(live.Config, plugins.Local{Home: data.Home, Service: svc}, plugins.Options{Required: live.Required}), true
 		},
 		MCP: func() ([]mcp.ServerHealth, bool) { return MCPServers(mcp.HealthKey.Lookup(ctx)) },
-		Web: func() (connweb.Service, bool) { return connweb.Key.Lookup(ctx) },
+		Accounts: func() (connectionspage.Accounts, bool) {
+			a, ok := mcp.AccountsKey.Lookup(ctx)
+			return a, ok && a != nil
+		},
+		Hosted: func(accounts []oauth.Account) []connector.AccountView {
+			a, ok := mcp.AccountsKey.Lookup(ctx)
+			if !ok || a == nil {
+				return nil
+			}
+			return a.Connectors(accounts)
+		},
+		Connectors: func() []connector.AccountSource {
+			if s, ok := cliaccount.Key.Lookup(ctx); ok && s != nil {
+				return []connector.AccountSource{s}
+			}
+			return nil
+		},
+		SkillSets:         func() (connectionspage.SkillSets, bool) { return SkillSets(skillset.Key.Lookup(ctx)) },
+		ConnectionActions: new(atomic.Uint64),
+		Web:               func() (connweb.Service, bool) { return connweb.Key.Lookup(ctx) },
 		Permissions: func() (PermissionService, bool) {
 			svc, ok := permission.Key.Lookup(ctx)
 			return svc, ok && svc != nil
@@ -116,10 +141,14 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 	if err := hub.Register(ctx, SharingSource(d)); err != nil {
 		return err
 	}
+	if err := hub.Register(ctx, ConnectionsSource(d)); err != nil {
+		return err
+	}
 	all := append([]web.Route{Route(d)}, ProviderRoutes(d)...)
 	all = append(all, PluginRoutes(d)...)
 	all = append(all, settingspage.Routes(d.Restart)...)
 	all = append(all, ConnectionRoutes(d)...)
+	all = append(all, ConnectionAccountRoutes(d)...)
 	for _, r := range append(all, PermissionRoutes(d)...) {
 		if _, err := routes.Handle(ctx, r); err != nil {
 			return err
