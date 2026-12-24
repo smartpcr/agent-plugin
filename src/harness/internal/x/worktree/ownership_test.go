@@ -21,14 +21,20 @@ import (
 )
 
 // twoHosts are two hosts over one home and one repository.
-func twoHosts(t *testing.T) (a, b *rig) {
+func twoHosts(t *testing.T) (a, b *rig) { return hostPair(t, false) }
+
+// hostPair is twoHosts; with core, the second one does not mount x.worktree.
+func hostPair(t *testing.T, core bool) (a, b *rig) {
 	t.Helper()
 	l := home.New(t.TempDir())
 	if err := home.Ensure(l); err != nil {
 		t.Fatal(err)
 	}
-	repo := scratch(t)
-	return openRig(t, worktree.Config{}, l, repo), openRig(t, worktree.Config{}, l, repo)
+	a = openRig(t, worktree.Config{}, l, scratch(t))
+	if core {
+		return a, openHost(t, l, a.repo)
+	}
+	return a, openRig(t, worktree.Config{}, l, a.repo)
 }
 
 // discard closes and deletes the session and leaves its cleanup to the caller.
@@ -318,6 +324,36 @@ func TestRestoreTellsWhoMadeTheBranch(t *testing.T) {
 	}
 }
 
+// A create that fails after somebody put a checkout of their own in place of its
+// one, on the same branch and clean, undoes nothing of theirs.
+func TestFailedCreateKeepsAReplacementCheckout(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, worktree.Config{})
+	h := r.session(t)
+	r.box.before = func(_ sandbox.Policy, argv []string) error {
+		if !slices.Contains(argv, "checkout") {
+			return nil
+		}
+		path := filepath.Join(r.repo, ".agents", "worktrees", "tree")
+		git(t, r.repo, "worktree", "remove", "--force", path)
+		git(t, r.repo, "worktree", "add", "-q", path, "dsh-tree")
+		return errors.New("the checkout failed")
+	}
+	if _, err := r.Create(bg, h.ID(), worktree.CreateRequest{Name: "tree"}); err == nil {
+		t.Fatal("the create succeeded")
+	}
+	r.box.before = nil
+	ps := must(r.Pending(bg, h.ID()))
+	if len(ps) != 1 || ps[0].State != worktree.Uncertain {
+		t.Fatalf("pending %+v, want the create uncertain", ps)
+	}
+	_, err := r.Restore(bg, h.ID(), ps[0].ID)
+	wantReason(t, err, worktree.CodeUncertain)
+	if s := git(t, ps[0].Path, "status", "--porcelain"); s != "" || !exists(filepath.Join(ps[0].Path, "a.txt")) || !slices.Contains(branches(t, r.repo), "dsh-tree") {
+		t.Fatalf("the replacement is changed or gone: status %q, branches %v", s, branches(t, r.repo))
+	}
+}
+
 // Restore leaves a branch to the worktree that has it checked out, whether that
 // was there before it looked or came just before its own Git command.
 func TestRestoreRespectsAnotherCheckoutOfTheBranch(t *testing.T) {
@@ -569,15 +605,15 @@ func TestAReferencedCleanupDoesNotOverwriteTheNext(t *testing.T) {
 	}
 }
 
-// A session of another host that is in the checkout without having entered it
-// keeps it: one that started there or was moved there, open or not. One that has
+// A session of another host that is in the checkout keeps it, whether it entered
+// it, started there or was moved there, open or not. One that has
 // moved away since does not, nor an archived one that nobody has open, nor the
 // owner's own subagent.
 func TestCleanupSeesEverySessionInTheCheckout(t *testing.T) {
 	t.Parallel()
 	for name, c := range map[string]struct {
-		moved, left, closed, archived, subagent bool
-		keeps                                   bool
+		entered, moved, left, closed, archived, subagent bool
+		keeps                                            bool
 	}{
 		"started there":                  {keeps: true},
 		"started there, closed":          {closed: true, keeps: true},
@@ -587,6 +623,9 @@ func TestCleanupSeesEverySessionInTheCheckout(t *testing.T) {
 		"started there, left and closed": {left: true, closed: true},
 		"moved there and left":           {moved: true, left: true},
 		"archived but open":              {archived: true, keeps: true},
+		"entered, closed":                {entered: true, closed: true, keeps: true},
+		"entered, archived but open":     {entered: true, archived: true, keeps: true},
+		"entered, closed and archived":   {entered: true, closed: true, archived: true},
 		"archived":                       {closed: true, archived: true},
 		"the owner's own subagent":       {closed: true, subagent: true},
 	} {
@@ -600,13 +639,16 @@ func TestCleanupSeesEverySessionInTheCheckout(t *testing.T) {
 			if err := os.Mkdir(hdr.Cwd, 0o755); err != nil {
 				t.Fatal(err)
 			}
-			if c.moved {
+			if c.moved || c.entered {
 				hdr.Cwd = b.repo
 			}
 			if c.subagent {
 				hdr.Origin, hdr.Creator = "subagent", string(owner.ID())
 			}
 			visitor := b.open(t, hdr)
+			if c.entered {
+				must(b.Enter(bg, visitor.ID(), "tree"))
+			}
 			if c.moved {
 				must(b.wd.Change(bg, visitor.ID(), p.Path))
 			}
@@ -649,14 +691,21 @@ func (b beforeAppend) AppendGroup(ctx context.Context, ds []event.Draft) ([]even
 }
 
 // An ordinary directory change (session/working-directory/set) and another
-// host's cleanup exclude each other: a move that comes as Git is about to remove
+// host's cleanup exclude each other, whether or not the mover's host mounts
+// x.worktree: a move that comes as Git is about to remove
 // the checkout is refused, and one already under way, which no log says yet,
 // keeps the checkout.
 func TestMoveAndCleanupExcludeEachOther(t *testing.T) {
 	t.Parallel()
+	for name, core := range map[string]bool{"full host": false, "core host": true} {
+		t.Run(name, func(t *testing.T) { t.Parallel(); moveAndCleanup(t, core) })
+	}
+}
+
+func moveAndCleanup(t *testing.T, core bool) {
 	t.Run("the cleanup is first", func(t *testing.T) {
 		t.Parallel()
-		a, b := twoHosts(t)
+		a, b := hostPair(t, core)
 		owner, visitor := a.session(t), b.session(t)
 		p := must(a.Create(bg, owner.ID(), worktree.CreateRequest{Name: "tree"}))
 		must(a.Exit(bg, owner.ID()))
@@ -666,8 +715,12 @@ func TestMoveAndCleanupExcludeEachOther(t *testing.T) {
 			if slices.Contains(argv, "remove") {
 				tried = true
 				_, err := b.wd.Change(bg, visitor.ID(), p.Path)
-				if got, _ := herr.ReasonOf(err); got != worktree.CodeUncertain {
-					t.Errorf("the move during the removal: %v, want %s", err, worktree.CodeUncertain)
+				if got, _ := herr.ReasonOf(err); got != workdir.CodeRemoving {
+					t.Errorf("the move during the removal: %v, want %s", err, workdir.CodeRemoving)
+				}
+				_, err = b.svc.Create(bg, nil, session.CreateOptions{Header: session.Header{Cwd: p.Path}})
+				if got, _ := herr.ReasonOf(err); got != workdir.CodeRemoving {
+					t.Errorf("a session started there during the removal: %v, want %s", err, workdir.CodeRemoving)
 				}
 			}
 			return nil
@@ -681,7 +734,7 @@ func TestMoveAndCleanupExcludeEachOther(t *testing.T) {
 	})
 	t.Run("the move is first", func(t *testing.T) {
 		t.Parallel()
-		a, b := twoHosts(t)
+		a, b := hostPair(t, core)
 		owner, visitor := a.session(t), b.session(t)
 		p := must(a.Create(bg, owner.ID(), worktree.CreateRequest{Name: "tree"}))
 		must(a.Exit(bg, owner.ID()))

@@ -82,10 +82,12 @@ type Deps struct {
 
 // Seam is the Service over Git.
 type Seam struct {
-	cfg  Config
-	d    Deps
-	j    *journal
-	fold views.Handle[State]
+	cfg Config
+	d   Deps
+	j   *journal
+	// moves is where the hosts' own guards (session.workdir) look for a removal.
+	moves *workdir.Moves
+	fold  views.Handle[State]
 
 	// ops serializes the seam's operations in this process; across processes the
 	// journal's claim and Git's own locks do.
@@ -93,8 +95,6 @@ type Seam struct {
 
 	mu     sync.Mutex
 	grants map[session.ID]func()
-
-	unguard func()
 }
 
 var _ Service = (*Seam)(nil)
@@ -113,14 +113,15 @@ func New(ctx context.Context, cfg Config, d Deps) (*Seam, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Seam{cfg: cfg, d: d, j: j, fold: h, grants: map[session.ID]func(){}}
-	s.unguard = d.Workdir.AddGuard(s.moving)
-	return s, nil
+	moves, err := workdir.OpenMoves(ctx, d.Home)
+	if err != nil {
+		return nil, err
+	}
+	return &Seam{cfg: cfg, d: d, j: j, moves: moves, fold: h, grants: map[session.ID]func(){}}, nil
 }
 
-// Close stops guarding moves and releases the write grants the seam holds.
+// Close releases the write grants the seam holds.
 func (s *Seam) Close() {
-	s.unguard()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for id, release := range s.grants {
@@ -233,7 +234,7 @@ func (t *site) writable(path string) bool {
 		return true
 	}
 	for _, r := range t.roots {
-		if inside(resolved(r.Path), resolved(path)) {
+		if workdir.Inside(workdir.Resolved(r.Path), workdir.Resolved(path)) {
 			return true
 		}
 	}
@@ -250,7 +251,7 @@ func (s *Seam) pool(t *site, name string) (string, error) {
 	if !t.writable(path) {
 		return "", herr.Newf(CodeOutsideRoots, "%s is outside this session's write roots", path)
 	}
-	for p := path; p != t.root && inside(t.root, p); p = filepath.Dir(p) {
+	for p := path; p != t.root && workdir.Inside(t.root, p); p = filepath.Dir(p) {
 		if fi, err := os.Lstat(p); err == nil && !fi.IsDir() {
 			return "", herr.Newf(CodeOutsideRoots, "%s is a link or a file, not a directory", p)
 		} else if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -438,23 +439,6 @@ func record(ctx context.Context, x session.Session, p Payload, types ...*event.T
 }
 
 func enterID(id session.ID) string { return "enter-" + string(id) }
-func moveID(id session.ID) string  { return "move-" + string(id) }
-
-// moving is the workdir.Guard: any move of a session into a checkout the journal
-// has, not only an enter, keeps it from a cleanup, or is refused while one runs.
-// The row stays until the move is on disk, where the cleanup sees it.
-func (s *Seam) moving(ctx context.Context, id session.ID, dir string) (settled func(), err error) {
-	dir = resolved(dir)
-	owned, err := s.j.rows(ctx, func(o Op) bool { return !o.Kind.visit() && inside(resolved(o.Path), dir) })
-	if err != nil || len(owned) == 0 {
-		return nil, err
-	}
-	if err := s.j.moving(ctx, Op{ID: moveID(id), Session: id, Kind: KindMove, State: Done, Path: dir}, owned); err != nil {
-		return nil, err
-	}
-	// A row that could not be dropped keeps the checkout until this host stops.
-	return func() { _ = s.j.drop(context.WithoutCancel(ctx), moveID(id)) }, nil
-}
 
 // hold journals that the session uses p, so no cleanup removes it, and lets the
 // session write the common Git directory while it is in p, when it could before.
@@ -513,38 +497,20 @@ func (s *Seam) Resume(ctx context.Context, x session.ReadSession) error {
 	return s.hold(ctx, p, "")
 }
 
-// Admit refuses a new session whose directory is in a checkout that a cleanup is
-// removing. The session is in the store already, so either this sees the cleanup
-// or the cleanup, which looks after it says it runs, sees the session.
-func (s *Seam) Admit(ctx context.Context, x session.ReadSession) error {
-	cwd := x.Header().Cwd
-	if x.Len() > 0 || cwd == "" {
-		return nil
-	}
-	cwd = resolved(cwd)
-	rows, err := s.j.rows(ctx, func(o Op) bool {
-		return o.Kind == KindCleanup && o.State == Running && inside(resolved(o.Path), cwd)
-	})
-	if err != nil {
-		return err
-	}
-	for _, o := range rows {
-		if live, err := s.j.alive(ctx, o.Instance); err != nil || live {
-			return errors.Join(err, herr.Newf(CodeUncertain, "worktree %s is being removed", o.Path))
-		}
-	}
-	return nil
-}
-
 // rollback undoes what op is known to have made: the checkout, unless Git finds
-// something in it, then the branch, unless it moved. What it cannot undo, or
-// cannot tell, stays uncertain.
+// something in it or it does not carry op's mark, then the branch, unless it moved.
+// What it cannot undo, or cannot tell, stays uncertain.
 func (s *Seam) rollback(ctx context.Context, t *site, op Op, m made) error {
 	undo := func() error {
 		if m.unsure {
 			return herr.Newf(CodeUncertain, "Git was stopped while it made %s; nothing was removed", op.Path)
 		}
 		if m.checkout {
+			if ours, err := t.madeCheckout(ctx, op); err != nil {
+				return err
+			} else if !ours {
+				return herr.Newf(CodeUncertain, "%s is not known to be the checkout the operation made; nothing was removed", op.Path)
+			}
 			if _, err := t.run(ctx, t.root, "worktree", "remove", op.Path); err != nil {
 				return err
 			}
@@ -649,7 +615,7 @@ func (s *Seam) Restore(ctx context.Context, id session.ID, opID string) (Restore
 	if _, err := os.Lstat(was.Path); err == nil && was.State == Removed {
 		return Restored{}, herr.Newf(CodeAlreadyExists, "%s was made again since it was removed; it is not this session's", was.Path)
 	}
-	op, ok, _, err := s.j.claim(ctx, was, KindRestore)
+	op, ok, _, err := s.j.claim(ctx, was, KindRestore, nil)
 	if err != nil {
 		return Restored{}, err
 	}

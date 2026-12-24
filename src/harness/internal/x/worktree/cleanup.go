@@ -12,6 +12,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/workdir"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
 )
 
@@ -71,10 +72,10 @@ func (s *Seam) Cleanup(ctx context.Context, id session.ID, cause Cause) error {
 	}
 	var errs []error
 	if cause == CauseDelete {
-		errs = append(errs, s.release(ctx, id), s.j.drop(ctx, moveID(id)))
+		errs = append(errs, s.release(ctx, id))
 	}
 	rows, err := s.j.rows(ctx, func(o Op) bool {
-		return o.Session == id && !o.Kind.visit() &&
+		return o.Session == id && o.Kind != KindEnter &&
 			(o.State == Done || o.State == Retained || o.State == Removed && cause == CauseDelete)
 	})
 	if err != nil {
@@ -92,7 +93,11 @@ func (s *Seam) Cleanup(ctx context.Context, id session.ID, cause Cause) error {
 }
 
 func (s *Seam) clean(ctx context.Context, o Op, cause Cause) error {
-	op, ok, used, err := s.j.claim(ctx, o, KindCleanup)
+	idle, err := s.idle(ctx, o)
+	if err != nil {
+		return err
+	}
+	op, ok, used, err := s.j.claim(ctx, o, KindCleanup, idle)
 	if err != nil || !ok && !used {
 		return err
 	}
@@ -222,7 +227,15 @@ func (s *Seam) remove(ctx context.Context, op Op) (reason string, err error) {
 	if err != nil {
 		return "", err
 	}
-	// Last, so that a session which came meanwhile counts too.
+	// Last, so that a session which came meanwhile counts too, and no other can.
+	free, busy, err := s.moves.Remove(ctx, op.Path, op.Session)
+	if err != nil {
+		return "", err
+	}
+	if busy {
+		return ReasonReferenced, nil
+	}
+	defer free()
 	if used, err := s.referenced(ctx, op); err != nil {
 		return "", err
 	} else if used {
@@ -246,7 +259,7 @@ func (s *Seam) look(ctx context.Context, op Op) (g *git, done func(), err error)
 			return nil, nil, err
 		}
 		done = func() { _ = os.RemoveAll(dir) }
-		req.WriteRoots, req.Owned = []string{resolved(dir)}, true
+		req.WriteRoots, req.Owned = []string{workdir.Resolved(dir)}, true
 	}
 	p, err := s.d.Resolver.ForHelper(ctx, req)
 	if err != nil {
@@ -263,46 +276,96 @@ func (s *Seam) occupied(op Op) bool {
 		if x.ID() == op.Session {
 			continue
 		}
-		if wd, err := s.dir(x.ID()); err == nil && inside(resolved(op.Path), resolved(wd.Path)) {
+		if wd, err := s.dir(x.ID()); err == nil && workdir.Inside(workdir.Resolved(op.Path), workdir.Resolved(wd.Path)) {
 			return true
 		}
 	}
 	return false
 }
 
-// referenced reports whether another session of the home, on any host or on
-// none, has its directory in op's worktree. An archived session does not count
-// unless a host has it open, and neither does a subagent whose root is op's own
-// session or an archived one.
-func (s *Seam) referenced(ctx context.Context, op Op) (bool, error) {
-	path := resolved(op.Path)
-	// A move that is not on disk yet has a row, which goes once it is: read the
-	// rows first, so that the store below has every move whose row is gone.
-	moving, err := s.j.rows(ctx, func(o Op) bool {
-		return o.Kind == KindMove && o.Session != op.Session && inside(path, resolved(o.Path))
-	})
-	if err != nil {
-		return false, err
-	}
-	for _, o := range moving {
-		if live, err := s.j.alive(ctx, o.Instance); err != nil || live {
-			return live, err
-		}
-	}
+// sessions are the sessions of the home, by id.
+func (s *Seam) sessions(ctx context.Context) (map[string]store.Summary, error) {
 	all := map[string]store.Summary{}
 	// Unlike the default order, this one skips no session that is written to
 	// between two pages.
 	for q := (store.Query{Limit: store.MaxPage, Order: store.OrderPrompt}); ; {
 		page, err := s.d.Store.List(ctx, q)
 		if err != nil {
-			return false, err
+			return nil, err
 		}
 		for _, x := range page.Summaries {
 			all[x.Header.ID] = x
 		}
 		if q.Cursor = page.Next; q.Cursor == "" {
+			return all, nil
+		}
+	}
+}
+
+// keeps reports whether session id, which is in op's worktree, keeps it there. An
+// archived session does not unless a host has it open, and neither does a
+// subagent whose root is op's own session or an archived one.
+func (s *Seam) keeps(ctx context.Context, op Op, all map[string]store.Summary, id string) (bool, error) {
+	if h := all[id].Holder; h != nil {
+		if live, err := s.j.alive(ctx, h.Instance); err != nil || live {
+			return live, err
+		}
+	}
+	root := id
+	for range len(all) {
+		by := all[root].Header.Creator
+		if by == "" {
 			break
 		}
+		root = by
+	}
+	if root == string(op.Session) {
+		return false, nil
+	}
+	if s.d.Archived == nil {
+		return true, nil
+	}
+	archived, err := s.d.Archived(ctx, session.ID(root))
+	return !archived, err
+}
+
+// idle are the enter rows in op's worktree of sessions that no longer exist or do
+// not keep it.
+func (s *Seam) idle(ctx context.Context, op Op) (map[string]Op, error) {
+	rows, err := s.j.rows(ctx, func(o Op) bool { return o.Kind == KindEnter && o.Session != op.Session && same(o.Path, op.Path) })
+	if err != nil || len(rows) == 0 {
+		return nil, err
+	}
+	all, err := s.sessions(ctx)
+	if err != nil {
+		return nil, err
+	}
+	idle := map[string]Op{}
+	for _, o := range rows {
+		keeps := false
+		_, err := s.d.Store.Stat(ctx, string(o.Session))
+		if err == nil {
+			keeps, err = s.keeps(ctx, op, all, string(o.Session))
+		} else if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrDeleted) {
+			err = nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		if !keeps {
+			idle[o.ID] = o
+		}
+	}
+	return idle, nil
+}
+
+// referenced reports whether another session of the home, on any host or on
+// none, has its directory in op's worktree and keeps it.
+func (s *Seam) referenced(ctx context.Context, op Op) (bool, error) {
+	path := workdir.Resolved(op.Path)
+	all, err := s.sessions(ctx)
+	if err != nil {
+		return false, err
 	}
 	for id, x := range all {
 		if id == string(op.Session) {
@@ -310,7 +373,7 @@ func (s *Seam) referenced(ctx context.Context, op Op) (bool, error) {
 		}
 		// The header only says where the session started; its log, where it is.
 		// One that started elsewhere and wrote nothing since the create is not here.
-		started := x.Header.Cwd != "" && inside(path, resolved(x.Header.Cwd))
+		started := x.Header.Cwd != "" && workdir.Inside(path, workdir.Resolved(x.Header.Cwd))
 		if !started && x.LastEventAt.Before(op.Made) {
 			continue
 		}
@@ -319,30 +382,9 @@ func (s *Seam) referenced(ctx context.Context, op Op) (bool, error) {
 		} else if !in {
 			continue
 		}
-		if x.Holder != nil {
-			if live, err := s.j.alive(ctx, x.Holder.Instance); err != nil || live {
-				return live, err
-			}
+		if keeps, err := s.keeps(ctx, op, all, id); err != nil || keeps {
+			return keeps, err
 		}
-		root := id
-		for range len(all) {
-			by := all[root].Header.Creator
-			if by == "" {
-				break
-			}
-			root = by
-		}
-		if root == string(op.Session) {
-			continue
-		}
-		if s.d.Archived != nil {
-			if archived, err := s.d.Archived(ctx, session.ID(root)); err != nil {
-				return false, err
-			} else if archived {
-				continue
-			}
-		}
-		return true, nil
 	}
 	return false, nil
 }
@@ -363,7 +405,7 @@ func (s *Seam) isIn(ctx context.Context, id session.ID, path string) (bool, erro
 		return false, err
 	}
 	wd, err := h.Get(snap)
-	return err == nil && wd.Path != "" && inside(path, resolved(wd.Path)), err
+	return err == nil && wd.Path != "" && workdir.Inside(path, workdir.Resolved(wd.Path)), err
 }
 
 // duty is the home-wide lease of the start-up sweep.

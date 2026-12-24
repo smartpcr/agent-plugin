@@ -9,7 +9,6 @@ import (
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/session/views"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/workdir"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/workspace"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/procwait"
@@ -69,11 +68,8 @@ func TestComponentCleansUp(t *testing.T) {
 	}
 
 	second(session.Key.Provide(r.root, r.svc))
-	second(session.StoreKey.Provide(r.root, r.st))
-	second(workdir.ServiceKey.Provide(r.root, r.wd))
 	second(sandbox.ResolverKey.Provide(r.root, sandbox.Resolver(r.res)))
 	second(sandbox.ServiceKey.Provide(r.root, sandbox.Service(r.box)))
-	second(views.Key.Provide(r.root, r.views))
 	f, err := r.root.Use(worktree.Component, worktree.Config{ReapInterval: 100 * time.Millisecond})
 	if err == nil {
 		err = f.Wait()
@@ -106,5 +102,5 @@ func TestComponentCleansUp(t *testing.T) {
 	}
 	workspace.Archived.Notify(r.root, archived.ID())
 	gone("an archive", archivedPath)
-	wantReason(t, <-refused, worktree.CodeUncertain)
+	wantReason(t, <-refused, workdir.CodeRemoving)
 }

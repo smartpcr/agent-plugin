@@ -16,6 +16,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/views"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/workdir"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 )
 
@@ -173,31 +174,10 @@ func FoldView() views.Definition[State] {
 	}
 }
 
-// inside reports whether path is root or below it.
-func inside(root, path string) bool {
-	rel, err := filepath.Rel(root, path)
-	return err == nil && (rel == "." || filepath.IsLocal(rel))
-}
-
 // same compares two paths as the file system names them.
 func same(a, b string) bool {
-	a, b = resolved(a), resolved(b)
-	return inside(a, b) && inside(b, a)
-}
-
-// resolved is path with the links and short names of its longest existing part
-// resolved, so paths Git printed compare with paths a user typed.
-func resolved(path string) string {
-	rest := ""
-	for p := filepath.Clean(path); ; p = filepath.Dir(p) {
-		if r, err := filepath.EvalSymlinks(p); err == nil {
-			return filepath.Join(r, rest)
-		}
-		if p == filepath.Dir(p) {
-			return filepath.Clean(path)
-		}
-		rest = filepath.Join(filepath.Base(p), rest)
-	}
+	a, b = workdir.Resolved(a), workdir.Resolved(b)
+	return workdir.Inside(a, b) && workdir.Inside(b, a)
 }
 
 func lines(s string) []string {

@@ -20,18 +20,14 @@ const Namespace = "worktree.ops"
 // Kind is what an operation does.
 type Kind string
 
-// The operation kinds. An enter and a move row are no operations: they say their
-// session is in the worktree, or that its directory is moving there.
+// The operation kinds. An enter row is not an operation: it says its session
+// is in the worktree.
 const (
 	KindCreate  Kind = "create"
 	KindEnter   Kind = "enter"
-	KindMove    Kind = "move"
 	KindRestore Kind = "restore"
 	KindCleanup Kind = "cleanup"
 )
-
-// visit reports whether a row of kind k names a visitor, not an operation.
-func (k Kind) visit() bool { return k == KindEnter || k == KindMove }
 
 // OpState is how an operation stands.
 type OpState string
@@ -146,7 +142,7 @@ func (j *journal) begin(ctx context.Context, o Op) error {
 		}
 		if err := each(tx, func(x Op) error {
 			switch {
-			case x.Kind.visit() || !same(x.Path, o.Path):
+			case x.Kind == KindEnter || !same(x.Path, o.Path):
 				return nil
 			case x.State == Running || x.State == Uncertain:
 				return herr.Newf(CodeAlreadyExists, "worktree %s has an unfinished %s (%s)", o.Path, x.Kind, x.ID)
@@ -180,8 +176,10 @@ func (j *journal) hold(ctx context.Context, o Op, own string) error {
 // claim turns o from the state it was read in into running kind; false when
 // another operation changed it first. used is true when a cleanup finds another
 // session in the worktree: next is then retained, and nothing is left to write,
-// since from here on that session may leave and another host clean up.
-func (j *journal) claim(ctx context.Context, o Op, kind Kind) (next Op, ok, used bool, err error) {
+// since from here on that session may leave and another host clean up. The enter
+// rows in idle do not count while they are as they were read; a session that comes
+// back writes its row again.
+func (j *journal) claim(ctx context.Context, o Op, kind Kind, idle map[string]Op) (next Op, ok, used bool, err error) {
 	err = j.ns.Update(ctx, func(tx *kv.Txn[Op]) error {
 		next, ok, used = o, false, false
 		next.Kind, next.State, next.Reason, next.Error = kind, Running, "", ""
@@ -192,7 +190,7 @@ func (j *journal) claim(ctx context.Context, o Op, kind Kind) (next Op, ok, used
 		}
 		if kind == KindCleanup {
 			if err := each(tx, func(x Op) error {
-				used = used || x.Kind == KindEnter && x.Session != o.Session && same(x.Path, o.Path)
+				used = used || x.Kind == KindEnter && x.Session != o.Session && same(x.Path, o.Path) && idle[x.ID] != x
 				return nil
 			}); err != nil {
 				return err
@@ -204,26 +202,6 @@ func (j *journal) claim(ctx context.Context, o Op, kind Kind) (next Op, ok, used
 		return tx.Put(o.ID, next)
 	})
 	return next, ok && err == nil, used && err == nil, err
-}
-
-// moving writes the move row o of a session whose directory moves into owned, the
-// operation rows of the checkouts around it; it refuses while a cleanup of one
-// runs. A cleanup claims its row first and looks for move rows after, so of the
-// two, on any hosts of the home, the later one gives way.
-func (j *journal) moving(ctx context.Context, o Op, owned []Op) error {
-	o.Instance, o.At = j.home.Instance(), j.now().UTC()
-	return j.ns.Update(ctx, func(tx *kv.Txn[Op]) error {
-		for _, x := range owned {
-			cur, ok, err := tx.Get(x.ID)
-			if err != nil {
-				return err
-			}
-			if ok && cur.Kind == KindCleanup && cur.State == Running {
-				return herr.Newf(CodeUncertain, "worktree %s is being removed", x.Path)
-			}
-		}
-		return tx.Put(o.ID, o)
-	})
 }
 
 func (j *journal) drop(ctx context.Context, id string) error {

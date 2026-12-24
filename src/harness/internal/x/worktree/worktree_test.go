@@ -19,6 +19,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/workdir"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/fs"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/local"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/sandboxtest"
@@ -94,7 +95,8 @@ func scratch(t *testing.T) string {
 	return dir
 }
 
-// rig is one host over a home: sessions, their directories and the seam.
+// rig is one host over a home: sessions, their directories and, in one that
+// mounts x.worktree, the seam.
 type rig struct {
 	*worktree.Seam
 	repo  string
@@ -149,7 +151,8 @@ func newRig(t *testing.T, cfg worktree.Config) *rig {
 	return openRig(t, cfg, l, scratch(t))
 }
 
-func openRig(t *testing.T, cfg worktree.Config, l home.Layout, repo string) *rig {
+// openHost is a host with the core services only: the seam is not mounted.
+func openHost(t *testing.T, l home.Layout, repo string) *rig {
 	t.Helper()
 	st := must(sqlite.OpenHome(bg, l))
 	t.Cleanup(func() { _ = st.Close(bg) })
@@ -157,11 +160,22 @@ func openRig(t *testing.T, cfg worktree.Config, l home.Layout, repo string) *rig
 	root.Loggers().ClearExporters()
 	t.Cleanup(root.Dispose)
 	reg := views.New()
-	wd := must(workdir.New(reg, local.New()))
-	r := &rig{repo: repo, root: root, views: reg, st: st, wd: wd, box: &seam{},
+	must(views.Key.Provide(root, reg))
+	must(session.StoreKey.Provide(root, st))
+	must(fs.Key.Provide(root, fs.FS(local.New())))
+	if err := must(root.Use(workdir.Component, cordis.None{})).Wait(); err != nil {
+		t.Fatal(err)
+	}
+	wd := must(workdir.ServiceKey.Get(root))
+	return &rig{repo: repo, root: root, views: reg, st: st, wd: wd, box: &seam{},
 		res: &sandboxtest.Resolver{Default: sandbox.WorkspaceWrite, Workdir: wd},
 		svc: session.NewService(root, st, session.Config{Folder: reg})}
-	r.Seam = must(worktree.New(bg, cfg, worktree.Deps{Sessions: flakyService{r.svc, r}, Store: st, Workdir: wd, Resolver: r.res, Sandbox: r.box, Views: reg, Home: st,
+}
+
+func openRig(t *testing.T, cfg worktree.Config, l home.Layout, repo string) *rig {
+	t.Helper()
+	r := openHost(t, l, repo)
+	r.Seam = must(worktree.New(bg, cfg, worktree.Deps{Sessions: flakyService{r.svc, r}, Store: r.st, Workdir: r.wd, Resolver: r.res, Sandbox: r.box, Views: r.views, Home: r.st,
 		Archived: func(_ context.Context, id session.ID) (bool, error) { return !r.active[id], nil },
 		OnCleanup: func(a worktree.CleanupArgs) {
 			r.told = append(r.told, a)
