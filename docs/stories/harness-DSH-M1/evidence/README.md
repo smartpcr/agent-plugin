@@ -92,7 +92,7 @@ of the gate (for example a toolchain that is not the floor, or a dirty tree), `3
 preflight check failed. The WSL script exits with the gate's status, else the
 rehearsal's.
 
-The code of Stage 3.12 (Operator Test Gate Commit on Main) is proved on both lanes by Stage 3.13 (P-78); its PR names the lane records. Main repair: `6d9b6ec9`. Stage 3.9: `f72d427d`. Main repair: `a09b8d8b`. S21 1da516e6 (P-186). S214 23a8d103 (P-196). S213 5ccc0025 (P-203). Main repair: `7f31e074`.
+The code of Stage 3.12 (Operator Test Gate Commit on Main) is proved on both lanes by Stage 3.13 (P-78); its PR names the lane records. Main repair: `6d9b6ec9`. Stage 3.9: `f72d427d`. Main repair: `a09b8d8b`. S21 1da516e6 (P-186). S214 23a8d103 (P-196). S213 5ccc0025 (P-203). Main repair: `7f31e074`. S222 fdd46771 (P-219).
 
 ### Verification lines
 
