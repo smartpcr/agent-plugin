@@ -224,12 +224,6 @@ var codes = map[herr.Reason]int{
 	"connector/tree-survivors":   Failed,
 	"connector/unknown-cli":      Invalid,
 
-	"openpath/owner-local":  Denied,
-	"openpath/path-refused": Invalid,
-	"openpath/start-failed": Failed,
-	"openpath/unknown-app":  Invalid,
-	"openpath/unregistered": Invalid,
-
 	"listen/bind-invalid":     Config,
 	"listen/bind-unspecified": Config,
 	"listen/insecure-remote":  Config,
@@ -508,6 +502,12 @@ var codes = map[herr.Reason]int{
 	"office/timeout":                  Limit,
 	"office/unavailable":              Unavailable,
 	"office/unsupported-format":       Invalid,
+
+	"openpath/owner-local":  Denied,
+	"openpath/path-refused": Invalid,
+	"openpath/start-failed": Failed,
+	"openpath/unknown-app":  Invalid,
+	"openpath/unregistered": Invalid,
 
 	"otlplog/closed":    Unavailable,
 	"otlplog/no-permit": Denied,
