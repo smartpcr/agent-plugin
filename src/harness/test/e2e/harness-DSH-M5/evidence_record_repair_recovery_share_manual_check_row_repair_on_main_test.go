@@ -555,13 +555,14 @@ type mcrRepair struct {
 }
 
 // fetched fetches origin/main. Other stages of this machine fetch into the same
-// clone, so a ref lock they hold is tried again.
+// clone, so git waits for a ref lock they hold, and a fetch that lost to one is
+// tried again.
 func (r *mcrRepair) fetched() error {
 	if err := r.s.resolve(); err != nil {
 		return err
 	}
 	for try := 1; ; try++ {
-		f, err := r.s.run(r.s.root, nil, "git", "fetch", "--quiet", "--no-tags", "origin", "+refs/heads/main:refs/remotes/origin/main")
+		f, err := r.s.run(r.s.root, nil, "git", "-c", "core.filesRefLockTimeout=5000", "fetch", "--quiet", "--no-tags", "origin", "+refs/heads/main:refs/remotes/origin/main")
 		if err != nil {
 			return err
 		}
@@ -571,7 +572,6 @@ func (r *mcrRepair) fetched() error {
 		if try == 3 || !strings.Contains(f.out, "lock") {
 			return fmt.Errorf("%s exits %d:\n%s", f.line, f.code, f.out)
 		}
-		time.Sleep(time.Second)
 	}
 }
 
