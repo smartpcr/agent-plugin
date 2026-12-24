@@ -122,6 +122,56 @@ type Service struct {
 
 	mu       sync.Mutex
 	sessions map[session.ID]*entry
+	guards   map[*Guard]struct{}
+}
+
+// Guard is asked before session id's directory moves to dir, by a Change or a
+// recovery; an error refuses the move, and nothing is recorded. settled, which
+// may be nil, runs once the move is on disk or is known not to be made: until
+// then only this process knows where the session is going.
+type Guard func(ctx context.Context, id session.ID, dir string) (settled func(), err error)
+
+// AddGuard has every later move ask g too, until remove is called.
+func (s *Service) AddGuard(g Guard) (remove func()) {
+	k := &g
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.guards == nil {
+		s.guards = map[*Guard]struct{}{}
+	}
+	s.guards[k] = struct{}{}
+	return func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		delete(s.guards, k)
+	}
+}
+
+// guard asks every guard; after a refusal the ones that had agreed are settled.
+func (s *Service) guard(ctx context.Context, id session.ID, dir string) (settled func(), err error) {
+	s.mu.Lock()
+	gs := make([]Guard, 0, len(s.guards))
+	for g := range s.guards {
+		gs = append(gs, *g)
+	}
+	s.mu.Unlock()
+	var done []func()
+	settled = func() {
+		for _, f := range done {
+			f()
+		}
+	}
+	for _, g := range gs {
+		f, err := g(ctx, id, dir)
+		if err != nil {
+			settled()
+			return nil, fmt.Errorf("workdir: move to %q: %w", dir, err)
+		}
+		if f != nil {
+			done = append(done, f)
+		}
+	}
+	return settled, nil
 }
 
 var _ Lookup = (*Service)(nil)
@@ -146,8 +196,9 @@ type entry struct {
 
 // pendingChange is an appended change still to be made durable and announced.
 type pendingChange struct {
-	dir    string
-	notice bool
+	dir     string
+	notice  bool
+	settled func()
 }
 
 // New registers the workingDirectory fold in reg and returns the service that
@@ -241,7 +292,7 @@ func (s *Service) resolveLocked(ctx context.Context, e *entry) error {
 	if dir == wd.Path && root == wd.Root && ws == wd.Workspace {
 		return nil
 	}
-	_, err = s.recordLocked(ctx, e, ChangePayload{Directory: dir, Workspace: ws, Root: root, Cause: CauseResolve}, false)
+	_, err = s.recordLocked(ctx, e, ChangePayload{Directory: dir, Workspace: ws, Root: root, Cause: CauseResolve}, false, func() {})
 	return err
 }
 
@@ -328,36 +379,54 @@ func (s *Service) moveLocked(ctx context.Context, e *entry, path string, cause C
 	if err != nil {
 		return WorkingDirectory{}, err
 	}
-	root, err := s.rootOf(ctx, dir)
+	settled, err := s.guard(ctx, e.s.ID(), dir)
 	if err != nil {
 		return WorkingDirectory{}, err
 	}
-	ws, err := s.workspaceOf(ctx, e, root)
+	p, err := s.placeOf(ctx, e, dir)
 	if err != nil {
+		settled()
 		return WorkingDirectory{}, err
 	}
-	return s.recordLocked(ctx, e, ChangePayload{Directory: dir, Workspace: ws, Root: root, Cause: cause}, true)
+	p.Cause = cause
+	return s.recordLocked(ctx, e, p, true, settled)
+}
+
+// placeOf is dir with its project root and workspace. It validates dir again,
+// which may have gone before the guards knew of the move.
+func (s *Service) placeOf(ctx context.Context, e *entry, dir string) (p ChangePayload, err error) {
+	if p.Directory, err = s.validate(ctx, dir); err != nil {
+		return p, err
+	}
+	if p.Root, err = s.rootOf(ctx, p.Directory); err != nil {
+		return p, err
+	}
+	p.Workspace, err = s.workspaceOf(ctx, e, p.Root)
+	return p, err
 }
 
 // recordLocked appends the change and its context line as one group, then
 // finishes it: flushed, and with notice a moved notice queued and sent. Once
 // the append succeeds the change is in force; a failed flush keeps it pending
-// (finishLocked) and returns the record with a workdir/undurable error. The
-// caller holds e.mu.
-func (s *Service) recordLocked(ctx context.Context, e *entry, p ChangePayload, notice bool) (WorkingDirectory, error) {
+// (finishLocked) and returns the record with a workdir/undurable error. settled
+// runs once the change is flushed, or was not made. The caller holds e.mu.
+func (s *Service) recordLocked(ctx context.Context, e *entry, p ChangePayload, notice bool, settled func()) (WorkingDirectory, error) {
 	change, err := ChangeType.Draft(p)
 	if err != nil {
+		settled()
 		return WorkingDirectory{}, herr.Wrap(CodeInvalid, err, "workdir: record the change")
 	}
 	line, err := event.RequestContext.Draft(event.RequestContextPayload{Key: ContextKey, Value: ContextLine(p.Directory)})
 	if err != nil {
+		settled()
 		return WorkingDirectory{}, err
 	}
 	if _, err := e.s.AppendGroup(ctx, []event.Draft{change, line}); err != nil {
+		settled()
 		return WorkingDirectory{}, fmt.Errorf("workdir: append the change: %w", err)
 	}
 	e.gone = false
-	e.pending = &pendingChange{dir: p.Directory, notice: notice}
+	e.pending = &pendingChange{dir: p.Directory, notice: notice, settled: settled}
 	if err := s.finishLocked(ctx, e); err != nil {
 		wd, rerr := s.read(ctx, e)
 		if rerr != nil {
@@ -384,6 +453,7 @@ func (s *Service) finishLocked(ctx context.Context, e *entry) error {
 		return herr.Wrap(CodeUndurable, err, fmt.Sprintf("workdir: flush the change to %q", p.dir))
 	}
 	e.pending = nil
+	p.settled()
 	if !p.notice {
 		return nil
 	}

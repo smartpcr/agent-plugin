@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/workdir"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
@@ -569,21 +570,25 @@ func TestAReferencedCleanupDoesNotOverwriteTheNext(t *testing.T) {
 }
 
 // A session of another host that is in the checkout without having entered it
-// keeps it: one that started there or was moved there, open or not. An archived
-// one that nobody has open does not, nor does the owner's own subagent.
+// keeps it: one that started there or was moved there, open or not. One that has
+// moved away since does not, nor an archived one that nobody has open, nor the
+// owner's own subagent.
 func TestCleanupSeesEverySessionInTheCheckout(t *testing.T) {
 	t.Parallel()
 	for name, c := range map[string]struct {
-		moved, closed, archived, subagent bool
-		keeps                             bool
+		moved, left, closed, archived, subagent bool
+		keeps                                   bool
 	}{
-		"started there":            {keeps: true},
-		"started there, closed":    {closed: true, keeps: true},
-		"moved there":              {moved: true, keeps: true},
-		"moved there, closed":      {moved: true, closed: true, keeps: true},
-		"archived but open":        {archived: true, keeps: true},
-		"archived":                 {closed: true, archived: true},
-		"the owner's own subagent": {closed: true, subagent: true},
+		"started there":                  {keeps: true},
+		"started there, closed":          {closed: true, keeps: true},
+		"moved there":                    {moved: true, keeps: true},
+		"moved there, closed":            {moved: true, closed: true, keeps: true},
+		"started there and left":         {left: true},
+		"started there, left and closed": {left: true, closed: true},
+		"moved there and left":           {moved: true, left: true},
+		"archived but open":              {archived: true, keeps: true},
+		"archived":                       {closed: true, archived: true},
+		"the owner's own subagent":       {closed: true, subagent: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -605,6 +610,9 @@ func TestCleanupSeesEverySessionInTheCheckout(t *testing.T) {
 			if c.moved {
 				must(b.wd.Change(bg, visitor.ID(), p.Path))
 			}
+			if c.left {
+				must(b.wd.Change(bg, visitor.ID(), b.repo))
+			}
 			if c.closed {
 				b.wd.Detach(visitor.ID())
 				if err := visitor.Close(bg); err != nil {
@@ -624,6 +632,112 @@ func TestCleanupSeesEverySessionInTheCheckout(t *testing.T) {
 				if err := a.Cleanup(bg, owner.ID(), worktree.CauseArchive); err != nil || exists(p.Path) {
 					t.Fatalf("once the visitor is deleted: %v, present %v", err, exists(p.Path))
 				}
+			}
+		})
+	}
+}
+
+// beforeAppend is a session that calls do just before each append.
+type beforeAppend struct {
+	session.Session
+	do func()
+}
+
+func (b beforeAppend) AppendGroup(ctx context.Context, ds []event.Draft) ([]event.Receipt, error) {
+	b.do()
+	return b.Session.AppendGroup(ctx, ds)
+}
+
+// An ordinary directory change (session/working-directory/set) and another
+// host's cleanup exclude each other: a move that comes as Git is about to remove
+// the checkout is refused, and one already under way, which no log says yet,
+// keeps the checkout.
+func TestMoveAndCleanupExcludeEachOther(t *testing.T) {
+	t.Parallel()
+	t.Run("the cleanup is first", func(t *testing.T) {
+		t.Parallel()
+		a, b := twoHosts(t)
+		owner, visitor := a.session(t), b.session(t)
+		p := must(a.Create(bg, owner.ID(), worktree.CreateRequest{Name: "tree"}))
+		must(a.Exit(bg, owner.ID()))
+		from, n := b.at(t, visitor.ID()), visitor.Len()
+		tried := false
+		a.box.before = func(_ sandbox.Policy, argv []string) error {
+			if slices.Contains(argv, "remove") {
+				tried = true
+				_, err := b.wd.Change(bg, visitor.ID(), p.Path)
+				if got, _ := herr.ReasonOf(err); got != worktree.CodeUncertain {
+					t.Errorf("the move during the removal: %v, want %s", err, worktree.CodeUncertain)
+				}
+			}
+			return nil
+		}
+		if err := a.Cleanup(bg, owner.ID(), worktree.CauseArchive); err != nil || !tried || exists(p.Path) {
+			t.Fatalf("cleanup: %v, tried %v, present %v", err, tried, exists(p.Path))
+		}
+		if at := b.at(t, visitor.ID()); at != from || visitor.Len() != n {
+			t.Fatalf("the refused move left the session at %s with %d events, want %s and %d", at, visitor.Len(), from, n)
+		}
+	})
+	t.Run("the move is first", func(t *testing.T) {
+		t.Parallel()
+		a, b := twoHosts(t)
+		owner, visitor := a.session(t), b.session(t)
+		p := must(a.Create(bg, owner.ID(), worktree.CreateRequest{Name: "tree"}))
+		must(a.Exit(bg, owner.ID()))
+		must(b.wd.Attach(bg, beforeAppend{visitor, func() {
+			if err := a.Cleanup(bg, owner.ID(), worktree.CauseArchive); err != nil {
+				t.Errorf("cleanup during the move: %v", err)
+			}
+		}}, nil))
+		must(b.wd.Change(bg, visitor.ID(), p.Path))
+		if ps := must(a.Pending(bg, owner.ID())); !exists(p.Path) || len(ps) != 1 || ps[0].Reason != worktree.ReasonReferenced {
+			t.Fatalf("present %v, pending %+v, want it kept as referenced", exists(p.Path), ps)
+		}
+		// The finished move leaves no row behind: once the session is elsewhere,
+		// the checkout goes.
+		must(b.wd.Attach(bg, visitor, nil))
+		must(b.wd.Change(bg, visitor.ID(), b.repo))
+		if err := a.Cleanup(bg, owner.ID(), worktree.CauseArchive); err != nil || exists(p.Path) {
+			t.Fatalf("after it left: %v, present %v", err, exists(p.Path))
+		}
+	})
+}
+
+// An empty directory at the path of a create that was cut short may be
+// anybody's: Restore leaves it, and completes once it is out of the way.
+func TestRestoreKeepsAnEmptyDirectory(t *testing.T) {
+	t.Parallel()
+	for name, registered := range map[string]bool{"unregistered": false, "in place of the checkout": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t, worktree.Config{})
+			h := r.session(t)
+			verb := "add"
+			if registered {
+				verb = "checkout"
+			}
+			op := r.interrupted(t, h.ID(), verb)
+			if err := os.RemoveAll(op.Path); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.MkdirAll(op.Path, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			made := must(os.Stat(op.Path))
+			_, err := r.Restore(bg, h.ID(), op.ID)
+			wantReason(t, err, worktree.CodeUncertain)
+			if now, err := os.Stat(op.Path); err != nil || !os.SameFile(made, now) || len(must(os.ReadDir(op.Path))) != 0 {
+				t.Fatalf("the directory was removed, replaced or filled: %v", err)
+			}
+			if ps := must(r.Pending(bg, h.ID())); len(ps) != 1 || ps[0].State != worktree.Uncertain || !slices.Contains(branches(t, r.repo), op.Branch) {
+				t.Fatalf("pending %+v, branches %v", ps, branches(t, r.repo))
+			}
+			if err := os.Remove(op.Path); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := r.Restore(bg, h.ID(), op.ID); err != nil || !got.Completed || !exists(filepath.Join(op.Path, "a.txt")) {
+				t.Fatalf("restore once it is gone: %+v %v", got, err)
 			}
 		})
 	}

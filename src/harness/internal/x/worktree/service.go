@@ -93,6 +93,8 @@ type Seam struct {
 
 	mu     sync.Mutex
 	grants map[session.ID]func()
+
+	unguard func()
 }
 
 var _ Service = (*Seam)(nil)
@@ -111,11 +113,14 @@ func New(ctx context.Context, cfg Config, d Deps) (*Seam, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Seam{cfg: cfg, d: d, j: j, fold: h, grants: map[session.ID]func(){}}, nil
+	s := &Seam{cfg: cfg, d: d, j: j, fold: h, grants: map[session.ID]func(){}}
+	s.unguard = d.Workdir.AddGuard(s.moving)
+	return s, nil
 }
 
-// Close releases the write grants the seam holds.
+// Close stops guarding moves and releases the write grants the seam holds.
 func (s *Seam) Close() {
+	s.unguard()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for id, release := range s.grants {
@@ -433,6 +438,23 @@ func record(ctx context.Context, x session.Session, p Payload, types ...*event.T
 }
 
 func enterID(id session.ID) string { return "enter-" + string(id) }
+func moveID(id session.ID) string  { return "move-" + string(id) }
+
+// moving is the workdir.Guard: any move of a session into a checkout the journal
+// has, not only an enter, keeps it from a cleanup, or is refused while one runs.
+// The row stays until the move is on disk, where the cleanup sees it.
+func (s *Seam) moving(ctx context.Context, id session.ID, dir string) (settled func(), err error) {
+	dir = resolved(dir)
+	owned, err := s.j.rows(ctx, func(o Op) bool { return !o.Kind.visit() && inside(resolved(o.Path), dir) })
+	if err != nil || len(owned) == 0 {
+		return nil, err
+	}
+	if err := s.j.moving(ctx, Op{ID: moveID(id), Session: id, Kind: KindMove, State: Done, Path: dir}, owned); err != nil {
+		return nil, err
+	}
+	// A row that could not be dropped keeps the checkout until this host stops.
+	return func() { _ = s.j.drop(context.WithoutCancel(ctx), moveID(id)) }, nil
+}
 
 // hold journals that the session uses p, so no cleanup removes it, and lets the
 // session write the common Git directory while it is in p, when it could before.
@@ -711,6 +733,8 @@ func (s *Seam) restore(ctx context.Context, t *site, op Op, settled bool) (done,
 		return true, false, nil
 	case len(entries) > 0:
 		return false, true, t.dropBranch(ctx, op)
+	case present:
+		return refuse(op.Path + " is an empty directory the operation is not known to have made; restore again once it is moved or removed")
 	case tip != "" && !branched && !settled:
 		return refuse("branch " + op.Branch + " is not, or no longer, what the operation made")
 	}
@@ -731,11 +755,6 @@ func (s *Seam) restore(ctx context.Context, t *site, op Op, settled bool) (done,
 	}
 	// Without -f Git itself refuses a branch another worktree took meanwhile, so
 	// its record of a checkout whose directory is gone has to go first.
-	if present {
-		if err := os.Remove(op.Path); err != nil {
-			return false, false, err
-		}
-	}
 	if found {
 		if _, err := t.run(ctx, t.root, "worktree", "remove", op.Path); err != nil {
 			return false, true, err

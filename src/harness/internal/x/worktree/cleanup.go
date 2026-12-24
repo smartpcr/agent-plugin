@@ -71,10 +71,10 @@ func (s *Seam) Cleanup(ctx context.Context, id session.ID, cause Cause) error {
 	}
 	var errs []error
 	if cause == CauseDelete {
-		errs = append(errs, s.release(ctx, id))
+		errs = append(errs, s.release(ctx, id), s.j.drop(ctx, moveID(id)))
 	}
 	rows, err := s.j.rows(ctx, func(o Op) bool {
-		return o.Session == id && o.Kind != KindEnter &&
+		return o.Session == id && !o.Kind.visit() &&
 			(o.State == Done || o.State == Retained || o.State == Removed && cause == CauseDelete)
 	})
 	if err != nil {
@@ -275,6 +275,20 @@ func (s *Seam) occupied(op Op) bool {
 // unless a host has it open, and neither does a subagent whose root is op's own
 // session or an archived one.
 func (s *Seam) referenced(ctx context.Context, op Op) (bool, error) {
+	path := resolved(op.Path)
+	// A move that is not on disk yet has a row, which goes once it is: read the
+	// rows first, so that the store below has every move whose row is gone.
+	moving, err := s.j.rows(ctx, func(o Op) bool {
+		return o.Kind == KindMove && o.Session != op.Session && inside(path, resolved(o.Path))
+	})
+	if err != nil {
+		return false, err
+	}
+	for _, o := range moving {
+		if live, err := s.j.alive(ctx, o.Instance); err != nil || live {
+			return live, err
+		}
+	}
 	all := map[string]store.Summary{}
 	// Unlike the default order, this one skips no session that is written to
 	// between two pages.
@@ -290,19 +304,19 @@ func (s *Seam) referenced(ctx context.Context, op Op) (bool, error) {
 			break
 		}
 	}
-	path := resolved(op.Path)
 	for id, x := range all {
 		if id == string(op.Session) {
 			continue
 		}
-		in := x.Header.Cwd != "" && inside(path, resolved(x.Header.Cwd))
-		if !in && !x.LastEventAt.Before(op.Made) {
-			var err error
-			if in, err = s.moved(ctx, session.ID(id), path); err != nil {
-				return false, fmt.Errorf("the directory of session %s: %w", id, err)
-			}
+		// The header only says where the session started; its log, where it is.
+		// One that started elsewhere and wrote nothing since the create is not here.
+		started := x.Header.Cwd != "" && inside(path, resolved(x.Header.Cwd))
+		if !started && x.LastEventAt.Before(op.Made) {
+			continue
 		}
-		if !in {
+		if in, err := s.isIn(ctx, session.ID(id), path); err != nil {
+			return false, fmt.Errorf("the directory of session %s: %w", id, err)
+		} else if !in {
 			continue
 		}
 		if x.Holder != nil {
@@ -333,8 +347,8 @@ func (s *Seam) referenced(ctx context.Context, op Op) (bool, error) {
 	return false, nil
 }
 
-// moved reports whether the log of session id says its directory is in path.
-func (s *Seam) moved(ctx context.Context, id session.ID, path string) (bool, error) {
+// isIn reports whether session id's directory, as its log has it, is in path.
+func (s *Seam) isIn(ctx context.Context, id session.ID, path string) (bool, error) {
 	x, done, err := s.d.Sessions.OpenRead(ctx, id)
 	if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrDeleted) {
 		return false, nil
