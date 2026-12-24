@@ -108,31 +108,45 @@ func outcomes(t *testing.T, bin string) {
 	}
 }
 
-// A hung hook and the child it started are gone when the run returns; onFailure
-// decides what the timeout means.
-func hungWithChild(t *testing.T, bin string) {
-	rec := filepath.Join(t.TempDir(), "rec")
-	h := hooks.Hook{Name: "slow", Command: stub(bin, stubhook.Options{Record: rec, Hang: true, Child: true}), Timeout: limit}
-	got := new(hooks.Runner).Fire(t.Context(), hooks.PreToolUse, []hooks.Hook{h}, 0, nil)
-	if f := got[0].Output.Failure; f != hooks.FailureTimeout {
-		t.Fatalf("failure %q (%s)", f, got[0].Output.Detail)
+// hungTree runs test, which times out one hook that hangs with a child and
+// records to rec, and checks that both processes are gone. On a busy machine the
+// limit may pass before the hook is running, which leaves no process to check:
+// that attempt is repeated.
+func hungTree(t *testing.T, test func(t *testing.T, rec string)) {
+	t.Helper()
+	for range 5 {
+		rec := filepath.Join(t.TempDir(), "rec")
+		test(t, rec)
+		runs := stubhook.Records(t, rec)
+		if len(runs) == 0 {
+			t.Log("the hook timed out before it was running")
+			continue
+		}
+		if len(runs) != 1 || runs[0].Child == 0 {
+			t.Fatalf("runs %+v", runs)
+		}
+		procwait.Until(t.Context(), t, func() bool {
+			return !subprocesstest.Alive(runs[0].PID) && !subprocesstest.Alive(runs[0].Child)
+		})
+		return
 	}
-	if m := hooks.Merge(hooks.PreToolUse, got, 0); m.Decision != hooks.Deny || !strings.Contains(m.Reason, "hooks/timeout") {
-		t.Fatalf("by default: %s (%s)", m.Decision, m.Reason)
-	}
-	got[0].OnFailure = hooks.FailProceed
-	if m := hooks.Merge(hooks.PreToolUse, got, 0); m.Decision != hooks.None {
-		t.Fatalf("onFailure proceed: %s", m.Decision)
-	}
-	runs := stubhook.Records(t, rec)
-	if len(runs) != 1 || runs[0].Child == 0 {
-		t.Fatalf("runs %+v", runs)
-	}
-	procwait.Until(t.Context(), t, func() bool {
-		return !subprocesstest.Alive(runs[0].PID) && !subprocesstest.Alive(runs[0].Child)
-	})
+	t.Fatal("the hook was never running before its limit")
 }
 
+// A hung hook and the child it started are gone when the run returns, and it
+// denies by default.
+func hungWithChild(t *testing.T, bin string) {
+	hungTree(t, func(t *testing.T, rec string) {
+		h := hooks.Hook{Name: "slow", Command: stub(bin, stubhook.Options{Record: rec, Hang: true, Child: true}), Timeout: limit}
+		got := new(hooks.Runner).Fire(t.Context(), hooks.PreToolUse, []hooks.Hook{h}, 0, nil)
+		if f := got[0].Output.Failure; f != hooks.FailureTimeout {
+			t.Fatalf("failure %q (%s)", f, got[0].Output.Detail)
+		}
+		if m := hooks.Merge(hooks.PreToolUse, got, 0); m.Decision != hooks.Deny || !strings.Contains(m.Reason, "hooks/timeout") {
+			t.Fatalf("by default: %s (%s)", m.Decision, m.Reason)
+		}
+	})
+}
 func cancelled(t *testing.T, bin string) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()

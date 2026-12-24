@@ -1,7 +1,9 @@
 package hooks
 
 import (
+	"bytes"
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"os"
@@ -80,25 +82,27 @@ func (r *Runner) run(ctx context.Context, c Command, stdin []byte, o RunOptions)
 	// The bound also covers planning the sandbox, which happens before Run.
 	ctx, cancel := context.WithTimeout(ctx, o.Timeout)
 	defer cancel()
-	spec, err := r.spec(ctx, c, stdin)
+	name := "dsh-hook-" + rand.Text()
+	spec, err := r.spec(ctx, c, name, stdin)
 	if err != nil {
 		return failed(ctx, err)
 	}
 	res, err := subprocess.Run(ctx, spec, subprocess.RunOptions{MaxOutput: o.MaxOutput})
+	stderr := bytes.ReplaceAll(res.Stderr.Bytes, []byte(name), []byte("bash"))
 	switch {
 	case !res.Started, herr.Has(err, subprocess.ReasonDeadline), herr.Has(err, subprocess.ReasonCanceled), herr.Has(err, subprocess.ReasonOutputLimit):
 		f := failed(ctx, err)
-		f.Stderr = text(res.Stderr.Bytes)
+		f.Stderr = text(stderr)
 		return f
 	}
-	if d := noAnswer(c, res.ExitCode); d.Failure != "" {
-		d.Stderr = text(res.Stderr.Bytes)
+	if d := noAnswer(res.ExitCode, c.Line != "", bytes.Contains(res.Stderr.Bytes, []byte(name+": "))); d.Failure != "" {
+		d.Stderr = text(stderr)
 		if d.Stderr != "" {
 			d.Detail += ": " + cut(d.Stderr, detailBytes)
 		}
 		return d
 	}
-	out := Decode(o.Point, res.ExitCode, res.Stdout.Bytes, res.Stderr.Bytes)
+	out := Decode(o.Point, res.ExitCode, res.Stdout.Bytes, stderr)
 	if err != nil {
 		// It answered, but a descendant could not be confirmed gone.
 		out.Detail = strings.TrimPrefix(out.Detail+"; "+err.Error(), "; ")
@@ -123,14 +127,14 @@ func failed(ctx context.Context, err error) Output {
 	return Output{Failure: f, Detail: err.Error()}
 }
 
-// Shell exit codes that stand for a command which gave none itself: 126 and 127
-// say it could not start, and 128+n that signal n ended it. An exit code has 8
-// bits: above that, Git for Windows' bash gives a signal in the next byte.
+// Exit codes bash gives for a command that gave none itself: 126 and 127 when it
+// could not start, 128+n when signal n ended it. A script may also choose them,
+// so they count only beside bash's own message. An exit code has 8 bits: above
+// that, Git for Windows' bash gives a signal in the next byte.
 const (
 	shellNoExec   = 126
 	shellNotFound = 127
 	shellSignal   = 128
-	lastSignal    = 64
 	shellMaxExit  = 255
 )
 
@@ -139,56 +143,62 @@ const (
 const ntStatusError = 0xC0000000
 
 // noAnswer is the failure an exit code stands for, none when the code is the
-// hook's own answer. Without the shell codes a hook file whose program is gone
-// would exit 127 and silently stop protecting (DH-ADR-XHOOKS-2).
-func noAnswer(c Command, code int) Output {
-	shell := c.Line != ""
+// hook's own answer. For a command line, reported says bash itself wrote a
+// message: it names every program it could not start or saw killed. Without that
+// a hook file whose program is gone would exit 127 and silently stop protecting
+// (DH-ADR-XHOOKS-2), and with the code alone a script's own exit 137 would deny.
+func noAnswer(code int, shell, reported bool) Output {
 	switch {
 	case code < 0:
 		return Output{Failure: FailureKilled, Detail: "a signal ended the process"}
 	case code >= ntStatusError:
 		return Output{Failure: FailureKilled, Detail: fmt.Sprintf("the process ended with status %#x", code)}
-	case shell && (code == shellNoExec || code == shellNotFound):
-		return Output{Failure: FailureStart, Detail: fmt.Sprintf("the shell could not start the command (exit code %d)", code)}
-	case shell && code > shellSignal && code <= shellSignal+lastSignal:
-		return Output{Failure: FailureKilled, Detail: fmt.Sprintf("signal %d ended the command", code-shellSignal)}
 	case shell && code > shellMaxExit:
 		return Output{Failure: FailureKilled, Detail: fmt.Sprintf("the shell ended with status %#x", code)}
+	case !shell || !reported:
+	case code == shellNoExec || code == shellNotFound:
+		return Output{Failure: FailureStart, Detail: fmt.Sprintf("the shell could not start the command (exit code %d)", code)}
+	case code > shellSignal:
+		return Output{Failure: FailureKilled, Detail: fmt.Sprintf("signal %d ended the command", code-shellSignal)}
 	}
 	return Output{}
 }
 
-func (r *Runner) spec(ctx context.Context, c Command, stdin []byte) (subprocess.Spec, error) {
+// spec plans c's process. name is bash's $0 for a command line, which starts
+// every message bash itself writes.
+func (r *Runner) spec(ctx context.Context, c Command, name string, stdin []byte) (spec subprocess.Spec, err error) {
 	if (c.Line == "") == (len(c.Argv) == 0) {
-		return subprocess.Spec{}, errors.New("a hook command is either a command line or a program with arguments")
+		return spec, errors.New("a hook command is either a command line or a program with arguments")
 	}
 	host := os.Environ
 	if r.Host != nil {
 		host = r.Host
 	}
 	env := subprocess.BuildEnv(host(), subprocess.EnvOptions{Deny: bash.Unset, Entries: c.Env})
-	s := subprocess.Spec{Dir: c.Dir, Env: env, Stdin: subprocess.StdinData(stdin)}
+	var argv []string
+	var batch subprocess.BatchPolicy
 	if c.Line != "" {
 		sh, err := r.shell(env)
 		if err != nil {
-			return subprocess.Spec{}, err
+			return spec, err
 		}
-		s.Argv = []string{sh.Path, "-c", c.Line}
+		argv = []string{sh.Path, "-c", c.Line, name}
 	} else {
 		p, err := subprocess.LookupProgram(c.Argv[0], env)
 		if err != nil {
-			return subprocess.Spec{}, err
+			return spec, err
 		}
-		s.Argv = append([]string{p.Path}, c.Argv[1:]...)
+		argv = append([]string{p.Path}, c.Argv[1:]...)
 		if p.Batch {
-			s.Batch = subprocess.AllowChecked
+			batch = subprocess.AllowChecked
 		}
 	}
-	var err error
-	s.Launch, err = r.launch(ctx, c, s.Argv)
-	return s, err
+	launch, err := r.launch(ctx, c, argv)
+	if err != nil {
+		return spec, err
+	}
+	return subprocess.Spec{Argv: argv, Dir: c.Dir, Env: env, Stdin: subprocess.StdinData(stdin), Batch: batch, Launch: launch}, nil
 }
-
 func (r *Runner) launch(ctx context.Context, c Command, argv []string) (sandbox.Launch, error) {
 	if c.Unconfined {
 		return sandbox.Untrusted("hook source declared confine: none"), nil
@@ -211,7 +221,11 @@ func (r *Runner) shell(env subprocess.Env) (shellexec.Program, error) {
 // Hook is one hook of an event: its command, its input in its dialect's
 // framing, and its bounds.
 type Hook struct {
-	Name      string
+	Name string
+	// Source, Dialect and Matcher say where the hook was configured, for its
+	// record.
+	Source, Dialect, Matcher string
+
 	Command   Command
 	Stdin     []byte
 	Timeout   time.Duration
@@ -221,7 +235,7 @@ type Hook struct {
 
 // key identifies hooks that would do the same thing twice.
 func (h Hook) key() string {
-	h.Name = ""
+	h.Name, h.Source, h.Dialect, h.Matcher = "", "", "", ""
 	return fmt.Sprintf("%#v", h)
 }
 
