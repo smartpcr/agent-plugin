@@ -111,6 +111,7 @@ A service is a key a component provides to the tree; another component injects i
 | `workflow.engine` | `workflow.engine` |
 | `world.ssh.connection` | `fs.ssh` |
 | `world.terminal` | `terminal.service` |
+| `x.hooks` | `x.hooks` |
 | `x.session-share` | `x.session-share` |
 | `x.speech` | `x.speech` |
 
@@ -299,6 +300,7 @@ Every component a layer may name, the config type it takes, the services it prov
 | `workflow.tools` | `tools.Config` |  |  | all |
 | `x.browser.mcp` | `browsermcp.Config` |  |  | all |
 | `x.computer.mcp` | `computermcp.Config` |  |  | all |
+| `x.hooks` | `hooks.Config` | `x.hooks` |  | all |
 | `x.session-share` | `sessionshare.Config` | `x.session-share` |  | all |
 | `x.speech` | `core.Config` | `x.speech` |  | all |
 | `x.speech.command` | `command.Config` |  |  | all |
