@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/archtest"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/x/sessionshare"
 )
 
 func writeGraph(t *testing.T, pkgs ...archtest.Package) string {
@@ -72,7 +73,8 @@ func writeJSON(t *testing.T, name string, v any) string {
 }
 
 // The committed valid pair passes: each route gets its component's package and
-// the access table is host/access's session roles.
+// the access table is host/access's session roles and the share viewer's, whose
+// actions are the binding the share registry gives its principal.
 func TestSurfaceMergesRoutesAndAccess(t *testing.T) {
 	graph := linkedGraph
 	surface, routes := filepath.Join("testdata", "surface-valid.json"), filepath.Join("testdata", "routes-valid.json")
@@ -92,8 +94,11 @@ func TestSurfaceMergesRoutesAndAccess(t *testing.T) {
 	if len(s.Routes) != 2 || s.Routes[0] != files {
 		t.Errorf("routes = %+v, want %+v first of two", s.Routes, files)
 	}
-	if len(s.Access) != len(AccessRoles) || len(s.Access["reader"]) == 0 || len(s.Packages) != len(pkgs) {
+	if len(s.Access) != len(AccessRoles)+1 || len(s.Access["reader"]) == 0 || len(s.Packages) != len(pkgs) {
 		t.Errorf("access = %v, packages = %v", s.Access, s.Packages)
+	}
+	if got := slices.Sorted(slices.Values(s.Access["share-viewer"])); !slices.Equal(got, slices.Sorted(slices.Values(sessionshare.ViewerRole().Actions))) || len(got) == 0 {
+		t.Errorf("the share-viewer row = %q, want its role's actions", got)
 	}
 	for _, args := range [][]string{{"-graph", graph, "-surface", surface}, {"-graph", graph, "-routes", routes}} {
 		if code := run(args, &stdout, &stderr); code != 2 {

@@ -622,8 +622,8 @@ func (b *bodyReader) overflow(ctx context.Context, stop func()) *Problem {
 }
 
 // decide is the access decision of the request (DH-D-API-3): a Public route
-// admits anyone; any other needs a peer; Admitted admits every peer and Owner the
-// owner only. An On rule resolves its From to resources first, so an unknown
+// admits anyone; any other needs a peer; Admitted admits every peer that is not
+// RoleOnly and Owner the owner only. An On rule resolves its From to resources first, so an unknown
 // resource is 404 before any decision, then host.access decides; a denial is 403
 // access/denied with the decision's reason.
 func (r *Routes) decide(rq *Request, e *entry) *Problem {
@@ -636,6 +636,9 @@ func (r *Routes) decide(rq *Request, e *entry) *Problem {
 	}
 	switch rule.Kind() {
 	case access.RuleAdmitted:
+		if rq.peer.Principal().RoleOnly() {
+			return &Problem{Status: http.StatusForbidden, Code: CodeDenied}
+		}
 		return nil
 	case access.RuleOwner:
 		if rq.peer.Principal().IsOwner() {
@@ -879,12 +882,22 @@ func (r *Routes) reply(w http.ResponseWriter, req *http.Request, e *entry, resp 
 			writeProblem(w, req, &Problem{Status: http.StatusInternalServerError, Code: CodeInternal, RequestID: rq.requestID})
 			return
 		}
+		for _, c := range v.cookies {
+			http.SetCookie(w, c)
+		}
+		if v.exchange {
+			h.Set(HeaderReferrerPolicy, referrerExchange)
+		}
 		if isHTMX(req) {
 			// A full navigation: a page's stream and its tab are bound to the
 			// document, so an in-page swap (HX-Location) would leave them on the
 			// page the action came from.
 			h.Set("HX-Redirect", v.url)
 			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		if v.exchange {
+			writeOnward(w, req, v.url)
 			return
 		}
 		h.Set("Location", v.url)

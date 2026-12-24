@@ -12,6 +12,7 @@ import (
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/archtest"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/x/sessionshare"
 )
 
 // SurfaceFile is the static reader's output (tools/harness-gate/surface.File,
@@ -64,8 +65,8 @@ const WebProfile = "web"
 // model vendor's.
 const AuthPackage = archtest.HarnessModule + "/internal/host/auth"
 
-// AccessRoles are the named roles the access table is filled from (Stage 10.1
-// adds the viewer role).
+// AccessRoles are the named session roles the access table is filled from;
+// accessTable adds the share viewer's.
 var AccessRoles = []string{"reader", "operator", "admin"}
 
 // readSurface merges the reader's surface, the run-time routes, the graph and
@@ -200,7 +201,8 @@ func hasSegment(pattern, word string) bool {
 	return false
 }
 
-// accessTable is the run-time access table: each named role's actions.
+// accessTable is the run-time access table: each named role's actions, and the
+// share viewer's (rule 6), read from the role its policy binds.
 func accessTable() map[string][]string {
 	table := map[string][]string{}
 	for _, name := range AccessRoles {
@@ -208,6 +210,8 @@ func accessTable() map[string][]string {
 			table[name] = role.Actions
 		}
 	}
+	viewer := sessionshare.ViewerRole()
+	table[viewer.Name] = viewer.Actions
 	return table
 }
 

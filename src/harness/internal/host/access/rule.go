@@ -32,7 +32,8 @@ const (
 	RuleOwner
 	// RuleOn decides the route's action on the resources its From resolve to.
 	RuleOn
-	// RuleAdmitted admits every admitted principal, owner or not.
+	// RuleAdmitted admits every admitted principal, owner or not, except one that
+	// is RoleOnly.
 	RuleAdmitted
 	// RulePublic needs no principal.
 	RulePublic
@@ -75,7 +76,8 @@ func On(from ...From) Rule {
 	return Rule{kind: RuleOn, from: append([]From(nil), from...)}
 }
 
-// Admitted is the rule that admits every admitted principal, owner or not.
+// Admitted is the rule that admits every admitted principal, owner or not, except
+// a share viewer (Principal.RoleOnly).
 func Admitted() Rule { return Rule{kind: RuleAdmitted} }
 
 // Public is the rule that needs no principal. class is A18's ClassAnonymous or

@@ -19,6 +19,7 @@ import (
 	"unicode"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/assets"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/msg"
@@ -112,7 +113,7 @@ func Favicons() []favicon {
 	return []favicon{{Href: assets.URL(assets.Favicon)}, {Href: assets.URL(assets.FaviconDark), Media: "(prefers-color-scheme: dark)"}}
 }
 
-// header is the data of the header view.
+// header is the data of the header view; an empty Home draws no link.
 type header struct {
 	Identity
 	Home    string
@@ -121,9 +122,9 @@ type header struct {
 }
 
 var views = template.Must(ui.Template("brand").Parse(
-	`{{define "brand.header"}}<a class="brand" href="{{.Home}}" aria-label="{{t .HomeKey .Name}}">` +
+	`{{define "brand.header"}}{{if .Home}}<a class="brand" href="{{.Home}}" aria-label="{{t .HomeKey .Name}}">{{else}}<span class="brand">{{end}}` +
 		`<svg class="brand-mark" width="{{.Size}}" height="{{.Size}}" aria-hidden="true" focusable="false"><use href="{{.MarkHref}}"></use></svg>` +
-		`<span class="brand-name">{{.Name}}</span></a>{{end}}` +
+		`<span class="brand-name">{{.Name}}</span>{{if .Home}}</a>{{else}}</span>{{end}}{{end}}` +
 		`{{define "brand.head"}}{{range .Icons}}<link rel="icon" type="image/svg+xml" href="{{.Href}}"{{with .Media}} media="{{.}}"{{end}}>{{end}}` +
 		`<link rel="manifest" href="{{.Manifest}}"><link rel="apple-touch-icon" href="{{.Touch}}">{{end}}`))
 
@@ -139,12 +140,17 @@ var (
 	headView   = ui.Register[head]("brand.head", views)
 )
 
-// Header draws id's mark and name for rq: a link home, named in rq's language.
+// Header draws id's mark and name for rq: a link home, named in rq's language, or
+// no link for a principal the home page refuses, such as a share viewer.
 func Header(rq ui.Req, id Identity) (ui.SafeHTML, error) {
 	if err := id.Validate(); err != nil {
 		return ui.SafeHTML{}, err
 	}
-	return headerView.HTML(rq, header{Identity: id, Home: Home, HomeKey: msg.BrandHome, Size: MarkSize})
+	home := Home
+	if (access.Principal{Kind: rq.Principal.Kind, ID: rq.Principal.ID}).RoleOnly() {
+		home = ""
+	}
+	return headerView.HTML(rq, header{Identity: id, Home: home, HomeKey: msg.BrandHome, Size: MarkSize})
 }
 
 // Head draws the favicon set's links and the install links: the web app

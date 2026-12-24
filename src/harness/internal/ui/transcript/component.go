@@ -79,6 +79,9 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 		Footer: func(env ui.Req, sid string) func(int64) (ui.SafeHTML, error) {
 			return fb.Controls(context.Background(), env, sid)
 		},
+		CanLoadImage: func(env ui.Req, sid string) bool {
+			return fb.Can(context.Background(), access.Principal{Kind: env.Principal.Kind, ID: env.Principal.ID}, remoteimage.RouteLoad, sid)
+		},
 		Redraw: func(env ui.Req, sid string, ev event.Event) (ui.SafeHTML, error) {
 			return fb.Redraw(context.Background(), env, sid, ev)
 		}})
