@@ -151,15 +151,25 @@ func fixture() (*list, *reads) {
 }
 
 func newNav(l *list, r *reads, interval time.Duration) *nav.Nav {
+	return nav.New(deps(l, r, interval))
+}
+
+func markedNav(l *list, r *reads, marks func(context.Context, ui.Req, session.ID) ui.SafeHTML) *nav.Nav {
+	d := deps(l, r, 0)
+	d.Marks = marks
+	return nav.New(d)
+}
+
+func deps(l *list, r *reads, interval time.Duration) nav.Deps {
 	var n int
 	var mu sync.Mutex
-	return nav.New(nav.Deps{
+	return nav.Deps{
 		Sessions: func() (nav.Lister, bool) { return l, true },
 		Access:   func() (access.Service, bool) { return access.NewService(nil), true },
 		Running:  l.isRunning, Pending: l.pendingAll, Reads: r,
 		RequestID: func() string { mu.Lock(); defer mu.Unlock(); n++; return fmt.Sprintf("req-%d", n) },
 		Interval:  interval,
-	})
+	}
 }
 
 var ownerReq = ui.Principal{Kind: access.KindOwner}
@@ -284,8 +294,25 @@ func TestAFailedTitleIsLoggedAndFallsBack(t *testing.T) {
 // #nav-list draws two workspaces with a pending, a running and an unread session
 // in each, in English and Chinese, as the committed golden (TC-08g).
 func TestListGolden(t *testing.T) {
+	// With the mark region declared and nothing contributed to it, the list is
+	// the same bytes as with none (P-42 (1)).
+	for _, declared := range []bool{false, true} {
+		t.Run(fmt.Sprintf("marks=%v", declared), func(t *testing.T) { listGolden(t, declared) })
+	}
+}
+
+func listGolden(t *testing.T, declared bool) {
 	l, r := fixture()
 	n := newNav(l, r, 0)
+	if declared {
+		root := cordis.New()
+		t.Cleanup(root.Dispose)
+		marks, err := nav.DeclareMarks(root, shell.New())
+		if err != nil {
+			t.Fatal(err)
+		}
+		n = markedNav(l, r, marks)
+	}
 	var b strings.Builder
 	for _, lang := range ui.Langs {
 		h, err := n.Render(context.Background(), ui.Req{Lang: lang, Principal: ownerReq, FormToken: "form-p1"}, shell.Scope{Session: "a2"}, ui.SafeHTML{})

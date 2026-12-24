@@ -36,6 +36,13 @@ const uploadOrigin = "http://dsh.test"
 // recorded.
 func uploadRig(t *testing.T) (*web.Routes, *attachments.Store, *recordingDrafts, *promptCommands) {
 	t.Helper()
+	routes, as, _, drafts, cmds := uploadRigWith(t)
+	return routes, as, drafts, cmds
+}
+
+// uploadRigWith is uploadRig that also answers the routes' attachment store.
+func uploadRigWith(t *testing.T) (*web.Routes, *attachments.Store, sessions.Attachments, *recordingDrafts, *promptCommands) {
+	t.Helper()
 	r := root(t)
 	st, _ := seed(t, r, "reply")
 	l := home.New(t.TempDir())
@@ -43,19 +50,19 @@ func uploadRig(t *testing.T) (*web.Routes, *attachments.Store, *recordingDrafts,
 		t.Fatal(err)
 	}
 	as := must(attachments.New(must(blob.New(l)), attachments.Config{MaxFileBytes: 1 << 20}))
-	owners := must(sessions.OpenOwners(bg, st))
+	at := sessions.StoreAttachments(as, must(sessions.OpenOwners(bg, st)))
 	drafts := &recordingDrafts{}
 	cmds := &promptCommands{}
 	q := query.New(st)
 	d := sessions.Deps{
 		Commands:    func() (conversation.Commands, bool) { return cmds, true },
 		Query:       func() (*query.Service, bool) { return q, true },
-		Attachments: func() (sessions.Attachments, bool) { return sessions.StoreAttachments(as, owners), true },
+		Attachments: func() (sessions.Attachments, bool) { return at, true },
 		Drafts:      func() (sessions.Drafts, bool) { return drafts, true },
 	}
 	routes := table(t, r, d, access.Stores{Sessions: q}, func() string { return uploadOrigin })
 	routes.SetActivator(sessions.Activator(d))
-	return routes, as, drafts, cmds
+	return routes, as, at, drafts, cmds
 }
 
 type file struct {
@@ -195,6 +202,44 @@ func TestAttachmentRefsAreScopedToTheUploadingSession(t *testing.T) {
 	}
 }
 
+// An upload is referenced by a session's transcript only once a message that
+// session admitted carries it; a staged upload never sent, or another
+// session's, is not, so session.attachment refuses it to a share viewer (C228).
+func TestUploadIsReferencedOnlyOnceSent(t *testing.T) {
+	l := home.New(t.TempDir())
+	if err := home.Ensure(l); err != nil {
+		t.Fatal(err)
+	}
+	as := must(attachments.New(must(blob.New(l)), attachments.Config{MaxFileBytes: 1 << 20}))
+	st, _ := seed(t, root(t), "reply")
+	a := sessions.StoreAttachments(as, must(sessions.OpenOwners(bg, st))).(sessions.Referenced)
+	sent := must(a.(sessions.Attachments).Save(bg, "s1", "sent.txt", strings.NewReader("sent")))
+	staged := must(a.(sessions.Attachments).Save(bg, "s1", "staged.txt", strings.NewReader("staged")))
+	if ok, err := a.Referenced(bg, "s1", sent.Ref); err != nil || ok {
+		t.Fatalf("unsent upload referenced: %v %v", ok, err)
+	}
+	if err := a.Refer(bg, "s1", []string{sent.Ref}); err != nil {
+		t.Fatal(err)
+	}
+	reopened := sessions.StoreAttachments(as, must(sessions.OpenOwners(bg, st))).(sessions.Referenced)
+	for _, c := range []struct {
+		id   session.ID
+		ref  string
+		want bool
+	}{{"s1", sent.Ref, true}, {"s1", staged.Ref, false}, {"s2", sent.Ref, false}} {
+		if ok, err := reopened.Referenced(bg, c.id, c.ref); err != nil || ok != c.want {
+			t.Fatalf("Referenced(%s, %s) = %v %v, want %v", c.id, c.ref, ok, err, c.want)
+		}
+	}
+	// A ref s2 names in its transcript but never uploaded is still not served.
+	if err := a.Refer(bg, "s2", []string{sent.Ref}); err != nil {
+		t.Fatal(err)
+	}
+	if ok, _ := a.Referenced(bg, "s2", sent.Ref); ok {
+		t.Fatal("s2 references an upload it never made")
+	}
+}
+
 // recordingDrafts records the refs Attached lists and the sends Sent clears;
 // Staged answers staged for the draft at stagedID and stagedRev.
 type recordingDrafts struct {
@@ -227,13 +272,55 @@ type promptCommands struct {
 	conversation.Commands
 	mu  sync.Mutex
 	got []conversation.PromptRequest
+	// dedupe answers a repeated request id with the first receipt, marked
+	// Duplicate, as conversation's send does.
+	dedupe bool
 }
 
 func (c *promptCommands) Prompt(_ context.Context, r conversation.PromptRequest) (conversation.Receipt, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	for _, g := range c.got {
+		if c.dedupe && g.RequestID == r.RequestID {
+			return conversation.Receipt{Session: r.Session, Message: r.RequestID, Seq: 1, Duplicate: true}, nil
+		}
+	}
 	c.got = append(c.got, r)
 	return conversation.Receipt{Session: r.Session, Message: r.RequestID, Seq: 1}, nil
+}
+
+// A retried send answered with the first message's receipt appended nothing,
+// so an upload its text names is not recorded as referenced; the first send's
+// upload is.
+func TestDuplicateSendReferencesNothing(t *testing.T) {
+	routes, _, at, _, cmds := uploadRigWith(t)
+	cmds.dedupe = true
+	var up struct{ Attachments []sessions.Attachment }
+	for _, name := range []string{"first.txt", "later.txt"} {
+		rec := postUpload(routes, []file{{name, []byte(name)}}, false)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("upload: %d %s", rec.Code, rec.Body)
+		}
+		var one struct{ Attachments []sessions.Attachment }
+		if err := json.Unmarshal(rec.Body.Bytes(), &one); err != nil {
+			t.Fatal(err)
+		}
+		up.Attachments = append(up.Attachments, one.Attachments...)
+	}
+	first, later := up.Attachments[0], up.Attachments[1]
+	token := func(a sessions.Attachment) string { return "[" + a.Name + "](dsh-attachment:" + a.Ref + ")" }
+	for _, text := range []string{token(first), token(later)} {
+		if rec := postPrompt(routes, url.Values{"requestId": {"r1"}, "text": {text}}); rec.Code != http.StatusOK {
+			t.Fatalf("prompt: %d %s", rec.Code, rec.Body)
+		}
+	}
+	ref := at.(sessions.Referenced)
+	if ok, err := ref.Referenced(bg, "s1", first.Ref); err != nil || !ok {
+		t.Fatalf("the admitted upload: referenced %v %v, want true", ok, err)
+	}
+	if ok, err := ref.Referenced(bg, "s1", later.Ref); err != nil || ok {
+		t.Fatalf("the duplicate's upload: referenced %v %v, want false", ok, err)
+	}
 }
 
 func postPrompt(routes *web.Routes, fields url.Values) *httptest.ResponseRecorder {

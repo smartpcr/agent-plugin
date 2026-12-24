@@ -214,10 +214,10 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 	if err != nil {
 		return err
 	}
-	if err := sh.Contribute(ctx, shell.Contribution{Region: shell.RegionHeader, ID: "keyhelp.link", Order: HeaderOrder,
+	if err := sh.Contribute(ctx, shell.ForAdmitted(shell.Contribution{Region: shell.RegionHeader, ID: "keyhelp.link", Order: HeaderOrder,
 		Render: func(_ context.Context, rq ui.Req, _ shell.Scope, _ ui.SafeHTML) (ui.SafeHTML, error) {
 			return Link(rq)
-		}}); err != nil {
+		}})); err != nil {
 		return err
 	}
 	_, err = routes.Handle(ctx, Route(r), KeymapRoute(r))

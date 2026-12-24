@@ -19,7 +19,7 @@ import (
 // catalogue key are the same type.
 type Key = ui.MsgKey
 
-// The Problem details of host/web (Stages 2.2..2.5). host/web declares the same
+// The Problem details and pages of host/web (Stages 2.2..2.5). host/web declares the same
 // strings as ui.MsgKey; the catalogue test checks it draws only these.
 const (
 	WebForgeryOrigin        Key = "web.forgery.origin"
@@ -52,6 +52,7 @@ const (
 	WebRefuseInternal       Key = "web.refuse.internal"
 	WebRefuseOther          Key = "web.refuse.other"
 	WebProblemRequest       Key = "web.problem.request"
+	WebOnward               Key = "web.onward"
 )
 
 // The explanations of one form issue (web.form.invalid's parameter), each taking
@@ -1193,13 +1194,42 @@ const (
 	ProductSignOut        Key = "product.sign-out"
 )
 
+// The read-only session share's owner badge, viewer banner, panel and list
+// (x.session-share, DH-D-XSHARE-2/3).
+const (
+	ShareBadge       Key = "share.badge"
+	ShareBanner      Key = "share.banner"
+	ShareUntil       Key = "share.until"
+	ShareJoined      Key = "share.joined"
+	ShareWaiting     Key = "share.waiting"
+	ShareStop        Key = "share.stop"
+	ShareAction      Key = "share.action"
+	ShareElsewhere   Key = "share.elsewhere"
+	ShareUnlabelled  Key = "share.unlabelled"
+	SharePanelTitle  Key = "share.panel.title"
+	ShareExposure    Key = "share.exposure"
+	ShareNotRedacted Key = "share.not-redacted"
+	ShareInvite      Key = "share.invite"
+	ShareLabel       Key = "share.label"
+	ShareLifetime    Key = "share.lifetime"
+	ShareAcknowledge Key = "share.acknowledge"
+	ShareCreate      Key = "share.create"
+	ShareLocal       Key = "share.local"
+	ShareLive        Key = "share.live"
+	ShareNone        Key = "share.none"
+	ShareListTitle   Key = "share.list.title"
+	ShareAudit       Key = "share.audit"
+	ShareOpen        Key = "share.open"
+	ShareEnded       Key = "share.ended"
+)
+
 var keys = []Key{
 	WebForgeryOrigin, WebForgeryToken, WebUploadNotMultipart, WebBodyUnreadable, WebBodyTooLarge,
 	WebFormNotURLEncoded, WebFormUnparsable, WebFormNoFields, WebResourceNotFound, WebHandlerTimeout,
 	WebSessionNotLive, WebSessionNoResume, WebSessionResumeFailed, WebDownloadPrecondition, WebDownloadRange,
 	WebRouteChanged, WebFormInvalid, WebAccessNoPolicy, WebAccessDenied, WebRefuseSource, WebRefuseHost,
 	WebRefuseUntrustedPeer, WebRefuseTokenParameter, WebRefuseOrigin, WebRefuseUnauthorized, WebRefuseDenied,
-	WebRefuseStarting, WebRefuseInternal, WebRefuseOther, WebProblemRequest,
+	WebRefuseStarting, WebRefuseInternal, WebRefuseOther, WebProblemRequest, WebOnward,
 	WebFormIssueRequired, WebFormIssueUnknown, WebFormIssueType, WebFormIssueEnum, WebFormIssueTooShort,
 	WebFormIssueTooLong, WebFormIssueTooSmall, WebFormIssueTooLarge, WebFormIssueAbove, WebFormIssueBelow, WebFormIssuePattern, WebFormIssueOther,
 	WebFormIssueSeparator,
@@ -1345,6 +1375,7 @@ var keys = []Key{
 	ProductNotifyTurnOn, ProductNotifyTurnOff, ProductNotifyTest, ProductNotifyTestText, ProductInstallHint, ProductSignOut,
 	ProductStopAgents, ProductStopQueued, ProductStopJobs, ProductStopSchedules, ProductStopFailed, ProductStopUnread, AttentionApproval, AttentionQuestion, AttentionTurn, ProductAboutPeerRule,
 	ProductAboutExposed, ProductAboutExposedNo, ProductAboutNotices,
+	ShareBadge, ShareBanner, ShareUntil, ShareJoined, ShareWaiting, ShareStop, ShareAction, ShareElsewhere, ShareUnlabelled, SharePanelTitle, ShareExposure, ShareNotRedacted, ShareInvite, ShareLabel, ShareLifetime, ShareAcknowledge, ShareCreate, ShareLocal, ShareLive, ShareNone, ShareListTitle, ShareAudit, ShareOpen, ShareEnded,
 }
 
 // Keys are the typed keys, in declaration order.

@@ -449,7 +449,7 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 	if err != nil {
 		return err
 	}
-	if err := sh.Contribute(ctx, HeaderLink()); err != nil {
+	if err := sh.Contribute(ctx, shell.Permitted(ctx, RouteOpen, HeaderLink())); err != nil {
 		return err
 	}
 	routes, err := web.Key.Get(ctx)

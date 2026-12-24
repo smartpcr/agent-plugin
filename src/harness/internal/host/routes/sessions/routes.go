@@ -733,6 +733,11 @@ func (h *handlers) prompt(rq *web.Request) web.Response {
 			return abad
 		}
 		r, err = cmds.Prompt(rq.Context(), conversation.PromptRequest{Session: sessionOf(rq), RequestID: f.RequestID, Text: text, Images: images, Steer: f.Steer, By: by})
+		// A duplicate receipt appended nothing: the retry's payload is not the
+		// committed message, so it references no upload.
+		if err == nil && !r.Duplicate {
+			h.refer(rq, text, images)
+		}
 	}
 	if err != nil {
 		return h.fail(rq, err)
@@ -1120,7 +1125,37 @@ func (h *handlers) attachment(rq *web.Request) web.Response {
 	if bad != nil {
 		return bad
 	}
-	_, body, err := at.Open(rq.Context(), sessionOf(rq), rq.Param("ref"))
+	sid, ref := sessionOf(rq), rq.Param("ref")
+	if !rq.Principal().IsOwner() {
+		ok := false
+		r, can := at.(Referenced)
+		if can {
+			var err error
+			if ok, err = r.Referenced(rq.Context(), sid, ref); err != nil {
+				return h.fail(rq, err)
+			}
+		}
+		if !ok && can {
+			// A message sent before the record existed: the session's own
+			// upload, named by one of its user messages, is referenced too.
+			if _, body, err := at.Open(rq.Context(), sid, ref); err == nil {
+				body.Close()
+				if ok, err = h.namedByTranscript(rq.Context(), sid, ref); err != nil {
+					return h.fail(rq, err)
+				}
+				if ok {
+					if err := r.Refer(rq.Context(), sid, []string{ref}); err != nil {
+						h.log("routes/sessions: record the attachment %s sent: %v", sid, err)
+					}
+				}
+			}
+		}
+		if !ok {
+			// The same answer whether the upload exists or not (P-42 (2)).
+			return &web.Problem{Status: http.StatusForbidden, Code: web.CodeDenied}
+		}
+	}
+	_, body, err := at.Open(rq.Context(), sid, ref)
 	if err != nil {
 		if p := attachmentProblem(err); p != nil {
 			return p
@@ -1159,6 +1194,41 @@ func (h *handlers) attachment(rq *web.Request) web.Response {
 		opts = append(opts, web.Disposition(name))
 	}
 	return web.Bytes("application/octet-stream", body, opts...)
+}
+
+// namedByTranscript reports whether a user message in session sid's journal
+// carries ref (messageRefs); a message that only mentions the ref in its words
+// does not. A staged upload never sent is in no message, so it stays unreferenced.
+func (h *handlers) namedByTranscript(ctx context.Context, sid session.ID, ref string) (bool, error) {
+	st, ok := h.d.Store()
+	if !ok || ref == "" {
+		return false, nil
+	}
+	rd, err := st.OpenRead(ctx, string(sid))
+	if err != nil {
+		return false, err
+	}
+	defer rd.Close(ctx)
+	const page = 256
+	for from := event.Seq(0); ; {
+		recs, err := rd.Read(ctx, from, page, store.ReadOptions{})
+		if err != nil || len(recs) == 0 {
+			return false, err
+		}
+		for _, r := range recs {
+			if r.Type != event.UserMessage.Name() {
+				continue
+			}
+			p, err := event.UserMessage.Decode(r)
+			if err != nil {
+				continue // no page can draw it, so it shows no attachment
+			}
+			if slices.Contains(messageRefs(p.Message), ref) {
+				return true, nil
+			}
+		}
+		from = recs[len(recs)-1].Seq + 1
+	}
 }
 
 // CompletionFile is the completion kind of a workspace's files.
