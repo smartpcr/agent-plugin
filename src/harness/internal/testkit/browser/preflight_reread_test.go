@@ -46,10 +46,23 @@ func TestPreflightReadsASlowVersionAgain(t *testing.T) {
 				}
 				return subprocess.Result{Stdout: subprocess.Output{Bytes: []byte("Chromium " + version + "\n")}}, nil
 			}
-			start := time.Now()
-			info, err := Probe{run: run}.Preflight(t.Context())
-			if took := time.Since(start); took > 11*time.Second {
-				t.Errorf("the preflight took %s, want within 11s", took)
+			preflight := func() (Info, error) {
+				mu.Lock()
+				bounds = nil
+				mu.Unlock()
+				start := time.Now()
+				info, err := Probe{run: run}.Preflight(t.Context())
+				if took := time.Since(start); took > 11*time.Second {
+					t.Errorf("the preflight took %s, want within 11s", took)
+				}
+				return info, err
+			}
+			var info Info
+			var err error
+			if c.want == ReasonUnavailable {
+				info, err = preflightOfARunStub(t, preflight)
+			} else {
+				info, err = preflight()
 			}
 			wantReason(t, err, c.want)
 			if c.major < MinMajor && (info.Major != c.major || info.Version != version) {

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -103,7 +104,7 @@ func TestPreflightUnavailable(t *testing.T) {
 	t.Run("exits on start", func(t *testing.T) {
 		t.Setenv(EnvBrowser, stub(t))
 		t.Setenv("DSH_STUBBROWSER_VERSION", strconv.Itoa(MinMajor)+".0.0.0")
-		_, err := Preflight(t.Context())
+		_, err := preflightOfARunStub(t, func() (Info, error) { return Preflight(t.Context()) })
 		wantReason(t, err, ReasonUnavailable)
 	})
 }
@@ -266,6 +267,29 @@ func TestNewOnAnEndedContextFails(t *testing.T) {
 func stub(t *testing.T) string {
 	t.Helper()
 	return dshbin.Program(t, "./internal/testkit/browser/testdata/stubbrowser")
+}
+
+// preflightOfARunStub is preflight's result over a stub that exits on start. The
+// stub records its headless start just before it exits. A loaded machine can reach
+// the start timeout before the stub runs; such a run proves nothing about a browser
+// that exits, so it is made again, at most three times in all.
+func preflightOfARunStub(t *testing.T, preflight func() (Info, error)) (Info, error) {
+	t.Helper()
+	dir := t.TempDir()
+	for run := 1; ; run++ {
+		record := filepath.Join(dir, strconv.Itoa(run))
+		t.Setenv("DSH_STUBBROWSER_PIDS", record)
+		deadline := time.Now().Add(StartTimeout)
+		info, err := preflight()
+		st, serr := os.Stat(record)
+		if serr == nil && st.ModTime().Before(deadline) {
+			return info, err
+		}
+		if run == 3 || !herr.Has(err, ReasonStartTimeout) {
+			t.Fatalf("run %d: the stub did not run in time (%v): %v", run, serr, err)
+		}
+		t.Logf("run %d: the stub had not run by the start timeout", run)
+	}
 }
 
 func wantReason(t *testing.T, err error, want herr.Reason) {
