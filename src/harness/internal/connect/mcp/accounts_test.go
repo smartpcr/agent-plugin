@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
@@ -40,6 +41,9 @@ type linkedWeb struct {
 	pause *pausing
 	gate  *sharing.Gate
 	accts *mcp.Accounts
+	reg   *approver
+	// reached counts the requests that reached the server with a live token.
+	reached *atomic.Int32
 	// callback replays the browser's return and answers its status.
 	callback func() int
 	// logs holds the host log's messages.
@@ -50,11 +54,12 @@ func linkWeb(t *testing.T, o fakeoauth.Options) linkedWeb {
 	t.Helper()
 	o.ClientID = "dsh"
 	iss := fakeoauth.New(t, o)
-	srv := stubmcp.HTTPOAuth(t, stubmcp.Options{}, iss.URL, iss.Valid).HTTP.URL
+	reached, reg := &atomic.Int32{}, &approver{}
+	srv := stubmcp.HTTPOAuth(t, stubmcp.Options{}, iss.URL, func(tok string) bool { reached.Add(1); return iss.Valid(tok) }).HTTP.URL
 	root, svc, _ := promptEnv(t)
 	logs := &cordis.MemoryExporter{}
 	root.Loggers().AddExporter(logs)
-	confine(t, root, &approver{}, nil)
+	confine(t, root, reg, nil)
 	use := func(c *cordis.Component, cfg any) *cordis.Fiber {
 		t.Helper()
 		f, err := root.Use(c, cfg)
@@ -137,7 +142,7 @@ func linkWeb(t *testing.T, o fakeoauth.Options) linkedWeb {
 	if a := accts.Accounts(ctx); len(a) != 1 || a[0].Phase != oauth.Linked {
 		t.Fatalf("accounts %+v; want web linked", a)
 	}
-	return linkedWeb{root: root, svc: svc, iss: iss, store: store, pause: pause, gate: gate, accts: accts, callback: get, logs: logs}
+	return linkedWeb{root: root, svc: svc, iss: iss, store: store, pause: pause, gate: gate, accts: accts, callback: get, logs: logs, reg: reg, reached: reached}
 }
 
 // pausing is the file store whose next write of an access token, once armed,

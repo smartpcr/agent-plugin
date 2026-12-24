@@ -149,6 +149,33 @@ func TestEveryStateMatchesItsGolden(t *testing.T) {
 	}
 }
 
+// P-214 (6): mcp/authorization-required at resolve is a call that never started,
+// so its tool/result alone starts the card and it reads not-started; from the
+// body, where the call had its record and its approval, it reads failed. The
+// journal drawn live and read again folds the same.
+func TestAuthorizationRefusalReadsByItsStage(t *testing.T) {
+	const text = `mcp/authorization-required: MCP server "web" needs its account linked; nothing was sent`
+	refusal := func(stage string) event.Draft {
+		return resultDraft(true, `{"code":"mcp/authorization-required","stage":"`+stage+`","by":"mcp.fleet/account"}`, text)
+	}
+	for _, tc := range []struct {
+		name string
+		evs  []event.Event
+		want State
+	}{
+		{"resolve", events(refusal("resolve")), NotStarted},
+		{"body", events(callDraft(), askedDraft(), decidedDraft(approval.OutcomeAllowedOnce), refusal("body")), Failed},
+	} {
+		f := fold(t, tc.evs)
+		if f.State != tc.want || f.Result == nil || f.Result.Code != "mcp/authorization-required" {
+			t.Fatalf("%s: folds to %s with %+v; want %s with the code", tc.name, f.State, f.Result, tc.want)
+		}
+		if h := must(HTML(ui.Req{Lang: ui.Langs[0]}, f)).String(); !strings.Contains(h, `data-state="`+string(tc.want)+`"`) || !strings.Contains(h, "mcp/authorization-required") {
+			t.Fatalf("%s draws %s", tc.name, h)
+		}
+	}
+}
+
 // A preparing card shows the argument fields complete so far while the model
 // writes the call (DH-D-UTIL-12, TC-28 gate half): its argument deltas fed one
 // byte per frame through the transcript's live tail (Service.Live, the path

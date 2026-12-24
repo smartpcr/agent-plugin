@@ -439,7 +439,7 @@ func (m *Manager) Accounts(ctx context.Context) []Account {
 			if v.Problem == "" {
 				v.Problem = "secret/unreadable"
 			}
-		case ok && (a.expired || !g.HasRefresh && !g.Expires.IsZero() && !m.o.Now().Before(g.Expires)):
+		case ok && m.lapsed(a, g):
 			v.Phase, v.Scope, v.Expires = Expired, g.Scope, g.Expires
 		case ok:
 			v.Phase, v.Scope, v.Expires = Linked, g.Scope, g.Expires
@@ -451,6 +451,31 @@ func (m *Manager) Accounts(ctx context.Context) []Account {
 		out = append(out, v)
 	}
 	return out
+}
+
+// NeedsLink reports whether a request to server would be refused for want of a
+// usable grant: there is none, or it expired and cannot be refreshed. A link that
+// has started changes nothing until it is saved. It is false for a server without
+// an account here and for a grant the secret store cannot read. Like Accounts it
+// sends nothing and may be called often.
+func (m *Manager) NeedsLink(ctx context.Context, server string) bool {
+	a := m.accounts[server]
+	if a == nil {
+		return false
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	g, ok, err := m.recent(ctx, a)
+	if err != nil {
+		return herr.Has(err, ReasonAuthorizationRequired)
+	}
+	return !ok || m.lapsed(a, g)
+}
+
+// lapsed reports whether a's grant g no longer serves and cannot be refreshed.
+// The caller holds a.mu.
+func (m *Manager) lapsed(a *account, g grant) bool {
+	return a.expired || !g.HasRefresh && !g.Expires.IsZero() && !m.o.Now().Before(g.Expires)
 }
 
 // Transport is the round tripper of requests to server: each request carries

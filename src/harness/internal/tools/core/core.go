@@ -45,16 +45,17 @@ type layer struct {
 	guards   map[uint64]named[tools.Guard]
 	shapers  map[uint64]named[tools.Shaper]
 	finals   map[uint64]named[tools.Shaper] // run after every ordinary shaper
-	spill    *named[tools.SpillShaper]      // the layer's one spill seat
-	scripts  map[uint64]named[[]string]     // hosting tools AllowScriptCalls names
-	host     *named[tools.ScriptHost]       // the layer's one endpoint seat
+	refusals map[uint64]named[tools.Refusal]
+	spill    *named[tools.SpillShaper]  // the layer's one spill seat
+	scripts  map[uint64]named[[]string] // hosting tools AllowScriptCalls names
+	host     *named[tools.ScriptHost]   // the layer's one endpoint seat
 	next     uint64
 }
 
 func newLayer() *layer {
 	return &layer{tools: map[string]*tools.Declaration{}, owners: map[string]uint64{}, filters: map[uint64]tools.Filter{},
 		policies: map[uint64]named[tools.Policy]{}, guards: map[uint64]named[tools.Guard]{}, shapers: map[uint64]named[tools.Shaper]{},
-		finals: map[uint64]named[tools.Shaper]{}, scripts: map[uint64]named[[]string]{}}
+		finals: map[uint64]named[tools.Shaper]{}, refusals: map[uint64]named[tools.Refusal]{}, scripts: map[uint64]named[[]string]{}}
 }
 
 // registry is the tools.Service.

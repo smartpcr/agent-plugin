@@ -171,6 +171,23 @@ func (a *Accounts) Accounts(ctx context.Context) []oauth.Account {
 	return out
 }
 
+// needsLink reports whether server is an oauth server without a usable grant
+// (oauth.Manager.NeedsLink). It needs only the secret store, and is false while
+// there is none.
+func (a *Accounts) needsLink(ctx context.Context, server string) bool {
+	if !slices.ContainsFunc(a.servers, func(s oauth.Server) bool { return s.Name == server }) {
+		return false
+	}
+	m := a.m.Load()
+	if m == nil {
+		var err error
+		if m, err = a.offline(); err != nil {
+			return false
+		}
+	}
+	return m.NeedsLink(ctx, server)
+}
+
 // Connectors is the hosted connectors' part of accounts, an answer of
 // Accounts. It reads nothing.
 func (a *Accounts) Connectors(accounts []oauth.Account) []connector.AccountView {

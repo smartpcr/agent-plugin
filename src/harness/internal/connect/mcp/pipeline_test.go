@@ -24,10 +24,15 @@ import (
 type approver struct {
 	human.Registry
 	asks atomic.Int32
+	// during, when set, runs while the ask waits, before it is allowed.
+	during func()
 }
 
 func (a *approver) Ask(context.Context, human.Item) (human.Answer, human.Actor, error) {
 	a.asks.Add(1)
+	if a.during != nil {
+		a.during()
+	}
 	return human.Answer{Outcome: human.OutcomeAllowedOnce}, human.Actor{Channel: "tui", Name: "ana"}, nil
 }
 
