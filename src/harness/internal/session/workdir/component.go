@@ -31,7 +31,8 @@ var ServiceKey = cordis.NewServiceKey[*Service]("session.workdir.service")
 // mounted fails as a seam failure (fs/io), never as the directory's absence.
 //
 // It also keeps this host's sessions out of a directory another host is removing
-// (Moves), through whichever session store is mounted when they move or start.
+// (Moves), through whichever session store is mounted when they move, start or are
+// reopened.
 var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) error {
 	reg, err := views.Key.Get(ctx)
 	if err != nil {
@@ -44,7 +45,8 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 	moves := &liveMoves{ctx: ctx}
 	s.AddGuard(moves.guard)
 	if _, err := session.Created.On(ctx, func(_ *cordis.Context, a session.CreatedArgs) error {
-		return moves.admit(ctx.Lifetime(), a.Session)
+		life := ctx.Lifetime()
+		return moves.admit(life, func() (string, error) { return s.at(life, a.Session) })
 	}); err != nil {
 		return err
 	}

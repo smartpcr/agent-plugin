@@ -757,6 +757,91 @@ func moveAndCleanup(t *testing.T, core bool) {
 	})
 }
 
+// An archived session that nobody has open does not keep the checkout, but it may
+// be opened again at any time. Another host that opens it as Git is about to
+// remove the checkout is refused; one that opened it just before the removal was
+// on record keeps the checkout. Where the session is now decides, not where it
+// started.
+func TestReopenAndCleanupExcludeEachOther(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		core, moved, left, early bool
+	}{
+		"started there":                          {},
+		"started there, core host":               {core: true},
+		"moved there":                            {moved: true},
+		"moved there, core host":                 {core: true, moved: true},
+		"started there and left":                 {left: true},
+		"moved there, open first":                {moved: true, early: true},
+		"moved there, open first on a core host": {core: true, moved: true, early: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			a, b := hostPair(t, c.core)
+			owner := a.session(t)
+			p := must(a.Create(bg, owner.ID(), worktree.CreateRequest{Name: "tree"}))
+			must(a.Exit(bg, owner.ID()))
+			hdr := session.Header{Cwd: p.Path}
+			if c.moved {
+				hdr.Cwd = b.repo
+			}
+			visitor := b.open(t, hdr)
+			if c.moved {
+				must(b.wd.Change(bg, visitor.ID(), p.Path))
+			}
+			if c.left {
+				must(b.wd.Change(bg, visitor.ID(), b.repo))
+			}
+			must(visitor.Append(bg, must(event.TurnStartType.Draft(event.TurnStart{Turn: 1}))))
+			b.wd.Detach(visitor.ID())
+			if err := visitor.Close(bg); err != nil {
+				t.Fatal(err)
+			}
+
+			// The last look at the checkout comes before the removal is on record.
+			at := "remove"
+			if c.early {
+				at = "--git-dir"
+			}
+			tried := false
+			a.box.before = func(_ sandbox.Policy, argv []string) error {
+				if tried || !slices.Contains(argv, at) {
+					return nil
+				}
+				tried = true
+				h, _, err := b.svc.Open(bg, nil, visitor.ID(), session.OpenOptions{})
+				if err == nil {
+					t.Cleanup(func() { _ = h.Close(bg) })
+				}
+				if got, _ := herr.ReasonOf(err); !c.left && !c.early && got != workdir.CodeRemoving {
+					t.Errorf("opened during the removal: %v, want %s", err, workdir.CodeRemoving)
+				} else if (c.left || c.early) && err != nil {
+					t.Errorf("open: %v", err)
+				}
+				return nil
+			}
+			if err := a.Cleanup(bg, owner.ID(), worktree.CauseArchive); err != nil || !tried {
+				t.Fatalf("cleanup: %v, tried %v", err, tried)
+			}
+			ps := must(a.Pending(bg, owner.ID()))
+			if exists(p.Path) != c.early || c.early && (len(ps) != 1 || ps[0].Reason != worktree.ReasonReferenced) {
+				t.Fatalf("present %v, pending %+v; want it kept %v", exists(p.Path), ps, c.early)
+			}
+			if c.left || c.early {
+				return
+			}
+			// The refusal lasts only as long as the removal, and lost nothing.
+			h, _, err := b.svc.Open(bg, nil, visitor.ID(), session.OpenOptions{})
+			if err != nil || h.Len() < visitor.Len() {
+				t.Fatalf("open after the removal: %v", err)
+			}
+			if err := h.Close(bg); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
 // An empty directory at the path of a create that was cut short may be
 // anybody's: Restore leaves it, and completes once it is out of the way.
 func TestRestoreKeepsAnEmptyDirectory(t *testing.T) {

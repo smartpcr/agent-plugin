@@ -333,6 +333,16 @@ func (s *Service) read(ctx context.Context, e *entry) (WorkingDirectory, error) 
 	return s.h.Get(snap)
 }
 
+// at is where session x is, attached or not: where its log puts it, or where it
+// starts while its log is empty.
+func (s *Service) at(ctx context.Context, x session.Session) (string, error) {
+	if x.Len() == 0 {
+		return x.Header().Cwd, nil
+	}
+	wd, err := s.read(ctx, &entry{s: x})
+	return wd.Path, err
+}
+
 // Change moves session id's working directory to path, for the host. The path
 // must be absolute and name an existing directory through the seam; its
 // canonical form is recorded with its project root and workspace. The change

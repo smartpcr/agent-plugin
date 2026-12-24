@@ -12,8 +12,8 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 )
 
-// CodeRemoving: the directory is being removed, so no session may move or start
-// there.
+// CodeRemoving: the directory is being removed, so no session may move, start or
+// be opened there.
 const CodeRemoving herr.Reason = "workdir/removing"
 
 // MovesNamespace holds the moves under way and the directories being removed.
@@ -140,14 +140,12 @@ func (m *Moves) Guard(ctx context.Context, id session.ID, dir string) (settled f
 	return m.dropped(ctx, moveKey(id)), nil
 }
 
-// Admit refuses a new session that starts in a directory being removed. The
-// store has the session already, so either this sees the removal or the remover,
-// which reads the store after Remove, sees the session.
-func (m *Moves) Admit(ctx context.Context, x session.ReadSession) error {
-	cwd := x.Header().Cwd
-	if x.Len() > 0 || cwd == "" {
-		return nil
-	}
+// Admit refuses a session that becomes live, new or reopened, in a directory
+// being removed; at gives the session's directory, and is asked only while
+// something is being removed. The store has the session and this host's lease on
+// it already, so either this sees the removal or the remover, which reads the
+// store after Remove, sees the session held.
+func (m *Moves) Admit(ctx context.Context, at func() (string, error)) error {
 	dead, err := m.dead(ctx)
 	if err != nil {
 		return err
@@ -156,17 +154,25 @@ func (m *Moves) Admit(ctx context.Context, x session.ReadSession) error {
 	for _, k := range m.ns.Keys() {
 		if x, ok, err := m.ns.Get(k); err != nil {
 			return err
-		} else if ok && !dead[x.Instance] {
+		} else if ok && x.Removing && !dead[x.Instance] {
 			live = append(live, x)
 		}
 	}
-	return refuse(live, Resolved(cwd))
+	if len(live) == 0 {
+		return nil
+	}
+	dir, err := at()
+	if err != nil || dir == "" {
+		return err
+	}
+	return refuse(live, Resolved(dir))
 }
 
 // Remove says that dir is about to be removed for session owner: until done is
-// called, or this host stops, no session of the home moves or starts there. busy
-// is true, and nothing is said, when another session is moving there already.
-// Every move that was finished before is in the store by the time this returns.
+// called, or this host stops, no session of the home moves, starts or is opened
+// there. busy is true, and nothing is said, when another session is moving there
+// already. Every move that was finished before, and the lease of every session
+// that is open, is in the store by the time this returns.
 func (m *Moves) Remove(ctx context.Context, dir string, owner session.ID) (done func(), busy bool, err error) {
 	dir = Resolved(dir)
 	key := "remove-" + dir
@@ -241,10 +247,10 @@ func (l *liveMoves) guard(ctx context.Context, id session.ID, dir string) (func(
 	return m.Guard(ctx, id, dir)
 }
 
-func (l *liveMoves) admit(ctx context.Context, x session.ReadSession) error {
+func (l *liveMoves) admit(ctx context.Context, at func() (string, error)) error {
 	m, err := l.get(ctx)
 	if m == nil || err != nil {
 		return err
 	}
-	return m.Admit(ctx, x)
+	return m.Admit(ctx, at)
 }
