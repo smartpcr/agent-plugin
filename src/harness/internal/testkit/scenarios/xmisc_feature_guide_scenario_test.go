@@ -69,7 +69,7 @@ func TestModelPointsToAnOptionalFeature(t *testing.T) {
 	}, func(s *scenario.S) {
 		model := claudeCodeRoute.model(t)
 		xmiscModelPreflight(t, s.Bin, model)
-		c := m5Chromium(t)
+		c := m5Chromium(t, s)
 		text := layerInput(t, "DSH_SCENARIO_XMISC4_LAYER", "a profile layer stacking x.feature-guide on and x.reasoning-translation off",
 			map[string]string{"route": claudeCodeRoute.ID, "model": model, "workspace": s.Workspace})
 		web, headless := xmisc4Layer(t, s, "web", text), xmisc4Layer(t, s, "headless", text)
