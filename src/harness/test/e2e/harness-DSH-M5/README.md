@@ -770,6 +770,13 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   a background run whose node shows its job. Each scenario runs the owning package's test uncached. Set
   `DSH_BROWSER` to a Chrome; without it the last scenario fails:
   `GOWORK=off go -C src/harness test -v -count=1 -timeout 15m -tags e2e -run '^TestE2E_connections_and_jobs$' ./test/e2e/harness-DSH-M5/`.
+- `external_children_client_tools_connectors_and_authored_plugins_connections_page_and_run_node_job_closures`
+  (prefix `cpj`) drives Stage 5.9 (M5-TC-22) itself: the connections page and the recorded session's run node
+  against their packages' goldens, and a release-built `dsh web` in Chrome, where the owner links and unlinks
+  a stub OAuth MCP server on the issuer's own page, then opens and stops a background run whose job id is
+  checked against `/api/jobs` and the stored session. It needs Chrome (`DSH_BROWSER`, or the installed one)
+  and fails without it. Its Chrome and trace helpers are the `woi` suite's:
+  `GOWORK=off go -C src/harness test -v -count=1 -timeout 15m -tags e2e -run '^TestE2E_external_children_client_tools_connectors_and_authored_plugins_connections_page_and_run_node_job_closures$' ./test/e2e/harness-DSH-M5/`.
 
 Each later stage adds its `<feature>.feature` and `<feature>_test.go` pair here. No other file declares a
 `TestMain`. The scenarios a suite exercises against real external programs are the indexed `DH-E-*`
