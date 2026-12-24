@@ -4,6 +4,10 @@ package sessionshare_test
 
 import (
 	"context"
+	"fmt"
+	"html"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -139,6 +143,55 @@ func TestInvitedBrowserWatchesLiveReadOnly(t *testing.T) {
 	shows("viewer", viewer, "This share has ended.")
 	if text := must(viewer.Text("body")); strings.Contains(text, "before the share") {
 		t.Errorf("the viewer still reads the transcript after the stop:\n%s", text)
+	}
+}
+
+// An invitation clicked on a page of another site (webmail, a chat) admits its
+// browser. The click is a cross-site navigation and stays one through every
+// redirect, so an exchange that redirected would spend the invitation and have
+// the session page refused.
+//
+//dsh:test DH-T-XSHARE-2
+func TestInvitationClickedOnAnotherSiteAdmitsItsViewer(t *testing.T) {
+	p := bootWeb(t)
+	log := p.session(t, "shared")
+	t.Cleanup(func() { _ = log.Close(context.Background()) })
+	say(t, log, vocab.RoleUser, "u1", "before the share")
+	owner, token := p.signInBy(t, must(p.signIn.Mint()))
+	invite := p.create(t, "/sessions/shared/shares", owner, token)
+
+	mail := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = fmt.Fprintf(w, `<!doctype html><title>mail</title><a id="invite" href="%s">join me</a>`, html.EscapeString(invite))
+	}))
+	t.Cleanup(mail.Close)
+	// The host is at 127.0.0.1, so localhost is another site.
+	if !strings.HasPrefix(p.origin, "http://127.0.0.1:") {
+		t.Fatalf("the host's origin is %s, want one on 127.0.0.1", p.origin)
+	}
+	inbox := strings.Replace(mail.URL, "127.0.0.1", "localhost", 1)
+
+	viewer := scenario.OpenBrowser(t, filepath.Join(shortT{t}.TempDir(), "viewer"))
+	for _, err := range []error{viewer.Navigate(inbox), viewer.Click("#invite")} {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A refusal is waited for too, so that it fails here and not at the browser's deadline.
+	if err := viewer.WaitVisible("#share-banner, .notice-error"); err != nil {
+		t.Fatal(err)
+	}
+	if !must(scenario.Eval[bool](viewer, `!!document.querySelector("#share-banner")`)) {
+		t.Fatalf("the clicked invitation did not open the shared session:\n%s", must(viewer.Text("body")))
+	}
+	if at := must(scenario.Eval[string](viewer, `location.href`)); at != p.origin+"/sessions/shared" {
+		t.Errorf("the viewer ended at %s, want the shared session", at)
+	}
+	if from := must(scenario.Eval[string](viewer, `document.referrer`)); from != "" {
+		t.Errorf("the session page was sent the referrer %q, want none", from)
+	}
+	if errs := viewer.Evidence().ConsoleErrors; len(errs) != 0 {
+		t.Errorf("the viewer's console shows %q, want no error on the way in", errs)
 	}
 }
 

@@ -896,6 +896,10 @@ func (r *Routes) reply(w http.ResponseWriter, req *http.Request, e *entry, resp 
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
+		if v.exchange {
+			writeOnward(w, req, v.url)
+			return
+		}
 		h.Set("Location", v.url)
 		w.WriteHeader(http.StatusSeeOther)
 	case bytesResponse:

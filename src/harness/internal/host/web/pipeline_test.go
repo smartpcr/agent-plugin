@@ -443,20 +443,31 @@ func TestHandlerFailures(t *testing.T) {
 	}
 }
 
-// GoSetting is a 303 that sets its cookies and sends no referrer; off the origin
-// it is 500 and sets nothing.
+// GoSetting is a page, not a redirect, that sets its cookies, moves on by a
+// refresh and a link and sends no referrer; for htmx it is HX-Redirect; off the
+// origin it is 500 and sets nothing.
 func TestGoSetting(t *testing.T) {
 	routes, r, _ := table(t, web.Config{})
 	ck := &http.Cookie{Name: "c", Value: "v", HttpOnly: true}
 	in := route("test.in", http.MethodGet, "/in", web.Page)
-	in.Handle = func(*web.Request) web.Response { return web.GoSetting("/home", ck) }
+	in.Handle = func(*web.Request) web.Response { return web.GoSetting("/home?a=1&b=2", ck) }
 	away := route("test.away", http.MethodGet, "/away", web.Page)
 	away.Handle = func(*web.Request) web.Response { return web.GoSetting("//evil.example/", ck) }
 	register(t, r, routes, in, away)
 	rec := serve(routes, httptest.NewRequest(http.MethodGet, "/in", nil))
-	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/home" ||
+	if rec.Code != http.StatusOK || rec.Header().Get("Location") != "" || rec.Header().Get("Cache-Control") != "no-store" ||
 		rec.Header().Get("Referrer-Policy") != "no-referrer" || rec.Header().Get("Set-Cookie") != ck.String() {
 		t.Errorf("in: %d %v", rec.Code, rec.Header())
+	}
+	for _, want := range []string{`<meta http-equiv="refresh" content="0;url=/home?a=1&amp;b=2">`, `<a href="/home?a=1&amp;b=2">`} {
+		if !strings.Contains(rec.Body.String(), want) {
+			t.Errorf("in: the page has no %s:\n%s", want, rec.Body)
+		}
+	}
+	hx := httptest.NewRequest(http.MethodGet, "/in", nil)
+	hx.Header.Set("HX-Request", "true")
+	if rec := serve(routes, hx); rec.Code != http.StatusNoContent || rec.Header().Get("HX-Redirect") != "/home?a=1&b=2" || rec.Header().Get("Set-Cookie") != ck.String() {
+		t.Errorf("htmx: %d %v", rec.Code, rec.Header())
 	}
 	if rec := serve(routes, httptest.NewRequest(http.MethodGet, "/away", nil)); rec.Code != 500 || rec.Header().Get("Set-Cookie") != "" {
 		t.Errorf("away: %d %v", rec.Code, rec.Header())

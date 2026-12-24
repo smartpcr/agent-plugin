@@ -29,6 +29,7 @@
   "web.refuse.internal": "the host could not admit the request (%s)",
   "web.refuse.other": "the request was refused (%s)",
   "web.problem.request": "request",
+  "web.onward": "Continue",
   "web.form.issue.required": "%s: is required",
   "web.form.issue.unknown": "%s: is not a known field",
   "web.form.issue.type": "%s: has the wrong type",

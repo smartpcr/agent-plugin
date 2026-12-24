@@ -96,7 +96,10 @@ func Go(url string) Response { return goResponse{url: url} }
 
 // GoSetting is Go for an exchange whose URL held a credential: it sets cookies
 // and answers with Referrer-Policy no-referrer, so the credential is not sent on
-// to the next page.
+// to the next page. A navigation is answered 200 with a page that moves on to url
+// by itself, not 303: the exchange's link may be on another site, and a browser
+// keeps a redirected request cross-site, so it would withhold the SameSite=Strict
+// cookie just set and url would be refused. The page's own request is same-origin.
 func GoSetting(url string, cookies ...*http.Cookie) Response {
 	return goResponse{url: url, cookies: cookies, exchange: true}
 }
@@ -177,7 +180,7 @@ const (
 var Codes = []string{CodeBadRequest, CodeForgery, CodeInternal, CodeDenied, CodeNoPolicy,
 	CodeWriterHeld, CodeDuplicate, CodeQuestionUnknown, CodeReplyQueued, CodeQuestionInvalid, CodeSettingsConflict}
 
-// The catalogue keys of host/web's own Problem details. ui/msg declares each as
+// The catalogue keys of host/web's own Problem details and pages. ui/msg declares each as
 // a msg.Key; this package may not import it (rule 6), so it names them here.
 const (
 	msgForgeryOrigin        ui.MsgKey = "web.forgery.origin"
@@ -210,6 +213,7 @@ const (
 	msgRefuseInternal       ui.MsgKey = "web.refuse.internal"
 	msgRefuseOther          ui.MsgKey = "web.refuse.other"
 	msgProblemRequest       ui.MsgKey = "web.problem.request"
+	msgOnward               ui.MsgKey = "web.onward"
 )
 
 // accessKey is the message of a denial for its decision's reason; the reason is
@@ -255,14 +259,14 @@ func text(lang string, key ui.MsgKey, fallback string) string {
 	return fallback
 }
 
-// MessageKeys are the catalogue keys host/web draws Problem details from; the
+// MessageKeys are the catalogue keys host/web draws its own text from; the
 // catalogue test checks ui/msg has each.
 func MessageKeys() []ui.MsgKey {
 	keys := []ui.MsgKey{msgForgeryOrigin, msgForgeryToken, msgUploadNotMultipart, msgBodyUnreadable,
 		msgBodyTooLarge, msgFormNotURLEncoded, msgFormUnparsable, msgFormNoFields, msgResourceNotFound,
 		msgHandlerTimeout, msgSessionNotLive, msgSessionNoResume, msgSessionResumeFailed,
 		msgDownloadPrecondition, msgDownloadRange, msgRouteChanged, msgFormInvalid, msgAccessNoPolicy,
-		msgAccessDenied, msgRefuseOther, msgProblemRequest}
+		msgAccessDenied, msgRefuseOther, msgProblemRequest, msgOnward}
 	keys = append(keys, issueKeys()...)
 	for _, k := range refuseKeys {
 		keys = append(keys, k)
@@ -292,6 +296,25 @@ var problemPage = template.Must(template.New("problem").Parse(`<!doctype html>
 <html lang="{{.Lang}}"><head><meta charset="utf-8"><title>{{.Status}} {{.Text}}</title></head>
 <body><main id="notices">{{template "notice" .}}</main></body></html>
 {{define "notice"}}<div class="notice notice-error" role="alert" data-code="{{.Code}}" data-request-id="{{.RequestID}}"><strong>{{.Status}} {{.Text}}</strong>{{if .Detail}} <span>{{.Detail}}</span>{{end}}{{if .RequestID}} <small>{{.Request}} {{.RequestID}}</small>{{end}}</div>{{end}}`))
+
+// onwardPage is GoSetting's page: it moves on by itself, without script, and has
+// a link for a browser that does not follow a refresh. Its empty icon keeps the
+// browser from asking for /favicon.ico.
+var onwardPage = template.Must(template.New("onward").Parse(`<!doctype html>
+<html lang="{{.Lang}}"><head><meta charset="utf-8"><meta http-equiv="refresh" content="0;url={{.URL}}"><link rel="icon" href="data:,"><title>{{.Text}}</title></head>
+<body><main><a href="{{.URL}}">{{.Text}}</a></main></body></html>
+`))
+
+// writeOnward writes onwardPage to url, a path on this origin.
+func writeOnward(w http.ResponseWriter, req *http.Request, url string) {
+	lang := resolveLang(req)
+	h := w.Header()
+	h.Set("Content-Type", "text/html; charset=utf-8")
+	h.Set("Cache-Control", "no-store")
+	h.Add("Vary", "HX-Request")
+	w.WriteHeader(http.StatusOK)
+	_ = onwardPage.Execute(w, struct{ Lang, URL, Text string }{lang, url, text(lang, msgOnward, "Continue")})
+}
 
 type problemView struct {
 	*Problem

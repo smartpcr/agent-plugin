@@ -205,8 +205,8 @@ func (h *rig) join(t *testing.T, link string) *http.Cookie {
 	t.Helper()
 	resp := h.do(t, http.MethodGet, link, nil, nil)
 	resp.Body.Close()
-	if resp.StatusCode != http.StatusSeeOther {
-		t.Fatalf("join: %d, want 303", resp.StatusCode)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("join: %d, want 200", resp.StatusCode)
 	}
 	if resp.Header.Get("Cache-Control") != "no-store" || resp.Header.Get("Referrer-Policy") != "no-referrer" {
 		t.Fatalf("join headers: %v, want no-store and no-referrer", resp.Header)

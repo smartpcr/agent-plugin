@@ -29,6 +29,7 @@
   "web.refuse.internal": "主机无法接纳该请求（%s）",
   "web.refuse.other": "请求被拒绝（%s）",
   "web.problem.request": "请求",
+  "web.onward": "继续",
   "web.form.issue.required": "%s：必填",
   "web.form.issue.unknown": "%s：不是已知字段",
   "web.form.issue.type": "%s：类型错误",

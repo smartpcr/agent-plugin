@@ -392,7 +392,7 @@ func (p *product) join(t *testing.T, link string) (*http.Cookie, string) {
 	resp := must(p.client.Get(link))
 	resp.Body.Close()
 	for _, ck := range resp.Cookies() {
-		if resp.StatusCode == http.StatusSeeOther && ck.Name == auth.CookieName(p.origin)+"-"+sessionshare.PrincipalKind {
+		if resp.StatusCode == http.StatusOK && ck.Name == auth.CookieName(p.origin)+"-"+sessionshare.PrincipalKind {
 			viewer := &http.Cookie{Name: ck.Name, Value: ck.Value, Expires: ck.Expires, MaxAge: ck.MaxAge}
 			return viewer, p.token(t, viewer)
 		}

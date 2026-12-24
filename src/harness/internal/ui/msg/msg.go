@@ -24,7 +24,7 @@ import (
 // catalogue key are the same type.
 type Key = ui.MsgKey
 
-// The Problem details of host/web (Stages 2.2..2.5). host/web declares the same
+// The Problem details and pages of host/web (Stages 2.2..2.5). host/web declares the same
 // strings as ui.MsgKey; the catalogue test checks it draws only these.
 const (
 	WebForgeryOrigin        Key = "web.forgery.origin"
@@ -57,6 +57,7 @@ const (
 	WebRefuseInternal       Key = "web.refuse.internal"
 	WebRefuseOther          Key = "web.refuse.other"
 	WebProblemRequest       Key = "web.problem.request"
+	WebOnward               Key = "web.onward"
 )
 
 // The explanations of one form issue (web.form.invalid's parameter), each taking
@@ -1193,7 +1194,7 @@ var keys = []Key{
 	WebSessionNotLive, WebSessionNoResume, WebSessionResumeFailed, WebDownloadPrecondition, WebDownloadRange,
 	WebRouteChanged, WebFormInvalid, WebAccessNoPolicy, WebAccessDenied, WebRefuseSource, WebRefuseHost,
 	WebRefuseUntrustedPeer, WebRefuseTokenParameter, WebRefuseOrigin, WebRefuseUnauthorized, WebRefuseDenied,
-	WebRefuseStarting, WebRefuseInternal, WebRefuseOther, WebProblemRequest,
+	WebRefuseStarting, WebRefuseInternal, WebRefuseOther, WebProblemRequest, WebOnward,
 	WebFormIssueRequired, WebFormIssueUnknown, WebFormIssueType, WebFormIssueEnum, WebFormIssueTooShort,
 	WebFormIssueTooLong, WebFormIssueTooSmall, WebFormIssueTooLarge, WebFormIssueAbove, WebFormIssueBelow, WebFormIssuePattern, WebFormIssueOther,
 	WebFormIssueSeparator,

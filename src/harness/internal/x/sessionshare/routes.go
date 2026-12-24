@@ -262,9 +262,10 @@ func wantsJSON(rq *web.Request) bool {
 	return false
 }
 
-// join redeems the invitation: a 303 to the shared session with the viewer's
-// session cookie, sending no referrer, or for every failure the same 404 and
-// no cookie.
+// join redeems the invitation: a page that sets the viewer's session cookie and
+// moves on to the shared session, sending no referrer, or for every failure the
+// same 404 and no cookie. It is no redirect: an invitation is clicked on other
+// sites, and the session page refuses a cross-site request (web.GoSetting).
 func (h *handlers) join(rq *web.Request) web.Response {
 	u := rq.URL()
 	sh, err := h.reg.Redeem(rq.Context(), u.Query().Get("invite"))
