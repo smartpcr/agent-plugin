@@ -427,6 +427,7 @@ type Routes struct {
 	tabs      atomic.Pointer[Tabs]
 	layout    atomic.Pointer[Layout]
 	usage     atomic.Pointer[Usage]
+	signedOut atomic.Pointer[SignedOut]
 
 	mu    sync.Mutex // serialises swaps
 	table atomic.Pointer[table]
@@ -720,6 +721,20 @@ func (r *Routes) Headers(h http.Header) {
 	setSecurityHeaders(h, r.table.Load().policy, referrerExchange)
 }
 
+// SignedOut is the message that tells a browser the listener does not admit why its
+// session ended, when the owner of that session knows; false keeps the listener's
+// own. It changes the words of a 401 only, never the refusal.
+type SignedOut func(req *http.Request) (ui.MsgKey, bool)
+
+// SetSignedOut installs the explanation of ended sessions; nil removes it.
+func (r *Routes) SetSignedOut(f SignedOut) {
+	if f == nil {
+		r.signedOut.Store(nil)
+		return
+	}
+	r.signedOut.Store(&f)
+}
+
 // Refuse renders a refusal the listener decides as a Problem, with the security
 // headers and a request id; the Detail says the listener's reason in the
 // request's language and carries the reason itself. A foreign origin
@@ -729,6 +744,11 @@ func (r *Routes) Refuse(w http.ResponseWriter, req *http.Request, status int, re
 	setSecurityHeaders(w.Header(), r.table.Load().policy, referrerPage)
 	p := &Problem{Status: status, Key: refuseKey(reason), Args: []any{string(reason)}, Reason: string(reason),
 		RequestID: newRequestID()}
+	if f := r.signedOut.Load(); f != nil && reason == listen.ReasonUnauthorized {
+		if key, ok := (*f)(req); ok {
+			p.Key, p.Args = key, nil
+		}
+	}
 	switch {
 	case reason == listen.ReasonOrigin:
 		p.Code = CodeForgery

@@ -200,6 +200,21 @@ func TestAccessStub(t *testing.T) {
 	if rec := serve(routes, httptest.NewRequest(http.MethodGet, "/admitted", nil)); rec.Code != http.StatusOK {
 		t.Fatalf("guest on an admitted rule: %d", rec.Code)
 	}
+	viewer := listen.Peer(viewerPeer{})
+	who.Store(&viewer)
+	if rec := serve(routes, jsonReq(httptest.NewRequest(http.MethodGet, "/admitted", nil))); rec.Code != http.StatusForbidden || problem(t, rec).Code != web.CodeDenied {
+		t.Fatalf("share viewer on an admitted rule: %d %s", rec.Code, rec.Body)
+	}
+	if rec := serve(routes, httptest.NewRequest(http.MethodGet, "/public", nil)); rec.Code != http.StatusOK {
+		t.Fatalf("share viewer on a public rule: %d", rec.Code)
+	}
+}
+
+// viewerPeer is a share viewer: its role names all it may do.
+type viewerPeer struct{ guestPeer }
+
+func (viewerPeer) Principal() access.Principal {
+	return access.Principal{Kind: access.KindShareViewer, ID: "v1"}
 }
 
 type guestPeer struct{}
@@ -425,6 +440,37 @@ func TestHandlerFailures(t *testing.T) {
 		if rec := serve(routes, httptest.NewRequest(http.MethodGet, path, nil)); rec.Code != want {
 			t.Errorf("%s: %d, want %d", path, rec.Code, want)
 		}
+	}
+}
+
+// GoSetting is a page, not a redirect, that sets its cookies, moves on by a
+// refresh and a link and sends no referrer; for htmx it is HX-Redirect; off the
+// origin it is 500 and sets nothing.
+func TestGoSetting(t *testing.T) {
+	routes, r, _ := table(t, web.Config{})
+	ck := &http.Cookie{Name: "c", Value: "v", HttpOnly: true}
+	in := route("test.in", http.MethodGet, "/in", web.Page)
+	in.Handle = func(*web.Request) web.Response { return web.GoSetting("/home?a=1&b=2", ck) }
+	away := route("test.away", http.MethodGet, "/away", web.Page)
+	away.Handle = func(*web.Request) web.Response { return web.GoSetting("//evil.example/", ck) }
+	register(t, r, routes, in, away)
+	rec := serve(routes, httptest.NewRequest(http.MethodGet, "/in", nil))
+	if rec.Code != http.StatusOK || rec.Header().Get("Location") != "" || rec.Header().Get("Cache-Control") != "no-store" ||
+		rec.Header().Get("Referrer-Policy") != "no-referrer" || rec.Header().Get("Set-Cookie") != ck.String() {
+		t.Errorf("in: %d %v", rec.Code, rec.Header())
+	}
+	for _, want := range []string{`<meta http-equiv="refresh" content="0;url=/home?a=1&amp;b=2">`, `<a href="/home?a=1&amp;b=2">`} {
+		if !strings.Contains(rec.Body.String(), want) {
+			t.Errorf("in: the page has no %s:\n%s", want, rec.Body)
+		}
+	}
+	hx := httptest.NewRequest(http.MethodGet, "/in", nil)
+	hx.Header.Set("HX-Request", "true")
+	if rec := serve(routes, hx); rec.Code != http.StatusNoContent || rec.Header().Get("HX-Redirect") != "/home?a=1&b=2" || rec.Header().Get("Set-Cookie") != ck.String() {
+		t.Errorf("htmx: %d %v", rec.Code, rec.Header())
+	}
+	if rec := serve(routes, httptest.NewRequest(http.MethodGet, "/away", nil)); rec.Code != 500 || rec.Header().Get("Set-Cookie") != "" {
+		t.Errorf("away: %d %v", rec.Code, rec.Header())
 	}
 }
 
@@ -676,6 +722,39 @@ func TestProblemCodeMatchesStatus(t *testing.T) {
 		if rec.Code != want || (want == 500 && p.Code != web.CodeInternal) {
 			t.Errorf("%s: %d %+v, want %d", path, rec.Code, p, want)
 		}
+	}
+}
+
+// The owner of ended sessions may say why a browser is signed out: the words of the
+// 401 change, its status and reason do not, no other refusal asks, and an unknown
+// browser and a removed explanation get the listener's own words.
+func TestRefuseSaysWhyASessionEnded(t *testing.T) {
+	routes, _, _ := table(t, web.Config{})
+	routes.SetSignedOut(func(req *http.Request) (ui.MsgKey, bool) { return msg.ShareEnded, req.URL.Path == "/known" })
+	detail := func(path string, status int, reason herr.Reason) string {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		routes.Refuse(rec, jsonReq(httptest.NewRequest(http.MethodGet, path, nil)), status, reason)
+		p := problem(t, rec)
+		if rec.Code != status || p.Reason != string(reason) {
+			t.Errorf("%s: %d %q, want %d %q", path, rec.Code, p.Reason, status, reason)
+		}
+		return p.Detail
+	}
+	ended := msg.T(ui.Req{Lang: "en"}, msg.ShareEnded)
+	plain := msg.T(ui.Req{Lang: "en"}, msg.WebRefuseUnauthorized, string(listen.ReasonUnauthorized))
+	if got := detail("/known", http.StatusUnauthorized, listen.ReasonUnauthorized); got != ended {
+		t.Errorf("a known ended session: %q, want %q", got, ended)
+	}
+	if got := detail("/other", http.StatusUnauthorized, listen.ReasonUnauthorized); got != plain {
+		t.Errorf("an unknown browser: %q, want %q", got, plain)
+	}
+	if got := detail("/known", http.StatusForbidden, listen.ReasonDenied); got == ended {
+		t.Errorf("a denied request says %q", got)
+	}
+	routes.SetSignedOut(nil)
+	if got := detail("/known", http.StatusUnauthorized, listen.ReasonUnauthorized); got != plain {
+		t.Errorf("after the explanation is removed: %q, want %q", got, plain)
 	}
 }
 

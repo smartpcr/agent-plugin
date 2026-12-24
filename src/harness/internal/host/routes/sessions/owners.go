@@ -28,6 +28,31 @@ func OpenOwners(ctx context.Context, db kv.DB) (*Owners, error) {
 
 func ownerKey(id session.ID, ref string) string { return string(id) + " " + ref }
 
+// sentKey records that a message session id admitted references ref.
+func sentKey(id session.ID, ref string) string { return "sent " + string(id) + " " + ref }
+
+// send records that session id's transcript references each of refs.
+func (o *Owners) send(ctx context.Context, id session.ID, refs []string) error {
+	return o.ns.Update(ctx, func(tx *kv.Txn[struct{}]) error {
+		for _, ref := range refs {
+			if err := tx.Put(sentKey(id, ref), struct{}{}); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// sent reports whether session id's transcript references ref, after reading
+// writes another instance made.
+func (o *Owners) sent(ctx context.Context, id session.ID, ref string) (bool, error) {
+	if err := o.ns.Fresh(ctx); err != nil {
+		return false, err
+	}
+	_, ok, err := o.ns.Get(sentKey(id, ref))
+	return ok, err
+}
+
 // add records that session id uploaded ref.
 func (o *Owners) add(ctx context.Context, id session.ID, ref string) error {
 	if _, ok, err := o.ns.Get(ownerKey(id, ref)); err == nil && ok {

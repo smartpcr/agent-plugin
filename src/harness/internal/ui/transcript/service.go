@@ -43,6 +43,10 @@ type Options struct {
 	// (secret.Store.MaskString) in sent user text, beside the format table of
 	// internal/ui/mask; nil masks the format table's matches only.
 	Known func(string) string
+	// CanLoadImage reports whether env's principal may load a remote image of
+	// sid (remoteimage.RouteLoad); one who may not is drawn the image's address
+	// with no load control. nil draws the control for everyone.
+	CanLoadImage func(env ui.Req, sid string) bool
 	// Footer is called once per session a render draws, and what it returns
 	// draws what follows each assistant message at seq in sid for env: the
 	// answer-feedback control (DH-D-UICHAT-8), whose state is so read once per

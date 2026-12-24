@@ -261,10 +261,11 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 	if err := sh.AddIsland(ctx, s.Island()); err != nil {
 		return err
 	}
-	if err := sh.Contribute(ctx, shell.Contribution{Region: shell.RegionNotices, ID: "product.attention", Order: setup.NoticeOrder + 30,
+	// A share viewer is refused both the island's module and the attention stream.
+	if err := sh.Contribute(ctx, shell.ForAdmitted(shell.Contribution{Region: shell.RegionNotices, ID: "product.attention", Order: setup.NoticeOrder + 30,
 		Render: func(c context.Context, rq ui.Req, _ shell.Scope, _ ui.SafeHTML) (ui.SafeHTML, error) {
 			return s.Attention(c, rq)
-		}}); err != nil {
+		}})); err != nil {
 		return err
 	}
 	if err := sh.Contribute(ctx, shell.Contribution{Region: shell.RegionNotices, ID: "product.gone", Order: setup.NoticeOrder + 20,
