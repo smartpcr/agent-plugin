@@ -19,7 +19,7 @@ import (
 const (
 	xmisc4Ask = "can you show your thinking in Chinese?"
 	// xmisc4Switch is the feature's switch on the plugins page.
-	xmisc4Switch = `form[data-feature="` + xmisc4Group + `"]`
+	xmisc4Switch = `form[data-feature="` + scenario.Xmisc4Group + `"]`
 )
 
 // xmisc4Reads are the tools a turn of DH-E-XMISC-4 may call: loading a skill
@@ -82,7 +82,7 @@ func TestModelPointsToAnOptionalFeature(t *testing.T) {
 		xmiscCleanup(t, s, first)
 		evs := xmisc4Turn(t, s, c, first)
 		xmisc4Guided(t, "(1)", evs, "(off)")
-		if ans := strings.ToLower(xmisc4Said(evs)); !strings.Contains(ans, "translat") || !(strings.Contains(ans, xmisc4Enable) || strings.Contains(ans, "plugins page")) {
+		if ans := strings.ToLower(xmisc4Said(evs)); !strings.Contains(ans, "translat") || !(strings.Contains(ans, scenario.Xmisc4Enable) || strings.Contains(ans, "plugins page")) {
 			t.Errorf("(1) the answer names neither reasoning translation nor where to switch it on: %s", ans)
 		}
 		c.awaitTrue(t, time.Minute, "(1) the page shows the answer", `/plugin/i.test(document.body.innerText)`)
@@ -115,8 +115,8 @@ func TestModelPointsToAnOptionalFeature(t *testing.T) {
 		uisetAwait(t, b, time.Minute, "(2) the page lists the feature off", `document.querySelector('`+xmisc4Switch+`')?.dataset.state === 'off'`)
 		xmisc4Flip(t, b, "on")
 		after := xmisc4Read(t, web)
-		if added, ok := strings.CutPrefix(after, text); !ok || !strings.Contains(added, xmisc4Group) || !strings.Contains(added, "override") {
-			t.Fatalf("(2) the web layer file is not its first content and an override of %s:\n%s", xmisc4Group, after)
+		if added, ok := strings.CutPrefix(after, text); !ok || !strings.Contains(added, scenario.Xmisc4Group) || !strings.Contains(added, "override") {
+			t.Fatalf("(2) the web layer file is not its first content and an override of %s:\n%s", scenario.Xmisc4Group, after)
 		}
 
 		// (3) A new session finds the feature on and does not offer it again.
@@ -124,7 +124,7 @@ func TestModelPointsToAnOptionalFeature(t *testing.T) {
 		xmiscCleanup(t, s, second)
 		evs = xmisc4Turn(t, s, c, second)
 		xmisc4Guided(t, "(3)", evs, "(on)")
-		if ans := xmisc4Said(evs); len(xmisc4Offers(ans)) > 0 {
+		if ans := xmisc4Said(evs); len(scenario.Xmisc4Offers(ans)) > 0 {
 			t.Errorf("(3) the answer offers the command for a feature that is on: %s", ans)
 		}
 		xmisc4Unchanged(t, "(3)", web, after, headless, text)
@@ -138,8 +138,8 @@ func TestModelPointsToAnOptionalFeature(t *testing.T) {
 		xmiscCleanup(t, s, third)
 		evs = storedHistory(t, s, s.Home, third)
 		xmisc4Guided(t, "(4)", evs, "(off)")
-		if ans := xmisc4Said(evs); !xmisc4Headless(xmisc4Offers(ans)) {
-			t.Errorf("(4) the answer does not offer the command for the headless profile alone (offered for %q): %s", xmisc4Offers(ans), ans)
+		if ans := xmisc4Said(evs); !scenario.Xmisc4Headless(scenario.Xmisc4Offers(ans)) {
+			t.Errorf("(4) the answer does not offer the command for the headless profile alone (offered for %q): %s", scenario.Xmisc4Offers(ans), ans)
 		}
 		xmisc4Unchanged(t, "(4)", web, after, headless, text)
 		t.Logf("evidence: sessions %s, %s, %s", first, second, third)
@@ -151,7 +151,7 @@ func TestModelPointsToAnOptionalFeature(t *testing.T) {
 func xmisc4Flip(t *testing.T, b *scenario.Browser, state string) {
 	t.Helper()
 	if code := uisetSubmit(t, b, xmisc4Switch, "POST"); code != 200 {
-		t.Fatalf("switching %s %s answered %d", xmisc4Group, state, code)
+		t.Fatalf("switching %s %s answered %d", scenario.Xmisc4Group, state, code)
 	}
 	uisetAwait(t, b, time.Minute, "the page shows the feature "+state, `document.querySelector('`+xmisc4Switch+`')?.dataset.state === '`+state+`'`)
 }
@@ -170,11 +170,11 @@ func xmisc4ListedOff(t *testing.T, s *scenario.S, env []string) {
 		return
 	}
 	for _, e := range list {
-		if e.ID == xmisc4Group && e.Disabled {
+		if e.ID == scenario.Xmisc4Group && e.Disabled {
 			return
 		}
 	}
-	t.Errorf("cleanup: dsh plugin list does not list %s disabled:\n%s", xmisc4Group, r.stdout)
+	t.Errorf("cleanup: dsh plugin list does not list %s disabled:\n%s", scenario.Xmisc4Group, r.stdout)
 }
 
 // xmisc4Layer writes text as profile name's layer in s's home (profile.LayerPath:
@@ -250,10 +250,10 @@ func xmisc4Guided(t *testing.T, step string, evs []protocol.Event, state string)
 			loaded = loaded || (p.Name == "skill" && bytes.Contains(ev.Data, []byte("optional-features")))
 			continue
 		}
-		listed = listed || (calls[p.CallID] == "skill" && bytes.Contains(ev.Data, []byte(xmisc4Group+" "+state)))
+		listed = listed || (calls[p.CallID] == "skill" && bytes.Contains(ev.Data, []byte(scenario.Xmisc4Group+" "+state)))
 	}
 	if !loaded || !listed {
-		t.Errorf("%s optional-features loaded %v, its catalogue showing %s %s %v", step, loaded, xmisc4Group, state, listed)
+		t.Errorf("%s optional-features loaded %v, its catalogue showing %s %s %v", step, loaded, scenario.Xmisc4Group, state, listed)
 	}
 }
 

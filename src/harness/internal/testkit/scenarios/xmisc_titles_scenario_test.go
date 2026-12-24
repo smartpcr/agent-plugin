@@ -47,7 +47,7 @@ var xmisc3Change = [2]string{
 // generated title replaces the fallback; (2) the log holds a second title
 // request and an accepted attempt, and no new session/title; (3) a new
 // session/title, generated, names the new task, counting the lines of Go files
-// (xmisc3NamesTask); (4) no title request follows the rename. Each prompt is
+// (scenario.Xmisc3NamesTask); (4) no title request follows the rename. Each prompt is
 // judged by its own request, the first that covers it (xmisc3Settled), which
 // follows that prompt's turn/end and precedes its one attempt; each generated
 // title cites the accepted request that gave it (xmisc3Problems); and every
@@ -119,7 +119,7 @@ func TestModelKeepsAFittingTitle(t *testing.T) {
 				return log, false
 			}
 			now := added[len(added)-1]
-			return log, second.accepted() && slices.ContainsFunc(xmisc3Asked(t, evs, changed), now.from) && xmisc3NamesTask(now.Title)
+			return log, second.accepted() && slices.ContainsFunc(xmisc3Asked(t, evs, changed), now.from) && scenario.Xmisc3NamesTask(now.Title)
 		})
 
 		// (4) No title request follows a hand rename.

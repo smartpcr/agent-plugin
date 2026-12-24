@@ -12,6 +12,8 @@ import (
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/browser"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/dshbin"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess/subprocesstest"
 )
 
@@ -34,6 +36,16 @@ func stubBrowser(t *testing.T) string {
 // with the preflight's reason and never skips it (M3-C-15); it does not return.
 func TestOpenBrowserFailsAndNeverSkipsWithoutAUsableChromium(t *testing.T) {
 	stub := stubBrowser(t)
+	// The preflight gives the version read 5 s, and a first start of the binary
+	// just built can take longer; without this run "too old" may read no version.
+	res, err := subprocess.Run(t.Context(), subprocess.Spec{
+		Argv:   []string{stub, "--version"},
+		Env:    subprocess.Env(os.Environ()),
+		Launch: sandbox.Trusted("scenario: the first start of the stub browser this test built"),
+	}, subprocess.RunOptions{Timeout: time.Minute})
+	if err != nil || res.ExitCode != 0 {
+		t.Fatalf("the stub browser's first start: exit code %d, error %v", res.ExitCode, err)
+	}
 	floor := strconv.Itoa(browser.MinMajor) + ".0.7000.1"
 	cases := []struct {
 		name, path, version, hang string
