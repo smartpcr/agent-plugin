@@ -1,0 +1,461 @@
+package worktree_test
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/smartpcr/agent-plugin/src/go/cordis"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/scope"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/views"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/workdir"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/local"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/sandboxtest"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/x/worktree"
+)
+
+var bg = context.Background()
+
+func must[T any](v T, err error) T {
+	if err != nil {
+		panic(err)
+	}
+	return v
+}
+
+// seam stands in for a probed sandbox backend: it starts the command
+// unconfined, and before, when set, sees each Git command first.
+type seam struct {
+	sandbox.Service
+	before func(p sandbox.Policy, argv []string) error
+}
+
+func (s *seam) Prepare(_ context.Context, p sandbox.Policy, argv []string) (sandbox.Launch, error) {
+	if s.before != nil {
+		if err := s.before(p, argv); err != nil {
+			return sandbox.Launch{}, err
+		}
+	}
+	return sandbox.Untrusted("worktree test: the probed backend's stand-in"), nil
+}
+
+// git runs the user's Git in dir.
+func git(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	env := subprocess.Env(os.Environ())
+	path, err := subprocess.Lookup("git", env)
+	if err != nil {
+		t.Fatalf("the scenario needs the lane's git binary: %v", err)
+	}
+	argv := append([]string{path, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "core.autocrlf=false"}, args...)
+	res, err := subprocess.Run(bg, subprocess.Spec{Argv: argv, Dir: dir, Env: env,
+		Launch: sandbox.Trusted("worktree test: the user's git")}, subprocess.RunOptions{Timeout: time.Minute})
+	if err != nil || res.ExitCode != 0 {
+		t.Fatalf("git %v: %v %s", args, err, res.Stderr.Bytes)
+	}
+	return strings.TrimSpace(string(res.Stdout.Bytes))
+}
+
+func write(t *testing.T, path, body string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// scratch is a repository with one commit.
+func scratch(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	git(t, dir, "init", "-q")
+	write(t, filepath.Join(dir, "a.txt"), "one\n")
+	git(t, dir, "add", "-A")
+	git(t, dir, "commit", "-q", "-m", "first")
+	return dir
+}
+
+// rig is one host over a home: sessions, their directories and the seam.
+type rig struct {
+	*worktree.Seam
+	repo  string
+	root  *cordis.Context
+	views *views.Registry
+	svc   session.Service
+	st    *sqlite.Store
+	wd    *workdir.Service
+	res   *sandboxtest.Resolver
+	box   *seam
+	told  []worktree.CleanupArgs
+}
+
+func newRig(t *testing.T, cfg worktree.Config) *rig {
+	t.Helper()
+	l := home.New(t.TempDir())
+	if err := home.Ensure(l); err != nil {
+		t.Fatal(err)
+	}
+	return openRig(t, cfg, l, scratch(t))
+}
+
+func openRig(t *testing.T, cfg worktree.Config, l home.Layout, repo string) *rig {
+	t.Helper()
+	st := must(sqlite.OpenHome(bg, l))
+	t.Cleanup(func() { _ = st.Close(bg) })
+	root := cordis.New()
+	root.Loggers().ClearExporters()
+	t.Cleanup(root.Dispose)
+	reg := views.New()
+	wd := must(workdir.New(reg, local.New()))
+	r := &rig{repo: repo, root: root, views: reg, st: st, wd: wd, box: &seam{},
+		res: &sandboxtest.Resolver{Default: sandbox.WorkspaceWrite, Workdir: wd},
+		svc: session.NewService(root, st, session.Config{Folder: reg})}
+	r.Seam = must(worktree.New(bg, cfg, worktree.Deps{Sessions: r.svc, Store: st, Workdir: wd, Resolver: r.res, Sandbox: r.box, Views: reg, Home: st,
+		OnCleanup: func(a worktree.CleanupArgs) { r.told = append(r.told, a) }}))
+	t.Cleanup(r.Seam.Close)
+	return r
+}
+
+func (r *rig) session(t *testing.T) session.Handle {
+	t.Helper()
+	h := must(r.svc.Create(bg, nil, session.CreateOptions{Header: session.Header{Cwd: r.repo}, Scope: scope.Key{}}))
+	t.Cleanup(func() { _ = h.Close(bg) })
+	must(r.wd.Attach(bg, h, nil))
+	return h
+}
+
+func (r *rig) at(t *testing.T, id session.ID) string {
+	t.Helper()
+	return must(must(r.wd.Access(id)).Path())
+}
+
+// remove closes and deletes the session, then cleans up as the component does.
+func (r *rig) remove(t *testing.T, h session.Handle) {
+	t.Helper()
+	if err := h.Close(bg); err != nil {
+		t.Fatal(err)
+	}
+	r.wd.Detach(h.ID())
+	if err := r.svc.Delete(bg, h.ID()); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Cleanup(bg, h.ID(), worktree.CauseDelete); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func exists(path string) bool { _, err := os.Lstat(path); return err == nil }
+
+func branches(t *testing.T, repo string) []string {
+	return strings.Fields(git(t, repo, "for-each-ref", "--format=%(refname:short)", "refs/heads"))
+}
+
+func wantReason(t *testing.T, err error, want herr.Reason) {
+	t.Helper()
+	if got, _ := herr.ReasonOf(err); got != want {
+		t.Fatalf("error %v, want %s", err, want)
+	}
+}
+
+// Scenario: Enter and exit restore the tree.
+func TestEnterCommitExitLeavesTheOriginalCheckout(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, worktree.Config{})
+	h := r.session(t)
+	write(t, filepath.Join(r.repo, "mine.txt"), "the user's own change\n")
+	head, status := git(t, r.repo, "rev-parse", "HEAD"), git(t, r.repo, "status", "--porcelain")
+	from := r.at(t, h.ID())
+
+	p := must(r.Create(bg, h.ID(), worktree.CreateRequest{Name: "feature"}))
+	if p.Branch != "dsh-feature" || p.Base != head || r.at(t, h.ID()) != p.Path {
+		t.Fatalf("created %+v with the session at %s", p, r.at(t, h.ID()))
+	}
+	if l := git(t, r.repo, "worktree", "list"); !strings.Contains(l, filepath.ToSlash(p.Path)) {
+		t.Fatalf("git worktree list does not show %s:\n%s", p.Path, l)
+	}
+	if b, err := os.ReadFile(filepath.Join(p.Path, "a.txt")); err != nil || string(b) != "one\n" {
+		t.Fatalf("the worktree's a.txt is %q: %v", b, err)
+	}
+	if roots := must(r.res.Resolve(bg, sandbox.Request{Session: h.ID()})).WriteRoots(); !slices.ContainsFunc(roots, func(w sandbox.WriteRoot) bool { return w.Path == p.CommonDir }) || p.CommonDir == "" {
+		t.Fatalf("write roots %v, want the common Git directory %q so that a commit works", roots, p.CommonDir)
+	}
+	write(t, filepath.Join(p.Path, "b.txt"), "two\n")
+	git(t, p.Path, "add", "-A")
+	git(t, p.Path, "commit", "-q", "-m", "in the worktree")
+
+	_, err := r.Create(bg, h.ID(), worktree.CreateRequest{Name: "nested"})
+	wantReason(t, err, worktree.CodeOutsideRoots)
+	must(r.Exit(bg, h.ID()))
+	if got := r.at(t, h.ID()); got != from {
+		t.Fatalf("after exit the session is at %s, want %s", got, from)
+	}
+	if roots := must(r.res.Resolve(bg, sandbox.Request{Session: h.ID()})).WriteRoots(); len(roots) != 1 {
+		t.Fatalf("write roots after exit %v, want the project's only", roots)
+	}
+	if g := git(t, r.repo, "rev-parse", "HEAD"); g != head {
+		t.Fatalf("the original HEAD moved to %s", g)
+	}
+	if g := git(t, r.repo, "status", "--porcelain"); g != status {
+		t.Fatalf("the original status is %q, was %q", g, status)
+	}
+	st := must(r.Of(bg, h.ID()))
+	if st.Current != nil || len(st.Created) != 1 || len(st.Entered) != 1 {
+		t.Fatalf("fold after exit: %+v", st)
+	}
+	if ps := must(r.Pending(bg, h.ID())); len(ps) != 0 {
+		t.Fatalf("pending: %+v", ps)
+	}
+	if _, err = r.Exit(bg, h.ID()); err == nil {
+		t.Fatal("a second exit succeeded")
+	}
+
+	// Its commit outlives the session: the checkout goes, the branch stays.
+	r.remove(t, h)
+	if exists(p.Path) || !slices.Contains(branches(t, r.repo), p.Branch) {
+		t.Fatalf("after delete: checkout present %v, branches %v", exists(p.Path), branches(t, r.repo))
+	}
+}
+
+// Scenario: Dirty worktree not removed.
+func TestDirtyWorktreeSurvivesDelete(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, worktree.Config{})
+	h := r.session(t)
+	p := must(r.Create(bg, h.ID(), worktree.CreateRequest{Name: "wip"}))
+	file := filepath.Join(p.Path, "unsaved.txt")
+	write(t, file, "not committed\n")
+	r.remove(t, h)
+	if b, err := os.ReadFile(file); err != nil || string(b) != "not committed\n" {
+		t.Fatalf("the uncommitted file is %q: %v", b, err)
+	}
+	ps := must(r.Pending(bg, h.ID()))
+	if len(ps) != 1 || ps[0].Path != p.Path || ps[0].State != worktree.Retained || ps[0].Reason != worktree.ReasonDirty {
+		t.Fatalf("pending %+v, want %s retained as dirty", ps, p.Path)
+	}
+	if len(r.told) != 2 || r.told[1].Status != worktree.StatusRetained || r.told[1].Reason != worktree.ReasonDirty {
+		t.Fatalf("told %+v", r.told)
+	}
+
+	// Once the person deals with the file, the next start's sweep removes it.
+	if err := os.Remove(file); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Sweep(bg, func(worktree.Op) {}); err != nil {
+		t.Fatal(err)
+	}
+	if ps := must(r.Pending(bg, h.ID())); exists(p.Path) || len(ps) != 0 || slices.Contains(branches(t, r.repo), p.Branch) {
+		t.Fatalf("after the sweep: present %v, pending %+v, branches %v", exists(p.Path), ps, branches(t, r.repo))
+	}
+}
+
+// A cleanup leaves every worktree it cannot call its own and unused.
+func TestCleanupRetains(t *testing.T) {
+	t.Parallel()
+	for reason, do := range map[string]func(t *testing.T, r *rig, p worktree.Payload){
+		worktree.ReasonLocked:      func(t *testing.T, r *rig, p worktree.Payload) { git(t, r.repo, "worktree", "lock", p.Path) },
+		worktree.ReasonDetached:    func(t *testing.T, _ *rig, p worktree.Payload) { git(t, p.Path, "checkout", "-q", "--detach") },
+		worktree.ReasonOtherBranch: func(t *testing.T, _ *rig, p worktree.Payload) { git(t, p.Path, "checkout", "-q", "-b", "mine") },
+		worktree.ReasonReferenced:  func(t *testing.T, r *rig, _ worktree.Payload) { must(r.Enter(bg, r.session(t).ID(), "tree")) },
+		worktree.ReasonUnregistered: func(t *testing.T, r *rig, p worktree.Payload) {
+			if err := os.RemoveAll(filepath.Join(r.repo, ".git", "worktrees", "tree")); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(reason, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t, worktree.Config{})
+			h := r.session(t)
+			p := must(r.Create(bg, h.ID(), worktree.CreateRequest{Name: "tree"}))
+			do(t, r, p)
+			r.remove(t, h)
+			ps := must(r.Pending(bg, h.ID()))
+			if !exists(p.Path) || !slices.Contains(branches(t, r.repo), p.Branch) || len(ps) != 1 || ps[0].Reason != reason {
+				t.Fatalf("present %v, branches %v, pending %+v; want it retained as %s", exists(p.Path), branches(t, r.repo), ps, reason)
+			}
+		})
+	}
+}
+
+// A worktree another session made is entered, not owned: deleting the visitor
+// leaves it, with nothing pending.
+func TestEnteredWorktreeIsNotOwned(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, worktree.Config{})
+	owner, visitor := r.session(t), r.session(t)
+	p := must(r.Create(bg, owner.ID(), worktree.CreateRequest{Name: "shared"}))
+	if must(r.Known(bg, visitor.ID())) {
+		t.Fatal("a session that entered nothing knows the repository")
+	}
+	must(r.Enter(bg, visitor.ID(), "shared"))
+	if !must(r.Known(bg, visitor.ID())) {
+		t.Fatal("the visitor does not know the repository it entered")
+	}
+	r.remove(t, visitor)
+	if ps := must(r.Pending(bg, visitor.ID())); !exists(p.Path) || len(ps) != 0 {
+		t.Fatalf("present %v, pending %+v", exists(p.Path), ps)
+	}
+	_, err := r.Enter(bg, r.session(t).ID(), "absent")
+	wantReason(t, err, worktree.CodeNotFound)
+}
+
+// An archive removes a clean worktree and Restore brings it back with its
+// commits; retainOnArchive keeps it.
+func TestArchiveAndRestore(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, worktree.Config{})
+	h := r.session(t)
+	p := must(r.Create(bg, h.ID(), worktree.CreateRequest{Name: "tree"}))
+	write(t, filepath.Join(p.Path, "b.txt"), "two\n")
+	git(t, p.Path, "add", "-A")
+	git(t, p.Path, "commit", "-q", "-m", "work")
+	must(r.Exit(bg, h.ID()))
+	if err := r.Cleanup(bg, h.ID(), worktree.CauseArchive); err != nil || exists(p.Path) {
+		t.Fatalf("archive: %v, present %v", err, exists(p.Path))
+	}
+	op := r.told[len(r.told)-1].Op
+	got, err := r.Restore(bg, h.ID(), op)
+	if err != nil || !got.Completed || !exists(filepath.Join(p.Path, "b.txt")) {
+		t.Fatalf("restore: %+v %v", got, err)
+	}
+	if s := git(t, p.Path, "status", "--porcelain"); s != "" {
+		t.Fatalf("the restored worktree is dirty: %s", s)
+	}
+	_, err = r.Restore(bg, h.ID(), op)
+	wantReason(t, err, worktree.CodeNotFound)
+
+	keep := newRig(t, worktree.Config{RetainOnArchive: true})
+	h = keep.session(t)
+	p = must(keep.Create(bg, h.ID(), worktree.CreateRequest{}))
+	if err := keep.Cleanup(bg, h.ID(), worktree.CauseArchive); err != nil || !exists(p.Path) {
+		t.Fatalf("retainOnArchive: %v, present %v", err, exists(p.Path))
+	}
+}
+
+func TestCreateRefusals(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, worktree.Config{})
+	h := r.session(t)
+	git(t, r.repo, "branch", "dsh-taken")
+	for name, want := range map[string]herr.Reason{"../out": worktree.CodeInvalid, "-x": worktree.CodeInvalid, "taken": worktree.CodeAlreadyExists} {
+		_, err := r.Create(bg, h.ID(), worktree.CreateRequest{Name: name})
+		wantReason(t, err, want)
+	}
+	_, err := r.Create(bg, h.ID(), worktree.CreateRequest{Name: "x", From: "--all"})
+	wantReason(t, err, worktree.CodeNotFound)
+	if err := r.res.SetMode(bg, h.ID(), sandbox.ReadOnly); err != nil {
+		t.Fatal(err)
+	}
+	_, err = r.Create(bg, h.ID(), worktree.CreateRequest{Name: "x"})
+	wantReason(t, err, worktree.CodeOutsideRoots)
+	if exists(filepath.Join(r.repo, ".agents")) || len(must(r.Pending(bg, h.ID()))) != 0 {
+		t.Fatal("a refused create left something")
+	}
+}
+
+// A create that fails after the branch exists is undone when Git agrees the
+// checkout holds nothing, and is uncertain, with nothing removed, otherwise.
+func TestFailedCreate(t *testing.T) {
+	t.Parallel()
+	refuse := func(verb string) func(sandbox.Policy, []string) error {
+		return func(_ sandbox.Policy, argv []string) error {
+			if slices.Contains(argv, verb) {
+				return herr.New(sandbox.CodeUnavailable, "refused by the test")
+			}
+			return nil
+		}
+	}
+	r := newRig(t, worktree.Config{})
+	h := r.session(t)
+	r.box.before = refuse("add")
+	_, err := r.Create(bg, h.ID(), worktree.CreateRequest{Name: "one"})
+	wantReason(t, err, sandbox.CodeUnavailable)
+	if ps := must(r.Pending(bg, h.ID())); len(ps) != 0 || slices.Contains(branches(t, r.repo), "dsh-one") {
+		t.Fatalf("pending %+v, branches %v", ps, branches(t, r.repo))
+	}
+
+	r.box.before = refuse("reset")
+	if _, err = r.Create(bg, h.ID(), worktree.CreateRequest{Name: "two"}); err == nil {
+		t.Fatal("create succeeded without a checkout")
+	}
+	r.box.before = nil
+	ps := must(r.Pending(bg, h.ID()))
+	if len(ps) != 1 || ps[0].State != worktree.Uncertain || !slices.Contains(branches(t, r.repo), "dsh-two") {
+		t.Fatalf("pending %+v, branches %v", ps, branches(t, r.repo))
+	}
+	if err := r.Cleanup(bg, h.ID(), worktree.CauseArchive); err != nil || !exists(ps[0].Path) {
+		t.Fatalf("a cleanup touched an uncertain worktree: %v", err)
+	}
+	got, err := r.Restore(bg, h.ID(), ps[0].ID)
+	if err != nil || !got.Completed || !exists(filepath.Join(ps[0].Path, "a.txt")) {
+		t.Fatalf("restore: %+v %v", got, err)
+	}
+}
+
+// Restore of an operation whose directory now holds a stranger's files removes
+// the branch the operation made and nothing else.
+func TestRestoreRemovesOnlyTheOwnedBranch(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, worktree.Config{})
+	h := r.session(t)
+	r.box.before = func(_ sandbox.Policy, argv []string) error {
+		if slices.Contains(argv, "reset") {
+			return herr.New(sandbox.CodeUnavailable, "refused by the test")
+		}
+		return nil
+	}
+	_, _ = r.Create(bg, h.ID(), worktree.CreateRequest{Name: "tree"})
+	r.box.before = nil
+	op := must(r.Pending(bg, h.ID()))[0]
+	git(t, r.repo, "worktree", "remove", "--force", op.Path)
+	if err := os.MkdirAll(op.Path, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	stranger := filepath.Join(op.Path, "stranger.txt")
+	write(t, stranger, "keep\n")
+	before := branches(t, r.repo)
+	got, err := r.Restore(bg, h.ID(), op.ID)
+	if err != nil || got.Completed || !exists(stranger) {
+		t.Fatalf("restore: %+v %v", got, err)
+	}
+	if after := branches(t, r.repo); len(after) != len(before)-1 || slices.Contains(after, op.Branch) {
+		t.Fatalf("branches %v, were %v", after, before)
+	}
+}
+
+// Every cleanup start is a confined helper: read-only to look, and able to
+// write only the Git directory and the pool to remove.
+func TestCleanupRunsConfined(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, worktree.Config{})
+	h := r.session(t)
+	p := must(r.Create(bg, h.ID(), worktree.CreateRequest{Name: "tree"}))
+	writers := map[string]bool{}
+	r.box.before = func(pol sandbox.Policy, argv []string) error {
+		if pol.Mode() == sandbox.DangerFullAccess {
+			t.Errorf("%q planned unconfined", argv)
+		}
+		// As a Windows restricted token does: only the network gives way.
+		if !pol.Network() {
+			return herr.New(sandbox.CodeNetworkUnenforceable, "no")
+		}
+		for _, w := range pol.WriteRoots() {
+			writers[w.Path] = true
+		}
+		return nil
+	}
+	r.remove(t, h)
+	want := map[string]bool{filepath.Dir(p.Path): true, p.CommonDir: true}
+	if exists(p.Path) || len(writers) != 2 || !writers[filepath.Dir(p.Path)] || !writers[p.CommonDir] {
+		t.Fatalf("present %v, write roots %v, want %v", exists(p.Path), writers, want)
+	}
+}

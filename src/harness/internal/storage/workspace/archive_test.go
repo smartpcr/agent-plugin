@@ -485,6 +485,27 @@ func TestFailedConfirmRollsBack(t *testing.T) {
 	}
 }
 
+// OnArchived hears each archive that stands, and none that was refused or failed.
+func TestOnArchivedHearsConfirmedArchivesOnly(t *testing.T) {
+	for name, c := range map[string]struct {
+		a    *workspace.Archiver
+		want int
+	}{
+		"confirmed": {workspace.NewArchiver(workspace.NewMemoryMarks()), 1},
+		"refused":   {workspace.NewArchiver(workspace.NewMemoryMarks(), busy{}), 0},
+		"failed":    {workspace.NewArchiver(failConfirm{workspace.NewMemoryMarks()}), 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var heard []session.ID
+			c.a.OnArchived(func(id session.ID) { heard = append(heard, id) })
+			err := c.a.Archive(bg, "s", workspace.ArchiveOptions{})
+			if len(heard) != c.want || (err == nil) != (c.want == 1) {
+				t.Fatalf("heard %v, archive error %v; want %d archive heard", heard, err, c.want)
+			}
+		})
+	}
+}
+
 // DH-T-STORAGE-17: archiving clears the pin only when the archive stands. A
 // refused or failed archive leaves a pinned session pinned, an unpin while an
 // archive is deciding stands, and a confirmed archive clears the pin. Through

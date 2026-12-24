@@ -1,0 +1,611 @@
+package worktree
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"os"
+	"path/filepath"
+	"sync"
+
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/views"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/workdir"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
+)
+
+// CreateRequest asks for a new worktree.
+type CreateRequest struct {
+	// Name names the directory, and the branch after Config.NamePrefix; "" picks one.
+	Name string
+	// From is the revision to start at; "" is HEAD.
+	From string
+}
+
+// Restored is what Restore did.
+type Restored struct {
+	Op Op
+	// Completed is true when the checkout is in place; false when only the
+	// operation's branch was left, which was removed if nothing was on it.
+	Completed bool
+}
+
+// Service is the worktree seam. A live session's calls run under its own
+// sandbox policy.
+type Service interface {
+	// Create adds a branch and a worktree of the session's repository and moves
+	// the session into it.
+	Create(ctx context.Context, id session.ID, r CreateRequest) (Payload, error)
+	// Enter moves the session into the existing worktree name of the pool, which
+	// it does not come to own.
+	Enter(ctx context.Context, id session.ID, name string) (Payload, error)
+	// Exit returns the session to where it was when it entered.
+	Exit(ctx context.Context, id session.ID) (Payload, error)
+	// Restore finishes an uncertain operation of the session, or brings back a
+	// removed worktree; it removes nothing but a branch the operation made.
+	Restore(ctx context.Context, id session.ID, op string) (Restored, error)
+	// Of is the session's worktree fold.
+	Of(ctx context.Context, id session.ID) (State, error)
+	// Pending is the session's journal rows that need attention: running,
+	// retained and uncertain. The session need not exist any more.
+	Pending(ctx context.Context, id session.ID) ([]Op, error)
+	// Cleanup removes the session's own worktrees that are clean and unused.
+	Cleanup(ctx context.Context, id session.ID, cause Cause) error
+	// Known reports whether the session itself has entered a worktree of the
+	// repository it is in.
+	Known(ctx context.Context, id session.ID) (bool, error)
+}
+
+// Deps are what a Seam is built over.
+type Deps struct {
+	Sessions session.Service
+	Store    store.Store
+	Workdir  *workdir.Service
+	Resolver sandbox.Resolver
+	Sandbox  sandbox.Service
+	Views    *views.Registry
+	Home     Home
+	// OnCleanup is told how each cleanup goes; nil tells nobody.
+	OnCleanup func(CleanupArgs)
+}
+
+// Seam is the Service over Git.
+type Seam struct {
+	cfg  Config
+	d    Deps
+	j    *journal
+	fold views.Handle[State]
+
+	// ops serializes the seam's operations in this process; across processes the
+	// journal's claim and Git's own locks do.
+	ops sync.Mutex
+
+	mu     sync.Mutex
+	grants map[session.ID]func()
+}
+
+var _ Service = (*Seam)(nil)
+
+// New opens the journal and registers the worktree fold.
+func New(ctx context.Context, cfg Config, d Deps) (*Seam, error) {
+	cfg = cfg.WithDefaults()
+	if err := cfg.Validate(); err != nil {
+		return nil, herr.Wrap(CodeInvalid, err, "worktree config")
+	}
+	h, err := views.Ensure(d.Views, FoldView())
+	if err != nil {
+		return nil, err
+	}
+	j, err := openJournal(ctx, d.Home)
+	if err != nil {
+		return nil, err
+	}
+	return &Seam{cfg: cfg, d: d, j: j, fold: h, grants: map[session.ID]func(){}}, nil
+}
+
+// Close releases the write grants the seam holds.
+func (s *Seam) Close() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for id, release := range s.grants {
+		release()
+		delete(s.grants, id)
+	}
+}
+
+func (s *Seam) live(id session.ID) (session.Session, error) {
+	if x, ok := s.d.Sessions.Get(id); ok {
+		return x, nil
+	}
+	return nil, herr.Newf(CodeNotFound, "session %s is not live here", id)
+}
+
+func (s *Seam) state(ctx context.Context, x session.ReadSession) (State, error) {
+	snap, err := s.d.Views.Read(ctx, x, FoldKey)
+	if err != nil {
+		return State{}, err
+	}
+	return s.fold.Get(snap)
+}
+
+// Of implements Service.
+func (s *Seam) Of(ctx context.Context, id session.ID) (State, error) {
+	if x, ok := s.d.Sessions.Get(id); ok {
+		return s.state(ctx, x)
+	}
+	x, done, err := s.d.Sessions.OpenRead(ctx, id)
+	if err != nil {
+		return State{}, err
+	}
+	defer done()
+	return s.state(ctx, x)
+}
+
+// Pending implements Service.
+func (s *Seam) Pending(ctx context.Context, id session.ID) ([]Op, error) {
+	return s.j.rows(ctx, func(o Op) bool { return o.Session == id && o.State != Done && o.State != Removed })
+}
+
+// Known implements Service.
+func (s *Seam) Known(ctx context.Context, id session.ID) (bool, error) {
+	st, err := s.Of(ctx, id)
+	if err != nil || len(st.Entered) == 0 {
+		return false, err
+	}
+	wd, err := s.dir(id)
+	if err != nil {
+		return false, err
+	}
+	for _, p := range st.Entered {
+		if p.Session == id && (same(p.Repository, wd.Root) || same(p.Path, wd.Root)) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (s *Seam) dir(id session.ID) (workdir.WorkingDirectory, error) {
+	a, err := s.d.Workdir.Access(id)
+	if err != nil {
+		return workdir.WorkingDirectory{}, err
+	}
+	return a.Current()
+}
+
+// site is a live session's repository, reached under the session's policy.
+type site struct {
+	*git
+	repository
+	s    session.Session
+	from string
+	// roots are the write roots; nil when the policy confines no write.
+	roots []sandbox.WriteRoot
+}
+
+// site opens the repository of dir for session id; "" is its working directory.
+func (s *Seam) site(ctx context.Context, id session.ID, dir string) (*site, error) {
+	x, err := s.live(id)
+	if err != nil {
+		return nil, err
+	}
+	if dir == "" {
+		wd, err := s.dir(id)
+		if err != nil {
+			return nil, err
+		}
+		dir = wd.Path
+	}
+	p, err := s.d.Resolver.Resolve(ctx, sandbox.Request{Session: id})
+	if err != nil {
+		return nil, err
+	}
+	t := &site{git: &git{cfg: s.cfg, sb: s.d.Sandbox, policy: p}, s: x, from: dir}
+	switch p.Mode() {
+	case sandbox.DangerFullAccess:
+	case sandbox.WorkspaceWrite:
+		t.roots = append([]sandbox.WriteRoot{}, p.WriteRoots()...)
+	default:
+		return nil, herr.New(CodeOutsideRoots, "the session is read-only: it has no write root a worktree could be in")
+	}
+	t.repository, err = t.open(ctx, dir)
+	return t, err
+}
+
+func (t *site) writable(path string) bool {
+	if t.roots == nil {
+		return true
+	}
+	for _, r := range t.roots {
+		if inside(resolved(r.Path), resolved(path)) {
+			return true
+		}
+	}
+	return false
+}
+
+// pool is the worktree directory of name, checked to be inside the write roots
+// and reached through no link.
+func (s *Seam) pool(t *site, name string) (string, error) {
+	if !nameRE.MatchString(name) {
+		return "", herr.Newf(CodeInvalid, "worktree name %q is not 1 to 64 letters, digits, - or _", name)
+	}
+	path := filepath.Join(t.root, filepath.FromSlash(s.cfg.Directory), name)
+	if !t.writable(path) {
+		return "", herr.Newf(CodeOutsideRoots, "%s is outside this session's write roots", path)
+	}
+	for p := path; p != t.root && inside(t.root, p); p = filepath.Dir(p) {
+		if fi, err := os.Lstat(p); err == nil && !fi.IsDir() {
+			return "", herr.Newf(CodeOutsideRoots, "%s is a link or a file, not a directory", p)
+		} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return "", err
+		}
+	}
+	return path, nil
+}
+
+// start opens the site of a session that is in no worktree.
+func (s *Seam) start(ctx context.Context, id session.ID, name string) (*site, string, error) {
+	x, err := s.live(id)
+	if err != nil {
+		return nil, "", err
+	}
+	st, err := s.state(ctx, x)
+	if err != nil {
+		return nil, "", err
+	}
+	if st.Current != nil {
+		return nil, "", herr.Newf(CodeOutsideRoots, "the session is in worktree %s; leave it first", st.Current.Path)
+	}
+	t, err := s.site(ctx, id, "")
+	if err != nil {
+		return nil, "", err
+	}
+	path, err := s.pool(t, name)
+	return t, path, err
+}
+
+// Create implements Service.
+func (s *Seam) Create(ctx context.Context, id session.ID, r CreateRequest) (Payload, error) {
+	s.ops.Lock()
+	defer s.ops.Unlock()
+	if r.Name == "" {
+		r.Name = newID()[:8]
+	}
+	t, path, err := s.start(ctx, id, r.Name)
+	if err != nil {
+		return Payload{}, err
+	}
+	if _, err := os.Lstat(path); err == nil {
+		return Payload{}, herr.Newf(CodeAlreadyExists, "%s exists", path)
+	}
+	from := r.From
+	if from == "" {
+		from = "HEAD"
+	}
+	base, err := t.run(ctx, t.from, "rev-parse", "--verify", "--quiet", "--end-of-options", from+"^{commit}")
+	if err != nil {
+		return Payload{}, herr.Newf(CodeNotFound, "revision %q names no commit: %v", from, err)
+	}
+	branch := s.cfg.NamePrefix + r.Name
+	if tip, err := t.tip(ctx, t.root, branch); err != nil {
+		return Payload{}, err
+	} else if tip != "" {
+		return Payload{}, herr.Newf(CodeAlreadyExists, "branch %s exists", branch)
+	}
+	op := Op{ID: newID(), Session: id, Kind: KindCreate, State: Running, Path: path, Branch: branch, Base: base, Repository: t.root, CommonDir: t.common}
+	if err := s.j.put(ctx, op); err != nil {
+		return Payload{}, err
+	}
+	p := t.payload(op)
+	err = ignorePool(filepath.Dir(path))
+	if err == nil {
+		_, err = t.run(ctx, t.root, "worktree", "add", "--quiet", "--no-checkout", "-b", branch, path, base)
+	}
+	if err == nil {
+		err = t.checkout(ctx, path)
+	}
+	if err == nil {
+		err = s.enter(ctx, t.s, p, CreatedType, EnteredType)
+	}
+	// Past here the operation is settled even when the caller gave up.
+	ctx = context.WithoutCancel(ctx)
+	if err != nil {
+		return Payload{}, errors.Join(err, s.rollback(ctx, t, op))
+	}
+	op.State = Done
+	return p, s.j.put(ctx, op)
+}
+
+func (t *site) payload(o Op) Payload {
+	p := Payload{Session: t.s.ID(), Path: o.Path, Branch: o.Branch, Base: o.Base, Repository: t.root, From: t.from}
+	if t.roots != nil && t.writable(t.common) {
+		p.CommonDir = t.common
+	}
+	return p
+}
+
+// ignorePool keeps the pool out of the repository's status.
+func ignorePool(dir string) error {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(filepath.Join(dir, ".gitignore"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+	if errors.Is(err, os.ErrExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	_, err = f.WriteString("*\n")
+	return errors.Join(err, f.Close())
+}
+
+// enter moves the session to p and records the events types. A move whose
+// record fails is undone.
+func (s *Seam) enter(ctx context.Context, x session.Session, p Payload, types ...*event.Type[Payload]) error {
+	if err := s.hold(ctx, p); err != nil {
+		return err
+	}
+	_, err := s.d.Workdir.Change(ctx, p.Session, p.Path)
+	if err == nil || workdir.OnlyUndelivered(err) {
+		if err = record(ctx, x, p, types...); err == nil {
+			return nil
+		}
+		if _, back := s.d.Workdir.Change(context.WithoutCancel(ctx), p.Session, p.From); back != nil && !workdir.OnlyUndelivered(back) {
+			err = errors.Join(err, back)
+		}
+	}
+	return errors.Join(err, s.release(context.WithoutCancel(ctx), p.Session))
+}
+
+func record(ctx context.Context, x session.Session, p Payload, types ...*event.Type[Payload]) error {
+	ds := make([]event.Draft, 0, len(types))
+	for _, t := range types {
+		d, err := t.Draft(p)
+		if err != nil {
+			return err
+		}
+		ds = append(ds, d)
+	}
+	if _, err := x.AppendGroup(ctx, ds); err != nil {
+		return err
+	}
+	_, err := x.Flush(ctx)
+	return err
+}
+
+func enterID(id session.ID) string { return "enter-" + string(id) }
+
+// hold journals that the session uses p, so no cleanup removes it, and lets the
+// session write the common Git directory while it is in p, when it could before.
+func (s *Seam) hold(ctx context.Context, p Payload) error {
+	if err := s.j.put(ctx, Op{ID: enterID(p.Session), Session: p.Session, Kind: KindEnter, State: Done,
+		Path: p.Path, Branch: p.Branch, Base: p.Base, Repository: p.Repository}); err != nil {
+		return err
+	}
+	if p.CommonDir == "" {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.grants[p.Session] != nil {
+		return nil
+	}
+	release, err := s.d.Resolver.GrantRoot(ctx, p.Session, p.CommonDir)
+	if err == nil {
+		s.grants[p.Session] = release
+	}
+	return err
+}
+
+func (s *Seam) ungrant(id session.ID) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if r := s.grants[id]; r != nil {
+		r()
+		delete(s.grants, id)
+	}
+}
+
+func (s *Seam) release(ctx context.Context, id session.ID) error {
+	s.ungrant(id)
+	return s.j.drop(ctx, enterID(id))
+}
+
+// Resume holds the worktree a session that became live is in: one reopened, or
+// a fork that inherited its parent's place.
+func (s *Seam) Resume(ctx context.Context, x session.ReadSession) error {
+	st, err := s.state(ctx, x)
+	if err != nil || st.Current == nil {
+		return err
+	}
+	p := *st.Current
+	if p.Session != x.ID() {
+		p.Session, p.CommonDir = x.ID(), "" // a fork inherits no write grant
+	}
+	return s.hold(ctx, p)
+}
+
+// rollback undoes what op created: the checkout, unless Git finds something in
+// it, then the branch, unless it moved. What it cannot undo stays uncertain.
+func (s *Seam) rollback(ctx context.Context, t *site, op Op) error {
+	undo := func() error {
+		es, err := t.list(ctx, t.root)
+		if err != nil {
+			return err
+		}
+		if _, found, _ := at(es, op.Path, op.Branch); found {
+			if _, err := t.run(ctx, t.root, "worktree", "remove", op.Path); err != nil {
+				return err
+			}
+		}
+		return t.dropBranch(ctx, t.root, op.Branch, op.Base)
+	}
+	err := undo()
+	if err == nil {
+		return s.j.drop(ctx, op.ID)
+	}
+	op.State, op.Error = Uncertain, err.Error()
+	return errors.Join(err, s.j.put(ctx, op))
+}
+
+// Enter implements Service.
+func (s *Seam) Enter(ctx context.Context, id session.ID, name string) (Payload, error) {
+	s.ops.Lock()
+	defer s.ops.Unlock()
+	t, path, err := s.start(ctx, id, name)
+	if err != nil {
+		return Payload{}, err
+	}
+	es, err := t.list(ctx, t.root)
+	if err != nil {
+		return Payload{}, err
+	}
+	e, found, _ := at(es, path, "")
+	if _, err := os.Stat(path); !found || err != nil {
+		return Payload{}, herr.Newf(CodeNotFound, "the repository has no worktree %s", path)
+	}
+	busy, err := s.j.rows(ctx, func(o Op) bool { return (o.State == Uncertain || o.State == Running) && same(o.Path, path) })
+	if err != nil {
+		return Payload{}, err
+	}
+	if len(busy) > 0 {
+		return Payload{}, herr.Newf(CodeUncertain, "worktree %s has an unfinished %s (%s)", path, busy[0].Kind, busy[0].ID)
+	}
+	base, err := t.run(ctx, path, "rev-parse", "HEAD")
+	if err != nil {
+		return Payload{}, err
+	}
+	if e.detached {
+		e.branch = "HEAD"
+	}
+	p := t.payload(Op{Path: path, Branch: e.branch, Base: base})
+	return p, s.enter(ctx, t.s, p, EnteredType)
+}
+
+// Exit implements Service.
+func (s *Seam) Exit(ctx context.Context, id session.ID) (Payload, error) {
+	s.ops.Lock()
+	defer s.ops.Unlock()
+	x, err := s.live(id)
+	if err != nil {
+		return Payload{}, err
+	}
+	st, err := s.state(ctx, x)
+	if err != nil {
+		return Payload{}, err
+	}
+	if st.Current == nil {
+		return Payload{}, herr.New(CodeNotFound, "the session is in no worktree")
+	}
+	p := *st.Current
+	p.Session = id
+	if _, err := s.d.Workdir.Change(ctx, id, p.From); err != nil && !workdir.OnlyUndelivered(err) {
+		return Payload{}, err
+	}
+	ctx = context.WithoutCancel(ctx)
+	return p, errors.Join(record(ctx, x, p, LeftType), s.release(ctx, id))
+}
+
+// Restore implements Service.
+func (s *Seam) Restore(ctx context.Context, id session.ID, opID string) (Restored, error) {
+	s.ops.Lock()
+	defer s.ops.Unlock()
+	rows, err := s.j.rows(ctx, func(o Op) bool {
+		return o.ID == opID && o.Session == id && (o.State == Uncertain || o.State == Removed)
+	})
+	if err != nil {
+		return Restored{}, err
+	}
+	if len(rows) == 0 {
+		return Restored{}, herr.Newf(CodeNotFound, "session %s has no worktree operation %s to restore", id, opID)
+	}
+	was := rows[0]
+	t, err := s.site(ctx, id, was.Repository)
+	if err != nil {
+		return Restored{}, err
+	}
+	if !same(t.root, was.Repository) || !t.writable(was.Path) {
+		return Restored{}, herr.Newf(CodeOutsideRoots, "%s is outside this session's write roots", was.Path)
+	}
+	op, ok, err := s.j.claim(ctx, was, KindRestore)
+	if err != nil {
+		return Restored{}, err
+	}
+	if !ok {
+		return Restored{}, herr.Newf(CodeUncertain, "operation %s changed meanwhile", opID)
+	}
+	done, err := s.restore(ctx, t, op, was.State == Removed)
+	ctx = context.WithoutCancel(ctx)
+	switch {
+	case err != nil:
+		op.State, op.Error = Uncertain, err.Error()
+		return Restored{Op: op}, errors.Join(err, s.j.put(ctx, op))
+	case !done:
+		return Restored{Op: op}, s.j.drop(ctx, op.ID)
+	}
+	op.State = Done
+	if err := s.j.put(ctx, op); err != nil {
+		return Restored{Op: op}, err
+	}
+	return Restored{Op: op, Completed: true}, record(ctx, t.s, t.payload(op), CreatedType)
+}
+
+// restore puts op's checkout in place, or drops its branch when a directory Git
+// does not know is in the way. moved allows a branch with commits of its own.
+func (s *Seam) restore(ctx context.Context, t *site, op Op, moved bool) (bool, error) {
+	tip, err := t.tip(ctx, t.root, op.Branch)
+	if err != nil {
+		return false, err
+	}
+	if tip != "" && tip != op.Base && !moved {
+		return false, herr.Newf(CodeUncertain, "branch %s moved since the operation; nothing was changed", op.Branch)
+	}
+	es, err := t.list(ctx, t.root)
+	if err != nil {
+		return false, err
+	}
+	e, found, _ := at(es, op.Path, "")
+	entries, derr := os.ReadDir(op.Path)
+	if derr != nil && !errors.Is(derr, os.ErrNotExist) {
+		return false, derr
+	}
+	switch {
+	case derr == nil && found && e.branch != op.Branch:
+		return false, herr.Newf(CodeUncertain, "%s has another branch checked out; nothing was changed", op.Path)
+	case derr == nil && found && len(entries) == 1 && entries[0].Name() == ".git":
+		return true, t.checkout(ctx, op.Path)
+	case derr == nil && found:
+		dirty, err := t.dirty(ctx, op.Path)
+		if err == nil && dirty {
+			err = herr.Newf(CodeUncertain, "%s holds files that differ from its branch; nothing was changed", op.Path)
+		}
+		return err == nil, err
+	case len(entries) > 0:
+		return false, t.dropBranch(ctx, t.root, op.Branch, op.Base)
+	}
+	if err := ignorePool(filepath.Dir(op.Path)); err != nil {
+		return false, err
+	}
+	// -f lets Git reuse its own record of a checkout whose directory is gone.
+	args := []string{"worktree", "add", "--quiet", "-f", "--no-checkout"}
+	if tip == "" {
+		args = append(args, "-b", op.Branch, op.Path, op.Base)
+	} else {
+		args = append(args, op.Path, op.Branch)
+	}
+	if _, err := t.run(ctx, t.root, args...); err != nil {
+		return false, err
+	}
+	return true, t.checkout(ctx, op.Path)
+}
+
+func newID() string {
+	var b [16]byte
+	_, _ = rand.Read(b[:])
+	return hex.EncodeToString(b[:])
+}

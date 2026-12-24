@@ -147,8 +147,19 @@ type ArchiveOptions struct {
 type Archiver struct {
 	marks Marks
 
-	mu        sync.Mutex
-	providers []ActivityProvider
+	mu         sync.Mutex
+	providers  []ActivityProvider
+	onArchived func(session.ID)
+}
+
+// Archived is raised after an archive of a session is confirmed.
+var Archived = cordis.NewEvent[session.ID]("workspace.archived")
+
+// OnArchived calls fn after every archive this archiver confirms.
+func (a *Archiver) OnArchived(fn func(session.ID)) {
+	a.mu.Lock()
+	a.onArchived = fn
+	a.mu.Unlock()
 }
 
 // NewArchiver is an Archiver writing marks to m, asking providers.
@@ -267,8 +278,17 @@ func (a *Archiver) confirm(ctx context.Context, id session.ID, owner string) err
 		return err
 	}
 	ok, err := a.marks.TransitionArchive(ctx, id, Transition{From: ArchivePending, Owner: owner, To: ArchiveArchived})
-	if err != nil || ok {
+	if err != nil {
 		return err
+	}
+	if ok {
+		a.mu.Lock()
+		fn := a.onArchived
+		a.mu.Unlock()
+		if fn != nil {
+			fn(id)
+		}
+		return nil
 	}
 	f, err := a.marks.Flags(ctx, id)
 	if err != nil || f.Archive == ArchiveArchived {

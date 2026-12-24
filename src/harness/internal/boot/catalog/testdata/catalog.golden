@@ -179,3 +179,5 @@ workflow.tools              A11   tools.Config              -                   
 x.browser.mcp               X     browsermcp.Config         -                                                                   -     all
 x.computer.mcp              X     computermcp.Config        -                                                                   -     all
 x.session-share             X     sessionshare.Config       x.session-share                                                     -     all
+x.worktree.service          X     worktree.Config           x.worktree.service                                                  -     all
+x.worktree.tools            X     -                         -                                                                   -     all

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 
+	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/scope"
@@ -205,3 +206,7 @@ var (
 	Committed = scope.NewEvent[CommittedArgs]("session.committed")
 	Closed    = scope.NewEvent[ClosedArgs]("session.closed")
 )
+
+// Deleted is raised after Service.Delete removed a session from the store. The
+// session was not live, so the event is in no session's scope.
+var Deleted = cordis.NewEvent[ID]("session.deleted")

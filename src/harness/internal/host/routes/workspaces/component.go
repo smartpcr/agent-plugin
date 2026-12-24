@@ -96,7 +96,9 @@ func (t *tree) archiver(ctx context.Context) (*workspace.Archiver, error) {
 			providers = append(providers, workspace.LeaseProvider(st, self.Instance()))
 		}
 	}
-	return workspace.NewArchiver(reg, providers...), nil
+	a := workspace.NewArchiver(reg, providers...)
+	a.OnArchived(func(id session.ID) { workspace.Archived.Notify(t.ctx, id) })
+	return a, nil
 }
 
 // grants is the approval service's grant table with the live agents and
