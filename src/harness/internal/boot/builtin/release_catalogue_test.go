@@ -218,6 +218,59 @@ func (t shortTB) TempDir() string {
 	return dir
 }
 
+// removeHome removes the home dir when the test ends, waiting up to a minute for
+// it: Windows may release a stopped dsh's hold on dsh.db later than the two
+// seconds temphome allows. Call it right after temphome.New and before anything
+// starts on the home, so it runs after the host is stopped and before temphome's
+// own check (P-222 (3)).
+func removeHome(t testing.TB, dir string) {
+	t.Helper()
+	t.Cleanup(func() {
+		tick := time.NewTicker(50 * time.Millisecond)
+		defer tick.Stop()
+		deadline := time.NewTimer(time.Minute)
+		defer deadline.Stop()
+		for {
+			err := os.RemoveAll(dir)
+			if err == nil {
+				return
+			}
+			select {
+			case <-deadline.C:
+				t.Errorf("the home %s is still held after a minute: %v", dir, err)
+				return
+			case <-tick.C:
+			}
+		}
+	})
+}
+
+// A home whose dsh.db is held for 4 s after the test's body, longer than
+// temphome waits, is still removed and fails nothing.
+func TestRemoveHomeWaitsForAHeldDatabase(t *testing.T) {
+	var root string
+	released := make(chan error, 1)
+	t.Run("held", func(t *testing.T) {
+		h := temphome.New(t)
+		root = h.Root()
+		removeHome(t, h.Root())
+		f, err := os.Create(h.DB())
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Registered last, so it runs first: the 4 s start as the body ends.
+		t.Cleanup(func() {
+			time.AfterFunc(4*time.Second, func() { released <- f.Close() })
+		})
+	})
+	if _, err := os.Stat(root); !os.IsNotExist(err) {
+		t.Errorf("the home %s survives its test (%v)", root, err)
+	}
+	if err := <-released; err != nil {
+		t.Errorf("release dsh.db: %v", err)
+	}
+}
+
 // launchLink is the sign-in link dsh web prints on its terminal.
 var (
 	launchLink = regexp.MustCompile(`https?://[^\s"'<>]+/\?token=[A-Za-z0-9_\-]+`)
@@ -273,6 +326,7 @@ func TestReleaseWebServesTheCatalogue(t *testing.T) {
 	// dsh web binds its control socket under <home>/run: a home under a short
 	// directory keeps that path inside the 108-byte Unix socket address limit.
 	h := temphome.New(shortTB{t})
+	removeHome(t, h.Root())
 	requests := filepath.Join(root, "requests")
 	writeFile(t, filepath.Join(requests, ".keep"), "")
 	temphome.UserLayer(t, h.Root(), catalogueLayer(t, replayScenario(t, root), requests))
