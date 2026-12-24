@@ -142,11 +142,13 @@ func (s *service) Run(ctx context.Context, c Command, stdin []byte, o RunOptions
 }
 
 func (s *service) Trust(ctx context.Context, path string, digest Digest) error {
-	i := slices.IndexFunc(s.status(), func(st SourceStatus) bool { return st.Project && samePath(st.Path, path) })
+	// One reading for both checks: the file may change or go away meanwhile.
+	all := s.status()
+	i := slices.IndexFunc(all, func(st SourceStatus) bool { return st.Project && samePath(st.Path, path) })
 	if i < 0 {
 		return herr.Newf(CodeTrust, "%s is not a hook file of an open project", path)
 	}
-	if st := s.status()[i]; digest == "" || st.Digest != digest {
+	if st := all[i]; digest == "" || st.Digest != digest {
 		return herr.Newf(CodeTrust, "%s has other bytes than the approved ones (sha256 %s)", path, st.Digest)
 	}
 	trusted := slices.DeleteFunc(slices.Clone(s.config().Trusted), func(t Trusted) bool { return samePath(t.Path, path) })
@@ -223,6 +225,7 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 		},
 		store: storeTrusted(ctx),
 	}
+	svc.transcript = transcripts(ctx, sessions)
 	// A new approval takes effect in place; any other change restarts.
 	if _, err := ctx.OnUpdate(func(resolved any, next func() error) error {
 		to, ok := resolved.(Config)

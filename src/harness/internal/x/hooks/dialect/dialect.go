@@ -56,6 +56,8 @@ func Aliases() map[string]string {
 // Rule is one command handler of a file and what selects it.
 type Rule struct {
 	Event string
+	// At is the handler's place in the file, as in PreToolUse[0].hooks[1].
+	At string
 	// Matcher is the pattern as written; "" and "*" select every event.
 	Matcher string
 	// Command is a shell command line, or with Args the program they are for.
@@ -151,7 +153,7 @@ func (f *File) group(d Dialect, event, at string, g group) {
 			f.Unsupported = append(f.Unsupported, at+": an asynchronous handler")
 			continue
 		}
-		r := Rule{Event: event, Matcher: g.Matcher, Command: h.Command, Args: h.Args, Shell: h.Shell, match: match}
+		r := Rule{Event: event, At: at, Matcher: g.Matcher, Command: h.Command, Args: h.Args, Shell: h.Shell, match: match}
 		if err != nil {
 			r.Broken = err.Error()
 		}

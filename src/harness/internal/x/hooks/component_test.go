@@ -24,9 +24,12 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/scope"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/memstore"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/workdir"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/workdir/workdirtest"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/golden"
 	fakemodel "github.com/smartpcr/agent-plugin/src/harness/internal/testkit/model"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/procwait"
@@ -67,6 +70,12 @@ func (unowned) Close(context.Context) error { return nil }
 
 func newPlant(t *testing.T, project string, box sandbox.Service, cfg hooks.Config, turns ...fakemodel.Turn) *plant {
 	t.Helper()
+	return newPlantOn(t, memstore.New(), project, box, cfg, turns...)
+}
+
+// newPlantOn keeps the sessions in st.
+func newPlantOn(t *testing.T, st store.Store, project string, box sandbox.Service, cfg hooks.Config, turns ...fakemodel.Turn) *plant {
+	t.Helper()
 	p := &plant{rig: &rig{t: t, root: cordis.New()}, project: project}
 	t.Cleanup(p.root.Dispose)
 	for _, c := range []*cordis.Component{scope.Component, core.Component} {
@@ -88,7 +97,8 @@ func newPlant(t *testing.T, project string, box sandbox.Service, cfg hooks.Confi
 		dirs.Set(id, project, project)
 	}
 	p.agents = agent.NewRegistry(p.root)
-	p.sessions = session.NewService(p.root, memstore.New(), session.Config{})
+	p.sessions = session.NewService(p.root, st, session.Config{})
+	must(session.StoreKey.Provide(p.root, st))
 	must(session.Key.Provide(p.root, p.sessions))
 	must(agent.Agents.Provide(p.root, p.agents))
 	must(workdir.Key.Provide(p.root, workdir.Lookup(dirs)))
@@ -254,6 +264,61 @@ func TestConfineNoneIsPerSource(t *testing.T) {
 	}
 	if len(got) != 2 || got["free.json"] != "none" || got["held.json"] != "session" {
 		t.Errorf("confinements %v", got)
+	}
+}
+
+// A handler without a command is recorded under its place in the file: a start
+// failure that denies the call.
+func TestHandlerWithoutCommandIsRecorded(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "hooks.json")
+	write(t, path, " ")
+	p := newPlant(t, dir, refusing{}, hooks.Config{Sources: []hooks.Source{{Dialect: dialect.ClaudeCode, Path: path}}}, calls(1)...)
+	p.ask("go")
+	in, out := p.results()
+	want := path + "#PreToolUse[0].hooks[0]"
+	if len(in) != 1 || len(out) != 1 || in[0].Handler != want || out[0].Handler != want ||
+		out[0].Failure != hooks.FailureStart || out[0].Decision != "deny" || p.bodies.Load() != 0 {
+		t.Errorf("invoked %+v, results %+v, the tool ran %d times", in, out, p.bodies.Load())
+	}
+}
+
+// A source that asks for it gets the session's export for the time of the run;
+// another source's transcript_path is empty.
+func TestTranscriptIsWrittenForTheSourceThatAsks(t *testing.T) {
+	dir := t.TempDir()
+	with, without := filepath.Join(dir, "with.json"), filepath.Join(dir, "without.json")
+	write(t, with, `in=$(cat); p=${in#*'"transcript_path":"'}; p=${p%%'"'*}; printf %s "$p" >path; cp "${p//'\\'//}" copy`)
+	write(t, without, "cat >plain")
+	layout := home.New(filepath.Join(t.TempDir(), "home"))
+	must(0, home.Ensure(layout))
+	st := must(sqlite.Open(t.Context(), layout.DB()))
+	t.Cleanup(func() { must(0, st.Close(context.Background())) })
+	p := newPlantOn(t, st, dir, refusing{}, hooks.Config{Sources: []hooks.Source{
+		{Dialect: dialect.ClaudeCode, Path: with, Confine: hooks.ConfineNone, Transcript: true},
+		{Dialect: dialect.ClaudeCode, Path: without, Confine: hooks.ConfineNone}}}, calls(2)...)
+
+	// Without a home there is no place for the file, and the hook fails.
+	p.ask("first")
+	if p.bodies.Load() != 0 || !strings.Contains(p.sent(1), "no home directory") {
+		t.Errorf("the tool ran %d times; the model was told %s", p.bodies.Load(), p.sent(1))
+	}
+	must(home.Key.Provide(p.root, layout))
+	p.ask("the second prompt")
+	if p.bodies.Load() != 1 {
+		_, out := p.results()
+		t.Fatalf("the tool ran %d times; results %+v", p.bodies.Load(), out)
+	}
+	read := func(name string) string { return string(must(os.ReadFile(filepath.Join(dir, name)))) }
+	if text := read("copy"); !strings.Contains(text, "the second prompt") || !strings.Contains(text, `"dsh_export_end"`) {
+		t.Errorf("the hook read %q", text)
+	}
+	left := must(os.ReadDir(filepath.Join(layout.Cache(), hooks.TranscriptDir)))
+	if path := read("path"); !strings.Contains(path, hooks.TranscriptDir) || len(left) != 0 {
+		t.Errorf("the transcript was %s; left %v", path, left)
+	}
+	if text := read("plain"); !strings.Contains(text, `"transcript_path":""`) {
+		t.Errorf("the other source read %s", text)
 	}
 }
 

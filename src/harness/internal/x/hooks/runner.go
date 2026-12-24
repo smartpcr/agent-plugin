@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -88,25 +89,24 @@ func (r *Runner) run(ctx context.Context, c Command, stdin []byte, o RunOptions)
 	}
 	ctx, cancel := limit(ctx, o.Timeout)
 	defer cancel()
+	// The first byte past the bound ends the hook, which may hang after it.
+	ctx, stop := context.WithCancel(ctx)
+	defer stop()
 	name := shellName()
 	spec, err := r.spec(ctx, c, name, stdin)
 	if err != nil {
 		return failed(ctx, err)
 	}
-	bound := o.MaxOutput
-	if c.Line != "" {
-		bound += reportRoom(o.MaxOutput, c.Line)
-	}
-	res, err := subprocess.Run(ctx, spec, subprocess.RunOptions{MaxOutput: bound})
-	stderr, said := res.Stderr.Bytes, shellReport{}
-	if c.Line != "" {
-		stderr, said = readShell(name, stderr)
-		if len(stderr) > o.MaxOutput || len(res.Stdout.Bytes) > o.MaxOutput {
-			return Output{Failure: FailureOversize, Detail: fmt.Sprintf("the hook wrote more than %d bytes to one stream", o.MaxOutput), Stderr: text(stderr)}
-		}
-	}
+	stdout, errout := &capture{bound: o.MaxOutput, over: stop}, &capture{bound: o.MaxOutput, over: stop, name: name}
+	spec.Stdout, spec.Stderr = stdout, errout
+	res, err := subprocess.Run(ctx, spec, subprocess.RunOptions{})
+	answer, tooLong := stdout.done()
+	raw, tooLoud := errout.done()
+	stderr, said := readShell(name, raw)
 	switch {
-	case !res.Started, herr.Has(err, subprocess.ReasonDeadline), herr.Has(err, subprocess.ReasonCanceled), herr.Has(err, subprocess.ReasonOutputLimit):
+	case tooLong || tooLoud:
+		return Output{Failure: FailureOversize, Detail: fmt.Sprintf("the hook wrote more than %d bytes to one stream", o.MaxOutput), Stderr: text(stderr)}
+	case !res.Started, herr.Has(err, subprocess.ReasonDeadline), herr.Has(err, subprocess.ReasonCanceled):
 		f := failed(ctx, err)
 		f.Stderr = text(stderr)
 		return f
@@ -118,7 +118,7 @@ func (r *Runner) run(ctx context.Context, c Command, stdin []byte, o RunOptions)
 		}
 		return d
 	}
-	out := Decode(o.Point, res.ExitCode, res.Stdout.Bytes, stderr)
+	out := Decode(o.Point, res.ExitCode, answer, stderr)
 	if err != nil {
 		// It answered, but a descendant could not be confirmed gone.
 		out.Detail = strings.TrimPrefix(out.Detail+"; "+err.Error(), "; ")
@@ -133,8 +133,6 @@ const detailBytes = 500
 func failed(ctx context.Context, err error) Output {
 	f := FailureStart
 	switch {
-	case herr.Has(err, subprocess.ReasonOutputLimit):
-		f = FailureOversize
 	case errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded):
 		f = FailureTimeout
 	case herr.Has(err, subprocess.ReasonCanceled) || ctx.Err() != nil:
@@ -161,7 +159,7 @@ func (r *Runner) spec(ctx context.Context, c Command, name string, stdin []byte)
 		if err != nil {
 			return spec, err
 		}
-		argv = []string{sh.Path, "-c", shellPrologue + c.Line, name}
+		argv = append([]string{sh.Path}, shellArgs(c.Line, name, !c.Unconfined && runtime.GOOS == "linux")...)
 	} else {
 		p, err := subprocess.LookupProgram(c.Argv[0], env)
 		if err != nil {
@@ -178,6 +176,7 @@ func (r *Runner) spec(ctx context.Context, c Command, name string, stdin []byte)
 	}
 	return subprocess.Spec{Argv: argv, Dir: c.Dir, Env: env, Stdin: subprocess.StdinData(stdin), Batch: batch, Launch: launch}, nil
 }
+
 func (r *Runner) launch(ctx context.Context, c Command, argv []string) (sandbox.Launch, error) {
 	if c.Unconfined {
 		return sandbox.Untrusted("hook source declared confine: none"), nil
@@ -210,6 +209,9 @@ type Hook struct {
 	Timeout   time.Duration
 	MaxOutput int
 	OnFailure OnFailure
+	// Prepare, when set, gives the input in place of Stdin just before the start,
+	// within Timeout; done runs once the hook has ended.
+	Prepare func(context.Context) (stdin []byte, done func(), err error)
 	// Broken says why the hook cannot run: it then fails as one that did not start.
 	Broken string
 }
@@ -252,10 +254,7 @@ func (r *Runner) Fire(ctx context.Context, p Point, hooks []Hook, parallel int, 
 			if seen != nil {
 				seen.Started(h)
 			}
-			o, took := Output{Failure: FailureStart, Detail: h.Broken}, time.Duration(0)
-			if h.Broken == "" {
-				o, took = r.Run(ctx, h.Command, h.Stdin, RunOptions{Point: p, Timeout: h.Timeout, MaxOutput: h.MaxOutput})
-			}
+			o, took := r.one(ctx, p, h)
 			if seen != nil {
 				seen.Settled(h, o, took)
 			}
@@ -264,4 +263,28 @@ func (r *Runner) Fire(ctx context.Context, p Point, hooks []Hook, parallel int, 
 	}
 	wg.Wait()
 	return out
+}
+
+// one prepares and runs h.
+func (r *Runner) one(ctx context.Context, p Point, h Hook) (Output, time.Duration) {
+	if h.Broken != "" {
+		return Output{Failure: FailureStart, Detail: h.Broken}, 0
+	}
+	start := time.Now()
+	if h.Prepare != nil {
+		if h.Timeout <= 0 {
+			h.Timeout = DefaultTimeout
+		}
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, h.Timeout)
+		defer cancel()
+		stdin, done, err := h.Prepare(ctx)
+		if err != nil {
+			return failed(ctx, err), time.Since(start)
+		}
+		defer done()
+		h.Stdin = stdin
+	}
+	o, _ := r.Run(ctx, h.Command, h.Stdin, RunOptions{Point: p, Timeout: h.Timeout, MaxOutput: h.MaxOutput})
+	return o, time.Since(start)
 }

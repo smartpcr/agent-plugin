@@ -37,11 +37,13 @@ type Options struct {
 	// Hang waits to be stopped instead of answering; with Child it first starts
 	// a sleeping child of its own.
 	Hang, Child bool
-	// Flood writes that many bytes to standard output before the answer.
+	// Flood writes that many bytes to standard output before the answer or hang.
 	Flood int
 	// Die ends the process as a kill does: SIGKILL, or on Windows a control
 	// status no program returns by itself.
 	Die bool
+	// Interrupt ends it as SIGINT, or on Windows a console event, does.
+	Interrupt bool
 	// Touch is a file the hook tries to create; a failure is reported on
 	// standard error and the scripted answer follows.
 	Touch string
@@ -67,6 +69,7 @@ func (o *Options) flags(fs *flag.FlagSet) {
 	fs.BoolVar(&o.Child, "child", false, "with -hang, start a sleeping child first")
 	fs.IntVar(&o.Flood, "flood", 0, "bytes to write to standard output")
 	fs.BoolVar(&o.Die, "die", false, "end as a killed process")
+	fs.BoolVar(&o.Interrupt, "interrupt", false, "end as an interrupted process")
 	fs.StringVar(&o.Touch, "touch", "", "file to try to create")
 }
 
@@ -90,6 +93,7 @@ func (o Options) Args() []string {
 	set("hang", o.Hang)
 	set("child", o.Child)
 	set("die", o.Die)
+	set("interrupt", o.Interrupt)
 	if o.Exit != 0 {
 		a = append(a, "-exit="+strconv.Itoa(o.Exit))
 	}
@@ -138,12 +142,15 @@ func Run(ctx context.Context, o Options, stdin io.Reader, stdout, stderr io.Writ
 	if o.Die {
 		die()
 	}
-	if o.Hang {
-		<-ctx.Done()
-		return 1
+	if o.Interrupt {
+		interrupt()
 	}
 	if o.Flood > 0 {
 		_, _ = io.WriteString(stdout, strings.Repeat("x", o.Flood))
+	}
+	if o.Hang {
+		<-ctx.Done()
+		return 1
 	}
 	_, _ = io.WriteString(stdout, o.Stdout)
 	_, _ = io.WriteString(stderr, o.Stderr)

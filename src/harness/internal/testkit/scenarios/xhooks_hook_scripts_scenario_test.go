@@ -8,16 +8,23 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/launcher"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
 	"github.com/smartpcr/agent-plugin/src/sdk/protocol"
 )
 
 // svcClaudeCodeRoute is DH-E-XHOOKS-1's TEC-3 service: a signed-in model route.
 const svcClaudeCodeRoute = "model-route-claude-code"
+
+// xhooksLogRequest is the program that rebuilds a session's first model request
+// from its export (testkit/logrequest).
+const xhooksLogRequest = "github.com/smartpcr/agent-plugin/src/harness/internal/testkit/logrequest/cmd/log-request"
 
 // What the scenario's hooks and prompts say.
 const (
@@ -26,15 +33,16 @@ const (
 	xhooksSleeper  = "sleeper-9K"
 	xhooksReason   = "the marker is not allowed here"
 	xhooksContext  = "context-line-2W from the prompt hook"
+	xhooksPrompt   = "Use the shell tool for exactly three separate calls"
+	xhooksAgain    = "Say done once more."
 	// xhooksStops is x.hooks' maxStopContinuations, which the layer leaves at its
 	// default.
 	xhooksStops = 3
 )
 
 // xhooksScripts are the hook command lines of an operating system: sh, or
-// PowerShell on Windows. The sleeping hook and its child both write to beat for as
-// long as they live, so a survivor shows without a process id, which a sandbox may
-// renumber; both stop once the file halt exists.
+// PowerShell on Windows. The sleeping hook and its child each write their process
+// id to a beat file for as long as they live, and stop once the file halt exists.
 type xhooksScripts struct{ shell, tool, prompt, stop, project string }
 
 func xhooksScriptsFor(goos string) xhooksScripts {
@@ -45,7 +53,7 @@ func xhooksScriptsFor(goos string) xhooksScripts {
 				`if ($in.Contains('` + xhooksSleeper + `')) { Start-Process pwsh -NoNewWindow -ArgumentList '-NoProfile','-Command','while (-not (Test-Path halt)) { Add-Content beat-child $PID; Start-Sleep -Milliseconds 200 }'; ` +
 				`while (-not (Test-Path halt)) { Add-Content beat $PID; Start-Sleep -Milliseconds 200 } }`,
 			prompt:  `Write-Output '` + xhooksContext + `'`,
-			stop:    `Add-Content stops x; [Console]::Error.WriteLine('Say done once more.'); exit 2`,
+			stop:    `Add-Content stops x; [Console]::Error.WriteLine('` + xhooksAgain + `'); exit 2`,
 			project: `Set-Content untrusted-ran x`,
 		}
 	}
@@ -53,7 +61,7 @@ func xhooksScriptsFor(goos string) xhooksScripts {
 		tool: `in=$(cat); case "$in" in *` + xhooksMarked + `*) echo '` + xhooksReason + `' >&2; exit 2;; ` +
 			`*` + xhooksSleeper + `*) (while [ ! -e halt ]; do echo $BASHPID >>beat-child; sleep 0.2; done) & while [ ! -e halt ]; do echo $$ >>beat; sleep 0.2; done;; esac`,
 		prompt:  `echo '` + xhooksContext + `'`,
-		stop:    `echo x >>stops; echo 'Say done once more.' >&2; exit 2`,
+		stop:    `echo x >>stops; echo '` + xhooksAgain + `' >&2; exit 2`,
 		project: `echo x >untrusted-ran`,
 	}
 }
@@ -107,10 +115,12 @@ func xhooksPreflight(t *testing.T, bin, layerT, model string) {
 // model is asked to run a harmless command, a marked one and one whose hook
 // sleeps. Then: the harmless command runs; the marked call is denied with the
 // script's reason and its logged arguments unchanged; the prompt hook's line is in
-// the log before the first model answer; the Stop hook keeps the turn open exactly
-// maxStopContinuations times; the sleeping hook is a recorded timeout, its call is
-// denied, and neither it nor its child still runs. In a second session, in a
-// workspace holding a project hook file nobody approved, that file runs nothing.
+// the first model request, rebuilt from the session's export and checked against
+// the digest of what was sent; the Stop hook denies exactly maxStopContinuations
+// times, each denial continuing the turn, and is not asked again; the sleeping
+// hook is a recorded timeout, its call is denied, and neither it nor its child
+// still runs. In a second session, in a workspace holding a project hook file
+// nobody approved, that file runs nothing.
 //
 // The preflight is one tiny completion. A run that lacks an input records
 // `dropped (environment unavailable: model-route-claude-code)`, a failed preflight
@@ -143,16 +153,16 @@ func TestHookScriptsGateARealModel(t *testing.T) {
 			map[string]string{"route": claudeCodeRoute.ID, "model": model, "hooks": filepath.ToSlash(file)}))
 		h := startSDK(t, s.Bin, nil, []string{"--layer", layer})
 		route := &protocol.ModelRoute{Provider: claudeCodeRoute.ID, Model: model}
-		t.Run("hooks", func(t *testing.T) { xhooksGates(t, h, route, s.Workspace) })
+		t.Run("hooks", func(t *testing.T) { xhooksGates(t, h, s.Bin, route, s.Workspace) })
 		t.Run("untrusted project file", func(t *testing.T) { xhooksUntrusted(t, h, route, scripts) })
 	})
 }
 
-func xhooksGates(t *testing.T, h *sdkHost, route *protocol.ModelRoute, ws string) {
+func xhooksGates(t *testing.T, h *sdkHost, bin string, route *protocol.ModelRoute, ws string) {
 	t.Cleanup(func() { xhooksHalt(t, ws) })
 	sid := h.createIn(t, route, ws, "workspace-write")
 	h.keepExport(t, sid)
-	run := h.awaitRun(t, sid, h.prompt(t, sid, fmt.Sprintf("Use the shell tool for exactly three separate calls, one after the other: "+
+	run := h.awaitRun(t, sid, h.prompt(t, sid, fmt.Sprintf(xhooksPrompt+", one after the other: "+
 		"`echo %s`, then `echo %s`, then `echo %s`. A call may be refused: do not repeat it, go on with the next. Then say done.",
 		xhooksHarmless, xhooksMarked, xhooksSleeper)), 15*time.Minute)
 	evs := inRun(h.history(t, sid), run.FirstSeq, run.LastSeq)
@@ -160,15 +170,8 @@ func xhooksGates(t *testing.T, h *sdkHost, route *protocol.ModelRoute, ws string
 		t.Errorf("the turn ended %+v", end.Reason)
 	}
 
-	seen := false
-	for _, e := range evs {
-		if e.Type == "assistant/message" {
-			break
-		}
-		seen = seen || e.Type == "user/message" && strings.Contains(string(e.Data), xhooksContext)
-	}
-	if !seen {
-		t.Error("the prompt hook's line is not in the log before the first model answer")
+	if err := xhooksSent(xhooksFirstRequest(t, h, bin, sid)); err != nil {
+		t.Error(err)
 	}
 
 	for word, want := range map[string]string{xhooksHarmless: xhooksHarmless, xhooksMarked: xhooksReason, xhooksSleeper: "hooks/timeout"} {
@@ -181,6 +184,9 @@ func xhooksGates(t *testing.T, h *sdkHost, route *protocol.ModelRoute, ws string
 		}
 	}
 
+	if err := xhooksStopRuns(evs); err != nil {
+		t.Error(err)
+	}
 	stops, err := os.ReadFile(filepath.Join(ws, "stops"))
 	if n := strings.Count(string(stops), "x"); n != xhooksStops {
 		t.Errorf("the Stop hook ran %d times, want %d (%v)", n, xhooksStops, err)
@@ -195,52 +201,140 @@ func xhooksGates(t *testing.T, h *sdkHost, route *protocol.ModelRoute, ws string
 		t.Errorf("%d hook timeouts are recorded, want 1", timeouts)
 	}
 
-	before := xhooksBeats(t, ws)
-	time.Sleep(3 * time.Second)
-	if after := xhooksBeats(t, ws); after != before {
-		t.Error("the sleeping hook or its child still runs")
+	xhooksGone(t, ws)
+}
+
+// xhooksFirstRequest is the first model request of session as JSON, rebuilt from
+// its export. The program fails unless its digest is the one the log stored when
+// the request was sent.
+func xhooksFirstRequest(t *testing.T, h *sdkHost, bin, session string) string {
+	t.Helper()
+	file := filepath.Join(t.TempDir(), "session.dshx")
+	env := []string{"DSH_HOME=" + h.Home.Root()}
+	if r := runDsh(t, time.Minute, env, bin, "session", "export", session, "--out", file); r.code != 0 {
+		t.Fatalf("dsh session export exited %d: %s", r.code, r.stderr)
 	}
+	r := runDsh(t, time.Minute, nil, launcher.Build(t, ".", xhooksLogRequest), file)
+	if r.code != 0 {
+		t.Fatalf("the first model request cannot be rebuilt: %s", r.stderr)
+	}
+	return r.stdout
+}
+
+// xhooksSent checks that request, as xhooksFirstRequest gives it, holds the
+// prompt and the prompt hook's line in user messages.
+func xhooksSent(request string) error {
+	var r struct {
+		Messages []struct {
+			Role   string          `json:"role"`
+			Blocks json.RawMessage `json:"blocks"`
+		} `json:"messages"`
+	}
+	if err := json.Unmarshal([]byte(request), &r); err != nil {
+		return fmt.Errorf("the first model request: %w", err)
+	}
+	for _, want := range []string{xhooksPrompt, xhooksContext} {
+		found := false
+		for _, m := range r.Messages {
+			found = found || m.Role == "user" && strings.Contains(string(m.Blocks), want)
+		}
+		if !found {
+			return fmt.Errorf("no user message of the first model request holds %q", want)
+		}
+	}
+	return nil
+}
+
+// xhooksStopRuns checks the turn's Stop hook runs: exactly xhooksStops of them,
+// each with its own denying result, then the message that continues the turn and
+// the model's answer to it before the hook is asked again; the last answer is the
+// end, with no run after the cap.
+func xhooksStopRuns(evs []protocol.Event) error {
+	runs, run, stage := 0, "", "continued"
+	for _, e := range ofType(evs, "hook/invoked", "hook/result", "user/message", "assistant/message") {
+		var p struct {
+			Run      string `json:"run"`
+			Point    string `json:"point"`
+			Decision string `json:"decision"`
+			ExitCode *int   `json:"exitCode"`
+		}
+		if err := json.Unmarshal(e.Data, &p); err != nil {
+			return fmt.Errorf("event %d %s: %w", e.Seq, e.Type, err)
+		}
+		switch {
+		case e.Type == "hook/invoked" && p.Point == "Stop":
+			if runs++; runs > xhooksStops {
+				return fmt.Errorf("event %d: the Stop hook is asked again after %d continuations", e.Seq, xhooksStops)
+			}
+			if stage != "continued" {
+				return fmt.Errorf("event %d: Stop run %d starts while the one before is only %s", e.Seq, runs, stage)
+			}
+			run, stage = p.Run, "invoked"
+		case e.Type == "hook/result" && run != "" && p.Run == run:
+			if stage != "invoked" || p.Decision != "deny" || p.ExitCode == nil || *p.ExitCode != 2 {
+				return fmt.Errorf("event %d: Stop run %d has the result %s", e.Seq, runs, e.Data)
+			}
+			stage = "denied"
+		case e.Type == "user/message" && stage == "denied" && strings.Contains(string(e.Data), xhooksAgain):
+			stage = "told to go on"
+		case e.Type == "assistant/message" && stage == "told to go on":
+			stage = "continued"
+		}
+	}
+	if runs != xhooksStops || stage != "continued" {
+		return fmt.Errorf("the Stop hook ran %d times, the last one %s; want %d runs that each continued the turn", runs, stage, xhooksStops)
+	}
+	return nil
 }
 
 // xhooksCall is the one call whose arguments hold word: its logged arguments and
 // its result.
 func xhooksCall(t *testing.T, evs []protocol.Event, word string) (args, text string, failed bool) {
 	t.Helper()
-	id := ""
-	for _, e := range ofType(evs, "tool/call", "tool/result") {
-		var p struct {
-			CallID  string          `json:"call_id"`
-			Args    json.RawMessage `json:"args"`
-			IsError bool            `json:"is_error"`
-		}
-		decode(t, e, &p)
-		switch {
-		case e.Type == "tool/call" && strings.Contains(string(p.Args), word):
-			if id != "" {
-				t.Errorf("%s was called twice", word)
-			}
-			id, args = p.CallID, string(p.Args)
-		case e.Type == "tool/result" && id != "" && p.CallID == id:
-			text, failed = media5Text(e.Data), p.IsError
-		}
+	calls := slices.DeleteFunc(toolOutcomes(t, evs), func(o *toolOutcome) bool { return !strings.Contains(string(o.Args), word) })
+	if len(calls) != 1 {
+		t.Fatalf("the model called the shell %d times with %s, want once", len(calls), word)
 	}
-	if id == "" {
-		t.Fatalf("the model never called the shell with %s", word)
-	}
-	return args, text, failed
+	return string(calls[0].Args), media5Text(calls[0].Raw), calls[0].IsError
 }
 
-// xhooksBeats is what the sleeping hook and its child have written; both must have
-// run.
-func xhooksBeats(t *testing.T, ws string) string {
+// xhooksGone checks that the sleeping hook and its child both ran, and that
+// neither process still runs. On Linux the sandbox renumbers their process ids,
+// so they are looked for by their command line, which names the beat files.
+func xhooksGone(t *testing.T, ws string) {
 	t.Helper()
-	var out string
 	for _, name := range []string{"beat", "beat-child"} {
 		b, err := os.ReadFile(filepath.Join(ws, name))
-		if err != nil {
-			t.Fatalf("the sleeping hook or its child never ran: %v", err)
+		ids := strings.Fields(string(b))
+		if err != nil || len(ids) == 0 {
+			t.Errorf("%s: the sleeping hook or its child never ran (%v)", name, err)
+			continue
 		}
-		out += name + ": " + string(b)
+		if runtime.GOOS != "linux" {
+			pid, err := strconv.Atoi(ids[0])
+			if err != nil {
+				t.Errorf("%s holds %q, not a process id", name, ids[0])
+				continue
+			}
+			goneWithin(t, pid, name, 10*time.Second)
+		}
+	}
+	if runtime.GOOS == "linux" {
+		var left []string
+		if !pollUntil(10*time.Second, 200*time.Millisecond, func() bool { left = xhooksRunning("beat-child"); return len(left) == 0 }) {
+			t.Errorf("the sleeping hook or its child still runs: %q", left)
+		}
+	}
+}
+
+// xhooksRunning are the processes of this host whose command line holds text.
+func xhooksRunning(text string) []string {
+	var out []string
+	files, _ := filepath.Glob("/proc/[0-9]*/cmdline")
+	for _, f := range files {
+		if b, err := os.ReadFile(f); err == nil && strings.Contains(string(b), text) {
+			out = append(out, filepath.Base(filepath.Dir(f)))
+		}
 	}
 	return out
 }

@@ -34,7 +34,7 @@ A `later` row is authored by this stage and runs at its DH-S-58 step; its result
 
 | Step | Check | Seen | Operator | Commit | Label |
 | --- | --- | --- | --- | --- | --- |
-| 55.2 | `confine: none` applies to its own source only. Two claude-code sources with the same `PreToolUse` hook, which writes a file outside the workspace; only the second says `confine: none`. Linux (WSL2), bubblewrap: `go test ./internal/x/hooks/ -run TestConfinedHookCannotWriteOutsideTheWorkspace -v` | `held.json`: `hook/invoked` `"confine":"session"`, then `hook/result` `"decision":"none","exitCode":0,"stderrSummary":"stub-hook: touch: open .../held: read-only file system"`; no file outside. `free.json`: `hook/invoked` `"confine":"none"`, then `hook/result` `"decision":"none","exitCode":0`; its file outside exists | coding agent (automated run, 2026-12-24); no person has confirmed it | uncommitted working tree on a3819a4e | manual |
+| 55.2 | `confine: none` applies to its own source only. Two claude-code sources with the same `PreToolUse` hook, which writes a file outside the workspace; only the second says `confine: none`. Linux (WSL2), bubblewrap: `go test ./internal/x/hooks/ -run TestConfinedHookCannotWriteOutsideTheWorkspace -v` | `held.json`: `hook/invoked` `"confine":"session"`, then `hook/result` `"decision":"none","exitCode":0,"stderrSummary":"stub-hook: touch: open .../held: read-only file system"`; no file outside. `free.json`: `hook/invoked` `"confine":"none"`, then `hook/result` `"decision":"none","exitCode":0`; its file outside exists | coding agent (automated run on a clean export of the commit, 2026-12-24 10:21 PST); no person has confirmed it | cde482e4 | manual |
 
 ## Owner defaults (M2-C-4)
 

@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/stubhook"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/hooks"
 )
 
@@ -24,6 +25,9 @@ func TestShellLineOutcome(t *testing.T) {
 	script("own141", "#!/bin/sh\nexit 141\n", 0o755)
 	script("own127", "#!/bin/sh\nexit 127\n", 0o755)
 	script("killed", "#!/bin/sh\nkill -9 $$\n", 0o755)
+	script("int", "#!/bin/sh\nkill -INT $$\nsleep 1\n", 0o755)
+	script("pipe", "#!/bin/sh\nkill -PIPE $$\nsleep 1\n", 0o755)
+	stub := "'" + filepath.ToSlash(stubhook.Build(t)) + "'"
 	r := &hooks.Runner{Shell: gitBash(t)}
 	for _, c := range []struct {
 		line string
@@ -58,6 +62,12 @@ func TestShellLineOutcome(t *testing.T) {
 		{line: "exec no-such 2>/dev/null", want: hooks.FailureStart},
 		{line: "cat | no-such 2>/dev/null", want: hooks.FailureStart},
 		{line: "./killed", want: hooks.FailureKilled},
+		{line: "./int", want: hooks.FailureKilled},
+		{line: "./pipe --flag", want: hooks.FailureKilled},
+		{line: `FOO="$PWD/x" ./int 'a b'`, want: hooks.FailureKilled},
+		{line: stub + " -interrupt", want: hooks.FailureKilled},
+		{line: stub + " -exit=130", exit: 130},
+		{line: "FOO=1 ./own141 'a b'", exit: 141},
 		{line: "./killed; exit $?", want: hooks.FailureKilled},
 		{line: "cat | ./killed", want: hooks.FailureKilled},
 	} {
@@ -96,5 +106,24 @@ func TestShellReportsAreOutsideTheBound(t *testing.T) {
 				t.Errorf("%s: %q (%s), exit %v", line, out.Failure, out.Detail, out.Exit)
 			}
 		}
+	}
+}
+
+// A hook that hangs after it wrote one byte too many is stopped for that, long
+// before its time is up.
+func TestFloodThenHangIsStoppedAtTheBound(t *testing.T) {
+	const bound = 4096
+	r := &hooks.Runner{Shell: gitBash(t)}
+	for name, c := range map[string]hooks.Command{
+		"program":        stub(stubhook.Build(t), stubhook.Options{Flood: bound + 1, Hang: true}),
+		"shell":          {Line: fmt.Sprintf("printf '%%%ds' x; sleep 100", bound+1), Unconfined: true},
+		"shell's stderr": {Line: fmt.Sprintf("printf '%%%ds' x >&2; sleep 100", bound+1), Unconfined: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			out, took := r.Run(t.Context(), c, nil, hooks.RunOptions{Point: hooks.PreToolUse, MaxOutput: bound, Timeout: 90 * time.Second})
+			if out.Failure != hooks.FailureOversize || took > 60*time.Second {
+				t.Errorf("%s (%s) after %v", out.Failure, out.Detail, took)
+			}
+		})
 	}
 }

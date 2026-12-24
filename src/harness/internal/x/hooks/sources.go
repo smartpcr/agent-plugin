@@ -40,6 +40,10 @@ type Source struct {
 	PluginRoot string      `json:"pluginRoot,omitempty"`
 	ProjectDir string      `json:"projectDir,omitempty"`
 	Confine    Confinement `json:"confine,omitempty"`
+	// Transcript writes the session's export to a private file for each run and
+	// names it in transcript_path, which is empty otherwise. The file is deleted
+	// when the hook has ended.
+	Transcript bool `json:"transcript,omitempty"`
 }
 
 // Digest is the SHA-256 of a hook file's bytes, in lower-case hexadecimal.
@@ -99,6 +103,8 @@ type facts struct {
 // and an edit takes effect, or loses its approval, at the next event.
 type sources struct {
 	facts func(context.Context, Event) (facts, error)
+	// transcript writes a session's export and returns its file.
+	transcript func(context.Context, session.ID) (path string, done func(), err error)
 
 	mu  sync.Mutex
 	cfg Config
@@ -272,11 +278,17 @@ func (s *sources) hooks(ctx context.Context, ev Event) []Hook {
 		for _, r := range rules {
 			h := base
 			h.Name, h.Matcher, h.Stdin = r.Command, r.Matcher, stdin
+			if strings.TrimSpace(h.Name) == "" {
+				h.Name = l.Path + "#" + r.At
+			}
 			if r.Broken != "" {
 				h.Broken = r.Broken
 			}
 			if r.Timeout > 0 {
 				h.Timeout = r.Timeout
+			}
+			if l.Transcript {
+				h.Prepare = s.withTranscript(l.Dialect, in, aliases)
 			}
 			h.Command = l.command(r, f)
 			h.Command.Session = ev.Session
@@ -284,6 +296,20 @@ func (s *sources) hooks(ctx context.Context, ev Event) []Hook {
 		}
 	}
 	return out
+}
+
+// withTranscript encodes in with the path of a fresh export of its session.
+func (s *sources) withTranscript(d dialect.Dialect, in dialect.Event, aliases map[string]string) func(context.Context) ([]byte, func(), error) {
+	return func(ctx context.Context) (stdin []byte, done func(), err error) {
+		if in.Transcript, done, err = s.transcript(ctx, session.ID(in.Session)); err != nil {
+			return nil, nil, fmt.Errorf("the transcript could not be written: %w", err)
+		}
+		if stdin, err = d.Encode(in, aliases); err != nil {
+			done()
+			return nil, nil, err
+		}
+		return stdin, done, nil
+	}
 }
 
 // command is the process r starts in the session's directory.

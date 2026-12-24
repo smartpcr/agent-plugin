@@ -24,6 +24,7 @@ func TestNoAnswerReadsTheExitCode(t *testing.T) {
 		{code: 137, shell: true, said: shellReport{own: true, message: killed.message}},
 		{code: 137, shell: true, said: shellReport{last: "y", message: killed.message}},
 		{code: 137, shell: true, said: shellReport{last: "x", message: "line 1: x: Permission denied"}},
+		{code: 130, shell: true, said: shellReport{killed: true}, want: FailureKilled},
 		{code: 0, shell: true, said: killed}, {code: 1, shell: true, said: killed}, {code: 2, shell: true, said: gone},
 		{code: 512, shell: true, want: FailureKilled},
 	} {
