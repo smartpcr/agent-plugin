@@ -73,8 +73,9 @@ file, [runs/DH-S-52-guarded-wsl-52abd6e.txt](runs/DH-S-52-guarded-wsl-52abd6e.tx
 
 Commit `52abd6e69acdf51a4f11c5eeb3b782febc2c8a34` (pushed, clean tree); go1.27.5 linux/amd64; `dsh`
 (tag `testhook`) SHA-256 `667713d7e4ef70a4e20b4601303322fd6ba666ac29906d930d29dfc2eb9af441`.
-It is the last commit of Stage 5.10 that changes `src/harness`. It replaces an earlier rehearsal at
-`066b7d7e`, made before the removal at resume was limited to the session's own copies.
+Stage 5.10 changed `src/harness` after this commit (the revocation at sign-out no longer ends with
+the request, and P-219 (6)'s test file), so the rehearsal is owed again on its last head. This one
+replaces an earlier rehearsal at `066b7d7e`.
 
 ### Environment and fixture
 

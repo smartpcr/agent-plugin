@@ -322,8 +322,8 @@ func TestFailedRevokeIsLoggedByReason(t *testing.T) {
 }
 
 // The host log says a server is unlinked only when its grant is deleted, and
-// otherwise gives the reason code. A request that has ended does not keep the
-// grant.
+// otherwise gives the reason code. Either way the issuer is asked once to revoke
+// it, also when the request that asked for the sign-out has ended (P-214 (8)).
 func TestSignOutLogsWhatTheDeletionDid(t *testing.T) {
 	const done, not = "mcp account unlinked", "mcp account not unlinked"
 	for _, tc := range []struct {
@@ -345,9 +345,12 @@ func TestSignOutLogsWhatTheDeletionDid(t *testing.T) {
 			if tc.ended {
 				cancel()
 			}
-			_, err := w.accts.SignOut(ctx, "web")
+			rev, err := w.accts.SignOut(ctx, "web")
 			if (err != nil) != (tc.says == not) || (len(w.saved(t)) != 0) != (tc.says == not) {
 				t.Fatalf("sign-out = %v, and the store holds %v", err, w.saved(t))
+			}
+			if c := w.iss.Counts(); c.Revocations != 1 || rev != (oauth.Revocation{Outcome: oauth.RevocationAccepted}) {
+				t.Fatalf("revocation = %+v and issuer counts %+v; want one revocation, accepted", rev, c)
 			}
 			var said []string
 			for _, m := range w.logs.Messages() {

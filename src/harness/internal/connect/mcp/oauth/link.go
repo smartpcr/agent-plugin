@@ -346,13 +346,16 @@ func (m *Manager) Unlink(ctx context.Context, server string) error {
 // revocation's outcome: the grant record first, so a partial failure leaves no
 // usable grant, then every token of the credential. Open link attempts end with
 // it. A failed revocation is not an error: it is returned, and logged once by
-// its reason code. The error is that of the local deletion, which goes on when
-// ctx ends: the request may be gone while its grant is already revoked.
+// its reason code. The error is that of the local deletion. Neither step ends
+// with ctx: a person who asked to sign out may close the browser, and a grant
+// deleted here unrevoked would live on at the service. The revocation is bounded
+// by the server's RequestTimeout instead.
 func (m *Manager) SignOut(ctx context.Context, server string) (Revocation, error) {
 	a, err := m.account(server)
 	if err != nil {
 		return Revocation{}, err
 	}
+	ctx = context.WithoutCancel(ctx)
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.epoch++
@@ -367,7 +370,6 @@ func (m *Manager) SignOut(ctx context.Context, server string) (Revocation, error
 	if rev.Outcome == RevocationFailed {
 		m.o.Log.WarnContext(ctx, "mcp account revocation failed", "server", server, "reason", rev.Reason)
 	}
-	ctx = context.WithoutCancel(ctx)
 	a.last = nil
 	errs := []error{m.o.Secrets.Unset(ctx, a.grantRef())}
 	stored, err := m.o.Secrets.Stored(ctx)
