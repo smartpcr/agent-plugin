@@ -68,6 +68,9 @@ type Status struct {
 	Next        time.Time
 	Stage       string // Failed: start or restart
 	Message     string // Failed, StoppingUnconfirmed: why
+	// Kind, when Reconnecting or Failed, is the kind of the last start's error,
+	// if a start failed and its error has one.
+	Kind conn.Kind
 }
 
 // Budget bounds restarts: MaxRestarts over the entry's lifetime, each after a
@@ -265,7 +268,7 @@ func (f *Fleet) add(ctx context.Context, e Entry) (*server, error) {
 		if errors.Is(err, errUnconfirmed) {
 			s.set(Status{State: StoppingUnconfirmed, Message: err.Error()})
 		} else {
-			s.set(Status{State: Failed, Stage: "start", Message: err.Error()})
+			s.set(Status{State: Failed, Stage: "start", Message: err.Error(), Kind: conn.KindOf(err)})
 		}
 		close(s.stopped)
 		return s, err
@@ -709,13 +712,13 @@ func (s *server) restart() (*instance, bool) {
 		}
 		if s.restarts >= s.e.Restart.MaxRestarts {
 			s.setLocked(Status{State: Failed, Stage: "restart", Message: fmt.Sprintf(
-				"%s: restart budget of %d spent: %v", s.e.Name, s.e.Restart.MaxRestarts, lastErr)})
+				"%s: restart budget of %d spent: %v", s.e.Name, s.e.Restart.MaxRestarts, lastErr), Kind: conn.KindOf(lastErr)})
 			s.mu.Unlock()
 			return nil, false
 		}
 		s.restarts++
 		delay := backoff(s.e.Restart, s.restarts)
-		s.setLocked(Status{State: Reconnecting, Attempt: s.restarts, Next: time.Now().Add(delay)})
+		s.setLocked(Status{State: Reconnecting, Attempt: s.restarts, Next: time.Now().Add(delay), Kind: conn.KindOf(lastErr)})
 		s.mu.Unlock()
 
 		t := time.NewTimer(delay)

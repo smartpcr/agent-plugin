@@ -124,6 +124,14 @@ func (r *registry) ShapeFinal(ctx *cordis.Context, id string, s tools.Shaper) (*
 	return addListener(r, ctx, "tools final shaper "+id, func(l *layer) map[uint64]named[tools.Shaper] { return l.finals }, named[tools.Shaper]{id, s})
 }
 
+// Refuse files refusal f, named id (tools.Refuser).
+func (r *registry) Refuse(ctx *cordis.Context, id string, f tools.Refusal) (*cordis.EffectHandle, error) {
+	if f == nil || id == "" {
+		return nil, &tools.Error{Code: tools.CodeInvalidDeclaration, Msg: "a refusal needs its id and function"}
+	}
+	return addListener(r, ctx, "tools refusal "+id, func(l *layer) map[uint64]named[tools.Refusal] { return l.refusals }, named[tools.Refusal]{id, f})
+}
+
 // addListener files v in the layer of ctx's scope as an effect of ctx's fiber.
 func addListener[F any](r *registry, ctx *cordis.Context, label string, of func(*layer) map[uint64]named[F], v named[F]) (*cordis.EffectHandle, error) {
 	return r.layers.Add(ctx, label, func(l *layer) func() {
@@ -148,11 +156,19 @@ type listeners struct {
 	guards   []named[tools.Guard]
 	shapers  []named[tools.Shaper]
 	finals   []named[tools.Shaper]
+	refusals []refusal
 	spill    *named[tools.SpillShaper] // the nearest layer's seat
 	host     tools.ScriptHost          // the nearest layer's endpoint seat
 	scripts  map[string]bool           // the hosting tools the chain allows
 	// at is the scope of the batch's agent, which tools.Settled is about.
 	at scope.Key
+}
+
+// refusal is a filed tools.Refusal with the restrictions of the layers nearer to
+// the agent than its own, which decide the missed names it is asked about.
+type refusal struct {
+	named[tools.Refusal]
+	filters []tools.Filter
 }
 
 func collect[F any](m map[uint64]named[F]) []named[F] {
@@ -170,12 +186,19 @@ func collect[F any](m map[uint64]named[F]) []named[F] {
 
 func (r *registry) listenersAt(t tools.Target) listeners {
 	ls := listeners{at: t.Scope}
+	var nearer []tools.Filter
 	for _, l := range r.layers.Chain(t.Scope) {
 		l.mu.RLock()
 		ls.policies = append(ls.policies, collect(l.policies)...)
 		ls.guards = append(ls.guards, collect(l.guards)...)
 		ls.shapers = append(ls.shapers, collect(l.shapers)...)
 		ls.finals = append(ls.finals, collect(l.finals)...)
+		for _, f := range collect(l.refusals) {
+			ls.refusals = append(ls.refusals, refusal{f, slices.Clone(nearer)})
+		}
+		for _, f := range l.filters {
+			nearer = append(nearer, f)
+		}
 		if ls.spill == nil && l.spill != nil {
 			ls.spill = l.spill
 		}
@@ -280,6 +303,9 @@ func (r *registry) prepare(ctx context.Context, b tools.Batch, ag agent.Ref, ls 
 		why := "is not a tool of this step"
 		if !r.registered(req.Name) {
 			why = "is not a registered tool"
+			if e, refused := ls.refused(ctx, req.Name, nil); refused {
+				return early(call, e)
+			}
 		}
 		return early(call, stop(tools.StageResolve, tools.CodeNotStarted, "", fmt.Sprintf("%q %s", req.Name, why)))
 	}
@@ -290,6 +316,9 @@ func (r *registry) prepare(ctx context.Context, b tools.Batch, ag agent.Ref, ls 
 	bd, ok := body.Of(d)
 	if !ok {
 		return early(call, stop(tools.StageResolve, tools.CodeNotStarted, "", fmt.Sprintf("%q has no body", req.Name)))
+	}
+	if e, refused := ls.refused(ctx, req.Name, d); refused {
+		return early(call, e)
 	}
 	draft, err := startDraft(b, req)
 	if err == nil {
@@ -599,6 +628,36 @@ func guard(ctx context.Context, g named[tools.Guard], c tools.Call) (den *tools.
 		}
 	}()
 	return g.f(ctx, c)
+}
+
+// refused is the first reason the refusals give why the call of name cannot run,
+// as its end at resolve. A held tool d was admitted when the step was resolved; a
+// missed name (nil d) is put only to the refusals whose restrictions admit it.
+func (ls listeners) refused(ctx context.Context, name string, d *tools.Declaration) (ended, bool) {
+	for _, f := range ls.refusals {
+		if d == nil && slices.ContainsFunc(f.filters, func(r tools.Filter) bool { return !r.Admits(name) }) {
+			continue
+		}
+		if e := refuse(ctx, f.named, name, d); e != nil {
+			return stop(tools.StageResolve, e.Code, f.id, trimCode(e.Msg, e.Code)), true
+		}
+	}
+	return ended{}, false
+}
+
+func refuse(ctx context.Context, f named[tools.Refusal], name string, d *tools.Declaration) (e *tools.Error) {
+	defer func() {
+		if x := recover(); x != nil {
+			e = nil
+			if d != nil {
+				e = &tools.Error{Code: tools.CodeDenied, Msg: fmt.Sprintf("the refusal panicked: %v", x)}
+			}
+		}
+	}()
+	if e = f.f(ctx, name, d); e != nil && e.Code == "" {
+		e = &tools.Error{Code: tools.CodeNotStarted, Msg: e.Msg}
+	}
+	return e
 }
 
 func requestApproval(ctx context.Context, s *approval.Service, log approval.Log, r approval.Request) (d approval.Decision, err error) {

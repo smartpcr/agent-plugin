@@ -1,6 +1,9 @@
 package guarded
 
 import (
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -467,5 +470,85 @@ func TestACLDiff(t *testing.T) {
 	d := ACLDiff(before, after)
 	if len(d) != 2 || !strings.Contains(d[0], `S-1-5-21-1-2-3-1001:(OI)(CI)(M)`) || !strings.Contains(d[1], `C:\u\b: no listing after`) {
 		t.Errorf("ACLDiff = %q; want the added entry on a and b missing", d)
+	}
+}
+
+// The DH-S-52 batch runs the plan's IDs on the WSL lane alone, its hosted IDs
+// start nothing until their service is named, and each ID names the listings its
+// run must log.
+func TestBatchOfDHS52(t *testing.T) {
+	b := Batches["52.14"]
+	if want := closure.M5GuardedBatches["52.14"].Scenarios; !slices.Equal(b.IDs, want) {
+		t.Errorf("52.14 runs %v, the closure gate asks for %v", b.IDs, want)
+	}
+	if !b.RunsOn(WSL) || b.RunsOn(Windows) || !b.SecretScan {
+		t.Errorf("52.14 lanes %v, secret scan %v; want WSL with the scan", b.Lanes, b.SecretScan)
+	}
+	for _, tc := range []struct {
+		name, url string
+		start     []string
+		dropped   []string
+	}{
+		{"unset", "", []string{"DH-E-BOOT-5", "DH-E-EXT-3"}, []string{"DH-E-CONNECT-3", "DH-E-UISET-5"}},
+		{"blank", "  ", []string{"DH-E-BOOT-5", "DH-E-EXT-3"}, []string{"DH-E-CONNECT-3", "DH-E-UISET-5"}},
+		{"provided", "https://mcp.example", b.IDs, nil},
+	} {
+		start, dropped := b.Unprovided(b.IDs, func(n string) (string, bool) { return tc.url, n == HostedMCPInput })
+		if !slices.Equal(start, tc.start) || !slices.Equal(dropped["hosted-oauth-mcp"], tc.dropped) {
+			t.Errorf("%s: starts %v and drops %v, want %v and %v", tc.name, start, dropped, tc.start, tc.dropped)
+		}
+	}
+	for _, id := range b.IDs {
+		var lines []string
+		for _, l := range b.Listings[id] {
+			lines = append(lines, "TestIt: "+l+": []")
+		}
+		if len(lines) == 0 || len(b.MissingListings(id, "TestIt", lines)) != 0 {
+			t.Errorf("%s: listings %v read as missing from %v", id, b.Listings[id], lines)
+		}
+		if got := b.MissingListings(id, "TestIt", append(lines[1:], "TestOther: "+b.Listings[id][0]+": []")); !slices.Equal(got, b.Listings[id][:1]) {
+			t.Errorf("%s: missing %v, want %v", id, got, b.Listings[id][:1])
+		}
+	}
+}
+
+// Discover reads the protected-resource document of the server's own path, then
+// of its origin, and refuses an address that is not https or holds a credential
+// before it sends anything.
+func TestDiscover(t *testing.T) {
+	const doc = "/.well-known/oauth-protected-resource"
+	served, body := doc, `{"authorization_servers": ["https://issuer.example"]}`
+	asked := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked++
+		if r.URL.Path != served {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = io.WriteString(w, body)
+	}))
+	defer srv.Close()
+	for _, path := range []string{doc + "/mcp", doc} {
+		served = path
+		if got, err := Discover(t.Context(), srv.Client(), srv.URL+"/mcp"); err != nil || got != srv.URL+path {
+			t.Errorf("served at %s: %q %v", path, got, err)
+		}
+	}
+	body = `{}`
+	if _, err := Discover(t.Context(), srv.Client(), srv.URL); err == nil || !strings.Contains(err.Error(), "names no authorization server") || strings.Contains(err.Error(), srv.URL) {
+		t.Errorf("a document without an authorization server: %v", err)
+	}
+	asked = 0
+	for raw, want := range map[string]string{
+		"http://mcp.example/mcp": "not https",
+		"mcp.example":            "not an absolute URL",
+		strings.Replace(srv.URL, "http://", "http://user:pw@", 1): "holds a credential",
+	} {
+		if _, err := Discover(t.Context(), srv.Client(), raw); err == nil || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), "pw") {
+			t.Errorf("%s: %v, want a refusal saying %q", raw, err, want)
+		}
+	}
+	if asked != 0 {
+		t.Errorf("a refused address was asked %d times", asked)
 	}
 }
