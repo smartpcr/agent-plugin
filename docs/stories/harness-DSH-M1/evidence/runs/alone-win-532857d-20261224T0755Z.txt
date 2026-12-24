@@ -1,0 +1,167 @@
+run: test TestReplaceNeverExposesPartialFile
+command: CGO_ENABLED=1 GOWORK=off go -C src/harness test -tags= -race -shuffle=on -v -count=3 -timeout 30m -run '^TestReplaceNeverExposesPartialFile$' ./internal/util/fsx
+commit: 532857dd66edefcec8577eec4b5db4eebe95ddb1
+tree: clean
+started: 2026-12-24T10:31:00Z
+-test.shuffle 1798108265653410900
+=== RUN   TestReplaceNeverExposesPartialFile
+--- PASS: TestReplaceNeverExposesPartialFile (1.39s)
+=== RUN   TestReplaceNeverExposesPartialFile
+--- PASS: TestReplaceNeverExposesPartialFile (1.11s)
+=== RUN   TestReplaceNeverExposesPartialFile
+--- PASS: TestReplaceNeverExposesPartialFile (1.07s)
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/fsx	4.655s
+ended: 2026-12-24T10:31:10Z
+exit: 0
+run: coverage TestOpenBrowserFailsAndNeverSkipsWithoutAUsableChromium
+command: GOWORK=off go -C src/harness test -c -tags= -cover -covermode=set '-coverpkg=./...' -o E:\work\lanes\s103-alone-win-532857d-20261224T0755Z-cov-2\alone.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario
+command: GOWORK=off E:\work\lanes\s103-alone-win-532857d-20261224T0755Z-cov-2\alone.test.exe '-test.v' '-test.count=3' '-test.timeout=10m0s' '-test.skip=^TestBudget' '-test.run=^TestOpenBrowserFailsAndNeverSkipsWithoutAUsableChromium$' '-test.gocoverdir=E:\work\lanes\s103-alone-win-532857d-20261224T0755Z-cov-2\covdata'
+GOCOVERDIR: E:\work\lanes\s103-alone-win-532857d-20261224T0755Z-cov-2\covdata
+commit: 532857dd66edefcec8577eec4b5db4eebe95ddb1
+tree: clean
+started: 2026-12-24T10:31:10Z
+=== RUN   TestOpenBrowserFailsAndNeverSkipsWithoutAUsableChromium
+=== RUN   TestOpenBrowserFailsAndNeverSkipsWithoutAUsableChromium/missing
+=== RUN   TestOpenBrowserFailsAndNeverSkipsWithoutAUsableChromium/too_old
+    browser_test.go:65: failures ["browser.Require: browser/unavailable: C:\\Users\\XIAODO~1.RED\\AppData\\Local\\Temp\\dshbin-1241744525\\build-800510918\\stubbrowser.exe did not start headless: chrome failed to start:\nstubbrowser: no headless mode\n"], want one naming browser/too-old
+=== RUN   TestOpenBrowserFailsAndNeverSkipsWithoutAUsableChromium/exits_on_start
+=== RUN   TestOpenBrowserFailsAndNeverSkipsWithoutAUsableChromium/hangs_on_start
+--- FAIL: TestOpenBrowserFailsAndNeverSkipsWithoutAUsableChromium (18.18s)
+    --- PASS: TestOpenBrowserFailsAndNeverSkipsWithoutAUsableChromium/missing (0.03s)
+    --- FAIL: TestOpenBrowserFailsAndNeverSkipsWithoutAUsableChromium/too_old (5.68s)
+    --- PASS: TestOpenBrowserFailsAndNeverSkipsWithoutAUsableChromium/exits_on_start (0.19s)
+    --- PASS: TestOpenBrowserFailsAndNeverSkipsWithoutAUsableChromium/hangs_on_start (10.20s)
+=== RUN   TestOpenBrowserFailsAndNeverSkipsWithoutAUsableChromium
+=== RUN   TestOpenBrowserFailsAndNeverSkipsWithoutAUsableChromium/missing
+=== RUN   TestOpenBrowserFailsAndNeverSkipsWithoutAUsableChromium/too_old
+=== RUN   TestOpenBrowserFailsAndNeverSkipsWithoutAUsableChromium/exits_on_start
+=== RUN   TestOpenBrowserFailsAndNeverSkipsWithoutAUsableChromium/hangs_on_start
+--- PASS: TestOpenBrowserFailsAndNeverSkipsWithoutAUsableChromium (10.38s)
+    --- PASS: TestOpenBrowserFailsAndNeverSkipsWithoutAUsableChromium/missing (0.02s)
+    --- PASS: TestOpenBrowserFailsAndNeverSkipsWithoutAUsableChromium/too_old (0.08s)
+    --- PASS: TestOpenBrowserFailsAndNeverSkipsWithoutAUsableChromium/exits_on_start (0.14s)
+    --- PASS: TestOpenBrowserFailsAndNeverSkipsWithoutAUsableChromium/hangs_on_start (10.11s)
+=== RUN   TestOpenBrowserFailsAndNeverSkipsWithoutAUsableChromium
+=== RUN   TestOpenBrowserFailsAndNeverSkipsWithoutAUsableChromium/missing
+=== RUN   TestOpenBrowserFailsAndNeverSkipsWithoutAUsableChromium/too_old
+=== RUN   TestOpenBrowserFailsAndNeverSkipsWithoutAUsableChromium/exits_on_start
+=== RUN   TestOpenBrowserFailsAndNeverSkipsWithoutAUsableChromium/hangs_on_start
+--- PASS: TestOpenBrowserFailsAndNeverSkipsWithoutAUsableChromium (10.83s)
+    --- PASS: TestOpenBrowserFailsAndNeverSkipsWithoutAUsableChromium/missing (0.04s)
+    --- PASS: TestOpenBrowserFailsAndNeverSkipsWithoutAUsableChromium/too_old (0.23s)
+    --- PASS: TestOpenBrowserFailsAndNeverSkipsWithoutAUsableChromium/exits_on_start (0.26s)
+    --- PASS: TestOpenBrowserFailsAndNeverSkipsWithoutAUsableChromium/hangs_on_start (10.22s)
+FAIL
+coverage: 3.3% of statements in ./...
+ended: 2026-12-24T10:32:13Z
+exit: 1
+run: coverage TestClosingTheRegistryEndsTheOwnerRecord
+command: GOWORK=off go -C src/harness test -c -tags= -cover -covermode=set '-coverpkg=./...' -o E:\work\lanes\s103-alone-win-532857d-20261224T0755Z-cov-3\alone.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess
+command: GOWORK=off E:\work\lanes\s103-alone-win-532857d-20261224T0755Z-cov-3\alone.test.exe '-test.v' '-test.count=3' '-test.timeout=10m0s' '-test.skip=^TestBudget' '-test.run=^TestClosingTheRegistryEndsTheOwnerRecord$' '-test.gocoverdir=E:\work\lanes\s103-alone-win-532857d-20261224T0755Z-cov-3\covdata'
+GOCOVERDIR: E:\work\lanes\s103-alone-win-532857d-20261224T0755Z-cov-3\covdata
+commit: 532857dd66edefcec8577eec4b5db4eebe95ddb1
+tree: clean
+started: 2026-12-24T10:32:15Z
+=== RUN   TestClosingTheRegistryEndsTheOwnerRecord
+--- PASS: TestClosingTheRegistryEndsTheOwnerRecord (0.36s)
+=== RUN   TestClosingTheRegistryEndsTheOwnerRecord
+--- PASS: TestClosingTheRegistryEndsTheOwnerRecord (0.77s)
+=== RUN   TestClosingTheRegistryEndsTheOwnerRecord
+--- PASS: TestClosingTheRegistryEndsTheOwnerRecord (1.23s)
+PASS
+coverage: 10.3% of statements in ./...
+ended: 2026-12-24T10:32:34Z
+exit: 0
+run: coverage TestRunTellsTheOutcomesApart
+command: GOWORK=off go -C src/harness test -c -tags= -cover -covermode=set '-coverpkg=./...' -o E:\work\lanes\s103-alone-win-532857d-20261224T0755Z-cov-4\alone.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess
+command: GOWORK=off E:\work\lanes\s103-alone-win-532857d-20261224T0755Z-cov-4\alone.test.exe '-test.v' '-test.count=3' '-test.timeout=10m0s' '-test.skip=^TestBudget' '-test.run=^TestRunTellsTheOutcomesApart$' '-test.gocoverdir=E:\work\lanes\s103-alone-win-532857d-20261224T0755Z-cov-4\covdata'
+GOCOVERDIR: E:\work\lanes\s103-alone-win-532857d-20261224T0755Z-cov-4\covdata
+commit: 532857dd66edefcec8577eec4b5db4eebe95ddb1
+tree: clean
+started: 2026-12-24T10:32:35Z
+=== RUN   TestRunTellsTheOutcomesApart
+=== RUN   TestRunTellsTheOutcomesApart/exit_0
+=== RUN   TestRunTellsTheOutcomesApart/exit_3
+=== RUN   TestRunTellsTheOutcomesApart/absent_program
+=== RUN   TestRunTellsTheOutcomesApart/deadline
+=== RUN   TestRunTellsTheOutcomesApart/cancelled
+--- PASS: TestRunTellsTheOutcomesApart (6.57s)
+    --- PASS: TestRunTellsTheOutcomesApart/exit_0 (0.19s)
+    --- PASS: TestRunTellsTheOutcomesApart/exit_3 (0.14s)
+    --- PASS: TestRunTellsTheOutcomesApart/absent_program (0.02s)
+    --- PASS: TestRunTellsTheOutcomesApart/deadline (5.01s)
+    --- PASS: TestRunTellsTheOutcomesApart/cancelled (1.20s)
+=== RUN   TestRunTellsTheOutcomesApart
+=== RUN   TestRunTellsTheOutcomesApart/exit_0
+=== RUN   TestRunTellsTheOutcomesApart/exit_3
+=== RUN   TestRunTellsTheOutcomesApart/absent_program
+=== RUN   TestRunTellsTheOutcomesApart/deadline
+=== RUN   TestRunTellsTheOutcomesApart/cancelled
+--- PASS: TestRunTellsTheOutcomesApart (7.30s)
+    --- PASS: TestRunTellsTheOutcomesApart/exit_0 (0.94s)
+    --- PASS: TestRunTellsTheOutcomesApart/exit_3 (0.27s)
+    --- PASS: TestRunTellsTheOutcomesApart/absent_program (0.00s)
+    --- PASS: TestRunTellsTheOutcomesApart/deadline (5.01s)
+    --- PASS: TestRunTellsTheOutcomesApart/cancelled (1.09s)
+=== RUN   TestRunTellsTheOutcomesApart
+=== RUN   TestRunTellsTheOutcomesApart/exit_0
+=== RUN   TestRunTellsTheOutcomesApart/exit_3
+=== RUN   TestRunTellsTheOutcomesApart/absent_program
+=== RUN   TestRunTellsTheOutcomesApart/deadline
+=== RUN   TestRunTellsTheOutcomesApart/cancelled
+--- PASS: TestRunTellsTheOutcomesApart (7.94s)
+    --- PASS: TestRunTellsTheOutcomesApart/exit_0 (0.45s)
+    --- PASS: TestRunTellsTheOutcomesApart/exit_3 (0.79s)
+    --- PASS: TestRunTellsTheOutcomesApart/absent_program (0.00s)
+    --- PASS: TestRunTellsTheOutcomesApart/deadline (5.01s)
+    --- PASS: TestRunTellsTheOutcomesApart/cancelled (1.69s)
+PASS
+coverage: 8.9% of statements in ./...
+ended: 2026-12-24T10:33:06Z
+exit: 0
+run: coverage TestTerminalProgramSeesItsSizeAndAResize
+command: GOWORK=off go -C src/harness test -c -tags= -cover -covermode=set '-coverpkg=./...' -o E:\work\lanes\s103-alone-win-532857d-20261224T0755Z-cov-5\alone.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess
+command: GOWORK=off E:\work\lanes\s103-alone-win-532857d-20261224T0755Z-cov-5\alone.test.exe '-test.v' '-test.count=3' '-test.timeout=10m0s' '-test.skip=^TestBudget' '-test.run=^TestTerminalProgramSeesItsSizeAndAResize$' '-test.gocoverdir=E:\work\lanes\s103-alone-win-532857d-20261224T0755Z-cov-5\covdata'
+GOCOVERDIR: E:\work\lanes\s103-alone-win-532857d-20261224T0755Z-cov-5\covdata
+commit: 532857dd66edefcec8577eec4b5db4eebe95ddb1
+tree: clean
+started: 2026-12-24T10:33:09Z
+=== RUN   TestTerminalProgramSeesItsSizeAndAResize
+--- PASS: TestTerminalProgramSeesItsSizeAndAResize (1.33s)
+=== RUN   TestTerminalProgramSeesItsSizeAndAResize
+--- PASS: TestTerminalProgramSeesItsSizeAndAResize (1.11s)
+=== RUN   TestTerminalProgramSeesItsSizeAndAResize
+--- PASS: TestTerminalProgramSeesItsSizeAndAResize (0.92s)
+PASS
+coverage: 9.0% of statements in ./...
+ended: 2026-12-24T10:33:24Z
+exit: 0
+run: self TestAuthoredScenariosAreIndexedAndCompileButDoNotRun
+command: DSH_GATE_SELF=1 GOWORK=off go -C tools/harness-gate test -tags= -v -count=3 -timeout=110m -skip '^TestRepositoryPassesEveryGate$' -run '^TestAuthoredScenariosAreIndexedAndCompileButDoNotRun$' .
+commit: 532857dd66edefcec8577eec4b5db4eebe95ddb1
+tree: clean
+started: 2026-12-24T10:33:25Z
+=== RUN   TestAuthoredScenariosAreIndexedAndCompileButDoNotRun
+    scenarios_test.go:110: the default test run lists scenario tests:
+        TestXmisc3NamesTask
+        TestXmisc4OffersReadTheProfile
+        ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenarios	0.860s
+--- FAIL: TestAuthoredScenariosAreIndexedAndCompileButDoNotRun (144.30s)
+=== RUN   TestAuthoredScenariosAreIndexedAndCompileButDoNotRun
+    scenarios_test.go:110: the default test run lists scenario tests:
+        TestXmisc3NamesTask
+        TestXmisc4OffersReadTheProfile
+        ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenarios	1.966s
+--- FAIL: TestAuthoredScenariosAreIndexedAndCompileButDoNotRun (31.48s)
+=== RUN   TestAuthoredScenariosAreIndexedAndCompileButDoNotRun
+    scenarios_test.go:110: the default test run lists scenario tests:
+        TestXmisc3NamesTask
+        TestXmisc4OffersReadTheProfile
+        ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenarios	1.589s
+--- FAIL: TestAuthoredScenariosAreIndexedAndCompileButDoNotRun (30.02s)
+FAIL
+FAIL	github.com/smartpcr/agent-plugin/tools/harness-gate	206.069s
+FAIL
+ended: 2026-12-24T10:36:59Z
+exit: 1
