@@ -1,0 +1,71 @@
+run: test TestReleaseWebServesTheCatalogue
+command: CGO_ENABLED=1 GOWORK=off go -C src/harness test -tags= -race -shuffle=on -v -count=3 -timeout 30m -run '^TestReleaseWebServesTheCatalogue$' ./internal/boot/builtin
+commit: 8882eef6cca8998c8d6e391e524520aa88135726
+tree: clean
+started: 2026-12-24T13:00:04Z
+-test.shuffle 1798117254428966400
+=== RUN   TestReleaseWebServesTheCatalogue
+    host.go:59: launcher: stopping the surviving tree of C:\Users\XIAODO~1.RED\AppData\Local\Temp\dshbin-2007228901\build-2675822426\termhost.exe; stderr:
+        [?9001h[?1004h[?25l[2J[m[Htime=2026-12-24T05:01:41.531-08:00 level=ERROR msg="cordis: service \"storage.attachments\" is already registered at <storage.attachments>" logger=storage.attachments
+        ]0;C:\Users\XIAODO~1.RED\AppData\Local\Temp\dshbin-2007228901\build-4274836198\dsh.exe[?25hdsh: audit: outbound permits: 1: web-fetch
+        dsh: audit: outbound kinds: model-request=off, session-upload=off, session-log-contribution=off, model-request-extras=off, feedback=off, analytics=off, telemetry=off, update-check=off, account-notices=off, translation=off, speech-audio=off, mcp=off, web-fetch=on
+        dsh: warning: 1 entries are not active: storage.attachments (storage.attachments) at bundles/web.yml:160:7: failed: cordis: service "storage.attachments" is already registered at <storage.attachments>
+        dsh: open http://127.0.0.1:51260/?token=Iv0eGtG74kJO1I47yVk-h3lL3J4wexyFr2Na2E1STmo
+        dsh: a browser signed in as owner (Go-http-client/1.1) at 2026-12-24T05:01:45-08:00; to sign every browser out, POST http://127.0.0.1:51260/auth/revoke-all
+    temphome.go:27: temphome: removing C:\Users\XIAODO~1.RED\AppData\Local\Temp\dsh233087916961\home: unlinkat C:\Users\XIAODO~1.RED\AppData\Local\Temp\dsh233087916961\home\dsh.db: The process cannot access the file because it is being used by another process.
+--- FAIL: TestReleaseWebServesTheCatalogue (53.17s)
+=== RUN   TestReleaseWebServesTheCatalogue
+    host.go:59: launcher: stopping the surviving tree of C:\Users\XIAODO~1.RED\AppData\Local\Temp\dshbin-2007228901\build-2675822426\termhost.exe; stderr:
+        [?9001h[?1004h[?25l[2J[m[Htime=2026-12-24T05:01:55.660-08:00 level=ERROR msg="cordis: service \"storage.attachments\" is already registered at <storage.attachments>" logger=storage.attachments
+        ]0;C:\Users\XIAODO~1.RED\AppData\Local\Temp\dshbin-2007228901\build-4274836198\dsh.exe[?25hdsh: audit: outbound permits: 1: web-fetch
+        dsh: audit: outbound kinds: model-request=off, session-upload=off, session-log-contribution=off, model-request-extras=off, feedback=off, analytics=off, telemetry=off, update-check=off, account-notices=off, translation=off, speech-audio=off, mcp=off, web-fetch=on
+        dsh: warning: 1 entries are not active: storage.attachments (storage.attachments) at bundles/web.yml:160:7: failed: cordis: service "storage.attachments" is already registered at <storage.attachments>
+        dsh: open http://127.0.0.1:61047/?token=DsxjMWC4TdShNAqkdoa9X7EbKwZRZEjuhXSue_pGBCc
+        dsh: a browser signed in as owner (Go-http-client/1.1) at 2026-12-24T05:01:56-08:00; to sign every browser out, POST http://127.0.0.1:61047/auth/revoke-all
+--- PASS: TestReleaseWebServesTheCatalogue (9.04s)
+=== RUN   TestReleaseWebServesTheCatalogue
+    host.go:59: launcher: stopping the surviving tree of C:\Users\XIAODO~1.RED\AppData\Local\Temp\dshbin-2007228901\build-2675822426\termhost.exe; stderr:
+        [?9001h[?1004h[?25l[2J[m[Htime=2026-12-24T05:01:57.992-08:00 level=ERROR msg="cordis: service \"storage.attachments\" is already registered at <storage.attachments>" logger=storage.attachments
+        ]0;C:\Users\XIAODO~1.RED\AppData\Local\Temp\dshbin-2007228901\build-4274836198\dsh.exe[?25hdsh: audit: outbound permits: 1: web-fetch
+        dsh: audit: outbound kinds: model-request=off, session-upload=off, session-log-contribution=off, model-request-extras=off, feedback=off, analytics=off, telemetry=off, update-check=off, account-notices=off, translation=off, speech-audio=off, mcp=off, web-fetch=on
+        dsh: warning: 1 entries are not active: storage.attachments (storage.attachments) at bundles/web.yml:160:7: failed: cordis: service "storage.attachments" is already registered at <storage.attachments>
+        dsh: open http://127.0.0.1:53976/?token=CuSfoEqM0c5CnNmVAfLWQB5hw7CoE9hpb-z3Egqm4Is
+        dsh: a browser signed in as owner (Go-http-client/1.1) at 2026-12-24T05:01:58-08:00; to sign every browser out, POST http://127.0.0.1:53976/auth/revoke-all
+--- PASS: TestReleaseWebServesTheCatalogue (2.13s)
+FAIL
+FAIL	github.com/smartpcr/agent-plugin/src/harness/internal/boot/builtin	66.342s
+FAIL
+ended: 2026-12-24T13:02:01Z
+exit: 1
+run: test TestServerThatStopsReadingCannotHoldTheClient
+command: CGO_ENABLED=1 GOWORK=off go -C src/harness test -tags= -race -shuffle=on -v -count=3 -timeout 30m -run '^TestServerThatStopsReadingCannotHoldTheClient$' ./internal/connect/lsp/stdio
+commit: 8882eef6cca8998c8d6e391e524520aa88135726
+tree: clean
+started: 2026-12-24T13:02:02Z
+-test.shuffle 1798117335127097000
+=== RUN   TestServerThatStopsReadingCannotHoldTheClient
+--- PASS: TestServerThatStopsReadingCannotHoldTheClient (12.94s)
+=== RUN   TestServerThatStopsReadingCannotHoldTheClient
+--- PASS: TestServerThatStopsReadingCannotHoldTheClient (10.06s)
+=== RUN   TestServerThatStopsReadingCannotHoldTheClient
+--- PASS: TestServerThatStopsReadingCannotHoldTheClient (10.95s)
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/connect/lsp/stdio	35.570s
+ended: 2026-12-24T13:02:50Z
+exit: 0
+run: test TestStdioServerOutlivesStartup
+command: CGO_ENABLED=1 GOWORK=off go -C src/harness test -tags= -race -shuffle=on -v -count=3 -timeout 30m -run '^TestStdioServerOutlivesStartup$' ./internal/connect/mcp/fleet
+commit: 8882eef6cca8998c8d6e391e524520aa88135726
+tree: clean
+started: 2026-12-24T13:02:51Z
+-test.shuffle 1798117382401941800
+=== RUN   TestStdioServerOutlivesStartup
+--- PASS: TestStdioServerOutlivesStartup (9.00s)
+=== RUN   TestStdioServerOutlivesStartup
+--- PASS: TestStdioServerOutlivesStartup (8.45s)
+=== RUN   TestStdioServerOutlivesStartup
+--- PASS: TestStdioServerOutlivesStartup (10.77s)
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp/fleet	29.592s
+ended: 2026-12-24T13:03:31Z
+exit: 0
