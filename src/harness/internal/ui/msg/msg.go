@@ -1338,14 +1338,14 @@ var keys = []Key{
 	SetupTitle, SetupNone, SetupPrivacy, SetupPrivacyLink, SetupProvider, SetupKey, SetupKeyHelp, SetupBaseURL,
 	SetupModel, SetupSave, SetupLater, SetupNotice, SetupNoticeLink, SetupUnchecked, SetupNeedsConsent, SetupFailed,
 	SetupKeyLeft, SetupKeyEmpty, SetupKeyEnv, SetupModelEmpty,
+	ProductUpdateAvailable, ProductUpdateUnsupported, ProductUpdateRestart, ProductUpdateBaseline, ProductUpdateAutoOn, ProductUpdateAutoOff,
+	ProductUpdateCheck, ProductUpdateCurrent, ProductUpdateNoOffer, ProductUpdateFailed,
 	ProductUnclean, ProductSafe, ProductPlain, ProductGone, ProductAbout, ProductAboutRelease, ProductAboutCommit, ProductAboutProfile,
 	ProductAboutHome, ProductAboutOrigin, ProductAboutMode, ProductStop, ProductStopUnknown, ProductStopRunning,
 	ProductStopIdle, ProductStopConfirm, ProductStopping, ProductBrowser, ProductNotifyOn, ProductNotifyOff,
 	ProductNotifyTurnOn, ProductNotifyTurnOff, ProductNotifyTest, ProductNotifyTestText, ProductInstallHint, ProductSignOut,
 	ProductStopAgents, ProductStopQueued, ProductStopJobs, ProductStopSchedules, ProductStopFailed, ProductStopUnread, AttentionApproval, AttentionQuestion, AttentionTurn, ProductAboutPeerRule,
 	ProductAboutExposed, ProductAboutExposedNo, ProductAboutNotices,
-	ProductUpdateAvailable, ProductUpdateUnsupported, ProductUpdateRestart, ProductUpdateBaseline, ProductUpdateAutoOn, ProductUpdateAutoOff,
-	ProductUpdateCheck, ProductUpdateCurrent, ProductUpdateNoOffer, ProductUpdateFailed,
 }
 
 // Keys are the typed keys, in declaration order.
