@@ -68,7 +68,7 @@ type Options struct {
 	Runner *Runner
 	// Select returns the hooks that match an event, in file order, each with its
 	// input encoded.
-	Select   func(Event) []Hook
+	Select   func(context.Context, Event) []Hook
 	Tools    tools.Service
 	Sessions Recorder
 	Agents   Agents
@@ -176,7 +176,7 @@ func (e *engine) with(id session.ID, fn func(*live)) {
 // fire runs the hooks that match ev and merges their answers; every run is
 // recorded in ev.Session.
 func (e *engine) fire(ctx context.Context, ev Event) Answer {
-	hs := e.Select(ev)
+	hs := e.Select(ctx, ev)
 	if len(hs) == 0 {
 		return Answer{}
 	}

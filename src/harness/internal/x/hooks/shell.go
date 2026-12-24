@@ -11,7 +11,9 @@ import (
 
 // Exit codes bash gives for a command that gave none itself: 126 and 127 when it
 // could not start, 128+n when signal n ended it. A script may also choose them,
-// so readShell says which it was. An exit code has 8 bits: above that, Git for
+// so readShell says which it was. Bash prints no message for SIGINT and SIGPIPE,
+// so nothing tells an interrupted program from one that chose 130 or 141: both
+// codes are read as the program's own, which does not block. An exit code has 8 bits: above that, Git for
 // Windows' bash gives a signal in the next byte.
 const (
 	shellNoExec   = 126
@@ -19,10 +21,6 @@ const (
 	shellSignal   = 128
 	shellMaxExit  = 255
 )
-
-// unreported are the codes of the two signals bash prints no message for,
-// SIGINT and SIGPIPE: unless the line itself chose the code, it means the signal.
-var unreported = []int{shellSignal + 2, shellSignal + 13}
 
 // ntStatusError is the lowest Windows error status. A process a console event or
 // a fault ended has one as its exit code; no program returns one by itself.
@@ -71,6 +69,12 @@ type shellReport struct {
 
 // killedMessage is how bash reports a program a signal ended: with its process id.
 var killedMessage = regexp.MustCompile(`^line \d+: +\d+ `)
+
+// reportRoom is how much more than the hook's own bound a stream of line may
+// hold, for what bash and shellPrologue add to it. Beyond the bound itself, run
+// counts only the hook's bytes. A line with thousands of missing commands can
+// still outgrow it, and then fails as oversize.
+func reportRoom(bound int, line string) int { return 3*bound + 64<<10 + len(line) }
 
 // readShell takes the reports out of stderr, where bash is called name.
 func readShell(name string, stderr []byte) ([]byte, shellReport) {
@@ -127,7 +131,7 @@ func noAnswer(code int, shell bool, said shellReport) Output {
 		if said.missing || passedOn || said.concerns() {
 			return Output{Failure: FailureStart, Detail: fmt.Sprintf("the shell could not start the command (exit code %d)", code)}
 		}
-	case slices.Contains(unreported, code) || code > shellSignal && said.concerns() && killedMessage.MatchString(said.message):
+	case code > shellSignal && said.concerns() && killedMessage.MatchString(said.message):
 		return Output{Failure: FailureKilled, Detail: fmt.Sprintf("signal %d ended the command", code-shellSignal)}
 	}
 	return Output{}

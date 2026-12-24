@@ -1,6 +1,7 @@
 package hooks_test
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -19,6 +20,8 @@ func TestShellLineOutcome(t *testing.T) {
 		must(0, os.WriteFile(filepath.Join(dir, name), []byte(body), mode))
 	}
 	script("own137", "#!/bin/sh\nexit 137\n", 0o755)
+	script("own130", "#!/bin/sh\nexit 130\n", 0o755)
+	script("own141", "#!/bin/sh\nexit 141\n", 0o755)
 	script("own127", "#!/bin/sh\nexit 127\n", 0o755)
 	script("killed", "#!/bin/sh\nkill -9 $$\n", 0o755)
 	r := &hooks.Runner{Shell: gitBash(t)}
@@ -33,6 +36,10 @@ func TestShellLineOutcome(t *testing.T) {
 		{line: "echo 'line 1: 12 Killed' >&2; exit 137", exit: 137},
 		{line: "no-such; ./own137", exit: 137},
 		{line: "./own137", exit: 137},
+		{line: "./own130", exit: 130},
+		{line: "./own141", exit: 141},
+		{line: "./own130; exit $?", exit: 130},
+		{line: "true && ./own141 --flag", exit: 141},
 		{line: "./own127", exit: 127},
 		{line: "FOO=1 ./own127", exit: 127},
 		{line: "no-such; ./own127", exit: 127},
@@ -73,5 +80,21 @@ func TestShellLineDoesNotWaitForItsBackground(t *testing.T) {
 		nil, hooks.RunOptions{Point: hooks.PreToolUse})
 	if out.Exit == nil || *out.Exit != 0 || took > 30*time.Second {
 		t.Fatalf("%+v after %v", out, took)
+	}
+}
+
+// The output bound counts the hook's bytes, not the shell's reports beside them.
+func TestShellReportsAreOutsideTheBound(t *testing.T) {
+	const bound = 4096
+	r := &hooks.Runner{Shell: gitBash(t)}
+	for _, stream := range []string{"", " >&2"} {
+		for size, want := range map[int]hooks.Failure{bound: "", bound + 1: hooks.FailureOversize} {
+			// (exit 137) makes the prologue report on standard error.
+			line := fmt.Sprintf("printf '%%%ds' x%s; (exit 137)", size, stream)
+			out, _ := r.Run(t.Context(), hooks.Command{Line: line, Unconfined: true}, nil, hooks.RunOptions{Point: hooks.PreToolUse, MaxOutput: bound})
+			if out.Failure != want || want == "" && (out.Exit == nil || *out.Exit != 137) {
+				t.Errorf("%s: %q (%s), exit %v", line, out.Failure, out.Detail, out.Exit)
+			}
+		}
 	}
 }

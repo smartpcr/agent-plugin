@@ -45,7 +45,7 @@ func TestSubagentStartContextReachesTheFirstStep(t *testing.T) {
 	fakemodel.Register(t, models, "r/a", fakemodel.NewTransport(t, fakemodel.Reply("first"), fakemodel.Reply("second")))
 	must(reg.SetFactory(root, must(driver.NewFactory(driver.FactoryOptions{Context: root, Scopes: scope.NewTable(root),
 		Models: spy{models, r}, Tools: svc, Prompt: prompter{}, Sessions: sessions}))))
-	slow := func(ev hooks.Event) []hooks.Hook {
+	slow := func(_ context.Context, ev hooks.Event) []hooks.Hook {
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		switch ev.Point {

@@ -3,6 +3,7 @@ package hooks_test
 import (
 	"cmp"
 	"context"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess/subprocesstest"
 	"iter"
 	"path/filepath"
 	"slices"
@@ -134,7 +135,7 @@ func newRigOn(t *testing.T, run *hooks.Runner, on at, turns ...fakemodel.Turn) *
 	t.Cleanup(func() { _ = r.sess.Close(context.Background()) })
 	r.agent = &driven{ref: agent.Ref{Session: "s1", Incarnation: 1}}
 	must(0, hooks.Mount(r.root, hooks.Options{Runner: run, Tools: svc, Sessions: sessions, Agents: r.agent,
-		Select: func(ev hooks.Event) []hooks.Hook {
+		Select: func(_ context.Context, ev hooks.Event) []hooks.Hook {
 			r.mu.Lock()
 			defer r.mu.Unlock()
 			r.seen = append(r.seen, ev)
@@ -250,6 +251,7 @@ func TestPoints(t *testing.T) {
 	for name, test := range map[string]func(*testing.T, string){
 		"PreToolUse outcomes":         dispatch,
 		"PreToolUse hung":             dispatchHung,
+		"PreToolUse hung, real clock": dispatchHungClock,
 		"UserPromptSubmit hung":       promptHung,
 		"UserPromptSubmit answers":    promptAnswers,
 		"PostToolUse":                 afterTool,
@@ -332,6 +334,39 @@ func dispatchHung(t *testing.T, bin string) {
 					t.Errorf("the model was told %s", r.sent(1))
 				}
 			})
+		})
+	}
+}
+
+// dispatchHungClock is dispatchHung on the runner's own clock. The hook may still
+// be starting when its 2 s are over: every attempt must settle the call as the
+// policy says, and it is repeated until one had both processes running.
+func dispatchHungClock(t *testing.T, bin string) {
+	for _, policy := range []hooks.OnFailure{"", hooks.FailProceed} {
+		t.Run("onFailure "+cmp.Or(string(policy), "unset"), func(t *testing.T) {
+			for range 15 {
+				rec := filepath.Join(t.TempDir(), "rec")
+				h := hook(stub(bin, stubhook.Options{Record: rec, Hang: true, Child: true}))
+				h[0].Timeout, h[0].OnFailure = limit, policy
+				r := newRigOn(t, &hooks.Runner{}, at{hooks.PreToolUse: h}, call("mark"), fakemodel.Reply("done")).say("go")
+				_, out := r.only()
+				if proceeds := policy == hooks.FailProceed; (r.bodies.Load() == 1) != proceeds || (out.Decision == "deny") == proceeds ||
+					strings.Contains(r.sent(1), "hooks/timeout") == proceeds {
+					t.Fatalf("the tool ran %d times, result %+v; the model was told %s", r.bodies.Load(), out, r.sent(1))
+				}
+				if out.Failure != hooks.FailureTimeout || out.DurationMs < limit.Milliseconds() {
+					t.Fatalf("result %+v", out)
+				}
+				if !recorded(rec) {
+					continue
+				}
+				run := stubhook.Records(t, rec)[0]
+				procwait.Until(t.Context(), t, func() bool {
+					return run.Child != 0 && !subprocesstest.Alive(run.PID) && !subprocesstest.Alive(run.Child)
+				})
+				return
+			}
+			t.Fatal("the hook never had its child running within its limit")
 		})
 	}
 }

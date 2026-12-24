@@ -93,10 +93,17 @@ func (r *Runner) run(ctx context.Context, c Command, stdin []byte, o RunOptions)
 	if err != nil {
 		return failed(ctx, err)
 	}
-	res, err := subprocess.Run(ctx, spec, subprocess.RunOptions{MaxOutput: o.MaxOutput})
+	bound := o.MaxOutput
+	if c.Line != "" {
+		bound += reportRoom(o.MaxOutput, c.Line)
+	}
+	res, err := subprocess.Run(ctx, spec, subprocess.RunOptions{MaxOutput: bound})
 	stderr, said := res.Stderr.Bytes, shellReport{}
 	if c.Line != "" {
 		stderr, said = readShell(name, stderr)
+		if len(stderr) > o.MaxOutput || len(res.Stdout.Bytes) > o.MaxOutput {
+			return Output{Failure: FailureOversize, Detail: fmt.Sprintf("the hook wrote more than %d bytes to one stream", o.MaxOutput), Stderr: text(stderr)}
+		}
 	}
 	switch {
 	case !res.Started, herr.Has(err, subprocess.ReasonDeadline), herr.Has(err, subprocess.ReasonCanceled), herr.Has(err, subprocess.ReasonOutputLimit):
@@ -203,6 +210,8 @@ type Hook struct {
 	Timeout   time.Duration
 	MaxOutput int
 	OnFailure OnFailure
+	// Broken says why the hook cannot run: it then fails as one that did not start.
+	Broken string
 }
 
 // key identifies hooks that would do the same thing twice.
@@ -243,7 +252,10 @@ func (r *Runner) Fire(ctx context.Context, p Point, hooks []Hook, parallel int, 
 			if seen != nil {
 				seen.Started(h)
 			}
-			o, took := r.Run(ctx, h.Command, h.Stdin, RunOptions{Point: p, Timeout: h.Timeout, MaxOutput: h.MaxOutput})
+			o, took := Output{Failure: FailureStart, Detail: h.Broken}, time.Duration(0)
+			if h.Broken == "" {
+				o, took = r.Run(ctx, h.Command, h.Stdin, RunOptions{Point: p, Timeout: h.Timeout, MaxOutput: h.MaxOutput})
+			}
 			if seen != nil {
 				seen.Settled(h, o, took)
 			}
