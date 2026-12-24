@@ -82,11 +82,28 @@ func CheckDM51(stage string, run M5Run, s48 StageState) string {
 	return fmt.Sprintf("%s: %s is refused while %s has no closed ClosureRecord%s (D-M5-1)", stage, what, dm51Prior, openSteps(s48))
 }
 
+// M5RehearsesUnbuilt reports whether run of stage is a guarded rehearsal of a stage
+// that runs a guarded batch: DH-S-50, -52, -54 and -56, the stages of the
+// M5GuardedBatches keys, never a stage's Kind (P-213).
+func M5RehearsesUnbuilt(stage string, run M5Run) bool {
+	if run != M5GuardedRehearsal {
+		return false
+	}
+	for step := range M5GuardedBatches {
+		if guardedStage(step) == stage {
+			return true
+		}
+	}
+	return false
+}
+
 // CheckM5StageEntry reports why run of stage may not start or be recorded, nothing
 // when it may: the stage's impl.md entry line over states (a stage states lacks is
 // neither built nor closed) and batches (the state of each guarded batch, by step;
 // GuardedBatchState), then rule D-M5-1 over DH-S-48's state. A gate row is always
-// admitted (D-M5-1).
+// admitted (D-M5-1). A guarded rehearsal of a stage that runs a guarded batch
+// (M5RehearsesUnbuilt) starts while the built stages of its entry line are not built
+// (P-213): it never counts, and every run that counts still needs them.
 func CheckM5StageEntry(stage string, run M5Run, states map[string]StageState, batches map[string]BatchState) ([]string, error) {
 	e, ok := M5StageEntries[stage]
 	if !ok {
@@ -96,8 +113,9 @@ func CheckM5StageEntry(stage string, run M5Run, states map[string]StageState, ba
 		return nil, nil
 	}
 	var out []string
+	rehearsal := M5RehearsesUnbuilt(stage, run)
 	for _, s := range e.Built {
-		if !states[s].Built {
+		if !rehearsal && !states[s].Built {
 			out = append(out, fmt.Sprintf("%s: entry needs %s built; it is not", stage, s))
 		}
 	}

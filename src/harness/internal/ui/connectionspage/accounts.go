@@ -45,7 +45,9 @@ type Accounts interface {
 	// Link starts a link of server's account and returns the page a person
 	// opens to authorize it.
 	Link(ctx context.Context, server string) (string, error)
-	Unlink(ctx context.Context, server string) error
+	// SignOut forgets server's grant and says what became of its revocation. The
+	// error is that of the local deletion.
+	SignOut(ctx context.Context, server string) (oauth.Revocation, error)
 	// Accounts is called on every interval of every watching tab, so it must
 	// not read the saved grants each time (oauth.GrantsEvery).
 	Accounts(ctx context.Context) []oauth.Account
@@ -130,6 +132,8 @@ type Answer struct {
 	Outcome string
 	// URL is the authorization page; Problem is an error code.
 	URL, Problem string
+	// Revocation is what became of the revocation of an "unlinked" account.
+	Revocation oauth.Revocation
 }
 
 type acted struct {
@@ -261,7 +265,8 @@ func Routes(deps func() Deps) []web.Route {
 			return Answer{Outcome: "authorize", URL: u}, err
 		}},
 		{"connections.sign-out", UnlinkPattern, "unlink account of", accountSlot(""), account, func(ctx context.Context, d Deps, server string) (Answer, error) {
-			return Answer{Outcome: "unlinked"}, d.Accounts.Unlink(ctx, server)
+			rev, err := d.Accounts.SignOut(ctx, server)
+			return Answer{Outcome: "unlinked", Revocation: rev}, err
 		}},
 		{"connectors.install", InstallPattern, "install skill set", setSlot(""), set, do(connector.Install, "installed")},
 		{"connectors.verify", VerifyPattern, "verify skill set", setSlot(""), set, do(connector.Verify, "verified")},

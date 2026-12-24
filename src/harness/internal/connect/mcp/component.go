@@ -340,17 +340,19 @@ var Component = cordis.Define(ComponentName, func(ctx *cordis.Context, cfg Confi
 	for name, s := range cfg.Servers {
 		parallel[name] = s.ParallelTools
 	}
-	b, err := New(Options{Fleet: f, Tools: svc, Scope: ctx, Prompt: ps, Commands: cmds,
-		DeferAbove: cfg.DeferAbove, MaxInstructionBytes: cfg.MaxInstructionBytes, ParallelTools: parallel,
-		Disclosure: cfg.disclosures()})
-	if err != nil {
-		return err
-	}
 	names := slices.Collect(maps.Keys(remote))
 	for _, e := range entries {
 		names = append(names, e.Name)
 	}
 	slices.Sort(names)
+	accts := newAccounts(oauthServers(remote), ctx.Logger())
+	b, err := New(Options{Fleet: f, Tools: svc, Scope: ctx, Prompt: ps, Commands: cmds, Servers: names,
+		NeedsLink:  accts.needsLink,
+		DeferAbove: cfg.DeferAbove, MaxInstructionBytes: cfg.MaxInstructionBytes, ParallelTools: parallel,
+		Disclosure: cfg.disclosures()})
+	if err != nil {
+		return err
+	}
 	health := newHealth(f, b, names)
 	if _, err := HealthKey.Provide(ctx, health); err != nil {
 		b.Close()
@@ -410,7 +412,6 @@ var Component = cordis.Define(ComponentName, func(ctx *cordis.Context, cfg Confi
 		b.Close()
 		return err
 	}
-	accts := newAccounts(oauthServers(remote), ctx.Logger())
 	accts.connectors = map[string]bool{}
 	for n := range cfg.Connectors {
 		accts.connectors[n] = true
