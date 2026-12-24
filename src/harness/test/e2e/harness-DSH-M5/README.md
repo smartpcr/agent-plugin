@@ -804,6 +804,21 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   `mcr`'s command runner, `gh` reads and step trace. The gate takes about ten minutes when the go cache holds
   nothing for the worktree's path, so keep `-timeout 30m`. `TestSmw*` hold the negative cases:
   `GOWORK=off go -C src/harness test -v -count=1 -timeout 30m -tags e2e -run '^TestE2E_evidence_record_repair_recovery_share_manual_check_suite_wait_repair_on_main$' ./test/e2e/harness-DSH-M5/`.
+- `external_children_client_tools_connectors_and_authored_plugins_plugin_and_connector_guarded_rehearsal`
+  (prefix `pcg`) proves Stage 5.10 (DH-S-52, P-213, P-214). The sign-out scenarios run `mcp.fleet`, the
+  connections page's routes and a stored session in process, on the kit's stub MCP servers and fake issuer.
+  The two attach scenarios run `dsh web` of the checkout on a scratch home in Chrome, with a stand-in model on
+  loopback that makes the call a step names. The signed-in Claude Code runs only when
+  `DSH_SCENARIO_CLAUDE_CODE_MODEL` names its model (Linux only); else the sealed record of the stage's live
+  rehearsal (`evidence/runs/DH-S-52-guarded-wsl-4eb7e26.txt`) is the evidence for that route. The hosted
+  scenario runs `DH-E-CONNECT-3` and `DH-E-UISET-5` when `DSH_HOSTED_OAUTH_MCP_URL` is set, with the inputs
+  those tests name and a person who approves at the service (use `-timeout 90m`); else `TestHostedAccountDriver`
+  on the stub, which is no pass of either. It needs Chrome, a signed-in `gh`, network access and a full-history
+  clone, and fails without them. Chrome's preflight runs once per suite, in a process of its own, before any host
+  starts. The stage's own pull request must hold the *Security review after the merge
+  (P-214)* block; before it exists, the block is read from the description it is to have,
+  `.forge/pr-description.md` (git-ignored). `TestPcg*` holds the cases that block must refuse:
+  `GOWORK=off go -C src/harness test -v -count=1 -timeout 30m -tags e2e -run '^TestE2E_external_children_client_tools_connectors_and_authored_plugins_plugin_and_connector_guarded_rehearsal$' ./test/e2e/harness-DSH-M5/`.
 
 Each later stage adds its `<feature>.feature` and `<feature>_test.go` pair here. No other file declares a
 `TestMain`. The scenarios a suite exercises against real external programs are the indexed `DH-E-*`
