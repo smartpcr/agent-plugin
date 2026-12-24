@@ -1,4 +1,4 @@
-# en: 42 namespaces, 908 keys
+# en: 42 namespaces, 928 keys
 
 [attention] 3
 attention.approval
@@ -399,8 +399,27 @@ sessionpanel.world.ssh
 sessions.title.home
 sessions.title.session
 
-[settings] 179
+[settings] 198
 settings.connections
+settings.connections.account
+settings.connections.account.done
+settings.connections.account.expired
+settings.connections.account.failed
+settings.connections.account.link
+settings.connections.account.linked
+settings.connections.account.linking
+settings.connections.account.open
+settings.connections.account.relink
+settings.connections.account.unavailable
+settings.connections.account.unlink
+settings.connections.account.unlinked
+settings.connections.connectors
+settings.connections.connectors.elsewhere
+settings.connections.connectors.install
+settings.connections.connectors.installed
+settings.connections.connectors.none
+settings.connections.connectors.verified
+settings.connections.connectors.verify
 settings.connections.held
 settings.connections.mcp
 settings.connections.mcp.none
@@ -780,7 +799,7 @@ web.status.500
 web.status.503
 web.upload.not-multipart
 
-[work] 169
+[work] 170
 work.board.advisory
 work.board.blocked
 work.board.confirm
@@ -847,6 +866,7 @@ work.preset.title
 work.preset.use
 work.run.cancel
 work.run.cleanup-incomplete
+work.run.job
 work.run.member.cancelled
 work.run.member.completed
 work.run.member.failed
