@@ -795,6 +795,15 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   All need a full-history clone. `TestMcr*` hold the negative cases:
   `GOWORK=off go -C src/harness test -v -count=1 -tags e2e -run '^TestE2E_evidence_record_repair_recovery_share_manual_check_row_repair_on_main$' ./test/e2e/harness-DSH-M5/`.
   `testdata/mcr/gate-run.txt` is a whole run of the `./...` form of that command, with the SHA-256 of both files.
+- `evidence_record_repair_recovery_share_manual_check_suite_wait_repair_on_main` (prefix `smw`) proves Stage 22.2
+  (P-219): the `mcr` suite's fetch waits through git's own ref lock timeout, not `time.Sleep`. Scenario 1 runs
+  the build gate `--through staticcheck` live in a clean worktree of the merged PR's commit C and checks the
+  PR's record of the `mcr` suite's run; it does not run that suite. Scenario 2 checks C's diff against the
+  PR's *Wait repair (P-219)* block. Both need a signed-in `gh` and network access, and fail without them.
+  Scenario 3 makes the comment-line case, which the PR is not, in a temporary repository. The suite uses
+  `mcr`'s command runner, `gh` reads and step trace. The gate takes about ten minutes when the go cache holds
+  nothing for the worktree's path, so keep `-timeout 30m`. `TestSmw*` hold the negative cases:
+  `GOWORK=off go -C src/harness test -v -count=1 -timeout 30m -tags e2e -run '^TestE2E_evidence_record_repair_recovery_share_manual_check_suite_wait_repair_on_main$' ./test/e2e/harness-DSH-M5/`.
 
 Each later stage adds its `<feature>.feature` and `<feature>_test.go` pair here. No other file declares a
 `TestMain`. The scenarios a suite exercises against real external programs are the indexed `DH-E-*`
