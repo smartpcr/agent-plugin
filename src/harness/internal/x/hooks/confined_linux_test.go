@@ -13,10 +13,13 @@ import (
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/workdir/workdirtest"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/procwait"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/stubhook"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/launch"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/local"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/sandboxtest"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess/subprocesstest"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/hooks"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/hooks/dialect"
 )
@@ -80,27 +83,34 @@ func TestConfinedHookCannotWriteOutsideTheWorkspace(t *testing.T) {
 	}
 }
 
-// The sandbox turns a signal into an exit code. A confined line that is one
-// command still tells an interrupted program, which fails as onFailure says, from
-// one that chose the code; so do its input and a missing program's failure.
-func TestConfinedLineTellsASignalFromACode(t *testing.T) {
+// confinedIn is a runner whose hooks run under policy by backend, with dir as the
+// workspace; the test is skipped where that backend cannot confine.
+func confinedIn(t *testing.T, dir string, policy sandbox.Mode, backend local.Backend) *hooks.Runner {
+	t.Helper()
 	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
-	box := must(local.New(t.Context(), local.Config{}, []local.Backend{local.Bwrap()}))
+	box := must(local.New(t.Context(), local.Config{}, []local.Backend{backend}))
 	t.Cleanup(func() { _ = box.Close() })
-	if st := box.Describe(t.Context()); len(st) != 1 || !st[0].Available {
-		t.Skipf("bubblewrap cannot confine here: %+v", st)
+	if st := box.Describe(t.Context()); policy != sandbox.DangerFullAccess && (len(st) != 1 || !st[0].Available) {
+		t.Skipf("%s cannot confine here: %+v", backend.Name(), st)
 	}
+	dirs := workdirtest.New()
+	dirs.Set("s", dir, dir)
+	resolver := &sandboxtest.Resolver{Default: policy, Workdir: dirs}
+	return &hooks.Runner{Confine: func(ctx context.Context, id session.ID, argv []string) (sandbox.Launch, error) {
+		return box.Prepare(ctx, must(resolver.Resolve(ctx, sandbox.Request{Session: id})), argv)
+	}}
+}
+
+// The sandbox turns a signal into an exit code. A confined line still tells an
+// interrupted program, which fails as onFailure says, from one that chose the
+// code; so do its input and a missing program's failure.
+func TestConfinedLineTellsASignalFromACode(t *testing.T) {
 	dir := t.TempDir()
+	r := confinedIn(t, dir, sandbox.WorkspaceWrite, local.Bwrap())
 	for name, body := range map[string]string{"int": "kill -INT $$; sleep 1", "pipe": "kill -PIPE $$; sleep 1", "kill": "kill -9 $$",
 		"own": "exit $1", "echo": "cat; exit 0"} {
 		must(0, os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\n"+body+"\n"), 0o700))
 	}
-	dirs := workdirtest.New()
-	dirs.Set("s", dir, dir)
-	resolver := &sandboxtest.Resolver{Default: sandbox.WorkspaceWrite, Workdir: dirs}
-	r := &hooks.Runner{Confine: func(ctx context.Context, id session.ID, argv []string) (sandbox.Launch, error) {
-		return box.Prepare(ctx, must(resolver.Resolve(ctx, sandbox.Request{Session: id})), argv)
-	}}
 	for _, c := range []struct {
 		line string
 		exit int
@@ -110,6 +120,9 @@ func TestConfinedLineTellsASignalFromACode(t *testing.T) {
 		{line: "./own 130", exit: 130}, {line: "./own 141", exit: 141}, {line: "./own 137", exit: 137}, {line: "./own 2", exit: 2},
 		{line: "./own 127", exit: 127}, {line: "./no-such", want: hooks.FailureStart},
 		{line: "./echo"},
+		{line: "./int; exit $?", want: hooks.FailureKilled}, {line: "set -o pipefail; ./pipe | cat", want: hooks.FailureKilled},
+		{line: "true && ./kill", want: hooks.FailureKilled}, {line: "exec ./int", want: hooks.FailureKilled},
+		{line: "./own 130; exit $?", exit: 130}, {line: "set -o pipefail; ./own 141 | cat", exit: 141},
 	} {
 		out, _ := r.Run(t.Context(), hooks.Command{Line: c.line, Dir: dir, Session: "s"}, []byte(`{"systemMessage":"read"}`), hooks.RunOptions{Point: hooks.PreToolUse})
 		if out.Failure != c.want || c.want == "" && (out.Exit == nil || *out.Exit != c.exit) {
@@ -122,4 +135,60 @@ func TestConfinedLineTellsASignalFromACode(t *testing.T) {
 			t.Errorf("the job did not read its input: %+v", out)
 		}
 	}
+}
+
+// Without bubblewrap no pid namespace ends what a hook started: Landlock has none
+// and a session may be unconfined. Where a tree is owned by its process group, only
+// a program that stays in the hook's group ends with it, so it must; and a hook
+// that times out leaves neither its program nor that program's child behind.
+func TestLineStaysInTheHooksProcessGroup(t *testing.T) {
+	for name, c := range map[string]struct {
+		policy  sandbox.Mode
+		backend local.Backend
+	}{
+		"an unconfined session": {sandbox.DangerFullAccess, local.Bwrap()},
+		"landlock":              {sandbox.WorkspaceWrite, landlock(t)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			bin := filepath.Join(dir, "stub")
+			must(0, os.WriteFile(bin, must(os.ReadFile(stubhook.Build(t))), 0o700))
+			group := "#!/bin/sh\ngroup() { set -- $(cat /proc/$1/stat); echo $5; }\n[ \"$(group $$)\" = \"$(group $1)\" ] && exit 7\nexit 8\n"
+			must(0, os.WriteFile(filepath.Join(dir, "group"), []byte(group), 0o700))
+			r := confinedIn(t, dir, c.policy, c.backend)
+			for _, line := range []string{"./group $$", "true; ./group $$; exit $?"} {
+				out, _ := r.Run(t.Context(), hooks.Command{Line: line, Dir: dir, Session: "s"}, nil, hooks.RunOptions{Point: hooks.PreToolUse})
+				if out.Exit == nil || *out.Exit != 7 {
+					t.Errorf("%s: the program left the hook's process group: %+v", line, out)
+				}
+			}
+			for i, tail := range []string{"", "; exit $?"} {
+				rec := filepath.Join(dir, fmt.Sprintf("rec%d", i))
+				run := whenRunning(t, rec)
+				run.Confine = r.Confine
+				hook := line(bin, stubhook.Options{Record: rec, Hang: true, Child: true})
+				hook.Line, hook.Dir, hook.Session, hook.Unconfined = hook.Line+tail, dir, "s", false
+				out, _ := run.Run(t.Context(), hook, nil, hooks.RunOptions{Point: hooks.PreToolUse, Timeout: limit})
+				runs := stubhook.Records(t, rec)
+				if out.Failure != hooks.FailureTimeout || len(runs) != 1 || runs[0].Child == 0 {
+					t.Fatalf("%+v, runs %+v", out, runs)
+				}
+				procwait.Until(t.Context(), t, func() bool {
+					return !subprocesstest.Alive(runs[0].PID) && !subprocesstest.Alive(runs[0].Child)
+				})
+			}
+		})
+	}
+}
+
+// landlock is this kernel's Landlock from the platform's chain.
+func landlock(t *testing.T) local.Backend {
+	t.Helper()
+	for _, b := range local.Platform() {
+		if b.Name() == sandbox.BackendLandlock {
+			return b
+		}
+	}
+	t.Fatal("the Linux chain has no Landlock")
+	return nil
 }

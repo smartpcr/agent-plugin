@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -92,7 +91,11 @@ func (r *Runner) run(ctx context.Context, c Command, stdin []byte, o RunOptions)
 	// The first byte past the bound ends the hook, which may hang after it.
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
-	name := shellName()
+	// A program without a shell has no reports to tell from its own bytes.
+	name := ""
+	if c.Line != "" {
+		name = shellName()
+	}
 	spec, err := r.spec(ctx, c, name, stdin)
 	if err != nil {
 		return failed(ctx, err)
@@ -102,7 +105,10 @@ func (r *Runner) run(ctx context.Context, c Command, stdin []byte, o RunOptions)
 	res, err := subprocess.Run(ctx, spec, subprocess.RunOptions{})
 	answer, tooLong := stdout.done()
 	raw, tooLoud := errout.done()
-	stderr, said := readShell(name, raw)
+	stderr, said := raw, shellReport{}
+	if name != "" {
+		stderr, said = readShell(name, raw)
+	}
 	switch {
 	case tooLong || tooLoud:
 		return Output{Failure: FailureOversize, Detail: fmt.Sprintf("the hook wrote more than %d bytes to one stream", o.MaxOutput), Stderr: text(stderr)}
@@ -111,7 +117,7 @@ func (r *Runner) run(ctx context.Context, c Command, stdin []byte, o RunOptions)
 		f.Stderr = text(stderr)
 		return f
 	}
-	if d := noAnswer(res.ExitCode, c.Line != "", said); d.Failure != "" {
+	if d := noAnswer(res.ExitCode, c.Line != "", c.Unconfined, said); d.Failure != "" {
 		d.Stderr = text(stderr)
 		if d.Stderr != "" {
 			d.Detail += ": " + cut(d.Stderr, detailBytes)
@@ -159,7 +165,7 @@ func (r *Runner) spec(ctx context.Context, c Command, name string, stdin []byte)
 		if err != nil {
 			return spec, err
 		}
-		argv = append([]string{sh.Path}, shellArgs(c.Line, name, !c.Unconfined && runtime.GOOS == "linux")...)
+		argv = append([]string{sh.Path}, shellArgs(c.Line, name, c.Unconfined)...)
 	} else {
 		p, err := subprocess.LookupProgram(c.Argv[0], env)
 		if err != nil {

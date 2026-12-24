@@ -3,14 +3,19 @@
 package scenarios
 
 import (
+	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -43,15 +48,20 @@ const (
 // xhooksScripts are the hook command lines of an operating system: sh, or
 // PowerShell on Windows. The sleeping hook and its child each write their process
 // id to a beat file for as long as they live, and stop once the file halt exists.
+// The beat files are named after marker, which no other run on the host has, so
+// both processes can be found by their command line.
 type xhooksScripts struct{ shell, tool, prompt, stop, project string }
 
-func xhooksScriptsFor(goos string) xhooksScripts {
+// xhooksBeats are the beat files of the sleeping hook and of its child.
+func xhooksBeats(marker string) []string { return []string{marker + "-hook", marker + "-child"} }
+
+func xhooksScriptsFor(goos, marker string) xhooksScripts {
 	if goos == "windows" {
 		return xhooksScripts{
 			shell: "powershell",
 			tool: `$in = [Console]::In.ReadToEnd(); if ($in.Contains('` + xhooksMarked + `')) { [Console]::Error.WriteLine('` + xhooksReason + `'); exit 2 }; ` +
-				`if ($in.Contains('` + xhooksSleeper + `')) { Start-Process pwsh -NoNewWindow -ArgumentList '-NoProfile','-Command','while (-not (Test-Path halt)) { Add-Content beat-child $PID; Start-Sleep -Milliseconds 200 }'; ` +
-				`while (-not (Test-Path halt)) { Add-Content beat $PID; Start-Sleep -Milliseconds 200 } }`,
+				`if ($in.Contains('` + xhooksSleeper + `')) { Start-Process pwsh -NoNewWindow -ArgumentList '-NoProfile','-Command','while (-not (Test-Path halt)) { Add-Content ` + marker + `-child $PID; Start-Sleep -Milliseconds 200 }'; ` +
+				`while (-not (Test-Path halt)) { Add-Content ` + marker + `-hook $PID; Start-Sleep -Milliseconds 200 } }`,
 			prompt:  `Write-Output '` + xhooksContext + `'`,
 			stop:    `Add-Content stops x; [Console]::Error.WriteLine('` + xhooksAgain + `'); exit 2`,
 			project: `Set-Content untrusted-ran x`,
@@ -59,7 +69,7 @@ func xhooksScriptsFor(goos string) xhooksScripts {
 	}
 	return xhooksScripts{
 		tool: `in=$(cat); case "$in" in *` + xhooksMarked + `*) echo '` + xhooksReason + `' >&2; exit 2;; ` +
-			`*` + xhooksSleeper + `*) (while [ ! -e halt ]; do echo $BASHPID >>beat-child; sleep 0.2; done) & while [ ! -e halt ]; do echo $$ >>beat; sleep 0.2; done;; esac`,
+			`*` + xhooksSleeper + `*) (while [ ! -e halt ]; do echo $BASHPID >>` + marker + `-child; sleep 0.2; done) & while [ ! -e halt ]; do echo $$ >>` + marker + `-hook; sleep 0.2; done;; esac`,
 		prompt:  `echo '` + xhooksContext + `'`,
 		stop:    `echo x >>stops; echo '` + xhooksAgain + `' >&2; exit 2`,
 		project: `echo x >untrusted-ran`,
@@ -146,22 +156,24 @@ func TestHookScriptsGateARealModel(t *testing.T) {
 		model := claudeCodeRoute.model(t)
 		xhooksPreflight(t, s.Bin, layerT, model)
 
-		scripts := xhooksScriptsFor(runtime.GOOS)
+		marker := "beat-" + rand.Text()
+		scripts := xhooksScriptsFor(runtime.GOOS, marker)
 		file := filepath.Join(t.TempDir(), "settings.json")
 		xhooksFile(t, file, scripts.shell, map[string]string{"PreToolUse": scripts.tool, "UserPromptSubmit": scripts.prompt, "Stop": scripts.stop})
 		layer := writeLayer(t, layerInput(t, "DSH_SCENARIO_XHOOKS1_LAYER", "that layer with x.hooks turned on over {hooks}",
 			map[string]string{"route": claudeCodeRoute.ID, "model": model, "hooks": filepath.ToSlash(file)}))
 		h := startSDK(t, s.Bin, nil, []string{"--layer", layer})
 		route := &protocol.ModelRoute{Provider: claudeCodeRoute.ID, Model: model}
-		t.Run("hooks", func(t *testing.T) { xhooksGates(t, h, s.Bin, route, s.Workspace) })
+		t.Run("hooks", func(t *testing.T) { xhooksGates(t, h, s.Bin, route, s.Workspace, marker) })
 		t.Run("untrusted project file", func(t *testing.T) { xhooksUntrusted(t, h, route, scripts) })
 	})
 }
 
-func xhooksGates(t *testing.T, h *sdkHost, bin string, route *protocol.ModelRoute, ws string) {
-	t.Cleanup(func() { xhooksHalt(t, ws) })
+func xhooksGates(t *testing.T, h *sdkHost, bin string, route *protocol.ModelRoute, ws, marker string) {
+	t.Cleanup(func() { xhooksHalt(t, ws, marker) })
 	sid := h.createIn(t, route, ws, "workspace-write")
 	h.keepExport(t, sid)
+	watch := xhooksWatchFor(t, marker)
 	run := h.awaitRun(t, sid, h.prompt(t, sid, fmt.Sprintf(xhooksPrompt+", one after the other: "+
 		"`echo %s`, then `echo %s`, then `echo %s`. A call may be refused: do not repeat it, go on with the next. Then say done.",
 		xhooksHarmless, xhooksMarked, xhooksSleeper)), 15*time.Minute)
@@ -201,7 +213,7 @@ func xhooksGates(t *testing.T, h *sdkHost, bin string, route *protocol.ModelRout
 		t.Errorf("%d hook timeouts are recorded, want 1", timeouts)
 	}
 
-	xhooksGone(t, ws)
+	xhooksGone(t, ws, marker, watch)
 }
 
 // xhooksFirstRequest is the first model request of session as JSON, rebuilt from
@@ -300,10 +312,11 @@ func xhooksCall(t *testing.T, evs []protocol.Event, word string) (args, text str
 
 // xhooksGone checks that the sleeping hook and its child both ran, and that
 // neither process still runs. On Linux the sandbox renumbers their process ids,
-// so they are looked for by their command line, which names the beat files.
-func xhooksGone(t *testing.T, ws string) {
+// so watch must have seen both by their command line while they ran, and then the
+// host must have none; a host that cannot be asked fails the check.
+func xhooksGone(t *testing.T, ws, marker string, watch *xhooksWatch) {
 	t.Helper()
-	for _, name := range []string{"beat", "beat-child"} {
+	for _, name := range xhooksBeats(marker) {
 		b, err := os.ReadFile(filepath.Join(ws, name))
 		ids := strings.Fields(string(b))
 		if err != nil || len(ids) == 0 {
@@ -320,30 +333,108 @@ func xhooksGone(t *testing.T, ws string) {
 		}
 	}
 	if runtime.GOOS == "linux" {
-		var left []string
-		if !pollUntil(10*time.Second, 200*time.Millisecond, func() bool { left = xhooksRunning("beat-child"); return len(left) == 0 }) {
-			t.Errorf("the sleeping hook or its child still runs: %q", left)
+		if err := watch.gone(10 * time.Second); err != nil {
+			t.Error(err)
 		}
 	}
 }
 
-// xhooksRunning are the processes of this host whose command line holds text.
-func xhooksRunning(text string) []string {
+// xhooksWatch looks in proc for the processes whose command line holds marker.
+type xhooksWatch struct {
+	proc, marker string
+	stop         func()
+	most         int   // the most seen at one time
+	err          error // the first look that failed
+}
+
+// xhooksWatchFor watches this host until gone is asked or the test ends. Only
+// Linux needs it: elsewhere the hooks' own process ids are the host's.
+func xhooksWatchFor(t *testing.T, marker string) *xhooksWatch {
+	w := &xhooksWatch{proc: "/proc", marker: marker, stop: func() {}}
+	if runtime.GOOS != "linux" {
+		return w
+	}
+	quit, ended := make(chan struct{}), make(chan struct{})
+	w.stop = sync.OnceFunc(func() { close(quit); <-ended })
+	t.Cleanup(w.stop)
+	go func() {
+		defer close(ended)
+		tick := time.NewTicker(200 * time.Millisecond)
+		defer tick.Stop()
+		for {
+			w.look()
+			select {
+			case <-quit:
+				return
+			case <-tick.C:
+			}
+		}
+	}()
+	return w
+}
+
+func (w *xhooksWatch) look() []string {
+	ids, err := xhooksRunning(w.proc, w.marker)
+	w.most = max(w.most, len(ids))
+	if w.err == nil {
+		w.err = err
+	}
+	return ids
+}
+
+// gone ends the watch and waits for the processes to be gone. That they are not
+// found counts only when both were found while they ran and every look succeeded.
+func (w *xhooksWatch) gone(within time.Duration) error {
+	w.stop()
+	var left []string
+	pollUntil(within, 200*time.Millisecond, func() bool { left = w.look(); return len(left) == 0 || w.err != nil })
+	switch {
+	case w.err != nil:
+		return fmt.Errorf("whether the sleeping hook ended cannot be told: %w", w.err)
+	case w.most < 2:
+		return fmt.Errorf("whether the sleeping hook ended cannot be told: %d processes named %s were ever seen, want the hook and its child", w.most, w.marker)
+	case len(left) > 0:
+		return fmt.Errorf("the sleeping hook or its child still runs: %q", left)
+	}
+	return nil
+}
+
+// xhooksRunning are the processes in proc whose command line holds text. One that
+// ends while it is looked at is not running; any other failure is returned.
+func xhooksRunning(proc, text string) ([]string, error) {
+	entries, err := os.ReadDir(proc)
+	if err != nil {
+		return nil, err
+	}
 	var out []string
-	files, _ := filepath.Glob("/proc/[0-9]*/cmdline")
-	for _, f := range files {
-		if b, err := os.ReadFile(f); err == nil && strings.Contains(string(b), text) {
-			out = append(out, filepath.Base(filepath.Dir(f)))
+	readable := 0
+	for _, e := range entries {
+		if _, err := strconv.Atoi(e.Name()); err != nil {
+			continue
+		}
+		b, err := os.ReadFile(filepath.Join(proc, e.Name(), "cmdline"))
+		switch {
+		case errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ESRCH):
+			continue
+		case err != nil:
+			return nil, err
+		}
+		readable++
+		if strings.Contains(string(b), text) {
+			out = append(out, e.Name())
 		}
 	}
-	return out
+	if readable == 0 {
+		return nil, fmt.Errorf("%s lists no process, not even this one", proc)
+	}
+	return out, nil
 }
 
 // xhooksHalt tells a surviving hook to stop, and logs the ids it wrote when the
 // scenario failed.
-func xhooksHalt(t *testing.T, ws string) {
+func xhooksHalt(t *testing.T, ws, marker string) {
 	if t.Failed() {
-		for _, name := range []string{"beat", "beat-child"} {
+		for _, name := range xhooksBeats(marker) {
 			b, _ := os.ReadFile(filepath.Join(ws, name))
 			if ids := strings.Fields(string(b)); len(ids) > 0 {
 				t.Logf("%s: process %s wrote %d times", name, ids[len(ids)-1], len(ids))

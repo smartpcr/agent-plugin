@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/stubhook"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/shellexec"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/hooks"
 )
 
@@ -27,6 +29,9 @@ func TestShellLineOutcome(t *testing.T) {
 	script("killed", "#!/bin/sh\nkill -9 $$\n", 0o755)
 	script("int", "#!/bin/sh\nkill -INT $$\nsleep 1\n", 0o755)
 	script("pipe", "#!/bin/sh\nkill -PIPE $$\nsleep 1\n", 0o755)
+	script("bad", "#!/no/such/interpreter\n", 0o755)
+	script("a b", "#!/bin/sh\nkill -INT $$\nsleep 1\n", 0o755)
+	script("echo", "#!/bin/sh\ncat\n", 0o755)
 	stub := "'" + filepath.ToSlash(stubhook.Build(t)) + "'"
 	r := &hooks.Runner{Shell: gitBash(t)}
 	for _, c := range []struct {
@@ -69,6 +74,41 @@ func TestShellLineOutcome(t *testing.T) {
 		{line: stub + " -exit=130", exit: 130},
 		{line: "FOO=1 ./own141 'a b'", exit: 141},
 		{line: "./killed; exit $?", want: hooks.FailureKilled},
+
+		// Compound lines that pass an interrupted program's code on, and the same
+		// lines around one that chose the code.
+		{line: "./int; exit $?", want: hooks.FailureKilled},
+		{line: "r=0; ./pipe || r=$?; exit $r", want: hooks.FailureKilled},
+		{line: "true && ./int", want: hooks.FailureKilled},
+		{line: "./int 2>/dev/null", want: hooks.FailureKilled},
+		{line: "set -o pipefail; ./int | cat", want: hooks.FailureKilled},
+		{line: "./pipe | cat; exit ${PIPESTATUS[0]}", want: hooks.FailureKilled},
+		{line: "x=$(./int); exit $?", want: hooks.FailureKilled},
+		{line: "(./int); exit $?", want: hooks.FailureKilled},
+		{line: "f() { ./int; }; f; exit $?", want: hooks.FailureKilled},
+		{line: "set -eu; ./int; echo no", want: hooks.FailureKilled},
+		{line: "./own130; ./int; exit $?", want: hooks.FailureKilled},
+		{line: "trap 'true' EXIT; ./int", want: hooks.FailureKilled},
+		{line: "true; '" + filepath.ToSlash(dir) + "/int'", want: hooks.FailureKilled},
+		{line: "true; " + stub + " -interrupt", want: hooks.FailureKilled},
+		{line: "true; './a b'", want: hooks.FailureKilled},
+		{line: "command ./int; exit $?", want: hooks.FailureKilled},
+		{line: "set -o pipefail; while echo y; do :; done 2>/dev/null | head -1 >/dev/null", want: hooks.FailureKilled},
+		{line: "true; ./bad 2>/dev/null", want: hooks.FailureStart},
+		{line: "./bad; exit $?", want: hooks.FailureStart},
+		{line: "r=0; ./own141 || r=$?; exit $r", exit: 141},
+		{line: "set -o pipefail; ./own130 2>&1 | cat", exit: 130},
+		{line: "x=$(./own130); exit $?", exit: 130},
+		{line: "set -eu; ./own141; echo no", exit: 141},
+		{line: "./int; ./own130; exit $?", exit: 130},
+		{line: "./int; exit 130", exit: 130},
+		{line: "x=130; exit $x", exit: 130},
+		{line: "for i in 1 2; do ./own130 $i; done", exit: 130},
+		{line: "true; exec ./own130", exit: 130},
+		{line: "true; " + stub + " -exit=130", exit: 130},
+		// The program keeps its input, and the line its own jobs.
+		{line: "[ \"$(echo in | ./echo)\" = in ] && ./echo >/dev/null && exit 3", exit: 3},
+		{line: "sleep 60 >/dev/null 2>&1 & p=$!; ./own130; kill $p && [ $! = $p ] && exit 3", exit: 3},
 		{line: "cat | ./killed", want: hooks.FailureKilled},
 	} {
 		t.Run(c.line, func(t *testing.T) {
@@ -110,14 +150,17 @@ func TestShellReportsAreOutsideTheBound(t *testing.T) {
 }
 
 // A hook that hangs after it wrote one byte too many is stopped for that, long
-// before its time is up.
+// before its time is up; also when that byte could begin a report of the shell.
 func TestFloodThenHangIsStoppedAtTheBound(t *testing.T) {
 	const bound = 4096
 	r := &hooks.Runner{Shell: gitBash(t)}
+	reportStart := func(s string) string { return fmt.Sprintf("printf '%%%ds%s' x >&2; sleep 100", bound, s) }
 	for name, c := range map[string]hooks.Command{
-		"program":        stub(stubhook.Build(t), stubhook.Options{Flood: bound + 1, Hang: true}),
-		"shell":          {Line: fmt.Sprintf("printf '%%%ds' x; sleep 100", bound+1), Unconfined: true},
-		"shell's stderr": {Line: fmt.Sprintf("printf '%%%ds' x >&2; sleep 100", bound+1), Unconfined: true},
+		"program's stderr, then a report's start": {Argv: []string{must(gitBash(t)(shellexec.LocalHost(subprocess.BuildEnv(os.Environ(), subprocess.EnvOptions{})))).Path, "-c", reportStart("d")}, Unconfined: true},
+		"shell, then a report's start":            {Line: reportStart("dsh-hook-"), Unconfined: true},
+		"program":                                 stub(stubhook.Build(t), stubhook.Options{Flood: bound + 1, Hang: true}),
+		"shell":                                   {Line: fmt.Sprintf("printf '%%%ds' x; sleep 100", bound+1), Unconfined: true},
+		"shell's stderr":                          {Line: fmt.Sprintf("printf '%%%ds' x >&2; sleep 100", bound+1), Unconfined: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			out, took := r.Run(t.Context(), c, nil, hooks.RunOptions{Point: hooks.PreToolUse, MaxOutput: bound, Timeout: 90 * time.Second})
