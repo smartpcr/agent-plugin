@@ -59,7 +59,7 @@ type Trusted struct {
 type Trust string
 
 // The trust states. A project file is untrusted until an owner approves its bytes,
-// and again once they change.
+// and again once they change. An approved file that cannot be read stays approved.
 const (
 	TrustOperator  Trust = "operator"
 	TrustApproved  Trust = "approved"
@@ -174,7 +174,9 @@ func (s *sources) load(cfg Config, root string) []loaded {
 			continue
 		}
 		l := loaded{Source: Source{Dialect: p.dialect, Path: path, Confine: ConfineSession}, parsed: f, project: true, trust: TrustUntrusted}
-		if slices.ContainsFunc(cfg.Trusted, func(t Trusted) bool { return samePath(t.Path, path) && f.digest != "" && t.SHA256 == f.digest }) {
+		// Without a digest there are no bytes to compare, or to run: an approved file
+		// stays approved, so that hooks reports it as broken and it keeps guarding.
+		if slices.ContainsFunc(cfg.Trusted, func(t Trusted) bool { return samePath(t.Path, path) && (f.digest == "" || t.SHA256 == f.digest) }) {
 			l.trust = TrustApproved
 		}
 		out = append(out, l)
@@ -350,14 +352,20 @@ func (l loaded) command(r dialect.Rule, f facts) Command {
 	return c
 }
 
-// warn logs a project file that is not approved, once for each of its contents.
+// warn logs a project file that is not approved, once for each of its contents and
+// once while it cannot be read, when its digest is empty.
 func (s *sources) warn(l loaded) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.warned[l.Path] != l.digest {
-		s.warned[l.Path] = l.digest
-		slog.Warn("a project hook file is not trusted, so none of its hooks run", "path", l.Path, "sha256", l.digest)
+	if last, ok := s.warned[l.Path]; ok && last == l.digest {
+		return
 	}
+	s.warned[l.Path] = l.digest
+	if l.digest == "" {
+		slog.Warn("a project hook file is not trusted and could not be read, so none of its hooks run", "path", l.Path, "error", l.err)
+		return
+	}
+	slog.Warn("a project hook file is not trusted, so none of its hooks run", "path", l.Path, "sha256", l.digest)
 }
 
 // status is every file of the configuration and of the projects seen.
