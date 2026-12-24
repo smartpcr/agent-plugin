@@ -196,8 +196,8 @@ func creatorDecl(t *testing.T) string {
 // consent: the history holds plugin-host/attached and the next request declares
 // the stub's tool. The host is killed with no graceful stop; a second host on the
 // same home resumes the session and is prompted: the history gains exactly one
-// plugin-host/detached{not-restored} for stub, that request declares no stub
-// tool, and plugin_manager list shows no attachment. Closing the session and
+// plugin-host/detached{not-restored} for stub, the home keeps no copy of it, that
+// request declares no stub tool, and plugin_manager list shows no attachment. Closing the session and
 // resuming it again on that host (session/close releases the claim, so the
 // reopen runs Agents.Resume) appends no further detached.
 func TestReleaseResumeDoesNotRestoreAnAttachedPlugin(t *testing.T) {
@@ -334,6 +334,9 @@ func TestReleaseResumeDoesNotRestoreAnAttachedPlugin(t *testing.T) {
 	evs := second.history(ctx, sid)
 	if got := detachedOf(t, evs, "stub"); len(got) != 1 || got[0].Reason != host.DetachNotRestored {
 		t.Fatalf("after the resume the history holds detached %+v for stub, want exactly one not-restored\nstderr:\n%s", got, second.s.Stderr.String())
+	}
+	if left, err := os.ReadDir(filepath.Join(layout.Root(), "plugins", "attached")); err != nil || len(left) != 0 {
+		t.Errorf("after the resume the home holds the attached copies %v (%v), want none", left, err)
 	}
 	seen = p.Seen()
 	if len(seen) != 4 {

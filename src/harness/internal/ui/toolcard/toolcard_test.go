@@ -149,6 +149,93 @@ func TestEveryStateMatchesItsGolden(t *testing.T) {
 	}
 }
 
+// P-214 (6): mcp/authorization-required at resolve is a call that never started,
+// so its tool/result alone starts the card and it reads not-started; from the
+// body, where the call had its record and its approval, it reads failed.
+func TestAuthorizationRefusalReadsByItsStage(t *testing.T) {
+	const text = `mcp/authorization-required: MCP server "web" needs its account linked; nothing was sent`
+	refusal := func(stage string) event.Draft {
+		return resultDraft(true, `{"code":"mcp/authorization-required","stage":"`+stage+`","by":"mcp.fleet/account"}`, text)
+	}
+	for _, tc := range []struct {
+		name string
+		evs  []event.Event
+		want State
+	}{
+		{"resolve", events(refusal("resolve")), NotStarted},
+		{"body", events(callDraft(), askedDraft(), decidedDraft(approval.OutcomeAllowedOnce), refusal("body")), Failed},
+	} {
+		f := fold(t, tc.evs)
+		if f.State != tc.want || f.Result == nil || f.Result.Code != "mcp/authorization-required" {
+			t.Fatalf("%s: folds to %s with %+v; want %s with the code", tc.name, f.State, f.Result, tc.want)
+		}
+		if h := must(HTML(ui.Req{Lang: ui.Langs[0]}, f)).String(); !strings.Contains(h, `data-state="`+string(tc.want)+`"`) || !strings.Contains(h, "mcp/authorization-required") {
+			t.Fatalf("%s draws %s", tc.name, h)
+		}
+	}
+}
+
+// P-214 (6): the card of a call refused at resolve reads not-started with its code
+// when the transcript draws the record as it arrives, and again when the session
+// is reopened from its home and the page is loaded.
+func TestAuthorizationRefusalReadsTheSameAfterReload(t *testing.T) {
+	home := temphome.New(t)
+	open := func() (*sqlite.Store, session.Service) {
+		r := cordis.New()
+		r.Loggers().ClearExporters()
+		t.Cleanup(r.Dispose)
+		st := must(sqlite.OpenHome(t.Context(), home))
+		return st, session.NewService(r, st, session.Config{})
+	}
+	reads := func(when, drawn string) {
+		t.Helper()
+		if strings.Count(drawn, `data-call="c1"`) != 1 || !strings.Contains(drawn, `data-call="c1" data-state="not-started"`) || !strings.Contains(drawn, "mcp/authorization-required") {
+			t.Errorf("%s the card is not a not-started one with its code:\n%s", when, drawn)
+		}
+	}
+	service := func(st *sqlite.Store) (*query.Service, *transcript.Service) {
+		q := query.New(st)
+		tr := transcript.New(transcript.Options{Query: func() (*query.Service, bool) { return q, true }})
+		must(tr.Define(Def()))
+		return q, tr
+	}
+	en := ui.Req{Lang: "en", Tab: "t1"}
+
+	st, svc := open()
+	h := must(svc.Create(t.Context(), nil, session.CreateOptions{Header: session.Header{ID: "s1", Cwd: t.TempDir()}}))
+	use := must(vocab.RestoreMessage("a1", vocab.RoleAssistant, nil, vocab.ToolUseBlock("c1", "mcp__web__echo", json.RawMessage(`{"text":"hi"}`))))
+	must(h.AppendGroup(t.Context(), []event.Draft{
+		must(event.TurnStartType.Draft(event.TurnStart{Turn: 1})),
+		must(event.StepStartType.Draft(event.StepStart{Turn: 1, Step: 1})),
+		must(event.AssistantMessage.Draft(event.Append(), event.AssistantMessagePayload{Message: use})),
+	}))
+	q, tr := service(st)
+	if page := must(tr.Page(t.Context(), en, "s1")).Main.String(); strings.Contains(page, `data-call="c1"`) {
+		t.Fatalf("a card before the result:\n%s", page)
+	}
+	must(h.AppendGroup(t.Context(), []event.Draft{resultDraft(true, `{"code":"mcp/authorization-required","stage":"resolve","by":"mcp.fleet/account"}`,
+		`mcp/authorization-required: MCP server "web" needs its account linked; nothing was sent`)}))
+	recs := must(q.Observe(t.Context(), "s1", query.Window{Limit: 100})).Events
+	rec := recs[len(recs)-1]
+	reads("live", tr.Events(en, []stream.Event{{Name: stream.EventSession, ID: fmt.Sprintf("s1:%d", rec.Seq), Record: rec}}).String())
+	if err := h.Close(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Close(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	st, svc = open()
+	t.Cleanup(func() { _ = st.Close(t.Context()) })
+	h, _, err := svc.Open(t.Context(), nil, "s1", session.OpenOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = h.Close(t.Context()) })
+	_, tr = service(st)
+	reads("after the reload", must(tr.Page(t.Context(), en, "s1")).Main.String())
+}
+
 // A preparing card shows the argument fields complete so far while the model
 // writes the call (DH-D-UTIL-12, TC-28 gate half): its argument deltas fed one
 // byte per frame through the transcript's live tail (Service.Live, the path
