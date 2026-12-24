@@ -136,6 +136,33 @@ func lssPublishable(text string) string {
 	return lssLinkSecret.ReplaceAllString(lssControls.ReplaceAllString(text, ""), "${1}<removed>")
 }
 
+// lssPublishableErr is err, or its publishable text where that differs.
+func lssPublishableErr(err error) error {
+	if err == nil {
+		return nil
+	}
+	if text := lssPublishable(err.Error()); text != err.Error() {
+		return errors.New(text)
+	}
+	return err
+}
+
+// lssSteps registers steps whose errors are publishable, whatever message they
+// quote. A hook could not do it: godog reports the handler's own error as well.
+type lssSteps struct{ *godog.ScenarioContext }
+
+// Step registers handler, which returns only an error.
+func (c lssSteps) Step(expr string, handler any) {
+	f := reflect.ValueOf(handler)
+	c.ScenarioContext.Step(expr, reflect.MakeFunc(f.Type(), func(in []reflect.Value) []reflect.Value {
+		out := f.Call(in)
+		err, _ := out[0].Interface().(error)
+		err = lssPublishableErr(err)
+		out[0] = reflect.ValueOf(&err).Elem()
+		return out
+	}).Interface())
+}
+
 // lssHostTB is the scenario's TB for a real host, whose log the launcher prints
 // at the end with the launch link in it.
 type lssHostTB struct{ *pfoTB }
@@ -316,7 +343,7 @@ func (h *lssHost) share(sid string, owner lssUser) sessionshare.Created {
 		url.Values{"lifetime": {"60"}, "acknowledged": {"true"}, "requestId": {fmt.Sprintf("share-%d", h.shares)}})
 	var c sessionshare.Created
 	if err := json.Unmarshal([]byte(body), &c); code != http.StatusOK || err != nil || c.Invite == "" {
-		h.tb.Fatalf("sharing %s: %d %s", sid, code, body)
+		h.tb.Fatalf("sharing %s: %d %s", sid, code, lssPublishable(body))
 	}
 	return c
 }
@@ -2057,17 +2084,18 @@ func (s *lssState) supplyHolds(prefix, never string) error {
 	})
 }
 
-func InitializeScenario_live_sharing_translation_and_remaining_ui_read_only_live_session_share(ctx *godog.ScenarioContext) {
+func InitializeScenario_live_sharing_translation_and_remaining_ui_read_only_live_session_share(sc *godog.ScenarioContext) {
+	ctx := lssSteps{sc}
 	s := &lssState{tb: &pfoTB{TB: lssOuterT}}
 	lssTB = s.tb
 	ctx.After(func(c context.Context, _ *godog.Scenario, err error) (context.Context, error) {
-		if end := s.tb.end(); end != nil {
+		if end := lssPublishableErr(s.tb.end()); end != nil {
 			fmt.Printf("  teardown: %s\n", strings.ReplaceAll(end.Error(), "\n", "\n    | "))
 			return c, errors.Join(err, fmt.Errorf("teardown: %w", end))
 		}
 		return c, err
 	})
-	(&woiTrace{}).register(ctx)
+	(&woiTrace{}).register(sc)
 
 	ctx.Step(`^the composed web product with sessions "shared" and "other" and a live share of "shared" joined by a viewer$`, s.sharedProduct)
 	ctx.Step(`^the viewer requests every registered route, with the host's Origin and the viewer's form token$`, s.sweeps)
