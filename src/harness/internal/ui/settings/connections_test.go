@@ -18,6 +18,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/profile"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp/fleet"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp/oauth"
 	connweb "github.com/smartpcr/agent-plugin/src/harness/internal/connect/web"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
@@ -25,6 +26,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/golden"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/temphome"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/connectionspage"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/settings"
 )
 
@@ -106,7 +108,8 @@ var (
 )
 
 // TestNoAccountLinkingControlWhileHeld is scenario "No account-linking control
-// while H-16 and H-17 are open" (INV-14): the connections section's only
+// while H-16 and H-17 are open" (INV-14) on a host without an account service:
+// the connections section's only
 // control is the provider choice, which writes web.service's provider fields
 // through /settings/connections and nothing else: no link, no other request,
 // no other field. No settings route links an account, adds a connector,
@@ -196,7 +199,48 @@ func (e *connEnv) pinned(t *testing.T, field string) (string, string) {
 	return "", ""
 }
 
-var connOutcomeRE = regexp.MustCompile(`id="settings-connections" data-outcome="([a-z]+)"`)
+var connOutcomeRE = regexp.MustCompile(`id="connections-web" data-outcome="([a-z]+)"`)
+
+type linkingAccounts struct{ phase oauth.Phase }
+
+func (a *linkingAccounts) Link(context.Context, string) (string, error) {
+	a.phase = oauth.Linking
+	return "https://issuer.example/authorize?state=s1", nil
+}
+func (*linkingAccounts) Unlink(context.Context, string) error { return nil }
+func (a *linkingAccounts) Accounts(context.Context) []oauth.Account {
+	return []oauth.Account{{Server: "wiki", Phase: a.phase}}
+}
+
+// A provider choice saved while an account waits for its authorization
+// replaces the web providers and nothing else, so the link the person has yet
+// to click stays on the page.
+func TestProviderChoiceKeepsAPendingLink(t *testing.T) {
+	e := connectionEnv(t)
+	accounts := &linkingAccounts{phase: oauth.Unlinked}
+	e.deps.Accounts = func() (connectionspage.Accounts, bool) { return accounts, true }
+	owner := peer{access.OwnerPrincipal()}
+	h, err := settings.ConnectionCards(t.Context(), ui.Req{Lang: "en"}, e.deps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(h.String(), `hx-put="/settings/connections" hx-target="#connections-web" hx-swap="outerHTML"`); n != 2 {
+		t.Fatalf("%d provider choices replace the web providers, want 2:\n%s", n, h)
+	}
+	srv := serveAs(t, owner, append(settings.ConnectionRoutes(e.deps), settings.ConnectionAccountRoutes(e.deps)...)...)
+	token := url.Values{web.TokenField: {owner.FormToken()}}
+	if code, body := send(t, srv, http.MethodPost, "/connections/wiki/authorize", token, nil); code != http.StatusOK || !strings.Contains(body, `id="account-wiki-authorize"`) {
+		t.Fatalf("authorize = %d:\n%s", code, body)
+	}
+	_, rev := e.pinned(t, "searchProvider")
+	code, body := send(t, srv, http.MethodPut, settings.ConnectionsPath,
+		url.Values{web.TokenField: {owner.FormToken()}, "revision": {rev}, "kind": {"search"}, "provider": {"brave"}}, nil)
+	body = strings.TrimSpace(body)
+	if code != http.StatusOK || !strings.HasPrefix(body, `<section class="settings-card" id="connections-web" data-outcome="saved"`) ||
+		strings.Count(body, "<section") != 1 || !strings.HasSuffix(body, "</section>") || strings.Contains(body, "account-") || strings.Contains(body, "hx-swap-oob") {
+		t.Errorf("the save answers %d with more than the web providers:\n%s", code, body)
+	}
+}
 
 // TestProviderChoiceWritesTheLiveField is DH-D-UISET-7's provider menu: the
 // owner pins a registered search provider and goes back to automatic, each

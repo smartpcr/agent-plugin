@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/connector"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/connector/hosted"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp/oauth"
@@ -481,6 +482,9 @@ func TestHostedConnectorRegistersServerAndSentence(t *testing.T) {
 	}
 	if a := accts.Accounts(context.Background()); len(a) != 1 || a[0].Server != "linear" {
 		t.Fatalf("accounts %+v; want the enabled connector linear only", a)
+	}
+	if v := accts.Connectors(accts.Accounts(context.Background())); len(v) != 1 || v[0].Connector != "linear" || v[0].Kind != connector.Hosted {
+		t.Fatalf("connector accounts %+v; want linear, hosted", v)
 	}
 	if s := health(t, root).Servers(); len(s) != 1 || s[0].Name != "linear" {
 		t.Fatalf("servers %+v; want linear", s)

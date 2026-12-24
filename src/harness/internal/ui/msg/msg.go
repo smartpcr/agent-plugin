@@ -484,6 +484,7 @@ const (
 	WorkRunMemberUnknown     Key = "work.run.member.unknown"
 	WorkRunCleanupIncomplete Key = "work.run.cleanup-incomplete"
 	WorkRunStop              Key = "work.run.cancel"
+	WorkRunJob               Key = "work.run.job"
 )
 
 // The Background jobs section (DH-D-UIWORK-7).
@@ -946,24 +947,43 @@ const (
 // servers and web providers, and the note that account linking and connectors
 // are held open (H-16, H-17).
 const (
-	SettingsConnections          Key = "settings.connections"
-	SettingsConnectionsMCP       Key = "settings.connections.mcp"
-	SettingsConnectionsMCPOff    Key = "settings.connections.mcp.off"
-	SettingsConnectionsMCPNone   Key = "settings.connections.mcp.none"
-	SettingsConnectionsMCPTools  Key = "settings.connections.mcp.tools"
-	SettingsConnectionsMCPUnlist Key = "settings.connections.mcp.unlisted"
-	SettingsConnectionsWeb       Key = "settings.connections.web"
-	SettingsConnectionsWebOff    Key = "settings.connections.web.off"
-	SettingsConnectionsWebSearch Key = "settings.connections.web.search"
-	SettingsConnectionsWebFetch  Key = "settings.connections.web.fetch"
-	SettingsConnectionsWebAuto   Key = "settings.connections.web.auto"
-	SettingsConnectionsWebNone   Key = "settings.connections.web.none"
-	SettingsConnectionsHeld      Key = "settings.connections.held"
-	SettingsConnectionsWebProv   Key = "settings.connections.web.provider"
-	SettingsConnectionsWebAutoC  Key = "settings.connections.web.automatic"
-	SettingsConnectionsWebSave   Key = "settings.connections.web.save"
-	SettingsConnectionsWebSaved  Key = "settings.connections.web.saved"
-	SettingsConnectionsWebFailed Key = "settings.connections.web.failed"
+	SettingsConnections             Key = "settings.connections"
+	SettingsConnectionsMCP          Key = "settings.connections.mcp"
+	SettingsConnectionsMCPOff       Key = "settings.connections.mcp.off"
+	SettingsConnectionsMCPNone      Key = "settings.connections.mcp.none"
+	SettingsConnectionsMCPTools     Key = "settings.connections.mcp.tools"
+	SettingsConnectionsMCPUnlist    Key = "settings.connections.mcp.unlisted"
+	SettingsConnectionsWeb          Key = "settings.connections.web"
+	SettingsConnectionsWebOff       Key = "settings.connections.web.off"
+	SettingsConnectionsWebSearch    Key = "settings.connections.web.search"
+	SettingsConnectionsWebFetch     Key = "settings.connections.web.fetch"
+	SettingsConnectionsWebAuto      Key = "settings.connections.web.auto"
+	SettingsConnectionsWebNone      Key = "settings.connections.web.none"
+	SettingsConnectionsHeld         Key = "settings.connections.held"
+	SettingsConnectionsWebProv      Key = "settings.connections.web.provider"
+	SettingsConnectionsWebAutoC     Key = "settings.connections.web.automatic"
+	SettingsConnectionsWebSave      Key = "settings.connections.web.save"
+	SettingsConnectionsWebSaved     Key = "settings.connections.web.saved"
+	SettingsConnectionsWebFailed    Key = "settings.connections.web.failed"
+	SettingsConnectionsAcct         Key = "settings.connections.account"
+	SettingsConnectionsAcctUnlinked Key = "settings.connections.account.unlinked"
+	SettingsConnectionsAcctLinking  Key = "settings.connections.account.linking"
+	SettingsConnectionsAcctLinked   Key = "settings.connections.account.linked"
+	SettingsConnectionsAcctExpired  Key = "settings.connections.account.expired"
+	SettingsConnectionsAcctUnavail  Key = "settings.connections.account.unavailable"
+	SettingsConnectionsAcctLink     Key = "settings.connections.account.link"
+	SettingsConnectionsAcctRelink   Key = "settings.connections.account.relink"
+	SettingsConnectionsAcctUnlink   Key = "settings.connections.account.unlink"
+	SettingsConnectionsAcctOpen     Key = "settings.connections.account.open"
+	SettingsConnectionsAcctDone     Key = "settings.connections.account.done"
+	SettingsConnectionsAcctFailed   Key = "settings.connections.account.failed"
+	SettingsConnectionsConnectors   Key = "settings.connections.connectors"
+	SettingsConnectionsConnectorsNo Key = "settings.connections.connectors.none"
+	SettingsConnectionsSetInstall   Key = "settings.connections.connectors.install"
+	SettingsConnectionsSetVerify    Key = "settings.connections.connectors.verify"
+	SettingsConnectionsSetInstalled Key = "settings.connections.connectors.installed"
+	SettingsConnectionsSetVerified  Key = "settings.connections.connectors.verified"
+	SettingsConnectionsElsewhere    Key = "settings.connections.connectors.elsewhere"
 )
 
 // The permissions section (DH-D-UISET-8) and the skills section (DH-D-UISET-9).
@@ -1253,7 +1273,7 @@ var keys = []Key{
 	TermTitle, TermNew, TermGone, TermNoScript, TermDisconnected, TermEnded, TermControl, TermViewer, TermAgent,
 	WorkRunTitle, WorkRunStarting, WorkRunRunning, WorkRunStopping, WorkRunCompleted, WorkRunFailed, WorkRunCancelled,
 	WorkRunTimeout, WorkRunInterrupted, WorkRunMembers, WorkRunNoPhase, WorkRunMemberRunning, WorkRunMemberCompleted,
-	WorkRunMemberFailed, WorkRunMemberCancelled, WorkRunMemberUnknown, WorkRunCleanupIncomplete, WorkRunStop,
+	WorkRunMemberFailed, WorkRunMemberCancelled, WorkRunMemberUnknown, WorkRunCleanupIncomplete, WorkRunStop, WorkRunJob,
 	WorkJobsTitle, WorkJobsFinished, WorkJobsStop, WorkJobsUnknown, WorkJobsRunning, WorkJobsLive, WorkJobsStopping,
 	WorkJobsCompleted, WorkJobsKilled, WorkJobsFailed, WorkJobsOutput, WorkJobsOutputLossy, WorkJobsOutputSpills,
 	WorkJobsOutputEarlier, WorkJobsOutputLater, WorkJobsOutputEmpty,
@@ -1312,6 +1332,8 @@ var keys = []Key{
 	SettingsConnectionsWebFetch, SettingsConnectionsWebAuto, SettingsConnectionsWebNone, SettingsConnectionsHeld,
 	SettingsPluginsSourceChanged, SettingsPluginsExit, SettingsPluginsRestarts,
 	SettingsConnectionsWebProv, SettingsConnectionsWebAutoC, SettingsConnectionsWebSave, SettingsConnectionsWebSaved, SettingsConnectionsWebFailed,
+	SettingsConnectionsAcct, SettingsConnectionsAcctUnlinked, SettingsConnectionsAcctLinking, SettingsConnectionsAcctLinked, SettingsConnectionsAcctExpired, SettingsConnectionsAcctUnavail, SettingsConnectionsAcctLink, SettingsConnectionsAcctRelink, SettingsConnectionsAcctUnlink, SettingsConnectionsAcctOpen, SettingsConnectionsAcctDone, SettingsConnectionsAcctFailed, SettingsConnectionsConnectors, SettingsConnectionsConnectorsNo,
+	SettingsConnectionsSetInstall, SettingsConnectionsSetVerify, SettingsConnectionsSetInstalled, SettingsConnectionsSetVerified, SettingsConnectionsElsewhere,
 	SettingsFieldSearchProvider, SettingsFieldSearchProviderHelp, SettingsFieldFetchProvider, SettingsFieldFetchProviderHelp,
 	SettingsFieldModelAuthored, SettingsFieldModelAuthoredHelp,
 	SettingsPermissions, SettingsPermissionsOff, SettingsPermissionsDefault, SettingsPermissionsDefaultHelp,
