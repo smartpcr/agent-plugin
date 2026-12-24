@@ -545,6 +545,19 @@ type lssState struct {
 	diff    string
 }
 
+// lssGolden compares got with a committed golden byte for byte: no line ending or
+// trailing newline is normalized (.gitattributes keeps the goldens LF).
+func lssGolden(dir, name, got string) error {
+	want, err := os.ReadFile(filepath.Join(filepath.FromSlash(dir), name))
+	if err != nil {
+		return err
+	}
+	if !bytes.Equal([]byte(got), want) {
+		return fmt.Errorf("the render differs from %s:\n got %q\nwant %q", name, got, want)
+	}
+	return nil
+}
+
 func (s *lssState) sayBoth(h session.Handle, id, ask, answer string) {
 	lssSay(h, vocab.RoleUser, id+"-u", ask)
 	lssSay(h, vocab.RoleAssistant, id+"-a", answer)
@@ -636,10 +649,10 @@ func (s *lssState) accessGolden(name string) error {
 		return fmt.Errorf("the public routes answer %v, want %v", public, lssPublic)
 	}
 	slices.Sort(lines)
-	return cpjGolden(lssGoldens, name, "# M5-TC-41: the share-viewer over every registered route of the composed web product\n"+
+	return lssGolden(lssGoldens, name, "# M5-TC-41: the share-viewer over every registered route of the composed web product\n"+
 		"# (shared: its session; other: another session; public: no principal needed). A session's\n"+
 		"# attachment is 403 here because no message references the ref the sweep asks for.\n"+
-		"# viewer operations: "+strings.Join(lssViewerOps, " ")+"\n"+strings.Join(lines, "\n"))
+		"# viewer operations: "+strings.Join(lssViewerOps, " ")+"\n"+strings.Join(lines, "\n")+"\n")
 }
 
 func (s *lssState) readsSent() error {
@@ -764,9 +777,14 @@ func (s *lssState) workspaceAndShare() error {
 	return s.tb.run(func() {
 		s.wid = s.h.workspace(s.owner)
 		s.viewer = s.h.join(s.h.share("shared", s.owner).Invite)
-		s.history = map[string]string{"shared": s.ownerHistory("shared"), "other": s.ownerHistory("other")}
-		s.files = s.h.files()
+		s.recordHome()
 	})
+}
+
+// recordHome keeps what the refused requests must leave as it is.
+func (s *lssState) recordHome() {
+	s.history = map[string]string{"shared": s.ownerHistory("shared"), "other": s.ownerHistory("other")}
+	s.files = s.h.files()
 }
 
 func (s *lssState) opensAndFollows() error {
@@ -832,12 +850,14 @@ func (s *lssState) auditRow(r *sessionshare.Registry, id sessionshare.ID) sessio
 	return rows[i]
 }
 
-func (s *lssState) twoSharesSwept() error {
-	return errors.Join(s.tb.run(func() {
+// workspaceAndTwoShares makes A's viewer the one the sweep's steps speak of.
+func (s *lssState) workspaceAndTwoShares() error {
+	return s.tb.run(func() {
+		s.wid = s.h.workspace(s.owner)
 		s.a, s.b = s.h.share("shared", s.owner), s.h.share("shared", s.owner)
 		s.viewer, s.second = s.h.join(s.a.Invite), s.h.join(s.b.Invite)
-		s.answers = s.h.sweep(s.viewer, s.h.workspace(s.owner))
-	}), s.operationsServed(), s.refused())
+		s.recordHome()
+	})
 }
 
 func (s *lssState) stopsTwice() error {
@@ -862,6 +882,14 @@ func (s *lssState) sameStop() error {
 		}
 		if code, _ := s.h.get("/sessions/shared", s.viewer); code != http.StatusUnauthorized {
 			s.tb.Errorf("A's viewer after the stop: %d, want 401", code)
+		}
+	})
+}
+
+func (s *lssState) streamEnded() error {
+	return s.tb.run(func() {
+		if !lssSoon(func() bool { return lssClosed(s.live.ended) }) || !strings.Contains(s.live.got.String(), "event: revoked\n") {
+			s.tb.Errorf("A's follow stream after the stop: ended %v with\n%s", lssClosed(s.live.ended), s.live.got.String())
 		}
 	})
 }
@@ -1318,7 +1346,25 @@ func (s *lssState) twoList(h *lssHost) string {
 	return lssMust(list.Render(lssBG, ui.Req{Lang: "en", Principal: ui.Principal{Kind: access.KindOwner}, FormToken: "form"}, shell.Scope{}, ui.SafeHTML{})).String()
 }
 
-func (s *lssState) twoLists(string, string, string) error { return nil }
+// twoLists checks that the fixtures are the lists the scenario names: none of the
+// golden's sessions is one of the two.
+func (s *lssState) twoLists(golden, first, second string) error {
+	ids := func(l lssLister) (out []string) {
+		for _, g := range l.Groups {
+			for _, e := range g.Sessions {
+				out = append(out, string(e.ID))
+			}
+		}
+		return out
+	}
+	if got := ids(lssTwoList); !slices.Equal(got, []string{first, second}) {
+		return fmt.Errorf("the list of two holds %q", got)
+	}
+	if got := ids(lssNavList); slices.Contains(got, first) || slices.Contains(got, second) {
+		return fmt.Errorf("the list of %s holds a session of the two: %q", golden, got)
+	}
+	return nil
+}
 
 func (s *lssState) listsWithoutSharing() error {
 	return s.tb.run(func() {
@@ -1331,7 +1377,7 @@ func (s *lssState) listsWithoutSharing() error {
 }
 
 func (s *lssState) navGolden(name string) error {
-	return cpjGolden("../../../internal/ui/nav/testdata", name, s.listed)
+	return lssGolden("../../../internal/ui/nav/testdata", name, s.listed)
 }
 
 func (s *lssState) listsWithShare(sid string) error {
@@ -1347,7 +1393,11 @@ func (s *lssState) listsWithShare(sid string) error {
 	})
 }
 
-func (s *lssState) markGolden(name string) error { return cpjGolden(lssGoldens, name, s.marked) }
+// markGolden adds the newline that ends the golden file, which is not part of the
+// list's HTML.
+func (s *lssState) markGolden(name string) error {
+	return lssGolden(lssGoldens, name, s.marked+"\n")
+}
 
 func (s *lssState) onlyRowMarked(sid string) error {
 	mark := ` <span class="nav-marks"><span class="share-mark" data-share-mark="` + sid + `">Shared read-only</span></span>`
@@ -2010,7 +2060,7 @@ func InitializeScenario_live_sharing_translation_and_remaining_ui_read_only_live
 	ctx.Step(`^the viewer requests every registered route, with the host's Origin and the viewer's form token$`, s.sweeps)
 	ctx.Step(`^exactly the five viewer operations are served, on the shared session only$`, s.operationsServed)
 	ctx.Step(`^every other route that needs a principal is refused with 403 "access/denied"$`, s.refused)
-	ctx.Step(`^the access table equals its golden "([^"]+)"$`, s.accessGolden)
+	ctx.Step(`^the access table equals its golden "([^"]+)" byte for byte$`, s.accessGolden)
 	ctx.Step(`^the viewer reads the attachment the shared transcript references$`, s.readsSent)
 	ctx.Step(`^the viewer is refused an attachment another session references, one no message references and an unknown one, all alike$`, s.refusedAttachments)
 	ctx.Step(`^a new route under each rule refuses the viewer before its handler runs, and serves the owner$`, s.refusedBeforeHandler)
@@ -2050,9 +2100,9 @@ func InitializeScenario_live_sharing_translation_and_remaining_ui_read_only_live
 	ctx.Step(`^the lists render for the owner without session sharing composed$`, s.listsWithoutSharing)
 	ctx.Step(`^the nav golden's list equals "([^"]+)" byte for byte$`, s.navGolden)
 	ctx.Step(`^the lists render for the owner with session sharing composed and a live share of "([^"]+)"$`, s.listsWithShare)
-	ctx.Step(`^the list of two sessions equals its golden "([^"]+)"$`, s.markGolden)
+	ctx.Step(`^the list of two sessions equals its golden "([^"]+)" byte for byte$`, s.markGolden)
 	ctx.Step(`^only the row of "([^"]+)" differs, by the mark alone$`, s.onlyRowMarked)
-	ctx.Step(`^the nav golden's list, whose sessions are not shared, still equals "([^"]+)"$`, s.navGolden)
+	ctx.Step(`^the nav golden's list, whose sessions are not shared, still equals "([^"]+)" byte for byte$`, s.navGolden)
 
 	ctx.Step(`^a share registry on a fake clock with invitations "([^"]+)", "([^"]+)" and "([^"]+)"$`, s.threeInvitations)
 	ctx.Step(`^"([^"]+)" is redeemed twice$`, s.redeemedTwice)
@@ -2071,9 +2121,10 @@ func InitializeScenario_live_sharing_translation_and_remaining_ui_read_only_live
 	ctx.Step(`^every viewer stream has closed as revoked$`, s.allClosed)
 	ctx.Step(`^each of the (\d+) audit rows records "([^"]+)" at its share's end$`, s.auditExpired)
 
-	ctx.Step(`^two shares A and B of "shared", each joined over HTTP, and the refused sweep done by the viewer of A$`, s.twoSharesSwept)
+	ctx.Step(`^the owner has a workspace and two live shares A and B of "shared", each joined over HTTP, A by the viewer$`, s.workspaceAndTwoShares)
 	ctx.Step(`^the owner stops share A twice$`, s.stopsTwice)
 	ctx.Step(`^both stops answer the same and A's audit row keeps its first end as "stopped"$`, s.sameStop)
+	ctx.Step(`^the stop ended the follow stream the viewer of A held as revoked$`, s.streamEnded)
 	ctx.Step(`^the process ends with B live and a second one starts on the same home and port$`, s.restarts)
 	ctx.Step(`^the owner's list of live shares is empty$`, s.noLiveShare)
 	ctx.Step(`^B's audit row records "([^"]+)" and A's is unchanged$`, s.hostStopped)

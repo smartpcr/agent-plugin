@@ -9,7 +9,7 @@ Feature: Read only live session share
     When the viewer requests every registered route, with the host's Origin and the viewer's form token
     Then exactly the five viewer operations are served, on the shared session only
     And every other route that needs a principal is refused with 403 "access/denied"
-    And the access table equals its golden "viewer_access.golden"
+    And the access table equals its golden "viewer_access.golden" byte for byte
     And the viewer reads the attachment the shared transcript references
     And the viewer is refused an attachment another session references, one no message references and an unknown one, all alike
     And a new route under each rule refuses the viewer before its handler runs, and serves the owner
@@ -23,6 +23,7 @@ Feature: Read only live session share
     And the viewer reads the attachment the shared session references, and its share status
     When the viewer requests every other route on the shared session, the other session and the owner's workspace, with the stream open
     Then every one of those requests is refused with 403 "access/denied", stopping the product and signing out included
+    And exactly the five viewer operations are served, on the shared session only
     And the other session's attachment and the unreferenced one are refused through the shared session
     And the process still runs, the stream is still open and the viewer still opens the session
     And the owner's history of both sessions and the configuration layers are byte-identical to before
@@ -62,9 +63,9 @@ Feature: Read only live session share
     When the lists render for the owner without session sharing composed
     Then the nav golden's list equals "list.golden" byte for byte
     When the lists render for the owner with session sharing composed and a live share of "s1"
-    Then the list of two sessions equals its golden "nav_share_mark.golden"
+    Then the list of two sessions equals its golden "nav_share_mark.golden" byte for byte
     And only the row of "s1" differs, by the mark alone
-    And the nav golden's list, whose sessions are not shared, still equals "list.golden"
+    And the nav golden's list, whose sessions are not shared, still equals "list.golden" byte for byte
 
   Scenario: Invite used once and expires (M5-TC-42)
     Given a share registry on a fake clock with invitations "first", "in time" and "late"
@@ -89,9 +90,19 @@ Feature: Read only live session share
   Scenario: A restart ends every share and a second stop changes nothing (M5-TC-42)
     Given a home seeded with sessions "shared" and "other" and three attachments
     And a real dsh web process on that home with session sharing on
-    And two shares A and B of "shared", each joined over HTTP, and the refused sweep done by the viewer of A
+    And the owner has a workspace and two live shares A and B of "shared", each joined over HTTP, A by the viewer
+    When the viewer opens the session, reads its history and follows it from its first record
+    Then the follow stream delivers the messages seeded after that record
+    And the viewer reads the attachment the shared session references, and its share status
+    When the viewer requests every other route on the shared session, the other session and the owner's workspace, with the stream open
+    Then every one of those requests is refused with 403 "access/denied", stopping the product and signing out included
+    And exactly the five viewer operations are served, on the shared session only
+    And the other session's attachment and the unreferenced one are refused through the shared session
+    And the process still runs, the stream is still open and the viewer still opens the session
+    And the owner's history of both sessions and the configuration layers are byte-identical to before
     When the owner stops share A twice
     Then both stops answer the same and A's audit row keeps its first end as "stopped"
+    And the stop ended the follow stream the viewer of A held as revoked
     When the process ends with B live and a second one starts on the same home and port
     Then the owner's list of live shares is empty
     And B's audit row records "host-stopped" and A's is unchanged
