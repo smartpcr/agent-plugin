@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -451,5 +452,179 @@ func TestUnflushedMovesStayInForce(t *testing.T) {
 		if ps := must(r.Pending(bg, owner.ID())); !exists(p.Path) || len(ps) != 1 || ps[0].Reason != worktree.ReasonReferenced {
 			t.Fatalf("leave %v: present %v, pending %+v; want it held", leave, exists(p.Path), ps)
 		}
+	}
+}
+
+// A checkout with nothing but .git in it, or without its directory, may still
+// have staged changes. Restore fills only one that never had an index.
+func TestRestoreKeepsStagedChanges(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct{ staged, gone bool }{
+		"staged":                       {true, false},
+		"staged and directory gone":    {true, true},
+		"never filled, directory gone": {false, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t, worktree.Config{})
+			h := r.session(t)
+			op := r.interrupted(t, h.ID(), "checkout")
+			if c.staged {
+				git(t, op.Path, "checkout", "-q")
+				git(t, op.Path, "rm", "-q", "a.txt")
+			}
+			if c.gone {
+				if err := os.RemoveAll(op.Path); err != nil {
+					t.Fatal(err)
+				}
+			}
+			got, err := r.Restore(bg, h.ID(), op.ID)
+			if !c.staged {
+				if err != nil || !got.Completed || !exists(filepath.Join(op.Path, "a.txt")) {
+					t.Fatalf("restore: %+v %v", got, err)
+				}
+				return
+			}
+			wantReason(t, err, worktree.CodeUncertain)
+			if c.gone {
+				if l := git(t, r.repo, "worktree", "list"); exists(op.Path) || !strings.Contains(l, filepath.ToSlash(op.Path)) {
+					t.Fatalf("the registration with the staged change is gone:\n%s", l)
+				}
+				git(t, r.repo, "worktree", "prune")
+			} else {
+				if s := git(t, op.Path, "status", "--porcelain"); s != "D  a.txt" {
+					t.Fatalf("status %q, want the staged deletion", s)
+				}
+				git(t, r.repo, "worktree", "remove", "--force", op.Path)
+			}
+			if got, err := r.Restore(bg, h.ID(), op.ID); err != nil || !got.Completed {
+				t.Fatalf("restore once the person let it go: %+v %v", got, err)
+			}
+		})
+	}
+}
+
+// The operation's branch does not make a checkout of it the operation's: one
+// somebody made in place of the crashed one is neither marked, filled nor
+// forgotten, with its directory there or not.
+func TestRestoreLeavesAReplacementCheckout(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, worktree.Config{})
+	h := r.session(t)
+	op := r.interrupted(t, h.ID(), "checkout")
+	git(t, r.repo, "worktree", "remove", "--force", op.Path)
+	git(t, r.repo, "worktree", "add", "-q", "--no-checkout", op.Path, op.Branch)
+	refused := func() {
+		t.Helper()
+		_, err := r.Restore(bg, h.ID(), op.ID)
+		wantReason(t, err, worktree.CodeUncertain)
+		if ps := must(r.Pending(bg, h.ID())); len(ps) != 1 || ps[0].State != worktree.Uncertain {
+			t.Fatalf("pending %+v, want it uncertain", ps)
+		}
+	}
+	refused()
+	if refs := git(t, op.Path, "for-each-ref", "refs/worktree"); refs != "" || exists(filepath.Join(op.Path, "a.txt")) {
+		t.Fatalf("the replacement was marked %q or filled", refs)
+	}
+	if err := os.RemoveAll(op.Path); err != nil {
+		t.Fatal(err)
+	}
+	refused()
+	if l := git(t, r.repo, "worktree", "list"); !strings.Contains(l, filepath.ToSlash(op.Path)) {
+		t.Fatalf("the replacement's registration is gone:\n%s", l)
+	}
+}
+
+// A cleanup that found a visitor in the worktree has written so before anybody
+// can hear of it. Whatever another host does next, once the visitor has left,
+// stands.
+func TestAReferencedCleanupDoesNotOverwriteTheNext(t *testing.T) {
+	t.Parallel()
+	a, b := twoHosts(t)
+	owner, visitor := a.session(t), b.session(t)
+	p := must(a.Create(bg, owner.ID(), worktree.CreateRequest{Name: "tree"}))
+	must(a.Exit(bg, owner.ID()))
+	must(b.Enter(bg, visitor.ID(), "tree"))
+	a.onTold = func(c worktree.CleanupArgs) {
+		if c.Status != worktree.StatusScheduled {
+			return
+		}
+		must(b.Exit(bg, visitor.ID()))
+		if err := b.Cleanup(bg, owner.ID(), worktree.CauseArchive); err != nil || exists(p.Path) {
+			t.Errorf("the other host's cleanup: %v, present %v", err, exists(p.Path))
+		}
+	}
+	if err := a.Cleanup(bg, owner.ID(), worktree.CauseArchive); err != nil {
+		t.Fatal(err)
+	}
+	if last := a.told[len(a.told)-1]; last.Reason != worktree.ReasonReferenced {
+		t.Fatalf("told %+v, want it referenced", a.told)
+	}
+	if ps := must(a.Pending(bg, owner.ID())); len(ps) != 0 {
+		t.Fatalf("pending %+v: the older result replaced the removal", ps)
+	}
+	if got, err := a.Restore(bg, owner.ID(), a.told[0].Op); err != nil || !got.Completed {
+		t.Fatalf("restore: %+v %v", got, err)
+	}
+}
+
+// A session of another host that is in the checkout without having entered it
+// keeps it: one that started there or was moved there, open or not. An archived
+// one that nobody has open does not, nor does the owner's own subagent.
+func TestCleanupSeesEverySessionInTheCheckout(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		moved, closed, archived, subagent bool
+		keeps                             bool
+	}{
+		"started there":            {keeps: true},
+		"started there, closed":    {closed: true, keeps: true},
+		"moved there":              {moved: true, keeps: true},
+		"moved there, closed":      {moved: true, closed: true, keeps: true},
+		"archived but open":        {archived: true, keeps: true},
+		"archived":                 {closed: true, archived: true},
+		"the owner's own subagent": {closed: true, subagent: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			a, b := twoHosts(t)
+			owner := a.session(t)
+			p := must(a.Create(bg, owner.ID(), worktree.CreateRequest{Name: "tree"}))
+			must(a.Exit(bg, owner.ID()))
+			hdr := session.Header{Cwd: filepath.Join(p.Path, "sub")}
+			if err := os.Mkdir(hdr.Cwd, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if c.moved {
+				hdr.Cwd = b.repo
+			}
+			if c.subagent {
+				hdr.Origin, hdr.Creator = "subagent", string(owner.ID())
+			}
+			visitor := b.open(t, hdr)
+			if c.moved {
+				must(b.wd.Change(bg, visitor.ID(), p.Path))
+			}
+			if c.closed {
+				b.wd.Detach(visitor.ID())
+				if err := visitor.Close(bg); err != nil {
+					t.Fatal(err)
+				}
+			}
+			a.active = map[session.ID]bool{visitor.ID(): !c.archived}
+			if err := a.Cleanup(bg, owner.ID(), worktree.CauseArchive); err != nil {
+				t.Fatal(err)
+			}
+			ps := must(a.Pending(bg, owner.ID()))
+			if exists(p.Path) != c.keeps || c.keeps && (len(ps) != 1 || ps[0].Reason != worktree.ReasonReferenced) {
+				t.Fatalf("present %v, pending %+v; want it kept %v", exists(p.Path), ps, c.keeps)
+			}
+			if c.keeps && !c.closed {
+				b.discard(t, visitor)
+				if err := a.Cleanup(bg, owner.ID(), worktree.CauseArchive); err != nil || exists(p.Path) {
+					t.Fatalf("once the visitor is deleted: %v, present %v", err, exists(p.Path))
+				}
+			}
+		})
 	}
 }

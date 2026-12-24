@@ -3,6 +3,7 @@ package worktree_test
 import (
 	"context"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -57,6 +58,16 @@ func TestComponentCleansUp(t *testing.T) {
 		t.Fatal("a delete without the component removed the worktree")
 	}
 
+	// A session that starts in a checkout as it is being removed is refused.
+	refused := make(chan error, 1)
+	r.box.before = func(_ sandbox.Policy, argv []string) error {
+		if path := argv[len(argv)-1]; slices.Contains(argv, "remove") && filepath.Base(path) == "archived" {
+			_, err := r.svc.Create(bg, nil, session.CreateOptions{Header: session.Header{Cwd: path}})
+			refused <- err
+		}
+		return nil
+	}
+
 	second(session.Key.Provide(r.root, r.svc))
 	second(session.StoreKey.Provide(r.root, r.st))
 	second(workdir.ServiceKey.Provide(r.root, r.wd))
@@ -95,4 +106,5 @@ func TestComponentCleansUp(t *testing.T) {
 	}
 	workspace.Archived.Notify(r.root, archived.ID())
 	gone("an archive", archivedPath)
+	wantReason(t, <-refused, worktree.CodeUncertain)
 }

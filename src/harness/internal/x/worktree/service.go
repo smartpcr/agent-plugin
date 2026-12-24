@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"sync"
+	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
@@ -301,7 +302,7 @@ func (s *Seam) Create(ctx context.Context, id session.ID, r CreateRequest) (Payl
 		return Payload{}, herr.Newf(CodeAlreadyExists, "branch %s exists", branch)
 	}
 	op := Op{ID: newID(), Session: id, Kind: KindCreate, State: Running, Path: path, Branch: branch, Base: base, Repository: t.root, CommonDir: t.common,
-		Network: t.policy.Network() || t.policy.Mode() == sandbox.DangerFullAccess}
+		Network: t.policy.Network() || t.policy.Mode() == sandbox.DangerFullAccess, Made: s.j.now().UTC().Truncate(time.Millisecond)}
 	if err := s.j.begin(ctx, op); err != nil {
 		return Payload{}, err
 	}
@@ -490,6 +491,29 @@ func (s *Seam) Resume(ctx context.Context, x session.ReadSession) error {
 	return s.hold(ctx, p, "")
 }
 
+// Admit refuses a new session whose directory is in a checkout that a cleanup is
+// removing. The session is in the store already, so either this sees the cleanup
+// or the cleanup, which looks after it says it runs, sees the session.
+func (s *Seam) Admit(ctx context.Context, x session.ReadSession) error {
+	cwd := x.Header().Cwd
+	if x.Len() > 0 || cwd == "" {
+		return nil
+	}
+	cwd = resolved(cwd)
+	rows, err := s.j.rows(ctx, func(o Op) bool {
+		return o.Kind == KindCleanup && o.State == Running && inside(resolved(o.Path), cwd)
+	})
+	if err != nil {
+		return err
+	}
+	for _, o := range rows {
+		if live, err := s.j.alive(ctx, o.Instance); err != nil || live {
+			return errors.Join(err, herr.Newf(CodeUncertain, "worktree %s is being removed", o.Path))
+		}
+	}
+	return nil
+}
+
 // rollback undoes what op is known to have made: the checkout, unless Git finds
 // something in it, then the branch, unless it moved. What it cannot undo, or
 // cannot tell, stays uncertain.
@@ -667,15 +691,17 @@ func (s *Seam) restore(ctx context.Context, t *site, op Op, settled bool) (done,
 		if err != nil {
 			return false, false, err
 		}
-		if len(entries) == 1 && entries[0].Name() == ".git" && (ours || branched) {
-			// Cut short before any file was in it, and maybe before it was marked.
-			if err := t.markCheckout(ctx, op); err != nil {
-				return false, true, err
-			}
-			return true, true, t.checkout(ctx, op.Path)
-		}
 		if !ours {
-			return refuse(op.Path + " is not the checkout the operation made")
+			// Or it is, and the operation was cut short before it could mark it:
+			// that branch is its own does not say so.
+			return refuse(op.Path + " is not known to be the checkout the operation made; restore again once it is moved or removed")
+		}
+		if len(entries) == 1 && entries[0].Name() == ".git" {
+			if fresh, err := t.unfilled(ctx, op.Path); err != nil {
+				return false, false, err
+			} else if fresh {
+				return true, true, t.checkout(ctx, op.Path)
+			}
 		}
 		if dirty, err := t.dirty(ctx, op.Path); err != nil {
 			return false, false, err
@@ -691,6 +717,13 @@ func (s *Seam) restore(ctx context.Context, t *site, op Op, settled bool) (done,
 	for _, x := range es {
 		if x.branch == op.Branch && !same(x.path, op.Path) {
 			return refuse("branch " + op.Branch + " is checked out in " + x.path)
+		}
+	}
+	if found {
+		if ok, err := t.abandoned(ctx, op); err != nil {
+			return false, false, err
+		} else if !ok {
+			return refuse("Git still has a checkout registered at " + op.Path + ", whose directory is gone, that is not the operation's or has staged changes; restore again after git worktree prune")
 		}
 	}
 	if err := ignorePool(filepath.Dir(op.Path)); err != nil {

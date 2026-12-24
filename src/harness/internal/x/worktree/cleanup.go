@@ -3,6 +3,7 @@ package worktree
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -103,10 +104,11 @@ func (s *Seam) clean(ctx context.Context, o Op, cause Cause) error {
 		}
 	}
 	s.tell(op, StatusScheduled)
-	reason := ReasonReferenced
-	if ok {
-		reason, err = s.remove(ctx, op)
+	if used {
+		s.tell(op, StatusRetained)
+		return nil
 	}
+	reason, err := s.remove(ctx, op)
 	ctx = context.WithoutCancel(ctx)
 	switch {
 	case err != nil:
@@ -220,6 +222,12 @@ func (s *Seam) remove(ctx context.Context, op Op) (reason string, err error) {
 	if err != nil {
 		return "", err
 	}
+	// Last, so that a session which came meanwhile counts too.
+	if used, err := s.referenced(ctx, op); err != nil {
+		return "", err
+	} else if used {
+		return ReasonReferenced, nil
+	}
 	act := &git{cfg: s.cfg, sb: s.d.Sandbox, policy: p, pre: look.pre}
 	// Without --force Git itself refuses a worktree that turned dirty since.
 	_, err = act.run(ctx, op.Repository, "worktree", "remove", op.Path)
@@ -260,6 +268,88 @@ func (s *Seam) occupied(op Op) bool {
 		}
 	}
 	return false
+}
+
+// referenced reports whether another session of the home, on any host or on
+// none, has its directory in op's worktree. An archived session does not count
+// unless a host has it open, and neither does a subagent whose root is op's own
+// session or an archived one.
+func (s *Seam) referenced(ctx context.Context, op Op) (bool, error) {
+	all := map[string]store.Summary{}
+	// Unlike the default order, this one skips no session that is written to
+	// between two pages.
+	for q := (store.Query{Limit: store.MaxPage, Order: store.OrderPrompt}); ; {
+		page, err := s.d.Store.List(ctx, q)
+		if err != nil {
+			return false, err
+		}
+		for _, x := range page.Summaries {
+			all[x.Header.ID] = x
+		}
+		if q.Cursor = page.Next; q.Cursor == "" {
+			break
+		}
+	}
+	path := resolved(op.Path)
+	for id, x := range all {
+		if id == string(op.Session) {
+			continue
+		}
+		in := x.Header.Cwd != "" && inside(path, resolved(x.Header.Cwd))
+		if !in && !x.LastEventAt.Before(op.Made) {
+			var err error
+			if in, err = s.moved(ctx, session.ID(id), path); err != nil {
+				return false, fmt.Errorf("the directory of session %s: %w", id, err)
+			}
+		}
+		if !in {
+			continue
+		}
+		if x.Holder != nil {
+			if live, err := s.j.alive(ctx, x.Holder.Instance); err != nil || live {
+				return live, err
+			}
+		}
+		root := id
+		for range len(all) {
+			by := all[root].Header.Creator
+			if by == "" {
+				break
+			}
+			root = by
+		}
+		if root == string(op.Session) {
+			continue
+		}
+		if s.d.Archived != nil {
+			if archived, err := s.d.Archived(ctx, session.ID(root)); err != nil {
+				return false, err
+			} else if archived {
+				continue
+			}
+		}
+		return true, nil
+	}
+	return false, nil
+}
+
+// moved reports whether the log of session id says its directory is in path.
+func (s *Seam) moved(ctx context.Context, id session.ID, path string) (bool, error) {
+	x, done, err := s.d.Sessions.OpenRead(ctx, id)
+	if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrDeleted) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	defer done()
+	h := s.d.Workdir.Handle()
+	snap, err := s.d.Views.Read(ctx, x, h.Key())
+	if err != nil {
+		return false, err
+	}
+	wd, err := h.Get(snap)
+	return err == nil && wd.Path != "" && inside(path, resolved(wd.Path)), err
 }
 
 // duty is the home-wide lease of the start-up sweep.

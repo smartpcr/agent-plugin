@@ -75,6 +75,8 @@ type Op struct {
 	Instance string    `json:"instance"`
 	Error    string    `json:"error,omitempty"`
 	At       time.Time `json:"at"`
+	// Made is when the create began: no session was in the checkout before.
+	Made time.Time `json:"made,omitzero"`
 }
 
 // Commands are the two Git commands with which a person removes what op left.
@@ -172,14 +174,14 @@ func (j *journal) hold(ctx context.Context, o Op, own string) error {
 }
 
 // claim turns o from the state it was read in into running kind; false when
-// another operation changed it first. used is true, and nothing is written, when
-// a cleanup finds another session in the worktree.
+// another operation changed it first. used is true when a cleanup finds another
+// session in the worktree: next is then retained, and nothing is left to write,
+// since from here on that session may leave and another host clean up.
 func (j *journal) claim(ctx context.Context, o Op, kind Kind) (next Op, ok, used bool, err error) {
-	next = o
-	next.Kind, next.State, next.Reason, next.Error = kind, Running, "", ""
-	next.Instance, next.At = j.home.Instance(), j.now().UTC()
 	err = j.ns.Update(ctx, func(tx *kv.Txn[Op]) error {
-		ok, used = false, false
+		next, ok, used = o, false, false
+		next.Kind, next.State, next.Reason, next.Error = kind, Running, "", ""
+		next.Instance, next.At = j.home.Instance(), j.now().UTC()
 		cur, found, err := tx.Get(o.ID)
 		if err != nil || !found || cur != o {
 			return err
@@ -188,11 +190,13 @@ func (j *journal) claim(ctx context.Context, o Op, kind Kind) (next Op, ok, used
 			if err := each(tx, func(x Op) error {
 				used = used || x.Kind == KindEnter && x.Session != o.Session && same(x.Path, o.Path)
 				return nil
-			}); err != nil || used {
+			}); err != nil {
 				return err
 			}
 		}
-		ok = true
+		if ok = !used; used {
+			next.State, next.Reason = Retained, ReasonReferenced
+		}
 		return tx.Put(o.ID, next)
 	})
 	return next, ok && err == nil, used && err == nil, err

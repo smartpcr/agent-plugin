@@ -101,8 +101,15 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 			log.Errorf("%s: session %s: its worktree could not be held: %v", Name, x.ID(), err)
 		}
 	}
-	// An error here would refuse the session, which can still leave the worktree.
-	if _, err := session.Created.On(ctx, func(_ *cordis.Context, a session.CreatedArgs) error { resume(a.Session); return nil }); err != nil {
+	// Only a new session in a checkout on its way out is refused: one that could
+	// not hold its worktree can still leave it.
+	if _, err := session.Created.On(ctx, func(_ *cordis.Context, a session.CreatedArgs) error {
+		if err := s.Admit(run, a.Session); err != nil {
+			return err
+		}
+		resume(a.Session)
+		return nil
+	}); err != nil {
 		return err
 	}
 	if _, err := session.Closed.On(ctx, func(_ *cordis.Context, a session.ClosedArgs) error { s.ungrant(a.ID); return nil }); err != nil {

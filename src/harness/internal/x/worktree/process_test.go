@@ -72,7 +72,7 @@ func holdingGit(t *testing.T) (command, dir string) {
 
 func heldGit(args []string) int {
 	dir := filepath.Dir(must(os.Executable()))
-	if slices.Contains(args, "reset") && exists(filepath.Join(dir, holdFile)) {
+	if slices.Contains(args, "checkout") && exists(filepath.Join(dir, holdFile)) {
 		_ = os.WriteFile(filepath.Join(dir, heldFile), nil, 0o644)
 		ctx, cancel := context.WithTimeout(bg, 5*time.Minute)
 		defer cancel()
@@ -164,8 +164,9 @@ var runLine = regexp.MustCompile(`dsh headless: run (ses_[0-9a-f]+) on route`)
 // Scenario: Kill mid-create is repairable. The real host is killed when the
 // branch and the worktree's registration exist and its files do not; the next
 // host reports the create uncertain and deletes nothing, and Restore finishes it.
+// Not parallel: the hosts start Git under the real sandbox's 5 s launch limit,
+// which the package's other Git runs can use up.
 func TestKillMidCreateIsRepairable(t *testing.T) {
-	t.Parallel()
 	if testing.Short() {
 		t.Skip("runs the dsh binary")
 	}

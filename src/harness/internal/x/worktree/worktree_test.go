@@ -106,6 +106,8 @@ type rig struct {
 	res   *sandboxtest.Resolver
 	box   *seam
 	told  []worktree.CleanupArgs
+	// onTold, when set, runs as the cleanup reports.
+	onTold func(worktree.CleanupArgs)
 	// active are the sessions whose archive mark was cleared again.
 	active map[session.ID]bool
 	flaky  *flakyFlush
@@ -160,15 +162,25 @@ func openRig(t *testing.T, cfg worktree.Config, l home.Layout, repo string) *rig
 		res: &sandboxtest.Resolver{Default: sandbox.WorkspaceWrite, Workdir: wd},
 		svc: session.NewService(root, st, session.Config{Folder: reg})}
 	r.Seam = must(worktree.New(bg, cfg, worktree.Deps{Sessions: flakyService{r.svc, r}, Store: st, Workdir: wd, Resolver: r.res, Sandbox: r.box, Views: reg, Home: st,
-		Archived:  func(_ context.Context, id session.ID) (bool, error) { return !r.active[id], nil },
-		OnCleanup: func(a worktree.CleanupArgs) { r.told = append(r.told, a) }}))
+		Archived: func(_ context.Context, id session.ID) (bool, error) { return !r.active[id], nil },
+		OnCleanup: func(a worktree.CleanupArgs) {
+			r.told = append(r.told, a)
+			if r.onTold != nil {
+				r.onTold(a)
+			}
+		}}))
 	t.Cleanup(r.Seam.Close)
 	return r
 }
 
 func (r *rig) session(t *testing.T) session.Handle {
 	t.Helper()
-	h := must(r.svc.Create(bg, nil, session.CreateOptions{Header: session.Header{Cwd: r.repo}, Scope: scope.Key{}}))
+	return r.open(t, session.Header{Cwd: r.repo})
+}
+
+func (r *rig) open(t *testing.T, hdr session.Header) session.Handle {
+	t.Helper()
+	h := must(r.svc.Create(bg, nil, session.CreateOptions{Header: hdr, Scope: scope.Key{}}))
 	t.Cleanup(func() { _ = h.Close(bg) })
 	must(r.wd.Attach(bg, h, nil))
 	return h
@@ -425,7 +437,7 @@ func TestFailedCreate(t *testing.T) {
 		t.Fatalf("pending %+v, branches %v", ps, branches(t, r.repo))
 	}
 
-	r.box.before = refuse("reset")
+	r.box.before = refuse("checkout")
 	if _, err = r.Create(bg, h.ID(), worktree.CreateRequest{Name: "two"}); err == nil {
 		t.Fatal("create succeeded without a checkout")
 	}
@@ -450,7 +462,7 @@ func TestRestoreRemovesOnlyTheOwnedBranch(t *testing.T) {
 	r := newRig(t, worktree.Config{})
 	h := r.session(t)
 	r.box.before = func(_ sandbox.Policy, argv []string) error {
-		if slices.Contains(argv, "reset") {
+		if slices.Contains(argv, "checkout") {
 			return herr.New(sandbox.CodeUnavailable, "refused by the test")
 		}
 		return nil

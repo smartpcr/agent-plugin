@@ -264,10 +264,68 @@ func (g *git) dropBranch(ctx context.Context, op Op) error {
 	return err
 }
 
-// checkout fills a worktree added with --no-checkout.
+// checkout fills a worktree added with --no-checkout. Unlike reset --hard it
+// keeps what an index already there has staged.
 func (g *git) checkout(ctx context.Context, path string) error {
-	_, err := g.run(ctx, path, "reset", "--hard", "--quiet")
+	_, err := g.run(ctx, path, "checkout", "--quiet")
 	return err
+}
+
+// unfilled reports whether the checkout at path never had an index, which Git
+// writes as it first fills one: nothing can have been staged in it.
+func (g *git) unfilled(ctx context.Context, path string) (bool, error) {
+	index, err := g.run(ctx, path, "rev-parse", "--path-format=absolute", "--git-path", "index")
+	if err != nil {
+		return false, err
+	}
+	return absent(filepath.FromSlash(index))
+}
+
+func absent(path string) (bool, error) {
+	_, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return true, nil
+	}
+	return false, err
+}
+
+// abandoned reports whether the registration Git still has for op's path, whose
+// directory is gone, is of the checkout op made and has nothing staged: Git
+// forgets the index with it.
+func (g *git) abandoned(ctx context.Context, op Op) (bool, error) {
+	pool := filepath.Join(op.CommonDir, "worktrees")
+	ds, err := os.ReadDir(pool)
+	if err != nil {
+		return false, err
+	}
+	for _, d := range ds {
+		admin := filepath.Join(pool, d.Name())
+		b, err := os.ReadFile(filepath.Join(admin, "gitdir"))
+		if err != nil {
+			continue
+		}
+		link := filepath.FromSlash(strings.TrimSpace(string(b)))
+		if !filepath.IsAbs(link) {
+			link = filepath.Join(admin, link)
+		}
+		if !same(filepath.Dir(link), op.Path) {
+			continue
+		}
+		of := "--git-dir=" + filepath.ToSlash(admin)
+		mark, err := g.run(ctx, op.Repository, of, "for-each-ref", "--format=%(refname)", checkoutMark(op))
+		if err != nil || mark != checkoutMark(op) {
+			return false, err
+		}
+		if none, err := absent(filepath.Join(admin, "index")); none || err != nil {
+			return none, err
+		}
+		_, err = g.run(ctx, op.Repository, of, "diff-index", "--cached", "--quiet", "HEAD")
+		if e := (*exitError)(nil); errors.As(err, &e) && e.code == 1 {
+			return false, nil
+		}
+		return err == nil, err
+	}
+	return false, nil
 }
 
 func (g *git) dirty(ctx context.Context, path string) (bool, error) {
