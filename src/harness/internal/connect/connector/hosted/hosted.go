@@ -102,8 +102,13 @@ type Accounts struct{ M *oauth.Manager }
 
 // Accounts maps each OAuth account to the connector shape.
 func (s Accounts) Accounts(ctx context.Context) []connector.AccountView {
+	return Views(s.M.Accounts(ctx))
+}
+
+// Views are accounts as connector accounts.
+func Views(accounts []oauth.Account) []connector.AccountView {
 	var out []connector.AccountView
-	for _, a := range s.M.Accounts(ctx) {
+	for _, a := range accounts {
 		v := connector.AccountView{Connector: a.Server, Kind: connector.Hosted}
 		switch a.Phase {
 		case oauth.Linked:

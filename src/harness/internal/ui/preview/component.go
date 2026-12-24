@@ -10,6 +10,8 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/media/office"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/workdir"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/entries"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/side"
 )
 
@@ -51,7 +53,8 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 			}
 			return ""
 		},
-		Log: ctx.Logger().Errorf,
+		OpenIn: func(who ui.Principal, sid string) string { return entries.OpenInSlot(routes, who, sid) },
+		Log:    ctx.Logger().Errorf,
 	}
 	_, err = routes.Handle(ctx, Routes(d)...)
 	if err != nil {

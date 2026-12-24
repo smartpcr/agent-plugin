@@ -52,10 +52,10 @@ func TestNothingReachesTheNetworkByDefault(t *testing.T) {
 	scenario.Run(t, "DH-E-HOST-3", scenario.Needs{Bin: true, Deadline: 3 * time.Hour}, func(s *scenario.S) {
 		// Registered before the preflights, so a failing probe still stops
 		// the services and keeps or deletes the evidence.
-		m5Cleanup(t, "DSH_SCENARIO_HOST3_CLEANUP", "stops the proxy and deletes its CA and capture; {keep} is true when the capture is kept")
+		m5Cleanup(t, s, "DSH_SCENARIO_HOST3_CLEANUP", "stops the proxy and deletes its CA and capture; {keep} is true when the capture is kept")
 		proxy := preflightTLSProxy(t)
 		col := preflightCollector(t, proxy)
-		drive := m5Chromium(t)
+		drive := m5Chromium(t, s)
 		r := m5RouteInputs(t, s, proxy)
 
 		mark := proxy.mark(t)

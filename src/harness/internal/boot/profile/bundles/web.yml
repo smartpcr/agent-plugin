@@ -7,11 +7,11 @@
 # its tool cards, the local answer feedback, the interaction plane and its
 # approvals and questions, the
 # session routes, the workspace routes, the job, settings, file and terminal
-# routes and the component inventory.
+# routes, "open in" and "Create your plugin" and the component inventory.
 #
 # The entries of components this build has. Each later deliverable that builds one
 # of the others adds its entry here in the same change: boot.reload, the other route
-# components, host.openpath,
+# components,
 # deliver.changes, context.fileref, context.sessionref, update.check (off) and the
 # page components of areas C1 to C7.
 
@@ -202,10 +202,23 @@
     - id: ui.preview
       name: ui.preview
     # The session panel (C154, DH-D-UISIDE-9): a header toggle and popover with
-    # the Environment rows (folder, where it runs, sandbox mode). No "open in"
-    # while H-20 is open (INV-14).
+    # the Environment rows (folder, where it runs, sandbox mode).
     - id: ui.sessionpanel
       name: ui.sessionpanel
+    # "Open in" (C179, DH-D-HOST-9): the editors, terminals and file manager of
+    # this machine and the owner's route that opens a registered workspace in
+    # one. The route is absent on a remote, SSH or display-less host.
+    - id: host.openpath
+      name: host.openpath
+    - id: host.routes.openin
+      name: host.routes.openin
+    # "Create your plugin": a session with the creator preset and a first draft;
+    # absent without that preset.
+    - id: host.routes.creator
+      name: host.routes.creator
+    # Both in the session panel, and "open in" in the session menu (C183).
+    - id: ui.openin
+      name: ui.openin
     # The Background jobs section (C156, DH-D-UIWORK-7): the session's jobs in
     # the session panel with a running count, and the owner's Stop
     # (work.job.stop, the job registry's Kill with the user's reason).

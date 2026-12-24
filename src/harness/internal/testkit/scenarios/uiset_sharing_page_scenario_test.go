@@ -48,8 +48,8 @@ import (
 //dsh:scenario DH-E-UISET-2
 func TestTheSharingPageTurnsEachKindOnAndOff(t *testing.T) {
 	scenario.Run(t, "DH-E-UISET-2", scenario.Needs{Bin: true, Deadline: time.Hour}, func(s *scenario.S) {
-		m5Cleanup(t, "DSH_SCENARIO_UISET2_CLEANUP", "stops the collector and the proxy and deletes their files; {keep} is true when the collector's file is kept")
-		drive := m5Chromium(t)
+		m5Cleanup(t, s, "DSH_SCENARIO_UISET2_CLEANUP", "stops the collector and the proxy and deletes their files; {keep} is true when the collector's file is kept")
+		drive := m5Chromium(t, s)
 		proxy := preflightTLSProxy(t)
 		col := preflightCollector(t, proxy)
 		logLine, err := regexp.Compile(need(t, "DSH_SCENARIO_UISET2_LOG_LINE", "a regular expression only a session-log line matches in a model request"))

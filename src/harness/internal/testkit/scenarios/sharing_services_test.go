@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/launcher"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
 )
 
@@ -71,22 +72,31 @@ func m5End(t *testing.T, row, record string) {
 
 // m5Chromium is the chromium preflight (browser.Require's checks, recorded as
 // the row's preflight failure) and the driver over it.
-func m5Chromium(t *testing.T) *chromium {
+func m5Chromium(t *testing.T, s *scenario.S) *chromium {
 	t.Helper()
 	info, err := scenario.BrowserPreflight(t.Context())
 	m5Preflight(t, svcChromium, err)
 	t.Logf("preflight %s: %s %s", svcChromium, info.Path, info.Version)
-	return newChromium(t)
+	return m5Closes(s, newChromium(t))
+}
+
+// m5Closes closes c among the scenario's cleanups, so that a fault in its
+// evidence reaches the row, and before m5Cleanup's command ends what c uses.
+func m5Closes(s *scenario.S, c *chromium) *chromium {
+	s.Cleanup(c.close)
+	return c
 }
 
 // m5Cleanup registers the operator's cleanup command, input name, over {keep}:
 // "true" when the scenario failed, so the command keeps the capture and the
-// collector's file as evidence; else it deletes them. The home is a temp
-// directory, removed by the test.
-func m5Cleanup(t *testing.T, name, what string) {
+// collector's file as evidence; else it deletes them. It is one of the
+// scenario's cleanups (S.Cleanup), not of the test's, which run once the row is
+// written: a command that fails fails the row. A scenario calls it first, so it
+// runs last, before the workspace and the home go.
+func m5Cleanup(t *testing.T, s *scenario.S, name, what string) {
 	t.Helper()
 	line := need(t, name, what)
-	t.Cleanup(func() {
+	s.Cleanup(func() {
 		keep := fmt.Sprint(t.Failed())
 		if h, err := shellTree(t, expand(line, map[string]string{"keep": keep}), cleanupShellWithin); err != nil {
 			t.Errorf("cleanup %s: %v\n%s%s", name, err, h.Stdout.String(), h.Stderr.String())
@@ -604,8 +614,20 @@ func m5Launch(t *testing.T, s *scenario.S, drive *chromium, env []string, layers
 		args = append(args, "--layer", l)
 	}
 	h := startDshOnTerminal(t, append([]string{"DSH_HOME=" + s.Home}, env...), s.Bin, append(args, "web")...)
+	m5StopFirst(t, s, h.Host)
 	link := h.waitFor(t, 2*time.Minute, "a launch link", func(out string) string { return launchLink.FindString(plainText(out)) })
 	return h, drive.signIn(t, link)
+}
+
+// m5StopFirst stops h, if it still runs, among the scenario's cleanups: before
+// the scenario removes the home h has open, which Windows refuses, failing the
+// row. Spawn's own stop is the test's and comes after.
+func m5StopFirst(t *testing.T, s *scenario.S, h *launcher.Host) {
+	s.Cleanup(func() {
+		if err := h.Stop(); err != nil {
+			t.Errorf("stopping the host before its home is removed: %v", err)
+		}
+	})
 }
 
 // m5Turn sends text in session sid and waits for the turn: its model request
