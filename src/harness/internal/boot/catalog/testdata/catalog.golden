@@ -179,3 +179,7 @@ workflow.tools              A11   tools.Config              -                   
 x.browser.mcp               X     browsermcp.Config         -                                                                   -     all
 x.computer.mcp              X     computermcp.Config        -                                                                   -     all
 x.session-share             X     sessionshare.Config       x.session-share                                                     -     all
+x.speech                    X     core.Config               x.speech                                                            -     all
+x.speech.command            X     command.Config            -                                                                   -     all
+x.speech.remote             X     remote.Config             -                                                                   -     all
+x.voice-input               X     voiceinput.Config         -                                                                   -     all
