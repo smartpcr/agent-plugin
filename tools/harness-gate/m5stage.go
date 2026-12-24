@@ -37,7 +37,8 @@ var m5RunKinds = map[string]closure.M5Run{
 // the records and the acceptance index under root (closure.CheckM5StageEntryAt). The
 // run defaults to an acceptance run for DH-S-58 and a build start otherwise. Exit 0
 // admits the run, 1 names each refusal, 2 is a usage error or an unreadable record or
-// index.
+// index. An admitted rehearsal of a stage that runs a guarded batch prints each
+// condition its counted run still waits for as "not counted: <condition>" (P-213).
 func runM5Entry(root, stage, run string, stdout, stderr io.Writer) int {
 	if stage == "" && run == "" {
 		return runM5StoryEntry(root, stdout, stderr)
@@ -71,6 +72,18 @@ func runM5Entry(root, stage, run string, stdout, stderr io.Writer) int {
 	if len(refused) > 0 {
 		printBlockers(stdout, fmt.Sprintf("harness-gate entry: %s refused (impl.md %s \"Entry\"; D-M5-1); no run may start", subject, stage), refused)
 		return 1
+	}
+	if closure.M5RehearsesUnbuilt(stage, kind) {
+		open, err := closure.CheckM5StageEntryAt(abs, stage, closure.M5GuardedCounted, m5Lint(abs))
+		if err != nil {
+			fmt.Fprintf(stderr, "harness-gate entry: %s: %v\n", closure.M5Story, err)
+			return 2
+		}
+		for _, o := range open {
+			fmt.Fprintf(stdout, "not counted: %s\n", o)
+		}
+		fmt.Fprintf(stdout, "harness-gate entry: %s admitted: a rehearsal never counts (D-M5-1, P-213)\n", subject)
+		return 0
 	}
 	fmt.Fprintf(stdout, "harness-gate entry: %s admitted: the impl.md %s entry line holds (D-M5-1)\n", subject, stage)
 	return 0

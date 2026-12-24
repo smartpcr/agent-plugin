@@ -39,6 +39,9 @@ const DefaultMaxInstructionBytes = 32 << 10
 // PolicyName is the fleet's approval listener in its scope's layer.
 const PolicyName = "mcp.fleet/unknown-effects"
 
+// RefusalName is the fleet's account refusal in its scope's layer.
+const RefusalName = "mcp.fleet/account"
+
 // originPrefix starts the Origin of every bridged tool: mcp:<server>.
 const originPrefix = "mcp:"
 
@@ -107,6 +110,12 @@ type Options struct {
 	DiscoverTimeout time.Duration
 	// RetryDelay: 0 is DefaultRetryDelay.
 	RetryDelay time.Duration
+	// Servers are the configured servers' names. A missed tool name is taken for
+	// one of theirs only when it begins with that server's whole prefix.
+	Servers []string
+	// NeedsLink, when set, reports that a server has no usable account grant, so
+	// a call of its tools is refused with mcp/authorization-required.
+	NeedsLink func(ctx context.Context, server string) bool
 }
 
 // Bridge keeps one registered tool set per connected fleet entry. A set is a
@@ -125,7 +134,12 @@ type Bridge struct {
 	done    chan struct{}
 	unwatch func()
 	decide  *cordis.EffectHandle
-	errs    map[string]error // under mu, so Err never waits for a Sync
+	refuse  *cordis.EffectHandle // nil when the tool service is no tools.Refuser
+	errs    map[string]error     // under mu, so Err never waits for a Sync
+	// published is, under mu, the public names of each server's last published
+	// generation. It outlives the withdrawal, so a call of a withdrawn tool is
+	// still known to be that server's.
+	published map[string][]string
 	// life ends when the bridge closes: a listing in flight is cancelled.
 	life context.Context
 	end  context.CancelFunc
@@ -226,7 +240,7 @@ func New(o Options) (*Bridge, error) {
 		o.RetryDelay = DefaultRetryDelay
 	}
 	b := &Bridge{o: o, pending: map[string]bool{}, running: map[string]bool{}, kick: make(chan struct{}, 1),
-		quit: make(chan struct{}), done: make(chan struct{}), regs: map[string]*generation{}, errs: map[string]error{}}
+		quit: make(chan struct{}), done: make(chan struct{}), regs: map[string]*generation{}, errs: map[string]error{}, published: map[string][]string{}}
 	b.life, b.end = context.WithCancel(context.Background())
 	b.prompt, b.cmdReg = o.Prompt, o.Commands
 	if _, ok := o.Tools.(tools.Replacer); !ok {
@@ -237,6 +251,12 @@ func New(o Options) (*Bridge, error) {
 		return nil, err
 	}
 	b.decide = decide
+	if r, ok := o.Tools.(tools.Refuser); ok {
+		if b.refuse, err = r.Refuse(o.Scope, RefusalName, b.unlinked); err != nil {
+			decide.Dispose()
+			return nil, err
+		}
+	}
 	b.unwatch = o.Fleet.Watch(b.note)
 	for _, n := range o.Fleet.Names() {
 		b.note(n, fleet.Status{})
@@ -394,6 +414,13 @@ func (b *Bridge) sync(name string) (*generation, error) {
 	}
 	g.loose.Store(&loose)
 	b.regs[name] = g
+	names := make([]string, 0, len(ds))
+	for _, d := range ds {
+		names = append(names, d.Name())
+	}
+	b.mu.Lock()
+	b.published[name] = names
+	b.mu.Unlock()
 	if old != nil {
 		// Replaced: its handle no longer owns any name in the layer.
 		old.Dispose()
@@ -526,6 +553,73 @@ func (b *Bridge) policy(_ context.Context, c tools.Call) tools.Decision {
 	server := strings.TrimPrefix(d.Origin(), originPrefix)
 	return tools.Ask(fmt.Sprintf("MCP server %q's tool %s has unknown effects", server, c.Name()), "")
 }
+
+// unlinked is the fleet's tools.Refusal: a call of a server whose account needs
+// linking cannot run. A held tool's server is its origin; a missed name's is
+// serverOf.
+func (b *Bridge) unlinked(ctx context.Context, name string, d *tools.Declaration) *tools.Error {
+	var server string
+	var ok bool
+	if d != nil {
+		server, ok = strings.CutPrefix(d.Origin(), originPrefix)
+	} else {
+		server, ok = b.serverOf(name)
+	}
+	if !ok {
+		return nil
+	}
+	return b.refusal(ctx, server)
+}
+
+// refusal is why nothing can be sent to server for want of an account, or nil.
+func (b *Bridge) refusal(ctx context.Context, server string) *tools.Error {
+	st, _ := b.o.Fleet.Status(server)
+	refused := (st.State == fleet.Failed || st.State == fleet.Reconnecting) && st.Kind == conn.AuthorizationRequired
+	if !refused && (b.o.NeedsLink == nil || !b.o.NeedsLink(ctx, server)) {
+		return nil
+	}
+	return &tools.Error{Code: tools.Code(conn.AuthorizationRequired),
+		Msg: fmt.Sprintf("MCP server %q needs its account linked; nothing was sent", server)}
+}
+
+// serverOf is the server a missed name was published for or, for a name never
+// published, the configured server whose whole prefix begins it. A shortened name
+// (ToolName) can end inside a longer server's name, so only the part before its
+// hash is read. A name of two servers, or of none, has no server.
+func (b *Bridge) serverOf(name string) (string, bool) {
+	var found []string
+	b.mu.Lock()
+	for s, names := range b.published {
+		if slices.Contains(names, name) {
+			found = append(found, s)
+		}
+	}
+	b.mu.Unlock()
+	if len(found) == 0 {
+		read := name
+		if shortened(name) {
+			read = name[:maxToolName-1-hashLen]
+		}
+		for _, s := range b.o.Servers {
+			if strings.HasPrefix(read, "mcp__"+s+"__") {
+				found = append(found, s)
+			}
+		}
+	}
+	if len(found) != 1 {
+		return "", false
+	}
+	return found[0], true
+}
+
+// shortened reports whether name has the form ToolName cuts a long name to.
+func shortened(name string) bool {
+	if len(name) != maxToolName || name[maxToolName-1-hashLen] != '_' {
+		return false
+	}
+	return strings.Trim(name[maxToolName-hashLen:], "0123456789abcdef") == ""
+}
+
 func (b *Bridge) declare(server string, t conn.Tool, d tools.Disclosure) *tools.Declaration {
 	raw := t.Name
 	// A server's tool has effects the harness cannot know: it runs alone unless
@@ -543,7 +637,17 @@ func (b *Bridge) declare(server string, t conn.Tool, d tools.Disclosure) *tools.
 		Schema: schema, Disclosure: d, Reach: tools.ReachDirect,
 		Overlap: overlap,
 		Run: func(ctx context.Context, args json.RawMessage, _ tools.Run) (json.RawMessage, error) {
+			// The account may have been signed out since resolve, for example
+			// while the approval waited, and again until the call is sent.
+			if e := b.refusal(ctx, server); e != nil {
+				return nil, e
+			}
 			res, err := b.o.Fleet.Call(ctx, server, raw, args)
+			if conn.KindOf(err) == conn.ServerUnavailable {
+				if e := b.refusal(ctx, server); e != nil {
+					return nil, e
+				}
+			}
 			// The session reports an isError result as a ToolError carrying only
 			// its first text block; the model reads the whole rendered result.
 			if res.IsError || conn.KindOf(err) == conn.ToolError {
@@ -626,4 +730,10 @@ func (b *Bridge) Close() {
 		delete(b.regs, n)
 	}
 	b.decide.Dispose()
+	if b.refuse != nil {
+		b.refuse.Dispose()
+	}
+	b.mu.Lock()
+	clear(b.published)
+	b.mu.Unlock()
 }
