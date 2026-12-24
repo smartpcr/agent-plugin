@@ -24,7 +24,7 @@ Lane evidence base (P-112): S2 e9fe714df95277c8b64b72dcfdddd29198415044, S17 5e8
 | 52.11 | DH-D-BOOT-10 |  |  |
 | 52.12 | DH-D-BUNDLE-10 |  |  |
 | 52.13 | DH-D-UISET-7, DH-D-UIWORK-6 |  | Not ticked: built by Stage 5.9, ticked at closure. Connections page `ui/connectionspage` (C199), mounted by `ui/settings/connections.go`: `TestConnectionsPage` (golden `testdata/connections.golden`; its web provider is a stub worded "no credential"), `TestAccountActionsByPhase`, `TestLinkAndUnlinkRoutes`, `TestFailedLinkShowsItsCodeOnly`, `TestPhasesUpdateOnTheStream`, `TestUnlinkAnswerOutlivesTheWait`, `TestConnectorsWithoutTheMCPFleet`, `TestConnectorActionsAsGiven`, `TestMountedPageListsTheConnectorsOfItsTree`, `TestSkillSetPhasesAndActions`, `TestWatchingReadsOnlyWhatItDraws`, `TestRowsBringTheirAnswerSlots` (also the first account or connector service mounted after the page was opened, and the last one withdrawn), `TestProviderChoiceKeepsAPendingLink` (`ui/settings`). Run node (C200): `TestRecordedBackgroundRunNode` (golden `testdata/run_node_job.golden` over a session recorded by the browser test, the user name in its paths replaced and its trailer resealed), `TestRunNodeWithoutASession`. Browser: `TestLaneConnectionsAndRunNode` (`internal/testkit/web`, tag `scenario`), run by the agent on Windows, headless Chrome, 2026-12-23: three failing runs while it was written (a missing catalogue item, a click racing a redraw, a sandbox launch timeout), then passes; it now also compares the run node's job id with the jobs list's row, and checks a hosted connector's row, a row that arrives on the stream with its answer slot, and an authorization link kept through the answer to a provider choice (a refusal there: the lane's layer cannot be saved over); not yet run on the hosted browser lane. H-16, H-17 and H-18 stay open until 52.14 is counted. |
-| 52.14 | DH-D-BOOT-10 |  | Not ticked: rehearsed only, at 066b7d7e; see the Evidence record below. The counted run waits for DH-S-48 and the unbuilt stages of the entry line. |
+| 52.14 | DH-D-BOOT-10 |  | Not ticked: rehearsed only, at 52abd6e6; see the Evidence record below. The counted run waits for DH-S-48 and the unbuilt stages of the entry line. |
 
 ## Scenarios
 
@@ -32,10 +32,10 @@ A `later` row is authored by this stage and runs at its DH-S-58 step; its result
 
 | Scenario | Step | Variant | Venue | Environment | Commit | Result | Artifacts | Versions | Account class |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| DH-E-BOOT-5 | 52.14 | Linux (WSL) | guarded | scratch homes and plugin dirs, pinned Chrome and the signed-in Claude Code route | 066b7d7 | passed | [run record](runs/DH-S-52-guarded-wsl-066b7d7.txt) | Claude Code 2.1.346; Chromium 159.0.8154.59; Python 3.12.3 | signed-in-route |
-| DH-E-EXT-3 | 52.14 | Linux (WSL) | guarded | scratch homes and plugin dirs, pinned Chrome and the signed-in Claude Code route | 066b7d7 | passed | [run record](runs/DH-S-52-guarded-wsl-066b7d7.txt) | Claude Code 2.1.346; Chromium 159.0.8154.59; Python 3.12.3 | signed-in-route |
-| DH-E-CONNECT-3 | 52.14 | Linux (WSL) | guarded | scratch homes and plugin dirs, pinned Chrome and the signed-in Claude Code route | 066b7d7 | dropped (environment unavailable: hosted-oauth-mcp) | [preflight record](runs/DH-S-52-guarded-wsl-066b7d7.txt) |  | none |
-| DH-E-UISET-5 | 52.14 | Linux (WSL) | guarded | scratch homes and plugin dirs, pinned Chrome and the signed-in Claude Code route | 066b7d7 | dropped (environment unavailable: hosted-oauth-mcp) | [preflight record](runs/DH-S-52-guarded-wsl-066b7d7.txt) |  | none |
+| DH-E-BOOT-5 | 52.14 | Linux (WSL) | guarded | scratch homes and plugin dirs, pinned Chrome and the signed-in Claude Code route | 52abd6e | passed | [run record](runs/DH-S-52-guarded-wsl-52abd6e.txt) | Claude Code 2.1.346; Chromium 159.0.8154.59; Python 3.12.3 | signed-in-route |
+| DH-E-EXT-3 | 52.14 | Linux (WSL) | guarded | scratch homes and plugin dirs, pinned Chrome and the signed-in Claude Code route | 52abd6e | passed | [run record](runs/DH-S-52-guarded-wsl-52abd6e.txt) | Claude Code 2.1.346; Chromium 159.0.8154.59; Python 3.12.3 | signed-in-route |
+| DH-E-CONNECT-3 | 52.14 | Linux (WSL) | guarded | scratch homes and plugin dirs, pinned Chrome and the signed-in Claude Code route | 52abd6e | dropped (environment unavailable: hosted-oauth-mcp) | [preflight record](runs/DH-S-52-guarded-wsl-52abd6e.txt#preflight) |  | none |
+| DH-E-UISET-5 | 52.14 | Linux (WSL) | guarded | scratch homes and plugin dirs, pinned Chrome and the signed-in Claude Code route | 52abd6e | dropped (environment unavailable: hosted-oauth-mcp) | [preflight record](runs/DH-S-52-guarded-wsl-52abd6e.txt#preflight) |  | none |
 | DH-E-CONNECT-2 | 58.4 | -- | later |  |  | pending |  |  |  |
 | DH-E-CONNECT-4 | 58.4 | -- | later |  |  | pending |  |  |  |
 | DH-E-PTC-6 | 58.5 | -- | later |  |  | pending |  |  |  |
@@ -66,15 +66,15 @@ P-37 review of Stage 5.4's files (P-135): reviewer Forge's review crew on #820 (
 
 ## Evidence record (impl.md sec. 7.3)
 
-The 52.14 rehearsal of 2026-12-23, run by Stage 5.10's agent (P-213). All of it is in one runner
-file, [runs/DH-S-52-guarded-wsl-066b7d7.txt](runs/DH-S-52-guarded-wsl-066b7d7.txt).
+The 52.14 rehearsal of 2026-12-24, run by Stage 5.10's agent (P-213). All of it is in one runner
+file, [runs/DH-S-52-guarded-wsl-52abd6e.txt](runs/DH-S-52-guarded-wsl-52abd6e.txt).
 
 ### Source and build identity
 
-Commit `066b7d7e889b2a90e815e4f20c81a3f45c4ede44` (pushed, clean tree); go1.27.5 linux/amd64; `dsh`
-(tag `testhook`) SHA-256 `e5a658e6a06c9470d4f97389d878e8901f60d45242e4acf00fe27b34c0d090f0`.
-Stage 5.10 changed `src/harness` after this commit (the scope of the removal at resume and the
-sign-out log), so the rehearsal is run again on the stage's last head.
+Commit `52abd6e69acdf51a4f11c5eeb3b782febc2c8a34` (pushed, clean tree); go1.27.5 linux/amd64; `dsh`
+(tag `testhook`) SHA-256 `667713d7e4ef70a4e20b4601303322fd6ba666ac29906d930d29dfc2eb9af441`.
+It is the last commit of Stage 5.10 that changes `src/harness`. It replaces an earlier rehearsal at
+`066b7d7e`, made before the removal at resume was limited to the session's own copies.
 
 ### Environment and fixture
 
@@ -91,18 +91,19 @@ harness-gate guarded --root ../.. --story harness:DSH-M5 --batch 52.14 --lane ws
 Exit code 0; gates entry, require, inputs, build, preflight and scenarios passed.
 `DSH_REQUIRE_SCENARIOS=DH-E-BOOT-5,DH-E-EXT-3`. Preflight `TestSignedInRoutePreflight/claude-code`
 passed. Preflight of `service:hosted-oauth-mcp`: `DSH_HOSTED_OAUTH_MCP_URL` is unset, nobody
-provided it, so its two scenarios started nothing.
+provided it, so its two scenarios started nothing; the `preflight:` line of the runner file is their
+preflight record.
 
 ### Run identifiers
 
 SHA-256 of the output, as the runner wrote it on the file's last line:
-`58ef5b8aa3c2799e757bf531da3adf54e5c18732d26539c0f0e38f202e7527dd`. Started 2026-12-24T07:42:43Z, ended
-07:45:04Z.
+`2f03917631f3f1f935624d5dad41b37e9342e6be038ce75752721f6ce037457e`. Started 2026-12-24T08:52:05Z, ended
+08:54:40Z.
 
 ### Results
 
-- DH-E-BOOT-5 `TestAgentAttachesAPluginAfterConsent`: passed (36.88 s).
-- DH-E-EXT-3 `TestAuthoredPluginNeedsApprovalToRun`: passed (87.37 s).
+- DH-E-BOOT-5 `TestAgentAttachesAPluginAfterConsent`: passed (42.50 s).
+- DH-E-EXT-3 `TestAuthoredPluginNeedsApprovalToRun`: passed (91.11 s).
 - DH-E-CONNECT-3, DH-E-UISET-5: dropped (environment unavailable: hosted-oauth-mcp).
 
 ### Cleanup evidence
