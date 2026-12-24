@@ -3,6 +3,7 @@ package worktree_test
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"slices"
 	"sync"
@@ -12,6 +13,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/workdir"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/worktree"
 )
@@ -209,23 +211,190 @@ func TestUnarchiveCancelsOrAwaitsTheCleanup(t *testing.T) {
 	}
 }
 
-// What an archive removed is no longer the session's: a checkout someone makes
-// again at that path, on that branch, outlives the session.
+// A checkout someone made again at the path, on the branch, is not the session's,
+// whatever the row said when the session's own went: no cleanup removes it.
 func TestARemovedCheckoutIsNoLongerOwned(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, worktree.Config{})
-	h := r.session(t)
-	p := must(r.Create(bg, h.ID(), worktree.CreateRequest{Name: "tree"}))
-	must(r.Exit(bg, h.ID()))
-	if err := r.Cleanup(bg, h.ID(), worktree.CauseArchive); err != nil || exists(p.Path) {
-		t.Fatalf("archive: %v, present %v", err, exists(p.Path))
+	for name, c := range map[string]struct {
+		before func(t *testing.T, r *rig, id session.ID, p worktree.Payload)
+		reason string // of the row the cleanup leaves
+	}{
+		"after the archive removed it": {func(t *testing.T, r *rig, id session.ID, p worktree.Payload) {
+			if err := r.Cleanup(bg, id, worktree.CauseArchive); err != nil || exists(p.Path) {
+				t.Fatalf("archive: %v, present %v", err, exists(p.Path))
+			}
+		}, ""},
+		"before the first cleanup": {func(t *testing.T, r *rig, _ session.ID, p worktree.Payload) {
+			git(t, r.repo, "worktree", "remove", p.Path)
+		}, worktree.ReasonReplaced},
+		"after it was retained as dirty": {func(t *testing.T, r *rig, id session.ID, p worktree.Payload) {
+			write(t, filepath.Join(p.Path, "unsaved.txt"), "not committed\n")
+			if err := r.Cleanup(bg, id, worktree.CauseArchive); err != nil {
+				t.Fatal(err)
+			}
+			if ps := must(r.Pending(bg, id)); len(ps) != 1 || ps[0].Reason != worktree.ReasonDirty {
+				t.Fatalf("pending %+v, want it retained as dirty", ps)
+			}
+			git(t, r.repo, "worktree", "remove", "--force", p.Path)
+		}, worktree.ReasonReplaced},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t, worktree.Config{})
+			h := r.session(t)
+			p := must(r.Create(bg, h.ID(), worktree.CreateRequest{Name: "tree"}))
+			must(r.Exit(bg, h.ID()))
+			c.before(t, r, h.ID(), p)
+			git(t, r.repo, "worktree", "add", "-q", p.Path, p.Branch)
+			if c.reason == "" {
+				_, err := r.Restore(bg, h.ID(), r.told[len(r.told)-1].Op)
+				wantReason(t, err, worktree.CodeAlreadyExists)
+			}
+			r.remove(t, h)
+			ps := must(r.Pending(bg, h.ID()))
+			if !exists(filepath.Join(p.Path, "a.txt")) || len(ps) != min(1, len(c.reason)) || len(ps) == 1 && ps[0].Reason != c.reason {
+				t.Fatalf("present %v, pending %+v; want the new checkout left alone", exists(p.Path), ps)
+			}
+		})
 	}
-	git(t, r.repo, "worktree", "add", "-q", p.Path, p.Branch)
-	_, err := r.Restore(bg, h.ID(), r.told[len(r.told)-1].Op)
-	wantReason(t, err, worktree.CodeAlreadyExists)
-	r.remove(t, h)
-	if ps := must(r.Pending(bg, h.ID())); !exists(filepath.Join(p.Path, "a.txt")) || len(ps) != 0 {
-		t.Fatalf("present %v, pending %+v; want the new checkout left alone", exists(p.Path), ps)
+}
+
+// interrupted is the uncertain create of dsh-tree that was killed as Git's verb
+// was about to run.
+func (r *rig) interrupted(t *testing.T, id session.ID, verb string) worktree.Op {
+	t.Helper()
+	r.box.before = func(_ sandbox.Policy, argv []string) error {
+		if slices.Contains(argv, verb) {
+			return herr.New(worktree.CodeGit, "killed by the test")
+		}
+		return nil
+	}
+	if _, err := r.Create(bg, id, worktree.CreateRequest{Name: "tree"}); err == nil {
+		t.Fatal("the interrupted create succeeded")
+	}
+	r.box.before = nil
+	ps := must(r.Pending(bg, id))
+	if len(ps) != 1 || ps[0].State != worktree.Uncertain {
+		t.Fatalf("pending %+v, want the create uncertain", ps)
+	}
+	return ps[0]
+}
+
+// A create cut short before it made its branch owns no branch of that name:
+// Restore neither deletes nor takes the one somebody made at the same commit.
+// Cut short after, it does.
+func TestRestoreTellsWhoMadeTheBranch(t *testing.T) {
+	t.Parallel()
+	for _, made := range []bool{false, true} {
+		r := newRig(t, worktree.Config{})
+		h := r.session(t)
+		verb := "update-ref"
+		if made {
+			verb = "add"
+		}
+		op := r.interrupted(t, h.ID(), verb)
+		if !made {
+			git(t, r.repo, "branch", op.Branch, op.Base)
+			_, err := r.Restore(bg, h.ID(), op.ID)
+			wantReason(t, err, worktree.CodeUncertain)
+			if exists(op.Path) {
+				t.Fatal("Restore checked out somebody else's branch")
+			}
+		}
+		if err := os.MkdirAll(op.Path, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		stranger := filepath.Join(op.Path, "stranger.txt")
+		write(t, stranger, "keep\n")
+		got, err := r.Restore(bg, h.ID(), op.ID)
+		if err != nil || got.Completed || !exists(stranger) {
+			t.Fatalf("restore: %+v %v", got, err)
+		}
+		if there := slices.Contains(branches(t, r.repo), op.Branch); there == made {
+			t.Fatalf("the operation made the branch %v and it is present %v", made, there)
+		}
+	}
+}
+
+// Restore leaves a branch to the worktree that has it checked out, whether that
+// was there before it looked or came just before its own Git command.
+func TestRestoreRespectsAnotherCheckoutOfTheBranch(t *testing.T) {
+	t.Parallel()
+	for _, archived := range []bool{false, true} {
+		for _, late := range []bool{false, true} {
+			r := newRig(t, worktree.Config{})
+			h := r.session(t)
+			var id, path, branch string
+			if archived {
+				p := must(r.Create(bg, h.ID(), worktree.CreateRequest{Name: "tree"}))
+				git(t, p.Path, "commit", "-q", "--allow-empty", "-m", "work")
+				must(r.Exit(bg, h.ID()))
+				if err := r.Cleanup(bg, h.ID(), worktree.CauseArchive); err != nil {
+					t.Fatal(err)
+				}
+				id, path, branch = r.told[len(r.told)-1].Op, p.Path, p.Branch
+			} else {
+				op := r.interrupted(t, h.ID(), "add")
+				id, path, branch = op.ID, op.Path, op.Branch
+			}
+			other := filepath.Join(t.TempDir(), "other")
+			take := sync.OnceFunc(func() { git(t, r.repo, "worktree", "add", "-q", other, branch) })
+			if late {
+				r.box.before = func(_ sandbox.Policy, argv []string) error {
+					if slices.Contains(argv, "add") {
+						take()
+					}
+					return nil
+				}
+			} else {
+				take()
+			}
+			if _, err := r.Restore(bg, h.ID(), id); err == nil || exists(path) {
+				t.Fatalf("archived %v, late %v: restore %v, checkout present %v; want it refused", archived, late, err, exists(path))
+			}
+			if s := git(t, other, "status", "--porcelain"); s != "" || git(t, other, "symbolic-ref", "--short", "HEAD") != branch {
+				t.Fatalf("the other checkout changed: %q", s)
+			}
+			git(t, r.repo, "worktree", "remove", other)
+			if got, err := r.Restore(bg, h.ID(), id); err != nil || !got.Completed {
+				t.Fatalf("archived %v, late %v: restore once the branch is free: %+v %v", archived, late, got, err)
+			}
+		}
+	}
+}
+
+// Until a flush says the creation event is on disk, the row is uncertain and no
+// cleanup of a restarted host removes the worktree: after the create, and after
+// a Restore whose own flush fails.
+func TestOwnershipWaitsForTheDurableEvent(t *testing.T) {
+	t.Parallel()
+	r, restarted := twoHosts(t)
+	h := r.session(t)
+	r.flaky = &flakyFlush{Session: h, fail: 2}
+	must(r.wd.Attach(bg, r.flaky, nil))
+	p, err := r.Create(bg, h.ID(), worktree.CreateRequest{Name: "tree"})
+	wantReason(t, err, workdir.CodeUndurable)
+	uncertain := func() string {
+		t.Helper()
+		if err := restarted.Cleanup(bg, h.ID(), worktree.CauseDelete); err != nil {
+			t.Fatal(err)
+		}
+		ps := must(restarted.Pending(bg, h.ID()))
+		if len(ps) != 1 || ps[0].State != worktree.Uncertain || !exists(p.Path) {
+			t.Fatalf("present %v, pending %+v; want it kept as uncertain", exists(p.Path), ps)
+		}
+		return ps[0].ID
+	}
+	id := uncertain()
+	r.flaky.fail = 1
+	_, err = r.Restore(bg, h.ID(), id)
+	wantReason(t, err, workdir.CodeUndurable)
+	uncertain()
+	if got, err := r.Restore(bg, h.ID(), id); err != nil || !got.Completed {
+		t.Fatalf("restore: %+v %v", got, err)
+	}
+	if st, ps := must(restarted.Of(bg, h.ID())), must(restarted.Pending(bg, h.ID())); len(st.Created) != 1 || len(ps) != 0 {
+		t.Fatalf("on disk %+v, pending %+v; want it owned", st, ps)
 	}
 }
 
@@ -256,8 +425,9 @@ func TestUnflushedMovesStayInForce(t *testing.T) {
 			wantReason(t, err, workdir.CodeUndurable)
 		}
 		agree(t, r, h.ID(), true, p.Path)
-		if ps := must(r.Pending(bg, h.ID())); len(ps) != 0 {
-			t.Fatalf("pending %+v", ps)
+		// Undurable, the session's ownership is uncertain.
+		if ps := must(r.Pending(bg, h.ID())); len(ps) != fail-1 || fail == 2 && ps[0].State != worktree.Uncertain {
+			t.Fatalf("pending %+v after %d failed flushes", ps, fail)
 		}
 	}
 

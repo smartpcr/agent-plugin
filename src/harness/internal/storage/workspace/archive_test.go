@@ -506,8 +506,8 @@ func TestOnArchivedHearsConfirmedArchivesOnly(t *testing.T) {
 	}
 }
 
-// OnUnarchived runs once the mark is cleared and before Unarchive returns, so
-// what it waits for is settled when the session is opened again.
+// OnUnarchived runs once the session is no longer archived and before Unarchive
+// returns; when what it waits for does not settle, the archive stands.
 func TestOnUnarchivedHearsClearedMarks(t *testing.T) {
 	marks := workspace.NewMemoryMarks()
 	a := workspace.NewArchiver(marks)
@@ -524,6 +524,63 @@ func TestOnUnarchivedHearsClearedMarks(t *testing.T) {
 	})
 	if err := a.Unarchive(bg, "s"); !errors.Is(err, slow) || calls != 1 {
 		t.Fatalf("Unarchive = %v after %d calls, want the listener's error once", err, calls)
+	}
+	if f := must(marks.Flags(bg, "s")); f.Archive != workspace.ArchiveArchived {
+		t.Fatalf("a failed unarchive left %+v, want the session archived", f)
+	}
+}
+
+// No step is admitted while an unarchive waits for what the archive started, and
+// an archive that comes meanwhile is not undone.
+func TestUnarchiveBlocksStepsUntilSettled(t *testing.T) {
+	e := newAgentEnv(t, false)
+	must(workspace.GuardSteps(e.root, e.marks, nil))
+	a, _ := e.reg.Get(e.id)
+	step := func() agent.PreStepDecision {
+		return must(agent.AskPreStep(e.root, a.ScopeKey(), agent.PreStepRequest{Ctx: bg, Agent: a.Ref(), Turn: 1, Step: 1}))
+	}
+	waiting, settled := make(chan struct{}, 1), make(chan struct{})
+	e.arch.OnUnarchived(func(context.Context, session.ID) error {
+		waiting <- struct{}{}
+		<-settled
+		return nil
+	})
+	unarchive := func() <-chan error {
+		done := make(chan error, 1)
+		var wg sync.WaitGroup
+		t.Cleanup(wg.Wait)
+		wg.Go(func() { done <- e.arch.Unarchive(bg, e.id) })
+		<-waiting
+		return done
+	}
+	release := sync.OnceFunc(func() { close(settled) })
+	t.Cleanup(release)
+
+	if err := e.arch.Archive(bg, e.id, workspace.ArchiveOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	done := unarchive()
+	if d := step(); isEnter(d) {
+		t.Fatal("a step was admitted while the unarchive waited")
+	}
+	release()
+	if err := <-done; err != nil || !isEnter(step()) {
+		t.Fatalf("after the unarchive (%v) the step is %#v", err, step())
+	}
+
+	if err := e.arch.Archive(bg, e.id, workspace.ArchiveOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	settled = make(chan struct{})
+	release = sync.OnceFunc(func() { close(settled) })
+	t.Cleanup(release)
+	done = unarchive()
+	if err := e.arch.Archive(bg, e.id, workspace.ArchiveOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	release()
+	if err := <-done; !errors.Is(err, workspace.ErrArchiveConflict) || isEnter(step()) {
+		t.Fatalf("an unarchive an archive overtook = %v, step %#v", err, step())
 	}
 }
 

@@ -22,6 +22,10 @@ type git struct {
 	policy sandbox.Policy
 	// pre are the -c options that turn the repository's filters off.
 	pre []string
+	// shell starts Git from Git for Windows' own shell: Git opens the null
+	// device for writing as it starts, which the Windows sandbox lets a session's
+	// command do only below that shell.
+	shell bool
 }
 
 type exitError struct {
@@ -56,6 +60,10 @@ func (g *git) run(ctx context.Context, dir string, args ...string) (string, erro
 	env := subprocess.BuildEnv(os.Environ(), subprocess.EnvOptions{Deny: []string{"GIT_*"}, Entries: []string{
 		"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_TERMINAL_PROMPT=0",
 		"GIT_OPTIONAL_LOCKS=0", "GIT_NO_LAZY_FETCH=1", "GIT_LITERAL_PATHSPECS=1", "LC_ALL=C"}})
+	if sh := gitShell(path); g.shell && sh != "" {
+		argv = []string{sh, "-c", "exec " + quoted(argv)}
+		env = append(env, "MSYS2_ARG_CONV_EXCL=*")
+	}
 	l, err := g.sb.Prepare(ctx, g.policy, argv)
 	if err != nil {
 		return "", fmt.Errorf("git %s: %w", args[0], err)
@@ -69,6 +77,26 @@ func (g *git) run(ctx context.Context, dir string, args ...string) (string, erro
 		return "", herr.Wrap(CodeGit, &exitError{args, res.ExitCode, strings.TrimSpace(string(res.Stderr.Bytes))}, "git "+args[0])
 	}
 	return strings.TrimSpace(string(res.Stdout.Bytes)), nil
+}
+
+// gitShell is the shell Git for Windows ships for the git.exe at path, or "".
+func gitShell(path string) string {
+	for dir := filepath.Dir(path); dir != filepath.Dir(dir); dir = filepath.Dir(dir) {
+		sh := filepath.Join(dir, "usr", "bin", "sh.exe")
+		if fi, err := os.Stat(sh); err == nil && fi.Mode().IsRegular() {
+			return sh
+		}
+	}
+	return ""
+}
+
+// quoted is argv as words of a POSIX shell, each taken literally.
+func quoted(argv []string) string {
+	words := make([]string, len(argv))
+	for i, a := range argv {
+		words[i] = "'" + strings.ReplaceAll(a, "'", `'\''`) + "'"
+	}
+	return strings.Join(words, " ")
 }
 
 // repository is the main working tree of a repository and its common directory.
@@ -183,21 +211,56 @@ func (g *git) tip(ctx context.Context, dir, branch string) (string, error) {
 	return g.run(ctx, dir, "for-each-ref", "--format=%(objectname)", "refs/heads/"+branch)
 }
 
-// dropBranch deletes branch when it still points at base and no worktree has it
-// checked out; Git compares and deletes in one step. A branch with a commit of
-// its own always stays.
-func (g *git) dropBranch(ctx context.Context, dir, branch, base string) error {
-	es, err := g.list(ctx, dir)
+// What an operation made carries its ID, so it can be told, after a crash too,
+// from what somebody made in its place: the branch in the reflog entry Git
+// writes along with it, the checkout in a ref of its own (refs/worktree), which
+// Git keeps in the checkout's registration. Both go with what they mark.
+func branchMark(op Op) string   { return "dsh worktree " + op.ID }
+func checkoutMark(op Op) string { return "refs/worktree/dsh/" + op.ID }
+
+// makeBranch makes op's branch at its base; Git refuses when there is one.
+func (g *git) makeBranch(ctx context.Context, op Op) error {
+	_, err := g.run(ctx, op.Repository, "update-ref", "--create-reflog", "-m", branchMark(op),
+		"refs/heads/"+op.Branch, op.Base, strings.Repeat("0", len(op.Base)))
+	return err
+}
+
+// madeBranch reports whether op made its branch and nobody has changed it, or
+// made it again, since.
+func (g *git) madeBranch(ctx context.Context, op Op) (bool, error) {
+	if t, err := g.tip(ctx, op.Repository, op.Branch); err != nil || t != op.Base {
+		return false, err
+	}
+	last, err := g.run(ctx, op.Repository, "log", "-g", "-1", "--no-show-signature", "--format=%gs", "refs/heads/"+op.Branch, "--")
+	return last == branchMark(op), err
+}
+
+func (g *git) markCheckout(ctx context.Context, op Op) error {
+	_, err := g.run(ctx, op.Path, "update-ref", checkoutMark(op), op.Base)
+	return err
+}
+
+// madeCheckout reports whether the checkout at op's path is the one op made.
+func (g *git) madeCheckout(ctx context.Context, op Op) (bool, error) {
+	out, err := g.run(ctx, op.Path, "for-each-ref", "--format=%(refname)", checkoutMark(op))
+	return out == checkoutMark(op), err
+}
+
+// dropBranch deletes op's branch when op made it, it still points at its base
+// and no worktree has it checked out; Git compares and deletes in one step. Any
+// other branch stays.
+func (g *git) dropBranch(ctx context.Context, op Op) error {
+	es, err := g.list(ctx, op.Repository)
 	if err != nil {
 		return err
 	}
-	if _, _, used := at(es, "", branch); used {
+	if _, _, used := at(es, "", op.Branch); used {
 		return nil
 	}
-	if t, err := g.tip(ctx, dir, branch); err != nil || t != base {
+	if ours, err := g.madeBranch(ctx, op); err != nil || !ours {
 		return err
 	}
-	_, err = g.run(ctx, dir, "update-ref", "-d", "refs/heads/"+branch, base)
+	_, err = g.run(ctx, op.Repository, "update-ref", "-d", "refs/heads/"+op.Branch, op.Base)
 	return err
 }
 

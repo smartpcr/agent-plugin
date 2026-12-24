@@ -7,7 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"strings"
+	"runtime"
 	"sync"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
@@ -57,7 +57,7 @@ type Service interface {
 	// Cleanup removes the session's own worktrees that are clean and unused.
 	Cleanup(ctx context.Context, id session.ID, cause Cause) error
 	// Unarchived waits for a cleanup that is removing a worktree of the session,
-	// whose archive mark is gone; one that has not started finds that and stops.
+	// which is no longer archived; one that has not started finds that and stops.
 	Unarchived(ctx context.Context, id session.ID) error
 	// Known reports whether the session itself has entered a worktree of the
 	// repository it is in.
@@ -210,6 +210,7 @@ func (s *Seam) site(ctx context.Context, id session.ID, dir string) (*site, erro
 		return nil, err
 	}
 	t := &site{git: &git{cfg: s.cfg, sb: s.d.Sandbox, policy: p}, s: x, from: dir}
+	t.shell = runtime.GOOS == "windows" && p.Mode() == sandbox.WorkspaceWrite
 	switch p.Mode() {
 	case sandbox.DangerFullAccess:
 	case sandbox.WorkspaceWrite:
@@ -323,9 +324,9 @@ func (s *Seam) Create(ctx context.Context, id session.ID, r CreateRequest) (Payl
 	}
 	op.State = Done
 	if err != nil {
-		if st, serr := s.state(ctx, t.s); serr != nil || st.Current == nil || st.Current.Path != path {
-			op.State, op.Error = Uncertain, err.Error()
-		}
+		// A crash now may lose the creation event, and no cleanup may remove what
+		// no event says the session made.
+		op.State, op.Error = Uncertain, err.Error()
 	}
 	return p, errors.Join(err, s.j.put(ctx, op))
 }
@@ -336,12 +337,15 @@ type made struct{ branch, checkout, unsure bool }
 
 // add makes op's branch, then its worktree without files.
 func (t *site) add(ctx context.Context, op Op) (m made, err error) {
-	if _, err = t.run(ctx, t.root, "update-ref", "refs/heads/"+op.Branch, op.Base, strings.Repeat("0", len(op.Base))); err != nil {
+	if err = t.makeBranch(ctx, op); err != nil {
 		return made{unsure: unsure(err)}, err
 	}
 	m.branch = true
 	_, err = t.run(ctx, t.root, "worktree", "add", "--quiet", "--no-checkout", op.Path, op.Branch)
 	m.checkout, m.unsure = err == nil, err != nil && unsure(err)
+	if err == nil {
+		err = t.markCheckout(ctx, op)
+	}
 	return m, err
 }
 
@@ -500,7 +504,7 @@ func (s *Seam) rollback(ctx context.Context, t *site, op Op, m made) error {
 			}
 		}
 		if m.branch {
-			return t.dropBranch(ctx, t.root, op.Branch, op.Base)
+			return t.dropBranch(ctx, op)
 		}
 		return nil
 	}
@@ -606,70 +610,116 @@ func (s *Seam) Restore(ctx context.Context, id session.ID, opID string) (Restore
 	if !ok {
 		return Restored{}, herr.Newf(CodeUncertain, "operation %s changed meanwhile", opID)
 	}
-	done, err := s.restore(ctx, t, op, was.State == Removed)
+	// A removed row had settled, and so had the row a cleanup was cut short on.
+	done, touched, err := s.restore(ctx, t, op, was.State == Removed || was.Kind == KindCleanup)
 	ctx = context.WithoutCancel(ctx)
 	switch {
 	case err != nil:
-		op.State, op.Error = Uncertain, err.Error()
+		op.State = Uncertain
+		if _, gone := os.Lstat(was.Path); !touched || was.State == Removed && errors.Is(gone, os.ErrNotExist) {
+			op = was // still as it was: a removed checkout whose branch is the session's
+		}
+		op.Error = err.Error()
 		return Restored{Op: op}, errors.Join(err, s.j.put(ctx, op))
 	case !done:
 		return Restored{Op: op}, s.j.drop(ctx, op.ID)
 	}
+	// The row is settled only once its creation event is on disk.
 	op.State = Done
-	if err := s.j.put(ctx, op); err != nil {
-		return Restored{Op: op}, err
-	}
 	_, err = record(ctx, t.s, t.payload(op), CreatedType)
-	return Restored{Op: op, Completed: true}, err
+	if err != nil {
+		op.State, op.Error = Uncertain, err.Error()
+	}
+	return Restored{Op: op, Completed: true}, errors.Join(err, s.j.put(ctx, op))
 }
 
 // restore puts op's checkout in place, or drops its branch when a directory Git
-// does not know is in the way. moved allows a branch with commits of its own.
-func (s *Seam) restore(ctx context.Context, t *site, op Op, moved bool) (bool, error) {
+// does not know is in the way. It takes a branch or a checkout that is there only
+// when op made it; settled says the branch was the session's before op, which may
+// have commits of its own. touched is true once anything was changed.
+func (s *Seam) restore(ctx context.Context, t *site, op Op, settled bool) (done, touched bool, err error) {
+	refuse := func(why string) (bool, bool, error) {
+		return false, false, herr.Newf(CodeUncertain, "%s; nothing was changed", why)
+	}
 	tip, err := t.tip(ctx, t.root, op.Branch)
 	if err != nil {
-		return false, err
-	}
-	if tip != "" && tip != op.Base && !moved {
-		return false, herr.Newf(CodeUncertain, "branch %s moved since the operation; nothing was changed", op.Branch)
+		return false, false, err
 	}
 	es, err := t.list(ctx, t.root)
 	if err != nil {
-		return false, err
+		return false, false, err
+	}
+	branched, err := t.madeBranch(ctx, op)
+	if err != nil {
+		return false, false, err
 	}
 	e, found, _ := at(es, op.Path, "")
-	entries, derr := os.ReadDir(op.Path)
-	if derr != nil && !errors.Is(derr, os.ErrNotExist) {
-		return false, derr
+	entries, err := os.ReadDir(op.Path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return false, false, err
 	}
+	present := err == nil
 	switch {
-	case derr == nil && found && e.branch != op.Branch:
-		return false, herr.Newf(CodeUncertain, "%s has another branch checked out; nothing was changed", op.Path)
-	case derr == nil && found && len(entries) == 1 && entries[0].Name() == ".git":
-		return true, t.checkout(ctx, op.Path)
-	case derr == nil && found:
-		dirty, err := t.dirty(ctx, op.Path)
-		if err == nil && dirty {
-			err = herr.Newf(CodeUncertain, "%s holds files that differ from its branch; nothing was changed", op.Path)
+	case found && e.branch != op.Branch:
+		return refuse(op.Path + " has another branch checked out")
+	case found && len(entries) > 0:
+		ours, err := t.madeCheckout(ctx, op)
+		if err != nil {
+			return false, false, err
 		}
-		return err == nil, err
+		if len(entries) == 1 && entries[0].Name() == ".git" && (ours || branched) {
+			// Cut short before any file was in it, and maybe before it was marked.
+			if err := t.markCheckout(ctx, op); err != nil {
+				return false, true, err
+			}
+			return true, true, t.checkout(ctx, op.Path)
+		}
+		if !ours {
+			return refuse(op.Path + " is not the checkout the operation made")
+		}
+		if dirty, err := t.dirty(ctx, op.Path); err != nil {
+			return false, false, err
+		} else if dirty {
+			return refuse(op.Path + " holds files that differ from its branch")
+		}
+		return true, false, nil
 	case len(entries) > 0:
-		return false, t.dropBranch(ctx, t.root, op.Branch, op.Base)
+		return false, true, t.dropBranch(ctx, op)
+	case tip != "" && !branched && !settled:
+		return refuse("branch " + op.Branch + " is not, or no longer, what the operation made")
+	}
+	for _, x := range es {
+		if x.branch == op.Branch && !same(x.path, op.Path) {
+			return refuse("branch " + op.Branch + " is checked out in " + x.path)
+		}
 	}
 	if err := ignorePool(filepath.Dir(op.Path)); err != nil {
-		return false, err
+		return false, false, err
 	}
-	// -f lets Git reuse its own record of a checkout whose directory is gone.
-	args := []string{"worktree", "add", "--quiet", "-f", "--no-checkout"}
+	// Without -f Git itself refuses a branch another worktree took meanwhile, so
+	// its record of a checkout whose directory is gone has to go first.
+	if present {
+		if err := os.Remove(op.Path); err != nil {
+			return false, false, err
+		}
+	}
+	if found {
+		if _, err := t.run(ctx, t.root, "worktree", "remove", op.Path); err != nil {
+			return false, true, err
+		}
+	}
 	if tip == "" {
-		args = append(args, "-b", op.Branch, op.Path, op.Base)
-	} else {
-		args = append(args, op.Path, op.Branch)
+		if err := t.makeBranch(ctx, op); err != nil {
+			return false, true, err
+		}
 	}
-	if _, err := t.run(ctx, t.root, args...); err != nil {
-		return false, err
+	if _, err := t.run(ctx, t.root, "worktree", "add", "--quiet", "--no-checkout", op.Path, op.Branch); err != nil {
+		return false, true, err
 	}
-	return true, t.checkout(ctx, op.Path)
+	if err := t.markCheckout(ctx, op); err != nil {
+		return false, true, err
+	}
+	return true, true, t.checkout(ctx, op.Path)
 }
 
 func newID() string {

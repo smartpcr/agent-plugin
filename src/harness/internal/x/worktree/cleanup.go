@@ -59,7 +59,8 @@ func (s *Seam) tell(o Op, st CleanupStatus) {
 }
 
 // Cleanup implements Service. Uncertain and running rows are left alone. A
-// worktree that is dirty, locked, detached, on another branch or in use stays,
+// worktree that is dirty, locked, detached, on another branch, in use or made
+// again by somebody else stays,
 // and its row says why; so does one whose removal failed.
 func (s *Seam) Cleanup(ctx context.Context, id session.ID, cause Cause) error {
 	s.ops.Lock()
@@ -191,6 +192,11 @@ func (s *Seam) remove(ctx context.Context, op Op) (reason string, err error) {
 		return ReasonDetached, nil
 	case e.branch != op.Branch:
 		return ReasonOtherBranch, nil
+	}
+	if ours, err := look.madeCheckout(ctx, op); err != nil {
+		return "", err
+	} else if !ours {
+		return ReasonReplaced, nil // removed and made again by somebody else
 	}
 	if dirty, err := look.dirty(ctx, op.Path); err != nil || dirty {
 		return ReasonDirty, err

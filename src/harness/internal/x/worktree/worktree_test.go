@@ -36,7 +36,8 @@ func must[T any](v T, err error) T {
 }
 
 // seam stands in for a probed sandbox backend: it starts the command
-// unconfined, and before, when set, sees each Git command first.
+// unconfined, and before, when set, sees each Git command first, without the
+// shell Windows starts it from.
 type seam struct {
 	sandbox.Service // when set, the backend that confines the start
 	before          func(p sandbox.Policy, argv []string) error
@@ -44,7 +45,11 @@ type seam struct {
 
 func (s *seam) Prepare(ctx context.Context, p sandbox.Policy, argv []string) (sandbox.Launch, error) {
 	if s.before != nil {
-		if err := s.before(p, argv); err != nil {
+		git := argv
+		if len(argv) == 3 && argv[1] == "-c" {
+			git = strings.Fields(strings.ReplaceAll(strings.TrimPrefix(argv[2], "exec "), "'", ""))
+		}
+		if err := s.before(p, git); err != nil {
 			return sandbox.Launch{}, err
 		}
 	}

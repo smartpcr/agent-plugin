@@ -9,19 +9,63 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/kv"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/local"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/winacl"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/worktree"
 )
 
-// Under the real restricted tokens a cleanup removes a clean checkout and names
-// a dirty one, and leaves nothing it was granted behind.
-func TestCleanupUnderTheRealBackend(t *testing.T) {
-	r := newRig(t, worktree.Config{})
+// realBackend confines the rig's Git under the real restricted tokens.
+func (r *rig) realBackend(t *testing.T) {
+	t.Helper()
 	must(kv.DBKey.Provide(r.root, kv.DB(r.st)))
 	f := must(r.root.Use(local.Component, local.Config{}))
 	if err := f.Wait(); err != nil {
 		t.Fatal(err)
 	}
 	r.box.Service = must(sandbox.ServiceKey.Get(r.root))
+}
+
+// A workspace-write session whose repository its owner prepared (`dsh sandbox
+// prepare`) creates, leaves, enters and restores worktrees with every Git run
+// under its own restricted token. A repository nobody prepared is refused.
+func TestWorkspaceWriteUnderTheRealBackend(t *testing.T) {
+	r := newRig(t, worktree.Config{})
+	r.realBackend(t)
+	r.res.Network = true // a restricted token cannot deny it
+	h := r.session(t)
+	_, err := r.Create(bg, h.ID(), worktree.CreateRequest{Name: "tree"})
+	wantReason(t, err, sandbox.CodeConsentDenied)
+
+	j := must(winacl.Open(bg, r.st, winacl.System{}))
+	must(j.Apply(bg, []winacl.Root{{Path: must(winacl.System{}.Canonical(r.repo)), Owner: winacl.OwnerRoot}}))
+	r.box.before = func(p sandbox.Policy, argv []string) error {
+		if p.Mode() != sandbox.WorkspaceWrite {
+			t.Errorf("%q planned in %s", argv, p.Mode())
+		}
+		return nil
+	}
+	p := must(r.Create(bg, h.ID(), worktree.CreateRequest{Name: "tree"}))
+	if b, err := os.ReadFile(filepath.Join(p.Path, "a.txt")); err != nil || string(b) != "one\n" || r.at(t, h.ID()) != p.Path {
+		t.Fatalf("the session is at %s, a.txt is %q: %v", r.at(t, h.ID()), b, err)
+	}
+	must(r.Exit(bg, h.ID()))
+	must(r.Enter(bg, h.ID(), "tree"))
+	must(r.Exit(bg, h.ID()))
+	if err := r.Cleanup(bg, h.ID(), worktree.CauseArchive); err != nil || exists(p.Path) {
+		t.Fatalf("archive: %v, present %v", err, exists(p.Path))
+	}
+	if got, err := r.Restore(bg, h.ID(), r.told[len(r.told)-1].Op); err != nil || !got.Completed || !exists(filepath.Join(p.Path, "a.txt")) {
+		t.Fatalf("restore: %+v %v", got, err)
+	}
+	if s := git(t, p.Path, "status", "--porcelain"); s != "" {
+		t.Fatalf("the restored checkout is dirty: %s", s)
+	}
+}
+
+// Under the real restricted tokens a cleanup removes a clean checkout and names
+// a dirty one, and leaves nothing it was granted behind.
+func TestCleanupUnderTheRealBackend(t *testing.T) {
+	r := newRig(t, worktree.Config{})
+	r.realBackend(t)
 	h := r.session(t)
 	if err := r.res.SetMode(bg, h.ID(), sandbox.DangerFullAccess); err != nil {
 		t.Fatal(err)

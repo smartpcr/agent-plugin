@@ -52,6 +52,7 @@ const (
 	ReasonReferenced   = "referenced"
 	ReasonOtherBranch  = "other-branch"
 	ReasonUnregistered = "unregistered"
+	ReasonReplaced     = "replaced"
 	ReasonFailed       = "failed"
 )
 
