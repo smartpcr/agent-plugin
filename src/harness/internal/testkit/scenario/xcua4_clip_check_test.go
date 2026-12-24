@@ -1,4 +1,4 @@
-package scenarios
+package scenario
 
 import (
 	"bufio"
@@ -12,10 +12,11 @@ import (
 )
 
 // xcua4Clip and xcua4Words are DH-E-XCUA-4's committed probe clip and the
-// file whose first line is the words it speaks (P-34).
+// file whose first line is the words it speaks (P-34). They stay with the
+// scenario; this check of them runs in the default test run (P-220).
 var (
-	xcua4Clip  = filepath.Join("testdata", "xcua4", "probe.wav")
-	xcua4Words = filepath.Join("testdata", "xcua4", "probe.txt")
+	xcua4Clip  = filepath.Join("..", "scenarios", "testdata", "xcua4", "probe.wav")
+	xcua4Words = filepath.Join("..", "scenarios", "testdata", "xcua4", "probe.txt")
 )
 
 // wavFormat is a RIFF WAVE file's format chunk and the length of its data.

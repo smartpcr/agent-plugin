@@ -23,6 +23,14 @@ import (
 // program (a sherpa-onnx runtime and model) the command provider runs.
 const svcSpeechRecogniser = "speech-recogniser"
 
+// xcua4Clip and xcua4Words are the committed probe clip and the file whose
+// first line is the words it speaks (P-34). testkit/scenario's TestXCUA4ProbeClip
+// checks both in the default test run (P-220).
+var (
+	xcua4Clip  = filepath.Join("testdata", "xcua4", "probe.wav")
+	xcua4Words = filepath.Join("testdata", "xcua4", "probe.txt")
+)
+
 // speechRecogniser is the operator's recogniser: the program, its arguments
 // ({wav} and {language} filled per run, as x.speech.command fills them), the
 // committed probe clip (P-34) as an absolute path and the words it speaks.
