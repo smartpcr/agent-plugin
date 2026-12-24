@@ -108,37 +108,52 @@ func outcomes(t *testing.T, bin string) {
 	}
 }
 
-// hungTree runs test, which times out one hook that hangs with a child and
-// records to rec, and checks that both processes are gone. On a busy machine the
-// limit may pass before the hook is running, which leaves no process to check:
-// that attempt is repeated.
-func hungTree(t *testing.T, test func(t *testing.T, rec string)) {
+// hungTree runs test with a runner whose time limit passes once the hook that
+// records to rec is running, however long its start took, and checks that the
+// hook and its child are gone afterwards.
+func hungTree(t *testing.T, test func(t *testing.T, r *hooks.Runner, rec string)) {
 	t.Helper()
-	for range 5 {
-		rec := filepath.Join(t.TempDir(), "rec")
-		test(t, rec)
-		runs := stubhook.Records(t, rec)
-		if len(runs) == 0 {
-			t.Log("the hook timed out before it was running")
-			continue
-		}
-		if len(runs) != 1 || runs[0].Child == 0 {
-			t.Fatalf("runs %+v", runs)
-		}
-		procwait.Until(t.Context(), t, func() bool {
-			return !subprocesstest.Alive(runs[0].PID) && !subprocesstest.Alive(runs[0].Child)
-		})
-		return
+	rec := filepath.Join(t.TempDir(), "rec")
+	test(t, whenRunning(t, rec), rec)
+	runs := stubhook.Records(t, rec)
+	if len(runs) != 1 || runs[0].Child == 0 {
+		t.Fatalf("runs %+v", runs)
 	}
-	t.Fatal("the hook was never running before its limit")
+	procwait.Until(t.Context(), t, func() bool {
+		return !subprocesstest.Alive(runs[0].PID) && !subprocesstest.Alive(runs[0].Child)
+	})
+}
+
+// recorded reports whether a stub has written its record to rec.
+func recorded(rec string) bool {
+	b, _ := os.ReadFile(rec)
+	return strings.HasSuffix(string(b), "\n")
+}
+
+// whenRunning is a runner whose limit passes when a stub has recorded to rec; the
+// hook must have been given the limit the test configured.
+func whenRunning(t *testing.T, rec string) *hooks.Runner {
+	var waits sync.WaitGroup
+	t.Cleanup(waits.Wait)
+	return (&hooks.Runner{Shell: gitBash(t)}).WithLimit(func(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+		if d != limit {
+			t.Errorf("the hook's limit is %v, want %v", d, limit)
+		}
+		ctx, cancel := context.WithCancelCause(ctx)
+		waits.Go(func() {
+			_ = procwait.Poll(ctx, func() bool { return recorded(rec) })
+			cancel(context.DeadlineExceeded)
+		})
+		return ctx, func() { cancel(nil) }
+	})
 }
 
 // A hung hook and the child it started are gone when the run returns, and it
 // denies by default.
 func hungWithChild(t *testing.T, bin string) {
-	hungTree(t, func(t *testing.T, rec string) {
+	hungTree(t, func(t *testing.T, r *hooks.Runner, rec string) {
 		h := hooks.Hook{Name: "slow", Command: stub(bin, stubhook.Options{Record: rec, Hang: true, Child: true}), Timeout: limit}
-		got := new(hooks.Runner).Fire(t.Context(), hooks.PreToolUse, []hooks.Hook{h}, 0, nil)
+		got := r.Fire(t.Context(), hooks.PreToolUse, []hooks.Hook{h}, 0, nil)
 		if f := got[0].Output.Failure; f != hooks.FailureTimeout {
 			t.Fatalf("failure %q (%s)", f, got[0].Output.Detail)
 		}
@@ -146,7 +161,13 @@ func hungWithChild(t *testing.T, bin string) {
 			t.Fatalf("by default: %s (%s)", m.Decision, m.Reason)
 		}
 	})
+	// The runner's own clock ends a hung hook too.
+	out, took := new(hooks.Runner).Run(t.Context(), stub(bin, stubhook.Options{Hang: true}), nil, hooks.RunOptions{Point: hooks.PreToolUse, Timeout: limit})
+	if out.Failure != hooks.FailureTimeout || took < limit {
+		t.Fatalf("%+v after %v", out, took)
+	}
 }
+
 func cancelled(t *testing.T, bin string) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()

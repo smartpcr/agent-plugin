@@ -86,10 +86,16 @@ type live struct {
 	stops, stopTurn int
 	// waiting is start context the next step delivers.
 	waiting []vocab.Message
-	// noted is PreToolUse context by call id, delivered with the call's result.
-	noted map[string]string
-	// denied holds the calls a hook denied: their bodies never ran.
-	denied map[string]bool
+	// calls holds what PreToolUse left for each running call's result.
+	calls map[string]pending
+}
+
+// pending is a call between PreToolUse and its result: the context that ends
+// with its turn, the context its hooks gave, and whether they denied it.
+type pending struct {
+	ctx    context.Context
+	note   string
+	denied bool
 }
 
 type engine struct {
@@ -101,14 +107,24 @@ type engine struct {
 	mu       sync.Mutex
 	sessions map[session.ID]*live
 	runs     map[string]*childRun
+	children map[session.ID]*childRun
 }
 
-// childRun is a subagent run whose start was seen; ran closes when its
-// SubagentStart hooks are done, so its stop never overtakes them.
+// childRun is a subagent run. Its child's session may open before or after the
+// root's ledger event of the start is delivered, so either one makes it. ran
+// closes when its SubagentStart hooks are done: its stop never overtakes them,
+// and its child's first step waits for the context they gave.
 type childRun struct {
 	started subagent.Started
+	// opened: its child's session exists. taken: that session has its context.
+	opened, taken bool
+
 	ran     chan struct{}
+	context string
 }
+
+// startWait bounds a child's wait for a start nothing recorded.
+const startWait = 10 * time.Second
 
 // Mount attaches the hooks to the nine points as effects of ctx.
 func Mount(ctx *cordis.Context, o Options) error {
@@ -122,7 +138,7 @@ func Mount(ctx *cordis.Context, o Options) error {
 		o.MaxStopContinuations = DefaultMaxStopContinuations
 	}
 	base, cancel := context.WithCancel(context.Background())
-	e := &engine{Options: o, base: base, sessions: map[session.ID]*live{}, runs: map[string]*childRun{}}
+	e := &engine{Options: o, base: base, sessions: map[session.ID]*live{}, runs: map[string]*childRun{}, children: map[session.ID]*childRun{}}
 	for _, on := range []func() (*cordis.EffectHandle, error){
 		func() (*cordis.EffectHandle, error) {
 			return ctx.Effect("x.hooks.background", func() (cordis.Disposer, error) {
@@ -151,7 +167,7 @@ func (e *engine) with(id session.ID, fn func(*live)) {
 	defer e.mu.Unlock()
 	l := e.sessions[id]
 	if l == nil {
-		l = &live{noted: map[string]string{}, denied: map[string]bool{}}
+		l = &live{calls: map[string]pending{}}
 		e.sessions[id] = l
 	}
 	fn(l)
@@ -217,15 +233,19 @@ func (a *audit) record(d event.Draft, err error) {
 	}
 }
 
-// halt ends id's running turn for a hook's continue:false.
-func (e *engine) halt(id session.ID) {
+// halt cancels id's running turn for a hook's continue:false, and reports
+// whether it could. Cancel takes no reason: the hook's is in its hook/result.
+func (e *engine) halt(id session.ID) bool {
 	a, ok := e.Agents.Get(id)
 	if !ok {
-		return
+		slog.Error("a hook could not stop the turn", "session", id, "err", "the agent is gone")
+		return false
 	}
 	if err := agent.Cancel(a, agent.CauseExtension, agent.CancelOptions{Scope: agent.ScopeTurn, Inbox: agent.InboxKeep}); err != nil {
 		slog.Error("a hook could not stop the turn", "session", id, "err", err)
+		return false
 	}
+	return true
 }
 
 // message is text as a logged message whose source is this component.
@@ -257,6 +277,15 @@ func (e *engine) wait(id session.ID, p Point, text string) {
 // created fires SessionStart. It never fails: a hook cannot veto an agent.
 func (e *engine) created(_ *cordis.Context, n agent.CreatedNotice) error {
 	id := n.Agent.Ref().Session
+	if !n.Parent.IsZero() {
+		e.mu.Lock()
+		// An opened run is the child's previous one, whose end is not delivered.
+		if r := e.children[id]; r == nil || r.opened {
+			e.children[id] = &childRun{ran: make(chan struct{})}
+		}
+		e.children[id].opened = true
+		e.mu.Unlock()
+	}
 	e.wait(id, SessionStart, e.fire(e.base, Event{Point: SessionStart, Session: id, Resume: n.Resume}).Context)
 	return nil
 }
@@ -280,6 +309,35 @@ func prompt(batch []vocab.Message) (string, bool) {
 	return strings.Join(texts, "\n"), found
 }
 
+// childContext is the context id's SubagentStart hooks gave, once; it waits for
+// them. A session that is not a new child has none.
+func (e *engine) childContext(ctx context.Context, id session.ID) string {
+	e.mu.Lock()
+	r := e.children[id]
+	if r == nil || r.taken {
+		e.mu.Unlock()
+		return ""
+	}
+	r.taken = true
+	e.mu.Unlock()
+	for {
+		select {
+		case <-r.ran:
+			return r.context
+		case <-ctx.Done():
+			return ""
+		case <-time.After(startWait):
+			e.mu.Lock()
+			known := r.started.Run != ""
+			e.mu.Unlock()
+			if !known {
+				slog.Warn("a child's start was not recorded; its SubagentStart hooks did not run", "session", id)
+				return ""
+			}
+		}
+	}
+}
+
 // preStep fires UserPromptSubmit for a batch with a prompt and delivers the
 // context hooks gave.
 func (e *engine) preStep(_ *cordis.Context, req agent.PreStepRequest, next func(agent.PreStepRequest) (agent.PreStepDecision, error)) (agent.PreStepDecision, error) {
@@ -290,16 +348,20 @@ func (e *engine) preStep(_ *cordis.Context, req agent.PreStepRequest, next func(
 	}
 	id := req.Agent.Session
 	e.with(id, func(l *live) { l.turn = req.Turn })
+	e.wait(id, SubagentStart, e.childContext(req.Ctx, id))
 	var added []vocab.Message
 	if text, ok := prompt(req.Messages); ok {
 		a := e.fire(req.Ctx, Event{Point: UserPromptSubmit, Session: id, Turn: req.Turn, Prompt: text})
 		switch {
+		case a.Halt:
+			// The step of a cancelled turn sends nothing. A reject would end the
+			// turn as blocked instead of cancelled.
+			if e.halt(id) {
+				return d, nil
+			}
+			return agent.Reject{By: By, Reason: a.HaltReason}, nil
 		case a.Decision == Deny:
 			return agent.Reject{By: By, Reason: a.Reason}, nil
-		case a.Halt:
-			// Rejecting ends the turn before a request; a cancel alone would
-			// leave the refused prompt in the model's history.
-			return agent.Reject{By: By, Reason: a.HaltReason}, nil
 		case a.Context != "":
 			m, err := message(UserPromptSubmit, a.Context)
 			if err != nil {
@@ -321,12 +383,7 @@ func (e *engine) decide(ctx context.Context, c tools.Call) tools.Decision {
 	e.with(id, func(l *live) { ev.Turn = l.turn })
 	a := e.fire(ctx, ev)
 	e.with(id, func(l *live) {
-		if a.Context != "" {
-			l.noted[c.ID()] = a.Context
-		}
-		if a.Decision == Deny || a.Halt {
-			l.denied[c.ID()] = true
-		}
+		l.calls[c.ID()] = pending{ctx: ctx, note: a.Context, denied: a.Decision == Deny || a.Halt}
 	})
 	if a.Halt {
 		e.halt(id)
@@ -361,21 +418,25 @@ func (e *engine) shape(c tools.Call, o tools.Outcome) tools.PostDecision {
 	if o.IsError {
 		ev.Point = PostToolUseFailure
 	}
-	var note string
-	var denied bool
+	var p pending
 	e.with(id, func(l *live) {
-		ev.Turn, note, denied = l.turn, l.noted[c.ID()], l.denied[c.ID()]
-		delete(l.noted, c.ID())
-		delete(l.denied, c.ID())
+		ev.Turn, p = l.turn, l.calls[c.ID()]
+		delete(l.calls, c.ID())
 	})
 	var a Answer
-	if !denied && ran(o) {
-		a = e.fire(e.base, ev)
+	if !p.denied && ran(o) {
+		// A cancel stops a hook that runs. The result of a call the cancel
+		// itself ended still has its hooks, under their own time bound.
+		ctx := p.ctx
+		if ctx == nil || ctx.Err() != nil {
+			ctx = e.base
+		}
+		a = e.fire(ctx, ev)
 	}
 	if a.Halt {
 		e.halt(id)
 	}
-	text := []string{note, a.Context}
+	text := []string{p.note, a.Context}
 	if a.Decision == Deny {
 		text = append([]string{a.Reason}, text...)
 	}
@@ -400,14 +461,18 @@ func (e *engine) stopping(_ *cordis.Context, req agent.StopRequest) (agent.StopD
 		}
 		stops = l.stops
 	})
+	if stops >= e.MaxStopContinuations {
+		slog.Warn("Stop hooks kept the turn open as often as they may; they are not asked again", "session", id, "turn", req.Turn, "continuations", stops)
+		return agent.AllowStop{}, nil
+	}
 	a := e.fire(req.Ctx, Event{Point: Stop, Session: id, Turn: req.Turn, StopActive: stops > 0})
-	if a.Decision != Deny || a.Halt || stops >= e.MaxStopContinuations {
-		if a.Decision == Deny {
-			slog.Warn("a Stop hook's block was not applied", "session", id, "turn", req.Turn, "continuations", stops, "halt", a.Halt)
-		}
-		if a.Decision != Deny {
-			e.with(id, func(l *live) { l.stops = 0 })
-		}
+	if a.Halt && e.halt(id) {
+		// A cancel does not reach a turn that is allowed to stop, so the turn
+		// stays open for the cancel to end it.
+		return agent.KeepOpen{Reason: a.HaltReason}, nil
+	}
+	if a.Halt || a.Decision != Deny {
+		e.with(id, func(l *live) { l.stops = 0 })
 		return agent.AllowStop{}, nil
 	}
 	m, err := message(Stop, a.Reason)
@@ -428,16 +493,19 @@ func (e *engine) committed(_ *cordis.Context, a session.CommittedArgs) error {
 		if err != nil {
 			return err
 		}
-		r := &childRun{started: p, ran: make(chan struct{})}
 		e.mu.Lock()
-		e.runs[p.Run] = r
+		r := e.children[p.Child]
+		if r == nil || r.started.Run != "" {
+			r = &childRun{ran: make(chan struct{})}
+			if p.Provider == subagent.ProviderLocal {
+				e.children[p.Child] = r
+			}
+		}
+		r.started, e.runs[p.Run] = p, r
 		e.mu.Unlock()
 		e.wg.Go(func() {
 			defer close(r.ran)
-			a := e.fire(e.base, Event{Point: SubagentStart, Session: root, Started: p})
-			if p.Provider == subagent.ProviderLocal {
-				e.wait(p.Child, SubagentStart, a.Context)
-			}
+			r.context = e.fire(e.base, Event{Point: SubagentStart, Session: root, Started: p}).Context
 		})
 	case subagent.SettledType.Name():
 		p, err := subagent.SettledType.As(a.Event)
@@ -447,6 +515,9 @@ func (e *engine) committed(_ *cordis.Context, a session.CommittedArgs) error {
 		e.mu.Lock()
 		r := e.runs[p.Run]
 		delete(e.runs, p.Run)
+		if r != nil && e.children[p.Child] == r {
+			delete(e.children, p.Child)
+		}
 		e.mu.Unlock()
 		e.wg.Go(func() {
 			ev := Event{Point: SubagentStop, Session: root, Settled: p}
@@ -466,5 +537,6 @@ func (e *engine) disposed(_ *cordis.Context, n agent.DisposedNotice) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	delete(e.sessions, n.Ref.Session)
+	delete(e.children, n.Ref.Session)
 	return nil
 }

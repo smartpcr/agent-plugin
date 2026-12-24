@@ -1,9 +1,7 @@
 package hooks
 
 import (
-	"bytes"
 	"context"
-	"crypto/rand"
 	"errors"
 	"fmt"
 	"os"
@@ -62,6 +60,10 @@ type Runner struct {
 	Shell func(shellexec.Host) (shellexec.Program, error)
 	// Host is the environment the child's is built from; nil is os.Environ.
 	Host func() []string
+
+	// limit bounds one run; nil is context.WithTimeout. Tests end a hung hook
+	// with it once the hook is known to be running.
+	limit func(context.Context, time.Duration) (context.Context, context.CancelFunc)
 }
 
 // Run runs c with stdin and decodes its answer. It returns once the process and
@@ -80,22 +82,29 @@ func (r *Runner) run(ctx context.Context, c Command, stdin []byte, o RunOptions)
 		o.MaxOutput = DefaultMaxOutput
 	}
 	// The bound also covers planning the sandbox, which happens before Run.
-	ctx, cancel := context.WithTimeout(ctx, o.Timeout)
+	limit := context.WithTimeout
+	if r.limit != nil {
+		limit = r.limit
+	}
+	ctx, cancel := limit(ctx, o.Timeout)
 	defer cancel()
-	name := "dsh-hook-" + rand.Text()
+	name := shellName()
 	spec, err := r.spec(ctx, c, name, stdin)
 	if err != nil {
 		return failed(ctx, err)
 	}
 	res, err := subprocess.Run(ctx, spec, subprocess.RunOptions{MaxOutput: o.MaxOutput})
-	stderr := bytes.ReplaceAll(res.Stderr.Bytes, []byte(name), []byte("bash"))
+	stderr, said := res.Stderr.Bytes, shellReport{}
+	if c.Line != "" {
+		stderr, said = readShell(name, stderr)
+	}
 	switch {
 	case !res.Started, herr.Has(err, subprocess.ReasonDeadline), herr.Has(err, subprocess.ReasonCanceled), herr.Has(err, subprocess.ReasonOutputLimit):
 		f := failed(ctx, err)
 		f.Stderr = text(stderr)
 		return f
 	}
-	if d := noAnswer(res.ExitCode, c.Line != "", bytes.Contains(res.Stderr.Bytes, []byte(name+": "))); d.Failure != "" {
+	if d := noAnswer(res.ExitCode, c.Line != "", said); d.Failure != "" {
 		d.Stderr = text(stderr)
 		if d.Stderr != "" {
 			d.Detail += ": " + cut(d.Stderr, detailBytes)
@@ -127,43 +136,6 @@ func failed(ctx context.Context, err error) Output {
 	return Output{Failure: f, Detail: err.Error()}
 }
 
-// Exit codes bash gives for a command that gave none itself: 126 and 127 when it
-// could not start, 128+n when signal n ended it. A script may also choose them,
-// so they count only beside bash's own message. An exit code has 8 bits: above
-// that, Git for Windows' bash gives a signal in the next byte.
-const (
-	shellNoExec   = 126
-	shellNotFound = 127
-	shellSignal   = 128
-	shellMaxExit  = 255
-)
-
-// ntStatusError is the lowest Windows error status. A process a console event or
-// a fault ended has one as its exit code; no program returns one by itself.
-const ntStatusError = 0xC0000000
-
-// noAnswer is the failure an exit code stands for, none when the code is the
-// hook's own answer. For a command line, reported says bash itself wrote a
-// message: it names every program it could not start or saw killed. Without that
-// a hook file whose program is gone would exit 127 and silently stop protecting
-// (DH-ADR-XHOOKS-2), and with the code alone a script's own exit 137 would deny.
-func noAnswer(code int, shell, reported bool) Output {
-	switch {
-	case code < 0:
-		return Output{Failure: FailureKilled, Detail: "a signal ended the process"}
-	case code >= ntStatusError:
-		return Output{Failure: FailureKilled, Detail: fmt.Sprintf("the process ended with status %#x", code)}
-	case shell && code > shellMaxExit:
-		return Output{Failure: FailureKilled, Detail: fmt.Sprintf("the shell ended with status %#x", code)}
-	case !shell || !reported:
-	case code == shellNoExec || code == shellNotFound:
-		return Output{Failure: FailureStart, Detail: fmt.Sprintf("the shell could not start the command (exit code %d)", code)}
-	case code > shellSignal:
-		return Output{Failure: FailureKilled, Detail: fmt.Sprintf("signal %d ended the command", code-shellSignal)}
-	}
-	return Output{}
-}
-
 // spec plans c's process. name is bash's $0 for a command line, which starts
 // every message bash itself writes.
 func (r *Runner) spec(ctx context.Context, c Command, name string, stdin []byte) (spec subprocess.Spec, err error) {
@@ -182,7 +154,7 @@ func (r *Runner) spec(ctx context.Context, c Command, name string, stdin []byte)
 		if err != nil {
 			return spec, err
 		}
-		argv = []string{sh.Path, "-c", c.Line, name}
+		argv = []string{sh.Path, "-c", shellPrologue + c.Line, name}
 	} else {
 		p, err := subprocess.LookupProgram(c.Argv[0], env)
 		if err != nil {

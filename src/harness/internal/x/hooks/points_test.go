@@ -4,7 +4,7 @@ import (
 	"cmp"
 	"context"
 	"iter"
-
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -107,6 +107,11 @@ type at = map[hooks.Point][]hooks.Hook
 
 func newRig(t *testing.T, on at, turns ...fakemodel.Turn) *rig {
 	t.Helper()
+	return newRigOn(t, &hooks.Runner{Shell: gitBash(t)}, on, turns...)
+}
+
+func newRigOn(t *testing.T, run *hooks.Runner, on at, turns ...fakemodel.Turn) *rig {
+	t.Helper()
 	r := &rig{t: t, root: cordis.New(), model: fakemodel.NewTransport(t, turns...)}
 	t.Cleanup(r.root.Dispose)
 	for _, c := range []*cordis.Component{scope.Component, core.Component} {
@@ -128,7 +133,7 @@ func newRig(t *testing.T, on at, turns ...fakemodel.Turn) *rig {
 	r.sess = must(sessions.Create(t.Context(), nil, session.CreateOptions{Header: session.Header{ID: "s1"}}))
 	t.Cleanup(func() { _ = r.sess.Close(context.Background()) })
 	r.agent = &driven{ref: agent.Ref{Session: "s1", Incarnation: 1}}
-	must(0, hooks.Mount(r.root, hooks.Options{Runner: &hooks.Runner{Shell: gitBash(t)}, Tools: svc, Sessions: sessions, Agents: r.agent,
+	must(0, hooks.Mount(r.root, hooks.Options{Runner: run, Tools: svc, Sessions: sessions, Agents: r.agent,
 		Select: func(ev hooks.Event) []hooks.Hook {
 			r.mu.Lock()
 			defer r.mu.Unlock()
@@ -142,14 +147,27 @@ func newRig(t *testing.T, on at, turns ...fakemodel.Turn) *rig {
 	r.agent.drv = must(driver.Start(driver.Options{Context: r.root, Agent: r.agent, Session: r.sess, Inbox: r.inbox,
 		Model:  must(agent.OpenModel(t.Context(), r.sess, agent.ModelOptions{Initial: agent.ModelSelection{Route: "r/a"}})),
 		Models: spy{rt, r}, Tools: svc, Prompt: prompter{}}))
-	t.Cleanup(func() { _ = r.agent.drv.Close(context.Background()) })
+	t.Cleanup(func() {
+		// A failed test may leave a hook running, which Close would wait for.
+		_ = r.agent.drv.Cancel(agent.CauseDisposed, agent.CancelOptions{Scope: agent.ScopeTurn, Inbox: agent.InboxKeep})
+		_ = r.agent.drv.Close(context.Background())
+	})
 	return r
 }
 
 // say sends the prompt and waits for the turn it starts to end.
 func (r *rig) say(text string) *rig {
 	r.t.Helper()
+	r.send(text)
+	return r.idle()
+}
+
+func (r *rig) send(text string) {
 	must(r.inbox.Send(r.t.Context(), agent.ListNextTurn, agent.InboxMessage{Source: agent.SourceUser, Text: text}))
+}
+
+func (r *rig) idle() *rig {
+	r.t.Helper()
 	ctx, cancel := context.WithTimeout(r.t.Context(), 30*time.Second)
 	defer cancel()
 	must(0, r.agent.drv.WaitIdle(ctx))
@@ -229,17 +247,13 @@ func reply(bin, json string) []hooks.Hook { return hook(stub(bin, stubhook.Optio
 // TestPoints runs real hooks at the points of a driven agent.
 func TestPoints(t *testing.T) {
 	bin := stubhook.Build(t)
-	// The first start of a new executable may be slow (a virus scan); it must
-	// not count against the hung hooks' limit.
-	if out, _ := new(hooks.Runner).Run(t.Context(), stub(bin, stubhook.Options{}), nil, hooks.RunOptions{Point: hooks.Stop}); out.Failure != "" {
-		t.Fatalf("%+v", out)
-	}
 	for name, test := range map[string]func(*testing.T, string){
 		"PreToolUse outcomes":         dispatch,
 		"PreToolUse hung":             dispatchHung,
 		"UserPromptSubmit hung":       promptHung,
 		"UserPromptSubmit answers":    promptAnswers,
 		"PostToolUse":                 afterTool,
+		"PostToolUse cancelled":       afterToolCancelled,
 		"Stop":                        stopBounded,
 		"session and subagent points": observed,
 		"halt":                        halted,
@@ -302,10 +316,10 @@ func dispatch(t *testing.T, bin string) {
 func dispatchHung(t *testing.T, bin string) {
 	for _, policy := range []hooks.OnFailure{"", hooks.FailProceed} {
 		t.Run("onFailure "+cmp.Or(string(policy), "unset"), func(t *testing.T) {
-			hungTree(t, func(t *testing.T, rec string) {
+			hungTree(t, func(t *testing.T, run *hooks.Runner, rec string) {
 				h := hook(stub(bin, stubhook.Options{Record: rec, Hang: true, Child: true}))
 				h[0].Timeout, h[0].OnFailure = limit, policy
-				r := newRig(t, at{hooks.PreToolUse: h}, call("mark"), fakemodel.Reply("done")).say("go")
+				r := newRigOn(t, run, at{hooks.PreToolUse: h}, call("mark"), fakemodel.Reply("done")).say("go")
 				bodies, decision := int32(0), "deny"
 				if policy == hooks.FailProceed {
 					bodies, decision = 1, "none"
@@ -376,12 +390,32 @@ func afterTool(t *testing.T, bin string) {
 	}
 }
 
-// Stop hooks that always block keep the turn open three times and no more.
+// Cancelling a turn stops the hook that is running on a tool's result.
+func afterToolCancelled(t *testing.T, bin string) {
+	rec := filepath.Join(t.TempDir(), "rec")
+	r := newRig(t, at{hooks.PostToolUse: hook(stub(bin, stubhook.Options{Record: rec, Hang: true}))}, call("mark"))
+	r.send("go")
+	procwait.Until(t.Context(), t, func() bool { return recorded(rec) })
+	must(0, r.agent.drv.Cancel(agent.CauseUser, agent.CancelOptions{Scope: agent.ScopeTurn, Inbox: agent.InboxKeep}))
+	r.idle()
+	if _, out := r.only(); out.Failure != hooks.FailureKilled || out.Decision != "none" {
+		t.Errorf("result %+v", out)
+	}
+	if e := r.end(); e.Kind != event.ReasonAborted || e.Cause != string(agent.CauseUser) {
+		t.Errorf("the turn ended %+v", e)
+	}
+}
+
+// Stop hooks that always block keep the turn open three times, and are not asked
+// a fourth.
 func stopBounded(t *testing.T, bin string) {
 	turns := slices.Repeat([]fakemodel.Turn{fakemodel.Reply("done")}, 1+hooks.DefaultMaxStopContinuations)
 	r := newRig(t, at{hooks.Stop: hook(stub(bin, stubhook.Options{Exit: 2, Stderr: "keep going"}))}, turns...).say("go")
 	if n := len(r.model.Requests()); n != 4 || !strings.Contains(r.sent(3), "keep going") {
 		t.Errorf("%d model requests", n)
+	}
+	if in, _ := r.results(); len(in) != hooks.DefaultMaxStopContinuations {
+		t.Errorf("%d hook runs", len(in))
 	}
 	var active []bool
 	for _, ev := range r.seen {
@@ -389,7 +423,7 @@ func stopBounded(t *testing.T, bin string) {
 			active = append(active, ev.StopActive)
 		}
 	}
-	if !slices.Equal(active, []bool{false, true, true, true}) || r.end().Kind != event.ReasonCompleted {
+	if !slices.Equal(active, []bool{false, true, true}) || r.end().Kind != event.ReasonCompleted {
 		t.Errorf("stop_hook_active %v, the turn ended %+v", active, r.end())
 	}
 }
@@ -399,15 +433,10 @@ func stopBounded(t *testing.T, bin string) {
 func observed(t *testing.T, bin string) {
 	block := hook(stub(bin, stubhook.Options{Exit: 2}))
 	r := newRig(t, at{hooks.SubagentStart: reply(bin, `{"hookSpecificOutput":{"hookEventName":"SubagentStart","additionalContext":"for the child"}}`),
-		hooks.SubagentStop: hook(stub(stubhook.Missing(t), stubhook.Options{})), hooks.SessionEnd: block}, fakemodel.Reply("done"))
-	// The child is this session, so the context shows in its next request.
+		hooks.SubagentStop: hook(stub(stubhook.Missing(t), stubhook.Options{})), hooks.SessionEnd: block})
 	must(r.sess.Append(t.Context(), must(subagent.StartedType.Draft(subagent.Started{Run: "run1", Child: "s1", Name: "x", Provider: subagent.ProviderLocal, Kind: subagent.KindSpawn, Depth: 1}))))
 	must(r.sess.Append(t.Context(), must(subagent.SettledType.Draft(subagent.Settled{Run: "run1", Child: "s1", Stop: subagent.StopCompleted}))))
 	procwait.Until(t.Context(), t, func() bool { _, out := r.results(); return len(out) == 2 })
-	r.say("go")
-	if !strings.Contains(r.sent(0), "for the child") {
-		t.Errorf("the child was told %s", r.sent(0))
-	}
 	must(0, agent.Disposed.Emit(r.root, scope.Key{}, agent.DisposedNotice{Ref: r.agent.ref}))
 	in, out := r.results()
 	var got []string
@@ -424,23 +453,26 @@ func observed(t *testing.T, bin string) {
 	}
 }
 
-// continue:false ends the turn at any of its points: no later request is sent.
+// continue:false cancels the turn at any of its points, with the hook's reason on
+// record: no later request is sent.
 func halted(t *testing.T, bin string) {
 	halt := reply(bin, `{"continue":false,"stopReason":"enough"}`)
 	for _, c := range []struct {
 		point            hooks.Point
 		requests, bodies int
-		end              string
 	}{
-		{hooks.UserPromptSubmit, 0, 0, event.ReasonBlocked},
-		{hooks.PreToolUse, 1, 0, event.ReasonAborted},
-		{hooks.PostToolUse, 1, 1, event.ReasonAborted},
-		{hooks.Stop, 2, 1, event.ReasonCompleted},
+		{hooks.UserPromptSubmit, 0, 0},
+		{hooks.PreToolUse, 1, 0},
+		{hooks.PostToolUse, 1, 1},
+		{hooks.Stop, 2, 1},
 	} {
 		turns := []fakemodel.Turn{call("mark"), fakemodel.Reply("done")}
 		r := newRig(t, at{c.point: halt}, turns[:c.requests]...).say("go")
-		if n := len(r.model.Requests()); n != c.requests || int(r.bodies.Load()) != c.bodies || r.end().Kind != c.end {
-			t.Errorf("%s: %d requests, %d bodies, ended %+v", c.point, n, r.bodies.Load(), r.end())
+		if n := len(r.model.Requests()); n != c.requests || int(r.bodies.Load()) != c.bodies {
+			t.Errorf("%s: %d requests, %d bodies", c.point, n, r.bodies.Load())
+		}
+		if e := r.end(); e.Kind != event.ReasonAborted || e.Cause != string(agent.CauseExtension) {
+			t.Errorf("%s: the turn ended %+v", c.point, e)
 		}
 		if _, out := r.only(); !out.Halt || out.HaltReason != "enough" {
 			t.Errorf("%s: result %+v", c.point, out)

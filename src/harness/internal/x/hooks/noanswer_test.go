@@ -2,25 +2,32 @@ package hooks
 
 import "testing"
 
-// A code is the hook's own answer unless no program can choose it, or bash said
-// beside it that it could not start the command or saw it killed.
+// A code is the hook's own answer unless no program can choose it, or the shell
+// said beside it that it could not start the command or saw it killed.
 func TestNoAnswerReadsTheExitCode(t *testing.T) {
+	gone := shellReport{missing: true}
+	killed := shellReport{last: "x", message: "line 1:  12 Killed   x"}
 	for _, c := range []struct {
-		code            int
-		shell, reported bool
-		want            Failure
+		code  int
+		shell bool
+		said  shellReport
+		want  Failure
 	}{
 		{code: -1, want: FailureKilled},
 		{code: 0xC000013A, want: FailureKilled},
 		{code: 127}, {code: 137}, {code: 512},
 		{code: 126, shell: true}, {code: 127, shell: true}, {code: 137, shell: true}, {code: 192, shell: true}, {code: 255, shell: true},
-		{code: 126, shell: true, reported: true, want: FailureStart},
-		{code: 127, shell: true, reported: true, want: FailureStart},
-		{code: 137, shell: true, reported: true, want: FailureKilled},
-		{code: 0, shell: true, reported: true}, {code: 1, shell: true, reported: true}, {code: 2, shell: true, reported: true},
+		{code: 126, shell: true, said: gone, want: FailureStart},
+		{code: 127, shell: true, said: gone, want: FailureStart},
+		{code: 137, shell: true, said: killed, want: FailureKilled},
+		{code: 130, shell: true, want: FailureKilled}, {code: 130, shell: true, said: shellReport{own: true}},
+		{code: 137, shell: true, said: shellReport{own: true, message: killed.message}},
+		{code: 137, shell: true, said: shellReport{last: "y", message: killed.message}},
+		{code: 137, shell: true, said: shellReport{last: "x", message: "line 1: x: Permission denied"}},
+		{code: 0, shell: true, said: killed}, {code: 1, shell: true, said: killed}, {code: 2, shell: true, said: gone},
 		{code: 512, shell: true, want: FailureKilled},
 	} {
-		if got := noAnswer(c.code, c.shell, c.reported); got.Failure != c.want || (c.want != "") != (got.Detail != "") {
+		if got := noAnswer(c.code, c.shell, c.said); got.Failure != c.want || (c.want != "") != (got.Detail != "") {
 			t.Errorf("%+v: %+v", c, got)
 		}
 	}
