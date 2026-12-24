@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
@@ -55,6 +56,9 @@ type Service interface {
 	Pending(ctx context.Context, id session.ID) ([]Op, error)
 	// Cleanup removes the session's own worktrees that are clean and unused.
 	Cleanup(ctx context.Context, id session.ID, cause Cause) error
+	// Unarchived waits for a cleanup that is removing a worktree of the session,
+	// whose archive mark is gone; one that has not started finds that and stops.
+	Unarchived(ctx context.Context, id session.ID) error
 	// Known reports whether the session itself has entered a worktree of the
 	// repository it is in.
 	Known(ctx context.Context, id session.ID) (bool, error)
@@ -69,6 +73,8 @@ type Deps struct {
 	Sandbox  sandbox.Service
 	Views    *views.Registry
 	Home     Home
+	// Archived reports whether a session is archived; nil says every one is.
+	Archived func(context.Context, session.ID) (bool, error)
 	// OnCleanup is told how each cleanup goes; nil tells nobody.
 	OnCleanup func(CleanupArgs)
 }
@@ -279,9 +285,6 @@ func (s *Seam) Create(ctx context.Context, id session.ID, r CreateRequest) (Payl
 	if err != nil {
 		return Payload{}, err
 	}
-	if _, err := os.Lstat(path); err == nil {
-		return Payload{}, herr.Newf(CodeAlreadyExists, "%s exists", path)
-	}
 	from := r.From
 	if from == "" {
 		from = "HEAD"
@@ -296,28 +299,50 @@ func (s *Seam) Create(ctx context.Context, id session.ID, r CreateRequest) (Payl
 	} else if tip != "" {
 		return Payload{}, herr.Newf(CodeAlreadyExists, "branch %s exists", branch)
 	}
-	op := Op{ID: newID(), Session: id, Kind: KindCreate, State: Running, Path: path, Branch: branch, Base: base, Repository: t.root, CommonDir: t.common}
-	if err := s.j.put(ctx, op); err != nil {
+	op := Op{ID: newID(), Session: id, Kind: KindCreate, State: Running, Path: path, Branch: branch, Base: base, Repository: t.root, CommonDir: t.common,
+		Network: t.policy.Network() || t.policy.Mode() == sandbox.DangerFullAccess}
+	if err := s.j.begin(ctx, op); err != nil {
 		return Payload{}, err
 	}
 	p := t.payload(op)
+	m, in := made{}, false
 	err = ignorePool(filepath.Dir(path))
 	if err == nil {
-		_, err = t.run(ctx, t.root, "worktree", "add", "--quiet", "--no-checkout", "-b", branch, path, base)
+		m, err = t.add(ctx, op)
 	}
 	if err == nil {
 		err = t.checkout(ctx, path)
 	}
 	if err == nil {
-		err = s.enter(ctx, t.s, p, CreatedType, EnteredType)
+		in, err = s.enter(ctx, t.s, p, op.ID, CreatedType, EnteredType)
 	}
 	// Past here the operation is settled even when the caller gave up.
 	ctx = context.WithoutCancel(ctx)
-	if err != nil {
-		return Payload{}, errors.Join(err, s.rollback(ctx, t, op))
+	if !in {
+		return Payload{}, errors.Join(err, s.rollback(ctx, t, op, m))
 	}
 	op.State = Done
-	return p, s.j.put(ctx, op)
+	if err != nil {
+		if st, serr := s.state(ctx, t.s); serr != nil || st.Current == nil || st.Current.Path != path {
+			op.State, op.Error = Uncertain, err.Error()
+		}
+	}
+	return p, errors.Join(err, s.j.put(ctx, op))
+}
+
+// made is what an operation is known to have created: Git makes a branch and a
+// worktree only where there is none, so its success is the proof.
+type made struct{ branch, checkout, unsure bool }
+
+// add makes op's branch, then its worktree without files.
+func (t *site) add(ctx context.Context, op Op) (m made, err error) {
+	if _, err = t.run(ctx, t.root, "update-ref", "refs/heads/"+op.Branch, op.Base, strings.Repeat("0", len(op.Base))); err != nil {
+		return made{unsure: unsure(err)}, err
+	}
+	m.branch = true
+	_, err = t.run(ctx, t.root, "worktree", "add", "--quiet", "--no-checkout", op.Path, op.Branch)
+	m.checkout, m.unsure = err == nil, err != nil && unsure(err)
+	return m, err
 }
 
 func (t *site) payload(o Op) Payload {
@@ -344,47 +369,71 @@ func ignorePool(dir string) error {
 	return errors.Join(err, f.Close())
 }
 
-// enter moves the session to p and records the events types. A move whose
-// record fails is undone.
-func (s *Seam) enter(ctx context.Context, x session.Session, p Payload, types ...*event.Type[Payload]) error {
-	if err := s.hold(ctx, p); err != nil {
-		return err
+// enter moves the session to p and records the events types; own is the running
+// operation it is part of. in is true when the session is, or may be after a
+// crash, in p: the hold stays then and nothing may be undone. An error with in
+// true says the move is in force but not all of it is on disk.
+func (s *Seam) enter(ctx context.Context, x session.Session, p Payload, own string, types ...*event.Type[Payload]) (in bool, err error) {
+	free := func(err error) (bool, error) {
+		return false, errors.Join(err, s.release(context.WithoutCancel(ctx), p.Session))
 	}
-	_, err := s.d.Workdir.Change(ctx, p.Session, p.Path)
-	if err == nil || workdir.OnlyUndelivered(err) {
-		if err = record(ctx, x, p, types...); err == nil {
-			return nil
+	if err := s.hold(ctx, p, own); err != nil {
+		if herr.Has(err, CodeUncertain) {
+			return false, err
 		}
-		if _, back := s.d.Workdir.Change(context.WithoutCancel(ctx), p.Session, p.From); back != nil && !workdir.OnlyUndelivered(back) {
-			err = errors.Join(err, back)
-		}
+		return free(err)
 	}
-	return errors.Join(err, s.release(context.WithoutCancel(ctx), p.Session))
+	if err := s.move(ctx, p.Session, p.Path); err != nil && !herr.Has(err, workdir.CodeUndurable) {
+		return free(err)
+	}
+	// The record's flush also flushes a move that was not durable yet.
+	appended, err := record(ctx, x, p, types...)
+	if appended {
+		return true, err
+	}
+	if back := s.move(context.WithoutCancel(ctx), p.Session, p.From); back != nil {
+		return true, errors.Join(err, back)
+	}
+	return free(err)
 }
 
-func record(ctx context.Context, x session.Session, p Payload, types ...*event.Type[Payload]) error {
+// move changes the session's directory. workdir.CodeUndurable means the change
+// is in force and not flushed; any other error, that it was not made.
+func (s *Seam) move(ctx context.Context, id session.ID, dir string) error {
+	_, err := s.d.Workdir.Change(ctx, id, dir)
+	if workdir.OnlyUndelivered(err) {
+		return nil
+	}
+	return err
+}
+
+// record appends and flushes the events types. Appended events are in the fold
+// even when the flush failed (workdir.CodeUndurable).
+func record(ctx context.Context, x session.Session, p Payload, types ...*event.Type[Payload]) (appended bool, err error) {
 	ds := make([]event.Draft, 0, len(types))
 	for _, t := range types {
 		d, err := t.Draft(p)
 		if err != nil {
-			return err
+			return false, err
 		}
 		ds = append(ds, d)
 	}
 	if _, err := x.AppendGroup(ctx, ds); err != nil {
-		return err
+		return false, err
 	}
-	_, err := x.Flush(ctx)
-	return err
+	if _, err := x.Flush(ctx); err != nil {
+		return true, herr.Wrap(workdir.CodeUndurable, err, "worktree: the change is in force but not on disk yet")
+	}
+	return true, nil
 }
 
 func enterID(id session.ID) string { return "enter-" + string(id) }
 
 // hold journals that the session uses p, so no cleanup removes it, and lets the
 // session write the common Git directory while it is in p, when it could before.
-func (s *Seam) hold(ctx context.Context, p Payload) error {
-	if err := s.j.put(ctx, Op{ID: enterID(p.Session), Session: p.Session, Kind: KindEnter, State: Done,
-		Path: p.Path, Branch: p.Branch, Base: p.Base, Repository: p.Repository}); err != nil {
+func (s *Seam) hold(ctx context.Context, p Payload, own string) error {
+	if err := s.j.hold(ctx, Op{ID: enterID(p.Session), Session: p.Session, Kind: KindEnter, State: Done,
+		Path: p.Path, Branch: p.Branch, Base: p.Base, Repository: p.Repository}, own); err != nil {
 		return err
 	}
 	if p.CommonDir == "" {
@@ -417,33 +466,43 @@ func (s *Seam) release(ctx context.Context, id session.ID) error {
 }
 
 // Resume holds the worktree a session that became live is in: one reopened, or
-// a fork that inherited its parent's place.
+// a fork that inherited its parent's place. A hold it no longer needs is let go.
 func (s *Seam) Resume(ctx context.Context, x session.ReadSession) error {
 	st, err := s.state(ctx, x)
-	if err != nil || st.Current == nil {
+	if err != nil {
 		return err
+	}
+	if st.Current == nil {
+		held, err := s.j.rows(ctx, func(o Op) bool { return o.ID == enterID(x.ID()) })
+		if err != nil || len(held) == 0 {
+			return err
+		}
+		return s.release(ctx, x.ID())
 	}
 	p := *st.Current
 	if p.Session != x.ID() {
 		p.Session, p.CommonDir = x.ID(), "" // a fork inherits no write grant
 	}
-	return s.hold(ctx, p)
+	return s.hold(ctx, p, "")
 }
 
-// rollback undoes what op created: the checkout, unless Git finds something in
-// it, then the branch, unless it moved. What it cannot undo stays uncertain.
-func (s *Seam) rollback(ctx context.Context, t *site, op Op) error {
+// rollback undoes what op is known to have made: the checkout, unless Git finds
+// something in it, then the branch, unless it moved. What it cannot undo, or
+// cannot tell, stays uncertain.
+func (s *Seam) rollback(ctx context.Context, t *site, op Op, m made) error {
 	undo := func() error {
-		es, err := t.list(ctx, t.root)
-		if err != nil {
-			return err
+		if m.unsure {
+			return herr.Newf(CodeUncertain, "Git was stopped while it made %s; nothing was removed", op.Path)
 		}
-		if _, found, _ := at(es, op.Path, op.Branch); found {
+		if m.checkout {
 			if _, err := t.run(ctx, t.root, "worktree", "remove", op.Path); err != nil {
 				return err
 			}
 		}
-		return t.dropBranch(ctx, t.root, op.Branch, op.Base)
+		if m.branch {
+			return t.dropBranch(ctx, t.root, op.Branch, op.Base)
+		}
+		return nil
 	}
 	err := undo()
 	if err == nil {
@@ -484,7 +543,8 @@ func (s *Seam) Enter(ctx context.Context, id session.ID, name string) (Payload, 
 		e.branch = "HEAD"
 	}
 	p := t.payload(Op{Path: path, Branch: e.branch, Base: base})
-	return p, s.enter(ctx, t.s, p, EnteredType)
+	_, err = s.enter(ctx, t.s, p, "", EnteredType)
+	return p, err
 }
 
 // Exit implements Service.
@@ -504,11 +564,15 @@ func (s *Seam) Exit(ctx context.Context, id session.ID) (Payload, error) {
 	}
 	p := *st.Current
 	p.Session = id
-	if _, err := s.d.Workdir.Change(ctx, id, p.From); err != nil && !workdir.OnlyUndelivered(err) {
+	if err := s.move(ctx, id, p.From); err != nil && !herr.Has(err, workdir.CodeUndurable) {
 		return Payload{}, err
 	}
 	ctx = context.WithoutCancel(ctx)
-	return p, errors.Join(record(ctx, x, p, LeftType), s.release(ctx, id))
+	// The hold stays until the log on disk says the session left.
+	if _, err := record(ctx, x, p, LeftType); err != nil {
+		return p, err
+	}
+	return p, s.release(ctx, id)
 }
 
 // Restore implements Service.
@@ -532,7 +596,10 @@ func (s *Seam) Restore(ctx context.Context, id session.ID, opID string) (Restore
 	if !same(t.root, was.Repository) || !t.writable(was.Path) {
 		return Restored{}, herr.Newf(CodeOutsideRoots, "%s is outside this session's write roots", was.Path)
 	}
-	op, ok, err := s.j.claim(ctx, was, KindRestore)
+	if _, err := os.Lstat(was.Path); err == nil && was.State == Removed {
+		return Restored{}, herr.Newf(CodeAlreadyExists, "%s was made again since it was removed; it is not this session's", was.Path)
+	}
+	op, ok, _, err := s.j.claim(ctx, was, KindRestore)
 	if err != nil {
 		return Restored{}, err
 	}
@@ -552,7 +619,8 @@ func (s *Seam) Restore(ctx context.Context, id session.ID, opID string) (Restore
 	if err := s.j.put(ctx, op); err != nil {
 		return Restored{Op: op}, err
 	}
-	return Restored{Op: op, Completed: true}, record(ctx, t.s, t.payload(op), CreatedType)
+	_, err = record(ctx, t.s, t.payload(op), CreatedType)
+	return Restored{Op: op, Completed: true}, err
 }
 
 // restore puts op's checkout in place, or drops its branch when a directory Git

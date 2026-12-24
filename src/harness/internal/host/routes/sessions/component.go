@@ -90,7 +90,8 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ Config) error {
 			}
 			return StoreAttachments(s, o), true
 		},
-		Log: ctx.Logger().Errorf,
+		Deleted: func(id session.ID) { session.Deleted.Notify(ctx, id) },
+		Log:     ctx.Logger().Errorf,
 	}
 	if _, err := routes.Handle(ctx, Routes(d)...); err != nil {
 		return err

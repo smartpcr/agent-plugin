@@ -2,8 +2,10 @@ package worktree_test
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -36,15 +38,18 @@ func must[T any](v T, err error) T {
 // seam stands in for a probed sandbox backend: it starts the command
 // unconfined, and before, when set, sees each Git command first.
 type seam struct {
-	sandbox.Service
-	before func(p sandbox.Policy, argv []string) error
+	sandbox.Service // when set, the backend that confines the start
+	before          func(p sandbox.Policy, argv []string) error
 }
 
-func (s *seam) Prepare(_ context.Context, p sandbox.Policy, argv []string) (sandbox.Launch, error) {
+func (s *seam) Prepare(ctx context.Context, p sandbox.Policy, argv []string) (sandbox.Launch, error) {
 	if s.before != nil {
 		if err := s.before(p, argv); err != nil {
 			return sandbox.Launch{}, err
 		}
+	}
+	if s.Service != nil {
+		return s.Service.Prepare(ctx, p, argv)
 	}
 	return sandbox.Untrusted("worktree test: the probed backend's stand-in"), nil
 }
@@ -96,6 +101,36 @@ type rig struct {
 	res   *sandboxtest.Resolver
 	box   *seam
 	told  []worktree.CleanupArgs
+	// active are the sessions whose archive mark was cleared again.
+	active map[session.ID]bool
+	flaky  *flakyFlush
+}
+
+// flakyFlush is a session whose next fail flushes fail after the append.
+type flakyFlush struct {
+	session.Session
+	fail int
+}
+
+func (f *flakyFlush) Flush(ctx context.Context) (session.Offset, error) {
+	if f.fail > 0 {
+		f.fail--
+		return 0, errors.New("disk full")
+	}
+	return f.Session.Flush(ctx)
+}
+
+// flakyService hands out the rig's flaky session in place of the real one.
+type flakyService struct {
+	session.Service
+	r *rig
+}
+
+func (f flakyService) Get(id session.ID) (session.Session, bool) {
+	if x := f.r.flaky; x != nil && x.ID() == id {
+		return x, true
+	}
+	return f.Service.Get(id)
 }
 
 func newRig(t *testing.T, cfg worktree.Config) *rig {
@@ -119,7 +154,8 @@ func openRig(t *testing.T, cfg worktree.Config, l home.Layout, repo string) *rig
 	r := &rig{repo: repo, root: root, views: reg, st: st, wd: wd, box: &seam{},
 		res: &sandboxtest.Resolver{Default: sandbox.WorkspaceWrite, Workdir: wd},
 		svc: session.NewService(root, st, session.Config{Folder: reg})}
-	r.Seam = must(worktree.New(bg, cfg, worktree.Deps{Sessions: r.svc, Store: st, Workdir: wd, Resolver: r.res, Sandbox: r.box, Views: reg, Home: st,
+	r.Seam = must(worktree.New(bg, cfg, worktree.Deps{Sessions: flakyService{r.svc, r}, Store: st, Workdir: wd, Resolver: r.res, Sandbox: r.box, Views: reg, Home: st,
+		Archived:  func(_ context.Context, id session.ID) (bool, error) { return !r.active[id], nil },
 		OnCleanup: func(a worktree.CleanupArgs) { r.told = append(r.told, a) }}))
 	t.Cleanup(r.Seam.Close)
 	return r
@@ -245,14 +281,15 @@ func TestDirtyWorktreeSurvivesDelete(t *testing.T) {
 		t.Fatalf("told %+v", r.told)
 	}
 
-	// Once the person deals with the file, the next start's sweep removes it.
+	// Once the person deals with the file, the next start's sweep removes the
+	// checkout. Its branch stays, though it holds no commit of its own.
 	if err := os.Remove(file); err != nil {
 		t.Fatal(err)
 	}
 	if err := r.Sweep(bg, func(worktree.Op) {}); err != nil {
 		t.Fatal(err)
 	}
-	if ps := must(r.Pending(bg, h.ID())); exists(p.Path) || len(ps) != 0 || slices.Contains(branches(t, r.repo), p.Branch) {
+	if ps := must(r.Pending(bg, h.ID())); exists(p.Path) || len(ps) != 0 || !slices.Contains(branches(t, r.repo), p.Branch) {
 		t.Fatalf("after the sweep: present %v, pending %+v, branches %v", exists(p.Path), ps, branches(t, r.repo))
 	}
 }
@@ -432,30 +469,57 @@ func TestRestoreRemovesOnlyTheOwnedBranch(t *testing.T) {
 	}
 }
 
-// Every cleanup start is a confined helper: read-only to look, and able to
-// write only the Git directory and the pool to remove.
+// Every cleanup start is a confined helper with the creator's network setting,
+// able to write only what it removes. A backend that cannot confine it so gets
+// no second, wider request: the worktree stays.
 func TestCleanupRunsConfined(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, worktree.Config{})
 	h := r.session(t)
 	p := must(r.Create(bg, h.ID(), worktree.CreateRequest{Name: "tree"}))
-	writers := map[string]bool{}
+	var writers []string
+	refuse := true
 	r.box.before = func(pol sandbox.Policy, argv []string) error {
-		if pol.Mode() == sandbox.DangerFullAccess {
-			t.Errorf("%q planned unconfined", argv)
+		if pol.Mode() == sandbox.DangerFullAccess || pol.Network() {
+			t.Errorf("%q planned in %s with network %v", argv, pol.Mode(), pol.Network())
 		}
-		// As a Windows restricted token does: only the network gives way.
-		if !pol.Network() {
+		if refuse {
 			return herr.New(sandbox.CodeNetworkUnenforceable, "no")
 		}
+		if slices.Contains(argv, "remove") {
+			for _, w := range pol.WriteRoots() {
+				writers = append(writers, w.Path)
+			}
+			return nil
+		}
 		for _, w := range pol.WriteRoots() {
-			writers[w.Path] = true
+			if strings.HasPrefix(w.Path, r.repo) || strings.HasPrefix(w.Path, p.Path) {
+				t.Errorf("the inspection %q may write %s", argv, w.Path)
+			}
 		}
 		return nil
 	}
-	r.remove(t, h)
-	want := map[string]bool{filepath.Dir(p.Path): true, p.CommonDir: true}
-	if exists(p.Path) || len(writers) != 2 || !writers[filepath.Dir(p.Path)] || !writers[p.CommonDir] {
+	if err := h.Close(bg); err != nil {
+		t.Fatal(err)
+	}
+	r.wd.Detach(h.ID())
+	if err := r.svc.Delete(bg, h.ID()); err != nil {
+		t.Fatal(err)
+	}
+	wantReason(t, r.Cleanup(bg, h.ID(), worktree.CauseDelete), sandbox.CodeNetworkUnenforceable)
+	if ps := must(r.Pending(bg, h.ID())); !exists(p.Path) || len(ps) != 1 || ps[0].Reason != worktree.ReasonFailed {
+		t.Fatalf("a refused cleanup: present %v, pending %+v", exists(p.Path), ps)
+	}
+
+	refuse = false
+	if err := r.Sweep(bg, func(worktree.Op) {}); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{filepath.Dir(p.Path), filepath.Join(p.CommonDir, "worktrees")}
+	if runtime.GOOS == "windows" {
+		want = []string{p.Path, filepath.Join(p.CommonDir, "worktrees", "tree")}
+	}
+	if exists(p.Path) || !slices.Equal(writers, want) {
 		t.Fatalf("present %v, write roots %v, want %v", exists(p.Path), writers, want)
 	}
 }

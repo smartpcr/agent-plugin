@@ -506,6 +506,27 @@ func TestOnArchivedHearsConfirmedArchivesOnly(t *testing.T) {
 	}
 }
 
+// OnUnarchived runs once the mark is cleared and before Unarchive returns, so
+// what it waits for is settled when the session is opened again.
+func TestOnUnarchivedHearsClearedMarks(t *testing.T) {
+	marks := workspace.NewMemoryMarks()
+	a := workspace.NewArchiver(marks)
+	if err := a.Archive(bg, "s", workspace.ArchiveOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	slow, calls := errors.New("the cleanup is not done"), 0
+	a.OnUnarchived(func(ctx context.Context, id session.ID) error {
+		calls++
+		if f, err := marks.Flags(ctx, id); err != nil || f.Archive == workspace.ArchiveArchived {
+			t.Errorf("heard with flags %+v, %v; want the mark cleared", f, err)
+		}
+		return slow
+	})
+	if err := a.Unarchive(bg, "s"); !errors.Is(err, slow) || calls != 1 {
+		t.Fatalf("Unarchive = %v after %d calls, want the listener's error once", err, calls)
+	}
+}
+
 // DH-T-STORAGE-17: archiving clears the pin only when the archive stands. A
 // refused or failed archive leaves a pinned session pinned, an unpin while an
 // archive is deciding stands, and a confirmed archive clears the pin. Through

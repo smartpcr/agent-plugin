@@ -4,10 +4,12 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"os"
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/kv"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 )
 
 // Namespace holds the operation journal, which is also the record of what each
@@ -66,9 +68,12 @@ type Op struct {
 	Base       string     `json:"base"`
 	Repository string     `json:"repository"`
 	CommonDir  string     `json:"commonDir"`
-	Instance   string     `json:"instance"`
-	Error      string     `json:"error,omitempty"`
-	At         time.Time  `json:"at"`
+	// Network is whether the creator's Git could reach the network; the cleanup's
+	// gets the same.
+	Network  bool      `json:"network,omitempty"`
+	Instance string    `json:"instance"`
+	Error    string    `json:"error,omitempty"`
+	At       time.Time `json:"at"`
 }
 
 // Commands are the two Git commands with which a person removes what op left.
@@ -109,21 +114,87 @@ func (j *journal) put(ctx context.Context, o Op) error {
 	return j.ns.Update(ctx, func(tx *kv.Txn[Op]) error { return tx.Put(o.ID, o) })
 }
 
-// claim turns row id from the state it was read in into running kind; false
-// when another operation changed it first.
-func (j *journal) claim(ctx context.Context, o Op, kind Kind) (Op, bool, error) {
-	ok := false
-	next := o
-	next.Kind, next.State, next.Reason, next.Error = kind, Running, "", ""
-	next.Instance, next.At = j.home.Instance(), j.now().UTC()
-	err := j.ns.Update(ctx, func(tx *kv.Txn[Op]) error {
-		cur, found, err := tx.Get(o.ID)
-		if ok = err == nil && found && cur == o; !ok {
+// each calls fn with every row of tx.
+func each(tx *kv.Txn[Op], fn func(Op) error) error {
+	for _, k := range tx.Keys() {
+		o, ok, err := tx.Get(k)
+		if err == nil && ok {
+			err = fn(o)
+		}
+		if err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// begin claims o.Path for a create: nothing may be there and no operation may be
+// unfinished on it. A settled row of an absent checkout owns nothing any more
+// and goes, so one path has one owner.
+func (j *journal) begin(ctx context.Context, o Op) error {
+	o.Instance, o.At = j.home.Instance(), j.now().UTC()
+	return j.ns.Update(ctx, func(tx *kv.Txn[Op]) error {
+		if _, err := os.Lstat(o.Path); err == nil {
+			return herr.Newf(CodeAlreadyExists, "%s exists", o.Path)
+		}
+		if err := each(tx, func(x Op) error {
+			switch {
+			case x.Kind == KindEnter || !same(x.Path, o.Path):
+				return nil
+			case x.State == Running || x.State == Uncertain:
+				return herr.Newf(CodeAlreadyExists, "worktree %s has an unfinished %s (%s)", o.Path, x.Kind, x.ID)
+			}
+			return tx.Delete(x.ID)
+		}); err != nil {
+			return err
+		}
+		return tx.Put(o.ID, o)
+	})
+}
+
+// hold writes the enter row o, unless an operation other than own runs on the
+// path. claim makes the opposite check, so of an entry and a cleanup on any two
+// hosts of the home the later one gives way.
+func (j *journal) hold(ctx context.Context, o Op, own string) error {
+	o.Instance, o.At = j.home.Instance(), j.now().UTC()
+	return j.ns.Update(ctx, func(tx *kv.Txn[Op]) error {
+		if err := each(tx, func(x Op) error {
+			if x.Kind != KindEnter && x.State == Running && x.ID != own && same(x.Path, o.Path) {
+				return herr.Newf(CodeUncertain, "worktree %s has an unfinished %s (%s)", o.Path, x.Kind, x.ID)
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+		return tx.Put(o.ID, o)
+	})
+}
+
+// claim turns o from the state it was read in into running kind; false when
+// another operation changed it first. used is true, and nothing is written, when
+// a cleanup finds another session in the worktree.
+func (j *journal) claim(ctx context.Context, o Op, kind Kind) (next Op, ok, used bool, err error) {
+	next = o
+	next.Kind, next.State, next.Reason, next.Error = kind, Running, "", ""
+	next.Instance, next.At = j.home.Instance(), j.now().UTC()
+	err = j.ns.Update(ctx, func(tx *kv.Txn[Op]) error {
+		ok, used = false, false
+		cur, found, err := tx.Get(o.ID)
+		if err != nil || !found || cur != o {
+			return err
+		}
+		if kind == KindCleanup {
+			if err := each(tx, func(x Op) error {
+				used = used || x.Kind == KindEnter && x.Session != o.Session && same(x.Path, o.Path)
+				return nil
+			}); err != nil || used {
+				return err
+			}
+		}
+		ok = true
 		return tx.Put(o.ID, next)
 	})
-	return next, ok && err == nil, err
+	return next, ok && err == nil, used && err == nil, err
 }
 
 func (j *journal) drop(ctx context.Context, id string) error {
@@ -148,6 +219,17 @@ func (j *journal) rows(ctx context.Context, keep func(Op) bool) ([]Op, error) {
 	return out, nil
 }
 
+func (j *journal) alive(ctx context.Context, instance string) (live bool, err error) {
+	if instance == j.home.Instance() {
+		return true, nil
+	}
+	err = j.home.WriteTx(ctx, func(tx *sql.Tx) (err error) {
+		live, err = j.home.Alive(ctx, tx, instance)
+		return err
+	})
+	return live, err
+}
+
 // sweep turns the running rows of dead instances into uncertain ones, and
 // returns them.
 func (j *journal) sweep(ctx context.Context) ([]Op, error) {
@@ -157,11 +239,8 @@ func (j *journal) sweep(ctx context.Context) ([]Op, error) {
 	}
 	var out []Op
 	for _, o := range running {
-		live := true
-		if err := j.home.WriteTx(ctx, func(tx *sql.Tx) (err error) {
-			live, err = j.home.Alive(ctx, tx, o.Instance)
-			return err
-		}); err != nil {
+		live, err := j.alive(ctx, o.Instance)
+		if err != nil {
 			return out, err
 		}
 		if live {

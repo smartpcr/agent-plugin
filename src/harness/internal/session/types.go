@@ -207,6 +207,7 @@ var (
 	Closed    = scope.NewEvent[ClosedArgs]("session.closed")
 )
 
-// Deleted is raised after Service.Delete removed a session from the store. The
-// session was not live, so the event is in no session's scope.
+// Deleted is raised after Service.Delete or the session.delete route removed a
+// session from the store. The session was not live, so the event is in no
+// session's scope. A deletion by another process raises nothing here.
 var Deleted = cordis.NewEvent[ID]("session.deleted")

@@ -98,6 +98,9 @@ func (t *tree) archiver(ctx context.Context) (*workspace.Archiver, error) {
 	}
 	a := workspace.NewArchiver(reg, providers...)
 	a.OnArchived(func(id session.ID) { workspace.Archived.Notify(t.ctx, id) })
+	a.OnUnarchived(func(ctx context.Context, id session.ID) error {
+		return workspace.Unarchived.Emit(t.ctx, workspace.UnarchivedArgs{Context: ctx, Session: id})
+	})
 	return a, nil
 }
 

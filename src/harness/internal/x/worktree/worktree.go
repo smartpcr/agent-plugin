@@ -45,6 +45,8 @@ type Config struct {
 	Grace   time.Duration `json:"grace,omitempty"`
 	// MaxOutputBytes bounds each captured stream of one Git run.
 	MaxOutputBytes int `json:"maxOutputBytes,omitempty"`
+	// ReapInterval is how often a host looks for sessions another process deleted.
+	ReapInterval time.Duration `json:"reapInterval,omitempty"`
 }
 
 // WithDefaults fills c's zero fields.
@@ -67,6 +69,9 @@ func (c Config) WithDefaults() Config {
 	if c.MaxOutputBytes == 0 {
 		c.MaxOutputBytes = 64 << 10
 	}
+	if c.ReapInterval == 0 {
+		c.ReapInterval = 30 * time.Second
+	}
 	return c
 }
 
@@ -80,8 +85,8 @@ func (c Config) Validate() error {
 	if !nameRE.MatchString(c.NamePrefix + "x") {
 		return fmt.Errorf("namePrefix %q cannot start a branch name", c.NamePrefix)
 	}
-	if c.Timeout <= 0 || c.Grace <= 0 || c.MaxOutputBytes <= 0 {
-		return errors.New("timeout, grace and maxOutputBytes must be positive")
+	if c.Timeout <= 0 || c.Grace <= 0 || c.MaxOutputBytes <= 0 || c.ReapInterval <= 0 {
+		return errors.New("timeout, grace, maxOutputBytes and reapInterval must be positive")
 	}
 	return nil
 }

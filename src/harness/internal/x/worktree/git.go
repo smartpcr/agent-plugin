@@ -2,6 +2,7 @@ package worktree
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -14,15 +15,13 @@ import (
 )
 
 // git runs Git under one policy. A start the policy or the sandbox refuses is an
-// error; only a helper's network may be allowed for a second try (networked).
+// error, never tried again with less confinement.
 type git struct {
 	cfg    Config
 	sb     sandbox.Service
 	policy sandbox.Policy
 	// pre are the -c options that turn the repository's filters off.
 	pre []string
-	// networked, when set, is policy with the network allowed.
-	networked func(context.Context) (sandbox.Policy, error)
 }
 
 type exitError struct {
@@ -33,6 +32,15 @@ type exitError struct {
 
 func (e *exitError) Error() string {
 	return fmt.Sprintf("git %s: exit %d: %s", strings.Join(e.args, " "), e.code, e.stderr)
+}
+
+// unsure reports whether err leaves open what Git did: it was stopped, rather
+// than refused a start or ended by itself.
+func unsure(err error) bool {
+	if e := (*exitError)(nil); errors.As(err, &e) {
+		return e.code < 0 || e.code > 128 // 128 is Git's own fatal error
+	}
+	return herr.Has(err, CodeGit)
 }
 
 // run runs git args in dir. Hooks, the filesystem monitor, prompts, transports
@@ -49,15 +57,6 @@ func (g *git) run(ctx context.Context, dir string, args ...string) (string, erro
 		"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_TERMINAL_PROMPT=0",
 		"GIT_OPTIONAL_LOCKS=0", "GIT_NO_LAZY_FETCH=1", "GIT_LITERAL_PATHSPECS=1", "LC_ALL=C"}})
 	l, err := g.sb.Prepare(ctx, g.policy, argv)
-	// A backend that cannot deny the network (Windows) runs Git with it allowed
-	// and every other confinement kept; Git's own transports are off above.
-	if err != nil && g.networked != nil && herr.Kind(err) == sandbox.CodeNetworkUnenforceable {
-		if g.policy, err = g.networked(ctx); err != nil {
-			return "", err
-		}
-		g.networked = nil
-		l, err = g.sb.Prepare(ctx, g.policy, argv)
-	}
 	if err != nil {
 		return "", fmt.Errorf("git %s: %w", args[0], err)
 	}

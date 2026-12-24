@@ -150,10 +150,29 @@ type Archiver struct {
 	mu         sync.Mutex
 	providers  []ActivityProvider
 	onArchived func(session.ID)
+	onShown    func(context.Context, session.ID) error
 }
 
 // Archived is raised after an archive of a session is confirmed.
 var Archived = cordis.NewEvent[session.ID]("workspace.archived")
+
+// UnarchivedArgs is Unarchived's argument; Context is the unarchive's own.
+type UnarchivedArgs struct {
+	Context context.Context
+	Session session.ID
+}
+
+// Unarchived is emitted once a session's archive mark is gone and before the
+// unarchive returns; a listener waits for work the archive started.
+var Unarchived = cordis.NewEvent[UnarchivedArgs]("workspace.unarchived")
+
+// OnUnarchived calls fn in every unarchive, after the mark is gone. The
+// unarchive stands even when fn fails, and returns its error.
+func (a *Archiver) OnUnarchived(fn func(context.Context, session.ID) error) {
+	a.mu.Lock()
+	a.onShown = fn
+	a.mu.Unlock()
+}
 
 // OnArchived calls fn after every archive this archiver confirms.
 func (a *Archiver) OnArchived(fn func(session.ID)) {
@@ -319,7 +338,16 @@ func (a *Archiver) Hide(ctx context.Context, id session.ID) error {
 
 // Unarchive shows session id again; its steps are no longer blocked.
 func (a *Archiver) Unarchive(ctx context.Context, id session.ID) error {
-	return a.marks.SetArchive(ctx, id, ArchiveNone)
+	if err := a.marks.SetArchive(ctx, id, ArchiveNone); err != nil {
+		return err
+	}
+	a.mu.Lock()
+	fn := a.onShown
+	a.mu.Unlock()
+	if fn == nil {
+		return nil
+	}
+	return fn(ctx, id)
 }
 
 // Hidden reports whether session id is pending or archived.

@@ -5,6 +5,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
+	"time"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
@@ -22,8 +24,9 @@ const (
 )
 
 // HelperKind is the sandbox helper kind of a cleanup's Git runs. The session is
-// gone or stopped, so its own policy is no longer in force: an inspection may
-// write nothing, and a removal only the repository's Git directory and the pool.
+// gone or stopped, so they run as a helper with the creator's network setting:
+// an inspection may write nothing in the repository, a removal only what it
+// removes. A start the backend refuses leaves the worktree in place.
 const HelperKind = "worktree-cleanup"
 
 // CleanupStatus is how one worktree's cleanup stands.
@@ -76,18 +79,33 @@ func (s *Seam) Cleanup(ctx context.Context, id session.ID, cause Cause) error {
 		return errors.Join(append(errs, err)...)
 	}
 	for _, o := range rows {
+		if o.State == Removed {
+			// Its checkout went at the archive; whatever is there now is not ours.
+			errs = append(errs, s.j.drop(ctx, o.ID))
+			continue
+		}
 		errs = append(errs, s.clean(ctx, o, cause))
 	}
 	return errors.Join(errs...)
 }
 
 func (s *Seam) clean(ctx context.Context, o Op, cause Cause) error {
-	op, ok, err := s.j.claim(ctx, o, KindCleanup)
-	if err != nil || !ok {
+	op, ok, used, err := s.j.claim(ctx, o, KindCleanup)
+	if err != nil || !ok && !used {
 		return err
 	}
+	// The row is running first and the mark read second, and Unarchived does the
+	// reverse, so an unarchive either is seen here or waits for this cleanup.
+	if ok && cause == CauseArchive && s.d.Archived != nil {
+		if still, err := s.d.Archived(ctx, o.Session); err != nil || !still {
+			return errors.Join(err, s.j.put(context.WithoutCancel(ctx), o))
+		}
+	}
 	s.tell(op, StatusScheduled)
-	reason, err := s.remove(ctx, op)
+	reason := ReasonReferenced
+	if ok {
+		reason, err = s.remove(ctx, op)
+	}
 	ctx = context.WithoutCancel(ctx)
 	switch {
 	case err != nil:
@@ -106,19 +124,51 @@ func (s *Seam) clean(ctx context.Context, o Op, cause Cause) error {
 	return errors.Join(err, s.j.put(ctx, op))
 }
 
-// remove removes op's checkout, and its branch when nothing was committed on
-// it, or says why it must stay.
+// unarchivePoll is how often Unarchived looks at the journal.
+const unarchivePoll = 50 * time.Millisecond
+
+// Unarchived implements Service.
+func (s *Seam) Unarchived(ctx context.Context, id session.ID) error {
+	t := time.NewTicker(unarchivePoll)
+	defer t.Stop()
+	for {
+		rows, err := s.j.rows(ctx, func(o Op) bool { return o.Session == id && o.Kind == KindCleanup && o.State == Running })
+		if err != nil {
+			return err
+		}
+		busy := false
+		for _, o := range rows {
+			live, err := s.j.alive(ctx, o.Instance)
+			if err != nil {
+				return err
+			}
+			busy = busy || live
+		}
+		if !busy {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-t.C:
+		}
+	}
+}
+
+// remove removes op's checkout, or says why it must stay. The branch always
+// stays: only a create that failed, or its Restore, takes back a branch.
 func (s *Seam) remove(ctx context.Context, op Op) (reason string, err error) {
-	if used, err := s.referenced(ctx, op); err != nil || used {
-		return ReasonReferenced, err
+	if s.occupied(op) {
+		return ReasonReferenced, nil
 	}
 	if _, err := os.Stat(op.Repository); errors.Is(err, os.ErrNotExist) {
 		return "", nil // the whole repository is gone, and its worktrees with it
 	}
-	look, err := s.helper(ctx, op)
+	look, done, err := s.look(ctx, op)
 	if err != nil {
 		return "", err
 	}
+	defer done()
 	if _, err := look.open(ctx, op.Repository); err != nil {
 		return "", err
 	}
@@ -128,9 +178,9 @@ func (s *Seam) remove(ctx context.Context, op Op) (reason string, err error) {
 	}
 	e, found, _ := at(es, op.Path, "")
 	_, serr := os.Lstat(op.Path)
-	gone := errors.Is(serr, os.ErrNotExist)
 	switch {
-	case gone:
+	case errors.Is(serr, os.ErrNotExist):
+		return "", nil
 	case serr != nil:
 		return "", serr
 	case !found:
@@ -141,52 +191,69 @@ func (s *Seam) remove(ctx context.Context, op Op) (reason string, err error) {
 		return ReasonDetached, nil
 	case e.branch != op.Branch:
 		return ReasonOtherBranch, nil
-	default:
-		if dirty, err := look.dirty(ctx, op.Path); err != nil || dirty {
-			return ReasonDirty, err
-		}
 	}
-	act, err := s.helper(ctx, op, op.CommonDir, filepath.Dir(op.Path))
+	if dirty, err := look.dirty(ctx, op.Path); err != nil || dirty {
+		return ReasonDirty, err
+	}
+	admin, err := look.run(ctx, op.Path, "rev-parse", "--path-format=absolute", "--git-dir")
 	if err != nil {
 		return "", err
 	}
-	act.pre = look.pre
-	if !gone {
-		// Without --force Git itself refuses a worktree that turned dirty since.
-		if _, err := act.run(ctx, op.Repository, "worktree", "remove", op.Path); err != nil {
-			return "", err
-		}
+	admin = filepath.Clean(filepath.FromSlash(admin))
+	if !same(filepath.Dir(admin), filepath.Join(op.CommonDir, "worktrees")) {
+		return ReasonUnregistered, nil
 	}
-	return "", act.dropBranch(ctx, op.Repository, op.Branch, op.Base)
-}
-
-func (s *Seam) helper(ctx context.Context, op Op, write ...string) (*git, error) {
-	req := sandbox.HelperRequest{Session: op.Session, Kind: HelperKind, WriteRoots: write}
+	req := sandbox.HelperRequest{Session: op.Session, Kind: HelperKind, Network: op.Network}
+	if runtime.GOOS == "windows" {
+		// Both were made by op, and here a directory's own grant lets it go.
+		req.WriteRoots, req.Owned = []string{op.Path, admin}, true
+	} else {
+		req.WriteRoots = []string{filepath.Dir(op.Path), filepath.Dir(admin)}
+	}
 	p, err := s.d.Resolver.ForHelper(ctx, req)
-	return &git{cfg: s.cfg, sb: s.d.Sandbox, policy: p, networked: func(ctx context.Context) (sandbox.Policy, error) {
-		req.Network = true
-		return s.d.Resolver.ForHelper(ctx, req)
-	}}, err
+	if err != nil {
+		return "", err
+	}
+	act := &git{cfg: s.cfg, sb: s.d.Sandbox, policy: p, pre: look.pre}
+	// Without --force Git itself refuses a worktree that turned dirty since.
+	_, err = act.run(ctx, op.Repository, "worktree", "remove", op.Path)
+	return "", err
 }
 
-// referenced reports whether another session is in op's worktree, by the
-// journal's record of who entered it or by where a live session is now.
-func (s *Seam) referenced(ctx context.Context, op Op) (bool, error) {
-	users, err := s.j.rows(ctx, func(o Op) bool {
-		return o.Kind == KindEnter && o.Session != op.Session && same(o.Path, op.Path)
-	})
-	if err != nil || len(users) > 0 {
-		return len(users) > 0, err
+// look is a Git that may write nothing of the user's; done ends its use.
+func (s *Seam) look(ctx context.Context, op Op) (g *git, done func(), err error) {
+	req := sandbox.HelperRequest{Session: op.Session, Kind: HelperKind, Network: op.Network}
+	done = func() {}
+	if runtime.GOOS == "windows" {
+		// Git opens the null device for writing as it starts, which a restricted
+		// token allows only to a helper with a directory of its own.
+		dir, err := os.MkdirTemp("", "dsh-worktree-")
+		if err != nil {
+			return nil, nil, err
+		}
+		done = func() { _ = os.RemoveAll(dir) }
+		req.WriteRoots, req.Owned = []string{resolved(dir)}, true
 	}
+	p, err := s.d.Resolver.ForHelper(ctx, req)
+	if err != nil {
+		done()
+		return nil, nil, err
+	}
+	return &git{cfg: s.cfg, sb: s.d.Sandbox, policy: p}, done, nil
+}
+
+// occupied reports whether another live session here is in op's worktree without
+// having entered it; the journal's holds are claim's to check.
+func (s *Seam) occupied(op Op) bool {
 	for _, x := range s.d.Sessions.Live() {
 		if x.ID() == op.Session {
 			continue
 		}
 		if wd, err := s.dir(x.ID()); err == nil && inside(resolved(op.Path), resolved(wd.Path)) {
-			return true, nil
+			return true
 		}
 	}
-	return false, nil
+	return false
 }
 
 // duty is the home-wide lease of the start-up sweep.
@@ -194,7 +261,8 @@ const duty = "worktree.sweep"
 
 // Sweep is the start-up pass, run by one host of the home at a time: it marks
 // the operations of dead hosts uncertain and hands them to report, then cleans
-// up after sessions deleted while no host had this component mounted.
+// up after sessions deleted while no host had this component mounted, trying
+// again what an earlier cleanup retained.
 func (s *Seam) Sweep(ctx context.Context, report func(Op)) error {
 	_, err := s.d.Home.RunDuty(ctx, duty, 0, func(ctx context.Context) error {
 		ops, err := s.j.sweep(ctx)
@@ -204,24 +272,34 @@ func (s *Seam) Sweep(ctx context.Context, report func(Op)) error {
 		if err != nil {
 			return err
 		}
-		rows, err := s.j.rows(ctx, func(o Op) bool { return o.State != Running && o.State != Uncertain })
-		if err != nil {
-			return err
-		}
-		var errs []error
-		seen := map[session.ID]bool{}
-		for _, o := range rows {
-			if seen[o.Session] {
-				continue
-			}
-			seen[o.Session] = true
-			_, err := s.d.Store.Stat(ctx, string(o.Session))
-			if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrDeleted) {
-				err = s.Cleanup(ctx, o.Session, CauseDelete)
-			}
-			errs = append(errs, err)
-		}
-		return errors.Join(errs...)
+		return s.reap(ctx, func(o Op) bool { return o.State != Running && o.State != Uncertain })
 	})
 	return errors.Join(err, s.d.Home.ReleaseDuty(context.WithoutCancel(ctx), duty))
+}
+
+// Reap cleans up after sessions another process deleted (`dsh session delete`),
+// which raises no event here. What a cleanup retained waits for the next start.
+func (s *Seam) Reap(ctx context.Context) error {
+	return s.reap(ctx, func(o Op) bool { return o.State == Done || o.State == Removed })
+}
+
+func (s *Seam) reap(ctx context.Context, of func(Op) bool) error {
+	rows, err := s.j.rows(ctx, of)
+	if err != nil {
+		return err
+	}
+	var errs []error
+	seen := map[session.ID]bool{}
+	for _, o := range rows {
+		if seen[o.Session] {
+			continue
+		}
+		seen[o.Session] = true
+		_, err := s.d.Store.Stat(ctx, string(o.Session))
+		if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrDeleted) {
+			err = s.Cleanup(ctx, o.Session, CauseDelete)
+		}
+		errs = append(errs, err)
+	}
+	return errors.Join(errs...)
 }

@@ -74,9 +74,9 @@ func heldGit(args []string) int {
 	dir := filepath.Dir(must(os.Executable()))
 	if slices.Contains(args, "reset") && exists(filepath.Join(dir, holdFile)) {
 		_ = os.WriteFile(filepath.Join(dir, heldFile), nil, 0o644)
-		for exists(filepath.Join(dir, holdFile)) {
-			time.Sleep(20 * time.Millisecond)
-		}
+		ctx, cancel := context.WithTimeout(bg, 5*time.Minute)
+		defer cancel()
+		_ = procwait.Poll(ctx, func() bool { return !exists(filepath.Join(dir, holdFile)) })
 		return 1
 	}
 	env := subprocess.Env(os.Environ())
@@ -178,6 +178,7 @@ func TestKillMidCreateIsRepairable(t *testing.T) {
 		return launcher.Spawn(t, launcher.Program{Argv: append([]string{dshbin.Path(t, "testhook"), "--home", l.Root(), "headless"}, words...),
 			Env: []string{"DSH_HOME=" + l.Root(), "ANTHROPIC_API_KEY=", "OPENAI_API_KEY="}, Dir: repo})
 	}
+	var id session.ID
 	await := func(h *launcher.Host, what string, fact func() bool) {
 		t.Helper()
 		ctx, cancel := context.WithTimeout(bg, 2*time.Minute)
@@ -191,7 +192,7 @@ func TestKillMidCreateIsRepairable(t *testing.T) {
 			}
 		}
 		if err := procwait.Poll(ctx, func() bool { return fact() || ended() }); err != nil || !fact() {
-			t.Fatalf("%s: never seen (host ended %v, %v):\n%s", what, ended(), err, h.Stderr.String())
+			t.Fatalf("%s: never seen (host ended %v, %v):\n%s\nresults:\n%s", what, ended(), err, h.Stderr.String(), resultsOf(t, l, id))
 		}
 	}
 	kill := func(h *launcher.Host) {
@@ -215,7 +216,7 @@ func TestKillMidCreateIsRepairable(t *testing.T) {
 	if m == nil {
 		t.Fatalf("no run line:\n%s", h.Stderr.String())
 	}
-	id := session.ID(m[1])
+	id = session.ID(m[1])
 	if b := branches(t, repo); len(b) != 1 || !strings.Contains(resultsOf(t, l, id), "rejected") {
 		t.Fatalf("an unapproved enter: branches %v, results %s\nstderr:\n%s", b, resultsOf(t, l, id), h.Stderr.String())
 	}

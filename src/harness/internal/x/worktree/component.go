@@ -4,6 +4,7 @@ import (
 	"context"
 	"reflect"
 	"sync"
+	"time"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/catalog"
@@ -23,8 +24,8 @@ var Key = cordis.NewServiceKey[Service](Name)
 
 // Component is x.worktree.service (C208), off by default: no shipped profile
 // mounts it (bundles/optional.yml). It provides Key, sweeps the journal in the
-// background once loaded, and cleans up after a session that is deleted or
-// archived. Unloading it cancels and awaits what it runs, and removes nothing.
+// background once loaded, and cleans up after a session that is archived, or
+// deleted by this process or another. Unloading it cancels and awaits what it runs, and removes nothing.
 var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error {
 	d := Deps{OnCleanup: func(a CleanupArgs) { CleanupChanged.Notify(ctx, a) }}
 	var err error
@@ -53,6 +54,14 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 		return herr.New(CodeInvalid, "the worktree journal needs the home database: this one has no host liveness")
 	}
 	d.Home = home
+	marks, err := workspace.Open(ctx.Lifetime(), home)
+	if err != nil {
+		return err
+	}
+	d.Archived = func(ctx context.Context, id session.ID) (bool, error) {
+		f, err := marks.Flags(ctx, id)
+		return f.Archive == workspace.ArchiveArchived, err
+	}
 	s, err := New(ctx.Lifetime(), cfg, d)
 	if err != nil {
 		return err
@@ -82,6 +91,11 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 	if _, err := workspace.Archived.On(ctx, clean(CauseArchive)); err != nil {
 		return err
 	}
+	if _, err := workspace.Unarchived.On(ctx, func(_ *cordis.Context, a workspace.UnarchivedArgs) error {
+		return s.Unarchived(a.Context, a.Session)
+	}); err != nil {
+		return err
+	}
 	resume := func(x session.ReadSession) {
 		if err := s.Resume(run, x); err != nil {
 			log.Errorf("%s: session %s: its worktree could not be held: %v", Name, x.ID(), err)
@@ -103,6 +117,18 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 		})
 		if err != nil && run.Err() == nil {
 			log.Errorf("%s: start-up sweep: %v", Name, err)
+		}
+		t := time.NewTicker(cfg.WithDefaults().ReapInterval)
+		defer t.Stop()
+		for {
+			select {
+			case <-run.Done():
+				return
+			case <-t.C:
+			}
+			if err := s.Reap(run); err != nil && run.Err() == nil {
+				log.Errorf("%s: cleaning up after deleted sessions: %v", Name, err)
+			}
 		}
 	})
 	_, err = Key.Provide(ctx, s)

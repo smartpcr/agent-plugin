@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/views"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/workdir"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/workspace"
@@ -62,7 +63,7 @@ func TestComponentCleansUp(t *testing.T) {
 	second(sandbox.ResolverKey.Provide(r.root, sandbox.Resolver(r.res)))
 	second(sandbox.ServiceKey.Provide(r.root, sandbox.Service(r.box)))
 	second(views.Key.Provide(r.root, r.views))
-	f, err := r.root.Use(worktree.Component, worktree.Config{})
+	f, err := r.root.Use(worktree.Component, worktree.Config{ReapInterval: 100 * time.Millisecond})
 	if err == nil {
 		err = f.Wait()
 	}
@@ -75,7 +76,23 @@ func TestComponentCleansUp(t *testing.T) {
 	del(deleted)
 	gone("a delete", deletedPath)
 
+	// `dsh session delete` is another process: it deletes in the store, and this
+	// host hears no event.
+	elsewhere, elsewherePath := made("elsewhere")
+	if err := elsewhere.Close(bg); err != nil {
+		t.Fatal(err)
+	}
+	r.wd.Detach(elsewhere.ID())
+	if err := r.st.Delete(bg, string(elsewhere.ID()), store.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	gone("a delete by another process", elsewherePath)
+
 	archived, archivedPath := made("archived")
+	marks := must(workspace.Open(bg, r.st))
+	if err := marks.SetArchive(bg, archived.ID(), workspace.ArchiveArchived); err != nil {
+		t.Fatal(err)
+	}
 	workspace.Archived.Notify(r.root, archived.ID())
 	gone("an archive", archivedPath)
 }
