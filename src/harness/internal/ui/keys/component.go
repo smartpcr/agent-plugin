@@ -78,10 +78,10 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 		Doc: "#ui-keys: the shortcut table the stream script dispatches from"}); err != nil {
 		return err
 	}
-	if err := sh.Contribute(ctx, shell.Contribution{Region: shell.RegionKeys, ID: "keys.table",
+	if err := sh.Contribute(ctx, shell.ForAdmitted(shell.Contribution{Region: shell.RegionKeys, ID: "keys.table",
 		Render: func(ctx context.Context, rq ui.Req, _ shell.Scope, _ ui.SafeHTML) (ui.SafeHTML, error) {
 			return r.Table(ctx, rq)
-		}}); err != nil {
+		}})); err != nil {
 		return err
 	}
 	if _, err := routes.Scripts(ctx, Script()); err != nil {

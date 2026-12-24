@@ -1084,3 +1084,13 @@ No fields.
 | `unconfined` | boolean |  |  |  |
 | `snapshotMaxNodes` | integer |  |  |  |
 | `snapshotMaxDepth` | integer |  |  |  |
+
+## x.session-share
+
+| Field | Kind | Required | Live | Secret |
+|---|---|---|---|---|
+| `defaultLifetime` | string |  |  |  |
+| `maxLifetime` | string |  |  |  |
+| `inviteTTL` | string |  |  |  |
+| `maxShares` | integer |  |  |  |
+| `auditKept` | integer |  |  |  |
