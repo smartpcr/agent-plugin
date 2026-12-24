@@ -140,14 +140,23 @@ func TestBranchDiscoveryAndReadiness(t *testing.T) {
 	if !ok || repo != ref(0).Repository {
 		t.Fatalf("Repository = %+v, %v", repo, ok)
 	}
-	stub.Script(stubforge.GH, stubforge.Reply{Verb: "pr list", Contains: "fix/a", Stdout: `[{"number":7},{"number":3}]`},
+	stub.Script(stubforge.GH, stubforge.Reply{Verb: "pr list", Contains: "fix/a",
+		Stdout: `[{"number":9,"isCrossRepository":true},{"number":7,"isCrossRepository":false},{"number":5,"isCrossRepository":true},{"number":3,"isCrossRepository":false}]`},
+		stubforge.Reply{Verb: "pr list", Contains: "forks", Stdout: `[{"number":9,"isCrossRepository":true}]`},
+		stubforge.Reply{Verb: "pr list", Contains: "unsaid", Stdout: `[{"number":7,"isCrossRepository":false},{"number":9}]`},
+		stubforge.Reply{Verb: "pr list", Contains: "unnumbered", Stdout: `[{"isCrossRepository":false}]`},
 		stubforge.Reply{Verb: "pr list", Contains: "odd", Stdout: `{}`},
 		stubforge.Reply{Verb: "pr list", Stderr: "HTTP 404: Not Found", Exit: 1})
 	if refs, err := svc.FindByHead(bg, repo, "fix/a"); err != nil || !slices.Equal(refs, []forge.Ref{ref(7), ref(3)}) {
 		t.Errorf("FindByHead = %v, %v", refs, err)
 	}
-	if _, err := svc.FindByHead(bg, repo, "odd"); !herr.Has(err, forge.ReasonUnavailable) {
-		t.Errorf("FindByHead of an odd answer = %v", err)
+	if refs, err := svc.FindByHead(bg, repo, "forks"); err != nil || len(refs) != 0 {
+		t.Errorf("FindByHead of a branch only forks have = %v, %v", refs, err)
+	}
+	for _, branch := range []string{"odd", "unsaid", "unnumbered"} {
+		if refs, err := svc.FindByHead(bg, repo, branch); !herr.Has(err, forge.ReasonUnavailable) {
+			t.Errorf("FindByHead of an %s answer = %v, %v", branch, refs, err)
+		}
 	}
 	if _, err := svc.FindByHead(bg, repo, "gone"); !herr.Has(err, forge.ReasonNotFound) {
 		t.Errorf("FindByHead in a missing repository = %v", err)

@@ -142,14 +142,23 @@ func TestASlowMergeRequestFailsAlone(t *testing.T) {
 func TestBranchDiscoveryAndReadiness(t *testing.T) {
 	stub, svc := mount(t, cli.Config{})
 	repo := ref(0).Repository
-	stub.Script(stubforge.GLab, stubforge.Reply{Verb: "mr list", Contains: "fix/a", Stdout: `[{"iid":7,"id":900}]`},
+	stub.Script(stubforge.GLab, stubforge.Reply{Verb: "mr list", Contains: "fix/a",
+		Stdout: `[{"iid":9,"id":902,"source_project_id":2,"target_project_id":1},{"iid":7,"id":900,"source_project_id":1,"target_project_id":1},{"iid":5,"id":899,"source_project_id":null,"target_project_id":1}]`},
+		stubforge.Reply{Verb: "mr list", Contains: "forks", Stdout: `[{"iid":9,"source_project_id":2,"target_project_id":1}]`},
+		stubforge.Reply{Verb: "mr list", Contains: "unsaid", Stdout: `[{"iid":7,"source_project_id":1,"target_project_id":1},{"iid":9}]`},
+		stubforge.Reply{Verb: "mr list", Contains: "unnumbered", Stdout: `[{"source_project_id":1,"target_project_id":1}]`},
 		stubforge.Reply{Verb: "mr list", Contains: "odd", Stdout: `{}`},
 		stubforge.Reply{Verb: "mr list", Stderr: "GET https://gitlab.com/api/v4/projects/g: 401 {message: 401 Unauthorized}", Exit: 1})
 	if refs, err := svc.FindByHead(bg, repo, "fix/a"); err != nil || !slices.Equal(refs, []forge.Ref{ref(7)}) {
 		t.Errorf("FindByHead = %v, %v", refs, err)
 	}
-	if _, err := svc.FindByHead(bg, repo, "odd"); !herr.Has(err, forge.ReasonUnavailable) {
-		t.Errorf("FindByHead of an odd answer = %v", err)
+	if refs, err := svc.FindByHead(bg, repo, "forks"); err != nil || len(refs) != 0 {
+		t.Errorf("FindByHead of a branch only forks have = %v, %v", refs, err)
+	}
+	for _, branch := range []string{"odd", "unsaid", "unnumbered"} {
+		if refs, err := svc.FindByHead(bg, repo, branch); !herr.Has(err, forge.ReasonUnavailable) {
+			t.Errorf("FindByHead of an %s answer = %v, %v", branch, refs, err)
+		}
 	}
 	if _, err := svc.FindByHead(bg, repo, "b"); !herr.Has(err, forge.ReasonUnauthenticated) {
 		t.Errorf("FindByHead signed out = %v", err)

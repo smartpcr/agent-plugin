@@ -102,19 +102,23 @@ func (p provider) FindByHead(ctx context.Context, repo forge.Repository, branch 
 	if !p.Listed(repo.Host) {
 		return nil, p.Unlisted(repo.Host).Err()
 	}
-	res, f := p.gh(ctx, repo.Host, "pr", "list", "--repo", repo.Host+"/"+repo.Path, "--head", branch, "--state", "all", "--json", "number")
+	res, f := p.gh(ctx, repo.Host, "pr", "list", "--repo", repo.Host+"/"+repo.Path, "--head", branch, "--state", "all",
+		"--limit", cli.HeadLimit, "--json", "number,isCrossRepository")
 	if f != nil {
 		return nil, f.Err()
 	}
-	var prs []struct{ Number int }
+	var prs []struct {
+		Number            int
+		IsCrossRepository *bool
+	}
 	if f := p.Decode(res.Stdout.Bytes, &prs); f != nil {
 		return nil, f.Err()
 	}
-	var numbers []int
+	var heads []cli.Head
 	for _, pr := range prs {
-		numbers = append(numbers, pr.Number)
+		heads = append(heads, cli.Head{Number: pr.Number, Fork: pr.IsCrossRepository})
 	}
-	return p.Refs(repo, numbers, prs != nil)
+	return p.Refs(repo, heads, prs != nil)
 }
 
 // Readiness checks the active account only, and does not let gh rotate its

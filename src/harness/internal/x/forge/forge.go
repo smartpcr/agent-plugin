@@ -204,7 +204,8 @@ type Provider interface {
 	// Fetch answers each ref on its own, so one slow or missing ref fails
 	// alone, and returns soon after ctx ends.
 	Fetch(ctx context.Context, refs []Ref) map[RefKey]Result
-	// FindByHead lists the change requests whose head is branch.
+	// FindByHead lists the change requests whose head is branch of repo itself; one
+	// from a fork's branch of the same name is left out.
 	FindByHead(ctx context.Context, repo Repository, branch string) ([]Ref, error)
 	Readiness(ctx context.Context, host string) Readiness
 }

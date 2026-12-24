@@ -171,15 +171,30 @@ func (c *Client) State(title, word string, known map[string]forge.State) (forge.
 	return s, nil
 }
 
-// Refs are the change requests numbers names in repo; an answer that is no list
-// of numbers is a failure.
-func (c *Client) Refs(repo forge.Repository, numbers []int, isList bool) ([]forge.Ref, error) {
-	if !isList || slices.ContainsFunc(numbers, func(n int) bool { return n <= 0 }) {
+// HeadLimit is the most change requests one branch lookup lists, newest first.
+// The CLIs' own 30 is soon filled by forks that share a common branch name.
+const HeadLimit = "100"
+
+// Head is one change request a branch lookup listed.
+type Head struct {
+	Number int
+	// Fork reports a head branch in another repository than the change request;
+	// nil when the answer does not say.
+	Fork *bool
+}
+
+// Refs are the change requests of heads whose branch is in repo itself: a fork's
+// branch of the same name is another branch. An answer that is no list, or does
+// not say where a head branch is, is a failure and never a guess.
+func (c *Client) Refs(repo forge.Repository, heads []Head, isList bool) ([]forge.Ref, error) {
+	if !isList || slices.ContainsFunc(heads, func(h Head) bool { return h.Number <= 0 || h.Fork == nil }) {
 		return nil, unavailable("%s gave no list of change requests", c.Program).Err()
 	}
 	var refs []forge.Ref
-	for _, n := range numbers {
-		refs = append(refs, forge.Ref{Repository: repo, Number: n})
+	for _, h := range heads {
+		if !*h.Fork {
+			refs = append(refs, forge.Ref{Repository: repo, Number: h.Number})
+		}
 	}
 	return refs, nil
 }

@@ -116,19 +116,29 @@ func (p provider) FindByHead(ctx context.Context, repo forge.Repository, branch 
 	if !p.Listed(repo.Host) {
 		return nil, p.Unlisted(repo.Host).Err()
 	}
-	res, f := p.glab(ctx, repo.Host, "mr", "list", "-R", project(repo), "--source-branch", branch, "--all", "-F", "json")
+	res, f := p.glab(ctx, repo.Host, "mr", "list", "-R", project(repo), "--source-branch", branch, "--all",
+		"--per-page", cli.HeadLimit, "-F", "json")
 	if f != nil {
 		return nil, f.Err()
 	}
-	var mrs []struct{ IID int }
+	var mrs []struct {
+		IID    int
+		Source int `json:"source_project_id"` // null once the fork is deleted
+		Target int `json:"target_project_id"`
+	}
 	if f := p.Decode(res.Stdout.Bytes, &mrs); f != nil {
 		return nil, f.Err()
 	}
-	var numbers []int
+	var heads []cli.Head
 	for _, mr := range mrs {
-		numbers = append(numbers, mr.IID)
+		h := cli.Head{Number: mr.IID}
+		if mr.Target > 0 {
+			fork := mr.Source != mr.Target
+			h.Fork = &fork
+		}
+		heads = append(heads, h)
 	}
-	return p.Refs(repo, numbers, mrs != nil)
+	return p.Refs(repo, heads, mrs != nil)
 }
 
 func (p provider) Readiness(ctx context.Context, host string) forge.Readiness {
