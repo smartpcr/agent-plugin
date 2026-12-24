@@ -187,11 +187,11 @@ func (s *cpjState) providerReason(provider, reason string) error {
 	return nil
 }
 
+// noTokens matches any refresh token by shape: the issuer numbers codes and
+// tokens from one counter, so a fixed number may name a token never issued.
 func (s *cpjState) noTokens() error {
-	for _, tok := range []string{cpjAccess, "refresh-1"} {
-		if strings.Contains(s.page, tok) {
-			return fmt.Errorf("the page holds %s", tok)
-		}
+	if tok := regexp.MustCompile(regexp.QuoteMeta(cpjAccess) + `|refresh-\d+`).FindString(s.page); tok != "" {
+		return fmt.Errorf("the page holds %s", tok)
 	}
 	return nil
 }
