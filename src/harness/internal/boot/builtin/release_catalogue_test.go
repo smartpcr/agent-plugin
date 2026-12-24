@@ -249,6 +249,7 @@ func removeHome(t testing.TB, dir string) {
 // temphome waits, is still removed and fails nothing.
 func TestRemoveHomeWaitsForAHeldDatabase(t *testing.T) {
 	var root string
+	held := false
 	released := make(chan error, 1)
 	t.Run("held", func(t *testing.T) {
 		h := temphome.New(t)
@@ -262,7 +263,11 @@ func TestRemoveHomeWaitsForAHeldDatabase(t *testing.T) {
 		t.Cleanup(func() {
 			time.AfterFunc(4*time.Second, func() { released <- f.Close() })
 		})
+		held = true
 	})
+	if !held {
+		return // The subtest failed before it held the file: nothing will be released.
+	}
 	if _, err := os.Stat(root); !os.IsNotExist(err) {
 		t.Errorf("the home %s survives its test (%v)", root, err)
 	}
