@@ -207,7 +207,9 @@ func (a *linkingAccounts) Link(context.Context, string) (string, error) {
 	a.phase = oauth.Linking
 	return "https://issuer.example/authorize?state=s1", nil
 }
-func (*linkingAccounts) Unlink(context.Context, string) error { return nil }
+func (*linkingAccounts) SignOut(context.Context, string) (oauth.Revocation, error) {
+	return oauth.Revocation{Outcome: oauth.RevocationNone}, nil
+}
 func (a *linkingAccounts) Accounts(context.Context) []oauth.Account {
 	return []oauth.Account{{Server: "wiki", Phase: a.phase}}
 }

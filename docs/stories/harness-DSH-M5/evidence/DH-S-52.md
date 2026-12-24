@@ -2,7 +2,9 @@
 
 Closure status: open
 
-Evidence record of [impl.md DH-S-52](../../../harness/impl.md#dh-s-52), a build stage of story `harness:DSH-M5`; it closes with `--built`. Skeleton opened by implementation-plan Stage 1.2: no step is built, no scenario has run, and nothing below is a record of a run. Format and outcome vocabulary: [README.md](README.md). Closure waits for DH-S-48 to close (D-M5-1).
+Run kind: rehearsal
+
+Evidence record of [impl.md DH-S-52](../../../harness/impl.md#dh-s-52), a build stage of story `harness:DSH-M5`; it closes with `--built`. Skeleton opened by implementation-plan Stage 1.2. The only run recorded below is the 52.14 rehearsal of Stage 5.10, which never counts (D-M5-1, P-213). Format and outcome vocabulary: [README.md](README.md). Closure waits for DH-S-48 to close (D-M5-1).
 
 Lane evidence base (P-112): S2 e9fe714df95277c8b64b72dcfdddd29198415044, S17 5e8b7354e390486cab8821e7af0d9a80dd174ba6, M e6e2c95d, (m) 785902c3, S16 fb5e0f72aedd1bee354b54969cb2853532d84eff, S18 ac95daf4c08144f5a341af67e2392cd14b2e9082.
 ## Steps
@@ -22,7 +24,7 @@ Lane evidence base (P-112): S2 e9fe714df95277c8b64b72dcfdddd29198415044, S17 5e8
 | 52.11 | DH-D-BOOT-10 |  |  |
 | 52.12 | DH-D-BUNDLE-10 |  |  |
 | 52.13 | DH-D-UISET-7, DH-D-UIWORK-6 |  | Not ticked: built by Stage 5.9, ticked at closure. Connections page `ui/connectionspage` (C199), mounted by `ui/settings/connections.go`: `TestConnectionsPage` (golden `testdata/connections.golden`; its web provider is a stub worded "no credential"), `TestAccountActionsByPhase`, `TestLinkAndUnlinkRoutes`, `TestFailedLinkShowsItsCodeOnly`, `TestPhasesUpdateOnTheStream`, `TestUnlinkAnswerOutlivesTheWait`, `TestConnectorsWithoutTheMCPFleet`, `TestConnectorActionsAsGiven`, `TestMountedPageListsTheConnectorsOfItsTree`, `TestSkillSetPhasesAndActions`, `TestWatchingReadsOnlyWhatItDraws`, `TestRowsBringTheirAnswerSlots` (also the first account or connector service mounted after the page was opened, and the last one withdrawn), `TestProviderChoiceKeepsAPendingLink` (`ui/settings`). Run node (C200): `TestRecordedBackgroundRunNode` (golden `testdata/run_node_job.golden` over a session recorded by the browser test, the user name in its paths replaced and its trailer resealed), `TestRunNodeWithoutASession`. Browser: `TestLaneConnectionsAndRunNode` (`internal/testkit/web`, tag `scenario`), run by the agent on Windows, headless Chrome, 2026-12-23: three failing runs while it was written (a missing catalogue item, a click racing a redraw, a sandbox launch timeout), then passes; it now also compares the run node's job id with the jobs list's row, and checks a hosted connector's row, a row that arrives on the stream with its answer slot, and an authorization link kept through the answer to a provider choice (a refusal there: the lane's layer cannot be saved over); not yet run on the hosted browser lane. H-16, H-17 and H-18 stay open until 52.14 is counted. |
-| 52.14 | DH-D-BOOT-10 |  |  |
+| 52.14 | DH-D-BOOT-10 |  | Not ticked: rehearsed only, at 4eb7e262; see the Evidence record below. The counted run waits for DH-S-48 and the unbuilt stages of the entry line. |
 
 ## Scenarios
 
@@ -30,10 +32,10 @@ A `later` row is authored by this stage and runs at its DH-S-58 step; its result
 
 | Scenario | Step | Variant | Venue | Environment | Commit | Result | Artifacts | Versions | Account class |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| DH-E-BOOT-5 | 52.14 | -- | guarded |  |  | pending |  |  |  |
-| DH-E-EXT-3 | 52.14 | -- | guarded |  |  | pending |  |  |  |
-| DH-E-CONNECT-3 | 52.14 | -- | guarded |  |  | pending |  |  |  |
-| DH-E-UISET-5 | 52.14 | -- | guarded |  |  | pending |  |  |  |
+| DH-E-BOOT-5 | 52.14 | Linux (WSL) | guarded | scratch homes and plugin dirs, pinned Chrome and the signed-in Claude Code route | 4eb7e26 | passed | [run record](runs/DH-S-52-guarded-wsl-4eb7e26.txt) | Claude Code 2.1.346; Chromium 159.0.8154.59; Python 3.12.3 | signed-in-route |
+| DH-E-EXT-3 | 52.14 | Linux (WSL) | guarded | scratch homes and plugin dirs, pinned Chrome and the signed-in Claude Code route | 4eb7e26 | passed | [run record](runs/DH-S-52-guarded-wsl-4eb7e26.txt) | Claude Code 2.1.346; Chromium 159.0.8154.59; Python 3.12.3 | signed-in-route |
+| DH-E-CONNECT-3 | 52.14 | Linux (WSL) | guarded | scratch homes and plugin dirs, pinned Chrome and the signed-in Claude Code route | 4eb7e26 | dropped (environment unavailable: hosted-oauth-mcp) | [preflight record](runs/DH-S-52-guarded-wsl-4eb7e26.txt#preflight) |  | none |
+| DH-E-UISET-5 | 52.14 | Linux (WSL) | guarded | scratch homes and plugin dirs, pinned Chrome and the signed-in Claude Code route | 4eb7e26 | dropped (environment unavailable: hosted-oauth-mcp) | [preflight record](runs/DH-S-52-guarded-wsl-4eb7e26.txt#preflight) |  | none |
 | DH-E-CONNECT-2 | 58.4 | -- | later |  |  | pending |  |  |  |
 | DH-E-CONNECT-4 | 58.4 | -- | later |  |  | pending |  |  |  |
 | DH-E-PTC-6 | 58.5 | -- | later |  |  | pending |  |  |  |
@@ -61,5 +63,63 @@ P-37 review of Stage 5.4's files (P-135): reviewer Forge's review crew on #820 (
 
 | Default | Raised in | Confirmed | By | Commit |
 | --- | --- | --- | --- | --- |
+
+## Evidence record (impl.md sec. 7.3)
+
+The 52.14 rehearsal of 2026-12-24, run by Stage 5.10's agent (P-213). All of it is in one runner
+file, [runs/DH-S-52-guarded-wsl-4eb7e26.txt](runs/DH-S-52-guarded-wsl-4eb7e26.txt).
+
+### Source and build identity
+
+Commit `4eb7e2622941586afa2b3f7a7ee2bf22814e5c9f` (pushed, clean tree), which holds all of Stage
+5.10's code and the merge of `main` `fdd46771`; go1.27.5 linux/amd64; `dsh` (tag `testhook`) SHA-256
+`8eaa2cdf240dbc6986e5524d369bad3018b0433cc121d1b4b697b24117369e40`. It replaces the rehearsal at
+`52abd6e6`, made before the revocation at sign-out was detached from the browser's request.
+
+### Environment and fixture
+
+Ubuntu 24.04.5 on WSL2, kernel 6.18.64.2; scratch homes. `claude` in that distribution is a shim to
+the owner's signed-in Windows `claude.exe` 2.1.346, so the model route ran in the owner's session on
+the Windows side. No vendor key was used (D-M5-3).
+
+### Exact tests and commands
+
+```
+harness-gate guarded --root ../.. --story harness:DSH-M5 --batch 52.14 --lane wsl --evidence <file>
+```
+
+Exit code 0; gates entry, require, inputs, build, preflight and scenarios passed.
+`DSH_REQUIRE_SCENARIOS=DH-E-BOOT-5,DH-E-EXT-3`. Preflight `TestSignedInRoutePreflight/claude-code`
+passed. Preflight of `service:hosted-oauth-mcp`: `DSH_HOSTED_OAUTH_MCP_URL` is unset, nobody
+provided it, so its two scenarios started nothing; the `preflight:` line of the runner file is their
+preflight record.
+
+### Run identifiers
+
+SHA-256 of the output, as the runner wrote it on the file's last line:
+`ec7c965783b2320f7f9dbc6c0b0c05f415565e419a123c1b1984dfcc150943e1`. Started 2026-12-24T10:27:15Z, ended
+10:30:31Z.
+
+### Results
+
+- DH-E-BOOT-5 `TestAgentAttachesAPluginAfterConsent`: passed (39.99 s).
+- DH-E-EXT-3 `TestAuthoredPluginNeedsApprovalToRun`: passed (135.75 s).
+- DH-E-CONNECT-3, DH-E-UISET-5: dropped (environment unavailable: hosted-oauth-mcp).
+
+### Cleanup evidence
+
+| Scenario | Before | After |
+| --- | --- | --- |
+| DH-E-BOOT-5 | source `[dsh-plugin.json plugin.py]`; home `[]` | source unchanged; home `[attached]`, attached copies `[]` |
+| DH-E-EXT-3 | home `[attached]`; authored `[]` | home `[attached]`, attached copies `[]`; authored `[dsh-plugin.json plugin.py]`, the agent's own work |
+
+While DH-E-EXT-3 ran, the approved copy lay under `attached/<session>/`. Afterwards the `attached`
+directory held no files. After the run the runner's scratch directory was gone and no process of it was
+left (checked by hand). The runner's secret scan of the file passed.
+
+### Open items
+
+DH-E-CONNECT-3 and DH-E-UISET-5 need the owner's hosted OAuth MCP service (H-16, H-17 and H-18 stay
+open). DH-D-BOOT-10 stays built, not done, until 52.14 is counted.
 
 ## ClosureRecord

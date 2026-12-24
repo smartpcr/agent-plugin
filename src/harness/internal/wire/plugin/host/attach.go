@@ -130,8 +130,9 @@ func (a *attachment) close() error {
 // Bind ties the manager to plugin.host's context ctx: attaches read the agents,
 // sessions and approval service there, and every agent created (resumed) gets
 // plugin-host/detached{not-restored} for each attachment its log left open,
-// since an attachment lives in its host's memory and is never restored. When
-// ctx unloads, every attachment is stopped with detached{host-unloaded}, though
+// since an attachment lives in its host's memory and is never restored; the
+// copies and state a killed host left go with it (extensions.md §6.3). When ctx
+// unloads, every attachment is stopped with detached{host-unloaded}, though
 // its agent lives on.
 func (m *Manager) Bind(ctx *cordis.Context) error {
 	m.root = ctx
@@ -147,8 +148,14 @@ func (m *Manager) Bind(ctx *cordis.Context) error {
 		if !ok {
 			return nil
 		}
-		_, err := CloseNotRestored(context.Background(), log)
-		return err
+		if _, err := CloseNotRestored(context.Background(), log); err != nil {
+			return err
+		}
+		// A file still held must not fail the resume; the next one tries again.
+		if err := m.dropLeft(log.ID()); err != nil {
+			ctx.Logger().Warnf("plugin.host: removing the attached copies session %s left: %v", log.ID(), err)
+		}
+		return nil
 	})
 	return err
 }
@@ -239,6 +246,10 @@ func (m *Manager) Attach(ctx context.Context, r plugin.AttachRequest) (plugin.De
 		return plugin.Descriptor{}, plugin.Errorf(plugin.ReasonCapabilityDenied,
 			fmt.Sprintf("an attached plugin may not hold %s", strings.Join(append(denied, credentialNote(man)...), ", ")))
 	}
+	dir, ok := m.attachedDir(r.Agent.Session)
+	if !ok {
+		return plugin.Descriptor{}, plugin.Errorf(plugin.ReasonUnavailable, fmt.Sprintf("session %q cannot hold a plugin: its id is not a directory name", r.Agent.Session))
+	}
 	key := attachKey{sess: r.Agent.Session, id: id}
 	a, err := m.reserve(key, r.Agent)
 	if err != nil {
@@ -272,7 +283,7 @@ func (m *Manager) Attach(ctx context.Context, r plugin.AttachRequest) (plugin.De
 		return plugin.Descriptor{}, err
 	}
 
-	root := filepath.Join(m.home, "plugins", "attached", string(r.Agent.Session), string(id))
+	root := filepath.Join(dir, string(id))
 	code, err := manifest.Copy(r.Dir, filepath.Join(root, "code"), rep.Digest)
 	if err != nil {
 		_ = os.RemoveAll(root)
@@ -570,7 +581,7 @@ func (m *Manager) startAttached(scope *cordis.Context, key attachKey, a *attachm
 			m.mu.Unlock()
 			// An attach still waiting for the first report learns of the stop.
 			settle(p.Descriptor())
-			return errors.Join(removeSoon(a.root), appendDetached(ctx, log, key.id, reason))
+			return errors.Join(m.dropCopy(key.sess, a.root), appendDetached(ctx, log, key.id, reason))
 		}
 		m.mu.Lock()
 		a.p, a.stop = p, stop
@@ -591,6 +602,62 @@ func (m *Manager) startAttached(scope *cordis.Context, key attachKey, a *attachm
 	a.h, a.live = h, true
 	m.mu.Unlock()
 	return nil
+}
+
+// dropCopy removes the approved copy at root and, once no attachment of sess is
+// reserved, the session's directory. A reservation comes before its copy, so an
+// attach under way keeps the directory.
+func (m *Manager) dropCopy(sess session.ID, root string) error {
+	if err := removeSoon(root); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for k := range m.attached {
+		if k.sess == sess {
+			return nil
+		}
+	}
+	_ = os.Remove(filepath.Dir(root)) // it stays while anything is in it
+	return nil
+}
+
+// attachedDir is the directory of sess's approved copies,
+// <home>/plugins/attached/<session>. An id can come from a client, so one that
+// does not name exactly one directory there has none: a separator or ".." leads
+// elsewhere, and Windows reads a trailing dot or space as another session's name.
+func (m *Manager) attachedDir(sess session.ID) (string, bool) {
+	s := string(sess)
+	if !filepath.IsLocal(s) || strings.ContainsAny(s, `/\:`) || strings.TrimRight(s, ". ") != s {
+		return "", false
+	}
+	return filepath.Join(m.home, "plugins", "attached", s), true
+}
+
+// dropLeft removes what an earlier host left of sess's attachments, unless this
+// host holds one. The lock keeps an attach from reserving, and so from copying,
+// meanwhile. Only a directory of exactly sess's name goes: where a file system
+// ignores case, another session's directory answers to it too.
+func (m *Manager) dropLeft(sess session.ID) error {
+	dir, ok := m.attachedDir(sess)
+	if m.home == "" || !ok {
+		return nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for k := range m.attached {
+		if strings.EqualFold(string(k.sess), string(sess)) {
+			return nil
+		}
+	}
+	all, err := os.ReadDir(filepath.Dir(dir))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil || !slices.ContainsFunc(all, func(e os.DirEntry) bool { return e.Name() == string(sess) }) {
+		return err
+	}
+	return os.RemoveAll(dir)
 }
 
 // removeSoon removes dir, retrying briefly while a just-stopped tree's files

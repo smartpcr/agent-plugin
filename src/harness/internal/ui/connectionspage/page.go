@@ -98,10 +98,13 @@ var views = template.Must(ui.Template("connectionspage").Parse(
 		`<form class="settings-field" id="account-{{.Server}}-form" hx-target="#account-{{.Server}}-answer" hx-swap="outerHTML"><input type="hidden" name="_token" value="{{.Token}}">` +
 		`{{if .Link}}<button type="submit" class="k-button" data-size="sm" id="account-{{.Server}}-link" hx-post="{{.Path}}/authorize">{{t .Link}}</button> {{end}}` +
 		`{{if .Unlink}}<button type="submit" class="k-button" data-size="sm" id="account-{{.Server}}-unlink" hx-post="{{.Path}}/sign-out">{{t "settings.connections.account.unlink"}}</button>{{end}}</form>{{template "connections.slot" .Slot}}</div>{{end}}` +
-		`{{define "connections.answer"}}<div class="settings-note" id="{{.Slot}}-answer" role="status" data-outcome="{{.Outcome}}">` +
+		`{{define "connections.answer"}}<div class="settings-note" id="{{.Slot}}-answer" role="status" data-outcome="{{.Outcome}}"{{with .Revocation.Outcome}} data-revocation="{{.}}"{{end}}>` +
 		`{{if .URL}}<a id="account-{{.Server}}-authorize" href="{{.URL}}" target="_blank" rel="noopener noreferrer">{{t "settings.connections.account.open" .Server}}</a>` +
-		`{{else if eq .Outcome "unlinked"}}{{t "settings.connections.account.done" .Server}}{{else if eq .Outcome "installed"}}{{t "settings.connections.connectors.installed" .Server}}` +
+		`{{else if eq .Outcome "unlinked"}}{{t "settings.connections.account.done" .Server}}{{template "connections.revocation" .Revocation}}{{else if eq .Outcome "installed"}}{{t "settings.connections.connectors.installed" .Server}}` +
 		`{{else if eq .Outcome "verified"}}{{t "settings.connections.connectors.verified" .Server}}{{else if .Problem}}{{t "settings.connections.account.failed"}} <code>{{.Problem}}</code>{{end}}</div>{{end}}` +
+		`{{define "connections.revocation"}}{{if eq .Outcome "accepted"}} {{t "settings.connections.account.revoked"}}` +
+		`{{else if eq .Outcome "failed"}} {{t "settings.connections.account.unconfirmed"}} <code>{{.Reason}}</code>. {{t "settings.connections.account.remove"}}` +
+		`{{else if eq .Outcome "unsupported"}} {{t "settings.connections.account.unrevocable"}} {{t "settings.connections.account.remove"}}{{end}}{{end}}` +
 		`{{define "connections.spent"}}<div id="account-{{.}}-authorize" hx-swap-oob="delete"></div>{{end}}` +
 		`{{define "connections.connectors"}}<section class="settings-card" id="connections-connectors" aria-labelledby="connections-connectors-title"{{if .OOB}} hx-swap-oob="true"{{end}}><h2 id="connections-connectors-title">{{t "settings.connections.connectors"}}</h2>` +
 		`{{if not .ShowConnectors}}<p class="settings-note" id="connections-held">{{t "settings.connections.held"}}</p>` +

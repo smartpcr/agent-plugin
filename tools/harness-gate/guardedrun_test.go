@@ -5,7 +5,10 @@ import (
 	"context"
 	"debug/buildinfo"
 	"errors"
+	"fmt"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -40,7 +43,7 @@ not a row
 		g.plan.Scenarios = append(g.plan.Scenarios, acceptance.Scenario{ID: id})
 	}
 	var w bytes.Buffer
-	g.rows(&w, reportResults(report))
+	g.rows(&w, reportResults(report), nil)
 	want := strings.Join([]string{
 		"row: | DH-E-STORE-1 | Windows | guarded | required | scratch home | 0123456 | passed | |",
 		"row: | DH-E-STORE-6 | Windows | guarded | required | scratch home | 0123456 | failed | |",
@@ -78,7 +81,7 @@ func TestGuardedM3RowsCarryIndexEvidence(t *testing.T) {
 	got := map[string]string{"DH-E-HUMAN-2": "passed", "DH-E-BOOT-2": "passed"}
 	g := &guardedRun{story: m3Story, stage: "DH-S-21", lane: guarded.WSL, commit: "0123abcdef", index: x, record: record, plan: plan}
 	var w bytes.Buffer
-	g.rows(&w, got)
+	g.rows(&w, got, nil)
 	want := strings.Join([]string{
 		"row: | DH-E-HUMAN-2 | Linux (WSL) | guarded | required | real-model | scratch home | 0123abc | passed | artifacts/harness/DH-S-21-guarded-wsl.txt |",
 		"row: | DH-E-BOOT-2 | Linux (WSL) | guarded | required | no-model | scratch home | 0123abc | passed | artifacts/harness/DH-S-21-guarded-wsl.txt |",
@@ -113,7 +116,7 @@ func TestGuardedM3RowsCarryIndexEvidence(t *testing.T) {
 	}
 	// No index read and no record written: Evidence and Artifacts stay empty.
 	w.Reset()
-	(&guardedRun{story: m3Story, lane: guarded.WSL, commit: "0123abcdef", plan: plan}).rows(&w, got)
+	(&guardedRun{story: m3Story, lane: guarded.WSL, commit: "0123abcdef", plan: plan}).rows(&w, got, nil)
 	if !strings.Contains(w.String(), "row: | DH-E-HUMAN-2 | Linux (WSL) | guarded | required |  | scratch home | 0123abc | passed |  |\n") {
 		t.Errorf("rows without an index or a record:\n%s", w.String())
 	}
@@ -529,6 +532,8 @@ func TestGuardedBatchUsage(t *testing.T) {
 		want string
 	}{
 		{[]string{"--lane", "wsl", "--story", "harness:DSH-M4", "--stage", "DH-S-27"}, "is one batch"},
+		{[]string{"--lane", "wsl", "--story", "harness:DSH-M5", "--stage", "DH-S-52"}, "is one batch"},
+		{[]string{"--lane", "windows", "--batch", "52.14"}, "does not run on the windows lane"},
 		{[]string{"--lane", "wsl", "--batch", "27.9"}, "does not run on the wsl lane"},
 		{[]string{"--lane", "wsl", "--batch", "27.8", "--stage", "DH-S-28"}, "not of harness:DSH-M4 DH-S-28"},
 		{[]string{"--lane", "wsl", "--batch", "27.8", "--story", "harness:DSH-M2"}, "not a build stage of harness:DSH-M2"},
@@ -553,7 +558,7 @@ func TestGuardedBatchRowsExcludeMacOS(t *testing.T) {
 		g.plan.Scenarios = append(g.plan.Scenarios, acceptance.Scenario{ID: id})
 	}
 	var w bytes.Buffer
-	g.rows(&w, map[string]string{"DH-E-FS-4": "passed", "DH-E-CLI-1": "passed", "DH-E-CLI-2": "failed"})
+	g.rows(&w, map[string]string{"DH-E-FS-4": "passed", "DH-E-CLI-1": "passed", "DH-E-CLI-2": "failed"}, nil)
 	want := strings.Join([]string{
 		"row: | DH-E-FS-4 | Linux (WSL) | guarded | required | scratch home and repository | 0123456 | passed | |",
 		"row: | DH-E-CLI-1 | Linux (WSL) | guarded | required | scratch home and repository | 0123456 | passed | |",
@@ -569,7 +574,7 @@ func TestGuardedBatchRowsExcludeMacOS(t *testing.T) {
 	}
 	b9 := guarded.Batches["27.9"]
 	w.Reset()
-	(&guardedRun{lane: guarded.Windows, commit: "0123456", batch: &b9, plan: acceptance.Plan{Scenarios: []acceptance.Scenario{{ID: "DH-E-SANDBOX-4"}}}}).rows(&w, nil)
+	(&guardedRun{lane: guarded.Windows, commit: "0123456", batch: &b9, plan: acceptance.Plan{Scenarios: []acceptance.Scenario{{ID: "DH-E-SANDBOX-4"}}}}).rows(&w, nil, nil)
 	if strings.Contains(w.String(), "macOS") || !strings.Contains(w.String(), "| DH-E-SANDBOX-4 | Windows | guarded | required | scratch Windows account |") {
 		t.Errorf("27.9 rows:\n%s", w.String())
 	}
@@ -923,5 +928,121 @@ func TestGuardedM4EntryReadsTheStep(t *testing.T) {
 		if err := ok.Run(context.Background(), io.Discard); err != nil {
 			t.Errorf("%s with built-through DH-S-26: %v; want admitted", step, err)
 		}
+	}
+}
+
+// Batch 52.14's hosted IDs are recorded dropped when nobody named their service,
+// start once its discovery document loads, and stop the whole batch when it does
+// not; no line prints the service's address.
+func TestGuardedBatch5214Provided(t *testing.T) {
+	b := guarded.Batches["52.14"]
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/.well-known/oauth-protected-resource" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = io.WriteString(w, `{"authorization_servers": ["https://issuer.example"]}`)
+	}))
+	gone := httptest.NewServer(http.NotFoundHandler())
+	gone.Close()
+	defer srv.Close()
+	for _, tc := range []struct {
+		name, url string
+		run       []string
+		log, err  string
+	}{
+		{"unset", "", []string{"DH-E-BOOT-5", "DH-E-EXT-3"}, "is unset: nobody provided it; DH-E-CONNECT-3, DH-E-UISET-5 start nothing\n", ""},
+		{"served", srv.URL, b.IDs, "the discovery document of " + guarded.HostedMCPInput + " loads\n", ""},
+		{"unreachable", gone.URL, nil, "", "no scenario is started: batch 52.14: fail (preflight: hosted-oauth-mcp)"},
+	} {
+		g := &guardedRun{story: closure.M5Story, stage: "DH-S-52", lane: guarded.WSL, batch: &b, record: "r.txt"}
+		var w bytes.Buffer
+		run, err := g.provided(t.Context(), b.IDs, func(string) (string, bool) { return tc.url, tc.url != "" }, &w)
+		if !slices.Equal(run, tc.run) || !strings.Contains(w.String(), tc.log) || (err != nil) != (tc.err != "") || err != nil && !strings.Contains(err.Error(), tc.err) {
+			t.Errorf("%s: runs %v (%v)\n%s", tc.name, run, err, w.String())
+		}
+		if all := w.String() + fmt.Sprint(err); tc.url != "" && strings.Contains(all, strings.TrimPrefix(tc.url, "http://")) {
+			t.Errorf("%s: the service's address is printed: %s", tc.name, all)
+		}
+		// The rows: what ran names its programs and account class, what did not
+		// names neither.
+		var want []string
+		got, ev := map[string]string{}, []string{"TestOther: versions: Other 9"}
+		row := func(id, cells string) {
+			want = append(want, "row: | "+id+" | 52.14 | "+guarded.WSL.Variant()+" | guarded | "+b.Environment+" | 0123456 | "+cells+" |\n")
+		}
+		switch tc.name {
+		case "unset":
+			got["DH-E-BOOT-5"] = "passed"
+			ev = append(ev, "Test0: versions: Claude Code 2.1; Chromium 150.0.7000.9; Python 3.12.3")
+			row("DH-E-BOOT-5", "passed | r.txt | Claude Code 2.1; Chromium 150.0.7000.9; Python 3.12.3 | signed-in-route")
+			row("DH-E-EXT-3", "not run (no report row) | r.txt |  | none")
+			row("DH-E-CONNECT-3", "dropped (environment unavailable: hosted-oauth-mcp) | r.txt |  | none")
+			row("DH-E-UISET-5", "dropped (environment unavailable: hosted-oauth-mcp) | r.txt |  | none")
+		case "served":
+			got["DH-E-EXT-3"], got["DH-E-CONNECT-3"], got["DH-E-UISET-5"] = "skipped", "passed", "failed"
+			ev = append(ev, "Test2: versions: Chromium 150.0.7000.9", "Test2: versions: Chromium 150.0.7000.9")
+			row("DH-E-EXT-3", "skipped | r.txt |  | none")
+			row("DH-E-CONNECT-3", "passed | r.txt | Chromium 150.0.7000.9 | hosted test account")
+			row("DH-E-UISET-5", "failed | r.txt |  | hosted test account")
+		}
+		g.commit = "0123456789abcdef"
+		for i, id := range run {
+			g.plan.Scenarios = append(g.plan.Scenarios, acceptance.Scenario{ID: id, Test: fmt.Sprintf("Test%d", i)})
+		}
+		w.Reset()
+		g.rows(&w, got, ev)
+		for _, want := range want {
+			if !strings.Contains(w.String(), want) {
+				t.Errorf("rows:\n%s\nwant %s", w.String(), want)
+			}
+		}
+	}
+}
+
+// A planned scenario that logged no listing its batch names fails the run.
+func TestGuardedBatch5214Listings(t *testing.T) {
+	b := guarded.Batches["52.14"]
+	g := &guardedRun{batch: &b}
+	g.plan.Scenarios = []acceptance.Scenario{{ID: "DH-E-EXT-3", Test: "TestIt"}}
+	var ev []string
+	for _, l := range b.Listings["DH-E-EXT-3"] {
+		ev = append(ev, "TestIt: "+l+": []")
+	}
+	if err := g.listings(ev); err != nil {
+		t.Errorf("every listing logged: %v", err)
+	}
+	if err := g.listings(ev[1:]); err == nil || !strings.Contains(err.Error(), "DH-E-EXT-3 logged no listing") {
+		t.Errorf("a missing listing: %v", err)
+	}
+}
+
+// A 52.14 run is a rehearsal while DH-S-48 is open, and says so in the line the
+// stage record copies; a stage it needs that is not built does not refuse it, and is
+// named as not counted (P-213).
+func TestGuardedM5EntryIsARehearsal(t *testing.T) {
+	tree := func(through string) string {
+		root := t.TempDir()
+		dir := filepath.Join(root, "test", "harness")
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		index := "built-through: " + through + "\nstages:\n  DH-S-52: []\n"
+		if err := os.WriteFile(filepath.Join(dir, "acceptance-index.yaml"), []byte(index), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return root
+	}
+	var w bytes.Buffer
+	if err := guardedM5Entry(tree("DH-S-47"), "DH-S-52", "52.14", &w); err != nil {
+		t.Fatalf("%v\n%s", err, w.String())
+	}
+	if !strings.HasSuffix(w.String(), "\nRun kind: rehearsal\n") || !strings.Contains(w.String(), "entry: not counted: ") {
+		t.Errorf("the entry prints:\n%s", w.String())
+	}
+	w.Reset()
+	err := guardedM5Entry(tree("DH-S-37"), "DH-S-52", "52.14", &w)
+	if err != nil || !strings.Contains(w.String(), "entry: not counted: DH-S-52: entry needs DH-S-43 built") || !strings.HasSuffix(w.String(), "\nRun kind: rehearsal\n") {
+		t.Errorf("with DH-S-43 not built: %v\n%s", err, w.String())
 	}
 }

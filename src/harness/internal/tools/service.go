@@ -75,6 +75,23 @@ type FinalShaper interface {
 	ShapeFinal(ctx *cordis.Context, id string, s Shaper) (*cordis.EffectHandle, error)
 }
 
+// Refusal gives the reason a call cannot run, or nil. d is the declaration the
+// step holds, or nil for a name that is no tool of the step and is registered
+// nowhere. The reason's Code and Msg are the model's answer; the other fields are
+// not read. It is asked on the batch's coordinator and must not call the Service.
+type Refusal func(ctx context.Context, name string, d *Declaration) *Error
+
+// Refuser is the optional part of a Service that files a refusal, named id in
+// results, in the layer of ctx's scope. Resolve asks it before a call starts, so a
+// reason ends the call with its tool/result alone: no tool/call, no approval. It
+// is asked for every tool the step holds, and for a missed name only when the
+// calling agent's chain holds the layer and no restriction nearer to the agent
+// refuses the name. The nearest layer's reason is the answer. A panic refuses a
+// held tool with tools/denied and leaves a missed name tools/not-started.
+type Refuser interface {
+	Refuse(ctx *cordis.Context, id string, f Refusal) (*cordis.EffectHandle, error)
+}
+
 // Replacer is the optional part of a Service that swaps one registered set for
 // another in one step (a connector's whole-generation swap, DH-ADR-CONNECT-4).
 type Replacer interface {
