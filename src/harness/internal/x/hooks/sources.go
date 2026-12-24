@@ -325,11 +325,12 @@ func (l loaded) command(r dialect.Rule, f facts) Command {
 	if l.PluginRoot != "" {
 		vars["CLAUDE_PLUGIN_ROOT"] = l.PluginRoot
 	}
-	var pairs []string
+	var pairs, env []string
 	for _, k := range []string{"CLAUDE_PROJECT_DIR", "CLAUDE_PLUGIN_ROOT"} {
 		if v, ok := vars[k]; ok {
 			c.Env = append(c.Env, k+"="+v)
 			pairs = append(pairs, "${"+k+"}", v)
+			env = append(env, "${"+k+"}", "${env:"+k+"}")
 		}
 	}
 	switch {
@@ -340,7 +341,9 @@ func (l loaded) command(r dialect.Rule, f facts) Command {
 			c.Argv = append(c.Argv, expand.Replace(a))
 		}
 	case r.Shell == "powershell":
-		c.PowerShell = r.Command
+		// There ${NAME} is a PowerShell variable. As in Claude Code it becomes the
+		// environment's, whose value is never parsed as code.
+		c.PowerShell = strings.NewReplacer(env...).Replace(r.Command)
 	default:
 		c.Line = r.Command
 	}

@@ -109,3 +109,26 @@ func TestPowerShellGuardOfAHookFileBlocks(t *testing.T) {
 		})
 	}
 }
+
+// The path placeholders of a shell: powershell command name the environment's
+// values, and a path with a space, a quote or a $ is not parsed as code.
+func TestPowerShellPathPlaceholders(t *testing.T) {
+	needPwsh(t)
+	project, plugin := filepath.Join(t.TempDir(), "it's my $HOME project"), filepath.Join(t.TempDir(), "it's my $HOME plugin")
+	for dir, says := range map[string]string{project: "project says no", plugin: "plugin says no"} {
+		must(0, os.Mkdir(dir, 0o700))
+		must(0, os.WriteFile(filepath.Join(dir, "guard.ps1"), []byte("[Console]::Error.WriteLine('"+says+"')\nexit 2\n"), 0o600))
+	}
+	for name, want := range map[string]string{"CLAUDE_PROJECT_DIR": "project says no", "CLAUDE_PLUGIN_ROOT": "plugin says no"} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "hooks.json")
+			must(0, os.WriteFile(path, must(json.Marshal(map[string]any{"hooks": map[string]any{"PreToolUse": []any{map[string]any{
+				"hooks": []any{map[string]any{"type": "command", "shell": "powershell", "command": `& "${` + name + `}/guard.ps1"`}}}}}})), 0o600))
+			p := newPlant(t, project, refusing{}, hooks.Config{Sources: []hooks.Source{{Dialect: dialect.ClaudeCode, Path: path, PluginRoot: plugin, Confine: hooks.ConfineNone}}}, calls(1)...)
+			p.ask("go")
+			if p.bodies.Load() != 0 || !strings.Contains(p.sent(1), want) {
+				t.Errorf("the tool ran %d times; the model was told %s", p.bodies.Load(), p.sent(1))
+			}
+		})
+	}
+}

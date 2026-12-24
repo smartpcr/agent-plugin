@@ -137,7 +137,7 @@ type Runtime interface {
 
 ### 6.2 Contracts
 
-**The hook protocol.** One process per hook per event. Standard input is one JSON object (`claude-code` adds a newline, `codex` does not: `x/hooks-codex/src/index.ts:152`). The environment is the scrubbed environment of the one process starter plus `CLAUDE_PROJECT_DIR` for the `claude-code` dialect; the working directory is the session's current directory. A hook receives **no call token**, so it cannot call tools ([DH-ADR-8](../design.md#dh-adr-8)).
+**The hook protocol.** One process per hook per event. Standard input is one JSON object (`claude-code` adds a newline, `codex` does not: `x/hooks-codex/src/index.ts:152`). The environment is the scrubbed environment of the one process starter plus `CLAUDE_PROJECT_DIR` for the `claude-code` dialect and `CLAUDE_PLUGIN_ROOT` for a source with `pluginRoot`. A command with `args` has `${NAME}` of these two replaced by its value; one with `shell: "powershell"` has it rewritten to `${env:NAME}`, as Claude Code does. The working directory is the session's current directory. A hook receives **no call token**, so it cannot call tools ([DH-ADR-8](../design.md#dh-adr-8)).
 
 | The hook's outcome | Meaning |
 |---|---|
