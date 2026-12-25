@@ -273,8 +273,9 @@ func rule9(t *testing.T) Rule {
 }
 
 // TestDshDependsOnNoChromedp is rule 9 over `go list -deps ./cmd/dsh` of the real
-// module: the product's dependency list has no chromedp path, and the browser
-// test kit, which does import chromedp, is the only importer (M3-C-5).
+// module: the product reaches chromedp only through internal/x/browsercdp, the
+// cdp browser provider (C204), and never through the browser test kit, which
+// does import chromedp (M3-C-5).
 func TestDshDependsOnNoChromedp(t *testing.T) {
 	t.Parallel()
 	dir := moduleDirs[HarnessModule]
@@ -283,8 +284,16 @@ func TestDshDependsOnNoChromedp(t *testing.T) {
 		t.Fatalf("go list -deps ./cmd/dsh did not list %s", DshCommand)
 	}
 	for _, p := range deps {
-		if within(p.ImportPath, ChromedpModule) {
+		if p.ImportPath == BrowserPackage {
 			t.Errorf("go list -deps ./cmd/dsh lists %s", p.ImportPath)
+		}
+		if within(p.ImportPath, ChromedpModule) || p.ImportPath == BrowserCDPPackage {
+			continue
+		}
+		for _, imp := range p.Imports {
+			if within(imp, ChromedpModule) {
+				t.Errorf("%s, linked into dsh, imports %s", p.ImportPath, imp)
+			}
 		}
 	}
 	for _, v := range rule9(t).Check(deps) {
@@ -294,6 +303,26 @@ func TestDshDependsOnNoChromedp(t *testing.T) {
 	i := slices.IndexFunc(all, func(p Package) bool { return p.ImportPath == BrowserPackage })
 	if i < 0 || !slices.ContainsFunc(all[i].Imports, func(imp string) bool { return within(imp, ChromedpModule) }) {
 		t.Fatalf("%s does not import chromedp; rule 9 guards nothing", BrowserPackage)
+	}
+}
+
+// TestRule9AllowsOnlyTheProviderChain: dsh may reach chromedp through
+// internal/x/browsercdp, and a second chain beside it still fails, as does the
+// browser test kit.
+func TestRule9AllowsOnlyTheProviderChain(t *testing.T) {
+	chromedp, ui := ChromedpModule+"/chromedp", HarnessModule+"/internal/ui"
+	pkgs := []Package{
+		{ImportPath: DshCommand, Imports: []string{BrowserCDPPackage}},
+		{ImportPath: BrowserCDPPackage, Imports: []string{chromedp}},
+		{ImportPath: chromedp, Imports: []string{ChromedpModule + "/cdproto"}},
+	}
+	if got := rule9(t).Check(pkgs); len(got) != 0 {
+		t.Fatalf("the provider's chain = %q, want none", got)
+	}
+	pkgs[0].Imports = []string{BrowserCDPPackage, ui, BrowserPackage}
+	got := rule9(t).Check(append(pkgs, Package{ImportPath: ui, Imports: []string{chromedp}}))
+	if len(got) != 2 || !strings.Contains(got[0], ui+" -> "+chromedp) || !strings.Contains(got[1], BrowserPackage) {
+		t.Fatalf("a second chain and the test kit = %q, want both named", got)
 	}
 }
 
