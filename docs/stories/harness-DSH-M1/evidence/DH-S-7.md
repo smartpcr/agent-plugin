@@ -106,6 +106,24 @@ budget gate gives its child `TMP`, `TEMP` and `TMPDIR` = `RUNNER_TEMP` whenever
 that variable is set (`BudgetEnv`). This chooses only where the test's files go;
 the budget values are unchanged.
 
+**The append budget is read against the disk on Linux (2026-12-25, harness:DSH-M5
+P-235).** In December the disk under the WSL lane has had two speeds: a synced 4 KiB
+write takes about 1 ms at the median, or about 5 ms, and the append follows it. A WSL
+lane record of 2026-12-25 measured an append p95 of 17.8 ms, and two of three runs
+alone went over 10 ms, with no change to the store. On Linux the test now also writes
+and syncs one 4 KiB page on the same disk after each append (`F-2 disk sync`), and
+then makes the same appends to a store in `/dev/shm`, which has no disk
+(`F-2 append (no disk)`). An append p95 within its budget passes, as before. One over
+it passes only when all three hold: the p95 without a disk is at most a quarter of the
+budget, the excess is no more than what the disk's own sync p95 has over that quarter,
+and the append p50 is at most 1.5 times the disk's. The first keeps a slow tail of the
+store itself from passing as a slow disk: in WSL it measures 0.15 to 0.4 ms, and
+12 ms added to every tenth append failed every trial run. The memory run needs 16 MiB free
+in `/dev/shm`; the store takes under 5 MB. Where that room is missing, before the run or
+after a failed append, the test says so (`F-2 no memory file system`) and the check is as
+before, as it is on Windows; an error with room left is the store's and fails the test.
+The budget values, and the checks on open and append + flush, are unchanged.
+
 The figures are printed with the prefix `F-2` for this record. The budgets are
 asserted in uninstrumented builds, which is how the budget gate runs `TestBudget*`:
 alone and without `-race` (QG-7). The test gate also runs the test under `-race`,
