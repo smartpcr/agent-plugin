@@ -498,6 +498,8 @@ var codes = map[herr.Reason]int{
 	"goal/stale":               Busy,
 	"goal/state-corrupt":       Failed,
 
+	"hooks/trust-refused": Denied,
+
 	"identity/not-enabled": Denied,
 
 	"office/busy":                     Busy,
