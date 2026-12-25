@@ -5,7 +5,9 @@ package web
 import (
 	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -42,7 +44,7 @@ func TestLaneDictationIntoTheComposer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg, err := json.Marshal(map[string]any{"command": launcher.Build(t, ".", speechStubPackage), "args": []string{"{wav}"}})
+	cfg, err := json.Marshal(map[string]any{"command": laneRecogniser(t), "args": []string{"{wav}"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -160,6 +162,43 @@ func TestLaneDictationIntoTheComposer(t *testing.T) {
 	if after := r.transcript(t); len(after) != len(before) {
 		t.Fatalf("dictation sent: the transcript went from %q to %q", before, after)
 	}
+}
+
+// laneRecogniser builds the test kit's recogniser where the confined provider
+// can start it. On Linux a sandbox with a write root mounts a private /tmp,
+// which hides a program in the test's temporary directory; there it is copied
+// to the user cache instead.
+func laneRecogniser(t *testing.T) string {
+	t.Helper()
+	bin := launcher.Build(t, ".", speechStubPackage)
+	if runtime.GOOS != "linux" {
+		return bin
+	}
+	cache, err := os.UserCacheDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(cache, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dir, err := os.MkdirTemp(cache, "dsh-lane-speech-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.RemoveAll(dir); err != nil {
+			t.Errorf("remove the recogniser's directory: %v", err)
+		}
+	})
+	prog, err := os.ReadFile(bin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(dir, filepath.Base(bin))
+	if err := os.WriteFile(out, prog, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return out
 }
 
 // logSpeechErrors logs the host's own x.speech lines, each with the line its
