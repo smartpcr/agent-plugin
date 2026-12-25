@@ -185,13 +185,36 @@ func TestStubbornServerIsKilled(t *testing.T) {
 func TestServerThatStopsReadingCannotHoldTheClient(t *testing.T) {
 	s := startStub(t, stublsp.Options{Deaf: true}, ServerConfig{ShutdownTimeout: 200 * time.Millisecond, KillGrace: 100 * time.Millisecond}, nil)
 	big := fixture + "// " + strings.Repeat("x", 2_000_000) + "\n"
-	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	start := time.Now()
-	_, err := s.p.Query(ctx, lsp.Query{Operation: lsp.OpDefinition, Root: s.root, Path: filepath.Join(s.root, "a.go"),
-		Text: big, Position: lsp.Position{Line: 4, Character: 14}})
-	if err == nil || time.Since(start) > 20*time.Second {
-		t.Fatalf("query against a deaf server: %v after %s", err, time.Since(start))
+	ended := make(chan error, 1)
+	go func() {
+		_, err := s.p.Query(ctx, lsp.Query{Operation: lsp.OpDefinition, Root: s.root, Path: filepath.Join(s.root, "a.go"),
+			Text: big, Position: lsp.Position{Line: 4, Character: 14}})
+		ended <- err
+	}()
+	// The query's 2 s start when the stub has stopped reading, which a loaded
+	// machine can delay past any fixed deadline.
+	up, stop := context.WithTimeout(t.Context(), time.Minute)
+	defer stop()
+	procwait.Until(up, t, func() bool {
+		b, _ := os.ReadFile(s.log)
+		return strings.Contains(string(b), `"initialized"`)
+	})
+	time.Sleep(2 * time.Second)
+	select {
+	case err := <-ended:
+		t.Fatalf("the query did not wait on the deaf server: %v", err)
+	default:
+	}
+	cancel()
+	select {
+	case err := <-ended:
+		if err == nil {
+			t.Fatal("query against a deaf server: no error")
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("the query outlived its context by 20s")
 	}
 	pid := s.runs(t)[0].pid
 	closed := make(chan error, 1)
