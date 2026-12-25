@@ -870,8 +870,11 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   run again. #953 has merged, so the row now wants the block *No-lane proof (P-224), after the merge* (P-231, P-232):
   it fetches H from that block's Git bundle into a temporary repository, never into the checkout, and fails when H
   changes more than test files, or when those files are not the ones of this worktree (of this stage's e2e PR, once
-  it has one). It fetches nothing itself, so the checkout must hold `origin/main`, the head of #953 and its squash
-  commit. `TestWte*` holds the cases it must refuse. The suite uses the `mapc` suite's
+  it has one). It fetches nothing into the checkout, which must have its full history and hold `origin/main`, the head
+  of #953, its squash commit (on `main`) and the current head of the e2e PR, #961; without one of them the row stops
+  with `fail (preflight: service:repo-files)`. A squash merge leaves neither PR's head on `main`, so run this first, and
+  again after a push to #961: `git fetch origin main refs/pull/953/head refs/pull/961/head`.
+  `TestWte*` holds the cases it must refuse. The suite uses the `mapc` suite's
   scenario TB and the `mcr` suite's step trace and command runner. It takes 1 to 2 minutes, and nearly
   10 on a machine that also runs a lane, so keep the `-timeout`:
   `GOWORK=off go -C src/harness test -v -count=1 -timeout 20m -tags e2e -run '^TestE2E_worktrees_and_code_host_status_worktree_enter_exit_and_owned_cleanup$' ./test/e2e/harness-DSH-M5/`.
