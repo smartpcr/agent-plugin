@@ -408,8 +408,9 @@ const duty = "worktree.sweep"
 
 // Sweep is the start-up pass, run by one host of the home at a time: it marks
 // the operations of dead hosts uncertain and hands them to report, then cleans
-// up after sessions deleted while no host had this component mounted, trying
-// again what an earlier cleanup retained.
+// up after sessions deleted or archived whose own cleanup never ran, because no
+// host had this component mounted or it stopped first, trying again what an
+// earlier cleanup retained.
 func (s *Seam) Sweep(ctx context.Context, report func(Op)) error {
 	_, err := s.d.Home.RunDuty(ctx, duty, 0, func(ctx context.Context) error {
 		ops, err := s.j.sweep(ctx)
@@ -419,7 +420,7 @@ func (s *Seam) Sweep(ctx context.Context, report func(Op)) error {
 		if err != nil {
 			return err
 		}
-		return s.reap(ctx, func(o Op) bool { return o.State != Running && o.State != Uncertain })
+		return s.reap(ctx, s.d.Archived, func(o Op) bool { return o.State != Running && o.State != Uncertain })
 	})
 	return errors.Join(err, s.d.Home.ReleaseDuty(context.WithoutCancel(ctx), duty))
 }
@@ -427,10 +428,12 @@ func (s *Seam) Sweep(ctx context.Context, report func(Op)) error {
 // Reap cleans up after sessions another process deleted (`dsh session delete`),
 // which raises no event here. What a cleanup retained waits for the next start.
 func (s *Seam) Reap(ctx context.Context) error {
-	return s.reap(ctx, func(o Op) bool { return o.State == Done || o.State == Removed })
+	return s.reap(ctx, nil, func(o Op) bool { return o.State == Done || o.State == Removed })
 }
 
-func (s *Seam) reap(ctx context.Context, of func(Op) bool) error {
+// reap cleans up after the sessions of the rows of picks: those that no longer
+// exist and, unless archived is nil, those it says are archived.
+func (s *Seam) reap(ctx context.Context, archived func(context.Context, session.ID) (bool, error), of func(Op) bool) error {
 	rows, err := s.j.rows(ctx, of)
 	if err != nil {
 		return err
@@ -445,6 +448,11 @@ func (s *Seam) reap(ctx context.Context, of func(Op) bool) error {
 		_, err := s.d.Store.Stat(ctx, string(o.Session))
 		if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrDeleted) {
 			err = s.Cleanup(ctx, o.Session, CauseDelete)
+		} else if err == nil && archived != nil {
+			var is bool
+			if is, err = archived(ctx, o.Session); err == nil && is {
+				err = s.Cleanup(ctx, o.Session, CauseArchive)
+			}
 		}
 		errs = append(errs, err)
 	}

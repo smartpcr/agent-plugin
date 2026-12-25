@@ -448,6 +448,49 @@ func TestArchiveAndRestore(t *testing.T) {
 	}
 }
 
+// An archive whose event no host acted on, or whose cleanup an unload cut short,
+// is made good by the next start's sweep, for a session that is still archived.
+func TestSweepCleansUpAfterALostArchive(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		cfg      worktree.Config
+		cutShort bool
+		active   bool // the session is not archived
+		stays    bool
+	}{
+		"no event":        {},
+		"cut short":       {cutShort: true},
+		"not archived":    {active: true, stays: true},
+		"retainOnArchive": {cfg: worktree.Config{RetainOnArchive: true}, stays: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t, c.cfg)
+			h := r.session(t)
+			p := must(r.Create(bg, h.ID(), worktree.CreateRequest{Name: "tree"}))
+			must(r.Exit(bg, h.ID()))
+			r.active = map[session.ID]bool{h.ID(): c.active}
+			if c.cutShort {
+				ctx, unload := context.WithCancel(bg)
+				r.onTold = func(worktree.CleanupArgs) { unload() }
+				if err := r.Cleanup(ctx, h.ID(), worktree.CauseArchive); err == nil {
+					t.Fatal("the cleanup outlived the unload")
+				}
+				r.onTold = nil
+				if ps := must(r.Pending(bg, h.ID())); !exists(p.Path) || len(ps) != 1 || ps[0].State != worktree.Retained || ps[0].Reason != worktree.ReasonFailed {
+					t.Fatalf("after the unload: present %v, pending %+v", exists(p.Path), ps)
+				}
+			}
+			if err := r.Sweep(bg, func(worktree.Op) {}); err != nil {
+				t.Fatal(err)
+			}
+			if ps := must(r.Pending(bg, h.ID())); exists(p.Path) != c.stays || len(ps) != 0 || !slices.Contains(branches(t, r.repo), p.Branch) {
+				t.Fatalf("after the sweep: present %v, want %v; pending %+v, branches %v", exists(p.Path), c.stays, ps, branches(t, r.repo))
+			}
+		})
+	}
+}
+
 func TestCreateRefusals(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, worktree.Config{})
