@@ -1,6 +1,10 @@
 package update_test
 
 import (
+	"archive/tar"
+	"archive/zip"
+	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -9,6 +13,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/updatefeed"
@@ -225,5 +230,160 @@ func TestWindowsInstallRequiresAVerifiedSigner(t *testing.T) {
 				t.Fatalf("refused install ran the new file (%v) or touched the directory %q", probed, entries(t, dir))
 			}
 		})
+	}
+}
+
+// archiveOf is a release archive in goos's format whose one entry is name.
+func archiveOf(t *testing.T, goos, name string, data []byte) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	var err error
+	if goos == "windows" {
+		zw := zip.NewWriter(&buf)
+		w, cerr := zw.Create(name)
+		if cerr != nil {
+			t.Fatal(cerr)
+		}
+		_, err = w.Write(data)
+		err = errors.Join(err, zw.Close())
+	} else {
+		gz := gzip.NewWriter(&buf)
+		tw := tar.NewWriter(gz)
+		err = tw.WriteHeader(&tar.Header{Name: name, Typeflag: tar.TypeReg, Mode: 0o755, Size: int64(len(data))})
+		if err == nil {
+			_, err = tw.Write(data)
+		}
+		err = errors.Join(err, tw.Close(), gz.Close())
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+// Each platform's archive format installs, and one that cannot be read or does
+// not hold the program is refused with the old program untouched. Both formats
+// are read on every host: the format follows Install.GOOS.
+func TestInstallReadsEachPlatformsArchive(t *testing.T) {
+	for _, goos := range []string{"linux", "windows"} {
+		name := "dsh"
+		if goos == "windows" {
+			name = "dsh.exe"
+		}
+		good := archiveOf(t, goos, name, []byte("new program"))
+		for _, tc := range []struct {
+			name, says string
+			archive    []byte
+		}{
+			{"the program", "", good},
+			{"another file only", "the archive holds no " + name, archiveOf(t, goos, "README.md", []byte("read me"))},
+			{"the program under a directory", "the archive holds no " + name, archiveOf(t, goos, "bin/"+name, []byte("new program"))},
+			{"not an archive", "cannot read the archive", []byte("<html>not found</html>")},
+			{"cut short", "cannot read the archive", good[:len(good)/2]},
+			{"no file", "cannot read the archive", nil},
+		} {
+			t.Run(goos+"/"+tc.name, func(t *testing.T) {
+				dir := t.TempDir()
+				exe, archive := installFixtureFor(t, dir, goos, []byte("unused"))
+				if err := os.Remove(archive); err != nil {
+					t.Fatal(err)
+				}
+				if tc.archive != nil {
+					if err := os.WriteFile(archive, tc.archive, 0o644); err != nil {
+						t.Fatal(err)
+					}
+				}
+				before := sum(t, exe)
+				_, err := update.Install{Exe: exe, Archive: archive, GOOS: goos, Version: "2.0.0",
+					Probe: reportsVersion("v2.0.0"), Publisher: sameSigner}.Run(context.Background())
+				if tc.says == "" {
+					if got, _ := os.ReadFile(exe); err != nil || string(got) != "new program" {
+						t.Fatalf("program file = %q, %v", got, err)
+					}
+					return
+				}
+				wantReason(t, err, update.ReasonSwap)
+				if !strings.Contains(err.Error(), tc.says) {
+					t.Fatalf("error = %v, want it to say %q", err, tc.says)
+				}
+				if sum(t, exe) != before || !slices.Equal(entries(t, dir), []string{"dsh"}) {
+					t.Fatalf("a refused archive changed the program or its directory %q", entries(t, dir))
+				}
+			})
+		}
+	}
+}
+
+// An earlier update's .previous file is replaced; one that cannot be removed is
+// left alone and the old program gets a numbered name beside it.
+func TestThePreviousProgramNeverOverwritesOneThatIsKept(t *testing.T) {
+	for _, tc := range []struct {
+		name, want string
+		kept       bool
+	}{{"a leftover file", "dsh.previous", false}, {"one that cannot be removed", "dsh.previous-1", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			exe, archive := installFixture(t, dir, []byte("new program"))
+			held := filepath.Join(dir, "dsh.previous")
+			if tc.kept {
+				// A directory with a file in it cannot be removed on any platform.
+				if err := os.Mkdir(held, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				held = filepath.Join(held, "in-use")
+			}
+			if err := os.WriteFile(held, []byte("older program"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			previous, err := update.Install{Exe: exe, Archive: archive, GOOS: runtime.GOOS, Version: "2.0.0",
+				Probe: reportsVersion("2.0.0"), Publisher: sameSigner}.Run(context.Background())
+			if err != nil || filepath.Base(previous) != tc.want {
+				t.Fatalf("previous = %q, %v; want %s", previous, err, tc.want)
+			}
+			if got, _ := os.ReadFile(previous); string(got) != "old program" {
+				t.Fatalf("previous holds %q", got)
+			}
+			if got, err := os.ReadFile(held); tc.kept && (err != nil || string(got) != "older program") {
+				t.Fatalf("the kept file = %q, %v", got, err)
+			}
+		})
+	}
+}
+
+// When the new file cannot be put in place and the old one cannot be put back,
+// the error names where the old program is, and it is there.
+func TestAFailedPutBackSaysWhereTheOldProgramIs(t *testing.T) {
+	dir := t.TempDir()
+	exe, archive := installFixture(t, dir, []byte("new program"))
+	resolved, err := filepath.EvalSymlinks(exe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := update.Install{Exe: exe, Archive: archive, GOOS: runtime.GOOS, Version: "2.0.0",
+		Probe: reportsVersion("2.0.0"), Publisher: sameSigner}.WithRename(func(oldpath, newpath string) error {
+		if newpath == resolved {
+			return errors.New("access denied")
+		}
+		return os.Rename(oldpath, newpath)
+	})
+	_, err = in.Run(context.Background())
+	wantReason(t, err, update.ReasonSwap)
+	if !strings.Contains(err.Error(), "the old one is left at "+resolved+".previous") {
+		t.Fatalf("error = %v, want the old program's place", err)
+	}
+	if got, _ := os.ReadFile(resolved + ".previous"); string(got) != "old program" {
+		t.Fatalf("the named file holds %q", got)
+	}
+	if got := entries(t, dir); !slices.Equal(got, []string{"dsh.previous"}) {
+		t.Fatalf("directory = %q", got)
+	}
+}
+
+func TestOnlyARegularProgramFileIsOwned(t *testing.T) {
+	dir := t.TempDir()
+	for name, path := range map[string]string{"a directory": dir, "a missing file": filepath.Join(dir, "gone")} {
+		if err := update.Owned(path); herr.Kind(err) != update.ReasonNotOwned {
+			t.Errorf("%s: err = %v, want %s", name, err, update.ReasonNotOwned)
+		}
 	}
 }

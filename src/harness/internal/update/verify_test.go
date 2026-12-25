@@ -166,3 +166,41 @@ func TestAForeignSignedFeedRefusesTheManifestAndTheChecksums(t *testing.T) {
 		t.Fatalf("the archive was requested %d times after the checksums failed", n)
 	}
 }
+
+func TestChecksumLinesAreReadStrictly(t *testing.T) {
+	upper := strings.Repeat("AB", 32)
+	got, err := update.ParseSums([]byte(zeros + "  a.zip\r\n\r\n" + upper + " *b.tar.gz\r\n"))
+	if err != nil || len(got) != 2 || got["a.zip"] != zeros || got["b.tar.gz"] != strings.ToLower(upper) {
+		t.Fatalf("sums = %v, %v", got, err)
+	}
+	for name, line := range map[string]string{
+		"a short digest": "00  a.zip", "a digest that is not hex": strings.Repeat("z", 64) + "  a.zip",
+		"no name": zeros + "  ", "no separator": zeros,
+	} {
+		if _, err := update.ParseSums([]byte(zeros + "  ok.zip\n" + line + "\n")); herr.Kind(err) != update.ReasonManifest || !strings.Contains(err.Error(), "line 2") {
+			t.Errorf("%s: err = %v, want %s naming line 2", name, err, update.ReasonManifest)
+		}
+	}
+}
+
+// The archive must be the one both signed files name: its size and digest the
+// manifest's, and its digest the checksums' too.
+func TestAnArchiveMustMatchBothSignedFiles(t *testing.T) {
+	other := strings.Repeat("ab", 32)
+	p := update.Platform{File: "a.zip", Size: 3, SHA256: zeros}
+	if err := update.CheckArchive(p, map[string]string{"a.zip": zeros}, zeros, 3); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, listed, sum, says string
+		size                    int64
+	}{
+		{"another size", zeros, zeros, "is 2 bytes, the manifest says 3", 2},
+		{"another digest", other, other, "is not the manifest's", 3},
+		{"checksums disagree with the manifest", other, zeros, "is not the one SHA256SUMS lists", 3},
+	} {
+		if err := update.CheckArchive(p, map[string]string{"a.zip": tc.listed}, tc.sum, tc.size); herr.Kind(err) != update.ReasonDigest || !strings.Contains(err.Error(), tc.says) {
+			t.Errorf("%s: err = %v, want %s saying %q", tc.name, err, update.ReasonDigest, tc.says)
+		}
+	}
+}

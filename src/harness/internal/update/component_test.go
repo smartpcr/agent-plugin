@@ -383,3 +383,31 @@ func TestTheRolloutPercentageBoundaries(t *testing.T) {
 		}
 	}
 }
+
+// A stored number that is not a draw is reported and kept, never redrawn; a
+// draw that fails stores nothing, so the next start draws.
+func TestTheStoredDrawIsNeitherRedrawnNorHalfWritten(t *testing.T) {
+	ctx := context.Background()
+	db := openHome(t, filepath.Join(t.TempDir(), "home.db"))
+	if _, err := update.StoredDraw(ctx, db, bytes.NewReader(nil), nil); err == nil {
+		t.Fatal("a draw without randomness succeeded")
+	}
+	if got, err := update.StoredDraw(ctx, db, bytes.NewReader([]byte{42}), nil); err != nil || got != 42 {
+		t.Fatalf("the draw after a failed one = %d, %v; want 42", got, err)
+	}
+	type record struct {
+		Draw int `json:"draw"`
+	}
+	ns, err := kv.Open(ctx, db, kv.Spec[record]{Namespace: update.DrawNamespace, Version: 1, Authority: kv.Authoritative, Now: time.Now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ns.Update(ctx, func(tx *kv.Txn[record]) error { return tx.Put("rollout-draw", record{Draw: 100}) }); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if _, err := update.StoredDraw(ctx, db, failingRand{t}, nil); err == nil || !strings.Contains(err.Error(), "draw 100 is outside 0 to 99") {
+			t.Fatalf("err = %v, want the stored number refused", err)
+		}
+	}
+}

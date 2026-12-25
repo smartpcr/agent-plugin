@@ -9,7 +9,9 @@ import (
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/clock"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/updatefeed"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/update"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 )
 
 // dripFeed answers every request at once with a body that sends its bytes one
@@ -71,4 +73,52 @@ func TestABodyThatStopsSendingIsAbandoned(t *testing.T) {
 			t.Fatalf("stalled fetch: %v after %v", err, time.Since(start))
 		}
 	})
+}
+
+// A feed file is taken up to its limit and refused one byte over it; an answer
+// that is not the file, and a source that cannot be asked, are refused by name.
+func TestAFeedFileIsBoundedAndItsAbsenceIsNamed(t *testing.T) {
+	feed := &memFeed{files: map[string][]byte{"a": []byte("12345")}}
+	src := update.Source{Base: "https://updates.invalid/stable", Client: &http.Client{Transport: feed}}
+	ctx := context.Background()
+	if got, err := src.Fetch(ctx, "a", 5); err != nil || string(got) != "12345" {
+		t.Fatalf("at the limit: %q, %v", got, err)
+	}
+	if digest, n, err := src.Download(ctx, "a", 5, io.Discard); err != nil || n != 5 || len(digest) != 64 {
+		t.Fatalf("download at the limit: %q, %d, %v", digest, n, err)
+	}
+	fetch := func(s update.Source, file string) error { _, err := s.Fetch(ctx, file, 4); return err }
+	_, _, over := src.Download(ctx, "a", 4, io.Discard)
+	_, _, gone := src.Download(ctx, "b", 4, io.Discard)
+	for _, tc := range []struct {
+		name   string
+		err    error
+		reason herr.Reason
+		says   string
+	}{
+		{"fetch over the limit", fetch(src, "a"), update.ReasonFetch, "a is larger than 4 bytes"},
+		{"download over the limit", over, update.ReasonDigest, "a is larger than the 4 bytes the manifest names"},
+		{"fetch of a missing file", fetch(src, "b"), update.ReasonFetch, "fetching b from https://updates.invalid: 404 Not Found"},
+		{"download of a missing file", gone, update.ReasonFetch, "404 Not Found"},
+		{"no client", fetch(update.Source{Base: src.Base}, "a"), update.ReasonNoSource, "no client"},
+		{"not an http address", fetch(update.Source{Base: "file:///srv/feed", Client: src.Client}, "a"), update.ReasonNoSource, `"file:///srv/feed" is not an http(s) address`},
+	} {
+		if herr.Kind(tc.err) != tc.reason || !strings.Contains(tc.err.Error(), tc.says) {
+			t.Errorf("%s: err = %v, want %s saying %q", tc.name, tc.err, tc.reason, tc.says)
+		}
+	}
+}
+
+// An archive the signed checksums do not list is refused before it is asked for.
+func TestAnArchiveTheChecksumsDoNotListIsNotRequested(t *testing.T) {
+	sums := []byte(zeros + "  other.tar.gz\n")
+	feed := &memFeed{files: map[string][]byte{update.SumsFile: sums, update.SumsSigFile: updatefeed.Sign(feedKeys(t).Test, sums),
+		"dsh.tar.gz": []byte("x")}}
+	src := update.Source{Base: "https://updates.invalid/stable", Client: &http.Client{Transport: feed}}
+	dir := t.TempDir()
+	_, err := src.Archive(context.Background(), verifier, update.Platform{File: "dsh.tar.gz", Size: 1}, dir)
+	wantReason(t, err, update.ReasonDigest)
+	if strings.Contains(strings.Join(feed.reqs, " "), "dsh.tar.gz") || len(entries(t, dir)) != 0 {
+		t.Fatalf("requests = %q, directory = %q; want no archive", feed.reqs, entries(t, dir))
+	}
 }

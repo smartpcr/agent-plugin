@@ -45,3 +45,6 @@ func OpenImageAt(path string, ctime, now func() time.Time) (img *Image, reads *i
 		digest: func(r io.Reader) (string, error) { n++; return sha256Hex(r) }})
 	return img, &n, err
 }
+
+// ParseVersionLine reads the version from a program's --version output.
+func ParseVersionLine(out string) (string, error) { return parseVersionLine(out) }
