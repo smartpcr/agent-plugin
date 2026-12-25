@@ -1,0 +1,133 @@
+wsl lane run: README command of the hrd suite for stage hook-runner-and-hook-file-dialects (harness:DSH-M5 Stage 8.1)
+command: GOWORK=off go -C src/harness test -v -count=1 -tags e2e -run '^TestE2E_hooks_review_webhooks_loops_oar_and_agent_terminals_hook_runner_and_hook_file_dialects$' ./test/e2e/harness-DSH-M5/
+dir: repository root, a fresh ext4 checkout
+head: 39e42c4205e65cba045b7260b402f90218a329d6
+tree: clean
+sha256: 371f77a60e13fac5ad7ef71e20a90004bc4a3338bee129bb72cdc95955acb464  src/harness/test/e2e/harness-DSH-M5/hooks_review_webhooks_loops_oar_and_agent_terminals_hook_runner_and_hook_file_dialects.feature
+sha256: f3077596b201886fe7bba2bd013ea62f3317d73e04ecc61e737b50396e2f861d  src/harness/test/e2e/harness-DSH-M5/hooks_review_webhooks_loops_oar_and_agent_terminals_hook_runner_and_hook_file_dialects_test.go
+go: go version go1.27.5 linux/amd64
+host: Ubuntu 24.04.5 LTS on WSL2, kernel 6.18.64.2-microsoft-standard-WSL2
+bwrap: /usr/bin/bwrap, bubblewrap 0.9.0
+limits: GOFLAGS=-p=16 GOMAXPROCS=16
+start: 2026-12-25T00:12:39Z
+--- output ---
+=== RUN   TestE2E_hooks_review_webhooks_loops_oar_and_agent_terminals_hook_runner_and_hook_file_dialects
+=== RUN   TestE2E_hooks_review_webhooks_loops_oar_and_agent_terminals_hook_runner_and_hook_file_dialects/Ordinary_exit_codes_mapped
+Scenario: Ordinary exit codes mapped
+  Given stubhook at PreToolUse exiting 0 with JSON, 2 and 7
+  -> done. (0.321s)
+  And no onFailure is set
+  -> done. (0.000s)
+  When a tool call fires each
+  -> done. (0.047s)
+  Then the exit-0 call proceeds with the parsed reply
+  -> done. (0.000s)
+  And the exit-2 call is blocked
+  -> done. (0.000s)
+  And the exit-7 call is logged as "do not block" and proceeds
+  -> done. (0.000s)
+=== RUN   TestE2E_hooks_review_webhooks_loops_oar_and_agent_terminals_hook_runner_and_hook_file_dialects/Hook_that_could_not_answer_denies_at_PreToolUse
+Scenario: Hook that could not answer denies at PreToolUse
+  Given three PreToolUse hooks: one whose command path does not exist, one killed by a signal mid-run, and one writing more than the output bound
+  -> done. (0.282s)
+  And no onFailure is set
+  -> done. (0.000s)
+  When a tool call fires each
+2026/12/24 16:12:57 WARN a hook could not answer session=lead point=PreToolUse hook=/tmp/mapc-539919275/no-such-hook failure=hooks/start-failed decision=deny
+2026/12/24 16:12:57 WARN a hook could not answer session=lead point=PreToolUse hook=/tmp/mapc-4245575588/stub-hook failure=hooks/killed decision=deny
+2026/12/24 16:12:57 WARN a hook could not answer session=lead point=PreToolUse hook=/tmp/mapc-4245575588/stub-hook failure=hooks/output-bound decision=deny
+  -> done. (0.033s)
+  Then the "missing" hook's call is denied with "hooks/start-failed" naming the hook
+  -> done. (0.000s)
+  And the "killed" hook's call is denied with "hooks/killed" naming the hook
+  -> done. (0.000s)
+  And the "flooding" hook's call is denied with "hooks/output-bound" naming the hook
+  -> done. (0.000s)
+  And the tool never starts
+  -> done. (0.000s)
+=== RUN   TestE2E_hooks_review_webhooks_loops_oar_and_agent_terminals_hook_runner_and_hook_file_dialects/Hung_hook_at_PreToolUse_denies_by_default
+Scenario: Hung hook at PreToolUse denies by default
+  Given stubhook in hang mode with a sleeping child at "PreToolUse" with a 2 s limit
+  -> done. (0.288s)
+  And no onFailure is set
+  -> done. (0.000s)
+  When a tool call fires each
+2026/12/24 16:13:00 WARN a hook could not answer session=lead point=PreToolUse hook=/tmp/mapc-1333397175/stub-hook failure=hooks/timeout decision=deny
+  -> done. (2.005s)
+  Then the "hung" hook's call is denied with "hooks/timeout" naming the hook
+  -> done. (0.000s)
+  And the tool never starts
+  -> done. (0.000s)
+  And neither the hook process nor its child is running afterwards
+  -> done. (0.000s)
+=== RUN   TestE2E_hooks_review_webhooks_loops_oar_and_agent_terminals_hook_runner_and_hook_file_dialects/Hung_UserPromptSubmit_hook_denies_the_prompt
+Scenario: Hung UserPromptSubmit hook denies the prompt
+  Given stubhook in hang mode with a sleeping child at "UserPromptSubmit" with a 2 s limit
+  -> done. (0.429s)
+  And no onFailure is set
+  -> done. (0.000s)
+  When the user submits a prompt
+2026/12/24 16:13:02 WARN a hook could not answer session=lead point=UserPromptSubmit hook=/tmp/mapc-3507262581/stub-hook failure=hooks/timeout decision=deny
+  -> done. (2.004s)
+  Then the prompt is refused with "hooks/timeout"
+  -> done. (0.000s)
+  And no model request is sent
+  -> done. (0.000s)
+  And neither the hook process nor its child is running afterwards
+  -> done. (0.000s)
+=== RUN   TestE2E_hooks_review_webhooks_loops_oar_and_agent_terminals_hook_runner_and_hook_file_dialects/Explicit_onFailure_proceed_overrides_the_default
+Scenario: Explicit onFailure proceed overrides the default
+  Given stubhook in hang mode with a sleeping child at "PreToolUse" with a 2 s limit
+  -> done. (0.317s)
+  And the hooks are configured with onFailure "proceed"
+  -> done. (0.000s)
+  When a tool call fires each
+2026/12/24 16:13:04 WARN a hook could not answer session=lead point=PreToolUse hook=/tmp/mapc-2114792998/stub-hook failure=hooks/timeout decision=none
+  -> done. (2.007s)
+  Then after the 2 s limit the call proceeds and "hooks/timeout" is logged
+  -> done. (0.000s)
+  And neither the hook process nor its child is running afterwards
+  -> done. (0.000s)
+=== RUN   TestE2E_hooks_review_webhooks_loops_oar_and_agent_terminals_hook_runner_and_hook_file_dialects/Confined_by_default_on_Linux
+Scenario: Confined by default on Linux
+  Given this host's own sandbox backend confines
+    | backend bwrap
+  -> done. (0.175s)
+  And a hook that writes outside the workspace, declared without confine: none
+  -> done. (0.346s)
+  And the same hook from a source declared with confine: none
+  -> done. (0.000s)
+  When one tool call fires both
+  -> done. (0.086s)
+  Then the confined hook's write fails and is audited
+    | audited: confine session, stderr "stub-hook: touch: open /home/dsh/dsh-hrd-outside-2556086394/held: read-only file system"
+  -> done. (0.000s)
+  And the confine: none hook's write lands and is reported unconfined
+  -> done. (0.000s)
+  And the bwrap argv of a workspace-write session binds only the workspace writable:
+  -> done. (0.000s)
+  And a host with no sandbox backend reports unconfined and refuses the confined hook with "hooks/start-failed"
+2026/12/24 16:13:05 WARN a hook could not answer session=lead point=PreToolUse hook=/tmp/mapc-1531814272/stub-hook failure=hooks/start-failed decision=deny
+  -> done. (0.002s)
+=== RUN   TestE2E_hooks_review_webhooks_loops_oar_and_agent_terminals_hook_runner_and_hook_file_dialects/Claude_Code_hook_file_fires_at_nine_points
+Scenario: Claude Code hook file fires at nine points
+  Given the fixture .claude/settings.json declaring one hook per point
+  -> done. (0.000s)
+  When a scripted session with a child agent runs
+  -> done. (0.498s)
+  Then the recorded stdin events equal testdata/nine_points.golden
+  -> done. (0.000s)
+--- PASS: TestE2E_hooks_review_webhooks_loops_oar_and_agent_terminals_hook_runner_and_hook_file_dialects (8.86s)
+    --- PASS: TestE2E_hooks_review_webhooks_loops_oar_and_agent_terminals_hook_runner_and_hook_file_dialects/Ordinary_exit_codes_mapped (0.37s)
+    --- PASS: TestE2E_hooks_review_webhooks_loops_oar_and_agent_terminals_hook_runner_and_hook_file_dialects/Hook_that_could_not_answer_denies_at_PreToolUse (0.32s)
+    --- PASS: TestE2E_hooks_review_webhooks_loops_oar_and_agent_terminals_hook_runner_and_hook_file_dialects/Hung_hook_at_PreToolUse_denies_by_default (2.29s)
+    --- PASS: TestE2E_hooks_review_webhooks_loops_oar_and_agent_terminals_hook_runner_and_hook_file_dialects/Hung_UserPromptSubmit_hook_denies_the_prompt (2.44s)
+    --- PASS: TestE2E_hooks_review_webhooks_loops_oar_and_agent_terminals_hook_runner_and_hook_file_dialects/Explicit_onFailure_proceed_overrides_the_default (2.33s)
+    --- PASS: TestE2E_hooks_review_webhooks_loops_oar_and_agent_terminals_hook_runner_and_hook_file_dialects/Confined_by_default_on_Linux (0.61s)
+    --- PASS: TestE2E_hooks_review_webhooks_loops_oar_and_agent_terminals_hook_runner_and_hook_file_dialects/Claude_Code_hook_file_fires_at_nine_points (0.50s)
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/test/e2e/harness-DSH-M5	8.920s
+--- end ---
+exit: 0
+end: 2026-12-25T00:13:06Z
+wall: 26.9s

@@ -1,4 +1,5 @@
 gate run: Forge e2e gate command with -v for stage hook-runner-and-hook-file-dialects (harness:DSH-M5 Stage 8.1)
+note: added after the run. This is the Windows lane, whose sandbox backend is the restricted token; the bubblewrap row's run is gate-run-wsl.txt.
 command: go test -v -count=1 -tags e2e -run '^TestE2E_hooks_review_webhooks_loops_oar_and_agent_terminals_hook_runner_and_hook_file_dialects$' ./...
 dir: src/harness (module github.com/smartpcr/agent-plugin/src/harness)
 head: b8090b06fa24c95dfd147f599e876cf865513864

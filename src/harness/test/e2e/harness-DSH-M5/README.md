@@ -831,7 +831,10 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   `mapc` suite's scenario TB and the `mcr` suite's step trace:
   `GOWORK=off go -C src/harness test -v -count=1 -tags e2e -run '^TestE2E_hooks_review_webhooks_loops_oar_and_agent_terminals_hook_runner_and_hook_file_dialects$' ./test/e2e/harness-DSH-M5/`.
   `testdata/hrd/gate-run.txt` is a whole run of the `./...` form of that command on commit `b8090b06`, with its time and
-  the SHA-256 of both files.
+  the SHA-256 of both files. It ran on Windows, so its confinement row passed on the restricted token and
+  proves nothing of bubblewrap. `testdata/hrd/gate-run-wsl.txt` is the command above on the WSL lane, on
+  commit `39e42c42` with the same two files: `backend bwrap`, and the held hook's write refused with
+  `read-only file system`.
 
 Each later stage adds its `<feature>.feature` and `<feature>_test.go` pair here. No other file declares a
 `TestMain`. The scenarios a suite exercises against real external programs are the indexed `DH-E-*`
