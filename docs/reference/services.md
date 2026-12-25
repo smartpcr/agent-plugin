@@ -297,6 +297,7 @@ Every component a layer may name, the config type it takes, the services it prov
 | `workflow.agent` | `struct {}` |  |  | all |
 | `workflow.engine` | `engine.Config` | `workflow.engine` |  | all |
 | `workflow.tools` | `tools.Config` |  |  | all |
+| `x.browser.cdp` | `browsercdp.Config` |  |  | all |
 | `x.browser.mcp` | `browsermcp.Config` |  |  | all |
 | `x.computer.mcp` | `computermcp.Config` |  |  | all |
 | `x.hooks` | `hooks.Config` | `x.hooks` |  | all |

@@ -157,6 +157,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/ssh/remoteexec"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/ssh/remotefs"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/terminal"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/x/browsercdp"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/browsermcp"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/computermcp"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/hooks"
@@ -493,6 +494,9 @@ func Computer() []catalog.Item { return []catalog.Item{computer.Item(), computer
 // X is the experimental family's items (M5-OPT-1), each mounted only by its own
 // default-off optional bundle, which no shipped profile stacks, and listed in
 // optional.yml:
+//   - x.browser.cdp (DH-D-XCUA-2, C204), the installed stable Chrome over the
+//     DevTools pipe in the browser seam's slot, inserted by
+//     bundles/x.browser-cdp.yml;
 //   - x.browser.mcp (DH-D-XCUA-3, C205), a Node browser server (Playwright MCP
 //     or Chrome DevTools MCP) in the browser seam's slot, inserted by
 //     bundles/x.browser-mcp.yml;
@@ -507,6 +511,7 @@ func Computer() []catalog.Item { return []catalog.Item{computer.Item(), computer
 //     session enters and leaves, inserted by bundles/x.worktree.yml.
 func X() []catalog.Item {
 	return []catalog.Item{
+		browsercdp.Item(),
 		browsermcp.Item(),
 		computermcp.Item(),
 		hooks.Item(),
