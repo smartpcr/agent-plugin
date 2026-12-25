@@ -804,6 +804,16 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   `mcr`'s command runner, `gh` reads and step trace. The gate takes about ten minutes when the go cache holds
   nothing for the worktree's path, so keep `-timeout 30m`. `TestSmw*` hold the negative cases:
   `GOWORK=off go -C src/harness test -v -count=1 -timeout 30m -tags e2e -run '^TestE2E_evidence_record_repair_recovery_share_manual_check_suite_wait_repair_on_main$' ./test/e2e/harness-DSH-M5/`.
+- `evidence_record_repair_recovery_hook_trust_status_and_label_repair_on_main` (prefix `htr`) proves Stage 22.3
+  (P-223): the exit status of `hooks/trust-refused` and the label and help of the hooks plugin's `trusted`
+  field. Scenario 1 runs P-223 (2)'s three commands in a clean worktree of the merged PR's head, from git objects
+  alone. Scenario 2 checks commit C's nine lines, their places and both catalogues' values against P-223 (1),
+  and the PR's *Hook trust repair (P-223)* block against git; only this scenario needs a signed-in `gh` and
+  network access, and it fails without them. Both need a full-history clone. The suite uses `mcr`'s command
+  runner, `gh` reads and step trace. `TestHtr*` hold the negative cases:
+  `GOWORK=off go -C src/harness test -v -count=1 -timeout 30m -tags e2e -run '^TestE2E_evidence_record_repair_recovery_hook_trust_status_and_label_repair_on_main$' ./test/e2e/harness-DSH-M5/`.
+  `testdata/htr/gate-run.txt` records Forge's gate, the same test with `./...` from `src/harness` and no `-v`
+  or `-timeout`, with the SHA-256 of both files, its output, elapsed time and exit code.
 - `external_children_client_tools_connectors_and_authored_plugins_plugin_and_connector_guarded_rehearsal`
   (prefix `pcg`) proves Stage 5.10 (DH-S-52, P-213, P-214). The sign-out scenarios run `mcp.fleet`, the
   connections page's routes and a stored session in process, on the kit's stub MCP servers and fake issuer.
