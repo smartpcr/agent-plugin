@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
@@ -254,8 +255,8 @@ func (s *Seam) pool(t *site, name string) (string, error) {
 	for p := path; p != t.root && workdir.Inside(t.root, p); p = filepath.Dir(p) {
 		if fi, err := os.Lstat(p); err == nil && !fi.IsDir() {
 			return "", herr.Newf(CodeOutsideRoots, "%s is a link or a file, not a directory", p)
-		} else if err != nil && !errors.Is(err, os.ErrNotExist) {
-			return "", err
+		} else if err != nil && !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
+			return "", err // ENOTDIR: a parent is a file, and the walk comes to it
 		}
 	}
 	return path, nil
