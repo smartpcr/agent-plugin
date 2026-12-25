@@ -126,21 +126,24 @@ func TestReleaseProgramModeRunsDshTool(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(path, "dsh"+filepath.Ext(bin)), self, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	root := temphome.New(t).Root()
 	env := []string{"PATH=" + path + string(os.PathListSeparator) + os.Getenv("PATH")}
 	for _, name := range []string{"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "OPENAI_API_KEY", "DSH_TOOL_ENDPOINT", "DSH_TOOL_TOKEN"} {
 		env = append(env, name+"=")
 	}
-	h, err := launcher.Run(t, releaseWithin, launcher.Program{
-		Argv:      []string{bin, "--home", root, "--layer", layer, "headless", "--json", "--replay", dir},
-		Dir:       t.TempDir(),
-		Env:       env,
-		MaxOutput: 4 << 20,
+	h, root := repeatStart(t, launchLimit, func() (*launcher.Host, string) {
+		root := temphome.New(t).Root()
+		h, err := launcher.Run(t, releaseWithin, launcher.Program{
+			Argv:      []string{bin, "--home", root, "--layer", layer, "headless", "--json", "--replay", dir},
+			Dir:       t.TempDir(),
+			Env:       env,
+			MaxOutput: 4 << 20,
+		})
+		if err != nil {
+			t.Fatalf("%v\nstdout:\n%s\nstderr:\n%s", err, h.Stdout.String(), h.Stderr.String())
+		}
+		return h, root
 	})
 	out, errOut := h.Stdout.String(), h.Stderr.String()
-	if err != nil {
-		t.Fatalf("%v\nstdout:\n%s\nstderr:\n%s", err, out, errOut)
-	}
 	if code := h.Process.ExitCode(); code != 0 {
 		t.Fatalf("exit %d\nstdout:\n%s\nstderr:\n%s", code, out, errOut)
 	}

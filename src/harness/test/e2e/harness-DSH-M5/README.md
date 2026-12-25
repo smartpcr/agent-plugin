@@ -847,6 +847,23 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   (P-214)* block; before it exists, the block is read from the description it is to have,
   `.forge/pr-description.md` (git-ignored). `TestPcg*` holds the cases that block must refuse:
   `GOWORK=off go -C src/harness test -v -count=1 -timeout 30m -tags e2e -run '^TestE2E_external_children_client_tools_connectors_and_authored_plugins_plugin_and_connector_guarded_rehearsal$' ./test/e2e/harness-DSH-M5/`.
+- `worktrees_and_code_host_status_worktree_enter_exit_and_owned_cleanup` (prefix `wte`) proves
+  Stage 7.1: the real `x.worktree.service` over the lane Git and scratch repositories. The kill row runs the
+  real `dsh` with a scripted model and a small Git built at run time that stops before the checkout, so
+  the kill always lands between the branch creation and the checkout. The P-224 row reads the stage's
+  latest *No-lane proof (P-224)* block from its pull request, so it needs the network and an authenticated
+  `gh` (`fail (preflight: service:github-test-repo)` without them), and it judges the block against the packages, pins
+  and commits it reads from Git. A code commit after the H that block names makes the row fail until the proof is
+  run again. #953 has merged, so the row now wants the block *No-lane proof (P-224), after the merge* (P-231, P-232):
+  it fetches H from that block's Git bundle into a temporary repository, never into the checkout, and fails when H
+  changes more than test files, or when those files are not the ones of this worktree (of this stage's e2e PR, once
+  it has one). It fetches nothing itself, so the checkout must hold `origin/main`, the head of #953 and its squash
+  commit. `TestWte*` holds the cases it must refuse. The suite uses the `mapc` suite's
+  scenario TB and the `mcr` suite's step trace and command runner. It takes 1 to 2 minutes, and nearly
+  10 on a machine that also runs a lane, so keep the `-timeout`:
+  `GOWORK=off go -C src/harness test -v -count=1 -timeout 20m -tags e2e -run '^TestE2E_worktrees_and_code_host_status_worktree_enter_exit_and_owned_cleanup$' ./test/e2e/harness-DSH-M5/`.
+  `testdata/wte/gate-run.txt` records Forge's gate on Windows, the same test with `./...` from `src/harness` and no `-v`
+  or `-timeout`, with its output, exit code, time and the SHA-256 of both files, and then a `-v` run of the suite.
 - `hooks_review_webhooks_loops_oar_and_agent_terminals_hook_runner_and_hook_file_dialects` (prefix `hrd`)
   proves Stage 8.1: `x.hooks` over the real tools, driver and session log, with Claude Code hook files whose
   hooks are real `stubhook` processes and a scripted model. The hung-hook rows wait out the product's own 2 s
