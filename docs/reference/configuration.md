@@ -1124,6 +1124,14 @@ No fields.
 | `maxShares` | integer |  |  |  |
 | `auditKept` | integer |  |  |  |
 
+## x.terminal.tools
+
+| Field | Kind | Required | Live | Secret |
+|---|---|---|---|---|
+| `enableBackground` | boolean or null |  |  |  |
+| `maxResultBytes` | integer |  |  |  |
+| `readUserTerminals` | boolean |  |  |  |
+
 ## x.worktree.service
 
 | Field | Kind | Required | Live | Secret |
