@@ -620,6 +620,10 @@ func (s *Seam) rollback(ctx context.Context, t *site, op Op, m made) error {
 			} else if !ours {
 				return herr.Newf(CodeUncertain, "%s is not known to be the checkout the operation made; nothing was removed", op.Path)
 			}
+			// The removal runs a status in the checkout.
+			if err := t.noFilters(ctx, op.Path); err != nil {
+				return err
+			}
 			if _, err := t.run(ctx, t.root, "worktree", "remove", op.Path); err != nil {
 				return err
 			}

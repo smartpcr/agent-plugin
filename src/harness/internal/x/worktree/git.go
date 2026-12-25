@@ -126,13 +126,17 @@ func (g *git) open(ctx context.Context, dir string) (repository, error) {
 	return repository{es[0].path, filepath.Clean(filepath.FromSlash(common))}, g.noFilters(ctx, dir)
 }
 
+// noFilters turns off, for the later runs of g, the filters configured in dir
+// too. A worktree can have some of its own (config.worktree, includeIf), so it is
+// called again there before a command that may run one. The list still includes
+// what g had off already, and a failure leaves that off.
 func (g *git) noFilters(ctx context.Context, dir string) error {
-	g.noFilter = nil
 	out, err := g.run(ctx, dir, "config", "--name-only", "--list")
 	if err != nil {
 		return err
 	}
 	seen := map[string]bool{}
+	var off []string
 	n := 0
 	for _, k := range lines(out) {
 		i := strings.LastIndexByte(k, '.')
@@ -141,12 +145,12 @@ func (g *git) noFilters(ctx context.Context, dir string) error {
 		}
 		seen[k[:i]] = true
 		for _, o := range [][2]string{{".smudge", ""}, {".clean", ""}, {".process", ""}, {".required", "false"}} {
-			g.noFilter = append(g.noFilter, fmt.Sprintf("GIT_CONFIG_KEY_%d=%s%s", n, k[:i], o[0]),
+			off = append(off, fmt.Sprintf("GIT_CONFIG_KEY_%d=%s%s", n, k[:i], o[0]),
 				fmt.Sprintf("GIT_CONFIG_VALUE_%d=%s", n, o[1]))
 			n++
 		}
 	}
-	g.noFilter = append(g.noFilter, fmt.Sprintf("GIT_CONFIG_COUNT=%d", n))
+	g.noFilter = append(off, fmt.Sprintf("GIT_CONFIG_COUNT=%d", n))
 	return nil
 }
 
@@ -272,6 +276,9 @@ func (g *git) dropBranch(ctx context.Context, op Op) error {
 // checkout fills a worktree added with --no-checkout. Unlike reset --hard it
 // keeps what an index already there has staged.
 func (g *git) checkout(ctx context.Context, path string) error {
+	if err := g.noFilters(ctx, path); err != nil {
+		return err
+	}
 	_, err := g.run(ctx, path, "checkout", "--quiet")
 	return err
 }
@@ -334,6 +341,9 @@ func (g *git) abandoned(ctx context.Context, op Op) (bool, error) {
 }
 
 func (g *git) dirty(ctx context.Context, path string) (bool, error) {
+	if err := g.noFilters(ctx, path); err != nil {
+		return false, err
+	}
 	out, err := g.run(ctx, path, "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none")
 	return out != "", err
 }

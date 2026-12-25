@@ -223,6 +223,89 @@ func TestConfiguredFiltersDoNotRun(t *testing.T) {
 	}
 }
 
+// Neither does a filter that only the worktree's own configuration has, which a
+// listing in the main tree does not show.
+func TestAWorktreesOwnFiltersDoNotRun(t *testing.T) {
+	t.Parallel()
+	setup := func(t *testing.T) (r *rig, filter, path string, quiet func(after string)) {
+		r = newRig(t, worktree.Config{})
+		marker := filepath.Join(t.TempDir(), "ran")
+		write(t, filepath.Join(r.repo, ".git", "info", "attributes"), "*.txt filter=wt\n")
+		return r, "echo ran >> '" + filepath.ToSlash(marker) + "'; cat", filepath.Join(r.repo, ".agents", "worktrees", "tree"), func(after string) {
+			t.Helper()
+			if exists(marker) {
+				t.Fatalf("the worktree's filter ran in the %s", after)
+			}
+		}
+	}
+	// stale has Git read a.txt again, through its clean filter, at the next status.
+	stale := func(t *testing.T, path string) {
+		t.Helper()
+		if err := os.Chtimes(filepath.Join(path, "a.txt"), time.Unix(1e9, 0), time.Unix(1e9, 0)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	scoped := func(t *testing.T, r *rig, path, filter string) {
+		t.Helper()
+		git(t, r.repo, "config", "extensions.worktreeConfig", "true")
+		git(t, path, "config", "--worktree", "filter.wt.clean", filter)
+		stale(t, path)
+	}
+
+	t.Run("includeIf", func(t *testing.T) {
+		t.Parallel()
+		r, filter, path, quiet := setup(t)
+		inc := filepath.Join(t.TempDir(), "inc")
+		git(t, r.repo, "config", "--file", inc, "filter.wt.smudge", filter)
+		git(t, r.repo, "config", "--file", inc, "filter.wt.clean", filter)
+		git(t, r.repo, "config", "includeIf.gitdir:worktrees/.path", filepath.ToSlash(inc))
+		h := r.session(t)
+		must(r.Create(bg, h.ID(), worktree.CreateRequest{Name: "tree"}))
+		quiet("create")
+		must(r.Exit(bg, h.ID()))
+		stale(t, path)
+		if err := r.Cleanup(bg, h.ID(), worktree.CauseArchive); err != nil || exists(path) {
+			t.Fatalf("archive: %v, present %v", err, exists(path))
+		}
+		quiet("cleanup")
+		if got, err := r.Restore(bg, h.ID(), r.told[len(r.told)-1].Op); err != nil || !got.Completed {
+			t.Fatalf("restore: %+v %v", got, err)
+		}
+		quiet("restore")
+	})
+	t.Run("config.worktree", func(t *testing.T) {
+		t.Parallel()
+		r, filter, path, quiet := setup(t)
+		h := r.session(t)
+		must(r.Create(bg, h.ID(), worktree.CreateRequest{Name: "tree"}))
+		scoped(t, r, path, filter)
+		r.remove(t, h)
+		quiet("cleanup")
+		if exists(path) {
+			t.Fatal("the clean checkout stayed")
+		}
+	})
+	t.Run("rollback", func(t *testing.T) {
+		t.Parallel()
+		r, filter, path, quiet := setup(t)
+		r.box.before = func(_ sandbox.Policy, argv []string) error {
+			if !slices.Contains(argv, "checkout") {
+				return nil
+			}
+			git(t, path, "checkout", "-q")
+			scoped(t, r, path, filter)
+			return errRefused
+		}
+		if _, err := r.Create(bg, r.session(t).ID(), worktree.CreateRequest{Name: "tree"}); !errors.Is(err, errRefused) {
+			t.Fatalf("create: %v", err)
+		}
+		quiet("rollback")
+		if exists(path) {
+			t.Fatal("the clean checkout stayed")
+		}
+	})
+}
+
 // The user's own worktree can be entered on a detached HEAD, under full access
 // too, where the session needs no grant for the common Git directory.
 func TestEnterADetachedWorktreeWithFullAccess(t *testing.T) {
