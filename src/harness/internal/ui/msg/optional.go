@@ -8,6 +8,7 @@ var optional = map[string][2]Key{
 	"x.browser":               {FeatureGuideBrowser, FeatureGuideBrowserDesc},
 	"x.computermcp":           {FeatureGuideComputerMCP, FeatureGuideComputerMCPDesc},
 	"x.hooks":                 {FeatureGuideHooks, FeatureGuideHooksDesc},
+	"x.worktree":              {FeatureGuideWorktree, FeatureGuideWorktreeDesc},
 }
 
 // OptionalFeature is the title and description of the optional bundle whose

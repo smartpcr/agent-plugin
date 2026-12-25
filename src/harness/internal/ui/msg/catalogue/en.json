@@ -192,6 +192,8 @@
   "feature-guide.computermcp.description": "Lets the model see and control the desktop through an MCP server you install.",
   "feature-guide.hooks": "Hook files",
   "feature-guide.hooks.description": "Runs the Claude Code or Codex hook files you list when a prompt is sent, a tool is called or a turn stops.",
+  "feature-guide.worktree": "Git worktrees",
+  "feature-guide.worktree.description": "Lets the model move a session into its own Git worktree and back; the first one in a repository asks for your approval.",
   "remoteimage.load": "Load image",
   "remoteimage.failed": "The image could not be loaded.",
   "remoteimage.refused": "Not a picture this page shows (PNG, JPEG, GIF or WebP, within the size limit).",
