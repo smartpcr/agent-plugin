@@ -418,8 +418,17 @@ var codes = map[herr.Reason]int{
 
 	"workdir/invalid":            Invalid,
 	"workdir/notice-undelivered": Unavailable,
+	"workdir/removing":           Busy,
 	"workdir/unavailable":        Unavailable,
 	"workdir/undurable":          Unavailable,
+
+	"worktree/already-exists":   Busy,
+	"worktree/git-failed":       Failed,
+	"worktree/invalid":          Invalid,
+	"worktree/not-a-repository": Invalid,
+	"worktree/not-found":        Invalid,
+	"worktree/outside-roots":    Denied,
+	"worktree/uncertain":        Cancelled,
 
 	"account/kind-not-accepted": Config,
 	"account/kind-withdrawn":    Config,

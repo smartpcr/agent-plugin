@@ -51,6 +51,7 @@ import (
 	_ "github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/policy"
 	_ "github.com/smartpcr/agent-plugin/src/harness/internal/x/hooks"
 	_ "github.com/smartpcr/agent-plugin/src/harness/internal/x/translate"
+	_ "github.com/smartpcr/agent-plugin/src/harness/internal/x/worktree"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/schema"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"

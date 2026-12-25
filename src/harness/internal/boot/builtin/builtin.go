@@ -163,6 +163,8 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/computermcp"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/hooks"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/sessionshare"
+	xworktree "github.com/smartpcr/agent-plugin/src/harness/internal/x/worktree"
+	worktreetools "github.com/smartpcr/agent-plugin/src/harness/internal/x/worktree/tools"
 )
 
 // Boot is the boot family's items.
@@ -507,7 +509,9 @@ func Computer() []catalog.Item { return []catalog.Item{computer.Item(), computer
 //   - x.autoreview (DH-D-XHOOKS-3, C215), the model review of every tool call in
 //     the permission preset auto, inserted by bundles/x.autoreview.yml;
 //   - x.session-share (C228, DH-D-XSHARE-1), the read-only live session share, which
-//     a layer inserts.
+//     a layer inserts;
+//   - x.worktree.service and x.worktree.tools (DH-D-XFORGE-1, C208), Git worktrees a
+//     session enters and leaves, inserted by bundles/x.worktree.yml.
 func X() []catalog.Item {
 	return []catalog.Item{
 		browsercdp.Item(),
@@ -516,6 +520,8 @@ func X() []catalog.Item {
 		hooks.Item(),
 		autoreview.Item(),
 		{Name: sessionshare.Name, Component: sessionshare.Component, Config: reflect.TypeFor[sessionshare.Config](), Provides: []string{sessionshare.Key.Name()}},
+		xworktree.Item(),
+		worktreetools.Item(),
 	}
 }
 

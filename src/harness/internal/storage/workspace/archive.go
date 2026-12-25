@@ -147,8 +147,38 @@ type ArchiveOptions struct {
 type Archiver struct {
 	marks Marks
 
-	mu        sync.Mutex
-	providers []ActivityProvider
+	mu         sync.Mutex
+	providers  []ActivityProvider
+	onArchived func(session.ID)
+	onShown    func(context.Context, session.ID) error
+}
+
+// Archived is raised after an archive of a session is confirmed.
+var Archived = cordis.NewEvent[session.ID]("workspace.archived")
+
+// UnarchivedArgs is Unarchived's argument; Context is the unarchive's own.
+type UnarchivedArgs struct {
+	Context context.Context
+	Session session.ID
+}
+
+// Unarchived is emitted once a session is no longer archived and while its steps
+// are still blocked; a listener waits for work the archive started.
+var Unarchived = cordis.NewEvent[UnarchivedArgs]("workspace.unarchived")
+
+// OnUnarchived calls fn in every unarchive, while the mark is pending. When fn
+// fails the session is archived again and the unarchive returns the error.
+func (a *Archiver) OnUnarchived(fn func(context.Context, session.ID) error) {
+	a.mu.Lock()
+	a.onShown = fn
+	a.mu.Unlock()
+}
+
+// OnArchived calls fn after every archive this archiver confirms.
+func (a *Archiver) OnArchived(fn func(session.ID)) {
+	a.mu.Lock()
+	a.onArchived = fn
+	a.mu.Unlock()
 }
 
 // NewArchiver is an Archiver writing marks to m, asking providers.
@@ -267,8 +297,17 @@ func (a *Archiver) confirm(ctx context.Context, id session.ID, owner string) err
 		return err
 	}
 	ok, err := a.marks.TransitionArchive(ctx, id, Transition{From: ArchivePending, Owner: owner, To: ArchiveArchived})
-	if err != nil || ok {
+	if err != nil {
 		return err
+	}
+	if ok {
+		a.mu.Lock()
+		fn := a.onArchived
+		a.mu.Unlock()
+		if fn != nil {
+			fn(id)
+		}
+		return nil
 	}
 	f, err := a.marks.Flags(ctx, id)
 	if err != nil || f.Archive == ArchiveArchived {
@@ -297,9 +336,54 @@ func (a *Archiver) Hide(ctx context.Context, id session.ID) error {
 	return a.Archive(ctx, id, ArchiveOptions{Stop: true})
 }
 
-// Unarchive shows session id again; its steps are no longer blocked.
+// Unarchive shows session id again. Its mark is pending, held by this operation,
+// until the OnUnarchived listener is done, so its steps stay blocked while what
+// the archive started settles. An archive that takes the mark over meanwhile
+// stands, and the unarchive is workspace/archive-conflict.
 func (a *Archiver) Unarchive(ctx context.Context, id session.ID) error {
-	return a.marks.SetArchive(ctx, id, ArchiveNone)
+	a.mu.Lock()
+	fn := a.onShown
+	a.mu.Unlock()
+	if fn == nil {
+		return a.marks.SetArchive(ctx, id, ArchiveNone)
+	}
+	owner, err := newOwner()
+	if err != nil {
+		return err
+	}
+	if shown, err := a.claimShown(ctx, id, owner); err != nil || shown {
+		return err
+	}
+	to := ArchiveNone
+	err = fn(ctx, id)
+	if err != nil {
+		to = ArchiveArchived
+	}
+	ok, terr := a.marks.TransitionArchive(context.WithoutCancel(ctx), id, Transition{From: ArchivePending, Owner: owner, To: to})
+	if err != nil || terr != nil || ok {
+		return errors.Join(err, terr)
+	}
+	f, err := a.marks.Flags(ctx, id)
+	if err != nil || f.Archive == ArchiveNone {
+		return err
+	}
+	return herr.Newf(ReasonArchiveConflict, "session %s was archived again before it was shown", id)
+}
+
+// claimShown writes owner's pending mark over an archive's; shown is true, and
+// nothing is written, when id has no mark.
+func (a *Archiver) claimShown(ctx context.Context, id session.ID, owner string) (shown bool, err error) {
+	for range maxTakeover {
+		f, err := a.marks.Flags(ctx, id)
+		if err != nil || f.Archive == ArchiveNone {
+			return err == nil, err
+		}
+		ok, err := a.marks.TransitionArchive(ctx, id, Transition{From: f.Archive, Owner: f.Owner, To: ArchivePending, NewOwner: owner})
+		if err != nil || ok {
+			return false, err
+		}
+	}
+	return false, herr.Newf(ReasonArchiveConflict, "session %s: its archive mark keeps changing", id)
 }
 
 // Hidden reports whether session id is pending or archived.
