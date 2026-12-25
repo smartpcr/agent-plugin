@@ -20,8 +20,9 @@ type git struct {
 	cfg    Config
 	sb     sandbox.Service
 	policy sandbox.Policy
-	// pre are the -c options that turn the repository's filters off.
-	pre []string
+	// noFilter is the environment that turns the repository's filters off. A -c
+	// option would end the key at its first "=", which a filter's name may have.
+	noFilter []string
 	// shell starts Git from Git for Windows' own shell: Git opens the null
 	// device for writing as it starts, which the Windows sandbox lets a session's
 	// command do only below that shell.
@@ -55,14 +56,14 @@ func (g *git) run(ctx context.Context, dir string, args ...string) (string, erro
 		return "", herr.Wrap(CodeGit, err, "git was not found")
 	}
 	argv := append([]string{path, "-c", "core.fsmonitor=false", "-c", "core.hooksPath=" + os.DevNull,
-		"-c", "protocol.allow=never", "-c", "submodule.recurse=false"}, g.pre...)
-	argv = append(argv, args...)
-	env := subprocess.BuildEnv(os.Environ(), subprocess.EnvOptions{Deny: []string{"GIT_*"}, Entries: []string{
+		"-c", "protocol.allow=never", "-c", "submodule.recurse=false"}, args...)
+	env := subprocess.BuildEnv(os.Environ(), subprocess.EnvOptions{Deny: []string{"GIT_*"}, Entries: append([]string{
 		"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_TERMINAL_PROMPT=0",
-		"GIT_OPTIONAL_LOCKS=0", "GIT_NO_LAZY_FETCH=1", "GIT_LITERAL_PATHSPECS=1", "LC_ALL=C"}})
+		"GIT_OPTIONAL_LOCKS=0", "GIT_NO_LAZY_FETCH=1", "GIT_LITERAL_PATHSPECS=1", "LC_ALL=C"}, g.noFilter...)})
 	if sh := gitShell(path); g.shell && sh != "" {
 		argv = []string{sh, "-c", "exec " + quoted(argv)}
-		env = append(env, "MSYS2_ARG_CONV_EXCL=*")
+		// The shell would rewrite what looks like a path, in a filter's name too.
+		env = append(env, "MSYS2_ARG_CONV_EXCL=*", "MSYS2_ENV_CONV_EXCL=GIT_CONFIG_KEY_")
 	}
 	l, err := g.sb.Prepare(ctx, g.policy, argv)
 	if err != nil {
@@ -126,22 +127,26 @@ func (g *git) open(ctx context.Context, dir string) (repository, error) {
 }
 
 func (g *git) noFilters(ctx context.Context, dir string) error {
-	g.pre = nil
+	g.noFilter = nil
 	out, err := g.run(ctx, dir, "config", "--name-only", "--list")
 	if err != nil {
 		return err
 	}
 	seen := map[string]bool{}
+	n := 0
 	for _, k := range lines(out) {
 		i := strings.LastIndexByte(k, '.')
 		if !strings.HasPrefix(k, "filter.") || i <= len("filter") || seen[k[:i]] {
 			continue
 		}
 		seen[k[:i]] = true
-		for _, v := range []string{".smudge=", ".clean=", ".process=", ".required=false"} {
-			g.pre = append(g.pre, "-c", k[:i]+v)
+		for _, o := range [][2]string{{".smudge", ""}, {".clean", ""}, {".process", ""}, {".required", "false"}} {
+			g.noFilter = append(g.noFilter, fmt.Sprintf("GIT_CONFIG_KEY_%d=%s%s", n, k[:i], o[0]),
+				fmt.Sprintf("GIT_CONFIG_VALUE_%d=%s", n, o[1]))
+			n++
 		}
 	}
+	g.noFilter = append(g.noFilter, fmt.Sprintf("GIT_CONFIG_COUNT=%d", n))
 	return nil
 }
 

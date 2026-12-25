@@ -199,20 +199,27 @@ func TestASessionThatIsNotLiveIsNotFound(t *testing.T) {
 	}
 }
 
-// The repository's own filters do not run in the harness's Git.
+// The repository's own filters do not run in the harness's Git, whatever their
+// name: one with "=" in it, or one the Windows shell would take for a path.
 func TestConfiguredFiltersDoNotRun(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, worktree.Config{})
-	git(t, r.repo, "config", "filter.x.smudge", "exit 1")
-	git(t, r.repo, "config", "filter.x.required", "true")
-	write(t, filepath.Join(r.repo, ".git", "info", "attributes"), "*.txt filter=x\n")
-	h := r.session(t)
-	p, err := r.Create(bg, h.ID(), worktree.CreateRequest{Name: "tree"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if b, err := os.ReadFile(filepath.Join(p.Path, "a.txt")); err != nil || string(b) != "one\n" {
-		t.Fatalf("a.txt is %q: %v", b, err)
+	for _, name := range []string{"x", "x=y", "x=/usr/y"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t, worktree.Config{})
+			git(t, r.repo, "config", "filter."+name+".smudge", "echo FILTERED")
+			git(t, r.repo, "config", "filter."+name+".clean", "echo FILTERED")
+			git(t, r.repo, "config", "filter."+name+".required", "true")
+			write(t, filepath.Join(r.repo, ".git", "info", "attributes"), "*.txt filter="+name+"\n")
+			h := r.session(t)
+			p, err := r.Create(bg, h.ID(), worktree.CreateRequest{Name: "tree"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if b, err := os.ReadFile(filepath.Join(p.Path, "a.txt")); err != nil || string(b) != "one\n" {
+				t.Fatalf("a.txt is %q: %v", b, err)
+			}
+		})
 	}
 }
 

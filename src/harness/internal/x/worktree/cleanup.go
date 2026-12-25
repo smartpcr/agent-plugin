@@ -241,7 +241,7 @@ func (s *Seam) remove(ctx context.Context, op Op) (reason string, err error) {
 	} else if used {
 		return ReasonReferenced, nil
 	}
-	act := &git{cfg: s.cfg, sb: s.d.Sandbox, policy: p, pre: look.pre}
+	act := &git{cfg: s.cfg, sb: s.d.Sandbox, policy: p, noFilter: look.noFilter}
 	// Without --force Git itself refuses a worktree that turned dirty since.
 	_, err = act.run(ctx, op.Repository, "worktree", "remove", op.Path)
 	return "", err
