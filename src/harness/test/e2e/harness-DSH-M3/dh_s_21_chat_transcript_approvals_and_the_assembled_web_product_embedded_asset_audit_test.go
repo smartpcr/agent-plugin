@@ -60,6 +60,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/product"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/shell"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/theme"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/x/voiceinput"
 )
 
 //go:embed testdata/embedded_asset_audit/stray
@@ -200,6 +201,10 @@ func (s *eaaState) drawPages() error {
 	if err := apply("island", func(ctx *cordis.Context) error {
 		sh, err := shell.Key.Get(ctx)
 		if err != nil {
+			return err
+		}
+		// The dictation island, which x.voice-input registers.
+		if err := sh.AddIsland(ctx, voiceinput.Island()); err != nil {
 			return err
 		}
 		return sh.AddIsland(ctx, shell.Island{Tag: eaaFramedTag, Module: shell.AssetModule(assets.Frame),
