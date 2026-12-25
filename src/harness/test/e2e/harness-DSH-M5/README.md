@@ -843,6 +843,17 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   `GOWORK=off go -C src/harness test -v -count=1 -timeout 30m -tags e2e -run '^TestE2E_evidence_record_repair_recovery_preflight_layer_input_and_stalled_server_test_repairs_on_main$' ./test/e2e/harness-DSH-M5/`.
   `testdata/pts/gate-run.txt` records Forge's gate, the same test with `./...` from `src/harness` and no `-v`
   or `-timeout`, with the SHA-256 of both files, its output, elapsed time and exit code.
+- `evidence_record_repair_recovery_store_append_budget_test_repair_on_main` (prefix `sab`) proves Stage 22.5
+  (P-235): the store's append budget test excuses an append p95 over its budget only when a slow disk explains
+  it. Scenario 1 runs the two unit tests in a clean worktree of the merged PR's head and reads the budget test's
+  source. Scenarios 2 and 3 run `TestBudgetStoreAppend` at commit C in the WSL distribution `Ubuntu-24.04`, on a
+  store that delays every tenth append and with a full `/dev/shm`, and hold the budget lines and the exit code to
+  the figures the run printed. Scenario 4 checks C against git and the PR's *Append budget repair (P-235)* block;
+  only it needs a signed-in `gh`. All need a full-history clone, and fail, never skip, without what they need. The
+  suite uses `mcr`'s command runner, `gh` reads and step trace. `TestSab*` hold the negative cases:
+  `GOWORK=off go -C src/harness test -v -count=1 -timeout 30m -tags e2e -run '^TestE2E_evidence_record_repair_recovery_store_append_budget_test_repair_on_main$' ./test/e2e/harness-DSH-M5/`.
+  `testdata/sab/gate-run.txt` records Forge's gate, the same test with `./...` from `src/harness` and no `-v`
+  or `-timeout`, with the SHA-256 of both files, its output, elapsed time and exit code.
 - `external_children_client_tools_connectors_and_authored_plugins_plugin_and_connector_guarded_rehearsal`
   (prefix `pcg`) proves Stage 5.10 (DH-S-52, P-213, P-214). The sign-out scenarios run `mcp.fleet`, the
   connections page's routes and a stored session in process, on the kit's stub MCP servers and fake issuer.
