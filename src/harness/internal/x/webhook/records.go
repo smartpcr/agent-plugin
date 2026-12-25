@@ -222,26 +222,57 @@ func (r *records) recoverKey(ctx context.Context, d Delivery, resolve resolver) 
 // admitted when resolve finds that the reserved session got its prompt, else
 // failed, so that a redelivery runs it again. A record another live runtime holds
 // is left alone, and so is one that another runtime settled or took meanwhile.
+//
+// Until it died the owner could still reserve a session and start it, so what was
+// read before the probe says only whom to probe. The record is read again once the
+// owner is known to be dead, and settled only if it still has the owner and the
+// reservation that were looked up; otherwise the lookup starts over.
 func (r *records) recoverOne(ctx context.Context, k string, resolve resolver) error {
-	dead, ok, err := r.ns.Get(k)
-	if err != nil || !ok || dead.State != Received {
-		return err
-	}
-	if dead.Owner != nil {
-		if live, err := r.alive(ctx, *dead.Owner); err != nil || live {
+	for {
+		seen, ok, err := r.ns.Get(k)
+		if err != nil || !ok || seen.State != Received {
+			return err
+		}
+		if seen.Owner != nil {
+			if live, err := r.alive(ctx, *seen.Owner); err != nil || live {
+				return err
+			}
+			if err := r.ns.Fresh(ctx); err != nil {
+				return err
+			}
+		}
+		dead, ok, err := r.ns.Get(k)
+		if err != nil || !ok || dead.State != Received {
+			return err
+		}
+		if !same(dead.Owner, seen.Owner) {
+			continue // another runtime took it: probe that one
+		}
+		if changed, err := r.settleDead(ctx, k, dead, resolve); err != nil || !changed {
 			return err
 		}
 	}
+}
+
+// settleDead settles the record of k as dead, a read of it made after its owner
+// died, says. changed reports that the record is still received but no longer has
+// that owner and reservation; then nothing is written.
+func (r *records) settleDead(ctx context.Context, k string, dead Record, resolve resolver) (changed bool, err error) {
 	started, unresolved := false, false
 	if dead.Reserved != nil {
-		if started, err = resolve(dead.Reserved.Session); err != nil {
-			unresolved = true
-		}
+		var err error
+		started, err = resolve(dead.Reserved.Session)
+		unresolved = err != nil
 	}
-	return r.ns.Update(ctx, func(tx *kv.Txn[Record]) error {
+	err = r.ns.Update(ctx, func(tx *kv.Txn[Record]) error {
+		changed = false
 		rec, ok, err := tx.Get(k)
-		if err != nil || !ok || rec.State != Received || !same(rec.Owner, dead.Owner) {
+		if err != nil || !ok || rec.State != Received {
 			return err
+		}
+		if !same(rec.Owner, dead.Owner) || !same(rec.Reserved, dead.Reserved) {
+			changed = true
+			return nil
 		}
 		rec.State, rec.Category, rec.Owner = Failed, Interrupted, nil
 		if started {
@@ -253,9 +284,10 @@ func (r *records) recoverOne(ctx context.Context, k string, resolve resolver) er
 		}
 		return tx.Put(k, rec)
 	})
+	return changed, err
 }
 
-func same(a, b *Owner) bool { return a == b || a != nil && b != nil && *a == *b }
+func same[T comparable](a, b *T) bool { return a == b || a != nil && b != nil && *a == *b }
 
 // held is the record of d while this runtime runs its rules.
 func (r *records) held(tx *kv.Txn[Record], d Delivery) (Record, error) {

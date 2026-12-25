@@ -179,13 +179,22 @@ func newRigIn(t *testing.T, home string, change func(*webhook.Config, *rig), tur
 	must(0, r.fiber.Wait())
 	ref := must(secret.Parse("secret://forge/webhook"))
 	must(0, must(r.root.Use(github.Component, github.Config{Source: source, Path: hook, Secret: ref})).Wait())
-	must(0, must(r.root.Inject([]string{webhook.Key.Name(), webhook.IngressKey.Name()}, func(c *cordis.Context) error {
+	r.bind()
+	r.send = webhooksender.Sender{URL: r.url(hook), Secret: key}
+	return r
+}
+
+// bind reads the runtime and its origin from the running component. Its fiber ends
+// here: one left open would run again, unsynchronized, whenever they are replaced.
+func (r *rig) bind() {
+	r.t.Helper()
+	f := must(r.root.Inject([]string{webhook.Key.Name(), webhook.IngressKey.Name()}, func(c *cordis.Context) error {
 		r.runtime = must(webhook.Key.Get(c))
 		r.origin = must(webhook.IngressKey.Get(c)).Origin()
 		return nil
-	})).Wait())
-	r.send = webhooksender.Sender{URL: r.url(hook), Secret: key}
-	return r
+	}))
+	must(0, f.Wait())
+	f.Dispose()
 }
 
 func (r *rig) url(path string) string { return r.origin + path }

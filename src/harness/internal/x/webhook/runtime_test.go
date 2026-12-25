@@ -13,7 +13,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/kv"
@@ -109,10 +108,7 @@ func (r *rig) restart() {
 	r.fiber.Dispose()
 	r.fiber = must(r.root.Use(webhook.Component, webhook.Config{Listen: webhook.Listen{Addr: "127.0.0.1:0"}, Rules: []webhook.Rule{r.rule("on-push")}}))
 	must(0, r.fiber.Wait())
-	must(0, must(r.root.Inject([]string{webhook.Key.Name()}, func(c *cordis.Context) error {
-		r.runtime = must(webhook.Key.Get(c))
-		return nil
-	})).Wait())
+	r.bind()
 }
 
 // INV-M5-13: when the prompt was kept but the record of it was not, neither a
@@ -264,6 +260,73 @@ func TestRecoveryKeepsANewerRecord(t *testing.T) {
 	a.asked()
 }
 
+// INV-M5-13: a runtime that reads a delivery's record can find its owner dead only
+// after the owner has reserved a session, started it and died. The session is the
+// delivery's; the record read before is not what the delivery is settled by.
+func TestRecoverySeesTheOwnersLastReservation(t *testing.T) {
+	held := heldHooks{entered: make(chan struct{}), release: make(chan struct{})}
+	owner := newRig(t, func(c *webhook.Config, r *rig) {
+		c.Rules = []webhook.Rule{{ID: "cmd", Kind: github.Kind, Source: source, Events: []string{"push"}, Command: []string{"held"}}}
+		held.say = string(must(json.Marshal(r.rule("x").Session)))
+		must(hooks.Key.Provide(r.root, hooks.Service(held)))
+	}, model.Reply("ok"))
+	owner.dispatch(delivery("d-1"))
+	select {
+	case <-held.entered:
+	case <-time.After(20 * time.Second):
+		t.Fatal("the owner's command did not start")
+	}
+	other := newRigIn(t, owner.home, nil)
+	if rec := other.record("d-1"); rec.State != webhook.Received || rec.Reserved != nil {
+		t.Fatalf("before the owner reserved a session: %+v, want received and none", rec)
+	}
+	var last webhook.Record
+	webhook.BeforeProbe(other.runtime, func() {
+		allow := owner.refuse(`"state":"admitted"`)
+		close(held.release)
+		owner.asked()
+		owner.fiber.Dispose() // waits for the delivery and its refused write
+		allow()
+		last = owner.record("d-1")
+		owner.root.Dispose()
+		must(0, owner.st.Close(context.Background()))
+	})
+	if other.dispatch(delivery("d-1")) {
+		t.Error("a redelivery was accepted although the dead owner started the session")
+	}
+	if last.State != webhook.Received || last.Reserved == nil {
+		t.Fatalf("the owner left %+v, want received with a reserved session", last)
+	}
+	rec := other.record("d-1")
+	if all := other.stored(); rec.State != webhook.Admitted || rec.Session() != last.Reserved.Session || rec.Reserved != nil || len(all) != 1 {
+		t.Errorf("record %+v and %d sessions, want the one session %s", rec, len(all), last.Reserved.Session)
+	}
+}
+
+// A record whose reservation changed while the one before was looked up is settled
+// by the new one.
+func TestRecoveryRetriesOnANewReservation(t *testing.T) {
+	r := newRig(t, nil)
+	r.died()()
+	ns := must(kv.Open(t.Context(), kv.DB(r.st), kv.Spec[webhook.Record]{Namespace: webhook.Namespace, Version: 1, Authority: kv.Authoritative}))
+	const next session.ID = "01890a5d-ac96-774b-bcce-b302099a8058"
+	var asked []session.ID
+	must(0, webhook.Recover(t.Context(), r.runtime, func(id session.ID) (bool, error) {
+		asked = append(asked, id)
+		if id == next {
+			return true, nil
+		}
+		return false, ns.Update(t.Context(), func(tx *kv.Txn[webhook.Record]) error {
+			rec, _, err := tx.Get(source + "/d-1")
+			rec.Reserved = &webhook.Outcome{Rule: "on-push", Session: next}
+			return errors.Join(err, tx.Put(source+"/d-1", rec))
+		})
+	}))
+	if rec := r.record("d-1"); rec.State != webhook.Admitted || rec.Session() != next || len(asked) != 2 {
+		t.Errorf("record %+v after looking up %v, want admitted with %s", rec, asked, next)
+	}
+}
+
 // A session whose ID cannot be reserved is not created.
 func TestUnreservedSessionIsNotCreated(t *testing.T) {
 	r := newRig(t, nil)
@@ -350,10 +413,7 @@ func TestRecordsAcrossRestart(t *testing.T) {
 	}))
 	cfg := webhook.Config{Listen: webhook.Listen{Addr: "127.0.0.1:0"}}
 	must(0, must(r.root.Use(webhook.Component, cfg)).Wait())
-	must(0, must(r.root.Inject([]string{webhook.Key.Name()}, func(c *cordis.Context) error {
-		r.runtime = must(webhook.Key.Get(c))
-		return nil
-	})).Wait())
+	r.bind()
 	if rec := r.settled("cut"); rec.State != webhook.Failed || rec.Category != webhook.Interrupted {
 		t.Errorf("record %+v, want failed (interrupted)", rec)
 	}
