@@ -1,0 +1,300 @@
+package webhook_test
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/smartpcr/agent-plugin/src/go/cordis"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/kv"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/model"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/webhooksender"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/x/hooks"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/x/webhook"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/x/webhook/github"
+)
+
+func delivery(id string) webhook.Delivery {
+	d := push(id)
+	return webhook.Delivery{Kind: github.Kind, Source: source, ID: id, Event: d.Event, Payload: d.Body, ReceivedAt: time.Now()}
+}
+
+func (r *rig) dispatch(d webhook.Delivery) bool {
+	r.t.Helper()
+	ok, err := r.runtime.Dispatch(r.t.Context(), d)
+	if err != nil {
+		r.t.Fatalf("dispatch %s: %v", d.ID, err)
+	}
+	return ok
+}
+
+// DH-T-XHOOKS-7: a delivery no rule matches is recorded and starts nothing.
+func TestNoMatchIsRecorded(t *testing.T) {
+	r := newRig(t, nil)
+	if res := r.post(webhooksender.Delivery{ID: "ping", Event: "ping", Body: []byte(`{"zen":"x"}`)}); res.Status != http.StatusAccepted {
+		t.Fatalf("ping: %d, want 202", res.Status)
+	}
+	if rec := r.settled("ping"); rec.State != webhook.NoMatch || len(r.stored()) != 0 {
+		t.Errorf("record %+v and %d sessions, want no-match and none", rec, len(r.stored()))
+	}
+}
+
+// DH-T-XHOOKS-7: a rule that cannot start leaves no session behind, says why, and
+// a redelivery runs only the rules that failed.
+func TestFailedDeliveryRunsAgain(t *testing.T) {
+	r := newRig(t, func(c *webhook.Config, r *rig) {
+		gone := r.rule("gone")
+		gone.Session.Workspace = filepath.Join(r.folder, "missing")
+		c.Rules = append(c.Rules, gone)
+	}, model.Reply("ok"))
+	r.dispatch(delivery("d-1"))
+	rec := r.settled("d-1")
+	if rec.State != webhook.Failed || rec.Category != webhook.WorkspaceUnknown || len(rec.Sessions()) != 1 {
+		t.Fatalf("record %+v, want failed (workspace-unknown) with the first rule's session", rec)
+	}
+	if !r.dispatch(delivery("d-1")) {
+		t.Fatal("a redelivery of a failed delivery was not accepted")
+	}
+	again := r.settled("d-1")
+	if !slices.Equal(again.Sessions(), rec.Sessions()) || len(again.Rules) != 2 || len(r.stored()) != 1 {
+		t.Errorf("after the redelivery: %+v and %d sessions, want the one session of before", again, len(r.stored()))
+	}
+}
+
+// DH-T-XHOOKS-7: each refusal before the first prompt has its category and leaves
+// no live agent.
+func TestRuleRefusals(t *testing.T) {
+	cases := map[webhook.Category]func(*webhook.Session){
+		webhook.IncludeRefused:    func(s *webhook.Session) { s.Include = []string{"/no/such"} },
+		webhook.PresetUnavailable: func(s *webhook.Session) { s.Preset = "nobody" },
+		webhook.PermissionRefused: func(s *webhook.Session) { s.Permission = "not-a-preset" },
+	}
+	r := newRig(t, func(c *webhook.Config, r *rig) {
+		c.Rules, c.AllowedPresets = nil, []string{"read-only", "not-a-preset"}
+		for category, change := range cases {
+			rule := r.rule(string(category))
+			rule.Events = []string{string(category)}
+			change(rule.Session)
+			c.Rules = append(c.Rules, rule)
+		}
+	})
+	for category := range cases {
+		d := delivery("d-" + string(category))
+		d.Event = string(category)
+		r.dispatch(d)
+		if rec := r.settled(d.ID); rec.State != webhook.Failed || rec.Category != category {
+			t.Errorf("record %+v, want failed (%s)", rec, category)
+		}
+	}
+	if live := r.agents.List(); len(live) != 0 {
+		t.Errorf("%d live agents, want none", len(live))
+	}
+}
+
+// DH-T-XHOOKS-7: without the permission table no session can be made read-only, so
+// none is started.
+func TestNoPermissionTableStartsNothing(t *testing.T) {
+	r := newRig(t, nil)
+	r.table.Dispose()
+	r.dispatch(delivery("d-1"))
+	if rec := r.settled("d-1"); rec.State != webhook.Failed || rec.Category != webhook.PermissionRefused || len(r.stored()) != 0 {
+		t.Errorf("record %+v and %d sessions, want failed (permission-refused) and none", rec, len(r.stored()))
+	}
+}
+
+// DH-T-XHOOKS-7: a session above maxActive is refused as capacity, and a delivery
+// above maxPerHour is refused without a record.
+func TestLimits(t *testing.T) {
+	r := newRig(t, func(c *webhook.Config, _ *rig) { c.MaxActive, c.MaxPerHour = 1, 2 }, model.Turn{Hang: true})
+	r.dispatch(delivery("d-1"))
+	if rec := r.settled("d-1"); rec.State != webhook.Admitted {
+		t.Fatalf("record %+v, want admitted", rec)
+	}
+	r.asked()
+	r.dispatch(delivery("d-2"))
+	if rec := r.settled("d-2"); rec.State != webhook.Failed || rec.Category != webhook.Capacity {
+		t.Errorf("record %+v, want failed (capacity)", rec)
+	}
+	res := r.post(push("d-3"))
+	if res.Status != http.StatusTooManyRequests || res.Header.Get("Retry-After") == "" {
+		t.Errorf("the third in an hour: %d, want 429 with Retry-After", res.Status)
+	}
+	if recs := must(r.runtime.Records(webhook.Page{})); len(recs) != 2 {
+		t.Errorf("%d records, want 2: a refused delivery is not kept", len(recs))
+	}
+}
+
+// DH-T-XHOOKS-7: what a dead process left received is failed (interrupted) at the
+// start, and a record past the window is pruned by the next delivery.
+func TestRecordsAcrossRestart(t *testing.T) {
+	r := newRig(t, nil)
+	r.fiber.Dispose()
+	ns := must(kv.Open(t.Context(), kv.DB(r.st), kv.Spec[webhook.Record]{Namespace: webhook.Namespace, Version: 1, Authority: kv.Authoritative}))
+	must(0, ns.Update(t.Context(), func(tx *kv.Txn[webhook.Record]) error {
+		return errors.Join(
+			tx.Put(source+"/old", webhook.Record{Source: source, ID: "old", State: webhook.Admitted, ReceivedAt: time.Now().Add(-73 * time.Hour)}),
+			tx.Put(source+"/cut", webhook.Record{Source: source, ID: "cut", State: webhook.Received, Matched: true, ReceivedAt: time.Now()}))
+	}))
+	cfg := webhook.Config{Listen: webhook.Listen{Addr: "127.0.0.1:0"}}
+	must(0, must(r.root.Use(webhook.Component, cfg)).Wait())
+	must(0, must(r.root.Inject([]string{webhook.Key.Name()}, func(c *cordis.Context) error {
+		r.runtime = must(webhook.Key.Get(c))
+		return nil
+	})).Wait())
+	if rec := r.settled("cut"); rec.State != webhook.Failed || rec.Category != webhook.Interrupted {
+		t.Errorf("record %+v, want failed (interrupted)", rec)
+	}
+	r.dispatch(delivery("new"))
+	for _, rec := range must(r.runtime.Records(webhook.Page{})) {
+		if rec.ID == "old" {
+			t.Errorf("the 73 hour old record is still kept: %+v", rec)
+		}
+	}
+	if first := must(r.runtime.Records(webhook.Page{Limit: 1})); len(first) != 1 || first[0].ID != "new" {
+		t.Errorf("the first page of one is %+v, want the newest", first)
+	}
+}
+
+// DH-T-XHOOKS-8: a command rule reads the delivery and answers with one session
+// request, nothing, or a refusal; without x.hooks it cannot run.
+func TestCommandRule(t *testing.T) {
+	// The program prints what the payload's say field holds.
+	run := hooks.Runner{}
+	program := []string{must(executable()), "-test.run=^TestHelperCommand$", helperArg}
+	r := newRig(t, func(c *webhook.Config, r *rig) {
+		c.Rules = []webhook.Rule{{ID: "cmd", Kind: github.Kind, Source: source, Events: []string{"push"}, Command: program}}
+	}, model.Reply("ok"))
+	say := func(id, text string) webhook.Record {
+		d := delivery(id)
+		d.Payload = must(json.Marshal(map[string]string{"say": text}))
+		r.dispatch(d)
+		return r.settled(id)
+	}
+	if rec := say("off", ""); rec.Category != webhook.RunnerUnavailable {
+		t.Errorf("without x.hooks: %+v, want runner-unavailable", rec)
+	}
+	must(hooks.Key.Provide(r.root, hooks.Service(fakeHooks{run: &run})))
+	request := func(permission string) string {
+		s := *r.rule("x").Session
+		s.Permission, s.Include = permission, []string{"/say"}
+		return string(must(json.Marshal(s)))
+	}
+	for id, c := range map[string]struct {
+		text     string
+		state    webhook.State
+		category webhook.Category
+	}{
+		"nothing": {"", webhook.NoMatch, ""},
+		"request": {request("workspace-write"), webhook.Admitted, ""},
+		"raised":  {request("danger-full-access"), webhook.Failed, webhook.PermissionRefused},
+		"unknown": {`{"workspace":"w","prompt":"p","sudo":true}`, webhook.Failed, webhook.CommandOutput},
+		"two":     {request("") + request(""), webhook.Failed, webhook.CommandOutput},
+		"exit":    {"exit 3", webhook.Failed, webhook.CommandFailed},
+	} {
+		if rec := say(id, c.text); rec.State != c.state || rec.Category != c.category {
+			t.Errorf("%s: %+v, want %s %s", id, rec, c.state, c.category)
+		}
+	}
+	r.asked()
+}
+
+func TestDispatchRefusesBadDeliveries(t *testing.T) {
+	r := newRig(t, nil)
+	for name, change := range map[string]func(*webhook.Delivery){
+		"array payload": func(d *webhook.Delivery) { d.Payload = []byte(`[1]`) },
+		"null payload":  func(d *webhook.Delivery) { d.Payload = []byte(`null`) },
+		"two objects":   func(d *webhook.Delivery) { d.Payload = []byte(`{} {}`) },
+		"id with space": func(d *webhook.Delivery) { d.ID = "a b" },
+		"long id":       func(d *webhook.Delivery) { d.ID = strings.Repeat("a", 201) },
+		"source slash":  func(d *webhook.Delivery) { d.Source = "a/b" },
+	} {
+		d := delivery("d")
+		change(&d)
+		if ok, err := r.runtime.Dispatch(t.Context(), d); ok || !errors.Is(err, webhook.ErrDelivery) {
+			t.Errorf("%s: %t, %v, want ErrDelivery", name, ok, err)
+		}
+	}
+	r.fiber.Dispose()
+	if _, err := r.runtime.Dispatch(t.Context(), delivery("late")); !errors.Is(err, webhook.ErrClosed) {
+		t.Errorf("after the component stopped: %v, want ErrClosed", err)
+	}
+}
+
+func TestConfigValidate(t *testing.T) {
+	good := func() webhook.Config {
+		return webhook.Config{Listen: webhook.Listen{Addr: "127.0.0.1:3081"}, Rules: []webhook.Rule{{
+			ID: "r", Kind: "github", Source: "s", Events: []string{"push"}, Session: &webhook.Session{Workspace: "w", Prompt: "p"},
+			Where: []webhook.Condition{{Pointer: "/a~1b/0", In: []any{"x", 1, true}}},
+		}}}
+	}
+	if err := good().Validate(); err != nil {
+		t.Fatal(err)
+	}
+	for want, change := range map[string]func(*webhook.Config){
+		"listen.addr":    func(c *webhook.Config) { c.Listen.Addr = "" },
+		"negative":       func(c *webhook.Config) { c.MaxActive = -1 },
+		"dedupWindow":    func(c *webhook.Config) { c.DedupWindow = time.Minute },
+		"used twice":     func(c *webhook.Config) { c.Rules = append(c.Rules, c.Rules[0]) },
+		"id, kind":       func(c *webhook.Config) { c.Rules[0].Source = "a/b" },
+		"no event":       func(c *webhook.Config) { c.Rules[0].Events = nil },
+		"JSON pointer":   func(c *webhook.Config) { c.Rules[0].Where[0].Pointer = "a" },
+		"followed by 0":  func(c *webhook.Config) { c.Rules[0].Session.Include = []string{"/a~2"} },
+		"in is a list":   func(c *webhook.Config) { c.Rules[0].Where[0].In = []any{[]any{}} },
+		"exactly one":    func(c *webhook.Config) { c.Rules[0].Command = []string{"x"} },
+		"no program":     func(c *webhook.Config) { c.Rules[0].Session, c.Rules[0].Command = nil, []string{""} },
+		"workspace":      func(c *webhook.Config) { c.Rules[0].Session.Workspace = " " },
+		"prompt":         func(c *webhook.Config) { c.Rules[0].Session.Prompt = "" },
+		"allowedPresets": func(c *webhook.Config) { c.Rules[0].Session.Permission = "danger-full-access" },
+	} {
+		c := good()
+		change(&c)
+		if err := c.Validate(); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v", want, err)
+		}
+	}
+}
+
+// Where conditions compare payload values by JSON type, through objects and arrays.
+func TestWhere(t *testing.T) {
+	r := newRig(t, func(c *webhook.Config, r *rig) {
+		c.Rules = nil
+		for i, w := range []webhook.Condition{
+			{Pointer: "/repo/full_name", In: []any{"a/b", "c/d"}},
+			{Pointer: "/n", In: []any{7}},
+			{Pointer: "/list/1/ok", In: []any{true}},
+			{Pointer: "/a~1b", In: []any{"slash"}},
+		} {
+			rule := r.rule(fmt.Sprintf("w%d", i))
+			rule.Where, rule.Session.Include = []webhook.Condition{w}, []string{"/absent"}
+			c.Rules = append(c.Rules, rule)
+		}
+	})
+	for id, c := range map[string]struct {
+		payload string
+		want    string
+	}{
+		"name":    {`{"repo":{"full_name":"c/d"}}`, "w0"},
+		"number":  {`{"n":7.0}`, "w1"},
+		"array":   {`{"list":[0,{"ok":true}]}`, "w2"},
+		"escaped": {`{"a/b":"slash"}`, "w3"},
+		"types":   {`{"repo":{"full_name":null},"n":"7","list":[0,{"ok":"true"}]}`, ""},
+		"shape":   {`{"repo":"a/b","list":{"1":0},"n":[7]}`, ""},
+	} {
+		d := delivery(id)
+		d.Payload = []byte(c.payload)
+		r.dispatch(d)
+		got := ""
+		for _, o := range r.settled(id).Rules {
+			got += o.Rule
+		}
+		if got != c.want {
+			t.Errorf("%s matched %q, want %q", id, got, c.want)
+		}
+	}
+}

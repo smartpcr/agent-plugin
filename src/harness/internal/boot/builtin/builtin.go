@@ -161,6 +161,8 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/computermcp"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/hooks"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/sessionshare"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/x/webhook"
+	webhookgithub "github.com/smartpcr/agent-plugin/src/harness/internal/x/webhook/github"
 )
 
 // Boot is the boot family's items.
@@ -500,13 +502,18 @@ func Computer() []catalog.Item { return []catalog.Item{computer.Item(), computer
 //   - x.hooks (C214, DH-D-XHOOKS-2), the Claude Code and Codex hook files a layer
 //     lists, inserted by bundles/x.hooks.yml;
 //   - x.session-share (C228, DH-D-XSHARE-1), the read-only live session share, which
-//     a layer inserts.
+//     a layer inserts;
+//   - x.webhook (C216, DH-D-XHOOKS-4), which starts sessions from verified
+//     deliveries, and x.webhook.github (C217, DH-D-XHOOKS-5), the GitHub endpoint on
+//     its dedicated listener, inserted by bundles/x.webhook.yml.
 func X() []catalog.Item {
 	return []catalog.Item{
 		browsermcp.Item(),
 		computermcp.Item(),
 		hooks.Item(),
 		{Name: sessionshare.Name, Component: sessionshare.Component, Config: reflect.TypeFor[sessionshare.Config](), Provides: []string{sessionshare.Key.Name()}},
+		webhook.Item(),
+		webhookgithub.Item(),
 	}
 }
 
