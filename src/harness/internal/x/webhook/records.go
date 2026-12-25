@@ -3,10 +3,13 @@ package webhook
 import (
 	"cmp"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"regexp"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
@@ -84,11 +87,24 @@ type Record struct {
 	// stays until it is known whether that session got its prompt, so that no other
 	// session is started for the delivery meanwhile.
 	Reserved *Outcome `json:"reserved,omitempty"`
+	// Owner is the runtime a received delivery's rules run in. Processes can share a
+	// home, so only the record of a runtime that is gone is settled by another.
+	Owner *Owner `json:"owner,omitempty"`
 	// Duplicates counts the later deliveries of the same id that started nothing.
 	Duplicates int `json:"duplicates,omitempty"`
 	// Matched deliveries count toward maxPerHour.
 	Matched bool `json:"matched,omitempty"`
 }
+
+// Owner names one runtime: the store instance of its process, and the runtime
+// itself, since a process can stop one and start another.
+type Owner struct {
+	Instance string `json:"instance"`
+	Runtime  string `json:"runtime"`
+}
+
+// running are the Owners of this process that have not stopped.
+var running sync.Map
 
 // Session is the session the delivery started, "" for none.
 func (r Record) Session() session.ID {
@@ -132,48 +148,122 @@ var (
 
 func key(source, id string) string { return source + "/" + id }
 
+// home is the home database with the liveness of the processes that share it
+// (*sqlite.Store has all of it).
+type home interface {
+	kv.DB
+	Alive(ctx context.Context, tx *sql.Tx, instance string) (bool, error)
+	Instance() string
+}
+
+// resolver reports whether a reserved session got its prompt, and removes one that
+// did not; an error means that it may still exist.
+type resolver = func(session.ID) (started bool, err error)
+
 // records is the namespace with the rules of admission.
 type records struct {
 	ns     *kv.Namespace[Record]
+	home   home
+	me     Owner
 	window time.Duration
 	hourly int
 	now    func() time.Time
 }
 
 func openRecords(ctx context.Context, db kv.DB, cfg Config, now func() time.Time) (*records, error) {
+	h, ok := db.(home)
+	if !ok {
+		return nil, fmt.Errorf("webhook: %T cannot tell which processes sharing the home run", db)
+	}
 	ns, err := kv.Open(ctx, db, kv.Spec[Record]{Namespace: Namespace, Version: 1, Authority: kv.Authoritative, Now: now})
 	if err != nil {
 		return nil, err
 	}
-	return &records{ns: ns, window: cfg.DedupWindow, hourly: cfg.MaxPerHour, now: now}, nil
+	return &records{ns: ns, home: h, me: Owner{Instance: h.Instance(), Runtime: string(newID())}, window: cfg.DedupWindow, hourly: cfg.MaxPerHour, now: now}, nil
 }
 
-// interrupt settles what an earlier process left unfinished: admitted when
-// resolve finds that the reserved session got its prompt, else failed, so that a
-// redelivery runs it again.
-func (r *records) interrupt(ctx context.Context, resolve func(session.ID) (started bool, err error)) error {
+// alive reports whether the runtime o names still runs: one of this process by the
+// running set, another's by the store's liveness probe, which rests on an
+// operating-system lock and not on time. A runtime found dead stays dead.
+func (r *records) alive(ctx context.Context, o Owner) (live bool, err error) {
+	if o.Instance == r.home.Instance() {
+		_, live = running.Load(o)
+		return live, nil
+	}
+	err = r.home.WriteTx(ctx, func(tx *sql.Tx) (err error) {
+		live, err = r.home.Alive(ctx, tx, o.Instance)
+		return err
+	})
+	return live, err
+}
+
+// recover settles every delivery whose runtime died with it unfinished.
+func (r *records) recover(ctx context.Context, resolve resolver) error {
+	if err := r.ns.Fresh(ctx); err != nil {
+		return err
+	}
 	for _, k := range r.ns.Keys() {
-		rec, ok, err := r.ns.Get(k)
-		if err != nil {
-			return err
-		}
-		if !ok || rec.State != Received {
-			continue
-		}
-		rec.State, rec.Category = Failed, Interrupted
-		if o := rec.Reserved; o != nil {
-			if started, err := resolve(o.Session); started {
-				rec.Rules, rec.Reserved = append(rec.Rules, *o), nil
-				rec.settle()
-			} else if err == nil {
-				rec.Reserved = nil
-			}
-		}
-		if err := r.ns.Update(ctx, func(tx *kv.Txn[Record]) error { return tx.Put(k, rec) }); err != nil {
+		if err := r.recoverOne(ctx, k, resolve); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// recoverKey is recover for the record of d alone.
+func (r *records) recoverKey(ctx context.Context, d Delivery, resolve resolver) error {
+	if err := r.ns.Fresh(ctx); err != nil {
+		return err
+	}
+	return r.recoverOne(ctx, key(d.Source, d.ID), resolve)
+}
+
+// recoverOne settles the record of k when its runtime died with it unfinished:
+// admitted when resolve finds that the reserved session got its prompt, else
+// failed, so that a redelivery runs it again. A record another live runtime holds
+// is left alone, and so is one that another runtime settled or took meanwhile.
+func (r *records) recoverOne(ctx context.Context, k string, resolve resolver) error {
+	dead, ok, err := r.ns.Get(k)
+	if err != nil || !ok || dead.State != Received {
+		return err
+	}
+	if dead.Owner != nil {
+		if live, err := r.alive(ctx, *dead.Owner); err != nil || live {
+			return err
+		}
+	}
+	started, unresolved := false, false
+	if dead.Reserved != nil {
+		if started, err = resolve(dead.Reserved.Session); err != nil {
+			unresolved = true
+		}
+	}
+	return r.ns.Update(ctx, func(tx *kv.Txn[Record]) error {
+		rec, ok, err := tx.Get(k)
+		if err != nil || !ok || rec.State != Received || !same(rec.Owner, dead.Owner) {
+			return err
+		}
+		rec.State, rec.Category, rec.Owner = Failed, Interrupted, nil
+		if started {
+			rec.Rules = append(rec.Rules, *dead.Reserved)
+			rec.settle()
+		}
+		if !unresolved {
+			rec.Reserved = nil
+		}
+		return tx.Put(k, rec)
+	})
+}
+
+func same(a, b *Owner) bool { return a == b || a != nil && b != nil && *a == *b }
+
+// held is the record of d while this runtime runs its rules.
+func (r *records) held(tx *kv.Txn[Record], d Delivery) (Record, error) {
+	rec, ok, err := tx.Get(key(d.Source, d.ID))
+	if err == nil && (!ok || rec.State != Received || !same(rec.Owner, &r.me)) {
+		err = errors.New("webhook: this runtime no longer holds the delivery's record")
+	}
+	return rec, err
 }
 
 // admit records d, in one transaction with the duplicate and rate checks. accepted
@@ -211,7 +301,7 @@ func (r *records) admit(ctx context.Context, d Delivery, matched bool) (accepted
 		}
 		rec := Record{Kind: d.Kind, Source: d.Source, ID: d.ID, Event: d.Event, ReceivedAt: now, State: NoMatch, Matched: matched, Duplicates: prev.Duplicates, Reserved: prev.Reserved}
 		if matched {
-			rec.State = Received
+			rec.State, rec.Owner = Received, &r.me
 		}
 		accepted, reserved = true, rec.Reserved
 		return tx.Put(own, rec)
@@ -222,12 +312,9 @@ func (r *records) admit(ctx context.Context, d Delivery, matched bool) (accepted
 // reserve keeps o as the session d is about to start.
 func (r *records) reserve(ctx context.Context, d Delivery, o Outcome) error {
 	return r.ns.Update(ctx, func(tx *kv.Txn[Record]) error {
-		rec, ok, err := tx.Get(key(d.Source, d.ID))
+		rec, err := r.held(tx, d)
 		if err != nil {
 			return err
-		}
-		if !ok {
-			return errors.New("webhook: the delivery has no record")
 		}
 		rec.Reserved = &o
 		return tx.Put(key(d.Source, d.ID), rec)
@@ -238,17 +325,20 @@ func (r *records) reserve(ctx context.Context, d Delivery, o Outcome) error {
 // that is still unresolved.
 func (r *records) note(ctx context.Context, d Delivery, outcomes []Outcome, reserved *Outcome) error {
 	return r.ns.Update(ctx, func(tx *kv.Txn[Record]) error {
-		rec, ok, err := tx.Get(key(d.Source, d.ID))
-		if err != nil || !ok {
+		rec, err := r.held(tx, d)
+		if err != nil {
 			return err
 		}
-		rec.Rules, rec.Reserved = outcomes, reserved
+		rec.Rules, rec.Reserved, rec.Owner = outcomes, reserved, nil
 		rec.settle()
 		return tx.Put(key(d.Source, d.ID), rec)
 	})
 }
 
-func (r *records) page(p Page) ([]Record, error) {
+func (r *records) page(ctx context.Context, p Page) ([]Record, error) {
+	if err := r.ns.Fresh(ctx); err != nil { // another runtime may have written
+		return nil, err
+	}
 	if p.Limit < 1 || p.Limit > maxPage {
 		p.Limit = maxPage
 	}

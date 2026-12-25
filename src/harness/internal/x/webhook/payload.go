@@ -93,21 +93,50 @@ func scalar(v any) bool {
 	return ok
 }
 
-func number(v any) (float64, bool) {
+// number is v's exact decimal value in one canonical spelling: 7, 7.0 and 70e-1 are
+// one number, and two integers above 2^53 that round to one float64 are two.
+func number(v any) (string, bool) {
 	switch n := v.(type) {
 	case json.Number:
-		f, err := n.Float64()
-		return f, err == nil
+		return decimal(n.String())
 	case float64:
-		return n, true
+		return decimal(strconv.FormatFloat(n, 'g', -1, 64))
 	case int:
-		return float64(n), true
+		return decimal(strconv.Itoa(n))
 	case int64:
-		return float64(n), true
+		return decimal(strconv.FormatInt(n, 10))
 	case uint64:
-		return float64(n), true
+		return decimal(strconv.FormatUint(n, 10))
 	}
-	return 0, false
+	return "", false
+}
+
+// decimal rewrites a JSON number as its digits, without zeros at either end, and
+// a power of ten. The value is never expanded, so 1e999999999 costs nothing.
+func decimal(text string) (string, bool) {
+	rest, negative := strings.CutPrefix(text, "-")
+	exp := int64(0)
+	if i := strings.IndexAny(rest, "eE"); i >= 0 {
+		var err error
+		if exp, err = strconv.ParseInt(rest[i+1:], 10, 32); err != nil {
+			return "", false
+		}
+		rest = rest[:i]
+	}
+	whole, frac, _ := strings.Cut(rest, ".")
+	digits := whole + frac
+	if digits == "" || strings.Trim(digits, "0123456789") != "" {
+		return "", false
+	}
+	if digits = strings.TrimLeft(digits, "0"); digits == "" {
+		return "0", true
+	}
+	short := strings.TrimRight(digits, "0")
+	exp += int64(len(digits) - len(short) - len(frac))
+	if negative {
+		short = "-" + short
+	}
+	return short + "e" + strconv.FormatInt(exp, 10), true
 }
 
 func equal(a, b any) bool {

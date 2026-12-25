@@ -1,6 +1,7 @@
 package webhook_test
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/kv"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/workspace"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/model"
@@ -169,6 +171,97 @@ func TestSessionWithoutPromptIsReplaced(t *testing.T) {
 			r.asked()
 		})
 	}
+}
+
+// INV-M5-13: two processes share a home, each with a runtime on its own port. One
+// that starts while the other works on a delivery leaves the delivery alone, and
+// refuses a redelivery of it as a duplicate.
+func TestLiveRuntimeKeepsItsDelivery(t *testing.T) {
+	held := heldHooks{entered: make(chan struct{}), release: make(chan struct{})}
+	a := newRig(t, func(c *webhook.Config, r *rig) {
+		c.Rules = []webhook.Rule{{ID: "cmd", Kind: github.Kind, Source: source, Events: []string{"push"}, Command: []string{"held"}}}
+		held.say = string(must(json.Marshal(r.rule("x").Session)))
+		must(hooks.Key.Provide(r.root, hooks.Service(held)))
+	}, model.Reply("ok"))
+	a.dispatch(delivery("d-1"))
+	select {
+	case <-held.entered:
+	case <-time.After(20 * time.Second):
+		t.Fatal("the first runtime's command did not start")
+	}
+	b := newRigIn(t, a.home, nil)
+	if a.origin == b.origin || a.st.Instance() == b.st.Instance() {
+		t.Fatalf("the runtimes share %s or %s, want two of each", a.origin, a.st.Instance())
+	}
+	if rec := b.record("d-1"); rec.State != webhook.Received || rec.Owner == nil || rec.Owner.Instance != a.st.Instance() {
+		t.Errorf("after the second start: %+v, want received by the first", rec)
+	}
+	if b.dispatch(delivery("d-1")) {
+		t.Error("the second runtime accepted a redelivery of a live delivery")
+	}
+	close(held.release)
+	rec := a.settled("d-1")
+	if rec.State != webhook.Admitted || rec.Owner != nil || rec.Duplicates != 1 || len(b.stored()) != 1 {
+		t.Errorf("record %+v and %d sessions, want one session and one duplicate", rec, len(b.stored()))
+	}
+	if b.dispatch(delivery("d-1")) {
+		t.Error("the second runtime accepted a redelivery of an admitted delivery")
+	}
+	a.asked()
+}
+
+// died records d-1 as received by the runtime of a process that then ends when end
+// is called.
+func (r *rig) died() (end func()) {
+	r.t.Helper()
+	st := must(sqlite.Open(r.t.Context(), filepath.Join(r.home, "dsh.db")))
+	ns := must(kv.Open(r.t.Context(), kv.DB(st), kv.Spec[webhook.Record]{Namespace: webhook.Namespace, Version: 1, Authority: kv.Authoritative}))
+	must(0, ns.Update(r.t.Context(), func(tx *kv.Txn[webhook.Record]) error {
+		return tx.Put(source+"/d-1", webhook.Record{Source: source, ID: "d-1", State: webhook.Received, Matched: true, ReceivedAt: time.Now(),
+			Owner:    &webhook.Owner{Instance: st.Instance(), Runtime: "gone"},
+			Reserved: &webhook.Outcome{Rule: "on-push", Session: "01890a5d-ac96-774b-bcce-b302099a8057"}})
+	}))
+	return func() { must(0, st.Close(context.Background())) }
+}
+
+// A delivery whose runtime dies while another runs is taken over at its redelivery.
+func TestDeadRuntimesDeliveryIsTakenOver(t *testing.T) {
+	r := newRig(t, nil, model.Reply("ok"))
+	end := r.died()
+	if r.dispatch(delivery("d-1")) {
+		t.Error("a redelivery was accepted while its runtime lives")
+	}
+	end()
+	if !r.dispatch(delivery("d-1")) {
+		t.Fatal("a redelivery was not accepted after its runtime died")
+	}
+	if rec := r.settled("d-1"); rec.State != webhook.Admitted || len(r.stored()) != 1 {
+		t.Errorf("record %+v and %d sessions, want one session", rec, len(r.stored()))
+	}
+	r.asked()
+}
+
+// Two runtimes can find the same dead one. The slower does not write over the
+// delivery that the faster has settled and run again meanwhile.
+func TestRecoveryKeepsANewerRecord(t *testing.T) {
+	a := newRig(t, nil, model.Reply("ok"))
+	b := newRigIn(t, a.home, nil)
+	a.died()()
+	var won webhook.Record
+	must(0, webhook.Recover(t.Context(), b.runtime, func(session.ID) (bool, error) {
+		if !a.dispatch(delivery("d-1")) {
+			t.Error("the faster runtime did not accept the redelivery")
+		}
+		won = a.settled("d-1")
+		return false, nil
+	}))
+	if rec := b.record("d-1"); won.State != webhook.Admitted || rec.State != won.State || rec.Session() != won.Session() {
+		t.Errorf("after the slower recovery: %+v, want %+v", rec, won)
+	}
+	if b.dispatch(delivery("d-1")) || len(b.stored()) != 1 {
+		t.Errorf("a redelivery was accepted, or %d sessions, want one", len(b.stored()))
+	}
+	a.asked()
 }
 
 // A session whose ID cannot be reserved is not created.
@@ -376,6 +469,10 @@ func TestConfigValidate(t *testing.T) {
 
 // Where conditions compare payload values by JSON type, through objects and arrays.
 func TestWhere(t *testing.T) {
+	configured := func(in string) (v webhook.Values) {
+		must(0, json.Unmarshal([]byte(in), &v))
+		return v
+	}
 	r := newRig(t, func(c *webhook.Config, r *rig) {
 		c.Rules = nil
 		for i, w := range []webhook.Condition{
@@ -383,6 +480,9 @@ func TestWhere(t *testing.T) {
 			{Pointer: "/n", In: []any{7}},
 			{Pointer: "/list/1/ok", In: []any{true}},
 			{Pointer: "/a~1b", In: []any{"slash"}},
+			{Pointer: "/big", In: configured(`[9007199254740993]`)},
+			{Pointer: "/big", In: []any{uint64(18446744073709551615), int64(-9007199254740993)}},
+			{Pointer: "/part", In: []any{0.1, 1e300}},
 		} {
 			rule := r.rule(fmt.Sprintf("w%d", i))
 			rule.Where, rule.Session.Include = []webhook.Condition{w}, []string{"/absent"}
@@ -395,6 +495,17 @@ func TestWhere(t *testing.T) {
 	}{
 		"name":    {`{"repo":{"full_name":"c/d"}}`, "w0"},
 		"number":  {`{"n":7.0}`, "w1"},
+		"power":   {`{"n":0.70e1}`, "w1"},
+		"near":    {`{"n":7.00000000000000000001}`, ""},
+		"big":     {`{"big":9007199254740993}`, "w4"},
+		"below":   {`{"big":9007199254740992}`, ""},
+		"above":   {`{"big":9007199254740994}`, ""},
+		"max":     {`{"big":18446744073709551615}`, "w5"},
+		"max+1":   {`{"big":18446744073709551616}`, ""},
+		"minus":   {`{"big":-9007199254740993}`, "w5"},
+		"minus-1": {`{"big":-9007199254740992}`, ""},
+		"part":    {`{"part":0.10}`, "w6"},
+		"huge":    {`{"part":1e999999999,"n":1e99999999999}`, ""},
 		"array":   {`{"list":[0,{"ok":true}]}`, "w2"},
 		"escaped": {`{"a/b":"slash"}`, "w3"},
 		"types":   {`{"repo":{"full_name":null},"n":"7","list":[0,{"ok":"true"}]}`, ""},

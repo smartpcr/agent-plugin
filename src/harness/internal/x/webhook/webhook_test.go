@@ -74,6 +74,7 @@ func (stubPrompt) Render(a prompt.Assembly) (string, error) { return a.Sections[
 // temporary home, with the fake model serving turns in order.
 type rig struct {
 	t       *testing.T
+	home    string
 	root    *cordis.Context
 	st      *sqlite.Store
 	tr      *model.Transport
@@ -92,12 +93,19 @@ type rig struct {
 
 func newRig(t *testing.T, change func(*webhook.Config, *rig), turns ...model.Turn) *rig {
 	t.Helper()
-	ctx := t.Context()
 	home := temphome.Dir(t)
 	if err := os.MkdirAll(home, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	r := &rig{t: t, root: cordis.New(), folder: t.TempDir(), log: &cordis.MemoryExporter{}}
+	return newRigIn(t, home, change, turns...)
+}
+
+// newRigIn is newRig in a home that others may share: it opens a store of its own,
+// as another process does.
+func newRigIn(t *testing.T, home string, change func(*webhook.Config, *rig), turns ...model.Turn) *rig {
+	t.Helper()
+	ctx := t.Context()
+	r := &rig{t: t, home: home, root: cordis.New(), folder: t.TempDir(), log: &cordis.MemoryExporter{}}
 	r.st = must(sqlite.Open(ctx, filepath.Join(home, "dsh.db")))
 	r.root.Loggers().ClearExporters()
 	r.root.Loggers().AddExporter(r.log)

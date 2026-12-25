@@ -77,6 +77,8 @@ func TestWebhookBundleStartsAReadOnlySessionInWeb(t *testing.T) {
 		"      disabled: true\n": "",
 		"              addr: 127.0.0.1:3081\n": "              addr: 127.0.0.1:0\n" +
 			"            rules:\n              - id: on-push\n                kind: github\n                source: github\n                events: [push]\n" +
+			// An integer a float64 cannot hold reaches the rule exactly.
+			"                where:\n                  - pointer: /id\n                    in: [9007199254740993]\n" +
 			"                session:\n                  workspace: '" + folder + "'\n                  prompt: Summarise the push.\n" +
 			"                  model:\n                    route: " + string(fakeRoute) + "\n                    model: " + fakemodel.ModelName + "\n",
 	} {
@@ -135,7 +137,7 @@ func TestWebhookBundleStartsAReadOnlySessionInWeb(t *testing.T) {
 		t.Fatal(err)
 	}
 	res, err := (webhooksender.Sender{URL: host.origin + "/x/webhook/github", Secret: key}).Send(t.Context(),
-		webhooksender.Delivery{ID: "d-1", Event: "push", Body: []byte(`{"ref":"refs/heads/main"}`)})
+		webhooksender.Delivery{ID: "d-1", Event: "push", Body: []byte(`{"ref":"refs/heads/main","id":9007199254740993}`)})
 	if err != nil || res.Status != http.StatusAccepted {
 		t.Fatalf("delivery: %d %q, %v, want 202", res.Status, res.Body, err)
 	}

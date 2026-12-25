@@ -81,7 +81,9 @@ func (r *runtime) begin() bool {
 	return true
 }
 
-func (r *runtime) Records(page Page) ([]Record, error) { return r.records.page(page) }
+func (r *runtime) Records(page Page) ([]Record, error) {
+	return r.records.page(context.WithoutCancel(r.ctx), page)
+}
 
 func (r *runtime) Dispatch(ctx context.Context, d Delivery) (bool, error) {
 	if !ValidName(d.Kind) || !ValidName(d.Source) || !idRule.MatchString(d.ID) || !eventRule.MatchString(d.Event) {
@@ -99,6 +101,11 @@ func (r *runtime) Dispatch(ctx context.Context, d Delivery) (bool, error) {
 		if rule.matches(d, payload) {
 			rules = append(rules, rule)
 		}
+	}
+	// The runtime that had the delivery may have died since this one started.
+	if err := r.records.recoverKey(ctx, d, r.resolve); err != nil {
+		r.work.Done()
+		return false, err
 	}
 	accepted, reserved, err := r.records.admit(ctx, d, len(rules) > 0)
 	if err != nil || !accepted || len(rules) == 0 {
@@ -148,7 +155,7 @@ func (r *runtime) run(d Delivery, payload map[string]any, rules []Rule, reserved
 		}
 	}
 	// A record that cannot be written stays received with its reserved session: a
-	// redelivery is a duplicate, and the next start resolves it.
+	// redelivery is a duplicate while this runtime runs, and is resolved after.
 	if err := r.records.note(context.WithoutCancel(r.ctx), d, done, reserved); err != nil {
 		r.owner.Logger().Errorf("%s: the record of delivery %s/%s: %v", Name, d.Source, d.ID, err)
 	}

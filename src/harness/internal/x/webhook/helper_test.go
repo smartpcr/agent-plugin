@@ -29,6 +29,24 @@ func (f fakeHooks) Run(ctx context.Context, c hooks.Command, stdin []byte, o hoo
 	return f.run.Run(ctx, c, stdin, o)
 }
 
+// heldHooks is an x.hooks service whose command runs until release is closed and
+// then prints say.
+type heldHooks struct {
+	hooks.Service
+	entered, release chan struct{}
+	say              string
+}
+
+func (h heldHooks) Run(ctx context.Context, _ hooks.Command, _ []byte, _ hooks.RunOptions) (hooks.Output, time.Duration) {
+	close(h.entered)
+	select {
+	case <-h.release:
+	case <-ctx.Done():
+	}
+	exit := 0
+	return hooks.Output{Exit: &exit, Context: h.say}, 0
+}
+
 // TestHelperCommand is the program of a command rule: it prints the say field of
 // the delivery's payload, or exits 3 when that asks for it.
 func TestHelperCommand(t *testing.T) {

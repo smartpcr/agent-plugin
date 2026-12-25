@@ -11,6 +11,8 @@
 package webhook
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
@@ -99,7 +101,18 @@ type Rule struct {
 type Condition struct {
 	Pointer string `json:"pointer"`
 	// In are strings, numbers or booleans.
-	In []any `json:"in"`
+	In Values `json:"in"`
+}
+
+// Values are JSON scalars whose numbers keep their text: a float64 would round an
+// integer above 2^53 to its neighbour.
+type Values []any
+
+// UnmarshalJSON reads a JSON array.
+func (v *Values) UnmarshalJSON(b []byte) error {
+	d := json.NewDecoder(bytes.NewReader(b))
+	d.UseNumber()
+	return d.Decode((*[]any)(v))
 }
 
 // Session is a session request.
