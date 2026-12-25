@@ -40,8 +40,13 @@ type RunRequest struct {
 	Creator agent.Ref
 	Root    session.ID
 	Depth   int
-	// Cwd is the creator's working directory at admission, "" when unknown.
+	// Cwd is the creator's working directory at admission, "" when unknown, or
+	// the worktree of an isolated run.
 	Cwd string
+	// WriteRoots are, for an isolated run, the only directories its process may
+	// write: Cwd, which the host made for it, then the repository's Git
+	// directory. nil leaves the creator's write roots.
+	WriteRoots []string
 	// Sandbox is the mode the run's process is planned at: for a child of an
 	// agent, Spec.Sandbox clamped to its creator's mode, the creator's when
 	// it asks for none (the delegation cap, DH-D-SUBAGENT-4); for a child of
@@ -159,6 +164,9 @@ func (m *manager) startExternal(a *activation, s Spec) (Activation, error) {
 	req := RunRequest{Run: a.run, Child: a.child, Name: a.name, Creator: s.Creator, Root: a.root, Depth: a.depth,
 		Cwd: a.cwdPath(), Sandbox: mode, Prompt: a.answerAs(s.Prompt), Preset: s.Preset, Model: s.Model, Resume: s.Resume,
 		MessageID: s.message, Ask: a.askExternal}
+	if a.iso != nil {
+		req.WriteRoots = a.iso.writeRoots()
+	}
 	// The binding is the run's, an effect of its fiber: the release stops the
 	// run before it goes, and its going settles what is still asked.
 	if !a.creator.IsZero() {

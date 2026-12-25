@@ -104,7 +104,7 @@ func TestForChildRollsBackEachStep(t *testing.T) {
 			t.Parallel()
 			r := newRig(t, worktree.Config{})
 			h := r.session(t)
-			before := branches(t, r.repo)
+			before, trees := branches(t, r.repo), git(t, r.repo, "worktree", "list")
 			broken := errors.New("broken")
 			r.box.before = func(_ sandbox.Policy, argv []string) error {
 				if slices.Contains(argv, step) && !slices.Contains(argv, "remove") && !slices.Contains(argv, "-d") {
@@ -116,8 +116,14 @@ func TestForChildRollsBackEachStep(t *testing.T) {
 			if !errors.Is(err, broken) || c.Path != "" {
 				t.Fatalf("created %+v, %v", c, err)
 			}
-			if got := branches(t, r.repo); !slices.Equal(got, before) || exists(filepath.Join(r.repo, ".dsh", "worktrees", "kid-run-1")) {
+			if got := branches(t, r.repo); !slices.Equal(got, before) {
 				t.Fatalf("left branches %v: %v", got, err)
+			}
+			if left := must(filepath.Glob(filepath.Join(r.repo, ".agents", "worktrees", "*kid*"))); len(left) != 0 {
+				t.Fatalf("left checkouts %v: %v", left, err)
+			}
+			if got := git(t, r.repo, "worktree", "list"); got != trees {
+				t.Fatalf("git worktree list:\n%s\nbefore:\n%s", got, trees)
 			}
 			if rows := must(r.Pending(bg, h.ID())); len(rows) != 0 {
 				t.Fatalf("journal %+v", rows)

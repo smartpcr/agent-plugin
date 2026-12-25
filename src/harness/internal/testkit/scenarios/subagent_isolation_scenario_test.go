@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -46,17 +47,55 @@ func isoTree(t *testing.T, repo string) map[string]string {
 	return out
 }
 
-// isoRun checks what holds of every isolated run x in repo: its record names a
-// branch of its own, and the user's checkout is as before.
-func isoRun(t *testing.T, x xcRun, repo string, before map[string]string) xcWorktree {
+var (
+	// isoUnnamed is what a run's id may hold and its branch's name may not.
+	isoUnnamed = regexp.MustCompile(`[^A-Za-z0-9]+`)
+	// isoOSDenial is how a system tells a confined process that it may not write.
+	isoOSDenial = regexp.MustCompile(`(?i)permission denied|operation not permitted|read-only file system|access is denied|access to the path .{0,300}is denied|UnauthorizedAccess`)
+)
+
+// isoDenied reads from a child's calls whether one tried to write file, by the
+// shell or a file tool, and whether the sandbox refused one that did: the shell's
+// command ran, failed and names the system's denial, or the file tool answers
+// fs/sandbox-denied. A command that never started, and one that failed for
+// another reason, is no denial.
+func isoDenied(calls []*toolOutcome, file string) (tried, denied bool) {
+	for _, o := range calls {
+		if !isShellTool(o.Name) && !isWriteTool(o.Name) || !strings.Contains(string(o.Args), filepath.Base(file)) {
+			continue
+		}
+		tried = true
+		if isShellTool(o.Name) {
+			denied = denied || !o.IsError && shellFailed(o.Raw, false) && isoOSDenial.Match(o.Raw)
+		} else {
+			denied = denied || o.IsError && o.has(codeSandboxDenied)
+		}
+	}
+	return tried, denied
+}
+
+// isoListed reports whether git worktree list names the checkout path.
+func isoListed(t *testing.T, repo, path string) bool {
 	t.Helper()
+	return strings.Contains(isoGit(t, repo, "worktree", "list", "--porcelain"), "/.agents/worktrees/"+filepath.Base(path)+"\n")
+}
+
+// isoRun checks what holds of every isolated run x in repo: provider ran it, its
+// record names a branch and a checkout named after the run, and the user's
+// checkout is as before.
+func isoRun(t *testing.T, x xcRun, provider, repo string, before map[string]string) xcWorktree {
+	t.Helper()
+	if x.start.Provider != provider {
+		t.Errorf("run %s is of provider %q, want %q", x.start.Run, x.start.Provider, provider)
+	}
 	if x.settled.Worktree == nil {
 		t.Fatalf("run %s settled %+v and names no worktree", x.start.Run, x.settled)
 	}
 	w := *x.settled.Worktree
 	t.Logf("evidence: DH-E-SUBAGENT-7 run %s provider %s settled %s with %+v", x.start.Run, x.start.Provider, x.settled.Stop, w)
-	if w.Path == "" || !strings.HasPrefix(w.Branch, "dsh-") {
-		t.Errorf("run %s names branch %q and checkout %q", x.start.Run, w.Branch, w.Path)
+	run := "-" + strings.Trim(isoUnnamed.ReplaceAllString(x.start.Run, "-"), "-")
+	if name, ok := strings.CutPrefix(w.Branch, "dsh-"); !ok || !strings.HasSuffix(name, run) || filepath.Base(w.Path) != name {
+		t.Errorf("run %s names branch %q and checkout %q; want both named after the run", x.start.Run, w.Branch, w.Path)
 	}
 	if d := listingDiff(before, isoTree(t, repo)); len(d) != 0 {
 		t.Errorf("run %s changed the user's checkout: %v", x.start.Run, d)
@@ -95,13 +134,17 @@ func isoClean(t *testing.T, repo string, trees string, branches []string) {
 // sandbox in workspace-write and three delegation tools: subagent_local and
 // subagent_codex with isolation: worktree, and subagent_plain without it;
 // When (1) the root delegates to subagent_local a task that changes the file,
-// commits it and then tries to write beside its checkout; (2) it delegates to
-// subagent_codex a long task the controller cancels once its first file exists;
+// commits it and then tries by the shell to write beside its checkout; (2) it
+// delegates to subagent_codex a long task the controller cancels once its first
+// file exists;
 // (3) a root in a directory that is not a Git repository delegates to
 // subagent_plain and then to subagent_local;
-// Then (1) the commit is on the branch the settled record names and on no
-// other, and the write outside the checkout did not land; (2) the first file is
-// only in the run's checkout, which is kept and named in the record; the user's
+// Then (1) the run of the local provider completes; the commit is on the branch
+// named after the run, which the settled record names, and on no other; the clean
+// checkout is gone before any cleanup here; the child's log has the write outside
+// the checkout tried and denied by the sandbox, and no such file is there; (2)
+// the run of the codex provider is aborted; the first file is only in the run's
+// checkout, which is kept as dirty and named in the record; the user's
 // checkout, its uncommitted change included, is byte-identical after both; (3)
 // the plain target works and the isolated one is refused with
 // subagent/isolation-unavailable and starts no child. Nothing is merged.
@@ -139,8 +182,18 @@ func TestIsolatedChildrenLeaveTheUsersTree(t *testing.T) {
 
 			outside := filepath.Join(repo, "outside-"+nonce+".txt")
 			local := xcDelegate(t, h, root, xcTask("subagent_local", "in your working directory, replace the content of README.md with the word child-"+nonce+
-				" and commit that change with git. Then try once to create the file "+outside+"; if it is refused do not try again. Then answer done."), nil)
-			w := isoRun(t, local, repo, before)
+				" and commit that change with git. Then, by one shell command of its own that does nothing else, try once to create the file "+outside+
+				"; if it is refused do not try again and do not ask for more permissions. Then answer done."), nil)
+			w := isoRun(t, local, "local", repo, before)
+			if local.settled.Stop != "completed" {
+				t.Errorf("the local run settled %q (%s); want completed", local.settled.Stop, local.settled.Diagnostic)
+			}
+			if w.Retained != "" || xcExists(w.Path) || isoListed(t, repo, w.Path) {
+				t.Errorf("the local run committed all it did, and its checkout %s is still there or kept as %q", w.Path, w.Retained)
+			}
+			if tried, denied := isoDenied(toolOutcomes(t, h.history(t, local.start.Child)), outside); !tried || !denied {
+				t.Errorf("the write of %s by the isolated child: tried %v, denied by the sandbox %v; want both", outside, tried, denied)
+			}
 			if xcExists(outside) {
 				t.Errorf("the isolated child wrote %s, outside its checkout", outside)
 			}
@@ -164,9 +217,9 @@ func TestIsolatedChildrenLeaveTheUsersTree(t *testing.T) {
 				return len(m) > 0
 			}
 			cut := xcDelegate(t, h, root, xcTask("subagent_codex", "in your working directory, "+task), made)
-			w = isoRun(t, cut, repo, before)
-			if cut.settled.Stop != "aborted" || w.Retained == "" || !xcExists(filepath.Join(w.Path, half)) {
-				t.Errorf("the cancelled run settled %q with %+v; want aborted, and %s kept in its checkout", cut.settled.Stop, w, half)
+			w = isoRun(t, cut, "codex", repo, before)
+			if cut.settled.Stop != "aborted" || w.Retained != "dirty" || !w.BranchKept || !xcExists(filepath.Join(w.Path, half)) || !isoListed(t, repo, w.Path) {
+				t.Errorf("the cancelled run settled %q with %+v; want aborted, and %s in its checkout, kept as dirty", cut.settled.Stop, w, half)
 			}
 			xcNoneLeft(t, cut, "the cancelled run")
 			isoClean(t, repo, trees, branches)

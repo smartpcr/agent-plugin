@@ -49,4 +49,13 @@
 // whose completed answer is outside the schema is sent one repair message
 // (SourceRepair) and a second invalid answer settles StopError at S3
 // (TestCapabilityAndOutputSchema).
+//
+// Isolation (DH-D-SUBAGENT-10, isolation.go): a Spec.Isolation of worktree is
+// refused at A1 where no worktree can be made. At A4 the worktree seam makes a
+// branch and a checkout, an effect of the activation fiber, and the child, local
+// or external, starts there; subagent/settled names both and what was kept.
+// Nothing is merged. A follow-up continues in the checkout its last run left,
+// where it may edit but not commit. An external child may write its checkout and
+// the repository's Git directory only, and on Windows, where a root nobody
+// granted is refused, its checkout alone, so there it edits and cannot commit.
 package subagent

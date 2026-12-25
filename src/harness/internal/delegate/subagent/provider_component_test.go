@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -148,6 +149,36 @@ func TestConfinedPlansUnderTheCreatorsPolicy(t *testing.T) {
 	}
 	if len(seam.argv) != 1 || !slices.Equal(seam.argv[0], argv) || seam.policies[0].Mode() != sandbox.ReadOnly {
 		t.Fatalf("seam planned %q under %+v", seam.argv, seam.policies)
+	}
+}
+
+// DH-D-SUBAGENT-10: an isolated run is planned with its own roots as the only
+// write roots, not its creator's; on Windows with its checkout alone, the one the
+// host made. A read-only run stays read-only.
+//
+//dsh:test DH-T-SUBAGENT-32
+func TestConfinedNarrowsAnIsolatedRunToItsRoots(t *testing.T) {
+	root := cordis.New()
+	t.Cleanup(root.Dispose)
+	resolver, seam := &sandboxtest.Resolver{Default: sandbox.WorkspaceWrite}, &recordingSeam{}
+	must(sandbox.ResolverKey.Provide(root, sandbox.Resolver(resolver)))
+	must(sandbox.ServiceKey.Provide(root, sandbox.Service(seam)))
+	checkout, gitDir := t.TempDir(), t.TempDir()
+	req := subagent.RunRequest{Creator: agent.Ref{Session: "lead", Incarnation: 1}, Sandbox: sandbox.WorkspaceWrite, WriteRoots: []string{checkout, gitDir}}
+	must(external.Confined(root)(bg, req, []string{"codex"}))
+	req.Sandbox = sandbox.ReadOnly
+	must(external.Confined(root)(bg, req, []string{"codex"}))
+
+	want := []string{checkout, gitDir}
+	if runtime.GOOS == "windows" {
+		want = want[:1]
+	}
+	hs := resolver.Helpers()
+	if len(hs) != 1 || hs[0].Session != "lead" || !slices.Equal(hs[0].WriteRoots, want) || hs[0].Owned != (runtime.GOOS == "windows") {
+		t.Fatalf("helper policies asked for: %+v", hs)
+	}
+	if len(seam.policies) != 2 || seam.policies[0].Mode() != sandbox.WorkspaceWrite || seam.policies[1].Mode() != sandbox.ReadOnly {
+		t.Fatalf("planned under %+v", seam.policies)
 	}
 }
 
