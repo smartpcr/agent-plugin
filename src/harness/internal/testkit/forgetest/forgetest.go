@@ -24,41 +24,35 @@ const Proxy = "http://proxy.example:3128"
 func Mount(t *testing.T, provider *cordis.Component, cfg any, secrets ...secret.Ref) forge.Service {
 	t.Helper()
 	db, err := sqlite.Open(context.Background(), filepath.Join(t.TempDir(), "dsh.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	t.Cleanup(func() { _ = db.Close(context.Background()) })
 	root := testkit.Tree(t)
 	eg, _, err := egress.Resolve(func(name string) (string, bool) { return Proxy, name == "HTTPS_PROXY" }, egress.Config{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := egress.Key.Provide(root, eg); err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
+	_, err = egress.Key.Provide(root, eg)
+	must(t, err)
 	store := secret.NewStore()
 	store.Name(secrets...)
-	if _, err := secret.Key.Provide(root, store); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := kv.DBKey.Provide(root, kv.DB(db)); err != nil {
-		t.Fatal(err)
-	}
+	_, err = secret.Key.Provide(root, store)
+	must(t, err)
+	_, err = kv.DBKey.Provide(root, kv.DB(db))
+	must(t, err)
 	for _, c := range []struct {
 		component *cordis.Component
 		cfg       any
 	}{{forge.Component, forge.Config{}}, {provider, cfg}} {
 		f, err := root.Use(c.component, c.cfg)
-		if err == nil {
-			err = f.Wait()
-		}
-		if err != nil {
-			t.Fatal(err)
-		}
+		must(t, err)
+		must(t, f.Wait())
 	}
 	s, err := forge.Key.Get(root)
+	must(t, err)
+	return s
+}
+
+func must(t *testing.T, err error) {
+	t.Helper()
 	if err != nil {
 		t.Fatal(err)
 	}
-	return s
 }

@@ -185,12 +185,8 @@ func Serve(exe string, args []string, stdout, stderr io.Writer) int {
 	_, _ = io.WriteString(stderr, r.Stderr)
 	_, _ = io.WriteString(stdout, r.Stdout)
 	if r.Flood > 0 {
-		chunk := bytes.Repeat([]byte("x"), 64<<10)
-		for left := r.Flood; left > 0; left -= len(chunk) {
-			if _, err := stdout.Write(chunk[:min(left, len(chunk))]); err != nil {
-				break // the reader closed the pipe: wait to be stopped all the same
-			}
-		}
+		// When the reader closes the pipe, wait to be stopped all the same.
+		_, _ = io.WriteString(stdout, strings.Repeat("x", r.Flood))
 		<-time.After(time.Hour)
 	}
 	return r.Exit

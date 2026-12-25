@@ -4,17 +4,12 @@
 package main
 
 import (
-	"fmt"
 	"os"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/stubforge"
 )
 
 func main() {
-	exe, err := os.Executable()
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "stubforge:", err)
-		os.Exit(stubforge.ExitUnscripted)
-	}
+	exe, _ := os.Executable() // an unknown path names no program, so Serve refuses the call
 	os.Exit(stubforge.Serve(exe, os.Args[1:], os.Stdout, os.Stderr))
 }

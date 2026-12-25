@@ -1,9 +1,12 @@
 package stubforge_test
 
 import (
+	"bytes"
 	"context"
 	"os"
+	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -73,6 +76,41 @@ func TestStubAnswersItsScriptAndRefusesWrites(t *testing.T) {
 	}
 	if !slices.Contains(calls[0].Env, "STUBFORGE_CANARY") || slices.Contains(calls[0].Env, "canary-value") {
 		t.Errorf("environment logged as %q, want names only", calls[0].Env)
+	}
+}
+
+func TestServeAnswersFromTheScriptBesideIt(t *testing.T) {
+	for _, c := range []struct {
+		name, script   string
+		noDir          bool
+		exit           int
+		stdout, stderr string
+	}{
+		{name: "no directory for the call log", noDir: true, exit: stubforge.ExitUnscripted, stderr: "calls.jsonl"},
+		{name: "no script", exit: stubforge.ExitUnscripted, stderr: "gh.script.json"},
+		{name: "a script that is not JSON", script: "{", exit: stubforge.ExitUnscripted, stderr: "JSON"},
+		{name: "a slow reply", script: `[{"verb":"pr view","slow":20000000,"stdout":"late","exit":3}]`, exit: 3, stdout: "late"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if c.script != "" {
+				if err := os.WriteFile(filepath.Join(dir, "gh.script.json"), []byte(c.script), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if c.noDir {
+				dir = filepath.Join(dir, "missing")
+			}
+			var stdout, stderr bytes.Buffer
+			start := time.Now()
+			exit := stubforge.Serve(filepath.Join(dir, "gh"), []string{"pr", "view", "7"}, &stdout, &stderr)
+			if exit != c.exit || stdout.String() != c.stdout || !strings.Contains(stderr.String(), c.stderr) {
+				t.Errorf("exit %d, stdout %q, stderr %q; want %d, %q, %q", exit, stdout.String(), stderr.String(), c.exit, c.stdout, c.stderr)
+			}
+			if took := time.Since(start); c.stdout == "late" && took < 20*time.Millisecond {
+				t.Errorf("answered after %s, want the reply's wait", took)
+			}
+		})
 	}
 }
 
