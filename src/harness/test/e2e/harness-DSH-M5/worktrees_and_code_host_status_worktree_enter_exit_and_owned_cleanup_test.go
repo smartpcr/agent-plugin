@@ -313,7 +313,16 @@ func (s *wteState) delete() {
 func (s *wteState) removed(name string) {
 	ctx, cancel := context.WithTimeout(wteBg, wteWait)
 	defer cancel()
-	procwait.Until(ctx, s.tb, func() bool { return !wteExists(s.pool(name)) })
+	// The cleanup drops its row last, so a branch it deletes is gone by then too.
+	procwait.Until(ctx, s.tb, func() bool {
+		return !wteExists(s.pool(name)) && !slices.ContainsFunc(hrdMust(s.host.wt.Pending(wteBg, s.h.ID())), func(o worktree.Op) bool { return o.Path == s.pool(name) })
+	})
+	if list := s.git(s.repo, "worktree", "list", "--porcelain"); s.registered(s.pool(name)) != "" {
+		s.tb.Fatalf("the directory of %s is gone, but Git still lists its worktree:\n%s", name, list)
+	}
+	if got := s.branches(); !slices.Contains(got, s.made.Branch) {
+		s.tb.Fatalf("the cleanup deleted the branch %s; the branches are %v", s.made.Branch, got)
+	}
 }
 
 func (s *wteState) remains(name string) {
@@ -1627,7 +1636,7 @@ func InitializeScenario_worktrees_and_code_host_status_worktree_enter_exit_and_o
 
 	step2(`^the session owns the clean worktree "([^"]*)" and the worktree "([^"]*)" with an uncommitted file$`, s.owns)
 	step("the session is deleted", s.delete)
-	step1(`^the cleanup removes the checkout of "([^"]*)"$`, s.removed)
+	step1(`^the cleanup removes the checkout of "([^"]*)" and its worktree entry in Git, and keeps its branch$`, s.removed)
 	step1(`^the worktree "([^"]*)", its branch and its uncommitted file remain$`, s.remains)
 	step2(`^Pending names only "([^"]*)", retained as "([^"]*)"$`, s.pendingOnly)
 

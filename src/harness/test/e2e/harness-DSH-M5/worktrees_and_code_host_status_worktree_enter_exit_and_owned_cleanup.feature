@@ -21,7 +21,7 @@ Feature: Worktree Enter Exit and Owned Cleanup
     And a host that mounts x.worktree.service, with a session in the original checkout
     And the session owns the clean worktree "tidy" and the worktree "wip" with an uncommitted file
     When the session is deleted
-    Then the cleanup removes the checkout of "tidy"
+    Then the cleanup removes the checkout of "tidy" and its worktree entry in Git, and keeps its branch
     And the worktree "wip", its branch and its uncommitted file remain
     And Pending names only "wip", retained as "dirty"
 

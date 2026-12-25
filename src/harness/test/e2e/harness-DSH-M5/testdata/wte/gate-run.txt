@@ -1,502 +1,502 @@
 gate run: Forge e2e gate command for stage worktree-enter-exit-and-owned-cleanup (harness:DSH-M5 Stage 7.1)
 command: go test -count=1 -tags e2e -run '^TestE2E_worktrees_and_code_host_status_worktree_enter_exit_and_owned_cleanup$' ./...
 dir: src/harness (module github.com/smartpcr/agent-plugin/src/harness)
-head: fd36eeddccf219408d55b0e0f89e76fe088db0e3
-tree (git status --short; the stage's uncommitted files are in the run):
-   M src/harness/internal/boot/builtin/release_claudecode_test.go
-   M src/harness/internal/boot/builtin/release_program_test.go
-   M src/harness/test/e2e/harness-DSH-M5/README.md
-  ?? src/harness/test/e2e/harness-DSH-M5/worktrees_and_code_host_status_worktree_enter_exit_and_owned_cleanup.feature
-  ?? src/harness/test/e2e/harness-DSH-M5/worktrees_and_code_host_status_worktree_enter_exit_and_owned_cleanup_test.go
-sha256: 1b442efc2a9f1066f5444373899bd419d795210ed58143e28e7617db7a601230  src/harness/test/e2e/harness-DSH-M5/worktrees_and_code_host_status_worktree_enter_exit_and_owned_cleanup.feature
-sha256: f9cc9c06d844e4e606e9eda1af850a71858d7d05da07e50a8eacbdc185a73dae  src/harness/test/e2e/harness-DSH-M5/worktrees_and_code_host_status_worktree_enter_exit_and_owned_cleanup_test.go
+head: f85daeaa1b755e8975a37830c87888cd49e3fd41
+tree (git status --short in a temporary clone of the branch; the review fix's uncommitted files are in the run):
+   M src/harness/test/e2e/harness-DSH-M5/worktrees_and_code_host_status_worktree_enter_exit_and_owned_cleanup.feature
+   M src/harness/test/e2e/harness-DSH-M5/worktrees_and_code_host_status_worktree_enter_exit_and_owned_cleanup_test.go
+sha256: 40af3e6c1757d885db52a9622bc1c5c720b1640967aed273f9bf822000135b12  src/harness/test/e2e/harness-DSH-M5/worktrees_and_code_host_status_worktree_enter_exit_and_owned_cleanup.feature
+sha256: 8a53581183e0e03b5f3102d290179e9f150bfe11379e72861316c4e505dc13fa  src/harness/test/e2e/harness-DSH-M5/worktrees_and_code_host_status_worktree_enter_exit_and_owned_cleanup_test.go
 go: go version go1.27.5 windows/amd64
-GOWORK: E:\work\github\ai\agent-plugin\.worktree\stage-7.1-worktree-enter-exit-and-owned-cleanup-e2e\go.work
+GOWORK: C:\Users\xiaodoli.REDMOND\AppData\Local\Temp\wte-fix-clone\go.work
 limits: GOFLAGS=-p=16 GOMAXPROCS=16 affinity=0xFFFF (set on the launching shell)
-start: 2026-12-25T17:41:35Z
+start: 2026-12-25T18:07:31Z
 --- output ---
-ok  	github.com/smartpcr/agent-plugin/src/harness/cmd/dsh	3.145s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/cmd/dsh	3.797s [no tests to run]
 ?   	github.com/smartpcr/agent-plugin/src/harness/internal	[no test files]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/agent	1.430s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/agent/driver	0.896s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/archtest	1.263s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/boot	1.066s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/boot/agentpreset	0.739s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/boot/agentpreset/persona	0.742s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/boot/builtin	0.932s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/boot/catalog	0.893s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/boot/config	1.787s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/boot/expr	1.908s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/boot/launch	1.617s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/boot/logging	1.708s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/boot/plugins	0.606s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/boot/plugins/tool	0.795s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/boot/profile	0.531s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/boot/profile/bundles	1.527s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/boot/watchdog	0.899s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/boot/yamlx	1.226s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/cli	0.537s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/cli/cmdline	0.920s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/cli/headless	0.317s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/cli/hostclient	1.232s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/cli/lifecycle	1.277s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/cli/output	0.944s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/cli/toolcmd	1.264s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/agent	2.575s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/agent/driver	1.536s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/archtest	3.036s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/boot	3.543s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/boot/agentpreset	1.515s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/boot/agentpreset/persona	1.520s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/boot/builtin	1.825s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/boot/catalog	1.800s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/boot/config	2.503s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/boot/expr	3.749s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/boot/launch	2.890s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/boot/logging	2.763s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/boot/plugins	1.870s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/boot/plugins/tool	1.976s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/boot/profile	1.984s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/boot/profile/bundles	2.617s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/boot/watchdog	2.444s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/boot/yamlx	2.363s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/cli	1.716s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/cli/cmdline	2.305s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/cli/headless	1.141s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/cli/hostclient	2.324s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/cli/lifecycle	1.898s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/cli/output	1.775s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/cli/toolcmd	2.036s [no tests to run]
 ?   	github.com/smartpcr/agent-plugin/src/harness/internal/connect/connector	[no test files]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/connect/connector/cliaccount	0.294s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/connect/connector/hosted	1.310s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/connect/connector/skillset	0.911s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/connect/lsp	1.089s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/connect/lsp/stdio	1.379s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/connect/lsp/tool	0.309s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp	0.391s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp/conn	0.286s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp/fleet	1.196s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp/oauth	0.691s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/connect/connector/cliaccount	1.163s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/connect/connector/hosted	1.678s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/connect/connector/skillset	1.549s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/connect/lsp	1.595s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/connect/lsp/stdio	1.715s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/connect/lsp/tool	0.635s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp	1.309s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp/conn	1.199s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp/fleet	2.420s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp/oauth	0.557s [no tests to run]
 ?   	github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp/resources	[no test files]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/connect/web	1.524s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/connect/web/deepseekapi	1.457s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/connect/web/deepseeksearch	1.302s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/connect/web/guard	1.314s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/connect/web/httpfetch	1.188s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/connect/web/tools	0.533s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/context/clock	1.453s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/context/compact	1.100s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/context/compact/basic	1.149s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/context/compact/command	1.055s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/context/compact/imageoffload	1.695s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/context/compact/prune	1.695s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/context/compact/recall	1.365s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/context/fileref	1.044s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/context/instructions	0.195s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/context/request	1.694s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/context/sessionref	1.097s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/context/skill	0.930s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/context/skill/fsprovider	1.184s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/context/skill/harnessdocs	0.746s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/context/skill/office	0.799s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/context/skill/tool	1.526s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/context/tmux	0.677s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/connect/web	1.092s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/connect/web/deepseekapi	1.295s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/connect/web/deepseeksearch	1.541s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/connect/web/guard	1.408s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/connect/web/httpfetch	1.441s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/connect/web/tools	0.673s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/context/clock	1.730s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/context/compact	1.736s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/context/compact/basic	1.892s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/context/compact/command	1.357s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/context/compact/imageoffload	1.685s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/context/compact/prune	1.637s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/context/compact/recall	1.587s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/context/fileref	1.149s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/context/instructions	0.542s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/context/request	1.898s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/context/sessionref	1.863s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/context/skill	1.105s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/context/skill/fsprovider	1.895s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/context/skill/harnessdocs	0.999s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/context/skill/office	1.021s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/context/skill/tool	1.606s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/context/tmux	0.676s [no tests to run]
 ?   	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/authority	[no test files]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/goal	1.312s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/goal/command	0.536s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/goal/rounds	0.531s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/goal/tools	1.012s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/jobs	1.151s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/jobs/local	1.023s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/jobs/tools	1.147s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/plan	0.262s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/schedule	0.211s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/schedule/tools	0.425s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/steer	1.320s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent	0.842s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent/acp	0.563s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent/claudecode	0.554s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/goal	1.277s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/goal/command	0.453s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/goal/rounds	0.715s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/goal/tools	1.130s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/jobs	1.334s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/jobs/local	1.486s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/jobs/tools	1.304s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/plan	0.531s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/schedule	0.463s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/schedule/tools	0.421s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/steer	1.337s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent	1.161s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent/acp	0.561s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent/claudecode	0.940s [no tests to run]
 ?   	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent/codex	[no test files]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent/external	0.485s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent/external	0.946s [no tests to run]
 ?   	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent/local	[no test files]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent/m5xcprobe	0.448s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent/sdkchild	0.449s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent/tools	1.224s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/team	0.554s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/team/tools	0.276s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/workflow	1.544s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/workflow/engine	1.330s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/workflow/tools	1.587s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/access	0.276s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/assets	0.343s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/auth	0.330s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/conversation	0.333s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/diag	1.332s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/diag/crashtest	1.024s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/dirbrowse	0.994s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/dirbrowse/local	0.944s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/inspect	0.301s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/inspect/inspecttest	0.277s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/inspect/tool	1.200s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/inventory	0.260s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/launch	0.246s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/listen	0.231s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/openpath	1.195s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/creator	0.344s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/files	1.044s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/jobs	0.249s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/openin	0.254s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/sessions	0.510s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/settings	0.452s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/terminals	1.271s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/workspaces	0.365s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/sharing	0.538s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/stream	0.341s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/telemetry/otlplog	0.341s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/telemetry/report	0.350s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/userterm	1.031s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent/m5xcprobe	1.066s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent/sdkchild	0.756s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent/tools	2.064s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/team	0.433s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/team/tools	0.547s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/workflow	1.715s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/workflow/engine	1.758s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/workflow/tools	2.362s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/access	0.903s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/assets	0.650s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/auth	0.768s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/conversation	0.754s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/diag	1.671s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/diag/crashtest	1.396s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/dirbrowse	1.375s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/dirbrowse/local	1.852s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/inspect	0.947s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/inspect/inspecttest	0.913s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/inspect/tool	1.723s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/inventory	0.452s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/launch	0.467s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/listen	0.988s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/openpath	1.674s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/creator	0.995s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/files	1.582s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/jobs	0.686s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/openin	0.686s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/sessions	0.502s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/settings	0.493s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/terminals	1.514s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/workspaces	0.489s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/sharing	0.726s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/stream	0.484s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/telemetry/otlplog	0.261s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/telemetry/report	0.298s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/userterm	1.134s [no tests to run]
 ?   	github.com/smartpcr/agent-plugin/src/harness/internal/host/userterm/usertermtest	[no test files]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/web	0.484s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/wsconn	1.355s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/wsfiles	1.309s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/human	1.678s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/human/account	1.209s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/human/approval	1.234s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/human/command	1.224s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/human/feedback	0.454s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/human/identity	1.551s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/human/permission	0.388s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/human/question	0.248s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/human/question/tool	1.150s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/human/secret	1.083s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/human/secret/file	0.937s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/human/secret/keychain	0.972s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/human/secret/redact	1.375s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm	0.222s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/meter	1.335s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/claudecode	0.216s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/clientroute	0.991s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/clientroute/listing	0.936s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/copilot	0.233s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/deepseek	1.154s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/web	0.836s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/wsconn	1.704s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/wsfiles	1.470s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/human	1.199s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/human/account	1.382s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/human/approval	1.849s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/human/command	2.331s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/human/feedback	0.844s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/human/identity	1.733s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/human/permission	0.715s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/human/question	0.685s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/human/question/tool	1.601s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/human/secret	1.760s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/human/secret/file	1.446s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/human/secret/keychain	1.808s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/human/secret/redact	1.923s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm	1.015s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/meter	1.758s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/claudecode	0.898s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/clientroute	1.720s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/clientroute/listing	1.697s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/copilot	1.937s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/deepseek	2.809s [no tests to run]
 ?   	github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/gemini	[no test files]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/keyed	1.648s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/keyed	2.445s [no tests to run]
 ?   	github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/openaichat	[no test files]
 ?   	github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/openairesp	[no test files]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/replay	1.669s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/retry	1.662s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/titlemodel	1.602s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/transport	1.769s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab	1.574s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/wire/anthropic	1.765s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/wire/gemini	1.627s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/wire/jsontext	1.505s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/wire/openaichat	1.928s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/wire/openairesp	1.812s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/media/browser	1.314s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/media/browser/conformance	1.679s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/replay	2.480s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/retry	3.961s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/titlemodel	2.494s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/transport	2.605s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab	2.454s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/wire/anthropic	2.744s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/wire/gemini	2.849s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/wire/jsontext	2.391s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/wire/openaichat	3.219s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/wire/openairesp	3.062s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/media/browser	1.752s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/media/browser/conformance	3.121s [no tests to run]
 ?   	github.com/smartpcr/agent-plugin/src/harness/internal/media/browser/fake	[no test files]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/media/browser/tools	2.567s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/media/computer	0.938s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/media/browser/tools	2.872s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/media/computer	2.731s [no tests to run]
 ?   	github.com/smartpcr/agent-plugin/src/harness/internal/media/computer/fake	[no test files]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/media/computer/tools	1.438s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/media/office	1.771s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/media/office/core	2.075s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/media/office/raster	1.864s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/media/office/soffice	1.103s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/media/office/tools	0.639s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/program	0.626s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/release/catalogs	0.949s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/release/lifecycle	1.239s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/release/pywheel	1.111s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/release/pywheel/cmd/pywheel	1.112s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/schema	1.410s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session	1.208s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/checkpoint	1.202s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/event	1.057s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/logupload	0.209s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/query	1.011s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/query/tools	0.970s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/scope	1.225s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/search	1.456s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/store	1.296s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/store/allevents	0.707s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/store/memstore	1.234s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite	1.466s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/store/storetest	1.455s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/surface	1.368s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/title	1.582s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/transcript	1.441s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/upload	0.504s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/upstreamimport	1.445s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/views	1.588s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/workdir	1.559s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/media/computer/tools	3.953s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/media/office	4.090s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/media/office/core	3.576s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/media/office/raster	3.579s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/media/office/soffice	3.322s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/media/office/tools	1.543s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/program	1.463s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/release/catalogs	0.732s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/release/lifecycle	1.711s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/release/pywheel	1.215s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/release/pywheel/cmd/pywheel	1.955s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/schema	1.693s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session	1.229s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/checkpoint	1.238s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/event	1.604s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/logupload	0.688s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/query	1.551s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/query/tools	1.494s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/scope	1.441s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/search	1.418s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/store	1.438s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/store/allevents	0.555s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/store/memstore	1.403s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite	1.269s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/store/storetest	1.080s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/surface	1.306s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/title	1.875s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/transcript	1.850s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/upload	0.680s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/upstreamimport	1.576s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/views	1.844s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/workdir	1.651s [no tests to run]
 ?   	github.com/smartpcr/agent-plugin/src/harness/internal/session/workdir/workdirtest	[no test files]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/storage/attachments	2.455s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/storage/attachments/quarantine	0.630s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/storage/blob	2.152s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/storage/home	1.334s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/storage/kv	1.888s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/storage/retention	0.382s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/storage/settings	1.627s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/storage/attachments	1.229s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/storage/attachments/quarantine	0.721s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/storage/blob	1.713s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/storage/home	1.462s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/storage/kv	1.618s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/storage/retention	0.532s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/storage/settings	1.578s [no tests to run]
 ?   	github.com/smartpcr/agent-plugin/src/harness/internal/storage/spill	[no test files]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/storage/spill/local	1.340s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/storage/spill/policy	1.365s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/storage/spill/tool	1.517s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/storage/workspace	1.851s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit	1.381s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/answerer	1.706s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/archcheck	0.473s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/storage/spill/local	1.432s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/storage/spill/policy	1.538s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/storage/spill/tool	2.088s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/storage/workspace	1.824s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit	1.698s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/answerer	1.800s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/archcheck	0.810s [no tests to run]
 ?   	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/archcheck/fixtureroutes	[no test files]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/bench	1.057s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/browser	1.070s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/claudestandin	1.373s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/bench	1.384s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/browser	1.619s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/claudestandin	1.702s [no tests to run]
 ?   	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/claudestandin/cmd/claude-standin	[no test files]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/claudestandin/standin	1.454s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/clock	0.961s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/cloudcred	1.246s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/claudestandin/standin	1.459s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/clock	1.153s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/cloudcred	2.024s [no tests to run]
 ?   	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/codexstandin	[no test files]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/compose	0.537s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/corpus	0.998s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/corpus/cmd/gentree	1.754s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/corpus/corpussqlite	1.008s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/dshbin	0.316s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/egresstest	1.190s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/compose	1.013s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/corpus	1.809s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/corpus/cmd/gentree	1.343s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/corpus/corpussqlite	1.759s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/dshbin	0.476s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/egresstest	1.984s [no tests to run]
 ?   	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/fakeoauth	[no test files]
 ?   	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/fakesoffice	[no test files]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/fakesoffice/cmd/soffice	2.276s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/fakesoffice/cmd/soffice	1.700s [no tests to run]
 ?   	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/fakessh	[no test files]
 ?   	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/fakessh/cmd/ssh	[no test files]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/faultserver	1.407s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/fixture	1.777s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/golden	1.281s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/launcher	1.365s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/layercheck	1.715s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/faultserver	1.852s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/fixture	1.721s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/golden	1.272s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/launcher	1.862s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/layercheck	1.758s [no tests to run]
 ?   	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/logonlyrole	[no test files]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/logrequest	0.769s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/logrequest	0.559s [no tests to run]
 ?   	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/logrequest/cmd/log-request	[no test files]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/model	1.582s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/model	1.737s [no tests to run]
 ?   	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/otlpsink	[no test files]
 ?   	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/permit	[no test files]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/probe	1.008s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/procwait	0.892s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/redact	1.900s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario	0.743s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenariodriver	1.474s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/probe	1.440s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/procwait	1.192s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/redact	1.111s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario	0.994s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenariodriver	1.562s [no tests to run]
 ?   	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenarios	[no test files]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/stubacp	1.713s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/stubacp	1.903s [no tests to run]
 ?   	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/stubchildren	[no test files]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/stubhook	2.069s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/stubhook	1.531s [no tests to run]
 ?   	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/stubhook/cmd/stub-hook	[no test files]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/stublsp	1.535s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/stublsp	1.798s [no tests to run]
 ?   	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/stublsp/cmd/stub-lsp	[no test files]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/stubmcp	0.545s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/stubmcp	0.512s [no tests to run]
 ?   	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/stubmcp/cmd/stub-mcp	[no test files]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/stubplugin	1.253s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/stubplugin/cmd/stub-plugin	1.594s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/temphome	1.250s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/uploadsink	1.164s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/vendorlog	0.297s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/stubplugin	1.690s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/stubplugin/cmd/stub-plugin	1.903s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/temphome	1.405s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/uploadsink	1.483s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/vendorlog	0.537s [no tests to run]
 ?   	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/vendorsearch	[no test files]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/web	0.313s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/web	0.693s [no tests to run]
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/webhooksender	[no test files]
 ?   	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/widen	[no test files]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/tools	1.013s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/tools	1.174s [no tests to run]
 ?   	github.com/smartpcr/agent-plugin/src/harness/internal/tools/conform	[no test files]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/tools/core	2.028s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/tools/discover	1.624s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/tools/endpoint	1.022s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/tools/core	1.463s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/tools/discover	1.845s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/tools/endpoint	1.375s [no tests to run]
 ?   	github.com/smartpcr/agent-plugin/src/harness/internal/tools/guard/repeat	[no test files]
 ?   	github.com/smartpcr/agent-plugin/src/harness/internal/tools/internal/body	[no test files]
 ?   	github.com/smartpcr/agent-plugin/src/harness/internal/tools/items	[no test files]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/tools/items/todo	1.592s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/tools/prompt	1.811s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/tools/items/todo	1.851s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/tools/prompt	1.972s [no tests to run]
 ?   	github.com/smartpcr/agent-plugin/src/harness/internal/tools/scriptwire	[no test files]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui	1.496s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/assets	1.360s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/brand	0.777s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/chat	0.697s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/complete	1.775s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/composer	0.450s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/connectionspage	0.281s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/dirpick	0.226s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/dock	1.169s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/docks	0.289s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui	1.453s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/assets	1.866s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/brand	0.519s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/chat	0.464s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/complete	1.332s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/composer	0.574s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/connectionspage	0.616s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/dirpick	1.050s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/dock	1.435s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/docks	0.938s [no tests to run]
 ?   	github.com/smartpcr/agent-plugin/src/harness/internal/ui/entries	[no test files]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/feedbackui	0.244s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/frame	0.879s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/gallery	0.327s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/interaction	0.384s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/keyhelp	0.344s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/keys	0.372s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/kit	1.232s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/kit/dock	1.480s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/mask	1.270s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/menu	0.636s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/modelpicker	0.632s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/msg	0.327s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/nav	0.445s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/nav/reading	1.236s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/openin	0.421s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/prefs	0.319s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/preview	0.455s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/product	0.373s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/remoteimage	1.922s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/render	0.965s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/sessionpanel	0.887s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/settings	1.107s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/setup	0.903s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/shell	0.621s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/side	0.572s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/term	0.319s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/theme	0.667s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/toolcard	0.652s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/transcript	0.310s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/transcript/live	0.285s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/usage	0.374s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/usertext	1.440s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/vendor	1.304s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/feedbackui	0.885s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/frame	1.315s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/gallery	0.406s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/interaction	0.424s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/keyhelp	0.520s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/keys	0.516s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/kit	0.991s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/kit/dock	2.016s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/mask	1.482s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/menu	0.562s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/modelpicker	0.472s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/msg	0.448s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/nav	1.142s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/nav/reading	1.518s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/openin	0.872s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/prefs	0.838s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/preview	1.109s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/product	1.110s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/remoteimage	1.925s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/render	1.541s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/sessionpanel	0.396s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/settings	1.166s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/setup	0.877s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/shell	0.856s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/side	0.862s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/term	0.490s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/theme	1.032s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/toolcard	1.179s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/transcript	1.102s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/transcript/live	0.981s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/usage	0.972s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/usertext	11.136s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/vendor	1.467s [no tests to run]
 ?   	github.com/smartpcr/agent-plugin/src/harness/internal/ui/work	[no test files]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/board	0.273s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/files	0.285s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/jobs	0.279s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/preset	0.311s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/run	0.371s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/schedules	1.545s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/trajectory	0.480s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/tree	0.327s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/caltime	1.287s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/egress	0.827s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/fsx	1.026s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/glob	1.065s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/herr	1.223s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/homedir	1.340s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/ident	1.212s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/jsonscan	1.212s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/mediatype	1.274s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/recur	1.361s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/retain	1.123s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/search	0.871s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/textdiff	0.966s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/textdiff/patch	1.062s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/textsearch	0.863s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/version	1.215s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/watch	1.317s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/watch/watchfiber	1.407s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/watch/watchtest	1.385s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/wire/acpserver	0.840s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/board	0.346s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/files	0.973s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/jobs	0.954s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/preset	0.906s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/run	0.734s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/schedules	2.591s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/trajectory	1.217s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/tree	1.176s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/caltime	1.528s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/egress	1.747s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/fsx	1.211s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/glob	1.295s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/herr	1.287s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/homedir	1.235s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/ident	1.129s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/jsonscan	1.991s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/mediatype	1.969s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/recur	1.957s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/retain	2.127s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/search	2.225s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/textdiff	2.141s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/textdiff/patch	2.079s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/textsearch	2.108s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/version	2.139s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/watch	1.479s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/watch/watchfiber	2.083s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/watch/watchtest	2.079s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/wire/acpserver	1.441s [no tests to run]
 ?   	github.com/smartpcr/agent-plugin/src/harness/internal/wire/acpwire	[no test files]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin	1.402s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin/entry	2.051s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin/host	0.497s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin/kit	1.395s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin/manifest	1.386s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin/proto	1.919s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/wire/protoschema	1.174s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/wire/protoschema/cmd/genref	1.099s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/wire/sdkserver	0.895s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/wire/stdio	1.405s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/wire/tsgen	1.803s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/wire/tsgen/cmd/tsgen	1.497s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/deliver/present	0.819s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/fs	1.814s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/changes	0.653s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/fstest	1.449s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/local	1.139s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/observe	1.633s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/ops	0.667s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/tools	0.679s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/proc	1.157s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox	0.929s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin	2.365s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin/entry	2.203s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin/host	1.254s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin/kit	1.870s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin/manifest	2.285s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin/proto	2.629s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/wire/protoschema	1.973s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/wire/protoschema/cmd/genref	1.758s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/wire/sdkserver	0.882s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/wire/stdio	2.608s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/wire/tsgen	1.733s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/wire/tsgen/cmd/tsgen	1.755s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/deliver/present	1.245s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/fs	2.123s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/changes	1.098s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/fstest	1.892s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/local	1.261s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/observe	1.545s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/ops	1.049s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/tools	1.216s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/proc	1.886s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox	1.684s [no tests to run]
 ?   	github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/internal/mint	[no test files]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/launch	1.224s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/local	0.805s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/policy	1.676s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/launch	2.074s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/local	1.703s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/policy	2.479s [no tests to run]
 ?   	github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/remote	[no test files]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/sandboxtest	1.311s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/winacl	1.703s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/shellexec	1.446s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/shellexec/bash	1.211s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/shellexec/env	1.606s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/shellexec/pwsh	1.434s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/shellexec/tools	0.255s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/ssh	23.038s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/ssh/helper	0.450s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/ssh/install	22.897s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/ssh/remoteexec	22.889s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/ssh/remotefs	21.747s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess	1.006s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess/subprocesstest	1.229s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/terminal	1.933s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/terminal/screen	1.635s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/terminal/shellpty	1.833s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/x/browsercdp	0.960s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/x/browsercdp/launch	0.862s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/x/browsermcp	0.897s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/x/computermcp	1.149s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/x/hooks	1.758s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/x/hooks/dialect	1.500s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/x/sessionshare	2.656s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/x/translate	3.476s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/x/translate/model	2.644s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/x/translate/view	3.405s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/x/translate/web	3.390s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/x/worktree	4.561s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/internal/x/worktree/tools	2.442s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/test/bench/web	2.692s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/test/e2e/harness-DSH	4.392s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/test/e2e/harness-DSH-M2	1.741s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/test/e2e/harness-DSH-M2-GAPS	1.048s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/test/e2e/harness-DSH-M3	1.038s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/test/e2e/harness-DSH-M4	0.576s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/test/e2e/harness-DSH-M5	86.145s
-ok  	github.com/smartpcr/agent-plugin/src/harness/test/e2e/harness-DSH-VET-BASE	0.533s [no tests to run]
-ok  	github.com/smartpcr/agent-plugin/src/harness/tools/catalog	0.416s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/sandboxtest	2.033s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/winacl	2.364s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/shellexec	1.606s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/shellexec/bash	1.786s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/shellexec/env	1.657s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/shellexec/pwsh	1.255s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/shellexec/tools	0.664s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/ssh	16.362s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/ssh/helper	0.907s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/ssh/install	16.240s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/ssh/remoteexec	16.236s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/ssh/remotefs	16.792s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess	1.417s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess/subprocesstest	1.736s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/terminal	1.905s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/terminal/screen	1.362s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/terminal/shellpty	2.514s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/x/browsercdp	1.022s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/x/browsercdp/launch	1.005s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/x/browsermcp	1.611s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/x/computermcp	1.602s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/x/hooks	2.207s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/x/hooks/dialect	1.864s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/x/sessionshare	1.631s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/x/translate	2.394s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/x/translate/model	1.072s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/x/translate/view	1.089s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/x/translate/web	2.315s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/x/webhook	0.616s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/x/webhook/github	0.706s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/x/worktree	2.285s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/x/worktree/tools	0.607s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/test/bench/web	0.606s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/test/e2e/harness-DSH	1.626s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/test/e2e/harness-DSH-M2	1.032s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/test/e2e/harness-DSH-M2-GAPS	1.023s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/test/e2e/harness-DSH-M3	1.225s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/test/e2e/harness-DSH-M4	0.856s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/test/e2e/harness-DSH-M5	335.018s
+ok  	github.com/smartpcr/agent-plugin/src/harness/test/e2e/harness-DSH-VET-BASE	0.711s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/tools/catalog	0.721s [no tests to run]
 --- end ---
-end: 2026-12-25T17:45:34Z
-elapsed: 238.6s
+end: 2026-12-25T18:17:54Z
+elapsed: 623.1s
 exit: 0
 
 second run, for the step trace:
 command: go test -v -count=1 -tags e2e -run '^TestE2E_worktrees_and_code_host_status_worktree_enter_exit_and_owned_cleanup$' ./test/e2e/harness-DSH-M5/
-start: 2026-12-25T17:45:34Z
+start: 2026-12-25T18:17:54Z
 --- output ---
 === RUN   TestE2E_worktrees_and_code_host_status_worktree_enter_exit_and_owned_cleanup
 === RUN   TestE2E_worktrees_and_code_host_status_worktree_enter_exit_and_owned_cleanup/Enter_and_exit_restore_the_tree
 Scenario: Enter and exit restore the tree
   Given a scratch repository created by git init, holding one commit and the user's own uncommitted change
-  -> done. (0.568s)
+  -> done. (1.116s)
   And a host that mounts x.worktree.service, with a session in the original checkout
-  -> done. (0.227s)
+  -> done. (0.375s)
   When the session enters the worktree "feature"
-  -> done. (3.729s)
+  -> done. (6.453s)
   Then "git worktree list" shows it on the branch "dsh-feature" and the session is in it
-  -> done. (0.112s)
+  -> done. (0.296s)
   When the session commits a file there and exits
-  -> done. (0.274s)
+  -> done. (0.595s)
   Then the session is back in the original checkout
   -> done. (0.001s)
   And the original checkout's HEAD, branch, files and status are unchanged
-  -> done. (0.891s)
+  -> done. (0.339s)
   And the commit is on "dsh-feature" only
-  -> done. (0.153s)
+  -> done. (0.410s)
 === RUN   TestE2E_worktrees_and_code_host_status_worktree_enter_exit_and_owned_cleanup/Dirty_worktree_not_removed
 Scenario: Dirty worktree not removed
   Given a scratch repository created by git init, holding one commit and the user's own uncommitted change
-  -> done. (1.109s)
+  -> done. (0.498s)
   And a host that mounts x.worktree.service, with a session in the original checkout
-  -> done. (0.291s)
+  -> done. (0.271s)
   And the session owns the clean worktree "tidy" and the worktree "wip" with an uncommitted file
-  -> done. (6.538s)
+  -> done. (11.646s)
   When the session is deleted
-  -> done. (0.012s)
-  Then the cleanup removes the checkout of "tidy"
-  -> done. (2.210s)
+  -> done. (0.013s)
+  Then the cleanup removes the checkout of "tidy" and its worktree entry in Git, and keeps its branch
+  -> done. (2.617s)
   And the worktree "wip", its branch and its uncommitted file remain
-  -> done. (0.180s)
+  -> done. (0.551s)
   And Pending names only "wip", retained as "dirty"
-  -> done. (0.141s)
+  -> done. (1.030s)
 === RUN   TestE2E_worktrees_and_code_host_status_worktree_enter_exit_and_owned_cleanup/Kill_mid-create_is_repairable
 Scenario: Kill mid-create is repairable
   Given a scratch repository created by git init, with a branch and a worktree of the user's own
-  -> done. (0.644s)
+  -> done. (0.455s)
   And a dsh host with a scripted model, x.worktree and a Git that stops before a checkout
-  -> done. (6.027s)
+  -> done. (8.317s)
   And a session that has entered a worktree of the repository before
-  -> done. (4.099s)
+  -> done. (11.424s)
   When dsh is killed between the branch creation and the checkout of the worktree "crash"
-  -> done. (7.034s)
+  -> done. (13.631s)
   Then the branch "dsh-crash" and its empty worktree are left
-  -> done. (0.116s)
+  -> done. (0.124s)
   When dsh restarts on the session
-  -> done. (0.310s)
+  -> done. (1.385s)
   Then it reports the create of "crash" as uncertain and that nothing was removed
-  -> done. (0.000s)
+  -> done. (0.001s)
   And Pending names the create of "dsh-crash" "uncertain"
-  -> done. (0.153s)
+  -> done. (0.366s)
   And nothing was deleted
-  -> done. (0.381s)
+  -> done. (1.220s)
   When the uncertain create is restored
-  -> done. (3.235s)
+  -> done. (6.583s)
   Then the worktree "crash" is complete on "dsh-crash" and nothing is pending
-  -> done. (0.393s)
+  -> done. (1.075s)
   And the user's own branch and worktree are unchanged
-  -> done. (0.077s)
+  -> done. (0.376s)
 === RUN   TestE2E_worktrees_and_code_host_status_worktree_enter_exit_and_owned_cleanup/The_worktree_code_is_proved_on_Windows_and_in_WSL_(P-224)
 Scenario: The worktree code is proved on Windows and in WSL (P-224)
   Given this stage's pull request, read with gh, with origin/main and the PR head fetched
@@ -507,21 +507,22 @@ Scenario: The worktree code is proved on Windows and in WSL (P-224)
     $ git cat-file -e 94e02e624eee9b9df0316c70e30a898734788b91^{commit}
     $ git cat-file -e f6aeb1a1a3ea346a30eeb9041316e1ae5cb6f1ea^{commit}
     | PR #953, head 94e02e624eee9b9df0316c70e30a898734788b91
-  -> done. (1.969s)
+  -> done. (3.013s)
   And its latest "No-lane proof (P-224)" block, which names H; once the PR has merged, its "No-lane proof (P-224), after the merge" block
     $ gh pr view 953 --repo smartpcr/agent-plugin --json body -q .body
     | block "No-lane proof (P-224), after the merge", H 1485ce35defd92421362cb0c5d10911a38e8cb42
-  -> done. (0.698s)
+  -> done. (0.616s)
   And once the PR has merged, H fetched from the block's bundle into a temporary repository by P-231 (3)
     $ gh pr list --repo smartpcr/agent-plugin --head ws/harness-DSH-M5/phase-worktrees-and-code-host-status-stage-worktree-enter-exit-and-owned-cleanup-e2e --state all --json number,headRefOid
+    $ git cat-file -e f85daeaa1b755e8975a37830c87888cd49e3fd41^{commit}
     $ git rev-parse refs/remotes/origin/main
-    $ git init --quiet C:\Users\XIAODO~1.RED\AppData\Local\Temp\mapc-3996455934\t
+    $ git init --quiet C:\Users\XIAODO~1.RED\AppData\Local\Temp\mapc-1037945712\t
     $ git config maintenance.auto false
-    $ git fetch --quiet --no-tags E:\work\github\ai\agent-plugin\.worktree\stage-7.1-worktree-enter-exit-and-owned-cleanup-e2e 5b52888cb3416e2679b92d44f213fa7f7b0cdb86:refs/remotes/origin/main 94e02e624eee9b9df0316c70e30a898734788b91:refs/pull/953/head
-    $ git fetch --quiet --no-tags C:\Users\XIAODO~1.RED\AppData\Local\Temp\mapc-3996455934\h.bundle refs/s71e/hprime:refs/p224/h
+    $ git fetch --quiet --no-tags C:\Users\xiaodoli.REDMOND\AppData\Local\Temp\wte-fix-clone 5b52888cb3416e2679b92d44f213fa7f7b0cdb86:refs/remotes/origin/main 94e02e624eee9b9df0316c70e30a898734788b91:refs/pull/953/head
+    $ git fetch --quiet --no-tags C:\Users\XIAODO~1.RED\AppData\Local\Temp\mapc-1037945712\h.bundle refs/s71e/hprime:refs/p224/h
     $ git rev-parse refs/p224/h
-    | H fetched from the bundle into C:\Users\XIAODO~1.RED\AppData\Local\Temp\mapc-3996455934\t; e2e PRs []
-  -> done. (10.571s)
+    | H fetched from the bundle into C:\Users\XIAODO~1.RED\AppData\Local\Temp\mapc-1037945712\t; e2e PRs [{961 f85daeaa1b755e8975a37830c87888cd49e3fd41}]
+  -> done. (22.327s)
   When the packages H changes, their CoverageDebt pins and the first-parent commits after H are read from git
     $ git merge-base origin/main 1485ce35defd92421362cb0c5d10911a38e8cb42
     $ git diff --name-only cb49ca681620c304d9713b9f33720708f752d554 1485ce35defd92421362cb0c5d10911a38e8cb42
@@ -554,12 +555,12 @@ Scenario: The worktree code is proved on Windows and in WSL (P-224)
     $ git show 1485ce35defd92421362cb0c5d10911a38e8cb42:tools/harness-gate/coverage.go
     $ git rev-list --first-parent --parents 1485ce35defd92421362cb0c5d10911a38e8cb42..94e02e624eee9b9df0316c70e30a898734788b91
     | 12 changed packages, 7 of them want a figure in WSL and 7 on Windows; 0 commits after H
-  -> done. (2.895s)
+  -> done. (25.165s)
   Then R223 "c6b506fd" is in H, and the block names H's merge base with origin/main
     $ git merge-base --is-ancestor c6b506fd 1485ce35defd92421362cb0c5d10911a38e8cb42
-  -> done. (0.058s)
+  -> done. (1.822s)
   And each host's last Tests run on H exits 0 with an ok line for every changed package that has tests
-  -> done. (0.000s)
+  -> done. (0.001s)
   And each host's last Tests run shows a PASS line for each of these tests:
   -> done. (0.000s)
   And each host's last Coverage run on H gives every changed package that has statements and no pin a figure of 85 or more, or its own-test counts stand in by P-224 (3b) case 3
@@ -574,9 +575,9 @@ Scenario: The worktree code is proved on Windows and in WSL (P-224)
     $ git diff --no-renames --name-status 94e02e624eee9b9df0316c70e30a898734788b91 1485ce35defd92421362cb0c5d10911a38e8cb42
     $ git rev-parse 1485ce35defd92421362cb0c5d10911a38e8cb42:src/harness/internal/boot/builtin/release_claudecode_test.go
     $ git rev-parse 1485ce35defd92421362cb0c5d10911a38e8cb42:src/harness/internal/boot/builtin/release_program_test.go
-    $ git hash-object src/harness/internal/boot/builtin/release_claudecode_test.go
-    $ git hash-object src/harness/internal/boot/builtin/release_program_test.go
-  -> done. (0.909s)
+    $ git rev-parse f85daeaa1b755e8975a37830c87888cd49e3fd41:src/harness/internal/boot/builtin/release_claudecode_test.go
+    $ git rev-parse f85daeaa1b755e8975a37830c87888cd49e3fd41:src/harness/internal/boot/builtin/release_program_test.go
+  -> done. (15.470s)
   And every commit after H is a clean merge of main or changes only files under docs/
   -> done. (0.000s)
 === RUN   TestE2E_worktrees_and_code_host_status_worktree_enter_exit_and_owned_cleanup/No_lane_file_and_no_lane_claim_(P-224_(1))
@@ -586,22 +587,22 @@ Scenario: No lane file and no lane claim (P-224 (1))
   When the PR's lane-record paths and row 54.2 of its evidence record are read from git
     $ git diff --name-only origin/main...94e02e624eee9b9df0316c70e30a898734788b91 -- docs/stories/harness-DSH-M1/evidence/runs/
     $ git show 94e02e624eee9b9df0316c70e30a898734788b91:docs/stories/harness-DSH-M5/evidence/DH-S-54.md
-  -> done. (0.131s)
+  -> done. (2.049s)
   Then the PR changes no file under "docs/stories/harness-DSH-M1/evidence/runs/"
   -> done. (0.000s)
   And the row names the PR block "No-lane proof (P-224)" and Stage 7.2's records
   -> done. (0.000s)
   And the row leaves no test to a WSL lane of a final evidence commit
   -> done. (0.000s)
---- PASS: TestE2E_worktrees_and_code_host_status_worktree_enter_exit_and_owned_cleanup (56.20s)
-    --- PASS: TestE2E_worktrees_and_code_host_status_worktree_enter_exit_and_owned_cleanup/Enter_and_exit_restore_the_tree (5.97s)
-    --- PASS: TestE2E_worktrees_and_code_host_status_worktree_enter_exit_and_owned_cleanup/Dirty_worktree_not_removed (10.50s)
-    --- PASS: TestE2E_worktrees_and_code_host_status_worktree_enter_exit_and_owned_cleanup/Kill_mid-create_is_repairable (22.48s)
-    --- PASS: TestE2E_worktrees_and_code_host_status_worktree_enter_exit_and_owned_cleanup/The_worktree_code_is_proved_on_Windows_and_in_WSL_(P-224) (17.11s)
-    --- PASS: TestE2E_worktrees_and_code_host_status_worktree_enter_exit_and_owned_cleanup/No_lane_file_and_no_lane_claim_(P-224_(1)) (0.13s)
+--- PASS: TestE2E_worktrees_and_code_host_status_worktree_enter_exit_and_owned_cleanup (141.71s)
+    --- PASS: TestE2E_worktrees_and_code_host_status_worktree_enter_exit_and_owned_cleanup/Enter_and_exit_restore_the_tree (9.61s)
+    --- PASS: TestE2E_worktrees_and_code_host_status_worktree_enter_exit_and_owned_cleanup/Dirty_worktree_not_removed (16.64s)
+    --- PASS: TestE2E_worktrees_and_code_host_status_worktree_enter_exit_and_owned_cleanup/Kill_mid-create_is_repairable (44.97s)
+    --- PASS: TestE2E_worktrees_and_code_host_status_worktree_enter_exit_and_owned_cleanup/The_worktree_code_is_proved_on_Windows_and_in_WSL_(P-224) (68.43s)
+    --- PASS: TestE2E_worktrees_and_code_host_status_worktree_enter_exit_and_owned_cleanup/No_lane_file_and_no_lane_claim_(P-224_(1)) (2.05s)
 PASS
-ok  	github.com/smartpcr/agent-plugin/src/harness/test/e2e/harness-DSH-M5	57.253s
+ok  	github.com/smartpcr/agent-plugin/src/harness/test/e2e/harness-DSH-M5	142.336s
 --- end ---
-end: 2026-12-25T17:46:43Z
-elapsed: 69.1s
+end: 2026-12-25T18:20:25Z
+elapsed: 150.7s
 exit: 0
