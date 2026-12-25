@@ -49,7 +49,6 @@ import (
 	_ "github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/changes"
 	_ "github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/observe"
 	_ "github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/policy"
-	_ "github.com/smartpcr/agent-plugin/src/harness/internal/x/autoreview"
 	_ "github.com/smartpcr/agent-plugin/src/harness/internal/x/translate"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/schema"
@@ -60,6 +59,7 @@ import (
 	_ "github.com/smartpcr/agent-plugin/src/harness/internal/session/workdir"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/golden"
 	_ "github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin/host"
+	_ "github.com/smartpcr/agent-plugin/src/harness/internal/x/autoreview"
 )
 
 func read(t *testing.T, path string) string {
