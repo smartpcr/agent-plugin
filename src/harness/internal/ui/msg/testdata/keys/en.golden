@@ -1,4 +1,4 @@
-# en: 43 namespaces, 957 keys
+# en: 43 namespaces, 959 keys
 
 [attention] 3
 attention.approval
@@ -399,7 +399,7 @@ sessionpanel.world.ssh
 sessions.title.home
 sessions.title.session
 
-[settings] 202
+[settings] 204
 settings.connections
 settings.connections.account
 settings.connections.account.done
@@ -457,6 +457,8 @@ settings.field.web.service.config.fetchProvider
 settings.field.web.service.config.fetchProvider.help
 settings.field.web.service.config.searchProvider
 settings.field.web.service.config.searchProvider.help
+settings.field.x.hooks.config.trusted
+settings.field.x.hooks.config.trusted.help
 settings.general
 settings.general.keys
 settings.general.keys.open
