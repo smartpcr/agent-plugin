@@ -47,6 +47,14 @@ type Config struct {
 	MaxHeaderBytes    int           `json:"maxHeaderBytes,omitempty"`
 	// ShutdownGrace bounds how long Close waits for open requests.
 	ShutdownGrace time.Duration `json:"shutdownGrace,omitempty"`
+
+	// ReadTimeout bounds reading one whole request, the body included; none when 0.
+	// It is for a dedicated ingress whose requests are small: it would also cut a long
+	// upload to the browser listener, whose routes set their own deadlines.
+	ReadTimeout time.Duration `json:"-"`
+	// NoExchange makes `GET /?token=` an ordinary request: a dedicated ingress never
+	// asks listen/exchange, so a launch token cannot be spent on it.
+	NoExchange bool `json:"-"`
 }
 
 // TLS is the certificate pair. The files are re-read when either changes.
@@ -163,6 +171,7 @@ type Server struct {
 	trees   Trees        // nil: the peer rule is not applied
 	rule    atomic.Int32 // rank of the PeerRule
 	unnamed sync.Once    // warns the first peer that cannot be named
+	noExch  bool         // NoExchange
 
 	mu     sync.Mutex
 	mounts atomic.Pointer[[]*Mount]
@@ -212,7 +221,7 @@ func StartWithTrees(ctx *cordis.Context, cfg Config, ready <-chan struct{}, tree
 		return nil, err
 	}
 	s := &Server{ctx: ctx, secure: cfg.TLS.CertFile != "", ready: ready, grace: orDefault(cfg.ShutdownGrace, DefaultShutdownGrace),
-		peers: peers, trusted: cfg.TrustedHosts, public: publicOrigin(cfg.PublicURL), csrf: http.NewCrossOriginProtection(), trees: trees,
+		peers: peers, trusted: cfg.TrustedHosts, public: publicOrigin(cfg.PublicURL), csrf: http.NewCrossOriginProtection(), trees: trees, noExch: cfg.NoExchange,
 		gzip: gz, hijacked: map[*hijackedConn]struct{}{}, served: make(chan struct{}), done: make(chan struct{})}
 	if s.public != "" {
 		s.link = strings.TrimRight(cfg.PublicURL, "/")
@@ -237,6 +246,7 @@ func StartWithTrees(ctx *cordis.Context, cfg Config, ready <-chan struct{}, tree
 	s.http = &http.Server{
 		Handler:           s,
 		ReadHeaderTimeout: orDefault(cfg.ReadHeaderTimeout, DefaultReadHeaderTimeout),
+		ReadTimeout:       cfg.ReadTimeout,
 		IdleTimeout:       orDefault(cfg.IdleTimeout, DefaultIdleTimeout),
 		MaxHeaderBytes:    cfg.MaxHeaderBytes,
 		BaseContext:       func(net.Listener) context.Context { return base },
@@ -390,7 +400,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		m.refuse(w, r, http.StatusBadRequest, ReasonTokenParameter, string(ReasonTokenParameter))
 		return
 	}
-	if token != "" {
+	if token != "" && !s.noExch {
 		s.exchange(w, r, m, token)
 		return
 	}

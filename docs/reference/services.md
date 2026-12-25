@@ -113,6 +113,8 @@ A service is a key a component provides to the tree; another component injects i
 | `world.terminal` | `terminal.service` |
 | `x.hooks` | `x.hooks` |
 | `x.session-share` | `x.session-share` |
+| `x.webhook` | `x.webhook` |
+| `x.webhook.ingress` | `x.webhook` |
 | `x.worktree.service` | `x.worktree.service` |
 
 ## Components
@@ -305,5 +307,7 @@ Every component a layer may name, the config type it takes, the services it prov
 | `x.feature-guide` | `featureguide.Config` |  |  | all |
 | `x.hooks` | `hooks.Config` | `x.hooks` |  | all |
 | `x.session-share` | `sessionshare.Config` | `x.session-share` |  | all |
+| `x.webhook` | `webhook.Config` | `x.webhook`, `x.webhook.ingress` |  | all |
+| `x.webhook.github` | `github.Config` |  |  | all |
 | `x.worktree.service` | `worktree.Config` | `x.worktree.service` |  | all |
 | `x.worktree.tools` |  |  |  | all |
