@@ -20,7 +20,6 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/approval"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/permission"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/scope"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/title"
@@ -187,11 +186,19 @@ func (r *runtime) resolve(id session.ID) (started bool, err error) {
 	if err != nil {
 		return false, err
 	}
-	// The send of a prompt is durable as its splice into the inbox.
-	if slices.ContainsFunc(evs, func(ev event.Event) bool {
-		return ev.Type() == agent.SplicedType.Name() || ev.Type() == "user/message"
-	}) {
-		return true, nil
+	// The send of a prompt is durable as its splice into the inbox, which precedes
+	// its user/message. Creation can splice in other input, such as a workdir notice.
+	for _, ev := range evs {
+		if ev.Type() != agent.SplicedType.Name() {
+			continue
+		}
+		s, err := agent.SplicedType.As(ev)
+		if err != nil {
+			return false, fmt.Errorf("the inbox of session %s at seq %d: %w", id, ev.Seq(), err)
+		}
+		if slices.ContainsFunc(s.Inserted, func(m agent.InboxMessage) bool { return m.Source == SourceWebhook }) {
+			return true, nil
+		}
 	}
 	reg, err := r.workspaces(ctx)
 	if err != nil {

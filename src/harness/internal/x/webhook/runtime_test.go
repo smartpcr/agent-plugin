@@ -15,8 +15,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/workdir"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/kv"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/workspace"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/model"
@@ -139,15 +141,25 @@ func TestUnrecordedSessionIsFoundAgain(t *testing.T) {
 }
 
 // INV-M5-13: a process that died between creating the session and its prompt
-// leaves one that does nothing; it is removed and a redelivery starts its own.
+// leaves one that does nothing; it is removed and a redelivery starts its own. The
+// notice that creation queues for a missing directory is not the prompt.
 func TestSessionWithoutPromptIsReplaced(t *testing.T) {
-	for name, create := range map[string]bool{"created": true, "not created": false} {
+	for name, c := range map[string]struct{ create, notice bool }{
+		"not created":    {},
+		"created":        {create: true},
+		"workdir notice": {create: true, notice: true},
+	} {
 		t.Run(name, func(t *testing.T) {
 			r := newRig(t, nil, model.Reply("ok"))
 			r.fiber.Dispose()
 			const left session.ID = "01890a5d-ac96-774b-bcce-b302099a8057"
-			if create {
+			if c.create {
 				h := must(r.svc.Create(t.Context(), r.root, session.CreateOptions{Header: session.Header{ID: string(left), Cwd: r.folder}}))
+				if c.notice {
+					must(h.Append(t.Context(), must(agent.SplicedType.Draft(agent.Splice{List: agent.ListNextStep, Inserted: []agent.InboxMessage{
+						{ID: "notice", Source: workdir.NoticeSource, Text: "The working directory is unavailable."},
+					}}))))
+				}
 				must(0, h.Close(t.Context()))
 				must(0, must(workspace.Open(t.Context(), kv.DB(r.st))).Attach(t.Context(), r.wsID, left))
 			}
