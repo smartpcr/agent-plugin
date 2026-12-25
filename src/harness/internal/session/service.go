@@ -283,6 +283,7 @@ func (v *service) Delete(ctx context.Context, id ID) error {
 	if f, ok := v.cfg.Folder.(interface{ Forget(ID) }); ok {
 		f.Forget(id)
 	}
+	Deleted.Notify(v.base, id)
 	return nil
 }
 
