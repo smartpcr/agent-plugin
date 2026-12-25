@@ -179,4 +179,5 @@ workflow.engine             A11   engine.Config             workflow.engine     
 workflow.tools              A11   tools.Config              -                                                                   -     all
 x.browser.mcp               X     browsermcp.Config         -                                                                   -     all
 x.computer.mcp              X     computermcp.Config        -                                                                   -     all
+x.hooks                     X     hooks.Config              x.hooks                                                             -     all
 x.session-share             X     sessionshare.Config       x.session-share                                                     -     all
