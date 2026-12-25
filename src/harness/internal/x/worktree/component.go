@@ -73,6 +73,7 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 		return func() error { stop(); wg.Wait(); s.Close(); return nil }, nil
 	}); err != nil {
 		stop()
+		s.Close()
 		return err
 	}
 	clean := func(cause Cause) func(*cordis.Context, session.ID) error {

@@ -399,13 +399,8 @@ func (s *Seam) isIn(ctx context.Context, id session.ID, path string) (bool, erro
 		return false, err
 	}
 	defer done()
-	h := s.d.Workdir.Handle()
-	snap, err := s.d.Views.Read(ctx, x, h.Key())
-	if err != nil {
-		return false, err
-	}
-	wd, err := h.Get(snap)
-	return err == nil && wd.Path != "" && workdir.Inside(path, workdir.Resolved(wd.Path)), err
+	at, err := s.where(ctx, x)
+	return err == nil && within(path, at), err
 }
 
 // duty is the home-wide lease of the start-up sweep.

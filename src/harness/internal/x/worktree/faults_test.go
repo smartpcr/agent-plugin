@@ -341,6 +341,126 @@ func TestAForkHoldsItsParentsWorktree(t *testing.T) {
 	}
 }
 
+// only fails unless the session is at dir, in no worktree, and may write there
+// and nowhere else.
+func (r *rig) only(t *testing.T, id session.ID, dir string) {
+	t.Helper()
+	roots := must(r.res.Resolve(bg, sandbox.Request{Session: id})).WriteRoots()
+	if at := r.at(t, id); at != dir || len(roots) != 1 || roots[0].Path != dir {
+		t.Fatalf("the session is at %s with write roots %v, want %s only", at, roots, dir)
+	}
+	if st := must(r.Of(bg, id)); st.Current != nil {
+		t.Fatalf("the session is at %s and the fold has it in %s", dir, st.Current.Path)
+	}
+}
+
+// A person's move out of the worktree ends the session's stay: the grant on the
+// common Git directory and the hold go with it, and no exit undoes the move.
+func TestAPersonsMoveLeavesTheWorktree(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, worktree.Config{})
+	owner, h := r.session(t), r.session(t)
+	p := must(r.Create(bg, owner.ID(), worktree.CreateRequest{Name: "tree"}))
+	must(r.Enter(bg, h.ID(), "tree"))
+
+	// Inside the worktree it is still the worktree's.
+	sub := filepath.Join(p.Path, "sub")
+	if err := os.Mkdir(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	must(r.wd.Change(bg, h.ID(), sub))
+	if st := must(r.Of(bg, h.ID())); st.Current == nil {
+		t.Fatal("a move inside the worktree left it")
+	}
+	if got := must(r.Exit(bg, h.ID())); got.From != r.at(t, h.ID()) {
+		t.Fatalf("exit says %s, the session is at %s", got.From, r.at(t, h.ID()))
+	}
+	must(r.Enter(bg, h.ID(), "tree"))
+
+	other := must(r.wd.Change(bg, h.ID(), scratch(t))).Path
+	r.only(t, h.ID(), other)
+	_, err := r.Exit(bg, h.ID())
+	wantReason(t, err, worktree.CodeNotFound)
+	r.only(t, h.ID(), other)
+
+	if err := os.Remove(sub); err != nil {
+		t.Fatal(err)
+	}
+	r.remove(t, owner)
+	if exists(p.Path) {
+		t.Fatalf("the session that was moved away still holds the checkout: %+v", must(r.Pending(bg, owner.ID())))
+	}
+	if in := must(r.Create(bg, h.ID(), worktree.CreateRequest{Name: "next"})); in.From != other {
+		t.Fatalf("created %+v, want it entered from %s", in, other)
+	}
+}
+
+// A move no seam saw is found by what comes next: a resume grants nothing, an
+// exit leaves the session where it is, and an enter does not ask it to leave.
+func TestAnUnseenMoveLeavesTheWorktree(t *testing.T) {
+	t.Parallel()
+	for _, next := range []string{"exit", "enter"} {
+		r := newRig(t, worktree.Config{})
+		h := r.session(t)
+		must(r.Create(bg, h.ID(), worktree.CreateRequest{Name: "tree"}))
+		r.Seam.Close()
+		other := must(r.wd.Change(bg, h.ID(), scratch(t))).Path
+		if err := r.Resume(bg, h); err != nil {
+			t.Fatal(err)
+		}
+		if roots := must(r.res.Resolve(bg, sandbox.Request{Session: h.ID()})).WriteRoots(); len(roots) != 1 {
+			t.Fatalf("a resume outside the worktree left the write roots %v", roots)
+		}
+		if next == "enter" {
+			if in := must(r.Create(bg, h.ID(), worktree.CreateRequest{Name: "next"})); in.From != other {
+				t.Fatalf("created %+v, want it entered from %s", in, other)
+			}
+			continue
+		}
+		if got := must(r.Exit(bg, h.ID())); got.From != other {
+			t.Fatalf("exit says the session is at %s, want %s", got.From, other)
+		}
+		r.only(t, h.ID(), other)
+	}
+}
+
+// A person who moves the session while a tool enters or leaves has the last word.
+func TestAPersonsMoveWinsOverTheTools(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, worktree.Config{})
+	h := r.session(t)
+	home, other := r.at(t, h.ID()), scratch(t)
+	other = must(r.wd.Change(bg, h.ID(), other)).Path
+	must(r.wd.Change(bg, h.ID(), home))
+
+	r.box.before = func(_ sandbox.Policy, argv []string) error {
+		if slices.Contains(argv, "add") {
+			must(r.wd.Change(bg, h.ID(), other))
+		}
+		return nil
+	}
+	_, err := r.Create(bg, h.ID(), worktree.CreateRequest{Name: "late"})
+	r.box.before = nil
+	if err == nil || len(must(r.Pending(bg, h.ID()))) != 0 || slices.Contains(branches(t, r.repo), "dsh-late") {
+		t.Fatalf("create: %v, pending %+v, branches %v; want it undone", err, must(r.Pending(bg, h.ID())), branches(t, r.repo))
+	}
+	r.only(t, h.ID(), other)
+
+	must(r.wd.Change(bg, h.ID(), home))
+	must(r.Create(bg, h.ID(), worktree.CreateRequest{Name: "tree"}))
+	for range 5 {
+		left := make(chan error, 1)
+		go func() { _, err := r.Exit(bg, h.ID()); left <- err }()
+		must(r.wd.Change(bg, h.ID(), other))
+		if err := <-left; err != nil && !herr.Has(err, worktree.CodeNotFound) {
+			t.Fatal(err)
+		}
+		r.only(t, h.ID(), other)
+		must(r.wd.Change(bg, h.ID(), home))
+		must(r.Enter(bg, h.ID(), "tree"))
+	}
+}
+
 // died is an operation b's host was running as it stopped. A sweep of a while b
 // still lives leaves it alone.
 func died(t *testing.T, a, b *rig) worktree.Op {

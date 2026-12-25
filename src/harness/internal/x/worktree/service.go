@@ -46,7 +46,8 @@ type Service interface {
 	// Enter moves the session into the existing worktree name of the pool, which
 	// it does not come to own.
 	Enter(ctx context.Context, id session.ID, name string) (Payload, error)
-	// Exit returns the session to where it was when it entered.
+	// Exit returns the session to where it was when it entered. One that somebody
+	// moved out of the worktree stays where it is, and is Payload.From then.
 	Exit(ctx context.Context, id session.ID) (Payload, error)
 	// Restore finishes an uncertain operation of the session, or brings back a
 	// removed worktree; it removes nothing but a branch the operation made.
@@ -93,6 +94,12 @@ type Seam struct {
 	// ops serializes the seam's operations in this process; across processes the
 	// journal's claim and Git's own locks do.
 	ops sync.Mutex
+	// seat makes one step of reading where a session is and changing its hold and
+	// grant. It is taken inside ops, and inside workdir's lock of the session
+	// (guard): whoever has it may neither move a session nor ask workdir for one.
+	seat sync.Mutex
+	// unguard ends the seam's watch on the sessions' moves.
+	unguard func()
 
 	mu     sync.Mutex
 	grants map[session.ID]func()
@@ -118,11 +125,14 @@ func New(ctx context.Context, cfg Config, d Deps) (*Seam, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Seam{cfg: cfg, d: d, j: j, moves: moves, fold: h, grants: map[session.ID]func(){}}, nil
+	s := &Seam{cfg: cfg, d: d, j: j, moves: moves, fold: h, grants: map[session.ID]func(){}}
+	s.unguard = d.Workdir.AddGuard(s.guard)
+	return s, nil
 }
 
-// Close releases the write grants the seam holds.
+// Close releases the write grants the seam holds and stops following moves.
 func (s *Seam) Close() {
+	s.unguard()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for id, release := range s.grants {
@@ -268,7 +278,7 @@ func (s *Seam) start(ctx context.Context, id session.ID, name string) (*site, st
 	if err != nil {
 		return nil, "", err
 	}
-	st, err := s.state(ctx, x)
+	st, err := s.settle(ctx, x)
 	if err != nil {
 		return nil, "", err
 	}
@@ -395,24 +405,34 @@ func (s *Seam) enter(ctx context.Context, x session.Session, p Payload, own stri
 		}
 		return free(err)
 	}
-	if err := s.move(ctx, p.Session, p.Path); err != nil && !herr.Has(err, workdir.CodeUndurable) {
+	if err := s.move(ctx, p.Session, p.From, p.Path); err != nil && !herr.Has(err, workdir.CodeUndurable) {
 		return free(err)
 	}
 	// The record's flush also flushes a move that was not durable yet.
 	appended, err := record(ctx, x, p, types...)
 	if appended {
+		// A move out before the record found no worktree to leave.
+		_, _ = s.settle(context.WithoutCancel(ctx), x)
 		return true, err
 	}
-	if back := s.move(context.WithoutCancel(ctx), p.Session, p.From); back != nil {
+	if back := s.move(context.WithoutCancel(ctx), p.Session, p.Path, p.From); back != nil && !errors.Is(back, errMoved) {
 		return true, errors.Join(err, back)
 	}
 	return free(err)
 }
 
-// move changes the session's directory. workdir.CodeUndurable means the change
-// is in force and not flushed; any other error, that it was not made.
-func (s *Seam) move(ctx context.Context, id session.ID, dir string) error {
-	_, err := s.d.Workdir.Change(ctx, id, dir)
+// errMoved refuses a move of the seam's own: the session is no longer where the
+// operation found it, and only a person moves it from there.
+var errMoved = errors.New("the session was moved elsewhere meanwhile")
+
+// ownMove is the context key of the directory a move of the seam's own starts at.
+type ownMove struct{}
+
+// move changes the session's directory from the one it is in to dir, or fails
+// with errMoved. workdir.CodeUndurable means the change is in force and not
+// flushed; any other error, that it was not made.
+func (s *Seam) move(ctx context.Context, id session.ID, from, dir string) error {
+	_, err := s.d.Workdir.Change(context.WithValue(ctx, ownMove{}, from), id, dir)
 	if workdir.OnlyUndelivered(err) {
 		return nil
 	}
@@ -439,11 +459,88 @@ func record(ctx context.Context, x session.Session, p Payload, types ...*event.T
 	return true, nil
 }
 
+// guard is the seam's workdir.Guard. It keeps a move of the seam's own from
+// undoing somebody else's, and has a session that somebody else moved out of its
+// worktree leave it.
+func (s *Seam) guard(ctx context.Context, id session.ID, _ string) (settled func(), err error) {
+	if from, own := ctx.Value(ownMove{}).(string); own {
+		x, err := s.live(id)
+		if err != nil {
+			return nil, err
+		}
+		if at, err := s.where(ctx, x); err != nil {
+			return nil, err
+		} else if !same(at, from) {
+			return nil, errMoved
+		}
+		return nil, nil
+	}
+	ctx = context.WithoutCancel(ctx)
+	return func() {
+		if x, ok := s.d.Sessions.Get(id); ok {
+			// What fails here the next Create, Enter or Exit does again.
+			_, _ = s.settle(ctx, x)
+		}
+	}, nil
+}
+
+// where is session x's directory as its log has it, "" for none. Unlike
+// workdir's Access it takes no lock, so a guard may ask.
+func (s *Seam) where(ctx context.Context, x session.ReadSession) (string, error) {
+	h := s.d.Workdir.Handle()
+	snap, err := s.d.Views.Read(ctx, x, h.Key())
+	if err != nil {
+		return "", err
+	}
+	wd, err := h.Get(snap)
+	return wd.Path, err
+}
+
+// within reports whether dir is the worktree at path or in it.
+func within(path, dir string) bool {
+	return dir != "" && workdir.Inside(workdir.Resolved(path), workdir.Resolved(dir))
+}
+
+// settle has x leave the worktree its fold puts it in when its directory is no
+// longer there, and returns the fold after that.
+func (s *Seam) settle(ctx context.Context, x session.Session) (State, error) {
+	s.seat.Lock()
+	defer s.seat.Unlock()
+	st, err := s.state(ctx, x)
+	if err != nil || st.Current == nil {
+		return st, err
+	}
+	p := *st.Current
+	at, err := s.where(ctx, x)
+	if err != nil || within(p.Path, at) {
+		return st, err
+	}
+	p.Session, st.Current = x.ID(), nil
+	return st, s.leave(ctx, x, p)
+}
+
+// leave records that x left p and lets go of it. The grant goes at once; the
+// hold stays until the log on disk says the session left. The caller holds seat.
+func (s *Seam) leave(ctx context.Context, x session.Session, p Payload) error {
+	s.ungrant(x.ID())
+	if _, err := record(ctx, x, p, LeftType); err != nil {
+		return err
+	}
+	return s.release(ctx, x.ID())
+}
+
 func enterID(id session.ID) string { return "enter-" + string(id) }
 
 // hold journals that the session uses p, so no cleanup removes it, and lets the
 // session write the common Git directory while it is in p, when it could before.
 func (s *Seam) hold(ctx context.Context, p Payload, own string) error {
+	s.seat.Lock()
+	defer s.seat.Unlock()
+	return s.holdSeated(ctx, p, own)
+}
+
+// holdSeated is hold for a caller that holds seat.
+func (s *Seam) holdSeated(ctx context.Context, p Payload, own string) error {
 	if err := s.j.hold(ctx, Op{ID: enterID(p.Session), Session: p.Session, Kind: KindEnter, State: Done,
 		Path: p.Path, Branch: p.Branch, Base: p.Base, Repository: p.Repository}, own); err != nil {
 		return err
@@ -478,13 +575,24 @@ func (s *Seam) release(ctx context.Context, id session.ID) error {
 }
 
 // Resume holds the worktree a session that became live is in: one reopened, or
-// a fork that inherited its parent's place. A hold it no longer needs is let go.
+// a fork that inherited its parent's place. A hold it no longer needs is let go,
+// also when it was moved out of the worktree while no seam followed it.
 func (s *Seam) Resume(ctx context.Context, x session.ReadSession) error {
+	s.seat.Lock()
+	defer s.seat.Unlock()
 	st, err := s.state(ctx, x)
 	if err != nil {
 		return err
 	}
-	if st.Current == nil {
+	in := false
+	if st.Current != nil {
+		at, err := s.where(ctx, x)
+		if err != nil {
+			return err
+		}
+		in = within(st.Current.Path, at)
+	}
+	if !in {
 		held, err := s.j.rows(ctx, func(o Op) bool { return o.ID == enterID(x.ID()) })
 		if err != nil || len(held) == 0 {
 			return err
@@ -495,7 +603,7 @@ func (s *Seam) Resume(ctx context.Context, x session.ReadSession) error {
 	if p.Session != x.ID() {
 		p.Session, p.CommonDir = x.ID(), "" // a fork inherits no write grant
 	}
-	return s.hold(ctx, p, "")
+	return s.holdSeated(ctx, p, "")
 }
 
 // rollback undoes what op is known to have made: the checkout, unless Git finds
@@ -581,15 +689,28 @@ func (s *Seam) Exit(ctx context.Context, id session.ID) (Payload, error) {
 	}
 	p := *st.Current
 	p.Session = id
-	if err := s.move(ctx, id, p.From); err != nil && !herr.Has(err, workdir.CodeUndurable) {
-		return Payload{}, err
+	now := p // what the caller is told: From is where the session is after this
+	for {
+		at, err := s.where(ctx, x)
+		if err != nil {
+			return Payload{}, err
+		}
+		if !within(p.Path, at) {
+			now.From = at
+			break
+		}
+		err = s.move(ctx, id, at, p.From)
+		if errors.Is(err, errMoved) {
+			continue
+		}
+		if err != nil && !herr.Has(err, workdir.CodeUndurable) {
+			return Payload{}, err
+		}
+		break
 	}
-	ctx = context.WithoutCancel(ctx)
-	// The hold stays until the log on disk says the session left.
-	if _, err := record(ctx, x, p, LeftType); err != nil {
-		return p, err
-	}
-	return p, s.release(ctx, id)
+	s.seat.Lock()
+	defer s.seat.Unlock()
+	return now, s.leave(context.WithoutCancel(ctx), x, p)
 }
 
 // Restore implements Service.
