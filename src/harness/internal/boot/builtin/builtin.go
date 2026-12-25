@@ -159,6 +159,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/terminal"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/browsermcp"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/computermcp"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/x/hooks"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/sessionshare"
 	xworktree "github.com/smartpcr/agent-plugin/src/harness/internal/x/worktree"
 	worktreetools "github.com/smartpcr/agent-plugin/src/harness/internal/x/worktree/tools"
@@ -498,6 +499,8 @@ func Computer() []catalog.Item { return []catalog.Item{computer.Item(), computer
 //   - x.computer.mcp (X4, DH-D-XCUA-1, C203), the computer-use adapter, one
 //     provider over the operator's computer-use MCP server, inserted by
 //     bundles/x.computermcp.yml;
+//   - x.hooks (C214, DH-D-XHOOKS-2), the Claude Code and Codex hook files a layer
+//     lists, inserted by bundles/x.hooks.yml;
 //   - x.session-share (C228, DH-D-XSHARE-1), the read-only live session share, which
 //     a layer inserts;
 //   - x.worktree.service and x.worktree.tools (DH-D-XFORGE-1, C208), Git worktrees a
@@ -506,6 +509,7 @@ func X() []catalog.Item {
 	return []catalog.Item{
 		browsermcp.Item(),
 		computermcp.Item(),
+		hooks.Item(),
 		{Name: sessionshare.Name, Component: sessionshare.Component, Config: reflect.TypeFor[sessionshare.Config](), Provides: []string{sessionshare.Key.Name()}},
 		xworktree.Item(),
 		worktreetools.Item(),

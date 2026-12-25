@@ -571,6 +571,8 @@
   "settings.skills.incomplete": "Some sources could not be read; this list may be missing skills.",
   "settings.field.permission.presets.config.defaultPreset": "Default permission preset",
   "settings.field.permission.presets.config.defaultPreset.help": "The preset a new session is pinned to; it cannot be auto.",
+  "settings.field.x.hooks.config.trusted": "Approved project hook files",
+  "settings.field.x.hooks.config.trusted.help": "Each project hook file an owner approved, with the SHA-256 of its bytes; a changed file does not run until it is approved again.",
   "settings.field.web.service.config.searchProvider": "Web search provider",
   "settings.field.web.service.config.searchProvider.help": "The provider web search uses; empty is automatic.",
   "settings.field.web.service.config.fetchProvider": "Web fetch provider",
