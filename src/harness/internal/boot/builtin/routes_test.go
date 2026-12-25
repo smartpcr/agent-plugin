@@ -22,6 +22,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/ops"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/x/browsercdp"
 )
 
 // unconfinedLiteral and helperResolverCall find, in a Go source, a
@@ -145,9 +146,11 @@ func TestClaudeCodeEnvAndModels(t *testing.T) {
 
 // TestReleaseUnconfinedHelpersAreClaudeCodeOnly (INV-G2): across every package
 // the release dsh (./cmd/dsh, no build tags) compiles in, the only resolver given
-// unconfined helper kinds is ops.HelperResolver, its only caller is this
-// package's llm.claude-code item, and that item's kinds are exactly
-// {claude-code}; the resolver it builds refuses any other kind unconfined.
+// unconfined helper kinds is ops.HelperResolver, its only callers are this
+// package's llm.claude-code item, whose kinds are exactly {claude-code}, and
+// x.browser.cdp (DH-ADR-XCUA-2), which passes a resolver of its own its one kind
+// {browser-cdp}. Each resolver refuses any other kind unconfined, the other's
+// included.
 func TestReleaseUnconfinedHelpersAreClaudeCodeOnly(t *testing.T) {
 	if _, err := exec.LookPath("go"); err != nil {
 		t.Skip("no go toolchain on PATH")
@@ -187,6 +190,7 @@ func TestReleaseUnconfinedHelpersAreClaudeCodeOnly(t *testing.T) {
 	if want := []string{
 		"internal/boot/builtin/routes.go: ctx, unconfinedHelpers",
 		"internal/world/fs/ops/helper.go: owner *cordis.Context, unconfined map[string]string",
+		"internal/x/browsercdp/component.go: ctx, unconfinedHelpers",
 	}; !slices.Equal(calls, want) {
 		t.Errorf("release HelperResolver uses = %q, want %q", calls, want)
 	}
@@ -196,15 +200,36 @@ func TestReleaseUnconfinedHelpersAreClaudeCodeOnly(t *testing.T) {
 
 	root := cordis.New()
 	t.Cleanup(root.Dispose)
-	r, err := ops.HelperResolver(root, unconfinedHelpers)
+	ctx := context.Background()
+	claude, err := ops.HelperResolver(root, unconfinedHelpers)
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx := context.Background()
-	if _, err := r.ForHelper(ctx, sandbox.HelperRequest{Session: "s", Kind: "mcp", Unconfined: true}); herr.Kind(err) != sandbox.CodeUnavailable {
-		t.Errorf("another kind unconfined: %v, want %s", err, sandbox.CodeUnavailable)
+	cdp, err := browsercdp.Resolver(root)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if p, err := r.ForHelper(ctx, sandbox.HelperRequest{Session: "s", Kind: string(claudecode.RouteID), Unconfined: true}); err != nil || p.Mode() != sandbox.DangerFullAccess {
-		t.Errorf("claude-code unconfined: %s, %v", p.Mode(), err)
+	for _, c := range []struct {
+		name string
+		r    sandbox.Resolver
+		own  string
+	}{{"claude-code", claude, string(claudecode.RouteID)}, {"browser-cdp", cdp, browsercdp.HelperKind}} {
+		for _, kind := range []string{"mcp", "lsp", "", string(claudecode.RouteID), browsercdp.HelperKind} {
+			p, err := c.r.ForHelper(ctx, sandbox.HelperRequest{Session: "s", Kind: kind, Unconfined: true})
+			switch {
+			case kind == c.own && (err != nil || p.Mode() != sandbox.DangerFullAccess):
+				t.Errorf("%s unconfined through its own resolver: %s, %v", kind, p.Mode(), err)
+			case kind != c.own && herr.Kind(err) != sandbox.CodeUnavailable:
+				t.Errorf("%q unconfined through %s's resolver: %v, want %s", kind, c.name, err, sandbox.CodeUnavailable)
+			}
+		}
+	}
+	// The browser's launch is reported unconfined, by name.
+	plan, err := browsercdp.Planner(cdp)(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan.Confinement().State != sandbox.StateUnconfined || !strings.Contains(plan.Reason(), browsercdp.HelperKind) {
+		t.Errorf("the browser's launch reports %v, reason %q", plan.Confinement(), plan.Reason())
 	}
 }

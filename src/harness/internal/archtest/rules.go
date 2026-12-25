@@ -96,7 +96,7 @@ var Rules = []Rule{
 	{HarnessModule, "internal/session/workdir and internal/world/sandbox/policy import the world/fs contract, never world/fs/local or world/fs/ops: no inverted import across cycle C-3 (R-06, DH-T-FS-26)", allOf(belowImportsNoneUnder(WorkdirPackage, FSLocalPackage, FSOpsPackage), belowImportsNoneUnder(SandboxPolicyPackage, FSLocalPackage, FSOpsPackage))},
 	{HarnessModule, "no non-test package but another fake imports fstest, sandboxtest or workdirtest (TC-01a)", importedOnlyAmong(FstestPackage, SandboxtestPackage, WorkdirtestPackage)},
 	{HarnessModule, "rule 7: internal/host/routes/sessions and internal/host/routes/workspaces do not import each other: each route package owns its routes (architecture.md §3.4, C64)", allOf(belowImportsNoneUnder(RoutesSessionsPackage, RoutesWorkspacesPackage), belowImportsNoneUnder(RoutesWorkspacesPackage, RoutesSessionsPackage))},
-	{HarnessModule, "rule 9: cmd/dsh depends on no chromedp package: the browser lane's driver is test-only (C85, M3-C-5); who may import chromedp is M5 rule 4's", dependsOnNone(DshCommand, ChromedpModule)},
+	{HarnessModule, "rule 9: cmd/dsh depends on no chromedp package but through internal/x/browsercdp, the cdp browser provider, and never on the browser lane's driver internal/testkit/browser (C85, M3-C-5, C204, C242); who may import chromedp is M5 rule 4's", allOf(exceptThrough(BrowserCDPPackage, dependsOnNone(DshCommand, ChromedpModule)), dependsOnNone(DshCommand, BrowserPackage))},
 	{HarnessModule, "rule 1: only internal/ui/render imports goldmark, its passthrough extension or bluemonday: one sanitizer turns model and tool text into HTML (C76, DH-D-UICONV-2, M3-C-1)", allOf(onlyImporterWithTests(GoldmarkModule, RenderPackage), onlyImporterWithTests(PassthroughModule, RenderPackage), onlyImporterWithTests(BluemondayModule, RenderPackage))},
 	{HarnessModule, "rule 6: internal/host/stream imports internal/ui and depends on no internal/ui/<feature> package, and internal/ui does not depend on internal/host/stream: the stream draws through stream.Renderer only (C60, C67)", allOf(mustImport(StreamPackage, UIPackage), dependsOnNoneBelow(StreamPackage, UIPackage), dependsOnNone(UIPackage, StreamPackage))},
 	{HarnessModule, "M4 rule 1: one importer per foreign protocol: mcp-go only in internal/connect/mcp/conn, acp-go-sdk only in internal/wire/acpwire, coder/websocket only in internal/host/wsconn, creack/pty only in internal/world/proc, go-keyring only in internal/human/secret/keychain, yamux only in internal/world/ssh (architecture.md §3.4)", foreignProtocols()},
@@ -769,6 +769,20 @@ func dependsOnNone(root string, mods ...string) func([]Package) []string {
 	return dependsOnNoneMatching(root, func(imp string) bool {
 		return slices.ContainsFunc(mods, func(m string) bool { return within(imp, m) })
 	})
+}
+
+// exceptThrough runs check as if pkg imported nothing, so a chain through pkg is
+// allowed and any other is not.
+func exceptThrough(pkg string, check func([]Package) []string) func([]Package) []string {
+	return func(pkgs []Package) []string {
+		pkgs = slices.Clone(pkgs)
+		for i := range pkgs {
+			if pkgs[i].ImportPath == pkg {
+				pkgs[i].Imports = nil
+			}
+		}
+		return check(pkgs)
+	}
 }
 
 // dependsOnNoneBelow fails root when a package strictly below parent (parent
