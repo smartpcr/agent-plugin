@@ -162,7 +162,6 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/computermcp"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/hooks"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/sessionshare"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/x/termtools"
 )
 
 // Boot is the boot family's items.
@@ -499,23 +498,23 @@ func Computer() []catalog.Item { return []catalog.Item{computer.Item(), computer
 //   - x.browser.mcp (DH-D-XCUA-3, C205), a Node browser server (Playwright MCP
 //     or Chrome DevTools MCP) in the browser seam's slot, inserted by
 //     bundles/x.browser-mcp.yml;
+//   - x.terminal.tools (DH-D-XHOOKS-8, C220), the model's terminals, which a person
+//     can take over, inserted by bundles/x.termtools.yml;
 //   - x.computer.mcp (X4, DH-D-XCUA-1, C203), the computer-use adapter, one
 //     provider over the operator's computer-use MCP server, inserted by
 //     bundles/x.computermcp.yml;
 //   - x.hooks (C214, DH-D-XHOOKS-2), the Claude Code and Codex hook files a layer
 //     lists, inserted by bundles/x.hooks.yml;
 //   - x.session-share (C228, DH-D-XSHARE-1), the read-only live session share, which
-//     a layer inserts;
-//   - x.terminal.tools (DH-D-XHOOKS-8, C220), the model's terminals, which a person
-//     can take over, inserted by bundles/x.termtools.yml.
+//     a layer inserts.
 func X() []catalog.Item {
 	return []catalog.Item{
 		browsercdp.Item(),
 		browsermcp.Item(),
+		terminalTools(),
 		computermcp.Item(),
 		hooks.Item(),
 		{Name: sessionshare.Name, Component: sessionshare.Component, Config: reflect.TypeFor[sessionshare.Config](), Provides: []string{sessionshare.Key.Name()}},
-		termtools.Item(),
 	}
 }
 

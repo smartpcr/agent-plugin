@@ -302,4 +302,3 @@ Every component a layer may name, the config type it takes, the services it prov
 | `x.computer.mcp` | `computermcp.Config` |  |  | all |
 | `x.hooks` | `hooks.Config` | `x.hooks` |  | all |
 | `x.session-share` | `sessionshare.Config` | `x.session-share` |  | all |
-| `x.terminal.tools` | `termtools.Config` |  |  | all |
