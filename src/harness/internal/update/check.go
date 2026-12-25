@@ -129,7 +129,7 @@ func (c *Checker) Notify() {
 	c.changed = make(chan struct{})
 }
 
-// Changed is closed and replaced each time a check ends.
+// Changed is closed and replaced each time a check ends or Notify is called.
 func (c *Checker) Changed() <-chan struct{} {
 	c.mu.Lock()
 	defer c.mu.Unlock()

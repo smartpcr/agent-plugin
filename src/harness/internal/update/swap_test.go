@@ -122,7 +122,8 @@ func TestInstallSwapsOneFile(t *testing.T) {
 	}
 }
 
-// Every failure leaves the old program byte for byte, and no new file beside it.
+// A failed install leaves the old program byte for byte, and no new file beside
+// it. TestAFailedPutBackSaysWhereTheOldProgramIs has the one exception.
 func TestAFailedInstallLeavesTheOldProgram(t *testing.T) {
 	failRenameIn := func(exe string) func(string, string) error {
 		return func(oldpath, newpath string) error {

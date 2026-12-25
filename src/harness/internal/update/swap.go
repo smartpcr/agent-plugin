@@ -19,7 +19,8 @@ const (
 	// ReasonNotOwned refuses a program file the user does not own or that a
 	// package manager installed: that manager, not dsh, updates it.
 	ReasonNotOwned herr.Reason = "update/not-owned"
-	// ReasonSwap is a failed install; the old program file is in place.
+	// ReasonSwap is a failed install. The old program file is in place, unless
+	// putting it back failed too: the error then names where it is.
 	ReasonSwap herr.Reason = "update/swap"
 	// ReasonDeclined is an install nobody said yes to.
 	ReasonDeclined herr.Reason = "update/declined"
@@ -95,8 +96,9 @@ type Install struct {
 // Run checks ownership, takes the program out of the archive into a new file
 // beside Exe, probes it, then swaps: Exe is renamed aside to the returned
 // previous path and the new file renamed into its place. A running process
-// keeps its loaded image. On any failure the old file is in place and no new
-// file is left behind.
+// keeps its loaded image. On a failure the new file is removed and the old one
+// is in place, renamed back if it was already aside. When that rename fails as
+// well, nothing is at Exe and the error names the previous path holding it.
 func (in Install) Run(ctx context.Context) (previous string, err error) {
 	rename := in.rename
 	if rename == nil {
