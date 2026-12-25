@@ -20,16 +20,25 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
 	fakemodel "github.com/smartpcr/agent-plugin/src/harness/internal/testkit/model"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/sandboxtest"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/worktree"
 )
 
-// gitSeam starts the seam's Git unconfined.
-type gitSeam struct{ sandbox.Service }
+// gitSeam starts the seam's Git unconfined, but for a command line that has fail
+// in it, which it refuses.
+type gitSeam struct {
+	sandbox.Service
+	fail string
+}
 
-func (gitSeam) Prepare(context.Context, sandbox.Policy, []string) (sandbox.Launch, error) {
+func (g *gitSeam) Prepare(_ context.Context, _ sandbox.Policy, argv []string) (sandbox.Launch, error) {
+	// On Windows the shell's one argument holds the command, each word quoted.
+	if g.fail != "" && strings.Contains(strings.ReplaceAll(strings.Join(argv, " "), "'", ""), g.fail) {
+		return sandbox.Launch{}, errors.New("disk unplugged")
+	}
 	return sandbox.Untrusted("isolation test: the probed backend's stand-in"), nil
 }
 
@@ -73,21 +82,28 @@ func (w childlessWorktrees) ForChild(c *cordis.Context, parent session.ID, r wor
 	return w.Worktrees.ForChild(c, parent, r)
 }
 
-// newIsolationEnv is an env over a home store whose manager has the real
-// worktree seam, required to be asked before a child exists, with lead at work
-// in dir. Its tool edit writes a.txt in the
-// calling agent's working directory.
 func newIsolationEnv(t *testing.T, dir string, turns ...fakemodel.Turn) (*env, agent.Ref) {
+	t.Helper()
+	return openIsolationEnv(t, dir, &sandboxtest.Resolver{Default: sandbox.WorkspaceWrite}, &gitSeam{}, turns...)
+}
+
+// openIsolationEnv is an env over a home store whose manager has the real
+// worktree seam, required to be asked before a child exists, with lead at work
+// in dir. Both ask res, and the seam's Git runs through box. The tool edit
+// writes a.txt in the calling agent's working directory, undo puts the
+// committed text back.
+func openIsolationEnv(t *testing.T, dir string, res *sandboxtest.Resolver, box *gitSeam, turns ...fakemodel.Turn) (*env, agent.Ref) {
 	t.Helper()
 	l := home.New(t.TempDir())
 	must(0, home.Ensure(l))
 	st := must(sqlite.OpenHome(bg, l))
 	t.Cleanup(func() { _ = st.Close(bg) })
 	e := newEnvWith(t, st, subagent.Config{}, true, turns...)
+	res.Workdir = e.wd
 	seam := must(worktree.New(bg, worktree.Config{}, worktree.Deps{Sessions: e.sess, Store: st, Workdir: e.wd,
-		Resolver: &sandboxtest.Resolver{Default: sandbox.WorkspaceWrite, Workdir: e.wd}, Sandbox: gitSeam{}, Views: e.views, Home: st}))
+		Resolver: res, Sandbox: box, Views: e.views, Home: st}))
 	t.Cleanup(seam.Close)
-	e.with(subagent.Config{}, subagent.WithWorktrees(func() subagent.Worktrees { return childlessWorktrees{seam, t, st} }))
+	e.with(subagent.Config{MaxDepth: 2}, subagent.WithSandbox(res), subagent.WithWorktrees(func() subagent.Worktrees { return childlessWorktrees{seam, t, st} }))
 
 	var svc tools.Service
 	must(0, must(e.root.Inject([]string{tools.Key.Name()}, func(c *cordis.Context) (err error) {
@@ -95,14 +111,16 @@ func newIsolationEnv(t *testing.T, dir string, turns ...fakemodel.Turn) (*env, a
 		return err
 	})).Wait())
 	type none struct{}
-	must(svc.Register(e.root, tools.Define(tools.Spec[none, none]{Name: "edit", Description: "Edits a.txt.",
-		Run: func(ctx context.Context, _ none, run tools.Run) (none, error) {
-			wd, err := e.wd.Ensure(ctx, run.Agent.Session)
-			if err != nil {
-				return none{}, err
-			}
-			return none{}, os.WriteFile(filepath.Join(wd.Path, "a.txt"), []byte("the child's\n"), 0o644)
-		}})))
+	for name, text := range map[string]string{"edit": "the child's\n", "undo": "one\n"} {
+		must(svc.Register(e.root, tools.Define(tools.Spec[none, none]{Name: name, Description: "Writes a.txt.",
+			Run: func(ctx context.Context, _ none, run tools.Run) (none, error) {
+				wd, err := e.wd.Ensure(ctx, run.Agent.Session)
+				if err != nil {
+					return none{}, err
+				}
+				return none{}, os.WriteFile(filepath.Join(wd.Path, "a.txt"), []byte(text), 0o644)
+			}})))
+	}
 	h := must(e.reg.Create(e.root, agent.CreateOptions{Session: "lead", Model: agent.ModelSelection{Route: route}, Cwd: dir}))
 	return e, h.Agent().Ref()
 }
@@ -145,7 +163,7 @@ func TestIsolatedChildWorksOnItsOwnBranch(t *testing.T) {
 	e, lead := newIsolationEnv(t, repo, fakemodel.Calls(fakemodel.Tool("c1", "edit", `{}`)), fakemodel.Reply("edited"))
 	_, c := e.component("C")
 	r := settledSoon(t, must(e.rt.Start(c, e.isolated("kid", lead))))
-	if r.Stop != subagent.StopCompleted || r.Output != "edited" {
+	if r.Stop != subagent.StopCompleted || r.Output != "edited" || r.Cleanup != subagent.CleanupOK {
 		t.Fatalf("result %+v; tool results %q", r, e.toolResults("kid"))
 	}
 	run := e.ledgerOf("lead").Runs[0]
@@ -266,6 +284,15 @@ func (f fakeWorktrees) ForChild(*cordis.Context, session.ID, worktree.ChildReque
 	return worktree.Created{Path: f.dir, Branch: "dsh-kid", CommonDir: "/repo/.git"}, f.err
 }
 
+func (f fakeWorktrees) Kept(_ context.Context, _ session.ID, r worktree.RejoinRequest) error {
+	_, err := os.Stat(r.Path)
+	return err
+}
+
+func (f fakeWorktrees) Rejoin(*cordis.Context, session.ID, worktree.RejoinRequest) (worktree.Created, error) {
+	return f.ForChild(nil, "", worktree.ChildRequest{})
+}
+
 // A worktree that cannot be made after admission settles the run start-failed
 // and never starts the provider.
 //
@@ -290,8 +317,8 @@ func TestIsolationThatFailsToStartSettles(t *testing.T) {
 }
 
 // An external isolated child is started in its checkout with that and the
-// repository's Git directory as its only write roots. A follow-up continues in
-// the checkout, and is refused once that is gone.
+// repository's Git directory as its only write roots, and so is a follow-up of
+// it, which is refused once the checkout is gone.
 //
 //dsh:test DH-T-SUBAGENT-32
 func TestIsolatedRunnerAndItsFollowUp(t *testing.T) {
@@ -314,11 +341,166 @@ func TestIsolatedRunnerAndItsFollowUp(t *testing.T) {
 	}
 	s.Isolation = ""
 	settled(t, must(e.rt.Start(c, s)))
-	if r := <-run.got; r.Cwd != dir || strings.Join(r.WriteRoots, "|") != dir {
+	if r := <-run.got; r.Cwd != dir || strings.Join(r.WriteRoots, "|") != dir+"|/repo/.git" {
 		t.Fatalf("resumed with %+v", r)
 	}
 	must(0, os.Remove(dir))
 	if _, err := e.rt.Start(c, s); !errors.Is(err, subagent.ErrIsolation) {
 		t.Fatalf("a resume with its checkout gone = %v", err)
+	}
+}
+
+// DH-ADR-SUBAGENT-12: whatever its creator may write, an isolated child writes its
+// checkout and the repository's Git directory only: not a configured extra root,
+// and not everything under a creator of full access. Nothing widens it, and its
+// own child is held to the same roots.
+//
+//dsh:test DH-T-SUBAGENT-32
+func TestIsolatedChildWritesOnlyItsWorktree(t *testing.T) {
+	hang := fakemodel.Turn{Hang: true}
+	for _, mode := range []sandbox.Mode{sandbox.WorkspaceWrite, sandbox.DangerFullAccess} {
+		t.Run(string(mode), func(t *testing.T) {
+			repo, extra := userRepo(t), t.TempDir()
+			res := &sandboxtest.Resolver{Default: mode, Extra: []string{extra}}
+			e, lead := openIsolationEnv(t, repo, res, &gitSeam{}, hang, hang)
+			_, c := e.component("C")
+			roots := func(id session.ID) string {
+				t.Helper()
+				p := must(res.Resolve(bg, sandbox.Request{Session: id}))
+				if p.Mode() != sandbox.WorkspaceWrite {
+					t.Fatalf("%s runs %s", id, p.Mode())
+				}
+				var out []string
+				for _, w := range p.WriteRoots() {
+					out = append(out, w.Path)
+				}
+				return strings.Join(out, "|")
+			}
+			s := e.isolated("kid", lead)
+			s.Sandbox = sandbox.DangerFullAccess
+			kid := must(e.rt.Start(c, s))
+			waitRequests(t, e.tr, 1)
+			dir := must(e.wd.Ensure(bg, "kid")).Path
+			if got, want := roots("kid"), dir+"|"+filepath.Join(repo, ".git"); dir == repo || got != want {
+				t.Fatalf("the child writes %s, want %s", got, want)
+			}
+			if err := res.SetMode(bg, "kid", sandbox.DangerFullAccess); herr.Kind(err) != sandbox.CodeCeiling {
+				t.Fatalf("widening the child: %v", err)
+			}
+			must(e.rt.Start(c, e.childOf("grandkid", kid.Agent().Ref())))
+			waitRequests(t, e.tr, 2)
+			if got := roots("grandkid"); got != dir {
+				t.Fatalf("the child's child writes %s, want %s", got, dir)
+			}
+
+			run := newFakeRunner(false)
+			x := e.isolated("ext", lead)
+			x.Model, x.Runner = nil, run
+			settledSoon(t, must(e.rt.Start(c, x)))
+			if r := <-run.got; r.Sandbox != sandbox.WorkspaceWrite || len(r.WriteRoots) != 2 || r.WriteRoots[0] != r.Cwd || r.Cwd == repo {
+				t.Fatalf("the external child was started with %+v", r)
+			}
+
+			must(0, kid.Dispose(bg))
+			if _, ok := res.Confined("kid"); ok {
+				t.Fatal("the confinement outlived the child")
+			}
+		})
+	}
+}
+
+// A follow-up takes over the checkout its last run left dirty and releases it by
+// what is in it then: kept again while it is dirty, gone with its branch once the
+// change is undone. After that there is nothing to continue in, also when a
+// directory is at its path.
+//
+//dsh:test DH-T-SUBAGENT-32
+func TestFollowUpReleasesTheCheckoutItCleaned(t *testing.T) {
+	repo := userRepo(t)
+	refs := func() string { return userGit(t, repo, "worktree", "list") + userGit(t, repo, "for-each-ref") }
+	before, had := checkout(t, repo), refs()
+	e, lead := newIsolationEnv(t, repo, fakemodel.Calls(fakemodel.Tool("c1", "edit", `{}`)), fakemodel.Reply("edited"),
+		fakemodel.Reply("looked"), fakemodel.Calls(fakemodel.Tool("c2", "undo", `{}`)), fakemodel.Reply("undone"))
+	_, c := e.component("C")
+	first := settledSoon(t, must(e.rt.Start(c, e.isolated("kid", lead)))).Worktree
+	s := e.childOf("kid", lead)
+	s.Resume = true
+	r := settledSoon(t, must(e.rt.Start(c, s)))
+	if r.Output != "looked" || r.Cleanup != subagent.CleanupOK || first == nil || r.Worktree == nil || *r.Worktree != *first || first.Retained != worktree.ReasonDirty {
+		t.Fatalf("left dirty: %+v with worktree %+v, first %+v", r, r.Worktree, first)
+	}
+	r = settledSoon(t, must(e.rt.Start(c, s)))
+	if w := r.Worktree; r.Output != "undone" || r.Cleanup != subagent.CleanupOK || w == nil || w.Path != first.Path || w.Retained != "" || w.BranchKept {
+		t.Fatalf("cleaned: %+v with worktree %+v", r, r.Worktree)
+	}
+	if _, err := os.Stat(first.Path); !errors.Is(err, os.ErrNotExist) || refs() != had {
+		t.Fatalf("left %v and\n%s\nwere\n%s", err, refs(), had)
+	}
+	must(0, os.MkdirAll(first.Path, 0o755))
+	if _, err := e.rt.Start(c, s); !errors.Is(err, subagent.ErrIsolation) || len(e.ledgerOf("lead").Runs) != 3 {
+		t.Fatalf("a third follow-up = %v, runs %d", err, len(e.ledgerOf("lead").Runs))
+	}
+	if after := checkout(t, repo); after != before {
+		t.Fatalf("the user's checkout changed:\n%s\nwas\n%s", after, before)
+	}
+}
+
+// A follow-up is refused, with nothing recorded or started, when what is at the
+// kept checkout's path is not that checkout: a plain directory, or one somebody
+// made there again on the same branch.
+//
+//dsh:test DH-T-SUBAGENT-32
+func TestFollowUpRefusesAReplacedCheckout(t *testing.T) {
+	for name, replace := range map[string]func(t *testing.T, repo string, w *subagent.Worktree){
+		"directory": func(_ *testing.T, _ string, w *subagent.Worktree) { must(0, os.MkdirAll(w.Path, 0o755)) },
+		"checkout": func(t *testing.T, repo string, w *subagent.Worktree) {
+			userGit(t, repo, "worktree", "add", "-q", w.Path, w.Branch)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			repo := userRepo(t)
+			e, lead := newIsolationEnv(t, repo, fakemodel.Calls(fakemodel.Tool("c1", "edit", `{}`)), fakemodel.Reply("edited"))
+			_, c := e.component("C")
+			w := settledSoon(t, must(e.rt.Start(c, e.isolated("kid", lead)))).Worktree
+			userGit(t, repo, "worktree", "remove", "--force", w.Path)
+			replace(t, repo, w)
+			s := e.childOf("kid", lead)
+			s.Resume = true
+			if _, err := e.rt.Start(c, s); !errors.Is(err, subagent.ErrIsolation) {
+				t.Fatalf("resumed in a stranger's %s: %v", name, err)
+			}
+			if n := len(e.ledgerOf("lead").Runs); n != 1 || len(e.tr.Requests()) != 2 {
+				t.Fatalf("the refusal left %d runs, %d requests", n, len(e.tr.Requests()))
+			}
+		})
+	}
+}
+
+// A worktree that could not be released settles cleanup failed and says why; the
+// run's own outcome stands.
+//
+//dsh:test DH-T-SUBAGENT-32
+func TestFailedWorktreeReleaseIsReported(t *testing.T) {
+	for name, tc := range map[string]struct {
+		fail string
+		want subagent.Worktree
+	}{
+		"checkout": {"worktree remove", subagent.Worktree{Retained: worktree.ReasonFailed, BranchKept: true}},
+		"branch":   {"update-ref -d", subagent.Worktree{BranchKept: true}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			box := &gitSeam{fail: tc.fail}
+			e, lead := openIsolationEnv(t, userRepo(t), &sandboxtest.Resolver{Default: sandbox.WorkspaceWrite}, box, fakemodel.Reply("looked"))
+			_, c := e.component("C")
+			r := settledSoon(t, must(e.rt.Start(c, e.isolated("kid", lead))))
+			run := e.ledgerOf("lead").Runs[0]
+			if r.Stop != subagent.StopCompleted || run.Cleanup != subagent.CleanupFailed || !strings.Contains(run.Diagnostic, "disk unplugged") {
+				t.Fatalf("result %+v, settled %+v", r, run)
+			}
+			tc.want.Path, tc.want.Branch = run.Worktree.Path, run.Worktree.Branch
+			if *run.Worktree != tc.want {
+				t.Fatalf("worktree %+v, want %+v", *run.Worktree, tc.want)
+			}
+		})
 	}
 }

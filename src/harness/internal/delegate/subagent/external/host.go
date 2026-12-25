@@ -46,12 +46,12 @@ func HostOf(scope *cordis.Context) (Host, bool) {
 }
 
 // isolated is p with the write roots of an isolated run in place of the creator's,
-// whose workspace is the user's checkout. Only a workspace-write policy has write
-// roots to narrow. On Windows the run writes the checkout alone, which the host
-// made and may grant without asking: a write root nobody granted is refused
+// whose workspace is the user's checkout. A read-only policy has none to narrow; one
+// of full access is narrowed too. On Windows the run writes the checkout alone, which
+// the host made and may grant without asking: a write root nobody granted is refused
 // there, and the repository's Git directory is the user's.
 func isolated(ctx context.Context, r sandbox.Resolver, req subagent.RunRequest, p sandbox.Policy) (sandbox.Policy, error) {
-	if len(req.WriteRoots) == 0 || p.Mode() != sandbox.WorkspaceWrite {
+	if len(req.WriteRoots) == 0 || p.Mode() == sandbox.ReadOnly {
 		return p, nil
 	}
 	h := sandbox.HelperRequest{Session: req.Creator.Session, Kind: "subagent-isolated", WriteRoots: req.WriteRoots, Network: p.Network()}

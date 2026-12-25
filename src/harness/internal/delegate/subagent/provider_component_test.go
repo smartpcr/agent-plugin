@@ -154,7 +154,7 @@ func TestConfinedPlansUnderTheCreatorsPolicy(t *testing.T) {
 
 // DH-D-SUBAGENT-10: an isolated run is planned with its own roots as the only
 // write roots, not its creator's; on Windows with its checkout alone, the one the
-// host made. A read-only run stays read-only.
+// host made. So is one of full access; a read-only run stays read-only.
 //
 //dsh:test DH-T-SUBAGENT-32
 func TestConfinedNarrowsAnIsolatedRunToItsRoots(t *testing.T) {
@@ -168,16 +168,24 @@ func TestConfinedNarrowsAnIsolatedRunToItsRoots(t *testing.T) {
 	must(external.Confined(root)(bg, req, []string{"codex"}))
 	req.Sandbox = sandbox.ReadOnly
 	must(external.Confined(root)(bg, req, []string{"codex"}))
+	req.Sandbox = sandbox.DangerFullAccess
+	must(external.Confined(root)(bg, req, []string{"codex"}))
 
 	want := []string{checkout, gitDir}
 	if runtime.GOOS == "windows" {
 		want = want[:1]
 	}
 	hs := resolver.Helpers()
-	if len(hs) != 1 || hs[0].Session != "lead" || !slices.Equal(hs[0].WriteRoots, want) || hs[0].Owned != (runtime.GOOS == "windows") {
+	if len(hs) != 2 {
 		t.Fatalf("helper policies asked for: %+v", hs)
 	}
-	if len(seam.policies) != 2 || seam.policies[0].Mode() != sandbox.WorkspaceWrite || seam.policies[1].Mode() != sandbox.ReadOnly {
+	for _, h := range hs {
+		if h.Session != "lead" || !slices.Equal(h.WriteRoots, want) || h.Owned != (runtime.GOOS == "windows") {
+			t.Fatalf("helper policy asked for: %+v", h)
+		}
+	}
+	if len(seam.policies) != 3 || seam.policies[0].Mode() != sandbox.WorkspaceWrite || seam.policies[1].Mode() != sandbox.ReadOnly ||
+		seam.policies[2].Mode() != sandbox.WorkspaceWrite {
 		t.Fatalf("planned under %+v", seam.policies)
 	}
 }

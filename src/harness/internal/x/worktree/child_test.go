@@ -18,8 +18,19 @@ import (
 // forChild makes a child's worktree in an activation of its own; end ends it.
 func (r *rig) forChild(t *testing.T, parent session.ID, q worktree.ChildRequest) (c worktree.Created, end func(), err error) {
 	t.Helper()
+	return r.activate(t, func(x *cordis.Context) (worktree.Created, error) { return r.ForChild(x, parent, q) })
+}
+
+// rejoin takes a kept worktree over in an activation of its own; end ends it.
+func (r *rig) rejoin(t *testing.T, parent session.ID, q worktree.RejoinRequest) (c worktree.Created, end func(), err error) {
+	t.Helper()
+	return r.activate(t, func(x *cordis.Context) (worktree.Created, error) { return r.Rejoin(x, parent, q) })
+}
+
+func (r *rig) activate(t *testing.T, enter func(*cordis.Context) (worktree.Created, error)) (c worktree.Created, end func(), err error) {
+	t.Helper()
 	f := must(r.root.Apply("child", func(x *cordis.Context) error {
-		c, err = r.ForChild(x, parent, q)
+		c, err = enter(x)
 		return nil
 	}))
 	if werr := f.Wait(); werr != nil {
@@ -202,5 +213,105 @@ func TestForChildOfASubagentIsReleased(t *testing.T) {
 	}
 	if _, err := r.st.Stat(bg, string(kid.ID())); errors.Is(err, store.ErrNotFound) {
 		t.Fatal("the child's session is gone")
+	}
+}
+
+// DH-T-XFORGE-13: a follow-up takes a kept checkout over and its end releases it
+// anew. While it lives no cleanup takes the checkout, and the child's Git may
+// write the repository's Git directory.
+//
+//dsh:test DH-T-XFORGE-13
+func TestRejoinReleasesAnew(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, worktree.Config{})
+	h, kid := r.session(t), r.session(t)
+	c, end, err := r.forChild(t, h.ID(), worktree.ChildRequest{Run: "run_1", Name: "kid", Child: kid.ID()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	was := must(os.ReadFile(filepath.Join(c.Path, "a.txt")))
+	write(t, filepath.Join(c.Path, "a.txt"), "half\n")
+	end()
+	q := worktree.RejoinRequest{Child: kid.ID(), Path: c.Path, Branch: c.Branch}
+	for _, last := range []bool{false, true} {
+		if err := r.Kept(bg, h.ID(), q); err != nil {
+			t.Fatal(err)
+		}
+		again, end, err := r.rejoin(t, h.ID(), q)
+		if err != nil || again.Path != c.Path || again.Branch != c.Branch || again.BaseCommit != c.BaseCommit || again.CommonDir != c.CommonDir || c.CommonDir == "" {
+			t.Fatalf("rejoined %+v, %v, want %+v", again, err, c)
+		}
+		if err := r.Kept(bg, h.ID(), q); err == nil {
+			t.Fatal("a second follow-up could take the checkout of a live one")
+		}
+		if last {
+			write(t, filepath.Join(c.Path, "a.txt"), string(was))
+		}
+		if err := r.Cleanup(bg, h.ID(), worktree.CauseArchive); err != nil || !exists(c.Path) {
+			t.Fatalf("cleanup: %v, checkout there %v", err, exists(c.Path))
+		}
+		granted := slices.ContainsFunc(must(r.res.Resolve(bg, sandbox.Request{Session: kid.ID()})).WriteRoots(),
+			func(w sandbox.WriteRoot) bool { return w.Source == sandbox.SourceGrant && w.Path == c.CommonDir })
+		if !granted {
+			t.Fatal("the follow-up may not write the Git directory")
+		}
+		end()
+		want := worktree.Released{Done: true, Retained: worktree.ReasonDirty, Branch: true}
+		if last {
+			want = worktree.Released{Done: true}
+		}
+		if got := again.Released(); got != want || exists(c.Path) == last || slices.Contains(branches(t, r.repo), c.Branch) == last {
+			t.Fatalf("released %+v, want %+v; checkout there %v, branches %v", got, want, exists(c.Path), branches(t, r.repo))
+		}
+	}
+	if rows := must(r.Pending(bg, h.ID())); len(rows) != 0 {
+		t.Fatalf("journal %+v", rows)
+	}
+}
+
+// Only the checkout that was made for a child of the same parent, still on its
+// branch, is rejoined; a refusal leaves the journal as it was.
+//
+//dsh:test DH-T-XFORGE-13
+func TestRejoinRefusesAnotherCheckout(t *testing.T) {
+	t.Parallel()
+	for name, change := range map[string]func(t *testing.T, r *rig, q *worktree.RejoinRequest, parent *session.ID){
+		"replaced by a directory": func(t *testing.T, r *rig, q *worktree.RejoinRequest, _ *session.ID) {
+			git(t, r.repo, "worktree", "remove", "--force", q.Path)
+			must(0, os.MkdirAll(q.Path, 0o755))
+		},
+		"made again": func(t *testing.T, r *rig, q *worktree.RejoinRequest, _ *session.ID) {
+			git(t, r.repo, "worktree", "remove", "--force", q.Path)
+			git(t, r.repo, "worktree", "add", "-q", q.Path, q.Branch)
+		},
+		"gone": func(t *testing.T, r *rig, q *worktree.RejoinRequest, _ *session.ID) {
+			git(t, r.repo, "worktree", "remove", "--force", q.Path)
+		},
+		"moved to another branch": func(t *testing.T, _ *rig, q *worktree.RejoinRequest, _ *session.ID) {
+			git(t, q.Path, "checkout", "-qb", "mine")
+		},
+		"asked for by another branch": func(_ *testing.T, _ *rig, q *worktree.RejoinRequest, _ *session.ID) { q.Branch = "main" },
+		"asked for by another parent": func(t *testing.T, r *rig, _ *worktree.RejoinRequest, p *session.ID) { *p = r.session(t).ID() },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t, worktree.Config{})
+			h := r.session(t)
+			c, end, err := r.forChild(t, h.ID(), worktree.ChildRequest{Run: "run_1", Name: "kid", Child: "kid"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			write(t, filepath.Join(c.Path, "new.txt"), "half\n")
+			end()
+			rows := must(r.Pending(bg, h.ID()))
+			q, parent := worktree.RejoinRequest{Child: "kid", Path: c.Path, Branch: c.Branch}, h.ID()
+			change(t, r, &q, &parent)
+			wantReason(t, r.Kept(bg, parent, q), worktree.CodeNotFound)
+			_, _, err = r.rejoin(t, parent, q)
+			wantReason(t, err, worktree.CodeNotFound)
+			if now := must(r.Pending(bg, h.ID())); len(rows) != 1 || !slices.Equal(now, rows) {
+				t.Fatalf("journal %+v, was %+v", now, rows)
+			}
+		})
 	}
 }

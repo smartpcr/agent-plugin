@@ -54,8 +54,14 @@
 // refused at A1 where no worktree can be made. At A4 the worktree seam makes a
 // branch and a checkout, an effect of the activation fiber, and the child, local
 // or external, starts there; subagent/settled names both and what was kept.
-// Nothing is merged. A follow-up continues in the checkout its last run left,
-// where it may edit but not commit. An external child may write its checkout and
-// the repository's Git directory only, and on Windows, where a root nobody
-// granted is refused, its checkout alone, so there it edits and cannot commit.
+// Nothing is merged. The child runs at workspace-write at most, also under a
+// full-access creator, and may write its checkout and the repository's Git
+// directory only: a local child and its own children are held to them in the
+// resolver (sandbox.Confiner), so no configured root reaches it, and an external
+// child is started with them. On Windows, where a root nobody granted is refused,
+// an external child gets its checkout alone, so there it edits and cannot commit.
+// A follow-up takes over the checkout its last run left, once Git confirms it is
+// still that run's checkout on that branch (refused otherwise), and releases it
+// anew when it settles. A release that fails settles with CleanupFailed; keeping
+// a dirty checkout is no failure.
 package subagent

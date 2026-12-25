@@ -2,12 +2,13 @@ package subagent
 
 import (
 	"context"
+	"errors"
 	"fmt"
-	"os"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/workdir"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/worktree"
 )
 
@@ -58,6 +59,8 @@ func (w Worktree) String() string {
 type Worktrees interface {
 	Available(ctx context.Context, parent session.ID) error
 	ForChild(activation *cordis.Context, parent session.ID, r worktree.ChildRequest) (worktree.Created, error)
+	Kept(ctx context.Context, parent session.ID, r worktree.RejoinRequest) error
+	Rejoin(activation *cordis.Context, parent session.ID, r worktree.RejoinRequest) (worktree.Created, error)
 }
 
 // WithWorktrees gives isolated children their worktrees through the seam f
@@ -65,14 +68,34 @@ type Worktrees interface {
 // is refused.
 func WithWorktrees(f func() Worktrees) Option { return func(m *manager) { m.worktrees = f } }
 
-// isolation is an isolated run's worktree: made for this run, or, for a
-// follow-up of an isolated child, the one its last run left in place.
+// isolation is an isolated run's worktree. made is the one it holds, made for it
+// or, in a follow-up of an isolated child, taken over from the last run; its end
+// is the run's to report either way. kept is what the last run left, and parent
+// the session whose child that run was.
 type isolation struct {
-	made *worktree.Created
-	kept *Worktree
+	made   *worktree.Created
+	kept   *Worktree
+	parent session.ID
 }
 
-// left is what the run leaves, read once its fiber released the worktree.
+// failed is what went wrong while the run's worktree was released; nil when it
+// was released, also when it was kept for the work in it.
+func (i *isolation) failed() error {
+	if i.made == nil {
+		return nil
+	}
+	r := i.made.Released()
+	if !r.Done {
+		return errors.New("the worktree was not released")
+	}
+	if r.Err != nil {
+		return fmt.Errorf("releasing the worktree: %w", r.Err)
+	}
+	return nil
+}
+
+// left is what the run leaves, read once its fiber released the worktree. A
+// follow-up that never took the checkout over leaves it as it was.
 func (i *isolation) left() *Worktree {
 	if i.made == nil {
 		return i.kept
@@ -93,8 +116,8 @@ func (i *isolation) path() string {
 	return i.kept.Path
 }
 
-// writeRoots are the only directories an external isolated child may write: its
-// checkout, first, and the Git directory a commit there writes.
+// writeRoots are the only directories an isolated child may write: its checkout,
+// first, and the Git directory a commit there writes.
 func (i *isolation) writeRoots() []string {
 	roots := []string{i.path()}
 	if i.made != nil && i.made.CommonDir != "" {
@@ -105,32 +128,48 @@ func (i *isolation) writeRoots() []string {
 
 // isolate is A1's check of an isolated start: where there can be no worktree
 // the start is refused, never run in the creator's directory instead. A resumed
-// child that was isolated continues in the checkout its last run left.
+// child that was isolated continues in the checkout its last run left, which must
+// still be that one.
 func (m *manager) isolate(ctx context.Context, a *activation, s Spec) error {
 	if err := ValidIsolation(s.Isolation); err != nil {
 		return err
 	}
-	if s.Resume {
-		if s.Isolation == IsolationWorktree {
-			return errorf(CodeInvalid, nil, "a resumed child stays in the directory it has; it takes no isolation")
+	switch {
+	case s.Resume && s.Isolation == IsolationWorktree:
+		return errorf(CodeInvalid, nil, "a resumed child stays in the directory it has; it takes no isolation")
+	case s.Resume:
+		if err := m.rejoin(ctx, a, s.Session); err != nil || !a.isolated {
+			return err
 		}
-		return m.rejoin(ctx, a, s.Session)
-	}
-	if s.Isolation != IsolationWorktree {
+	case s.Isolation != IsolationWorktree:
 		return nil
 	}
 	if a.creator.IsZero() {
 		return errorf(CodeIsolation, nil, "child %q has no creator whose repository a worktree could be made in", a.name)
 	}
+	if _, ok := m.sandbox.(sandbox.Confiner); !ok && s.Runner == nil {
+		return errorf(CodeIsolation, nil, "the sandbox resolver cannot confine child %q to a worktree", a.name)
+	}
 	w := m.seam()
 	if w == nil {
 		return errorf(CodeIsolation, nil, "the worktree seam (x.worktree.service) is not mounted")
+	}
+	if a.iso != nil {
+		if err := w.Kept(ctx, a.iso.parent, a.rejoins()); err != nil {
+			return errorf(CodeIsolation, err, "the checkout of child %q cannot be continued in; delegate a new task", a.name)
+		}
+		return nil
 	}
 	if err := w.Available(ctx, a.creator.Session); err != nil {
 		return errorf(CodeIsolation, err, "child %q can have no worktree of its own", a.name)
 	}
 	a.isolated = true
 	return nil
+}
+
+// rejoins is what a follow-up asks the seam for.
+func (a *activation) rejoins() worktree.RejoinRequest {
+	return worktree.RejoinRequest{Child: a.child, Path: a.iso.kept.Path, Branch: a.iso.kept.Branch}
 }
 
 func (m *manager) seam() Worktrees {
@@ -140,7 +179,8 @@ func (m *manager) seam() Worktrees {
 	return m.worktrees()
 }
 
-// rejoin finds the checkout a resumed isolated child continues in.
+// rejoin finds the checkout the last run of a resumed isolated child recorded as
+// kept. One recorded as removed is refused whatever is at its path now.
 func (m *manager) rejoin(ctx context.Context, a *activation, child session.ID) error {
 	if a.root == "" || m.sessions == nil {
 		return nil
@@ -160,10 +200,17 @@ func (m *manager) rejoin(ctx context.Context, a *activation, child session.ID) e
 		if r.Worktree == nil {
 			return errorf(CodeIsolation, nil, "the worktree of child %q is not recorded; delegate a new task", child)
 		}
-		if fi, err := os.Stat(r.Worktree.Path); err != nil || !fi.IsDir() {
-			return errorf(CodeIsolation, err, "the checkout of child %q is gone and its work is on branch %s; delegate a new task", child, r.Worktree.Branch)
+		if r.Worktree.Retained == "" {
+			return errorf(CodeIsolation, nil, "child %q left no checkout to continue in (%s); delegate a new task", child, r.Worktree)
 		}
-		a.isolated, a.iso = true, &isolation{kept: r.Worktree}
+		a.isolated, a.iso = true, &isolation{kept: r.Worktree, parent: r.Creator}
+		// The seam knows it by the creator of the run it was made for.
+		for _, o := range l.Runs[:i] {
+			if o.Child == child && o.Worktree != nil && o.Worktree.Path == r.Worktree.Path {
+				a.iso.parent = o.Creator
+				break
+			}
+		}
 		return nil
 	}
 	return nil
@@ -175,16 +222,22 @@ func (a *activation) enter() error {
 	if !a.isolated {
 		return nil
 	}
+	w := a.m.seam()
+	if w == nil {
+		return errorf(CodeIsolation, nil, "the worktree seam was unmounted")
+	}
 	if a.iso == nil {
-		w := a.m.seam()
-		if w == nil {
-			return errorf(CodeIsolation, nil, "the worktree seam was unmounted")
-		}
 		c, err := w.ForChild(a.ctx, a.creator.Session, worktree.ChildRequest{Run: a.run, Name: a.name, Child: a.child})
 		if err != nil {
 			return errorf(CodePrepare, err, "making the worktree of child %q", a.name)
 		}
 		a.iso = &isolation{made: &c}
+	} else {
+		c, err := w.Rejoin(a.ctx, a.iso.parent, a.rejoins())
+		if err != nil {
+			return errorf(CodeIsolation, err, "taking over the checkout of child %q", a.name)
+		}
+		a.iso.made = &c
 	}
 	p := a.iso.path()
 	a.cwd = workdir.WorkingDirectory{Path: p, Workspace: p, Root: p, State: workdir.Available}

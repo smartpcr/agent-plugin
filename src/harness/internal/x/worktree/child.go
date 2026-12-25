@@ -26,6 +26,14 @@ type ChildRequest struct {
 	Child session.ID
 }
 
+// RejoinRequest names the checkout an earlier run of a child left in place.
+type RejoinRequest struct {
+	// Child is the session that will work there again.
+	Child session.ID
+	// Path and Branch are the Created's of the run that made it.
+	Path, Branch string
+}
+
 // Created is a child's worktree.
 type Created struct {
 	Path, Branch, BaseCommit string
@@ -45,6 +53,9 @@ type Released struct {
 	// Branch reports that the branch was kept: it has commits, or it could not
 	// be deleted.
 	Branch bool
+	// Err is what failed while releasing it: the removal, the deletion of the
+	// branch or the journal. A checkout kept for what is in it is no failure.
+	Err error
 }
 
 type release struct {
@@ -132,10 +143,9 @@ func (s *Seam) ForChild(activation *cordis.Context, parent session.ID, r ChildRe
 		err = t.checkout(ctx, path)
 	}
 	if err == nil && t.writable(t.common) {
+		// Granted under a parent of full access too: its child has less.
 		c.CommonDir = t.common
-		if t.roots != nil {
-			err = s.grantChild(ctx, r.Child, t.common)
-		}
+		err = s.grantChild(ctx, r.Child, t.common)
 	}
 	if err == nil {
 		_, err = activation.Effect("worktree.child", func() (cordis.Disposer, error) {
@@ -149,6 +159,83 @@ func (s *Seam) ForChild(activation *cordis.Context, parent session.ID, r ChildRe
 			m.checkout = false
 		}
 		return Created{}, errors.Join(err, s.rollback(ctx, t, op, m))
+	}
+	return c, nil
+}
+
+// Kept implements Service.
+func (s *Seam) Kept(ctx context.Context, parent session.ID, r RejoinRequest) error {
+	_, err := s.kept(ctx, parent, r)
+	return err
+}
+
+// kept is the journal row of the checkout r names, checked against Git: a
+// directory that only has the path of the one the row's operation made is not it.
+func (s *Seam) kept(ctx context.Context, parent session.ID, r RejoinRequest) (Op, error) {
+	rows, err := s.j.rows(ctx, func(o Op) bool {
+		return o.Session == parent && o.Kind != KindEnter && o.State == Retained && o.Branch == r.Branch && same(o.Path, r.Path)
+	})
+	if err != nil {
+		return Op{}, err
+	}
+	if len(rows) != 1 {
+		return Op{}, herr.Newf(CodeNotFound, "no retained worktree %s on branch %s is recorded for session %s", r.Path, r.Branch, parent)
+	}
+	op := rows[0]
+	look, done, err := s.look(ctx, op)
+	if err != nil {
+		return Op{}, err
+	}
+	defer done()
+	if _, err := look.open(ctx, op.Repository); err != nil {
+		return Op{}, err
+	}
+	switch reason, gone, err := look.foreign(ctx, op); {
+	case err != nil:
+		return Op{}, err
+	case gone:
+		return Op{}, herr.Newf(CodeNotFound, "the checkout %s is gone", op.Path)
+	case reason != "":
+		return Op{}, herr.Newf(CodeNotFound, "%s is not the checkout made for branch %s any more: %s", op.Path, op.Branch, reason)
+	}
+	return op, nil
+}
+
+// Rejoin implements Service.
+func (s *Seam) Rejoin(activation *cordis.Context, parent session.ID, r RejoinRequest) (Created, error) {
+	if r.Child == "" {
+		return Created{}, herr.New(CodeInvalid, "rejoining a worktree needs the child")
+	}
+	ctx := activation.Lifetime()
+	s.ops.Lock()
+	defer s.ops.Unlock()
+	was, err := s.kept(ctx, parent, r)
+	if err != nil {
+		return Created{}, err
+	}
+	// Running again, as while its first run lived: no cleanup takes it.
+	op, ok, _, err := s.j.claim(ctx, was, KindCreate, nil)
+	if err != nil {
+		return Created{}, err
+	}
+	if !ok {
+		return Created{}, herr.Newf(CodeUncertain, "another operation took worktree %s", was.Path)
+	}
+	c := Created{Path: op.Path, Branch: op.Branch, BaseCommit: op.Base, released: &release{}}
+	// The parent may be gone, or have moved or lost its write access since: then
+	// the child edits but does not commit.
+	if t, terr := s.site(ctx, parent, ""); terr == nil && same(t.common, op.CommonDir) && t.writable(t.common) {
+		c.CommonDir = t.common
+		err = s.grantChild(ctx, r.Child, t.common)
+	}
+	if err == nil {
+		_, err = activation.Effect("worktree.child", func() (cordis.Disposer, error) {
+			return func() error { return s.releaseChild(r.Child, op, c.released) }, nil
+		})
+	}
+	if err != nil {
+		s.ungrant(r.Child)
+		return Created{}, errors.Join(err, s.j.put(context.WithoutCancel(ctx), was))
 	}
 	return c, nil
 }
@@ -208,6 +295,7 @@ func (s *Seam) releaseChild(child session.ID, op Op, out *release) error {
 		done.Branch = kept
 		err = errors.Join(berr, s.j.drop(ctx, op.ID))
 	}
+	done.Err = err
 	out.mu.Lock()
 	out.out = done
 	out.mu.Unlock()

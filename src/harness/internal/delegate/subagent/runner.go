@@ -129,7 +129,7 @@ func (a *activation) externalMode(want sandbox.Mode) (sandbox.Mode, error) {
 	if ceiling == "" {
 		return "", errorf(CodeSandboxCap, nil, "creator %q has no sandbox mode", a.creator.Session)
 	}
-	if want == "" || want.Wider(ceiling) {
+	if ceiling = a.ceiling(ceiling); want == "" || want.Wider(ceiling) {
 		return ceiling, nil
 	}
 	return want, nil

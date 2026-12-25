@@ -74,6 +74,14 @@ type Service interface {
 	// effect of activation: its end removes a clean checkout, and the branch if it
 	// has no commit; Created.Released says what was kept.
 	ForChild(activation *cordis.Context, parent session.ID, r ChildRequest) (Created, error)
+	// Kept reports why Rejoin could not continue in the checkout r names: only
+	// one that ForChild made for a child of the session and its release kept, still
+	// registered and on its branch, is continued in.
+	Kept(ctx context.Context, parent session.ID, r RejoinRequest) error
+	// Rejoin gives a follow-up run the checkout an earlier run of the child left.
+	// It is an effect of activation as ForChild's is: its end looks again at what
+	// is there and removes or keeps it by the same rules.
+	Rejoin(activation *cordis.Context, parent session.ID, r RejoinRequest) (Created, error)
 }
 
 // Deps are what a Seam is built over.

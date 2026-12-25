@@ -7,6 +7,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
 )
 
@@ -89,6 +90,45 @@ func (a *activation) keptBinding(child agent.Ref) error {
 	return nil
 }
 
+// ceiling is the widest mode of the child of a creator at mode m: m, but for an
+// isolated child at most workspace-write, since full access has no write roots
+// to hold it to its worktree (DH-ADR-SUBAGENT-12).
+func (a *activation) ceiling(m sandbox.Mode) sandbox.Mode {
+	if a.isolated && m.Wider(sandbox.WorkspaceWrite) {
+		return sandbox.WorkspaceWrite
+	}
+	return m
+}
+
+// confine holds an isolated child to its worktree's write roots until its scope
+// closes, and a child that is not isolated to its creator's confinement: a child
+// writes nowhere its creator may not. It fails closed.
+func (a *activation) confine(sc *cordis.Context, child session.ID) error {
+	c, ok := a.m.sandbox.(sandbox.Confiner)
+	if !ok {
+		if a.iso == nil {
+			return nil
+		}
+		return errorf(CodeBoundary, nil, "the sandbox resolver cannot confine child %q to its worktree", child)
+	}
+	var dirs []string
+	if a.iso != nil {
+		dirs = a.iso.writeRoots()
+	} else if dirs, ok = c.Confined(a.creator.Session); !ok {
+		return nil
+	}
+	if _, err := sc.Effect("subagent.confine", func() (cordis.Disposer, error) {
+		release, err := c.Confine(child, dirs)
+		if err != nil {
+			return nil, err
+		}
+		return func() error { release(); return nil }, nil
+	}); err != nil {
+		return errorf(CodeSandboxCap, err, "confining child %q to %q", child, dirs)
+	}
+	return nil
+}
+
 // capSandbox caps the child at its creator's mode in the resolver, so no
 // policy wider than that is issued for it (an explicit Request.Mode, its
 // mode, an approved escalation) and no SetMode widens it, until the child's
@@ -105,7 +145,7 @@ func (a *activation) capSandbox(sc *cordis.Context, ag agent.Agent, want sandbox
 	if err != nil {
 		return errorf(CodeSandboxCap, err, "reading the mode of creator %q", a.creator.Session)
 	}
-	ceiling := p.Mode()
+	ceiling := a.ceiling(p.Mode())
 	if want == "" || want.Wider(ceiling) {
 		want = ceiling
 	}
@@ -122,6 +162,9 @@ func (a *activation) capSandbox(sc *cordis.Context, ag agent.Agent, want sandbox
 		return func() error { release(); return nil }, nil
 	}); err != nil {
 		return errorf(CodeSandboxCap, err, "capping child %q at %s", child, ceiling)
+	}
+	if err := a.confine(sc, child); err != nil {
+		return err
 	}
 	by := sandbox.WithActor(ctx, sandbox.Actor{Principal: DelegationPrincipal})
 	if err := a.m.sandbox.SetMode(by, child, want); err != nil {

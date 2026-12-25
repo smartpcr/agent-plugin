@@ -180,30 +180,8 @@ func (s *Seam) remove(ctx context.Context, op Op) (reason string, err error) {
 	if _, err := look.open(ctx, op.Repository); err != nil {
 		return "", err
 	}
-	es, err := look.list(ctx, op.Repository)
-	if err != nil {
-		return "", err
-	}
-	e, found, _ := at(es, op.Path, "")
-	_, serr := os.Lstat(op.Path)
-	switch {
-	case errors.Is(serr, os.ErrNotExist):
-		return "", nil
-	case serr != nil:
-		return "", serr
-	case !found:
-		return ReasonUnregistered, nil
-	case e.locked:
-		return ReasonLocked, nil
-	case e.detached:
-		return ReasonDetached, nil
-	case e.branch != op.Branch:
-		return ReasonOtherBranch, nil
-	}
-	if ours, err := look.madeCheckout(ctx, op); err != nil {
-		return "", err
-	} else if !ours {
-		return ReasonReplaced, nil // removed and made again by somebody else
+	if reason, gone, err := look.foreign(ctx, op); err != nil || gone || reason != "" {
+		return reason, err
 	}
 	if dirty, err := look.dirty(ctx, op.Path); err != nil || dirty {
 		return ReasonDirty, err
@@ -245,6 +223,37 @@ func (s *Seam) remove(ctx context.Context, op Op) (reason string, err error) {
 	// Without --force Git itself refuses a worktree that turned dirty since.
 	_, err = act.run(ctx, op.Repository, "worktree", "remove", op.Path)
 	return "", err
+}
+
+// foreign is why what is at op's path is not the checkout op made, on op's
+// branch and free to use; "" when it is, or when nothing is there (gone).
+func (g *git) foreign(ctx context.Context, op Op) (reason string, gone bool, err error) {
+	es, err := g.list(ctx, op.Repository)
+	if err != nil {
+		return "", false, err
+	}
+	e, found, _ := at(es, op.Path, "")
+	_, serr := os.Lstat(op.Path)
+	switch {
+	case errors.Is(serr, os.ErrNotExist):
+		return "", true, nil
+	case serr != nil:
+		return "", false, serr
+	case !found:
+		return ReasonUnregistered, false, nil
+	case e.locked:
+		return ReasonLocked, false, nil
+	case e.detached:
+		return ReasonDetached, false, nil
+	case e.branch != op.Branch:
+		return ReasonOtherBranch, false, nil
+	}
+	if ours, err := g.madeCheckout(ctx, op); err != nil {
+		return "", false, err
+	} else if !ours {
+		return ReasonReplaced, false, nil // removed and made again by somebody else
+	}
+	return "", false, nil
 }
 
 // look is a Git that may write nothing of the user's; done ends its use.

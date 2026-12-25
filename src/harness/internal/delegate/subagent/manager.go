@@ -1084,6 +1084,7 @@ func (a *activation) settle() {
 		r.Cleanup = CleanupOK
 		if a.iso != nil {
 			r.Worktree = a.iso.left()
+			a.cleanErr = errors.Join(a.cleanErr, a.iso.failed())
 		}
 		var prefix, suffix string
 		if a.expired > 0 {
