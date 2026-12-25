@@ -1,0 +1,28 @@
+# x.webhook: the optional bundle of x.webhook and x.webhook.github (DH-D-XHOOKS-4,
+# DH-D-XHOOKS-5, C216, C217, x-hooks-mods-terminal.md §6.2, §6.3), off by default
+# (M5-OPT-1): no shipped profile stacks it. An operator stores the webhook secret
+# under secret://github/webhook, adds rules to runtime and turns the group on. The
+# listener is its own port and answers nothing but the GitHub path; it is loopback
+# only, so a tunnel or proxy forwards to it and its public name goes in
+# listen.trustedHosts. A delivery starts at most one unattended session: its rules
+# are tried in order up to the first that starts one or fails. The session is
+# read-only unless the rule names workspace-write; that needs an entry of
+# permission.presets in the same layer (web mounts what it needs), and without one
+# every rule is refused (permission-refused). A rule with a command also needs the
+# x.hooks bundle on.
+- insert:
+    - id: x.webhook
+      group: true
+      disabled: true
+      children:
+        - id: runtime
+          name: x.webhook
+          config:
+            listen:
+              addr: 127.0.0.1:3081
+        - id: github
+          name: x.webhook.github
+          config:
+            source: github
+            path: /x/webhook/github
+            secret: secret://github/webhook
