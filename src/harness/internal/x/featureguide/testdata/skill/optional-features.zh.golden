@@ -17,4 +17,5 @@ Optional features in this installation:
 - x.feature-guide (on): 可选功能指南. 让模型告诉你哪个可选功能符合你的需求，以及在哪里开启它。
 - x.hooks (off): 钩子文件. 在发送提示、调用工具或回合结束时，运行你列出的 Claude Code 或 Codex 钩子文件。
 - x.reasoning-translation (off): 推理翻译. 按需把模型的推理过程翻译成你的语言，与原文并列显示。
+- x.webhook (off): GitHub Webhook. 按你编写的规则，由 GitHub Webhook 投递启动无人值守的会话；除非规则另有指定，会话为只读。
 - x.worktree (off): Git 工作树. 让模型把会话移入独立的 Git 工作树，并可再移回；在每个仓库中首次进入时会请求你批准。

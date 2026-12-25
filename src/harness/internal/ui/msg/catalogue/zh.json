@@ -197,6 +197,8 @@
   "feature-guide.hooks.description": "在发送提示、调用工具或回合结束时，运行你列出的 Claude Code 或 Codex 钩子文件。",
   "feature-guide.worktree": "Git 工作树",
   "feature-guide.worktree.description": "让模型把会话移入独立的 Git 工作树，并可再移回；在每个仓库中首次进入时会请求你批准。",
+  "feature-guide.webhook": "GitHub Webhook",
+  "feature-guide.webhook.description": "按你编写的规则，由 GitHub Webhook 投递启动无人值守的会话；除非规则另有指定，会话为只读。",
   "remoteimage.load": "加载图片",
   "remoteimage.failed": "无法加载图片。",
   "remoteimage.refused": "不是本页可显示的图片（PNG、JPEG、GIF 或 WebP，且不超过大小上限）。",

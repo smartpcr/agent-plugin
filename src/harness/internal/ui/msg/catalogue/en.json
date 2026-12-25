@@ -194,6 +194,8 @@
   "feature-guide.hooks.description": "Runs the Claude Code or Codex hook files you list when a prompt is sent, a tool is called or a turn stops.",
   "feature-guide.worktree": "Git worktrees",
   "feature-guide.worktree.description": "Lets the model move a session into its own Git worktree and back; the first one in a repository asks for your approval.",
+  "feature-guide.webhook": "GitHub webhooks",
+  "feature-guide.webhook.description": "Starts unattended sessions from GitHub webhook deliveries by the rules you write; a session is read-only unless its rule says otherwise.",
   "remoteimage.load": "Load image",
   "remoteimage.failed": "The image could not be loaded.",
   "remoteimage.refused": "Not a picture this page shows (PNG, JPEG, GIF or WebP, within the size limit).",

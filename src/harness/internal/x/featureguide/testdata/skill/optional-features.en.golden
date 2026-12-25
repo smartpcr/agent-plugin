@@ -17,4 +17,5 @@ Optional features in this installation:
 - x.feature-guide (on): Optional feature guide. Lets the model tell you which optional feature fits what you ask for and where to switch it on.
 - x.hooks (off): Hook files. Runs the Claude Code or Codex hook files you list when a prompt is sent, a tool is called or a turn stops.
 - x.reasoning-translation (off): Reasoning translation. Translates the model's reasoning into your language, on request, beside the original.
+- x.webhook (off): GitHub webhooks. Starts unattended sessions from GitHub webhook deliveries by the rules you write; a session is read-only unless its rule says otherwise.
 - x.worktree (off): Git worktrees. Lets the model move a session into its own Git worktree and back; the first one in a repository asks for your approval.

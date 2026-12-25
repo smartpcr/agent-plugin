@@ -126,7 +126,7 @@ func catalogueAndBody(t *testing.T, list []plugins.Info, lang string) {
 		t.Fatal(err)
 	}
 	runnable(t, "the committed "+lang+" snapshot", string(committed))
-	for _, want := range []string{"plugins page", "dsh plugin enable", "x.reasoning-translation (off)", "x.feature-guide (on)", "x.browser (partly)", "x.computermcp (off)", "x.hooks (off)", "x.worktree (off)"} {
+	for _, want := range []string{"plugins page", "dsh plugin enable", "x.reasoning-translation (off)", "x.feature-guide (on)", "x.browser (partly)", "x.computermcp (off)", "x.hooks (off)", "x.webhook (off)", "x.worktree (off)"} {
 		if !strings.Contains(d.Body.Text, want) {
 			t.Errorf("%s: the body does not hold %q", lang, want)
 		}
@@ -137,8 +137,8 @@ func catalogueAndBody(t *testing.T, list []plugins.Info, lang string) {
 		}
 	}
 	rows := featureguide.Rows(list, lang)
-	if len(rows) != 6 {
-		t.Errorf("%s rows = %+v, want the six shipped optional bundles", lang, rows)
+	if len(rows) != 7 {
+		t.Errorf("%s rows = %+v, want the seven shipped optional bundles", lang, rows)
 	}
 	for _, r := range rows {
 		if r.Title == r.ID || r.Description == "" {
