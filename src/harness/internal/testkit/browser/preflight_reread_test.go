@@ -85,14 +85,14 @@ func TestPreflightReadsASlowVersionAgain(t *testing.T) {
 // A real browser that hangs on `--version` gives no version, and its read ends in
 // the time it has. The stub creates its marker just before it hangs. A loaded machine
 // can end a read before the stub gets that far; such a read proves nothing about a
-// hung browser, so it is made again, at most three times in all.
+// hung browser, so it is made again, for up to a minute in all.
 func TestReadVersionEndsAHungBrowser(t *testing.T) {
 	bin := stub(t)
 	hung := filepath.Join(t.TempDir(), "hung")
 	t.Setenv("DSH_STUBBROWSER_VERSION", strconv.Itoa(MinMajor)+".0.7000.1")
 	t.Setenv("DSH_STUBBROWSER_VERSION_HANG", hung)
 	var err error
-	for range 3 {
+	for end := time.Now().Add(time.Minute); time.Now().Before(end); {
 		start := time.Now()
 		if got := readVersion(t.Context(), bin, start.Add(StartTimeout), subprocess.Run); got != "" {
 			t.Fatalf("readVersion of a hung browser = %q, want none", got)
