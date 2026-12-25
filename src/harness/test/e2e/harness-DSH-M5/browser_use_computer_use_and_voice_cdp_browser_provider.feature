@@ -4,7 +4,7 @@ Feature: CDP Browser Provider
   Chrome over an inherited debugging pipe, never a port, on a private profile
   per session. Every scenario starts the real Chrome (service:chromium) that
   browser.Require finds: DSH_BROWSER, else the machine's installed one. A
-  machine without it fails; nothing skips. The last two scenarios run the dsh
+  machine without it fails; nothing skips. The last three scenarios run the dsh
   built from this checkout, with a scripted model and a fixture site on
   loopback, so the model's calls take the whole way through the tools.
 
@@ -26,6 +26,21 @@ Feature: CDP Browser Provider
     Then the killed host's profile is still on disk
     When dsh starts again on the same home
     Then the sweep removes the killed host's profile
+    And no Chrome process from that profile remains
+
+  Scenario: Restart ends a Chrome that outlived its host
+    Given the browser lane's Chrome, found by browser.Require
+    And a site with a plain page
+    And a dsh session whose model opened that page in a CDP browser
+    And that Chrome runs on a debugging pipe, with no TCP port listening
+    When the host process alone is killed
+    Then the killed host's profile is still on disk
+    And no Chrome process from that profile remains
+    When a Chrome without a debugging pipe starts on that profile as its recorded owner
+    Then that Chrome is still running
+    When dsh starts again on the same home
+    Then the sweep kills that Chrome
+    And the sweep removes the killed host's profile
     And no Chrome process from that profile remains
 
   Scenario: Downloads denied

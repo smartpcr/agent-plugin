@@ -35,6 +35,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/stubmcp"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/temphome"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/browsercdp"
 	"github.com/smartpcr/agent-plugin/src/sdk/jsonrpc"
 	"github.com/smartpcr/agent-plugin/src/sdk/protocol"
@@ -104,6 +105,7 @@ type cbpState struct {
 	host    *launcher.Session
 	profile string
 	seen    []launcher.Proc // the processes of every Chrome looked at
+	orphan  *launcher.Host  // a Chrome that outlives the killed host
 }
 
 func (s *cbpState) must(err error) {
@@ -654,6 +656,70 @@ func (s *cbpState) noChromeRemains() error {
 	return s.tb.run(func() { s.allGone(cbpMark(s.profile)) })
 }
 
+// orphanStarts puts a Chrome that does not exit by itself in the place of the
+// killed host's: it has no debugging pipe to lose, and the profile's owner file
+// names it.
+func (s *cbpState) orphanStarts() error {
+	return s.tb.run(func() {
+		s.orphan = launcher.Spawn(s.tb, launcher.Program{Argv: []string{s.chrome.Path, "--headless=new",
+			"--no-first-run", "--user-data-dir=" + s.profile, "about:blank"}})
+		pid := s.orphan.Process.Pid()
+		start := subprocess.PidStart(pid)
+		if start == "" {
+			s.tb.Fatalf("Chrome (pid %d) has no start identity, so no sweep may kill it\nstderr:\n%s", pid, s.orphan.Stderr.String())
+		}
+		b, err := json.Marshal(map[string]any{"pid": pid, "start": start})
+		s.must(err)
+		s.must(os.WriteFile(filepath.Join(s.profile, "dsh-owner.json"), b, 0o600))
+
+		ctx, cancel := context.WithTimeout(context.Background(), cbpGone)
+		defer cancel()
+		var ps []launcher.Proc
+		var tree []int
+		if err := procwait.Poll(ctx, func() bool {
+			ps = launcher.Processes(s.tb)
+			tree = launcher.Tree(ps, pid)
+			return len(tree) > 1
+		}); err != nil {
+			s.tb.Fatalf("Chrome (pid %d) started no child process: %v\nstderr:\n%s", pid, err, s.orphan.Stderr.String())
+		}
+		for _, p := range ps {
+			if slices.Contains(tree, p.PID) {
+				s.seen = append(s.seen, p)
+			}
+		}
+	})
+}
+
+func (s *cbpState) orphanRuns() error {
+	return s.tb.run(func() {
+		pid := s.orphan.Process.Pid()
+		if got := launcher.Profiles(s.tb, s.home.Run())[s.profile]; got != pid {
+			s.tb.Errorf("the owner file of %s names the process %d, want %d", s.profile, got, pid)
+		}
+		select {
+		case <-s.orphan.Process.Exited():
+			s.tb.Fatalf("Chrome (pid %d) exited by itself with %d, so no sweep can be seen to end it\nstderr:\n%s", pid, s.orphan.Process.ExitCode(), s.orphan.Stderr.String())
+		default:
+		}
+	})
+}
+
+// orphanKilled tells the sweep's kill from an exit of Chrome's own, which is 0.
+func (s *cbpState) orphanKilled() error {
+	return s.tb.run(func() {
+		pid := s.orphan.Process.Pid()
+		if !s.orphan.Await(cbpGone) {
+			s.tb.Fatalf("Chrome (pid %d) still runs %v after dsh started again\nstderr:\n%s", pid, cbpGone, s.host.Stderr.String())
+		}
+		code := s.orphan.Process.ExitCode()
+		if code == 0 {
+			s.tb.Errorf("Chrome (pid %d) exited by itself, want it killed", pid)
+		}
+		s.tb.Logf("evidence: %s: the sweep ended Chrome (pid %d), exit code %d", runtime.GOOS, pid, code)
+	})
+}
+
 // ---- Downloads -------------------------------------------------------------
 
 func (s *cbpState) sessionWithBrowser() error {
@@ -753,6 +819,9 @@ func InitializeScenario_browser_use_computer_use_and_voice_cdp_browser_provider(
 	ctx.Step(`^dsh starts again on the same home$`, s.startsAgain)
 	ctx.Step(`^the sweep removes the killed host's profile$`, s.sweptProfile)
 	ctx.Step(`^no Chrome process from that profile remains$`, s.noChromeRemains)
+	ctx.Step(`^a Chrome without a debugging pipe starts on that profile as its recorded owner$`, s.orphanStarts)
+	ctx.Step(`^that Chrome is still running$`, s.orphanRuns)
+	ctx.Step(`^the sweep kills that Chrome$`, s.orphanKilled)
 
 	ctx.Step(`^a site with a page that links a download$`, s.downloadSite)
 	ctx.Step(`^a dsh session with a CDP browser$`, s.sessionWithBrowser)
