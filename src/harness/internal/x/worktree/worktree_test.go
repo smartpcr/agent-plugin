@@ -160,6 +160,24 @@ func arrives(t *testing.T, what string, done <-chan struct{}) bool {
 	}
 }
 
+// becomes waits until ok holds, for a state that nothing signals, and fails the
+// test when it does not in time.
+func becomes(t *testing.T, what string, ok func() bool) bool {
+	t.Helper()
+	tick := time.NewTicker(time.Millisecond)
+	defer tick.Stop()
+	limit := time.After(3 * time.Minute)
+	for !ok() {
+		select {
+		case <-tick.C:
+		case <-limit:
+			t.Errorf("%s does not come", what)
+			return false
+		}
+	}
+	return true
+}
+
 // background runs f beside the test and joins it as the test ends; the result is
 // closed when f returned.
 func background(t *testing.T, what string, f func()) <-chan struct{} {

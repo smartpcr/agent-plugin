@@ -369,12 +369,11 @@ func TestChildReleasedDuringAcquisition(t *testing.T) {
 				if i < 0 {
 					return errors.New("Git runs before the activation owns the worktree")
 				}
-				ending := make(chan struct{})
-				ended = background(t, "the end of the "+name, func() { close(ending); tc.end(f, effects[i]) })
-				if tc.cancel {
-					arrives(t, "the cancellation", x.Lifetime().Done())
-				}
-				arrives(t, "the end's start", ending)
+				owned := effects[i]
+				ended = background(t, "the end of the "+name, func() { tc.end(f, owned) })
+				// Not before its disposal has taken the effect does this acquisition go on:
+				// from then on the release is due as soon as it returns.
+				becomes(t, "the disposal of the worktree's effect", func() bool { return !owned.Alive() })
 				return nil
 			}
 			var c worktree.Created
