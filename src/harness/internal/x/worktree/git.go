@@ -50,6 +50,7 @@ func unsure(err error) bool {
 
 // run runs git args in dir. Hooks, the filesystem monitor, prompts, transports
 // and lazy fetches are off, and only the repository's own configuration is read.
+// Next to the error of a run that was stopped is what Git had written by then.
 func (g *git) run(ctx context.Context, dir string, args ...string) (string, error) {
 	path, err := subprocess.Lookup(g.cfg.GitCommand, subprocess.Env(os.Environ()))
 	if err != nil {
@@ -72,7 +73,7 @@ func (g *git) run(ctx context.Context, dir string, args ...string) (string, erro
 	res, err := subprocess.Run(ctx, subprocess.Spec{Argv: argv, Dir: dir, Env: env, Launch: l},
 		subprocess.RunOptions{Timeout: g.cfg.Timeout, Grace: g.cfg.Grace, MaxOutput: g.cfg.MaxOutputBytes})
 	if err != nil {
-		return "", herr.Wrap(CodeGit, err, "git "+args[0])
+		return strings.TrimSpace(string(res.Stdout.Bytes)), herr.Wrap(CodeGit, err, "git "+args[0])
 	}
 	if res.ExitCode != 0 {
 		return "", herr.Wrap(CodeGit, &exitError{args, res.ExitCode, strings.TrimSpace(string(res.Stderr.Bytes))}, "git "+args[0])
@@ -340,10 +341,15 @@ func (g *git) abandoned(ctx context.Context, op Op) (bool, error) {
 	return false, nil
 }
 
+// dirty reports whether the checkout at path has changes or untracked files. Any
+// output says so, also when there is more of it than a run may write.
 func (g *git) dirty(ctx context.Context, path string) (bool, error) {
 	if err := g.noFilters(ctx, path); err != nil {
 		return false, err
 	}
-	out, err := g.run(ctx, path, "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none")
+	out, err := g.run(ctx, path, "status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none")
+	if out != "" && herr.Has(err, subprocess.ReasonOutputLimit) {
+		return true, nil
+	}
 	return out != "", err
 }

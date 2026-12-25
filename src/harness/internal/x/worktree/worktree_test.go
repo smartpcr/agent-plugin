@@ -3,6 +3,7 @@ package worktree_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -323,6 +324,44 @@ func TestDirtyWorktreeSurvivesDelete(t *testing.T) {
 	if ps := must(r.Pending(bg, h.ID())); exists(p.Path) || len(ps) != 0 || !slices.Contains(branches(t, r.repo), p.Branch) {
 		t.Fatalf("after the sweep: present %v, pending %+v, branches %v", exists(p.Path), ps, branches(t, r.repo))
 	}
+}
+
+// More untracked files than Git may list within maxOutputBytes are uncommitted
+// work, not a failure of Git: for a cleanup and for Restore.
+func TestManyUntrackedFilesAreDirty(t *testing.T) {
+	t.Parallel()
+	const limit = 4 << 10
+	litter := func(t *testing.T, dir string) {
+		t.Helper()
+		for i := range 200 {
+			write(t, filepath.Join(dir, fmt.Sprintf("untracked-%03d-%s.txt", i, strings.Repeat("x", 20))), "")
+		}
+		if n := len(git(t, dir, "status", "--porcelain")); n <= limit {
+			t.Fatalf("the status is %d bytes, want more than %d", n, limit)
+		}
+	}
+	t.Run("cleanup", func(t *testing.T) {
+		t.Parallel()
+		r := newRig(t, worktree.Config{MaxOutputBytes: limit})
+		h := r.session(t)
+		p := must(r.Create(bg, h.ID(), worktree.CreateRequest{Name: "wip"}))
+		litter(t, p.Path)
+		r.remove(t, h)
+		ps := must(r.Pending(bg, h.ID()))
+		if !exists(p.Path) || len(ps) != 1 || ps[0].State != worktree.Retained || ps[0].Reason != worktree.ReasonDirty || ps[0].Error != "" {
+			t.Fatalf("present %v, pending %+v; want it retained as dirty", exists(p.Path), ps)
+		}
+	})
+	t.Run("restore", func(t *testing.T) {
+		t.Parallel()
+		r := newRig(t, worktree.Config{MaxOutputBytes: limit})
+		h := r.session(t)
+		op := r.interrupted(t, h.ID(), "checkout")
+		git(t, op.Path, "checkout", "-q")
+		litter(t, op.Path)
+		_, err := r.Restore(bg, h.ID(), op.ID)
+		wantReason(t, err, worktree.CodeUncertain)
+	})
 }
 
 // A cleanup leaves every worktree it cannot call its own and unused.
