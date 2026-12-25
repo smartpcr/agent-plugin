@@ -48,6 +48,10 @@ type Config struct {
 	// ShutdownGrace bounds how long Close waits for open requests.
 	ShutdownGrace time.Duration `json:"shutdownGrace,omitempty"`
 
+	// ReadTimeout bounds reading one whole request, the body included; none when 0.
+	// It is for a dedicated ingress whose requests are small: it would also cut a long
+	// upload to the browser listener, whose routes set their own deadlines.
+	ReadTimeout time.Duration `json:"-"`
 	// NoExchange makes `GET /?token=` an ordinary request: a dedicated ingress never
 	// asks listen/exchange, so a launch token cannot be spent on it.
 	NoExchange bool `json:"-"`
@@ -242,6 +246,7 @@ func StartWithTrees(ctx *cordis.Context, cfg Config, ready <-chan struct{}, tree
 	s.http = &http.Server{
 		Handler:           s,
 		ReadHeaderTimeout: orDefault(cfg.ReadHeaderTimeout, DefaultReadHeaderTimeout),
+		ReadTimeout:       cfg.ReadTimeout,
 		IdleTimeout:       orDefault(cfg.IdleTimeout, DefaultIdleTimeout),
 		MaxHeaderBytes:    cfg.MaxHeaderBytes,
 		BaseContext:       func(net.Listener) context.Context { return base },

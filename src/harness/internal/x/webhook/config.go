@@ -36,6 +36,11 @@ const (
 	DefaultRuleTimeout = 30 * time.Second
 )
 
+// readTimeout bounds how long a request to the ingress may take to arrive, its body
+// included: a signature is checked over the whole body, so until then the sender is
+// a stranger. GitHub itself gives a delivery up after 10 s. Only tests change it.
+var readTimeout = 10 * time.Second
+
 // Config is x.webhook's entry config. Zero limits take the defaults.
 type Config struct {
 	// Listen is the ingress: a listener of its own that serves the adapters'
@@ -75,7 +80,7 @@ func (l Listen) config() (listen.Config, error) {
 		return listen.Config{}, fmt.Errorf("listen.addr: %w", err)
 	}
 	port := ap.Port()
-	return listen.Config{Bind: ap.Addr().String(), Port: &port, TLS: l.TLS, TrustedHosts: l.TrustedHosts, AllowedPeers: l.AllowedPeers, NoExchange: true}, nil
+	return listen.Config{Bind: ap.Addr().String(), Port: &port, TLS: l.TLS, TrustedHosts: l.TrustedHosts, AllowedPeers: l.AllowedPeers, ReadTimeout: readTimeout, NoExchange: true}, nil
 }
 
 // Rule starts one session for a delivery it matches, unless a rule before it did

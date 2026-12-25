@@ -4,9 +4,18 @@ import (
 	"context"
 	"database/sql"
 	"sync"
+	"testing"
+	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 )
+
+// SetReadTimeout has the ingresses started during t give a request d to arrive.
+func SetReadTimeout(t *testing.T, d time.Duration) {
+	was := readTimeout
+	readTimeout = d
+	t.Cleanup(func() { readTimeout = was })
+}
 
 // Recover runs rt's recovery of the deliveries of dead runtimes with resolve in
 // place of its own.

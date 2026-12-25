@@ -1,10 +1,13 @@
 package webhook_test
 
 import (
+	"bufio"
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -347,6 +350,56 @@ func TestDuplicateDeliveryStartsOneSession(t *testing.T) {
 		if !strings.Contains(message, want) {
 			t.Errorf("the first message lacks %q: %s", want, message)
 		}
+	}
+}
+
+// A sender that stalls in the middle of its body is answered and disconnected within
+// the ingress's read timeout. That holds for a request refused before its body is
+// read too: net/http reads the rest of the body before it sends the refusal.
+func TestStalledBodyIsCut(t *testing.T) {
+	const limit = 500 * time.Millisecond
+	webhook.SetReadTimeout(t, limit)
+	r := newRig(t, nil)
+	for _, c := range []struct {
+		name, path, contentType string
+		want                    int
+	}{
+		{"delivery", hook, "application/json", http.StatusRequestTimeout},
+		{"wrong content type", hook, "text/plain", http.StatusUnsupportedMediaType},
+		{"no such path", "/", "application/json", http.StatusNotFound},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			addr := strings.TrimPrefix(r.origin, "http://")
+			conn, err := net.Dial("tcp", addr)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			began := time.Now()
+			if err := conn.SetDeadline(began.Add(limit + 5*time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := fmt.Fprintf(conn, "POST %s HTTP/1.1\r\nHost: %s\r\nContent-Type: %s\r\nContent-Length: 1000\r\n\r\n{", c.path, addr, c.contentType); err != nil {
+				t.Fatal(err)
+			}
+			br := bufio.NewReader(conn)
+			res, err := http.ReadResponse(br, nil)
+			if err != nil {
+				t.Fatalf("no answer after %s: %v", time.Since(began), err)
+			}
+			_, _ = io.Copy(io.Discard, res.Body)
+			_ = res.Body.Close()
+			if res.StatusCode != c.want {
+				t.Errorf("status %d, want %d", res.StatusCode, c.want)
+			}
+			// The server may reset the connection; only a timeout means it is still open.
+			if _, err := br.ReadByte(); err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
+				t.Errorf("the connection is still open after %s: %v", time.Since(began), err)
+			}
+		})
+	}
+	if recs := must(r.runtime.Records(webhook.Page{})); len(recs) != 0 {
+		t.Errorf("records %+v, want none", recs)
 	}
 }
 
