@@ -7,7 +7,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
@@ -360,43 +359,41 @@ func TestChildReleasedDuringAcquisition(t *testing.T) {
 			if err := f.Wait(); err != nil {
 				t.Fatal(err)
 			}
-			ended, begun := make(chan struct{}), false
+			var ended <-chan struct{} // the activation's or the effect's end, once Git ran
 			r.box.before = func(sandbox.Policy, []string) error {
-				if begun {
+				if ended != nil {
 					return nil
 				}
-				begun = true
-				for _, e := range f.Effects() {
-					if strings.Contains(e.Label(), "worktree.child") {
-						go func() { defer close(ended); tc.end(f, e) }()
-						for e.Alive() {
-							time.Sleep(time.Millisecond)
-						}
-						return nil
-					}
+				effects := f.Effects()
+				i := slices.IndexFunc(effects, func(e *cordis.EffectHandle) bool { return strings.Contains(e.Label(), "worktree.child") })
+				if i < 0 {
+					return errors.New("Git runs before the activation owns the worktree")
 				}
-				close(ended)
-				t.Error("Git runs before the activation owns the worktree")
+				ending := make(chan struct{})
+				ended = background(t, "the end of the "+name, func() { close(ending); tc.end(f, effects[i]) })
+				if tc.cancel {
+					arrives(t, "the cancellation", x.Lifetime().Done())
+				}
+				arrives(t, "the end's start", ending)
 				return nil
 			}
-			type result struct {
-				c   worktree.Created
-				err error
+			var c worktree.Created
+			var err error
+			var released bool // as the call returned
+			if !arrives(t, "the acquisition", background(t, "the acquisition", func() {
+				c, err = call(x)
+				released = c.Released().Done
+			})) {
+				t.FailNow()
 			}
-			got := make(chan result, 1)
-			go func() {
-				c, err := call(x)
-				got <- result{c, err}
-			}()
-			var res result
-			select {
-			case res = <-got:
-			case <-time.After(3 * time.Minute): // Git may start slowly; a deadlock never ends
-				t.Fatal("the acquisition waits for its own release")
+			if ended == nil {
+				t.Fatalf("the acquisition ended before it was under way: %v", err)
 			}
-			<-ended
-			if (res.err != nil) != tc.cancel || res.err == nil && !res.c.Released().Done {
-				t.Fatalf("got %+v, released %+v, %v", res.c, res.c.Released(), res.err)
+			if !arrives(t, "the release", ended) {
+				t.FailNow()
+			}
+			if (err != nil) != tc.cancel || released == tc.cancel {
+				t.Fatalf("got %+v, released %v on return, then %+v, %v", c, released, c.Released(), err)
 			}
 			now := must(r.Pending(bg, h.ID()))
 			if len(now) != len(rows) || tc.rejoin && (now[0].State != worktree.Retained || !exists(now[0].Path)) {

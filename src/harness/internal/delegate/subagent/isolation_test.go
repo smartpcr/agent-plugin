@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -32,8 +33,9 @@ import (
 type gitSeam struct {
 	sandbox.Service
 	fail string
-	// made, when set, sees each worktree before the run learns of it.
-	made func(worktree.Created)
+	// made, when set, sees each worktree before the run learns of it; released is
+	// closed once the activation's end is past the worktree's release.
+	made func(activation *cordis.Fiber, w worktree.Created, released <-chan struct{})
 }
 
 func (g *gitSeam) Prepare(_ context.Context, _ sandbox.Policy, argv []string) (sandbox.Launch, error) {
@@ -82,18 +84,29 @@ func (w childlessWorktrees) ForChild(c *cordis.Context, parent session.ID, r wor
 	if _, err := w.st.Stat(bg, string(r.Child)); !errors.Is(err, store.ErrNotFound) {
 		w.t.Errorf("child %q exists before its worktree: %v", r.Child, err)
 	}
-	return w.seen(w.Worktrees.ForChild(c, parent, r))
+	return w.seen(c, func() (worktree.Created, error) { return w.Worktrees.ForChild(c, parent, r) })
 }
 
 func (w childlessWorktrees) Rejoin(c *cordis.Context, parent session.ID, r worktree.RejoinRequest) (worktree.Created, error) {
-	return w.seen(w.Worktrees.Rejoin(c, parent, r))
+	return w.seen(c, func() (worktree.Created, error) { return w.Worktrees.Rejoin(c, parent, r) })
 }
 
-func (w childlessWorktrees) seen(c worktree.Created, err error) (worktree.Created, error) {
-	if err == nil && w.box.made != nil {
-		w.box.made(c)
+func (w childlessWorktrees) seen(c *cordis.Context, acquire func() (worktree.Created, error)) (worktree.Created, error) {
+	if w.box.made == nil {
+		return acquire()
 	}
-	return c, err
+	// Effects end in reverse order, one at a time: this one right after the worktree's.
+	released := make(chan struct{})
+	if _, err := c.Effect("test.released", func() (cordis.Disposer, error) {
+		return func() error { close(released); return nil }, nil
+	}); err != nil {
+		return worktree.Created{}, err
+	}
+	made, err := acquire()
+	if err == nil {
+		w.box.made(c.Fiber(), made, released)
+	}
+	return made, err
 }
 
 func newIsolationEnv(t *testing.T, dir string, turns ...fakemodel.Turn) (*env, agent.Ref) {
@@ -541,24 +554,49 @@ func TestOwnerLeavesAsTheWorktreeIsMade(t *testing.T) {
 			}
 			var made worktree.Created
 			left := make(chan struct{})
-			box.made = func(w worktree.Created) {
+			gone := func(what string, ch <-chan struct{}) {
+				select {
+				case <-ch:
+				case <-time.After(3 * time.Minute): // Git may start slowly on a loaded machine
+					t.Errorf("%s does not come", what)
+				}
+			}
+			box.made = func(activation *cordis.Fiber, w worktree.Created, released <-chan struct{}) {
 				made = w
 				if resume { // the release then differs from what the last run left
 					must(0, os.WriteFile(filepath.Join(w.Path, "a.txt"), []byte("one\n"), 0o644))
 				}
-				go func() { defer close(left); owner.Dispose() }()
-				for end := time.Now().Add(time.Minute); !w.Released().Done; time.Sleep(time.Millisecond) {
-					if time.Now().After(end) {
-						t.Error("the owner's end does not release the worktree")
-						return
+				// An end waits for an effect still being acquired, so the one this runs in
+				// must be older than the worktree's and newer than the settlement's.
+				var order []string
+				for _, h := range activation.Effects() {
+					for _, l := range []string{"subagent.settle", "subagent.worktree", "test.released", "worktree.child"} {
+						if strings.Contains(h.Label(), l) {
+							order = append(order, l)
+						}
 					}
 				}
-				time.Sleep(50 * time.Millisecond) // time for a settlement that does not wait
+				if want := []string{"subagent.settle", "subagent.worktree", "test.released", "worktree.child"}; !slices.Equal(order, want) {
+					t.Errorf("effects %q, want %q: the settlement does not wait for the run to learn of its worktree", order, want)
+				}
+				t.Cleanup(func() { gone("the owner's end", left) })
+				go func() { defer close(left); owner.Dispose() }()
+				gone("the worktree's release", released)
+				if !w.Released().Done {
+					t.Error("the owner's end does not release the worktree")
+				}
+				select {
+				case <-left:
+					t.Error("the owner's end does not wait for the run to learn of its worktree")
+				default:
+				}
 			}
 			if _, err := e.rt.Start(c, s); err == nil {
 				t.Fatal("a run whose owner left started")
+			} else if made.Path == "" {
+				t.Fatalf("no worktree was made: %v", err)
 			}
-			<-left
+			gone("the owner's end", left)
 			l := e.ledgerOf("lead").Runs
 			if len(l) != runs || !l[runs-1].Settled {
 				t.Fatalf("runs %+v", l)

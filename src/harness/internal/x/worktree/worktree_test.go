@@ -143,6 +143,32 @@ func (f flakyService) Get(id session.ID) (session.Session, bool) {
 	return f.Service.Get(id)
 }
 
+// arrives reports whether done is closed in time, and fails the test when not: a
+// deadlock is reported, not waited out. Git may start slowly on a loaded machine.
+func arrives(t *testing.T, what string, done <-chan struct{}) bool {
+	t.Helper()
+	limit := 3 * time.Minute
+	if t.Failed() {
+		limit = 5 * time.Second
+	}
+	select {
+	case <-done:
+		return true
+	case <-time.After(limit):
+		t.Errorf("%s does not come within %v", what, limit)
+		return false
+	}
+}
+
+// background runs f beside the test and joins it as the test ends; the result is
+// closed when f returned.
+func background(t *testing.T, what string, f func()) <-chan struct{} {
+	done := make(chan struct{})
+	t.Cleanup(func() { arrives(t, what, done) })
+	go func() { defer close(done); f() }()
+	return done
+}
+
 func newRig(t *testing.T, cfg worktree.Config) *rig {
 	t.Helper()
 	l := home.New(t.TempDir())
@@ -159,7 +185,7 @@ func openHost(t *testing.T, l home.Layout, repo string) *rig {
 	t.Cleanup(func() { _ = st.Close(bg) })
 	root := cordis.New()
 	root.Loggers().ClearExporters()
-	t.Cleanup(root.Dispose)
+	t.Cleanup(func() { background(t, "the host's end", root.Dispose) }) // joined before the store closes
 	reg := views.New()
 	must(views.Key.Provide(root, reg))
 	must(session.StoreKey.Provide(root, st))
