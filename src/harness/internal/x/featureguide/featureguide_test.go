@@ -111,7 +111,7 @@ func TestCatalogueAndBody(t *testing.T) {
 			t.Fatal(err)
 		}
 		runnable(t, "the committed "+lang+" snapshot", string(committed))
-		for _, want := range []string{"plugins page", "dsh plugin enable", "x.reasoning-translation (off)", "x.feature-guide (on)", "x.browser (partly)", "x.computermcp (off)"} {
+		for _, want := range []string{"plugins page", "dsh plugin enable", "x.reasoning-translation (off)", "x.feature-guide (on)", "x.browser (partly)", "x.computermcp (off)", "x.hooks (off)"} {
 			if !strings.Contains(d.Body.Text, want) {
 				t.Errorf("%s: the body does not hold %q", lang, want)
 			}
@@ -124,8 +124,8 @@ func TestCatalogueAndBody(t *testing.T) {
 	}
 	for _, lang := range []string{"en", "zh"} {
 		rows := featureguide.Rows(tree(t), lang)
-		if len(rows) != 4 {
-			t.Errorf("%s rows = %+v, want the four shipped optional bundles", lang, rows)
+		if len(rows) != 5 {
+			t.Errorf("%s rows = %+v, want the five shipped optional bundles", lang, rows)
 		}
 		for _, r := range rows {
 			if r.Title == r.ID || r.Description == "" {

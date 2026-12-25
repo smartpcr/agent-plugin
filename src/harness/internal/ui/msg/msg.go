@@ -296,6 +296,8 @@ const (
 	FeatureGuideBrowserMCPDesc           Key = "feature-guide.browser-mcp.description"
 	FeatureGuideComputerMCP              Key = "feature-guide.computermcp"
 	FeatureGuideComputerMCPDesc          Key = "feature-guide.computermcp.description"
+	FeatureGuideHooks                    Key = "feature-guide.hooks"
+	FeatureGuideHooksDesc                Key = "feature-guide.hooks.description"
 )
 
 // The answer-feedback control (Stage 8.4, C152 over C141): the rating pair and
@@ -1279,6 +1281,7 @@ var keys = []Key{
 	TranslateTranslated, TranslateUnwritable, TranslateIdle, TranslateOriginalOnly, TranslateViewOriginal, TranslateViewTranslation, TranslateRetry,
 	FeatureGuideReasoningTranslation, FeatureGuideReasoningTranslationDesc, FeatureGuideFeatureGuide, FeatureGuideFeatureGuideDesc,
 	FeatureGuideBrowserMCP, FeatureGuideBrowserMCPDesc, FeatureGuideComputerMCP, FeatureGuideComputerMCPDesc,
+	FeatureGuideHooks, FeatureGuideHooksDesc,
 	FeedbackSessionOpen, FeedbackSessionText, FeedbackAttach, FeedbackSubmit, FeedbackExport, FeedbackNotSent, FeedbackSent, FeedbackNoUpload, FeedbackPending, FeedbackUploading, FeedbackUploadEnded, FeedbackUploadReplaced, FeedbackUploadUnrecorded,
 	FeedbackUp, FeedbackDown, FeedbackClear, FeedbackNote, FeedbackRemark, FeedbackSave, FeedbackCategoryGeneral,
 	FeedbackCategoryBug, FeedbackCategoryIdea, FeedbackTooLong, FeedbackTextLength, FeedbackKept, FeedbackQueued, FeedbackChanged,
