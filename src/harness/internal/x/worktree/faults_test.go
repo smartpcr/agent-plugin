@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -538,9 +539,11 @@ func TestAPersonsMoveWinsOverTheTools(t *testing.T) {
 
 	must(r.wd.Change(bg, h.ID(), home))
 	must(r.Create(bg, h.ID(), worktree.CreateRequest{Name: "tree"}))
+	var wg sync.WaitGroup
+	t.Cleanup(wg.Wait)
 	for range 5 {
 		left := make(chan error, 1)
-		go func() { _, err := r.Exit(bg, h.ID()); left <- err }()
+		wg.Go(func() { _, err := r.Exit(bg, h.ID()); left <- err })
 		must(r.wd.Change(bg, h.ID(), other))
 		if err := <-left; err != nil && !herr.Has(err, worktree.CodeNotFound) {
 			t.Fatal(err)
