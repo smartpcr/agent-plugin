@@ -1,0 +1,39 @@
+# A layer for TestCDPSignedInSite and the cdp scenario bodies on a machine whose
+# fixture address is private: browser.service has allowPrivateAddresses, which
+# DH-E-XCUA-2 must run without (its refused redirect is link-local). The route's
+# key is read from SCENARIO_CDP in dsh's environment; any value will do.
+# {endpoint} and {browser} are filled in by the test.
+- insert:
+    - {id: secrets, name: human.secrets}
+    - {id: permissions, name: permission.presets}
+    - {id: attachments, name: storage.attachments}
+    - id: catalogue
+      name: llm.catalogue
+      config:
+        default: deepseek-official
+        entries:
+          - {id: deepseek-official, route: deepseek-official, model: deepseek-chat, wire: anthropic-messages, displayName: DeepSeek scripted, contextWindow: 128000, images: {maxImages: 8, maxBytes: 8388608, maxEdge: 4096}}
+- id: wire.sdk
+  name: wire.sdk
+  merge: {permissionPresets: true}
+- insert:
+    - id: ds
+      name: llm.deepseek
+      config: {baseURL: "{endpoint}", key: "secret://scenario/cdp", listing: follow}
+    - id: x.browser
+      group: true
+      children:
+        - id: service
+          name: browser.service
+          config: {allowPrivateAddresses: true}
+        - id: tools
+          name: browser.tools
+        - id: cdp
+          name: x.browser.cdp
+          config: {path: '{browser}'}
+- id: sharing
+  name: host.sharing
+  merge: {kinds: {model-request: {enabled: true, endpoint: "{endpoint}"}}}
+- id: host.conversation
+  name: host.conversation
+  merge: {route: deepseek-official, models: [deepseek-chat]}

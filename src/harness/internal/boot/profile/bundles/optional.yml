@@ -493,6 +493,14 @@
     One computer-use provider over the operator's computer-use MCP server (the
     Cua Driver recipe); mounted only by the optional bundle x.computermcp,
     disabled by default and stacked by no shipped profile.
+# The cdp browser provider (DH-D-XCUA-2, C204) is experimental (M5-OPT-1): its own
+# bundle, x.browser-cdp.yml, inserts it disabled, and no shipped profile stacks it.
+- name: x.browser.cdp
+  owner: X4
+  reason: >-
+    The installed stable Chrome in browser.service's provider slot, one browser
+    and private profile per session, unconfined by decision (DH-ADR-XCUA-2);
+    only x.browser-cdp.yml, turned on, mounts it.
 # The Node browser server (DH-D-XCUA-3, C205) is experimental (M5-OPT-1): its own
 # bundle, x.browser-mcp.yml, inserts it disabled, and no shipped profile stacks it.
 - name: x.browser.mcp
