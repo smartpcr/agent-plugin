@@ -201,20 +201,15 @@ func TestServerThatStopsReadingCannotHoldTheClient(t *testing.T) {
 		b, _ := os.ReadFile(s.log)
 		return strings.Contains(string(b), `"initialized"`)
 	})
-	time.Sleep(2 * time.Second)
+	deadline := time.AfterFunc(2*time.Second, cancel)
+	defer deadline.Stop()
 	select {
 	case err := <-ended:
-		t.Fatalf("the query did not wait on the deaf server: %v", err)
-	default:
-	}
-	cancel()
-	select {
-	case err := <-ended:
-		if err == nil {
-			t.Fatal("query against a deaf server: no error")
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("the query did not wait on the deaf server until its deadline: %v", err)
 		}
-	case <-time.After(20 * time.Second):
-		t.Fatal("the query outlived its context by 20s")
+	case <-time.After(22 * time.Second):
+		t.Fatal("the query outlived its deadline by 20s")
 	}
 	pid := s.runs(t)[0].pid
 	closed := make(chan error, 1)
