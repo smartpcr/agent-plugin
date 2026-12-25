@@ -181,5 +181,7 @@ x.browser.mcp               X     browsermcp.Config         -                   
 x.computer.mcp              X     computermcp.Config        -                                                                   -     all
 x.hooks                     X     hooks.Config              x.hooks                                                             -     all
 x.session-share             X     sessionshare.Config       x.session-share                                                     -     all
+x.webhook                   X     webhook.Config            x.webhook,x.webhook.ingress                                         -     all
+x.webhook.github            X     github.Config             -                                                                   -     all
 x.worktree.service          X     worktree.Config           x.worktree.service                                                  -     all
 x.worktree.tools            X     -                         -                                                                   -     all
