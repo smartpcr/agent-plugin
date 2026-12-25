@@ -378,6 +378,15 @@
   reason: >-
     Terminal location from a probe the tmux pane answers (Stage 2.3, plan
     49.9); off by default, a layer adds it to a preset.
+# The model's terminals (X5, DH-D-XHOOKS-8, C220) give the model an interactive
+# shell a person can take over; only the default-off optional bundle x.termtools
+# mounts them, which no shipped profile stacks.
+- name: x.terminal.tools
+  owner: X5
+  reason: >-
+    The terminal_* tools over terminal.service with a person's takeover; mounted
+    only by the optional bundle x.termtools, disabled by default and stacked by
+    no shipped profile.
 # The session mention contributor (DH-D-CONTEXT-4, C102) reads a cited session
 # through session/query as the citing principal may see it; it waits on a
 # reviewed principal policy before the shipped presets carry it.
@@ -501,15 +510,6 @@
     Playwright MCP or Chrome DevTools MCP in browser.service's provider slot, one
     server per session behind a guard proxy; needs the operator's Node install,
     so only x.browser-mcp.yml, turned on, mounts it.
-# The model's terminals (X5, DH-D-XHOOKS-8, C220) give the model an interactive
-# shell a person can take over; only the default-off optional bundle x.termtools
-# mounts them, which no shipped profile stacks.
-- name: x.terminal.tools
-  owner: X5
-  reason: >-
-    The terminal_* tools over terminal.service with a person's takeover; mounted
-    only by the optional bundle x.termtools, disabled by default and stacked by
-    no shipped profile.
 # The OTLP log exporter (DH-D-HOST-5, C140) sends records off the machine to an
 # endpoint the user names; it has no default destination (NG-M4-8), so no
 # shipped profile mounts it and a layer that configures an endpoint inserts it.
