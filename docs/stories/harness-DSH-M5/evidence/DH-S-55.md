@@ -2,7 +2,7 @@
 
 Closure status: open
 
-Evidence record of [impl.md DH-S-55](../../../harness/impl.md#dh-s-55), a build stage of story `harness:DSH-M5`; it closes with `--built`. Skeleton opened by implementation-plan Stage 1.2: no step is built, no scenario has run, and nothing below is a record of a run. Format and outcome vocabulary: [README.md](README.md). Closure waits for DH-S-48 to close (D-M5-1).
+Evidence record of [impl.md DH-S-55](../../../harness/impl.md#dh-s-55), a build stage of story `harness:DSH-M5`; it closes with `--built`. Skeleton opened by implementation-plan Stage 1.2: no scenario has run and no step is recorded as built; the only run recorded below is the row of the manual checks register. Format and outcome vocabulary: [README.md](README.md). Closure waits for DH-S-48 to close (D-M5-1).
 
 ## Steps
 
@@ -34,6 +34,7 @@ A `later` row is authored by this stage and runs at its DH-S-58 step; its result
 
 | Step | Check | Seen | Operator | Commit | Label |
 | --- | --- | --- | --- | --- | --- |
+| 55.2 | `confine: none` applies to its own source only. Two claude-code sources with the same `PreToolUse` hook, which writes a file outside the workspace; only the second says `confine: none`. Linux (WSL2), bubblewrap: `go test ./internal/x/hooks/ -run TestConfinedHookCannotWriteOutsideTheWorkspace -v` | `held.json`: `hook/invoked` `"confine":"session"`, then `hook/result` `"decision":"none","exitCode":0,"stderrSummary":"stub-hook: touch: open .../held: read-only file system"`; no file outside. `free.json`: `hook/invoked` `"confine":"none"`, then `hook/result` `"decision":"none","exitCode":0`; its file outside exists | coding agent (automated run on a clean export of the commit, 2026-12-24 10:21 PST); no person has confirmed it | cde482e4 | manual |
 
 ## Owner defaults (M2-C-4)
 
