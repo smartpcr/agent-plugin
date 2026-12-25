@@ -543,9 +543,9 @@ func Human() []catalog.Item {
 
 // Permission is the permission family's items: the permission preset table
 // (C34). Registered in the build catalogue so a layer's table is checked at
-// config load (a default that names no preset is status 78); like cycle C-3 it
-// waits on inject in the dsh binary until session.core, human.approval and
-// human.command have catalogue items.
+// config load (a default that names no preset is status 78). It waits on inject for
+// human.approval, which the web layer mounts; without human.command it does all but
+// the /permission command.
 func Permission() []catalog.Item {
 	return []catalog.Item{
 		{Name: permission.Name, Component: permission.Component, Config: reflect.TypeFor[permission.Config](), Provides: []string{permission.Key.Name()}},

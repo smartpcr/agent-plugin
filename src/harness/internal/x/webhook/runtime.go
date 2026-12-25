@@ -20,7 +20,9 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/approval"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/permission"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/scope"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/title"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/workspace"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/ident"
@@ -32,9 +34,9 @@ const SourceWebhook = "webhook"
 
 // Runtime matches verified deliveries to rules.
 type Runtime interface {
-	// Dispatch records d and starts what its rules ask for; the sessions start
-	// after it returns. accepted is false, with no error, for a duplicate. The
-	// errors are ErrDelivery, ErrRate, ErrClosed and the store's.
+	// Dispatch records d and runs the rules it matches, in configuration order, up
+	// to the first that starts the delivery's one session or fails; they run after it
+	// returns. accepted is false, with no error, for a duplicate. The errors are ErrDelivery, ErrRate, ErrClosed and the store's.
 	Dispatch(ctx context.Context, d Delivery) (accepted bool, err error)
 	// Records are the deliveries kept, newest first.
 	Records(page Page) ([]Record, error)
@@ -56,6 +58,8 @@ type runtime struct {
 	mu     sync.Mutex // guards closed against a late work.Add
 	closed bool
 	work   sync.WaitGroup
+	// settled, when set, is called after a delivery's rules have run (tests).
+	settled func()
 }
 
 // close stops the rules still running, records them as interrupted and waits.
@@ -96,36 +100,100 @@ func (r *runtime) Dispatch(ctx context.Context, d Delivery) (bool, error) {
 			rules = append(rules, rule)
 		}
 	}
-	accepted, done, err := r.records.admit(ctx, d, len(rules) > 0)
+	accepted, reserved, err := r.records.admit(ctx, d, len(rules) > 0)
 	if err != nil || !accepted || len(rules) == 0 {
 		r.work.Done()
 		return accepted, err
 	}
 	go func() {
 		defer r.work.Done()
-		r.run(d, payload, rules, done)
+		r.run(d, payload, rules, reserved)
 	}()
 	return true, nil
 }
 
-// run runs the matched rules in order, keeping each outcome as it is known so that
-// a crash between two rules never starts the first one's session again.
-func (r *runtime) run(d Delivery, payload map[string]any, rules []Rule, done []Outcome) {
-	keep := context.WithoutCancel(r.ctx)
-	for i, rule := range rules {
-		if !slices.ContainsFunc(done, func(o Outcome) bool { return o.Rule == rule.ID }) {
-			id, err := r.rule(d, payload, rule)
-			o := Outcome{Rule: rule.ID, Session: id}
-			if err != nil {
-				o.Category = categoryOf(r.ctx, err)
-				r.owner.Logger().Warnf("%s: rule %q for delivery %s/%s started no session (%s): %v", Name, rule.ID, d.Source, d.ID, o.Category, err)
-			}
-			done = append(done, o)
+// run runs the matched rules in configuration order. The first that starts a
+// session or fails is the last, so one delivery starts at most one session
+// (INV-M5-13); a command that asked for nothing passes to the next rule. reserved
+// is the session an earlier attempt left unresolved: no rule runs until it is.
+func (r *runtime) run(d Delivery, payload map[string]any, rules []Rule, reserved *Outcome) {
+	var done []Outcome
+	end := func(rule string, id session.ID, err error) {
+		o := Outcome{Rule: rule, Session: id}
+		if err != nil {
+			o.Category = categoryOf(r.ctx, err)
+			r.owner.Logger().Warnf("%s: rule %q for delivery %s/%s started no session (%s): %v", Name, rule, d.Source, d.ID, o.Category, err)
 		}
-		if err := r.records.note(keep, d, done, i == len(rules)-1); err != nil {
-			r.owner.Logger().Errorf("%s: the record of delivery %s/%s: %v", Name, d.Source, d.ID, err)
+		done = append(done, o)
+	}
+	if reserved != nil {
+		if started, err := r.resolve(reserved.Session); started {
+			end(reserved.Rule, reserved.Session, nil)
+			rules, reserved = nil, nil
+		} else if err != nil {
+			end(reserved.Rule, "", fmt.Errorf("session %s of an earlier attempt: %w", reserved.Session, err))
+			rules = nil
+		} else {
+			reserved = nil
 		}
 	}
+	for _, rule := range rules {
+		id, left, err := r.rule(d, payload, rule)
+		end(rule.ID, id, err)
+		if left != "" {
+			reserved = &Outcome{Rule: rule.ID, Session: left}
+		}
+		if id != "" || err != nil {
+			break
+		}
+	}
+	// A record that cannot be written stays received with its reserved session: a
+	// redelivery is a duplicate, and the next start resolves it.
+	if err := r.records.note(context.WithoutCancel(r.ctx), d, done, reserved); err != nil {
+		r.owner.Logger().Errorf("%s: the record of delivery %s/%s: %v", Name, d.Source, d.ID, err)
+	}
+	r.mu.Lock()
+	settled := r.settled
+	r.mu.Unlock()
+	if settled != nil {
+		settled()
+	}
+}
+
+// undoTimeout bounds the cleanup of a session that did not start.
+const undoTimeout = 10 * time.Second
+
+// resolve reports whether the reserved session id got a prompt. One that did not
+// is detached and deleted, so that the next attempt's is the only one; an error
+// means that it may still exist.
+func (r *runtime) resolve(id session.ID) (started bool, err error) {
+	ctx, cancel := context.WithTimeout(context.Background(), undoTimeout)
+	defer cancel()
+	log, release, err := r.sessions.OpenRead(ctx, id)
+	if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrDeleted) {
+		return false, nil
+	} else if err != nil {
+		return false, err
+	}
+	evs, err := log.Read(ctx, 0, 0)
+	release()
+	if err != nil {
+		return false, err
+	}
+	// The send of a prompt is durable as its splice into the inbox.
+	if slices.ContainsFunc(evs, func(ev event.Event) bool {
+		return ev.Type() == agent.SplicedType.Name() || ev.Type() == "user/message"
+	}) {
+		return true, nil
+	}
+	reg, err := r.workspaces(ctx)
+	if err != nil {
+		return false, err
+	}
+	if err := reg.Detach(ctx, id); err != nil {
+		return false, err
+	}
+	return false, r.sessions.Delete(ctx, id)
 }
 
 // failure is an error with the category it is recorded under.
@@ -152,33 +220,45 @@ func categoryOf(run context.Context, err error) Category {
 	return SessionUnavailable
 }
 
-// rule runs one rule; "" with no error is a command that asked for nothing.
-func (r *runtime) rule(d Delivery, payload map[string]any, rule Rule) (session.ID, error) {
+// rule runs one rule. No session with no error is a command that asked for
+// nothing; left is a session that did not start and could not be removed.
+func (r *runtime) rule(d Delivery, payload map[string]any, rule Rule) (id, left session.ID, err error) {
 	ctx, cancel := context.WithTimeout(r.ctx, r.cfg.RuleTimeout)
 	defer cancel()
 	if err := ctx.Err(); err != nil {
-		return "", err
+		return "", "", err
 	}
 	s := rule.Session
 	if s == nil {
 		var err error
 		if s, err = r.command(ctx, rule, d); err != nil || s == nil {
-			return "", err
+			return "", "", err
 		}
 	}
 	text, err := compose(*s, d, payload)
 	if err != nil {
-		return "", fail(IncludeRefused, err)
+		return "", "", fail(IncludeRefused, err)
 	}
 	select {
 	case r.slots <- struct{}{}:
 	default:
-		return "", fail(Capacity, fmt.Errorf("%d webhook sessions are running", r.cfg.MaxActive))
+		return "", "", fail(Capacity, fmt.Errorf("%d webhook sessions are running", r.cfg.MaxActive))
 	}
-	a, err := r.start(ctx, *s, text, "webhook:"+d.Source+"/"+rule.ID)
+	id = newID()
+	a, err := r.start(ctx, id, *s, text, "webhook:"+d.Source+"/"+rule.ID, func() error {
+		return r.records.reserve(ctx, d, Outcome{Rule: rule.ID, Session: id})
+	})
 	if err != nil {
 		<-r.slots
-		return "", err
+		// A send can fail after its prompt was kept; then the session is the delivery's.
+		started, rerr := r.resolve(id)
+		if started {
+			return id, "", nil
+		}
+		if rerr != nil {
+			left = id
+		}
+		return "", left, errors.Join(err, rerr)
 	}
 	r.work.Add(1) // run holds one, so the group is not at zero
 	go func() {
@@ -186,7 +266,7 @@ func (r *runtime) rule(d Delivery, payload map[string]any, rule Rule) (session.I
 		defer func() { <-r.slots }()
 		_ = agent.WaitIdle(r.ctx, a)
 	}()
-	return a.Ref().Session, nil
+	return id, "", nil
 }
 
 // command runs rule's program and reads the session request it prints.
@@ -229,9 +309,10 @@ func (r *runtime) command(ctx context.Context, rule Rule, d Delivery) (*Session,
 	return s, nil
 }
 
-// start creates the session s asks for and sends it text. An error leaves no
-// agent behind and nothing attached to the workspace.
-func (r *runtime) start(ctx context.Context, s Session, text, by string) (_ agent.Agent, err error) {
+// start creates session id as s asks and sends it text. reserve runs before the
+// session exists, and its error creates none. An error leaves no agent behind; the
+// stored session is the caller's to resolve.
+func (r *runtime) start(ctx context.Context, id session.ID, s Session, text, by string, reserve func() error) (_ agent.Agent, err error) {
 	preset := s.Preset
 	if preset == "" {
 		preset = r.presets.Default()
@@ -262,28 +343,24 @@ func (r *runtime) start(ctx context.Context, s Session, text, by string) (_ agen
 	if err != nil {
 		return nil, fail(WorkspaceUnknown, err)
 	}
-	id := newID()
+	if err := reserve(); err != nil {
+		return nil, err
+	}
 	h, err := r.agents.Create(r.owner, agent.CreateOptions{Session: id, Preset: preset, Cwd: ws.Path, Model: s.Model, Setup: r.setup(ctx, preset)})
 	if err != nil {
 		return nil, err
 	}
-	attached := false
 	defer func() {
-		if err == nil {
-			return
+		if err != nil {
+			undo, cancel := context.WithTimeout(context.WithoutCancel(ctx), undoTimeout)
+			defer cancel()
+			err = errors.Join(err, h.Dispose(undo))
 		}
-		undo, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-		defer cancel()
-		if attached {
-			err = errors.Join(err, reg.Detach(undo, id))
-		}
-		err = errors.Join(err, h.Dispose(undo))
 	}()
 	a := h.Agent()
 	if err := reg.Attach(ctx, ws.ID, id); err != nil {
 		return nil, err
 	}
-	attached = true
 	if s.Model.Route != "" {
 		if _, err := agent.SelectModel(ctx, a, s.Model); err != nil {
 			return nil, err

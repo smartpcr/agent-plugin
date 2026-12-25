@@ -76,8 +76,8 @@ func (l Listen) config() (listen.Config, error) {
 	return listen.Config{Bind: ap.Addr().String(), Port: &port, TLS: l.TLS, TrustedHosts: l.TrustedHosts, AllowedPeers: l.AllowedPeers, NoExchange: true}, nil
 }
 
-// Rule starts one session for each delivery it matches. Exactly one of Session
-// and Command is set.
+// Rule starts one session for a delivery it matches, unless a rule before it did
+// or failed. Exactly one of Session and Command is set.
 type Rule struct {
 	ID string `json:"id"`
 	// Kind and Source name the adapter and its configured source.

@@ -1,18 +1,21 @@
 package webhook_test
 
 import (
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/kv"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/workspace"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/model"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/webhooksender"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/hooks"
@@ -45,25 +48,136 @@ func TestNoMatchIsRecorded(t *testing.T) {
 	}
 }
 
-// DH-T-XHOOKS-7: a rule that cannot start leaves no session behind, says why, and
-// a redelivery runs only the rules that failed.
+// DH-T-XHOOKS-7: a rule that cannot start leaves no session behind, says why and
+// is the delivery's last; a redelivery runs the rules again.
 func TestFailedDeliveryRunsAgain(t *testing.T) {
 	r := newRig(t, func(c *webhook.Config, r *rig) {
-		gone := r.rule("gone")
-		gone.Session.Workspace = filepath.Join(r.folder, "missing")
-		c.Rules = append(c.Rules, gone)
+		late := r.rule("late")
+		late.Session.Workspace = filepath.Join(r.folder, "late")
+		c.Rules = []webhook.Rule{late, r.rule("on-push")}
 	}, model.Reply("ok"))
 	r.dispatch(delivery("d-1"))
 	rec := r.settled("d-1")
-	if rec.State != webhook.Failed || rec.Category != webhook.WorkspaceUnknown || len(rec.Sessions()) != 1 {
-		t.Fatalf("record %+v, want failed (workspace-unknown) with the first rule's session", rec)
+	if rec.State != webhook.Failed || rec.Category != webhook.WorkspaceUnknown || len(rec.Rules) != 1 || len(r.stored()) != 0 {
+		t.Fatalf("record %+v and %d sessions, want failed (workspace-unknown) by the first rule and none", rec, len(r.stored()))
 	}
+	folder := filepath.Join(r.folder, "late")
+	must(0, os.Mkdir(folder, 0o700))
+	must(must(workspace.Open(t.Context(), kv.DB(r.st))).Add(t.Context(), folder))
 	if !r.dispatch(delivery("d-1")) {
 		t.Fatal("a redelivery of a failed delivery was not accepted")
 	}
-	again := r.settled("d-1")
-	if !slices.Equal(again.Sessions(), rec.Sessions()) || len(again.Rules) != 2 || len(r.stored()) != 1 {
-		t.Errorf("after the redelivery: %+v and %d sessions, want the one session of before", again, len(r.stored()))
+	if again := r.settled("d-1"); again.State != webhook.Admitted || again.Rules[0].Rule != "late" || len(r.stored()) != 1 {
+		t.Errorf("after the redelivery: %+v and %d sessions, want one session of the first rule", again, len(r.stored()))
+	}
+	r.asked()
+}
+
+// INV-M5-13: two rules that match one delivery start one session, the first rule's
+// in configuration order.
+func TestOverlappingRulesStartOneSession(t *testing.T) {
+	r := newRig(t, func(c *webhook.Config, r *rig) { c.Rules = append(c.Rules, r.rule("also-on-push")) }, model.Reply("ok"))
+	r.dispatch(delivery("d-1"))
+	rec := r.settled("d-1")
+	if rec.State != webhook.Admitted || len(rec.Rules) != 1 || rec.Rules[0].Rule != "on-push" || len(r.stored()) != 1 {
+		t.Errorf("record %+v and %d sessions, want one session of on-push", rec, len(r.stored()))
+	}
+	r.asked()
+}
+
+// refuse makes the store refuse every write of a record whose JSON contains text.
+func (r *rig) refuse(text string) (allow func()) {
+	r.t.Helper()
+	exec := func(q string) {
+		must(0, r.st.WriteTx(r.t.Context(), func(tx *sql.Tx) error {
+			_, err := tx.ExecContext(r.t.Context(), q)
+			return err
+		}))
+	}
+	for _, op := range []string{"INSERT", "UPDATE"} {
+		exec(`CREATE TRIGGER refuse_` + op + ` BEFORE ` + op + ` ON kv WHEN instr(CAST(NEW.value AS TEXT), '` + text + `') > 0
+			BEGIN SELECT RAISE(ABORT, 'refused by the test'); END`)
+	}
+	return func() { exec(`DROP TRIGGER refuse_INSERT`); exec(`DROP TRIGGER refuse_UPDATE`) }
+}
+
+// restart disposes the runtime and starts it again on the same store.
+func (r *rig) restart() {
+	r.t.Helper()
+	r.fiber.Dispose()
+	r.fiber = must(r.root.Use(webhook.Component, webhook.Config{Listen: webhook.Listen{Addr: "127.0.0.1:0"}, Rules: []webhook.Rule{r.rule("on-push")}}))
+	must(0, r.fiber.Wait())
+	must(0, must(r.root.Inject([]string{webhook.Key.Name()}, func(c *cordis.Context) error {
+		r.runtime = must(webhook.Key.Get(c))
+		return nil
+	})).Wait())
+}
+
+// INV-M5-13: when the prompt was kept but the record of it was not, neither a
+// redelivery nor a restart starts another session: the reserved one is found.
+func TestUnrecordedSessionIsFoundAgain(t *testing.T) {
+	r := newRig(t, nil, model.Reply("ok"))
+	allow := r.refuse(`"state":"admitted"`)
+	r.dispatch(delivery("d-1"))
+	r.asked()
+	if r.dispatch(delivery("d-1")) {
+		t.Error("a redelivery was accepted while the first is unsettled")
+	}
+	r.fiber.Dispose() // waits for the delivery and its refused write
+	allow()
+	r.restart()
+	rec := r.record("d-1")
+	if rec.State != webhook.Admitted || rec.Reserved != nil || rec.Rules[0].Rule != "on-push" {
+		t.Fatalf("after the restart: %+v, want admitted", rec)
+	}
+	if r.dispatch(delivery("d-1")) {
+		t.Error("a redelivery after the restart was accepted")
+	}
+	if all := r.stored(); len(all) != 1 || all[0].Header.ID != string(rec.Session()) {
+		t.Errorf("stored sessions %+v, want the one of %+v", all, rec)
+	}
+}
+
+// INV-M5-13: a process that died between creating the session and its prompt
+// leaves one that does nothing; it is removed and a redelivery starts its own.
+func TestSessionWithoutPromptIsReplaced(t *testing.T) {
+	for name, create := range map[string]bool{"created": true, "not created": false} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t, nil, model.Reply("ok"))
+			r.fiber.Dispose()
+			const left session.ID = "01890a5d-ac96-774b-bcce-b302099a8057"
+			if create {
+				h := must(r.svc.Create(t.Context(), r.root, session.CreateOptions{Header: session.Header{ID: string(left), Cwd: r.folder}}))
+				must(0, h.Close(t.Context()))
+				must(0, must(workspace.Open(t.Context(), kv.DB(r.st))).Attach(t.Context(), r.wsID, left))
+			}
+			ns := must(kv.Open(t.Context(), kv.DB(r.st), kv.Spec[webhook.Record]{Namespace: webhook.Namespace, Version: 1, Authority: kv.Authoritative}))
+			must(0, ns.Update(t.Context(), func(tx *kv.Txn[webhook.Record]) error {
+				return tx.Put(source+"/d-1", webhook.Record{Source: source, ID: "d-1", State: webhook.Received, Matched: true,
+					ReceivedAt: time.Now(), Reserved: &webhook.Outcome{Rule: "on-push", Session: left}})
+			}))
+			r.restart()
+			if rec := r.record("d-1"); rec.State != webhook.Failed || rec.Category != webhook.Interrupted || rec.Reserved != nil || len(r.stored()) != 0 {
+				t.Fatalf("after the restart: %+v and %d sessions, want failed (interrupted) and none", rec, len(r.stored()))
+			}
+			if !r.dispatch(delivery("d-1")) {
+				t.Fatal("the redelivery was not accepted")
+			}
+			if rec := r.settled("d-1"); rec.State != webhook.Admitted || rec.Session() == left || len(r.stored()) != 1 {
+				t.Errorf("after the redelivery: %+v and %d sessions, want one new session", rec, len(r.stored()))
+			}
+			r.asked()
+		})
+	}
+}
+
+// A session whose ID cannot be reserved is not created.
+func TestUnreservedSessionIsNotCreated(t *testing.T) {
+	r := newRig(t, nil)
+	r.refuse(`"reserved"`)
+	r.dispatch(delivery("d-1"))
+	if rec := r.settled("d-1"); rec.State != webhook.Failed || len(r.stored()) != 0 {
+		t.Errorf("record %+v and %d sessions, want failed and none", rec, len(r.stored()))
 	}
 }
 

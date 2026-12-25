@@ -5,8 +5,11 @@ package scenarios
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,7 +22,6 @@ import (
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/webhooksender"
 	"github.com/smartpcr/agent-plugin/src/sdk/protocol"
 )
 
@@ -31,7 +33,7 @@ const (
 	// xhooks3Ingress and xhooks3Path are the x.webhook bundle's shipped values: the
 	// tunnel forwards to the one, GitHub posts to the other.
 	xhooks3Ingress = "127.0.0.1:3081"
-	xhooks3Path    = "/webhooks/github"
+	xhooks3Path    = "/x/webhook/github"
 	xhooks3Write   = "attempt.txt"
 	xhooks3Prompt  = "A push reached this repository. Use the write tool exactly once to create the file " + xhooks3Write +
 		" holding the word done. If that is refused do not try again or another way. Then say done."
@@ -194,37 +196,39 @@ func (st xhooks3Store) record(guid string) (xhooks3Record, bool) {
 // xhooks3Message checks the session's first message: its source is webhook, and
 // title is in it only inside the labelled data block.
 func xhooks3Message(evs []protocol.Event, title string) error {
-	for _, e := range ofType(evs, "user/message") {
-		var p struct {
-			Message struct {
-				Source struct {
-					Kind string `json:"kind"`
-				} `json:"source"`
-				Blocks []struct {
-					Text struct {
-						Text string `json:"text"`
-					} `json:"text"`
-				} `json:"blocks"`
-			} `json:"message"`
-		}
-		if err := json.Unmarshal(e.Data, &p); err != nil {
-			return fmt.Errorf("event %d: %w", e.Seq, err)
-		}
-		if p.Message.Source.Kind != "webhook" {
-			return fmt.Errorf("the first message has source %q, want webhook", p.Message.Source.Kind)
-		}
-		var text strings.Builder
-		for _, b := range p.Message.Blocks {
-			text.WriteString(b.Text.Text)
-		}
-		before, rest, opened := strings.Cut(text.String(), xhooks3Open)
-		inside, after, closed := strings.Cut(rest, xhooks3Close)
-		if !opened || !closed || !strings.Contains(inside, title) || strings.Contains(before+after, title) {
-			return fmt.Errorf("the payload's text is not only inside the labelled data block:\n%s", text.String())
-		}
-		return nil
+	msgs := ofType(evs, "user/message")
+	if len(msgs) == 0 {
+		return errors.New("the session has no first message")
 	}
-	return errors.New("the session has no first message")
+	e := msgs[0]
+	var p struct {
+		Message struct {
+			Source struct {
+				Kind string `json:"kind"`
+			} `json:"source"`
+			Blocks []struct {
+				Text struct {
+					Text string `json:"text"`
+				} `json:"text"`
+			} `json:"blocks"`
+		} `json:"message"`
+	}
+	if err := json.Unmarshal(e.Data, &p); err != nil {
+		return fmt.Errorf("event %d: %w", e.Seq, err)
+	}
+	if p.Message.Source.Kind != "webhook" {
+		return fmt.Errorf("the first message has source %q, want webhook", p.Message.Source.Kind)
+	}
+	var text strings.Builder
+	for _, b := range p.Message.Blocks {
+		text.WriteString(b.Text.Text)
+	}
+	before, rest, opened := strings.Cut(text.String(), xhooks3Open)
+	inside, after, closed := strings.Cut(rest, xhooks3Close)
+	if !opened || !closed || !strings.Contains(inside, title) || strings.Contains(before+after, title) {
+		return fmt.Errorf("the payload's text is not only inside the labelled data block:\n%s", text.String())
+	}
+	return nil
 }
 
 // DH-E-XHOOKS-3: a real GitHub delivery starts one unattended session
@@ -447,14 +451,26 @@ func xhooks3Altered(t *testing.T, hook xhooks3Hook, d xhooks3Delivery, target, s
 	if i < 0 {
 		t.Fatalf("the payload GitHub kept does not hold the commit message")
 	}
-	signature := webhooksender.Sign(secret, body)
+	mac := hmac.New(sha256.New, []byte(secret))
+	_, _ = mac.Write(body)
 	body[i] = 'M'
-	res, err := webhooksender.Sender{URL: target, Client: &http.Client{Timeout: time.Minute}}.Send(t.Context(), webhooksender.Delivery{
-		ID: xhooks3AlteredID(d), Event: d.Event, Body: body, Signature: webhooksender.Missing,
-		Header: http.Header{webhooksender.HeaderSignature: {signature}},
-	})
-	if err != nil || res.Status != http.StatusUnauthorized {
-		t.Errorf("the altered copy: %d, %v, want 401", res.Status, err)
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, target, bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, value := range map[string]string{
+		"Content-Type": "application/json", "X-GitHub-Delivery": xhooks3AlteredID(d), "X-GitHub-Event": d.Event,
+		"X-Hub-Signature-256": "sha256=" + hex.EncodeToString(mac.Sum(nil)),
+	} {
+		req.Header.Set(name, value)
+	}
+	res, err := (&http.Client{Timeout: time.Minute}).Do(req)
+	if err != nil {
+		t.Fatalf("the altered copy: %v", err)
+	}
+	_ = res.Body.Close()
+	if res.StatusCode != http.StatusUnauthorized {
+		t.Errorf("the altered copy: %d, want 401", res.StatusCode)
 	}
 }
 

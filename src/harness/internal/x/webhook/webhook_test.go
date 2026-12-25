@@ -44,10 +44,11 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/webhook/github"
 )
 
+const route vocab.RouteID = "r/a"
+
 const (
-	route  vocab.RouteID = "r/a"
-	hook                 = "/webhooks/github"
-	source               = "forge"
+	hook   = "/x/webhook/github"
+	source = "forge"
 )
 
 // key is the webhook secret of the tests, a fixture and no credential.
@@ -215,14 +216,34 @@ func (r *rig) asked() {
 // settled waits until the record of id is past received.
 func (r *rig) settled(id string) webhook.Record {
 	r.t.Helper()
-	for end := time.Now().Add(20 * time.Second); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
-		for _, rec := range must(r.runtime.Records(webhook.Page{})) {
-			if rec.ID == id && rec.State != webhook.Received {
-				return rec
-			}
+	ran := make(chan struct{}, 1)
+	webhook.OnSettled(r.runtime, func() {
+		select {
+		case ran <- struct{}{}:
+		default:
+		}
+	})
+	timeout := time.After(20 * time.Second)
+	for {
+		if rec := r.record(id); rec.State != webhook.Received && rec.State != "" {
+			return rec
+		}
+		select {
+		case <-ran:
+		case <-timeout:
+			r.t.Fatalf("delivery %s was not settled: %+v", id, must(r.runtime.Records(webhook.Page{})))
 		}
 	}
-	r.t.Fatalf("delivery %s was not settled: %+v", id, must(r.runtime.Records(webhook.Page{})))
+}
+
+// record is the record of id as it is now, zero for none.
+func (r *rig) record(id string) webhook.Record {
+	r.t.Helper()
+	for _, rec := range must(r.runtime.Records(webhook.Page{})) {
+		if rec.ID == id {
+			return rec
+		}
+	}
 	return webhook.Record{}
 }
 
@@ -273,11 +294,11 @@ func TestDuplicateDeliveryStartsOneSession(t *testing.T) {
 	}
 	r.asked()
 	rec := r.settled("d-1")
-	if rec.State != webhook.Admitted || len(rec.Sessions()) != 1 || rec.Duplicates != 1 {
+	if rec.State != webhook.Admitted || rec.Session() == "" || rec.Duplicates != 1 {
 		t.Fatalf("record %+v, want one admitted session and one duplicate", rec)
 	}
 	all := r.stored()
-	if len(all) != 1 || all[0].Header.ID != string(rec.Sessions()[0]) || all[0].Header.Cwd != r.folder {
+	if len(all) != 1 || all[0].Header.ID != string(rec.Session()) || all[0].Header.Cwd != r.folder {
 		t.Fatalf("stored sessions %+v, want the recorded one in the workspace folder", all)
 	}
 	var rows int
@@ -286,7 +307,7 @@ func TestDuplicateDeliveryStartsOneSession(t *testing.T) {
 	}); err != nil || rows != 1 {
 		t.Errorf("webhook.deliveries holds %d rows, %v, want 1", rows, err)
 	}
-	id := rec.Sessions()[0]
+	id := rec.Session()
 	if got := must(r.perms.Current(t.Context(), id)); got != permission.PresetReadOnly {
 		t.Errorf("permission preset %q, want read-only", got)
 	}

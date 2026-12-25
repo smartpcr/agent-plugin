@@ -35,9 +35,9 @@ const (
 	// Received deliveries matched a rule that has not ended yet.
 	Received State = "received"
 	NoMatch  State = "no-match"
-	// Admitted deliveries started the sessions their rules asked for.
+	// Admitted deliveries started their one session.
 	Admitted State = "admitted"
-	// Failed deliveries have a rule that started nothing; a redelivery runs it again.
+	// Failed deliveries started nothing; a redelivery runs their rules again.
 	Failed State = "failed"
 )
 
@@ -75,35 +75,37 @@ type Record struct {
 	Event      string    `json:"event"`
 	ReceivedAt time.Time `json:"receivedAt"`
 	State      State     `json:"state"`
-	// Category is the first failed rule's.
-	Category Category  `json:"category,omitempty"`
-	Rules    []Outcome `json:"rules,omitempty"`
+	// Category is the failed rule's.
+	Category Category `json:"category,omitempty"`
+	// Rules are the rules that ran, in configuration order. Only the last one can
+	// have a session or a category.
+	Rules []Outcome `json:"rules,omitempty"`
+	// Reserved is the session a rule is about to create, kept before it exists. It
+	// stays until it is known whether that session got its prompt, so that no other
+	// session is started for the delivery meanwhile.
+	Reserved *Outcome `json:"reserved,omitempty"`
 	// Duplicates counts the later deliveries of the same id that started nothing.
 	Duplicates int `json:"duplicates,omitempty"`
 	// Matched deliveries count toward maxPerHour.
 	Matched bool `json:"matched,omitempty"`
 }
 
-// Sessions are the sessions the delivery started.
-func (r Record) Sessions() []session.ID {
-	var ids []session.ID
-	for _, o := range r.Rules {
-		if o.Session != "" {
-			ids = append(ids, o.Session)
-		}
+// Session is the session the delivery started, "" for none.
+func (r Record) Session() session.ID {
+	if n := len(r.Rules); n > 0 {
+		return r.Rules[n-1].Session
 	}
-	return ids
+	return ""
 }
 
 // settle sets the state the outcomes add up to.
 func (r *Record) settle() {
 	r.State, r.Category = NoMatch, ""
-	for _, o := range r.Rules {
-		switch {
-		case o.Category != "":
-			r.State, r.Category = Failed, o.Category
-			return
-		case o.Session != "":
+	if n := len(r.Rules); n > 0 {
+		switch last := r.Rules[n-1]; {
+		case last.Category != "":
+			r.State, r.Category = Failed, last.Category
+		case last.Session != "":
 			r.State = Admitted
 		}
 	}
@@ -146,33 +148,40 @@ func openRecords(ctx context.Context, db kv.DB, cfg Config, now func() time.Time
 	return &records{ns: ns, window: cfg.DedupWindow, hourly: cfg.MaxPerHour, now: now}, nil
 }
 
-// interrupt marks what an earlier process left unfinished as failed, so that a
+// interrupt settles what an earlier process left unfinished: admitted when
+// resolve finds that the reserved session got its prompt, else failed, so that a
 // redelivery runs it again.
-func (r *records) interrupt(ctx context.Context) error {
-	return r.ns.Update(ctx, func(tx *kv.Txn[Record]) error {
-		for _, k := range tx.Keys() {
-			rec, ok, err := tx.Get(k)
-			if err != nil {
-				return err
-			}
-			if !ok || rec.State != Received {
-				continue
-			}
-			rec.State, rec.Category = Failed, Interrupted
-			if err := tx.Put(k, rec); err != nil {
-				return err
+func (r *records) interrupt(ctx context.Context, resolve func(session.ID) (started bool, err error)) error {
+	for _, k := range r.ns.Keys() {
+		rec, ok, err := r.ns.Get(k)
+		if err != nil {
+			return err
+		}
+		if !ok || rec.State != Received {
+			continue
+		}
+		rec.State, rec.Category = Failed, Interrupted
+		if o := rec.Reserved; o != nil {
+			if started, err := resolve(o.Session); started {
+				rec.Rules, rec.Reserved = append(rec.Rules, *o), nil
+				rec.settle()
+			} else if err == nil {
+				rec.Reserved = nil
 			}
 		}
-		return nil
-	})
+		if err := r.ns.Update(ctx, func(tx *kv.Txn[Record]) error { return tx.Put(k, rec) }); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
-// admit records d, in one transaction with the duplicate and rate checks. run is
-// false for a duplicate and for a delivery no rule matches; done are the rules an
-// earlier failed attempt already started a session for.
-func (r *records) admit(ctx context.Context, d Delivery, matched bool) (accepted bool, done []Outcome, err error) {
+// admit records d, in one transaction with the duplicate and rate checks. accepted
+// is false for a duplicate; reserved is the session an earlier failed attempt left
+// unresolved.
+func (r *records) admit(ctx context.Context, d Delivery, matched bool) (accepted bool, reserved *Outcome, err error) {
 	err = r.ns.Update(ctx, func(tx *kv.Txn[Record]) error {
-		accepted, done = false, nil
+		accepted, reserved = false, nil
 		now, own, hour := r.now(), key(d.Source, d.ID), 0
 		for _, k := range tx.Keys() {
 			rec, ok, err := tx.Get(k)
@@ -200,32 +209,41 @@ func (r *records) admit(ctx context.Context, d Delivery, matched bool) (accepted
 		if matched && hour >= r.hourly {
 			return ErrRate
 		}
-		rec := Record{Kind: d.Kind, Source: d.Source, ID: d.ID, Event: d.Event, ReceivedAt: now, State: NoMatch, Matched: matched, Duplicates: prev.Duplicates}
+		rec := Record{Kind: d.Kind, Source: d.Source, ID: d.ID, Event: d.Event, ReceivedAt: now, State: NoMatch, Matched: matched, Duplicates: prev.Duplicates, Reserved: prev.Reserved}
 		if matched {
 			rec.State = Received
 		}
-		for _, o := range prev.Rules {
-			if o.Session != "" {
-				rec.Rules = append(rec.Rules, o)
-			}
-		}
-		accepted, done = true, rec.Rules
+		accepted, reserved = true, rec.Reserved
 		return tx.Put(own, rec)
 	})
-	return accepted && err == nil, done, err
+	return accepted && err == nil, reserved, err
 }
 
-// note keeps the outcomes so far; last settles the record.
-func (r *records) note(ctx context.Context, d Delivery, outcomes []Outcome, last bool) error {
+// reserve keeps o as the session d is about to start.
+func (r *records) reserve(ctx context.Context, d Delivery, o Outcome) error {
+	return r.ns.Update(ctx, func(tx *kv.Txn[Record]) error {
+		rec, ok, err := tx.Get(key(d.Source, d.ID))
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return errors.New("webhook: the delivery has no record")
+		}
+		rec.Reserved = &o
+		return tx.Put(key(d.Source, d.ID), rec)
+	})
+}
+
+// note settles the record of d with what its rules did; reserved is the session
+// that is still unresolved.
+func (r *records) note(ctx context.Context, d Delivery, outcomes []Outcome, reserved *Outcome) error {
 	return r.ns.Update(ctx, func(tx *kv.Txn[Record]) error {
 		rec, ok, err := tx.Get(key(d.Source, d.ID))
 		if err != nil || !ok {
 			return err
 		}
-		rec.Rules = slices.Clone(outcomes)
-		if last {
-			rec.settle()
-		}
+		rec.Rules, rec.Reserved = outcomes, reserved
+		rec.settle()
 		return tx.Put(key(d.Source, d.ID), rec)
 	})
 }

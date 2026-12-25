@@ -43,7 +43,7 @@ const (
 type Config struct {
 	// Source is the name rules match this endpoint by.
 	Source string `json:"source"`
-	// Path is the one URL path served, such as /webhooks/github.
+	// Path is the one URL path served, such as /x/webhook/github.
 	Path string `json:"path"`
 	// Secret is the credential that holds the webhook's secret. It is read again for
 	// every request, so a changed secret applies at once.

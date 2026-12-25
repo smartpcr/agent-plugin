@@ -55,9 +55,6 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 	if r.records, err = openRecords(ctx.Lifetime(), db, cfg, time.Now); err != nil {
 		return err
 	}
-	if err := r.records.interrupt(ctx.Lifetime()); err != nil {
-		return err
-	}
 	if _, err := ctx.Effect("deliveries", func() (cordis.Disposer, error) {
 		r.ctx, r.cancel = context.WithCancel(context.Background())
 		return func() error { r.close(); return nil }, nil
@@ -88,6 +85,10 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 		ingress = s
 		return s.Close, nil
 	}); err != nil {
+		return err
+	}
+	// The address is this process's own now, so what is still received is a dead one's.
+	if err := r.records.interrupt(ctx.Lifetime(), r.resolve); err != nil {
 		return err
 	}
 	if _, err := Key.Provide(ctx, Runtime(r)); err != nil {

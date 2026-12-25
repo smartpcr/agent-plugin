@@ -80,7 +80,7 @@ func TestAnswers(t *testing.T) {
 		secrets: secret.NewStore(secret.EnvSource(func(string) (string, bool) { return stored, stored != "none" })),
 	}
 	srv := httptest.NewServer(e)
-	defer srv.Close()
+	t.Cleanup(srv.Close)
 	send := webhooksender.Sender{URL: srv.URL + "/hook", Secret: "k1"}
 	post := func(d webhooksender.Delivery) webhooksender.Reply {
 		t.Helper()
