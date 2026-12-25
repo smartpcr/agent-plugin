@@ -14,6 +14,8 @@
 # below internal/x that sends nothing may say so in place of a kind: its supply starts
 # with "never dials:" and gives a reason, net/http is its one dial-capable import, and
 # its non-test source uses none of the client side (P-205, archtest.NeverDialsSources).
+github.com/chromedp/chromedp/remote	dials only for x.browser.cdp in attach mode: the DevTools endpoint the operator set in browser.attachEndpoint, never a page or an address the model names; a launched browser uses an inherited pipe
+github.com/chromedp/chromedp/remote/internal/websocket	the WebSocket client of github.com/chromedp/chromedp/remote: dials only for x.browser.cdp in attach mode: the DevTools endpoint the operator set in browser.attachEndpoint, never a page or an address the model names; a launched browser uses an inherited pipe
 github.com/coder/websocket	no client of its own: the host only accepts upgrades (host/wsconn.Accept); its dialer runs only through host/wsconn.Dial with the caller's http.Client, which Dial requires
 github.com/godbus/dbus/v5	no network egress: imported only through go-keyring by human/secret/keychain on Linux, it connects to the user's session bus at the address DBUS_SESSION_BUS_ADDRESS names (a local unix socket) to reach the Secret Service; it sends no request to a remote host and builds no HTTP client
 github.com/google/uuid	never dials: imports net only for net.Interfaces, to read a hardware address for version 1 identifiers
