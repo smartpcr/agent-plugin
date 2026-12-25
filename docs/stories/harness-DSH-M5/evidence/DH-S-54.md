@@ -4,6 +4,14 @@ Closure status: open
 
 Evidence record of [impl.md DH-S-54](../../../harness/impl.md#dh-s-54), a build stage of story `harness:DSH-M5`; it closes with `--built`. Skeleton opened by implementation-plan Stage 1.2. No scenario has run; steps 54.1 and 54.2 are built on the Stage 7.1 branch and not closed. Format and outcome vocabulary: [README.md](README.md). Closure waits for DH-S-48 to close (D-M5-1).
 
+Merged-head check (P-224 (2), Stage 7.1), run on Windows on 2026-12-25 from 04:28:20Z to 04:28:32Z on `661abb2a2d24f72995be07fe85e85c3958b75cb7`, Forge's clean merge of `main` at `221e8d64a357269e210d041d989398f0ff531297`:
+
+- `git merge-base --is-ancestor c6b506fd HEAD` (R223, `c6b506fdd50a46def4b40f59c2b20100c0cdfd2f`) and `git merge-tree --write-tree --name-only origin/main HEAD` exit 0.
+- `optional.yml` holds `x.worktree.service`, `x.worktree.tools` and `main`'s `x.hooks`; `persisted.notes` holds `worktree/created`, `worktree/entered`, `worktree/left` and `main`'s `hook/invoked`, `hook/result`.
+- `GOWORK=off go -C src/harness test -count=1 ./internal/boot/catalog/ ./internal/boot/profile/bundles/ ./internal/session/store/allevents/ ./internal/cli/output/` exits 0 with an `ok` line for each of the four packages.
+
+Forge does not gate its own clean merges (P-104 facts), so `661abb2a` is not the head H of P-224 (3). H is named in the PR block *No-lane proof (P-224)*.
+
 ## Steps
 
 | Step | Deliverable | Commit | Notes |
