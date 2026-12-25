@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"slices"
 	"sync"
 	"testing"
 )
@@ -112,12 +113,19 @@ func (m *scriptedModel) requests() []string {
 
 // listedModels are the model names the endpoint's /models listing declares
 // image-capable, for a route that follows the listing (llm.deepseek listing:
-// follow): DSH_SCENARIO_MEDIA_MODEL, which DH-E-MEDIA-1/2 render pages for.
+// follow): DSH_SCENARIO_MEDIA_MODEL, which DH-E-MEDIA-1/2 render pages for, and
+// DSH_SCENARIO_CDP_MODEL, which DH-E-XCUA-2 and DH-E-MEDIA-4 take screenshots for.
 func listedModels() []string {
-	if m := os.Getenv("DSH_SCENARIO_MEDIA_MODEL"); m != "" {
-		return []string{m}
+	var out []string
+	for _, name := range []string{"DSH_SCENARIO_MEDIA_MODEL", "DSH_SCENARIO_CDP_MODEL"} {
+		if m := os.Getenv(name); m != "" && !slices.Contains(out, m) {
+			out = append(out, m)
+		}
 	}
-	return []string{"scripted"}
+	if len(out) == 0 {
+		return []string{"scripted"}
+	}
+	return out
 }
 
 func (m *scriptedModel) serve(w http.ResponseWriter, r *http.Request) {

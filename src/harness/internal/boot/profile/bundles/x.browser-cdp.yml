@@ -1,0 +1,19 @@
+# x.browser-cdp: the optional bundle of x.browser.cdp (DH-D-XCUA-2, C204,
+# x-cua-browser-voice.md §6.1), off by default (M5-OPT-1): no shipped profile
+# stacks it. An operator who has Google Chrome installed turns the group on; the
+# browser seam, its tools and the provider then mount together, and the browser_*
+# tools drive that Chrome over an inherited pipe, never a port, on a private
+# profile per session. The browser runs unconfined, reported so (DH-ADR-XCUA-2);
+# browser.service's guard asks about every top-level request it makes, and
+# downloads are denied.
+- insert:
+    - id: x.browser
+      group: true
+      disabled: true
+      children:
+        - id: service
+          name: browser.service
+        - id: tools
+          name: browser.tools
+        - id: cdp
+          name: x.browser.cdp
