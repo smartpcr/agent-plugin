@@ -1123,30 +1123,3 @@ No fields.
 | `inviteTTL` | string |  |  |  |
 | `maxShares` | integer |  |  |  |
 | `auditKept` | integer |  |  |  |
-
-## x.webhook
-
-| Field | Kind | Required | Live | Secret |
-|---|---|---|---|---|
-| `listen` | object | yes |  |  |
-| `listen/addr` | string | yes |  |  |
-| `listen/tls` | object |  |  |  |
-| `listen/tls/certFile` | string |  |  |  |
-| `listen/tls/keyFile` | string |  |  |  |
-| `listen/trustedHosts` | array or null |  |  |  |
-| `listen/allowedPeers` | array or null |  |  |  |
-| `rules` | array or null |  |  |  |
-| `allowedPresets` | array or null |  |  |  |
-| `maxActive` | integer |  |  |  |
-| `maxPerHour` | integer |  |  |  |
-| `dedupWindow` | string |  |  |  |
-| `ruleTimeout` | string |  |  |  |
-
-## x.webhook.github
-
-| Field | Kind | Required | Live | Secret |
-|---|---|---|---|---|
-| `source` | string | yes |  |  |
-| `path` | string | yes |  |  |
-| `secret` | object | yes |  |  |
-| `maxBodyBytes` | integer |  |  |  |
