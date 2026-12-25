@@ -1,0 +1,16 @@
+# x.worktree: Git worktrees for a session (X2, DH-D-XFORGE-1 and -2, C208), an
+# optional bundle (DH-ADR-BUNDLE-1): one group, disabled by default, that no
+# shipped profile stacks. A layer that stacks it and sets `disabled: false` on
+# x.worktree mounts the worktree seam and the model's enter_worktree and
+# exit_worktree tools; the first enter in a repository asks for approval. A
+# deleted or archived session's own worktrees are removed only when they are
+# clean and no other session is in them.
+- insert:
+    - id: x.worktree
+      group: true
+      disabled: true
+      children:
+        - id: service
+          name: x.worktree.service
+        - id: tools
+          name: x.worktree.tools
