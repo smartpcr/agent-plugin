@@ -310,7 +310,7 @@ func (h *hub) logOnce(key, format string, args ...any) {
 }
 
 // allows decides rule for p on action over rs: Public admits everyone, Admitted
-// every peer, Owner the owner, and On asks the access service; the zero rule
+// every peer that is not RoleOnly, Owner the owner, and On asks the access service; the zero rule
 // admits no one. As in host/web's decide, Admitted means a peer is present:
 // host.auth puts a principal on every admitted peer, so only a request without
 // one carries the zero principal.
@@ -319,7 +319,7 @@ func (h *hub) allows(ctx context.Context, rule access.Rule, p access.Principal, 
 	case access.RulePublic:
 		return true
 	case access.RuleAdmitted:
-		return p != access.Principal{}
+		return p != access.Principal{} && !p.RoleOnly()
 	case access.RuleOwner:
 		return p.IsOwner()
 	case access.RuleOn:

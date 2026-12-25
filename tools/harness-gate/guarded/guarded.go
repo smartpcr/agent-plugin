@@ -61,10 +61,18 @@ var LinuxOnly = map[string]string{
 type Excluded struct {
 	ID       string
 	Decision string
+	// Row, when set, is the whole Result cell, for an ID no decision scopes out
+	// (closure.DroppedEnvironment).
+	Row string
 }
 
 // Result is the excluded row's Result cell.
-func (e Excluded) Result() string { return "out of scope (" + e.Decision + ")" }
+func (e Excluded) Result() string {
+	if e.Row != "" {
+		return e.Row
+	}
+	return "out of scope (" + e.Decision + ")"
+}
 
 // Select splits the stage's required IDs into those lane runs, in order, and
 // those it records out of scope.
@@ -207,6 +215,8 @@ var SignIn = map[string]acceptance.Credential{
 	"DH-E-STORE-2":   acceptance.CredentialClaude,
 	"DH-E-STORAGE-1": acceptance.CredentialClaude,
 	"DH-E-STORAGE-2": acceptance.CredentialClaude,
+	"DH-E-BOOT-5":    acceptance.CredentialClaude,
+	"DH-E-EXT-3":     acceptance.CredentialClaude,
 }
 
 // NoReplay maps a guarded scenario whose contract counts only a signed-in
@@ -253,6 +263,8 @@ var RoutePreflight = map[string]string{
 	"DH-E-STORAGE-2": "claude-code",
 	"DH-E-HUMAN-2":   "claude-code",
 	"DH-E-JOBS-2":    "claude-code",
+	"DH-E-BOOT-5":    "claude-code",
+	"DH-E-EXT-3":     "claude-code",
 }
 
 // The signed-in route preflight: the test, its file, and the variable that

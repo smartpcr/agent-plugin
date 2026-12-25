@@ -497,6 +497,48 @@ func TestAccountsReadsAGrantOnlyAfterAChange(t *testing.T) {
 	shows("after an unlink elsewhere", oauth.Unlinked, 1)
 }
 
+// stalledIssuer is an issuer that never answers. When a request reaches it, it
+// ends the caller's own context and records what the request's context then says.
+type stalledIssuer struct {
+	leave context.CancelFunc
+	sent  int
+	after error
+}
+
+func (s *stalledIssuer) RoundTrip(req *http.Request) (*http.Response, error) {
+	s.sent++
+	s.leave()
+	s.after = req.Context().Err()
+	<-req.Context().Done()
+	return nil, req.Context().Err()
+}
+
+// The one revocation request does not end with the request that asked for the
+// sign-out, but it does end at the server's RequestTimeout; the grant is then
+// deleted (P-214 (8)).
+func TestRevocationOutlivesItsCallerWithinItsTimeout(t *testing.T) {
+	r := newRig(t)
+	r.link(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	iss := &stalledIssuer{leave: cancel}
+	m, err := oauth.New(oauth.Options{Secrets: r.store, Client: &http.Client{Transport: iss}, Origin: func() string { return origin }, Now: r.clk.Now},
+		oauth.Server{Name: server, Issuer: r.iss.URL, Resource: r.spec.HTTP.URL, ClientID: "dsh", RequestTimeout: 50 * time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rev, err := m.SignOut(ctx, server)
+	if want := (oauth.Revocation{Outcome: oauth.RevocationFailed, Reason: string(oauth.ReasonIssuer)}); err != nil || rev != want {
+		t.Fatalf("sign-out = %+v, %v; want %+v and the grant deleted", rev, err, want)
+	}
+	if iss.sent != 1 || iss.after != nil {
+		t.Fatalf("%d revocation requests, the last one's context %v once its caller left; want one, still live", iss.sent, iss.after)
+	}
+	if left := stored(t, r.store); len(left) != 0 {
+		t.Fatalf("sign-out left %v", left)
+	}
+}
+
 // failingWriter is the managed store with one Set that fails: the first whose
 // reference ends in suffix.
 type failingWriter struct {

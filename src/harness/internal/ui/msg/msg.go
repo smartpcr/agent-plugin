@@ -24,7 +24,7 @@ import (
 // catalogue key are the same type.
 type Key = ui.MsgKey
 
-// The Problem details of host/web (Stages 2.2..2.5). host/web declares the same
+// The Problem details and pages of host/web (Stages 2.2..2.5). host/web declares the same
 // strings as ui.MsgKey; the catalogue test checks it draws only these.
 const (
 	WebForgeryOrigin        Key = "web.forgery.origin"
@@ -57,6 +57,7 @@ const (
 	WebRefuseInternal       Key = "web.refuse.internal"
 	WebRefuseOther          Key = "web.refuse.other"
 	WebProblemRequest       Key = "web.problem.request"
+	WebOnward               Key = "web.onward"
 )
 
 // The explanations of one form issue (web.form.invalid's parameter), each taking
@@ -976,6 +977,10 @@ const (
 	SettingsConnectionsAcctOpen     Key = "settings.connections.account.open"
 	SettingsConnectionsAcctDone     Key = "settings.connections.account.done"
 	SettingsConnectionsAcctFailed   Key = "settings.connections.account.failed"
+	SettingsConnectionsAcctRevoked  Key = "settings.connections.account.revoked"
+	SettingsConnectionsAcctUnconf   Key = "settings.connections.account.unconfirmed"
+	SettingsConnectionsAcctNoRevoke Key = "settings.connections.account.unrevocable"
+	SettingsConnectionsAcctRemove   Key = "settings.connections.account.remove"
 	SettingsConnectionsConnectors   Key = "settings.connections.connectors"
 	SettingsConnectionsConnectorsNo Key = "settings.connections.connectors.none"
 	SettingsConnectionsSetInstall   Key = "settings.connections.connectors.install"
@@ -1031,6 +1036,8 @@ const (
 	SettingsFieldSharingKindsHelp   Key = "settings.field.host.sharing.config.kinds.help"
 	SettingsFieldDefaultPreset      Key = "settings.field.permission.presets.config.defaultPreset"
 	SettingsFieldDefaultPresetHelp  Key = "settings.field.permission.presets.config.defaultPreset.help"
+	SettingsFieldHooksTrusted       Key = "settings.field.x.hooks.config.trusted"
+	SettingsFieldHooksTrustedHelp   Key = "settings.field.x.hooks.config.trusted.help"
 	SettingsPluginsSourceChanged    Key = "settings.plugins.source-changed"
 	SettingsPluginsExit             Key = "settings.plugins.exit"
 	SettingsPluginsRestarts         Key = "settings.plugins.restarts"
@@ -1178,13 +1185,42 @@ const (
 	ProductSignOut        Key = "product.sign-out"
 )
 
+// The read-only session share's owner badge, viewer banner, panel and list
+// (x.session-share, DH-D-XSHARE-2/3).
+const (
+	ShareBadge       Key = "share.badge"
+	ShareBanner      Key = "share.banner"
+	ShareUntil       Key = "share.until"
+	ShareJoined      Key = "share.joined"
+	ShareWaiting     Key = "share.waiting"
+	ShareStop        Key = "share.stop"
+	ShareAction      Key = "share.action"
+	ShareElsewhere   Key = "share.elsewhere"
+	ShareUnlabelled  Key = "share.unlabelled"
+	SharePanelTitle  Key = "share.panel.title"
+	ShareExposure    Key = "share.exposure"
+	ShareNotRedacted Key = "share.not-redacted"
+	ShareInvite      Key = "share.invite"
+	ShareLabel       Key = "share.label"
+	ShareLifetime    Key = "share.lifetime"
+	ShareAcknowledge Key = "share.acknowledge"
+	ShareCreate      Key = "share.create"
+	ShareLocal       Key = "share.local"
+	ShareLive        Key = "share.live"
+	ShareNone        Key = "share.none"
+	ShareListTitle   Key = "share.list.title"
+	ShareAudit       Key = "share.audit"
+	ShareOpen        Key = "share.open"
+	ShareEnded       Key = "share.ended"
+)
+
 var keys = []Key{
 	WebForgeryOrigin, WebForgeryToken, WebUploadNotMultipart, WebBodyUnreadable, WebBodyTooLarge,
 	WebFormNotURLEncoded, WebFormUnparsable, WebFormNoFields, WebResourceNotFound, WebHandlerTimeout,
 	WebSessionNotLive, WebSessionNoResume, WebSessionResumeFailed, WebDownloadPrecondition, WebDownloadRange,
 	WebRouteChanged, WebFormInvalid, WebAccessNoPolicy, WebAccessDenied, WebRefuseSource, WebRefuseHost,
 	WebRefuseUntrustedPeer, WebRefuseTokenParameter, WebRefuseOrigin, WebRefuseUnauthorized, WebRefuseDenied,
-	WebRefuseStarting, WebRefuseInternal, WebRefuseOther, WebProblemRequest,
+	WebRefuseStarting, WebRefuseInternal, WebRefuseOther, WebProblemRequest, WebOnward,
 	WebFormIssueRequired, WebFormIssueUnknown, WebFormIssueType, WebFormIssueEnum, WebFormIssueTooShort,
 	WebFormIssueTooLong, WebFormIssueTooSmall, WebFormIssueTooLarge, WebFormIssueAbove, WebFormIssueBelow, WebFormIssuePattern, WebFormIssueOther,
 	WebFormIssueSeparator,
@@ -1290,6 +1326,7 @@ var keys = []Key{
 	SettingsFieldPersonaPrefix, SettingsFieldPersonaPrefixHelp, SettingsFieldPersonaSuffix, SettingsFieldPersonaSuffixHelp,
 	SettingsFieldSharingOff, SettingsFieldSharingOffHelp, SettingsFieldSharingKinds, SettingsFieldSharingKindsHelp,
 	SettingsFieldDefaultPreset, SettingsFieldDefaultPresetHelp,
+	SettingsFieldHooksTrusted, SettingsFieldHooksTrustedHelp,
 	SettingsProviders, SettingsProvidersOff, SettingsProvidersNone, SettingsProvidersConsent, SettingsProvidersConsentGo, SettingsProvidersBaseURL, SettingsProvidersVendor, SettingsProvidersFrom, SettingsProvidersKey, SettingsProvidersKeySet, SettingsProvidersKeyUnset, SettingsProvidersKeyHelp, SettingsProvidersKeySave, SettingsProvidersModels, SettingsProvidersModelsSave, SettingsProvidersRemove, SettingsProvidersRemoveKey, SettingsProvidersReadOnly, SettingsProvidersAdd, SettingsProvidersProtocol, SettingsProvidersID, SettingsProvidersAddSave, SettingsProvidersAddHelp, SettingsProvidersSaved, SettingsProvidersFailed, SettingsProvidersStale, SettingsProvidersNeedConsent, SettingsProvidersKeyEmpty, SettingsProvidersKeyEnv,
 	SettingsPlugins, SettingsPluginsOff, SettingsPluginsNone, SettingsPluginsState, SettingsPluginsStopped, SettingsPluginsOffLaunch,
 	SettingsPluginsDisabled, SettingsPluginsGranted, SettingsPluginsGrantedNone, SettingsPluginsProtected, SettingsPluginsAdd,
@@ -1303,6 +1340,7 @@ var keys = []Key{
 	SettingsPluginsSourceChanged, SettingsPluginsExit, SettingsPluginsRestarts,
 	SettingsConnectionsWebProv, SettingsConnectionsWebAutoC, SettingsConnectionsWebSave, SettingsConnectionsWebSaved, SettingsConnectionsWebFailed,
 	SettingsConnectionsAcct, SettingsConnectionsAcctUnlinked, SettingsConnectionsAcctLinking, SettingsConnectionsAcctLinked, SettingsConnectionsAcctExpired, SettingsConnectionsAcctUnavail, SettingsConnectionsAcctLink, SettingsConnectionsAcctRelink, SettingsConnectionsAcctUnlink, SettingsConnectionsAcctOpen, SettingsConnectionsAcctDone, SettingsConnectionsAcctFailed, SettingsConnectionsConnectors, SettingsConnectionsConnectorsNo,
+	SettingsConnectionsAcctRevoked, SettingsConnectionsAcctUnconf, SettingsConnectionsAcctNoRevoke, SettingsConnectionsAcctRemove,
 	SettingsConnectionsSetInstall, SettingsConnectionsSetVerify, SettingsConnectionsSetInstalled, SettingsConnectionsSetVerified, SettingsConnectionsElsewhere,
 	SettingsFieldSearchProvider, SettingsFieldSearchProviderHelp, SettingsFieldFetchProvider, SettingsFieldFetchProviderHelp,
 	SettingsFieldModelAuthored, SettingsFieldModelAuthoredHelp,
@@ -1330,6 +1368,7 @@ var keys = []Key{
 	ProductNotifyTurnOn, ProductNotifyTurnOff, ProductNotifyTest, ProductNotifyTestText, ProductInstallHint, ProductSignOut,
 	ProductStopAgents, ProductStopQueued, ProductStopJobs, ProductStopSchedules, ProductStopFailed, ProductStopUnread, AttentionApproval, AttentionQuestion, AttentionTurn, ProductAboutPeerRule,
 	ProductAboutExposed, ProductAboutExposedNo, ProductAboutNotices,
+	ShareBadge, ShareBanner, ShareUntil, ShareJoined, ShareWaiting, ShareStop, ShareAction, ShareElsewhere, ShareUnlabelled, SharePanelTitle, ShareExposure, ShareNotRedacted, ShareInvite, ShareLabel, ShareLifetime, ShareAcknowledge, ShareCreate, ShareLocal, ShareLive, ShareNone, ShareListTitle, ShareAudit, ShareOpen, ShareEnded,
 }
 
 // Keys are the typed keys, in declaration order.

@@ -73,3 +73,51 @@ func (h *handlers) admit(rq *web.Request, f *promptForm) (string, []vocab.Image,
 	}
 	return text, images, nil
 }
+
+// refer records the uploads an admitted message carries (its images and the
+// attachment tokens of its text) as referenced by the session's transcript. A
+// failure is logged: the message stands, and the uploads stay the owner's only.
+func (h *handlers) refer(rq *web.Request, text string, images []vocab.Image) {
+	refs := referencedBy(text, images)
+	if len(refs) == 0 {
+		return
+	}
+	at, ok := h.d.Attachments()
+	if !ok {
+		return
+	}
+	if r, ok := at.(Referenced); ok {
+		if err := r.Refer(rq.Context(), sessionOf(rq), refs); err != nil {
+			h.log("routes/sessions: record the attachments %s sent: %v", sessionOf(rq), err)
+		}
+	}
+}
+
+// referencedBy is the refs a message of text and images carries: each image's, and
+// each attachment token's of the text.
+func referencedBy(text string, images []vocab.Image) []string {
+	var refs []string
+	for _, i := range images {
+		refs = append(refs, i.Ref)
+	}
+	for _, m := range attachmentToken.FindAllStringSubmatch(text, -1) {
+		if !slices.Contains(refs, m[1]) {
+			refs = append(refs, m[1])
+		}
+	}
+	return refs
+}
+
+// messageRefs is referencedBy over a recorded message's text and image blocks.
+func messageRefs(m vocab.Message) []string {
+	var refs []string
+	for _, b := range m.Blocks() {
+		switch {
+		case b.Text != nil:
+			refs = append(refs, referencedBy(b.Text.Text, nil)...)
+		case b.Image != nil:
+			refs = append(refs, b.Image.Ref)
+		}
+	}
+	return refs
+}

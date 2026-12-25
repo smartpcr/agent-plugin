@@ -67,6 +67,9 @@ type Plugin struct {
 	// Confinement is the sandbox state the running plugin process started
 	// under (full, partial, unconfined); empty when none runs.
 	Confinement string `json:"confinement,omitempty"`
+	// SourceChanged is set when the bytes of an attached plugin's source directory
+	// differ from the approved ones: the approved copy keeps running.
+	SourceChanged bool `json:"sourceChanged,omitempty"`
 }
 
 // Out is the tool's result. Done is false when the request is not finished by
@@ -181,7 +184,7 @@ func attachedRows(svc plugin.Service, hosted bool, run tools.Run) []Plugin {
 	}
 	var out []Plugin
 	for _, d := range lister.Attachments(run.Agent) {
-		out = append(out, row(Plugin{ID: string(d.ID), Attached: true}, &d))
+		out = append(out, row(Plugin{ID: string(d.ID), Attached: true, SourceChanged: d.Dir != "" && manifest.SourceChanged(d.Dir, d.Digest)}, &d))
 	}
 	return out
 }

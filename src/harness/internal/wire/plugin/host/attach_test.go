@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -87,6 +88,7 @@ type attachRig struct {
 	home     string
 	sessions session.Service
 	root     *cordis.Context
+	handle   agent.Handle
 	host     *cordis.Fiber // plugin.host's own fiber, with rigOpts.child
 }
 
@@ -186,6 +188,7 @@ func rigWith(t *testing.T, o rigOpts) *attachRig {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = h.Dispose(context.Background()) })
+	r.handle = h
 	return r
 }
 
@@ -266,6 +269,9 @@ func TestAttachConsentedRunsInTheAgentScopeOnly(t *testing.T) {
 	}
 	if _, err := os.Stat(copyDir); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("Detach returned with the copy still there: %v", err)
+	}
+	if _, err := os.Stat(filepath.Dir(copyDir)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("Detach left the session's empty directory: %v", err)
 	}
 	if slices.Contains(r.declared(t, mine), greet) {
 		t.Fatal("the detached plugin's tool is still declared")
@@ -398,6 +404,97 @@ func TestResumeClosesOpenAttachments(t *testing.T) {
 	}
 	if want := []host.Detached{{ID: "stub", Reason: host.DetachNotRestored}}; !slices.Equal(closed, want) {
 		t.Fatalf("resume appended %+v, want %+v", closed, want)
+	}
+}
+
+// DH-D-EXT-7: the copy and state a killed host left of an attachment go when
+// its session is resumed; those of a process this host has not confirmed gone
+// stay.
+func TestResumeDropsTheCopiesAKilledHostLeft(t *testing.T) {
+	for _, held := range []bool{false, true} {
+		t.Run(fmt.Sprintf("held=%v", held), func(t *testing.T) {
+			stop := &flakyStop{}
+			r := rigWith(t, rigOpts{ask: &owner{outcome: human.OutcomeAllowedOnce}, stop: stop.stop})
+			ctx := context.Background()
+			if held {
+				src := source(t, stubplugin.Options{Name: "stub", Version: "1.0.0", TextFile: "greeting.txt"}, nil, nil)
+				if _, err := r.m.Attach(ctx, plugin.AttachRequest{Agent: r.ag.ref, Dir: src.Dir}); err != nil {
+					t.Fatal(err)
+				}
+				stop.failing.Store(-1)
+			}
+			_ = r.handle.Dispose(ctx) // an unconfirmed stop is not this call's error
+			if held && !slices.ContainsFunc(r.m.EveryAttachment(), func(a plugin.Attachment) bool { return a.Status.State == plugin.StateStoppingUnconfirmed }) {
+				t.Fatalf("the attachments %+v hold no unconfirmed stop", r.m.EveryAttachment())
+			}
+			for _, f := range []string{"code/d1/plugin.py", "state/notes"} {
+				p := filepath.Join(r.copyDir("left"), filepath.FromSlash(f))
+				if err := errors.Join(os.MkdirAll(filepath.Dir(p), 0o700), os.WriteFile(p, []byte("x"), 0o600)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			reg, err := agent.Agents.Get(r.root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			h, err := reg.Create(r.root, agent.CreateOptions{Session: r.log.ID()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = h.Dispose(ctx) })
+			stop.failing.Store(0)
+			left, err := os.ReadDir(filepath.Join(r.home, "plugins", "attached"))
+			if err != nil || (len(left) != 0) != held {
+				t.Fatalf("after the resume the home holds %v (%v)", left, err)
+			}
+		})
+	}
+}
+
+// A resume removes the directory of exactly its own session. An id that names
+// none, which a client can choose, removes nothing and may attach nothing.
+func TestResumeLeavesOtherSessionsCopies(t *testing.T) {
+	kept := []string{"plugins/attached/a/p/code", "plugins/attached/other/p/code", "plugins/installed", "config"}
+	for id, gone := range map[session.ID]string{
+		"a": kept[0], "A": "", "a.": "", "a/p": "", `a\p`: "", "a/": "",
+		".": "", "..": "", "../attached/other": "", "../..": "", "none": "",
+	} {
+		t.Run(string(id), func(t *testing.T) {
+			ask := &owner{outcome: human.OutcomeAllowedOnce}
+			r := rigAttach(t, ask, false, nil)
+			ctx := context.Background()
+			for _, f := range kept {
+				p := filepath.Join(r.home, filepath.FromSlash(f))
+				if err := errors.Join(os.MkdirAll(filepath.Dir(p), 0o700), os.WriteFile(p, []byte("x"), 0o600)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := r.sessions.Create(ctx, nil, session.CreateOptions{Header: session.Header{ID: string(id)}}); err != nil {
+				t.Fatal(err)
+			}
+			reg, err := agent.Agents.Get(r.root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			h, err := reg.Create(r.root, agent.CreateOptions{Session: id})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = h.Dispose(ctx) })
+			for _, f := range kept {
+				if _, err := os.Stat(filepath.Join(r.home, filepath.FromSlash(f))); errors.Is(err, os.ErrNotExist) != (f == gone) {
+					t.Errorf("after the resume of %q, %s: %v", id, f, err)
+				}
+			}
+			if id == "a" || id == "A" || id == "none" {
+				return
+			}
+			src := source(t, stubplugin.Options{Name: "stub", Version: "1.0.0", TextFile: "greeting.txt"}, nil, nil)
+			_, err = r.m.Attach(ctx, plugin.AttachRequest{Agent: r.ag.ref, Dir: src.Dir})
+			if !isReason(err, plugin.ReasonUnavailable) || !strings.Contains(err.Error(), "not a directory name") || ask.asks.Load() != 0 {
+				t.Errorf("attach to %q = %v after %d consents; want it refused before any", id, err, ask.asks.Load())
+			}
+		})
 	}
 }
 

@@ -1,0 +1,15 @@
+# x.hooks: the optional bundle of x.hooks (DH-D-XHOOKS-2, C214,
+# x-hooks-mods-terminal.md §6.2), off by default (M5-OPT-1): no shipped profile
+# stacks it. An operator turns the group on and lists hook files they already have
+# in sources, each with its dialect (claude-code or codex) and absolute path. Each
+# hook runs under the session's sandbox unless its source says confine: none. With
+# discoverProject a project's own hook files are read too, and one runs only after
+# an owner approved its exact bytes. A hook that cannot answer denies the prompt or
+# tool call it guards unless onFailure is proceed.
+- insert:
+    - id: x.hooks
+      group: true
+      disabled: true
+      children:
+        - id: runner
+          name: x.hooks

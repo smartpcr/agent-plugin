@@ -35,7 +35,7 @@ var (
 func Header(d Deps) shell.Contribution {
 	return shell.Contribution{Region: shell.RegionHeader, ID: Name, Order: HeaderOrder,
 		Render: func(ctx context.Context, rq ui.Req, sc shell.Scope, _ ui.SafeHTML) (ui.SafeHTML, error) {
-			if sc.Session == "" {
+			if sc.Session == "" || (d.May != nil && !d.May(ctx, rq, sc.Session)) {
 				return ui.SafeHTML{}, nil
 			}
 			lazy := d
@@ -104,6 +104,7 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 		Region: func(rc context.Context, rq ui.Req, name, sid string) ui.SafeHTML {
 			return sh.RenderRegion(rc, rq, name, shell.Scope{Session: sid}, ui.SafeHTML{})
 		},
+		May:    func(rc context.Context, rq ui.Req, sid string) bool { return shell.May(ctx, rc, rq, RouteName, sid) },
 		Docked: func(rc context.Context, who access.Principal) bool { return docked.Get(rc, who) },
 		SetDocked: func(rc context.Context, who access.Principal, on bool) error {
 			return docked.Set(rc, who, on)

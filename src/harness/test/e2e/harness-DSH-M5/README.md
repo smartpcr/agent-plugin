@@ -777,6 +777,74 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   checked against `/api/jobs` and the stored session. It needs Chrome (`DSH_BROWSER`, or the installed one)
   and fails without it. Its Chrome and trace helpers are the `woi` suite's:
   `GOWORK=off go -C src/harness test -v -count=1 -timeout 15m -tags e2e -run '^TestE2E_external_children_client_tools_connectors_and_authored_plugins_connections_page_and_run_node_job_closures$' ./test/e2e/harness-DSH-M5/`.
+- `live_sharing_translation_and_remaining_ui_read_only_live_session_share` (prefix `lss`) drives Stage 10.1
+  (M5-TC-41, M5-TC-42, P-42, P-205): a share viewer against every route of the in-process web product and of a
+  `dsh web` process built from this checkout, with a restart; the stream hub; the nav's share mark; the share
+  registry on a fake clock; two Chrome profiles; and the egress census checks. The access table, the nav list
+  and the mark are compared with their packages' goldens. It needs Chrome (`DSH_BROWSER`, or the installed
+  one) and fails without it. The census scenario reads `origin/main` and pull request 918's head, and
+  fetches them when the checkout lacks them:
+  `GOWORK=off go -C src/harness test -v -count=1 -timeout 30m -tags e2e -run '^TestE2E_live_sharing_translation_and_remaining_ui_read_only_live_session_share$' ./test/e2e/harness-DSH-M5/`.
+- `evidence_record_repair_recovery_share_manual_check_row_repair_on_main` (prefix `mcr`) proves Stage 22.1
+  (P-216): the two `\|` of the 57.1 manual-check row in `DH-S-57.md`. Scenario 1 runs the `records` command
+  and the `closure` and `acceptance` tests in a clean worktree of the merged PR's head, from git objects
+  alone. Scenario 2 checks commit C's diff and the PR's *Row repair (P-216)* block, with `records` run again
+  at C and at its parent, which must still fail; only this scenario needs a signed-in `gh` and network
+  access, and it fails without them. Scenario 3 covers P-216 (1a), which the PR is not: it makes that case's
+  commit in a temporary repository whose `main` holds the real repair, and judges it with the same steps.
+  All need a full-history clone. `TestMcr*` hold the negative cases:
+  `GOWORK=off go -C src/harness test -v -count=1 -tags e2e -run '^TestE2E_evidence_record_repair_recovery_share_manual_check_row_repair_on_main$' ./test/e2e/harness-DSH-M5/`.
+  `testdata/mcr/gate-run.txt` is a whole run of the `./...` form of that command, with the SHA-256 of both files.
+- `evidence_record_repair_recovery_share_manual_check_suite_wait_repair_on_main` (prefix `smw`) proves Stage 22.2
+  (P-219): the `mcr` suite's fetch waits through git's own ref lock timeout, not `time.Sleep`. Scenario 1 runs
+  the build gate `--through staticcheck` live in a clean worktree of the merged PR's commit C and checks the
+  PR's record of the `mcr` suite's run; it does not run that suite. Scenario 2 checks C's diff against the
+  PR's *Wait repair (P-219)* block. Both need a signed-in `gh` and network access, and fail without them.
+  Scenario 3 makes the comment-line case, which the PR is not, in a temporary repository. The suite uses
+  `mcr`'s command runner, `gh` reads and step trace. The gate takes about ten minutes when the go cache holds
+  nothing for the worktree's path, so keep `-timeout 30m`. `TestSmw*` hold the negative cases:
+  `GOWORK=off go -C src/harness test -v -count=1 -timeout 30m -tags e2e -run '^TestE2E_evidence_record_repair_recovery_share_manual_check_suite_wait_repair_on_main$' ./test/e2e/harness-DSH-M5/`.
+- `evidence_record_repair_recovery_hook_trust_status_and_label_repair_on_main` (prefix `htr`) proves Stage 22.3
+  (P-223): the exit status of `hooks/trust-refused` and the label and help of the hooks plugin's `trusted`
+  field. Scenario 1 runs P-223 (2)'s three commands in a clean worktree of the merged PR's head, from git objects
+  alone. Scenario 2 checks commit C's nine lines, their places and both catalogues' values against P-223 (1),
+  and the PR's *Hook trust repair (P-223)* block against git; only this scenario needs a signed-in `gh` and
+  network access, and it fails without them. Both need a full-history clone. The suite uses `mcr`'s command
+  runner, `gh` reads and step trace. `TestHtr*` hold the negative cases:
+  `GOWORK=off go -C src/harness test -v -count=1 -timeout 30m -tags e2e -run '^TestE2E_evidence_record_repair_recovery_hook_trust_status_and_label_repair_on_main$' ./test/e2e/harness-DSH-M5/`.
+  `testdata/htr/gate-run.txt` records Forge's gate, the same test with `./...` from `src/harness` and no `-v`
+  or `-timeout`, with the SHA-256 of both files, its output, elapsed time and exit code.
+- `external_children_client_tools_connectors_and_authored_plugins_plugin_and_connector_guarded_rehearsal`
+  (prefix `pcg`) proves Stage 5.10 (DH-S-52, P-213, P-214). The sign-out scenarios run `mcp.fleet`, the
+  connections page's routes and a stored session in process, on the kit's stub MCP servers and fake issuer.
+  The two attach scenarios run `dsh web` of the checkout on a scratch home in Chrome, with a stand-in model on
+  loopback that makes the call a step names. The signed-in Claude Code runs only when
+  `DSH_SCENARIO_CLAUDE_CODE_MODEL` names its model (Linux only); else the sealed record of the stage's live
+  rehearsal (`evidence/runs/DH-S-52-guarded-wsl-4eb7e26.txt`) is the evidence for that route. *Hosted
+  MCP authorisation created and revoked* (`@hosted`) runs `DH-E-CONNECT-3` and `DH-E-UISET-5`, and only when
+  `DSH_HOSTED_OAUTH_MCP_URL` is set, with the inputs those tests name and a person who approves at the service
+  (use `-timeout 90m`). While it is unset that scenario is **dropped, not passed** (P-6, P-214 (11)): it is not
+  among the results, and *Hosted MCP authorisation: dropped, driver checked on the stub* runs
+  `TestHostedAccountDriver` in its place, which is no pass of either row. The suite needs Chrome, a
+  signed-in `gh`, network access and a full-history clone, and fails without them. Chrome's preflight runs once per suite, in a process of its own, before any host
+  starts. The stage's own pull request must hold the *Security review after the merge
+  (P-214)* block; before it exists, the block is read from the description it is to have,
+  `.forge/pr-description.md` (git-ignored). `TestPcg*` holds the cases that block must refuse:
+  `GOWORK=off go -C src/harness test -v -count=1 -timeout 30m -tags e2e -run '^TestE2E_external_children_client_tools_connectors_and_authored_plugins_plugin_and_connector_guarded_rehearsal$' ./test/e2e/harness-DSH-M5/`.
+- `hooks_review_webhooks_loops_oar_and_agent_terminals_hook_runner_and_hook_file_dialects` (prefix `hrd`)
+  proves Stage 8.1: `x.hooks` over the real tools, driver and session log, with Claude Code hook files whose
+  hooks are real `stubhook` processes and a scripted model. The hung-hook rows wait out the product's own 2 s
+  limit. The confinement row runs on the host's own backend and fails when there is none that governs file
+  writes: on WSL it must be bubblewrap (install `bwrap`), on Windows it is the restricted token under a
+  read-only session. Every lane also checks the bwrap argv, and that a host without a backend reports
+  unconfined and refuses the confined hook. It needs bash (Git's on Windows) and no network, and uses the
+  `mapc` suite's scenario TB and the `mcr` suite's step trace:
+  `GOWORK=off go -C src/harness test -v -count=1 -tags e2e -run '^TestE2E_hooks_review_webhooks_loops_oar_and_agent_terminals_hook_runner_and_hook_file_dialects$' ./test/e2e/harness-DSH-M5/`.
+  `testdata/hrd/gate-run.txt` is a whole run of the `./...` form of that command on commit `b8090b06`, with its time and
+  the SHA-256 of both files. It ran on Windows, so its confinement row passed on the restricted token and
+  proves nothing of bubblewrap. `testdata/hrd/gate-run-wsl.txt` is the command above on the WSL lane, on
+  commit `39e42c42` with the same two files: `backend bwrap`, and the held hook's write refused with
+  `read-only file system`.
 
 Each later stage adds its `<feature>.feature` and `<feature>_test.go` pair here. No other file declares a
 `TestMain`. The scenarios a suite exercises against real external programs are the indexed `DH-E-*`

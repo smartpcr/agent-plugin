@@ -160,6 +160,8 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/browsercdp"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/browsermcp"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/computermcp"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/x/hooks"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/x/sessionshare"
 )
 
 // Boot is the boot family's items.
@@ -262,7 +264,7 @@ func UI() []catalog.Item {
 		{Name: shell.Name, Component: shell.Component, Provides: []string{shell.Key.Name()}},
 		{Name: brand.Name, Component: brand.Component, Config: reflect.TypeFor[brand.Config](), Provides: []string{brand.Key.Name()}},
 		{Name: prefs.Name, Component: prefs.Component, Provides: []string{prefs.Key.Name()}},
-		{Name: nav.Name, Component: nav.Component},
+		{Name: nav.Name, Component: nav.Component, Provides: []string{nav.Key.Name()}},
 		{Name: keys.Name, Component: keys.Component, Provides: []string{keys.Key.Name()}},
 		{Name: keyhelp.Name, Component: keyhelp.Component},
 		{Name: menu.Name, Component: menu.Component, Provides: []string{menu.RegistryKey.Name()}},
@@ -498,9 +500,19 @@ func Computer() []catalog.Item { return []catalog.Item{computer.Item(), computer
 //     bundles/x.browser-mcp.yml;
 //   - x.computer.mcp (X4, DH-D-XCUA-1, C203), the computer-use adapter, one
 //     provider over the operator's computer-use MCP server, inserted by
-//     bundles/x.computermcp.yml.
+//     bundles/x.computermcp.yml;
+//   - x.hooks (C214, DH-D-XHOOKS-2), the Claude Code and Codex hook files a layer
+//     lists, inserted by bundles/x.hooks.yml;
+//   - x.session-share (C228, DH-D-XSHARE-1), the read-only live session share, which
+//     a layer inserts.
 func X() []catalog.Item {
-	return []catalog.Item{browsercdp.Item(), browsermcp.Item(), computermcp.Item()}
+	return []catalog.Item{
+		browsercdp.Item(),
+		browsermcp.Item(),
+		computermcp.Item(),
+		hooks.Item(),
+		{Name: sessionshare.Name, Component: sessionshare.Component, Config: reflect.TypeFor[sessionshare.Config](), Provides: []string{sessionshare.Key.Name()}},
+	}
 }
 
 // Sandbox is the sandbox family's items: the resolver, whose item comes from ops,

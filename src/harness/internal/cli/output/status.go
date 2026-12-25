@@ -266,6 +266,17 @@ var codes = map[herr.Reason]int{
 	"settings/provider":   Invalid,
 	"settings/unsaved":    Failed,
 
+	"share/closed":            Invalid,
+	"share/config":            Config,
+	"share/elsewhere":         Unavailable,
+	"share/insecure-listener": Unavailable,
+	"share/invalid-lifetime":  Invalid,
+	"share/invite":            Denied,
+	"share/limit":             Limit,
+	"share/no-session":        Invalid,
+	"share/not-acknowledged":  Invalid,
+	"share/not-owner":         Denied,
+
 	"spill/not-found":   Invalid,
 	"spill/not-owner":   Denied,
 	"spill/not-private": Denied,
@@ -474,6 +485,8 @@ var codes = map[herr.Reason]int{
 	"goal/stale":               Busy,
 	"goal/state-corrupt":       Failed,
 
+	"hooks/trust-refused": Denied,
+
 	"identity/not-enabled": Denied,
 
 	"office/busy":                     Busy,
@@ -489,6 +502,12 @@ var codes = map[herr.Reason]int{
 	"office/timeout":                  Limit,
 	"office/unavailable":              Unavailable,
 	"office/unsupported-format":       Invalid,
+
+	"openpath/owner-local":  Denied,
+	"openpath/path-refused": Invalid,
+	"openpath/start-failed": Failed,
+	"openpath/unknown-app":  Invalid,
+	"openpath/unregistered": Invalid,
 
 	"otlplog/closed":    Unavailable,
 	"otlplog/no-permit": Denied,

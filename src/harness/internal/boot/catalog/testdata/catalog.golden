@@ -143,7 +143,7 @@ ui.jobs                     C1    -                         -                   
 ui.keyhelp                  C1    -                         -                                                                   -     all
 ui.keys                     C1    -                         ui.keys                                                             -     all
 ui.menu                     C1    -                         ui.menu.registry                                                    -     all
-ui.nav                      C1    -                         -                                                                   -     all
+ui.nav                      C1    -                         ui.nav                                                              -     all
 ui.openin                   C1    -                         ui.openin.choice                                                    -     all
 ui.prefs                    C1    -                         ui.prefs                                                            -     all
 ui.preset                   C1    -                         -                                                                   -     all
@@ -179,3 +179,5 @@ workflow.tools              A11   tools.Config              -                   
 x.browser.cdp               X     browsercdp.Config         -                                                                   -     all
 x.browser.mcp               X     browsermcp.Config         -                                                                   -     all
 x.computer.mcp              X     computermcp.Config        -                                                                   -     all
+x.hooks                     X     hooks.Config              x.hooks                                                             -     all
+x.session-share             X     sessionshare.Config       x.session-share                                                     -     all

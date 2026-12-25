@@ -91,6 +91,7 @@ func TestTerminalTab(t *testing.T) {
 	t.Cleanup(func() { _ = db.Close(bg) })
 	for _, err := range []error{
 		func() error { _, err := shell.Key.Provide(root, sh); return err }(),
+		func() error { _, err := access.Key.Provide(root, access.NewService(root)); return err }(),
 		func() error { _, err := web.Key.Provide(root, routes); return err }(),
 		func() error { _, err := stream.Key.Provide(root, stream.New()); return err }(),
 		func() error { _, err := prefs.Key.Provide(root, prefs.NewMemory()); return err }(),

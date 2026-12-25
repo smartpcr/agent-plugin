@@ -104,7 +104,7 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 	if _, err := routes.Scripts(ctx, Libraries()...); err != nil {
 		return err
 	}
-	if err := sh.Contribute(ctx, Seat(s, status, controls, sh)); err != nil {
+	if err := sh.Contribute(ctx, shell.Permitted(ctx, "session.prompt", Seat(s, status, controls, sh))); err != nil {
 		return err
 	}
 	if _, err := sessions.DraftsKey.Provide(ctx, Hook{s}); err != nil {

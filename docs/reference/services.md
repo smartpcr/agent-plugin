@@ -17,6 +17,7 @@ A service is a key a component provides to the tree; another component injects i
 | `browser.service` | `browser.service` |
 | `computer.service` | `computer.service` |
 | `connector.cli` | `connector.cli` |
+| `connector.skillset` | `connector.skillset` |
 | `context.fileref` | `context.fileref` |
 | `context.request` | `context.instructions` |
 | `dirbrowse` | `dirbrowse.local` |
@@ -96,6 +97,7 @@ A service is a key a component provides to the tree; another component injects i
 | `ui.interaction.answerer` | `ui.interaction` |
 | `ui.keys` | `ui.keys` |
 | `ui.menu.registry` | `ui.menu` |
+| `ui.nav` | `ui.nav` |
 | `ui.openin.choice` | `ui.openin` |
 | `ui.prefs` | `ui.prefs` |
 | `ui.setup` | `ui.setup` |
@@ -109,6 +111,8 @@ A service is a key a component provides to the tree; another component injects i
 | `workflow.engine` | `workflow.engine` |
 | `world.ssh.connection` | `fs.ssh` |
 | `world.terminal` | `terminal.service` |
+| `x.hooks` | `x.hooks` |
+| `x.session-share` | `x.session-share` |
 
 ## Components
 
@@ -131,7 +135,7 @@ Every component a layer may name, the config type it takes, the services it prov
 | `computer.service` | `computer.Config` | `computer.service` |  | all |
 | `computer.tools` |  |  |  | all |
 | `connector.cli` | `cliaccount.Limits` | `connector.cli` |  | all |
-| `connector.skillset` | `skillset.Config` |  |  | all |
+| `connector.skillset` | `skillset.Config` | `connector.skillset` |  | all |
 | `context.clock` | `builtin.ClockConfig` |  |  | all |
 | `context.fileref` | `fileref.Config` | `context.fileref` |  | all |
 | `context.instructions` | `instructions.Config` | `context.request` |  | all |
@@ -260,7 +264,7 @@ Every component a layer may name, the config type it takes, the services it prov
 | `ui.keyhelp` |  |  |  | all |
 | `ui.keys` |  | `ui.keys` |  | all |
 | `ui.menu` |  | `ui.menu.registry` |  | all |
-| `ui.nav` |  |  |  | all |
+| `ui.nav` |  | `ui.nav` |  | all |
 | `ui.openin` |  | `ui.openin.choice` |  | all |
 | `ui.prefs` |  | `ui.prefs` |  | all |
 | `ui.preset` |  |  |  | all |
@@ -296,3 +300,5 @@ Every component a layer may name, the config type it takes, the services it prov
 | `x.browser.cdp` | `browsercdp.Config` |  |  | all |
 | `x.browser.mcp` | `browsermcp.Config` |  |  | all |
 | `x.computer.mcp` | `computermcp.Config` |  |  | all |
+| `x.hooks` | `hooks.Config` | `x.hooks` |  | all |
+| `x.session-share` | `sessionshare.Config` | `x.session-share` |  | all |

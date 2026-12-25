@@ -17,6 +17,7 @@ import (
 	"testing"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/golden"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
@@ -111,6 +112,28 @@ func TestHeaderShowsTheProductName(t *testing.T) {
 		b.WriteString("== " + lang + " ==\n" + h.String() + "\n")
 	}
 	golden.Assert(t, "header", b.String())
+}
+
+// A share viewer, whom the home page refuses, gets the name and mark without the
+// link; the owner keeps it.
+func TestHeaderLinksHomeOnlyForWhoMayOpenIt(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		p    access.Principal
+		link bool
+	}{{"owner", access.OwnerPrincipal(), true}, {"share viewer", access.Principal{Kind: access.KindShareViewer, ID: "s1"}, false}} {
+		h, err := brand.Header(ui.Req{Lang: "en", Principal: ui.Principal{Kind: c.p.Kind, ID: c.p.ID}}, brand.Default())
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := h.String()
+		if !strings.Contains(got, `<span class="brand-name">dsh</span>`) || !strings.Contains(got, "#mark-default") {
+			t.Errorf("%s: %q lacks the name or the mark", c.name, got)
+		}
+		if strings.Contains(got, "<a") != c.link || strings.Contains(got, `href="/"`) != c.link || strings.Contains(got, "aria-label") != c.link {
+			t.Errorf("%s: %q, want a link home %t", c.name, got, c.link)
+		}
+	}
 }
 
 // The name and mark are configuration over the defaults; a blank, over-long or

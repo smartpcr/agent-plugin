@@ -11,6 +11,7 @@ import (
 	"net/http"
 	neturl "net/url"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -204,6 +205,12 @@ func (c *chromium) html(t *testing.T) string {
 	return s
 }
 
+// launchToken is a launch link's sign-in token: a guarded record that holds one
+// fails its secret scan (tools/harness-gate/acceptance, SP-11).
+var launchToken = regexp.MustCompile(`([?&]token=)[^&\s"]+`)
+
+func noLaunchToken(s string) string { return launchToken.ReplaceAllString(s, "$1[redacted]") }
+
 // step performs one step of browserState's vocabulary; name is the browser of
 // the scenario's list, kept for the log (Chromium is the only one).
 func (c *chromium) step(t *testing.T, name, step, url string) browserState {
@@ -215,7 +222,7 @@ func (c *chromium) step(t *testing.T, name, step, url string) browserState {
 		// A 4xx or 5xx with an empty body fails the navigation in Chromium; the
 		// status is read from the request log either way.
 		if err := f(); err != nil {
-			t.Logf("%s %s %s: %v", name, step, url, err)
+			t.Logf("%s %s %s: %s", name, step, noLaunchToken(url), noLaunchToken(err.Error()))
 		}
 	}
 	switch step {
@@ -228,7 +235,7 @@ func (c *chromium) step(t *testing.T, name, step, url string) browserState {
 		// The page's scripts and form submissions run after load: wait until
 		// every request they made is answered or failed.
 		if step == "visit" && !settled(nb, from, 15*time.Second) {
-			t.Logf("visit: %s still had requests in flight after 15s", url)
+			t.Logf("visit: %s still had requests in flight after 15s", noLaunchToken(url))
 		}
 	case "reload":
 		ab := c.active(t)
@@ -255,7 +262,7 @@ func (c *chromium) step(t *testing.T, name, step, url string) browserState {
 		start := time.Now()
 		ok := settled(nb, from, 15*time.Second)
 		if !ok {
-			t.Logf("walk: %s still had requests in flight after 15s", url)
+			t.Logf("walk: %s still had requests in flight after 15s", noLaunchToken(url))
 		}
 		// The network log at submit time, so a later status 0 can be told
 		// apart: answered here and aborted by the submission, or never answered.
@@ -284,7 +291,7 @@ func (c *chromium) step(t *testing.T, name, step, url string) browserState {
 		t.Fatalf("unknown browser step %q", step)
 	}
 	s := c.report(t, b, from)
-	t.Logf("%s %s %s: %s %d, %d tabs, %d responses", name, step, url, s.URL, s.Status, len(s.Tabs), len(s.Responses))
+	t.Logf("%s %s %s: %s %d, %d tabs, %d responses", name, step, noLaunchToken(url), noLaunchToken(s.URL), s.Status, len(s.Tabs), len(s.Responses))
 	return s
 }
 

@@ -825,7 +825,13 @@ judges it per stage and run kind, so `m5stage.go` dispatches its commands first.
   (`closure.M5StageEntries`) and rule D-M5-1: a `build` start, a `gate` row and a
   guarded `rehearsal` are admitted while DH-S-48 has no closed ClosureRecord; a
   stage `closure` record, a `counted` guarded record and any DH-S-58 or DH-S-59
-  record but a gate row are refused, naming DH-S-48. `--run` defaults to `run`
+  record but a gate row are refused, naming DH-S-48. A `rehearsal` of a stage that
+  runs a guarded batch (DH-S-50, -52, -54 and -56, the stages of the
+  `closure.M5GuardedBatches` keys) is admitted while stages of its entry line are not
+  built, and prints each condition its counted run still waits for as
+  `not counted: <condition>` (P-213); it never counts, every other run of the four
+  still needs those stages built, and a rehearsal of any other stage is judged by its
+  whole entry line. `--run` defaults to `run`
   for DH-S-58 and `build` otherwise. A prior M5 build stage is built once its
   open record gives every owed step a commit and records its manual checks and
   owner defaults (`closure.M5BuiltBlockers`); built never waits for a guarded or

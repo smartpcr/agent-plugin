@@ -40,10 +40,10 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 	if _, err := routes.Handle(ctx, s.Routes()...); err != nil {
 		return err
 	}
-	return sh.Contribute(ctx, shell.Contribution{Region: shell.RegionNotices, ID: "setup.notice", Order: NoticeOrder,
+	return sh.Contribute(ctx, shell.Permitted(ctx, "setup.show", shell.Contribution{Region: shell.RegionNotices, ID: "setup.notice", Order: NoticeOrder,
 		Render: func(c context.Context, rq ui.Req, _ shell.Scope, _ ui.SafeHTML) (ui.SafeHTML, error) {
 			return s.Notice(c, rq)
-		}})
+		}}))
 }, cordis.WithInject(web.Key.Name(), shell.Key.Name()))
 
 // TreeDeps are Deps over ctx's tree, looked up on each call: the llm runtime's
