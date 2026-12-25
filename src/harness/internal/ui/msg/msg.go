@@ -292,8 +292,8 @@ const (
 	FeatureGuideReasoningTranslationDesc Key = "feature-guide.reasoning-translation.description"
 	FeatureGuideFeatureGuide             Key = "feature-guide.feature-guide"
 	FeatureGuideFeatureGuideDesc         Key = "feature-guide.feature-guide.description"
-	FeatureGuideBrowserMCP               Key = "feature-guide.browser-mcp"
-	FeatureGuideBrowserMCPDesc           Key = "feature-guide.browser-mcp.description"
+	FeatureGuideBrowser                  Key = "feature-guide.browser"
+	FeatureGuideBrowserDesc              Key = "feature-guide.browser.description"
 	FeatureGuideComputerMCP              Key = "feature-guide.computermcp"
 	FeatureGuideComputerMCPDesc          Key = "feature-guide.computermcp.description"
 	FeatureGuideHooks                    Key = "feature-guide.hooks"
@@ -1280,7 +1280,7 @@ var keys = []Key{
 	TranslateToolbar, TranslateNone, TranslateSettings, TranslateUnavailable, TranslateFailed, TranslateTranslating,
 	TranslateTranslated, TranslateUnwritable, TranslateIdle, TranslateOriginalOnly, TranslateViewOriginal, TranslateViewTranslation, TranslateRetry,
 	FeatureGuideReasoningTranslation, FeatureGuideReasoningTranslationDesc, FeatureGuideFeatureGuide, FeatureGuideFeatureGuideDesc,
-	FeatureGuideBrowserMCP, FeatureGuideBrowserMCPDesc, FeatureGuideComputerMCP, FeatureGuideComputerMCPDesc,
+	FeatureGuideBrowser, FeatureGuideBrowserDesc, FeatureGuideComputerMCP, FeatureGuideComputerMCPDesc,
 	FeatureGuideHooks, FeatureGuideHooksDesc,
 	FeedbackSessionOpen, FeedbackSessionText, FeedbackAttach, FeedbackSubmit, FeedbackExport, FeedbackNotSent, FeedbackSent, FeedbackNoUpload, FeedbackPending, FeedbackUploading, FeedbackUploadEnded, FeedbackUploadReplaced, FeedbackUploadUnrecorded,
 	FeedbackUp, FeedbackDown, FeedbackClear, FeedbackNote, FeedbackRemark, FeedbackSave, FeedbackCategoryGeneral,

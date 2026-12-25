@@ -12,7 +12,7 @@ A feature that is partly on has a part switched off; the owner can switch that p
 
 Optional features in this installation:
 
-- x.browser (partly): Browser through an MCP server. Lets the model drive a web browser through an MCP server you configure.
+- x.browser (partly): Web browser. Lets the model drive a web browser: the installed Google Chrome, or one run by an MCP server you configure.
 - x.computermcp (off): Computer use. Lets the model see and control the desktop through an MCP server you install.
 - x.feature-guide (on): Optional feature guide. Lets the model tell you which optional feature fits what you ask for and where to switch it on.
 - x.hooks (off): Hook files. Runs the Claude Code or Codex hook files you list when a prompt is sent, a tool is called or a turn stops.

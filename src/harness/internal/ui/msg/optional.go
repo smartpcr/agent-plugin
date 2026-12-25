@@ -5,7 +5,7 @@ package msg
 var optional = map[string][2]Key{
 	"x.reasoning-translation": {FeatureGuideReasoningTranslation, FeatureGuideReasoningTranslationDesc},
 	"x.feature-guide":         {FeatureGuideFeatureGuide, FeatureGuideFeatureGuideDesc},
-	"x.browser":               {FeatureGuideBrowserMCP, FeatureGuideBrowserMCPDesc},
+	"x.browser":               {FeatureGuideBrowser, FeatureGuideBrowserDesc},
 	"x.computermcp":           {FeatureGuideComputerMCP, FeatureGuideComputerMCPDesc},
 	"x.hooks":                 {FeatureGuideHooks, FeatureGuideHooksDesc},
 }

@@ -18,18 +18,25 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/featureguide"
 )
 
+// browsers are the shipped bundles that insert the group x.browser, one per
+// provider. They are alternatives: a tree holds a group id once.
+var browsers = []string{"x.browser-cdp", "x.browser-mcp"}
+
 // tree is the composed tree of every shipped optional bundle (profile.Bundle),
-// with x.feature-guide on and x.browser on with its server off, beside a group
-// that is not optional and an "x." group nested in another group, which is no
-// bundle.
-func tree(t *testing.T) []plugins.Info {
+// browser being the one of browsers it stacks, with x.feature-guide on and
+// x.browser on with its provider off, beside a group that is not optional and
+// an "x." group nested in another group, which is no bundle.
+func tree(t *testing.T, browser string) []plugins.Info {
 	t.Helper()
+	if !slices.Contains(profile.BundleNames(), browser) {
+		t.Fatalf("no shipped bundle %s", browser)
+	}
 	entries := []loader.EntryOptions{
 		{ID: "core", Group: true, Children: []loader.EntryOptions{{ID: "session", Name: "session.service"}}},
 		{ID: "plugins", Group: true, Children: []loader.EntryOptions{{ID: "x.nested", Group: true}}},
 	}
 	for _, name := range profile.BundleNames() {
-		if !strings.HasPrefix(name, profile.OptionalPrefix) {
+		if !strings.HasPrefix(name, profile.OptionalPrefix) || name != browser && slices.Contains(browsers, name) {
 			continue
 		}
 		l, err := profile.Bundle(name)
@@ -43,7 +50,7 @@ func tree(t *testing.T) []plugins.Info {
 		switch e.ID {
 		case "x.feature-guide", "x.browser":
 			list[i].Disabled = false
-		case "x.browser" + loader.Separator + "mcp":
+		case "x.browser" + loader.Separator + strings.TrimPrefix(browser, "x.browser-"):
 			list[i].Disabled = true
 		}
 	}
@@ -84,53 +91,58 @@ func registry(t *testing.T, p skill.Provider) skill.Registry {
 // DH-T-XMISC-8: the catalogue holds the optional bundles only, in the
 // configured language, with states on, off and partly; the skill is the
 // model's only and its body (a golden file) names the plugins page and the
-// command and no tool action.
+// command and no tool action. The body is the same whichever browser bundle is
+// stacked.
 func TestCatalogueAndBody(t *testing.T) {
-	for _, lang := range []string{"en", "zh"} {
-		r := registry(t, featureguide.Provider{Lang: lang, Plugins: func(context.Context) ([]plugins.Info, error) { return tree(t), nil }})
-		cat, err := r.Snapshot(t.Context(), skill.View{})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(cat.Entries) != 1 {
-			t.Fatalf("%s: %d skills listed, want optional-features alone", lang, len(cat.Entries))
-		}
-		if e := cat.Entries[0]; e.Name != featureguide.SkillName || !e.ModelInvocable || e.UserInvocable || e.Provider != featureguide.Name {
-			t.Fatalf("%s: entry %+v, want %s for the model only", lang, e, featureguide.SkillName)
-		}
-		if _, err := r.Load(t.Context(), skill.View{}, featureguide.SkillName, skill.ByUser); herr.Kind(err) != skill.CodeNotUserInvocable {
-			t.Errorf("%s: loaded by the user: %v, want %s", lang, err, skill.CodeNotUserInvocable)
-		}
-		d, err := r.Load(t.Context(), skill.View{}, featureguide.SkillName, skill.ByModel)
-		if err != nil {
-			t.Fatal(err)
-		}
-		golden.Assert(t, "skill/optional-features."+lang, d.Body.Text)
-		committed, err := os.ReadFile(golden.Path("skill/optional-features." + lang))
-		if err != nil {
-			t.Fatal(err)
-		}
-		runnable(t, "the committed "+lang+" snapshot", string(committed))
-		for _, want := range []string{"plugins page", "dsh plugin enable", "x.reasoning-translation (off)", "x.feature-guide (on)", "x.browser (partly)", "x.computermcp (off)", "x.hooks (off)"} {
-			if !strings.Contains(d.Body.Text, want) {
-				t.Errorf("%s: the body does not hold %q", lang, want)
-			}
-		}
-		for _, not := range []string{"core", "x.nested", plugintool.ToolName} {
-			if strings.Contains(d.Body.Text, not) {
-				t.Errorf("%s: the body names %q", lang, not)
-			}
+	for _, browser := range browsers {
+		for _, lang := range []string{"en", "zh"} {
+			t.Run(browser+"/"+lang, func(t *testing.T) { catalogueAndBody(t, tree(t, browser), lang) })
 		}
 	}
-	for _, lang := range []string{"en", "zh"} {
-		rows := featureguide.Rows(tree(t), lang)
-		if len(rows) != 5 {
-			t.Errorf("%s rows = %+v, want the five shipped optional bundles", lang, rows)
+}
+
+func catalogueAndBody(t *testing.T, list []plugins.Info, lang string) {
+	r := registry(t, featureguide.Provider{Lang: lang, Plugins: func(context.Context) ([]plugins.Info, error) { return list, nil }})
+	cat, err := r.Snapshot(t.Context(), skill.View{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cat.Entries) != 1 {
+		t.Fatalf("%s: %d skills listed, want optional-features alone", lang, len(cat.Entries))
+	}
+	if e := cat.Entries[0]; e.Name != featureguide.SkillName || !e.ModelInvocable || e.UserInvocable || e.Provider != featureguide.Name {
+		t.Fatalf("%s: entry %+v, want %s for the model only", lang, e, featureguide.SkillName)
+	}
+	if _, err := r.Load(t.Context(), skill.View{}, featureguide.SkillName, skill.ByUser); herr.Kind(err) != skill.CodeNotUserInvocable {
+		t.Errorf("%s: loaded by the user: %v, want %s", lang, err, skill.CodeNotUserInvocable)
+	}
+	d, err := r.Load(t.Context(), skill.View{}, featureguide.SkillName, skill.ByModel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	golden.Assert(t, "skill/optional-features."+lang, d.Body.Text)
+	committed, err := os.ReadFile(golden.Path("skill/optional-features." + lang))
+	if err != nil {
+		t.Fatal(err)
+	}
+	runnable(t, "the committed "+lang+" snapshot", string(committed))
+	for _, want := range []string{"plugins page", "dsh plugin enable", "x.reasoning-translation (off)", "x.feature-guide (on)", "x.browser (partly)", "x.computermcp (off)", "x.hooks (off)"} {
+		if !strings.Contains(d.Body.Text, want) {
+			t.Errorf("%s: the body does not hold %q", lang, want)
 		}
-		for _, r := range rows {
-			if r.Title == r.ID || r.Description == "" {
-				t.Errorf("%s: %s has no catalogue title or description: %+v", lang, r.ID, r)
-			}
+	}
+	for _, not := range []string{"core", "x.nested", plugintool.ToolName} {
+		if strings.Contains(d.Body.Text, not) {
+			t.Errorf("%s: the body names %q", lang, not)
+		}
+	}
+	rows := featureguide.Rows(list, lang)
+	if len(rows) != 5 {
+		t.Errorf("%s rows = %+v, want the five shipped optional bundles", lang, rows)
+	}
+	for _, r := range rows {
+		if r.Title == r.ID || r.Description == "" {
+			t.Errorf("%s: %s has no catalogue title or description: %+v", lang, r.ID, r)
 		}
 	}
 }
