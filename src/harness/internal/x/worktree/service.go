@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store"
@@ -65,6 +66,14 @@ type Service interface {
 	// Known reports whether the session itself has entered a worktree of the
 	// repository it is in.
 	Known(ctx context.Context, id session.ID) (bool, error)
+	// Available reports why ForChild could make no worktree for a child of the
+	// session: no Git repository, or a pool outside its write roots.
+	Available(ctx context.Context, parent session.ID) error
+	// ForChild makes a branch at the parent's current commit and a worktree on it
+	// for a child that need not exist yet. It moves no session. The worktree is an
+	// effect of activation: its end removes a clean checkout, and the branch if it
+	// has no commit; Created.Released says what was kept.
+	ForChild(activation *cordis.Context, parent session.ID, r ChildRequest) (Created, error)
 }
 
 // Deps are what a Seam is built over.

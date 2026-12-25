@@ -304,7 +304,7 @@ func (s *Seam) sessions(ctx context.Context) (map[string]store.Summary, error) {
 
 // keeps reports whether session id, which is in op's worktree, keeps it there. An
 // archived session does not unless a host has it open, and neither does a
-// subagent whose root is op's own session or an archived one.
+// subagent of op's own session, at any depth, or of an archived root.
 func (s *Seam) keeps(ctx context.Context, op Op, all map[string]store.Summary, id string) (bool, error) {
 	if h := all[id].Holder; h != nil {
 		if live, err := s.j.alive(ctx, h.Instance); err != nil || live {
@@ -317,10 +317,9 @@ func (s *Seam) keeps(ctx context.Context, op Op, all map[string]store.Summary, i
 		if by == "" {
 			break
 		}
-		root = by
-	}
-	if root == string(op.Session) {
-		return false, nil
+		if root = by; root == string(op.Session) {
+			return false, nil
+		}
 	}
 	if s.d.Archived == nil {
 		return true, nil
