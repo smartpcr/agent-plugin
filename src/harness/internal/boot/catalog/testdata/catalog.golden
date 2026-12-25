@@ -181,6 +181,5 @@ x.browser.mcp               X     browsermcp.Config         -                   
 x.computer.mcp              X     computermcp.Config        -                                                                   -     all
 x.hooks                     X     hooks.Config              x.hooks                                                             -     all
 x.session-share             X     sessionshare.Config       x.session-share                                                     -     all
-x.terminal.tools            X     termtools.Config          -                                                                   -     all
 x.worktree.service          X     worktree.Config           x.worktree.service                                                  -     all
 x.worktree.tools            X     -                         -                                                                   -     all
