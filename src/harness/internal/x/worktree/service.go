@@ -76,11 +76,12 @@ type Service interface {
 	ForChild(activation *cordis.Context, parent session.ID, r ChildRequest) (Created, error)
 	// Kept reports why Rejoin could not continue in the checkout r names: only
 	// one that ForChild made for a child of the session and its release kept, still
-	// registered and on its branch, is continued in.
+	// registered, on its branch and in use by no other session, is continued in.
 	Kept(ctx context.Context, parent session.ID, r RejoinRequest) error
 	// Rejoin gives a follow-up run the checkout an earlier run of the child left.
 	// It is an effect of activation as ForChild's is: its end looks again at what
-	// is there and removes or keeps it by the same rules.
+	// is there and removes or keeps it by the same rules. A checkout another
+	// session is in stays that session's: the refusal changes nothing.
 	Rejoin(activation *cordis.Context, parent session.ID, r RejoinRequest) (Created, error)
 }
 
@@ -758,7 +759,7 @@ func (s *Seam) Restore(ctx context.Context, id session.ID, opID string) (Restore
 	if _, err := os.Lstat(was.Path); err == nil && was.State == Removed {
 		return Restored{}, herr.Newf(CodeAlreadyExists, "%s was made again since it was removed; it is not this session's", was.Path)
 	}
-	op, ok, _, err := s.j.claim(ctx, was, KindRestore, nil)
+	op, ok, _, err := s.j.claim(ctx, was, KindRestore, id, nil)
 	if err != nil {
 		return Restored{}, err
 	}

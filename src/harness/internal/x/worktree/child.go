@@ -104,34 +104,55 @@ func (s *Seam) ForChild(activation *cordis.Context, parent session.ID, r ChildRe
 	if r.Run == "" || r.Child == "" {
 		return Created{}, herr.New(CodeInvalid, "a child's worktree needs the run and the child")
 	}
-	ctx := activation.Lifetime()
+	return s.lease(activation, r.Child, func(ctx context.Context) (Created, Op, error) { return s.makeChild(ctx, parent, r) })
+}
+
+// lease runs acquire as the acquisition of an effect of activation whose end
+// releases what it acquired. An activation that ends meanwhile waits for it and
+// releases at once, maybe on this goroutine, so acquire has let go of s.ops by
+// the time it returns.
+func (s *Seam) lease(activation *cordis.Context, child session.ID, acquire func(context.Context) (Created, Op, error)) (Created, error) {
+	var c Created
+	_, err := activation.Effect("worktree.child", func() (cordis.Disposer, error) {
+		made, op, err := acquire(activation.Lifetime())
+		if err != nil {
+			return nil, err
+		}
+		c = made
+		return func() error { return s.releaseChild(child, op, made.released) }, nil
+	})
+	return c, err
+}
+
+// makeChild is ForChild's work; a failure leaves nothing behind.
+func (s *Seam) makeChild(ctx context.Context, parent session.ID, r ChildRequest) (Created, Op, error) {
 	s.ops.Lock()
 	defer s.ops.Unlock()
 	t, err := s.site(ctx, parent, "")
 	if err != nil {
-		return Created{}, err
+		return Created{}, Op{}, err
 	}
 	name := childName(r)
 	path, err := s.pool(t, name)
 	if err != nil {
-		return Created{}, err
+		return Created{}, Op{}, err
 	}
 	base, err := t.run(ctx, t.from, "rev-parse", "--verify", "--quiet", "--end-of-options", "HEAD^{commit}")
 	if err != nil {
-		return Created{}, herr.Newf(CodeNotFound, "the parent's checkout has no commit: %v", err)
+		return Created{}, Op{}, herr.Newf(CodeNotFound, "the parent's checkout has no commit: %v", err)
 	}
 	branch := s.cfg.NamePrefix + name
 	if tip, err := t.tip(ctx, t.root, branch); err != nil {
-		return Created{}, err
+		return Created{}, Op{}, err
 	} else if tip != "" {
-		return Created{}, herr.Newf(CodeAlreadyExists, "branch %s exists", branch)
+		return Created{}, Op{}, herr.Newf(CodeAlreadyExists, "branch %s exists", branch)
 	}
 	// The row stays running while the child lives, so no cleanup takes the
 	// worktree from under it and a crash leaves it as an uncertain operation.
 	op := Op{ID: newID(), Session: parent, Kind: KindCreate, State: Running, Path: path, Branch: branch, Base: base, Repository: t.root, CommonDir: t.common,
 		Network: t.policy.Network() || t.policy.Mode() == sandbox.DangerFullAccess, Made: s.j.now().UTC().Truncate(time.Millisecond)}
 	if err := s.j.begin(ctx, op); err != nil {
-		return Created{}, err
+		return Created{}, Op{}, err
 	}
 	c := Created{Path: path, Branch: branch, BaseCommit: base, released: &release{}}
 	m := made{}
@@ -147,26 +168,43 @@ func (s *Seam) ForChild(activation *cordis.Context, parent session.ID, r ChildRe
 		c.CommonDir = t.common
 		err = s.grantChild(ctx, r.Child, t.common)
 	}
-	if err == nil {
-		_, err = activation.Effect("worktree.child", func() (cordis.Disposer, error) {
-			return func() error { return s.releaseChild(r.Child, op, c.released) }, nil
-		})
-	}
 	if err != nil {
-		s.ungrant(r.Child)
 		ctx = context.WithoutCancel(ctx)
 		if m.checkout && t.dropEmpty(ctx, op) {
 			m.checkout = false
 		}
-		return Created{}, errors.Join(err, s.rollback(ctx, t, op, m))
+		return Created{}, Op{}, errors.Join(err, s.rollback(ctx, t, op, m))
 	}
-	return c, nil
+	return c, op, nil
 }
 
 // Kept implements Service.
 func (s *Seam) Kept(ctx context.Context, parent session.ID, r RejoinRequest) error {
-	_, err := s.kept(ctx, parent, r)
+	op, err := s.kept(ctx, parent, r)
+	if err != nil {
+		return err
+	}
+	_, used, err := s.visited(ctx, op, r.Child)
+	if err == nil && used {
+		err = inUse(op)
+	}
 	return err
+}
+
+func inUse(op Op) error {
+	return herr.Newf(CodeUncertain, "worktree %s is in use by another session", op.Path)
+}
+
+// visited reports whether a session other than child is in op's worktree or has
+// entered it, and keeps it; idle are the enter rows of those that do not.
+func (s *Seam) visited(ctx context.Context, op Op, child session.ID) (idle map[string]Op, used bool, err error) {
+	if s.occupied(op, child) {
+		return nil, true, nil
+	}
+	if used, err := s.referenced(ctx, op, child); err != nil || used {
+		return nil, used, err
+	}
+	return s.idle(ctx, op, child)
 }
 
 // kept is the journal row of the checkout r names, checked against Git: a
@@ -206,38 +244,54 @@ func (s *Seam) Rejoin(activation *cordis.Context, parent session.ID, r RejoinReq
 	if r.Child == "" {
 		return Created{}, herr.New(CodeInvalid, "rejoining a worktree needs the child")
 	}
-	ctx := activation.Lifetime()
+	return s.lease(activation, r.Child, func(ctx context.Context) (Created, Op, error) { return s.retake(ctx, parent, r) })
+}
+
+// retake is Rejoin's work; a failure leaves the checkout and its row as they were.
+func (s *Seam) retake(ctx context.Context, parent session.ID, r RejoinRequest) (Created, Op, error) {
 	s.ops.Lock()
 	defer s.ops.Unlock()
 	was, err := s.kept(ctx, parent, r)
 	if err != nil {
-		return Created{}, err
+		return Created{}, Op{}, err
+	}
+	// Until the row is running again no session of the home can move or start
+	// there, and claim counts those that entered: whoever came first has it.
+	free, busy, err := s.moves.Remove(ctx, was.Path, r.Child)
+	if err != nil {
+		return Created{}, Op{}, err
+	}
+	if busy {
+		return Created{}, Op{}, inUse(was)
+	}
+	defer free()
+	idle, used, err := s.visited(ctx, was, r.Child)
+	if err != nil {
+		return Created{}, Op{}, err
+	}
+	if used {
+		return Created{}, Op{}, inUse(was)
 	}
 	// Running again, as while its first run lived: no cleanup takes it.
-	op, ok, _, err := s.j.claim(ctx, was, KindCreate, nil)
-	if err != nil {
-		return Created{}, err
-	}
-	if !ok {
-		return Created{}, herr.Newf(CodeUncertain, "another operation took worktree %s", was.Path)
+	op, ok, used, err := s.j.claim(ctx, was, KindCreate, r.Child, idle)
+	switch {
+	case err != nil:
+		return Created{}, Op{}, err
+	case used:
+		return Created{}, Op{}, inUse(was)
+	case !ok:
+		return Created{}, Op{}, herr.Newf(CodeUncertain, "another operation took worktree %s", was.Path)
 	}
 	c := Created{Path: op.Path, Branch: op.Branch, BaseCommit: op.Base, released: &release{}}
 	// The parent may be gone, or have moved or lost its write access since: then
 	// the child edits but does not commit.
 	if t, terr := s.site(ctx, parent, ""); terr == nil && same(t.common, op.CommonDir) && t.writable(t.common) {
 		c.CommonDir = t.common
-		err = s.grantChild(ctx, r.Child, t.common)
+		if err := s.grantChild(ctx, r.Child, t.common); err != nil {
+			return Created{}, Op{}, errors.Join(err, s.j.put(context.WithoutCancel(ctx), was))
+		}
 	}
-	if err == nil {
-		_, err = activation.Effect("worktree.child", func() (cordis.Disposer, error) {
-			return func() error { return s.releaseChild(r.Child, op, c.released) }, nil
-		})
-	}
-	if err != nil {
-		s.ungrant(r.Child)
-		return Created{}, errors.Join(err, s.j.put(context.WithoutCancel(ctx), was))
-	}
-	return c, nil
+	return c, op, nil
 }
 
 // dropEmpty removes op's own checkout if no file was ever written to it, which

@@ -93,11 +93,11 @@ func (s *Seam) Cleanup(ctx context.Context, id session.ID, cause Cause) error {
 }
 
 func (s *Seam) clean(ctx context.Context, o Op, cause Cause) error {
-	idle, err := s.idle(ctx, o)
+	idle, _, err := s.idle(ctx, o, o.Session)
 	if err != nil {
 		return err
 	}
-	op, ok, used, err := s.j.claim(ctx, o, KindCleanup, idle)
+	op, ok, used, err := s.j.claim(ctx, o, KindCleanup, o.Session, idle)
 	if err != nil || !ok && !used {
 		return err
 	}
@@ -166,7 +166,7 @@ func (s *Seam) Unarchived(ctx context.Context, id session.ID) error {
 // remove removes op's checkout, or says why it must stay. The branch always
 // stays: only a create that failed, or its Restore, takes back a branch.
 func (s *Seam) remove(ctx context.Context, op Op) (reason string, err error) {
-	if s.occupied(op) {
+	if s.occupied(op, op.Session) {
 		return ReasonReferenced, nil
 	}
 	if _, err := os.Stat(op.Repository); errors.Is(err, os.ErrNotExist) {
@@ -214,7 +214,7 @@ func (s *Seam) remove(ctx context.Context, op Op) (reason string, err error) {
 		return ReasonReferenced, nil
 	}
 	defer free()
-	if used, err := s.referenced(ctx, op); err != nil {
+	if used, err := s.referenced(ctx, op, op.Session); err != nil {
 		return "", err
 	} else if used {
 		return ReasonReferenced, nil
@@ -278,11 +278,11 @@ func (s *Seam) look(ctx context.Context, op Op) (g *git, done func(), err error)
 	return &git{cfg: s.cfg, sb: s.d.Sandbox, policy: p}, done, nil
 }
 
-// occupied reports whether another live session here is in op's worktree without
-// having entered it; the journal's holds are claim's to check.
-func (s *Seam) occupied(op Op) bool {
+// occupied reports whether a live session here other than self is in op's worktree
+// without having entered it; the journal's holds are claim's to check.
+func (s *Seam) occupied(op Op, self session.ID) bool {
 	for _, x := range s.d.Sessions.Live() {
-		if x.ID() == op.Session {
+		if x.ID() == self {
 			continue
 		}
 		if wd, err := s.dir(x.ID()); err == nil && workdir.Inside(workdir.Resolved(op.Path), workdir.Resolved(wd.Path)) {
@@ -337,18 +337,18 @@ func (s *Seam) keeps(ctx context.Context, op Op, all map[string]store.Summary, i
 	return !archived, err
 }
 
-// idle are the enter rows in op's worktree of sessions that no longer exist or do
-// not keep it.
-func (s *Seam) idle(ctx context.Context, op Op) (map[string]Op, error) {
-	rows, err := s.j.rows(ctx, func(o Op) bool { return o.Kind == KindEnter && o.Session != op.Session && same(o.Path, op.Path) })
+// idle are the enter rows in op's worktree of sessions other than self that no
+// longer exist or do not keep it; kept is true when another one does.
+func (s *Seam) idle(ctx context.Context, op Op, self session.ID) (idle map[string]Op, kept bool, err error) {
+	rows, err := s.j.rows(ctx, func(o Op) bool { return o.Kind == KindEnter && o.Session != self && same(o.Path, op.Path) })
 	if err != nil || len(rows) == 0 {
-		return nil, err
+		return nil, false, err
 	}
 	all, err := s.sessions(ctx)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	idle := map[string]Op{}
+	idle = map[string]Op{}
 	for _, o := range rows {
 		keeps := false
 		_, err := s.d.Store.Stat(ctx, string(o.Session))
@@ -358,25 +358,25 @@ func (s *Seam) idle(ctx context.Context, op Op) (map[string]Op, error) {
 			err = nil
 		}
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
-		if !keeps {
+		if kept = kept || keeps; !keeps {
 			idle[o.ID] = o
 		}
 	}
-	return idle, nil
+	return idle, kept, nil
 }
 
-// referenced reports whether another session of the home, on any host or on
-// none, has its directory in op's worktree and keeps it.
-func (s *Seam) referenced(ctx context.Context, op Op) (bool, error) {
+// referenced reports whether a session of the home other than self, on any host or
+// on none, has its directory in op's worktree and keeps it.
+func (s *Seam) referenced(ctx context.Context, op Op, self session.ID) (bool, error) {
 	path := workdir.Resolved(op.Path)
 	all, err := s.sessions(ctx)
 	if err != nil {
 		return false, err
 	}
 	for id, x := range all {
-		if id == string(op.Session) {
+		if id == string(self) {
 			continue
 		}
 		// The header only says where the session started; its log, where it is.

@@ -7,10 +7,12 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/workdir"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/worktree"
 )
@@ -311,6 +313,183 @@ func TestRejoinRefusesAnotherCheckout(t *testing.T) {
 			wantReason(t, err, worktree.CodeNotFound)
 			if now := must(r.Pending(bg, h.ID())); len(rows) != 1 || !slices.Equal(now, rows) {
 				t.Fatalf("journal %+v, was %+v", now, rows)
+			}
+		})
+	}
+}
+
+// An activation that ends while its worktree is being made or taken over gets it
+// released, whether the end lets the acquisition finish or cancels it: the call
+// returns, and the seam goes on to serve the next one.
+//
+//dsh:test DH-T-XFORGE-13
+func TestChildReleasedDuringAcquisition(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		rejoin bool
+		end    func(f *cordis.Fiber, h *cordis.EffectHandle)
+		cancel bool
+	}{
+		"create, effect":     {false, func(_ *cordis.Fiber, h *cordis.EffectHandle) { h.Dispose() }, false},
+		"create, activation": {false, func(f *cordis.Fiber, _ *cordis.EffectHandle) { f.Dispose() }, true},
+		"rejoin, effect":     {true, func(_ *cordis.Fiber, h *cordis.EffectHandle) { h.Dispose() }, false},
+		"rejoin, activation": {true, func(f *cordis.Fiber, _ *cordis.EffectHandle) { f.Dispose() }, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t, worktree.Config{})
+			h := r.session(t)
+			call := func(x *cordis.Context) (worktree.Created, error) {
+				return r.ForChild(x, h.ID(), worktree.ChildRequest{Run: "run_1", Name: "kid", Child: "kid"})
+			}
+			if tc.rejoin {
+				c, end, err := r.forChild(t, h.ID(), worktree.ChildRequest{Run: "run_1", Name: "kid", Child: "kid"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				write(t, filepath.Join(c.Path, "new.txt"), "half\n")
+				end()
+				call = func(x *cordis.Context) (worktree.Created, error) {
+					return r.Rejoin(x, h.ID(), worktree.RejoinRequest{Child: "kid", Path: c.Path, Branch: c.Branch})
+				}
+			}
+			rows := must(r.Pending(bg, h.ID()))
+
+			var x *cordis.Context
+			f := must(r.root.Apply("child", func(c *cordis.Context) error { x = c; return nil }))
+			if err := f.Wait(); err != nil {
+				t.Fatal(err)
+			}
+			ended, begun := make(chan struct{}), false
+			r.box.before = func(sandbox.Policy, []string) error {
+				if begun {
+					return nil
+				}
+				begun = true
+				for _, e := range f.Effects() {
+					if strings.Contains(e.Label(), "worktree.child") {
+						go func() { defer close(ended); tc.end(f, e) }()
+						for e.Alive() {
+							time.Sleep(time.Millisecond)
+						}
+						return nil
+					}
+				}
+				close(ended)
+				t.Error("Git runs before the activation owns the worktree")
+				return nil
+			}
+			type result struct {
+				c   worktree.Created
+				err error
+			}
+			got := make(chan result, 1)
+			go func() {
+				c, err := call(x)
+				got <- result{c, err}
+			}()
+			var res result
+			select {
+			case res = <-got:
+			case <-time.After(3 * time.Minute): // Git may start slowly; a deadlock never ends
+				t.Fatal("the acquisition waits for its own release")
+			}
+			<-ended
+			if (res.err != nil) != tc.cancel || res.err == nil && !res.c.Released().Done {
+				t.Fatalf("got %+v, released %+v, %v", res.c, res.c.Released(), res.err)
+			}
+			now := must(r.Pending(bg, h.ID()))
+			if len(now) != len(rows) || tc.rejoin && (now[0].State != worktree.Retained || !exists(now[0].Path)) {
+				t.Fatalf("journal %+v, was %+v", now, rows)
+			}
+			if !tc.rejoin && len(branches(t, r.repo)) != 1 {
+				t.Fatalf("branches %v", branches(t, r.repo))
+			}
+			if _, _, err := r.forChild(t, h.ID(), worktree.ChildRequest{Run: "run_2", Name: "kid", Child: "kid2"}); err != nil {
+				t.Fatalf("the next child: %v", err)
+			}
+		})
+	}
+}
+
+// A kept checkout that another session has since come to is that session's: a
+// follow-up is refused, whenever it came, and neither its files, its directory nor
+// the journal change. Once it left, the follow-up gets the checkout.
+//
+//dsh:test DH-T-XFORGE-13
+func TestRejoinRefusesAnOccupiedCheckout(t *testing.T) {
+	t.Parallel()
+	enter := func(t *testing.T, r *rig, path string) session.Handle {
+		v := r.session(t)
+		must(r.Enter(bg, v.ID(), filepath.Base(path)))
+		return v
+	}
+	for name, tc := range map[string]struct {
+		come func(t *testing.T, r *rig, path string) session.Handle
+		// late: it comes, on another host, after the follow-up began to look.
+		late, closed bool
+	}{
+		"entered":              {come: enter},
+		"entered meanwhile":    {come: enter, late: true},
+		"entered, not open":    {come: enter, closed: true},
+		"started there":        {come: func(t *testing.T, r *rig, path string) session.Handle { return r.open(t, session.Header{Cwd: path}) }},
+		"started there, later": {come: func(t *testing.T, r *rig, path string) session.Handle { return r.open(t, session.Header{Cwd: path}) }, late: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			a, b := twoHosts(t)
+			h := a.session(t)
+			c, end, err := a.forChild(t, h.ID(), worktree.ChildRequest{Run: "run_1", Name: "kid", Child: "kid"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			write(t, filepath.Join(c.Path, "new.txt"), "half\n")
+			end()
+			q := worktree.RejoinRequest{Child: "kid", Path: c.Path, Branch: c.Branch}
+			host := a
+			if tc.late {
+				host = b
+			}
+			var v session.Handle
+			var rows []worktree.Op
+			come := func() {
+				v = tc.come(t, host, c.Path)
+				write(t, filepath.Join(c.Path, "visitor.txt"), "theirs\n")
+				if tc.closed {
+					a.active = map[session.ID]bool{v.ID(): true}
+					must(0, v.Close(bg))
+				}
+				rows = append(must(a.Pending(bg, h.ID())), must(a.Pending(bg, v.ID()))...)
+			}
+			if tc.late {
+				a.box.before = func(sandbox.Policy, []string) error {
+					if v == nil {
+						come()
+					}
+					return nil
+				}
+			} else {
+				come()
+				wantReason(t, a.Kept(bg, h.ID(), q), worktree.CodeUncertain)
+			}
+			_, _, err = a.rejoin(t, h.ID(), q)
+			wantReason(t, err, worktree.CodeUncertain)
+			if now := append(must(a.Pending(bg, h.ID())), must(a.Pending(bg, v.ID()))...); len(rows) == 0 || !slices.Equal(now, rows) {
+				t.Fatalf("journal %+v, was %+v", now, rows)
+			}
+			if got := string(must(os.ReadFile(filepath.Join(c.Path, "visitor.txt")))); got != "theirs\n" {
+				t.Fatalf("the visitor's file is %q", got)
+			}
+			if tc.closed {
+				a.active = nil // archived: it does not keep the checkout
+			} else {
+				if at := host.at(t, v.ID()); at != workdir.Resolved(c.Path) && at != c.Path {
+					t.Fatalf("the visitor is at %s", at)
+				}
+				host.remove(t, v)
+			}
+			if _, _, err := a.rejoin(t, h.ID(), q); err != nil {
+				t.Fatalf("after the visitor left: %v", err)
 			}
 		})
 	}

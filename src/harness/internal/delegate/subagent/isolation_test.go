@@ -32,6 +32,8 @@ import (
 type gitSeam struct {
 	sandbox.Service
 	fail string
+	// made, when set, sees each worktree before the run learns of it.
+	made func(worktree.Created)
 }
 
 func (g *gitSeam) Prepare(_ context.Context, _ sandbox.Policy, argv []string) (sandbox.Launch, error) {
@@ -71,15 +73,27 @@ func checkout(t *testing.T, dir string) string {
 // there before its worktree.
 type childlessWorktrees struct {
 	subagent.Worktrees
-	t  *testing.T
-	st store.Store
+	t   *testing.T
+	st  store.Store
+	box *gitSeam
 }
 
 func (w childlessWorktrees) ForChild(c *cordis.Context, parent session.ID, r worktree.ChildRequest) (worktree.Created, error) {
 	if _, err := w.st.Stat(bg, string(r.Child)); !errors.Is(err, store.ErrNotFound) {
 		w.t.Errorf("child %q exists before its worktree: %v", r.Child, err)
 	}
-	return w.Worktrees.ForChild(c, parent, r)
+	return w.seen(w.Worktrees.ForChild(c, parent, r))
+}
+
+func (w childlessWorktrees) Rejoin(c *cordis.Context, parent session.ID, r worktree.RejoinRequest) (worktree.Created, error) {
+	return w.seen(w.Worktrees.Rejoin(c, parent, r))
+}
+
+func (w childlessWorktrees) seen(c worktree.Created, err error) (worktree.Created, error) {
+	if err == nil && w.box.made != nil {
+		w.box.made(c)
+	}
+	return c, err
 }
 
 func newIsolationEnv(t *testing.T, dir string, turns ...fakemodel.Turn) (*env, agent.Ref) {
@@ -103,7 +117,7 @@ func openIsolationEnv(t *testing.T, dir string, res *sandboxtest.Resolver, box *
 	seam := must(worktree.New(bg, worktree.Config{}, worktree.Deps{Sessions: e.sess, Store: st, Workdir: e.wd,
 		Resolver: res, Sandbox: box, Views: e.views, Home: st}))
 	t.Cleanup(seam.Close)
-	e.with(subagent.Config{MaxDepth: 2}, subagent.WithSandbox(res), subagent.WithWorktrees(func() subagent.Worktrees { return childlessWorktrees{seam, t, st} }))
+	e.with(subagent.Config{MaxDepth: 2}, subagent.WithSandbox(res), subagent.WithWorktrees(func() subagent.Worktrees { return childlessWorktrees{seam, t, st, box} }))
 
 	var svc tools.Service
 	must(0, must(e.root.Inject([]string{tools.Key.Name()}, func(c *cordis.Context) (err error) {
@@ -500,6 +514,61 @@ func TestFailedWorktreeReleaseIsReported(t *testing.T) {
 			tc.want.Path, tc.want.Branch = run.Worktree.Path, run.Worktree.Branch
 			if *run.Worktree != tc.want {
 				t.Fatalf("worktree %+v, want %+v", *run.Worktree, tc.want)
+			}
+		})
+	}
+}
+
+// An owner that leaves right after the worktree was made or taken over, before the
+// run knows of it, settles the run with that worktree's branch, path and release.
+//
+//dsh:test DH-T-SUBAGENT-32
+func TestOwnerLeavesAsTheWorktreeIsMade(t *testing.T) {
+	for name, resume := range map[string]bool{"new": false, "follow-up": true} {
+		t.Run(name, func(t *testing.T) {
+			box := &gitSeam{}
+			var turns []fakemodel.Turn // the run whose owner leaves asks for none
+			if resume {
+				turns = []fakemodel.Turn{fakemodel.Calls(fakemodel.Tool("c1", "edit", `{}`)), fakemodel.Reply("edited")}
+			}
+			e, lead := openIsolationEnv(t, userRepo(t), &sandboxtest.Resolver{Default: sandbox.WorkspaceWrite}, box, turns...)
+			owner, c := e.component("C")
+			s, runs := e.isolated("kid", lead), 1
+			if resume {
+				settledSoon(t, must(e.rt.Start(c, s)))
+				s, runs = e.childOf("kid", lead), 2
+				s.Resume = true
+			}
+			var made worktree.Created
+			left := make(chan struct{})
+			box.made = func(w worktree.Created) {
+				made = w
+				if resume { // the release then differs from what the last run left
+					must(0, os.WriteFile(filepath.Join(w.Path, "a.txt"), []byte("one\n"), 0o644))
+				}
+				go func() { defer close(left); owner.Dispose() }()
+				for end := time.Now().Add(time.Minute); !w.Released().Done; time.Sleep(time.Millisecond) {
+					if time.Now().After(end) {
+						t.Error("the owner's end does not release the worktree")
+						return
+					}
+				}
+				time.Sleep(50 * time.Millisecond) // time for a settlement that does not wait
+			}
+			if _, err := e.rt.Start(c, s); err == nil {
+				t.Fatal("a run whose owner left started")
+			}
+			<-left
+			l := e.ledgerOf("lead").Runs
+			if len(l) != runs || !l[runs-1].Settled {
+				t.Fatalf("runs %+v", l)
+			}
+			want := subagent.Worktree{Path: made.Path, Branch: made.Branch}
+			if got := l[runs-1].Worktree; got == nil || *got != want || l[runs-1].Cleanup != subagent.CleanupOK {
+				t.Fatalf("settled %+v with worktree %+v, want %+v", l[runs-1], got, want)
+			}
+			if _, err := os.Stat(made.Path); err == nil {
+				t.Fatal("the checkout is still there")
 			}
 		})
 	}

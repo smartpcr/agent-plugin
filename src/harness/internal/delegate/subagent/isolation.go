@@ -217,29 +217,53 @@ func (m *manager) rejoin(ctx context.Context, a *activation, child session.ID) e
 }
 
 // enter is A4 of an isolated run: its worktree, an effect of the activation
-// fiber, becomes the directory the child is created in.
+// fiber, becomes the directory the child is created in. The run learns of it in the
+// acquisition of an effect older than the worktree's own, so an owner that leaves
+// meanwhile settles the run only once a.iso says what was made.
 func (a *activation) enter() error {
 	if !a.isolated {
 		return nil
 	}
+	var inner error
+	_, err := a.ctx.Effect("subagent.worktree", func() (cordis.Disposer, error) {
+		inner = a.acquire()
+		return nil, inner
+	})
+	if err != nil && inner == nil {
+		return errorf(CodePrepare, err, "child %q was released before it had its worktree", a.name)
+	}
+	return err
+}
+
+func (a *activation) acquire() (err error) {
+	defer func() {
+		if err != nil {
+			// A release already waiting settles the run as soon as this returns.
+			a.mu.Lock()
+			a.startErr = err
+			a.mu.Unlock()
+		}
+	}()
 	w := a.m.seam()
 	if w == nil {
 		return errorf(CodeIsolation, nil, "the worktree seam was unmounted")
 	}
+	var c worktree.Created
+	iso := isolation{}
 	if a.iso == nil {
-		c, err := w.ForChild(a.ctx, a.creator.Session, worktree.ChildRequest{Run: a.run, Name: a.name, Child: a.child})
-		if err != nil {
+		if c, err = w.ForChild(a.ctx, a.creator.Session, worktree.ChildRequest{Run: a.run, Name: a.name, Child: a.child}); err != nil {
 			return errorf(CodePrepare, err, "making the worktree of child %q", a.name)
 		}
-		a.iso = &isolation{made: &c}
 	} else {
-		c, err := w.Rejoin(a.ctx, a.iso.parent, a.rejoins())
-		if err != nil {
+		iso = *a.iso
+		if c, err = w.Rejoin(a.ctx, iso.parent, a.rejoins()); err != nil {
 			return errorf(CodeIsolation, err, "taking over the checkout of child %q", a.name)
 		}
-		a.iso.made = &c
 	}
-	p := a.iso.path()
-	a.cwd = workdir.WorkingDirectory{Path: p, Workspace: p, Root: p, State: workdir.Available}
+	iso.made = &c
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.iso = &iso
+	a.cwd = workdir.WorkingDirectory{Path: c.Path, Workspace: c.Path, Root: c.Path, State: workdir.Available}
 	return nil
 }

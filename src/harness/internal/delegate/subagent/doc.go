@@ -61,7 +61,8 @@
 // child is started with them. On Windows, where a root nobody granted is refused,
 // an external child gets its checkout alone, so there it edits and cannot commit.
 // A follow-up takes over the checkout its last run left, once Git confirms it is
-// still that run's checkout on that branch (refused otherwise), and releases it
-// anew when it settles. A release that fails settles with CleanupFailed; keeping
-// a dirty checkout is no failure.
+// still that run's checkout on that branch and no other session has come to it
+// (refused otherwise), and releases it anew when it settles. An owner that leaves
+// while the worktree is made settles the run with it, once it is released. A release
+// that fails settles with CleanupFailed; keeping a dirty checkout is no failure.
 package subagent
