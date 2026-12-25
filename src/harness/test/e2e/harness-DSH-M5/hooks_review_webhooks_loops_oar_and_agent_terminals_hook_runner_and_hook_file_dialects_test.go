@@ -62,6 +62,7 @@ const (
 	hrdFeature  = "hooks_review_webhooks_loops_oar_and_agent_terminals_hook_runner_and_hook_file_dialects.feature"
 	hrdTestdata = "../../../internal/x/hooks/testdata"
 	hrdLimit    = 2 * time.Second
+	hrdKill     = 5 * time.Second // what stopping a hung hook's tree may add to its limit
 	hrdBound    = 4096
 )
 
@@ -351,9 +352,12 @@ func (s *hrdState) fire() {
 }
 
 // settled checks what every attempt of h left in the log against the decision,
-// exit code (-1: none) and failure wanted, and returns the last one's run.
+// exit code (-1: none) and failure wanted, and returns the last one's run. A hung
+// hook must not be stopped before its limit, nor its last attempt long after it:
+// that one had both processes running, while the time of an earlier one may be a
+// slow start's, so it is only logged.
 func (s *hrdState) settled(h *hrdHook, decision string, exit int, failure hooks.Failure) (last hrdRun) {
-	for _, p := range h.tries {
+	for i, p := range h.tries {
 		runs := p.runs()
 		if len(runs) != 1 {
 			s.tb.Fatalf("the %s hook left %d runs in the log: %+v", h.name, len(runs), runs)
@@ -366,8 +370,16 @@ func (s *hrdState) settled(h *hrdHook, decision string, exit int, failure hooks.
 		if last.in.Point != h.at || last.out.Decision != decision || code != exit || last.out.Failure != failure {
 			s.tb.Errorf("the %s hook is logged as %+v and %+v (exit %d); want %s, exit %d, failure %q", h.name, last.in, last.out, code, decision, exit, failure)
 		}
-		if ms := last.out.DurationMs; h.o.Hang && ms < hrdLimit.Milliseconds() {
+		if !h.o.Hang {
+			continue
+		}
+		ms := last.out.DurationMs
+		s.tb.Logf("the %s hook, attempt %d of %d: stopped after %d ms", h.name, i+1, len(h.tries), ms)
+		if ms < hrdLimit.Milliseconds() {
 			s.tb.Errorf("the %s hook was stopped after %d ms, before its limit", h.name, ms)
+		}
+		if most := (hrdLimit + hrdKill).Milliseconds(); i == len(h.tries)-1 && ms > most {
+			s.tb.Errorf("the %s hook was stopped after %d ms, want at most %d", h.name, ms, most)
 		}
 	}
 	return last
