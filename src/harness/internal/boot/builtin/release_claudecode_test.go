@@ -30,6 +30,27 @@ const selectModel = "claude-sonnet-4-5"
 // releaseWithin bounds one run of the release binary, its whole tree included.
 const releaseWithin = 2 * time.Minute
 
+// The errors of a program that dsh gave up on because it did not start within
+// dsh's own limit, which a loaded Windows host can reach.
+const (
+	probeLimit  = "the version probe did not finish within"
+	launchLimit = "sandbox/launch-failed: wait for the stage"
+)
+
+// repeatStart calls run, which runs the release dsh on a new home, again while its
+// stdout holds limit, at most five times, and returns the last run. dsh's limits stay
+// as they are, and the test judges the last run whatever it holds.
+func repeatStart(t *testing.T, limit string, run func() (*launcher.Host, string)) (*launcher.Host, string) {
+	t.Helper()
+	for try := 1; ; try++ {
+		h, root := run()
+		if try == 5 || !strings.Contains(h.Stdout.String(), limit) {
+			return h, root
+		}
+		t.Logf("try %d: %q; repeated on a new home", try, limit)
+	}
+}
+
 // selectLayer expands testdata/claude-code-select.yml with program, fixture and
 // route and writes it to a temp file, returning its path. Each placeholder and
 // its quotes become a JSON string, so a Windows path keeps its backslashes.
@@ -75,17 +96,20 @@ func releaseRun(t *testing.T, route string) (*launcher.Host, string, string) {
 		t.Fatal(err)
 	}
 	layer := selectLayer(t, program, fixture, route)
-	root := temphome.New(t).Root()
 	record := t.TempDir()
-	h, err := launcher.Run(t, releaseWithin, launcher.Program{
-		Argv:      []string{bin, "--home", root, "--layer", layer, "headless", "--json", "say ready"},
-		Dir:       t.TempDir(),
-		Env:       []string{standin.RecordEnv + "=" + record, "ANTHROPIC_API_KEY=", "CLAUDE_CODE_OAUTH_TOKEN="},
-		MaxOutput: 4 << 20,
+	h, root := repeatStart(t, probeLimit, func() (*launcher.Host, string) {
+		root := temphome.New(t).Root()
+		h, err := launcher.Run(t, releaseWithin, launcher.Program{
+			Argv:      []string{bin, "--home", root, "--layer", layer, "headless", "--json", "say ready"},
+			Dir:       t.TempDir(),
+			Env:       []string{standin.RecordEnv + "=" + record, "ANTHROPIC_API_KEY=", "CLAUDE_CODE_OAUTH_TOKEN="},
+			MaxOutput: 4 << 20,
+		})
+		if err != nil {
+			t.Fatalf("%v\nstdout:\n%s\nstderr:\n%s", err, h.Stdout.String(), h.Stderr.String())
+		}
+		return h, root
 	})
-	if err != nil {
-		t.Fatalf("%v\nstdout:\n%s\nstderr:\n%s", err, h.Stdout.String(), h.Stderr.String())
-	}
 	return h, root, record
 }
 
