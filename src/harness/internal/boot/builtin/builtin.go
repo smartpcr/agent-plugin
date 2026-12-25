@@ -157,13 +157,12 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/ssh/remoteexec"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/ssh/remotefs"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/terminal"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/x/autoreview"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/browsercdp"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/browsermcp"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/computermcp"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/hooks"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/sessionshare"
-
-	"github.com/smartpcr/agent-plugin/src/harness/internal/x/autoreview"
 )
 
 // Boot is the boot family's items.
