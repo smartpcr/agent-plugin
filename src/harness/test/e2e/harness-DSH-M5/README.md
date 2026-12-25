@@ -104,6 +104,22 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   `testdata/forge-e2e-timing-20261220T1030Z.txt` records Forge's command,
   `go test -count=1 -tags e2e -run '^TestE2E_..._claude_code_and_codex_children$' ./...` from
   `src/harness` (16 cores), with its output, `elapsed: 415 s` and `exit: 0` (this package 196.104s).
+- `browser_use_computer_use_and_voice_cdp_browser_provider.feature` and its `_test.go` (Stage 6.2,
+  `x.browser.cdp`, C204) start the real Chrome that `browser.Require` finds (`service:chromium`):
+  `DSH_BROWSER`, else the installed one; without one they fail. The conformance scenario runs the browser
+  conformance suite on `x/browsercdp` and looks at each Chrome it opens: command line, process tree and TCP
+  listeners. The other three run the `dsh` built from this checkout (`testkit/dshbin`, `testkit/launcher`)
+  with a scripted model: two kill the host process alone and start `dsh` again on the same home, one
+  clicks a download. "On Windows" is proved only by a run on Windows; each `evidence:` line names the OS.
+  Chrome usually ends with its killed host, whose debugging pipe closes, so "Host kill leaves no Chrome"
+  sees the sweep by the profile it removes. "Restart ends a Chrome that outlived its host" proves the
+  sweep's kill: before `dsh` starts again it starts a Chrome without a debugging pipe on that profile and
+  names it in the owner file, and that Chrome must end by a kill (an exit of its own has code 0). Each
+  scenario passes only when its trace names every feature step in order, each `-> done.`.
+  `testdata/forge-e2e-timing-20261225T0555Z.txt` records Forge's command,
+  `go test -count=1 -tags e2e -run '^TestE2E_..._cdp_browser_provider$' ./...` from `src/harness`
+  (16 cores), with its output, `elapsed: 458 s` and `exit: 0` (this package 220.637s);
+  `testdata/forge-e2e-timing-20261225T0529Z.txt` is the run before the restart scenario was added.
 - `browser_use_computer_use_and_voice_browser_mcp_swap.feature` and its `_test.go` (Stage 6.3,
   `x.browser.mcp`) build `testkit/stubmcp` (`service:stub-mcp`) and run it as the playwright recipe's
   server, one stdio child per session, over the stubmcp fixture site on a loopback listener. They run the
