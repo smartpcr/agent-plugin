@@ -1038,6 +1038,8 @@ const (
 	SettingsFieldSharingKindsHelp   Key = "settings.field.host.sharing.config.kinds.help"
 	SettingsFieldDefaultPreset      Key = "settings.field.permission.presets.config.defaultPreset"
 	SettingsFieldDefaultPresetHelp  Key = "settings.field.permission.presets.config.defaultPreset.help"
+	SettingsFieldHooksTrusted       Key = "settings.field.x.hooks.config.trusted"
+	SettingsFieldHooksTrustedHelp   Key = "settings.field.x.hooks.config.trusted.help"
 	SettingsPluginsSourceChanged    Key = "settings.plugins.source-changed"
 	SettingsPluginsExit             Key = "settings.plugins.exit"
 	SettingsPluginsRestarts         Key = "settings.plugins.restarts"
@@ -1326,6 +1328,7 @@ var keys = []Key{
 	SettingsFieldPersonaPrefix, SettingsFieldPersonaPrefixHelp, SettingsFieldPersonaSuffix, SettingsFieldPersonaSuffixHelp,
 	SettingsFieldSharingOff, SettingsFieldSharingOffHelp, SettingsFieldSharingKinds, SettingsFieldSharingKindsHelp,
 	SettingsFieldDefaultPreset, SettingsFieldDefaultPresetHelp,
+	SettingsFieldHooksTrusted, SettingsFieldHooksTrustedHelp,
 	SettingsProviders, SettingsProvidersOff, SettingsProvidersNone, SettingsProvidersConsent, SettingsProvidersConsentGo, SettingsProvidersBaseURL, SettingsProvidersVendor, SettingsProvidersFrom, SettingsProvidersKey, SettingsProvidersKeySet, SettingsProvidersKeyUnset, SettingsProvidersKeyHelp, SettingsProvidersKeySave, SettingsProvidersModels, SettingsProvidersModelsSave, SettingsProvidersRemove, SettingsProvidersRemoveKey, SettingsProvidersReadOnly, SettingsProvidersAdd, SettingsProvidersProtocol, SettingsProvidersID, SettingsProvidersAddSave, SettingsProvidersAddHelp, SettingsProvidersSaved, SettingsProvidersFailed, SettingsProvidersStale, SettingsProvidersNeedConsent, SettingsProvidersKeyEmpty, SettingsProvidersKeyEnv,
 	SettingsPlugins, SettingsPluginsOff, SettingsPluginsNone, SettingsPluginsState, SettingsPluginsStopped, SettingsPluginsOffLaunch,
 	SettingsPluginsDisabled, SettingsPluginsGranted, SettingsPluginsGrantedNone, SettingsPluginsProtected, SettingsPluginsAdd,

@@ -574,6 +574,8 @@
   "settings.skills.incomplete": "部分来源无法读取；此列表可能缺少技能。",
   "settings.field.permission.presets.config.defaultPreset": "默认权限预设",
   "settings.field.permission.presets.config.defaultPreset.help": "新会话固定使用的预设；不能为 auto。",
+  "settings.field.x.hooks.config.trusted": "已批准的项目钩子文件",
+  "settings.field.x.hooks.config.trusted.help": "所有者批准的每个项目钩子文件及其内容的 SHA-256；文件更改后，重新批准前不会运行。",
   "settings.field.web.service.config.searchProvider": "网页搜索提供方",
   "settings.field.web.service.config.searchProvider.help": "网页搜索使用的提供方；留空为自动。",
   "settings.field.web.service.config.fetchProvider": "网页抓取提供方",
