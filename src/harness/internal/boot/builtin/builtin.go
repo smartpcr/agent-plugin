@@ -549,12 +549,14 @@ func Human() []catalog.Item {
 	}
 }
 
-// Permission is the permission family's items: the guard of the preset auto, which
-// core.yml mounts in every profile, and the permission preset table (C34).
-// Registered in the build catalogue so a layer's table is checked at config load
-// (a default that names no preset is status 78).
+// Permission is the permission family's items: the permission preset table
+// (C34). Registered in the build catalogue so a layer's table is checked at
+// config load (a default that names no preset is status 78). It waits on inject for
+// human.approval, which the web layer mounts; without human.command it does all but
+// the /permission command.
 func Permission() []catalog.Item {
 	return []catalog.Item{
+		// The guard of the preset auto, which core.yml mounts in every profile.
 		{Name: permission.GuardName, Component: permission.GuardComponent, Provides: []string{permission.SelectionsKey.Name()}},
 		{Name: permission.Name, Component: permission.Component, Config: reflect.TypeFor[permission.Config](), Provides: []string{permission.Key.Name()}},
 	}
