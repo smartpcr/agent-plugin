@@ -1123,3 +1123,16 @@ No fields.
 | `inviteTTL` | string |  |  |  |
 | `maxShares` | integer |  |  |  |
 | `auditKept` | integer |  |  |  |
+
+## x.worktree.service
+
+| Field | Kind | Required | Live | Secret |
+|---|---|---|---|---|
+| `retainOnArchive` | boolean |  |  |  |
+| `directory` | string |  |  |  |
+| `namePrefix` | string |  |  |  |
+| `gitCommand` | string |  |  |  |
+| `timeout` | string |  |  |  |
+| `grace` | string |  |  |  |
+| `maxOutputBytes` | integer |  |  |  |
+| `reapInterval` | string |  |  |  |

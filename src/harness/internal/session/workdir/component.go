@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/views"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/fs"
@@ -28,6 +29,10 @@ var ServiceKey = cordis.NewServiceKey[*Service]("session.workdir.service")
 // fs.Key at each call (liveSeam), and a replaced provider is used from the next
 // call without reloading this component. A check made while no provider is
 // mounted fails as a seam failure (fs/io), never as the directory's absence.
+//
+// It also keeps this host's sessions out of a directory another host is removing
+// (Moves), through whichever session store is mounted when they move, start or are
+// reopened.
 var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) error {
 	reg, err := views.Key.Get(ctx)
 	if err != nil {
@@ -35,6 +40,14 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 	}
 	s, err := New(reg, liveSeam{ctx})
 	if err != nil {
+		return err
+	}
+	moves := &liveMoves{ctx: ctx}
+	s.AddGuard(moves.guard)
+	if _, err := session.Created.On(ctx, func(_ *cordis.Context, a session.CreatedArgs) error {
+		life := ctx.Lifetime()
+		return moves.admit(life, func() (string, error) { return s.at(life, a.Session) })
+	}); err != nil {
 		return err
 	}
 	if _, err := Key.Provide(ctx, s); err != nil {

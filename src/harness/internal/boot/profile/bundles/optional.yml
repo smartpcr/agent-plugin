@@ -484,6 +484,20 @@
   reason: >-
     The eight exclusive computer_* tools over computer.service; off by default
     with the seam it drives.
+# Session worktrees (X2, DH-D-XFORGE-1 and -2, C208) are experimental (M5-OPT-1):
+# only the default-off optional bundle x.worktree mounts them, which no shipped
+# profile stacks.
+- name: x.worktree.service
+  owner: X2
+  reason: >-
+    Git worktrees a session creates, enters and leaves, with the cleanup of the
+    ones it owns; it changes the user's repository, so only x.worktree.yml, turned
+    on, mounts it.
+- name: x.worktree.tools
+  owner: X2
+  reason: >-
+    The enter_worktree and exit_worktree tools over x.worktree.service; mounted
+    with it by x.worktree.yml.
 # The computer-use adapter (X4, DH-D-XCUA-1, C203) starts the operator's
 # computer-use MCP server and drives the desktop; only the default-off optional
 # bundle x.computermcp mounts it, which no shipped profile stacks.

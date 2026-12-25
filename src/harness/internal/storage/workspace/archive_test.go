@@ -485,6 +485,105 @@ func TestFailedConfirmRollsBack(t *testing.T) {
 	}
 }
 
+// OnArchived hears each archive that stands, and none that was refused or failed.
+func TestOnArchivedHearsConfirmedArchivesOnly(t *testing.T) {
+	for name, c := range map[string]struct {
+		a    *workspace.Archiver
+		want int
+	}{
+		"confirmed": {workspace.NewArchiver(workspace.NewMemoryMarks()), 1},
+		"refused":   {workspace.NewArchiver(workspace.NewMemoryMarks(), busy{}), 0},
+		"failed":    {workspace.NewArchiver(failConfirm{workspace.NewMemoryMarks()}), 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var heard []session.ID
+			c.a.OnArchived(func(id session.ID) { heard = append(heard, id) })
+			err := c.a.Archive(bg, "s", workspace.ArchiveOptions{})
+			if len(heard) != c.want || (err == nil) != (c.want == 1) {
+				t.Fatalf("heard %v, archive error %v; want %d archive heard", heard, err, c.want)
+			}
+		})
+	}
+}
+
+// OnUnarchived runs once the session is no longer archived and before Unarchive
+// returns; when what it waits for does not settle, the archive stands.
+func TestOnUnarchivedHearsClearedMarks(t *testing.T) {
+	marks := workspace.NewMemoryMarks()
+	a := workspace.NewArchiver(marks)
+	if err := a.Archive(bg, "s", workspace.ArchiveOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	slow, calls := errors.New("the cleanup is not done"), 0
+	a.OnUnarchived(func(ctx context.Context, id session.ID) error {
+		calls++
+		if f, err := marks.Flags(ctx, id); err != nil || f.Archive == workspace.ArchiveArchived {
+			t.Errorf("heard with flags %+v, %v; want the mark cleared", f, err)
+		}
+		return slow
+	})
+	if err := a.Unarchive(bg, "s"); !errors.Is(err, slow) || calls != 1 {
+		t.Fatalf("Unarchive = %v after %d calls, want the listener's error once", err, calls)
+	}
+	if f := must(marks.Flags(bg, "s")); f.Archive != workspace.ArchiveArchived {
+		t.Fatalf("a failed unarchive left %+v, want the session archived", f)
+	}
+}
+
+// No step is admitted while an unarchive waits for what the archive started, and
+// an archive that comes meanwhile is not undone.
+func TestUnarchiveBlocksStepsUntilSettled(t *testing.T) {
+	e := newAgentEnv(t, false)
+	must(workspace.GuardSteps(e.root, e.marks, nil))
+	a, _ := e.reg.Get(e.id)
+	step := func() agent.PreStepDecision {
+		return must(agent.AskPreStep(e.root, a.ScopeKey(), agent.PreStepRequest{Ctx: bg, Agent: a.Ref(), Turn: 1, Step: 1}))
+	}
+	waiting, settled := make(chan struct{}, 1), make(chan struct{})
+	e.arch.OnUnarchived(func(context.Context, session.ID) error {
+		waiting <- struct{}{}
+		<-settled
+		return nil
+	})
+	unarchive := func() <-chan error {
+		done := make(chan error, 1)
+		var wg sync.WaitGroup
+		t.Cleanup(wg.Wait)
+		wg.Go(func() { done <- e.arch.Unarchive(bg, e.id) })
+		<-waiting
+		return done
+	}
+	release := sync.OnceFunc(func() { close(settled) })
+	t.Cleanup(release)
+
+	if err := e.arch.Archive(bg, e.id, workspace.ArchiveOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	done := unarchive()
+	if d := step(); isEnter(d) {
+		t.Fatal("a step was admitted while the unarchive waited")
+	}
+	release()
+	if err := <-done; err != nil || !isEnter(step()) {
+		t.Fatalf("after the unarchive (%v) the step is %#v", err, step())
+	}
+
+	if err := e.arch.Archive(bg, e.id, workspace.ArchiveOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	settled = make(chan struct{})
+	release = sync.OnceFunc(func() { close(settled) })
+	t.Cleanup(release)
+	done = unarchive()
+	if err := e.arch.Archive(bg, e.id, workspace.ArchiveOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	release()
+	if err := <-done; !errors.Is(err, workspace.ErrArchiveConflict) || isEnter(step()) {
+		t.Fatalf("an unarchive an archive overtook = %v, step %#v", err, step())
+	}
+}
+
 // DH-T-STORAGE-17: archiving clears the pin only when the archive stands. A
 // refused or failed archive leaves a pinned session pinned, an unpin while an
 // archive is deciding stands, and a confirmed archive clears the pin. Through

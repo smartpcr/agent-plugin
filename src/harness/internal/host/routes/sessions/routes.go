@@ -148,6 +148,8 @@ type Deps struct {
 	// Sessions closes the turn a dead writer left open before session.open
 	// draws it; nil, or a lookup that finds nothing, closes nothing.
 	Sessions func() (session.Service, bool)
+	// Deleted is told of each session session.delete removed; nil tells no one.
+	Deleted func(session.ID)
 	// Log reports a failure answered 500, and what the routes' own transcript
 	// could not fold or draw (with its cause).
 	Log func(format string, args ...any)
@@ -1019,6 +1021,9 @@ func (h *handlers) delete(rq *web.Request) web.Response {
 	}
 	if err := st.Delete(rq.Context(), string(sessionOf(rq)), store.DeleteOptions{}); err != nil {
 		return h.fail(rq, err)
+	}
+	if h.d.Deleted != nil {
+		h.d.Deleted(sessionOf(rq))
 	}
 	return web.NoContent()
 }
