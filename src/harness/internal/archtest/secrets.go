@@ -43,6 +43,10 @@ var RevealCallers = []string{
 	// revocation the refresh token, or the access token when the grant has
 	// none. read decodes the grant record, which holds no token.
 	"internal/connect/mcp/oauth",
+	// The GitHub webhook endpoint (DH-D-XHOOKS-5): Reveal() is called once, in
+	// endpoint.receive, inside Store.Use, straight into the HMAC key that checks a
+	// request's signature; the secret is never sent, logged or kept.
+	"internal/x/webhook/github",
 }
 
 // EnvWriter is the directory, relative to the harness module root, below which

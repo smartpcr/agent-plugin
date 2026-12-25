@@ -830,6 +830,19 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   `GOWORK=off go -C src/harness test -v -count=1 -timeout 30m -tags e2e -run '^TestE2E_evidence_record_repair_recovery_hook_trust_status_and_label_repair_on_main$' ./test/e2e/harness-DSH-M5/`.
   `testdata/htr/gate-run.txt` records Forge's gate, the same test with `./...` from `src/harness` and no `-v`
   or `-timeout`, with the SHA-256 of both files, its output, elapsed time and exit code.
+- `evidence_record_repair_recovery_preflight_layer_input_and_stalled_server_test_repairs_on_main` (prefix `pts`)
+  proves Stage 22.4 (P-230): the hook scenario reads `DSH_SCENARIO_PREFLIGHT_LAYER` with `need(`, and the stalled
+  server test waits for the stub's `initialized` before it ends the query. Scenario 1 runs the gate's
+  `TestS17InputsValueShapes` and the scenario vet in a clean worktree of the merged PR's head. Scenario 2 runs
+  the stalled server test at commit C and at `<B>` with a stub that starts 3 s late, which must fail at `<B>`,
+  then the `-race` command and the analyzer check at C. Scenario 3 checks C's diff and the PR's *Test repairs
+  (P-230)* block; only it needs a signed-in `gh`, and it fails without one. All need a full-history clone and
+  fetch `origin/main`; scenario 2 needs cgo. A run takes about seven minutes when the go cache holds nothing for
+  the worktrees' paths. The suite uses `mcr`'s command runner, `gh` reads and step trace, and `tcr`'s overlay.
+  `TestPts*` hold the negative cases, and P-230 (1) (c)'s comment-line case, which the PR is not:
+  `GOWORK=off go -C src/harness test -v -count=1 -timeout 30m -tags e2e -run '^TestE2E_evidence_record_repair_recovery_preflight_layer_input_and_stalled_server_test_repairs_on_main$' ./test/e2e/harness-DSH-M5/`.
+  `testdata/pts/gate-run.txt` records Forge's gate, the same test with `./...` from `src/harness` and no `-v`
+  or `-timeout`, with the SHA-256 of both files, its output, elapsed time and exit code.
 - `external_children_client_tools_connectors_and_authored_plugins_plugin_and_connector_guarded_rehearsal`
   (prefix `pcg`) proves Stage 5.10 (DH-S-52, P-213, P-214). The sign-out scenarios run `mcp.fleet`, the
   connections page's routes and a stored session in process, on the kit's stub MCP servers and fake issuer.
@@ -861,6 +874,17 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   proves nothing of bubblewrap. `testdata/hrd/gate-run-wsl.txt` is the command above on the WSL lane, on
   commit `39e42c42` with the same two files: `backend bwrap`, and the held hook's write refused with
   `read-only file system`.
+- `hooks_review_webhooks_loops_oar_and_agent_terminals_webhook_runtime_and_github_ingress` (prefix `wgi`)
+  proves Stage 8.3: the `web` profile with the shipped `x.webhook.yml` bundle, turned on by an operator layer,
+  receives `webhooksender`'s deliveries on its dedicated loopback listener. A malformed body with a wrong or
+  missing signature gets 401; the same body rightly signed gets 400, which shows the 401 came before the parse.
+  The one session and the one `webhook.deliveries` row are read from the temp home's SQLite file after the
+  host stops. The HMAC secret is generated per scenario; `DSH_WEBHOOK_SECRET` is never read. It needs no
+  network and no external program, and uses the `mapc` suite's scenario TB and the `mcr` suite's step trace:
+  `GOWORK=off go -C src/harness test -v -count=1 -tags e2e -run '^TestE2E_hooks_review_webhooks_loops_oar_and_agent_terminals_webhook_runtime_and_github_ingress$' ./test/e2e/harness-DSH-M5/`.
+  `testdata/wgi/gate-run.txt` records Forge's gate on Windows, the same test with `./...` from `src/harness` and
+  no `-v`, with the SHA-256 of both files, its output, elapsed time and exit code, then a `-v` run of this
+  package for the step trace.
 
 Each later stage adds its `<feature>.feature` and `<feature>_test.go` pair here. No other file declares a
 `TestMain`. The scenarios a suite exercises against real external programs are the indexed `DH-E-*`

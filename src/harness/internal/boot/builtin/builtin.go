@@ -6,6 +6,9 @@ package builtin
 import (
 	"reflect"
 
+	"github.com/smartpcr/agent-plugin/src/harness/internal/x/webhook"
+	webhookgithub "github.com/smartpcr/agent-plugin/src/harness/internal/x/webhook/github"
+
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent/driver"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/agentpreset"
@@ -162,6 +165,8 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/computermcp"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/hooks"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/sessionshare"
+	xworktree "github.com/smartpcr/agent-plugin/src/harness/internal/x/worktree"
+	worktreetools "github.com/smartpcr/agent-plugin/src/harness/internal/x/worktree/tools"
 )
 
 // Boot is the boot family's items.
@@ -501,17 +506,26 @@ func Computer() []catalog.Item { return []catalog.Item{computer.Item(), computer
 //   - x.computer.mcp (X4, DH-D-XCUA-1, C203), the computer-use adapter, one
 //     provider over the operator's computer-use MCP server, inserted by
 //     bundles/x.computermcp.yml;
+//   - x.webhook (C216, DH-D-XHOOKS-4), which starts sessions from verified
+//     deliveries, and x.webhook.github (C217, DH-D-XHOOKS-5), the GitHub endpoint on
+//     its dedicated listener, inserted by bundles/x.webhook.yml;
 //   - x.hooks (C214, DH-D-XHOOKS-2), the Claude Code and Codex hook files a layer
 //     lists, inserted by bundles/x.hooks.yml;
 //   - x.session-share (C228, DH-D-XSHARE-1), the read-only live session share, which
-//     a layer inserts.
+//     a layer inserts;
+//   - x.worktree.service and x.worktree.tools (DH-D-XFORGE-1, C208), Git worktrees a
+//     session enters and leaves, inserted by bundles/x.worktree.yml.
 func X() []catalog.Item {
 	return []catalog.Item{
 		browsercdp.Item(),
 		browsermcp.Item(),
 		computermcp.Item(),
+		webhook.Item(),
+		webhookgithub.Item(),
 		hooks.Item(),
 		{Name: sessionshare.Name, Component: sessionshare.Component, Config: reflect.TypeFor[sessionshare.Config](), Provides: []string{sessionshare.Key.Name()}},
+		xworktree.Item(),
+		worktreetools.Item(),
 	}
 }
 
@@ -541,9 +555,9 @@ func Human() []catalog.Item {
 
 // Permission is the permission family's items: the permission preset table
 // (C34). Registered in the build catalogue so a layer's table is checked at
-// config load (a default that names no preset is status 78); like cycle C-3 it
-// waits on inject in the dsh binary until session.core, human.approval and
-// human.command have catalogue items.
+// config load (a default that names no preset is status 78). It waits on inject for
+// human.approval, which the web layer mounts; without human.command it does all but
+// the /permission command.
 func Permission() []catalog.Item {
 	return []catalog.Item{
 		{Name: permission.Name, Component: permission.Component, Config: reflect.TypeFor[permission.Config](), Provides: []string{permission.Key.Name()}},

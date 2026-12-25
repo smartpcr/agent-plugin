@@ -237,7 +237,7 @@ The kind `account-notices` (polling a vendor account for notices) was withdrawn 
 
 | Config struct | Fields and defaults (`live` = applied without restart) | Replaces |
 |---|---|---|
-| `listen.Config` | `Bind` `127.0.0.1`; `Port` 3080; `TLS{CertFile, KeyFile}` none; `AllowInsecureRemote` false; `TrustedHosts` none; `PublicURL` none; `Compression{Mode none, Level 1, MinBytes 1024}`; `ReadHeaderTimeout` 10 s; `IdleTimeout` 120 s; `MaxHeaderBytes` 64 KiB; `ShutdownGrace` 5 s | `UP-CFG-dsh-host-webserver` |
+| `listen.Config` | `Bind` `127.0.0.1`; `Port` 3080; `TLS{CertFile, KeyFile}` none; `AllowInsecureRemote` false; `TrustedHosts` none; `PublicURL` none; `Compression{Mode none, Level 1, MinBytes 1024}`; `ReadHeaderTimeout` 10 s; `ReadTimeout` none (set in code, for the webhook ingress only); `IdleTimeout` 120 s; `MaxHeaderBytes` 64 KiB; `ShutdownGrace` 5 s | `UP-CFG-dsh-host-webserver` |
 | `auth.Config` | `CookieMaxAge` 30 days (minimum 1); `LaunchTokenTTL` 10 minutes | `UP-CFG-dsh-host-authentication-token` |
 | none | The desktop provider is not built | `UP-CFG-dsh-host-authentication-desktop` |
 | none | Assets are embedded; there is no directory to point at | `UP-CFG-dsh-host-frontend-static` |
