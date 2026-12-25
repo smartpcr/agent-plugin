@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -761,5 +762,50 @@ func TestRootDiscoveryFailureRecordsNothing(t *testing.T) {
 	}
 	if cs, _ := changes(t, h); len(cs) != 1 || cs[0].Root != repo || cs[0].Cause != workdir.CauseResolve {
 		t.Fatalf("log %+v, want one resolve change to the real root", cs)
+	}
+}
+
+// A guard is asked before a move is recorded. Its refusal changes nothing, and
+// it hears of a move it let through only once that is on disk or was not made.
+func TestGuardSeesEachMoveUntilItIsDurable(t *testing.T) {
+	base := t.TempDir()
+	a, b := filepath.Join(base, "a"), filepath.Join(base, "b")
+	seam := fstest.NewMemFS()
+	for _, d := range []string{a, b} {
+		if err := seam.Mkdir(d); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r := newRig(t, memstore.New(), seam, time.Now)
+	h := &flakyFlush{Session: r.create(t, a)}
+	must(r.wd.Attach(bg, h, nil))
+	errBusy := errors.New("busy")
+	var refuse error
+	asked, settled := []string{}, 0
+	remove := r.wd.AddGuard(func(_ context.Context, id session.ID, dir string) (func(), error) {
+		if id != h.ID() {
+			t.Errorf("asked about session %s", id)
+		}
+		asked = append(asked, dir)
+		return func() { settled++ }, refuse
+	})
+
+	refuse = errBusy
+	n := h.Len()
+	if _, err := r.wd.Change(bg, h.ID(), b); !errors.Is(err, errBusy) || h.Len() != n || settled != 0 {
+		t.Fatalf("refused move: %v, %d events were %d, settled %d", err, h.Len(), n, settled)
+	}
+	refuse = nil
+	h.fail = 1
+	if _, err := r.wd.Change(bg, h.ID(), b); !herr.Has(err, workdir.CodeUndurable) || settled != 0 {
+		t.Fatalf("unflushed move: %v, settled %d", err, settled)
+	}
+	if wd := must(r.wd.Ensure(bg, h.ID())); wd.Path != b || settled != 1 {
+		t.Fatalf("after the flush the session is at %s, settled %d", wd.Path, settled)
+	}
+	remove()
+	must(r.wd.Change(bg, h.ID(), a))
+	if !slices.Equal(asked, []string{b, b}) || settled != 1 {
+		t.Fatalf("asked %q, settled %d", asked, settled)
 	}
 }

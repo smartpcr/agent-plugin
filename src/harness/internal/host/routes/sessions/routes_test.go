@@ -731,10 +731,15 @@ func TestDeletingASessionTheHostHoldsIdle(t *testing.T) {
 	if _, ok := h.reg.Get(c.Session); !ok {
 		t.Fatal("the created session is not held by the host")
 	}
+	var told []session.ID
+	must(session.Deleted.On(h.root, func(_ *cordis.Context, id session.ID) error { told = append(told, id); return nil }))
 	if code, body := send(t, h, http.MethodDelete, "/sessions/"+string(c.Session), url.Values{}, false); code != http.StatusNoContent {
 		t.Fatalf("DELETE: %d %s, want 204", code, body)
 	}
 	if _, err := h.st.Stat(ctx, string(c.Session)); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("the deleted session stats %v, want not found", err)
+	}
+	if len(told) != 1 || told[0] != c.Session {
+		t.Fatalf("session.Deleted told of %v, want the deleted session once", told)
 	}
 }
