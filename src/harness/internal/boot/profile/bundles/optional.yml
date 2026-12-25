@@ -11,9 +11,9 @@
 # the per-host, per-server and per-connector components.
 #
 # The rows below are the title model (C56) and the permission table (C34). Each
-# belongs to base.yml; the title model's layer entry lands with its own follow-up
-# (the SDK layer disables it), and the permission table waits on inject for
-# services no catalogue item provides yet (human.approval, human.command).
+# belongs to base.yml; each one's layer entry lands with its own follow-up (the SDK
+# layer disables the title model). A layer can insert the permission table today:
+# it needs human.approval, and human.command only for its /permission command.
 - name: session.title.llm
   owner: A01
   reason: >-
@@ -23,8 +23,9 @@
 - name: permission.presets
   owner: A17
   reason: >-
-    Host-plane member (base.yml), the permission preset table (C34); waits on
-    human.approval and human.command, not yet in the catalogue.
+    Host-plane member (base.yml), the permission preset table (C34); its base.yml
+    entry is a follow-up. A layer over a profile that mounts human.approval may
+    insert it, as x.webhook's sessions need.
 # The claude-code route (DH-D-LLM-12, K1 of DSH-M2-GAPS) sends every model
 # request through the user's signed-in Claude Code client, off the machine, so no
 # shipped profile or preset mounts it (INV-G1): a configuration layer inserts it.
@@ -540,6 +541,18 @@
     Runs existing Claude Code and Codex hook files, which can veto prompts and
     tool calls; an operator lists each file, so only the optional bundle x.hooks,
     turned on, mounts it.
+# Webhooks (X5, DH-D-XHOOKS-4 and -5, C216, C217) let another service start a
+# session; only the default-off optional bundle x.webhook mounts them.
+- name: x.webhook
+  owner: X5
+  reason: >-
+    Starts unattended sessions from verified deliveries and opens a listener of
+    its own, so only the optional bundle x.webhook, turned on, mounts it.
+- name: x.webhook.github
+  owner: X5
+  reason: >-
+    The GitHub endpoint on that listener; it needs a webhook secret, so only the
+    optional bundle x.webhook, turned on, mounts it.
 # The OTLP log exporter (DH-D-HOST-5, C140) sends records off the machine to an
 # endpoint the user names; it has no default destination (NG-M4-8), so no
 # shipped profile mounts it and a layer that configures an endpoint inserts it.

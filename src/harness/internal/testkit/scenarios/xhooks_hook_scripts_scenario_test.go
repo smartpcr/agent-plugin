@@ -151,7 +151,7 @@ func TestHookScriptsGateARealModel(t *testing.T) {
 	scenario.Run(t, "DH-E-XHOOKS-1", scenario.Needs{Bin: true, Deadline: 30 * time.Minute}, func(s *scenario.S) {
 		m5Input(t, svcClaudeCodeRoute, "DSH_SCENARIO_CLAUDE_CODE_MODEL", "a model of the signed-in route")
 		m5Input(t, svcClaudeCodeRoute, "DSH_SCENARIO_PREFLIGHT_LAYER", "a headless layer over {route} that registers the route")
-		layerT := layerInput(t, "DSH_SCENARIO_PREFLIGHT_LAYER", "a headless layer over {route} that registers the route", nil)
+		layerT := need(t, "DSH_SCENARIO_PREFLIGHT_LAYER", "a headless layer over {route} that registers the route")
 		m5Input(t, svcClaudeCodeRoute, "DSH_SCENARIO_XHOOKS1_LAYER", "that layer with x.hooks turned on over {hooks}")
 		model := claudeCodeRoute.model(t)
 		xhooksPreflight(t, s.Bin, layerT, model)

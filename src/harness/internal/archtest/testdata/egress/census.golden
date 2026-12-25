@@ -105,5 +105,6 @@ github.com/smartpcr/agent-plugin/src/harness/internal/x/browsermcp	supplied by e
 github.com/smartpcr/agent-plugin/src/harness/internal/x/sessionshare	never dials: inbound http.Handler share routes over the host's own listener, and the cookie of the invitation exchange; it sends nothing itself, so it asks for no permit
 github.com/smartpcr/agent-plugin/src/harness/internal/x/translate/view	never dials: inbound http.Handler reasoning-translation routes and the conversation.reasoning-body contribution; a translation is sent only by the provider the x/translate service resolves, under permit:translation
 github.com/smartpcr/agent-plugin/src/harness/internal/x/translate/web	supplied by egress: the bing and google providers send through egress.Service.Client under a permit:translation sharing permit per request; imports net only to recognise a loopback endpoint host and builds no client of its own
+github.com/smartpcr/agent-plugin/src/harness/internal/x/webhook/github	never dials: inbound http.Handler of the GitHub webhook endpoint on the dedicated ingress listener; it answers a delivery and sends nothing itself, so it asks for no permit
 github.com/spf13/pflag	never dials: imports net only for net.IP and net.IPNet flag values
 golang.org/x/sys/windows	never dials: imports net only for socket address types of its system calls
