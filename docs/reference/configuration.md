@@ -1091,6 +1091,26 @@ No fields.
 | `snapshotMaxNodes` | integer |  |  |  |
 | `snapshotMaxDepth` | integer |  |  |  |
 
+## x.hooks
+
+| Field | Kind | Required | Live | Secret |
+|---|---|---|---|---|
+| `sources` | array or null |  |  |  |
+| `discoverProject` | boolean |  |  |  |
+| `trusted` | array or null |  | yes |  |
+| `timeouts` | object |  |  |  |
+| `timeouts/default` | string |  |  |  |
+| `timeouts/prompt` | string |  |  |  |
+| `timeouts/sessionStart` | string |  |  |  |
+| `onFailure` | string |  |  |  |
+| `maxStopContinuations` | integer |  |  |  |
+| `maxParallel` | integer |  |  |  |
+| `maxOutputBytes` | integer |  |  |  |
+| `maxContextBytes` | integer |  |  |  |
+| `stderrSummaryBytes` | integer |  |  |  |
+| `toolAliases` | object |  |  |  |
+| `bash` | string |  |  |  |
+
 ## x.session-share
 
 | Field | Kind | Required | Live | Secret |

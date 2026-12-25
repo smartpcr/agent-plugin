@@ -510,6 +510,14 @@
     Playwright MCP or Chrome DevTools MCP in browser.service's provider slot, one
     server per session behind a guard proxy; needs the operator's Node install,
     so only x.browser-mcp.yml, turned on, mounts it.
+# Hook files run a person's own programs at nine points of a session (X5,
+# DH-D-XHOOKS-2, C214); only the default-off optional bundle x.hooks mounts them.
+- name: x.hooks
+  owner: X5
+  reason: >-
+    Runs existing Claude Code and Codex hook files, which can veto prompts and
+    tool calls; an operator lists each file, so only the optional bundle x.hooks,
+    turned on, mounts it.
 # The OTLP log exporter (DH-D-HOST-5, C140) sends records off the machine to an
 # endpoint the user names; it has no default destination (NG-M4-8), so no
 # shipped profile mounts it and a layer that configures an endpoint inserts it.
