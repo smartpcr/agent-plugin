@@ -542,6 +542,18 @@
     Runs existing Claude Code and Codex hook files, which can veto prompts and
     tool calls; an operator lists each file, so only the optional bundle x.hooks,
     turned on, mounts it.
+# Webhooks (X5, DH-D-XHOOKS-4 and -5, C216, C217) let another service start a
+# session; only the default-off optional bundle x.webhook mounts them.
+- name: x.webhook
+  owner: X5
+  reason: >-
+    Starts unattended sessions from verified deliveries and opens a listener of
+    its own, so only the optional bundle x.webhook, turned on, mounts it.
+- name: x.webhook.github
+  owner: X5
+  reason: >-
+    The GitHub endpoint on that listener; it needs a webhook secret, so only the
+    optional bundle x.webhook, turned on, mounts it.
 # The OTLP log exporter (DH-D-HOST-5, C140) sends records off the machine to an
 # endpoint the user names; it has no default destination (NG-M4-8), so no
 # shipped profile mounts it and a layer that configures an endpoint inserts it.

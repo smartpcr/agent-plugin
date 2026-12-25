@@ -51,6 +51,9 @@ type RunOptions struct {
 	// Timeout and MaxOutput take the defaults when they are not positive.
 	Timeout   time.Duration
 	MaxOutput int
+	// Raw returns what the command wrote to standard output in Output.Context and
+	// reads no hook answer in it; Point is not used (a webhook rule's command).
+	Raw bool
 }
 
 // Confine plans argv under a session's sandbox policy.
@@ -129,7 +132,12 @@ func (r *Runner) run(ctx context.Context, c Command, stdin []byte, o RunOptions)
 		}
 		return d
 	}
-	out := Decode(o.Point, res.ExitCode, answer, stderr)
+	var out Output
+	if o.Raw {
+		out = Output{Exit: &res.ExitCode, Context: string(answer), Stderr: strings.TrimSpace(string(stderr))}
+	} else {
+		out = Decode(o.Point, res.ExitCode, answer, stderr)
+	}
 	if err != nil {
 		// It answered, but a descendant could not be confirmed gone.
 		out.Detail = strings.TrimPrefix(out.Detail+"; "+err.Error(), "; ")
