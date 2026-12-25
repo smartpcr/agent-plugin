@@ -69,3 +69,62 @@ func TestShortNameAndCaseOneWatch(t *testing.T) {
 		}
 	}
 }
+
+// TestDeletePendingEntryOneNotice: an entry deleted while another program holds it
+// open stays listed, delete pending, and cannot be opened until that program lets
+// go. Its names did not change, so that is not a settled change of the directory:
+// the removal is one notice, when the name goes (DH-LIB-CHOKIDAR-R4).
+//
+//dsh:test DH-T-CHOKIDAR-2
+func TestDeletePendingEntryOneNotice(t *testing.T) {
+	for _, mode := range []watch.Mode{watch.Notify, watch.Poll} {
+		t.Run(mode.String(), func(t *testing.T) {
+			dir := t.TempDir()
+			a := filepath.Join(dir, "a")
+			write(t, a, "content")
+			_, r := start(t, service(t, pollFast), watch.Target{Path: dir, Mode: mode})
+			r.none(t, "before any change")
+			name, err := windows.UTF16PtrFromString(a)
+			if err != nil {
+				t.Fatal(err)
+			}
+			share := uint32(windows.FILE_SHARE_READ | windows.FILE_SHARE_WRITE | windows.FILE_SHARE_DELETE)
+			holder, err := windows.CreateFile(name, windows.GENERIC_READ, share, nil, windows.OPEN_EXISTING, 0, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			held := true // closed once: Windows reuses a closed handle's value at once
+			t.Cleanup(func() {
+				if held {
+					windows.CloseHandle(holder)
+				}
+			})
+			// Delete on close is the classic disposition: the name stays while the
+			// holder keeps the file open.
+			del, err := windows.CreateFile(name, windows.DELETE, share, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_DELETE_ON_CLOSE, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := windows.CloseHandle(del); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Lstat(a); err == nil {
+				t.Fatal("the entry is still readable; it is not delete pending")
+			}
+			if entries, err := os.ReadDir(dir); err != nil || len(entries) != 1 {
+				t.Fatalf("delete pending entry not listed: %v %v", entries, err)
+			}
+			r.none(t, "delete pending")
+			held = false
+			if err := windows.CloseHandle(holder); err != nil {
+				t.Fatal(err)
+			}
+			if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
+				t.Fatalf("entry still listed after the holder closed: %v %v", entries, err)
+			}
+			if err := r.one(t, "name gone"); err != nil {
+				t.Fatalf("notice carried %v", err)
+			}
+		})
+	}
+}

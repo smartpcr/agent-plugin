@@ -42,6 +42,45 @@ func (r recorder) one(t *testing.T, what string) error {
 	return got
 }
 
+// timed runs change, the test's own change to a watched target, and returns how
+// long it took.
+func timed(change func()) time.Duration {
+	began := time.Now()
+	change()
+	return time.Since(began)
+}
+
+// settled waits for the notices that follow a change the test made, which took
+// took, to a target watched with the default settle. The contract is one notice
+// per settled change (doc.go; DH-LIB-CHOKIDAR-R4: notifications within the settle
+// window become one), so a change made within one settle window is exactly one
+// notice: the first must arrive within deadline and no other may follow within
+// quiet. A loaded machine can stretch the test's change past that window (a new
+// file is staged, then renamed; a burst is many writes), and a pause longer than
+// settle inside it leaves the target settled in an intermediate state, which is
+// rightly reported once. Such pauses do not overlap, so a change that took took
+// may be reported at most 1 + took/settle times; one more is a duplicate.
+func (r recorder) settled(t *testing.T, what string, took time.Duration) {
+	t.Helper()
+	select {
+	case <-r:
+	case <-time.After(deadline):
+		t.Fatalf("%s: no notice within %v", what, deadline)
+	}
+	most := 1 + int(took/settle)
+	for n := 1; ; n++ {
+		select {
+		case err := <-r:
+			if n == most {
+				t.Fatalf("%s: notice %d (err %v) for a change that took %v; at most %d", what, n+1, err, took, most)
+			}
+			t.Logf("%s: notice %d (err %v); the change took %v, so it may settle up to %d times", what, n+1, err, took, most)
+		case <-time.After(quiet):
+			return
+		}
+	}
+}
+
 func (r recorder) none(t *testing.T, what string) {
 	t.Helper()
 	select {
@@ -165,29 +204,33 @@ func TestDirectoryDepth(t *testing.T) {
 			_, r0 := start(t, s, watch.Target{Path: dir, Mode: mode})
 			_, r1 := start(t, s, watch.Target{Path: dir, Depth: 1, Mode: mode})
 
-			write(t, filepath.Join(dir, "a"), "added")
-			r0.one(t, "depth 0: added")
-			r1.one(t, "depth 1: added")
+			took := timed(func() { write(t, filepath.Join(dir, "a"), "added") })
+			r0.settled(t, "depth 0: added", took)
+			r1.settled(t, "depth 1: added", took)
 
-			for i := range 100 {
-				write(t, filepath.Join(dir, "a"), strconv.Itoa(i))
-			}
-			r0.one(t, "depth 0: burst")
-			r1.one(t, "depth 1: burst")
+			took = timed(func() {
+				for i := range 100 {
+					write(t, filepath.Join(dir, "a"), strconv.Itoa(i))
+				}
+			})
+			r0.settled(t, "depth 0: burst", took)
+			r1.settled(t, "depth 1: burst", took)
 
-			write(t, filepath.Join(dir, "sub", "x"), "changed below")
-			r1.one(t, "depth 1: entry of a subdirectory")
+			took = timed(func() { write(t, filepath.Join(dir, "sub", "x"), "changed below") })
+			r1.settled(t, "depth 1: entry of a subdirectory", took)
 			r0.none(t, "depth 0: entry of a subdirectory")
 
 			write(t, filepath.Join(deep, "y"), "two levels down")
 			r1.none(t, "depth 1: two levels down")
 			r0.none(t, "depth 0: two levels down")
 
-			if err := os.Remove(filepath.Join(dir, "a")); err != nil {
-				t.Fatal(err)
-			}
-			r0.one(t, "depth 0: removed")
-			r1.one(t, "depth 1: removed")
+			took = timed(func() {
+				if err := os.Remove(filepath.Join(dir, "a")); err != nil {
+					t.Fatal(err)
+				}
+			})
+			r0.settled(t, "depth 0: removed", took)
+			r1.settled(t, "depth 1: removed", took)
 		})
 	}
 }

@@ -206,6 +206,11 @@ type Watch interface {
 - A notification failure after start switches the watch to polling and calls back once
   with an error that names the reason, so the consumer can log that it is degraded. The
   watch keeps working.
+- An entry of a watched directory that is listed but cannot be read keeps what was last
+  read of it: being unreadable is not a change. On Windows a file deleted while another
+  program holds it open stays listed, delete pending, until that program closes it, so
+  its removal is one notice when the name goes, not one for the unreadable entry and
+  another for the removal.
 - Nothing is written to disk by the service, so there is nothing to roll back.
 - On Windows each watched directory has an fsnotify watcher of its own, and dropping a
   directory closes that watcher. fsnotify v1.10.1's `Remove` there can close a directory
@@ -244,7 +249,7 @@ five private watchers. Drop the recursive code watch and the per-consumer pollin
 | Test ID | Kind | Proves | How |
 |---|---|---|---|
 | `DH-T-CHOKIDAR-1` | local | `DH-LIB-CHOKIDAR-R1` | In a temporary directory: write in place, replace by rename, delete and recreate a watched file; each yields exactly one callback after the settle window. Run in `Notify` and in `Poll` mode with the same assertions. |
-| `DH-T-CHOKIDAR-2` | local | `DH-LIB-CHOKIDAR-R2`, `R4` | Depth 0 and depth 1 directory watches report added, removed and changed entries; a burst of 100 writes yields one callback; a change two levels down yields none. |
+| `DH-T-CHOKIDAR-2` | local | `DH-LIB-CHOKIDAR-R2`, `R4` | Depth 0 and depth 1 directory watches report added, removed and changed entries; a burst of 100 writes yields one callback; a change two levels down yields none. A change the test makes within one settle window is exactly one callback; a pause longer than the settle window inside it (a loaded machine stalling the writer) leaves a settled state of its own, so it may add one callback per such pause and never more. |
 | `DH-T-CHOKIDAR-3` | local | `DH-LIB-CHOKIDAR-R3` | Watch `a/b/c.txt` when `a` does not exist; create the chain; delete `a`; recreate it. A callback follows each transition. |
 | `DH-T-CHOKIDAR-4` | local | `DH-LIB-CHOKIDAR-R4`, `R6` | A write racing `Watch` is reported by the readiness reconcile. After `Close` returns, further writes produce no callback, under the race detector. |
 | `DH-T-CHOKIDAR-5` | local | `DH-LIB-CHOKIDAR-R5`, `R7` | With an injected notifier that fails on add, overflows, or stays silent, the watch reports `Poll` mode, calls back once with the reason, and still detects changes. A directory above the entry cap starts in `Poll` mode. |
