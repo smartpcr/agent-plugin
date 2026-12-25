@@ -9,7 +9,9 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -324,6 +326,58 @@ func TestRecoveryRetriesOnANewReservation(t *testing.T) {
 	}))
 	if rec := r.record("d-1"); rec.State != webhook.Admitted || rec.Session() != next || len(asked) != 2 {
 		t.Errorf("record %+v after looking up %v, want admitted with %s", rec, asked, next)
+	}
+}
+
+// A prompt that was queued but not flushed, by a store error or because the rule's
+// time ran out, is flushed again and runs.
+func TestUnflushedPromptRuns(t *testing.T) {
+	for name, fault := range map[string]func(context.Context) error{
+		"store error":  func(context.Context) error { return errors.New("disk gone") },
+		"rule timeout": func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() },
+	} {
+		t.Run(name, func(t *testing.T) {
+			var flushes atomic.Int32
+			r := newRig(t, func(c *webhook.Config, r *rig) {
+				c.RuleTimeout = 3 * time.Second
+				r.flush = func(ctx context.Context) error {
+					if flushes.Add(1) == 1 {
+						return fault(ctx)
+					}
+					return nil
+				}
+			}, model.Reply("ok"))
+			r.dispatch(delivery("d-1"))
+			if rec := r.settled("d-1"); rec.State != webhook.Admitted || len(r.stored()) != 1 {
+				t.Fatalf("record %+v and %d sessions, want admitted and one", rec, len(r.stored()))
+			}
+			if flushes.Load() < 2 {
+				t.Errorf("the prompt was flushed %d times, want a failure and a retry", flushes.Load())
+			}
+			r.asked()
+		})
+	}
+}
+
+// A prompt that stays in the log but cannot be flushed does not run. Its delivery is
+// admitted, so the host log has to say so, with the error.
+func TestUnflushablePromptIsReported(t *testing.T) {
+	r := newRig(t, func(_ *webhook.Config, r *rig) {
+		r.flush = func(context.Context) error { return errors.New("disk gone") }
+	})
+	r.dispatch(delivery("d-1"))
+	rec := r.settled("d-1")
+	if rec.State != webhook.Admitted || rec.Session() == "" || len(r.agents.List()) != 0 {
+		t.Fatalf("record %+v and %d live agents, want admitted and none", rec, len(r.agents.List()))
+	}
+	want := []string{source + "/d-1", `"on-push"`, string(rec.Session()), "disk gone"}
+	if !slices.ContainsFunc(strings.Split(r.logged(), "\n"), func(line string) bool {
+		return !slices.ContainsFunc(want, func(s string) bool { return !strings.Contains(line, s) })
+	}) {
+		t.Errorf("no line of the log has all of %q:\n%s", want, r.logged())
+	}
+	if r.dispatch(delivery("d-1")) {
+		t.Error("a redelivery of an admitted delivery was accepted")
 	}
 }
 

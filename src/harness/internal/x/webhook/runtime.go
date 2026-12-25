@@ -260,6 +260,9 @@ func (r *runtime) rule(d Delivery, payload map[string]any, rule Rule) (id, left 
 		// A send can fail after its prompt was kept; then the session is the delivery's.
 		started, rerr := r.resolve(id)
 		if started {
+			// Its agent is gone and discarded the prompt, and a redelivery is a
+			// duplicate: this line is all that says the session does nothing.
+			r.owner.Logger().Errorf("%s: rule %q for delivery %s/%s kept its prompt in session %s but could not run it: %v", Name, rule.ID, d.Source, d.ID, id, err)
 			return id, "", nil
 		}
 		if rerr != nil {
@@ -381,10 +384,33 @@ func (r *runtime) start(ctx context.Context, id session.ID, s Session, text, by 
 			return nil, err
 		}
 	}
-	if _, err := agent.Send(ctx, a, agent.ListNextTurn, agent.InboxMessage{ID: ident.New(), Source: SourceWebhook, By: by, Text: text}); err != nil {
-		return nil, err
+	m := agent.InboxMessage{ID: ident.New(), Source: SourceWebhook, By: by, Text: text}
+	if _, err := agent.Send(ctx, a, agent.ListNextTurn, m); err != nil {
+		if err := r.retryFlush(a, m.ID, err); err != nil {
+			return nil, err
+		}
 	}
 	return a, nil
+}
+
+// retryFlush completes a send of prompt id that failed with sendErr after the
+// prompt was queued: the agent runs it once it is durable. The rule's time may be
+// what ran out, so the retry has its own. It has to come before the agent is
+// disposed, which discards what is queued.
+func (r *runtime) retryFlush(a agent.Agent, id string, sendErr error) error {
+	in, ok := agent.InboxOf(a)
+	if !ok {
+		return sendErr
+	}
+	if _, queued := in.Seen(id); !queued {
+		return sendErr
+	}
+	ctx, cancel := context.WithTimeout(r.ctx, undoTimeout)
+	defer cancel()
+	if err := in.Sync(ctx); err != nil {
+		return errors.Join(sendErr, err)
+	}
+	return nil
 }
 
 // newID is a session id as the other session creators mint them.

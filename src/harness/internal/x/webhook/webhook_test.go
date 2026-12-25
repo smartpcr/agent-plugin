@@ -11,7 +11,9 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -28,6 +30,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/scope"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite"
@@ -92,6 +95,50 @@ type rig struct {
 	fiber   *cordis.Fiber
 	origin  string
 	send    webhooksender.Sender
+	// flush, when set, runs before each flush of a session whose prompt is not yet
+	// durable, and its error is the flush's. Set it in newRig's change.
+	flush func(context.Context) error
+}
+
+// promptStore is the rig's store with rig.flush in its writers.
+type promptStore struct {
+	*sqlite.Store
+	r *rig
+}
+
+func (s promptStore) Create(ctx context.Context, h store.Header, o store.CreateOptions) (store.Writer, error) {
+	w, err := s.Store.Create(ctx, h, o)
+	if err != nil {
+		return nil, err
+	}
+	return &promptWriter{Writer: w, r: s.r}, nil
+}
+
+type promptWriter struct {
+	store.Writer
+	r       *rig
+	pending atomic.Bool
+}
+
+func (w *promptWriter) Append(ctx context.Context, b store.Batch) error {
+	err := w.Writer.Append(ctx, b)
+	if err == nil && slices.ContainsFunc(b.Records, func(rec event.Record) bool { return rec.Type == agent.SplicedType.Name() }) {
+		w.pending.Store(true)
+	}
+	return err
+}
+
+func (w *promptWriter) Flush(ctx context.Context) error {
+	if w.r.flush != nil && w.pending.Load() {
+		if err := w.r.flush(ctx); err != nil {
+			return err
+		}
+	}
+	err := w.Writer.Flush(ctx)
+	if err == nil {
+		w.pending.Store(false)
+	}
+	return err
 }
 
 func newRig(t *testing.T, change func(*webhook.Config, *rig), turns ...model.Turn) *rig {
@@ -130,7 +177,7 @@ func newRigIn(t *testing.T, home string, change func(*webhook.Config, *rig), tur
 		return err
 	})).Wait())
 	folds := views.New()
-	r.svc = session.NewService(r.root, r.st, session.Config{Folder: folds})
+	r.svc = session.NewService(r.root, promptStore{r.st, r}, session.Config{Folder: folds})
 	r.agents = agent.NewRegistry(r.root)
 	rt := llm.New()
 	r.tr = model.NewTransport(t, turns...)
