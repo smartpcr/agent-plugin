@@ -108,6 +108,11 @@ func launchOptionsAt(t *testing.T, def profile.Definition, homeDir string, tree 
 // fakeRouteItem is the x.route catalogue item: it registers fakeRoute, scripted
 // with turns, on llm.runtime for as long as its fiber lives.
 func fakeRouteItem(t *testing.T, turns ...fakemodel.Turn) catalog.Item {
+	return routeItem(fakemodel.NewTransport(t, turns...))
+}
+
+// routeItem is the fake route over tr.
+func routeItem(tr *fakemodel.Transport) catalog.Item {
 	return catalog.Item{Name: "x.route", Component: cordis.Define("x.route", func(ctx *cordis.Context, _ cordis.None) error {
 		rt, err := llm.RuntimeKey.Get(ctx)
 		if err != nil {
@@ -115,7 +120,7 @@ func fakeRouteItem(t *testing.T, turns ...fakemodel.Turn) catalog.Item {
 		}
 		_, err = ctx.Effect("x.route", func() (cordis.Disposer, error) {
 			reg, err := rt.Register("x.route", llm.Route{ID: fakeRoute, Models: []llm.Model{{Name: fakemodel.ModelName}},
-				Adapter: fakemodel.NewAdapter(fakemodel.NewTransport(t, turns...))})
+				Adapter: fakemodel.NewAdapter(tr)})
 			if err != nil {
 				return nil, err
 			}
