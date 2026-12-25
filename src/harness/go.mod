@@ -33,14 +33,12 @@ require (
 	// internal/util/search (DH-D-FS-3: chosen by docs/harness/libs/vscode-ripgrep.md
 	// and picomatch.md); MIT, no dependencies (RM-10), no cgo.
 	github.com/bmatcuk/doublestar/v4 v4.10.4
-	// test-only: DH-D-WEBAPP-6 keyless browser lane (C85)
 	// The DevTools protocol types chromedp v0.24.0 requires, at its pinned version;
-	// imported only by internal/testkit/browser with chromedp (archtest rule 9); MIT.
+	// imported with chromedp by its two owners only (archtest M5 rule 4); MIT.
 	github.com/chromedp/cdproto v0.160.1
-	// test-only: DH-D-WEBAPP-6 keyless browser lane (C85)
-	// Drives headless Chromium over the DevTools pipe for the browser lane: chosen by
-	// docs/harness/libs/playwright.md DH-ADR-PLAYWRIGHT-1; imported only by
-	// internal/testkit/browser (archtest rule 9), never linked into dsh (M3-C-5); MIT.
+	// Drives Chrome over the DevTools pipe: docs/harness/libs/chromedp.md. Imported only
+	// by internal/testkit/browser, the browser lane (C85), never linked into dsh, and
+	// internal/x/browsercdp, the cdp browser provider (C204) (archtest M5 rule 4, rule 9); MIT.
 	github.com/chromedp/chromedp v0.24.0
 	// The Agent Client Protocol over stdio (DH-D-SDK-9, C143): docs/harness/areas/sdk-acp-typert.md
 	// names the upstream Go SDK for ACP in both directions; imported only by
