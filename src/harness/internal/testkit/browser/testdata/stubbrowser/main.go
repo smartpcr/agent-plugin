@@ -1,7 +1,9 @@
 // Command stubbrowser stands in for Chromium in the preflight tests of
 // internal/testkit/browser; testkit/dshbin builds it.
 //
-// `--version` prints "Chromium $DSH_STUBBROWSER_VERSION". Any other run is a
+// `--version` prints "Chromium $DSH_STUBBROWSER_VERSION"; with
+// DSH_STUBBROWSER_VERSION_HANG naming a file that does not exist, it creates it
+// and waits until it is killed, so only the first such run hangs. Any other run is a
 // headless start: with DSH_STUBBROWSER_HANG=1 it never answers the DevTools pipe
 // and waits until it is killed; with DSH_STUBBROWSER_CDP=1 it serves one blank
 // page over the pipe (see serve); otherwise it exits 1 at once. With
@@ -23,6 +25,14 @@ import (
 
 func main() {
 	if slices.Contains(os.Args[1:], "--version") {
+		if path := os.Getenv("DSH_STUBBROWSER_VERSION_HANG"); path != "" {
+			if f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL, 0o600); err == nil {
+				f.Close()
+				for {
+					time.Sleep(time.Hour)
+				}
+			}
+		}
 		fmt.Printf("Chromium %s\n", os.Getenv("DSH_STUBBROWSER_VERSION"))
 		return
 	}
