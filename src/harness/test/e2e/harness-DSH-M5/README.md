@@ -861,6 +861,17 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   proves nothing of bubblewrap. `testdata/hrd/gate-run-wsl.txt` is the command above on the WSL lane, on
   commit `39e42c42` with the same two files: `backend bwrap`, and the held hook's write refused with
   `read-only file system`.
+- `hooks_review_webhooks_loops_oar_and_agent_terminals_webhook_runtime_and_github_ingress` (prefix `wgi`)
+  proves Stage 8.3: the `web` profile with the shipped `x.webhook.yml` bundle, turned on by an operator layer,
+  receives `webhooksender`'s deliveries on its dedicated loopback listener. A malformed body with a wrong or
+  missing signature gets 401; the same body rightly signed gets 400, which shows the 401 came before the parse.
+  The one session and the one `webhook.deliveries` row are read from the temp home's SQLite file after the
+  host stops. The HMAC secret is generated per scenario; `DSH_WEBHOOK_SECRET` is never read. It needs no
+  network and no external program, and uses the `mapc` suite's scenario TB and the `mcr` suite's step trace:
+  `GOWORK=off go -C src/harness test -v -count=1 -tags e2e -run '^TestE2E_hooks_review_webhooks_loops_oar_and_agent_terminals_webhook_runtime_and_github_ingress$' ./test/e2e/harness-DSH-M5/`.
+  `testdata/wgi/gate-run.txt` records Forge's gate on Windows, the same test with `./...` from `src/harness` and
+  no `-v`, with the SHA-256 of both files, its output, elapsed time and exit code, then a `-v` run of this
+  package for the step trace.
 
 Each later stage adds its `<feature>.feature` and `<feature>_test.go` pair here. No other file declares a
 `TestMain`. The scenarios a suite exercises against real external programs are the indexed `DH-E-*`
