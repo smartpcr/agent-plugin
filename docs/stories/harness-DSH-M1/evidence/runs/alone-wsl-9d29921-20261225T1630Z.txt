@@ -1,0 +1,37 @@
+run: budget TestBudgetStoreAppend
+command: go -C src/harness test -v -count=3 -p=1 -timeout 25m -run '^TestBudgetStoreAppend$' ./internal/session/store/sqlite
+host: cpu 26.5 % over the 60 s before the start; lane queue: held 176 4e5638d win 159400
+env: GOENV=off GOFLAGS= GOTOOLCHAIN=local GOWORK=off TMPDIR=/home/dsh/lane-tmp 
+go: go version go1.27.5 linux/amd64
+wsl load: 0.00 0.00 0.00 3/533 472
+commit: 9d2992197a13bff01af210f8b0c412fc1b905789
+tree: clean
+started: 2026-12-25T18:23:15Z
+=== RUN   TestBudgetStoreAppend
+    budget_test.go:110: F-2 open (new, migrate)  n=  20 p50=32.131966ms p95=38.297231ms p99=38.297231ms max=39.779805ms
+    budget_test.go:110: F-2 open (existing)      n=  20 p50=10.347606ms p95=12.665111ms p99=12.665111ms max=13.113539ms
+    budget_test.go:110: F-2 append               n=1000 p50=5.162081ms p95=9.318565ms p99=13.467116ms max=25.717657ms
+    budget_test.go:110: F-2 flush                n=1000 p50=112.275µs p95=193.452µs p99=237.51µs max=1.160603ms
+    budget_test.go:110: F-2 append+flush         n=1000 p50=5.293872ms p95=9.45964ms p99=13.619984ms max=25.839368ms
+--- PASS: TestBudgetStoreAppend (7.41s)
+=== RUN   TestBudgetStoreAppend
+    budget_test.go:110: F-2 open (new, migrate)  n=  20 p50=33.763297ms p95=42.794686ms p99=42.794686ms max=55.863924ms
+    budget_test.go:110: F-2 open (existing)      n=  20 p50=10.635502ms p95=13.42223ms p99=13.42223ms max=15.049173ms
+    budget_test.go:110: F-2 append               n=1000 p50=5.406767ms p95=10.087081ms p99=17.173413ms max=151.903894ms
+    budget_test.go:110: F-2 flush                n=1000 p50=104.742µs p95=178.507µs p99=227.074µs max=411.63µs
+    budget_test.go:110: F-2 append+flush         n=1000 p50=5.518259ms p95=10.188344ms p99=17.282458ms max=152.121032ms
+    budget_test.go:129: append p95 = 10.087081ms, over its budget of 10ms
+--- FAIL: TestBudgetStoreAppend (7.45s)
+=== RUN   TestBudgetStoreAppend
+    budget_test.go:110: F-2 open (new, migrate)  n=  20 p50=34.521391ms p95=52.175469ms p99=52.175469ms max=64.039379ms
+    budget_test.go:110: F-2 open (existing)      n=  20 p50=10.848322ms p95=18.70912ms p99=18.70912ms max=21.643929ms
+    budget_test.go:110: F-2 append               n=1000 p50=5.420515ms p95=11.889213ms p99=17.725937ms max=127.911133ms
+    budget_test.go:110: F-2 flush                n=1000 p50=116.164µs p95=203.095µs p99=246.268µs max=395.24µs
+    budget_test.go:110: F-2 append+flush         n=1000 p50=5.545812ms p95=12.088802ms p99=17.903024ms max=128.037409ms
+    budget_test.go:129: append p95 = 11.889213ms, over its budget of 10ms
+--- FAIL: TestBudgetStoreAppend (8.36s)
+FAIL
+FAIL	github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite	23.243s
+FAIL
+ended: 2026-12-25T18:23:43Z
+exit: 1

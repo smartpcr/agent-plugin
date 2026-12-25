@@ -1,0 +1,17 @@
+run: test TestRestrictedTokenCallsTools
+command: CGO_ENABLED=1 GOWORK=off go -C src/harness test -tags= -race -shuffle=on -v -count=3 -timeout 30m -run '^TestRestrictedTokenCallsTools$' ./internal/world/shellexec/tools
+host: cpu 48.6 % over the 60 s before the start; lane queue: held 160 06a9c26 win 122604
+commit: 9d2992197a13bff01af210f8b0c412fc1b905789
+tree: clean
+started: 2026-12-25T06:43:23Z
+-test.shuffle 1798181033873116200
+=== RUN   TestRestrictedTokenCallsTools
+--- PASS: TestRestrictedTokenCallsTools (73.68s)
+=== RUN   TestRestrictedTokenCallsTools
+--- PASS: TestRestrictedTokenCallsTools (3.00s)
+=== RUN   TestRestrictedTokenCallsTools
+--- PASS: TestRestrictedTokenCallsTools (2.54s)
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/shellexec/tools	80.527s
+ended: 2026-12-25T06:45:14Z
+exit: 0
