@@ -3,6 +3,7 @@ package stubforge_test
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -111,6 +112,18 @@ func TestServeAnswersFromTheScriptBesideIt(t *testing.T) {
 				t.Errorf("answered after %s, want the reply's wait", took)
 			}
 		})
+	}
+}
+
+func TestMainWithoutAnExecutablePathLogsNoCall(t *testing.T) {
+	t.Chdir(t.TempDir())
+	var stdout, stderr bytes.Buffer
+	exit := stubforge.Main(func() (string, error) { return "", errors.New("no path") }, []string{"pr", "view", "7"}, &stdout, &stderr)
+	if exit != stubforge.ExitUnscripted || stdout.Len() != 0 || stderr.String() != "stubforge: no path\n" {
+		t.Errorf("exit %d, stdout %q, stderr %q", exit, stdout.String(), stderr.String())
+	}
+	if left, err := os.ReadDir("."); err != nil || len(left) != 0 {
+		t.Errorf("current directory holds %v, %v; want nothing", left, err)
 	}
 }
 

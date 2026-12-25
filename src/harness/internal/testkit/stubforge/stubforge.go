@@ -141,6 +141,17 @@ func (s *Stub) Calls() []Call {
 func scriptPath(dir, program string) string { return filepath.Join(dir, program+".script.json") }
 func logPath(dir string) string             { return filepath.Join(dir, "calls.jsonl") }
 
+// Main is Serve for the program executable names. When executable fails there is
+// no directory to log the call in, so nothing is written but the error.
+func Main(executable func() (string, error), args []string, stdout, stderr io.Writer) int {
+	exe, err := executable()
+	if err != nil {
+		fmt.Fprintln(stderr, "stubforge:", err)
+		return ExitUnscripted
+	}
+	return Serve(exe, args, stdout, stderr)
+}
+
 // Serve is the stub program: it runs as the program its executable is named
 // after, logs the call, answers it and returns the exit code.
 func Serve(exe string, args []string, stdout, stderr io.Writer) int {

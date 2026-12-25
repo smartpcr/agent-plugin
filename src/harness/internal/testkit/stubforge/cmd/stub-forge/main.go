@@ -10,6 +10,5 @@ import (
 )
 
 func main() {
-	exe, _ := os.Executable() // an unknown path names no program, so Serve refuses the call
-	os.Exit(stubforge.Serve(exe, os.Args[1:], os.Stdout, os.Stderr))
+	os.Exit(stubforge.Main(os.Executable, os.Args[1:], os.Stdout, os.Stderr))
 }
