@@ -1,0 +1,254 @@
+run: test TestServerThatStopsReadingCannotHoldTheClient
+command: CGO_ENABLED=1 GOWORK=off go -C src/harness test -tags= -race -shuffle=on -v -count=3 -timeout 30m -run '^TestServerThatStopsReadingCannotHoldTheClient$' ./internal/connect/lsp/stdio
+commit: 06b4aa3f0cf3ff4664904ae236a84fdac5f2a572
+tree: clean
+started: 2026-12-25T12:30:02Z
+-test.shuffle 1798201905630691100
+=== RUN   TestServerThatStopsReadingCannotHoldTheClient
+    stdio_test.go:196: open C:\Users\XIAODO~1.RED\AppData\Local\Temp\TestServerThatStopsReadingCannotHoldTheClient4200110453\001\messages.log: The system cannot find the file specified.
+--- FAIL: TestServerThatStopsReadingCannotHoldTheClient (31.34s)
+=== RUN   TestServerThatStopsReadingCannotHoldTheClient
+    stdio_test.go:196: open C:\Users\XIAODO~1.RED\AppData\Local\Temp\TestServerThatStopsReadingCannotHoldTheClient1635410510\001\messages.log: The system cannot find the file specified.
+--- FAIL: TestServerThatStopsReadingCannotHoldTheClient (12.53s)
+=== RUN   TestServerThatStopsReadingCannotHoldTheClient
+--- PASS: TestServerThatStopsReadingCannotHoldTheClient (18.57s)
+FAIL
+FAIL	github.com/smartpcr/agent-plugin/src/harness/internal/connect/lsp/stdio	63.975s
+FAIL
+ended: 2026-12-25T12:32:49Z
+exit: 1
+run: test TestRunTimeoutStopsTheTreeHoldingItsOutput
+command: CGO_ENABLED=1 GOWORK=off go -C src/harness test -tags= -race -shuffle=on -v -count=3 -timeout 30m -run '^TestRunTimeoutStopsTheTreeHoldingItsOutput$' ./internal/testkit/launcher
+commit: 06b4aa3f0cf3ff4664904ae236a84fdac5f2a572
+tree: clean
+started: 2026-12-25T12:32:50Z
+-test.shuffle 1798201997750217300
+=== RUN   TestRunTimeoutStopsTheTreeHoldingItsOutput
+--- PASS: TestRunTimeoutStopsTheTreeHoldingItsOutput (19.10s)
+=== RUN   TestRunTimeoutStopsTheTreeHoldingItsOutput
+--- PASS: TestRunTimeoutStopsTheTreeHoldingItsOutput (15.41s)
+=== RUN   TestRunTimeoutStopsTheTreeHoldingItsOutput
+--- PASS: TestRunTimeoutStopsTheTreeHoldingItsOutput (20.86s)
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/launcher	57.159s
+ended: 2026-12-25T12:34:14Z
+exit: 0
+run: coverage TestComponentHealthReportsAFailedEntry
+command: GOWORK=off go -C src/harness test -c -tags= -cover -covermode=set '-coverpkg=./...' -o E:\work\lanes\s65-alone-win-06b4aa3-20261225T0857Z-cov-3\alone.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp
+command: GOWORK=off E:\work\lanes\s65-alone-win-06b4aa3-20261225T0857Z-cov-3\alone.test.exe '-test.v' '-test.count=3' '-test.timeout=10m0s' '-test.skip=^TestBudget' '-test.run=^TestComponentHealthReportsAFailedEntry$' '-test.gocoverdir=E:\work\lanes\s65-alone-win-06b4aa3-20261225T0857Z-cov-3\covdata'
+GOCOVERDIR: E:\work\lanes\s65-alone-win-06b4aa3-20261225T0857Z-cov-3\covdata
+commit: 06b4aa3f0cf3ff4664904ae236a84fdac5f2a572
+tree: clean
+started: 2026-12-25T12:34:22Z
+=== RUN   TestComponentHealthReportsAFailedEntry
+--- PASS: TestComponentHealthReportsAFailedEntry (34.19s)
+=== RUN   TestComponentHealthReportsAFailedEntry
+--- PASS: TestComponentHealthReportsAFailedEntry (34.69s)
+=== RUN   TestComponentHealthReportsAFailedEntry
+--- PASS: TestComponentHealthReportsAFailedEntry (8.57s)
+PASS
+coverage: 6.6% of statements in ./...
+ended: 2026-12-25T12:37:12Z
+exit: 0
+run: self TestS17InputsValueShapes
+command: DSH_GATE_SELF=1 GOWORK=off go -C tools/harness-gate test -tags= -v -count=3 -timeout=110m -skip '^TestRepositoryPassesEveryGate$' -run '^TestS17InputsValueShapes$' .
+commit: 06b4aa3f0cf3ff4664904ae236a84fdac5f2a572
+tree: clean
+started: 2026-12-25T12:37:13Z
+=== RUN   TestS17InputsValueShapes
+    s17shapes_test.go:621: DSH_SCENARIO_CLAUDE_CODE_MODEL: map[ident:[signedin_routes_test.go:203]]
+    s17shapes_test.go:621: DSH_SCENARIO_CLAUDE_CODE_EFFORT: map[ident:[signedin_routes_test.go:210]]
+    s17shapes_test.go:621: DSH_SCENARIO_COPILOT_CLI_MODEL: map[ident:[signedin_routes_test.go:203]]
+    s17shapes_test.go:621: DSH_SCENARIO_COPILOT_CLI_EFFORT: map[ident:[signedin_routes_test.go:210]]
+    s17shapes_test.go:621: DSH_SCENARIO_PREFLIGHT_LAYER: map[layer-file:[xhooks_hook_scripts_scenario_test.go:154] layer-text:[signedin_routes_test.go:176 xmisc_translate_reasoning_scenario_test.go:234]]
+    s17shapes_test.go:621: DSH_SCENARIO_PREFLIGHT_PROMPT: map[text:[signedin_routes_test.go:177]]
+    s17shapes_test.go:621: DSH_SCENARIO_TOOLCHAIN1_DIR: map[path:[toolchain_record_replay_scenario_test.go:72]]
+    s17shapes_test.go:621: DSH_SCENARIO_TOOLCHAIN1_RECORD: map[template:[toolchain_record_replay_scenario_test.go:73]]
+    s17shapes_test.go:621: DSH_SCENARIO_TOOLCHAIN1_REPLAY: map[template:[toolchain_record_replay_scenario_test.go:74]]
+    s17shapes_test.go:621: DSH_SCENARIO_SDK1_LAYER: map[layer-file:[sdk_stdio_scenario_test.go:67]]
+    s17shapes_test.go:621: DSH_SCENARIO_SDK1_LONG_PROMPT: map[text:[sdk_stdio_scenario_test.go:69]]
+    s17shapes_test.go:621: DSH_SCENARIO_LOADER_PROFILE: map[text:[loader_edit_scenario_test.go:126]]
+    s17shapes_test.go:621: DSH_SCENARIO_LOADER_START: map[template:[loader_edit_scenario_test.go:129]]
+    s17shapes_test.go:621: DSH_SCENARIO_LOADER_INSPECT: map[template:[loader_edit_scenario_test.go:130]]
+    s17shapes_test.go:621: DSH_SCENARIO_LOADER_DISABLE: map[template:[loader_edit_scenario_test.go:131]]
+    s17shapes_test.go:621: DSH_SCENARIO_LOADER_STOP: map[template:[loader_edit_scenario_test.go:132]]
+    s17shapes_test.go:621: DSH_SCENARIO_LLM1_LAYER: map[layer-text:[llm_turn_scenario_test.go:61]]
+    s17shapes_test.go:621: DSH_SCENARIO_LLM1_PROMPT: map[text:[llm_turn_scenario_test.go:62]]
+    s17shapes_test.go:621: DSH_SCENARIO_LLM1_PROMPT2: map[text:[llm_turn_scenario_test.go:63]]
+    s17shapes_test.go:621: DSH_SCENARIO_LLM1_USAGE: map[text:[llm_turn_scenario_test.go:64]]
+    s17shapes_test.go:621: DSH_SCENARIO_LLM3_LAYER: map[layer-text:[llm_signed_out_scenario_test.go:53]]
+    s17shapes_test.go:621: DSH_SCENARIO_LLM3_PROMPT: map[text:[llm_signed_out_scenario_test.go:54]]
+    s17shapes_test.go:621: DSH_SCENARIO_LLM3_MAX_TOKENS: map[text:[llm_signed_out_scenario_test.go:55]]
+    s17shapes_test.go:621: DSH_SCENARIO_VIEW1_LAYER: map[layer-text:[view_title_scenario_test.go:56]]
+    s17shapes_test.go:621: DSH_SCENARIO_VIEW1_BAD_LAYER: map[layer-text:[view_title_scenario_test.go:57]]
+    s17shapes_test.go:621: DSH_SCENARIO_VIEW1_PROMPT: map[text:[view_title_scenario_test.go:58]]
+    s17shapes_test.go:621: DSH_SCENARIO_TOOLS1_LAYER: map[layer-text:[tools_pipeline_scenario_test.go:80]]
+    s17shapes_test.go:621: DSH_SCENARIO_TOOLS1_PROMPT: map[text:[tools_pipeline_scenario_test.go:81]]
+    s17shapes_test.go:621: DSH_SCENARIO_TOOLS1_REPLAY: map[text:[tools_pipeline_scenario_test.go:82]]
+    s17shapes_test.go:621: DSH_SCENARIO_SESSION1_LAYER: map[layer-text:[session_rebuild_scenario_test.go:72]]
+    s17shapes_test.go:621: DSH_SCENARIO_SESSION1_PROMPT: map[text:[session_rebuild_scenario_test.go:73]]
+    s17shapes_test.go:621: DSH_SCENARIO_SESSION1_REPLAY: map[text:[session_rebuild_scenario_test.go:74]]
+    s17shapes_test.go:621: DSH_SCENARIO_SESSION2_LAYER: map[layer-text:[session_kill_resume_scenario_test.go:59]]
+    s17shapes_test.go:621: DSH_SCENARIO_SESSION2_PROMPT: map[text:[session_kill_resume_scenario_test.go:60]]
+    s17shapes_test.go:621: DSH_SCENARIO_AGENT1_LAYER: map[layer-text:[agent_turn_scenario_test.go:50]]
+    s17shapes_test.go:621: DSH_SCENARIO_AGENT1_PROMPT: map[text:[agent_turn_scenario_test.go:51]]
+    s17shapes_test.go:621: DSH_SCENARIO_AGENT1_REPLAY: map[text:[agent_turn_scenario_test.go:52]]
+    s17shapes_test.go:621: DSH_SCENARIO_AGENT2_LAYER: map[layer-text:[agent_cancel_scenario_test.go:61]]
+    s17shapes_test.go:621: DSH_SCENARIO_AGENT2_PROMPT: map[text:[agent_cancel_scenario_test.go:62]]
+    s17shapes_test.go:621: DSH_SCENARIO_AGENT2_REPLAY: map[text:[agent_cancel_scenario_test.go:63]]
+    s17shapes_test.go:621: DSH_SCENARIO_AGENT3_LAYER: map[layer-text:[agent_stop_kill_scenario_test.go:62]]
+    s17shapes_test.go:621: DSH_SCENARIO_AGENT3_PROMPT: map[text:[agent_stop_kill_scenario_test.go:63]]
+    s17shapes_test.go:621: DSH_SCENARIO_AGENT3_STOP: map[template:[agent_stop_kill_scenario_test.go:64]]
+    s17shapes_test.go:621: DSH_SCENARIO_AGENT3_LOG: map[template:[agent_stop_kill_scenario_test.go:65]]
+    s17shapes_test.go:621: DSH_SCENARIO_AGENT3_ALIVE: map[template:[agent_stop_kill_scenario_test.go:66]]
+    s17shapes_test.go:621: DSH_SCENARIO_AGENT4_LAYER: map[layer-text:[agent_budget_scenario_test.go:47]]
+    s17shapes_test.go:621: DSH_SCENARIO_AGENT4_PROMPT: map[text:[agent_budget_scenario_test.go:48]]
+    s17shapes_test.go:621: DSH_SCENARIO_SANDBOX7_TASKS: map[path:[sandbox_policy_text_scenario_test.go:81]]
+    s17shapes_test.go:621: DSH_SCENARIO_SANDBOX7_LAYER: map[layer-text:[sandbox_policy_text_scenario_test.go:82]]
+    s17shapes_test.go:621: DSH_SCENARIO_SANDBOX7_PREVIOUS: map[text:[sandbox_policy_text_scenario_test.go:83]]
+    s17shapes_test.go:621: DSH_SCENARIO_SANDBOX7_ATTEMPT: map[text:[sandbox_policy_text_scenario_test.go:85]]
+    s17shapes_test.go:621: DSH_SCENARIO_REPORT: map[text:[durable_replace_scenario_test.go:114 sandbox_policy_text_scenario_test.go:84 search_scenario_test.go:80]]
+    s17shapes_test.go:453: DSH_SCENARIO_TOOLCHAIN1_RECORD runs dsh-replay, which G3 (src/harness/test/replay/cmd/dsh-replay, stage toolchain record and replay) builds
+    s17shapes_test.go:453: DSH_SCENARIO_TOOLCHAIN1_REPLAY runs dsh-replay, which G3 (src/harness/test/replay/cmd/dsh-replay, stage toolchain record and replay) builds
+    s17shapes_test.go:624: DSH_SCENARIO_PREFLIGHT_LAYER: read by more than one kind: map[layer-file:[xhooks_hook_scripts_scenario_test.go:154] layer-text:[signedin_routes_test.go:176 xmisc_translate_reasoning_scenario_test.go:234]]
+    s17shapes_test.go:646: fixture findings lack "DSH_SCENARIO_PREFLIGHT_LAYER: \"tools/harness-gate/inputs/s17/sdk1-layer.yml\" does not decode":
+        DSH_SCENARIO_AGENT3_LOG: "dsh --home x serve" names no command of the dsh CLI tree
+        DSH_SCENARIO_LOADER_DISABLE: "dsh --home x config disable --profile x probe-b" stops at the group "dsh config", which runs no command
+        DSH_SCENARIO_NOT_READ: no reader in the scenario sources derives its kind
+        DSH_SCENARIO_PREFLIGHT_LAYER: read by more than one kind: map[layer-file:[xhooks_hook_scripts_scenario_test.go:154] layer-text:[signedin_routes_test.go:176 xmisc_translate_reasoning_scenario_test.go:234]]
+        DSH_SCENARIO_SDK1_LAYER: "[{insert: [{id: route, name: llm.claude-code}]}]" is not a committed layer template under tools/harness-gate/inputs/s17/ (open E:\work\lanes\s65-06b4aa3-al1\[{insert: [{id: route, name: llm.claude-code}]}]: The filename, directory name, or volume label syntax is incorrect.)
+        DSH_SCENARIO_TOOLCHAIN1_DIR: the path "src/harness/test/replay/testdata/not-toolchain-1" does not exist
+--- FAIL: TestS17InputsValueShapes (19.79s)
+=== RUN   TestS17InputsValueShapes
+    s17shapes_test.go:621: DSH_SCENARIO_CLAUDE_CODE_MODEL: map[ident:[signedin_routes_test.go:203]]
+    s17shapes_test.go:621: DSH_SCENARIO_CLAUDE_CODE_EFFORT: map[ident:[signedin_routes_test.go:210]]
+    s17shapes_test.go:621: DSH_SCENARIO_COPILOT_CLI_MODEL: map[ident:[signedin_routes_test.go:203]]
+    s17shapes_test.go:621: DSH_SCENARIO_COPILOT_CLI_EFFORT: map[ident:[signedin_routes_test.go:210]]
+    s17shapes_test.go:621: DSH_SCENARIO_PREFLIGHT_LAYER: map[layer-file:[xhooks_hook_scripts_scenario_test.go:154] layer-text:[signedin_routes_test.go:176 xmisc_translate_reasoning_scenario_test.go:234]]
+    s17shapes_test.go:621: DSH_SCENARIO_PREFLIGHT_PROMPT: map[text:[signedin_routes_test.go:177]]
+    s17shapes_test.go:621: DSH_SCENARIO_TOOLCHAIN1_DIR: map[path:[toolchain_record_replay_scenario_test.go:72]]
+    s17shapes_test.go:621: DSH_SCENARIO_TOOLCHAIN1_RECORD: map[template:[toolchain_record_replay_scenario_test.go:73]]
+    s17shapes_test.go:621: DSH_SCENARIO_TOOLCHAIN1_REPLAY: map[template:[toolchain_record_replay_scenario_test.go:74]]
+    s17shapes_test.go:621: DSH_SCENARIO_SDK1_LAYER: map[layer-file:[sdk_stdio_scenario_test.go:67]]
+    s17shapes_test.go:621: DSH_SCENARIO_SDK1_LONG_PROMPT: map[text:[sdk_stdio_scenario_test.go:69]]
+    s17shapes_test.go:621: DSH_SCENARIO_LOADER_PROFILE: map[text:[loader_edit_scenario_test.go:126]]
+    s17shapes_test.go:621: DSH_SCENARIO_LOADER_START: map[template:[loader_edit_scenario_test.go:129]]
+    s17shapes_test.go:621: DSH_SCENARIO_LOADER_INSPECT: map[template:[loader_edit_scenario_test.go:130]]
+    s17shapes_test.go:621: DSH_SCENARIO_LOADER_DISABLE: map[template:[loader_edit_scenario_test.go:131]]
+    s17shapes_test.go:621: DSH_SCENARIO_LOADER_STOP: map[template:[loader_edit_scenario_test.go:132]]
+    s17shapes_test.go:621: DSH_SCENARIO_LLM1_LAYER: map[layer-text:[llm_turn_scenario_test.go:61]]
+    s17shapes_test.go:621: DSH_SCENARIO_LLM1_PROMPT: map[text:[llm_turn_scenario_test.go:62]]
+    s17shapes_test.go:621: DSH_SCENARIO_LLM1_PROMPT2: map[text:[llm_turn_scenario_test.go:63]]
+    s17shapes_test.go:621: DSH_SCENARIO_LLM1_USAGE: map[text:[llm_turn_scenario_test.go:64]]
+    s17shapes_test.go:621: DSH_SCENARIO_LLM3_LAYER: map[layer-text:[llm_signed_out_scenario_test.go:53]]
+    s17shapes_test.go:621: DSH_SCENARIO_LLM3_PROMPT: map[text:[llm_signed_out_scenario_test.go:54]]
+    s17shapes_test.go:621: DSH_SCENARIO_LLM3_MAX_TOKENS: map[text:[llm_signed_out_scenario_test.go:55]]
+    s17shapes_test.go:621: DSH_SCENARIO_VIEW1_LAYER: map[layer-text:[view_title_scenario_test.go:56]]
+    s17shapes_test.go:621: DSH_SCENARIO_VIEW1_BAD_LAYER: map[layer-text:[view_title_scenario_test.go:57]]
+    s17shapes_test.go:621: DSH_SCENARIO_VIEW1_PROMPT: map[text:[view_title_scenario_test.go:58]]
+    s17shapes_test.go:621: DSH_SCENARIO_TOOLS1_LAYER: map[layer-text:[tools_pipeline_scenario_test.go:80]]
+    s17shapes_test.go:621: DSH_SCENARIO_TOOLS1_PROMPT: map[text:[tools_pipeline_scenario_test.go:81]]
+    s17shapes_test.go:621: DSH_SCENARIO_TOOLS1_REPLAY: map[text:[tools_pipeline_scenario_test.go:82]]
+    s17shapes_test.go:621: DSH_SCENARIO_SESSION1_LAYER: map[layer-text:[session_rebuild_scenario_test.go:72]]
+    s17shapes_test.go:621: DSH_SCENARIO_SESSION1_PROMPT: map[text:[session_rebuild_scenario_test.go:73]]
+    s17shapes_test.go:621: DSH_SCENARIO_SESSION1_REPLAY: map[text:[session_rebuild_scenario_test.go:74]]
+    s17shapes_test.go:621: DSH_SCENARIO_SESSION2_LAYER: map[layer-text:[session_kill_resume_scenario_test.go:59]]
+    s17shapes_test.go:621: DSH_SCENARIO_SESSION2_PROMPT: map[text:[session_kill_resume_scenario_test.go:60]]
+    s17shapes_test.go:621: DSH_SCENARIO_AGENT1_LAYER: map[layer-text:[agent_turn_scenario_test.go:50]]
+    s17shapes_test.go:621: DSH_SCENARIO_AGENT1_PROMPT: map[text:[agent_turn_scenario_test.go:51]]
+    s17shapes_test.go:621: DSH_SCENARIO_AGENT1_REPLAY: map[text:[agent_turn_scenario_test.go:52]]
+    s17shapes_test.go:621: DSH_SCENARIO_AGENT2_LAYER: map[layer-text:[agent_cancel_scenario_test.go:61]]
+    s17shapes_test.go:621: DSH_SCENARIO_AGENT2_PROMPT: map[text:[agent_cancel_scenario_test.go:62]]
+    s17shapes_test.go:621: DSH_SCENARIO_AGENT2_REPLAY: map[text:[agent_cancel_scenario_test.go:63]]
+    s17shapes_test.go:621: DSH_SCENARIO_AGENT3_LAYER: map[layer-text:[agent_stop_kill_scenario_test.go:62]]
+    s17shapes_test.go:621: DSH_SCENARIO_AGENT3_PROMPT: map[text:[agent_stop_kill_scenario_test.go:63]]
+    s17shapes_test.go:621: DSH_SCENARIO_AGENT3_STOP: map[template:[agent_stop_kill_scenario_test.go:64]]
+    s17shapes_test.go:621: DSH_SCENARIO_AGENT3_LOG: map[template:[agent_stop_kill_scenario_test.go:65]]
+    s17shapes_test.go:621: DSH_SCENARIO_AGENT3_ALIVE: map[template:[agent_stop_kill_scenario_test.go:66]]
+    s17shapes_test.go:621: DSH_SCENARIO_AGENT4_LAYER: map[layer-text:[agent_budget_scenario_test.go:47]]
+    s17shapes_test.go:621: DSH_SCENARIO_AGENT4_PROMPT: map[text:[agent_budget_scenario_test.go:48]]
+    s17shapes_test.go:621: DSH_SCENARIO_SANDBOX7_TASKS: map[path:[sandbox_policy_text_scenario_test.go:81]]
+    s17shapes_test.go:621: DSH_SCENARIO_SANDBOX7_LAYER: map[layer-text:[sandbox_policy_text_scenario_test.go:82]]
+    s17shapes_test.go:621: DSH_SCENARIO_SANDBOX7_PREVIOUS: map[text:[sandbox_policy_text_scenario_test.go:83]]
+    s17shapes_test.go:621: DSH_SCENARIO_SANDBOX7_ATTEMPT: map[text:[sandbox_policy_text_scenario_test.go:85]]
+    s17shapes_test.go:621: DSH_SCENARIO_REPORT: map[text:[durable_replace_scenario_test.go:114 sandbox_policy_text_scenario_test.go:84 search_scenario_test.go:80]]
+    s17shapes_test.go:453: DSH_SCENARIO_TOOLCHAIN1_RECORD runs dsh-replay, which G3 (src/harness/test/replay/cmd/dsh-replay, stage toolchain record and replay) builds
+    s17shapes_test.go:453: DSH_SCENARIO_TOOLCHAIN1_REPLAY runs dsh-replay, which G3 (src/harness/test/replay/cmd/dsh-replay, stage toolchain record and replay) builds
+    s17shapes_test.go:624: DSH_SCENARIO_PREFLIGHT_LAYER: read by more than one kind: map[layer-file:[xhooks_hook_scripts_scenario_test.go:154] layer-text:[signedin_routes_test.go:176 xmisc_translate_reasoning_scenario_test.go:234]]
+    s17shapes_test.go:646: fixture findings lack "DSH_SCENARIO_PREFLIGHT_LAYER: \"tools/harness-gate/inputs/s17/sdk1-layer.yml\" does not decode":
+        DSH_SCENARIO_AGENT3_LOG: "dsh --home x serve" names no command of the dsh CLI tree
+        DSH_SCENARIO_LOADER_DISABLE: "dsh --home x config disable --profile x probe-b" stops at the group "dsh config", which runs no command
+        DSH_SCENARIO_NOT_READ: no reader in the scenario sources derives its kind
+        DSH_SCENARIO_PREFLIGHT_LAYER: read by more than one kind: map[layer-file:[xhooks_hook_scripts_scenario_test.go:154] layer-text:[signedin_routes_test.go:176 xmisc_translate_reasoning_scenario_test.go:234]]
+        DSH_SCENARIO_SDK1_LAYER: "[{insert: [{id: route, name: llm.claude-code}]}]" is not a committed layer template under tools/harness-gate/inputs/s17/ (open E:\work\lanes\s65-06b4aa3-al1\[{insert: [{id: route, name: llm.claude-code}]}]: The filename, directory name, or volume label syntax is incorrect.)
+        DSH_SCENARIO_TOOLCHAIN1_DIR: the path "src/harness/test/replay/testdata/not-toolchain-1" does not exist
+--- FAIL: TestS17InputsValueShapes (13.46s)
+=== RUN   TestS17InputsValueShapes
+    s17shapes_test.go:621: DSH_SCENARIO_CLAUDE_CODE_MODEL: map[ident:[signedin_routes_test.go:203]]
+    s17shapes_test.go:621: DSH_SCENARIO_CLAUDE_CODE_EFFORT: map[ident:[signedin_routes_test.go:210]]
+    s17shapes_test.go:621: DSH_SCENARIO_COPILOT_CLI_MODEL: map[ident:[signedin_routes_test.go:203]]
+    s17shapes_test.go:621: DSH_SCENARIO_COPILOT_CLI_EFFORT: map[ident:[signedin_routes_test.go:210]]
+    s17shapes_test.go:621: DSH_SCENARIO_PREFLIGHT_LAYER: map[layer-file:[xhooks_hook_scripts_scenario_test.go:154] layer-text:[signedin_routes_test.go:176 xmisc_translate_reasoning_scenario_test.go:234]]
+    s17shapes_test.go:621: DSH_SCENARIO_PREFLIGHT_PROMPT: map[text:[signedin_routes_test.go:177]]
+    s17shapes_test.go:621: DSH_SCENARIO_TOOLCHAIN1_DIR: map[path:[toolchain_record_replay_scenario_test.go:72]]
+    s17shapes_test.go:621: DSH_SCENARIO_TOOLCHAIN1_RECORD: map[template:[toolchain_record_replay_scenario_test.go:73]]
+    s17shapes_test.go:621: DSH_SCENARIO_TOOLCHAIN1_REPLAY: map[template:[toolchain_record_replay_scenario_test.go:74]]
+    s17shapes_test.go:621: DSH_SCENARIO_SDK1_LAYER: map[layer-file:[sdk_stdio_scenario_test.go:67]]
+    s17shapes_test.go:621: DSH_SCENARIO_SDK1_LONG_PROMPT: map[text:[sdk_stdio_scenario_test.go:69]]
+    s17shapes_test.go:621: DSH_SCENARIO_LOADER_PROFILE: map[text:[loader_edit_scenario_test.go:126]]
+    s17shapes_test.go:621: DSH_SCENARIO_LOADER_START: map[template:[loader_edit_scenario_test.go:129]]
+    s17shapes_test.go:621: DSH_SCENARIO_LOADER_INSPECT: map[template:[loader_edit_scenario_test.go:130]]
+    s17shapes_test.go:621: DSH_SCENARIO_LOADER_DISABLE: map[template:[loader_edit_scenario_test.go:131]]
+    s17shapes_test.go:621: DSH_SCENARIO_LOADER_STOP: map[template:[loader_edit_scenario_test.go:132]]
+    s17shapes_test.go:621: DSH_SCENARIO_LLM1_LAYER: map[layer-text:[llm_turn_scenario_test.go:61]]
+    s17shapes_test.go:621: DSH_SCENARIO_LLM1_PROMPT: map[text:[llm_turn_scenario_test.go:62]]
+    s17shapes_test.go:621: DSH_SCENARIO_LLM1_PROMPT2: map[text:[llm_turn_scenario_test.go:63]]
+    s17shapes_test.go:621: DSH_SCENARIO_LLM1_USAGE: map[text:[llm_turn_scenario_test.go:64]]
+    s17shapes_test.go:621: DSH_SCENARIO_LLM3_LAYER: map[layer-text:[llm_signed_out_scenario_test.go:53]]
+    s17shapes_test.go:621: DSH_SCENARIO_LLM3_PROMPT: map[text:[llm_signed_out_scenario_test.go:54]]
+    s17shapes_test.go:621: DSH_SCENARIO_LLM3_MAX_TOKENS: map[text:[llm_signed_out_scenario_test.go:55]]
+    s17shapes_test.go:621: DSH_SCENARIO_VIEW1_LAYER: map[layer-text:[view_title_scenario_test.go:56]]
+    s17shapes_test.go:621: DSH_SCENARIO_VIEW1_BAD_LAYER: map[layer-text:[view_title_scenario_test.go:57]]
+    s17shapes_test.go:621: DSH_SCENARIO_VIEW1_PROMPT: map[text:[view_title_scenario_test.go:58]]
+    s17shapes_test.go:621: DSH_SCENARIO_TOOLS1_LAYER: map[layer-text:[tools_pipeline_scenario_test.go:80]]
+    s17shapes_test.go:621: DSH_SCENARIO_TOOLS1_PROMPT: map[text:[tools_pipeline_scenario_test.go:81]]
+    s17shapes_test.go:621: DSH_SCENARIO_TOOLS1_REPLAY: map[text:[tools_pipeline_scenario_test.go:82]]
+    s17shapes_test.go:621: DSH_SCENARIO_SESSION1_LAYER: map[layer-text:[session_rebuild_scenario_test.go:72]]
+    s17shapes_test.go:621: DSH_SCENARIO_SESSION1_PROMPT: map[text:[session_rebuild_scenario_test.go:73]]
+    s17shapes_test.go:621: DSH_SCENARIO_SESSION1_REPLAY: map[text:[session_rebuild_scenario_test.go:74]]
+    s17shapes_test.go:621: DSH_SCENARIO_SESSION2_LAYER: map[layer-text:[session_kill_resume_scenario_test.go:59]]
+    s17shapes_test.go:621: DSH_SCENARIO_SESSION2_PROMPT: map[text:[session_kill_resume_scenario_test.go:60]]
+    s17shapes_test.go:621: DSH_SCENARIO_AGENT1_LAYER: map[layer-text:[agent_turn_scenario_test.go:50]]
+    s17shapes_test.go:621: DSH_SCENARIO_AGENT1_PROMPT: map[text:[agent_turn_scenario_test.go:51]]
+    s17shapes_test.go:621: DSH_SCENARIO_AGENT1_REPLAY: map[text:[agent_turn_scenario_test.go:52]]
+    s17shapes_test.go:621: DSH_SCENARIO_AGENT2_LAYER: map[layer-text:[agent_cancel_scenario_test.go:61]]
+    s17shapes_test.go:621: DSH_SCENARIO_AGENT2_PROMPT: map[text:[agent_cancel_scenario_test.go:62]]
+    s17shapes_test.go:621: DSH_SCENARIO_AGENT2_REPLAY: map[text:[agent_cancel_scenario_test.go:63]]
+    s17shapes_test.go:621: DSH_SCENARIO_AGENT3_LAYER: map[layer-text:[agent_stop_kill_scenario_test.go:62]]
+    s17shapes_test.go:621: DSH_SCENARIO_AGENT3_PROMPT: map[text:[agent_stop_kill_scenario_test.go:63]]
+    s17shapes_test.go:621: DSH_SCENARIO_AGENT3_STOP: map[template:[agent_stop_kill_scenario_test.go:64]]
+    s17shapes_test.go:621: DSH_SCENARIO_AGENT3_LOG: map[template:[agent_stop_kill_scenario_test.go:65]]
+    s17shapes_test.go:621: DSH_SCENARIO_AGENT3_ALIVE: map[template:[agent_stop_kill_scenario_test.go:66]]
+    s17shapes_test.go:621: DSH_SCENARIO_AGENT4_LAYER: map[layer-text:[agent_budget_scenario_test.go:47]]
+    s17shapes_test.go:621: DSH_SCENARIO_AGENT4_PROMPT: map[text:[agent_budget_scenario_test.go:48]]
+    s17shapes_test.go:621: DSH_SCENARIO_SANDBOX7_TASKS: map[path:[sandbox_policy_text_scenario_test.go:81]]
+    s17shapes_test.go:621: DSH_SCENARIO_SANDBOX7_LAYER: map[layer-text:[sandbox_policy_text_scenario_test.go:82]]
+    s17shapes_test.go:621: DSH_SCENARIO_SANDBOX7_PREVIOUS: map[text:[sandbox_policy_text_scenario_test.go:83]]
+    s17shapes_test.go:621: DSH_SCENARIO_SANDBOX7_ATTEMPT: map[text:[sandbox_policy_text_scenario_test.go:85]]
+    s17shapes_test.go:621: DSH_SCENARIO_REPORT: map[text:[durable_replace_scenario_test.go:114 sandbox_policy_text_scenario_test.go:84 search_scenario_test.go:80]]
+    s17shapes_test.go:453: DSH_SCENARIO_TOOLCHAIN1_RECORD runs dsh-replay, which G3 (src/harness/test/replay/cmd/dsh-replay, stage toolchain record and replay) builds
+    s17shapes_test.go:453: DSH_SCENARIO_TOOLCHAIN1_REPLAY runs dsh-replay, which G3 (src/harness/test/replay/cmd/dsh-replay, stage toolchain record and replay) builds
+    s17shapes_test.go:624: DSH_SCENARIO_PREFLIGHT_LAYER: read by more than one kind: map[layer-file:[xhooks_hook_scripts_scenario_test.go:154] layer-text:[signedin_routes_test.go:176 xmisc_translate_reasoning_scenario_test.go:234]]
+    s17shapes_test.go:646: fixture findings lack "DSH_SCENARIO_PREFLIGHT_LAYER: \"tools/harness-gate/inputs/s17/sdk1-layer.yml\" does not decode":
+        DSH_SCENARIO_AGENT3_LOG: "dsh --home x serve" names no command of the dsh CLI tree
+        DSH_SCENARIO_LOADER_DISABLE: "dsh --home x config disable --profile x probe-b" stops at the group "dsh config", which runs no command
+        DSH_SCENARIO_NOT_READ: no reader in the scenario sources derives its kind
+        DSH_SCENARIO_PREFLIGHT_LAYER: read by more than one kind: map[layer-file:[xhooks_hook_scripts_scenario_test.go:154] layer-text:[signedin_routes_test.go:176 xmisc_translate_reasoning_scenario_test.go:234]]
+        DSH_SCENARIO_SDK1_LAYER: "[{insert: [{id: route, name: llm.claude-code}]}]" is not a committed layer template under tools/harness-gate/inputs/s17/ (open E:\work\lanes\s65-06b4aa3-al1\[{insert: [{id: route, name: llm.claude-code}]}]: The filename, directory name, or volume label syntax is incorrect.)
+        DSH_SCENARIO_TOOLCHAIN1_DIR: the path "src/harness/test/replay/testdata/not-toolchain-1" does not exist
+--- FAIL: TestS17InputsValueShapes (19.54s)
+FAIL
+FAIL	github.com/smartpcr/agent-plugin/tools/harness-gate	55.260s
+FAIL
+ended: 2026-12-25T12:38:27Z
+exit: 1
