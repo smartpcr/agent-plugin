@@ -1,0 +1,14 @@
+{"session_id":"lead","transcript_path":"","cwd":"<project>","hook_event_name":"SessionStart","source":"startup"}
+{"session_id":"lead","transcript_path":"","cwd":"<project>","hook_event_name":"UserPromptSubmit","model":"r/a","turn_id":"1","prompt":"go"}
+{"session_id":"lead","transcript_path":"","cwd":"<project>","hook_event_name":"PreToolUse","model":"r/a","turn_id":"1","tool_name":"Mark","tool_input":{},"tool_use_id":"c1"}
+{"session_id":"lead","transcript_path":"","cwd":"<project>","hook_event_name":"PreToolUse","model":"r/a","turn_id":"1","tool_name":"fail","tool_input":{},"tool_use_id":"c2"}
+{"session_id":"lead","transcript_path":"","cwd":"<project>","hook_event_name":"PostToolUse","model":"r/a","turn_id":"1","tool_name":"Mark","tool_input":{},"tool_use_id":"c1","tool_response":{"text":"marked","value":"marked"}}
+{"session_id":"lead","transcript_path":"","cwd":"<project>","hook_event_name":"PostToolUseFailure","model":"r/a","turn_id":"1","tool_name":"fail","tool_input":{},"tool_use_id":"c2","error":"tools/failed: test/broke: it broke"}
+{"session_id":"lead","transcript_path":"","cwd":"<project>","hook_event_name":"Stop","model":"r/a","turn_id":"1","stop_hook_active":false,"last_assistant_message":"all done"}
+{"session_id":"lead","transcript_path":"","cwd":"<project>","hook_event_name":"SubagentStart","model":"r/a","agent_id":"child","agent_type":"local"}
+{"session_id":"lead","transcript_path":"","cwd":"<project>","hook_event_name":"SubagentStop","model":"r/a","last_assistant_message":"child done","agent_id":"child","agent_type":"local"}
+{"session_id":"lead","transcript_path":"","cwd":"<project>","hook_event_name":"SessionEnd","reason":"other"}
+{"session_id":"child","transcript_path":"","cwd":"<project>","hook_event_name":"SessionStart","source":"startup"}
+{"session_id":"child","transcript_path":"","cwd":"<project>","hook_event_name":"UserPromptSubmit","model":"r/a","turn_id":"1","prompt":"help"}
+{"session_id":"child","transcript_path":"","cwd":"<project>","hook_event_name":"Stop","model":"r/a","turn_id":"1","stop_hook_active":false,"last_assistant_message":"child done"}
+{"session_id":"child","transcript_path":"","cwd":"<project>","hook_event_name":"SessionEnd","reason":"other"}
