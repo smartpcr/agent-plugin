@@ -107,11 +107,22 @@ type Tools struct {
 	deps     Deps
 	types    []string // the default first
 	releases []func()
+	read     func(terminal.Owner, string) (string, uint64, error) // Terminals.Read; tests replace it
 
 	mu     sync.Mutex
 	owners map[terminal.Owner]struct{}
+	opens  map[*opening]struct{}
 	closed bool
 }
+
+// opening is an Open under way. The terminal service knows it only from its
+// own Open on, so an owner that ends before that cancels it here.
+type opening struct {
+	owner  terminal.Owner
+	cancel context.CancelCauseFunc
+}
+
+var errAgentEnded = errors.New("the agent has ended")
 
 type policyKey struct{}
 
@@ -126,7 +137,7 @@ func New(deps Deps, cfg Config) (*Tools, error) {
 	if cfg.MaxResultBytes == 0 {
 		cfg.MaxResultBytes = defaultMaxResultBytes
 	}
-	t := &Tools{cfg: cfg, deps: deps, owners: map[terminal.Owner]struct{}{}}
+	t := &Tools{cfg: cfg, deps: deps, read: deps.Terminals.Read, owners: map[terminal.Owner]struct{}{}, opens: map[*opening]struct{}{}}
 	backends := deps.Backends
 	if backends == nil {
 		env := deps.Env
@@ -179,13 +190,38 @@ func (t *Tools) plan(ctx context.Context, _ terminal.StartRequest, argv []string
 
 func ownerOf(ref agent.Ref) terminal.Owner { return terminal.Owner(ownerPrefix + ref.String()) }
 
+// begin files an Open of owner; the context it returns ends when owner does.
+func (t *Tools) begin(ctx context.Context, owner terminal.Owner) (context.Context, func(), error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.closed {
+		return nil, nil, refuse(terminal.ReasonShutdown, "the terminal tools have unloaded")
+	}
+	ctx, cancel := context.WithCancelCause(ctx)
+	op := &opening{owner: owner, cancel: cancel}
+	t.owners[owner] = struct{}{}
+	t.opens[op] = struct{}{}
+	return ctx, func() {
+		t.mu.Lock()
+		delete(t.opens, op)
+		t.mu.Unlock()
+		cancel(nil)
+	}, nil
+}
+
 // Forget closes the terminals of an agent that ended; those a person took over
-// stay theirs.
+// stay theirs. An Open still under way is cancelled first: the service
+// publishes no terminal for it any more, and CloseOwner ends one it published.
 func (t *Tools) Forget(ctx context.Context, ref agent.Ref) error {
 	owner := ownerOf(ref)
 	t.mu.Lock()
 	_, ok := t.owners[owner]
 	delete(t.owners, owner)
+	for op := range t.opens {
+		if op.owner == owner {
+			op.cancel(errAgentEnded)
+		}
+	}
 	t.mu.Unlock()
 	if !ok {
 		return nil
@@ -199,6 +235,9 @@ func (t *Tools) Close(ctx context.Context) error {
 	t.closed = true
 	owners := t.owners
 	t.owners = map[terminal.Owner]struct{}{}
+	for op := range t.opens {
+		op.cancel(herr.New(terminal.ReasonShutdown, "the terminal tools have unloaded"))
+	}
 	t.mu.Unlock()
 	t.release() // no Open starts from here on; CloseOwner ends the ones under way
 	var errs []error
@@ -258,13 +297,11 @@ func (t *Tools) Open(ctx context.Context, in OpenIn, run htools.Run) (OpenOut, e
 		return OpenOut{}, refuse(terminal.ReasonUnknownType, fmt.Sprintf("no terminal type %q; use %s", typ, strings.Join(t.types, " or ")))
 	}
 	owner := ownerOf(run.Agent)
-	t.mu.Lock()
-	if t.closed {
-		t.mu.Unlock()
-		return OpenOut{}, refuse(terminal.ReasonShutdown, "the terminal tools have unloaded")
+	ctx, done, err := t.begin(ctx, owner)
+	if err != nil {
+		return OpenOut{}, err
 	}
-	t.owners[owner] = struct{}{}
-	t.mu.Unlock()
+	defer done()
 	// Admit orders the policy and the launch against a mode change (the fence).
 	pol, release, err := t.deps.Terminals.Admit(ctx, run.Agent.Session, t.deps.Resolver)
 	if err != nil {
@@ -286,13 +323,21 @@ func (t *Tools) Open(ctx context.Context, in OpenIn, run htools.Run) (OpenOut, e
 		}
 		dir = filepath.Join(root, dir)
 	}
+	if err := context.Cause(ctx); err != nil {
+		return OpenOut{}, failed(err, "")
+	}
 	info, err := t.deps.Terminals.Open(context.WithValue(ctx, policyKey{}, pol), ownerPrefix+typ, terminal.StartRequest{
 		Owner: owner, Session: run.Agent.Session, Size: proc.Size{Cols: 160, Rows: 40}, Dir: dir, Title: in.Name, Shared: true})
 	if err != nil {
 		return OpenOut{}, failed(err, "")
 	}
-	text, _, err := t.deps.Terminals.Read(owner, info.ID)
+	text, _, err := t.read(owner, info.ID)
 	if err != nil {
+		// The model never learns the id, so the terminal ends here, unless a
+		// person took it over already: End leaves it to them.
+		if _, eerr := t.deps.Terminals.End(context.WithoutCancel(ctx), owner, info.ID); eerr != nil && !herr.Has(eerr, terminal.ReasonNotFound) {
+			err = errors.Join(err, eerr)
+		}
 		return OpenOut{}, failed(err, "")
 	}
 	out := OpenOut{Terminal: shown(info)}

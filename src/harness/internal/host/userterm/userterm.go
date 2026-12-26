@@ -443,6 +443,10 @@ func (s *Service) Attach(session, id string, limit int) (*Attached, error) {
 	// Reclaim either claimed the terminal first (and this attach fails) or
 	// sees the hold and leaves it.
 	s.mu.Lock()
+	if s.shutdown {
+		s.mu.Unlock()
+		return nil, herr.New(ReasonShutdown, "terminals are stopping")
+	}
 	r, ok := s.recs[k]
 	_, gone := s.closed[k]
 	if !ok && !gone && fresh != nil {
@@ -530,16 +534,34 @@ func (a *Attached) Input(p []byte) error {
 	if err := a.owning(); err != nil || len(p) == 0 {
 		return err
 	}
-	if a.watching() {
-		if err := a.s.terms.TakeOver(owner(a.k.session), a.r.term); err != nil {
-			return a.ended(err)
-		}
-		a.s.mu.Lock()
-		a.r.taken = true
-		a.r.bump()
-		a.s.mu.Unlock()
+	if err := a.takeControl(); err != nil {
+		return a.ended(err)
 	}
 	return a.ended(a.s.terms.Input(owner(a.k.session), a.r.term, p))
+}
+
+// takeControl makes a terminal the agent controls the person's. The transfer
+// and the record of it are one step under mu: CloseAll either finds the
+// terminal among the person's or has refused the takeover, and no Release
+// drops the record in between.
+func (a *Attached) takeControl() error {
+	s := a.s
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	switch {
+	case !a.r.watched():
+		return nil
+	case s.shutdown:
+		return herr.New(ReasonShutdown, "terminals are stopping")
+	case s.recs[a.k] != a.r || a.r.closing:
+		return herr.Newf(ReasonClosed, "terminal %q was closed", a.k.id)
+	}
+	if err := s.terms.TakeOver(owner(a.k.session), a.r.term); err != nil {
+		return err
+	}
+	a.r.taken = true
+	a.r.bump()
+	return nil
 }
 
 func (a *Attached) watching() bool {
@@ -747,8 +769,9 @@ func (s *Service) Reclaim(ctx context.Context) ([]string, error) {
 	return done, errors.Join(errs...)
 }
 
-// CloseAll closes every terminal (the host stops): it refuses new ones, cancels
-// and awaits the starts still running, then closes what is open.
+// CloseAll closes every terminal (the host stops): it refuses new ones,
+// attachments and takeovers, cancels and awaits the starts still running, then
+// closes what is open.
 func (s *Service) CloseAll(ctx context.Context) error {
 	s.mu.Lock()
 	s.shutdown = true

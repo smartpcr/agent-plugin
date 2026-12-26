@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/userterm"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/userterm/usertermtest"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/workdir"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/workdir/workdirtest"
 	htools "github.com/smartpcr/agent-plugin/src/harness/internal/tools"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
@@ -228,4 +230,122 @@ func TestUserTerminalsAreForTheTopAgentOnly(t *testing.T) {
 	off, _, _ := echoTools(t, Config{}, set)
 	_, err = off.UserList(ctx, NoIn{}, caller)
 	wantCode(t, "the list while turned off", err, terminal.ReasonNotFound)
+}
+
+// blocked holds a call until the test opens it. The call then goes on as if it
+// had not noticed that its context ended meanwhile.
+type blocked struct{ entered, open chan struct{} }
+
+func (b blocked) wait() { close(b.entered); <-b.open }
+
+type blockedResolver struct {
+	*sandboxtest.Resolver
+	blocked
+}
+
+func (r blockedResolver) Resolve(ctx context.Context, req sandbox.Request) (sandbox.Policy, error) {
+	r.wait()
+	return r.Resolver.Resolve(context.WithoutCancel(ctx), req)
+}
+
+type blockedWorkdir struct {
+	workdir.Lookup
+	blocked
+}
+
+func (w blockedWorkdir) Access(s session.ID) (workdir.Access, error) {
+	w.wait()
+	return w.Lookup.Access(s)
+}
+
+// An agent that ends, or an unload, while terminal_open still resolves the
+// policy or the directory: the open that goes on afterwards starts no shell.
+func TestAnOpenOvertakenByItsAgentsEndStartsNoShell(t *testing.T) {
+	ends := map[string]struct {
+		end  func(*Tools) error
+		code herr.Reason
+	}{
+		"agent":  {func(tl *Tools) error { return tl.Forget(context.Background(), caller.Agent) }, CodeFailed},
+		"unload": {func(tl *Tools) error { return tl.Close(context.Background()) }, terminal.ReasonShutdown},
+	}
+	blocks := map[string]func(*Deps, blocked){
+		"policy":  func(d *Deps, b blocked) { d.Resolver = blockedResolver{&sandboxtest.Resolver{}, b} },
+		"workdir": func(d *Deps, b blocked) { d.Workdir = blockedWorkdir{d.Workdir, b} },
+	}
+	for end, e := range ends {
+		for at, block := range blocks {
+			t.Run(end+" ends during "+at, func(t *testing.T) {
+				b := blocked{make(chan struct{}), make(chan struct{})}
+				tl, terms, echo := echoTools(t, Config{}, func(d *Deps) { block(d, b) })
+				opened := make(chan error, 1)
+				var wg sync.WaitGroup
+				t.Cleanup(wg.Wait)
+				wg.Go(func() {
+					_, err := tl.Open(context.Background(), OpenIn{}, caller)
+					opened <- err
+				})
+				<-b.entered
+				err := e.end(tl)
+				close(b.open)
+				if err != nil {
+					t.Fatal(err)
+				}
+				wantCode(t, "the overtaken open", <-opened, e.code)
+				if l := terms.List(ownerOf(caller.Agent)); echo.Started() != 0 || len(l) != 0 {
+					t.Fatalf("%d shells started, %+v listed; want none", echo.Started(), l)
+				}
+				if len(tl.opens) != 0 {
+					t.Fatalf("%d opens still filed", len(tl.opens))
+				}
+			})
+		}
+	}
+}
+
+// terminal_open whose first look at the screen fails ends the terminal, whose
+// id the model never learns; one a person took over by then goes on as theirs.
+func TestAFailedFirstReadLeavesTheAgentNoTerminal(t *testing.T) {
+	ctx := context.Background()
+	const person = terminal.Owner("person")
+	rig := func(t *testing.T, meanwhile func(*terminal.Service, *usertermtest.Echo, string)) (*Tools, *terminal.Service, *usertermtest.Echo) {
+		tl, terms, echo := echoTools(t, Config{}, nil)
+		tl.read = func(_ terminal.Owner, id string) (string, uint64, error) {
+			meanwhile(terms, echo, id)
+			return "", 0, herr.New(terminal.ReasonScreenFailed, "broken")
+		}
+		_, err := tl.Open(ctx, OpenIn{}, caller)
+		wantCode(t, "open", err, terminal.ReasonScreenFailed)
+		return tl, terms, echo
+	}
+
+	t.Run("the agent's", func(t *testing.T) {
+		_, terms, echo := rig(t, func(*terminal.Service, *usertermtest.Echo, string) {})
+		if l := terms.List(ownerOf(caller.Agent)); echo.Running() != 0 || len(l) != 0 {
+			t.Fatalf("%d shells run, %+v listed; want none", echo.Running(), l)
+		}
+	})
+	t.Run("taken over", func(t *testing.T) {
+		var id string
+		tl, terms, echo := rig(t, func(s *terminal.Service, _ *usertermtest.Echo, opened string) {
+			id = opened
+			if err := s.TakeOver(person, id); err != nil {
+				t.Error(err)
+			}
+		})
+		if err := tl.Forget(ctx, caller.Agent); err != nil || echo.Running() != 1 {
+			t.Fatalf("the agent's end: %v, %d shells run; want the person's", err, echo.Running())
+		}
+		if err := errors.Join(terms.Input(person, id, []byte("x")), terms.Close(ctx, person, id)); err != nil {
+			t.Fatalf("the person's use of it: %v", err)
+		}
+	})
+	t.Run("a failed close is retried when the agent ends", func(t *testing.T) {
+		tl, _, echo := rig(t, func(_ *terminal.Service, e *usertermtest.Echo, _ string) { e.FailCloses.Store(1) })
+		if echo.Running() != 1 {
+			t.Fatalf("%d shells run after the failed close", echo.Running())
+		}
+		if err := tl.Forget(ctx, caller.Agent); err != nil || echo.Running() != 0 {
+			t.Fatalf("the agent's end: %v, %d shells run; want none", err, echo.Running())
+		}
+	})
 }

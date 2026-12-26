@@ -611,3 +611,67 @@ func TestAgentTerminalsThatCannotBeWatched(t *testing.T) {
 		t.Fatalf("a key after the agent closed it: %v, want %s", err, ReasonClosed)
 	}
 }
+
+// After CloseAll nobody becomes the controller of an agent's terminal: a
+// watcher that types is refused, and so is a new watcher.
+func TestAWatcherCannotTakeOverAfterCloseAll(t *testing.T) {
+	ctx := context.Background()
+	s, terms, echo, _ := rig(t, Options{})
+	ti := agentOpens(t, terms, "s1", true)
+	a := attach(t, s, "s1", AgentID(ti.ID))
+	if err := s.CloseAll(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Input([]byte("mine")); !herr.Has(err, ReasonShutdown) {
+		t.Fatalf("typing after CloseAll: %v, want %s", err, ReasonShutdown)
+	}
+	if _, err := s.Attach("s1", AgentID(ti.ID), 0); !herr.Has(err, ReasonShutdown) {
+		t.Fatalf("attach after CloseAll: %v, want %s", err, ReasonShutdown)
+	}
+	if err := terms.Commands("agent", ti.ID); err != nil || a.Control() != ControlAgent {
+		t.Fatalf("the agent lost its terminal: %v, control %q", err, a.Control())
+	}
+	if err := terms.CloseOwner(ctx, "agent"); err != nil || echo.Running() != 0 {
+		t.Fatalf("the agent's end: %v, %d programs run; want none", err, echo.Running())
+	}
+}
+
+// A takeover that races CloseAll, or the watcher's own leaving, is never half
+// done: the terminal is the person's and closed by CloseAll, or it is still the
+// agent's and ends with the agent.
+func TestATakeoverRacingCloseAllLeavesNoProgram(t *testing.T) {
+	ctx := context.Background()
+	var wg sync.WaitGroup
+	t.Cleanup(wg.Wait)
+	for _, leaves := range []bool{false, true} {
+		for range 200 {
+			s, terms, echo, _ := rig(t, Options{})
+			ti := agentOpens(t, terms, "s1", true)
+			a := attach(t, s, "s1", AgentID(ti.ID))
+			start, typed, left := make(chan struct{}), make(chan error, 1), make(chan struct{})
+			wg.Go(func() {
+				<-start
+				typed <- a.Input([]byte("mine"))
+			})
+			wg.Go(func() {
+				defer close(left)
+				<-start
+				if leaves {
+					a.Release()
+				}
+			})
+			close(start)
+			if leaves {
+				<-left
+			}
+			err := s.CloseAll(ctx)
+			if terr := <-typed; err != nil || terr != nil && !herr.Has(terr, ReasonShutdown) && !herr.Has(terr, ReasonClosed) && !herr.Has(terr, ReasonSuperseded) {
+				t.Fatalf("leaves %v: CloseAll: %v; typing: %v", leaves, err, terr)
+			}
+			<-left
+			if err := terms.CloseOwner(ctx, "agent"); err != nil || echo.Running() != 0 {
+				t.Fatalf("leaves %v: the agent's end: %v, %d programs run; want none", leaves, err, echo.Running())
+			}
+		}
+	}
+}
