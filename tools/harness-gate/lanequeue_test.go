@@ -62,9 +62,9 @@ func laneQueueHelper(args ...string) []string {
 }
 
 // TestLaneQueueHelperProcess is the queue tests' hook process: "hold-queue
-// <dir> <sync> <duration>" holds dir's queue.lock for duration, writing
-// <sync>.reached once it holds it. The launchers run through
-// TestLanerunHelperProcess.
+// <dir> <sync> <duration> [until-go]" holds dir's queue.lock for duration,
+// writing <sync>.reached once it holds it, and with until-go also until
+// <sync>.go exists. The launchers run through TestLanerunHelperProcess.
 func TestLaneQueueHelperProcess(t *testing.T) {
 	if os.Getenv(laneHelperEnv) != "1" {
 		t.Skip("helper process of the lane queue tests")
@@ -81,6 +81,11 @@ func TestLaneQueueHelperProcess(t *testing.T) {
 		}
 		_ = os.WriteFile(args[2]+".reached", nil, 0o644)
 		time.Sleep(d)
+		if slices.Contains(args[4:], "until-go") {
+			for end := time.Now().Add(2 * time.Minute); !exists(args[2]+".go") && time.Now().Before(end); {
+				time.Sleep(20 * time.Millisecond)
+			}
+		}
 		l.Close()
 		os.Exit(0)
 	}
@@ -235,14 +240,15 @@ func (p *laneQueueProc) logged(t *testing.T, s string) {
 }
 
 // holdQueue is P-90 (C1) (e)'s hook process holding the queue lock for d, once
-// it holds it.
-func (f *laneQueueFixture) holdQueue(d time.Duration) *laneQueueProc {
+// it holds it. With mode "until-go" it holds on after d until resume, so slow
+// work between the hold's start and the wait it must outlast cannot end it early.
+func (f *laneQueueFixture) holdQueue(d time.Duration, mode ...string) *laneQueueProc {
 	f.t.Helper()
 	if err := os.MkdirAll(f.queue, 0o755); err != nil {
 		f.t.Fatal(err)
 	}
 	sync := f.name("hold.sync")
-	p := f.spawn(&laneQueueProc{sync: sync}, nil, laneQueueHelper("hold-queue", f.queue, sync, d.String()))
+	p := f.spawn(&laneQueueProc{sync: sync}, nil, laneQueueHelper(append([]string{"hold-queue", f.queue, sync, d.String()}, mode...)...))
 	p.reached(f.t)
 	return p
 }
