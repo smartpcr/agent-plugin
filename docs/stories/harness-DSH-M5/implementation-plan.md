@@ -5757,7 +5757,7 @@ This section is not a phase. It lists what the stages need that this repository'
       - In Stage 3.13 such a line, and a floor or pin line of a package inside the diff, is an *owned coverage line*: these are the lines `CheckCoverageDebt` prints that this rule does not set aside. (6) says how the record is marked and repaired.
       - *The one exception is the operator's own.* The decision of 2026-12-22 23:47 PT (rule 7) names the "coverage lines" of `win-d6fb10f-20261222T2347Z.txt`, which are the two `fsprovider` lines 1751 and 1752. They stay listed for that record as (10) (a) says. G4 has ended, and no other record takes this reading.
     - (5) **Listed, never evidence.** Everything set aside goes into the PR block *Other failures seen (P-194)*. The block covers every complete record that (2) to (4) are applied to, whether or not the record qualifies: a set-aside failure is listed even when another failure of the same record is owned. Its entries stay when their E ends. An entry holds the record, the line numbers with the lines quoted, and for a test the alone-run file and the section of it for that run, with its command, its `ok` line (for `coverage`, its `PASS` line, (8)) and its `exit:` line; for a run started after P-208 it also names the iteration that started it, its pid or log, and the later iteration that read it. A test of a `gatetest-` log is entered as `recorded, not rerun (P-194 (9))` with its log lines, and no run. A pending budget is entered as `pending (P-153 (2))` and a coverage line as `not judged (P-194 (4))`, with no run. A test that ran alone and failed is named beside them as `not set aside: failed alone (P-194 (6))`, with its section; that line is not an entry. The block says `none` when nothing was set aside. An entry is not passing evidence for that test and is not the stage's to repair. When the test is one that a proof block of the stage names, that block adds `<test>: not proven by <record> (P-194 (5))`, and the stage still closes.
-    - (6) **Still owned, as today.** A failing test in a file of the stage's diff; a floor or pin line of a package inside the diff that (4) does not set aside; a `remove its CoverageDebt entry` line of any package ((4)); a test that fails alone even once in its three runs, which gets a repair under the stage's existing repair rules (for a test outside the diff, a plan gap naming the test, the record and the alone-run file, except the three tests P-219 (5) gives Stage 3.13, the one test P-220 (3) gives Stage 10.3, the one test P-225 gives Stage 10.3, and the one test P-222 (3) gives Stage 6.5 and, on (3)'s terms, Stages 3.6, 3.13, 10.3 and 10.4, the one test P-228 gives Stage 10.4 and, on its (8)'s terms, another stage, the one test P-236 gives Stage 8.2 alone, and except the failures of #944, two of which Stage 22.3 repairs on `main` (P-223) and one, `TestS17InputsValueShapes`, Stage 22.4 (P-230), and `TestServerThatStopsReadingCannotHoldTheClient`, which Stage 22.4 repairs too, and except, on an E that does not hold S225, the append p95 of `TestBudgetStoreAppend`, which Stage 22.5 repairs (P-235 (6))); an interrupted or incomplete record. None of these is set aside, so none of these records qualifies under (1).
+    - (6) **Still owned, as today.** A failing test in a file of the stage's diff; a floor or pin line of a package inside the diff that (4) does not set aside; a `remove its CoverageDebt entry` line of any package ((4)); a test that fails alone even once in its three runs, which gets a repair under the stage's existing repair rules (for a test outside the diff, a plan gap naming the test, the record and the alone-run file, except the three tests P-219 (5) gives Stage 3.13, the one test P-220 (3) gives Stage 10.3, the one test P-225 gives Stage 10.3, and the one test P-222 (3) gives Stage 6.5 and, on (3)'s terms, Stages 3.6, 3.13, 10.3 and 10.4, the one test P-228 gives Stage 10.4 and, on its (8)'s terms, another stage, the one test P-236 gives Stage 8.2 alone, and except the failures of #944, two of which Stage 22.3 repairs on `main` (P-223) and one, `TestS17InputsValueShapes`, Stage 22.4 (P-230), and `TestServerThatStopsReadingCannotHoldTheClient`, which Stage 22.4 repairs too, and except, on an E that does not hold S225, the append p95 of `TestBudgetStoreAppend`, which Stage 22.5 repairs (P-235 (6)), and except the open p95 of that test, which P-243 gives Stage 10.3 and, on its (7)'s terms, another stage); an interrupted or incomplete record. None of these is set aside, so none of these records qualifies under (1).
       - **Stage 3.13 sends such a record to its existing repair under one mark, `repair (P-194 (6))`** (E 3 and every later E). The mark is for a complete record that is no interruption, in which no test failed alone (on the P-219 E and every later E, none but P-219 (5)'s four), and which holds at least one failure that (2) to (4) do not set aside:
         - an *owned test failure*: a failing test of the `test`, `coverage`, `self` or `budget` gate whose file is inside the diff. It gets no alone run, because passing alone would not set it aside;
         - an *owned coverage line* ((4));
@@ -6604,7 +6604,7 @@ This section is not a phase. It lists what the stages need that this repository'
     - (1) **A `remove its CoverageDebt entry` line is repaired by the stage that reads it,** and is no plan gap from this revision on. The stage deletes that entry's one line from `tools/harness-gate/coverage.go`, changes nothing else in that file, and makes a new final evidence commit. When a merge of `main` has already deleted the line in the stage's branch, the stage makes no deletion of its own and only the new final evidence commit follows ((2)). The line itself proves the figure is at 85% or more. P-194 (4) still does not set the line aside, and the record that holds it does not qualify. Stage 3.13 keeps P-194 (6)'s mark and its own step for it, and Stage 17.1 keeps P-184 (2)'s limit.
     - (2) **The `modelpicker` entry is deleted before the next lane, not after it.** No stage starts a lane on a commit E for which `git merge-base --is-ancestor 70811a2e E` exits 0 and `git grep -F 'internal/ui/modelpicker"' E -- tools/harness-gate/coverage.go` prints a line: its `coverage` gate cannot pass. The stage first makes the deletion, or takes it with Forge's merge of `main` when another stage has merged it, and the pushed head that holds it is its final evidence commit (in Stage 3.13, where a clean merge is never E, the append its entry below names is). A lane already running on such a commit goes on and its record is read, because it can still show other failures. The change is one deleted map line of the gate module: no browser run, hosted signing run, manual row or review id is made again for it, except where a new final evidence commit needs its own by the stage's steps.
       - *Stage 6.5:* with (3), in its new final evidence commit ((4)).
-      - *Stage 10.3:* `13f3b2f6` is replaced when no lane has run on it (its successor `0387a14a` is replaced in turn by P-225 (5)). P-220 (5)'s other terms go over to the new one: Windows attempt 1 of 3 with `--hold 400m`, WSL at 0 of 3, held refusals from zero, tickets of its own `<sha7>`.
+      - *Stage 10.3:* `13f3b2f6` is replaced when no lane has run on it (its successor `0387a14a` is replaced in turn by P-225 (5), and `0ce7ed00`, the one after that, by P-243 (5)). P-220 (5)'s other terms go over to the new one: Windows attempt 1 of 3 with `--hold 400m`, WSL at 0 of 3, held refusals from zero, tickets of its own `<sha7>`.
       - *Stage 10.4:* `44320a25` is replaced; no lane has run on it. P-221 (6)'s terms go over to the new one, `06a9c26d` (replaced in turn by P-228 (3)), and P-221's rule for snapshot commits holds for it unchanged.
       - *Stage 3.6:* the deletion goes into the one commit of P-221 (8)'s repair, so J and E are made once.
       - *Stage 3.13:* the lane on `dbd8188f` goes on. Every E after it holds the deletion, whether or not the record of `dbd8188f` prints the line. On the starting head of the iteration that prepares that E, `git grep -F 'internal/ui/modelpicker"' HEAD -- tools/harness-gate/coverage.go` decides between two paths:
@@ -7411,7 +7411,7 @@ This section is not a phase. It lists what the stages need that this repository'
       - *These checks are for Stage 3.13 and change no other stage's instructions.*
       - *Confirmation* is otherwise the existing one: the *Evidence commit check* step, Forge's gates, then P-124's run of `tools/harness-gate` read by P-194 (9). G is E once that and the checks on G are both done. Then Windows, and WSL after a `qualifying` Windows record.
       - *Counts.* Attempts, held refusals and tickets (`<sha7>-win`, `<sha7>-wsl`) start at zero. P-33's bar on an E made only to restart the counts does not apply, because this one holds a repair that `9d299219` lacks. The *Lanes* and *Lock refusals (P-64)* blocks give it the sub-heading `E <sha7> (P-235)`. It is one of the "later E" of P-186, P-194, P-203 and P-219 (5), so their rules apply as written. A clean Forge merge is never E.
-    - (5) **If `TestBudgetStoreAppend` fails alone on an E that holds S225,** P-194 (6) applies as written, on its append check as on its open or append + flush check: the tries end and it is a plan gap. This repair does not cover the open budget.
+    - (5) **If `TestBudgetStoreAppend` fails alone on an E that holds S225,** P-194 (6) applies as written, on its append check as on its open or append + flush check: the tries end and it is a plan gap. This repair does not cover the open budget; P-243 (3) repairs that check, and a failure by the `open p95` line only is no plan gap where P-243 (7) applies.
     - (6) **Other lane stages** get no step and no dependency. If this test, by its `append p95` line only, fails alone in a record of a stage whose E does not hold S225, that E ends as P-194 (6) says, but no new repair or plan gap is needed: once S225 is on `main`, the stage's new E is its first pushed head that holds S225 and passes its own checks for a final evidence commit. The stage never copies the repair.
     - (7) **PR #752.** The block *Plan gap (turn of 2026-12-25 11:14 PT)* becomes `### Settled plan gap (turn of 2026-12-25 11:14 PT): settled by P-235 (#<PR number of the revision that added P-235>)`, with its body kept.
   - *Not chosen:* (a) A higher constant: it would hide a slower store on every disk, and the disk could pass it again. (b) The best of several rounds: on the slow disk each round is near or over 10 ms. (c) A memory file system as the only measurement: a second sync would cost nothing there and go unseen, so it stands beside the disk's figures. (c2) The two disk limits without it: they pass a slow tail of the store on a slow disk, as the trials show. (c3) Comparing each append with the sync next to it: two neighbouring writes can meet different disk stalls, so a slow disk would fail by chance again. (c4) Any error in the run without a disk read as "no memory file system": a broken store would then pass whenever the disk is fast. (d) WSL attempts 2 and 3 on `9d299219`: a test that failed alone has ended the tries, and nothing would be repaired. (e) Setting the failure aside: the operator's rule 5 keeps a test that fails alone owned. (f) Stage 3.13 makes the repair: P-78 keeps the file out of its diff. (g) An Open Question: the budget figures do not change, and nothing here is known only to the operator. (h) The shapes check on the head before the append, with a comparison of the trees: a later candidate would be unproven, and it needs one more iteration.
@@ -7913,6 +7913,306 @@ This section is not a phase. It lists what the stages need that this repository'
   - *Cost, stated:* the WSL run takes up to 90 minutes of *Coverage* (180 in a repeat) and one *Tests* run. The gates that (4) does not run are first seen on Linux in Stage 7.5's WSL lane, so a failure of one is found after Stage 7.2 has merged. The deleted `internal/delegate/plan` entry was measured on Windows only; should that package be under 85 on Linux, Stage 7.5's `coverage` gate lists it as a package outside the diff (P-194 (4)).
   - *Rollback:* before Stage 7.2 merges, revert P-242, its clauses, Stage 7.2's two steps and two scenarios, and Stage 7.5's step and scenario; Stage 7.2 is then under P-1 again on `a87c00a5`, with its count of attempts there at none. (7)'s split of step 54.8 can stay either way. After it merges, only (5)'s two-lane proof and (6) are left.
   - *Status:* settled, with no Open Question. Stage 7.2 resumes when this revision merges and needs two iterations if WSL passes at its first run.
+- **P-243: Stage 10.3 takes the deletion of the out-of-date `internal/delegate/plan` debt entry, from `main` or by its own one-line commit, and its scenario allows it. `0ce7ed00` is retired with nothing accepted. The stage also repairs the open check of `TestBudgetStoreAppend`, which failed alone on that record, and then makes a new final evidence commit with counts from zero** (plan gap of Stage 10.3 "Whole Conversation Titles Feature Guide and Optional Bundles", 2026-12-26, one report in seven rows, operator directives 7 to 13 of this revision; PR #909's *Open plan gap: the `internal/delegate/plan` debt entry*).
+  - *Facts (read 2026-12-26; `origin/main` is `d77b500ed5d15fc39b29c2416c89cc569d11c80a`, #909's head is `adfa851fe384d43342e6e28156ebd328c41f20f9`, their merge base `6b444bc6`):*
+    - **The record.** E was `0ce7ed001a2e70227c7d8a7074d45f2600a03eac`. Its one record, `win-0ce7ed0-20261226T1726Z.txt` (Windows attempt 1 of 3), is complete: `exit: 1`, `ran 14 of 14 gates, failed 2: coverage budget`. WSL has never run on it.
+    - **Its coverage lines.** Line 1738 is `internal/delegate/plan: 86% reaches 85%; remove its CoverageDebt entry`, which P-194 (4) never sets aside. Lines 1739 to 1741 are three packages outside the diff, not judged.
+    - **The two rules that disagreed.** P-222 (1) tells the stage that reads such a line to delete the entry. The stage's scenario "The default test run lists no scenario check, and the moved checks run in it" allowed only the `internal/ui/modelpicker` deletion.
+    - **`main` has the deletion since.** `6b444bc6` (#971) held the entry at `tools/harness-gate/coverage.go:51`; `d77b500e` (#972, Stage 7.2) deleted that one line and nothing else in the file. #909's head still holds it. Neither head holds a `modelpicker` entry.
+    - **A second failure of the same record, which the report does not name.** Line 1765: `budget_test.go:313: open p95 = 475.5783ms, over its budget of 250ms`, in `TestBudgetStoreAppend`. The test's alone run ended at 20:48Z with `exit: 1`: 71.2 ms, 44.6 ms and 280.2819 ms, so it failed once in three. The file, `src/harness/internal/session/store/sqlite/budget_test.go`, is outside the stage's diff. Its append check passed. `0ce7ed00` holds S225, so P-194 (6) and P-235 (5) make this a plan gap, and it would have been raised next.
+    - **Why the open check fails.** It measures 20 opens, and the p95 of 20 is the second largest, so two slow opens fail it. The medians were 20 to 28 ms. An open of a new store creates six files and syncs six times, and a busy disk holds some of those syncs up for hundreds of milliseconds. `open p95` is over 250 ms in 19 Windows records since 2026-11-25.
+  - *Trials, in scratch worktrees, nothing pushed:*
+    - *The deletion.* `git merge-tree --write-tree origin/main adfa851f` exits 0. In the merged tree the file holds neither entry, its gate-module diff against `origin/main` is empty, and the gate module's coverage tests, the catalog tests and the stage's go-toolchain scenarios pass. The same one-line deletion made on `adfa851f` gives blob `b4921445bbd098fc19f0690ba177df52973c53aa`, which is `origin/main`'s, so the two ways cannot conflict.
+    - *The open check of (3), on the busy Windows lane host:* 10 of 10 runs passed, with an open p95 of 127 to 280 ms. The one run over 250 ms (279.6 ms) stood beside a disk p95 of 366.6 ms. In WSL 3 of 3 passed.
+    - *A slow store still fails, on the same Windows host:* with 300 ms added to every open, 1 of 1 failed (807 ms); with 400 ms added to one new store in ten, 3 of 3 failed (465, 683 and 1,074 ms), the last beside a disk p95 of 310 ms. In WSL each of the two failed too, once each (360 and 433 ms).
+    - *The best of several rounds of 20 opens,* tried first: 1 of 40 runs still failed with ten rounds, and with five rounds one of the first 17.
+  - *Decision:*
+    - (1) **The deletion is this stage's to take, as P-222 (1) says.** When the stage's head holds the `"internal/delegate/plan"` entry, the stage deletes that one line of `tools/harness-gate/coverage.go` in a commit that changes nothing else. When Forge's merge of `main` has already brought #972, it makes no commit. After either, both of these hold, and the PR quotes them:
+      - `git grep -nE '"internal/(delegate/plan|ui/modelpicker)"' HEAD -- tools/harness-gate/coverage.go` prints nothing and exits 1.
+      - `GOWORK=off go -C tools/harness-gate test -count=1 -run 'Coverage|Debt|Changed' .` exits 0.
+    - (2) **`0ce7ed00` is retired and accepts nothing.** No lane of either kind runs on it again, and its two unused Windows attempts and its WSL attempts are not made. Its files stay in `runs/` byte for byte and its ticket lapses. Before anything else is committed, the alone run's output (`s1.txt` in the stage's folder `s103-alone-win-0ce7ed0-20261226T1726Z` on the lane machine) is filed beside the record as `alone-win-0ce7ed0-20261226T1726Z.txt`, unchanged, in a record commit that adds only that file (P-194 (8), P-227 (3)).
+    - (3) **The open check reads the disk too, and Stage 10.3 makes this change** in one commit of the two files below and nothing else. No product code changes. It is P-235's method for the append check, applied to the open check:
+      - *What changes.* The test opens 100 new stores instead of 20. After each it does the same file work without a store (`F-2 open's disk work`): six files, six syncs, one removal. On Linux it also makes the 100 opens in `/dev/shm` (`F-2 open (no disk)`).
+      - *How it is judged.* An open p95 within 250 ms passes, as today. One over it passes only when all three hold: the excess is at most the disk work's p95 less 62.5 ms (a quarter of the budget); the open p50 is at most 62.5 ms above the disk work's; and on Linux the p95 without a disk is at most 62.5 ms. On Linux with no usable `/dev/shm` nothing excuses an excess.
+      - *What it does not claim.* Windows has no file system in memory, so a slow tail of the store that appears only beside an equally slow disk passes there; the same tail fails in the WSL lane.
+      - **This is a named exception to the rule that a repair changes no assertion,** for this one check. The constants (10, 30, 50 and 250 ms), the append check and the append + flush check stay as they are. No skip, sleep, retry or environment switch is added. The PR names the exception for Forge's review crew.
+      - *The test file,* `src/harness/internal/session/store/sqlite/budget_test.go`, blob `2e903371794c48c86be89f6c48310a401a2a3f3f` after the change (apply with the eight leading spaces of each line removed):
+
+        ```diff
+        diff --git a/src/harness/internal/session/store/sqlite/budget_test.go b/src/harness/internal/session/store/sqlite/budget_test.go
+        index bcaec172..2e903371 100644
+        --- a/src/harness/internal/session/store/sqlite/budget_test.go
+        +++ b/src/harness/internal/session/store/sqlite/budget_test.go
+        @@ -191,6 +191,111 @@ func appendOverBudget(appends, syncs, memory []time.Duration, budget time.Durati
+         		over > p(syncs, .95)-budget/4 || p(appends, .5) > p(syncs, .5)*3/2
+         }
+         
+        +// budgetOpens is how many new stores the open budget is measured on.
+        +const budgetOpens = 100
+        +
+        +// diskOpen does the disk work of opening a new store, without a store: the six
+        +// files a store creates in its directory and in run/, the six syncs of its
+        +// first commits, and the removal of the journal.
+        +func diskOpen(t *testing.T, page []byte) time.Duration {
+        +	dir := filepath.Join(t.TempDir(), "disk")
+        +	start := time.Now()
+        +	if err := os.MkdirAll(filepath.Join(dir, "run"), 0o700); err != nil {
+        +		t.Fatal(err)
+        +	}
+        +	for _, f := range []struct {
+        +		name  string
+        +		syncs int
+        +	}{{"db", 1}, {"run/live", 0}, {"run/lock", 0}, {"journal", 2}, {"wal", 3}, {"shm", 0}} {
+        +		file, err := os.Create(filepath.Join(dir, f.name))
+        +		if err != nil {
+        +			t.Fatal(err)
+        +		}
+        +		for range f.syncs {
+        +			diskSync(t, file, page)
+        +		}
+        +		if err := file.Close(); err != nil {
+        +			t.Fatal(err)
+        +		}
+        +	}
+        +	if err := os.Remove(filepath.Join(dir, "journal")); err != nil {
+        +		t.Fatal(err)
+        +	}
+        +	return time.Since(start)
+        +}
+        +
+        +// timedOpens opens budgetOpens new stores, each at the path next returns, and
+        +// reopens each, and returns their times or the store's first error. after runs
+        +// untimed after each store.
+        +func timedOpens(next func() (string, error), after func()) (open, reopen []time.Duration, err error) {
+        +	for range budgetOpens {
+        +		path, err := next()
+        +		if err != nil {
+        +			return nil, nil, err
+        +		}
+        +		for _, times := range []*[]time.Duration{&open, &reopen} {
+        +			start := time.Now()
+        +			s, err := sqlite.Open(bg, path)
+        +			*times = append(*times, time.Since(start))
+        +			if err != nil {
+        +				return nil, nil, err
+        +			}
+        +			if err := s.Close(bg); err != nil {
+        +				return nil, nil, err
+        +			}
+        +		}
+        +		after()
+        +	}
+        +	return open, reopen, nil
+        +}
+        +
+        +// openOverBudget reports whether the open p95 is over its budget for a reason
+        +// the disk does not explain. Within the budget nothing else is read. The disk
+        +// explains an excess only when the store's own time takes at most a quarter of
+        +// the budget, read in three ways that must all hold: the excess is at most what
+        +// the p95 of the same disk work without a store has over that quarter; the
+        +// median open costs at most that quarter more than that work; and the p95 of the
+        +// same opens without a disk is within it, so the store has no slow tail. The last
+        +// needs a memory file system: where memoryNeeded is set and none could be used,
+        +// nothing explains an excess.
+        +func openOverBudget(opens, disk, memory []time.Duration, budget time.Duration, memoryNeeded bool) bool {
+        +	over := p(opens, .95) - budget
+        +	if over <= 0 {
+        +		return false
+        +	}
+        +	if len(memory) == 0 && memoryNeeded || len(memory) > 0 && p(memory, .95) > budget/4 {
+        +		return true
+        +	}
+        +	return over > p(disk, .95)-budget/4 || p(opens, .5) > p(disk, .5)+budget/4
+        +}
+        +
+        +func TestOpenBudgetTellsASlowDiskFromASlowStore(t *testing.T) {
+        +	const ms = time.Millisecond
+        +	// 100 samples: the median, and from the 90th on the slow tail.
+        +	samples := func(median, tail time.Duration) []time.Duration {
+        +		return append(slices.Repeat([]time.Duration{median}, 90), slices.Repeat([]time.Duration{tail}, 10)...)
+        +	}
+        +	fast := samples(10*ms, 20*ms)
+        +	for _, c := range []struct {
+        +		name                string
+        +		opens, disk, memory []time.Duration
+        +		memoryNeeded, over  bool
+        +	}{
+        +		{"at the budget", samples(200*ms, 250*ms), samples(ms, 2*ms), nil, true, false},
+        +		{"slow store on a fast disk", samples(30*ms, 300*ms), samples(20*ms, 40*ms), fast, true, true},
+        +		{"slow disk", samples(60*ms, 700*ms), samples(50*ms, 600*ms), fast, true, false},
+        +		{"slow disk, no memory file system on this system", samples(60*ms, 700*ms), samples(50*ms, 600*ms), nil, false, false},
+        +		{"slow disk, no usable memory file system", samples(60*ms, 700*ms), samples(50*ms, 600*ms), nil, true, true},
+        +		{"slow tail of the store on a slow disk", samples(60*ms, 700*ms), samples(50*ms, 600*ms), samples(10*ms, 500*ms), true, true},
+        +		{"slower than the slow disk explains", samples(60*ms, 800*ms), samples(50*ms, 600*ms), fast, true, true},
+        +		{"slow median on a slow disk", samples(120*ms, 700*ms), samples(50*ms, 600*ms), nil, false, true},
+        +	} {
+        +		if got := openOverBudget(c.opens, c.disk, c.memory, 250*ms, c.memoryNeeded); got != c.over {
+        +			t.Errorf("%s: over budget = %v, want %v", c.name, got, c.over)
+        +		}
+        +	}
+        +}
+        +
+         func TestAppendBudgetTellsASlowDiskFromASlowStore(t *testing.T) {
+         	const ms = time.Millisecond
+         	// 100 samples: the median, and from the 90th on the slow tail.
+        @@ -218,33 +323,17 @@ func TestAppendBudgetTellsASlowDiskFromASlowStore(t *testing.T) {
+         }
+         
+         // TestBudgetStoreAppend measures the pinned driver (fact F-2): opening a new
+        -// dsh.db (migrations included) and reopening it, and 1,000 single-event appends
+        -// each followed by a flush, the append and the flush also timed apart. On Linux
+        -// a plain synced write follows each of them, so the disk is timed over the same
+        -// seconds, and the same appends are then timed without a disk.
+        +// dsh.db (migrations included) and reopening it, each time followed by the disk
+        +// work of a new store, and 1,000 single-event appends each followed by a flush,
+        +// the append and the flush also timed apart. On Linux a plain synced write
+        +// follows each append, so the disk is timed over the same seconds, and the same
+        +// opens and appends are then timed without a disk.
+         func TestBudgetStoreAppend(t *testing.T) {
+        -	const opens = 20
+        -	var open, reopen []time.Duration
+        -	for range opens {
+        -		path := dbPath(t)
+        -		start := time.Now()
+        -		s, err := sqlite.Open(bg, path)
+        -		open = append(open, time.Since(start))
+        -		if err != nil {
+        -			t.Fatal(err)
+        -		}
+        -		if err := s.Close(bg); err != nil {
+        -			t.Fatal(err)
+        -		}
+        -		start = time.Now()
+        -		s, err = sqlite.Open(bg, path)
+        -		reopen = append(reopen, time.Since(start))
+        -		if err != nil {
+        -			t.Fatal(err)
+        -		}
+        -		if err := s.Close(bg); err != nil {
+        -			t.Fatal(err)
+        -		}
+        +	page := make([]byte, 4096)
+        +	var diskOpens, memoryOpens []time.Duration
+        +	open, reopen, err := timedOpens(func() (string, error) { return dbPath(t), nil }, func() { diskOpens = append(diskOpens, diskOpen(t, page)) })
+        +	if err != nil {
+        +		t.Fatal(err)
+         	}
+         
+         	var syncs, memory []time.Duration
+        @@ -255,7 +344,6 @@ func TestBudgetStoreAppend(t *testing.T) {
+         			t.Fatal(err)
+         		}
+         		defer disk.Close()
+        -		page := make([]byte, 4096)
+         		timeDisk = func() { syncs = append(syncs, diskSync(t, disk, page)) }
+         	}
+         	appendOnly, flushOnly, both, err := timedAppends(t, dbPath(t), timeDisk)
+        @@ -264,6 +352,20 @@ func TestBudgetStoreAppend(t *testing.T) {
+         	}
+         	if runtime.GOOS == "linux" {
+         		var unusable error
+        +		memoryOpens, unusable, err = memoryAppends(memoryDir, roomIn, func(path string) ([]time.Duration, error) {
+        +			// One store at a time, so all of them take no more room than one.
+        +			dir := filepath.Join(filepath.Dir(path), "open")
+        +			d, _, err := timedOpens(func() (string, error) {
+        +				return filepath.Join(dir, "dsh.db"), errors.Join(os.RemoveAll(dir), os.Mkdir(dir, 0o700))
+        +			}, func() {})
+        +			return d, err
+        +		})
+        +		if err != nil {
+        +			t.Fatalf("open (no disk): %v", err)
+        +		}
+        +		if unusable != nil {
+        +			t.Logf("F-2 no memory file system for the opens: %v", unusable)
+        +		}
+         		memory, unusable, err = memoryAppends(memoryDir, roomIn, func(path string) ([]time.Duration, error) {
+         			d, _, _, err := timedAppends(t, path, func() {})
+         			return d, err
+        @@ -283,6 +385,8 @@ func TestBudgetStoreAppend(t *testing.T) {
+         	}{
+         		{"open (new, migrate)", open},
+         		{"open (existing)", reopen},
+        +		{"open's disk work", diskOpens},
+        +		{"open (no disk)", memoryOpens},
+         		{"append", appendOnly},
+         		{"flush", flushOnly},
+         		{"append+flush", both},
+        @@ -301,17 +405,11 @@ func TestBudgetStoreAppend(t *testing.T) {
+         		t.Log("F-2 budgets not asserted: race-instrumented build")
+         		return
+         	}
+        -	for _, b := range []struct {
+        -		name   string
+        -		got    time.Duration
+        -		budget time.Duration
+        -	}{
+        -		{"open p95", p(open, .95), budgetOpenP95},
+        -		{"append+flush p95", p(both, .95), budgetAppendFlushP95},
+        -	} {
+        -		if b.got > b.budget {
+        -			t.Errorf("%s = %v, over its budget of %v", b.name, b.got, b.budget)
+        -		}
+        +	if openOverBudget(open, diskOpens, memoryOpens, budgetOpenP95, runtime.GOOS == "linux") {
+        +		t.Errorf("open p95 = %v, over its budget of %v", p(open, .95), budgetOpenP95)
+        +	}
+        +	if got := p(both, .95); got > budgetAppendFlushP95 {
+        +		t.Errorf("append+flush p95 = %v, over its budget of %v", got, budgetAppendFlushP95)
+         	}
+         	if appendOverBudget(appendOnly, syncs, memory, budgetAppendP95) {
+         		t.Errorf("append p95 = %v, over its budget of %v", p(appendOnly, .95), budgetAppendP95)
+        ```
+
+      - *The evidence file,* `docs/stories/harness-DSH-M1/evidence/DH-S-7.md`, blob `2143f4257f7e5b6a7743670314084ed5d0bd0cbb` after the change:
+
+        ```diff
+        diff --git a/docs/stories/harness-DSH-M1/evidence/DH-S-7.md b/docs/stories/harness-DSH-M1/evidence/DH-S-7.md
+        index a310dcd0..2143f425 100644
+        --- a/docs/stories/harness-DSH-M1/evidence/DH-S-7.md
+        +++ b/docs/stories/harness-DSH-M1/evidence/DH-S-7.md
+        @@ -124,6 +124,20 @@ after a failed append, the test says so (`F-2 no memory file system`) and the ch
+         before, as it is on Windows; an error with room left is the store's and fails the test.
+         The budget values, and the checks on open and append + flush, are unchanged.
+         
+        +**The open budget is read against the disk too (2026-12-26, harness:DSH-M5 P-243).**
+        +Opening a new store creates six files, syncs six times and removes a journal. When other
+        +work loads the disk of the Windows lane machine, some of those syncs take hundreds of
+        +milliseconds: a lane record of 2026-12-26 measured an open p95 of 475.6 ms, and one of three
+        +runs alone 280.3 ms, with medians of 20 to 28 ms and no change to the store. The test now
+        +opens 100 new stores instead of 20 and does the same file work without a store after each
+        +(`F-2 open's disk work`). On Linux it also makes the opens in `/dev/shm`
+        +(`F-2 open (no disk)`). An open p95 within 250 ms passes, as before. One over it passes only
+        +when all three hold: the excess is no more than what the disk work's own p95 has over a
+        +quarter of the budget, the open p50 is at most a quarter of the budget above the disk
+        +work's, and on Linux the p95 without a disk is at most a quarter of the budget. Windows has
+        +no file system in memory, so a slow tail of the store that hides behind a slow disk there is
+        +caught by the WSL lane. The budget values are unchanged.
+        +
+         The figures are printed with the prefix `F-2` for this record. The budgets are
+         asserted in uninstrumented builds, which is how the budget gate runs `TestBudget*`:
+         alone and without `-race` (QG-7). The test gate also runs the test under `-race`,
+        ```
+
+      - A blob differs from these two only when `main` has changed that file since `d77b500e`; the added and removed lines are then the same. If the lines no longer fit, that is a plan gap.
+    - (4) **The proof of (3),** on the commit, on Windows and in the lane's WSL distribution, each command once:
+      - (a) `GOWORK=off go -C src/harness test -count=1 -v -run '^(TestOpenBudgetTellsASlowDiskFromASlowStore|TestAppendBudgetTellsASlowDiskFromASlowStore)$' ./internal/session/store/sqlite` exits 0 with a `--- PASS: ` line for each.
+      - (b) `GOWORK=off go -C src/harness test -v -count=3 -p=1 -timeout 25m -run '^TestBudgetStoreAppend$' ./internal/session/store/sqlite` exits 0 with three `--- PASS: TestBudgetStoreAppend (` lines. A run whose only lines over budget are `append p95` or `append+flush p95`, which this change does not touch, may be repeated at most twice on each host, and every run is quoted. A run with an `open p95` over-budget line is a plan gap.
+      - (c) *A slow store fails:* copy `src/harness/internal/session/store/sqlite/open.go` outside the checkout, add `time.Sleep(300 * time.Millisecond)` as the first statement of `func Open(`, and write an overlay file `{"Replace": {"<absolute path of open.go in the checkout>": "<absolute path of the copy>"}}`. (b)'s command with `-count=1` and `-overlay=<that file>` then exits 1 with an `open p95 = ` line.
+    - (5) **The new final evidence commit E** is the first pushed head that meets all of these. It replaces `0ce7ed00`:
+      - It holds neither debt entry ((1)), and holds the filed alone run ((2)), (3)'s commit, S225, R230 and R223.
+      - `git merge-tree --write-tree origin/main HEAD` exits 0, with `origin/main` fetched.
+      - `GOWORK=off go -C src/harness test '-tags=' -count=1 ./internal/boot/catalog/ ./tools/catalog/`, the P-223 check (P-223 (2)) and P-230 (3)'s checks pass on it, and so do the stage's go-toolchain scenarios.
+      - *Which commit it can be.* It may be Forge's clean merge of `main`, whose lanes start by P-227 (1) and (2), or a commit of the stage, whose lanes wait for Forge's gates (P-1). P-57, by which a clean merge leaves E standing, does not keep `0ce7ed00`, which is retired; it does keep the new E.
+      - *Counts.* Attempts, held refusals and the 1440 minutes start from zero, with tickets `<sha7>-win` and `<sha7>-wsl`. P-33's bar on an E made only to restart the counts does not apply, because this one holds two repairs that `0ce7ed00` lacks. Windows runs first, attempt 1 of 3 with `--hold 400m`; WSL, at 0 of 3, follows a `qualifying` Windows record with `--hold 240m` and `235m` inside. The records are read by P-194 and are Stage 10.2's two-lane proof (P-141 (5)).
+      - *From (3) on, `budget_test.go` is in the stage's diff.* A failure of `TestBudgetStoreAppend` in a record of the new E is then the stage's own (P-194 (6)) and is never set aside.
+      - The browser-lane run stands while its test file is unchanged (P-222 (2)).
+    - (6) **The scenario.** "The default test run lists no scenario check, and the moved checks run in it" now allows an empty `tools/harness-gate` diff, or one that only deletes the `internal/ui/modelpicker` entry, the `internal/delegate/plan` entry or both from `coverage.go`. Any other change in that module still fails it.
+    - (7) **Another lane stage** whose record shows `TestBudgetStoreAppend` failing alone by its `open p95` line only may make (3)'s same commit on its own branch while `main` lacks it, with (4) and a new final evidence commit by its own rules; that is no plan gap. The bytes are the same, so the merges do not conflict. Stage 3.13 does so as a repair of its own, and Stage 17.1 only when P-184 (2) or a later decision lets it. No stage waits for this one.
+    - (8) **PR #909.** The block *Open plan gap: the `internal/delegate/plan` debt entry* gets the heading `#### Settled plan gap: settled by P-243 (#<PR number of the revision that added P-243>)`, with its body kept. Line 1738 is entered as `repaired by <commit> (P-243)`, where the commit is the stage's own or #972's `d77b500e`. The entry `pending` or "Result pending" of the alone run becomes `not set aside: failed alone (P-194 (6)), repaired by <commit> (P-243)`. `0ce7ed00` goes to the replaced commits.
+  - *Not chosen:* (a) Setting line 1738 aside: P-194 (4) forbids it, and the entry would stay out of date. (b) WSL, or a second Windows attempt, on `0ce7ed00`: the line would be there again. (c) A repair stage for either failure: `main` already has the first repair, and for the second this stage would wait for a change it can make itself. (d) A higher open budget: it would hide a slower store on every disk. (e) The best of several rounds: see the trials. (f) 100 opens with no reading of the disk: one of the ten trial runs would have failed. (g) An Open Question: nothing here is known only to the operator.
+  - *Whose step:* Stage 10.3's implementation agent, in three steps after its present ones; Forge's merger for the merges. Nothing is the operator's. No stage and no dependency is added.
+  - *Cost, stated:* one more Windows lane, about three hours, and the WSL lane that was due anyway. The budget test takes about 20 seconds instead of 5 on a busy disk.
+  - *Rollback:* revert P-243, its pointers, the three steps, the new scenario and the changed clause of the old one; the gap is then open again. (3)'s commit can be reverted alone; the test then again fails when the disk is slow. The deleted entry comes back only if the package falls under 85% again.
+  - *Status:* settled, with no Open Question. Stage 10.3 resumes when this revision merges.
 
 # Phase 1: M5 Entry and Gate Scaffolding
 
@@ -9739,6 +10039,9 @@ This section is not a phase. It lists what the stages need that this repository'
 - [ ] Repair the test that failed alone after `win-0387a14-20261224T2308Z.txt` (P-225 (2) to (4), (7), one iteration, before any further lane; no other stage is waited for): in `src/harness/internal/delegate/jobs/local/journal_test.go`, make P-225 (2)'s two-line change in a commit that changes nothing else, or make no commit when a merge of `main` has already brought it. Run P-225 (4)'s two commands, each to exit 0, and update the PR by P-225 (7).
 - [ ] Withdraw the three generated files that conflict with `main` (P-225 (5), P-38 (2), one iteration, after the repair step): with `origin/main` fetched, put back the merge base's bytes of `docs/reference/configuration.md`, `docs/reference/services.md` and `src/harness/internal/boot/catalog/testdata/catalog.golden` (`git show $(git merge-base origin/main HEAD):<path>`), so that `git diff --exit-code $(git merge-base origin/main HEAD) -- <the three files>` exits 0, in a commit that changes nothing else. Name in the PR the three files and the three tests P-225 (5) expects to fail on it, start no lane, and end the turn; Forge makes the merge. Make no commit when `git merge-tree --write-tree origin/main HEAD` already exits 0.
 - [ ] Regenerate the three files on the merged head (P-225 (5), P-38 (4), one iteration, the first whose head holds Forge's merge of `main`, and before any lane): run P-225 (5)'s two *Regenerate* commands, then `GOWORK=off go -C src/harness test '-tags=' -count=1 ./internal/boot/catalog/ ./tools/catalog/` and the P-223 check (P-223 (2)), each to exit 0; `git diff --numstat origin/main -- <the three files>` shows no deleted line. The pushed head that meets P-225 (5) is the final evidence commit, in place of `0387a14a`; the lanes start on it as *Lane runs* below says.
+- [ ] File the alone run of `0ce7ed00` and take the debt deletion (P-243 (1), (2), one iteration, before any further lane): add `docs/stories/harness-DSH-M1/evidence/runs/alone-win-0ce7ed0-20261226T1726Z.txt`, unchanged, in a commit that adds only that file. Then, when `tools/harness-gate/coverage.go` still holds the `"internal/delegate/plan"` entry, delete that one line in a second commit that changes nothing else; make no second commit when Forge's merge of `main` has already brought the deletion. Run P-243 (1)'s two commands and update the PR by P-243 (8). Start no lane.
+- [ ] Make the store's open budget check read the disk (P-243 (3), (4), one iteration, after the step above; no other stage is waited for): apply P-243 (3)'s two patches to `src/harness/internal/session/store/sqlite/budget_test.go` and `docs/stories/harness-DSH-M1/evidence/DH-S-7.md` in a commit that changes nothing else, run P-243 (4)'s commands on Windows and in WSL, and quote them in the PR with the named exception. Make no commit when `main` has already brought the same change.
+- [ ] Name the new final evidence commit in place of `0ce7ed00` (P-243 (5), after the two steps above and before any lane): on the first pushed head that meets every point of P-243 (5), quote its checks in the PR under *Lanes*, with counts from zero. The lanes start on it as *Lane runs* below says.
 
 ### Dependencies
 - phase-live-sharing-translation-and-remaining-ui/stage-translation-seam-web-provider-and-reasoning-view
@@ -9756,11 +10059,12 @@ This section is not a phase. It lists what the stages need that this repository'
 - [ ] Scenario: A refused switch request leaves the layer file unchanged (P-161 (3)) -- Given a real temp home whose web layer file is written from the committed `src/harness/internal/ui/settings/testdata/optional-features-layer.golden` and the plugins page routes over a `plugins.Manager` on that home, When a non-owner request for `x.reasoning-translation` and owner requests for `plugins`, a `base` entry id and an unknown id are posted to `plugin.feature`, Then each is refused and after each the layer file's bytes equal the golden [proof: golden; deps: committed `optional-features-layer.golden`, written by the test into a `testkit/temphome` home's real layer file (tempfs)]
 - [ ] Scenario: The owner switches an optional feature in Chrome on both browser-lane jobs (P-47 part 3) -- Given the `harness-browser-lane` run on Stage 10.3's PR head, with hosted Chrome on `lane-linux` and `lane-windows` and a lane host started by `startLaneSeeded` whose `seed` wrote the committed `x.reasoning-translation.yml` bundle into `profile.LayerPath(root, "web")` before boot, When `TestLaneOptionalFeatureSwitch` opens `/settings?section=plugins` as the owner, finds `x.reasoning-translation` listed off in the *Optional features* section, and turns it on and then off there, Then after each click the section shows the new state without a reload and `profile.LayerPath(root, "web")` holds the seeded ops followed by one more matching `override` op per click, no tripwire fires, and each job's `lane.json` holds an `"Action":"pass"` line for the test, whose file is unchanged since that run [proof: service:chromium; deps: hosted-image Chrome, `browser.Require`, on both jobs of `harness-browser-lane.yml`]
 - [ ] Scenario: Every openpath reason has one exit status on this branch (P-212 (1), (5)) -- Given Stage 10.3's final evidence commit E, whose `openpath.go` declares the five reasons of #919, When `git diff $(git merge-base origin/main E) E -- src/harness/internal/cli/output/status.go` runs and `GOWORK=off go -C src/harness test -count=1 -run '^TestEveryReasonHasAStatus$' ./internal/cli/output` runs on E, Then the diff adds exactly P-212 (1)'s five lines and one blank line, directly before `"otlplog/closed"`, or is empty when the merge base already holds them; each of the five keys stands once in the file; and the test exits 0 [proof: service:go-toolchain; deps: the lane machine's Go toolchain and `git`; full-history checkout with `origin/main` fetched]
-- [ ] Scenario: The default test run lists no scenario check, and the moved checks run in it (P-220 (1), (2)) -- Given Stage 10.3's final evidence commit E, When `GOWORK=off go -C src/harness test '-tags=' -list . ./internal/testkit/scenarios/...` and `GOWORK=off go -C src/harness test -count=1 -v -run '^(TestXmisc4OffersReadTheProfile|TestXmisc3NamesTask)$' ./internal/testkit/scenario` run on E, and, with `DSH_GATE_SELF=1`, `GOWORK=off go -C tools/harness-gate test -tags= -count=1 -v -timeout 30m -run '^TestAuthoredScenariosAreIndexedAndCompileButDoNotRun$' .`, Then each exits 0, no line of the first starts with `Test`, the other two print one `--- PASS` line for each test they name, and `git diff --numstat $(git merge-base origin/main E) E -- tools/harness-gate` prints nothing, or only `0`, `1` and `tools/harness-gate/coverage.go`, the one deleted line being the `internal/ui/modelpicker` entry (P-222 (2)) [proof: service:go-toolchain; deps: the lane machine's Go toolchain and `git`; full-history checkout with `origin/main` fetched]
+- [ ] Scenario: The default test run lists no scenario check, and the moved checks run in it (P-220 (1), (2)) -- Given Stage 10.3's final evidence commit E, When `GOWORK=off go -C src/harness test '-tags=' -list . ./internal/testkit/scenarios/...` and `GOWORK=off go -C src/harness test -count=1 -v -run '^(TestXmisc4OffersReadTheProfile|TestXmisc3NamesTask)$' ./internal/testkit/scenario` run on E, and, with `DSH_GATE_SELF=1`, `GOWORK=off go -C tools/harness-gate test -tags= -count=1 -v -timeout 30m -run '^TestAuthoredScenariosAreIndexedAndCompileButDoNotRun$' .`, Then each exits 0, no line of the first starts with `Test`, the other two print one `--- PASS` line for each test they name, and `git diff --numstat $(git merge-base origin/main E) E -- tools/harness-gate` prints nothing, or only `0`, the number of deleted lines and `tools/harness-gate/coverage.go`, the only deleted lines being the `internal/ui/modelpicker` entry (P-222 (2)), the `internal/delegate/plan` entry (P-243 (6)) or both [proof: service:go-toolchain; deps: the lane machine's Go toolchain and `git`; full-history checkout with `origin/main` fetched]
 - [ ] Scenario: A slow first start of the stub browser does not change the reason (P-220 (3)) -- Given a checkout of Stage 10.3's final evidence commit E and an overlay file outside it that replaces only `src/harness/internal/testkit/browser/testdata/stubbrowser/main.go` by a copy whose `main` first sleeps 6 seconds when no file `<its own path>.started` exists, and creates that file, When `GOWORK=off go -C src/harness test -count=1 -v -run '^TestOpenBrowserFailsAndNeverSkipsWithoutAUsableChromium$' ./internal/testkit/scenario` runs with `GOFLAGS=-overlay=<the overlay file>`, and again without `GOFLAGS`, Then both exit 0 with `--- PASS` for the test and for each of its four subtests and no `--- SKIP`; and the first command, with `browser_test.go` also replaced in the overlay by its copy at `git merge-base origin/main E`, exits 1 with `--- FAIL` for the subtest `too_old` and a message that holds `want one naming browser/too-old` [proof: service:go-toolchain; deps: the lane machine's Go toolchain, which builds the stub from the overlay, and `git`; the overlay and the marker files are in temporary directories]
 - [ ] Scenario: A cancel that comes just after the status does not fail the test, and a missing cancel does (P-225) -- Given a checkout of Stage 10.3's final evidence commit E and, outside it, two overlay copies of `src/harness/internal/delegate/jobs/local/local.go`: A, with `time.Sleep(20 * time.Millisecond)` directly before the line `cancel(errors.New(string(cause)))` of `Registry.stop`, and B, with `_, _ = cancel, errors.New` in place of that line, When `GOWORK=off go -C src/harness test '-tags=' -count=20 -v -run '^TestCloseBetweenReserveAndLaunch$' ./internal/delegate/jobs/local` runs with no overlay, with `-overlay` naming A, with `-overlay` naming A and also `journal_test.go` as it is at `c6b506fd`, and with `-overlay` naming B, and `git diff --name-only $(git merge-base origin/main E) E -- src/harness/internal/delegate/jobs` runs, Then the first two exit 0 with 20 `--- PASS` lines and no `--- SKIP`; the last two exit 1 with `a stopped reserved job's context is live`; and the diff prints `src/harness/internal/delegate/jobs/local/journal_test.go` only, or nothing when the merge base already holds the change [proof: service:go-toolchain; deps: the lane machine's Go toolchain and `git`; full-history checkout with `origin/main` fetched; the overlay files are in a temporary directory]
+- [ ] Scenario: A slow disk does not fail the store's open budget check, and a slow store does (P-243 (3), (4)) -- Given a checkout of Stage 10.3's final evidence commit E on the Windows lane machine and in its WSL distribution, and outside it an overlay copy of `src/harness/internal/session/store/sqlite/open.go` with `time.Sleep(300 * time.Millisecond)` as the first statement of `func Open(`, When P-243 (4) (a), (b) and (c) run on both, Then (a) exits 0 with `--- PASS: TestOpenBudgetTellsASlowDiskFromASlowStore`, (b) exits 0 with three `--- PASS: TestBudgetStoreAppend (` lines, and (c) exits 1 with an `open p95 = ` line that names the budget of 250 ms [proof: service:go-toolchain; deps: Go toolchain on both hosts, the repeats P-243 (4) (b) allows]
 - [ ] Scenario: Stock installation sends nothing -- Given the stock bundle set with the egress census, When a scripted session runs, Then no request reaches the fake translation endpoint [proof: service:loopback-http; deps: fake translation endpoint as a canary]
-  - *Lane runs (P-1, P-210).* Both lanes run on the final evidence commit, the head that holds P-220 (2)'s move, (3)'s repair, P-222 (2)'s deleted line of `tools/harness-gate/coverage.go`, P-225 (2)'s change and R223 (P-225 (5)), or a later one that replaces it. The one that stands when Stage 22.4 merges holds #944 without its repair and is replaced by the first pushed head that holds R230 and passes P-230 (3)'s checks (P-230 (4)); no further lane starts before that. `0387a14a` is replaced: its one Windows record failed and accepts nothing (P-225). `13f3b2f6` is replaced, and no lane ran on it. `0a94ae50` and `32f412bc` are replaced, and no lane ran on either. `532857dd` is replaced too: its one Windows record failed and accepts nothing (P-220 (5)). Windows runs first, with `--hold 400m`, as attempt 1 of 3; WSL follows a `qualifying` Windows record, with `--hold 240m` and `235m` inside. Records are read by P-194 and are also Stage 10.2's two-lane proof (P-141 (5)). The killed run on `87ad72a7` stays listed as interrupted. These lane rules change no scenario above.
+  - *Lane runs (P-1, P-210).* Both lanes run on the final evidence commit, the head that holds P-220 (2)'s move, (3)'s repair, no `internal/ui/modelpicker` and no `internal/delegate/plan` entry in `tools/harness-gate/coverage.go` (P-222 (2), P-243 (1)), P-225 (2)'s change, R223 (P-225 (5)) and P-243 (3)'s repair, or a later one that replaces it. It is P-243 (5)'s, with counts from zero; no lane of either kind starts before that commit exists. `0ce7ed00` is replaced: its one Windows record failed and accepts nothing (P-243 (2)). The one that stands when Stage 22.4 merges holds #944 without its repair and is replaced by the first pushed head that holds R230 and passes P-230 (3)'s checks (P-230 (4)); no further lane starts before that. `0387a14a` is replaced: its one Windows record failed and accepts nothing (P-225). `13f3b2f6` is replaced, and no lane ran on it. `0a94ae50` and `32f412bc` are replaced, and no lane ran on either. `532857dd` is replaced too: its one Windows record failed and accepts nothing (P-220 (5)). Windows runs first, with `--hold 400m`, as attempt 1 of 3; WSL follows a `qualifying` Windows record, with `--hold 240m` and `235m` inside. Records are read by P-194 and are also Stage 10.2's two-lane proof (P-141 (5)). The killed run on `87ad72a7` stays listed as interrupted. These lane rules change no scenario above.
 
 ## Stage 10.4: Image Viewer File Drag Restart Preview and Six Languages
 
