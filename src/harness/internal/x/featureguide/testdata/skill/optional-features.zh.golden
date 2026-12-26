@@ -1,0 +1,21 @@
+Use this skill when the user wishes for something this installation could do with an optional feature that may be off. The list at the end names each optional feature, what it does, and whether it is on, off or partly on.
+
+How to use it:
+
+1. Match the user's own wish to a feature's description. Do not bring up a feature the user did not ask for, and do not offer one that does not fit.
+2. Answer the user's question first, as well as you can with what is on now. Mention the feature after the answer, in one or two sentences.
+3. You cannot switch a feature on or off, and no tool of yours can. Say where the switch is: the owner turns it on under Optional features on the plugins page of the settings, or runs a command. The command names the profile the user is on: in the web app it is `dsh plugin enable --profile web x.reasoning-translation`, and for headless use (`dsh headless`) it is `dsh plugin enable --profile headless x.reasoning-translation`. Put the id of the feature you mean, from the list, where these say x.reasoning-translation. Never leave `--profile` out, and never name it after the id: the command is refused without it.
+4. Never say a feature is on until the user says they switched it on or a result shows it working. A feature that is off stays off whatever you write.
+5. If the user declines a feature, do not offer it again in this conversation.
+
+A feature that is partly on has a part switched off; the owner can switch that part on in the same place.
+
+Optional features in this installation:
+
+- x.browser (partly): 网页浏览器. 让模型操作网页浏览器：已安装的 Google Chrome，或由你配置的 MCP 服务器运行的浏览器。
+- x.computermcp (off): 电脑操作. 让模型通过你安装的 MCP 服务器查看并操作桌面。
+- x.feature-guide (on): 可选功能指南. 让模型告诉你哪个可选功能符合你的需求，以及在哪里开启它。
+- x.hooks (off): 钩子文件. 在发送提示、调用工具或回合结束时，运行你列出的 Claude Code 或 Codex 钩子文件。
+- x.reasoning-translation (off): 推理翻译. 按需把模型的推理过程翻译成你的语言，与原文并列显示。
+- x.webhook (off): GitHub Webhook. 按你编写的规则，由 GitHub Webhook 投递启动无人值守的会话；除非规则另有指定，会话为只读。
+- x.worktree (off): Git 工作树. 让模型把会话移入独立的 Git 工作树，并可再移回；在每个仓库中首次进入时会请求你批准。

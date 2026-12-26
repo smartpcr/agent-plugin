@@ -42,6 +42,14 @@ type Provider interface {
 	Prompt(in Input) (Prompt, error)
 }
 
+// ChangeOnly is implemented by a provider that regenerates a title the session
+// already has (all-prompts, DH-D-XMISC-4): when its accepted reply equals the
+// current generated title after normalisation, the attempt is still accepted
+// but no session/title is appended.
+type ChangeOnly interface {
+	ChangeOnly() bool
+}
+
 // Providers is the provider registry; configuration selects one by id.
 type Providers struct {
 	mu sync.RWMutex
@@ -65,6 +73,16 @@ func (r *Providers) Register(p Provider) error {
 	return nil
 }
 
+// Unregister removes p if it is the provider registered under its id; the
+// component that registered it calls it when it leaves.
+func (r *Providers) Unregister(p Provider) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if cur, ok := r.m[p.ID()]; ok && cur == p {
+		delete(r.m, p.ID())
+	}
+}
+
 // Get is the provider id names, or title/unknown-provider.
 func (r *Providers) Get(id string) (Provider, error) {
 	r.mu.RLock()
@@ -82,6 +100,10 @@ func (r *Providers) Get(id string) (Provider, error) {
 
 // FirstPromptID is the id of the default provider.
 const FirstPromptID = "first-prompt"
+
+// AllPromptsID is the id of the all-prompts provider, which component
+// title.all-prompts registers (DH-D-XMISC-4).
+const AllPromptsID = "all-prompts"
 
 // firstPrompt titles a session from its first own prompt; a Refresh summarises
 // all of them.

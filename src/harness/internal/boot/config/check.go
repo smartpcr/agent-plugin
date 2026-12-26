@@ -72,6 +72,13 @@ func (r *Report) Err() error {
 	return &loader.ParseError{Issues: append([]loader.Issue(nil), r.Issues...)}
 }
 
+// Tolerated reports whether a layer issue is one a valid configuration carries: a
+// built-in bundle's operation on an entry the profile leaves out, which matches no
+// entry (headless drops human.secrets). Any other layer issue is a fault.
+func Tolerated(i loader.Issue) bool {
+	return strings.HasPrefix(i.Path, "layer bundle:") && strings.HasSuffix(i.Message, "matches no entry")
+}
+
 // Check composes layers and checks the result without starting anything
 // (DH-D-BOOT-6, DH-ADR-BOOT-7): the composition issues, every entry name against
 // the catalogue, every literal config strictly against its component's config type

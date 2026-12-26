@@ -237,6 +237,7 @@ Every component a layer may name, the config type it takes, the services it prov
 | `team.board` | `team.Config` | `team.board` |  | all |
 | `team.tools` | `struct {}` |  |  | all |
 | `terminal.service` | `terminal.Config` | `world.terminal` |  | all |
+| `title.all-prompts` |  |  |  | all |
 | `tool.ask-user` | `struct {}` |  |  | all |
 | `tool.goal` |  |  |  | all |
 | `tool.inspect` |  |  |  | all |
@@ -303,6 +304,7 @@ Every component a layer may name, the config type it takes, the services it prov
 | `x.browser.cdp` | `browsercdp.Config` |  |  | all |
 | `x.browser.mcp` | `browsermcp.Config` |  |  | all |
 | `x.computer.mcp` | `computermcp.Config` |  |  | all |
+| `x.feature-guide` | `featureguide.Config` |  |  | all |
 | `x.hooks` | `hooks.Config` | `x.hooks` |  | all |
 | `x.session-share` | `sessionshare.Config` | `x.session-share` |  | all |
 | `x.webhook` | `webhook.Config` | `x.webhook`, `x.webhook.ingress` |  | all |

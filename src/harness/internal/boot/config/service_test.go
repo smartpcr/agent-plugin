@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -322,6 +324,43 @@ func effective(t *testing.T, ldr *loader.Service, id string) probeConfig {
 		t.Fatalf("%s holds no effective config", id)
 	}
 	return cfg.(probeConfig)
+}
+
+// A bundle operation whose target the profile leaves out (headless merges into
+// human.secrets, Tolerated) refuses no edit, as it refuses no launch; the owner
+// layer's own operation on an absent entry still does.
+func TestEditToleratesABundleOperationWithoutATarget(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "layer.yml")
+	cs, err := config.NewService(config.ServiceOptions{Stack: func(read config.ReadFile) ([]loader.Layer, []loader.Issue, error) {
+		data, err := read(path)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return nil, nil, err
+		}
+		own, issues, err := profile.ParseLayer(profile.ProfileLabel, path, data)
+		own.Path, own.Writable = path, true
+		return []loader.Layer{
+			mustLayer(t, profile.BundleLabel+"one", bundleText+"- id: absent\n  merge:\n    backend: env\n"), own,
+		}, issues, err
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	off := func(id string) loader.Op {
+		return loader.Op{Kind: loader.OpOverride, ID: id, Set: map[string]json.RawMessage{"disabled": json.RawMessage("true")}}
+	}
+	if _, err := cs.Apply(t.Context(), config.Edit{Revision: cs.Revision(), Ops: []loader.Op{off("probe")}}); err != nil {
+		t.Fatalf("an edit beside the bundle's operation: %v", err)
+	}
+	before, err := os.ReadFile(path)
+	if err != nil || !strings.Contains(string(before), "probe") {
+		t.Fatalf("the layer file after the edit: %v\n%s", err, before)
+	}
+	if _, err := cs.Apply(t.Context(), config.Edit{Revision: cs.Revision(), Ops: []loader.Op{off("nowhere")}}); !hasReason(err, config.ReasonRejected) {
+		t.Errorf("an edit of an absent entry: %v, want %s", err, config.ReasonRejected)
+	}
+	if after, _ := os.ReadFile(path); string(after) != string(before) {
+		t.Errorf("the refused edit changed the layer file:\n%s", after)
+	}
 }
 
 // TC-06b: a bad user-layer edit is rejected whole at reload, with a positioned

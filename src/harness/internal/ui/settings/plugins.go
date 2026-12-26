@@ -37,14 +37,17 @@ import (
 // mapping whose credential is not granted. An installed plugin is re-approved
 // the same way (its recorded directory inspected again, the ticked capabilities
 // granted at the digest shown), restarted, or removed with its approved copy
-// kept. No route installs from a registry, reads an index or updates a plugin
+// kept. The section also lists this installation's optional features (each
+// top-level "x." group and the entries under it, DH-D-XMISC-6), and one route
+// switches one on or off (P-161 (3)). No
+// route installs from a registry, reads an index or updates a plugin
 // (DH-T-UISET-17).
 
 // PluginsRegion is the element every plugin form replaces with its answer.
 const PluginsRegion = "settings-plugins"
 
-// PluginRowsRegion is the element of the plugin cards inside it, which the
-// section's stream redraws.
+// PluginRowsRegion is the element of the plugin cards and the optional
+// features inside it, which the section's stream redraws.
 const PluginRowsRegion = "plugins-rows"
 
 // The plugin routes (ui-settings-plugins.md §6.2).
@@ -54,6 +57,13 @@ const (
 	// PluginParam names an installed plugin in <PluginsPath>/{plugin}/grant,
 	// /restart and /remove.
 	PluginParam = "plugin"
+	// FeaturesPath/{feature} switches an optional feature. It is no path under
+	// PluginsPath, whose second segment names an installed plugin.
+	FeaturesPath = "/optional-features"
+	// OptionalPrefix starts an optional feature's group id
+	// (profile.OptionalPrefix, whose package's tests import this one).
+	OptionalPrefix = "x."
+	FeatureParam   = "feature"
 )
 
 // PluginManager is what the section needs of boot/plugins.Manager; the section
@@ -66,6 +76,7 @@ type PluginManager interface {
 	GrantWith(ctx context.Context, id, digest string, grants []plugin.Capability, credentials map[string]string) (plugins.Result, error)
 	Restart(ctx context.Context, id string) (plugins.Result, error)
 	Remove(ctx context.Context, id string, purge bool) (plugins.Result, error)
+	SetEnabled(ctx context.Context, id string, on bool) (plugins.Result, error)
 	Close(ctx context.Context) error
 }
 
@@ -80,6 +91,13 @@ type pluginRow struct {
 	Changed  bool
 	Restarts int
 	LastExit string
+}
+
+// featureRow is an optional feature, or with Part set an entry under one. On is
+// its own switch; Held: it is on under a feature that is off, so it does not run.
+type featureRow struct {
+	ID, Title, Description string
+	On, Held, Part         bool
 }
 
 type capabilityRow struct {
@@ -107,11 +125,12 @@ type pluginsData struct {
 	ID, Token string
 	Off       bool
 	Rows      []pluginRow
+	Features  []featureRow
 	// Dir re-fills the directory field; Report is the inspection to approve.
 	Dir    string
 	Report *pluginReport
-	// Outcome is "added", "approved", "restarted", "removed", "inspected" or
-	// "failed"; Problem says why it failed.
+	// Outcome is "added", "approved", "restarted", "removed", "inspected",
+	// "switched", "refused" (a feature switch) or "failed"; Problem says why.
 	Outcome, Problem string
 	// OOB marks the rows a stream frame redraws in place (hx-swap-oob).
 	OOB bool
@@ -134,13 +153,22 @@ var pluginsView = ui.Register[pluginsData]("settings.plugins", template.Must(vie
 		`<form class="settings-inline" id="plugin-{{.ID}}-remove-form" hx-post="/plugins/{{.ID}}/remove" hx-target="#{{$.ID}}" hx-swap="outerHTML" hx-confirm="{{t "settings.plugins.remove.confirm"}}">`+
 		`<input type="hidden" name="_token" value="{{$.Token}}"><button type="submit" class="k-button" data-size="sm" data-variant="danger" id="plugin-{{.ID}}-remove">{{t "settings.plugins.remove"}}</button></form>`+
 		`</div>{{end}}</section>`+
-		`{{else}}<p class="settings-none" id="plugins-none">{{t "settings.plugins.none"}}</p>{{end}}</div>{{end}}`+
+		`{{else}}<p class="settings-none" id="plugins-none">{{t "settings.plugins.none"}}</p>{{end}}`+
+		`{{if .Features}}<section class="settings-card" id="optional-features" aria-labelledby="optional-features-title"><h2 id="optional-features-title">{{t "settings.plugins.features"}}</h2>`+
+		`<p class="settings-help">{{t "settings.plugins.features.help"}}</p>`+
+		`{{range .Features}}<form class="settings-inline" data-feature="{{.ID}}" data-state="{{if .On}}on{{else}}off{{end}}"{{if .Part}} data-part{{end}} hx-post="/optional-features/{{.ID}}" hx-target="#{{$.ID}}" hx-swap="outerHTML">`+
+		`<input type="hidden" name="_token" value="{{$.Token}}">{{if not .On}}<input type="hidden" name="on" value="true">{{end}}`+
+		`<span>{{if .Title}}{{.Title}} {{end}}<code>{{.ID}}</code> · {{if .Held}}{{t "settings.plugins.features.held"}}{{else if .On}}{{t "settings.plugins.features.on"}}{{else}}{{t "settings.plugins.features.off"}}{{end}}</span> `+
+		`<button type="submit" class="k-button" data-size="sm" aria-label="{{if .On}}{{t "settings.plugins.features.turn-off"}}{{else}}{{t "settings.plugins.features.turn-on"}}{{end}} {{if .Title}}{{.Title}}{{else}}{{.ID}}{{end}}">{{if .On}}{{t "settings.plugins.features.turn-off"}}{{else}}{{t "settings.plugins.features.turn-on"}}{{end}}</button>`+
+		`{{if .Description}}<small class="settings-help">{{.Description}}</small>{{end}}</form>{{end}}</section>{{end}}</div>{{end}}`+
 		`{{define "settings.plugins"}}<div class="settings-plugins" id="{{.ID}}"{{if .Outcome}} data-outcome="{{.Outcome}}"{{end}}>`+
 		`{{if .Off}}<p class="settings-none" id="plugins-off">{{t "settings.plugins.off"}}</p>{{else}}`+
 		`{{if eq .Outcome "added"}}<p class="settings-note" id="plugins-outcome" role="status">{{t "settings.plugins.added"}}</p>`+
 		`{{else if eq .Outcome "approved"}}<p class="settings-note" id="plugins-outcome" role="status">{{t "settings.plugins.approved"}}</p>`+
 		`{{else if eq .Outcome "restarted"}}<p class="settings-note" id="plugins-outcome" role="status">{{t "settings.plugins.restarted"}}</p>`+
 		`{{else if eq .Outcome "removed"}}<p class="settings-note" id="plugins-outcome" role="status">{{t "settings.plugins.removed"}}</p>`+
+		`{{else if eq .Outcome "switched"}}<p class="settings-note" id="plugins-outcome" role="status">{{t "settings.plugins.features.switched"}}</p>`+
+		`{{else if eq .Outcome "refused"}}<p class="settings-note" id="plugins-outcome" role="alert">{{t "settings.plugins.features.refused"}} {{.Problem}}</p>`+
 		`{{else if eq .Outcome "failed"}}<p class="settings-note" id="plugins-outcome" role="alert">{{t "settings.plugins.failed"}} {{.Problem}}</p>{{end}}`+
 		`{{template "settings.plugins.rows" .}}`+
 		`<section class="settings-card" id="plugin-add" aria-labelledby="plugin-add-title"><h2 id="plugin-add-title">{{t "settings.plugins.add"}}</h2>`+
@@ -189,6 +217,7 @@ func (d Deps) plugins(ctx context.Context, env ui.Req, m PluginManager) pluginsD
 	if err != nil {
 		p.Outcome, p.Problem = "failed", err.Error()
 	}
+	p.Features = features(env, list)
 	for _, info := range list {
 		if info.Group || info.Name != plugins.EntryName || !strings.HasPrefix(info.ID, plugins.Group+loader.Separator) {
 			continue
@@ -210,6 +239,39 @@ func (d Deps) plugins(ctx context.Context, env ui.Req, m PluginManager) pluginsD
 		p.Rows = append(p.Rows, row)
 	}
 	return p
+}
+
+// optional reports whether info is an optional feature (a top-level group whose
+// id has OptionalPrefix) or, with part, an entry under one of list's.
+func optional(list []plugins.Info, info plugins.Info) (feature, part bool) {
+	top, _, under := strings.Cut(info.ID, loader.Separator)
+	if !strings.HasPrefix(top, OptionalPrefix) {
+		return false, false
+	}
+	if !under {
+		return info.Group, false
+	}
+	return false, slices.ContainsFunc(list, func(g plugins.Info) bool { return g.ID == top && g.Group })
+}
+
+// features are list's optional features, each followed by its entries.
+func features(env ui.Req, list []plugins.Info) []featureRow {
+	var out []featureRow
+	for _, info := range list {
+		feature, part := optional(list, info)
+		if !feature && !part {
+			continue
+		}
+		row := featureRow{ID: info.ID, On: !info.Disabled, Part: part}
+		row.Held = row.On && slices.ContainsFunc(list, func(g plugins.Info) bool {
+			return g.Disabled && strings.HasPrefix(info.ID, g.ID+loader.Separator)
+		})
+		if title, desc, ok := msg.OptionalFeature(info.ID); ok {
+			row.Title, row.Description = env.T(title), env.T(desc)
+		}
+		out = append(out, row)
+	}
+	return out
 }
 
 // PluginsTopic is the topic the plugins section's tab watches (key
@@ -486,11 +548,16 @@ type (
 		RefFor []string `json:"refFor,omitempty"`
 		Ref    []string `json:"ref,omitempty"`
 	}
+	// pluginFeatureForm asks for a feature on with On "true"; an absent or
+	// empty On asks for it off.
+	pluginFeatureForm struct {
+		On string `json:"on,omitempty"`
+	}
 )
 
 // PluginRoutes are the plugin section's writes over d: inspect, which reads a
-// directory and runs nothing, add, and an installed plugin's re-approval,
-// restart and removal. All are the owner's.
+// directory and runs nothing, add, an installed plugin's re-approval, restart
+// and removal, and the optional features' switch. All are the owner's.
 func PluginRoutes(d Deps) []web.Route {
 	one := access.On(access.Opaque(PluginParam))
 	at := PluginsPath + "/{" + PluginParam + "}"
@@ -500,6 +567,8 @@ func PluginRoutes(d Deps) []web.Route {
 		{Name: "plugin.grant", Method: http.MethodPost, Pattern: at + "/grant", Kind: web.Action, Access: one, Form: &pluginGrantForm{}, Handle: owner(d.grantPlugin)},
 		{Name: "plugin.restart", Method: http.MethodPost, Pattern: at + "/restart", Kind: web.Action, Access: one, Handle: owner(d.restartPlugin)},
 		{Name: "plugin.remove", Method: http.MethodPost, Pattern: at + "/remove", Kind: web.Action, Access: one, Handle: owner(d.removePlugin)},
+		{Name: "plugin.feature", Method: http.MethodPost, Pattern: FeaturesPath + "/{" + FeatureParam + "}", Kind: web.Action,
+			Access: access.On(access.Opaque(FeatureParam)), Form: &pluginFeatureForm{}, Handle: owner(d.switchFeature)},
 	}
 }
 
@@ -725,4 +794,40 @@ func (d Deps) pluginOp(rq *web.Request, outcome string, op func(context.Context,
 		return d.pluginAnswer(rq, m, func(p *pluginsData) { p.Outcome, p.Problem = "failed", err.Error() })
 	}
 	return d.pluginAnswer(rq, m, func(p *pluginsData) { p.Outcome = outcome })
+}
+
+// switchFeature turns an optional feature, or an entry under one, on or off
+// through plugins.Manager.SetEnabled. Any other id is refused before the
+// manager is asked, so the route reaches no other part of the tree.
+func (d Deps) switchFeature(rq *web.Request) web.Response {
+	v, bad := web.FormAs[*pluginFeatureForm](rq)
+	if bad != nil {
+		return bad
+	}
+	m := d.openPlugins()
+	if m == nil {
+		return d.pluginAnswer(rq, nil, nil)
+	}
+	defer closeManager(m)
+	refused := func(problem string) web.Response {
+		return d.pluginAnswer(rq, m, func(p *pluginsData) { p.Outcome, p.Problem = "refused", problem })
+	}
+	if v.On != "" && v.On != "true" {
+		return refused(fmt.Sprintf("on=%q", v.On))
+	}
+	id := rq.Param(FeatureParam)
+	list, err := m.List(rq.Context())
+	if err != nil {
+		return refused(err.Error())
+	}
+	if !slices.ContainsFunc(list, func(info plugins.Info) bool {
+		feature, part := optional(list, info)
+		return info.ID == id && (feature || part)
+	}) {
+		return refused(rq.Env().T(msg.SettingsPluginsFeatureUnknown, id))
+	}
+	if _, err := m.SetEnabled(rq.Context(), id, v.On == "true"); err != nil {
+		return refused(err.Error())
+	}
+	return d.pluginAnswer(rq, m, func(p *pluginsData) { p.Outcome = "switched" })
 }

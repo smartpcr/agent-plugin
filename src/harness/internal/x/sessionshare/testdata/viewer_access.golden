@@ -100,6 +100,7 @@ permission.set POST /settings/permissions/{sid} shared:403
 plan.set PUT /sessions/{sid}/plan-mode other:403
 plan.set PUT /sessions/{sid}/plan-mode shared:403
 plugin.add POST /plugins shared:403
+plugin.feature POST /optional-features/{feature} shared:403
 plugin.grant POST /plugins/{plugin}/grant shared:403
 plugin.inspect POST /plugins/inspect shared:403
 plugin.remove POST /plugins/{plugin}/remove shared:403

@@ -84,6 +84,57 @@ func TestShippedTableMatchesTheDefinitions(t *testing.T) {
 	}
 }
 
+// optional are the M5-TC-56 rows of the x.*.yml bundles (M5-OPT-1): each is an
+// embedded bundle no shipped profile stacks, and composed on its own it is one
+// disabled group of exactly these components.
+var optional = []struct {
+	bundle string
+	mounts []string
+}{
+	// DH-D-XMISC-6 (C234): reasoning translation without the web provider.
+	{"x.reasoning-translation", []string{"translate.service", "translate.model", "translate.view"}},
+	// DH-D-XMISC-6 (C234): the feature guide, a skill and no tool.
+	{"x.feature-guide", []string{"x.feature-guide"}},
+}
+
+func TestOptionalBundlesAreDefaultOff(t *testing.T) {
+	for _, o := range optional {
+		t.Run(o.bundle, func(t *testing.T) {
+			if !slices.Contains(profile.BundleNames(), o.bundle) {
+				t.Fatalf("%s is not an embedded bundle", o.bundle)
+			}
+			for _, s := range shipped {
+				if slices.Contains(s.bundles, o.bundle) {
+					t.Errorf("shipped %s stacks %s", s.name, o.bundle)
+				}
+			}
+			layer, err := profile.Bundle(o.bundle)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tree, _, issues := loader.Compose([]loader.Layer{layer})
+			if len(issues) > 0 {
+				t.Fatalf("compose: %v", issues)
+			}
+			if len(tree) != 1 || tree[0].ID != o.bundle || !tree[0].Group || !tree[0].Disabled {
+				t.Fatalf("%s composes to %+v, want one disabled group %s", o.bundle, tree, o.bundle)
+			}
+			var names []string
+			walk(tree[0].Children, o.bundle, func(_ string, e loader.EntryOptions) {
+				if e.Name != "" {
+					names = append(names, e.Name)
+				}
+				if isForbidden(e.Name) || slices.ContainsFunc(configComponents(e.Config), isForbidden) {
+					t.Errorf("%s mounts %s, a cloud or web translation provider", o.bundle, e.Name)
+				}
+			})
+			if !slices.Equal(names, o.mounts) {
+				t.Errorf("%s mounts %v, want %v", o.bundle, names, o.mounts)
+			}
+		})
+	}
+}
+
 // The default-off check names an "x." entry, a cloud provider in a group and a
 // web translation provider a preset's config names; a disabled one is still
 // mounted by the tree and is named too.

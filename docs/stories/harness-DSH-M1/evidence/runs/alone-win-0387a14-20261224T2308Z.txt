@@ -1,0 +1,79 @@
+run: test TestServerThatStopsReadingCannotHoldTheClient
+command: CGO_ENABLED=1 GOWORK=off go -C src/harness test -tags= -race -shuffle=on -v -count=3 -timeout 30m -run '^TestServerThatStopsReadingCannotHoldTheClient$' ./internal/connect/lsp/stdio
+commit: 0387a14ae537c38bae7ea52292c71b7e469bb5ee
+tree: clean
+started: 2026-12-25T01:59:07Z
+-test.shuffle 1798164029912050300
+=== RUN   TestServerThatStopsReadingCannotHoldTheClient
+--- PASS: TestServerThatStopsReadingCannotHoldTheClient (32.71s)
+=== RUN   TestServerThatStopsReadingCannotHoldTheClient
+--- PASS: TestServerThatStopsReadingCannotHoldTheClient (21.55s)
+=== RUN   TestServerThatStopsReadingCannotHoldTheClient
+--- PASS: TestServerThatStopsReadingCannotHoldTheClient (16.16s)
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/connect/lsp/stdio	73.037s
+ended: 2026-12-25T02:01:41Z
+exit: 0
+run: test TestCloseBetweenReserveAndLaunch
+command: CGO_ENABLED=1 GOWORK=off go -C src/harness test -tags= -race -shuffle=on -v -count=3 -timeout 30m -run '^TestCloseBetweenReserveAndLaunch$' ./internal/delegate/jobs/local
+commit: 0387a14ae537c38bae7ea52292c71b7e469bb5ee
+tree: clean
+started: 2026-12-25T02:01:42Z
+-test.shuffle 1798164135887845300
+=== RUN   TestCloseBetweenReserveAndLaunch
+--- PASS: TestCloseBetweenReserveAndLaunch (0.00s)
+=== RUN   TestCloseBetweenReserveAndLaunch
+    journal_test.go:141: a stopped reserved job's context is live
+--- FAIL: TestCloseBetweenReserveAndLaunch (0.00s)
+=== RUN   TestCloseBetweenReserveAndLaunch
+--- PASS: TestCloseBetweenReserveAndLaunch (0.00s)
+FAIL
+FAIL	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/jobs/local	0.297s
+FAIL
+ended: 2026-12-25T02:02:16Z
+exit: 1
+run: test TestDirectoryDepth
+command: CGO_ENABLED=1 GOWORK=off go -C src/harness test -tags= -race -shuffle=on -v -count=3 -timeout 30m -run '^TestDirectoryDepth$' ./internal/util/watch
+commit: 0387a14ae537c38bae7ea52292c71b7e469bb5ee
+tree: clean
+started: 2026-12-25T02:02:16Z
+-test.shuffle 1798164148472112600
+=== RUN   TestDirectoryDepth
+=== RUN   TestDirectoryDepth/notify
+=== RUN   TestDirectoryDepth/poll
+--- PASS: TestDirectoryDepth (31.69s)
+    --- PASS: TestDirectoryDepth/notify (16.92s)
+    --- PASS: TestDirectoryDepth/poll (14.77s)
+=== RUN   TestDirectoryDepth
+=== RUN   TestDirectoryDepth/notify
+=== RUN   TestDirectoryDepth/poll
+--- PASS: TestDirectoryDepth (30.75s)
+    --- PASS: TestDirectoryDepth/notify (16.48s)
+    --- PASS: TestDirectoryDepth/poll (14.27s)
+=== RUN   TestDirectoryDepth
+=== RUN   TestDirectoryDepth/notify
+=== RUN   TestDirectoryDepth/poll
+--- PASS: TestDirectoryDepth (35.64s)
+    --- PASS: TestDirectoryDepth/notify (18.25s)
+    --- PASS: TestDirectoryDepth/poll (17.39s)
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/watch	99.433s
+ended: 2026-12-25T02:04:07Z
+exit: 0
+run: coverage TestComponentMountsConfiguredServers
+command: GOWORK=off go -C src/harness test -c -tags= -cover -covermode=set '-coverpkg=./...' -o E:\work\lanes\s103-alone-win-0387a14-20261224T2308Z-cov-4\alone.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp
+command: GOWORK=off E:\work\lanes\s103-alone-win-0387a14-20261224T2308Z-cov-4\alone.test.exe '-test.v' '-test.count=3' '-test.timeout=10m0s' '-test.skip=^TestBudget' '-test.run=^TestComponentMountsConfiguredServers$' '-test.gocoverdir=E:\work\lanes\s103-alone-win-0387a14-20261224T2308Z-cov-4\covdata'
+GOCOVERDIR: E:\work\lanes\s103-alone-win-0387a14-20261224T2308Z-cov-4\covdata
+commit: 0387a14ae537c38bae7ea52292c71b7e469bb5ee
+tree: clean
+started: 2026-12-25T02:04:08Z
+=== RUN   TestComponentMountsConfiguredServers
+--- PASS: TestComponentMountsConfiguredServers (11.65s)
+=== RUN   TestComponentMountsConfiguredServers
+--- PASS: TestComponentMountsConfiguredServers (10.15s)
+=== RUN   TestComponentMountsConfiguredServers
+--- PASS: TestComponentMountsConfiguredServers (14.35s)
+PASS
+coverage: 9.2% of statements in ./...
+ended: 2026-12-25T02:05:37Z
+exit: 0

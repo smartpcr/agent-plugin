@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
@@ -55,6 +57,17 @@ func WithGenerator(g GeneratorConfig) Option { return func(s *Service) { s.gen =
 // WithProvider registers a provider beside first-prompt.
 func WithProvider(p Provider) Option { return func(s *Service) { s.extra = append(s.extra, p) } }
 
+// lateProviders lets New accept a configured provider that a catalogue
+// component registers later (ComponentProviders): the component registers the
+// service before that entry (title.all-prompts) can reach it. Until then no
+// title is due, the first turn that ends warns once, and a Refresh fails with
+// title/unknown-provider. Any other unknown id is still refused.
+func lateProviders() Option { return func(s *Service) { s.late = true } }
+
+// ComponentProviders are the provider ids a catalogue component registers
+// rather than the service itself.
+var ComponentProviders = []string{AllPromptsID}
+
 // WithWarn sets where a failed automatic generation is reported.
 func WithWarn(f func(format string, args ...any)) Option { return func(s *Service) { s.warn = f } }
 
@@ -65,6 +78,8 @@ type Service struct {
 	cfg       Config
 	gen       GeneratorConfig
 	extra     []Provider
+	late      bool
+	missing   atomic.Bool // the configured provider's absence was reported
 	reg       *views.Registry
 	th        views.Handle[Title]
 	ih        views.Handle[TitleInput]
@@ -101,6 +116,7 @@ type entry struct {
 	ctx     context.Context
 	cancel  context.CancelFunc
 	running bool // an automatic generation is in flight
+	again   bool // a turn ended while it was: check again once it settles
 }
 
 // New registers the title and titleInput folds in reg and returns the service.
@@ -122,7 +138,7 @@ func New(reg *views.Registry, opts ...Option) (*Service, error) {
 			return nil, err
 		}
 	}
-	if _, err := s.providers.Get(s.cfg.Provider); err != nil {
+	if _, err := s.providers.Get(s.cfg.Provider); err != nil && !(s.late && slices.Contains(ComponentProviders, s.cfg.Provider)) {
 		return nil, err
 	}
 	var err error
@@ -356,7 +372,7 @@ func (s *Service) generate(ctx context.Context, e *entry, b *binding, refresh bo
 	defer cancel()
 	defer context.AfterFunc(b.ctx, cancel)()
 	e.mu.Lock()
-	seq, rev, seqs, err := s.requestLocked(ctx, e, refresh)
+	iss, err := s.requestLocked(ctx, e, refresh)
 	sess := e.s
 	e.mu.Unlock()
 	if err != nil {
@@ -364,13 +380,13 @@ func (s *Service) generate(ctx context.Context, e *entry, b *binding, refresh bo
 	}
 	var rec Attempt
 	start := time.Now()
-	req, err := sess.RequestFrom(seq)
+	req, err := sess.RequestFrom(iss.seq)
 	if err == nil {
 		cctx, cancel := context.WithTimeout(ctx, s.gen.Timeout)
 		rec, err = b.m.Attempt(cctx, req)
 		cancel()
 	}
-	a := AttemptPayload{RequestSeq: seq, DurationMs: time.Since(start).Milliseconds()}
+	a := AttemptPayload{RequestSeq: iss.seq, DurationMs: time.Since(start).Milliseconds()}
 	var reply string
 	if err == nil {
 		asOf := rec.RequestAsOf
@@ -413,12 +429,14 @@ func (s *Service) generate(ctx context.Context, e *entry, b *binding, refresh bo
 	case !ok:
 		a.Outcome, a.Text = OutcomeRejected, clip(reply, s.cfg.MaxTitleBytes)
 		out = herr.Newf(CodeRejected, "title: the reply %q is not a title", a.Text)
-	case cur.Revision != rev || cur.Pinned:
+	case cur.Revision != iss.rev || cur.Pinned:
 		a.Outcome, a.Text = OutcomeSuperseded, text
 		out = herr.New(CodeSuperseded, "title: the title changed while it was generated")
 	default:
 		a.Outcome, a.Text = OutcomeAccepted, text
-		title = &TitlePayload{Title: text, Source: SourceGenerated, MessageSeqs: seqs, RequestSeq: &seq}
+		if !iss.changeOnly || Normalize(cur.Text, 0) != Normalize(text, 0) {
+			title = &TitlePayload{Title: text, Source: SourceGenerated, MessageSeqs: iss.seqs, RequestSeq: &iss.seq}
+		}
 	}
 	if err := s.settleLocked(context.WithoutCancel(ctx), e, title, a); err != nil {
 		return Title{}, errors.Join(out, err)
@@ -430,36 +448,58 @@ func (s *Service) generate(ctx context.Context, e *entry, b *binding, refresh bo
 	return t, out
 }
 
+// issued is one title request in the log, as its generation settles it.
+type issued struct {
+	seq event.Seq
+	// rev is the title revision the request made.
+	rev int64
+	// seqs are the prompts the request covers.
+	seqs []event.Seq
+	// changeOnly is the asking provider's ChangeOnly policy, read when the
+	// request is built: the provider may be unregistered before the reply. An
+	// accepted text that normalises to the current one, whatever its source,
+	// then appends no session/title.
+	changeOnly bool
+}
+
+// Providers is the service's provider registry: a component registers its
+// provider here for its own lifetime (title.all-prompts).
+func (s *Service) Providers() *Providers { return s.providers }
+
+// Generator is the generator configuration in force, defaults applied; every
+// provider builds its prompt to its targets.
+func (s *Service) Generator() GeneratorConfig { return s.gen }
+
 // requestLocked appends and flushes the next title request; the caller holds
-// e.mu. It returns the request's seq, the revision it made and the prompts' seqs.
-func (s *Service) requestLocked(ctx context.Context, e *entry, refresh bool) (event.Seq, int64, []event.Seq, error) {
+// e.mu.
+func (s *Service) requestLocked(ctx context.Context, e *entry, refresh bool) (issued, error) {
 	t, err := s.title(ctx, e)
 	if err != nil {
-		return 0, 0, nil, err
+		return issued{}, err
 	}
 	if refresh && t.Pinned {
-		return 0, 0, nil, herr.New(CodePinned, "title: the title is pinned; Unpin it first")
+		return issued{}, herr.New(CodePinned, "title: the title is pinned; Unpin it first")
 	}
 	// Auto decided under an earlier hold of e.mu; a Rename, Pin or Refresh
 	// since then must stop the automatic request before it is logged or sent.
 	if !refresh && !s.due(ctx, e) {
-		return 0, 0, nil, errNotDue
+		return issued{}, errNotDue
 	}
 	p, err := s.providers.Get(s.cfg.Provider)
 	if err != nil {
-		return 0, 0, nil, err
+		return issued{}, err
 	}
 	prompts, err := s.prompts(ctx, e, t.Own)
 	if err != nil {
-		return 0, 0, nil, err
+		return issued{}, err
 	}
 	pr, err := p.Prompt(Input{Prompts: prompts, Current: t, Refresh: refresh})
 	if err != nil {
-		return 0, 0, nil, err
+		return issued{}, err
 	}
 	msgs := reduce(pr.Messages, s.gen.MaxInputBytes)
 	if len(msgs) == 0 {
-		return 0, 0, nil, herr.New(CodeNoInput, "title: the provider sent no prompt")
+		return issued{}, herr.New(CodeNoInput, "title: the provider sent no prompt")
 	}
 	route := vocab.RouteID(s.gen.Route)
 	if route == "" {
@@ -468,7 +508,7 @@ func (s *Service) requestLocked(ctx context.Context, e *entry, refresh bool) (ev
 		}
 	}
 	if route == "" {
-		return 0, 0, nil, herr.New(CodeNoRoute, "title: no title route is configured and the session logged none")
+		return issued{}, herr.New(CodeNoRoute, "title: no title route is configured and the session logged none")
 	}
 	rp := RequestPayload{Provider: p.ID(), Route: route, System: pr.System, MaxOutputTokens: s.gen.MaxOutputTokens,
 		Effort: s.gen.effort(), Purpose: Purpose}
@@ -477,17 +517,18 @@ func (s *Service) requestLocked(ctx context.Context, e *entry, refresh bool) (ev
 	}
 	d, err := RequestType.Draft(rp)
 	if err != nil {
-		return 0, 0, nil, err
+		return issued{}, err
 	}
 	r, err := e.s.Append(ctx, d)
 	if err != nil {
-		return 0, 0, nil, err
+		return issued{}, err
 	}
 	if _, err := e.s.Flush(ctx); err != nil {
-		return 0, 0, nil, err
+		return issued{}, err
 	}
 	t, err = s.title(ctx, e)
-	return r.Seq, t.Revision, rp.MessageSeqs, err
+	c, ok := p.(ChangeOnly)
+	return issued{seq: r.Seq, rev: t.Revision, seqs: rp.MessageSeqs, changeOnly: ok && c.ChangeOnly()}, err
 }
 
 // settleLocked appends the attempts, and the title when one is accepted, as one
@@ -556,6 +597,9 @@ func (s *Service) due(ctx context.Context, e *entry) bool {
 	t, err1 := s.th.Get(snap)
 	in, err2 := s.ih.Get(snap)
 	p, err3 := s.providers.Get(s.cfg.Provider)
+	if err3 != nil && s.missing.CompareAndSwap(false, true) {
+		s.warn("%v: no session is titled until a component registers it", err3)
+	}
 	if err1 != nil || err2 != nil || err3 != nil || t.Pinned || len(t.Pending) != 0 || in.Count == 0 {
 		return false
 	}
@@ -575,35 +619,61 @@ var autoGap func()
 
 // Auto starts an automatic generation of session id's title when it is due and
 // a model is bound, in the background (Wait waits for it). A failure is
-// reported to WithWarn and leaves the fallback in place.
+// reported to WithWarn and leaves the fallback in place. A turn that ends
+// while one runs is not lost: once it settles, Auto's check runs again, so the
+// newer prompt of an every-prompt provider is titled without blocking the turn.
 func (s *Service) Auto(id session.ID) {
 	e, err := s.entry(id)
 	if err != nil {
 		return
 	}
 	e.mu.Lock()
-	if e.running || !s.due(e.ctx, e) {
+	if e.running {
+		e.again = true
 		e.mu.Unlock()
 		return
+	}
+	b := s.startLocked(e)
+	e.mu.Unlock()
+	if b != nil {
+		go s.auto(id, e, b)
+	}
+}
+
+// startLocked, under e.mu, counts a generation on the bound model and marks e
+// running when its title is due; nil when it is not or no model is bound.
+func (s *Service) startLocked(e *entry) *binding {
+	if !s.due(e.ctx, e) {
+		return nil
 	}
 	b, err := s.begin()
 	if err != nil {
-		e.mu.Unlock()
-		return
+		return nil
 	}
 	e.running = true
-	e.mu.Unlock()
-	go func() {
-		defer s.end(b)
+	return b
+}
+
+// auto runs e's automatic generations on b until none is due. The next one is
+// counted before the last ends, so Wait never sees a gap between them.
+func (s *Service) auto(id session.ID, e *entry, b *binding) {
+	for b != nil {
 		if autoGap != nil {
 			autoGap()
 		}
 		_, err := s.generate(e.ctx, e, b, false)
 		e.mu.Lock()
 		e.running = false
+		var next *binding
+		if e.again {
+			e.again = false
+			next = s.startLocked(e)
+		}
 		e.mu.Unlock()
 		if err != nil && !errors.Is(err, errNotDue) {
 			s.warn("title: session %s: %v", id, err)
 		}
-	}()
+		s.end(b)
+		b = next
+	}
 }
