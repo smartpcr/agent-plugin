@@ -294,6 +294,20 @@ var codes = map[herr.Reason]int{
 	"ui/pref-invalid":  Invalid,
 	"ui/pref-unknown":  Invalid,
 
+	// dsh update (app-cli.md sec. 2): 1 verification or swap failed (the old
+	// program is in place, or where the error says when putting it back failed
+	// too), 4 the release host unreachable, 6 the program not owned.
+	"update/declined":    Cancelled,
+	"update/digest":      Failed,
+	"update/fetch":       Unavailable,
+	"update/manifest":    Failed,
+	"update/no-platform": Unavailable,
+	"update/no-source":   Unavailable,
+	"update/not-newer":   Failed,
+	"update/not-owned":   Busy,
+	"update/signature":   Failed,
+	"update/swap":        Failed,
+
 	"workspace/archive-conflict":   Busy,
 	"workspace/attached-elsewhere": Busy,
 	"workspace/exists":             Busy,

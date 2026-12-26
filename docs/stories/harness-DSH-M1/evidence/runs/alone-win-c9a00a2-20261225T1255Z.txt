@@ -1,0 +1,101 @@
+run: test TestReleaseWebServesTheCatalogue
+command: CGO_ENABLED=1 GOWORK=off go -C src/harness test -tags= -race -shuffle=on -v -count=3 -timeout 30m -run '^TestReleaseWebServesTheCatalogue$' ./internal/boot/builtin
+commit: c9a00a2222c9d4d1cded7bd7b37b884512f2bfc1
+tree: clean
+started: 2026-12-25T16:35:35Z
+-test.shuffle 1798216594364026000
+=== RUN   TestReleaseWebServesTheCatalogue
+    host.go:59: launcher: stopping the surviving tree of C:\Users\XIAODO~1.RED\AppData\Local\Temp\dshbin-2461836237\build-1045326382\termhost.exe; stderr:
+        [?9001h[?1004h[?25l[2J[m[Htime=2026-12-25T08:37:34.306-08:00 level=ERROR msg="cordis: service \"storage.attachments\" is already registered at <storage.attachments>" logger=storage.attachments
+        ]0;C:\Users\XIAODO~1.RED\AppData\Local\Temp\dshbin-2461836237\build-4029726820\dsh.exe[?25hdsh: audit: outbound permits: 1: web-fetch
+        dsh: audit: outbound kinds: model-request=off, session-upload=off, session-log-contribution=off, model-request-extras=off, feedback=off, analytics=off, telemetry=off, update-check=off, account-notices=off, translation=off, speech-audio=off, mcp=off, web-fetch=on
+        dsh: warning: 1 entries are not active: storage.attachments (storage.attachments) at bundles/web.yml:161:7: failed: cordis: service "storage.attachments" is already registered at <storage.attachments>
+        dsh: open http://127.0.0.1:54637/?token=gg_lsMJzuadFMlz2mRWkOf_RNH2myB0_tUFURnaW8vM
+        dsh: a browser signed in as owner (Go-http-client/1.1) at 2026-12-25T08:37:35-08:00; to sign every browser out, POST http://127.0.0.1:54637/auth/revoke-all
+--- PASS: TestReleaseWebServesTheCatalogue (61.13s)
+=== RUN   TestReleaseWebServesTheCatalogue
+    host.go:59: launcher: stopping the surviving tree of C:\Users\XIAODO~1.RED\AppData\Local\Temp\dshbin-2461836237\build-1045326382\termhost.exe; stderr:
+        [?9001h[?1004h[?25l[2J[m[Htime=2026-12-25T08:37:36.076-08:00 level=ERROR msg="cordis: service \"storage.attachments\" is already registered at <storage.attachments>" logger=storage.attachments
+        ]0;C:\Users\XIAODO~1.RED\AppData\Local\Temp\dshbin-2461836237\build-4029726820\dsh.exe[?25hdsh: audit: outbound permits: 1: web-fetch
+        dsh: audit: outbound kinds: model-request=off, session-upload=off, session-log-contribution=off, model-request-extras=off, feedback=off, analytics=off, telemetry=off, update-check=off, account-notices=off, translation=off, speech-audio=off, mcp=off, web-fetch=on
+        dsh: warning: 1 entries are not active: attach (storage.attachments) at C:\Users\XIAODO~1.RED\AppData\Local\Temp\dsh232277337102\home\config\layer.yml:9:7: failed: cordis: service "storage.attachments" is already registered at <storage.attachments>
+        dsh: open http://127.0.0.1:54642/?token=Hyp9MRGTkpWZ9RJmhIma-X2y_Zrs5z8yvUefjb-pWcM
+        dsh: a browser signed in as owner (Go-http-client/1.1) at 2026-12-25T08:37:36-08:00; to sign every browser out, POST http://127.0.0.1:54642/auth/revoke-all
+--- PASS: TestReleaseWebServesTheCatalogue (1.61s)
+=== RUN   TestReleaseWebServesTheCatalogue
+    host.go:59: launcher: stopping the surviving tree of C:\Users\XIAODO~1.RED\AppData\Local\Temp\dshbin-2461836237\build-1045326382\termhost.exe; stderr:
+        [?9001h[?1004h[?25l[2J[m[Htime=2026-12-25T08:37:38.817-08:00 level=ERROR msg="cordis: service \"storage.attachments\" is already registered at <storage.attachments>" logger=storage.attachments
+        ]0;C:\Users\XIAODO~1.RED\AppData\Local\Temp\dshbin-2461836237\build-4029726820\dsh.exe[?25hdsh: audit: outbound permits: 1: web-fetch
+        dsh: audit: outbound kinds: model-request=off, session-upload=off, session-log-contribution=off, model-request-extras=off, feedback=off, analytics=off, telemetry=off, update-check=off, account-notices=off, translation=off, speech-audio=off, mcp=off, web-fetch=on
+        dsh: warning: 1 entries are not active: attach (storage.attachments) at C:\Users\XIAODO~1.RED\AppData\Local\Temp\dsh23609590931\home\config\layer.yml:9:7: failed: cordis: service "storage.attachments" is already registered at <storage.attachments>
+        dsh: open http://127.0.0.1:62521/?token=73O_Wj6d8t5OxmwnMGrycPHCJlH1lGCBblAVoFGQoKg
+        dsh: a browser signed in as owner (Go-http-client/1.1) at 2026-12-25T08:37:39-08:00; to sign every browser out, POST http://127.0.0.1:62521/auth/revoke-all
+--- PASS: TestReleaseWebServesTheCatalogue (2.26s)
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/boot/builtin	67.203s
+ended: 2026-12-25T16:37:41Z
+exit: 0
+run: test TestComponentDisclosurePerServer
+command: CGO_ENABLED=1 GOWORK=off go -C src/harness test -tags= -race -shuffle=on -v -count=3 -timeout 30m -run '^TestComponentDisclosurePerServer$' ./internal/connect/mcp
+commit: c9a00a2222c9d4d1cded7bd7b37b884512f2bfc1
+tree: clean
+started: 2026-12-25T16:37:48Z
+-test.shuffle 1798216715288456000
+=== RUN   TestComponentDisclosurePerServer
+--- PASS: TestComponentDisclosurePerServer (6.75s)
+=== RUN   TestComponentDisclosurePerServer
+--- PASS: TestComponentDisclosurePerServer (3.44s)
+=== RUN   TestComponentDisclosurePerServer
+--- PASS: TestComponentDisclosurePerServer (7.25s)
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp	18.809s
+ended: 2026-12-25T16:38:53Z
+exit: 0
+run: test TestRestrictedTokenShellCannotStartDotNet
+command: CGO_ENABLED=1 GOWORK=off go -C src/harness test -tags= -race -shuffle=on -v -count=3 -timeout 30m -run '^TestRestrictedTokenShellCannotStartDotNet$' ./internal/world/shellexec/tools
+commit: c9a00a2222c9d4d1cded7bd7b37b884512f2bfc1
+tree: clean
+started: 2026-12-25T16:38:55Z
+-test.shuffle 1798216756475119000
+=== RUN   TestRestrictedTokenShellCannotStartDotNet
+--- PASS: TestRestrictedTokenShellCannotStartDotNet (7.90s)
+=== RUN   TestRestrictedTokenShellCannotStartDotNet
+--- PASS: TestRestrictedTokenShellCannotStartDotNet (1.74s)
+=== RUN   TestRestrictedTokenShellCannotStartDotNet
+--- PASS: TestRestrictedTokenShellCannotStartDotNet (1.18s)
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/shellexec/tools	12.118s
+ended: 2026-12-25T16:39:28Z
+exit: 0
+run: test TestShellRunsDshToolThroughTheEndpoint
+command: CGO_ENABLED=1 GOWORK=off go -C src/harness test -tags= -race -shuffle=on -v -count=3 -timeout 30m -run '^TestShellRunsDshToolThroughTheEndpoint$' ./internal/world/shellexec/tools
+commit: c9a00a2222c9d4d1cded7bd7b37b884512f2bfc1
+tree: clean
+started: 2026-12-25T16:39:28Z
+-test.shuffle 1798216779589144900
+=== RUN   TestShellRunsDshToolThroughTheEndpoint
+--- PASS: TestShellRunsDshToolThroughTheEndpoint (70.42s)
+=== RUN   TestShellRunsDshToolThroughTheEndpoint
+--- PASS: TestShellRunsDshToolThroughTheEndpoint (66.50s)
+=== RUN   TestShellRunsDshToolThroughTheEndpoint
+--- PASS: TestShellRunsDshToolThroughTheEndpoint (47.06s)
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/shellexec/tools	185.286s
+ended: 2026-12-25T16:42:46Z
+exit: 0
+run: test TestPersistentPromptRedefinitionStillCompletes
+command: CGO_ENABLED=1 GOWORK=off go -C src/harness test -tags= -race -shuffle=on -v -count=3 -timeout 30m -run '^TestPersistentPromptRedefinitionStillCompletes$' ./internal/world/shellexec/tools
+commit: c9a00a2222c9d4d1cded7bd7b37b884512f2bfc1
+tree: clean
+started: 2026-12-25T16:42:47Z
+-test.shuffle 1798217005710233300
+=== RUN   TestPersistentPromptRedefinitionStillCompletes
+--- PASS: TestPersistentPromptRedefinitionStillCompletes (2.14s)
+=== RUN   TestPersistentPromptRedefinitionStillCompletes
+--- PASS: TestPersistentPromptRedefinitionStillCompletes (1.68s)
+=== RUN   TestPersistentPromptRedefinitionStillCompletes
+--- PASS: TestPersistentPromptRedefinitionStillCompletes (1.29s)
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/shellexec/tools	6.800s
+ended: 2026-12-25T16:43:32Z
+exit: 0

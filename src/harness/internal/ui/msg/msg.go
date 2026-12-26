@@ -1141,6 +1141,20 @@ const (
 	SetupModelEmpty   Key = "setup.model-empty"
 )
 
+// The update rows and "check now" of the web product (DH-D-WEBAPP-10).
+const (
+	ProductUpdateAvailable   Key = "product.update.available"
+	ProductUpdateUnsupported Key = "product.update.unsupported"
+	ProductUpdateRestart     Key = "product.update.restart"
+	ProductUpdateBaseline    Key = "product.update.baseline"
+	ProductUpdateAutoOn      Key = "product.update.auto-on"
+	ProductUpdateAutoOff     Key = "product.update.auto-off"
+	ProductUpdateCheck       Key = "product.update.check"
+	ProductUpdateCurrent     Key = "product.update.current"
+	ProductUpdateNoOffer     Key = "product.update.no-offer"
+	ProductUpdateFailed      Key = "product.update.failed"
+)
+
 // The web product's status, about page, stop and "this browser" card
 // (DH-D-WEBAPP-4/5, ui.product).
 const (
@@ -1362,6 +1376,8 @@ var keys = []Key{
 	SetupTitle, SetupNone, SetupPrivacy, SetupPrivacyLink, SetupProvider, SetupKey, SetupKeyHelp, SetupBaseURL,
 	SetupModel, SetupSave, SetupLater, SetupNotice, SetupNoticeLink, SetupUnchecked, SetupNeedsConsent, SetupFailed,
 	SetupKeyLeft, SetupKeyEmpty, SetupKeyEnv, SetupModelEmpty,
+	ProductUpdateAvailable, ProductUpdateUnsupported, ProductUpdateRestart, ProductUpdateBaseline, ProductUpdateAutoOn, ProductUpdateAutoOff,
+	ProductUpdateCheck, ProductUpdateCurrent, ProductUpdateNoOffer, ProductUpdateFailed,
 	ProductUnclean, ProductSafe, ProductPlain, ProductGone, ProductAbout, ProductAboutRelease, ProductAboutCommit, ProductAboutProfile,
 	ProductAboutHome, ProductAboutOrigin, ProductAboutMode, ProductStop, ProductStopUnknown, ProductStopRunning,
 	ProductStopIdle, ProductStopConfirm, ProductStopping, ProductBrowser, ProductNotifyOn, ProductNotifyOff,

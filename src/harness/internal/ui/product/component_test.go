@@ -119,7 +119,8 @@ func TestThisBrowserFollowsItsCookie(t *testing.T) {
 }
 
 // DH-T-WEBAPP-9: each fact renders in #product-status and on /about; a
-// healthy host draws an empty element; no update row exists (M4-DIS-2).
+// healthy host draws an empty element; no update row exists without
+// update.check (DH-D-WEBAPP-10).
 func TestStatusRows(t *testing.T) {
 	cases := []struct {
 		name string
@@ -154,7 +155,7 @@ func TestStatusRows(t *testing.T) {
 				}
 			}
 			for _, b := range []string{notice, about} {
-				if strings.Contains(b, `data-product-row="update`) || strings.Contains(b, "dsh update") || strings.Contains(b, "%!") {
+				if strings.Contains(b, `data-product-row="update`) || strings.Contains(b, "dsh update") || strings.Contains(b, `id="about-update"`) || strings.Contains(b, "%!") {
 					t.Errorf("an update row without the update component: %s", b)
 				}
 			}
@@ -304,18 +305,25 @@ func TestStopJoins(t *testing.T) {
 	}
 }
 
-// DH-T-WEBAPP-10: no route of this area downloads anything but its own module
-// or replaces the binary; the only action is the stop.
+// DH-T-WEBAPP-10/15: no route of this area downloads anything but its own
+// module or replaces the binary; the only actions are the stop and "check
+// now", whose only update route is product.update.check.
 func TestNoUpdatePath(t *testing.T) {
 	for _, r := range product.New(product.Deps{}).Routes() {
 		if r.Kind == web.Download && r.Pattern != product.NotifyModulePath {
 			t.Errorf("%s downloads %s", r.Name, r.Pattern)
 		}
-		if r.Method != http.MethodGet && r.Name != "product.stop" {
+		if r.Method != http.MethodGet && r.Name != "product.stop" && r.Name != "product.update.check" {
 			t.Errorf("%s %s is an action", r.Method, r.Name)
 		}
-		if strings.Contains(r.Name, "update") || strings.Contains(r.Pattern, "update") {
-			t.Errorf("%s is an update route (M4-DIS-2)", r.Name)
+		if (strings.Contains(r.Name, "update") || strings.Contains(r.Pattern, "update")) &&
+			(r.Name != "product.update.check" || r.Pattern != product.UpdateCheckPath || r.Method != http.MethodPost) {
+			t.Errorf("%s %s %s is an update route other than check now", r.Method, r.Name, r.Pattern)
+		}
+		for _, w := range []string{"install", "download", "apply"} {
+			if strings.Contains(r.Name, w) || strings.Contains(r.Pattern, w) {
+				t.Errorf("%s %s installs", r.Name, r.Pattern)
+			}
 		}
 	}
 }

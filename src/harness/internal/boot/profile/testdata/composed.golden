@@ -570,6 +570,13 @@
   {
     "id": "host.inventory",
     "name": "host.inventory"
+  },
+  {
+    "id": "update.check",
+    "name": "update.check",
+    "config": {
+      "check": false
+    }
   }
 ]
 # headless

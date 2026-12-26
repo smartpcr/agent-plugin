@@ -93,3 +93,4 @@ host.userterm	host.userterm
 host.routes.terminals	host.routes.terminals
 ui.term	ui.term
 host.inventory	host.inventory
+update.check	update.check
