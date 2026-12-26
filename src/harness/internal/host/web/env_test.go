@@ -47,11 +47,13 @@ func TestLanguageChosenPerRequest(t *testing.T) {
 		{"lang=en cookie over accept zh-CN", "zh-CN", "en", "en"},
 		{"neither", "", "", "en"},
 		{"lang=zh cookie", "en-US", "zh", "zh"},
-		{"unknown cookie falls to accept", "zh-TW", "fr", "zh"},
-		{"weights", "fr, en;q=0.4, zh-Hans;q=0.8", "", "zh"},
+		{"unknown cookie falls to accept", "zh-TW", "ru", "zh"},
+		{"weights", "ru, en;q=0.4, zh-Hans;q=0.8", "", "zh"},
 		{"refused range", "zh;q=0, en;q=0.1", "", "en"},
 		{"wildcard", "*", "", "en"},
-		{"unsupported only", "fr-FR, de", "", "en"},
+		{"unsupported only", "ru-RU, it", "", "en"},
+		{"further language by accept", "pt-BR, en;q=0.5", "", "pt"},
+		{"further language by cookie", "zh-CN", "ja", "ja"},
 	}
 	for _, c := range cases {
 		*got = nil

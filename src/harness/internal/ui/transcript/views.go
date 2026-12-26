@@ -8,9 +8,11 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/chat/fileactions"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/kit"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/mask"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/remoteimage"
@@ -187,6 +189,22 @@ func (s *Service) node(ctx context.Context, env ui.Req, r Row, oob bool, foot fu
 	if !closed {
 		n.Shell = d.View(r.Body, env).Shell
 	}
+	// A node's attachments are drawn by the gallery partial after it
+	// (DH-D-UICHAT-9): images open in the lightbox, files download, copy and
+	// drag out, all on the session.attachment byte route, which answers only a
+	// ref this session holds. A name is masked as sent text is; the text itself
+	// is not, for a masked one no longer reads as a chip. Only the owner gets it:
+	// a chip can name a ref the byte route refuses to anyone else, and such a
+	// reader's page offers no control it may not use (DH-T-XSHARE-4); the chip in
+	// the text still names the file.
+	if d.Files != nil && env.Principal.Kind == access.KindOwner {
+		if files := fileactions.Attached(r.Session, d.Files(r.Body)); len(files) > 0 {
+			for i := range files {
+				files[i].Name = s.mask.Text(files[i].Name)
+			}
+			n.Shell = ui.Join(n.Shell, viewOf(fileactions.Gallery(env, n.ID+"-files", files)))
+		}
+	}
 	// A model message's remote images wait for a click (DH-D-UICONV-5): one
 	// slot each after the message, none of them an <img>.
 	if r.Kind == KindAssistant {
@@ -313,6 +331,7 @@ func builtins(m mask.Masker) []NodeDef {
 			View: func(s State, env ui.Req) Node {
 				return Node{Shell: viewOf(userView.HTML(env, Drawn{viewOf(usertext.HTML(env, decode[textState](s).Text, m))}))}
 			},
+			Files: stateText,
 		},
 		{
 			Kind: KindAssistant,
@@ -332,8 +351,17 @@ func builtins(m mask.Masker) []NodeDef {
 			View: func(s State, env ui.Req) Node {
 				return Node{Shell: viewOf(assistantView.HTML(env, Drawn{render.Markdown(env, decode[textState](s).Text)}))}
 			},
+			Files: stateText,
 		},
 	}
+}
+
+// stateText is the text of a user or assistant node's state.
+func stateText(s State) string {
+	if len(s) == 0 {
+		return ""
+	}
+	return decode[textState](s).Text
 }
 
 // viewOf is h; a view that fails is a node that cannot be drawn.

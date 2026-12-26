@@ -13,7 +13,8 @@ type MsgKey string
 // Catalogue is the text of key in lang; false when the catalogue lacks it.
 type Catalogue func(lang string, key MsgKey) (string, bool)
 
-// Langs are the languages a Req may carry; the first is the fallback.
+// Langs are the mandatory baseline languages, which hold every key; the first is
+// the fallback. A Req may carry any language of Offered.
 var Langs = []string{"en", "zh"}
 
 var catalogue atomic.Pointer[Catalogue]
@@ -46,6 +47,42 @@ func (r Req) T(key MsgKey, args ...any) string {
 	return text
 }
 
-// DirOf is the writing direction of lang. Both catalogue languages are "ltr";
-// a right-to-left language added to Langs answers "rtl" here.
-func DirOf(string) string { return DefaultDir }
+// DirOf is the writing direction of lang, as the installed catalogue states it
+// (SetLanguages); DefaultDir without one.
+func DirOf(lang string) string {
+	if l := languages.Load(); l != nil && l.dir != nil {
+		if d := l.dir(lang); d != "" {
+			return d
+		}
+	}
+	return DefaultDir
+}
+
+// langSeam is the catalogue's offered languages and their directions.
+type langSeam struct {
+	tags func() []string
+	dir  func(lang string) string
+}
+
+var languages atomic.Pointer[langSeam]
+
+// SetLanguages installs the languages the catalogue offers and the direction of
+// each (C237); a nil tags removes them. ui/msg installs its catalogue's.
+func SetLanguages(tags func() []string, dir func(lang string) string) {
+	if tags == nil {
+		languages.Store(nil)
+		return
+	}
+	languages.Store(&langSeam{tags: tags, dir: dir})
+}
+
+// Offered are the languages a Req may carry: the installed catalogue's, else
+// Langs. Langs, the mandatory baselines, are always among them.
+func Offered() []string {
+	if l := languages.Load(); l != nil {
+		if tags := l.tags(); len(tags) > 0 {
+			return tags
+		}
+	}
+	return Langs
+}

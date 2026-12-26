@@ -1,0 +1,43 @@
+# es: 4 namespaces, 34 keys
+
+[brand] 1
+brand.home
+
+[kit] 17
+kit.cancel
+kit.close
+kit.copied
+kit.copy
+kit.dock.close
+kit.dock.merge
+kit.dock.move
+kit.dock.one-tab
+kit.dock.split
+kit.filter
+kit.menu-failed
+kit.more-actions
+kit.more-for
+kit.no-actions
+kit.results
+kit.show-more
+kit.unavailable
+
+[shell] 6
+shell.aside
+shell.nav
+shell.notices
+shell.product
+shell.skip
+shell.unavailable
+
+[ui] 10
+ui.state.connecting
+ui.state.label
+ui.state.live
+ui.state.offline
+ui.state.parked
+ui.state.reconnecting
+ui.state.reset
+ui.state.retry
+ui.state.stalled
+ui.state.stopped

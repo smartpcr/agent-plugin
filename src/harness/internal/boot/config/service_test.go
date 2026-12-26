@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -21,6 +23,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/profile"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/temphome"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/fsx"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 )
 
@@ -59,7 +62,8 @@ type probes struct {
 	cat    *catalog.Catalog
 	starts atomic.Int64
 	// gate holds the cleanup of every x.hold until it is closed.
-	gate chan struct{}
+	// holding is told each time one starts.
+	gate, holding chan struct{}
 	// build holds the constructor of every x.slow until it is closed; building is
 	// told each time one starts.
 	build, building chan struct{}
@@ -83,7 +87,7 @@ func (literals) Eval(source string, _ loader.Scope) (any, error) {
 
 func newProbes(t *testing.T) *probes {
 	t.Helper()
-	p := &probes{gate: make(chan struct{}), build: make(chan struct{}), building: make(chan struct{}, 8)}
+	p := &probes{gate: make(chan struct{}), holding: make(chan struct{}, 8), build: make(chan struct{}), building: make(chan struct{}, 8)}
 	component := cordis.Define("x.probe", func(*cordis.Context, probeConfig) error {
 		p.starts.Add(1)
 		return nil
@@ -94,7 +98,7 @@ func newProbes(t *testing.T) *probes {
 	})
 	hold := cordis.Define("x.hold", func(ctx *cordis.Context, _ struct{}) error {
 		_, err := ctx.Effect("held", func() (cordis.Disposer, error) {
-			return func() error { <-p.gate; return nil }, nil
+			return func() error { p.holding <- struct{}{}; <-p.gate; return nil }, nil
 		})
 		return err
 	})
@@ -849,6 +853,209 @@ func TestApplyRefusesShadowedEdit(t *testing.T) {
 	if _, err := cs.Apply(context.Background(), config.Edit{Revision: cs.Revision(), Ops: []loader.Op{{Kind: loader.OpMerge, ID: "probe", Patch: json.RawMessage(`{"port":4}`)}}}); err != nil {
 		t.Fatalf("unshadowed edit: %v", err)
 	}
+}
+
+// An edit over layers that do not compose now is stale only when their content
+// changed since its revision: a layer that cannot be read is that failure, whatever
+// the type of the reader's error, unless another layer changed or the edit's
+// revision is older than the service's. Nothing is written.
+func TestUnreadableLayerIsNotStale(t *testing.T) {
+	type now struct {
+		data string
+		err  error
+	}
+	broken := errors.New("device not ready")
+	const changed = "- id: other\n  merge:\n    port: 9\n"
+	for name, tc := range map[string]struct {
+		profile, user, overlay *now
+		old, stale             bool
+	}{
+		"profile layer unread":                    {profile: &now{err: broken}},
+		"user layer unread":                       {user: &now{err: broken}},
+		"overlay unread, path error":              {overlay: &now{err: &fs.PathError{Op: "read", Path: "overlay", Err: broken}}},
+		"overlay unread, user layer changed":      {user: &now{data: changed}, overlay: &now{err: broken}, stale: true},
+		"user layer unread, overlay changed":      {user: &now{err: broken}, overlay: &now{data: changed}, stale: true},
+		"overlay unread, edit at an old revision": {overlay: &now{err: broken}, old: true, stale: true},
+		"overlay gone":                            {overlay: &now{err: &fs.PathError{Op: "open", Path: "overlay", Err: fs.ErrNotExist}}, stale: true},
+		"profile layer does not parse":            {profile: &now{data: "- insert: ["}, stale: true},
+		"user layer does not parse":               {user: &now{data: "- insert: ["}, stale: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h, p := newHome(t), newProbes(t)
+			path, overlay := profile.LayerPath(h.root, h.def.Name), filepath.Join(h.root, "over.yml")
+			temphome.Write(t, overlay, "- id: other\n  merge:\n    port: 2\n")
+			files := map[string]*now{}
+			cs, err := config.NewService(config.ServiceOptions{
+				Catalog: p.cat,
+				Stack: func(read config.ReadFile) ([]loader.Layer, []loader.Issue, error) {
+					return profile.Stack(h.def, profile.Sources{Home: h.root, Overlays: []string{overlay}, Read: profile.ReadFile(read)})
+				},
+				Read: func(file string) ([]byte, error) {
+					if n := files[file]; n != nil {
+						return []byte(n.data), n.err
+					}
+					return os.ReadFile(file)
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			edit := config.Edit{Revision: cs.Revision(), Ops: []loader.Op{{Kind: loader.OpMerge, ID: "probe", Patch: json.RawMessage(`{"port":4}`)}}}
+			if tc.old {
+				if _, err := cs.Apply(context.Background(), edit); err != nil {
+					t.Fatal(err)
+				}
+			}
+			before, _ := os.ReadFile(path)
+			files[path], files[profile.UserLayerPath(h.root)], files[overlay] = tc.profile, tc.user, tc.overlay
+			_, candidate := cs.Candidate(edit)
+			_, apply := cs.Apply(context.Background(), edit)
+			for call, err := range map[string]error{"Candidate": candidate, "Apply": apply} {
+				if err == nil || hasReason(err, config.ReasonStale) != tc.stale || !hasReason(err, profile.ReasonBadLayer) {
+					t.Errorf("%s = %v, want stale %v and the layer's own failure", call, err, tc.stale)
+				}
+			}
+			if after, _ := os.ReadFile(path); string(after) != string(before) {
+				t.Errorf("a refused edit changed the file:\n%s", after)
+			}
+		})
+	}
+}
+
+// While an accepted tree is still being applied, an edit at the running tree's
+// revision is stale and one at the accepted revision is not, also when the only
+// layer the two differ in cannot be read.
+func TestUnreadableLayerWhileATreeIsPending(t *testing.T) {
+	h, p := newHome(t), newProbes(t)
+	temphome.Write(t, profile.LayerPath(h.root, h.def.Name), profileText+"- insert:\n    - id: hold\n      name: x.hold\n")
+	user, broken := profile.UserLayerPath(h.root), errors.New("device not ready")
+	var failing atomic.Bool
+	_, cs := bootWith(t, h, p, config.ServiceOptions{Read: func(file string) ([]byte, error) {
+		if failing.Load() && file == user {
+			return nil, broken
+		}
+		return os.ReadFile(file)
+	}})
+	running := cs.Revision()
+	temphome.Write(t, user, "- id: hold\n  remove: true\n")
+	done := make(chan error, 1)
+	go func() { done <- cs.Reload() }()
+	var once sync.Once
+	release := func() {
+		once.Do(func() {
+			close(p.gate)
+			if err := <-done; err != nil {
+				t.Errorf("reload: %v", err)
+			}
+		})
+	}
+	t.Cleanup(release)
+	select {
+	case <-p.holding:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the reload never reached the held cleanup")
+	}
+	accepted := cs.Revision()
+	if !cs.Pending() || cs.Current().Revision != running || accepted == running {
+		t.Fatal("no tree is pending over the running one")
+	}
+	failing.Store(true)
+	for rev, stale := range map[string]bool{running: true, accepted: false} {
+		edit := config.Edit{Revision: rev, Ops: []loader.Op{{Kind: loader.OpMerge, ID: "other", Patch: json.RawMessage(`{"port":7}`)}}}
+		_, candidate := cs.Candidate(edit)
+		_, apply := cs.Apply(context.Background(), edit)
+		for call, err := range map[string]error{"Candidate": candidate, "Apply": apply} {
+			if !errors.Is(err, broken) || hasReason(err, config.ReasonStale) != stale {
+				t.Errorf("%s = %v, want stale %v and the read failure", call, err, stale)
+			}
+		}
+	}
+	failing.Store(false)
+	release()
+}
+
+// An edit that cannot take the layer lock in time is stale when the layers changed
+// since its revision, and busy when they did not.
+func TestLockedLayerStillTellsAStaleEdit(t *testing.T) {
+	h, p := newHome(t), newProbes(t)
+	path := profile.LayerPath(h.root, h.def.Name)
+	temphome.Write(t, path, profileText)
+	_, cs := bootWith(t, h, p, config.ServiceOptions{LockTimeout: 50 * time.Millisecond})
+	lock, err := fsx.Lock(context.Background(), path+".lock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = lock.Unlock() })
+	edit := config.Edit{Revision: cs.Revision(), Ops: []loader.Op{{Kind: loader.OpMerge, ID: "other", Patch: json.RawMessage(`{"port":7}`)}}}
+	if _, err := cs.Apply(context.Background(), edit); !hasReason(err, config.ReasonBusy) || hasReason(err, config.ReasonStale) {
+		t.Errorf("nothing changed: Apply = %v, want %s", err, config.ReasonBusy)
+	}
+	changed := profileText + "# changed by the writer that holds the lock\n"
+	temphome.Write(t, path, changed)
+	if _, err := cs.Apply(context.Background(), edit); !hasReason(err, config.ReasonStale) {
+		t.Errorf("the layer changed: Apply = %v, want %s", err, config.ReasonStale)
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != changed {
+		t.Errorf("a refused edit changed the layer: %v: %s", err, data)
+	}
+}
+
+// The same holds when the lock cannot be taken at all.
+func TestUnlockableLayerStillTellsAStaleEdit(t *testing.T) {
+	h, p := newHome(t), newProbes(t)
+	path := profile.LayerPath(h.root, h.def.Name)
+	temphome.Write(t, path, profileText)
+	_, cs := boot(t, h, p)
+	if err := os.Mkdir(path+".lock", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	edit := config.Edit{Revision: cs.Revision(), Ops: []loader.Op{{Kind: loader.OpMerge, ID: "other", Patch: json.RawMessage(`{"port":7}`)}}}
+	if _, err := cs.Apply(context.Background(), edit); err == nil || hasReason(err, config.ReasonStale) {
+		t.Errorf("nothing changed: Apply = %v, want the lock's failure", err)
+	}
+	changed := profileText + "# changed by another writer\n"
+	temphome.Write(t, path, changed)
+	if _, err := cs.Apply(context.Background(), edit); !hasReason(err, config.ReasonStale) {
+		t.Errorf("the layer changed: Apply = %v, want %s", err, config.ReasonStale)
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != changed {
+		t.Errorf("a refused edit changed the layer: %v: %s", err, data)
+	}
+}
+
+// A closed service writes nothing, and says an edit is stale only when a layer that
+// can be read shows it: with nothing changed, or a layer unread, it is stopping.
+func TestClosedServiceStillTellsAStaleEdit(t *testing.T) {
+	h, p := newHome(t), newProbes(t)
+	path := profile.LayerPath(h.root, h.def.Name)
+	temphome.Write(t, path, profileText)
+	var failing atomic.Bool
+	_, cs := bootWith(t, h, p, config.ServiceOptions{Read: func(file string) ([]byte, error) {
+		if failing.Load() && file == path {
+			return nil, errors.New("device not ready")
+		}
+		return os.ReadFile(file)
+	}})
+	edit := config.Edit{Revision: cs.Revision(), Ops: []loader.Op{{Kind: loader.OpMerge, ID: "other", Patch: json.RawMessage(`{"port":7}`)}}}
+	cs.Close()
+	refused := func(state, content string, want herr.Reason) {
+		t.Helper()
+		if _, err := cs.Apply(context.Background(), edit); !hasReason(err, want) {
+			t.Errorf("%s: Apply = %v, want %s", state, err, want)
+		}
+		if data, err := os.ReadFile(path); err != nil || string(data) != content {
+			t.Errorf("%s: a refused edit changed the layer: %v: %s", state, err, data)
+		}
+	}
+	refused("nothing changed", profileText, config.ReasonStopping)
+	failing.Store(true)
+	refused("the layer cannot be read", profileText, config.ReasonStopping)
+	failing.Store(false)
+	changed := profileText + "# changed by another writer\n"
+	temphome.Write(t, path, changed)
+	refused("the layer changed", changed, config.ReasonStale)
+	temphome.Write(t, path, "- insert: [\n")
+	refused("the layer does not parse now", "- insert: [\n", config.ReasonStale)
 }
 
 // Clear takes a field out of the writable layer's merges, so the value the

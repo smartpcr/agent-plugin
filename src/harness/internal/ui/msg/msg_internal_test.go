@@ -15,12 +15,12 @@ func TestHasNeedsEveryLanguage(t *testing.T) {
 	if Has("kit.nope") || Has("") {
 		t.Fatal("Has accepts a key no catalogue carries")
 	}
-	saved := tables
-	t.Cleanup(func() { tables = saved })
-	tables = map[string]map[Key]string{
+	saved := def
+	t.Cleanup(func() { def = saved })
+	def = &Catalog{tables: map[string]map[Key]string{
 		"en": {"k.both": "a", "k.en-only": "a", "k.empty-zh": "a"},
 		"zh": {"k.both": "甲", "k.empty-zh": ""},
-	}
+	}}
 	for key, want := range map[Key]bool{"k.both": true, "k.en-only": false, "k.empty-zh": false} {
 		if got := Has(key); got != want {
 			t.Errorf("Has(%q) = %v, want %v", key, got, want)
