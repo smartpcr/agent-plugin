@@ -6,6 +6,10 @@
 // no socket holds the terminal and it is confirmed idle at its prompt (api.md
 // §3 "user terminal, hold", DH-ADR-API-7). A user terminal runs with the person's
 // permissions, outside the agent sandbox, and feeds no model input.
+//
+// A terminal an agent shares (x.terminal.tools) is attached to under AgentID:
+// watching it changes nothing, and the first thing a person types makes it
+// theirs, a record like any other from then on (DH-ADR-XHOOKS-8).
 package userterm
 
 import (
@@ -81,7 +85,20 @@ type Info struct {
 	// Activity is the world's reading of what runs: "idle" at a prompt,
 	// "busy", or "unknown".
 	Activity string `json:"activity,omitempty"`
+	// Title and Dir are what the terminal was opened with.
+	Title string `json:"title,omitempty"`
+	Dir   string `json:"dir,omitempty"`
+	// Control is set on a terminal an agent opened: always "person" in List,
+	// which has only the ones a person took over.
+	Control string `json:"control,omitempty"`
 }
+
+// agentPrefix starts the id of an agent's terminal here; no client-chosen id
+// holds a colon.
+const agentPrefix = "agent:"
+
+// AgentID is the id to attach to the agent terminal with the world id term.
+func AgentID(term string) string { return agentPrefix + term }
 
 // idPattern is a client-chosen terminal id.
 var idPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
@@ -97,6 +114,11 @@ type record struct {
 	// closing: a Close or Reclaim claimed it; no attach may take a hold. failed:
 	// that close failed and the record waits for a retry.
 	closing, failed bool
+	// agent is the owner of a terminal an agent opened, "" for the person's
+	// own; taken: the person typed into it and owns it now. An untaken record
+	// exists only while somebody watches it.
+	agent terminal.Owner
+	taken bool
 	// changed closes, and is replaced, when the owner or the size changes.
 	changed chan struct{}
 }
@@ -106,6 +128,10 @@ func (r *record) bump() {
 	close(r.changed)
 	r.changed = make(chan struct{})
 }
+
+// watched reports whether r is an agent's terminal nobody took over: it is not
+// the person's to list, close or reclaim. s.mu is held.
+func (r *record) watched() bool { return r.agent != "" && !r.taken }
 
 // owner is the live attachment generation that owns input; s.mu is held.
 func (r *record) owner() uint64 {
@@ -190,11 +216,12 @@ func (s *Service) Create(ctx context.Context, session, id string, size proc.Size
 	}
 }
 
-// count is session's terminals, open and opening; s.mu is held.
+// count is session's terminals, open and opening, but for those an agent
+// opened, so a take-over never meets the cap; s.mu is held.
 func (s *Service) count(session string) int {
 	n := 0
-	for k := range s.recs {
-		if k.session == session {
+	for k, r := range s.recs {
+		if k.session == session && r.agent == "" {
 			n++
 		}
 	}
@@ -242,9 +269,19 @@ func (s *Service) open(ctx context.Context, k key, size proc.Size, done chan str
 	return s.info(k, r)
 }
 
+// holder is the world owner r's terminal is used as.
+func (s *Service) holder(k key, r *record) terminal.Owner {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if r.watched() {
+		return r.agent
+	}
+	return owner(k.session)
+}
+
 // world is the world terminal behind r, if it is still listed.
 func (s *Service) world(k key, r *record) (terminal.Info, bool) {
-	for _, ti := range s.terms.List(owner(k.session)) {
+	for _, ti := range s.terms.List(s.holder(k, r)) {
 		if ti.ID == r.term {
 			return ti, true
 		}
@@ -260,15 +297,33 @@ func (s *Service) info(k key, r *record) (Info, error) {
 	s.mu.Lock()
 	holds, failed := len(r.live), r.failed
 	s.mu.Unlock()
-	return Info{ID: k.id, Cols: ti.Size.Cols, Rows: ti.Size.Rows, Holds: holds, Exited: ti.Exited, Failed: failed, Activity: string(ti.Activity)}, nil
+	return Info{ID: k.id, Cols: ti.Size.Cols, Rows: ti.Size.Rows, Holds: holds, Exited: ti.Exited, Failed: failed, Activity: string(ti.Activity),
+		Title: ti.Title, Dir: ti.Dir, Control: controlOf(ti)}, nil
 }
+
+// controlOf is who types into a shared terminal, "" for any other.
+func controlOf(ti terminal.Info) string {
+	switch {
+	case !ti.Shared:
+		return ""
+	case ti.Control == terminal.ControlPerson:
+		return ControlPerson
+	}
+	return ControlAgent
+}
+
+// Who types into a terminal an agent shares.
+const (
+	ControlAgent  = "agent"
+	ControlPerson = "person"
+)
 
 func (s *Service) lookup(session, id string) (key, *record, error) {
 	k := key{session, id}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	r, ok := s.recs[k]
-	if !ok {
+	if !ok || r.watched() {
 		if _, gone := s.closed[k]; gone {
 			return k, nil, herr.Newf(ReasonClosed, "terminal %q was closed", id)
 		}
@@ -281,8 +336,8 @@ func (s *Service) lookup(session, id string) (key, *record, error) {
 func (s *Service) List(session string) []Info {
 	s.mu.Lock()
 	var ks []key
-	for k := range s.recs {
-		if k.session == session {
+	for k, r := range s.recs {
+		if k.session == session && !r.watched() {
 			ks = append(ks, k)
 		}
 	}
@@ -299,26 +354,39 @@ func (s *Service) List(session string) []Info {
 	return out
 }
 
-// AgentTerm is a terminal an agent of the session opened (its shell tool):
-// the page lists it and shows its screen, but never types into it.
+// Screen is the text of session's terminal id, scrollback included.
+func (s *Service) Screen(session, id string) (string, error) {
+	k, r, err := s.lookup(session, id)
+	if err != nil {
+		return "", err
+	}
+	text, _, err := s.terms.Read(owner(k.session), r.term)
+	return text, err
+}
+
+// AgentTerm is a terminal an agent of the session opened. The page lists it and
+// shows its screen; it types only into a shared one, which takes it over.
 type AgentTerm struct {
 	ID     string `json:"id"`
 	Exited bool   `json:"exited"`
 	// Seq is the output seq its screen reflects: it grows as the agent's
 	// program writes.
-	Seq   uint64 `json:"seq"`
-	owner terminal.Owner
+	Seq uint64 `json:"seq"`
+	// Control is ControlAgent or ControlPerson for a shared terminal, "" for a
+	// view-only one (a shell tool's).
+	Control string `json:"control,omitempty"`
+	owner   terminal.Owner
 }
 
 // Agents is session's agent terminals by id: every terminal the world started
-// for the session that is not the user's.
+// for the session that is not the user's, and those a person took over.
 func (s *Service) Agents(session string) []AgentTerm {
 	var out []AgentTerm
 	for _, i := range s.terms.OfSession(hsession.ID(session)) {
-		if strings.HasPrefix(string(i.Owner), "user:") {
+		if strings.HasPrefix(string(i.Owner), "user:") && !i.Shared {
 			continue
 		}
-		out = append(out, AgentTerm{ID: i.ID, Exited: i.Exited, Seq: i.Seq, owner: i.Owner})
+		out = append(out, AgentTerm{ID: i.ID, Exited: i.Exited, Seq: i.Seq, Control: controlOf(i), owner: i.Owner})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out
@@ -350,38 +418,79 @@ type Attached struct {
 	once sync.Once
 }
 
-// Attach holds the terminal for one socket and makes it the input owner.
-// Release ends the hold; the reclamation clock restarts when the last goes.
-func (s *Service) Attach(session, id string, limit int) (*Attached, error) {
-	k, r, err := s.lookup(session, id)
-	if err != nil {
-		return nil, err
+// watch is a record for the agent terminal k names, to file when the first
+// watcher attaches; nil when k names none the session shares.
+func (s *Service) watch(k key) *record {
+	term, ok := strings.CutPrefix(k.id, agentPrefix)
+	if !ok {
+		return nil
 	}
+	for _, i := range s.terms.OfSession(hsession.ID(k.session)) {
+		if i.ID == term && i.Shared && i.Control != terminal.ControlPerson {
+			return &record{term: term, agent: i.Owner, live: map[uint64]bool{}, seq: i.Seq, quiet: s.opts.Now(), changed: make(chan struct{})}
+		}
+	}
+	return nil
+}
+
+// Attach holds the terminal for one socket and makes it the input owner.
+// Release ends the hold; the reclamation clock restarts when the last goes. An
+// AgentID that names no shared terminal is ReasonClosed: its agent ended it.
+func (s *Service) Attach(session, id string, limit int) (*Attached, error) {
+	k := key{session, id}
+	fresh := s.watch(k)
 	// The hold is taken under mu while the record is still published, so a
 	// Reclaim either claimed the terminal first (and this attach fails) or
 	// sees the hold and leaves it.
 	s.mu.Lock()
-	if s.recs[k] != r || r.closing {
+	if s.shutdown {
+		s.mu.Unlock()
+		return nil, herr.New(ReasonShutdown, "terminals are stopping")
+	}
+	r, ok := s.recs[k]
+	_, gone := s.closed[k]
+	if !ok && !gone && fresh != nil {
+		r, ok = fresh, true
+		s.recs[k] = r
+	}
+	switch {
+	case ok && !r.closing:
+	case ok || gone || strings.HasPrefix(id, agentPrefix):
 		s.mu.Unlock()
 		return nil, herr.Newf(ReasonClosed, "terminal %q was closed", id)
+	default:
+		s.mu.Unlock()
+		return nil, herr.Newf(ReasonNotFound, "no terminal %q", id)
 	}
 	r.gen++
 	gen := r.gen
 	r.live[gen] = true
 	r.bump()
 	s.mu.Unlock()
-	a, err := s.terms.Attach(owner(session), r.term, limit)
+	a, err := s.terms.Attach(s.holder(k, r), r.term, limit)
 	if err != nil {
-		s.mu.Lock()
-		delete(r.live, gen)
-		if len(r.live) == 0 {
-			r.quiet = s.opts.Now()
+		s.drop(k, r, gen)
+		if r.agent != "" && herr.Has(err, terminal.ReasonNotFound) {
+			return nil, herr.Newf(ReasonClosed, "terminal %q was closed", id)
 		}
-		r.bump()
-		s.mu.Unlock()
 		return nil, err
 	}
 	return &Attached{Attachment: a, s: s, k: k, r: r, gen: gen}, nil
+}
+
+// drop ends hold gen of r; the last watcher of an agent's terminal takes its
+// record along.
+func (s *Service) drop(k key, r *record, gen uint64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(r.live, gen)
+	if len(r.live) == 0 {
+		r.quiet = s.opts.Now()
+		if r.watched() && s.recs[k] == r {
+			delete(s.recs, k)
+		}
+	}
+	r.bump()
 }
 
 // Owns reports whether this attachment owns input and resize.
@@ -412,25 +521,70 @@ func (a *Attached) gone() bool {
 // keystroke or resize that races the close is told so, not the backend's
 // error about a program that is no longer there.
 func (a *Attached) ended(err error) error {
-	if err != nil && a.gone() {
+	if err != nil && (a.gone() || a.r.agent != "" && herr.Has(err, terminal.ReasonNotFound)) {
 		return herr.Newf(ReasonClosed, "terminal %q was closed", a.k.id)
 	}
 	return err
 }
 
 // Input types p into the terminal, if this attachment owns input; once the
-// terminal is closing, ReasonClosed.
+// terminal is closing, ReasonClosed. p is what a person typed: into an agent's
+// terminal, it takes control first.
 func (a *Attached) Input(p []byte) error {
-	if err := a.owning(); err != nil {
+	if err := a.owning(); err != nil || len(p) == 0 {
 		return err
+	}
+	if err := a.takeControl(); err != nil {
+		return a.ended(err)
 	}
 	return a.ended(a.s.terms.Input(owner(a.k.session), a.r.term, p))
 }
 
+// takeControl makes a terminal the agent controls the person's. The transfer
+// and the record of it are one step under mu: CloseAll either finds the
+// terminal among the person's or has refused the takeover, and no Release
+// drops the record in between.
+func (a *Attached) takeControl() error {
+	s := a.s
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	switch {
+	case !a.r.watched():
+		return nil
+	case s.shutdown:
+		return herr.New(ReasonShutdown, "terminals are stopping")
+	case s.recs[a.k] != a.r || a.r.closing:
+		return herr.Newf(ReasonClosed, "terminal %q was closed", a.k.id)
+	}
+	if err := s.terms.TakeOver(owner(a.k.session), a.r.term); err != nil {
+		return err
+	}
+	a.r.taken = true
+	a.r.bump()
+	return nil
+}
+
+func (a *Attached) watching() bool {
+	a.s.mu.Lock()
+	defer a.s.mu.Unlock()
+	return a.r.watched()
+}
+
+// Report sends p, what the page's terminal reports of the pointer and the
+// focus, as Input does; nobody typed it, so a terminal an agent controls does
+// not get it and stays the agent's.
+func (a *Attached) Report(p []byte) error {
+	if a.watching() {
+		return nil
+	}
+	return a.Input(p)
+}
+
 // Resize resizes the terminal, if this attachment owns input; once the
-// terminal is closing, ReasonClosed.
+// terminal is closing, ReasonClosed. A terminal an agent controls keeps the
+// agent's size.
 func (a *Attached) Resize(size proc.Size) error {
-	if err := a.owning(); err != nil {
+	if err := a.owning(); err != nil || a.watching() {
 		return err
 	}
 	if err := a.ended(a.s.terms.Resize(owner(a.k.session), a.r.term, size)); err != nil {
@@ -458,17 +612,23 @@ func (a *Attached) View() (owner bool, size proc.Size) {
 	return a.Owns(), size
 }
 
+// Control is ControlAgent or ControlPerson for a terminal an agent opened, ""
+// for the person's own.
+func (a *Attached) Control() string {
+	switch {
+	case a.r.agent == "":
+		return ""
+	case a.watching():
+		return ControlAgent
+	}
+	return ControlPerson
+}
+
 // Release ends the hold and the attachment; it is safe to call twice.
 func (a *Attached) Release() {
 	a.once.Do(func() {
 		a.Attachment.Close()
-		a.s.mu.Lock()
-		delete(a.r.live, a.gen)
-		if len(a.r.live) == 0 {
-			a.r.quiet = a.s.opts.Now()
-		}
-		a.r.bump()
-		a.s.mu.Unlock()
+		a.s.drop(a.k, a.r, a.gen)
 	})
 }
 
@@ -560,7 +720,9 @@ func (s *Service) Reclaim(ctx context.Context) ([]string, error) {
 	}
 	recs := make(map[key]*record, len(s.recs))
 	for k, r := range s.recs {
-		recs[k] = r
+		if !r.watched() {
+			recs[k] = r
+		}
 	}
 	s.mu.Unlock()
 	var due []key
@@ -607,8 +769,9 @@ func (s *Service) Reclaim(ctx context.Context) ([]string, error) {
 	return done, errors.Join(errs...)
 }
 
-// CloseAll closes every terminal (the host stops): it refuses new ones, cancels
-// and awaits the starts still running, then closes what is open.
+// CloseAll closes every terminal (the host stops): it refuses new ones,
+// attachments and takeovers, cancels and awaits the starts still running, then
+// closes what is open.
 func (s *Service) CloseAll(ctx context.Context) error {
 	s.mu.Lock()
 	s.shutdown = true
@@ -627,8 +790,10 @@ func (s *Service) CloseAll(ctx context.Context) error {
 	}
 	s.mu.Lock()
 	var ks []key
-	for k := range s.recs {
-		ks = append(ks, k)
+	for k, r := range s.recs {
+		if !r.watched() {
+			ks = append(ks, k)
+		}
 	}
 	s.mu.Unlock()
 	var errs []error

@@ -113,6 +113,113 @@ type session struct {
 
 	closeMu sync.Mutex
 	closed  bool
+
+	dir, title string
+	shared     bool
+	control    control
+	// writeMu orders typed bytes: none of the opener's follows a person's.
+	writeMu sync.Mutex
+}
+
+// control is who may use a session: the opener until it released the terminal,
+// and the person who took it over.
+type control struct {
+	mu       sync.Mutex
+	person   Owner         // set once, by the take-over
+	taken    chan struct{} // closed at the take-over
+	released bool          // the opener let go of a taken terminal
+	ending   int           // closes in flight: the terminal can no longer be taken
+}
+
+// allows reports whether owner may use the session.
+func (s *session) allows(owner Owner) bool {
+	s.control.mu.Lock()
+	defer s.control.mu.Unlock()
+	c := &s.control
+	return (c.person != "" && owner == c.person) || (owner == s.owner && !c.released)
+}
+
+// lost reports whether owner opened the terminal and a person took it over.
+func (s *session) lost(owner Owner) bool {
+	s.control.mu.Lock()
+	defer s.control.mu.Unlock()
+	return s.control.person != "" && owner != s.control.person
+}
+
+func (s *session) takeOver(person Owner) error {
+	s.control.mu.Lock()
+	defer s.control.mu.Unlock()
+	c := &s.control
+	switch {
+	case person == "" || !s.shared || (c.person != "" && c.person != person):
+		return herr.Newf(ReasonForeignOwner, "terminal %q cannot be taken over", s.id)
+	case c.person == person:
+		return nil
+	case c.ending > 0:
+		return herr.Newf(ReasonNotFound, "terminal %q is closing", s.id)
+	}
+	c.person = person
+	close(c.taken)
+	return nil
+}
+
+// release lets go of a terminal a person took from owner and reports true;
+// otherwise it claims the terminal for closing, until settleEnd.
+func (s *session) release(owner Owner) bool {
+	s.control.mu.Lock()
+	defer s.control.mu.Unlock()
+	if c := &s.control; c.person != "" && owner != c.person {
+		c.released = true
+		return true
+	}
+	s.control.ending++
+	return false
+}
+
+func (s *session) settleEnd() {
+	s.control.mu.Lock()
+	s.control.ending--
+	s.control.mu.Unlock()
+}
+
+// typeChunk is how much of an opener's input is written at a time: a take-over
+// stops what is left.
+const typeChunk = 1024
+
+// typeAs writes p for owner in the background, so a program that does not read
+// its terminal holds neither the caller nor a take-over. The answer comes on
+// the channel; the terminal is send-busy until the write ends. Nothing more is
+// typed once ctx ends or owner loses control: at most the chunk the program is
+// taking then still arrives.
+func (s *session) typeAs(ctx context.Context, owner Owner, p []byte) (<-chan error, error) {
+	if !s.writeMu.TryLock() {
+		if s.lost(owner) {
+			return nil, personControl(s.id)
+		}
+		return nil, herr.New(ReasonSendBusy, "earlier input is still being typed into this terminal")
+	}
+	done := make(chan error, 1)
+	go func() { // ends when the program takes the input, exits or is closed
+		defer s.writeMu.Unlock()
+		for len(p) > 0 {
+			if s.lost(owner) {
+				done <- personControl(s.id)
+				return
+			}
+			if ctx.Err() != nil {
+				done <- context.Cause(ctx)
+				return
+			}
+			n := min(typeChunk, len(p))
+			if _, err := s.conn.Write(p[:n]); err != nil {
+				done <- err
+				return
+			}
+			p = p[n:]
+		}
+		done <- nil
+	}()
+	return done, nil
 }
 
 func newSession(owner Owner, typ, prompt string, conn Conn, size proc.Size, opts Options) *session {
@@ -123,6 +230,7 @@ func newSession(owner Owner, typ, prompt string, conn Conn, size proc.Size, opts
 		changed: make(chan struct{}),
 		done:    make(chan struct{}),
 		lastOut: time.Now(),
+		control: control{taken: make(chan struct{})},
 	}
 	_, fg := conn.(Foreground)
 	s.probeStdin = canProbeStdin && fg
@@ -314,7 +422,35 @@ func (s *session) awaitPrompt(ctx context.Context, limit time.Duration) error {
 	}
 }
 
-func (s *session) send(ctx context.Context, req SendRequest) (Result, error) {
+// typeWithin types a send's input: as one write into a terminal nobody can take
+// over, else as typeAs does, for as long as the send may last. What is not typed
+// when it returns is dropped, never typed later.
+func (s *session) typeWithin(ctx context.Context, owner Owner, p []byte, taken <-chan struct{}, deadline <-chan time.Time) error {
+	if !s.shared {
+		_, err := s.conn.Write(p)
+		return err
+	}
+	typing, stop := context.WithCancel(ctx)
+	defer stop()
+	done, err := s.typeAs(typing, owner, p)
+	if err != nil {
+		return err
+	}
+	select {
+	case err := <-done:
+		return err
+	case <-taken:
+		return personControl(s.id)
+	case <-s.conn.Exited():
+		return nil // the wait that follows reports the exit
+	case <-deadline:
+		return herr.New(ReasonSendBusy, "the program has not read its input in time; the rest was not typed")
+	case <-ctx.Done():
+		return context.Cause(ctx)
+	}
+}
+
+func (s *session) send(ctx context.Context, owner Owner, req SendRequest) (Result, error) {
 	if !s.sendMu.TryLock() {
 		return Result{}, herr.New(ReasonSendBusy, "another send is running on this terminal")
 	}
@@ -336,14 +472,19 @@ func (s *session) send(ctx context.Context, req SendRequest) (Result, error) {
 		mark = req.From.at
 	}
 	s.mu.Unlock()
-	start := time.Now()
-	if len(req.Input) > 0 {
-		if _, err := s.conn.Write(req.Input); err != nil {
-			return Result{}, err
-		}
+	// taken ends the opener's send; the person's own sends never see it.
+	var taken <-chan struct{}
+	if s.shared && owner == s.owner {
+		taken = s.control.taken
 	}
+	start := time.Now()
 	deadline := time.NewTimer(timeout)
 	defer deadline.Stop()
+	if len(req.Input) > 0 {
+		if err := s.typeWithin(ctx, owner, req.Input, taken, deadline.C); err != nil {
+			return s.since(mark), err
+		}
+	}
 	// drained: the program exited and the pump has had its chance to deliver
 	// the last output; the next read is final.
 	drained := false
@@ -391,6 +532,10 @@ func (s *session) send(ctx context.Context, req SendRequest) (Result, error) {
 				res.Ready = StdinWait
 			}
 		}
+		if s.lost(owner) {
+			res.Ready = ""
+			return res, personControl(s.id)
+		}
 		if res.Ready != "" {
 			return res, nil
 		}
@@ -403,6 +548,7 @@ func (s *session) send(ctx context.Context, req SendRequest) (Result, error) {
 		}
 		idleTimer := time.NewTimer(wait)
 		select {
+		case <-taken:
 		case <-ch:
 		case <-s.conn.Exited():
 		case <-idleTimer.C:
@@ -416,6 +562,17 @@ func (s *session) send(ctx context.Context, req SendRequest) (Result, error) {
 		}
 		idleTimer.Stop()
 	}
+}
+
+// since is what the screen shows after mark; a broken screen gives no text.
+func (s *session) since(mark screen.Mark) Result {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.screenErr() != nil {
+		return Result{Seq: s.seq}
+	}
+	lines, trunc := s.scr.Lines(mark)
+	return Result{Text: strings.Join(lines, "\n"), Truncated: trunc, Seq: s.seq}
 }
 
 // stdinWait reports whether the terminal's foreground group is provably
@@ -460,7 +617,17 @@ func (s *session) resize(size proc.Size) error {
 func (s *session) info() Info {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return Info{ID: s.id, Type: s.typ, Owner: s.owner, Session: s.sess, Size: s.size, Seq: s.seq, Exited: s.exited, Alternate: s.scr.Alternate(), Activity: s.activity()}
+	in := Info{ID: s.id, Type: s.typ, Owner: s.owner, Session: s.sess, Size: s.size, Seq: s.seq, Exited: s.exited, Alternate: s.scr.Alternate(), Activity: s.activity(),
+		Dir: s.dir, Title: s.title, Shared: s.shared, Control: ControlOwner}
+	s.control.mu.Lock()
+	defer s.control.mu.Unlock()
+	if s.control.person != "" {
+		in.Control = ControlPerson
+	}
+	if s.control.released {
+		in.Owner = s.control.person
+	}
+	return in
 }
 
 // activity classifies what the program is doing. Caller holds mu.

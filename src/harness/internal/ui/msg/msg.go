@@ -460,6 +460,8 @@ const (
 	TermControl      Key = "term.control"
 	TermViewer       Key = "term.viewer"
 	TermAgent        Key = "term.agent"
+	TermByAgent      Key = "term.by-agent"
+	TermByPerson     Key = "term.by-person"
 )
 
 // The workflow-run node (ui/work/run, DH-D-UIWORK-6): its label, the state of
@@ -1276,7 +1278,7 @@ var keys = []Key{
 	OpeninTitle, OpeninItem, OpeninOpened, OpeninOwnerLocal, OpeninUnregistered, OpeninUnknownApp,
 	OpeninPathRefused, OpeninFailed, OpeninPlugins, CreatorDraft, CreatorNoWorkspace,
 	SideTitle, SideClose, SidePopOut, SideEmpty, SideGone, SideFull, SideBusy, SideBusyGo, SideBusyKeep, SideSplit, SideUnsplit, SideMove, SideKindFile, SideAgent,
-	TermTitle, TermNew, TermGone, TermNoScript, TermDisconnected, TermEnded, TermControl, TermViewer, TermAgent,
+	TermTitle, TermNew, TermGone, TermNoScript, TermDisconnected, TermEnded, TermControl, TermViewer, TermAgent, TermByAgent, TermByPerson,
 	WorkRunTitle, WorkRunStarting, WorkRunRunning, WorkRunStopping, WorkRunCompleted, WorkRunFailed, WorkRunCancelled,
 	WorkRunTimeout, WorkRunInterrupted, WorkRunMembers, WorkRunNoPhase, WorkRunMemberRunning, WorkRunMemberCompleted,
 	WorkRunMemberFailed, WorkRunMemberCancelled, WorkRunMemberUnknown, WorkRunCleanupIncomplete, WorkRunStop, WorkRunJob,

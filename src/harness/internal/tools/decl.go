@@ -268,7 +268,55 @@ type Declaration struct {
 	decode      func(json.RawMessage) (any, error)
 	run         func(ctx context.Context, in any, run Run) (any, error)
 
+	form  *Declaration // see WithForm
+	needs []string
+
 	err error
+}
+
+// WithForm is a copy of d that alt stands in for in every step view that also
+// holds all of needs: a tool whose schema has a part only another tool makes
+// useful, as a job form is with the job tools. The view decides, after scope
+// restrictions and When, so no caller is offered a part it cannot follow up;
+// Catalogue shows d. alt must be a valid declaration of the same name with no
+// When of its own.
+func (d *Declaration) WithForm(alt *Declaration, needs ...string) *Declaration {
+	out := *d
+	if out.Err() != nil {
+		return &out
+	}
+	refuse := func(why string) *Declaration {
+		out.err = &Error{Code: CodeInvalidDeclaration, Tool: d.name, Issues: []string{"form: " + why}}
+		return &out
+	}
+	switch {
+	case alt == nil:
+		return refuse("a declaration is required")
+	case alt.Err() != nil:
+		return refuse(alt.Err().Error())
+	case alt.name != d.name:
+		return refuse("it is named " + alt.name)
+	case alt.when != nil || alt.form != nil:
+		return refuse("it has a condition of its own")
+	case len(needs) == 0:
+		return refuse("it needs no tool, so it is not an alternative")
+	}
+	out.form, out.needs = alt, slices.Clone(needs)
+	return &out
+}
+
+// InView is the declaration a step view shows for d: its form when has reports
+// every tool the form needs, else d.
+func (d *Declaration) InView(has func(name string) bool) *Declaration {
+	if d.form == nil {
+		return d
+	}
+	for _, n := range d.needs {
+		if !has(n) {
+			return d
+		}
+	}
+	return d.form
 }
 
 // Name is the model-facing name.

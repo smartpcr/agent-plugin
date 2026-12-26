@@ -37,13 +37,17 @@ const (
 	// ReasonScreenFailed: the session's screen is broken or closed (xterm.md
 	// R9); its reads fail rather than return empty text.
 	ReasonScreenFailed herr.Reason = "terminal/screen-failed"
+	// ReasonPersonControl: a person typed into the agent's terminal, which is
+	// theirs from then on; the agent may read and close (release) it only.
+	ReasonPersonControl herr.Reason = "terminal/person-control"
 )
 
 // Reasons lists every reason, for the declaration test.
-var Reasons = []herr.Reason{ReasonUnknownType, ReasonNotFound, ReasonForeignOwner, ReasonSendBusy, ReasonSetupFailed, ReasonShutdown, ReasonModeFenced, ReasonScreenFailed}
+var Reasons = []herr.Reason{ReasonUnknownType, ReasonNotFound, ReasonForeignOwner, ReasonSendBusy, ReasonSetupFailed, ReasonShutdown, ReasonModeFenced, ReasonScreenFailed, ReasonPersonControl}
 
 // Owner is who a session belongs to (a run or a session id); only its owner may
-// use a session, and the owner's end closes it.
+// use a session, and the owner's end closes it. A Shared session a person took
+// over has two: see TakeOver.
 type Owner string
 
 // Conn is a running terminal program a backend started: its PTY bytes, size,
@@ -67,6 +71,10 @@ type StartRequest struct {
 	Size    proc.Size
 	// Dir is the program's starting directory; empty is the backend's default.
 	Dir string
+	// Title is what the opener calls the terminal; it may be empty.
+	Title string
+	// Shared lets a person take the terminal over (TakeOver).
+	Shared bool
 }
 
 // Backend starts terminal programs of one type.
@@ -123,7 +131,22 @@ type Info struct {
 	Alternate bool
 	// Activity is what the program is observed doing.
 	Activity Activity
+	// Dir, Title and Shared are the start request's.
+	Dir, Title string
+	Shared     bool
+	// Control is who types into the terminal.
+	Control Control
 }
+
+// Control is who types into a terminal.
+type Control string
+
+const (
+	// ControlOwner: whoever opened it.
+	ControlOwner Control = "owner"
+	// ControlPerson: a person who took it over from the agent that opened it.
+	ControlPerson Control = "person"
+)
 
 // Activity is a terminal's observed activity, as a reclamation clock reads it.
 type Activity string
@@ -310,6 +333,7 @@ func (s *Service) Open(ctx context.Context, typ string, req StartRequest) (Info,
 	}
 	ses := newSession(req.Owner, typ, b.Prompt(), conn, req.Size, s.opts)
 	ses.sess, ses.kill = req.Session, kill
+	ses.dir, ses.title, ses.shared = req.Dir, req.Title, req.Shared
 	fail := func(err error) (Info, error) {
 		return Info{}, errors.Join(err, ses.close(context.WithoutCancel(ctx)))
 	}
@@ -331,7 +355,8 @@ func (s *Service) Open(ctx context.Context, typ string, req StartRequest) (Info,
 	return ses.info(), nil
 }
 
-// lookup finds id and refuses a foreign owner.
+// lookup finds id and refuses a foreign owner. A terminal its opener released
+// is not there for the opener any more.
 func (s *Service) lookup(owner Owner, id string) (*session, error) {
 	s.mu.Lock()
 	ses, ok := s.sessions[id]
@@ -339,20 +364,61 @@ func (s *Service) lookup(owner Owner, id string) (*session, error) {
 	if !ok {
 		return nil, herr.Newf(ReasonNotFound, "no terminal %q", id)
 	}
-	if ses.owner != owner {
+	if !ses.allows(owner) {
+		if ses.owner == owner {
+			return nil, herr.Newf(ReasonNotFound, "terminal %q was released to the person who controls it", id)
+		}
 		return nil, herr.Newf(ReasonForeignOwner, "terminal %q belongs to another owner", id)
 	}
 	return ses, nil
 }
 
-// Send types req.Input and waits for a readiness tier. One send runs at a time
-// per session; a second is refused with terminal/send-busy.
-func (s *Service) Send(ctx context.Context, owner Owner, id string, req SendRequest) (Result, error) {
+// commanded is lookup for a call that acts on the program: the opener of a
+// terminal a person took over is refused.
+func (s *Service) commanded(owner Owner, id string) (*session, error) {
 	ses, err := s.lookup(owner, id)
+	if err == nil && ses.lost(owner) {
+		return nil, personControl(id)
+	}
+	return ses, err
+}
+
+// Commands is nil when owner may type into terminal id now, else the error its
+// Send would return.
+func (s *Service) Commands(owner Owner, id string) error {
+	_, err := s.commanded(owner, id)
+	return err
+}
+
+func personControl(id string) error {
+	return herr.Newf(ReasonPersonControl, "a person has control of terminal %q", id)
+}
+
+// TakeOver gives person control of the Shared terminal id: from here on the
+// opener's Send, Signal, Input and Resize are refused with
+// terminal/person-control, a Send of its that waits returns, the opener's end
+// or Close releases the terminal instead of ending it, and person may use and
+// close it as its owner. There is no way back. Taking over again is a no-op.
+func (s *Service) TakeOver(person Owner, id string) error {
+	s.mu.Lock()
+	ses, ok := s.sessions[id]
+	s.mu.Unlock()
+	if !ok {
+		return herr.Newf(ReasonNotFound, "no terminal %q", id)
+	}
+	return ses.takeOver(person)
+}
+
+// Send types req.Input and waits for a readiness tier. One send runs at a time
+// per session; a second is refused with terminal/send-busy. When a person takes
+// the terminal over meanwhile, Send returns what it read so far with a
+// terminal/person-control error.
+func (s *Service) Send(ctx context.Context, owner Owner, id string, req SendRequest) (Result, error) {
+	ses, err := s.commanded(owner, id)
 	if err != nil {
 		return Result{}, err
 	}
-	return ses.send(ctx, req)
+	return ses.send(ctx, owner, req)
 }
 
 // Read returns the session's screen text and the seq it reflects.
@@ -386,9 +452,14 @@ func (s *Service) Mark(owner Owner, id string) (Mark, error) {
 // once, waiting for no readiness tier (a browser terminal's keystrokes; Send is
 // the agent's typed command).
 func (s *Service) Input(owner Owner, id string, p []byte) error {
-	ses, err := s.lookup(owner, id)
+	ses, err := s.commanded(owner, id)
 	if err != nil {
 		return err
+	}
+	ses.writeMu.Lock()
+	defer ses.writeMu.Unlock()
+	if ses.lost(owner) {
+		return personControl(id)
 	}
 	_, err = ses.conn.Write(p)
 	return err
@@ -396,7 +467,7 @@ func (s *Service) Input(owner Owner, id string, p []byte) error {
 
 // Signal sends sig to the session's foreground program.
 func (s *Service) Signal(owner Owner, id string, sig subprocess.TermSignal) error {
-	ses, err := s.lookup(owner, id)
+	ses, err := s.commanded(owner, id)
 	if err != nil {
 		return err
 	}
@@ -405,7 +476,7 @@ func (s *Service) Signal(owner Owner, id string, sig subprocess.TermSignal) erro
 
 // Resize resizes the PTY and the screen together, under the pump's lock.
 func (s *Service) Resize(owner Owner, id string, size proc.Size) error {
-	ses, err := s.lookup(owner, id)
+	ses, err := s.commanded(owner, id)
 	if err != nil {
 		return err
 	}
@@ -424,12 +495,12 @@ func (s *Service) Attach(owner Owner, id string, limit int) (*Attachment, error)
 	return ses.attach(limit)
 }
 
-// List returns owner's sessions.
+// List returns owner's sessions, one it took over or lost control of included.
 func (s *Service) List(owner Owner) []Info {
 	s.mu.Lock()
 	var mine []*session
 	for _, ses := range s.sessions {
-		if ses.owner == owner {
+		if ses.allows(owner) {
 			mine = append(mine, ses)
 		}
 	}
@@ -460,13 +531,29 @@ func (s *Service) OfSession(sess hsession.ID) []Info {
 }
 
 // Close stops the session, awaits its pump and unpublishes it. A failed close
-// leaves it listed so Close can be retried.
+// leaves it listed so Close can be retried. The opener of a terminal a person
+// took over only releases it (End).
 func (s *Service) Close(ctx context.Context, owner Owner, id string) error {
+	_, err := s.End(ctx, owner, id)
+	return err
+}
+
+// End is Close, telling whether the terminal was released to the person who
+// controls it, its program running on, instead of ended.
+func (s *Service) End(ctx context.Context, owner Owner, id string) (released bool, err error) {
 	ses, err := s.lookup(owner, id)
 	if err != nil {
-		return err
+		return false, err
 	}
-	return s.closeSession(ctx, ses)
+	return s.endFor(ctx, owner, ses)
+}
+
+func (s *Service) endFor(ctx context.Context, owner Owner, ses *session) (released bool, err error) {
+	if ses.release(owner) {
+		return true, nil
+	}
+	defer ses.settleEnd()
+	return false, s.closeSession(ctx, ses)
 }
 
 func (s *Service) closeSession(ctx context.Context, ses *session) error {
@@ -479,20 +566,23 @@ func (s *Service) closeSession(ctx context.Context, ses *session) error {
 	return nil
 }
 
-// CloseOwner closes every session of owner and awaits them: the owner has
-// ended. Its Opens still in flight are cancelled and awaited too, so none is
+// CloseOwner ends every session of owner, as End does, and awaits them: the
+// owner has ended. Its Opens still in flight are cancelled and awaited too, so none is
 // published after CloseOwner returns.
 func (s *Service) CloseOwner(ctx context.Context, owner Owner) error {
 	s.mu.Lock()
 	var mine []*session
 	for _, ses := range s.sessions {
-		if ses.owner == owner {
+		if ses.allows(owner) {
 			mine = append(mine, ses)
 		}
 	}
 	ops := s.cancelOpens(func(op *pendingOpen) bool { return op.owner == owner }, errors.New("terminal: the owner has ended"))
 	s.mu.Unlock()
-	return errors.Join(s.closeAll(ctx, mine), awaitOpens(ctx, ops))
+	return errors.Join(each(mine, func(ses *session) error {
+		_, err := s.endFor(ctx, owner, ses)
+		return err
+	}), awaitOpens(ctx, ops))
 }
 
 // Shutdown refuses new sessions, cancels the Opens in flight and closes every
@@ -506,7 +596,7 @@ func (s *Service) Shutdown(ctx context.Context) error {
 	}
 	ops := s.cancelOpens(func(*pendingOpen) bool { return true }, herr.New(ReasonShutdown, "the terminal service has shut down"))
 	s.mu.Unlock()
-	return errors.Join(s.closeAll(ctx, all), awaitOpens(ctx, ops))
+	return errors.Join(each(all, func(ses *session) error { return s.closeSession(ctx, ses) }), awaitOpens(ctx, ops))
 }
 
 // cancelOpens cancels the matching Opens; s.mu is held.
@@ -532,14 +622,15 @@ func awaitOpens(ctx context.Context, ops []*pendingOpen) error {
 	return nil
 }
 
-func (s *Service) closeAll(ctx context.Context, list []*session) error {
+// each runs end on every session of list at once and joins what they return.
+func each(list []*session, end func(*session) error) error {
 	errs := make([]error, len(list))
 	var wg sync.WaitGroup
 	for i, ses := range list {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			errs[i] = s.closeSession(ctx, ses)
+			errs[i] = end(ses)
 		}()
 	}
 	wg.Wait()

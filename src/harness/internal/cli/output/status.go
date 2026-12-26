@@ -551,9 +551,13 @@ var codes = map[herr.Reason]int{
 	"skill/read-failed":         Failed,
 	"skill/too-large":           Limit,
 
+	"terminal/failed":         Failed,
 	"terminal/foreign-owner":  Denied,
+	"terminal/invalid-input":  Invalid,
+	"terminal/job-refused":    Unavailable,
 	"terminal/mode-fenced":    Busy,
 	"terminal/not-found":      Invalid,
+	"terminal/person-control": Denied,
 	"terminal/screen-failed":  Failed,
 	"terminal/send-busy":      Busy,
 	"terminal/service-closed": Unavailable,

@@ -753,6 +753,8 @@
   "term.control": "接管控制",
   "term.viewer": "仅查看：另一个页面正在控制。",
   "term.agent": "智能体终端（只读）",
+  "term.by-agent": "智能体正在控制。输入即可接管。",
+  "term.by-person": "你正在控制。智能体只能读取。",
   "work.run.title": "工作流",
   "work.run.state.starting": "正在启动",
   "work.run.state.running": "运行中",
