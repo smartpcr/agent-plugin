@@ -118,7 +118,7 @@ type activation struct {
 	// starts; unavailable for a child of no agent.
 	cwd workdir.WorkingDirectory
 	// isolated is a run in a worktree of its own, decided at A1; iso is that
-	// worktree, set at A4 (at A1 for a follow-up).
+	// worktree, set at A4. A follow-up has both from its child's last run, at A2.
 	isolated bool
 	iso      *isolation
 	// schema is Spec.OutputSchema compiled at A1, nil for none; repaired is
@@ -282,23 +282,25 @@ func (m *manager) start(owner *cordis.Context, s Spec, first *agent.InboxMessage
 		return nil, err
 	}
 	defer close(a.ready)
-	// What the child inherits is captured once it is admitted, so a start
-	// that waited in preparation or for a releasing run sees where its
-	// creator is now.
-	if err := m.inherit(owner.Lifetime(), a, &s); err != nil {
+	// What the child's last run left and what the child inherits are read once
+	// it is admitted, so a start that waited in preparation or for a releasing
+	// run sees that run settled and where its creator is now.
+	err = m.rejoin(owner.Lifetime(), a, s)
+	if err == nil {
+		err = m.inherit(owner.Lifetime(), a, &s)
+	}
+	if err != nil {
 		m.mu.Lock()
 		a.tree.starts--
 		m.mu.Unlock()
-		m.forget(a)
-		m.paid(a)
+		a.withdraw(err)
 		return nil, err
 	}
 
 	// A3 record: subagent/started in the root's log, flushed before any
 	// session of the run exists. A failure starts nothing.
 	if err := a.recordStart(s); err != nil {
-		m.forget(a)
-		m.paid(a)
+		a.withdraw(err)
 		return nil, err
 	}
 
@@ -489,6 +491,17 @@ func (m *manager) reserve(owner *cordis.Context, a *activation) error {
 		case <-owner.Lifetime().Done():
 		}
 	}
+}
+
+// withdraw ends an admitted run that is refused before it is recorded. A Send
+// that found it reserved waits for it to settle (sendLive), so that ends too.
+func (a *activation) withdraw(err error) {
+	a.mu.Lock()
+	a.startErr = err
+	a.mu.Unlock()
+	a.m.forget(a)
+	a.m.paid(a)
+	close(a.settled)
 }
 
 // conflict is the run that holds a's child or a's name under owner, with the

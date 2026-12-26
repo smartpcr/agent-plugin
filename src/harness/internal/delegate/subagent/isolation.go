@@ -127,43 +127,61 @@ func (i *isolation) writeRoots() []string {
 }
 
 // isolate is A1's check of an isolated start: where there can be no worktree
-// the start is refused, never run in the creator's directory instead. A resumed
-// child that was isolated continues in the checkout its last run left, which must
-// still be that one.
+// the start is refused, never run in the creator's directory instead. Whether a
+// resumed child is isolated is its last run's to say, at A2 (rejoin).
 func (m *manager) isolate(ctx context.Context, a *activation, s Spec) error {
 	if err := ValidIsolation(s.Isolation); err != nil {
 		return err
 	}
 	switch {
-	case s.Resume && s.Isolation == IsolationWorktree:
-		return errorf(CodeInvalid, nil, "a resumed child stays in the directory it has; it takes no isolation")
-	case s.Resume:
-		if err := m.rejoin(ctx, a, s.Session); err != nil || !a.isolated {
-			return err
-		}
 	case s.Isolation != IsolationWorktree:
 		return nil
+	case s.Resume:
+		return errorf(CodeInvalid, nil, "a resumed child stays in the directory it has; it takes no isolation")
 	}
-	if a.creator.IsZero() {
-		return errorf(CodeIsolation, nil, "child %q has no creator whose repository a worktree could be made in", a.name)
-	}
-	if _, ok := m.sandbox.(sandbox.Confiner); !ok && s.Runner == nil {
-		return errorf(CodeIsolation, nil, "the sandbox resolver cannot confine child %q to a worktree", a.name)
-	}
-	w := m.seam()
-	if w == nil {
-		return errorf(CodeIsolation, nil, "the worktree seam (x.worktree.service) is not mounted")
-	}
-	if a.iso != nil {
-		if err := w.Kept(ctx, a.iso.parent, a.rejoins()); err != nil {
-			return errorf(CodeIsolation, err, "the checkout of child %q cannot be continued in; delegate a new task", a.name)
-		}
-		return nil
+	w, err := m.isolator(a, s)
+	if err != nil {
+		return err
 	}
 	if err := w.Available(ctx, a.creator.Session); err != nil {
 		return errorf(CodeIsolation, err, "child %q can have no worktree of its own", a.name)
 	}
 	a.isolated = true
+	return nil
+}
+
+// isolator is the seam that isolates a, refused where nothing can.
+func (m *manager) isolator(a *activation, s Spec) (Worktrees, error) {
+	if a.creator.IsZero() {
+		return nil, errorf(CodeIsolation, nil, "child %q has no creator whose repository a worktree could be made in", a.name)
+	}
+	if _, ok := m.sandbox.(sandbox.Confiner); !ok && s.Runner == nil {
+		return nil, errorf(CodeIsolation, nil, "the sandbox resolver cannot confine child %q to a worktree", a.name)
+	}
+	w := m.seam()
+	if w == nil {
+		return nil, errorf(CodeIsolation, nil, "the worktree seam (x.worktree.service) is not mounted")
+	}
+	return w, nil
+}
+
+// rejoin is A2's check of a follow-up, made once it is admitted: only then is the
+// child's last run settled, and what it left recorded. A child that was isolated
+// continues in the checkout that run kept, which must still be that one.
+func (m *manager) rejoin(ctx context.Context, a *activation, s Spec) error {
+	if !s.Resume {
+		return nil
+	}
+	if err := m.lastCheckout(ctx, a, s.Session); err != nil || !a.isolated {
+		return err
+	}
+	w, err := m.isolator(a, s)
+	if err != nil {
+		return err
+	}
+	if err := w.Kept(ctx, a.iso.parent, a.rejoins()); err != nil {
+		return errorf(CodeIsolation, err, "the checkout of child %q cannot be continued in; delegate a new task", a.name)
+	}
 	return nil
 }
 
@@ -179,9 +197,9 @@ func (m *manager) seam() Worktrees {
 	return m.worktrees()
 }
 
-// rejoin finds the checkout the last run of a resumed isolated child recorded as
-// kept. One recorded as removed is refused whatever is at its path now.
-func (m *manager) rejoin(ctx context.Context, a *activation, child session.ID) error {
+// lastCheckout finds the checkout the last run of a resumed isolated child recorded
+// as kept. One recorded as removed is refused whatever is at its path now.
+func (m *manager) lastCheckout(ctx context.Context, a *activation, child session.ID) error {
 	if a.root == "" || m.sessions == nil {
 		return nil
 	}

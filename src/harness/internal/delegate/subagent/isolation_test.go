@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
@@ -501,6 +502,113 @@ func TestFollowUpRefusesAReplacedCheckout(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A follow-up of an isolated child is serialised with its last run like any other
+// child's: refused with name-taken while that run works, and while it releases,
+// held until it settled, then run in the checkout it kept.
+//
+//dsh:test DH-T-SUBAGENT-9
+//dsh:test DH-T-SUBAGENT-32
+func TestFollowUpIsSerialisedWithTheIsolatedRun(t *testing.T) {
+	e, lead := newIsolationEnv(t, userRepo(t), fakemodel.Calls(fakemodel.Tool("c1", "edit", `{}`)), hang, fakemodel.Reply("looked"))
+	rec := record(e.rt)
+	_, c := e.component("C")
+	act := must(e.rt.Start(c, e.isolated("kid", lead)))
+	waitRequests(t, e.tr, 2)
+	s := e.childOf("kid", lead)
+	s.Resume = true
+	if _, err := e.rt.Start(c, s); !errors.Is(err, subagent.ErrNameTaken) {
+		t.Fatalf("a follow-up of a working child = %v, want name-taken", err)
+	}
+
+	reached, proceed := rec.hold(t, "kid", "S2")
+	goJoined(t, proceed, func() { _ = act.Dispose(bg) })
+	within(t, reached, "the first run releasing")
+	type start struct {
+		act     subagent.Activation
+		err     error
+		settled int
+	}
+	started := make(chan start, 1)
+	goJoined(t, proceed, func() {
+		a, err := e.rt.Start(c, s)
+		started <- start{a, err, rec.count("kid", "S7")}
+	})
+	select {
+	case got := <-started:
+		t.Fatalf("a follow-up of a releasing child did not wait: %v", got.err)
+	case <-time.After(20 * time.Millisecond):
+	}
+	proceed()
+	got := <-started
+	if got.err != nil || got.settled == 0 {
+		t.Fatalf("a follow-up of a releasing child = %v, with %d runs settled", got.err, got.settled)
+	}
+	first, next := settledSoon(t, act).Worktree, settledSoon(t, got.act)
+	if next.Output != "looked" || first == nil || first.Retained != worktree.ReasonDirty || next.Worktree == nil || *next.Worktree != *first {
+		t.Fatalf("the follow-up %+v left worktree %+v, the first run %+v", next, next.Worktree, first)
+	}
+}
+
+// heldWorktrees is fakeWorktrees whose Kept answers what the test sends it, and
+// whose checkout names no Git directory, so that a resolver can confine a child to it.
+type heldWorktrees struct {
+	fakeWorktrees
+	kept chan error
+}
+
+func (h heldWorktrees) Kept(context.Context, session.ID, worktree.RejoinRequest) error {
+	return <-h.kept
+}
+
+func (h heldWorktrees) ForChild(*cordis.Context, session.ID, worktree.ChildRequest) (worktree.Created, error) {
+	return worktree.Created{Path: h.dir, Branch: "dsh-kid"}, nil
+}
+
+func (h heldWorktrees) Rejoin(*cordis.Context, session.ID, worktree.RejoinRequest) (worktree.Created, error) {
+	return h.ForChild(nil, "", worktree.ChildRequest{})
+}
+
+// A follow-up refused after its admission gives everything back: a Send that found
+// it reserved goes on to its own answer, and neither uses up a start of the tree or
+// leaves its creator owed a notice.
+//
+//dsh:test DH-T-SUBAGENT-9
+//dsh:test DH-T-SUBAGENT-32
+func TestRefusedFollowUpFreesItsChild(t *testing.T) {
+	dir := t.TempDir()
+	synctest.Test(t, func(t *testing.T) {
+		e := newEnv(t, fakemodel.Reply("one"), fakemodel.Reply("two"))
+		lead := e.rootAgent("lead")
+		w := heldWorktrees{fakeWorktrees{dir: dir}, make(chan error)}
+		e.with(subagent.Config{MaxStartsPerTree: 2}, subagent.WithWorktrees(func() subagent.Worktrees { return w }))
+		_, c := e.component("C")
+		settled(t, must(e.rt.Start(c, e.isolated("kid", lead))))
+
+		s := e.childOf("kid", lead)
+		s.Resume, s.Notify = true, true
+		refused := make(chan error, 2)
+		goJoined(t, nil, func() { _, err := e.rt.Start(c, s); refused <- err })
+		synctest.Wait() // the follow-up is admitted and asks for its checkout
+		goJoined(t, nil, func() { _, err := e.rt.Send(c, lead, "kid", subagent.Message{Text: "go on"}); refused <- err })
+		synctest.Wait() // the message waits for the run that has the child
+		for range 2 {
+			w.kept <- errors.New("replaced")
+			if err := <-refused; !errors.Is(err, subagent.ErrIsolation) {
+				t.Fatalf("refused with %v, want subagent/isolation-unavailable", err)
+			}
+		}
+		if n, _ := e.rt.Unsettled("lead"); n != 0 || len(e.rt.Children(c)) != 0 || len(e.ledgerOf("lead").Runs) != 1 {
+			t.Fatalf("the refusals left %d notices owed, children %v, runs %+v", n, e.rt.Children(c), e.ledgerOf("lead").Runs)
+		}
+
+		goJoined(t, nil, func() { w.kept <- nil })
+		s.Notify = false
+		if r := settled(t, must(e.rt.Start(c, s))); r.Output != "two" {
+			t.Fatalf("the follow-up after the refusals %+v", r)
+		}
+	})
 }
 
 // A worktree that could not be released settles cleanup failed and says why; the
