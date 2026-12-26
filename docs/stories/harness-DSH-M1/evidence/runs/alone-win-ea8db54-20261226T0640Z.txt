@@ -1,0 +1,44 @@
+run: test TestSweepNamesADeadHostsOperation
+command: CGO_ENABLED=1 GOWORK=off go -C src/harness test -tags= -race -shuffle=on -v -count=3 -timeout 30m -run '^TestSweepNamesADeadHostsOperation$' ./internal/x/worktree
+commit: ea8db54eaa72ca92ff8061865a6a6da5038dcd79
+tree: clean
+started: 2026-12-26T09:09:04Z
+-test.shuffle 1798276297187986300
+=== RUN   TestSweepNamesADeadHostsOperation
+=== PAUSE TestSweepNamesADeadHostsOperation
+=== CONT  TestSweepNamesADeadHostsOperation
+--- PASS: TestSweepNamesADeadHostsOperation (22.11s)
+=== RUN   TestSweepNamesADeadHostsOperation
+=== PAUSE TestSweepNamesADeadHostsOperation
+=== CONT  TestSweepNamesADeadHostsOperation
+--- PASS: TestSweepNamesADeadHostsOperation (16.42s)
+=== RUN   TestSweepNamesADeadHostsOperation
+=== PAUSE TestSweepNamesADeadHostsOperation
+=== CONT  TestSweepNamesADeadHostsOperation
+--- PASS: TestSweepNamesADeadHostsOperation (11.38s)
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/x/worktree	51.851s
+ended: 2026-12-26T09:12:29Z
+exit: 0
+run: test TestComponentLoadsOverLiveSessions
+command: CGO_ENABLED=1 GOWORK=off go -C src/harness test -tags= -race -shuffle=on -v -count=3 -timeout 30m -run '^TestComponentLoadsOverLiveSessions$' ./internal/x/worktree
+commit: ea8db54eaa72ca92ff8061865a6a6da5038dcd79
+tree: clean
+started: 2026-12-26T09:12:30Z
+-test.shuffle 1798276374923532300
+=== RUN   TestComponentLoadsOverLiveSessions
+=== PAUSE TestComponentLoadsOverLiveSessions
+=== CONT  TestComponentLoadsOverLiveSessions
+--- PASS: TestComponentLoadsOverLiveSessions (16.09s)
+=== RUN   TestComponentLoadsOverLiveSessions
+=== PAUSE TestComponentLoadsOverLiveSessions
+=== CONT  TestComponentLoadsOverLiveSessions
+--- PASS: TestComponentLoadsOverLiveSessions (17.04s)
+=== RUN   TestComponentLoadsOverLiveSessions
+=== PAUSE TestComponentLoadsOverLiveSessions
+=== CONT  TestComponentLoadsOverLiveSessions
+--- PASS: TestComponentLoadsOverLiveSessions (16.60s)
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/x/worktree	51.717s
+ended: 2026-12-26T09:13:46Z
+exit: 0
