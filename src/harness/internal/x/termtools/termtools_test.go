@@ -349,3 +349,79 @@ func TestAFailedFirstReadLeavesTheAgentNoTerminal(t *testing.T) {
 		}
 	})
 }
+
+// A close that fails leaves the shell running and its owner filed: the next
+// cleanup, by the agent's end or by the unload, finds it and ends it.
+func TestAFailedCleanupCanBeRetried(t *testing.T) {
+	ctx := context.Background()
+	forget := func(tl *Tools) error { return tl.Forget(ctx, caller.Agent) }
+	unload := func(tl *Tools) error { return tl.Close(ctx) }
+	for name, c := range map[string]struct{ first, again func(*Tools) error }{
+		"forget, then forget": {forget, forget},
+		"forget, then unload": {forget, unload},
+		"unload, then unload": {unload, unload},
+		"unload, then forget": {unload, forget},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tl, _, echo := echoTools(t, Config{}, nil)
+			open(t, tl, OpenIn{})
+			echo.FailCloses.Store(1)
+			if err := c.first(tl); err == nil || echo.Running() != 1 {
+				t.Fatalf("the failed cleanup: %v, %d shells run; want an error and 1", err, echo.Running())
+			}
+			if err := c.again(tl); err != nil || echo.Running() != 0 {
+				t.Fatalf("the retry: %v, %d shells run; want none", err, echo.Running())
+			}
+			if len(tl.owners) != 0 {
+				t.Fatalf("still filed after the cleanup: %v", tl.owners)
+			}
+		})
+	}
+}
+
+// slowClose is an echo whose closes wait for the test.
+type slowClose struct {
+	*usertermtest.Echo
+	blocked
+}
+
+type slowConn struct {
+	terminal.Conn
+	blocked
+}
+
+func (s slowClose) Start(ctx context.Context, req terminal.StartRequest) (terminal.Conn, error) {
+	c, err := s.Echo.Start(ctx, req)
+	if err != nil || s.Started() > 1 {
+		return c, err
+	}
+	return slowConn{c, s.blocked}, nil
+}
+
+func (c slowConn) Close(ctx context.Context) error {
+	c.wait()
+	return c.Conn.Close(ctx)
+}
+
+// A terminal opened while the owner's earlier ones are still closing keeps the
+// owner filed, so the unload ends it.
+func TestAnOpenDuringACleanupStaysFiled(t *testing.T) {
+	ctx := context.Background()
+	b := blocked{make(chan struct{}), make(chan struct{})}
+	echo := &usertermtest.Echo{PromptText: "$ "}
+	tl, _, _ := echoTools(t, Config{}, func(d *Deps) { d.Backends = map[string]terminal.Backend{"echo": slowClose{echo, b}} })
+	open(t, tl, OpenIn{})
+	var wg sync.WaitGroup
+	t.Cleanup(wg.Wait)
+	forgotten := make(chan error, 1)
+	wg.Go(func() { forgotten <- tl.Forget(ctx, caller.Agent) })
+	<-b.entered
+	_, err := tl.Open(ctx, OpenIn{}, caller)
+	close(b.open)
+	if ferr := <-forgotten; err != nil || ferr != nil || echo.Running() != 1 {
+		t.Fatalf("open: %v; forget: %v; %d shells run, want the later one", err, ferr, echo.Running())
+	}
+	if err := tl.Close(ctx); err != nil || echo.Running() != 0 {
+		t.Fatalf("unload: %v, %d shells run; want none", err, echo.Running())
+	}
+}

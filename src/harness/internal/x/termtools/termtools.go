@@ -12,6 +12,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -109,8 +110,12 @@ type Tools struct {
 	releases []func()
 	read     func(terminal.Owner, string) (string, uint64, error) // Terminals.Read; tests replace it
 
-	mu     sync.Mutex
-	owners map[terminal.Owner]struct{}
+	mu sync.Mutex
+	// owners are the agents that may have terminals, each with the number of
+	// its latest Open. One leaves only when closing its terminals succeeded, so
+	// a failed close can be tried again.
+	owners map[terminal.Owner]uint64
+	last   uint64
 	opens  map[*opening]struct{}
 	closed bool
 }
@@ -137,7 +142,7 @@ func New(deps Deps, cfg Config) (*Tools, error) {
 	if cfg.MaxResultBytes == 0 {
 		cfg.MaxResultBytes = defaultMaxResultBytes
 	}
-	t := &Tools{cfg: cfg, deps: deps, read: deps.Terminals.Read, owners: map[terminal.Owner]struct{}{}, opens: map[*opening]struct{}{}}
+	t := &Tools{cfg: cfg, deps: deps, read: deps.Terminals.Read, owners: map[terminal.Owner]uint64{}, opens: map[*opening]struct{}{}}
 	backends := deps.Backends
 	if backends == nil {
 		env := deps.Env
@@ -199,7 +204,8 @@ func (t *Tools) begin(ctx context.Context, owner terminal.Owner) (context.Contex
 	}
 	ctx, cancel := context.WithCancelCause(ctx)
 	op := &opening{owner: owner, cancel: cancel}
-	t.owners[owner] = struct{}{}
+	t.last++
+	t.owners[owner] = t.last
 	t.opens[op] = struct{}{}
 	return ctx, func() {
 		t.mu.Lock()
@@ -212,11 +218,11 @@ func (t *Tools) begin(ctx context.Context, owner terminal.Owner) (context.Contex
 // Forget closes the terminals of an agent that ended; those a person took over
 // stay theirs. An Open still under way is cancelled first: the service
 // publishes no terminal for it any more, and CloseOwner ends one it published.
+// After an error, Forget again or Close closes what is left.
 func (t *Tools) Forget(ctx context.Context, ref agent.Ref) error {
 	owner := ownerOf(ref)
 	t.mu.Lock()
-	_, ok := t.owners[owner]
-	delete(t.owners, owner)
+	open, ok := t.owners[owner]
 	for op := range t.opens {
 		if op.owner == owner {
 			op.cancel(errAgentEnded)
@@ -226,23 +232,37 @@ func (t *Tools) Forget(ctx context.Context, ref agent.Ref) error {
 	if !ok {
 		return nil
 	}
-	return t.deps.Terminals.CloseOwner(ctx, owner)
+	return t.closeOwner(ctx, owner, open)
+}
+
+// closeOwner ends owner's terminals and then unfiles it, unless it opened
+// another after its Open number open.
+func (t *Tools) closeOwner(ctx context.Context, owner terminal.Owner, open uint64) error {
+	if err := t.deps.Terminals.CloseOwner(ctx, owner); err != nil {
+		return err
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.owners[owner] == open {
+		delete(t.owners, owner)
+	}
+	return nil
 }
 
 // Close forgets every agent and unregisters the backends; it is the unload.
+// After an error, Close again closes what is left.
 func (t *Tools) Close(ctx context.Context) error {
 	t.mu.Lock()
 	t.closed = true
-	owners := t.owners
-	t.owners = map[terminal.Owner]struct{}{}
+	owners := maps.Clone(t.owners)
 	for op := range t.opens {
 		op.cancel(herr.New(terminal.ReasonShutdown, "the terminal tools have unloaded"))
 	}
 	t.mu.Unlock()
 	t.release() // no Open starts from here on; CloseOwner ends the ones under way
 	var errs []error
-	for o := range owners {
-		errs = append(errs, t.deps.Terminals.CloseOwner(ctx, o))
+	for o, open := range owners {
+		errs = append(errs, t.closeOwner(ctx, o, open))
 	}
 	return errors.Join(errs...)
 }
