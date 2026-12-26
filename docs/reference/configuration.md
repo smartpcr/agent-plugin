@@ -850,6 +850,7 @@ No fields.
 | `routes` | array or null |  |  |  |
 | `noticeMaxBytes` | integer |  |  |  |
 | `runner` | string |  |  |  |
+| `isolation` | string |  |  |  |
 
 ## tool.todo
 

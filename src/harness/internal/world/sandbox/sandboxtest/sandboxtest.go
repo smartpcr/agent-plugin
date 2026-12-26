@@ -43,12 +43,14 @@ func Issue(m sandbox.Mode, network bool, roots ...string) (sandbox.Policy, error
 // Resolver is a fake sandbox.Resolver. Its precedence follows the real one: an
 // explicit Request.Mode, then the session's mode (SetMode), then Default. Under
 // workspace-write the write roots are the session's project root (from Workdir),
-// its grants and Scratch.
+// Extra, its grants and Scratch.
 type Resolver struct {
 	// Default is the mode of a session SetMode never changed; "" is read-only.
 	Default sandbox.Mode
 	// Workdir, when set, supplies each session's root.
 	Workdir workdir.Lookup
+	// Extra are configured write roots of every workspace-write policy.
+	Extra []string
 	// Scratch, when set, is a write root of every workspace-write policy.
 	Scratch string
 	// Network allows the network in every policy issued.
@@ -78,6 +80,7 @@ var (
 	_ sandbox.Resolver = (*Resolver)(nil)
 	_ sandbox.Capper   = (*Resolver)(nil)
 	_ sandbox.Clamper  = (*Resolver)(nil)
+	_ sandbox.Confiner = (*Resolver)(nil)
 )
 
 // Resolve implements sandbox.Resolver.
@@ -295,7 +298,9 @@ func (r *Resolver) issue(s session.ID, m sandbox.Mode, extra []string) (sandbox.
 		return sandbox.Issue(spec)
 	}
 	add := func(p string, src sandbox.RootSource) {
-		spec.Roots = append(spec.Roots, mint.Root{Path: p, Source: string(src)})
+		if src == sandbox.SourceScratch || src == sandbox.SourceEscalation || r.Permits(s, p) {
+			spec.Roots = append(spec.Roots, mint.Root{Path: p, Source: string(src)})
+		}
 	}
 	if r.Workdir != nil {
 		a, err := r.Workdir.Access(s)
@@ -307,6 +312,9 @@ func (r *Resolver) issue(s session.ID, m sandbox.Mode, extra []string) (sandbox.
 			return sandbox.Policy{}, err
 		}
 		add(root, sandbox.SourceWorkingDirectory)
+	}
+	for _, p := range r.Extra {
+		add(p, sandbox.SourceConfig)
 	}
 	r.mu.Lock()
 	for _, g := range r.grants[s] {

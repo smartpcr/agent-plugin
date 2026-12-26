@@ -546,3 +546,63 @@ func TestClampNarrowsTheSessionMode(t *testing.T) {
 		t.Fatalf("after release: %v", err)
 	}
 }
+
+// DH-ADR-SUBAGENT-12: a confined session writes below its directories only: its
+// workspace, a configured root and a grant outside them are left out, its scratch
+// and what a person approved for one call are not. The confinement is that
+// session's, holds with every other one and ends with its release.
+func TestConfineKeepsConfiguredRootsOut(t *testing.T) {
+	ctx := context.Background()
+	root := cordis.New()
+	t.Cleanup(root.Dispose)
+	w := newWorld(t)
+	extra := t.TempDir()
+	deps := baseDeps(t, root, w)
+	r := newResolver(t, policy.Config{DefaultMode: sandbox.WorkspaceWrite, ExtraWriteRoots: []string{extra}}, deps)
+	if _, err := r.GrantRoot(ctx, sid, w.G); err != nil {
+		t.Fatal(err)
+	}
+	roots := func(extra ...string) (out []string) {
+		t.Helper()
+		p, err := r.Resolve(ctx, sandbox.Request{Session: sid, Roots: extra})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, x := range p.WriteRoots() {
+			out = append(out, x.Path)
+		}
+		return out
+	}
+	free := roots()
+	wide, err := r.Confine(sid, []string{w.P, w.G})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := roots(); !slices.Equal(got, []string{w.P, w.G, w.Scratch}) {
+		t.Fatalf("confined to the workspace and the grant: %v", got)
+	}
+	narrow, err := r.Confine(sid, []string{w.G, w.W})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := roots(); !slices.Equal(got, []string{w.G, w.Scratch}) {
+		t.Fatalf("a workspace above the confinement: %v", got)
+	}
+	if got := roots(extra); !slices.Equal(got, []string{w.G, w.Scratch, extra}) {
+		t.Fatalf("with one approved call: %v", got)
+	}
+	if _, ok := r.Confined("another"); ok {
+		t.Fatal("another session is confined")
+	}
+	narrow()
+	narrow()
+	wide()
+	if got := roots(); len(free) != 4 || !slices.Equal(got, free) {
+		t.Fatalf("after the release: %v, was %v", got, free)
+	}
+	for _, bad := range [][]string{nil, {"relative"}} {
+		if _, err := r.Confine(sid, bad); herr.Kind(err) != sandbox.CodeInvalidRoot {
+			t.Errorf("Confine(%q): %v", bad, err)
+		}
+	}
+}
