@@ -48,6 +48,16 @@ type xcSettled struct {
 	Output     string     `json:"output"`
 	Confined   string     `json:"confined"`
 	Usage      *wireUsage `json:"usage"`
+	// Worktree is what an isolated run left; absent for any other.
+	Worktree *xcWorktree `json:"worktree"`
+}
+
+// xcWorktree is the branch and checkout an isolated run's settlement names.
+type xcWorktree struct {
+	Path       string `json:"path"`
+	Branch     string `json:"branch"`
+	Retained   string `json:"retained"`
+	BranchKept bool   `json:"branchKept"`
 }
 
 // xcRun is one delegation: its start, its settlement and the processes the

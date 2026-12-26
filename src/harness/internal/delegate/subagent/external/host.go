@@ -2,6 +2,7 @@ package external
 
 import (
 	"context"
+	"runtime"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/launch"
@@ -44,9 +45,26 @@ func HostOf(scope *cordis.Context) (Host, bool) {
 	return h, true
 }
 
+// isolated is p with the write roots of an isolated run in place of the creator's,
+// whose workspace is the user's checkout. A read-only policy has none to narrow; one
+// of full access is narrowed too. On Windows the run writes the checkout alone, which
+// the host made and may grant without asking: a write root nobody granted is refused
+// there, and the repository's Git directory is the user's.
+func isolated(ctx context.Context, r sandbox.Resolver, req subagent.RunRequest, p sandbox.Policy) (sandbox.Policy, error) {
+	if len(req.WriteRoots) == 0 || p.Mode() == sandbox.ReadOnly {
+		return p, nil
+	}
+	h := sandbox.HelperRequest{Session: req.Creator.Session, Kind: "subagent-isolated", WriteRoots: req.WriteRoots, Network: p.Network()}
+	if runtime.GOOS == "windows" {
+		h.WriteRoots, h.Owned = req.WriteRoots[:1], true
+	}
+	return r.ForHelper(ctx, h)
+}
+
 // Confined plans argv the way the host plans its own commands: the policy
 // the sandbox resolver issues for the creator's session at the run's mode,
-// then the sandbox seam's plan under it. A missing resolver or seam refuses
+// narrowed to the run's own write roots for an isolated one, then the sandbox
+// seam's plan under it. A missing resolver or seam refuses
 // the start with sandbox/unavailable; nothing falls back to an unconfined
 // plan.
 func Confined(scope *cordis.Context) Prepare {
@@ -57,6 +75,9 @@ func Confined(scope *cordis.Context) Prepare {
 		}
 		p, err := r.Resolve(ctx, sandbox.Request{Session: req.Creator.Session, Mode: req.Sandbox})
 		if err != nil {
+			return sandbox.Launch{}, err
+		}
+		if p, err = isolated(ctx, r, req, p); err != nil {
 			return sandbox.Launch{}, err
 		}
 		seam, ok := sandbox.ServiceKey.Lookup(scope)
