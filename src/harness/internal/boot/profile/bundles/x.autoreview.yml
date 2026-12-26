@@ -1,0 +1,18 @@
+# x.autoreview: the model review of tool calls (DH-D-XHOOKS-3, C215), an optional
+# bundle (DH-ADR-BUNDLE-1): one group, disabled by default, that no shipped
+# profile stacks. A layer that stacks it and sets `disabled: false` on
+# x.autoreview offers the permission preset `auto`: full access, with every tool
+# call reviewed by the session's model before it runs. A call the review denies
+# is asked (or refused under the approval policy `never`), and a review that
+# fails refuses the call. Turned off again, live `auto` sessions switch to
+# `read-only`, and permission.guard (core.yml) refuses every tool call of a
+# session that still records `auto`.
+- insert:
+    - id: x.autoreview
+      group: true
+      disabled: true
+      children:
+        - id: permissions
+          name: permission.presets
+        - id: reviewer
+          name: x.autoreview

@@ -524,6 +524,16 @@
     Playwright MCP or Chrome DevTools MCP in browser.service's provider slot, one
     server per session behind a guard proxy; needs the operator's Node install,
     so only x.browser-mcp.yml, turned on, mounts it.
+# The review layer of the permission preset auto (DH-D-XHOOKS-3, C215) is
+# experimental: only the default-off optional bundle x.autoreview mounts it, together
+# with the permission.presets table its preset needs.
+- name: x.autoreview
+  owner: X1
+  reason: >-
+    A model reviews every tool call of a session in the permission preset auto;
+    each call then costs a second model request, so it is mounted only by the
+    optional bundle x.autoreview, disabled by default and stacked by no shipped
+    profile.
 # Hook files run a person's own programs at nine points of a session (X5,
 # DH-D-XHOOKS-2, C214); only the default-off optional bundle x.hooks mounts them.
 - name: x.hooks

@@ -62,6 +62,8 @@ A service is a key a component provides to the tree; another component injects i
 | `office.engine` | `office.libreoffice` |
 | `office.service` | `office.service` |
 | `permission.presets` | `permission.presets` |
+| `permission.reviewer` | `x.autoreview` |
+| `permission.selections` | `permission.guard` |
 | `plugin` | `plugin.host` |
 | `product.service` | `ui.product` |
 | `sandbox` | `sandbox.local`, `shellexec.ssh` |
@@ -199,6 +201,7 @@ Every component a layer may name, the config type it takes, the services it prov
 | `office.libreoffice` | `soffice.Config` | `office.engine` |  | all |
 | `office.service` | `core.Config` | `office.service` |  | all |
 | `office.tools` | `tools.Config` |  |  | all |
+| `permission.guard` |  | `permission.selections` |  | all |
 | `permission.presets` | `permission.Config` | `permission.presets` |  | all |
 | `plugin.entry` | `plugin.Entry` |  |  | all |
 | `plugin.host` | `host.Config` | `plugin` |  | all |
@@ -300,6 +303,7 @@ Every component a layer may name, the config type it takes, the services it prov
 | `workflow.agent` | `struct {}` |  |  | all |
 | `workflow.engine` | `engine.Config` | `workflow.engine` |  | all |
 | `workflow.tools` | `tools.Config` |  |  | all |
+| `x.autoreview` | `autoreview.Config` | `permission.reviewer` |  | all |
 | `x.browser.cdp` | `browsercdp.Config` |  |  | all |
 | `x.browser.mcp` | `browsermcp.Config` |  |  | all |
 | `x.computer.mcp` | `computermcp.Config` |  |  | all |

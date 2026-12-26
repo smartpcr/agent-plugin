@@ -160,6 +160,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/ssh/remoteexec"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/ssh/remotefs"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/terminal"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/x/autoreview"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/browsercdp"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/browsermcp"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/computermcp"
@@ -511,6 +512,8 @@ func Computer() []catalog.Item { return []catalog.Item{computer.Item(), computer
 //     its dedicated listener, inserted by bundles/x.webhook.yml;
 //   - x.hooks (C214, DH-D-XHOOKS-2), the Claude Code and Codex hook files a layer
 //     lists, inserted by bundles/x.hooks.yml;
+//   - x.autoreview (DH-D-XHOOKS-3, C215), the model review of every tool call in
+//     the permission preset auto, inserted by bundles/x.autoreview.yml;
 //   - x.session-share (C228, DH-D-XSHARE-1), the read-only live session share, which
 //     a layer inserts;
 //   - x.worktree.service and x.worktree.tools (DH-D-XFORGE-1, C208), Git worktrees a
@@ -523,6 +526,7 @@ func X() []catalog.Item {
 		webhook.Item(),
 		webhookgithub.Item(),
 		hooks.Item(),
+		autoreview.Item(),
 		{Name: sessionshare.Name, Component: sessionshare.Component, Config: reflect.TypeFor[sessionshare.Config](), Provides: []string{sessionshare.Key.Name()}},
 		xworktree.Item(),
 		worktreetools.Item(),
@@ -560,6 +564,8 @@ func Human() []catalog.Item {
 // the /permission command.
 func Permission() []catalog.Item {
 	return []catalog.Item{
+		// The guard of the preset auto, which core.yml mounts in every profile.
+		{Name: permission.GuardName, Component: permission.GuardComponent, Provides: []string{permission.SelectionsKey.Name()}},
 		{Name: permission.Name, Component: permission.Component, Config: reflect.TypeFor[permission.Config](), Provides: []string{permission.Key.Name()}},
 	}
 }
