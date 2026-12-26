@@ -130,7 +130,7 @@ func overStubs(t *testing.T, p *fakePage) string {
 	require, open := requireBrowser, openPage
 	t.Cleanup(func() { requireBrowser, openPage = require, open })
 	requireBrowser = func(testing.TB) {}
-	openPage = func(context.Context, string) (page, *browser.Browser, error) { return p, nil, nil }
+	openPage = func(context.Context, string, ...browser.Flag) (page, *browser.Browser, error) { return p, nil, nil }
 	return dshbin.Program(t, "./internal/testkit/web/testdata/stubdsh")
 }
 
@@ -329,16 +329,36 @@ func reportWritten(path string) bool {
 
 // TestStartFailsAndNeverSkipsOnTheStubBrowser: Start over the stub browser,
 // which exits instead of starting headless, fails with browser/unavailable and
-// never skips (M3-C-15), before it starts dsh.
+// never skips (M3-C-15), before it starts dsh. The stub records its headless
+// start just before it exits. A loaded machine can reach the start timeout before
+// the stub runs (the first launch of a fresh build is the slowest); such a run
+// proves nothing about a browser that exits, so it is made again, at most three
+// times in all.
 func TestStartFailsAndNeverSkipsOnTheStubBrowser(t *testing.T) {
 	t.Setenv("DSH_STUBBROWSER_VERSION", strconv.Itoa(browser.MinMajor)+".0.0.0")
-	rec := &recordingTB{TB: t}
-	if rec.run(func(tb testing.TB) {
-		Start(tb, Options{Binary: "no-dsh-is-started", Browser: dshbin.Program(t, "./internal/testkit/browser/testdata/stubbrowser")})
-	}) {
-		t.Fatal("Start returned over a browser that does not start")
-	}
-	if len(rec.skips) != 0 || len(rec.fatals) != 1 || !strings.Contains(rec.fatals[0], string(browser.ReasonUnavailable)) {
-		t.Fatalf("skips %q, fatals %q: want one Fatal naming %s", rec.skips, rec.fatals, browser.ReasonUnavailable)
+	stub := dshbin.Program(t, "./internal/testkit/browser/testdata/stubbrowser")
+	dir := t.TempDir()
+	for run := 1; ; run++ {
+		record := filepath.Join(dir, strconv.Itoa(run))
+		t.Setenv("DSH_STUBBROWSER_PIDS", record)
+		rec := &recordingTB{TB: t}
+		deadline := time.Now().Add(browser.StartTimeout)
+		if rec.run(func(tb testing.TB) {
+			Start(tb, Options{Binary: "no-dsh-is-started", Browser: stub})
+		}) {
+			t.Fatal("Start returned over a browser that does not start")
+		}
+		st, err := os.Stat(record)
+		ran := err == nil && st.ModTime().Before(deadline)
+		if len(rec.skips) == 0 && len(rec.fatals) == 1 {
+			if ran && strings.Contains(rec.fatals[0], string(browser.ReasonUnavailable)) {
+				return
+			}
+			if !ran && run < 3 && strings.Contains(rec.fatals[0], string(browser.ReasonStartTimeout)) {
+				t.Logf("run %d: the stub had not run by the start timeout", run)
+				continue
+			}
+		}
+		t.Fatalf("run %d: skips %q, fatals %q, the stub ran in time: %v (%v); want one Fatal naming %s from a stub that ran", run, rec.skips, rec.fatals, ran, err, browser.ReasonUnavailable)
 	}
 }

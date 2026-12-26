@@ -1047,6 +1047,10 @@ const (
 	SettingsFieldFetchProviderHelp  Key = "settings.field.web.service.config.fetchProvider.help"
 	SettingsFieldModelAuthored      Key = "settings.field.plugin.host.config.modelAuthored"
 	SettingsFieldModelAuthoredHelp  Key = "settings.field.plugin.host.config.modelAuthored.help"
+	SettingsFieldSpeechProvider     Key = "settings.field.x.speech.config.defaultProvider"
+	SettingsFieldSpeechProviderHelp Key = "settings.field.x.speech.config.defaultProvider.help"
+	SettingsFieldSpeechLanguage     Key = "settings.field.x.speech.config.language"
+	SettingsFieldSpeechLanguageHelp Key = "settings.field.x.speech.config.language.help"
 )
 
 // The kit gallery (Stage 3.13, C75): its title and introduction, and the sample
@@ -1139,6 +1143,36 @@ const (
 	SetupKeyEmpty     Key = "setup.key-empty"
 	SetupKeyEnv       Key = "setup.key-env"
 	SetupModelEmpty   Key = "setup.model-empty"
+)
+
+// The speech namespace (DH-D-XCUA-4): one message per outcome code of x/speech,
+// keyed by the code with its slash as a dot.
+const (
+	SpeechUnavailable         Key = "speech.unavailable"
+	SpeechUnknownProvider     Key = "speech.unknown-provider"
+	SpeechUnsupportedLanguage Key = "speech.unsupported-language"
+	SpeechInvalidAudio        Key = "speech.invalid-audio"
+	SpeechTooLarge            Key = "speech.too-large"
+	SpeechBusy                Key = "speech.busy"
+	SpeechTimeout             Key = "speech.timeout"
+	SpeechFailed              Key = "speech.failed"
+	SpeechSharingOff          Key = "speech.sharing-off"
+	SpeechProviders           Key = "speech.providers"
+	SpeechNone                Key = "speech.none"
+	SpeechSelected            Key = "speech.selected"
+	SpeechLocation            Key = "speech.location"
+	SpeechLanguages           Key = "speech.languages"
+	SpeechConfinement         Key = "speech.confinement"
+	VoiceRecord               Key = "voice.record"
+	VoiceStop                 Key = "voice.stop"
+	VoiceCancel               Key = "voice.cancel"
+	VoiceInsert               Key = "voice.insert"
+	VoiceDiscard              Key = "voice.discard"
+	VoiceChanged              Key = "voice.changed"
+	VoiceSaved                Key = "voice.saved"
+	VoiceFailed               Key = "voice.failed"
+	VoiceDenied               Key = "voice.denied"
+	VoiceSetup                Key = "voice.setup"
 )
 
 // The web product's status, about page, stop and "this browser" card
@@ -1344,6 +1378,11 @@ var keys = []Key{
 	SettingsConnectionsSetInstall, SettingsConnectionsSetVerify, SettingsConnectionsSetInstalled, SettingsConnectionsSetVerified, SettingsConnectionsElsewhere,
 	SettingsFieldSearchProvider, SettingsFieldSearchProviderHelp, SettingsFieldFetchProvider, SettingsFieldFetchProviderHelp,
 	SettingsFieldModelAuthored, SettingsFieldModelAuthoredHelp,
+	SettingsFieldSpeechProvider, SettingsFieldSpeechProviderHelp, SettingsFieldSpeechLanguage, SettingsFieldSpeechLanguageHelp,
+	SpeechUnavailable, SpeechUnknownProvider, SpeechUnsupportedLanguage, SpeechInvalidAudio, SpeechTooLarge,
+	SpeechBusy, SpeechTimeout, SpeechFailed, SpeechSharingOff, SpeechProviders, SpeechNone, SpeechSelected,
+	SpeechLocation, SpeechLanguages, SpeechConfinement, VoiceRecord, VoiceStop, VoiceCancel, VoiceInsert, VoiceDiscard,
+	VoiceChanged, VoiceSaved, VoiceFailed, VoiceDenied, VoiceSetup,
 	SettingsPermissions, SettingsPermissionsOff, SettingsPermissionsDefault, SettingsPermissionsDefaultHelp,
 	SettingsPermissionsDefaultRO, SettingsPermissionsSave, SettingsPermissionsSessions, SettingsPermissionsNoSessions,
 	SettingsPermissionsCurrent, SettingsPermissionsGrants, SettingsPermissionsSwitch, SettingsPermissionsSwitched,

@@ -66,9 +66,10 @@ var views = template.Must(kit.Template("composer").Parse(shell.UploadTemplate +
 	`<ul class="composer-attachments" id="composer-attachments" aria-label="{{t "composer.attachments"}}"{{if not .Draft.Attachments}} hidden{{end}}>{{range .Draft.Attachments}}<li data-ref="{{.Ref}}">{{if .Name}}{{.Name}}{{else}}{{.Ref}}{{end}}</li>{{end}}</ul>` +
 	`<p class="composer-strip" role="status" data-stale="{{t "composer.stale"}}" data-unsaved="{{t "composer.unsaved"}}" data-unsynced="{{t "composer.unsynced"}}"></p>` +
 	`<button type="submit" id="composer-send" class="k-button" data-variant="primary" data-size="md" data-command="composer.submit composer.send"><span class="k-button-label">{{t "composer.send"}}</span></button></form>` +
-	// composer.controls (ui-chat.md §3): the per-session controls beside Send,
-	// outside the message form since each is a form of its own: the model and
-	// effort picker (model.picker), drawn in place, or loaded when not drawn.
+	// composer.controls (ui-chat.md §3, RegionControls): the per-session
+	// controls beside Send, outside the message form since each is a form of
+	// its own, drawn in place from the region; with none drawn, the region
+	// loads the model and effort picker (model.picker).
 	`{{if .Controls.IsZero}}<div class="composer-controls" id="composer-controls" data-region="composer.controls" hx-get="{{.Path "model"}}" hx-trigger="load" hx-swap="innerHTML"></div>` +
 	`{{else}}<div class="composer-controls" id="composer-controls" data-region="composer.controls">{{.Controls.HTML}}</div>{{end}}` +
 	// A separate multipart form (forms do not nest): without script the
@@ -86,6 +87,10 @@ var views = template.Must(kit.Template("composer").Parse(shell.UploadTemplate +
 	`</section>{{end}}`))
 
 var formView = ui.Register[Form]("composer/form", views)
+
+// pickerLoad is the model picker left to load in composer.controls, in place.
+var pickerLoad = ui.Register[Form]("composer/picker-load", template.Must(kit.Template("composer.picker").Parse(
+	`{{define "composer/picker-load"}}<div hx-get="{{.Path "model"}}" hx-trigger="load" hx-swap="outerHTML"></div>{{end}}`)))
 
 // HTML is f drawn for env: plain forms that work without script.
 func HTML(env ui.Req, f Form) (ui.SafeHTML, error) { return formView.HTML(env, f) }
