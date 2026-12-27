@@ -1,14 +1,17 @@
 package autoreview_test
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/context/compact"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/permission"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
@@ -69,6 +72,49 @@ func TestEvidenceIsBoundedInstructionsAreNot(t *testing.T) {
 	}
 	if !strings.Contains(lines[len(lines)-1], `"kind":"pending_call"`) {
 		t.Error("the pending call is not last")
+	}
+}
+
+// After compactions the person's messages are still whole instructions, in
+// order before the checkpoint that replaced them, and the checkpoint is
+// evidence. The log rebuilds the same request.
+//
+//dsh:test DH-T-XHOOKS-6
+func TestInstructionsSurviveACompaction(t *testing.T) {
+	r := newRig(t, time.Minute, nil, tkmodel.Answer(allowLow))
+	r.set(permission.Auto)
+	compactAll := func(id string) {
+		seqs := r.h.History().Seqs()
+		m := must(vocab.RestoreMessage(id, vocab.RoleUser, &vocab.Source{Kind: compact.CheckpointKind, Producers: []string{"test"}}, vocab.TextBlock("summary "+id)))
+		must(r.h.Append(bg, must(event.UserMessage.Draft(event.Replace(seqs[0], seqs[len(seqs)-1]), event.UserMessagePayload{Message: m}, seqs...))))
+	}
+	compactAll("one")
+	long := "do not push " + strings.Repeat("i", 9000)
+	r.say(r.h, agent.SourceUser, long)
+	r.say(r.h, "hook", "a hook's text")
+	compactAll("two")
+	r.say(r.h, agent.SourceUser, "carry on")
+	if res := r.call(tools.Batch{}); res.IsError {
+		t.Fatalf("result %+v", res)
+	}
+	type rec struct{ Kind, Source, Text string }
+	var got []rec
+	sent := r.model.Attempts()[0].Request
+	for _, line := range strings.Split(must(sent.Messages())[1].Blocks()[0].Text.Text, "\n") {
+		var v rec
+		if err := json.Unmarshal([]byte(line), &v); err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, v)
+	}
+	want := []rec{{"instruction", "user", "please edit a.txt"}, {"instruction", "user", long},
+		{"context", compact.CheckpointKind, "summary two"}, {"instruction", "user", "carry on"}}
+	if len(got) < len(want) || !slices.Equal(got[:len(want)], want) {
+		t.Errorf("records %.300v", got)
+	}
+	asked, _ := r.reviews()
+	if rebuilt := must(r.h.RequestFrom(asked[0].Seq())); rebuilt.Canonical() != sent.Canonical() {
+		t.Error("the request sent is not the one the log rebuilds")
 	}
 }
 

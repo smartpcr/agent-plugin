@@ -120,8 +120,8 @@ var (
 		Ignorable: true, NoSources: true, Validate: validDecided})
 )
 
-// The bounds of the evidence a review is sent. The person's instructions and the
-// pending call are always whole.
+// The bounds of the evidence a review is sent. The person's instructions, also
+// those a compaction replaced, and the pending call are always whole.
 const (
 	maxRecordText = 4 << 10
 	maxEvidence   = 64 << 10
@@ -171,7 +171,7 @@ func buildRequest(ev event.Event, at surface.View, b *surface.AuxBuilder) error 
 	if h, ok := at.RequestHeader(); ok {
 		b.Controls(vocab.Controls{Effort: h.Controls.Effort, MaxOutputTokens: h.Controls.MaxOutputTokens})
 	}
-	records, err := history(at.History(), p.AsOf)
+	records, err := history(at.History(), at.ShadowedUser(), p.AsOf)
 	if err != nil {
 		return err
 	}
@@ -199,13 +199,29 @@ func buildRequest(ev event.Event, at surface.View, b *surface.AuxBuilder) error 
 	return nil
 }
 
-// history is the records of h up to asOf: every instruction, and the latest
-// evidence within maxEvidence.
-func history(h surface.History, asOf event.Seq) ([]record, error) {
-	var all []record
+// history is the records of h and of the person's messages shadowed from it, up
+// to asOf: every instruction, and the latest evidence within maxEvidence. A
+// shadowed message comes before the first node logged after it, so before the
+// checkpoint that replaced it.
+func history(h, shadowed surface.History, asOf event.Seq) ([]record, error) {
+	var nodes []surface.Node
+	next := 0
 	for i := range h.Len() {
 		n := h.At(i)
-		if n.Seq() > asOf || n.Role() == vocab.RoleSystem {
+		if n.Role() == vocab.RoleSystem {
+			continue
+		}
+		for ; next < shadowed.Len() && shadowed.At(next).Seq() < n.Seq(); next++ {
+			nodes = append(nodes, shadowed.At(next))
+		}
+		nodes = append(nodes, n)
+	}
+	for ; next < shadowed.Len(); next++ {
+		nodes = append(nodes, shadowed.At(next))
+	}
+	var all []record
+	for _, n := range nodes {
+		if n.Seq() > asOf {
 			continue
 		}
 		m, err := n.Message()
