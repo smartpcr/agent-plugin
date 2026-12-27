@@ -198,6 +198,8 @@
   "feature-guide.webhook.description": "Starts unattended sessions from GitHub webhook deliveries by the rules you write; a session is read-only unless its rule says otherwise.",
   "feature-guide.termtools": "Agent terminals",
   "feature-guide.termtools.description": "Lets the model open and use terminals of its own; you can watch one in the browser and take it over by typing.",
+  "feature-guide.autoreview": "Automatic tool call review",
+  "feature-guide.autoreview.description": "Adds the permission preset `auto`: full access, with every tool call reviewed by the session's model before it runs.",
   "remoteimage.load": "Load image",
   "remoteimage.failed": "The image could not be loaded.",
   "remoteimage.refused": "Not a picture this page shows (PNG, JPEG, GIF or WebP, within the size limit).",
