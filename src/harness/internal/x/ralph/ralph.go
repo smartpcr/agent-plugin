@@ -21,6 +21,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent/external"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/schema"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools"
@@ -182,6 +183,18 @@ const Note = "The outcome and the report are the rounds' own claim. No other age
 // ErrRound is a run ended by a round that failed on every try.
 var ErrRound = errors.New("ralph/round-failed")
 
+// CodeChildLeft is a run ended by a child that could not be stopped and may still
+// be changing the workspace. It is a tools.Error because the pipeline answers a
+// cancelled call with tools/aborted unless the body's error has a code.
+const CodeChildLeft tools.Code = "ralph/child-left"
+
+// ErrChildLeft matches an error of CodeChildLeft.
+var ErrChildLeft = &tools.Error{Code: CodeChildLeft}
+
+func childLeft(why string) error {
+	return &tools.Error{Code: CodeChildLeft, Msg: "the round's child could not be stopped: " + why}
+}
+
 var errTime = errors.New("ralph: the run passed its time limit")
 
 // Loop runs rounds.
@@ -232,6 +245,11 @@ func (l *Loop) Run(ctx context.Context, in In, run tools.Run) (Out, error) {
 				last, failed = rep, nil
 				break
 			}
+			// Neither a bound nor a cancellation hides a child that may still run.
+			if errors.Is(err, ErrChildLeft) {
+				failed = err
+				break
+			}
 			// The child's own limit and ctx end together; either is the time bound.
 			if errors.Is(context.Cause(ctx), errTime) || !time.Now().Before(end) {
 				return limited(BoundTime, n)
@@ -277,7 +295,8 @@ func (l *Loop) start(ctx context.Context, spec subagent.Spec) (subagent.Activati
 	act, err := l.rt.Start(own.Ctx(), spec)
 	unlink()
 	if err != nil {
-		// The start has returned, so nothing it opened is left.
+		// The start has returned, so nothing it opened is left but a process
+		// tree that a CleanupError names.
 		own.Dispose()
 		return nil, nil, err
 	}
@@ -293,6 +312,10 @@ func (l *Loop) round(ctx context.Context, spec subagent.Spec) (rep *Report, spen
 	}
 	act, own, err := l.start(ctx, spec)
 	if err != nil {
+		var left *external.CleanupError
+		if errors.As(err, &left) {
+			return nil, 0, true, errors.Join(childLeft(left.Error()), context.Cause(ctx))
+		}
 		if ctx.Err() != nil {
 			return nil, 0, true, errors.Join(context.Cause(ctx), err)
 		}
@@ -301,7 +324,15 @@ func (l *Loop) round(ctx context.Context, spec subagent.Spec) (rep *Report, spen
 	defer own.Dispose()
 	r, err := act.Result(ctx)
 	if derr := act.Dispose(context.WithoutCancel(ctx)); derr != nil {
-		return nil, 0, true, errors.Join(err, derr)
+		return nil, 0, true, errors.Join(childLeft(derr.Error()), err)
+	}
+	if err != nil {
+		// ctx ended before the child settled. It has now, and only its result
+		// says whether it was stopped: Dispose returns nil either way.
+		r, _ = act.Result(context.WithoutCancel(ctx))
+	}
+	if r.Cleanup == subagent.CleanupFailed {
+		return nil, 0, true, errors.Join(childLeft(r.Diagnostic), err)
 	}
 	if err != nil {
 		return nil, 0, true, err
@@ -312,9 +343,6 @@ func (l *Loop) round(ctx context.Context, spec subagent.Spec) (rep *Report, spen
 		} else if spent, err = l.used(ctx, act.Child()); err != nil {
 			return nil, 0, true, fmt.Errorf("maxTokens is set and the use of the round, which ended %s (%s), is unknown: %w", r.Stop, r.Diagnostic, err)
 		}
-	}
-	if r.Cleanup == subagent.CleanupFailed {
-		return nil, spent, true, errors.New("the round's child could not be stopped: " + r.Diagnostic)
 	}
 	if r.Stop != subagent.StopCompleted {
 		return nil, spent, false, fmt.Errorf("the round's child ended %s: %s", r.Stop, r.Diagnostic)

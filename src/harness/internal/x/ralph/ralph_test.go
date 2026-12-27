@@ -24,10 +24,12 @@ const (
 )
 
 // scripted is a runtime whose children settle with results in turn, the last one
-// for every child after it; a nil result hangs until the call is cancelled.
+// for every child after it; a nil result hangs until the child is disposed, and
+// then settles with stopped.
 type scripted struct {
 	subagent.Runtime
 	results  []*subagent.Result
+	stopped  subagent.Result
 	specs    []subagent.Spec
 	disposed int
 	open     int
@@ -39,21 +41,26 @@ func (s *scripted) Start(_ *cordis.Context, sp subagent.Spec) (subagent.Activati
 	}
 	s.open++
 	s.specs = append(s.specs, sp)
-	return &child{s: s, r: s.results[min(len(s.specs), len(s.results))-1]}, nil
+	return &child{s: s, r: s.results[min(len(s.specs), len(s.results))-1], gone: make(chan struct{})}, nil
 }
 
 type child struct {
 	subagent.Activation
-	s *scripted
-	r *subagent.Result
+	s    *scripted
+	r    *subagent.Result
+	gone chan struct{}
 }
 
 func (c *child) Child() session.ID { return "ses_child" }
 
 func (c *child) Result(ctx context.Context) (subagent.Result, error) {
 	if c.r == nil {
-		<-ctx.Done()
-		return subagent.Result{}, ctx.Err()
+		select {
+		case <-c.gone:
+			return c.s.stopped, nil
+		case <-ctx.Done():
+			return subagent.Result{}, ctx.Err()
+		}
 	}
 	return *c.r, nil
 }
@@ -61,6 +68,7 @@ func (c *child) Result(ctx context.Context) (subagent.Result, error) {
 func (c *child) Dispose(ctx context.Context) error {
 	c.s.disposed++
 	c.s.open--
+	close(c.gone)
 	return ctx.Err()
 }
 
@@ -229,6 +237,33 @@ func TestHangingRound(t *testing.T) {
 			t.Errorf("Run = %v, %d disposed of %d; want the cancellation, one child, disposed", err, s.disposed, len(s.specs))
 		}
 	})
+}
+
+// A child that outlives its stop is the run's error, whether the time bound or
+// the caller stopped it: it may still be writing to the workspace.
+func TestChildOutlivesItsStop(t *testing.T) {
+	for name, limit := range map[string]time.Duration{"time bound": 5 * time.Hour, "cancelled": time.Minute} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s := &scripted{results: []*subagent.Result{says(goOn), nil},
+					stopped: subagent.Result{Stop: subagent.StopAborted, Diagnostic: "pid 7 is still there", Cleanup: subagent.CleanupFailed}}
+				ctx, cancel := context.WithTimeout(t.Context(), limit)
+				defer cancel()
+				out, err := loop(t, Config{}, s).Run(ctx, In{Objective: "x"}, caller)
+				if !errors.Is(err, ErrChildLeft) || !errors.Is(err, ErrRound) || !errors.Is(err, context.DeadlineExceeded) || out.Outcome != "" {
+					t.Fatalf("Run = %+v, %v; want ErrChildLeft with why the round ended, and no outcome", out, err)
+				}
+				for _, w := range []string{"round 2 failed", "pid 7 is still there", "part one"} {
+					if !strings.Contains(err.Error(), w) {
+						t.Errorf("Run = %v; want %q in it", err, w)
+					}
+				}
+				if len(s.specs) != 2 || s.disposed != 2 {
+					t.Errorf("%d children, %d disposed; want 2 and no retry", len(s.specs), s.disposed)
+				}
+			})
+		})
+	}
 }
 
 func TestReportRules(t *testing.T) {

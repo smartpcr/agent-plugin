@@ -13,6 +13,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent/driver"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent/external"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
@@ -124,6 +125,12 @@ func (r *rig) ask(source, text string, requests int) string {
 	if err := r.tr.WaitRequests(ctx, requests); err != nil {
 		r.t.Fatalf("the model was not asked again after the call: %v", err)
 	}
+	return r.log(ctx)
+}
+
+// log is the lead session's log.
+func (r *rig) log(ctx context.Context) string {
+	r.t.Helper()
 	s, done, err := r.sess.OpenRead(ctx, "lead")
 	if err != nil {
 		r.t.Fatal(err)
@@ -224,6 +231,63 @@ func TestCancelWhileOpening(t *testing.T) {
 		}
 	case <-time.After(20 * time.Second):
 		t.Fatal("the cancelled call still waits for its child to open")
+	}
+}
+
+// survivor is a runner whose child outlives its stop: a running one, or with
+// unready one that never became ready, which is a failed start.
+type survivor struct {
+	neverDone
+	unready bool
+	entered chan struct{}
+}
+
+func (s *survivor) Start(ctx context.Context, r subagent.RunRequest) (subagent.Running, error) {
+	_, _ = s.neverDone.Start(ctx, r)
+	if s.unready {
+		return nil, &external.CleanupError{Pid: 7, Err: external.ErrNotReady}
+	}
+	close(s.entered)
+	return outlives{ctx.Done()}, nil
+}
+
+type outlives struct{ done <-chan struct{} }
+
+func (o outlives) Done() <-chan struct{} { return o.done }
+func (outlives) Result() subagent.Result {
+	return subagent.Result{Stop: subagent.StopAborted, Cleanup: subagent.CleanupFailed}
+}
+
+// The pipeline answers a cancelled call with tools/aborted and drops a plain
+// error; the child that is still there has to reach the call's result.
+func TestCancelledCallNamesTheChildLeft(t *testing.T) {
+	run := &survivor{entered: make(chan struct{})}
+	r := newRig(t, scriptedRounds, run, callsRalph()[0])
+	ctx, stop := context.WithTimeout(t.Context(), 20*time.Second)
+	defer stop()
+	must(agent.Send(ctx, r.lead.Agent(), agent.ListNextTurn, agent.InboxMessage{Source: agent.SourceUser, Text: "run a ralph loop"}))
+	select {
+	case <-run.entered:
+	case <-ctx.Done():
+		t.Fatal("no round started")
+	}
+	if err := agent.Cancel(r.lead.Agent(), agent.CauseUser, agent.CancelOptions{Scope: agent.ScopeTurn, Inbox: agent.InboxDiscard}); err != nil {
+		t.Fatal(err)
+	}
+	if err := agent.WaitIdle(ctx, r.lead.Agent()); err != nil {
+		t.Fatal(err)
+	}
+	if log := r.log(ctx); !strings.Contains(log, string(CodeChildLeft)) || !strings.Contains(log, "outlived its stop") {
+		t.Errorf("the cancelled call's result does not name the child left:\n%s", log)
+	}
+}
+
+// A start that failed and left its process tree is not tried again beside it.
+func TestStartThatLeavesItsChildIsNotRetried(t *testing.T) {
+	run := &survivor{unready: true}
+	log := newRig(t, scriptedRounds, run, callsRalph()...).ask(agent.SourceUser, "run a ralph loop", 2)
+	if !strings.Contains(log, string(CodeChildLeft)) || !strings.Contains(log, "pid 7") || len(run.requests()) != 1 {
+		t.Errorf("%d children started; want 1 and its error in the log:\n%s", len(run.requests()), log)
 	}
 }
 
