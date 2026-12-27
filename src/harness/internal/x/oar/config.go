@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/smartpcr/agent-plugin/src/harness/internal/schema"
 )
 
 // DefaultMaxDuration is the time a run has when its instance sets none. A run
@@ -44,6 +46,14 @@ type Config struct {
 	// StopGrace is the stop ladder's wait after each step (2 s).
 	StopGrace time.Duration `json:"stopGrace,omitempty"`
 }
+
+type configJSON Config
+
+// MarshalJSON writes each duration as its text, such as "4h".
+func (c Config) MarshalJSON() ([]byte, error) { return schema.Marshal(configJSON(c)) }
+
+// UnmarshalJSON reads each duration from its text; a number there is refused.
+func (c *Config) UnmarshalJSON(b []byte) error { return schema.Unmarshal(b, (*configJSON)(c)) }
 
 var (
 	namePattern    = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,63}$`)

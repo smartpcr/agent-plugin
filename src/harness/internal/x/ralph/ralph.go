@@ -21,6 +21,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/schema"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools"
 )
@@ -53,10 +54,18 @@ type Config struct {
 	RoundRetries *int `json:"roundRetries,omitempty"`
 	// MaxDuration bounds the whole run.
 	MaxDuration time.Duration `json:"maxDuration,omitempty"`
-	// MaxTokens, when positive, starts no round once the rounds before it used
-	// that many input and output tokens.
+	// MaxTokens, when positive, starts no round and no retry once the children
+	// before it used that many input and output tokens.
 	MaxTokens int64 `json:"maxTokens,omitempty"`
 }
+
+type configJSON Config
+
+// MarshalJSON writes each duration as its text, such as "4h".
+func (c Config) MarshalJSON() ([]byte, error) { return schema.Marshal(configJSON(c)) }
+
+// UnmarshalJSON reads each duration from its text; a number there is refused.
+func (c *Config) UnmarshalJSON(b []byte) error { return schema.Unmarshal(b, (*configJSON)(c)) }
 
 func (c Config) withDefaults() (Config, error) {
 	c.Provider = cmp.Or(c.Provider, DefaultProvider)
@@ -210,7 +219,7 @@ func (l *Loop) Run(ctx context.Context, in In, run tools.Run) (Out, error) {
 		return l.out(OutcomeBudgetLimited, b, started, last), nil
 	}
 	for n := 1; n <= rounds; n++ {
-		if l.cfg.MaxTokens > 0 && tokens >= l.cfg.MaxTokens {
+		if l.spentAll(tokens) {
 			return limited(BoundTokens, n-1)
 		}
 		spec.Prompt = task(in.Objective, n, rounds, last)
@@ -233,6 +242,9 @@ func (l *Loop) Run(ctx context.Context, in In, run tools.Run) (Out, error) {
 			if failed = err; final || try >= *l.cfg.RoundRetries {
 				break
 			}
+			if l.spentAll(tokens) {
+				return limited(BoundTokens, n)
+			}
 		}
 		if failed != nil {
 			return Out{}, l.failure(n, last, failed)
@@ -245,6 +257,33 @@ func (l *Loop) Run(ctx context.Context, in In, run tools.Run) (Out, error) {
 	return limited(BoundRounds, rounds)
 }
 
+func (l *Loop) spentAll(tokens int64) bool {
+	return l.cfg.MaxTokens > 0 && tokens >= l.cfg.MaxTokens
+}
+
+// start starts the round's child under a fiber of its own, which the caller
+// disposes. The manager bounds a start by its owner's life and nothing else, so
+// a ctx that ends while the child is still opening has to end that fiber.
+func (l *Loop) start(ctx context.Context, spec subagent.Spec) (subagent.Activation, *cordis.Fiber, error) {
+	own, err := l.owner.Inject(nil, func(*cordis.Context) error { return nil })
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := own.Wait(); err != nil {
+		own.Dispose()
+		return nil, nil, err
+	}
+	unlink := context.AfterFunc(ctx, own.Dispose)
+	act, err := l.rt.Start(own.Ctx(), spec)
+	unlink()
+	if err != nil {
+		// The start has returned, so nothing it opened is left.
+		own.Dispose()
+		return nil, nil, err
+	}
+	return act, own, nil
+}
+
 // round runs one fresh child to its end and is its report. final says a failure
 // must not be tried again: an earlier child may still be changing the workspace,
 // or what it spent is unknown.
@@ -252,10 +291,14 @@ func (l *Loop) round(ctx context.Context, spec subagent.Spec) (rep *Report, spen
 	if err := ctx.Err(); err != nil {
 		return nil, 0, true, context.Cause(ctx)
 	}
-	act, err := l.rt.Start(l.owner, spec)
+	act, own, err := l.start(ctx, spec)
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil, 0, true, errors.Join(context.Cause(ctx), err)
+		}
 		return nil, 0, false, err
 	}
+	defer own.Dispose()
 	r, err := act.Result(ctx)
 	if derr := act.Dispose(context.WithoutCancel(ctx)); derr != nil {
 		return nil, 0, true, errors.Join(err, derr)

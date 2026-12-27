@@ -247,7 +247,8 @@ func (c Config) drive(prompt, dir, pkg, inputID string) external.Drive {
 			return "", err
 		}
 		slog.Info("x.oar: a run is outside the sandbox: the native agent's own permission mode applies", "provider", c.Name,
-			"runtime", c.Runtime, "pid", conn.Pid, "oar", m.OAR, "node", m.Node, "runtime_tested", postures[c.Runtime].modes != nil)
+			"runtime", c.Runtime, "pid", conn.Pid, "oar", m.OAR, "node", m.Node, "runtime_tested", postures[c.Runtime].modes != nil,
+			"max_duration", c.MaxDuration.String())
 		if err := m.check(c.Runtime, pkg); err != nil {
 			return "", err
 		}

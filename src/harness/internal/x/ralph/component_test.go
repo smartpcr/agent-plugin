@@ -2,6 +2,8 @@ package ralph
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"strings"
 	"sync"
 	"testing"
@@ -67,6 +69,7 @@ func (ended) Result() subagent.Result { return *says(goOn) }
 // manager, with a scripted model and runner.
 type rig struct {
 	t    *testing.T
+	root *cordis.Context
 	lead agent.Handle
 	sess session.Service
 	tr   *fakemodel.Transport
@@ -94,7 +97,7 @@ func newRig(t *testing.T, cfg Config, run subagent.Runner, turns ...fakemodel.Tu
 		return err
 	})).Wait())
 	models, reg := llm.New(llm.WithInterception(root)), agent.NewRegistry(root)
-	r := &rig{t: t, tr: fakemodel.NewTransport(t, turns...), sess: session.NewService(root, memstore.New(), session.Config{})}
+	r := &rig{t: t, root: root, tr: fakemodel.NewTransport(t, turns...), sess: session.NewService(root, memstore.New(), session.Config{})}
 	fakemodel.Register(t, models, "r/ralph", r.tr)
 	opts.Models, opts.Sessions = models, r.sess
 	must(reg.SetFactory(root, must(driver.NewFactory(opts))))
@@ -176,6 +179,66 @@ func TestInheritingProviderIsRefused(t *testing.T) {
 	log := newRig(t, scriptedRounds, run, callsRalph()...).ask(agent.SourceUser, "run a ralph loop", 2)
 	if !strings.Contains(log, "inherits the caller") || len(run.requests()) != 0 {
 		t.Errorf("a provider that inherits the conversation started %d rounds; the log:\n%s", len(run.requests()), log)
+	}
+}
+
+// opening is a runner whose children never finish opening.
+type opening struct {
+	neverDone
+	entered chan struct{}
+	left    chan error
+}
+
+func (o *opening) Start(ctx context.Context, _ subagent.RunRequest) (subagent.Running, error) {
+	close(o.entered)
+	<-ctx.Done()
+	o.left <- context.Cause(ctx)
+	return nil, context.Cause(ctx)
+}
+
+// Cancelling the call while a round's child is still opening ends that start,
+// which is over when the call returns, and starts no retry.
+func TestCancelWhileOpening(t *testing.T) {
+	o := &opening{entered: make(chan struct{}), left: make(chan error, 2)}
+	r := newRig(t, scriptedRounds, o)
+	cfg := must(scriptedRounds.withDefaults())
+	l := &Loop{cfg: cfg, rt: must(subagent.Key.Get(r.root)), owner: r.root, route: route(r.root), used: used(r.root)}
+	stop := errors.New("the person stopped the turn")
+	ctx, cancel := context.WithCancelCause(t.Context())
+	ended := make(chan error, 1)
+	go func() {
+		_, err := l.Run(ctx, In{Objective: "x"}, tools.Run{CallID: "call_1", Agent: r.lead.Agent().Ref()})
+		ended <- err
+	}()
+	t.Cleanup(func() { cancel(nil) })
+	select {
+	case <-o.entered:
+	case err := <-ended:
+		t.Fatalf("Run = %v before its child opened", err)
+	}
+	cancel(stop)
+	select {
+	case err := <-ended:
+		if !errors.Is(err, stop) || len(o.left) != 1 {
+			t.Errorf("Run = %v with %d starts over; want the cancellation after the one start", err, len(o.left))
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("the cancelled call still waits for its child to open")
+	}
+}
+
+// A layer writes a duration as text, the kind the settings schema and the
+// configuration reference give it; a bare number has no unit and is refused.
+func TestDurationsLoadAsText(t *testing.T) {
+	root := cordis.New()
+	t.Cleanup(root.Dispose)
+	f := must(root.Use(Component, Config{}))
+	got, err := f.ResolveConfig(json.RawMessage(`{"maxDuration":"90m"}`))
+	if c, ok := got.(Config); err != nil || !ok || c.MaxDuration != 90*time.Minute {
+		t.Errorf("maxDuration 90m = %+v, %v", got, err)
+	}
+	if _, err := f.ResolveConfig(json.RawMessage(`{"maxDuration":5400000000000}`)); err == nil {
+		t.Error("a duration without a unit was accepted")
 	}
 }
 

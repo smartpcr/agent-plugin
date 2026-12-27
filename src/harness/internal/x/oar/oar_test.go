@@ -4,13 +4,16 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent/external"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
@@ -102,18 +105,117 @@ func TestHangingRunStoppedAtCap(t *testing.T) {
 	}
 }
 
+// opened is what a Start in the background returned.
+type opened struct {
+	run subagent.Running
+	err error
+}
+
+// starting starts a run in the background, for a start that hangs or is
+// cancelled. The run is stopped and its end awaited when the test ends.
+func starting(t *testing.T, r *Runner) (stop func(), out <-chan opened) {
+	t.Helper()
+	cwd := t.TempDir()
+	ctx, cancel := context.WithCancel(context.Background())
+	got, returned := make(chan opened, 1), make(chan struct{})
+	go func() {
+		defer close(returned)
+		run, err := r.Start(ctx, subagent.RunRequest{Prompt: "x", Cwd: cwd})
+		got <- opened{run, err}
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-returned
+	})
+	return cancel, got
+}
+
+// The bridge and the native agent it started both ignore a polite stop; however
+// a run ends, both are gone before its end is reported (DH-T-OAR-2).
+//
+//dsh:test DH-T-OAR-2
+func TestNoProcessOutlivesARun(t *testing.T) {
+	refused := []string{`{"type":"turn","outcome":"failed","category":"startup"}`}
+	asks := []string{`{"type":"request"}`}
+	for name, c := range map[string]struct {
+		script oarstub.Script
+		// end ends the hanging run; nil when the script does.
+		end  func(stop func(), clk *clock.Manual)
+		want string
+		stop subagent.StopReason // "" for a start that fails
+	}{
+		"failed open":          {oarstub.Script{Hang: oarstub.HangStart, StartLines: refused}, nil, "start failed", ""},
+		"cancel while opening": {oarstub.Script{Hang: oarstub.HangStart}, func(stop func(), _ *clock.Manual) { stop() }, "canceled", ""},
+		"cancel in the turn":   {oarstub.Script{Hang: oarstub.HangTurn}, func(stop func(), _ *clock.Manual) { stop() }, "", subagent.StopAborted},
+		"deadline":             {oarstub.Script{Hang: oarstub.HangTurn}, func(_ func(), clk *clock.Manual) { clk.Advance(time.Hour) }, "timeout", subagent.StopError},
+		"approval request":     {oarstub.Script{Hang: oarstub.HangTurn, TurnLines: asks}, nil, "asked for an approval", subagent.StopError},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir, clk, reg := t.TempDir(), clock.NewManual(time.Unix(0, 0)), subprocess.NewRegistry()
+			c.script.Dir, c.script.Agent = dir, true
+			r := newRunner(t, Options{Config: stubConfig(t, c.script), Registry: reg, Clock: clk})
+			stop, started := starting(t, r)
+			if c.end != nil {
+				procwait.Until(t.Context(), t, func() bool { s, _ := oarstub.Read(dir); return s.Hanging })
+				if s, _ := oarstub.Read(dir); subprocesstest.Exited(s.Agent) {
+					t.Fatal("the native agent is not running, so its end proves nothing")
+				}
+				c.end(stop, clk)
+			}
+			got := <-started
+			var res subagent.Result
+			if got.err == nil {
+				<-got.run.Done()
+				res = got.run.Result()
+			}
+			seen, _ := oarstub.Read(dir)
+			if seen.Agent == 0 || !subprocesstest.Exited(seen.Pid) || !subprocesstest.Exited(seen.Agent) || len(reg.Live()) != 0 {
+				t.Errorf("the end was reported with the bridge %d or the native agent %d still there", seen.Pid, seen.Agent)
+			}
+			if (got.err != nil) != (c.stop == "") || res.Stop != c.stop {
+				t.Fatalf("Start = %v, result %+v; want stop %q", got.err, res, c.stop)
+			}
+			if text := fmt.Sprint(got.err, res.Diagnostic); !strings.Contains(text, c.want) {
+				t.Errorf("reported %q; want %q in it", text, c.want)
+			}
+			// Stopping again changes nothing.
+			stop()
+			if err := errors.Join(r.Close(), r.Close()); err != nil {
+				t.Errorf("closing twice: %v", err)
+			}
+			if got.err == nil && !reflect.DeepEqual(got.run.Result(), res) {
+				t.Errorf("the result became %+v after a second stop; it was %+v", got.run.Result(), res)
+			}
+		})
+	}
+}
+
+// A layer writes a duration as text, the kind the settings schema and the
+// configuration reference give it; a bare number has no unit and is refused.
+func TestDurationsLoadAsText(t *testing.T) {
+	root := cordis.New()
+	t.Cleanup(root.Dispose)
+	f, err := root.Use(Component, Config{Runtime: "codex"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := f.ResolveConfig(json.RawMessage(`{"runtime":"codex","maxDuration":"30m","stopGrace":"5s"}`))
+	if c, ok := got.(Config); err != nil || !ok || c.MaxDuration != 30*time.Minute || c.StopGrace != 5*time.Second {
+		t.Errorf("maxDuration 30m, stopGrace 5s = %+v, %v", got, err)
+	}
+	if _, err := f.ResolveConfig(json.RawMessage(`{"runtime":"codex","maxDuration":1800000000000}`)); err == nil {
+		t.Error("a duration without a unit was accepted")
+	}
+}
+
 // The cap covers the start too: a native session that never opens.
 func TestHangingStartStoppedAtCap(t *testing.T) {
 	dir, clk := t.TempDir(), clock.NewManual(time.Unix(0, 0))
 	r := newRunner(t, Options{Config: stubConfig(t, oarstub.Script{Hang: oarstub.HangStart, Dir: dir}), Clock: clk})
-	failed := make(chan error, 1)
-	go func() {
-		_, err := r.Start(t.Context(), subagent.RunRequest{Prompt: "x", Cwd: dir})
-		failed <- err
-	}()
+	_, failed := starting(t, r)
 	procwait.Until(t.Context(), t, func() bool { s, _ := oarstub.Read(dir); return s.Hanging })
 	clk.Advance(time.Hour)
-	if err := <-failed; err == nil || !strings.Contains(err.Error(), "deadline (timeout)") {
+	if err := (<-failed).err; err == nil || !strings.Contains(err.Error(), "deadline (timeout)") {
 		t.Errorf("Start = %v; want the deadline", err)
 	}
 	if s, _ := oarstub.Read(dir); !subprocesstest.Exited(s.Pid) {
@@ -278,6 +380,9 @@ func TestCloseStopsLiveRuns(t *testing.T) {
 	}
 	if _, err := r.Start(t.Context(), subagent.RunRequest{Prompt: "x", Cwd: dir}); !errors.Is(err, subagent.ErrUnavailable) {
 		t.Errorf("Start after Close = %v; want unavailable", err)
+	}
+	if _, err := os.Stat(r.script); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the refused start left a bridge script (%v)", err)
 	}
 }
 

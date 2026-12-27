@@ -1,7 +1,8 @@
 // Package oarstub is the C241 fixture for x/oar: a stand-in for the OAR bridge
 // child that needs no Node and no OAR. The test binary, re-executed in place of
 // Node, speaks the bridge protocol (docs/harness/libs/botiverse-oar.md §5) with
-// a scripted run, can hang at either stage, and can break the protocol.
+// a scripted run, can hang at either stage, can start a child of its own as the
+// native agent, and can break the protocol.
 package oarstub
 
 import (
@@ -21,11 +22,14 @@ import (
 // Env carries the Script of a re-executed test binary, as JSON.
 const Env = "OARSTUB_SCRIPT"
 
+// agentEnv marks the stub's own child, which parks until it is killed.
+const agentEnv = "OARSTUB_AGENT"
+
 // Where a Script hangs.
 const (
-	// HangStart is before the native session opens.
+	// HangStart is before the native session opens, after any StartLines.
 	HangStart = "start"
-	// HangTurn is after the prompt and the scripted text.
+	// HangTurn is after the prompt and the scripted text or TurnLines.
 	HangTurn = "turn"
 )
 
@@ -58,13 +62,18 @@ type Script struct {
 	// Hang is HangStart or HangTurn: the stub then ignores abort, close, the end
 	// of its input and stop signals, so only a kill ends it.
 	Hang string
+	// Agent has the stub start a child that ignores stop signals too, as OAR
+	// starts its native agent. Its pid is recorded before anything is sent.
+	Agent bool
 	// Dir, when set, receives what the stub saw (Seen, by Read).
 	Dir string
 }
 
 // Seen is what a stub was started with and sent.
 type Seen struct {
-	Pid    int
+	Pid int
+	// Agent is the pid of the child of Script.Agent.
+	Agent  int
 	Args   []string
 	Env    []string
 	Open   json.RawMessage
@@ -76,6 +85,10 @@ type Seen struct {
 // Main plays the Script in Env and exits; without Env it runs the tests. A test
 // binary that points x/oar's node at itself calls it from TestMain.
 func Main(m *testing.M) {
+	if _, ok := os.LookupEnv(agentEnv); ok {
+		signal.Ignore(os.Interrupt, syscall.SIGTERM)
+		park()
+	}
 	raw, ok := os.LookupEnv(Env)
 	if !ok {
 		os.Exit(m.Run())
@@ -93,6 +106,27 @@ func Main(m *testing.M) {
 		os.Exit(1)
 	}
 	os.Exit(0)
+}
+
+// park waits to be killed. It is not select {}: the runtime would end the
+// process as deadlocked.
+func park() {
+	for {
+		time.Sleep(time.Hour)
+	}
+}
+
+// startAgent starts the stub's own child in this process's tree.
+func startAgent() (int, error) {
+	exe, err := os.Executable()
+	if err != nil {
+		return 0, err
+	}
+	p, err := os.StartProcess(exe, []string{exe}, &os.ProcAttr{Env: append(os.Environ(), agentEnv+"=1"), Files: []*os.File{nil, nil, nil}})
+	if err != nil {
+		return 0, err
+	}
+	return p.Pid, nil
 }
 
 // Value is s as the value of Env.
@@ -142,10 +176,8 @@ func Serve(s Script, r io.Reader, w io.Writer) error {
 		if err := record(); err != nil {
 			return err
 		}
-		// Not select {}: the runtime would end the process as deadlocked.
-		for {
-			time.Sleep(time.Hour)
-		}
+		park()
+		return nil
 	}
 	in := bufio.NewReader(r)
 	send := func(m map[string]any) error {
@@ -172,6 +204,12 @@ func Serve(s Script, r io.Reader, w io.Writer) error {
 	if s.Runtimes == nil {
 		s.Runtimes = []string{"claude", "codex"}
 	}
+	if s.Agent {
+		var err error
+		if seen.Agent, err = startAgent(); err != nil {
+			return err
+		}
+	}
 	if err := record(); err != nil {
 		return err
 	}
@@ -189,15 +227,16 @@ func Serve(s Script, r io.Reader, w io.Writer) error {
 		return err
 	}
 	switch {
-	case s.Hang == HangStart:
-		return hang()
 	case s.StartLines != nil:
 		err = raw(s.StartLines)
-	case status == "available":
+	case status == "available" && s.Hang != HangStart:
 		err = send(map[string]any{"type": "opened"})
 	}
 	if err != nil {
 		return err
+	}
+	if s.Hang == HangStart {
+		return hang()
 	}
 	if line, err = next(in, "prompt"); line == nil {
 		return err
@@ -217,6 +256,9 @@ func Serve(s Script, r io.Reader, w io.Writer) error {
 	if s.TurnLines != nil {
 		if err := raw(s.TurnLines); err != nil {
 			return err
+		}
+		if s.Hang == HangTurn {
+			return hang()
 		}
 		_, err := next(in, "close")
 		return err

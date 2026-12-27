@@ -123,10 +123,6 @@ func (r *Runner) Start(ctx context.Context, req subagent.RunRequest) (subagent.R
 	if err != nil {
 		return nil, err
 	}
-	if err := r.writeScript(); err != nil {
-		slog.Warn("x.oar: the bridge script cannot be written", "path", r.script, "err", err)
-		return nil, failure(stageBridge, "the bridge script cannot be written under the harness home")
-	}
 	dir := req.Cwd
 	if dir == "" {
 		if dir, err = os.Getwd(); err != nil {
@@ -139,6 +135,13 @@ func (r *Runner) Start(ctx context.Context, req subagent.RunRequest) (subagent.R
 	if err := r.track(out); err != nil {
 		cancel(err)
 		return nil, err
+	}
+	// Written only by a tracked run: Close waits for those before it removes the
+	// script, and refuses any later one.
+	if err := r.writeScript(); err != nil {
+		slog.Warn("x.oar: the bridge script cannot be written", "path", r.script, "err", err)
+		r.untrack(out)
+		return nil, failure(stageBridge, "the bridge script cannot be written under the harness home")
 	}
 	due := r.o.Clock.After(c.MaxDuration)
 	go func() {

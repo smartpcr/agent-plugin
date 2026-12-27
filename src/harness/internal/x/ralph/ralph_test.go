@@ -78,11 +78,46 @@ func loop(t *testing.T, c Config, s *scripted) *Loop {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &Loop{cfg: c, rt: s, route: func(string, *subagent.Spec) error { return nil },
+	root := cordis.New()
+	root.Loggers().ClearExporters()
+	root.Loggers().AddExporter(&cordis.MemoryExporter{})
+	t.Cleanup(root.Dispose)
+	return &Loop{cfg: c, rt: s, owner: root, route: func(string, *subagent.Spec) error { return nil },
 		used: func(context.Context, session.ID) (int64, error) { return 0, errors.New("no log") }}
 }
 
 var caller = tools.Run{CallID: "call-1", Agent: agent.Ref{Session: "lead", Incarnation: 1}}
+
+// spent is r with the use of one child.
+func spent(r *subagent.Result) *subagent.Result {
+	r.Usage = &vocab.Usage{Input: 60, Output: 40}
+	return r
+}
+
+// A retry is a child too: none starts once the tries before it used the budget.
+func TestTokenBudgetStopsARetry(t *testing.T) {
+	for name, c := range map[string]struct {
+		max     int64
+		results []*subagent.Result
+		rounds  int
+		last    bool
+	}{
+		"failed child":           {100, []*subagent.Result{spent(failed("crash")), says(allDone)}, 1, false},
+		"malformed report":       {100, []*subagent.Result{says("not a report"), says(allDone)}, 1, false},
+		"with an earlier report": {200, []*subagent.Result{says(goOn), spent(failed("crash")), says(allDone)}, 2, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := &scripted{results: c.results}
+			out, err := loop(t, Config{MaxTokens: c.max}, s).Run(t.Context(), In{Objective: "x"}, caller)
+			if err != nil || out.Outcome != OutcomeBudgetLimited || out.Bound != BoundTokens || out.RoundsStarted != c.rounds || (out.LastReport != nil) != c.last {
+				t.Errorf("out = %+v, %v; want budget-limited by tokens in round %d", out, err, c.rounds)
+			}
+			if len(s.specs) != len(c.results)-1 || s.disposed != len(s.specs) {
+				t.Errorf("%d children, %d disposed; want %d and no retry", len(s.specs), s.disposed, len(c.results)-1)
+			}
+		})
+	}
+}
 
 func TestOutcomes(t *testing.T) {
 	for name, c := range map[string]struct {
