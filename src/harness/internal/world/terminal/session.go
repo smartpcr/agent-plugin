@@ -619,7 +619,7 @@ func (s *session) resize(size proc.Size) error {
 func (s *session) info() Info {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	in := Info{ID: s.id, Type: s.typ, Owner: s.owner, Session: s.sess, Size: s.size, Seq: s.seq, Exited: s.exited, Alternate: s.scr.Alternate(), Activity: s.activity(),
+	in := Info{ID: s.id, Type: s.typ, Owner: s.owner, Session: s.sess, Size: s.size, Seq: s.seq, Exited: s.exited, Alternate: s.scr.Alternate(), CursorKeys: s.scr.CursorKeys(), Activity: s.activity(),
 		Dir: s.dir, Title: s.title, Shared: s.shared, Mode: s.mode, Control: ControlOwner}
 	s.control.mu.Lock()
 	defer s.control.mu.Unlock()

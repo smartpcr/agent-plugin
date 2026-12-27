@@ -6,12 +6,14 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/jobs/local"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/userterm"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/userterm/usertermtest"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/scope"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/workdir"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/workdir/workdirtest"
 	htools "github.com/smartpcr/agent-plugin/src/harness/internal/tools"
@@ -119,7 +121,7 @@ func TestTerminalsBelongToTheirCaller(t *testing.T) {
 }
 
 func TestSendTypesTextKeysThenEnterAndBoundsItsResult(t *testing.T) {
-	b, err := SendIn{Text: "ls", Keys: "Tab ctrl-c", Submit: true}.bytes()
+	b, err := SendIn{Text: "ls", Keys: "Tab ctrl-c", Submit: true}.bytes(false)
 	if err != nil || string(b) != "ls\t\x03\r" {
 		t.Fatalf("bytes = %q, %v", b, err)
 	}
@@ -142,15 +144,87 @@ func TestSendTypesTextKeysThenEnterAndBoundsItsResult(t *testing.T) {
 }
 
 func TestKeyBytes(t *testing.T) {
-	for name, want := range map[string]string{"escape": "\x1b", "up": "\x1b[A", "ENTER": "\r", "f1": "\x1bOP", "F12": "\x1b[24~", "ctrl-a": "\x01", "Ctrl-]": "\x1d", "alt-b": "\x1bb"} {
-		if got, ok := keyBytes(name); !ok || string(got) != want {
+	for name, want := range map[string]string{"up": "\x1bOA", "Down": "\x1bOB", "right": "\x1bOC", "left": "\x1bOD", "home": "\x1bOH", "end": "\x1bOF", "delete": "\x1b[3~", "alt-b": "\x1bb"} {
+		if got, ok := keyBytes(name, true); !ok || string(got) != want {
+			t.Errorf("%s with application cursor keys = %q %v, want %q", name, got, ok, want)
+		}
+	}
+	for name, want := range map[string]string{"escape": "\x1b", "up": "\x1b[A", "home": "\x1b[H", "ENTER": "\r", "f1": "\x1bOP", "F12": "\x1b[24~", "ctrl-a": "\x01", "Ctrl-]": "\x1d", "alt-b": "\x1bb"} {
+		if got, ok := keyBytes(name, false); !ok || string(got) != want {
 			t.Errorf("%s = %q %v, want %q", name, got, ok, want)
 		}
 	}
 	for _, name := range []string{"", "f0", "f13", "ctrl-1", "ctrl-", "alt-é", "shift-a", "x"} {
-		if got, ok := keyBytes(name); ok {
+		if got, ok := keyBytes(name, false); ok {
 			t.Errorf("%q = %q, want it refused", name, got)
 		}
+	}
+}
+
+// typedInto is an echo that reports each write to its programs.
+type typedInto struct {
+	*usertermtest.Echo
+	typed chan string
+}
+
+type typedConn struct {
+	terminal.Conn
+	typed chan string
+}
+
+func (e typedInto) Start(ctx context.Context, req terminal.StartRequest) (terminal.Conn, error) {
+	c, err := e.Echo.Start(ctx, req)
+	return typedConn{c, e.typed}, err
+}
+
+func (c typedConn) Write(p []byte) (int, error) {
+	c.typed <- string(p)
+	return c.Conn.Write(p)
+}
+
+// A program that turned application cursor keys on gets the arrows in that
+// form, from both forms of the send.
+func TestSendFollowsTheCursorKeyMode(t *testing.T) {
+	typed := make(chan string, 8)
+	tl, terms, _ := echoTools(t, Config{}, func(d *Deps) {
+		d.Backends = map[string]terminal.Backend{"echo": typedInto{&usertermtest.Echo{PromptText: "$ "}, typed}}
+	})
+	root, _ := host(t)
+	tab, _ := scope.TableKey.Lookup(root)
+	sc, err := tab.New(root, "agent s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg := local.New(oneAgent{liveAgent{sc}})
+	t.Cleanup(reg.Close)
+	if err := errors.Join(second(reg.RegisterKind(root, JobKind)), second(reg.AttachController(sc.Ctx(), "test"))); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	owner := ownerOf(caller.Agent)
+	id := open(t, tl, OpenIn{}).Terminal.SessionID
+	// The echo prints the sequence, as a full-screen program does when it starts.
+	if err := terms.Input(owner, id, []byte("\x1b[?1h")); err != nil {
+		t.Fatal(err)
+	}
+	<-typed
+	for deadline := time.Now().Add(10 * time.Second); !terms.List(owner)[0].CursorKeys; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the terminal never reported application cursor keys")
+		}
+	}
+	in := SendIn{SessionID: id, Keys: "up home"}
+	if _, err := tl.Send(ctx, in, caller); err != nil {
+		t.Fatal(err)
+	}
+	if got := <-typed; got != "\x1bOA\x1bOH" {
+		t.Errorf("the send typed %q", got)
+	}
+	if _, err := tl.sendJob(ctx, reg, in, caller); err != nil {
+		t.Fatal(err)
+	}
+	if got := <-typed; got != "\x1bOA\x1bOH" {
+		t.Errorf("the background send typed %q", got)
 	}
 }
 

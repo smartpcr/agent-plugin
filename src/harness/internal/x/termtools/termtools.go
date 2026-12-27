@@ -400,10 +400,11 @@ type SendOut struct {
 	JobID  string `json:"jobId,omitempty"`
 }
 
-func (in SendIn) bytes() ([]byte, error) {
+// bytes is what in types; application is keyBytes'.
+func (in SendIn) bytes(application bool) ([]byte, error) {
 	b := []byte(in.Text)
 	for _, k := range strings.Fields(in.Keys) {
-		p, ok := keyBytes(k)
+		p, ok := keyBytes(k, application)
 		if !ok {
 			return nil, refuse(CodeInvalidInput, fmt.Sprintf("unknown key %q; use %s", k, keyHelp))
 		}
@@ -418,40 +419,51 @@ func (in SendIn) bytes() ([]byte, error) {
 	return b, nil
 }
 
-// mayType refuses input for a terminal the caller cannot type into, or whose
-// shell was launched under a wider mode than the session's current one: the
-// shell keeps its launch policy, so a command typed into it would escape a clamp
-// set since. Plan mode admits a send because it runs under that clamp
-// (DH-ADR-JOBS-11).
-func (t *Tools) mayType(ctx context.Context, run htools.Run, id string) error {
+// input is the bytes in types into its terminal in the terminal's current cursor
+// key mode, or why the caller may not type them.
+func (t *Tools) input(ctx context.Context, in SendIn, run htools.Run) ([]byte, error) {
+	info, err := t.mayType(ctx, run, in.SessionID)
+	if err != nil {
+		return nil, err
+	}
+	return in.bytes(info.CursorKeys)
+}
+
+// mayType is the terminal the caller is about to type into. It refuses one the
+// caller cannot type into, or whose shell was launched under a wider mode than
+// the session's current one: the shell keeps its launch policy, so a command
+// typed into it would escape a clamp set since. Plan mode admits a send because
+// it runs under that clamp (DH-ADR-JOBS-11).
+func (t *Tools) mayType(ctx context.Context, run htools.Run, id string) (terminal.Info, error) {
 	owner := ownerOf(run.Agent)
 	if err := t.deps.Terminals.Commands(owner, id); err != nil {
-		return failed(err, "")
+		return terminal.Info{}, failed(err, "")
 	}
 	pol, err := t.deps.Resolver.Resolve(ctx, sandbox.Request{Session: run.Agent.Session})
 	if err == nil {
 		err = pol.Validate()
 	}
 	if err != nil {
-		return failed(err, "")
+		return terminal.Info{}, failed(err, "")
 	}
 	for _, i := range t.deps.Terminals.List(owner) {
-		if i.ID == id && i.Mode.Wider(pol.Mode()) {
-			return refuse(CodeWiderMode, fmt.Sprintf("nothing was typed: this terminal was opened under %s and the session is now limited to %s, as in plan mode; "+
+		if i.ID != id {
+			continue
+		}
+		if i.Mode.Wider(pol.Mode()) {
+			return terminal.Info{}, refuse(CodeWiderMode, fmt.Sprintf("nothing was typed: this terminal was opened under %s and the session is now limited to %s, as in plan mode; "+
 				"open a new terminal with %s, which runs under %s. %s, %s and %s still work on this one",
 				i.Mode, pol.Mode(), OpenName, pol.Mode(), ReadName, SignalName, CloseName))
 		}
+		return i, nil
 	}
-	return nil
+	return terminal.Info{}, nil // closed meanwhile: the send reports it
 }
 
 // Send is terminal_send's body.
 func (t *Tools) Send(ctx context.Context, in SendIn, run htools.Run) (SendOut, error) {
-	b, err := in.bytes()
+	b, err := t.input(ctx, in, run)
 	if err != nil {
-		return SendOut{}, err
-	}
-	if err := t.mayType(ctx, run, in.SessionID); err != nil {
 		return SendOut{}, err
 	}
 	res, err := t.deps.Terminals.Send(ctx, ownerOf(run.Agent), in.SessionID, terminal.SendRequest{Input: b, Timeout: sendTimeout})
@@ -465,12 +477,9 @@ func (t *Tools) Send(ctx context.Context, in SendIn, run htools.Run) (SendOut, e
 // sendJob starts in as a job that ends when the terminal waits for input again
 // or its program ends. Silence does not end it: a long build may print nothing.
 func (t *Tools) sendJob(ctx context.Context, reg jobs.Registry, in SendIn, run htools.Run) (SendOut, error) {
-	b, err := in.bytes()
-	if err != nil {
-		return SendOut{}, err
-	}
 	// A terminal the send could not type into is refused now, not in the job.
-	if err := t.mayType(ctx, run, in.SessionID); err != nil {
+	b, err := t.input(ctx, in, run)
+	if err != nil {
 		return SendOut{}, err
 	}
 	owner := ownerOf(run.Agent)

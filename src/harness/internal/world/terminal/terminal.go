@@ -133,6 +133,9 @@ type Info struct {
 	Seq       uint64
 	Exited    bool
 	Alternate bool
+	// CursorKeys: the program turned application cursor keys on, so it expects
+	// the arrows, home and end as ESC O A and so on.
+	CursorKeys bool
 	// Activity is what the program is observed doing.
 	Activity Activity
 	// Dir, Title, Shared and Mode are the start request's.
