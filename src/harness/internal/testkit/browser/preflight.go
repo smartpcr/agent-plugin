@@ -77,6 +77,8 @@ type Probe struct {
 	MinMajor int
 	// StartTimeout bounds the headless start; zero is StartTimeout.
 	StartTimeout time.Duration
+	// run runs the `--version` child; nil is subprocess.Run.
+	run runFunc
 }
 
 // Preflight is Probe{}.Preflight.
@@ -113,7 +115,11 @@ func (p Probe) Preflight(ctx context.Context) (Info, error) {
 		return Info{}, err
 	}
 	floor := cmp.Or(p.MinMajor, MinMajor)
-	info.Version = readVersion(ctx, info.Path, deadline, subprocess.Run)
+	run := p.run
+	if run == nil {
+		run = subprocess.Run
+	}
+	info.Version = readVersion(ctx, info.Path, deadline, run)
 	if info.Version != "" {
 		if info.Major, err = majorOf(info.Version); err != nil {
 			return info, herr.Newf(ReasonUnavailable, "%s: %v", info.Path, err)

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/dshbin"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess"
 )
 
@@ -93,7 +95,10 @@ func TestRequireFailsAndNeverSkipsWithoutABrowser(t *testing.T) {
 }
 
 // TestPreflightUnavailable covers the other ways to have no browser: a named
-// DSH_BROWSER that does not exist, and a binary that exits instead of starting.
+// DSH_BROWSER that does not exist, and a binary that exits instead of starting. The
+// second simulates the version read, so the start it judges has the whole start
+// timeout; TestPreflightVersionFloorAndStartTimeout reads the version from a real
+// child.
 func TestPreflightUnavailable(t *testing.T) {
 	t.Run("missing path", func(t *testing.T) {
 		p := Probe{Getenv: func(string) string { return t.TempDir() + "/no-such-browser" }}
@@ -101,10 +106,17 @@ func TestPreflightUnavailable(t *testing.T) {
 		wantReason(t, err, ReasonUnavailable)
 	})
 	t.Run("exits on start", func(t *testing.T) {
-		t.Setenv(EnvBrowser, stub(t))
-		t.Setenv("DSH_STUBBROWSER_VERSION", strconv.Itoa(MinMajor)+".0.0.0")
-		_, err := Preflight(t.Context())
+		bin := stub(t)
+		t.Setenv(EnvBrowser, bin)
+		want := strconv.Itoa(MinMajor) + ".0.0.0"
+		p := Probe{run: func(context.Context, subprocess.Spec, subprocess.RunOptions) (subprocess.Result, error) {
+			return subprocess.Result{Stdout: subprocess.Output{Bytes: []byte("Chromium " + want + "\n")}}, nil
+		}}
+		info, err := p.Preflight(t.Context())
 		wantReason(t, err, ReasonUnavailable)
+		if info.Path != bin || info.Version != want {
+			t.Fatalf("info %+v, want version %s from %s: the start, not the version read, must fail", info, want, bin)
+		}
 	})
 }
 
@@ -265,7 +277,18 @@ func TestNewOnAnEndedContextFails(t *testing.T) {
 // stub is the stub browser, built once per test binary.
 func stub(t *testing.T) string {
 	t.Helper()
-	return dshbin.Program(t, "./internal/testkit/browser/testdata/stubbrowser")
+	bin := dshbin.Program(t, "./internal/testkit/browser/testdata/stubbrowser")
+	// The first launch of a new binary is the slow one, so it is made here, before
+	// any preflight's start timeout runs.
+	res, err := subprocess.Run(t.Context(), subprocess.Spec{
+		Argv:   []string{bin, "--version"},
+		Env:    subprocess.Env(os.Environ()),
+		Launch: sandbox.Trusted("testkit/browser: the stub browser's first launch"),
+	}, subprocess.RunOptions{Timeout: time.Minute})
+	if err != nil || res.ExitCode != 0 {
+		t.Fatalf("%s --version: exit %d, %v", bin, res.ExitCode, err)
+	}
+	return bin
 }
 
 func wantReason(t *testing.T, err error, want herr.Reason) {
