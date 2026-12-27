@@ -27,6 +27,9 @@ type fakeConn struct {
 	outW     *io.PipeWriter
 	exited   chan struct{}
 	exitOnce sync.Once
+	// hold, set before the first input, keeps each write from returning until it
+	// is closed or the program exits: a program that does not read its terminal.
+	hold chan struct{}
 
 	mu        sync.Mutex
 	input     bytes.Buffer
@@ -43,11 +46,20 @@ func newFakeConn() *fakeConn {
 
 func (c *fakeConn) Read(p []byte) (int, error) { return c.out.Read(p) }
 func (c *fakeConn) Write(p []byte) (int, error) {
+	c.take(p)
+	if c.hold != nil {
+		select {
+		case <-c.hold:
+		case <-c.exited:
+		}
+	}
+	return len(p), nil
+}
+func (c *fakeConn) take(p []byte) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.input.Write(p)
 	c.typed <- struct{}{}
-	return len(p), nil
 }
 func (c *fakeConn) Resize(s proc.Size) error {
 	c.mu.Lock()
@@ -520,6 +532,27 @@ func TestPromptNeedsTheShellInTheForeground(t *testing.T) {
 	})
 	if res.Ready != terminal.Prompt {
 		t.Fatalf("the shell's prompt = %s; want %s", res.Ready, terminal.Prompt)
+	}
+}
+
+// A Send cancelled while it waits returns what the program printed until then.
+//
+//dsh:test DH-T-EXEC-10
+func TestACancelledSendReturnsWhatWasShown(t *testing.T) {
+	b := &fakeBackend{prompt: "$ "}
+	s := newService(t, b)
+	info := open(t, s, "alice")
+	c := b.conn(0)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	c.onTyped(t, func() {
+		c.write(t, "run\r\nPassword: ")()
+		waitSeq(t, s, "alice", info.ID, info.Seq+1)
+		cancel()
+	})
+	r, err := s.Send(ctx, "alice", info.ID, terminal.SendRequest{Input: []byte("run\r"), Idle: time.Minute, Timeout: time.Minute})
+	if !errors.Is(err, context.Canceled) || r.Ready != "" || !strings.Contains(r.Text, "Password:") {
+		t.Fatalf("the cancelled Send = %+v, %v; want the text shown and the cancellation", r, err)
 	}
 }
 
