@@ -491,3 +491,44 @@ func TestStepViewTargetIsImmutable(t *testing.T) {
 	got.Model.Controls.Stop[0], *got.Model.Controls.Temperature, *got.Model.Controls.TopP = "reader", 1.5, 0.3
 	check("after a reader mutated Target()")
 }
+
+// A form (tools.Declaration.WithForm) stands in for its tool only in a view that
+// holds every tool it needs, whatever hides one: a restriction, a When or a
+// registry without it. The catalogue keeps the plain declaration.
+func TestAFormFollowsTheToolsInTheView(t *testing.T) {
+	e := newEnv(t)
+	form := echo("Echo, or start a job.")
+	plain := echo("Echo.").WithForm(form, "job_output", "job_kill")
+	e.register(t, e.root, plain)
+	if got := lookup(t, e.resolve(t, scope.Key{}), "echo"); got != plain {
+		t.Fatalf("with no job tools the view shows %q", got.Description())
+	}
+	e.register(t, e.root, named("job_output"))
+	if got := lookup(t, e.resolve(t, scope.Key{}), "echo"); got != plain {
+		t.Fatalf("with one of two needed tools the view shows %q", got.Description())
+	}
+	on := true
+	e.register(t, e.root, tools.Define(tools.Spec[echoIn, echoOut]{Name: "job_kill", Description: "Kill.",
+		When: func(tools.Target) (bool, error) { return on, nil },
+		Run:  func(_ context.Context, in echoIn, _ tools.Run) (echoOut, error) { return echoOut(in), nil }}))
+	v := e.resolve(t, scope.Key{})
+	if got := lookup(t, v, "echo"); got != form || !slices.Contains(v.Tools(), form) || slices.Contains(v.Tools(), plain) {
+		t.Fatalf("with the job tools the view shows %q", got.Description())
+	}
+	child := e.scope(t, "child")
+	if _, err := e.svc.Restrict(child.Ctx(), tools.Filter{Deny: []string{"job_output"}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := lookup(t, e.resolve(t, child.Key()), "echo"); got != plain {
+		t.Fatalf("where job_output is denied the view shows %q", got.Description())
+	}
+	on = false
+	if got := lookup(t, e.resolve(t, scope.Key{}), "echo"); got != plain {
+		t.Fatalf("while job_kill's When fails the view shows %q", got.Description())
+	}
+	for _, c := range e.svc.Catalogue() {
+		if c.Name == "echo" && c.Description != "Echo." {
+			t.Fatalf("the catalogue shows %q", c.Description)
+		}
+	}
+}

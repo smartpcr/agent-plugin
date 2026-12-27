@@ -1,0 +1,17 @@
+run: coverage TestThreeConcurrentStreams
+command: GOWORK=off go -C src/harness test -c -tags= -cover -covermode=set '-coverpkg=./...' -o E:\work\lanes\s85-alone-win-6c6435d-20261227T0824Z-cov-1\alone.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/world/ssh
+command: GOWORK=off E:\work\lanes\s85-alone-win-6c6435d-20261227T0824Z-cov-1\alone.test.exe '-test.v' '-test.count=3' '-test.timeout=10m0s' '-test.skip=^TestBudget' '-test.run=^TestThreeConcurrentStreams$' '-test.gocoverdir=E:\work\lanes\s85-alone-win-6c6435d-20261227T0824Z-cov-1\covdata'
+GOCOVERDIR: E:\work\lanes\s85-alone-win-6c6435d-20261227T0824Z-cov-1\covdata
+commit: 6c6435d88ea8549dbdfa436b1b6f99ea0695d192
+tree: clean
+started: 2026-12-27T11:36:06Z
+=== RUN   TestThreeConcurrentStreams
+--- PASS: TestThreeConcurrentStreams (2.34s)
+=== RUN   TestThreeConcurrentStreams
+--- PASS: TestThreeConcurrentStreams (0.83s)
+=== RUN   TestThreeConcurrentStreams
+--- PASS: TestThreeConcurrentStreams (0.73s)
+PASS
+coverage: 9.5% of statements in ./...
+ended: 2026-12-27T11:37:10Z
+exit: 0
