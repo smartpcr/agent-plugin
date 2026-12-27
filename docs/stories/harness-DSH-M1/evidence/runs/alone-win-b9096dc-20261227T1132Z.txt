@@ -1,0 +1,66 @@
+run: self TestLanerunStandLogsOnlyChanges
+command: DSH_GATE_SELF=1 GOWORK=off go -C tools/harness-gate test -tags= -v -count=3 -timeout=110m -skip '^TestRepositoryPassesEveryGate$' -run '^TestLanerunStandLogsOnlyChanges$' .
+commit: b9096dc62ac4a3762ef7657818b630567e41b952
+tree: clean
+started: 2026-12-27T14:58:35Z
+=== RUN   TestLanerunStandLogsOnlyChanges
+=== PAUSE TestLanerunStandLogsOnlyChanges
+=== CONT  TestLanerunStandLogsOnlyChanges
+--- PASS: TestLanerunStandLogsOnlyChanges (3.72s)
+=== RUN   TestLanerunStandLogsOnlyChanges
+=== PAUSE TestLanerunStandLogsOnlyChanges
+=== CONT  TestLanerunStandLogsOnlyChanges
+--- PASS: TestLanerunStandLogsOnlyChanges (2.16s)
+=== RUN   TestLanerunStandLogsOnlyChanges
+=== PAUSE TestLanerunStandLogsOnlyChanges
+=== CONT  TestLanerunStandLogsOnlyChanges
+--- PASS: TestLanerunStandLogsOnlyChanges (2.11s)
+PASS
+ok  	github.com/smartpcr/agent-plugin/tools/harness-gate	8.155s
+ended: 2026-12-27T14:58:49Z
+exit: 0
+run: self TestLanediagTreatsATurnRefusalAsBusy
+command: DSH_GATE_SELF=1 GOWORK=off go -C tools/harness-gate test -tags= -v -count=3 -timeout=110m -skip '^TestRepositoryPassesEveryGate$' -run '^TestLanediagTreatsATurnRefusalAsBusy$' .
+commit: b9096dc62ac4a3762ef7657818b630567e41b952
+tree: clean
+started: 2026-12-27T14:58:49Z
+=== RUN   TestLanediagTreatsATurnRefusalAsBusy
+=== PAUSE TestLanediagTreatsATurnRefusalAsBusy
+=== CONT  TestLanediagTreatsATurnRefusalAsBusy
+=== RUN   TestLanediagTreatsATurnRefusalAsBusy/on_the_commit
+=== PAUSE TestLanediagTreatsATurnRefusalAsBusy/on_the_commit
+=== RUN   TestLanediagTreatsATurnRefusalAsBusy/on_the_merge_base
+=== PAUSE TestLanediagTreatsATurnRefusalAsBusy/on_the_merge_base
+=== CONT  TestLanediagTreatsATurnRefusalAsBusy/on_the_commit
+=== CONT  TestLanediagTreatsATurnRefusalAsBusy/on_the_merge_base
+--- PASS: TestLanediagTreatsATurnRefusalAsBusy (1.79s)
+    --- PASS: TestLanediagTreatsATurnRefusalAsBusy/on_the_merge_base (1.33s)
+    --- PASS: TestLanediagTreatsATurnRefusalAsBusy/on_the_commit (1.59s)
+=== RUN   TestLanediagTreatsATurnRefusalAsBusy
+=== PAUSE TestLanediagTreatsATurnRefusalAsBusy
+=== CONT  TestLanediagTreatsATurnRefusalAsBusy
+=== RUN   TestLanediagTreatsATurnRefusalAsBusy/on_the_merge_base
+=== PAUSE TestLanediagTreatsATurnRefusalAsBusy/on_the_merge_base
+=== RUN   TestLanediagTreatsATurnRefusalAsBusy/on_the_commit
+=== PAUSE TestLanediagTreatsATurnRefusalAsBusy/on_the_commit
+=== CONT  TestLanediagTreatsATurnRefusalAsBusy/on_the_merge_base
+=== CONT  TestLanediagTreatsATurnRefusalAsBusy/on_the_commit
+--- PASS: TestLanediagTreatsATurnRefusalAsBusy (1.40s)
+    --- PASS: TestLanediagTreatsATurnRefusalAsBusy/on_the_commit (1.51s)
+    --- PASS: TestLanediagTreatsATurnRefusalAsBusy/on_the_merge_base (1.51s)
+=== RUN   TestLanediagTreatsATurnRefusalAsBusy
+=== PAUSE TestLanediagTreatsATurnRefusalAsBusy
+=== CONT  TestLanediagTreatsATurnRefusalAsBusy
+=== RUN   TestLanediagTreatsATurnRefusalAsBusy/on_the_commit
+=== PAUSE TestLanediagTreatsATurnRefusalAsBusy/on_the_commit
+=== RUN   TestLanediagTreatsATurnRefusalAsBusy/on_the_merge_base
+=== PAUSE TestLanediagTreatsATurnRefusalAsBusy/on_the_merge_base
+=== CONT  TestLanediagTreatsATurnRefusalAsBusy/on_the_commit
+=== CONT  TestLanediagTreatsATurnRefusalAsBusy/on_the_merge_base
+--- PASS: TestLanediagTreatsATurnRefusalAsBusy (1.82s)
+    --- PASS: TestLanediagTreatsATurnRefusalAsBusy/on_the_commit (1.30s)
+    --- PASS: TestLanediagTreatsATurnRefusalAsBusy/on_the_merge_base (1.30s)
+PASS
+ok  	github.com/smartpcr/agent-plugin/tools/harness-gate	9.587s
+ended: 2026-12-27T14:59:00Z
+exit: 0
