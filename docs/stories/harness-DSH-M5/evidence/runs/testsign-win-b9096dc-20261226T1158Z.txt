@@ -1,0 +1,12 @@
+commit: b9096dc62ac4a3762ef7657818b630567e41b952
+tree: clean
+go: downloading github.com/chromedp/cdproto v0.160.1
+go: downloading github.com/chromedp/chromedp v0.24.0
+=== RUN   TestWindowsSignedSwapKeepsTheHostImage
+    update_process_signed_windows_test.go:46: build id before the update: 0.50.7 (restart pending false, program sha256 765cdf4117ba4565d706d5559f8ff14e9a5ef69c2c7fddecd65eda6b1d60fda0)
+    update_process_signed_windows_test.go:46: build id after the update: 0.50.7 (restart pending true, program sha256 cff995b65bae81de57d054ce9b0744a1575b6ecc4dddc8100a8f078195cd7729)
+    update_process_signed_windows_test.go:46: build id after the restart: 0.50.8 (restart pending false)
+--- PASS: TestWindowsSignedSwapKeepsTheHostImage (27.57s)
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/cli	27.725s
+exit: 0

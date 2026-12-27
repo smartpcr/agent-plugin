@@ -32,8 +32,24 @@
 # Batch 27.9 runs from a non-elevated shell of the scratch Windows account; FILE
 # sets DSH_SCENARIO_SANDBOX4_ROOTS to its two user directories, whose ACLs the run
 # lists before and after.
+#
+#   pwsh -File tools/harness-gate/lanes/win.ps1 -TestSign
+#
+# is the signed-swap mode (implementation-plan P-31, Stage 3.6): the lane checks,
+# except check 2 (not elevated: this mode runs no permission test, and the hosted
+# runner of .github/workflows/harness-testsign.yml is elevated), then, with
+# GOWORK=off, `go -C src/harness test -tags dsh_testsign -count=1 -v -run
+# '^TestWindowsSignedSwapKeepsTheHostImage$' ./internal/cli/`. It does not run the
+# gate. It needs DSH_TEST_SIGN_THUMBPRINT, the thumbprint of the test code-signing
+# certificate in Cert:\CurrentUser\My (P-27) that the testsign job of
+# harness-testsign.yml creates and sets (P-32 (i)), and exits 3 naming it when it
+# is empty, writing no record. The record is
+# docs/stories/harness-DSH-M5/evidence/runs/testsign-win-<sha7>-<stamp>.txt: the
+# commit and tree lines, the test output and `exit: <status>`; the lane exits with
+# the test's status. -TestSign takes none of -Guarded, -Batch or -Inputs.
 param(
     [switch] $Guarded,
+    [switch] $TestSign,
     [string] $Inputs,
     [ValidateSet('', '27.8', '27.9')]
     [string] $Batch = ''
@@ -47,12 +63,16 @@ function Fail([string] $Message) {
     exit 3
 }
 
+if ($TestSign -and ($Guarded -or $Batch -or $Inputs)) {
+    [Console]::Error.WriteLine('win lane: -TestSign runs alone (usage: win.ps1 [-Guarded [-Batch STEP] [-Inputs FILE] | -TestSign])')
+    exit 2
+}
 if ($Inputs -and -not $Guarded) {
-    [Console]::Error.WriteLine('win lane: -Inputs needs -Guarded (usage: win.ps1 [-Guarded [-Batch STEP] [-Inputs FILE]])')
+    [Console]::Error.WriteLine('win lane: -Inputs needs -Guarded (usage: win.ps1 [-Guarded [-Batch STEP] [-Inputs FILE] | -TestSign])')
     exit 2
 }
 if ($Batch -and -not $Guarded) {
-    [Console]::Error.WriteLine('win lane: -Batch needs -Guarded (usage: win.ps1 [-Guarded [-Batch STEP] [-Inputs FILE]])')
+    [Console]::Error.WriteLine('win lane: -Batch needs -Guarded (usage: win.ps1 [-Guarded [-Batch STEP] [-Inputs FILE] | -TestSign])')
     exit 2
 }
 
@@ -68,8 +88,10 @@ if ($drive.DriveType -ne [IO.DriveType]::Fixed -or $drive.DriveFormat -notin @('
 }
 
 # 2. Not elevated: an Administrator token can bypass the permission tests.
+#    -TestSign runs no permission test, and its hosted runner is elevated (P-31).
 $principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
-if ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+$elevated = $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+if ($elevated -and -not $TestSign) {
     Fail 'running elevated (Administrator); use a non-elevated shell'
 }
 
@@ -114,10 +136,29 @@ $sha = "$(& git rev-parse HEAD)".Trim()
 $stamp = [DateTime]::UtcNow.ToString("yyyyMMdd'T'HHmm'Z'")
 $runs = Join-Path $root 'docs/stories/harness-DSH-M1/evidence/runs'
 $record = Join-Path $runs "win-$($sha.Substring(0, 7))-$stamp.txt"
-Write-Output "win lane: preflight passed: $($drive.DriveFormat) checkout, not elevated, $got, CC=$ccName, clean tree, pwsh $pwshVersion ($($pwsh.Source))"
+$elevation = if ($elevated) { 'elevated (-TestSign)' } else { 'not elevated' }
+Write-Output "win lane: preflight passed: $($drive.DriveFormat) checkout, $elevation, $got, CC=$ccName, clean tree, pwsh $pwshVersion ($($pwsh.Source))"
 
 New-Item -ItemType Directory -Force -Path $runs | Out-Null
 $env:GOWORK = 'off'
+
+if ($TestSign) {
+    if (-not $env:DSH_TEST_SIGN_THUMBPRINT) {
+        Fail 'DSH_TEST_SIGN_THUMBPRINT is empty; set it to the thumbprint of the test code-signing certificate in Cert:\CurrentUser\My (implementation-plan P-27)'
+    }
+    $sruns = Join-Path $root 'docs/stories/harness-DSH-M5/evidence/runs'
+    $srecord = Join-Path $sruns "testsign-win-$($sha.Substring(0, 7))-$stamp.txt"
+    New-Item -ItemType Directory -Force -Path $sruns | Out-Null
+    $ErrorActionPreference = 'Continue'
+    $out = & go -C src/harness test -tags dsh_testsign -count=1 -v -run '^TestWindowsSignedSwapKeepsTheHostImage$' ./internal/cli/ 2>&1 | ForEach-Object { "$_" }
+    $code = $LASTEXITCODE
+    $ErrorActionPreference = 'Stop'
+    $lines = @("commit: $sha", 'tree: clean') + @($out) + @("exit: $code")
+    [IO.File]::WriteAllText($srecord, (($lines -join "`n") + "`n"), [Text.UTF8Encoding]::new($false))
+    $out | Write-Output
+    Write-Output "win lane: testsign exit $code, record $srecord"
+    exit $code
+}
 
 if ($Guarded) {
     if ($Inputs) {
