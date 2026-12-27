@@ -40,7 +40,9 @@ var (
 // ok says that the line ended with status 0. The output is read only when every
 // command of the line is known to print nothing else that looks like an answer.
 // The reports of several pushes cannot be told apart, so one that is not known
-// to have succeeded, or that only tried, leaves them all unread.
+// to have succeeded, or that only tried, leaves them all unread. A command that
+// only names a change request prints nothing that confirms it, so one whose
+// status a pager took is no evidence.
 func read(f forge.Service, cmds []command, ok bool, out output) (named []found, pushed []push) {
 	creates, pushes, unsure, clean, tags := false, false, false, true, false
 	for _, c := range cmds {
@@ -56,7 +58,7 @@ func read(f forge.Service, cmds []command, ok bool, out output) (named []found, 
 		case len(git) > 0 && slices.Contains(quiet, git[0]), c.is("cd"):
 		default:
 			clean = false
-			if ok && c.done {
+			if ok && c.done && !c.piped {
 				if u, ok := selected(f, c); ok {
 					named = append(named, found{Referenced, u})
 				}
