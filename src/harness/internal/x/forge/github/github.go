@@ -66,8 +66,10 @@ func (p provider) URL(r forge.Ref) string {
 }
 
 // gh runs one read. Its first two arguments are constant at every call, which
-// harness-gate's surface check reads.
-func (p provider) gh(ctx context.Context, host string, args ...string) (subprocess.Result, *forge.Failure) {
+// harness-gate's surface check reads. It is a function, not a method: a method of a
+// provider also has a compiler-made wrapper that nothing calls, whose arguments
+// that check reads as not constant.
+func gh(ctx context.Context, p provider, host string, args ...string) (subprocess.Result, *forge.Failure) {
 	env := p.Env()
 	path, err := subprocess.Lookup("gh", env)
 	if err != nil {
@@ -78,7 +80,7 @@ func (p provider) gh(ctx context.Context, host string, args ...string) (subproce
 
 func (p provider) Fetch(ctx context.Context, refs []forge.Ref) map[forge.RefKey]forge.Result {
 	return p.Each(ctx, refs, func(ctx context.Context, r forge.Ref) (s forge.Snapshot, f *forge.Failure) {
-		res, f := p.gh(ctx, r.Host, "pr", "view", p.URL(r), "--json",
+		res, f := gh(ctx, p, r.Host, "pr", "view", p.URL(r), "--json",
 			"title,state,isDraft,statusCheckRollup,reviewDecision,mergeable,additions,deletions,closingIssuesReferences")
 		if f != nil {
 			return s, f
@@ -102,7 +104,7 @@ func (p provider) FindByHead(ctx context.Context, repo forge.Repository, branch 
 	if !p.Listed(repo.Host) {
 		return nil, p.Unlisted(repo.Host).Err()
 	}
-	res, f := p.gh(ctx, repo.Host, "pr", "list", "--repo", repo.Host+"/"+repo.Path, "--head", branch, "--state", "all",
+	res, f := gh(ctx, p, repo.Host, "pr", "list", "--repo", repo.Host+"/"+repo.Path, "--head", branch, "--state", "all",
 		"--limit", cli.HeadLimit, "--json", "number,isCrossRepository")
 	if f != nil {
 		return nil, f.Err()
@@ -128,9 +130,9 @@ func (p provider) Readiness(ctx context.Context, host string) forge.Readiness {
 	if !p.Listed(host) {
 		return forge.Readiness{State: forge.Unavailable, Reason: p.Unlisted(host).Message}
 	}
-	res, f := p.gh(ctx, host, "auth", "status", "--hostname", host, "--active", "--no-refresh")
+	res, f := gh(ctx, p, host, "auth", "status", "--hostname", host, "--active", "--no-refresh")
 	if f != nil && strings.Contains(string(res.Stderr.Bytes), "unknown flag") {
-		res, f = p.gh(ctx, host, "auth", "status", "--hostname", host)
+		res, f = gh(ctx, p, host, "auth", "status", "--hostname", host)
 	}
 	return p.Client.Readiness(host, res, f)
 }
