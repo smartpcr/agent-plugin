@@ -81,6 +81,9 @@ var (
 	errUnloaded = errors.New("x.oar: the provider was unloaded")
 )
 
+// startChild starts the bridge child; tests replace it.
+var startChild = external.Start
+
 // New is the Runner of o. A missing Node or OAR is not its concern: each
 // delegation then fails, naming it (DH-LIB-OAR-R10).
 func New(o Options) (*Runner, error) {
@@ -109,7 +112,7 @@ func (r *Runner) Capabilities() subagent.Capabilities { return subagent.Capabili
 
 // Start checks the task and the prerequisites, then starts the bridge child and
 // returns once the native session has the task. A failure is returned after the
-// child's tree is gone.
+// child's tree is gone, or names the process of one that outlived its stop.
 func (r *Runner) Start(ctx context.Context, req subagent.RunRequest) (subagent.Running, error) {
 	c := r.o.Config
 	if strings.TrimSpace(req.Prompt) == "" {
@@ -151,7 +154,7 @@ func (r *Runner) Start(ctx context.Context, req subagent.RunRequest) (subagent.R
 		case <-out.settled:
 		}
 	}()
-	out.Run, err = external.Start(rctx, external.Options{
+	out.Run, err = startChild(rctx, external.Options{
 		Spec: subprocess.Spec{Argv: []string{node, r.script, pkg}, Dir: dir, Env: env, Launch: sandbox.Untrusted(Unconfined)},
 		// The lifecycle's own limit is a wall-clock backstop behind due.
 		Config:   external.Config{MaxDuration: c.MaxDuration + time.Minute, StopGrace: c.StopGrace},
@@ -161,15 +164,18 @@ func (r *Runner) Start(ctx context.Context, req subagent.RunRequest) (subagent.R
 		if errors.Is(context.Cause(rctx), errDeadline) {
 			err = fmt.Errorf("%w: %w", failure(stageDeadline, "timeout"), err)
 		}
+		var left *external.CleanupError
+		if errors.As(err, &left) {
+			r.leave(left.Pid)
+			err = fmt.Errorf("%w: %w", failure(stageCleanup, stillThere(left.Pid)), err)
+		}
 		r.untrack(out)
 		return nil, err
 	}
 	go func() {
 		<-out.Done()
 		if out.Run.Result().Cleanup == subagent.CleanupFailed {
-			r.mu.Lock()
-			r.left = append(r.left, out.Pid())
-			r.mu.Unlock()
+			r.leave(out.Pid())
 		}
 		r.untrack(out)
 	}()
@@ -199,6 +205,15 @@ func (r *Runner) admit(req subagent.RunRequest) error {
 	}
 	return nil
 }
+
+// leave records a tree that outlived its stop: admit refuses runs until it is gone.
+func (r *Runner) leave(pid int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.left = append(r.left, pid)
+}
+
+func stillThere(pid int) string { return fmt.Sprintf("process %d is still there", pid) }
 
 func (r *Runner) track(x *run) error {
 	r.mu.Lock()
@@ -341,7 +356,7 @@ func (x *run) Result() subagent.Result {
 		res.Diagnostic = diagnostic(stageDeadline, fmt.Sprintf("timeout after %s", x.limit))
 	}
 	if res.Cleanup == subagent.CleanupFailed {
-		res.Diagnostic = strings.TrimPrefix(res.Diagnostic+"; ", "; ") + diagnostic(stageCleanup, fmt.Sprintf("process %d is still there", x.Pid()))
+		res.Diagnostic = strings.TrimPrefix(res.Diagnostic+"; ", "; ") + diagnostic(stageCleanup, stillThere(x.Pid()))
 	}
 	return res
 }

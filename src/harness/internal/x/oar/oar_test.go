@@ -209,6 +209,50 @@ func TestNoProcessOutlivesARun(t *testing.T) {
 	}
 }
 
+// A start that fails before the session opens can leave its tree behind too: the
+// failure names the process, and no run starts beside it until it is gone.
+func TestSurvivorOfAFailedStartRefusesRuns(t *testing.T) {
+	dir := t.TempDir()
+	refused := []string{`{"type":"turn","outcome":"failed","category":"startup"}`}
+	r := newRunner(t, Options{Config: stubConfig(t, oarstub.Script{Hang: oarstub.HangStart, StartLines: refused, Dir: dir}), Registry: subprocess.NewRegistry()})
+	real := startChild
+	t.Cleanup(func() { startChild = real })
+	// No real tree outlives the kill, so this start leaves its child unstopped.
+	var p *subprocess.Process
+	startChild = func(_ context.Context, o external.Options, _ external.Drive) (*external.Run, error) {
+		o.Spec.Stdin = strings.NewReader(`{"type":"open"}` + "\n")
+		var err error
+		if p, err = subprocess.Start(context.Background(), o.Spec); err != nil {
+			return nil, err
+		}
+		o.Registry.Add(p)
+		return nil, &external.CleanupError{Pid: p.Pid(), Err: context.Canceled}
+	}
+	_, err := delegate(t, r)
+	if p == nil {
+		t.Fatalf("no child was started: %v", err)
+	}
+	t.Cleanup(func() { _ = p.StopTree(context.Background(), 0) })
+	if want := fmt.Sprintf("cleanup failed (process %d is still there)", p.Pid()); err == nil || !strings.Contains(err.Error(), want) || !errors.Is(err, context.Canceled) {
+		t.Errorf("Start = %v; want %q and the cancel", err, want)
+	}
+	procwait.Until(t.Context(), t, func() bool { s, _ := oarstub.Read(dir); return s.Hanging })
+
+	startChild = real
+	if _, err := delegate(t, r); err == nil || !strings.Contains(err.Error(), fmt.Sprintf("cleanup failed (an earlier run's process %d is still there)", p.Pid())) {
+		t.Errorf("Start beside the survivor = %v; want it refused", err)
+	}
+	if s, _ := oarstub.Read(dir); s.Pid != p.Pid() {
+		t.Errorf("the refused run started the child %d", s.Pid)
+	}
+	if err := p.StopTree(t.Context(), 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := delegate(t, r); err == nil || !strings.Contains(err.Error(), "start failed (startup)") {
+		t.Errorf("Start once the survivor is gone = %v; want it admitted, to the stub's own failure", err)
+	}
+}
+
 // A layer writes a duration as text, the kind the settings schema and the
 // configuration reference give it; a bare number has no unit and is refused.
 func TestDurationsLoadAsText(t *testing.T) {
