@@ -124,6 +124,23 @@ after a failed append, the test says so (`F-2 no memory file system`) and the ch
 before, as it is on Windows; an error with room left is the store's and fails the test.
 The budget values, and the checks on open and append + flush, are unchanged.
 
+**The open budget is read against the disk (2026-12-26, harness:DSH-M5 P-244).** A new
+store creates six files, syncs six times and removes a journal, so on a slow disk its
+open is slow too: a Windows lane record of 2026-12-26 measured an open p95 of 475.6 ms
+beside a median of 28.7 ms, with no change to the store. The test now opens 100 new
+stores instead of 20 and, after each, times the same file work without a store on the
+same disk (`F-2 open's disk work`). On Linux it then makes the 100 opens again in
+`/dev/shm`, one store at a time (`F-2 open (no disk)`), or says why it cannot
+(`F-2 no memory file system for the opens`). An open p95 within 250 ms passes, as
+before. One over it passes only when all of these hold: it is at most 4 times the disk
+work's p95; the open p50 is at most twice the disk work's plus a quarter of the budget
+(62.5 ms); and, on Linux, the opens without a disk were measured and their p95 is at
+most 62.5 ms. Windows has no file system in memory, so there a store whose slowest
+opens take up to four times an equally slow disk's passes; the same test in WSL catches
+such a tail. Where the disk work's own p95 is under 62.5 ms, any open p95 over the
+budget still fails on both. The budget values, and the checks on append and
+append + flush, are unchanged.
+
 The figures are printed with the prefix `F-2` for this record. The budgets are
 asserted in uninstrumented builds, which is how the budget gate runs `TestBudget*`:
 alone and without `-race` (QG-7). The test gate also runs the test under `-race`,
