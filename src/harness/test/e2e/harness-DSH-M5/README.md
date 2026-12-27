@@ -891,6 +891,24 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   `GOWORK=off go -C src/harness test -v -count=1 -timeout 20m -tags e2e -run '^TestE2E_worktrees_and_code_host_status_worktree_enter_exit_and_owned_cleanup$' ./test/e2e/harness-DSH-M5/`.
   `testdata/wte/gate-run.txt` records Forge's gate on Windows, the same test with `./...` from `src/harness` and no `-v`
   or `-timeout`, with its output, exit code, time and the SHA-256 of both files, and then a `-v` run of the suite.
+- `worktrees_and_code_host_status_isolated_worktree_child` (prefix `iwc`) proves Stage 7.2 (P-242). Three rows run
+  the real `dsh` (`testhook` build) with one scripted model for the parent and one for its child, and a delegation
+  target with `isolation: worktree`: the child's edit stays in its own checkout, a cancelled child leaves the user's
+  tree as it was, and a workspace outside Git refuses the delegation before a child starts. They need Git only
+  (`fail (preflight: git)` without it). The other two read merged #972 with `gh`
+  (`fail (preflight: service:github-test-repo)` without it) and Git: its last *No-lane proof (P-242)* block, and the
+  lane files its last commits did not add. The block #972 merged with names `a87c00a5` and is stale: `dc6db764`, the
+  merged head, changed subagent code after it, and the row fails on such a commit. P-242 (5) asks for a later block,
+  *after the merge*, with *Tests* and *Coverage* on `dc6db764` from Windows and WSL, and the row passes only with that
+  block. The judge takes Windows either from the committed `fe0d75e8` record, for H `a87c00a5` alone, or from runs on H.
+  It takes tests set aside in *Tests* or in *Coverage*, each by its own entries, and fallback runs with their exit
+  code and both counts, as P-242 (4) allows. `TestIwc*` holds the proofs it takes and those it refuses. The
+  checkout must have its full history, `origin/main` and the head of #972, which a squash merge leaves off `main`, so
+  run this first: `git fetch origin main refs/pull/972/head`. The suite uses the `wte` suite's Git, process and judge
+  helpers:
+  `GOWORK=off go -C src/harness test -v -count=1 -timeout 20m -tags e2e -run '^TestE2E_worktrees_and_code_host_status_isolated_worktree_child$' ./test/e2e/harness-DSH-M5/`.
+  `testdata/iwc/gate-run.txt` records Forge's command on Windows, the same test with `./...` from `src/harness` and no
+  `-v` or `-timeout`, with its output, exit code, time and the SHA-256 of both files, and then a `-v` run of the suite.
 - `hooks_review_webhooks_loops_oar_and_agent_terminals_hook_runner_and_hook_file_dialects` (prefix `hrd`)
   proves Stage 8.1: `x.hooks` over the real tools, driver and session log, with Claude Code hook files whose
   hooks are real `stubhook` processes and a scripted model. The hung-hook rows wait out the product's own 2 s

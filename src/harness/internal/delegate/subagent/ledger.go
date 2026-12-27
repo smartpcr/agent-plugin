@@ -29,6 +29,8 @@ type Started struct {
 	// Message is the id of the message a follow-up run of an external child
 	// takes as its task (Send): a resend of it is that run's, never another.
 	Message string `json:"message,omitempty"`
+	// Isolation is IsolationWorktree for a run in a worktree of its own.
+	Isolation string `json:"isolation,omitempty"`
 }
 
 // Settled is subagent/settled: the one end of a run (S5), flushed before the
@@ -46,6 +48,9 @@ type Settled struct {
 	// Confined is how the host confirmed an external run's start was confined;
 	// absent for a local run.
 	Confined Confined `json:"confined,omitempty"`
+	// Worktree names the branch and the checkout of an isolated run; absent for
+	// one in its creator's directory, or whose worktree could not be made.
+	Worktree *Worktree `json:"worktree,omitempty"`
 }
 
 // The run kinds of subagent/started.
@@ -93,6 +98,7 @@ type Run struct {
 	Cleanup    CleanupState `json:"cleanup,omitempty"`
 	Usage      *vocab.Usage `json:"usage,omitempty"`
 	Confined   Confined     `json:"confined,omitempty"`
+	Worktree   *Worktree    `json:"worktree,omitempty"`
 }
 
 // Ledger is the delegation fold of a root's log: every run in start order.
@@ -178,6 +184,7 @@ func applyLedger(l Ledger, ev event.Event) (Ledger, bool) {
 		l.Runs = slices.Clone(l.Runs)
 		r := &l.Runs[i]
 		r.Settled, r.Stop, r.Diagnostic, r.Cleanup, r.Usage, r.Confined = true, s.Stop, s.Diagnostic, s.Cleanup, s.Usage, s.Confined
+		r.Worktree = s.Worktree
 		return l, true
 	}
 	return l, false

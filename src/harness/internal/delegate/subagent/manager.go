@@ -41,7 +41,9 @@ type manager struct {
 	sessions session.Service // nil keeps no ledger
 	humans   human.Registry  // nil binds no child Via its creator
 	sandbox  sandbox.Resolver
-	cfg      Config
+	// worktrees looks up the worktree seam of isolated children (WithWorktrees).
+	worktrees func() Worktrees
+	cfg       Config
 
 	mu    sync.Mutex
 	acts  map[session.ID]*activation // unsettled runs by child
@@ -115,6 +117,10 @@ type activation struct {
 	// cwd is the creator's working directory captured at A2, where the child
 	// starts; unavailable for a child of no agent.
 	cwd workdir.WorkingDirectory
+	// isolated is a run in a worktree of its own, decided at A1; iso is that
+	// worktree, set at A4. A follow-up has both from its child's last run, at A2.
+	isolated bool
+	iso      *isolation
 	// schema is Spec.OutputSchema compiled at A1, nil for none; repaired is
 	// set once the one repair message was sent (under mu).
 	schema   *schema.Type
@@ -225,6 +231,9 @@ func (m *manager) start(owner *cordis.Context, s Spec, first *agent.InboxMessage
 	if m.cfg.MaxDepth >= 0 && a.depth > m.cfg.MaxDepth {
 		return nil, errorf(CodeLimitDepth, nil, "a child at depth %d is past the depth limit %d", a.depth, m.cfg.MaxDepth)
 	}
+	if err := m.isolate(owner.Lifetime(), a, s); err != nil {
+		return nil, err
+	}
 	if len(s.OutputSchema) > 0 {
 		if a.schema, err = schema.FromJSON(s.OutputSchema); err != nil {
 			return nil, errorf(CodeInvalid, err, "the output schema")
@@ -273,23 +282,25 @@ func (m *manager) start(owner *cordis.Context, s Spec, first *agent.InboxMessage
 		return nil, err
 	}
 	defer close(a.ready)
-	// What the child inherits is captured once it is admitted, so a start
-	// that waited in preparation or for a releasing run sees where its
-	// creator is now.
-	if err := m.inherit(owner.Lifetime(), a, &s); err != nil {
+	// What the child's last run left and what the child inherits are read once
+	// it is admitted, so a start that waited in preparation or for a releasing
+	// run sees that run settled and where its creator is now.
+	err = m.rejoin(owner.Lifetime(), a, s)
+	if err == nil {
+		err = m.inherit(owner.Lifetime(), a, &s)
+	}
+	if err != nil {
 		m.mu.Lock()
 		a.tree.starts--
 		m.mu.Unlock()
-		m.forget(a)
-		m.paid(a)
+		a.withdraw(err)
 		return nil, err
 	}
 
 	// A3 record: subagent/started in the root's log, flushed before any
 	// session of the run exists. A failure starts nothing.
 	if err := a.recordStart(s); err != nil {
-		m.forget(a)
-		m.paid(a)
+		a.withdraw(err)
 		return nil, err
 	}
 
@@ -321,6 +332,11 @@ func (m *manager) start(owner *cordis.Context, s Spec, first *agent.InboxMessage
 		return nil, a.abort(err)
 	}
 	a.fiber = fiber
+	// Before the child exists, and released after it is gone: the fiber's later
+	// effects are the child's.
+	if err := a.enter(); err != nil {
+		return nil, a.abort(err)
+	}
 	if s.Runner != nil {
 		return m.startExternal(a, s)
 	}
@@ -475,6 +491,17 @@ func (m *manager) reserve(owner *cordis.Context, a *activation) error {
 		case <-owner.Lifetime().Done():
 		}
 	}
+}
+
+// withdraw ends an admitted run that is refused before it is recorded. A Send
+// that found it reserved waits for it to settle (sendLive), so that ends too.
+func (a *activation) withdraw(err error) {
+	a.mu.Lock()
+	a.startErr = err
+	a.mu.Unlock()
+	a.m.forget(a)
+	a.m.paid(a)
+	close(a.settled)
 }
 
 // conflict is the run that holds a's child or a's name under owner, with the
@@ -834,6 +861,9 @@ func (a *activation) notice(r Result) {
 	if r.Diagnostic != "" {
 		text += "\nDiagnostic: " + r.Diagnostic
 	}
+	if r.Worktree != nil {
+		text += "\nWorktree: " + r.Worktree.String()
+	}
 	if r.Output != "" {
 		text += "\nOutput:\n" + bound(r.Output, a.m.cfg.NoticeMaxBytes)
 	}
@@ -1065,6 +1095,10 @@ func (a *activation) settle() {
 			r = Result{Stop: StopAborted, Diagnostic: "released before the run was captured"}
 		}
 		r.Cleanup = CleanupOK
+		if a.iso != nil {
+			r.Worktree = a.iso.left()
+			a.cleanErr = errors.Join(a.cleanErr, a.iso.failed())
+		}
 		var prefix, suffix string
 		if a.expired > 0 {
 			prefix = fmt.Sprintf("time limit %s reached; ", a.expired)
