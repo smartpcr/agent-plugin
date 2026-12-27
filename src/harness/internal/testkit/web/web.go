@@ -282,7 +282,8 @@ func (in *Instance) Stop() Tripwires {
 			} else {
 				in.wires.Resets = r
 			}
-			html = in.readPage(in.page)
+			html, _ = in.page.evalString(`document.documentElement ? document.documentElement.outerHTML : ''`)
+			in.known.learn(html)
 			closeErr := in.page.Close()
 			in.cancel()
 			ev := in.evidence()

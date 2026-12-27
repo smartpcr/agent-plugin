@@ -7,7 +7,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/browser"
 )
@@ -19,6 +18,12 @@ import (
 // entities, as the template (&#34;) and Chrome's outerHTML (&quot;) write them.
 // Launch tokens are base64url and form tokens hex.
 var credential = regexp.MustCompile(`(?i)(\b_?token=|name="_token"(?:[^>]*?\svalue="|\r?\n\r?\n)|X-DSH-Token(?:&quot;|&#34;|[\\"'\s])*[:=,](?:&quot;|&#34;|[\\"'\s])*)([\w\-+/]+=*)`)
+
+// formToken finds a form token by its shape alone, 64 hex digits (host/auth's
+// peer.FormToken), so a bare one is blanked with no page read to learn it from:
+// at a failure the page may be gone or answer nothing. A SHA-256 digest looks
+// the same and is blanked too.
+var formToken = regexp.MustCompile(`(?i)[0-9a-f]{64,}`)
 
 const redacted = "REDACTED"
 
@@ -58,7 +63,8 @@ func (k *secrets) learn(s string) {
 	}
 }
 
-// redact blanks in s every credential s names and every value learned.
+// redact blanks in s every credential s names, every value learned and
+// everything shaped like a form token.
 func (k *secrets) redact(s string) string {
 	k.learn(s)
 	s = credential.ReplaceAllString(s, "${1}"+redacted)
@@ -67,7 +73,7 @@ func (k *secrets) redact(s string) string {
 	for _, v := range k.values {
 		s = strings.ReplaceAll(s, v, redacted)
 	}
-	return s
+	return formToken.ReplaceAllString(s, redacted)
 }
 
 // quietT is a testing.TB whose messages go through redact: a tripwire can quote
@@ -76,10 +82,9 @@ func (k *secrets) redact(s string) string {
 type quietT struct {
 	testing.TB
 	known *secrets
-	// refresh, when set, learns the credentials in force now. It runs before
-	// every message, so what a message may hold does not depend on whether
-	// anything read the page or the terminal earlier.
-	refresh func()
+	// terminal, when set, is the host's terminal text now. Every message learns
+	// the launch tokens on it first, whether or not anything read it earlier.
+	terminal func() string
 }
 
 func (q quietT) Log(a ...any)              { q.Helper(); q.TB.Log(q.clean(lined(a))) }
@@ -90,46 +95,23 @@ func (q quietT) Fatal(a ...any)            { q.Helper(); q.TB.Fatal(q.clean(line
 func (q quietT) Fatalf(f string, a ...any) { q.Helper(); q.TB.Fatal(q.clean(fmt.Sprintf(f, a...))) }
 
 func (q quietT) clean(s string) string {
-	if q.refresh != nil {
-		q.refresh()
+	if q.terminal != nil {
+		q.known.learn(q.terminal())
 	}
 	return q.known.redact(s)
 }
 
 func lined(a []any) string { return strings.TrimSuffix(fmt.Sprintln(a...), "\n") }
 
-// refreshLimit bounds the reading of a page before a message: a page that
-// answers nothing must not hold back the failure it caused.
-const refreshLimit = 5 * time.Second
-
-// quiet is t with every credential of the run blanked in its messages: those
-// known, and those on the terminal and in the run's page when it prints.
-func (in *Instance) quiet(t testing.TB) testing.TB { return in.quietOn(t, in.page) }
-
-// quietOn is quiet for a test that reads p, a page of the run's host in another
-// browser: each browser is its own peer, with its own form token.
-func (in *Instance) quietOn(t testing.TB, p page) testing.TB {
-	return quietT{t, in.known, func() {
-		if in.host != nil {
-			in.known.learn(in.terminal())
-		}
-		read := make(chan struct{})
-		go func() {
-			defer close(read)
-			in.readPage(p)
-		}()
-		select {
-		case <-read:
-		case <-time.After(refreshLimit):
-		}
-	}}
-}
-
-// readPage is p's document as it stands, its credentials learned.
-func (in *Instance) readPage(p page) string {
-	html, _ := p.evalString(`document.documentElement ? document.documentElement.outerHTML : ''`)
-	in.known.learn(html)
-	return html
+// quiet is t with every credential of the run blanked in its messages. It asks
+// the page nothing, so no message waits on a page or is lost with it, and it
+// serves a test that reads another browser on the same host as well.
+func (in *Instance) quiet(t testing.TB) testing.TB {
+	q := quietT{TB: t, known: in.known}
+	if in.host != nil {
+		q.terminal = in.terminal
+	}
+	return q
 }
 
 // evidence is what the browser recorded, with every credential blanked. Tests
@@ -169,7 +151,6 @@ func (in *Instance) evidence() browser.Evidence {
 // recorded, naming no credential.
 func (in *Instance) checkPage(t testing.TB) {
 	t.Helper()
-	in.readPage(in.page)
 	ev := in.evidence()
 	for _, e := range ev.ConsoleErrors {
 		t.Errorf("console error: %s", e)

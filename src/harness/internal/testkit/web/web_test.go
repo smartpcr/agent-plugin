@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -104,8 +105,10 @@ type fakePage struct {
 	late string
 	// html is the page's document; empty is a small one.
 	html string
-	// hang, when set, holds every answer back until it is closed.
-	hang chan struct{}
+	// dead, when set, is a page that can no longer be read.
+	dead bool
+	// evals counts what the page was asked.
+	evals atomic.Int32
 }
 
 func (p *fakePage) BeforeEachDocument(js string) error {
@@ -121,8 +124,9 @@ func (p *fakePage) Close() error {
 }
 
 func (p *fakePage) evalString(expr string) (string, error) {
-	if p.hang != nil {
-		<-p.hang
+	p.evals.Add(1)
+	if p.dead {
+		return "", errors.New("the page answers nothing")
 	}
 	switch expr {
 	case drainTasks:
@@ -344,10 +348,10 @@ func TestAFailedRunPrintsAndSavesNoToken(t *testing.T) {
 	clean("the page's record", string(ev))
 }
 
-// TestAnEarlyMessageHoldsNoToken: a test that fails before checkPage or Stop has
-// read anything prints neither token, though its message holds the bare values:
-// each method learns them from the run as it prints. A page that answers nothing
-// delays no message for long, and the launch token is known without it.
+// TestAnEarlyMessageHoldsNoToken: a test that fails before anything has named the
+// form token prints the message once with the bare value blanked, by each method,
+// on a page that can be read and on one that cannot. No message asks the page
+// anything, so none waits for it or leaves an evaluation pending in it.
 func TestAnEarlyMessageHoldsNoToken(t *testing.T) {
 	form := strings.Repeat("f0f1e2d3", 8)
 	launch := strings.Repeat("s3cr3t-T_ok", 4)[:43]
@@ -360,25 +364,23 @@ func TestAnEarlyMessageHoldsNoToken(t *testing.T) {
 		"Fatal":  func(tb testing.TB, s string) { tb.Fatal(s) },
 		"Fatalf": func(tb testing.TB, s string) { tb.Fatalf("row %q", s) },
 	} {
-		p := &fakePage{html: `<body hx-headers="{&quot;X-DSH-Token&quot;:&quot;` + form + `&quot;}">`}
-		in := &Instance{known: new(secrets), page: p}
-		rec := &recordingTB{TB: t}
-		rec.run(func(tb testing.TB) { say(in.quiet(tb), "shows "+form) })
-		got := strings.Join(slices.Concat(rec.logs, rec.errs, rec.fatals), failed)
-		if strings.Contains(got, form) || strings.Count(got, "shows REDACTED") != 1 || strings.Contains(got, failed) {
-			t.Errorf("%s before any reading of the page: token kept %v, %d messages, want it blanked in one", name, strings.Contains(got, form), len(rec.logs)+len(rec.errs)+len(rec.fatals))
+		for _, dead := range []bool{false, true} {
+			p := &fakePage{dead: dead}
+			in := &Instance{known: new(secrets), page: p}
+			in.known.learn("http://127.0.0.1:5/?token=" + launch)
+			rec := &recordingTB{TB: t}
+			rec.run(func(tb testing.TB) { say(in.quiet(tb), "shows "+form+" and "+launch) })
+			got := strings.Join(slices.Concat(rec.logs, rec.errs, rec.fatals), failed)
+			if strings.Contains(got, form) || strings.Count(got, "shows REDACTED and REDACTED") != 1 || strings.Contains(got, failed) {
+				t.Errorf("%s, page dead %v: token kept %v, %d messages, want it blanked in one", name, dead, strings.Contains(got, form), len(rec.logs)+len(rec.errs)+len(rec.fatals))
+			}
+			if want := !strings.HasPrefix(name, "Log"); rec.Failed() != want {
+				t.Errorf("%s, page dead %v: failed %v, want %v", name, dead, rec.Failed(), want)
+			}
+			if n := p.evals.Load(); n != 0 {
+				t.Errorf("%s asked the page %d questions, want none", name, n)
+			}
 		}
-	}
-
-	link := "http://127.0.0.1:5/?token=" + launch
-	stuck := &fakePage{hang: make(chan struct{})}
-	defer close(stuck.hang)
-	in := &Instance{known: new(secrets), page: stuck}
-	in.known.learn(link)
-	rec := &recordingTB{TB: t}
-	rec.run(func(tb testing.TB) { in.quiet(tb).Errorf("bare %s", launch) })
-	if len(rec.errs) != 1 || rec.errs[0] != "bare REDACTED" {
-		t.Error("with a page that answers nothing, the message is lost or holds the launch token")
 	}
 }
 
