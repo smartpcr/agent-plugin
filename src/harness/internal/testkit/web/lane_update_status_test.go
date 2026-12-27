@@ -56,11 +56,13 @@ func TestLaneUpdateStatusCheckNow(t *testing.T) {
 	})
 	r := &laneRun{in: in, b: in.Browser}
 	t.Cleanup(func() { in.Stop() })
+	// A page's error can quote a link or a form that holds a credential.
+	out := in.quiet(t)
 	if err := r.b.Navigate(in.SignIn); err != nil {
-		t.Fatalf("sign in: %s", redact(err.Error()))
+		out.Fatalf("sign in: %v", err)
 	}
 	if err := r.b.Navigate(in.URL + "/about"); err != nil {
-		t.Fatalf("open the product page: %v", err)
+		out.Fatalf("open the product page: %v", err)
 	}
 	const (
 		release = `document.getElementById('about-release').textContent`
@@ -71,14 +73,14 @@ func TestLaneUpdateStatusCheckNow(t *testing.T) {
 			` && !!document.querySelector('#about-update [data-update-auto="on"]')`)
 	running, err := scenario.Eval[string](r.b, release)
 	if err != nil || running == "" || running == laneNextRelease {
-		t.Fatalf("the running version row reads %q (%v)", running, err)
+		out.Fatalf("the running version row reads %q (%v)", running, err)
 	}
 	if got := feed.Requests(); len(got) != 0 {
-		t.Fatalf("before check now the feed saw %q", got)
+		out.Fatalf("before check now the feed saw %q", got)
 	}
 
 	if err := r.b.Click("#update-check-now"); err != nil {
-		t.Fatalf("press check now: %v", err)
+		out.Fatalf("press check now: %v", err)
 	}
 	r.waitFor(t, "the notice of the new release", `!!`+notice)
 	// The manual check is over; the first automatic one comes update.StartDelay
@@ -86,22 +88,16 @@ func TestLaneUpdateStatusCheckNow(t *testing.T) {
 	requests := feed.Requests()
 	text, err := scenario.Eval[string](r.b, notice+`.textContent`)
 	if err != nil {
-		t.Fatal(err)
+		out.Fatal(err)
 	}
 	if !strings.Contains(text, laneNextRelease) || !strings.Contains(text, "dsh update") {
-		t.Errorf("the notice reads %q, want release %s and the dsh update command", text, laneNextRelease)
+		out.Errorf("the notice reads %q, want release %s and the dsh update command", text, laneNextRelease)
 	}
 	if after, err := scenario.Eval[string](r.b, release); err != nil || after != running {
-		t.Errorf("the running version row went from %q to %q (%v)", running, after, err)
+		out.Errorf("the running version row went from %q to %q (%v)", running, after, err)
 	}
 	if want := []string{"update.json", "update.json.sig"}; !slices.Equal(requests, want) {
-		t.Errorf("the feed saw %q, want %q: one manifest request, its signature and no archive", requests, want)
+		out.Errorf("the feed saw %q, want %q: one manifest request, its signature and no archive", requests, want)
 	}
-	ev := in.page.Evidence()
-	for _, e := range ev.ConsoleErrors {
-		t.Errorf("console error: %s", redact(e))
-	}
-	for _, v := range ev.Violations {
-		t.Errorf("csp: %s blocked %s at %s:%d", v.Directive, v.BlockedURI, v.SourceFile, v.Line)
-	}
+	in.checkPage(out)
 }

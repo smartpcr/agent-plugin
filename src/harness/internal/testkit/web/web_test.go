@@ -243,40 +243,55 @@ func TestTripwiresFireOnConsoleErrorsAndResets(t *testing.T) {
 
 // TestEvidenceRedactsTheLaunchToken: the saved host.log carries no sign-in token.
 func TestEvidenceRedactsTheLaunchToken(t *testing.T) {
-	got := redact("dsh: open http://127.0.0.1:5/?token=s3cr3t-T_ok\n")
+	got := new(secrets).redact("dsh: open http://127.0.0.1:5/?token=s3cr3t-T_ok\n")
 	if strings.Contains(got, "s3cr3t") || !strings.Contains(got, "?token=REDACTED") {
 		t.Fatalf("redact = %q", got)
 	}
 }
 
-// TestAFailedRunPrintsAndSavesNoToken: when the host refuses the sign-in, the
-// console error names the launch link and the page may hold a form token; the
-// tripwire's message, the returned record and every saved file hold neither.
+// TestAFailedRunPrintsAndSavesNoToken: a failed run's page, console errors, CSP
+// violations, requests and resets may quote the launch link, or the form token
+// in either form the product writes it, the hidden input and the X-DSH-Token
+// header in hx-headers, or bare; the test's output, the returned record and
+// every saved file hold neither.
 func TestAFailedRunPrintsAndSavesNoToken(t *testing.T) {
-	const (
-		link = "http://127.0.0.1:5/?token=s3cr3t-T_ok"
-		form = `<input type="hidden" name="_token" value="f0rm+T/ok=">`
-	)
-	p := &fakePage{
-		resets: `["/live?a=1&token=s3cr3t-T_ok late"]`,
-		html:   "<html><body><form>" + form + "</form></body></html>",
-		ev: browser.Evidence{ConsoleErrors: []string{
-			"error (network): Failed to load resource: 403 at " + link + ":0", "error: " + form,
-		}},
+	launch, form := strings.Repeat("s3cr3t-T_ok", 4)[:43], strings.Repeat("f0f1e2d3", 8)
+	link := "http://127.0.0.1:5/?token=" + launch
+	// The body and form elements of ui/shell and ui/product's page.
+	html := `<html><body hx-headers="{&quot;X-Dsh-Tab&quot;:&quot;tab1&quot;,&quot;X-DSH-Token&quot;:&quot;` + form + `&quot;}">` +
+		`<form id="update-check" hx-post="/product/update/check" hx-headers="{&quot;X-DSH-Token&quot;:&quot;` + form + `&quot;}">` +
+		`<input type="hidden" name="_token" value="` + form + `"><button id="update-check-now"></button></form></body></html>`
+	page := func() *fakePage {
+		return &fakePage{
+			resets: `["/live?a=1&token=` + launch + ` late"]`,
+			html:   html,
+			ev: browser.Evidence{
+				ConsoleErrors: []string{"error (network): Failed to load resource: 403 at " + link + ":0", "error: refused " + form},
+				Violations: []browser.Violation{
+					{Directive: "form-action", BlockedURI: "http://127.0.0.1:5/x?_token=" + form, DocumentURI: link, SourceFile: link, Line: 7, Sample: html},
+					{Directive: "connect-src", BlockedURI: "http://127.0.0.1:5/" + form, SourceFile: "http://127.0.0.1:5/" + launch, Line: 8},
+				},
+				Requests: []browser.Request{{Method: "GET", URL: link, Failed: "refused " + link}},
+				Messages: []browser.Message{{URL: "http://127.0.0.1:5/live?token=" + launch}},
+				Faults:   []string{"no decode: " + html},
+			},
+		}
 	}
-	stub := overStubs(t, p)
+	clean := func(where, text string) {
+		t.Helper()
+		if strings.Contains(text, "s3cr3t") || strings.Contains(text, "f0f1e2d3") || strings.Contains(text, "stubtoken") {
+			t.Errorf("%s holds a token", where)
+		}
+	}
+
+	stub := overStubs(t, page())
 	rec := &recordingTB{TB: t}
 	var w Tripwires
 	rec.run(func(tb testing.TB) { w = Start(tb, Options{Binary: stub}).Stop() })
 	if len(w.ConsoleErrors) != 2 || len(w.Resets) != 1 || len(rec.errs) != 2 || !strings.Contains(rec.errs[0], "/?token=REDACTED:0") {
 		t.Fatalf("%d console errors, %d resets, %d failures: want 2, 1 and 2, the first naming the link redacted", len(w.ConsoleErrors), len(w.Resets), len(rec.errs))
 	}
-	clean := func(where, text string) {
-		if strings.Contains(text, "s3cr3t") || strings.Contains(text, "f0rm") || strings.Contains(text, "stubtoken") {
-			t.Errorf("%s holds a token", where)
-		}
-	}
-	clean("the test's output", strings.Join(rec.errs, "\n"))
+	clean("the test's output", strings.Join(append(rec.errs, rec.logs...), "\n"))
 	clean("the record", strings.Join(append(w.ConsoleErrors, w.Resets...), "\n"))
 	files, err := os.ReadDir(t.ArtifactDir())
 	if err != nil || len(files) != 4 {
@@ -288,17 +303,59 @@ func TestAFailedRunPrintsAndSavesNoToken(t *testing.T) {
 			t.Fatal(err)
 		}
 		clean(f.Name(), string(b))
+		if f.Name() == "page.html" && !strings.Contains(string(b), `X-DSH-Token&quot;:&quot;REDACTED&quot;}`) {
+			t.Error("page.html lost the markup around the form token")
+		}
 	}
 
+	// A lane test prints the page's errors itself, before Stop has run.
+	overStubs(t, page())
 	rec = &recordingTB{TB: t}
 	rec.run(func(tb testing.TB) {
-		quietT{tb}.Logf("stderr: %s", link)
-		quietT{tb}.Fatalf("terminal: %s", link)
+		in := Start(tb, Options{Binary: stub})
+		in.checkPage(tb)
+		in.quiet(tb).Log("sent", form)
+		in.quiet(tb).Fatal(errors.New("navigate " + link))
 	})
-	if len(rec.logs) != 1 || len(rec.fatals) != 1 {
-		t.Fatalf("%d logs, %d fatals, want one each", len(rec.logs), len(rec.fatals))
+	if len(rec.errs) != 4 || len(rec.logs) != 1 || len(rec.fatals) != 1 || !strings.Contains(rec.errs[2], "form-action blocked http://127.0.0.1:5/x?_token=REDACTED at ") {
+		t.Fatalf("%d errors, %d logs, %d fatals: want 4, 1 and 1, the third error naming the violation", len(rec.errs), len(rec.logs), len(rec.fatals))
 	}
+	clean("the page's errors", strings.Join(rec.errs, "\n"))
 	clean("the log", rec.logs[0]+rec.fatals[0])
+	ev, err := json.Marshal((&Instance{page: page(), known: new(secrets)}).evidence())
+	if err != nil {
+		t.Fatal(err)
+	}
+	clean("the page's record", string(ev))
+}
+
+// TestRedactFindsAFormTokenInEveryQuoting: the header stands as JSON in an
+// attribute, whose quotes the template and Chrome escape differently, and in a
+// console message plain or escaped again; the value alone is known afterwards.
+func TestRedactFindsAFormTokenInEveryQuoting(t *testing.T) {
+	form := strings.Repeat("f0f1e2d3", 8)
+	for _, s := range []string{
+		`hx-headers="{&quot;X-DSH-Token&quot;:&quot;` + form + `&quot;}"`,
+		`hx-headers="{&#34;X-DSH-Token&#34;:&#34;` + form + `&#34;}"`,
+		`{"If-Match":"3","X-DSH-Token":"` + form + `"}`,
+		`"{\"X-DSH-Token\": \"` + form + `\"}"`,
+		`x-dsh-token: ` + form,
+		`headers.set('X-DSH-Token', '` + form + `')`,
+		`<input name="_token" type="hidden" value="` + form + `">`,
+		"name=\"_token\"\r\n\r\n" + form + "\r\n",
+		`_token=` + form + `&a=1`,
+	} {
+		k := new(secrets)
+		if got := k.redact(s); strings.Contains(got, form) || !strings.Contains(got, "REDACTED") {
+			t.Errorf("redact(%q) kept the token", strings.ReplaceAll(s, form, "FORM"))
+		}
+		if got := k.redact("bare " + form); got != "bare REDACTED" {
+			t.Errorf("after %q the bare token was kept", strings.ReplaceAll(s, form, "FORM"))
+		}
+	}
+	if in := `<b data-token="x">token</b> X-DSH-Token`; new(secrets).redact(in) != in {
+		t.Errorf("redact changed %q, which names no credential", in)
+	}
 }
 
 // TestStubTreeAndHomeGoAfterAFailedRun is TC-15s's cleanup and timeout case
