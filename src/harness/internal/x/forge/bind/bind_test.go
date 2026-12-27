@@ -189,6 +189,8 @@ func TestCommandsAndOutputsBindWhatTheyName(t *testing.T) {
 		{"create beside a file after tail's number", ran("gh pr create --fill | tail -5 123", pr7, ""), nil},
 		{"create cut within its address", ran("gh pr create --fill | head -c 29", "https://github.com/o/r/pull/7", ""), nil},
 		{"push beside a file named like a number", ran("git push 2>&1 | tail 123", pushed, ""), nil},
+		{"create with --dry-run=false", ran("gh pr create --fill --dry-run=false", pr7, ""), []string{"created " + url7}},
+		{"create with --dry-run, then for real", ran("gh pr create --dry-run -t x -F b.md && gh pr create -t x -F b.md", "body:\nhttps://github.com/o/r/pull/5\n"+pr7, ""), nil},
 		{"create that failed", shelltools.Result{Command: "gh pr create", Outcome: "exited", ExitCode: 1, Stdout: shelltools.Stream{Tail: pr7}}, nil},
 		{"create that was cut off", shelltools.Result{Command: "gh pr create", Outcome: "timed-out", Stdout: shelltools.Stream{Tail: pr7}}, nil},
 		{"create whose end is hidden", ran("gh pr create || true", pr7, ""), nil},
@@ -247,6 +249,7 @@ func TestOnlyAConfirmedPushIsLookedUp(t *testing.T) {
 	partly := pushed + " ! [rejected]        main -> main (fetch first)\nerror: failed to push some refs to 'github.com:o/r.git'\nhint: Updates were rejected\n"
 	failed := ran("git push --all", "", partly)
 	failed.ExitCode = 1
+	const tried = "Would have created a Pull Request with:\ntitle:\tx\nbody:\nFollow-up to\nhttps://github.com/o/r/pull/5\n"
 	killed := ran("git push", "", pushed)
 	killed.Outcome = "timed-out"
 	for i, c := range []struct {
@@ -271,6 +274,8 @@ func TestOnlyAConfirmedPushIsLookedUp(t *testing.T) {
 		{"-n", ran("git push -n", "", pushed), false},
 		{"-n joined", ran("git push -un origin fix/a", "", pushed), false},
 		{"--dry-run, then another", ran("git push -n origin fix/a && git push origin b", "", pushed+"To github.com:o/r.git\n * [new branch]      b -> b\n"), false},
+		{"create --dry-run", ran("gh pr create --dry-run -t x --body-file b.md", tried, ""), false},
+		{"create --dry-run=true", ran("gh pr create --dry-run=true -t x --body-file b.md", tried, ""), false},
 		{"a fetch after it", ran("git push && git fetch", "", "To github.com:o/r.git\n - [deleted]         x\nFrom github.com:o/r\n * [new branch]      fix/a -> fix/a\n"), false},
 	} {
 		id := fmt.Sprint("s", i)

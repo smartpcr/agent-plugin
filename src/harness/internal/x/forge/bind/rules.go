@@ -40,14 +40,16 @@ var (
 // ok says that the line ended with status 0. The output is read only when every
 // command of the line is known to print nothing else that looks like an answer.
 // The reports of several pushes cannot be told apart, so one that is not known
-// to have succeeded, or that only tried, leaves them all unread. A command that
+// to have succeeded, or that only tried, leaves them all unread. A creation that
+// only tried prints the text it was given, which can hold any address, so it is
+// a command like any other and leaves the output unread. A command that
 // only names a change request prints nothing that confirms it, so one whose
 // status a pager took is no evidence.
 func read(f forge.Service, cmds []command, ok bool, out output) (named []found, pushed []push) {
 	creates, pushes, unsure, clean, tags := false, false, false, true, false
 	for _, c := range cmds {
 		switch git := gitArgs(c); {
-		case c.is("gh", "pr", "create"), c.is("glab", "mr", "create"):
+		case c.is("gh", "pr", "create") && !dryCreate(c), c.is("glab", "mr", "create"):
 			creates = creates || ok && c.done
 		case len(git) > 0 && git[0] == "push":
 			pushes = true
@@ -84,6 +86,16 @@ func read(f forge.Service, cmds []command, ok bool, out output) (named []found, 
 func dryRun(push []string) bool {
 	return slices.ContainsFunc(push, func(w string) bool {
 		return strings.HasPrefix(w, "--dr") || strings.HasPrefix(w, "-") && !strings.HasPrefix(w, "--") && strings.Contains(w, "n")
+	})
+}
+
+// dryCreate reports whether a gh pr create only tries. gh takes no shortened
+// long option; a value that is not a plain false counts.
+func dryCreate(c command) bool {
+	return slices.ContainsFunc(c.words, func(w string) bool {
+		value, has := strings.CutPrefix(w, "--dry-run=")
+		on, err := strconv.ParseBool(value)
+		return w == "--dry-run" || has && (on || err != nil)
 	})
 }
 
