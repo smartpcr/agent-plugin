@@ -146,7 +146,7 @@ func ttcHandOver[T any](name string, key cordis.ServiceKey[T], got chan<- T) cat
 }
 
 // ttcRouteItem registers ttcFakeRoute, answering through tr, on llm.runtime.
-func ttcRouteItem(tr *fakemodel.Transport) catalog.Item {
+func ttcRouteItem(tr http.RoundTripper) catalog.Item {
 	return catalog.Item{Name: "x.route", Component: cordis.Define("x.route", func(ctx *cordis.Context, _ cordis.None) error {
 		rt, err := llm.RuntimeKey.Get(ctx)
 		if err != nil {
