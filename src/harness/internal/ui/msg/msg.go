@@ -302,6 +302,8 @@ const (
 	FeatureGuideWorktreeDesc             Key = "feature-guide.worktree.description"
 	FeatureGuideWebhook                  Key = "feature-guide.webhook"
 	FeatureGuideWebhookDesc              Key = "feature-guide.webhook.description"
+	FeatureGuideTermtools                Key = "feature-guide.termtools"
+	FeatureGuideTermtoolsDesc            Key = "feature-guide.termtools.description"
 )
 
 // The answer-feedback control (Stage 8.4, C152 over C141): the rating pair and
@@ -1288,7 +1290,7 @@ var keys = []Key{
 	FeatureGuideReasoningTranslation, FeatureGuideReasoningTranslationDesc, FeatureGuideFeatureGuide, FeatureGuideFeatureGuideDesc,
 	FeatureGuideBrowser, FeatureGuideBrowserDesc, FeatureGuideComputerMCP, FeatureGuideComputerMCPDesc,
 	FeatureGuideHooks, FeatureGuideHooksDesc, FeatureGuideWorktree, FeatureGuideWorktreeDesc,
-	FeatureGuideWebhook, FeatureGuideWebhookDesc,
+	FeatureGuideWebhook, FeatureGuideWebhookDesc, FeatureGuideTermtools, FeatureGuideTermtoolsDesc,
 	FeedbackSessionOpen, FeedbackSessionText, FeedbackAttach, FeedbackSubmit, FeedbackExport, FeedbackNotSent, FeedbackSent, FeedbackNoUpload, FeedbackPending, FeedbackUploading, FeedbackUploadEnded, FeedbackUploadReplaced, FeedbackUploadUnrecorded,
 	FeedbackUp, FeedbackDown, FeedbackClear, FeedbackNote, FeedbackRemark, FeedbackSave, FeedbackCategoryGeneral,
 	FeedbackCategoryBug, FeedbackCategoryIdea, FeedbackTooLong, FeedbackTextLength, FeedbackKept, FeedbackQueued, FeedbackChanged,
