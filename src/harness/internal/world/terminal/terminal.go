@@ -420,7 +420,7 @@ func (s *Service) TakeOver(person Owner, id string) error {
 // Send types req.Input and waits for a readiness tier. One send runs at a time
 // per session; a second is refused with terminal/send-busy. When a person takes
 // the terminal over meanwhile, Send returns what it read so far with a
-// terminal/person-control error.
+// terminal/person-control error; when ctx ends, with ctx's cause.
 func (s *Service) Send(ctx context.Context, owner Owner, id string, req SendRequest) (Result, error) {
 	ses, err := s.commanded(owner, id)
 	if err != nil {

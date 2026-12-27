@@ -476,6 +476,10 @@ func (t *Tools) Send(ctx context.Context, in SendIn, run htools.Run) (SendOut, e
 
 // sendJob starts in as a job that ends when the terminal waits for input again
 // or its program ends. Silence does not end it: a long build may print nothing.
+// So where stdin_wait is not detected (it is Linux only), a program that asks
+// for input keeps the job running until jobTimeout; jobText tells the model to
+// look for that and stop the job. The job's output is written once, as it ends:
+// what the terminal showed since the send, also when the job was stopped.
 func (t *Tools) sendJob(ctx context.Context, reg jobs.Registry, in SendIn, run htools.Run) (SendOut, error) {
 	// A terminal the send could not type into is refused now, not in the job.
 	b, err := t.input(ctx, in, run)

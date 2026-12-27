@@ -367,6 +367,32 @@ func TestABackgroundSendIsAJobThatEndsAtThePrompt(t *testing.T) {
 		t.Fatalf("the job's output = %+v, %v", r, err)
 	}
 
+	// A program that asks for input where that is not detected: the job goes on
+	// until it is stopped, keeps the question and frees the terminal.
+	out, err = tl.sendJob(ctx, reg, SendIn{SessionID: id, Text: "Password: "}, caller)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(time.Millisecond) {
+		if r, err := tl.Read(ctx, ReadIn{SessionID: id}, caller); err != nil || time.Now().After(deadline) {
+			t.Fatalf("the question never showed: %+v, %v", r, err)
+		} else if strings.Contains(r.Text, "Password:") {
+			break
+		}
+	}
+	if _, err := reg.Kill(jobs.ID(out.JobID), as, ""); err != nil {
+		t.Fatal(err)
+	}
+	if v, err := reg.Wait(ctx, jobs.ID(out.JobID), as); err != nil || v.Status != jobs.StatusKilled {
+		t.Fatalf("the stopped job = %+v, %v", v, err)
+	}
+	if r, err := reg.ReadAt(jobs.ID(out.JobID), 0, as); err != nil || !strings.Contains(string(r.Text), "Password:") {
+		t.Fatalf("the stopped job's output = %+v, %v; want what the terminal showed", r, err)
+	}
+	if _, err := tl.Send(ctx, SendIn{SessionID: id, Text: "answer \x1b]133;D\x07$ "}, caller); err != nil {
+		t.Fatalf("the answer after the stop: %v", err)
+	}
+
 	if err := terms.TakeOver("user:s1", id); err != nil {
 		t.Fatal(err)
 	}

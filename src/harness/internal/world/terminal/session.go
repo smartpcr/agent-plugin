@@ -560,7 +560,7 @@ func (s *session) send(ctx context.Context, owner Owner, req SendRequest) (Resul
 			return res, nil
 		case <-ctx.Done():
 			idleTimer.Stop()
-			return Result{}, context.Cause(ctx)
+			return s.since(mark), context.Cause(ctx)
 		}
 		idleTimer.Stop()
 	}

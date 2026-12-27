@@ -40,7 +40,10 @@ const SectionText = "Use the terminal_* tools for a program that needs a real te
 const sendText = "Type into one of your terminals: text, then keys, then Enter when submit is true. It waits until the terminal is ready for input again, is quiet, or 30 seconds passed," +
 	" and returns what it showed since, and the reason the wait ended (prompt, stdin_wait, inferred_idle, timeout or session_exit). To run a command, set submit."
 
-const jobText = " With run_in_background true it returns a job id at once, and the job ends when the terminal waits for input again; job_output reads what it showed."
+const jobText = " With run_in_background true it returns a job id at once, and the job ends when the terminal is back at its prompt, its program ends or an hour passed." +
+	" It also ends when the program asks for input, but only where the system can tell; elsewhere the job goes on and further sends fail with terminal/send-busy." +
+	" So check " + ReadName + " while the job runs: if the program is asking for input, stop the job with " + jobtools.KillName + ", which leaves the program running, and answer with another send." +
+	" " + jobtools.OutputName + " has what the terminal showed only once the job has ended or was stopped."
 
 // Declarations is the tool set; reg, when set, gives terminal_send its job form
 // in a step view that holds the job tools too: without them the model could

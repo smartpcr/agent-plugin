@@ -535,6 +535,27 @@ func TestPromptNeedsTheShellInTheForeground(t *testing.T) {
 	}
 }
 
+// A Send cancelled while it waits returns what the program printed until then.
+//
+//dsh:test DH-T-EXEC-10
+func TestACancelledSendReturnsWhatWasShown(t *testing.T) {
+	b := &fakeBackend{prompt: "$ "}
+	s := newService(t, b)
+	info := open(t, s, "alice")
+	c := b.conn(0)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	c.onTyped(t, func() {
+		c.write(t, "run\r\nPassword: ")()
+		waitSeq(t, s, "alice", info.ID, info.Seq+1)
+		cancel()
+	})
+	r, err := s.Send(ctx, "alice", info.ID, terminal.SendRequest{Input: []byte("run\r"), Idle: time.Minute, Timeout: time.Minute})
+	if !errors.Is(err, context.Canceled) || r.Ready != "" || !strings.Contains(r.Text, "Password:") {
+		t.Fatalf("the cancelled Send = %+v, %v; want the text shown and the cancellation", r, err)
+	}
+}
+
 // A Send from an earlier Mark reads from there: the output a command printed
 // before it timed out is in the interrupt Send's text.
 //
