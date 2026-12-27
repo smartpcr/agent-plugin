@@ -269,7 +269,7 @@ func actorOf(ctx context.Context) Actor {
 type Resolver struct {
 	cfg  Config
 	deps Deps
-	// Ceilings bound what is issued per session (sandbox.Capper).
+	// Ceilings bound what is issued per session (sandbox.Capper, Confiner).
 	sandbox.Ceilings
 
 	mu sync.Mutex
@@ -287,6 +287,7 @@ var (
 	_ sandbox.Resolver = (*Resolver)(nil)
 	_ sandbox.Capper   = (*Resolver)(nil)
 	_ sandbox.Clamper  = (*Resolver)(nil)
+	_ sandbox.Confiner = (*Resolver)(nil)
 )
 
 // New returns a resolver over cfg and deps; cfg must validate and deps.Owner be
@@ -481,7 +482,8 @@ func (r *Resolver) issue(ctx context.Context, s session.ID, m sandbox.Mode, n Ne
 }
 
 // roots are the workspace-write roots of session s: workspace, configured
-// roots, grants, scratch; each path once, under its first source.
+// roots, grants, scratch; each path once, under its first source. All but
+// scratch lie inside the session's confinement, if it has one.
 func (r *Resolver) roots(ctx context.Context, s session.ID) ([]sandbox.WriteRoot, error) {
 	var out []sandbox.WriteRoot
 	if r.deps.Workdir != nil {
@@ -493,9 +495,14 @@ func (r *Resolver) roots(ctx context.Context, s session.ID) ([]sandbox.WriteRoot
 		if err != nil {
 			return nil, err
 		}
-		out = addRoot(out, root, sandbox.SourceWorkspace)
+		if r.Permits(s, root) {
+			out = addRoot(out, root, sandbox.SourceWorkspace)
+		}
 	}
 	for _, p := range r.cfg.ExtraWriteRoots {
+		if !r.Permits(s, p) {
+			continue
+		}
 		if err := r.checkRoot(ctx, p); err != nil {
 			return nil, err
 		}
@@ -504,7 +511,9 @@ func (r *Resolver) roots(ctx context.Context, s session.ID) ([]sandbox.WriteRoot
 	r.mu.Lock()
 	grants := make([]string, 0, len(r.grants[s]))
 	for _, g := range r.grants[s] {
-		grants = append(grants, *g)
+		if r.Permits(s, *g) {
+			grants = append(grants, *g)
+		}
 	}
 	r.mu.Unlock()
 	for _, p := range grants {
