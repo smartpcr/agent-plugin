@@ -58,6 +58,10 @@ type Spec struct {
 	// Sandbox is the mode the child asks for; "" is its creator's. The child
 	// runs at most at its creator's mode whatever it asks (the delegation cap).
 	Sandbox sandbox.Mode
+	// Isolation is the target's choice of where the child works: "" or
+	// IsolationNone for its creator's directory, IsolationWorktree for a Git
+	// worktree of its own, refused with CodeIsolation where there can be none.
+	Isolation string
 	// Notify is parent delivery: at S7 the creator is sent the settlement
 	// notice, and a creator that is itself a run is not closed while a run it
 	// created this way is unsettled (DH-T-SUBAGENT-4).
@@ -217,6 +221,9 @@ type Result struct {
 	// Confined is how the host confirmed an external run's start was
 	// confined, copied into subagent/settled; "" for a local child.
 	Confined Confined
+	// Worktree is what an isolated run left, copied into subagent/settled; nil
+	// for a child in its creator's directory.
+	Worktree *Worktree
 }
 
 // Confined is an external run's confinement in subagent/settled: what the
@@ -332,6 +339,10 @@ const (
 	// started directly or is older than its minimum version; refused before
 	// any task text is sent (DH-D-SUBAGENT-8).
 	CodeUnavailable Code = "subagent/unavailable"
+	// CodeIsolation refuses an isolated start where no worktree can be made (no
+	// Git repository, or no worktree seam), and a follow-up whose checkout is
+	// gone; nothing starts and nothing falls back to the creator's directory.
+	CodeIsolation Code = "subagent/isolation-unavailable"
 )
 
 // Error is a subagent error with a closed code.
@@ -378,6 +389,7 @@ var (
 	// ErrUnavailable is wrapped by a Runner's start error for a product that
 	// is not there; the start then fails with CodeUnavailable.
 	ErrUnavailable = &Error{Code: CodeUnavailable}
+	ErrIsolation   = &Error{Code: CodeIsolation}
 )
 
 func errorf(c Code, err error, format string, args ...any) error {

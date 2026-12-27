@@ -2,6 +2,7 @@ package subagenttools_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"slices"
@@ -215,6 +216,32 @@ func TestRunnerTargetRefusesWhatItsRunnerLacks(t *testing.T) {
 	}
 	if err := load(subagenttools.Config{Fork: true}, all); err == nil {
 		t.Error("a runner target with fork loaded")
+	}
+}
+
+// DH-D-SUBAGENT-10: isolation is the target's configuration, not the model's
+// choice: its children are started isolated, the tool's schema has no such
+// argument, and a value there is none of is refused as the target loads.
+//
+//dsh:test DH-T-SUBAGENT-32
+func TestTargetIsolatesItsChildren(t *testing.T) {
+	rt := &fakeRT{}
+	tg := subagenttools.NewTarget(rt, nil, subagenttools.Config{Isolation: subagent.IsolationWorktree}, nil, local.Spawn())
+	d, err := tg.Declaration()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if offered := must(json.Marshal(d.Schema())); strings.Contains(string(offered), "isolation") {
+		t.Fatalf("the model is offered the isolation: %s", offered)
+	}
+	if _, err := tg.Delegate(context.Background(), subagenttools.DelegateIn{Description: "fix", Prompt: "fix it"}, lead); err != nil {
+		t.Fatal(err)
+	}
+	if got := rt.starts[0].Isolation; got != subagent.IsolationWorktree {
+		t.Fatalf("started with isolation %q", got)
+	}
+	if err := (subagenttools.Config{Isolation: "container"}).Validate(nil); !errors.Is(err, subagent.ErrInvalid) {
+		t.Fatalf("isolation container = %v", err)
 	}
 }
 

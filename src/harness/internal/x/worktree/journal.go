@@ -174,12 +174,13 @@ func (j *journal) hold(ctx context.Context, o Op, own string) error {
 }
 
 // claim turns o from the state it was read in into running kind; false when
-// another operation changed it first. used is true when a cleanup finds another
-// session in the worktree: next is then retained, and nothing is left to write,
-// since from here on that session may leave and another host clean up. The enter
-// rows in idle do not count while they are as they were read; a session that comes
-// back writes its row again.
-func (j *journal) claim(ctx context.Context, o Op, kind Kind, idle map[string]Op) (next Op, ok, used bool, err error) {
+// another operation changed it first. used is true when a cleanup, or a child's
+// rejoin, finds a session other than self in the worktree. For a cleanup next is
+// then retained, and nothing is left to write, since from here on that session may
+// leave and another host clean up; a rejoin leaves o as it was. The enter rows in
+// idle do not count while they are as they were read; a session that comes back
+// writes its row again.
+func (j *journal) claim(ctx context.Context, o Op, kind Kind, self session.ID, idle map[string]Op) (next Op, ok, used bool, err error) {
 	err = j.ns.Update(ctx, func(tx *kv.Txn[Op]) error {
 		next, ok, used = o, false, false
 		next.Kind, next.State, next.Reason, next.Error = kind, Running, "", ""
@@ -188,15 +189,18 @@ func (j *journal) claim(ctx context.Context, o Op, kind Kind, idle map[string]Op
 		if err != nil || !found || cur != o {
 			return err
 		}
-		if kind == KindCleanup {
+		if kind != KindRestore {
 			if err := each(tx, func(x Op) error {
-				used = used || x.Kind == KindEnter && x.Session != o.Session && same(x.Path, o.Path) && idle[x.ID] != x
+				used = used || x.Kind == KindEnter && x.Session != self && same(x.Path, o.Path) && idle[x.ID] != x
 				return nil
 			}); err != nil {
 				return err
 			}
 		}
 		if ok = !used; used {
+			if kind != KindCleanup {
+				return nil
+			}
 			next.State, next.Reason = Retained, ReasonReferenced
 		}
 		return tx.Put(o.ID, next)
