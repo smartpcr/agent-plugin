@@ -120,27 +120,32 @@ func (e endedTB) Context() context.Context {
 }
 
 // TestLaneWaitForPrintsNoToken: a wait that times out prints what the page shows,
-// so a form token the page also holds is blanked in it. The run knows no page and
-// no token here, as with a second browser, which is a peer with its own token.
+// so a form token the page also holds is blanked in it, in the run's own browser
+// and in a second one, which is a peer with a token of its own that the run has
+// never seen.
 func TestLaneWaitForPrintsNoToken(t *testing.T) {
-	token := strings.Repeat("f0f1e2d3", 8)
-	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "text/html")
-		fmt.Fprintf(w, `<body hx-headers="{&#34;X-DSH-Token&#34;:&#34;%s&#34;}"><div id="transcript"><article class="t-node" id="n1">sent %s</article></div>`, token, token)
-	}))
-	t.Cleanup(s.Close)
-	b := scenario.OpenBrowser(t, filepath.Join(t.TempDir(), "profile"))
-	if err := b.Navigate(s.URL); err != nil {
-		t.Fatal(err)
+	serve := func(token string) string {
+		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "text/html")
+			fmt.Fprintf(w, `<body hx-headers="{&#34;X-DSH-Token&#34;:&#34;%s&#34;}"><div id="transcript"><article class="t-node" id="n1">sent %s</article></div>`, token, token)
+		}))
+		t.Cleanup(s.Close)
+		return s.URL
 	}
-	rec := &recordingTB{TB: t}
-	rec.run(func(testing.TB) {
-		(&laneRun{in: &Instance{known: new(secrets)}, b: b}).waitFor(endedTB{rec}, "nothing", "false")
-	})
-	if len(rec.fatals) != 1 || !strings.Contains(rec.fatals[0], "sent REDACTED") {
-		t.Errorf("%d failures, want one that quotes the transcript with the token blanked", len(rec.fatals))
-	}
-	if strings.Contains(strings.Join(rec.fatals, ""), token) {
-		t.Error("the timeout prints the form token")
+	own := scenario.OpenBrowser(t, filepath.Join(t.TempDir(), "own"))
+	in := &Instance{known: new(secrets), page: chromium{own}}
+	for i, b := range []*scenario.Browser{own, scenario.OpenBrowser(t, filepath.Join(t.TempDir(), "second"))} {
+		token := strings.Repeat([]string{"f0f1e2d3", "a4b5c6d7"}[i], 8)
+		if err := b.Navigate(serve(token)); err != nil {
+			t.Fatal(err)
+		}
+		rec := &recordingTB{TB: t}
+		rec.run(func(testing.TB) { (&laneRun{in: in, b: b}).waitFor(endedTB{rec}, "nothing", "false") })
+		if len(rec.fatals) != 1 || !strings.Contains(rec.fatals[0], "sent REDACTED") {
+			t.Errorf("browser %d: %d failures, want one that quotes the transcript with the token blanked", i, len(rec.fatals))
+		}
+		if strings.Contains(strings.Join(rec.fatals, ""), token) {
+			t.Errorf("browser %d: the timeout prints the form token", i)
+		}
 	}
 }

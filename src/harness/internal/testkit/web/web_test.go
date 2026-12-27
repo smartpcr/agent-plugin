@@ -397,25 +397,28 @@ func TestStartKnowsItsLaunchToken(t *testing.T) {
 // TestRedactFindsAFormTokenInEveryQuoting: the header stands as JSON in an
 // attribute, whose quotes the template and Chrome escape differently, and in a
 // console message plain or escaped again; the value alone is known afterwards.
+// The value that is not hex is blanked only through its name, then as learned:
+// the shape rule would hide a quoting the kit fails to read.
 func TestRedactFindsAFormTokenInEveryQuoting(t *testing.T) {
-	form := strings.Repeat("f0f1e2d3", 8)
-	for _, s := range []string{
-		`hx-headers="{&quot;X-DSH-Token&quot;:&quot;` + form + `&quot;}"`,
-		`hx-headers="{&#34;X-DSH-Token&#34;:&#34;` + form + `&#34;}"`,
-		`{"If-Match":"3","X-DSH-Token":"` + form + `"}`,
-		`"{\"X-DSH-Token\": \"` + form + `\"}"`,
-		`x-dsh-token: ` + form,
-		`headers.set('X-DSH-Token', '` + form + `')`,
-		`<input name="_token" type="hidden" value="` + form + `">`,
-		"name=\"_token\"\r\n\r\n" + form + "\r\n",
-		`_token=` + form + `&a=1`,
-	} {
-		k := new(secrets)
-		if got := k.redact(s); strings.Contains(got, form) || !strings.Contains(got, "REDACTED") {
-			t.Errorf("redact(%q) kept the token", strings.ReplaceAll(s, form, "FORM"))
-		}
-		if got := k.redact("bare " + form); got != "bare REDACTED" {
-			t.Errorf("after %q the bare token was kept", strings.ReplaceAll(s, form, "FORM"))
+	for _, form := range []string{strings.Repeat("f0f1e2d3", 8), "synthetic-form_token-that-is-not-hex"} {
+		for _, s := range []string{
+			`hx-headers="{&quot;X-DSH-Token&quot;:&quot;` + form + `&quot;}"`,
+			`hx-headers="{&#34;X-DSH-Token&#34;:&#34;` + form + `&#34;}"`,
+			`{"If-Match":"3","X-DSH-Token":"` + form + `"}`,
+			`"{\"X-DSH-Token\": \"` + form + `\"}"`,
+			`x-dsh-token: ` + form,
+			`headers.set('X-DSH-Token', '` + form + `')`,
+			`<input name="_token" type="hidden" value="` + form + `">`,
+			"name=\"_token\"\r\n\r\n" + form + "\r\n",
+			`_token=` + form + `&a=1`,
+		} {
+			k := new(secrets)
+			if got, want := k.redact(s), strings.ReplaceAll(s, form, redacted); got != want {
+				t.Errorf("redact(%q) = %q, want only the token blanked", strings.ReplaceAll(s, form, "FORM"), strings.ReplaceAll(got, form, "FORM"))
+			}
+			if got := k.redact("bare " + form); got != "bare REDACTED" {
+				t.Errorf("after %q the bare token was kept", strings.ReplaceAll(s, form, "FORM"))
+			}
 		}
 	}
 	if in := `<b data-token="x">token</b> X-DSH-Token`; new(secrets).redact(in) != in {
