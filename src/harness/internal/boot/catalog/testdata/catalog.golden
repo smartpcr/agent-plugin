@@ -182,6 +182,8 @@ x.browser.cdp               X     browsercdp.Config         -                   
 x.browser.mcp               X     browsermcp.Config         -                                                                   -     all
 x.computer.mcp              X     computermcp.Config        -                                                                   -     all
 x.hooks                     X     hooks.Config              x.hooks                                                             -     all
+x.oar                       X     oar.Config                -                                                                   -     all
+x.ralph                     X     ralph.Config              -                                                                   -     all
 x.session-share             X     sessionshare.Config       x.session-share                                                     -     all
 x.terminal.tools            X     termtools.Config          -                                                                   -     all
 x.webhook                   X     webhook.Config            x.webhook,x.webhook.ingress                                         -     all

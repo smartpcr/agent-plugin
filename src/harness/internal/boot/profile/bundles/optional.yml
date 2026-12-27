@@ -563,6 +563,23 @@
   reason: >-
     The GitHub endpoint on that listener; it needs a webhook secret, so only the
     optional bundle x.webhook, turned on, mounts it.
+# The fresh-agent loop (X5, DH-D-XHOOKS-6, C218) starts up to 64 children on one
+# request; only the default-off optional bundle x.ralph mounts it.
+- name: x.ralph
+  owner: X5
+  reason: >-
+    The ralph tool, a run of fresh agents on one objective that a person asks for;
+    a run can spend hours of model use, so only the optional bundle x.ralph, turned
+    on, mounts it.
+# The OAR runner (X5, DH-D-XHOOKS-7, C219) starts an OAR the operator installed, and
+# the native agent under it, outside dsh's sandbox (DH-ADR-23). It has no bundle: it
+# needs the runtime to drive and the launch arguments that restrict it.
+- name: x.oar
+  owner: X5
+  reason: >-
+    A subagent runner over an operator-installed OAR, unconfined by decision
+    (DH-ADR-23); a layer that names a runtime inserts it, with a tool.subagent
+    instance whose runner is oar.
 # The OTLP log exporter (DH-D-HOST-5, C140) sends records off the machine to an
 # endpoint the user names; it has no default destination (NG-M4-8), so no
 # shipped profile mounts it and a layer that configures an endpoint inserts it.

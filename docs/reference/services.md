@@ -308,6 +308,8 @@ Every component a layer may name, the config type it takes, the services it prov
 | `x.browser.mcp` | `browsermcp.Config` |  |  | all |
 | `x.computer.mcp` | `computermcp.Config` |  |  | all |
 | `x.hooks` | `hooks.Config` | `x.hooks` |  | all |
+| `x.oar` | `oar.Config` |  |  | all |
+| `x.ralph` | `ralph.Config` |  |  | all |
 | `x.session-share` | `sessionshare.Config` | `x.session-share` |  | all |
 | `x.terminal.tools` | `termtools.Config` |  |  | all |
 | `x.webhook` | `webhook.Config` | `x.webhook`, `x.webhook.ingress` |  | all |

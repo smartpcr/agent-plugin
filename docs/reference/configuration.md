@@ -1121,6 +1121,34 @@ No fields.
 | `toolAliases` | object |  |  |  |
 | `bash` | string |  |  |  |
 
+## x.oar
+
+| Field | Kind | Required | Live | Secret |
+|---|---|---|---|---|
+| `name` | string |  |  |  |
+| `runtime` | string | yes |  |  |
+| `node` | string |  |  |  |
+| `package` | string |  |  |  |
+| `model` | string |  |  |  |
+| `effort` | string |  |  |  |
+| `launchArgs` | array or null |  |  |  |
+| `allowPermissionBypass` | boolean |  |  |  |
+| `env` | object |  |  |  |
+| `maxDuration` | string |  |  |  |
+| `stopGrace` | string |  |  |  |
+
+## x.ralph
+
+| Field | Kind | Required | Live | Secret |
+|---|---|---|---|---|
+| `provider` | string |  |  |  |
+| `maxRounds` | integer |  |  |  |
+| `maxHandoffBytes` | integer |  |  |  |
+| `maxResultBytes` | integer |  |  |  |
+| `roundRetries` | integer or null |  |  |  |
+| `maxDuration` | string |  |  |  |
+| `maxTokens` | integer |  |  |  |
+
 ## x.session-share
 
 | Field | Kind | Required | Live | Secret |

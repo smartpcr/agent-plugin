@@ -1,0 +1,204 @@
+package ralph
+
+import (
+	"context"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/smartpcr/agent-plugin/src/go/cordis"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/agent/driver"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/human"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/scope"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/memstore"
+	fakemodel "github.com/smartpcr/agent-plugin/src/harness/internal/testkit/model"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/tools"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/tools/core"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/tools/prompt"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/sandboxtest"
+)
+
+func must[T any](v T, err error) T {
+	if err != nil {
+		panic(err)
+	}
+	return v
+}
+
+// neverDone is a scripted subagent runner: every child reports that work is left.
+type neverDone struct {
+	caps subagent.Capabilities
+	mu   sync.Mutex
+	got  []subagent.RunRequest
+}
+
+func (*neverDone) Provider() string                      { return "scripted" }
+func (n *neverDone) Capabilities() subagent.Capabilities { return n.caps }
+func (n *neverDone) Start(_ context.Context, r subagent.RunRequest) (subagent.Running, error) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.got = append(n.got, r)
+	return ended{}, nil
+}
+
+func (n *neverDone) requests() []subagent.RunRequest {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.got
+}
+
+type ended struct{}
+
+func (ended) Done() <-chan struct{} {
+	c := make(chan struct{})
+	close(c)
+	return c
+}
+func (ended) Result() subagent.Result { return *says(goOn) }
+
+// rig is x.ralph over the real tool pipeline, prompt, driver and subagent
+// manager, with a scripted model and runner.
+type rig struct {
+	t    *testing.T
+	lead agent.Handle
+	sess session.Service
+	tr   *fakemodel.Transport
+}
+
+func newRig(t *testing.T, cfg Config, run subagent.Runner, turns ...fakemodel.Turn) *rig {
+	t.Helper()
+	root := cordis.New()
+	root.Loggers().ClearExporters()
+	root.Loggers().AddExporter(&cordis.MemoryExporter{})
+	t.Cleanup(root.Dispose)
+	for _, c := range []*cordis.Component{scope.Component, core.Component} {
+		must(0, must(root.Use(c, cordis.None{})).Wait())
+	}
+	must(0, must(root.Use(prompt.Component, prompt.Defaults())).Wait())
+	opts := driver.FactoryOptions{Context: root}
+	must(0, must(root.Inject([]string{tools.Key.Name(), prompt.Key.Name(), scope.TableKey.Name()}, func(c *cordis.Context) (err error) {
+		if opts.Tools, err = tools.Key.Get(c); err != nil {
+			return err
+		}
+		if opts.Prompt, err = prompt.Key.Get(c); err != nil {
+			return err
+		}
+		opts.Scopes, err = scope.TableKey.Get(c)
+		return err
+	})).Wait())
+	models, reg := llm.New(llm.WithInterception(root)), agent.NewRegistry(root)
+	r := &rig{t: t, tr: fakemodel.NewTransport(t, turns...), sess: session.NewService(root, memstore.New(), session.Config{})}
+	fakemodel.Register(t, models, "r/ralph", r.tr)
+	opts.Models, opts.Sessions = models, r.sess
+	must(reg.SetFactory(root, must(driver.NewFactory(opts))))
+	rt := subagent.New(reg, subagent.WithInteractions(human.New()), subagent.WithSessions(r.sess),
+		subagent.WithSandbox(&sandboxtest.Resolver{Default: sandbox.WorkspaceWrite}))
+	must(agent.Agents.Provide(root, reg))
+	must(subagent.Key.Provide(root, rt))
+	must(session.Key.Provide(root, r.sess))
+	if run != nil {
+		must(subagent.RunnerKey(run.Provider()).Provide(root, run))
+	}
+	must(0, must(root.Use(Component, cfg)).Wait())
+	r.lead = must(reg.Create(root, agent.CreateOptions{Session: "lead", Model: agent.ModelSelection{Route: "r/ralph"}}))
+	return r
+}
+
+// ask sends one message that opens a turn, waits for the model's answer to the
+// tool result and returns the session's log.
+func (r *rig) ask(source, text string, requests int) string {
+	r.t.Helper()
+	ctx, cancel := context.WithTimeout(r.t.Context(), 20*time.Second)
+	defer cancel()
+	must(agent.Send(ctx, r.lead.Agent(), agent.ListNextTurn, agent.InboxMessage{Source: source, Text: text}))
+	if err := r.tr.WaitRequests(ctx, requests); err != nil {
+		r.t.Fatalf("the model was not asked again after the call: %v", err)
+	}
+	s, done, err := r.sess.OpenRead(ctx, "lead")
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	defer done()
+	var b strings.Builder
+	for _, ev := range must(s.Read(ctx, 0, 0)) {
+		b.WriteString(ev.Type() + " " + ev.Raw() + "\n")
+	}
+	return b.String()
+}
+
+var scriptedRounds = Config{Provider: "scripted", MaxRounds: 3}
+
+func callsRalph() []fakemodel.Turn {
+	return []fakemodel.Turn{
+		fakemodel.Calls(fakemodel.Tool("call_1", ToolName, `{"objective":"finish the port"}`)),
+		{Events: []fakemodel.Event{fakemodel.Text("ended")}},
+	}
+}
+
+// Stage 8.4: a child that never reports complete under a budget of 3 rounds is
+// 3 fresh children and the outcome budget-limited.
+func TestLoopStopsAtTheRoundBudget(t *testing.T) {
+	run := &neverDone{}
+	log := newRig(t, scriptedRounds, run, callsRalph()...).ask(agent.SourceUser, "the lighthouse is red; run a ralph loop to finish the port", 2)
+	if !strings.Contains(log, "budget-limited") || !strings.Contains(log, "part one") {
+		t.Errorf("the log holds no budget-limited result with the last report:\n%s", log)
+	}
+	got, seen := run.requests(), map[session.ID]bool{}
+	for _, q := range got {
+		seen[q.Child] = true
+		if q.Resume || q.Depth != 1 || q.Creator.Session != "lead" || strings.Contains(q.Prompt, "lighthouse") || !strings.Contains(q.Prompt, "finish the port") {
+			t.Errorf("round started with %+v; want a fresh child told the objective and nothing of the conversation", q)
+		}
+	}
+	if len(got) != 3 || len(seen) != 3 {
+		t.Errorf("%d rounds in %d children; want 3 in 3", len(got), len(seen))
+	}
+}
+
+// The guard: a turn no person opened starts nothing.
+func TestOnlyAPersonStartsARun(t *testing.T) {
+	run := &neverDone{}
+	log := newRig(t, scriptedRounds, run, callsRalph()...).ask("schedule", "run a ralph loop to finish the port", 2)
+	if !strings.Contains(log, string(CodeDenied)) || len(run.requests()) != 0 {
+		t.Errorf("a scheduled call started %d rounds; the log:\n%s", len(run.requests()), log)
+	}
+}
+
+func TestInheritingProviderIsRefused(t *testing.T) {
+	run := &neverDone{caps: subagent.Capabilities{InheritsContext: true}}
+	log := newRig(t, scriptedRounds, run, callsRalph()...).ask(agent.SourceUser, "run a ralph loop", 2)
+	if !strings.Contains(log, "inherits the caller") || len(run.requests()) != 0 {
+		t.Errorf("a provider that inherits the conversation started %d rounds; the log:\n%s", len(run.requests()), log)
+	}
+}
+
+// A round of the default provider is an in-process child, whose use is read from
+// its log.
+func TestTokenBoundOverSpawnedRounds(t *testing.T) {
+	round := fakemodel.Turn{Events: []fakemodel.Event{fakemodel.Text(goOn), fakemodel.Usage(vocab.Usage{Input: 60, Output: 40}), fakemodel.Finish(vocab.FinishStop)}}
+	turns := callsRalph()
+	log := newRig(t, Config{MaxTokens: 150}, nil, turns[0], round, round, turns[1]).ask(agent.SourceUser, "run a ralph loop", 4)
+	if !strings.Contains(log, `\"bound\":\"tokens\"`) || !strings.Contains(log, `\"roundsStarted\":2`) {
+		t.Errorf("the log holds no run limited by tokens after 2 rounds:\n%s", log)
+	}
+}
+
+func TestAllowed(t *testing.T) {
+	yes, no := func(agent.Ref) bool { return true }, func(agent.Ref) bool { return false }
+	at := func(n int, err error) func(agent.Ref) (int, error) {
+		return func(agent.Ref) (int, error) { return n, err }
+	}
+	if err := allowed(yes, at(0, nil), agent.Ref{}); err != nil {
+		t.Errorf("a person's root turn: %v", err)
+	}
+	if allowed(no, at(0, nil), agent.Ref{}) == nil || allowed(yes, at(1, nil), agent.Ref{}) == nil || allowed(yes, at(0, context.Canceled), agent.Ref{}) == nil {
+		t.Error("allowed without a person, for a child, or with the depth unknown")
+	}
+}
