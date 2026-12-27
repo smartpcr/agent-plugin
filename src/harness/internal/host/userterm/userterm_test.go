@@ -2,12 +2,14 @@ package userterm
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/userterm/usertermtest"
+	hsession "github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/proc"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/terminal"
@@ -495,6 +497,181 @@ func TestCloseAllCancelsOrAwaitsAStartInFlight(t *testing.T) {
 		}
 		if err := terms.Shutdown(context.Background()); err != nil {
 			t.Fatal(err)
+		}
+	}
+}
+
+func agentOpens(t *testing.T, terms *terminal.Service, session string, shared bool) terminal.Info {
+	t.Helper()
+	ti, err := terms.Open(context.Background(), "echo", terminal.StartRequest{Owner: "agent", Session: hsession.ID(session), Size: size, Title: "build", Dir: "d", Shared: shared})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ti
+}
+
+func attach(t *testing.T, s *Service, session, id string) *Attached {
+	t.Helper()
+	a, err := s.Attach(session, id, 0)
+	if err != nil {
+		t.Fatalf("Attach %s/%s: %v", session, id, err)
+	}
+	t.Cleanup(a.Release)
+	return a
+}
+
+// Watching an agent's terminal, resizing the pane and what the page reports
+// unasked leave it the agent's, and the last watcher leaves no record; the
+// first typed byte makes it the person's, listed and closed as their own.
+func TestTypingIntoAnAgentTerminalTakesItOver(t *testing.T) {
+	ctx := context.Background()
+	s, terms, echo, _ := rig(t, Options{PerSession: 1})
+	create(t, s, "s1", "own")
+	ti := agentOpens(t, terms, "s1", true)
+	id := AgentID(ti.ID)
+
+	w := attach(t, s, "s1", id)
+	if err := errors.Join(w.Report([]byte("\x1b[I")), w.Resize(proc.Size{Cols: 99, Rows: 9}), w.Input(nil)); err != nil {
+		t.Fatal(err)
+	}
+	if owns, sz := w.View(); !owns || sz != size || w.Control() != ControlAgent {
+		t.Fatalf("watching: owns %v, size %v, control %q; want the agent's own size and control", owns, sz, w.Control())
+	}
+	if l := s.List("s1"); len(l) != 1 || l[0].ID != "own" {
+		t.Fatalf("a watched terminal is listed: %+v", l)
+	}
+	if err := s.Close(ctx, "s1", id); !herr.Has(err, ReasonNotFound) {
+		t.Fatalf("closing the agent's terminal: %v, want %s", err, ReasonNotFound)
+	}
+	w.Release()
+	if len(s.recs) != 1 {
+		t.Fatalf("%d records after the last watcher left, want the person's own", len(s.recs))
+	}
+
+	a := attach(t, s, "s1", id)
+	changed := a.Changed()
+	if err := a.Input([]byte("mine")); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-changed:
+	default:
+		t.Fatal("the attachment was not told that control changed")
+	}
+	if got := readUntil(t, a.Attachment, "mine"); got != "mine" || a.Control() != ControlPerson {
+		t.Fatalf("read %q, control %q", got, a.Control())
+	}
+	if _, err := terms.Send(ctx, "agent", ti.ID, terminal.SendRequest{Input: []byte("x")}); !herr.Has(err, terminal.ReasonPersonControl) {
+		t.Fatalf("the agent's send: %v, want %s", err, terminal.ReasonPersonControl)
+	}
+	if err := errors.Join(a.Report([]byte("r")), a.Resize(proc.Size{Cols: 99, Rows: 9})); err != nil {
+		t.Fatal(err)
+	}
+	a.Release()
+	if released, err := terms.End(ctx, "agent", ti.ID); err != nil || !released {
+		t.Fatalf("the agent's close = %v, %v; want released", released, err)
+	}
+	l := s.List("s1")
+	if len(l) != 2 || l[0].ID != id || l[0].Control != ControlPerson || l[0].Title != "build" || l[0].Dir != "d" || l[0].Cols != 99 {
+		t.Fatalf("the person's terminals: %+v", l)
+	}
+	if g := s.Agents("s1"); len(g) != 1 || g[0].Control != ControlPerson {
+		t.Fatalf("the roster's agent terminals: %+v", g)
+	}
+	if text, err := s.Screen("s1", id); err != nil || !strings.Contains(text, "miner") {
+		t.Fatalf("Screen = %q, %v", text, err)
+	}
+	if err := s.Close(ctx, "s1", id); err != nil || echo.Running() != 1 {
+		t.Fatalf("close: %v; %d programs run, want the person's own", err, echo.Running())
+	}
+	if _, err := s.Attach("s1", id, 0); !herr.Has(err, ReasonClosed) {
+		t.Fatalf("attach after the close: %v, want %s", err, ReasonClosed)
+	}
+}
+
+// Only a terminal the session's agent shares can be attached to, and one its
+// agent ended is closed, also for a key already on its way.
+func TestAgentTerminalsThatCannotBeWatched(t *testing.T) {
+	s, terms, _, _ := rig(t, Options{})
+	view := agentOpens(t, terms, "s1", false)
+	shared := agentOpens(t, terms, "s1", true)
+	for _, c := range [][2]string{{"s1", view.ID}, {"s2", shared.ID}, {"s1", "term-99"}} {
+		if _, err := s.Attach(c[0], AgentID(c[1]), 0); !herr.Has(err, ReasonClosed) {
+			t.Errorf("attach to %v: %v, want %s", c, err, ReasonClosed)
+		}
+	}
+	if g := s.Agents("s1"); len(g) != 2 || g[0].Control != "" || g[1].Control != ControlAgent {
+		t.Fatalf("the roster's agent terminals: %+v", g)
+	}
+	a := attach(t, s, "s1", AgentID(shared.ID))
+	if err := terms.Close(context.Background(), "agent", shared.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Input([]byte("late")); !herr.Has(err, ReasonClosed) {
+		t.Fatalf("a key after the agent closed it: %v, want %s", err, ReasonClosed)
+	}
+}
+
+// After CloseAll nobody becomes the controller of an agent's terminal: a
+// watcher that types is refused, and so is a new watcher.
+func TestAWatcherCannotTakeOverAfterCloseAll(t *testing.T) {
+	ctx := context.Background()
+	s, terms, echo, _ := rig(t, Options{})
+	ti := agentOpens(t, terms, "s1", true)
+	a := attach(t, s, "s1", AgentID(ti.ID))
+	if err := s.CloseAll(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Input([]byte("mine")); !herr.Has(err, ReasonShutdown) {
+		t.Fatalf("typing after CloseAll: %v, want %s", err, ReasonShutdown)
+	}
+	if _, err := s.Attach("s1", AgentID(ti.ID), 0); !herr.Has(err, ReasonShutdown) {
+		t.Fatalf("attach after CloseAll: %v, want %s", err, ReasonShutdown)
+	}
+	if err := terms.Commands("agent", ti.ID); err != nil || a.Control() != ControlAgent {
+		t.Fatalf("the agent lost its terminal: %v, control %q", err, a.Control())
+	}
+	if err := terms.CloseOwner(ctx, "agent"); err != nil || echo.Running() != 0 {
+		t.Fatalf("the agent's end: %v, %d programs run; want none", err, echo.Running())
+	}
+}
+
+// A takeover that races CloseAll, or the watcher's own leaving, is never half
+// done: the terminal is the person's and closed by CloseAll, or it is still the
+// agent's and ends with the agent.
+func TestATakeoverRacingCloseAllLeavesNoProgram(t *testing.T) {
+	ctx := context.Background()
+	var wg sync.WaitGroup
+	t.Cleanup(wg.Wait)
+	for _, leaves := range []bool{false, true} {
+		for range 200 {
+			s, terms, echo, _ := rig(t, Options{})
+			ti := agentOpens(t, terms, "s1", true)
+			a := attach(t, s, "s1", AgentID(ti.ID))
+			start, typed, left := make(chan struct{}), make(chan error, 1), make(chan struct{})
+			wg.Go(func() {
+				<-start
+				typed <- a.Input([]byte("mine"))
+			})
+			wg.Go(func() {
+				defer close(left)
+				<-start
+				if leaves {
+					a.Release()
+				}
+			})
+			close(start)
+			if leaves {
+				<-left
+			}
+			err := s.CloseAll(ctx)
+			if terr := <-typed; err != nil || terr != nil && !herr.Has(terr, ReasonShutdown) && !herr.Has(terr, ReasonClosed) && !herr.Has(terr, ReasonSuperseded) {
+				t.Fatalf("leaves %v: CloseAll: %v; typing: %v", leaves, err, terr)
+			}
+			<-left
+			if err := terms.CloseOwner(ctx, "agent"); err != nil || echo.Running() != 0 {
+				t.Fatalf("leaves %v: the agent's end: %v, %d programs run; want none", leaves, err, echo.Running())
+			}
 		}
 	}
 }
