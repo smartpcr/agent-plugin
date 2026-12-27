@@ -7,16 +7,17 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/browser"
 )
 
 // credential finds a token by the name it is carried under: a launch link's or
-// form body's token field, the hidden _token input or multipart field, and the X-DSH-Token header,
-// which every page also holds as JSON in <body hx-headers>. The quotes around
-// the header may be plain, escaped for a string, or HTML entities, as the
-// template (&#34;) and Chrome's outerHTML (&quot;) write them. Launch tokens are
-// base64url and form tokens hex.
+// form body's token field, the hidden _token input or multipart field, and the
+// X-DSH-Token header, which every page also holds as JSON in <body hx-headers>.
+// The quotes around the header may be plain, escaped for a string, or HTML
+// entities, as the template (&#34;) and Chrome's outerHTML (&quot;) write them.
+// Launch tokens are base64url and form tokens hex.
 var credential = regexp.MustCompile(`(?i)(\b_?token=|name="_token"(?:[^>]*?\svalue="|\r?\n\r?\n)|X-DSH-Token(?:&quot;|&#34;|[\\"'\s])*[:=,](?:&quot;|&#34;|[\\"'\s])*)([\w\-+/]+=*)`)
 
 const redacted = "REDACTED"
@@ -31,6 +32,18 @@ const minSecret = 16
 type secrets struct {
 	mu     sync.Mutex
 	values []string
+}
+
+// keepLink keeps the token of link, a launch link the kit itself read from the
+// host's terminal: a credential whatever its length.
+func (k *secrets) keepLink(link string) {
+	if _, v, _ := strings.Cut(link, "?token="); v != "" {
+		k.mu.Lock()
+		defer k.mu.Unlock()
+		if !slices.Contains(k.values, v) {
+			k.values = append(k.values, v)
+		}
+	}
 }
 
 // learn keeps every credential s names, so redact blanks its value wherever
@@ -63,31 +76,58 @@ func (k *secrets) redact(s string) string {
 type quietT struct {
 	testing.TB
 	known *secrets
+	// refresh, when set, learns the credentials in force now. It runs before
+	// every message, so what a message may hold does not depend on whether
+	// anything read the page or the terminal earlier.
+	refresh func()
 }
 
-func (q quietT) Log(a ...any)            { q.Helper(); q.TB.Log(q.line(a)) }
-func (q quietT) Logf(f string, a ...any) { q.Helper(); q.TB.Log(q.known.redact(fmt.Sprintf(f, a...))) }
-func (q quietT) Error(a ...any)          { q.Helper(); q.TB.Error(q.line(a)) }
-func (q quietT) Errorf(f string, a ...any) {
-	q.Helper()
-	q.TB.Error(q.known.redact(fmt.Sprintf(f, a...)))
-}
-func (q quietT) Fatal(a ...any) { q.Helper(); q.TB.Fatal(q.line(a)) }
-func (q quietT) Fatalf(f string, a ...any) {
-	q.Helper()
-	q.TB.Fatal(q.known.redact(fmt.Sprintf(f, a...)))
-}
+func (q quietT) Log(a ...any)              { q.Helper(); q.TB.Log(q.clean(lined(a))) }
+func (q quietT) Logf(f string, a ...any)   { q.Helper(); q.TB.Log(q.clean(fmt.Sprintf(f, a...))) }
+func (q quietT) Error(a ...any)            { q.Helper(); q.TB.Error(q.clean(lined(a))) }
+func (q quietT) Errorf(f string, a ...any) { q.Helper(); q.TB.Error(q.clean(fmt.Sprintf(f, a...))) }
+func (q quietT) Fatal(a ...any)            { q.Helper(); q.TB.Fatal(q.clean(lined(a))) }
+func (q quietT) Fatalf(f string, a ...any) { q.Helper(); q.TB.Fatal(q.clean(fmt.Sprintf(f, a...))) }
 
-func (q quietT) line(a []any) string {
-	return q.known.redact(strings.TrimSuffix(fmt.Sprintln(a...), "\n"))
+func (q quietT) clean(s string) string {
+	if q.refresh != nil {
+		q.refresh()
+	}
+	return q.known.redact(s)
 }
 
-// quiet is t with in's credentials blanked in every message.
-func (in *Instance) quiet(t testing.TB) testing.TB { return quietT{t, in.known} }
+func lined(a []any) string { return strings.TrimSuffix(fmt.Sprintln(a...), "\n") }
 
-// readPage is the page's document as it stands, its credentials learned.
-func (in *Instance) readPage() string {
-	html, _ := in.page.evalString(`document.documentElement ? document.documentElement.outerHTML : ''`)
+// refreshLimit bounds the reading of a page before a message: a page that
+// answers nothing must not hold back the failure it caused.
+const refreshLimit = 5 * time.Second
+
+// quiet is t with every credential of the run blanked in its messages: those
+// known, and those on the terminal and in the run's page when it prints.
+func (in *Instance) quiet(t testing.TB) testing.TB { return in.quietOn(t, in.page) }
+
+// quietOn is quiet for a test that reads p, a page of the run's host in another
+// browser: each browser is its own peer, with its own form token.
+func (in *Instance) quietOn(t testing.TB, p page) testing.TB {
+	return quietT{t, in.known, func() {
+		if in.host != nil {
+			in.known.learn(in.terminal())
+		}
+		read := make(chan struct{})
+		go func() {
+			defer close(read)
+			in.readPage(p)
+		}()
+		select {
+		case <-read:
+		case <-time.After(refreshLimit):
+		}
+	}}
+}
+
+// readPage is p's document as it stands, its credentials learned.
+func (in *Instance) readPage(p page) string {
+	html, _ := p.evalString(`document.documentElement ? document.documentElement.outerHTML : ''`)
 	in.known.learn(html)
 	return html
 }
@@ -129,7 +169,7 @@ func (in *Instance) evidence() browser.Evidence {
 // recorded, naming no credential.
 func (in *Instance) checkPage(t testing.TB) {
 	t.Helper()
-	in.readPage()
+	in.readPage(in.page)
 	ev := in.evidence()
 	for _, e := range ev.ConsoleErrors {
 		t.Errorf("console error: %s", e)

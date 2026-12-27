@@ -3,6 +3,10 @@
 package web
 
 import (
+	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -64,6 +68,8 @@ func TestLaneUpdateStatusCheckNow(t *testing.T) {
 	if err := r.b.Navigate(in.URL + "/about"); err != nil {
 		out.Fatalf("open the product page: %v", err)
 	}
+	// Keep the page's form token now, in case the page is gone at a failure.
+	in.readPage(in.page)
 	const (
 		release = `document.getElementById('about-release').textContent`
 		notice  = `document.querySelector('#product-status [data-product-row="update-available"]')`
@@ -100,4 +106,44 @@ func TestLaneUpdateStatusCheckNow(t *testing.T) {
 		out.Errorf("the feed saw %q, want %q: one manifest request, its signature and no archive", requests, want)
 	}
 	in.checkPage(out)
+}
+
+// endedTB is a recordingTB whose test is out of time, so a wait in it fails at
+// once.
+type endedTB struct{ *recordingTB }
+
+func (e endedTB) Context() context.Context {
+	ctx, cancel := context.WithCancel(e.recordingTB.Context())
+	cancel()
+	return ctx
+}
+
+// TestLaneWaitForPrintsNoToken: a wait that times out prints what the page shows,
+// so a form token the page also holds is blanked in it, in the run's own browser
+// and in a second one, whose token is another; nothing read either page before.
+func TestLaneWaitForPrintsNoToken(t *testing.T) {
+	serve := func(token string) string {
+		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "text/html")
+			fmt.Fprintf(w, `<body hx-headers="{&#34;X-DSH-Token&#34;:&#34;%s&#34;}"><div id="transcript"><article class="t-node" id="n1">sent %s</article></div>`, token, token)
+		}))
+		t.Cleanup(s.Close)
+		return s.URL
+	}
+	own := scenario.OpenBrowser(t, filepath.Join(t.TempDir(), "own"))
+	in := &Instance{known: new(secrets), page: chromium{own}}
+	for i, b := range []*scenario.Browser{own, scenario.OpenBrowser(t, filepath.Join(t.TempDir(), "second"))} {
+		token := strings.Repeat([]string{"f0f1e2d3", "a4b5c6d7"}[i], 8)
+		if err := b.Navigate(serve(token)); err != nil {
+			t.Fatal(err)
+		}
+		rec := &recordingTB{TB: t}
+		rec.run(func(testing.TB) { (&laneRun{in: in, b: b}).waitFor(endedTB{rec}, "nothing", "false") })
+		if len(rec.fatals) != 1 || !strings.Contains(rec.fatals[0], "sent REDACTED") {
+			t.Errorf("browser %d: %d failures, want one that quotes the transcript with the token blanked", i, len(rec.fatals))
+		}
+		if strings.Contains(strings.Join(rec.fatals, ""), token) {
+			t.Errorf("browser %d: the timeout prints the form token", i)
+		}
+	}
 }

@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -103,6 +104,8 @@ type fakePage struct {
 	late string
 	// html is the page's document; empty is a small one.
 	html string
+	// hang, when set, holds every answer back until it is closed.
+	hang chan struct{}
 }
 
 func (p *fakePage) BeforeEachDocument(js string) error {
@@ -118,6 +121,9 @@ func (p *fakePage) Close() error {
 }
 
 func (p *fakePage) evalString(expr string) (string, error) {
+	if p.hang != nil {
+		<-p.hang
+	}
 	switch expr {
 	case drainTasks:
 		if p.late != "" {
@@ -317,6 +323,15 @@ func TestAFailedRunPrintsAndSavesNoToken(t *testing.T) {
 		in.quiet(tb).Log("sent", form)
 		in.quiet(tb).Fatal(errors.New("navigate " + link))
 	})
+	formatted := &recordingTB{TB: t}
+	formatted.run(func(tb testing.TB) {
+		quietT{TB: tb, known: new(secrets)}.Logf("stderr: %s", link)
+		quietT{TB: tb, known: new(secrets)}.Fatalf("terminal: %s", link)
+	})
+	if len(formatted.logs) != 1 || len(formatted.fatals) != 1 {
+		t.Fatalf("%d formatted logs, %d fatals, want one each", len(formatted.logs), len(formatted.fatals))
+	}
+	clean("the formatted log", formatted.logs[0]+formatted.fatals[0])
 	if len(rec.errs) != 4 || len(rec.logs) != 1 || len(rec.fatals) != 1 || !strings.Contains(rec.errs[2], "form-action blocked http://127.0.0.1:5/x?_token=REDACTED at ") {
 		t.Fatalf("%d errors, %d logs, %d fatals: want 4, 1 and 1, the third error naming the violation", len(rec.errs), len(rec.logs), len(rec.fatals))
 	}
@@ -327,6 +342,54 @@ func TestAFailedRunPrintsAndSavesNoToken(t *testing.T) {
 		t.Fatal(err)
 	}
 	clean("the page's record", string(ev))
+}
+
+// TestAnEarlyMessageHoldsNoToken: a test that fails before checkPage or Stop has
+// read anything prints neither token, though its message holds the bare values:
+// each method learns them from the run as it prints. A page that answers nothing
+// delays no message for long, and the launch token is known without it.
+func TestAnEarlyMessageHoldsNoToken(t *testing.T) {
+	form := strings.Repeat("f0f1e2d3", 8)
+	launch := strings.Repeat("s3cr3t-T_ok", 4)[:43]
+	const failed = "\n--"
+	for name, say := range map[string]func(testing.TB, string){
+		"Log":    func(tb testing.TB, s string) { tb.Log(s) },
+		"Logf":   func(tb testing.TB, s string) { tb.Logf("row %q", s) },
+		"Error":  func(tb testing.TB, s string) { tb.Error(s) },
+		"Errorf": func(tb testing.TB, s string) { tb.Errorf("row %q", s) },
+		"Fatal":  func(tb testing.TB, s string) { tb.Fatal(s) },
+		"Fatalf": func(tb testing.TB, s string) { tb.Fatalf("row %q", s) },
+	} {
+		p := &fakePage{html: `<body hx-headers="{&quot;X-DSH-Token&quot;:&quot;` + form + `&quot;}">`}
+		in := &Instance{known: new(secrets), page: p}
+		rec := &recordingTB{TB: t}
+		rec.run(func(tb testing.TB) { say(in.quiet(tb), "shows "+form) })
+		got := strings.Join(slices.Concat(rec.logs, rec.errs, rec.fatals), failed)
+		if strings.Contains(got, form) || strings.Count(got, "shows REDACTED") != 1 || strings.Contains(got, failed) {
+			t.Errorf("%s before any reading of the page: token kept %v, %d messages, want it blanked in one", name, strings.Contains(got, form), len(rec.logs)+len(rec.errs)+len(rec.fatals))
+		}
+	}
+
+	link := "http://127.0.0.1:5/?token=" + launch
+	stuck := &fakePage{hang: make(chan struct{})}
+	defer close(stuck.hang)
+	in := &Instance{known: new(secrets), page: stuck}
+	in.known.learn(link)
+	rec := &recordingTB{TB: t}
+	rec.run(func(tb testing.TB) { in.quiet(tb).Errorf("bare %s", launch) })
+	if len(rec.errs) != 1 || rec.errs[0] != "bare REDACTED" {
+		t.Error("with a page that answers nothing, the message is lost or holds the launch token")
+	}
+}
+
+// TestStartKnowsItsLaunchToken: the token is blanked wherever it stands from the
+// moment Start returns, before anything else has read the terminal.
+func TestStartKnowsItsLaunchToken(t *testing.T) {
+	in := Start(t, Options{Binary: overStubs(t, &fakePage{resets: "[]"})})
+	_, value, _ := strings.Cut(in.SignIn, "?token=")
+	if value == "" || in.known.redact("bare "+value) != "bare REDACTED" {
+		t.Errorf("a %d-character launch token is not known when Start returns", len(value))
+	}
 }
 
 // TestRedactFindsAFormTokenInEveryQuoting: the header stands as JSON in an

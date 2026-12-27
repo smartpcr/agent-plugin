@@ -136,7 +136,7 @@ var (
 func Start(t testing.TB, o Options) *Instance {
 	t.Helper()
 	known := new(secrets)
-	t = quietT{t, known}
+	t = quietT{TB: t, known: known}
 	if o.Browser != "" {
 		t.Setenv(browser.EnvBrowser, o.Browser)
 	}
@@ -183,6 +183,7 @@ func Start(t testing.TB, o Options) *Instance {
 	if err != nil || in.SignIn == "" {
 		t.Fatalf("web: dsh web printed no launch link (exited=%v, %v):\nstdout:\n%s\nterminal:\n%s", exited, err, in.host.Stdout.String(), in.terminal())
 	}
+	known.keepLink(in.SignIn)
 	in.URL, _, _ = strings.Cut(in.SignIn, "/?token=")
 	if !strings.HasPrefix(in.URL, "http://127.0.0.1:") {
 		t.Fatalf("web: dsh web listens on %s, not IPv4 loopback", in.URL)
@@ -212,6 +213,7 @@ func Start(t testing.TB, o Options) *Instance {
 // browser signs in with its own link rather than a copy of the first's cookie.
 func (in *Instance) SignInAgain(t testing.TB) string {
 	t.Helper()
+	t = in.quiet(t)
 	paths, err := filepath.Glob(filepath.Join(in.Home, "run", "web-*.json"))
 	if err != nil || len(paths) != 1 {
 		t.Fatalf("web: %s/run holds runtime records %v (%v), want exactly one", in.Home, paths, err)
@@ -250,6 +252,7 @@ func (in *Instance) SignInAgain(t testing.TB) string {
 	}) != nil {
 		t.Fatalf("web: launch.open answered %s but dsh printed no new launch link", how)
 	}
+	in.known.keepLink(link)
 	return link
 }
 
@@ -279,7 +282,7 @@ func (in *Instance) Stop() Tripwires {
 			} else {
 				in.wires.Resets = r
 			}
-			html = in.readPage()
+			html = in.readPage(in.page)
 			closeErr := in.page.Close()
 			in.cancel()
 			ev := in.evidence()

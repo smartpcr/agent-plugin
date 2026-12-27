@@ -657,8 +657,9 @@ func (r *laneRun) send(t *testing.T, text string) {
 }
 
 // waitFor polls the boolean expression expr until it holds.
-func (r *laneRun) waitFor(t *testing.T, what, expr string) {
+func (r *laneRun) waitFor(t testing.TB, what, expr string) {
 	t.Helper()
+	t = r.in.quietOn(t, chromium{r.b})
 	// The bound is laneWait plus the 100 ms interval the loop once slept.
 	ctx, cancel := context.WithTimeout(t.Context(), laneWait+100*time.Millisecond)
 	defer cancel()
@@ -688,8 +689,9 @@ const idle = `(() => { const ts = [...document.querySelectorAll('#transcript .t-
 
 // transcript is every transcript node the page shows, in order: its id, kind,
 // seq and text.
-func (r *laneRun) transcript(t *testing.T) []string {
+func (r *laneRun) transcript(t testing.TB) []string {
 	t.Helper()
+	t = r.in.quietOn(t, chromium{r.b})
 	s, err := scenario.Eval[string](r.b, `JSON.stringify([...document.querySelectorAll('#transcript article.t-node')].map((n) =>
   [n.id, n.dataset.kind, n.dataset.seq, n.textContent.replace(/\s+/g, ' ').trim()].join(' | ')))`)
 	if err != nil {
