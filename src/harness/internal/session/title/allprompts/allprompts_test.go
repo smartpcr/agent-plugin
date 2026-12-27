@@ -312,6 +312,48 @@ func TestTurnDuringAGenerationIsTitledAfterIt(t *testing.T) {
 	}
 }
 
+// A turn that ends while a Refresh is running is titled once that settles, and
+// with overlapping Refreshes once the last of them does.
+func TestTurnDuringARefreshIsTitledAfterIt(t *testing.T) {
+	for refreshes := 1; refreshes <= 2; refreshes++ {
+		t.Run(fmt.Sprintf("refreshes=%d", refreshes), func(t *testing.T) {
+			replies := []string{"Login bug", "Refreshed one", "Refreshed two"}[:1+refreshes]
+			r := newRig(t, title.GeneratorConfig{}, append(replies, "Login bug and tests")...)
+			h := r.create(t, session.Header{})
+			r.turn(t, h, 1, "fix the login bug")
+			r.gate = make(chan struct{})
+			done := make(chan struct{}, refreshes)
+			for range refreshes {
+				go func() {
+					// An overlapped Refresh may be superseded; only its settling matters here.
+					_, _ = r.titles.Refresh(bg, h.ID())
+					done <- struct{}{}
+				}()
+				select {
+				case <-r.entered:
+				case <-time.After(10 * time.Second):
+					t.Fatal("the refresh never called the model")
+				}
+			}
+			r.end(t, h, 2, "now add a test for it")
+			// Each value lets one model call reply, so the Refreshes settle in turn.
+			for range refreshes {
+				r.gate <- struct{}{}
+				<-done
+			}
+			close(r.gate)
+			r.titles.Wait()
+			reqs, _, _ := log(t, h)
+			if len(reqs) != 2+refreshes || len(reqs[len(reqs)-1].Messages) != 2 {
+				t.Fatalf("requests = %+v, want one after the refreshes covering both prompts", reqs)
+			}
+			if got := must(r.titles.Get(bg, h.ID())); got.Text != "Login bug and tests" {
+				t.Errorf("title = %+v, want the reply to the newer prompt", got)
+			}
+		})
+	}
+}
+
 // Unloading title.all-prompts while its request is with the model keeps the
 // provider's change-only policy for that request: a reply equal to the current
 // title is an accepted attempt and appends no session/title.

@@ -111,12 +111,13 @@ type binding struct {
 // entry is one attached session. mu serializes the appends and decisions of
 // its title operations; the model call runs outside it.
 type entry struct {
-	mu      sync.Mutex
-	s       session.Session
-	ctx     context.Context
-	cancel  context.CancelFunc
-	running bool // an automatic generation is in flight
-	again   bool // a turn ended while it was: check again once it settles
+	mu         sync.Mutex
+	s          session.Session
+	ctx        context.Context
+	cancel     context.CancelFunc
+	running    bool // an automatic generation is in flight
+	refreshing int  // Refreshes in flight
+	again      bool // a turn ended while either was: check again once all settle
 }
 
 // New registers the title and titleInput folds in reg and returns the service.
@@ -348,7 +349,9 @@ func (s *Service) record(ctx context.Context, id session.ID, next func(Title) (T
 // Refresh generates session id's title now, from all its own prompts. A pinned
 // title is title/pinned and unchanged; a reply that is not a title is
 // title/rejected; a model failure is returned as itself; with no model bound it
-// is title/unavailable.
+// is title/unavailable. A turn that ended meanwhile gets Auto's check once the
+// refresh settles, whatever its outcome; Refresh does not wait for the
+// generation that starts.
 func (s *Service) Refresh(ctx context.Context, id session.ID) (Title, error) {
 	e, err := s.entry(id)
 	if err != nil {
@@ -359,7 +362,18 @@ func (s *Service) Refresh(ctx context.Context, id session.ID) (Title, error) {
 		return Title{}, err
 	}
 	defer s.end(b)
-	return s.generate(ctx, e, b, true)
+	e.mu.Lock()
+	e.refreshing++
+	e.mu.Unlock()
+	t, err := s.generate(ctx, e, b, true)
+	e.mu.Lock()
+	e.refreshing--
+	next := s.againLocked(e)
+	e.mu.Unlock()
+	if next != nil {
+		go s.auto(id, e, next)
+	}
+	return t, err
 }
 
 // generate is one title generation on b, counted by the caller: the request is
@@ -620,15 +634,16 @@ var autoGap func()
 // Auto starts an automatic generation of session id's title when it is due and
 // a model is bound, in the background (Wait waits for it). A failure is
 // reported to WithWarn and leaves the fallback in place. A turn that ends
-// while one runs is not lost: once it settles, Auto's check runs again, so the
-// newer prompt of an every-prompt provider is titled without blocking the turn.
+// while one runs, or while a Refresh does, is not lost: once every generation
+// of the session settles, Auto's check runs again, so the newer prompt of an
+// every-prompt provider is titled without blocking the turn.
 func (s *Service) Auto(id session.ID) {
 	e, err := s.entry(id)
 	if err != nil {
 		return
 	}
 	e.mu.Lock()
-	if e.running {
+	if e.running || e.refreshing > 0 {
 		e.again = true
 		e.mu.Unlock()
 		return
@@ -654,6 +669,18 @@ func (s *Service) startLocked(e *entry) *binding {
 	return b
 }
 
+// againLocked, under e.mu, runs the check of a turn that ended during a
+// generation, once the last generation of e has settled: startLocked's result,
+// or nil when no turn ended, another generation still runs (the last to settle
+// checks) or e was detached.
+func (s *Service) againLocked(e *entry) *binding {
+	if !e.again || e.running || e.refreshing > 0 || e.ctx.Err() != nil {
+		return nil
+	}
+	e.again = false
+	return s.startLocked(e)
+}
+
 // auto runs e's automatic generations on b until none is due. The next one is
 // counted before the last ends, so Wait never sees a gap between them.
 func (s *Service) auto(id session.ID, e *entry, b *binding) {
@@ -664,11 +691,7 @@ func (s *Service) auto(id session.ID, e *entry, b *binding) {
 		_, err := s.generate(e.ctx, e, b, false)
 		e.mu.Lock()
 		e.running = false
-		var next *binding
-		if e.again {
-			e.again = false
-			next = s.startLocked(e)
-		}
+		next := s.againLocked(e)
 		e.mu.Unlock()
 		if err != nil && !errors.Is(err, errNotDue) {
 			s.warn("title: session %s: %v", id, err)
