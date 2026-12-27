@@ -945,6 +945,23 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   `testdata/wgi/gate-run.txt` records Forge's gate on Windows, the same test with `./...` from `src/harness` and
   no `-v`, with the SHA-256 of both files, its output, elapsed time and exit code, then a `-v` run of this
   package for the step trace.
+- `hooks_review_webhooks_loops_oar_and_agent_terminals_agent_terminal_tools` (prefix `att`) proves Stage 8.5
+  (P-248). Three rows boot the `web` profile in the test's process with the shipped `x.termtools.yml` turned on by
+  an operator layer, and a scripted model calls the tools. The shell is the host's own, on ConPTY or `/dev/ptmx`,
+  and runs unconfined under the shipped `danger-full-access` preset; the test looks for its process after the
+  close. The person is a signed-in client on the browser's terminal socket. The other two rows read merged #943 with
+  `gh` (`fail (preflight: service:github-test-repo)` without it) and Git: its last *WSL proof without a lane (P-248)*
+  block, and the three Windows lane files. The block #943 merged with names `6c6435d8` and is stale: product code
+  changed after it, so P-248 (5) asks for a later block, *after the merge*, with *Tests*, *Coverage* and *Pins* on
+  the merged head `46fac336` from both hosts. Every *Pins* run has its
+  own numbered row with its failing tests and any `-skip`, and a failed one is quoted: P-248 (3) lets a run skip only
+  the tests that failed in the third. `TestAtt*` holds the proofs the judge takes and those it refuses. The
+  checkout must have its full history, `origin/main` and the head of #943, which a squash merge leaves off `main`,
+  so run this first: `git fetch origin main refs/pull/943/head`. The suite uses the `iwc`, `wte`, `mcr`, `mapc` and
+  `ttc` suites' helpers:
+  `GOWORK=off go -C src/harness test -v -count=1 -timeout 20m -tags e2e -run '^TestE2E_hooks_review_webhooks_loops_oar_and_agent_terminals_agent_terminal_tools$' ./test/e2e/harness-DSH-M5/`.
+  `testdata/att/gate-run.txt` records Forge's command on Windows, the same test with `./...` from `src/harness` and no
+  `-v` or `-timeout`, with its output, exit code, time and the SHA-256 of both files, and then a `-v` run of the suite.
 
 Each later stage adds its `<feature>.feature` and `<feature>_test.go` pair here. No other file declares a
 `TestMain`. The scenarios a suite exercises against real external programs are the indexed `DH-E-*`
