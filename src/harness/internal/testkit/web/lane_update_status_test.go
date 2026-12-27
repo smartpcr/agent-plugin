@@ -57,7 +57,7 @@ func TestLaneUpdateStatusCheckNow(t *testing.T) {
 	r := &laneRun{in: in, b: in.Browser}
 	t.Cleanup(func() { in.Stop() })
 	if err := r.b.Navigate(in.SignIn); err != nil {
-		t.Fatalf("sign in: %v", err)
+		t.Fatalf("sign in: %s", redact(err.Error()))
 	}
 	if err := r.b.Navigate(in.URL + "/about"); err != nil {
 		t.Fatalf("open the product page: %v", err)
@@ -99,7 +99,7 @@ func TestLaneUpdateStatusCheckNow(t *testing.T) {
 	}
 	ev := in.page.Evidence()
 	for _, e := range ev.ConsoleErrors {
-		t.Errorf("console error: %s", e)
+		t.Errorf("console error: %s", redact(e))
 	}
 	for _, v := range ev.Violations {
 		t.Errorf("csp: %s blocked %s at %s:%d", v.Directive, v.BlockedURI, v.SourceFile, v.Line)

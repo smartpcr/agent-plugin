@@ -1,6 +1,7 @@
 package web
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -24,7 +25,7 @@ import (
 
 func TestMain(m *testing.M) { dshbin.Main(m) }
 
-// recordingTB records Fatal, Skip and Errorf calls of the harness under test
+// recordingTB records Fatal, Skip, Errorf and Log calls of the harness under test
 // and passes everything else to the real test, so a tripwire the harness fires
 // is observed instead of failing this test.
 type recordingTB struct {
@@ -33,9 +34,12 @@ type recordingTB struct {
 	fatals []string
 	skips  []string
 	errs   []string
+	logs   []string
 }
 
 func (r *recordingTB) Helper() {}
+
+func (r *recordingTB) Log(args ...any) { r.add(&r.logs, fmt.Sprint(args...)) }
 
 func (r *recordingTB) Fatal(args ...any) { r.end(&r.fatals, fmt.Sprint(args...)) }
 
@@ -97,6 +101,8 @@ type fakePage struct {
 	// late, when set, is the resets the page holds once its queued tasks
 	// have run: a reset delivered but not yet recorded when Stop begins.
 	late string
+	// html is the page's document; empty is a small one.
+	html string
 }
 
 func (p *fakePage) BeforeEachDocument(js string) error {
@@ -121,7 +127,7 @@ func (p *fakePage) evalString(expr string) (string, error) {
 	case readResets:
 		return p.resets, nil
 	}
-	return "<html><body>fake</body></html>", nil
+	return cmp.Or(p.html, "<html><body>fake</body></html>"), nil
 }
 
 // overStubs replaces the browser seams with p and returns the stub dsh.
@@ -241,6 +247,58 @@ func TestEvidenceRedactsTheLaunchToken(t *testing.T) {
 	if strings.Contains(got, "s3cr3t") || !strings.Contains(got, "?token=REDACTED") {
 		t.Fatalf("redact = %q", got)
 	}
+}
+
+// TestAFailedRunPrintsAndSavesNoToken: when the host refuses the sign-in, the
+// console error names the launch link and the page may hold a form token; the
+// tripwire's message, the returned record and every saved file hold neither.
+func TestAFailedRunPrintsAndSavesNoToken(t *testing.T) {
+	const (
+		link = "http://127.0.0.1:5/?token=s3cr3t-T_ok"
+		form = `<input type="hidden" name="_token" value="f0rm+T/ok=">`
+	)
+	p := &fakePage{
+		resets: `["/live?a=1&token=s3cr3t-T_ok late"]`,
+		html:   "<html><body><form>" + form + "</form></body></html>",
+		ev: browser.Evidence{ConsoleErrors: []string{
+			"error (network): Failed to load resource: 403 at " + link + ":0", "error: " + form,
+		}},
+	}
+	stub := overStubs(t, p)
+	rec := &recordingTB{TB: t}
+	var w Tripwires
+	rec.run(func(tb testing.TB) { w = Start(tb, Options{Binary: stub}).Stop() })
+	if len(w.ConsoleErrors) != 2 || len(w.Resets) != 1 || len(rec.errs) != 2 || !strings.Contains(rec.errs[0], "/?token=REDACTED:0") {
+		t.Fatalf("%d console errors, %d resets, %d failures: want 2, 1 and 2, the first naming the link redacted", len(w.ConsoleErrors), len(w.Resets), len(rec.errs))
+	}
+	clean := func(where, text string) {
+		if strings.Contains(text, "s3cr3t") || strings.Contains(text, "f0rm") || strings.Contains(text, "stubtoken") {
+			t.Errorf("%s holds a token", where)
+		}
+	}
+	clean("the test's output", strings.Join(rec.errs, "\n"))
+	clean("the record", strings.Join(append(w.ConsoleErrors, w.Resets...), "\n"))
+	files, err := os.ReadDir(t.ArtifactDir())
+	if err != nil || len(files) != 4 {
+		t.Fatalf("%d evidence files (%v), want 4", len(files), err)
+	}
+	for _, f := range files {
+		b, err := os.ReadFile(filepath.Join(t.ArtifactDir(), f.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		clean(f.Name(), string(b))
+	}
+
+	rec = &recordingTB{TB: t}
+	rec.run(func(tb testing.TB) {
+		quietT{tb}.Logf("stderr: %s", link)
+		quietT{tb}.Fatalf("terminal: %s", link)
+	})
+	if len(rec.logs) != 1 || len(rec.fatals) != 1 {
+		t.Fatalf("%d logs, %d fatals, want one each", len(rec.logs), len(rec.fatals))
+	}
+	clean("the log", rec.logs[0]+rec.fatals[0])
 }
 
 // TestStubTreeAndHomeGoAfterAFailedRun is TC-15s's cleanup and timeout case

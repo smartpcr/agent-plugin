@@ -127,18 +127,43 @@ var (
 var (
 	launchLink = regexp.MustCompile(`https?://[^\s"'<>]+/\?token=[A-Za-z0-9_\-]+`)
 	token      = regexp.MustCompile(`([?&]token=)[A-Za-z0-9_\-]+`)
+	formToken  = regexp.MustCompile(`(name="_token"[^>]*?\svalue=")[^"]+`)
 	control    = regexp.MustCompile(`\x1b(\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(\x07|\x1b\\)|[@-Z\\-_])`)
 )
 
-// redact blanks every launch token in s: saved evidence outlives the run and
-// is uploaded by the lane, and a token is a sign-in credential.
-func redact(s string) string { return token.ReplaceAllString(s, "${1}REDACTED") }
+// redact blanks every launch token and page form token in s: the test's output
+// and its saved evidence outlive the run and are uploaded by the lane, and each
+// token is a credential.
+func redact(s string) string {
+	return formToken.ReplaceAllString(token.ReplaceAllString(s, "${1}REDACTED"), "${1}REDACTED")
+}
+
+// quietT is a testing.TB that redacts what the kit prints: a tripwire can quote
+// the launch link the browser opened, and launcher.Spawn logs a surviving
+// tree's whole terminal text.
+type quietT struct{ testing.TB }
+
+func (q quietT) Logf(f string, a ...any) {
+	q.TB.Helper()
+	q.TB.Log(redact(fmt.Sprintf(f, a...)))
+}
+
+func (q quietT) Errorf(f string, a ...any) {
+	q.TB.Helper()
+	q.TB.Error(redact(fmt.Sprintf(f, a...)))
+}
+
+func (q quietT) Fatalf(f string, a ...any) {
+	q.TB.Helper()
+	q.TB.Fatal(redact(fmt.Sprintf(f, a...)))
+}
 
 // Start runs o and fails t (never skips it) when the browser is missing, too
 // old or does not start, or when dsh prints no launch link. The run is stopped
 // and checked when t ends; Stop does it sooner.
 func Start(t testing.TB, o Options) *Instance {
 	t.Helper()
+	t = quietT{t}
 	if o.Browser != "" {
 		t.Setenv(browser.EnvBrowser, o.Browser)
 	}
@@ -298,6 +323,11 @@ func (in *Instance) Stop() Tripwires {
 				t.Errorf("web: counting the unused recordings: %v", err)
 			}
 			in.wires.UnusedRecordings = unused
+		}
+		for _, l := range [][]string{in.wires.ConsoleErrors, in.wires.Resets} {
+			for i := range l {
+				l[i] = redact(l[i])
+			}
 		}
 		in.wires.Check(t)
 		if t.Failed() {
