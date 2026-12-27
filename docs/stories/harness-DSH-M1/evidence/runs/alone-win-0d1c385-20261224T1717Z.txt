@@ -1,0 +1,49 @@
+run: test TestPersistentShellOutlivesTheCallContext
+command: CGO_ENABLED=1 GOWORK=off go -C src/harness test -tags= -race -shuffle=on -v -count=3 -timeout 30m -run '^TestPersistentShellOutlivesTheCallContext$' ./internal/world/shellexec/tools
+commit: 0d1c385327f886f94feaceab9ad87ee145ea19d4
+tree: clean
+started: 2026-12-24T20:42:59Z
+-test.shuffle 1798145002810879300
+=== RUN   TestPersistentShellOutlivesTheCallContext
+--- PASS: TestPersistentShellOutlivesTheCallContext (1.67s)
+=== RUN   TestPersistentShellOutlivesTheCallContext
+--- PASS: TestPersistentShellOutlivesTheCallContext (1.29s)
+=== RUN   TestPersistentShellOutlivesTheCallContext
+--- PASS: TestPersistentShellOutlivesTheCallContext (1.69s)
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/shellexec/tools	6.075s
+ended: 2026-12-24T20:43:28Z
+exit: 0
+run: self TestAckProbeJoinsTheSender
+command: DSH_GATE_SELF=1 GOWORK=off go -C tools/harness-gate test -tags= -v -count=3 -timeout=110m -skip '^TestRepositoryPassesEveryGate$' -run '^TestAckProbeJoinsTheSender$' .
+commit: 0d1c385327f886f94feaceab9ad87ee145ea19d4
+tree: clean
+started: 2026-12-24T20:43:29Z
+=== RUN   TestAckProbeJoinsTheSender
+=== RUN   TestAckProbeJoinsTheSender/sends_and_exits
+=== RUN   TestAckProbeJoinsTheSender/fails
+=== RUN   TestAckProbeJoinsTheSender/still_running
+--- PASS: TestAckProbeJoinsTheSender (4.96s)
+    --- PASS: TestAckProbeJoinsTheSender/sends_and_exits (1.54s)
+    --- PASS: TestAckProbeJoinsTheSender/fails (0.40s)
+    --- PASS: TestAckProbeJoinsTheSender/still_running (3.01s)
+=== RUN   TestAckProbeJoinsTheSender
+=== RUN   TestAckProbeJoinsTheSender/sends_and_exits
+=== RUN   TestAckProbeJoinsTheSender/fails
+=== RUN   TestAckProbeJoinsTheSender/still_running
+--- PASS: TestAckProbeJoinsTheSender (3.91s)
+    --- PASS: TestAckProbeJoinsTheSender/sends_and_exits (0.46s)
+    --- PASS: TestAckProbeJoinsTheSender/fails (0.44s)
+    --- PASS: TestAckProbeJoinsTheSender/still_running (3.01s)
+=== RUN   TestAckProbeJoinsTheSender
+=== RUN   TestAckProbeJoinsTheSender/sends_and_exits
+=== RUN   TestAckProbeJoinsTheSender/fails
+=== RUN   TestAckProbeJoinsTheSender/still_running
+--- PASS: TestAckProbeJoinsTheSender (3.71s)
+    --- PASS: TestAckProbeJoinsTheSender/sends_and_exits (0.42s)
+    --- PASS: TestAckProbeJoinsTheSender/fails (0.28s)
+    --- PASS: TestAckProbeJoinsTheSender/still_running (3.01s)
+PASS
+ok  	github.com/smartpcr/agent-plugin/tools/harness-gate	14.014s
+ended: 2026-12-24T20:43:55Z
+exit: 0

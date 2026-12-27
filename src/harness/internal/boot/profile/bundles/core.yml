@@ -52,6 +52,10 @@
       name: jobs.registry
     - id: tools.registry
       name: tools.registry
+    # A session that recorded the permission preset auto runs no tool unless the
+    # review layer (x.autoreview) is mounted and passed the call.
+    - id: permission.guard
+      name: permission.guard
     - id: tools.prompt
       name: tools.prompt
     # The tool endpoint (DH-D-TOOLS-4): a private socket a script calls tools
@@ -62,10 +66,10 @@
     - id: llm.runtime
       name: llm.runtime
     # The driver attaches each agent's session to its working directory, so it
-    # starts after session.workdir.
+    # starts after session.workdir, and after the guard every tool call passes.
     - id: agent.driver
       name: agent.driver
-      inject: [session.workdir.service]
+      inject: [session.workdir.service, permission.selections]
     - id: agent.presets
       name: agent.presets
       config:

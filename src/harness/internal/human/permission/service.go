@@ -65,8 +65,9 @@ type Service struct {
 	deps Deps
 	view views.Handle[State]
 
-	mu  sync.Mutex // guards cfg
-	cfg Config
+	mu   sync.Mutex // guards cfg and auto
+	cfg  Config
+	auto bool // a review layer offers the preset auto (OfferAuto)
 	// setMu serializes switches and pins, so a selection and its knob writes are
 	// one step.
 	setMu sync.Mutex
@@ -111,10 +112,17 @@ func (s *Service) reconfigure(cfg Config) {
 	s.cfg = clone(cfg)
 }
 
+// config is the table in force: the configured one and, while a review layer
+// offers it, auto, unless the operator named an entry auto.
 func (s *Service) config() Config {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.cfg
+	c := s.cfg
+	if _, ok := c.lookup(Auto); s.auto && !ok {
+		c = clone(c)
+		c.Presets = append(c.Presets, autoPreset())
+	}
+	return c
 }
 
 // Presets is a copy of the table, in its order.
@@ -191,6 +199,28 @@ func (s *Service) Set(ctx context.Context, ag agent.Ref, name string, by approva
 	if !ok {
 		return Preset{}, fmt.Errorf("%w: %q is not a permission preset", ErrUnknownPreset, name)
 	}
+	return s.choose(ctx, ag, p, by)
+}
+
+// SetReadOnly is Set to the preset read-only, refused with nothing written when
+// the configured entry of that name gives another sandbox mode.
+func (s *Service) SetReadOnly(ctx context.Context, ag agent.Ref, by approval.By) error {
+	if ag.IsZero() || by.Principal == "" {
+		return errors.New("permission: a switch needs its agent and its principal")
+	}
+	p, ok := s.Lookup(PresetReadOnly)
+	if !ok {
+		return fmt.Errorf("%w: %q is not a permission preset", ErrUnknownPreset, PresetReadOnly)
+	}
+	if p.Mode != sandbox.ReadOnly {
+		return fmt.Errorf("permission: the preset %q is configured with the sandbox mode %s", p.Name, p.Mode)
+	}
+	_, err := s.choose(ctx, ag, p, by)
+	return err
+}
+
+// choose switches ag's session to p, an entry of the table, as Set says.
+func (s *Service) choose(ctx context.Context, ag agent.Ref, p Preset, by approval.By) (Preset, error) {
 	h, err := s.live(ag.Session)
 	if err != nil {
 		return Preset{}, err
