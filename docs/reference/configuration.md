@@ -1108,6 +1108,12 @@ No fields.
 | `snapshotMaxNodes` | integer |  |  |  |
 | `snapshotMaxDepth` | integer |  |  |  |
 
+## x.feature-guide
+
+| Field | Kind | Required | Live | Secret |
+|---|---|---|---|---|
+| `language` | string |  |  |  |
+
 ## x.hooks
 
 | Field | Kind | Required | Live | Secret |
