@@ -473,6 +473,8 @@ func TestPosture(t *testing.T) {
 		{"codex", "-c sandbox_mode=danger-full-access", postureOpen},
 		{"codex", "-c model=x", postureOpen},
 		{"codex", "-c sandbox_mode=read-only --yolo", postureOpen},
+		{"codex", "-c sandbox_mode=read-only -s danger-full-access", postureOpen},
+		{"codex", "-c sandbox_mode=read-only -sdanger-full-access", postureOpen},
 		{"gemini", "--permission-mode plan", postureOpen},
 	} {
 		if got := postureOf(c.runtime, strings.Fields(c.args)); got != c.want {

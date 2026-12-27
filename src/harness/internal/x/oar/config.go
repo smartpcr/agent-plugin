@@ -136,7 +136,8 @@ func postureOf(runtime string, args []string) posture {
 	sel, found := postures[runtime], postureOpen
 	for i := 0; i < len(args); i++ {
 		flag, value, joined := strings.Cut(args[i], "=")
-		if slices.Contains(bypassFlags, flag) {
+		// A short flag may have its value attached, as in -sdanger-full-access.
+		if slices.ContainsFunc(bypassFlags, func(f string) bool { return f == flag || len(f) == 2 && strings.HasPrefix(args[i], f) }) {
 			return postureOpen
 		}
 		if !slices.Contains(sel.flags, flag) {
