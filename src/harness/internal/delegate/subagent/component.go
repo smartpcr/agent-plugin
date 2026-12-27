@@ -7,6 +7,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/views"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/x/worktree"
 )
 
 // Name is the component's catalogue name.
@@ -24,8 +25,9 @@ const Name = "subagent.manager"
 // unloads, releasing its children, before the manager does (DH-D-CORDIS-1).
 // The manager counts as unloading from the start of its unload, before that
 // teardown, so a settlement it cannot make durable then is released marked
-// so rather than retried for ever. Runs still held when the manager unloads
-// are released then.
+// so rather than retried for ever. The worktree seam is looked up at each
+// isolated start, so a manager without it runs every other target. Runs still
+// held when the manager unloads are released then.
 var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error {
 	reg, err := agent.Agents.Get(ctx)
 	if err != nil {
@@ -44,7 +46,12 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 	if err != nil {
 		return err
 	}
-	opts = append(opts, WithInteractions(h), WithSandbox(r))
+	opts = append(opts, WithInteractions(h), WithSandbox(r), WithWorktrees(func() Worktrees {
+		if w, ok := worktree.Key.Lookup(ctx); ok {
+			return w
+		}
+		return nil
+	}))
 	if v, ok := views.Key.Lookup(ctx); ok {
 		if _, err := views.Ensure(v, LedgerView()); err != nil {
 			return err

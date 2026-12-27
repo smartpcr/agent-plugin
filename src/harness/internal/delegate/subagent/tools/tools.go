@@ -56,12 +56,20 @@ type Config struct {
 	// routes only when the runner declares the Preset or ModelOptions
 	// capability (a foreign product such as Claude Code or Codex does not).
 	Runner string `json:"runner,omitempty"`
+	// Isolation is where the target's children work: "none", the default, is
+	// the creator's directory, and "worktree" a Git worktree and branch of the
+	// child's own, which nothing merges; it needs x.worktree.service and a Git
+	// repository. The model cannot set it.
+	Isolation string `json:"isolation,omitempty"`
 }
 
 // Validate refuses a configuration whose calls could never succeed. caps are
 // the declared capabilities of the runner c names, nil when c names none or
 // it is not published yet (its calls are then checked as they start).
 func (c Config) Validate(caps *subagent.Capabilities) error {
+	if err := subagent.ValidIsolation(c.Isolation); err != nil {
+		return fmt.Errorf("subagent tools: %w", err)
+	}
 	if c.Runner == "" {
 		return nil
 	}
@@ -155,6 +163,8 @@ type DelegateOut struct {
 	// (DH-ADR-SUBAGENT-9); SpillError says why there is none.
 	Spill      *event.Spill `json:"spill,omitempty"`
 	SpillError string       `json:"spill_error,omitempty"`
+	// Worktree is what a child of an isolated target left.
+	Worktree *subagent.Worktree `json:"worktree,omitempty"`
 }
 
 // CitedSpill makes the save the tool/result's spill citation
@@ -216,7 +226,7 @@ func (t *Target) Delegate(ctx context.Context, in DelegateIn, run tools.Run) (De
 	}
 	spec := subagent.Spec{
 		Name: in.Name, Preset: preset, Creator: run.Agent, Prompt: in.Prompt, Model: model,
-		ToolCall: run.CallID, Provider: t.prep, Notify: !in.Wait,
+		ToolCall: run.CallID, Provider: t.prep, Notify: !in.Wait, Isolation: t.cfg.Isolation,
 	}
 	if t.cfg.Runner != "" {
 		var r subagent.Runner
@@ -245,6 +255,7 @@ func (t *Target) Delegate(ctx context.Context, in DelegateIn, run tools.Run) (De
 		return DelegateOut{}, err
 	}
 	out.Kind, out.Stop, out.Diagnostic = "settled", string(r.Stop), r.Diagnostic
+	out.Worktree = r.Worktree
 	out.Answer, out.Truncated = cut(r.Output, t.cfg.NoticeMaxBytes)
 	if out.Truncated {
 		out.Spill, out.SpillError = t.save(ctx, run.Agent.Session, act.Name(), r.Output)
