@@ -145,6 +145,12 @@ type attHost struct {
 // attBoot starts dsh web in this process: the shipped x.termtools.yml as it is, and
 // above it the layer an operator writes to turn it on.
 func attBoot(tb *mapcTB, layer string) attHost {
+	return attBootWith(tb, attBundle, layer, func(rt http.RoundTripper) http.RoundTripper { return rt })
+}
+
+// attBootWith is attBoot for another shipped bundle, with the scripted model behind wire
+// and more items in the catalog.
+func attBootWith(tb *mapcTB, bundle, layer string, wire func(http.RoundTripper) http.RoundTripper, more ...catalog.Item) attHost {
 	root := temphome.Short(tb)
 	h := attHost{tb: tb, model: fakemodel.NewTransport(tb), stderr: &testkit.Buffer{}}
 	operator := filepath.Join(root, "operator.yml")
@@ -154,12 +160,12 @@ func attBoot(tb *mapcTB, layer string) attHost {
 	app := bootlaunch.NewApp()
 	opts := boot.Options{
 		Request: bootlaunch.Request{Args: []string{"dsh", profile.Web}, Cwd: root, Home: filepath.Join(root, "home"), Profile: profile.Web,
-			Overlays: []string{hrdMust(filepath.Abs(attBundle)), operator}, Environ: os.Environ()},
+			Overlays: []string{hrdMust(filepath.Abs(bundle)), operator}, Environ: os.Environ()},
 		Profile: mapcWeb(tb),
-		Catalog: hrdMust(catalog.Build(append(builtin.Sets(), []catalog.Item{ttcRouteItem(h.model),
+		Catalog: hrdMust(catalog.Build(append(builtin.Sets(), append([]catalog.Item{ttcRouteItem(wire(h.model)),
 			ttcHandOver("x.att-talk", conversation.Key, talk), ttcHandOver("x.att-sessions", session.Key, sessions),
 			ttcHandOver("x.att-tools", tools.Key, reg), ttcHandOver("x.att-auth", auth.Key, signin),
-			ttcHandOver("x.att-listen", listen.Key, origin)})...)),
+			ttcHandOver("x.att-listen", listen.Key, origin)}, more...))...)),
 		App: app, Stderr: h.stderr, UserManager: mapcNoScope{}, SystemProxy: egress.NoSystemProxy,
 	}
 	done := make(chan int, 1)
@@ -206,8 +212,9 @@ func (h *attHost) events() []event.Event {
 }
 
 // call has the model make one tool call in a turn of its own, and returns the tool's
-// result as the session logged it.
-func (h *attHost) call(name string, args map[string]any) (text string, failed bool) {
+// result as the session logged it. between are the model's turns after the call and before
+// its closing reply.
+func (h *attHost) call(name string, args map[string]any, between ...fakemodel.Turn) (text string, failed bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), attWait)
 	defer cancel()
 	if h.session == "" {
@@ -215,7 +222,8 @@ func (h *attHost) call(name string, args map[string]any) (text string, failed bo
 	}
 	h.calls++
 	id := fmt.Sprintf("call_%d", h.calls)
-	h.model.Script(fakemodel.Calls(fakemodel.Tool(id, name, string(hrdMust(json.Marshal(args))))), fakemodel.Reply("done"))
+	h.model.Script(fakemodel.Calls(fakemodel.Tool(id, name, string(hrdMust(json.Marshal(args))))))
+	h.model.Script(append(between, fakemodel.Reply("done"))...)
 	hrdMust(h.talk.Prompt(ctx, conversation.PromptRequest{Session: h.session, RequestID: id, Text: "Go on."}))
 	var evs []event.Event
 	h.await("the turn that calls "+name, func() bool {
