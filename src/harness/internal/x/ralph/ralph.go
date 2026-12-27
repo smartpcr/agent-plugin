@@ -231,7 +231,14 @@ func (l *Loop) Run(ctx context.Context, in In, run tools.Run) (Out, error) {
 	limited := func(b Bound, started int) (Out, error) {
 		return l.out(OutcomeBudgetLimited, b, started, last), nil
 	}
+	timeUp := func() bool {
+		return errors.Is(context.Cause(ctx), errTime) || !time.Now().Before(end)
+	}
 	for n := 1; n <= rounds; n++ {
+		// Round n has not started: the last one's disposal may have used the time.
+		if timeUp() {
+			return limited(BoundTime, n-1)
+		}
 		if l.spentAll(tokens) {
 			return limited(BoundTokens, n-1)
 		}
@@ -251,7 +258,7 @@ func (l *Loop) Run(ctx context.Context, in In, run tools.Run) (Out, error) {
 				break
 			}
 			// The child's own limit and ctx end together; either is the time bound.
-			if errors.Is(context.Cause(ctx), errTime) || !time.Now().Before(end) {
+			if timeUp() {
 				return limited(BoundTime, n)
 			}
 			if ctx.Err() != nil {

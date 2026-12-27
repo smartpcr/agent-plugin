@@ -25,11 +25,12 @@ const (
 
 // scripted is a runtime whose children settle with results in turn, the last one
 // for every child after it; a nil result hangs until the child is disposed, and
-// then settles with stopped.
+// then settles with stopped. A disposal takes closing.
 type scripted struct {
 	subagent.Runtime
 	results  []*subagent.Result
 	stopped  subagent.Result
+	closing  time.Duration
 	specs    []subagent.Spec
 	disposed int
 	open     int
@@ -66,6 +67,7 @@ func (c *child) Result(ctx context.Context) (subagent.Result, error) {
 }
 
 func (c *child) Dispose(ctx context.Context) error {
+	time.Sleep(c.s.closing)
 	c.s.disposed++
 	c.s.open--
 	close(c.gone)
@@ -235,6 +237,20 @@ func TestHangingRound(t *testing.T) {
 		defer cancel()
 		if _, err := loop(t, Config{}, s).Run(ctx, In{Objective: "x"}, caller); !errors.Is(err, context.DeadlineExceeded) || s.disposed != 1 || len(s.specs) != 1 {
 			t.Errorf("Run = %v, %d disposed of %d; want the cancellation, one child, disposed", err, s.disposed, len(s.specs))
+		}
+	})
+}
+
+// A round the time bound came before is not counted as started.
+func TestTimeEndsBetweenRounds(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := &scripted{results: []*subagent.Result{says(goOn)}, closing: 5 * time.Hour}
+		out, err := loop(t, Config{}, s).Run(t.Context(), In{Objective: "x"}, caller)
+		if err != nil || out.Outcome != OutcomeBudgetLimited || out.Bound != BoundTime || out.RoundsStarted != 1 || out.LastReport == nil {
+			t.Errorf("out = %+v, %v; want budget-limited by time after round 1 with its report", out, err)
+		}
+		if len(s.specs) != 1 || s.disposed != 1 {
+			t.Errorf("%d children, %d disposed; want 1", len(s.specs), s.disposed)
 		}
 	})
 }
