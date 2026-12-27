@@ -198,14 +198,14 @@ func updater1Host(t *testing.T, bin string, args ...string) *dshHost {
 }
 
 // updater1About is the signed-in /about page, which carries the update rows and
-// the update section.
+// the update section, without the form token: failures print it.
 func updater1About(c *storageClient) string {
 	c.t.Helper()
 	code, b := c.send(http.MethodGet, "/about", nil, "text/html")
 	if code != http.StatusOK {
 		c.t.Fatalf("GET /about answered %d", code)
 	}
-	return string(b)
+	return storageRedact(string(b), c.token)
 }
 
 // updater1PreflightTimeout bounds one preflight fetch of the external feed.

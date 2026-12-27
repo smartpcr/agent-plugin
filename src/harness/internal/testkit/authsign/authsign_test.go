@@ -180,6 +180,38 @@ func TestAScriptThatFailsIsReported(t *testing.T) {
 	}
 }
 
+// A test log may be kept as a record, so no error names a certificate's
+// thumbprint, the configured one or another.
+func TestNoErrorHoldsAThumbprint(t *testing.T) {
+	const other = "FEDCBA9876543210FEDCBA9876543210FEDCBA98"
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	errs := map[string]error{}
+	for name, store := range map[string]string{
+		"store output before the answer": "warning " + goodStore,
+		"another certificate's answer":   other + "|True|1.3.6.1.5.5.7.3.3|CN=other",
+		"a short store answer":           other,
+	} {
+		_, errs[name] = Preflight(t.Context(), opts(thumb, &fake{store: store}))
+	}
+	for name, sig := range map[string]string{
+		"signed by another certificate": "Valid|" + other + "|CN=other",
+		"a short signature answer":      other,
+	} {
+		_, errs[name] = Verify(t.Context(), opts(thumb, &fake{sig: sig}), `C:\x\dsh.exe`)
+	}
+	_, errs["a program that prints one"] = Run(t.Context(), []string{exe}, []string{subprocesstest.RoleEnv + "=" + thumb})
+	for name, err := range errs {
+		if err == nil {
+			t.Errorf("%s: no error", name)
+		} else if s := strings.ToUpper(err.Error()); strings.Contains(s, strings.ToUpper(thumb)) || strings.Contains(s, other) {
+			t.Errorf("%s: the error holds a thumbprint: %v", name, err)
+		}
+	}
+}
+
 func writeProgram(t *testing.T, path string) string {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {

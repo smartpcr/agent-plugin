@@ -134,7 +134,7 @@ func (c config) certificate(ctx context.Context) (Cert, error) {
 	f := strings.SplitN(line, "|", 4)
 	switch {
 	case len(f) != 4 || !strings.EqualFold(f[0], c.thumb):
-		return Cert{}, fmt.Errorf("authsign: unexpected certificate store answer %q", line)
+		return Cert{}, fmt.Errorf("authsign: unexpected certificate store answer (%d fields)", len(f))
 	case !strings.EqualFold(f[1], "True"):
 		return Cert{}, fmt.Errorf("authsign: the %s certificate has no private key in this user's store", ThumbprintEnv)
 	case !slices.Contains(strings.Split(f[2], ","), codeSigning):
@@ -182,11 +182,11 @@ func Verify(ctx context.Context, o Options, path string) (Cert, error) {
 	f := strings.SplitN(strings.TrimSpace(out), "|", 3)
 	switch {
 	case len(f) != 3:
-		return Cert{}, fmt.Errorf("authsign: unexpected Get-AuthenticodeSignature answer %q", out)
+		return Cert{}, fmt.Errorf("authsign: unexpected Get-AuthenticodeSignature answer (%d fields)", len(f))
 	case f[0] != "Valid":
 		return Cert{}, fmt.Errorf("authsign: %s's signature is %s, not Valid", filepath.Base(path), f[0])
 	case !strings.EqualFold(f[1], c.thumb):
-		return Cert{}, fmt.Errorf("authsign: %s is signed by %s, not the %s certificate", filepath.Base(path), f[1], ThumbprintEnv)
+		return Cert{}, fmt.Errorf("authsign: %s is signed by another certificate, not the %s certificate", filepath.Base(path), ThumbprintEnv)
 	}
 	return Cert{Subject: f[2], Thumbprint: c.thumb}, nil
 }
@@ -224,12 +224,15 @@ func findSignTool() (string, error) {
 // runTimeout bounds one signtool or PowerShell run.
 const runTimeout = 2 * time.Minute
 
+var thumbprints = regexp.MustCompile(`[0-9A-Fa-f]{40}`)
+
 // Run is the Runner of world/subprocess: argv in a tree of its own with the
 // host's environment and env, its output captured, bounded by runTimeout. It
 // drops the host's PSModulePath: below PowerShell 7 (the lane's pwsh) that lists
 // PowerShell 7's modules first, which Windows PowerShell cannot load, and it then
 // has neither the Cert: drive nor Get-AuthenticodeSignature. Without the variable
-// Windows PowerShell uses its own.
+// Windows PowerShell uses its own. A failure quotes the output without any
+// thumbprint in it: no error of this package names one.
 func Run(ctx context.Context, argv, env []string) (string, error) {
 	res, err := subprocess.Run(ctx, subprocess.Spec{
 		Argv:   argv,
@@ -241,7 +244,7 @@ func Run(ctx context.Context, argv, env []string) (string, error) {
 	}
 	if res.ExitCode != 0 {
 		return "", fmt.Errorf("%s exited %d: %s", filepath.Base(argv[0]), res.ExitCode,
-			strings.TrimSpace(string(res.Stdout.Bytes)+" "+string(res.Stderr.Bytes)))
+			thumbprints.ReplaceAllString(strings.TrimSpace(string(res.Stdout.Bytes)+" "+string(res.Stderr.Bytes)), "[thumbprint]"))
 	}
 	return string(res.Stdout.Bytes), nil
 }

@@ -10,7 +10,7 @@ started: 2026-12-25T16:35:35Z
         ]0;C:\Users\XIAODO~1.RED\AppData\Local\Temp\dshbin-2461836237\build-4029726820\dsh.exe[?25hdsh: audit: outbound permits: 1: web-fetch
         dsh: audit: outbound kinds: model-request=off, session-upload=off, session-log-contribution=off, model-request-extras=off, feedback=off, analytics=off, telemetry=off, update-check=off, account-notices=off, translation=off, speech-audio=off, mcp=off, web-fetch=on
         dsh: warning: 1 entries are not active: storage.attachments (storage.attachments) at bundles/web.yml:161:7: failed: cordis: service "storage.attachments" is already registered at <storage.attachments>
-        dsh: open http://127.0.0.1:54637/?token=gg_lsMJzuadFMlz2mRWkOf_RNH2myB0_tUFURnaW8vM
+        dsh: open http://127.0.0.1:54637/?token=[launch token redacted, P-250 (4) (6)]
         dsh: a browser signed in as owner (Go-http-client/1.1) at 2026-12-25T08:37:35-08:00; to sign every browser out, POST http://127.0.0.1:54637/auth/revoke-all
 --- PASS: TestReleaseWebServesTheCatalogue (61.13s)
 === RUN   TestReleaseWebServesTheCatalogue
@@ -19,7 +19,7 @@ started: 2026-12-25T16:35:35Z
         ]0;C:\Users\XIAODO~1.RED\AppData\Local\Temp\dshbin-2461836237\build-4029726820\dsh.exe[?25hdsh: audit: outbound permits: 1: web-fetch
         dsh: audit: outbound kinds: model-request=off, session-upload=off, session-log-contribution=off, model-request-extras=off, feedback=off, analytics=off, telemetry=off, update-check=off, account-notices=off, translation=off, speech-audio=off, mcp=off, web-fetch=on
         dsh: warning: 1 entries are not active: attach (storage.attachments) at C:\Users\XIAODO~1.RED\AppData\Local\Temp\dsh232277337102\home\config\layer.yml:9:7: failed: cordis: service "storage.attachments" is already registered at <storage.attachments>
-        dsh: open http://127.0.0.1:54642/?token=Hyp9MRGTkpWZ9RJmhIma-X2y_Zrs5z8yvUefjb-pWcM
+        dsh: open http://127.0.0.1:54642/?token=[launch token redacted, P-250 (4) (6)]
         dsh: a browser signed in as owner (Go-http-client/1.1) at 2026-12-25T08:37:36-08:00; to sign every browser out, POST http://127.0.0.1:54642/auth/revoke-all
 --- PASS: TestReleaseWebServesTheCatalogue (1.61s)
 === RUN   TestReleaseWebServesTheCatalogue
@@ -28,7 +28,7 @@ started: 2026-12-25T16:35:35Z
         ]0;C:\Users\XIAODO~1.RED\AppData\Local\Temp\dshbin-2461836237\build-4029726820\dsh.exe[?25hdsh: audit: outbound permits: 1: web-fetch
         dsh: audit: outbound kinds: model-request=off, session-upload=off, session-log-contribution=off, model-request-extras=off, feedback=off, analytics=off, telemetry=off, update-check=off, account-notices=off, translation=off, speech-audio=off, mcp=off, web-fetch=on
         dsh: warning: 1 entries are not active: attach (storage.attachments) at C:\Users\XIAODO~1.RED\AppData\Local\Temp\dsh23609590931\home\config\layer.yml:9:7: failed: cordis: service "storage.attachments" is already registered at <storage.attachments>
-        dsh: open http://127.0.0.1:62521/?token=73O_Wj6d8t5OxmwnMGrycPHCJlH1lGCBblAVoFGQoKg
+        dsh: open http://127.0.0.1:62521/?token=[launch token redacted, P-250 (4) (6)]
         dsh: a browser signed in as owner (Go-http-client/1.1) at 2026-12-25T08:37:39-08:00; to sign every browser out, POST http://127.0.0.1:62521/auth/revoke-all
 --- PASS: TestReleaseWebServesTheCatalogue (2.26s)
 PASS

@@ -67,8 +67,8 @@ func (p *procHost) signIn(screen, out func() string) {
 		}
 		return link != nil
 	}); err != nil || link == nil {
-		p.t.Fatalf("the host printed no launch link (%v):\n%s\n%s", err,
-			procToken.ReplaceAllString(screen(), "token=[redacted]"), out())
+		p.t.Fatalf("the host printed no launch link (%v):\n%s", err,
+			procToken.ReplaceAllString(screen()+"\n"+out(), "token=[redacted]"))
 	}
 	jar, err := cookiejar.New(nil)
 	if err != nil {
@@ -108,8 +108,10 @@ func (p *procHost) about() (release string, restart bool) {
 	p.t.Helper()
 	code, page := p.get(p.origin + "/about")
 	m := procRelease.FindStringSubmatch(page)
-	if code != http.StatusOK || m == nil || !strings.Contains(page, `id="about-update"`) {
-		p.t.Fatalf("GET /about answered %d without the release or update.check:\n%s", code, page)
+	check := strings.Contains(page, `id="about-update"`)
+	if code != http.StatusOK || m == nil || !check {
+		// The page holds the form token, so the failure does not quote it.
+		p.t.Fatalf("GET /about answered %d; it shows the release: %t, update.check: %t", code, m != nil, check)
 	}
 	return m[1], strings.Contains(page, `data-product-row="update-restart"`)
 }
