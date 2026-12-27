@@ -32,7 +32,10 @@ const (
 // budgetAppendP95 is the append budget of this build's operating system.
 var budgetAppendP95 = map[bool]time.Duration{false: budgetAppendP95Default, true: budgetAppendP95OnWindows}[runtime.GOOS == "windows"]
 
-const budgetAppends = 1000
+const (
+	budgetAppends = 1000
+	budgetOpens   = 100
+)
 
 func p(d []time.Duration, q float64) time.Duration {
 	s := slices.Clone(d)
@@ -40,8 +43,8 @@ func p(d []time.Duration, q float64) time.Duration {
 	return s[int(float64(len(s)-1)*q)]
 }
 
-// memoryDir is where Linux mounts a file system held in memory. A synced append
-// there costs what the store itself takes, with no disk in it.
+// memoryDir is where Linux mounts a file system held in memory. An open or a
+// synced append there costs what the store itself takes, with no disk in it.
 const memoryDir = "/dev/shm"
 
 // diskSync writes one page to f and syncs it: the least a synced append can
@@ -55,6 +58,60 @@ func diskSync(t *testing.T, f *os.File, page []byte) time.Duration {
 		t.Fatal(err)
 	}
 	return time.Since(start)
+}
+
+// openDiskWork makes the file work of opening a new store, without a store, in a
+// new directory beside the home of the store at path, and returns its time: six
+// files created, six synced pages, and the rollback journal removed.
+func openDiskWork(t *testing.T, path string) time.Duration {
+	dir, err := os.MkdirTemp(filepath.Dir(filepath.Dir(path)), "disk-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	if err := os.Mkdir(filepath.Join(dir, "run"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	page := make([]byte, 4096)
+	start := time.Now()
+	for _, file := range []struct {
+		name  string
+		syncs int
+	}{
+		{"db", 1},
+		{filepath.Join("run", "instance.lock"), 0},
+		{filepath.Join("run", "open.lock"), 0},
+		{"db-journal", 2},
+		{"db-wal", 3},
+		{"db-shm", 0},
+	} {
+		f, err := os.Create(filepath.Join(dir, file.name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for range file.syncs {
+			diskSync(t, f, page)
+		}
+		if err := f.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Remove(filepath.Join(dir, "db-journal")); err != nil {
+		t.Fatal(err)
+	}
+	return time.Since(start)
+}
+
+// timedOpen returns how long opening the store at path took. The store is closed
+// on return.
+func timedOpen(path string) (time.Duration, error) {
+	start := time.Now()
+	s, err := sqlite.Open(bg, path)
+	took := time.Since(start)
+	if err != nil {
+		return 0, err
+	}
+	return took, s.Close(bg)
 }
 
 // timedAppends makes the budget's single-event appends to a new store at path,
@@ -109,7 +166,8 @@ func roomIn(dir string) error {
 	return os.WriteFile(path, make([]byte, memoryRoom), 0o600)
 }
 
-// memoryAppends runs the appends on a new store under dir, a memory file system.
+// memoryAppends runs the appends, or one open, on a new store under dir, a memory
+// file system.
 // unusable says why dir cannot hold that store: it is missing or not writable,
 // or room finds it full before the appends or after they failed. A failure with
 // room left is the store's own and is returned as err.
@@ -191,12 +249,13 @@ func appendOverBudget(appends, syncs, memory []time.Duration, budget time.Durati
 		over > p(syncs, .95)-budget/4 || p(appends, .5) > p(syncs, .5)*3/2
 }
 
+// samples is 100 times: the median, and from the 90th on the slow tail.
+func samples(median, tail time.Duration) []time.Duration {
+	return append(slices.Repeat([]time.Duration{median}, 90), slices.Repeat([]time.Duration{tail}, 10)...)
+}
+
 func TestAppendBudgetTellsASlowDiskFromASlowStore(t *testing.T) {
 	const ms = time.Millisecond
-	// 100 samples: the median, and from the 90th on the slow tail.
-	samples := func(median, tail time.Duration) []time.Duration {
-		return append(slices.Repeat([]time.Duration{median}, 90), slices.Repeat([]time.Duration{tail}, 10)...)
-	}
 	fast := samples(ms/5, ms/2)
 	for _, c := range []struct {
 		name                   string
@@ -217,33 +276,90 @@ func TestAppendBudgetTellsASlowDiskFromASlowStore(t *testing.T) {
 	}
 }
 
+// openOverBudget reports whether the open p95 is over its budget for a reason the
+// disk does not explain. Within the budget nothing else is read. disk is the time
+// of the same file work without a store. It explains an excess only when all of
+// these hold: the open p95 is at most four times the disk's; the median open is at
+// most twice the disk's and a quarter of the budget; and, where memoryNeeded, the
+// opens without a disk were measured and stay within a quarter of the budget at
+// p95, so the store's own time has no slow tail. A system without a memory file
+// system cannot see such a tail under four times the disk's p95 (DH-S-7).
+func openOverBudget(opens, disk, memory []time.Duration, budget time.Duration, memoryNeeded bool) bool {
+	if p(opens, .95) <= budget {
+		return false
+	}
+	return p(opens, .95) > 4*p(disk, .95) || p(opens, .5) > 2*p(disk, .5)+budget/4 ||
+		memoryNeeded && (len(memory) == 0 || p(memory, .95) > budget/4)
+}
+
+func TestOpenBudgetTellsASlowDiskFromASlowStore(t *testing.T) {
+	const ms = time.Millisecond
+	fast := samples(10*ms, 20*ms)
+	for _, c := range []struct {
+		name                string
+		opens, disk, memory []time.Duration
+		memoryNeeded, over  bool
+	}{
+		{"at the budget", samples(200*ms, 250*ms), samples(ms, 2*ms), nil, true, false},
+		{"slow store on a fast disk", samples(30*ms, 300*ms), samples(20*ms, 40*ms), fast, true, true},
+		{"slow disk", samples(60*ms, 700*ms), samples(50*ms, 600*ms), fast, true, false},
+		{"slow disk, a system without a memory file system", samples(60*ms, 700*ms), samples(50*ms, 600*ms), nil, false, false},
+		{"slow disk, no usable memory file system", samples(60*ms, 700*ms), samples(50*ms, 600*ms), nil, true, true},
+		{"slow tail of the store on a slow disk", samples(60*ms, 700*ms), samples(50*ms, 600*ms), samples(10*ms, 500*ms), true, true},
+		{"slower than the disk explains", samples(60*ms, 900*ms), samples(50*ms, 200*ms), fast, true, true},
+		{"slow median on a slow disk", samples(180*ms, 700*ms), samples(50*ms, 600*ms), nil, false, true},
+	} {
+		if got := openOverBudget(c.opens, c.disk, c.memory, 250*ms, c.memoryNeeded); got != c.over {
+			t.Errorf("%s: over budget = %v, want %v", c.name, got, c.over)
+		}
+	}
+}
+
+// memoryOpens times the budget's opens of new stores without a disk, one store at
+// a time. unusable is memoryAppends', and then there are no times.
+func memoryOpens() (times []time.Duration, unusable, err error) {
+	for range budgetOpens {
+		took, unusable, err := memoryAppends(memoryDir, roomIn, func(path string) ([]time.Duration, error) {
+			d, err := timedOpen(path)
+			return []time.Duration{d}, err
+		})
+		if unusable != nil || err != nil {
+			return nil, unusable, err
+		}
+		times = append(times, took...)
+	}
+	return times, nil, nil
+}
+
 // TestBudgetStoreAppend measures the pinned driver (fact F-2): opening a new
 // dsh.db (migrations included) and reopening it, and 1,000 single-event appends
-// each followed by a flush, the append and the flush also timed apart. On Linux
-// a plain synced write follows each of them, so the disk is timed over the same
-// seconds, and the same appends are then timed without a disk.
+// each followed by a flush, the append and the flush also timed apart. The file
+// work of an open follows each new store without one, so the disk is timed over
+// the same seconds; on Linux a plain synced write follows each append likewise,
+// and the same opens and appends are then timed without a disk.
 func TestBudgetStoreAppend(t *testing.T) {
-	const opens = 20
-	var open, reopen []time.Duration
-	for range opens {
+	var open, openDisk, openMemory, reopen []time.Duration
+	for range budgetOpens {
 		path := dbPath(t)
-		start := time.Now()
-		s, err := sqlite.Open(bg, path)
-		open = append(open, time.Since(start))
+		took, err := timedOpen(path)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := s.Close(bg); err != nil {
+		open = append(open, took)
+		openDisk = append(openDisk, openDiskWork(t, path))
+		if took, err = timedOpen(path); err != nil {
 			t.Fatal(err)
 		}
-		start = time.Now()
-		s, err = sqlite.Open(bg, path)
-		reopen = append(reopen, time.Since(start))
+		reopen = append(reopen, took)
+	}
+	if runtime.GOOS == "linux" {
+		var unusable, err error
+		openMemory, unusable, err = memoryOpens()
 		if err != nil {
-			t.Fatal(err)
+			t.Fatalf("open (no disk): %v", err)
 		}
-		if err := s.Close(bg); err != nil {
-			t.Fatal(err)
+		if unusable != nil {
+			t.Logf("F-2 no memory file system for the opens: %v", unusable)
 		}
 	}
 
@@ -282,6 +398,8 @@ func TestBudgetStoreAppend(t *testing.T) {
 		d    []time.Duration
 	}{
 		{"open (new, migrate)", open},
+		{"open's disk work", openDisk},
+		{"open (no disk)", openMemory},
 		{"open (existing)", reopen},
 		{"append", appendOnly},
 		{"flush", flushOnly},
@@ -301,17 +419,11 @@ func TestBudgetStoreAppend(t *testing.T) {
 		t.Log("F-2 budgets not asserted: race-instrumented build")
 		return
 	}
-	for _, b := range []struct {
-		name   string
-		got    time.Duration
-		budget time.Duration
-	}{
-		{"open p95", p(open, .95), budgetOpenP95},
-		{"append+flush p95", p(both, .95), budgetAppendFlushP95},
-	} {
-		if b.got > b.budget {
-			t.Errorf("%s = %v, over its budget of %v", b.name, b.got, b.budget)
-		}
+	if openOverBudget(open, openDisk, openMemory, budgetOpenP95, runtime.GOOS == "linux") {
+		t.Errorf("open p95 = %v, over its budget of %v", p(open, .95), budgetOpenP95)
+	}
+	if got := p(both, .95); got > budgetAppendFlushP95 {
+		t.Errorf("append+flush p95 = %v, over its budget of %v", got, budgetAppendFlushP95)
 	}
 	if appendOverBudget(appendOnly, syncs, memory, budgetAppendP95) {
 		t.Errorf("append p95 = %v, over its budget of %v", p(appendOnly, .95), budgetAppendP95)
