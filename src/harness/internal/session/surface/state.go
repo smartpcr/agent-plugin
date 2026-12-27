@@ -57,6 +57,11 @@ func (s *State) LastTime() int64 { return s.lastTime }
 // History is a snapshot of the derived model history.
 func (s *State) History() History { return s.hist.snapshot() }
 
+// ShadowedUser is the person's own messages (role user, source kind "user")
+// that a replacement such as a compaction removed from History, by seq. With
+// History it holds everything the person said, whatever a summary left out.
+func (s *State) ShadowedUser() History { return History{nodes: slices.Clip(s.hist.shadowedUser)} }
+
 // RequestHeader is the request/header in force.
 func (s *State) RequestHeader() (RequestHeader, bool) { return s.header.clone(), s.hasHead }
 
