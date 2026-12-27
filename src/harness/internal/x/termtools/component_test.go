@@ -373,13 +373,13 @@ func TestABackgroundSendIsAJobThatEndsAtThePrompt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(time.Millisecond) {
-		if r, err := tl.Read(ctx, ReadIn{SessionID: id}, caller); err != nil || time.Now().After(deadline) {
-			t.Fatalf("the question never showed: %+v, %v", r, err)
-		} else if strings.Contains(r.Text, "Password:") {
-			break
+	awaitOutput(t, terms, id, "the question", func() bool {
+		r, err := tl.Read(ctx, ReadIn{SessionID: id}, caller)
+		if err != nil {
+			t.Fatalf("read: %v", err)
 		}
-	}
+		return strings.Contains(r.Text, "Password:")
+	})
 	if _, err := reg.Kill(jobs.ID(out.JobID), as, ""); err != nil {
 		t.Fatal(err)
 	}

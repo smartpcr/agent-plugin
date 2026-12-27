@@ -77,6 +77,29 @@ func open(t *testing.T, tl *Tools, in OpenIn) OpenOut {
 	return out
 }
 
+// awaitOutput waits until shown holds for the caller's terminal id, checking
+// again after each chunk of its output. The screen has a chunk before the
+// attachment does, so no change is missed.
+func awaitOutput(t *testing.T, terms *terminal.Service, id, what string, shown func() bool) {
+	t.Helper()
+	a, err := terms.Attach(ownerOf(caller.Agent), id, 0)
+	if err != nil {
+		t.Fatalf("attach: %v", err)
+	}
+	defer a.Close()
+	for deadline := time.After(10 * time.Second); !shown(); {
+		select {
+		case ev, ok := <-a.C:
+			if !ok {
+				t.Fatalf("the terminal's output ended before it showed %s", what)
+			}
+			a.Ack(len(ev.Bytes))
+		case <-deadline:
+			t.Fatalf("the terminal never showed %s", what)
+		}
+	}
+}
+
 func wantCode(t *testing.T, what string, err error, code herr.Reason) string {
 	t.Helper()
 	var e *htools.Error
@@ -208,11 +231,7 @@ func TestSendFollowsTheCursorKeyMode(t *testing.T) {
 		t.Fatal(err)
 	}
 	<-typed
-	for deadline := time.Now().Add(10 * time.Second); !terms.List(owner)[0].CursorKeys; time.Sleep(time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatal("the terminal never reported application cursor keys")
-		}
-	}
+	awaitOutput(t, terms, id, "application cursor keys", func() bool { return terms.List(owner)[0].CursorKeys })
 	in := SendIn{SessionID: id, Keys: "up home"}
 	if _, err := tl.Send(ctx, in, caller); err != nil {
 		t.Fatal(err)
