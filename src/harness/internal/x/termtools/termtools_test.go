@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/jobs/local"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/userterm"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/userterm/usertermtest"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
@@ -192,6 +193,42 @@ func TestAPersonsControlLeavesReadAndRelease(t *testing.T) {
 	}
 	_, err = tl.Read(ctx, ReadIn{SessionID: id}, caller)
 	wantCode(t, "a read after the release", err, terminal.ReasonNotFound)
+}
+
+// A shell keeps the policy it was launched with, so once plan mode clamps the
+// session, a terminal opened before takes no input, in either form of the send.
+func TestASendIntoATerminalWiderThanTheSessionIsRefused(t *testing.T) {
+	r := &sandboxtest.Resolver{Default: sandbox.WorkspaceWrite}
+	tl, _, _ := echoTools(t, Config{}, func(d *Deps) { d.Resolver = r })
+	reg := local.New(noAgents{})
+	t.Cleanup(reg.Close)
+	ctx := context.Background()
+	before := open(t, tl, OpenIn{}).Terminal.SessionID
+	release, err := r.Clamp(sid, sandbox.ReadOnly)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := SendIn{SessionID: before, Text: "echo x > file", Submit: true}
+	_, err = tl.Send(ctx, in, caller)
+	if msg := wantCode(t, "a send under the clamp", err, CodeWiderMode); !strings.Contains(msg, OpenName) {
+		t.Fatalf("the refusal does not say to open a new terminal: %q", msg)
+	}
+	_, err = tl.sendJob(ctx, reg, in, caller)
+	wantCode(t, "a background send under the clamp", err, CodeWiderMode)
+	if got, err := tl.Read(ctx, ReadIn{SessionID: before}, caller); err != nil || strings.Contains(got.Text, "echo x") {
+		t.Fatalf("read = %+v, %v; want a screen without the refused text", got, err)
+	}
+
+	during := open(t, tl, OpenIn{}).Terminal.SessionID
+	if _, err := tl.Send(ctx, SendIn{SessionID: during, Text: "ls"}, caller); err != nil {
+		t.Fatalf("a send into a terminal opened under the clamp: %v", err)
+	}
+	release()
+	for _, id := range []string{before, during} {
+		if _, err := tl.Send(ctx, SendIn{SessionID: id, Text: "ls"}, caller); err != nil {
+			t.Fatalf("a send into %s after the clamp: %v", id, err)
+		}
+	}
 }
 
 func TestUserTerminalsAreForTheTopAgentOnly(t *testing.T) {

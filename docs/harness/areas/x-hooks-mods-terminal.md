@@ -208,6 +208,7 @@ Answers of the hooks that matched one event merge as deny over ask over none, in
 | A ralph round fails | Retried `roundRetries` times with the same handoff, then the call returns an error with the round and the last good report. Cancel disposes the child and waits | Workspace changes stay |
 | An OAR start, turn or stop fails | As the failure table of [../libs/botiverse-oar.md §6](../libs/botiverse-oar.md) | **Uncertain:** files the native agent changed |
 | A person types while an agent send waits | Control passes; the send returns what was read with the error `terminal/person-control` | The shell keeps running for the person |
+| The session is clamped to a narrower sandbox mode, as by plan mode, while an agent terminal opened under a wider one is open | The shell keeps its launch policy, so `terminal_send` types nothing and fails with `terminal/wider-mode`, in the background form too; a terminal opened from then on runs under the narrower mode | The older terminal can still be read, signalled and closed, and takes input again once the clamp is lifted. A command already running in it goes on |
 
 ## 7. Decisions
 
@@ -335,7 +336,7 @@ Go tests with fakes of other areas' services, stand-in child programs and virtua
 | DH-T-XHOOKS-8 | D-5, ADR-5 | The status table in order; the JSON decoder is never called for a bad signature; a rotated secret applies to the next request; the ingress listener serves no UI route and the UI listener no ingress route |
 | DH-T-XHOOKS-9 | D-6, ADR-6 | Rounds and handoffs; report rules per status; each bound ends the run with its name; one retry; cancel waits for the child's disposal; denied outside a human turn and for a delegated agent; a provider that inherits context is refused |
 | DH-T-XHOOKS-10 | D-7, ADR-7 | With the stand-in bridge child of the library spec, through A12's manager: the instance registers with its capabilities and requirements; a missing Node fails one delegation as `subagent/unavailable` and the host keeps running; the settled record holds the outcome and how the run was confined |
-| DH-T-XHOOKS-11 | D-8, ADR-8 | With a fake terminal service: the owner is the caller; each result is bounded; named keys become the right bytes; `run_in_background` is absent without the job tools; after a person-control error a send fails with the explanation, a read works and a close reports `released`. The two user-terminal tools are absent by default and for a delegated agent, and only read |
+| DH-T-XHOOKS-11 | D-8, ADR-8 | With a fake terminal service: the owner is the caller; each result is bounded; named keys become the right bytes; `run_in_background` is absent without the job tools; after a person-control error a send fails with the explanation, a read works and a close reports `released`; a send into a terminal launched under a wider mode than the session now has fails with `terminal/wider-mode` and types nothing. The two user-terminal tools are absent by default and for a delegated agent, and only read |
 
 ### 9.2 Real-environment scenarios
 

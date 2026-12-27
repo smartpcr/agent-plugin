@@ -75,6 +75,10 @@ type StartRequest struct {
 	Title string
 	// Shared lets a person take the terminal over (TakeOver).
 	Shared bool
+	// Mode is the sandbox mode the program is launched under, "" when the opener
+	// does not say. The service only reports it (Info): a clamp narrows a session
+	// without a mode change, so Fence does not see it and the opener must check.
+	Mode sandbox.Mode
 }
 
 // Backend starts terminal programs of one type.
@@ -131,9 +135,10 @@ type Info struct {
 	Alternate bool
 	// Activity is what the program is observed doing.
 	Activity Activity
-	// Dir, Title and Shared are the start request's.
+	// Dir, Title, Shared and Mode are the start request's.
 	Dir, Title string
 	Shared     bool
+	Mode       sandbox.Mode
 	// Control is who types into the terminal.
 	Control Control
 }
@@ -333,7 +338,7 @@ func (s *Service) Open(ctx context.Context, typ string, req StartRequest) (Info,
 	}
 	ses := newSession(req.Owner, typ, b.Prompt(), conn, req.Size, s.opts)
 	ses.sess, ses.kill = req.Session, kill
-	ses.dir, ses.title, ses.shared = req.Dir, req.Title, req.Shared
+	ses.dir, ses.title, ses.shared, ses.mode = req.Dir, req.Title, req.Shared, req.Mode
 	fail := func(err error) (Info, error) {
 		return Info{}, errors.Join(err, ses.close(context.WithoutCancel(ctx)))
 	}

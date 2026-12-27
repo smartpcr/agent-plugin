@@ -53,6 +53,9 @@ const (
 	CodeInvalidInput herr.Reason = "terminal/invalid-input"
 	// CodeJobRefused: the jobs registry did not take the background send.
 	CodeJobRefused herr.Reason = "terminal/job-refused"
+	// CodeWiderMode: the terminal's shell runs under a wider sandbox mode than
+	// the session has now (plan mode's clamp), so nothing is typed into it.
+	CodeWiderMode herr.Reason = "terminal/wider-mode"
 	// CodeFailed: any failure without a reason of its own.
 	CodeFailed herr.Reason = "terminal/failed"
 )
@@ -347,7 +350,7 @@ func (t *Tools) Open(ctx context.Context, in OpenIn, run htools.Run) (OpenOut, e
 		return OpenOut{}, failed(err, "")
 	}
 	info, err := t.deps.Terminals.Open(context.WithValue(ctx, policyKey{}, pol), ownerPrefix+typ, terminal.StartRequest{
-		Owner: owner, Session: run.Agent.Session, Size: proc.Size{Cols: 160, Rows: 40}, Dir: dir, Title: in.Name, Shared: true})
+		Owner: owner, Session: run.Agent.Session, Size: proc.Size{Cols: 160, Rows: 40}, Dir: dir, Title: in.Name, Shared: true, Mode: pol.Mode()})
 	if err != nil {
 		return OpenOut{}, failed(err, "")
 	}
@@ -415,10 +418,40 @@ func (in SendIn) bytes() ([]byte, error) {
 	return b, nil
 }
 
+// mayType refuses input for a terminal the caller cannot type into, or whose
+// shell was launched under a wider mode than the session's current one: the
+// shell keeps its launch policy, so a command typed into it would escape a clamp
+// set since. Plan mode admits a send because it runs under that clamp
+// (DH-ADR-JOBS-11).
+func (t *Tools) mayType(ctx context.Context, run htools.Run, id string) error {
+	owner := ownerOf(run.Agent)
+	if err := t.deps.Terminals.Commands(owner, id); err != nil {
+		return failed(err, "")
+	}
+	pol, err := t.deps.Resolver.Resolve(ctx, sandbox.Request{Session: run.Agent.Session})
+	if err == nil {
+		err = pol.Validate()
+	}
+	if err != nil {
+		return failed(err, "")
+	}
+	for _, i := range t.deps.Terminals.List(owner) {
+		if i.ID == id && i.Mode.Wider(pol.Mode()) {
+			return refuse(CodeWiderMode, fmt.Sprintf("nothing was typed: this terminal was opened under %s and the session is now limited to %s, as in plan mode; "+
+				"open a new terminal with %s, which runs under %s. %s, %s and %s still work on this one",
+				i.Mode, pol.Mode(), OpenName, pol.Mode(), ReadName, SignalName, CloseName))
+		}
+	}
+	return nil
+}
+
 // Send is terminal_send's body.
 func (t *Tools) Send(ctx context.Context, in SendIn, run htools.Run) (SendOut, error) {
 	b, err := in.bytes()
 	if err != nil {
+		return SendOut{}, err
+	}
+	if err := t.mayType(ctx, run, in.SessionID); err != nil {
 		return SendOut{}, err
 	}
 	res, err := t.deps.Terminals.Send(ctx, ownerOf(run.Agent), in.SessionID, terminal.SendRequest{Input: b, Timeout: sendTimeout})
@@ -436,11 +469,11 @@ func (t *Tools) sendJob(ctx context.Context, reg jobs.Registry, in SendIn, run h
 	if err != nil {
 		return SendOut{}, err
 	}
-	owner := ownerOf(run.Agent)
 	// A terminal the send could not type into is refused now, not in the job.
-	if err := t.deps.Terminals.Commands(owner, in.SessionID); err != nil {
-		return SendOut{}, failed(err, "")
+	if err := t.mayType(ctx, run, in.SessionID); err != nil {
+		return SendOut{}, err
 	}
+	owner := ownerOf(run.Agent)
 	id, err := reg.Start(ctx, jobs.Spec{Kind: JobKind, Label: in.SessionID, Owner: run.Agent, ToolCall: jobs.ToolCallRef{CallID: run.CallID},
 		Run: func(jctx context.Context, h jobs.Handle) jobs.Outcome {
 			res, err := t.deps.Terminals.Send(jctx, owner, in.SessionID, terminal.SendRequest{Input: b, Timeout: jobTimeout, Idle: jobTimeout})

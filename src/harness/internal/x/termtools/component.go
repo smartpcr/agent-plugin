@@ -34,7 +34,8 @@ const (
 // SectionText is the guidance a step with the tools gets.
 const SectionText = "Use the terminal_* tools for a program that needs a real terminal or several steps of input; use the shell tool for a single command." +
 	" A person can watch your terminals and take one over by typing into it. When a send or signal fails with terminal/person-control, the terminal is theirs for good:" +
-	" you may still read it, and closing it only releases it. Never ask for it back; open a new terminal if you need one. Close the terminals you no longer need."
+	" you may still read it, and closing it only releases it. Never ask for it back; open a new terminal if you need one. When a send fails with terminal/wider-mode, the session has become more restricted since the terminal was opened, as in plan mode:" +
+	" open a new terminal, which runs under the current policy. Close the terminals you no longer need."
 
 const sendText = "Type into one of your terminals: text, then keys, then Enter when submit is true. It waits until the terminal is ready for input again, is quiet, or 30 seconds passed," +
 	" and returns what it showed since, and the reason the wait ended (prompt, stdin_wait, inferred_idle, timeout or session_exit). To run a command, set submit."

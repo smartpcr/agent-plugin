@@ -563,6 +563,7 @@ var codes = map[herr.Reason]int{
 	"terminal/service-closed": Unavailable,
 	"terminal/setup-failed":   Failed,
 	"terminal/unknown-type":   Invalid,
+	"terminal/wider-mode":     Denied,
 
 	"userterm/bad-id":     Invalid,
 	"userterm/cap":        Limit,

@@ -11,6 +11,7 @@ import (
 	hsession "github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/proc"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/terminal/screen"
 )
 
@@ -116,6 +117,7 @@ type session struct {
 
 	dir, title string
 	shared     bool
+	mode       sandbox.Mode
 	control    control
 	// writeMu orders typed bytes: none of the opener's follows a person's.
 	writeMu sync.Mutex
@@ -618,7 +620,7 @@ func (s *session) info() Info {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	in := Info{ID: s.id, Type: s.typ, Owner: s.owner, Session: s.sess, Size: s.size, Seq: s.seq, Exited: s.exited, Alternate: s.scr.Alternate(), Activity: s.activity(),
-		Dir: s.dir, Title: s.title, Shared: s.shared, Control: ControlOwner}
+		Dir: s.dir, Title: s.title, Shared: s.shared, Mode: s.mode, Control: ControlOwner}
 	s.control.mu.Lock()
 	defer s.control.mu.Unlock()
 	if s.control.person != "" {
