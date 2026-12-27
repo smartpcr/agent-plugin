@@ -173,8 +173,12 @@ type Out struct {
 	// LastReport is the last round's that gave one; nil when none did.
 	LastReport *Report `json:"lastReport,omitempty"`
 	// Truncated: LastReport was cut to the result's bound.
-	Truncated bool   `json:"truncated,omitempty"`
-	Note      string `json:"note"`
+	Truncated bool `json:"truncated,omitempty"`
+	// Confined is the weakest confinement of the run's external children, failed
+	// tries included: by-product means that one ran outside the host's sandbox.
+	// It is empty for local children.
+	Confined subagent.Confined `json:"confined,omitempty"`
+	Note     string            `json:"note"`
 }
 
 // Note goes with every result.
@@ -228,8 +232,9 @@ func (l *Loop) Run(ctx context.Context, in In, run tools.Run) (Out, error) {
 
 	var last *Report
 	var tokens int64
+	var confined subagent.Confined
 	limited := func(b Bound, started int) (Out, error) {
-		return l.out(OutcomeBudgetLimited, b, started, last), nil
+		return l.out(OutcomeBudgetLimited, b, started, last, confined), nil
 	}
 	timeUp := func() bool {
 		return errors.Is(context.Cause(ctx), errTime) || !time.Now().Before(end)
@@ -246,7 +251,7 @@ func (l *Loop) Run(ctx context.Context, in In, run tools.Run) (Out, error) {
 		var failed error
 		for try := 0; ; try++ {
 			spec.TimeLimit = max(time.Until(end), time.Millisecond)
-			rep, spent, final, err := l.round(ctx, spec)
+			rep, spent, final, err := l.round(ctx, spec, &confined)
 			tokens += spent
 			if err == nil {
 				last, failed = rep, nil
@@ -272,11 +277,11 @@ func (l *Loop) Run(ctx context.Context, in In, run tools.Run) (Out, error) {
 			}
 		}
 		if failed != nil {
-			return Out{}, l.failure(n, last, failed)
+			return Out{}, l.failure(n, last, confined, failed)
 		}
 		switch last.Status {
 		case string(OutcomeComplete), string(OutcomeBlocked):
-			return l.out(Outcome(last.Status), "", n, last), nil
+			return l.out(Outcome(last.Status), "", n, last, confined), nil
 		}
 	}
 	return limited(BoundRounds, rounds)
@@ -312,8 +317,9 @@ func (l *Loop) start(ctx context.Context, spec subagent.Spec) (subagent.Activati
 
 // round runs one fresh child to its end and is its report. final says a failure
 // must not be tried again: an earlier child may still be changing the workspace,
-// or what it spent is unknown.
-func (l *Loop) round(ctx context.Context, spec subagent.Spec) (rep *Report, spent int64, final bool, err error) {
+// or what it spent is unknown. confined is lowered to the child's confinement
+// however the round ends.
+func (l *Loop) round(ctx context.Context, spec subagent.Spec, confined *subagent.Confined) (rep *Report, spent int64, final bool, err error) {
 	if err := ctx.Err(); err != nil {
 		return nil, 0, true, context.Cause(ctx)
 	}
@@ -330,6 +336,7 @@ func (l *Loop) round(ctx context.Context, spec subagent.Spec) (rep *Report, spen
 	}
 	defer own.Dispose()
 	r, err := act.Result(ctx)
+	defer func() { *confined = weakest(*confined, r.Confined) }()
 	if derr := act.Dispose(context.WithoutCancel(ctx)); derr != nil {
 		return nil, 0, true, errors.Join(childLeft(derr.Error()), err)
 	}
@@ -364,17 +371,31 @@ func (l *Loop) round(ctx context.Context, spec subagent.Spec) (rep *Report, spen
 	return rep, spent, false, rep.check()
 }
 
-func (l *Loop) out(o Outcome, b Bound, started int, last *Report) Out {
-	rep, cut := fit(last, l.cfg.MaxResultBytes)
-	return Out{Outcome: o, Bound: b, RoundsStarted: started, LastReport: rep, Truncated: cut, Note: Note}
+// weakest is the one of a and b that confines less; "" says nothing.
+func weakest(a, b subagent.Confined) subagent.Confined {
+	for _, c := range []subagent.Confined{subagent.ConfinedByProduct, subagent.ConfinedPartial, subagent.ConfinedFull} {
+		if a == c || b == c {
+			return c
+		}
+	}
+	return ""
 }
 
-// failure names the round and carries the last good report.
-func (l *Loop) failure(n int, last *Report, err error) error {
+func (l *Loop) out(o Outcome, b Bound, started int, last *Report, confined subagent.Confined) Out {
+	rep, cut := fit(last, l.cfg.MaxResultBytes)
+	return Out{Outcome: o, Bound: b, RoundsStarted: started, LastReport: rep, Truncated: cut, Confined: confined, Note: Note}
+}
+
+// failure names the round and carries the last good report and, for external
+// children, how the run was confined.
+func (l *Loop) failure(n int, last *Report, confined subagent.Confined, err error) error {
 	good := "no round reported"
 	if rep, _ := fit(last, l.cfg.MaxResultBytes); rep != nil {
 		raw, _ := json.Marshal(rep)
 		good = "the last good report: " + string(raw)
+	}
+	if confined != "" {
+		good = "confined: " + string(confined) + "; " + good
 	}
 	return fmt.Errorf("%w: round %d failed: %w; workspace changes stay; %s", ErrRound, n, err, good)
 }

@@ -164,6 +164,47 @@ func TestOutcomes(t *testing.T) {
 	}
 }
 
+// under is r of an external child confined as c.
+func under(c subagent.Confined, r *subagent.Result) *subagent.Result {
+	r.Confined = c
+	return r
+}
+
+// The caller is told the weakest confinement any child had, a failed try's
+// included, whether the run ends with a result or an error.
+func TestRunReportsTheWeakestConfinement(t *testing.T) {
+	const full, partial, product = subagent.ConfinedFull, subagent.ConfinedPartial, subagent.ConfinedByProduct
+	for name, c := range map[string]struct {
+		cfg     Config
+		results []*subagent.Result
+		want    subagent.Confined
+	}{
+		"local":          {Config{}, []*subagent.Result{says(allDone)}, ""},
+		"full":           {Config{}, []*subagent.Result{under(full, says(allDone))}, full},
+		"earlier round":  {Config{}, []*subagent.Result{under(partial, says(goOn)), under(full, says(allDone))}, partial},
+		"failed try":     {Config{}, []*subagent.Result{under(product, failed("crash")), under(partial, says(allDone))}, product},
+		"budget-limited": {Config{MaxRounds: 1}, []*subagent.Result{under(product, says(goOn))}, product},
+	} {
+		t.Run(name, func(t *testing.T) {
+			out, err := loop(t, c.cfg, &scripted{results: c.results}).Run(t.Context(), In{Objective: "x"}, caller)
+			if err != nil || out.Confined != c.want {
+				t.Errorf("out = %+v, %v; want confined %q", out, err, c.want)
+			}
+		})
+	}
+	_, err := loop(t, Config{}, &scripted{results: []*subagent.Result{under(product, failed("crash"))}}).Run(t.Context(), In{Objective: "x"}, caller)
+	if !errors.Is(err, ErrRound) || !strings.Contains(err.Error(), "confined: by-product") {
+		t.Errorf("Run = %v; want ErrRound with the confinement", err)
+	}
+	synctest.Test(t, func(t *testing.T) {
+		s := &scripted{results: []*subagent.Result{nil}, stopped: *under(product, failed("stopped"))}
+		out, err := loop(t, Config{}, s).Run(t.Context(), In{Objective: "x"}, caller)
+		if err != nil || out.Bound != BoundTime || out.Confined != product {
+			t.Errorf("out = %+v, %v; want the time bound and the stopped child's confinement", out, err)
+		}
+	})
+}
+
 // A round gets the previous report and its number, and a retry the same ones.
 func TestHandoff(t *testing.T) {
 	s := &scripted{results: []*subagent.Result{says(goOn), failed("crash"), says(allDone)}}

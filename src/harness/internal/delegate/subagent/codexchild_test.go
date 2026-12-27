@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent/codex"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent/external"
@@ -475,27 +476,30 @@ func (fullStage) Release(context.Context) error { return nil }
 
 // P-58 (3): subagent/settled records how the host confirmed an external
 // run's start was confined, and nothing more: by-product when the start ran
-// unconfined, full when the seam confirmed full; a local run has none.
+// unconfined, full when the seam confirmed full; a local run has none. The
+// creator's notice says the same.
 func TestSettledRecordsTheConfirmedConfinement(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		external bool
 		launch   sandbox.Launch
 		want     subagent.Confined
+		notice   string
 	}{
-		{"unconfined", true, subprocesstest.Launch, subagent.ConfinedByProduct},
-		{"full", true, sandbox.Staged(sandboxtest.Policy(sandbox.DangerFullAccess), fullStage{}, "test seam: confirmed full"), subagent.ConfinedFull},
-		{"local", false, sandbox.Launch{}, ""},
+		{"unconfined", true, subprocesstest.Launch, subagent.ConfinedByProduct, "Confined: by-product (it ran outside the host's sandbox)"},
+		{"full", true, sandbox.Staged(sandboxtest.Policy(sandbox.DangerFullAccess), fullStage{}, "test seam: confirmed full"), subagent.ConfinedFull, "Confined: full"},
+		{"local", false, sandbox.Launch{}, "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var turns []fakemodel.Turn
 			if !tc.external {
 				turns = append(turns, fakemodel.Reply("done"))
 			}
-			e := newEnv(t, turns...)
+			e := newEnv(t, append(turns, fakemodel.Reply("noted"))...)
 			lead := e.rootAgent("lead")
 			_, c := e.component("C")
 			spec := e.childOf("x", lead)
+			spec.Notify = true
 			if tc.external {
 				spec.Model, spec.Runner = nil, codexRunnerUnder(t, &codexstandin.Script{Answer: "done"}, "", tc.launch)
 			}
@@ -506,8 +510,19 @@ func TestSettledRecordsTheConfirmedConfinement(t *testing.T) {
 			if run := e.ledgerOf("lead").Runs[0]; run.Confined != tc.want {
 				t.Fatalf("settled run %+v, want confined %q", run, tc.want)
 			}
-			if raw := e.logOf("lead"); strings.Contains(raw, `"confined"`) != (tc.want != "") {
+			ag, ok := e.reg.Get("lead")
+			if !ok {
+				t.Fatal("the lead is gone")
+			}
+			ctx, cancel := context.WithTimeout(bg, 10*time.Second)
+			defer cancel()
+			must(0, agent.WaitIdle(ctx, ag))
+			raw := e.logOf("lead")
+			if strings.Contains(raw, `"confined"`) != (tc.want != "") {
 				t.Fatalf("the settlement's confined field (want %q): %s", tc.want, raw)
+			}
+			if !strings.Contains(raw, "settled: completed.") || !strings.Contains(raw, tc.notice) || strings.Contains(raw, "Confined: ") != (tc.notice != "") {
+				t.Fatalf("the notice (want %q in it): %s", tc.notice, raw)
 			}
 		})
 	}

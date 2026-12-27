@@ -158,7 +158,8 @@ type DelegateOut struct {
 	Stop       string `json:"stop,omitempty"`
 	Diagnostic string `json:"diagnostic,omitempty"`
 	// Confined is how the host confined an external run (subagent.Confined):
-	// by-product means that it ran outside the host's sandbox.
+	// by-product means that it ran outside the host's sandbox. Without wait
+	// the settlement notice says it.
 	Confined  string `json:"confined,omitempty"`
 	Answer    string `json:"answer,omitempty"`
 	Truncated bool   `json:"truncated,omitempty"`
