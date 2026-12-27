@@ -1,0 +1,78 @@
+run: test TestReleaseProgramModeRunsDshTool
+command: CGO_ENABLED=1 GOWORK=off go -C src/harness test -tags= -race -shuffle=on -v -count=3 -timeout 30m -run '^TestReleaseProgramModeRunsDshTool$' ./internal/boot/builtin
+commit: 145ff739837afc68eea7842126d692089c1f36f2
+tree: clean
+started: 2026-12-26T04:19:53Z
+-test.shuffle 1798258897448256000
+=== RUN   TestReleaseProgramModeRunsDshTool
+--- PASS: TestReleaseProgramModeRunsDshTool (53.09s)
+=== RUN   TestReleaseProgramModeRunsDshTool
+--- PASS: TestReleaseProgramModeRunsDshTool (3.89s)
+=== RUN   TestReleaseProgramModeRunsDshTool
+--- PASS: TestReleaseProgramModeRunsDshTool (2.53s)
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/boot/builtin	61.536s
+ended: 2026-12-26T04:22:38Z
+exit: 0
+run: test TestLaunchedProgramAndHomeTornDownByCleanup
+command: CGO_ENABLED=1 GOWORK=off go -C src/harness test -tags= -race -shuffle=on -v -count=3 -timeout 30m -run '^TestLaunchedProgramAndHomeTornDownByCleanup$' ./internal/testkit/launcher
+commit: 145ff739837afc68eea7842126d692089c1f36f2
+tree: clean
+started: 2026-12-26T04:22:39Z
+-test.shuffle 1798258970974237400
+=== RUN   TestLaunchedProgramAndHomeTornDownByCleanup
+=== RUN   TestLaunchedProgramAndHomeTornDownByCleanup/launch
+--- PASS: TestLaunchedProgramAndHomeTornDownByCleanup (3.44s)
+    --- PASS: TestLaunchedProgramAndHomeTornDownByCleanup/launch (1.24s)
+=== RUN   TestLaunchedProgramAndHomeTornDownByCleanup
+=== RUN   TestLaunchedProgramAndHomeTornDownByCleanup/launch
+--- PASS: TestLaunchedProgramAndHomeTornDownByCleanup (3.42s)
+    --- PASS: TestLaunchedProgramAndHomeTornDownByCleanup/launch (1.17s)
+=== RUN   TestLaunchedProgramAndHomeTornDownByCleanup
+=== RUN   TestLaunchedProgramAndHomeTornDownByCleanup/launch
+--- PASS: TestLaunchedProgramAndHomeTornDownByCleanup (2.59s)
+    --- PASS: TestLaunchedProgramAndHomeTornDownByCleanup/launch (0.70s)
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/launcher	10.721s
+ended: 2026-12-26T04:23:01Z
+exit: 0
+run: test TestOpenBrowserFailsAndNeverSkipsWithoutAUsableChromium
+command: CGO_ENABLED=1 GOWORK=off go -C src/harness test -tags= -race -shuffle=on -v -count=3 -timeout 30m -run '^TestOpenBrowserFailsAndNeverSkipsWithoutAUsableChromium$' ./internal/testkit/scenario
+commit: 145ff739837afc68eea7842126d692089c1f36f2
+tree: clean
+started: 2026-12-26T04:23:02Z
+-test.shuffle 1798259000688017100
+=== RUN   TestOpenBrowserFailsAndNeverSkipsWithoutAUsableChromium
+=== RUN   TestOpenBrowserFailsAndNeverSkipsWithoutAUsableChromium/missing
+=== RUN   TestOpenBrowserFailsAndNeverSkipsWithoutAUsableChromium/too_old
+=== RUN   TestOpenBrowserFailsAndNeverSkipsWithoutAUsableChromium/exits_on_start
+=== RUN   TestOpenBrowserFailsAndNeverSkipsWithoutAUsableChromium/hangs_on_start
+--- PASS: TestOpenBrowserFailsAndNeverSkipsWithoutAUsableChromium (13.57s)
+    --- PASS: TestOpenBrowserFailsAndNeverSkipsWithoutAUsableChromium/missing (0.00s)
+    --- PASS: TestOpenBrowserFailsAndNeverSkipsWithoutAUsableChromium/too_old (0.81s)
+    --- PASS: TestOpenBrowserFailsAndNeverSkipsWithoutAUsableChromium/exits_on_start (0.12s)
+    --- PASS: TestOpenBrowserFailsAndNeverSkipsWithoutAUsableChromium/hangs_on_start (10.12s)
+=== RUN   TestOpenBrowserFailsAndNeverSkipsWithoutAUsableChromium
+=== RUN   TestOpenBrowserFailsAndNeverSkipsWithoutAUsableChromium/missing
+=== RUN   TestOpenBrowserFailsAndNeverSkipsWithoutAUsableChromium/too_old
+=== RUN   TestOpenBrowserFailsAndNeverSkipsWithoutAUsableChromium/exits_on_start
+=== RUN   TestOpenBrowserFailsAndNeverSkipsWithoutAUsableChromium/hangs_on_start
+--- PASS: TestOpenBrowserFailsAndNeverSkipsWithoutAUsableChromium (10.89s)
+    --- PASS: TestOpenBrowserFailsAndNeverSkipsWithoutAUsableChromium/missing (0.00s)
+    --- PASS: TestOpenBrowserFailsAndNeverSkipsWithoutAUsableChromium/too_old (0.34s)
+    --- PASS: TestOpenBrowserFailsAndNeverSkipsWithoutAUsableChromium/exits_on_start (0.41s)
+    --- PASS: TestOpenBrowserFailsAndNeverSkipsWithoutAUsableChromium/hangs_on_start (10.13s)
+=== RUN   TestOpenBrowserFailsAndNeverSkipsWithoutAUsableChromium
+=== RUN   TestOpenBrowserFailsAndNeverSkipsWithoutAUsableChromium/missing
+=== RUN   TestOpenBrowserFailsAndNeverSkipsWithoutAUsableChromium/too_old
+=== RUN   TestOpenBrowserFailsAndNeverSkipsWithoutAUsableChromium/exits_on_start
+=== RUN   TestOpenBrowserFailsAndNeverSkipsWithoutAUsableChromium/hangs_on_start
+--- PASS: TestOpenBrowserFailsAndNeverSkipsWithoutAUsableChromium (12.19s)
+    --- PASS: TestOpenBrowserFailsAndNeverSkipsWithoutAUsableChromium/missing (0.00s)
+    --- PASS: TestOpenBrowserFailsAndNeverSkipsWithoutAUsableChromium/too_old (0.40s)
+    --- PASS: TestOpenBrowserFailsAndNeverSkipsWithoutAUsableChromium/exits_on_start (0.75s)
+    --- PASS: TestOpenBrowserFailsAndNeverSkipsWithoutAUsableChromium/hangs_on_start (11.03s)
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario	38.109s
+ended: 2026-12-26T04:23:58Z
+exit: 0

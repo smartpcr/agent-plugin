@@ -211,6 +211,7 @@ type Screen interface {
     Resize(cols, rows int) error
 
     Alternate() bool                       // which screen is showing
+    CursorKeys() bool                      // application cursor keys on: the form of the arrows, home and end
     Lines(from Mark) (lines []string, truncated bool)   // R5, R6; zero Mark = all retained
     CursorPrefix() string                  // R8: cursor row, start to cursor
     Mark() Mark                            // start of the cursor's line

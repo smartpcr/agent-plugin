@@ -79,6 +79,23 @@ func TestSnapshotRestoresAView(t *testing.T) {
 	}
 }
 
+func TestCursorKeysFollowTheProgram(t *testing.T) {
+	s := New(Options{Cols: 20, Rows: 5})
+	for _, c := range []struct {
+		out  string
+		want bool
+	}{{"$ ", false}, {"\x1b[?1h", true}, {"\x1b[?1l", false}, {"\x1b[?1h\x1bc", false}, {"\x1b[?1h", true}} {
+		write(t, s, c.out)
+		if got := s.CursorKeys(); got != c.want {
+			t.Errorf("after %q: %v, want %v", c.out, got, c.want)
+		}
+	}
+	s.Close()
+	if s.CursorKeys() {
+		t.Error("a closed screen reports application cursor keys")
+	}
+}
+
 //dsh:test DH-T-XTERM-2
 func TestQueriesReplyInOrderAndAreBounded(t *testing.T) {
 	s := New(Options{Cols: 20, Rows: 5, ReplyLimit: 16})
