@@ -168,3 +168,60 @@ func TestXhooksWatchSeesTheSleepingHook(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+// Only a ralph call refused in the turn that took the scheduled message counts: not
+// one of the person's own turn, of another tool, or of a turn still running.
+func TestXhooksScheduledDenial(t *testing.T) {
+	const start, end = `turn/start {"turn":1}`, `turn/end {"turn":1}`
+	message := func(kind string) string {
+		return `user/message {"message":{"id":"m-` + kind + `","role":"user","source":{"kind":"` + kind + `"}}}`
+	}
+	call := func(tool, result string, isErr bool) []string {
+		return []string{`tool/call {"call_id":"` + tool + `","name":"` + tool + `","arguments":"{}"}`,
+			fmt.Sprintf(`tool/result {"call_id":%q,"is_error":%t,"content":[{"kind":"text","text":{"text":%q}}]}`, tool, isErr, result)}
+	}
+	turn := func(kind string, calls []string) []string {
+		return slices.Concat([]string{start, message(kind)}, calls, []string{end})
+	}
+	denied := call("ralph", "ralph/denied: only a person starts a run", true)
+	for name, c := range map[string]struct {
+		lines []string
+		ok    bool
+	}{
+		"as specified":                  {turn("schedule", denied), true},
+		"after a turn without the call": {slices.Concat(turn("schedule", nil), turn("schedule", denied)), true},
+		"in the person's turn":          {slices.Concat(turn("user", denied), turn("schedule", nil)), false},
+		"a person's message in it":      {slices.Concat([]string{start, message("user"), message("schedule")}, denied, []string{end}), false},
+		"another tool says it":          {turn("schedule", call("bash", "ralph/denied", true)), false},
+		"ralph answered it":             {turn("schedule", call("ralph", "ralph/denied", false)), false},
+		"another refusal":               {turn("schedule", call("ralph", "approval/unavailable", true)), false},
+		"still running":                 {turn("schedule", denied)[:3], false},
+	} {
+		if got := xhooks2ScheduledDenial(t, xhooksEvents(c.lines...)); (got != nil) != c.ok {
+			t.Errorf("%s: found %+v, want one %v", name, got, c.ok)
+		}
+	}
+}
+
+func TestXhooksRalphBudget(t *testing.T) {
+	for args, ok := range map[string]bool{`{"objective":"x","maxRounds":3}`: true, `{"objective":"x","maxRounds":2}`: false,
+		`{"objective":"x"}`: false, `{"maxRounds":64}`: false, `not json`: false} {
+		if err := xhooks2Budget(json.RawMessage(args), 3); (err == nil) != ok {
+			t.Errorf("%s: %v, want accepted %v", args, err, ok)
+		}
+	}
+}
+
+// Claude may fail to start only because the OAR release refuses its permission mode.
+func TestOARModeRefused(t *testing.T) {
+	const pre = "the OAR run, outside the sandbox, failed: "
+	for diagnostic, ok := range map[string]bool{pre + "start failed (permission-mode-refused)": true, pre + "start failed (startup)": false,
+		pre + "start failed (authentication)": false, pre + "turn failed (permission-mode-refused)": false} {
+		if oarModeRefused("start-failed", diagnostic) != ok {
+			t.Errorf("%s: want accepted %v", diagnostic, ok)
+		}
+	}
+	if oarModeRefused("error", pre+"start failed (permission-mode-refused)") {
+		t.Error("a run that started was accepted")
+	}
+}

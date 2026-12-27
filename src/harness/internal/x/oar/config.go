@@ -12,9 +12,10 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/schema"
 )
 
-// DefaultMaxDuration is the time a run has when its instance sets none. A run
-// always has one: OAR may swallow a native request, which would hang it.
-const DefaultMaxDuration = time.Hour
+// MaxDurationCap is the longest a run may last, and what it has when its instance
+// sets no shorter time. A run always has one: OAR may swallow a native request,
+// which would hang it.
+const MaxDurationCap = time.Hour
 
 // Config is one named OAR instance (UP-CFG-dsh-subagent-oar): one runtime and
 // everything about how it is started. The model cannot change any of it.
@@ -41,7 +42,8 @@ type Config struct {
 	AllowPermissionBypass bool `json:"allowPermissionBypass,omitempty"`
 	// Env is laid over the scrubbed host environment; null removes a name.
 	Env map[string]*string `json:"env,omitempty"`
-	// MaxDuration ends a run that has not finished, its start included (1 h).
+	// MaxDuration ends a run that has not finished, its start included: 1 h, which
+	// is also the most it may be.
 	MaxDuration time.Duration `json:"maxDuration,omitempty"`
 	// StopGrace is the stop ladder's wait after each step (2 s).
 	StopGrace time.Duration `json:"stopGrace,omitempty"`
@@ -66,7 +68,7 @@ func (c *Config) validate() error {
 		c.Name = "oar"
 	}
 	if c.MaxDuration == 0 {
-		c.MaxDuration = DefaultMaxDuration
+		c.MaxDuration = MaxDurationCap
 	}
 	switch {
 	case !namePattern.MatchString(c.Name):
@@ -75,6 +77,8 @@ func (c *Config) validate() error {
 		return fmt.Errorf("oar: runtime %q is not a runtime id, such as claude or codex", c.Runtime)
 	case c.MaxDuration < 0 || c.StopGrace < 0:
 		return errors.New("oar: maxDuration and stopGrace must not be negative")
+	case c.MaxDuration > MaxDurationCap:
+		return fmt.Errorf("oar: maxDuration %s is longer than the cap of %s", c.MaxDuration, MaxDurationCap)
 	case c.Node != "" && !filepath.IsAbs(c.Node):
 		return fmt.Errorf("oar: node %q is not an absolute path", c.Node)
 	case c.Package != "" && !filepath.IsAbs(c.Package):

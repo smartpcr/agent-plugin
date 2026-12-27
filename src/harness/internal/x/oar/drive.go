@@ -83,6 +83,8 @@ type message struct {
 	// turn
 	Outcome  string `json:"outcome"`
 	Category string `json:"category"`
+	// Option is the session option OAR refused, when a start failed for that.
+	Option string `json:"option"`
 	// Detail is native error text: the local log's only, at debug level.
 	Detail string `json:"detail"`
 }
@@ -96,6 +98,20 @@ func category(s string) string {
 		return "unknown"
 	}
 	return s
+}
+
+// categoryModeRefused is the start failure of an OAR release that takes no permission
+// mode for its runtime (0.67.0 and claude, DH-LIB-OAR-R1).
+const categoryModeRefused = "permission-mode-refused"
+
+// startCategory is the category of a session that did not open. The refused mode is
+// told by the option OAR names and its words for the flag, never by the category
+// alone, which every failed start shares.
+func (m message) startCategory() string {
+	if m.Option == "launchArgs" && strings.Contains(m.Detail, "launchArgs cannot include --permission-mode:") {
+		return categoryModeRefused
+	}
+	return category(m.Category)
 }
 
 // version is the x.y.z s starts with; a pre-release or build suffix is ignored.
@@ -269,7 +285,7 @@ func (c Config) drive(prompt, dir, pkg, inputID string) external.Drive {
 			return "", err
 		}
 		if m.Type != "opened" {
-			return "", failure(stageStart, category(m.Category))
+			return "", failure(stageStart, m.startCategory())
 		}
 		if err := send(map[string]any{"type": "prompt", "id": inputID, "text": prompt}); err != nil {
 			return "", failure(stageProtocol, "the child does not read")

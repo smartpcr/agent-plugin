@@ -104,7 +104,10 @@ async function open(message) {
       launchArgs: message.launchArgs ?? [],
     })
   } catch (error) {
-    await send({ type: 'turn', outcome: 'failed', category: 'startup', detail: detail(error) })
+    // OAR names an option it cannot honor in an error of its own type; the host tells
+    // that refusal from a failed start by it.
+    const option = error?.name === 'UnsupportedOptionError' ? String(error.option) : ''
+    await send({ type: 'turn', outcome: 'failed', category: 'startup', option, detail: detail(error) })
     return
   }
   // Written before the subscription, whose replay could otherwise come first.

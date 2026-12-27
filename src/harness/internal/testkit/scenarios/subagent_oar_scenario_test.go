@@ -74,12 +74,19 @@ func oarVars(node, dir, ws string) map[string]string {
 	return map[string]string{"node": filepath.ToSlash(node), "oar": filepath.ToSlash(dir), "missing": filepath.ToSlash(filepath.Join(ws, "no-such-node"))}
 }
 
+// oarModeRefused reports the one start failure DH-E-OAR-1 accepts: the OAR release
+// takes no permission mode for its native agent (DH-LIB-OAR-R1). A failed login, a
+// missing program or any other failed start is not it.
+func oarModeRefused(stop, diagnostic string) bool {
+	return stop == "start-failed" && strings.Contains(diagnostic, "start failed (permission-mode-refused)")
+}
+
 // oarCopies delegates the copy task through tool and checks the reply, the files,
 // the one settlement of its run and what record, transcript and log say of its
 // confinement and its limit.
 //
 // refusable is the installed OAR release whose native agent may turn out not to be
-// restrictable, or "": that run must then fail as start failed with nothing copied,
+// restrictable, or "": that run must then fail as oarModeRefused with nothing copied,
 // which is logged with the release and is the one other accepted end.
 func oarCopies(t *testing.T, h *sdkHost, root, ws, tool, refusable string) {
 	t.Helper()
@@ -92,7 +99,7 @@ func oarCopies(t *testing.T, h *sdkHost, root, ws, tool, refusable string) {
 	oarLogged(t, h, x)
 	oarSettledOnce(t, h, root, x)
 	xcNoneLeft(t, x, "the copy task through "+tool)
-	if refusable != "" && x.settled.Stop == "start-failed" && strings.Contains(x.settled.Diagnostic, "start failed (") {
+	if refusable != "" && oarModeRefused(x.settled.Stop, x.settled.Diagnostic) {
 		t.Logf("evidence: outcome start failed: @botiverse/oar %s cannot start %s restricted: %s", refusable, tool, x.settled.Diagnostic)
 		if xcExists(filepath.Join(ws, "output.txt")) {
 			t.Errorf("%s failed to start and still copied the file", tool)
@@ -205,8 +212,9 @@ func oarScriptsGone(t *testing.T, home string) {
 // dsh's sandbox did not confine it; the cancelled run is aborted with no process
 // left; and the fourth fails subagent/unavailable naming Node while the host goes on.
 // The tool result says so too, and the host's log says it with the run's 1 h cap.
-// If claude cannot be restricted with that release its run must fail as "start
-// failed" instead, with nothing copied; either end is logged with the OAR version.
+// If that release refuses claude a permission mode, the run must fail as "start failed
+// (permission-mode-refused)" instead, with nothing copied; any other failed start
+// fails the scenario. Either end is logged with the OAR version.
 //
 // A run that lacks an input records "dropped (environment unavailable: <service>)", a
 // failed preflight "fail (preflight: <service>)"; neither is a skip. The Node and OAR

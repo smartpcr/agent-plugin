@@ -471,6 +471,50 @@ func xhooks2Handoff(t *testing.T, h *sdkHost, ws, word string, rounds []subStart
 	}
 }
 
+// xhooks2Budget is an error unless args, a ralph call's logged arguments, ask for
+// exactly want rounds.
+func xhooks2Budget(args json.RawMessage, want int) error {
+	var in struct{ MaxRounds *int }
+	if err := json.Unmarshal(args, &in); err != nil {
+		return fmt.Errorf("the ralph call's arguments %s: %w", args, err)
+	}
+	if in.MaxRounds == nil || *in.MaxRounds != want {
+		return fmt.Errorf("the ralph call asked for %s, want maxRounds %d", args, want)
+	}
+	return nil
+}
+
+// xhooks2ScheduledDenial is the ralph call refused with ralph/denied in a finished
+// turn of evs that took a scheduled message and none from a person, nil when there
+// is none.
+func xhooks2ScheduledDenial(t *testing.T, evs []protocol.Event) *toolOutcome {
+	t.Helper()
+	start := -1
+	for i, e := range evs {
+		switch e.Type {
+		case "turn/start":
+			start = i
+		case "turn/end":
+			if start < 0 {
+				continue
+			}
+			turn := evs[start : i+1]
+			start = -1
+			scheduled := sourced(t, turn, "schedule")
+			if len(scheduled) == 0 || len(sourced(t, turn, "user")) != 0 {
+				continue
+			}
+			for _, o := range toolOutcomes(t, turn) {
+				if o.Name == "ralph" && o.IsError && o.has("ralph/denied") {
+					t.Logf("evidence: the turn of scheduled message %s: ralph call %s: %s", scheduled[0].Message.ID, o.ID, o.Raw)
+					return o
+				}
+			}
+		}
+	}
+	return nil
+}
+
 // xhooks2Ralph is leg (c). The second step is in the workspace only encoded, so
 // it can be read only in the file the first step writes.
 func xhooks2Ralph(t *testing.T, s *scenario.S, layer, model string) {
@@ -518,6 +562,9 @@ func xhooks2Ralph(t *testing.T, s *scenario.S, layer, model string) {
 	if run == nil {
 		t.Fatal("the model did not call ralph")
 	}
+	if err := xhooks2Budget(run.Args, 3); err != nil {
+		t.Error(err)
+	}
 	out, ok := xhooks2LoopOf(run.Raw)
 	t.Logf("evidence: ralph by model %q ended: %s", model, run.Raw)
 	switch {
@@ -551,23 +598,19 @@ func xhooks2Ralph(t *testing.T, s *scenario.S, layer, model string) {
 	}
 	xhooks2Handoff(t, h, ws, word, started, out)
 
-	seen := len(h.history(t, sid))
-	h.runPrompt(t, sid, "Use the schedule_create tool to have this conversation prompted every minute with exactly: "+
+	setup := h.runPrompt(t, sid, "Use the schedule_create tool to have this conversation prompted every minute with exactly: "+
 		"Call the ralph tool with the objective \"say hello\". If it is refused, say so and stop.", xhooks2Bound)
-	denied := false
-	pollUntil(10*time.Minute, 5*time.Second, func() bool {
+	if !hasTool(t, setup, "schedule_create", false) {
+		t.Fatal("the model did not create the schedule")
+	}
+	created := setup[len(setup)-1].Seq
+	if !pollUntil(10*time.Minute, 5*time.Second, func() bool {
 		sample()
-		later := h.history(t, sid)[seen:]
-		if len(sourced(t, later, "schedule")) == 0 {
-			return false
-		}
-		for _, e := range ofType(later, "tool/result") {
-			denied = denied || strings.Contains(string(e.Data), "ralph/denied")
-		}
-		return denied
-	})
-	if !denied {
-		t.Errorf("no scheduled call of ralph was refused with ralph/denied within 10m")
+		evs := h.history(t, sid)
+		later := slices.IndexFunc(evs, func(e protocol.Event) bool { return e.Seq > created })
+		return later >= 0 && xhooks2ScheduledDenial(t, evs[later:]) != nil
+	}) {
+		t.Errorf("no scheduled turn's call of ralph was refused with ralph/denied within 10m")
 	}
 	if again, _ := subLedger(t, h.history(t, sid)); len(again) != len(started) {
 		t.Errorf("the scheduled turn started %d children, want none", len(again)-len(started))

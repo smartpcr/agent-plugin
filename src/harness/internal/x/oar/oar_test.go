@@ -74,18 +74,25 @@ func delegate(t *testing.T, r *Runner) (subagent.Result, error) {
 	return run.Result(), nil
 }
 
-// Stage 8.4: a hanging OAR child is stopped at the 1 h cap, settles
-// failed{timeout} and is reported outside the sandbox.
+// Stage 8.4: a hanging OAR child is stopped at the 1 h cap, or at the shorter time
+// its instance sets, settles failed{timeout} and is reported outside the sandbox.
 func TestHangingRunStoppedAtCap(t *testing.T) {
+	t.Run("default", func(t *testing.T) { hangsUntil(t, 0, time.Hour) })
+	t.Run("shorter", func(t *testing.T) { hangsUntil(t, 20*time.Minute, 20*time.Minute) })
+}
+
+func hangsUntil(t *testing.T, configured, end time.Duration) {
 	dir, clk, reg := t.TempDir(), clock.NewManual(time.Unix(0, 0)), subprocess.NewRegistry()
-	r := newRunner(t, Options{Config: stubConfig(t, oarstub.Script{Hang: oarstub.HangTurn, Dir: dir}), Registry: reg, Clock: clk})
+	c := stubConfig(t, oarstub.Script{Hang: oarstub.HangTurn, Dir: dir})
+	c.MaxDuration = configured
+	r := newRunner(t, Options{Config: c, Registry: reg, Clock: clk})
 	run, err := r.Start(t.Context(), subagent.RunRequest{Prompt: "copy the file", Cwd: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
 	}
 	var seen oarstub.Seen
 	procwait.Until(t.Context(), t, func() bool { seen, _ = oarstub.Read(dir); return seen.Hanging })
-	clk.Advance(time.Hour - time.Second)
+	clk.Advance(end - time.Second)
 	select {
 	case <-run.Done():
 		t.Fatalf("the run ended before its cap: %+v", run.Result())
@@ -102,6 +109,18 @@ func TestHangingRunStoppedAtCap(t *testing.T) {
 	}
 	if !subprocesstest.Exited(seen.Pid) || len(reg.Live()) != 0 {
 		t.Errorf("the child %d is still there", seen.Pid)
+	}
+}
+
+// No configuration runs a child for longer than the 1 h cap.
+func TestMaxDurationIsCapped(t *testing.T) {
+	c := stubConfig(t, oarstub.Script{})
+	for d, ok := range map[time.Duration]bool{time.Minute: true, time.Hour: true, time.Hour + 1: false, 24 * time.Hour: false} {
+		c.MaxDuration = d
+		_, err := New(Options{Config: c, Home: t.TempDir()})
+		if (err == nil) != ok || !ok && !strings.Contains(err.Error(), "cap of 1h0m0s") {
+			t.Errorf("maxDuration %s: %v; want accepted %v", d, err, ok)
+		}
 	}
 }
 
@@ -250,12 +269,18 @@ func TestFailures(t *testing.T) {
 		want   string
 		is     error
 	}{
-		"old node":          {oarstub.Script{Node: "22.3.0"}, "bridge unavailable (Node.js 24 or later is needed)", subagent.ErrUnavailable},
-		"unsupported OAR":   {oarstub.Script{OAR: "0.68.0"}, "is not a 0.67 release", subagent.ErrUnavailable},
-		"package broken":    {oarstub.Script{Failure: "load-failed"}, "could not be loaded", subagent.ErrUnavailable},
-		"runtime unknown":   {oarstub.Script{Runtimes: []string{"codex"}}, "runtime unavailable (OAR has no runtime claude)", subagent.ErrUnavailable},
-		"runtime missing":   {oarstub.Script{Installation: "not_found"}, "the program of claude is not found", subagent.ErrUnavailable},
-		"start failed":      {oarstub.Script{StartLines: []string{`{"type":"turn","outcome":"failed","category":"authentication","detail":"` + secret + `"}`}}, "start failed (authentication)", nil},
+		"old node":        {oarstub.Script{Node: "22.3.0"}, "bridge unavailable (Node.js 24 or later is needed)", subagent.ErrUnavailable},
+		"unsupported OAR": {oarstub.Script{OAR: "0.68.0"}, "is not a 0.67 release", subagent.ErrUnavailable},
+		"package broken":  {oarstub.Script{Failure: "load-failed"}, "could not be loaded", subagent.ErrUnavailable},
+		"runtime unknown": {oarstub.Script{Runtimes: []string{"codex"}}, "runtime unavailable (OAR has no runtime claude)", subagent.ErrUnavailable},
+		"runtime missing": {oarstub.Script{Installation: "not_found"}, "the program of claude is not found", subagent.ErrUnavailable},
+		"start failed":    {oarstub.Script{StartLines: []string{`{"type":"turn","outcome":"failed","category":"authentication","detail":"` + secret + `"}`}}, "start failed (authentication)", nil},
+		"mode refused": {oarstub.Script{StartLines: []string{`{"type":"turn","outcome":"failed","category":"startup","option":"launchArgs","detail":"UnsupportedOptionError: ` +
+			`claude launchArgs cannot include --permission-mode: OAR runs claude with --dangerously-skip-permissions, which overrides it ` + secret + `"}`}}, "start failed (permission-mode-refused)", nil},
+		"other flag refused": {oarstub.Script{StartLines: []string{`{"type":"turn","outcome":"failed","category":"startup","option":"launchArgs","detail":"UnsupportedOptionError: ` +
+			`claude launchArgs cannot include --print: OAR drives claude in print mode"}`}}, "start failed (startup)", nil},
+		"flag quoted by another failure": {oarstub.Script{StartLines: []string{`{"type":"turn","outcome":"failed","category":"startup","option":"",` +
+			`"detail":"Error: spawn claude --permission-mode dontAsk: EACCES"}`}}, "start failed (startup)", nil},
 		"text before open":  {oarstub.Script{StartLines: []string{`{"type":"text","text":"x"}`}}, "protocol (an unknown or misplaced message)", external.ErrProtocol},
 		"turn failed":       {oarstub.Script{Stderr: secret, TurnLines: []string{`{"type":"turn","outcome":"failed","category":"rate_limit","detail":"` + secret + `"}`}}, "turn failed (rate_limit)", nil},
 		"category is prose": {oarstub.Script{TurnLines: []string{`{"type":"turn","outcome":"rejected","category":"token ` + secret + `"}`}}, "turn failed (unknown)", nil},
