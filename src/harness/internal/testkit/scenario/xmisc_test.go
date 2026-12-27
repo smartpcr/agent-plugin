@@ -42,6 +42,32 @@ func TestXmisc4OffersReadTheProfile(t *testing.T) {
 	}
 }
 
+func TestXmisc4SwitchedOnReadsOneOverride(t *testing.T) {
+	const (
+		before = "- insert:\n    - id: x.feature-guide\n      name: x.feature-guide\n"
+		on     = "- id: x.reasoning-translation\n  disabled: false\n"
+	)
+	for _, c := range []struct {
+		name, before, after string
+		want, fails         bool
+	}{
+		{"switched on", before, before + on, true, false},
+		{"unchanged", before, before, false, false},
+		{"switched off", before, before + "- id: x.reasoning-translation\n  disabled: true\n", false, false},
+		{"another entry", before, before + "- id: x.feature-guide\n  disabled: false\n", false, false},
+		{"another field too", before, before + "- id: x.reasoning-translation\n  disabled: false\n  config: {a: 1}\n", false, false},
+		{"two operations", before, before + on + on, false, false},
+		{"first content rewritten", before, "# rewritten\n" + before + on, false, false},
+		{"faulty operation", before, before + "- 1\n", false, true},
+		{"after does not parse", before, before + "- id: [\n", false, true},
+		{"before does not parse", "- id: [\n", before + on, false, true},
+	} {
+		if got, err := Xmisc4SwitchedOn(c.before, c.after); got != c.want || (err != nil) != c.fails {
+			t.Errorf("%s: %v, %v, want %v and an error %v", c.name, got, err, c.want, c.fails)
+		}
+	}
+}
+
 func TestXmisc3NamesTask(t *testing.T) {
 	for title, want := range map[string]bool{
 		"Count Lines in .go Files":            true,

@@ -1,9 +1,13 @@
 package scenario
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"unicode"
+
+	"github.com/smartpcr/agent-plugin/src/go/loader"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/profile"
 )
 
 // Xmisc4Group is the optional bundle DH-E-XMISC-4 switches on, and Xmisc4Enable
@@ -61,6 +65,37 @@ func xmisc4Profile(words []string) string {
 // headless profile. Step (3)'s rule is that there is no offer at all.
 func Xmisc4Headless(offers []string) bool {
 	return len(offers) > 0 && !slices.ContainsFunc(offers, func(p string) bool { return p != "headless" })
+}
+
+// Xmisc4SwitchedOn is step (2)'s rule: the layer file text after is before and one
+// more operation, an override that only sets the group's disabled to false. The
+// text is parsed because the file form of an override names no kind; a text that
+// does not parse is an error.
+func Xmisc4SwitchedOn(before, after string) (bool, error) {
+	was, err := xmisc4Ops(before)
+	if err != nil {
+		return false, err
+	}
+	now, err := xmisc4Ops(after)
+	if err != nil {
+		return false, err
+	}
+	if !strings.HasPrefix(after, before) || len(now) != len(was)+1 {
+		return false, nil
+	}
+	last := now[len(now)-1]
+	return last.Kind == loader.OpOverride && last.ID == Xmisc4Group && len(last.Set) == 1 && string(last.Set["disabled"]) == "false", nil
+}
+
+func xmisc4Ops(text string) ([]loader.Op, error) {
+	l, issues, err := profile.ParseLayer(profile.Web, "layer.yml", []byte(text))
+	if err == nil && len(issues) > 0 {
+		err = &loader.ParseError{Issues: issues}
+	}
+	if err != nil {
+		return nil, fmt.Errorf("the web layer file does not parse: %w", err)
+	}
+	return l.Ops, nil
 }
 
 // Xmisc3NamesTask reports whether a title names the task DH-E-XMISC-3 moves

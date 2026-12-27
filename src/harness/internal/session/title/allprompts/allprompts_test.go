@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -322,6 +323,9 @@ func TestTurnDuringARefreshIsTitledAfterIt(t *testing.T) {
 			h := r.create(t, session.Header{})
 			r.turn(t, h, 1, "fix the login bug")
 			r.gate = make(chan struct{})
+			// A failure below must not leave a Refresh held: the rig's cleanup waits for it.
+			open := sync.OnceFunc(func() { close(r.gate) })
+			t.Cleanup(open)
 			done := make(chan struct{}, refreshes)
 			for range refreshes {
 				go func() {
@@ -341,7 +345,7 @@ func TestTurnDuringARefreshIsTitledAfterIt(t *testing.T) {
 				r.gate <- struct{}{}
 				<-done
 			}
-			close(r.gate)
+			open()
 			r.titles.Wait()
 			reqs, _, _ := log(t, h)
 			if len(reqs) != 2+refreshes || len(reqs[len(reqs)-1].Messages) != 2 {

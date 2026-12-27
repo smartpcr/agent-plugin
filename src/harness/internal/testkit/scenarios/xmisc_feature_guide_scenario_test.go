@@ -12,8 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/smartpcr/agent-plugin/src/go/loader"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/profile"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
 	"github.com/smartpcr/agent-plugin/src/sdk/protocol"
 )
@@ -117,8 +115,8 @@ func TestModelPointsToAnOptionalFeature(t *testing.T) {
 		uisetAwait(t, b, time.Minute, "(2) the page lists the feature off", `document.querySelector('`+xmisc4Switch+`')?.dataset.state === 'off'`)
 		xmisc4Flip(t, b, "on")
 		after := xmisc4Read(t, web)
-		if !xmisc4SwitchedOn(t, text, after) {
-			t.Fatalf("(2) the web layer file is not its first content and one override of %s with disabled false:\n%s", scenario.Xmisc4Group, after)
+		if on, err := scenario.Xmisc4SwitchedOn(text, after); !on {
+			t.Fatalf("(2) the web layer file is not its first content and one override of %s with disabled false (%v):\n%s", scenario.Xmisc4Group, err, after)
 		}
 
 		// (3) A new session finds the feature on and does not offer it again.
@@ -156,26 +154,6 @@ func xmisc4Flip(t *testing.T, b *scenario.Browser, state string) {
 		t.Fatalf("switching %s %s answered %d", scenario.Xmisc4Group, state, code)
 	}
 	uisetAwait(t, b, time.Minute, "the page shows the feature "+state, `document.querySelector('`+xmisc4Switch+`')?.dataset.state === '`+state+`'`)
-}
-
-// xmisc4SwitchedOn reports whether the layer file text after is before and one
-// more operation, an override that only sets the feature's disabled to false.
-// The operation is parsed because the file form of an override names no kind.
-func xmisc4SwitchedOn(t *testing.T, before, after string) bool {
-	t.Helper()
-	ops := func(text string) []loader.Op {
-		l, issues, err := profile.ParseLayer(profile.Web, "layer.yml", []byte(text))
-		if err != nil || len(issues) > 0 {
-			t.Fatalf("the web layer file does not parse: %v %v\n%s", err, issues, text)
-		}
-		return l.Ops
-	}
-	was, now := ops(before), ops(after)
-	if !strings.HasPrefix(after, before) || len(now) != len(was)+1 {
-		return false
-	}
-	last := now[len(now)-1]
-	return last.Kind == loader.OpOverride && last.ID == scenario.Xmisc4Group && len(last.Set) == 1 && string(last.Set["disabled"]) == "false"
 }
 
 // xmisc4ListedOff checks that dsh plugin list has the bundle's group disabled
