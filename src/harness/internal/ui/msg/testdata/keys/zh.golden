@@ -1,4 +1,4 @@
-# zh: 43 namespaces, 959 keys
+# zh: 43 namespaces, 961 keys
 
 [attention] 3
 attention.approval
@@ -683,8 +683,10 @@ stream.reconnect-too-fast
 stream.store-not-loaded
 stream.tab-missing
 
-[term] 9
+[term] 11
 term.agent
+term.by-agent
+term.by-person
 term.control
 term.disconnected
 term.ended
