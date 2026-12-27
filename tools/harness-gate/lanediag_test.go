@@ -1643,7 +1643,7 @@ func TestLanediagPassesItsTicketAndYields(t *testing.T) {
 		f := newLaneQueueFixture(t, 0)
 		at := time.Now().Add(40*time.Second - f.window)
 		before := setState(t, f, laneQueueState{kind: "released", gen: 3, stamp: at, next: own})
-		hold := f.holdQueue(12 * time.Second)
+		hold := f.holdQueue()
 		out := t.TempDir()
 		var calls []string
 		d := fakeDiag(head, nil, nil, &calls)
@@ -1651,6 +1651,7 @@ func TestLanediagPassesItsTicketAndYields(t *testing.T) {
 		if code, msg := diagAttempt(d, diagRecord(t, out, headSHA, output...), base, base, out); code != 2 || !strings.Contains(msg, "lanediag: yield "+own+": queue busy") {
 			t.Errorf("exit %d, want 2 and the yield not made: %s", code, msg)
 		}
+		hold.resume(t)
 		hold.wait(t)
 		if got := f.state(); got != before {
 			t.Fatalf("a yield at a busy queue changed state: %q, want %q", got, before)
