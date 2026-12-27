@@ -417,9 +417,11 @@ func (s *Service) act(ctx context.Context, id session.ID, url string, a Action) 
 }
 
 // ChangeRequests lists what the session and its direct subagents work on,
-// without what was dismissed.
+// without what was dismissed. What the session itself dismissed is hidden for
+// its subagents' bindings too; a subagent's dismissal hides only its own.
 func (s *Service) ChangeRequests(ctx context.Context, id session.ID) (List, error) {
 	var l List
+	var hidden []string // the addresses id dismissed; id is read first
 	children, err := s.children(ctx, id)
 	if err != nil {
 		return l, err
@@ -430,7 +432,10 @@ func (s *Service) ChangeRequests(ctx context.Context, id session.ID) (List, erro
 			return List{}, fmt.Errorf("bindings of session %s: %w", from, err)
 		}
 		for _, b := range bs {
-			if b.Dismissed || slices.ContainsFunc(l.Items, func(i Item) bool { return i.URL == b.URL }) {
+			if b.Dismissed && from == id {
+				hidden = append(hidden, b.URL)
+			}
+			if b.Dismissed || slices.Contains(hidden, b.URL) || slices.ContainsFunc(l.Items, func(i Item) bool { return i.URL == b.URL }) {
 				continue
 			}
 			it := Item{Binding: b, Session: from}

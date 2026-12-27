@@ -632,6 +632,38 @@ func TestTheUserTracksDismissesAndDiscovers(t *testing.T) {
 	check(r.bind.DiscoverBranch(bg, "s", "https://unlisted.example/o/r", "b"), bind.ReasonAddress, "created "+url7, "tracked github.com/o/r/pull/9", "discovered github.com/o/r/pull/8")
 }
 
+// A change request that a session and its subagent both bound is one item, the
+// session's. The session's dismissal hides it whoever bound it, until the
+// session tracks it; the subagent's dismissal hides only the subagent's binding.
+//
+//dsh:test DH-T-XFORGE-10
+func TestADismissalHidesWhatASubagentAlsoBound(t *testing.T) {
+	r := newRig(t)
+	r.session("parent", session.Header{})
+	r.session("child", session.Header{Origin: "subagent", Creator: "parent"})
+	r.settle("parent", ran("gh pr create", pr7, ""))
+	r.settle("child", ran("gh pr view 7 -R o/r", "", ""))
+	url := strings.TrimSpace(pr7)
+	for _, step := range []struct {
+		name          string
+		act           func(context.Context, session.ID, string) error
+		by            session.ID
+		parent, child []string
+	}{
+		{"the child dismisses", r.bind.Dismiss, "child", []string{"created " + url7}, nil},
+		{"the child tracks", r.bind.Track, "child", []string{"created " + url7}, []string{"referenced " + url7}},
+		{"the parent dismisses", r.bind.Dismiss, "parent", nil, []string{"referenced " + url7}},
+		{"the parent tracks", r.bind.Track, "parent", []string{"created " + url7}, []string{"referenced " + url7}},
+	} {
+		if err := step.act(bg, step.by, url); err != nil {
+			t.Fatalf("%s: %v", step.name, err)
+		}
+		if p, c := r.list("parent"), r.list("child"); !slices.Equal(p, step.parent) || !slices.Equal(c, step.child) {
+			t.Errorf("%s: parent %q, child %q; want %q, %q", step.name, p, c, step.parent, step.child)
+		}
+	}
+}
+
 // A subagent's change requests are listed with the session that bound them; a
 // watch follows both and the status of each.
 func TestAWatchFollowsTheListAndItsStatus(t *testing.T) {
