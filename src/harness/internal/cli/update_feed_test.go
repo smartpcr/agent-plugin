@@ -103,6 +103,15 @@ func TestUpdateWithoutATerminalOrYesIsDeclined(t *testing.T) {
 }
 
 func TestUpdateWithoutAFeedHasNoSource(t *testing.T) {
+	r := dispatchUpdate(t, "")
+	if r.status != output.Unavailable || !strings.Contains(r.stderr, "no update source") {
+		t.Fatalf("status %d, stderr %q", r.status, r.stderr)
+	}
+}
+
+// --yes does not get past a missing or unusable feed, and the refusal says
+// which of the two it is.
+func TestUpdateYesNamesWhatIsWrongWithTheFeed(t *testing.T) {
 	for feed, want := range map[string]string{
 		"":                    FeedEnv + " is not set",
 		"file:///srv/updates": `update source "file:///srv/updates/stable" is not an http(s) address`,
