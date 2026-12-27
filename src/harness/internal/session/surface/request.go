@@ -188,6 +188,7 @@ func build(s *State, session string) (Built, error) {
 // View is the folds a builder reads, as of its event.
 type View interface {
 	History() History
+	ShadowedUser() History
 	RequestHeader() (RequestHeader, bool)
 	ToolHistory() ToolHistory
 	Open() Brackets

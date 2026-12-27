@@ -208,6 +208,12 @@ func (s *headless) Alternate() bool {
 	return s.err == nil && s.term.IsAlternateScreen()
 }
 
+func (s *headless) CursorKeys() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.err == nil && s.term.HasMode(ht.ModeCursorKeys)
+}
+
 func (s *headless) Lines(from Mark) ([]string, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

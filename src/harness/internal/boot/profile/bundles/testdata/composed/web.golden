@@ -14,6 +14,7 @@ fs.observe	fs.observe
 agent.registry	agent.registry
 jobs.registry	jobs.registry
 tools.registry	tools.registry
+permission.guard	permission.guard
 tools.prompt	tools.prompt
 tools.endpoint	tools.endpoint
 llm.runtime	llm.runtime
@@ -93,3 +94,4 @@ host.userterm	host.userterm
 host.routes.terminals	host.routes.terminals
 ui.term	ui.term
 host.inventory	host.inventory
+update.check	update.check

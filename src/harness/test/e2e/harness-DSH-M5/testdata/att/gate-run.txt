@@ -1,0 +1,938 @@
+gate run: Forge e2e gate command for stage agent-terminal-tools-e2e (harness:DSH-M5 Stage 8.5)
+command: go test -count=1 -tags e2e -run '^TestE2E_hooks_review_webhooks_loops_oar_and_agent_terminals_agent_terminal_tools$' ./...
+dir: src/harness (module github.com/smartpcr/agent-plugin/src/harness)
+head: b005cb94bd8374d98c3aa9f337b7fd91f6a561d5
+tree (git status --short; the uncommitted files are in the run):
+   M src/harness/test/e2e/harness-DSH-M5/README.md
+   M src/harness/test/e2e/harness-DSH-M5/worktrees_and_code_host_status_isolated_worktree_child_test.go
+   M src/harness/test/e2e/harness-DSH-M5/worktrees_and_code_host_status_worktree_enter_exit_and_owned_cleanup_test.go
+  ?? src/harness/test/e2e/harness-DSH-M5/hooks_review_webhooks_loops_oar_and_agent_terminals_agent_terminal_tools.feature
+  ?? src/harness/test/e2e/harness-DSH-M5/hooks_review_webhooks_loops_oar_and_agent_terminals_agent_terminal_tools_test.go
+sha256: 2198bce832e87ec86889bf583017d4dd221b23811011d1b2e9f3a2b9e80a94ce  src/harness/test/e2e/harness-DSH-M5/hooks_review_webhooks_loops_oar_and_agent_terminals_agent_terminal_tools.feature
+sha256: b168da65f8af6c1c2287b5b2779c538d622679ddbf5e916cfd83f6d5c7c2b91b  src/harness/test/e2e/harness-DSH-M5/hooks_review_webhooks_loops_oar_and_agent_terminals_agent_terminal_tools_test.go
+go: go version go1.27.5 windows/amd64
+GOWORK: off
+limits: GOFLAGS=-p=16 GOMAXPROCS=16 affinity=0xFFFF
+start: 2026-12-27T15:56:00Z
+--- output ---
+ok  	github.com/smartpcr/agent-plugin/src/harness/cmd/dsh	0.693s [no tests to run]
+?   	github.com/smartpcr/agent-plugin/src/harness/internal	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/agent	0.410s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/agent/driver	0.422s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/archtest	0.227s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/boot	0.517s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/boot/agentpreset	0.340s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/boot/agentpreset/persona	0.349s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/boot/builtin	0.870s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/boot/catalog	0.771s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/boot/config	0.233s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/boot/expr	0.266s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/boot/launch	0.818s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/boot/logging	0.452s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/boot/plugins	0.794s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/boot/plugins/tool	1.008s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/boot/profile	1.059s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/boot/profile/bundles	0.557s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/boot/watchdog	0.341s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/boot/yamlx	0.353s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/cli	0.616s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/cli/cmdline	0.325s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/cli/headless	0.515s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/cli/hostclient	0.396s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/cli/lifecycle	0.344s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/cli/output	0.195s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/cli/toolcmd	0.356s [no tests to run]
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/connect/connector	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/connect/connector/cliaccount	0.365s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/connect/connector/hosted	0.641s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/connect/connector/skillset	0.639s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/connect/lsp	0.548s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/connect/lsp/stdio	0.503s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/connect/lsp/tool	0.489s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp	0.577s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp/conn	0.250s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp/fleet	0.257s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp/oauth	0.869s [no tests to run]
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp/resources	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/connect/web	0.658s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/connect/web/deepseekapi	0.814s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/connect/web/deepseeksearch	0.688s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/connect/web/guard	0.702s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/connect/web/httpfetch	0.371s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/connect/web/tools	0.418s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/context/clock	0.277s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/context/compact	0.290s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/context/compact/basic	0.494s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/context/compact/command	0.273s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/context/compact/imageoffload	0.254s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/context/compact/prune	0.253s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/context/compact/recall	0.869s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/context/fileref	0.184s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/context/instructions	0.855s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/context/request	0.704s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/context/sessionref	0.645s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/context/skill	0.597s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/context/skill/fsprovider	0.590s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/context/skill/harnessdocs	0.439s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/context/skill/office	0.395s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/context/skill/tool	0.465s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/context/tmux	0.867s [no tests to run]
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/authority	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/goal	0.707s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/goal/command	0.672s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/goal/rounds	0.889s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/goal/tools	0.835s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/jobs	0.629s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/jobs/local	0.657s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/jobs/tools	0.798s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/plan	0.856s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/schedule	0.771s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/schedule/tools	1.191s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/steer	0.938s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent	1.123s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent/acp	0.791s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent/claudecode	0.563s [no tests to run]
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent/codex	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent/external	0.338s [no tests to run]
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent/local	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent/m5xcprobe	0.363s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent/sdkchild	0.266s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent/tools	0.975s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/team	0.975s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/team/tools	0.830s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/workflow	0.675s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/workflow/engine	0.709s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/delegate/workflow/tools	0.822s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/access	0.504s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/assets	0.400s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/auth	0.336s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/conversation	0.291s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/diag	0.134s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/diag/crashtest	0.267s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/dirbrowse	0.106s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/dirbrowse/local	0.200s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/inspect	0.445s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/inspect/inspecttest	0.883s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/inspect/tool	0.897s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/inventory	0.873s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/launch	0.873s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/listen	0.873s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/openpath	0.870s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/creator	0.659s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/files	0.477s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/jobs	0.662s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/openin	0.660s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/sessions	0.479s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/settings	0.305s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/terminals	0.313s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/workspaces	0.383s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/sharing	0.530s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/stream	0.919s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/telemetry/otlplog	0.823s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/telemetry/report	0.454s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/userterm	0.476s [no tests to run]
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/host/userterm/usertermtest	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/web	0.494s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/wsconn	0.392s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/host/wsfiles	0.405s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/human	0.288s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/human/account	0.217s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/human/approval	0.300s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/human/command	0.292s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/human/feedback	0.396s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/human/identity	0.276s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/human/permission	0.407s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/human/question	0.395s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/human/question/tool	0.734s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/human/secret	0.796s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/human/secret/file	0.623s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/human/secret/keychain	0.638s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/human/secret/redact	0.748s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm	0.775s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/meter	0.688s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/claudecode	0.759s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/clientroute	0.723s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/clientroute/listing	0.443s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/copilot	0.308s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/deepseek	0.284s [no tests to run]
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/gemini	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/keyed	0.293s [no tests to run]
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/openaichat	[no test files]
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/openairesp	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/replay	0.561s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/retry	0.320s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/titlemodel	0.307s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/transport	0.234s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab	0.233s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/wire/anthropic	0.231s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/wire/gemini	0.231s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/wire/jsontext	0.079s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/wire/openaichat	0.229s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/wire/openairesp	0.228s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/media/browser	0.223s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/media/browser/conformance	0.218s [no tests to run]
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/media/browser/fake	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/media/browser/tools	0.215s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/media/computer	0.679s [no tests to run]
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/media/computer/fake	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/media/computer/tools	1.332s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/media/office	0.542s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/media/office/core	0.735s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/media/office/raster	0.654s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/media/office/soffice	0.705s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/media/office/tools	0.667s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/program	0.653s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/release/catalogs	1.923s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/release/lifecycle	1.145s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/release/pywheel	1.128s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/release/pywheel/cmd/pywheel	1.191s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/schema	1.109s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session	1.121s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/checkpoint	1.182s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/event	1.151s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/logupload	1.189s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/query	1.200s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/query/tools	1.027s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/scope	0.771s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/search	0.794s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/store	0.780s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/store/allevents	0.809s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/store/memstore	0.698s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite	1.016s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/store/storetest	1.035s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/surface	1.054s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/title	1.008s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/transcript	0.928s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/upload	1.411s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/upstreamimport	1.368s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/views	1.196s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/session/workdir	1.048s [no tests to run]
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/session/workdir/workdirtest	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/storage/attachments	1.056s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/storage/attachments/quarantine	1.058s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/storage/blob	1.047s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/storage/home	0.986s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/storage/kv	1.034s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/storage/retention	1.041s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/storage/settings	1.179s [no tests to run]
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/storage/spill	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/storage/spill/local	1.043s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/storage/spill/policy	1.049s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/storage/spill/tool	1.090s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/storage/workspace	1.398s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit	1.382s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/answerer	1.362s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/archcheck	1.171s [no tests to run]
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/archcheck/fixtureroutes	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/bench	0.885s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/browser	0.816s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/claudestandin	0.766s [no tests to run]
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/claudestandin/cmd/claude-standin	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/claudestandin/standin	1.398s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/clock	1.061s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/cloudcred	1.123s [no tests to run]
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/codexstandin	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/compose	2.062s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/corpus	1.055s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/corpus/cmd/gentree	1.024s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/corpus/corpussqlite	1.054s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/dshbin	1.137s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/egresstest	1.129s [no tests to run]
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/fakeoauth	[no test files]
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/fakesoffice	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/fakesoffice/cmd/soffice	1.141s [no tests to run]
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/fakessh	[no test files]
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/fakessh/cmd/ssh	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/faultserver	1.040s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/fixture	1.205s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/golden	0.955s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/launcher	1.090s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/layercheck	0.931s [no tests to run]
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/logonlyrole	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/logrequest	1.336s [no tests to run]
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/logrequest/cmd/log-request	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/model	0.464s [no tests to run]
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/otlpsink	[no test files]
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/permit	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/probe	0.998s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/procwait	0.451s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/redact	0.443s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario	1.129s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenariodriver	1.070s [no tests to run]
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenarios	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/stubacp	0.809s [no tests to run]
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/stubchildren	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/stubhook	0.798s [no tests to run]
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/stubhook/cmd/stub-hook	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/stublsp	0.720s [no tests to run]
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/stublsp/cmd/stub-lsp	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/stubmcp	0.733s [no tests to run]
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/stubmcp/cmd/stub-mcp	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/stubplugin	0.808s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/stubplugin/cmd/stub-plugin	0.675s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/temphome	0.546s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/uploadsink	0.512s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/vendorlog	0.367s [no tests to run]
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/vendorsearch	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/web	0.852s [no tests to run]
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/webhooksender	[no test files]
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/widen	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/tools	1.181s [no tests to run]
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/tools/conform	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/tools/core	0.956s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/tools/discover	0.886s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/tools/endpoint	0.910s [no tests to run]
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/tools/guard/repeat	[no test files]
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/tools/internal/body	[no test files]
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/tools/items	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/tools/items/todo	1.478s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/tools/prompt	0.765s [no tests to run]
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/tools/scriptwire	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui	1.148s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/assets	1.140s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/brand	1.170s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/chat	1.189s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/complete	0.762s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/composer	1.230s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/connectionspage	1.238s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/dirpick	0.876s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/dock	0.708s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/docks	0.820s [no tests to run]
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/ui/entries	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/feedbackui	1.203s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/frame	1.079s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/gallery	0.905s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/interaction	0.788s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/keyhelp	0.689s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/keys	1.125s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/kit	0.917s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/kit/dock	0.873s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/mask	0.747s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/menu	0.852s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/modelpicker	0.218s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/msg	0.921s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/nav	0.621s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/nav/reading	0.385s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/openin	0.432s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/prefs	1.447s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/preview	1.342s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/product	0.763s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/remoteimage	0.596s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/render	0.514s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/sessionpanel	0.650s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/settings	0.531s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/setup	0.831s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/shell	0.813s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/side	0.539s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/term	0.549s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/theme	0.625s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/toolcard	0.625s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/transcript	0.517s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/transcript/live	0.569s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/usage	0.619s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/usertext	0.407s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/vendor	0.387s [no tests to run]
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/ui/work	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/board	0.572s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/files	0.560s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/jobs	0.571s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/preset	0.542s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/run	0.257s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/schedules	0.228s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/trajectory	0.220s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/tree	0.756s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/caltime	0.332s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/egress	0.700s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/fsx	0.320s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/glob	0.668s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/herr	0.635s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/homedir	0.645s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/ident	0.614s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/jsonscan	0.193s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/mediatype	0.720s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/recur	0.888s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/retain	0.732s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/search	0.857s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/textdiff	0.836s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/textdiff/patch	0.864s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/textsearch	0.845s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/version	0.893s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/watch	0.715s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/watch/watchfiber	0.169s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/util/watch/watchtest	0.160s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/wire/acpserver	1.256s [no tests to run]
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/wire/acpwire	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin	1.177s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin/entry	0.771s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin/host	0.779s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin/kit	0.561s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin/manifest	0.565s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin/proto	0.328s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/wire/protoschema	0.236s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/wire/protoschema/cmd/genref	0.251s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/wire/sdkserver	0.508s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/wire/stdio	0.393s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/wire/tsgen	0.374s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/wire/tsgen/cmd/tsgen	0.383s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/deliver/present	0.592s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/fs	0.402s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/changes	0.558s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/fstest	0.711s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/local	0.580s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/observe	1.146s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/ops	0.523s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/tools	1.086s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/proc	0.818s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox	0.986s [no tests to run]
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/internal/mint	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/launch	0.939s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/local	1.014s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/policy	1.015s [no tests to run]
+?   	github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/remote	[no test files]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/sandboxtest	0.980s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/winacl	0.966s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/shellexec	0.959s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/shellexec/bash	0.879s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/shellexec/env	0.986s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/shellexec/pwsh	0.823s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/shellexec/tools	0.847s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/ssh	15.739s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/ssh/helper	1.002s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/ssh/install	16.707s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/ssh/remoteexec	16.045s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/ssh/remotefs	16.592s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess	1.850s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess/subprocesstest	1.812s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/terminal	1.674s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/terminal/screen	1.382s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/world/terminal/shellpty	1.397s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/x/browsercdp	1.413s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/x/browsercdp/launch	1.378s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/x/browsermcp	1.873s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/x/computermcp	1.465s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/x/hooks	1.448s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/x/hooks/dialect	1.334s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/x/sessionshare	1.678s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/x/termtools	2.110s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/x/translate	2.010s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/x/translate/model	2.015s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/x/translate/view	2.042s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/x/translate/web	2.502s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/x/webhook	1.956s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/x/webhook/github	1.951s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/x/worktree	2.377s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/x/worktree/tools	2.190s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/test/bench/web	2.752s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/test/e2e/harness-DSH	4.477s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/test/e2e/harness-DSH-M2	3.684s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/test/e2e/harness-DSH-M2-GAPS	3.027s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/test/e2e/harness-DSH-M3	1.774s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/test/e2e/harness-DSH-M4	1.373s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/test/e2e/harness-DSH-M5	106.655s
+ok  	github.com/smartpcr/agent-plugin/src/harness/test/e2e/harness-DSH-VET-BASE	1.341s [no tests to run]
+ok  	github.com/smartpcr/agent-plugin/src/harness/tools/catalog	0.865s [no tests to run]
+--- end ---
+end: 2026-12-27T15:59:10Z
+elapsed: 189.6s
+exit: 0
+
+command: go test -v -count=1 -timeout 20m -tags e2e -run '^TestE2E_hooks_review_webhooks_loops_oar_and_agent_terminals_agent_terminal_tools$' ./test/e2e/harness-DSH-M5/
+start: 2026-12-27T15:59:10Z
+--- output ---
+=== RUN   TestE2E_hooks_review_webhooks_loops_oar_and_agent_terminals_agent_terminal_tools
+=== RUN   TestE2E_hooks_review_webhooks_loops_oar_and_agent_terminals_agent_terminal_tools/Model_terminal_round-trip
+Scenario: Model terminal round-trip
+  Given a dsh web host with the x.termtools bundle turned on and a real pseudo-terminal
+  -> done. (1.164s)
+  When the model opens a terminal, sends "echo hi" and reads it
+    | terminal_open map[]: error false: {"terminal":{"sessionId":"term-1","type":"pwsh","cwd":"C:\\Users\\XIAODO~1.RED\\AppData\\Local\\Temp\\mapc-2348772076","status":"idle","control":"agent"},"screen":"dsh\u003e"}
+    | terminal_send map[sessionId:term-1 submit:true text:echo "pid=$PID"]: error false: {"output":"dsh\u003e echo \"pid=$PID\"\npid=112500\ndsh\u003e","reason":"prompt"}
+    | terminal_read map[sessionId:term-1]: error false: {"text":"dsh\u003e echo \"pid=$PID\"\npid=112500\ndsh\u003e","lines":3,"total":3}
+    | terminal_send map[sessionId:term-1 submit:true text:echo hi]: error false: {"output":"dsh\u003e echo hi\nhi\ndsh\u003e","reason":"prompt"}
+    | terminal_read map[sessionId:term-1]: error false: {"text":"dsh\u003e echo \"pid=$PID\"\npid=112500\ndsh\u003e echo hi\nhi\ndsh\u003e","lines":5,"total":5}
+  -> done. (3.294s)
+  Then the read contains the line "hi"
+  -> done. (0.000s)
+  And after the model closes it no terminal is listed and no shell process is left
+    | terminal_close map[sessionId:term-1]: error false: {"status":"closed"}
+    | terminal_list map[]: error false: {"terminals":[]}
+  -> done. (0.095s)
+=== RUN   TestE2E_hooks_review_webhooks_loops_oar_and_agent_terminals_agent_terminal_tools/Takeover_transfers_control
+Scenario: Takeover transfers control
+  Given a dsh web host with the x.termtools bundle turned on and a real pseudo-terminal
+  -> done. (1.115s)
+  And a terminal that the model opened, which the agent controls
+    | terminal_open map[]: error false: {"terminal":{"sessionId":"term-1","type":"pwsh","cwd":"C:\\Users\\XIAODO~1.RED\\AppData\\Local\\Temp\\mapc-1102944303","status":"idle","control":"agent"},"screen":"dsh\u003e"}
+    | terminal_send map[sessionId:term-1 submit:true text:echo "pid=$PID"]: error false: {"output":"dsh\u003e echo \"pid=$PID\"\npid=42248\ndsh\u003e","reason":"prompt"}
+    | terminal_read map[sessionId:term-1]: error false: {"text":"dsh\u003e echo \"pid=$PID\"\npid=42248\ndsh\u003e","lines":3,"total":3}
+dsh: a browser signed in as owner (Go-http-client/1.1) at 2026-12-27T07:59:22-08:00; to sign every browser out, POST http://127.0.0.1:57413/auth/revoke-all
+    | terminal_list map[]: error false: {"terminals":[{"sessionId":"term-1","type":"pwsh","cwd":"C:\\Users\\XIAODO~1.RED\\AppData\\Local\\Temp\\mapc-1102944303","status":"idle","control":"agent"}]}
+  -> done. (0.920s)
+  When a person types "echo mine" into it through the browser's socket
+  -> done. (0.000s)
+  Then the terminal is under person control
+    | terminal_list map[]: error false: {"terminals":[{"sessionId":"term-1","type":"pwsh","cwd":"C:\\Users\\XIAODO~1.RED\\AppData\\Local\\Temp\\mapc-1102944303","status":"idle","control":"person"}]}
+  -> done. (0.053s)
+  And a following terminal_send from the model fails "terminal/person-control" and types nothing
+    | terminal_send map[sessionId:term-1 submit:true text:echo refused]: error true: terminal/person-control: a person typed into this terminal and controls it from now on: terminal_read still works, terminal_close releases it to them, and it is never handed back; open a new terminal to go on
+  -> done. (0.048s)
+  And terminal_read still returns the screen, with the line "mine"
+    | terminal_read map[sessionId:term-1]: error false: {"text":"dsh\u003e echo \"pid=$PID\"\npid=42248\ndsh\u003e echo mine\nmine\ndsh\u003e","lines":5,"total":5}
+  -> done. (0.053s)
+  And terminal_close reports "released" and the person's shell is still running
+    | terminal_close map[sessionId:term-1]: error false: {"status":"released"}
+  -> done. (0.053s)
+  And the shell ends when the person types "exit"
+  -> done. (0.080s)
+=== RUN   TestE2E_hooks_review_webhooks_loops_oar_and_agent_terminals_agent_terminal_tools/User_terminals_hidden_by_default
+Scenario: User terminals hidden by default
+  Given a dsh web host with the x.termtools bundle turned on and a real pseudo-terminal
+  -> done. (0.361s)
+  When the tool catalogue is listed
+  -> done. (0.000s)
+  Then it has the model's own terminal tools:
+  -> done. (0.000s)
+  And "user_terminal_list" and "user_terminal_read" are absent
+    | user_terminal_list map[]: error true: tools/not-started: "user_terminal_list" is not a registered tool
+  -> done. (0.097s)
+  And a host whose layer sets readUserTerminals lists both
+  -> done. (0.588s)
+=== RUN   TestE2E_hooks_review_webhooks_loops_oar_and_agent_terminals_agent_terminal_tools/The_agent_terminal_code_is_proved_in_WSL_on_the_commit_of_its_Windows_record_(P-248)
+Scenario: The agent terminal code is proved in WSL on the commit of its Windows record (P-248)
+  Given this stage's pull request #943, read with gh, with origin/main and the PR head fetched
+    $ gh auth status
+    $ gh pr view 943 --repo smartpcr/agent-plugin --json headRefOid -q .headRefOid
+    $ git rev-parse --is-shallow-repository
+    $ git cat-file -e refs/remotes/origin/main^{commit}
+    $ git cat-file -e 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d^{commit}
+  -> done. (1.922s)
+  And its latest "WSL proof without a lane (P-248)" block, which names H
+    $ gh pr view 943 --repo smartpcr/agent-plugin --json body -q .body
+    $ gh api repos/smartpcr/agent-plugin/issues/comments/8124200346
+    $ git cat-file -e 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d^{commit}
+    | block "## WSL proof without a lane (P-248), after the merge", H 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d
+  -> done. (1.499s)
+  When the packages H changes, their pins on H and on the merge base, and the commits after H are read from git
+    $ git merge-base origin/main 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d
+    $ git diff --name-only 3a2b99be50a5f8d0b5ec9fb213bdaafa9dc2771c 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d
+    $ git ls-tree --name-only 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d docs/harness/areas/
+    $ git ls-tree --name-only 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d docs/harness/libs/
+    $ git ls-tree --name-only 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d docs/reference/
+    $ git ls-tree --name-only 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d docs/stories/harness-DSH-M1/evidence/runs/
+    $ git ls-tree --name-only 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d docs/stories/harness-DSH-M1/evidence/runs/interrupted/
+    $ git ls-tree --name-only 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d src/harness/internal/boot/builtin/
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/boot/builtin/builtin.go
+    $ git ls-tree --name-only 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d src/harness/internal/boot/catalog/
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/boot/catalog/catalog.go
+    $ git ls-tree --name-only 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d src/harness/internal/boot/profile/bundles/
+    $ git ls-tree --name-only 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d src/harness/internal/cli/output/
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/cli/output/output.go
+    $ git ls-tree --name-only 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d src/harness/internal/host/routes/terminals/
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/host/routes/terminals/component.go
+    $ git ls-tree --name-only 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d src/harness/internal/host/userterm/
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/host/userterm/component.go
+    $ git ls-tree --name-only 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d src/harness/internal/testkit/scenarios/
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/doc.go
+    $ git ls-tree --name-only 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d src/harness/internal/tools/core/
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/tools/core/core.go
+    $ git ls-tree --name-only 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d src/harness/internal/tools/
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/tools/decl.go
+    $ git ls-tree --name-only 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d src/harness/internal/ui/msg/
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/ui/msg/msg.go
+    $ git ls-tree --name-only 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d src/harness/internal/ui/term/
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/ui/term/component.go
+    $ git ls-tree --name-only 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d src/harness/internal/world/terminal/screen/
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/world/terminal/screen/headless.go
+    $ git ls-tree --name-only 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d src/harness/internal/world/terminal/
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/world/terminal/attach.go
+    $ git ls-tree --name-only 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d src/harness/internal/x/termtools/
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/x/termtools/component.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:tools/harness-gate/coverage.go
+    $ git diff --name-only 3a2b99be50a5f8d0b5ec9fb213bdaafa9dc2771c 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d
+    $ git ls-tree --name-only 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d src/harness/internal/boot/builtin/
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/boot/builtin/builtin_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/boot/builtin/catalogue_golden_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/boot/builtin/catalogue_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/boot/builtin/cloud_azure_release_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/boot/builtin/cloudtag_azure_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/boot/builtin/cloudtag_bedrock_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/boot/builtin/cloudtag_vertex_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/boot/builtin/compact_window_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/boot/builtin/context_config_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/boot/builtin/context_skill_mount_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/boot/builtin/cyclec3_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/boot/builtin/harnessdocs_reload_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/boot/builtin/keyed_items_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/boot/builtin/observe_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/boot/builtin/office_views_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/boot/builtin/release_attach_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/boot/builtin/release_catalogue_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/boot/builtin/release_claudecode_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/boot/builtin/release_context_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/boot/builtin/release_deepseek_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/boot/builtin/release_instructions_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/boot/builtin/release_keychain_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/boot/builtin/release_keyed_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/boot/builtin/release_program_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/boot/builtin/release_replay_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/boot/builtin/release_storage_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/boot/builtin/routes_listing_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/boot/builtin/routes_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/boot/builtin/shipped_presets_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/boot/builtin/skill_invoke_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/boot/builtin/storage_repair_other_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/boot/builtin/storage_repair_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/boot/builtin/storage_repair_windows_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/boot/builtin/storage_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/boot/builtin/telemetry_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/boot/builtin/testhook_sender_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/boot/builtin/titles_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/boot/builtin/translate_test.go
+    $ git ls-tree --name-only 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d src/harness/internal/boot/catalog/
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/boot/catalog/catalog_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/boot/catalog/source_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/boot/catalog/stale_test.go
+    $ git ls-tree --name-only 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d src/harness/internal/boot/profile/bundles/
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/boot/profile/bundles/composed_test.go
+    $ git ls-tree --name-only 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d src/harness/internal/cli/output/
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/cli/output/output_test.go
+    $ git ls-tree --name-only 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d src/harness/internal/host/routes/terminals/
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/host/routes/terminals/routes_test.go
+    $ git ls-tree --name-only 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d src/harness/internal/host/userterm/
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/host/userterm/userterm_test.go
+    $ git ls-tree --name-only 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d src/harness/internal/testkit/scenarios/
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/acp_sdk_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/agent_budget_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/agent_cancel_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/agent_stop_kill_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/agent_turn_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/api_admission_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/api_feature_routes_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/binary_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/boot_first_page_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/boot_plugin_lifecycle_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/boot_two_process_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/boot_watchdog_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/bundle_egress_check_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/bundle_egress_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/bundle_preset_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/bundle_profiles_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/bundle_release_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/chromium_check_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/cli_admin_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/cli_headless_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/cli_launch_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/cli_tool_status_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/connect_lsp_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/connect_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/connect_vendor_search_check_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/connect_vendor_search_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/context_compaction_skill_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/context_instructions_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/context_tmux_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/dhs32_stage53_check_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/dhs48_conv_check_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/durable_replace_check_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/durable_replace_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/egress_proxy_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/exec_confined_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/exec_job_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/exec_job_windows_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/exec_persistent_bash_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/exec_persistent_pwsh_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/exec_persistent_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/exec_scope_ssh_pick_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/exec_scope_ssh_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/exec_tree_launch_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/exec_tree_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/exec_windows_shells_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/ext_plugin_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/fence_helpers_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/fs3_freeze_unix_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/fs3_freeze_windows_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/fs3_versions_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/fs_fence_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/fs_git_untouched_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/fs_long_patch_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/fs_long_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/fs_two_process_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/host_analytics_catalog_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/host_browser_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/host_choose_directory_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/host_network_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/host_no_egress_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/host_open_in_app_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/host_report_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/host_signin_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/host_takeover_linux_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/host_takeover_macos_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/host_takeover_windows_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/host_telemetry_check_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/host_telemetry_collector_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/host_web_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/hosted_connector_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/human_approval_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/human_creator_legs_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/human_creator_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/human_feedback_payload_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/human_grant_rig_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/human_grant_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/human_keychain_check_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/human_keychain_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/human_question_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/jobs_delivery_check_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/jobs_delivery_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/jobs_host_kill_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/jobs_real_model_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/jobs_view_llm_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/keep_database_check_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/laterrun_check_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/laterrun_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/llm_cloud_chain_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/llm_image_reuse_check_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/llm_image_reuse_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/llm_keyed_providers_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/llm_signed_out_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/llm_turn_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/loader_edit_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/main_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/media_computer_use_check_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/media_computer_use_dsh_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/media_computer_use_grant_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/media_computer_use_mcp_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/media_office_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/media_range_image_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/media_real_browser_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/open_in_services_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/plugin_attach_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/pysdk_tools_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/pysdk_wheel_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/rc_cleanvm_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/rc_gouistack_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/rc_shell_check_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/rc_shell_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/rc_ui_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/rc_webapp_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/rc_zone_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/realenv_check_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/realenv_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/release_lifecycle_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/render_hostile_check_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/render_hostile_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/s19_walks_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/s39_checks_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/sandbox_native_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/sandbox_owner_boundary_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/sandbox_policy_text_escalation_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/sandbox_policy_text_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/sandbox_remote_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/sandbox_status_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/sandbox_unavailable_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/sandbox_verdict_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/sandbox_windows_acl_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/scenario_required_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/scratch_repo_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/scripted_model_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/sdk_client_loss_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/sdk_stdio_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/sdkhost_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/search_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/session_kill_resume_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/session_rebuild_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/settings_provider_keychain_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/sharing_services_check_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/sharing_services_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/signedin_routes_copilot_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/signedin_routes_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/skill_completions_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/ssh_fs5_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/ssh_remote_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/ssh_storage4_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/storage_image_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/storage_private_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/storage_spill_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/storage_workspace_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/store2_requests_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/store_crash_recovery_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/store_deletion_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/store_feedback_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/store_follow_request_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/store_two_process_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/stream_cut_park_restart_check_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/stream_cut_park_restart_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/subagent_browser_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/subagent_external_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/subagent_isolation_check_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/subagent_isolation_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/subagent_real_model_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/takeover_check_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/takeover_held_other_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/takeover_held_windows_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/takeover_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/terminate_unix_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/terminate_windows_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/toolchain_record_replay_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/toolchain_rehearsal_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/tools_deadline_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/tools_nested_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/tools_pipeline_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/tty_darwin_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/tty_input_check_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/tty_linux_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/tty_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/tty_unix_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/tty_windows_check_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/tty_windows_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/ui_chat_composer_check_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/ui_chat_composer_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/ui_chat_draft_restart_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/ui_chat_send_check_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/ui_chat_send_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/ui_conv_plan_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/ui_conversation_check_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/ui_conversation_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/ui_host_services_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/ui_kit_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/ui_settings_batch_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/ui_settings_plugin_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/ui_side_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/uichat_feedback_tabs_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/uiconv_approval_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/uiconv_check_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/uiconv_toolcards_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/uicore_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/uiset_sharing_page_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/uiside_open_in_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/util_system_proxy_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/view_cross_process_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/view_kill_refold_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/view_title_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/view_workdir_inside_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/view_workdir_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/volume_fs_other_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/volume_fs_windows_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/watch_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/webapp_first_run_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/webapp_shell_golden_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/workflow_backend_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/workflow_background_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/workflow_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/xcua_cdp_chrome_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/xcua_cua_driver_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/xcua_node_browser_server_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/xhooks_check_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/xhooks_github_delivery_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/xhooks_hook_scripts_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/xhooks_terminal_check_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/xhooks_terminal_person_control_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/xmisc_translate_reasoning_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/xmisc_web_translation_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/xshare_share_ends_scenario_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/testkit/scenarios/xshare_viewer_scenario_test.go
+    $ git ls-tree --name-only 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d src/harness/internal/tools/
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/tools/assembly_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/tools/decl_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/tools/imports_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/tools/isolate_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/tools/subject_test.go
+    $ git ls-tree --name-only 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d src/harness/internal/tools/core/
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/tools/core/browser_tools_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/tools/core/core_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/tools/core/deadline_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/tools/core/final_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/tools/core/guarded_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/tools/core/images_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/tools/core/pipeline_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/tools/core/refusal_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/tools/core/schedule_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/tools/core/starting_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/tools/core/subject_test.go
+    $ git ls-tree --name-only 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d src/harness/internal/ui/msg/
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/ui/msg/msg_internal_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/ui/msg/msg_test.go
+    $ git ls-tree --name-only 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d src/harness/internal/ui/term/
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/ui/term/term_test.go
+    $ git ls-tree --name-only 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d src/harness/internal/world/terminal/
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/world/terminal/component_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/world/terminal/export_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/world/terminal/fence_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/world/terminal/lifecycle_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/world/terminal/takeover_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/world/terminal/terminal_test.go
+    $ git ls-tree --name-only 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d src/harness/internal/world/terminal/screen/
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/world/terminal/screen/screen_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/world/terminal/screen/xterm_test.go
+    $ git ls-tree --name-only 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d src/harness/internal/x/termtools/
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/x/termtools/component_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/x/termtools/pty_test.go
+    $ git show 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:src/harness/internal/x/termtools/termtools_test.go
+    $ git show 3a2b99be50a5f8d0b5ec9fb213bdaafa9dc2771c:tools/harness-gate/coverage.go
+    $ git rev-list --first-parent --parents 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d..46fac3360df3a8aa1a1fe1be90535ad8e0e8170d
+    | 14 changed packages, 0 commits after H
+  -> done. (20.093s)
+  Then the block names H's merge base, and its packages and pins are those P-248 (5) gives for H
+  -> done. (0.000s)
+  And no changed package has a pin on H that is absent from the merge base, or higher there, which would be a pin the stage lowered
+  -> done. (0.000s)
+  And the block names no WSL lane record of this stage
+  -> done. (0.001s)
+  And every commit after H is a clean merge of main or changes only files under docs/
+  -> done. (0.000s)
+  And H is a later commit than "6c6435d88ea8549dbdfa436b1b6f99ea0695d192", so its Windows record no longer counts and Windows needs the runs that WSL needs
+    $ git merge-base --is-ancestor 6c6435d88ea8549dbdfa436b1b6f99ea0695d192 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d
+  -> done. (0.032s)
+  And no run on H has a failure of the stage's own, and each started after H was committed
+    $ git show -s --format=%cI 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d
+  -> done. (0.071s)
+  And the last Tests run on H exits 0 with an ok line for every changed package that has tests, but for tests P-242 (4) sets aside
+  -> done. (0.000s)
+  And the last Tests run on H shows a PASS line for each of these tests:
+  -> done. (0.000s)
+  And the last Coverage run on H shows no failed rule, no paid-off pin and no failed test binary of a changed package but for tests set aside there, which "own failures:" names
+  -> done. (0.000s)
+  And every changed package that has statements and no pin has a figure of 85 or more in that run, or a fallback run whose counts reach 85%
+  -> done. (0.000s)
+  And every failed Pins run on H, the earlier ones included, failed only in tests P-242 (4) or P-248 (3) sets aside, and no run skips any other test
+  -> done. (0.000s)
+  And every changed package with a pin has a Pins run on H that exits 0 and whose counts reach the pin or the merge base's figure
+    $ git show -s --format=%cI 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d
+  -> done. (0.031s)
+=== RUN   TestE2E_hooks_review_webhooks_loops_oar_and_agent_terminals_agent_terminal_tools/The_Windows_lane_files_are_filed_unchanged_and_no_lane_file_follows_them_(P-248_(1),_(4))
+Scenario: The Windows lane files are filed unchanged and no lane file follows them (P-248 (1), (4))
+  Given this stage's pull request #943, read with gh, with origin/main and the PR head fetched
+  -> done. (0.000s)
+  When the PR's own commits after "b3d9eb77380575243fe5bcfb569455c11ce654c0" and the lane files at the PR head are read from git
+    $ git log --first-parent --no-merges --format=%H b3d9eb77380575243fe5bcfb569455c11ce654c0..46fac3360df3a8aa1a1fe1be90535ad8e0e8170d
+    $ git diff --name-status 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d~1 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d
+    $ git diff --name-status 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d~1 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d -- docs/stories/harness-DSH-M1/evidence/runs/
+    $ git diff --name-status db8c1054308685d13442e7513832e11e25b6e144~1 db8c1054308685d13442e7513832e11e25b6e144
+    $ git diff --name-status db8c1054308685d13442e7513832e11e25b6e144~1 db8c1054308685d13442e7513832e11e25b6e144 -- docs/stories/harness-DSH-M1/evidence/runs/
+    $ git diff --name-status cffc878baf00da458d3d32f9eb7ee2d430f62917~1 cffc878baf00da458d3d32f9eb7ee2d430f62917
+    $ git diff --name-status cffc878baf00da458d3d32f9eb7ee2d430f62917~1 cffc878baf00da458d3d32f9eb7ee2d430f62917 -- docs/stories/harness-DSH-M1/evidence/runs/
+    $ git diff --name-status 721851ab4e1310eb9b9301d64d23bb9c50aaaf7c~1 721851ab4e1310eb9b9301d64d23bb9c50aaaf7c
+    $ git diff --name-status 721851ab4e1310eb9b9301d64d23bb9c50aaaf7c~1 721851ab4e1310eb9b9301d64d23bb9c50aaaf7c -- docs/stories/harness-DSH-M1/evidence/runs/
+    $ git diff --name-status 5dbf3ed0ad2f9051529d6081f75fe73aba5da33f~1 5dbf3ed0ad2f9051529d6081f75fe73aba5da33f
+    $ git diff --name-status 5dbf3ed0ad2f9051529d6081f75fe73aba5da33f~1 5dbf3ed0ad2f9051529d6081f75fe73aba5da33f -- docs/stories/harness-DSH-M1/evidence/runs/
+    $ git ls-tree -r --name-only 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:docs/stories/harness-DSH-M1/evidence/runs/
+  -> done. (0.402s)
+  Then the PR head has these lane files with these blobs:
+    $ git rev-parse 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:docs/stories/harness-DSH-M1/evidence/runs/win-6c6435d-20261227T0824Z.txt
+    $ git rev-parse 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:docs/stories/harness-DSH-M1/evidence/runs/lanerun-win-6c6435d-20261227T0824Z.txt
+    $ git rev-parse 46fac3360df3a8aa1a1fe1be90535ad8e0e8170d:docs/stories/harness-DSH-M1/evidence/runs/alone-win-6c6435d-20261227T0824Z.txt
+  -> done. (0.094s)
+  And exactly one of those commits changes lane files, and its whole diff adds those three
+  -> done. (0.000s)
+  And no lane file at the PR head, in a subfolder either, is a WSL lane record or runner log of "6c6435d"
+  -> done. (0.000s)
+--- PASS: TestE2E_hooks_review_webhooks_loops_oar_and_agent_terminals_agent_terminal_tools (32.57s)
+    --- PASS: TestE2E_hooks_review_webhooks_loops_oar_and_agent_terminals_agent_terminal_tools/Model_terminal_round-trip (4.65s)
+    --- PASS: TestE2E_hooks_review_webhooks_loops_oar_and_agent_terminals_agent_terminal_tools/Takeover_transfers_control (2.50s)
+    --- PASS: TestE2E_hooks_review_webhooks_loops_oar_and_agent_terminals_agent_terminal_tools/User_terminals_hidden_by_default (1.27s)
+    --- PASS: TestE2E_hooks_review_webhooks_loops_oar_and_agent_terminals_agent_terminal_tools/The_agent_terminal_code_is_proved_in_WSL_on_the_commit_of_its_Windows_record_(P-248) (23.65s)
+    --- PASS: TestE2E_hooks_review_webhooks_loops_oar_and_agent_terminals_agent_terminal_tools/The_Windows_lane_files_are_filed_unchanged_and_no_lane_file_follows_them_(P-248_(1),_(4)) (0.50s)
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/test/e2e/harness-DSH-M5	33.263s
+--- end ---
+end: 2026-12-27T15:59:48Z
+elapsed: 38.2s
+exit: 0

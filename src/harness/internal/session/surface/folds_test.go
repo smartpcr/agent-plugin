@@ -300,6 +300,40 @@ func must[T any](v T, err error) T {
 	return v
 }
 
+// person is a user message of the person's own.
+func person(t testing.TB, id, s string) (event.Draft, error) {
+	m, err := vocab.RestoreMessage(id, vocab.RoleUser, &vocab.Source{Kind: "user", Producers: []string{"test"}}, text(s))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return event.UserMessage.Draft(event.Append(), event.UserMessagePayload{Message: m})
+}
+
+// The person's messages that replacements removed stay readable in log order;
+// other shadowed nodes, the replacements among them, do not. A snapshot taken
+// before a replacement does not change.
+func TestShadowedUserKeepsThePersonsMessages(t *testing.T) {
+	l := newLog(t)
+	l.add(system(t, "m-sys", "sys"))
+	p1 := l.add(person(t, "m-p1", "do not push"))
+	a := l.add(assistant(t, "m-a", text("ok")))
+	p2 := l.add(person(t, "m-p2", "now edit"))
+	p3 := l.add(person(t, "m-p3", "and test"))
+	if n := l.st.ShadowedUser().Len(); n != 0 {
+		t.Fatalf("%d shadowed messages before a replacement", n)
+	}
+	l.add(userReplace(t, "m-s1", "summary 1", p2, p2, p2))
+	before := l.st.ShadowedUser()
+	s2 := l.add(userReplace(t, "m-s2", "summary 2", p1, a, p1, a))
+	l.add(userReplace(t, "m-s3", "summary 3", s2, s2, s2))
+	if got := before.Seqs(); !slices.Equal(got, []event.Seq{p2}) {
+		t.Errorf("the earlier snapshot is now %v", got)
+	}
+	if got := l.st.ShadowedUser().Seqs(); !slices.Equal(got, []event.Seq{p1, p2}) {
+		t.Errorf("shadowed %v, want %v without the visible %d", got, []event.Seq{p1, p2}, p3)
+	}
+}
+
 // genLog appends a random valid log: turns of steps with tool calls, headers,
 // tool updates and compactions.
 func genLog(t testing.TB, r *rand.Rand, turns int) *logb {
@@ -312,7 +346,7 @@ func genLog(t testing.TB, r *rand.Rand, turns int) *logb {
 	active := map[string]bool{"grep": true, "edit": true}
 	for turn := 1; turn <= turns; turn++ {
 		l.add(turnStart(turn))
-		l.add(user(t, next(), "ask"))
+		l.add(person(t, next(), "ask"))
 		for step := 1; step <= 1+r.IntN(3); step++ {
 			l.add(stepStart(turn, step))
 			var calls []vocab.Block
@@ -353,6 +387,7 @@ func genLog(t testing.TB, r *rand.Rand, turns int) *logb {
 
 type folds struct {
 	History  string
+	Shadowed string
 	Header   surface.RequestHeader
 	HasHead  bool
 	Tools    surface.ToolHistory
@@ -363,7 +398,7 @@ type folds struct {
 
 func foldsOf(t testing.TB, s *surface.State) folds {
 	h, ok := s.RequestHeader()
-	return folds{historyJSON(t, s.History()), h, ok, s.ToolHistory(), s.Open(), s.Len(), s.LastTime()}
+	return folds{historyJSON(t, s.History()), historyJSON(t, s.ShadowedUser()), h, ok, s.ToolHistory(), s.Open(), s.Len(), s.LastTime()}
 }
 
 func readSeqs(recs []event.Record) surface.ReadSeqsFunc {

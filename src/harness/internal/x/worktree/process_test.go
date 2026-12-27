@@ -130,7 +130,8 @@ func (r *route) next(tool string, args map[string]string) {
 }
 
 // hostLayer mounts x.worktree over gitCommand and the sleep tool on the fake
-// route. The sandbox is open, so that every lane can start the holding Git.
+// route. The sandbox is open, so that every lane can start the holding Git, and
+// its launch limit of 60 s, not 5 s, leaves a busy machine time to start each one.
 func hostLayer(url, gitCommand string) string {
 	return fmt.Sprintf(`- insert:
     - id: route
@@ -156,6 +157,9 @@ func hostLayer(url, gitCommand string) string {
 - id: sandbox.policy
   merge:
     defaultMode: danger-full-access
+- id: sandbox.local
+  merge:
+    launchTimeout: 60000000000
 `, url, gitCommand)
 }
 
@@ -164,8 +168,8 @@ var runLine = regexp.MustCompile(`dsh headless: run (ses_[0-9a-f]+) on route`)
 // Scenario: Kill mid-create is repairable. The real host is killed when the
 // branch and the worktree's registration exist and its files do not; the next
 // host reports the create uncertain and deletes nothing, and Restore finishes it.
-// Not parallel: the hosts start Git under the real sandbox's 5 s launch limit,
-// which the package's other Git runs can use up.
+// Not parallel: the hosts start Git through the real sandbox's launcher, which
+// the package's other Git runs can slow down.
 func TestKillMidCreateIsRepairable(t *testing.T) {
 	if testing.Short() {
 		t.Skip("runs the dsh binary")
@@ -180,9 +184,10 @@ func TestKillMidCreateIsRepairable(t *testing.T) {
 			Env: []string{"DSH_HOME=" + l.Root(), "ANTHROPIC_API_KEY=", "OPENAI_API_KEY="}, Dir: repo})
 	}
 	var id session.ID
+	// An enter starts Git many times, so slow starts add up to minutes.
 	await := func(h *launcher.Host, what string, fact func() bool) {
 		t.Helper()
-		ctx, cancel := context.WithTimeout(bg, 2*time.Minute)
+		ctx, cancel := context.WithTimeout(bg, 10*time.Minute)
 		defer cancel()
 		ended := func() bool {
 			select {

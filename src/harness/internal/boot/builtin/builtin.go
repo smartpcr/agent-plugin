@@ -139,6 +139,7 @@ import (
 	worksched "github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/schedules"
 	worktraj "github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/trajectory"
 	worktree "github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/tree"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/update"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/egress"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/watch"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/acpserver"
@@ -160,6 +161,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/ssh/remoteexec"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/ssh/remotefs"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/terminal"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/x/autoreview"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/browsercdp"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/browsermcp"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/computermcp"
@@ -222,6 +224,10 @@ func Host() []catalog.Item {
 		report.Item(),
 	}
 }
+
+// Update is the update family's items: the web host's release check (C180),
+// off by default in the web profile.
+func Update() []catalog.Item { return []catalog.Item{update.CatalogItem()} }
 
 // Dirbrowse is the dirbrowse family's items: the host's directory browser over the
 // OS filesystem, which the web profile mounts.
@@ -503,6 +509,8 @@ func Computer() []catalog.Item { return []catalog.Item{computer.Item(), computer
 //   - x.browser.mcp (DH-D-XCUA-3, C205), a Node browser server (Playwright MCP
 //     or Chrome DevTools MCP) in the browser seam's slot, inserted by
 //     bundles/x.browser-mcp.yml;
+//   - x.terminal.tools (DH-D-XHOOKS-8, C220), the model's terminals, which a person
+//     can take over, inserted by bundles/x.termtools.yml;
 //   - x.computer.mcp (X4, DH-D-XCUA-1, C203), the computer-use adapter, one
 //     provider over the operator's computer-use MCP server, inserted by
 //     bundles/x.computermcp.yml;
@@ -511,6 +519,8 @@ func Computer() []catalog.Item { return []catalog.Item{computer.Item(), computer
 //     its dedicated listener, inserted by bundles/x.webhook.yml;
 //   - x.hooks (C214, DH-D-XHOOKS-2), the Claude Code and Codex hook files a layer
 //     lists, inserted by bundles/x.hooks.yml;
+//   - x.autoreview (DH-D-XHOOKS-3, C215), the model review of every tool call in
+//     the permission preset auto, inserted by bundles/x.autoreview.yml;
 //   - x.session-share (C228, DH-D-XSHARE-1), the read-only live session share, which
 //     a layer inserts;
 //   - x.worktree.service and x.worktree.tools (DH-D-XFORGE-1, C208), Git worktrees a
@@ -519,10 +529,12 @@ func X() []catalog.Item {
 	return []catalog.Item{
 		browsercdp.Item(),
 		browsermcp.Item(),
+		terminalTools(),
 		computermcp.Item(),
 		webhook.Item(),
 		webhookgithub.Item(),
 		hooks.Item(),
+		autoreview.Item(),
 		{Name: sessionshare.Name, Component: sessionshare.Component, Config: reflect.TypeFor[sessionshare.Config](), Provides: []string{sessionshare.Key.Name()}},
 		xworktree.Item(),
 		worktreetools.Item(),
@@ -560,6 +572,8 @@ func Human() []catalog.Item {
 // the /permission command.
 func Permission() []catalog.Item {
 	return []catalog.Item{
+		// The guard of the preset auto, which core.yml mounts in every profile.
+		{Name: permission.GuardName, Component: permission.GuardComponent, Provides: []string{permission.SelectionsKey.Name()}},
 		{Name: permission.Name, Component: permission.Component, Config: reflect.TypeFor[permission.Config](), Provides: []string{permission.Key.Name()}},
 	}
 }
@@ -590,7 +604,7 @@ var cloud []catalog.Item
 
 // Sets is every family's items.
 func Sets() [][]catalog.Item {
-	sets := [][]catalog.Item{Boot(), Host(), Util(), Session(), Agent(), Jobs(), Subagent(), Team(), Workflow(), Context(), Skill(), Compact(), LLM(), Tools(), FS(), Sandbox(), Human(), Tool(), MCP(), Connector(), LSP(), Plugin(), Web(), Program(), Office(), Browser(), Computer(), X(), Permission(), Wire(), CLI(), Storage(), UI(), Dirbrowse(), Terminal(), Shellexec()}
+	sets := [][]catalog.Item{Boot(), Host(), Util(), Session(), Agent(), Jobs(), Subagent(), Team(), Workflow(), Context(), Skill(), Compact(), LLM(), Tools(), FS(), Sandbox(), Human(), Tool(), MCP(), Connector(), LSP(), Plugin(), Web(), Program(), Office(), Browser(), Computer(), X(), Permission(), Wire(), CLI(), Storage(), UI(), Dirbrowse(), Terminal(), Shellexec(), Update()}
 	if len(extra) > 0 {
 		return append(sets, Translate(), extra)
 	}

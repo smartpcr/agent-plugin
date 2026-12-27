@@ -1,6 +1,7 @@
 package surface
 
 import (
+	"cmp"
 	"encoding/json"
 	"iter"
 	"slices"
@@ -22,7 +23,13 @@ type Node struct {
 	msg  string
 	// rewritten: msg is a typed rewrite's, not the event's at seq.
 	rewritten bool
+	// person: a user message whose source is the person.
+	person bool
 }
+
+// sourceUser is the source kind of the person's own messages. It is
+// agent.SourceUser, which this package cannot import.
+const sourceUser = "user"
 
 // Seq is the position of the surface event that produced the node.
 func (n Node) Seq() event.Seq { return n.seq }
@@ -146,12 +153,15 @@ func isEmpty(m vocab.Message) bool {
 type historyFold struct {
 	nodes []Node
 	index map[event.Seq]int
+	// shadowedUser is the person's messages that replacements removed from
+	// nodes, by seq. A replacement builds a new array, so clones share it.
+	shadowedUser []Node
 }
 
 func newHistoryFold() historyFold { return historyFold{index: map[event.Seq]int{}} }
 
 func (h historyFold) clone() historyFold {
-	c := historyFold{nodes: slices.Clone(h.nodes), index: make(map[event.Seq]int, len(h.index))}
+	c := historyFold{nodes: slices.Clone(h.nodes), index: make(map[event.Seq]int, len(h.index)), shadowedUser: h.shadowedUser}
 	for k, v := range h.index {
 		c.index[k] = v
 	}
@@ -178,7 +188,9 @@ func (h historyFold) planSurface(rec event.Record, role vocab.Role, call string,
 		if err != nil {
 			return surfacePlan{}, errorf(event.CodeInvalidEvent, "type %q at seq %d: encoding the message: %v", rec.Type, rec.Seq, err)
 		}
-		p.node = &Node{seq: rec.Seq, typ: rec.Type, role: role, call: call, msg: string(raw)}
+		src, _ := msg.Source()
+		p.node = &Node{seq: rec.Seq, typ: rec.Type, role: role, call: call, msg: string(raw),
+			person: role == vocab.RoleUser && src.Kind == sourceUser}
 	}
 	if rec.Op != event.OpReplace {
 		return p, nil
@@ -229,6 +241,7 @@ func (h *historyFold) apply(p surfacePlan) {
 			h.nodes = append(h.nodes, *p.node)
 		}
 	case event.OpReplace:
+		h.shadow(h.nodes[p.from : p.to+1])
 		next := make([]Node, 0, len(h.nodes)-(p.to-p.from+1)+1)
 		next = append(next, h.nodes[:p.from]...)
 		if p.node != nil {
@@ -241,6 +254,18 @@ func (h *historyFold) apply(p surfacePlan) {
 			h.index[n.seq] = i
 		}
 	}
+}
+
+// shadow keeps the person's messages among the nodes a replacement removes.
+func (h *historyFold) shadow(removed []Node) {
+	kept := slices.Clone(h.shadowedUser)
+	for _, n := range removed {
+		if n.person {
+			kept = append(kept, n)
+		}
+	}
+	slices.SortFunc(kept, func(a, b Node) int { return cmp.Compare(a.seq, b.seq) })
+	h.shadowedUser = kept
 }
 
 // rewrite replaces nodes in place of position, in a new array so that no

@@ -29,6 +29,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/profile"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/cli/cmdline"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/cli/output"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/update"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 )
 
@@ -61,6 +62,16 @@ type Env struct {
 	Launch LaunchFunc
 
 	probeErr error
+	// executable is the program file dsh update replaces; empty is os.Executable.
+	executable string
+	// updateProbe runs the new program before dsh update installs it; nil is
+	// update.ProbeVersion. updatePublisher reads a program's signer; nil is the
+	// platform's.
+	updateProbe     func(ctx context.Context, path string) (string, error)
+	updatePublisher func(path string) (string, error)
+	// updateRoot stands in for the compiled update keys in this package's tests;
+	// nil, all another package can leave it at, is update.Compiled.
+	updateRoot *update.TrustRoot
 }
 
 // ProcessEnv returns the Env of the running process. version, when not empty,

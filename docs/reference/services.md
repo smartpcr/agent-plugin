@@ -62,6 +62,8 @@ A service is a key a component provides to the tree; another component injects i
 | `office.engine` | `office.libreoffice` |
 | `office.service` | `office.service` |
 | `permission.presets` | `permission.presets` |
+| `permission.reviewer` | `x.autoreview` |
+| `permission.selections` | `permission.guard` |
 | `plugin` | `plugin.host` |
 | `product.service` | `ui.product` |
 | `sandbox` | `sandbox.local`, `shellexec.ssh` |
@@ -105,6 +107,7 @@ A service is a key a component provides to the tree; another component injects i
 | `ui.side` | `ui.side` |
 | `ui.theme` | `ui.theme` |
 | `ui.transcript` | `ui.transcript` |
+| `update.Status` | `update.check` |
 | `watch` | `util.watch` |
 | `web` | `web.service` |
 | `wire.stdio` | `wire.stdio` |
@@ -199,6 +202,7 @@ Every component a layer may name, the config type it takes, the services it prov
 | `office.libreoffice` | `soffice.Config` | `office.engine` |  | all |
 | `office.service` | `core.Config` | `office.service` |  | all |
 | `office.tools` | `tools.Config` |  |  | all |
+| `permission.guard` |  | `permission.selections` |  | all |
 | `permission.presets` | `permission.Config` | `permission.presets` |  | all |
 | `plugin.entry` | `plugin.Entry` |  |  | all |
 | `plugin.host` | `host.Config` | `plugin` |  | all |
@@ -288,6 +292,7 @@ Every component a layer may name, the config type it takes, the services it prov
 | `ui.transcript` | `transcript.Config` | `ui.transcript` |  | all |
 | `ui.usage` |  |  |  | all |
 | `ui.workflow-run` |  |  |  | all |
+| `update.check` | `update.Config` | `update.Status` |  | all |
 | `util.egress` | `egress.Config` | `egress` |  | all |
 | `util.watch` | `watch.Options` | `watch` |  | all |
 | `web.fetch.http` | `httpfetch.Config` |  |  | all |
@@ -300,11 +305,13 @@ Every component a layer may name, the config type it takes, the services it prov
 | `workflow.agent` | `struct {}` |  |  | all |
 | `workflow.engine` | `engine.Config` | `workflow.engine` |  | all |
 | `workflow.tools` | `tools.Config` |  |  | all |
+| `x.autoreview` | `autoreview.Config` | `permission.reviewer` |  | all |
 | `x.browser.cdp` | `browsercdp.Config` |  |  | all |
 | `x.browser.mcp` | `browsermcp.Config` |  |  | all |
 | `x.computer.mcp` | `computermcp.Config` |  |  | all |
 | `x.hooks` | `hooks.Config` | `x.hooks` |  | all |
 | `x.session-share` | `sessionshare.Config` | `x.session-share` |  | all |
+| `x.terminal.tools` | `termtools.Config` |  |  | all |
 | `x.webhook` | `webhook.Config` | `x.webhook`, `x.webhook.ingress` |  | all |
 | `x.webhook.github` | `github.Config` |  |  | all |
 | `x.worktree.service` | `worktree.Config` | `x.worktree.service` |  | all |

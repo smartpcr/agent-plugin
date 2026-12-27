@@ -123,6 +123,7 @@ product.browser GET /settings/this-browser shared:403
 product.notify.module GET /ui/product/{hash}-notify.js shared:403
 product.stop POST /host/stop shared:403
 product.stop.ask GET /host/stop shared:403
+product.update.check POST /updates/check shared:403
 provider.add POST /providers shared:403
 provider.key PUT /providers/{route}/key shared:403
 provider.models PUT /providers/{route}/models shared:403

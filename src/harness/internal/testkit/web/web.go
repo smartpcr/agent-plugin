@@ -87,6 +87,7 @@ type Instance struct {
 	Home string
 
 	t        testing.TB
+	known    *secrets
 	host     *launcher.Host
 	page     page
 	cancel   context.CancelFunc
@@ -126,19 +127,16 @@ var (
 
 var (
 	launchLink = regexp.MustCompile(`https?://[^\s"'<>]+/\?token=[A-Za-z0-9_\-]+`)
-	token      = regexp.MustCompile(`([?&]token=)[A-Za-z0-9_\-]+`)
 	control    = regexp.MustCompile(`\x1b(\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(\x07|\x1b\\)|[@-Z\\-_])`)
 )
-
-// redact blanks every launch token in s: saved evidence outlives the run and
-// is uploaded by the lane, and a token is a sign-in credential.
-func redact(s string) string { return token.ReplaceAllString(s, "${1}REDACTED") }
 
 // Start runs o and fails t (never skips it) when the browser is missing, too
 // old or does not start, or when dsh prints no launch link. The run is stopped
 // and checked when t ends; Stop does it sooner.
 func Start(t testing.TB, o Options) *Instance {
 	t.Helper()
+	known := new(secrets)
+	t = quietT{TB: t, known: known}
 	if o.Browser != "" {
 		t.Setenv(browser.EnvBrowser, o.Browser)
 	}
@@ -153,7 +151,7 @@ func Start(t testing.TB, o Options) *Instance {
 	if root == "" {
 		root = temphome.New(short).Root()
 	}
-	in := &Instance{Home: root, t: t, replay: o.Replay}
+	in := &Instance{Home: root, t: t, known: known, replay: o.Replay}
 	args := []string{host, bin, "--home", root}
 	if o.Replay != "" {
 		layer, requests, err := replayLayer(short.TempDir(), o.Replay)
@@ -185,6 +183,7 @@ func Start(t testing.TB, o Options) *Instance {
 	if err != nil || in.SignIn == "" {
 		t.Fatalf("web: dsh web printed no launch link (exited=%v, %v):\nstdout:\n%s\nterminal:\n%s", exited, err, in.host.Stdout.String(), in.terminal())
 	}
+	known.keepLink(in.SignIn)
 	in.URL, _, _ = strings.Cut(in.SignIn, "/?token=")
 	if !strings.HasPrefix(in.URL, "http://127.0.0.1:") {
 		t.Fatalf("web: dsh web listens on %s, not IPv4 loopback", in.URL)
@@ -214,6 +213,7 @@ func Start(t testing.TB, o Options) *Instance {
 // browser signs in with its own link rather than a copy of the first's cookie.
 func (in *Instance) SignInAgain(t testing.TB) string {
 	t.Helper()
+	t = in.quiet(t)
 	paths, err := filepath.Glob(filepath.Join(in.Home, "run", "web-*.json"))
 	if err != nil || len(paths) != 1 {
 		t.Fatalf("web: %s/run holds runtime records %v (%v), want exactly one", in.Home, paths, err)
@@ -252,6 +252,7 @@ func (in *Instance) SignInAgain(t testing.TB) string {
 	}) != nil {
 		t.Fatalf("web: launch.open answered %s but dsh printed no new launch link", how)
 	}
+	in.known.keepLink(link)
 	return link
 }
 
@@ -266,6 +267,7 @@ func (in *Instance) terminal() string {
 func (in *Instance) Stop() Tripwires {
 	in.once.Do(func() {
 		t := in.t
+		in.known.learn(in.terminal())
 		var html string
 		if in.page != nil {
 			// Run the page's queued tasks before sampling, so a reset that
@@ -281,9 +283,10 @@ func (in *Instance) Stop() Tripwires {
 				in.wires.Resets = r
 			}
 			html, _ = in.page.evalString(`document.documentElement ? document.documentElement.outerHTML : ''`)
+			in.known.learn(html)
 			closeErr := in.page.Close()
 			in.cancel()
-			ev := in.page.Evidence()
+			ev := in.evidence()
 			in.wires.ConsoleErrors = append(append([]string(nil), ev.ConsoleErrors...), in.wires.ConsoleErrors...)
 			if closeErr != nil {
 				in.wires.ConsoleErrors = append(in.wires.ConsoleErrors, closeErr.Error())
@@ -299,6 +302,11 @@ func (in *Instance) Stop() Tripwires {
 			}
 			in.wires.UnusedRecordings = unused
 		}
+		for _, l := range [][]string{in.wires.ConsoleErrors, in.wires.Resets} {
+			for i := range l {
+				l[i] = in.known.redact(l[i])
+			}
+		}
 		in.wires.Check(t)
 		if t.Failed() {
 			in.saveEvidence(html)
@@ -312,13 +320,13 @@ func (in *Instance) saveEvidence(html string) {
 	t := in.t
 	dir := t.ArtifactDir()
 	files := map[string]string{
-		"host.log": redact("stdout:\n" + in.host.Stdout.String() + "\nterminal:\n" + in.terminal()),
+		"host.log": in.known.redact("stdout:\n" + in.host.Stdout.String() + "\nterminal:\n" + in.terminal()),
 	}
 	if b, err := json.MarshalIndent(in.wires, "", "  "); err == nil {
 		files["tripwires.json"] = string(b) + "\n"
 	}
 	if in.page != nil {
-		ev := in.page.Evidence()
+		ev := in.evidence()
 		var log strings.Builder
 		for _, s := range ev.ConsoleErrors {
 			fmt.Fprintf(&log, "error: %s\n", s)
@@ -332,8 +340,8 @@ func (in *Instance) saveEvidence(html string) {
 		for _, s := range ev.Faults {
 			fmt.Fprintf(&log, "fault: %s\n", s)
 		}
-		files["console.log"] = redact(log.String())
-		files["page.html"] = redact(html)
+		files["console.log"] = in.known.redact(log.String())
+		files["page.html"] = in.known.redact(html)
 	}
 	var errs []error
 	for name, text := range files {

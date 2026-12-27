@@ -964,6 +964,13 @@ No fields.
 | `pageMinTurns` | integer |  |  |  |
 | `pageMaxMessages` | integer |  |  |  |
 
+## update.check
+
+| Field | Kind | Required | Live | Secret |
+|---|---|---|---|---|
+| `check` | boolean | yes |  |  |
+| `channel` | string |  |  |  |
+
 ## util.egress
 
 | Field | Kind | Required | Live | Secret |
@@ -1059,6 +1066,12 @@ No fields.
 | `toolName` | string |  |  |  |
 | `maxResultBytes` | integer |  |  |  |
 
+## x.autoreview
+
+| Field | Kind | Required | Live | Secret |
+|---|---|---|---|---|
+| `timeout` | string |  |  |  |
+
 ## x.browser.cdp
 
 | Field | Kind | Required | Live | Secret |
@@ -1124,6 +1137,14 @@ No fields.
 | `inviteTTL` | string |  |  |  |
 | `maxShares` | integer |  |  |  |
 | `auditKept` | integer |  |  |  |
+
+## x.terminal.tools
+
+| Field | Kind | Required | Live | Secret |
+|---|---|---|---|---|
+| `enableBackground` | boolean or null |  |  |  |
+| `maxResultBytes` | integer |  |  |  |
+| `readUserTerminals` | boolean |  |  |  |
 
 ## x.webhook
 

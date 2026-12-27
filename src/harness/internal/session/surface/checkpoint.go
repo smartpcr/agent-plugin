@@ -15,10 +15,12 @@ import (
 // refused, so the session folds its log from the start and finds the holds.
 // Version 3 adds the selected projection and the content of nodes a typed
 // rewrite changed, which their own events no longer hold; an older binary
-// refuses it and replays instead of restoring the events' content.
+// refuses it and replays instead of restoring the events' content. Version 4
+// adds the person's messages that replacements shadowed; a version-3 checkpoint
+// is refused, so a session compacted before it finds them by replay.
 const (
 	CheckpointKey     = "core/surface"
-	CheckpointVersion = 3
+	CheckpointVersion = 4
 )
 
 type cpNode struct {
@@ -39,6 +41,7 @@ type cpState struct {
 	Len      event.Seq   `json:"len"`
 	LastTime int64       `json:"last_time"`
 	Nodes    []cpNode    `json:"nodes"`
+	Shadowed []cpNode    `json:"shadowed_user,omitempty"`
 	Header   *event.Seq  `json:"header,omitempty"`
 	Series   []event.Seq `json:"series,omitempty"` // headers of the current tool series; the first is its base
 	Changes  []cpChange  `json:"changes,omitempty"`
@@ -48,16 +51,21 @@ type cpState struct {
 	Projection *ProjectionID `json:"projection,omitempty"`
 }
 
-// Checkpoint is the folds' structure as of Len()-1, as canonical JSON.
-func (s *State) Checkpoint() (string, error) {
-	cp := cpState{Len: s.len, LastTime: s.lastTime, Nodes: make([]cpNode, len(s.hist.nodes)),
-		Series: slices.Clone(s.tools.order), Replaced: s.tools.replaced, Brackets: s.br.clone()}
-	for i, n := range s.hist.nodes {
-		cp.Nodes[i] = cpNode{Seq: n.seq, Rev: n.rev}
+func cpNodes(nodes []Node) []cpNode {
+	out := make([]cpNode, len(nodes))
+	for i, n := range nodes {
+		out[i] = cpNode{Seq: n.seq, Rev: n.rev}
 		if n.rewritten {
-			cp.Nodes[i].Msg = n.msg
+			out[i].Msg = n.msg
 		}
 	}
+	return out
+}
+
+// Checkpoint is the folds' structure as of Len()-1, as canonical JSON.
+func (s *State) Checkpoint() (string, error) {
+	cp := cpState{Len: s.len, LastTime: s.lastTime, Nodes: cpNodes(s.hist.nodes), Shadowed: cpNodes(s.hist.shadowedUser),
+		Series: slices.Clone(s.tools.order), Replaced: s.tools.replaced, Brackets: s.br.clone()}
 	if s.hasHead {
 		h := s.header.Seq
 		cp.Header = &h
@@ -98,8 +106,10 @@ func Restore(ctx context.Context, reg *event.Registry, version int, state string
 		s.proj = *cp.Projection
 	}
 
-	seqs := make([]event.Seq, 0, len(cp.Nodes)+len(cp.Series)+1)
-	for _, n := range cp.Nodes {
+	// The visible nodes, then the shadowed ones.
+	nodes := slices.Concat(cp.Nodes, cp.Shadowed)
+	seqs := make([]event.Seq, 0, len(nodes)+len(cp.Series)+1)
+	for _, n := range nodes {
 		seqs = append(seqs, n.Seq)
 	}
 	seqs = append(seqs, cp.Series...)
@@ -118,7 +128,7 @@ func Restore(ctx context.Context, reg *event.Registry, version int, state string
 			return nil, errorf(CodeBrokenStore, "checkpoint restore asked for seq %d and read seq %d", seqs[i], r.Seq)
 		}
 	}
-	for i, n := range cp.Nodes {
+	for i, n := range nodes {
 		rec := recs[i]
 		msg, call, err := surfaceMessage(rec)
 		if err != nil {
@@ -135,9 +145,13 @@ func Restore(ctx context.Context, reg *event.Registry, version int, state string
 		if n.Msg != "" {
 			sp.node.msg, sp.node.rewritten = n.Msg, true
 		}
-		s.hist.apply(sp)
+		if i < len(cp.Nodes) {
+			s.hist.apply(sp)
+		} else {
+			s.hist.shadowedUser = append(s.hist.shadowedUser, *sp.node)
+		}
 	}
-	series := recs[len(cp.Nodes) : len(cp.Nodes)+len(cp.Series)]
+	series := recs[len(nodes) : len(nodes)+len(cp.Series)]
 	for _, r := range series {
 		v, err := event.RequestHeader.Decode(r)
 		if err != nil {
