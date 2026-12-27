@@ -27,6 +27,8 @@ type Screen interface {
 	Write(p []byte) (replies []byte, err error)
 	Resize(cols, rows int) error
 	Alternate() bool
+	// CursorKeys reports whether application cursor keys (DECCKM) are on.
+	CursorKeys() bool
 	// Lines returns the joined, right-trimmed lines from the mark (zero Mark: all
 	// retained); truncated is true when the marked row has left the history.
 	Lines(from Mark) (lines []string, truncated bool)
