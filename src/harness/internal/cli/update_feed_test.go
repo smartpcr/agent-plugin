@@ -1,10 +1,10 @@
-//go:build dsh_testupdatekey
-
 package cli
 
 import (
 	"context"
+	"encoding/json"
 	"os"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
@@ -103,9 +103,63 @@ func TestUpdateWithoutATerminalOrYesIsDeclined(t *testing.T) {
 }
 
 func TestUpdateWithoutAFeedHasNoSource(t *testing.T) {
-	r := dispatchUpdate(t, "")
-	if r.status != output.Unavailable || !strings.Contains(r.stderr, "no update source") {
-		t.Fatalf("status %d, stderr %q", r.status, r.stderr)
+	for feed, want := range map[string]string{
+		"":                    FeedEnv + " is not set",
+		"file:///srv/updates": `update source "file:///srv/updates/stable" is not an http(s) address`,
+	} {
+		r := dispatchUpdate(t, feed, "--yes")
+		if r.status != output.Unavailable || !strings.Contains(r.stderr, want) || fileSum(t, r.exe) != oldProgramSum {
+			t.Fatalf("feed %q: status %d, stderr %q", feed, r.status, r.stderr)
+		}
+	}
+}
+
+// A channel the feed does not have, and a release with no build for this
+// platform, are refused before an archive is asked for.
+func TestUpdateRefusesAFeedWithNothingForThisProgram(t *testing.T) {
+	stable := releaseFeed(t, updatefeed.Valid, "2.0.0")
+	if r := dispatchUpdate(t, stable.Origin(), "--channel", "nightly", "--yes"); r.status == output.OK || fileSum(t, r.exe) != oldProgramSum {
+		t.Errorf("no such channel: status %d, stderr %q", r.status, r.stderr)
+	}
+	other := updatefeed.New(t, feedKeys(t), updatefeed.Options{Version: "2.0.0", Archives: map[string][]byte{"plan9/mips": []byte("archive")}})
+	r := dispatchUpdate(t, other.Origin(), "--yes")
+	if r.status == output.OK || !strings.Contains(r.stderr, runtime.GOOS+"/"+runtime.GOARCH) || fileSum(t, r.exe) != oldProgramSum {
+		t.Errorf("no build for this platform: status %d, stderr %q", r.status, r.stderr)
+	}
+	if stable.Count(update.SumsFile)+other.Count(update.SumsFile) != 0 {
+		t.Errorf("requests = %q and %q; want no archive", stable.Requests(), other.Requests())
+	}
+}
+
+// A program a package manager installed is left to it: nothing is downloaded.
+func TestUpdateRefusesAProgramAPackageManagerOwns(t *testing.T) {
+	exe := filepath.Join(t.TempDir(), "Cellar", "dsh")
+	if err := os.Mkdir(filepath.Dir(exe), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(exe, []byte("old program"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f := releaseFeed(t, updatefeed.Valid, "2.0.0")
+	r := dispatchUpdateOf(t, exe, feedRoot(), reportsVersion("2.0.0"), f.Origin(), "--yes", "--json")
+	if r.status == output.OK || !strings.Contains(r.stdout, string(update.ReasonNotOwned)) || fileSum(t, exe) != oldProgramSum {
+		t.Fatalf("status %d, stdout %q, stderr %q", r.status, r.stdout, r.stderr)
+	}
+	if f.Count(update.SumsFile) != 0 {
+		t.Fatalf("requests = %q; want no archive", f.Requests())
+	}
+}
+
+// The program file is the running one unless the environment names another.
+func TestUpdateCheckNamesTheRunningProgram(t *testing.T) {
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := dispatchUpdateOf(t, "", feedRoot(), nil, releaseFeed(t, updatefeed.Valid, "2.0.0").Origin(), "--check", "--json")
+	var doc updateDoc
+	if err := json.Unmarshal([]byte(r.stdout), &doc); err != nil || r.status != output.OK || doc.Program != self || doc.Result != "available" {
+		t.Fatalf("status %d, %v, stdout %q; want program %q", r.status, err, r.stdout, self)
 	}
 }
 

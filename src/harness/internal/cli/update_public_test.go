@@ -15,7 +15,7 @@ import (
 func TestAPublicBuildHasNoUpdateSource(t *testing.T) {
 	f := updatefeed.New(t, feedKeys(t), updatefeed.Options{})
 	for _, args := range [][]string{nil, {"--yes"}, {"--check"}} {
-		r := dispatchUpdate(t, f.Origin(), args...)
+		r := dispatchUpdateRooted(t, nil, reportsVersion("99.0.0"), f.Origin(), args...)
 		if r.status != output.Unavailable || !strings.Contains(r.stderr, "no update source") {
 			t.Fatalf("%q: status %d, stderr %q", args, r.status, r.stderr)
 		}

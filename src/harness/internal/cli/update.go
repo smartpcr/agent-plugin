@@ -38,6 +38,9 @@ type updateDoc struct {
 func runUpdate(st *state, v *cmdline.Values) error {
 	doc := updateDoc{Running: st.env.Request.Build.Version}
 	root := update.Compiled()
+	if st.env.updateRoot != nil {
+		root = *st.env.updateRoot
+	}
 	if root.Empty() {
 		return herr.New(update.ReasonNoSource, "no update source: this build trusts no update key")
 	}
