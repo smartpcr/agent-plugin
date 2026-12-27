@@ -1,6 +1,7 @@
 package bind
 
 import (
+	"cmp"
 	"regexp"
 	"slices"
 	"strconv"
@@ -31,6 +32,8 @@ var (
 		"--approve", "--request-changes", "--name-only", "--patch", "--required", "--undo", "--force", "--detach", "--yes", "-y"}
 	// quiet are the git commands that print no line a rule could misread.
 	quiet = []string{"add", "commit", "push", "pull", "fetch", "checkout", "switch", "rebase", "status"}
+	// glabHosts are the variables that send glab to another host.
+	glabHosts = []string{"GITLAB_HOST", "GITLAB_URI", "GITLAB_API_HOST", "GL_HOST"}
 )
 
 // read applies the rules to one call's commands and output (DH-ADR-XFORGE-4).
@@ -135,7 +138,7 @@ func selected(f forge.Service, c command) (string, bool) {
 	if err != nil || n <= 0 || repo == "" {
 		return "", false
 	}
-	r, ok := repository(f, gh, c.env["GH_HOST"], repo)
+	r, ok := repository(f, gh, c.env, repo)
 	if !ok {
 		return "", false
 	}
@@ -143,19 +146,22 @@ func selected(f forge.Service, c command) (string, bool) {
 }
 
 // repository reads the value of --repo: an address, or a path with or without
-// its host.
-func repository(f forge.Service, gh bool, host, repo string) (forge.Repository, bool) {
+// its host. env is the command's assignments. A path without its host is on the
+// one GH_HOST names for gh. For glab it is not read when a variable of glabHosts
+// is assigned: which of them wins, and what page an API host serves, would be a
+// guess.
+func repository(f forge.Service, gh bool, env map[string]string, repo string) (forge.Repository, bool) {
 	if r, ok := f.Repository(repo); ok {
 		return r, true
 	}
 	if first, _, _ := strings.Cut(repo, "/"); strings.Contains(first, ".") && strings.Count(repo, "/") > 1 {
 		return f.Repository("https://" + repo)
 	}
-	switch {
-	case !gh:
-		host = "gitlab.com"
-	case host == "":
-		host = "github.com"
+	host := "gitlab.com"
+	if gh {
+		host = cmp.Or(env["GH_HOST"], "github.com")
+	} else if slices.ContainsFunc(glabHosts, func(name string) bool { _, ok := env[name]; return ok }) {
+		return forge.Repository{}, false
 	}
 	return f.Repository("https://" + host + "/" + repo)
 }

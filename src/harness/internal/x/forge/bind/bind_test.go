@@ -199,6 +199,10 @@ func TestCommandsAndOutputsBindWhatTheyName(t *testing.T) {
 		{"view with -R and a host", ran("gh pr checks 7 --watch -R=github.com/o/r", "", ""), []string{"referenced " + url7}},
 		{"view with GH_REPO", ran("GH_REPO=o/r gh pr diff '#7'", "", ""), []string{"referenced " + url7}},
 		{"view in glab's words", ran("glab mr view 3 -R g/s/p", "", ""), []string{"referenced gitlab.com/g/s/p/-/merge_requests/3"}},
+		{"view on another host in gh's words", ran("GH_HOST=github.corp.example gh pr view 7 -R o/r", "", ""), nil},
+		{"view on another host in glab's words", ran("GITLAB_HOST=gitlab.corp.example glab mr view 3 -R g/p && GITLAB_URI=https://gitlab.corp.example glab mr view 4 -R g/p && "+
+			"GITLAB_API_HOST=api.corp.example glab mr view 5 -R g/s/p && GL_HOST=gitlab.corp.example glab mr view 6 -R g/p", "", ""), nil},
+		{"view with GITLAB_HOST and a host", ran("GITLAB_HOST=gitlab.corp.example glab mr view 3 -R gitlab.com/g/p", "", ""), []string{"referenced gitlab.com/g/p/-/merge_requests/3"}},
 		{"view by bare number", ran("gh pr view 7", pr7, ""), nil},
 		{"view by branch", ran("gh pr view fix/a -R o/r", pr7, ""), nil},
 		{"view after a command that may have failed", ran("gh pr view 7 -R o/r; true", "", ""), nil},
