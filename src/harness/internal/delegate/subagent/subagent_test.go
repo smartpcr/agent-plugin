@@ -57,6 +57,8 @@ type env struct {
 	// service, nil unless newEnvWith hosts one.
 	models *llm.Runtime
 	wd     *workdir.Service
+	// views is the session service's fold registry, set with wd.
+	views *views.Registry
 }
 
 func newEnv(t *testing.T, turns ...fakemodel.Turn) *env {
@@ -101,7 +103,7 @@ func newEnvWith(t *testing.T, st store.Store, cfg subagent.Config, workdirs bool
 	scfg := session.Config{}
 	if workdirs {
 		reg := views.New()
-		scfg.Folder = reg
+		scfg.Folder, e.views = reg, reg
 		e.wd = must(workdir.New(reg, statSeam{}))
 		opts.Workdir = e.wd
 		// The workdir guard is filed in the agent's scope: the scopes are the

@@ -93,11 +93,11 @@ func (s *Seam) Cleanup(ctx context.Context, id session.ID, cause Cause) error {
 }
 
 func (s *Seam) clean(ctx context.Context, o Op, cause Cause) error {
-	idle, err := s.idle(ctx, o)
+	idle, _, err := s.idle(ctx, o, o.Session)
 	if err != nil {
 		return err
 	}
-	op, ok, used, err := s.j.claim(ctx, o, KindCleanup, idle)
+	op, ok, used, err := s.j.claim(ctx, o, KindCleanup, o.Session, idle)
 	if err != nil || !ok && !used {
 		return err
 	}
@@ -166,7 +166,7 @@ func (s *Seam) Unarchived(ctx context.Context, id session.ID) error {
 // remove removes op's checkout, or says why it must stay. The branch always
 // stays: only a create that failed, or its Restore, takes back a branch.
 func (s *Seam) remove(ctx context.Context, op Op) (reason string, err error) {
-	if s.occupied(op) {
+	if s.occupied(op, op.Session) {
 		return ReasonReferenced, nil
 	}
 	if _, err := os.Stat(op.Repository); errors.Is(err, os.ErrNotExist) {
@@ -180,30 +180,8 @@ func (s *Seam) remove(ctx context.Context, op Op) (reason string, err error) {
 	if _, err := look.open(ctx, op.Repository); err != nil {
 		return "", err
 	}
-	es, err := look.list(ctx, op.Repository)
-	if err != nil {
-		return "", err
-	}
-	e, found, _ := at(es, op.Path, "")
-	_, serr := os.Lstat(op.Path)
-	switch {
-	case errors.Is(serr, os.ErrNotExist):
-		return "", nil
-	case serr != nil:
-		return "", serr
-	case !found:
-		return ReasonUnregistered, nil
-	case e.locked:
-		return ReasonLocked, nil
-	case e.detached:
-		return ReasonDetached, nil
-	case e.branch != op.Branch:
-		return ReasonOtherBranch, nil
-	}
-	if ours, err := look.madeCheckout(ctx, op); err != nil {
-		return "", err
-	} else if !ours {
-		return ReasonReplaced, nil // removed and made again by somebody else
+	if reason, gone, err := look.foreign(ctx, op); err != nil || gone || reason != "" {
+		return reason, err
 	}
 	if dirty, err := look.dirty(ctx, op.Path); err != nil || dirty {
 		return ReasonDirty, err
@@ -236,7 +214,7 @@ func (s *Seam) remove(ctx context.Context, op Op) (reason string, err error) {
 		return ReasonReferenced, nil
 	}
 	defer free()
-	if used, err := s.referenced(ctx, op); err != nil {
+	if used, err := s.referenced(ctx, op, op.Session); err != nil {
 		return "", err
 	} else if used {
 		return ReasonReferenced, nil
@@ -245,6 +223,37 @@ func (s *Seam) remove(ctx context.Context, op Op) (reason string, err error) {
 	// Without --force Git itself refuses a worktree that turned dirty since.
 	_, err = act.run(ctx, op.Repository, "worktree", "remove", op.Path)
 	return "", err
+}
+
+// foreign is why what is at op's path is not the checkout op made, on op's
+// branch and free to use; "" when it is, or when nothing is there (gone).
+func (g *git) foreign(ctx context.Context, op Op) (reason string, gone bool, err error) {
+	es, err := g.list(ctx, op.Repository)
+	if err != nil {
+		return "", false, err
+	}
+	e, found, _ := at(es, op.Path, "")
+	_, serr := os.Lstat(op.Path)
+	switch {
+	case errors.Is(serr, os.ErrNotExist):
+		return "", true, nil
+	case serr != nil:
+		return "", false, serr
+	case !found:
+		return ReasonUnregistered, false, nil
+	case e.locked:
+		return ReasonLocked, false, nil
+	case e.detached:
+		return ReasonDetached, false, nil
+	case e.branch != op.Branch:
+		return ReasonOtherBranch, false, nil
+	}
+	if ours, err := g.madeCheckout(ctx, op); err != nil {
+		return "", false, err
+	} else if !ours {
+		return ReasonReplaced, false, nil // removed and made again by somebody else
+	}
+	return "", false, nil
 }
 
 // look is a Git that may write nothing of the user's; done ends its use.
@@ -269,11 +278,11 @@ func (s *Seam) look(ctx context.Context, op Op) (g *git, done func(), err error)
 	return &git{cfg: s.cfg, sb: s.d.Sandbox, policy: p}, done, nil
 }
 
-// occupied reports whether another live session here is in op's worktree without
-// having entered it; the journal's holds are claim's to check.
-func (s *Seam) occupied(op Op) bool {
+// occupied reports whether a live session here other than self is in op's worktree
+// without having entered it; the journal's holds are claim's to check.
+func (s *Seam) occupied(op Op, self session.ID) bool {
 	for _, x := range s.d.Sessions.Live() {
-		if x.ID() == op.Session {
+		if x.ID() == self {
 			continue
 		}
 		if wd, err := s.dir(x.ID()); err == nil && workdir.Inside(workdir.Resolved(op.Path), workdir.Resolved(wd.Path)) {
@@ -304,7 +313,7 @@ func (s *Seam) sessions(ctx context.Context) (map[string]store.Summary, error) {
 
 // keeps reports whether session id, which is in op's worktree, keeps it there. An
 // archived session does not unless a host has it open, and neither does a
-// subagent whose root is op's own session or an archived one.
+// subagent of op's own session, at any depth, or of an archived root.
 func (s *Seam) keeps(ctx context.Context, op Op, all map[string]store.Summary, id string) (bool, error) {
 	if h := all[id].Holder; h != nil {
 		if live, err := s.j.alive(ctx, h.Instance); err != nil || live {
@@ -317,10 +326,9 @@ func (s *Seam) keeps(ctx context.Context, op Op, all map[string]store.Summary, i
 		if by == "" {
 			break
 		}
-		root = by
-	}
-	if root == string(op.Session) {
-		return false, nil
+		if root = by; root == string(op.Session) {
+			return false, nil
+		}
 	}
 	if s.d.Archived == nil {
 		return true, nil
@@ -329,18 +337,18 @@ func (s *Seam) keeps(ctx context.Context, op Op, all map[string]store.Summary, i
 	return !archived, err
 }
 
-// idle are the enter rows in op's worktree of sessions that no longer exist or do
-// not keep it.
-func (s *Seam) idle(ctx context.Context, op Op) (map[string]Op, error) {
-	rows, err := s.j.rows(ctx, func(o Op) bool { return o.Kind == KindEnter && o.Session != op.Session && same(o.Path, op.Path) })
+// idle are the enter rows in op's worktree of sessions other than self that no
+// longer exist or do not keep it; kept is true when another one does.
+func (s *Seam) idle(ctx context.Context, op Op, self session.ID) (idle map[string]Op, kept bool, err error) {
+	rows, err := s.j.rows(ctx, func(o Op) bool { return o.Kind == KindEnter && o.Session != self && same(o.Path, op.Path) })
 	if err != nil || len(rows) == 0 {
-		return nil, err
+		return nil, false, err
 	}
 	all, err := s.sessions(ctx)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	idle := map[string]Op{}
+	idle = map[string]Op{}
 	for _, o := range rows {
 		keeps := false
 		_, err := s.d.Store.Stat(ctx, string(o.Session))
@@ -350,25 +358,25 @@ func (s *Seam) idle(ctx context.Context, op Op) (map[string]Op, error) {
 			err = nil
 		}
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
-		if !keeps {
+		if kept = kept || keeps; !keeps {
 			idle[o.ID] = o
 		}
 	}
-	return idle, nil
+	return idle, kept, nil
 }
 
-// referenced reports whether another session of the home, on any host or on
-// none, has its directory in op's worktree and keeps it.
-func (s *Seam) referenced(ctx context.Context, op Op) (bool, error) {
+// referenced reports whether a session of the home other than self, on any host or
+// on none, has its directory in op's worktree and keeps it.
+func (s *Seam) referenced(ctx context.Context, op Op, self session.ID) (bool, error) {
 	path := workdir.Resolved(op.Path)
 	all, err := s.sessions(ctx)
 	if err != nil {
 		return false, err
 	}
 	for id, x := range all {
-		if id == string(op.Session) {
+		if id == string(self) {
 			continue
 		}
 		// The header only says where the session started; its log, where it is.

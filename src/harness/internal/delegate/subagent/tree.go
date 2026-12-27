@@ -272,6 +272,9 @@ func (a *activation) recordStart(s Spec) error {
 	}
 	v := Started{Run: a.run, Child: a.child, Creator: s.Creator.Session, ToolCall: s.ToolCall, Name: a.name,
 		Provider: a.provider, Kind: a.seed.Kind, Depth: a.depth, Continues: a.continues, Message: a.message}
+	if a.isolated {
+		v.Isolation = IsolationWorktree
+	}
 	if s.Model != nil {
 		v.Route = string(s.Model.Route)
 	}
@@ -307,7 +310,7 @@ func (a *activation) recordSettled(r Result) error {
 		return nil
 	}
 	v := Settled{Run: a.run, Child: a.child, Stop: r.Stop, Diagnostic: r.Diagnostic,
-		Output: bound(r.Output, a.m.cfg.NoticeMaxBytes), Cleanup: r.Cleanup, Usage: r.Usage, Confined: r.Confined}
+		Output: bound(r.Output, a.m.cfg.NoticeMaxBytes), Cleanup: r.Cleanup, Usage: r.Usage, Confined: r.Confined, Worktree: r.Worktree}
 	ctx := context.Background()
 	wait, appended := a.m.retry, false
 	for {
