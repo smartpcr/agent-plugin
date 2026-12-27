@@ -95,9 +95,13 @@ type pluginRow struct {
 
 // featureRow is an optional feature, or with Part set an entry under one. On is
 // its own switch; Held: it is on under a feature that is off, so it does not run.
+// Title and Description are message keys, "" without a text: the stream shares
+// one listing across tabs of different languages, so only the template
+// translates them.
 type featureRow struct {
-	ID, Title, Description string
-	On, Held, Part         bool
+	ID                 string
+	Title, Description msg.Key
+	On, Held, Part     bool
 }
 
 type capabilityRow struct {
@@ -158,9 +162,9 @@ var pluginsView = ui.Register[pluginsData]("settings.plugins", template.Must(vie
 		`<p class="settings-help">{{t "settings.plugins.features.help"}}</p>`+
 		`{{range .Features}}<form class="settings-inline" data-feature="{{.ID}}" data-state="{{if .On}}on{{else}}off{{end}}"{{if .Part}} data-part{{end}} hx-post="/optional-features/{{.ID}}" hx-target="#{{$.ID}}" hx-swap="outerHTML">`+
 		`<input type="hidden" name="_token" value="{{$.Token}}">{{if not .On}}<input type="hidden" name="on" value="true">{{end}}`+
-		`<span>{{if .Title}}{{.Title}} {{end}}<code>{{.ID}}</code> · {{if .Held}}{{t "settings.plugins.features.held"}}{{else if .On}}{{t "settings.plugins.features.on"}}{{else}}{{t "settings.plugins.features.off"}}{{end}}</span> `+
-		`<button type="submit" class="k-button" data-size="sm" aria-label="{{if .On}}{{t "settings.plugins.features.turn-off"}}{{else}}{{t "settings.plugins.features.turn-on"}}{{end}} {{if .Title}}{{.Title}}{{else}}{{.ID}}{{end}}">{{if .On}}{{t "settings.plugins.features.turn-off"}}{{else}}{{t "settings.plugins.features.turn-on"}}{{end}}</button>`+
-		`{{if .Description}}<small class="settings-help">{{.Description}}</small>{{end}}</form>{{end}}</section>{{end}}</div>{{end}}`+
+		`<span>{{if .Title}}{{t .Title}} {{end}}<code>{{.ID}}</code> · {{if .Held}}{{t "settings.plugins.features.held"}}{{else if .On}}{{t "settings.plugins.features.on"}}{{else}}{{t "settings.plugins.features.off"}}{{end}}</span> `+
+		`<button type="submit" class="k-button" data-size="sm" aria-label="{{if .On}}{{t "settings.plugins.features.turn-off"}}{{else}}{{t "settings.plugins.features.turn-on"}}{{end}} {{if .Title}}{{t .Title}}{{else}}{{.ID}}{{end}}">{{if .On}}{{t "settings.plugins.features.turn-off"}}{{else}}{{t "settings.plugins.features.turn-on"}}{{end}}</button>`+
+		`{{if .Description}}<small class="settings-help">{{t .Description}}</small>{{end}}</form>{{end}}</section>{{end}}</div>{{end}}`+
 		`{{define "settings.plugins"}}<div class="settings-plugins" id="{{.ID}}"{{if .Outcome}} data-outcome="{{.Outcome}}"{{end}}>`+
 		`{{if .Off}}<p class="settings-none" id="plugins-off">{{t "settings.plugins.off"}}</p>{{else}}`+
 		`{{if eq .Outcome "added"}}<p class="settings-note" id="plugins-outcome" role="status">{{t "settings.plugins.added"}}</p>`+
@@ -217,7 +221,7 @@ func (d Deps) plugins(ctx context.Context, env ui.Req, m PluginManager) pluginsD
 	if err != nil {
 		p.Outcome, p.Problem = "failed", err.Error()
 	}
-	p.Features = features(env, list)
+	p.Features = features(list)
 	for _, info := range list {
 		if info.Group || info.Name != plugins.EntryName || !strings.HasPrefix(info.ID, plugins.Group+loader.Separator) {
 			continue
@@ -255,7 +259,7 @@ func optional(list []plugins.Info, info plugins.Info) (feature, part bool) {
 }
 
 // features are list's optional features, each followed by its entries.
-func features(env ui.Req, list []plugins.Info) []featureRow {
+func features(list []plugins.Info) []featureRow {
 	var out []featureRow
 	for _, info := range list {
 		feature, part := optional(list, info)
@@ -266,9 +270,7 @@ func features(env ui.Req, list []plugins.Info) []featureRow {
 		row.Held = row.On && slices.ContainsFunc(list, func(g plugins.Info) bool {
 			return g.Disabled && strings.HasPrefix(info.ID, g.ID+loader.Separator)
 		})
-		if title, desc, ok := msg.OptionalFeature(info.ID); ok {
-			row.Title, row.Description = env.T(title), env.T(desc)
-		}
+		row.Title, row.Description, _ = msg.OptionalFeature(info.ID)
 		out = append(out, row)
 	}
 	return out
