@@ -1,0 +1,16 @@
+run: test TestFleetBranchHandshakeFailureCarriesStderr
+command: CGO_ENABLED=1 GOWORK=off go -C src/harness test -tags= -race -shuffle=on -v -count=3 -timeout 30m -run '^TestFleetBranchHandshakeFailureCarriesStderr$' ./internal/connect/mcp/fleet
+commit: 89b24976e54094c133973ba8eecbde643508c17f
+tree: clean
+started: 2026-12-27T15:39:10Z
+-test.shuffle 1798385955856403941
+=== RUN   TestFleetBranchHandshakeFailureCarriesStderr
+--- PASS: TestFleetBranchHandshakeFailureCarriesStderr (1.71s)
+=== RUN   TestFleetBranchHandshakeFailureCarriesStderr
+--- PASS: TestFleetBranchHandshakeFailureCarriesStderr (0.46s)
+=== RUN   TestFleetBranchHandshakeFailureCarriesStderr
+--- PASS: TestFleetBranchHandshakeFailureCarriesStderr (0.45s)
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp/fleet	3.750s
+ended: 2026-12-27T15:39:19Z
+exit: 0

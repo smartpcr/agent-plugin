@@ -1,0 +1,30 @@
+run: test TestKillMidCreateIsRepairable
+command: CGO_ENABLED=1 GOWORK=off go -C src/harness test -tags= -race -shuffle=on -v -count=3 -timeout 30m -run '^TestKillMidCreateIsRepairable$' ./internal/x/worktree
+commit: 4e5638d794ed26a4bbab6da2c84dfe9f3e73b813
+tree: clean
+started: 2026-12-25T21:36:45Z
+-test.shuffle 1798234703420096600
+=== RUN   TestKillMidCreateIsRepairable
+    process_test.go:233: the checkout of the new worktree: never seen (host ended true, <nil>):
+        dsh: audit: outbound permits: 1: web-fetch
+        dsh: audit: outbound kinds: model-request=off, session-upload=off, session-log-contribution=off, model-request-extras=off, feedback=off, analytics=off, telemetry=off, update-check=off, account-notices=off, translation=off, speech-audio=off, mcp=off, web-fetch=on
+        dsh headless: run ses_370bac187a047b9e393bcc5fc80575ff on route fake
+        dsh headless: turn 2 step 1 on route fake
+        dsh headless: turn 2 step 2 on route fake
+        
+        results:
+        approval/policy {"by":{"channel":"cli","principal":"cli"},"policy":"never"}
+        approval/asked {"agent":"ses_370bac187a047b9e393bcc5fc80575ff#1","call":"call-enter_worktree","id":"apr-8180f303b0c1b3e6","kind":"approval","origin":"model","reason":"create or enter a Git worktree of this repository, which adds a directory and a branch to it","timeout_ms":0,"tool":"enter_worktree"}
+        approval/decided {"by":{"principal":"harness"},"call":"call-enter_worktree","detail":"policy-never","id":"apr-8180f303b0c1b3e6","outcome":"rejected","tool":"enter_worktree"}
+        tool/result {"call_id":"call-enter_worktree","is_error":true,"message":{"blocks":[{"kind":"tool_result","tool_result":{"call_id":"call-enter_worktree","is_error":true,"parts":[{"text":{"text":"approval/rejected: the session's approval policy is never: nobody is asked and the call is rejected"}}]}}],"id":"msg_d242906b0621f5b3416677dbb1146cb4","role":"tool","source":{"data":{"approval":"rejected","by":"human.approval","code":"approval/rejected","stage":"approval"},"kind":"tool-result","producers":["tools.registry"]}}}
+        tool/result {"call_id":"call-enter_worktree","is_error":true,"message":{"blocks":[{"kind":"tool_result","tool_result":{"call_id":"call-enter_worktree","is_error":true,"parts":[{"text":{"text":"tools/failed: worktree/git-failed: git version: sandbox/launch-failed: wait for the stage: context deadline exceeded"}}]}}],"id":"msg_a674b30df02a41e197367157f343010f","role":"tool","source":{"data":{"code":"tools/failed","stage":"body"},"kind":"tool-result","producers":["tools.registry"]}}}
+--- FAIL: TestKillMidCreateIsRepairable (101.14s)
+=== RUN   TestKillMidCreateIsRepairable
+--- PASS: TestKillMidCreateIsRepairable (48.93s)
+=== RUN   TestKillMidCreateIsRepairable
+--- PASS: TestKillMidCreateIsRepairable (104.47s)
+FAIL
+FAIL	github.com/smartpcr/agent-plugin/src/harness/internal/x/worktree	255.559s
+FAIL
+ended: 2026-12-25T21:42:40Z
+exit: 1
