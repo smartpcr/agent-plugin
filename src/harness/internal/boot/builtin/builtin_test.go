@@ -30,6 +30,7 @@ func TestSetsBuild(t *testing.T) {
 	families["title"] = Title()
 	families["x"] = append(families["x"], FeatureGuide()...)
 	total := 0
+	families["update"] = Update()
 	for family, items := range families {
 		for _, item := range items {
 			if got, _, _ := strings.Cut(item.Name, "."); got != family {
