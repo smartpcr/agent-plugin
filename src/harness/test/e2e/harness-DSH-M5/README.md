@@ -1009,6 +1009,21 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   `GOWORK=off go -C src/harness test -v -count=1 -timeout 30m -tags e2e -run '^TestE2E_hooks_review_webhooks_loops_oar_and_agent_terminals_fresh_agent_loop_and_oar_runner$' ./test/e2e/harness-DSH-M5/`.
   The recorded run is the same command with `./...` (P-209 (7)). Its output is not committed (P-195 (3)): it is
   quoted in the body of #987 under *Filtered e2e command (P-195)*.
+- `senders_uploads_importer_and_updater_updater_and_page_update_status` (Stage 3.6), prefix `ups`. The key, feed,
+  install, signing-preflight, public-build and sender rows use this checkout: `dsh` built by `testkit/dshbin`,
+  `testkit/updatefeed`, and `update.Install` and `update.NewComponent` called directly. The process rows run the
+  product's own tests by name on the Windows host and in WSL (`Ubuntu-24.04`). The openpath, `dsh_testsign` and
+  `win.ps1 -TestSign` rows run in worktrees of #906's commits; the last runs only the script's two refusals, which
+  start no lane, and needs `DSH_TEST_SIGN_THUMBPRINT` unset. The worktree is always `dsh-e2e-ups/wt` in the user's
+  cache folder, so that go's build cache serves the next run. A run took 468 to 738 s on a shared Windows machine,
+  depending on its load, so go test's default 10-minute limit can be too short. The Chrome row reads the `lane.json` artifacts of the
+  `harness-browser-lane` run on #906's head with `gh`; GitHub keeps them for 90 days. **The suite fails today, on
+  purpose.** Eight rows read the merged pull request of Stage 22.10 (P-252 (1)) and fail until there is one; the
+  steps in `upsUnwritten` have no judge yet and fail, among them those of two rows that wait for nothing (the
+  test-signing run history and P-249's WSL proof). `TestUps*` holds what the judges take and refuse. Run this
+  first: `git fetch origin main refs/pull/906/head refs/pull/913/head`. The suite uses the `wte`, `hrd`, `mcr`,
+  `mapc`, `blr`, `sab`, `dbc`, `wct` and `pts` suites' helpers:
+  `GOWORK=off go -C src/harness test -v -count=1 -timeout 30m -tags e2e -run '^TestE2E_senders_uploads_importer_and_updater_updater_and_page_update_status$' ./test/e2e/harness-DSH-M5/`.
 
 Each later stage adds its `<feature>.feature` and `<feature>_test.go` pair here. No other file declares a
 `TestMain`. The scenarios a suite exercises against real external programs are the indexed `DH-E-*`
