@@ -1,4 +1,4 @@
-# en: 44 namespaces, 999 keys
+# en: 44 namespaces, 1001 keys
 
 [attention] 3
 attention.approval
@@ -103,7 +103,7 @@ docks.tasks
 docks.tasks.none
 docks.title
 
-[feature-guide] 18
+[feature-guide] 20
 feature-guide.autoreview
 feature-guide.autoreview.description
 feature-guide.browser
@@ -114,6 +114,8 @@ feature-guide.feature-guide
 feature-guide.feature-guide.description
 feature-guide.hooks
 feature-guide.hooks.description
+feature-guide.ralph
+feature-guide.ralph.description
 feature-guide.reasoning-translation
 feature-guide.reasoning-translation.description
 feature-guide.termtools
