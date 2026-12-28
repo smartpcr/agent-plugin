@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/kv"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
@@ -13,11 +14,14 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/worktree"
 )
 
-// realBackend confines the rig's Git under the real restricted tokens.
+// realBackend confines the rig's Git under the real restricted tokens. The
+// start-up probe and each start get a minute, as the operator may set: every Git
+// run starts this test binary again as its stage, which on a loaded Windows host
+// can pass the 5 s defaults (sandbox/launch-failed "wait for the stage").
 func (r *rig) realBackend(t *testing.T) {
 	t.Helper()
 	must(kv.DBKey.Provide(r.root, kv.DB(r.st)))
-	f := must(r.root.Use(local.Component, local.Config{}))
+	f := must(r.root.Use(local.Component, local.Config{ProbeTimeout: time.Minute, LaunchTimeout: time.Minute}))
 	if err := f.Wait(); err != nil {
 		t.Fatal(err)
 	}

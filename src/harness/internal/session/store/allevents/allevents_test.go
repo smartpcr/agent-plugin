@@ -62,6 +62,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/golden"
 	_ "github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin/host"
 	_ "github.com/smartpcr/agent-plugin/src/harness/internal/x/autoreview"
+	_ "github.com/smartpcr/agent-plugin/src/harness/internal/x/forge/bind"
 )
 
 func read(t *testing.T, path string) string {

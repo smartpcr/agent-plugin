@@ -231,6 +231,8 @@ const (
 	// HugoModule is the documentation website's generator (C158); within matches
 	// it and its packages, not the goldmark extension module beside it.
 	HugoModule = "github.com/gohugoio/hugo"
+	// ShellModule is the shell parser x/forge/bind reads command lines with.
+	ShellModule = "mvdan.cc/sh/v3"
 )
 
 // foreignProtocols fails every harness package but a protocol's owner that
@@ -255,6 +257,7 @@ var SingleImporters = []struct {
 }{
 	{ChromedpModule, []string{BrowserPackage, BrowserCDPPackage}},
 	{ZstdModule, []string{UpstreamImportPackage, ListenPackage}},
+	{ShellModule, []string{ForgePackage + "/bind"}},
 }
 
 // CloudModule is a cloud vendor SDK module, the one provider package that may
