@@ -101,7 +101,11 @@ func shells(t *testing.T) *shellexec.Registry {
 	if err != nil {
 		t.Fatal(err)
 	}
-	svc, err := local.New(context.Background(), local.Config{}, nil)
+	// The limits are not under test: the stage is this test binary started again,
+	// which can take longer than the product's 5 s on a loaded host. The context of
+	// TestShellProbeRunsUnderTheSessionPolicy is longer than these limits for the
+	// same reason.
+	svc, err := local.New(context.Background(), local.Config{ProbeTimeout: time.Minute, LaunchTimeout: time.Minute}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -131,7 +135,7 @@ func TestShellProbeRunsUnderTheSessionPolicy(t *testing.T) {
 	r := &resolver{pol: sandboxtest.Policy(sandbox.DangerFullAccess)}
 	p := tmux.ShellProbe{Shells: reg, Resolver: r}
 	a := agent.Ref{Session: "s1"}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 
 	ans, err := p.Probe(ctx, a, tmux.Command, env("answer"))
