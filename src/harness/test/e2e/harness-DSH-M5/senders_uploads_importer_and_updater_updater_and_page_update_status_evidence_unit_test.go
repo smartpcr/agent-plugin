@@ -128,6 +128,7 @@ func TestUpsEvidenceRunsOnD(t *testing.T) {
 	const (
 		blocked = "TestInstalledPluginRunsInTheShippedProfile"
 		other   = "TestSafeLaunchRefusesAttachAsSafeMode" // in the same package
+		harness = upsRoot + "src/harness/internal/"
 		boot    = "GOWORK=off go -C src/harness test -count=1 ./internal/boot/"
 		keyRun  = "GOWORK=off go -C src/harness test -count=1 -v -run '^" + upsKeyTest + "$' ./internal/boot/builtin/"
 		bytes   = "0 lines; the run's part has 10936 bytes, limit 4194304"
@@ -161,9 +162,10 @@ func TestUpsEvidenceRunsOnD(t *testing.T) {
 	skips := func(test string) string { return "  `--- SKIP: " + test + " (0s)`\n" }
 	whole := func() string { return run(upsTestsA, "", 1, fails(blocked), event(blocked)) }
 	alone := func() string { return run(boot, onD, 1, fails(blocked), event(blocked)) }
-	const okBoot = "  ok  \texample.com/internal/boot\t9.1s\n"
+	const okBoot = "  ok  \t" + harness + "boot\t9.1s\n"
 	bootOK := run(boot, onD, 0, okBoot)
-	wsl := run(boot, " in WSL"+onD, 0, passes(blocked))
+	bootV := strings.Replace(boot, "=1", "=1 -v", 1)
+	wsl := run(bootV, " in WSL"+onD, 0, passes(blocked))
 	item := "\n- `" + blocked + "`, owner Stage 22.10\n"
 	stuck := item + "  `blocked on Windows`\n"
 	keyItem := "\n- `" + upsKeyTest + "`, owner Stage 22.9\n" + unmade
@@ -191,7 +193,7 @@ func TestUpsEvidenceRunsOnD(t *testing.T) {
 	const loose = "scrubbed output\n"
 	const resume = "TestReleaseResumeDoesNotRestoreAnAttachedPlugin" // in the keychain test's package
 	keyPkg := "GOWORK=off go -C src/harness test -count=1 ./internal/boot/builtin/"
-	okPkg := run(keyPkg, onD, 0, "  ok  \texample.com/internal/boot/builtin\t9.1s\n")
+	okPkg := run(keyPkg, onD, 0, "  ok  \t"+harness+"boot/builtin\t9.1s\n")
 	both := func(alone int) string { // the package runs again for its Defender test, and the keychain test by itself
 		return head + times(3, func() string { return run(upsTestsA, "", 1, fails(resume, upsKeyTest), event(resume), key(bytes)) }) + second +
 			run(keyPkg, onD, 1, fails(resume), event(resume)) + okPkg + times(alone-1, keyFail) + keyPass + "\n- `" + resume + "`, owner Stage 22.10" + keyItem
@@ -206,7 +208,7 @@ func TestUpsEvidenceRunsOnD(t *testing.T) {
 	wslAt := func(where string, ok bool) upsCase {
 		return upsCase{wsl, strings.Replace(wsl, " in WSL"+onD, where, 1), ok}
 	}
-	const cliFails = "FAIL\texample.com/internal/cli\t3.1s\n"
+	const cliFails = "FAIL\t" + harness + "cli\t3.1s\n"
 	const subtest = "      --- PASS: " + other + "/web_page (0.5s)\n"
 	subtests := "  === RUN   " + other + "/web_page\n  --- PASS: " + other + " (1.0s)\n" + subtest
 	for name, k := range map[string]struct {
@@ -255,6 +257,9 @@ func TestUpsEvidenceRunsOnD(t *testing.T) {
 		"Defender, passed alone":             {head + times(3, whole) + second + alone() + bootOK + item, upsCase{ok: true}},
 		"alone, no ok line":                  {head + times(3, whole) + second + run(boot, onD, 0) + item, upsCase{}},
 		"alone, another package":             {head + times(3, whole) + second + strings.Replace(alone(), "boot/`", "cli/`", 1) + bootOK + item, upsCase{}},
+		"alone, its pass is cached":          {head + times(3, whole) + second + alone() + strings.Replace(bootOK, "9.1s", "(cached)", 1) + item, upsCase{}},
+		"alone, in another module":           {head + times(3, whole) + second + alone() + strings.Replace(bootOK, harness, "example.com/src/harness/internal/", 1) + item, upsCase{}},
+		"alone, a package below it passes":   {head + times(3, whole) + second + alone() + strings.Replace(bootOK, "boot\t", "boot/plugins\t", 1) + item, upsCase{}},
 		"alone, only that test":              {head + times(3, whole) + second + run(strings.Replace(boot, "=1", "=1 -run '"+blocked+"'", 1), onD, 0, okBoot) + item, upsCase{}},
 		"alone after one whole run":          {head + whole() + second + alone() + bootOK + item, upsCase{}},
 		"a fourth run alone":                 {head + times(3, whole) + second + times(3, alone) + bootOK + item, upsCase{}},
@@ -293,7 +298,7 @@ func TestUpsEvidenceRunsOnD(t *testing.T) {
 		"failed, in small letters":           {allowed, retry("", "  --- fail: "+blocked+" (1s)\n")},
 		"failed, only a subtest":             {allowed, retry("", "  - --- FAIL: "+blocked+"/web (1s)\n")},
 		"skipped alone, beside the command":  {head + times(3, whole) + second + run(boot, onD+" --- SKIP: "+blocked, 0, okBoot) + item, upsCase{}},
-		"WSL, the pass beside the command":   {stays, upsCase{wsl, run(boot, " in WSL"+onD+" --- PASS: "+blocked, 0), false}},
+		"WSL, the pass beside the command":   {stays, upsCase{wsl, run(bootV, " in WSL"+onD+" --- PASS: "+blocked, 0), false}},
 		"WSL, a pass and a skip on one line": {stays, upsCase{passes(blocked), "  --- PASS: " + blocked + " (2s) --- SKIP: " + blocked + " (0s)\n", false}},
 		"a result below a heading":           {allowed, upsCase{second, second + nested + passes(blocked), false}},
 		"an event below a heading":           {allowed, upsCase{second, second + nested + event(blocked), false}},
@@ -301,6 +306,27 @@ func TestUpsEvidenceRunsOnD(t *testing.T) {
 		"a heading above the items":          {allowed, upsCase{item, "\n#### Settled tests\n" + item, true}},
 		"WSL in small letters":               {stays, wslAt(" in wsl"+onD, true)},
 		"WSL with its distribution":          {stays, wslAt(" in WSL2 (`Ubuntu-24.04`)"+onD, true)},
+		"WSL, its distribution first":        {stays, wslAt(" on Ubuntu-24.04 (WSL)"+onD, true)},
+		"WSL, its distribution below":        {stays, upsCase{wsl, wsl + "  It ran in Ubuntu-24.04.\n", true}},
+		"WSL in a heading, Linux beside it":  {stays, upsCase{wsl, "#### In WSL\n" + strings.Replace(wsl, "in WSL", "on Linux", 1), true}},
+		"on Linux":                           {stays, wslAt(" on Linux"+onD, false)},
+		"on linux, in small letters":         {stays, wslAt(" on linux"+onD, false)},
+		"on Ubuntu":                          {stays, wslAt(" in Ubuntu-24.04"+onD, false)},
+		"on Debian":                          {stays, wslAt(" on Debian"+onD, false)},
+		"on Linux, after WSL":                {stays, wslAt(" on Linux after WSL"+onD, false)},
+		"on Linux and in WSL":                {stays, wslAt(" on Linux and in WSL"+onD, false)},
+		"on Linux, by the heading":           {stays, upsCase{wsl, "#### On Linux\n" + strings.Replace(wsl, " in WSL", "", 1), false}},
+		"on Linux, WSL only below":           {stays, upsCase{wsl, strings.Replace(wsl, "in WSL", "on Linux", 1) + "  It ran in WSL.\n", false}},
+		"WSL, a pass without -v":             {stays, upsCase{wsl, strings.Replace(wsl, " -v", "", 1), false}},
+		"WSL, the whole command":             {stays, upsCase{wsl, run(upsTestsA, " in WSL"+onD, 0, passes(blocked)), false}},
+		"a retry on Linux":                   {allowed, retry(" on Linux" + onD)},
+		"a retry with a cached package":      {allowed, retry("", strings.Replace(okBoot, "9.1s", "(cached)", 1))},
+		"a retry said to be cached":          {allowed, retry("", "  (cached)\n")},
+		"a cached package below a heading":   {allowed, upsCase{second, second + nested + "(cached)\n", false}},
+		"a retry with its package":           {allowed, upsCase{run(upsTestsA, "", 0), run(upsTestsA, "", 0, okBoot), true}},
+		"a package of another module":        {allowed, retry("", strings.Replace(okBoot, harness, "example.com/src/harness/internal/", 1))},
+		"a package it does not name":         {allowed, retry("", strings.Replace(okBoot, "boot", "host", 1))},
+		"a package with a longer name":       {allowed, retry("", strings.Replace(okBoot, "boot", "bootstrap", 1))},
 		"WSL said by the heading":            {stays, upsCase{wsl, "#### In WSL\n" + strings.Replace(wsl, " in WSL", "", 1), true}},
 		"WSL, and what stays blocked":        {stays, upsCase{wsl, wsl + "  It stays blocked on Windows.\n", true}},
 		"WSL under a heading for Windows":    {stays, upsCase{wsl, "#### On Windows\n" + wsl, false}},
@@ -319,14 +345,14 @@ func TestUpsEvidenceRunsOnD(t *testing.T) {
 		"the same, listed":                   {allowed, upsCase{second, second + nested + "- `" + strings.TrimSpace(cliFails) + "`\n", false}},
 		"a bare FAIL below a heading":        {allowed, upsCase{second, second + nested + "FAIL\n", false}},
 		"exit status 1 below a heading":      {allowed, upsCase{second, second + nested + "exit status 1\n", false}},
-		"a package passes below a heading":   {allowed, upsCase{second, second + nested + okBoot, false}},
+		"a package passes below a heading":   {allowed, upsCase{second, second + nested + "ok  \t" + upsRoot + "tools/harness-gate/closure\t1.0s\n", false}},
 		"a listed package failure":           {allowed, retry("", "  - `"+strings.TrimSpace(cliFails)+"`\n")},
 		"a package failure in a table":       {allowed, retry("", "  | FAIL | internal/cli |\n")},
 		"a package that FAILED":              {allowed, retry("", "  internal/cli: FAILED\n")},
 		"exit status 1 below exit 0":         {allowed, retry("", "  exit status 1\n")},
 		"a failure said in words":            {allowed, retry("", "  "+blocked+" failed again\n")},
 		"a package failure outside the runs": {allowed + cliFails, upsCase{}},
-		"the package line of the failure":    {allowed, upsCase{"  FAIL\n", "  FAIL\n  FAIL\texample.com/internal/boot\t9.1s\n", true}},
+		"the package line of the failure":    {allowed, upsCase{"  FAIL\n", "  FAIL\n  FAIL\t" + harness + "boot\t9.1s\n", true}},
 		"a failure of another package":       {allowed, upsCase{"  FAIL\n", "  FAIL\n  " + cliFails, false}},
 		"the failed test's package is ok":    {allowed, upsCase{"  FAIL\n", "  FAIL\n" + okBoot, false}},
 		"WSL before every run":               {head + wsl + times(3, whole) + second + times(3, alone) + stuck, upsCase{}},
@@ -399,6 +425,9 @@ func TestUpsEvidenceRunsOnD(t *testing.T) {
 		"it passed among others":              {keychain, upsCase{keyPass, strings.Replace(keyPass, "'^", "'^"+resume+"$|^", 1), false}},
 		"it passed under a second selector":   {keychain, upsCase{keyPass, strings.Replace(keyPass, " -run ", " -run '^TestX$' -run ", 1), false}},
 		"it passed in WSL":                    {keychain, upsCase{keyPass, strings.Replace(keyPass, onD, " in WSL"+onD, 1), false}},
+		"it passed below a heading for both":  {keychain, upsCase{keyPass, "#### On Windows and in WSL\n" + keyPass, false}},
+		"the same, its host said":             {keychain, upsCase{keyPass, "#### On Windows and in WSL\n" + strings.Replace(keyPass, onD, " on Windows"+onD, 1), true}},
+		"it passed without -v":                {keychain, upsCase{keyPass, strings.Replace(keyPass, " -v", "", 1), false}},
 		"it passed in wsl":                    {keychain, passedAt(" in wsl" + onD)},
 		"it passed in Wsl":                    {keychain, passedAt(" in Wsl" + onD)},
 		"it passed in Linux":                  {keychain, passedAt(" in linux" + onD)},
@@ -513,8 +542,12 @@ func TestUpsEvidenceRunsOnD(t *testing.T) {
 		wctVerdict(t, test+" set aside", upsRunsOnD(strings.ReplaceAll(allowed, blocked, test), upsFixD, false), false)
 	}
 
-	r := mcrRun{line: "go test", out: "ok  \texample.com/internal/ui/msg\t1.0s\nok  \texample.com/internal/ui/settings\t1.0s\n"}
+	r := mcrRun{line: "go test", out: "ok  \t" + harness + "ui/msg\t1.0s\nok  \t" + harness + "ui/settings\t1.0s\n"}
 	wctVerdict(t, "a command on D", upsCommand(r, "internal/ui/msg", "internal/ui/settings"), true)
+	for what, old := range map[string]string{"a package of another module": harness, "a cached package": "1.0s"} {
+		other := mcrRun{line: r.line, out: strings.Replace(r.out, old, map[string]string{harness: "example.com/src/harness/internal/", "1.0s": "(cached)"}[old], 1)}
+		wctVerdict(t, what, upsCommand(other, "internal/ui/msg", "internal/ui/settings"), false)
+	}
 	wctVerdict(t, "a package that did not run", upsCommand(r, "internal/x/sessionshare"), false)
 	r.code = 1
 	wctVerdict(t, "a command that fails", upsCommand(r), false)
@@ -523,6 +556,7 @@ func TestUpsEvidenceRunsOnD(t *testing.T) {
 func TestUpsEvidenceGateCheck(t *testing.T) {
 	good := "### Gate check after the merge (P-252)\nT " + upsC + ", squash " + upsSquash + ". These runs are Stage 22.10's agent's own, not Forge's gate.\n" +
 		"| `" + upsGateA + "` | exit code 0 |\n| `" + strings.ReplaceAll(upsGateB, "|", `\|`) + "` | exit code 0 |\n```\nok  \tgithub.com/smartpcr/agent-plugin/tools/harness-gate\t600.1s\n```\n### Other\nsecond gate log: not kept\n"
+	const gateOK = "ok  \t" + upsRoot + "tools/harness-gate\t600.1s\n"
 	for name, k := range map[string]upsCase{
 		"both exit 0":                {ok: true},
 		"the first fails":            {"staticcheck` | exit code 0", "staticcheck` | exit code 1", false},
@@ -538,7 +572,16 @@ func TestUpsEvidenceGateCheck(t *testing.T) {
 		"a build error below one":    {"600.1s\n```\n", "600.1s\n```\n#### Output\nFAIL\texample.com/closure [build failed]\n", false},
 		"a package fails above them": {"| `GOWORK", "FAIL\texample.com/closure\t1.0s\n| `GOWORK", false},
 		"text below a heading":       {"600.1s\n```\n", "600.1s\n```\n#### Output\nIt stays on the machine.\n", true},
-		"the ok line above them":     {"| `GOWORK", "ok  \texample.com/tools/harness-gate\t1.0s\n| `GOWORK", true},
+		"the ok line repeated above": {"| `GOWORK", gateOK + "| `GOWORK", true},
+		"the ok line moved above":    {good[strings.Index(good, "| `GOWORK"):strings.Index(good, "### Other")], gateOK + strings.Replace(good[strings.Index(good, "| `GOWORK"):strings.Index(good, "### Other")], gateOK, "", 1), false},
+		"another module":             {upsRoot + "tools/harness-gate\t", "example.com/tools/harness-gate\t", false},
+		"another module beside it":   {gateOK, gateOK + "ok  \texample.com/tools/harness-gate\t1.0s\n", false},
+		"a fork of the module":       {"github.com/smartpcr/agent-plugin/tools", "github.com/other/agent-plugin/tools", false},
+		"the module's name in front": {upsRoot, "x" + upsRoot, false},
+		"another folder":             {"plugin/tools/", "plugin/src/tools/", false},
+		"a cached ok line":           {"600.1s", "(cached)", false},
+		"a cached package beside it": {gateOK, gateOK + "ok  \t" + upsRoot + "tools/harness-gate/closure\t(cached)\n", false},
+		"a second package beside it": {gateOK, gateOK + "ok  \t" + upsRoot + "tools/harness-gate/closure\t1.0s\n", true},
 		"a failure quoted beside it": {"```\nok", "```\n--- FAIL: TestLanediag\nok", false},
 	} {
 		wctVerdict(t, name, upsGateCheck(k.of(t, good)), k.ok)

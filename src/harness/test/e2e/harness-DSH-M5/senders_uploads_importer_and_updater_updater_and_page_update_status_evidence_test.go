@@ -271,6 +271,7 @@ var (
 )
 
 const (
+	upsRoot    = "github.com/smartpcr/agent-plugin/" // each module's path is this and its folder
 	upsKeyLine = "provider key in this run's output: "
 	upsVirus   = "contains a virus or potentially unwanted software"
 )
@@ -352,13 +353,27 @@ func (l upsLine) evidence() bool {
 	return !slices.Contains([]string{"text", "blank", "fence", "heading", "file"}, l.kind)
 }
 
-// of: it is go test's line of that package.
-func (l upsLine) of(pkg string) bool {
-	return l.kind == "package" && strings.HasSuffix(l.pkg, "/"+pkg)
+// of: it is go test's line of the package in that folder of the repository.
+func (l upsLine) of(folder string) bool {
+	return l.kind == "package" && l.pkg == upsRoot+folder
+}
+
+// upsNames: the go test command names that package, in the module that its -C gives.
+func upsNames(cmd, pkg string) bool {
+	module := regexp.MustCompile(`^GOWORK=off go -C (\S+) test `).FindStringSubmatch(cmd)
+	if module == nil {
+		return false
+	}
+	folder, ok := strings.CutPrefix(pkg+"/", upsRoot+module[1]+"/")
+	return ok && slices.ContainsFunc(strings.Fields(cmd), func(arg string) bool {
+		tree, all := strings.CutSuffix(arg, "...")
+		tree, here := strings.CutPrefix(tree, "./")
+		return here && (folder == tree || all && strings.HasPrefix(folder, tree))
+	})
 }
 
 var upsPlainWord = regexp.MustCompile(`(?i)^(\d+[\dhmstz]*|[0-9a-f]{7,40}|a|after|alone|and|at|attempts?|blocked|by|check|child|code|d|defender|each|environment|` +
-	`commands?|events?|exit(s|ed)?|fail(s|ed)?|first|for|in|is|its|made|not?|of|on|owner|package|pass(ed|es)?|results?|runs?|s|second|settled|stage|stays|tests?|the|third|time|took|unmade|was|whole|windows|with|` + upsWSL + `)$`)
+	`commands?|events?|exit(s|ed)?|fail(s|ed)?|first|for|in|is|its|made|not?|of|on|owner|package|pass(ed|es)?|results?|runs?|s|second|settled|stage|stays|tests?|the|third|time|took|unmade|was|whole|windows|with|wsl2?|` + upsDistro + `)$`)
 
 // upsPlain: the line has only words that say which run it was, how it ended and whose the test
 // is, so it can hold no output.
@@ -374,26 +389,44 @@ func upsWhere(l string) bool {
 }
 
 const (
-	upsWSL     = `(?:WSL2?|Linux|Ubuntu|Debian)`
+	upsDistro  = `(?:Linux|Ubuntu|Debian|Fedora|Alpine)`  // in WSL or not
 	upsNoLane  = `(?:macOS|Darwin|Unix|Docker|container)` // hosts that no run of D may be on
-	upsAnyHost = `(?:` + upsWSL + `|` + upsNoLane + `|Windows)`
+	upsAnyHost = `(?:WSL2?|` + upsDistro + `|` + upsNoLane + `|Windows)`
 )
 
-// upsHostOf is the host that the text names: "WSL", "Windows", "both", "not" (another one, or it
-// denies one) or "".
+// upsWithWSL is a distribution named as a detail of WSL, before or after it.
+var upsWithWSL = regexp.MustCompile("(?i)\\bWSL2?[\\s(:,`]+" + upsDistro + "\\b|\\b" + upsDistro + "[\\d.-]*[\\s(:,`]+(?:(?:in|on|under)\\s+)?WSL2?\\b")
+
+// upsHostOf is the host that the text names: "WSL", "Windows", "Linux" (which may be WSL or not),
+// "both" (Windows and another), "not" (none that a run of D may be on, or it denies one) or "".
 func upsHostOf(text string) string {
-	wsl, windows := regexp.MustCompile(`(?i)\b`+upsWSL+`\b`).MatchString(text), regexp.MustCompile(`(?i)\bWindows\b`).MatchString(text)
+	has := func(what, text string) bool { return regexp.MustCompile(`(?i)\b` + what + `\b`).MatchString(text) }
+	wsl, windows, linux := has(`WSL2?`, text), has(`Windows`, text), has(upsDistro, upsWithWSL.ReplaceAllString(text, "WSL"))
 	switch {
-	case regexp.MustCompile(`(?i)\b` + upsNoLane + `\b`).MatchString(text), (wsl || windows) && regexp.MustCompile(`(?i)\bnot?\b`).MatchString(text):
+	case has(upsNoLane, text), (wsl || windows || linux) && has(`(?:not?|without|outside)`, text), wsl && linux:
 		return "not"
-	case wsl && windows:
+	case windows && (wsl || linux):
 		return "both"
 	case wsl:
 		return "WSL"
 	case windows:
 		return "Windows"
+	case linux:
+		return "Linux"
 	}
 	return ""
+}
+
+// upsSameHost joins what two texts say of the host of one run. Linux is no other host than WSL,
+// but does not say that it is WSL.
+func upsSameHost(a, b string) (string, bool) {
+	switch {
+	case a == "" || a == "Linux" && b == "WSL":
+		return b, true
+	case b == "" || a == b || a == "WSL" && b == "Linux":
+		return a, true
+	}
+	return "", false
 }
 
 var (
@@ -445,7 +478,8 @@ func upsFence(l string) bool { return strings.HasPrefix(strings.TrimSpace(l), "`
 // upsQuotedRuns cuts a block into its attempts, and the lines outside them. A command stands whole
 // in one code span or on a line of its own. Its one exit code stands on that line, or on a line
 // below that starts with it. No failure may stand below a command that exits 0, under a heading
-// or not.
+// or not. With -count=1 go test prints no cached result, and it prints a line only for a package
+// that the command names, so neither is evidence that the command ran.
 func upsQuotedRuns(block string) (tries []upsAttempt, rest []upsLine, err error) {
 	fenced, open, headed := false, false, false
 	var under []string
@@ -498,6 +532,17 @@ func upsQuotedRuns(block string) (tries []upsAttempt, rest []upsLine, err error)
 		if err != nil || len(given) != 1 || red && a.exit == 0 {
 			return nil, nil, fmt.Errorf("attempt %d has %d different exit codes, a failure below it: %v", i+1, len(given), red)
 		}
+		if !strings.Contains(a.cmd, " -count=1 ") {
+			continue
+		}
+		for n, l := range slices.Concat([]upsLine{{text: a.said}}, a.lines, a.after) {
+			if regexp.MustCompile(`(?i)\(cached\)`).MatchString(l.text) {
+				return nil, nil, fmt.Errorf("attempt %d has a cached result %d lines below the command, which does not use the cache", i+1, n)
+			}
+			if l.kind == "package" && !upsNames(a.cmd, l.pkg) {
+				return nil, nil, fmt.Errorf("the package %d lines below the command of attempt %d is none that it tests", n, i+1)
+			}
+		}
 	}
 	return tries, rest, nil
 }
@@ -508,18 +553,27 @@ func (a *upsAttempt) ranOn(d string) (host string, onD bool, err error) {
 	if host = upsHostOf(a.said); host == "both" || host == "not" {
 		return "", false, errors.New("it does not say on which one host it ran")
 	}
-	for _, h := range slices.Backward(a.under) { // the nearest heading that names one host
+	either := false
+	for _, h := range slices.Backward(a.under) { // up to the nearest heading that settles the host
 		at := upsHostOf(h)
-		if at == "" || at == "both" {
+		if at == "both" {
+			either = true
 			continue
 		}
-		if at == "not" || host != "" && host != at {
+		same, ok := upsSameHost(host, at)
+		if at == "not" || !ok {
 			return "", false, errors.New("a heading above it names another host")
 		}
-		host = at
-		break
+		if host = same; at == "Windows" || at == "WSL" {
+			break
+		}
 	}
-	if host == "" {
+	switch {
+	case host == "Linux":
+		return "", false, errors.New("it ran on Linux, and nothing says that this is WSL")
+	case host == "" && either:
+		return "", false, errors.New("it does not say on which host of the heading above it ran")
+	case host == "":
 		host = "Windows" // P-252 (3)
 	}
 	commits := upsCommits(a.said + "\n" + strings.Join(a.under, "\n"))
@@ -532,7 +586,7 @@ func (a *upsAttempt) ranOn(d string) (host string, onD bool, err error) {
 			continue
 		}
 		for _, m := range upsOnHost.FindAllString(strings.ReplaceAll(l.text, "blocked on Windows", ""), -1) {
-			if upsHostOf(m) != host {
+			if _, ok := upsSameHost(host, upsHostOf(m)); !ok {
 				return "", false, errors.New("a line below it names another host")
 			}
 		}
@@ -595,6 +649,9 @@ func (a *upsAttempt) upsRead(d string, selfChecks bool) error {
 		}
 		switch l.how {
 		case "PASS":
+			if (a.pkg != "" || host == "WSL") && !strings.Contains(a.cmd, " -v ") {
+				return fmt.Errorf("it shows a pass of %s, which its command prints only with -v", upsName(l.test))
+			}
 			a.pass = append(a.pass, l.test)
 		case "SKIP":
 			if a.skipped = append(a.skipped, l.test); slices.Contains(upsRequired, l.test) {
@@ -613,9 +670,9 @@ func (a *upsAttempt) upsRead(d string, selfChecks bool) error {
 	}
 	for n, l := range a.lines {
 		if l.kind == "package" {
-			fails := slices.ContainsFunc(a.failed, func(test string) bool { return l.of(upsPackage[test]) })
-			if fails != l.red() || a.pkg != "" && !l.of(a.pkg) {
-				return fmt.Errorf("the package line %d below the command does not fit the command and its failed tests", n+1)
+			fails := slices.ContainsFunc(a.failed, func(test string) bool { return l.of("src/harness/" + upsPackage[test]) })
+			if fails != l.red() {
+				return fmt.Errorf("the package line %d below the command does not fit its failed tests", n+1)
 			}
 		} else if m := upsFailsSaid.FindStringSubmatch(l.text); m != nil && !slices.Contains(a.failed, m[1]) {
 			return fmt.Errorf("the line %d below the command says that %s failed, and no result does", n+1, upsName(m[1]))
@@ -828,7 +885,7 @@ func upsDefender(test, item string, tries []upsAttempt) error {
 			return fmt.Errorf("attempt %d: the package runs alone only after three whole runs", i+1)
 		default:
 			alone++
-			settled = a.exit == 0 && !skips && slices.ContainsFunc(a.lines, func(l upsLine) bool { return l.of(a.pkg) && l.how == "ok" })
+			settled = a.exit == 0 && !skips && slices.ContainsFunc(a.lines, func(l upsLine) bool { return l.of("src/harness/"+a.pkg) && l.how == "ok" })
 		}
 		if fails {
 			if folders[a.folder[test]] {
@@ -923,7 +980,7 @@ func upsGateCheck(text string) error {
 // upsCommand: a command run here on D exits 0, with an ok line for each package.
 func upsCommand(r mcrRun, pkgs ...string) error {
 	for _, p := range pkgs {
-		if !regexp.MustCompile(`(?m)^ok\s+\S*/` + regexp.QuoteMeta(p) + `\s`).MatchString(r.out) {
+		if !regexp.MustCompile(`(?m)^ok\s+` + regexp.QuoteMeta(upsRoot+"src/harness/"+p) + `\s+[\d.]+s`).MatchString(r.out) {
 			return fmt.Errorf("%s has no ok line of %s:\n%s", r.line, p, r.out)
 		}
 	}
