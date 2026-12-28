@@ -401,6 +401,15 @@
   reason: >-
     Terminal location from a probe the tmux pane answers (Stage 2.3, plan
     49.9); off by default, a layer adds it to a preset.
+# The model's terminals (X5, DH-D-XHOOKS-8, C220) give the model an interactive
+# shell a person can take over; only the default-off optional bundle x.termtools
+# mounts them, which no shipped profile stacks.
+- name: x.terminal.tools
+  owner: X5
+  reason: >-
+    The terminal_* tools over terminal.service with a person's takeover; mounted
+    only by the optional bundle x.termtools, disabled by default and stacked by
+    no shipped profile.
 # The session mention contributor (DH-D-CONTEXT-4, C102) reads a cited session
 # through session/query as the citing principal may see it; it waits on a
 # reviewed principal policy before the shipped presets carry it.
@@ -417,8 +426,8 @@
     a layer that opts in inserts it as a top-level entry beside
     host.routes.files, since a preset child would isolate fileref.Key.
 # Reasoning translation (X6, DH-D-XMISC-1): default-off, so no shipped profile
-# mounts it; the optional reasoning-translation bundle (x.reasoning-translation,
-# x-recommendations-misc.md §6.2) inserts the seam and the model provider.
+# mounts it; the optional reasoning-translation bundle (x.reasoning-translation.yml,
+# x-recommendations-misc.md §6.2) inserts the seam, the model provider and the view.
 - name: translate.service
   owner: X6
   reason: >-
@@ -441,6 +450,23 @@
     The reasoning block's original/translation switch and the per-viewer
     reasoning.view preference; default off, inserted by the optional
     reasoning-translation bundle with translate.service.
+# The all-prompts title provider (X6, DH-D-XMISC-4, C232). M5-TC-44 keeps every
+# shipped composed tree as it was, so base mounts session.title alone.
+- name: title.all-prompts
+  owner: X6
+  reason: >-
+    The title regenerated after each prompt from all prompts; off by default. A
+    layer that selects it inserts this entry and sets session.title's provider
+    to all-prompts.
+# The feature guide (X6, DH-D-XMISC-5, C233) is the optional-features skill;
+# only its own default-off bundle, x.feature-guide.yml, mounts it.
+- name: x.feature-guide
+  owner: X6
+  reason: >-
+    The optional-features skill, which tells the model this installation's
+    optional bundles and where the owner switches one on; mounted only by the
+    optional bundle x.feature-guide, disabled by default and stacked by no
+    shipped profile.
 - name: fs.ssh
   owner: A08
   reason: >-
@@ -546,6 +572,16 @@
     Playwright MCP or Chrome DevTools MCP in browser.service's provider slot, one
     server per session behind a guard proxy; needs the operator's Node install,
     so only x.browser-mcp.yml, turned on, mounts it.
+# The review layer of the permission preset auto (DH-D-XHOOKS-3, C215) is
+# experimental: only the default-off optional bundle x.autoreview mounts it, together
+# with the permission.presets table its preset needs.
+- name: x.autoreview
+  owner: X1
+  reason: >-
+    A model reviews every tool call of a session in the permission preset auto;
+    each call then costs a second model request, so it is mounted only by the
+    optional bundle x.autoreview, disabled by default and stacked by no shipped
+    profile.
 # Hook files run a person's own programs at nine points of a session (X5,
 # DH-D-XHOOKS-2, C214); only the default-off optional bundle x.hooks mounts them.
 - name: x.hooks
@@ -566,6 +602,23 @@
   reason: >-
     The GitHub endpoint on that listener; it needs a webhook secret, so only the
     optional bundle x.webhook, turned on, mounts it.
+# The fresh-agent loop (X5, DH-D-XHOOKS-6, C218) starts up to 64 children on one
+# request; only the default-off optional bundle x.ralph mounts it.
+- name: x.ralph
+  owner: X5
+  reason: >-
+    The ralph tool, a run of fresh agents on one objective that a person asks for;
+    a run can spend hours of model use, so only the optional bundle x.ralph, turned
+    on, mounts it.
+# The OAR runner (X5, DH-D-XHOOKS-7, C219) starts an OAR the operator installed, and
+# the native agent under it, outside dsh's sandbox (DH-ADR-23). It has no bundle: it
+# needs the runtime to drive and the launch arguments that restrict it.
+- name: x.oar
+  owner: X5
+  reason: >-
+    A subagent runner over an operator-installed OAR, unconfined by decision
+    (DH-ADR-23); a layer that names a runtime inserts it, with a tool.subagent
+    instance whose runner is oar.
 # The OTLP log exporter (DH-D-HOST-5, C140) sends records off the machine to an
 # endpoint the user names; it has no default destination (NG-M4-8), so no
 # shipped profile mounts it and a layer that configures an endpoint inserts it.

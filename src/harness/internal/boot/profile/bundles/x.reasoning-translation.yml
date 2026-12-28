@@ -1,0 +1,21 @@
+# x.reasoning-translation: the optional bundle of reasoning translation (X6,
+# DH-D-XMISC-6, C234, x-recommendations-misc.md §6.2), off by default
+# (M5-OPT-1): no shipped profile stacks it. The owner switches the group on
+# under Optional features on the plugins page, or per profile with
+# `dsh plugin enable --profile web x.reasoning-translation` (the web host) or
+# `dsh plugin enable --profile headless x.reasoning-translation` (headless); the
+# translation seam, translation by the session's own model route and the
+# reasoning view then mount together. The web provider (translate.web), which
+# sends text to a public translation endpoint, is not part of it: a layer adds
+# it on its own, under the sharing gate's translation sender.
+- insert:
+    - id: x.reasoning-translation
+      group: true
+      disabled: true
+      children:
+        - id: service
+          name: translate.service
+        - id: model
+          name: translate.model
+        - id: view
+          name: translate.view

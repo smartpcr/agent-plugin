@@ -363,7 +363,20 @@ func (r *registry) Resolve(ctx context.Context, t tools.Target) (tools.StepView,
 			active = append(active, d)
 		}
 	}
-	return newView(t, active), nil
+	return newView(t, forms(active)), nil
+}
+
+// forms puts each tool's form for this set of tools in its place.
+func forms(active []*tools.Declaration) []*tools.Declaration {
+	names := make(map[string]bool, len(active))
+	for _, d := range active {
+		names[d.Name()] = true
+	}
+	has := func(name string) bool { return names[name] }
+	for i, d := range active {
+		active[i] = d.InView(has)
+	}
+	return active
 }
 
 // admitted reports whether every restriction of the nearer layers lets name in.

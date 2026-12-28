@@ -27,7 +27,10 @@ func TestSetsBuild(t *testing.T) {
 		"wire": Wire(), "cli": CLI(), "storage": Storage(), "ui": UI(), "dirbrowse": Dirbrowse(), "terminal": Terminal(), "shellexec": Shellexec(),
 	}
 	families["translate"] = Translate()
+	families["title"] = Title()
+	families["x"] = append(families["x"], FeatureGuide()...)
 	total := 0
+	families["update"] = Update()
 	for family, items := range families {
 		for _, item := range items {
 			if got, _, _ := strings.Cut(item.Name, "."); got != family {

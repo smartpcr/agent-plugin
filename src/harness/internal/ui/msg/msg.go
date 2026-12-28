@@ -284,6 +284,30 @@ const (
 	TranslateRetry           Key = "translate.retry"
 )
 
+// The optional bundles as the feature guide's catalogue names them (Stage
+// 10.3, C233): each group's title and description, keyed by the group id
+// without its "x." prefix.
+const (
+	FeatureGuideReasoningTranslation     Key = "feature-guide.reasoning-translation"
+	FeatureGuideReasoningTranslationDesc Key = "feature-guide.reasoning-translation.description"
+	FeatureGuideFeatureGuide             Key = "feature-guide.feature-guide"
+	FeatureGuideFeatureGuideDesc         Key = "feature-guide.feature-guide.description"
+	FeatureGuideBrowser                  Key = "feature-guide.browser"
+	FeatureGuideBrowserDesc              Key = "feature-guide.browser.description"
+	FeatureGuideComputerMCP              Key = "feature-guide.computermcp"
+	FeatureGuideComputerMCPDesc          Key = "feature-guide.computermcp.description"
+	FeatureGuideHooks                    Key = "feature-guide.hooks"
+	FeatureGuideHooksDesc                Key = "feature-guide.hooks.description"
+	FeatureGuideWorktree                 Key = "feature-guide.worktree"
+	FeatureGuideWorktreeDesc             Key = "feature-guide.worktree.description"
+	FeatureGuideWebhook                  Key = "feature-guide.webhook"
+	FeatureGuideWebhookDesc              Key = "feature-guide.webhook.description"
+	FeatureGuideTermtools                Key = "feature-guide.termtools"
+	FeatureGuideTermtoolsDesc            Key = "feature-guide.termtools.description"
+	FeatureGuideAutoreview               Key = "feature-guide.autoreview"
+	FeatureGuideAutoreviewDesc           Key = "feature-guide.autoreview.description"
+)
+
 // The answer-feedback control (Stage 8.4, C152 over C141): the rating pair and
 // its note, the remark form and its categories, the field errors (each takes
 // the byte limit), and what became of a change; nothing is ever sent.
@@ -460,6 +484,8 @@ const (
 	TermControl      Key = "term.control"
 	TermViewer       Key = "term.viewer"
 	TermAgent        Key = "term.agent"
+	TermByAgent      Key = "term.by-agent"
+	TermByPerson     Key = "term.by-person"
 )
 
 // The workflow-run node (ui/work/run, DH-D-UIWORK-6): its label, the state of
@@ -1041,6 +1067,16 @@ const (
 	SettingsPluginsSourceChanged    Key = "settings.plugins.source-changed"
 	SettingsPluginsExit             Key = "settings.plugins.exit"
 	SettingsPluginsRestarts         Key = "settings.plugins.restarts"
+	SettingsPluginsFeatures         Key = "settings.plugins.features"
+	SettingsPluginsFeaturesHelp     Key = "settings.plugins.features.help"
+	SettingsPluginsFeatureOn        Key = "settings.plugins.features.on"
+	SettingsPluginsFeatureOff       Key = "settings.plugins.features.off"
+	SettingsPluginsFeatureHeld      Key = "settings.plugins.features.held"
+	SettingsPluginsFeatureTurnOn    Key = "settings.plugins.features.turn-on"
+	SettingsPluginsFeatureTurnOff   Key = "settings.plugins.features.turn-off"
+	SettingsPluginsFeatureSwitched  Key = "settings.plugins.features.switched"
+	SettingsPluginsFeatureRefused   Key = "settings.plugins.features.refused"
+	SettingsPluginsFeatureUnknown   Key = "settings.plugins.features.unknown"
 	SettingsFieldSearchProvider     Key = "settings.field.web.service.config.searchProvider"
 	SettingsFieldSearchProviderHelp Key = "settings.field.web.service.config.searchProvider.help"
 	SettingsFieldFetchProvider      Key = "settings.field.web.service.config.fetchProvider"
@@ -1143,6 +1179,20 @@ const (
 	SetupKeyEmpty     Key = "setup.key-empty"
 	SetupKeyEnv       Key = "setup.key-env"
 	SetupModelEmpty   Key = "setup.model-empty"
+)
+
+// The update rows and "check now" of the web product (DH-D-WEBAPP-10).
+const (
+	ProductUpdateAvailable   Key = "product.update.available"
+	ProductUpdateUnsupported Key = "product.update.unsupported"
+	ProductUpdateRestart     Key = "product.update.restart"
+	ProductUpdateBaseline    Key = "product.update.baseline"
+	ProductUpdateAutoOn      Key = "product.update.auto-on"
+	ProductUpdateAutoOff     Key = "product.update.auto-off"
+	ProductUpdateCheck       Key = "product.update.check"
+	ProductUpdateCurrent     Key = "product.update.current"
+	ProductUpdateNoOffer     Key = "product.update.no-offer"
+	ProductUpdateFailed      Key = "product.update.failed"
 )
 
 // The web product's status, about page, stop and "this browser" card
@@ -1288,6 +1338,11 @@ var keys = []Key{
 	TranscriptFailed, TranscriptEarlier, UsertextMasked, RemoteimageLoad, RemoteimageFailed, RemoteimageRefused,
 	TranslateToolbar, TranslateNone, TranslateSettings, TranslateUnavailable, TranslateFailed, TranslateTranslating,
 	TranslateTranslated, TranslateUnwritable, TranslateIdle, TranslateOriginalOnly, TranslateViewOriginal, TranslateViewTranslation, TranslateRetry,
+	FeatureGuideReasoningTranslation, FeatureGuideReasoningTranslationDesc, FeatureGuideFeatureGuide, FeatureGuideFeatureGuideDesc,
+	FeatureGuideBrowser, FeatureGuideBrowserDesc, FeatureGuideComputerMCP, FeatureGuideComputerMCPDesc,
+	FeatureGuideHooks, FeatureGuideHooksDesc, FeatureGuideWorktree, FeatureGuideWorktreeDesc,
+	FeatureGuideWebhook, FeatureGuideWebhookDesc, FeatureGuideTermtools, FeatureGuideTermtoolsDesc,
+	FeatureGuideAutoreview, FeatureGuideAutoreviewDesc,
 	FeedbackSessionOpen, FeedbackSessionText, FeedbackAttach, FeedbackSubmit, FeedbackExport, FeedbackNotSent, FeedbackSent, FeedbackNoUpload, FeedbackPending, FeedbackUploading, FeedbackUploadEnded, FeedbackUploadReplaced, FeedbackUploadUnrecorded,
 	FeedbackUp, FeedbackDown, FeedbackClear, FeedbackNote, FeedbackRemark, FeedbackSave, FeedbackCategoryGeneral,
 	FeedbackCategoryBug, FeedbackCategoryIdea, FeedbackTooLong, FeedbackTextLength, FeedbackKept, FeedbackQueued, FeedbackChanged,
@@ -1311,7 +1366,7 @@ var keys = []Key{
 	OpeninTitle, OpeninItem, OpeninOpened, OpeninOwnerLocal, OpeninUnregistered, OpeninUnknownApp,
 	OpeninPathRefused, OpeninFailed, OpeninPlugins, CreatorDraft, CreatorNoWorkspace,
 	SideTitle, SideClose, SidePopOut, SideEmpty, SideGone, SideFull, SideBusy, SideBusyGo, SideBusyKeep, SideSplit, SideUnsplit, SideMove, SideKindFile, SideAgent,
-	TermTitle, TermNew, TermGone, TermNoScript, TermDisconnected, TermEnded, TermControl, TermViewer, TermAgent,
+	TermTitle, TermNew, TermGone, TermNoScript, TermDisconnected, TermEnded, TermControl, TermViewer, TermAgent, TermByAgent, TermByPerson,
 	WorkRunTitle, WorkRunStarting, WorkRunRunning, WorkRunStopping, WorkRunCompleted, WorkRunFailed, WorkRunCancelled,
 	WorkRunTimeout, WorkRunInterrupted, WorkRunMembers, WorkRunNoPhase, WorkRunMemberRunning, WorkRunMemberCompleted,
 	WorkRunMemberFailed, WorkRunMemberCancelled, WorkRunMemberUnknown, WorkRunCleanupIncomplete, WorkRunStop, WorkRunJob,
@@ -1373,6 +1428,8 @@ var keys = []Key{
 	SettingsConnectionsMCPUnlist, SettingsConnectionsWeb, SettingsConnectionsWebOff, SettingsConnectionsWebSearch,
 	SettingsConnectionsWebFetch, SettingsConnectionsWebAuto, SettingsConnectionsWebNone, SettingsConnectionsHeld,
 	SettingsPluginsSourceChanged, SettingsPluginsExit, SettingsPluginsRestarts,
+	SettingsPluginsFeatures, SettingsPluginsFeaturesHelp, SettingsPluginsFeatureOn, SettingsPluginsFeatureOff, SettingsPluginsFeatureHeld,
+	SettingsPluginsFeatureTurnOn, SettingsPluginsFeatureTurnOff, SettingsPluginsFeatureSwitched, SettingsPluginsFeatureRefused, SettingsPluginsFeatureUnknown,
 	SettingsConnectionsWebProv, SettingsConnectionsWebAutoC, SettingsConnectionsWebSave, SettingsConnectionsWebSaved, SettingsConnectionsWebFailed,
 	SettingsConnectionsAcct, SettingsConnectionsAcctUnlinked, SettingsConnectionsAcctLinking, SettingsConnectionsAcctLinked, SettingsConnectionsAcctExpired, SettingsConnectionsAcctUnavail, SettingsConnectionsAcctLink, SettingsConnectionsAcctRelink, SettingsConnectionsAcctUnlink, SettingsConnectionsAcctOpen, SettingsConnectionsAcctDone, SettingsConnectionsAcctFailed, SettingsConnectionsConnectors, SettingsConnectionsConnectorsNo,
 	SettingsConnectionsAcctRevoked, SettingsConnectionsAcctUnconf, SettingsConnectionsAcctNoRevoke, SettingsConnectionsAcctRemove,
@@ -1402,6 +1459,8 @@ var keys = []Key{
 	SetupTitle, SetupNone, SetupPrivacy, SetupPrivacyLink, SetupProvider, SetupKey, SetupKeyHelp, SetupBaseURL,
 	SetupModel, SetupSave, SetupLater, SetupNotice, SetupNoticeLink, SetupUnchecked, SetupNeedsConsent, SetupFailed,
 	SetupKeyLeft, SetupKeyEmpty, SetupKeyEnv, SetupModelEmpty,
+	ProductUpdateAvailable, ProductUpdateUnsupported, ProductUpdateRestart, ProductUpdateBaseline, ProductUpdateAutoOn, ProductUpdateAutoOff,
+	ProductUpdateCheck, ProductUpdateCurrent, ProductUpdateNoOffer, ProductUpdateFailed,
 	ProductUnclean, ProductSafe, ProductPlain, ProductGone, ProductAbout, ProductAboutRelease, ProductAboutCommit, ProductAboutProfile,
 	ProductAboutHome, ProductAboutOrigin, ProductAboutMode, ProductStop, ProductStopUnknown, ProductStopRunning,
 	ProductStopIdle, ProductStopConfirm, ProductStopping, ProductBrowser, ProductNotifyOn, ProductNotifyOff,

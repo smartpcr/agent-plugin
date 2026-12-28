@@ -31,7 +31,7 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg ComponentConfi
 	if err != nil {
 		return err
 	}
-	s, err := New(reg, WithConfig(cfg.Title), WithGenerator(cfg.Generator), WithWarn(ctx.Logger().Warnf))
+	s, err := New(reg, WithConfig(cfg.Title), WithGenerator(cfg.Generator), WithWarn(ctx.Logger().Warnf), lateProviders())
 	if err != nil {
 		return err
 	}

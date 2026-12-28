@@ -39,7 +39,24 @@ const helloManifest = `{
   ]
 }`
 
-const pluginLayer = "- insert:\n    - id: keep\n      name: x.probe\n"
+// pluginLayer holds an entry that is no plugin and two optional features, one
+// on with an entry off and one off with its entry's own switch on.
+const pluginLayer = `- insert:
+    - id: keep
+      name: x.probe
+    - id: x.browser
+      group: true
+      children:
+        - id: mcp
+          name: x.probe
+          disabled: true
+    - id: x.reasoning-translation
+      group: true
+      disabled: true
+      children:
+        - id: view
+          name: x.probe
+`
 
 type pluginEnv struct {
 	root, layer, src string
@@ -480,16 +497,17 @@ func (m statusManager) List(ctx context.Context) ([]plugins.Info, error) {
 	return list, err
 }
 
-// watching is a subscription to the plugins topic whose region redraws arrive
-// on drawn.
+// watching is a subscription to the plugins topic, by a tab in lang, whose
+// region redraws arrive on drawn.
 type watching struct {
 	ctx   context.Context
+	lang  string
 	drawn chan string
 }
 
 func (w watching) Context() context.Context   { return w.ctx }
 func (watching) Principal() access.Principal  { return access.OwnerPrincipal() }
-func (watching) Env() ui.Req                  { return ui.Req{Lang: "en", FormToken: "form-owner"} }
+func (w watching) Env() ui.Req                { return ui.Req{Lang: w.lang, FormToken: "form-owner"} }
 func (watching) Key() string                  { return settings.PluginsKey }
 func (watching) Session() session.ID          { return "" }
 func (watching) Delivered() (event.Seq, bool) { return 0, false }
@@ -520,7 +538,7 @@ func TestSourceChangeAndStatusReachTheOpenPage(t *testing.T) {
 	}}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	w := watching{ctx: ctx, drawn: make(chan string, 8)}
+	w := watching{ctx: ctx, lang: "en", drawn: make(chan string, 8)}
 	if err := settings.PluginsSource(d).Open(w); err != nil {
 		t.Fatal(err)
 	}
@@ -569,4 +587,35 @@ func TestSourceChangeAndStatusReachTheOpenPage(t *testing.T) {
 		t.Fatalf("after the exit:\n%s", h)
 	}
 	cancel()
+}
+
+// The tabs share one listing, but each frame draws the optional features'
+// titles and descriptions in its own tab's language.
+func TestStreamDrawsFeaturesInEachTabsLanguage(t *testing.T) {
+	source := settings.PluginsSource(newPluginEnv(t).d)
+	texts := map[string][]string{
+		"zh": {"推理翻译", "按需把模型的推理过程翻译成你的语言，与原文并列显示。"},
+		"en": {"Reasoning translation", "into your language, on request, beside the original."},
+	}
+	tabs := map[string]watching{}
+	for lang := range texts {
+		tabs[lang] = watching{ctx: t.Context(), lang: lang, drawn: make(chan string, 8)}
+		if err := source.Open(tabs[lang]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for lang, w := range tabs {
+		select {
+		case h := <-w.drawn:
+			for l, want := range texts {
+				for _, text := range want {
+					if strings.Contains(h, text) != (l == lang) {
+						t.Errorf("the %s tab's frame: has %q = %v, want %v:\n%s", lang, text, l != lang, l == lang, h)
+					}
+				}
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatalf("the %s tab was not drawn", lang)
+		}
+	}
 }

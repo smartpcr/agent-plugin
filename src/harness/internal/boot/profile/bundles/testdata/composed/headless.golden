@@ -14,6 +14,7 @@ fs.observe	fs.observe
 agent.registry	agent.registry
 jobs.registry	jobs.registry
 tools.registry	tools.registry
+permission.guard	permission.guard
 tools.prompt	tools.prompt
 tools.endpoint	tools.endpoint
 llm.runtime	llm.runtime

@@ -698,7 +698,7 @@ func TestLanerunStandQueueBusyExitsAtOnce(t *testing.T) {
 	code, log = a.wait(t)
 	wantExit(t, "A", code, 0, log)
 	before := f.snapshot()
-	h := f.holdQueue(12 * time.Second)
+	h := f.holdQueue()
 	start := time.Now()
 	code, log = f.stand("ccccccc-win", time.Minute).wait(t)
 	wantExit(t, "stand at a busy queue", code, laneExitQueueBusy, log)
@@ -712,6 +712,7 @@ func TestLanerunStandQueueBusyExitsAtOnce(t *testing.T) {
 		t.Errorf("a stand at a busy queue changed the queue:\nbefore %q\nafter  %q", before, after)
 	}
 	checkLaneLogSeal(t, log)
+	h.resume(t)
 	h.wait(t)
 }
 

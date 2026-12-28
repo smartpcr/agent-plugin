@@ -250,9 +250,9 @@ func TestTargetIsolatesItsChildren(t *testing.T) {
 func TestDelegationToolWait(t *testing.T) {
 	rt := &fakeRT{result: make(chan subagent.Result, 1)}
 	tg := subagenttools.NewTarget(rt, nil, subagenttools.Config{NoticeMaxBytes: 4}, nil, nil)
-	rt.result <- subagent.Result{Stop: subagent.StopCompleted, Output: "hééllo"}
+	rt.result <- subagent.Result{Stop: subagent.StopCompleted, Output: "hééllo", Confined: subagent.ConfinedByProduct}
 	out, err := tg.Delegate(context.Background(), subagenttools.DelegateIn{Prompt: "go", Name: "c", Wait: true}, lead)
-	if err != nil || out.Kind != "settled" || out.Stop != "completed" || out.Answer != "hé" || !out.Truncated || rt.starts[0].Notify {
+	if err != nil || out.Kind != "settled" || out.Stop != "completed" || out.Answer != "hé" || !out.Truncated || out.Confined != "by-product" || rt.starts[0].Notify {
 		t.Fatalf("wait = %+v, %v", out, err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)

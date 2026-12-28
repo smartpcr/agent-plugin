@@ -75,6 +75,7 @@ mcp.fleet                   A15   mcp.Config                mcp.fleet.health,mcp
 office.libreoffice          A16   soffice.Config            office.engine                                                       -     all
 office.service              A16   core.Config               office.service                                                      -     all
 office.tools                A16   tools.Config              -                                                                   -     all
+permission.guard            A17   -                         permission.selections                                               -     all
 permission.presets          A17   permission.Config         permission.presets                                                  -     all
 plugin.entry                A21   plugin.Entry              -                                                                   -     all
 plugin.host                 A21   host.Config               plugin                                                              -     all
@@ -113,6 +114,7 @@ subagent.tools              A12   subagenttools.Limits      -                   
 team.board                  A12   team.Config               team.board                                                          -     all
 team.tools                  A12   struct {}                 -                                                                   -     all
 terminal.service            A09   terminal.Config           world.terminal                                                      -     all
+title.all-prompts           X6    -                         -                                                                   -     all
 tool.ask-user               A03   struct {}                 -                                                                   -     all
 tool.goal                   A03   -                         -                                                                   -     all
 tool.inspect                A03   -                         -                                                                   -     all
@@ -164,6 +166,7 @@ ui.trajectory               C1    -                         -                   
 ui.transcript               C1    transcript.Config         ui.transcript                                                       -     all
 ui.usage                    C1    -                         -                                                                   -     all
 ui.workflow-run             C1    -                         -                                                                   -     all
+update.check                A24   update.Config             update.Status                                                       -     all
 util.egress                 A23   egress.Config             egress                                                              -     all
 util.watch                  A23   watch.Options             watch                                                               -     all
 web.fetch.http              A15   httpfetch.Config          -                                                                   -     all
@@ -176,11 +179,16 @@ wire.stdio                  A20   stdio.Settings            wire.stdio          
 workflow.agent              A11   struct {}                 -                                                                   -     all
 workflow.engine             A11   engine.Config             workflow.engine                                                     -     all
 workflow.tools              A11   tools.Config              -                                                                   -     all
+x.autoreview                X     autoreview.Config         permission.reviewer                                                 -     all
 x.browser.cdp               X     browsercdp.Config         -                                                                   -     all
 x.browser.mcp               X     browsermcp.Config         -                                                                   -     all
 x.computer.mcp              X     computermcp.Config        -                                                                   -     all
+x.feature-guide             X     featureguide.Config       -                                                                   -     all
 x.hooks                     X     hooks.Config              x.hooks                                                             -     all
+x.oar                       X     oar.Config                -                                                                   -     all
+x.ralph                     X     ralph.Config              -                                                                   -     all
 x.session-share             X     sessionshare.Config       x.session-share                                                     -     all
+x.terminal.tools            X     termtools.Config          -                                                                   -     all
 x.webhook                   X     webhook.Config            x.webhook,x.webhook.ingress                                         -     all
 x.webhook.github            X     github.Config             -                                                                   -     all
 x.worktree.service          X     worktree.Config           x.worktree.service                                                  -     all

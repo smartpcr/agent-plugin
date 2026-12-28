@@ -137,7 +137,8 @@ func testCloseBetweenReserveAndLaunch(t *testing.T) {
 	}) {
 		t.Fatal("Close never stopped the reserved job")
 	}
-	if ctx.Err() == nil {
+	// stop shows the status before it cancels, so the cancel may come just after.
+	if !eventually(5*time.Second, func() bool { return ctx.Err() != nil }) {
 		t.Fatal("a stopped reserved job's context is live")
 	}
 	err := e.reg.launch(ctx, a, j)

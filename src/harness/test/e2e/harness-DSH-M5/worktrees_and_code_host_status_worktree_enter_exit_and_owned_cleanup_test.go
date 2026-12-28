@@ -1117,6 +1117,18 @@ func wteHasStatements(name, src, goos string) (bool, error) {
 var wteDebtRow = regexp.MustCompile(`(?m)^\s*"(` + regexp.QuoteMeta(wteModule) + `[^"]+)":\s*(\d+),`)
 
 func wteReadFacts(g *mcrSuite, h string) (wteFacts, error) {
+	f, err := wteFactsOf(g, h, func(p string) string {
+		dir, _, _ := strings.Cut(path.Dir(p), "/testdata")
+		return dir
+	})
+	if err == nil && !slices.Contains(f.packages, wteModule+"src/harness/internal/x/worktree") {
+		err = fmt.Errorf("H does not change x/worktree: %v", f.packages)
+	}
+	return f, err
+}
+
+// wteFactsOf reads the facts of h; pkgDir is the package directory a changed file counts for.
+func wteFactsOf(g *mcrSuite, h string, pkgDir func(file string) string) (wteFacts, error) {
 	f := wteFacts{tested: map[string]bool{}, code: map[string]bool{}, debt: map[string]int{}}
 	base, err := g.git("merge-base", "origin/main", h)
 	if err != nil {
@@ -1129,7 +1141,7 @@ func wteReadFacts(g *mcrSuite, h string) (wteFacts, error) {
 	}
 	seen := map[string]bool{}
 	for _, p := range mcrLines(changed) {
-		dir, _, _ := strings.Cut(path.Dir(p), "/testdata")
+		dir := pkgDir(p)
 		if seen[dir] {
 			continue
 		}
@@ -1161,9 +1173,6 @@ func wteReadFacts(g *mcrSuite, h string) (wteFacts, error) {
 		}
 	}
 	slices.Sort(f.packages)
-	if !slices.Contains(f.packages, wteModule+"src/harness/internal/x/worktree") {
-		return f, fmt.Errorf("H does not change x/worktree: %v", f.packages)
-	}
 	src, err := g.git("show", h+":tools/harness-gate/coverage.go")
 	if err != nil {
 		return f, err

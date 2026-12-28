@@ -429,11 +429,15 @@ type iwcFacts struct {
 }
 
 func iwcReadFacts(g *mcrSuite, h string) (iwcFacts, error) {
-	f := iwcFacts{tests: map[string]map[string]bool{"linux": {}, "windows": {}}}
-	var err error
-	if f.wteFacts, err = wteReadFacts(g, h); err != nil {
-		return f, err
+	f, err := wteReadFacts(g, h)
+	if err != nil {
+		return iwcFacts{}, err
 	}
+	return iwcFactsOf(g, h, f)
+}
+
+func iwcFactsOf(g *mcrSuite, h string, facts wteFacts) (iwcFacts, error) {
+	f := iwcFacts{wteFacts: facts, tests: map[string]map[string]bool{"linux": {}, "windows": {}}}
 	// P-242 (2): the changed packages are those of src/harness.
 	f.packages = slices.DeleteFunc(f.packages, func(p string) bool { return !strings.HasPrefix(p, wteModule+"src/harness/") })
 	diff, err := g.git("diff", "--name-only", f.base, h)
@@ -515,7 +519,7 @@ var (
 	iwcMBLine = regexp.MustCompile("^- Merge base with `origin/main`: `([0-9a-f]{40})`$")
 	iwcRunRow = regexp.MustCompile("^\\| (\\*(Tests|Coverage)\\*, run (\\d+))(?:, `--limit (\\d+m)`)? \\| (\\S+Z) \\| (\\S+Z) \\| (\\d+) \\| [^|]+ \\| `failing tests: ([^`|]+)` \\|$")
 	iwcFbRow  = regexp.MustCompile("^\\| \\*Fallback\\*: `([^`]+)` \\| (\\S+Z) \\| (\\S+Z) \\| (\\d+) \\| (\\d+) / (\\d+) \\| `([^`]+)` \\|$")
-	iwcAside  = regexp.MustCompile("^\\| (WSL|Windows) \\| `([0-9a-f]{40})` \\| \\*(Tests|Coverage)\\* \\| `([^`]+)` \\| `([^`]+)` \\| `([^`]+)` \\| 3 of 3 \\|$")
+	iwcAside  = regexp.MustCompile("^\\| (WSL|Windows) \\| `([0-9a-f]{40})` \\| \\*(Tests|Coverage|Pins)\\* \\| `([^`]+)` \\| `([^`]+)` \\| `([^`]+)` \\| 3 of 3 \\|$")
 	iwcNumber = regexp.MustCompile(`^\d+: `)
 	iwcOwn    = regexp.MustCompile("^`?own failures: ([^`]+)`?$")
 	iwcDenied = regexp.MustCompile(`\b(not|no|none)\b.*qualif`)
@@ -525,13 +529,16 @@ var (
 	iwcErrAt  = regexp.MustCompile(`\.go:\d+: `)
 )
 
-func iwcParse(desc string) (iwcBlock, error) {
+func iwcParse(desc string) (iwcBlock, error) { return iwcParseAs(desc, "## No-lane proof (P-242)") }
+
+// iwcParseAs reads the last block whose heading begins with heading.
+func iwcParseAs(desc, heading string) (iwcBlock, error) {
 	b := iwcBlock{}
 	head, in := "", false
 	var asides [][]string
 	for _, l := range strings.Split(strings.ReplaceAll(desc, "\r\n", "\n"), "\n") {
 		if strings.HasPrefix(l, "## ") {
-			if in = strings.HasPrefix(l, "## No-lane proof (P-242)"); in {
+			if in = strings.HasPrefix(l, heading); in {
 				b = iwcBlock{heading: l}
 			}
 		}
@@ -596,14 +603,9 @@ func iwcParseHost(host [2]string, sec []string) (iwcHost, error) {
 			return h, fmt.Errorf("the run %q cannot be read", l)
 		}
 		r := iwcRun{wteRun: wteRun{label: m[1], limit: m[4], start: m[5], end: m[6], exit: m[7]}}
-		if m[8] != "none" {
-			for _, t := range strings.Split(m[8], ", ") {
-				pkg, name, ok := strings.Cut(t, ": ")
-				if !ok {
-					return h, fmt.Errorf("the failing test %q names no package", t)
-				}
-				r.failing = append(r.failing, iwcTest{iwcInternal + pkg, name})
-			}
+		var err error
+		if r.failing, err = iwcFailing(m[8]); err != nil {
+			return h, err
 		}
 		rs := &h.coverage
 		if m[2] == "Tests" {
@@ -637,6 +639,21 @@ func iwcParseHost(host [2]string, sec []string) (iwcHost, error) {
 		}
 	}
 	return h, nil
+}
+
+// iwcFailing reads what follows "failing tests:" in a run's row.
+func iwcFailing(cell string) (failing []iwcTest, err error) {
+	if cell == "none" {
+		return nil, nil
+	}
+	for _, t := range strings.Split(cell, ", ") {
+		pkg, name, ok := strings.Cut(t, ": ")
+		if !ok {
+			return nil, fmt.Errorf("the failing test %q names no package", t)
+		}
+		failing = append(failing, iwcTest{iwcInternal + pkg, name})
+	}
+	return failing, nil
 }
 
 func (b iwcBlock) namesOK(f iwcFacts) error {
