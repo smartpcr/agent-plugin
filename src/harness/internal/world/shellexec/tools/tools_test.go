@@ -402,9 +402,11 @@ func TestPwshToolThroughThePipeline(t *testing.T) {
 	runReal(t, e, shelltools.PwshName, []realCase{{"Write-Output hi; exit 3", 3, "hi"}})
 }
 
+// localSandbox gives each start a minute: its stage is this test binary started
+// again, which on a loaded Windows host can pass the 5 s default.
 func localSandbox(t *testing.T) sandbox.Service {
 	t.Helper()
-	s, err := local.New(bg, local.Config{}, nil)
+	s, err := local.New(bg, local.Config{LaunchTimeout: time.Minute}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
