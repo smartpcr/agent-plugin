@@ -229,12 +229,13 @@ func (i *inspections) forget(id session.ID) {
 	delete(i.hosts, id)
 }
 
-// invalidate drops what is known of id's checkout, and what a read that runs
-// is about to find.
+// invalidate drops what is known of id's checkout and of the host of its
+// remote, and what a read that runs is about to find.
 func (i *inspections) invalidate(id session.ID) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	delete(i.last, id)
+	delete(i.hosts, id)
 	if r := i.runs[id]; r != nil {
 		r.again, r.stale = true, true
 	}
@@ -273,6 +274,11 @@ func (p *panel) inspect(sid session.ID) {
 					delete(i.last, sid)
 				}
 				p.logFailure(sid, err)
+				if changed {
+					// Under the same lock, so that no page draws the new checkout
+					// beside what the old one's host asked for.
+					p.probeLocked(sid, false)
+				}
 			}
 			if again = r.again && p.life.Err() == nil; again {
 				*r = reading{}
@@ -282,7 +288,6 @@ func (p *panel) inspect(sid session.ID) {
 			i.mu.Unlock()
 			if changed {
 				p.wake.wake(sid)
-				p.probe(sid, false)
 			}
 		}
 	}()
@@ -310,9 +315,14 @@ func (p *panel) logFailure(sid session.ID, err error) {
 // probe asks in the background whether the user is signed in to the host of
 // sid's remote: once a page shows that host, and again when the user asks.
 func (p *panel) probe(sid session.ID, again bool) {
+	p.checkouts.mu.Lock()
+	defer p.checkouts.mu.Unlock()
+	p.probeLocked(sid, again)
+}
+
+// probeLocked is probe for a caller that holds checkouts.mu.
+func (p *panel) probeLocked(sid session.ID, again bool) {
 	i := &p.checkouts
-	i.mu.Lock()
-	defer i.mu.Unlock()
 	repo, ok := p.forge.Repository(i.last[sid].Remote)
 	if !ok {
 		delete(i.hosts, sid)

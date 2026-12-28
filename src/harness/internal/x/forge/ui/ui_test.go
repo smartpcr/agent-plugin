@@ -78,15 +78,18 @@ type host struct {
 	mu     sync.Mutex
 	result forge.Result
 	reads  int
-	ready  forge.Readiness
+	ready  forge.Readiness // of github.com; any other host is ready
 	asked  []time.Duration // the time each Readiness call was given
 }
 
-func (h *host) Readiness(ctx context.Context, _ string) forge.Readiness {
+func (h *host) Readiness(ctx context.Context, name string) forge.Readiness {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	end, _ := ctx.Deadline()
 	h.asked = append(h.asked, time.Until(end))
+	if name != "github.com" {
+		return forge.Readiness{State: forge.Ready}
+	}
 	return h.ready
 }
 
@@ -306,7 +309,7 @@ func mountWith(t *testing.T, with setup) *app {
 	a.use(forge.Component, forge.Config{})
 	a.use(bind.Component, bind.Config{})
 	a.forge, a.bind = must(forge.Key.Get(root)), must(bind.Key.Get(root))
-	a.gh = &host{Provider: must(github.New(cli.Config{}, egress.New(egress.Config{}), nil)), result: forge.Result{Snapshot: snapshot()}}
+	a.gh = &host{Provider: must(github.New(cli.Config{Hosts: []string{"github.com", "ghe.example.com"}}, egress.New(egress.Config{}), nil)), result: forge.Result{Snapshot: snapshot()}}
 	if with.providers == nil {
 		with.providers = []forge.Provider{a.gh}
 	}

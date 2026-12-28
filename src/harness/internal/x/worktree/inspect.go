@@ -136,13 +136,18 @@ func (s *Seam) Bases(ctx context.Context, id session.ID, query string, limit int
 	if err != nil {
 		return nil, err
 	}
-	out, err := t.run(ctx, t.from, "for-each-ref", "--sort=-committerdate", "--format=%(refname)", "refs/heads", "refs/remotes")
+	// No ref's name can hold a colon, so one that ends in it was read whole.
+	out, err := t.run(ctx, t.from, "for-each-ref", "--sort=-committerdate", "--format=%(refname):", "refs/heads", "refs/remotes")
 	if err != nil && (out == "" || !herr.Has(err, subprocess.ReasonOutputLimit)) {
 		return nil, err
 	}
 	query = strings.ToLower(query)
 	var found []string
-	for _, ref := range lines(out) {
+	for _, l := range lines(out) {
+		ref, whole := strings.CutSuffix(l, ":")
+		if !whole {
+			continue
+		}
 		name := strings.TrimPrefix(strings.TrimPrefix(ref, "refs/heads/"), "refs/remotes/")
 		if strings.HasPrefix(ref, "refs/remotes/") && strings.HasSuffix(ref, "/HEAD") || !strings.Contains(strings.ToLower(name), query) {
 			continue

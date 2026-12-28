@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -284,6 +285,79 @@ func TestSignInRow(t *testing.T) {
 			t.Errorf("the row stays after the sign-in: %s", w.raw()[before:])
 		}
 	})
+}
+
+// TestSignInRowFollowsTheRepository: a checkout is never drawn beside what the
+// host of the one before it asked for, however the session came to it.
+func TestSignInRowFollowsTheRepository(t *testing.T) {
+	const command = "gh auth login --hostname github.com"
+	dir := t.TempDir()
+	for name, remote := range map[string]string{"signed in": "https://ghe.example.com/o/r.git", "unknown host": "https://example.com/o/r.git", "no remote": ""} {
+		for how, moves := range map[string]bool{"a move": true, "a new remote": false} {
+			t.Run(name+" after "+how, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					a := mount(t, true)
+					h := a.session("s1")
+					a.gh.ready = forge.Readiness{State: forge.Unauthenticated, SignIn: command}
+					show := func(branch, remote string) {
+						a.trees.mu.Lock()
+						defer a.trees.mu.Unlock()
+						a.trees.checkout = worktree.Checkout{Path: "/repo", Branch: branch, Remote: remote}
+					}
+					show("asks", "https://github.com/o/r.git")
+					w, wait := a.watch()
+					wait("the command", "<code>"+command+"</code>")
+					var readers sync.WaitGroup
+					t.Cleanup(readers.Wait)
+					var mixed atomic.Int64
+					// turn shows the next checkout and returns what is drawn from it on.
+					turn := func(branch, remote string) string {
+						t.Helper()
+						before := len(w.raw())
+						show(branch, remote)
+						// Pages opened while the checkout changes must agree with it too.
+						for range 8 {
+							readers.Go(func() {
+								for seen, n := 0, 0; seen < 20 && n < 100_000; n++ {
+									s := a.changes("s1")
+									if strings.Contains(s, ">"+branch+"</span>") {
+										seen++
+									}
+									if strings.Contains(s, ">free</span>") && strings.Contains(s, command) {
+										mixed.Add(1)
+									}
+								}
+							})
+						}
+						if moves {
+							d, err := workdir.ChangeType.Draft(workdir.ChangePayload{Directory: dir, Workspace: dir, Root: dir, Cause: workdir.CauseMove})
+							a.add(h, d, err)
+						} else {
+							a.do("GET", "/sessions/s1/forge", true, nil)
+						}
+						synctest.Wait()
+						_, drawn, ok := strings.Cut(w.raw()[before:], `<span class="fg-branch">`+branch+`</span>`)
+						if !ok {
+							t.Fatalf("the checkout %s was not drawn: %s", branch, w.raw()[before:])
+						}
+						return drawn
+					}
+					// The draw races the question to the host, so one switch proves little.
+					for range 25 {
+						if s := turn("free", remote); strings.Contains(s, command) || !strings.Contains(s, `id="forge-signin" hx-swap-oob="true" hidden>`) {
+							t.Fatalf("the new checkout is drawn with the old host's command: %s", s)
+						}
+						if s := turn("asks", "https://github.com/o/r.git"); !strings.Contains(s, "<code>"+command+"</code>") {
+							t.Fatalf("the command is not back: %s", s)
+						}
+					}
+					if n := mixed.Load(); n != 0 {
+						t.Errorf("%d pages show the new checkout with the old host's command", n)
+					}
+				})
+			})
+		}
+	}
 }
 
 // TestInspectionFailure: a failure of Git is logged once and refuses a search,

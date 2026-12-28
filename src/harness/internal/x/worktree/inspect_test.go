@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -124,5 +125,37 @@ func TestBases(t *testing.T) {
 	}
 	if got := must(r.Bases(bg, h.ID(), "HEAD", 20, worktree.ReadLimits{})); len(got) != 0 {
 		t.Errorf("a remote's HEAD is offered: %q", got)
+	}
+}
+
+// TestBasesOfACutOutput: a name the output limit cuts through is not offered as
+// a branch.
+func TestBasesOfACutOutput(t *testing.T) {
+	r := newRig(t, worktree.Config{})
+	h := r.session(t)
+	head := git(t, r.repo, "rev-parse", "HEAD")
+	var refs strings.Builder
+	for n := range 60 {
+		fmt.Fprintf(&refs, "%s refs/heads/a-branch-with-a-long-name-%03d\n", head, n)
+	}
+	write(t, filepath.Join(r.repo, ".git", "packed-refs"), refs.String())
+	names := strings.Split(git(t, r.repo, "for-each-ref", "--sort=-committerdate", "--format=%(refname:short)", "refs/heads"), "\n")
+
+	// A record is "refs/heads/<name>:\n". The cut falls in the record after 40 whole ones.
+	const whole = 40
+	before := 0
+	for _, n := range names[:whole] {
+		before += len("refs/heads/" + n + ":\n")
+	}
+	next := len("refs/heads/" + names[whole])
+	for cut, want := range map[string]struct{ limit, found int }{
+		"inside a name":   {before + next - 2, whole},
+		"after a name":    {before + next, whole},
+		"after its colon": {before + next + 1, whole + 1},
+	} {
+		got, err := r.Bases(bg, h.ID(), "", 100, worktree.ReadLimits{MaxOutputBytes: want.limit})
+		if err != nil || !slices.Equal(got, names[:want.found]) {
+			t.Errorf("a cut %s found %q, %v; want the first %d branches", cut, got, err, want.found)
+		}
 	}
 }
