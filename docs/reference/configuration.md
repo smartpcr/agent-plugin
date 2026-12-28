@@ -1153,6 +1153,12 @@ No fields.
 | Field | Kind | Required | Live | Secret |
 |---|---|---|---|---|
 | `refreshThrottle` | string |  |  |  |
+| `gitTimeout` | string |  |  |  |
+| `grace` | string |  |  |  |
+| `maxOutputBytes` | integer |  |  |  |
+| `readinessTimeout` | string |  |  |  |
+| `maxBranches` | integer |  |  |  |
+| `maxUntrackedFiles` | integer |  |  |  |
 
 ## x.hooks
 

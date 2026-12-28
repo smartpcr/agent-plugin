@@ -1,14 +1,33 @@
 package worktree
 
 import (
+	"cmp"
 	"context"
+	"errors"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess"
 )
+
+// ReadLimits bound the Git runs of a call that only reads. A zero field is the
+// service's own bound, which is made for changing a large tree.
+type ReadLimits struct {
+	// Timeout and Grace bound one run, MaxOutputBytes what is read of it.
+	Timeout, Grace time.Duration
+	MaxOutputBytes int
+	// MaxUntracked is the most untracked files counted; 0 counts them all.
+	MaxUntracked int
+}
+
+func (l ReadLimits) over(c Config) Config {
+	c.Timeout, c.Grace = cmp.Or(l.Timeout, c.Timeout), cmp.Or(l.Grace, c.Grace)
+	c.MaxOutputBytes = cmp.Or(l.MaxOutputBytes, c.MaxOutputBytes)
+	return c
+}
 
 // Checkout is what Git says about the checkout a session works in.
 type Checkout struct {
@@ -21,16 +40,19 @@ type Checkout struct {
 	Upstream      string
 	Ahead, Behind int
 	// Changed is the number of files that are changed, staged, unmerged or
-	// untracked. Truncated is set when Git listed more than was read.
+	// untracked, each file of an untracked directory included. Truncated is set
+	// when there are more than were counted.
 	Changed   int
 	Truncated bool
 	// Head is the file that names what is checked out: it changes with a switch.
 	Head string
+	// Remote is the address the branch is pushed to by default, "" without one.
+	Remote string
 }
 
 // Inspect implements Service.
-func (s *Seam) Inspect(ctx context.Context, id session.ID) (Checkout, error) {
-	t, err := s.reach(ctx, id, "")
+func (s *Seam) Inspect(ctx context.Context, id session.ID, lim ReadLimits) (Checkout, error) {
+	t, err := s.reach(ctx, id, "", lim.over(s.cfg))
 	if err != nil {
 		return Checkout{}, err
 	}
@@ -45,7 +67,7 @@ func (s *Seam) Inspect(ctx context.Context, id session.ID) (Checkout, error) {
 	if err != nil {
 		return Checkout{}, err
 	}
-	out, err := t.run(ctx, top, "status", "--porcelain=v2", "--branch", "--untracked-files=normal", "--ignore-submodules=none")
+	out, err := t.run(ctx, top, "status", "--porcelain=v2", "--branch", "--untracked-files=all", "--ignore-submodules=none")
 	c := Checkout{Path: filepath.FromSlash(top), Head: filepath.Join(filepath.FromSlash(dir), "HEAD")}
 	if out != "" && herr.Has(err, subprocess.ReasonOutputLimit) {
 		c.Truncated, err = true, nil
@@ -53,7 +75,14 @@ func (s *Seam) Inspect(ctx context.Context, id session.ID) (Checkout, error) {
 	if err != nil {
 		return Checkout{}, err
 	}
+	untracked := 0
 	for _, l := range lines(out) {
+		if strings.HasPrefix(l, "? ") {
+			if untracked++; lim.MaxUntracked > 0 && untracked > lim.MaxUntracked {
+				c.Truncated = true
+				continue
+			}
+		}
 		name, isHeader := strings.CutPrefix(l, "# branch.")
 		if !isHeader {
 			if !strings.HasPrefix(l, "#") {
@@ -74,6 +103,18 @@ func (s *Seam) Inspect(ctx context.Context, id session.ID) (Checkout, error) {
 			c.Ahead, c.Behind = count(ahead), count(behind)
 		}
 	}
+	// It names the default remote and contacts none. With no remote Git answers
+	// the name it would have used, or fails.
+	remote, err := t.run(ctx, top, "ls-remote", "--get-url")
+	if e := (*exitError)(nil); errors.As(err, &e) && strings.Contains(e.stderr, "No remote configured") {
+		return c, nil
+	}
+	if err != nil {
+		return Checkout{}, err
+	}
+	if remote != "origin" {
+		c.Remote = remote
+	}
 	return c, nil
 }
 
@@ -90,8 +131,8 @@ func count(s string) int {
 }
 
 // Bases implements Service.
-func (s *Seam) Bases(ctx context.Context, id session.ID, query string, limit int) ([]string, error) {
-	t, err := s.reach(ctx, id, "")
+func (s *Seam) Bases(ctx context.Context, id session.ID, query string, limit int, lim ReadLimits) ([]string, error) {
+	t, err := s.reach(ctx, id, "", lim.over(s.cfg))
 	if err != nil {
 		return nil, err
 	}

@@ -355,6 +355,8 @@ const (
 	ForgeCheckout                        Key = "forge.checkout"
 	ForgeCheckoutDetached                Key = "forge.checkout.detached"
 	ForgeCheckoutDistance                Key = "forge.checkout.distance"
+	ForgeSignIn                          Key = "forge.signin"
+	ForgeSignInText                      Key = "forge.signin.text"
 	ForgeWorktreeCreating                Key = "forge.worktree.creating"
 	ForgeWorktreeFailed                  Key = "forge.worktree.failed"
 	ForgeWorktreeRetry                   Key = "forge.worktree.retry"
@@ -1378,7 +1380,7 @@ var keys = []Key{
 	ForgeWorktreeLeave, ForgeWorktreeRestore, ForgeWorktreeStarted, ForgeWorktreeBusy, ForgeWorktreeOff, ForgeCleanupRunning,
 	ForgeCleanupRetained, ForgeCleanupUncertain, ForgeCleanupRemoved, ForgeAsOf, ForgeChangesNone, ForgeChangesCount,
 	ForgeCheckout, ForgeCheckoutDetached, ForgeCheckoutDistance, ForgeWorktreeCreating, ForgeWorktreeFailed, ForgeWorktreeRetry,
-	ForgeWorktreeDismiss, ForgeWorktreeNone,
+	ForgeWorktreeDismiss, ForgeWorktreeNone, ForgeSignIn, ForgeSignInText,
 	ForgeAdd, ForgeAddURL, ForgeRemove, ForgeRemoved, ForgeUndo, ForgeAddressUnknown, ForgeNotBound,
 	ForgeChanges, ForgeAsk, ForgeAskText, ForgeAskOff,
 	FeatureGuideAutoreview, FeatureGuideAutoreviewDesc, FeatureGuideRalph, FeatureGuideRalphDesc,

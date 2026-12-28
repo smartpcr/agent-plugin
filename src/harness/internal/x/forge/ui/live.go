@@ -126,6 +126,7 @@ func (p *panel) follow(owner *cordis.Context, sub stream.Subscription) {
 	var op *Operation
 	var co *Checkout
 	p.inspect(sid)
+	p.probe(sid, true)
 	head := p.headOf(sid)
 	look := time.NewTicker(headEvery)
 	defer look.Stop()
@@ -158,6 +159,7 @@ func (p *panel) follow(owner *cordis.Context, sub stream.Subscription) {
 			draw.OOB = true
 			head = p.headOf(sid)
 			sub.Replace("#forge-checkout", func() (ui.SafeHTML, error) { return checkoutView.HTML(rq, draw) })
+			sub.Replace("#forge-signin", func() (ui.SafeHTML, error) { return signInView.HTML(rq, draw) })
 			sub.Replace("#forge-changes-count", func() (ui.SafeHTML, error) { return countView.HTML(rq, draw) })
 		}
 		for woken := false; !woken; {

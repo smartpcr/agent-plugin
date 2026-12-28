@@ -173,7 +173,8 @@ const (
 		`<dd title="{{.Path}}">{{if .Branch}}<span class="fg-branch">{{.Branch}}</span>{{else}}{{t "forge.checkout.detached" .Short}}{{end}}` +
 		`{{if .Upstream}} <span class="fg-upstream" title="{{.Upstream}}">{{t "forge.checkout.distance" .Ahead .Behind}}</span>{{end}}</dd></div>{{end}}{{end}}` +
 		`{{define "forge/count"}}<span class="fg-count" id="forge-changes-count"{{if .OOB}} hx-swap-oob="true"{{end}}>{{if .Known}}{{if .Changed}}{{t "forge.changes.count" (more .Changed .Truncated)}}{{else}}{{t "forge.changes.none"}}{{end}}{{end}}</span>{{end}}` +
-		`{{define "forge/local"}}{{template "forge/checkout" .Checkout}}{{template "forge/changes" .}}{{end}}`
+		`{{define "forge/signin"}}<div class="sp-row" data-row="signin" id="forge-signin"{{if .OOB}} hx-swap-oob="true"{{end}}{{if not .SignIn}} hidden></div>{{else}}><dt>{{t "forge.signin"}}</dt><dd>{{t "forge.signin.text"}} <code>{{.SignIn}}</code></dd></div>{{end}}{{end}}` +
+		`{{define "forge/local"}}{{template "forge/checkout" .Checkout}}{{template "forge/signin" .Checkout}}{{template "forge/changes" .}}{{end}}`
 
 	operation = `{{define "forge/operation"}}<section class="fg-operation dock" id="forge-worktree-op" aria-label="{{t "forge.worktree"}}"{{if .OOB}} hx-swap-oob="true"{{end}}{{if not .Making}} hidden></section>{{else}}>` +
 		`{{if .Making.Running}}<p role="status">{{t "forge.worktree.creating"}}</p>{{else}}<p role="alert">{{t "forge.worktree.failed"}} {{.Making.Error}}</p>` +
@@ -228,6 +229,7 @@ var (
 	localView     = ui.Register[Changes]("forge/local", set)
 	checkoutView  = ui.Register[Checkout]("forge/checkout", set)
 	countView     = ui.Register[Checkout]("forge/count", set)
+	signInView    = ui.Register[Checkout]("forge/signin", set)
 	operationView = ui.Register[Operation]("forge/operation", set)
 	basesView     = ui.Register[[]string]("forge/bases", set)
 	markView      = ui.Register[Mark]("forge/mark", set)
@@ -243,6 +245,7 @@ func more(n int, truncated bool) string {
 
 // panel is the component's running state.
 type panel struct {
+	cfg       Config
 	bind      *bind.Service
 	forge     forge.Service
 	sessions  session.Service

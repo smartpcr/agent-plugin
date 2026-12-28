@@ -138,14 +138,16 @@ func TestForgeUIRouteTable(t *testing.T) {
 	}
 	// The press runs its CLIs after it answered: the log is complete once both
 	// programs' reads are in it.
-	ran := func(program, verb string) bool {
-		return slices.ContainsFunc(stub.Calls(), func(c stubforge.Call) bool {
-			return c.Program == program && strings.HasPrefix(strings.Join(c.Args, " "), verb)
-		})
+	bound := map[string]string{"gh": "pr view https://github.com/o/r/pull/7 --json ", "glab": "mr view 4 -R https://gitlab.com/g/p -F json"}
+	viewed := func(c stubforge.Call) bool {
+		return strings.HasPrefix(strings.Join(c.Args, " "), bound[c.Program])
+	}
+	ran := func(program string) bool {
+		return slices.ContainsFunc(stub.Calls(), func(c stubforge.Call) bool { return c.Program == program && viewed(c) })
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
-	if err := procwait.Poll(ctx, func() bool { return ran("gh", "pr view") && ran("glab", "mr view") }); err != nil {
+	if err := procwait.Poll(ctx, func() bool { return ran("gh") && ran("glab") }); err != nil {
 		t.Fatalf("the press had gh and glab not read the bound change requests: %v: %+v", err, stub.Calls())
 	}
 	for _, c := range stub.Calls() {
@@ -154,6 +156,9 @@ func TestForgeUIRouteTable(t *testing.T) {
 			return line == read || strings.HasPrefix(line, read+" ")
 		}) {
 			t.Errorf("the panel ran %s %s: not on x/forge's read list", c.Program, line)
+		}
+		if len(c.Args) > 1 && c.Args[1] == "view" && !viewed(c) {
+			t.Errorf("the panel ran %s %s: not a view of a bound change request", c.Program, line)
 		}
 	}
 }

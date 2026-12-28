@@ -7,10 +7,13 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/conversation"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
@@ -26,6 +29,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/fs"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/local"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/policy"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/sandboxtest"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/forge"
@@ -136,6 +140,202 @@ func TestCreationHoldsTheAgent(t *testing.T) {
 			a.idle(id)
 		})
 	}
+}
+
+// TestRetryKeepsTheAgentHeld: a turn that began before a retry could take the
+// agent is blocked by the failure the retry follows.
+func TestRetryKeepsTheAgentHeld(t *testing.T) {
+	tr := model.NewTransport(t, model.Reply("done"))
+	a := mountLive(t, setup{trees: true}, tr)
+	id := a.start(t.TempDir())
+	path := "/sessions/" + id + "/worktree"
+	a.trees.err = herr.New(worktree.CodeGit, "git died")
+	if rec := a.do("POST", path, true, nil); rec.Code != http.StatusConflict {
+		t.Fatalf("the failed creation answered %d: %s", rec.Code, rec.Body)
+	}
+	a.trees.err = nil
+
+	entered, gate := make(chan struct{}), make(chan struct{})
+	must(agent.PreStep.Prepend(a.root, func(_ *cordis.Context, rq agent.PreStepRequest, next func(agent.PreStepRequest) (agent.PreStepDecision, error)) (agent.PreStepDecision, error) {
+		if entered != nil {
+			close(entered)
+			entered = nil
+			<-gate
+		}
+		return next(rq)
+	}))
+	begun := entered
+	prompt := func(rq string) {
+		t.Helper()
+		must(a.cmds.Prompt(bg, conversation.PromptRequest{Session: session.ID(id), RequestID: rq, Text: "go", By: a.who.ID}))
+	}
+	prompt("r1")
+	<-begun
+	release := sync.OnceFunc(func() { close(gate) })
+	retried := make(chan int, 1)
+	var retry sync.WaitGroup
+	t.Cleanup(func() {
+		release()
+		retry.Wait()
+	})
+	retry.Go(func() { retried <- a.do("POST", path+"/retry", true, nil).Code })
+	procwait.Until(bg, t, func() bool { return strings.Contains(a.card(id), "Creating the worktree") })
+	release()
+	if code := <-retried; code != http.StatusNoContent {
+		t.Errorf("the retry answered %d", code)
+	}
+	if got := a.ends(id); got != event.ReasonBlocked || len(tr.Requests()) != 0 {
+		t.Errorf("the turn beside the retry ended %q after %d model requests", got, len(tr.Requests()))
+	}
+	if n := len(a.trees.calls); n != 2 {
+		t.Errorf("%d creations ran, want the failed one and its retry", n)
+	}
+	prompt("r2")
+	procwait.Until(bg, t, func() bool { return a.ends(id) == event.ReasonBlocked+" "+event.ReasonCompleted })
+	a.idle(id)
+}
+
+// TestRetryThatCannotStart: the failure stands when the agent refuses the retry.
+func TestRetryThatCannotStart(t *testing.T) {
+	a := mount(t, true)
+	a.session("s1")
+	a.trees.err = herr.New(worktree.CodeGit, "git died")
+	a.do("POST", "/sessions/s1/worktree", true, nil)
+	a.trees.noTurn.Store(true)
+	if rec := a.do("POST", "/sessions/s1/worktree/retry", true, nil); rec.Code < 400 {
+		t.Errorf("the refused retry answered %d", rec.Code)
+	}
+	has(t, a.card("s1"), "git died", `action="/sessions/s1/worktree/retry"`)
+	if rec := a.do("POST", "/sessions/s1/worktree/dismiss", true, nil); rec.Code != http.StatusNoContent {
+		t.Errorf("dismiss answered %d", rec.Code)
+	}
+	has(t, a.card("s1"), " hidden>")
+}
+
+// TestDirectoryAndPolicyChange: a move or a policy change, with no turn beside
+// it, drops the checkout an open page shows, and what a read that already ran
+// finds of the old one.
+func TestDirectoryAndPolicyChange(t *testing.T) {
+	dir := t.TempDir()
+	for name, draft := range map[string]func() (event.Draft, error){
+		"directory": func() (event.Draft, error) {
+			return workdir.ChangeType.Draft(workdir.ChangePayload{Directory: dir, Workspace: dir, Root: dir, Cause: workdir.CauseMove})
+		},
+		"policy": func() (event.Draft, error) {
+			return policy.ModeType.Draft(policy.ModeSet{Mode: sandbox.ReadOnly, Network: policy.NetworkAllowed, By: policy.Actor{Principal: "owner"}})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				a := mount(t, true)
+				h := a.session("s1")
+				checkout := func(branch string, hold chan struct{}) {
+					a.trees.mu.Lock()
+					defer a.trees.mu.Unlock()
+					a.trees.checkout, a.trees.hold = worktree.Checkout{Path: "/repo", Branch: branch}, hold
+				}
+				checkout("old", nil)
+				w, wait := a.watch()
+				wait("the first checkout", `<span class="fg-branch">old</span>`)
+
+				hold := make(chan struct{})
+				checkout("stale", hold)
+				a.do("GET", "/sessions/s1/forge", true, nil)
+				synctest.Wait()
+				checkout("new", nil)
+				d, err := draft()
+				a.add(h, d, err)
+				wait("the dropped checkout", `id="forge-checkout" hx-swap-oob="true" hidden>`)
+				close(hold)
+				wait("the new checkout", `<span class="fg-branch">new</span>`)
+				if strings.Contains(w.raw(), "stale") {
+					t.Errorf("a read from before the change was drawn")
+				}
+				d, err = draft()
+				checkout("newer", nil)
+				a.add(h, d, err)
+				wait("the checkout after a second change", `<span class="fg-branch">newer</span>`)
+			})
+		})
+	}
+}
+
+// TestSignInRow: a page shows the command that signs the user in to the host of
+// the checkout's remote, until a refresh finds it no longer needed.
+func TestSignInRow(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a := mount(t, true)
+		a.session("s1")
+		a.trees.checkout = worktree.Checkout{Path: "/repo", Branch: "main", Remote: "https://github.com/o/r.git"}
+		a.gh.ready = forge.Readiness{State: forge.Unauthenticated, SignIn: "gh auth login --hostname github.com"}
+		w, wait := a.watch()
+		wait("the command", `<code>gh auth login --hostname github.com</code>`)
+		has(t, a.changes("s1"), `<code>gh auth login --hostname github.com</code>`)
+		a.do("GET", "/sessions/s1/forge", true, nil)
+		synctest.Wait()
+		if n := len(a.gh.asked); n != 1 || a.gh.asked[0] != 15*time.Second {
+			t.Errorf("the host was asked within %v, want once within 15s", a.gh.asked)
+		}
+		a.gh.ready = forge.Readiness{State: forge.Ready}
+		before := len(w.raw())
+		a.do("POST", "/sessions/s1/forge/refresh", true, nil)
+		synctest.Wait()
+		if !strings.Contains(w.raw()[before:], `id="forge-signin" hx-swap-oob="true" hidden>`) {
+			t.Errorf("the row stays after the sign-in: %s", w.raw()[before:])
+		}
+	})
+}
+
+// TestInspectionFailure: a failure of Git is logged once and refuses a search,
+// where no repository is neither; both run under the panel's own bounds.
+func TestInspectionFailure(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a := mount(t, true)
+		a.session("s1")
+		var mu sync.Mutex
+		var logged []string
+		a.root.Loggers().AddExporter(cordis.ExporterFunc(func(m cordis.LogMessage) {
+			mu.Lock()
+			defer mu.Unlock()
+			if strings.Contains(m.Text, "checkout could not be read") {
+				logged = append(logged, m.Text)
+			}
+		}))
+		read := func(err error, want int) {
+			t.Helper()
+			a.trees.mu.Lock()
+			a.trees.unread = err
+			a.trees.mu.Unlock()
+			for range 2 {
+				a.do("GET", "/sessions/s1/forge", true, nil)
+				synctest.Wait()
+			}
+			if rec := a.do("GET", "/sessions/s1/worktree/bases?q=x", true, nil); rec.Code != want {
+				t.Errorf("a search with %v answered %d, want %d: %s", err, rec.Code, want, rec.Body)
+			}
+		}
+		for _, none := range []herr.Reason{worktree.CodeNotRepository, worktree.CodeNotFound, workdir.CodeUnavailable} {
+			read(herr.New(none, "nothing to read"), http.StatusOK)
+		}
+		if len(logged) != 0 {
+			t.Errorf("a session with no checkout logged %q", logged)
+		}
+		read(herr.New(worktree.CodeGit, "git died"), http.StatusConflict)
+		if len(logged) != 1 || !strings.Contains(logged[0], "git died") {
+			t.Errorf("a failure seen twice logged %q, want it once", logged)
+		}
+		read(herr.New(subprocess.ReasonDeadline, "git took too long"), http.StatusServiceUnavailable)
+		read(nil, http.StatusOK)
+		want := worktree.ReadLimits{Timeout: 10 * time.Second, Grace: time.Second, MaxOutputBytes: 1 << 20, MaxUntracked: 100}
+		for _, lim := range a.trees.limits {
+			if lim != want {
+				t.Errorf("a read ran under %+v, want %+v", lim, want)
+			}
+		}
+		if a.trees.most != 50 {
+			t.Errorf("a search asked for %d branches, want 50", a.trees.most)
+		}
+	})
 }
 
 // TestControlsOfAStoredSession: with the real worktree service, a session made in

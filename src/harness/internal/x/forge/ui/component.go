@@ -1,6 +1,7 @@
 package forgeui
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -28,6 +29,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/theme"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/work"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/forge"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/forge/bind"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/worktree"
@@ -57,6 +59,33 @@ type Config struct {
 	// RefreshThrottle (10s) is the least time between two reads the refresh
 	// control starts for one session; a press inside it starts none.
 	RefreshThrottle time.Duration `json:"refreshThrottle,omitempty"`
+	// GitTimeout (10s), Grace (1s) and MaxOutputBytes (1 MiB) bound one Git run of
+	// a checkout inspection or a base search.
+	GitTimeout     time.Duration `json:"gitTimeout,omitempty"`
+	Grace          time.Duration `json:"grace,omitempty"`
+	MaxOutputBytes int           `json:"maxOutputBytes,omitempty"`
+	// ReadinessTimeout (15s) bounds asking a code host's program whether the user
+	// is signed in.
+	ReadinessTimeout time.Duration `json:"readinessTimeout,omitempty"`
+	// MaxBranches (50) is the most branches a base search answers, and
+	// MaxUntrackedFiles (100) the most untracked files an inspection counts.
+	MaxBranches       int `json:"maxBranches,omitempty"`
+	MaxUntrackedFiles int `json:"maxUntrackedFiles,omitempty"`
+}
+
+func (c Config) withDefaults() (Config, error) {
+	if min(c.RefreshThrottle, c.GitTimeout, c.Grace, c.ReadinessTimeout) < 0 || min(c.MaxOutputBytes, c.MaxBranches, c.MaxUntrackedFiles) < 0 {
+		return c, fmt.Errorf("%s: refreshThrottle, gitTimeout, grace, readinessTimeout, maxOutputBytes, maxBranches and maxUntrackedFiles must be positive", Name)
+	}
+	c.RefreshThrottle = cmp.Or(c.RefreshThrottle, 10*time.Second)
+	c.GitTimeout, c.Grace = cmp.Or(c.GitTimeout, 10*time.Second), cmp.Or(c.Grace, time.Second)
+	c.MaxOutputBytes, c.ReadinessTimeout = cmp.Or(c.MaxOutputBytes, 1<<20), cmp.Or(c.ReadinessTimeout, 15*time.Second)
+	c.MaxBranches, c.MaxUntrackedFiles = cmp.Or(c.MaxBranches, 50), cmp.Or(c.MaxUntrackedFiles, 100)
+	return c, nil
+}
+
+func (c Config) reads() worktree.ReadLimits {
+	return worktree.ReadLimits{Timeout: c.GitTimeout, Grace: c.Grace, MaxOutputBytes: c.MaxOutputBytes, MaxUntracked: c.MaxUntrackedFiles}
 }
 
 // Item is the x.forge.ui catalogue item.
@@ -68,17 +97,14 @@ func Item() catalog.Item {
 // mounts it. The worktree service and the conversation commands are optional:
 // without one its controls are not drawn.
 var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error {
-	if cfg.RefreshThrottle < 0 {
-		return fmt.Errorf("%s: refreshThrottle must be positive, not %s", Name, cfg.RefreshThrottle)
+	cfg, err := cfg.withDefaults()
+	if err != nil {
+		return err
 	}
-	if cfg.RefreshThrottle == 0 {
-		cfg.RefreshThrottle = 10 * time.Second
-	}
-	p := &panel{presses: throttle{every: cfg.RefreshThrottle}, log: ctx.Logger().Errorf, life: ctx.Lifetime(),
+	p := &panel{cfg: cfg, presses: throttle{every: cfg.RefreshThrottle}, log: ctx.Logger().Errorf, life: ctx.Lifetime(),
 		agents:    func() (agent.Registry, bool) { return agent.Agents.Lookup(ctx) },
 		commands:  func() (conversation.Commands, bool) { return conversation.Key.Lookup(ctx) },
 		worktrees: func() (worktree.Service, bool) { return worktree.Key.Lookup(ctx) }}
-	var err error
 	if p.bind, err = bind.Key.Get(ctx); err != nil {
 		return err
 	}
@@ -113,6 +139,14 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 			p.wake.wake(a.Session.ID())
 			if a.Event.Type() != event.TurnStartType.Name() && p.wake.open(a.Session.ID()) {
 				p.inspect(a.Session.ID())
+			}
+		case workdir.ChangeType.Name(), sandbox.ModeEventType:
+			// What is known is of the old directory, or was read under the old policy.
+			sid := a.Session.ID()
+			p.checkouts.invalidate(sid)
+			p.wake.wake(sid)
+			if p.wake.open(sid) {
+				p.inspect(sid)
 			}
 		}
 		return nil
@@ -255,6 +289,7 @@ func (p *panel) routes() []web.Route {
 					return p.refuse(rq, err)
 				}
 				if p.presses.allow(sid, time.Now()) {
+					p.probe(sid, true)
 					for _, it := range l.Items {
 						if it.Known {
 							// A read that fails is the card's own Failure.

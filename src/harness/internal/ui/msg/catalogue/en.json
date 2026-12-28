@@ -249,6 +249,8 @@
   "forge.checkout": "Checkout",
   "forge.checkout.detached": "Detached at %s",
   "forge.checkout.distance": "%d ahead, %d behind",
+  "forge.signin": "Sign in",
+  "forge.signin.text": "Run this command to see the change requests of the code host, then reload the page:",
   "forge.worktree.creating": "Creating the worktree…",
   "forge.worktree.failed": "The worktree could not be created. The agent does not start until you retry or continue in the project.",
   "forge.worktree.retry": "Retry",

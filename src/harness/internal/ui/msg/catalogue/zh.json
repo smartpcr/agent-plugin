@@ -252,6 +252,8 @@
   "forge.checkout": "检出",
   "forge.checkout.detached": "分离于 %s",
   "forge.checkout.distance": "领先 %d，落后 %d",
+  "forge.signin": "登录",
+  "forge.signin.text": "运行此命令后重新加载页面，即可查看代码托管平台的变更请求：",
   "forge.worktree.creating": "正在创建工作树…",
   "forge.worktree.failed": "无法创建工作树。在你重试或选择在项目中继续之前，智能体不会开始。",
   "forge.worktree.retry": "重试",

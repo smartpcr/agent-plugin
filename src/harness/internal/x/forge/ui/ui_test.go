@@ -78,6 +78,16 @@ type host struct {
 	mu     sync.Mutex
 	result forge.Result
 	reads  int
+	ready  forge.Readiness
+	asked  []time.Duration // the time each Readiness call was given
+}
+
+func (h *host) Readiness(ctx context.Context, _ string) forge.Readiness {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	end, _ := ctx.Deadline()
+	h.asked = append(h.asked, time.Until(end))
+	return h.ready
 }
 
 func (h *host) set(r forge.Result) {
@@ -115,6 +125,11 @@ type trees struct {
 	removed  []worktree.Op
 	during   func() // runs inside Create
 	checkout worktree.Checkout
+	hold     chan struct{} // an Inspect that found its checkout waits for it
+	unread   error         // of Inspect and Bases
+	limits   []worktree.ReadLimits
+	most     int
+	noTurn   atomic.Bool // the agents refuse maintenance
 	err      error
 	calls    []string
 	broken   atomic.Bool
@@ -148,16 +163,27 @@ func (w *trees) Removed(context.Context, session.ID) ([]worktree.Op, error) {
 	return w.removed, nil
 }
 
-func (w *trees) Inspect(context.Context, session.ID) (worktree.Checkout, error) {
+func (w *trees) Inspect(_ context.Context, _ session.ID, lim worktree.ReadLimits) (worktree.Checkout, error) {
 	w.mu.Lock()
-	defer w.mu.Unlock()
-	if w.checkout.Path == "" {
-		return worktree.Checkout{}, herr.New(worktree.CodeNotRepository, "no repository")
+	c, hold, err := w.checkout, w.hold, w.unread
+	w.limits = append(w.limits, lim)
+	w.mu.Unlock()
+	if hold != nil {
+		<-hold
 	}
-	return w.checkout, nil
+	if err == nil && c.Path == "" {
+		err = herr.New(worktree.CodeNotRepository, "no repository")
+	}
+	return c, err
 }
 
-func (w *trees) Bases(_ context.Context, _ session.ID, query string, limit int) ([]string, error) {
+func (w *trees) Bases(_ context.Context, _ session.ID, query string, limit int, lim worktree.ReadLimits) ([]string, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.limits, w.most = append(w.limits, lim), limit
+	if w.unread != nil {
+		return nil, w.unread
+	}
 	if query == "none" {
 		return nil, herr.New(worktree.CodeNotRepository, "no repository")
 	}
@@ -165,13 +191,24 @@ func (w *trees) Bases(_ context.Context, _ session.ID, query string, limit int) 
 }
 
 // idle is a registry in which every session has an agent that runs no turn.
-type idle struct{ agent.Registry }
+type idle struct {
+	agent.Registry
+	trees *trees
+}
 
-func (idle) Get(session.ID) (agent.Agent, bool) { return idler{}, true }
+func (i idle) Get(session.ID) (agent.Agent, bool) { return idler{trees: i.trees}, true }
 
-type idler struct{ agent.Agent }
+type idler struct {
+	agent.Agent
+	trees *trees
+}
 
-func (idler) Maintain(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) }
+func (i idler) Maintain(ctx context.Context, fn func(context.Context) error) error {
+	if i.trees.noTurn.Load() {
+		return errors.New("no maintenance")
+	}
+	return fn(ctx)
+}
 
 func (w *trees) call(s string) error {
 	w.mu.Lock()
@@ -251,7 +288,7 @@ func mountWith(t *testing.T, with setup) *app {
 		a.trees = &trees{sessions: a.sessions, views: reg, fold: must(views.Ensure(reg, worktree.FoldView()))}
 		must(worktree.Key.Provide(root, worktree.Service(a.trees)))
 		if with.commands == nil {
-			must(agent.Agents.Provide(root, agent.Registry(idle{})))
+			must(agent.Agents.Provide(root, agent.Registry(idle{trees: a.trees})))
 		}
 	}
 	if with.home != nil {
@@ -278,7 +315,11 @@ func mountWith(t *testing.T, with setup) *app {
 			t.Fatal(err)
 		}
 	}
-	a.use(forgeui.Component, forgeui.Config{})
+	var cfg forgeui.Config
+	if with.home != nil {
+		cfg.GitTimeout = time.Minute // a real Git on a busy machine
+	}
+	a.use(forgeui.Component, cfg)
 	return a
 }
 
@@ -577,14 +618,17 @@ func TestWorktreeControls(t *testing.T) {
 	post("", http.StatusConflict)
 }
 
-func TestConfigRefusesANegativeThrottle(t *testing.T) {
+func TestConfigRefusesANegativeBound(t *testing.T) {
 	a := mount(t, false)
-	f, err := a.root.Use(forgeui.Component, forgeui.Config{RefreshThrottle: -1})
-	if err == nil {
-		err = f.Wait()
-	}
-	if err == nil || !strings.Contains(err.Error(), "refreshThrottle") {
-		t.Errorf("a negative refreshThrottle: %v", err)
+	for _, cfg := range []forgeui.Config{{RefreshThrottle: -1}, {GitTimeout: -1}, {Grace: -1}, {ReadinessTimeout: -1},
+		{MaxOutputBytes: -1}, {MaxBranches: -1}, {MaxUntrackedFiles: -1}} {
+		f, err := a.root.Use(forgeui.Component, cfg)
+		if err == nil {
+			err = f.Wait()
+		}
+		if err == nil || !strings.Contains(err.Error(), "must be positive") {
+			t.Errorf("%+v: %v", cfg, err)
+		}
 	}
 }
 
@@ -612,6 +656,25 @@ func (w *wire) raw() string {
 	return strings.ReplaceAll(w.buf.String(), "\ndata: ", "\n")
 }
 
+// watch opens the page of s1. The result fails unless the stream wrote want.
+func (a *app) watch() (*wire, func(what, want string)) {
+	a.t.Helper()
+	w := &wire{}
+	c, err := a.hub.Connect(bg, stream.Request{Tab: a.hub.NewTab(a.who).ID(), Kind: stream.KindSession, Session: "s1",
+		Journal: journal{make(chan event.Record)}, Principal: a.who, Env: env(a.who), Writer: w})
+	if err != nil {
+		a.t.Fatal(err)
+	}
+	a.t.Cleanup(c.Close)
+	return w, func(what, want string) {
+		a.t.Helper()
+		synctest.Wait()
+		if !strings.Contains(w.raw(), want) {
+			a.t.Fatalf("the stream did not write %s; it wrote:\n%s", what, w.raw())
+		}
+	}
+}
+
 // TestOpenPanelFollows: an open page is sent a card whose status changed, a
 // worktree the session entered or left and a cleanup, each in its own region.
 func TestOpenPanelFollows(t *testing.T) {
@@ -619,20 +682,7 @@ func TestOpenPanelFollows(t *testing.T) {
 		a := mount(t, true)
 		h := a.session("s1")
 		a.track("s1", pr7)
-		w := &wire{}
-		c, err := a.hub.Connect(bg, stream.Request{Tab: a.hub.NewTab(a.who).ID(), Kind: stream.KindSession, Session: "s1",
-			Journal: journal{make(chan event.Record)}, Principal: a.who, Env: env(a.who), Writer: w})
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(c.Close)
-		wait := func(what, want string) {
-			t.Helper()
-			synctest.Wait()
-			if !strings.Contains(w.raw(), want) {
-				t.Fatalf("the stream did not write %s; it wrote:\n%s", what, w.raw())
-			}
-		}
+		w, wait := a.watch()
 		wait("the first read of the card", `data-checks="pending"`)
 		wait("the refresh form with its token", `hx-post="/sessions/s1/forge/refresh" hx-swap="none"><input type="hidden" name="_token" value="form-`)
 		wait("the controls", `id="forge-worktree" hx-swap-oob="true"`)

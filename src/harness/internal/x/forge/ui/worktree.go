@@ -12,11 +12,13 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/workdir"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/msg"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/nav"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/shell"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/forge"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/worktree"
 )
@@ -26,6 +28,8 @@ import (
 type making struct {
 	Request worktree.CreateRequest
 	Running bool
+	// Failed holds the agent: this creation failed, or runs again after it did.
+	Failed bool
 	// Error is the failure's text for the owner; "" is one only the log tells.
 	Error string
 }
@@ -45,23 +49,26 @@ func (m *makings) get(id session.ID) (making, bool) {
 }
 
 // begin starts r for id, or the request that failed when r is nil. It is false
-// while a creation runs, and when there is none to retry.
-func (m *makings) begin(id session.ID, r *worktree.CreateRequest) (req worktree.CreateRequest, retried, ok bool) {
+// while a creation runs, and when there is none to retry. failed is the failure
+// it follows, nil without one: that goes on holding the agent.
+func (m *makings) begin(id session.ID, r *worktree.CreateRequest) (req worktree.CreateRequest, failed *making, ok bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	was, retried := m.of[id]
-	if was.Running || r == nil && !retried {
-		return req, retried, false
+	was, known := m.of[id]
+	if was.Running || r == nil && !known {
+		return req, nil, false
 	}
-	req = was.Request
-	if r != nil {
+	if req = was.Request; r != nil {
 		req = *r
+	}
+	if known {
+		failed = &was
 	}
 	if m.of == nil {
 		m.of = map[session.ID]making{}
 	}
-	m.of[id] = making{Request: req, Running: true}
-	return req, retried, true
+	m.of[id] = making{Request: req, Running: true, Failed: known, Error: was.Error}
+	return req, failed, true
 }
 
 // settle records how id's creation ended; a nil failed forgets it.
@@ -94,7 +101,8 @@ func conflict(key msg.Key) error {
 // create makes the worktree of r, or of the creation that failed when r is nil,
 // while the agent opens no turn. It outlives the request: a page that is closed
 // leaves no half-made checkout. A failure is settled before the agent may go on,
-// so a prompt that waited is blocked by it.
+// so a prompt that waited is blocked by it, and one it retries stands until it
+// succeeds.
 func (p *panel) create(rq *web.Request, ws worktree.Service, a agent.Agent, sid session.ID, r *worktree.CreateRequest) error {
 	started := func(ctx context.Context, retried bool) error {
 		// Every turn since a failed creation was blocked before its first step.
@@ -109,7 +117,7 @@ func (p *panel) create(rq *web.Request, ws worktree.Service, a agent.Agent, sid 
 	if err := started(rq.Context(), failed); err != nil {
 		return err
 	}
-	req, retried, ok := p.makings.begin(sid, r)
+	req, was, ok := p.makings.begin(sid, r)
 	if !ok {
 		return conflict(msg.ForgeWorktreeNone)
 	}
@@ -121,16 +129,16 @@ func (p *panel) create(rq *web.Request, ws worktree.Service, a agent.Agent, sid 
 	ran := false
 	err := agent.Maintain(ctx, a, func(ctx context.Context) error {
 		ran = true
-		err := started(ctx, retried)
+		err := started(ctx, was != nil)
 		if err != nil {
-			p.makings.settle(sid, nil)
+			p.makings.settle(sid, was)
 			return err
 		}
 		if _, err = ws.Create(ctx, sid, req); err == nil {
 			p.makings.settle(sid, nil)
 			return nil
 		}
-		f := making{Request: req}
+		f := making{Request: req, Failed: true}
 		if why, known := herr.ReasonOf(err); known && statuses[why] != 0 {
 			f.Error = err.Error()
 		}
@@ -138,7 +146,7 @@ func (p *panel) create(rq *web.Request, ws worktree.Service, a agent.Agent, sid 
 		return err
 	})
 	if !ran {
-		p.makings.settle(sid, nil)
+		p.makings.settle(sid, was)
 	}
 	return err
 }
@@ -147,8 +155,8 @@ func (p *panel) create(rq *web.Request, ws worktree.Service, a agent.Agent, sid 
 // agent would work in the project the user asked to leave alone.
 func (p *panel) preStep(_ *cordis.Context, req agent.PreStepRequest, next func(agent.PreStepRequest) (agent.PreStepDecision, error)) (agent.PreStepDecision, error) {
 	m, ok := p.makings.get(req.Agent.Session)
-	if !ok || m.Running {
-		// A creation that still waits for this turn's end finds the turn, and is refused.
+	if !ok || !m.Failed {
+		// A first creation that still waits for this turn's end finds the turn, and is refused.
 		return next(req)
 	}
 	return agent.Reject{By: Name, Reason: "the worktree of this session could not be created; retry it or continue in the project" + prefixed(": ", m.Error)}, nil
@@ -193,9 +201,18 @@ func (p *panel) renderOperation(_ context.Context, rq ui.Req, sc shell.Scope, _ 
 type inspections struct {
 	mu   sync.Mutex
 	last map[session.ID]worktree.Checkout
-	// runs holds the sessions being read; true asks for one more read after it.
-	runs map[session.ID]bool
+	runs map[session.ID]*reading
+	// failed is the last failure logged, so that one that stays is logged once.
+	failed map[session.ID]string
+	hosts  map[session.ID]*signIn
 }
+
+// reading is a read that runs: again asks for one more after it, and stale says
+// that what it finds is of a directory or policy the session no longer has.
+type reading struct{ again, stale bool }
+
+// signIn is what the host of a checkout's remote needs before it answers.
+type signIn struct{ host, command string }
 
 func (i *inspections) get(id session.ID) (worktree.Checkout, bool) {
 	i.mu.Lock()
@@ -208,6 +225,19 @@ func (i *inspections) forget(id session.ID) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	delete(i.last, id)
+	delete(i.failed, id)
+	delete(i.hosts, id)
+}
+
+// invalidate drops what is known of id's checkout, and what a read that runs
+// is about to find.
+func (i *inspections) invalidate(id session.ID) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	delete(i.last, id)
+	if r := i.runs[id]; r != nil {
+		r.again, r.stale = true, true
+	}
 }
 
 // inspect reads sid's checkout in the background, one read at a time. The reads
@@ -220,35 +250,95 @@ func (p *panel) inspect(sid session.ID) {
 	i := &p.checkouts
 	i.mu.Lock()
 	defer i.mu.Unlock()
-	if _, running := i.runs[sid]; running {
-		i.runs[sid] = true
+	if r := i.runs[sid]; r != nil {
+		r.again = true
 		return
 	}
 	if i.runs == nil {
-		i.runs, i.last = map[session.ID]bool{}, map[session.ID]worktree.Checkout{}
+		i.runs, i.last = map[session.ID]*reading{}, map[session.ID]worktree.Checkout{}
+		i.failed, i.hosts = map[session.ID]string{}, map[session.ID]*signIn{}
 	}
-	i.runs[sid] = false
+	r := &reading{}
+	i.runs[sid] = r
 	go func() {
 		for again := true; again; {
-			c, err := ws.Inspect(p.life, sid)
+			c, err := ws.Inspect(p.life, sid, p.cfg.reads())
 			i.mu.Lock()
 			was, had := i.last[sid]
-			if err != nil {
-				// No repository, or no live session: there is nothing to show.
-				delete(i.last, sid)
-			} else {
-				i.last[sid] = c
+			changed := false
+			if !r.stale {
+				if changed = had != (err == nil) || was != c; err == nil {
+					i.last[sid] = c
+				} else {
+					delete(i.last, sid)
+				}
+				p.logFailure(sid, err)
 			}
-			changed := had != (err == nil) || was != c
-			if again = i.runs[sid] && p.life.Err() == nil; again {
-				i.runs[sid] = false
+			if again = r.again && p.life.Err() == nil; again {
+				*r = reading{}
 			} else {
 				delete(i.runs, sid)
 			}
 			i.mu.Unlock()
 			if changed {
 				p.wake.wake(sid)
+				p.probe(sid, false)
 			}
+		}
+	}()
+}
+
+// nowhere reports whether err only says that there is no checkout to read: no
+// repository, no live session or no directory.
+func nowhere(err error) bool {
+	why, _ := herr.ReasonOf(err)
+	return why == worktree.CodeNotRepository || why == worktree.CodeNotFound || why == workdir.CodeUnavailable
+}
+
+// logFailure logs why sid's checkout could not be read; the caller holds
+// checkouts.mu.
+func (p *panel) logFailure(sid session.ID, err error) {
+	failed := p.checkouts.failed
+	if err == nil || nowhere(err) || p.life.Err() != nil {
+		delete(failed, sid)
+	} else if failed[sid] != err.Error() {
+		failed[sid] = err.Error()
+		p.log("%s: session %s: its checkout could not be read: %v", Name, sid, err)
+	}
+}
+
+// probe asks in the background whether the user is signed in to the host of
+// sid's remote: once a page shows that host, and again when the user asks.
+func (p *panel) probe(sid session.ID, again bool) {
+	i := &p.checkouts
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	repo, ok := p.forge.Repository(i.last[sid].Remote)
+	if !ok {
+		delete(i.hosts, sid)
+		return
+	}
+	was := i.hosts[sid]
+	if was != nil && was.host == repo.Host && !again {
+		return
+	}
+	next := &signIn{host: repo.Host}
+	if was != nil && was.host == repo.Host {
+		next.command = was.command
+	}
+	i.hosts[sid] = next
+	go func() {
+		ctx, cancel := context.WithTimeout(p.life, p.cfg.ReadinessTimeout)
+		defer cancel()
+		r := p.forge.Readiness(ctx, repo)
+		i.mu.Lock()
+		changed := i.hosts[sid] == next && next.command != r.SignIn
+		if changed {
+			next.command = r.SignIn
+		}
+		i.mu.Unlock()
+		if changed {
+			p.wake.wake(sid)
 		}
 	}()
 }
@@ -270,21 +360,28 @@ func (p *panel) headOf(sid session.ID) time.Time {
 type Checkout struct {
 	worktree.Checkout
 	Known, OOB bool
+	// SignIn is the command that signs the user in to the remote's host, "" when
+	// none is needed.
+	SignIn string
 }
 
 // Short is the commit of a detached checkout.
 func (c Checkout) Short() string { return c.Commit[:min(len(c.Commit), 8)] }
 
 func (p *panel) checkout(sid session.ID) Checkout {
-	c, ok := p.checkouts.get(sid)
-	return Checkout{Checkout: c, Known: ok}
+	i := &p.checkouts
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	c, ok := i.last[sid]
+	out := Checkout{Checkout: c, Known: ok}
+	if h := i.hosts[sid]; ok && h != nil {
+		out.SignIn = h.command
+	}
+	return out
 }
 
-// basesLimit is the most branches one search answers.
-const basesLimit = 20
-
 // bases answers the options of the "start from" field. A session with no
-// repository to search has none.
+// repository to search has none; a search Git failed is an error.
 func (p *panel) bases(rq *web.Request, sid session.ID) web.Response {
 	ws, ok := p.worktrees()
 	if !ok {
@@ -292,8 +389,11 @@ func (p *panel) bases(rq *web.Request, sid session.ID) web.Response {
 	}
 	u := rq.URL()
 	q := u.Query()
-	found, err := ws.Bases(rq.Context(), sid, cmp.Or(q.Get("q"), q.Get("from")), basesLimit)
-	if why, known := herr.ReasonOf(err); err != nil && (!known || statuses[why] == 0) {
+	found, err := ws.Bases(rq.Context(), sid, cmp.Or(q.Get("q"), q.Get("from")), p.cfg.MaxBranches, p.cfg.reads())
+	if herr.Has(err, subprocess.ReasonDeadline) {
+		return &web.Problem{Status: http.StatusServiceUnavailable, Reason: string(subprocess.ReasonDeadline), Detail: err.Error(), RetryAfter: 1}
+	}
+	if err != nil && !nowhere(err) {
 		return p.refuse(rq, err)
 	}
 	return web.View(basesView, found)

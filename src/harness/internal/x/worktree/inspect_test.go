@@ -1,13 +1,17 @@
 package worktree_test
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/worktree"
 )
 
@@ -25,8 +29,8 @@ func TestInspect(t *testing.T) {
 	write(t, filepath.Join(r.repo, "a.txt"), "two\n")
 	git(t, r.repo, "commit", "-q", "-am", "second")
 
-	c := must(r.Inspect(bg, h.ID()))
-	if c.Branch != "fix/a" || c.Upstream != "origin/fix/a" || c.Ahead != 1 || c.Behind != 0 || c.Changed != 0 || c.Commit != git(t, r.repo, "rev-parse", "HEAD") {
+	c := must(r.Inspect(bg, h.ID(), worktree.ReadLimits{}))
+	if c.Branch != "fix/a" || c.Upstream != "origin/fix/a" || c.Ahead != 1 || c.Behind != 0 || c.Changed != 0 || c.Remote != "https://example.com/o/r" || c.Commit != git(t, r.repo, "rev-parse", "HEAD") {
 		t.Errorf("a clean checkout reads %+v", c)
 	}
 	if _, err := os.Stat(c.Head); err != nil {
@@ -35,15 +39,69 @@ func TestInspect(t *testing.T) {
 	write(t, filepath.Join(r.repo, "a.txt"), "three\n")
 	write(t, filepath.Join(r.repo, "new file.txt"), "new\n")
 	git(t, r.repo, "checkout", "-q", "--detach")
-	if c = must(r.Inspect(bg, h.ID())); c.Changed != 2 || c.Branch != "" || c.Upstream != "" {
+	if c = must(r.Inspect(bg, h.ID(), worktree.ReadLimits{})); c.Changed != 2 || c.Branch != "" || c.Upstream != "" {
 		t.Errorf("a detached checkout with two changes reads %+v", c)
 	}
 	if err := h.Close(bg); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := r.Inspect(bg, h.ID()); !herr.Has(err, worktree.CodeNotFound) {
+	if _, err := r.Inspect(bg, h.ID(), worktree.ReadLimits{}); !herr.Has(err, worktree.CodeNotFound) {
 		t.Errorf("a session that is not live: %v", err)
 	}
+}
+
+// TestInspectBounds: every file of an untracked directory is counted, up to the
+// bound, and Git's output and time are bounded too.
+func TestInspectBounds(t *testing.T) {
+	r := newRig(t, worktree.Config{})
+	h := r.session(t)
+	if err := os.MkdirAll(filepath.Join(r.repo, "new", "deep"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []string{"new/a", "new/b", "new/deep/c", "new/deep/d"} {
+		write(t, filepath.Join(r.repo, filepath.FromSlash(f)), "x\n")
+	}
+	write(t, filepath.Join(r.repo, "a.txt"), "two\n")
+	for _, c := range []struct {
+		lim       worktree.ReadLimits
+		changed   int
+		truncated bool
+	}{
+		{worktree.ReadLimits{MaxUntracked: 4}, 5, false},
+		{worktree.ReadLimits{MaxUntracked: 3}, 4, true},
+	} {
+		if got := must(r.Inspect(bg, h.ID(), c.lim)); got.Changed != c.changed || got.Truncated != c.truncated {
+			t.Errorf("under %+v: %d changed, truncated %v; want %d, %v", c.lim, got.Changed, got.Truncated, c.changed, c.truncated)
+		}
+	}
+
+	for n := range 60 {
+		write(t, filepath.Join(r.repo, "new", fmt.Sprintf("a-file-with-a-long-name-%03d", n)), "x\n")
+	}
+	if got := must(r.Inspect(bg, h.ID(), worktree.ReadLimits{MaxOutputBytes: 1 << 10})); !got.Truncated || got.Changed == 0 || got.Changed >= 65 {
+		t.Errorf("a status over the output limit reads %+v", got)
+	}
+	short := worktree.ReadLimits{Timeout: time.Nanosecond, Grace: time.Millisecond}
+	if _, err := r.Inspect(bg, h.ID(), short); !herr.Has(err, subprocess.ReasonDeadline) {
+		t.Errorf("an inspection out of time: %v", err)
+	}
+	if _, err := r.Bases(bg, h.ID(), "", 20, short); !herr.Has(err, subprocess.ReasonDeadline) {
+		t.Errorf("a search out of time: %v", err)
+	}
+}
+
+// TestInspectTellsNoRepositoryFromAFailure: only a directory outside any
+// repository is one, not a repository Git cannot read.
+func TestInspectTellsNoRepositoryFromAFailure(t *testing.T) {
+	r := newRig(t, worktree.Config{})
+	_, err := r.Inspect(bg, r.open(t, session.Header{Cwd: t.TempDir()}).ID(), worktree.ReadLimits{})
+	wantReason(t, err, worktree.CodeNotRepository)
+	h := r.session(t)
+	write(t, filepath.Join(r.repo, ".git", "config"), "[broken\n")
+	_, err = r.Inspect(bg, h.ID(), worktree.ReadLimits{})
+	wantReason(t, err, worktree.CodeGit)
+	_, err = r.Bases(bg, h.ID(), "", 20, worktree.ReadLimits{})
+	wantReason(t, err, worktree.CodeGit)
 }
 
 // TestBases: the search finds local and remote branches by a part of their name,
@@ -56,15 +114,15 @@ func TestBases(t *testing.T) {
 	}
 	git(t, r.repo, "update-ref", "refs/remotes/origin/feature/three", "HEAD")
 	git(t, r.repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/feature/three")
-	got := must(r.Bases(bg, h.ID(), "FEATURE", 20))
+	got := must(r.Bases(bg, h.ID(), "FEATURE", 20, worktree.ReadLimits{}))
 	slices.Sort(got)
 	if want := []string{"feature/one", "feature/two", "origin/feature/three"}; !slices.Equal(got, want) {
 		t.Errorf("found %q, want %q", got, want)
 	}
-	if got := must(r.Bases(bg, h.ID(), "", 2)); len(got) != 2 {
+	if got := must(r.Bases(bg, h.ID(), "", 2, worktree.ReadLimits{})); len(got) != 2 {
 		t.Errorf("a limit of 2 found %q", got)
 	}
-	if got := must(r.Bases(bg, h.ID(), "HEAD", 20)); len(got) != 0 {
+	if got := must(r.Bases(bg, h.ID(), "HEAD", 20, worktree.ReadLimits{})); len(got) != 0 {
 		t.Errorf("a remote's HEAD is offered: %q", got)
 	}
 }
