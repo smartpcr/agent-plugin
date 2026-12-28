@@ -187,6 +187,18 @@ func TestUpsEvidenceRunsOnD(t *testing.T) {
 	}
 	const end = "  FAIL\n  ```\n  - `release"
 	const bullet = "  - scrubbed output\n"
+	const nested = "#### The first run\n"
+	const loose = "scrubbed output\n"
+	const resume = "TestReleaseResumeDoesNotRestoreAnAttachedPlugin" // in the keychain test's package
+	keyPkg := "GOWORK=off go -C src/harness test -count=1 ./internal/boot/builtin/"
+	okPkg := run(keyPkg, onD, 0, "  ok  \texample.com/internal/boot/builtin\t9.1s\n")
+	both := func(alone int) string { // the package runs again for its Defender test, and the keychain test by itself
+		return head + times(3, func() string { return run(upsTestsA, "", 1, fails(resume, upsKeyTest), event(resume), key(bytes)) }) + second +
+			run(keyPkg, onD, 1, fails(resume), event(resume)) + okPkg + times(alone-1, keyFail) + keyPass + "\n- `" + resume + "`, owner Stage 22.10" + keyItem
+	}
+	retry := func(where string, evidence ...string) upsCase { // in place of the whole run that passed
+		return upsCase{run(upsTestsA, "", 0), run(upsTestsA, where, 0, evidence...), false}
+	}
 	self := strings.Replace(keychain, bytes, checked, 1)
 	for name, k := range map[string]struct {
 		good string
@@ -258,6 +270,26 @@ func TestUpsEvidenceRunsOnD(t *testing.T) {
 		"still blocked, skipped in WSL":      {stays, upsCase{passes(blocked), skips(blocked), false}},
 		"skipped and passed in one run":      {stays, upsCase{passes(blocked), passes(blocked) + skips(blocked), false}},
 		"a test of P-201 (3) skipped":        {allowed, upsCase{run(upsTestsA, "", 0), run(upsTestsA, "", 0, skips("TestEgressCensus")), false}},
+		"skipped, beside the exit code":      {allowed, upsCase{run(upsTestsA, "", 0), strings.TrimSpace(run(upsTestsA, "", 0)) + ", --- SKIP: " + blocked + " (0s)\n", false}},
+		"skipped, before the exit code":      {allowed, retry(" --- SKIP: " + blocked + " (0s)")},
+		"skipped, said in words":             {allowed, retry("", "  "+blocked+" was skipped\n")},
+		"skipped, said beside the command":   {allowed, retry(", " + blocked + " skipped")},
+		"skipped, on the line of the code":   {allowed, retry("", "  exit code 0, SKIP "+blocked+"\n")},
+		"skipped, after another's pass":      {allowed, retry("", "  --- PASS: "+other+" (1s) --- SKIP: "+blocked+" (0s)\n")},
+		"skipped, before another's pass":     {allowed, retry("", "  --- SKIP: "+blocked+" (0s) --- PASS: "+other+" (1s)\n")},
+		"skipped, in a table":                {allowed, retry("", "  | --- SKIP: "+blocked+" | 0s |\n")},
+		"skipped, a subtest of it":           {allowed, retry("", "  --- PASS: "+blocked+" (1s)\n      --- SKIP: "+blocked+"/web (0s)\n")},
+		"passed, each on its line":           {allowed, upsCase{run(upsTestsA, "", 0), run(upsTestsA, "", 0, passes(other), passes(blocked), "      --- PASS: "+blocked+"/web (0s)\n"), true}},
+		"failed, after another's pass":       {allowed, retry("", "  --- PASS: "+other+" (1s) --- FAIL: "+blocked+" (1s)\n")},
+		"failed, in small letters":           {allowed, retry("", "  --- fail: "+blocked+" (1s)\n")},
+		"failed, only a subtest":             {allowed, retry("", "  - --- FAIL: "+blocked+"/web (1s)\n")},
+		"skipped alone, beside the command":  {head + times(3, whole) + second + run(boot, onD+" --- SKIP: "+blocked, 0, okBoot) + item, upsCase{}},
+		"WSL, the pass beside the command":   {stays, upsCase{wsl, run(boot, " in WSL"+onD+" --- PASS: "+blocked, 0), false}},
+		"WSL, a pass and a skip on one line": {stays, upsCase{passes(blocked), "  --- PASS: " + blocked + " (2s) --- SKIP: " + blocked + " (0s)\n", false}},
+		"a result below a heading":           {allowed, upsCase{second, second + nested + passes(blocked), false}},
+		"an event below a heading":           {allowed, upsCase{second, second + nested + event(blocked), false}},
+		"an exit code below a heading":       {allowed, upsCase{second, second + nested + "exit code 0\n", false}},
+		"a heading above the items":          {allowed, upsCase{item, "\n#### Settled tests\n" + item, true}},
 		"WSL before every run":               {head + wsl + times(3, whole) + second + times(3, alone) + stuck, upsCase{}},
 		"WSL before the runs alone":          {head + times(3, whole) + second + wsl + times(3, alone) + stuck, upsCase{}},
 		"WSL before the last run alone":      {head + times(3, whole) + second + times(2, alone) + wsl + alone() + stuck, upsCase{}},
@@ -312,6 +344,25 @@ func TestUpsEvidenceRunsOnD(t *testing.T) {
 		"a listed line after the item":        {keychain + bullet[2:], upsCase{}},
 		"a listed line above the runs":        {keychain, upsCase{head, head + bullet, false}},
 		"another owner beside the right one":  {keychain, upsCase{"owner Stage 22.9", "owner Stage 22.8, by Stage 22.9", false}},
+		"output under a heading":              {keychain, upsCase{second, nested + loose + second, false}},
+		"listed output under a heading":       {keychain, upsCase{second, nested + bullet[2:] + second, false}},
+		"fenced output under a heading":       {keychain, upsCase{second, nested + "```\n" + loose + "```\n" + second, false}},
+		"output under a second heading":       {keychain, upsCase{second, nested + "\n##### Its command\n" + loose + second, false}},
+		"output in a heading":                 {keychain, upsCase{second, "#### scrubbed output\n" + second, false}},
+		"output under a later run":            {keychain, upsCase{second, second + loose, false}},
+		"output under the run that passed":    {keychain, upsCase{keyPass, keyPass + bullet, false}},
+		"output below a heading at the end":   {keychain, upsCase{keyItem, "\n" + nested + loose + keyItem, false}},
+		"plain headings between the runs":     {keychain, upsCase{second, nested + second + "\n#### Settled tests\n", true}},
+		"prose above the runs":                {keychain, upsCase{head, head + "The agent of Stage 22.10 ran both commands; its logs stay on the machine.\n\n", true}},
+		"listed output above the runs":        {keychain, upsCase{head, head + bullet[2:], false}},
+		"it passed in a run of its package":   {keychain, upsCase{keyPass, run(strings.Replace(keyRun, " -run '^"+upsKeyTest+"$'", "", 1), onD, 0, passes(upsKeyTest)), false}},
+		"it passed, its name not anchored":    {keychain, upsCase{keyPass, strings.Replace(keyPass, "$' ", "' ", 1), false}},
+		"it passed among others":              {keychain, upsCase{keyPass, strings.Replace(keyPass, "'^", "'^"+resume+"$|^", 1), false}},
+		"it passed under a second selector":   {keychain, upsCase{keyPass, strings.Replace(keyPass, " -run ", " -run '^TestX$' -run ", 1), false}},
+		"it passed in WSL":                    {keychain, upsCase{keyPass, strings.Replace(keyPass, onD, " in WSL"+onD, 1), false}},
+		"ten by itself beside package runs":   {both(10), upsCase{ok: true}},
+		"eleven by itself beside them":        {both(11), upsCase{}},
+		"package runs in place of its pass":   {both(1), upsCase{keyPass, "", false}},
 		"output in the item":                  {keychain + "  ```\n  {}\n  ```\n", upsCase{}},
 		"the block has the test's key":        {keychain + "  " + upsKeyWord + "-x\n", upsCase{}},
 		"the block has a credential's value":  {keychain + "  EXAMPLE_TOKEN=not-a-real-value\n", upsCase{}},
@@ -342,6 +393,12 @@ func TestUpsEvidenceRunsOnD(t *testing.T) {
 		"a failed test":         {allowed, upsCase{old: fails(blocked), new: fails(blocked, "Test"+canary)}},
 		"two results":           {allowed, upsCase{old: "  FAIL\n", new: "  --- PASS: Test" + canary + "\n  --- PASS: Test" + canary + "\n"}},
 		"a command":             {clean, upsCase{old: "./tools/catalog/", new: canary}},
+		"beside a command":      {allowed, retry(" " + canary)},
+		"beside a result":       {allowed, retry("", "  --- SKIP: Test"+canary+" "+canary+"\n")},
+		"a subtest":             {allowed, retry("", "  - --- FAIL: Test"+canary+"/"+canary+"\n")},
+		"below a heading":       {keychain, upsCase{old: second, new: nested + canary + "\n" + second}},
+		"a heading":             {keychain, upsCase{old: second, new: "#### " + canary + "\n" + second}},
+		"evidence below one":    {allowed, upsCase{old: second, new: second + nested + "--- FAIL: Test" + canary + "\n"}},
 		"a line with a command": {clean, upsCase{old: "| `" + upsTestsB + "`", new: canary + " " + upsTestsB}},
 		"another head":          {keychain, upsCase{old: onD, new: " on " + upsFixO[:7] + " " + canary}},
 		"two exit codes":        {clean, upsCase{old: "exit 0", new: "exit 0, exit 1 " + canary}},
@@ -378,6 +435,10 @@ func TestUpsEvidenceRunsOnD(t *testing.T) {
 		"twenty-one listed lines":              {"  - output", strings.Repeat(bullet, 21) + "  - output", false},
 		"twenty in the fence, one listed":      {end, strings.Replace(below(20), "  - `release", bullet+"  - `release", 1), false},
 		"a variable scrubbed to its name":      {end, "  FAIL\n  EXAMPLE_TOKEN=<EXAMPLE_TOKEN>\n  ```\n  - `release", true},
+		"twenty lines under a heading":         {second, nested + strings.Repeat(loose, 20) + second, true},
+		"twenty-one lines under a heading":     {second, nested + strings.Repeat(loose, 21) + second, false},
+		"twenty in the run, one under it":      {second, strings.Repeat(bullet, 20) + nested + loose + second, false},
+		"one line under a run without failure": {second, second + loose, false},
 		"text after the declaration":           {checked, checked + ", scrubbed output", false},
 	} {
 		wctVerdict(t, "checked by itself: "+name, upsRunsOnD(k.of(t, self), upsFixD, true), k.ok)

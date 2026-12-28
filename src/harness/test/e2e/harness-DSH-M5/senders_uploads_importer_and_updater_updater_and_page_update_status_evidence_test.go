@@ -262,7 +262,8 @@ var (
 	upsResult   = regexp.MustCompile("(?i)^\\W*exit(?:s| code)?:? `?\\d+\\b")
 	upsRed      = regexp.MustCompile(`^\s*(--- )?FAIL\b`)
 	upsItem     = regexp.MustCompile(`^(?:[-*] |\|)\W*(Test\w+)`)
-	upsEnded    = regexp.MustCompile("--- (PASS|FAIL|SKIP): (Test\\w+)(?:[^\\w/]|$)") // no subtest
+	upsEnded    = regexp.MustCompile("^\\s*(?:[-*] )?`?--- (PASS|FAIL|SKIP): (Test\\w+)(/\\S+)?(?: \\([\\d.]+s\\))?`?\\.?\\s*$") // a whole line
+	upsMark     = regexp.MustCompile(`(?i:---\s*(?:PASS|FAIL|SKIP)\b)|\b(?:PASS|FAIL|SKIP):|(?i:\bskip(?:s|ped)?\b)`)
 	upsEvent    = regexp.MustCompile(`\b111[67]\b`)
 	upsKeyErr   = regexp.MustCompile("release_keychain_test\\.go:\\d+: ([^`]*)")
 	upsKept     = regexp.MustCompile(`([\w.-]*[\w-]\.(?:txt|log))\b.*\b([0-9a-f]{64})\b`)
@@ -287,7 +288,7 @@ var upsNoOutput = regexp.MustCompile("^\\s*(?:[-*] )?`?(?:" + strings.Join([]str
 }, "|") + ")`?\\.?\\s*$")
 
 var upsPlainWord = regexp.MustCompile(`(?i)^(\d+[\dhmstz]*|[0-9a-f]{7,40}|a|after|alone|and|at|attempts?|blocked|by|check|child|code|d|defender|each|environment|` +
-	`exit(s|ed)?|fail(s|ed)?|first|for|in|is|its|made|not?|of|on|owner|package|pass(ed|es)?|runs?|s|second|stage|stays|test|the|third|time|took|unmade|was|whole|windows|with|wsl)$`)
+	`commands?|events?|exit(s|ed)?|fail(s|ed)?|first|for|in|is|its|made|not?|of|on|owner|package|pass(ed|es)?|results?|runs?|s|second|settled|stage|stays|tests?|the|third|time|took|unmade|was|whole|windows|with|wsl)$`)
 
 // upsPlain: the line has only words that say which run it was, how it ended and whose the test
 // is, so it can hold no output.
@@ -295,6 +296,20 @@ func upsPlain(l string) bool {
 	return !strings.ContainsAny(l, "{}<>=\"\\") && !slices.ContainsFunc(regexp.MustCompile(`[\pL\d_]+`).FindAllString(l, -1), func(w string) bool {
 		return upsPackage[w] == "" && !upsPlainWord.MatchString(w)
 	})
+}
+
+// upsWhere: the line says which run it was and how the command ended, and nothing of a test.
+func upsWhere(l string) bool {
+	return upsPlain(l) && !regexp.MustCompile(`(?i)test|pass|fail|block`).MatchString(l)
+}
+
+// upsMisplaced: the line speaks of a test's result and is not one whole result line, so whose
+// result it is, or how many it has, is not certain.
+func upsMisplaced(l string) bool { return upsMark.MatchString(l) && !upsEnded.MatchString(l) }
+
+// upsEvidence: the line is evidence of a run, so it counts only in one.
+func upsEvidence(l string) bool {
+	return upsMark.MatchString(l) || upsEvent.MatchString(l) || upsKeyErr.MatchString(l) || upsResult.MatchString(l) || strings.Contains(l, upsKeyLine)
 }
 
 // upsName is a test's name when this file has it.
@@ -306,14 +321,15 @@ func upsName(test string) string {
 }
 
 // upsAttempt is one quoted run of a command: the line that quotes it, and what stands below up
-// to the next command, the item of a test, or a heading. Evidence is of the attempt it stands in.
+// to the next command or the item of a test. Evidence is of the attempt it stands in, and has to
+// stand above the first heading; the text after one is still held to be the attempt's.
 type upsAttempt struct {
 	cmd, head string // head: the line without the command
-	fenced    bool   // the command stands in a fence
 	lines     []string
+	after     []string // from the first heading on
 	exit      int
 
-	where, pkg            string            // what upsRead finds: "whole", "alone" or "WSL", and the package
+	where, pkg            string            // what upsRead finds: "whole", "package", "keychain" (that test by itself) or "WSL", and the package
 	failed, pass, skipped []string          // tests
 	folder                map[string]string // the temporary directory that Defender's event names, by test
 	file, sum             string            // the output of a run in which the keychain test failed
@@ -326,25 +342,29 @@ func upsFence(l string) bool { return strings.HasPrefix(strings.TrimSpace(l), "`
 // in one code span or on a line of its own. Its one exit code stands on that line, or on a line
 // below that starts with it.
 func upsQuotedRuns(block string) (tries []upsAttempt, rest []string, err error) {
-	fenced, open := false, false
+	fenced, open, headed := false, false, false
 	for _, l := range upsLines(block) {
 		cmd := strings.ReplaceAll(l, `\|`, "|") // as a table row has to write it
 		if upsFence(l) {
 			fenced = !fenced
 		} else if strings.Contains(cmd, upsGoes) {
-			a := upsAttempt{cmd: strings.TrimPrefix(strings.TrimSpace(cmd), "$ "), fenced: fenced}
+			a := upsAttempt{cmd: strings.TrimPrefix(strings.TrimSpace(cmd), "$ ")}
 			if m := upsSpan.FindStringSubmatch(cmd); m != nil {
 				a.cmd, a.head = m[1], strings.Replace(cmd, m[0], "", 1)
 			}
 			if !strings.HasPrefix(a.cmd, upsGoes) || strings.Contains(a.head, upsGoes) {
 				return nil, nil, fmt.Errorf("a line after attempt %d has a command, and not one whole command", len(tries))
 			}
-			tries, open = append(tries, a), true
+			tries, open, headed = append(tries, a), true, false
 			continue
-		} else if !fenced && (upsItem.MatchString(l) || strings.HasPrefix(l, "#")) {
+		} else if !fenced && upsItem.MatchString(l) {
 			open = false
+		} else if !fenced && strings.HasPrefix(l, "#") {
+			headed = true
 		}
-		if open {
+		if open && headed {
+			tries[len(tries)-1].after = append(tries[len(tries)-1].after, l)
+		} else if open {
 			tries[len(tries)-1].lines = append(tries[len(tries)-1].lines, l)
 		} else if fenced && !upsFence(l) {
 			rest = append(rest, "```"+l)
@@ -380,23 +400,42 @@ func (a *upsAttempt) upsRead(d string, selfChecks bool) error {
 			return errors.New("it ran on another commit")
 		}
 	}
+	wsl := strings.Contains(a.head, "WSL")
 	switch {
 	case a.cmd == upsTestsA || a.cmd == upsTestsB:
 		a.where = "whole"
-	case alone != nil && strings.Contains(alone[1], " -count=1"):
-		a.where, a.pkg = "alone", path.Clean(alone[2])
-	default:
+	case alone == nil || !strings.Contains(alone[1], " -count=1") || strings.Count(alone[1], " -run ") > 1:
 		return errors.New("it is no command of these runs")
+	default:
+		a.where, a.pkg = "package", path.Clean(alone[2])
+		if strings.Contains(alone[1], " -run '^"+upsKeyTest+"$'") && a.pkg == upsPackage[upsKeyTest] {
+			a.where = "keychain"
+		} else if strings.Contains(alone[1], " -run ") && !wsl {
+			return errors.New("it runs a part of a package, and not the keychain test by itself")
+		}
 	}
-	if strings.Contains(a.head, "WSL") {
+	if wsl {
 		a.where = "WSL"
 	}
 	if a.where != "whole" && !onD {
 		return errors.New("it does not say that it ran on D")
 	}
-	for _, l := range a.lines {
+	if !upsWhere(a.head) {
+		return errors.New("the line of its command says more than where it ran and how it ended")
+	}
+	var parts []string
+	for n, l := range a.lines {
+		if upsMisplaced(l) || upsResult.MatchString(l) && !upsWhere(l) {
+			return fmt.Errorf("the line %d below the command has a result that is not alone on its line", n+1)
+		}
 		m := upsEnded.FindStringSubmatch(l)
 		if m == nil {
+			continue
+		}
+		if m[3] != "" { // a subtest
+			if m[1] != "PASS" {
+				parts = append(parts, m[1]+" "+m[2])
+			}
 			continue
 		}
 		if slices.Contains(slices.Concat(a.failed, a.pass, a.skipped), m[2]) {
@@ -416,6 +455,12 @@ func (a *upsAttempt) upsRead(d string, selfChecks bool) error {
 			if a.failed = append(a.failed, m[2]); upsPackage[m[2]] == "" {
 				return fmt.Errorf("no rule sets the failure of %s aside", upsName(m[2]))
 			}
+		}
+	}
+	for _, p := range parts {
+		how, test, _ := strings.Cut(p, " ")
+		if how == "FAIL" && !slices.Contains(a.failed, test) || how == "SKIP" && upsName(test) == test {
+			return fmt.Errorf("a subtest of %s failed without it, or was skipped", upsName(test))
 		}
 	}
 	if a.exit > 1 || (a.exit == 1) != (len(a.failed) > 0) || a.exit == 1 && (a.where == "WSL" || a.cmd == upsTestsB) {
@@ -471,8 +516,7 @@ func (a *upsAttempt) events() error {
 }
 
 // keychain: when the keychain test failed in the attempt, its one error, its one key line, and
-// the file with the whole output stand there, and no more of the output than P-252 (9) lets
-// the pull request quote.
+// the file with the whole output stand there.
 func (a *upsAttempt) keychain(selfChecks bool) error {
 	var errs, keys, kept []string
 	for _, l := range a.lines {
@@ -499,9 +543,7 @@ func (a *upsAttempt) keychain(selfChecks bool) error {
 	if len(keys) != 1 || len(kept) != 1 {
 		return fmt.Errorf("it has %d key lines and %d output files with a SHA-256, want one of each", len(keys), len(kept))
 	}
-	limit := 0
 	if selfChecks {
-		limit = 20
 		if keys[0] != "checked by the test, nothing dropped" {
 			return errors.New("the test at D makes the checks itself, and the key line does not say just that")
 		}
@@ -510,20 +552,16 @@ func (a *upsAttempt) keychain(selfChecks bool) error {
 	} else if n, err := strconv.Atoi(m[1]); err != nil || n >= 4<<20 {
 		return errors.New("the output reached its limit, so it is not shown to be whole")
 	}
-	if n := a.quoted(); n > limit {
-		return fmt.Errorf("it has %d lines that are no evidence and can be the keychain test's output, at most %d may be", n, limit)
-	}
 	return nil
 }
 
 // quoted counts the lines of an attempt that can be output of the keychain test: every line,
-// listed or fenced or not, that is not wholly evidence, go test's own or the exit code.
+// listed or fenced or not, below a heading or not, that is not wholly evidence, go test's own,
+// the exit code or a plain heading.
 func (a *upsAttempt) quoted() (n int) {
-	if !upsPlain(a.head) {
-		n++
-	}
-	for _, l := range a.lines {
-		if strings.TrimSpace(l) != "" && !regexp.MustCompile("^\\s*```\\w*$").MatchString(l) && !upsNoOutput.MatchString(l) && !(upsResult.MatchString(l) && upsPlain(l)) {
+	for _, l := range slices.Concat(a.lines, a.after) {
+		plain := (upsResult.MatchString(l) || strings.HasPrefix(l, "#")) && upsPlain(l)
+		if strings.TrimSpace(l) != "" && !plain && !upsNoOutput.MatchString(l) && !regexp.MustCompile("^\\s*```(?:text|console|powershell|pwsh|bash|sh|go)?$").MatchString(l) {
 			n++
 		}
 	}
@@ -550,6 +588,9 @@ func upsRunsOnD(block, d string, selfChecks bool) error {
 		if err := a.upsRead(d, selfChecks); err != nil {
 			return fmt.Errorf("attempt %d: %w", i+1, err)
 		}
+		if slices.ContainsFunc(a.after, upsEvidence) {
+			return fmt.Errorf("attempt %d has evidence below a heading, where it counts for no run", i+1)
+		}
 		if a.where == "whole" {
 			runs[a.cmd]++
 		}
@@ -560,9 +601,19 @@ func upsRunsOnD(block, d string, selfChecks bool) error {
 	if n := runs[upsTestsA]; !strings.Contains(block, d) || n < 1 || n > 3 || runs[upsTestsB] != 1 {
 		return fmt.Errorf("the block names D: %v; it has %d runs of the first command and %d of the second", strings.Contains(block, d), n, runs[upsTestsB])
 	}
+	// Once the keychain test has failed, no run may quote more than P-252 (9) lets it.
+	for i := range tries {
+		limit := 0
+		if selfChecks && slices.Contains(tries[i].failed, upsKeyTest) {
+			limit = 20
+		}
+		if n := tries[i].quoted(); failed[upsKeyTest] && n > limit {
+			return fmt.Errorf("attempt %d has %d lines that are no evidence and can be the keychain test's output, at most %d may be", i+1, n, limit)
+		}
+	}
 	items, open := map[string]string{}, ""
 	for n, l := range rest {
-		if upsFence(l) || upsEnded.MatchString(l) || upsEvent.MatchString(l) || upsKeyErr.MatchString(l) || strings.Contains(l, upsKeyLine) {
+		if upsFence(l) || upsEvidence(l) {
 			return fmt.Errorf("line %d of those outside the attempts has evidence, which counts in none", n+1)
 		} else if m := upsItem.FindStringSubmatch(l); m != nil {
 			if open = m[1]; items[open] != "" || !failed[open] {
@@ -574,7 +625,8 @@ func upsRunsOnD(block, d string, selfChecks bool) error {
 		if open != "" {
 			items[open] += l + "\n"
 		}
-		if failed[upsKeyTest] && (len(items) > 0 || strings.TrimLeft(l, " \t") != l) && !upsPlain(l) {
+		// Above the first run prose is free; lines there that look like output are not.
+		if failed[upsKeyTest] && (len(items) > 0 || regexp.MustCompile(`^(\s|[-*] |[{<\[])`).MatchString(l)) && !upsPlain(l) {
 			return fmt.Errorf("line %d of those outside the attempts can be output of the keychain test", n+1)
 		}
 	}
@@ -616,8 +668,8 @@ func upsDefender(test, item string, tries []upsAttempt) error {
 			settled = settled || !fails && !skips
 		case settled && !fails: // a run for another test
 			continue
-		case whole < 3 || strings.Contains(a.cmd, " -run "):
-			return fmt.Errorf("attempt %d: the package runs alone, and whole, only after three whole runs", i+1)
+		case whole < 3:
+			return fmt.Errorf("attempt %d: the package runs alone only after three whole runs", i+1)
 		default:
 			alone++
 			settled = a.exit == 0 && !skips && slices.ContainsFunc(a.lines, regexp.MustCompile(`^\W*ok\s+\S*/`+a.pkg+`\s`).MatchString)
@@ -644,7 +696,7 @@ func upsDefender(test, item string, tries []upsAttempt) error {
 }
 
 // upsKeychain (P-252 (9), Until then): each failed run has an output file of its own, and the
-// test has passed on D in at most ten runs alone.
+// test has passed on D in at most ten runs by itself. A run of its package is neither.
 func upsKeychain(test, item string, tries []upsAttempt) error {
 	alone, passed, seen := 0, false, map[string]bool{}
 	for i := range tries {
@@ -655,13 +707,13 @@ func upsKeychain(test, item string, tries []upsAttempt) error {
 			}
 			seen[a.file], seen[a.sum] = true, true
 		}
-		if a.where == "alone" && a.ran(test) {
+		if a.where == "keychain" {
 			alone++
 			passed = passed || slices.Contains(a.pass, test)
 		}
 	}
 	if !passed || alone > 10 {
-		return fmt.Errorf("it passed on D: %v, in %d runs alone", passed, alone)
+		return fmt.Errorf("it passed on D by itself: %v, in %d such runs", passed, alone)
 	}
 	if !strings.HasSuffix(upsOwner.FindString(item), " 22.9") || !regexp.MustCompile(`(?i)\benvironment\b[^\n]*\b(unmade|not made)\b`).MatchString(item) {
 		return errors.New("its owner, Stage 22.9, is not named, or that the failed run's check of the child's environment stays unmade")
