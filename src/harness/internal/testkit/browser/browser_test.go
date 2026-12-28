@@ -12,11 +12,13 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/dshbin"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess"
 )
 
@@ -182,6 +184,53 @@ func TestReadVersionSharesThePreflightDeadline(t *testing.T) {
 	}
 }
 
+// A version read that takes its whole time does not hold up the headless start: the
+// start goes ahead beside it, and its product gives the version. The read is
+// simulated and ends only when the preflight ends it; the start is the stub's own.
+func TestPreflightStartsBesideASlowVersion(t *testing.T) {
+	t.Setenv(EnvBrowser, stub(t))
+	t.Setenv("DSH_STUBBROWSER_CDP", "1")
+	t.Setenv("DSH_STUBBROWSER_VERSION", "150.0.7871.46")
+	var reads atomic.Int32
+	run := func(ctx context.Context, _ subprocess.Spec, _ subprocess.RunOptions) (subprocess.Result, error) {
+		reads.Add(1)
+		<-ctx.Done()
+		return subprocess.Result{}, ctx.Err()
+	}
+	info, err := preflightOfARunStub(t, func() (Info, error) {
+		reads.Store(0)
+		ctx, cancel := context.WithTimeout(t.Context(), StartTimeout+time.Second)
+		defer cancel()
+		return Probe{run: run}.Preflight(ctx)
+	})
+	if err != nil {
+		t.Fatalf("Preflight beside a version read that never ends = %v, want a pass", err)
+	}
+	if info.Major != 150 || info.Product == "" {
+		t.Errorf("info %+v, want the version of the browser's product", info)
+	}
+	if n := reads.Load(); n != 1 {
+		t.Errorf("%d version reads, want one: a read the preflight ended is not made again", n)
+	}
+}
+
+// A browser that does not start and whose version no read gave is unavailable, and
+// the error says why the version is missing.
+func TestPreflightNamesAnUnreadVersion(t *testing.T) {
+	t.Setenv(EnvBrowser, stub(t))
+	run := func(context.Context, subprocess.Spec, subprocess.RunOptions) (subprocess.Result, error) {
+		return subprocess.Result{}, errors.New("simulated read failure")
+	}
+	info, err := preflightOfARunStub(t, func() (Info, error) { return Probe{run: run}.Preflight(t.Context()) })
+	wantReason(t, err, ReasonUnavailable)
+	if !strings.Contains(err.Error(), "version was not read: simulated read failure") {
+		t.Errorf("error %v, want it to name the failed version read", err)
+	}
+	if info.Version != "" {
+		t.Errorf("version %q of a browser whose version was not read", info.Version)
+	}
+}
+
 func TestReasonsAreValid(t *testing.T) {
 	for _, r := range []herr.Reason{ReasonUnavailable, ReasonTooOld, ReasonStartTimeout} {
 		if !r.Valid() || !strings.HasPrefix(string(r), "browser/") {
@@ -263,11 +312,26 @@ func TestNewOnAnEndedContextFails(t *testing.T) {
 	}
 }
 
-// stub is the stub browser, built once per test binary.
+// stub is the stub browser, built once per test binary. The first launch of a binary
+// just built can take far longer than the later ones, so it is made here, before a
+// test's own deadline starts.
 func stub(t *testing.T) string {
 	t.Helper()
-	return dshbin.Program(t, "./internal/testkit/browser/testdata/stubbrowser")
+	bin := dshbin.Program(t, "./internal/testkit/browser/testdata/stubbrowser")
+	firstLaunch.Do(func() {
+		_, err := subprocess.Run(t.Context(), subprocess.Spec{
+			Argv:   []string{bin, "--version"},
+			Env:    subprocess.Env(os.Environ()),
+			Launch: sandbox.Trusted("testkit/browser: the first launch of the stub browser"),
+		}, subprocess.RunOptions{Timeout: time.Minute, MaxOutput: 4 << 10})
+		if err != nil {
+			t.Fatalf("first launch of the stub browser: %v", err)
+		}
+	})
+	return bin
 }
+
+var firstLaunch sync.Once
 
 // preflightOfARunStub is preflight's result over a stub that exits on start. The
 // stub records its headless start just before it exits. A loaded machine can reach

@@ -206,7 +206,7 @@ func laneRecogniser(t *testing.T) string {
 // reason, only the host's log its cause.
 func logSpeechErrors(t *testing.T, in *Instance) {
 	t.Helper()
-	lines := strings.Split(redact(in.terminal()), "\n")
+	lines := strings.Split(in.known.redact(in.terminal()), "\n")
 	for i, line := range lines {
 		if strings.Contains(line, "x.speech:") {
 			t.Logf("host: %s", strings.Join(lines[i:min(i+3, len(lines))], " "))
