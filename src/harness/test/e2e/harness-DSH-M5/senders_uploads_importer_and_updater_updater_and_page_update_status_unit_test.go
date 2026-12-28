@@ -5,6 +5,9 @@ package e2e
 import (
 	"errors"
 	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -150,50 +153,136 @@ func TestUpsMergesAndLaterCommits(t *testing.T) {
 	wctVerdict(t, "main's rows and 50.7", upsManualRows(table, table+"| 50.7 | b |\n"), true)
 	wctVerdict(t, "a row of main twice", upsManualRows(table, table+"| 50.3 | a |\n| 50.7 | b |\n"), false)
 	wctVerdict(t, "50.7 in a second table", upsManualRows(table, table+"\n| 50.7 | b |\n"), false)
-	wctVerdict(t, "each report key once", upsReportKeys("\t\"report/a\": X,\n\t\"report/b\": X,\n"), true)
-	wctVerdict(t, "a report key twice", upsReportKeys("\t\"report/a\": X,\n\t\"report/a\": X,\n"), false)
-
-	const tests = "func TestA(t *testing.T) {\n\tt.Fatal(1)\n"
-	for name, c := range map[string]struct {
-		main, now string
-		ok        bool
-	}{
-		"kept":               {"", tests + "\tt.Error(2)\n", true},
-		"main's skip":        {"\tt.Skip()\n", tests + "\tt.Skip()\n", true},
-		"a new skip":         {"", tests + "\tt.Skip()\n", false},
-		"a test is gone":     {"", "func TestB(t *testing.T) {\n\tt.Fatal(1)\n", false},
-		"an assertion fewer": {"", "func TestA(t *testing.T) {\n", false},
-		"main's hides it":    {"\tt.Error(2)\n", "func TestA(t *testing.T) {\n\tt.Error(2)\n", false},
+	const keys = "\t\"report/a\": X,\n\t\"report/b\": X,\n"
+	for name, c := range map[string]upsCase{
+		"each report key once": {ok: true},
+		"a report key twice":   {"report/b", "report/a", false},
+		"a removed report key": {"\t\"report/b\": X,\n", "", false},
+		"another report key":   {keys, keys + "\t\"report/c\": X,\n", false},
+		"a key under another":  {"report/b", "report/c", false},
 	} {
-		wctVerdict(t, name, upsLoosened("", tests, c.main, c.now), c.ok)
+		wctVerdict(t, name, upsReportKeys(keys, c.of(t, keys)), c.ok)
+	}
+}
+
+func TestUpsLoosened(t *testing.T) {
+	read := func(src string) map[string]upsTest {
+		return hrdMust(upsTests(map[string]string{"a_test.go": "package a\n" + src}))
+	}
+	const fork = "func TestOld(t *testing.T) { t.Error(1) }\n"
+	const good = fork + `func TestA(t *testing.T) {
+	if a() != 1 {
+		t.Fatal("a")
+	}
+	holds(t)
+}
+func TestB(t *testing.T) {
+	if b() {
+		t.Error("b")
+	}
+}
+func holds(t *testing.T) {
+	if c() {
+		t.Fatal("c")
+	}
+}
+`
+	const a, b = "\t\tt.Fatal(\"a\")\n", "\t\tt.Error(\"b\")\n"
+	for name, c := range map[string]upsCase{
+		"kept":                         {ok: true},
+		"one more assertion":           {b, b + "\t\tt.Error(\"b2\")\n", true},
+		"main changed its own test":    {"t.Error(1)", "t.Skip()", true},
+		"a test is gone":               {"func TestB(", "func TestC(", false},
+		"an assertion is gone":         {a, "", false},
+		"made up for in another test":  {a + "\t}\n\tholds(t)\n}\nfunc TestB(t *testing.T) {\n", "\t}\n\tholds(t)\n}\nfunc TestB(t *testing.T) {\n" + a, false},
+		"made up for in the same test": {a, "\t\tt.Fatal(\"easy\")\n", false},
+		"a weaker condition":           {"a() != 1", "a() < 0", false},
+		"a new skip":                   {"\tif b() {\n", "\tt.Skip()\n\tif b() {\n", false},
+		"a skip in a helper":           {"\tif c() {\n", "\tt.SkipNow()\n\tif c() {\n", false},
+		"a helper is no longer called": {"\tholds(t)\n", "", false},
+		"a helper checks less":         {"\t\tt.Fatal(\"c\")\n", "", false},
+	} {
+		wctVerdict(t, name, upsLoosened(read(fork), read(good), read(c.of(t, good)), nil), c.ok)
+	}
+	const from, to = `a() != 1 => Fatal "a"`, `a() != 1 => Fatal "a2"`
+	for name, c := range map[string]struct {
+		now string
+		r   upsReword
+		ok  bool
+	}{
+		"reworded":                 {`"a2"`, upsReword{[]string{"TestA"}, from, to, ""}, true},
+		"not what the review says": {`"a3"`, upsReword{[]string{"TestA"}, from, to, ""}, false},
+		"another test's review":    {`"a2"`, upsReword{[]string{"TestB"}, from, to, ""}, false},
+	} {
+		wctVerdict(t, name, upsLoosened(read(fork), read(good), read(strings.Replace(good, `"a"`, c.now, 1)), []upsReword{c.r}), c.ok)
 	}
 }
 
 func TestUpsFailures(t *testing.T) {
 	const cov = "internal/x: 80% < 85% of statements (8 of 10 covered)"
-	record := "commit: E\n" + upsModule + "x: 80% < 85% of statements (8 of 10 covered)\n--- FAIL: TestBudgetA (1s)\n--- FAIL: TestSelf (1s)\n" +
-		"harness-gate: --keep-going: ran 14 of 14 gates, failed 3: coverage budget self\n"
-	section := "- Line 2, `" + cov + "`.\n`TestBudgetA`, lines 3 to 3: `pending (P-153 (2))`\n- `TestSelf`, lines 4 and 4: x\n"
-	pass := "--- PASS: TestSelf (1s)\n"
+	const p95 = "budget_test.go:117: p95 = 3.7s over 19 searches, over the budget of 3s"
+	const self = "--- FAIL: TestSelf (1s)\n    self_test.go:9: late\n"
+	record := "commit: E\n" + upsModule + "x: 80% < 85% of statements (8 of 10 covered)\n--- FAIL: TestBudgetDirSourceFirstMatches (1s)\n    corpus_test.go:47: tree: 9 files\n" +
+		"    --- FAIL: TestBudgetDirSourceFirstMatches/\"return_nil\" (1s)\n        " + p95 + "\n    budget_test.go:126: ns/op 1 over 79 searches\nFAIL\nFAIL\t" + upsModule + "util/search\t2s\n" +
+		self + "FAIL\nFAIL\tgithub.com/smartpcr/agent-plugin/tools/harness-gate\t1s\nharness-gate: --keep-going: ran 14 of 14 gates, failed 3: coverage budget self\n"
+	section := "**`coverage`:** one is `not judged (P-194 (4))`:\n- Line 2, `" + cov + "`.\n" +
+		"**`budget`:** `TestBudgetDirSourceFirstMatches`, lines 3 to 9: `pending (P-153 (2))`, no run. Line 6: `" + p95 + "`.\n" +
+		"- `TestSelf`, lines 10 and 11: `self_test.go:9: late`\n"
+	const pass = "--- PASS: TestSelf (1s)\n"
 	alone := "run: self TestSelf\ncommit: E\ntree: clean\n" + pass + pass + pass + "exit: 0\n"
 	for name, c := range map[string]struct {
 		rec, sec, alone upsCase
 		changed         string
 		ok              bool
 	}{
-		"every line listed":         {ok: true},
-		"an unlisted coverage line": {sec: upsCase{old: "Line 2", new: "Line 9"}},
-		"a changed package":         {changed: "x"},
-		"a budget with no proof":    {sec: upsCase{old: "pending", new: "passed"}},
-		"an unlisted test":          {rec: upsCase{old: "TestSelf", new: "TestOther"}},
-		"another gate failed":       {rec: upsCase{old: "failed 3: ", new: "failed 4: test "}},
-		"a record of another":       {rec: upsCase{old: "commit: E", new: "commit: F"}},
-		"no alone run":              {alone: upsCase{old: "TestSelf", new: "TestOther"}},
-		"two passes alone":          {alone: upsCase{old: pass, new: ""}},
-		"alone on another commit":   {alone: upsCase{old: "commit: E", new: "commit: F"}},
+		"every line listed":          {ok: true},
+		"an unlisted coverage line":  {sec: upsCase{old: "Line 2", new: "Line 9"}},
+		"coverage said to be judged": {sec: upsCase{old: "not judged (P-194 (4))", new: "judged"}},
+		"a changed package":          {changed: "src/harness/internal/x/a.go"},
+		"the self test's file":       {changed: "tools/harness-gate/self_test.go"},
+		"a budget with no proof":     {sec: upsCase{old: "pending", new: "passed"}},
+		"another budget":             {rec: upsCase{old: "FirstMatches (1s)", new: "Other (1s)"}, sec: upsCase{old: "FirstMatches`", new: "Other`"}},
+		"the p95 is not quoted":      {sec: upsCase{old: "p95 = 3.7s", new: "p95 = 3.8s"}},
+		"no p95 line":                {rec: upsCase{old: "        " + p95 + "\n", new: ""}},
+		"a p95 within the budget":    {rec: upsCase{old: "= 3.7s", new: "= 2.7s"}, sec: upsCase{old: "= 3.7s", new: "= 2.7s"}},
+		"another error in the run":   {rec: upsCase{old: "corpus_test.go:47: tree: 9 files", new: "corpus_test.go:60: open: denied"}},
+		"a panic":                    {rec: upsCase{old: "FAIL\nFAIL\t", new: "panic: x\nFAIL\nFAIL\t"}},
+		"a package that fails alone": {rec: upsCase{old: "harness-gate: --keep", new: "FAIL\t" + upsModule + "y [build failed]\nharness-gate: --keep"}},
+		"an unlisted test":           {rec: upsCase{old: "TestSelf", new: "TestOther"}},
+		"a test's line not quoted":   {sec: upsCase{old: "self_test.go:9: late", new: "failed"}},
+		"another gate failed":        {rec: upsCase{old: "failed 3: ", new: "failed 4: test "}},
+		"a record of another":        {rec: upsCase{old: "commit: E", new: "commit: F"}},
+		"no alone run":               {alone: upsCase{old: "TestSelf", new: "TestOther"}},
+		"two passes alone":           {alone: upsCase{old: pass, new: ""}},
+		"alone on another commit":    {alone: upsCase{old: "commit: E", new: "commit: F"}},
+		"two alone runs of a test":   {alone: upsCase{old: "run: ", new: alone + "run: "}},
+		"an alone run of another":    {alone: upsCase{old: "run: ", new: "run: self TestZ\nrun: "}},
 	} {
-		err := upsFailures(c.rec.of(t, record), c.sec.of(t, section), c.alone.of(t, alone), "E", map[string]upsPkg{c.changed: {}})
-		wctVerdict(t, name, err, c.ok)
+		g := upsGate{c.rec.of(t, record), c.sec.of(t, section), c.alone.of(t, alone), "E", []string{c.changed}, func(string) string { return "tools/harness-gate/self_test.go" }}
+		wctVerdict(t, name, g.failures(), c.ok)
+	}
+}
+
+func TestUpsLanediag(t *testing.T) {
+	const test = "TestLanediagPassesItsTicketAndYields"
+	good := "### Gate failures outside the diff (P-250)\n\n**`490a662de996bf0ebcb25708c219f365ab72958a`, iteration 63's commit: Forge's test gate failed twice, its normal retry included.** " +
+		"One failing test, with its parent: `" + test + "/the_queue_lock_is_busy_at_its_yield`. Owner: **Stage 22.7** (P-250 (6)). This stage changed no code for it and did not run the test.\n" +
+		"Output (`go test`, exit code 1, 626.64s):\n```\n--- FAIL: " + test + " (9.16s)\n    --- FAIL: " + test + "/the_queue_lock_is_busy_at_its_yield (12.79s)\n" +
+		"        lanediag_test.go:1652: exit 2, want 2 and the yield not made: x\n        lanediag_test.go:1656: a yield at a busy queue changed state: y\n" +
+		"FAIL\tgithub.com/smartpcr/agent-plugin/tools/harness-gate\t402.636s\n```\nForge gave this output for one of the two runs. That both failed is P-250's; the log files are not in this worktree.\n\n" +
+		"**`87be80267f6293a492762211e35eae8f6a2d7c03`, iteration 64's commit: Forge's build gate and test gate passed,** `tools/harness-gate` in 494.570 s.\n"
+	for name, c := range map[string]upsCase{
+		"the block":                 {ok: true},
+		"another owner":             {"Stage 22.7", "Stage 3.6", false},
+		"one line of the log only":  {"        lanediag_test.go:1656: a yield at a busy queue changed state: y\n", "", false},
+		"a second failing test":     {"FAIL\tgithub", "--- FAIL: TestOther (1s)\nFAIL\tgithub", false},
+		"no log":                    {"```\n--- FAIL", "--- FAIL", false},
+		"says nothing of the other": {"Forge gave this output for one of the two runs.", "", false},
+		"no passing gates":          {"build gate and test gate passed", "build gate passed", false},
+		"no time of the gate":       {"in 494.570 s", "", false},
+		"a later failure":           {"494.570 s.", "494.570 s.\n\n**`aa`: Forge's test gate failed.**", false},
+	} {
+		wctVerdict(t, name, upsLanediag(c.of(t, good)), c.ok)
 	}
 }
 
@@ -236,6 +325,10 @@ func TestUpsProof(t *testing.T) {
 		return errors.Join(upsListedPackages(p, pkgs), d.judge(p))
 	}
 	good := upsProofText(h, base)
+	figure := "1: changed-coverage: " + upsModule + "update >= 91.4% floor 85 partial (1 of 9 test binaries)\n"
+	rest := "2: changed-coverage: " + upsModule + "cli not judged (test binary " + upsModule + "other.test failed)\n```\n"
+	noFigure := [2]string{figure + rest, strings.ReplaceAll(rest, "cli not", "update not")}
+	const fallback = "| Windows | *Pins*: `update`, run 1 | s | e | 0 | `failing tests: none` |\n| `update` | 85 / 100 | none | not needed |\n"
 	for name, c := range map[string]upsCase{
 		"the whole block":             {ok: true},
 		"another commit":              {h, base, false},
@@ -258,11 +351,35 @@ func TestUpsProof(t *testing.T) {
 		"two passes alone":            {"```text\n1: --- PASS: TestFlaky (1s)\n", "```text\n", false},
 		"the output names the change": {"flaky_test.go:3", "update.go:3", false},
 		"a failure outside Coverage":  {"cli: TestFlaky", "other: TestX", false},
+		"Coverage exits 1 for it":     {"e | 0 | first run | `failing tests: other: TestX`", "e | 1 | first run | `failing tests: other: TestX`", true},
+		"Coverage exits 1, no test":   {"e | 0 | first run | `failing tests: other: TestX`", "e | 1 | first run | `failing tests: none`", true},
+		"a fallback run":              {noFigure[0], noFigure[1] + fallback, true},
+		"a fallback below 85":         {noFigure[0], noFigure[1] + strings.Replace(fallback, "85 / 100", "84 / 100", 1), false},
+		"a fallback that failed":      {noFigure[0], noFigure[1] + strings.Replace(fallback, "| e | 0 |", "| e | 1 |", 1), false},
+		"a figure needs no fallback":  {noFigure[0], strings.Replace(noFigure[0], "91.4", "84.9", 1) + fallback, false},
 	} {
 		wctVerdict(t, name, judge(c.of(t, good), d), c.ok)
 	}
 	d.files = append(d.files, file)
 	wctVerdict(t, "the failing test is in the diff", judge(good, d), false)
+	d.files = d.files[:1]
+
+	noPins := strings.ReplaceAll(strings.ReplaceAll(good, "*Pins*: `cli`", "*Pins*: `other`"), "1 | `failing tests: cli: TestFlaky", "0 | `failing tests: none")
+	wctVerdict(t, "a pinned package with no Pins run", judge(noPins, d), false)
+	pkgs["cli"] = upsPkg{pin: 79, tests: true, code: true, tagged: true}
+	wctVerdict(t, "only its tagged files changed", judge(noPins, d), true)
+	for file, want := range map[string]bool{"cli/lane.go": true, "cli/cli.go": false, "cli/testdata/lane.go": false, "other/lane.go": false} {
+		if got := upsTagged([]string{"src/harness/internal/" + file}, "cli", []string{"lane.go"}); got != want {
+			t.Errorf("a diff of %s is of tagged files only: %v, want %v", file, got, want)
+		}
+	}
+	// A lower pin is a lower floor (coverage.go: a pin holds a package "so it cannot slip further").
+	for name, c := range map[string]struct {
+		was, now int
+		ok       bool
+	}{"kept": {79, 79, true}, "raised": {79, 80, true}, "removed": {79, 0, true}, "none": {0, 0, true}, "lowered": {79, 78, false}, "added": {0, 79, false}} {
+		wctVerdict(t, "a pin "+name, upsPinChange(c.was, c.now), c.ok)
+	}
 
 	got := upsPackages([]string{"src/harness/internal/ui/msg/catalogue/en.json", "src/harness/internal/archtest/testdata/egress/census.golden", "src/harness/internal/cli/cli.go", "docs/a.md"})
 	for _, p := range []string{"ui/msg", "archtest", "cli"} {
@@ -324,4 +441,65 @@ func TestUpsBlockAndOwnedWorktree(t *testing.T) {
 			t.Errorf("%s is owned: %v, want %v", dir, got, want)
 		}
 	}
+}
+
+// Only the worktree the suite made goes, and only when git removes it.
+func TestUpsRemoveWorktree(t *testing.T) {
+	root := hrdMust(filepath.EvalSymlinks(t.TempDir()))
+	git := func(args ...string) (string, error) {
+		cmd := exec.Command("git", append([]string{"-C", root, "-c", "user.name=t", "-c", "user.email=t@localhost", "-c", "commit.gpgsign=false"}, args...)...)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			err = fmt.Errorf("git %v: %w: %s", args, err, out)
+		}
+		return string(out), err
+	}
+	hrdMust(git("init", "--quiet"))
+	hrdMust(git("commit", "--quiet", "--allow-empty", "-m", "a"))
+	dir, mark := filepath.Join(root, "wt"), filepath.Join(root, "owner")
+	stays := func(name string) {
+		t.Helper()
+		err := upsRemoveWorktree(git, dir, mark)
+		_, gone := os.Stat(filepath.Join(dir, "kept"))
+		wctVerdict(t, name, err, false)
+		wctVerdict(t, name+": its file", gone, true)
+	}
+	keep := func() {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, "kept"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	hrdMust(git("worktree", "add", "--quiet", "--detach", dir))
+	keep()
+	stays("a worktree with no mark")
+	if err := os.WriteFile(mark, []byte("gitdir: elsewhere\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stays("a worktree with another's mark")
+	hrdMust(git("worktree", "remove", "--force", dir))
+
+	if err := upsAddWorktree(git, dir, mark, "HEAD"); err != nil {
+		t.Fatal(err)
+	}
+	keep()
+	hrdMust(git("worktree", "lock", dir))
+	hrdMust("", os.Rename(mark, mark+"2"))
+	stays("no mark, locked")
+	hrdMust("", os.Rename(mark+"2", mark))
+	// One --force does not remove a locked worktree, so git's refusal stands.
+	stays("git refuses")
+	hrdMust(git("worktree", "unlock", dir))
+	wctVerdict(t, "the suite's own", upsRemoveWorktree(git, dir, mark), true)
+	for _, p := range []string{dir, mark} {
+		if _, err := os.Lstat(p); !os.IsNotExist(err) {
+			t.Errorf("%s is still there: %v", p, err)
+		}
+	}
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	keep()
+	stays("a folder that is no worktree")
 }

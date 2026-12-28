@@ -11,8 +11,10 @@ import (
 	"fmt"
 	"go/ast"
 	"go/parser"
+	"go/printer"
 	"go/token"
 	"io"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -20,6 +22,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
 
 const (
@@ -438,35 +441,191 @@ func upsManualRows(main, c string) error {
 	return nil
 }
 
-func upsReportKeys(src string) error {
-	n := map[string]int{}
-	for _, k := range regexp.MustCompile(`(?m)^\s*"(report/[^"]+)":`).FindAllStringSubmatch(src, -1) {
-		if n[k[1]]++; n[k[1]] > 1 {
-			return fmt.Errorf("status.go holds %s twice", k[1])
+// upsReportKeys: status.go holds main's report keys, each once, and no other.
+func upsReportKeys(main, c string) error {
+	keys := func(src string) (out []string) {
+		for _, k := range regexp.MustCompile(`(?m)^\s*"(report/[^"]+)":`).FindAllStringSubmatch(src, -1) {
+			out = append(out, k[1])
 		}
+		slices.Sort(out)
+		return out
 	}
-	if len(n) == 0 {
-		return errors.New("status.go holds no report key")
+	want, got := keys(main), keys(c)
+	if len(want) == 0 || !slices.Equal(slices.Compact(slices.Clone(want)), got) {
+		return fmt.Errorf("status.go holds the report keys %q, want each of %q once", got, want)
 	}
 	return nil
 }
 
-// upsLoosened compares a folder's tests, skips and assertions, as git grep prints them, at
-// the fork, the stage's start, main and C. What main added since the fork is main's, so it
-// neither counts against the stage nor hides an assertion that the stage lost.
-func upsLoosened(fork, was, main, now string) error {
-	count := func(text, re string) int { return len(regexp.MustCompile(re).FindAllString(text, -1)) }
-	for _, t := range regexp.MustCompile(`(?m)^func (Test\w+)\(`).FindAllStringSubmatch(was, -1) {
-		if !strings.Contains(now, t[0]) {
-			return fmt.Errorf("%s is gone", t[1])
+// upsTest is what a test checks: each assertion as "condition => Fatalf message", its own or
+// of a function of its folder's tests that it calls, and at how many places it can skip.
+type upsTest struct {
+	skips  int
+	checks map[string]int
+}
+
+// upsTests reads the tests of one folder, by name; files are its *_test.go, by path. Tests of
+// one name in files with other build tags count together.
+func upsTests(files map[string]string) (map[string]upsTest, error) {
+	fset, funcs := token.NewFileSet(), map[string][]*ast.FuncDecl{}
+	for name, src := range files {
+		f, err := parser.ParseFile(fset, name, src, 0)
+		if err != nil {
+			return nil, err
+		}
+		for _, d := range f.Decls {
+			if fn, ok := d.(*ast.FuncDecl); ok && fn.Body != nil {
+				funcs[fn.Name.Name] = append(funcs[fn.Name.Name], fn)
+			}
 		}
 	}
-	const skip, check = `\.Skip(f|Now)?\(`, `\.(Error|Fatal)f?\(`
-	want := func(re string) int { return count(was, re) + count(main, re) - count(fork, re) }
-	if count(now, skip) > want(skip) || count(now, check) < want(check) {
-		return fmt.Errorf("%d skips, want at most %d; %d assertions, want at least %d", count(now, skip), want(skip), count(now, check), want(check))
+	print := func(n any) string {
+		var b strings.Builder
+		_ = printer.Fprint(&b, fset, n)
+		return strings.Join(strings.Fields(b.String()), " ")
 	}
-	return nil
+	tests := map[string]upsTest{}
+	for name := range funcs {
+		if !strings.HasPrefix(name, "Test") {
+			continue
+		}
+		t, seen := upsTest{checks: map[string]int{}}, map[string]bool{}
+		var walk func(name string)
+		walk = func(name string) {
+			if seen[name] {
+				return
+			}
+			seen[name] = true
+			for _, fn := range funcs[name] {
+				var under []ast.Node
+				ast.Inspect(fn.Body, func(n ast.Node) bool {
+					if n == nil {
+						under = under[:len(under)-1]
+						return true
+					}
+					under = append(under, n)
+					call, ok := n.(*ast.CallExpr)
+					if !ok {
+						return true
+					}
+					switch f := call.Fun.(type) {
+					case *ast.Ident:
+						walk(f.Name)
+					case *ast.SelectorExpr:
+						switch f.Sel.Name {
+						case "Skip", "Skipf", "SkipNow":
+							t.skips++
+						case "Error", "Errorf", "Fatal", "Fatalf", "FailNow", "Fail":
+							cond := ""
+							for _, u := range slices.Backward(under) {
+								if i, ok := u.(*ast.IfStmt); ok {
+									cond = print(i.Cond)
+									break
+								}
+							}
+							says := f.Sel.Name
+							for _, a := range call.Args {
+								says += " " + print(a)
+								if _, ok := a.(*ast.BasicLit); ok {
+									break // the message; what it prints is not what it checks
+								}
+							}
+							t.checks[cond+" => "+says]++
+						default:
+							walk(f.Sel.Name)
+						}
+					}
+					return true
+				})
+			}
+		}
+		walk(name)
+		tests[name] = t
+	}
+	return tests, nil
+}
+
+// upsReword is an assertion that the stage changed on purpose, read by hand in the diff from
+// a06ae2bc to C. to must stand at C in each of the tests; it is "" where why names another file.
+type upsReword struct {
+	tests         []string
+	from, to, why string
+}
+
+var upsRewords = []upsReword{
+	{[]string{"TestWindowsSignedSwapKeepsTheHostImage", "TestWindowsRefusesTwoUnsignedBuilds", "TestARunningHostKeepsItsImageUntilRestarted"},
+		`code != http.StatusOK || m == nil || !strings.Contains(page, ` + "`id=\"about-update\"`" + `) => Fatalf "GET /about answered %d without the release or update.check:\n%s"`,
+		`code != http.StatusOK || m == nil || !check => Fatalf "GET /about answered %d; it shows the release: %t, update.check: %t"`,
+		"the same three conditions; the page is no longer printed, because it holds the form token"},
+	{[]string{"TestWindowsSignedSwapKeepsTheHostImage", "TestWindowsRefusesTwoUnsignedBuilds"},
+		`err != nil => Errorf "closing the host's console: %v"`, `err != nil => Errorf "closing the host's terminal: %v"`, "the message only"},
+	{[]string{"TestWindowsSignedSwapKeepsTheHostImage", "TestWindowsRefusesTwoUnsignedBuilds", "TestARunningHostKeepsItsImageUntilRestarted"},
+		`err != nil || link == nil => Fatalf "the host printed no launch link (%v):\n%s\n%s"`, `err != nil || link == nil => Fatalf "the host printed no launch link (%v):\n%s"`,
+		"the message only: both outputs are redacted as one"},
+	{[]string{"TestTheOptionalCheckIsSilentWhenOff"},
+		`err != nil => Fatalf "%s %v: %v within %s\nstdout:\n%s\nstderr:\n%s"`, `err != nil => Fatal err`, "main's runDsh: tryDsh returns the error and runDsh fails on it"},
+	{[]string{"TestKeyPairsMatchAndTheTaggedBuildTrustsTheTestKey"},
+		`!bytes.Equal(updatefeed.TestPrivate().Public().(ed25519.PublicKey), updatefeed.TestPublic()) => Fatal "testdata/test.key and test.pub are not a pair"`,
+		`!bytes.Equal(feedKeys(t).Test.Public().(ed25519.PublicKey), updatefeed.TestPublic()) => Fatal "testdata/test.key and test.pub are not a pair"`,
+		"the same key file, read by the test in place of the package"},
+	{[]string{"TestKeyPairsMatchAndTheTaggedBuildTrustsTheTestKey"},
+		`!bytes.Equal(updatefeed.ForeignPrivate().Public().(ed25519.PublicKey), updatefeed.ForeignPublic()) => Fatal "testdata/foreign.key and foreign.pub are not a pair"`,
+		`!bytes.Equal(feedKeys(t).Foreign.Public().(ed25519.PublicKey), updatefeed.ForeignPublic()) => Fatal "testdata/foreign.key and foreign.pub are not a pair"`,
+		"the same key file, read by the test in place of the package"},
+	{[]string{"TestLaneUpdateStatusCheckNow"}, ` => Errorf "console error: %s"`, "", "it stands in checkPage of testkit/web/redact.go, which the test calls last"},
+	{[]string{"TestLaneUpdateStatusCheckNow"}, ` => Errorf "csp: %s blocked %s at %s:%d"`, "", "it stands in checkPage of testkit/web/redact.go, which the test calls last"},
+	{[]string{"TestManifestFieldsAreChecked"},
+		`herr.Kind(err) != update.ReasonManifest => Errorf "%s: err = %v"`,
+		`herr.Kind(err) != update.ReasonManifest || !strings.Contains(err.Error(), tc.says) => Errorf "%s: err = %v, want %s saying %q"`, "it asks for the error's text as well"},
+	{[]string{"TestAReplacedProgramFileRaisesRestartPending"},
+		`!r.c.Status().RestartPending => Fatal "RestartPending is false after the program file was replaced"`,
+		`!c.Status().RestartPending => Fatal "RestartPending is false after the program file was replaced"`, "it moved into expectRestartNotice"},
+}
+
+// upsLoosened compares one folder's tests at the stage's start with those at C. fork's are the
+// tests that the stage did not add or change, which are not judged. A lost assertion is an
+// error unless a reword names what took its place.
+func upsLoosened(fork, was, now map[string]upsTest, rewords []upsReword) error {
+	var errs []error
+	for name, w := range was {
+		if f, ok := fork[name]; ok && f.skips == w.skips && maps.Equal(f.checks, w.checks) {
+			continue
+		}
+		n, ok := now[name]
+		if !ok || n.skips > w.skips {
+			errs = append(errs, fmt.Errorf("%s is gone (%v) or skips more: %d places, had %d", name, !ok, n.skips, w.skips))
+			continue
+		}
+		for c, k := range w.checks {
+			if n.checks[c] < k && !slices.ContainsFunc(rewords, func(r upsReword) bool {
+				return r.from == c && slices.Contains(r.tests, name) && (r.to == "" || n.checks[r.to] > w.checks[r.to])
+			}) {
+				errs = append(errs, fmt.Errorf("%s lost an assertion: %s", name, c))
+			}
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// testFiles gives the *_test.go files of the folders at a commit, by folder and path.
+func (s *upsState) testFiles(at string, dirs []string) map[string]map[string]string {
+	args := []string{"grep", "-I", "", at, "--"}
+	for _, d := range dirs {
+		args = append(args, ":(glob)"+d+"/*_test.go")
+	}
+	out := map[string]map[string]string{}
+	for _, l := range strings.Split(hrdMust(s.repo().git(args...)), "\n") {
+		file, line, ok := strings.Cut(strings.TrimPrefix(l, at+":"), "_test.go:")
+		if !ok {
+			continue
+		}
+		dir := path.Dir(file)
+		if out[dir] == nil {
+			out[dir] = map[string]string{}
+		}
+		out[dir][file+"_test.go"] += strings.TrimSuffix(line, "\r") + "\n"
+	}
+	return out
 }
 
 func (s *upsState) merges() {
@@ -493,18 +652,17 @@ func (s *upsState) takesMain() {
 	g, main := s.repo(), s.commit(s.revs[0], false).parents[1]
 	s.must(upsSets(s.show(main, upsBuiltin), s.show(upsC, upsBuiltin)))
 	s.must(upsManualRows(s.show(main, upsRows), s.show(upsC, upsRows)))
-	s.must(upsReportKeys(s.show(upsC, wctStatus)))
+	s.must(upsReportKeys(s.show(main, wctStatus), s.show(upsC, wctStatus)))
 	fork := strings.TrimSpace(hrdMust(g.git("merge-base", upsMain, upsStart)))
-	dirs := map[string]bool{}
+	var dirs []string
 	for _, f := range upsLines(hrdMust(g.git("diff", "--name-only", "--diff-filter=AM", fork, upsStart, "--", "*_test.go"))) {
-		dirs[path.Dir(f)] = true
+		dirs = append(dirs, path.Dir(f))
 	}
-	for dir := range dirs {
-		var text [4]string
-		for i, at := range []string{fork, upsStart, main, upsC} { // exit 1 where the folder is not there yet
-			text[i] = hrdMust(g.run(g.root, nil, "git", "grep", "-h", "-E", `^func Test|\.(Skip|Error|Fatal)`, at, "--", ":(glob)"+dir+"/*_test.go")).out
-		}
-		if err := upsLoosened(text[0], text[1], text[2], text[3]); err != nil {
+	slices.Sort(dirs)
+	dirs = slices.Compact(dirs)
+	atFork, atStart, atC := s.testFiles(fork, dirs), s.testFiles(upsStart, dirs), s.testFiles(upsC, dirs)
+	for _, dir := range dirs {
+		if err := upsLoosened(hrdMust(upsTests(atFork[dir])), hrdMust(upsTests(atStart[dir])), hrdMust(upsTests(atC[dir])), upsRewords); err != nil {
 			s.tb.Errorf("%s: %v", dir, err)
 		}
 	}
@@ -556,64 +714,139 @@ func (s *upsState) olderRows(at string) {
 
 // ---- the gate record (P-194, P-249 (4)) ----
 
-// upsFailures: every failing line of the gate record stands in the PR's section with its
-// number, outside the changed packages; a self test also passed three times alone.
-func upsFailures(rec, section, alone, sha string, changed map[string]upsPkg) error {
-	if !slices.Contains(upsLines(rec), "commit: "+sha) {
-		return fmt.Errorf("the gate record is not of %s", sha)
+// upsGate is the gate record of sha with what #906 says of it. files are those of the stage's
+// diff on sha, and file names the one that declares a test of the gate module.
+type upsGate struct {
+	rec, section, alone, sha string
+	files                    []string
+	file                     func(test string) string
+}
+
+// upsBudgetRun are the lines of the pending budget's run. Only the p95 line is a failure.
+var upsBudgetRun = regexp.MustCompile(`^(corpus_test\.go:\d+: tree(:| read once) .*|--- FAIL: TestBudgetDirSourceFirstMatches/\S+ \(.*\)|budget_test\.go:\d+: (n=\d+ p50=.*|ns/op .*|Linux baseline .* \(non-blocking\)))$`)
+
+// failures: every failing line of the record stands in the section with its number. A coverage
+// line is of an unchanged package; the pending budget failed by its p95 only; a self test is in
+// an unchanged file and passed three times alone.
+func (g upsGate) failures() error {
+	lines := upsLines(g.rec)
+	if !slices.Contains(lines, "commit: "+g.sha) {
+		return fmt.Errorf("the gate record is not of %s", g.sha)
+	}
+	_, about, _ := strings.Cut(g.section, "**`coverage`:**")
+	about, _, ok := strings.Cut(about, "**`budget`:**")
+	if !ok || !strings.Contains(about, "`not judged (P-194 (4))`") {
+		return errors.New("the section does not say that the coverage lines are not judged (P-194 (4))")
 	}
 	coverage := regexp.MustCompile(`^` + upsModule + `(\S+): ([\d.]+% < \d+% of statements .*)$`)
 	failed := regexp.MustCompile(`^--- FAIL: (Test\w+)`)
-	gates := map[string]bool{}
-	summary := ""
-	for i, l := range upsLines(rec) {
-		if m := coverage.FindStringSubmatch(l); m != nil {
+	changed, gates, summary, alone := upsPackages(g.files), map[string]bool{}, "", 0
+	for i := 0; i < len(lines); i++ {
+		l := lines[i]
+		m, test := coverage.FindStringSubmatch(l), failed.FindStringSubmatch(l)
+		switch {
+		case m != nil:
 			gates["coverage"] = true
-			if _, is := changed[m[1]]; is || !strings.Contains(section, fmt.Sprintf("- Line %d, `internal/%s: %s`", i+1, m[1], m[2])) {
+			if _, is := changed[m[1]]; is || !strings.Contains(about, fmt.Sprintf("- Line %d, `internal/%s: %s`", i+1, m[1], m[2])) {
 				return fmt.Errorf("line %d is in a changed package or not listed: %s", i+1, l)
 			}
-		} else if m := failed.FindStringSubmatch(l); m != nil {
-			at := slices.IndexFunc(upsLines(section), func(e string) bool {
-				return strings.Contains(e, "`"+m[1]) && strings.Contains(e, fmt.Sprintf("`, lines %d ", i+1)) &&
-					(!strings.HasPrefix(m[1], "TestBudget") || strings.Contains(e, "`pending (P-153 (2))`"))
+		case test != nil:
+			first := i
+			for i+1 < len(lines) && strings.HasPrefix(lines[i+1], " ") {
+				i++
+			}
+			run := lines[first+1 : i+1]
+			at := slices.IndexFunc(upsLines(g.section), func(e string) bool {
+				return strings.Contains(e, "`"+test[1]) && strings.Contains(e, fmt.Sprintf("`, lines %d ", first+1))
 			})
 			if at < 0 {
-				return fmt.Errorf("line %d is not listed: %s", i+1, l)
+				return fmt.Errorf("line %d is not listed: %s", first+1, l)
 			}
-			if strings.HasPrefix(m[1], "TestBudget") {
+			said := upsLines(g.section)[at]
+			if strings.HasPrefix(test[1], "TestBudget") {
 				gates["budget"] = true
+				if i += 2; i >= len(lines) || test[1] != "TestBudgetDirSourceFirstMatches" || lines[i-1] != "FAIL" || !strings.HasPrefix(lines[i], "FAIL\t"+upsModule+"util/search\t") {
+					return fmt.Errorf("%s is not the pending budget, or its package failed otherwise", test[1])
+				}
+				if err := upsBudget(run, first+2, fmt.Sprintf("lines %d to %d: `pending (P-153 (2))`", first+1, i+1), said); err != nil {
+					return err
+				}
 				continue
 			}
 			gates["self"] = true
-			if err := upsAlone(alone, m[1], sha); err != nil {
+			alone++
+			if file := g.file(test[1]); file == "" || slices.Contains(g.files, file) {
+				return fmt.Errorf("%s is declared in %q, which the stage changed or which is not there", test[1], file)
+			}
+			for _, r := range run {
+				if m := regexp.MustCompile(`\w+\.go:\d+: `).FindString(r); !strings.Contains(said, m) || !regexp.MustCompile(fmt.Sprintf("lines %d (and|to) %d:", first+1, i+1)).MatchString(said) {
+					return fmt.Errorf("the entry of %s does not quote %q, or ends at another line than %d", test[1], r, i+1)
+				}
+			}
+			if err := upsAlone(g.alone, test[1], g.sha); err != nil {
 				return err
 			}
-		} else if strings.HasPrefix(l, "harness-gate: --keep-going: ran ") {
+		case strings.HasPrefix(l, "panic: "), strings.Contains(l, "remove its CoverageDebt entry"),
+			strings.HasPrefix(l, "FAIL\t") && !strings.HasPrefix(l, "FAIL\t"+strings.TrimSuffix(upsModule, "src/harness/internal/")+"tools/harness-gate\t"):
+			return fmt.Errorf("line %d is a failure that no rule sets aside: %s", i+1, l)
+		case strings.HasPrefix(l, "harness-gate: --keep-going: ran "):
 			_, summary, _ = strings.Cut(l, ": ran ")
 		}
 	}
 	if len(gates) != 3 || summary != "14 of 14 gates, failed 3: coverage budget self" {
 		return fmt.Errorf("the record has failures of %v, and says %q", gates, summary)
 	}
+	if n := strings.Count("\n"+strings.ReplaceAll(g.alone, "\r\n", "\n"), "\nrun: "); n != alone {
+		return fmt.Errorf("the alone record has %d runs for %d tests", n, alone)
+	}
+	return nil
+}
+
+// upsBudget: run, which starts at line from, holds one error, a p95 over the budget, and the
+// entry quotes it with its number.
+func upsBudget(run []string, from int, span, said string) error {
+	p95 := regexp.MustCompile(`^budget_test\.go:\d+: p95 = (\S+) over \d+ searches, over the budget of (\S+)$`)
+	over := 0
+	for i, l := range run {
+		l = strings.TrimSpace(l)
+		m := p95.FindStringSubmatch(l)
+		if m == nil {
+			if !upsBudgetRun.MatchString(l) {
+				return fmt.Errorf("line %d is another error than the budget's: %s", from+i, l)
+			}
+			continue
+		}
+		got, err := time.ParseDuration(m[1])
+		limit, err2 := time.ParseDuration(m[2])
+		if over++; errors.Join(err, err2) != nil || got <= limit || !strings.Contains(said, fmt.Sprintf("Line %d: `%s`", from+i, l)) {
+			return fmt.Errorf("line %d is not over the budget, or not quoted: %s", from+i, l)
+		}
+	}
+	if over != 1 || !strings.Contains(said, span) {
+		return fmt.Errorf("the run has %d p95 lines, want 1, and the entry %q", over, span)
+	}
 	return nil
 }
 
 func upsAlone(alone, test, sha string) error {
+	var runs []string
 	for _, part := range strings.Split("\n"+strings.ReplaceAll(alone, "\r\n", "\n"), "\nrun: ")[1:] {
-		if !strings.HasPrefix(part, "self "+test+"\n") {
-			continue
+		if strings.HasPrefix(part, "self "+test+"\n") {
+			runs = append(runs, part)
 		}
-		for _, want := range []string{"\ncommit: " + sha + "\n", "\ntree: clean\n", "\nexit: 0"} {
-			if !strings.Contains(part, want) {
-				return fmt.Errorf("the alone run of %s has no %q", test, strings.TrimSpace(want))
-			}
-		}
-		if n := len(regexp.MustCompile(`(?m)^--- PASS: `+test+` \(`).FindAllString(part, -1)); n != 3 || strings.Contains(part, "--- FAIL") {
-			return fmt.Errorf("%s passed %d times alone, want 3 and no failure", test, n)
-		}
-		return nil
 	}
-	return fmt.Errorf("no alone run of %s", test)
+	if len(runs) != 1 {
+		return fmt.Errorf("%d alone runs of %s, want 1", len(runs), test)
+	}
+	for _, want := range []string{"\ncommit: " + sha + "\n", "\ntree: clean\n", "\nexit: 0"} {
+		if !strings.Contains(runs[0], want) {
+			return fmt.Errorf("the alone run of %s has no %q", test, strings.TrimSpace(want))
+		}
+	}
+	if n := wctCount(runs[0], "PASS", test); n != 3 || strings.Contains(runs[0], "--- FAIL") || strings.Contains(runs[0], "--- SKIP") {
+		return fmt.Errorf("%s passed %d times alone, want 3 and no failure or skip", test, n)
+	}
+	return nil
 }
 
 const upsStamp = "win-b9096dc-20261227T1132Z.txt"
@@ -640,9 +873,17 @@ func (s *upsState) recordBlobs() {
 	}
 }
 
+// declares is the file at the commit, of those that glob matches, that declares the test.
+func (s *upsState) declares(at, glob, test string) string {
+	g := s.repo()
+	r := hrdMust(g.run(g.root, nil, "git", "grep", "-l", "-E", "^func "+test+`\(`, at, "--", ":(glob)"+glob))
+	return strings.TrimPrefix(strings.TrimSpace(r.out), at+":")
+}
+
 func (s *upsState) gateFailures() {
 	files := upsLines(hrdMust(s.repo().git("diff", "--name-only", upsMain+"..."+upsE)))
-	s.must(upsFailures(s.show(upsH, upsRunsM1+upsStamp), s.block("#### From `"+upsStamp+"`"), s.show(upsH, upsRunsM1+"alone-"+upsStamp), upsE, upsPackages(files)))
+	s.must(upsGate{rec: s.show(upsH, upsRunsM1+upsStamp), section: s.block("#### From `" + upsStamp + "`"), alone: s.show(upsH, upsRunsM1+"alone-"+upsStamp), sha: upsE, files: files,
+		file: func(test string) string { return s.declares(upsE, "tools/harness-gate/*_test.go", test) }}.failures())
 	for _, f := range upsLines(hrdMust(s.repo().git("ls-tree", "-r", "--name-only", upsH, upsRunsM1))) {
 		if regexp.MustCompile(`^(lanerun-|lockbusy-|lockturn-)?wsl-b9096dc-`).MatchString(path.Base(f)) {
 			s.tb.Errorf("a WSL lane record of b9096dc6 exists: %s", f)
@@ -652,13 +893,31 @@ func (s *upsState) gateFailures() {
 
 // ---- the lanediag failure (P-250 (6), (9)) ----
 
+// upsLanediag: the block's one failure is the subtest at 490a662d, with its log, its two lines
+// and its owner, and Forge's gates passed on the commit after it.
 func upsLanediag(block string) error {
-	for _, want := range []string{"490a662de996bf0ebcb25708c219f365ab72958a",
-		"One failing test, with its parent: `TestLanediagPassesItsTicketAndYields/the_queue_lock_is_busy_at_its_yield`",
-		"lanediag_test.go:1652:", "lanediag_test.go:1656:", "Owner: **Stage 22.7**", "changed no code for it and did not run the test"} {
-		if !strings.Contains(block, want) {
-			return fmt.Errorf("the block has no %q", want)
+	flat := strings.ReplaceAll(block, "\r\n", "\n")
+	entry, passed, _ := strings.Cut(flat, "\n**`87be80267f6293a492762211e35eae8f6a2d7c03`")
+	for _, want := range []string{"\n**`490a662de996bf0ebcb25708c219f365ab72958a`", "Forge's test gate failed twice, its normal retry included.",
+		"One failing test, with its parent: `TestLanediagPassesItsTicketAndYields/the_queue_lock_is_busy_at_its_yield`", "Owner: **Stage 22.7**",
+		"changed no code for it and did not run the test", "exit code 1, ", "Forge gave this output for one of the two runs.", "the log files are not in this worktree"} {
+		if !strings.Contains(entry, want) {
+			return fmt.Errorf("the block's failure has no %q", want)
 		}
+	}
+	_, log, _ := strings.Cut(entry, "\n```\n")
+	log, rest, ok := strings.Cut(log, "\n```")
+	want := regexp.MustCompile(`^--- FAIL: TestLanediagPassesItsTicketAndYields \(\S+\)
+    --- FAIL: TestLanediagPassesItsTicketAndYields/the_queue_lock_is_busy_at_its_yield \(\S+\)
+        lanediag_test\.go:1652: exit 2, want 2 and the yield not made: .*
+        lanediag_test\.go:1656: a yield at a busy queue changed state: .*
+FAIL\t` + strings.TrimSuffix(upsModule, "src/harness/internal/") + `tools/harness-gate\t[\d.]+s$`)
+	if !ok || !want.MatchString(log) || strings.Contains(rest+passed, "```") {
+		return fmt.Errorf("the block's one log is not that failure alone: %s", log)
+	}
+	if !regexp.MustCompile("^, iteration \\d+'s commit: Forge's build gate and test gate passed,\\*\\* `tools/harness-gate` in [\\d.]+ s\\.").MatchString(passed) ||
+		strings.Contains(passed, "gate failed") {
+		return errors.New("the block has no passing gates on 87be8026, or a later failure")
 	}
 	return nil
 }
@@ -673,6 +932,8 @@ func (s *upsState) laneFiles() {
 	if out := hrdMust(s.repo().git(args...)); out != "" {
 		s.tb.Errorf("#906 changed %s", out)
 	}
+	s.ancestor("490a662de996bf0ebcb25708c219f365ab72958a", "87be80267f6293a492762211e35eae8f6a2d7c03")
+	s.ancestor("87be80267f6293a492762211e35eae8f6a2d7c03", upsH)
 	s.must(upsLanediag(s.block("### Gate failures outside the diff (P-250)")))
 }
 
@@ -681,6 +942,7 @@ func (s *upsState) laneFiles() {
 type upsPkg struct {
 	pin         int // 0: none
 	tests, code bool
+	tagged      bool // only files that the build without tags leaves out changed
 }
 
 type upsDiff struct {
@@ -702,6 +964,20 @@ func upsPackages(files []string) map[string]upsPkg {
 	return pkgs
 }
 
+// upsTagged: every changed file of the package is one of ignored, which the build leaves out.
+func upsTagged(files []string, pkg string, ignored []string) bool {
+	n := 0
+	for _, f := range files {
+		if _, in := upsPackages([]string{f})[pkg]; !in {
+			continue
+		}
+		if n++; path.Dir(f) != "src/harness/internal/"+pkg || !slices.Contains(ignored, path.Base(f)) {
+			return false
+		}
+	}
+	return n > 0
+}
+
 func upsPin(src, pkg, goos string) int {
 	for _, key := range []string{pkg + "@" + goos, pkg} {
 		if m := regexp.MustCompile(`"` + regexp.QuoteMeta(upsModule+key) + `":\s*(\d+),`).FindStringSubmatch(src); m != nil {
@@ -710,6 +986,15 @@ func upsPin(src, pkg, goos string) int {
 		}
 	}
 	return 0
+}
+
+// upsPinChange: a pin is the floor a package may not slip under, so #906 may neither add one,
+// which would replace the floor of 85, nor lower one.
+func upsPinChange(was, now int) error {
+	if now != 0 && (was == 0 || now < was) {
+		return fmt.Errorf("the pin is %d, was %d (0: none)", now, was)
+	}
+	return nil
 }
 
 type upsProofRun struct{ exit, failing string }
@@ -848,7 +1133,8 @@ func (d upsDiff) host(h *upsHost, pkgs map[string]upsPkg, own string) error {
 		}
 	}
 	coverage, text := last("Coverage")
-	if coverage.exit != "0" || strings.Contains(text, "changed-coverage: FAILED:") || strings.Contains(text, "remove its CoverageDebt entry") {
+	// P-249 (iii): whatever its exit code, which an unchanged package's failure sets too.
+	if len(h.runs["Coverage"]) == 0 || strings.Contains(text, "changed-coverage: FAILED:") || strings.Contains(text, "remove its CoverageDebt entry") {
 		return fmt.Errorf("the last Coverage run failed: %+v", coverage)
 	}
 	for _, m := range regexp.MustCompile(`not judged \(test binary `+upsModule+`(\S+)\.test failed\)`).FindAllStringSubmatch(text, -1) {
@@ -863,11 +1149,22 @@ func (d upsDiff) host(h *upsHost, pkgs map[string]upsPkg, own string) error {
 		if k.pin == 0 {
 			m := regexp.MustCompile(`(?m)^changed-coverage: ` + upsModule + name + ` (?:>= )?([\d.]+)% floor 85 (?:partial|complete)`).FindStringSubmatch(text)
 			if m == nil {
-				return fmt.Errorf("%s has no coverage", name)
+				c := h.counts[name]
+				r, _ := last("Pins " + name)
+				if r.exit != "0" || len(c) != 3 || c[1] != "none" {
+					return fmt.Errorf("%s has no coverage and no fallback run: %+v %q", name, r, c)
+				}
+				if n, of := upsFraction(c[0]); of == 0 || n*100 < 85*of {
+					return fmt.Errorf("%s covers %s in its fallback run", name, c[0])
+				}
+				continue
 			}
 			if v, err := strconv.ParseFloat(m[1], 64); err != nil || v < 85 {
 				return fmt.Errorf("%s has %s%% coverage", name, m[1])
 			}
+			continue
+		}
+		if k.tagged {
 			continue
 		}
 		c := h.counts[name]
@@ -889,7 +1186,7 @@ func (d upsDiff) host(h *upsHost, pkgs map[string]upsPkg, own string) error {
 // alone and the same command passes later.
 func (d upsDiff) failing(h *upsHost, pkgs map[string]upsPkg, key string, i int, r upsProofRun, last bool) error {
 	if r.failing == "none" {
-		if r.exit != "0" {
+		if r.exit != "0" && key != "Coverage" {
 			return fmt.Errorf("exit %s with no failing test", r.exit)
 		}
 		return nil
@@ -970,14 +1267,13 @@ func (s *upsState) readDiff() {
 	s.diff = upsDiff{h: h, base: strings.TrimSpace(hrdMust(g.git("merge-base", upsMain, h))), pkgs: map[string]map[string]upsPkg{}}
 	s.diff.files = upsLines(hrdMust(g.git("diff", "--name-only", s.diff.base, h)))
 	s.diff.file = func(pkg, test string) string {
-		r := hrdMust(g.run(g.root, nil, "git", "grep", "-l", "-E", "^func "+test+`\(`, h, "--", ":(glob)src/harness/internal/"+pkg+"/*_test.go"))
-		return strings.TrimPrefix(strings.TrimSpace(r.out), h+":")
+		return s.declares(h, "src/harness/internal/"+pkg+"/*_test.go", test)
 	}
 	pinsH, pinsBase := s.show(h, "tools/harness-gate/coverage.go"), s.show(s.diff.base, "tools/harness-gate/coverage.go")
 	dir := s.at(h)
 	for host, goos := range map[string]string{"Windows": "windows", "WSL": "linux"} {
 		pkgs := upsPackages(s.diff.files)
-		args := []string{"list", "-e", "-find", "-tags=", "-f", `{{.ImportPath}}|{{join .GoFiles " "}} {{join .CgoFiles " "}}|{{len .TestGoFiles}}{{len .XTestGoFiles}}`}
+		args := []string{"list", "-e", "-find", "-tags=", "-f", `{{.ImportPath}}|{{join .GoFiles " "}} {{join .CgoFiles " "}}|{{len .TestGoFiles}}{{len .XTestGoFiles}}|{{join .IgnoredGoFiles " "}}`}
 		for name := range pkgs {
 			args = append(args, "./internal/"+name)
 		}
@@ -987,7 +1283,7 @@ func (s *upsState) readDiff() {
 		for _, l := range upsLines(r.out) {
 			f := strings.Split(l, "|")
 			name, ok := strings.CutPrefix(f[0], upsModule)
-			if !ok || len(f) != 3 {
+			if !ok || len(f) != 4 {
 				continue
 			}
 			listed++
@@ -995,9 +1291,10 @@ func (s *upsState) readDiff() {
 			for _, file := range strings.Fields(f[1]) {
 				k.code = k.code || upsHasCode(hrdMust(parser.ParseFile(token.NewFileSet(), filepath.Join(dir, "src", "harness", "internal", filepath.FromSlash(name), file), nil, 0)))
 			}
-			if was := upsPin(pinsBase, name, goos); k.pin != 0 && (was == 0 || k.pin < was) {
-				s.tb.Errorf("#906 lowers or adds the pin of %s: %d, was %d", name, k.pin, was)
+			if err := upsPinChange(upsPin(pinsBase, name, goos), k.pin); err != nil {
+				s.tb.Errorf("%s: %v", name, err)
 			}
+			k.tagged = upsTagged(s.diff.files, name, strings.Fields(f[3]))
 			pkgs[name] = k
 		}
 		if listed != len(pkgs) {

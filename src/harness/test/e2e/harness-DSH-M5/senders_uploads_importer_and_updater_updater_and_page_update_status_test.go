@@ -135,7 +135,7 @@ func (s *upsState) github() *mcrSuite {
 	return g
 }
 
-// upsOwned: `git worktree list --porcelain` has dir, so it is this repository's worktree.
+// upsOwned: `git worktree list --porcelain` has dir.
 func upsOwned(list, dir string) bool {
 	return slices.ContainsFunc(upsLines(list), func(l string) bool {
 		p, ok := strings.CutPrefix(l, "worktree ")
@@ -143,23 +143,41 @@ func upsOwned(list, dir string) bool {
 	})
 }
 
-// removeWorktree removes dir, which must be a worktree of this repository, and nothing else.
-func (s *upsState) removeWorktree(g *mcrSuite, dir string) error {
-	list, err := g.git("worktree", "list", "--porcelain")
+// upsAddWorktree makes the worktree dir and keeps a copy of its .git file at mark: that names
+// the worktree as this suite's, which being in the repository's list does not.
+func upsAddWorktree(git func(...string) (string, error), dir, mark, sha string) error {
+	if _, err := git("worktree", "add", "--quiet", "--force", "--detach", dir, sha); err != nil {
+		return err
+	}
+	link, err := os.ReadFile(filepath.Join(dir, ".git"))
 	if err != nil {
 		return err
 	}
-	if !upsOwned(list, dir) {
-		return fmt.Errorf("%s is not a worktree of this repository, so it stays", dir)
+	return os.WriteFile(mark, link, 0o600)
+}
+
+// upsRemoveWorktree removes dir through git when it is the worktree that mark names. What it
+// does not know, or git does not remove, stays as it is.
+func upsRemoveWorktree(git func(...string) (string, error), dir, mark string) error {
+	list, err := git("worktree", "list", "--porcelain")
+	if err != nil {
+		return err
 	}
-	_, err = g.git("worktree", "remove", "--force", dir)
-	return errors.Join(err, os.RemoveAll(dir))
+	made, err := os.ReadFile(mark)
+	link, err2 := os.ReadFile(filepath.Join(dir, ".git"))
+	if info, err3 := os.Lstat(dir); errors.Join(err, err2, err3) != nil || !info.IsDir() || !upsOwned(list, dir) || !bytes.Equal(made, link) {
+		return fmt.Errorf("%s is not a worktree this suite made, so it stays", dir)
+	}
+	if _, err := git("worktree", "remove", "--force", dir); err != nil {
+		return fmt.Errorf("%s stays: %w", dir, err)
+	}
+	return os.Remove(mark)
 }
 
 // at is a clean worktree of the commit, at the same path in every run: go's build
 // cache keys a package by its directory, so in a new folder all of it compiles again, for
 // minutes. A second suite at the same time finds the path locked and gets a new folder, and
-// so does a run that finds something there which is not this repository's worktree.
+// so does a run that finds something there which this suite did not make.
 func (s *upsState) at(sha string) string {
 	g := s.repo()
 	if upsSuite.wt == "" {
@@ -170,9 +188,9 @@ func (s *upsState) at(sha string) string {
 			return hrdMust(g.checkout(sha))
 		}
 		s.must(err)
-		t, dir := upsSuite.t, filepath.Join(base, "wt")
+		t, dir, mark := upsSuite.t, filepath.Join(base, "wt"), filepath.Join(base, "owner")
 		if _, err := os.Lstat(dir); err == nil { // what a killed run left
-			if err := s.removeWorktree(g, dir); err != nil {
+			if err := upsRemoveWorktree(g.git, dir, mark); err != nil {
 				t.Logf("a new folder is used: %v", err)
 				s.must(lock.Unlock())
 				return hrdMust(g.checkout(sha))
@@ -183,9 +201,9 @@ func (s *upsState) at(sha string) string {
 				t.Errorf("unlock %s: %v", base, err)
 			}
 		})
-		hrdMust(g.git("worktree", "add", "--quiet", "--force", "--detach", dir, sha))
+		s.must(upsAddWorktree(g.git, dir, mark, sha))
 		t.Cleanup(func() {
-			if err := s.removeWorktree(g, dir); err != nil {
+			if err := upsRemoveWorktree(g.git, dir, mark); err != nil {
 				t.Errorf("remove the suite's worktree: %v", err)
 			}
 		})
