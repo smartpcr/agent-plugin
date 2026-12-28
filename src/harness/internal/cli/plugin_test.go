@@ -10,14 +10,17 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/smartpcr/agent-plugin/src/go/loader"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/plugins"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/profile"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/cli/output"
 	hostlaunch "github.com/smartpcr/agent-plugin/src/harness/internal/host/launch"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/temphome"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/fsx"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin/host"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/x/featureguide"
 )
 
 // The dsh plugin commands manage a built-in profile's plugins through the one
@@ -154,6 +157,52 @@ func TestPluginCommandsManageAProfile(t *testing.T) {
 	r = dsh("list", "--profile", "web")
 	if r.status != output.OK || strings.Contains(r.stdout, "plugins:hello") {
 		t.Fatalf("list after remove: %+v", r)
+	}
+}
+
+// Scenario "The feature guide's owner commands run" (P-161 (4)): the example
+// command the optional-features skill gives for each profile, taken from its
+// text verbatim, switches the bundle on in that profile's own layer.
+func TestFeatureGuideCommandsRun(t *testing.T) {
+	const id = "x.reasoning-translation"
+	bundle, err := os.ReadFile(filepath.Join("..", "boot", "profile", "bundles", id+".yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{profile.Web, profile.Headless} {
+		t.Run(name, func(t *testing.T) {
+			command := "dsh plugin enable --profile " + name + " " + id
+			if text := featureguide.Body(nil); !strings.Contains(text, "`"+command+"`") {
+				t.Fatalf("the skill text does not give %q:\n%s", command, text)
+			}
+			root := temphome.Dir(t)
+			layer := temphome.Layer(t, root, name, string(bundle))
+			dsh := func(line string) run {
+				return adminRun(t, "", append([]string{"--home", root}, strings.Fields(line)[1:]...)...)
+			}
+			if r := dsh(command); r.status != output.OK || strings.Contains(r.stderr, "missing --profile") {
+				t.Fatalf("%s: %+v", command, r)
+			}
+			r := dsh("dsh plugin list --profile " + name + " --json")
+			var list []plugins.Info
+			if r.status != output.OK || json.Unmarshal([]byte(r.stdout), &list) != nil {
+				t.Fatalf("list: %+v", r)
+			}
+			if i := slices.IndexFunc(list, func(i plugins.Info) bool { return i.ID == id }); i < 0 || list[i].Disabled {
+				t.Errorf("the listing does not show %s enabled: %s", id, r.stdout)
+			}
+			data, err := os.ReadFile(layer)
+			if err != nil {
+				t.Fatal(err)
+			}
+			l, issues, err := profile.ParseLayer(name, layer, data)
+			if err != nil || len(issues) > 0 || len(l.Ops) != 2 {
+				t.Fatalf("the layer holds %d ops (%v %v), want the bundle's and one more:\n%s", len(l.Ops), err, issues, data)
+			}
+			if op := l.Ops[1]; op.Kind != loader.OpOverride || op.ID != id || len(op.Set) != 1 || string(op.Set["disabled"]) != "false" {
+				t.Errorf("the last op is %+v, want override %s disabled false", op, id)
+			}
+		})
 	}
 }
 

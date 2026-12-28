@@ -15,6 +15,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/smartpcr/agent-plugin/src/go/loader"
+	//lint:ignore scenarioimport R3 component scenario (architecture.md sec. 6.5, P-1a): internal/boot/profile names the writable layer file the lane seeds and reads back
+	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/profile"
 	//lint:ignore scenarioimport R3 component scenario (architecture.md sec. 6.5, P-1a): internal/testkit/dshbin builds the release dsh the plugin lane runs when no release candidate is named
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/dshbin"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
@@ -144,6 +147,79 @@ func TestLaneS48PluginCard(t *testing.T) {
 		}
 		r.waitFor(t, "the restart and the last exit on the open page",
 			`window.__laneS48Kept === true && (() => { const e = document.querySelector('#plugin-stub-exit'); return !!e && e.querySelector('code')?.textContent.trim() !== '' && /\b[1-9]\d* automatic restarts/.test(e.textContent); })()`)
+	}
+	if w := r.in.Stop(); !w.Empty() {
+		t.Errorf("tripwires %+v", w)
+	}
+}
+
+// TestLaneOptionalFeatureSwitch is the browser proof of the plugins page's
+// Optional features section (P-161 (3), P-47 part 3): the web profile's own
+// layer stacks the committed x.reasoning-translation bundle, off; the owner
+// turns it on and then off on the open page, which shows each new state
+// without a reload, and the layer file keeps the bundle's operation and gains
+// one override per click. No tripwire fires on the lane's page.
+func TestLaneOptionalFeatureSwitch(t *testing.T) {
+	const id = "x.reasoning-translation"
+	bundle, err := os.ReadFile(filepath.Join("..", "..", "boot", "profile", "bundles", id+".yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if os.Getenv(LaneBinEnv) == "" {
+		// The release build, for the reason TestLaneS48PluginCard gives.
+		t.Setenv(LaneBinEnv, dshbin.Path(t))
+	}
+	var layer string
+	r := startLaneSeeded(t, "", func(t *testing.T, root, _ string) {
+		layer = profile.LayerPath(root, profile.Web)
+		if err := os.MkdirAll(filepath.Dir(layer), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(layer, bundle, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	})
+	ops := func() []loader.Op {
+		t.Helper()
+		data, err := os.ReadFile(layer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.HasPrefix(data, bundle) {
+			t.Fatalf("the layer file no longer starts with the seeded bundle:\n%s", data)
+		}
+		l, issues, err := profile.ParseLayer(profile.Web, layer, data)
+		if err != nil || len(issues) > 0 {
+			t.Fatalf("parse the layer file: %v %v\n%s", err, issues, data)
+		}
+		return l.Ops
+	}
+	seeded := len(ops())
+	if err := r.b.Navigate(r.proxy.URL() + "/settings?section=plugins"); err != nil {
+		t.Fatalf("open the plugins page: %v", err)
+	}
+	form := `document.querySelector('#optional-features form[data-feature="` + id + `"]')`
+	shows := func(state string) string {
+		return `(f => !!f && f.dataset.state === '` + state + `' && !!f['htmx-internal-data'])(` + form + `) && !document.querySelector('.htmx-request, .htmx-swapping, .htmx-settling')`
+	}
+	r.waitFor(t, "the section listing "+id+" off", laneReady+shows("off"))
+	if _, err := scenario.Eval[bool](r.b, `window.__laneFeatureKept = true`); err != nil {
+		t.Fatal(err)
+	}
+	for i, state := range []string{"on", "off"} {
+		if _, err := scenario.Eval[bool](r.b, form+`.querySelector('button[type="submit"]').click() === undefined`); err != nil {
+			t.Fatalf("turn %s %s: %v", id, state, err)
+		}
+		r.waitFor(t, "the section showing "+id+" "+state+" on the same page",
+			`window.__laneFeatureKept === true && document.querySelector('#settings-plugins')?.dataset.outcome === 'switched' && `+shows(state))
+		got := ops()
+		if len(got) != seeded+i+1 {
+			t.Fatalf("after turning it %s the layer holds %d ops, want %d", state, len(got), seeded+i+1)
+		}
+		want := map[string]string{"on": "false", "off": "true"}[state]
+		if op := got[len(got)-1]; op.Kind != loader.OpOverride || op.ID != id || len(op.Set) != 1 || string(op.Set["disabled"]) != want {
+			t.Errorf("after turning it %s the last op is %+v, want override %s disabled %s", state, op, id, want)
+		}
 	}
 	if w := r.in.Stop(); !w.Empty() {
 		t.Errorf("tripwires %+v", w)

@@ -107,6 +107,7 @@ A service is a key a component provides to the tree; another component injects i
 | `ui.side` | `ui.side` |
 | `ui.theme` | `ui.theme` |
 | `ui.transcript` | `ui.transcript` |
+| `update.Status` | `update.check` |
 | `watch` | `util.watch` |
 | `web` | `web.service` |
 | `wire.stdio` | `wire.stdio` |
@@ -240,6 +241,7 @@ Every component a layer may name, the config type it takes, the services it prov
 | `team.board` | `team.Config` | `team.board` |  | all |
 | `team.tools` | `struct {}` |  |  | all |
 | `terminal.service` | `terminal.Config` | `world.terminal` |  | all |
+| `title.all-prompts` |  |  |  | all |
 | `tool.ask-user` | `struct {}` |  |  | all |
 | `tool.goal` |  |  |  | all |
 | `tool.inspect` |  |  |  | all |
@@ -291,6 +293,7 @@ Every component a layer may name, the config type it takes, the services it prov
 | `ui.transcript` | `transcript.Config` | `ui.transcript` |  | all |
 | `ui.usage` |  |  |  | all |
 | `ui.workflow-run` |  |  |  | all |
+| `update.check` | `update.Config` | `update.Status` |  | all |
 | `util.egress` | `egress.Config` | `egress` |  | all |
 | `util.watch` | `watch.Options` | `watch` |  | all |
 | `web.fetch.http` | `httpfetch.Config` |  |  | all |
@@ -307,6 +310,7 @@ Every component a layer may name, the config type it takes, the services it prov
 | `x.browser.cdp` | `browsercdp.Config` |  |  | all |
 | `x.browser.mcp` | `browsermcp.Config` |  |  | all |
 | `x.computer.mcp` | `computermcp.Config` |  |  | all |
+| `x.feature-guide` | `featureguide.Config` |  |  | all |
 | `x.hooks` | `hooks.Config` | `x.hooks` |  | all |
 | `x.session-share` | `sessionshare.Config` | `x.session-share` |  | all |
 | `x.terminal.tools` | `termtools.Config` |  |  | all |

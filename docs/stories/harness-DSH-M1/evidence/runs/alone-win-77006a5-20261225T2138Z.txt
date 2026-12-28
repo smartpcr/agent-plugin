@@ -1,0 +1,19 @@
+run: coverage TestPreflightVersionFloorAndStartTimeout
+command: GOWORK=off go -C src/harness test -c -tags= -cover -covermode=set '-coverpkg=./...' -o E:\work\lanes\s103-alone-win-77006a5-20261225T2138Z-cov-1\alone.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/testkit/browser
+command: GOWORK=off E:\work\lanes\s103-alone-win-77006a5-20261225T2138Z-cov-1\alone.test.exe '-test.v' '-test.count=3' '-test.timeout=10m0s' '-test.skip=^TestBudget' '-test.run=^TestPreflightVersionFloorAndStartTimeout$' '-test.gocoverdir=E:\work\lanes\s103-alone-win-77006a5-20261225T2138Z-cov-1\covdata'
+GOCOVERDIR: E:\work\lanes\s103-alone-win-77006a5-20261225T2138Z-cov-1\covdata
+commit: 77006a5f1f9e0e9956636f96eb2b278db05e76e9
+tree: clean
+started: 2026-12-26T01:50:01Z
+=== RUN   TestPreflightVersionFloorAndStartTimeout
+--- PASS: TestPreflightVersionFloorAndStartTimeout (15.10s)
+=== RUN   TestPreflightVersionFloorAndStartTimeout
+    browser_test.go:131: start-timeout took 11.0003242s, want within 11s
+--- FAIL: TestPreflightVersionFloorAndStartTimeout (12.45s)
+=== RUN   TestPreflightVersionFloorAndStartTimeout
+    browser_test.go:131: start-timeout took 11.8836139s, want within 11s
+--- FAIL: TestPreflightVersionFloorAndStartTimeout (13.26s)
+FAIL
+coverage: 7.5% of statements in ./...
+ended: 2026-12-26T01:51:00Z
+exit: 1
