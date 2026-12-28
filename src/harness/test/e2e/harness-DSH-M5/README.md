@@ -877,6 +877,19 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   `GOWORK=off go -C src/harness test -v -count=1 -timeout 30m -tags e2e -run '^TestE2E_evidence_record_repair_recovery_keychain_shell_test_diagnosis_on_main$' ./test/e2e/harness-DSH-M5/`.
   The recorded run is the same command with `./...` (P-209 (7)). Its output is not committed (P-195 (3)): it is
   quoted in the body of #992 under *Filtered e2e command (P-195)*.
+- `evidence_record_repair_recovery_oar_stub_spawn_and_ralph_guide_repair_on_main` (prefix `osg`) proves Stage 22.11
+  (P-254): the OAR stub starts its agent through `internal/world/subprocess/sametree`, and the optional feature guide
+  has its `x.ralph` row. Scenarios 1 and 2 run P-254 (3)'s (r1) to (r4) and the `ui/msg` tests in a clean worktree of the
+  merged PR's head, and run the test of `Reexec`'s refusals on four overlays of `sametree.go`, which it must fail.
+  Scenario 3 checks commit C against git and #996's *Spawn and guide repair (P-254)* block, whose quoted runs the same
+  judges read; only it needs a signed-in `gh`, and it fails without one. It wants a reason for every replaced commit: a
+  quoted failure, or an entry by P-255 for one that a review had replaced before any proof ran on it, whose file and
+  ancestry it checks in git. #996 has one of the second kind, `16f847ca`. All need a full-history clone; scenario 3
+  fetches `origin/main`. The suite uses `mcr`'s command runner, `gh` reads and step trace, `pts`'s worktree, `tcr`'s
+  overlay and `sab`'s readers. `TestOsg*` hold the negative cases:
+  `GOWORK=off go -C src/harness test -v -count=1 -timeout 30m -tags e2e -run '^TestE2E_evidence_record_repair_recovery_oar_stub_spawn_and_ralph_guide_repair_on_main$' ./test/e2e/harness-DSH-M5/`.
+  The recorded run is the same command with `./...` (P-209 (7)). Its output is not committed (P-195 (3)): it is
+  quoted in a comment on #996, which its body names, under *Filtered e2e command (P-195)*.
 - `external_children_client_tools_connectors_and_authored_plugins_plugin_and_connector_guarded_rehearsal`
   (prefix `pcg`) proves Stage 5.10 (DH-S-52, P-213, P-214). The sign-out scenarios run `mcp.fleet`, the
   connections page's routes and a stored session in process, on the kit's stub MCP servers and fake issuer.
