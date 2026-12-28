@@ -17,6 +17,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess/sametree"
 )
 
 // Env carries the Script of a re-executed test binary, as JSON.
@@ -118,15 +120,7 @@ func park() {
 
 // startAgent starts the stub's own child in this process's tree.
 func startAgent() (int, error) {
-	exe, err := os.Executable()
-	if err != nil {
-		return 0, err
-	}
-	p, err := os.StartProcess(exe, []string{exe}, &os.ProcAttr{Env: append(os.Environ(), agentEnv+"=1"), Files: []*os.File{nil, nil, nil}})
-	if err != nil {
-		return 0, err
-	}
-	return p.Pid, nil
+	return sametree.Reexec(append(os.Environ(), agentEnv+"=1"))
 }
 
 // Value is s as the value of Env.
