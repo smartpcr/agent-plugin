@@ -978,6 +978,17 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   `GOWORK=off go -C src/harness test -v -count=1 -timeout 30m -tags e2e -run '^TestE2E_hooks_review_webhooks_loops_oar_and_agent_terminals_automatic_tool_call_review$' ./test/e2e/harness-DSH-M5/`.
   `testdata/atr/gate-run.txt` records Forge's command on Windows, the same test with `./...` from `src/harness` and no
   `-v` or `-timeout`, with its output, exit code, time and the SHA-256 of both files, and then a `-v` run of the suite.
+- `hooks_review_webhooks_loops_oar_and_agent_terminals_fresh_agent_loop_and_oar_runner` (Stage 8.4), prefix `olr`.
+  Both rows boot `dsh web` in process with a scripted model that calls the tool as a person asked. The first turns
+  the shipped `x.ralph` bundle on with 3 rounds and a scripted `subagent.Runner`, and reads what each child was
+  given: a new session, the objective and the last report, and none of the conversation. The second runs `x/oar`
+  with `testkit/oarstub` in place of Node: this test binary plays the stub when `OARSTUB_SCRIPT` is set, before
+  the package's `TestMain`. The shipped `x.oar` component has no clock setting, so a test item mounts the same
+  runner on `testkit/clock`; the instance sets no `maxDuration`, so the 1 h cap itself ends the run. The suite
+  needs no network, Git or secret, and uses the `att`, `ttc`, `wte`, `hrd`, `mcr` and `mapc` suites' helpers:
+  `GOWORK=off go -C src/harness test -v -count=1 -timeout 30m -tags e2e -run '^TestE2E_hooks_review_webhooks_loops_oar_and_agent_terminals_fresh_agent_loop_and_oar_runner$' ./test/e2e/harness-DSH-M5/`.
+  The recorded run is the same command with `./...` (P-209 (7)). Its output is not committed (P-195 (3)): it is
+  quoted in the body of #987 under *Filtered e2e command (P-195)*.
 
 Each later stage adds its `<feature>.feature` and `<feature>_test.go` pair here. No other file declares a
 `TestMain`. The scenarios a suite exercises against real external programs are the indexed `DH-E-*`
