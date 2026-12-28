@@ -525,6 +525,34 @@
   reason: >-
     The enter_worktree and exit_worktree tools over x.worktree.service; mounted
     with it by x.worktree.yml.
+# Change-request status (X2, DH-D-XFORGE-3 to -6, C209 to C212) is experimental
+# (M5-OPT-1): only the default-off optional bundle x.forge mounts it, which no
+# shipped profile stacks.
+- name: x.forge.registry
+  owner: X2
+  reason: >-
+    The change-request registry: polls what an open session watches and keeps the
+    last status of each; mounted only by x.forge.yml, turned on.
+- name: x.forge.github
+  owner: X2
+  reason: >-
+    GitHub pull requests read through the user's own gh; mounted with the registry
+    by x.forge.yml.
+- name: x.forge.gitlab
+  owner: X2
+  reason: >-
+    GitLab merge requests read through the user's own glab; mounted with the
+    registry by x.forge.yml.
+- name: x.forge.bind
+  owner: X2
+  reason: >-
+    Records which change requests a session works on; mounted with the registry by
+    x.forge.yml.
+- name: x.forge.ui
+  owner: X2
+  reason: >-
+    The session panel's status cards and worktree controls, with no write to a code
+    host; mounted with the registry by x.forge.yml.
 # The computer-use adapter (X4, DH-D-XCUA-1, C203) starts the operator's
 # computer-use MCP server and drives the desktop; only the default-off optional
 # bundle x.computermcp mounts it, which no shipped profile stacks.

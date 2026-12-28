@@ -1,0 +1,5 @@
+GET /x/forge/{sid}/panel
+GET /x/forge/{sid}/refresh
+POST /sessions/{sid}/worktree
+POST /sessions/{sid}/worktree/leave
+POST /sessions/{sid}/worktree/restore

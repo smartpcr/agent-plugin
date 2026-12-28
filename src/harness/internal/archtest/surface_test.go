@@ -213,3 +213,27 @@ func TestRule10SkipsInitialisers(t *testing.T) {
 		}
 	}
 }
+
+// Rule 5 admits the forge panel's worktree controls and nothing near them:
+// another path, another method, another package of x/forge or one below the panel.
+func TestRule5AdmitsOnlyThePanelsWorktreeControls(t *testing.T) {
+	s := cleanSurface()
+	panel := ForgePackage + "/ui"
+	for _, p := range WorktreeControls {
+		s.Routes = append(s.Routes, Route{panel, "POST", p})
+	}
+	if got := checkSurface(s)["5"]; len(got) != 0 {
+		t.Errorf("rule 5 refuses the worktree controls: %q", got)
+	}
+	leave := WorktreeControls[1]
+	for _, r := range []Route{
+		{panel, "POST", "/x/forge/{sid}/refresh"}, {panel, "POST", leave + "/merge"}, {panel, "DELETE", leave},
+		{ForgePackage, "POST", leave}, {ForgePackage + "/github", "POST", leave}, {panel + "/more", "POST", leave},
+	} {
+		s := cleanSurface()
+		s.Routes = append(s.Routes, r)
+		if got := checkSurface(s)["5"]; len(got) != 1 {
+			t.Errorf("rule 5 on %v = %q, want one violation", r, got)
+		}
+	}
+}

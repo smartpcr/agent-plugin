@@ -1,0 +1,37 @@
+<section class="sp-section forge-panel" id="sp-forge" aria-label="Change requests">
+<h3 class="sp-section-title">Change requests</h3>
+<div class="fg-cards" id="forge-cards">
+<ul class="fg-list">
+<li class="fg-card" data-ref="github:github.com/o/r#7" data-state="open" data-checks="pending">
+<a class="fg-link" href="https://github.com/o/r/pull/7" target="_blank" rel="noopener noreferrer">o/r#7</a> <span class="fg-title">Fix &lt;the&gt; parser</span>
+<ul class="fg-status">
+<li class="fg-state">Open</li>
+<li class="fg-checks">Checks pending</li>
+<li class="fg-review">Approved</li>
+<li class="fg-merge">Can be merged</li>
+<li class="fg-size">+12 -3</li>
+<li class="fg-threads">Unresolved threads: 2</li>
+<li class="fg-issues">Linked issues: <span>#3</span>
+</li>
+</ul>
+</li>
+</ul>
+<form class="fg-refresh" method="get" action="/x/forge/s1/refresh" hx-get="/x/forge/s1/refresh" hx-swap="none">
+<button type="submit" id="forge-refresh" class="k-button" data-size="sm">
+<span class="k-button-label">Refresh</span>
+</button>
+</form>
+</div>
+<div class="fg-worktree" id="forge-worktree">
+<h4 class="fg-worktree-title">Git worktree</h4>
+<p class="fg-current" data-worktree="/repo/wt">
+<span class="fg-branch">dsh-fix</span> <code>/repo/wt</code>
+</p>
+<form class="fg-leave" method="post" action="/sessions/s1/worktree/leave" hx-post="/sessions/s1/worktree/leave" hx-swap="none">
+<input type="hidden" name="_token" value="form-">
+<button type="submit" id="forge-worktree-leave" class="k-button" data-size="sm">
+<span class="k-button-label">Leave the worktree</span>
+</button>
+</form>
+</div>
+</section>

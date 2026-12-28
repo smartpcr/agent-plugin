@@ -300,6 +300,44 @@ const (
 	FeatureGuideHooksDesc                Key = "feature-guide.hooks.description"
 	FeatureGuideWorktree                 Key = "feature-guide.worktree"
 	FeatureGuideWorktreeDesc             Key = "feature-guide.worktree.description"
+	FeatureGuideForge                    Key = "feature-guide.forge"
+	FeatureGuideForgeDesc                Key = "feature-guide.forge.description"
+	ForgeTitle                           Key = "forge.title"
+	ForgeEmpty                           Key = "forge.empty"
+	ForgeRefresh                         Key = "forge.refresh"
+	ForgeLoading                         Key = "forge.loading"
+	ForgeNoProvider                      Key = "forge.no-provider"
+	ForgeReadFailed                      Key = "forge.read-failed"
+	ForgeLookupFailed                    Key = "forge.lookup-failed"
+	ForgeUnknown                         Key = "forge.unknown"
+	ForgeStateOpen                       Key = "forge.state.open"
+	ForgeStateDraft                      Key = "forge.state.draft"
+	ForgeStateClosed                     Key = "forge.state.closed"
+	ForgeStateMerged                     Key = "forge.state.merged"
+	ForgeChecksNone                      Key = "forge.checks.none"
+	ForgeChecksPending                   Key = "forge.checks.pending"
+	ForgeChecksPassing                   Key = "forge.checks.passing"
+	ForgeChecksFailing                   Key = "forge.checks.failing"
+	ForgeReviewNone                      Key = "forge.review.none"
+	ForgeReviewRequired                  Key = "forge.review.required"
+	ForgeReviewApproved                  Key = "forge.review.approved"
+	ForgeReviewChanges                   Key = "forge.review.changes-requested"
+	ForgeMergeMergeable                  Key = "forge.merge.mergeable"
+	ForgeMergeConflicting                Key = "forge.merge.conflicting"
+	ForgeThreads                         Key = "forge.threads"
+	ForgeIssues                          Key = "forge.issues"
+	ForgeWorktree                        Key = "forge.worktree"
+	ForgeWorktreeName                    Key = "forge.worktree.name"
+	ForgeWorktreeFrom                    Key = "forge.worktree.from"
+	ForgeWorktreeCreate                  Key = "forge.worktree.create"
+	ForgeWorktreeLeave                   Key = "forge.worktree.leave"
+	ForgeWorktreeRestore                 Key = "forge.worktree.restore"
+	ForgeWorktreeStarted                 Key = "forge.worktree.started"
+	ForgeWorktreeBusy                    Key = "forge.worktree.busy"
+	ForgeWorktreeOff                     Key = "forge.worktree.off"
+	ForgeCleanupRunning                  Key = "forge.cleanup.running"
+	ForgeCleanupRetained                 Key = "forge.cleanup.retained"
+	ForgeCleanupUncertain                Key = "forge.cleanup.uncertain"
 	FeatureGuideWebhook                  Key = "feature-guide.webhook"
 	FeatureGuideWebhookDesc              Key = "feature-guide.webhook.description"
 	FeatureGuideTermtools                Key = "feature-guide.termtools"
@@ -1309,6 +1347,13 @@ var keys = []Key{
 	FeatureGuideBrowser, FeatureGuideBrowserDesc, FeatureGuideComputerMCP, FeatureGuideComputerMCPDesc,
 	FeatureGuideHooks, FeatureGuideHooksDesc, FeatureGuideWorktree, FeatureGuideWorktreeDesc,
 	FeatureGuideWebhook, FeatureGuideWebhookDesc, FeatureGuideTermtools, FeatureGuideTermtoolsDesc,
+	FeatureGuideForge, FeatureGuideForgeDesc, ForgeTitle, ForgeEmpty, ForgeRefresh, ForgeLoading,
+	ForgeNoProvider, ForgeReadFailed, ForgeLookupFailed, ForgeUnknown, ForgeStateOpen, ForgeStateDraft,
+	ForgeStateClosed, ForgeStateMerged, ForgeChecksNone, ForgeChecksPending, ForgeChecksPassing, ForgeChecksFailing,
+	ForgeReviewNone, ForgeReviewRequired, ForgeReviewApproved, ForgeReviewChanges, ForgeMergeMergeable, ForgeMergeConflicting,
+	ForgeThreads, ForgeIssues, ForgeWorktree, ForgeWorktreeName, ForgeWorktreeFrom, ForgeWorktreeCreate,
+	ForgeWorktreeLeave, ForgeWorktreeRestore, ForgeWorktreeStarted, ForgeWorktreeBusy, ForgeWorktreeOff, ForgeCleanupRunning,
+	ForgeCleanupRetained, ForgeCleanupUncertain,
 	FeatureGuideAutoreview, FeatureGuideAutoreviewDesc, FeatureGuideRalph, FeatureGuideRalphDesc,
 	FeedbackSessionOpen, FeedbackSessionText, FeedbackAttach, FeedbackSubmit, FeedbackExport, FeedbackNotSent, FeedbackSent, FeedbackNoUpload, FeedbackPending, FeedbackUploading, FeedbackUploadEnded, FeedbackUploadReplaced, FeedbackUploadUnrecorded,
 	FeedbackUp, FeedbackDown, FeedbackClear, FeedbackNote, FeedbackRemark, FeedbackSave, FeedbackCategoryGeneral,

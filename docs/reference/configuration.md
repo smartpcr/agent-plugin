@@ -1114,6 +1114,46 @@ No fields.
 |---|---|---|---|---|
 | `language` | string |  |  |  |
 
+## x.forge.bind
+
+| Field | Kind | Required | Live | Secret |
+|---|---|---|---|---|
+| `discoveryTimeout` | string |  |  |  |
+| `maxScanBytes` | integer |  |  |  |
+
+## x.forge.github
+
+| Field | Kind | Required | Live | Secret |
+|---|---|---|---|---|
+| `hosts` | array or null |  |  |  |
+| `timeout` | string |  |  |  |
+| `maxOutputBytes` | integer |  |  |  |
+| `maxConcurrentRequests` | integer |  |  |  |
+
+## x.forge.gitlab
+
+| Field | Kind | Required | Live | Secret |
+|---|---|---|---|---|
+| `hosts` | array or null |  |  |  |
+| `timeout` | string |  |  |  |
+| `maxOutputBytes` | integer |  |  |  |
+| `maxConcurrentRequests` | integer |  |  |  |
+
+## x.forge.registry
+
+| Field | Kind | Required | Live | Secret |
+|---|---|---|---|---|
+| `activeInterval` | string |  |  |  |
+| `idleInterval` | string |  |  |  |
+| `maxBackoff` | string |  |  |  |
+| `fetchTimeout` | string |  |  |  |
+
+## x.forge.ui
+
+| Field | Kind | Required | Live | Secret |
+|---|---|---|---|---|
+| `refreshThrottle` | string |  |  |  |
+
 ## x.hooks
 
 | Field | Kind | Required | Live | Secret |

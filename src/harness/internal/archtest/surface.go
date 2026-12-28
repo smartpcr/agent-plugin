@@ -82,9 +82,14 @@ var CodeHostReads = map[string][]string{
 	"glab": {"auth status", "ci list", "ci status", "ci view", "mr diff", "mr list", "mr view", "repo view"},
 }
 
+// WorktreeControls are the forge panel's worktree controls (C212): the only routes
+// rule 5 lets x/forge/ui register with a method that writes. Each changes the
+// user's local repository through x/worktree and none reaches a code host.
+var WorktreeControls = []string{"/sessions/{sid}/worktree", "/sessions/{sid}/worktree/leave", "/sessions/{sid}/worktree/restore"}
+
 // SurfaceRules is the table of C242 rules 5, 6, 9 and 10.
 var SurfaceRules = []SurfaceRule{
-	{"M5 rule 5: no code-host writes: x/forge/... registers no write route and draws gh/glab argument vectors only from the closed read list (DH-ADR-38)", noCodeHostWrites},
+	{"M5 rule 5: no code-host writes: x/forge/... registers no write route but x/forge/ui's worktree controls, and draws gh/glab argument vectors only from the closed read list (DH-ADR-38)", noCodeHostWrites},
 	{"M5 rule 6: viewer principal: the access table maps share-viewer to exactly session.open, session.history, session.follow, session.attachment and share.status, a row required once x/sessionshare is in the graph (DH-ADR-37)", viewerOperations},
 	{"M5 rule 9: no model-vendor sign-in: no package registers a sign-in component, callback route or account credential kind but MCP OAuth under /connect/ (DH-ADR-41, INV-M5-11)", noVendorSignIn},
 	{"M5 rule 10: profile immutability from the model: boot/plugins/tool, x/featureguide and no tool body (any function tools.Define or tools.Dynamic wraps) reach config.Service.Apply (DH-ADR-30, INV-M5-7)", noModelPathToApply},
@@ -93,7 +98,8 @@ var SurfaceRules = []SurfaceRule{
 func noCodeHostWrites(s Surface) []string {
 	var bad []string
 	for _, r := range s.Routes {
-		if within(r.Package, ForgePackage) && !slices.Contains(ReadMethods, strings.ToUpper(r.Method)) {
+		control := r.Package == ForgePackage+"/ui" && r.Method == "POST" && slices.Contains(WorktreeControls, r.Path)
+		if within(r.Package, ForgePackage) && !control && !slices.Contains(ReadMethods, strings.ToUpper(r.Method)) {
 			bad = append(bad, fmt.Sprintf("%s registers %s %s: x/forge registers no write route", r.Package, r.Method, r.Path))
 		}
 	}
