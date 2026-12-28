@@ -67,7 +67,7 @@ func (c *child) Result(ctx context.Context) (subagent.Result, error) {
 }
 
 func (c *child) Dispose(ctx context.Context) error {
-	time.Sleep(c.s.closing)
+	<-time.After(c.s.closing)
 	c.s.disposed++
 	c.s.open--
 	close(c.gone)
