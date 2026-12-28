@@ -1,0 +1,283 @@
+run: test TestReleaseClaudeCodeRouteAnswersHeadless
+command: CGO_ENABLED=1 GOWORK=off go -C src/harness test -tags= -race -shuffle=on -v -count=3 -timeout 30m -run '^TestReleaseClaudeCodeRouteAnswersHeadless$' ./internal/boot/builtin
+commit: 1c7ce1d44553316bc689e7b0c8344e591f023df7
+tree: clean
+started: 2026-12-24T08:02:00Z
+-test.shuffle 1798099396963164300
+=== RUN   TestReleaseClaudeCodeRouteAnswersHeadless
+=== RUN   TestReleaseClaudeCodeRouteAnswersHeadless/claude-code
+=== RUN   TestReleaseClaudeCodeRouteAnswersHeadless/no-such-route
+=== RUN   TestReleaseClaudeCodeRouteAnswersHeadless/no-model-flag
+--- PASS: TestReleaseClaudeCodeRouteAnswersHeadless (47.38s)
+    --- PASS: TestReleaseClaudeCodeRouteAnswersHeadless/claude-code (45.58s)
+    --- PASS: TestReleaseClaudeCodeRouteAnswersHeadless/no-such-route (1.80s)
+    --- PASS: TestReleaseClaudeCodeRouteAnswersHeadless/no-model-flag (0.00s)
+=== RUN   TestReleaseClaudeCodeRouteAnswersHeadless
+=== RUN   TestReleaseClaudeCodeRouteAnswersHeadless/claude-code
+=== RUN   TestReleaseClaudeCodeRouteAnswersHeadless/no-such-route
+=== RUN   TestReleaseClaudeCodeRouteAnswersHeadless/no-model-flag
+--- PASS: TestReleaseClaudeCodeRouteAnswersHeadless (4.66s)
+    --- PASS: TestReleaseClaudeCodeRouteAnswersHeadless/claude-code (3.00s)
+    --- PASS: TestReleaseClaudeCodeRouteAnswersHeadless/no-such-route (1.65s)
+    --- PASS: TestReleaseClaudeCodeRouteAnswersHeadless/no-model-flag (0.00s)
+=== RUN   TestReleaseClaudeCodeRouteAnswersHeadless
+=== RUN   TestReleaseClaudeCodeRouteAnswersHeadless/claude-code
+=== RUN   TestReleaseClaudeCodeRouteAnswersHeadless/no-such-route
+=== RUN   TestReleaseClaudeCodeRouteAnswersHeadless/no-model-flag
+--- PASS: TestReleaseClaudeCodeRouteAnswersHeadless (5.07s)
+    --- PASS: TestReleaseClaudeCodeRouteAnswersHeadless/claude-code (3.07s)
+    --- PASS: TestReleaseClaudeCodeRouteAnswersHeadless/no-such-route (2.00s)
+    --- PASS: TestReleaseClaudeCodeRouteAnswersHeadless/no-model-flag (0.00s)
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/boot/builtin	58.782s
+ended: 2026-12-24T08:04:21Z
+exit: 0
+run: test TestEveryReasonHasAStatus
+command: CGO_ENABLED=1 GOWORK=off go -C src/harness test -tags= -race -shuffle=on -v -count=3 -timeout 30m -run '^TestEveryReasonHasAStatus$' ./internal/cli/output
+commit: 1c7ce1d44553316bc689e7b0c8344e591f023df7
+tree: clean
+started: 2026-12-24T08:04:23Z
+-test.shuffle 1798099478677768200
+=== RUN   TestEveryReasonHasAStatus
+    output_test.go:92: ..\..\host\openpath\openpath.go:37:33: openpath/unknown-app has no exit status in output.codes
+    output_test.go:92: ..\..\host\openpath\openpath.go:32:33: openpath/owner-local has no exit status in output.codes
+    output_test.go:92: ..\..\host\openpath\openpath.go:35:35: openpath/unregistered has no exit status in output.codes
+    output_test.go:92: ..\..\host\openpath\openpath.go:41:29: openpath/start-failed has no exit status in output.codes
+    output_test.go:92: ..\..\host\openpath\openpath.go:39:27: openpath/path-refused has no exit status in output.codes
+--- FAIL: TestEveryReasonHasAStatus (2.04s)
+=== RUN   TestEveryReasonHasAStatus
+    output_test.go:92: ..\..\host\openpath\openpath.go:41:29: openpath/start-failed has no exit status in output.codes
+    output_test.go:92: ..\..\host\openpath\openpath.go:37:33: openpath/unknown-app has no exit status in output.codes
+    output_test.go:92: ..\..\host\openpath\openpath.go:32:33: openpath/owner-local has no exit status in output.codes
+    output_test.go:92: ..\..\host\openpath\openpath.go:39:27: openpath/path-refused has no exit status in output.codes
+    output_test.go:92: ..\..\host\openpath\openpath.go:35:35: openpath/unregistered has no exit status in output.codes
+--- FAIL: TestEveryReasonHasAStatus (2.10s)
+=== RUN   TestEveryReasonHasAStatus
+    output_test.go:92: ..\..\host\openpath\openpath.go:39:27: openpath/path-refused has no exit status in output.codes
+    output_test.go:92: ..\..\host\openpath\openpath.go:35:35: openpath/unregistered has no exit status in output.codes
+    output_test.go:92: ..\..\host\openpath\openpath.go:37:33: openpath/unknown-app has no exit status in output.codes
+    output_test.go:92: ..\..\host\openpath\openpath.go:32:33: openpath/owner-local has no exit status in output.codes
+    output_test.go:92: ..\..\host\openpath\openpath.go:41:29: openpath/start-failed has no exit status in output.codes
+--- FAIL: TestEveryReasonHasAStatus (4.04s)
+FAIL
+FAIL	github.com/smartpcr/agent-plugin/src/harness/internal/cli/output	8.256s
+FAIL
+ended: 2026-12-24T08:04:46Z
+exit: 1
+run: test TestCopilotBatchShim
+command: CGO_ENABLED=1 GOWORK=off go -C src/harness test -tags= -race -shuffle=on -v -count=3 -timeout 30m -run '^TestCopilotBatchShim$' ./internal/llm/provider/copilot
+commit: 1c7ce1d44553316bc689e7b0c8344e591f023df7
+tree: clean
+started: 2026-12-24T08:04:48Z
+-test.shuffle 1798099500847848800
+=== RUN   TestCopilotBatchShim
+--- PASS: TestCopilotBatchShim (7.70s)
+=== RUN   TestCopilotBatchShim
+--- PASS: TestCopilotBatchShim (8.12s)
+=== RUN   TestCopilotBatchShim
+--- PASS: TestCopilotBatchShim (6.97s)
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/llm/provider/copilot	23.986s
+ended: 2026-12-24T08:05:24Z
+exit: 0
+run: test TestCataloguesEqualCommittedFiles
+command: CGO_ENABLED=1 GOWORK=off go -C src/harness test -tags= -race -shuffle=on -v -count=3 -timeout 30m -run '^TestCataloguesEqualCommittedFiles$' ./tools/catalog
+commit: 1c7ce1d44553316bc689e7b0c8344e591f023df7
+tree: clean
+started: 2026-12-24T08:05:25Z
+-test.shuffle 1798099541545890700
+=== RUN   TestCataloguesEqualCommittedFiles
+    catalog_test.go:102: services.md differs from the registries of this build; run go -C src/harness generate ./tools/catalog
+--- FAIL: TestCataloguesEqualCommittedFiles (4.03s)
+=== RUN   TestCataloguesEqualCommittedFiles
+    catalog_test.go:102: services.md differs from the registries of this build; run go -C src/harness generate ./tools/catalog
+--- FAIL: TestCataloguesEqualCommittedFiles (4.09s)
+=== RUN   TestCataloguesEqualCommittedFiles
+    catalog_test.go:102: services.md differs from the registries of this build; run go -C src/harness generate ./tools/catalog
+--- FAIL: TestCataloguesEqualCommittedFiles (3.69s)
+FAIL
+FAIL	github.com/smartpcr/agent-plugin/src/harness/tools/catalog	12.518s
+FAIL
+ended: 2026-12-24T08:05:53Z
+exit: 1
+run: test TestRunWritesTheCataloguesIntoOut
+command: CGO_ENABLED=1 GOWORK=off go -C src/harness test -tags= -race -shuffle=on -v -count=3 -timeout 30m -run '^TestRunWritesTheCataloguesIntoOut$' ./tools/catalog
+commit: 1c7ce1d44553316bc689e7b0c8344e591f023df7
+tree: clean
+started: 2026-12-24T08:05:53Z
+-test.shuffle 1798099561202145300
+=== RUN   TestRunWritesTheCataloguesIntoOut
+C:\Users\XIAODO~1.RED\AppData\Local\Temp\TestRunWritesTheCataloguesIntoOut3171929050\001\reference\_index.md
+C:\Users\XIAODO~1.RED\AppData\Local\Temp\TestRunWritesTheCataloguesIntoOut3171929050\001\reference\tools.md
+C:\Users\XIAODO~1.RED\AppData\Local\Temp\TestRunWritesTheCataloguesIntoOut3171929050\001\reference\events.md
+C:\Users\XIAODO~1.RED\AppData\Local\Temp\TestRunWritesTheCataloguesIntoOut3171929050\001\reference\configuration.md
+C:\Users\XIAODO~1.RED\AppData\Local\Temp\TestRunWritesTheCataloguesIntoOut3171929050\001\reference\services.md
+C:\Users\XIAODO~1.RED\AppData\Local\Temp\TestRunWritesTheCataloguesIntoOut3171929050\001\reference\commands.md
+C:\Users\XIAODO~1.RED\AppData\Local\Temp\TestRunWritesTheCataloguesIntoOut3171929050\001\reference\persisted-types.md
+    run_test.go:39: services.md differs from the registries of this build
+flag provided but not defined: -nope
+Usage of catalog:
+  -out string
+    	the catalogues' directory (default "..\\..\\..\\..\\docs\\reference")
+--- FAIL: TestRunWritesTheCataloguesIntoOut (4.21s)
+=== RUN   TestRunWritesTheCataloguesIntoOut
+C:\Users\XIAODO~1.RED\AppData\Local\Temp\TestRunWritesTheCataloguesIntoOut3905781971\001\reference\_index.md
+C:\Users\XIAODO~1.RED\AppData\Local\Temp\TestRunWritesTheCataloguesIntoOut3905781971\001\reference\tools.md
+C:\Users\XIAODO~1.RED\AppData\Local\Temp\TestRunWritesTheCataloguesIntoOut3905781971\001\reference\events.md
+C:\Users\XIAODO~1.RED\AppData\Local\Temp\TestRunWritesTheCataloguesIntoOut3905781971\001\reference\configuration.md
+C:\Users\XIAODO~1.RED\AppData\Local\Temp\TestRunWritesTheCataloguesIntoOut3905781971\001\reference\services.md
+C:\Users\XIAODO~1.RED\AppData\Local\Temp\TestRunWritesTheCataloguesIntoOut3905781971\001\reference\commands.md
+C:\Users\XIAODO~1.RED\AppData\Local\Temp\TestRunWritesTheCataloguesIntoOut3905781971\001\reference\persisted-types.md
+    run_test.go:39: services.md differs from the registries of this build
+flag provided but not defined: -nope
+Usage of catalog:
+  -out string
+    	the catalogues' directory (default "..\\..\\..\\..\\docs\\reference")
+--- FAIL: TestRunWritesTheCataloguesIntoOut (3.78s)
+=== RUN   TestRunWritesTheCataloguesIntoOut
+C:\Users\XIAODO~1.RED\AppData\Local\Temp\TestRunWritesTheCataloguesIntoOut118855994\001\reference\_index.md
+C:\Users\XIAODO~1.RED\AppData\Local\Temp\TestRunWritesTheCataloguesIntoOut118855994\001\reference\tools.md
+C:\Users\XIAODO~1.RED\AppData\Local\Temp\TestRunWritesTheCataloguesIntoOut118855994\001\reference\events.md
+C:\Users\XIAODO~1.RED\AppData\Local\Temp\TestRunWritesTheCataloguesIntoOut118855994\001\reference\configuration.md
+C:\Users\XIAODO~1.RED\AppData\Local\Temp\TestRunWritesTheCataloguesIntoOut118855994\001\reference\services.md
+C:\Users\XIAODO~1.RED\AppData\Local\Temp\TestRunWritesTheCataloguesIntoOut118855994\001\reference\commands.md
+C:\Users\XIAODO~1.RED\AppData\Local\Temp\TestRunWritesTheCataloguesIntoOut118855994\001\reference\persisted-types.md
+    run_test.go:39: services.md differs from the registries of this build
+flag provided but not defined: -nope
+Usage of catalog:
+  -out string
+    	the catalogues' directory (default "..\\..\\..\\..\\docs\\reference")
+--- FAIL: TestRunWritesTheCataloguesIntoOut (4.21s)
+FAIL
+FAIL	github.com/smartpcr/agent-plugin/src/harness/tools/catalog	12.769s
+FAIL
+ended: 2026-12-24T08:06:13Z
+exit: 1
+run: coverage TestEveryReasonHasAStatus
+command: GOWORK=off go -C src/harness test -c -tags= -cover -covermode=set '-coverpkg=./...' -o E:\work\lanes\s313-alone-win-1c7ce1d-20261224T0529Z-cov-6\alone.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/cli/output
+command: GOWORK=off E:\work\lanes\s313-alone-win-1c7ce1d-20261224T0529Z-cov-6\alone.test.exe '-test.v' '-test.count=3' '-test.timeout=10m0s' '-test.skip=^TestBudget' '-test.run=^TestEveryReasonHasAStatus$' '-test.gocoverdir=E:\work\lanes\s313-alone-win-1c7ce1d-20261224T0529Z-cov-6\covdata'
+GOCOVERDIR: E:\work\lanes\s313-alone-win-1c7ce1d-20261224T0529Z-cov-6\covdata
+commit: 1c7ce1d44553316bc689e7b0c8344e591f023df7
+tree: clean
+started: 2026-12-24T08:06:13Z
+=== RUN   TestEveryReasonHasAStatus
+    output_test.go:92: ..\..\host\openpath\openpath.go:39:27: openpath/path-refused has no exit status in output.codes
+    output_test.go:92: ..\..\host\openpath\openpath.go:41:29: openpath/start-failed has no exit status in output.codes
+    output_test.go:92: ..\..\host\openpath\openpath.go:32:33: openpath/owner-local has no exit status in output.codes
+    output_test.go:92: ..\..\host\openpath\openpath.go:37:33: openpath/unknown-app has no exit status in output.codes
+    output_test.go:92: ..\..\host\openpath\openpath.go:35:35: openpath/unregistered has no exit status in output.codes
+--- FAIL: TestEveryReasonHasAStatus (0.37s)
+=== RUN   TestEveryReasonHasAStatus
+    output_test.go:92: ..\..\host\openpath\openpath.go:35:35: openpath/unregistered has no exit status in output.codes
+    output_test.go:92: ..\..\host\openpath\openpath.go:39:27: openpath/path-refused has no exit status in output.codes
+    output_test.go:92: ..\..\host\openpath\openpath.go:41:29: openpath/start-failed has no exit status in output.codes
+    output_test.go:92: ..\..\host\openpath\openpath.go:32:33: openpath/owner-local has no exit status in output.codes
+    output_test.go:92: ..\..\host\openpath\openpath.go:37:33: openpath/unknown-app has no exit status in output.codes
+--- FAIL: TestEveryReasonHasAStatus (0.42s)
+=== RUN   TestEveryReasonHasAStatus
+    output_test.go:92: ..\..\host\openpath\openpath.go:32:33: openpath/owner-local has no exit status in output.codes
+    output_test.go:92: ..\..\host\openpath\openpath.go:39:27: openpath/path-refused has no exit status in output.codes
+    output_test.go:92: ..\..\host\openpath\openpath.go:41:29: openpath/start-failed has no exit status in output.codes
+    output_test.go:92: ..\..\host\openpath\openpath.go:37:33: openpath/unknown-app has no exit status in output.codes
+    output_test.go:92: ..\..\host\openpath\openpath.go:35:35: openpath/unregistered has no exit status in output.codes
+--- FAIL: TestEveryReasonHasAStatus (0.33s)
+FAIL
+coverage: 1.0% of statements in ./...
+ended: 2026-12-24T08:06:17Z
+exit: 1
+run: coverage TestFenceHoldsThroughASwappedLink
+command: GOWORK=off go -C src/harness test -c -tags= -cover -covermode=set '-coverpkg=./...' -o E:\work\lanes\s313-alone-win-1c7ce1d-20261224T0529Z-cov-7\alone.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/world/fs/local
+command: GOWORK=off E:\work\lanes\s313-alone-win-1c7ce1d-20261224T0529Z-cov-7\alone.test.exe '-test.v' '-test.count=3' '-test.timeout=10m0s' '-test.skip=^TestBudget' '-test.run=^TestFenceHoldsThroughASwappedLink$' '-test.gocoverdir=E:\work\lanes\s313-alone-win-1c7ce1d-20261224T0529Z-cov-7\covdata'
+GOCOVERDIR: E:\work\lanes\s313-alone-win-1c7ce1d-20261224T0529Z-cov-7\covdata
+commit: 1c7ce1d44553316bc689e7b0c8344e591f023df7
+tree: clean
+started: 2026-12-24T08:06:17Z
+=== RUN   TestFenceHoldsThroughASwappedLink
+    local_test.go:139: swap race uses a junction for R/sub -> O
+    local_test.go:244: swaps=1000 linked=1000 swapErrors=2646 assistedMoves=71 writes=map[fs/sandbox-denied:10 written:356]
+--- PASS: TestFenceHoldsThroughASwappedLink (17.35s)
+=== RUN   TestFenceHoldsThroughASwappedLink
+    local_test.go:139: swap race uses a junction for R/sub -> O
+    local_test.go:244: swaps=1000 linked=1000 swapErrors=924 assistedMoves=49 writes=map[fs/sandbox-denied:1 written:74]
+--- PASS: TestFenceHoldsThroughASwappedLink (12.07s)
+=== RUN   TestFenceHoldsThroughASwappedLink
+    local_test.go:139: swap race uses a junction for R/sub -> O
+    local_test.go:244: swaps=1000 linked=1000 swapErrors=2135 assistedMoves=66 writes=map[fs/sandbox-denied:14 written:282]
+--- PASS: TestFenceHoldsThroughASwappedLink (21.03s)
+PASS
+coverage: 10.3% of statements in ./...
+ended: 2026-12-24T08:07:15Z
+exit: 0
+run: coverage TestCataloguesEqualCommittedFiles
+command: GOWORK=off go -C src/harness test -c -tags= -cover -covermode=set '-coverpkg=./...' -o E:\work\lanes\s313-alone-win-1c7ce1d-20261224T0529Z-cov-8\alone.test.exe github.com/smartpcr/agent-plugin/src/harness/tools/catalog
+command: GOWORK=off E:\work\lanes\s313-alone-win-1c7ce1d-20261224T0529Z-cov-8\alone.test.exe '-test.v' '-test.count=3' '-test.timeout=10m0s' '-test.skip=^TestBudget' '-test.run=^TestCataloguesEqualCommittedFiles$' '-test.gocoverdir=E:\work\lanes\s313-alone-win-1c7ce1d-20261224T0529Z-cov-8\covdata'
+GOCOVERDIR: E:\work\lanes\s313-alone-win-1c7ce1d-20261224T0529Z-cov-8\covdata
+commit: 1c7ce1d44553316bc689e7b0c8344e591f023df7
+tree: clean
+started: 2026-12-24T08:07:16Z
+=== RUN   TestCataloguesEqualCommittedFiles
+    catalog_test.go:102: services.md differs from the registries of this build; run go -C src/harness generate ./tools/catalog
+--- FAIL: TestCataloguesEqualCommittedFiles (3.12s)
+=== RUN   TestCataloguesEqualCommittedFiles
+    catalog_test.go:102: services.md differs from the registries of this build; run go -C src/harness generate ./tools/catalog
+--- FAIL: TestCataloguesEqualCommittedFiles (3.10s)
+=== RUN   TestCataloguesEqualCommittedFiles
+    catalog_test.go:102: services.md differs from the registries of this build; run go -C src/harness generate ./tools/catalog
+--- FAIL: TestCataloguesEqualCommittedFiles (3.48s)
+FAIL
+coverage: 8.4% of statements in ./...
+ended: 2026-12-24T08:08:11Z
+exit: 1
+run: coverage TestRunWritesTheCataloguesIntoOut
+command: GOWORK=off go -C src/harness test -c -tags= -cover -covermode=set '-coverpkg=./...' -o E:\work\lanes\s313-alone-win-1c7ce1d-20261224T0529Z-cov-9\alone.test.exe github.com/smartpcr/agent-plugin/src/harness/tools/catalog
+command: GOWORK=off E:\work\lanes\s313-alone-win-1c7ce1d-20261224T0529Z-cov-9\alone.test.exe '-test.v' '-test.count=3' '-test.timeout=10m0s' '-test.skip=^TestBudget' '-test.run=^TestRunWritesTheCataloguesIntoOut$' '-test.gocoverdir=E:\work\lanes\s313-alone-win-1c7ce1d-20261224T0529Z-cov-9\covdata'
+GOCOVERDIR: E:\work\lanes\s313-alone-win-1c7ce1d-20261224T0529Z-cov-9\covdata
+commit: 1c7ce1d44553316bc689e7b0c8344e591f023df7
+tree: clean
+started: 2026-12-24T08:08:11Z
+=== RUN   TestRunWritesTheCataloguesIntoOut
+C:\Users\XIAODO~1.RED\AppData\Local\Temp\TestRunWritesTheCataloguesIntoOut3235013810\001\reference\_index.md
+C:\Users\XIAODO~1.RED\AppData\Local\Temp\TestRunWritesTheCataloguesIntoOut3235013810\001\reference\tools.md
+C:\Users\XIAODO~1.RED\AppData\Local\Temp\TestRunWritesTheCataloguesIntoOut3235013810\001\reference\events.md
+C:\Users\XIAODO~1.RED\AppData\Local\Temp\TestRunWritesTheCataloguesIntoOut3235013810\001\reference\configuration.md
+C:\Users\XIAODO~1.RED\AppData\Local\Temp\TestRunWritesTheCataloguesIntoOut3235013810\001\reference\services.md
+C:\Users\XIAODO~1.RED\AppData\Local\Temp\TestRunWritesTheCataloguesIntoOut3235013810\001\reference\commands.md
+C:\Users\XIAODO~1.RED\AppData\Local\Temp\TestRunWritesTheCataloguesIntoOut3235013810\001\reference\persisted-types.md
+    run_test.go:39: services.md differs from the registries of this build
+flag provided but not defined: -nope
+Usage of catalog:
+  -out string
+    	the catalogues' directory (default "..\\..\\..\\..\\docs\\reference")
+--- FAIL: TestRunWritesTheCataloguesIntoOut (3.99s)
+=== RUN   TestRunWritesTheCataloguesIntoOut
+C:\Users\XIAODO~1.RED\AppData\Local\Temp\TestRunWritesTheCataloguesIntoOut1072339832\001\reference\_index.md
+C:\Users\XIAODO~1.RED\AppData\Local\Temp\TestRunWritesTheCataloguesIntoOut1072339832\001\reference\tools.md
+C:\Users\XIAODO~1.RED\AppData\Local\Temp\TestRunWritesTheCataloguesIntoOut1072339832\001\reference\events.md
+C:\Users\XIAODO~1.RED\AppData\Local\Temp\TestRunWritesTheCataloguesIntoOut1072339832\001\reference\configuration.md
+C:\Users\XIAODO~1.RED\AppData\Local\Temp\TestRunWritesTheCataloguesIntoOut1072339832\001\reference\services.md
+C:\Users\XIAODO~1.RED\AppData\Local\Temp\TestRunWritesTheCataloguesIntoOut1072339832\001\reference\commands.md
+C:\Users\XIAODO~1.RED\AppData\Local\Temp\TestRunWritesTheCataloguesIntoOut1072339832\001\reference\persisted-types.md
+    run_test.go:39: services.md differs from the registries of this build
+flag provided but not defined: -nope
+Usage of catalog:
+  -out string
+    	the catalogues' directory (default "..\\..\\..\\..\\docs\\reference")
+--- FAIL: TestRunWritesTheCataloguesIntoOut (3.23s)
+=== RUN   TestRunWritesTheCataloguesIntoOut
+C:\Users\XIAODO~1.RED\AppData\Local\Temp\TestRunWritesTheCataloguesIntoOut1631993013\001\reference\_index.md
+C:\Users\XIAODO~1.RED\AppData\Local\Temp\TestRunWritesTheCataloguesIntoOut1631993013\001\reference\tools.md
+C:\Users\XIAODO~1.RED\AppData\Local\Temp\TestRunWritesTheCataloguesIntoOut1631993013\001\reference\events.md
+C:\Users\XIAODO~1.RED\AppData\Local\Temp\TestRunWritesTheCataloguesIntoOut1631993013\001\reference\configuration.md
+C:\Users\XIAODO~1.RED\AppData\Local\Temp\TestRunWritesTheCataloguesIntoOut1631993013\001\reference\services.md
+C:\Users\XIAODO~1.RED\AppData\Local\Temp\TestRunWritesTheCataloguesIntoOut1631993013\001\reference\commands.md
+C:\Users\XIAODO~1.RED\AppData\Local\Temp\TestRunWritesTheCataloguesIntoOut1631993013\001\reference\persisted-types.md
+    run_test.go:39: services.md differs from the registries of this build
+flag provided but not defined: -nope
+Usage of catalog:
+  -out string
+    	the catalogues' directory (default "..\\..\\..\\..\\docs\\reference")
+--- FAIL: TestRunWritesTheCataloguesIntoOut (3.83s)
+FAIL
+coverage: 8.4% of statements in ./...
+ended: 2026-12-24T08:08:28Z
+exit: 1
