@@ -890,6 +890,19 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   `GOWORK=off go -C src/harness test -v -count=1 -timeout 30m -tags e2e -run '^TestE2E_evidence_record_repair_recovery_oar_stub_spawn_and_ralph_guide_repair_on_main$' ./test/e2e/harness-DSH-M5/`.
   The recorded run is the same command with `./...` (P-209 (7)). Its output is not committed (P-195 (3)): it is
   quoted in a comment on #996, which its body names, under *Filtered e2e command (P-195)*.
+- `evidence_record_repair_recovery_browser_and_sandbox_start_limit_test_repair_on_main` (prefix `bsl`) proves Stage
+  22.12 (P-257): `TestDeafBrowserIsStopped` tries again with one minute when its browser did not start within five
+  seconds, and the sandbox component test runs with one-minute limits. Scenarios 1 to 3 run P-257 (2)'s commands in a
+  clean worktree of merged #1001's head, on the Windows lane host only; elsewhere they fail. Scenario 1 delays the
+  browser by 20 s, in the merge base's test and in the head's. Scenario 2 takes the stop out of `Open`, wants both
+  processes and the profile named, and checks by pid and start that neither still runs; one that does is stopped when
+  the suite ends. Scenario 4 checks the change against git and #1001's *Start limit repair (P-257)* block, whose quoted
+  runs the same judges read; only it needs a signed-in `gh`. All need a full-history clone; scenarios 1 and 4 fetch
+  `origin/main`. No real browser runs. The suite uses `mcr`'s command runner, `gh` reads and step trace, `pts`'s
+  worktree and `tcr`'s overlay. `TestBsl*` hold the negative cases:
+  `GOWORK=off go -C src/harness test -v -count=1 -timeout 30m -tags e2e -run '^TestE2E_evidence_record_repair_recovery_browser_and_sandbox_start_limit_test_repair_on_main$' ./test/e2e/harness-DSH-M5/`.
+  The recorded run is the same command with `./...` (P-209 (7)). Its output is not committed (P-195 (3)): it is
+  quoted in the body of #1001 under *Filtered e2e command (P-195)*.
 - `external_children_client_tools_connectors_and_authored_plugins_plugin_and_connector_guarded_rehearsal`
   (prefix `pcg`) proves Stage 5.10 (DH-S-52, P-213, P-214). The sign-out scenarios run `mcp.fleet`, the
   connections page's routes and a stored session in process, on the kit's stub MCP servers and fake issuer.

@@ -1,0 +1,23 @@
+command: GOWORK=off go -C tools/harness-gate test -count=1 -timeout 30m -p=8 -skip '^(TestBudget|TestStageFailureBeforeReadyReprobesOnce$|TestRepositoryPassesEveryGate$)' ./...
+commit: 8ff61cc7a60c2d0f8855c663886006c2f1188379
+tree: clean
+started: 2026-12-23T08:10:24Z
+--- FAIL: TestReplayCheckStopsTheTree (12.60s)
+    --- FAIL: TestReplayCheckStopsTheTree/exits (6.60s)
+        replaycheck_test.go:136: check of a dsh that exits = unlinkat C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-replay-2255048917: The process cannot access the file because it is being used by another process.
+FAIL
+FAIL	github.com/smartpcr/agent-plugin/tools/harness-gate	1414.220s
+ok  	github.com/smartpcr/agent-plugin/tools/harness-gate/acceptance	83.318s
+ok  	github.com/smartpcr/agent-plugin/tools/harness-gate/analyzers	54.437s
+ok  	github.com/smartpcr/agent-plugin/tools/harness-gate/candidate	46.061s
+ok  	github.com/smartpcr/agent-plugin/tools/harness-gate/closure	58.110s
+ok  	github.com/smartpcr/agent-plugin/tools/harness-gate/guarded	3.103s
+ok  	github.com/smartpcr/agent-plugin/tools/harness-gate/inputs	58.198s
+ok  	github.com/smartpcr/agent-plugin/tools/harness-gate/modcheck	499.490s
+ok  	github.com/smartpcr/agent-plugin/tools/harness-gate/publish	321.823s
+ok  	github.com/smartpcr/agent-plugin/tools/harness-gate/sandboxstatus	2.816s
+ok  	github.com/smartpcr/agent-plugin/tools/harness-gate/surface	100.442s
+ok  	github.com/smartpcr/agent-plugin/tools/harness-gate/variants	8.395s
+FAIL
+ended: 2026-12-23T08:34:18Z
+exit: 1

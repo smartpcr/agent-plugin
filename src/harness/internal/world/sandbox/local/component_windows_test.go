@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite"
@@ -36,7 +37,9 @@ func TestComponentGrantsWithDatabaseProvidedAfterLoad(t *testing.T) {
 
 	root := cordis.New()
 	t.Cleanup(root.Dispose)
-	f, err := root.Use(local.Component, local.Config{})
+	// The limits are not under test, and the probe and the start each run this
+	// test binary again, which can take longer than the default 5 s on a loaded host.
+	f, err := root.Use(local.Component, local.Config{ProbeTimeout: time.Minute, LaunchTimeout: time.Minute})
 	if err != nil {
 		t.Fatal(err)
 	}

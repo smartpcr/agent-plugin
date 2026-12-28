@@ -1,0 +1,29 @@
+run: self TestReplayCheckStopsTheTree
+command: GOWORK=off go -C tools/harness-gate test -v -count=3 -timeout 30m -p=8 -skip '^(TestBudget|TestStageFailureBeforeReadyReprobesOnce$|TestRepositoryPassesEveryGate$)' -run '^TestReplayCheckStopsTheTree$' .
+commit: 8ff61cc7a60c2d0f8855c663886006c2f1188379
+tree: clean
+started: 2026-12-23T09:40:30Z
+=== RUN   TestReplayCheckStopsTheTree
+=== RUN   TestReplayCheckStopsTheTree/hangs
+=== RUN   TestReplayCheckStopsTheTree/exits
+--- PASS: TestReplayCheckStopsTheTree (14.90s)
+    --- PASS: TestReplayCheckStopsTheTree/hangs (6.00s)
+    --- PASS: TestReplayCheckStopsTheTree/exits (8.90s)
+=== RUN   TestReplayCheckStopsTheTree
+=== RUN   TestReplayCheckStopsTheTree/hangs
+=== RUN   TestReplayCheckStopsTheTree/exits
+--- PASS: TestReplayCheckStopsTheTree (12.01s)
+    --- PASS: TestReplayCheckStopsTheTree/hangs (6.00s)
+    --- PASS: TestReplayCheckStopsTheTree/exits (6.00s)
+=== RUN   TestReplayCheckStopsTheTree
+=== RUN   TestReplayCheckStopsTheTree/hangs
+=== RUN   TestReplayCheckStopsTheTree/exits
+    replaycheck_test.go:136: check of a dsh that exits = unlinkat C:\Users\XIAODO~1.RED\AppData\Local\Temp\harness-gate-replay-440906787: The process cannot access the file because it is being used by another process.
+--- FAIL: TestReplayCheckStopsTheTree (12.02s)
+    --- PASS: TestReplayCheckStopsTheTree/hangs (6.00s)
+    --- FAIL: TestReplayCheckStopsTheTree/exits (6.01s)
+FAIL
+FAIL	github.com/smartpcr/agent-plugin/tools/harness-gate	39.936s
+FAIL
+ended: 2026-12-23T09:41:45Z
+exit: 1
