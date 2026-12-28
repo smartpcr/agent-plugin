@@ -172,12 +172,16 @@ func (e *env) isolated(id string, creator agent.Ref) subagent.Spec {
 	return s
 }
 
-// settledSoon is settled with the time real Git needs on a loaded machine.
+// settledSoon is settled with the time real processes need on a loaded machine.
 func settledSoon(t *testing.T, a subagent.Activation) subagent.Result {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(bg, time.Minute)
+	ctx, cancel := eventContext(t)
 	defer cancel()
-	return must(a.Result(ctx))
+	r, err := a.Result(ctx)
+	if err != nil {
+		t.Fatalf("result: %v", err)
+	}
+	return r
 }
 
 // DH-D-SUBAGENT-10: an isolated child edits a.txt on a branch and in a checkout
