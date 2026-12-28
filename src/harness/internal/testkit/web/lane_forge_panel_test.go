@@ -104,7 +104,7 @@ func TestLaneForgePanelUpdatesWithoutReload(t *testing.T) {
 		t.Fatalf("open the session panel: %v", err)
 	}
 	card := func(checks string) string {
-		return `(() => { const c = document.querySelector('#sp-forge .fg-card'); return c?.dataset.checks === '` + checks + `' && c.offsetParent !== null; })()`
+		return `(() => { const c = document.querySelector('#sp-forge .fg-card'); return c?.dataset.checks === '` + checks + `' && c.offsetParent !== null && c.querySelector('.fg-checks')?.innerText.trim() === 'Checks ` + checks + `'; })()`
 	}
 	views := func(since time.Time) int {
 		n := 0
@@ -144,7 +144,7 @@ func TestLaneForgePanelUpdatesWithoutReload(t *testing.T) {
 	}
 	r.kept(t, "the status update")
 	if ok, err := scenario.Eval[bool](r.b, `(() => { const w = document.querySelector('#forge-worktree'), b = w?.querySelector('#forge-worktree-leave'); `+
-		`return w?.querySelector('[data-worktree]')?.textContent.includes('dsh-lane') && b?.offsetParent !== null; })()`); err != nil || !ok {
+		`return w?.querySelector('[data-worktree]')?.textContent.includes('dsh-lane') && b != null && b.offsetParent !== null; })()`); err != nil || !ok {
 		t.Errorf("the panel does not show the bound worktree's controls (%v)", err)
 	}
 

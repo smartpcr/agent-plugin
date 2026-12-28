@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/conversation"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/listen"
@@ -25,10 +27,12 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/views"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/kv"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/golden"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/nav"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/sessionpanel"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/shell"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/egress"
@@ -108,6 +112,9 @@ type trees struct {
 	fold     views.Handle[worktree.State]
 	mu       sync.Mutex
 	pending  []worktree.Op
+	removed  []worktree.Op
+	during   func() // runs inside Create
+	checkout worktree.Checkout
 	err      error
 	calls    []string
 	broken   atomic.Bool
@@ -135,6 +142,37 @@ func (w *trees) Pending(context.Context, session.ID) ([]worktree.Op, error) {
 	return w.pending, nil
 }
 
+func (w *trees) Removed(context.Context, session.ID) ([]worktree.Op, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.removed, nil
+}
+
+func (w *trees) Inspect(context.Context, session.ID) (worktree.Checkout, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.checkout.Path == "" {
+		return worktree.Checkout{}, herr.New(worktree.CodeNotRepository, "no repository")
+	}
+	return w.checkout, nil
+}
+
+func (w *trees) Bases(_ context.Context, _ session.ID, query string, limit int) ([]string, error) {
+	if query == "none" {
+		return nil, herr.New(worktree.CodeNotRepository, "no repository")
+	}
+	return []string{query + "/<a>"}[:min(1, limit)], nil
+}
+
+// idle is a registry in which every session has an agent that runs no turn.
+type idle struct{ agent.Registry }
+
+func (idle) Get(session.ID) (agent.Agent, bool) { return idler{}, true }
+
+type idler struct{ agent.Agent }
+
+func (idler) Maintain(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) }
+
 func (w *trees) call(s string) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -143,6 +181,9 @@ func (w *trees) call(s string) error {
 }
 
 func (w *trees) Create(_ context.Context, id session.ID, r worktree.CreateRequest) (worktree.Payload, error) {
+	if w.during != nil {
+		w.during()
+	}
 	return worktree.Payload{}, w.call("create " + string(id) + " " + r.Name + " " + r.From)
 }
 
@@ -177,13 +218,20 @@ type setup struct {
 	// providers are the code hosts; nil is the fake read of app.gh.
 	providers []forge.Provider
 	commands  func(*app) conversation.Commands
+	// home, when set, is the home of the real worktree service.
+	home *home.Layout
 }
 
 func mount(t *testing.T, withTrees bool) *app { return mountWith(t, setup{trees: withTrees}) }
 
 func mountWith(t *testing.T, with setup) *app {
 	t.Helper()
-	db := must(sqlite.Open(bg, filepath.Join(t.TempDir(), "dsh.db")))
+	var db *sqlite.Store
+	if with.home != nil {
+		db = must(sqlite.OpenHome(bg, *with.home))
+	} else {
+		db = must(sqlite.Open(bg, filepath.Join(t.TempDir(), "dsh.db")))
+	}
 	t.Cleanup(func() { _ = db.Close(bg) })
 	root := testkit.Tree(t)
 	t.Cleanup(func() { root.Dispose() })
@@ -202,8 +250,15 @@ func mountWith(t *testing.T, with setup) *app {
 	if with.trees {
 		a.trees = &trees{sessions: a.sessions, views: reg, fold: must(views.Ensure(reg, worktree.FoldView()))}
 		must(worktree.Key.Provide(root, worktree.Service(a.trees)))
+		if with.commands == nil {
+			must(agent.Agents.Provide(root, agent.Registry(idle{})))
+		}
 	}
-	for _, name := range []string{sessionpanel.RegionSection, sessionpanel.RegionEnvironment} {
+	if with.home != nil {
+		a.realTrees()
+	}
+	a.routes.SetActivator(awake{})
+	for _, name := range []string{sessionpanel.RegionSection, sessionpanel.RegionEnvironment, shell.RegionMain, nav.RegionMark} {
 		if err := a.sh.Declare(root, shell.Region{Name: name, Kind: shell.List}); err != nil {
 			t.Fatal(err)
 		}
@@ -337,6 +392,7 @@ func TestPanelRender(t *testing.T) {
 	a.refresh()
 	got := strings.ReplaceAll(a.draw(a.who, "s1"), filepath.Join(dir, "wt"), "/repo/wt")
 	got += regexp.MustCompile(`(name="requestId" value=")[0-9a-f]{32}"`).ReplaceAllString(a.changes("s1"), `${1}REQUEST"`)
+	got = regexp.MustCompile(`<time datetime="[^"]+">As of [^<]+</time>`).ReplaceAllString(got, `<time datetime="STAMP">As of MINUTE</time>`)
 	golden.Assert(t, "forge_panel", strings.ReplaceAll(got, "><", ">\n<")+"\n")
 
 	if s := a.draw(access.Principal{Kind: "peer", ID: "p2"}, "s1"); s != "" {
@@ -364,6 +420,17 @@ func TestCardStates(t *testing.T) {
 	a.gh.set(forge.Result{Failure: &forge.Failure{Reason: forge.ReasonUnauthenticated, Message: "not signed in", SignIn: "gh auth login"}})
 	a.refresh()
 	has(t, a.draw(a.who, "s1"), "not signed in", "<code>gh auth login</code>")
+	// A read that fails keeps the last status, with the time it is from.
+	a.gh.set(forge.Result{Snapshot: snapshot()})
+	a.refresh()
+	at := regexp.MustCompile(`<time datetime="[^"]+">As of \d{4}-\d\d-\d\d \d\d:\d\d UTC</time>`)
+	read := at.FindString(a.draw(a.who, "s1"))
+	a.gh.set(forge.Result{Failure: &forge.Failure{Reason: forge.ReasonRateLimited, Message: "slow down"}})
+	a.refresh()
+	if body = a.draw(a.who, "s1"); read == "" || at.FindString(body) != read {
+		t.Errorf("after a failed read the card is as of %q, want %q", at.FindString(body), read)
+	}
+	has(t, body, "slow down", "Checks pending", "Unresolved threads: 2&#43;")
 	if rec := a.do("POST", "/sessions/s1/worktree", true, nil); rec.Code != http.StatusNotFound {
 		t.Errorf("a control without the worktree service answered %d", rec.Code)
 	}
@@ -448,7 +515,9 @@ func TestWorktreeControls(t *testing.T) {
 	a := mount(t, true)
 	h := a.session("s1")
 	a.trees.pending = []worktree.Op{{ID: "op1", State: worktree.Uncertain, Path: "/repo/x", Error: "git <died>"}, {ID: "op2", State: worktree.Retained, Path: "/repo/y", Reason: "dirty"}}
+	a.trees.removed = []worktree.Op{{ID: "op3", State: worktree.Removed, Path: "/repo/z"}}
 	body := a.draw(a.who, "s1")
+	has(t, body, "Removed: <code>/repo/z</code>", `value="op3"`)
 	has(t, body, `id="forge-worktree-create"`, `data-op="op1" data-state="uncertain"`, "git &lt;died&gt;", `value="op1"`, `data-op="op2"`)
 	if strings.Contains(body, `value="op2"`) {
 		t.Errorf("a retained checkout offers restore:\n%s", body)
@@ -467,8 +536,9 @@ func TestWorktreeControls(t *testing.T) {
 	}
 	post("", http.StatusNoContent, "name", "fix", "from", "main")
 	post("/restore", http.StatusNoContent, "op", "op1")
+	post("/restore", http.StatusNoContent, "op", "op3")
 	post("/leave", http.StatusNoContent)
-	if got, want := strings.Join(a.trees.calls, "; "), "create s1 fix main; restore s1 op1; exit s1"; got != want {
+	if got, want := strings.Join(a.trees.calls, "; "), "create s1 fix main; restore s1 op1; restore s1 op3; exit s1"; got != want {
 		t.Fatalf("calls %q, want %q", got, want)
 	}
 	post("/restore", http.StatusUnprocessableEntity)
@@ -477,6 +547,7 @@ func TestWorktreeControls(t *testing.T) {
 		a.trees.err = herr.New(code, "refused by the service")
 		post("", want)
 	}
+	post("/dismiss", http.StatusNoContent)
 	a.trees.err = errors.New("internal words")
 	if s := post("/leave", http.StatusInternalServerError); strings.Contains(s, "internal words") {
 		t.Errorf("an internal failure is shown: %s", s)
@@ -504,7 +575,6 @@ func TestWorktreeControls(t *testing.T) {
 		t.Fatal(err)
 	}
 	post("", http.StatusConflict)
-	post("/leave", http.StatusNoContent)
 }
 
 func TestConfigRefusesANegativeThrottle(t *testing.T) {
@@ -584,6 +654,30 @@ func TestOpenPanelFollows(t *testing.T) {
 		a.trees.mu.Unlock()
 		worktree.CleanupChanged.Notify(a.root, worktree.CleanupArgs{Session: "s1", Op: "op9"})
 		wait("the cleanup", `data-op="op9"`)
+
+		// The checkout is read as a worktree event or a change of its HEAD says so,
+		// and a count that changes leaves the ask form alone.
+		head := filepath.Join(t.TempDir(), "HEAD")
+		inspected := func(c worktree.Checkout) {
+			c.Path, c.Head = "/repo/wt", head
+			a.trees.mu.Lock()
+			defer a.trees.mu.Unlock()
+			a.trees.checkout = c
+		}
+		inspected(worktree.Checkout{Branch: "dsh-fix", Upstream: "origin/dsh-fix", Ahead: 2, Behind: 1, Changed: 3})
+		a.enter(h, t.TempDir())
+		wait("the checkout", `<span class="fg-branch">dsh-fix</span> <span class="fg-upstream" title="origin/dsh-fix">2 ahead, 1 behind</span>`)
+		wait("the count", `id="forge-changes-count" hx-swap-oob="true">Changed files: 3</span>`)
+		inspected(worktree.Checkout{Commit: "0123456789abcdef", Changed: 9, Truncated: true})
+		if err := os.WriteFile(head, []byte("0123456789abcdef"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		<-time.After(6 * time.Second) // virtual: a look at HEAD
+		wait("the switched checkout", "Detached at 01234567")
+		wait("a count Git cut short", "Changed files: 9&#43;")
+		if strings.Contains(w.raw(), "requestId") {
+			t.Errorf("an inspection redrew the ask form")
+		}
 
 		// Controls that cannot be read leave the cards following.
 		a.trees.broken.Store(true)

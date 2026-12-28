@@ -24,6 +24,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/scope"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/workdir"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/model"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/procwait"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/stubforge"
@@ -143,6 +144,8 @@ func TestBindingControls(t *testing.T) {
 	for _, method := range []string{"POST", "DELETE"} {
 		a.refused(method, bindings, url.Values{"url": {pr7}})
 	}
+	// The address is bind's to judge, however long its query is.
+	a.binding("POST", pr7+"?q="+strings.Repeat("x", 4096), http.StatusSeeOther, "", three)
 	if got := a.bound("s1"); got != three {
 		t.Errorf("a refused request changed the log to %q", got)
 	}
@@ -222,38 +225,74 @@ func (awake) Defers(*web.Request) bool             { return false }
 func (awake) Live(context.Context, string) bool    { return true }
 func (awake) Resume(context.Context, string) error { return nil }
 
-// TestAskCreate: the control queues the catalogue's one message to the agent of a
-// root session, once per request id (P-259 (2) and (4)).
-func TestAskCreate(t *testing.T) {
-	const route vocab.RouteID = "r/a"
-	stub, providers := stubs(t)
-	tr := model.NewTransport(t, model.Reply("done"))
-	var agents agent.Registry
-	var cmds conversation.Commands
-	a := mountWith(t, setup{providers: providers, commands: func(a *app) conversation.Commands {
+const route vocab.RouteID = "r/a"
+
+// live is the panel with real agents over the scripted model tr.
+type live struct {
+	*app
+	agents agent.Registry
+	cmds   conversation.Commands
+}
+
+func mountLive(t *testing.T, with setup, tr *model.Transport) *live {
+	t.Helper()
+	l := &live{}
+	with.commands = func(a *app) conversation.Commands {
 		a.use(scope.Component, cordis.None{})
 		a.use(core.Component, cordis.None{})
 		rt := llm.New()
 		model.Register(t, rt, route, tr)
-		scopes := scope.NewTable(a.root)
-		agents = agent.NewRegistry(a.root)
-		must(agents.SetFactory(a.root, must(driver.NewFactory(driver.FactoryOptions{Context: a.root, Sessions: a.sessions,
-			Scopes: scopes, Models: rt, Tools: must(tools.Key.Get(a.root)), Prompt: stubPrompt{}}))))
+		scopes := must(scope.TableKey.Get(a.root))
+		l.agents = agent.NewRegistry(a.root)
+		must(agent.Agents.Provide(a.root, l.agents))
+		o := driver.FactoryOptions{Context: a.root, Sessions: a.sessions,
+			Scopes: scopes, Models: rt, Tools: must(tools.Key.Get(a.root)), Prompt: stubPrompt{}}
+		if wd, ok := workdir.ServiceKey.Lookup(a.root); ok {
+			o.Workdir = wd
+		}
+		must(l.agents.SetFactory(a.root, must(driver.NewFactory(o))))
 		cat := must(catalog.Build([]catalog.Item{{Name: "session.scope", Component: scope.Component}}))
 		presets := must(agentpreset.New(a.root, agentpreset.Options{Catalogue: cat, Scopes: scopes, Version: "test"}))
 		if err := presets.Load(agentpreset.Config{Default: "p"}, []agentpreset.Declaration{{ID: "p"}}); err != nil {
 			t.Fatal(err)
 		}
-		cmds = must(conversation.New(conversation.Options{Owner: a.root, Agents: agents, Sessions: a.sessions, Store: must(session.StoreKey.Get(a.root)),
+		l.cmds = must(conversation.New(conversation.Options{Owner: a.root, Agents: l.agents, Sessions: a.sessions, Store: must(session.StoreKey.Get(a.root)),
 			Presets: presets, Views: a.views, Config: conversation.Config{Route: route, Models: []string{model.ModelName}}}))
-		return cmds
-	}})
-	a.routes.SetActivator(sessions.Activator(sessions.Deps{
-		Commands: func() (conversation.Commands, bool) { return cmds, true },
-		Agents:   func() (agent.Registry, bool) { return agents, true },
+		return l.cmds
+	}
+	l.app = mountWith(t, with)
+	l.routes.SetActivator(sessions.Activator(sessions.Deps{
+		Commands: func() (conversation.Commands, bool) { return l.cmds, true },
+		Agents:   func() (agent.Registry, bool) { return l.agents, true },
 	}))
-	root := string(must(cmds.Create(bg, conversation.CreateRequest{Workspace: t.TempDir(), Preset: "p",
+	return l
+}
+
+// start is a new conversation in dir.
+func (l *live) start(dir string) string {
+	l.t.Helper()
+	return string(must(l.cmds.Create(bg, conversation.CreateRequest{Workspace: dir, Preset: "p",
 		Model: agent.ModelSelection{Route: route, Model: model.ModelName}})).Session)
+}
+
+func (l *live) idle(id string) {
+	l.t.Helper()
+	a, ok := l.agents.Get(session.ID(id))
+	if !ok {
+		l.t.Fatal("the agent is not live")
+	}
+	if err := agent.WaitIdle(l.t.Context(), a); err != nil {
+		l.t.Fatal(err)
+	}
+}
+
+// TestAskCreate: the control queues the catalogue's one message to the agent of a
+// root session, once per request id (P-259 (2) and (4)).
+func TestAskCreate(t *testing.T) {
+	stub, providers := stubs(t)
+	tr := model.NewTransport(t, model.Reply("done"))
+	a := mountLive(t, setup{providers: providers}, tr)
+	root := a.start(t.TempDir())
 	must(a.sessions.Create(bg, nil, session.CreateOptions{Header: session.Header{ID: "sub", Origin: "subagent", Creator: root}}))
 	path := "/sessions/" + root + "/forge/ask-create"
 	messages := func(id string) (queued []string) {
@@ -298,13 +337,7 @@ func TestAskCreate(t *testing.T) {
 	if err := tr.WaitRequests(t.Context(), 1); err != nil {
 		t.Fatal(err)
 	}
-	live, ok := agents.Get(session.ID(root))
-	if !ok {
-		t.Fatal("the agent is not live")
-	}
-	if err := agent.WaitIdle(t.Context(), live); err != nil {
-		t.Fatal(err)
-	}
+	a.idle(root)
 	text := string(must(json.Marshal(msg.T(env(a.who), msg.ForgeAskText))))
 	if got := messages(root); len(got) != 1 || !strings.HasPrefix(got[0], string(agent.ListNextTurn)+" ") || !strings.Contains(got[0], text) {
 		t.Errorf("queued %q, want the catalogue's text once, as a follow-up", got)

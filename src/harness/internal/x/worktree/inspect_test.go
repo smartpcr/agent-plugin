@@ -1,0 +1,70 @@
+package worktree_test
+
+import (
+	"os"
+	"path/filepath"
+	"slices"
+	"testing"
+
+	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/x/worktree"
+)
+
+// TestInspect: a checkout's branch, upstream distance and changed files are read
+// for a read-only session too, and only for a live one in a repository.
+func TestInspect(t *testing.T) {
+	r := newRig(t, worktree.Config{})
+	r.res.Default = sandbox.ReadOnly
+	h := r.session(t)
+	git(t, r.repo, "checkout", "-q", "-b", "fix/a")
+	git(t, r.repo, "update-ref", "refs/remotes/origin/fix/a", "HEAD")
+	git(t, r.repo, "config", "remote.origin.url", "https://example.com/o/r")
+	git(t, r.repo, "config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*")
+	git(t, r.repo, "branch", "-q", "--set-upstream-to=origin/fix/a")
+	write(t, filepath.Join(r.repo, "a.txt"), "two\n")
+	git(t, r.repo, "commit", "-q", "-am", "second")
+
+	c := must(r.Inspect(bg, h.ID()))
+	if c.Branch != "fix/a" || c.Upstream != "origin/fix/a" || c.Ahead != 1 || c.Behind != 0 || c.Changed != 0 || c.Commit != git(t, r.repo, "rev-parse", "HEAD") {
+		t.Errorf("a clean checkout reads %+v", c)
+	}
+	if _, err := os.Stat(c.Head); err != nil {
+		t.Errorf("the HEAD file: %v", err)
+	}
+	write(t, filepath.Join(r.repo, "a.txt"), "three\n")
+	write(t, filepath.Join(r.repo, "new file.txt"), "new\n")
+	git(t, r.repo, "checkout", "-q", "--detach")
+	if c = must(r.Inspect(bg, h.ID())); c.Changed != 2 || c.Branch != "" || c.Upstream != "" {
+		t.Errorf("a detached checkout with two changes reads %+v", c)
+	}
+	if err := h.Close(bg); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Inspect(bg, h.ID()); !herr.Has(err, worktree.CodeNotFound) {
+		t.Errorf("a session that is not live: %v", err)
+	}
+}
+
+// TestBases: the search finds local and remote branches by a part of their name,
+// up to its limit, and never a remote's HEAD.
+func TestBases(t *testing.T) {
+	r := newRig(t, worktree.Config{})
+	h := r.session(t)
+	for _, b := range []string{"feature/one", "feature/two", "other"} {
+		git(t, r.repo, "branch", b)
+	}
+	git(t, r.repo, "update-ref", "refs/remotes/origin/feature/three", "HEAD")
+	git(t, r.repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/feature/three")
+	got := must(r.Bases(bg, h.ID(), "FEATURE", 20))
+	slices.Sort(got)
+	if want := []string{"feature/one", "feature/two", "origin/feature/three"}; !slices.Equal(got, want) {
+		t.Errorf("found %q, want %q", got, want)
+	}
+	if got := must(r.Bases(bg, h.ID(), "", 2)); len(got) != 2 {
+		t.Errorf("a limit of 2 found %q", got)
+	}
+	if got := must(r.Bases(bg, h.ID(), "HEAD", 20)); len(got) != 0 {
+		t.Errorf("a remote's HEAD is offered: %q", got)
+	}
+}

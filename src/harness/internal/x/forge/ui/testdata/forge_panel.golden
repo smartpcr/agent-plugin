@@ -10,10 +10,13 @@
 <li class="fg-review">Approved</li>
 <li class="fg-merge">Can be merged</li>
 <li class="fg-size">+12 -3</li>
-<li class="fg-threads">Unresolved threads: 2</li>
+<li class="fg-threads">Unresolved threads: 2&#43;</li>
 <li class="fg-issues">Linked issues: <span>#3</span>
 </li>
 </ul>
+<p class="fg-as-of">
+<time datetime="STAMP">As of MINUTE</time>
+</p>
 <button type="button" class="k-button fg-remove" data-size="sm" hx-delete="/sessions/s1/forge/bindings?url=https%3A%2F%2Fgithub.com%2Fo%2Fr%2Fpull%2F7" hx-swap="none">
 <span class="k-button-label">Remove</span>
 </button>
@@ -30,7 +33,7 @@
 <input type="hidden" name="_token" value="form-">
 <div class="k-field">
 <label class="k-field-label" for="forge-add-url">Add by link</label>
-<input class="k-input" type="url" id="forge-add-url" name="url" required maxlength="2048" autocomplete="off">
+<input class="k-input" type="url" id="forge-add-url" name="url" required autocomplete="off">
 </div>
 <button type="submit" class="k-button" data-size="sm">
 <span class="k-button-label">Add</span>
@@ -49,9 +52,13 @@
 </form>
 </div>
 </section>
+<div class="sp-row" data-row="checkout" id="forge-checkout" hidden>
+</div>
 <div class="sp-row" data-row="changes" id="forge-changes">
 <dt>Local changes</dt>
 <dd>
+<span class="fg-count" id="forge-changes-count">
+</span>
 <form class="fg-ask" method="post" action="/sessions/s1/forge/ask-create" hx-post="/sessions/s1/forge/ask-create" hx-target="#forge-changes" hx-swap="outerHTML">
 <input type="hidden" name="_token" value="form-">
 <input type="hidden" name="requestId" value="REQUEST">

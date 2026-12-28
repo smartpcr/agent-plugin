@@ -349,6 +349,18 @@ const (
 	ForgeCleanupRunning                  Key = "forge.cleanup.running"
 	ForgeCleanupRetained                 Key = "forge.cleanup.retained"
 	ForgeCleanupUncertain                Key = "forge.cleanup.uncertain"
+	ForgeAsOf                            Key = "forge.as-of"
+	ForgeChangesNone                     Key = "forge.changes.none"
+	ForgeChangesCount                    Key = "forge.changes.count"
+	ForgeCheckout                        Key = "forge.checkout"
+	ForgeCheckoutDetached                Key = "forge.checkout.detached"
+	ForgeCheckoutDistance                Key = "forge.checkout.distance"
+	ForgeWorktreeCreating                Key = "forge.worktree.creating"
+	ForgeWorktreeFailed                  Key = "forge.worktree.failed"
+	ForgeWorktreeRetry                   Key = "forge.worktree.retry"
+	ForgeWorktreeDismiss                 Key = "forge.worktree.dismiss"
+	ForgeWorktreeNone                    Key = "forge.worktree.none"
+	ForgeCleanupRemoved                  Key = "forge.cleanup.removed"
 	FeatureGuideWebhook                  Key = "feature-guide.webhook"
 	FeatureGuideWebhookDesc              Key = "feature-guide.webhook.description"
 	FeatureGuideTermtools                Key = "feature-guide.termtools"
@@ -1364,7 +1376,9 @@ var keys = []Key{
 	ForgeReviewNone, ForgeReviewRequired, ForgeReviewApproved, ForgeReviewChanges, ForgeMergeMergeable, ForgeMergeConflicting,
 	ForgeThreads, ForgeIssues, ForgeWorktree, ForgeWorktreeName, ForgeWorktreeFrom, ForgeWorktreeCreate,
 	ForgeWorktreeLeave, ForgeWorktreeRestore, ForgeWorktreeStarted, ForgeWorktreeBusy, ForgeWorktreeOff, ForgeCleanupRunning,
-	ForgeCleanupRetained, ForgeCleanupUncertain,
+	ForgeCleanupRetained, ForgeCleanupUncertain, ForgeCleanupRemoved, ForgeAsOf, ForgeChangesNone, ForgeChangesCount,
+	ForgeCheckout, ForgeCheckoutDetached, ForgeCheckoutDistance, ForgeWorktreeCreating, ForgeWorktreeFailed, ForgeWorktreeRetry,
+	ForgeWorktreeDismiss, ForgeWorktreeNone,
 	ForgeAdd, ForgeAddURL, ForgeRemove, ForgeRemoved, ForgeUndo, ForgeAddressUnknown, ForgeNotBound,
 	ForgeChanges, ForgeAsk, ForgeAskText, ForgeAskOff,
 	FeatureGuideAutoreview, FeatureGuideAutoreviewDesc, FeatureGuideRalph, FeatureGuideRalphDesc,

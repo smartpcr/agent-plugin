@@ -1,8 +1,11 @@
 DELETE /sessions/{sid}/forge/bindings
 GET /sessions/{sid}/forge
+GET /sessions/{sid}/worktree/bases
 POST /sessions/{sid}/forge/ask-create
 POST /sessions/{sid}/forge/bindings
 POST /sessions/{sid}/forge/refresh
 POST /sessions/{sid}/worktree
+POST /sessions/{sid}/worktree/dismiss
 POST /sessions/{sid}/worktree/leave
 POST /sessions/{sid}/worktree/restore
+POST /sessions/{sid}/worktree/retry

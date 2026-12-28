@@ -64,6 +64,13 @@ func (w *wakers) add(id session.ID) (ch chan struct{}, drop func()) {
 	}
 }
 
+// open reports whether a page of id is open.
+func (w *wakers) open(id session.ID) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return len(w.pages[id]) > 0
+}
+
 func (w *wakers) wake(id session.ID) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -98,7 +105,11 @@ func (p *panel) follow(owner *cordis.Context, sub stream.Subscription) {
 	pr := sub.Principal()
 	rq.Principal = ui.Principal{Kind: pr.Kind, ID: pr.ID}
 	wake, drop := p.wake.add(sid)
-	defer drop()
+	defer func() {
+		if drop(); !p.wake.open(sid) {
+			p.checkouts.forget(sid)
+		}
+	}()
 	watch, err := owner.Apply(Name+".watch", func(c *cordis.Context) error {
 		return p.bind.Watch(c, sid, func() { poke(wake) })
 	})
@@ -112,6 +123,12 @@ func (p *panel) follow(owner *cordis.Context, sub stream.Subscription) {
 	// is drawn as it is, then only a change.
 	var cards *Cards
 	var ctl *Controls
+	var op *Operation
+	var co *Checkout
+	p.inspect(sid)
+	head := p.headOf(sid)
+	look := time.NewTicker(headEvery)
+	defer look.Stop()
 	for {
 		if next, err := p.cards(ctx, sid, rq.FormToken); err != nil {
 			p.missed(sub, "change requests", err)
@@ -129,10 +146,32 @@ func (p *panel) follow(owner *cordis.Context, sub stream.Subscription) {
 			draw.OOB = true
 			sub.Replace("#forge-worktree", func() (ui.SafeHTML, error) { return controlsView.HTML(rq, draw) })
 		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-wake:
+		if next := p.operation(sid, rq.FormToken); op == nil || !reflect.DeepEqual(next, *op) {
+			op = &next
+			draw := next
+			draw.OOB = true
+			sub.Replace("#forge-worktree-op", func() (ui.SafeHTML, error) { return operationView.HTML(rq, draw) })
+		}
+		if next := p.checkout(sid); co == nil || next != *co {
+			co = &next
+			draw := next
+			draw.OOB = true
+			head = p.headOf(sid)
+			sub.Replace("#forge-checkout", func() (ui.SafeHTML, error) { return checkoutView.HTML(rq, draw) })
+			sub.Replace("#forge-changes-count", func() (ui.SafeHTML, error) { return countView.HTML(rq, draw) })
+		}
+		for woken := false; !woken; {
+			select {
+			case <-ctx.Done():
+				return
+			case <-wake:
+				woken = true
+			case <-look.C:
+				if now := p.headOf(sid); now != head {
+					head = now
+					p.inspect(sid)
+				}
+			}
 		}
 	}
 }

@@ -58,6 +58,15 @@ type Service interface {
 	// Pending is the session's journal rows that need attention: running,
 	// retained and uncertain. The session need not exist any more.
 	Pending(ctx context.Context, id session.ID) ([]Op, error)
+	// Removed is the session's operations whose checkout a cleanup removed: each
+	// is one Restore can put back.
+	Removed(ctx context.Context, id session.ID) ([]Op, error)
+	// Inspect reads the checkout a live session works in. It changes nothing, so
+	// a read-only session's is read too.
+	Inspect(ctx context.Context, id session.ID) (Checkout, error)
+	// Bases is at most limit branches of the session's repository, local and
+	// remote, whose name holds query, the last committed first.
+	Bases(ctx context.Context, id session.ID, query string, limit int) ([]string, error)
 	// Cleanup removes the session's own worktrees that are clean and unused.
 	Cleanup(ctx context.Context, id session.ID, cause Cause) error
 	// Unarchived waits for a cleanup that is removing a worktree of the session,
@@ -228,8 +237,19 @@ type site struct {
 	roots []sandbox.WriteRoot
 }
 
-// site opens the repository of dir for session id; "" is its working directory.
+// site opens the repository of dir for session id to change it; "" is its
+// working directory.
 func (s *Seam) site(ctx context.Context, id session.ID, dir string) (*site, error) {
+	t, err := s.reach(ctx, id, dir)
+	if err == nil && t.policy.Mode() != sandbox.DangerFullAccess && t.policy.Mode() != sandbox.WorkspaceWrite {
+		return nil, herr.New(CodeOutsideRoots, "the session is read-only: it has no write root a worktree could be in")
+	}
+	return t, err
+}
+
+// reach is site for a caller that only reads: a read-only session has no write
+// root and is served.
+func (s *Seam) reach(ctx context.Context, id session.ID, dir string) (*site, error) {
 	x, err := s.live(id)
 	if err != nil {
 		return nil, err
@@ -246,13 +266,9 @@ func (s *Seam) site(ctx context.Context, id session.ID, dir string) (*site, erro
 		return nil, err
 	}
 	t := &site{git: &git{cfg: s.cfg, sb: s.d.Sandbox, policy: p}, s: x, from: dir}
-	t.shell = runtime.GOOS == "windows" && p.Mode() == sandbox.WorkspaceWrite
-	switch p.Mode() {
-	case sandbox.DangerFullAccess:
-	case sandbox.WorkspaceWrite:
+	t.shell = runtime.GOOS == "windows" && p.Mode() != sandbox.DangerFullAccess
+	if p.Mode() != sandbox.DangerFullAccess {
 		t.roots = append([]sandbox.WriteRoot{}, p.WriteRoots()...)
-	default:
-		return nil, herr.New(CodeOutsideRoots, "the session is read-only: it has no write root a worktree could be in")
 	}
 	t.repository, err = t.open(ctx, dir)
 	return t, err

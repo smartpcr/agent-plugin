@@ -227,7 +227,7 @@ func TestRule5AdmitsOnlyThePanelsControls(t *testing.T) {
 		t.Errorf("rule 5 refuses the panel's controls: %q", got)
 	}
 	refused := []Route{
-		{panel, "POST", "/x/forge/{sid}/refresh"}, {panel, "POST", "/x/forge/merge"},
+		{panel, "HEAD", "/sessions/{sid}/forge"}, {panel, "POST", "/x/forge/{sid}/refresh"}, {panel, "POST", "/x/forge/merge"},
 		{panel, "POST", "/sessions/{sid}/worktree/leave/merge"}, {panel, "DELETE", "/sessions/{sid}/forge/refresh"},
 	}
 	for _, c := range PanelControls {

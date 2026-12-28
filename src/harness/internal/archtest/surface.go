@@ -96,6 +96,8 @@ var PanelControls = []Control{
 	{"DELETE", "/sessions/{sid}/forge/bindings"},
 	{"POST", "/sessions/{sid}/forge/ask-create"},
 	{"POST", "/sessions/{sid}/worktree"},
+	{"POST", "/sessions/{sid}/worktree/retry"},
+	{"POST", "/sessions/{sid}/worktree/dismiss"},
 	{"POST", "/sessions/{sid}/worktree/leave"},
 	{"POST", "/sessions/{sid}/worktree/restore"},
 }
@@ -111,8 +113,11 @@ var SurfaceRules = []SurfaceRule{
 func noCodeHostWrites(s Surface) []string {
 	var bad []string
 	for _, r := range s.Routes {
-		control := r.Package == ForgePackage+"/ui" && slices.Contains(PanelControls, Control{r.Method, r.Path})
-		if within(r.Package, ForgePackage) && !control && !slices.Contains(ReadMethods, strings.ToUpper(r.Method)) {
+		allowed := slices.Contains(ReadMethods, strings.ToUpper(r.Method))
+		if r.Package == ForgePackage+"/ui" {
+			allowed = r.Method == "GET" || slices.Contains(PanelControls, Control{r.Method, r.Path})
+		}
+		if within(r.Package, ForgePackage) && !allowed {
 			bad = append(bad, fmt.Sprintf("%s registers %s %s: x/forge registers no write route", r.Package, r.Method, r.Path))
 		}
 	}

@@ -16,7 +16,9 @@ import (
 	"fmt"
 	"html/template"
 	"net/url"
+	"time"
 
+	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/conversation"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/views"
@@ -75,6 +77,9 @@ func (a Add) Bindings() string { return panelPath(a.Session, "/bindings") }
 type Changes struct {
 	Session          session.ID
 	Token, RequestID string
+	// Asks is false where no agent can be asked.
+	Asks     bool
+	Checkout Checkout
 }
 
 // Ask is the path of the control.
@@ -90,23 +95,32 @@ type Controls struct {
 	// Started is set once the session opened a turn: it can no longer move into
 	// a new worktree from here. Busy is set while a turn runs.
 	Started, Busy bool
-	Current       *worktree.Payload
+	// Making is set while a creation runs: there is nothing to press.
+	Making  bool
+	Current *worktree.Payload
 	// Cleanups are the operations that did not end with the checkout removed.
 	Cleanups []worktree.Op
 	OOB      bool
 }
 
 func (c Controls) path(suffix string) string {
-	return "/sessions/" + url.PathEscape(string(c.Session)) + "/worktree" + suffix
+	return worktreePath(c.Session, suffix)
 }
 
-// Create, Leave and Restore are the paths of the worktree controls.
+func worktreePath(id session.ID, suffix string) string {
+	return "/sessions/" + url.PathEscape(string(id)) + "/worktree" + suffix
+}
+
+// Create, Bases, Leave and Restore are the paths of the worktree controls.
 func (c Controls) Create() string  { return c.path("") }
+func (c Controls) Bases() string   { return c.path("/bases") }
 func (c Controls) Leave() string   { return c.path("/leave") }
 func (c Controls) Restore() string { return c.path("/restore") }
 
 // CanRestore reports whether o is one Restore can settle.
-func (c Controls) CanRestore(o worktree.Op) bool { return o.State == worktree.Uncertain }
+func (c Controls) CanRestore(o worktree.Op) bool {
+	return o.State == worktree.Uncertain || o.State == worktree.Removed
+}
 
 // texts are the words of the closed status values; one not listed reads unknown.
 var texts = map[string]msg.Key{
@@ -118,7 +132,7 @@ var texts = map[string]msg.Key{
 	"review." + string(forge.ReviewApproved): msg.ForgeReviewApproved, "review." + string(forge.ReviewChangesRequested): msg.ForgeReviewChanges,
 	"merge." + string(forge.MergeClean): msg.ForgeMergeMergeable, "merge." + string(forge.MergeConflicting): msg.ForgeMergeConflicting,
 	"cleanup." + string(worktree.Running): msg.ForgeCleanupRunning, "cleanup." + string(worktree.Retained): msg.ForgeCleanupRetained,
-	"cleanup." + string(worktree.Uncertain): msg.ForgeCleanupUncertain,
+	"cleanup." + string(worktree.Uncertain): msg.ForgeCleanupUncertain, "cleanup." + string(worktree.Removed): msg.ForgeCleanupRemoved,
 }
 
 // A title, a branch and a failure come from outside: the templates escape them.
@@ -139,18 +153,37 @@ const (
 		`<li class="fg-state">{{t (text "state" .State)}}</li><li class="fg-checks">{{t (text "checks" .Checks)}}</li>` +
 		`<li class="fg-review">{{t (text "review" .Review)}}</li><li class="fg-merge">{{t (text "merge" .Mergeability)}}</li>` +
 		`<li class="fg-size">+{{.Additions}} -{{.Deletions}}</li>` +
-		`{{with .UnresolvedThreads}}<li class="fg-threads">{{t "forge.threads" (deref .)}}</li>{{end}}` +
+		`{{with .UnresolvedThreads}}<li class="fg-threads">{{t "forge.threads" (atLeast .)}}</li>{{end}}` +
 		`{{if .LinkedIssues}}<li class="fg-issues">{{t "forge.issues"}}{{range .LinkedIssues}} <span>{{.}}</span>{{end}}</li>{{end}}</ul>` +
+		`{{with $.Update.FetchedAt}}{{if not .IsZero}}<p class="fg-as-of"><time datetime="{{stamp .}}">{{t "forge.as-of" (minute .)}}</time></p>{{end}}{{end}}` +
 		`{{else}}{{if not .Known}} <span class="fg-unread">{{t "forge.no-provider"}}</span>{{else if not .Update.Failure}} <span class="fg-unread">{{t "forge.loading"}}</span>{{end}}{{end}}` +
 		`{{with .Update.Failure}}<p class="fg-failure" role="note">{{t "forge.read-failed"}} {{.Message}}{{if .SignIn}} <code>{{.SignIn}}</code>{{end}}</p>{{end}}{{end}}`
 
 	add = `{{define "forge/add"}}<form class="fg-add" id="forge-add" method="post" action="{{.Bindings}}" hx-post="{{.Bindings}}" hx-target="this" hx-swap="outerHTML"><input type="hidden" name="_token" value="{{.Token}}">` +
-		`<div class="k-field"><label class="k-field-label" for="forge-add-url">{{t "forge.add.url"}}</label><input class="k-input" type="url" id="forge-add-url" name="url" required maxlength="2048" autocomplete="off"></div>` +
+		`<div class="k-field"><label class="k-field-label" for="forge-add-url">{{t "forge.add.url"}}</label><input class="k-input" type="url" id="forge-add-url" name="url" required autocomplete="off"></div>` +
 		`<button type="submit" class="k-button" data-size="sm"><span class="k-button-label">{{t "forge.add"}}</span></button></form>{{end}}`
 
-	changes = `{{define "forge/changes"}}<div class="sp-row" data-row="changes" id="forge-changes"><dt>{{t "forge.changes"}}</dt><dd>` +
+	changes = `{{define "forge/changes"}}<div class="sp-row" data-row="changes" id="forge-changes"><dt>{{t "forge.changes"}}</dt><dd>{{template "forge/count" .Checkout}}{{if .Asks}}` +
 		`<form class="fg-ask" method="post" action="{{.Ask}}" hx-post="{{.Ask}}" hx-target="#forge-changes" hx-swap="outerHTML"><input type="hidden" name="_token" value="{{.Token}}"><input type="hidden" name="requestId" value="{{.RequestID}}">` +
-		`<button type="submit" id="forge-ask" class="k-button" data-size="sm"><span class="k-button-label">{{t "forge.ask"}}</span></button></form></dd></div>{{end}}`
+		`<button type="submit" id="forge-ask" class="k-button" data-size="sm"><span class="k-button-label">{{t "forge.ask"}}</span></button></form>{{end}}</dd></div>{{end}}`
+
+	// The checkout row and the count are elements of their own: a redraw of either
+	// leaves the ask form and its request id alone.
+	checkout = `{{define "forge/checkout"}}<div class="sp-row" data-row="checkout" id="forge-checkout"{{if .OOB}} hx-swap-oob="true"{{end}}{{if not .Known}} hidden></div>{{else}}><dt>{{t "forge.checkout"}}</dt>` +
+		`<dd title="{{.Path}}">{{if .Branch}}<span class="fg-branch">{{.Branch}}</span>{{else}}{{t "forge.checkout.detached" .Short}}{{end}}` +
+		`{{if .Upstream}} <span class="fg-upstream" title="{{.Upstream}}">{{t "forge.checkout.distance" .Ahead .Behind}}</span>{{end}}</dd></div>{{end}}{{end}}` +
+		`{{define "forge/count"}}<span class="fg-count" id="forge-changes-count"{{if .OOB}} hx-swap-oob="true"{{end}}>{{if .Known}}{{if .Changed}}{{t "forge.changes.count" (more .Changed .Truncated)}}{{else}}{{t "forge.changes.none"}}{{end}}{{end}}</span>{{end}}` +
+		`{{define "forge/local"}}{{template "forge/checkout" .Checkout}}{{template "forge/changes" .}}{{end}}`
+
+	operation = `{{define "forge/operation"}}<section class="fg-operation dock" id="forge-worktree-op" aria-label="{{t "forge.worktree"}}"{{if .OOB}} hx-swap-oob="true"{{end}}{{if not .Making}} hidden></section>{{else}}>` +
+		`{{if .Making.Running}}<p role="status">{{t "forge.worktree.creating"}}</p>{{else}}<p role="alert">{{t "forge.worktree.failed"}} {{.Making.Error}}</p>` +
+		`<form class="fg-retry" method="post" action="{{.Retry}}" hx-post="{{.Retry}}" hx-swap="none"><input type="hidden" name="_token" value="{{.Token}}"><button type="submit" class="k-button" data-size="sm"><span class="k-button-label">{{t "forge.worktree.retry"}}</span></button></form>` +
+		`<form class="fg-dismiss" method="post" action="{{.Dismiss}}" hx-post="{{.Dismiss}}" hx-swap="none"><input type="hidden" name="_token" value="{{.Token}}"><button type="submit" class="k-button" data-size="sm"><span class="k-button-label">{{t "forge.worktree.dismiss"}}</span></button></form>{{end}}</section>{{end}}{{end}}`
+
+	bases = `{{define "forge/bases"}}{{range .}}<option value="{{.}}"></option>{{end}}{{end}}`
+
+	mark = `{{define "forge/mark"}}{{with .Worktree}}<span class="fg-mark" data-mark="worktree" role="img" aria-label="{{t "forge.worktree"}}: {{.}}" title="{{t "forge.worktree"}}: {{.}}">⎇</span>{{end}}` +
+		`{{if .Status}}<span class="fg-mark" data-mark="{{.Status}}" role="img" aria-label="{{t .Text}}" title="{{t .Text}}">●</span>{{end}}{{end}}`
 
 	controls = `{{define "forge/controls"}}<div class="fg-worktree" id="forge-worktree"{{if .OOB}} hx-swap-oob="true"{{end}}{{if not .Available}} hidden></div>{{else}}>` +
 		`<h4 class="fg-worktree-title">{{t "forge.worktree"}}</h4>` +
@@ -158,10 +191,10 @@ const (
 		`{{if .Busy}}<p class="fg-note">{{t "forge.worktree.busy"}}</p>{{else}}` +
 		`<form class="fg-leave" method="post" action="{{.Leave}}" hx-post="{{.Leave}}" hx-swap="none"><input type="hidden" name="_token" value="{{.Token}}">` +
 		`<button type="submit" id="forge-worktree-leave" class="k-button" data-size="sm"><span class="k-button-label">{{t "forge.worktree.leave"}}</span></button></form>{{end}}` +
-		`{{else if .Started}}<p class="fg-note">{{t "forge.worktree.started"}}</p>{{else}}` +
+		`{{else if .Making}}<p class="fg-note">{{t "forge.worktree.creating"}}</p>{{else if .Started}}<p class="fg-note">{{t "forge.worktree.started"}}</p>{{else}}` +
 		`<form class="fg-create" method="post" action="{{.Create}}" hx-post="{{.Create}}" hx-swap="none"><input type="hidden" name="_token" value="{{.Token}}">` +
 		`<div class="k-field"><label class="k-field-label" for="forge-worktree-name">{{t "forge.worktree.name"}}</label><input class="k-input" id="forge-worktree-name" name="name" maxlength="64" autocomplete="off"></div>` +
-		`<div class="k-field"><label class="k-field-label" for="forge-worktree-from">{{t "forge.worktree.from"}}</label><input class="k-input" id="forge-worktree-from" name="from" maxlength="255" autocomplete="off"></div>` +
+		`<div class="k-field"><label class="k-field-label" for="forge-worktree-from">{{t "forge.worktree.from"}}</label><input class="k-input" id="forge-worktree-from" name="from" maxlength="255" autocomplete="off" list="forge-worktree-bases" hx-get="{{.Bases}}" hx-trigger="focus once, input changed delay:300ms" hx-target="#forge-worktree-bases" hx-swap="innerHTML"><datalist id="forge-worktree-bases"></datalist></div>` +
 		`<button type="submit" id="forge-worktree-create" class="k-button" data-size="sm"><span class="k-button-label">{{t "forge.worktree.create"}}</span></button></form>{{end}}` +
 		`{{range .Cleanups}}<div class="fg-cleanup" data-op="{{.ID}}" data-state="{{.State}}"><p>{{t (text "cleanup" .State)}} <code>{{.Path}}</code>{{if .Reason}} {{.Reason}}{{end}}{{if .Error}} {{.Error}}{{end}}</p>` +
 		`{{if $.CanRestore .}}<form class="fg-restore" method="post" action="{{$.Restore}}" hx-post="{{$.Restore}}" hx-swap="none"><input type="hidden" name="_token" value="{{$.Token}}"><input type="hidden" name="op" value="{{.ID}}">` +
@@ -180,15 +213,33 @@ type Panel struct {
 
 var (
 	set = template.Must(kit.Template("forge").Funcs(template.FuncMap{
-		"text":  func(kind string, v any) msg.Key { return cmp.Or(texts[kind+"."+fmt.Sprint(v)], msg.ForgeUnknown) },
-		"deref": func(n *int) int { return *n },
-	}).Parse(card + cards + add + changes + controls + section))
-	sectionView  = ui.Register[Panel]("forge/section", set)
-	cardsView    = ui.Register[Cards]("forge/cards", set)
-	addView      = ui.Register[Add]("forge/add", set)
-	changesView  = ui.Register[Changes]("forge/changes", set)
-	controlsView = ui.Register[Controls]("forge/controls", set)
+		"text": func(kind string, v any) msg.Key { return cmp.Or(texts[kind+"."+fmt.Sprint(v)], msg.ForgeUnknown) },
+		// The CLI reads the first page of the threads, so the count is a lower bound.
+		"atLeast": func(n *int) string { return more(*n, true) },
+		"more":    more,
+		"stamp":   func(t time.Time) string { return t.UTC().Format(time.RFC3339) },
+		"minute":  func(t time.Time) string { return t.UTC().Format("2006-01-02 15:04 UTC") },
+	}).Parse(card + cards + add + changes + checkout + operation + bases + mark + controls + section))
+	sectionView   = ui.Register[Panel]("forge/section", set)
+	cardsView     = ui.Register[Cards]("forge/cards", set)
+	addView       = ui.Register[Add]("forge/add", set)
+	changesView   = ui.Register[Changes]("forge/changes", set)
+	controlsView  = ui.Register[Controls]("forge/controls", set)
+	localView     = ui.Register[Changes]("forge/local", set)
+	checkoutView  = ui.Register[Checkout]("forge/checkout", set)
+	countView     = ui.Register[Checkout]("forge/count", set)
+	operationView = ui.Register[Operation]("forge/operation", set)
+	basesView     = ui.Register[[]string]("forge/bases", set)
+	markView      = ui.Register[Mark]("forge/mark", set)
 )
+
+// more is n, with a "+" when there may be more.
+func more(n int, truncated bool) string {
+	if truncated {
+		return fmt.Sprintf("%d+", n)
+	}
+	return fmt.Sprint(n)
+}
 
 // panel is the component's running state.
 type panel struct {
@@ -199,6 +250,10 @@ type panel struct {
 	bound     views.Handle[bind.Bindings]
 	commands  func() (conversation.Commands, bool)
 	worktrees func() (worktree.Service, bool)
+	agents    func() (agent.Registry, bool)
+	life      context.Context // the component's
+	makings   makings
+	checkouts inspections
 	wake      wakers
 	presses   throttle
 	log       func(string, ...any)
@@ -256,10 +311,10 @@ func (p *panel) section(ctx context.Context, sid session.ID, token string) (Pane
 }
 
 // changesRow is a local-changes row whose form asks under a request id of its own.
-func changesRow(sid session.ID, token string) Changes {
+func (p *panel) changesRow(sid session.ID, token string, asks bool) Changes {
 	var b [16]byte
 	_, _ = rand.Read(b[:])
-	return Changes{Session: sid, Token: token, RequestID: hex.EncodeToString(b[:])}
+	return Changes{Session: sid, Token: token, RequestID: hex.EncodeToString(b[:]), Asks: asks, Checkout: p.checkout(sid)}
 }
 
 // controls reads the session's worktree and whether a turn was or is open.
@@ -278,7 +333,16 @@ func (p *panel) controls(ctx context.Context, sid session.ID, token string) (Con
 	if c.Cleanups, err = ws.Pending(ctx, sid); err != nil {
 		return c, err
 	}
+	removed, err := ws.Removed(ctx, sid)
+	if err != nil {
+		return c, err
+	}
+	c.Cleanups = append(c.Cleanups, removed...)
 	c.Started, c.Busy, err = p.turns(ctx, sid)
+	if m, ok := p.makings.get(sid); ok {
+		// Every turn since a failed creation was blocked: another can be made.
+		c.Making, c.Started = m.Running, false
+	}
 	return c, err
 }
 
