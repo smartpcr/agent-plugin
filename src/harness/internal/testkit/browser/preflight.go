@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -77,7 +78,8 @@ type Probe struct {
 	MinMajor int
 	// StartTimeout bounds the headless start; zero is StartTimeout.
 	StartTimeout time.Duration
-	// run runs the `--version` child; nil is subprocess.Run.
+
+	// run runs the version reads; nil is subprocess.Run.
 	run runFunc
 }
 
@@ -114,11 +116,12 @@ func (p Probe) Preflight(ctx context.Context) (Info, error) {
 	if err != nil {
 		return Info{}, err
 	}
-	floor := cmp.Or(p.MinMajor, MinMajor)
 	run := p.run
 	if run == nil {
 		run = subprocess.Run
 	}
+	reread := func() string { return "" }
+	floor := cmp.Or(p.MinMajor, MinMajor)
 	info.Version = readVersion(ctx, info.Path, deadline, run)
 	if info.Version != "" {
 		if info.Major, err = majorOf(info.Version); err != nil {
@@ -127,9 +130,17 @@ func (p Probe) Preflight(ctx context.Context) (Info, error) {
 		if info.Major < floor {
 			return info, herr.Newf(ReasonTooOld, "%s is version %s; the floor is major %d", info.Path, info.Version, floor)
 		}
+	} else {
+		var stop func()
+		reread, stop = versionBeside(ctx, info.Path, deadline, run)
+		defer stop()
 	}
 	product, err := startHeadless(ctx, info.Path, deadline, timeout)
 	if err != nil {
+		if major, verr := majorOf(reread()); verr == nil && major < floor {
+			info.Version, info.Major = reread(), major
+			return info, herr.Newf(ReasonTooOld, "%s is version %s; the floor is major %d", info.Path, info.Version, floor)
+		}
 		return info, err
 	}
 	info.Product = product
@@ -266,6 +277,16 @@ func readVersion(ctx context.Context, path string, deadline time.Time, run runFu
 		return ""
 	}
 	return versionPattern.FindString(string(res.Stdout.Bytes))
+}
+
+// versionBeside reads path's version once more beside its headless start, for a
+// loaded machine on which the first read ran out of its time: a browser that then
+// fails to start is still told too old. version waits for the read; stop ends it.
+func versionBeside(ctx context.Context, path string, deadline time.Time, run runFunc) (version func() string, stop func()) {
+	ctx, cancel := context.WithCancel(ctx)
+	version = sync.OnceValue(func() string { return readVersion(ctx, path, deadline, run) })
+	go version()
+	return version, func() { cancel(); version() }
 }
 
 // besideVersion is the highest version named by an entry of dir, or "".

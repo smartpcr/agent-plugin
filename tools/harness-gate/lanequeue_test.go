@@ -62,29 +62,22 @@ func laneQueueHelper(args ...string) []string {
 }
 
 // TestLaneQueueHelperProcess is the queue tests' hook process: "hold-queue
-// <dir> <sync> <duration> [until-go]" holds dir's queue.lock for duration,
-// writing <sync>.reached once it holds it, and with until-go also until
-// <sync>.go exists. The launchers run through TestLanerunHelperProcess.
+// <dir> <sync>" holds dir's queue.lock until <sync>.go exists, two minutes at
+// most, writing <sync>.reached once it holds it. The launchers run through
+// TestLanerunHelperProcess.
 func TestLaneQueueHelperProcess(t *testing.T) {
 	if os.Getenv(laneHelperEnv) != "1" {
 		t.Skip("helper process of the lane queue tests")
 	}
 	args := os.Args[slices.Index(os.Args, "--")+1:]
 	if args[0] == "hold-queue" {
-		d, err := time.ParseDuration(args[3])
-		if err != nil {
-			os.Exit(3)
-		}
 		l, err := acquireLaneLock(filepath.Join(args[1], laneQueueLockName), 0, time.Millisecond)
 		if err != nil {
 			os.Exit(3)
 		}
 		_ = os.WriteFile(args[2]+".reached", nil, 0o644)
-		time.Sleep(d)
-		if slices.Contains(args[4:], "until-go") {
-			for end := time.Now().Add(2 * time.Minute); !exists(args[2]+".go") && time.Now().Before(end); {
-				time.Sleep(20 * time.Millisecond)
-			}
+		for end := time.Now().Add(2 * time.Minute); !exists(args[2]+".go") && time.Now().Before(end); {
+			time.Sleep(20 * time.Millisecond)
 		}
 		l.Close()
 		os.Exit(0)
@@ -239,16 +232,15 @@ func (p *laneQueueProc) logged(t *testing.T, s string) {
 	}
 }
 
-// holdQueue is P-90 (C1) (e)'s hook process holding the queue lock for d, once
-// it holds it. With mode "until-go" it holds on after d until resume, so slow
-// work between the hold's start and the wait it must outlast cannot end it early.
-func (f *laneQueueFixture) holdQueue(d time.Duration, mode ...string) *laneQueueProc {
+// holdQueue is P-90 (C1) (e)'s hook process, returned once it holds the queue
+// lock; it holds it until resume.
+func (f *laneQueueFixture) holdQueue() *laneQueueProc {
 	f.t.Helper()
 	if err := os.MkdirAll(f.queue, 0o755); err != nil {
 		f.t.Fatal(err)
 	}
 	sync := f.name("hold.sync")
-	p := f.spawn(&laneQueueProc{sync: sync}, nil, laneQueueHelper(append([]string{"hold-queue", f.queue, sync, d.String()}, mode...)...))
+	p := f.spawn(&laneQueueProc{sync: sync}, nil, laneQueueHelper("hold-queue", f.queue, sync))
 	p.reached(f.t)
 	return p
 }
@@ -483,8 +475,8 @@ func TestLaneQueueRecoversAKilledHolder(t *testing.T) {
 }
 
 // TestLaneQueueBusyAtATryStartsNothing (P-90 (C1) (e) (4)): while a hook process
-// holds the queue lock for 12 s, a try waits 10 s for it, exits 125, starts
-// nothing and leaves state and every ticket byte-identical.
+// holds the queue lock, a try waits 10 s for it, exits 125, starts nothing and
+// leaves state and every ticket byte-identical.
 func TestLaneQueueBusyAtATryStartsNothing(t *testing.T) {
 	t.Parallel()
 	f := newLaneQueueFixture(t, 0)
@@ -496,7 +488,7 @@ func TestLaneQueueBusyAtATryStartsNothing(t *testing.T) {
 	code, log = a.wait(t)
 	wantExit(t, "A", code, 0, log)
 	before := f.snapshot()
-	h := f.holdQueue(12 * time.Second)
+	h := f.holdQueue()
 	marker := filepath.Join(f.dir, "marker")
 	start := time.Now()
 	code, log = f.start("ccccccc-win", "", nil, "marker", marker).wait(t)
@@ -514,6 +506,7 @@ func TestLaneQueueBusyAtATryStartsNothing(t *testing.T) {
 		t.Errorf("a try at a busy queue changed the queue:\nbefore %q\nafter  %q", before, after)
 	}
 	f.laneLockFree("a try at a busy queue")
+	h.resume(t)
 	h.wait(t)
 }
 
@@ -532,7 +525,7 @@ func TestLaneQueueBusyAtAReleaseKeepsTheRunsExit(t *testing.T) {
 			code, log := f.try("ccccccc-win")
 			wantExit(t, "C while A holds", code, laneExitNotAcquired, log)
 			held, ah := f.state(), f.parsedState()
-			h := f.holdQueue(12 * time.Second)
+			h := f.holdQueue()
 			a.resume(t)
 			code, log = a.wait(t)
 			wantExit(t, "holder", code, exit, log)
@@ -545,6 +538,7 @@ func TestLaneQueueBusyAtAReleaseKeepsTheRunsExit(t *testing.T) {
 			if got := f.state(); got != held {
 				t.Errorf("the unrecorded release wrote state %q, want %q", got, held)
 			}
+			h.resume(t)
 			h.wait(t)
 			after := time.Now().Truncate(time.Millisecond)
 			code, log = f.try("ddddddd-win")

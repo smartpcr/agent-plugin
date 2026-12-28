@@ -1641,17 +1641,14 @@ func TestLanediagPassesItsTicketAndYields(t *testing.T) {
 	t.Run("the queue lock is busy at its yield", func(t *testing.T) {
 		t.Parallel()
 		f := newLaneQueueFixture(t, 0)
+		at := time.Now().Add(40*time.Second - f.window)
+		before := setState(t, f, laneQueueState{kind: "released", gen: 3, stamp: at, next: own})
+		hold := f.holdQueue()
 		out := t.TempDir()
-		record := diagRecord(t, out, headSHA, output...)
 		var calls []string
 		d := fakeDiag(head, nil, nil, &calls)
 		d.lock = f.lock
-		// The hold outlasts the yield's whole wait however late the yield starts,
-		// and the turn's 40 s begin only once the queue lock is held.
-		hold := f.holdQueue(12*time.Second, "until-go")
-		at := time.Now().Add(40*time.Second - f.window)
-		before := setState(t, f, laneQueueState{kind: "released", gen: 3, stamp: at, next: own})
-		if code, msg := diagAttempt(d, record, base, base, out); code != 2 || !strings.Contains(msg, "lanediag: yield "+own+": queue busy") {
+		if code, msg := diagAttempt(d, diagRecord(t, out, headSHA, output...), base, base, out); code != 2 || !strings.Contains(msg, "lanediag: yield "+own+": queue busy") {
 			t.Errorf("exit %d, want 2 and the yield not made: %s", code, msg)
 		}
 		hold.resume(t)
