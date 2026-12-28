@@ -139,6 +139,7 @@ import (
 	worksched "github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/schedules"
 	worktraj "github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/trajectory"
 	worktree "github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/tree"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/update"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/egress"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/watch"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/acpserver"
@@ -223,6 +224,10 @@ func Host() []catalog.Item {
 		report.Item(),
 	}
 }
+
+// Update is the update family's items: the web host's release check (C180),
+// off by default in the web profile.
+func Update() []catalog.Item { return []catalog.Item{update.CatalogItem()} }
 
 // Dirbrowse is the dirbrowse family's items: the host's directory browser over the
 // OS filesystem, which the web profile mounts.
@@ -516,12 +521,15 @@ func Computer() []catalog.Item { return []catalog.Item{computer.Item(), computer
 //     lists, inserted by bundles/x.hooks.yml;
 //   - x.autoreview (DH-D-XHOOKS-3, C215), the model review of every tool call in
 //     the permission preset auto, inserted by bundles/x.autoreview.yml;
+//   - x.ralph (DH-D-XHOOKS-6, C218), the fresh-agent loop, inserted by
+//     bundles/x.ralph.yml, and x.oar (DH-D-XHOOKS-7, C219), the subagent runner over
+//     an operator's OAR, which a layer inserts with the runtime it names;
 //   - x.session-share (C228, DH-D-XSHARE-1), the read-only live session share, which
 //     a layer inserts;
 //   - x.worktree.service and x.worktree.tools (DH-D-XFORGE-1, C208), Git worktrees a
 //     session enters and leaves, inserted by bundles/x.worktree.yml.
 func X() []catalog.Item {
-	return []catalog.Item{
+	return append([]catalog.Item{
 		browsercdp.Item(),
 		browsermcp.Item(),
 		terminalTools(),
@@ -533,7 +541,7 @@ func X() []catalog.Item {
 		{Name: sessionshare.Name, Component: sessionshare.Component, Config: reflect.TypeFor[sessionshare.Config](), Provides: []string{sessionshare.Key.Name()}},
 		xworktree.Item(),
 		worktreetools.Item(),
-	}
+	}, loops()...)
 }
 
 // Sandbox is the sandbox family's items: the resolver, whose item comes from ops,
@@ -599,11 +607,11 @@ var cloud []catalog.Item
 
 // Sets is every family's items.
 func Sets() [][]catalog.Item {
-	sets := [][]catalog.Item{Boot(), Host(), Util(), Session(), Agent(), Jobs(), Subagent(), Team(), Workflow(), Context(), Skill(), Compact(), LLM(), Tools(), FS(), Sandbox(), Human(), Tool(), MCP(), Connector(), LSP(), Plugin(), Web(), Program(), Office(), Browser(), Computer(), X(), Permission(), Wire(), CLI(), Storage(), UI(), Dirbrowse(), Terminal(), Shellexec()}
+	sets := [][]catalog.Item{Boot(), Host(), Util(), Session(), Agent(), Jobs(), Subagent(), Team(), Workflow(), Context(), Skill(), Compact(), LLM(), Tools(), FS(), Sandbox(), Human(), Tool(), MCP(), Connector(), LSP(), Plugin(), Web(), Program(), Office(), Browser(), Computer(), append(X(), FeatureGuide()...), Permission(), Wire(), CLI(), Storage(), UI(), Dirbrowse(), Terminal(), Shellexec(), Update()}
 	if len(extra) > 0 {
-		return append(sets, Translate(), extra)
+		return append(sets, Translate(), Title(), extra)
 	}
-	return append(sets, Translate())
+	return append(sets, Translate(), Title())
 }
 
 // Catalog builds the catalogue of this binary.

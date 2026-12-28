@@ -978,6 +978,26 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   `GOWORK=off go -C src/harness test -v -count=1 -timeout 30m -tags e2e -run '^TestE2E_hooks_review_webhooks_loops_oar_and_agent_terminals_automatic_tool_call_review$' ./test/e2e/harness-DSH-M5/`.
   `testdata/atr/gate-run.txt` records Forge's command on Windows, the same test with `./...` from `src/harness` and no
   `-v` or `-timeout`, with its output, exit code, time and the SHA-256 of both files, and then a `-v` run of the suite.
+- `live_sharing_translation_and_remaining_ui_whole_conversation_titles_feature_guide_and_optional_bundles` (prefix
+  `wct`) proves Stage 10.3. Eight rows run in the test's process or start the built `dsh`: the title events, the
+  feature guide on a booted `web` profile, its two skill snapshots, `Xmisc4Offers`, the owner's commands through
+  `cli.Main`, the plugins page over a temp home, and a stock headless run against a loopback translation endpoint.
+  The composed goldens are checked by their own tests, and those at the head of #909 are compared with those at its
+  merge base with `origin/main`, two fixed commits, so a later change of a golden does not fail the row. The
+  Chrome row reads the `lane.json` artifacts of the `harness-browser-lane` run on the head of #909, `51d44e6e`, with `gh`; GitHub keeps them for 90 days. The four rows
+  on E run in a worktree of the stage's final evidence commit, `ab812c66`, with `-overlay` files for the slow stub
+  browser and the late and missing cancel. The worktree is always at `dsh-e2e-wct/wt` in the user's cache folder,
+  locked and removed after the run, so that go's build cache serves the next run. The last row runs the gate module's
+  index check (`DSH_GATE_SELF=1`), which vets the whole module; a whole run starts it at the first row on E, beside
+  the others. Start the whole suite in the background. No row covers the plan's
+  *Lane runs* bullet: no lane has run on E. `TestWct*` holds what the judges take and refuse. The checkout must have
+  its full history, `origin/main` and the head of #909, which a squash merge leaves off `main`, so run this first:
+  `git fetch origin main refs/pull/909/head`. The suite uses the `att`, `ttc`, `wte`, `hrd`, `mcr`, `mapc`, `blr`,
+  `csu` and `pts` suites' helpers:
+  `GOWORK=off go -C src/harness test -v -count=1 -timeout 30m -tags e2e -run '^TestE2E_live_sharing_translation_and_remaining_ui_whole_conversation_titles_feature_guide_and_optional_bundles$' ./test/e2e/harness-DSH-M5/`.
+  `testdata/wct/gate-run.txt` records Forge's command (`go test -count=1 -tags e2e -run '^TestE2E_<name>$' ./...` in
+  `src/harness`) on Windows, with go test's default 10-minute limit: exit 0 in 745.3 s, 248.1 s of it in this package.
+  It holds the SHA-256 of both files and the output.
 
 Each later stage adds its `<feature>.feature` and `<feature>_test.go` pair here. No other file declares a
 `TestMain`. The scenarios a suite exercises against real external programs are the indexed `DH-E-*`

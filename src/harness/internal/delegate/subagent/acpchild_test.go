@@ -94,7 +94,7 @@ func TestExternalChildLaunchIsCappedAtItsCreatorsMode(t *testing.T) {
 			}))
 			s := e.childOf("x", lead)
 			s.Model, s.Runner, s.Sandbox = nil, r, tc.asks
-			if res := settled(t, must(e.rt.Start(c, s))); res.Stop != subagent.StopCompleted {
+			if res := settledSoon(t, must(e.rt.Start(c, s))); res.Stop != subagent.StopCompleted {
 				t.Fatalf("result %+v", res)
 			}
 			if len(planned) != 1 {
@@ -150,7 +150,7 @@ func TestACPChildPermissionIsAskedOfTheRoot(t *testing.T) {
 			}
 			s := e.childOf("x", lead)
 			s.Model, s.Runner = nil, r
-			res := settled(t, must(e.rt.Start(c, s)))
+			res := settledSoon(t, must(e.rt.Start(c, s)))
 			if res.Stop != subagent.StopCompleted || res.Output != tc.want {
 				t.Fatalf("result %+v, want %q", res, tc.want)
 			}

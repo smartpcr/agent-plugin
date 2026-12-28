@@ -14,6 +14,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/profile"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/cli/cmdline"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/cli/output"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/update"
 )
 
 // hiddenModes are private modes of the binary: dispatched on the exact first word
@@ -61,6 +62,23 @@ func newTree() *tree {
 			spec: cmdline.Spec{Name: "dsh version", Summary: "Print the version of this build",
 				Options: []cmdline.Option{jsonOption()}},
 			run: runVersion,
+		},
+		{
+			spec: cmdline.Spec{Name: "dsh update", Summary: "Replace this program with a newer signed release",
+				Description: "Names the release feed before connecting, verifies the manifest's signature and\n" +
+					"the archive's signed digest, refuses a program file it does not own, and swaps the\n" +
+					"one file; a running host keeps its program until it is restarted. Asks on a\n" +
+					"terminal unless --yes. A build without an update key has no update source.",
+				Options: []cmdline.Option{
+					{Name: "check", Kind: cmdline.Bool, Help: "Only report whether a newer release exists"},
+					{Name: "channel", Kind: cmdline.Choice, Choices: update.Channels(), Default: update.DefaultChannel,
+						Help: "Release channel to read; changing it never installs an older release"},
+					{Name: "yes", Kind: cmdline.Bool, Help: "Replace the program without asking"},
+					jsonOption(),
+				},
+				Examples: []cmdline.Example{{Command: "dsh update --check"}, {Command: "dsh update --yes"},
+					{Command: "dsh update --channel nightly --check"}}},
+			run: runUpdate,
 		},
 		{
 			spec: cmdline.Spec{Name: "dsh catalog", Summary: "Print the generated catalogs of this build"},

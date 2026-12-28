@@ -1,0 +1,18 @@
+# A web layer that stacks two optional bundles: x.feature-guide on and
+# x.reasoning-translation off.
+- insert:
+    - id: x.feature-guide
+      group: true
+      children:
+        - id: feature-guide
+          name: x.feature-guide
+    - id: x.reasoning-translation
+      group: true
+      disabled: true
+      children:
+        - id: service
+          name: translate.service
+        - id: model
+          name: translate.model
+        - id: view
+          name: translate.view

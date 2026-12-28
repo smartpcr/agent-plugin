@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/smartpcr/agent-plugin/src/harness/internal/agent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent/codex"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent/external"
@@ -62,7 +63,7 @@ func TestCodexUsageSettlesIntoTheParent(t *testing.T) {
 	}
 	spec := e.childOf("x", lead)
 	spec.Model, spec.Runner = nil, r
-	res := settled(t, must(e.rt.Start(c, spec)))
+	res := settledSoon(t, must(e.rt.Start(c, spec)))
 	want := vocab.Usage{Input: 120, Output: 40, Total: 160}
 	if res.Stop != subagent.StopCompleted || res.Output != "done" || res.Usage == nil || *res.Usage != want {
 		t.Fatalf("result %+v (usage %+v)", res, res.Usage)
@@ -125,7 +126,7 @@ func TestCodexApprovalReachesThePerson(t *testing.T) {
 			r := codexRunner(t, &s, tc.mode)
 			spec := e.childOf("x", lead)
 			spec.Model, spec.Runner = nil, r
-			res := settled(t, must(e.rt.Start(c, spec)))
+			res := settledSoon(t, must(e.rt.Start(c, spec)))
 			// DH-T-CODEX-4: a refusal leaves the one fixed permission line.
 			want := "done"
 			if tc.decision == "decline" {
@@ -185,7 +186,7 @@ func TestCodexPermissionsRequest(t *testing.T) {
 			s := codexstandin.Script{Answer: "done", Permissions: path}
 			spec := e.childOf("x", lead)
 			spec.Model, spec.Runner = nil, codexRunner(t, &s, tc.mode)
-			res := settled(t, must(e.rt.Start(c, spec)))
+			res := settledSoon(t, must(e.rt.Start(c, spec)))
 			want := "done"
 			if tc.granted == nil {
 				want += "\n\n" + codex.DeniedLine
@@ -228,7 +229,7 @@ func TestCodexIgnoresOtherConversations(t *testing.T) {
 	s := codexstandin.Script{Answer: "done", Command: "make clean", Stray: true, Usage: &codexstandin.Usage{Input: 120, Output: 40}}
 	spec := e.childOf("x", lead)
 	spec.Model, spec.Runner = nil, codexRunner(t, &s, codex.ModeAsk)
-	res := settled(t, must(e.rt.Start(c, spec)))
+	res := settledSoon(t, must(e.rt.Start(c, spec)))
 	want := vocab.Usage{Input: 120, Output: 40, Total: 160}
 	if res.Stop != subagent.StopCompleted || res.Output != "done" || res.Usage == nil || *res.Usage != want {
 		t.Fatalf("result %+v (usage %+v), want completed %q with %+v", res, res.Usage, "done", want)
@@ -257,11 +258,11 @@ func TestCodexChildStopInterruptsTheTurn(t *testing.T) {
 	spec := e.childOf("x", lead)
 	spec.Model, spec.Runner = nil, r
 	act := must(e.rt.Start(c, spec))
-	wctx, done := context.WithTimeout(t.Context(), 20*time.Second)
+	wctx, done := eventContext(t)
 	defer done()
 	procwait.Until(wctx, t, func() bool { return slices.Contains(codexstandin.Read(t, s).Methods, "turn/start") })
 	must(0, e.rt.Interrupt(lead, "x"))
-	res := settled(t, act)
+	res := settledSoon(t, act)
 	if res.Stop != subagent.StopAborted || res.Diagnostic != "stopped: parent" || res.Cleanup != subagent.CleanupOK {
 		t.Fatalf("result %+v", res)
 	}
@@ -334,7 +335,7 @@ func TestCodexChildRefusals(t *testing.T) {
 			_, c := e.component("C")
 			spec := e.childOf("x", lead)
 			spec.Model, spec.Runner = nil, codexRunner(t, &tc.s, "")
-			res := settled(t, must(e.rt.Start(c, spec)))
+			res := settledSoon(t, must(e.rt.Start(c, spec)))
 			if res.Stop != subagent.StopError || !strings.Contains(res.Diagnostic, tc.diag) || res.Output != "" {
 				t.Fatalf("result %+v, want error %q", res, tc.diag)
 			}
@@ -354,7 +355,7 @@ func TestCodexContextLimitKeepsThePartialAnswer(t *testing.T) {
 	s := codexstandin.Script{Answer: "half done", Phase: "partial_answer", Status: "failed", ErrorInfo: "contextWindowExceeded"}
 	spec := e.childOf("x", lead)
 	spec.Model, spec.Runner = nil, codexRunner(t, &s, "")
-	res := settled(t, must(e.rt.Start(c, spec)))
+	res := settledSoon(t, must(e.rt.Start(c, spec)))
 	if res.Stop != subagent.StopMaxTokens || res.Output != "half done" || !strings.Contains(res.Diagnostic, "max-tokens") {
 		t.Fatalf("result %+v, want max-tokens with the partial answer", res)
 	}
@@ -437,14 +438,14 @@ func TestCodexProtocolFailureCancelsTheQuestion(t *testing.T) {
 	s := codexstandin.Script{Command: "make clean", Break: "ask", BreakAfter: delivered}
 	spec := e.childOf("x", lead)
 	spec.Model, spec.Runner = nil, codexRunner(t, &s, codex.ModeAsk)
-	res := settled(t, must(e.rt.Start(c, spec)))
+	res := settledSoon(t, must(e.rt.Start(c, spec)))
 	if res.Stop != subagent.StopError || !strings.Contains(res.Diagnostic, "broke its protocol") {
 		t.Fatalf("result %+v", res)
 	}
 	if len(p.seen) != 1 {
 		t.Fatalf("the person was asked %d times, want 1", len(p.seen))
 	}
-	wctx, done := context.WithTimeout(t.Context(), 20*time.Second)
+	wctx, done := eventContext(t)
 	defer done()
 	rec := codexstandin.Read(t, s)
 	procwait.Until(wctx, t, func() bool { return subprocesstest.Exited(rec.Pid) })
@@ -475,39 +476,53 @@ func (fullStage) Release(context.Context) error { return nil }
 
 // P-58 (3): subagent/settled records how the host confirmed an external
 // run's start was confined, and nothing more: by-product when the start ran
-// unconfined, full when the seam confirmed full; a local run has none.
+// unconfined, full when the seam confirmed full; a local run has none. The
+// creator's notice says the same.
 func TestSettledRecordsTheConfirmedConfinement(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		external bool
 		launch   sandbox.Launch
 		want     subagent.Confined
+		notice   string
 	}{
-		{"unconfined", true, subprocesstest.Launch, subagent.ConfinedByProduct},
-		{"full", true, sandbox.Staged(sandboxtest.Policy(sandbox.DangerFullAccess), fullStage{}, "test seam: confirmed full"), subagent.ConfinedFull},
-		{"local", false, sandbox.Launch{}, ""},
+		{"unconfined", true, subprocesstest.Launch, subagent.ConfinedByProduct, "Confined: by-product (it ran outside the host's sandbox)"},
+		{"full", true, sandbox.Staged(sandboxtest.Policy(sandbox.DangerFullAccess), fullStage{}, "test seam: confirmed full"), subagent.ConfinedFull, "Confined: full"},
+		{"local", false, sandbox.Launch{}, "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var turns []fakemodel.Turn
 			if !tc.external {
 				turns = append(turns, fakemodel.Reply("done"))
 			}
-			e := newEnv(t, turns...)
+			e := newEnv(t, append(turns, fakemodel.Reply("noted"))...)
 			lead := e.rootAgent("lead")
 			_, c := e.component("C")
 			spec := e.childOf("x", lead)
+			spec.Notify = true
 			if tc.external {
 				spec.Model, spec.Runner = nil, codexRunnerUnder(t, &codexstandin.Script{Answer: "done"}, "", tc.launch)
 			}
-			res := settled(t, must(e.rt.Start(c, spec)))
+			res := settledSoon(t, must(e.rt.Start(c, spec)))
 			if res.Stop != subagent.StopCompleted || res.Confined != tc.want {
 				t.Fatalf("result %+v, want confined %q", res, tc.want)
 			}
 			if run := e.ledgerOf("lead").Runs[0]; run.Confined != tc.want {
 				t.Fatalf("settled run %+v, want confined %q", run, tc.want)
 			}
-			if raw := e.logOf("lead"); strings.Contains(raw, `"confined"`) != (tc.want != "") {
+			ag, ok := e.reg.Get("lead")
+			if !ok {
+				t.Fatal("the lead is gone")
+			}
+			ctx, cancel := context.WithTimeout(bg, 10*time.Second)
+			defer cancel()
+			must(0, agent.WaitIdle(ctx, ag))
+			raw := e.logOf("lead")
+			if strings.Contains(raw, `"confined"`) != (tc.want != "") {
 				t.Fatalf("the settlement's confined field (want %q): %s", tc.want, raw)
+			}
+			if !strings.Contains(raw, "settled: completed.") || !strings.Contains(raw, tc.notice) || strings.Contains(raw, "Confined: ") != (tc.notice != "") {
+				t.Fatalf("the notice (want %q in it): %s", tc.notice, raw)
 			}
 		})
 	}

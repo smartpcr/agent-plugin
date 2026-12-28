@@ -964,6 +964,13 @@ No fields.
 | `pageMinTurns` | integer |  |  |  |
 | `pageMaxMessages` | integer |  |  |  |
 
+## update.check
+
+| Field | Kind | Required | Live | Secret |
+|---|---|---|---|---|
+| `check` | boolean | yes |  |  |
+| `channel` | string |  |  |  |
+
 ## util.egress
 
 | Field | Kind | Required | Live | Secret |
@@ -1101,6 +1108,12 @@ No fields.
 | `snapshotMaxNodes` | integer |  |  |  |
 | `snapshotMaxDepth` | integer |  |  |  |
 
+## x.feature-guide
+
+| Field | Kind | Required | Live | Secret |
+|---|---|---|---|---|
+| `language` | string |  |  |  |
+
 ## x.hooks
 
 | Field | Kind | Required | Live | Secret |
@@ -1120,6 +1133,34 @@ No fields.
 | `stderrSummaryBytes` | integer |  |  |  |
 | `toolAliases` | object |  |  |  |
 | `bash` | string |  |  |  |
+
+## x.oar
+
+| Field | Kind | Required | Live | Secret |
+|---|---|---|---|---|
+| `name` | string |  |  |  |
+| `runtime` | string | yes |  |  |
+| `node` | string |  |  |  |
+| `package` | string |  |  |  |
+| `model` | string |  |  |  |
+| `effort` | string |  |  |  |
+| `launchArgs` | array or null |  |  |  |
+| `allowPermissionBypass` | boolean |  |  |  |
+| `env` | object |  |  |  |
+| `maxDuration` | string |  |  |  |
+| `stopGrace` | string |  |  |  |
+
+## x.ralph
+
+| Field | Kind | Required | Live | Secret |
+|---|---|---|---|---|
+| `provider` | string |  |  |  |
+| `maxRounds` | integer |  |  |  |
+| `maxHandoffBytes` | integer |  |  |  |
+| `maxResultBytes` | integer |  |  |  |
+| `roundRetries` | integer or null |  |  |  |
+| `maxDuration` | string |  |  |  |
+| `maxTokens` | integer |  |  |  |
 
 ## x.session-share
 

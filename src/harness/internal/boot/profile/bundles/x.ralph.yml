@@ -1,0 +1,24 @@
+# x.ralph: the fresh-agent loop (X5, DH-D-XHOOKS-6, C218), an optional bundle
+# (DH-ADR-BUNDLE-1): one group, disabled by default, that no shipped profile
+# stacks. A layer that stacks it and sets `disabled: false` on x.ralph gives the
+# model the ralph tool, which works toward one objective with a new child agent each
+# round. Only a person's request in the same turn starts a run. A round's own claim
+# ends a run and nothing checks it; maxRounds and maxDuration (4 hours unless set)
+# bound it, and a layer may add maxTokens. The children run with the caller's sandbox
+# and permissions. The group brings the subagent manager the rounds need; a layer
+# that already mounts one disables x.ralph:manager.
+- insert:
+    - id: x.ralph
+      group: true
+      disabled: true
+      children:
+        - id: manager
+          name: subagent.manager
+        - id: tool
+          name: x.ralph
+          config:
+            provider: spawn
+            maxRounds: 64
+            maxHandoffBytes: 16384
+            maxResultBytes: 16384
+            roundRetries: 1
