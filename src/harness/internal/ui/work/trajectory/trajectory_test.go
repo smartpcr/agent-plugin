@@ -303,6 +303,11 @@ func TestTrajectoryRoutes(t *testing.T) {
 	for path, want := range map[string]int{
 		"/sessions/s1/trajectory?turn=9":             http.StatusNotFound,
 		"/sessions/s1/trajectory?record=x":           http.StatusBadRequest,
+		"/sessions/s1/trajectory?kind=nope":          http.StatusBadRequest,
+		"/sessions/s1/trajectory?at=x":               http.StatusBadRequest,
+		"/sessions/s1/trajectory?turn=x":             http.StatusBadRequest,
+		"/sessions/s1/trajectory/rows?before=x":      http.StatusBadRequest,
+		insp + "?from=-1":                            http.StatusBadRequest,
 		"/sessions/s1/trajectory/rows?kind=nope":     http.StatusBadRequest,
 		"/sessions/s1/trajectory/rows?after=-1":      http.StatusBadRequest,
 		"/sessions/s1/trajectory/records/tool:99999": http.StatusNotFound,
@@ -311,6 +316,69 @@ func TestTrajectoryRoutes(t *testing.T) {
 		if code, body := get(path); code != want {
 			t.Errorf("%s: %d, want %d\n%s", path, code, want, body)
 		}
+	}
+}
+
+// TestStoreFailuresAreAnswered: every trajectory read answers 503 while no
+// session store runs, 404 for a session the store does not hold and 500 when
+// the store fails, whose error stays out of the answer.
+func TestStoreFailuresAreAnswered(t *testing.T) {
+	openStore := func() *sqlite.Store {
+		return must[*sqlite.Store](t)(sqlite.OpenHome(t.Context(), temphome.New(t)))
+	}
+	empty, closed := openStore(), openStore()
+	t.Cleanup(func() { _ = empty.Close(t.Context()) })
+	if err := closed.Close(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	_, cause := query.New(closed).Head(t.Context(), "s1")
+	if cause == nil {
+		t.Fatal("a closed store still answers")
+	}
+	for name, tc := range map[string]struct {
+		r    trajectory.Reader
+		want int
+	}{
+		"no store":     {trajectory.Reader{Query: func() (*query.Service, bool) { return nil, false }}, http.StatusServiceUnavailable},
+		"no session":   {reader(query.New(empty), 9), http.StatusNotFound},
+		"closed store": {reader(query.New(closed), 9), http.StatusInternalServerError},
+	} {
+		t.Run(name, func(t *testing.T) {
+			get := serve(t, tc.r)
+			for _, path := range []string{"", "?turn=1", "?at=1", "/rows", "/rows?q=x", "/rows?before=5", "/rows?after=1", "/records/user:2"} {
+				code, body := get("/sessions/s1/trajectory" + path)
+				if code != tc.want {
+					t.Errorf("%q: %d, want %d\n%s", path, code, tc.want, body)
+				}
+				if tc.want == http.StatusInternalServerError && strings.Contains(body, cause.Error()) {
+					t.Errorf("%q: the answer holds the store's error %q:\n%s", path, cause, body)
+				}
+			}
+		})
+	}
+}
+
+// TestLongTextIsCutInItsRow: a row draws the first ExcerptRunes characters of
+// a longer text, counted in runes, and still draws the file named after the
+// cut; a text of just that length is drawn whole.
+func TestLongTextIsCutInItsRow(t *testing.T) {
+	q, put := open(t)
+	put(event.TurnStartType.Draft(event.TurnStart{Turn: 1}))
+	whole := strings.Repeat("é", trajectory.ExcerptRunes)
+	for _, s := range []string{whole, whole + "ü [late.png](dsh-attachment:r9)"} {
+		put(event.UserMessage.Draft(event.Append(), event.UserMessagePayload{Message: must[vocab.Message](t)(vocab.NewMessage(vocab.RoleUser, vocab.TextBlock(s)))}))
+	}
+	code, page := serve(t, reader(q, 0))("/sessions/s1/trajectory")
+	if code != http.StatusOK {
+		t.Fatalf("open: %d %s", code, page)
+	}
+	for _, want := range []string{`<p class="traj-excerpt">` + whole + `</p>`, `<p class="traj-excerpt">` + whole + `…</p>`} {
+		if strings.Count(page, want) != 1 {
+			t.Errorf("%d rows draw %.40q, want 1:\n%s", strings.Count(page, want), want, page)
+		}
+	}
+	if !strings.Contains(page, `src="/sessions/s1/attachments/r9"`) {
+		t.Errorf("the file named after the cut is not drawn:\n%s", page)
 	}
 }
 
