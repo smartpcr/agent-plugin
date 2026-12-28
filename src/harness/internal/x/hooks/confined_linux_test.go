@@ -42,7 +42,10 @@ func TestMain(m *testing.M) {
 //dsh:test DH-T-XHOOKS-1
 func TestConfinedHookCannotWriteOutsideTheWorkspace(t *testing.T) {
 	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
-	box := must(local.New(t.Context(), local.Config{}, []local.Backend{local.Bwrap()}))
+	// The limits are not under test, here and in confinedIn: the stage is this test
+	// binary started again, which can take longer than the product's 5 s on a loaded
+	// host.
+	box := must(local.New(t.Context(), local.Config{ProbeTimeout: time.Minute, LaunchTimeout: time.Minute}, []local.Backend{local.Bwrap()}))
 	t.Cleanup(func() { _ = box.Close() })
 	if st := box.Describe(t.Context()); len(st) != 1 || !st[0].Available {
 		t.Skipf("bubblewrap cannot confine here: %+v", st)
@@ -91,7 +94,7 @@ func TestConfinedHookCannotWriteOutsideTheWorkspace(t *testing.T) {
 func confinedIn(t *testing.T, dir string, policy sandbox.Mode, backend local.Backend) *hooks.Runner {
 	t.Helper()
 	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
-	box := must(local.New(t.Context(), local.Config{}, []local.Backend{backend}))
+	box := must(local.New(t.Context(), local.Config{ProbeTimeout: time.Minute, LaunchTimeout: time.Minute}, []local.Backend{backend}))
 	t.Cleanup(func() { _ = box.Close() })
 	if st := box.Describe(t.Context()); policy != sandbox.DangerFullAccess && (len(st) != 1 || !st[0].Available) {
 		t.Skipf("%s cannot confine here: %+v", backend.Name(), st)

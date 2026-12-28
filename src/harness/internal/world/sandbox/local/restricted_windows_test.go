@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
@@ -278,7 +279,10 @@ func TestRestrictedTokenCannotReadTheHome(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = tl.Close() })
 
-	s, err := local.New(ctx, local.Config{Home: h}, chain)
+	// The limits are not under test, here and in the other tests of this file: the
+	// stage is this test binary started again, which can take longer than the
+	// product's 5 s on a loaded host.
+	s, err := local.New(ctx, local.Config{Home: h, ProbeTimeout: time.Minute, LaunchTimeout: time.Minute}, chain)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -389,7 +393,7 @@ func TestRestrictedTokenRefusesAMisplacedEndpoint(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	s, err := local.New(ctx, local.Config{Home: h}, chain)
+	s, err := local.New(ctx, local.Config{Home: h, ProbeTimeout: time.Minute, LaunchTimeout: time.Minute}, chain)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -570,7 +574,7 @@ func TestRestrictedTokenRunsGitBash(t *testing.T) {
 	}
 	local.SetProbeEnv(t, env...)
 	harnessHome := t.TempDir()
-	s, err := local.New(ctx, local.Config{Home: harnessHome}, chain)
+	s, err := local.New(ctx, local.Config{Home: harnessHome, ProbeTimeout: time.Minute, LaunchTimeout: time.Minute}, chain)
 	if err != nil {
 		t.Fatal(err)
 	}
