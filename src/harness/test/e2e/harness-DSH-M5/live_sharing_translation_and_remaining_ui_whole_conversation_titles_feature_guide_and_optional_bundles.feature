@@ -119,9 +119,12 @@ Feature: Whole Conversation Titles, Feature Guide and Optional Bundles (Stage 10
   @proof:service:loopback-http @venue:gate
   Scenario: Stock installation sends nothing
     Given a fake translation endpoint that counts requests, and an egress census that holds translate.web to its permit
-    When the release dsh runs one scripted headless session with both stock bundles and translate.web pointed at that endpoint
-    Then the run exits 0 and reports translate.web and the feature guide composed and inactive
-    And the endpoint got no request, though it counts one sent to it directly
+    And a layer that adds translate.web for that endpoint, chooses google for the view and allows the translation sender
+    When a dsh web host with both stock bundles under that layer replies with a reasoning block, and the owner posts its translation
+    Then the host reports translate.web, translate.view and the feature guide composed and inactive
+    And the post answers 404, as the host has no translation action
+    And the endpoint got no request
+    And the same script and post on a host with only x.reasoning-translation switched on show the endpoint's translation of one request that holds the reasoning
 
   @proof:service:go-toolchain @venue:gate
   Scenario: The default test run lists no scenario check, and the moved checks run in it (P-220 (1), (2))

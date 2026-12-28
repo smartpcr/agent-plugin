@@ -11,8 +11,10 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"html"
 	"io"
 	"net/http"
+	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
 	"os"
@@ -24,9 +26,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/cucumber/godog"
 
@@ -47,6 +47,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/conversation"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/listen"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
@@ -55,9 +56,8 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/title"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/title/allprompts"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/views"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/dshbin"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/golden"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/launcher"
+	fakemodel "github.com/smartpcr/agent-plugin/src/harness/internal/testkit/model"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/temphome"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools"
@@ -110,9 +110,10 @@ type wctState struct {
 	overlays []string
 
 	canary *httptest.Server
-	hits   atomic.Int64
-	code   int
-	out    string
+	mu     sync.Mutex
+	sent   []string // what the canary was sent, each as its path and text
+	setup  string   // the layer both translation hosts share
+	asked  wctAsked
 }
 
 // ---- titles ----
@@ -944,10 +945,17 @@ func (s *wctState) cancelRuns(old string) {
 
 // ---- a stock installation ----
 
+const (
+	wctThought    = "The user wants a short answer, so one word is enough."
+	wctTranslated = "Der Nutzer will eine kurze Antwort."
+)
+
 func (s *wctState) endpoint() {
-	s.canary = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		s.hits.Add(1)
-		w.WriteHeader(http.StatusInternalServerError)
+	s.canary = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.sent = append(s.sent, r.URL.Path+" "+r.PostFormValue("q"))
+		_, _ = io.WriteString(w, `[[["`+wctTranslated+`"]]]`) // google's reply
 	}))
 	s.tb.Cleanup(s.canary.Close)
 	census := string(hrdMust(os.ReadFile("../../../internal/archtest/testdata/egress/census.golden")))
@@ -956,58 +964,151 @@ func (s *wctState) endpoint() {
 	}
 }
 
-func (s *wctState) stockRun() {
-	root := s.tb.TempDir()
-	at := func(p string) string { return filepath.Join(root, filepath.FromSlash(p)) }
-	quote := func(v string) string { return string(hrdMust(json.Marshal(v))) }
-	temphome.Write(s.tb, at("work/.keep"), "")
-	temphome.Write(s.tb, at("requests/.keep"), "")
-	temphome.Write(s.tb, at("scenario/scenario.json"), `{"profile":"headless","input":"hello","recording":"authored","route":"replay","model":"replay"}`+"\n")
-	temphome.Write(s.tb, at("scenario/session.jsonl"), `{"dsh_export":1,"session":{"id":"<session:1>","created_at":"<time>","cwd":"<workspace>","preset":"standard"},"inherited":0}`+"\n"+
-		`{"seq":0,"time":"<time>","type":"assistant/message","pv":4,"op":1,"data":"{\"message\":{\"blocks\":[{\"kind\":\"text\",\"text\":{\"text\":\"noted\"}}],\"id\":\"<msg:1>\",\"role\":\"assistant\"},\"request_digest\":\"<digest:1>\",\"served_by\":\"replay\"}"}`+"\n")
-	layer := `- insert:
-    - {id: replay, name: llm.replay, config: {scenario: ` + quote(at("scenario")) + `, requests: ` + quote(at("requests")) + `, route: replay, model: replay}}
-- {id: cli.headless, name: cli.headless, merge: {route: replay, model: replay}}
-- {id: preset.standard, name: agent.preset, merge: {children: {shellexec.tools: null, fs.tools: null}}}
-` + string(hrdMust(os.ReadFile(wctBundles+wctID+".yml"))) + string(hrdMust(os.ReadFile(wctBundles+wctGuide+".yml"))) + `- id: ` + wctID + `
-  insert:
-    - {id: web, name: translate.web, config: {enabled: true, bingEndpoint: ` + quote(s.canary.URL+"/translate") + `, googleEndpoint: ` + quote(s.canary.URL+"/translate_a/single") + `}}
-`
-	temphome.Write(s.tb, at("layer.yml"), layer)
-	var env []string
-	for _, name := range []string{"HOME", "USERPROFILE", "XDG_CONFIG_HOME", "CLAUDE_CONFIG_DIR", "COPILOT_HOME", "DSH_HOME"} {
-		env = append(env, name+"="+at(strings.ToLower(name)))
-	}
-	for _, name := range []string{"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "OPENAI_API_KEY", "GH_TOKEN", "GITHUB_TOKEN", "COPILOT_GITHUB_TOKEN"} {
-		env = append(env, name+"=")
-	}
-	h, err := launcher.Run(s.tb, 2*time.Minute, launcher.Program{Argv: []string{dshbin.Path(s.tb), "--layer", at("layer.yml"), "headless", "--json", "hello"},
-		Dir: at("work"), Env: env, MaxOutput: 4 << 20})
-	s.out = h.Stdout.String() + h.Stderr.String()
-	if err != nil {
-		s.tb.Fatalf("%v\n%s", err, s.out)
-	}
-	s.code = h.Process.ExitCode()
+func (s *wctState) requests() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.sent)
 }
 
-func (s *wctState) stockReported() {
-	if s.code != 0 || !strings.Contains(s.out, "noted") {
-		s.tb.Fatalf("the run exits %d, want 0 with the scripted reply:\n%s", s.code, s.out)
+// translationLayer settles everything a translation needs but the group's own switch, so
+// that the switch alone decides whether one is sent.
+func (s *wctState) translationLayer() {
+	const termtools = "- id: x.termtools\n  disabled: false\n"
+	base, ok := strings.CutSuffix(attLayer, termtools)
+	if !ok {
+		s.tb.Fatalf("attLayer does not end with %q", termtools)
 	}
-	for _, want := range []string{wctID + ":web (translate.web)", wctGuide + ":feature-guide (x.feature-guide)"} {
-		if !strings.Contains(strings.Join(strings.Fields(s.out), " "), want) {
-			s.tb.Errorf("the run does not report %s composed and inactive:\n%s", want, s.out)
+	s.setup = strings.Replace(base, "name: x.route\n", "name: x.wct-route\n", 1) + `- id: sharing
+  name: host.sharing
+  merge: {kinds: {translation: {enabled: true, endpoint: "` + s.canary.URL + `"}}}
+- id: ` + wctID + `
+  insert:
+    - {id: web, name: translate.web, config: {enabled: true, bingEndpoint: "` + s.canary.URL + `/translate", googleEndpoint: "` + s.canary.URL + `/translate_a/single"}}
+- id: ` + wctID + `:view
+  name: translate.view
+  merge: {provider: google, targetLanguage: de}
+`
+}
+
+// wctAsked is a host's answer to the owner who asks for a translation.
+type wctAsked struct {
+	path, stderr string
+	code         int
+	block        string
+}
+
+// ask starts dsh web with both stock bundles under the shared layer and more, has the model
+// reply with a reasoning block and posts the view's translation action for that block.
+func (s *wctState) ask(more string) (a wctAsked) {
+	model := fakemodel.NewScripted(s.tb, fakemodel.Chunks(
+		vocab.BlockStart{Index: 0, Kind: vocab.KindReasoning},
+		vocab.ReasoningDelta{Index: 0, Text: wctThought},
+		vocab.BlockEnd{Index: 0, Block: vocab.ReasoningBlock(wctThought, "", false)},
+		vocab.BlockStart{Index: 1, Kind: vocab.KindText},
+		vocab.TextDelta{Index: 1, Text: "noted"},
+		vocab.BlockEnd{Index: 1, Block: vocab.TextBlock("noted")},
+		vocab.Finish{Reason: vocab.FinishStop},
+	))
+	route := catalog.Item{Name: "x.wct-route", Component: cordis.Define("x.wct-route", func(ctx *cordis.Context, _ cordis.None) error {
+		rt, err := llm.RuntimeKey.Get(ctx)
+		if err != nil {
+			return err
+		}
+		_, err = ctx.Effect("x.wct-route", func() (cordis.Disposer, error) {
+			reg, err := rt.Register("x.wct-route", llm.Route{ID: ttcFakeRoute, Models: []llm.Model{{Name: fakemodel.ModelName}}, Adapter: model})
+			if err != nil {
+				return nil, err
+			}
+			return func() error { reg.Close(); return nil }, nil
+		})
+		return err
+	}, cordis.WithInject(llm.RuntimeKey.Name()))}
+	_, ops := wctEntries(wctID, wctGuide)
+	h := attBootWith(s.tb, s.outside("bundles.yml", string(hrdMust(config.YAML.EncodeLayer(nil, ops)))), s.setup+more,
+		func(rt http.RoundTripper) http.RoundTripper { return rt }, route)
+
+	ctx, cancel := context.WithTimeout(context.Background(), attWait)
+	defer cancel()
+	h.session = hrdMust(h.talk.Create(ctx, conversation.CreateRequest{Workspace: s.tb.TempDir()})).Session
+	hrdMust(h.talk.Prompt(ctx, conversation.PromptRequest{Session: h.session, RequestID: "m1", Text: "hello"}))
+	h.await("the turn's end", func() bool {
+		return slices.ContainsFunc(h.events(), func(e event.Event) bool { return e.Type() == event.TurnEndType.Name() })
+	})
+	for _, e := range h.events() {
+		if e.Type() != event.AssistantMessage.Name() {
+			continue
+		}
+		for i, b := range hrdMust(event.AssistantMessage.As(e)).Message.Blocks() {
+			if b.Kind == vocab.KindReasoning && b.Reasoning.Text == wctThought {
+				a.path = fmt.Sprintf("/sessions/%s/events/%d/reasoning/%d/translation", h.session, e.Seq(), i)
+			}
+		}
+	}
+	if a.path == "" {
+		s.tb.Fatal("the session logged no reasoning block")
+	}
+
+	client := &http.Client{Jar: hrdMust(cookiejar.New(nil)), Timeout: attWait}
+	defer client.CloseIdleConnections()
+	send := func(method, target string, form url.Values) (int, string) {
+		req := hrdMust(http.NewRequestWithContext(ctx, method, target, strings.NewReader(form.Encode())))
+		if form != nil {
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			req.Header.Set("Origin", h.listen.Origin())
+			req.Header.Set("HX-Request", "true")
+		}
+		resp := hrdMust(client.Do(req))
+		defer resp.Body.Close()
+		return resp.StatusCode, string(hrdMust(io.ReadAll(resp.Body)))
+	}
+	if code, body := send(http.MethodGet, hrdMust(h.auth.Mint()), nil); code != http.StatusOK {
+		s.tb.Fatalf("signing in answers %d:\n%s", code, body)
+	}
+	code, page := send(http.MethodGet, h.listen.Origin()+"/sessions/"+string(h.session), nil)
+	token := wctToken.FindStringSubmatch(html.UnescapeString(page))
+	if code != http.StatusOK || token == nil {
+		s.tb.Fatalf("the session's page answers %d, with the form token %q:\n%s", code, token, page)
+	}
+	a.code, a.block = send(http.MethodPost, h.listen.Origin()+a.path, url.Values{web.TokenField: {token[1]}, "action": {"translation"}})
+	if strings.Contains(a.block, `data-state="translating"`) { // the post waits only briefly for a slow endpoint
+		h.await("the translation's end", func() bool {
+			_, a.block = send(http.MethodGet, h.listen.Origin()+a.path, nil)
+			return !strings.Contains(a.block, `data-state="translating"`)
+		})
+	}
+	a.stderr = h.stderr.String()
+	return a
+}
+
+var wctToken = regexp.MustCompile(`"` + web.HeaderToken + `":"([^"]+)"`)
+
+func (s *wctState) stockInactive() {
+	for _, want := range []string{wctID + ":web (translate.web)", wctID + ":view (translate.view)", wctGuide + ":feature-guide (x.feature-guide)"} {
+		if !strings.Contains(strings.Join(strings.Fields(s.asked.stderr), " "), want) {
+			s.tb.Errorf("the host does not report %s composed and inactive:\n%s", want, s.asked.stderr)
 		}
 	}
 }
 
-func (s *wctState) stockSilent() {
-	if n := s.hits.Load(); n != 0 {
-		s.tb.Fatalf("the endpoint got %d requests from a stock installation:\n%s", n, s.out)
+func (s *wctState) stockUnavailable() {
+	if s.asked.code != http.StatusNotFound {
+		s.tb.Errorf("the post of %s answers %d, want 404:\n%s", s.asked.path, s.asked.code, s.asked.block)
 	}
-	hrdMust(s.canary.Client().Get(s.canary.URL + "/translate")).Body.Close()
-	if n := s.hits.Load(); n != 1 {
-		s.tb.Errorf("the endpoint counted %d of one direct request", n)
+}
+
+func (s *wctState) stockSilent() {
+	if got := s.requests(); len(got) != 0 {
+		s.tb.Errorf("the endpoint got %q from a stock installation", got)
+	}
+}
+
+func (s *wctState) switchedOnSends() {
+	a := s.ask("- id: " + wctID + "\n  disabled: false\n")
+	if a.code != http.StatusOK || !strings.Contains(a.block, `data-state="translated"`) || !strings.Contains(a.block, wctTranslated) {
+		s.tb.Errorf("the post of %s answers %d, want the endpoint's translation:\n%s", a.path, a.code, a.block)
+	}
+	if got, want := s.requests(), []string{"/translate_a/single " + wctThought}; !slices.Equal(got, want) {
+		s.tb.Errorf("the endpoint got %q, want %q", got, want)
 	}
 }
 
@@ -1229,9 +1330,12 @@ func InitializeScenario_live_sharing_translation_and_remaining_ui_whole_conversa
 	})
 
 	step("a fake translation endpoint that counts requests, and an egress census that holds translate.web to its permit", s.endpoint)
-	step("the release dsh runs one scripted headless session with both stock bundles and translate.web pointed at that endpoint", s.stockRun)
-	step("the run exits 0 and reports translate.web and the feature guide composed and inactive", s.stockReported)
-	step("the endpoint got no request, though it counts one sent to it directly", s.stockSilent)
+	step("a layer that adds translate.web for that endpoint, chooses google for the view and allows the translation sender", s.translationLayer)
+	step("a dsh web host with both stock bundles under that layer replies with a reasoning block, and the owner posts its translation", func() { s.asked = s.ask("") })
+	step("the host reports translate.web, translate.view and the feature guide composed and inactive", s.stockInactive)
+	step("the post answers 404, as the host has no translation action", s.stockUnavailable)
+	step("the endpoint got no request", s.stockSilent)
+	step("the same script and post on a host with only x.reasoning-translation switched on show the endpoint's translation of one request that holds the reasoning", s.switchedOnSends)
 }
 
 func TestE2E_live_sharing_translation_and_remaining_ui_whole_conversation_titles_feature_guide_and_optional_bundles(t *testing.T) {
