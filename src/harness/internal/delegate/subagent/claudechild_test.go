@@ -10,7 +10,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent/claudecode"
@@ -50,7 +49,7 @@ func TestClaudeCodeChildAnswersWithUsage(t *testing.T) {
 	r, dir := claudeRunner(t, "text.jsonl", "")
 	spec := e.childOf("x", lead)
 	spec.Model, spec.Runner = nil, r
-	res := settled(t, must(e.rt.Start(c, spec)))
+	res := settledSoon(t, must(e.rt.Start(c, spec)))
 	want := vocab.Usage{Input: 12, CacheRead: 4, Output: 5, Total: 21}
 	if res.Stop != subagent.StopCompleted || res.Output != "Hello there." || res.Usage == nil || *res.Usage != want {
 		t.Fatalf("result %+v (usage %+v)", res, res.Usage)
@@ -79,7 +78,7 @@ func TestClaudeCodeChildCancelCleansUp(t *testing.T) {
 	spec := e.childOf("x", lead)
 	spec.Model, spec.Runner = nil, r
 	act := must(e.rt.Start(c, spec))
-	wctx, done := context.WithTimeout(t.Context(), 20*time.Second)
+	wctx, done := eventContext(t)
 	defer done()
 	var pid int
 	procwait.Until(wctx, t, func() bool {
@@ -91,7 +90,7 @@ func TestClaudeCodeChildCancelCleansUp(t *testing.T) {
 		return err == nil && pid > 0
 	})
 	must(0, e.rt.Interrupt(lead, "x"))
-	res := settled(t, act)
+	res := settledSoon(t, act)
 	if res.Stop != subagent.StopAborted || res.Diagnostic != "stopped: parent" || res.Cleanup != subagent.CleanupOK || res.Output != "" {
 		t.Fatalf("result %+v", res)
 	}
@@ -143,7 +142,7 @@ func TestClaudeCodeChildRefusals(t *testing.T) {
 			r, _ := claudeRunner(t, tc.fixture, "")
 			spec := e.childOf("x", lead)
 			spec.Model, spec.Runner = nil, r
-			res := settled(t, must(e.rt.Start(c, spec)))
+			res := settledSoon(t, must(e.rt.Start(c, spec)))
 			if res.Stop != subagent.StopError || res.Diagnostic == "" || res.Output != "" ||
 				!strings.Contains(res.Diagnostic, tc.diag) {
 				t.Fatalf("result %+v, want error %q", res, tc.diag)
@@ -177,7 +176,7 @@ func TestClaudeCodeChildClassifiesResults(t *testing.T) {
 			r, _ := claudeRunner(t, fixture, "")
 			spec := e.childOf("x", lead)
 			spec.Model, spec.Runner = nil, r
-			res := settled(t, must(e.rt.Start(c, spec)))
+			res := settledSoon(t, must(e.rt.Start(c, spec)))
 			if tc.diag == "" {
 				if res.Stop != subagent.StopCompleted || res.Output != "Hello there." {
 					t.Fatalf("result %+v, want completed", res)
@@ -212,7 +211,7 @@ func TestClaudeCodeChildNeedsACleanEnd(t *testing.T) {
 			r, _ := claudeRunner(t, tc.fixture, "", tc.env...)
 			spec := e.childOf("x", lead)
 			spec.Model, spec.Runner = nil, r
-			res := settled(t, must(e.rt.Start(c, spec)))
+			res := settledSoon(t, must(e.rt.Start(c, spec)))
 			if res.Stop != subagent.StopError || res.Output != "" || !strings.Contains(res.Diagnostic, tc.diag) {
 				t.Fatalf("result %+v, want error %q", res, tc.diag)
 			}
