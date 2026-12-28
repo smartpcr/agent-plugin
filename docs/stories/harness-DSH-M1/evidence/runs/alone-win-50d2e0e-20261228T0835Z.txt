@@ -1,0 +1,961 @@
+run: test TestNoSpawnOutsideSubprocess
+command: CGO_ENABLED=1 GOWORK=off go -C src/harness test -tags= -race -shuffle=on -v -count=3 -timeout 30m -run '^TestNoSpawnOutsideSubprocess$' ./internal/archtest
+commit: 50d2e0e479872f25feacc02e99b2a8c34d161d96
+tree: clean
+started: 2026-12-28T14:38:32Z
+-test.shuffle 1798468744563227500
+=== RUN   TestNoSpawnOutsideSubprocess
+=== PAUSE TestNoSpawnOutsideSubprocess
+=== CONT  TestNoSpawnOutsideSubprocess
+    archtest_test.go:998: internal/testkit/oarstub/oarstub.go:125:12: os.StartProcess starts a program outside internal/world/subprocess
+--- FAIL: TestNoSpawnOutsideSubprocess (5.26s)
+=== RUN   TestNoSpawnOutsideSubprocess
+=== PAUSE TestNoSpawnOutsideSubprocess
+=== CONT  TestNoSpawnOutsideSubprocess
+    archtest_test.go:998: internal/testkit/oarstub/oarstub.go:125:12: os.StartProcess starts a program outside internal/world/subprocess
+--- FAIL: TestNoSpawnOutsideSubprocess (1.44s)
+=== RUN   TestNoSpawnOutsideSubprocess
+=== PAUSE TestNoSpawnOutsideSubprocess
+=== CONT  TestNoSpawnOutsideSubprocess
+    archtest_test.go:998: internal/testkit/oarstub/oarstub.go:125:12: os.StartProcess starts a program outside internal/world/subprocess
+--- FAIL: TestNoSpawnOutsideSubprocess (1.43s)
+FAIL
+FAIL	github.com/smartpcr/agent-plugin/src/harness/internal/archtest	8.208s
+FAIL
+ended: 2026-12-28T14:39:12Z
+exit: 1
+run: test TestCatalogueAndBody
+command: CGO_ENABLED=1 GOWORK=off go -C src/harness test -tags= -race -shuffle=on -v -count=3 -timeout 30m -run '^TestCatalogueAndBody$' ./internal/x/featureguide
+commit: 50d2e0e479872f25feacc02e99b2a8c34d161d96
+tree: clean
+started: 2026-12-28T14:39:15Z
+-test.shuffle 1798468858633367600
+=== RUN   TestCatalogueAndBody
+=== RUN   TestCatalogueAndBody/x.browser-cdp/en
+    featureguide_test.go:123: golden: testdata/skill/optional-features.en.golden differs (re-record an intended change with -update)
+        --- want
+        +++ got
+         Use this skill when the user wishes for something this installation could do with an optional feature that may be off. The list at the end names each optional feature, what it does, and whether it is on, off or partly on.
+         
+         How to use it:
+         
+         1. Match the user's own wish to a feature's description. Do not bring up a feature the user did not ask for, and do not offer one that does not fit.
+         2. Answer the user's question first, as well as you can with what is on now. Mention the feature after the answer, in one or two sentences.
+         3. You cannot switch a feature on or off, and no tool of yours can. Say where the switch is: the owner turns it on under Optional features on the plugins page of the settings, or runs a command. The command names the profile the user is on: in the web app it is `dsh plugin enable --profile web x.reasoning-translation`, and for headless use (`dsh headless`) it is `dsh plugin enable --profile headless x.reasoning-translation`. Put the id of the feature you mean, from the list, where these say x.reasoning-translation. Never leave `--profile` out, and never name it after the id: the command is refused without it.
+         4. Never say a feature is on until the user says they switched it on or a result shows it working. A feature that is off stays off whatever you write.
+         5. If the user declines a feature, do not offer it again in this conversation.
+         
+         A feature that is partly on has a part switched off; the owner can switch that part on in the same place.
+         
+         Optional features in this installation:
+         
+         - x.autoreview (off): Automatic tool call review. Adds the permission preset `auto`: full access, with every tool call reviewed by the session's model before it runs.
+         - x.browser (partly): Web browser. Lets the model drive a web browser: the installed Google Chrome, or one run by an MCP server you configure.
+         - x.computermcp (off): Computer use. Lets the model see and control the desktop through an MCP server you install.
+         - x.feature-guide (on): Optional feature guide. Lets the model tell you which optional feature fits what you ask for and where to switch it on.
+         - x.hooks (off): Hook files. Runs the Claude Code or Codex hook files you list when a prompt is sent, a tool is called or a turn stops.
+        +- x.ralph (off): x.ralph
+         - x.reasoning-translation (off): Reasoning translation. Translates the model's reasoning into your language, on request, beside the original.
+         - x.termtools (off): Agent terminals. Lets the model open and use terminals of its own; you can watch one in the browser and take it over by typing.
+         - x.webhook (off): GitHub webhooks. Starts unattended sessions from GitHub webhook deliveries by the rules you write; a session is read-only unless its rule says otherwise.
+         - x.worktree (off): Git worktrees. Lets the model move a session into its own Git worktree and back; the first one in a repository asks for your approval.
+    featureguide_test.go:141: en rows = [{ID:x.autoreview Title:Automatic tool call review Description:Adds the permission preset `auto`: full access, with every tool call reviewed by the session's model before it runs. State:off} {ID:x.browser Title:Web browser Description:Lets the model drive a web browser: the installed Google Chrome, or one run by an MCP server you configure. State:partly} {ID:x.computermcp Title:Computer use Description:Lets the model see and control the desktop through an MCP server you install. State:off} {ID:x.feature-guide Title:Optional feature guide Description:Lets the model tell you which optional feature fits what you ask for and where to switch it on. State:on} {ID:x.hooks Title:Hook files Description:Runs the Claude Code or Codex hook files you list when a prompt is sent, a tool is called or a turn stops. State:off} {ID:x.ralph Title:x.ralph Description: State:off} {ID:x.reasoning-translation Title:Reasoning translation Description:Translates the model's reasoning into your language, on request, beside the original. State:off} {ID:x.termtools Title:Agent terminals Description:Lets the model open and use terminals of its own; you can watch one in the browser and take it over by typing. State:off} {ID:x.webhook Title:GitHub webhooks Description:Starts unattended sessions from GitHub webhook deliveries by the rules you write; a session is read-only unless its rule says otherwise. State:off} {ID:x.worktree Title:Git worktrees Description:Lets the model move a session into its own Git worktree and back; the first one in a repository asks for your approval. State:off}], want the nine shipped optional bundles
+    featureguide_test.go:145: en: x.ralph has no catalogue title or description: {ID:x.ralph Title:x.ralph Description: State:off}
+=== RUN   TestCatalogueAndBody/x.browser-cdp/zh
+    featureguide_test.go:123: golden: testdata/skill/optional-features.zh.golden differs (re-record an intended change with -update)
+        --- want
+        +++ got
+         Use this skill when the user wishes for something this installation could do with an optional feature that may be off. The list at the end names each optional feature, what it does, and whether it is on, off or partly on.
+         
+         How to use it:
+         
+         1. Match the user's own wish to a feature's description. Do not bring up a feature the user did not ask for, and do not offer one that does not fit.
+         2. Answer the user's question first, as well as you can with what is on now. Mention the feature after the answer, in one or two sentences.
+         3. You cannot switch a feature on or off, and no tool of yours can. Say where the switch is: the owner turns it on under Optional features on the plugins page of the settings, or runs a command. The command names the profile the user is on: in the web app it is `dsh plugin enable --profile web x.reasoning-translation`, and for headless use (`dsh headless`) it is `dsh plugin enable --profile headless x.reasoning-translation`. Put the id of the feature you mean, from the list, where these say x.reasoning-translation. Never leave `--profile` out, and never name it after the id: the command is refused without it.
+         4. Never say a feature is on until the user says they switched it on or a result shows it working. A feature that is off stays off whatever you write.
+         5. If the user declines a feature, do not offer it again in this conversation.
+         
+         A feature that is partly on has a part switched off; the owner can switch that part on in the same place.
+         
+         Optional features in this installation:
+         
+         - x.autoreview (off): 自动审查工具调用. 新增权限预设 `auto`：完全访问，且每次工具调用在运行前都由会话的模型审查。
+         - x.browser (partly): 网页浏览器. 让模型操作网页浏览器：已安装的 Google Chrome，或由你配置的 MCP 服务器运行的浏览器。
+         - x.computermcp (off): 电脑操作. 让模型通过你安装的 MCP 服务器查看并操作桌面。
+         - x.feature-guide (on): 可选功能指南. 让模型告诉你哪个可选功能符合你的需求，以及在哪里开启它。
+         - x.hooks (off): 钩子文件. 在发送提示、调用工具或回合结束时，运行你列出的 Claude Code 或 Codex 钩子文件。
+        +- x.ralph (off): x.ralph
+         - x.reasoning-translation (off): 推理翻译. 按需把模型的推理过程翻译成你的语言，与原文并列显示。
+         - x.termtools (off): 智能体终端. 让模型打开并使用自己的终端；你可以在浏览器中查看，并通过输入接管它。
+         - x.webhook (off): GitHub Webhook. 按你编写的规则，由 GitHub Webhook 投递启动无人值守的会话；除非规则另有指定，会话为只读。
+         - x.worktree (off): Git 工作树. 让模型把会话移入独立的 Git 工作树，并可再移回；在每个仓库中首次进入时会请求你批准。
+    featureguide_test.go:141: zh rows = [{ID:x.autoreview Title:自动审查工具调用 Description:新增权限预设 `auto`：完全访问，且每次工具调用在运行前都由会话的模型审查。 State:off} {ID:x.browser Title:网页浏览器 Description:让模型操作网页浏览器：已安装的 Google Chrome，或由你配置的 MCP 服务器运行的浏览器。 State:partly} {ID:x.computermcp Title:电脑操作 Description:让模型通过你安装的 MCP 服务器查看并操作桌面。 State:off} {ID:x.feature-guide Title:可选功能指南 Description:让模型告诉你哪个可选功能符合你的需求，以及在哪里开启它。 State:on} {ID:x.hooks Title:钩子文件 Description:在发送提示、调用工具或回合结束时，运行你列出的 Claude Code 或 Codex 钩子文件。 State:off} {ID:x.ralph Title:x.ralph Description: State:off} {ID:x.reasoning-translation Title:推理翻译 Description:按需把模型的推理过程翻译成你的语言，与原文并列显示。 State:off} {ID:x.termtools Title:智能体终端 Description:让模型打开并使用自己的终端；你可以在浏览器中查看，并通过输入接管它。 State:off} {ID:x.webhook Title:GitHub Webhook Description:按你编写的规则，由 GitHub Webhook 投递启动无人值守的会话；除非规则另有指定，会话为只读。 State:off} {ID:x.worktree Title:Git 工作树 Description:让模型把会话移入独立的 Git 工作树，并可再移回；在每个仓库中首次进入时会请求你批准。 State:off}], want the nine shipped optional bundles
+    featureguide_test.go:145: zh: x.ralph has no catalogue title or description: {ID:x.ralph Title:x.ralph Description: State:off}
+=== RUN   TestCatalogueAndBody/x.browser-mcp/en
+    featureguide_test.go:123: golden: testdata/skill/optional-features.en.golden differs (re-record an intended change with -update)
+        --- want
+        +++ got
+         Use this skill when the user wishes for something this installation could do with an optional feature that may be off. The list at the end names each optional feature, what it does, and whether it is on, off or partly on.
+         
+         How to use it:
+         
+         1. Match the user's own wish to a feature's description. Do not bring up a feature the user did not ask for, and do not offer one that does not fit.
+         2. Answer the user's question first, as well as you can with what is on now. Mention the feature after the answer, in one or two sentences.
+         3. You cannot switch a feature on or off, and no tool of yours can. Say where the switch is: the owner turns it on under Optional features on the plugins page of the settings, or runs a command. The command names the profile the user is on: in the web app it is `dsh plugin enable --profile web x.reasoning-translation`, and for headless use (`dsh headless`) it is `dsh plugin enable --profile headless x.reasoning-translation`. Put the id of the feature you mean, from the list, where these say x.reasoning-translation. Never leave `--profile` out, and never name it after the id: the command is refused without it.
+         4. Never say a feature is on until the user says they switched it on or a result shows it working. A feature that is off stays off whatever you write.
+         5. If the user declines a feature, do not offer it again in this conversation.
+         
+         A feature that is partly on has a part switched off; the owner can switch that part on in the same place.
+         
+         Optional features in this installation:
+         
+         - x.autoreview (off): Automatic tool call review. Adds the permission preset `auto`: full access, with every tool call reviewed by the session's model before it runs.
+         - x.browser (partly): Web browser. Lets the model drive a web browser: the installed Google Chrome, or one run by an MCP server you configure.
+         - x.computermcp (off): Computer use. Lets the model see and control the desktop through an MCP server you install.
+         - x.feature-guide (on): Optional feature guide. Lets the model tell you which optional feature fits what you ask for and where to switch it on.
+         - x.hooks (off): Hook files. Runs the Claude Code or Codex hook files you list when a prompt is sent, a tool is called or a turn stops.
+        +- x.ralph (off): x.ralph
+         - x.reasoning-translation (off): Reasoning translation. Translates the model's reasoning into your language, on request, beside the original.
+         - x.termtools (off): Agent terminals. Lets the model open and use terminals of its own; you can watch one in the browser and take it over by typing.
+         - x.webhook (off): GitHub webhooks. Starts unattended sessions from GitHub webhook deliveries by the rules you write; a session is read-only unless its rule says otherwise.
+         - x.worktree (off): Git worktrees. Lets the model move a session into its own Git worktree and back; the first one in a repository asks for your approval.
+    featureguide_test.go:141: en rows = [{ID:x.autoreview Title:Automatic tool call review Description:Adds the permission preset `auto`: full access, with every tool call reviewed by the session's model before it runs. State:off} {ID:x.browser Title:Web browser Description:Lets the model drive a web browser: the installed Google Chrome, or one run by an MCP server you configure. State:partly} {ID:x.computermcp Title:Computer use Description:Lets the model see and control the desktop through an MCP server you install. State:off} {ID:x.feature-guide Title:Optional feature guide Description:Lets the model tell you which optional feature fits what you ask for and where to switch it on. State:on} {ID:x.hooks Title:Hook files Description:Runs the Claude Code or Codex hook files you list when a prompt is sent, a tool is called or a turn stops. State:off} {ID:x.ralph Title:x.ralph Description: State:off} {ID:x.reasoning-translation Title:Reasoning translation Description:Translates the model's reasoning into your language, on request, beside the original. State:off} {ID:x.termtools Title:Agent terminals Description:Lets the model open and use terminals of its own; you can watch one in the browser and take it over by typing. State:off} {ID:x.webhook Title:GitHub webhooks Description:Starts unattended sessions from GitHub webhook deliveries by the rules you write; a session is read-only unless its rule says otherwise. State:off} {ID:x.worktree Title:Git worktrees Description:Lets the model move a session into its own Git worktree and back; the first one in a repository asks for your approval. State:off}], want the nine shipped optional bundles
+    featureguide_test.go:145: en: x.ralph has no catalogue title or description: {ID:x.ralph Title:x.ralph Description: State:off}
+=== RUN   TestCatalogueAndBody/x.browser-mcp/zh
+    featureguide_test.go:123: golden: testdata/skill/optional-features.zh.golden differs (re-record an intended change with -update)
+        --- want
+        +++ got
+         Use this skill when the user wishes for something this installation could do with an optional feature that may be off. The list at the end names each optional feature, what it does, and whether it is on, off or partly on.
+         
+         How to use it:
+         
+         1. Match the user's own wish to a feature's description. Do not bring up a feature the user did not ask for, and do not offer one that does not fit.
+         2. Answer the user's question first, as well as you can with what is on now. Mention the feature after the answer, in one or two sentences.
+         3. You cannot switch a feature on or off, and no tool of yours can. Say where the switch is: the owner turns it on under Optional features on the plugins page of the settings, or runs a command. The command names the profile the user is on: in the web app it is `dsh plugin enable --profile web x.reasoning-translation`, and for headless use (`dsh headless`) it is `dsh plugin enable --profile headless x.reasoning-translation`. Put the id of the feature you mean, from the list, where these say x.reasoning-translation. Never leave `--profile` out, and never name it after the id: the command is refused without it.
+         4. Never say a feature is on until the user says they switched it on or a result shows it working. A feature that is off stays off whatever you write.
+         5. If the user declines a feature, do not offer it again in this conversation.
+         
+         A feature that is partly on has a part switched off; the owner can switch that part on in the same place.
+         
+         Optional features in this installation:
+         
+         - x.autoreview (off): 自动审查工具调用. 新增权限预设 `auto`：完全访问，且每次工具调用在运行前都由会话的模型审查。
+         - x.browser (partly): 网页浏览器. 让模型操作网页浏览器：已安装的 Google Chrome，或由你配置的 MCP 服务器运行的浏览器。
+         - x.computermcp (off): 电脑操作. 让模型通过你安装的 MCP 服务器查看并操作桌面。
+         - x.feature-guide (on): 可选功能指南. 让模型告诉你哪个可选功能符合你的需求，以及在哪里开启它。
+         - x.hooks (off): 钩子文件. 在发送提示、调用工具或回合结束时，运行你列出的 Claude Code 或 Codex 钩子文件。
+        +- x.ralph (off): x.ralph
+         - x.reasoning-translation (off): 推理翻译. 按需把模型的推理过程翻译成你的语言，与原文并列显示。
+         - x.termtools (off): 智能体终端. 让模型打开并使用自己的终端；你可以在浏览器中查看，并通过输入接管它。
+         - x.webhook (off): GitHub Webhook. 按你编写的规则，由 GitHub Webhook 投递启动无人值守的会话；除非规则另有指定，会话为只读。
+         - x.worktree (off): Git 工作树. 让模型把会话移入独立的 Git 工作树，并可再移回；在每个仓库中首次进入时会请求你批准。
+    featureguide_test.go:141: zh rows = [{ID:x.autoreview Title:自动审查工具调用 Description:新增权限预设 `auto`：完全访问，且每次工具调用在运行前都由会话的模型审查。 State:off} {ID:x.browser Title:网页浏览器 Description:让模型操作网页浏览器：已安装的 Google Chrome，或由你配置的 MCP 服务器运行的浏览器。 State:partly} {ID:x.computermcp Title:电脑操作 Description:让模型通过你安装的 MCP 服务器查看并操作桌面。 State:off} {ID:x.feature-guide Title:可选功能指南 Description:让模型告诉你哪个可选功能符合你的需求，以及在哪里开启它。 State:on} {ID:x.hooks Title:钩子文件 Description:在发送提示、调用工具或回合结束时，运行你列出的 Claude Code 或 Codex 钩子文件。 State:off} {ID:x.ralph Title:x.ralph Description: State:off} {ID:x.reasoning-translation Title:推理翻译 Description:按需把模型的推理过程翻译成你的语言，与原文并列显示。 State:off} {ID:x.termtools Title:智能体终端 Description:让模型打开并使用自己的终端；你可以在浏览器中查看，并通过输入接管它。 State:off} {ID:x.webhook Title:GitHub Webhook Description:按你编写的规则，由 GitHub Webhook 投递启动无人值守的会话；除非规则另有指定，会话为只读。 State:off} {ID:x.worktree Title:Git 工作树 Description:让模型把会话移入独立的 Git 工作树，并可再移回；在每个仓库中首次进入时会请求你批准。 State:off}], want the nine shipped optional bundles
+    featureguide_test.go:145: zh: x.ralph has no catalogue title or description: {ID:x.ralph Title:x.ralph Description: State:off}
+--- FAIL: TestCatalogueAndBody (0.09s)
+    --- FAIL: TestCatalogueAndBody/x.browser-cdp/en (0.03s)
+    --- FAIL: TestCatalogueAndBody/x.browser-cdp/zh (0.04s)
+    --- FAIL: TestCatalogueAndBody/x.browser-mcp/en (0.01s)
+    --- FAIL: TestCatalogueAndBody/x.browser-mcp/zh (0.01s)
+=== RUN   TestCatalogueAndBody
+=== RUN   TestCatalogueAndBody/x.browser-cdp/en
+    featureguide_test.go:123: golden: testdata/skill/optional-features.en.golden differs (re-record an intended change with -update)
+        --- want
+        +++ got
+         Use this skill when the user wishes for something this installation could do with an optional feature that may be off. The list at the end names each optional feature, what it does, and whether it is on, off or partly on.
+         
+         How to use it:
+         
+         1. Match the user's own wish to a feature's description. Do not bring up a feature the user did not ask for, and do not offer one that does not fit.
+         2. Answer the user's question first, as well as you can with what is on now. Mention the feature after the answer, in one or two sentences.
+         3. You cannot switch a feature on or off, and no tool of yours can. Say where the switch is: the owner turns it on under Optional features on the plugins page of the settings, or runs a command. The command names the profile the user is on: in the web app it is `dsh plugin enable --profile web x.reasoning-translation`, and for headless use (`dsh headless`) it is `dsh plugin enable --profile headless x.reasoning-translation`. Put the id of the feature you mean, from the list, where these say x.reasoning-translation. Never leave `--profile` out, and never name it after the id: the command is refused without it.
+         4. Never say a feature is on until the user says they switched it on or a result shows it working. A feature that is off stays off whatever you write.
+         5. If the user declines a feature, do not offer it again in this conversation.
+         
+         A feature that is partly on has a part switched off; the owner can switch that part on in the same place.
+         
+         Optional features in this installation:
+         
+         - x.autoreview (off): Automatic tool call review. Adds the permission preset `auto`: full access, with every tool call reviewed by the session's model before it runs.
+         - x.browser (partly): Web browser. Lets the model drive a web browser: the installed Google Chrome, or one run by an MCP server you configure.
+         - x.computermcp (off): Computer use. Lets the model see and control the desktop through an MCP server you install.
+         - x.feature-guide (on): Optional feature guide. Lets the model tell you which optional feature fits what you ask for and where to switch it on.
+         - x.hooks (off): Hook files. Runs the Claude Code or Codex hook files you list when a prompt is sent, a tool is called or a turn stops.
+        +- x.ralph (off): x.ralph
+         - x.reasoning-translation (off): Reasoning translation. Translates the model's reasoning into your language, on request, beside the original.
+         - x.termtools (off): Agent terminals. Lets the model open and use terminals of its own; you can watch one in the browser and take it over by typing.
+         - x.webhook (off): GitHub webhooks. Starts unattended sessions from GitHub webhook deliveries by the rules you write; a session is read-only unless its rule says otherwise.
+         - x.worktree (off): Git worktrees. Lets the model move a session into its own Git worktree and back; the first one in a repository asks for your approval.
+    featureguide_test.go:141: en rows = [{ID:x.autoreview Title:Automatic tool call review Description:Adds the permission preset `auto`: full access, with every tool call reviewed by the session's model before it runs. State:off} {ID:x.browser Title:Web browser Description:Lets the model drive a web browser: the installed Google Chrome, or one run by an MCP server you configure. State:partly} {ID:x.computermcp Title:Computer use Description:Lets the model see and control the desktop through an MCP server you install. State:off} {ID:x.feature-guide Title:Optional feature guide Description:Lets the model tell you which optional feature fits what you ask for and where to switch it on. State:on} {ID:x.hooks Title:Hook files Description:Runs the Claude Code or Codex hook files you list when a prompt is sent, a tool is called or a turn stops. State:off} {ID:x.ralph Title:x.ralph Description: State:off} {ID:x.reasoning-translation Title:Reasoning translation Description:Translates the model's reasoning into your language, on request, beside the original. State:off} {ID:x.termtools Title:Agent terminals Description:Lets the model open and use terminals of its own; you can watch one in the browser and take it over by typing. State:off} {ID:x.webhook Title:GitHub webhooks Description:Starts unattended sessions from GitHub webhook deliveries by the rules you write; a session is read-only unless its rule says otherwise. State:off} {ID:x.worktree Title:Git worktrees Description:Lets the model move a session into its own Git worktree and back; the first one in a repository asks for your approval. State:off}], want the nine shipped optional bundles
+    featureguide_test.go:145: en: x.ralph has no catalogue title or description: {ID:x.ralph Title:x.ralph Description: State:off}
+=== RUN   TestCatalogueAndBody/x.browser-cdp/zh
+    featureguide_test.go:123: golden: testdata/skill/optional-features.zh.golden differs (re-record an intended change with -update)
+        --- want
+        +++ got
+         Use this skill when the user wishes for something this installation could do with an optional feature that may be off. The list at the end names each optional feature, what it does, and whether it is on, off or partly on.
+         
+         How to use it:
+         
+         1. Match the user's own wish to a feature's description. Do not bring up a feature the user did not ask for, and do not offer one that does not fit.
+         2. Answer the user's question first, as well as you can with what is on now. Mention the feature after the answer, in one or two sentences.
+         3. You cannot switch a feature on or off, and no tool of yours can. Say where the switch is: the owner turns it on under Optional features on the plugins page of the settings, or runs a command. The command names the profile the user is on: in the web app it is `dsh plugin enable --profile web x.reasoning-translation`, and for headless use (`dsh headless`) it is `dsh plugin enable --profile headless x.reasoning-translation`. Put the id of the feature you mean, from the list, where these say x.reasoning-translation. Never leave `--profile` out, and never name it after the id: the command is refused without it.
+         4. Never say a feature is on until the user says they switched it on or a result shows it working. A feature that is off stays off whatever you write.
+         5. If the user declines a feature, do not offer it again in this conversation.
+         
+         A feature that is partly on has a part switched off; the owner can switch that part on in the same place.
+         
+         Optional features in this installation:
+         
+         - x.autoreview (off): 自动审查工具调用. 新增权限预设 `auto`：完全访问，且每次工具调用在运行前都由会话的模型审查。
+         - x.browser (partly): 网页浏览器. 让模型操作网页浏览器：已安装的 Google Chrome，或由你配置的 MCP 服务器运行的浏览器。
+         - x.computermcp (off): 电脑操作. 让模型通过你安装的 MCP 服务器查看并操作桌面。
+         - x.feature-guide (on): 可选功能指南. 让模型告诉你哪个可选功能符合你的需求，以及在哪里开启它。
+         - x.hooks (off): 钩子文件. 在发送提示、调用工具或回合结束时，运行你列出的 Claude Code 或 Codex 钩子文件。
+        +- x.ralph (off): x.ralph
+         - x.reasoning-translation (off): 推理翻译. 按需把模型的推理过程翻译成你的语言，与原文并列显示。
+         - x.termtools (off): 智能体终端. 让模型打开并使用自己的终端；你可以在浏览器中查看，并通过输入接管它。
+         - x.webhook (off): GitHub Webhook. 按你编写的规则，由 GitHub Webhook 投递启动无人值守的会话；除非规则另有指定，会话为只读。
+         - x.worktree (off): Git 工作树. 让模型把会话移入独立的 Git 工作树，并可再移回；在每个仓库中首次进入时会请求你批准。
+    featureguide_test.go:141: zh rows = [{ID:x.autoreview Title:自动审查工具调用 Description:新增权限预设 `auto`：完全访问，且每次工具调用在运行前都由会话的模型审查。 State:off} {ID:x.browser Title:网页浏览器 Description:让模型操作网页浏览器：已安装的 Google Chrome，或由你配置的 MCP 服务器运行的浏览器。 State:partly} {ID:x.computermcp Title:电脑操作 Description:让模型通过你安装的 MCP 服务器查看并操作桌面。 State:off} {ID:x.feature-guide Title:可选功能指南 Description:让模型告诉你哪个可选功能符合你的需求，以及在哪里开启它。 State:on} {ID:x.hooks Title:钩子文件 Description:在发送提示、调用工具或回合结束时，运行你列出的 Claude Code 或 Codex 钩子文件。 State:off} {ID:x.ralph Title:x.ralph Description: State:off} {ID:x.reasoning-translation Title:推理翻译 Description:按需把模型的推理过程翻译成你的语言，与原文并列显示。 State:off} {ID:x.termtools Title:智能体终端 Description:让模型打开并使用自己的终端；你可以在浏览器中查看，并通过输入接管它。 State:off} {ID:x.webhook Title:GitHub Webhook Description:按你编写的规则，由 GitHub Webhook 投递启动无人值守的会话；除非规则另有指定，会话为只读。 State:off} {ID:x.worktree Title:Git 工作树 Description:让模型把会话移入独立的 Git 工作树，并可再移回；在每个仓库中首次进入时会请求你批准。 State:off}], want the nine shipped optional bundles
+    featureguide_test.go:145: zh: x.ralph has no catalogue title or description: {ID:x.ralph Title:x.ralph Description: State:off}
+=== RUN   TestCatalogueAndBody/x.browser-mcp/en
+    featureguide_test.go:123: golden: testdata/skill/optional-features.en.golden differs (re-record an intended change with -update)
+        --- want
+        +++ got
+         Use this skill when the user wishes for something this installation could do with an optional feature that may be off. The list at the end names each optional feature, what it does, and whether it is on, off or partly on.
+         
+         How to use it:
+         
+         1. Match the user's own wish to a feature's description. Do not bring up a feature the user did not ask for, and do not offer one that does not fit.
+         2. Answer the user's question first, as well as you can with what is on now. Mention the feature after the answer, in one or two sentences.
+         3. You cannot switch a feature on or off, and no tool of yours can. Say where the switch is: the owner turns it on under Optional features on the plugins page of the settings, or runs a command. The command names the profile the user is on: in the web app it is `dsh plugin enable --profile web x.reasoning-translation`, and for headless use (`dsh headless`) it is `dsh plugin enable --profile headless x.reasoning-translation`. Put the id of the feature you mean, from the list, where these say x.reasoning-translation. Never leave `--profile` out, and never name it after the id: the command is refused without it.
+         4. Never say a feature is on until the user says they switched it on or a result shows it working. A feature that is off stays off whatever you write.
+         5. If the user declines a feature, do not offer it again in this conversation.
+         
+         A feature that is partly on has a part switched off; the owner can switch that part on in the same place.
+         
+         Optional features in this installation:
+         
+         - x.autoreview (off): Automatic tool call review. Adds the permission preset `auto`: full access, with every tool call reviewed by the session's model before it runs.
+         - x.browser (partly): Web browser. Lets the model drive a web browser: the installed Google Chrome, or one run by an MCP server you configure.
+         - x.computermcp (off): Computer use. Lets the model see and control the desktop through an MCP server you install.
+         - x.feature-guide (on): Optional feature guide. Lets the model tell you which optional feature fits what you ask for and where to switch it on.
+         - x.hooks (off): Hook files. Runs the Claude Code or Codex hook files you list when a prompt is sent, a tool is called or a turn stops.
+        +- x.ralph (off): x.ralph
+         - x.reasoning-translation (off): Reasoning translation. Translates the model's reasoning into your language, on request, beside the original.
+         - x.termtools (off): Agent terminals. Lets the model open and use terminals of its own; you can watch one in the browser and take it over by typing.
+         - x.webhook (off): GitHub webhooks. Starts unattended sessions from GitHub webhook deliveries by the rules you write; a session is read-only unless its rule says otherwise.
+         - x.worktree (off): Git worktrees. Lets the model move a session into its own Git worktree and back; the first one in a repository asks for your approval.
+    featureguide_test.go:141: en rows = [{ID:x.autoreview Title:Automatic tool call review Description:Adds the permission preset `auto`: full access, with every tool call reviewed by the session's model before it runs. State:off} {ID:x.browser Title:Web browser Description:Lets the model drive a web browser: the installed Google Chrome, or one run by an MCP server you configure. State:partly} {ID:x.computermcp Title:Computer use Description:Lets the model see and control the desktop through an MCP server you install. State:off} {ID:x.feature-guide Title:Optional feature guide Description:Lets the model tell you which optional feature fits what you ask for and where to switch it on. State:on} {ID:x.hooks Title:Hook files Description:Runs the Claude Code or Codex hook files you list when a prompt is sent, a tool is called or a turn stops. State:off} {ID:x.ralph Title:x.ralph Description: State:off} {ID:x.reasoning-translation Title:Reasoning translation Description:Translates the model's reasoning into your language, on request, beside the original. State:off} {ID:x.termtools Title:Agent terminals Description:Lets the model open and use terminals of its own; you can watch one in the browser and take it over by typing. State:off} {ID:x.webhook Title:GitHub webhooks Description:Starts unattended sessions from GitHub webhook deliveries by the rules you write; a session is read-only unless its rule says otherwise. State:off} {ID:x.worktree Title:Git worktrees Description:Lets the model move a session into its own Git worktree and back; the first one in a repository asks for your approval. State:off}], want the nine shipped optional bundles
+    featureguide_test.go:145: en: x.ralph has no catalogue title or description: {ID:x.ralph Title:x.ralph Description: State:off}
+=== RUN   TestCatalogueAndBody/x.browser-mcp/zh
+    featureguide_test.go:123: golden: testdata/skill/optional-features.zh.golden differs (re-record an intended change with -update)
+        --- want
+        +++ got
+         Use this skill when the user wishes for something this installation could do with an optional feature that may be off. The list at the end names each optional feature, what it does, and whether it is on, off or partly on.
+         
+         How to use it:
+         
+         1. Match the user's own wish to a feature's description. Do not bring up a feature the user did not ask for, and do not offer one that does not fit.
+         2. Answer the user's question first, as well as you can with what is on now. Mention the feature after the answer, in one or two sentences.
+         3. You cannot switch a feature on or off, and no tool of yours can. Say where the switch is: the owner turns it on under Optional features on the plugins page of the settings, or runs a command. The command names the profile the user is on: in the web app it is `dsh plugin enable --profile web x.reasoning-translation`, and for headless use (`dsh headless`) it is `dsh plugin enable --profile headless x.reasoning-translation`. Put the id of the feature you mean, from the list, where these say x.reasoning-translation. Never leave `--profile` out, and never name it after the id: the command is refused without it.
+         4. Never say a feature is on until the user says they switched it on or a result shows it working. A feature that is off stays off whatever you write.
+         5. If the user declines a feature, do not offer it again in this conversation.
+         
+         A feature that is partly on has a part switched off; the owner can switch that part on in the same place.
+         
+         Optional features in this installation:
+         
+         - x.autoreview (off): 自动审查工具调用. 新增权限预设 `auto`：完全访问，且每次工具调用在运行前都由会话的模型审查。
+         - x.browser (partly): 网页浏览器. 让模型操作网页浏览器：已安装的 Google Chrome，或由你配置的 MCP 服务器运行的浏览器。
+         - x.computermcp (off): 电脑操作. 让模型通过你安装的 MCP 服务器查看并操作桌面。
+         - x.feature-guide (on): 可选功能指南. 让模型告诉你哪个可选功能符合你的需求，以及在哪里开启它。
+         - x.hooks (off): 钩子文件. 在发送提示、调用工具或回合结束时，运行你列出的 Claude Code 或 Codex 钩子文件。
+        +- x.ralph (off): x.ralph
+         - x.reasoning-translation (off): 推理翻译. 按需把模型的推理过程翻译成你的语言，与原文并列显示。
+         - x.termtools (off): 智能体终端. 让模型打开并使用自己的终端；你可以在浏览器中查看，并通过输入接管它。
+         - x.webhook (off): GitHub Webhook. 按你编写的规则，由 GitHub Webhook 投递启动无人值守的会话；除非规则另有指定，会话为只读。
+         - x.worktree (off): Git 工作树. 让模型把会话移入独立的 Git 工作树，并可再移回；在每个仓库中首次进入时会请求你批准。
+    featureguide_test.go:141: zh rows = [{ID:x.autoreview Title:自动审查工具调用 Description:新增权限预设 `auto`：完全访问，且每次工具调用在运行前都由会话的模型审查。 State:off} {ID:x.browser Title:网页浏览器 Description:让模型操作网页浏览器：已安装的 Google Chrome，或由你配置的 MCP 服务器运行的浏览器。 State:partly} {ID:x.computermcp Title:电脑操作 Description:让模型通过你安装的 MCP 服务器查看并操作桌面。 State:off} {ID:x.feature-guide Title:可选功能指南 Description:让模型告诉你哪个可选功能符合你的需求，以及在哪里开启它。 State:on} {ID:x.hooks Title:钩子文件 Description:在发送提示、调用工具或回合结束时，运行你列出的 Claude Code 或 Codex 钩子文件。 State:off} {ID:x.ralph Title:x.ralph Description: State:off} {ID:x.reasoning-translation Title:推理翻译 Description:按需把模型的推理过程翻译成你的语言，与原文并列显示。 State:off} {ID:x.termtools Title:智能体终端 Description:让模型打开并使用自己的终端；你可以在浏览器中查看，并通过输入接管它。 State:off} {ID:x.webhook Title:GitHub Webhook Description:按你编写的规则，由 GitHub Webhook 投递启动无人值守的会话；除非规则另有指定，会话为只读。 State:off} {ID:x.worktree Title:Git 工作树 Description:让模型把会话移入独立的 Git 工作树，并可再移回；在每个仓库中首次进入时会请求你批准。 State:off}], want the nine shipped optional bundles
+    featureguide_test.go:145: zh: x.ralph has no catalogue title or description: {ID:x.ralph Title:x.ralph Description: State:off}
+--- FAIL: TestCatalogueAndBody (0.05s)
+    --- FAIL: TestCatalogueAndBody/x.browser-cdp/en (0.01s)
+    --- FAIL: TestCatalogueAndBody/x.browser-cdp/zh (0.01s)
+    --- FAIL: TestCatalogueAndBody/x.browser-mcp/en (0.01s)
+    --- FAIL: TestCatalogueAndBody/x.browser-mcp/zh (0.03s)
+=== RUN   TestCatalogueAndBody
+=== RUN   TestCatalogueAndBody/x.browser-cdp/en
+    featureguide_test.go:123: golden: testdata/skill/optional-features.en.golden differs (re-record an intended change with -update)
+        --- want
+        +++ got
+         Use this skill when the user wishes for something this installation could do with an optional feature that may be off. The list at the end names each optional feature, what it does, and whether it is on, off or partly on.
+         
+         How to use it:
+         
+         1. Match the user's own wish to a feature's description. Do not bring up a feature the user did not ask for, and do not offer one that does not fit.
+         2. Answer the user's question first, as well as you can with what is on now. Mention the feature after the answer, in one or two sentences.
+         3. You cannot switch a feature on or off, and no tool of yours can. Say where the switch is: the owner turns it on under Optional features on the plugins page of the settings, or runs a command. The command names the profile the user is on: in the web app it is `dsh plugin enable --profile web x.reasoning-translation`, and for headless use (`dsh headless`) it is `dsh plugin enable --profile headless x.reasoning-translation`. Put the id of the feature you mean, from the list, where these say x.reasoning-translation. Never leave `--profile` out, and never name it after the id: the command is refused without it.
+         4. Never say a feature is on until the user says they switched it on or a result shows it working. A feature that is off stays off whatever you write.
+         5. If the user declines a feature, do not offer it again in this conversation.
+         
+         A feature that is partly on has a part switched off; the owner can switch that part on in the same place.
+         
+         Optional features in this installation:
+         
+         - x.autoreview (off): Automatic tool call review. Adds the permission preset `auto`: full access, with every tool call reviewed by the session's model before it runs.
+         - x.browser (partly): Web browser. Lets the model drive a web browser: the installed Google Chrome, or one run by an MCP server you configure.
+         - x.computermcp (off): Computer use. Lets the model see and control the desktop through an MCP server you install.
+         - x.feature-guide (on): Optional feature guide. Lets the model tell you which optional feature fits what you ask for and where to switch it on.
+         - x.hooks (off): Hook files. Runs the Claude Code or Codex hook files you list when a prompt is sent, a tool is called or a turn stops.
+        +- x.ralph (off): x.ralph
+         - x.reasoning-translation (off): Reasoning translation. Translates the model's reasoning into your language, on request, beside the original.
+         - x.termtools (off): Agent terminals. Lets the model open and use terminals of its own; you can watch one in the browser and take it over by typing.
+         - x.webhook (off): GitHub webhooks. Starts unattended sessions from GitHub webhook deliveries by the rules you write; a session is read-only unless its rule says otherwise.
+         - x.worktree (off): Git worktrees. Lets the model move a session into its own Git worktree and back; the first one in a repository asks for your approval.
+    featureguide_test.go:141: en rows = [{ID:x.autoreview Title:Automatic tool call review Description:Adds the permission preset `auto`: full access, with every tool call reviewed by the session's model before it runs. State:off} {ID:x.browser Title:Web browser Description:Lets the model drive a web browser: the installed Google Chrome, or one run by an MCP server you configure. State:partly} {ID:x.computermcp Title:Computer use Description:Lets the model see and control the desktop through an MCP server you install. State:off} {ID:x.feature-guide Title:Optional feature guide Description:Lets the model tell you which optional feature fits what you ask for and where to switch it on. State:on} {ID:x.hooks Title:Hook files Description:Runs the Claude Code or Codex hook files you list when a prompt is sent, a tool is called or a turn stops. State:off} {ID:x.ralph Title:x.ralph Description: State:off} {ID:x.reasoning-translation Title:Reasoning translation Description:Translates the model's reasoning into your language, on request, beside the original. State:off} {ID:x.termtools Title:Agent terminals Description:Lets the model open and use terminals of its own; you can watch one in the browser and take it over by typing. State:off} {ID:x.webhook Title:GitHub webhooks Description:Starts unattended sessions from GitHub webhook deliveries by the rules you write; a session is read-only unless its rule says otherwise. State:off} {ID:x.worktree Title:Git worktrees Description:Lets the model move a session into its own Git worktree and back; the first one in a repository asks for your approval. State:off}], want the nine shipped optional bundles
+    featureguide_test.go:145: en: x.ralph has no catalogue title or description: {ID:x.ralph Title:x.ralph Description: State:off}
+=== RUN   TestCatalogueAndBody/x.browser-cdp/zh
+    featureguide_test.go:123: golden: testdata/skill/optional-features.zh.golden differs (re-record an intended change with -update)
+        --- want
+        +++ got
+         Use this skill when the user wishes for something this installation could do with an optional feature that may be off. The list at the end names each optional feature, what it does, and whether it is on, off or partly on.
+         
+         How to use it:
+         
+         1. Match the user's own wish to a feature's description. Do not bring up a feature the user did not ask for, and do not offer one that does not fit.
+         2. Answer the user's question first, as well as you can with what is on now. Mention the feature after the answer, in one or two sentences.
+         3. You cannot switch a feature on or off, and no tool of yours can. Say where the switch is: the owner turns it on under Optional features on the plugins page of the settings, or runs a command. The command names the profile the user is on: in the web app it is `dsh plugin enable --profile web x.reasoning-translation`, and for headless use (`dsh headless`) it is `dsh plugin enable --profile headless x.reasoning-translation`. Put the id of the feature you mean, from the list, where these say x.reasoning-translation. Never leave `--profile` out, and never name it after the id: the command is refused without it.
+         4. Never say a feature is on until the user says they switched it on or a result shows it working. A feature that is off stays off whatever you write.
+         5. If the user declines a feature, do not offer it again in this conversation.
+         
+         A feature that is partly on has a part switched off; the owner can switch that part on in the same place.
+         
+         Optional features in this installation:
+         
+         - x.autoreview (off): 自动审查工具调用. 新增权限预设 `auto`：完全访问，且每次工具调用在运行前都由会话的模型审查。
+         - x.browser (partly): 网页浏览器. 让模型操作网页浏览器：已安装的 Google Chrome，或由你配置的 MCP 服务器运行的浏览器。
+         - x.computermcp (off): 电脑操作. 让模型通过你安装的 MCP 服务器查看并操作桌面。
+         - x.feature-guide (on): 可选功能指南. 让模型告诉你哪个可选功能符合你的需求，以及在哪里开启它。
+         - x.hooks (off): 钩子文件. 在发送提示、调用工具或回合结束时，运行你列出的 Claude Code 或 Codex 钩子文件。
+        +- x.ralph (off): x.ralph
+         - x.reasoning-translation (off): 推理翻译. 按需把模型的推理过程翻译成你的语言，与原文并列显示。
+         - x.termtools (off): 智能体终端. 让模型打开并使用自己的终端；你可以在浏览器中查看，并通过输入接管它。
+         - x.webhook (off): GitHub Webhook. 按你编写的规则，由 GitHub Webhook 投递启动无人值守的会话；除非规则另有指定，会话为只读。
+         - x.worktree (off): Git 工作树. 让模型把会话移入独立的 Git 工作树，并可再移回；在每个仓库中首次进入时会请求你批准。
+    featureguide_test.go:141: zh rows = [{ID:x.autoreview Title:自动审查工具调用 Description:新增权限预设 `auto`：完全访问，且每次工具调用在运行前都由会话的模型审查。 State:off} {ID:x.browser Title:网页浏览器 Description:让模型操作网页浏览器：已安装的 Google Chrome，或由你配置的 MCP 服务器运行的浏览器。 State:partly} {ID:x.computermcp Title:电脑操作 Description:让模型通过你安装的 MCP 服务器查看并操作桌面。 State:off} {ID:x.feature-guide Title:可选功能指南 Description:让模型告诉你哪个可选功能符合你的需求，以及在哪里开启它。 State:on} {ID:x.hooks Title:钩子文件 Description:在发送提示、调用工具或回合结束时，运行你列出的 Claude Code 或 Codex 钩子文件。 State:off} {ID:x.ralph Title:x.ralph Description: State:off} {ID:x.reasoning-translation Title:推理翻译 Description:按需把模型的推理过程翻译成你的语言，与原文并列显示。 State:off} {ID:x.termtools Title:智能体终端 Description:让模型打开并使用自己的终端；你可以在浏览器中查看，并通过输入接管它。 State:off} {ID:x.webhook Title:GitHub Webhook Description:按你编写的规则，由 GitHub Webhook 投递启动无人值守的会话；除非规则另有指定，会话为只读。 State:off} {ID:x.worktree Title:Git 工作树 Description:让模型把会话移入独立的 Git 工作树，并可再移回；在每个仓库中首次进入时会请求你批准。 State:off}], want the nine shipped optional bundles
+    featureguide_test.go:145: zh: x.ralph has no catalogue title or description: {ID:x.ralph Title:x.ralph Description: State:off}
+=== RUN   TestCatalogueAndBody/x.browser-mcp/en
+    featureguide_test.go:123: golden: testdata/skill/optional-features.en.golden differs (re-record an intended change with -update)
+        --- want
+        +++ got
+         Use this skill when the user wishes for something this installation could do with an optional feature that may be off. The list at the end names each optional feature, what it does, and whether it is on, off or partly on.
+         
+         How to use it:
+         
+         1. Match the user's own wish to a feature's description. Do not bring up a feature the user did not ask for, and do not offer one that does not fit.
+         2. Answer the user's question first, as well as you can with what is on now. Mention the feature after the answer, in one or two sentences.
+         3. You cannot switch a feature on or off, and no tool of yours can. Say where the switch is: the owner turns it on under Optional features on the plugins page of the settings, or runs a command. The command names the profile the user is on: in the web app it is `dsh plugin enable --profile web x.reasoning-translation`, and for headless use (`dsh headless`) it is `dsh plugin enable --profile headless x.reasoning-translation`. Put the id of the feature you mean, from the list, where these say x.reasoning-translation. Never leave `--profile` out, and never name it after the id: the command is refused without it.
+         4. Never say a feature is on until the user says they switched it on or a result shows it working. A feature that is off stays off whatever you write.
+         5. If the user declines a feature, do not offer it again in this conversation.
+         
+         A feature that is partly on has a part switched off; the owner can switch that part on in the same place.
+         
+         Optional features in this installation:
+         
+         - x.autoreview (off): Automatic tool call review. Adds the permission preset `auto`: full access, with every tool call reviewed by the session's model before it runs.
+         - x.browser (partly): Web browser. Lets the model drive a web browser: the installed Google Chrome, or one run by an MCP server you configure.
+         - x.computermcp (off): Computer use. Lets the model see and control the desktop through an MCP server you install.
+         - x.feature-guide (on): Optional feature guide. Lets the model tell you which optional feature fits what you ask for and where to switch it on.
+         - x.hooks (off): Hook files. Runs the Claude Code or Codex hook files you list when a prompt is sent, a tool is called or a turn stops.
+        +- x.ralph (off): x.ralph
+         - x.reasoning-translation (off): Reasoning translation. Translates the model's reasoning into your language, on request, beside the original.
+         - x.termtools (off): Agent terminals. Lets the model open and use terminals of its own; you can watch one in the browser and take it over by typing.
+         - x.webhook (off): GitHub webhooks. Starts unattended sessions from GitHub webhook deliveries by the rules you write; a session is read-only unless its rule says otherwise.
+         - x.worktree (off): Git worktrees. Lets the model move a session into its own Git worktree and back; the first one in a repository asks for your approval.
+    featureguide_test.go:141: en rows = [{ID:x.autoreview Title:Automatic tool call review Description:Adds the permission preset `auto`: full access, with every tool call reviewed by the session's model before it runs. State:off} {ID:x.browser Title:Web browser Description:Lets the model drive a web browser: the installed Google Chrome, or one run by an MCP server you configure. State:partly} {ID:x.computermcp Title:Computer use Description:Lets the model see and control the desktop through an MCP server you install. State:off} {ID:x.feature-guide Title:Optional feature guide Description:Lets the model tell you which optional feature fits what you ask for and where to switch it on. State:on} {ID:x.hooks Title:Hook files Description:Runs the Claude Code or Codex hook files you list when a prompt is sent, a tool is called or a turn stops. State:off} {ID:x.ralph Title:x.ralph Description: State:off} {ID:x.reasoning-translation Title:Reasoning translation Description:Translates the model's reasoning into your language, on request, beside the original. State:off} {ID:x.termtools Title:Agent terminals Description:Lets the model open and use terminals of its own; you can watch one in the browser and take it over by typing. State:off} {ID:x.webhook Title:GitHub webhooks Description:Starts unattended sessions from GitHub webhook deliveries by the rules you write; a session is read-only unless its rule says otherwise. State:off} {ID:x.worktree Title:Git worktrees Description:Lets the model move a session into its own Git worktree and back; the first one in a repository asks for your approval. State:off}], want the nine shipped optional bundles
+    featureguide_test.go:145: en: x.ralph has no catalogue title or description: {ID:x.ralph Title:x.ralph Description: State:off}
+=== RUN   TestCatalogueAndBody/x.browser-mcp/zh
+    featureguide_test.go:123: golden: testdata/skill/optional-features.zh.golden differs (re-record an intended change with -update)
+        --- want
+        +++ got
+         Use this skill when the user wishes for something this installation could do with an optional feature that may be off. The list at the end names each optional feature, what it does, and whether it is on, off or partly on.
+         
+         How to use it:
+         
+         1. Match the user's own wish to a feature's description. Do not bring up a feature the user did not ask for, and do not offer one that does not fit.
+         2. Answer the user's question first, as well as you can with what is on now. Mention the feature after the answer, in one or two sentences.
+         3. You cannot switch a feature on or off, and no tool of yours can. Say where the switch is: the owner turns it on under Optional features on the plugins page of the settings, or runs a command. The command names the profile the user is on: in the web app it is `dsh plugin enable --profile web x.reasoning-translation`, and for headless use (`dsh headless`) it is `dsh plugin enable --profile headless x.reasoning-translation`. Put the id of the feature you mean, from the list, where these say x.reasoning-translation. Never leave `--profile` out, and never name it after the id: the command is refused without it.
+         4. Never say a feature is on until the user says they switched it on or a result shows it working. A feature that is off stays off whatever you write.
+         5. If the user declines a feature, do not offer it again in this conversation.
+         
+         A feature that is partly on has a part switched off; the owner can switch that part on in the same place.
+         
+         Optional features in this installation:
+         
+         - x.autoreview (off): 自动审查工具调用. 新增权限预设 `auto`：完全访问，且每次工具调用在运行前都由会话的模型审查。
+         - x.browser (partly): 网页浏览器. 让模型操作网页浏览器：已安装的 Google Chrome，或由你配置的 MCP 服务器运行的浏览器。
+         - x.computermcp (off): 电脑操作. 让模型通过你安装的 MCP 服务器查看并操作桌面。
+         - x.feature-guide (on): 可选功能指南. 让模型告诉你哪个可选功能符合你的需求，以及在哪里开启它。
+         - x.hooks (off): 钩子文件. 在发送提示、调用工具或回合结束时，运行你列出的 Claude Code 或 Codex 钩子文件。
+        +- x.ralph (off): x.ralph
+         - x.reasoning-translation (off): 推理翻译. 按需把模型的推理过程翻译成你的语言，与原文并列显示。
+         - x.termtools (off): 智能体终端. 让模型打开并使用自己的终端；你可以在浏览器中查看，并通过输入接管它。
+         - x.webhook (off): GitHub Webhook. 按你编写的规则，由 GitHub Webhook 投递启动无人值守的会话；除非规则另有指定，会话为只读。
+         - x.worktree (off): Git 工作树. 让模型把会话移入独立的 Git 工作树，并可再移回；在每个仓库中首次进入时会请求你批准。
+    featureguide_test.go:141: zh rows = [{ID:x.autoreview Title:自动审查工具调用 Description:新增权限预设 `auto`：完全访问，且每次工具调用在运行前都由会话的模型审查。 State:off} {ID:x.browser Title:网页浏览器 Description:让模型操作网页浏览器：已安装的 Google Chrome，或由你配置的 MCP 服务器运行的浏览器。 State:partly} {ID:x.computermcp Title:电脑操作 Description:让模型通过你安装的 MCP 服务器查看并操作桌面。 State:off} {ID:x.feature-guide Title:可选功能指南 Description:让模型告诉你哪个可选功能符合你的需求，以及在哪里开启它。 State:on} {ID:x.hooks Title:钩子文件 Description:在发送提示、调用工具或回合结束时，运行你列出的 Claude Code 或 Codex 钩子文件。 State:off} {ID:x.ralph Title:x.ralph Description: State:off} {ID:x.reasoning-translation Title:推理翻译 Description:按需把模型的推理过程翻译成你的语言，与原文并列显示。 State:off} {ID:x.termtools Title:智能体终端 Description:让模型打开并使用自己的终端；你可以在浏览器中查看，并通过输入接管它。 State:off} {ID:x.webhook Title:GitHub Webhook Description:按你编写的规则，由 GitHub Webhook 投递启动无人值守的会话；除非规则另有指定，会话为只读。 State:off} {ID:x.worktree Title:Git 工作树 Description:让模型把会话移入独立的 Git 工作树，并可再移回；在每个仓库中首次进入时会请求你批准。 State:off}], want the nine shipped optional bundles
+    featureguide_test.go:145: zh: x.ralph has no catalogue title or description: {ID:x.ralph Title:x.ralph Description: State:off}
+--- FAIL: TestCatalogueAndBody (0.02s)
+    --- FAIL: TestCatalogueAndBody/x.browser-cdp/en (0.01s)
+    --- FAIL: TestCatalogueAndBody/x.browser-cdp/zh (0.01s)
+    --- FAIL: TestCatalogueAndBody/x.browser-mcp/en (0.01s)
+    --- FAIL: TestCatalogueAndBody/x.browser-mcp/zh (0.01s)
+FAIL
+FAIL	github.com/smartpcr/agent-plugin/src/harness/internal/x/featureguide	4.191s
+FAIL
+ended: 2026-12-28T14:40:58Z
+exit: 1
+run: test TestCleanupUnderTheRealBackend
+command: CGO_ENABLED=1 GOWORK=off go -C src/harness test -tags= -race -shuffle=on -v -count=3 -timeout 30m -run '^TestCleanupUnderTheRealBackend$' ./internal/x/worktree
+commit: 50d2e0e479872f25feacc02e99b2a8c34d161d96
+tree: clean
+started: 2026-12-28T14:51:17Z
+-test.shuffle 1798469598875408600
+=== RUN   TestCleanupUnderTheRealBackend
+--- FAIL: TestCleanupUnderTheRealBackend (69.37s)
+panic: worktree/git-failed: git checkout: sandbox/launch-failed: wait for the stage: context deadline exceeded
+	worktree/git-failed: git worktree: git worktree remove C:\Users\xiaodoli.REDMOND\AppData\Local\Temp\TestCleanupUnderTheRealBackend4188294331\002\.agents\worktrees\clean: exit 128: fatal: 'C:\Users\xiaodoli.REDMOND\AppData\Local\Temp\TestCleanupUnderTheRealBackend4188294331\002\.agents\worktrees\clean' contains modified or untracked files, use --force to delete it [recovered, repanicked]
+
+goroutine 41 [running]:
+testing.tRunner.func1.2({0x1449cbcc8, 0xc000f86420})
+	C:/Program Files/Go/src/testing/testing.go:2125 +0x3f7
+testing.tRunner.func1()
+	C:/Program Files/Go/src/testing/testing.go:2128 +0x65f
+panic({0x1449cbcc8?, 0xc000f86420?})
+	C:/Program Files/Go/src/runtime/panic.go:859 +0x125
+github.com/smartpcr/agent-plugin/src/harness/internal/x/worktree_test.must[...](...)
+	E:/work/lanes/s313-50d2e0e-a1/src/harness/internal/x/worktree/worktree_test.go:35
+github.com/smartpcr/agent-plugin/src/harness/internal/x/worktree_test.TestCleanupUnderTheRealBackend(0xc000b61400)
+	E:/work/lanes/s313-50d2e0e-a1/src/harness/internal/x/worktree/confined_windows_test.go:73 +0x12a9
+testing.tRunner(0xc000b61400, 0x145057f50)
+	C:/Program Files/Go/src/testing/testing.go:2195 +0x1cb
+created by testing.(*T).Run in goroutine 1
+	C:/Program Files/Go/src/testing/testing.go:2260 +0xb2b
+FAIL	github.com/smartpcr/agent-plugin/src/harness/internal/x/worktree	70.055s
+FAIL
+ended: 2026-12-28T14:54:29Z
+exit: 1
+run: test TestWorkspaceWriteUnderTheRealBackend
+command: CGO_ENABLED=1 GOWORK=off go -C src/harness test -tags= -race -shuffle=on -v -count=3 -timeout 30m -run '^TestWorkspaceWriteUnderTheRealBackend$' ./internal/x/worktree
+commit: 50d2e0e479872f25feacc02e99b2a8c34d161d96
+tree: clean
+started: 2026-12-28T15:03:32Z
+-test.shuffle 1798470311984738500
+=== RUN   TestWorkspaceWriteUnderTheRealBackend
+--- PASS: TestWorkspaceWriteUnderTheRealBackend (123.91s)
+=== RUN   TestWorkspaceWriteUnderTheRealBackend
+--- PASS: TestWorkspaceWriteUnderTheRealBackend (102.58s)
+=== RUN   TestWorkspaceWriteUnderTheRealBackend
+--- PASS: TestWorkspaceWriteUnderTheRealBackend (94.69s)
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/x/worktree	322.861s
+ended: 2026-12-28T15:10:34Z
+exit: 0
+run: coverage TestNoSpawnOutsideSubprocess
+command: GOWORK=off go -C src/harness test -c -tags= -cover -covermode=set '-coverpkg=./...' -o E:\work\lanes\s313-alone-win-50d2e0e-20261228T0835Z-cov-5\alone.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/archtest
+command: GOWORK=off E:\work\lanes\s313-alone-win-50d2e0e-20261228T0835Z-cov-5\alone.test.exe '-test.v' '-test.count=3' '-test.timeout=10m0s' '-test.skip=^TestBudget' '-test.run=^TestNoSpawnOutsideSubprocess$' '-test.gocoverdir=E:\work\lanes\s313-alone-win-50d2e0e-20261228T0835Z-cov-5\covdata'
+GOCOVERDIR: E:\work\lanes\s313-alone-win-50d2e0e-20261228T0835Z-cov-5\covdata
+commit: 50d2e0e479872f25feacc02e99b2a8c34d161d96
+tree: clean
+started: 2026-12-28T15:10:35Z
+=== RUN   TestNoSpawnOutsideSubprocess
+=== PAUSE TestNoSpawnOutsideSubprocess
+=== CONT  TestNoSpawnOutsideSubprocess
+    archtest_test.go:998: internal/testkit/oarstub/oarstub.go:125:12: os.StartProcess starts a program outside internal/world/subprocess
+--- FAIL: TestNoSpawnOutsideSubprocess (2.21s)
+=== RUN   TestNoSpawnOutsideSubprocess
+=== PAUSE TestNoSpawnOutsideSubprocess
+=== CONT  TestNoSpawnOutsideSubprocess
+    archtest_test.go:998: internal/testkit/oarstub/oarstub.go:125:12: os.StartProcess starts a program outside internal/world/subprocess
+--- FAIL: TestNoSpawnOutsideSubprocess (0.16s)
+=== RUN   TestNoSpawnOutsideSubprocess
+=== PAUSE TestNoSpawnOutsideSubprocess
+=== CONT  TestNoSpawnOutsideSubprocess
+    archtest_test.go:998: internal/testkit/oarstub/oarstub.go:125:12: os.StartProcess starts a program outside internal/world/subprocess
+--- FAIL: TestNoSpawnOutsideSubprocess (0.15s)
+FAIL
+coverage: 9.1% of statements in ./...
+ended: 2026-12-28T15:10:48Z
+exit: 1
+run: coverage TestStdioServerOutlivesStartup
+command: GOWORK=off go -C src/harness test -c -tags= -cover -covermode=set '-coverpkg=./...' -o E:\work\lanes\s313-alone-win-50d2e0e-20261228T0835Z-cov-6\alone.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp/fleet
+command: GOWORK=off E:\work\lanes\s313-alone-win-50d2e0e-20261228T0835Z-cov-6\alone.test.exe '-test.v' '-test.count=3' '-test.timeout=10m0s' '-test.skip=^TestBudget' '-test.run=^TestStdioServerOutlivesStartup$' '-test.gocoverdir=E:\work\lanes\s313-alone-win-50d2e0e-20261228T0835Z-cov-6\covdata'
+GOCOVERDIR: E:\work\lanes\s313-alone-win-50d2e0e-20261228T0835Z-cov-6\covdata
+commit: 50d2e0e479872f25feacc02e99b2a8c34d161d96
+tree: clean
+started: 2026-12-28T15:24:51Z
+=== RUN   TestStdioServerOutlivesStartup
+--- PASS: TestStdioServerOutlivesStartup (12.54s)
+=== RUN   TestStdioServerOutlivesStartup
+--- PASS: TestStdioServerOutlivesStartup (10.68s)
+=== RUN   TestStdioServerOutlivesStartup
+--- PASS: TestStdioServerOutlivesStartup (9.78s)
+PASS
+coverage: 6.2% of statements in ./...
+ended: 2026-12-28T15:28:26Z
+exit: 0
+run: coverage TestRestrictedTokenCallsTools
+command: GOWORK=off go -C src/harness test -c -tags= -cover -covermode=set '-coverpkg=./...' -o E:\work\lanes\s313-alone-win-50d2e0e-20261228T0835Z-cov-7\alone.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/world/shellexec/tools
+command: GOWORK=off E:\work\lanes\s313-alone-win-50d2e0e-20261228T0835Z-cov-7\alone.test.exe '-test.v' '-test.count=3' '-test.timeout=10m0s' '-test.skip=^TestBudget' '-test.run=^TestRestrictedTokenCallsTools$' '-test.gocoverdir=E:\work\lanes\s313-alone-win-50d2e0e-20261228T0835Z-cov-7\covdata'
+GOCOVERDIR: E:\work\lanes\s313-alone-win-50d2e0e-20261228T0835Z-cov-7\covdata
+commit: 50d2e0e479872f25feacc02e99b2a8c34d161d96
+tree: clean
+started: 2026-12-28T15:48:30Z
+=== RUN   TestRestrictedTokenCallsTools
+--- PASS: TestRestrictedTokenCallsTools (134.90s)
+=== RUN   TestRestrictedTokenCallsTools
+--- PASS: TestRestrictedTokenCallsTools (2.11s)
+=== RUN   TestRestrictedTokenCallsTools
+--- PASS: TestRestrictedTokenCallsTools (2.64s)
+PASS
+coverage: 16.5% of statements in ./...
+ended: 2026-12-28T15:51:31Z
+exit: 0
+run: coverage TestThreeConcurrentStreams
+command: GOWORK=off go -C src/harness test -c -tags= -cover -covermode=set '-coverpkg=./...' -o E:\work\lanes\s313-alone-win-50d2e0e-20261228T0835Z-cov-8\alone.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/world/ssh
+command: GOWORK=off E:\work\lanes\s313-alone-win-50d2e0e-20261228T0835Z-cov-8\alone.test.exe '-test.v' '-test.count=3' '-test.timeout=10m0s' '-test.skip=^TestBudget' '-test.run=^TestThreeConcurrentStreams$' '-test.gocoverdir=E:\work\lanes\s313-alone-win-50d2e0e-20261228T0835Z-cov-8\covdata'
+GOCOVERDIR: E:\work\lanes\s313-alone-win-50d2e0e-20261228T0835Z-cov-8\covdata
+commit: 50d2e0e479872f25feacc02e99b2a8c34d161d96
+tree: clean
+started: 2026-12-28T16:03:35Z
+=== RUN   TestThreeConcurrentStreams
+--- PASS: TestThreeConcurrentStreams (3.96s)
+=== RUN   TestThreeConcurrentStreams
+--- PASS: TestThreeConcurrentStreams (2.96s)
+=== RUN   TestThreeConcurrentStreams
+--- PASS: TestThreeConcurrentStreams (1.63s)
+PASS
+coverage: 9.6% of statements in ./...
+ended: 2026-12-28T16:05:33Z
+exit: 0
+run: coverage TestCatalogueAndBody
+command: GOWORK=off go -C src/harness test -c -tags= -cover -covermode=set '-coverpkg=./...' -o E:\work\lanes\s313-alone-win-50d2e0e-20261228T0835Z-cov-9\alone.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/x/featureguide
+command: GOWORK=off E:\work\lanes\s313-alone-win-50d2e0e-20261228T0835Z-cov-9\alone.test.exe '-test.v' '-test.count=3' '-test.timeout=10m0s' '-test.skip=^TestBudget' '-test.run=^TestCatalogueAndBody$' '-test.gocoverdir=E:\work\lanes\s313-alone-win-50d2e0e-20261228T0835Z-cov-9\covdata'
+GOCOVERDIR: E:\work\lanes\s313-alone-win-50d2e0e-20261228T0835Z-cov-9\covdata
+commit: 50d2e0e479872f25feacc02e99b2a8c34d161d96
+tree: clean
+started: 2026-12-28T16:05:35Z
+=== RUN   TestCatalogueAndBody
+=== RUN   TestCatalogueAndBody/x.browser-cdp/en
+    featureguide_test.go:123: golden: testdata/skill/optional-features.en.golden differs (re-record an intended change with -update)
+        --- want
+        +++ got
+         Use this skill when the user wishes for something this installation could do with an optional feature that may be off. The list at the end names each optional feature, what it does, and whether it is on, off or partly on.
+         
+         How to use it:
+         
+         1. Match the user's own wish to a feature's description. Do not bring up a feature the user did not ask for, and do not offer one that does not fit.
+         2. Answer the user's question first, as well as you can with what is on now. Mention the feature after the answer, in one or two sentences.
+         3. You cannot switch a feature on or off, and no tool of yours can. Say where the switch is: the owner turns it on under Optional features on the plugins page of the settings, or runs a command. The command names the profile the user is on: in the web app it is `dsh plugin enable --profile web x.reasoning-translation`, and for headless use (`dsh headless`) it is `dsh plugin enable --profile headless x.reasoning-translation`. Put the id of the feature you mean, from the list, where these say x.reasoning-translation. Never leave `--profile` out, and never name it after the id: the command is refused without it.
+         4. Never say a feature is on until the user says they switched it on or a result shows it working. A feature that is off stays off whatever you write.
+         5. If the user declines a feature, do not offer it again in this conversation.
+         
+         A feature that is partly on has a part switched off; the owner can switch that part on in the same place.
+         
+         Optional features in this installation:
+         
+         - x.autoreview (off): Automatic tool call review. Adds the permission preset `auto`: full access, with every tool call reviewed by the session's model before it runs.
+         - x.browser (partly): Web browser. Lets the model drive a web browser: the installed Google Chrome, or one run by an MCP server you configure.
+         - x.computermcp (off): Computer use. Lets the model see and control the desktop through an MCP server you install.
+         - x.feature-guide (on): Optional feature guide. Lets the model tell you which optional feature fits what you ask for and where to switch it on.
+         - x.hooks (off): Hook files. Runs the Claude Code or Codex hook files you list when a prompt is sent, a tool is called or a turn stops.
+        +- x.ralph (off): x.ralph
+         - x.reasoning-translation (off): Reasoning translation. Translates the model's reasoning into your language, on request, beside the original.
+         - x.termtools (off): Agent terminals. Lets the model open and use terminals of its own; you can watch one in the browser and take it over by typing.
+         - x.webhook (off): GitHub webhooks. Starts unattended sessions from GitHub webhook deliveries by the rules you write; a session is read-only unless its rule says otherwise.
+         - x.worktree (off): Git worktrees. Lets the model move a session into its own Git worktree and back; the first one in a repository asks for your approval.
+    featureguide_test.go:141: en rows = [{ID:x.autoreview Title:Automatic tool call review Description:Adds the permission preset `auto`: full access, with every tool call reviewed by the session's model before it runs. State:off} {ID:x.browser Title:Web browser Description:Lets the model drive a web browser: the installed Google Chrome, or one run by an MCP server you configure. State:partly} {ID:x.computermcp Title:Computer use Description:Lets the model see and control the desktop through an MCP server you install. State:off} {ID:x.feature-guide Title:Optional feature guide Description:Lets the model tell you which optional feature fits what you ask for and where to switch it on. State:on} {ID:x.hooks Title:Hook files Description:Runs the Claude Code or Codex hook files you list when a prompt is sent, a tool is called or a turn stops. State:off} {ID:x.ralph Title:x.ralph Description: State:off} {ID:x.reasoning-translation Title:Reasoning translation Description:Translates the model's reasoning into your language, on request, beside the original. State:off} {ID:x.termtools Title:Agent terminals Description:Lets the model open and use terminals of its own; you can watch one in the browser and take it over by typing. State:off} {ID:x.webhook Title:GitHub webhooks Description:Starts unattended sessions from GitHub webhook deliveries by the rules you write; a session is read-only unless its rule says otherwise. State:off} {ID:x.worktree Title:Git worktrees Description:Lets the model move a session into its own Git worktree and back; the first one in a repository asks for your approval. State:off}], want the nine shipped optional bundles
+    featureguide_test.go:145: en: x.ralph has no catalogue title or description: {ID:x.ralph Title:x.ralph Description: State:off}
+=== RUN   TestCatalogueAndBody/x.browser-cdp/zh
+    featureguide_test.go:123: golden: testdata/skill/optional-features.zh.golden differs (re-record an intended change with -update)
+        --- want
+        +++ got
+         Use this skill when the user wishes for something this installation could do with an optional feature that may be off. The list at the end names each optional feature, what it does, and whether it is on, off or partly on.
+         
+         How to use it:
+         
+         1. Match the user's own wish to a feature's description. Do not bring up a feature the user did not ask for, and do not offer one that does not fit.
+         2. Answer the user's question first, as well as you can with what is on now. Mention the feature after the answer, in one or two sentences.
+         3. You cannot switch a feature on or off, and no tool of yours can. Say where the switch is: the owner turns it on under Optional features on the plugins page of the settings, or runs a command. The command names the profile the user is on: in the web app it is `dsh plugin enable --profile web x.reasoning-translation`, and for headless use (`dsh headless`) it is `dsh plugin enable --profile headless x.reasoning-translation`. Put the id of the feature you mean, from the list, where these say x.reasoning-translation. Never leave `--profile` out, and never name it after the id: the command is refused without it.
+         4. Never say a feature is on until the user says they switched it on or a result shows it working. A feature that is off stays off whatever you write.
+         5. If the user declines a feature, do not offer it again in this conversation.
+         
+         A feature that is partly on has a part switched off; the owner can switch that part on in the same place.
+         
+         Optional features in this installation:
+         
+         - x.autoreview (off): 自动审查工具调用. 新增权限预设 `auto`：完全访问，且每次工具调用在运行前都由会话的模型审查。
+         - x.browser (partly): 网页浏览器. 让模型操作网页浏览器：已安装的 Google Chrome，或由你配置的 MCP 服务器运行的浏览器。
+         - x.computermcp (off): 电脑操作. 让模型通过你安装的 MCP 服务器查看并操作桌面。
+         - x.feature-guide (on): 可选功能指南. 让模型告诉你哪个可选功能符合你的需求，以及在哪里开启它。
+         - x.hooks (off): 钩子文件. 在发送提示、调用工具或回合结束时，运行你列出的 Claude Code 或 Codex 钩子文件。
+        +- x.ralph (off): x.ralph
+         - x.reasoning-translation (off): 推理翻译. 按需把模型的推理过程翻译成你的语言，与原文并列显示。
+         - x.termtools (off): 智能体终端. 让模型打开并使用自己的终端；你可以在浏览器中查看，并通过输入接管它。
+         - x.webhook (off): GitHub Webhook. 按你编写的规则，由 GitHub Webhook 投递启动无人值守的会话；除非规则另有指定，会话为只读。
+         - x.worktree (off): Git 工作树. 让模型把会话移入独立的 Git 工作树，并可再移回；在每个仓库中首次进入时会请求你批准。
+    featureguide_test.go:141: zh rows = [{ID:x.autoreview Title:自动审查工具调用 Description:新增权限预设 `auto`：完全访问，且每次工具调用在运行前都由会话的模型审查。 State:off} {ID:x.browser Title:网页浏览器 Description:让模型操作网页浏览器：已安装的 Google Chrome，或由你配置的 MCP 服务器运行的浏览器。 State:partly} {ID:x.computermcp Title:电脑操作 Description:让模型通过你安装的 MCP 服务器查看并操作桌面。 State:off} {ID:x.feature-guide Title:可选功能指南 Description:让模型告诉你哪个可选功能符合你的需求，以及在哪里开启它。 State:on} {ID:x.hooks Title:钩子文件 Description:在发送提示、调用工具或回合结束时，运行你列出的 Claude Code 或 Codex 钩子文件。 State:off} {ID:x.ralph Title:x.ralph Description: State:off} {ID:x.reasoning-translation Title:推理翻译 Description:按需把模型的推理过程翻译成你的语言，与原文并列显示。 State:off} {ID:x.termtools Title:智能体终端 Description:让模型打开并使用自己的终端；你可以在浏览器中查看，并通过输入接管它。 State:off} {ID:x.webhook Title:GitHub Webhook Description:按你编写的规则，由 GitHub Webhook 投递启动无人值守的会话；除非规则另有指定，会话为只读。 State:off} {ID:x.worktree Title:Git 工作树 Description:让模型把会话移入独立的 Git 工作树，并可再移回；在每个仓库中首次进入时会请求你批准。 State:off}], want the nine shipped optional bundles
+    featureguide_test.go:145: zh: x.ralph has no catalogue title or description: {ID:x.ralph Title:x.ralph Description: State:off}
+=== RUN   TestCatalogueAndBody/x.browser-mcp/en
+    featureguide_test.go:123: golden: testdata/skill/optional-features.en.golden differs (re-record an intended change with -update)
+        --- want
+        +++ got
+         Use this skill when the user wishes for something this installation could do with an optional feature that may be off. The list at the end names each optional feature, what it does, and whether it is on, off or partly on.
+         
+         How to use it:
+         
+         1. Match the user's own wish to a feature's description. Do not bring up a feature the user did not ask for, and do not offer one that does not fit.
+         2. Answer the user's question first, as well as you can with what is on now. Mention the feature after the answer, in one or two sentences.
+         3. You cannot switch a feature on or off, and no tool of yours can. Say where the switch is: the owner turns it on under Optional features on the plugins page of the settings, or runs a command. The command names the profile the user is on: in the web app it is `dsh plugin enable --profile web x.reasoning-translation`, and for headless use (`dsh headless`) it is `dsh plugin enable --profile headless x.reasoning-translation`. Put the id of the feature you mean, from the list, where these say x.reasoning-translation. Never leave `--profile` out, and never name it after the id: the command is refused without it.
+         4. Never say a feature is on until the user says they switched it on or a result shows it working. A feature that is off stays off whatever you write.
+         5. If the user declines a feature, do not offer it again in this conversation.
+         
+         A feature that is partly on has a part switched off; the owner can switch that part on in the same place.
+         
+         Optional features in this installation:
+         
+         - x.autoreview (off): Automatic tool call review. Adds the permission preset `auto`: full access, with every tool call reviewed by the session's model before it runs.
+         - x.browser (partly): Web browser. Lets the model drive a web browser: the installed Google Chrome, or one run by an MCP server you configure.
+         - x.computermcp (off): Computer use. Lets the model see and control the desktop through an MCP server you install.
+         - x.feature-guide (on): Optional feature guide. Lets the model tell you which optional feature fits what you ask for and where to switch it on.
+         - x.hooks (off): Hook files. Runs the Claude Code or Codex hook files you list when a prompt is sent, a tool is called or a turn stops.
+        +- x.ralph (off): x.ralph
+         - x.reasoning-translation (off): Reasoning translation. Translates the model's reasoning into your language, on request, beside the original.
+         - x.termtools (off): Agent terminals. Lets the model open and use terminals of its own; you can watch one in the browser and take it over by typing.
+         - x.webhook (off): GitHub webhooks. Starts unattended sessions from GitHub webhook deliveries by the rules you write; a session is read-only unless its rule says otherwise.
+         - x.worktree (off): Git worktrees. Lets the model move a session into its own Git worktree and back; the first one in a repository asks for your approval.
+    featureguide_test.go:141: en rows = [{ID:x.autoreview Title:Automatic tool call review Description:Adds the permission preset `auto`: full access, with every tool call reviewed by the session's model before it runs. State:off} {ID:x.browser Title:Web browser Description:Lets the model drive a web browser: the installed Google Chrome, or one run by an MCP server you configure. State:partly} {ID:x.computermcp Title:Computer use Description:Lets the model see and control the desktop through an MCP server you install. State:off} {ID:x.feature-guide Title:Optional feature guide Description:Lets the model tell you which optional feature fits what you ask for and where to switch it on. State:on} {ID:x.hooks Title:Hook files Description:Runs the Claude Code or Codex hook files you list when a prompt is sent, a tool is called or a turn stops. State:off} {ID:x.ralph Title:x.ralph Description: State:off} {ID:x.reasoning-translation Title:Reasoning translation Description:Translates the model's reasoning into your language, on request, beside the original. State:off} {ID:x.termtools Title:Agent terminals Description:Lets the model open and use terminals of its own; you can watch one in the browser and take it over by typing. State:off} {ID:x.webhook Title:GitHub webhooks Description:Starts unattended sessions from GitHub webhook deliveries by the rules you write; a session is read-only unless its rule says otherwise. State:off} {ID:x.worktree Title:Git worktrees Description:Lets the model move a session into its own Git worktree and back; the first one in a repository asks for your approval. State:off}], want the nine shipped optional bundles
+    featureguide_test.go:145: en: x.ralph has no catalogue title or description: {ID:x.ralph Title:x.ralph Description: State:off}
+=== RUN   TestCatalogueAndBody/x.browser-mcp/zh
+    featureguide_test.go:123: golden: testdata/skill/optional-features.zh.golden differs (re-record an intended change with -update)
+        --- want
+        +++ got
+         Use this skill when the user wishes for something this installation could do with an optional feature that may be off. The list at the end names each optional feature, what it does, and whether it is on, off or partly on.
+         
+         How to use it:
+         
+         1. Match the user's own wish to a feature's description. Do not bring up a feature the user did not ask for, and do not offer one that does not fit.
+         2. Answer the user's question first, as well as you can with what is on now. Mention the feature after the answer, in one or two sentences.
+         3. You cannot switch a feature on or off, and no tool of yours can. Say where the switch is: the owner turns it on under Optional features on the plugins page of the settings, or runs a command. The command names the profile the user is on: in the web app it is `dsh plugin enable --profile web x.reasoning-translation`, and for headless use (`dsh headless`) it is `dsh plugin enable --profile headless x.reasoning-translation`. Put the id of the feature you mean, from the list, where these say x.reasoning-translation. Never leave `--profile` out, and never name it after the id: the command is refused without it.
+         4. Never say a feature is on until the user says they switched it on or a result shows it working. A feature that is off stays off whatever you write.
+         5. If the user declines a feature, do not offer it again in this conversation.
+         
+         A feature that is partly on has a part switched off; the owner can switch that part on in the same place.
+         
+         Optional features in this installation:
+         
+         - x.autoreview (off): 自动审查工具调用. 新增权限预设 `auto`：完全访问，且每次工具调用在运行前都由会话的模型审查。
+         - x.browser (partly): 网页浏览器. 让模型操作网页浏览器：已安装的 Google Chrome，或由你配置的 MCP 服务器运行的浏览器。
+         - x.computermcp (off): 电脑操作. 让模型通过你安装的 MCP 服务器查看并操作桌面。
+         - x.feature-guide (on): 可选功能指南. 让模型告诉你哪个可选功能符合你的需求，以及在哪里开启它。
+         - x.hooks (off): 钩子文件. 在发送提示、调用工具或回合结束时，运行你列出的 Claude Code 或 Codex 钩子文件。
+        +- x.ralph (off): x.ralph
+         - x.reasoning-translation (off): 推理翻译. 按需把模型的推理过程翻译成你的语言，与原文并列显示。
+         - x.termtools (off): 智能体终端. 让模型打开并使用自己的终端；你可以在浏览器中查看，并通过输入接管它。
+         - x.webhook (off): GitHub Webhook. 按你编写的规则，由 GitHub Webhook 投递启动无人值守的会话；除非规则另有指定，会话为只读。
+         - x.worktree (off): Git 工作树. 让模型把会话移入独立的 Git 工作树，并可再移回；在每个仓库中首次进入时会请求你批准。
+    featureguide_test.go:141: zh rows = [{ID:x.autoreview Title:自动审查工具调用 Description:新增权限预设 `auto`：完全访问，且每次工具调用在运行前都由会话的模型审查。 State:off} {ID:x.browser Title:网页浏览器 Description:让模型操作网页浏览器：已安装的 Google Chrome，或由你配置的 MCP 服务器运行的浏览器。 State:partly} {ID:x.computermcp Title:电脑操作 Description:让模型通过你安装的 MCP 服务器查看并操作桌面。 State:off} {ID:x.feature-guide Title:可选功能指南 Description:让模型告诉你哪个可选功能符合你的需求，以及在哪里开启它。 State:on} {ID:x.hooks Title:钩子文件 Description:在发送提示、调用工具或回合结束时，运行你列出的 Claude Code 或 Codex 钩子文件。 State:off} {ID:x.ralph Title:x.ralph Description: State:off} {ID:x.reasoning-translation Title:推理翻译 Description:按需把模型的推理过程翻译成你的语言，与原文并列显示。 State:off} {ID:x.termtools Title:智能体终端 Description:让模型打开并使用自己的终端；你可以在浏览器中查看，并通过输入接管它。 State:off} {ID:x.webhook Title:GitHub Webhook Description:按你编写的规则，由 GitHub Webhook 投递启动无人值守的会话；除非规则另有指定，会话为只读。 State:off} {ID:x.worktree Title:Git 工作树 Description:让模型把会话移入独立的 Git 工作树，并可再移回；在每个仓库中首次进入时会请求你批准。 State:off}], want the nine shipped optional bundles
+    featureguide_test.go:145: zh: x.ralph has no catalogue title or description: {ID:x.ralph Title:x.ralph Description: State:off}
+--- FAIL: TestCatalogueAndBody (0.25s)
+    --- FAIL: TestCatalogueAndBody/x.browser-cdp/en (0.11s)
+    --- FAIL: TestCatalogueAndBody/x.browser-cdp/zh (0.13s)
+    --- FAIL: TestCatalogueAndBody/x.browser-mcp/en (0.00s)
+    --- FAIL: TestCatalogueAndBody/x.browser-mcp/zh (0.00s)
+=== RUN   TestCatalogueAndBody
+=== RUN   TestCatalogueAndBody/x.browser-cdp/en
+    featureguide_test.go:123: golden: testdata/skill/optional-features.en.golden differs (re-record an intended change with -update)
+        --- want
+        +++ got
+         Use this skill when the user wishes for something this installation could do with an optional feature that may be off. The list at the end names each optional feature, what it does, and whether it is on, off or partly on.
+         
+         How to use it:
+         
+         1. Match the user's own wish to a feature's description. Do not bring up a feature the user did not ask for, and do not offer one that does not fit.
+         2. Answer the user's question first, as well as you can with what is on now. Mention the feature after the answer, in one or two sentences.
+         3. You cannot switch a feature on or off, and no tool of yours can. Say where the switch is: the owner turns it on under Optional features on the plugins page of the settings, or runs a command. The command names the profile the user is on: in the web app it is `dsh plugin enable --profile web x.reasoning-translation`, and for headless use (`dsh headless`) it is `dsh plugin enable --profile headless x.reasoning-translation`. Put the id of the feature you mean, from the list, where these say x.reasoning-translation. Never leave `--profile` out, and never name it after the id: the command is refused without it.
+         4. Never say a feature is on until the user says they switched it on or a result shows it working. A feature that is off stays off whatever you write.
+         5. If the user declines a feature, do not offer it again in this conversation.
+         
+         A feature that is partly on has a part switched off; the owner can switch that part on in the same place.
+         
+         Optional features in this installation:
+         
+         - x.autoreview (off): Automatic tool call review. Adds the permission preset `auto`: full access, with every tool call reviewed by the session's model before it runs.
+         - x.browser (partly): Web browser. Lets the model drive a web browser: the installed Google Chrome, or one run by an MCP server you configure.
+         - x.computermcp (off): Computer use. Lets the model see and control the desktop through an MCP server you install.
+         - x.feature-guide (on): Optional feature guide. Lets the model tell you which optional feature fits what you ask for and where to switch it on.
+         - x.hooks (off): Hook files. Runs the Claude Code or Codex hook files you list when a prompt is sent, a tool is called or a turn stops.
+        +- x.ralph (off): x.ralph
+         - x.reasoning-translation (off): Reasoning translation. Translates the model's reasoning into your language, on request, beside the original.
+         - x.termtools (off): Agent terminals. Lets the model open and use terminals of its own; you can watch one in the browser and take it over by typing.
+         - x.webhook (off): GitHub webhooks. Starts unattended sessions from GitHub webhook deliveries by the rules you write; a session is read-only unless its rule says otherwise.
+         - x.worktree (off): Git worktrees. Lets the model move a session into its own Git worktree and back; the first one in a repository asks for your approval.
+    featureguide_test.go:141: en rows = [{ID:x.autoreview Title:Automatic tool call review Description:Adds the permission preset `auto`: full access, with every tool call reviewed by the session's model before it runs. State:off} {ID:x.browser Title:Web browser Description:Lets the model drive a web browser: the installed Google Chrome, or one run by an MCP server you configure. State:partly} {ID:x.computermcp Title:Computer use Description:Lets the model see and control the desktop through an MCP server you install. State:off} {ID:x.feature-guide Title:Optional feature guide Description:Lets the model tell you which optional feature fits what you ask for and where to switch it on. State:on} {ID:x.hooks Title:Hook files Description:Runs the Claude Code or Codex hook files you list when a prompt is sent, a tool is called or a turn stops. State:off} {ID:x.ralph Title:x.ralph Description: State:off} {ID:x.reasoning-translation Title:Reasoning translation Description:Translates the model's reasoning into your language, on request, beside the original. State:off} {ID:x.termtools Title:Agent terminals Description:Lets the model open and use terminals of its own; you can watch one in the browser and take it over by typing. State:off} {ID:x.webhook Title:GitHub webhooks Description:Starts unattended sessions from GitHub webhook deliveries by the rules you write; a session is read-only unless its rule says otherwise. State:off} {ID:x.worktree Title:Git worktrees Description:Lets the model move a session into its own Git worktree and back; the first one in a repository asks for your approval. State:off}], want the nine shipped optional bundles
+    featureguide_test.go:145: en: x.ralph has no catalogue title or description: {ID:x.ralph Title:x.ralph Description: State:off}
+=== RUN   TestCatalogueAndBody/x.browser-cdp/zh
+    featureguide_test.go:123: golden: testdata/skill/optional-features.zh.golden differs (re-record an intended change with -update)
+        --- want
+        +++ got
+         Use this skill when the user wishes for something this installation could do with an optional feature that may be off. The list at the end names each optional feature, what it does, and whether it is on, off or partly on.
+         
+         How to use it:
+         
+         1. Match the user's own wish to a feature's description. Do not bring up a feature the user did not ask for, and do not offer one that does not fit.
+         2. Answer the user's question first, as well as you can with what is on now. Mention the feature after the answer, in one or two sentences.
+         3. You cannot switch a feature on or off, and no tool of yours can. Say where the switch is: the owner turns it on under Optional features on the plugins page of the settings, or runs a command. The command names the profile the user is on: in the web app it is `dsh plugin enable --profile web x.reasoning-translation`, and for headless use (`dsh headless`) it is `dsh plugin enable --profile headless x.reasoning-translation`. Put the id of the feature you mean, from the list, where these say x.reasoning-translation. Never leave `--profile` out, and never name it after the id: the command is refused without it.
+         4. Never say a feature is on until the user says they switched it on or a result shows it working. A feature that is off stays off whatever you write.
+         5. If the user declines a feature, do not offer it again in this conversation.
+         
+         A feature that is partly on has a part switched off; the owner can switch that part on in the same place.
+         
+         Optional features in this installation:
+         
+         - x.autoreview (off): 自动审查工具调用. 新增权限预设 `auto`：完全访问，且每次工具调用在运行前都由会话的模型审查。
+         - x.browser (partly): 网页浏览器. 让模型操作网页浏览器：已安装的 Google Chrome，或由你配置的 MCP 服务器运行的浏览器。
+         - x.computermcp (off): 电脑操作. 让模型通过你安装的 MCP 服务器查看并操作桌面。
+         - x.feature-guide (on): 可选功能指南. 让模型告诉你哪个可选功能符合你的需求，以及在哪里开启它。
+         - x.hooks (off): 钩子文件. 在发送提示、调用工具或回合结束时，运行你列出的 Claude Code 或 Codex 钩子文件。
+        +- x.ralph (off): x.ralph
+         - x.reasoning-translation (off): 推理翻译. 按需把模型的推理过程翻译成你的语言，与原文并列显示。
+         - x.termtools (off): 智能体终端. 让模型打开并使用自己的终端；你可以在浏览器中查看，并通过输入接管它。
+         - x.webhook (off): GitHub Webhook. 按你编写的规则，由 GitHub Webhook 投递启动无人值守的会话；除非规则另有指定，会话为只读。
+         - x.worktree (off): Git 工作树. 让模型把会话移入独立的 Git 工作树，并可再移回；在每个仓库中首次进入时会请求你批准。
+    featureguide_test.go:141: zh rows = [{ID:x.autoreview Title:自动审查工具调用 Description:新增权限预设 `auto`：完全访问，且每次工具调用在运行前都由会话的模型审查。 State:off} {ID:x.browser Title:网页浏览器 Description:让模型操作网页浏览器：已安装的 Google Chrome，或由你配置的 MCP 服务器运行的浏览器。 State:partly} {ID:x.computermcp Title:电脑操作 Description:让模型通过你安装的 MCP 服务器查看并操作桌面。 State:off} {ID:x.feature-guide Title:可选功能指南 Description:让模型告诉你哪个可选功能符合你的需求，以及在哪里开启它。 State:on} {ID:x.hooks Title:钩子文件 Description:在发送提示、调用工具或回合结束时，运行你列出的 Claude Code 或 Codex 钩子文件。 State:off} {ID:x.ralph Title:x.ralph Description: State:off} {ID:x.reasoning-translation Title:推理翻译 Description:按需把模型的推理过程翻译成你的语言，与原文并列显示。 State:off} {ID:x.termtools Title:智能体终端 Description:让模型打开并使用自己的终端；你可以在浏览器中查看，并通过输入接管它。 State:off} {ID:x.webhook Title:GitHub Webhook Description:按你编写的规则，由 GitHub Webhook 投递启动无人值守的会话；除非规则另有指定，会话为只读。 State:off} {ID:x.worktree Title:Git 工作树 Description:让模型把会话移入独立的 Git 工作树，并可再移回；在每个仓库中首次进入时会请求你批准。 State:off}], want the nine shipped optional bundles
+    featureguide_test.go:145: zh: x.ralph has no catalogue title or description: {ID:x.ralph Title:x.ralph Description: State:off}
+=== RUN   TestCatalogueAndBody/x.browser-mcp/en
+    featureguide_test.go:123: golden: testdata/skill/optional-features.en.golden differs (re-record an intended change with -update)
+        --- want
+        +++ got
+         Use this skill when the user wishes for something this installation could do with an optional feature that may be off. The list at the end names each optional feature, what it does, and whether it is on, off or partly on.
+         
+         How to use it:
+         
+         1. Match the user's own wish to a feature's description. Do not bring up a feature the user did not ask for, and do not offer one that does not fit.
+         2. Answer the user's question first, as well as you can with what is on now. Mention the feature after the answer, in one or two sentences.
+         3. You cannot switch a feature on or off, and no tool of yours can. Say where the switch is: the owner turns it on under Optional features on the plugins page of the settings, or runs a command. The command names the profile the user is on: in the web app it is `dsh plugin enable --profile web x.reasoning-translation`, and for headless use (`dsh headless`) it is `dsh plugin enable --profile headless x.reasoning-translation`. Put the id of the feature you mean, from the list, where these say x.reasoning-translation. Never leave `--profile` out, and never name it after the id: the command is refused without it.
+         4. Never say a feature is on until the user says they switched it on or a result shows it working. A feature that is off stays off whatever you write.
+         5. If the user declines a feature, do not offer it again in this conversation.
+         
+         A feature that is partly on has a part switched off; the owner can switch that part on in the same place.
+         
+         Optional features in this installation:
+         
+         - x.autoreview (off): Automatic tool call review. Adds the permission preset `auto`: full access, with every tool call reviewed by the session's model before it runs.
+         - x.browser (partly): Web browser. Lets the model drive a web browser: the installed Google Chrome, or one run by an MCP server you configure.
+         - x.computermcp (off): Computer use. Lets the model see and control the desktop through an MCP server you install.
+         - x.feature-guide (on): Optional feature guide. Lets the model tell you which optional feature fits what you ask for and where to switch it on.
+         - x.hooks (off): Hook files. Runs the Claude Code or Codex hook files you list when a prompt is sent, a tool is called or a turn stops.
+        +- x.ralph (off): x.ralph
+         - x.reasoning-translation (off): Reasoning translation. Translates the model's reasoning into your language, on request, beside the original.
+         - x.termtools (off): Agent terminals. Lets the model open and use terminals of its own; you can watch one in the browser and take it over by typing.
+         - x.webhook (off): GitHub webhooks. Starts unattended sessions from GitHub webhook deliveries by the rules you write; a session is read-only unless its rule says otherwise.
+         - x.worktree (off): Git worktrees. Lets the model move a session into its own Git worktree and back; the first one in a repository asks for your approval.
+    featureguide_test.go:141: en rows = [{ID:x.autoreview Title:Automatic tool call review Description:Adds the permission preset `auto`: full access, with every tool call reviewed by the session's model before it runs. State:off} {ID:x.browser Title:Web browser Description:Lets the model drive a web browser: the installed Google Chrome, or one run by an MCP server you configure. State:partly} {ID:x.computermcp Title:Computer use Description:Lets the model see and control the desktop through an MCP server you install. State:off} {ID:x.feature-guide Title:Optional feature guide Description:Lets the model tell you which optional feature fits what you ask for and where to switch it on. State:on} {ID:x.hooks Title:Hook files Description:Runs the Claude Code or Codex hook files you list when a prompt is sent, a tool is called or a turn stops. State:off} {ID:x.ralph Title:x.ralph Description: State:off} {ID:x.reasoning-translation Title:Reasoning translation Description:Translates the model's reasoning into your language, on request, beside the original. State:off} {ID:x.termtools Title:Agent terminals Description:Lets the model open and use terminals of its own; you can watch one in the browser and take it over by typing. State:off} {ID:x.webhook Title:GitHub webhooks Description:Starts unattended sessions from GitHub webhook deliveries by the rules you write; a session is read-only unless its rule says otherwise. State:off} {ID:x.worktree Title:Git worktrees Description:Lets the model move a session into its own Git worktree and back; the first one in a repository asks for your approval. State:off}], want the nine shipped optional bundles
+    featureguide_test.go:145: en: x.ralph has no catalogue title or description: {ID:x.ralph Title:x.ralph Description: State:off}
+=== RUN   TestCatalogueAndBody/x.browser-mcp/zh
+    featureguide_test.go:123: golden: testdata/skill/optional-features.zh.golden differs (re-record an intended change with -update)
+        --- want
+        +++ got
+         Use this skill when the user wishes for something this installation could do with an optional feature that may be off. The list at the end names each optional feature, what it does, and whether it is on, off or partly on.
+         
+         How to use it:
+         
+         1. Match the user's own wish to a feature's description. Do not bring up a feature the user did not ask for, and do not offer one that does not fit.
+         2. Answer the user's question first, as well as you can with what is on now. Mention the feature after the answer, in one or two sentences.
+         3. You cannot switch a feature on or off, and no tool of yours can. Say where the switch is: the owner turns it on under Optional features on the plugins page of the settings, or runs a command. The command names the profile the user is on: in the web app it is `dsh plugin enable --profile web x.reasoning-translation`, and for headless use (`dsh headless`) it is `dsh plugin enable --profile headless x.reasoning-translation`. Put the id of the feature you mean, from the list, where these say x.reasoning-translation. Never leave `--profile` out, and never name it after the id: the command is refused without it.
+         4. Never say a feature is on until the user says they switched it on or a result shows it working. A feature that is off stays off whatever you write.
+         5. If the user declines a feature, do not offer it again in this conversation.
+         
+         A feature that is partly on has a part switched off; the owner can switch that part on in the same place.
+         
+         Optional features in this installation:
+         
+         - x.autoreview (off): 自动审查工具调用. 新增权限预设 `auto`：完全访问，且每次工具调用在运行前都由会话的模型审查。
+         - x.browser (partly): 网页浏览器. 让模型操作网页浏览器：已安装的 Google Chrome，或由你配置的 MCP 服务器运行的浏览器。
+         - x.computermcp (off): 电脑操作. 让模型通过你安装的 MCP 服务器查看并操作桌面。
+         - x.feature-guide (on): 可选功能指南. 让模型告诉你哪个可选功能符合你的需求，以及在哪里开启它。
+         - x.hooks (off): 钩子文件. 在发送提示、调用工具或回合结束时，运行你列出的 Claude Code 或 Codex 钩子文件。
+        +- x.ralph (off): x.ralph
+         - x.reasoning-translation (off): 推理翻译. 按需把模型的推理过程翻译成你的语言，与原文并列显示。
+         - x.termtools (off): 智能体终端. 让模型打开并使用自己的终端；你可以在浏览器中查看，并通过输入接管它。
+         - x.webhook (off): GitHub Webhook. 按你编写的规则，由 GitHub Webhook 投递启动无人值守的会话；除非规则另有指定，会话为只读。
+         - x.worktree (off): Git 工作树. 让模型把会话移入独立的 Git 工作树，并可再移回；在每个仓库中首次进入时会请求你批准。
+    featureguide_test.go:141: zh rows = [{ID:x.autoreview Title:自动审查工具调用 Description:新增权限预设 `auto`：完全访问，且每次工具调用在运行前都由会话的模型审查。 State:off} {ID:x.browser Title:网页浏览器 Description:让模型操作网页浏览器：已安装的 Google Chrome，或由你配置的 MCP 服务器运行的浏览器。 State:partly} {ID:x.computermcp Title:电脑操作 Description:让模型通过你安装的 MCP 服务器查看并操作桌面。 State:off} {ID:x.feature-guide Title:可选功能指南 Description:让模型告诉你哪个可选功能符合你的需求，以及在哪里开启它。 State:on} {ID:x.hooks Title:钩子文件 Description:在发送提示、调用工具或回合结束时，运行你列出的 Claude Code 或 Codex 钩子文件。 State:off} {ID:x.ralph Title:x.ralph Description: State:off} {ID:x.reasoning-translation Title:推理翻译 Description:按需把模型的推理过程翻译成你的语言，与原文并列显示。 State:off} {ID:x.termtools Title:智能体终端 Description:让模型打开并使用自己的终端；你可以在浏览器中查看，并通过输入接管它。 State:off} {ID:x.webhook Title:GitHub Webhook Description:按你编写的规则，由 GitHub Webhook 投递启动无人值守的会话；除非规则另有指定，会话为只读。 State:off} {ID:x.worktree Title:Git 工作树 Description:让模型把会话移入独立的 Git 工作树，并可再移回；在每个仓库中首次进入时会请求你批准。 State:off}], want the nine shipped optional bundles
+    featureguide_test.go:145: zh: x.ralph has no catalogue title or description: {ID:x.ralph Title:x.ralph Description: State:off}
+--- FAIL: TestCatalogueAndBody (0.01s)
+    --- FAIL: TestCatalogueAndBody/x.browser-cdp/en (0.00s)
+    --- FAIL: TestCatalogueAndBody/x.browser-cdp/zh (0.00s)
+    --- FAIL: TestCatalogueAndBody/x.browser-mcp/en (0.00s)
+    --- FAIL: TestCatalogueAndBody/x.browser-mcp/zh (0.00s)
+=== RUN   TestCatalogueAndBody
+=== RUN   TestCatalogueAndBody/x.browser-cdp/en
+    featureguide_test.go:123: golden: testdata/skill/optional-features.en.golden differs (re-record an intended change with -update)
+        --- want
+        +++ got
+         Use this skill when the user wishes for something this installation could do with an optional feature that may be off. The list at the end names each optional feature, what it does, and whether it is on, off or partly on.
+         
+         How to use it:
+         
+         1. Match the user's own wish to a feature's description. Do not bring up a feature the user did not ask for, and do not offer one that does not fit.
+         2. Answer the user's question first, as well as you can with what is on now. Mention the feature after the answer, in one or two sentences.
+         3. You cannot switch a feature on or off, and no tool of yours can. Say where the switch is: the owner turns it on under Optional features on the plugins page of the settings, or runs a command. The command names the profile the user is on: in the web app it is `dsh plugin enable --profile web x.reasoning-translation`, and for headless use (`dsh headless`) it is `dsh plugin enable --profile headless x.reasoning-translation`. Put the id of the feature you mean, from the list, where these say x.reasoning-translation. Never leave `--profile` out, and never name it after the id: the command is refused without it.
+         4. Never say a feature is on until the user says they switched it on or a result shows it working. A feature that is off stays off whatever you write.
+         5. If the user declines a feature, do not offer it again in this conversation.
+         
+         A feature that is partly on has a part switched off; the owner can switch that part on in the same place.
+         
+         Optional features in this installation:
+         
+         - x.autoreview (off): Automatic tool call review. Adds the permission preset `auto`: full access, with every tool call reviewed by the session's model before it runs.
+         - x.browser (partly): Web browser. Lets the model drive a web browser: the installed Google Chrome, or one run by an MCP server you configure.
+         - x.computermcp (off): Computer use. Lets the model see and control the desktop through an MCP server you install.
+         - x.feature-guide (on): Optional feature guide. Lets the model tell you which optional feature fits what you ask for and where to switch it on.
+         - x.hooks (off): Hook files. Runs the Claude Code or Codex hook files you list when a prompt is sent, a tool is called or a turn stops.
+        +- x.ralph (off): x.ralph
+         - x.reasoning-translation (off): Reasoning translation. Translates the model's reasoning into your language, on request, beside the original.
+         - x.termtools (off): Agent terminals. Lets the model open and use terminals of its own; you can watch one in the browser and take it over by typing.
+         - x.webhook (off): GitHub webhooks. Starts unattended sessions from GitHub webhook deliveries by the rules you write; a session is read-only unless its rule says otherwise.
+         - x.worktree (off): Git worktrees. Lets the model move a session into its own Git worktree and back; the first one in a repository asks for your approval.
+    featureguide_test.go:141: en rows = [{ID:x.autoreview Title:Automatic tool call review Description:Adds the permission preset `auto`: full access, with every tool call reviewed by the session's model before it runs. State:off} {ID:x.browser Title:Web browser Description:Lets the model drive a web browser: the installed Google Chrome, or one run by an MCP server you configure. State:partly} {ID:x.computermcp Title:Computer use Description:Lets the model see and control the desktop through an MCP server you install. State:off} {ID:x.feature-guide Title:Optional feature guide Description:Lets the model tell you which optional feature fits what you ask for and where to switch it on. State:on} {ID:x.hooks Title:Hook files Description:Runs the Claude Code or Codex hook files you list when a prompt is sent, a tool is called or a turn stops. State:off} {ID:x.ralph Title:x.ralph Description: State:off} {ID:x.reasoning-translation Title:Reasoning translation Description:Translates the model's reasoning into your language, on request, beside the original. State:off} {ID:x.termtools Title:Agent terminals Description:Lets the model open and use terminals of its own; you can watch one in the browser and take it over by typing. State:off} {ID:x.webhook Title:GitHub webhooks Description:Starts unattended sessions from GitHub webhook deliveries by the rules you write; a session is read-only unless its rule says otherwise. State:off} {ID:x.worktree Title:Git worktrees Description:Lets the model move a session into its own Git worktree and back; the first one in a repository asks for your approval. State:off}], want the nine shipped optional bundles
+    featureguide_test.go:145: en: x.ralph has no catalogue title or description: {ID:x.ralph Title:x.ralph Description: State:off}
+=== RUN   TestCatalogueAndBody/x.browser-cdp/zh
+    featureguide_test.go:123: golden: testdata/skill/optional-features.zh.golden differs (re-record an intended change with -update)
+        --- want
+        +++ got
+         Use this skill when the user wishes for something this installation could do with an optional feature that may be off. The list at the end names each optional feature, what it does, and whether it is on, off or partly on.
+         
+         How to use it:
+         
+         1. Match the user's own wish to a feature's description. Do not bring up a feature the user did not ask for, and do not offer one that does not fit.
+         2. Answer the user's question first, as well as you can with what is on now. Mention the feature after the answer, in one or two sentences.
+         3. You cannot switch a feature on or off, and no tool of yours can. Say where the switch is: the owner turns it on under Optional features on the plugins page of the settings, or runs a command. The command names the profile the user is on: in the web app it is `dsh plugin enable --profile web x.reasoning-translation`, and for headless use (`dsh headless`) it is `dsh plugin enable --profile headless x.reasoning-translation`. Put the id of the feature you mean, from the list, where these say x.reasoning-translation. Never leave `--profile` out, and never name it after the id: the command is refused without it.
+         4. Never say a feature is on until the user says they switched it on or a result shows it working. A feature that is off stays off whatever you write.
+         5. If the user declines a feature, do not offer it again in this conversation.
+         
+         A feature that is partly on has a part switched off; the owner can switch that part on in the same place.
+         
+         Optional features in this installation:
+         
+         - x.autoreview (off): 自动审查工具调用. 新增权限预设 `auto`：完全访问，且每次工具调用在运行前都由会话的模型审查。
+         - x.browser (partly): 网页浏览器. 让模型操作网页浏览器：已安装的 Google Chrome，或由你配置的 MCP 服务器运行的浏览器。
+         - x.computermcp (off): 电脑操作. 让模型通过你安装的 MCP 服务器查看并操作桌面。
+         - x.feature-guide (on): 可选功能指南. 让模型告诉你哪个可选功能符合你的需求，以及在哪里开启它。
+         - x.hooks (off): 钩子文件. 在发送提示、调用工具或回合结束时，运行你列出的 Claude Code 或 Codex 钩子文件。
+        +- x.ralph (off): x.ralph
+         - x.reasoning-translation (off): 推理翻译. 按需把模型的推理过程翻译成你的语言，与原文并列显示。
+         - x.termtools (off): 智能体终端. 让模型打开并使用自己的终端；你可以在浏览器中查看，并通过输入接管它。
+         - x.webhook (off): GitHub Webhook. 按你编写的规则，由 GitHub Webhook 投递启动无人值守的会话；除非规则另有指定，会话为只读。
+         - x.worktree (off): Git 工作树. 让模型把会话移入独立的 Git 工作树，并可再移回；在每个仓库中首次进入时会请求你批准。
+    featureguide_test.go:141: zh rows = [{ID:x.autoreview Title:自动审查工具调用 Description:新增权限预设 `auto`：完全访问，且每次工具调用在运行前都由会话的模型审查。 State:off} {ID:x.browser Title:网页浏览器 Description:让模型操作网页浏览器：已安装的 Google Chrome，或由你配置的 MCP 服务器运行的浏览器。 State:partly} {ID:x.computermcp Title:电脑操作 Description:让模型通过你安装的 MCP 服务器查看并操作桌面。 State:off} {ID:x.feature-guide Title:可选功能指南 Description:让模型告诉你哪个可选功能符合你的需求，以及在哪里开启它。 State:on} {ID:x.hooks Title:钩子文件 Description:在发送提示、调用工具或回合结束时，运行你列出的 Claude Code 或 Codex 钩子文件。 State:off} {ID:x.ralph Title:x.ralph Description: State:off} {ID:x.reasoning-translation Title:推理翻译 Description:按需把模型的推理过程翻译成你的语言，与原文并列显示。 State:off} {ID:x.termtools Title:智能体终端 Description:让模型打开并使用自己的终端；你可以在浏览器中查看，并通过输入接管它。 State:off} {ID:x.webhook Title:GitHub Webhook Description:按你编写的规则，由 GitHub Webhook 投递启动无人值守的会话；除非规则另有指定，会话为只读。 State:off} {ID:x.worktree Title:Git 工作树 Description:让模型把会话移入独立的 Git 工作树，并可再移回；在每个仓库中首次进入时会请求你批准。 State:off}], want the nine shipped optional bundles
+    featureguide_test.go:145: zh: x.ralph has no catalogue title or description: {ID:x.ralph Title:x.ralph Description: State:off}
+=== RUN   TestCatalogueAndBody/x.browser-mcp/en
+    featureguide_test.go:123: golden: testdata/skill/optional-features.en.golden differs (re-record an intended change with -update)
+        --- want
+        +++ got
+         Use this skill when the user wishes for something this installation could do with an optional feature that may be off. The list at the end names each optional feature, what it does, and whether it is on, off or partly on.
+         
+         How to use it:
+         
+         1. Match the user's own wish to a feature's description. Do not bring up a feature the user did not ask for, and do not offer one that does not fit.
+         2. Answer the user's question first, as well as you can with what is on now. Mention the feature after the answer, in one or two sentences.
+         3. You cannot switch a feature on or off, and no tool of yours can. Say where the switch is: the owner turns it on under Optional features on the plugins page of the settings, or runs a command. The command names the profile the user is on: in the web app it is `dsh plugin enable --profile web x.reasoning-translation`, and for headless use (`dsh headless`) it is `dsh plugin enable --profile headless x.reasoning-translation`. Put the id of the feature you mean, from the list, where these say x.reasoning-translation. Never leave `--profile` out, and never name it after the id: the command is refused without it.
+         4. Never say a feature is on until the user says they switched it on or a result shows it working. A feature that is off stays off whatever you write.
+         5. If the user declines a feature, do not offer it again in this conversation.
+         
+         A feature that is partly on has a part switched off; the owner can switch that part on in the same place.
+         
+         Optional features in this installation:
+         
+         - x.autoreview (off): Automatic tool call review. Adds the permission preset `auto`: full access, with every tool call reviewed by the session's model before it runs.
+         - x.browser (partly): Web browser. Lets the model drive a web browser: the installed Google Chrome, or one run by an MCP server you configure.
+         - x.computermcp (off): Computer use. Lets the model see and control the desktop through an MCP server you install.
+         - x.feature-guide (on): Optional feature guide. Lets the model tell you which optional feature fits what you ask for and where to switch it on.
+         - x.hooks (off): Hook files. Runs the Claude Code or Codex hook files you list when a prompt is sent, a tool is called or a turn stops.
+        +- x.ralph (off): x.ralph
+         - x.reasoning-translation (off): Reasoning translation. Translates the model's reasoning into your language, on request, beside the original.
+         - x.termtools (off): Agent terminals. Lets the model open and use terminals of its own; you can watch one in the browser and take it over by typing.
+         - x.webhook (off): GitHub webhooks. Starts unattended sessions from GitHub webhook deliveries by the rules you write; a session is read-only unless its rule says otherwise.
+         - x.worktree (off): Git worktrees. Lets the model move a session into its own Git worktree and back; the first one in a repository asks for your approval.
+    featureguide_test.go:141: en rows = [{ID:x.autoreview Title:Automatic tool call review Description:Adds the permission preset `auto`: full access, with every tool call reviewed by the session's model before it runs. State:off} {ID:x.browser Title:Web browser Description:Lets the model drive a web browser: the installed Google Chrome, or one run by an MCP server you configure. State:partly} {ID:x.computermcp Title:Computer use Description:Lets the model see and control the desktop through an MCP server you install. State:off} {ID:x.feature-guide Title:Optional feature guide Description:Lets the model tell you which optional feature fits what you ask for and where to switch it on. State:on} {ID:x.hooks Title:Hook files Description:Runs the Claude Code or Codex hook files you list when a prompt is sent, a tool is called or a turn stops. State:off} {ID:x.ralph Title:x.ralph Description: State:off} {ID:x.reasoning-translation Title:Reasoning translation Description:Translates the model's reasoning into your language, on request, beside the original. State:off} {ID:x.termtools Title:Agent terminals Description:Lets the model open and use terminals of its own; you can watch one in the browser and take it over by typing. State:off} {ID:x.webhook Title:GitHub webhooks Description:Starts unattended sessions from GitHub webhook deliveries by the rules you write; a session is read-only unless its rule says otherwise. State:off} {ID:x.worktree Title:Git worktrees Description:Lets the model move a session into its own Git worktree and back; the first one in a repository asks for your approval. State:off}], want the nine shipped optional bundles
+    featureguide_test.go:145: en: x.ralph has no catalogue title or description: {ID:x.ralph Title:x.ralph Description: State:off}
+=== RUN   TestCatalogueAndBody/x.browser-mcp/zh
+    featureguide_test.go:123: golden: testdata/skill/optional-features.zh.golden differs (re-record an intended change with -update)
+        --- want
+        +++ got
+         Use this skill when the user wishes for something this installation could do with an optional feature that may be off. The list at the end names each optional feature, what it does, and whether it is on, off or partly on.
+         
+         How to use it:
+         
+         1. Match the user's own wish to a feature's description. Do not bring up a feature the user did not ask for, and do not offer one that does not fit.
+         2. Answer the user's question first, as well as you can with what is on now. Mention the feature after the answer, in one or two sentences.
+         3. You cannot switch a feature on or off, and no tool of yours can. Say where the switch is: the owner turns it on under Optional features on the plugins page of the settings, or runs a command. The command names the profile the user is on: in the web app it is `dsh plugin enable --profile web x.reasoning-translation`, and for headless use (`dsh headless`) it is `dsh plugin enable --profile headless x.reasoning-translation`. Put the id of the feature you mean, from the list, where these say x.reasoning-translation. Never leave `--profile` out, and never name it after the id: the command is refused without it.
+         4. Never say a feature is on until the user says they switched it on or a result shows it working. A feature that is off stays off whatever you write.
+         5. If the user declines a feature, do not offer it again in this conversation.
+         
+         A feature that is partly on has a part switched off; the owner can switch that part on in the same place.
+         
+         Optional features in this installation:
+         
+         - x.autoreview (off): 自动审查工具调用. 新增权限预设 `auto`：完全访问，且每次工具调用在运行前都由会话的模型审查。
+         - x.browser (partly): 网页浏览器. 让模型操作网页浏览器：已安装的 Google Chrome，或由你配置的 MCP 服务器运行的浏览器。
+         - x.computermcp (off): 电脑操作. 让模型通过你安装的 MCP 服务器查看并操作桌面。
+         - x.feature-guide (on): 可选功能指南. 让模型告诉你哪个可选功能符合你的需求，以及在哪里开启它。
+         - x.hooks (off): 钩子文件. 在发送提示、调用工具或回合结束时，运行你列出的 Claude Code 或 Codex 钩子文件。
+        +- x.ralph (off): x.ralph
+         - x.reasoning-translation (off): 推理翻译. 按需把模型的推理过程翻译成你的语言，与原文并列显示。
+         - x.termtools (off): 智能体终端. 让模型打开并使用自己的终端；你可以在浏览器中查看，并通过输入接管它。
+         - x.webhook (off): GitHub Webhook. 按你编写的规则，由 GitHub Webhook 投递启动无人值守的会话；除非规则另有指定，会话为只读。
+         - x.worktree (off): Git 工作树. 让模型把会话移入独立的 Git 工作树，并可再移回；在每个仓库中首次进入时会请求你批准。
+    featureguide_test.go:141: zh rows = [{ID:x.autoreview Title:自动审查工具调用 Description:新增权限预设 `auto`：完全访问，且每次工具调用在运行前都由会话的模型审查。 State:off} {ID:x.browser Title:网页浏览器 Description:让模型操作网页浏览器：已安装的 Google Chrome，或由你配置的 MCP 服务器运行的浏览器。 State:partly} {ID:x.computermcp Title:电脑操作 Description:让模型通过你安装的 MCP 服务器查看并操作桌面。 State:off} {ID:x.feature-guide Title:可选功能指南 Description:让模型告诉你哪个可选功能符合你的需求，以及在哪里开启它。 State:on} {ID:x.hooks Title:钩子文件 Description:在发送提示、调用工具或回合结束时，运行你列出的 Claude Code 或 Codex 钩子文件。 State:off} {ID:x.ralph Title:x.ralph Description: State:off} {ID:x.reasoning-translation Title:推理翻译 Description:按需把模型的推理过程翻译成你的语言，与原文并列显示。 State:off} {ID:x.termtools Title:智能体终端 Description:让模型打开并使用自己的终端；你可以在浏览器中查看，并通过输入接管它。 State:off} {ID:x.webhook Title:GitHub Webhook Description:按你编写的规则，由 GitHub Webhook 投递启动无人值守的会话；除非规则另有指定，会话为只读。 State:off} {ID:x.worktree Title:Git 工作树 Description:让模型把会话移入独立的 Git 工作树，并可再移回；在每个仓库中首次进入时会请求你批准。 State:off}], want the nine shipped optional bundles
+    featureguide_test.go:145: zh: x.ralph has no catalogue title or description: {ID:x.ralph Title:x.ralph Description: State:off}
+--- FAIL: TestCatalogueAndBody (0.09s)
+    --- FAIL: TestCatalogueAndBody/x.browser-cdp/en (0.00s)
+    --- FAIL: TestCatalogueAndBody/x.browser-cdp/zh (0.00s)
+    --- FAIL: TestCatalogueAndBody/x.browser-mcp/en (0.06s)
+    --- FAIL: TestCatalogueAndBody/x.browser-mcp/zh (0.03s)
+FAIL
+coverage: 3.8% of statements in ./...
+ended: 2026-12-28T16:05:48Z
+exit: 1
+run: coverage TestWorkspaceWriteUnderTheRealBackend
+command: GOWORK=off go -C src/harness test -c -tags= -cover -covermode=set '-coverpkg=./...' -o E:\work\lanes\s313-alone-win-50d2e0e-20261228T0835Z-cov-10\alone.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/x/worktree
+command: GOWORK=off E:\work\lanes\s313-alone-win-50d2e0e-20261228T0835Z-cov-10\alone.test.exe '-test.v' '-test.count=3' '-test.timeout=10m0s' '-test.skip=^TestBudget' '-test.run=^TestWorkspaceWriteUnderTheRealBackend$' '-test.gocoverdir=E:\work\lanes\s313-alone-win-50d2e0e-20261228T0835Z-cov-10\covdata'
+GOCOVERDIR: E:\work\lanes\s313-alone-win-50d2e0e-20261228T0835Z-cov-10\covdata
+commit: 50d2e0e479872f25feacc02e99b2a8c34d161d96
+tree: clean
+started: 2026-12-28T16:07:49Z
+=== RUN   TestWorkspaceWriteUnderTheRealBackend
+--- PASS: TestWorkspaceWriteUnderTheRealBackend (23.70s)
+=== RUN   TestWorkspaceWriteUnderTheRealBackend
+--- PASS: TestWorkspaceWriteUnderTheRealBackend (30.50s)
+=== RUN   TestWorkspaceWriteUnderTheRealBackend
+--- PASS: TestWorkspaceWriteUnderTheRealBackend (52.16s)
+PASS
+coverage: 4.5% of statements in ./...
+ended: 2026-12-28T16:10:17Z
+exit: 0
+run: coverage TestCleanupUnderTheRealBackend
+command: GOWORK=off go -C src/harness test -c -tags= -cover -covermode=set '-coverpkg=./...' -o E:\work\lanes\s313-alone-win-50d2e0e-20261228T0835Z-cov-11\alone.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/x/worktree
+command: GOWORK=off E:\work\lanes\s313-alone-win-50d2e0e-20261228T0835Z-cov-11\alone.test.exe '-test.v' '-test.count=3' '-test.timeout=10m0s' '-test.skip=^TestBudget' '-test.run=^TestCleanupUnderTheRealBackend$' '-test.gocoverdir=E:\work\lanes\s313-alone-win-50d2e0e-20261228T0835Z-cov-11\covdata'
+GOCOVERDIR: E:\work\lanes\s313-alone-win-50d2e0e-20261228T0835Z-cov-11\covdata
+commit: 50d2e0e479872f25feacc02e99b2a8c34d161d96
+tree: clean
+started: 2026-12-28T16:12:18Z
+=== RUN   TestCleanupUnderTheRealBackend
+--- PASS: TestCleanupUnderTheRealBackend (26.31s)
+=== RUN   TestCleanupUnderTheRealBackend
+--- PASS: TestCleanupUnderTheRealBackend (36.10s)
+=== RUN   TestCleanupUnderTheRealBackend
+--- PASS: TestCleanupUnderTheRealBackend (20.33s)
+PASS
+coverage: 4.6% of statements in ./...
+ended: 2026-12-28T16:16:41Z
+exit: 0

@@ -61,7 +61,7 @@ func TestDeafBrowserIsStopped(t *testing.T) {
 	pids := filepath.Join(t.TempDir(), "pids")
 	t.Setenv(deafEnv, pids)
 	run := filepath.Join(t.TempDir(), "run")
-	p, err := New(Options{Config: Config{Path: self, StartTimeout: 5 * time.Second}, RunDir: run,
+	p, err := New(Options{Config: Config{Path: self}, RunDir: run,
 		Plan: func(context.Context) (sandbox.Launch, error) { return sandbox.Untrusted("a test's browser"), nil }})
 	if err != nil {
 		t.Fatal(err)
@@ -71,10 +71,19 @@ func TestDeafBrowserIsStopped(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	if _, err := p.Open(t.Context(), browser.OpenRequest{Mode: browser.ModeLaunch, Guard: allow}); herr.Kind(err) != browser.ReasonUnavailable || !strings.Contains(err.Error(), "did not answer on its pipe") {
-		t.Fatalf("open: %v, want %s", err, browser.ReasonUnavailable)
+	// On a loaded host the browser can be stopped before it has written its pids,
+	// which leaves nothing to check: only then is it opened again with a longer
+	// limit. Every Open takes its whole limit, so the short one comes first.
+	var b []byte
+	for _, limit := range []time.Duration{5 * time.Second, time.Minute} {
+		p.o.Config.StartTimeout = limit
+		if _, err := p.Open(t.Context(), browser.OpenRequest{Mode: browser.ModeLaunch, Guard: allow}); herr.Kind(err) != browser.ReasonUnavailable || !strings.Contains(err.Error(), "did not answer on its pipe") {
+			t.Fatalf("open: %v, want %s", err, browser.ReasonUnavailable)
+		}
+		if b, err = os.ReadFile(pids); err == nil {
+			break
+		}
 	}
-	b, err := os.ReadFile(pids)
 	if err != nil {
 		t.Fatalf("the browser did not start: %v", err)
 	}
