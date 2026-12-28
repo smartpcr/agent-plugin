@@ -208,6 +208,12 @@ func TestUpsEvidenceRunsOnD(t *testing.T) {
 	wslAt := func(where string, ok bool) upsCase {
 		return upsCase{wsl, strings.Replace(wsl, " in WSL"+onD, where, 1), ok}
 	}
+	bare := func(block string) string { // each package argument without the slash at its end
+		return regexp.MustCompile("(\\./internal/[\\w/]+)/`").ReplaceAllString(block, "$1`")
+	}
+	retried := head + times(3, whole) + second + alone() + bootOK + item
+	const okKey, failKey = "  ok  \t" + harness + "boot/builtin\t9.1s\n", "  FAIL\t" + harness + "boot/builtin\t9.1s\n"
+	byItself := head + first + second + strings.Replace(keyFail(), "  FAIL\n", "  FAIL\n"+failKey, 1) + keyPass + okKey + keyItem
 	const cliFails = "FAIL\t" + harness + "cli\t3.1s\n"
 	const subtest = "      --- PASS: " + other + "/web_page (0.5s)\n"
 	subtests := "  === RUN   " + other + "/web_page\n  --- PASS: " + other + " (1.0s)\n" + subtest
@@ -260,6 +266,13 @@ func TestUpsEvidenceRunsOnD(t *testing.T) {
 		"alone, its pass is cached":          {head + times(3, whole) + second + alone() + strings.Replace(bootOK, "9.1s", "(cached)", 1) + item, upsCase{}},
 		"alone, in another module":           {head + times(3, whole) + second + alone() + strings.Replace(bootOK, harness, "example.com/src/harness/internal/", 1) + item, upsCase{}},
 		"alone, a package below it passes":   {head + times(3, whole) + second + alone() + strings.Replace(bootOK, "boot\t", "boot/plugins\t", 1) + item, upsCase{}},
+		"alone, no slash at its end":         {bare(retried), upsCase{ok: true}},
+		"no slash, another module":           {bare(retried), upsCase{okBoot, strings.Replace(okBoot, harness, "example.com/src/harness/internal/", 1), false}},
+		"no slash, the repository's other":   {bare(retried), upsCase{okBoot, strings.Replace(okBoot, "src/harness", "tools/harness-gate", 1), false}},
+		"no slash, a package below it":       {bare(retried), upsCase{okBoot, okBoot + okKey, false}},
+		"no slash, a package above it":       {bare(retried), upsCase{okBoot, okBoot + strings.Replace(okBoot, "/boot", "", 1), false}},
+		"no slash, a longer name":            {bare(retried), upsCase{okBoot, okBoot + strings.Replace(okBoot, "boot", "bootstrap", 1), false}},
+		"no slash, still blocked":            {bare(stays), upsCase{ok: true}},
 		"alone, only that test":              {head + times(3, whole) + second + run(strings.Replace(boot, "=1", "=1 -run '"+blocked+"'", 1), onD, 0, okBoot) + item, upsCase{}},
 		"alone after one whole run":          {head + whole() + second + alone() + bootOK + item, upsCase{}},
 		"a fourth run alone":                 {head + times(3, whole) + second + times(3, alone) + bootOK + item, upsCase{}},
@@ -427,6 +440,12 @@ func TestUpsEvidenceRunsOnD(t *testing.T) {
 		"it passed in WSL":                    {keychain, upsCase{keyPass, strings.Replace(keyPass, onD, " in WSL"+onD, 1), false}},
 		"it passed below a heading for both":  {keychain, upsCase{keyPass, "#### On Windows and in WSL\n" + keyPass, false}},
 		"the same, its host said":             {keychain, upsCase{keyPass, "#### On Windows and in WSL\n" + strings.Replace(keyPass, onD, " on Windows"+onD, 1), true}},
+		"by itself, with its package":         {byItself, upsCase{ok: true}},
+		"the same, no slash at its end":       {bare(byItself), upsCase{ok: true}},
+		"no slash, the package above it":      {bare(byItself), upsCase{okKey, okKey + okBoot, false}},
+		"no slash, builtin of another module": {bare(byItself), upsCase{okKey, strings.Replace(okKey, harness, "example.com/src/harness/internal/", 1), false}},
+		"no slash, a name that starts so":     {bare(byItself), upsCase{okKey, strings.Replace(okKey, "builtin", "builtins", 1), false}},
+		"no slash beside package runs":        {bare(both(10)), upsCase{ok: true}},
 		"it passed without -v":                {keychain, upsCase{keyPass, strings.Replace(keyPass, " -v", "", 1), false}},
 		"it passed in wsl":                    {keychain, passedAt(" in wsl" + onD)},
 		"it passed in Wsl":                    {keychain, passedAt(" in Wsl" + onD)},
@@ -540,6 +559,29 @@ func TestUpsEvidenceRunsOnD(t *testing.T) {
 	}
 	for _, test := range []string{"TestReferenceIsCurrent", "TestEveryReasonHasAStatus", "TestCataloguesEqualCommittedFiles", "TestRunWritesTheCataloguesIntoOut", "TestEgressCensus"} {
 		wctVerdict(t, test+" set aside", upsRunsOnD(strings.ReplaceAll(allowed, blocked, test), upsFixD, false), false)
+	}
+
+	for _, k := range []struct {
+		module, arg, pkg string
+		names            bool
+	}{
+		{"src/harness", "./internal/boot", "src/harness/internal/boot", true},
+		{"src/harness", "./internal/boot/", "src/harness/internal/boot", true},
+		{"src/harness", "./internal/boot/...", "src/harness/internal/boot", true},
+		{"src/harness", "./internal/boot/...", "src/harness/internal/boot/builtin", true},
+		{"src/harness", "./internal/boot/...", "src/harness/internal/bootstrap", false},
+		{"src/harness", "./internal/boot/...", "src/harness/internal", false},
+		{"src/harness", "./internal/boot", "src/harness/internal/boot/builtin", false},
+		{"src/harness", "./internal/boot", "src/harness/internal/bootstrap", false},
+		{"src/harness", "internal/boot", "src/harness/internal/boot", false}, // go test reads it as a package of the standard library
+		{"tools/harness-gate", "./...", "tools/harness-gate", true},
+		{"tools/harness-gate", "./...", "tools/harness-gate/closure", true},
+		{"tools/harness-gate", "./...", "tools/harness-gate-old", false},
+		{"tools/harness-gate", "./...", "src/harness/internal/boot", false},
+	} {
+		if got := upsNames("GOWORK=off go -C "+k.module+" test -count=1 "+k.arg, upsRoot+k.pkg); got != k.names {
+			t.Errorf("%s in %s names %s: %v", k.arg, k.module, k.pkg, got)
+		}
 	}
 
 	r := mcrRun{line: "go test", out: "ok  \t" + harness + "ui/msg\t1.0s\nok  \t" + harness + "ui/settings\t1.0s\n"}

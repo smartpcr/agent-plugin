@@ -1044,7 +1044,7 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   it, and a pass in WSL counts only below the third blocked run alone. No failure may stand below a command that
   exits 0, under a heading or not: no result, no `FAIL` line of a package or of the whole command, no
   `exit status 1`. A package's `ok` or `FAIL` line has to fit the tests that failed in its run, give the package's
-  full path (`github.com/smartpcr/agent-plugin/...`), one that the command names, and a duration: `(cached)` is refused,
+  full path (`github.com/smartpcr/agent-plugin/...`), one that the command names (with a slash at the end of its argument or without), and a duration: `(cached)` is refused,
   because the commands have `-count=1`. A heading ends no run: evidence below one is
   refused, and other text there still counts as the output of the run above it. After the runs, each settled test has one list entry that starts with its name and gives its
   owner as `owner Stage <number>` (the keychain test's is Stage 22.9). Where the keychain test failed, every other

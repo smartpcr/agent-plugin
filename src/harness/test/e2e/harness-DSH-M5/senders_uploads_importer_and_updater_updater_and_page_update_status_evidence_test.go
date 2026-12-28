@@ -358,17 +358,21 @@ func (l upsLine) of(folder string) bool {
 	return l.kind == "package" && l.pkg == upsRoot+folder
 }
 
-// upsNames: the go test command names that package, in the module that its -C gives.
+// upsNames: the go test command names that package, in the module that its -C gives. An argument
+// names the same package with a slash at its end or without; only one that ends in /... names
+// the packages below it too.
 func upsNames(cmd, pkg string) bool {
 	module := regexp.MustCompile(`^GOWORK=off go -C (\S+) test `).FindStringSubmatch(cmd)
 	if module == nil {
 		return false
 	}
-	folder, ok := strings.CutPrefix(pkg+"/", upsRoot+module[1]+"/")
-	return ok && slices.ContainsFunc(strings.Fields(cmd), func(arg string) bool {
-		tree, all := strings.CutSuffix(arg, "...")
-		tree, here := strings.CutPrefix(tree, "./")
-		return here && (folder == tree || all && strings.HasPrefix(folder, tree))
+	return slices.ContainsFunc(strings.Fields(cmd), func(arg string) bool {
+		if !strings.HasPrefix(arg, "./") {
+			return false
+		}
+		folder, below := strings.CutSuffix(arg, "/...")
+		named := path.Join(upsRoot, module[1], folder)
+		return pkg == named || below && strings.HasPrefix(pkg, named+"/")
 	})
 }
 
