@@ -3,6 +3,7 @@ package ui
 import (
 	"errors"
 	"html/template"
+	"maps"
 	"net/http/httptest"
 	"reflect"
 	"slices"
@@ -140,10 +141,25 @@ func TestReqTSeam(t *testing.T) {
 	}
 }
 
+// restoreRegistries puts the views and examples back as they were when t ends,
+// so a test that registers its own can run again in the same process.
+func restoreRegistries(t *testing.T) {
+	t.Helper()
+	registry.Lock()
+	defer registry.Unlock()
+	views, byKey, order := maps.Clone(registry.views), maps.Clone(examples.byKey), slices.Clone(examples.order)
+	t.Cleanup(func() {
+		registry.Lock()
+		defer registry.Unlock()
+		registry.views, examples.byKey, examples.order = views, byKey, order
+	})
+}
+
 // The catalogue's languages decide what a request may carry and its direction;
 // without them the baselines are offered, left to right. A view asked for a
 // language that is not offered draws English.
 func TestLanguagesSeam(t *testing.T) {
+	restoreRegistries(t)
 	t.Cleanup(func() { SetLanguages(nil, nil); SetCatalogue(nil) })
 	if got := Offered(); !slices.Equal(got, Langs) || DirOf("ar") != DefaultDir {
 		t.Fatalf("no languages: %v, %q", got, DirOf("ar"))
@@ -219,6 +235,7 @@ func TestCustomElement(t *testing.T) {
 // Examples are listed by view and then in the order they were added, each drawn
 // from its own data; a bad or repeated one panics.
 func TestExamples(t *testing.T) {
+	restoreRegistries(t)
 	set := template.Must(Template("test.ex").Parse(`{{define "test.ex.b"}}b{{.}}{{end}}{{define "test.ex.a"}}a{{.}}{{end}}`))
 	b, a := Register[int]("test.ex.b", set), Register[int]("test.ex.a", set)
 	AddExample(b, "two", 2)
