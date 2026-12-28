@@ -1145,37 +1145,6 @@ const (
 	SetupModelEmpty   Key = "setup.model-empty"
 )
 
-// The speech namespace (DH-D-XCUA-4): one message per outcome code of x/speech,
-// keyed by the code with its slash as a dot.
-const (
-	SpeechUnavailable         Key = "speech.unavailable"
-	SpeechUnknownProvider     Key = "speech.unknown-provider"
-	SpeechUnsupportedLanguage Key = "speech.unsupported-language"
-	SpeechInvalidAudio        Key = "speech.invalid-audio"
-	SpeechTooLarge            Key = "speech.too-large"
-	SpeechBusy                Key = "speech.busy"
-	SpeechTimeout             Key = "speech.timeout"
-	SpeechFailed              Key = "speech.failed"
-	SpeechSharingOff          Key = "speech.sharing-off"
-	SpeechProviders           Key = "speech.providers"
-	SpeechNone                Key = "speech.none"
-	SpeechSelected            Key = "speech.selected"
-	SpeechLocation            Key = "speech.location"
-	SpeechLanguages           Key = "speech.languages"
-	SpeechConfinement         Key = "speech.confinement"
-	VoiceRecord               Key = "voice.record"
-	VoiceStop                 Key = "voice.stop"
-	VoiceCancel               Key = "voice.cancel"
-	VoiceInsert               Key = "voice.insert"
-	VoiceDiscard              Key = "voice.discard"
-	VoiceChanged              Key = "voice.changed"
-	VoiceSaved                Key = "voice.saved"
-	VoiceFailed               Key = "voice.failed"
-	VoiceDenied               Key = "voice.denied"
-	VoiceLost                 Key = "voice.lost"
-	VoiceSetup                Key = "voice.setup"
-)
-
 // The web product's status, about page, stop and "this browser" card
 // (DH-D-WEBAPP-4/5, ui.product).
 const (
@@ -1218,6 +1187,37 @@ const (
 	ProductNotifyTestText Key = "product.notify.test-title"
 	ProductInstallHint    Key = "product.install-hint"
 	ProductSignOut        Key = "product.sign-out"
+)
+
+// The speech namespace (DH-D-XCUA-4): one message per outcome code of x/speech,
+// keyed by the code with its slash as a dot.
+const (
+	SpeechUnavailable         Key = "speech.unavailable"
+	SpeechUnknownProvider     Key = "speech.unknown-provider"
+	SpeechUnsupportedLanguage Key = "speech.unsupported-language"
+	SpeechInvalidAudio        Key = "speech.invalid-audio"
+	SpeechTooLarge            Key = "speech.too-large"
+	SpeechBusy                Key = "speech.busy"
+	SpeechTimeout             Key = "speech.timeout"
+	SpeechFailed              Key = "speech.failed"
+	SpeechSharingOff          Key = "speech.sharing-off"
+	SpeechProviders           Key = "speech.providers"
+	SpeechNone                Key = "speech.none"
+	SpeechSelected            Key = "speech.selected"
+	SpeechLocation            Key = "speech.location"
+	SpeechLanguages           Key = "speech.languages"
+	SpeechConfinement         Key = "speech.confinement"
+	VoiceRecord               Key = "voice.record"
+	VoiceStop                 Key = "voice.stop"
+	VoiceCancel               Key = "voice.cancel"
+	VoiceInsert               Key = "voice.insert"
+	VoiceDiscard              Key = "voice.discard"
+	VoiceChanged              Key = "voice.changed"
+	VoiceSaved                Key = "voice.saved"
+	VoiceFailed               Key = "voice.failed"
+	VoiceDenied               Key = "voice.denied"
+	VoiceLost                 Key = "voice.lost"
+	VoiceSetup                Key = "voice.setup"
 )
 
 // The read-only session share's owner badge, viewer banner, panel and list
