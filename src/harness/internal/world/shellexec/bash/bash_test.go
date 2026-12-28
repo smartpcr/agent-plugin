@@ -169,6 +169,9 @@ func TestDescendantHoldingStdout(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		// Start returns after the confirmed start, so the bound below leaves out
+		// the stage's start-up, which o.Duration includes.
+		launched := time.Now()
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		t.Cleanup(cancel)
 		t.Cleanup(func() { _, _ = x.Stop(ctx, nil) })
@@ -179,7 +182,7 @@ func TestDescendantHoldingStdout(t *testing.T) {
 		if o.Kind != shellexec.Exited || o.ExitCode != code || o.Err != nil {
 			t.Fatalf("%q: Outcome = %+v, want exited %d with the tree stopped", cmd, o, code)
 		}
-		if o.Duration >= 15*time.Second {
+		if time.Since(launched) >= 15*time.Second {
 			t.Fatalf("%q: took %v: the descendant held the outcome back", cmd, o.Duration)
 		}
 		if got := strings.TrimSpace(string(o.Stdout.Tail)); got != "hi" {
