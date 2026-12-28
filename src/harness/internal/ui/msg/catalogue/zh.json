@@ -203,6 +203,8 @@
   "feature-guide.termtools.description": "让模型打开并使用自己的终端；你可以在浏览器中查看，并通过输入接管它。",
   "feature-guide.autoreview": "自动审查工具调用",
   "feature-guide.autoreview.description": "新增权限预设 `auto`：完全访问，且每次工具调用在运行前都由会话的模型审查。",
+  "feature-guide.ralph": "新代理循环",
+  "feature-guide.ralph.description": "让模型围绕一个目标分轮工作，每轮都使用一个新的子代理；只有你本人的请求才能启动运行，一次运行可能耗用数小时的模型时间。",
   "remoteimage.load": "加载图片",
   "remoteimage.failed": "无法加载图片。",
   "remoteimage.refused": "不是本页可显示的图片（PNG、JPEG、GIF 或 WebP，且不超过大小上限）。",
