@@ -213,11 +213,11 @@ func TestPwshExecutor(t *testing.T) {
 	if p.Edition != pwsh.Core {
 		t.Fatalf("Find = %+v, want PowerShell 7", p)
 	}
-	// Each start's stage is this test binary re-executed; on a loaded Windows
-	// host its first starts reach the 5 s launch default (sandbox/launch-failed
-	// "wait for the stage"), a reason this test is not about. Passing runs took
-	// up to about 4.6 s per command.
-	s, err := local.New(context.Background(), local.Config{LaunchTimeout: 3 * local.DefaultLaunchTimeout}, nil)
+	// Each start's stage, like the probe's, is this test binary re-executed; on a
+	// loaded Windows host it can take longer than the product's 5 s, and than the
+	// 15 s this test had before (sandbox/launch-failed "wait for the stage"), a
+	// reason this test is not about. So both limits are one minute.
+	s, err := local.New(context.Background(), local.Config{ProbeTimeout: time.Minute, LaunchTimeout: time.Minute}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

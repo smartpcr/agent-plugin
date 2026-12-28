@@ -99,7 +99,10 @@ func TestBashExecutor(t *testing.T) {
 		}
 		t.Skipf("no bash on this lane: %v", err)
 	}
-	s, err := local.New(context.Background(), local.Config{}, nil)
+	// The limits are not under test, here and in TestDescendantHoldingStdout: the
+	// stage is this test binary started again, which can take longer than the
+	// product's 5 s on a loaded host.
+	s, err := local.New(context.Background(), local.Config{ProbeTimeout: time.Minute, LaunchTimeout: time.Minute}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -149,7 +152,7 @@ func TestDescendantHoldingStdout(t *testing.T) {
 		}
 		t.Skipf("no bash on this lane: %v", err)
 	}
-	s, err := local.New(context.Background(), local.Config{}, nil)
+	s, err := local.New(context.Background(), local.Config{ProbeTimeout: time.Minute, LaunchTimeout: time.Minute}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

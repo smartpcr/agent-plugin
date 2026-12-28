@@ -104,7 +104,9 @@ func (h hostEnv) Environ(_ context.Context, entries []string) (subprocess.Env, e
 
 func newService(t *testing.T) *local.Service {
 	t.Helper()
-	s, err := local.New(context.Background(), local.Config{}, nil)
+	// The limits are not under test: the stage is this test binary started again,
+	// which can take longer than the product's 5 s on a loaded host.
+	s, err := local.New(context.Background(), local.Config{ProbeTimeout: time.Minute, LaunchTimeout: time.Minute}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
