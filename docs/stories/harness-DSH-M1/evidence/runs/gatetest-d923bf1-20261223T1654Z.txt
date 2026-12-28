@@ -1,0 +1,24 @@
+command: GOWORK=off go -C tools/harness-gate test -count=1 -timeout 30m -p=8 -skip '^(TestBudget|TestStageFailureBeforeReadyReprobesOnce$|TestRepositoryPassesEveryGate$)' ./...
+commit: d923bf1dc07aa91d2262c81aea1ae97f2a763085
+tree: clean
+started: 2026-12-23T16:54:33Z
+--- FAIL: TestAckProbeJoinsTheSender (14.27s)
+    --- FAIL: TestAckProbeJoinsTheSender/sends_and_exits (11.02s)
+        ackprobe_test.go:157: got "", no acknowledgment holding "tok-1" arrived at 127.0.0.1:58363
+            the send command: still running at the timeout; killed; want the acknowledgment read back
+FAIL
+FAIL	github.com/smartpcr/agent-plugin/tools/harness-gate	901.855s
+ok  	github.com/smartpcr/agent-plugin/tools/harness-gate/acceptance	33.033s
+ok  	github.com/smartpcr/agent-plugin/tools/harness-gate/analyzers	133.386s
+ok  	github.com/smartpcr/agent-plugin/tools/harness-gate/candidate	34.163s
+ok  	github.com/smartpcr/agent-plugin/tools/harness-gate/closure	19.582s
+ok  	github.com/smartpcr/agent-plugin/tools/harness-gate/guarded	0.762s
+ok  	github.com/smartpcr/agent-plugin/tools/harness-gate/inputs	38.452s
+ok  	github.com/smartpcr/agent-plugin/tools/harness-gate/modcheck	424.384s
+ok  	github.com/smartpcr/agent-plugin/tools/harness-gate/publish	118.630s
+ok  	github.com/smartpcr/agent-plugin/tools/harness-gate/sandboxstatus	0.374s
+ok  	github.com/smartpcr/agent-plugin/tools/harness-gate/surface	95.525s
+ok  	github.com/smartpcr/agent-plugin/tools/harness-gate/variants	11.085s
+FAIL
+ended: 2026-12-23T17:10:01Z
+exit: 1

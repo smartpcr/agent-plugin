@@ -1,0 +1,17 @@
+run: test TestTheSessionAPIReachesTheHost
+command: CGO_ENABLED=1 GOWORK=off go -C src/sdk test -tags= -race -shuffle=on -v -count=3 -timeout 30m -run '^TestTheSessionAPIReachesTheHost$' ./sdk
+host: cpu 28.4 % over the 60 s before the start; lane queue: held 193 fe0d75e win 130100
+commit: da272a7c4c5522fde4afb14fdafa0f1c55e44156
+tree: clean
+started: 2026-12-26T12:16:14Z
+-test.shuffle 1798287387867147600
+=== RUN   TestTheSessionAPIReachesTheHost
+--- PASS: TestTheSessionAPIReachesTheHost (0.01s)
+=== RUN   TestTheSessionAPIReachesTheHost
+--- PASS: TestTheSessionAPIReachesTheHost (0.00s)
+=== RUN   TestTheSessionAPIReachesTheHost
+--- PASS: TestTheSessionAPIReachesTheHost (0.00s)
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/sdk/sdk	1.101s
+ended: 2026-12-26T12:16:28Z
+exit: 0
