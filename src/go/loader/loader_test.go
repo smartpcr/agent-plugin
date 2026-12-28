@@ -93,13 +93,14 @@ func writeFile(t *testing.T, path, text string) {
 }
 
 // readFile reads path. On Windows a read that races ConfigFile.writeAtomic's
-// rename over path fails with ERROR_SHARING_VIOLATION, so it is retried at
-// most 100 times 10 ms apart.
+// rename over path fails with ERROR_SHARING_VIOLATION or, while the rename
+// replaces it, ERROR_FILE_NOT_FOUND, so it is retried at most 100 times
+// 10 ms apart. A file that is really absent still fails after one second.
 func readFile(t *testing.T, path string) string {
 	t.Helper()
 	data, err := os.ReadFile(path)
-	for i := 0; i < 100 && runtime.GOOS == "windows" && errors.Is(err, syscall.Errno(32)); i++ {
-		//lint:ignore nosleep a real NTFS sharing violation from writeAtomic's rename on another goroutine; no virtual clock or signal ends it, so the bounded 10 ms backoff of P-68 waits on the wall clock
+	for i := 0; i < 100 && runtime.GOOS == "windows" && (errors.Is(err, syscall.Errno(32)) || errors.Is(err, syscall.Errno(2))); i++ {
+		//lint:ignore nosleep a real NTFS sharing violation or missing file from writeAtomic's rename on another goroutine; no virtual clock or signal ends it, so the bounded 10 ms backoff of P-68 and P-80 (1) waits on the wall clock
 		time.Sleep(10 * time.Millisecond)
 		data, err = os.ReadFile(path)
 	}

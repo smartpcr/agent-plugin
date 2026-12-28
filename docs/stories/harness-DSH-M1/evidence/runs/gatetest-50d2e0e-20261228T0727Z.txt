@@ -1,0 +1,18 @@
+command: GOWORK=off go -C tools/harness-gate test -count=1 -timeout 30m -p=8 -skip '^(TestBudget|TestStageFailureBeforeReadyReprobesOnce$|TestRepositoryPassesEveryGate$)' ./...
+commit: 50d2e0e479872f25feacc02e99b2a8c34d161d96
+tree: clean
+started: 2026-12-28T07:27:40Z
+ok  	github.com/smartpcr/agent-plugin/tools/harness-gate	847.348s
+ok  	github.com/smartpcr/agent-plugin/tools/harness-gate/acceptance	27.618s
+ok  	github.com/smartpcr/agent-plugin/tools/harness-gate/analyzers	260.261s
+ok  	github.com/smartpcr/agent-plugin/tools/harness-gate/candidate	7.699s
+ok  	github.com/smartpcr/agent-plugin/tools/harness-gate/closure	18.213s
+ok  	github.com/smartpcr/agent-plugin/tools/harness-gate/guarded	0.513s
+ok  	github.com/smartpcr/agent-plugin/tools/harness-gate/inputs	37.258s
+ok  	github.com/smartpcr/agent-plugin/tools/harness-gate/modcheck	535.548s
+ok  	github.com/smartpcr/agent-plugin/tools/harness-gate/publish	431.110s
+ok  	github.com/smartpcr/agent-plugin/tools/harness-gate/sandboxstatus	0.412s
+ok  	github.com/smartpcr/agent-plugin/tools/harness-gate/surface	231.498s
+ok  	github.com/smartpcr/agent-plugin/tools/harness-gate/variants	10.458s
+ended: 2026-12-28T07:41:52Z
+exit: 0
