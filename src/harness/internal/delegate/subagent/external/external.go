@@ -65,13 +65,28 @@ type Options struct {
 	Config   Config
 	// AwaitReady makes Start return only once the driver called Conn.Ready:
 	// a run that ends first is a failed start, returned after its tree is
-	// gone (DH-LIB-CODEX-R1, DH-LIB-CLAUDEAGENTSDK-R9).
+	// gone (DH-LIB-CODEX-R1, DH-LIB-CLAUDEAGENTSDK-R9), or as a CleanupError
+	// once the tree outlived its stop.
 	AwaitReady bool
 }
 
 // ErrNotReady is the start error of a run that ended before its driver
 // called Conn.Ready.
 var ErrNotReady = errors.New("the external child ended before it was ready")
+
+// CleanupError is the start error of a run that ended before it was ready and
+// whose process tree outlived its stop: there is no Run to ask, so it names the
+// direct child. The tree stays in Options.Registry. Err is why the start failed.
+type CleanupError struct {
+	Pid int
+	Err error
+}
+
+func (e *CleanupError) Error() string {
+	return fmt.Sprintf("%v (its process tree outlived its stop, pid %d)", e.Err, e.Pid)
+}
+
+func (e *CleanupError) Unwrap() error { return e.Err }
 
 // Conn is the driver's end of the child's standard streams.
 type Conn struct {
@@ -236,7 +251,7 @@ func Start(ctx context.Context, o Options, drive Drive) (*Run, error) {
 		err = fmt.Errorf("%w: %w", ErrNotReady, err)
 	}
 	if r.result.Cleanup == subagent.CleanupFailed {
-		err = fmt.Errorf("%w (its process tree outlived its stop, pid %d)", err, r.p.Pid())
+		err = &CleanupError{Pid: r.p.Pid(), Err: err}
 	}
 	return nil, err
 }

@@ -157,8 +157,12 @@ type DelegateOut struct {
 	Name       string `json:"name"`
 	Stop       string `json:"stop,omitempty"`
 	Diagnostic string `json:"diagnostic,omitempty"`
-	Answer     string `json:"answer,omitempty"`
-	Truncated  bool   `json:"truncated,omitempty"`
+	// Confined is how the host confined an external run (subagent.Confined):
+	// by-product means that it ran outside the host's sandbox. Without wait
+	// the settlement notice says it.
+	Confined  string `json:"confined,omitempty"`
+	Answer    string `json:"answer,omitempty"`
+	Truncated bool   `json:"truncated,omitempty"`
 	// Spill is the locator of the whole answer when it was cut
 	// (DH-ADR-SUBAGENT-9); SpillError says why there is none.
 	Spill      *event.Spill `json:"spill,omitempty"`
@@ -255,7 +259,7 @@ func (t *Target) Delegate(ctx context.Context, in DelegateIn, run tools.Run) (De
 		return DelegateOut{}, err
 	}
 	out.Kind, out.Stop, out.Diagnostic = "settled", string(r.Stop), r.Diagnostic
-	out.Worktree = r.Worktree
+	out.Confined, out.Worktree = string(r.Confined), r.Worktree
 	out.Answer, out.Truncated = cut(r.Output, t.cfg.NoticeMaxBytes)
 	if out.Truncated {
 		out.Spill, out.SpillError = t.save(ctx, run.Agent.Session, act.Name(), r.Output)

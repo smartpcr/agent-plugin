@@ -207,6 +207,19 @@ func settled(t *testing.T, a subagent.Activation) subagent.Result {
 	return r
 }
 
+// eventContext bounds a wait for work that starts real processes (Git, an
+// external child), which takes as long as the host's load makes it, so the wait
+// has no fixed limit: it ends with the test, or a minute (or a tenth of what is
+// left, when shorter) before go test's -timeout, so a hang fails in the test's
+// own words and not as the binary's timeout panic. Not for a synctest bubble,
+// where t.Deadline panics.
+func eventContext(t *testing.T) (context.Context, context.CancelFunc) {
+	if end, ok := t.Deadline(); ok {
+		return context.WithDeadline(t.Context(), end.Add(-min(time.Minute, time.Until(end)/10)))
+	}
+	return context.WithCancel(t.Context())
+}
+
 // TC-11a, DH-D-SUBAGENT-1: the child of component C has C as its one owner,
 // and when C unloads the child's driver goroutine has exited, the child has
 // left the registry and its result is settled before C's Dispose returns.

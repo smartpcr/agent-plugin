@@ -865,6 +865,18 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   `GOWORK=off go -C src/harness test -v -count=1 -timeout 30m -tags e2e -run '^TestE2E_evidence_record_repair_recovery_store_open_budget_test_repair_on_main$' ./test/e2e/harness-DSH-M5/`.
   `testdata/sob/gate-run.txt` records Forge's gate, the same test with `./...` from `src/harness` and no `-v`
   or `-timeout`, with the SHA-256 of both files, its output, elapsed time and exit code.
+- `evidence_record_repair_recovery_keychain_shell_test_diagnosis_on_main` (prefix `kst`) proves Stage 22.9
+  (P-252): `TestReleaseKeychainKeyNeverReachesAShellChild` says why it failed, reports a leak whatever else fails, and
+  prints no key and no dump content. Scenarios 1 to 4 run the test in a clean worktree of the merged PR's head with
+  a changed copy put in by `-overlay`, and hold its error lines, their order and P-252 (9)'s class to what the
+  copy did. Scenario 5 runs the unchanged test three times and compares its parsed source with the merge base's.
+  Scenarios 6 and 7 read merged #992's *Keychain test (P-252)* block with `gh`, and fail without it. They judge the
+  result that block reports, one launch of 60 passes, and refuse any other. All need a full-history clone and fetch
+  `origin/main`; the test needs `pwsh` on Windows and `bash` elsewhere. The suite uses `mcr`'s command runner, `gh`
+  reads and step trace, `pts`'s worktree and `tcr`'s overlay. `TestKst*` hold the negative cases:
+  `GOWORK=off go -C src/harness test -v -count=1 -timeout 30m -tags e2e -run '^TestE2E_evidence_record_repair_recovery_keychain_shell_test_diagnosis_on_main$' ./test/e2e/harness-DSH-M5/`.
+  The recorded run is the same command with `./...` (P-209 (7)). Its output is not committed (P-195 (3)): it is
+  quoted in the body of #992 under *Filtered e2e command (P-195)*.
 - `external_children_client_tools_connectors_and_authored_plugins_plugin_and_connector_guarded_rehearsal`
   (prefix `pcg`) proves Stage 5.10 (DH-S-52, P-213, P-214). The sign-out scenarios run `mcp.fleet`, the
   connections page's routes and a stored session in process, on the kit's stub MCP servers and fake issuer.
@@ -978,6 +990,37 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   `GOWORK=off go -C src/harness test -v -count=1 -timeout 30m -tags e2e -run '^TestE2E_hooks_review_webhooks_loops_oar_and_agent_terminals_automatic_tool_call_review$' ./test/e2e/harness-DSH-M5/`.
   `testdata/atr/gate-run.txt` records Forge's command on Windows, the same test with `./...` from `src/harness` and no
   `-v` or `-timeout`, with its output, exit code, time and the SHA-256 of both files, and then a `-v` run of the suite.
+- `live_sharing_translation_and_remaining_ui_whole_conversation_titles_feature_guide_and_optional_bundles` (prefix
+  `wct`) proves Stage 10.3. Eight rows run in the test's process or start the built `dsh`: the title events, the
+  feature guide on a booted `web` profile, its two skill snapshots, `Xmisc4Offers`, the owner's commands through
+  `cli.Main`, the plugins page over a temp home, and a stock headless run against a loopback translation endpoint.
+  The composed goldens are checked by their own tests, and those at the head of #909 are compared with those at its
+  merge base with `origin/main`, two fixed commits, so a later change of a golden does not fail the row. The
+  Chrome row reads the `lane.json` artifacts of the `harness-browser-lane` run on the head of #909, `51d44e6e`, with `gh`; GitHub keeps them for 90 days. The four rows
+  on E run in a worktree of the stage's final evidence commit, `ab812c66`, with `-overlay` files for the slow stub
+  browser and the late and missing cancel. The worktree is always at `dsh-e2e-wct/wt` in the user's cache folder,
+  locked and removed after the run, so that go's build cache serves the next run. The last row runs the gate module's
+  index check (`DSH_GATE_SELF=1`), which vets the whole module; a whole run starts it at the first row on E, beside
+  the others. Start the whole suite in the background. No row covers the plan's
+  *Lane runs* bullet: no lane has run on E. `TestWct*` holds what the judges take and refuse. The checkout must have
+  its full history, `origin/main` and the head of #909, which a squash merge leaves off `main`, so run this first:
+  `git fetch origin main refs/pull/909/head`. The suite uses the `att`, `ttc`, `wte`, `hrd`, `mcr`, `mapc`, `blr`,
+  `csu` and `pts` suites' helpers:
+  `GOWORK=off go -C src/harness test -v -count=1 -timeout 30m -tags e2e -run '^TestE2E_live_sharing_translation_and_remaining_ui_whole_conversation_titles_feature_guide_and_optional_bundles$' ./test/e2e/harness-DSH-M5/`.
+  `testdata/wct/gate-run.txt` records Forge's command (`go test -count=1 -tags e2e -run '^TestE2E_<name>$' ./...` in
+  `src/harness`) on Windows, with go test's default 10-minute limit: exit 0 in 745.3 s, 248.1 s of it in this package.
+  It holds the SHA-256 of both files and the output.
+- `hooks_review_webhooks_loops_oar_and_agent_terminals_fresh_agent_loop_and_oar_runner` (Stage 8.4), prefix `olr`.
+  Both rows boot `dsh web` in process with a scripted model that calls the tool as a person asked. The first turns
+  the shipped `x.ralph` bundle on with 3 rounds and a scripted `subagent.Runner`, and reads what each child was
+  given: a new session, the objective and the last report, and none of the conversation. The second runs `x/oar`
+  with `testkit/oarstub` in place of Node: this test binary plays the stub when `OARSTUB_SCRIPT` is set, before
+  the package's `TestMain`. The shipped `x.oar` component has no clock setting, so a test item mounts the same
+  runner on `testkit/clock`; the instance sets no `maxDuration`, so the 1 h cap itself ends the run. The suite
+  needs no network, Git or secret, and uses the `att`, `ttc`, `wte`, `hrd`, `mcr` and `mapc` suites' helpers:
+  `GOWORK=off go -C src/harness test -v -count=1 -timeout 30m -tags e2e -run '^TestE2E_hooks_review_webhooks_loops_oar_and_agent_terminals_fresh_agent_loop_and_oar_runner$' ./test/e2e/harness-DSH-M5/`.
+  The recorded run is the same command with `./...` (P-209 (7)). Its output is not committed (P-195 (3)): it is
+  quoted in the body of #987 under *Filtered e2e command (P-195)*.
 
 Each later stage adds its `<feature>.feature` and `<feature>_test.go` pair here. No other file declares a
 `TestMain`. The scenarios a suite exercises against real external programs are the indexed `DH-E-*`

@@ -124,7 +124,7 @@ func TestSettledExternalChildStaysInItsTreeAcrossRestart(t *testing.T) {
 	_, c1 := e1.component("C1")
 	s := e1.childOf("C", m)
 	s.Model, s.Runner = nil, stubRunner(t, stubacp.Script{Replies: []string{"done"}}, "")
-	if res := settled(t, must(e1.rt.Start(c1, s))); res.Stop != subagent.StopCompleted || res.Output != "done" {
+	if res := settledSoon(t, must(e1.rt.Start(c1, s))); res.Stop != subagent.StopCompleted || res.Output != "done" {
 		t.Fatalf("C settled %+v", res)
 	}
 	e1.root.Dispose()
