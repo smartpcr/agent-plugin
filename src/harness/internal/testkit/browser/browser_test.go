@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -15,6 +17,7 @@ import (
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/dshbin"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess"
 )
 
 func TestMain(m *testing.M) { dshbin.Main(m) }
@@ -101,7 +104,7 @@ func TestPreflightUnavailable(t *testing.T) {
 	t.Run("exits on start", func(t *testing.T) {
 		t.Setenv(EnvBrowser, stub(t))
 		t.Setenv("DSH_STUBBROWSER_VERSION", strconv.Itoa(MinMajor)+".0.0.0")
-		_, err := Preflight(t.Context())
+		_, err := preflightOfARunStub(t, func() (Info, error) { return Preflight(t.Context()) })
 		wantReason(t, err, ReasonUnavailable)
 	})
 }
@@ -129,6 +132,53 @@ func TestPreflightVersionFloorAndStartTimeout(t *testing.T) {
 	wantReason(t, err, ReasonStartTimeout)
 	if took > 11*time.Second {
 		t.Fatalf("start-timeout took %s, want within 11s", took)
+	}
+}
+
+// TestReadVersionSharesThePreflightDeadline pins the one deadline of the
+// preflight: with time left the version is read once, bounded by the lesser of
+// versionTimeout and the time left, and with none left no `--version` child runs,
+// so the version read cannot stretch the start timeout. The runner is simulated,
+// so host load cannot change the result; the too-old case of
+// TestPreflightVersionFloorAndStartTimeout reads the version from a real child
+// under its enforced bound.
+func TestReadVersionSharesThePreflightDeadline(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "browser")
+	want := strconv.Itoa(MinMajor) + ".0.7000.1"
+	for _, c := range []struct {
+		name string
+		left time.Duration
+		max  time.Duration // zero wants no run and no version
+	}{
+		{"time left", StartTimeout, versionTimeout},
+		{"less than versionTimeout left", versionTimeout / 2, versionTimeout / 2},
+		{"past the deadline", -time.Second, 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var argvs [][]string
+			var bounds []time.Duration
+			run := func(_ context.Context, spec subprocess.Spec, opts subprocess.RunOptions) (subprocess.Result, error) {
+				argvs = append(argvs, spec.Argv)
+				bounds = append(bounds, opts.Timeout)
+				return subprocess.Result{Stdout: subprocess.Output{Bytes: []byte("Chromium " + want + "\n")}}, nil
+			}
+			got := readVersion(t.Context(), bin, time.Now().Add(c.left), run)
+			if c.max == 0 {
+				if got != "" || len(argvs) != 0 {
+					t.Fatalf("readVersion past the deadline = %q after runs %q, want none and no run", got, argvs)
+				}
+				return
+			}
+			if got != want {
+				t.Fatalf("readVersion with %s left = %q, want %q", c.left, got, want)
+			}
+			if len(argvs) != 1 || !slices.Equal(argvs[0], []string{bin, "--version"}) {
+				t.Fatalf("readVersion with %s left ran %q, want one %s --version", c.left, argvs, bin)
+			}
+			if bounds[0] <= 0 || bounds[0] > c.max {
+				t.Fatalf("--version bound with %s left = %s, want above 0 and within %s", c.left, bounds[0], c.max)
+			}
+		})
 	}
 }
 
@@ -217,6 +267,29 @@ func TestNewOnAnEndedContextFails(t *testing.T) {
 func stub(t *testing.T) string {
 	t.Helper()
 	return dshbin.Program(t, "./internal/testkit/browser/testdata/stubbrowser")
+}
+
+// preflightOfARunStub is preflight's result over a stub that exits on start. The
+// stub records its headless start just before it exits. A loaded machine can reach
+// the start timeout before the stub runs; such a run proves nothing about a browser
+// that exits, so it is made again, at most three times in all.
+func preflightOfARunStub(t *testing.T, preflight func() (Info, error)) (Info, error) {
+	t.Helper()
+	dir := t.TempDir()
+	for run := 1; ; run++ {
+		record := filepath.Join(dir, strconv.Itoa(run))
+		t.Setenv("DSH_STUBBROWSER_PIDS", record)
+		deadline := time.Now().Add(StartTimeout)
+		info, err := preflight()
+		st, serr := os.Stat(record)
+		if serr == nil && st.ModTime().Before(deadline) {
+			return info, err
+		}
+		if run == 3 || !herr.Has(err, ReasonStartTimeout) {
+			t.Fatalf("run %d: the stub did not run in time (%v): %v", run, serr, err)
+		}
+		t.Logf("run %d: the stub had not run by the start timeout", run)
+	}
 }
 
 func wantReason(t *testing.T, err error, want herr.Reason) {

@@ -7,6 +7,7 @@ POST /plugins plugin.add
 POST /plugins/{plugin}/grant plugin.grant
 POST /plugins/{plugin}/restart plugin.restart
 POST /plugins/{plugin}/remove plugin.remove
+POST /optional-features/{feature} plugin.feature
 PUT /settings/permissions permission.default
 POST /settings/permissions/{sid} permission.set
 PUT /settings/connections web.provider

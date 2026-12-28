@@ -1199,6 +1199,9 @@ func (s *Service) readWith(readFile ReadFile) (*Snapshot, error) {
 // (DH-D-CORDIS-5). Without a catalogue the loader's own name check stands in.
 func (s *Service) check(layers []loader.Layer, docs map[string]*loader.LayerDocument) *Report {
 	r := Check(layers, CheckOptions{Catalog: s.opts.Catalog, Evaluator: s.opts.Evaluator, Docs: docs, Required: s.opts.Required, TreeChecks: s.opts.TreeChecks})
+	// The launch and `dsh config validate` accept these; bundles compose before
+	// every layer an edit writes, so no edit causes one.
+	r.Issues = slices.DeleteFunc(r.Issues, Tolerated)
 	svc := s.opts.Loader
 	if svc == nil {
 		return r
