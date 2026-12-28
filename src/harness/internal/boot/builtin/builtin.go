@@ -521,12 +521,15 @@ func Computer() []catalog.Item { return []catalog.Item{computer.Item(), computer
 //     lists, inserted by bundles/x.hooks.yml;
 //   - x.autoreview (DH-D-XHOOKS-3, C215), the model review of every tool call in
 //     the permission preset auto, inserted by bundles/x.autoreview.yml;
+//   - x.ralph (DH-D-XHOOKS-6, C218), the fresh-agent loop, inserted by
+//     bundles/x.ralph.yml, and x.oar (DH-D-XHOOKS-7, C219), the subagent runner over
+//     an operator's OAR, which a layer inserts with the runtime it names;
 //   - x.session-share (C228, DH-D-XSHARE-1), the read-only live session share, which
 //     a layer inserts;
 //   - x.worktree.service and x.worktree.tools (DH-D-XFORGE-1, C208), Git worktrees a
 //     session enters and leaves, inserted by bundles/x.worktree.yml.
 func X() []catalog.Item {
-	return []catalog.Item{
+	return append([]catalog.Item{
 		browsercdp.Item(),
 		browsermcp.Item(),
 		terminalTools(),
@@ -538,7 +541,7 @@ func X() []catalog.Item {
 		{Name: sessionshare.Name, Component: sessionshare.Component, Config: reflect.TypeFor[sessionshare.Config](), Provides: []string{sessionshare.Key.Name()}},
 		xworktree.Item(),
 		worktreetools.Item(),
-	}
+	}, loops()...)
 }
 
 // Sandbox is the sandbox family's items: the resolver, whose item comes from ops,
