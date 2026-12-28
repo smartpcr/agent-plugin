@@ -849,3 +849,69 @@ func TestDictationStopsAtTheLimitAndReleasesTheMicrophone(t *testing.T) {
 		t.Fatalf("dictation sent the draft %d times", n)
 	}
 }
+
+// A microphone the browser ends by itself (unplugged, or its permission
+// withdrawn) leaves an incomplete recording: it is dropped, never transcribed,
+// the page says why and Record is ready for another try, which works. The same
+// holds for a microphone already gone when it was granted, and the end of an
+// earlier microphone, come late, leaves a later recording running.
+//
+//dsh:test DH-T-XCUA-10
+func TestDictationDropsARecordingWhoseMicrophoneIsLost(t *testing.T) {
+	r := newRig(t, composer.NewMemory(), false)
+	r.watchVoice()
+	// lose ends a stream's tracks as the browser does when the device goes: a
+	// track stopped by the page itself gets no ended event.
+	r.eval(`(() => {
+		const md = navigator.mediaDevices, open = md.getUserMedia.bind(md);
+		window.mics = [];
+		window.lose = (s) => s.getTracks().forEach((t) => { t.stop(); t.dispatchEvent(new Event('ended')); });
+		md.getUserMedia = async (c) => {
+			const s = await open(c);
+			window.mics.push(s);
+			if (window.goneAtOnce) window.lose(s);
+			return s;
+		};
+		return '';
+	})()`)
+	dropped := func(what string, opened int) {
+		t.Helper()
+		r.wait(what+" reported and the control idle", `(() => {
+			const v = document.querySelector('dsh-voice');
+			return v.note.textContent !== '' && v.note.textContent === v.getAttribute('label-lost') && !v.stream && !v.ctx && !v.chunks &&
+				!v.opening && !v.busy && !v.dataset.state && v.bar.hidden && !v.record.hidden && !v.record.disabled && v.offer.hidden;
+		})()`)
+		if got, want := r.eval(`window.mics.length + ' opened, ' + window.mics.flatMap((s) => s.getTracks()).filter((t) => t.readyState !== 'ended').length + ' live, ' + (window.voiceDone.post + window.voicePending) + ' posted'`), fmt.Sprintf("%d opened, 0 live, 0 posted", opened); got != want {
+			t.Fatalf("%s: microphones %s, want %s", what, got, want)
+		}
+	}
+
+	if err := r.b.Click(`dsh-voice .voice-record`); err != nil {
+		t.Fatal(err)
+	}
+	r.wait("recording", `(() => { const v = document.querySelector('dsh-voice'); return v.dataset.state === 'recording' && v.samples > 4096; })()`)
+	r.eval(`(() => { window.lose(window.mics[0]); return ''; })()`)
+	dropped("a microphone lost while recording", 1)
+
+	r.eval(`(() => { window.goneAtOnce = true; return ''; })()`)
+	if err := r.b.Click(`dsh-voice .voice-record`); err != nil {
+		t.Fatal(err)
+	}
+	r.wait("the second microphone opened", `window.voiceDone.start === 2`)
+	dropped("a microphone gone when granted", 2)
+
+	r.eval(`(() => { window.goneAtOnce = false; return ''; })()`)
+	r.record(func() {
+		r.eval(`(() => { window.lose(window.mics[0]); return ''; })()`)
+		if got := r.eval(`(() => { const v = document.querySelector('dsh-voice'); return (v.dataset.state || '') + '|' + v.note.textContent; })()`); got != "recording|" {
+			t.Fatalf("an earlier microphone's end left the later recording %q, want it recording and no message", got)
+		}
+	})
+	r.wait("the retry's text in the draft", draftText+` === 'hello world'`)
+	if n := r.heard.calls.Load(); n != 1 {
+		t.Errorf("the recogniser heard %d recordings, want 1 (the retry's)", n)
+	}
+	if n := r.sends.Load(); n != 0 {
+		t.Fatalf("dictation sent the draft %d times", n)
+	}
+}

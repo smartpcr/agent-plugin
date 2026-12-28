@@ -727,6 +727,14 @@ func (r *laneRun) reloadEquals(t *testing.T, before []string) {
 	}
 }
 
+// approvalWaits is the expression true when the one pending approval is call's
+// and call's tool card says it waits. That state is the last frame of the call
+// before its answer: each earlier one lands above the approval and pushes its
+// buttons down, so a click measured before it is pressed where they were.
+func approvalWaits(call string) string {
+	return `(() => { const p = document.querySelectorAll('#main section.ia[data-state="pending"]'); return p.length === 1 && p[0].querySelector('[data-fact="call"]').textContent === '` + call + `' && !!p[0].querySelector('button[value="allowed-once"]') && !!document.querySelector('.tc[data-call="` + call + `"][data-state="waiting-approval"]'); })()`
+}
+
 // laneAnswer is the model's answer after the approved read.
 const laneAnswer = "The note says lane hello."
 
@@ -854,7 +862,7 @@ func TestLaneResetKeepsComposerAndApprovals(t *testing.T) {
 	r.open(t)
 	r.send(t, "What does the note say?")
 	pending := `section.ia[data-state="pending"] button[value="allowed-once"]`
-	r.waitFor(t, "the inline approval", `!!document.querySelector('`+pending+`')`)
+	r.waitFor(t, "the inline approval", approvalWaits("call_reset_1"))
 	if _, err := scenario.Eval[bool](r.b, `window.laneKept = true`); err != nil {
 		t.Fatal(err)
 	}
@@ -881,7 +889,7 @@ func TestLaneResetKeepsComposerAndApprovals(t *testing.T) {
 	if kept, err := scenario.Eval[bool](r.b, `window.laneKept === true`); err != nil || !kept {
 		t.Fatalf("the reset replaced the document, not #main (%v)", err)
 	}
-	r.waitFor(t, "the second approval, journaled during the reset", `!!document.querySelector('#main `+pending+`')`)
+	r.waitFor(t, "the second approval, journaled during the reset", approvalWaits("call_reset_2"))
 	if err := r.b.Click(pending); err != nil {
 		t.Fatalf("allow once after the reset: %v", err)
 	}

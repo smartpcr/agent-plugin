@@ -1172,6 +1172,7 @@ const (
 	VoiceSaved                Key = "voice.saved"
 	VoiceFailed               Key = "voice.failed"
 	VoiceDenied               Key = "voice.denied"
+	VoiceLost                 Key = "voice.lost"
 	VoiceSetup                Key = "voice.setup"
 )
 
@@ -1382,7 +1383,7 @@ var keys = []Key{
 	SpeechUnavailable, SpeechUnknownProvider, SpeechUnsupportedLanguage, SpeechInvalidAudio, SpeechTooLarge,
 	SpeechBusy, SpeechTimeout, SpeechFailed, SpeechSharingOff, SpeechProviders, SpeechNone, SpeechSelected,
 	SpeechLocation, SpeechLanguages, SpeechConfinement, VoiceRecord, VoiceStop, VoiceCancel, VoiceInsert, VoiceDiscard,
-	VoiceChanged, VoiceSaved, VoiceFailed, VoiceDenied, VoiceSetup,
+	VoiceChanged, VoiceSaved, VoiceFailed, VoiceDenied, VoiceLost, VoiceSetup,
 	SettingsPermissions, SettingsPermissionsOff, SettingsPermissionsDefault, SettingsPermissionsDefaultHelp,
 	SettingsPermissionsDefaultRO, SettingsPermissionsSave, SettingsPermissionsSessions, SettingsPermissionsNoSessions,
 	SettingsPermissionsCurrent, SettingsPermissionsGrants, SettingsPermissionsSwitch, SettingsPermissionsSwitched,

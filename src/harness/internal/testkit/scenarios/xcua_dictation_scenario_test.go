@@ -5,6 +5,7 @@ package scenarios
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"io/fs"
@@ -133,6 +134,24 @@ func (r speechRecogniser) transcribe(ctx context.Context, within time.Duration) 
 		return "", fmt.Errorf("%s heard nothing in the clip: %s", r.command, strings.TrimSpace(errOut.String()))
 	}
 	return text, nil
+}
+
+// clipSeconds is the clip's playing time, from its size and the byte rate of
+// its format chunk; counting the few header bytes keeps it from being short.
+func (r speechRecogniser) clipSeconds(t *testing.T) float64 {
+	t.Helper()
+	b, err := os.ReadFile(r.clip)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(b) < 44 || string(b[:4]) != "RIFF" || string(b[8:16]) != "WAVEfmt " {
+		t.Fatalf("the clip %s is not a WAV recording that starts with its format", r.clip)
+	}
+	rate := binary.LittleEndian.Uint32(b[28:])
+	if rate == 0 {
+		t.Fatalf("the clip %s gives no byte rate", r.clip)
+	}
+	return float64(len(b)) / float64(rate)
 }
 
 // layer is the speech bundle's entries (boot/profile/bundles/x.speech.yml)
@@ -282,10 +301,13 @@ func dictationCases(t *testing.T, s *scenario.S, rec speechRecogniser, drive *ch
 			return c.text.value === %[1]q && c.stored === %[1]q && !c.dirty && !c.saving && !c.syncing;
 		})()`, text))
 	}
-	// record clicks the microphone, lets it hear more than the clip's
-	// second, runs during and stops. The shell loads an island's module when
-	// its element comes into view, so the control is scrolled to first, as a
-	// person would.
+	// record clicks the microphone, lets it hear two lengths of the clip, runs
+	// during and stops. Chrome plays the clip over and over and the capture can
+	// begin anywhere in it, so only two lengths hold the words whole every time;
+	// they are counted at the rate the page captures at. The shell loads an
+	// island's module when its element comes into view, so the control is
+	// scrolled to first, as a person would.
+	heard := fmt.Sprintf(`(() => { const v = document.querySelector('dsh-voice'); return v.dataset.state === 'recording' && v.samples >= %g * v.ctx.sampleRate; })()`, 2*rec.clipSeconds(t))
 	record := func(during func()) {
 		t.Helper()
 		drive.eval(t, `(() => { document.querySelector('dsh-voice').scrollIntoView(); return ''; })()`, &value)
@@ -293,7 +315,7 @@ func dictationCases(t *testing.T, s *scenario.S, rec speechRecogniser, drive *ch
 		if err := b.Click("dsh-voice .voice-record"); err != nil {
 			t.Fatal(err)
 		}
-		drive.awaitTrue(t, time.Minute, "recording", `(() => { const v = document.querySelector('dsh-voice'); return v.dataset.state === 'recording' && v.samples > 1.5 * 48000; })()`)
+		drive.awaitTrue(t, time.Minute, "recording", heard)
 		during()
 		if err := b.Click("dsh-voice .voice-stop"); err != nil {
 			t.Fatal(err)

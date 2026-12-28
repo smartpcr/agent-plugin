@@ -1,6 +1,7 @@
 // The voice-input island <dsh-voice> (C207, x-cua-browser-voice.md §6.1). A
 // click asks for the microphone and records with a level meter, Cancel and
-// Stop; Escape, hiding the page or removing the element discards. Stop
+// Stop; Escape, hiding the page or removing the element discards, and so does
+// a microphone that ends by itself, which the control then says. Stop
 // resamples the capture to the canonical recording (16 kHz mono 16-bit WAV)
 // and posts it as the part "audio" to the action with the draft revision
 // captured when recording began. The text goes to the composer only while the
@@ -136,6 +137,16 @@ export default class Voice extends HTMLElement {
     this.record.hidden = true;
     this.bar.hidden = false;
     this.dataset.state = 'recording';
+    if (!track) return;
+    // The browser ended the track (the page's own stop gives no event): what
+    // was heard is incomplete. An earlier recording's track changes nothing.
+    const lost = () => {
+      if (this.stream !== stream) return;
+      this.stop(false);
+      this.note.textContent = this.getAttribute('label-lost') || '';
+    };
+    track.addEventListener('ended', lost);
+    if (track.readyState === 'ended') lost();
   }
 
   // stop releases the microphone; with keep the capture is posted, otherwise

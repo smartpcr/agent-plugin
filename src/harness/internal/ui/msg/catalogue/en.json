@@ -778,6 +778,7 @@
   "voice.changed": "The draft changed while you were speaking; insert the text yourself or discard it.",
   "voice.failed": "The recording could not be transcribed.",
   "voice.denied": "The browser did not give access to the microphone.",
+  "voice.lost": "The microphone stopped, so the recording was discarded. Dictate again.",
   "voice.setup": "Set up dictation",
   "work.run.title": "Workflow",
   "work.run.state.starting": "Starting",
