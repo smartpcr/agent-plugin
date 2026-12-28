@@ -58,7 +58,6 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/views"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/golden"
 	fakemodel "github.com/smartpcr/agent-plugin/src/harness/internal/testkit/model"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/temphome"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/settings"
@@ -340,16 +339,9 @@ func (s *wctState) sameAsSnapshots() {
 
 // ---- XMISC-4's answers ----
 
-type wctAnswer struct {
-	offers       []string
-	step3, step4 bool
-	want         []string // the row after its answer
-}
-
 func (s *wctState) readAnswers(tab *godog.Table) {
 	for _, r := range tab.Rows[1:] {
-		offers := scenario.Xmisc4Offers(r.Cells[0].Value)
-		a := wctAnswer{offers: offers, step3: len(offers) == 0, step4: scenario.Xmisc4Headless(offers)}
+		a := wctRead(r.Cells[0].Value)
 		for _, c := range r.Cells {
 			a.want = append(a.want, c.Value)
 		}
