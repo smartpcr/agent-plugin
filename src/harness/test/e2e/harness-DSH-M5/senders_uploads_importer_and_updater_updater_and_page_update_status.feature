@@ -7,8 +7,8 @@ Feature: Updater and Page Update Status (Stage 3.6)
 
   The stage merged as #906. C is its final code commit, e71b1615, and H its head, f511c9cd. The
   signed run, the evidence rows and the review that the merge left open are Stage 22.10's (P-252),
-  so the rows that read them start from Stage 22.10's merged pull request. Until it has merged
-  they fail; they are never skipped.
+  so the rows that read them need Stage 22.10's merged pull request. Four of them judge first what
+  #906 itself shows. Until Stage 22.10 has merged all fail at the step that says so, never skipped.
 
   @proof:service:repo-files @venue:gate
   Scenario: One test key pair across publisher and updater (P-14)
@@ -58,10 +58,11 @@ Feature: Updater and Page Update Status (Stage 3.6)
 
   @proof:service:go-toolchain @venue:gate
   Scenario: The branch takes main with no agent merge (P-201 (1) to (5))
-    Given Stage 22.10's pull request has merged, and its head is fetched
-    When the merges from a06ae2bc to C are listed, and the merge M that #906 names is made again
-    Then each is a merge of Forge's merger, and the merge made again has M's tree with no conflict
+    Given H and the squash commit of #906
+    When the merges from a06ae2bc to C are listed, and the merge M that #906 names is among them
+    Then each is a merge of Forge's merger, and M made again has M's tree with no conflict
     And C's builtin.go, DH-S-50.md and status.go hold main's rows and this stage's once, and no test of the stage was loosened
+    And Stage 22.10's pull request has merged, and its head is fetched
     And the two test commands of P-201 (4), as Stage 22.10 quotes them on D, pass or fail only as P-252 (8) or (9) settles
 
   @proof:service:go-toolchain @venue:gate
@@ -74,26 +75,29 @@ Feature: Updater and Page Update Status (Stage 3.6)
 
   @proof:service:github-test-repo @venue:gate
   Scenario: The repaired main is integrated and the superseded manual rows are replaced (P-216 (3), P-221 (8), P-223 (4))
-    Given Stage 22.10's pull request has merged, and its head is fetched
-    When R and R223 are looked up in C's history, and the records, sessionshare, ui/msg and ui/settings commands run on D
-    Then both are ancestors of C, R's merge is made again with no conflict, and the four commands exit 0
+    Given H and the squash commit of #906
+    Then R and R223 are ancestors of C, and the merge that brought R in is made again with no conflict
     And #906 added one line to viewer_access.golden, "product.update.check POST /updates/check shared:403"
+    And the rows of fed0beb7 and 0328a3d9 are those at 5154a87b
+    And Stage 22.10's pull request has merged, and its head is fetched
     And one signed Windows row and one WSL row cite D, none cites effb26b5, and the two older rows are those at 5154a87b
+    And the records, sessionshare, ui/msg and ui/settings commands exit 0 on D
 
   @proof:service:windows-host @venue:gate
   Scenario: Checkout of the test-signing workflow recovers, and is not counted as the signed swap (P-201 (6) to (8))
     Given H and the squash commit of #906
     When every testsign run of #906's branch is read page by page, up to its total_count
     Then run 51343008810 is among them, and each has one attempt
-    And each of the two qualifying runs checked out its D and ran the signed swap, both with success, on a tree with no submodule
-    And every other run is listed in #906 with its head and conclusions, and no row or record cites it
+    And each of the two qualifying runs was on its D, a tree with no submodule and with main's workflow file
+    And the record of each names its D, with a clean tree, the signed swap passed and exit 0
+    And both passed checkout and signed swap, every other run is listed in #906 with its head and conclusions, and no row or record cites it
 
   @proof:service:github-test-repo @venue:gate
   Scenario: The Windows and hosted records close the stage, set-aside failures included, with no WSL lane (P-31 (4), P-194, P-249 (1), (4))
-    Given Stage 22.10's pull request has merged, and its head is fetched
-    When the lane records of b9096dc6 are read at H, with the failures that #906 sets aside
-    Then the three records have their recorded blobs, and one commit added them and the alone record and nothing else
-    And each failing line of the gate record is listed with its proof, and no WSL lane record of b9096dc6 exists
+    Given H and the squash commit of #906
+    Then the lane records of b9096dc6 have their recorded blobs at H, and one commit added them and the alone record and nothing else
+    And each failing line of the gate record is listed in #906 with its proof, and no WSL lane record of b9096dc6 exists
+    And Stage 22.10's pull request has merged, and its head is fetched
     And the testsign record of D names D, with a clean tree and exit 0
 
   @proof:service:github-test-repo @venue:gate
@@ -108,23 +112,23 @@ Feature: Updater and Page Update Status (Stage 3.6)
   Scenario: The updater's security-path files have a passing review of the lines that merge (P-250 (1) to (5))
     Given Stage 22.10's pull request has merged, and its head is fetched
     When the reviews of that pull request are read
-    Then the review on D passes the six items of P-250 for 9e943710, by an independent reviewer agent, with no fail line
-    And it holds one line "P-252 at D" for each of the files that changed after 9e943710
+    Then the review on D passes the six items of P-250 for 9e943710, with one line "P-252 at D" for each file that changed since, and no fail line
+    And the reviewer is an agent that wrote none of the files
 
   @proof:service:github-test-repo @venue:gate
   Scenario: The lanediag gate failure is recorded and left to its owner (P-250 (6), (9))
-    Given Stage 22.10's pull request has merged, and its head is fetched
-    When the block "Gate failures outside the diff (P-250)" of #906 and the change of the five lane files are read
-    Then #906 changed none of the five, and the block names the failure, its two lines and Stage 22.7 as its owner
+    Given H and the squash commit of #906
+    Then #906 changed none of the five lane files, and its block names the failure, its two lines and Stage 22.7 as its owner
+    And Stage 22.10's pull request has merged, and its head is fetched
     And Stage 22.10 quotes the two commands of P-252 (6) on 9e943710, each with exit code 0
 
   @proof:service:windows-host @venue:gate
   Scenario: Hosted signing job records the dispatched branch head (P-32 (i), P-39)
     Given Stage 22.10's pull request has merged, and its head is fetched
-    When the testsign run on its commit D and the workflow file at D and at W are read
-    Then the uploaded record names D, with a clean tree and exit 0
-    And the workflow is the same at both, is started by hand only, reads contents only and names no secret
+    When the testsign run on its commit D is read
+    Then the testsign record of D names D, with a clean tree and exit 0
     And D's tree has no .cer, .pfx or .p12 file
+    And the workflow is the same at D and at W, is started by hand only, reads contents only and names no secret
 
   @proof:in-process @venue:gate
   Scenario: Test-signing preflight fails, never skips (P-27)
@@ -156,7 +160,7 @@ Feature: Updater and Page Update Status (Stage 3.6)
   @proof:service:loopback-http @venue:gate
   Scenario: Check is a sender
     Given an update feed with a newer release, and update.check on a clock that the test moves
-    When a host with the check off idles past the check interval
+    When a host with the check off idles past the check interval, and is taken down
     Then the feed got no request
     When a host with the check on reaches its first check
     Then the feed was asked for the manifest and its signature once each, and for no archive

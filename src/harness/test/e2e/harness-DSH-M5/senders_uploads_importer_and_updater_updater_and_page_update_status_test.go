@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -20,6 +21,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -95,6 +97,14 @@ type upsState struct {
 	sink     *uploadsink.Sink
 	feed     *updatefeed.Feed
 	lanes    map[string]map[string][]string
+
+	dispatches []upsDispatch
+	revs       []string
+	proof      *upsProof
+	diff       upsDiff
+	after      upsPull // Stage 22.10's
+	d, record  string  // its D and the testsign record of it
+	reviews    string
 }
 
 // repo is this checkout, with its full history and the commits of #906 and #913.
@@ -116,9 +126,40 @@ func (s *upsState) repo() *mcrSuite {
 	return upsSuite.repo
 }
 
+// github is repo for a step that reads GitHub: without a login it fails here, by name.
+func (s *upsState) github() *mcrSuite {
+	g := s.repo()
+	if _, err := g.gh("auth", "status"); err != nil {
+		s.tb.Fatal(err)
+	}
+	return g
+}
+
+// upsOwned: `git worktree list --porcelain` has dir, so it is this repository's worktree.
+func upsOwned(list, dir string) bool {
+	return slices.ContainsFunc(upsLines(list), func(l string) bool {
+		p, ok := strings.CutPrefix(l, "worktree ")
+		return ok && (p == filepath.ToSlash(dir) || runtime.GOOS == "windows" && strings.EqualFold(p, filepath.ToSlash(dir)))
+	})
+}
+
+// removeWorktree removes dir, which must be a worktree of this repository, and nothing else.
+func (s *upsState) removeWorktree(g *mcrSuite, dir string) error {
+	list, err := g.git("worktree", "list", "--porcelain")
+	if err != nil {
+		return err
+	}
+	if !upsOwned(list, dir) {
+		return fmt.Errorf("%s is not a worktree of this repository, so it stays", dir)
+	}
+	_, err = g.git("worktree", "remove", "--force", dir)
+	return errors.Join(err, os.RemoveAll(dir))
+}
+
 // at is a clean worktree of the commit, at the same path in every run: go's build
 // cache keys a package by its directory, so in a new folder all of it compiles again, for
-// minutes. A second suite at the same time finds the path locked and gets a new folder.
+// minutes. A second suite at the same time finds the path locked and gets a new folder, and
+// so does a run that finds something there which is not this repository's worktree.
 func (s *upsState) at(sha string) string {
 	g := s.repo()
 	if upsSuite.wt == "" {
@@ -129,18 +170,25 @@ func (s *upsState) at(sha string) string {
 			return hrdMust(g.checkout(sha))
 		}
 		s.must(err)
-		dir := filepath.Join(base, "wt")
-		remove := func() {
-			_ = exec.Command("git", "-C", g.root, "worktree", "remove", "--force", dir).Run()
-			_ = os.RemoveAll(dir)
-			_ = exec.Command("git", "-C", g.root, "worktree", "prune").Run()
+		t, dir := upsSuite.t, filepath.Join(base, "wt")
+		if _, err := os.Lstat(dir); err == nil { // what a killed run left
+			if err := s.removeWorktree(g, dir); err != nil {
+				t.Logf("a new folder is used: %v", err)
+				s.must(lock.Unlock())
+				return hrdMust(g.checkout(sha))
+			}
 		}
-		remove() // what a killed run left
-		upsSuite.t.Cleanup(func() {
-			remove()
-			_ = lock.Unlock()
+		t.Cleanup(func() {
+			if err := lock.Unlock(); err != nil {
+				t.Errorf("unlock %s: %v", base, err)
+			}
 		})
-		hrdMust(g.git("worktree", "add", "--quiet", "--detach", dir, sha))
+		hrdMust(g.git("worktree", "add", "--quiet", "--force", "--detach", dir, sha))
+		t.Cleanup(func() {
+			if err := s.removeWorktree(g, dir); err != nil {
+				t.Errorf("remove the suite's worktree: %v", err)
+			}
+		})
 		upsSuite.wt = dir
 	}
 	hrdMust(g.must(upsSuite.wt, "git", "checkout", "--quiet", "--detach", sha))
@@ -166,7 +214,7 @@ func (s *upsState) goTests(dir string, lines ...string) []mcrRun {
 	return runs
 }
 
-func upsOnly(tests ...string) string { return "-v -count=1 -run ^(" + strings.Join(tests, "|") + ")$ " }
+func upsOnly(tests ...string) string { return "-v -run ^(" + strings.Join(tests, "|") + ")$ " }
 
 // ---- the key pair ----
 
@@ -215,7 +263,7 @@ func (s *upsState) changedKeyFails() {
 		now := bytes.Clone(was)
 		now[len(now)/2] ^= 1
 		s.must(os.WriteFile(file, now, 0o600))
-		r := s.goTest(dir, "-count=1 ./internal/testkit/updatefeed/...")
+		r := s.goTest(dir, "./internal/testkit/updatefeed/...")
 		s.must(os.WriteFile(file, was, 0o600))
 		if want := "testdata/" + f + " differs from "; r.code == 0 || !strings.Contains(r.out, want) {
 			s.tb.Errorf("with a changed %s the run exits %d, want a failure with %q:\n%s", f, r.code, want, r.out)
@@ -349,7 +397,7 @@ func (s *upsState) wslCheckout() {
 func (s *upsState) inWSL(pkg string, tests ...string) mcrRun {
 	s.wslCheckout()
 	w := upsSuite.wsl
-	line := "go -C src/harness test -v -count=1 -run '^(" + strings.Join(tests, "|") + ")$' " + pkg
+	line := "go -C src/harness test -v -run '^(" + strings.Join(tests, "|") + ")$' " + pkg
 	return hrdMust(w.wsl(sabBudgetEnv+line, w.wslDir+"/r", "", w.wslGo))
 }
 
@@ -521,13 +569,25 @@ func upsListed(r mcrRun, test string) bool {
 
 // ---- the scheduled check ----
 
-// checkHost mounts update.check over s.feed, with the sharing gate's permit on.
-func (s *upsState) checkHost(on bool) (*clock.Manual, *update.Checker) {
+// upsClock counts the timers set on it, also those that are given up at once.
+type upsClock struct {
+	*clock.Manual
+	timers atomic.Int64
+}
+
+func (c *upsClock) After(d time.Duration) <-chan time.Time {
+	c.timers.Add(1)
+	return c.Manual.After(d)
+}
+
+// checkHost mounts update.check over s.feed, with the sharing gate's permit on. stop takes
+// the host down and returns when every goroutine that the component started has ended.
+func (s *upsState) checkHost(on bool) (clk *upsClock, c *update.Checker, stop func()) {
 	st := hrdMust(sqlite.Open(context.Background(), filepath.Join(s.tb.TempDir(), "home.db")))
 	s.tb.Cleanup(func() { _ = st.Close(context.Background()) })
 	gate := sharing.New(sharing.Config{Kinds: map[sharing.Kind]sharing.Setting{
 		sharing.UpdateCheck: {Enabled: true, Endpoint: s.feed.Origin()}}}, nil)
-	clk := clock.NewManual(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	clk = &upsClock{Manual: clock.NewManual(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))}
 	root := cordis.New()
 	s.tb.Cleanup(root.Dispose)
 	deps, err := root.Apply("deps", func(c *cordis.Context) error {
@@ -544,11 +604,22 @@ func (s *upsState) checkHost(on bool) (*clock.Manual, *update.Checker) {
 	}), update.Config{Check: on})
 	s.must(err)
 	s.must(fiber.Wait())
-	return clk, hrdMust(update.StatusKey.Get(root))
+	return clk, hrdMust(update.StatusKey.Get(root)), root.Dispose
+}
+
+// noCheck: a check loop sets its timer before it looks whether it must stop, so once the
+// host is down a count of 0 shows that none ran, however late a goroutine was scheduled.
+func (s *upsState) noCheck() {
+	clk, _, stop := s.checkHost(false)
+	clk.Advance(update.StartDelay + update.Interval + update.Jitter)
+	stop()
+	if n := clk.timers.Load(); n != 0 {
+		s.tb.Errorf("the check is off and set %d timers", n)
+	}
 }
 
 func (s *upsState) firstCheck() {
-	clk, c := s.checkHost(true)
+	clk, c, stop := s.checkHost(true)
 	if !clk.BlockUntil(1, 5*time.Second) {
 		s.tb.Fatal("the check set no timer")
 	}
@@ -562,12 +633,16 @@ func (s *upsState) firstCheck() {
 	if st := c.Status(); st.Available != upsNext || !st.Notice() {
 		s.tb.Errorf("the check found %+v, want %s", st, upsNext)
 	}
+	stop()
+	if clk.timers.Load() == 0 {
+		s.tb.Error("the running check set no timer that the clock counted")
+	}
 }
 
 // ---- the pull requests ----
 
 func (s *upsState) browserRun() {
-	g := s.repo()
+	g := s.github()
 	var runs []struct {
 		DatabaseID int64
 		Status     string
@@ -611,46 +686,19 @@ func upsMerged(out string) (upsPull, error) {
 }
 
 func (s *upsState) stage2210() {
-	g := s.repo()
-	pr := hrdMust(upsMerged(hrdMust(g.gh("pr", "list", "--repo", mcrSlug, "--head", upsAfter, "--state", "all", "--json", "number,state,headRefOid"))))
-	s.fetched(g, pr.HeadRefOid, fmt.Sprintf("refs/pull/%d/head", pr.Number))
+	g := s.github()
+	s.after = hrdMust(upsMerged(hrdMust(g.gh("pr", "list", "--repo", mcrSlug, "--head", upsAfter, "--state", "all", "--json", "number,state,headRefOid"))))
+	s.fetched(g, s.after.HeadRefOid, fmt.Sprintf("refs/pull/%d/head", s.after.Number))
 }
 
-// upsUnwritten are the steps whose judges are not written: those of Stage 22.10's rows wait
-// for its pull request, and two rows of #906 are left to a later change. Each fails.
+// upsUnwritten are the steps whose judges are not written. Each reads what Stage 22.10's
+// pull request will hold, stands after the step that needs it merged, and fails.
 var upsUnwritten = []string{
-	`the testsign run on its commit D is read`,
-	`"TestWindowsSignedSwapKeepsTheHostImage" passed there on the signed builds, on a windows-latest runner`,
-	`the merges from a06ae2bc to C are listed, and the merge M that #906 names is made again`,
-	`each is a merge of Forge's merger, and the merge made again has M's tree with no conflict`,
-	`C's builtin.go, DH-S-50.md and status.go hold main's rows and this stage's once, and no test of the stage was loosened`,
 	`the two test commands of P-201 (4), as Stage 22.10 quotes them on D, pass or fail only as P-252 (8) or (9) settles`,
-	`R and R223 are looked up in C's history, and the records, sessionshare, ui/msg and ui/settings commands run on D`,
-	`both are ancestors of C, R's merge is made again with no conflict, and the four commands exit 0`,
-	`#906 added one line to viewer_access.golden, "product.update.check POST /updates/check shared:403"`,
-	`one signed Windows row and one WSL row cite D, none cites effb26b5, and the two older rows are those at 5154a87b`,
-	`every testsign run of #906's branch is read page by page, up to its total_count`,
-	`run 51343008810 is among them, and each has one attempt`,
-	`each of the two qualifying runs checked out its D and ran the signed swap, both with success, on a tree with no submodule`,
-	`every other run is listed in #906 with its head and conclusions, and no row or record cites it`,
-	`the lane records of b9096dc6 are read at H, with the failures that #906 sets aside`,
-	`the three records have their recorded blobs, and one commit added them and the alone record and nothing else`,
-	`each failing line of the gate record is listed with its proof, and no WSL lane record of b9096dc6 exists`,
-	`the testsign record of D names D, with a clean tree and exit 0`,
-	`the block "WSL proof without a lane (P-249)" of #906 is read with the commits after the one it names`,
-	`every later commit is a kind that P-249 (5) allows, and the 50.7 rows are unchanged`,
-	`the block's changed packages and pins are those of the diff`,
-	`its Tests, Coverage and Pins runs pass on that commit for every changed package`,
-	`the reviews of that pull request are read`,
-	`the review on D passes the six items of P-250 for 9e943710, by an independent reviewer agent, with no fail line`,
-	`it holds one line "P-252 at D" for each of the files that changed after 9e943710`,
-	`the block "Gate failures outside the diff (P-250)" of #906 and the change of the five lane files are read`,
-	`#906 changed none of the five, and the block names the failure, its two lines and Stage 22.7 as its owner`,
+	`the records, sessionshare, ui/msg and ui/settings commands exit 0 on D`,
+	`the reviewer is an agent that wrote none of the files`,
 	`Stage 22.10 quotes the two commands of P-252 (6) on 9e943710, each with exit code 0`,
-	`the testsign run on its commit D and the workflow file at D and at W are read`,
-	`the uploaded record names D, with a clean tree and exit 0`,
-	`the workflow is the same at both, is started by hand only, reads contents only and names no secret`,
-	`D's tree has no .cer, .pfx or .p12 file`,
+	`the workflow is the same at D and at W, is started by hand only, reads contents only and names no secret`,
 	`its squash commit r is compared with its head X, and with origin/main`,
 	`r is on main and changes DH-S-50.md, one testsign record and Stage 22.10's own e2e files only`,
 	`the record and the 50.7 rows are the same at X and r, and cite D`,
@@ -737,7 +785,7 @@ func InitializeScenario_senders_uploads_importer_and_updater_updater_and_page_up
 	})
 	step("the merge lists no conflict in status.go", func() { s.must(upsConflict(s.merge, wctStatus)) })
 	step1(`^"([^"]*)" passes on C$`, func(test string) {
-		s.passed(s.goTest(s.at(upsC), upsOnly(test)+"./internal/cli/output"), test)
+		s.passed(s.goTest(s.at(upsC), "-count=1 "+upsOnly(test)+"./internal/cli/output"), test) // P-212 names -count=1
 	})
 
 	step("a command runner that records what it is asked to run", func() { s.calls = nil })
@@ -797,13 +845,7 @@ func InitializeScenario_senders_uploads_importer_and_updater_updater_and_page_up
 	step("an update feed with a newer release, and update.check on a clock that the test moves", func() {
 		s.feed = updatefeed.New(s.tb, upsKeys(s.tb), updatefeed.Options{Version: upsNext})
 	})
-	step("a host with the check off idles past the check interval", func() {
-		clk, _ := s.checkHost(false)
-		clk.Advance(update.StartDelay + update.Interval + update.Jitter)
-		if n := clk.Waiters(); n != 0 {
-			s.tb.Errorf("the check is off and waits on %d timers", n)
-		}
-	})
+	step("a host with the check off idles past the check interval, and is taken down", s.noCheck)
 	step("the feed got no request", func() {
 		if got := s.feed.Requests(); len(got) != 0 {
 			s.tb.Errorf("the feed was asked for %q", got)
@@ -823,7 +865,56 @@ func InitializeScenario_senders_uploads_importer_and_updater_updater_and_page_up
 	})
 
 	step("H and the squash commit of #906", func() { s.repo() })
+	step("every testsign run of #906's branch is read page by page, up to its total_count", func() {
+		s.github()
+		s.dispatches = s.dispatched("branch=" + url.QueryEscape(upsBranch))
+	})
+	step("run 51343008810 is among them, and each has one attempt", func() {
+		if !slices.ContainsFunc(s.dispatches, func(r upsDispatch) bool { return r.ID == 51343008810 }) {
+			s.tb.Errorf("run 51343008810 is not among %+v", s.dispatches)
+		}
+	})
+	step("each of the two qualifying runs was on its D, a tree with no submodule and with main's workflow file", s.qualifying)
+	step("the record of each names its D, with a clean tree, the signed swap passed and exit 0", s.signedRecords)
+	step("both passed checkout and signed swap, every other run is listed in #906 with its head and conclusions, and no row or record cites it", s.otherRuns)
+
+	step(`the block "WSL proof without a lane (P-249)" of #906 is read with the commits after the one it names`, func() { s.github(); s.readProof() })
+	step("every later commit is a kind that P-249 (5) allows, and the 50.7 rows are unchanged", s.laterCommits)
+	step("the block's changed packages and pins are those of the diff", s.readDiff)
+	step("its Tests, Coverage and Pins runs pass on that commit for every changed package", func() { s.must(s.diff.judge(s.proof)) })
+
+	step("the merges from a06ae2bc to C are listed, and the merge M that #906 names is among them", func() { s.github(); s.merges() })
+	step("each is a merge of Forge's merger, and M made again has M's tree with no conflict", s.forgesMerges)
+	step("C's builtin.go, DH-S-50.md and status.go hold main's rows and this stage's once, and no test of the stage was loosened", s.takesMain)
+
+	step("R and R223 are ancestors of C, and the merge that brought R in is made again with no conflict", s.repairs)
+	step1(`^#906 added one line to viewer_access\.golden, "([^"]*)"$`, func(line string) {
+		s.must(upsOneAdded(hrdMust(s.repo().git("diff", "--unified=0", "--no-color", upsBase, upsSquash, "--", upsGolden)), line))
+	})
+	step("the rows of fed0beb7 and 0328a3d9 are those at 5154a87b", func() { s.olderRows(upsSquash) })
+	step("one signed Windows row and one WSL row cite D, none cites effb26b5, and the two older rows are those at 5154a87b", s.rowsOnD)
+
+	step("the lane records of b9096dc6 have their recorded blobs at H, and one commit added them and the alone record and nothing else", s.recordBlobs)
+	step("each failing line of the gate record is listed in #906 with its proof, and no WSL lane record of b9096dc6 exists", func() { s.github(); s.gateFailures() })
+
+	step("#906 changed none of the five lane files, and its block names the failure, its two lines and Stage 22.7 as its owner", func() { s.github(); s.laneFiles() })
+
 	step("Stage 22.10's pull request has merged, and its head is fetched", s.stage2210)
+	step("the testsign run on its commit D is read", s.readD)
+	step(`"`+upsSigned+`" passed there on the signed builds, on a windows-latest runner`, func() { s.must(upsRecord(s.record, s.d)) })
+	step("the testsign record of D names D, with a clean tree and exit 0", func() { s.readD(); s.must(upsRecord(s.record, s.d)) })
+	step("D's tree has no .cer, .pfx or .p12 file", func() {
+		for _, f := range upsLines(hrdMust(s.repo().git("ls-tree", "-r", "--name-only", s.d))) {
+			if slices.Contains([]string{".cer", ".pfx", ".p12"}, strings.ToLower(filepath.Ext(f))) {
+				s.tb.Errorf("D holds %s", f)
+			}
+		}
+	})
+	step("the reviews of that pull request are read", func() {
+		s.readD()
+		s.reviews = hrdMust(s.repo().gh("api", "--paginate", fmt.Sprintf("repos/%s/pulls/%d/reviews?per_page=100", mcrSlug, s.after.Number), "--jq", ".[]"))
+	})
+	step(`the review on D passes the six items of P-250 for 9e943710, with one line "P-252 at D" for each file that changed since, and no fail line`, s.reviewOnD)
 	for _, text := range upsUnwritten {
 		step(text, func() { s.tb.Fatal("this step has no judge yet, so its row is not proved") })
 	}
