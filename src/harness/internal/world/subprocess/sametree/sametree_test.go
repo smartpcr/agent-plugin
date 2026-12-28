@@ -9,6 +9,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/procwait"
@@ -98,8 +99,14 @@ func TestChildEndsWithItsParentsTree(t *testing.T) {
 	spec := subprocesstest.Spec(t, roleParent)
 	pr, pw := io.Pipe()
 	t.Cleanup(func() { _ = pr.Close() })
-	spec.Stdout = pw
+	var stderr strings.Builder
+	spec.Stdout, spec.Stderr = pw, &stderr
 	parent := subprocesstest.Start(t, spec)
+	// A parent that exits before it prints the pid ends the read.
+	go func() {
+		<-parent.Exited()
+		_ = pw.CloseWithError(fmt.Errorf("the parent exited: %v: %s", parent.Wait(), stderr.String()))
+	}()
 	line, err := bufio.NewReader(pr).ReadString('\n')
 	if err != nil {
 		t.Fatalf("the parent said %q: %v", line, err)
