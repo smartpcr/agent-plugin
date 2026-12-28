@@ -158,6 +158,7 @@ func TestUpsEvidenceRunsOnD(t *testing.T) {
 	}
 	head, second := "D "+upsFixD+"\n\n", run(upsTestsB, "", 0)
 	passes := func(test string) string { return "  `--- PASS: " + test + " (2s)`\n" }
+	skips := func(test string) string { return "  `--- SKIP: " + test + " (0s)`\n" }
 	whole := func() string { return run(upsTestsA, "", 1, fails(blocked), event(blocked)) }
 	alone := func() string { return run(boot, onD, 1, fails(blocked), event(blocked)) }
 	const okBoot = "  ok  \texample.com/internal/boot\t9.1s\n"
@@ -185,6 +186,7 @@ func TestUpsEvidenceRunsOnD(t *testing.T) {
 		return "  FAIL\n" + strings.Repeat("          scrubbed\n", lines) + "  ```\n  - `release"
 	}
 	const end = "  FAIL\n  ```\n  - `release"
+	const bullet = "  - scrubbed output\n"
 	self := strings.Replace(keychain, bytes, checked, 1)
 	for name, k := range map[string]struct {
 		good string
@@ -248,6 +250,25 @@ func TestUpsEvidenceRunsOnD(t *testing.T) {
 		"still blocked, WSL shows no pass":   {stays, upsCase{passes(blocked), okBoot, false}},
 		"still blocked, but called passed":   {stays, upsCase{"`blocked on Windows`", "`blocked on Windows`, passed on Windows", false}},
 
+		"skipped in the later whole run":     {allowed, upsCase{run(upsTestsA, "", 0), run(upsTestsA, "", 0, skips(blocked)), false}},
+		"skipped, then an allowed pass":      {allowed, upsCase{run(upsTestsA, "", 0), run(upsTestsA, "", 0, skips(blocked)) + run(upsTestsA, "", 0), true}},
+		"skipped alone, with an ok line":     {head + times(3, whole) + second + run(boot, onD, 0, skips(blocked), okBoot) + item, upsCase{}},
+		"skipped alone, then passed alone":   {head + times(3, whole) + second + run(boot, onD, 0, skips(blocked), okBoot) + bootOK + item, upsCase{ok: true}},
+		"skipped in one of the six":          {head + times(3, whole) + second + alone() + run(boot, onD, 0, skips(blocked), okBoot) + alone() + wsl + stuck, upsCase{}},
+		"still blocked, skipped in WSL":      {stays, upsCase{passes(blocked), skips(blocked), false}},
+		"skipped and passed in one run":      {stays, upsCase{passes(blocked), passes(blocked) + skips(blocked), false}},
+		"a test of P-201 (3) skipped":        {allowed, upsCase{run(upsTestsA, "", 0), run(upsTestsA, "", 0, skips("TestEgressCensus")), false}},
+		"WSL before every run":               {head + wsl + times(3, whole) + second + times(3, alone) + stuck, upsCase{}},
+		"WSL before the runs alone":          {head + times(3, whole) + second + wsl + times(3, alone) + stuck, upsCase{}},
+		"WSL before the last run alone":      {head + times(3, whole) + second + times(2, alone) + wsl + alone() + stuck, upsCase{}},
+		"WSL before and after":               {head + wsl + times(3, whole) + second + times(3, alone) + wsl + stuck, upsCase{ok: true}},
+		"an allowed pass, no owner":          {allowed, upsCase{", owner Stage 22.10", "", false}},
+		"an allowed pass, an owner unnamed":  {allowed, upsCase{"owner Stage 22.10", "owner not known; Stage 22.10 ran it", false}},
+		"still blocked, no owner":            {stays, upsCase{", owner Stage 22.10", "", false}},
+		"mixed, one of the items ownerless":  {mixed, upsCase{"- `" + other + "`, owner Stage 22.10", "- `" + other + "`", false}},
+		"mixed, output in a Defender item":   {mixed, upsCase{item, item + bullet, false}},
+		"mixed, output appended to an event": {mixed, upsCase{"unwanted software`", "unwanted software`, scrubbed output", false}},
+
 		"the keychain test":                   {keychain, upsCase{ok: true}},
 		"D has no self-check":                 {self, upsCase{}},
 		"the key is in the output":            {keychain, upsCase{"0 lines;", "1 lines;", false}},
@@ -278,13 +299,74 @@ func TestUpsEvidenceRunsOnD(t *testing.T) {
 		"three whole runs and ten alone":      {head + first + times(2, func() string { return run(upsTestsA, "", 1, fails(upsKeyTest), key(bytes)) }) + second + times(9, keyFail) + keyPass + keyItem, upsCase{ok: true}},
 		"a line below the first failure line": {keychain, upsCase{end, below(1), false}},
 		"the same outside the fence":          {keychain, upsCase{"  - output", "          {\"type\":\"x\"}\n  - output", false}},
+		"a listed line of its output":         {keychain, upsCase{"  - output", bullet + "  - output", false}},
+		"the same, not indented":              {keychain, upsCase{"  - output", bullet[2:] + "  - output", false}},
+		"a listed line above the failure":     {keychain, upsCase{"  ```\n  --- FAIL", bullet + "  ```\n  --- FAIL", false}},
+		"output beside the command":           {keychain, upsCase{"`: exit code 1", "`: exit code 1, scrubbed output", false}},
+		"output on the line of the exit code": {keychain, upsCase{"  FAIL\n", "  FAIL\n  exit code 1 scrubbed output\n", false}},
+		"output on the error line":            {keychain, upsCase{": not found`", ": not found` scrubbed output", false}},
+		"output on the key line":              {keychain, upsCase{bytes, bytes + "; scrubbed output", false}},
+		"output on the line of its file":      {keychain, upsCase{", SHA-256", ", scrubbed output, SHA-256", false}},
+		"output on the line of a fence":       {keychain, upsCase{"  ```\n  --- FAIL", "  ``` scrubbed output\n  --- FAIL", false}},
+		"a listed line in the item":           {keychain + bullet, upsCase{}},
+		"a listed line after the item":        {keychain + bullet[2:], upsCase{}},
+		"a listed line above the runs":        {keychain, upsCase{head, head + bullet, false}},
+		"another owner beside the right one":  {keychain, upsCase{"owner Stage 22.9", "owner Stage 22.8, by Stage 22.9", false}},
 		"output in the item":                  {keychain + "  ```\n  {}\n  ```\n", upsCase{}},
 		"the block has the test's key":        {keychain + "  " + upsKeyWord + "-x\n", upsCase{}},
 		"the block has a credential's value":  {keychain + "  EXAMPLE_TOKEN=not-a-real-value\n", upsCase{}},
-		"the same, scrubbed to the name":      {keychain + "  EXAMPLE_TOKEN=<EXAMPLE_TOKEN>\n", upsCase{ok: true}},
 	} {
 		wctVerdict(t, name, upsRunsOnD(k.of(t, k.good), upsFixD, false), k.ok)
 	}
+
+	// Text of the evidence in a refusal's message would reach the suite's log.
+	const canary = "Canary7f3a"
+	quiet := func(name string, err error) {
+		wctVerdict(t, name, err, false)
+		if err != nil && strings.Contains(err.Error(), canary) {
+			t.Errorf("%s: the message repeats the evidence: %v", name, err)
+		}
+	}
+	for name, k := range map[string]struct {
+		good string
+		upsCase
+	}{
+		"the error":             {keychain, upsCase{old: upsKeySays, new: canary}},
+		"a second error":        {keychain, upsCase{old: "  FAIL\n", new: "  release_keychain_test.go:12: " + canary + "\n"}},
+		"the key line":          {keychain, upsCase{old: bytes, new: canary}},
+		"the key line's end":    {keychain, upsCase{old: bytes, new: bytes + canary}},
+		"a listed line":         {keychain, upsCase{old: "  - output", new: "  - " + canary + "\n  - output"}},
+		"the item":              {keychain, upsCase{old: unmade, new: unmade + "  " + canary + "\n"}},
+		"the output file":       {strings.ReplaceAll(reused(twice, `out-\d+\.txt`), "out-", canary+"-"), upsCase{}},
+		"an event":              {allowed, upsCase{old: "Temp\\" + blocked, new: "Temp\\" + canary}},
+		"a failed test":         {allowed, upsCase{old: fails(blocked), new: fails(blocked, "Test"+canary)}},
+		"two results":           {allowed, upsCase{old: "  FAIL\n", new: "  --- PASS: Test" + canary + "\n  --- PASS: Test" + canary + "\n"}},
+		"a command":             {clean, upsCase{old: "./tools/catalog/", new: canary}},
+		"a line with a command": {clean, upsCase{old: "| `" + upsTestsB + "`", new: canary + " " + upsTestsB}},
+		"another head":          {keychain, upsCase{old: onD, new: " on " + upsFixO[:7] + " " + canary}},
+		"two exit codes":        {clean, upsCase{old: "exit 0", new: "exit 0, exit 1 " + canary}},
+		"evidence in no run":    {allowed + "  - event 1116 " + canary + "\n", upsCase{}},
+		"an item of no failure": {allowed + "- Test" + canary + "\n", upsCase{}},
+		"beside a leak":         {keychain, upsCase{old: "  FAIL\n", new: "  the run's output shows the key " + canary + "\n"}},
+		"a credential":          {keychain + "  EXAMPLE_TOKEN=" + canary + "\n", upsCase{}},
+	} {
+		block := k.of(t, k.good)
+		if !strings.Contains(block, canary) {
+			t.Fatalf("%s: the block has no %s", name, canary)
+		}
+		quiet("quiet on "+name, upsRunsOnD(block, upsFixD, false))
+	}
+	for name, table := range map[string]string{
+		"a column":    "| W | Before | Run id | " + canary + " |\n",
+		"a short row": "| W | Before | Run id | Result |\n|---|---|---|---|\n| " + canary + " |\n",
+		"two runs":    "| W | Before | Run id | Result |\n|---|---|---|---|\n| w | none | 52000000001 52000000002 | " + canary + " |\n",
+	} {
+		_, _, err := upsDispatchRows("### Dispatches\n\n" + table)
+		quiet("quiet on "+name, err)
+	}
+	quiet("quiet on a result", upsQualifies([]upsRow{{"52000000003", upsFixW, canary}}, nil, "52000000003", upsFixW))
+	quiet("quiet on a line set aside", upsQualifies([]upsRow{{"52000000003", upsFixW, "success"}}, []string{"52000000003 is superseded " + canary}, "52000000003", upsFixW))
+
 	for name, k := range map[string]upsCase{
 		"the keychain test at D checks itself": {ok: true},
 		"the PR counts by hand":                {checked, bytes, false},
@@ -292,6 +374,11 @@ func TestUpsEvidenceRunsOnD(t *testing.T) {
 		"two failures, each declared":          {keyPass, run(keyRun, onD, 1, fails(upsKeyTest), key(checked)) + keyPass, true},
 		"twenty lines of its output":           {end, below(20), true},
 		"twenty-one lines of its output":       {end, below(21), false},
+		"twenty listed lines of its output":    {"  - output", strings.Repeat(bullet, 20) + "  - output", true},
+		"twenty-one listed lines":              {"  - output", strings.Repeat(bullet, 21) + "  - output", false},
+		"twenty in the fence, one listed":      {end, strings.Replace(below(20), "  - `release", bullet+"  - `release", 1), false},
+		"a variable scrubbed to its name":      {end, "  FAIL\n  EXAMPLE_TOKEN=<EXAMPLE_TOKEN>\n  ```\n  - `release", true},
+		"text after the declaration":           {checked, checked + ", scrubbed output", false},
 	} {
 		wctVerdict(t, "checked by itself: "+name, upsRunsOnD(k.of(t, self), upsFixD, true), k.ok)
 	}

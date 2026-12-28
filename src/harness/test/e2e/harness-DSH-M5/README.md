@@ -1034,8 +1034,13 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   failed test; for a test that Defender blocked its event and failure text, with the temporary directory; for the
   keychain test its one error line, its key line, and its output file with the SHA-256. A Defender test's package
   runs alone without `-run` and passes with its `ok` line; the keychain test's pass and every pass in WSL need the
-  `--- PASS:` line. After the runs, each settled test has one list entry that starts with its name and gives its
-  owner. When two runs have the same D, the *Dispatches* rows decide which one counts. The suite uses
+  `--- PASS:` line. A run that skips a test proves nothing for it, and a pass in WSL counts only below the third
+  blocked run alone. After the runs, each settled test has one list entry that starts with its name and gives its
+  owner as `owner Stage <number>` (the keychain test's is Stage 22.9). Where the keychain test failed, every other
+  line of that run counts as its output, a list entry too: none may stand there, or 20 at most when the test at D
+  checks its own output. Only whole lines in the forms of `upsNoOutput` are free of that limit, and the entries
+  after the runs may hold only the words of `upsPlainWord`. A refusal names a place and a count and never the
+  text, so look the line up in the pull request. When two runs have the same D, the *Dispatches* rows decide which one counts. The suite uses
   the `wte`, `hrd`, `mcr`, `mapc`, `blr`, `sab`, `dbc`, `wct` and `pts` suites' helpers:
   `GOWORK=off go -C src/harness test -v -timeout 30m -tags e2e -run '^TestE2E_senders_uploads_importer_and_updater_updater_and_page_update_status$' ./test/e2e/harness-DSH-M5/`.
 
