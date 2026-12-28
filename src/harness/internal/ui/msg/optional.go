@@ -12,6 +12,7 @@ var optional = map[string][2]Key{
 	"x.webhook":               {FeatureGuideWebhook, FeatureGuideWebhookDesc},
 	"x.termtools":             {FeatureGuideTermtools, FeatureGuideTermtoolsDesc},
 	"x.autoreview":            {FeatureGuideAutoreview, FeatureGuideAutoreviewDesc},
+	"x.ralph":                 {FeatureGuideRalph, FeatureGuideRalphDesc},
 }
 
 // OptionalFeature is the title and description of the optional bundle whose

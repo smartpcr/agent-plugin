@@ -861,6 +861,12 @@ func (a *activation) notice(r Result) {
 	if r.Diagnostic != "" {
 		text += "\nDiagnostic: " + r.Diagnostic
 	}
+	if r.Confined != "" {
+		text += "\nConfined: " + string(r.Confined)
+		if r.Confined == ConfinedByProduct {
+			text += " (it ran outside the host's sandbox)"
+		}
+	}
 	if r.Worktree != nil {
 		text += "\nWorktree: " + r.Worktree.String()
 	}
