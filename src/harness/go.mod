@@ -184,6 +184,11 @@ require (
 	// SQLite (NG-4); BSD-3-Clause, requires only its modernc.org runtime (RM-10).
 	// Measured by TestBudgetStoreAppend before anything was built on it (fact F-2).
 	modernc.org/sqlite v1.62.0
+	// The shell parser of internal/x/forge/bind (DH-D-XFORGE-5, C211): chosen by
+	// docs/harness/libs/shell-quote.md to read a logged command line into its literal
+	// words; only its syntax package is imported, and only there (archtest
+	// SingleImporters). BSD-3-Clause, no cgo (RM-10).
+	mvdan.cc/sh/v3 v3.14.1
 )
 
 require (
