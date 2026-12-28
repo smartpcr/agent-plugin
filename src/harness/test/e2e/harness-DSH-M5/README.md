@@ -1015,15 +1015,18 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   product's own tests by name on the Windows host and in WSL (`Ubuntu-24.04`). The openpath, `dsh_testsign` and
   `win.ps1 -TestSign` rows run in worktrees of #906's commits; the last runs only the script's two refusals, which
   start no lane, and needs `DSH_TEST_SIGN_THUMBPRINT` unset. The worktree is `dsh-e2e-ups/wt` in the user's cache
-  folder, so that go's build cache serves the next run; when a second suite holds it, or something else is there, a
-  new folder is used. go test's default 10-minute limit can be too short on a shared machine. The other rows read
+  folder, so that go's build cache serves the next run. The suite removes it only when the file `owner` beside it
+  says that the suite made it, and only through git; when a second suite holds it, or a folder that is not the
+  suite's or that git can't remove is there, that folder stays for you to look at and a new one is used. go test's default 10-minute limit can be too short on a shared machine. The other rows read
   #906's description, comments, commits, records and test-signing runs with `git` and `gh`, after a `gh auth status`
-  preflight; `..._proof_test.go` holds their judges and `..._unit_test.go` what each takes and refuses. Two rows
+  preflight; `..._proof_test.go` holds their judges and `..._unit_test.go` what each takes and refuses, and
+  `..._evidence_test.go` and `..._evidence_unit_test.go` the same for Stage 22.10's pull request. Two rows
   read artifacts that GitHub deletes: the Chrome row the `lane.json` of the `harness-browser-lane` run on #906's
   head (90 days), and the P-201 history row the `testsign-win` record of run 51934227237 (2027-03-26). **The suite
   fails today, on purpose.** Eight rows need the merged pull request of Stage 22.10 (P-252 (1)) and fail until
-  there is one; four of them judge first what #906 shows by itself. The steps in `upsUnwritten` come after that point and
-  have no judge yet. Run this first: `git fetch origin main refs/pull/906/head refs/pull/913/head`. The suite uses
+  there is one; four of them judge first what #906 shows by itself. The judges of the steps after that point have run on
+  fixtures written from the plan's text only, so a first failure there can be the judge's reading of a block's
+  layout: compare it with P-252 before you call it a failure of the evidence. Run this first: `git fetch origin main refs/pull/906/head refs/pull/913/head`. The suite uses
   the `wte`, `hrd`, `mcr`, `mapc`, `blr`, `sab`, `dbc`, `wct` and `pts` suites' helpers:
   `GOWORK=off go -C src/harness test -v -timeout 30m -tags e2e -run '^TestE2E_senders_uploads_importer_and_updater_updater_and_page_update_status$' ./test/e2e/harness-DSH-M5/`.
 

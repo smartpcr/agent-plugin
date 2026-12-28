@@ -82,6 +82,8 @@ func TestUpsAttempts(t *testing.T) {
 
 	wctVerdict(t, "the qualifying run cited", upsNotCited([]string{"run 1 on " + d}, runs, qualify), true)
 	wctVerdict(t, "a failed run cited", upsNotCited([]string{"see run 3"}, runs, qualify), false)
+	wctVerdict(t, "a second run on the same commit cited", upsNotCited([]string{"run 9 on " + d}, []upsDispatch{{ID: 9, Head: d}}, qualify), false)
+	wctVerdict(t, "the commit cited, with a second run on it", upsNotCited([]string{"run 1 on " + d}, []upsDispatch{{ID: 1, Head: d}, {ID: 9, Head: d}}, qualify), true)
 	wctVerdict(t, "a superseded commit cited", upsNotCited([]string{"| " + old[:8] + " | manual |"}, runs, qualify), false)
 
 	line := fmt.Sprintf("- Workflow file at dispatch (P-201 (7)): run 1, head %s, main %s, blob %s\n", d, old, bad)
@@ -395,36 +397,6 @@ func TestUpsProof(t *testing.T) {
 	if wctVerdict(t, "two blocks", err, true); !strings.HasSuffix(body, "new") {
 		t.Errorf("the block read is %q", body)
 	}
-}
-
-func TestUpsReview(t *testing.T) {
-	d, old := strings.Repeat("d", 40), strings.Repeat("e", 40)
-	review := func(commit, item5 string) string {
-		b := `P-250 review of ` + upsSquash
-		for k := 1; k <= 6; k++ {
-			v := "pass"
-			if k == 5 {
-				v = item5
-			}
-			b += fmt.Sprintf(`\nP-250 item (%d): %s: read`, k, v)
-		}
-		return `{"state":"COMMENTED","commit_id":"` + commit + `","body":"` + b + `\nP-252 at D: a.yml: holds"}`
-	}
-	for name, c := range map[string]struct {
-		out string
-		ok  bool
-	}{
-		"the review on D":           {review(d, "pass"), true},
-		"after a superseded one":    {review(old, "fail") + review(d, "pass"), true},
-		"a superseded one only":     {review(old, "pass"), false},
-		"a failed item":             {review(d, "fail"), false},
-		"two reviews on D":          {review(d, "pass") + review(d, "pass"), false},
-		"a file that fails an item": {strings.Replace(review(d, "pass"), "holds", "fails item (5)", 1), false},
-		"an approval":               {strings.Replace(review(d, "pass"), "COMMENTED", "APPROVED", 1), false},
-	} {
-		wctVerdict(t, name, upsReview(c.out, d, []string{"a.yml"}), c.ok)
-	}
-	wctVerdict(t, "a changed file with no line", upsReview(review(d, "pass"), d, []string{"a.yml", "b.go"}), false)
 }
 
 func TestUpsBlockAndOwnedWorktree(t *testing.T) {

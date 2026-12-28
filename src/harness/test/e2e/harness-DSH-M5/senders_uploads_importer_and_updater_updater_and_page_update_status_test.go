@@ -103,8 +103,11 @@ type upsState struct {
 	proof      *upsProof
 	diff       upsDiff
 	after      upsPull // Stage 22.10's
-	d, record  string  // its D and the testsign record of it
-	reviews    string
+	evidence   string  // its description
+
+	d, file, record string // its D, and the testsign record of it at its head
+	run2210         int64  // the run that made the record
+	reviews         []upsNote
 }
 
 // repo is this checkout, with its full history and the commits of #906 and #913.
@@ -685,12 +688,14 @@ type upsPull struct {
 	Number     int
 	State      string
 	HeadRefOid string
+
+	MergeCommit struct{ Oid string }
 }
 
 // upsMerged is the one pull request of Stage 22.10, which must have merged.
 func upsMerged(out string) (upsPull, error) {
 	var prs []upsPull
-	if err := json.Unmarshal([]byte(out), &prs); err != nil {
+	if err := json.Unmarshal([]byte(upsJSON(out)), &prs); err != nil {
 		return upsPull{}, err
 	}
 	const blocked = "fail (preflight: service:github-test-repo): this row reads Stage 22.10's merged pull request (P-252 (1)), and "
@@ -699,28 +704,17 @@ func upsMerged(out string) (upsPull, error) {
 		return upsPull{}, fmt.Errorf(blocked+"its branch has %d pull requests", len(prs))
 	case prs[0].State != "MERGED":
 		return upsPull{}, fmt.Errorf(blocked+"#%d is %s", prs[0].Number, prs[0].State)
+	case prs[0].MergeCommit.Oid == "":
+		return upsPull{}, fmt.Errorf(blocked+"#%d names no merge commit", prs[0].Number)
 	}
 	return prs[0], nil
 }
 
 func (s *upsState) stage2210() {
 	g := s.github()
-	s.after = hrdMust(upsMerged(hrdMust(g.gh("pr", "list", "--repo", mcrSlug, "--head", upsAfter, "--state", "all", "--json", "number,state,headRefOid"))))
+	s.after = hrdMust(upsMerged(hrdMust(g.gh("pr", "list", "--repo", mcrSlug, "--head", upsAfter, "--state", "all", "--json", "number,state,headRefOid,mergeCommit"))))
+	s.fetched(g, s.after.MergeCommit.Oid, "main")
 	s.fetched(g, s.after.HeadRefOid, fmt.Sprintf("refs/pull/%d/head", s.after.Number))
-}
-
-// upsUnwritten are the steps whose judges are not written. Each reads what Stage 22.10's
-// pull request will hold, stands after the step that needs it merged, and fails.
-var upsUnwritten = []string{
-	`the two test commands of P-201 (4), as Stage 22.10 quotes them on D, pass or fail only as P-252 (8) or (9) settles`,
-	`the records, sessionshare, ui/msg and ui/settings commands exit 0 on D`,
-	`the reviewer is an agent that wrote none of the files`,
-	`Stage 22.10 quotes the two commands of P-252 (6) on 9e943710, each with exit code 0`,
-	`the workflow is the same at D and at W, is started by hand only, reads contents only and names no secret`,
-	`its squash commit r is compared with its head X, and with origin/main`,
-	`r is on main and changes DH-S-50.md, one testsign record and Stage 22.10's own e2e files only`,
-	`the record and the 50.7 rows are the same at X and r, and cite D`,
-	`one comment on #906 links the pull request`,
 }
 
 // ---- godog ----
@@ -928,14 +922,27 @@ func InitializeScenario_senders_uploads_importer_and_updater_updater_and_page_up
 			}
 		}
 	})
-	step("the reviews of that pull request are read", func() {
-		s.readD()
-		s.reviews = hrdMust(s.repo().gh("api", "--paginate", fmt.Sprintf("repos/%s/pulls/%d/reviews?per_page=100", mcrSlug, s.after.Number), "--jq", ".[]"))
-	})
+	step("the reviews of that pull request are read", s.readReviews)
 	step(`the review on D passes the six items of P-250 for 9e943710, with one line "P-252 at D" for each file that changed since, and no fail line`, s.reviewOnD)
-	for _, text := range upsUnwritten {
-		step(text, func() { s.tb.Fatal("this step has no judge yet, so its row is not proved") })
-	}
+	step("the reviewer is an agent that wrote none of the files", s.independent)
+
+	step("the two test commands of P-201 (4), as Stage 22.10 quotes them on D, pass or fail only as P-252 (8) or (9) settles", func() {
+		s.readD()
+		s.must(upsRunsOnD(hrdMust(upsTitled(s.evidence, "Runs on D (P-252)")), s.d))
+	})
+	step("the records, sessionshare, ui/msg and ui/settings commands exit 0 on D", s.commandsOnD)
+	step("Stage 22.10 quotes the two commands of P-252 (6) on 9e943710, each with exit code 0", func() { s.readEvidence(); s.must(upsGateCheck(s.evidence)) })
+	step("the workflow is the same at D and at W, is started by hand only, reads contents only and names no secret", func() {
+		s.readD() // which compares the file at D with W's
+		s.must(upsHandStarted(s.show(s.d, upsWorkflow)))
+	})
+	step("its squash commit r is compared with its head X, and with origin/main", s.readSquash)
+	step("r is on main and changes DH-S-50.md, one testsign record and Stage 22.10's own e2e files only", func() { s.must(upsSquashPaths(s.revs, s.file)) })
+	step("the record and the 50.7 rows are the same at X and r, and cite D", s.carried)
+	step("one comment on #906 links the pull request", func() {
+		out := hrdMust(s.repo().gh("api", "--paginate", "repos/"+mcrSlug+"/issues/906/comments?per_page=100", "--jq", ".[]"))
+		s.must(upsLinked(out, s.after.Number))
+	})
 }
 
 func TestE2E_senders_uploads_importer_and_updater_updater_and_page_update_status(t *testing.T) {
@@ -1014,9 +1021,11 @@ func TestUpsOpenpath(t *testing.T) {
 func TestUpsMerged(t *testing.T) {
 	for out, ok := range map[string]bool{
 		`[]`: false,
-		`[{"number":7,"state":"OPEN","headRefOid":"a"}]`:   false,
-		`[{"number":7,"state":"CLOSED","headRefOid":"a"}]`: false,
-		`[{"number":7,"state":"MERGED","headRefOid":"a"}]`: true,
+		`[{"number":7,"state":"OPEN","headRefOid":"a"}]`:                                                                     false,
+		`[{"number":7,"state":"CLOSED","headRefOid":"a"}]`:                                                                   false,
+		`[{"number":7,"state":"MERGED","headRefOid":"a"}]`:                                                                   false,
+		`[{"number":7,"state":"MERGED","headRefOid":"a","mergeCommit":{"oid":"b"}}]`:                                         true,
+		`[{"number":7,"state":"MERGED","headRefOid":"a","mergeCommit":{"oid":"b"}}]` + "\nhint: wait with gh event listen\n": true,
 		`not json`: false,
 	} {
 		_, err := upsMerged(out)

@@ -56,6 +56,13 @@ func upsLines(text string) []string {
 	return strings.Split(strings.TrimRight(strings.ReplaceAll(text, "\r\n", "\n"), "\n"), "\n")
 }
 
+// upsJSON is the JSON that gh printed, without the hint for agents that some versions write to
+// the other stream, which the shared run puts at the end. No JSON line can start so.
+func upsJSON(out string) string {
+	out, _, _ = strings.Cut("\n"+out, "\nhint: ")
+	return out
+}
+
 func upsCells(row string) []string {
 	c := strings.Split(strings.Trim(strings.TrimSpace(row), "|"), "|")
 	for i := range c {
@@ -101,7 +108,7 @@ type upsDispatch struct {
 // upsHistory reads the pages of `gh api --paginate`, one JSON object after another.
 func upsHistory(out string) ([]upsDispatch, error) {
 	var all []upsDispatch
-	total, dec := -1, json.NewDecoder(strings.NewReader(out))
+	total, dec := -1, json.NewDecoder(strings.NewReader(upsJSON(out)))
 	for {
 		var page struct {
 			Total int           `json:"total_count"`
@@ -209,10 +216,15 @@ func upsAttempts(block string, runs []upsDispatch, qualify map[int64]string) err
 }
 
 // upsNotCited: no row and no record cites a run that is not a qualifying one, or its commit.
+// Two runs can have one commit, and then the commit alone cites the qualifying one.
 func upsNotCited(texts []string, runs []upsDispatch, qualify map[int64]string) error {
+	heads := map[string]bool{}
+	for _, d := range qualify {
+		heads[d] = true
+	}
 	for _, r := range runs {
 		for _, t := range texts {
-			if qualify[r.ID] == "" && (strings.Contains(t, strconv.FormatInt(r.ID, 10)) || strings.Contains(t, r.Head[:8])) {
+			if qualify[r.ID] == "" && (strings.Contains(t, strconv.FormatInt(r.ID, 10)) || !heads[r.Head] && strings.Contains(t, r.Head[:8])) {
 				return fmt.Errorf("run %d on %s is cited: %.200s", r.ID, r.Head, t)
 			}
 		}
@@ -304,34 +316,46 @@ func (s *upsState) block(heading string) string {
 }
 
 func (s *upsState) qualifying() {
-	g, block := s.repo(), s.block("### Hosted signed swap")
+	block := s.block("### Hosted signed swap")
 	for id, d := range upsQualify {
-		if tree := hrdMust(g.git("ls-tree", "-r", d)); regexp.MustCompile(`(?m)^160000 `).MatchString(tree) {
-			s.tb.Errorf("the tree of %s has a submodule", d)
-		}
 		w, blob, err := upsAtDispatch(block, id, d)
 		s.must(err)
 		s.ancestor(upsM, d)
-		s.ancestor(w, upsMain)
-		s.ancestor(strings.TrimSpace(hrdMust(g.git("merge-base", upsMain, d))), w)
-		for _, at := range []string{w, d} {
-			if got := s.rev(at + ":" + upsWorkflow); got != blob {
-				s.tb.Errorf("the workflow at %s is blob %s, want %s", at, got, blob)
-			}
+		s.dispatchedOn(d, w, blob)
+	}
+}
+
+// dispatchedOn is P-201 (7)'s later reading of a run on d, dispatched when main was at w.
+func (s *upsState) dispatchedOn(d, w, blob string) {
+	g := s.repo()
+	if tree := hrdMust(g.git("ls-tree", "-r", d)); regexp.MustCompile(`(?m)^160000 `).MatchString(tree) {
+		s.tb.Errorf("the tree of %s has a submodule", d)
+	}
+	s.ancestor(w, upsMain)
+	s.ancestor(strings.TrimSpace(hrdMust(g.git("merge-base", upsMain, d))), w)
+	for _, at := range []string{w, d} {
+		if got := s.rev(at + ":" + upsWorkflow); got != blob {
+			s.tb.Errorf("the workflow at %s is blob %s, want %s", at, got, blob)
 		}
 	}
 }
 
 // signedRecords: record (d) is committed; J3's is only in its run's artifact.
 func (s *upsState) signedRecords() {
-	g, dir := s.repo(), s.tb.TempDir()
 	s.must(upsRecord(s.show(upsSquash, s.recordFile(upsSquash)), upsE))
-	hrdMust(g.gh("run", "download", strconv.Itoa(upsJ3Run), "--repo", mcrSlug, "--name", "testsign-win", "--dir", dir))
-	files := hrdMust(filepath.Glob(filepath.Join(dir, "testsign-win-*.txt")))
-	if len(files) != 1 {
-		s.tb.Fatalf("run %d uploaded the records %q, want one", upsJ3Run, files)
+	_, rec := s.artifact(upsJ3Run)
+	s.must(upsRecord(rec, upsJ3))
+}
+
+// artifact is the one record that a testsign run uploaded, with its file name.
+func (s *upsState) artifact(run int64) (name, rec string) {
+	dir := s.tb.TempDir()
+	hrdMust(s.repo().gh("run", "download", strconv.FormatInt(run, 10), "--repo", mcrSlug, "--name", "testsign-win", "--dir", dir))
+	files := hrdMust(filepath.Glob(filepath.Join(dir, "*")))
+	if len(files) != 1 || !strings.HasPrefix(filepath.Base(files[0]), "testsign-win-") {
+		s.tb.Fatalf("run %d uploaded %q, want one record", run, files)
 	}
-	s.must(upsRecord(string(hrdMust(os.ReadFile(files[0]))), upsJ3))
+	return filepath.Base(files[0]), string(hrdMust(os.ReadFile(files[0])))
 }
 
 func (s *upsState) recordFile(at string) string {
@@ -1218,7 +1242,7 @@ func (d upsDiff) failing(h *upsHost, pkgs map[string]upsPkg, key string, i int, 
 
 // upsLastComment is the last comment that starts with the heading.
 func upsLastComment(out, heading string) (body string, err error) {
-	for dec := json.NewDecoder(strings.NewReader(out)); ; {
+	for dec := json.NewDecoder(strings.NewReader(upsJSON(out))); ; {
 		var c struct{ Body string }
 		if err := dec.Decode(&c); errors.Is(err, io.EOF) {
 			break
@@ -1312,97 +1336,4 @@ func upsHasCode(f *ast.File) (has bool) {
 		return !has
 	})
 	return has
-}
-
-// ---- Stage 22.10's evidence (P-252) ----
-
-// upsReview: the review on d passes the six items and holds one line for each path. A
-// review on another commit is superseded and proves nothing.
-func upsReview(out, d string, paths []string) error {
-	var current []string
-	for dec := json.NewDecoder(strings.NewReader(out)); ; {
-		var r struct {
-			Body, State string
-			Commit      string `json:"commit_id"`
-		}
-		if err := dec.Decode(&r); errors.Is(err, io.EOF) {
-			break
-		} else if err != nil {
-			return err
-		}
-		if r.Commit == d && r.State == "COMMENTED" && upsLines(r.Body)[0] == "P-250 review of "+upsSquash {
-			current = append(current, r.Body)
-		}
-	}
-	if len(current) != 1 {
-		return fmt.Errorf("%d reviews of %s on %s, want 1", len(current), upsSquash, d)
-	}
-	items, at := map[string]int{}, map[string]int{}
-	for _, l := range upsLines(current[0]) {
-		if m := regexp.MustCompile(`^P-250 item \((\d+)\): (pass|fail)\b`).FindStringSubmatch(l); m != nil {
-			items[m[1]+" "+m[2]]++
-		} else if rest, ok := strings.CutPrefix(l, "P-252 at D: "); ok {
-			at[rest]++
-		}
-	}
-	for k := 1; k <= 6; k++ {
-		if items[fmt.Sprintf("%d pass", k)] != 1 {
-			return fmt.Errorf("item (%d) has not one pass: %v", k, items)
-		}
-	}
-	for _, p := range paths {
-		if at[p+": holds"] != 1 {
-			return fmt.Errorf("%s has not one line that it holds: %v", p, at)
-		}
-	}
-	if len(items) != 6 || len(at) != len(paths) {
-		return fmt.Errorf("the review has other lines: %v %v", items, at)
-	}
-	return nil
-}
-
-// upsReviewed are the files of P-250 (3) and P-252 (4).
-var upsReviewed = []string{"src/harness/internal/update", ":(exclude)src/harness/internal/update/*_test.go",
-	"src/harness/internal/cli/cli.go", "src/harness/internal/cli/update.go", "src/harness/internal/cli/tree.go", "src/harness/internal/cli/update_process_test.go",
-	"src/harness/internal/cli/update_process_linux_test.go", "src/harness/internal/cli/update_process_terminal_test.go",
-	"src/harness/internal/ui/product/component.go", "src/harness/internal/ui/product/page.go", "src/harness/internal/boot/profile/bundles/web.yml",
-	"src/harness/internal/archtest/testdata/egress/census.golden", "src/harness/internal/testkit/authsign", "src/harness/internal/testkit/updatefeed",
-	"src/harness/internal/testkit/scenarios/updater_check_scenario_test.go", "tools/harness-gate/lanes/win.ps1", upsWorkflow,
-	"src/harness/internal/testkit/web/redact.go", "src/harness/internal/testkit/web/web.go", "src/harness/internal/testkit/web/web_test.go",
-	"src/harness/internal/testkit/web/lane_test.go", "src/harness/internal/testkit/web/lane_update_status_test.go"}
-
-// readD takes D from the one testsign record that Stage 22.10 adds, and reads D's runs.
-func (s *upsState) readD() {
-	files := strings.Fields(hrdMust(s.repo().git("diff", "--name-only", "--diff-filter=A", upsMain+"..."+s.after.HeadRefOid, "--", upsRunsM5+"testsign-win-*")))
-	if len(files) != 1 {
-		s.tb.Fatalf("#%d adds the testsign records %q, want one", s.after.Number, files)
-	}
-	s.record = s.show(s.after.HeadRefOid, files[0])
-	m := regexp.MustCompile(`(?m)^commit: ([0-9a-f]{40})\r?$`).FindStringSubmatch(s.record)
-	if m == nil {
-		s.tb.Fatalf("%s names no commit", files[0])
-	}
-	s.d = m[1]
-	s.dispatches = slices.DeleteFunc(s.dispatched("head_sha="+s.d), func(r upsDispatch) bool { return r.checkout != "success" || r.swap != "success" })
-	if len(s.dispatches) != 1 {
-		s.tb.Fatalf("%d testsign runs passed on D, want one: %+v", len(s.dispatches), s.dispatches)
-	}
-}
-
-func (s *upsState) rowsOnD() {
-	s.readD()
-	doc := s.show(s.after.HeadRefOid, upsRows)
-	s.must(upsCite(ups507(doc), s.d, s.dispatches[0].ID))
-	if strings.Contains(doc, "| effb26b5 | manual |") {
-		s.tb.Error("a row still cites effb26b5")
-	}
-	s.olderRows(s.after.HeadRefOid)
-}
-
-func (s *upsState) reviewOnD() {
-	paths := strings.Fields(hrdMust(s.repo().git(append([]string{"diff", "--name-only", upsSquash, s.d, "--"}, upsReviewed...)...)))
-	if !slices.Contains(paths, upsWorkflow) {
-		s.tb.Errorf("the workflow is not among the files changed after the merge: %q", paths)
-	}
-	s.must(upsReview(s.reviews, s.d, paths))
 }
