@@ -17,6 +17,7 @@ Optional features in this installation:
 - x.computermcp (off): Computer use. Lets the model see and control the desktop through an MCP server you install.
 - x.feature-guide (on): Optional feature guide. Lets the model tell you which optional feature fits what you ask for and where to switch it on.
 - x.hooks (off): Hook files. Runs the Claude Code or Codex hook files you list when a prompt is sent, a tool is called or a turn stops.
+- x.ralph (off): Fresh-agent loop. Lets the model work on one objective in rounds, each with a new child agent; only your own request starts a run, and a run can use hours of model time.
 - x.reasoning-translation (off): Reasoning translation. Translates the model's reasoning into your language, on request, beside the original.
 - x.termtools (off): Agent terminals. Lets the model open and use terminals of its own; you can watch one in the browser and take it over by typing.
 - x.webhook (off): GitHub webhooks. Starts unattended sessions from GitHub webhook deliveries by the rules you write; a session is read-only unless its rule says otherwise.
