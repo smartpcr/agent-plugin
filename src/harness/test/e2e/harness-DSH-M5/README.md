@@ -865,6 +865,18 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   `GOWORK=off go -C src/harness test -v -count=1 -timeout 30m -tags e2e -run '^TestE2E_evidence_record_repair_recovery_store_open_budget_test_repair_on_main$' ./test/e2e/harness-DSH-M5/`.
   `testdata/sob/gate-run.txt` records Forge's gate, the same test with `./...` from `src/harness` and no `-v`
   or `-timeout`, with the SHA-256 of both files, its output, elapsed time and exit code.
+- `evidence_record_repair_recovery_keychain_shell_test_diagnosis_on_main` (prefix `kst`) proves Stage 22.9
+  (P-252): `TestReleaseKeychainKeyNeverReachesAShellChild` says why it failed, reports a leak whatever else fails, and
+  prints no key and no dump content. Scenarios 1 to 4 run the test in a clean worktree of the merged PR's head with
+  a changed copy put in by `-overlay`, and hold its error lines, their order and P-252 (9)'s class to what the
+  copy did. Scenario 5 runs the unchanged test three times and compares its parsed source with the merge base's.
+  Scenarios 6 and 7 read merged #992's *Keychain test (P-252)* block with `gh`, and fail without it. They judge the
+  result that block reports, one launch of 60 passes, and refuse any other. All need a full-history clone and fetch
+  `origin/main`; the test needs `pwsh` on Windows and `bash` elsewhere. The suite uses `mcr`'s command runner, `gh`
+  reads and step trace, `pts`'s worktree and `tcr`'s overlay. `TestKst*` hold the negative cases:
+  `GOWORK=off go -C src/harness test -v -count=1 -timeout 30m -tags e2e -run '^TestE2E_evidence_record_repair_recovery_keychain_shell_test_diagnosis_on_main$' ./test/e2e/harness-DSH-M5/`.
+  The recorded run is the same command with `./...` (P-209 (7)). Its output is not committed (P-195 (3)): it is
+  quoted in the body of #992 under *Filtered e2e command (P-195)*.
 - `external_children_client_tools_connectors_and_authored_plugins_plugin_and_connector_guarded_rehearsal`
   (prefix `pcg`) proves Stage 5.10 (DH-S-52, P-213, P-214). The sign-out scenarios run `mcp.fleet`, the
   connections page's routes and a stored session in process, on the kit's stub MCP servers and fake issuer.
