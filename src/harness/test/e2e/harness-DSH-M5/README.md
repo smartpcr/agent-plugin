@@ -1067,6 +1067,27 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   `GOWORK=off go -C src/harness test -v -count=1 -timeout 30m -tags e2e -run '^TestE2E_hooks_review_webhooks_loops_oar_and_agent_terminals_fresh_agent_loop_and_oar_runner$' ./test/e2e/harness-DSH-M5/`.
   The recorded run is the same command with `./...` (P-209 (7)). Its output is not committed (P-195 (3)): it is
   quoted in the body of #987 under *Filtered e2e command (P-195)*.
+- `senders_uploads_importer_and_updater_operator_test_gate_lane_proof_on_main` (Stage 3.13), prefix `glp`. The stage
+  claims no lane proof (P-258), and no row starts a lane. The rows judge its evidence: the body, edit history and
+  comments of #752 read live with `gh`, the lane files under `docs/stories/harness-DSH-M1/evidence/runs/`, and the
+  diffs of the squash commits `3c1706b6` and `23bb9fd1`. Three rows run code. The loader row runs 36 copies of the
+  `-race` test binary, 12 at a time, so on Windows the suite puts the folder of `gcc` first on `PATH` (P-251 (1)). The
+  failures row runs the three repaired tests three times each in a clean worktree of `origin/main`, which takes two to
+  four minutes. The lock row runs `lanediag --check`, built from `origin/main`, which must hold Stage 22.13's
+  repair of the seal of `win-c9a00a2-20261225T1255Z.txt` (P-258 (4), merged as #1006). The loader row runs tests with 5 s
+  deadlines of their own; it failed once with "did not finish within 5s" while other lanes ran on the host.
+  `TestGlp*` hold what the judges take and refuse, on made-up records: a failure is answered only as its alone runs
+  bear out, a pending budget only by its p95 lines, a report counts as moved only whole and unchanged, each refusal
+  counts by its disposition, a record has only the final mark of its own row, a repair needs an entry with its files and
+  its reason, a `gatetest-` log needs P-52's exact command and the verdict its lines bear out, an alone run needs its
+  entry in the block P-78 allows for it, `lanediag --check` may print no line but the expected ones, and the P-254
+  outcome line, its updates applied in order, must agree with the alone runs.
+  No live evidence reaches the `R254 needed` branch of the last P-254 row; only
+  `TestGlpARunLeftStandingAfterR254IsRefused` covers it, and in part. The checkout must have its full
+  history, `origin/main` and the head of #752, so run this first: `git fetch origin main refs/pull/752/head`. The
+  suite uses the `mcr`, `pts` and `sab` suites' helpers:
+  `GOWORK=off go -C src/harness test -v -count=1 -timeout 30m -tags e2e -run '^TestE2E_senders_uploads_importer_and_updater_operator_test_gate_lane_proof_on_main$' ./test/e2e/harness-DSH-M5/`.
+  The recorded run is the same command with `./...` (P-209 (7)). Its output is not committed (P-195 (3)).
 
 Each later stage adds its `<feature>.feature` and `<feature>_test.go` pair here. No other file declares a
 `TestMain`. The scenarios a suite exercises against real external programs are the indexed `DH-E-*`
