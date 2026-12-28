@@ -61,7 +61,7 @@ Feature: Whole Conversation Titles, Feature Guide and Optional Bundles (Stage 10
     When the shipped profiles and bundles are composed by their own tests
     Then "TestShippedProfilesComposeNoExperimentalEntry" passes for base, core, web, headless, sdk, acp, minimal and offline
     And "TestNoShippedLayerMountsWebTranslation" and "TestBuiltinProfilesCompose" pass, and nothing is skipped
-    And this checkout's composed goldens are those of origin/main, and the head of #909 left them as main had them
+    And the head of #909 left the composed goldens as its merge base with origin/main had them
     And no committed composed golden holds an "x." entry or "translate.web"
 
   @proof:service:tempfs @venue:gate

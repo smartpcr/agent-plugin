@@ -982,7 +982,8 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   `wct`) proves Stage 10.3. Eight rows run in the test's process or start the built `dsh`: the title events, the
   feature guide on a booted `web` profile, its two skill snapshots, `Xmisc4Offers`, the owner's commands through
   `cli.Main`, the plugins page over a temp home, and a stock headless run against a loopback translation endpoint.
-  The composed goldens are checked by their own tests, and this checkout's are compared with `origin/main`'s. The
+  The composed goldens are checked by their own tests, and those at the head of #909 are compared with those at its
+  merge base with `origin/main`, two fixed commits, so a later change of a golden does not fail the row. The
   Chrome row reads the `lane.json` artifacts of the `harness-browser-lane` run on the head of #909, `51d44e6e`, with `gh`; GitHub keeps them for 90 days. The four rows
   on E run in a worktree of the stage's final evidence commit, `ab812c66`, with `-overlay` files for the slow stub
   browser and the late and missing cancel. The worktree is always at `dsh-e2e-wct/wt` in the user's cache folder,
@@ -995,7 +996,7 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   `csu` and `pts` suites' helpers:
   `GOWORK=off go -C src/harness test -v -count=1 -timeout 30m -tags e2e -run '^TestE2E_live_sharing_translation_and_remaining_ui_whole_conversation_titles_feature_guide_and_optional_bundles$' ./test/e2e/harness-DSH-M5/`.
   `testdata/wct/gate-run.txt` records Forge's command (`go test -count=1 -tags e2e -run '^TestE2E_<name>$' ./...` in
-  `src/harness`) on Windows, with go test's default 10-minute limit: exit 0 in 868.5 s, 347.5 s of it in this package.
+  `src/harness`) on Windows, with go test's default 10-minute limit: exit 0 in 745.3 s, 248.1 s of it in this package.
   It holds the SHA-256 of both files and the output.
 
 Each later stage adds its `<feature>.feature` and `<feature>_test.go` pair here. No other file declares a

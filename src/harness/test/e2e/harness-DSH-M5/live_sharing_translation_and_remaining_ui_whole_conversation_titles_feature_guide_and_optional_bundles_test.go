@@ -1122,8 +1122,7 @@ func InitializeScenario_live_sharing_translation_and_remaining_ui_whole_conversa
 		s.must(wctPassed(s.runs[0], 1, names...))
 	})
 	step2(`^"([^"]*)" and "([^"]*)" pass, and nothing is skipped$`, func(a, b string) { s.must(wctPassed(s.runs[0], 1, a, b)) })
-	step("this checkout's composed goldens are those of origin/main, and the head of #909 left them as main had them", func() {
-		hrdMust(s.repo().git("diff", "--exit-code", "origin/main", "--", wctComposed))
+	step("the head of #909 left the composed goldens as its merge base with origin/main had them", func() {
 		base := strings.TrimSpace(hrdMust(s.repo().git("merge-base", "origin/main", wctHead)))
 		hrdMust(s.repo().git("diff", "--exit-code", base, wctHead, "--", wctComposed))
 	})
