@@ -1,4 +1,4 @@
-# zh: 43 namespaces, 961 keys
+# zh: 44 namespaces, 999 keys
 
 [attention] 3
 attention.approval
@@ -102,6 +102,26 @@ docks.task.pending
 docks.tasks
 docks.tasks.none
 docks.title
+
+[feature-guide] 18
+feature-guide.autoreview
+feature-guide.autoreview.description
+feature-guide.browser
+feature-guide.browser.description
+feature-guide.computermcp
+feature-guide.computermcp.description
+feature-guide.feature-guide
+feature-guide.feature-guide.description
+feature-guide.hooks
+feature-guide.hooks.description
+feature-guide.reasoning-translation
+feature-guide.reasoning-translation.description
+feature-guide.termtools
+feature-guide.termtools.description
+feature-guide.webhook
+feature-guide.webhook.description
+feature-guide.worktree
+feature-guide.worktree.description
 
 [feedback] 30
 feedback.attach
@@ -308,7 +328,7 @@ preview.sheets
 preview.stale
 preview.too-large
 
-[product] 36
+[product] 46
 product.about
 product.about.commit
 product.about.exposed
@@ -345,6 +365,16 @@ product.stop.unknown
 product.stop.unread
 product.stopping
 product.unclean
+product.update.auto-off
+product.update.auto-on
+product.update.available
+product.update.baseline
+product.update.check
+product.update.current
+product.update.failed
+product.update.no-offer
+product.update.restart
+product.update.unsupported
 
 [question] 8
 question.answered
@@ -399,7 +429,7 @@ sessionpanel.world.ssh
 sessions.title.home
 sessions.title.session
 
-[settings] 204
+[settings] 214
 settings.connections
 settings.connections.account
 settings.connections.account.done
@@ -512,6 +542,16 @@ settings.plugins.dir.help
 settings.plugins.disabled
 settings.plugins.exit
 settings.plugins.failed
+settings.plugins.features
+settings.plugins.features.held
+settings.plugins.features.help
+settings.plugins.features.off
+settings.plugins.features.on
+settings.plugins.features.refused
+settings.plugins.features.switched
+settings.plugins.features.turn-off
+settings.plugins.features.turn-on
+settings.plugins.features.unknown
 settings.plugins.files
 settings.plugins.granted
 settings.plugins.granted.none
