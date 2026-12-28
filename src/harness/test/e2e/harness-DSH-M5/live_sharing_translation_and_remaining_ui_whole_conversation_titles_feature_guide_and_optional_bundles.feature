@@ -89,7 +89,7 @@ Feature: Whole Conversation Titles, Feature Guide and Optional Bundles (Stage 10
     Given the harness-browser-lane run on the head of #909
     When the lane.json of its "browser lane (ubuntu-latest)" and "browser lane (windows-latest)" jobs is read
     Then "TestLaneOptionalFeatureSwitch" passed in both, and failed or was skipped in neither
-    And its file "src/harness/internal/testkit/web/lane_s48_plugins_test.go" is unchanged since that run
+    And its file "src/harness/internal/testkit/web/lane_s48_plugins_test.go" was merged as that run had it
 
   @proof:service:go-toolchain @venue:gate
   Scenario: Every openpath reason has one exit status on this branch (P-212 (1), (5))

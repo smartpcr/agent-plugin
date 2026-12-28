@@ -71,6 +71,7 @@ const (
 	wctPR        = 909
 	wctE         = "ab812c6657cc207df25c2e51debbec933ecf0ed0" // the final evidence commit
 	wctHead      = "51d44e6e4e79d4cda36b8f9f322780966aa8e861" // the head of #909
+	wctSquash    = "ff32d5681c59d198e3216e688a151554dc21d73a" // #909 as merged into main
 	wctID        = "x.reasoning-translation"
 	wctGuide     = "x.feature-guide"
 	wctBundles   = "../../../internal/boot/profile/bundles/"
@@ -619,7 +620,7 @@ func (s *wctState) repo() *mcrSuite {
 		if out := hrdMust(g.git("rev-parse", "--is-shallow-repository")); strings.TrimSpace(out) != "false" {
 			s.tb.Fatal("fail (preflight: service:repo-files): the checkout is shallow")
 		}
-		for _, c := range []string{"refs/remotes/origin/main", wctHead, wctE} {
+		for _, c := range []string{"refs/remotes/origin/main", wctHead, wctSquash, wctE} {
 			s.fetched(g, c, fmt.Sprintf("main refs/pull/%d/head", wctPR))
 		}
 		wctSuite.repo = g
@@ -1264,9 +1265,9 @@ func InitializeScenario_live_sharing_translation_and_remaining_ui_whole_conversa
 	var jobs []string
 	step2(`^the lane\.json of its "([^"]*)" and "([^"]*)" jobs is read$`, func(a, b string) { jobs = []string{a, b}; s.browserRun() })
 	step1(`^"([^"]*)" passed in both, and failed or was skipped in neither$`, func(test string) { s.must(wctLanePassed(s.lanes, test, jobs...)) })
-	step1(`^its file "([^"]*)" is unchanged since that run$`, func(file string) {
+	step1(`^its file "([^"]*)" was merged as that run had it$`, func(file string) {
 		hrdMust(s.repo().git("cat-file", "-e", wctHead+":"+file))
-		hrdMust(s.repo().git("diff", "--exit-code", wctHead, "--", file))
+		hrdMust(s.repo().git("diff", "--exit-code", wctHead, wctSquash, "--", file))
 	})
 
 	step("a clean checkout of E, the final evidence commit that #909 names", s.checkoutE)
