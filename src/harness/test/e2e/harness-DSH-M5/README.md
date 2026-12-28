@@ -1028,8 +1028,14 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   fixtures written from the plan's text, so a first failure there can be the judge's reading of a block's
   layout: compare it with P-252 before you call it a failure of the evidence. Run this first: `git fetch origin main refs/pull/906/head refs/pull/913/head`, and once Stage 22.10 has its pull
   request add `refs/pull/<its number>/head`: the suite reads that head and doesn't fetch it. In that request's block
-  *Runs on D (P-252)* the suite reads one `--- FAIL:` line for each failed run, and one list entry for each settled
-  test with a line of evidence for each of those runs. The suite uses
+  *Runs on D (P-252)* the suite reads one entry for each run, in the order they ran. An entry quotes the whole
+  command in one code span with its exit code beside it, and for a run alone or in WSL also `on <D's short hash>`
+  (and `WSL`). Below it, indented, stands that run's own evidence and no other run's: a `--- FAIL:` line for each
+  failed test; for a test that Defender blocked its event and failure text, with the temporary directory; for the
+  keychain test its one error line, its key line, and its output file with the SHA-256. A Defender test's package
+  runs alone without `-run` and passes with its `ok` line; the keychain test's pass and every pass in WSL need the
+  `--- PASS:` line. After the runs, each settled test has one list entry that starts with its name and gives its
+  owner. When two runs have the same D, the *Dispatches* rows decide which one counts. The suite uses
   the `wte`, `hrd`, `mcr`, `mapc`, `blr`, `sab`, `dbc`, `wct` and `pts` suites' helpers:
   `GOWORK=off go -C src/harness test -v -timeout 30m -tags e2e -run '^TestE2E_senders_uploads_importer_and_updater_updater_and_page_update_status$' ./test/e2e/harness-DSH-M5/`.
 

@@ -4,6 +4,7 @@ package e2e
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -20,22 +21,36 @@ var (
 func TestUpsEvidenceRun(t *testing.T) {
 	line := fmt.Sprintf("Workflow file at dispatch (P-201 (7)): run 52000000003, head %s, main %s, blob %s\n", upsFixD, upsFixW, upsFixO)
 	stands := "### Runs on D (P-252)\nD " + upsFixD + "\n"
-	c, err := upsCountedRun(line + stands)
+	rows := "### Dispatches\n| W | Before | Run id | Result |\n|---|---|---|---|\n| " + upsFixW + " | none | 52000000001 | success, replaced |\n" +
+		"| " + upsFixW + " | 52000000001 | 52000000002 | not counted: run not identified |\n| " + upsFixW + " | 52000000001 52000000002 | 52000000003 | success |\n"
+	c, err := upsCountedRun(rows + line + stands)
 	wctVerdict(t, "one line", err, true)
 	if c.run != 52000000003 || c.d != upsFixD || c.w != upsFixW || c.blob != upsFixO {
 		t.Errorf("the counted run is %+v", c)
 	}
+	same := strings.Replace(line, "0003", "0002", 1) // another run on D
 	old := strings.NewReplacer("0003, head "+upsFixD, "0001, head "+upsFixO).Replace(line)
 	for name, k := range map[string]struct {
 		text string
 		ok   bool
 	}{
-		"two lines on the standing D":          {line + line + stands, false},
-		"no line":                              {"run 52000000003\n" + stands, false},
-		"no block names the standing D":        {line, false},
-		"the line of a replaced D stays":       {old + line + stands + "It replaced " + upsFixO + ".\n", true},
-		"only the replaced D has a line":       {old + stands + "It replaced " + upsFixO + ".\n", false},
-		"two D's, neither said to be replaced": {old + line + stands + upsFixO + "\n", false},
+		"one line twice":                       {rows + line + line + stands, false},
+		"no line":                              {rows + "run 52000000003\n" + stands, false},
+		"no block names the standing D":        {rows + line, false},
+		"no Dispatches table":                  {line + stands, false},
+		"the line of a replaced D stays":       {rows + old + line + stands + "It replaced " + upsFixO + ".\n", true},
+		"only the replaced D has a line":       {rows + old + stands + "It replaced " + upsFixO + ".\n", false},
+		"two D's, neither said to be replaced": {strings.Replace(rows, "success, replaced", "success", 1) + old + line + stands + upsFixO + "\n", false},
+		"two runs on D, one not counted":       {rows + same + line + stands, true},
+		"the same, in the other order":         {rows + line + same + stands, true},
+		"the same, and the block names it":     {rows + same + line + stands + "Run 52000000003.\n", true},
+		"the block names the other run on D":   {rows + same + line + stands + "Run 52000000002.\n", false},
+		"two runs on D, both a success":        {strings.Replace(rows, "not counted: run not identified", "success", 1) + same + line + stands, false},
+		"two runs on D, neither counted":       {strings.Replace(rows, "| success |", "| not counted: the branch moved (check iv) |", 1) + same + line + stands, false},
+		"two runs on D, one set aside below":   {strings.Replace(rows, "not counted: run not identified", "success", 1) + same + line + stands + "Run 52000000002: not counted: run not identified\n", true},
+		"two runs on D, one without a row":     {strings.Replace(rows, "| 52000000002 | not counted: run not identified |", "| | none |", 1) + same + line + stands, true},
+		"the only run on D is not counted":     {rows + same + stands, false},
+		"its row has another W":                {strings.Replace(rows, upsFixW+" | 52000000001 52000000002", upsFixO+" | 52000000001 52000000002", 1) + line + stands, false},
 	} {
 		got, err := upsCountedRun(k.text)
 		wctVerdict(t, name, err, k.ok)
@@ -110,106 +125,176 @@ func TestUpsEvidenceDispatches(t *testing.T) {
 }
 
 func TestUpsEvidenceRunsOnD(t *testing.T) {
-	clean := "D " + upsFixD + "\n| `" + upsTestsA + "` | exit 0 |\n| `" + upsTestsB + "` | exit 0 |\n"
-	block := func(name string, whole int) string { // the test fails in each whole run but a second
-		out := "D " + upsFixD + "\n\n"
-		for i := range whole {
-			if i == 1 && whole == 2 {
-				out += "`" + upsTestsA + "`: exit code 0\n"
-				continue
-			}
-			out += "`" + upsTestsA + "`: exit code 1\n```\n--- FAIL: " + name + " (1.0s)\nFAIL\n```\n"
-		}
-		return out + "`" + upsTestsB + "`: exit code 0\n\n- `" + name + "`, owner Stage 22.9:\n"
+	const (
+		blocked = "TestInstalledPluginRunsInTheShippedProfile"
+		other   = "TestSafeLaunchRefusesAttachAsSafeMode" // in the same package
+		boot    = "GOWORK=off go -C src/harness test -count=1 ./internal/boot/"
+		keyRun  = "GOWORK=off go -C src/harness test -count=1 -v -run '^" + upsKeyTest + "$' ./internal/boot/builtin/"
+		bytes   = "0 lines; the run's part has 10936 bytes, limit 4194304"
+		checked = "checked by the test, nothing dropped"
+		unmade  = "  For the failed runs the check of the child's environment stays unmade.\n"
+	)
+	onD := " on " + upsFixD[:7]
+	n := 0
+	run := func(cmd, where string, exit int, evidence ...string) string {
+		return fmt.Sprintf("- `%s`%s: exit code %d\n%s", cmd, where, exit, strings.Join(evidence, ""))
 	}
-	const defender = "TestInstalledPluginRunsInTheShippedProfile"
-	events := func(n int) (out string) {
-		for i := range n {
-			out += fmt.Sprintf("  - event 1116 for `C:\\Temp\\%s12%d\\001\\dsh.exe`, `contains a virus or potentially unwanted software`\n", defender, i)
+	fails := func(tests ...string) string {
+		return "  ```\n  --- FAIL: " + strings.Join(tests, " (1.0s)\n  --- FAIL: ") + " (1.0s)\n  FAIL\n  ```\n"
+	}
+	event := func(test string) string { // of a new temporary directory
+		n++
+		return fmt.Sprintf("  - event 1116 for `C:\\Temp\\%s12%d\\001\\dsh.exe`, `contains a virus or potentially unwanted software`\n", test, n)
+	}
+	key := func(said string) string { // of a new output file
+		n++
+		return fmt.Sprintf("  - `release_keychain_test.go:183: %s: open C:\\x: not found`\n  - output `out-%d.txt`, SHA-256 %064d\n  - %s%s\n", upsKeySays, n, n, upsKeyLine, said)
+	}
+	times := func(n int, one func() string) (out string) {
+		for range n {
+			out += one()
 		}
 		return out
 	}
-	passed := func(test, where string) string {
-		return "  - " + where + " on " + upsFixD[:7] + ": `--- PASS: " + test + " (2s)`\n"
+	head, second := "D "+upsFixD+"\n\n", run(upsTestsB, "", 0)
+	passes := func(test string) string { return "  `--- PASS: " + test + " (2s)`\n" }
+	whole := func() string { return run(upsTestsA, "", 1, fails(blocked), event(blocked)) }
+	alone := func() string { return run(boot, onD, 1, fails(blocked), event(blocked)) }
+	const okBoot = "  ok  \texample.com/internal/boot\t9.1s\n"
+	bootOK := run(boot, onD, 0, okBoot)
+	wsl := run(boot, " in WSL"+onD, 0, passes(blocked))
+	item := "\n- `" + blocked + "`, owner Stage 22.10\n"
+	stuck := item + "  `blocked on Windows`\n"
+	keyItem := "\n- `" + upsKeyTest + "`, owner Stage 22.9\n" + unmade
+	keyFail := func() string { return run(keyRun, onD, 1, fails(upsKeyTest), key(bytes)) }
+	keyPass := run(keyRun, onD, 0, passes(upsKeyTest))
+
+	clean := head + "| `" + upsTestsA + "` | exit 0 |\n| `" + upsTestsB + "` | exit 0 |\n"
+	allowed := head + whole() + run(upsTestsA, "", 0) + second + item
+	stays := head + times(3, whole) + second + times(3, alone) + wsl + stuck
+	first := run(upsTestsA, "", 1, fails(upsKeyTest), key(bytes))
+	keychain := head + first + second + keyPass + keyItem
+	twice := head + first + second + keyFail() + keyPass + keyItem
+	mixed := head + run(upsTestsA, "", 1, fails(blocked, upsKeyTest), event(blocked), key(bytes)) + run(upsTestsA, "", 1, fails(other), event(other)) +
+		run(upsTestsA, "", 0) + second + keyPass + item + "- `" + other + "`, owner Stage 22.10" + keyItem
+	reused := func(good, what string) string { // the last failed run of the keychain test has what the first has
+		all := regexp.MustCompile(what).FindAllString(good, -1)
+		return strings.Replace(good, all[len(all)-1], all[0], 1)
 	}
-	alone := func(n int) string { return strings.Repeat("  - alone: `--- FAIL: "+defender+" (1s)`\n", n) }
-	const bytes, unmade = "0 lines; the run's part has 10936 bytes, limit 4194304", "  For the failed run the check of the child's environment stays unmade.\n"
-	try := func(said string) string {
-		return "  - `release_keychain_test.go:183: " + upsKeySays + ": open C:\\x: not found`; file out-1.txt, SHA-256 " + strings.Repeat("0", 64) + "\n" +
-			"    provider key in this run's output: " + said + "\n"
+	below := func(lines int) string {
+		return "  FAIL\n" + strings.Repeat("          scrubbed\n", lines) + "  ```\n  - `release"
 	}
-	allowed := block(defender, 2) + events(1) + passed(defender, "second run")
-	stays := block(defender, 3) + alone(3) + events(6) + "  `blocked on Windows`\n" + passed(defender, "WSL")
-	keychain := block(upsKeyTest, 1) + try(bytes) + passed(upsKeyTest, "alone") + unmade
-	keyFails := "  - alone: `--- FAIL: " + upsKeyTest + " (1s)`\n"
+	const end = "  FAIL\n  ```\n  - `release"
+	self := strings.Replace(keychain, bytes, checked, 1)
 	for name, k := range map[string]struct {
 		good string
 		upsCase
 	}{
-		"both exit 0":                         {clean, upsCase{ok: true}},
-		"a fenced command, exit below":        {clean, upsCase{"| `" + upsTestsA + "` | exit 0 |", "```\n$ " + upsTestsA + "\nok x\nexit: 0\n```", true}},
-		"another commit":                      {clean, upsCase{upsFixD, upsFixO, false}},
-		"the second fails":                    {clean, upsCase{upsTestsB + "` | exit 0", upsTestsB + "` | exit 1", false}},
-		"the first is another command":        {clean, upsCase{"./tools/catalog/", "", false}},
-		"no exit code":                        {clean, upsCase{upsTestsB + "` | exit 0", upsTestsB + "` | passed", false}},
-		"an argument appended":                {clean, upsCase{"./tools/catalog/`", "./tools/catalog/ -run TestX`", false}},
-		"an argument appended in a fence":     {clean, upsCase{"| `" + upsTestsA + "` | exit 0 |", "```\n$ " + upsTestsA + " -short\nexit: 0\n```", false}},
-		"two exit codes":                      {clean, upsCase{upsTestsA + "` | exit 0", upsTestsA + "` | exit 0, then exit 1", false}},
-		"another code in its output":          {clean, upsCase{"| `" + upsTestsA + "` | exit 0 |", "`" + upsTestsA + "`: exit 0\n```\nexit: 1\n```", false}},
-		"a failure in the output of exit 0":   {clean, upsCase{"| `" + upsTestsB + "` | exit 0 |", "`" + upsTestsB + "`: exit 0\n```\nFAIL\tx\t1s\n```", false}},
-		"the code of a later sentence":        {clean, upsCase{"| `" + upsTestsB + "` | exit 0 |", "`" + upsTestsB + "` ran.\n\nThe build before it: exit 0", false}},
-		"a failure that no test explains":     {clean, upsCase{upsTestsA + "` | exit 0", upsTestsA + "` | exit 1", false}},
-		"exit 0 with a failed test":           {clean + "\n--- FAIL: " + defender + "\n", upsCase{}},
-		"Defender, then an allowed pass":      {allowed, upsCase{ok: true}},
-		"a build error beside it":             {allowed + "FAIL x [build failed]\n", upsCase{}},
-		"a timeout beside it":                 {allowed + "panic: test timed out after 10m0s\n", upsCase{}},
-		"no Defender event":                   {allowed, upsCase{"event 1116", "an event", false}},
-		"an event for another folder":         {allowed, upsCase{defender + "120", "Other", false}},
-		"another failure text":                {allowed, upsCase{"contains a virus or", "is", false}},
-		"no later pass":                       {allowed, upsCase{"--- PASS", "--- SKIP", false}},
-		"no item":                             {strings.Replace(block(defender, 2), "- `"+defender, "`"+defender, 1), upsCase{}},
-		"two failed tests, one item":          {allowed + "--- FAIL: TestOther (1s)\n", upsCase{}},
-		"two items":                           {allowed + "- " + defender + " again\n", upsCase{}},
-		"still blocked, passed in WSL":        {stays, upsCase{ok: true}},
-		"Defender, passed alone":              {block(defender, 3) + alone(1) + events(4) + passed(defender, "alone"), upsCase{ok: true}},
-		"passed, but no second whole run":     {block(defender, 1) + events(1) + passed(defender, "alone"), upsCase{}},
-		"passed on another head":              {allowed, upsCase{"on " + upsFixD[:7], "on " + upsFixO[:7], false}},
-		"two failures, one event":             {allowed + alone(1), upsCase{}},
-		"two failures, one event twice":       {allowed + alone(1) + events(1), upsCase{}},
-		"WSL at once":                         {block(defender, 1) + events(1) + "  `blocked on Windows`\n" + passed(defender, "WSL"), upsCase{}},
-		"WSL without the runs alone":          {block(defender, 3) + events(3) + "  `blocked on Windows`\n" + passed(defender, "WSL"), upsCase{}},
-		"still blocked, passed there too":     {stays + passed(defender, "alone"), upsCase{}},
-		"still blocked, not said so":          {stays, upsCase{"`blocked on Windows`", "", false}},
-		"still blocked, WSL on another head":  {stays, upsCase{"WSL on " + upsFixD[:7], "WSL on " + upsFixO[:7], false}},
-		"still blocked, no WSL run":           {stays, upsCase{passed(defender, "WSL"), "", false}},
-		"still blocked, but called passed":    {stays, upsCase{"`blocked on Windows`", "`blocked on Windows`, passed on Windows", false}},
+		"both exit 0":                       {clean, upsCase{ok: true}},
+		"a fenced command, exit below":      {clean, upsCase{"| `" + upsTestsA + "` | exit 0 |", "```\n$ " + upsTestsA + "\nok x\nexit: 0\n```", true}},
+		"another commit":                    {clean, upsCase{upsFixD, upsFixO, false}},
+		"the second fails":                  {clean, upsCase{upsTestsB + "` | exit 0", upsTestsB + "` | exit 1", false}},
+		"the second does not run":           {allowed, upsCase{second, "", false}},
+		"the first is another command":      {clean, upsCase{"./tools/catalog/", "", false}},
+		"no exit code":                      {clean, upsCase{upsTestsB + "` | exit 0", upsTestsB + "` | passed", false}},
+		"an argument appended":              {clean, upsCase{"./tools/catalog/`", "./tools/catalog/ -run TestX`", false}},
+		"an argument appended in a fence":   {clean, upsCase{"| `" + upsTestsA + "` | exit 0 |", "```\n$ " + upsTestsA + " -short\nexit: 0\n```", false}},
+		"two exit codes":                    {clean, upsCase{upsTestsA + "` | exit 0", upsTestsA + "` | exit 0, then exit 1", false}},
+		"another code in its output":        {clean, upsCase{"| `" + upsTestsA + "` | exit 0 |", "`" + upsTestsA + "`: exit 0\n```\nexit: 1\n```", false}},
+		"a failure in the output of exit 0": {clean, upsCase{"| `" + upsTestsB + "` | exit 0 |", "`" + upsTestsB + "`: exit 0\n```\nFAIL\tx\t1s\n```", false}},
+		"the code of a later sentence":      {clean, upsCase{"| `" + upsTestsB + "` | exit 0 |", "`" + upsTestsB + "` ran.\n\nThe build before it: exit 0", false}},
+		"a failure that no test explains":   {clean, upsCase{upsTestsA + "` | exit 0", upsTestsA + "` | exit 1", false}},
+		"four whole runs":                   {allowed, upsCase{second, run(upsTestsA, "", 0) + run(upsTestsA, "", 0) + second, false}},
+
+		"Defender, then an allowed pass":    {allowed, upsCase{ok: true}},
+		"a build error beside it":           {allowed, upsCase{"  FAIL\n", "  FAIL x [build failed]\n", false}},
+		"a timeout beside it":               {allowed, upsCase{"  FAIL\n", "  panic: test timed out after 10m0s\n", false}},
+		"no Defender event":                 {allowed, upsCase{"event 1116", "an event", false}},
+		"an event for another folder":       {allowed, upsCase{"Temp\\" + blocked, "Temp\\Other", false}},
+		"another failure text":              {allowed, upsCase{"contains a virus or", "is", false}},
+		"no later pass":                     {allowed, upsCase{run(upsTestsA, "", 0), "", false}},
+		"the pass came before":              {head + run(upsTestsA, "", 0) + whole() + second + item, upsCase{}},
+		"no item":                           {allowed, upsCase{item, "", false}},
+		"two items":                         {allowed + item, upsCase{}},
+		"an item of a test that passed":     {allowed + "- `" + other + "`\n", upsCase{}},
+		"two failed tests, one event":       {allowed, upsCase{fails(blocked), fails(blocked, other), false}},
+		"a failed test without a rule":      {allowed, upsCase{fails(blocked), fails(blocked, "TestOther"), false}},
+		"one test fails twice in a run":     {allowed, upsCase{fails(blocked), fails(blocked, blocked), false}},
+		"a failure outside every run":       {allowed + "  --- FAIL: " + blocked + " (1.0s)\n", upsCase{}},
+		"an event outside every run":        {allowed + event(blocked), upsCase{}},
+		"the event in the run that passed":  {head + run(upsTestsA, "", 1, fails(blocked)) + run(upsTestsA, "", 0, event(blocked)) + second + item, upsCase{}},
+		"two events in one run":             {head + run(upsTestsA, "", 1, fails(blocked), event(blocked), event(blocked)) + run(upsTestsA, "", 0) + second + item, upsCase{}},
+		"mixed tests, each in its run":      {mixed, upsCase{ok: true}},
+		"mixed, one event in the other run": {mixed, upsCase{fails(other), fails(other) + event(blocked), false}},
+		"mixed, one failure without a run":  {mixed, upsCase{fails(other), fails(blocked), false}},
+
+		"still blocked, passed in WSL":       {stays, upsCase{ok: true}},
+		"Defender, passed alone":             {head + times(3, whole) + second + alone() + bootOK + item, upsCase{ok: true}},
+		"alone, no ok line":                  {head + times(3, whole) + second + run(boot, onD, 0) + item, upsCase{}},
+		"alone, another package":             {head + times(3, whole) + second + strings.Replace(alone(), "boot/`", "cli/`", 1) + bootOK + item, upsCase{}},
+		"alone, only that test":              {head + times(3, whole) + second + run(strings.Replace(boot, "=1", "=1 -run '"+blocked+"'", 1), onD, 0, okBoot) + item, upsCase{}},
+		"alone after one whole run":          {head + whole() + second + alone() + bootOK + item, upsCase{}},
+		"a fourth run alone":                 {head + times(3, whole) + second + times(3, alone) + bootOK + item, upsCase{}},
+		"passed on another head":             {head + times(3, whole) + second + strings.Replace(bootOK, onD, " on "+upsFixO[:7], 1) + item, upsCase{}},
+		"passed, no head":                    {head + times(3, whole) + second + strings.Replace(bootOK, onD, "", 1) + item, upsCase{}},
+		"one event in two runs":              {reused(stays, blocked+`12\d+`), upsCase{}},
+		"WSL at once":                        {head + whole() + second + wsl + stuck, upsCase{}},
+		"WSL without the runs alone":         {head + times(3, whole) + second + wsl + stuck, upsCase{}},
+		"five whole runs and one alone":      {head + times(5, whole) + second + alone() + wsl + stuck, upsCase{}},
+		"still blocked, passed there too":    {stays, upsCase{wsl, bootOK + wsl, false}},
+		"still blocked, not said so":         {stays, upsCase{"`blocked on Windows`", "", false}},
+		"still blocked, WSL on another head": {stays, upsCase{"WSL" + onD, "WSL on " + upsFixO[:7], false}},
+		"still blocked, no WSL run":          {stays, upsCase{wsl, "", false}},
+		"still blocked, WSL shows no pass":   {stays, upsCase{passes(blocked), okBoot, false}},
+		"still blocked, but called passed":   {stays, upsCase{"`blocked on Windows`", "`blocked on Windows`, passed on Windows", false}},
+
 		"the keychain test":                   {keychain, upsCase{ok: true}},
-		"two failed runs, each shown whole":   {keychain + keyFails + try(bytes), upsCase{ok: true}},
-		"two failed runs, one shown whole":    {keychain + keyFails, upsCase{}},
-		"one of them has an empty key line":   {keychain + keyFails + try(bytes), upsCase{try(bytes) + passed(upsKeyTest, "alone"), try("") + passed(upsKeyTest, "alone"), false}},
-		"D has no self-check":                 {keychain, upsCase{bytes, "checked by the test, nothing dropped", false}},
-		"the key is in the output":            {keychain, upsCase{"0 lines", "1 lines", false}},
+		"D has no self-check":                 {self, upsCase{}},
+		"the key is in the output":            {keychain, upsCase{"0 lines;", "1 lines;", false}},
 		"the output reached its limit":        {keychain, upsCase{"10936", "4194304", false}},
 		"no key line":                         {keychain, upsCase{"provider key in", "the key in", false}},
-		"no hash of the output":               {keychain, upsCase{strings.Repeat("0", 64), "none", false}},
-		"no name of the output file":          {keychain, upsCase{"out-1.txt", "it", false}},
-		"a second error":                      {keychain + "  `release_keychain_test.go:12: vendor calls 0`\n", upsCase{}},
-		"another error in the whole run":      {keychain, upsCase{"FAIL\n```", "    release_keychain_test.go:12: vendor calls 0\nFAIL\n```", false}},
-		"an incomplete output":                {keychain + "  the run's stdout is incomplete: 5 bytes dropped\n", upsCase{}},
-		"a leak in the whole run":             {keychain, upsCase{"FAIL\n```", "the run's output shows the key\nFAIL\n```", false}},
+		"an empty key line":                   {keychain, upsCase{bytes, "", false}},
+		"no hash of the output":               {keychain, upsCase{"SHA-256 0", "SHA-256 ", false}},
+		"no name of the output file":          {keychain, upsCase{".txt", "", false}},
+		"a second error":                      {keychain, upsCase{"  FAIL\n", "      release_keychain_test.go:12: vendor calls 0\n  FAIL\n", false}},
+		"an incomplete output":                {keychain, upsCase{"  FAIL\n", "  the run's stdout is incomplete: 5 bytes dropped\n  FAIL\n", false}},
+		"a leak":                              {keychain, upsCase{"  FAIL\n", "  the run's output shows the key\n  FAIL\n", false}},
 		"another owner":                       {keychain, upsCase{"Stage 22.9", "Stage 22.8", false}},
-		"no passing run of the keychain test": {keychain, upsCase{"--- PASS", "--- SKIP", false}},
-		"it passed on another head":           {keychain, upsCase{"on " + upsFixD[:7], "on " + upsFixO[:7], false}},
-		"ten runs alone":                      {keychain + strings.Repeat(keyFails+try(bytes), 9), upsCase{ok: true}},
-		"eleven runs alone":                   {keychain + strings.Repeat(keyFails+try(bytes), 10), upsCase{}},
+		"no passing run of the keychain test": {keychain, upsCase{keyPass, "", false}},
+		"it was skipped alone":                {keychain, upsCase{"--- PASS", "--- SKIP", false}},
+		"it passed on another head":           {keychain, upsCase{onD, " on " + upsFixO[:7], false}},
+		"it passed only in a whole run":       {keychain, upsCase{keyPass, run(upsTestsA, "", 0, passes(upsKeyTest)), false}},
 		"the unmade check is not named":       {keychain, upsCase{unmade, "", false}},
+		"two failed runs, each with its file": {twice, upsCase{ok: true}},
+		"two failed runs, one file name":      {reused(twice, `out-\d+\.txt`), upsCase{}},
+		"two failed runs, one hash":           {reused(twice, `\d{64}`), upsCase{}},
+		"two failed runs, one with evidence":  {keychain, upsCase{keyPass, run(keyRun, onD, 1, fails(upsKeyTest)) + keyPass, false}},
+		"the evidence of both in one run":     {keychain, upsCase{keyPass, run(keyRun, onD, 1, fails(upsKeyTest), key(bytes), key(bytes)) + keyPass, false}},
+		"its evidence in the run that passed": {keychain, upsCase{passes(upsKeyTest), passes(upsKeyTest) + key(bytes), false}},
+		"its evidence in the item":            {keychain + key(bytes), upsCase{}},
+		"ten runs alone":                      {keychain, upsCase{keyPass, times(9, keyFail) + keyPass, true}},
+		"eleven runs alone":                   {keychain, upsCase{keyPass, times(10, keyFail) + keyPass, false}},
+		"eleven, one more passing":            {keychain, upsCase{keyPass, times(9, keyFail) + keyPass + keyPass, false}},
+		"three whole runs and ten alone":      {head + first + times(2, func() string { return run(upsTestsA, "", 1, fails(upsKeyTest), key(bytes)) }) + second + times(9, keyFail) + keyPass + keyItem, upsCase{ok: true}},
+		"a line below the first failure line": {keychain, upsCase{end, below(1), false}},
+		"the same outside the fence":          {keychain, upsCase{"  - output", "          {\"type\":\"x\"}\n  - output", false}},
+		"output in the item":                  {keychain + "  ```\n  {}\n  ```\n", upsCase{}},
+		"the block has the test's key":        {keychain + "  " + upsKeyWord + "-x\n", upsCase{}},
+		"the block has a credential's value":  {keychain + "  EXAMPLE_TOKEN=not-a-real-value\n", upsCase{}},
+		"the same, scrubbed to the name":      {keychain + "  EXAMPLE_TOKEN=<EXAMPLE_TOKEN>\n", upsCase{ok: true}},
 	} {
 		wctVerdict(t, name, upsRunsOnD(k.of(t, k.good), upsFixD, false), k.ok)
 	}
-	self := strings.Replace(keychain, bytes, "checked by the test, nothing dropped", 1)
-	wctVerdict(t, "the keychain test at D checks itself", upsRunsOnD(self, upsFixD, true), true)
-	wctVerdict(t, "it checks itself, and the PR counts by hand", upsRunsOnD(keychain, upsFixD, true), false)
-	wctVerdict(t, "it checks itself, two failures with one declaration", upsRunsOnD(self+keyFails, upsFixD, true), false)
+	for name, k := range map[string]upsCase{
+		"the keychain test at D checks itself": {ok: true},
+		"the PR counts by hand":                {checked, bytes, false},
+		"two failures with one declaration":    {keyPass, run(keyRun, onD, 1, fails(upsKeyTest)) + keyPass, false},
+		"two failures, each declared":          {keyPass, run(keyRun, onD, 1, fails(upsKeyTest), key(checked)) + keyPass, true},
+		"twenty lines of its output":           {end, below(20), true},
+		"twenty-one lines of its output":       {end, below(21), false},
+	} {
+		wctVerdict(t, "checked by itself: "+name, upsRunsOnD(k.of(t, self), upsFixD, true), k.ok)
+	}
 	const checks = "h.Stdout.Dropped() h.Stderr.Dropped() the run's output shows the key\n"
 	for src, want := range map[string]bool{checks + upsKeySays: true, upsKeySays + checks: false, "h.Stdout.Dropped()" + upsKeySays: false, checks: false} {
 		if got := upsSelfChecks(src); got != want {
@@ -217,14 +302,14 @@ func TestUpsEvidenceRunsOnD(t *testing.T) {
 		}
 	}
 	for _, test := range []string{"TestReferenceIsCurrent", "TestEveryReasonHasAStatus", "TestCataloguesEqualCommittedFiles", "TestRunWritesTheCataloguesIntoOut", "TestEgressCensus"} {
-		wctVerdict(t, test+" set aside", upsRunsOnD(strings.ReplaceAll(allowed, defender, test), upsFixD, false), false)
+		wctVerdict(t, test+" set aside", upsRunsOnD(strings.ReplaceAll(allowed, blocked, test), upsFixD, false), false)
 	}
 
-	run := mcrRun{line: "go test", out: "ok  \texample.com/internal/ui/msg\t1.0s\nok  \texample.com/internal/ui/settings\t1.0s\n"}
-	wctVerdict(t, "a command on D", upsCommand(run, "internal/ui/msg", "internal/ui/settings"), true)
-	wctVerdict(t, "a package that did not run", upsCommand(run, "internal/x/sessionshare"), false)
-	run.code = 1
-	wctVerdict(t, "a command that fails", upsCommand(run), false)
+	r := mcrRun{line: "go test", out: "ok  \texample.com/internal/ui/msg\t1.0s\nok  \texample.com/internal/ui/settings\t1.0s\n"}
+	wctVerdict(t, "a command on D", upsCommand(r, "internal/ui/msg", "internal/ui/settings"), true)
+	wctVerdict(t, "a package that did not run", upsCommand(r, "internal/x/sessionshare"), false)
+	r.code = 1
+	wctVerdict(t, "a command that fails", upsCommand(r), false)
 }
 
 func TestUpsEvidenceGateCheck(t *testing.T) {
