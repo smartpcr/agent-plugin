@@ -214,22 +214,29 @@ func TestRule10SkipsInitialisers(t *testing.T) {
 	}
 }
 
-// Rule 5 admits the forge panel's worktree controls and nothing near them:
-// another path, another method, another package of x/forge or one below the panel.
-func TestRule5AdmitsOnlyThePanelsWorktreeControls(t *testing.T) {
+// Rule 5 admits the forge panel's listed method and pattern pairs and nothing near
+// them: another method on a listed pattern, another pattern, another package of
+// x/forge or one below the panel.
+func TestRule5AdmitsOnlyThePanelsControls(t *testing.T) {
 	s := cleanSurface()
 	panel := ForgePackage + "/ui"
-	for _, p := range WorktreeControls {
-		s.Routes = append(s.Routes, Route{panel, "POST", p})
+	for _, c := range PanelControls {
+		s.Routes = append(s.Routes, Route{panel, c.Method, c.Path})
 	}
 	if got := checkSurface(s)["5"]; len(got) != 0 {
-		t.Errorf("rule 5 refuses the worktree controls: %q", got)
+		t.Errorf("rule 5 refuses the panel's controls: %q", got)
 	}
-	leave := WorktreeControls[1]
-	for _, r := range []Route{
-		{panel, "POST", "/x/forge/{sid}/refresh"}, {panel, "POST", leave + "/merge"}, {panel, "DELETE", leave},
-		{ForgePackage, "POST", leave}, {ForgePackage + "/github", "POST", leave}, {panel + "/more", "POST", leave},
-	} {
+	refused := []Route{
+		{panel, "POST", "/x/forge/{sid}/refresh"}, {panel, "POST", "/x/forge/merge"},
+		{panel, "POST", "/sessions/{sid}/worktree/leave/merge"}, {panel, "DELETE", "/sessions/{sid}/forge/refresh"},
+	}
+	for _, c := range PanelControls {
+		refused = append(refused, Route{panel, "PUT", c.Path})
+		for _, p := range []string{ForgePackage, ForgePackage + "/bind", ForgePackage + "/github", panel + "/more"} {
+			refused = append(refused, Route{p, c.Method, c.Path})
+		}
+	}
+	for _, r := range refused {
 		s := cleanSurface()
 		s.Routes = append(s.Routes, r)
 		if got := checkSurface(s)["5"]; len(got) != 1 {

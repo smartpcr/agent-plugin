@@ -1,5 +1,8 @@
-GET /x/forge/{sid}/panel
-GET /x/forge/{sid}/refresh
+DELETE /sessions/{sid}/forge/bindings
+GET /sessions/{sid}/forge
+POST /sessions/{sid}/forge/ask-create
+POST /sessions/{sid}/forge/bindings
+POST /sessions/{sid}/forge/refresh
 POST /sessions/{sid}/worktree
 POST /sessions/{sid}/worktree/leave
 POST /sessions/{sid}/worktree/restore

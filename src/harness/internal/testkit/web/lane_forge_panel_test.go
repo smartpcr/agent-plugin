@@ -22,6 +22,7 @@ import (
 	//lint:ignore scenarioimport R3 component scenario (architecture.md sec. 6.5, P-1a): internal/storage/home names the seeded home
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
+	//lint:ignore scenarioimport R3 component scenario (architecture.md sec. 6.5, P-1a): internal/testkit/stubforge is the stand-in gh the host runs, whose answers and call log the lane reads
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/stubforge"
 	//lint:ignore scenarioimport R3 component scenario (architecture.md sec. 6.5, P-1a): internal/x/forge/bind is the binding record the lane's session holds
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/forge/bind"
@@ -88,7 +89,7 @@ func seedLaneForge(t *testing.T, root, wd string) {
 // panel of a session bound to a pull request turns from pending to passing on
 // the same document after the owner presses Refresh, from a gh pr view the
 // press or the shipped polling started, with the worktree's controls beside it
-// and no request that writes but theirs.
+// and one request that is no GET but theirs: the press.
 func TestLaneForgePanelUpdatesWithoutReload(t *testing.T) {
 	stub := stubforge.Install(t)
 	stub.Script("gh", lanePullRequest("IN_PROGRESS", "")...)
@@ -149,10 +150,19 @@ func TestLaneForgePanelUpdatesWithoutReload(t *testing.T) {
 
 	ev := r.b.Evidence()
 	controls := []string{"/sessions/" + laneSession + "/worktree", "/sessions/" + laneSession + "/worktree/leave", "/sessions/" + laneSession + "/worktree/restore"}
+	presses := 0
 	for _, q := range ev.Requests {
-		if u, err := url.Parse(q.URL); q.Method != http.MethodGet && (err != nil || !slices.Contains(controls, u.Path)) {
+		u, err := url.Parse(q.URL)
+		switch {
+		case q.Method == http.MethodGet || err == nil && slices.Contains(controls, u.Path):
+		case err == nil && q.Method == http.MethodPost && u.Path == "/sessions/"+laneSession+"/forge/refresh":
+			presses++
+		default:
 			t.Errorf("the page sent %s %s", q.Method, q.URL)
 		}
+	}
+	if presses != 1 {
+		t.Errorf("the page sent %d refresh requests, want the one press", presses)
 	}
 	if len(ev.ConsoleErrors) != 0 || len(ev.Violations) != 0 {
 		t.Errorf("console errors %q, policy violations %+v", ev.ConsoleErrors, ev.Violations)

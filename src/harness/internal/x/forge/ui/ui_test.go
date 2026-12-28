@@ -7,14 +7,17 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/conversation"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/listen"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/stream"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
@@ -163,17 +166,29 @@ type app struct {
 	bind     *bind.Service
 	gh       *host
 	trees    *trees
+	views    *views.Registry
 	who      access.Principal
+	accept   string // the Accept header of do
 }
 
-func mount(t *testing.T, withTrees bool) *app {
+// setup is what stands around the panel.
+type setup struct {
+	trees bool
+	// providers are the code hosts; nil is the fake read of app.gh.
+	providers []forge.Provider
+	commands  func(*app) conversation.Commands
+}
+
+func mount(t *testing.T, withTrees bool) *app { return mountWith(t, setup{trees: withTrees}) }
+
+func mountWith(t *testing.T, with setup) *app {
 	t.Helper()
 	db := must(sqlite.Open(bg, filepath.Join(t.TempDir(), "dsh.db")))
 	t.Cleanup(func() { _ = db.Close(bg) })
 	root := testkit.Tree(t)
 	t.Cleanup(func() { root.Dispose() })
 	reg := views.New()
-	a := &app{t: t, root: root, sh: shell.New(), hub: stream.New(), who: access.OwnerPrincipal(),
+	a := &app{t: t, root: root, sh: shell.New(), hub: stream.New(), who: access.OwnerPrincipal(), views: reg,
 		sessions: session.NewService(root, db, session.Config{Folder: reg})}
 	a.routes = web.New(web.Config{}, web.Options{Origin: func() string { return origin }, Resolver: resolver{},
 		Peer: func(*http.Request) (listen.Peer, bool) { return peer{a.who}, true }})
@@ -184,19 +199,29 @@ func mount(t *testing.T, withTrees bool) *app {
 	must(shell.Key.Provide(root, a.sh))
 	must(web.Key.Provide(root, a.routes))
 	must(stream.Key.Provide(root, a.hub))
-	if withTrees {
+	if with.trees {
 		a.trees = &trees{sessions: a.sessions, views: reg, fold: must(views.Ensure(reg, worktree.FoldView()))}
 		must(worktree.Key.Provide(root, worktree.Service(a.trees)))
 	}
-	if err := a.sh.Declare(root, shell.Region{Name: sessionpanel.RegionSection, Kind: shell.List}); err != nil {
-		t.Fatal(err)
+	for _, name := range []string{sessionpanel.RegionSection, sessionpanel.RegionEnvironment} {
+		if err := a.sh.Declare(root, shell.Region{Name: name, Kind: shell.List}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if with.commands != nil {
+		must(conversation.Key.Provide(root, with.commands(a)))
 	}
 	a.use(forge.Component, forge.Config{})
 	a.use(bind.Component, bind.Config{})
 	a.forge, a.bind = must(forge.Key.Get(root)), must(bind.Key.Get(root))
 	a.gh = &host{Provider: must(github.New(cli.Config{}, egress.New(egress.Config{}), nil)), result: forge.Result{Snapshot: snapshot()}}
-	if err := a.forge.Register(root, a.gh); err != nil {
-		t.Fatal(err)
+	if with.providers == nil {
+		with.providers = []forge.Provider{a.gh}
+	}
+	for _, p := range with.providers {
+		if err := a.forge.Register(root, p); err != nil {
+			t.Fatal(err)
+		}
 	}
 	a.use(forgeui.Component, forgeui.Config{})
 	return a
@@ -262,21 +287,29 @@ func (a *app) draw(p access.Principal, id string) string {
 	return a.sh.RenderRegion(bg, env(p), sessionpanel.RegionSection, shell.Scope{Session: id}, ui.SafeHTML{}).String()
 }
 
+func (a *app) changes(id string) string {
+	return a.sh.RenderRegion(bg, env(a.who), sessionpanel.RegionEnvironment, shell.Scope{Session: id}, ui.SafeHTML{}).String()
+}
+
+// do sends a request with the form token, unless form names a _token itself.
 func (a *app) do(method, path string, htmx bool, form url.Values) *httptest.ResponseRecorder {
 	if form == nil {
 		form = url.Values{}
 	}
-	form.Set("_token", peer{a.who}.FormToken())
+	if _, ok := form["_token"]; !ok {
+		form.Set("_token", peer{a.who}.FormToken())
+	}
 	body := form.Encode()
 	if method == http.MethodGet {
 		body = ""
 	}
 	req := httptest.NewRequest(method, origin+path, strings.NewReader(body))
-	if method == http.MethodPost {
+	if method != http.MethodGet {
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		req.Header.Set("Origin", origin)
 	}
 	req.Header.Set("Referer", origin+"/sessions/s1")
+	req.Header.Set("Accept", a.accept)
 	if htmx {
 		req.Header.Set("HX-Request", "true")
 	}
@@ -297,12 +330,13 @@ func has(t *testing.T, body string, wants ...string) {
 // TestPanelRender is the panel of a recorded session with one binding and one
 // worktree (DH-D-XFORGE-6).
 func TestPanelRender(t *testing.T) {
-	a := mount(t, true)
+	a := mountWith(t, setup{trees: true, commands: func(*app) conversation.Commands { return struct{ conversation.Commands }{} }})
 	h, dir := a.session("s1"), t.TempDir()
 	a.track("s1", pr7)
 	a.enter(h, dir)
 	a.refresh()
 	got := strings.ReplaceAll(a.draw(a.who, "s1"), filepath.Join(dir, "wt"), "/repo/wt")
+	got += regexp.MustCompile(`(name="requestId" value=")[0-9a-f]{32}"`).ReplaceAllString(a.changes("s1"), `${1}REQUEST"`)
 	golden.Assert(t, "forge_panel", strings.ReplaceAll(got, "><", ">\n<")+"\n")
 
 	if s := a.draw(access.Principal{Kind: "peer", ID: "p2"}, "s1"); s != "" {
@@ -319,8 +353,9 @@ func TestCardStates(t *testing.T) {
 	h := a.session("s1")
 	body := a.draw(a.who, "s1")
 	has(t, body, `class="fg-empty"`, `id="forge-worktree" hidden></div>`)
-	if strings.Contains(body, "forge-refresh") || strings.Contains(body, "<form") {
-		t.Errorf("with nothing to read or control a control is drawn:\n%s", body)
+	has(t, body, `id="forge-add"`)
+	if strings.Contains(body, "forge-refresh") || strings.Contains(body, "fg-remove") || strings.Contains(body, "fg-undo") || strings.Count(body, "<form") != 1 {
+		t.Errorf("with nothing to read or control another control than add is drawn:\n%s", body)
 	}
 	a.track("s1", pr7)
 	d, err := bind.Type.Draft(bind.Payload{Action: bind.Tracked, URL: "https://gitlab.com/g/p/-/merge_requests/4"})
@@ -334,44 +369,76 @@ func TestCardStates(t *testing.T) {
 	}
 }
 
-// TestRefreshReadsThroughTheThrottle: the refresh control reads the bound change
-// request once per throttle period and answers without a body.
-func TestRefreshReadsThroughTheThrottle(t *testing.T) {
-	a := mount(t, true)
-	a.session("s1")
-	a.track("s1", pr7)
-	before := a.gh.count()
-	if rec := a.do("GET", "/x/forge/s1/refresh", true, nil); rec.Code != http.StatusNoContent {
-		t.Fatalf("refresh answered %d: %s", rec.Code, rec.Body)
+// refused sends form without its token and then as a caller who is not the owner:
+// both are refused before a handler acts.
+func (a *app) refused(method, path string, form url.Values) {
+	a.t.Helper()
+	bare := url.Values{"_token": nil}
+	for k, v := range form {
+		bare[k] = v
 	}
-	for end := time.Now().Add(5 * time.Second); a.gh.count() == before; time.Sleep(5 * time.Millisecond) {
-		if time.Now().After(end) {
-			t.Fatal("the press read nothing")
-		}
+	if rec := a.do(method, path, false, bare); rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "web/forgery") {
+		a.t.Errorf("%s %s without the form token answered %d: %s", method, path, rec.Code, rec.Body)
 	}
-	a.refresh() // joins or follows the press's read, so its end is seen
-	read := a.gh.count()
-	if rec := a.do("GET", "/x/forge/s1/refresh", false, nil); rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/sessions/s1" {
-		t.Errorf("a press without the script answered %d to %q", rec.Code, rec.Header().Get("Location"))
-	}
-	time.Sleep(50 * time.Millisecond)
-	if n := a.gh.count(); n != read {
-		t.Errorf("a press inside the throttle read %d more", n-read)
-	}
-	if rec := a.do("GET", "/x/forge/s1/panel", true, nil); rec.Code != http.StatusOK {
-		t.Errorf("the panel fragment answered %d", rec.Code)
-	} else {
-		has(t, rec.Body.String(), `id="forge-cards"`, `data-checks="pending"`)
-	}
+	owner := a.who
 	a.who = access.Principal{Kind: "peer", ID: "p2"}
-	for _, x := range [][2]string{{"GET", "/x/forge/s1/panel"}, {"GET", "/x/forge/s1/refresh"}, {"POST", "/sessions/s1/worktree/leave"}} {
-		if rec := a.do(x[0], x[1], true, nil); rec.Code != http.StatusForbidden && rec.Code != http.StatusNotFound {
-			t.Errorf("a non-owner's %s %s answered %d", x[0], x[1], rec.Code)
+	defer func() { a.who = owner }()
+	if rec := a.do(method, path, false, form); rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "access/denied") {
+		a.t.Errorf("a non-owner's %s %s answered %d: %s", method, path, rec.Code, rec.Body)
+	}
+}
+
+// TestRefreshReadsThroughTheThrottle: the owner's press reads the bound change
+// request once per throttle period; no one else's, and no GET, reads anything.
+func TestRefreshReadsThroughTheThrottle(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a := mount(t, true)
+		a.session("s1")
+		a.track("s1", pr7)
+		const path = "/sessions/s1/forge/refresh"
+		synctest.Wait()
+		before := a.gh.count()
+		reads := func(what string, want int) {
+			t.Helper()
+			synctest.Wait() // every read a press started has ended
+			if n := a.gh.count() - before; n != want {
+				t.Errorf("after %s the change request was read %d times, want %d", what, n, want)
+			}
 		}
-	}
-	if len(a.trees.calls) != 0 {
-		t.Errorf("a non-owner's control reached Git: %v", a.trees.calls)
-	}
+		a.refused("POST", path, nil)
+		a.refused("POST", "/sessions/s1/worktree/leave", nil)
+		if rec := a.do("GET", path, false, nil); rec.Code != http.StatusNotFound && rec.Code != http.StatusMethodNotAllowed {
+			t.Errorf("a GET of the refresh path answered %d", rec.Code)
+		}
+		if rec := a.do("POST", path, true, url.Values{"url": {pr7}}); rec.Code != http.StatusUnprocessableEntity {
+			t.Errorf("a refresh with a field answered %d", rec.Code)
+		}
+		reads("the refused requests", 0)
+		if len(a.trees.calls) != 0 {
+			t.Errorf("a refused control reached Git: %v", a.trees.calls)
+		}
+		if rec := a.do("POST", path, true, nil); rec.Code != http.StatusNoContent {
+			t.Fatalf("refresh answered %d: %s", rec.Code, rec.Body)
+		}
+		reads("the first press", 1)
+		if rec := a.do("POST", path, false, nil); rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/sessions/s1" {
+			t.Errorf("a press without the script answered %d to %q", rec.Code, rec.Header().Get("Location"))
+		}
+		reads("a press inside the throttle", 1)
+		<-time.After(10 * time.Second) // virtual: the throttle period ends
+		a.do("POST", path, true, nil)
+		reads("a press after it", 2)
+
+		if rec := a.do("GET", "/sessions/s1/forge", true, nil); rec.Code != http.StatusOK {
+			t.Errorf("the panel answered %d", rec.Code)
+		} else {
+			has(t, rec.Body.String(), `id="forge-cards"`, `data-checks="pending"`, `action="/sessions/s1/forge/refresh"`, `name="_token" value="form-`)
+		}
+		a.who = access.Principal{Kind: "peer", ID: "p2"}
+		if rec := a.do("GET", "/sessions/s1/forge", true, nil); rec.Code != http.StatusForbidden {
+			t.Errorf("a non-owner's panel answered %d", rec.Code)
+		}
+	})
 }
 
 // TestWorktreeControls: each control reaches the worktree service, except create
@@ -478,52 +545,54 @@ func (w *wire) raw() string {
 // TestOpenPanelFollows: an open page is sent a card whose status changed, a
 // worktree the session entered or left and a cleanup, each in its own region.
 func TestOpenPanelFollows(t *testing.T) {
-	a := mount(t, true)
-	h := a.session("s1")
-	a.track("s1", pr7)
-	w := &wire{}
-	c, err := a.hub.Connect(bg, stream.Request{Tab: a.hub.NewTab(a.who).ID(), Kind: stream.KindSession, Session: "s1",
-		Journal: journal{make(chan event.Record)}, Principal: a.who, Env: env(a.who), Writer: w})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(c.Close)
-	wait := func(what, want string) {
-		t.Helper()
-		for end := time.Now().Add(10 * time.Second); !strings.Contains(w.raw(), want); time.Sleep(5 * time.Millisecond) {
-			if time.Now().After(end) {
-				t.Fatalf("timed out waiting for %s; the stream wrote:\n%s", what, w.raw())
+	synctest.Test(t, func(t *testing.T) {
+		a := mount(t, true)
+		h := a.session("s1")
+		a.track("s1", pr7)
+		w := &wire{}
+		c, err := a.hub.Connect(bg, stream.Request{Tab: a.hub.NewTab(a.who).ID(), Kind: stream.KindSession, Session: "s1",
+			Journal: journal{make(chan event.Record)}, Principal: a.who, Env: env(a.who), Writer: w})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(c.Close)
+		wait := func(what, want string) {
+			t.Helper()
+			synctest.Wait()
+			if !strings.Contains(w.raw(), want) {
+				t.Fatalf("the stream did not write %s; it wrote:\n%s", what, w.raw())
 			}
 		}
-	}
-	wait("the first read of the card", `data-checks="pending"`)
-	wait("the controls", `id="forge-worktree" hx-swap-oob="true"`)
+		wait("the first read of the card", `data-checks="pending"`)
+		wait("the refresh form with its token", `hx-post="/sessions/s1/forge/refresh" hx-swap="none"><input type="hidden" name="_token" value="form-`)
+		wait("the controls", `id="forge-worktree" hx-swap-oob="true"`)
 
-	next := snapshot()
-	next.Checks = forge.ChecksPassing
-	a.gh.set(forge.Result{Snapshot: next})
-	drawn := strings.Count(w.raw(), `id="forge-worktree"`)
-	a.refresh()
-	wait("the passing checks", `data-checks="passing"`)
-	if n := strings.Count(w.raw(), `id="forge-worktree"`); n != drawn {
-		t.Errorf("a status redrew the controls, and with them a name being typed")
-	}
+		next := snapshot()
+		next.Checks = forge.ChecksPassing
+		a.gh.set(forge.Result{Snapshot: next})
+		drawn := strings.Count(w.raw(), `id="forge-worktree"`)
+		a.refresh()
+		wait("the passing checks", `data-checks="passing"`)
+		if n := strings.Count(w.raw(), `id="forge-worktree"`); n != drawn {
+			t.Errorf("a status redrew the controls, and with them a name being typed")
+		}
 
-	a.enter(h, t.TempDir())
-	wait("the entered worktree", `data-worktree=`)
-	a.trees.mu.Lock()
-	a.trees.pending = []worktree.Op{{ID: "op9", State: worktree.Uncertain, Path: "/repo/x"}}
-	a.trees.mu.Unlock()
-	worktree.CleanupChanged.Notify(a.root, worktree.CleanupArgs{Session: "s1", Op: "op9"})
-	wait("the cleanup", `data-op="op9"`)
+		a.enter(h, t.TempDir())
+		wait("the entered worktree", `data-worktree=`)
+		a.trees.mu.Lock()
+		a.trees.pending = []worktree.Op{{ID: "op9", State: worktree.Uncertain, Path: "/repo/x"}}
+		a.trees.mu.Unlock()
+		worktree.CleanupChanged.Notify(a.root, worktree.CleanupArgs{Session: "s1", Op: "op9"})
+		wait("the cleanup", `data-op="op9"`)
 
-	// Controls that cannot be read leave the cards following.
-	a.trees.broken.Store(true)
-	next.Checks = forge.ChecksFailing
-	a.gh.set(forge.Result{Snapshot: next})
-	a.refresh()
-	wait("the failing checks", `data-checks="failing"`)
-	if s := a.draw(a.who, "s1"); strings.Contains(s, "the fold is broken") {
-		t.Errorf("an internal failure is shown: %s", s)
-	}
+		// Controls that cannot be read leave the cards following.
+		a.trees.broken.Store(true)
+		next.Checks = forge.ChecksFailing
+		a.gh.set(forge.Result{Snapshot: next})
+		a.refresh()
+		wait("the failing checks", `data-checks="failing"`)
+		if s := a.draw(a.who, "s1"); strings.Contains(s, "the fold is broken") {
+			t.Errorf("an internal failure is shown: %s", s)
+		}
+	})
 }

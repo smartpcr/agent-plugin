@@ -113,7 +113,7 @@ func (p *panel) follow(owner *cordis.Context, sub stream.Subscription) {
 	var cards *Cards
 	var ctl *Controls
 	for {
-		if next, err := p.cards(ctx, sid); err != nil {
+		if next, err := p.cards(ctx, sid, rq.FormToken); err != nil {
 			p.missed(sub, "change requests", err)
 		} else if cards == nil || !reflect.DeepEqual(next, *cards) {
 			cards = &next

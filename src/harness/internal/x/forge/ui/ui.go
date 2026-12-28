@@ -1,20 +1,25 @@
 // Package forgeui is the forge panel (DH-D-XFORGE-6, C212): a section of the
 // session panel with a status card for each change request the session works on
-// and the controls of its Git worktree.
+// and the controls of its Git worktree, and the panel's local-changes row.
 //
-// It writes nothing to a code host (DH-ADR-38). Its own routes only read; the
-// worktree controls change the user's local repository alone, and archtest's rule 5
-// names each of them.
+// It writes nothing to a code host (DH-ADR-38). A refresh only reads one, adding
+// and removing a card change the session's own log, asking for a change request
+// queues a message to the agent, and the worktree controls change the user's local
+// repository. archtest's rule 5 names each of these routes (P-259).
 package forgeui
 
 import (
 	"cmp"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"fmt"
 	"html/template"
 	"net/url"
 
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/conversation"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/views"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/kit"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/msg"
@@ -25,8 +30,11 @@ import (
 
 // Cards is the drawn list of change requests. OOB marks a redraw the stream sends.
 type Cards struct {
-	Session  session.ID
-	Items    []bind.Item
+	Session session.ID
+	Token   string
+	Items   []bind.Item
+	// Removed are the addresses the session itself dismissed: each offers undo.
+	Removed  []string
 	Failures []Lookup
 	OOB      bool
 }
@@ -34,8 +42,43 @@ type Cards struct {
 // Lookup is a branch whose change request could not be looked up.
 type Lookup struct{ Repository, Branch, Error string }
 
-// Refresh is the path of the refresh control.
-func (c Cards) Refresh() string { return "/x/forge/" + url.PathEscape(string(c.Session)) + "/refresh" }
+func panelPath(id session.ID, suffix string) string {
+	return "/sessions/" + url.PathEscape(string(id)) + "/forge" + suffix
+}
+
+// Refresh and Bindings are the paths of the refresh control and of the undo of a
+// removed card.
+func (c Cards) Refresh() string  { return panelPath(c.Session, "/refresh") }
+func (c Cards) Bindings() string { return panelPath(c.Session, "/bindings") }
+
+// Remove is where i's card is removed, or "" for a card only a subagent bound,
+// which the session cannot dismiss. htmx sends a DELETE's fields in its URL.
+func (c Cards) Remove(i bind.Item) string {
+	if i.Session != c.Session {
+		return ""
+	}
+	return c.Bindings() + "?" + url.Values{"url": {i.URL}}.Encode()
+}
+
+// Add is the "add by link" form, apart from the cards: a status that changes does
+// not redraw an address being typed.
+type Add struct {
+	Session session.ID
+	Token   string
+}
+
+// Bindings is the path of the form.
+func (a Add) Bindings() string { return panelPath(a.Session, "/bindings") }
+
+// Changes is the local-changes row, with the control that asks the agent for a
+// change request. RequestID is the form's own: pressing it again sends nothing new.
+type Changes struct {
+	Session          session.ID
+	Token, RequestID string
+}
+
+// Ask is the path of the control.
+func (c Changes) Ask() string { return panelPath(c.Session, "/ask-create") }
 
 // Controls is the drawn state of the session's worktree. It is a region of its
 // own, so a status that changes does not redraw a name being typed.
@@ -81,13 +124,16 @@ var texts = map[string]msg.Key{
 // A title, a branch and a failure come from outside: the templates escape them.
 const (
 	cards = `{{define "forge/cards"}}<div class="fg-cards" id="forge-cards"{{if .OOB}} hx-swap-oob="true"{{end}}>` +
-		`{{if .Items}}<ul class="fg-list">{{range .Items}}{{template "forge/card" .}}{{end}}</ul>` +
-		`<form class="fg-refresh" method="get" action="{{.Refresh}}" hx-get="{{.Refresh}}" hx-swap="none">` +
+		`{{if .Items}}<ul class="fg-list">{{range .Items}}<li class="fg-card" data-ref="{{.Ref.Key}}"{{with .Update.Snapshot}} data-state="{{.State}}" data-checks="{{.Checks}}"{{end}}>{{template "forge/card" .}}` +
+		`{{with $.Remove .}}<button type="button" class="k-button fg-remove" data-size="sm" hx-delete="{{.}}" hx-swap="none"><span class="k-button-label">{{t "forge.remove"}}</span></button>{{end}}</li>{{end}}</ul>` +
+		`<form class="fg-refresh" method="post" action="{{.Refresh}}" hx-post="{{.Refresh}}" hx-swap="none"><input type="hidden" name="_token" value="{{.Token}}">` +
 		`<button type="submit" id="forge-refresh" class="k-button" data-size="sm"><span class="k-button-label">{{t "forge.refresh"}}</span></button></form>` +
 		`{{else}}<p class="fg-empty">{{t "forge.empty"}}</p>{{end}}` +
+		`{{range .Removed}}<form class="fg-undo" method="post" action="{{$.Bindings}}" hx-post="{{$.Bindings}}" hx-swap="none"><input type="hidden" name="_token" value="{{$.Token}}"><input type="hidden" name="url" value="{{.}}">` +
+		`<span>{{t "forge.removed"}} {{.}}</span> <button type="submit" class="k-button" data-size="sm"><span class="k-button-label">{{t "forge.undo"}}</span></button></form>{{end}}` +
 		`{{range .Failures}}<p class="fg-failure" role="note">{{t "forge.lookup-failed" .Branch .Repository}} {{.Error}}</p>{{end}}</div>{{end}}`
 
-	card = `{{define "forge/card"}}<li class="fg-card" data-ref="{{.Ref.Key}}"{{with .Update.Snapshot}} data-state="{{.State}}" data-checks="{{.Checks}}"{{end}}>` +
+	card = `{{define "forge/card"}}` +
 		`<a class="fg-link" href="{{.URL}}" target="_blank" rel="noopener noreferrer">{{if .Known}}{{.Ref.Path}}#{{.Ref.Number}}{{else}}{{.URL}}{{end}}</a>` +
 		`{{with .Update.Snapshot}} <span class="fg-title">{{.Title}}</span><ul class="fg-status">` +
 		`<li class="fg-state">{{t (text "state" .State)}}</li><li class="fg-checks">{{t (text "checks" .Checks)}}</li>` +
@@ -96,7 +142,15 @@ const (
 		`{{with .UnresolvedThreads}}<li class="fg-threads">{{t "forge.threads" (deref .)}}</li>{{end}}` +
 		`{{if .LinkedIssues}}<li class="fg-issues">{{t "forge.issues"}}{{range .LinkedIssues}} <span>{{.}}</span>{{end}}</li>{{end}}</ul>` +
 		`{{else}}{{if not .Known}} <span class="fg-unread">{{t "forge.no-provider"}}</span>{{else if not .Update.Failure}} <span class="fg-unread">{{t "forge.loading"}}</span>{{end}}{{end}}` +
-		`{{with .Update.Failure}}<p class="fg-failure" role="note">{{t "forge.read-failed"}} {{.Message}}{{if .SignIn}} <code>{{.SignIn}}</code>{{end}}</p>{{end}}</li>{{end}}`
+		`{{with .Update.Failure}}<p class="fg-failure" role="note">{{t "forge.read-failed"}} {{.Message}}{{if .SignIn}} <code>{{.SignIn}}</code>{{end}}</p>{{end}}{{end}}`
+
+	add = `{{define "forge/add"}}<form class="fg-add" id="forge-add" method="post" action="{{.Bindings}}" hx-post="{{.Bindings}}" hx-target="this" hx-swap="outerHTML"><input type="hidden" name="_token" value="{{.Token}}">` +
+		`<div class="k-field"><label class="k-field-label" for="forge-add-url">{{t "forge.add.url"}}</label><input class="k-input" type="url" id="forge-add-url" name="url" required maxlength="2048" autocomplete="off"></div>` +
+		`<button type="submit" class="k-button" data-size="sm"><span class="k-button-label">{{t "forge.add"}}</span></button></form>{{end}}`
+
+	changes = `{{define "forge/changes"}}<div class="sp-row" data-row="changes" id="forge-changes"><dt>{{t "forge.changes"}}</dt><dd>` +
+		`<form class="fg-ask" method="post" action="{{.Ask}}" hx-post="{{.Ask}}" hx-target="#forge-changes" hx-swap="outerHTML"><input type="hidden" name="_token" value="{{.Token}}"><input type="hidden" name="requestId" value="{{.RequestID}}">` +
+		`<button type="submit" id="forge-ask" class="k-button" data-size="sm"><span class="k-button-label">{{t "forge.ask"}}</span></button></form></dd></div>{{end}}`
 
 	controls = `{{define "forge/controls"}}<div class="fg-worktree" id="forge-worktree"{{if .OOB}} hx-swap-oob="true"{{end}}{{if not .Available}} hidden></div>{{else}}>` +
 		`<h4 class="fg-worktree-title">{{t "forge.worktree"}}</h4>` +
@@ -114,12 +168,13 @@ const (
 		`<button type="submit" class="k-button" data-size="sm"><span class="k-button-label">{{t "forge.worktree.restore"}}</span></button></form>{{end}}</div>{{end}}</div>{{end}}{{end}}`
 
 	section = `{{define "forge/section"}}<section class="sp-section forge-panel" id="sp-forge" aria-label="{{t "forge.title"}}">` +
-		`<h3 class="sp-section-title">{{t "forge.title"}}</h3>{{template "forge/cards" .Cards}}{{template "forge/controls" .Controls}}</section>{{end}}`
+		`<h3 class="sp-section-title">{{t "forge.title"}}</h3>{{template "forge/cards" .Cards}}{{template "forge/add" .Add}}{{template "forge/controls" .Controls}}</section>{{end}}`
 )
 
 // Panel is the whole section.
 type Panel struct {
 	Cards    Cards
+	Add      Add
 	Controls Controls
 }
 
@@ -127,9 +182,11 @@ var (
 	set = template.Must(kit.Template("forge").Funcs(template.FuncMap{
 		"text":  func(kind string, v any) msg.Key { return cmp.Or(texts[kind+"."+fmt.Sprint(v)], msg.ForgeUnknown) },
 		"deref": func(n *int) int { return *n },
-	}).Parse(card + cards + controls + section))
+	}).Parse(card + cards + add + changes + controls + section))
 	sectionView  = ui.Register[Panel]("forge/section", set)
 	cardsView    = ui.Register[Cards]("forge/cards", set)
+	addView      = ui.Register[Add]("forge/add", set)
+	changesView  = ui.Register[Changes]("forge/changes", set)
 	controlsView = ui.Register[Controls]("forge/controls", set)
 )
 
@@ -138,6 +195,9 @@ type panel struct {
 	bind      *bind.Service
 	forge     forge.Service
 	sessions  session.Service
+	folds     *views.Registry
+	bound     views.Handle[bind.Bindings]
+	commands  func() (conversation.Commands, bool)
 	worktrees func() (worktree.Service, bool)
 	wake      wakers
 	presses   throttle
@@ -145,16 +205,61 @@ type panel struct {
 }
 
 // cards reads what the session works on.
-func (p *panel) cards(ctx context.Context, sid session.ID) (Cards, error) {
+func (p *panel) cards(ctx context.Context, sid session.ID, token string) (Cards, error) {
 	l, err := p.bind.ChangeRequests(ctx, sid)
 	if err != nil {
 		return Cards{}, err
 	}
-	c := Cards{Session: sid, Items: l.Items}
+	c := Cards{Session: sid, Token: token, Items: l.Items}
+	if err := p.read(ctx, sid, func(s session.ReadSession) error {
+		snap, err := p.folds.Read(ctx, s, bind.FoldKey)
+		if err != nil {
+			return err
+		}
+		bs, err := p.bound.Get(snap)
+		for _, b := range bs {
+			if b.Dismissed {
+				c.Removed = append(c.Removed, b.URL)
+			}
+		}
+		return err
+	}); err != nil {
+		return Cards{}, err
+	}
 	for _, f := range l.Failures {
 		c.Failures = append(c.Failures, Lookup{Repository: f.Repository.Path, Branch: f.Branch, Error: f.Err.Error()})
 	}
 	return c, nil
+}
+
+// read gives fn the live session, or the stored one.
+func (p *panel) read(ctx context.Context, sid session.ID, fn func(session.ReadSession) error) error {
+	if s, ok := p.sessions.Get(sid); ok {
+		return fn(s)
+	}
+	s, done, err := p.sessions.OpenRead(ctx, sid)
+	if err != nil {
+		return err
+	}
+	defer done()
+	return fn(s)
+}
+
+// section reads the whole panel.
+func (p *panel) section(ctx context.Context, sid session.ID, token string) (Panel, error) {
+	cs, err := p.cards(ctx, sid, token)
+	if err != nil {
+		return Panel{}, err
+	}
+	ct, err := p.controls(ctx, sid, token)
+	return Panel{Cards: cs, Add: Add{Session: sid, Token: token}, Controls: ct}, err
+}
+
+// changesRow is a local-changes row whose form asks under a request id of its own.
+func changesRow(sid session.ID, token string) Changes {
+	var b [16]byte
+	_, _ = rand.Read(b[:])
+	return Changes{Session: sid, Token: token, RequestID: hex.EncodeToString(b[:])}
 }
 
 // controls reads the session's worktree and whether a turn was or is open.

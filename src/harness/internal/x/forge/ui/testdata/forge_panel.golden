@@ -14,14 +14,28 @@
 <li class="fg-issues">Linked issues: <span>#3</span>
 </li>
 </ul>
+<button type="button" class="k-button fg-remove" data-size="sm" hx-delete="/sessions/s1/forge/bindings?url=https%3A%2F%2Fgithub.com%2Fo%2Fr%2Fpull%2F7" hx-swap="none">
+<span class="k-button-label">Remove</span>
+</button>
 </li>
 </ul>
-<form class="fg-refresh" method="get" action="/x/forge/s1/refresh" hx-get="/x/forge/s1/refresh" hx-swap="none">
+<form class="fg-refresh" method="post" action="/sessions/s1/forge/refresh" hx-post="/sessions/s1/forge/refresh" hx-swap="none">
+<input type="hidden" name="_token" value="form-">
 <button type="submit" id="forge-refresh" class="k-button" data-size="sm">
 <span class="k-button-label">Refresh</span>
 </button>
 </form>
 </div>
+<form class="fg-add" id="forge-add" method="post" action="/sessions/s1/forge/bindings" hx-post="/sessions/s1/forge/bindings" hx-target="this" hx-swap="outerHTML">
+<input type="hidden" name="_token" value="form-">
+<div class="k-field">
+<label class="k-field-label" for="forge-add-url">Add by link</label>
+<input class="k-input" type="url" id="forge-add-url" name="url" required maxlength="2048" autocomplete="off">
+</div>
+<button type="submit" class="k-button" data-size="sm">
+<span class="k-button-label">Add</span>
+</button>
+</form>
 <div class="fg-worktree" id="forge-worktree">
 <h4 class="fg-worktree-title">Git worktree</h4>
 <p class="fg-current" data-worktree="/repo/wt">
@@ -35,3 +49,15 @@
 </form>
 </div>
 </section>
+<div class="sp-row" data-row="changes" id="forge-changes">
+<dt>Local changes</dt>
+<dd>
+<form class="fg-ask" method="post" action="/sessions/s1/forge/ask-create" hx-post="/sessions/s1/forge/ask-create" hx-target="#forge-changes" hx-swap="outerHTML">
+<input type="hidden" name="_token" value="form-">
+<input type="hidden" name="requestId" value="REQUEST">
+<button type="submit" id="forge-ask" class="k-button" data-size="sm">
+<span class="k-button-label">Ask the agent to create a change request</span>
+</button>
+</form>
+</dd>
+</div>

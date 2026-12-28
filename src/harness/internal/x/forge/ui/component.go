@@ -11,10 +11,12 @@ import (
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/catalog"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/host/conversation"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/stream"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/views"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/msg"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/sessionpanel"
@@ -32,6 +34,8 @@ const (
 	Name = "x.forge.ui"
 	// SectionOrder places the section after the session panel's work sections.
 	SectionOrder = 60
+	// ChangesOrder places the local-changes row in the Environment section.
+	ChangesOrder = 60
 	// Topic is the section's stream topic.
 	Topic = "forge.panel"
 	// controlTimeout bounds a worktree control: Git may check out a large tree,
@@ -54,7 +58,8 @@ func Item() catalog.Item {
 }
 
 // Component is x.forge.ui (C212), off by default: only x.forge.yml, turned on,
-// mounts it. The worktree service is optional: without it no control is drawn.
+// mounts it. The worktree service and the conversation commands are optional:
+// without one its controls are not drawn.
 var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error {
 	if cfg.RefreshThrottle < 0 {
 		return fmt.Errorf("%s: refreshThrottle must be positive, not %s", Name, cfg.RefreshThrottle)
@@ -63,6 +68,7 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 		cfg.RefreshThrottle = 10 * time.Second
 	}
 	p := &panel{presses: throttle{every: cfg.RefreshThrottle}, log: ctx.Logger().Errorf,
+		commands:  func() (conversation.Commands, bool) { return conversation.Key.Lookup(ctx) },
 		worktrees: func() (worktree.Service, bool) { return worktree.Key.Lookup(ctx) }}
 	var err error
 	if p.bind, err = bind.Key.Get(ctx); err != nil {
@@ -72,6 +78,12 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 		return err
 	}
 	if p.sessions, err = session.Key.Get(ctx); err != nil {
+		return err
+	}
+	if p.folds, err = views.Key.Get(ctx); err != nil {
+		return err
+	}
+	if p.bound, err = views.Ensure(p.folds, bind.Fold()); err != nil {
 		return err
 	}
 	sh, err := shell.Key.Get(ctx)
@@ -108,53 +120,72 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 	if _, err := routes.Handle(ctx, p.routes(ctx.Lifetime())...); err != nil {
 		return err
 	}
-	return work.Contribute(ctx, sh, []shell.Contribution{{Region: sessionpanel.RegionSection, ID: Name, Order: SectionOrder, Render: p.render}})
-}, cordis.WithInject(bind.Key.Name(), forge.Key.Name(), session.Key.Name(), shell.Key.Name(), web.Key.Name(), stream.Key.Name()))
+	return work.Contribute(ctx, sh, []shell.Contribution{
+		{Region: sessionpanel.RegionSection, ID: Name, Order: SectionOrder, Render: p.render},
+		{Region: sessionpanel.RegionEnvironment, ID: Name + ".changes", Order: ChangesOrder, Render: p.renderChanges},
+	})
+}, cordis.WithInject(bind.Key.Name(), forge.Key.Name(), session.Key.Name(), views.Key.Name(), shell.Key.Name(), web.Key.Name(), stream.Key.Name()))
 
 // render draws the section for the owner on a session page.
 func (p *panel) render(ctx context.Context, rq ui.Req, sc shell.Scope, _ ui.SafeHTML) (ui.SafeHTML, error) {
-	if sc.Session == "" || !(access.Principal{Kind: rq.Principal.Kind, ID: rq.Principal.ID}).IsOwner() {
+	if !ownPage(rq, sc) {
 		return ui.SafeHTML{}, nil
 	}
-	sid := session.ID(sc.Session)
-	cs, err := p.cards(ctx, sid)
+	s, err := p.section(ctx, session.ID(sc.Session), rq.FormToken)
 	if err != nil {
 		return ui.SafeHTML{}, err
 	}
-	ct, err := p.controls(ctx, sid, rq.FormToken)
-	if err != nil {
+	return sectionView.HTML(rq, s)
+}
+
+// renderChanges draws the local-changes row where the agent can be asked for a
+// change request: on the page of a root session, with a conversation to ask in.
+func (p *panel) renderChanges(ctx context.Context, rq ui.Req, sc shell.Scope, _ ui.SafeHTML) (ui.SafeHTML, error) {
+	if _, ok := p.commands(); !ok || !ownPage(rq, sc) {
+		return ui.SafeHTML{}, nil
+	}
+	sid, subagent := session.ID(sc.Session), false
+	if err := p.read(ctx, sid, func(s session.ReadSession) error {
+		subagent = s.Header().Origin == "subagent"
+		return nil
+	}); err != nil || subagent {
 		return ui.SafeHTML{}, err
 	}
-	return sectionView.HTML(rq, Panel{Cards: cs, Controls: ct})
+	return changesView.HTML(rq, changesRow(sid, rq.FormToken))
+}
+
+func ownPage(rq ui.Req, sc shell.Scope) bool {
+	return sc.Session != "" && (access.Principal{Kind: rq.Principal.Kind, ID: rq.Principal.ID}).IsOwner()
 }
 
 type createForm struct {
 	Name string `json:"name,omitempty" dsh:"max=64"`
 	From string `json:"from,omitempty" dsh:"max=255"`
 }
-type leaveForm struct{}
+
+// emptyForm refuses any field but the form token.
+type emptyForm struct{}
+
+// bindingForm is the address as it came; bind judges it. A DELETE of htmx has it
+// in the URL's query instead of the body.
+type bindingForm struct {
+	URL string `json:"url,omitempty" dsh:"max=2048"`
+}
+type askForm struct {
+	RequestID string `json:"requestId" dsh:"min=1,max=128"`
+}
 type restoreForm struct {
 	Op string `json:"op" dsh:"required,max=128"`
 }
 
-// routes are the panel's two reads and the three worktree controls, all the
-// owner's only. A read of a code host runs on life, not on the request, so a
-// slow CLI holds no request open; the stream draws what it finds.
+// routes are the panel and its controls, all the owner's only; archtest's rule 5
+// lists each that is no GET. A read of a code host runs on life, not on the
+// request, so a slow CLI holds no request open; the stream draws what it finds.
 func (p *panel) routes(life context.Context) []web.Route {
-	read := func(name, path string, h func(*web.Request, Cards) web.Response) web.Route {
-		return web.Route{Name: name, Method: http.MethodGet, Pattern: "/x/forge/{sid}/" + path, Kind: web.Fragment,
-			Access: access.On(access.Session("sid")),
-			Handle: ownersOnly(func(rq *web.Request, sid session.ID) web.Response {
-				cs, err := p.cards(rq.Context(), sid)
-				if err != nil {
-					return p.refuse(rq, err)
-				}
-				return h(rq, cs)
-			})}
-	}
+	sid := access.On(access.Session("sid"))
 	control := func(name, path string, form any, h func(*web.Request, worktree.Service, session.ID) error) web.Route {
 		return web.Route{Name: name, Method: http.MethodPost, Pattern: "/sessions/{sid}/worktree" + path, Kind: web.Action,
-			Access: access.On(access.Session("sid")), Form: form, Limits: web.Limits{HandlerTimeout: controlTimeout},
+			Access: sid, Form: form, Limits: web.Limits{HandlerTimeout: controlTimeout},
 			Handle: ownersOnly(func(rq *web.Request, sid session.ID) web.Response {
 				ws, ok := p.worktrees()
 				if !ok {
@@ -167,18 +198,38 @@ func (p *panel) routes(life context.Context) []web.Route {
 			})}
 	}
 	return []web.Route{
-		read("forge.panel", "panel", func(_ *web.Request, cs Cards) web.Response { return web.View(cardsView, cs) }),
-		read("forge.refresh", "refresh", func(rq *web.Request, cs Cards) web.Response {
-			if p.presses.allow(cs.Session, time.Now()) {
-				for _, it := range cs.Items {
-					if it.Known {
-						// A read that fails is the card's own Failure.
-						go func() { _ = p.forge.Refresh(life, it.Ref) }()
+		{Name: "forge.panel", Method: http.MethodGet, Pattern: "/sessions/{sid}/forge", Kind: web.Fragment, Access: sid,
+			Handle: ownersOnly(func(rq *web.Request, sid session.ID) web.Response {
+				s, err := p.section(rq.Context(), sid, rq.Env().FormToken)
+				if err != nil {
+					return p.refuse(rq, err)
+				}
+				return web.View(sectionView, s)
+			})},
+		{Name: "forge.refresh", Method: http.MethodPost, Pattern: "/sessions/{sid}/forge/refresh", Kind: web.Action, Access: sid, Form: &emptyForm{},
+			Handle: ownersOnly(func(rq *web.Request, sid session.ID) web.Response {
+				l, err := p.bind.ChangeRequests(rq.Context(), sid)
+				if err != nil {
+					return p.refuse(rq, err)
+				}
+				if p.presses.allow(sid, time.Now()) {
+					for _, it := range l.Items {
+						if it.Known {
+							// A read that fails is the card's own Failure.
+							go func() { _ = p.forge.Refresh(life, it.Ref) }()
+						}
 					}
 				}
-			}
-			return done(rq)
-		}),
+				return done(rq)
+			})},
+		{Name: "forge.bindings.add", Method: http.MethodPost, Pattern: "/sessions/{sid}/forge/bindings", Kind: web.Action, Access: sid, Form: &bindingForm{},
+			Handle: ownersOnly(p.binding(false))},
+		{Name: "forge.bindings.remove", Method: http.MethodDelete, Pattern: "/sessions/{sid}/forge/bindings", Kind: web.Action, Access: sid, Form: &bindingForm{},
+			Handle: ownersOnly(p.binding(true))},
+		// The rule and the activation are session.prompt's: whoever may resume the agent
+		// there may here, and the message is still the owner's only.
+		{Name: "forge.ask-create", Method: http.MethodPost, Pattern: "/sessions/{sid}/forge/ask-create", Kind: web.Action,
+			Access: sid, Form: &askForm{}, Activation: web.MayResume, Handle: ownersOnly(p.ask)},
 		control("forge.worktree.create", "", &createForm{}, func(rq *web.Request, ws worktree.Service, sid session.ID) error {
 			f, bad := web.FormAs[*createForm](rq)
 			if bad != nil {
@@ -194,7 +245,7 @@ func (p *panel) routes(life context.Context) []web.Route {
 			_, err = ws.Create(rq.Context(), sid, worktree.CreateRequest{Name: f.Name, From: f.From})
 			return err
 		}),
-		control("forge.worktree.leave", "/leave", &leaveForm{}, func(rq *web.Request, ws worktree.Service, sid session.ID) error {
+		control("forge.worktree.leave", "/leave", &emptyForm{}, func(rq *web.Request, ws worktree.Service, sid session.ID) error {
 			_, busy, err := p.turns(rq.Context(), sid)
 			if err != nil {
 				return err
@@ -215,6 +266,55 @@ func (p *panel) routes(life context.Context) []web.Route {
 			return err
 		}),
 	}
+}
+
+// binding hands the address as it came to bind, to track it or to dismiss it.
+func (p *panel) binding(remove bool) func(*web.Request, session.ID) web.Response {
+	return func(rq *web.Request, sid session.ID) web.Response {
+		f, bad := web.FormAs[*bindingForm](rq)
+		if bad != nil {
+			return bad
+		}
+		act, address := p.bind.Track, f.URL
+		if remove {
+			act = p.bind.Dismiss
+			if u := rq.URL(); address == "" {
+				address = u.Query().Get("url")
+			}
+		}
+		if err := act(rq.Context(), sid, address); err != nil {
+			return p.refuse(rq, err)
+		}
+		if !remove && rq.Header("HX-Request") == "true" {
+			// The add form comes back empty; an undo swaps nothing in.
+			return web.View(addView, Add{Session: sid, Token: rq.Env().FormToken})
+		}
+		return done(rq)
+	}
+}
+
+// ask queues the catalogue's one request to the agent. The answer is a row with a
+// new request id, so a later press asks again.
+func (p *panel) ask(rq *web.Request, sid session.ID) web.Response {
+	f, bad := web.FormAs[*askForm](rq)
+	if bad != nil {
+		return bad
+	}
+	cmds, ok := p.commands()
+	if !ok {
+		return &web.Problem{Status: http.StatusServiceUnavailable, RetryAfter: 5, Key: msg.ForgeAskOff}
+	}
+	if _, err := cmds.Prompt(rq.Context(), conversation.PromptRequest{Session: sid, RequestID: f.RequestID,
+		Text: msg.T(rq.Env(), msg.ForgeAskText), By: rq.Principal().ID}); err != nil {
+		if conversation.Map(err).Status == http.StatusInternalServerError {
+			return p.refuse(rq, err)
+		}
+		return conversation.ProblemOf(err, rq.Env().Lang)
+	}
+	if rq.Header("HX-Request") == "true" {
+		return web.View(changesView, changesRow(sid, rq.Env().FormToken))
+	}
+	return done(rq)
 }
 
 // ownersOnly refuses anyone but the owner before h.
@@ -241,6 +341,12 @@ type refusal struct{ answer *web.Problem }
 
 func (r refusal) Error() string { return r.answer.Detail }
 
+// bindingWords are bind's two refusals, in the reader's language.
+var bindingWords = map[herr.Reason]web.Problem{
+	bind.ReasonAddress:  {Status: http.StatusUnprocessableEntity, Key: msg.ForgeAddressUnknown},
+	bind.ReasonNotBound: {Status: http.StatusNotFound, Key: msg.ForgeNotBound},
+}
+
 // statuses are the answers to the worktree seam's refusals, whose text is the owner's to read.
 var statuses = map[herr.Reason]int{
 	worktree.CodeInvalid: http.StatusBadRequest, worktree.CodeOutsideRoots: http.StatusForbidden, worktree.CodeNotFound: http.StatusNotFound,
@@ -252,7 +358,12 @@ func (p *panel) refuse(rq *web.Request, err error) web.Response {
 	if r, ok := errors.AsType[refusal](err); ok {
 		return r.answer
 	}
-	if r, ok := herr.ReasonOf(err); ok && statuses[r] != 0 {
+	r, ok := herr.ReasonOf(err)
+	if w, known := bindingWords[r]; ok && known {
+		w.Reason = string(r)
+		return &w
+	}
+	if ok && statuses[r] != 0 {
 		return &web.Problem{Status: statuses[r], Reason: string(r), Detail: err.Error()}
 	}
 	p.log("%s: route %q (request %s): %v", Name, rq.Route(), rq.RequestID(), err)

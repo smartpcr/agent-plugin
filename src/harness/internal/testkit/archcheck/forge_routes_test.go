@@ -1,8 +1,12 @@
 package main
 
 import (
+	"context"
+	"html"
 	"io"
 	"net/http"
+	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -15,6 +19,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/auth"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/golden"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/procwait"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/stubforge"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/forge/bind"
 	forgeui "github.com/smartpcr/agent-plugin/src/harness/internal/x/forge/ui"
@@ -28,9 +33,9 @@ const forgeSession = "ses_0000000000000000000000000000f0e6"
 
 // TestForgeUIRouteTable is M5-TC-28 (M5-C-6): on the live experimental
 // composition, with stub gh and glab first on PATH, the forge panel registers
-// exactly the routes of testdata/forge-ui-routes.golden, GET but for the
-// worktree controls, and reading each GET route as the owner runs no gh or glab
-// command outside x/forge's read list. It never requests a worktree control.
+// exactly the routes of testdata/forge-ui-routes.golden: GET lines and rule 5's
+// closed list. Reading each GET route as the owner and pressing refresh once runs
+// no gh or glab command outside x/forge's read list. It requests no other line.
 func TestForgeUIRouteTable(t *testing.T) {
 	stub := stubforge.Install(t)
 	stub.Script("gh", stubforge.Reply{Verb: "auth status"}, stubforge.Reply{Verb: "pr view",
@@ -78,11 +83,18 @@ func TestForgeUIRouteTable(t *testing.T) {
 	var gets []string
 	for _, l := range lines {
 		method, pattern, _ := strings.Cut(l, " ")
-		switch {
-		case method == http.MethodGet:
+		if method == http.MethodGet {
 			gets = append(gets, pattern)
-		case method != http.MethodPost || !slices.Contains(archtest.WorktreeControls, pattern):
-			t.Errorf("%s is neither a GET route nor a worktree control", l)
+		} else if !slices.Contains(archtest.PanelControls, archtest.Control{Method: method, Path: pattern}) {
+			t.Errorf("%s is neither a GET route nor on rule 5's list", l)
+		}
+		if strings.HasPrefix(pattern, "/x/forge/") {
+			t.Errorf("%s is a working name of the plan, not a path of the panel", l)
+		}
+	}
+	for _, c := range archtest.PanelControls {
+		if !slices.Contains(lines, c.Method+" "+c.Path) {
+			t.Errorf("rule 5 lists %s %s, which the panel does not register", c.Method, c.Path)
 		}
 	}
 	if len(gets) == 0 {
@@ -101,41 +113,55 @@ func TestForgeUIRouteTable(t *testing.T) {
 		}
 	}
 
-	get := signedIn(t, owner)
+	send := signedIn(t, owner, got.listener.Origin())
+	var panel string
 	for _, p := range gets {
 		path := strings.ReplaceAll(p, "{sid}", forgeSession)
 		if strings.Contains(path, "{") {
 			t.Fatalf("GET %s: no value for its wildcard", p)
 		}
-		if code, body := get(got.listener.Origin() + path); code >= 400 {
+		code, body := send(http.MethodGet, path, nil)
+		if code >= 400 {
 			t.Errorf("GET %s answered %d: %s", path, code, body)
 		}
+		if p == "/sessions/{sid}/forge" {
+			panel = body
+		}
 	}
-	// A refresh runs its CLIs after it answered: the log is complete once both
+	refresh := "/sessions/" + forgeSession + "/forge/refresh"
+	form := regexp.MustCompile(`<form[^>]* action="` + regexp.QuoteMeta(refresh) + `"[^>]*><input type="hidden" name="_token" value="([^"]+)">`).FindStringSubmatch(panel)
+	if form == nil {
+		t.Fatalf("the panel holds no refresh form with a token:\n%s", panel)
+	}
+	if code, body := send(http.MethodPost, refresh, url.Values{"_token": {html.UnescapeString(form[1])}}); code != http.StatusNoContent {
+		t.Fatalf("POST %s answered %d: %s", refresh, code, body)
+	}
+	// The press runs its CLIs after it answered: the log is complete once both
 	// programs' reads are in it.
 	ran := func(program, verb string) bool {
 		return slices.ContainsFunc(stub.Calls(), func(c stubforge.Call) bool {
 			return c.Program == program && strings.HasPrefix(strings.Join(c.Args, " "), verb)
 		})
 	}
-	for end := time.Now().Add(30 * time.Second); !ran("gh", "pr view") || !ran("glab", "mr view"); time.Sleep(50 * time.Millisecond) {
-		if time.Now().After(end) {
-			t.Fatalf("no route had gh and glab read the bound change requests: %+v", stub.Calls())
-		}
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	if err := procwait.Poll(ctx, func() bool { return ran("gh", "pr view") && ran("glab", "mr view") }); err != nil {
+		t.Fatalf("the press had gh and glab not read the bound change requests: %v: %+v", err, stub.Calls())
 	}
 	for _, c := range stub.Calls() {
 		line := strings.Join(c.Args, " ")
 		if c.Refused || !slices.ContainsFunc(archtest.CodeHostReads[c.Program], func(read string) bool {
 			return line == read || strings.HasPrefix(line, read+" ")
 		}) {
-			t.Errorf("a GET route ran %s %s: not on x/forge's read list", c.Program, line)
+			t.Errorf("the panel ran %s %s: not on x/forge's read list", c.Program, line)
 		}
 	}
 }
 
 // signedIn signs in as the session owner through a minted launch link and
-// returns a GET with that session's cookies.
-func signedIn(t *testing.T, owner auth.Service) func(url string) (int, string) {
+// returns a request of a path on origin with that session's cookies; form is the
+// body of a method other than GET.
+func signedIn(t *testing.T, owner auth.Service, origin string) func(method, path string, form url.Values) (int, string) {
 	t.Helper()
 	link, err := owner.Mint()
 	if err != nil {
@@ -153,11 +179,15 @@ func signedIn(t *testing.T, owner auth.Service) func(url string) (int, string) {
 	if len(cookies) == 0 {
 		t.Fatalf("sign in (%d) set no cookie", resp.StatusCode)
 	}
-	return func(url string) (int, string) {
+	return func(method, path string, form url.Values) (int, string) {
 		t.Helper()
-		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, url, nil)
+		req, err := http.NewRequestWithContext(t.Context(), method, origin+path, strings.NewReader(form.Encode()))
 		if err != nil {
 			t.Fatal(err)
+		}
+		if method != http.MethodGet {
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			req.Header.Set("Origin", origin)
 		}
 		for _, k := range cookies {
 			req.AddCookie(k)
@@ -165,7 +195,7 @@ func signedIn(t *testing.T, owner auth.Service) func(url string) (int, string) {
 		req.Header.Set("HX-Request", "true")
 		resp, err := c.Do(req)
 		if err != nil {
-			t.Fatalf("GET %s: %v", url, err)
+			t.Fatalf("%s %s: %v", method, path, err)
 		}
 		defer func() { _ = resp.Body.Close() }()
 		body, _ := io.ReadAll(resp.Body)

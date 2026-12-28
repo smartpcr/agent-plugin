@@ -551,8 +551,8 @@
 - name: x.forge.ui
   owner: X2
   reason: >-
-    The session panel's status cards and worktree controls, with no write to a code
-    host; mounted with the registry by x.forge.yml.
+    The session panel's status cards, their controls and the worktree controls, with no
+    write to a code host; mounted with the registry by x.forge.yml.
 # The computer-use adapter (X4, DH-D-XCUA-1, C203) starts the operator's
 # computer-use MCP server and drives the desktop; only the default-off optional
 # bundle x.computermcp mounts it, which no shipped profile stacks.

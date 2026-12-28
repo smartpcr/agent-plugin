@@ -305,6 +305,17 @@ const (
 	ForgeTitle                           Key = "forge.title"
 	ForgeEmpty                           Key = "forge.empty"
 	ForgeRefresh                         Key = "forge.refresh"
+	ForgeAdd                             Key = "forge.add"
+	ForgeAddURL                          Key = "forge.add.url"
+	ForgeRemove                          Key = "forge.remove"
+	ForgeRemoved                         Key = "forge.removed"
+	ForgeUndo                            Key = "forge.undo"
+	ForgeAddressUnknown                  Key = "forge.address-unknown"
+	ForgeNotBound                        Key = "forge.not-bound"
+	ForgeChanges                         Key = "forge.changes"
+	ForgeAsk                             Key = "forge.ask"
+	ForgeAskText                         Key = "forge.ask.text"
+	ForgeAskOff                          Key = "forge.ask.off"
 	ForgeLoading                         Key = "forge.loading"
 	ForgeNoProvider                      Key = "forge.no-provider"
 	ForgeReadFailed                      Key = "forge.read-failed"
@@ -1354,6 +1365,8 @@ var keys = []Key{
 	ForgeThreads, ForgeIssues, ForgeWorktree, ForgeWorktreeName, ForgeWorktreeFrom, ForgeWorktreeCreate,
 	ForgeWorktreeLeave, ForgeWorktreeRestore, ForgeWorktreeStarted, ForgeWorktreeBusy, ForgeWorktreeOff, ForgeCleanupRunning,
 	ForgeCleanupRetained, ForgeCleanupUncertain,
+	ForgeAdd, ForgeAddURL, ForgeRemove, ForgeRemoved, ForgeUndo, ForgeAddressUnknown, ForgeNotBound,
+	ForgeChanges, ForgeAsk, ForgeAskText, ForgeAskOff,
 	FeatureGuideAutoreview, FeatureGuideAutoreviewDesc, FeatureGuideRalph, FeatureGuideRalphDesc,
 	FeedbackSessionOpen, FeedbackSessionText, FeedbackAttach, FeedbackSubmit, FeedbackExport, FeedbackNotSent, FeedbackSent, FeedbackNoUpload, FeedbackPending, FeedbackUploading, FeedbackUploadEnded, FeedbackUploadReplaced, FeedbackUploadUnrecorded,
 	FeedbackUp, FeedbackDown, FeedbackClear, FeedbackNote, FeedbackRemark, FeedbackSave, FeedbackCategoryGeneral,
