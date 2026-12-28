@@ -528,6 +528,27 @@ func glpBound(sha string, rows []glpRow) error {
 	return errors.Join(errs...)
 }
 
+// glpNoneAfter: no lane file of a commit is later than the refusal that ended its tries. The
+// mark of 79a5ac4's first span ends no tries: its second span may run lanes after R.
+func glpNoneAfter(rows []glpRow, files []string) error {
+	if len(rows) == 0 {
+		return nil
+	}
+	end := rows[len(rows)-1]
+	if !strings.Contains(end.disposition, "bound reached") || strings.Contains(end.disposition, glpBoundMark("79a5ac4", false)) {
+		return nil
+	}
+	var errs []error
+	for _, f := range files {
+		if t, err := glpStamp(f); err != nil {
+			errs = append(errs, err)
+		} else if t.After(end.at) {
+			errs = append(errs, fmt.Errorf("%s is later than %s, which ended the tries of its commit", f, end.log))
+		}
+	}
+	return errors.Join(errs...)
+}
+
 // glpClaimed holds the first count the block states for a commit to its entries.
 func glpClaimed(text, sha string, rows []glpRow) error {
 	count := regexp.MustCompile(`(\d+) held refusals? of 6`)
@@ -559,7 +580,7 @@ func (w *glpWorld) bounds() error {
 	}
 	table, err := glpTable(b)
 	errs := []error{err}
-	files := w.stage(glpRefusals...)
+	files, lanes := w.stage(glpRefusals...), w.stage("win", "wsl", "lanerun-win", "lanerun-wsl")
 	for i, sha := range glpCommits {
 		var logs []string
 		for _, r := range table[sha] {
@@ -572,7 +593,7 @@ func (w *glpWorld) bounds() error {
 		if !slices.Equal(logs, files[sha]) {
 			errs = append(errs, fmt.Errorf("%s: the entries are of %v, the refusal logs are %v", sha, logs, files[sha]))
 		}
-		errs = append(errs, glpBound(sha, table[sha]))
+		errs = append(errs, glpBound(sha, table[sha]), glpNoneAfter(table[sha], lanes[sha]))
 		if i > 1 && len(logs) > 0 { // the first two sections state no such count
 			errs = append(errs, glpClaimed(b, sha, table[sha]))
 		}
@@ -3825,6 +3846,35 @@ func TestGlpRefusalsPastTheirBoundAreRefused(t *testing.T) {
 		"a first entry numbered 2":      glpBound("da2be04", []glpRow{{n: 2, kind: "held", holder: "41"}}),
 		"a count its entries deny":      glpClaimed("`da2be041` is E. **2 held refusals of 6", "da2be04", []glpRow{{kind: "held"}}),
 		"no count":                      glpClaimed("`da2be041` is E.", "da2be04", nil),
+	} {
+		if err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
+func TestGlpALaneRunAfterTheTriesEndedIsRefused(t *testing.T) {
+	at := time.Date(2026, 12, 24, 4, 3, 0, 0, time.UTC)
+	ended := func(mark string) []glpRow {
+		return []glpRow{{log: "first", at: at.Add(-time.Hour)}, {log: "last", at: at, disposition: "**held**; " + mark}}
+	}
+	first, bound := ended("`bound reached (P-64 (4), P-157 (3))`"), ended(glpBoundMark("79a5ac4", true))
+	for name, err := range map[string]error{
+		"runs up to the bound":     glpNoneAfter(first, []string{"lanerun-win-d923bf1-20261224T0300Z.txt", "win-d923bf1-20261224T0403Z.txt"}),
+		"a run after R":            glpNoneAfter(ended(glpBoundMark("79a5ac4", false)), []string{"lanerun-win-79a5ac4-20261224T0404Z.txt"}),
+		"a run after no bound":     glpNoneAfter(ended("no mark"), []string{"win-d923bf1-20261224T0404Z.txt"}),
+		"a run without a refusal":  glpNoneAfter(nil, []string{"win-d923bf1-20261224T0404Z.txt"}),
+		"a bound that ran no lane": glpNoneAfter(first, nil),
+	} {
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	for name, err := range map[string]error{
+		"a run a minute after the bound":  glpNoneAfter(first, []string{"win-d923bf1-20261224T0300Z.txt", "lanerun-win-d923bf1-20261224T0404Z.txt"}),
+		"an interrupted run after it":     glpNoneAfter(first, []string{"interrupted/win-d923bf1-20261224T0404Z.txt"}),
+		"a WSL run after da2be04's bound": glpNoneAfter(ended(glpBoundMark("da2be04", false)), []string{"wsl-da2be04-20261224T0404Z.txt"}),
+		"a run after the second span":     glpNoneAfter(bound, []string{"lanerun-wsl-79a5ac4-20261224T0404Z-inner.txt"}),
 	} {
 		if err == nil {
 			t.Errorf("%s: accepted", name)
