@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/fakessh"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/launcher"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 	wfs "github.com/smartpcr/agent-plugin/src/harness/internal/world/fs"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
@@ -79,10 +80,48 @@ func (w world) count(t *testing.T, event string) int {
 	return n
 }
 
+// ownCoverDir returns the environment entry that gives one remote program a
+// coverage directory of its own, and copies that program's counters into the
+// gate's directory when the test ends; outside the coverage gate it returns
+// nothing. Go writes covmeta again at every start, also when it is there
+// already, and on Windows two programs that rename it into one directory at the
+// same moment can be refused. The gate's directory has covmeta from the program
+// Connect starts, so only the counters are copied. Call it before opening the
+// connection, so the copy runs after the connection has closed.
+func ownCoverDir(t *testing.T) []string {
+	t.Helper()
+	gate := os.Getenv(launcher.CoverDirEnv)
+	if gate == "" {
+		return nil
+	}
+	dir := t.TempDir()
+	t.Cleanup(func() {
+		files, err := os.ReadDir(dir)
+		if err != nil {
+			t.Error(err)
+		}
+		for _, f := range files {
+			if !strings.HasPrefix(f.Name(), "covcounters.") {
+				continue
+			}
+			b, err := os.ReadFile(filepath.Join(dir, f.Name()))
+			if err != nil {
+				t.Error(err)
+				continue
+			}
+			if err := os.WriteFile(filepath.Join(gate, f.Name()), b, 0o600); err != nil {
+				t.Error(err)
+			}
+		}
+	})
+	return []string{launcher.CoverDirEnv + "=" + dir}
+}
+
 // Scenario: yamux streams over the fake ssh.
 func TestThreeConcurrentStreams(t *testing.T) {
 	w := newWorld(t)
 	want := w.file(t, "big.bin", 1<<20)
+	runEnv, termEnv := ownCoverDir(t), ownCoverDir(t)
 	c := w.open(t, fakessh.Options{})
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
@@ -105,7 +144,7 @@ func TestThreeConcurrentStreams(t *testing.T) {
 	go func() {
 		defer wg.Done()
 		var out bytes.Buffer
-		r, err := c.Run(ctx, ssh.RunParams{Argv: []string{w.fake, "fake-echo"}, Unbounded: true, Stdin: []byte("ok\nexit\n")}, &out)
+		r, err := c.Run(ctx, ssh.RunParams{Argv: []string{w.fake, "fake-echo"}, Env: runEnv, Unbounded: true, Stdin: []byte("ok\nexit\n")}, &out)
 		if err != nil {
 			errs <- err
 		} else if r.ExitCode != 0 || out.String() != "echo: ok\r\nbye\r\n" {
@@ -114,7 +153,7 @@ func TestThreeConcurrentStreams(t *testing.T) {
 	}()
 	go func() {
 		defer wg.Done()
-		errs <- terminal(ctx, c, w.fake)
+		errs <- terminal(ctx, c, w.fake, termEnv)
 	}()
 	wg.Wait()
 	close(errs)
@@ -138,8 +177,8 @@ func TestThreeConcurrentStreams(t *testing.T) {
 }
 
 // terminal types a line into the remote echo program and waits for its answer.
-func terminal(ctx context.Context, c *ssh.Connection, fake string) error {
-	term, err := c.OpenTerminal(ctx, ssh.TermParams{Argv: []string{fake, "fake-echo"}, Unbounded: true, Cols: 80, Rows: 24})
+func terminal(ctx context.Context, c *ssh.Connection, fake string, env []string) error {
+	term, err := c.OpenTerminal(ctx, ssh.TermParams{Argv: []string{fake, "fake-echo"}, Env: env, Unbounded: true, Cols: 80, Rows: 24})
 	if err != nil {
 		return err
 	}
