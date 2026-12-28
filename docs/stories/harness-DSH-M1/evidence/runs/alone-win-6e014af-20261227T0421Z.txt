@@ -1,0 +1,17 @@
+run: coverage TestStdioServerOutlivesStartup
+command: GOWORK=off go -C src/harness test -c -tags= -cover -covermode=set '-coverpkg=./...' -o E:\work\lanes\s65-alone-win-6e014af-20261227T0421Z-cov-1\alone.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp/fleet
+command: GOWORK=off E:\work\lanes\s65-alone-win-6e014af-20261227T0421Z-cov-1\alone.test.exe '-test.v' '-test.count=3' '-test.timeout=10m0s' '-test.skip=^TestBudget' '-test.run=^TestStdioServerOutlivesStartup$' '-test.gocoverdir=E:\work\lanes\s65-alone-win-6e014af-20261227T0421Z-cov-1\covdata'
+GOCOVERDIR: E:\work\lanes\s65-alone-win-6e014af-20261227T0421Z-cov-1\covdata
+commit: 6e014af82367a23629d322f17613211c4ad555e9
+tree: clean
+started: 2026-12-27T08:45:31Z
+=== RUN   TestStdioServerOutlivesStartup
+--- PASS: TestStdioServerOutlivesStartup (8.21s)
+=== RUN   TestStdioServerOutlivesStartup
+--- PASS: TestStdioServerOutlivesStartup (8.03s)
+=== RUN   TestStdioServerOutlivesStartup
+--- PASS: TestStdioServerOutlivesStartup (8.33s)
+PASS
+coverage: 6.3% of statements in ./...
+ended: 2026-12-27T08:46:28Z
+exit: 0

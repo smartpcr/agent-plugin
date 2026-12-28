@@ -1,0 +1,33 @@
+lanerun: build 345419232fe59c1a0973b8114cec61e2382047e0
+lanerun: lock C:\ProgramData\dsh-lanes\lanes.lock
+lanerun: stand 24h0m0s
+lanerun: queue C:\ProgramData\dsh-lanes\queue head 0ce7ed0-win
+lanerun: queue state held 195 89b2497 win 57560 lane lock busy
+lanerun: standing: ticket 6e014af-win first 2026-12-26T09:35:55.883Z
+lanerun: queue C:\ProgramData\dsh-lanes\queue head 0ce7ed0-win
+lanerun: queue state released 196 2026-12-26T17:24:04.867Z lane lock free
+lanerun: standing: turn of 0ce7ed0 win until 2026-12-26T17:29:04.867Z
+lanerun: queue C:\ProgramData\dsh-lanes\queue head 5862d19-win
+lanerun: queue state held 197 0ce7ed0 win 115596 lane lock busy
+lanerun: queue C:\ProgramData\dsh-lanes\queue head 5862d19-win
+lanerun: queue state released 198 2026-12-26T20:29:33.202Z lane lock free
+lanerun: standing: turn of 5862d19 win until 2026-12-26T20:34:33.202Z
+lanerun: queue C:\ProgramData\dsh-lanes\queue head b5a496c-win
+lanerun: queue state released 198 2026-12-26T20:29:33.202Z lane lock free
+lanerun: standing: turn of b5a496c win until 2026-12-26T20:39:33.202Z
+lanerun: queue C:\ProgramData\dsh-lanes\queue head b5a496c-win
+lanerun: queue state released 199 2026-12-26T20:34:33.202Z lane lock free
+lanerun: queue C:\ProgramData\dsh-lanes\queue head f6a7862-win
+lanerun: queue state held 200 b5a496c win 103308 lane lock busy
+lanerun: queue C:\ProgramData\dsh-lanes\queue head f6a7862-win
+lanerun: queue state released 201 2026-12-27T00:23:55.498Z lane lock free
+lanerun: standing: turn of f6a7862 win until 2026-12-27T00:28:55.498Z
+lanerun: queue C:\ProgramData\dsh-lanes\queue head 6e014af-win
+lanerun: queue state held 202 f6a7862 win 46096 lane lock busy
+lanerun: queue C:\ProgramData\dsh-lanes\queue head 6c6435d-win
+lanerun: queue state released 203 2026-12-27T04:21:11.428Z lane lock free
+lanerun: acquired after 40384.0 s
+lanerun: command "C:\\Program Files\\PowerShell\\7\\pwsh.exe" -NoProfile -NonInteractive -File E:\work\lanes\s65-6e014af-w1\tools\harness-gate\lanes\win.ps1
+lanerun: hold 6h40m0s
+lanerun: exit 1
+sha256: 2e613de997005f5f30cd5433f901ac25ca494b8c086387e65df99ae1a98ba224
