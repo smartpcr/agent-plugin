@@ -928,7 +928,7 @@ func InitializeScenario_senders_uploads_importer_and_updater_updater_and_page_up
 
 	step("the two test commands of P-201 (4), as Stage 22.10 quotes them on D, pass or fail only as P-252 (8) or (9) settles", func() {
 		s.readD()
-		s.must(upsRunsOnD(hrdMust(upsTitled(s.evidence, "Runs on D (P-252)")), s.d))
+		s.must(upsRunsOnD(hrdMust(upsTitled(s.evidence, "Runs on D (P-252)")), s.d, upsSelfChecks(s.show(s.d, upsKeyFile))))
 	})
 	step("the records, sessionshare, ui/msg and ui/settings commands exit 0 on D", s.commandsOnD)
 	step("Stage 22.10 quotes the two commands of P-252 (6) on 9e943710, each with exit code 0", func() { s.readEvidence(); s.must(upsGateCheck(s.evidence)) })

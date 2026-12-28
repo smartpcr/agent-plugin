@@ -1025,8 +1025,11 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   head (90 days), and the P-201 history row the `testsign-win` record of run 51934227237 (2027-03-26). **The suite
   fails today, on purpose.** Eight rows need the merged pull request of Stage 22.10 (P-252 (1)) and fail until
   there is one; four of them judge first what #906 shows by itself. The judges of the steps after that point have run on
-  fixtures written from the plan's text only, so a first failure there can be the judge's reading of a block's
-  layout: compare it with P-252 before you call it a failure of the evidence. Run this first: `git fetch origin main refs/pull/906/head refs/pull/913/head`. The suite uses
+  fixtures written from the plan's text, so a first failure there can be the judge's reading of a block's
+  layout: compare it with P-252 before you call it a failure of the evidence. Run this first: `git fetch origin main refs/pull/906/head refs/pull/913/head`, and once Stage 22.10 has its pull
+  request add `refs/pull/<its number>/head`: the suite reads that head and doesn't fetch it. In that request's block
+  *Runs on D (P-252)* the suite reads one `--- FAIL:` line for each failed run, and one list entry for each settled
+  test with a line of evidence for each of those runs. The suite uses
   the `wte`, `hrd`, `mcr`, `mapc`, `blr`, `sab`, `dbc`, `wct` and `pts` suites' helpers:
   `GOWORK=off go -C src/harness test -v -timeout 30m -tags e2e -run '^TestE2E_senders_uploads_importer_and_updater_updater_and_page_update_status$' ./test/e2e/harness-DSH-M5/`.
 
