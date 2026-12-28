@@ -200,6 +200,15 @@ func TestUpsEvidenceRunsOnD(t *testing.T) {
 		return upsCase{run(upsTestsA, "", 0), run(upsTestsA, where, 0, evidence...), false}
 	}
 	self := strings.Replace(keychain, bytes, checked, 1)
+	passedAt := func(where string) upsCase { // the keychain test's one pass, somewhere else
+		return upsCase{keyPass, strings.Replace(keyPass, onD, where, 1), false}
+	}
+	wslAt := func(where string, ok bool) upsCase {
+		return upsCase{wsl, strings.Replace(wsl, " in WSL"+onD, where, 1), ok}
+	}
+	const cliFails = "FAIL\texample.com/internal/cli\t3.1s\n"
+	const subtest = "      --- PASS: " + other + "/web_page (0.5s)\n"
+	subtests := "  === RUN   " + other + "/web_page\n  --- PASS: " + other + " (1.0s)\n" + subtest
 	for name, k := range map[string]struct {
 		good string
 		upsCase
@@ -290,6 +299,36 @@ func TestUpsEvidenceRunsOnD(t *testing.T) {
 		"an event below a heading":           {allowed, upsCase{second, second + nested + event(blocked), false}},
 		"an exit code below a heading":       {allowed, upsCase{second, second + nested + "exit code 0\n", false}},
 		"a heading above the items":          {allowed, upsCase{item, "\n#### Settled tests\n" + item, true}},
+		"WSL in small letters":               {stays, wslAt(" in wsl"+onD, true)},
+		"WSL with its distribution":          {stays, wslAt(" in WSL2 (`Ubuntu-24.04`)"+onD, true)},
+		"WSL said by the heading":            {stays, upsCase{wsl, "#### In WSL\n" + strings.Replace(wsl, " in WSL", "", 1), true}},
+		"WSL, and what stays blocked":        {stays, upsCase{wsl, wsl + "  It stays blocked on Windows.\n", true}},
+		"WSL under a heading for Windows":    {stays, upsCase{wsl, "#### On Windows\n" + wsl, false}},
+		"WSL, not said":                      {stays, wslAt(onD, false)},
+		"WSL and Windows":                    {stays, wslAt(" in WSL and on Windows"+onD, false)},
+		"WSL, a line below names Windows":    {stays, upsCase{wsl, wsl + "  It ran on Windows.\n", false}},
+		"the retry ran in wsl":               {allowed, retry(" in wsl" + onD)},
+		"the retry ran at another commit":    {allowed, retry(" at " + upsFixO[:7])},
+		"the retry ran On another commit":    {allowed, retry(" On " + strings.ToUpper(upsFixO[:9]))},
+		"a retry in a container":             {allowed, upsCase{second, "#### In a container\n" + second, false}},
+		"the retry ran on macOS":             {allowed, retry("", "  It ran on macOS.\n")},
+		"another commit in the heading":      {allowed, upsCase{run(upsTestsA, "", 0), "#### On " + upsFixO[:7] + "\n" + run(upsTestsA, "", 0), false}},
+		"another commit in a line below":     {allowed, retry("", "  It ran on "+upsFixO[:7]+".\n")},
+		"a package fails below a heading":    {allowed, upsCase{second, second + nested + cliFails, false}},
+		"the same, fenced":                   {allowed, upsCase{second, second + nested + "```\n" + cliFails + "```\n", false}},
+		"the same, listed":                   {allowed, upsCase{second, second + nested + "- `" + strings.TrimSpace(cliFails) + "`\n", false}},
+		"a bare FAIL below a heading":        {allowed, upsCase{second, second + nested + "FAIL\n", false}},
+		"exit status 1 below a heading":      {allowed, upsCase{second, second + nested + "exit status 1\n", false}},
+		"a package passes below a heading":   {allowed, upsCase{second, second + nested + okBoot, false}},
+		"a listed package failure":           {allowed, retry("", "  - `"+strings.TrimSpace(cliFails)+"`\n")},
+		"a package failure in a table":       {allowed, retry("", "  | FAIL | internal/cli |\n")},
+		"a package that FAILED":              {allowed, retry("", "  internal/cli: FAILED\n")},
+		"exit status 1 below exit 0":         {allowed, retry("", "  exit status 1\n")},
+		"a failure said in words":            {allowed, retry("", "  "+blocked+" failed again\n")},
+		"a package failure outside the runs": {allowed + cliFails, upsCase{}},
+		"the package line of the failure":    {allowed, upsCase{"  FAIL\n", "  FAIL\n  FAIL\texample.com/internal/boot\t9.1s\n", true}},
+		"a failure of another package":       {allowed, upsCase{"  FAIL\n", "  FAIL\n  " + cliFails, false}},
+		"the failed test's package is ok":    {allowed, upsCase{"  FAIL\n", "  FAIL\n" + okBoot, false}},
 		"WSL before every run":               {head + wsl + times(3, whole) + second + times(3, alone) + stuck, upsCase{}},
 		"WSL before the runs alone":          {head + times(3, whole) + second + wsl + times(3, alone) + stuck, upsCase{}},
 		"WSL before the last run alone":      {head + times(3, whole) + second + times(2, alone) + wsl + alone() + stuck, upsCase{}},
@@ -360,6 +399,22 @@ func TestUpsEvidenceRunsOnD(t *testing.T) {
 		"it passed among others":              {keychain, upsCase{keyPass, strings.Replace(keyPass, "'^", "'^"+resume+"$|^", 1), false}},
 		"it passed under a second selector":   {keychain, upsCase{keyPass, strings.Replace(keyPass, " -run ", " -run '^TestX$' -run ", 1), false}},
 		"it passed in WSL":                    {keychain, upsCase{keyPass, strings.Replace(keyPass, onD, " in WSL"+onD, 1), false}},
+		"it passed in wsl":                    {keychain, passedAt(" in wsl" + onD)},
+		"it passed in Wsl":                    {keychain, passedAt(" in Wsl" + onD)},
+		"it passed in Linux":                  {keychain, passedAt(" in linux" + onD)},
+		"it passed on both":                   {keychain, passedAt(" on Windows and in wsl" + onD)},
+		"it passed, not on Windows":           {keychain, passedAt(" not on Windows" + onD)},
+		"it passed on Windows":                {keychain, upsCase{keyPass, strings.Replace(keyPass, onD, " on windows"+onD, 1), true}},
+		"it passed below a heading for WSL":   {keychain, upsCase{keyPass, "#### In wsl\n" + keyPass, false}},
+		"the same, a heading between":         {keychain, upsCase{keyPass, "### In WSL\n#### The second run\n" + keyPass, false}},
+		"it passed after the runs in WSL":     {keychain, upsCase{keyPass, "#### In WSL\n#### On Windows\n" + keyPass, true}},
+		"WSL beside its exit code":            {keychain, upsCase{keyPass, strings.Replace(keyPass, ": exit code 0\n", "\n  exit code 0 in wsl\n", 1), false}},
+		"subtests beside its failure":         {keychain, upsCase{"  FAIL\n", subtests + "  FAIL\n", true}},
+		"subtests in a run that passed":       {keychain, upsCase{second, second + run(upsTestsA, "", 0, subtests), true}},
+		"a subtest that it does not have":     {keychain, upsCase{"  FAIL\n", "      --- PASS: " + upsKeyTest + "/scrubbed (0s)\n  FAIL\n", false}},
+		"output as the name of a subtest":     {keychain, upsCase{"  FAIL\n", "      --- PASS: " + other + "/{\"type\":\"x\"} (0s)\n  FAIL\n", false}},
+		"output beside a subtest":             {keychain, upsCase{"  FAIL\n", strings.TrimSpace(subtest) + " scrubbed output\n  FAIL\n", false}},
+		"output on a fence above the runs":    {keychain, upsCase{head, head + "``` scrubbed output\n```\n", false}},
 		"ten by itself beside package runs":   {both(10), upsCase{ok: true}},
 		"eleven by itself beside them":        {both(11), upsCase{}},
 		"package runs in place of its pass":   {both(1), upsCase{keyPass, "", false}},
@@ -398,6 +453,9 @@ func TestUpsEvidenceRunsOnD(t *testing.T) {
 		"a subtest":             {allowed, retry("", "  - --- FAIL: Test"+canary+"/"+canary+"\n")},
 		"below a heading":       {keychain, upsCase{old: second, new: nested + canary + "\n" + second}},
 		"a heading":             {keychain, upsCase{old: second, new: "#### " + canary + "\n" + second}},
+		"another host below":    {allowed, retry("", "  in WSL "+canary+"\n")},
+		"a failure in words":    {allowed, retry("", "  Test"+canary+" failed\n")},
+		"a package":             {allowed, upsCase{old: "  FAIL\n", new: "  FAIL\t" + canary + "/cli\t1s\n"}},
 		"evidence below one":    {allowed, upsCase{old: second, new: second + nested + "--- FAIL: Test" + canary + "\n"}},
 		"a line with a command": {clean, upsCase{old: "| `" + upsTestsB + "`", new: canary + " " + upsTestsB}},
 		"another head":          {keychain, upsCase{old: onD, new: " on " + upsFixO[:7] + " " + canary}},
@@ -435,6 +493,8 @@ func TestUpsEvidenceRunsOnD(t *testing.T) {
 		"twenty-one listed lines":              {"  - output", strings.Repeat(bullet, 21) + "  - output", false},
 		"twenty in the fence, one listed":      {end, strings.Replace(below(20), "  - `release", bullet+"  - `release", 1), false},
 		"a variable scrubbed to its name":      {end, "  FAIL\n  EXAMPLE_TOKEN=<EXAMPLE_TOKEN>\n  ```\n  - `release", true},
+		"twenty lines beside subtests":         {end, strings.Replace(below(20), "  FAIL\n", subtests+"  FAIL\n", 1), true},
+		"twenty-one lines beside subtests":     {end, strings.Replace(below(21), "  FAIL\n", subtests+"  FAIL\n", 1), false},
 		"twenty lines under a heading":         {second, nested + strings.Repeat(loose, 20) + second, true},
 		"twenty-one lines under a heading":     {second, nested + strings.Repeat(loose, 21) + second, false},
 		"twenty in the run, one under it":      {second, strings.Repeat(bullet, 20) + nested + loose + second, false},
@@ -473,6 +533,12 @@ func TestUpsEvidenceGateCheck(t *testing.T) {
 		"no ok line of the module":   {"tools/harness-gate\t", "tools/harness-gate/closure\t", false},
 		"presented as Forge's gate":  {", not Forge's gate", "", false},
 		"the lost log is not named":  {"second gate log: not kept", "", false},
+		"a failure below a heading":  {"600.1s\n```\n", "600.1s\n```\n#### Output\nFAIL\n", false},
+		"a package fails below one":  {"600.1s\n```\n", "600.1s\n```\n#### Output\n```\nFAIL\texample.com/closure\t1.0s\n```\n", false},
+		"a build error below one":    {"600.1s\n```\n", "600.1s\n```\n#### Output\nFAIL\texample.com/closure [build failed]\n", false},
+		"a package fails above them": {"| `GOWORK", "FAIL\texample.com/closure\t1.0s\n| `GOWORK", false},
+		"text below a heading":       {"600.1s\n```\n", "600.1s\n```\n#### Output\nIt stays on the machine.\n", true},
+		"the ok line above them":     {"| `GOWORK", "ok  \texample.com/tools/harness-gate\t1.0s\n| `GOWORK", true},
 		"a failure quoted beside it": {"```\nok", "```\n--- FAIL: TestLanediag\nok", false},
 	} {
 		wctVerdict(t, name, upsGateCheck(k.of(t, good)), k.ok)
