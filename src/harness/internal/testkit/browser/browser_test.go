@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -118,7 +119,7 @@ func TestPreflightVersionFloorAndStartTimeout(t *testing.T) {
 	t.Setenv(EnvBrowser, bin)
 
 	t.Setenv("DSH_STUBBROWSER_VERSION", strconv.Itoa(MinMajor-1)+".0.7000.1")
-	info, err := Preflight(t.Context())
+	info, err := preflightOfAReadVersion(t)
 	wantReason(t, err, ReasonTooOld)
 	if info.Major != MinMajor-1 || info.Path != bin || info.Source != EnvBrowser {
 		t.Fatalf("too-old info %+v, want major %d from %s at %s", info, MinMajor-1, EnvBrowser, bin)
@@ -179,6 +180,53 @@ func TestReadVersionSharesThePreflightDeadline(t *testing.T) {
 				t.Fatalf("--version bound with %s left = %s, want above 0 and within %s", c.left, bounds[0], c.max)
 			}
 		})
+	}
+}
+
+// A version read that takes its whole time does not hold up the headless start: the
+// start goes ahead beside it, and its product gives the version. The read is
+// simulated and ends only when the preflight ends it; the start is the stub's own.
+func TestPreflightStartsBesideASlowVersion(t *testing.T) {
+	t.Setenv(EnvBrowser, stub(t))
+	t.Setenv("DSH_STUBBROWSER_CDP", "1")
+	t.Setenv("DSH_STUBBROWSER_VERSION", "150.0.7871.46")
+	var reads atomic.Int32
+	run := func(ctx context.Context, _ subprocess.Spec, _ subprocess.RunOptions) (subprocess.Result, error) {
+		reads.Add(1)
+		<-ctx.Done()
+		return subprocess.Result{}, ctx.Err()
+	}
+	info, err := preflightOfARunStub(t, func() (Info, error) {
+		reads.Store(0)
+		ctx, cancel := context.WithTimeout(t.Context(), StartTimeout+time.Second)
+		defer cancel()
+		return Probe{run: run}.Preflight(ctx)
+	})
+	if err != nil {
+		t.Fatalf("Preflight beside a version read that never ends = %v, want a pass", err)
+	}
+	if info.Major != 150 || info.Product == "" {
+		t.Errorf("info %+v, want the version of the browser's product", info)
+	}
+	if n := reads.Load(); n < 1 {
+		t.Errorf("%d version reads, want one", n)
+	}
+}
+
+// A browser that does not start and whose version no read gave is unavailable, and
+// the error says why the version is missing.
+func TestPreflightNamesAnUnreadVersion(t *testing.T) {
+	t.Setenv(EnvBrowser, stub(t))
+	run := func(context.Context, subprocess.Spec, subprocess.RunOptions) (subprocess.Result, error) {
+		return subprocess.Result{}, errors.New("simulated read failure")
+	}
+	info, err := preflightOfARunStub(t, func() (Info, error) { return Probe{run: run}.Preflight(t.Context()) })
+	wantReason(t, err, ReasonUnavailable)
+	if !strings.Contains(err.Error(), "version was not read: simulated read failure") {
+		t.Errorf("error %v, want it to name the failed version read", err)
+	}
+	if info.Version != "" {
+		t.Errorf("version %q of a browser whose version was not read", info.Version)
 	}
 }
 
@@ -289,6 +337,35 @@ func preflightOfARunStub(t *testing.T, preflight func() (Info, error)) (Info, er
 			t.Fatalf("run %d: the stub did not run in time (%v): %v", run, serr, err)
 		}
 		t.Logf("run %d: the stub had not run by the start timeout", run)
+	}
+}
+
+// preflightOfAReadVersion is the preflight's result over a real `--version` child. A
+// loaded machine can run every read out of its enforced bound before the stub prints;
+// such a run proves nothing about a browser below the floor, so it is made again, at
+// most three times in all. A read that ended in any other way is not made again.
+func preflightOfAReadVersion(t *testing.T) (Info, error) {
+	t.Helper()
+	for run := 1; ; run++ {
+		var mu sync.Mutex
+		reads, late := 0, 0
+		info, err := Probe{run: func(ctx context.Context, spec subprocess.Spec, opts subprocess.RunOptions) (subprocess.Result, error) {
+			res, err := subprocess.Run(ctx, spec, opts)
+			mu.Lock()
+			defer mu.Unlock()
+			reads++
+			if herr.Has(err, subprocess.ReasonDeadline) {
+				late++
+			}
+			return res, err
+		}}.Preflight(t.Context())
+		mu.Lock()
+		allLate := reads > 0 && late == reads
+		mu.Unlock()
+		if run == 3 || !allLate {
+			return info, err
+		}
+		t.Logf("run %d: %d version reads ran out of their time: %v", run, reads, err)
 	}
 }
 

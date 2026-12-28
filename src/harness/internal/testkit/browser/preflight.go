@@ -12,7 +12,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -41,6 +40,12 @@ const StartTimeout = 10 * time.Second
 
 // versionTimeout bounds the `--version` run of the preflight.
 const versionTimeout = 5 * time.Second
+
+// versionHeadStart is how long the headless start waits for the version, so that a
+// browser below the floor is not started. A loaded machine can take seconds to run
+// `--version`; the start then goes ahead beside the read and keeps the rest of the
+// start timeout.
+const versionHeadStart = time.Second
 
 // The preflight's failure codes (M3-C-15).
 const (
@@ -108,7 +113,8 @@ func (p Probe) Require(t testing.TB) Info {
 // it headless over the DevTools pipe on a throwaway profile within the start
 // timeout. Its error carries ReasonUnavailable, ReasonTooOld or ReasonStartTimeout.
 // The start timeout counts from the call: the version read and the headless start
-// share one deadline, so a failed start returns soon after it (M3-C-15).
+// share one deadline, so a failed start returns soon after it (M3-C-15). A start
+// that failed while the version could not be read says so, and why.
 func (p Probe) Preflight(ctx context.Context) (Info, error) {
 	timeout := cmp.Or(p.StartTimeout, StartTimeout)
 	deadline := time.Now().Add(timeout)
@@ -120,41 +126,79 @@ func (p Probe) Preflight(ctx context.Context) (Info, error) {
 	if run == nil {
 		run = subprocess.Run
 	}
-	reread := func() string { return "" }
 	floor := cmp.Or(p.MinMajor, MinMajor)
-	info.Version = readVersion(ctx, info.Path, deadline, run)
-	if info.Version != "" {
-		if info.Major, err = majorOf(info.Version); err != nil {
-			return info, herr.Newf(ReasonUnavailable, "%s: %v", info.Path, err)
-		}
-		if info.Major < floor {
-			return info, herr.Newf(ReasonTooOld, "%s is version %s; the floor is major %d", info.Path, info.Version, floor)
-		}
-	} else {
-		var stop func()
-		reread, stop = versionBeside(ctx, info.Path, deadline, run)
-		defer stop()
+	read, stop := versionBeside(ctx, info.Path, deadline, run)
+	defer stop()
+	head := time.NewTimer(versionHeadStart)
+	defer head.Stop()
+	select {
+	case <-read.first:
+	case <-read.done:
+	case <-head.C:
 	}
-	product, err := startHeadless(ctx, info.Path, deadline, timeout)
-	if err != nil {
-		if major, verr := majorOf(reread()); verr == nil && major < floor {
-			info.Version, info.Major = reread(), major
-			return info, herr.Newf(ReasonTooOld, "%s is version %s; the floor is major %d", info.Path, info.Version, floor)
-		}
-		return info, err
-	}
-	info.Product = product
-	if info.Version == "" {
-		_, v, _ := strings.Cut(product, "/")
-		info.Version = v
-		if info.Major, err = majorOf(v); err != nil {
-			return info, herr.Newf(ReasonUnavailable, "%s: product %q: %v", info.Path, product, err)
-		}
-		if info.Major < floor {
-			return info, herr.Newf(ReasonTooOld, "%s is version %s; the floor is major %d", info.Path, v, floor)
+	if v := read.known(); v != "" {
+		if info, err = info.atFloor(v, floor); err != nil {
+			return info, err
 		}
 	}
-	return info, nil
+
+	type headless struct {
+		product string
+		err     error
+	}
+	sctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	started := make(chan headless, 1)
+	go func() {
+		product, err := startHeadless(sctx, info.Path, deadline, timeout)
+		started <- headless{product, err}
+	}()
+	var h headless
+	select {
+	case h = <-started:
+	case <-read.done:
+		if v := read.known(); v != "" {
+			if old, err := info.atFloor(v, floor); err != nil {
+				cancel()
+				<-started
+				return old, err
+			}
+		}
+		h = <-started
+	}
+	if h.err != nil {
+		<-read.done
+		v := read.known()
+		if v == "" {
+			return info, fmt.Errorf("%w (its version was not read: %v)", h.err, read.err)
+		}
+		if info, err = info.atFloor(v, floor); err != nil {
+			return info, err
+		}
+		return info, h.err
+	}
+	info.Product = h.product
+	v := read.known()
+	if v == "" {
+		if _, v, _ = strings.Cut(h.product, "/"); v == "" {
+			return info, herr.Newf(ReasonUnavailable, "%s: product %q names no version", info.Path, h.product)
+		}
+	}
+	return info.atFloor(v, floor)
+}
+
+// atFloor is i with the version v, and an error when v has no major version or one
+// below floor.
+func (i Info) atFloor(v string, floor int) (Info, error) {
+	i.Version = v
+	var err error
+	if i.Major, err = majorOf(v); err != nil {
+		return i, herr.Newf(ReasonUnavailable, "%s: %v", i.Path, err)
+	}
+	if i.Major < floor {
+		return i, herr.Newf(ReasonTooOld, "%s is version %s; the floor is major %d", i.Path, v, floor)
+	}
+	return i, nil
 }
 
 // resolve finds the binary: EnvBrowser when set (a path, or a name on PATH),
@@ -279,14 +323,58 @@ func readVersion(ctx context.Context, path string, deadline time.Time, run runFu
 	return versionPattern.FindString(string(res.Stdout.Bytes))
 }
 
-// versionBeside reads path's version once more beside its headless start, for a
-// loaded machine on which the first read ran out of its time: a browser that then
-// fails to start is still told too old. version waits for the read; stop ends it.
-func versionBeside(ctx context.Context, path string, deadline time.Time, run runFunc) (version func() string, stop func()) {
+// versionRead is the read of a browser's version beside its headless start.
+type versionRead struct {
+	first chan struct{} // closed when the first read has ended without a version
+	done  chan struct{} // closed when the last read has ended
+	// version and err are set before done is closed: the version, or "" and why no
+	// read gave one.
+	version string
+	err     error
+}
+
+// known is the version once the read is done, or "".
+func (r *versionRead) known() string {
+	select {
+	case <-r.done:
+		return r.version
+	default:
+		return ""
+	}
+}
+
+// versionBeside reads path's version beside its headless start, and once more when
+// the first read says nothing: on a loaded machine a read can run out of its time,
+// and a browser that then fails to start is still told too old. stop ends the read
+// and waits for it.
+func versionBeside(ctx context.Context, path string, deadline time.Time, run runFunc) (read *versionRead, stop func()) {
 	ctx, cancel := context.WithCancel(ctx)
-	version = sync.OnceValue(func() string { return readVersion(ctx, path, deadline, run) })
-	go version()
-	return version, func() { cancel(); version() }
+	read = &versionRead{first: make(chan struct{}), done: make(chan struct{})}
+	var errs []error
+	noted := func(ctx context.Context, spec subprocess.Spec, opts subprocess.RunOptions) (subprocess.Result, error) {
+		res, err := run(ctx, spec, opts)
+		switch {
+		case err != nil:
+			errs = append(errs, err)
+		case res.ExitCode != 0:
+			errs = append(errs, fmt.Errorf("--version exited %d", res.ExitCode))
+		default:
+			errs = append(errs, fmt.Errorf("--version printed %q", res.Stdout.Bytes))
+		}
+		return res, err
+	}
+	go func() {
+		defer close(read.done)
+		read.version = readVersion(ctx, path, deadline, noted)
+		if read.version == "" {
+			close(read.first)
+			read.version = readVersion(ctx, path, deadline, noted)
+		}
+		if read.version == "" {
+			read.err = cmp.Or(errors.Join(errs...), errors.New("no time was left"))
+		}
+	}()
+	return read, func() { cancel(); <-read.done }
 }
 
 // besideVersion is the highest version named by an entry of dir, or "".
