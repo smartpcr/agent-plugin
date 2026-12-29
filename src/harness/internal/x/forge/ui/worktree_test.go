@@ -455,6 +455,69 @@ func TestControlsOfAStoredSession(t *testing.T) {
 	}
 }
 
+// TestRestoreOfAWorktreeRemovedByHand: with the real worktree service, the panel
+// offers Restore once the directory is gone, before and after the session leaves,
+// and the press checks the branch out again (DH-E-XFORGE-4).
+func TestRestoreOfAWorktreeRemovedByHand(t *testing.T) {
+	l, repo := home.New(t.TempDir()), t.TempDir()
+	if err := home.Ensure(l); err != nil {
+		t.Fatal(err)
+	}
+	file := func(path string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte("one"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	git(t, repo, "init", "-q")
+	file(filepath.Join(repo, "a.txt"))
+	git(t, repo, "add", "-A")
+	git(t, repo, "commit", "-q", "-m", "first")
+
+	a := mountLive(t, setup{home: &l}, model.NewTransport(t))
+	id := a.start(repo)
+	path := "/sessions/" + id + "/worktree"
+	post := func(path string, form url.Values) {
+		t.Helper()
+		if rec := a.do("POST", path, true, form); rec.Code != http.StatusNoContent {
+			t.Fatalf("POST %s answered %d: %s", path, rec.Code, rec.Body)
+		}
+	}
+	const restore = `class="fg-restore"`
+	post(path, url.Values{"name": {"fix"}})
+	ws := must(worktree.Key.Get(a.root))
+	tree := must(ws.Of(bg, session.ID(id))).Current.Path
+	file(filepath.Join(tree, "b.txt"))
+	git(t, tree, "add", "-A")
+	git(t, tree, "commit", "-q", "-m", "work")
+	if s := a.draw(a.who, id); strings.Contains(s, restore) {
+		t.Fatalf("a worktree that is there offers restore:\n%s", s)
+	}
+
+	if err := os.RemoveAll(tree); err != nil {
+		t.Fatal(err)
+	}
+	has(t, a.draw(a.who, id), `id="forge-worktree-leave"`, "Removed: <code>", restore)
+	post(path+"/leave", nil)
+	s := a.draw(a.who, id)
+	has(t, s, "Removed: <code>", restore)
+	if strings.Contains(s, `id="forge-worktree-leave"`) {
+		t.Fatalf("the session is still in its worktree:\n%s", s)
+	}
+	_, op, _ := strings.Cut(s, `name="op" value="`)
+	op, _, _ = strings.Cut(op, `"`)
+	post(path+"/restore", url.Values{"op": {op}})
+
+	git(t, tree, "diff", "--quiet", "dsh-fix")
+	head, err := os.ReadFile(filepath.Join(repo, ".git", "worktrees", "fix", "HEAD"))
+	if _, gone := os.Stat(filepath.Join(tree, "b.txt")); err != nil || gone != nil || strings.TrimSpace(string(head)) != "ref: refs/heads/dsh-fix" {
+		t.Errorf("the branch is not checked out again: HEAD %q %v, its file %v", head, err, gone)
+	}
+	if s := a.draw(a.who, id); strings.Contains(s, restore) {
+		t.Errorf("the restored worktree still offers restore:\n%s", s)
+	}
+}
+
 // TestBaseSearch: the search answers escaped options, none for a directory with
 // no repository, and only to the owner.
 func TestBaseSearch(t *testing.T) {

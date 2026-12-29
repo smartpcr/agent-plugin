@@ -79,6 +79,17 @@ type Op struct {
 	Made time.Time `json:"made,omitzero"`
 }
 
+// removed reports whether o's checkout is gone and Restore can put it back: a
+// cleanup removed it, or somebody did by hand, which no row says. A retained one
+// removed by hand is not offered: its row asks for just that.
+func (o Op) removed() bool {
+	if o.State != Done || o.Kind == KindEnter {
+		return o.State == Removed
+	}
+	gone, _ := absent(o.Path)
+	return gone
+}
+
 // Commands are the two Git commands with which a person removes what op left.
 func (o Op) Commands() []string {
 	return []string{

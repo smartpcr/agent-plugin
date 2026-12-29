@@ -98,7 +98,8 @@ type Controls struct {
 	// Making is set while a creation runs: there is nothing to press.
 	Making  bool
 	Current *worktree.Payload
-	// Cleanups are the operations that did not end with the checkout removed.
+	// Cleanups are the operations that need attention and those whose checkout is
+	// gone, a Done one removed by hand included.
 	Cleanups []worktree.Op
 	OOB      bool
 }
@@ -119,7 +120,7 @@ func (c Controls) Restore() string { return c.path("/restore") }
 
 // CanRestore reports whether o is one Restore can settle.
 func (c Controls) CanRestore(o worktree.Op) bool {
-	return o.State == worktree.Uncertain || o.State == worktree.Removed
+	return o.State == worktree.Uncertain || o.State == worktree.Removed || o.State == worktree.Done
 }
 
 // texts are the words of the closed status values; one not listed reads unknown.
@@ -133,6 +134,7 @@ var texts = map[string]msg.Key{
 	"merge." + string(forge.MergeClean): msg.ForgeMergeMergeable, "merge." + string(forge.MergeConflicting): msg.ForgeMergeConflicting,
 	"cleanup." + string(worktree.Running): msg.ForgeCleanupRunning, "cleanup." + string(worktree.Retained): msg.ForgeCleanupRetained,
 	"cleanup." + string(worktree.Uncertain): msg.ForgeCleanupUncertain, "cleanup." + string(worktree.Removed): msg.ForgeCleanupRemoved,
+	"cleanup." + string(worktree.Done): msg.ForgeCleanupRemoved, // drawn only once its directory is gone
 }
 
 // A title, a branch and a failure come from outside: the templates escape them.

@@ -183,5 +183,5 @@ func (s *Seam) Bases(ctx context.Context, id session.ID, query string, limit int
 
 // Removed implements Service.
 func (s *Seam) Removed(ctx context.Context, id session.ID) ([]Op, error) {
-	return s.j.rows(ctx, func(o Op) bool { return o.Session == id && o.State == Removed })
+	return s.j.rows(ctx, func(o Op) bool { return o.Session == id && o.removed() })
 }
