@@ -911,6 +911,9 @@ func (r *Routes) reply(w http.ResponseWriter, req *http.Request, e *entry, resp 
 		if v.etag != "" {
 			h.Set("ETag", v.etag)
 		}
+		if v.disposition != "" {
+			h.Set("Content-Disposition", v.disposition)
+		}
 		if rs, ok := v.body.(io.ReadSeeker); ok {
 			cw := &contentWriter{ResponseWriter: w}
 			http.ServeContent(cw, req, "", time.Time{}, rs)
@@ -924,11 +927,17 @@ func (r *Routes) reply(w http.ResponseWriter, req *http.Request, e *entry, resp 
 			return
 		}
 		w.WriteHeader(http.StatusOK)
+		var err error
 		if v.body != nil && req.Method != http.MethodHead {
-			_, _ = io.Copy(w, v.body)
+			_, err = io.Copy(w, v.body)
 		}
 		if c, ok := v.body.(io.Closer); ok {
 			_ = c.Close()
+		}
+		if err != nil {
+			// The 200 is sent: only a dropped connection still tells the client
+			// that these are not all of the bytes.
+			panic(http.ErrAbortHandler)
 		}
 	case upgradeResponse:
 		if e.route.Kind != Socket || v.serve == nil {

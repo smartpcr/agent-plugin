@@ -1,0 +1,118 @@
+run: budget TestBudgetStoreAppend
+command: go -C src/harness test -v -count=3 -p=1 -timeout 25m -run '^TestBudgetStoreAppend$' ./internal/session/store/sqlite
+environment: BudgetEnv: DSH_* and GO* removed; GOENV=off GOFLAGS= GOWORK=off GOTOOLCHAIN=local (go version go1.27.5 windows/amd64); TMP=TEMP=TMPDIR=E:\work\lanes\s104-f6a7862-al1\.budget-tmp-20261227T042517Z; RUNNER_TEMP unset
+host: cpu 29.8 % over the 60 s before the start; lane queue: held 204 6e014af win 54460
+commit: f6a7862affa362868ff2a9e28f68549abe298ed4
+tree: clean
+started: 2026-12-27T04:29:20Z
+=== RUN   TestBudgetStoreAppend
+    budget_test.go:295: F-2 open (new, migrate)  n=  20 p50=21.4005ms p95=252.7599ms p99=252.7599ms max=389.0268ms
+    budget_test.go:295: F-2 open (existing)      n=  20 p50=6.2295ms p95=404.962ms p99=404.962ms max=1.0418997s
+    budget_test.go:295: F-2 append               n=1000 p50=2.6494ms p95=4.0351ms p99=6.5215ms max=12.3249ms
+    budget_test.go:295: F-2 flush                n=1000 p50=0s p95=522.6µs p99=1.0005ms max=1.2631ms
+    budget_test.go:295: F-2 append+flush         n=1000 p50=2.7296ms p95=4.1801ms p99=6.5215ms max=12.8439ms
+    budget_test.go:313: open p95 = 252.7599ms, over its budget of 250ms
+--- FAIL: TestBudgetStoreAppend (7.54s)
+=== RUN   TestBudgetStoreAppend
+    budget_test.go:295: F-2 open (new, migrate)  n=  20 p50=56.7958ms p95=233.7515ms p99=233.7515ms max=310.9858ms
+    budget_test.go:295: F-2 open (existing)      n=  20 p50=26.3178ms p95=396.9889ms p99=396.9889ms max=401.3986ms
+    budget_test.go:295: F-2 append               n=1000 p50=2.7708ms p95=4.1442ms p99=6.0632ms max=8.8142ms
+    budget_test.go:295: F-2 flush                n=1000 p50=0s p95=526.8µs p99=999.1µs max=1.8372ms
+    budget_test.go:295: F-2 append+flush         n=1000 p50=3.0063ms p95=4.1905ms p99=6.0632ms max=8.8142ms
+--- PASS: TestBudgetStoreAppend (7.34s)
+=== RUN   TestBudgetStoreAppend
+    budget_test.go:295: F-2 open (new, migrate)  n=  20 p50=29.6959ms p95=322.0605ms p99=322.0605ms max=323.4094ms
+    budget_test.go:295: F-2 open (existing)      n=  20 p50=10.0682ms p95=355.0741ms p99=355.0741ms max=608.5796ms
+    budget_test.go:295: F-2 append               n=1000 p50=2.7603ms p95=3.9951ms p99=6.4716ms max=8.876ms
+    budget_test.go:295: F-2 flush                n=1000 p50=0s p95=527.9µs p99=686.4µs max=1.106ms
+    budget_test.go:295: F-2 append+flush         n=1000 p50=3.0049ms p95=4.1559ms p99=6.8032ms max=8.9373ms
+    budget_test.go:313: open p95 = 322.0605ms, over its budget of 250ms
+--- FAIL: TestBudgetStoreAppend (6.99s)
+FAIL
+FAIL	github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite	22.048s
+FAIL
+ended: 2026-12-27T04:30:33Z
+exit: 1
+run: self TestLanediagPassesItsTicketAndYields
+command: DSH_GATE_SELF=1 GOWORK=off go -C tools/harness-gate test -tags= -v -count=3 -timeout=110m -skip '^TestRepositoryPassesEveryGate$' -run '^TestLanediagPassesItsTicketAndYields$' .
+environment: the lane's (P-8): GOFLAGS=-p=16 GOMAXPROCS=16 GOTOOLCHAIN=go1.27.5; RUNNER_TEMP unset
+host: cpu 26.4 % over the 60 s before the start; lane queue: held 204 6e014af win 54460
+commit: f6a7862affa362868ff2a9e28f68549abe298ed4
+tree: clean
+started: 2026-12-27T04:32:34Z
+=== RUN   TestLanediagPassesItsTicketAndYields
+=== PAUSE TestLanediagPassesItsTicketAndYields
+=== CONT  TestLanediagPassesItsTicketAndYields
+=== RUN   TestLanediagPassesItsTicketAndYields/its_diagnosis_ends_in_success
+=== PAUSE TestLanediagPassesItsTicketAndYields/its_diagnosis_ends_in_success
+=== RUN   TestLanediagPassesItsTicketAndYields/its_diagnosis_ends_in_an_error_before_its_first_run
+=== PAUSE TestLanediagPassesItsTicketAndYields/its_diagnosis_ends_in_an_error_before_its_first_run
+=== RUN   TestLanediagPassesItsTicketAndYields/its_diagnosis_ends_in_a_refused_run
+=== PAUSE TestLanediagPassesItsTicketAndYields/its_diagnosis_ends_in_a_refused_run
+=== RUN   TestLanediagPassesItsTicketAndYields/another_ticket_owns_the_turn
+=== PAUSE TestLanediagPassesItsTicketAndYields/another_ticket_owns_the_turn
+=== RUN   TestLanediagPassesItsTicketAndYields/the_queue_lock_is_busy_at_its_yield
+=== PAUSE TestLanediagPassesItsTicketAndYields/the_queue_lock_is_busy_at_its_yield
+=== CONT  TestLanediagPassesItsTicketAndYields/its_diagnosis_ends_in_success
+=== CONT  TestLanediagPassesItsTicketAndYields/another_ticket_owns_the_turn
+=== CONT  TestLanediagPassesItsTicketAndYields/its_diagnosis_ends_in_a_refused_run
+=== CONT  TestLanediagPassesItsTicketAndYields/its_diagnosis_ends_in_an_error_before_its_first_run
+=== CONT  TestLanediagPassesItsTicketAndYields/the_queue_lock_is_busy_at_its_yield
+--- PASS: TestLanediagPassesItsTicketAndYields (2.36s)
+    --- PASS: TestLanediagPassesItsTicketAndYields/its_diagnosis_ends_in_an_error_before_its_first_run (2.54s)
+    --- PASS: TestLanediagPassesItsTicketAndYields/its_diagnosis_ends_in_success (2.67s)
+    --- PASS: TestLanediagPassesItsTicketAndYields/its_diagnosis_ends_in_a_refused_run (2.67s)
+    --- PASS: TestLanediagPassesItsTicketAndYields/another_ticket_owns_the_turn (4.01s)
+    --- PASS: TestLanediagPassesItsTicketAndYields/the_queue_lock_is_busy_at_its_yield (41.57s)
+=== RUN   TestLanediagPassesItsTicketAndYields
+=== PAUSE TestLanediagPassesItsTicketAndYields
+=== CONT  TestLanediagPassesItsTicketAndYields
+=== RUN   TestLanediagPassesItsTicketAndYields/its_diagnosis_ends_in_success
+=== PAUSE TestLanediagPassesItsTicketAndYields/its_diagnosis_ends_in_success
+=== RUN   TestLanediagPassesItsTicketAndYields/its_diagnosis_ends_in_an_error_before_its_first_run
+=== PAUSE TestLanediagPassesItsTicketAndYields/its_diagnosis_ends_in_an_error_before_its_first_run
+=== RUN   TestLanediagPassesItsTicketAndYields/its_diagnosis_ends_in_a_refused_run
+=== PAUSE TestLanediagPassesItsTicketAndYields/its_diagnosis_ends_in_a_refused_run
+=== RUN   TestLanediagPassesItsTicketAndYields/another_ticket_owns_the_turn
+=== PAUSE TestLanediagPassesItsTicketAndYields/another_ticket_owns_the_turn
+=== RUN   TestLanediagPassesItsTicketAndYields/the_queue_lock_is_busy_at_its_yield
+=== PAUSE TestLanediagPassesItsTicketAndYields/the_queue_lock_is_busy_at_its_yield
+=== CONT  TestLanediagPassesItsTicketAndYields/its_diagnosis_ends_in_success
+=== CONT  TestLanediagPassesItsTicketAndYields/another_ticket_owns_the_turn
+=== CONT  TestLanediagPassesItsTicketAndYields/the_queue_lock_is_busy_at_its_yield
+=== CONT  TestLanediagPassesItsTicketAndYields/its_diagnosis_ends_in_a_refused_run
+=== CONT  TestLanediagPassesItsTicketAndYields/its_diagnosis_ends_in_an_error_before_its_first_run
+--- PASS: TestLanediagPassesItsTicketAndYields (3.83s)
+    --- PASS: TestLanediagPassesItsTicketAndYields/its_diagnosis_ends_in_an_error_before_its_first_run (1.38s)
+    --- PASS: TestLanediagPassesItsTicketAndYields/its_diagnosis_ends_in_success (3.63s)
+    --- PASS: TestLanediagPassesItsTicketAndYields/its_diagnosis_ends_in_a_refused_run (3.63s)
+    --- PASS: TestLanediagPassesItsTicketAndYields/another_ticket_owns_the_turn (4.37s)
+    --- PASS: TestLanediagPassesItsTicketAndYields/the_queue_lock_is_busy_at_its_yield (41.44s)
+=== RUN   TestLanediagPassesItsTicketAndYields
+=== PAUSE TestLanediagPassesItsTicketAndYields
+=== CONT  TestLanediagPassesItsTicketAndYields
+=== RUN   TestLanediagPassesItsTicketAndYields/its_diagnosis_ends_in_success
+=== PAUSE TestLanediagPassesItsTicketAndYields/its_diagnosis_ends_in_success
+=== RUN   TestLanediagPassesItsTicketAndYields/its_diagnosis_ends_in_an_error_before_its_first_run
+=== PAUSE TestLanediagPassesItsTicketAndYields/its_diagnosis_ends_in_an_error_before_its_first_run
+=== RUN   TestLanediagPassesItsTicketAndYields/its_diagnosis_ends_in_a_refused_run
+=== PAUSE TestLanediagPassesItsTicketAndYields/its_diagnosis_ends_in_a_refused_run
+=== RUN   TestLanediagPassesItsTicketAndYields/another_ticket_owns_the_turn
+=== PAUSE TestLanediagPassesItsTicketAndYields/another_ticket_owns_the_turn
+=== RUN   TestLanediagPassesItsTicketAndYields/the_queue_lock_is_busy_at_its_yield
+=== PAUSE TestLanediagPassesItsTicketAndYields/the_queue_lock_is_busy_at_its_yield
+=== CONT  TestLanediagPassesItsTicketAndYields/its_diagnosis_ends_in_success
+=== CONT  TestLanediagPassesItsTicketAndYields/another_ticket_owns_the_turn
+=== CONT  TestLanediagPassesItsTicketAndYields/its_diagnosis_ends_in_a_refused_run
+=== CONT  TestLanediagPassesItsTicketAndYields/its_diagnosis_ends_in_an_error_before_its_first_run
+=== CONT  TestLanediagPassesItsTicketAndYields/the_queue_lock_is_busy_at_its_yield
+--- PASS: TestLanediagPassesItsTicketAndYields (1.46s)
+    --- PASS: TestLanediagPassesItsTicketAndYields/its_diagnosis_ends_in_an_error_before_its_first_run (2.49s)
+    --- PASS: TestLanediagPassesItsTicketAndYields/its_diagnosis_ends_in_success (2.79s)
+    --- PASS: TestLanediagPassesItsTicketAndYields/its_diagnosis_ends_in_a_refused_run (2.79s)
+    --- PASS: TestLanediagPassesItsTicketAndYields/another_ticket_owns_the_turn (3.63s)
+    --- PASS: TestLanediagPassesItsTicketAndYields/the_queue_lock_is_busy_at_its_yield (42.24s)
+PASS
+ok  	github.com/smartpcr/agent-plugin/tools/harness-gate	134.149s
+ended: 2026-12-27T04:35:08Z
+exit: 0
