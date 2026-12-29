@@ -460,6 +460,10 @@ func (g *guardedRun) provided(ctx context.Context, run []string, lookup func(str
 			fmt.Fprintf(w, "preflight: service:%s: not asked: no scenario that needs it starts\n", name)
 			continue
 		}
+		if svc.Program {
+			fmt.Fprintf(w, "preflight: service:%s: %s is set; its scenario checks it\n", name, svc.Input)
+			continue
+		}
 		v, _ := lookup(svc.Input)
 		var err error
 		what := "the discovery document of " + svc.Input + " loads"

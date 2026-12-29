@@ -516,7 +516,8 @@ func TestBatchOfDHS52(t *testing.T) {
 
 // The DH-S-54 batch runs the plan's IDs on both lanes and records the macOS rows
 // as not run; DH-E-XFORGE-3 starts only when both test repositories are named,
-// and is dropped once, for the first that is not.
+// and is dropped once, for the first that is not; DH-E-SUBAGENT-7 starts only when
+// a Codex executable is named.
 func TestBatchOfDHS54(t *testing.T) {
 	b := Batches["54.7"]
 	if want := closure.M5GuardedBatches["54.7"].Scenarios; !slices.Equal(b.IDs, want) {
@@ -525,13 +526,16 @@ func TestBatchOfDHS54(t *testing.T) {
 	if !b.RunsOn(WSL) || !b.RunsOn(Windows) || !b.MacOS || !b.SecretScan {
 		t.Errorf("54.7 lanes %v, macOS %v, secret scan %v; want both lanes, the macOS rows and the scan", b.Lanes, b.MacOS, b.SecretScan)
 	}
+	if start, dropped := b.Unprovided(b.IDs, func(string) (string, bool) { return "", false }); slices.Contains(start, "DH-E-SUBAGENT-7") || !slices.Equal(dropped["codex"], []string{"DH-E-SUBAGENT-7"}) {
+		t.Errorf("no Codex named: starts %v and drops %v", start, dropped)
+	}
 	for _, tc := range []struct{ github, gitlab, dropped string }{
 		{"", "", "github-test-repo"},
 		{"", "a/b", "github-test-repo"},
 		{"a/b", "", "gitlab-test-repo"},
 		{"a/b", "a/b", ""},
 	} {
-		in := map[string]string{GitHubRepoInput: tc.github, GitLabRepoInput: tc.gitlab}
+		in := map[string]string{GitHubRepoInput: tc.github, GitLabRepoInput: tc.gitlab, CodexInput: "/opt/codex"}
 		start, dropped := b.Unprovided(b.IDs, func(n string) (string, bool) { v, ok := in[n]; return v, ok })
 		if slices.Contains(start, "DH-E-XFORGE-3") != (tc.dropped == "") || tc.dropped != "" && (len(dropped) != 1 || !slices.Equal(dropped[tc.dropped], []string{"DH-E-XFORGE-3"})) {
 			t.Errorf("%+v: starts %v and drops %v", tc, start, dropped)

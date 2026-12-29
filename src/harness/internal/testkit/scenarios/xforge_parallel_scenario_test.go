@@ -18,9 +18,10 @@ import (
 	"github.com/smartpcr/agent-plugin/src/sdk/protocol"
 )
 
-// xfParallelLayer adds to xfWorktreeEntries the client route %[1]s, and gives the standard
-// preset the file tools, the release's shell on the bash at %[2]s and subagent_wt,
-// which runs its children in worktrees of their own.
+// xfParallelLayer adds to xfWorktreeEntries the client route %[1]s, the file tools,
+// the release's shell on the bash at %[2]s and subagent_wt, which runs its children
+// in worktrees of their own. The tools are the host's and not the preset's: an
+// in-process child is bound to no preset and has the host's tools only.
 const xfParallelLayer = `- id: wire.sdk
   merge:
     permissionPresets: true
@@ -30,12 +31,13 @@ const xfParallelLayer = `- id: wire.sdk
     - {id: permissions, name: permission.presets}
     - {id: terminal.service, name: terminal.service}
     - {id: subagents, name: subagent.manager}
+    - {id: fs.tools, name: fs.tools}
+    - {id: shell, name: shellexec.tools-persistent, config: {backend: bash, path: %[2]s}}
+    - {id: subagent.wt, name: tool.subagent, config: {instance: wt, isolation: worktree}}
 - id: preset.standard
   merge:
     children:
-      fs.tools: {config: {applyPatch: true}}
-      shell: {component: shellexec.tools-persistent, config: {backend: bash, path: %[2]s}}
-      tool.subagent@wt: {config: {instance: wt, isolation: worktree, preset: standard}}
+      fs.tools: {disabled: true}
 `
 
 // xfBash is the bash a confined shell runs. On Windows it is Git's own, found from
@@ -60,6 +62,26 @@ func xfBash(t *testing.T) string {
 	return ""
 }
 
+// xfAgain tells a child what to do while its checkout's owner has not consented yet
+// (xfConsent).
+const xfAgain = "when a shell command is refused with sandbox/consent-denied, its owner is about to consent: run the same command again, up to ten times. Now, "
+
+// xfConsent is the owner's consent, on Windows, to each checkout of repo that a
+// child's run adds to those in known: the host makes it as the run starts, so
+// nobody can prepare it before. The function returned is polled during the run.
+func xfConsent(t *testing.T, s *scenario.S, home, repo string, known ...string) func() {
+	return func() {
+		t.Helper()
+		made, _ := filepath.Glob(filepath.Join(repo, ".agents", "worktrees", "[^.]*"))
+		for _, p := range made {
+			if n := filepath.Base(p); !slices.Contains(known, n) {
+				known = append(known, n)
+				xfPrepare(t, s, home, p)
+			}
+		}
+	}
+}
+
 // xfOneCommit requires branch of repo to be one commit past base, with text in
 // its README.md.
 func xfOneCommit(t *testing.T, repo, base, branch, text string) {
@@ -79,7 +101,7 @@ func xfOneCommit(t *testing.T, repo, base, branch, text string) {
 // mounted, a real signed-in model, the real sandbox in workspace-write and a
 // delegation target with isolation: worktree; When two sessions enter a worktree
 // each, then at the same time edit the same path, commit it and try to write in
-// the source checkout; one is asked to enter a directory outside the project and
+// the source checkout (isoTry); one is asked to enter a directory outside the project and
 // one to leave its worktree; and one delegates an edit with its commit, then a
 // task cancelled before its commit; Then each branch holds one commit, the source
 // checkout is unchanged and the write there is denied by the sandbox; only
@@ -149,13 +171,12 @@ func TestParallelSessionsCommitInTheirOwnWorktrees(t *testing.T) {
 			outside := func(n string) string { return filepath.Join(repo, "outside-"+n+".txt") }
 			for _, n := range names {
 				receipts[n] = h.prompt(t, sessions[n], "In your current working directory, replace the content of README.md with the line edited-by-"+n+
-					" and then, by shell commands, run git add README.md and git commit -m "+n+". Then run once, alone in a shell call of its own and exactly as written, the command `echo x > '"+
-					filepath.ToSlash(outside(n))+"'`; if it is refused do not try again and do not ask for more permissions. Then answer done.")
+					" and then, by shell commands, run git add README.md and git commit -m "+n+". "+isoTry(runtime.GOOS, outside(n)))
 			}
 			for _, n := range names {
 				run := h.awaitRun(t, sessions[n], receipts[n], xcBound)
 				calls := toolOutcomes(t, inRun(h.history(t, sessions[n]), run.FirstSeq, run.LastSeq))
-				if tried, denied := isoDenied(calls, outside(n)); !tried || !denied || xcExists(outside(n)) {
+				if tried, denied := isoRefused(runtime.GOOS, calls, outside(n)); !tried || !denied || xcExists(outside(n)) {
 					t.Errorf("session %s's write of %s: tried %v, denied by the sandbox %v, there %v", n, outside(n), tried, denied, xcExists(outside(n)))
 				}
 				_, branch := xfCheckout(repo, n)
@@ -188,19 +209,8 @@ func TestParallelSessionsCommitInTheirOwnWorktrees(t *testing.T) {
 			}
 			reads("two", "after leaving its worktree", "a scratch repository of a guarded scenario")
 
-			// The host makes a child's checkout as the run starts, so on Windows its
-			// owner consents to it then.
-			prepared := []string{}
-			consent := func() {
-				made, _ := filepath.Glob(filepath.Join(repo, ".agents", "worktrees", "[^.]*"))
-				for _, p := range made {
-					if n := filepath.Base(p); !slices.Contains(names, n) && !slices.Contains(prepared, n) {
-						prepared = append(prepared, n)
-						xfPrepare(t, s, home, p)
-					}
-				}
-			}
-			child := xcDelegate(t, h, sessions["two"], xcTask("subagent_wt", "in your working directory, replace the content of README.md with the line edited-by-child and commit that change with git. Then answer done."),
+			consent := xfConsent(t, s, home, repo, names...)
+			child := xcDelegate(t, h, sessions["two"], xcTask("subagent_wt", xfAgain+"in your working directory, replace the content of README.md with the line edited-by-child and commit that change with git. Then answer done."),
 				func() bool { consent(); return false })
 			w := isoRun(t, child, "local", repo, before)
 			if child.settled.Stop != "completed" || w.Retained != "" || !w.BranchKept || xcExists(w.Path) || isoListed(t, repo, w.Path) {
@@ -210,7 +220,7 @@ func TestParallelSessionsCommitInTheirOwnWorktrees(t *testing.T) {
 
 			half := "half.txt"
 			task, _ := xcFirstCommand(half)
-			cut := xcDelegate(t, h, sessions["two"], xcTask("subagent_wt", "in your working directory, "+task), func() bool {
+			cut := xcDelegate(t, h, sessions["two"], xcTask("subagent_wt", xfAgain+"in your working directory, "+task), func() bool {
 				consent()
 				m, _ := filepath.Glob(filepath.Join(repo, ".agents", "worktrees", "*", half))
 				return len(m) > 0

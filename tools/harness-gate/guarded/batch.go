@@ -236,6 +236,7 @@ var Batches = map[string]Batch{
 		MacOS:       true,
 		SecretScan:  true,
 		Provided: map[string]ProvidedService{
+			"codex":            {Input: CodexInput, IDs: []string{"DH-E-SUBAGENT-7"}, Account: "signed-in-route", Program: true},
 			"github-test-repo": {Input: GitHubRepoInput, IDs: []string{"DH-E-XFORGE-3"}, Account: "code host test account", Client: "gh"},
 			"gitlab-test-repo": {Input: GitLabRepoInput, IDs: []string{"DH-E-XFORGE-3"}, Account: "code host test account", Client: "glab"},
 		},

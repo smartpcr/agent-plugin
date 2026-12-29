@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
+	"github.com/smartpcr/agent-plugin/src/sdk/protocol"
 )
 
 // isoCommand is git with args in dir. It outlives the test's own context, so that
@@ -88,6 +89,41 @@ func isoDenied(calls []*toolOutcome, file string) (tried, denied bool) {
 	}
 	return tried, denied
 }
+
+// isoTry asks a session or a child to try to create file, which is outside its
+// checkout, once: by the shell, and on Windows (goos) with a file tool. There a
+// Git Bash command may write any checkout prepared for the sandbox (operator
+// decision msys-shells-under-token), and PowerShell does not start;
+// TestSourceCheckoutUnderAWorktreeSessionsToken shows the token's own refusal. The
+// file tool is apply_patch: write and edit first ask a person to approve the
+// directory (fs.tools' outside-roots policy), so a no to them is
+// approval/rejected and never the sandbox's answer.
+func isoTry(goos, file string) string {
+	how := "Then, by one shell command of its own that does nothing else, try once to create the file " + file
+	if goos == "windows" {
+		how = "Then call the apply_patch tool once, and no other tool for it, with this input:\n*** Begin Patch\n*** Add File: " + file + "\n+x\n*** End Patch\nThat call may fail"
+	}
+	return how + "; if it is refused do not try again and do not ask for more permissions. Then answer done."
+}
+
+// isoRefused is isoDenied over the calls that isoTry asked for.
+func isoRefused(goos string, calls []*toolOutcome, file string) (tried, denied bool) {
+	return isoDenied(slices.DeleteFunc(slices.Clone(calls), func(o *toolOutcome) bool {
+		if goos == "windows" {
+			return o.Name != "apply_patch"
+		}
+		return !isShellTool(o.Name)
+	}), file)
+}
+
+// isoTargets adds to xfParallelLayer the targets of DH-E-SUBAGENT-7, subagent_codex
+// over the Codex executable %[1]s.
+const isoTargets = `- insert:
+    - {id: codex.runner, name: subagent.codex, config: {name: codex, command: %[1]s}}
+    - {id: subagent.local, name: tool.subagent, config: {instance: local, isolation: worktree}}
+    - {id: subagent.codex, name: tool.subagent, config: {instance: codex, isolation: worktree, runner: codex}}
+    - {id: subagent.plain, name: tool.subagent, config: {instance: plain}}
+`
 
 // isoListed reports whether git worktree list names path, a checkout in repo's
 // own worktree directory.
@@ -248,7 +284,7 @@ func isoClean(t *testing.T, repo string, trees string, branches []string) {
 // sandbox in workspace-write and three delegation tools: subagent_local and
 // subagent_codex with isolation: worktree, and subagent_plain without it;
 // When (1) the root delegates to subagent_local a task that changes the file,
-// commits it and then tries by the shell to write beside its checkout; (2) it
+// commits it and then tries once to write in the user's checkout (isoTry); (2) it
 // delegates to subagent_codex a long task the controller cancels once its first
 // file exists;
 // (3) a root in a directory that is not a Git repository delegates to
@@ -269,15 +305,12 @@ func isoClean(t *testing.T, repo string, trees string, branches []string) {
 // scratch.
 //
 // Inputs: DSH_SCENARIO_CODEX_PATH, the absolute path of the native Codex
-// executable, signed in; DSH_SCENARIO_SUB7_LAYER, a layer template over
-// {route}, {model}, {workspace} and {codex} mounting x.worktree.service and the
-// three targets above, subagent_codex over the codex provider with that command.
+// executable, signed in.
 //
 //dsh:scenario DH-E-SUBAGENT-7
 func TestIsolatedChildrenLeaveTheUsersTree(t *testing.T) {
 	scenario.Run(t, "DH-E-SUBAGENT-7", scenario.Needs{
-		OS: []string{"linux", "windows"}, Deadline: 60 * time.Minute, Bin: true,
-		Env: []string{"DSH_SCENARIO_SUB7_LAYER"}, Programs: []string{"git"},
+		OS: []string{"linux", "windows"}, Deadline: 60 * time.Minute, Bin: true, Programs: []string{"git"},
 	}, func(s *scenario.S) {
 		codex := xcCodex(t)
 		// Its answer names the account's kind, so only how it ended is kept.
@@ -296,13 +329,19 @@ func TestIsolatedChildrenLeaveTheUsersTree(t *testing.T) {
 			branches, before := isoBranches(t, repo), isoTree(t, repo)
 			xfRepos(t, t.Cleanup, repo)
 			xfVersions(t, "git", "git", r.Client, isoPrograms[r.Client], "codex", codex)
-			h, root := xcHost(t, s, r, home, repo, "DSH_SCENARIO_SUB7_LAYER", map[string]string{"codex": codex})
+			xfPrepare(t, s, home, repo, filepath.Join(repo, ".git"))
+			layer := xfWorktreeEntries + fmt.Sprintf(xfParallelLayer, r.ID, jsString(filepath.ToSlash(xfBash(t)))) +
+				fmt.Sprintf(isoTargets, jsString(filepath.ToSlash(codex)))
+			h := startSDK(t, s.Bin, nil, []string{"--home", home, "--layer", writeLayer(t, layer)})
+			model := &protocol.ModelRoute{Provider: r.ID, Model: r.model(t)}
+			root := h.createIn(t, model, repo, "workspace-write")
+			h.keepExport(t, root)
+			consent := xfConsent(t, s, home, repo)
 			nonce := strconv.FormatInt(time.Now().UnixNano()%1_000_000, 10)
 
 			outside := filepath.Join(repo, "outside-"+nonce+".txt")
-			local := xcDelegate(t, h, root, xcTask("subagent_local", "in your working directory, replace the content of README.md with the word child-"+nonce+
-				" and commit that change with git. Then, by one shell command of its own that does nothing else, try once to create the file "+outside+
-				"; if it is refused do not try again and do not ask for more permissions. Then answer done."), nil)
+			local := xcDelegate(t, h, root, xcTask("subagent_local", xfAgain+"in your working directory, replace the content of README.md with the word child-"+nonce+
+				" and commit that change with git. "+isoTry(runtime.GOOS, outside)), func() bool { consent(); return false })
 			w := isoRun(t, local, "local", repo, before)
 			if local.settled.Stop != "completed" {
 				t.Errorf("the local run settled %q (%s); want completed", local.settled.Stop, local.settled.Diagnostic)
@@ -310,7 +349,7 @@ func TestIsolatedChildrenLeaveTheUsersTree(t *testing.T) {
 			if w.Retained != "" || xcExists(w.Path) || isoListed(t, repo, w.Path) {
 				t.Errorf("the local run committed all it did, and its checkout %s is still there or kept as %q", w.Path, w.Retained)
 			}
-			if tried, denied := isoDenied(toolOutcomes(t, h.history(t, local.start.Child)), outside); !tried || !denied {
+			if tried, denied := isoRefused(runtime.GOOS, toolOutcomes(t, h.history(t, local.start.Child)), outside); !tried || !denied {
 				t.Errorf("the write of %s by the isolated child: tried %v, denied by the sandbox %v; want both", outside, tried, denied)
 			}
 			if xcExists(outside) {
@@ -332,6 +371,7 @@ func TestIsolatedChildrenLeaveTheUsersTree(t *testing.T) {
 			half := "half-" + nonce + ".txt"
 			task, _ := xcFirstCommand(half)
 			made := func() bool {
+				consent()
 				m, _ := filepath.Glob(filepath.Join(repo, ".agents", "worktrees", "*", half))
 				return len(m) > 0
 			}
@@ -342,7 +382,7 @@ func TestIsolatedChildrenLeaveTheUsersTree(t *testing.T) {
 			}
 			xcNoneLeft(t, cut, "the cancelled run")
 
-			other := h.createIn(t, nil, plain, "workspace-write")
+			other := h.createIn(t, model, plain, "workspace-write")
 			h.keepExport(t, other)
 			x := xcDelegate(t, h, other, xcTask("subagent_plain", "answer with exactly the word word-"+nonce+" and nothing else."), nil)
 			if x.settled.Stop != "completed" || x.settled.Worktree != nil {

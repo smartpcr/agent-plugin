@@ -28,7 +28,13 @@ type ProvidedService struct {
 	// test repository there: its sign-in and its view of the repository are the
 	// preflight (CodeHost). Empty means Input is an address Discover asks.
 	Client string
+	// Program is set when Input is the path of a program its scenario checks
+	// itself before it does anything: the runner only asks that it is named.
+	Program bool
 }
+
+// CodexInput names the native, signed-in Codex executable of DH-E-SUBAGENT-7.
+const CodexInput = "DSH_SCENARIO_CODEX_PATH"
 
 // The test repositories of batch 54.7, each as "<owner>/<name>" on its host.
 const (

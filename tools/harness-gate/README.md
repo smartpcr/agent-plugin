@@ -865,6 +865,12 @@ judges it per stage and run kind, so `m5stage.go` dispatches its commands first.
   <listing>: ...`. The listings are owed for each repository a scenario names and by
   each route's subtest that logs one. On Linux the scratch directory (`TMPDIR`) must
   lie outside `/tmp`, which bubblewrap hides from the Git that removes a checkout.
+  On Windows `TEMP` and `TMP` must name a short directory (`C:\t`): the control
+  sockets of the web hosts of XFORGE-2 and -4 lie below it, and a socket's path ends at
+  108 bytes. Its user needs full control of it (`icacls C:\t /grant "*<the user's SID>:(OI)(CI)F"`):
+  under *Modify*, which a directory at a drive's root gives, `dsh sandbox prepare` fails.
+  `DH-E-SUBAGENT-7` needs `DSH_SCENARIO_CODEX_PATH`, a native, signed-in Codex at 0.153.4
+  or later: unset, it ends `dropped (environment unavailable: codex)` and starts nothing.
   XFORGE-3 needs `DSH_GITHUB_TEST_REPO`
   and `DSH_GITLAB_TEST_REPO`: with one unset it ends `dropped (environment
   unavailable: <service>)` and no code host is asked. When both are set the runner

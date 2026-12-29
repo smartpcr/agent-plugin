@@ -1026,7 +1026,7 @@ func TestGuardedBatch547Provided(t *testing.T) {
 				}
 				return nil
 			}}
-		in := map[string]string{guarded.GitHubRepoInput: tc.github, guarded.GitLabRepoInput: tc.gitlab}
+		in := map[string]string{guarded.GitHubRepoInput: tc.github, guarded.GitLabRepoInput: tc.gitlab, guarded.CodexInput: "/opt/codex"}
 		var w bytes.Buffer
 		run, err := g.provided(t.Context(), b.IDs, func(n string) (string, bool) { v, ok := in[n]; return v, ok }, &w)
 		if !slices.Equal(run, tc.run) || asked != tc.asked || !strings.Contains(w.String(), tc.log) || (err != nil) != (tc.err != "") || err != nil && !strings.Contains(err.Error(), tc.err) {

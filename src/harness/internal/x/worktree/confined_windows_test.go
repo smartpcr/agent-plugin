@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -11,6 +12,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/local"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox/winacl"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/worktree"
 )
 
@@ -123,5 +125,87 @@ func TestCleanupUnderTheRealBackend(t *testing.T) {
 	}
 	if exists(filepath.Join(r.repo, ".git", "worktrees", "clean")) {
 		t.Fatal("the clean worktree's registration is left")
+	}
+}
+
+// gitBash is the Bash of the Git installation that runs the tests' Git.
+func gitBash(t *testing.T, dir string) string {
+	t.Helper()
+	at := filepath.FromSlash(git(t, dir, "--exec-path"))
+	for d := at; d != filepath.Dir(d); d = filepath.Dir(d) {
+		if p := filepath.Join(d, "bin", "bash.exe"); exists(p) && exists(filepath.Join(d, "usr", "bin", "msys-2.0.dll")) {
+			return p
+		}
+	}
+	t.Fatalf("no Git Bash above %s", at)
+	return ""
+}
+
+// What the token of a session in a worktree lets its commands write, the owner
+// having prepared the repository, the checkout and the common Git directory. A
+// native command writes the checkout and is refused the source checkout. Git Bash
+// writes both: the last case pins that known limit (operator decision
+// msys-shells-under-token), so it fails, and the limit's text in
+// areas/x-forge-worktree.md is to be removed, once the source checkout is refused.
+func TestSourceCheckoutUnderAWorktreeSessionsToken(t *testing.T) {
+	r := newRig(t, worktree.Config{})
+	r.realBackend(t)
+	r.res.Network = true // a restricted token cannot deny it
+	h := r.session(t)
+	sys := winacl.System{}
+	j := must(winacl.Open(bg, r.st, sys))
+	prepare := func(dirs ...string) {
+		t.Helper()
+		var roots []winacl.Root
+		for _, d := range dirs {
+			roots = append(roots, winacl.Root{Path: must(sys.Canonical(d)), Owner: winacl.OwnerRoot})
+		}
+		must(j.Apply(bg, roots))
+	}
+	prepare(r.repo)
+	p := must(r.Create(bg, h.ID(), worktree.CreateRequest{Name: "tree"}))
+	prepare(p.Path, p.CommonDir)
+	policy := must(r.res.Resolve(bg, sandbox.Request{Session: h.ID()}))
+	for _, w := range policy.WriteRoots() {
+		if strings.EqualFold(w.Path, must(sys.Canonical(r.repo))) {
+			t.Fatalf("write roots %v hold the source checkout", policy.WriteRoots())
+		}
+	}
+
+	cmd := filepath.Join(os.Getenv("SystemRoot"), "System32", "cmd.exe")
+	bash := gitBash(t, r.repo)
+	for _, tc := range []struct {
+		name, dir string
+		argv      func(file string) []string
+		refused   bool
+	}{
+		{"cmd in the checkout", p.Path, func(f string) []string { return []string{cmd, "/d", "/c", "echo x> " + f} }, false},
+		{"cmd in the source checkout", r.repo, func(f string) []string { return []string{cmd, "/d", "/c", "echo x> " + f} }, true},
+		{"Git Bash in the checkout", p.Path, func(f string) []string { return []string{bash, "-c", "echo x > '" + f + "'"} }, false},
+		{"Git Bash in the source checkout", r.repo, func(f string) []string { return []string{bash, "-c", "echo x > '" + f + "'"} }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			file := filepath.Join(tc.dir, "tried-"+strings.Fields(tc.name)[0]+".txt")
+			argv := tc.argv(file)
+			l, err := r.box.Service.Prepare(bg, policy, argv)
+			if err != nil {
+				t.Fatal(err)
+			}
+			res, err := subprocess.Run(bg, subprocess.Spec{Argv: argv, Dir: p.Path, Launch: l,
+				Env: subprocess.Env{"SystemRoot=" + os.Getenv("SystemRoot")}}, subprocess.RunOptions{Timeout: time.Minute})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res.Confinement.Backend != sandbox.BackendRestrictedToken {
+				t.Fatalf("ran under %+v, want the restricted token", res.Confinement)
+			}
+			code, said := 0, ""
+			if tc.refused {
+				code, said = 1, "Access is denied."
+			}
+			if got := string(res.Stderr.Bytes); res.ExitCode != code || !strings.Contains(got, said) || exists(file) == tc.refused {
+				t.Fatalf("exit %d, stderr %q, the file is there %v; want exit %d, stderr with %q, the file there %v", res.ExitCode, got, exists(file), code, said, !tc.refused)
+			}
+		})
 	}
 }
