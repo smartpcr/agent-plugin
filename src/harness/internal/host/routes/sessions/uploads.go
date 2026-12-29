@@ -26,7 +26,7 @@ const sniffBytes = 512
 // any other part is stored verbatim (Store.SaveFile). A ref is the stored
 // object's "kind:digest", which the composer's draft lists. Each upload is
 // recorded in owners, and a ref is read back only through a session that
-// uploaded it.
+// uploaded it or was recorded as holding it (Hold).
 func StoreAttachments(s *attachments.Store, owners *Owners) Attachments {
 	return storeAttachments{s, owners}
 }
@@ -101,7 +101,18 @@ func (a storeAttachments) Refer(ctx context.Context, id session.ID, refs []strin
 	return a.owners.send(ctx, id, refs)
 }
 
-// Referenced implements Referenced: ref must also be one session id uploaded.
+// Holder is an Attachments that can also record that a session holds a stored
+// object it did not upload: an image one of its tool results carries.
+type Holder interface {
+	Hold(ctx context.Context, id session.ID, ref string) error
+}
+
+// Hold implements Holder.
+func (a storeAttachments) Hold(ctx context.Context, id session.ID, ref string) error {
+	return a.owners.add(ctx, id, ref)
+}
+
+// Referenced implements Referenced: ref must also be one session id holds.
 func (a storeAttachments) Referenced(ctx context.Context, id session.ID, ref string) (bool, error) {
 	if ok, err := a.owners.sent(ctx, id, ref); err != nil || !ok {
 		return false, err
@@ -109,9 +120,9 @@ func (a storeAttachments) Referenced(ctx context.Context, id session.ID, ref str
 	return a.owners.has(ctx, id, ref)
 }
 
-// Open reads the object ref names when session id uploaded it. Refs are
-// content addresses shared by every session; a ref another session uploaded
-// is answered as unknown, so its existence is not revealed either.
+// Open reads the object ref names when session id uploaded or holds it. Refs
+// are content addresses shared by every session; a ref only another session
+// holds is answered as unknown, so its existence is not revealed either.
 func (a storeAttachments) Open(ctx context.Context, id session.ID, ref string) (string, io.ReadCloser, error) {
 	owned, err := a.owners.has(ctx, id, ref)
 	if err != nil {

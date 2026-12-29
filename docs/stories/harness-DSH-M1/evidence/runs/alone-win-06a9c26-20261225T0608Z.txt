@@ -1,0 +1,37 @@
+run: test TestPreflightVersionFloorAndStartTimeout
+command: CGO_ENABLED=1 GOWORK=off go -C src/harness test -tags= -race -shuffle=on -v -count=3 -timeout 30m -run '^TestPreflightVersionFloorAndStartTimeout$' ./internal/testkit/browser
+commit: 06a9c26d22f15e3b81858b71fd57be2302bc08dc
+tree: clean
+started: 2026-12-25T09:50:34Z
+-test.shuffle 1798192287134976500
+=== RUN   TestPreflightVersionFloorAndStartTimeout
+    browser_test.go:131: start-timeout took 12.3440723s, want within 11s
+--- FAIL: TestPreflightVersionFloorAndStartTimeout (31.49s)
+=== RUN   TestPreflightVersionFloorAndStartTimeout
+    browser_test.go:131: start-timeout took 11.167792s, want within 11s
+--- FAIL: TestPreflightVersionFloorAndStartTimeout (14.19s)
+=== RUN   TestPreflightVersionFloorAndStartTimeout
+    browser_test.go:131: start-timeout took 12.8851111s, want within 11s
+--- FAIL: TestPreflightVersionFloorAndStartTimeout (14.03s)
+FAIL
+FAIL	github.com/smartpcr/agent-plugin/src/harness/internal/testkit/browser	61.870s
+FAIL
+ended: 2026-12-25T09:52:27Z
+exit: 1
+run: coverage TestThreeConcurrentStreams
+command: GOWORK=off go -C src/harness test -c -tags= -cover -covermode=set '-coverpkg=./...' -o E:\work\lanes\s104-alone-win-06a9c26-20261225T0608Z-cov-2\alone.test.exe github.com/smartpcr/agent-plugin/src/harness/internal/world/ssh
+command: GOWORK=off E:\work\lanes\s104-alone-win-06a9c26-20261225T0608Z-cov-2\alone.test.exe '-test.v' '-test.count=3' '-test.timeout=10m0s' '-test.skip=^TestBudget' '-test.run=^TestThreeConcurrentStreams$' '-test.gocoverdir=E:\work\lanes\s104-alone-win-06a9c26-20261225T0608Z-cov-2\covdata'
+GOCOVERDIR: E:\work\lanes\s104-alone-win-06a9c26-20261225T0608Z-cov-2\covdata
+commit: 06a9c26d22f15e3b81858b71fd57be2302bc08dc
+tree: clean
+started: 2026-12-25T09:52:31Z
+=== RUN   TestThreeConcurrentStreams
+--- PASS: TestThreeConcurrentStreams (4.34s)
+=== RUN   TestThreeConcurrentStreams
+--- PASS: TestThreeConcurrentStreams (0.76s)
+=== RUN   TestThreeConcurrentStreams
+--- PASS: TestThreeConcurrentStreams (1.20s)
+PASS
+coverage: 9.7% of statements in ./...
+ended: 2026-12-25T09:54:17Z
+exit: 0

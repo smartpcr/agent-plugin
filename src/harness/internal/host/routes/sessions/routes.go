@@ -40,8 +40,11 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/query"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/title"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/attachments"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/blob"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/workspace"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/chat/fileactions"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/complete"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/kit"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/menu"
@@ -61,7 +64,7 @@ type Attachment struct {
 // Attachments keeps a session's uploads and serves them back.
 type Attachments interface {
 	Save(ctx context.Context, id session.ID, name string, r io.Reader) (Attachment, error)
-	// Open is upload ref of session id: its name and its bytes.
+	// Open is attachment ref session id holds: its name and its bytes.
 	Open(ctx context.Context, id session.ID, ref string) (string, io.ReadCloser, error)
 	// Images reads refs as session id's uploads, in order: each must be one
 	// it uploaded (else not found), and each image among them is answered as
@@ -187,6 +190,12 @@ type (
 	titleForm struct {
 		Title string `json:"title" dsh:"min=1"`
 	}
+	// attachForm stages a stored attachment by reference (DH-D-UICHAT-9): the
+	// ref a gallery file carries when it is dragged onto the composer.
+	attachForm struct {
+		Ref  string `json:"ref" dsh:"min=1"`
+		Name string `json:"name" dsh:"min=1"`
+	}
 	// modelForm names a model: with the model catalogue, its exact id in route
 	// (model, if given, must be the entry's) or, alone, in model, the value a
 	// picker posts (H-5). One of them is required.
@@ -278,6 +287,7 @@ func (h *handlers) routes() []web.Route {
 		{Name: "session.fork", Method: http.MethodPost, Pattern: "/sessions/{sid}/fork", Kind: web.Action, Access: sid, Form: &forkForm{}, Handle: h.fork},
 		{Name: "session.delete", Method: http.MethodDelete, Pattern: "/sessions/{sid}", Kind: web.Action, Access: sid, Handle: h.delete},
 		{Name: "session.upload", Method: http.MethodPost, Pattern: "/sessions/{sid}/uploads", Kind: web.Upload, Access: sid, Handle: h.upload},
+		{Name: "session.attach", Method: http.MethodPost, Pattern: "/sessions/{sid}/attachments", Kind: web.Action, Access: sid, Form: &attachForm{}, Handle: h.attach},
 		{Name: "session.attachment", Method: http.MethodGet, Pattern: "/sessions/{sid}/attachments/{ref}", Kind: web.Download, Access: access.On(access.Session("sid"), access.Opaque("ref")), Handle: h.attachment},
 		// {kind} is a path wildcard, which Access must name: it binds opaquely.
 		{Name: "session.complete", Method: http.MethodGet, Pattern: "/sessions/{sid}/completions/{kind}", Kind: web.Fragment, Access: access.On(access.Session("sid"), access.Opaque("kind")), Handle: h.complete},
@@ -1063,6 +1073,96 @@ func (h *handlers) upload(rq *web.Request) web.Response {
 	return answerJSON(out)
 }
 
+// attach stages, by reference, an attachment this session already holds: a
+// gallery file dropped on the composer is listed on the draft as an upload is,
+// without its bytes being sent again. The object is read through once, so a
+// ref the session does not hold, or whose stored bytes no longer verify, is
+// refused and nothing is staged.
+func (h *handlers) attach(rq *web.Request) web.Response {
+	at, bad := need(h.d.Attachments, "attachment store")
+	if bad != nil {
+		return bad
+	}
+	af, fbad := web.FormAs[*attachForm](rq)
+	if fbad != nil {
+		return fbad
+	}
+	d, bad := need(h.d.Drafts, "draft store")
+	if bad != nil {
+		return bad
+	}
+	size, bad := h.verifyAttachment(rq, at, af.Ref)
+	if bad != nil {
+		return bad
+	}
+	if err := d.Attached(rq.Context(), rq.Principal(), sessionOf(rq), af.Ref, af.Name); err != nil {
+		return h.fail(rq, err)
+	}
+	return answerJSON(struct {
+		Attachments []Attachment `json:"attachments"`
+	}{[]Attachment{{Ref: af.Ref, Name: af.Name, Size: size}}})
+}
+
+// verifyAttachment reads the object ref names through once and answers its
+// size, or storedProblem's answer when it cannot be read.
+func (h *handlers) verifyAttachment(rq *web.Request, at Attachments, ref string) (int64, web.Response) {
+	body, err := h.openHeld(rq, at, ref)
+	var size int64
+	if err == nil {
+		size, err = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}
+	if err != nil {
+		return 0, h.storedProblem(rq, err)
+	}
+	return size, nil
+}
+
+// openHeld reads the object ref names as the request's session holds it: an
+// upload of the session or, for the owner, an image one of its own tool results
+// carries (a screenshot, a rendered page), which no upload recorded. The first
+// read of such an image records it, so it is then staged and sent like an
+// upload. For a share viewer this adds nothing: session.attachment refuses it a
+// ref that no message carries.
+func (h *handlers) openHeld(rq *web.Request, at Attachments, ref string) (io.ReadCloser, error) {
+	ctx, sid := rq.Context(), sessionOf(rq)
+	_, body, err := at.Open(ctx, sid, ref)
+	holder, can := at.(Holder)
+	if err == nil || !can || !herr.Has(err, blob.ReasonNotFound) || !rq.Principal().IsOwner() {
+		return body, err
+	}
+	carried, jerr := h.carriedByToolResult(ctx, sid, ref)
+	if jerr != nil {
+		return nil, jerr
+	}
+	if !carried {
+		return nil, err
+	}
+	if err := holder.Hold(ctx, sid, ref); err != nil {
+		return nil, err
+	}
+	_, body, err = at.Open(ctx, sid, ref)
+	return body, err
+}
+
+// storedProblem is the answer to a failed read of a stored attachment: a ref
+// the session does not hold is 404 and stored bytes that no longer verify are
+// 422; any other error is the host's own and goes through fail, which logs it.
+// attachmentProblem is for upload bodies, whose read failures are the client's.
+func (h *handlers) storedProblem(rq *web.Request, err error) web.Response {
+	switch {
+	case herr.Has(err, blob.ReasonNotFound):
+		return &web.Problem{Status: http.StatusNotFound, Detail: "no such attachment"}
+	case herr.Has(err, blob.ReasonCorrupt):
+		return &web.Problem{Status: http.StatusUnprocessableEntity, Code: web.CodeBadRequest, Detail: "the attachment cannot be read"}
+	}
+	return h.fail(rq, err)
+}
+
+// attachment answers a stored attachment's bytes, only once they have verified:
+// a digest is known at the end of the object, after a streamed answer has sent
+// its 200. An object that changes between the two reads fails the stream, which
+// host/web then aborts.
 func (h *handlers) attachment(rq *web.Request) web.Response {
 	at, bad := need(h.d.Attachments, "attachment store")
 	if bad != nil {
@@ -1098,23 +1198,80 @@ func (h *handlers) attachment(rq *web.Request) web.Response {
 			return &web.Problem{Status: http.StatusForbidden, Code: web.CodeDenied}
 		}
 	}
-	_, body, err := at.Open(rq.Context(), sid, ref)
+	body, err := h.openHeld(rq, at, ref)
 	if err != nil {
-		if p := attachmentProblem(err); p != nil {
-			return p
-		}
-		return h.fail(rq, err)
+		return h.storedProblem(rq, err)
+	}
+	if _, bad := h.verifyAttachment(rq, at, ref); bad != nil {
+		_ = body.Close()
+		return bad
 	}
 	// Streamed, not buffered: web.Bytes copies body and closes it after the write.
-	return web.Bytes("application/octet-stream", body, web.CacheControl("private, no-store"))
+	// ?download=<name> is the gallery's download link (DH-D-UICHAT-9): the same
+	// bytes, saved under name.
+	opts := []web.BytesOption{web.CacheControl("private, no-store")}
+	if query1(rq, "variant") == "png" {
+		// The gallery's copy (DH-ADR-UICHAT-9): the image as host-made PNG,
+		// the type a browser clipboard accepts.
+		lim := attachments.DefaultImageLimits
+		data, err := io.ReadAll(io.LimitReader(body, lim.MaxBytes+1))
+		_ = body.Close()
+		if err != nil {
+			return h.fail(rq, herr.Wrap(blob.ReasonReadFailed, err, "routes/sessions: read the attachment"))
+		}
+		out, err := attachments.ClipboardPNG(rq.Context(), data, lim)
+		if err != nil {
+			if p := attachmentProblem(err); p != nil {
+				return p
+			}
+			return h.fail(rq, err)
+		}
+		// Not a seekable body: ranges of one would be answered as a multipart,
+		// which is not a PNG.
+		return web.Bytes("image/png", bytes.NewBuffer(out), opts...)
+	}
+	if name := query1(rq, "download"); name != "" {
+		opts = append(opts, web.Disposition(name))
+	}
+	return web.Bytes("application/octet-stream", body, opts...)
 }
 
 // namedByTranscript reports whether a user message in session sid's journal
 // carries ref (messageRefs); a message that only mentions the ref in its words
 // does not. A staged upload never sent is in no message, so it stays unreferenced.
 func (h *handlers) namedByTranscript(ctx context.Context, sid session.ID, ref string) (bool, error) {
+	return h.inJournal(ctx, sid, func(r store.Record) bool {
+		if r.Type != event.UserMessage.Name() {
+			return false
+		}
+		p, err := event.UserMessage.Decode(r)
+		// A record that does not decode is drawn by no page, so it shows no
+		// attachment.
+		return err == nil && slices.Contains(messageRefs(p.Message), ref)
+	})
+}
+
+// carriedByToolResult reports whether a tool result in session sid's journal
+// carries ref as an image part. A result whose text only names the ref does
+// not: a tool prints what the model asks it to.
+func (h *handlers) carriedByToolResult(ctx context.Context, sid session.ID, ref string) (bool, error) {
+	return h.inJournal(ctx, sid, func(r store.Record) bool {
+		if r.Type != event.ToolResult.Name() {
+			return false
+		}
+		p, err := event.ToolResult.Decode(r)
+		return err == nil && slices.ContainsFunc(fileactions.ResultImages(p.Message), func(i vocab.Image) bool { return i.Ref == ref })
+	})
+}
+
+// inJournal reports whether a record of session sid's journal matches; without
+// a session store none does.
+func (h *handlers) inJournal(ctx context.Context, sid session.ID, match func(store.Record) bool) (bool, error) {
+	if h.d.Store == nil {
+		return false, nil
+	}
 	st, ok := h.d.Store()
-	if !ok || ref == "" {
+	if !ok {
 		return false, nil
 	}
 	rd, err := st.OpenRead(ctx, string(sid))
@@ -1128,17 +1285,8 @@ func (h *handlers) namedByTranscript(ctx context.Context, sid session.ID, ref st
 		if err != nil || len(recs) == 0 {
 			return false, err
 		}
-		for _, r := range recs {
-			if r.Type != event.UserMessage.Name() {
-				continue
-			}
-			p, err := event.UserMessage.Decode(r)
-			if err != nil {
-				continue // no page can draw it, so it shows no attachment
-			}
-			if slices.Contains(messageRefs(p.Message), ref) {
-				return true, nil
-			}
+		if slices.ContainsFunc(recs, match) {
+			return true, nil
 		}
 		from = recs[len(recs)-1].Seq + 1
 	}

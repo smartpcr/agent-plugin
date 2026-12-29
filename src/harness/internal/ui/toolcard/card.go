@@ -11,6 +11,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/approval"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/chat/fileactions"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/kit"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/msg"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/render"
@@ -20,8 +21,9 @@ import (
 // Kind is the transcript node kind of a tool card; its ids are call ids.
 const Kind = "tool"
 
-// Version is the card definition's behaviour version (transcript.NodeDef).
-const Version = 1
+// Version is the card definition's behaviour version (transcript.NodeDef);
+// 2 keeps the images of a result.
+const Version = 2
 
 // OutputHeadLines is how many lines of a result a card shows before it folds
 // the rest away (ui-conversation.md §6.2; an unmeasured starting point).
@@ -370,6 +372,14 @@ func Def() transcript.NodeDef {
 		},
 		Body: func(s transcript.State, q transcript.BodyQuery, env ui.Req) (ui.SafeHTML, error) {
 			return Body(env, facts(s), q)
+		},
+		// A result's images and attachment chips are drawn as the transcript's
+		// gallery.
+		Files: func(s transcript.State) []fileactions.File {
+			if r := facts(s).Result; r != nil {
+				return fileactions.Carried(r.Text, r.Images)
+			}
+			return nil
 		},
 	}
 }

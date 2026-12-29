@@ -20,15 +20,18 @@ Feature: Message catalogue in English and Chinese
     Given an in-process route table with a page that records its ui.Req and a form action
     When a request with Accept-Language "<accept>" and lang cookie "<cookie>" resolves its ui.Req
     Then its Lang reads "<lang>"
-    And a Problem for "web/forgery" renders its detail in "<lang>"
-    And the Problem page for "web/forgery" is marked lang "<lang>" and carries the "<lang>" detail
+    And a Problem for "web/forgery" renders its detail in "<detail>"
+    And the Problem page for "web/forgery" is marked lang "<lang>" and carries the "<detail>" detail
 
+    # A later language (fr) is resolved, and a text it lacks is English; a
+    # language with no catalogue (ru) resolves to English.
     Examples:
-      | accept | cookie | lang |
-      | zh-CN  |        | zh   |
-      |        | en     | en   |
-      |        |        | en   |
-      | zh-CN  | en     | en   |
-      |        | zh     | zh   |
-      | en     | zh     | zh   |
-      | fr-FR  |        | en   |
+      | accept | cookie | lang | detail |
+      | zh-CN  |        | zh   | zh     |
+      |        | en     | en   | en     |
+      |        |        | en   | en     |
+      | zh-CN  | en     | en   | en     |
+      |        | zh     | zh   | zh     |
+      | en     | zh     | zh   | zh     |
+      | fr-FR  |        | fr   | en     |
+      | ru-RU  |        | en   | en     |
