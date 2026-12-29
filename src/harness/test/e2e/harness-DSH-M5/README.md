@@ -1181,7 +1181,9 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   layout: compare it with P-252 before you call it a failure of the evidence. Run this first: `git fetch origin main refs/pull/906/head refs/pull/913/head`, and once Stage 22.10 has its pull
   request add `refs/pull/<its number>/head`: the suite reads that head and doesn't fetch it. In that request's block
   *Runs on D (P-252)* the suite reads one entry for each run, in the order they ran. An entry quotes the whole
-  command in one code span with its exit code beside it, and for a run alone or in WSL also `on <D's short hash>`
+  command in one code span with its exit code beside it, or in a table row with the number in the column headed
+  *Exit code* and, if the row has them, the output file and its SHA-256 in cells of their own (#1020's layout; a run with
+  evidence below it is the last row of its table), and for a run alone or in WSL also `on <D's short hash>`
   (and `WSL`). A run counts as one on Windows unless its line, the line of its exit code or the nearest heading above
   it that names a host says WSL, in any case. Linux or a distribution may stand beside WSL and never in place of it: a
   run that says only that is refused, as are lines that name two hosts, another host or another commit for one run,

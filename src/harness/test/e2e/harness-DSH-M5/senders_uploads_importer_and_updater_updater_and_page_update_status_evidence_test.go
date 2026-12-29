@@ -265,6 +265,8 @@ var (
 	upsEvent     = regexp.MustCompile(`\b111[67]\b`)
 	upsKeyErr    = regexp.MustCompile("release_keychain_test\\.go:\\d+: ([^`]*)")
 	upsKept      = regexp.MustCompile(`([\w.-]*[\w-]\.(?:txt|log))\b.*\b([0-9a-f]{64})\b`)
+	upsExitCell  = regexp.MustCompile("^(?:\\*\\*\\d+\\*\\*|`\\d+`|\\d+)(?: \\(.*\\))?$") // under the heading "Exit code"
+	upsKeptCell  = regexp.MustCompile("^(?:`?[\\w.-]+\\.(?:txt|log)`?(?:,? (?:SHA-256:? )?`?[0-9a-f]{64}`?)?|`?[0-9a-f]{64}`?)$")
 	upsOwner     = regexp.MustCompile(`(?i)\bowner(?: is)?:? Stage \d+\.\d+\b`)
 	upsFailsSaid = regexp.MustCompile(`(?:^|[^\\/\w])(Test\w+)\W+(?:\w+\s+)?(?i:fail(?:s|ed))\b`) // a name, and no path
 	upsAloneCmd  = regexp.MustCompile(`^GOWORK=off go -C src/harness test((?: -count=1| -v| -timeout[ =]\w+| -run '[^']+')*) \./([\w/]+)$`)
@@ -464,7 +466,8 @@ func upsName(test string) string {
 // to the next command or the item of a test. Evidence is of the attempt it stands in, and has to
 // stand above the first heading; the text after one is still held to be the attempt's.
 type upsAttempt struct {
-	cmd, head string   // head: the line without the command
+	cmd, head string   // head: the line without the command, and without kept
+	kept      string   // the cells of its table row that name the file with its output and the SHA-256
 	under     []string // the headings that the command stands under, the outermost first
 	lines     []upsLine
 	after     []upsLine // from the first heading on
@@ -479,24 +482,64 @@ type upsAttempt struct {
 
 func upsFence(l string) bool { return strings.HasPrefix(strings.TrimSpace(l), "```") }
 
+// upsRowCells are the cells of a table row, where a pipe in a cell is written as \|.
+func upsRowCells(row string) []string {
+	cells := upsCells(strings.ReplaceAll(row, `\|`, "\x00"))
+	for i := range cells {
+		cells[i] = strings.ReplaceAll(cells[i], "\x00", "|")
+	}
+	return cells
+}
+
+// upsTableRow reads the last of the table lines, which has the command in the code span, by the
+// table's headings. A number below "Exit code" gets that heading's words, so that it reads as an
+// exit code beside a command does. A table without that heading has no such cells.
+func upsTableRow(table []string, span string) (head, kept string, ok bool) {
+	if len(table) < 3 || strings.Trim(table[1], "|-: ") != "" {
+		return "", "", false
+	}
+	heads, cells := upsRowCells(table[0]), upsRowCells(table[len(table)-1])
+	isExit := func(i int) bool { return i < len(heads) && strings.EqualFold(heads[i], "exit code") }
+	var said, files []string
+	for i, c := range cells {
+		ok = ok || isExit(i)
+		switch {
+		case isExit(i) && upsExitCell.MatchString(c):
+			said = append(said, "exit code "+strings.ReplaceAll(c, "**", ""))
+		case upsKeptCell.MatchString(c):
+			files = append(files, c)
+		default:
+			said = append(said, strings.Replace(c, span, "", 1))
+		}
+	}
+	return strings.Join(said, " | "), strings.Join(files, ", "), ok
+}
+
 // upsQuotedRuns cuts a block into its attempts, and the lines outside them. A command stands whole
-// in one code span or on a line of its own. Its one exit code stands on that line, or on a line
-// below that starts with it. No failure may stand below a command that exits 0, under a heading
-// or not. With -count=1 go test prints no cached result, and it prints a line only for a package
-// that the command names, so neither is evidence that the command ran.
+// in one code span or on a line of its own. Its one exit code stands on that line, in a table row
+// below the heading "Exit code", or on a line below that starts with it. No failure may stand below
+// a command that exits 0, under a heading or not. With -count=1 go test prints no cached result,
+// and it prints a line only for a package that the command names, so neither is evidence that the
+// command ran.
 func upsQuotedRuns(block string) (tries []upsAttempt, rest []upsLine, err error) {
 	fenced, open, headed := false, false, false
-	var under []string
+	var under, table []string // table: the lines of the table so far
 	level := func(h string) int { return len(h) - len(strings.TrimLeft(h, "#")) }
 	for _, text := range upsLines(block) {
 		l := upsLineOf(text)
 		cmd := strings.ReplaceAll(text, `\|`, "|") // as a table row has to write it
+		if table = append(table, text); fenced || !strings.HasPrefix(strings.TrimSpace(text), "|") {
+			table = nil
+		}
 		if upsFence(text) {
 			fenced = !fenced
 		} else if strings.Contains(cmd, upsGoes) {
 			a := upsAttempt{cmd: strings.TrimPrefix(strings.TrimSpace(cmd), "$ "), under: slices.Clone(under)}
 			if m := upsSpan.FindStringSubmatch(cmd); m != nil {
 				a.cmd, a.head = m[1], strings.Replace(cmd, m[0], "", 1)
+				if head, kept, ok := upsTableRow(table, m[0]); ok {
+					a.head, a.kept = head, kept
+				}
 			}
 			if !strings.HasPrefix(a.cmd, upsGoes) || strings.Contains(a.head, upsGoes) {
 				return nil, nil, fmt.Errorf("a line after attempt %d has a command, and not one whole command", len(tries))
@@ -738,7 +781,7 @@ func (a *upsAttempt) events() error {
 // the file with the whole output stand there.
 func (a *upsAttempt) keychain(selfChecks bool) error {
 	var errs, keys, kept []string
-	for _, l := range a.lines {
+	for _, l := range slices.Concat([]upsLine{{text: a.kept}}, a.lines) {
 		if m := upsKeyErr.FindStringSubmatch(l.text); m != nil {
 			errs = append(errs, strings.TrimSpace(m[1]))
 		}
@@ -971,8 +1014,7 @@ func upsGateRow(block, code string) ([]string, error) {
 		if !strings.HasPrefix(l, "|") {
 			continue
 		}
-		cells := upsCells(strings.ReplaceAll(l, `\|`, "\x00")) // a pipe in a cell
-		if strings.ReplaceAll(cells[0], "\x00", "|") == "`"+code+"`" {
+		if cells := upsRowCells(l); cells[0] == "`"+code+"`" {
 			rows = append(rows, cells[1:])
 		}
 	}

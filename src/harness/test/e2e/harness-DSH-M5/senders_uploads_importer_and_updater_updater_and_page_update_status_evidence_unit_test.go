@@ -10,7 +10,7 @@ import (
 )
 
 // The good texts here are written from the plan's words, from before Stage 22.10 had a pull
-// request; the Dispatches table is Stage 22.8's (#993), and the gate check is Stage 22.10's (#1020).
+// request; the Dispatches table is Stage 22.8's (#993), and the gate check and upsMergedRuns are Stage 22.10's (#1020).
 
 var (
 	upsFixD = strings.Repeat("d", 40)
@@ -617,6 +617,78 @@ func TestUpsEvidenceRunsOnD(t *testing.T) {
 	wctVerdict(t, "a package that did not run", upsCommand(r, "internal/x/sessionshare"), false)
 	r.code = 1
 	wctVerdict(t, "a command that fails", upsCommand(r), false)
+}
+
+// upsMergedRuns is the block of #1020 as it merged.
+const upsMergedRuns = `### Runs on D (P-252)
+
+P-201 (4)'s two test commands, run by Stage 22.10's agent on windows/amd64 (go1.27.5) in a clean detached worktree of D = ` + "`c38824892d50da4a72dad203f9e3a7bf4b72d494`" + `, 2026-12-29 07:03 to 07:09 UTC, one after the other:
+
+| Command | Exit code | Whole output (kept outside the repository), SHA-256 |
+| --- | --- | --- |
+| ` + "`GOWORK=off go -C src/harness test -count=1 ./internal/boot/... ./internal/cli/... ./internal/update/... ./internal/ui/product/ ./internal/ui/msg/ ./internal/archtest/... ./tools/catalog/` | 0 | `1-d-tests.txt`, `836f6e8f19cb01c0d9b8adc80758d49b27f65ab7b215dfc9353acfabc9da8b3a`" + ` |
+| ` + "`GOWORK=off go -C tools/harness-gate test -count=1 ./closure/ ./acceptance/` | 0 | `2-d-gate-packages.txt`, `9aa84a0d0ec47876c582806cb626c268eb47e552d676b2144bca315561ebeb25`" + ` |
+
+No test failed, so none was repeated, blocked on Windows or set aside.
+
+`
+
+func TestUpsEvidenceRunsInATable(t *testing.T) {
+	const (
+		d     = "c38824892d50da4a72dad203f9e3a7bf4b72d494"
+		fileA = "`1-d-tests.txt`, `836f6e8f19cb01c0d9b8adc80758d49b27f65ab7b215dfc9353acfabc9da8b3a`"
+		cellA = "| 0 | " + fileA
+		rule  = "| --- | --- | --- |\n"
+		codes = "| Command | Exit code |"
+	)
+	for name, k := range map[string]upsCase{
+		"as #1020 has it":                {ok: true},
+		"the code in bold":               {cellA, "| **0** | " + fileA, true},
+		"the code in a span":             {cellA, "| `0` | " + fileA, true},
+		"the word beside the code":       {cellA, "| exit 0 | " + fileA, true},
+		"where it ran, beside the code":  {cellA, "| 0 (on Windows) | " + fileA, true},
+		"the file and its hash apart":    {fileA, strings.Replace(fileA, ", ", " | ", 1), true},
+		"the first fails, unexplained":   {cellA, "| **1** | " + fileA, false},
+		"the second fails":               {"| 0 | `2-d", "| **1** | `2-d", false},
+		"no code":                        {cellA, "| | " + fileA, false},
+		"two codes":                      {cellA, "| 0, then 1 | " + fileA, false},
+		"another code beside it":         {cellA, "| 0 (exit 1) | " + fileA, false},
+		"another code in the next cell":  {fileA, "exit 1", false},
+		"another code below":             {"\nNo test failed", "\nexit code 1\nNo test failed", false},
+		"a test's result beside it":      {cellA, "| 0 (one test skipped) | " + fileA, false},
+		"output beside the file":         {fileA, fileA + " scrubbed output", false},
+		"the number under another head":  {codes, "| Command | Failures |", false},
+		"the heads in another order":     {codes, "| Exit code | Command |", false},
+		"no heads":                       {codes + " Whole output (kept outside the repository), SHA-256 |\n" + rule, "", false},
+		"no rule below the heads":        {rule, "", false},
+		"the row outside the table":      {rule, rule + "\n", false},
+		"a failure below the table":      {"\nNo test failed", "\nFAIL\nNo test failed", false},
+		"another commit":                 {d, upsFixO, false},
+		"the table only shown, in fence": {codes, "```\n" + codes, false},
+	} {
+		wctVerdict(t, name, upsRunsOnD(k.of(t, upsMergedRuns), d, true), k.ok)
+	}
+
+	// The row's file is the one that a failed run of the keychain test has to name.
+	failed := "D " + d + "\n\n" + codes + " Output |\n" + rule + "| `" + upsTestsA + "` | 1 | " + fileA + " |\n\n```\n--- FAIL: " + upsKeyTest + " (1.0s)\nFAIL\n```\n" +
+		"- `release_keychain_test.go:183: " + upsKeySays + "`\n- " + upsKeyLine + "checked by the test, nothing dropped\n" +
+		"- `" + upsTestsB + "`: exit code 0\n- `GOWORK=off go -C src/harness test -count=1 -v -run '^" + upsKeyTest + "$' ./internal/boot/builtin/` on " + d[:7] + ": exit code 0\n" +
+		"  `--- PASS: " + upsKeyTest + " (1.0s)`\n\n- `" + upsKeyTest + "`, owner Stage 22.9\n  For the failed run the check of the child's environment stays unmade.\n"
+	for name, k := range map[string]upsCase{
+		"the keychain test failed":    {ok: true},
+		"the same, no file":           {fileA, "", false},
+		"the same, a second file":     {"- `release_keychain", "- output `x.txt`, SHA-256 " + strings.Repeat("0", 64) + "\n- `release_keychain", false},
+		"the same, output in the row": {fileA, fileA + " | scrubbed output", false},
+	} {
+		wctVerdict(t, name, upsRunsOnD(k.of(t, failed), d, true), k.ok)
+	}
+
+	piped := codes + " Output |\n" + rule + "| `" + strings.ReplaceAll(upsGateB, "|", `\|`) + "` | **1** | " + fileA + " |\n"
+	tries, _, err := upsQuotedRuns(piped)
+	wctVerdict(t, "a command with pipes", err, true)
+	if err == nil && (len(tries) != 1 || tries[0].cmd != upsGateB || tries[0].exit != 1 || tries[0].kept != fileA) {
+		t.Errorf("a command with pipes is read as %+v", tries)
+	}
 }
 
 func TestUpsEvidenceGateCheck(t *testing.T) {
