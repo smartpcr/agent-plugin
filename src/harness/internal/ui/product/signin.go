@@ -70,10 +70,15 @@ func (n *SignIns) Source() stream.Source {
 		}}
 }
 
-// Announce sends every open stream one notice of s. The new browser's own page
-// opens its stream only after the sign-in, so it gets none. A page whose notice
-// cannot be drawn is logged, without its form token, and the others still get theirs.
+// Announce sends every open stream one notice of s, unless s renewed the session
+// of a browser that was already signed in: its other tabs may be open, and no new
+// browser came. A new browser's own page opens its stream only after the sign-in,
+// so it gets none. A page whose notice cannot be drawn is logged, without its form
+// token, and the others still get theirs.
 func (n *SignIns) Announce(s auth.SignIn) {
+	if s.Renewed {
+		return
+	}
 	n.mu.Lock()
 	subs := make([]stream.Subscription, 0, len(n.subs))
 	for sub := range n.subs {

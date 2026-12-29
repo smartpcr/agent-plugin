@@ -190,6 +190,19 @@ func TestSignInNoticeNamesNoSession(t *testing.T) {
 	}
 }
 
+// A browser that signs in again is no other browser: no open page is told.
+func TestRenewedSignInSendsNoNotice(t *testing.T) {
+	signIns := product.NewSignIns(t.Errorf)
+	page := &noticed{watching: watching{ctx: t.Context()}}
+	if err := signIns.Source().Open(page); err != nil {
+		t.Fatal(err)
+	}
+	signIns.Announce(auth.SignIn{PeerID: "peer-9", At: time.Now(), Renewed: true})
+	if len(page.sent) != 0 {
+		t.Errorf("%d notices of a renewed sign-in, want none", len(page.sent))
+	}
+}
+
 // A page whose notice cannot be drawn is reported once, without its form token or
 // the new session, and every other page still gets its notice.
 func TestSignInNoticeReportsAFailedDraw(t *testing.T) {

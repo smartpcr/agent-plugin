@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -51,7 +52,8 @@ func profileStatus(t *testing.T, r *laneRun, b *scenario.Browser) func() int {
 // TestLaneSignInNotice is P-266 (3): a second browser's sign-in shows one
 // notice on each open page of the first, which outlives a reconnect, goes only
 // where it is dismissed, names nothing of the new session, and whose "sign out
-// everything" ends every session.
+// everything" ends every session. The first browser signing in again in another
+// tab, as a second "dsh web" does, shows none.
 func TestLaneSignInNotice(t *testing.T) {
 	besideAnother(t)
 	r := startLane(t)
@@ -62,6 +64,29 @@ func TestLaneSignInNotice(t *testing.T) {
 	}
 	tab2 := &laneRun{in: r.in, b: b2, proxy: r.proxy, work: r.work, home: r.home}
 	tab2.open(t)
+
+	before, err := r.b.Cookies()
+	if err != nil {
+		t.Fatal(err)
+	}
+	b3, err := r.b.NewTab()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tab3 := &laneRun{in: r.in, b: b3, proxy: r.proxy, work: r.work, home: r.home}
+	if err := b3.Navigate(r.proxy.URL() + strings.TrimPrefix(r.in.SignInAgain(t), r.in.URL)); err != nil {
+		t.Fatalf("sign the first profile in again: %v", err)
+	}
+	tab3.waitFor(t, "the live page of the tab that signed in again", streamLive)
+	if after, err := r.b.Cookies(); err != nil || slices.Equal(before, after) {
+		t.Fatalf("signing in again left the first profile's cookies as they were (%v)", err)
+	}
+	// A notice sent late is caught below: with the second profile's it makes two.
+	for name, run := range map[string]*laneRun{"first": r, "second": tab2, "third": tab3} {
+		if n, err := scenario.Eval[int](run.b, signInNotices+`.length`); err != nil || n != 0 {
+			t.Errorf("the same browser signing in again shows %d notices in its %s tab (%v)", n, name, err)
+		}
+	}
 
 	link := r.in.SignInAgain(t)
 	other := &laneRun{in: r.in, b: scenario.OpenBrowserWithin(t, filepath.Join(t.TempDir(), "profile-B"), s73PeerLife),
@@ -74,7 +99,7 @@ func TestLaneSignInNotice(t *testing.T) {
 	if err != nil || u.Query().Get("token") == "" {
 		t.Fatalf("the launch link holds no token: %v", err)
 	}
-	for name, run := range map[string]*laneRun{"first": r, "second": tab2} {
+	for name, run := range map[string]*laneRun{"first": r, "second": tab2, "third": tab3} {
 		run.waitFor(t, "the notice in the "+name+" tab", signInNotices+`.length === 1`)
 		run.waitFor(t, "its time and action", `(() => { const n = `+signInNotices+`[0];
   const pageToken = JSON.parse(document.body.getAttribute('hx-headers') || '{}')['X-DSH-Token'] || '';
@@ -124,8 +149,9 @@ func TestLaneSignInNotice(t *testing.T) {
 	if err := r.b.Navigate("about:blank"); err != nil {
 		t.Fatal(err)
 	}
-	from := len(b2.Evidence().Requests)
-	if err := b2.Click(`#notices [data-notice="signin"] form button[type=submit]`); err != nil {
+	// The third tab's page is of the profile's current session, whose form token the post needs.
+	from := len(b3.Evidence().Requests)
+	if err := b3.Click(`#notices [data-notice="signin"] form button[type=submit]`); err != nil {
 		t.Fatal(err)
 	}
 	poll := time.Now().Add(laneWait)
@@ -135,7 +161,7 @@ func TestLaneSignInNotice(t *testing.T) {
 		}
 	}
 	posts := 0
-	for _, q := range b2.Evidence().Requests[from:] {
+	for _, q := range b3.Evidence().Requests[from:] {
 		if q.Method == http.MethodPost && strings.HasSuffix(q.URL, "/auth/revoke-all") {
 			posts++
 		}
