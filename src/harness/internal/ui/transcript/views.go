@@ -198,9 +198,9 @@ func (s *Service) node(ctx context.Context, env ui.Req, r Row, oob bool, foot fu
 	// reader's page offers no control it may not use (DH-T-XSHARE-4); the chip in
 	// the text still names the file.
 	if d.Files != nil && env.Principal.Kind == access.KindOwner {
-		if files := fileactions.Attached(r.Session, d.Files(r.Body)); len(files) > 0 {
+		if files := d.Files(r.Body); len(files) > 0 {
 			for i := range files {
-				files[i].Name = s.mask.Text(files[i].Name)
+				files[i].Session, files[i].Name = r.Session, s.mask.Text(files[i].Name)
 			}
 			n.Shell = ui.Join(n.Shell, viewOf(fileactions.Gallery(env, n.ID+"-files", files)))
 		}
@@ -331,7 +331,7 @@ func builtins(m mask.Masker) []NodeDef {
 			View: func(s State, env ui.Req) Node {
 				return Node{Shell: viewOf(userView.HTML(env, Drawn{viewOf(usertext.HTML(env, decode[textState](s).Text, m))}))}
 			},
-			Files: stateText,
+			Files: stateFiles,
 		},
 		{
 			Kind: KindAssistant,
@@ -351,17 +351,17 @@ func builtins(m mask.Masker) []NodeDef {
 			View: func(s State, env ui.Req) Node {
 				return Node{Shell: viewOf(assistantView.HTML(env, Drawn{render.Markdown(env, decode[textState](s).Text)}))}
 			},
-			Files: stateText,
+			Files: stateFiles,
 		},
 	}
 }
 
-// stateText is the text of a user or assistant node's state.
-func stateText(s State) string {
+// stateFiles are the files the chips of a user or assistant node's text name.
+func stateFiles(s State) []fileactions.File {
 	if len(s) == 0 {
-		return ""
+		return nil
 	}
-	return decode[textState](s).Text
+	return fileactions.Carried(decode[textState](s).Text, nil)
 }
 
 // viewOf is h; a view that fails is a node that cannot be drawn.

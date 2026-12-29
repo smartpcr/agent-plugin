@@ -44,6 +44,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/blob"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/workspace"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/chat/fileactions"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/complete"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/kit"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/menu"
@@ -63,7 +64,7 @@ type Attachment struct {
 // Attachments keeps a session's uploads and serves them back.
 type Attachments interface {
 	Save(ctx context.Context, id session.ID, name string, r io.Reader) (Attachment, error)
-	// Open is upload ref of session id: its name and its bytes.
+	// Open is attachment ref session id holds: its name and its bytes.
 	Open(ctx context.Context, id session.ID, ref string) (string, io.ReadCloser, error)
 	// Images reads refs as session id's uploads, in order: each must be one
 	// it uploaded (else not found), and each image among them is answered as
@@ -1105,7 +1106,7 @@ func (h *handlers) attach(rq *web.Request) web.Response {
 // verifyAttachment reads the object ref names through once and answers its
 // size, or storedProblem's answer when it cannot be read.
 func (h *handlers) verifyAttachment(rq *web.Request, at Attachments, ref string) (int64, web.Response) {
-	_, body, err := at.Open(rq.Context(), sessionOf(rq), ref)
+	body, err := h.openHeld(rq, at, ref)
 	var size int64
 	if err == nil {
 		size, err = io.Copy(io.Discard, body)
@@ -1115,6 +1116,33 @@ func (h *handlers) verifyAttachment(rq *web.Request, at Attachments, ref string)
 		return 0, h.storedProblem(rq, err)
 	}
 	return size, nil
+}
+
+// openHeld reads the object ref names as the request's session holds it: an
+// upload of the session or, for the owner, an image one of its own tool results
+// carries (a screenshot, a rendered page), which no upload recorded. The first
+// read of such an image records it, so it is then staged and sent like an
+// upload. For a share viewer this adds nothing: session.attachment refuses it a
+// ref that no message carries.
+func (h *handlers) openHeld(rq *web.Request, at Attachments, ref string) (io.ReadCloser, error) {
+	ctx, sid := rq.Context(), sessionOf(rq)
+	_, body, err := at.Open(ctx, sid, ref)
+	holder, can := at.(Holder)
+	if err == nil || !can || !herr.Has(err, blob.ReasonNotFound) || !rq.Principal().IsOwner() {
+		return body, err
+	}
+	carried, jerr := h.carriedByToolResult(ctx, sid, ref)
+	if jerr != nil {
+		return nil, jerr
+	}
+	if !carried {
+		return nil, err
+	}
+	if err := holder.Hold(ctx, sid, ref); err != nil {
+		return nil, err
+	}
+	_, body, err = at.Open(ctx, sid, ref)
+	return body, err
 }
 
 // storedProblem is the answer to a failed read of a stored attachment: a ref
@@ -1170,7 +1198,7 @@ func (h *handlers) attachment(rq *web.Request) web.Response {
 			return &web.Problem{Status: http.StatusForbidden, Code: web.CodeDenied}
 		}
 	}
-	_, body, err := at.Open(rq.Context(), sid, ref)
+	body, err := h.openHeld(rq, at, ref)
 	if err != nil {
 		return h.storedProblem(rq, err)
 	}
@@ -1212,8 +1240,38 @@ func (h *handlers) attachment(rq *web.Request) web.Response {
 // carries ref (messageRefs); a message that only mentions the ref in its words
 // does not. A staged upload never sent is in no message, so it stays unreferenced.
 func (h *handlers) namedByTranscript(ctx context.Context, sid session.ID, ref string) (bool, error) {
+	return h.inJournal(ctx, sid, func(r store.Record) bool {
+		if r.Type != event.UserMessage.Name() {
+			return false
+		}
+		p, err := event.UserMessage.Decode(r)
+		// A record that does not decode is drawn by no page, so it shows no
+		// attachment.
+		return err == nil && slices.Contains(messageRefs(p.Message), ref)
+	})
+}
+
+// carriedByToolResult reports whether a tool result in session sid's journal
+// carries ref as an image part. A result whose text only names the ref does
+// not: a tool prints what the model asks it to.
+func (h *handlers) carriedByToolResult(ctx context.Context, sid session.ID, ref string) (bool, error) {
+	return h.inJournal(ctx, sid, func(r store.Record) bool {
+		if r.Type != event.ToolResult.Name() {
+			return false
+		}
+		p, err := event.ToolResult.Decode(r)
+		return err == nil && slices.ContainsFunc(fileactions.ResultImages(p.Message), func(i vocab.Image) bool { return i.Ref == ref })
+	})
+}
+
+// inJournal reports whether a record of session sid's journal matches; without
+// a session store none does.
+func (h *handlers) inJournal(ctx context.Context, sid session.ID, match func(store.Record) bool) (bool, error) {
+	if h.d.Store == nil {
+		return false, nil
+	}
 	st, ok := h.d.Store()
-	if !ok || ref == "" {
+	if !ok {
 		return false, nil
 	}
 	rd, err := st.OpenRead(ctx, string(sid))
@@ -1227,17 +1285,8 @@ func (h *handlers) namedByTranscript(ctx context.Context, sid session.ID, ref st
 		if err != nil || len(recs) == 0 {
 			return false, err
 		}
-		for _, r := range recs {
-			if r.Type != event.UserMessage.Name() {
-				continue
-			}
-			p, err := event.UserMessage.Decode(r)
-			if err != nil {
-				continue // no page can draw it, so it shows no attachment
-			}
-			if slices.Contains(messageRefs(p.Message), ref) {
-				return true, nil
-			}
+		if slices.ContainsFunc(recs, match) {
+			return true, nil
 		}
 		from = recs[len(recs)-1].Seq + 1
 	}

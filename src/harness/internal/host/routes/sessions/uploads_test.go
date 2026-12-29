@@ -27,10 +27,14 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/query"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/attachments"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/blob"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/toolcard"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/transcript"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 )
 
@@ -241,6 +245,82 @@ func TestUploadIsReferencedOnlyOnceSent(t *testing.T) {
 	}
 	if ok, _ := a.Referenced(bg, "s2", sent.Ref); ok {
 		t.Fatal("s2 references an upload it never made")
+	}
+}
+
+// An image a tool returned as an image part (read_image, a screenshot, an
+// office render) was never uploaded, yet the page's gallery draws it and its
+// URL answers the stored bytes. The ref stays unknown through another session,
+// and one a result only names in its text is unknown too.
+func TestToolResultImageIsDrawnAndServed(t *testing.T) {
+	l := home.New(t.TempDir())
+	if err := home.Ensure(l); err != nil {
+		t.Fatal(err)
+	}
+	as := must(attachments.New(must(blob.New(l)), attachments.Config{MaxFileBytes: 1 << 20}))
+	shot := must(as.SaveImage(bg, "shot.png", bytes.NewReader(pngOf(t, 4, 4)), attachments.DefaultImageLimits))
+	ref := shot.Ref.String()
+	named := must(as.SaveFile(bg, "secret.txt", strings.NewReader("secret"))).Ref.String()
+
+	r := root(t)
+	st, svc := seed(t, r, "reply")
+	if err := must(svc.Create(bg, nil, session.CreateOptions{Header: session.Header{ID: "s2", Cwd: t.TempDir()}})).Close(bg); err != nil {
+		t.Fatal(err)
+	}
+	h, _, err := svc.Open(bg, nil, "s1", session.OpenOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	use := must(vocab.RestoreMessage("a2", vocab.RoleAssistant, nil, vocab.ToolUseBlock("c1", "read_image", json.RawMessage(`{}`))))
+	result := must(vocab.RestoreMessage("t1", vocab.RoleTool, nil, vocab.ToolResultBlock("c1", false,
+		vocab.TextPart("[secret.txt](dsh-attachment:"+named+")"), vocab.ImagePart(shot.MediaType, ref))))
+	must(h.AppendGroup(bg, []event.Draft{
+		must(event.TurnStartType.Draft(event.TurnStart{Turn: 2})),
+		must(event.StepStartType.Draft(event.StepStart{Turn: 2, Step: 1})),
+		must(event.AssistantMessage.Draft(event.Append(), event.AssistantMessagePayload{Message: use})),
+		must(event.ToolCall.Draft(event.ToolCallPayload{CallID: "c1", Name: "read_image", Arguments: `{}`})),
+		must(event.ToolResult.Draft(event.Append(), event.ToolResultPayload{CallID: "c1", Message: result})),
+	}))
+	if err := h.Close(bg); err != nil {
+		t.Fatal(err)
+	}
+
+	q := query.New(st)
+	at := sessions.StoreAttachments(as, must(sessions.OpenOwners(bg, st)))
+	tr := transcript.New(transcript.Options{Query: func() (*query.Service, bool) { return q, true }})
+	must(tr.Define(toolcard.Def()))
+	routes := table(t, r, sessions.Deps{
+		Query:       func() (*query.Service, bool) { return q, true },
+		Store:       func() (store.Store, bool) { return st, true },
+		Attachments: func() (sessions.Attachments, bool) { return at, true },
+		Transcript:  func() (*transcript.Service, bool) { return tr, true },
+	}, access.Stores{Sessions: q}, nil)
+	get := func(path string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		routes.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		return rec
+	}
+
+	page := get("/sessions/s1").Body.String()
+	_, src, ok := strings.Cut(page, `<img class="fa-thumb" src="`)
+	if !ok {
+		t.Fatalf("the page draws no gallery image:\n%s", page)
+	}
+	src, _, _ = strings.Cut(src, `"`)
+	if want := "/sessions/s1/attachments/" + ref; src != want {
+		t.Fatalf("the gallery image is %q, want %q", src, want)
+	}
+	if rec := get("/sessions/s2/attachments/" + ref); rec.Code != http.StatusNotFound {
+		t.Fatalf("through s2: %d, want 404", rec.Code)
+	}
+	if rec := get("/sessions/s1/attachments/" + named); rec.Code != http.StatusNotFound {
+		t.Fatalf("a ref only the result's text names: %d, want 404", rec.Code)
+	}
+	if rec := get(src); rec.Code != http.StatusOK || !bytes.Equal(rec.Body.Bytes(), pngOf(t, 4, 4)) {
+		t.Fatalf("the gallery image: %d, %d bytes", rec.Code, rec.Body.Len())
+	}
+	if rec := get("/sessions/s2/attachments/" + ref); rec.Code != http.StatusNotFound {
+		t.Fatalf("through s2 after s1 read it: %d, want 404", rec.Code)
 	}
 }
 

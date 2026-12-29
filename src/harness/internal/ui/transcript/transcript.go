@@ -28,6 +28,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/chat/fileactions"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/transcript/live"
 )
 
@@ -92,10 +93,10 @@ type NodeDef struct {
 	// 6.2): its name and the argument fields complete so far. The tail uses
 	// the definition of the least kind name that has one.
 	Preparing func(c live.Call, env ui.Req) (ui.SafeHTML, error)
-	// Files, when set, is the text of s whose attachment chips name the files
-	// the node carries; the transcript draws them after the node with ui.chat's
+	// Files, when set, are the files the node carries (fileactions.Carried),
+	// Session unset; the transcript draws them after the node with ui.chat's
 	// gallery (DH-D-UICHAT-9), each on the session's own byte route.
-	Files func(s State) string
+	Files func(s State) []fileactions.File
 }
 
 // BodyRef addresses a node's lazy bodies: the node Key of Session as of At.

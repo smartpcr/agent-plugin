@@ -713,22 +713,27 @@ func TestRowsDrawTheGallery(t *testing.T) {
 	put(event.StepStartType.Draft(event.StepStart{Turn: 1, Step: 1}))
 	put(event.AssistantMessage.Draft(event.Append(), event.AssistantMessagePayload{
 		Message: msg(vocab.NewMessage(vocab.RoleAssistant, vocab.TextBlock("wrote [notes.txt](dsh-attachment:r2)"),
-			vocab.ToolUseBlock("c1", "plot", []byte(`{}`))))}))
+			vocab.ToolUseBlock("c1", "plot", []byte(`{}`)), vocab.ToolUseBlock("c2", "read_image", []byte(`{}`))))}))
 	put(event.ToolCall.Draft(event.ToolCallPayload{CallID: "c1", Name: "plot", Arguments: `{}`}))
 	put(result(t, "c1", "drew [plot.png](dsh-attachment:r3)", false))
+	// A shipped image tool names no chip: its result carries an image part.
+	put(event.ToolCall.Draft(event.ToolCallPayload{CallID: "c2", Name: "read_image", Arguments: `{}`}))
+	put(event.ToolResult.Draft(event.Append(), event.ToolResultPayload{CallID: "c2", Message: msg(vocab.RestoreMessage("rc2", vocab.RoleTool, nil,
+		vocab.ToolResultBlock("c2", false, vocab.TextPart("a.png: image/png, 4x4"), vocab.ImagePart("image/png", "image:r4"))))}))
 	put(event.StepEndType.Draft(event.StepEnd{Turn: 1, Step: 1}))
 
 	code, page := serve(t, reader(q, 50))("/sessions/s1/trajectory")
 	if code != http.StatusOK {
 		t.Fatalf("trajectory page: %d\n%s", code, page)
 	}
-	if n := strings.Count(page, "<dsh-filedrag "); n != 3 {
-		t.Errorf("the page draws %d galleries, want one each for the user, assistant and tool rows:\n%s", n, page)
+	if n := strings.Count(page, "<dsh-filedrag "); n != 4 {
+		t.Errorf("the page draws %d galleries, want one each for the user, assistant and two tool rows:\n%s", n, page)
 	}
 	for _, want := range []string{
 		`<img class="fa-thumb" src="/sessions/s1/attachments/r1"`,
 		`href="/sessions/s1/attachments/r2?download=notes.txt"`,
 		`<img class="fa-thumb" src="/sessions/s1/attachments/r3"`,
+		`<img class="fa-thumb" src="/sessions/s1/attachments/image:r4" alt="image.png"`,
 	} {
 		if !strings.Contains(page, want) {
 			t.Errorf("the page lacks %s:\n%s", want, page)

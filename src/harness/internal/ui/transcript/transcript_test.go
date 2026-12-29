@@ -338,7 +338,7 @@ func TestGalleryFollowsEveryNodeThatCarriesFiles(t *testing.T) {
 			return encode(textState{Text: text(p.Message)})
 		},
 		View:  func(State, ui.Req) Node { return Node{} },
-		Files: stateText,
+		Files: stateFiles,
 	}
 	h := ok(r.svc(nil, result).Page(bg, asOwner, "s1")).Main.String()
 	for _, want := range []string{

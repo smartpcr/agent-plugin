@@ -23,6 +23,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/tools"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/chat/fileactions"
 )
 
 // State is a card's state.
@@ -83,12 +84,14 @@ type Late struct {
 }
 
 // Result is a call's logged tool/result: its code (empty on success), who
-// decided it, its text, and whether the pipeline cut that text.
+// decided it, its text, whether the pipeline cut that text, and its images
+// (a screenshot, a rendered page), which the text does not name.
 type Result struct {
-	Code      string `json:"code,omitempty"`
-	By        string `json:"by,omitempty"`
-	Text      string `json:"text,omitempty"`
-	Truncated bool   `json:"truncated,omitempty"`
+	Code      string        `json:"code,omitempty"`
+	By        string        `json:"by,omitempty"`
+	Text      string        `json:"text,omitempty"`
+	Truncated bool          `json:"truncated,omitempty"`
+	Images    []vocab.Image `json:"images,omitempty"`
 }
 
 // Types are the event types the fold reads.
@@ -208,7 +211,8 @@ func Fold(f Facts, ev event.Event) (Facts, error) {
 		if !f.State.Settled() {
 			f.State = settled(code, m.Stage, p.IsError)
 		}
-		f.Result = &Result{Code: code, By: m.By, Text: resultText(p.Message), Truncated: m.Truncated}
+		f.Result = &Result{Code: code, By: m.By, Text: resultText(p.Message), Truncated: m.Truncated,
+			Images: fileactions.ResultImages(p.Message)}
 	case tools.LateReturnType.Name():
 		l, err := tools.LateReturnType.As(ev)
 		if err != nil {

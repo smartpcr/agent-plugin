@@ -19,18 +19,21 @@ import (
 	"net/url"
 	"path"
 	"regexp"
+	"strconv"
 	"strings"
 
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
 )
 
 // Tag is the filedrag island's element; the gallery is drawn inside it.
 const Tag = "dsh-filedrag"
 
-// File is one file a message carries: the session it was uploaded through,
-// its attachment ref and its name.
+// File is one file a message carries: the session that holds it, its
+// attachment ref and its name. Type is its media type where the message says
+// one (a tool result's image part), "" where only the name tells (a chip).
 type File struct {
-	Session, Ref, Name string
+	Session, Ref, Name, Type string
 }
 
 // imageExt are the names drawn as images; the store admits only these image
@@ -38,8 +41,17 @@ type File struct {
 // these, so any other is a file.
 var imageExt = map[string]bool{".png": true, ".jpg": true, ".jpeg": true, ".jpe": true, ".jfif": true, ".gif": true, ".webp": true}
 
-// Image reports whether f is drawn as an image.
-func (f File) Image() bool { return imageExt[strings.ToLower(path.Ext(f.Name))] }
+// typeExt is the extension of each media type an image part may have.
+var typeExt = map[string]string{"image/png": ".png", "image/jpeg": ".jpg", "image/gif": ".gif", "image/webp": ".webp"}
+
+// Image reports whether f is drawn as an image: by its media type when it has
+// one, else by its name.
+func (f File) Image() bool {
+	if f.Type != "" {
+		return typeExt[f.Type] != ""
+	}
+	return imageExt[strings.ToLower(path.Ext(f.Name))]
+}
 
 // URL is f's byte route, session.attachment.
 func (f File) URL() string {
@@ -63,6 +75,52 @@ func Attached(session, text string) []File {
 		}
 		seen[m[2]] = true
 		out = append(out, File{Session: session, Ref: m[2], Name: m[1]})
+	}
+	return out
+}
+
+// ResultImages are the image parts of m's tool results, in order. They are the
+// images the gallery draws for a tool result, and the refs the byte route
+// serves a session without an upload.
+func ResultImages(m vocab.Message) []vocab.Image {
+	var out []vocab.Image
+	for _, b := range m.Blocks() {
+		if b.ToolResult == nil {
+			continue
+		}
+		for _, p := range b.ToolResult.Parts {
+			if p.Image != nil {
+				out = append(out, *p.Image)
+			}
+		}
+	}
+	return out
+}
+
+// Carried are the files of a message whose text holds chips and which carries
+// images, each ref once, Session unset. An image part has no name, so it gets
+// one from its media type: image.png, then image-2.png.
+func Carried(text string, images []vocab.Image) []File {
+	out := Attached("", text)
+	seen := map[string]bool{}
+	for _, f := range out {
+		seen[f.Ref] = true
+	}
+	n := 0
+	for _, i := range images {
+		if seen[i.Ref] {
+			continue
+		}
+		seen[i.Ref] = true
+		n++
+		name, ext := "image", typeExt[i.MediaType]
+		if ext == "" {
+			name = "file"
+		}
+		if n > 1 {
+			name += "-" + strconv.Itoa(n)
+		}
+		out = append(out, File{Ref: i.Ref, Name: name + ext, Type: i.MediaType})
 	}
 	return out
 }

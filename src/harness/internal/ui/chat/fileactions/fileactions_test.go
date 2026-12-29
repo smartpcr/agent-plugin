@@ -2,9 +2,11 @@ package fileactions_test
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/chat/fileactions"
 	_ "github.com/smartpcr/agent-plugin/src/harness/internal/ui/msg"
@@ -71,6 +73,28 @@ func TestGallery(t *testing.T) {
 	zh, err := fileactions.Gallery(ui.Req{Lang: "zh"}, "n1-files", files)
 	if err != nil || !strings.Contains(zh.String(), ">下载</a>") || !strings.Contains(zh.String(), ">复制图片</button>") {
 		t.Errorf("zh gallery: %v\n%s", err, zh.String())
+	}
+}
+
+// An image part has no name: its media type says it is an image and names it.
+// A ref the text also names as a chip is one file, and a type that is no
+// image's is a file whatever its name.
+func TestCarried(t *testing.T) {
+	got := fileactions.Carried("drew [plot.png](dsh-attachment:image:1)", []vocab.Image{
+		{MediaType: "image/png", Ref: "image:1"}, {MediaType: "image/png", Ref: "image:2"},
+		{MediaType: "image/jpeg", Ref: "image:3"}, {MediaType: "image/png", Ref: "image:2"}})
+	want := []fileactions.File{{Ref: "image:1", Name: "plot.png"}, {Ref: "image:2", Name: "image.png", Type: "image/png"},
+		{Ref: "image:3", Name: "image-2.jpg", Type: "image/jpeg"}}
+	if !slices.Equal(got, want) {
+		t.Fatalf("carried %+v, want %+v", got, want)
+	}
+	for _, f := range got {
+		if !f.Image() {
+			t.Errorf("%+v is not drawn as an image", f)
+		}
+	}
+	if (fileactions.File{Name: "a.png", Type: "application/pdf"}).Image() {
+		t.Error("a PDF is drawn as an image for its name")
 	}
 }
 

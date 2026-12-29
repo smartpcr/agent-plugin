@@ -47,8 +47,8 @@ const (
 // Record is one row of the trajectory: ID is "<kind>:<seq>" of its first
 // event, Last its last event; Call is a tool record's call id. Text is the
 // whole body, masked, which the row shows an excerpt of and the inspector
-// pages through. Attached are the files its attachment chips name, each once,
-// the names masked and Session unset; a kind that draws no gallery has none.
+// pages through. Attached are the files its attachment chips name and the
+// images its tool result carries, each once, the names masked and Session unset; a kind that draws no gallery has none.
 type Record struct {
 	ID         string
 	Kind       string
@@ -121,14 +121,14 @@ func Fold(recs []store.Record, known func(string) string) []Record {
 		turn, step, failed int
 		calls              = map[string]int{}
 	)
-	// attach reads the chips of an unmasked body: a masked name can hold a
+	// attach reads images and the chips of an unmasked body: a masked name can hold a
 	// "]", and then no longer reads as a chip. The name is masked after, as
 	// the transcript's gallery masks it.
-	attach := func(r *Record, body string) {
+	attach := func(r *Record, body string, images []vocab.Image) {
 		if !galleried[r.Kind] {
 			return
 		}
-		for _, f := range fileactions.Attached("", body) {
+		for _, f := range fileactions.Carried(body, images) {
 			if slices.ContainsFunc(r.Attached, func(g fileactions.File) bool { return g.Ref == f.Ref }) {
 				continue
 			}
@@ -140,7 +140,7 @@ func Fold(recs []store.Record, known func(string) string) []Record {
 		out = append(out, Record{ID: kind + ":" + strconv.FormatInt(int64(rec.Seq), 10), Kind: kind, Seq: rec.Seq, Last: rec.Seq,
 			Turn: turn, Step: step, State: StateDone, Title: title, Text: masker.Known(body), Start: rec.Time})
 		r := &out[len(out)-1]
-		attach(r, body)
+		attach(r, body, nil)
 		return r
 	}
 	for _, rec := range recs {
@@ -215,7 +215,7 @@ func Fold(recs []store.Record, known func(string) string) []Record {
 			}
 			r := &out[i]
 			body := text(p.Message)
-			attach(r, body)
+			attach(r, body, fileactions.ResultImages(p.Message))
 			if body = masker.Known(body); body != "" {
 				r.Text = strings.TrimPrefix(r.Text+"\n\n"+body, "\n\n")
 			}
