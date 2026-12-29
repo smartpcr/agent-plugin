@@ -213,8 +213,8 @@ func NewService(opts ServiceOptions) (*Service, error) {
 	return s, nil
 }
 
-// Close stops admitting reloads and edits: each is then ReasonStopping. One in
-// flight finishes.
+// Close stops admitting reloads and edits: each is then ReasonStopping (an edit
+// that is stale already is ReasonStale). One in flight finishes.
 func (s *Service) Close() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -415,6 +415,10 @@ func (s *Service) Status() Status {
 // Revision is the accepted snapshot's revision: what the layers on disk were when
 // the service last read them, and what an edit is made against.
 func (s *Service) Revision() string { return s.Desired().Revision }
+
+// Catalog is the catalogue the service checks entries against; nil when it has
+// none.
+func (s *Service) Catalog() Catalog { return s.opts.Catalog }
 
 // Effective is the config the entry's component runs with, as JSON: what its
 // running fiber resolved (component defaults applied, expressions evaluated).
@@ -817,9 +821,49 @@ type Clear struct{ ID, Path string }
 func (s *Service) Candidate(edit Edit) (*Snapshot, error) {
 	snap, err := s.read()
 	if err != nil {
-		return nil, err
+		return nil, s.unparsed(snap, edit, err)
 	}
 	return s.candidate(snap, edit)
+}
+
+// unparsed is why edit is refused when the layers do not compose now. Its revision
+// did compose, so edit is stale, and err says what is wrong, unless it is at the
+// revision last accepted and every file that can be read is as it was then: nothing
+// is known to have changed (a read failed), and that is err itself. The revision of
+// snap alone does not tell, because it leaves out a file that could not be read.
+func (s *Service) unparsed(snap *Snapshot, edit Edit, err error) error {
+	if base := s.Desired(); base.Revision == edit.Revision && !s.changed(base, snap) {
+		return err
+	}
+	if edit.Revision == snap.Revision {
+		return err
+	}
+	return herr.Wrap(ReasonStale, err, "layers changed since revision "+short(edit.Revision)+" and do not compose now")
+}
+
+// changed reports whether a layer file that can be read is not as base read it. snap
+// is a read that failed, so the files it did not reach are read here.
+func (s *Service) changed(base, snap *Snapshot) bool {
+	for path := range snap.files {
+		if _, ok := base.files[path]; !ok {
+			return true
+		}
+	}
+	for path, was := range base.files {
+		data, ok := snap.files[path]
+		if !ok {
+			var err error
+			if data, err = s.reader()(path); errors.Is(err, fs.ErrNotExist) {
+				data = nil
+			} else if err != nil {
+				continue
+			}
+		}
+		if (data == nil) != (was == nil) || !bytes.Equal(data, was) {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Service) candidate(snap *Snapshot, edit Edit) (*Snapshot, error) {
@@ -1041,21 +1085,23 @@ func (s *Service) Apply(ctx context.Context, edit Edit) (string, error) {
 func (s *Service) apply(ctx context.Context, edit Edit) (func() error, string, error) {
 	none := func() error { return nil }
 	if err := s.stopping(); err != nil {
-		return none, "", err
+		return none, "", s.unlessStale(edit, err)
 	}
 	path := s.Current().Writable()
 	if path == "" {
-		return none, "", herr.New(ReasonNotWritable, "no writable layer")
+		return none, "", s.unlessStale(edit, herr.New(ReasonNotWritable, "no writable layer"))
 	}
 	guard := s.opts.Guard
 	if guard == nil {
 		guard = LockGuard(ctx, s.opts.LockTimeout)
 	}
 	var adopted *Snapshot
+	entered := false
 	err := guard(path, func() error {
+		entered = true
 		snap, err := s.read()
 		if err != nil {
-			return err
+			return s.unparsed(snap, edit, err)
 		}
 		cand, err := s.candidate(snap, edit)
 		if err != nil {
@@ -1070,10 +1116,22 @@ func (s *Service) apply(ctx context.Context, edit Edit) (func() error, string, e
 		adopted, err = s.read()
 		return err
 	})
+	if err != nil && !entered {
+		err = s.unlessStale(edit, err)
+	}
 	if err != nil {
 		return none, "", err
 	}
 	return s.adopt(adopted), adopted.Revision, nil
+}
+
+// unlessStale is why edit is refused before the layers are read for it: err, unless
+// they show that edit is stale already, since making it again then does not help.
+func (s *Service) unlessStale(edit Edit, err error) error {
+	if _, stale := s.Candidate(edit); herr.Has(stale, ReasonStale) {
+		return stale
+	}
+	return err
 }
 
 // LockGuard is the default write guard: it takes the operating-system lock on

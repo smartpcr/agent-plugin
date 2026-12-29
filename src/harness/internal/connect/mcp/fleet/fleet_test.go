@@ -215,8 +215,10 @@ func TestStartFailureAndInvalidEntries(t *testing.T) {
 
 // A healthy stdio server outlives its start: the startup deadline bounds the
 // handshake, not the child, so a call long after StartupTimeout and the stop
-// grace have elapsed still reaches the same process.
+// grace have elapsed still reaches the same process. The deadline leaves a loaded
+// Windows host time to start the stub, and the stop has the default grace.
 func TestStdioServerOutlivesStartup(t *testing.T) {
+	const startup = 15 * time.Second
 	bin := stubmcp.Build(t)
 	f := New(Options{Version: "test"})
 	rec := record(f)
@@ -225,12 +227,12 @@ func TestStdioServerOutlivesStartup(t *testing.T) {
 	err := f.Add(ctx, Entry{
 		Name: "stub", Argv: []string{bin},
 		Launch:         sandbox.Trusted("fleet test: the stub MCP server built by the test"),
-		StartupTimeout: 3 * time.Second, CloseTimeout: 200 * time.Millisecond,
+		StartupTimeout: startup,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(4 * time.Second)
+	time.Sleep(startup + DefaultCloseTimeout + time.Second)
 	if st, _ := f.Status("stub"); st.State != Connected {
 		t.Fatalf("after startup cleanup: %+v (seen %+v)", st, rec.seen)
 	}

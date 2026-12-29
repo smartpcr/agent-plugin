@@ -92,6 +92,10 @@ of the gate (for example a toolchain that is not the floor, or a dirty tree), `3
 preflight check failed. The WSL script exits with the gate's status, else the
 rehearsal's.
 
+The code of Stage 3.12 (Operator Test Gate Commit on Main) is proved on both lanes by Stage 3.13 (P-78); its PR names the lane records. Main repair: `6d9b6ec9`. Stage 3.9: `f72d427d`. Main repair: `a09b8d8b`. S21 1da516e6 (P-186). S214 23a8d103 (P-196). S213 5ccc0025 (P-203). Main repair: `7f31e074`. S222 fdd46771 (P-219). Main repair: `9afce2e4`. S225 f8012e3e (P-235). Main repair: `95103ffa`. Main repair: `aedfeb6a`. `f20befe2`, `ff32d568` (P-253).
+
+Stage 3.13's lanes ended with no qualifying record (P-258). The two-lane proof of the code named above is Stage 3.8's two lane records, once both are on `main`. #906 replaced a launch token in `runs/win-c9a00a2-20261225T1255Z.txt` with a marker and kept the old seal, `94974b6718db01b9fa79a4da41b8ef1684b484840d47f1c3e5c8dfa12f73ec0f`, which no longer matched the bytes before it. The seal is now `0e233dc2cf2af6732eaa251d42fe893f85a9b14785ad363881d276d1263f42fb`, the SHA-256 of the redacted bytes. The record was never accepted as a proof, so the new seal makes no result better.
+
 ### Verification lines
 
 Before trusting a run, the operator runs these lines in the same shell and sees the

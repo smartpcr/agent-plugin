@@ -865,6 +865,83 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   `GOWORK=off go -C src/harness test -v -count=1 -timeout 30m -tags e2e -run '^TestE2E_evidence_record_repair_recovery_store_open_budget_test_repair_on_main$' ./test/e2e/harness-DSH-M5/`.
   `testdata/sob/gate-run.txt` records Forge's gate, the same test with `./...` from `src/harness` and no `-v`
   or `-timeout`, with the SHA-256 of both files, its output, elapsed time and exit code.
+- `evidence_record_repair_recovery_keychain_shell_test_diagnosis_on_main` (prefix `kst`) proves Stage 22.9
+  (P-252): `TestReleaseKeychainKeyNeverReachesAShellChild` says why it failed, reports a leak whatever else fails, and
+  prints no key and no dump content. Scenarios 1 to 4 run the test in a clean worktree of the merged PR's head with
+  a changed copy put in by `-overlay`, and hold its error lines, their order and P-252 (9)'s class to what the
+  copy did. Scenario 5 runs the unchanged test three times and compares its parsed source with the merge base's.
+  Scenarios 6 and 7 read merged #992's *Keychain test (P-252)* block with `gh`, and fail without it. They judge the
+  result that block reports, one launch of 60 passes, and refuse any other. All need a full-history clone and fetch
+  `origin/main`; the test needs `pwsh` on Windows and `bash` elsewhere. The suite uses `mcr`'s command runner, `gh`
+  reads and step trace, `pts`'s worktree and `tcr`'s overlay. `TestKst*` hold the negative cases:
+  `GOWORK=off go -C src/harness test -v -count=1 -timeout 30m -tags e2e -run '^TestE2E_evidence_record_repair_recovery_keychain_shell_test_diagnosis_on_main$' ./test/e2e/harness-DSH-M5/`.
+  The recorded run is the same command with `./...` (P-209 (7)). Its output is not committed (P-195 (3)): it is
+  quoted in the body of #992 under *Filtered e2e command (P-195)*.
+- `evidence_record_repair_recovery_oar_stub_spawn_and_ralph_guide_repair_on_main` (prefix `osg`) proves Stage 22.11
+  (P-254): the OAR stub starts its agent through `internal/world/subprocess/sametree`, and the optional feature guide
+  has its `x.ralph` row. Scenarios 1 and 2 run P-254 (3)'s (r1) to (r4) and the `ui/msg` tests in a clean worktree of the
+  merged PR's head, and run the test of `Reexec`'s refusals on four overlays of `sametree.go`, which it must fail.
+  Scenario 3 checks commit C against git and #996's *Spawn and guide repair (P-254)* block, whose quoted runs the same
+  judges read; only it needs a signed-in `gh`, and it fails without one. It wants a reason for every replaced commit: a
+  quoted failure, or an entry by P-255 for one that a review had replaced before any proof ran on it, whose file and
+  ancestry it checks in git. #996 has one of the second kind, `16f847ca`. All need a full-history clone; scenario 3
+  fetches `origin/main`. The suite uses `mcr`'s command runner, `gh` reads and step trace, `pts`'s worktree, `tcr`'s
+  overlay and `sab`'s readers. `TestOsg*` hold the negative cases:
+  `GOWORK=off go -C src/harness test -v -count=1 -timeout 30m -tags e2e -run '^TestE2E_evidence_record_repair_recovery_oar_stub_spawn_and_ralph_guide_repair_on_main$' ./test/e2e/harness-DSH-M5/`.
+  The recorded run is the same command with `./...` (P-209 (7)). Its output is not committed (P-195 (3)): it is
+  quoted in a comment on #996, which its body names, under *Filtered e2e command (P-195)*.
+- `evidence_record_repair_recovery_browser_and_sandbox_start_limit_test_repair_on_main` (prefix `bsl`) proves Stage
+  22.12 (P-257): `TestDeafBrowserIsStopped` tries again with one minute when its browser did not start within five
+  seconds, and the sandbox component test runs with one-minute limits. Scenarios 1 to 3 run P-257 (2)'s commands in a
+  clean worktree of merged #1001's head, on the Windows lane host only; elsewhere they fail. Scenario 1 delays the
+  browser by 20 s, in the merge base's test and in the head's. Scenario 2 takes the stop out of `Open`, wants both
+  processes and the profile named, and checks by pid and start that neither still runs; one that does is stopped when
+  the suite ends. Scenario 4 checks the change against git and #1001's *Start limit repair (P-257)* block, whose quoted
+  runs the same judges read; only it needs a signed-in `gh`. All need a full-history clone; scenarios 1 and 4 fetch
+  `origin/main`. No real browser runs. The suite uses `mcr`'s command runner, `gh` reads and step trace, `pts`'s
+  worktree and `tcr`'s overlay. `TestBsl*` hold the negative cases:
+  `GOWORK=off go -C src/harness test -v -count=1 -timeout 30m -tags e2e -run '^TestE2E_evidence_record_repair_recovery_browser_and_sandbox_start_limit_test_repair_on_main$' ./test/e2e/harness-DSH-M5/`.
+  The recorded run is the same command with `./...` (P-209 (7)). Its output is not committed (P-195 (3)): it is
+  quoted in the body of #1001 under *Filtered e2e command (P-195)*.
+- `evidence_record_repair_recovery_concurrent_ssh_child_coverage_repair_on_main` (prefix `ctc`) proves Stage 22.15
+  (P-261): each of the two programs `TestThreeConcurrentStreams` starts at the same moment has a coverage directory of
+  its own. Scenarios 1 and 2 make P-261 (3)'s 100-repeat coverage run at merged #1010's head, on the Windows lane host and
+  in its WSL distribution, and count the passes and the files left in `GOCOVERDIR`; scenario 2 also runs the package's
+  tests. A missing host fails. Scenario 3 reads the squash commit against its parent: without the helper and its uses
+  the test file must be the one before the repair. Scenario 4 holds #1010's *Concurrent child coverage repair (P-261)*
+  block to git; only it needs a signed-in `gh`. All need a full-history clone; scenarios 3 and 4 fetch `origin/main`. No
+  real ssh host is used. The suite uses `mcr`'s command runner, `gh` reads and step trace, `pts`'s worktree, `sab`'s WSL
+  checkout and `osg`'s run judge. `TestCtc*` hold the negative cases. The suite takes two to six minutes, more on a busy machine:
+  `GOWORK=off go -C src/harness test -v -count=1 -timeout 30m -tags e2e -run '^TestE2E_evidence_record_repair_recovery_concurrent_ssh_child_coverage_repair_on_main$' ./test/e2e/harness-DSH-M5/`.
+  The recorded run is the same command with `./...` (P-209 (7)). Its output is not committed (P-195 (3)): it is
+  quoted in the body of #1010 under *Filtered e2e command (P-195)*.
+- `evidence_record_repair_recovery_sandbox_start_limits_in_tests_on_main` (prefix `ssl`) proves Stage 22.14 (P-260):
+  the tests in ten files start their sandbox stages with one-minute limits. Scenarios 1 and 4 run P-260 (2)'s (s3) on
+  the Windows lane host and (s4) in its WSL distribution, each live and word for word at merged #1011's head and at its
+  merge base, with an overlay that starts every stage 8 s late: the merge base must fail and the head must pass.
+  Scenario 2 reads the change in git, and scenario 3 checks #1011's *Sandbox start limit repair (P-260)* block, whose
+  quoted runs the same judges read; only it needs a signed-in `gh`. All need a full-history clone and fetch
+  `origin/main`. (s4) takes 560 s at the head, nearly all of it the overlay's sleeps, so it starts with scenario 1 and
+  scenario 4 waits for it. The suite then ends within go test's default ten minutes, but with seconds to spare, so
+  **keep `-timeout 30m`** (P-195 (7)). A run filtered to one scenario runs only that one. The suite uses `mcr`'s `gh`
+  reads and step trace, `pts`'s worktree and `tcr`'s overlay and go runner. `TestSsl*` hold the negative cases. Its
+  evaluator asked for the run over `./...` (P-209 (7)):
+  `GOWORK=off go -C src/harness test -v -count=1 -timeout 30m -tags e2e -run '^TestE2E_evidence_record_repair_recovery_sandbox_start_limits_in_tests_on_main$' ./...`.
+  Its output is not committed (P-195 (3)): *Filtered e2e command (P-195)* in the body of #1011 names the evidence
+  comment that quotes it. A second comment, named there too, quotes the same command without `-timeout 30m`, which its
+  evaluator asked for.
+- `evidence_record_repair_recovery_test_signing_thumbprint_mask_on_main` (prefix `ttm`) proves Stage 22.8 (P-252 (7),
+  P-257, P-260): `harness-testsign.yml` masks the test certificate's thumbprint on the line before it is written.
+  Scenario 1 reads merged #993's change in git and parses the workflow. Scenario 2 finds the signing run through #993's
+  *Dispatches* table and *Thumbprint mask (P-252)* block and searches its log on GitHub; a failure names line numbers,
+  never the text. GitHub deletes a run's log when its retention ends, and the scenario then fails. Scenario 3 holds #993's
+  two gate blocks to git: Forge's green result is on N2, which holds the four repairs, and N's red one stands. Scenarios
+  2 and 3 need a signed-in `gh` and fail without one. All need a full-history clone and fetch `origin/main`. The suite
+  starts no signing run and no gate. It uses `mcr`'s command runner, `gh` reads and step trace. `TestTtm*` hold the
+  negative cases:
+  `GOWORK=off go -C src/harness test -v -count=1 -timeout 30m -tags e2e -run '^TestE2E_evidence_record_repair_recovery_test_signing_thumbprint_mask_on_main$' ./test/e2e/harness-DSH-M5/`.
+  The recorded run is the same command with `./...` (P-209 (7)). Its output is not committed (P-195 (3)): it is
+  quoted in the body of #993 under *Filtered e2e command (P-195)*.
 - `external_children_client_tools_connectors_and_authored_plugins_plugin_and_connector_guarded_rehearsal`
   (prefix `pcg`) proves Stage 5.10 (DH-S-52, P-213, P-214). The sign-out scenarios run `mcp.fleet`, the
   connections page's routes and a stored session in process, on the kit's stub MCP servers and fake issuer.
@@ -920,6 +997,45 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   `GOWORK=off go -C src/harness test -v -count=1 -timeout 20m -tags e2e -run '^TestE2E_worktrees_and_code_host_status_isolated_worktree_child$' ./test/e2e/harness-DSH-M5/`.
   `testdata/iwc/gate-run.txt` records Forge's command on Windows, the same test with `./...` from `src/harness` and no
   `-v` or `-timeout`, with its output, exit code, time and the SHA-256 of both files, and then a `-v` run of the suite.
+- `worktrees_and_code_host_status_forge_registry_providers_and_bindings` (prefix `frp`) proves Stage 7.3 (P-245).
+  Three rows compose the forge registry, both providers and the bindings service over a temp home store in the
+  test's process, since no bundle has them until Stage 7.4, with `stubforge`'s `gh` and `glab` first on `PATH`: a
+  status read that gives `gh` none of the credentials in the environment and reads none itself (by the secret store's
+  lookups, Go's log of environment reads in a second process, and `x/forge`'s source), the output cap with the child
+  gone, and a
+  binding that a second host reads after resume and fork. The other three read merged #948 with `gh`
+  (`fail (preflight: service:github-test-repo)` without it) and Git. The block #948 merged with names `238ca36f` and
+  is stale: `50137b7d` to `19a4faa1` changed Go files after it, `x/forge/bind` among them. P-245 (5) asks for a later
+  block, *after the merge*, with *Tests*, *Coverage* and the `modules` gate test on the merged head `9c992b81`, and
+  the suite reads only a block with that `##` heading. It uses the `iwc` suite's judges, after `frpSettle`
+  has checked and taken out the Windows tests that Defender blocked (P-245 (4)). A block shows one with a row
+  `| Tests, run 3 | <package>: <Test> | <first failure line> | 1116 | <event time> | <program> |` under
+  `### Windows`, and a package's own run with a row ``| Own `<package>`, run 1 | <start> | <end> | <exit> | <command> |``
+  and its quoted output; `TestFrpABlockedTestIsJudgedByP245` has samples. `TestFrp*` holds what this suite's own judges take and refuse. The checkout must have its full
+  history, `origin/main` and the head of #948, which a squash merge leaves off `main`, so run this first:
+  `git fetch origin main refs/pull/948/head`. The suite also uses the `wte`, `mcr` and `mapc` suites' helpers:
+  `GOWORK=off go -C src/harness test -v -count=1 -timeout 20m -tags e2e -run '^TestE2E_worktrees_and_code_host_status_forge_registry_providers_and_bindings$' ./test/e2e/harness-DSH-M5/`.
+  The recorded run is the same command with `./...` and `-timeout 30m` (P-209 (7)). Its output is not committed
+  (P-195 (3)): it is quoted in the body of #948 under *Filtered e2e command (P-195)*.
+- `worktrees_and_code_host_status_forge_status_panel` (prefix `fsp`) proves Stage 7.4 (P-259). Six rows mount
+  `x/forge/ui` in the test's process over the host's route pipeline, a store on disk and `stubforge`'s `gh` and `glab`
+  or a provider that counts its reads, and check answers, the session's log and the drawn panel. Each row but
+  *Panel render* also runs the plan's named test and wants its PASS line. The mounted panel's `refreshThrottle` is an
+  hour, so a slow machine ends no period between two presses; `TestRefreshReadsThroughTheThrottle` has the shipped
+  10 s. *A peer with a grant* passes the host's access rules, so only the panel's own owner check can refuse it.
+  The Chrome row runs `TestLaneForgePanelUpdatesWithoutReload` here, so it needs Chrome (`DSH_BROWSER`, or the
+  installed one). A run whose only failure is `browser/start-timeout` is made again, at most three times in all, each
+  printed (as P-89 has it for the lane). No row runs a real `gh` or `glab`, needs a token or asks GitHub. For the two
+  hosted lanes, `testdata/fsp/` holds the artifacts of browser run 52449537594, as downloaded, and `run.json`, what
+  GitHub's API recorded of the run. The row wants the run, the head and each archive's SHA-256 to match that record
+  before it reads a `lane.json`. #1015's head `7d72af93` and its squash commit `1c7db67ba` have the same tree. Until the
+  artifacts expire on 2027-03-29, `gh api repos/smartpcr/agent-plugin/actions/runs/52449537594/artifacts` shows the same
+  digests. The row judges that test only: the run's Windows job is red for `TestLaneAttentionOverlappingDeliveryNotifiesOnce`,
+  `TestLaneOpenInAndCreatePlugin` and `TestLaneTerminalSurvivesReload`. `TestFsp*` holds what the suite's judges refuse. The suite
+  uses the `wte`, `mcr`, `mapc`, `ldr` and `blr` suites' helpers and takes 2 to 6 minutes:
+  `GOWORK=off go -C src/harness test -v -count=1 -timeout 20m -tags e2e -run '^TestE2E_worktrees_and_code_host_status_forge_status_panel$' ./test/e2e/harness-DSH-M5/`.
+  The recorded run is the same command with `./...` and `-timeout 30m` (P-209 (7)). Its output is not committed
+  (P-195 (3)): it is quoted in the body of #1015 under *Filtered e2e command (P-195)*.
 - `hooks_review_webhooks_loops_oar_and_agent_terminals_hook_runner_and_hook_file_dialects` (prefix `hrd`)
   proves Stage 8.1: `x.hooks` over the real tools, driver and session log, with Claude Code hook files whose
   hooks are real `stubhook` processes and a scripted model. The hung-hook rows wait out the product's own 2 s

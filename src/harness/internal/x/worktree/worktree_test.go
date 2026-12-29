@@ -492,6 +492,105 @@ func TestArchiveAndRestore(t *testing.T) {
 	}
 }
 
+// A worktree whose directory somebody removed by hand is listed and restored with
+// its commits, or at its base when the branch went too, whether the session was
+// in it or had left. Nothing is while the directory is there, and what somebody
+// put at the path stays.
+func TestRestoreAfterRemovalByHand(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct{ left, unregistered, branchGone bool }{
+		"inside":             {},
+		"left":               {left: true},
+		"left, branch gone":  {left: true, unregistered: true, branchGone: true},
+		"left, unregistered": {left: true, unregistered: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t, worktree.Config{})
+			h := r.session(t)
+			p := must(r.Create(bg, h.ID(), worktree.CreateRequest{Name: "tree"}))
+			write(t, filepath.Join(p.Path, "b.txt"), "two\n")
+			git(t, p.Path, "add", "-A")
+			git(t, p.Path, "commit", "-q", "-m", "work")
+			if c.left {
+				must(r.Exit(bg, h.ID()))
+			}
+			if ops := must(r.Removed(bg, h.ID())); len(ops) != 0 {
+				t.Fatalf("a checkout that is there is listed: %+v", ops)
+			}
+			if err := os.RemoveAll(p.Path); err != nil {
+				t.Fatal(err)
+			}
+			if c.unregistered {
+				git(t, r.repo, "worktree", "prune")
+			}
+			if c.branchGone {
+				git(t, r.repo, "branch", "-q", "-D", p.Branch)
+			}
+			ops := must(r.Removed(bg, h.ID()))
+			if len(ops) != 1 || ops[0].Kind != worktree.KindCreate || ops[0].Path != p.Path {
+				t.Fatalf("listed %+v, want the create alone", ops)
+			}
+			_, err := r.Restore(bg, r.session(t).ID(), ops[0].ID)
+			wantReason(t, err, worktree.CodeNotFound)
+
+			if err := os.Mkdir(p.Path, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			_, err = r.Restore(bg, h.ID(), ops[0].ID)
+			wantReason(t, err, worktree.CodeNotFound)
+			if err := os.Remove(p.Path); err != nil {
+				t.Fatalf("the directory somebody made is not as it was: %v", err)
+			}
+
+			got, err := r.Restore(bg, h.ID(), ops[0].ID)
+			if err != nil || !got.Completed || !exists(filepath.Join(p.Path, "a.txt")) || exists(filepath.Join(p.Path, "b.txt")) == c.branchGone {
+				t.Fatalf("restore: %+v %v", got, err)
+			}
+			if b, s := git(t, p.Path, "branch", "--show-current"), git(t, p.Path, "status", "--porcelain"); b != p.Branch || s != "" {
+				t.Fatalf("the restored worktree is on %q with status %q", b, s)
+			}
+			if ops, ps := must(r.Removed(bg, h.ID())), must(r.Pending(bg, h.ID())); len(ops)+len(ps) != 0 {
+				t.Fatalf("after the restore: removed %+v, pending %+v", ops, ps)
+			}
+		})
+	}
+}
+
+// A Restore of a worktree removed by hand that fails before the checkout is back
+// leaves it listed, so it can be repeated.
+func TestFailedRestoreAfterRemovalByHandCanBeRepeated(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, worktree.Config{})
+	h := r.session(t)
+	p := must(r.Create(bg, h.ID(), worktree.CreateRequest{Name: "tree"}))
+	must(r.Exit(bg, h.ID()))
+	if err := os.RemoveAll(p.Path); err != nil {
+		t.Fatal(err)
+	}
+	ops := must(r.Removed(bg, h.ID()))
+	if len(ops) != 1 {
+		t.Fatalf("listed %+v, want the create alone", ops)
+	}
+	op := ops[0].ID
+	r.box.before = func(_ sandbox.Policy, argv []string) error {
+		if slices.Contains(argv, "add") {
+			return herr.New(worktree.CodeGit, "killed by the test")
+		}
+		return nil
+	}
+	if _, err := r.Restore(bg, h.ID(), op); err == nil {
+		t.Fatal("the interrupted restore succeeded")
+	}
+	r.box.before = nil
+	if ops = must(r.Removed(bg, h.ID())); len(ops) != 1 || ops[0].ID != op || ops[0].Error == "" {
+		t.Fatalf("listed %+v, want it with the failure", ops)
+	}
+	if got, err := r.Restore(bg, h.ID(), op); err != nil || !got.Completed || !exists(filepath.Join(p.Path, "a.txt")) {
+		t.Fatalf("restore: %+v %v", got, err)
+	}
+}
+
 // An archive whose event no host acted on, or whose cleanup an unload cut short,
 // is made good by the next start's sweep, for a session that is still archived.
 func TestSweepCleansUpAfterALostArchive(t *testing.T) {

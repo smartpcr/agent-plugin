@@ -25,6 +25,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/temphome"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/mask"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/trajectory"
 )
 
@@ -303,6 +304,11 @@ func TestTrajectoryRoutes(t *testing.T) {
 	for path, want := range map[string]int{
 		"/sessions/s1/trajectory?turn=9":             http.StatusNotFound,
 		"/sessions/s1/trajectory?record=x":           http.StatusBadRequest,
+		"/sessions/s1/trajectory?kind=nope":          http.StatusBadRequest,
+		"/sessions/s1/trajectory?at=x":               http.StatusBadRequest,
+		"/sessions/s1/trajectory?turn=x":             http.StatusBadRequest,
+		"/sessions/s1/trajectory/rows?before=x":      http.StatusBadRequest,
+		insp + "?from=-1":                            http.StatusBadRequest,
 		"/sessions/s1/trajectory/rows?kind=nope":     http.StatusBadRequest,
 		"/sessions/s1/trajectory/rows?after=-1":      http.StatusBadRequest,
 		"/sessions/s1/trajectory/records/tool:99999": http.StatusNotFound,
@@ -311,6 +317,69 @@ func TestTrajectoryRoutes(t *testing.T) {
 		if code, body := get(path); code != want {
 			t.Errorf("%s: %d, want %d\n%s", path, code, want, body)
 		}
+	}
+}
+
+// TestStoreFailuresAreAnswered: every trajectory read answers 503 while no
+// session store runs, 404 for a session the store does not hold and 500 when
+// the store fails, whose error stays out of the answer.
+func TestStoreFailuresAreAnswered(t *testing.T) {
+	openStore := func() *sqlite.Store {
+		return must[*sqlite.Store](t)(sqlite.OpenHome(t.Context(), temphome.New(t)))
+	}
+	empty, closed := openStore(), openStore()
+	t.Cleanup(func() { _ = empty.Close(t.Context()) })
+	if err := closed.Close(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	_, cause := query.New(closed).Head(t.Context(), "s1")
+	if cause == nil {
+		t.Fatal("a closed store still answers")
+	}
+	for name, tc := range map[string]struct {
+		r    trajectory.Reader
+		want int
+	}{
+		"no store":     {trajectory.Reader{Query: func() (*query.Service, bool) { return nil, false }}, http.StatusServiceUnavailable},
+		"no session":   {reader(query.New(empty), 9), http.StatusNotFound},
+		"closed store": {reader(query.New(closed), 9), http.StatusInternalServerError},
+	} {
+		t.Run(name, func(t *testing.T) {
+			get := serve(t, tc.r)
+			for _, path := range []string{"", "?turn=1", "?at=1", "/rows", "/rows?q=x", "/rows?before=5", "/rows?after=1", "/records/user:2"} {
+				code, body := get("/sessions/s1/trajectory" + path)
+				if code != tc.want {
+					t.Errorf("%q: %d, want %d\n%s", path, code, tc.want, body)
+				}
+				if tc.want == http.StatusInternalServerError && strings.Contains(body, cause.Error()) {
+					t.Errorf("%q: the answer holds the store's error %q:\n%s", path, cause, body)
+				}
+			}
+		})
+	}
+}
+
+// TestLongTextIsCutInItsRow: a row draws the first ExcerptRunes characters of
+// a longer text, counted in runes, and still draws the file named after the
+// cut; a text of just that length is drawn whole.
+func TestLongTextIsCutInItsRow(t *testing.T) {
+	q, put := open(t)
+	put(event.TurnStartType.Draft(event.TurnStart{Turn: 1}))
+	whole := strings.Repeat("é", trajectory.ExcerptRunes)
+	for _, s := range []string{whole, whole + "ü [late.png](dsh-attachment:r9)"} {
+		put(event.UserMessage.Draft(event.Append(), event.UserMessagePayload{Message: must[vocab.Message](t)(vocab.NewMessage(vocab.RoleUser, vocab.TextBlock(s)))}))
+	}
+	code, page := serve(t, reader(q, 0))("/sessions/s1/trajectory")
+	if code != http.StatusOK {
+		t.Fatalf("open: %d %s", code, page)
+	}
+	for _, want := range []string{`<p class="traj-excerpt">` + whole + `</p>`, `<p class="traj-excerpt">` + whole + `…</p>`} {
+		if strings.Count(page, want) != 1 {
+			t.Errorf("%d rows draw %.40q, want 1:\n%s", strings.Count(page, want), want, page)
+		}
+	}
+	if !strings.Contains(page, `src="/sessions/s1/attachments/r9"`) {
+		t.Errorf("the file named after the cut is not drawn:\n%s", page)
 	}
 }
 
@@ -627,5 +696,100 @@ func TestAgentMessageIsARecord(t *testing.T) {
 	if code != http.StatusOK || !strings.Contains(body, `id="`+w.Records[0].Anchor()+`"`) || !strings.Contains(body, `aria-current="true"`) ||
 		!strings.Contains(body, "please review") {
 		t.Errorf("the message link does not open the message (%d):\n%s", code, body)
+	}
+}
+
+// TestRowsDrawTheGallery: a user message, an assistant answer and a tool
+// result naming attachments each draw the shared gallery partial after their
+// row, every address the session's byte route; a developer message naming one
+// draws none (DH-D-UICHAT-9: one gallery for user messages, assistant output,
+// tool results and trajectory rows).
+func TestRowsDrawTheGallery(t *testing.T) {
+	q, put := open(t)
+	msg := must[vocab.Message](t)
+	put(event.TurnStartType.Draft(event.TurnStart{Turn: 1}))
+	put(event.DeveloperMessage.Draft(event.Append(), event.MessagePayload{Message: msg(vocab.NewMessage(vocab.RoleDeveloper, vocab.TextBlock("see [dev.png](dsh-attachment:rdev)")))}))
+	put(event.UserMessage.Draft(event.Append(), event.UserMessagePayload{Message: msg(vocab.NewMessage(vocab.RoleUser, vocab.TextBlock("look [shot.png](dsh-attachment:r1)")))}))
+	put(event.StepStartType.Draft(event.StepStart{Turn: 1, Step: 1}))
+	put(event.AssistantMessage.Draft(event.Append(), event.AssistantMessagePayload{
+		Message: msg(vocab.NewMessage(vocab.RoleAssistant, vocab.TextBlock("wrote [notes.txt](dsh-attachment:r2)"),
+			vocab.ToolUseBlock("c1", "plot", []byte(`{}`)), vocab.ToolUseBlock("c2", "read_image", []byte(`{}`))))}))
+	put(event.ToolCall.Draft(event.ToolCallPayload{CallID: "c1", Name: "plot", Arguments: `{}`}))
+	put(result(t, "c1", "drew [plot.png](dsh-attachment:r3)", false))
+	// A shipped image tool names no chip: its result carries an image part.
+	put(event.ToolCall.Draft(event.ToolCallPayload{CallID: "c2", Name: "read_image", Arguments: `{}`}))
+	put(event.ToolResult.Draft(event.Append(), event.ToolResultPayload{CallID: "c2", Message: msg(vocab.RestoreMessage("rc2", vocab.RoleTool, nil,
+		vocab.ToolResultBlock("c2", false, vocab.TextPart("a.png: image/png, 4x4"), vocab.ImagePart("image/png", "image:r4"))))}))
+	put(event.StepEndType.Draft(event.StepEnd{Turn: 1, Step: 1}))
+
+	code, page := serve(t, reader(q, 50))("/sessions/s1/trajectory")
+	if code != http.StatusOK {
+		t.Fatalf("trajectory page: %d\n%s", code, page)
+	}
+	if n := strings.Count(page, "<dsh-filedrag "); n != 4 {
+		t.Errorf("the page draws %d galleries, want one each for the user, assistant and two tool rows:\n%s", n, page)
+	}
+	for _, want := range []string{
+		`<img class="fa-thumb" src="/sessions/s1/attachments/r1"`,
+		`href="/sessions/s1/attachments/r2?download=notes.txt"`,
+		`<img class="fa-thumb" src="/sessions/s1/attachments/r3"`,
+		`<img class="fa-thumb" src="/sessions/s1/attachments/image:r4" alt="image.png"`,
+	} {
+		if !strings.Contains(page, want) {
+			t.Errorf("the page lacks %s:\n%s", want, page)
+		}
+	}
+	if strings.Contains(page, "/attachments/rdev") {
+		t.Errorf("a developer message drew a gallery:\n%s", page)
+	}
+	for _, kind := range []string{trajectory.KindUser, trajectory.KindAssistant, trajectory.KindTool} {
+		row := page[strings.Index(page, `data-kind="`+kind+`"`):]
+		row = row[:strings.Index(row, "</li>")]
+		if !strings.Contains(row, "<dsh-filedrag ") {
+			t.Errorf("the %s row holds no gallery:\n%s", kind, row)
+		}
+	}
+}
+
+// TestGalleryMasksCredentialsInNames: a file whose name holds a credential, a
+// value the secret store released or a key of the format table, keeps its place
+// in the gallery under a masked name, as in the transcript, in a message and in
+// a tool result; a file a call and its result both name is drawn once.
+func TestGalleryMasksCredentialsInNames(t *testing.T) {
+	apiKey := "sk-proj-" + strings.Repeat("Ab3x", 8)
+	q, put := open(t)
+	msg := must[vocab.Message](t)
+	put(event.TurnStartType.Draft(event.TurnStart{Turn: 1}))
+	put(event.UserMessage.Draft(event.Append(), event.UserMessagePayload{Message: msg(vocab.NewMessage(vocab.RoleUser,
+		vocab.TextBlock("see ["+apiKey+".png](dsh-attachment:image:aa) and [hunter2 notes.txt](dsh-attachment:file:bb)")))}))
+	put(event.StepStartType.Draft(event.StepStart{Turn: 1, Step: 1}))
+	put(event.AssistantMessage.Draft(event.Append(), event.AssistantMessagePayload{
+		Message: msg(vocab.NewMessage(vocab.RoleAssistant, vocab.ToolUseBlock("c1", "plot", []byte(`{}`))))}))
+	put(event.ToolCall.Draft(event.ToolCallPayload{CallID: "c1", Name: "plot", Arguments: `{"in":"[hunter2 in.txt](dsh-attachment:file:cc)"}`}))
+	put(result(t, "c1", "read [hunter2 in.txt](dsh-attachment:file:cc), drew [hunter2.png](dsh-attachment:image:dd)", false))
+	put(event.StepEndType.Draft(event.StepEnd{Turn: 1, Step: 1}))
+
+	r := reader(q, 50)
+	r.Mask = func(s string) string { return strings.ReplaceAll(s, "hunter2", mask.Redacted) }
+	code, page := serve(t, r)("/sessions/s1/trajectory")
+	if code != http.StatusOK {
+		t.Fatalf("trajectory page: %d\n%s", code, page)
+	}
+	if strings.Contains(page, "hunter2") || strings.Contains(page, `data-name="`+apiKey) {
+		t.Errorf("a credential in a file's name is drawn:\n%s", page)
+	}
+	for _, want := range []string{
+		`data-name="` + mask.Redacted + `.png" data-ref="image:aa"`,
+		`data-name="` + mask.Redacted + ` notes.txt" data-ref="file:bb"`,
+		`data-name="` + mask.Redacted + ` in.txt" data-ref="file:cc"`,
+		`data-name="` + mask.Redacted + `.png" data-ref="image:dd"`,
+		`src="/sessions/s1/attachments/image:dd"`,
+	} {
+		if !strings.Contains(page, want) {
+			t.Errorf("the page lacks %s:\n%s", want, page)
+		}
+	}
+	if n := strings.Count(page, `data-ref="file:cc"`); n != 1 {
+		t.Errorf("a file the call and its result name is drawn %d times, want 1:\n%s", n, page)
 	}
 }

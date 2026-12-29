@@ -97,6 +97,7 @@ jobs:
           Export-Certificate -Cert $cert -FilePath $cer | Out-Null
           Import-Certificate -FilePath $cer -CertStoreLocation Cert:\LocalMachine\Root | Out-Null
           Remove-Item -LiteralPath $cer
+          Write-Output "::add-mask::$($cert.Thumbprint)"
           [IO.File]::AppendAllText($env:GITHUB_ENV, "DSH_TEST_SIGN_THUMBPRINT=$($cert.Thumbprint)`n")
           Write-Output "test certificate: $($cert.Subject), valid until $($cert.NotAfter.ToString('u'))"
       - name: Signed swap (win.ps1 -TestSign)

@@ -39,6 +39,9 @@ type confinedOut struct {
 // restrictedSandbox is the production sandbox.local over a fresh home, loaded
 // with the home database as the host loads it; the Windows chain is the
 // restricted token. It returns the home, the grant journal and the service.
+// The start-up probe and each start get a minute, as the operator may set: a
+// stage is this test binary started again, which on a loaded Windows host can
+// pass the 5 s defaults (sandbox/launch-failed "wait for the stage").
 func restrictedSandbox(t *testing.T) (home.Layout, *winacl.Journal, sandbox.Service) {
 	t.Helper()
 	l := home.New(t.TempDir())
@@ -71,7 +74,7 @@ func restrictedSandbox(t *testing.T) (home.Layout, *winacl.Journal, sandbox.Serv
 	if err != nil {
 		t.Fatal(err)
 	}
-	if f, err = root.Use(local.Component, local.Config{}); err == nil {
+	if f, err = root.Use(local.Component, local.Config{ProbeTimeout: time.Minute, LaunchTimeout: time.Minute}); err == nil {
 		err = f.Wait()
 	}
 	if err != nil {

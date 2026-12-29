@@ -1,0 +1,33 @@
+run: self TestAckProbeJoinsTheSender
+command: DSH_GATE_SELF=1 GOWORK=off go -C tools/harness-gate test -tags= -v -count=3 -timeout=110m -skip '^TestRepositoryPassesEveryGate$' -run '^TestAckProbeJoinsTheSender$' .
+commit: d923bf1dc07aa91d2262c81aea1ae97f2a763085
+tree: clean
+started: 2026-12-24T00:48:58Z
+=== RUN   TestAckProbeJoinsTheSender
+=== RUN   TestAckProbeJoinsTheSender/sends_and_exits
+=== RUN   TestAckProbeJoinsTheSender/fails
+=== RUN   TestAckProbeJoinsTheSender/still_running
+--- PASS: TestAckProbeJoinsTheSender (4.70s)
+    --- PASS: TestAckProbeJoinsTheSender/sends_and_exits (1.60s)
+    --- PASS: TestAckProbeJoinsTheSender/fails (0.09s)
+    --- PASS: TestAckProbeJoinsTheSender/still_running (3.01s)
+=== RUN   TestAckProbeJoinsTheSender
+=== RUN   TestAckProbeJoinsTheSender/sends_and_exits
+=== RUN   TestAckProbeJoinsTheSender/fails
+=== RUN   TestAckProbeJoinsTheSender/still_running
+--- PASS: TestAckProbeJoinsTheSender (3.16s)
+    --- PASS: TestAckProbeJoinsTheSender/sends_and_exits (0.09s)
+    --- PASS: TestAckProbeJoinsTheSender/fails (0.06s)
+    --- PASS: TestAckProbeJoinsTheSender/still_running (3.01s)
+=== RUN   TestAckProbeJoinsTheSender
+=== RUN   TestAckProbeJoinsTheSender/sends_and_exits
+=== RUN   TestAckProbeJoinsTheSender/fails
+=== RUN   TestAckProbeJoinsTheSender/still_running
+--- PASS: TestAckProbeJoinsTheSender (3.72s)
+    --- PASS: TestAckProbeJoinsTheSender/sends_and_exits (0.50s)
+    --- PASS: TestAckProbeJoinsTheSender/fails (0.21s)
+    --- PASS: TestAckProbeJoinsTheSender/still_running (3.01s)
+PASS
+ok  	github.com/smartpcr/agent-plugin/tools/harness-gate	11.812s
+ended: 2026-12-24T00:49:19Z
+exit: 0

@@ -22,6 +22,8 @@ A service is a key a component provides to the tree; another component injects i
 | `context.request` | `context.instructions` |
 | `dirbrowse` | `dirbrowse.local` |
 | `egress` | `util.egress` |
+| `forge` | `x.forge.registry` |
+| `forge.bind` | `x.forge.bind` |
 | `fs` | `fs.local`, `fs.ssh` |
 | `fs.changes` | `fs.changes` |
 | `fs.observe` | `fs.observe` |
@@ -311,6 +313,11 @@ Every component a layer may name, the config type it takes, the services it prov
 | `x.browser.mcp` | `browsermcp.Config` |  |  | all |
 | `x.computer.mcp` | `computermcp.Config` |  |  | all |
 | `x.feature-guide` | `featureguide.Config` |  |  | all |
+| `x.forge.bind` | `bind.Config` | `forge.bind` |  | all |
+| `x.forge.github` | `cli.Config` |  |  | all |
+| `x.forge.gitlab` | `cli.Config` |  |  | all |
+| `x.forge.registry` | `forge.Config` | `forge` |  | all |
+| `x.forge.ui` | `forgeui.Config` |  |  | all |
 | `x.hooks` | `hooks.Config` | `x.hooks` |  | all |
 | `x.oar` | `oar.Config` |  |  | all |
 | `x.ralph` | `ralph.Config` |  |  | all |
