@@ -188,9 +188,15 @@ func TestLaneFeedbackDialogFitsItsWindow(t *testing.T) {
 	r := startLaneEdits(t, "    - id: otlplog\n      name: host.otlplog\n    - id: upload\n      name: session.upload\n",
 		"- id: sharing\n  merge:\n    kinds:\n      session-upload:\n        enabled: true\n        endpoint: "+strconv.Quote(sink.URL+"/session-upload")+"\n",
 		nil, nil, laneText("m1", long))
+	// A page's stream draws the header's controls once as it opens, which replaces
+	// an open feedback form by a closed one.
+	if err := r.b.BeforeEachDocument(`document.addEventListener('htmx:oobAfterSwap', (e) => { if (e.detail.target.id === 'shell-header') window.headerDrawn = true; })`); err != nil {
+		t.Fatal(err)
+	}
 	r.open(t)
 	r.send(t, "Write a long answer.")
 	r.waitFor(t, "the turn's end", idle)
+	r.waitFor(t, "the stream's draw of the header", `window.headerDrawn`)
 	if err := r.b.SetViewport(758, 426); err != nil {
 		t.Fatal(err)
 	}

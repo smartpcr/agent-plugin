@@ -9,6 +9,7 @@ import (
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/catalog"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/launch"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/sharing"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/telemetry/otlplog"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/identity"
@@ -43,7 +44,9 @@ type ComponentConfig struct {
 // owner authorises a preview, which creates the installation identifier in the
 // home's identity namespace (storage.db). At start it resumes, in the background, every
 // session whose upload the log still holds authorised (each one re-checked by
-// Resume); at unload it stops every uploader without ending its upload. Each
+// Resume), once the launch is ready: reading a session seals the fold registry, and
+// a component still loading could register no fold after that (view/sealed). A tree
+// with no launch app resumes at once. At unload it stops every uploader without ending its upload. Each
 // session's upload is decided and sent under its upload lease in
 // <home>/run/upload, so of the processes sharing the home only the one
 // holding the lease resumes it; the others leave it to that process.
@@ -96,6 +99,15 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg ComponentConfi
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
+			if app, ok := launch.AppKey.Lookup(ctx); ok && app != nil {
+				select {
+				case <-app.Ready():
+				case <-app.Stopping():
+					return
+				case <-owner.Done():
+					return
+				}
+			}
 			st, ok := session.StoreKey.Lookup(ctx)
 			if !ok || st == nil {
 				return
