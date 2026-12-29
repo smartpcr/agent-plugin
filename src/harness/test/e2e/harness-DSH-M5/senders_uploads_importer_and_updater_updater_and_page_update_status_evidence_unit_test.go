@@ -851,7 +851,7 @@ func TestUpsEvidenceReview(t *testing.T) {
 	now := hrdMust(upsReview(notes, d, paths))
 
 	good := "### Security review after the merge (P-250)\nSquash " + upsSquash + ", D " + d + ", mask " + upsFixW + "\nReviews: " + upsReview1 + " of `e6493d31`, " + now.URL + "\n" +
-		"Paths, from `git diff --name-only s D -- tools/harness-gate/lanes/win.ps1`:\n- `.github/a.yml`\nOutcome: approved\n" +
+		"- Compared paths, from `git diff --name-only s D -- tools/harness-gate/lanes/win.ps1`:\n  - `.github/a.yml` (3af59bafc): holds\n- Outcome: approved\n" +
 		"superseded: review 11111111 on " + upsFixO + ", not approved, item (5); replaced by review 22222222 on " + d + "\n"
 	for name, k := range map[string]upsCase{
 		"the block":                    {ok: true},
@@ -860,8 +860,12 @@ func TestUpsEvidenceReview(t *testing.T) {
 		"no outcome":                   {"Outcome: approved", "", false},
 		"no id for the first review":   {upsReview1 + " of ", "", false},
 		"another id for it":            {upsReview1, "33333333", false},
-		"a path is not listed":         {"- `.github/a.yml`\n", "", false},
-		"one path too many":            {"- `.github/a.yml`", "- `.github/a.yml`\n- `src/b.go`", false},
+		"a path is not listed":         {"  - `.github/a.yml` (3af59bafc): holds\n", "", false},
+		"one path too many":            {"  - `.github/a.yml`", "  - `src/b.go`\n  - `.github/a.yml`", false},
+		"a path in later prose":        {"Outcome: approved\n", "Outcome: approved\n- Observation: `src/b.go:72` prints the address\n", true},
+		"a path in later prose alone":  {"  - `.github/a.yml` (3af59bafc): holds\n", "- Observation: `.github/a.yml` differs\n", false},
+		"no list of compared paths":    {"- Compared paths", "- Paths", false},
+		"two lists of compared paths":  {"- Outcome", "- Compared paths: `.github/a.yml`\n- Outcome", false},
 		"the mask commit is not named": {upsFixW, "", false},
 		"no superseded line":           {"superseded: review 11111111", "review 11111111", false},
 		"superseded by another review": {"replaced by review 22222222", "replaced by review 44444444", false},

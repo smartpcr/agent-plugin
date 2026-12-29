@@ -1226,6 +1226,28 @@ func upsReview(notes []upsNote, d string, paths []string) (upsNote, error) {
 	return current[0], nil
 }
 
+// upsCompared are the paths of the block's one "Compared paths" list: that bullet and what is
+// indented under it. A path elsewhere in the block is a remark, not a compared file.
+func upsCompared(block string) ([]string, error) {
+	var paths []string
+	lists, in := 0, false
+	for _, l := range upsLines(block) {
+		if regexp.MustCompile(`^[-*] (?:\*\*)?Compared paths\b`).MatchString(l) {
+			lists, in = lists+1, true
+		} else if strings.TrimSpace(l) != "" && !strings.HasPrefix(l, " ") && !strings.HasPrefix(l, "\t") {
+			in = false
+		}
+		if in && !strings.Contains(l, "git diff") {
+			paths = append(paths, regexp.MustCompile(`(?:src|tools|\.github)/[\w./-]*\w\.\w+`).FindAllString(l, -1)...)
+		}
+	}
+	if lists != 1 {
+		return nil, fmt.Errorf(`the block has %d "Compared paths" lists, want 1`, lists)
+	}
+	slices.Sort(paths)
+	return slices.Compact(paths), nil
+}
+
 // upsReviewBlock: the description links that review, says approved, lists the same paths,
 // and names each other review as superseded by it.
 func upsReviewBlock(block string, notes []upsNote, now upsNote, m string, paths []string) error {
@@ -1239,7 +1261,7 @@ func upsReviewBlock(block string, notes []upsNote, now upsNote, m string, paths 
 	}) {
 		return fmt.Errorf("the block does not give %s as the review of e6493d31", upsReview1)
 	}
-	var listed, outcome []string
+	var outcome []string
 	superseded := 0
 	for _, l := range upsLines(block) {
 		if strings.HasPrefix(strings.TrimPrefix(l, "- "), "superseded: ") {
@@ -1249,15 +1271,15 @@ func upsReviewBlock(block string, notes []upsNote, now upsNote, m string, paths 
 		if regexp.MustCompile(`(?i)\boutcome\b`).MatchString(l) {
 			outcome = append(outcome, l)
 		}
-		if !strings.Contains(l, "git diff") {
-			listed = append(listed, regexp.MustCompile(`(?:src|tools|\.github)/[\w./-]*\w\.\w+`).FindAllString(l, -1)...)
-		}
 	}
 	if len(outcome) != 1 || !regexp.MustCompile(`(?i)\boutcome\b\W*approved\b`).MatchString(outcome[0]) {
 		return fmt.Errorf("the outcome is %q, want approved", outcome)
 	}
-	slices.Sort(listed)
-	if want := slices.Sorted(slices.Values(paths)); !slices.Equal(slices.Compact(listed), want) {
+	listed, err := upsCompared(block)
+	if err != nil {
+		return err
+	}
+	if want := slices.Sorted(slices.Values(paths)); !slices.Equal(listed, want) {
 		return fmt.Errorf("the block lists the paths %q, want %q", listed, want)
 	}
 	for _, n := range notes {
