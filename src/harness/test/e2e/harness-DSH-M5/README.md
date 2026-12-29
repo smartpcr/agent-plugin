@@ -903,6 +903,18 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   `GOWORK=off go -C src/harness test -v -count=1 -timeout 30m -tags e2e -run '^TestE2E_evidence_record_repair_recovery_browser_and_sandbox_start_limit_test_repair_on_main$' ./test/e2e/harness-DSH-M5/`.
   The recorded run is the same command with `./...` (P-209 (7)). Its output is not committed (P-195 (3)): it is
   quoted in the body of #1001 under *Filtered e2e command (P-195)*.
+- `evidence_record_repair_recovery_concurrent_ssh_child_coverage_repair_on_main` (prefix `ctc`) proves Stage 22.15
+  (P-261): each of the two programs `TestThreeConcurrentStreams` starts at the same moment has a coverage directory of
+  its own. Scenarios 1 and 2 make P-261 (3)'s 100-repeat coverage run at merged #1010's head, on the Windows lane host and
+  in its WSL distribution, and count the passes and the files left in `GOCOVERDIR`; scenario 2 also runs the package's
+  tests. A missing host fails. Scenario 3 reads the squash commit against its parent: without the helper and its uses
+  the test file must be the one before the repair. Scenario 4 holds #1010's *Concurrent child coverage repair (P-261)*
+  block to git; only it needs a signed-in `gh`. All need a full-history clone; scenarios 3 and 4 fetch `origin/main`. No
+  real ssh host is used. The suite uses `mcr`'s command runner, `gh` reads and step trace, `pts`'s worktree, `sab`'s WSL
+  checkout and `osg`'s run judge. `TestCtc*` hold the negative cases. The suite takes two to six minutes, more on a busy machine:
+  `GOWORK=off go -C src/harness test -v -count=1 -timeout 30m -tags e2e -run '^TestE2E_evidence_record_repair_recovery_concurrent_ssh_child_coverage_repair_on_main$' ./test/e2e/harness-DSH-M5/`.
+  The recorded run is the same command with `./...` (P-209 (7)). Its output is not committed (P-195 (3)): it is
+  quoted in the body of #1010 under *Filtered e2e command (P-195)*.
 - `evidence_record_repair_recovery_sandbox_start_limits_in_tests_on_main` (prefix `ssl`) proves Stage 22.14 (P-260):
   the tests in ten files start their sandbox stages with one-minute limits. Scenarios 1 and 4 run P-260 (2)'s (s3) on
   the Windows lane host and (s4) in its WSL distribution, each live and word for word at merged #1011's head and at its
