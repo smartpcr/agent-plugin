@@ -20,6 +20,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/subprocess"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/forge"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/x/forge/bind"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/worktree"
 )
 
@@ -431,8 +432,10 @@ type Mark struct {
 	Text     msg.Key
 }
 
-// mark is the owner's mark on the session list. It reads what is known and
-// starts no program.
+// mark is the owner's mark on the session list. It is drawn for every row of
+// every redraw, so it shows what is known: a session that is not live is read
+// from its stored fold rows, never from its log, and no program is started
+// (DH-ADR-XFORGE-3).
 func (p *panel) mark() shell.Contribution {
 	return shell.Contribution{Region: nav.RegionMark, ID: Name + "/mark", Order: SectionOrder,
 		Render: func(ctx context.Context, rq ui.Req, sc shell.Scope, _ ui.SafeHTML) (ui.SafeHTML, error) {
@@ -441,21 +444,31 @@ func (p *panel) mark() shell.Contribution {
 			}
 			var m Mark
 			sid := session.ID(sc.Session)
-			if ws, ok := p.worktrees(); ok {
-				st, err := ws.Of(ctx, sid)
-				if err != nil {
+			var rows bind.Rows
+			var err error
+			_, live := p.sessions.Get(sid)
+			if !live {
+				if rows, err = p.bind.Rows(ctx, sid); err != nil {
 					return ui.SafeHTML{}, err
+				}
+			}
+			if ws, ok := p.worktrees(); ok {
+				st := bind.StateOf(rows, worktree.FoldView())
+				if live {
+					if st, err = ws.Of(ctx, sid); err != nil {
+						return ui.SafeHTML{}, err
+					}
 				}
 				if st.Current != nil {
 					m.Worktree = cmp.Or(st.Current.Branch, st.Current.Path)
 				}
 			}
-			l, err := p.bind.ChangeRequests(ctx, sid)
+			items, err := p.bind.Known(ctx, sid, rows)
 			if err != nil {
 				return ui.SafeHTML{}, err
 			}
 			best := len(urgent)
-			for _, it := range l.Items {
+			for _, it := range items {
 				s := it.Update.Snapshot
 				if s == nil || s.State == forge.StateClosed || s.State == forge.StateMerged {
 					continue

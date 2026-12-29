@@ -25,6 +25,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store/sqlite"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/views"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
@@ -235,6 +236,41 @@ func (w *trees) Restore(_ context.Context, id session.ID, op string) (worktree.R
 	return worktree.Restored{}, w.call("restore " + string(id) + " " + op)
 }
 
+// counted is the session store, counting the log reads of its readers and the
+// listings.
+type counted struct {
+	*sqlite.Store
+	logReads, lists atomic.Int32
+}
+
+func (c *counted) OpenRead(ctx context.Context, id string) (store.Reader, error) {
+	r, err := c.Store.OpenRead(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	return countedReader{r, c}, nil
+}
+
+func (c *counted) List(ctx context.Context, q store.Query) (store.Page, error) {
+	c.lists.Add(1)
+	return c.Store.List(ctx, q)
+}
+
+type countedReader struct {
+	store.Reader
+	c *counted
+}
+
+func (r countedReader) Read(ctx context.Context, from store.Seq, limit int, o store.ReadOptions) ([]store.Record, error) {
+	r.c.logReads.Add(1)
+	return r.Reader.Read(ctx, from, limit, o)
+}
+
+func (r countedReader) ReadSeqs(ctx context.Context, seqs []store.Seq, o store.ReadOptions) ([]store.Record, error) {
+	r.c.logReads.Add(1)
+	return r.Reader.ReadSeqs(ctx, seqs, o)
+}
+
 // app is x.forge.ui over a real session store, forge registry and binding.
 type app struct {
 	t        *testing.T
@@ -243,6 +279,7 @@ type app struct {
 	routes   *web.Routes
 	hub      stream.Hub
 	sessions session.Service
+	store    *counted
 	forge    forge.Service
 	bind     *bind.Service
 	gh       *host
@@ -276,14 +313,15 @@ func mountWith(t *testing.T, with setup) *app {
 	root := testkit.Tree(t)
 	t.Cleanup(func() { root.Dispose() })
 	reg := views.New()
-	a := &app{t: t, root: root, sh: shell.New(), hub: stream.New(), who: access.OwnerPrincipal(), views: reg,
-		sessions: session.NewService(root, db, session.Config{Folder: reg})}
+	st := &counted{Store: db}
+	a := &app{t: t, root: root, sh: shell.New(), hub: stream.New(), who: access.OwnerPrincipal(), views: reg, store: st,
+		sessions: session.NewService(root, st, session.Config{Folder: reg})}
 	a.routes = web.New(web.Config{}, web.Options{Origin: func() string { return origin }, Resolver: resolver{},
 		Peer: func(*http.Request) (listen.Peer, bool) { return peer{a.who}, true }})
 	must(kv.DBKey.Provide(root, kv.DB(db)))
 	must(views.Key.Provide(root, reg))
 	must(session.Key.Provide(root, a.sessions))
-	must(session.StoreKey.Provide(root, db))
+	must(session.StoreKey.Provide(root, st))
 	must(shell.Key.Provide(root, a.sh))
 	must(web.Key.Provide(root, a.routes))
 	must(stream.Key.Provide(root, a.hub))

@@ -509,3 +509,51 @@ func TestSessionMark(t *testing.T) {
 		t.Errorf("a non-owner's row is marked: %s", got)
 	}
 }
+
+// TestStoredSessionMarkReadsNoLog: the rows of sessions that are not live show
+// the last known worktree and status, a subagent's too, from the stored fold
+// rows and one lookup of the subagents for the whole list (DH-ADR-XFORGE-3).
+func TestStoredSessionMarkReadsNoLog(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a := mount(t, true)
+		must(nav.Key.Provide(a.root, nav.New(nav.Deps{})))
+		synctest.Wait()
+		stored := func(h session.Header, fill func(session.Handle)) {
+			t.Helper()
+			s := must(a.sessions.Create(bg, nil, session.CreateOptions{Header: h}))
+			fill(s)
+			if err := s.Close(bg); err != nil {
+				t.Fatal(err)
+			}
+		}
+		bound := func(s session.Handle) { a.track(string(s.ID()), pr7) }
+		stored(session.Header{ID: "tree"}, func(s session.Handle) { a.enter(s, t.TempDir()) })
+		stored(session.Header{ID: "bound"}, bound)
+		stored(session.Header{ID: "parent"}, func(s session.Handle) { a.enter(s, t.TempDir()) })
+		stored(session.Header{ID: "child", Origin: "subagent", Creator: "parent"}, bound)
+		s := snapshot()
+		s.Checks = forge.ChecksFailing
+		a.gh.set(forge.Result{Snapshot: s})
+		a.refresh()
+
+		a.store.logReads.Store(0)
+		a.store.lists.Store(0)
+		for id, want := range map[string][]string{
+			"tree": {"worktree"}, "bound": {"failing"}, "parent": {"worktree", "failing"}, "child": {"failing"}, "gone": nil,
+		} {
+			got := a.sh.RenderRegion(bg, env(a.who), nav.RegionMark, shell.Scope{Session: id}, ui.SafeHTML{}).String()
+			if n := strings.Count(got, "data-mark"); n != len(want) {
+				t.Errorf("%s has %d marks, want %q: %s", id, n, want, got)
+			}
+			for _, w := range want {
+				has(t, got, `data-mark="`+w+`"`)
+			}
+		}
+		if n := a.store.logReads.Load(); n != 0 {
+			t.Errorf("the marks read the log %d times", n)
+		}
+		if n := a.store.lists.Load(); n != 1 {
+			t.Errorf("the marks listed the sessions %d times, want once for all rows", n)
+		}
+	})
+}
