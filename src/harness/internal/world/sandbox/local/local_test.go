@@ -132,7 +132,10 @@ func passing(name sandbox.Backend, governed ...sandbox.Effect) *fake {
 
 func newService(t *testing.T, chain ...local.Backend) *local.Service {
 	t.Helper()
-	s, err := local.New(context.Background(), local.Config{}, chain)
+	// The limits are not under test: the stage is this test binary started again,
+	// which can take longer than the product's 5 s on a loaded host. The context of
+	// start is longer than these limits for the same reason.
+	s, err := local.New(context.Background(), local.Config{ProbeTimeout: time.Minute, LaunchTimeout: time.Minute}, chain)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -344,7 +347,7 @@ func start(t *testing.T, l sandbox.Launch, argv []string, extra ...string) (*sub
 	if dir := os.Getenv(subprocesstest.CoverDirEnv); dir != "" {
 		env = append(env, subprocesstest.CoverDirEnv+"="+dir)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	t.Cleanup(cancel)
 	p, err := subprocess.Start(ctx, subprocess.Spec{Argv: argv, Env: env, Launch: l})
 	if p != nil {

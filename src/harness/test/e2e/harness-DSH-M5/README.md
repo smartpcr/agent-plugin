@@ -903,6 +903,18 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   `GOWORK=off go -C src/harness test -v -count=1 -timeout 30m -tags e2e -run '^TestE2E_evidence_record_repair_recovery_browser_and_sandbox_start_limit_test_repair_on_main$' ./test/e2e/harness-DSH-M5/`.
   The recorded run is the same command with `./...` (P-209 (7)). Its output is not committed (P-195 (3)): it is
   quoted in the body of #1001 under *Filtered e2e command (P-195)*.
+- `evidence_record_repair_recovery_concurrent_ssh_child_coverage_repair_on_main` (prefix `ctc`) proves Stage 22.15
+  (P-261): each of the two programs `TestThreeConcurrentStreams` starts at the same moment has a coverage directory of
+  its own. Scenarios 1 and 2 make P-261 (3)'s 100-repeat coverage run at merged #1010's head, on the Windows lane host and
+  in its WSL distribution, and count the passes and the files left in `GOCOVERDIR`; scenario 2 also runs the package's
+  tests. A missing host fails. Scenario 3 reads the squash commit against its parent: without the helper and its uses
+  the test file must be the one before the repair. Scenario 4 holds #1010's *Concurrent child coverage repair (P-261)*
+  block to git; only it needs a signed-in `gh`. All need a full-history clone; scenarios 3 and 4 fetch `origin/main`. No
+  real ssh host is used. The suite uses `mcr`'s command runner, `gh` reads and step trace, `pts`'s worktree, `sab`'s WSL
+  checkout and `osg`'s run judge. `TestCtc*` hold the negative cases. The suite takes two to six minutes, more on a busy machine:
+  `GOWORK=off go -C src/harness test -v -count=1 -timeout 30m -tags e2e -run '^TestE2E_evidence_record_repair_recovery_concurrent_ssh_child_coverage_repair_on_main$' ./test/e2e/harness-DSH-M5/`.
+  The recorded run is the same command with `./...` (P-209 (7)). Its output is not committed (P-195 (3)): it is
+  quoted in the body of #1010 under *Filtered e2e command (P-195)*.
 - `external_children_client_tools_connectors_and_authored_plugins_plugin_and_connector_guarded_rehearsal`
   (prefix `pcg`) proves Stage 5.10 (DH-S-52, P-213, P-214). The sign-out scenarios run `mcp.fleet`, the
   connections page's routes and a stored session in process, on the kit's stub MCP servers and fake issuer.
@@ -1067,6 +1079,27 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   `GOWORK=off go -C src/harness test -v -count=1 -timeout 30m -tags e2e -run '^TestE2E_hooks_review_webhooks_loops_oar_and_agent_terminals_fresh_agent_loop_and_oar_runner$' ./test/e2e/harness-DSH-M5/`.
   The recorded run is the same command with `./...` (P-209 (7)). Its output is not committed (P-195 (3)): it is
   quoted in the body of #987 under *Filtered e2e command (P-195)*.
+- `senders_uploads_importer_and_updater_operator_test_gate_lane_proof_on_main` (Stage 3.13), prefix `glp`. The stage
+  claims no lane proof (P-258), and no row starts a lane. The rows judge its evidence: the body, edit history and
+  comments of #752 read live with `gh`, the lane files under `docs/stories/harness-DSH-M1/evidence/runs/`, and the
+  diffs of the squash commits `3c1706b6` and `23bb9fd1`. Three rows run code. The loader row runs 36 copies of the
+  `-race` test binary, 12 at a time, so on Windows the suite puts the folder of `gcc` first on `PATH` (P-251 (1)). The
+  failures row runs the three repaired tests three times each in a clean worktree of `origin/main`, which takes two to
+  four minutes. The lock row runs `lanediag --check`, built from `origin/main`, which must hold Stage 22.13's
+  repair of the seal of `win-c9a00a2-20261225T1255Z.txt` (P-258 (4), merged as #1006). The loader row runs tests with 5 s
+  deadlines of their own; it failed once with "did not finish within 5s" while other lanes ran on the host.
+  `TestGlp*` hold what the judges take and refuse, on made-up records: a failure is answered only as its alone runs
+  bear out, a pending budget only by its p95 lines, a report counts as moved only whole and unchanged, each refusal
+  counts by its disposition, a record has only the final mark of its own row, a repair needs an entry with its files and
+  its reason, a `gatetest-` log needs P-52's exact command and the verdict its lines bear out, an alone run needs its
+  entry in the block P-78 allows for it, `lanediag --check` may print no line but the expected ones, and the P-254
+  outcome line, its updates applied in order, must agree with the alone runs.
+  No live evidence reaches the `R254 needed` branch of the last P-254 row; only
+  `TestGlpARunLeftStandingAfterR254IsRefused` covers it, and in part. The checkout must have its full
+  history, `origin/main` and the head of #752, so run this first: `git fetch origin main refs/pull/752/head`. The
+  suite uses the `mcr`, `pts` and `sab` suites' helpers:
+  `GOWORK=off go -C src/harness test -v -count=1 -timeout 30m -tags e2e -run '^TestE2E_senders_uploads_importer_and_updater_operator_test_gate_lane_proof_on_main$' ./test/e2e/harness-DSH-M5/`.
+  The recorded run is the same command with `./...` (P-209 (7)). Its output is not committed (P-195 (3)).
 
 Each later stage adds its `<feature>.feature` and `<feature>_test.go` pair here. No other file declares a
 `TestMain`. The scenarios a suite exercises against real external programs are the indexed `DH-E-*`
