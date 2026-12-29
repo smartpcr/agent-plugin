@@ -165,6 +165,12 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/browsercdp"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/browsermcp"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/computermcp"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/x/forge"
+	forgebind "github.com/smartpcr/agent-plugin/src/harness/internal/x/forge/bind"
+	forgecli "github.com/smartpcr/agent-plugin/src/harness/internal/x/forge/cli"
+	forgegithub "github.com/smartpcr/agent-plugin/src/harness/internal/x/forge/github"
+	forgegitlab "github.com/smartpcr/agent-plugin/src/harness/internal/x/forge/gitlab"
+	forgeui "github.com/smartpcr/agent-plugin/src/harness/internal/x/forge/ui"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/hooks"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/x/sessionshare"
 	xworktree "github.com/smartpcr/agent-plugin/src/harness/internal/x/worktree"
@@ -527,7 +533,10 @@ func Computer() []catalog.Item { return []catalog.Item{computer.Item(), computer
 //   - x.session-share (C228, DH-D-XSHARE-1), the read-only live session share, which
 //     a layer inserts;
 //   - x.worktree.service and x.worktree.tools (DH-D-XFORGE-1, C208), Git worktrees a
-//     session enters and leaves, inserted by bundles/x.worktree.yml.
+//     session enters and leaves, inserted by bundles/x.worktree.yml;
+//   - x.forge.registry, x.forge.github, x.forge.gitlab, x.forge.bind and x.forge.ui
+//     (C209 to C212), the status of a session's change requests read through the
+//     user's own gh or glab, inserted by bundles/x.forge.yml.
 func X() []catalog.Item {
 	return append([]catalog.Item{
 		browsercdp.Item(),
@@ -541,6 +550,11 @@ func X() []catalog.Item {
 		{Name: sessionshare.Name, Component: sessionshare.Component, Config: reflect.TypeFor[sessionshare.Config](), Provides: []string{sessionshare.Key.Name()}},
 		xworktree.Item(),
 		worktreetools.Item(),
+		{Name: forge.Name, Component: forge.Component, Config: reflect.TypeFor[forge.Config](), Provides: []string{forge.Key.Name()}},
+		{Name: forgegithub.Name, Component: forgegithub.Component, Config: reflect.TypeFor[forgecli.Config]()},
+		{Name: forgegitlab.Name, Component: forgegitlab.Component, Config: reflect.TypeFor[forgecli.Config]()},
+		{Name: forgebind.Name, Component: forgebind.Component, Config: reflect.TypeFor[forgebind.Config](), Provides: []string{forgebind.Key.Name()}},
+		forgeui.Item(),
 	}, loops()...)
 }
 

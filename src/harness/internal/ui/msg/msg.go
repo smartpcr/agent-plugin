@@ -2,21 +2,16 @@
 // user-visible string, its English and Chinese text compiled in through embed.FS,
 // and T, which draws a key in the language of the request (ui.Req.Lang, resolved
 // on the host from the preference cookie, then Accept-Language, then English).
+// Catalog (C237, DH-D-UICORE-10) adds upstream's six further languages, each a
+// partial catalogue that falls back to English.
 //
 // Importing the package installs the catalogue as the ui.Req.T seam
-// (ui.SetCatalogue), so host/web and host/stream, which may import no
-// ui/<feature> package (rule 6), render Problem details through it.
+// (ui.SetCatalogue) and its languages as the ui.Offered seam (ui.SetLanguages),
+// so host/web and host/stream, which may import no ui/<feature> package (rule
+// 6), render Problem details through it and serve every offered language.
 package msg
 
 import (
-	"embed"
-	"encoding/json"
-	"fmt"
-	"io/fs"
-	"maps"
-	"path"
-	"strings"
-
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
 )
 
@@ -300,6 +295,70 @@ const (
 	FeatureGuideHooksDesc                Key = "feature-guide.hooks.description"
 	FeatureGuideWorktree                 Key = "feature-guide.worktree"
 	FeatureGuideWorktreeDesc             Key = "feature-guide.worktree.description"
+	FeatureGuideForge                    Key = "feature-guide.forge"
+	FeatureGuideForgeDesc                Key = "feature-guide.forge.description"
+	ForgeTitle                           Key = "forge.title"
+	ForgeEmpty                           Key = "forge.empty"
+	ForgeRefresh                         Key = "forge.refresh"
+	ForgeAdd                             Key = "forge.add"
+	ForgeAddURL                          Key = "forge.add.url"
+	ForgeRemove                          Key = "forge.remove"
+	ForgeRemoved                         Key = "forge.removed"
+	ForgeUndo                            Key = "forge.undo"
+	ForgeAddressUnknown                  Key = "forge.address-unknown"
+	ForgeNotBound                        Key = "forge.not-bound"
+	ForgeChanges                         Key = "forge.changes"
+	ForgeAsk                             Key = "forge.ask"
+	ForgeAskText                         Key = "forge.ask.text"
+	ForgeAskOff                          Key = "forge.ask.off"
+	ForgeLoading                         Key = "forge.loading"
+	ForgeNoProvider                      Key = "forge.no-provider"
+	ForgeReadFailed                      Key = "forge.read-failed"
+	ForgeLookupFailed                    Key = "forge.lookup-failed"
+	ForgeUnknown                         Key = "forge.unknown"
+	ForgeStateOpen                       Key = "forge.state.open"
+	ForgeStateDraft                      Key = "forge.state.draft"
+	ForgeStateClosed                     Key = "forge.state.closed"
+	ForgeStateMerged                     Key = "forge.state.merged"
+	ForgeChecksNone                      Key = "forge.checks.none"
+	ForgeChecksPending                   Key = "forge.checks.pending"
+	ForgeChecksPassing                   Key = "forge.checks.passing"
+	ForgeChecksFailing                   Key = "forge.checks.failing"
+	ForgeReviewNone                      Key = "forge.review.none"
+	ForgeReviewRequired                  Key = "forge.review.required"
+	ForgeReviewApproved                  Key = "forge.review.approved"
+	ForgeReviewChanges                   Key = "forge.review.changes-requested"
+	ForgeMergeMergeable                  Key = "forge.merge.mergeable"
+	ForgeMergeConflicting                Key = "forge.merge.conflicting"
+	ForgeThreads                         Key = "forge.threads"
+	ForgeIssues                          Key = "forge.issues"
+	ForgeWorktree                        Key = "forge.worktree"
+	ForgeWorktreeName                    Key = "forge.worktree.name"
+	ForgeWorktreeFrom                    Key = "forge.worktree.from"
+	ForgeWorktreeCreate                  Key = "forge.worktree.create"
+	ForgeWorktreeLeave                   Key = "forge.worktree.leave"
+	ForgeWorktreeRestore                 Key = "forge.worktree.restore"
+	ForgeWorktreeStarted                 Key = "forge.worktree.started"
+	ForgeWorktreeBusy                    Key = "forge.worktree.busy"
+	ForgeWorktreeOff                     Key = "forge.worktree.off"
+	ForgeCleanupRunning                  Key = "forge.cleanup.running"
+	ForgeCleanupRetained                 Key = "forge.cleanup.retained"
+	ForgeCleanupUncertain                Key = "forge.cleanup.uncertain"
+	ForgeAsOf                            Key = "forge.as-of"
+	ForgeChangesNone                     Key = "forge.changes.none"
+	ForgeChangesCount                    Key = "forge.changes.count"
+	ForgeChangesFiltersSkipped           Key = "forge.changes.filters-skipped"
+	ForgeCheckout                        Key = "forge.checkout"
+	ForgeCheckoutDetached                Key = "forge.checkout.detached"
+	ForgeCheckoutDistance                Key = "forge.checkout.distance"
+	ForgeSignIn                          Key = "forge.signin"
+	ForgeSignInText                      Key = "forge.signin.text"
+	ForgeWorktreeCreating                Key = "forge.worktree.creating"
+	ForgeWorktreeFailed                  Key = "forge.worktree.failed"
+	ForgeWorktreeRetry                   Key = "forge.worktree.retry"
+	ForgeWorktreeDismiss                 Key = "forge.worktree.dismiss"
+	ForgeWorktreeNone                    Key = "forge.worktree.none"
+	ForgeCleanupRemoved                  Key = "forge.cleanup.removed"
 	FeatureGuideWebhook                  Key = "feature-guide.webhook"
 	FeatureGuideWebhookDesc              Key = "feature-guide.webhook.description"
 	FeatureGuideTermtools                Key = "feature-guide.termtools"
@@ -867,6 +926,26 @@ const (
 	SettingsLiveTrue     Key = "settings.live.true"
 	SettingsLiveFalse    Key = "settings.live.false"
 	SettingsLiveSharing  Key = "settings.live.sharing"
+
+	// The restart preview dialog (step 57.11, DH-D-UISET-10).
+	SettingsRestartTitle Key = "settings.restart.title"
+	SettingsRestartNone  Key = "settings.restart.none"
+	SettingsRestartApply Key = "settings.restart.apply"
+	// What an apply did: it is running, or the settings had moved on.
+	SettingsRestartApplied  Key = "settings.restart.applied"
+	SettingsRestartConflict Key = "settings.restart.conflict"
+
+	// The gallery's file actions (DH-D-UICHAT-9).
+	ChatFileFit      Key = "chat.file.fit"
+	ChatFileActual   Key = "chat.file.actual"
+	ChatFileDownload Key = "chat.file.download"
+	ChatFileCopy     Key = "chat.file.copy"
+	ChatFileCopied   Key = "chat.file.copied"
+	// An image is copied as pixels; where the browser refuses that, its link is.
+	ChatFileCopyImage   Key = "chat.file.copy-image"
+	ChatFileImageCopied Key = "chat.file.image-copied"
+	ChatFileLinkInstead Key = "chat.file.link-instead"
+	ChatFileCopyFailed  Key = "chat.file.copy-failed"
 )
 
 // The settings page's data sharing section (step 43.3, DH-D-UISET-3): the
@@ -1344,6 +1423,17 @@ var keys = []Key{
 	FeatureGuideBrowser, FeatureGuideBrowserDesc, FeatureGuideComputerMCP, FeatureGuideComputerMCPDesc,
 	FeatureGuideHooks, FeatureGuideHooksDesc, FeatureGuideWorktree, FeatureGuideWorktreeDesc,
 	FeatureGuideWebhook, FeatureGuideWebhookDesc, FeatureGuideTermtools, FeatureGuideTermtoolsDesc,
+	FeatureGuideForge, FeatureGuideForgeDesc, ForgeTitle, ForgeEmpty, ForgeRefresh, ForgeLoading,
+	ForgeNoProvider, ForgeReadFailed, ForgeLookupFailed, ForgeUnknown, ForgeStateOpen, ForgeStateDraft,
+	ForgeStateClosed, ForgeStateMerged, ForgeChecksNone, ForgeChecksPending, ForgeChecksPassing, ForgeChecksFailing,
+	ForgeReviewNone, ForgeReviewRequired, ForgeReviewApproved, ForgeReviewChanges, ForgeMergeMergeable, ForgeMergeConflicting,
+	ForgeThreads, ForgeIssues, ForgeWorktree, ForgeWorktreeName, ForgeWorktreeFrom, ForgeWorktreeCreate,
+	ForgeWorktreeLeave, ForgeWorktreeRestore, ForgeWorktreeStarted, ForgeWorktreeBusy, ForgeWorktreeOff, ForgeCleanupRunning,
+	ForgeCleanupRetained, ForgeCleanupUncertain, ForgeCleanupRemoved, ForgeAsOf, ForgeChangesNone, ForgeChangesCount, ForgeChangesFiltersSkipped,
+	ForgeCheckout, ForgeCheckoutDetached, ForgeCheckoutDistance, ForgeWorktreeCreating, ForgeWorktreeFailed, ForgeWorktreeRetry,
+	ForgeWorktreeDismiss, ForgeWorktreeNone, ForgeSignIn, ForgeSignInText,
+	ForgeAdd, ForgeAddURL, ForgeRemove, ForgeRemoved, ForgeUndo, ForgeAddressUnknown, ForgeNotBound,
+	ForgeChanges, ForgeAsk, ForgeAskText, ForgeAskOff,
 	FeatureGuideAutoreview, FeatureGuideAutoreviewDesc, FeatureGuideRalph, FeatureGuideRalphDesc,
 	FeedbackSessionOpen, FeedbackSessionText, FeedbackAttach, FeedbackSubmit, FeedbackExport, FeedbackNotSent, FeedbackSent, FeedbackNoUpload, FeedbackPending, FeedbackUploading, FeedbackUploadEnded, FeedbackUploadReplaced, FeedbackUploadUnrecorded,
 	FeedbackUp, FeedbackDown, FeedbackClear, FeedbackNote, FeedbackRemark, FeedbackSave, FeedbackCategoryGeneral,
@@ -1407,7 +1497,7 @@ var keys = []Key{
 	ThemeMenu, ThemeScheme, ThemeLight, ThemeDark, ThemeSystem, ThemeSize, ThemeFont,
 	ThemeFontSystem, ThemeFontSerif, ThemeFontMono, ThemeApply, ThemeGeneral,
 	SettingsTitle, SettingsSections, SettingsGeneral, SettingsLive, SettingsLayer, SettingsLayerNone,
-	SettingsKeys, SettingsKeysOpen, SettingsLiveNone, SettingsLiveOff, SettingsLivePending, SettingsLiveValue,
+	SettingsKeys, SettingsKeysOpen, SettingsRestartTitle, SettingsRestartNone, SettingsRestartApply, SettingsRestartApplied, SettingsRestartConflict, ChatFileFit, ChatFileActual, ChatFileDownload, ChatFileCopy, ChatFileCopied, ChatFileCopyImage, ChatFileImageCopied, ChatFileLinkInstead, ChatFileCopyFailed, SettingsLiveNone, SettingsLiveOff, SettingsLivePending, SettingsLiveValue,
 	SettingsLiveFrom, SettingsLiveSave, SettingsLiveComputed, SettingsLiveSecret,
 	SettingsLiveReset, SettingsLiveConflict, SettingsLiveTrue, SettingsLiveFalse, SettingsLiveSharing,
 	SettingsSharing, SettingsSharingNone, SettingsSharingOff, SettingsSharingOffHelp, SettingsSharingLocked,
@@ -1474,64 +1564,3 @@ var keys = []Key{
 
 // Keys are the typed keys, in declaration order.
 func Keys() []Key { return append([]Key(nil), keys...) }
-
-//go:embed catalogue/*.json
-var files embed.FS
-
-// tables is each language's text by key, read from catalogue/<lang>.json.
-var tables = load()
-
-// load reads the compiled-in catalogue; a broken one stops the program at start.
-func load() map[string]map[Key]string {
-	out, err := loadFS(files)
-	if err != nil {
-		panic(err.Error())
-	}
-	return out
-}
-
-// loadFS reads each catalogue/<lang>.json of fsys.
-func loadFS(fsys fs.FS) (map[string]map[Key]string, error) {
-	entries, err := fs.ReadDir(fsys, "catalogue")
-	if err != nil {
-		return nil, fmt.Errorf("msg: %w", err)
-	}
-	out := map[string]map[Key]string{}
-	for _, e := range entries {
-		b, err := fs.ReadFile(fsys, path.Join("catalogue", e.Name()))
-		if err != nil {
-			return nil, fmt.Errorf("msg: %w", err)
-		}
-		t := map[Key]string{}
-		if err := json.Unmarshal(b, &t); err != nil {
-			return nil, fmt.Errorf("msg: catalogue %s: %w", e.Name(), err)
-		}
-		out[strings.TrimSuffix(e.Name(), ".json")] = t
-	}
-	return out, nil
-}
-
-func init() { ui.SetCatalogue(lookup) }
-
-// lookup is key's non-empty text in lang.
-func lookup(lang string, key Key) (string, bool) {
-	s, ok := tables[lang][key]
-	return s, ok && s != ""
-}
-
-// Has reports whether key has non-empty text in every language of ui.Langs: a
-// kit partial's label key must (DH-D-UIKIT-1).
-func Has(key Key) bool {
-	for _, lang := range ui.Langs {
-		if _, ok := lookup(lang, key); !ok {
-			return false
-		}
-	}
-	return true
-}
-
-// Table is a copy of the catalogue of lang; nil for a language it lacks.
-func Table(lang string) map[Key]string { return maps.Clone(tables[lang]) }
-
-// T is key's text in req.Lang, else English, formatted with args.
-func T(req ui.Req, key Key, args ...any) string { return req.T(key, args...) }

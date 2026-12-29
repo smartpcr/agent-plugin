@@ -19,6 +19,8 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/query"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/chat/fileactions"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/mask"
 )
 
 // The record kinds.
@@ -45,7 +47,8 @@ const (
 // Record is one row of the trajectory: ID is "<kind>:<seq>" of its first
 // event, Last its last event; Call is a tool record's call id. Text is the
 // whole body, masked, which the row shows an excerpt of and the inspector
-// pages through.
+// pages through. Attached are the files its attachment chips name and the
+// images its tool result carries, each once, the names masked and Session unset; a kind that draws no gallery has none.
 type Record struct {
 	ID         string
 	Kind       string
@@ -55,6 +58,7 @@ type Record struct {
 	Title      string
 	Call       string
 	Text       string
+	Attached   []fileactions.File
 	Start      int64
 	Dur        int64
 	HasDur     bool
@@ -107,22 +111,37 @@ func text(m vocab.Message) string {
 	return b.String()
 }
 
-// Fold is recs as trajectory records in log order; mask hides released
+// Fold is recs as trajectory records in log order; known hides released
 // secrets in every text (nil: none). A window that starts inside a step folds
 // what it holds: a result whose call it did not read is a tool record alone.
-func Fold(recs []store.Record, mask func(string) string) []Record {
-	if mask == nil {
-		mask = func(s string) string { return s }
-	}
+func Fold(recs []store.Record, known func(string) string) []Record {
+	masker := mask.New(known)
 	var (
 		out                []Record
 		turn, step, failed int
 		calls              = map[string]int{}
 	)
+	// attach reads images and the chips of an unmasked body: a masked name can hold a
+	// "]", and then no longer reads as a chip. The name is masked after, as
+	// the transcript's gallery masks it.
+	attach := func(r *Record, body string, images []vocab.Image) {
+		if !galleried[r.Kind] {
+			return
+		}
+		for _, f := range fileactions.Carried(body, images) {
+			if slices.ContainsFunc(r.Attached, func(g fileactions.File) bool { return g.Ref == f.Ref }) {
+				continue
+			}
+			f.Name = masker.Text(f.Name)
+			r.Attached = append(r.Attached, f)
+		}
+	}
 	add := func(rec store.Record, kind, title, body string) *Record {
 		out = append(out, Record{ID: kind + ":" + strconv.FormatInt(int64(rec.Seq), 10), Kind: kind, Seq: rec.Seq, Last: rec.Seq,
-			Turn: turn, Step: step, State: StateDone, Title: title, Text: mask(body), Start: rec.Time})
-		return &out[len(out)-1]
+			Turn: turn, Step: step, State: StateDone, Title: title, Text: masker.Known(body), Start: rec.Time})
+		r := &out[len(out)-1]
+		attach(r, body, nil)
+		return r
 	}
 	for _, rec := range recs {
 		switch rec.Type {
@@ -195,7 +214,9 @@ func Fold(recs []store.Record, mask func(string) string) []Record {
 				i = len(out) - 1
 			}
 			r := &out[i]
-			if body := mask(text(p.Message)); body != "" {
+			body := text(p.Message)
+			attach(r, body, fileactions.ResultImages(p.Message))
+			if body = masker.Known(body); body != "" {
 				r.Text = strings.TrimPrefix(r.Text+"\n\n"+body, "\n\n")
 			}
 			r.Last, r.State = rec.Seq, StateDone
