@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -290,10 +291,13 @@ next:
 // asked while no tab is open; and the card keeps its last status with its time and
 // shows the sign-in command.
 //
-// The capture does not name the process of a request. What shows that dsh asks
-// nothing itself is the last step: gh signed out asks nothing, so any request to
-// github.com then is dsh's own. No provider writes: from the first host on, the
-// capture holds the agent's push and creation once at each host and no other write.
+// dsh asks nothing itself: every process reaches the recording proxy through a front
+// (xfFront) that reads which program holds a request's connection, and none to either
+// host, from the first host's start to the end, is the dsh program's; the preflight of
+// each client shows that the front names it. The last step shows it once more: gh
+// signed out asks nothing, so any request to github.com then is dsh's own. No provider
+// writes: from the first host on, the capture holds the agent's push and creation once
+// at each host and no other write.
 // The proxy has to record each request's method for that, "<METHOD> <URL>" and the
 // body; the preflight of each client checks it.
 //
@@ -316,13 +320,16 @@ func TestRequestsShowLiveStatusFromTheUsersSignIn(t *testing.T) {
 		}
 		p := preflightTLSProxy(t)
 		// Without the telemetry, all the agent's clients write is what it asked for.
-		env := append(p.env(), "SSL_CERT_FILE="+p.ca, "NODE_EXTRA_CA_CERTS="+p.ca, "GH_TELEMETRY=false", "GLAB_SEND_TELEMETRY=false")
+		front := newXFFront(t, p.addr)
+		through := *p
+		through.addr = front.addr
+		env := append(through.env(), "SSL_CERT_FILE="+p.ca, "NODE_EXTRA_CA_CERTS="+p.ca, "GH_TELEMETRY=false", "GLAB_SEND_TELEMETRY=false")
 		for i := range forges {
 			f := &forges[i]
 			f.branch, f.within, f.run = branch, 2*time.Minute, xfClientRun
 			_, _, err := f.left()
 			m5Preflight(t, []string{"github-test-repo", "gitlab-test-repo"}[i], err)
-			from := p.mark(t)
+			from, seen := p.mark(t), len(front.since(0))
 			_, err = xfClientIn(t.Context(), append(os.Environ(), env...), "", f.client, "api", "--hostname", f.host, "user")
 			if err == nil && !uisetPoll(t, 30*time.Second, func() bool {
 				return slices.ContainsFunc(xfRecords(p.since(t, from)), func(r xfRecord) bool {
@@ -330,6 +337,9 @@ func TestRequestsShowLiveStatusFromTheUsersSignIn(t *testing.T) {
 				})
 			}) {
 				err = errors.New("the proxy did not record the request with its method, as <METHOD> <URL>")
+			}
+			if by := front.since(seen); err == nil && (len(by) == 0 || slices.ContainsFunc(by, func(r xfRequester) bool { return r.program != f.client })) {
+				err = fmt.Errorf("its request is attributed to %+v", by)
 			}
 			if err != nil {
 				err = fmt.Errorf("%s through the proxy: %w", f.client, err)
@@ -351,7 +361,9 @@ func TestRequestsShowLiveStatusFromTheUsersSignIn(t *testing.T) {
 		for _, f := range forges {
 			dir := filepath.Join(s.Workspace, f.client)
 			git(t, s.Workspace, "clone", "-c", "credential.helper=", "-c", "credential.helper=!"+f.client+" auth git-credential", "https://"+f.host+"/"+f.repo+".git", dir)
-			for k, v := range map[string]string{"user.name": "dsh scenario", "user.email": "dsh@example.invalid", "http.sslBackend": "openssl", "http.sslCAInfo": filepath.ToSlash(p.ca)} {
+			git(t, dir, "config", "user.name", "dsh scenario")
+			git(t, dir, "config", "user.email", "dsh@example.invalid")
+			for k, v := range xfGitTrust(runtime.GOOS, p.ca) {
 				git(t, dir, "config", k, v)
 			}
 			dirs[f.client] = dir
@@ -377,7 +389,7 @@ func TestRequestsShowLiveStatusFromTheUsersSignIn(t *testing.T) {
 			}
 		}
 
-		from := p.mark(t)
+		from, seen := p.mark(t), len(front.since(0))
 		start("")
 		c.openSession(t, r.origin, c.newSessionOn(t, r.origin, dirs["gh"], claudeCodeRoute.ID, model))
 		silent("without the bundle", time.Minute, from, "github.com", "gitlab.com")
@@ -475,7 +487,29 @@ func TestRequestsShowLiveStatusFromTheUsersSignIn(t *testing.T) {
 		} else {
 			t.Log("evidence: DH-E-XFORGE-3 writes to the code hosts, from the first host on: the agent's push and creation at each, no other")
 		}
+		by := front.since(seen)
+		if direct := xfDirect(by, s.Bin); len(direct) != 0 {
+			t.Errorf("requests to a code host by dsh itself, or by a program that could not be read: %q", direct)
+		}
+		for _, f := range forges {
+			if !slices.ContainsFunc(by, func(r xfRequester) bool { return r.program == f.client }) {
+				t.Errorf("the front saw no request of %s", f.client)
+			}
+		}
+		t.Logf("evidence: DH-E-XFORGE-3 %d connections to the code hosts, from the first host on, by %q", len(by), xfPrograms(by))
 	})
+}
+
+// xfGitTrust is the configuration with which Git verifies a server by the authority in
+// the file ca. Git for Windows may default to schannel, which reads the system's store;
+// other systems keep the one TLS library their Git was built with, and may not have
+// openssl (Ubuntu's Git has gnutls).
+func xfGitTrust(goos, ca string) map[string]string {
+	trust := map[string]string{"http.sslCAInfo": filepath.ToSlash(ca)}
+	if goos == "windows" {
+		trust["http.sslBackend"] = "openssl"
+	}
+	return trust
 }
 
 // xfSignOut signs gh out of github.com. What signs it in again is registered with

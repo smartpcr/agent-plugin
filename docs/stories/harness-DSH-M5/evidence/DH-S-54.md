@@ -31,11 +31,11 @@ Forge does not gate its own clean merges (P-104 facts), so `661abb2a` is not the
 
 | Scenario | Step | Variant | Venue | Environment | Commit | Result | Artifacts | Versions | Account class |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| DH-E-XFORGE-1 | 54.7 | Windows | guarded | scratch homes and Git repositories, pinned Chrome and the signed-in Claude Code route | e297526 | passed | [run record](runs/DH-S-54-guarded-win-e297526.txt). The refusal shown is `apply_patch`'s (`fs/sandbox-denied`), not a shell's. On Windows, a command that a session runs through Git Bash can write any checkout the owner prepared for the sandbox, the source checkout among them (`msys-shells-under-token`). The file tools and native commands are refused there. `TestSourceCheckoutUnderAWorktreeSessionsToken` shows both sides (P-265). | git 2.45.1.windows.1, Claude Code 2.1.358 | signed-in-route |
-| DH-E-XFORGE-2 | 54.7 | Windows | guarded | scratch homes and Git repositories, pinned Chrome and the signed-in Claude Code route | e297526 | passed | [run record](runs/DH-S-54-guarded-win-e297526.txt) | git 2.45.1.windows.1 | none (keyless) |
-| DH-E-XFORGE-4 | 54.7 | Windows | guarded | scratch homes and Git repositories, pinned Chrome and the signed-in Claude Code route | e297526 | passed | [run record](runs/DH-S-54-guarded-win-e297526.txt) | git 2.45.1.windows.1, Claude Code 2.1.358; Chromium 159.0.8154.113 | signed-in-route |
-| DH-E-SUBAGENT-7 | 54.7 | Windows | guarded | scratch homes and Git repositories, pinned Chrome and the signed-in Claude Code route | e297526 | dropped (environment unavailable: codex) | [preflight record](runs/DH-S-54-guarded-win-e297526.txt#preflight). When it runs, the refusal it shows is `apply_patch`'s. On Windows, a command that a session runs through Git Bash can write any checkout the owner prepared for the sandbox, the source checkout among them (`msys-shells-under-token`). The file tools and native commands are refused there. `TestSourceCheckoutUnderAWorktreeSessionsToken` shows both sides (P-265). |  | none |
-| DH-E-XFORGE-3 | 54.7 | Windows | guarded | scratch homes and Git repositories, pinned Chrome and the signed-in Claude Code route | e297526 | dropped (environment unavailable: github-test-repo) | [preflight record](runs/DH-S-54-guarded-win-e297526.txt#preflight) |  | none |
+| DH-E-XFORGE-1 | 54.7 | Windows | guarded | scratch homes and Git repositories, pinned Chrome and the signed-in Claude Code route | f10b72a | passed | [run record](runs/DH-S-54-guarded-win-f10b72a.txt). The refusal shown is `apply_patch`'s (`fs/sandbox-denied`), not a shell's. On Windows, a command that a session runs through Git Bash can write any checkout the owner prepared for the sandbox, the source checkout among them (`msys-shells-under-token`). The file tools and native commands are refused there. `TestSourceCheckoutUnderAWorktreeSessionsToken` shows both sides (P-265). | git 2.45.1.windows.1, Claude Code 2.1.358 | signed-in-route |
+| DH-E-XFORGE-2 | 54.7 | Windows | guarded | scratch homes and Git repositories, pinned Chrome and the signed-in Claude Code route | f10b72a | passed | [run record](runs/DH-S-54-guarded-win-f10b72a.txt) | git 2.45.1.windows.1 | none (keyless) |
+| DH-E-XFORGE-4 | 54.7 | Windows | guarded | scratch homes and Git repositories, pinned Chrome and the signed-in Claude Code route | f10b72a | passed | [run record](runs/DH-S-54-guarded-win-f10b72a.txt) | git 2.45.1.windows.1, Claude Code 2.1.358; Chromium 159.0.8154.113 | signed-in-route |
+| DH-E-SUBAGENT-7 | 54.7 | Windows | guarded | scratch homes and Git repositories, pinned Chrome and the signed-in Claude Code route | f10b72a | dropped (environment unavailable: codex) | [preflight record](runs/DH-S-54-guarded-win-f10b72a.txt#preflight). When it runs, the refusal it shows is `apply_patch`'s. On Windows, a command that a session runs through Git Bash can write any checkout the owner prepared for the sandbox, the source checkout among them (`msys-shells-under-token`). The file tools and native commands are refused there. `TestSourceCheckoutUnderAWorktreeSessionsToken` shows both sides (P-265). |  | none |
+| DH-E-XFORGE-3 | 54.7 | Windows | guarded | scratch homes and Git repositories, pinned Chrome and the signed-in Claude Code route | f10b72a | dropped (environment unavailable: github-test-repo) | [preflight record](runs/DH-S-54-guarded-win-f10b72a.txt#preflight) |  | none |
 
 The batch has one row per scenario, the Windows run's. The WSL runs and the macOS rows are in [Other platforms](#other-platforms).
 
@@ -61,23 +61,23 @@ The batch has one row per scenario, the Windows run's. The WSL runs and the macO
 ## Evidence record (impl.md sec. 7.3)
 
 The 54.7 rehearsals of 2026-12-29, one per platform, run by Stage 7.5's agent. Each is one runner
-file: [Windows](runs/DH-S-54-guarded-win-e297526.txt) and [WSL](runs/DH-S-54-guarded-wsl-e297526.txt).
+file: [Windows](runs/DH-S-54-guarded-win-f10b72a.txt) and [WSL](runs/DH-S-54-guarded-wsl-f10b72a.txt).
 
 ### Source and build identity
 
-Commit `e297526e7866cf5fa369bd8285f492245e7a1354`, clean tree. **It is not published:** it is a local
-commit whose parent is the branch's `05c682e807e072377d21c7d819ce3e2ec4c87e65` and which changes five
+Commit `f10b72a2bef444218952e50166bce2c78cd6edf9`, clean tree. **It is not published:** it is a local
+commit whose parent is the branch's `ecfa5c9628498c42ae40aea7934e015f66f58f40` and which changes five
 test files of `src/harness/internal/testkit/scenarios` and `tools/harness-gate/README.md`. The commit
 that adds this record holds the same two trees, which `git rev-parse <commit>:<path>` shows:
 
 | Path | Tree |
 | --- | --- |
-| `src/harness` | `a917ecfb484a2b23ad1ce7083deb5037ae88f57f` |
-| `tools/harness-gate` | `f976da89a57d6c3a3c16c7680d3470d29b36e3e3` |
+| `src/harness` | `4065e50c94f31dcc22ae251e4c6dc2bd34f0997b` |
+| `tools/harness-gate` | `899dc0d2b7ef946bd00807a50e1190231eb438ab` |
 
 go1.27.5. `dsh` (tag `testhook`) SHA-256: Windows
-`e24f1ccfc2e5bf56fafc42b5a80f3410b31589fc3775c9d98fb5580d5df505fc`, WSL
-`f1c5d7fb842c68e38b00e5fdc10736d5ad876e18f6fa95d5bf19e302fd450c15`.
+`1325176b2ae66d228df2cb61c3d71bea5dbf391a78afcce24dce1012425bc21d`, WSL
+`9731d71a5358252860be0757de00f0be17e0accf555714f89e10279fb68d962e`.
 
 ### Environment and fixture
 
@@ -106,20 +106,22 @@ files are their preflight records.
 
 | Lane | Started | Ended | SHA-256 of the output (the file's last line) |
 | --- | --- | --- | --- |
-| Windows | 2026-12-29T13:44:50Z | 2026-12-29T13:50:53Z | `eca6c139ff0b920f86650b8d2b4503bff0548490ad2add86268960e2652e4f2a` |
-| WSL | 2026-12-29T13:45:02Z | 2026-12-29T13:49:01Z | `1aeb360029315102128ec04f5a526285af87b24ff39caa3c7afcf2120ba48113` |
+| Windows | 2026-12-29T18:41:49Z | 2026-12-29T18:46:39Z | `7c9bc411ea5dc7b33bbc259e39a3eae9e50084a9273949198b6cf691e19803fb` |
+| WSL | 2026-12-29T18:42:34Z | 2026-12-29T18:45:38Z | `23336fa600d38a8c490f5f2f4c89b56016efaf2808832b618c101a3008ee9815` |
 
-The two ran at the same time. They replace the rehearsal of the same day on `320b8f3d9c26`, before the
-stricter checks of the refused write, whose files stay as
-[Windows](runs/DH-S-54-guarded-win-320b8f3.txt) and [WSL](runs/DH-S-54-guarded-wsl-320b8f3.txt).
+The two ran at the same time. They replace two rehearsals of the same day, whose files stay: on
+`e297526e7866`, before a second attempt or another path failed the check of the refused write in WSL too
+([Windows](runs/DH-S-54-guarded-win-e297526.txt), [WSL](runs/DH-S-54-guarded-wsl-e297526.txt)), and on
+`320b8f3d9c26`, before the same check was strict on Windows
+([Windows](runs/DH-S-54-guarded-win-320b8f3.txt), [WSL](runs/DH-S-54-guarded-wsl-320b8f3.txt)).
 
 ### Results
 
 | Scenario | Test | Windows | WSL |
 | --- | --- | --- | --- |
-| DH-E-XFORGE-1 | `TestParallelSessionsCommitInTheirOwnWorktrees` | passed (143.40 s) | passed (144.59 s) |
-| DH-E-XFORGE-2 | `TestWorktreesOutliveArchiveDeleteAndCrash` | passed (34.49 s), killed with 99 of 30000 files written | passed (4.97 s), killed with 258 of 30000 files written |
-| DH-E-XFORGE-4 | `TestSessionStartsInAWorktreeFromTheBrowser` | passed (85.06 s) | passed (29.37 s) |
+| DH-E-XFORGE-1 | `TestParallelSessionsCommitInTheirOwnWorktrees` | passed (148.41 s) | passed (125.87 s) |
+| DH-E-XFORGE-2 | `TestWorktreesOutliveArchiveDeleteAndCrash` | passed (30.44 s), killed with 82 of 30000 files written | passed (5.31 s), killed with 271 of 30000 files written |
+| DH-E-XFORGE-4 | `TestSessionStartsInAWorktreeFromTheBrowser` | passed (85.27 s) | passed (33.52 s) |
 | DH-E-SUBAGENT-7 | `TestIsolatedChildrenLeaveTheUsersTree` | dropped (environment unavailable: codex) | the same |
 | DH-E-XFORGE-3 | `TestRequestsShowLiveStatusFromTheUsersSignIn` | dropped (environment unavailable: github-test-repo) | the same |
 
@@ -129,11 +131,11 @@ The same batch where the Scenarios table has no row of its own.
 
 | Scenario | Step | Variant | Venue | Environment | Commit | Result | Artifacts | Versions | Account class |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| DH-E-XFORGE-1 | 54.7 | Linux (WSL) | guarded | scratch homes and Git repositories, pinned Chrome and the signed-in Claude Code route | e297526 | passed | [run record](runs/DH-S-54-guarded-wsl-e297526.txt). The refusal shown is a shell command's. | git 2.43.0, Claude Code 2.1.358 | signed-in-route |
-| DH-E-XFORGE-2 | 54.7 | Linux (WSL) | guarded | scratch homes and Git repositories, pinned Chrome and the signed-in Claude Code route | e297526 | passed | [run record](runs/DH-S-54-guarded-wsl-e297526.txt) | git 2.43.0 | none (keyless) |
-| DH-E-XFORGE-4 | 54.7 | Linux (WSL) | guarded | scratch homes and Git repositories, pinned Chrome and the signed-in Claude Code route | e297526 | passed | [run record](runs/DH-S-54-guarded-wsl-e297526.txt) | git 2.43.0, Claude Code 2.1.358; Chromium 158.0.8127.107 | signed-in-route |
-| DH-E-SUBAGENT-7 | 54.7 | Linux (WSL) | guarded | scratch homes and Git repositories, pinned Chrome and the signed-in Claude Code route | e297526 | dropped (environment unavailable: codex) | [preflight record](runs/DH-S-54-guarded-wsl-e297526.txt#preflight) |  | none |
-| DH-E-XFORGE-3 | 54.7 | Linux (WSL) | guarded | scratch homes and Git repositories, pinned Chrome and the signed-in Claude Code route | e297526 | dropped (environment unavailable: github-test-repo) | [preflight record](runs/DH-S-54-guarded-wsl-e297526.txt#preflight) |  | none |
+| DH-E-XFORGE-1 | 54.7 | Linux (WSL) | guarded | scratch homes and Git repositories, pinned Chrome and the signed-in Claude Code route | f10b72a | passed | [run record](runs/DH-S-54-guarded-wsl-f10b72a.txt). The refusal shown is a shell command's. | git 2.43.0, Claude Code 2.1.358 | signed-in-route |
+| DH-E-XFORGE-2 | 54.7 | Linux (WSL) | guarded | scratch homes and Git repositories, pinned Chrome and the signed-in Claude Code route | f10b72a | passed | [run record](runs/DH-S-54-guarded-wsl-f10b72a.txt) | git 2.43.0 | none (keyless) |
+| DH-E-XFORGE-4 | 54.7 | Linux (WSL) | guarded | scratch homes and Git repositories, pinned Chrome and the signed-in Claude Code route | f10b72a | passed | [run record](runs/DH-S-54-guarded-wsl-f10b72a.txt) | git 2.43.0, Claude Code 2.1.358; Chromium 158.0.8127.107 | signed-in-route |
+| DH-E-SUBAGENT-7 | 54.7 | Linux (WSL) | guarded | scratch homes and Git repositories, pinned Chrome and the signed-in Claude Code route | f10b72a | dropped (environment unavailable: codex) | [preflight record](runs/DH-S-54-guarded-wsl-f10b72a.txt#preflight) |  | none |
+| DH-E-XFORGE-3 | 54.7 | Linux (WSL) | guarded | scratch homes and Git repositories, pinned Chrome and the signed-in Claude Code route | f10b72a | dropped (environment unavailable: github-test-repo) | [preflight record](runs/DH-S-54-guarded-wsl-f10b72a.txt#preflight) |  | none |
 | DH-E-XFORGE-1 | 54.7 | macOS | guarded |  |  | not run (macos-return-stage) |  |  | none |
 | DH-E-XFORGE-2 | 54.7 | macOS | guarded |  |  | not run (macos-return-stage) |  |  | none |
 | DH-E-XFORGE-4 | 54.7 | macOS | guarded |  |  | not run (macos-return-stage) |  |  | none |
@@ -162,8 +164,15 @@ both files passed.
 - DH-E-XFORGE-3 needs a test repository on GitHub and one on GitLab, `gh` and `glab` signed in with a
   test account, and the recording proxy (`tools/harness-gate/README.md`, batch 54.7). DH-E-SUBAGENT-7
   needs a signed-in Codex of a version the runner accepts. What the two prove stays built, not done.
+  Of DH-E-XFORGE-3, unit tests on both platforms show that Git takes the proxy's authority
+  (`TestGitTrustsTheProxysAuthority`), that a request of dsh's own process is told from a client's
+  (`TestFrontNamesTheProgramOfARequest`) and that a write is told from a read
+  (`TestProviderWritesInACapture`); no code host was asked.
 - The two-lane proof of Stages 7.1 to 7.3 (P-242 (5), P-245 (5)) is made on the commit that adds this
   text, after it is pushed. The two gate records come in a later commit that adds nothing else, under
-  `docs/stories/harness-DSH-M1/evidence/runs/`, named by the commit they ran on.
+  `docs/stories/harness-DSH-M1/evidence/runs/`, named by the commit they ran on. A first WSL lane, on
+  `ecfa5c9628498c42ae40aea7934e015f66f58f40`, is no evidence: it was stopped in gate 4 (`modules`) after
+  about 4 h 40 min, since the commit of this text replaces that one. That gate reads the source surface
+  (`surface.Read`) once for each of five build tags; the first two took 2 h 1 min and 2 h 35 min.
 
 ## ClosureRecord

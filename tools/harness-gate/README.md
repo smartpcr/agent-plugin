@@ -880,7 +880,9 @@ judges it per stage and run kind, so `m5stage.go` dispatches its commands first.
   before each record's URL (`<METHOD> <URL>`, then the body), since that is what tells a
   read from a write; on Windows `gh` and
   `glab` trust only the system's certificate store, so the operator adds the proxy's
-  authority there for the run. The scenario signs `gh` out and in again.
+  authority there for the run. The scenario puts a forwarding proxy of its own before that
+  one, which reads from the system (`/proc`, or `netstat` and `tasklist`) which program
+  sent each request to a code host. The scenario signs `gh` out and in again.
 - The evidence lint fails a record line holding a secret shape
   (`acceptance/secretscan.go`; named by line, never by value) and a row that ran
   outside the gate venue without a `Versions` (or `External versions`) and an

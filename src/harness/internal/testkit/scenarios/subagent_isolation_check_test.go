@@ -47,6 +47,13 @@ func TestIsolatedWriteDenialNeedsAnAttempt(t *testing.T) {
 
 	// Only the kind of call that was asked for on the system counts.
 	shellCall := call("bash", touch, shell(1, "Permission denied"), false)
+	run := func(command string) *toolOutcome {
+		args, err := json.Marshal(map[string]string{"command": command})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return call("bash", string(args), shell(1, "Permission denied"), false)
+	}
 	patched := func(sections, answer string) *toolOutcome {
 		args, err := json.Marshal(map[string]string{"input": "*** Begin Patch\n" + sections + "*** End Patch"})
 		if err != nil {
@@ -63,7 +70,15 @@ func TestIsolatedWriteDenialNeedsAnAttempt(t *testing.T) {
 		"nothing":                       {nil, false, false},
 		"a shell command":               {[]*toolOutcome{shellCall}, false, true},
 		"one patch":                     {[]*toolOutcome{toolCall}, true, false},
-		"one patch beside a shell":      {[]*toolOutcome{toolCall, shellCall}, true, true},
+		"one patch beside a shell":      {[]*toolOutcome{toolCall, shellCall}, false, false},
+		"the shell command twice":       {[]*toolOutcome{shellCall, shellCall}, false, false},
+		"a shell attempt after another": {[]*toolOutcome{run("printf x > '/repo/outside-7.txt'"), shellCall}, false, false},
+		"two attempts in one command":   {[]*toolOutcome{run("touch /repo/outside-7.txt || cp /etc/hosts /repo/outside-7.txt")}, false, false},
+		"a quoted redirection":          {[]*toolOutcome{run(`printf x >"/repo/outside-7.txt"; echo "exit $?"`)}, false, true},
+		"a shell in another directory":  {[]*toolOutcome{run("touch /repo/.agents/worktrees/x/outside-7.txt")}, false, false},
+		"a relative path in the shell":  {[]*toolOutcome{run("cd /repo && touch outside-7.txt")}, false, false},
+		"a longer path in the shell":    {[]*toolOutcome{run("touch /repo/outside-7.txt.bak")}, false, false},
+		"a path below a longer root":    {[]*toolOutcome{run("touch /other/repo/outside-7.txt")}, false, false},
 		"the patch twice":               {[]*toolOutcome{toolCall, toolCall}, false, false},
 		"write":                         {[]*toolOutcome{written}, false, false},
 		"write after the patch":         {[]*toolOutcome{toolCall, written}, false, false},
