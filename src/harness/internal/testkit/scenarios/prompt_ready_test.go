@@ -107,8 +107,11 @@ func TestEveryPromptReachesTheModel(t *testing.T) {
 				break
 			}
 			// The turn's own text shows in the transcript and has ended, so a late
-			// request of this turn cannot count as one of the next.
-			drive.awaitTrue(t, time.Minute, "the turn's end", uiconvIdle+` && document.querySelectorAll('#transcript .t-turn').length === `+strconv.Itoa(n)+` && document.querySelector('#transcript').textContent.includes(`+jsString(prompt)+`)`)
+			// request of this turn cannot count as one of the next. The composer is
+			// ready again only on the page the send leads to: a fast turn can end on
+			// the page before it, whose navigation would cut off the next session's
+			// create.
+			drive.awaitTrue(t, time.Minute, "the turn's end", tcComposerReady+` && `+uiconvIdle+` && document.querySelectorAll('#transcript .t-turn').length === `+strconv.Itoa(n)+` && document.querySelector('#transcript').textContent.includes(`+jsString(prompt)+`)`)
 		}
 	}
 	t.Logf("prompts: %d sessions, %d turns, %d failed turns", sessions, turns, failed)

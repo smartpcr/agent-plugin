@@ -62,6 +62,24 @@ var lane struct {
 // laneWait bounds every wait on the page.
 const laneWait = 60 * time.Second
 
+// besides holds one place for each lane test that may run at the same time.
+var besides = make(chan struct{}, 2)
+
+// besideAnother lets t run at the same time as one other test that calls it.
+// The lane's tests one after another are longer than go test's limit for a
+// package on a hosted Windows runner. Each has its own host, home and browser.
+// They start once every other test has ended, so a test that measures time is
+// never beside one; two at a time keeps a browser's start within its limit.
+// A test that sets an environment variable, as stubforge's UsePath does, cannot
+// call it: go test refuses that in a parallel test. Nor should one that watches
+// a timed window for something that must not happen: a busy machine hides it.
+func besideAnother(t *testing.T) {
+	t.Helper()
+	t.Parallel()
+	besides <- struct{}{}
+	t.Cleanup(func() { <-besides })
+}
+
 // laneSession is the seeded session every lane test opens.
 const laneSession = "ses_00000000000000000000000000001a7e"
 
@@ -962,6 +980,7 @@ func TestLaneHostileOutputIsInert(t *testing.T) {
 // as ui-sidebar-workspace.md "Session and workspace actions" sets): #nav drops
 // the row and brings it back live, on the same document, and no tripwire fires.
 func TestLaneWorkspaceAndSessionLifecycle(t *testing.T) {
+	besideAnother(t)
 	r := startLane(t)
 	root := filepath.Dir(r.work)
 	if err := r.b.Navigate(r.proxy.URL() + "/directories/choose?path=" + url.QueryEscape(root)); err != nil {

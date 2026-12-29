@@ -53,6 +53,7 @@ func profileStatus(t *testing.T, r *laneRun, b *scenario.Browser) func() int {
 // where it is dismissed, names nothing of the new session, and whose "sign out
 // everything" ends every session.
 func TestLaneSignInNotice(t *testing.T) {
+	besideAnother(t)
 	r := startLane(t)
 	r.open(t)
 	b2, err := r.b.NewTab()
@@ -175,6 +176,7 @@ const dialogProbe = `(() => {
 // stays inside it and scrolls, so a mouse reaches "Send". Without the style
 // sheet's rule it fails with "Send is not reachable by mouse".
 func TestLaneFeedbackDialogFitsItsWindow(t *testing.T) {
+	besideAnother(t)
 	// Every upload the host makes, answered as a collector does.
 	uploads := make(chan string, 16)
 	sink := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, rq *http.Request) {
