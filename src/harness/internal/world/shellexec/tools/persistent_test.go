@@ -461,7 +461,9 @@ func TestPersistentRunsUnderWorkspaceWrite(t *testing.T) {
 		t.Skipf("no bubblewrap: %v", err)
 	}
 	sh := persistentShell(t)
-	sb, err := local.New(bg, local.Config{}, local.Platform())
+	// The limits are not under test: the stage is this test binary started again,
+	// which can take longer than the product's 5 s on a loaded host.
+	sb, err := local.New(bg, local.Config{ProbeTimeout: time.Minute, LaunchTimeout: time.Minute}, local.Platform())
 	if err != nil {
 		t.Fatal(err)
 	}
