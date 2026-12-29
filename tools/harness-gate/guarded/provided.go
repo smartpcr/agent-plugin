@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -113,7 +114,8 @@ var perRepository = [][2]string{{ListWorktreesBefore, ListWorktreesAfter}, {List
 // lines of a run; test is id's scenario test. Each route's subtest that logged
 // any listing owes them all, and each repository it lists before or after owes
 // both listings of both pairs (perRepository), the after ones equal to the before
-// ones: one repository's cleanup never stands for another's.
+// ones but for what a ListLeftBehind line explains: one repository's cleanup never
+// stands for another's.
 func (b Batch) MissingListings(id, test string, lines []string) []string {
 	want := b.Listings[id]
 	got := map[string]map[string][]string{} // what each test logged, by listing
@@ -123,7 +125,7 @@ func (b Batch) MissingListings(id, test string, lines []string) []string {
 			continue
 		}
 		l, v, ok := strings.Cut(ev, ": ")
-		if !ok || !slices.Contains(want, l) {
+		if !ok || !slices.Contains(want, l) && l != ListLeftBehind {
 			continue
 		}
 		by, _, _ := strings.Cut(s, ": ")
@@ -151,23 +153,87 @@ func (b Batch) MissingListings(id, test string, lines []string) []string {
 	return missing
 }
 
+// ListLeftBehind names a checkout a cleanup could not remove because it holds
+// uncommitted files: "<repository>: "<path>" on "<branch>" with ["<file>" ...]".
+// It is no listing a batch asks for: it is the only thing that explains an after
+// listing that differs from the before one.
+const ListLeftBehind = "checkout left behind"
+
+// repoBase is the directory name a scenario gives a scratch repository.
+var repoBase = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]*$`)
+
+// leftBehind reads what a ListLeftBehind line says after its repository.
+var leftBehind = regexp.MustCompile(`^("(?:[^"\\]|\\.)+") on ("(?:[^"\\]|\\.)+") with (\[.*\])$`)
+
+// quotedList reads a list as %q prints one, or one quoted string, as its lines.
+func quotedList(s string) (items []string, ok bool) {
+	if one, err := strconv.Unquote(s); err == nil {
+		return strings.Split(one, "\n"), one != ""
+	}
+	s, open := strings.CutPrefix(s, "[")
+	s, shut := strings.CutSuffix(s, "]")
+	for open && shut && s != "" {
+		q, err := strconv.QuotedPrefix(s)
+		if err != nil {
+			return nil, false
+		}
+		s = strings.TrimPrefix(s[len(q):], " ")
+		item, _ := strconv.Unquote(q)
+		if strings.TrimSpace(item) == "" {
+			return nil, false
+		}
+		items = append(items, item)
+	}
+	return items, open && shut && len(items) > 0
+}
+
 // unpaired names the per-repository listings of want that logged, one test's
-// listings, lacks for a repository it names, and the after listings that differ
-// from the before ones.
+// listings, lacks for a repository it names, those that name no repository or
+// list nothing, those logged twice with different contents, and the after
+// listings that differ from the before ones by more than the checkouts, and their
+// branches, a ListLeftBehind line names.
 func unpaired(want []string, logged map[string][]string, of string) []string {
+	var missing []string
 	repos := map[string]bool{}
 	listed := map[string]map[string]string{}
 	for _, pair := range perRepository {
 		for _, l := range pair {
 			listed[l] = map[string]string{}
+			if !slices.Contains(want, l) {
+				continue
+			}
 			for _, v := range logged[l] {
-				if repo, what, ok := strings.Cut(v, ": "); ok && slices.Contains(want, l) {
-					repos[repo], listed[l][repo] = true, what
+				repo, what, ok := strings.Cut(v, ": ")
+				if ok = ok && repoBase.MatchString(repo); ok {
+					_, ok = quotedList(what)
 				}
+				if !ok {
+					missing = append(missing, l+of+" (malformed)")
+					continue
+				}
+				if was, twice := listed[l][repo]; twice && was != what {
+					missing = append(missing, l+": "+repo+of+" (listed twice, differently)")
+				}
+				repos[repo], listed[l][repo] = true, what
 			}
 		}
 	}
-	var missing []string
+	left := map[string][][2]string{} // by repository, each one's path and branch
+	for _, v := range logged[ListLeftBehind] {
+		repo, what, _ := strings.Cut(v, ": ")
+		m := leftBehind.FindStringSubmatch(what)
+		if m == nil || !repos[repo] {
+			missing = append(missing, ListLeftBehind+of+" (malformed)")
+			continue
+		}
+		path, errPath := strconv.Unquote(m[1])
+		branch, errBranch := strconv.Unquote(m[2])
+		if _, ok := quotedList(m[3]); !ok || errPath != nil || errBranch != nil {
+			missing = append(missing, ListLeftBehind+": "+repo+of+" (names no file)")
+			continue
+		}
+		left[repo] = append(left[repo], [2]string{path, branch})
+	}
 	for _, repo := range slices.Sorted(maps.Keys(repos)) {
 		for _, pair := range perRepository {
 			before, was := listed[pair[0]][repo]
@@ -179,12 +245,39 @@ func unpaired(want []string, logged map[string][]string, of string) []string {
 			if !is && len(logged[pair[1]]) > 0 {
 				missing = append(missing, pair[1]+": "+repo+of)
 			}
-			if was && is && before != after {
+			if was && is && !explained(before, after, left[repo], pair[1] == ListWorktreesAfter) {
 				missing = append(missing, pair[1]+": "+repo+of+" (differs from before)")
 			}
 		}
 	}
 	return missing
+}
+
+// explained reports whether after is before with one more entry for each of left,
+// and nothing else: its checkout on its branch when trees, else its branch.
+func explained(before, after string, left [][2]string, trees bool) bool {
+	was, _ := quotedList(before)
+	is, _ := quotedList(after)
+	for _, e := range was {
+		i := slices.Index(is, e)
+		if i < 0 {
+			return false
+		}
+		is = slices.Delete(is, i, i+1)
+	}
+	for _, l := range left {
+		i := slices.IndexFunc(is, func(e string) bool {
+			if trees {
+				return strings.HasPrefix(e, l[0]+" ") && strings.Contains(e[len(l[0]):], " ["+l[1]+"]")
+			}
+			return strings.HasPrefix(e, l[1]+" ")
+		})
+		if i < 0 {
+			return false
+		}
+		is = slices.Delete(is, i, i+1)
+	}
+	return len(is) == 0
 }
 
 // codeHosts are the clients of CodeHost with the host each is asked about.

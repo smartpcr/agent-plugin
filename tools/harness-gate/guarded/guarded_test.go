@@ -556,6 +556,17 @@ func TestMissingListingsPerRepository(t *testing.T) {
 		}
 	}
 	cc, cp := "TestIt/claude-code", "TestIt/copilot-cli"
+	const tree = `/r/a/.agents/worktrees/x`
+	gone := func(files string) string {
+		return `TestIt: checkout left behind: a: "` + tree + `" on "dsh-x" with ` + files
+	}
+	// one is repository a with after as its two after listings, and more lines.
+	one := func(trees, branches string, more ...string) []string {
+		return append([]string{`TestIt: worktrees before: a: "/r/a 1 [main]"`, `TestIt: branches before: a: ["main 1"]`,
+			`TestIt: worktrees after: a: ` + trees, `TestIt: branches after: a: ` + branches, "TestIt: versions: git 2"}, more...)
+	}
+	leftTrees, leftBranches := `"/r/a 1 [main]\n`+tree+` 2 [dsh-x]"`, `["dsh-x 2" "main 1"]`
+	differs := []string{"worktrees after: a (differs from before)", "branches after: a (differs from before)"}
 	both := append(append(repo("TestIt", "a"), repo("TestIt", "b")...), "TestIt: versions: git 2")
 	routes := append(append(repo(cc, "a"), repo(cp, "a")...), cc+": versions: git 2", cp+": versions: git 2")
 	for _, tc := range []struct {
@@ -570,6 +581,18 @@ func TestMissingListingsPerRepository(t *testing.T) {
 		{"the after listings are another repository's", append(append(slices.Clone(both[:2]), repo("TestIt", "c")[2:]...), both[8]),
 			[]string{"worktrees after: a", "branches after: a", "worktrees before: c", "branches before: c"}},
 		{"a branch is left", append(slices.Clone(both[:7]), `TestIt: branches after: b: ["dsh-x 2" "main 1"]`, both[8]), []string{"branches after: b (differs from before)"}},
+		{"no listing names a repository", []string{"TestIt: worktrees before: x", "TestIt: branches before: : [\"main 1\"]", "TestIt: worktrees after: x", "TestIt: branches after: x", "TestIt: versions: git 2"},
+			[]string{"worktrees before (malformed)", "worktrees after (malformed)", "branches before (malformed)", "branches after (malformed)"}},
+		{"a listing lists nothing", one(`"/r/a 1 [main]"`, `[]`), []string{"branches after (malformed)", "branches after: a"}},
+		{"a repository is listed twice, differently", append(slices.Clone(both), `TestIt: branches after: b: ["dsh-x 2"]`),
+			[]string{"branches after: b (listed twice, differently)", "branches after: b (differs from before)"}},
+		{"a repository is listed twice, alike", append(slices.Clone(both), both[7]), nil},
+		{"a named dirty checkout is left with its branch", one(leftTrees, leftBranches, gone(`["?? draft.txt"]`)), nil},
+		{"a checkout is left and not named", one(leftTrees, leftBranches), differs},
+		{"a checkout with no file is left", one(leftTrees, leftBranches, gone(`[]`)), append([]string{"checkout left behind: a (names no file)"}, differs...)},
+		{"another branch is left beside the named checkout", one(leftTrees, `["dsh-x 2" "dsh-y 2" "main 1"]`, gone(`["?? draft.txt"]`)), differs[1:]},
+		{"the user's branch went with the named checkout left", one(leftTrees, `["dsh-x 2"]`, gone(`["?? draft.txt"]`)), differs[1:]},
+		{"the named checkout is not there", one(`"/r/a 1 [main]"`, `["main 1"]`, gone(`["?? draft.txt"]`)), differs},
 		{"both routes", routes, nil},
 		{"one route's after listing is missing", slices.Delete(slices.Clone(routes), 7, 8), []string{"branches after of copilot-cli"}},
 		{"one route names no version", routes[:9], []string{"versions of copilot-cli"}},

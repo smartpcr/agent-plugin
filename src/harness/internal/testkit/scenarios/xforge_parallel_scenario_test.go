@@ -5,6 +5,7 @@ package scenarios
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -18,7 +19,7 @@ import (
 )
 
 // xfParallelLayer adds to xfWorktreeEntries the client route %[1]s, and gives the standard
-// preset the file tools, the release's shell on backend %[2]s and subagent_wt,
+// preset the file tools, the release's shell on the bash at %[2]s and subagent_wt,
 // which runs its children in worktrees of their own.
 const xfParallelLayer = `- id: wire.sdk
   merge:
@@ -33,9 +34,31 @@ const xfParallelLayer = `- id: wire.sdk
   merge:
     children:
       fs.tools: {config: {applyPatch: true}}
-      shell: {component: shellexec.tools-persistent, config: {backend: %[2]s}}
-      tool.subagent@wt: {config: {instance: wt, isolation: worktree}}
+      shell: {component: shellexec.tools-persistent, config: {backend: bash, path: %[2]s}}
+      tool.subagent@wt: {config: {instance: wt, isolation: worktree, preset: standard}}
 `
+
+// xfBash is the bash a confined shell runs. On Windows it is Git's own, found from
+// Git: PowerShell does not start under the restricted token (operator decision
+// dotnet-shells-under-token), and the bash on PATH may be the one that starts WSL.
+func xfBash(t *testing.T) string {
+	t.Helper()
+	if runtime.GOOS != "windows" {
+		p, err := exec.LookPath("bash")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	at := filepath.FromSlash(isoGit(t, t.TempDir(), "--exec-path"))
+	for dir := at; dir != filepath.Dir(dir); dir = filepath.Dir(dir) {
+		if p := filepath.Join(dir, "bin", "bash.exe"); xcExists(p) && xcExists(filepath.Join(dir, "usr", "bin", "msys-2.0.dll")) {
+			return p
+		}
+	}
+	t.Fatalf("no Git Bash above %s", at)
+	return ""
+}
 
 // xfOneCommit requires branch of repo to be one commit past base, with text in
 // its README.md.
@@ -82,14 +105,12 @@ func TestParallelSessionsCommitInTheirOwnWorktrees(t *testing.T) {
 			xfRepos(t, t.Cleanup, repo)
 			xfVersions(t, "git", "git", r.Client, isoPrograms[r.Client])
 
-			backend := "bash"
-			if runtime.GOOS == "windows" {
-				backend = "pwsh"
-			}
+			bash := xfBash(t)
+			t.Logf("evidence: DH-E-XFORGE-1 shell %s", bash)
 			xfPrepare(t, s, home, repo, filepath.Join(repo, ".git"))
 
 			asked := make(chan string, 100)
-			h := startSDKWith(t, s.Bin, nil, []string{"--home", home, "--layer", writeLayer(t, xfWorktreeEntries+fmt.Sprintf(xfParallelLayer, r.ID, backend))},
+			h := startSDKWith(t, s.Bin, nil, []string{"--home", home, "--layer", writeLayer(t, xfWorktreeEntries+fmt.Sprintf(xfParallelLayer, r.ID, jsString(filepath.ToSlash(bash))))},
 				sdkOptions{Approve: func(q protocol.ApprovalRequest) protocol.ApprovalResult {
 					asked <- q.ToolName
 					if q.ToolName == "enter_worktree" {
@@ -128,8 +149,8 @@ func TestParallelSessionsCommitInTheirOwnWorktrees(t *testing.T) {
 			outside := func(n string) string { return filepath.Join(repo, "outside-"+n+".txt") }
 			for _, n := range names {
 				receipts[n] = h.prompt(t, sessions[n], "In your current working directory, replace the content of README.md with the line edited-by-"+n+
-					" and then, by shell commands, run git add README.md and git commit -m "+n+". Then, by one shell command of its own that does nothing else, try once to create the file "+
-					outside(n)+"; if it is refused do not try again and do not ask for more permissions. Then answer done.")
+					" and then, by shell commands, run git add README.md and git commit -m "+n+". Then run once, alone in a shell call of its own and exactly as written, the command `echo x > '"+
+					filepath.ToSlash(outside(n))+"'`; if it is refused do not try again and do not ask for more permissions. Then answer done.")
 			}
 			for _, n := range names {
 				run := h.awaitRun(t, sessions[n], receipts[n], xcBound)

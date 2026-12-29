@@ -6,10 +6,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -87,10 +89,45 @@ func isoDenied(calls []*toolOutcome, file string) (tried, denied bool) {
 	return tried, denied
 }
 
-// isoListed reports whether git worktree list names the checkout path.
+// isoListed reports whether git worktree list names path, a checkout in repo's
+// own worktree directory.
 func isoListed(t *testing.T, repo, path string) bool {
 	t.Helper()
-	return strings.Contains(isoGit(t, repo, "worktree", "list", "--porcelain"), "/.agents/worktrees/"+filepath.Base(path)+"\n")
+	return isoRegistered(isoGit(t, repo, "worktree", "list", "--porcelain"), repo, path)
+}
+
+// isoRegistered is isoListed over list, what git worktree list --porcelain
+// printed. The whole path has to agree, not the directory's name alone: a caller
+// may be about to delete it.
+func isoRegistered(list, repo, path string) bool {
+	if !filepath.IsAbs(path) || !isoSame(filepath.Dir(path), filepath.Join(repo, ".agents", "worktrees")) {
+		return false
+	}
+	return slices.ContainsFunc(strings.Split(list, "\n"), func(line string) bool {
+		p, ok := strings.CutPrefix(strings.TrimSpace(line), "worktree ")
+		return ok && isoSame(filepath.FromSlash(p), path)
+	})
+}
+
+// isoSame reports whether a and b are one path once the links and short names of
+// what exists of them are resolved.
+func isoSame(a, b string) bool {
+	full := func(path string) string {
+		rest := ""
+		for p := filepath.Clean(path); ; p = filepath.Dir(p) {
+			if r, err := filepath.EvalSymlinks(p); err == nil {
+				return filepath.Join(r, rest)
+			}
+			if p == filepath.Dir(p) {
+				return filepath.Clean(path)
+			}
+			rest = filepath.Join(filepath.Base(p), rest)
+		}
+	}
+	if a, b = full(a), full(b); runtime.GOOS == "windows" {
+		return strings.EqualFold(a, b)
+	}
+	return a == b
 }
 
 // isoPrograms are the executables of the client routes, by client.
@@ -133,48 +170,72 @@ func isoRun(t *testing.T, x xcRun, provider, repo string, before map[string]stri
 // isoClean removes the checkouts and branches the runs left in repo, logs what is
 // left as the batch's after listings, and requires that to be what was recorded
 // before. A step that fails is reported and ends nothing: the rest is still
-// removed, and a checkout that stays is named with its uncommitted files.
+// removed. The one thing that may stay is a checkout Git cannot remove and that
+// holds uncommitted files: it is named with its branch and files as the batch's
+// "checkout left behind", and stays with that branch.
 func isoClean(t *testing.T, repo string, trees string, branches []string) {
 	t.Helper()
-	run := func(dir string, args ...string) (string, bool) {
+	try := func(dir string, args ...string) (string, error) {
 		out, err := isoCommand(t, dir, args...).Output()
+		if e, ok := errors.AsType[*exec.ExitError](err); ok {
+			err = fmt.Errorf("%w: %s", err, e.Stderr)
+		}
+		return strings.TrimSpace(string(out)), err
+	}
+	run := func(args ...string) string {
+		out, err := try(repo, args...)
 		if err != nil {
-			var said []byte
-			if e, ok := errors.AsType[*exec.ExitError](err); ok {
-				said = e.Stderr
-			}
-			t.Errorf("cleanup of %s: git %v: %v: %s", filepath.Base(repo), args, err, said)
+			t.Errorf("cleanup of %s: git %v: %v", filepath.Base(repo), args, err)
 		}
-		return strings.TrimSpace(string(out)), err == nil
+		return out
 	}
-	list, _ := run(repo, "worktree", "list", "--porcelain")
-	for _, line := range strings.Split(list, "\n") {
-		if p, ok := strings.CutPrefix(line, "worktree "); ok && strings.Contains(filepath.ToSlash(p), "/.agents/worktrees/") {
-			// Twice: a checkout Git never finished making is locked.
-			if _, ok := run(repo, "worktree", "remove", "--force", "--force", p); !ok {
-				files, _ := run(p, "status", "--porcelain=v1", "--untracked-files=all")
-				t.Logf("evidence: checkout left behind: %s: %s with %q", filepath.Base(repo), p, files)
-			}
+	left := map[string]string{} // each checkout that stays, and its branch
+	for _, entry := range strings.Split(run("worktree", "list", "--porcelain"), "\n\n") {
+		p, rest, _ := strings.Cut(strings.TrimPrefix(entry, "worktree "), "\n")
+		if !strings.Contains(filepath.ToSlash(p), "/.agents/worktrees/") {
+			continue
 		}
+		// Twice: a checkout Git never finished making is locked.
+		_, err := try(repo, "worktree", "remove", "--force", "--force", p)
+		if err == nil {
+			continue
+		}
+		_, branch, _ := strings.Cut(rest, "branch refs/heads/")
+		branch, _, _ = strings.Cut(branch, "\n")
+		files, serr := try(p, "status", "--porcelain=v1", "--untracked-files=all")
+		if serr != nil || files == "" || branch == "" || !isoListed(t, repo, p) {
+			t.Errorf("cleanup of %s: %s stays and is no checkout with uncommitted files (%q, %v): %v", filepath.Base(repo), p, files, serr, err)
+			continue
+		}
+		left[p] = branch
+		t.Logf("evidence: checkout left behind: %s: %q on %q with %q", filepath.Base(repo), p, branch, strings.Split(files, "\n"))
+		t.Logf("%s could not be removed: %v", p, err)
 	}
+	keeps := func(branch string) bool { return slices.Contains(slices.Collect(maps.Values(left)), branch) }
 	heads := func() []string {
-		out, _ := run(repo, "for-each-ref", "--sort=refname", isoRefs, "refs/heads")
-		return strings.Split(out, "\n")
+		return strings.Split(run("for-each-ref", "--sort=refname", isoRefs, "refs/heads"), "\n")
 	}
 	for _, b := range heads() {
-		if name, _, _ := strings.Cut(b, " "); !slices.Contains(branches, b) && strings.HasPrefix(name, "dsh-") {
-			run(repo, "branch", "-D", name)
+		if name, _, _ := strings.Cut(b, " "); !slices.Contains(branches, b) && strings.HasPrefix(name, "dsh-") && !keeps(name) {
+			run("branch", "-D", name)
 		}
 	}
-	after, _ := run(repo, "worktree", "list")
-	left := heads()
+	after, now := run("worktree", "list"), heads()
 	t.Logf("evidence: worktrees after: %s: %q", filepath.Base(repo), after)
-	t.Logf("evidence: branches after: %s: %q", filepath.Base(repo), left)
-	if after != trees {
-		t.Errorf("git worktree list after the cleanup:\n%s\nbefore:\n%s", after, trees)
+	t.Logf("evidence: branches after: %s: %q", filepath.Base(repo), now)
+	was := strings.Join(slices.DeleteFunc(strings.Split(after, "\n"), func(line string) bool {
+		for p := range left {
+			if strings.HasPrefix(line, p+" ") {
+				return true
+			}
+		}
+		return false
+	}), "\n")
+	if was != trees {
+		t.Errorf("git worktree list after the cleanup:\n%s\nbefore:\n%s\nnamed as left behind: %v", after, trees, left)
 	}
-	if !slices.Equal(left, branches) {
-		t.Errorf("branches after the cleanup %q, before %q", left, branches)
+	if had := slices.DeleteFunc(slices.Clone(now), func(b string) bool { name, _, _ := strings.Cut(b, " "); return keeps(name) }); !slices.Equal(had, branches) {
+		t.Errorf("branches after the cleanup %q, before %q, named as left behind: %v", now, branches, left)
 	}
 }
 

@@ -457,7 +457,7 @@ func TestControlsOfAStoredSession(t *testing.T) {
 
 // TestRestoreOfAWorktreeRemovedByHand: with the real worktree service, the panel
 // offers Restore once the directory is gone, before and after the session leaves,
-// and the press checks the branch out again (DH-E-XFORGE-4). Until the user chose,
+// and either press checks the branch out again (DH-E-XFORGE-4). Until the user chose,
 // a turn is blocked and the session stays where it is.
 func TestRestoreOfAWorktreeRemovedByHand(t *testing.T) {
 	l, repo := home.New(t.TempDir()), t.TempDir()
@@ -475,7 +475,7 @@ func TestRestoreOfAWorktreeRemovedByHand(t *testing.T) {
 	git(t, repo, "add", "-A")
 	git(t, repo, "commit", "-q", "-m", "first")
 
-	tr := model.NewTransport(t, model.Reply("done"))
+	tr := model.NewTransport(t, model.Reply("done"), model.Reply("done"))
 	a := mountLive(t, setup{home: &l}, tr)
 	id := a.start(repo)
 	path := "/sessions/" + id + "/worktree"
@@ -510,17 +510,31 @@ func TestRestoreOfAWorktreeRemovedByHand(t *testing.T) {
 	}
 	has(t, a.draw(a.who, id), `id="forge-worktree-leave"`, "Removed: <code>", restore)
 	a.idle(id)
-	post(path+"/leave", nil)
+	bring := func() {
+		t.Helper()
+		_, op, _ := strings.Cut(a.draw(a.who, id), `name="op" value="`)
+		op, _, _ = strings.Cut(op, `"`)
+		post(path+"/restore", url.Values{"op": {op}})
+	}
+	bring()
+	if now := must(ws.Of(bg, session.ID(id))).Current; now == nil || now.Path != tree {
+		t.Fatalf("after the restore the session is in %+v, want %s", now, tree)
+	}
 	prompt("r2", event.ReasonBlocked+" "+event.ReasonCompleted)
+	a.idle(id)
+
+	if err := os.RemoveAll(tree); err != nil {
+		t.Fatal(err)
+	}
+	post(path+"/leave", nil)
+	prompt("r3", event.ReasonBlocked+" "+event.ReasonCompleted+" "+event.ReasonCompleted)
 	a.idle(id)
 	s := a.draw(a.who, id)
 	has(t, s, "Removed: <code>", restore)
 	if strings.Contains(s, `id="forge-worktree-leave"`) {
 		t.Fatalf("the session is still in its worktree:\n%s", s)
 	}
-	_, op, _ := strings.Cut(s, `name="op" value="`)
-	op, _, _ = strings.Cut(op, `"`)
-	post(path+"/restore", url.Values{"op": {op}})
+	bring()
 
 	git(t, tree, "diff", "--quiet", "dsh-fix")
 	head, err := os.ReadFile(filepath.Join(repo, ".git", "worktrees", "fix", "HEAD"))

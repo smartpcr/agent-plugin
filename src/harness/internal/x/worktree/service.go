@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sync"
 	"syscall"
 	"time"
@@ -243,7 +244,7 @@ type site struct {
 func (s *Seam) site(ctx context.Context, id session.ID, dir string) (*site, error) {
 	t, err := s.reach(ctx, id, dir, s.cfg)
 	if err == nil && t.policy.Mode() != sandbox.DangerFullAccess && t.policy.Mode() != sandbox.WorkspaceWrite {
-		return nil, herr.New(CodeOutsideRoots, "the session is read-only: it has no write root a worktree could be in")
+		return nil, errReadOnly()
 	}
 	return t, err
 }
@@ -266,11 +267,17 @@ func (s *Seam) reach(ctx context.Context, id session.ID, dir string, cfg Config)
 	if err != nil {
 		return nil, err
 	}
+	return s.under(ctx, x, p, dir, cfg)
+}
+
+// under is the repository of dir reached under policy p for session x.
+func (s *Seam) under(ctx context.Context, x session.Session, p sandbox.Policy, dir string, cfg Config) (*site, error) {
 	t := &site{git: &git{cfg: cfg, sb: s.d.Sandbox, policy: p}, s: x, from: dir}
 	t.shell = runtime.GOOS == "windows" && p.Mode() != sandbox.DangerFullAccess
 	if p.Mode() != sandbox.DangerFullAccess {
 		t.roots = append([]sandbox.WriteRoot{}, p.WriteRoots()...)
 	}
+	var err error
 	t.repository, err = t.open(ctx, dir)
 	return t, err
 }
@@ -496,7 +503,9 @@ func record(ctx context.Context, x session.Session, p Payload, types ...*event.T
 
 // guard is the seam's workdir.Guard. It keeps a move of the seam's own from
 // undoing somebody else's, and has a session that somebody else moved out of its
-// worktree leave it.
+// worktree leave it. It refuses the recovery of a session whose worktree was
+// removed while Restore can bring it back: whether to go on in the project is the
+// user's choice.
 func (s *Seam) guard(ctx context.Context, id session.ID, _ string) (settled func(), err error) {
 	if from, own := ctx.Value(ownMove{}).(string); own {
 		x, err := s.live(id)
@@ -510,6 +519,11 @@ func (s *Seam) guard(ctx context.Context, id session.ID, _ string) (settled func
 		}
 		return nil, nil
 	}
+	if workdir.Recovering(ctx) {
+		if err := s.restorable(ctx, id); err != nil {
+			return nil, err
+		}
+	}
 	ctx = context.WithoutCancel(ctx)
 	return func() {
 		if x, ok := s.d.Sessions.Get(id); ok {
@@ -517,6 +531,78 @@ func (s *Seam) guard(ctx context.Context, id session.ID, _ string) (settled func
 			_, _ = s.settle(ctx, x)
 		}
 	}, nil
+}
+
+// restorable is an error when Restore can bring back the directory id is in, the
+// top of its worktree. A session deeper in it is not held back: its directory
+// need not be on the branch.
+func (s *Seam) restorable(ctx context.Context, id session.ID) error {
+	x, ok := s.d.Sessions.Get(id)
+	if !ok {
+		return nil
+	}
+	st, err := s.state(ctx, x)
+	if err != nil || st.Current == nil {
+		return err
+	}
+	if at, err := s.where(ctx, x); err != nil || !same(at, st.Current.Path) {
+		return err
+	}
+	ops, err := s.Removed(ctx, id)
+	if slices.ContainsFunc(ops, func(o Op) bool { return o.Path == st.Current.Path }) {
+		return herr.Newf(workdir.CodeUnavailable, "worktree %s was removed; restore it or leave it", st.Current.Path)
+	}
+	return err
+}
+
+// siteOf is the site Restore puts op back from. A session that is still in the
+// removed checkout has no directory to resolve its policy in, and a new one there
+// is not what its owner let the sandbox write. So the policy is resolved with an
+// empty directory in place for that long, which keeps the session's mode, its
+// network and its refusals, and Git then writes op's repository, the root op was
+// made under, instead of the checkout.
+func (s *Seam) siteOf(ctx context.Context, id session.ID, op Op) (*site, error) {
+	x, err := s.live(id)
+	if err != nil {
+		return nil, err
+	}
+	at, err := s.where(ctx, x)
+	if err != nil {
+		return nil, err
+	}
+	if !op.removed() || !same(at, op.Path) || !within(op.Repository, filepath.Dir(op.Path)) {
+		return s.site(ctx, id, op.Repository)
+	}
+	if err := os.MkdirAll(filepath.Dir(op.Path), 0o755); err != nil {
+		return nil, err
+	}
+	if err := os.Mkdir(op.Path, 0o755); errors.Is(err, os.ErrExist) {
+		return s.site(ctx, id, op.Repository) // somebody's: Restore refuses it
+	} else if err != nil {
+		return nil, err
+	}
+	p, err := s.d.Resolver.Resolve(ctx, sandbox.Request{Session: id})
+	if err = errors.Join(err, os.Remove(op.Path)); err != nil {
+		return nil, err
+	}
+	switch p.Mode() {
+	case sandbox.DangerFullAccess:
+	case sandbox.WorkspaceWrite:
+		roots := []string{op.Repository}
+		if !within(op.Repository, op.CommonDir) {
+			roots = append(roots, op.CommonDir)
+		}
+		if p, err = s.d.Resolver.ForHelper(ctx, sandbox.HelperRequest{Session: id, Kind: HelperKind, WriteRoots: roots, Network: p.Network()}); err != nil {
+			return nil, err
+		}
+	default:
+		return nil, errReadOnly()
+	}
+	return s.under(ctx, x, p, op.Repository, s.cfg)
+}
+
+func errReadOnly() error {
+	return herr.New(CodeOutsideRoots, "the session is read-only: it has no write root a worktree could be in")
 }
 
 // where is session x's directory as its log has it, "" for none. Unlike
@@ -767,7 +853,7 @@ func (s *Seam) Restore(ctx context.Context, id session.ID, opID string) (Restore
 	}
 	was := rows[0]
 	removed := was.State != Uncertain
-	t, err := s.site(ctx, id, was.Repository)
+	t, err := s.siteOf(ctx, id, was)
 	if err != nil {
 		return Restored{}, err
 	}

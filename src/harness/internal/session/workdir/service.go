@@ -131,6 +131,13 @@ type Service struct {
 // then only this process knows where the session is going.
 type Guard func(ctx context.Context, id session.ID, dir string) (settled func(), err error)
 
+type recovering struct{}
+
+// Recovering reports whether ctx is that of a Guard asked about a recovery. A
+// guard that refuses one leaves the session workdir/unavailable until a person
+// moves it or its directory is back.
+func Recovering(ctx context.Context) bool { return ctx.Value(recovering{}) != nil }
+
 // AddGuard has every later move ask g too, until remove is called.
 func (s *Service) AddGuard(g Guard) (remove func()) {
 	k := &g
@@ -585,7 +592,7 @@ func (s *Service) ensureLocked(ctx context.Context, e *entry) (WorkingDirectory,
 			return wd, err
 		}
 		if ok {
-			rec, err := s.moveLocked(ctx, e, anchor.Path, CauseRecovery)
+			rec, err := s.moveLocked(context.WithValue(ctx, recovering{}, true), e, anchor.Path, CauseRecovery)
 			if err == nil || OnlyUndelivered(err) || herr.Has(err, CodeUndurable) {
 				return rec, err
 			}

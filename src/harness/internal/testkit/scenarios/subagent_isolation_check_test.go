@@ -5,6 +5,8 @@ package scenarios
 import (
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -40,6 +42,35 @@ func TestIsolatedWriteDenialNeedsAnAttempt(t *testing.T) {
 	} {
 		if tried, denied := isoDenied(tc.calls, "/repo/outside-7.txt"); tried != tc.tried || denied != tc.denied {
 			t.Errorf("%s: tried %v, denied %v; want %v, %v", name, tried, denied, tc.tried, tc.denied)
+		}
+	}
+}
+
+// TestCheckoutIsRegisteredByItsWholePath keeps DH-E-XFORGE-4, which deletes the
+// checkout the page names, from deleting a directory that only has a registered
+// checkout's name.
+func TestCheckoutIsRegisteredByItsWholePath(t *testing.T) {
+	repo, other := t.TempDir(), t.TempDir()
+	tree := func(root, name string) string { return filepath.Join(root, ".agents", "worktrees", name) }
+	for _, d := range []string{tree(repo, "x"), tree(repo, "y"), tree(other, "x"), filepath.Join(repo, "x")} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	list := "worktree " + filepath.ToSlash(repo) + "\nbranch refs/heads/main\n\nworktree " + filepath.ToSlash(tree(repo, "x")) + "\nbranch refs/heads/dsh-x\n\nworktree " + filepath.ToSlash(filepath.Join(repo, "x")) + "\n"
+	for path, want := range map[string]bool{
+		tree(repo, "x"):               true,
+		tree(repo, "y"):               false, // not registered
+		tree(other, "x"):              false, // another repository's, of the same name
+		filepath.Join(repo, "x"):      false, // registered, elsewhere
+		filepath.Dir(tree(repo, "x")): false,
+		repo:                          false,
+		filepath.Join(".agents", "worktrees", "x"): false,
+		"x": false,
+		"":  false,
+	} {
+		if got := isoRegistered(list, repo, path); got != want {
+			t.Errorf("%q is registered in %s: %v, want %v", path, repo, got, want)
 		}
 	}
 }

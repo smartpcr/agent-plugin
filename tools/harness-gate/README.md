@@ -868,7 +868,11 @@ judges it per stage and run kind, so `m5stage.go` dispatches its commands first.
   XFORGE-3 needs `DSH_GITHUB_TEST_REPO`
   and `DSH_GITLAB_TEST_REPO`: with one unset it ends `dropped (environment
   unavailable: <service>)` and no code host is asked. When both are set the runner
-  first asks `gh auth status` and `glab auth status`.
+  first asks `gh auth status` and `glab auth status`. It also needs the recording
+  proxy the sharing scenarios use (`DSH_TLS_PROXY_URL`, `DSH_EXTRA_CA_CERTS`,
+  `DSH_SCENARIO_M5_PROXY_LOG`, `DSH_SCENARIO_M5_PROXY_PROBE`); on Windows `gh` and
+  `glab` trust only the system's certificate store, so the operator adds the proxy's
+  authority there for the run. The scenario signs `gh` out and in again.
 - The evidence lint fails a record line holding a secret shape
   (`acceptance/secretscan.go`; named by line, never by value) and a row that ran
   outside the gate venue without a `Versions` (or `External versions`) and an

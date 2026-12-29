@@ -5,6 +5,7 @@ package scenarios
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -34,16 +35,17 @@ func xfNoModel(t *testing.T, step, why string, evs []protocol.Event) {
 // "taken" and the branch "dsh-taken" that a worktree named "taken" would make,
 // and the built dsh web host with x.worktree and x.forge mounted;
 // When the owner creates a worktree named "taken" from the session's panel and
-// sends a prompt; creates another without a name, which generates one, and sends
-// a second; removes that checkout by hand and sends a third; and presses Restore
+// sends a prompt; presses Retry on the failed card; creates another with the name
+// field emptied, which generates one, and sends a second; removes that checkout by hand and sends a third; and presses Restore
 // and sends a fourth;
-// Then the first turn ends blocked with the reason and asks no model; the second
+// Then the first turn ends blocked with the reason and asks no model; the retry is
+// refused for the same reason and makes nothing; the second
 // writes its file in the new checkout, not in the project, and the session's row
 // shows the worktree glyph; the third ends blocked while the panel offers Restore,
 // and writes nothing in the project; the fourth works in the restored checkout.
 //
-// The card's own Retry repeats the refused request, name included, so a generated
-// name goes through the create form, which a failed creation leaves open.
+// The card's Retry repeats the refused request, name included, so a generated name
+// goes through the create form, which a failed creation leaves open.
 //
 // Cleanup: the checkout and its branch are removed, after which git worktree list
 // and the branches equal those from before.
@@ -118,10 +120,32 @@ func TestSessionStartsInAWorktreeFromTheBrowser(t *testing.T) {
 			t.Error("the refused worktree or the blocked turn left something behind")
 		}
 
+		const failed = `document.querySelector('#forge-worktree-op [role=alert]')?.textContent ?? ''`
+		b = c.active(t)
+		uisetAwait(t, b, time.Minute, "the failed card", failed+` !== ''`)
+		why, branches := uisetEval[string](t, b, failed), isoBranches(t, repo)
+		if !uisetEval[bool](t, b, `(document.querySelector('.fg-retry').dataset.pressed = 'yes') === 'yes'`) {
+			t.Fatal("the failed card has no Retry")
+		}
+		press("retry", ".fg-retry button")
+		uisetAwait(t, b, 3*time.Minute, "the retry refused on a card of its own", `(document.querySelector('.fg-retry') ?? {dataset: {pressed: 'yes'}}).dataset.pressed !== 'yes'`)
+		again := uisetEval[string](t, b, failed)
+		t.Logf("evidence: DH-E-XFORGE-4 retry: refused with %q, first with %q", again, why)
+		if again != why || !strings.Contains(again, "taken") {
+			t.Errorf("Retry was refused with %q; want the request repeated, so %q", again, why)
+		}
+		if refused, _ := xfCheckout(repo, "taken"); xcExists(refused) || !slices.Equal(isoBranches(t, repo), branches) {
+			t.Errorf("the refused retry left something behind: branches %q, before %q", isoBranches(t, repo), branches)
+		}
+
+		if !uisetEval[bool](t, b, `(document.querySelector('#forge-worktree-name').value = '') === '' && new FormData(document.querySelector('.fg-create')).get('name') === ''`) {
+			t.Fatal("the create form does not send an empty name")
+		}
 		press("generated name", "#forge-worktree-create")
 		const current = `document.querySelector('.fg-current')?.dataset.worktree`
 		uisetAwait(t, c.active(t), 4*time.Minute, "the session in a worktree of a generated name", current)
 		checkout := uisetEval[string](t, c.active(t), current)
+		// Removed below: it has to be this repository's own, by its whole path.
 		if filepath.Base(checkout) == "taken" || !isoListed(t, repo, checkout) {
 			t.Fatalf("the session is in %q, no registered checkout of a generated name", checkout)
 		}
@@ -130,6 +154,9 @@ func TestSessionStartsInAWorktreeFromTheBrowser(t *testing.T) {
 		wrote("in the worktree", "second.txt", checkout)
 		uisetAwait(t, c.active(t), time.Minute, "the glyph on the session's row", `document.querySelector('#sess-`+sid+` .fg-mark[data-mark="worktree"]')`)
 
+		if !isoListed(t, repo, checkout) {
+			t.Fatalf("%s is no longer a registered checkout of %s; not removed", checkout, repo)
+		}
 		if !uisetPoll(t, time.Minute, func() bool { return os.RemoveAll(checkout) == nil }) {
 			t.Fatalf("removing %s: %v", checkout, os.RemoveAll(checkout))
 		}

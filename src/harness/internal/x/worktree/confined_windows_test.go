@@ -63,6 +63,31 @@ func TestWorkspaceWriteUnderTheRealBackend(t *testing.T) {
 	if s := git(t, p.Path, "status", "--porcelain"); s != "" {
 		t.Fatalf("the restored checkout is dirty: %s", s)
 	}
+
+	// Its owner prepared the repository only, so a checkout somebody removed while
+	// the session was in it comes back under that grant.
+	must(r.Enter(bg, h.ID(), "tree"))
+	if err := os.RemoveAll(p.Path); err != nil {
+		t.Fatal(err)
+	}
+	gone := must(r.Removed(bg, h.ID()))
+	if len(gone) != 1 {
+		t.Fatalf("removed operations %+v, want one", gone)
+	}
+	if got, err := r.Restore(bg, h.ID(), gone[0].ID); err != nil || !got.Completed || !exists(filepath.Join(p.Path, "a.txt")) || r.at(t, h.ID()) != p.Path {
+		t.Fatalf("restore from inside the removed checkout: %+v %v, the session at %s", got, err, r.at(t, h.ID()))
+	}
+	if err := os.RemoveAll(p.Path); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.res.SetMode(bg, h.ID(), sandbox.ReadOnly); err != nil {
+		t.Fatal(err)
+	}
+	_, err = r.Restore(bg, h.ID(), gone[0].ID)
+	wantReason(t, err, worktree.CodeOutsideRoots)
+	if exists(p.Path) {
+		t.Error("the refused restore left a directory behind")
+	}
 }
 
 // Under the real restricted tokens a cleanup removes a clean checkout and names

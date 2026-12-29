@@ -544,6 +544,13 @@ func TestRestoreAfterRemovalByHand(t *testing.T) {
 				t.Fatalf("the directory somebody made is not as it was: %v", err)
 			}
 
+			if !c.left {
+				wd, err := r.wd.Ensure(bg, h.ID())
+				wantReason(t, err, workdir.CodeUnavailable)
+				if wd.Path != p.Path || must(r.Of(bg, h.ID())).Current == nil {
+					t.Fatalf("the session went on in %q without its worktree", wd.Path)
+				}
+			}
 			got, err := r.Restore(bg, h.ID(), ops[0].ID)
 			if err != nil || !got.Completed || !exists(filepath.Join(p.Path, "a.txt")) || exists(filepath.Join(p.Path, "b.txt")) == c.branchGone {
 				t.Fatalf("restore: %+v %v", got, err)
@@ -553,6 +560,9 @@ func TestRestoreAfterRemovalByHand(t *testing.T) {
 			}
 			if ops, ps := must(r.Removed(bg, h.ID())), must(r.Pending(bg, h.ID())); len(ops)+len(ps) != 0 {
 				t.Fatalf("after the restore: removed %+v, pending %+v", ops, ps)
+			}
+			if in := must(r.wd.Ensure(bg, h.ID())).Path == p.Path; in == c.left {
+				t.Fatalf("after the restore the session is in the worktree: %v", in)
 			}
 		})
 	}
