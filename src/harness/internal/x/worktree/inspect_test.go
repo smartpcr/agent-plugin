@@ -75,7 +75,8 @@ func TestInspectTellsSkippedFilters(t *testing.T) {
 	write(t, filepath.Join(r.repo, "a.raw"), "changed\n")
 	inspect("changes no filter applies to", 2, false)
 	write(t, filepath.Join(r.repo, "a.bin"), "stored\n")
-	if out := git(t, r.repo, "status", "--porcelain", "a.bin"); out != "" {
+	// A status that may lock the index records a.bin there as unchanged, which it then is for Inspect too.
+	if out := git(t, r.repo, "--no-optional-locks", "status", "--porcelain", "a.bin"); out != "" {
 		t.Fatalf("the user's Git, which runs the filter, calls a.bin changed: %s", out)
 	}
 	inspect("a filter of the user's configuration", 3, true)
