@@ -1022,6 +1022,8 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   `TestLaneOpenInAndCreatePlugin` and `TestLaneTerminalSurvivesReload`. `TestFsp*` holds what the suite's judges refuse. The suite
   uses the `wte`, `mcr`, `mapc`, `ldr` and `blr` suites' helpers and takes 2 to 6 minutes:
   `GOWORK=off go -C src/harness test -v -count=1 -timeout 20m -tags e2e -run '^TestE2E_worktrees_and_code_host_status_forge_status_panel$' ./test/e2e/harness-DSH-M5/`.
+  The recorded run is the same command with `./...` and `-timeout 30m` (P-209 (7)). Its output is not committed
+  (P-195 (3)): it is quoted in the body of #1015 under *Filtered e2e command (P-195)*.
 - `hooks_review_webhooks_loops_oar_and_agent_terminals_hook_runner_and_hook_file_dialects` (prefix `hrd`)
   proves Stage 8.1: `x.hooks` over the real tools, driver and session log, with Claude Code hook files whose
   hooks are real `stubhook` processes and a scripted model. The hung-hook rows wait out the product's own 2 s
