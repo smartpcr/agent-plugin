@@ -456,7 +456,7 @@ class Editor {
           for (const li of r.addedNodes) {
             if (li instanceof HTMLElement && li.dataset.ref) {
               li.dataset.chip = 'yes';
-              this.insert('[' + (li.textContent || li.dataset.ref).replace(/[[\]\n]/g, '') + token(li));
+              this.insert('[' + (li.textContent || li.dataset.ref).replace(/[[\]\n]/g, ''), token(li));
             }
           }
         }
@@ -555,16 +555,18 @@ class Editor {
     }, { tag });
   }
 
-  // insert puts token as a chip at the caret, or at the end.
-  insert(token) {
+  // insert puts an attachment's chip, label then tail (token), at the caret or
+  // at the end, unless the text already holds one for its ref.
+  insert(label, tail) {
     const L = this.L;
     this.editor.update(() => {
+      if (L.$getRoot().getTextContent().includes(tail)) return;
       let s = L.$getSelection();
       if (!L.$isRangeSelection(s)) {
         L.$getRoot().selectEnd();
         s = L.$getSelection();
       }
-      s.insertNodes([new this.Chip(token).setMode('token'), L.$createTextNode(' ')]);
+      s.insertNodes([new this.Chip(label + tail).setMode('token'), L.$createTextNode(' ')]);
     }, { tag: L.HISTORY_PUSH_TAG });
   }
 

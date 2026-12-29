@@ -99,7 +99,10 @@ func TestBashExecutor(t *testing.T) {
 		}
 		t.Skipf("no bash on this lane: %v", err)
 	}
-	s, err := local.New(context.Background(), local.Config{}, nil)
+	// The limits are not under test, here and in TestDescendantHoldingStdout: the
+	// stage is this test binary started again, which can take longer than the
+	// product's 5 s on a loaded host.
+	s, err := local.New(context.Background(), local.Config{ProbeTimeout: time.Minute, LaunchTimeout: time.Minute}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -149,7 +152,7 @@ func TestDescendantHoldingStdout(t *testing.T) {
 		}
 		t.Skipf("no bash on this lane: %v", err)
 	}
-	s, err := local.New(context.Background(), local.Config{}, nil)
+	s, err := local.New(context.Background(), local.Config{ProbeTimeout: time.Minute, LaunchTimeout: time.Minute}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -166,6 +169,9 @@ func TestDescendantHoldingStdout(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		// Start returns after the confirmed start, so the bound below leaves out
+		// the stage's start-up, which o.Duration includes.
+		launched := time.Now()
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		t.Cleanup(cancel)
 		t.Cleanup(func() { _, _ = x.Stop(ctx, nil) })
@@ -176,7 +182,7 @@ func TestDescendantHoldingStdout(t *testing.T) {
 		if o.Kind != shellexec.Exited || o.ExitCode != code || o.Err != nil {
 			t.Fatalf("%q: Outcome = %+v, want exited %d with the tree stopped", cmd, o, code)
 		}
-		if o.Duration >= 15*time.Second {
+		if time.Since(launched) >= 15*time.Second {
 			t.Fatalf("%q: took %v: the descendant held the outcome back", cmd, o.Duration)
 		}
 		if got := strings.TrimSpace(string(o.Stdout.Tail)); got != "hi" {

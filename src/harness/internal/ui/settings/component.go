@@ -16,6 +16,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/connect/mcp/oauth"
 	connweb "github.com/smartpcr/agent-plugin/src/harness/internal/connect/web"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/context/skill"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/delegate/subagent"
 	settingroutes "github.com/smartpcr/agent-plugin/src/harness/internal/host/routes/settings"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/sharing"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/stream"
@@ -30,6 +31,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/connectionspage"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/keyhelp"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/product"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/settingspage"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/theme"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/wire/plugin"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/world/sandbox"
@@ -127,6 +129,8 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 		},
 		Audit: ctx.Logger().Warnf,
 	}
+	settingspage.Offer(RestartCard)
+	d.Restart = restartDeps(ctx)
 	hub, err := stream.Key.Get(ctx)
 	if err != nil {
 		return err
@@ -142,6 +146,7 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 	}
 	all := append([]web.Route{Route(d)}, ProviderRoutes(d)...)
 	all = append(all, PluginRoutes(d)...)
+	all = append(all, settingspage.Routes(d.Restart)...)
 	all = append(all, ConnectionRoutes(d)...)
 	all = append(all, ConnectionAccountRoutes(d)...)
 	for _, r := range append(all, PermissionRoutes(d)...) {
@@ -152,6 +157,45 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, _ cordis.None) err
 	_, err = settingroutes.ViewKey.Provide(ctx, Cards)
 	return err
 }, cordis.WithInject(web.Key.Name(), stream.Key.Name()))
+
+// RestartCard is the first written card (P-20): the subagent tree bounds of
+// subagent.Config, which the manager reads only at load, so each is saved by
+// preview then apply and restarts the manager and every entry that injects it.
+var RestartCard = settingspage.Card{Entry: subagent.Name, Fields: []settingspage.Field{
+	{Path: "config.maxActive", Restart: true},
+	{Path: "config.maxDepth", Restart: true},
+	{Path: "config.maxStartsPerTree", Restart: true},
+	{Path: "config.noticeMaxBytes", Restart: true},
+}}
+
+// restartCards draws the written cards over d.Restart; nothing while no config
+// service runs.
+func (d Deps) restartCards(rq ui.Req) (ui.SafeHTML, error) {
+	if d.Restart.Config == nil || d.Restart.Cards == nil {
+		return ui.SafeHTML{}, nil
+	}
+	cfg, ok := d.Restart.Config()
+	if !ok {
+		return ui.SafeHTML{}, nil
+	}
+	return settingspage.Forms(rq, cfg, d.Restart.Cards())
+}
+
+// restartDeps are the restart preview and apply routes' reads: the running
+// config service, as the plugin listing reads it, and the written cards.
+func restartDeps(ctx *cordis.Context) settingspage.Deps {
+	return settingspage.Deps{
+		Config: func() (settingspage.Config, bool) {
+			live, ok := plugins.LiveKey.Lookup(ctx)
+			if !ok || live.Config == nil {
+				return nil, false
+			}
+			cfg, ok := live.Config.(settingspage.Config)
+			return cfg, ok
+		},
+		Cards: settingspage.Written,
+	}
+}
 
 // exposed is the sandbox's gap list on this machine, probed once per load as
 // /about does; false while no sandbox service is running.

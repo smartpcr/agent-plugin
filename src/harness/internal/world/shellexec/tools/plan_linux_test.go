@@ -36,7 +36,9 @@ import (
 //dsh:test DH-T-JOBS-27
 func TestPlanModeWriteFailsUnderBubblewrap(t *testing.T) {
 	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
-	sb, err := local.New(bg, local.Config{}, []local.Backend{local.Bwrap()})
+	// The limits are not under test: the stage is this test binary started again,
+	// which can take longer than the product's 5 s on a loaded host.
+	sb, err := local.New(bg, local.Config{ProbeTimeout: time.Minute, LaunchTimeout: time.Minute}, []local.Backend{local.Bwrap()})
 	if err != nil {
 		t.Fatal(err)
 	}
