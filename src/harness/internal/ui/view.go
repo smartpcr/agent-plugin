@@ -55,7 +55,7 @@ func Register[T any](name string, set *template.Template) View[T] {
 	byLang.m = map[string]*template.Template{}
 	return View[T]{name: name, render: func(env Req, data T) (SafeHTML, error) {
 		lang := env.Lang
-		if !slices.Contains(Langs, lang) {
+		if !slices.Contains(Offered(), lang) {
 			// T falls back to English for a language the catalogue lacks.
 			lang = DefaultLang
 		}

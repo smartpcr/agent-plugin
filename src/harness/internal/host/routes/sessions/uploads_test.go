@@ -4,16 +4,22 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"image"
 	"image/color"
+	"image/jpeg"
 	"image/png"
+	"io"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"strings"
 	"sync"
 	"testing"
+	"testing/iotest"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/conversation"
@@ -21,10 +27,14 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/web"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/llm/vocab"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/event"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/session/query"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/session/store"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/attachments"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/blob"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/storage/home"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/toolcard"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/transcript"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/util/herr"
 )
 
@@ -136,6 +146,17 @@ func TestUploadOneChipPerFileThroughAdmission(t *testing.T) {
 	if get.Code != http.StatusOK || !bytes.Equal(get.Body.Bytes(), text) {
 		t.Fatalf("read back: %d, %d bytes", get.Code, get.Body.Len())
 	}
+	if cd := get.Header().Get("Content-Disposition"); cd != "" {
+		t.Fatalf("an inline read carries Content-Disposition %q", cd)
+	}
+	// The gallery's download link (DH-D-UICHAT-9): the same bytes, saved under
+	// the name it asks for.
+	dl := httptest.NewRecorder()
+	routes.ServeHTTP(dl, httptest.NewRequest(http.MethodGet, "/sessions/s1/attachments/"+out.Attachments[0].Ref+"?download=plan+%C3%A9.txt", nil))
+	if cd := dl.Header().Get("Content-Disposition"); dl.Code != http.StatusOK || !bytes.Equal(dl.Body.Bytes(), text) ||
+		cd != `attachment; filename*=utf-8''plan%20%C3%A9.txt` {
+		t.Fatalf("download: %d, Content-Disposition %q", dl.Code, cd)
+	}
 	if rec := postUpload(routes, []file{{"cut.txt", text}}, true); rec.Code != http.StatusBadRequest {
 		t.Fatalf("cut body: %d %s, want 400", rec.Code, rec.Body)
 	}
@@ -224,6 +245,82 @@ func TestUploadIsReferencedOnlyOnceSent(t *testing.T) {
 	}
 	if ok, _ := a.Referenced(bg, "s2", sent.Ref); ok {
 		t.Fatal("s2 references an upload it never made")
+	}
+}
+
+// An image a tool returned as an image part (read_image, a screenshot, an
+// office render) was never uploaded, yet the page's gallery draws it and its
+// URL answers the stored bytes. The ref stays unknown through another session,
+// and one a result only names in its text is unknown too.
+func TestToolResultImageIsDrawnAndServed(t *testing.T) {
+	l := home.New(t.TempDir())
+	if err := home.Ensure(l); err != nil {
+		t.Fatal(err)
+	}
+	as := must(attachments.New(must(blob.New(l)), attachments.Config{MaxFileBytes: 1 << 20}))
+	shot := must(as.SaveImage(bg, "shot.png", bytes.NewReader(pngOf(t, 4, 4)), attachments.DefaultImageLimits))
+	ref := shot.Ref.String()
+	named := must(as.SaveFile(bg, "secret.txt", strings.NewReader("secret"))).Ref.String()
+
+	r := root(t)
+	st, svc := seed(t, r, "reply")
+	if err := must(svc.Create(bg, nil, session.CreateOptions{Header: session.Header{ID: "s2", Cwd: t.TempDir()}})).Close(bg); err != nil {
+		t.Fatal(err)
+	}
+	h, _, err := svc.Open(bg, nil, "s1", session.OpenOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	use := must(vocab.RestoreMessage("a2", vocab.RoleAssistant, nil, vocab.ToolUseBlock("c1", "read_image", json.RawMessage(`{}`))))
+	result := must(vocab.RestoreMessage("t1", vocab.RoleTool, nil, vocab.ToolResultBlock("c1", false,
+		vocab.TextPart("[secret.txt](dsh-attachment:"+named+")"), vocab.ImagePart(shot.MediaType, ref))))
+	must(h.AppendGroup(bg, []event.Draft{
+		must(event.TurnStartType.Draft(event.TurnStart{Turn: 2})),
+		must(event.StepStartType.Draft(event.StepStart{Turn: 2, Step: 1})),
+		must(event.AssistantMessage.Draft(event.Append(), event.AssistantMessagePayload{Message: use})),
+		must(event.ToolCall.Draft(event.ToolCallPayload{CallID: "c1", Name: "read_image", Arguments: `{}`})),
+		must(event.ToolResult.Draft(event.Append(), event.ToolResultPayload{CallID: "c1", Message: result})),
+	}))
+	if err := h.Close(bg); err != nil {
+		t.Fatal(err)
+	}
+
+	q := query.New(st)
+	at := sessions.StoreAttachments(as, must(sessions.OpenOwners(bg, st)))
+	tr := transcript.New(transcript.Options{Query: func() (*query.Service, bool) { return q, true }})
+	must(tr.Define(toolcard.Def()))
+	routes := table(t, r, sessions.Deps{
+		Query:       func() (*query.Service, bool) { return q, true },
+		Store:       func() (store.Store, bool) { return st, true },
+		Attachments: func() (sessions.Attachments, bool) { return at, true },
+		Transcript:  func() (*transcript.Service, bool) { return tr, true },
+	}, access.Stores{Sessions: q}, nil)
+	get := func(path string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		routes.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		return rec
+	}
+
+	page := get("/sessions/s1").Body.String()
+	_, src, ok := strings.Cut(page, `<img class="fa-thumb" src="`)
+	if !ok {
+		t.Fatalf("the page draws no gallery image:\n%s", page)
+	}
+	src, _, _ = strings.Cut(src, `"`)
+	if want := "/sessions/s1/attachments/" + ref; src != want {
+		t.Fatalf("the gallery image is %q, want %q", src, want)
+	}
+	if rec := get("/sessions/s2/attachments/" + ref); rec.Code != http.StatusNotFound {
+		t.Fatalf("through s2: %d, want 404", rec.Code)
+	}
+	if rec := get("/sessions/s1/attachments/" + named); rec.Code != http.StatusNotFound {
+		t.Fatalf("a ref only the result's text names: %d, want 404", rec.Code)
+	}
+	if rec := get(src); rec.Code != http.StatusOK || !bytes.Equal(rec.Body.Bytes(), pngOf(t, 4, 4)) {
+		t.Fatalf("the gallery image: %d, %d bytes", rec.Code, rec.Body.Len())
+	}
+	if rec := get("/sessions/s2/attachments/" + ref); rec.Code != http.StatusNotFound {
+		t.Fatalf("through s2 after s1 read it: %d, want 404", rec.Code)
 	}
 }
 
@@ -387,4 +484,211 @@ func (d *recordingDrafts) list() []string {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return append([]string(nil), d.refs...)
+}
+
+func postAttach(routes *web.Routes, ref, name string) *httptest.ResponseRecorder {
+	fields := url.Values{web.TokenField: {"form-p1"}, "ref": {ref}, "name": {name}}
+	req := httptest.NewRequest(http.MethodPost, "/sessions/s1/attachments", strings.NewReader(fields.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Origin", uploadOrigin)
+	req.Header.Set("Accept", "application/json")
+	rec := httptest.NewRecorder()
+	routes.ServeHTTP(rec, req)
+	return rec
+}
+
+// A gallery file dropped on the composer is staged by reference through
+// session.attach (DH-D-UICHAT-9): the draft lists the ref the session holds and
+// no bytes are uploaded; a ref the session does not hold is 404, and one whose
+// stored bytes no longer verify is refused, both leaving the draft as it was.
+//
+//dsh:test DH-T-UICHAT-17
+func TestAttachByReferenceStagesWithoutUpload(t *testing.T) {
+	routes, as, drafts, _ := uploadRig(t)
+	rec := postUpload(routes, []file{{"plan.txt", []byte("the plan")}, {"old.txt", []byte("old notes")}}, false)
+	var up struct{ Attachments []sessions.Attachment }
+	if err := json.Unmarshal(rec.Body.Bytes(), &up); err != nil || len(up.Attachments) != 2 {
+		t.Fatalf("upload: %d %s", rec.Code, rec.Body)
+	}
+	plan, old := up.Attachments[0], up.Attachments[1]
+	rec = postAttach(routes, plan.Ref, "plan.txt")
+	var got struct{ Attachments []sessions.Attachment }
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || rec.Code != http.StatusOK ||
+		len(got.Attachments) != 1 || got.Attachments[0] != (sessions.Attachment{Ref: plan.Ref, Name: "plan.txt", Size: 8}) {
+		t.Fatalf("attach: %d %s", rec.Code, rec.Body)
+	}
+	if l := drafts.list(); len(l) != 3 || l[2] != plan.Ref {
+		t.Fatalf("draft lists %q, want the uploads then %s again", l, plan.Ref)
+	}
+	if rec := postAttach(routes, "file:"+strings.Repeat("0", 64), "x.txt"); rec.Code != http.StatusNotFound {
+		t.Fatalf("unknown ref: %d %s, want 404", rec.Code, rec.Body)
+	}
+	overwrite(t, as, old.Ref, []byte("OLD notes"))
+	if rec := postAttach(routes, old.Ref, "old.txt"); rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("unreadable object: %d %s, want 422", rec.Code, rec.Body)
+	}
+	if l := drafts.list(); len(l) != 3 {
+		t.Fatalf("refused attaches listed on the draft: %q", l)
+	}
+}
+
+// overwrite replaces the stored bytes of ref behind the store's back.
+func overwrite(t *testing.T, as *attachments.Store, ref string, data []byte) {
+	t.Helper()
+	r, _ := attachments.ParseRef(ref)
+	path, _ := as.HostPath(attachments.FileRef{Ref: r})
+	if err := os.Chmod(path, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Stored bytes that no longer verify, whether changed, cut or longer, are
+// refused by every read of the attachment, and none of them is sent (P-206
+// item 4).
+//
+//dsh:test DH-T-UICHAT-17
+func TestDamagedAttachmentIsNeverSent(t *testing.T) {
+	routes, as, _, _ := uploadRig(t)
+	pic := pngOf(t, 4, 4)
+	rec := postUpload(routes, []file{{"old.txt", []byte("old notes")}, {"dot.png", pic}}, false)
+	var up struct{ Attachments []sessions.Attachment }
+	if err := json.Unmarshal(rec.Body.Bytes(), &up); err != nil || len(up.Attachments) != 2 {
+		t.Fatalf("upload: %d %s", rec.Code, rec.Body)
+	}
+	changed := bytes.Clone(pic)
+	changed[len(changed)-1] ^= 1
+	for _, c := range []struct {
+		name, ref, query string
+		data             []byte
+	}{
+		{"download, changed", up.Attachments[0].Ref, "?download=old.txt", []byte("OLD notes")},
+		{"download, cut", up.Attachments[0].Ref, "?download=old.txt", []byte("old")},
+		{"download, longer", up.Attachments[0].Ref, "?download=old.txt", []byte("old notes and more")},
+		{"inline, changed", up.Attachments[0].Ref, "", []byte("OLD notes")},
+		{"png variant, changed", up.Attachments[1].Ref, "?variant=png", changed},
+	} {
+		overwrite(t, as, c.ref, c.data)
+		get := httptest.NewRecorder()
+		routes.ServeHTTP(get, httptest.NewRequest(http.MethodGet, "/sessions/s1/attachments/"+c.ref+c.query, nil))
+		if get.Code != http.StatusUnprocessableEntity || bytes.Contains(get.Body.Bytes(), c.data) || get.Header().Get("Content-Disposition") != "" {
+			t.Errorf("%s: %d %q %q, want 422 without the bytes", c.name, get.Code, get.Header().Get("Content-Disposition"), get.Body)
+		}
+	}
+}
+
+// faultyStore is an attachment store whose reads fail: Open with open when it
+// is set, else the opened body with read.
+type faultyStore struct {
+	sessions.Attachments
+	open, read error
+}
+
+func (s faultyStore) Open(context.Context, session.ID, string) (string, io.ReadCloser, error) {
+	if s.open != nil {
+		return "", nil, s.open
+	}
+	return "", io.NopCloser(iotest.ErrReader(s.read)), nil
+}
+
+// A host fault while a stored attachment is read is a logged server error, not
+// a malformed upload: neither session.attach nor session.attachment has an
+// upload body.
+//
+//dsh:test DH-T-UICHAT-17
+func TestStoredAttachmentReadFaultIsAServerError(t *testing.T) {
+	fault := errors.New("disk fault")
+	readFailed := herr.Wrap(blob.ReasonReadFailed, fault, "blob: read")
+	for _, c := range []struct {
+		name  string
+		store faultyStore
+	}{
+		{"open fails", faultyStore{open: readFailed}},
+		{"read fails", faultyStore{read: readFailed}},
+		{"ownership lookup fails", faultyStore{open: fault}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := root(t)
+			st, _ := seed(t, r, "reply")
+			q := query.New(st)
+			drafts := &recordingDrafts{}
+			var logged []string
+			d := sessions.Deps{
+				Query:       func() (*query.Service, bool) { return q, true },
+				Attachments: func() (sessions.Attachments, bool) { return c.store, true },
+				Drafts:      func() (sessions.Drafts, bool) { return drafts, true },
+				Log:         func(format string, args ...any) { logged = append(logged, fmt.Sprintf(format, args...)) },
+			}
+			routes := table(t, r, d, access.Stores{Sessions: q}, func() string { return uploadOrigin })
+			routes.SetActivator(sessions.Activator(d))
+			ref := "file:" + strings.Repeat("0", 64)
+
+			get := httptest.NewRecorder()
+			routes.ServeHTTP(get, httptest.NewRequest(http.MethodGet, "/sessions/s1/attachments/"+ref, nil))
+			for i, rec := range []*httptest.ResponseRecorder{get, postAttach(routes, ref, "x.txt")} {
+				if rec.Code != http.StatusInternalServerError || strings.Contains(rec.Body.String(), "upload") {
+					t.Errorf("%s: %d %s, want 500 that names no upload", []string{"get", "attach"}[i], rec.Code, rec.Body)
+				}
+			}
+			if len(logged) != 2 || !strings.Contains(logged[0], "disk fault") || !strings.Contains(logged[1], "disk fault") {
+				t.Errorf("logged %q, want the fault once for each request", logged)
+			}
+			if l := drafts.list(); len(l) != 0 {
+				t.Errorf("draft lists %q after a failed attach", l)
+			}
+		})
+	}
+}
+
+// The gallery's copy reads an image as host-made PNG (DH-ADR-UICHAT-9): a JPEG
+// attachment answers ?variant=png as image/png of the same size; a file that is
+// not an image is refused (422).
+//
+//dsh:test DH-T-UICHAT-17
+func TestAttachmentPNGVariantForCopy(t *testing.T) {
+	routes, _, _, _ := uploadRig(t)
+	var jb bytes.Buffer
+	if err := jpeg.Encode(&jb, image.NewRGBA(image.Rect(0, 0, 6, 4)), nil); err != nil {
+		t.Fatal(err)
+	}
+	var tailed bytes.Buffer
+	if err := png.Encode(&tailed, image.NewRGBA(image.Rect(0, 0, 3, 3))); err != nil {
+		t.Fatal(err)
+	}
+	tailed.WriteString("<script>alert(1)</script>")
+	rec := postUpload(routes, []file{{"photo.jpg", jb.Bytes()}, {"plan.txt", []byte("the plan")}, {"tail.png", tailed.Bytes()}}, false)
+	var up struct{ Attachments []sessions.Attachment }
+	if err := json.Unmarshal(rec.Body.Bytes(), &up); err != nil || len(up.Attachments) != 3 {
+		t.Fatalf("upload: %d %s", rec.Code, rec.Body)
+	}
+	get := httptest.NewRecorder()
+	routes.ServeHTTP(get, httptest.NewRequest(http.MethodGet, "/sessions/s1/attachments/"+up.Attachments[0].Ref+"?variant=png", nil))
+	if get.Code != http.StatusOK || get.Header().Get("Content-Type") != "image/png" {
+		t.Fatalf("png variant: %d %q", get.Code, get.Header().Get("Content-Type"))
+	}
+	img, err := png.Decode(get.Body)
+	if err != nil || img.Bounds() != image.Rect(0, 0, 6, 4) {
+		t.Fatalf("png variant decodes as %v, %v; want 6x4", img, err)
+	}
+	tail := httptest.NewRecorder()
+	routes.ServeHTTP(tail, httptest.NewRequest(http.MethodGet, "/sessions/s1/attachments/"+up.Attachments[2].Ref+"?variant=png", nil))
+	if tail.Code != http.StatusOK || bytes.Contains(tail.Body.Bytes(), []byte("script")) {
+		t.Fatalf("png variant of a PNG with bytes after its end: %d %q", tail.Code, tail.Body)
+	}
+	for query, typ := range map[string]string{"?variant=png": "image/png", "?download=tail.png": "application/octet-stream"} {
+		rq := httptest.NewRequest(http.MethodGet, "/sessions/s1/attachments/"+up.Attachments[2].Ref+query, nil)
+		rq.Header.Set("Range", "bytes=0-1,4-5")
+		ranged := httptest.NewRecorder()
+		routes.ServeHTTP(ranged, rq)
+		if ranged.Code != http.StatusOK || ranged.Header().Get("Content-Type") != typ {
+			t.Errorf("%s with two ranges: %d %q, want the whole file as %s", query, ranged.Code, ranged.Header().Get("Content-Type"), typ)
+		}
+	}
+	txt := httptest.NewRecorder()
+	routes.ServeHTTP(txt, httptest.NewRequest(http.MethodGet, "/sessions/s1/attachments/"+up.Attachments[1].Ref+"?variant=png", nil))
+	if txt.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("png variant of a text file: %d %s, want 422", txt.Code, txt.Body)
+	}
 }
