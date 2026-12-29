@@ -1,4 +1,4 @@
-# zh: 45 namespaces, 1065 keys
+# zh: 45 namespaces, 1070 keys
 
 [attention] 3
 attention.approval
@@ -396,7 +396,7 @@ preview.sheets
 preview.stale
 preview.too-large
 
-[product] 46
+[product] 49
 product.about
 product.about.commit
 product.about.exposed
@@ -409,6 +409,7 @@ product.about.peer-rule
 product.about.profile
 product.about.release
 product.browser
+product.dismiss
 product.gone
 product.install-hint
 product.notify.off
@@ -419,7 +420,9 @@ product.notify.turn-off
 product.notify.turn-on
 product.plain
 product.safe
+product.sign-in
 product.sign-out
+product.sign-out-all
 product.stop
 product.stop.agents
 product.stop.confirm
@@ -761,11 +764,13 @@ share.unlabelled
 share.until
 share.waiting
 
-[shell] 6
+[shell] 8
 shell.aside
 shell.nav
 shell.notices
 shell.product
+shell.release.changed
+shell.release.reload
 shell.skip
 shell.unavailable
 

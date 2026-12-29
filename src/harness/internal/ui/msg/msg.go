@@ -176,6 +176,8 @@ const (
 	ShellAside           Key = "shell.aside"
 	ShellNotices         Key = "shell.notices"
 	ShellUnavailable     Key = "shell.unavailable"
+	ShellReleaseChanged  Key = "shell.release.changed"
+	ShellReleaseReload   Key = "shell.release.reload"
 	SessionsTitleHome    Key = "sessions.title.home"
 	SessionsTitleSession Key = "sessions.title.session"
 )
@@ -1314,6 +1316,9 @@ const (
 	ProductNotifyTestText Key = "product.notify.test-title"
 	ProductInstallHint    Key = "product.install-hint"
 	ProductSignOut        Key = "product.sign-out"
+	ProductSignIn         Key = "product.sign-in"
+	ProductSignOutAll     Key = "product.sign-out-all"
+	ProductDismiss        Key = "product.dismiss"
 )
 
 // The read-only session share's owner badge, viewer banner, panel and list
@@ -1372,7 +1377,7 @@ var keys = []Key{
 	ConversationFailureTimeout, ConversationFailureTransport, ConversationFailureStreamClosed,
 	ConversationInvalid, ConversationNotContinuable, ConversationNotAvailableYet, ConversationUnknownModel, ConversationSubagentSession,
 	ConversationWriterHeld, ConversationNotFound, ConversationPreset, ConversationInternal,
-	ShellProduct, ShellSkip, ShellNav, ShellAside, ShellNotices, ShellUnavailable, SessionsTitleHome, SessionsTitleSession,
+	ShellProduct, ShellSkip, ShellNav, ShellAside, ShellNotices, ShellUnavailable, ShellReleaseChanged, ShellReleaseReload, SessionsTitleHome, SessionsTitleSession,
 	KitClose, KitCancel, KitCopy, KitCopied, KitMoreActions, KitShowMore, KitFilter, KitResults, KitUnavailable, KitNoActions, KitDockClose, KitDockSplit, KitDockMerge, KitDockMove, KitDockOneTab, KitMoreFor, KitMenuFailed,
 	RenderTruncated,
 	InventoryTitle, InventoryComponents, InventoryColumnComponent, InventoryColumnKind, InventoryColumnName,
@@ -1517,6 +1522,7 @@ var keys = []Key{
 	ProductAboutHome, ProductAboutOrigin, ProductAboutMode, ProductStop, ProductStopUnknown, ProductStopRunning,
 	ProductStopIdle, ProductStopConfirm, ProductStopping, ProductBrowser, ProductNotifyOn, ProductNotifyOff,
 	ProductNotifyTurnOn, ProductNotifyTurnOff, ProductNotifyTest, ProductNotifyTestText, ProductInstallHint, ProductSignOut,
+	ProductSignIn, ProductSignOutAll, ProductDismiss,
 	ProductStopAgents, ProductStopQueued, ProductStopJobs, ProductStopSchedules, ProductStopFailed, ProductStopUnread, AttentionApproval, AttentionQuestion, AttentionTurn, ProductAboutPeerRule,
 	ProductAboutExposed, ProductAboutExposedNo, ProductAboutNotices,
 	ShareBadge, ShareBanner, ShareUntil, ShareJoined, ShareWaiting, ShareStop, ShareAction, ShareElsewhere, ShareUnlabelled, SharePanelTitle, ShareExposure, ShareNotRedacted, ShareInvite, ShareLabel, ShareLifetime, ShareAcknowledge, ShareCreate, ShareLocal, ShareLive, ShareNone, ShareListTitle, ShareAudit, ShareOpen, ShareEnded,

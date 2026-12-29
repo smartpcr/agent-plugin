@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/go/cordis"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/boot/launch"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/sharing"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/telemetry/otlplog"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/human/secret"
@@ -112,6 +113,89 @@ func TestComponentResumesAnAuthorisedUploadAtLoad(t *testing.T) {
 	}
 	if it := Item(); it.Name != Name || it.Component != Component || !slices.Equal(it.Provides, []string{Key.Name()}) {
 		t.Fatalf("catalogue item %+v", it)
+	}
+}
+
+// askedApp is a launch app that says when its readiness was asked for.
+type askedApp struct {
+	*launch.Control
+	once  sync.Once
+	asked chan struct{}
+}
+
+func (a *askedApp) Ready() <-chan struct{} {
+	a.once.Do(func() { close(a.asked) })
+	return a.Control.Ready()
+}
+
+// listedStore is a session store that says when its sessions were listed.
+type listedStore struct {
+	store.Store
+	once   sync.Once
+	listed chan struct{}
+}
+
+func (s *listedStore) List(ctx context.Context, q store.Query) (store.Page, error) {
+	s.once.Do(func() { close(s.listed) })
+	return s.Store.List(ctx, q)
+}
+
+// Reading a stored session seals the fold registry, so session.upload reads
+// none while the launch still loads components: given a home with a stored
+// session, when the component has loaded and the launch is not ready, the
+// sessions are not listed and a later component registers its fold; once the
+// launch is ready they are listed.
+func TestComponentResumesOnlyOnceTheLaunchIsReady(t *testing.T) {
+	r := newRig(t)
+	app := &askedApp{Control: launch.NewApp(), asked: make(chan struct{})}
+	st := &listedStore{Store: r.db, listed: make(chan struct{})}
+	folds := views.New()
+	root := cordis.New()
+	root.Loggers().ClearExporters()
+	t.Cleanup(root.Dispose)
+	for _, provide := range []func() error{
+		func() error { _, err := launch.AppKey.Provide(root, app); return err },
+		func() error { _, err := home.Key.Provide(root, r.home); return err },
+		func() error { _, err := session.Key.Provide(root, r.sessions); return err },
+		func() error { _, err := session.StoreKey.Provide(root, st); return err },
+		func() error { _, err := views.Key.Provide(root, folds); return err },
+		func() error { _, err := sharing.ConfiguredKey.Provide(root, r.gate); return err },
+		func() error { _, err := otlplog.Key.Provide(root, r.exporter); return err },
+		func() error { _, err := kv.DBKey.Provide(root, kv.DB(r.db)); return err },
+	} {
+		if err := provide(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f, err := root.Use(Component, ComponentConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Wait(); err != nil {
+		t.Fatalf("session.upload: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(bg, 10*time.Second)
+	defer cancel()
+	select {
+	case <-app.asked:
+	case <-ctx.Done():
+		t.Fatal("session.upload does not wait for the launch to be ready")
+	}
+	select {
+	case <-st.listed:
+		t.Fatal("the stored sessions were listed before the launch was ready")
+	default:
+	}
+	late := views.Definition[int]{Key: "late", Version: 1, Init: func(session.Header) int { return 0 },
+		Apply: func(n int, _ event.Event) (int, bool) { return n, false }}
+	if _, err := views.Register(folds, late); err != nil {
+		t.Fatalf("a component loading after session.upload: %v", err)
+	}
+	app.MarkReady()
+	select {
+	case <-st.listed:
+	case <-ctx.Done():
+		t.Fatal("the stored sessions are not listed once the launch is ready")
 	}
 }
 

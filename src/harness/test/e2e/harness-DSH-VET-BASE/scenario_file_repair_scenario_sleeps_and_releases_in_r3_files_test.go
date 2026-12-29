@@ -111,6 +111,39 @@ func vbNow(file string) string {
 	return file
 }
 
+// vbSplit maps a file to the one some of its declarations moved to after the
+// story, both relative to src/harness. The two together are judged as the one.
+var vbSplit = map[string]string{
+	"internal/testkit/web/lane_test.go": "internal/testkit/web/lane_run.go",
+}
+
+// vbWorktree is the worktree's text of file, named as the stage commits name
+// it, followed by the declarations vbSplit moved out of it.
+func vbWorktree(root, file string) (string, error) {
+	read := func(f string) (string, error) {
+		b, err := os.ReadFile(filepath.Join(root, "src", "harness", filepath.FromSlash(f)))
+		return strings.ReplaceAll(string(b), "\r\n", "\n"), err
+	}
+	text, err := read(vbNow(file))
+	if err != nil || vbSplit[file] == "" {
+		return text, err
+	}
+	moved, err := read(vbSplit[file])
+	if err != nil {
+		return "", err
+	}
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, vbSplit[file], moved, parser.ImportsOnly)
+	if err != nil {
+		return "", err
+	}
+	end := f.Name.End()
+	for _, d := range f.Decls {
+		end = d.End()
+	}
+	return text + "\n" + moved[fset.Position(end).Offset:], nil
+}
+
 // vbThen is the path the stage commits name file by, file being a path
 // relative to src/harness on the current tree.
 func vbThen(file string) string {
@@ -579,11 +612,9 @@ func (s *r3sState) baseAndHeadOfSeven() error {
 		}
 		// Branch HEAD as Forge prepared it: the worktree file the gate vets,
 		// so a later commit that weakens a wait is judged too.
-		b, err := os.ReadFile(filepath.Join(s.root, "src", "harness", filepath.FromSlash(vbNow(f))))
-		if err != nil {
+		if s.heads[1].files[f], err = vbWorktree(s.root, f); err != nil {
 			return err
 		}
-		s.heads[1].files[f] = strings.ReplaceAll(string(b), "\r\n", "\n")
 	}
 	return nil
 }

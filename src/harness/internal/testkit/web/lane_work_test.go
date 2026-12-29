@@ -217,6 +217,7 @@ var laneNarrated = regexp.MustCompile(`(?m)^(endpoint|token)=(\S+)\s*$`)
 // later `dsh tool call` presenting the job's token to the still-running host is
 // refused tools/token-rejected.
 func TestLaneStopsABackgroundWorkflowFromTheJobsList(t *testing.T) {
+	besideAnother(t)
 	const started = "The workflow is running in the background."
 	const noticed = "The background workflow was stopped."
 	// The check is the jobs list and the token, not confinement: the script
@@ -295,6 +296,7 @@ func TestLaneStopsABackgroundWorkflowFromTheJobsList(t *testing.T) {
 // section's poll redraws the cards; the subject typed so far, and its focus,
 // survive on the same document.
 func TestLaneBoardKeepsTheDraft(t *testing.T) {
+	besideAnother(t)
 	r := startLaneWith(t, "    - id: subagents\n      name: subagent.manager\n    - id: team.board\n      name: team.board\n")
 	if err := r.b.Viewport(1440, 900); err != nil {
 		t.Fatal(err)

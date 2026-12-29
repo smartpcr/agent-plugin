@@ -76,7 +76,7 @@ func TestPageGoldens(t *testing.T) {
 			// Only the ui/assets files may load, by src and with no body of their own.
 			scripts := regexp.MustCompile(`<script[^>]*>`).FindAllStringIndex(body, -1)
 			loaded := regexp.MustCompile(`<script src="/assets/[0-9a-f]{16}-[a-z.]+" integrity="sha384-(?:[A-Za-z0-9/]|&#43;){64}" defer></script>`).FindAllString(body, -1)
-			want := 2
+			want := 3
 			if partial {
 				want = 0
 			}

@@ -1,4 +1,4 @@
-# ja: 4 namespaces, 34 keys
+# ja: 5 namespaces, 39 keys
 
 [brand] 1
 brand.home
@@ -22,11 +22,18 @@ kit.results
 kit.show-more
 kit.unavailable
 
-[shell] 6
+[product] 3
+product.dismiss
+product.sign-in
+product.sign-out-all
+
+[shell] 8
 shell.aside
 shell.nav
 shell.notices
 shell.product
+shell.release.changed
+shell.release.reload
 shell.skip
 shell.unavailable
 

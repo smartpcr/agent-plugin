@@ -75,6 +75,7 @@ func (r *laneRun) cardOutput(t *testing.T, call string) string {
 // workflow that would run for minutes, and the person stops it from its node.
 // No tripwire fires.
 func TestLaneS48SessionWork(t *testing.T) {
+	besideAnother(t)
 	const childAnswer = "The lane child's answer is 48."
 	const reported = "The helper reported its answer."
 	r := startLaneEdits(t, laneS48WorkInsert, laneSandboxProbe, nil,
