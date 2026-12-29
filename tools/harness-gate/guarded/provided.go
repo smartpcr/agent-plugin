@@ -72,7 +72,8 @@ const (
 const ListVersions = "versions"
 
 // AccountClass is the class of the account id runs on, never the account: the
-// client's own sign-in, a provided test account, or none.
+// client's own sign-in, a provided test account, or acceptance.AccountClass's label
+// of a scenario without a credential: the records gate reads a bare "none" as unnamed.
 func (b Batch) AccountClass(id string) string {
 	if _, ok := RoutePreflight[id]; ok {
 		return "signed-in-route"
@@ -82,7 +83,7 @@ func (b Batch) AccountClass(id string) string {
 			return svc.Account
 		}
 	}
-	return "none"
+	return "none (keyless)"
 }
 
 // Unprovided splits run into what starts and, by service name, the IDs whose

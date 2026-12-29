@@ -244,7 +244,8 @@ func xfWideBase(t *testing.T, repo, base string) {
 // repository; the first session's worktree holds a commit and nothing else, the
 // second's an uncommitted file;
 // When the first session is archived; the third creates a worktree of a base with
-// many files and the host is killed while Git holds the new checkout's index; a
+// many files and the host is killed while Git holds the new checkout's index and
+// writes the files; a
 // new host starts on the same home; and the second session is deleted;
 // Then the first checkout is gone and its branch, with the commit, remains; the
 // second is there with its file, and the new host's log names the checkout, the file
@@ -324,6 +325,13 @@ func TestWorktreesOutliveArchiveDeleteAndCrash(t *testing.T) {
 		}
 
 		lostPath, lostBranch := xfCheckout(dirs[2], "killed")
+		// Found before the create: looking for the host and killing it through a
+		// shell takes seconds on a busy machine, in which Git writes every file.
+		pid := rcHostPID(t, host.h, s.Home)
+		victim, err := os.FindProcess(pid)
+		if err != nil {
+			t.Fatal(err)
+		}
 		// The answer never comes: the host dies first.
 		reqCtx, cancel := context.WithCancel(s.Context())
 		answered := make(chan struct{})
@@ -344,11 +352,17 @@ func TestWorktreesOutliveArchiveDeleteAndCrash(t *testing.T) {
 				resp.Body.Close()
 			}
 		}()
-		lock := filepath.Join(dirs[2], ".git", "worktrees", "killed", "index.lock")
-		if !pollUntil(2*time.Minute, 5*time.Millisecond, func() bool { return xcExists(lock) }) {
-			t.Fatalf("Git never held %s:\n%s", lock, host.h.output())
+		lock, first := filepath.Join(dirs[2], ".git", "worktrees", "killed", "index.lock"), filepath.Join(lostPath, "wide", "000")
+		if !pollUntil(2*time.Minute, 5*time.Millisecond, func() bool { return xcExists(lock) && xcExists(first) }) {
+			t.Fatalf("Git never held %s with %s made:\n%s", lock, first, host.h.output())
 		}
-		rcCrash(t, host.h, s.Home)
+		if err := victim.Kill(); err != nil {
+			t.Fatalf("killing the host (pid %d): %v", pid, err)
+		}
+		goneWithin(t, pid, "the killed host", 30*time.Second)
+		if !host.h.await(time.Minute) {
+			t.Errorf("the terminal host (pid %d) still runs a minute after its host (pid %d) was killed", host.h.pid(), pid)
+		}
 		release()
 		n := xfCount(lostPath)
 		t.Logf("evidence: DH-E-XFORGE-2 killed with %d of %d files checked out", n, xfFiles)

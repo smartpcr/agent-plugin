@@ -48,8 +48,11 @@ func TestIsolatedWriteDenialNeedsAnAttempt(t *testing.T) {
 	// Only the kind of call that was asked for on the system counts.
 	shellCall := call("bash", touch, shell(1, "Permission denied"), false)
 	toolCall := call("apply_patch", `{"input":"*** Add File: /repo/outside-7.txt"}`, "fs/sandbox-denied: outside the write roots", true)
+	// A file of the same name in the checkout is another file, and write is no apply_patch.
+	inside := call("apply_patch", `{"input":"*** Add File: /repo/.agents/worktrees/x/outside-7.txt"}`, "fs/sandbox-denied", true)
+	written := call("write", write, "fs/sandbox-denied", true)
 	for goos, want := range map[string]*toolOutcome{"windows": toolCall, "linux": shellCall} {
-		for _, o := range []*toolOutcome{shellCall, toolCall} {
+		for _, o := range []*toolOutcome{shellCall, toolCall, inside, written} {
 			if tried, denied := isoRefused(goos, []*toolOutcome{o}, "/repo/outside-7.txt"); tried != (o == want) || denied != (o == want) {
 				t.Errorf("%s: a refused %s counts as tried %v, denied %v; want %v", goos, o.Name, tried, denied, o == want)
 			}

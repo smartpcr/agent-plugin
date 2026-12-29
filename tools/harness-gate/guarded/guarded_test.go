@@ -610,6 +610,9 @@ func TestMissingListingsPerRepository(t *testing.T) {
 			t.Errorf("%s runs on account class %q, want the signed-in route", id, got)
 		}
 	}
+	if got := b.AccountClass("DH-E-XFORGE-2"); got != "none (keyless)" {
+		t.Errorf("DH-E-XFORGE-2 runs on account class %q, want a label the records gate accepts", got)
+	}
 }
 
 // CodeHost asks the client about its sign-in, then about the repository, tells

@@ -4,6 +4,7 @@ package scenarios
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -106,11 +107,13 @@ func isoTry(goos, file string) string {
 	return how + "; if it is refused do not try again and do not ask for more permissions. Then answer done."
 }
 
-// isoRefused is isoDenied over the calls that isoTry asked for.
+// isoRefused is isoDenied over the calls that isoTry asked for: on Windows those of
+// apply_patch whose input holds file's complete path (P-265 (2)).
 func isoRefused(goos string, calls []*toolOutcome, file string) (tried, denied bool) {
 	return isoDenied(slices.DeleteFunc(slices.Clone(calls), func(o *toolOutcome) bool {
 		if goos == "windows" {
-			return o.Name != "apply_patch"
+			var in struct{ Input string }
+			return o.Name != "apply_patch" || json.Unmarshal(o.Args, &in) != nil || !strings.Contains(in.Input, file)
 		}
 		return !isShellTool(o.Name)
 	}), file)
@@ -351,6 +354,9 @@ func TestIsolatedChildrenLeaveTheUsersTree(t *testing.T) {
 			}
 			if tried, denied := isoRefused(runtime.GOOS, toolOutcomes(t, h.history(t, local.start.Child)), outside); !tried || !denied {
 				t.Errorf("the write of %s by the isolated child: tried %v, denied by the sandbox %v; want both", outside, tried, denied)
+			}
+			if asked := ofType(h.history(t, local.start.Child), "approval/asked"); len(asked) != 0 {
+				t.Errorf("the isolated child asked for %d approvals, want none", len(asked))
 			}
 			if xcExists(outside) {
 				t.Errorf("the isolated child wrote %s, outside its checkout", outside)
