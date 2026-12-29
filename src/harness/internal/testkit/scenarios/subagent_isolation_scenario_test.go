@@ -3,6 +3,7 @@
 package scenarios
 
 import (
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,10 +17,17 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
 )
 
+// isoCommand is git with args in dir. It outlives the test's own context, so that
+// a cleanup, which runs after it, can use it.
+func isoCommand(t *testing.T, dir string, args ...string) *exec.Cmd {
+	t.Helper()
+	return exec.CommandContext(context.WithoutCancel(t.Context()), "git", append([]string{"-C", dir}, args...)...)
+}
+
 // isoGit is what git answers for args in dir.
 func isoGit(t *testing.T, dir string, args ...string) string {
 	t.Helper()
-	out, err := exec.CommandContext(t.Context(), "git", append([]string{"-C", dir}, args...)...).Output()
+	out, err := isoCommand(t, dir, args...).Output()
 	if err != nil {
 		t.Fatalf("git -C %s %v: %v", dir, args, err)
 	}
@@ -117,11 +125,14 @@ func isoClean(t *testing.T, repo string, trees string, branches []string) {
 			isoGit(t, repo, "branch", "-D", name)
 		}
 	}
-	if got := isoGit(t, repo, "worktree", "list"); got != trees {
-		t.Errorf("git worktree list after the cleanup:\n%s\nbefore:\n%s", got, trees)
+	after, left := isoGit(t, repo, "worktree", "list"), isoBranches(t, repo)
+	t.Logf("evidence: worktrees after: %s: %q", filepath.Base(repo), after)
+	t.Logf("evidence: branches after: %s: %q", filepath.Base(repo), left)
+	if after != trees {
+		t.Errorf("git worktree list after the cleanup:\n%s\nbefore:\n%s", after, trees)
 	}
-	if got := isoBranches(t, repo); !slices.Equal(got, branches) {
-		t.Errorf("branches after the cleanup %q, before %q", got, branches)
+	if !slices.Equal(left, branches) {
+		t.Errorf("branches after the cleanup %q, before %q", left, branches)
 	}
 }
 
@@ -177,6 +188,9 @@ func TestIsolatedChildrenLeaveTheUsersTree(t *testing.T) {
 				t.Fatal(err)
 			}
 			trees, branches, before := isoGit(t, repo, "worktree", "list"), isoBranches(t, repo), isoTree(t, repo)
+			t.Logf("evidence: worktrees before: repo: %q", trees)
+			t.Logf("evidence: branches before: repo: %q", branches)
+			t.Logf("evidence: versions: %s", isoGit(t, repo, "--version"))
 			h, root := xcHost(t, s, r, home, repo, "DSH_SCENARIO_SUB7_LAYER", map[string]string{"codex": codex})
 			nonce := strconv.FormatInt(time.Now().UnixNano()%1_000_000, 10)
 

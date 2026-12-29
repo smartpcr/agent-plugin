@@ -217,6 +217,7 @@ var SignIn = map[string]acceptance.Credential{
 	"DH-E-STORAGE-2": acceptance.CredentialClaude,
 	"DH-E-BOOT-5":    acceptance.CredentialClaude,
 	"DH-E-EXT-3":     acceptance.CredentialClaude,
+	"DH-E-XFORGE-4":  acceptance.CredentialClaude,
 }
 
 // NoReplay maps a guarded scenario whose contract counts only a signed-in
@@ -265,6 +266,8 @@ var RoutePreflight = map[string]string{
 	"DH-E-JOBS-2":    "claude-code",
 	"DH-E-BOOT-5":    "claude-code",
 	"DH-E-EXT-3":     "claude-code",
+	"DH-E-XFORGE-1":  "claude-code",
+	"DH-E-XFORGE-4":  "claude-code",
 }
 
 // The signed-in route preflight: the test, its file, and the variable that

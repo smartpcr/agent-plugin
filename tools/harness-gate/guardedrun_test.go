@@ -1000,6 +1000,47 @@ func TestGuardedBatch5214Provided(t *testing.T) {
 	}
 }
 
+// Batch 54.7 drops DH-E-XFORGE-3 when either test repository is not named and
+// then asks no code host; named both, each client is asked, and one that is not
+// signed in stops the batch.
+func TestGuardedBatch547Provided(t *testing.T) {
+	b := guarded.Batches["54.7"]
+	four := b.IDs[:4]
+	for _, tc := range []struct {
+		name, github, gitlab, signedOut string
+		run                             []string
+		asked                           int
+		log, err                        string
+	}{
+		{"neither", "", "", "", four, 0, "service:gitlab-test-repo: not asked", ""},
+		{"github alone", "o/scratch", "", "", four, 0, guarded.GitLabRepoInput + " is unset: nobody provided it; DH-E-XFORGE-3 start nothing", ""},
+		{"both", "o/scratch", "g/scratch", "", b.IDs, 4, "glab is signed in and sees the repository of " + guarded.GitLabRepoInput, ""},
+		{"signed out", "o/scratch", "g/scratch", "glab", nil, 3, "gh is signed in", "fail (preflight: gitlab-test-repo)"},
+	} {
+		asked := 0
+		g := &guardedRun{story: closure.M5Story, stage: "DH-S-54", lane: guarded.WSL, batch: &b, record: "r.txt",
+			runClient: func(_ context.Context, name string, _ ...string) error {
+				asked++
+				if name == tc.signedOut {
+					return errors.New("exit status 1")
+				}
+				return nil
+			}}
+		in := map[string]string{guarded.GitHubRepoInput: tc.github, guarded.GitLabRepoInput: tc.gitlab}
+		var w bytes.Buffer
+		run, err := g.provided(t.Context(), b.IDs, func(n string) (string, bool) { v, ok := in[n]; return v, ok }, &w)
+		if !slices.Equal(run, tc.run) || asked != tc.asked || !strings.Contains(w.String(), tc.log) || (err != nil) != (tc.err != "") || err != nil && !strings.Contains(err.Error(), tc.err) {
+			t.Errorf("%s: runs %v after %d questions (%v)\n%s", tc.name, run, asked, err, w.String())
+		}
+		if strings.Contains(w.String()+fmt.Sprint(err), "scratch") {
+			t.Errorf("%s: the repository is printed", tc.name)
+		}
+		if tc.name == "github alone" && (len(g.out) != 1 || g.out[0].Row != "dropped (environment unavailable: gitlab-test-repo)") {
+			t.Errorf("%s: recorded %+v", tc.name, g.out)
+		}
+	}
+}
+
 // A planned scenario that logged no listing its batch names fails the run.
 func TestGuardedBatch5214Listings(t *testing.T) {
 	b := guarded.Batches["52.14"]
@@ -1014,6 +1055,21 @@ func TestGuardedBatch5214Listings(t *testing.T) {
 	}
 	if err := g.listings(ev[1:]); err == nil || !strings.Contains(err.Error(), "DH-E-EXT-3 logged no listing") {
 		t.Errorf("a missing listing: %v", err)
+	}
+	// A route's subtest logs for its scenario; a test whose name only starts alike does not.
+	route, other := slices.Clone(ev), slices.Clone(ev)
+	for i := range ev {
+		route[i] = strings.Replace(ev[i], "TestIt: ", "TestIt/claude-code: ", 1)
+		other[i] = strings.Replace(ev[i], "TestIt: ", "TestItToo: ", 1)
+	}
+	if err := g.listings(route); err != nil {
+		t.Errorf("every listing logged by the route's subtest: %v", err)
+	}
+	if err := g.listings(other); err == nil {
+		t.Error("another test's listings count")
+	}
+	if v := g.versions("DH-E-EXT-3", append(other, "TestIt/claude-code: versions: git 2")); v != "git 2" {
+		t.Errorf("versions %q, want the subtest's", v)
 	}
 }
 

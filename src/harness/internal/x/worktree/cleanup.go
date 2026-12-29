@@ -49,14 +49,18 @@ type CleanupArgs struct {
 	Op      string
 	Status  CleanupStatus
 	Reason  string
+	// Files are those a checkout kept as ReasonDirty holds uncommitted, up to 20.
+	Files []string
+	// Commands are what removes the checkout and its branch by hand.
+	Commands []string
 }
 
 // CleanupChanged is the live event of a cleanup's progress.
 var CleanupChanged = cordis.NewEvent[CleanupArgs]("worktree.Cleanup")
 
-func (s *Seam) tell(o Op, st CleanupStatus) {
+func (s *Seam) tell(o Op, st CleanupStatus, files ...string) {
 	if s.d.OnCleanup != nil {
-		s.d.OnCleanup(CleanupArgs{Session: o.Session, Path: o.Path, Op: o.ID, Status: st, Reason: o.Reason})
+		s.d.OnCleanup(CleanupArgs{Session: o.Session, Path: o.Path, Op: o.ID, Status: st, Reason: o.Reason, Files: files, Commands: o.Commands()})
 	}
 }
 
@@ -113,7 +117,7 @@ func (s *Seam) clean(ctx context.Context, o Op, cause Cause) error {
 		s.tell(op, StatusRetained)
 		return nil
 	}
-	reason, err := s.remove(ctx, op)
+	reason, files, err := s.remove(ctx, op)
 	ctx = context.WithoutCancel(ctx)
 	switch {
 	case err != nil:
@@ -121,7 +125,7 @@ func (s *Seam) clean(ctx context.Context, o Op, cause Cause) error {
 		s.tell(op, StatusFailed)
 	case reason != "":
 		op.State, op.Reason = Retained, reason
-		s.tell(op, StatusRetained)
+		s.tell(op, StatusRetained, files...)
 	case cause == CauseDelete:
 		s.tell(op, StatusRemoved)
 		return s.j.drop(ctx, op.ID)
@@ -163,36 +167,37 @@ func (s *Seam) Unarchived(ctx context.Context, id session.ID) error {
 	}
 }
 
-// remove removes op's checkout, or says why it must stay. The branch always
+// remove removes op's checkout, or says why it must stay and, when that is
+// ReasonDirty, over which files. The branch always
 // stays: only a create that failed, or its Restore, takes back a branch.
-func (s *Seam) remove(ctx context.Context, op Op) (reason string, err error) {
+func (s *Seam) remove(ctx context.Context, op Op) (reason string, files []string, err error) {
 	if s.occupied(op, op.Session) {
-		return ReasonReferenced, nil
+		return ReasonReferenced, nil, nil
 	}
 	if _, err := os.Stat(op.Repository); errors.Is(err, os.ErrNotExist) {
-		return "", nil // the whole repository is gone, and its worktrees with it
+		return "", nil, nil // the whole repository is gone, and its worktrees with it
 	}
 	look, done, err := s.look(ctx, op)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	defer done()
 	if _, err := look.open(ctx, op.Repository); err != nil {
-		return "", err
+		return "", nil, err
 	}
 	if reason, gone, err := look.foreign(ctx, op); err != nil || gone || reason != "" {
-		return reason, err
+		return reason, nil, err
 	}
-	if dirty, err := look.dirty(ctx, op.Path); err != nil || dirty {
-		return ReasonDirty, err
+	if files, err := look.dirty(ctx, op.Path); err != nil || len(files) > 0 {
+		return ReasonDirty, files, err
 	}
 	admin, err := look.run(ctx, op.Path, "rev-parse", "--path-format=absolute", "--git-dir")
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	admin = filepath.Clean(filepath.FromSlash(admin))
 	if !same(filepath.Dir(admin), filepath.Join(op.CommonDir, "worktrees")) {
-		return ReasonUnregistered, nil
+		return ReasonUnregistered, nil, nil
 	}
 	req := sandbox.HelperRequest{Session: op.Session, Kind: HelperKind, Network: op.Network}
 	if runtime.GOOS == "windows" {
@@ -203,26 +208,26 @@ func (s *Seam) remove(ctx context.Context, op Op) (reason string, err error) {
 	}
 	p, err := s.d.Resolver.ForHelper(ctx, req)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	// Last, so that a session which came meanwhile counts too, and no other can.
 	free, busy, err := s.moves.Remove(ctx, op.Path, op.Session)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	if busy {
-		return ReasonReferenced, nil
+		return ReasonReferenced, nil, nil
 	}
 	defer free()
 	if used, err := s.referenced(ctx, op, op.Session); err != nil {
-		return "", err
+		return "", nil, err
 	} else if used {
-		return ReasonReferenced, nil
+		return ReasonReferenced, nil, nil
 	}
 	act := &git{cfg: s.cfg, sb: s.d.Sandbox, policy: p, noFilter: look.noFilter}
 	// Without --force Git itself refuses a worktree that turned dirty since.
 	_, err = act.run(ctx, op.Repository, "worktree", "remove", op.Path)
-	return "", err
+	return "", nil, err
 }
 
 // foreign is why what is at op's path is not the checkout op made, on op's

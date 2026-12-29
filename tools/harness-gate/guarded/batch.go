@@ -225,7 +225,31 @@ var Batches = map[string]Batch{
 			"DH-E-UISET-5":   {ListLinked, ListUnlinked, ListVersions},
 		},
 	},
+	// harness:DSH-M5 Stage 7.5 (e2e-scenarios.md "DH-S-54"): worktrees on real Git,
+	// isolated children, a session started in a worktree from a browser, and one
+	// pull and one merge request, whose test repositories a person provides.
+	"54.7": {
+		Step: "54.7", Story: closure.M5Story, Stage: "DH-S-54",
+		IDs:         []string{"DH-E-XFORGE-1", "DH-E-XFORGE-2", "DH-E-XFORGE-4", "DH-E-SUBAGENT-7", "DH-E-XFORGE-3"},
+		Lanes:       []Lane{WSL, Windows},
+		Environment: "scratch homes and Git repositories, pinned Chrome and the signed-in Claude Code route",
+		MacOS:       true,
+		SecretScan:  true,
+		Provided: map[string]ProvidedService{
+			"github-test-repo": {Input: GitHubRepoInput, IDs: []string{"DH-E-XFORGE-3"}, Account: "code host test account", Client: "gh"},
+			"gitlab-test-repo": {Input: GitLabRepoInput, IDs: []string{"DH-E-XFORGE-3"}, Account: "code host test account", Client: "glab"},
+		},
+		Listings: map[string][]string{
+			"DH-E-XFORGE-1":   worktreeListings,
+			"DH-E-XFORGE-2":   worktreeListings,
+			"DH-E-XFORGE-4":   worktreeListings,
+			"DH-E-SUBAGENT-7": worktreeListings,
+			"DH-E-XFORGE-3":   {ListPullRequest, ListMergeRequest, ListVersions},
+		},
+	},
 }
+
+var worktreeListings = []string{ListWorktreesBefore, ListBranchesBefore, ListWorktreesAfter, ListBranchesAfter, ListVersions}
 
 // InstallDir is the per-user folder the operator guide's install puts dsh.exe
 // in on Windows, under %LOCALAPPDATA% (DH-E-ELECTRONBUILDER-2).

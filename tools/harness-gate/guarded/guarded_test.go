@@ -1,6 +1,8 @@
 package guarded
 
 import (
+	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -508,6 +510,71 @@ func TestBatchOfDHS52(t *testing.T) {
 		}
 		if got := b.MissingListings(id, "TestIt", append(lines[1:], "TestOther: "+b.Listings[id][0]+": []")); !slices.Equal(got, b.Listings[id][:1]) {
 			t.Errorf("%s: missing %v, want %v", id, got, b.Listings[id][:1])
+		}
+	}
+}
+
+// The DH-S-54 batch runs the plan's IDs on both lanes and records the macOS rows
+// as not run; DH-E-XFORGE-3 starts only when both test repositories are named,
+// and is dropped once, for the first that is not.
+func TestBatchOfDHS54(t *testing.T) {
+	b := Batches["54.7"]
+	if want := closure.M5GuardedBatches["54.7"].Scenarios; !slices.Equal(b.IDs, want) {
+		t.Errorf("54.7 runs %v, the closure gate asks for %v", b.IDs, want)
+	}
+	if !b.RunsOn(WSL) || !b.RunsOn(Windows) || !b.MacOS || !b.SecretScan {
+		t.Errorf("54.7 lanes %v, macOS %v, secret scan %v; want both lanes, the macOS rows and the scan", b.Lanes, b.MacOS, b.SecretScan)
+	}
+	for _, tc := range []struct{ github, gitlab, dropped string }{
+		{"", "", "github-test-repo"},
+		{"", "a/b", "github-test-repo"},
+		{"a/b", "", "gitlab-test-repo"},
+		{"a/b", "a/b", ""},
+	} {
+		in := map[string]string{GitHubRepoInput: tc.github, GitLabRepoInput: tc.gitlab}
+		start, dropped := b.Unprovided(b.IDs, func(n string) (string, bool) { v, ok := in[n]; return v, ok })
+		if slices.Contains(start, "DH-E-XFORGE-3") != (tc.dropped == "") || tc.dropped != "" && (len(dropped) != 1 || !slices.Equal(dropped[tc.dropped], []string{"DH-E-XFORGE-3"})) {
+			t.Errorf("%+v: starts %v and drops %v", tc, start, dropped)
+		}
+	}
+	for _, id := range b.IDs {
+		if len(b.Listings[id]) == 0 {
+			t.Errorf("%s names no listing", id)
+		}
+	}
+}
+
+// CodeHost asks the client about its sign-in, then about the repository, tells
+// neither the repository nor more than how the client ended, and asks nothing of
+// a name that is no repository.
+func TestCodeHost(t *testing.T) {
+	for _, tc := range []struct {
+		client, repo, fails string
+		asked               int
+		err                 string
+	}{
+		{"gh", "owner/scratch", "", 2, ""},
+		{"glab", "group/sub/scratch", "", 2, ""},
+		{"gh", "owner/scratch", "auth", 1, "gh auth status: exit status 1"},
+		{"glab", "owner/scratch", "repo", 2, "glab repo view: exit status 1"},
+		{"gh", "scratch", "", 0, "not named <owner>/<name>"},
+		{"gh", "--web/scratch", "", 0, "not named <owner>/<name>"},
+		{"gh", "https://user:pw@github.com/owner/scratch", "", 0, "not named <owner>/<name>"},
+		{"hub", "owner/scratch", "", 0, "no code host"},
+	} {
+		var asked []string
+		err := CodeHost(t.Context(), tc.client, tc.repo, func(_ context.Context, name string, args ...string) error {
+			asked = append(asked, name+" "+strings.Join(args, " "))
+			if args[0] == tc.fails {
+				return errors.New("exit status 1")
+			}
+			return nil
+		})
+		if len(asked) != tc.asked || (err != nil) != (tc.err != "") || err != nil && (!strings.Contains(err.Error(), tc.err) || strings.Contains(err.Error(), "scratch")) {
+			t.Errorf("%s %s failing %q: asked %q, %v; want %d questions and %q", tc.client, tc.repo, tc.fails, asked, err, tc.asked, tc.err)
+		}
+		if len(asked) == 2 && !strings.HasSuffix(asked[1], "/"+tc.repo) {
+			t.Errorf("the repository asked about is %q, want %s", asked[1], tc.repo)
 		}
 	}
 }

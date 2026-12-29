@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -22,7 +23,17 @@ type ProvidedService struct {
 	Input   string
 	IDs     []string
 	Account string
+	// Client is the code host's own command line, gh or glab, when Input names a
+	// test repository there: its sign-in and its view of the repository are the
+	// preflight (CodeHost). Empty means Input is an address Discover asks.
+	Client string
 }
+
+// The test repositories of batch 54.7, each as "<owner>/<name>" on its host.
+const (
+	GitHubRepoInput = "DSH_GITHUB_TEST_REPO"
+	GitLabRepoInput = "DSH_GITLAB_TEST_REPO"
+)
 
 // HostedMCPInput names the hosted OAuth MCP service of the test account
 // (harness:DSH-M5 e2e-scenarios.md "DH-S-52").
@@ -35,6 +46,18 @@ const (
 	ListCopiesAfter   = "attached copies after"
 	ListLinked        = "authorisations after link"
 	ListUnlinked      = "authorisations after unlink"
+)
+
+// The listings of batch 54.7: what git worktree list and the branches of each
+// scratch repository were before the scenario and are after its cleanup, and
+// what each code host answers for the request and its branch once it is over.
+const (
+	ListWorktreesBefore = "worktrees before"
+	ListWorktreesAfter  = "worktrees after"
+	ListBranchesBefore  = "branches before"
+	ListBranchesAfter   = "branches after"
+	ListPullRequest     = "pull request after"
+	ListMergeRequest    = "merge request after"
 )
 
 // ListVersions is the evidence line that names the external programs of a run,
@@ -74,16 +97,52 @@ func (b Batch) Unprovided(run []string, lookup func(string) (string, bool)) (sta
 	return start, dropped
 }
 
+// Logged is the evidence of line, an evidence line of a run ("<test>:
+// <evidence>"), when test or a subtest of it logged it: a scenario that runs once
+// per route logs from its route's subtest.
+func Logged(line, test string) (string, bool) {
+	by, ev, ok := strings.Cut(line, ": ")
+	return ev, ok && (by == test || strings.HasPrefix(by, test+"/"))
+}
+
 // MissingListings names the listings of id absent from lines, the evidence
-// lines of a run ("<test>: <evidence>"); test is id's scenario test.
+// lines of a run; test is id's scenario test.
 func (b Batch) MissingListings(id, test string, lines []string) []string {
 	var missing []string
 	for _, l := range b.Listings[id] {
-		if !slices.ContainsFunc(lines, func(s string) bool { return strings.HasPrefix(s, test+": "+l+": ") }) {
+		if !slices.ContainsFunc(lines, func(s string) bool {
+			ev, ok := Logged(s, test)
+			return ok && strings.HasPrefix(ev, l+": ")
+		}) {
 			missing = append(missing, l)
 		}
 	}
 	return missing
+}
+
+// codeHosts are the clients of CodeHost with the host each is asked about.
+var codeHosts = map[string]string{"gh": "github.com", "glab": "gitlab.com"}
+
+var repoName = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)+$`)
+
+// CodeHost asks client, through run, whether it is signed in and sees repo. It
+// only reads, and its errors name the question, never the repository, the
+// account or what the client printed.
+func CodeHost(ctx context.Context, client, repo string, run func(ctx context.Context, name string, args ...string) error) error {
+	host, ok := codeHosts[client]
+	if !ok {
+		return fmt.Errorf("no code host is asked with %q", client)
+	}
+	if repo = strings.TrimSpace(repo); !repoName.MatchString(repo) {
+		return errors.New("the test repository is not named <owner>/<name>")
+	}
+	if err := run(ctx, client, "auth", "status", "--hostname", host); err != nil {
+		return fmt.Errorf("%s auth status: %w", client, err)
+	}
+	if err := run(ctx, client, "repo", "view", "https://"+host+"/"+repo); err != nil {
+		return fmt.Errorf("%s repo view: %w", client, err)
+	}
+	return nil
 }
 
 // discoveryTimeout bounds each discovery request.

@@ -332,7 +332,7 @@ func (s *Seam) releaseChild(child session.ID, op Op, out *release) error {
 	defer s.ops.Unlock()
 	ctx := context.Background()
 	s.ungrant(child)
-	reason, err := s.remove(ctx, op)
+	reason, _, err := s.remove(ctx, op)
 	if err != nil {
 		reason = ReasonFailed
 	}

@@ -853,9 +853,9 @@ func (s *Seam) restore(ctx context.Context, t *site, op Op, settled bool) (done,
 				return true, true, t.checkout(ctx, op.Path)
 			}
 		}
-		if dirty, err := t.dirty(ctx, op.Path); err != nil {
+		if files, err := t.dirty(ctx, op.Path); err != nil {
 			return false, false, err
-		} else if dirty {
+		} else if len(files) > 0 {
 			return refuse(op.Path + " holds files that differ from its branch")
 		}
 		return true, false, nil

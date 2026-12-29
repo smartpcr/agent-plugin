@@ -353,7 +353,8 @@ func TestDirtyWorktreeSurvivesDelete(t *testing.T) {
 	if len(ps) != 1 || ps[0].Path != p.Path || ps[0].State != worktree.Retained || ps[0].Reason != worktree.ReasonDirty {
 		t.Fatalf("pending %+v, want %s retained as dirty", ps, p.Path)
 	}
-	if len(r.told) != 2 || r.told[1].Status != worktree.StatusRetained || r.told[1].Reason != worktree.ReasonDirty {
+	if len(r.told) != 2 || r.told[1].Status != worktree.StatusRetained || r.told[1].Reason != worktree.ReasonDirty ||
+		!slices.Equal(r.told[1].Files, []string{"unsaved.txt"}) {
 		t.Fatalf("told %+v", r.told)
 	}
 

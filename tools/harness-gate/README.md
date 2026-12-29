@@ -858,6 +858,14 @@ judges it per stage and run kind, so `m5stage.go` dispatches its commands first.
   built, not done, per platform (from the `**Proves.**` lines and the
   `**Done when.**` clauses under each `### DH-D-...` heading of
   `docs/harness/areas` and `docs/harness/libs`). DH-S-58 is the acceptance stage.
+- `guarded --batch 54.7` runs `DH-E-XFORGE-1`, `-2`, `-4`, `DH-E-SUBAGENT-7` and
+  `-XFORGE-3`. Each worktree scenario logs `worktrees before`, `branches before`,
+  `worktrees after` and `branches after`, XFORGE-3 `pull request after` and
+  `merge request after`, as `evidence: <listing>: ...`; a line logged in a subtest
+  (one per route) counts for its scenario. XFORGE-3 needs `DSH_GITHUB_TEST_REPO`
+  and `DSH_GITLAB_TEST_REPO`: with one unset it ends `dropped (environment
+  unavailable: <service>)` and no code host is asked. When both are set the runner
+  first asks `gh auth status` and `glab auth status`.
 - The evidence lint fails a record line holding a secret shape
   (`acceptance/secretscan.go`; named by line, never by value) and a row that ran
   outside the gate venue without a `Versions` (or `External versions`) and an
