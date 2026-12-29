@@ -51,6 +51,38 @@ func TestInspect(t *testing.T) {
 	}
 }
 
+// TestInspectTellsSkippedFilters: a changed file whose filter was not run is told
+// apart, wherever the filter is configured, and no other change is.
+func TestInspectTellsSkippedFilters(t *testing.T) {
+	user := filepath.Join(t.TempDir(), "gitconfig")
+	write(t, user, "[filter \"up\"]\n\tclean = tr a-z A-Z\n")
+	t.Setenv("GIT_CONFIG_GLOBAL", user)
+	r := newRig(t, worktree.Config{})
+	write(t, filepath.Join(r.repo, ".gitattributes"), "*.bin filter=up\n*.raw -filter\n")
+	for _, f := range []string{"a.bin", "a.raw"} {
+		write(t, filepath.Join(r.repo, f), "STORED\n")
+	}
+	git(t, r.repo, "add", ".")
+	git(t, r.repo, "commit", "-q", "-m", "filtered")
+	h := r.session(t)
+	inspect := func(what string, changed int, skipped bool) {
+		t.Helper()
+		if c := must(r.Inspect(bg, h.ID(), worktree.ReadLimits{})); c.Changed != changed || c.FiltersSkipped != skipped {
+			t.Errorf("%s: %d changed, filters skipped %v; want %d, %v", what, c.Changed, c.FiltersSkipped, changed, skipped)
+		}
+	}
+	write(t, filepath.Join(r.repo, "a.txt"), "changed\n")
+	write(t, filepath.Join(r.repo, "a.raw"), "changed\n")
+	inspect("changes no filter applies to", 2, false)
+	write(t, filepath.Join(r.repo, "a.bin"), "stored\n")
+	if out := git(t, r.repo, "status", "--porcelain", "a.bin"); out != "" {
+		t.Fatalf("the user's Git, which runs the filter, calls a.bin changed: %s", out)
+	}
+	inspect("a filter of the user's configuration", 3, true)
+	git(t, r.repo, "config", "filter.up.clean", "tr a-z A-Z")
+	inspect("a filter of the repository's configuration", 3, true)
+}
+
 // TestInspectBounds: every file of an untracked directory is counted, up to the
 // bound, and Git's output and time are bounded too.
 func TestInspectBounds(t *testing.T) {

@@ -44,6 +44,10 @@ type Checkout struct {
 	// when there are more than were counted.
 	Changed   int
 	Truncated bool
+	// FiltersSkipped is set when a tracked file that differs from the index has a
+	// filter attribute. The filter was not run, so ordinary Git may call the file
+	// unchanged.
+	FiltersSkipped bool
 	// Head is the file that names what is checked out: it changes with a switch.
 	Head string
 	// Remote is the address the branch is pushed to by default, "" without one.
@@ -103,6 +107,11 @@ func (s *Seam) Inspect(ctx context.Context, id session.ID, lim ReadLimits) (Chec
 			c.Ahead, c.Behind = count(ahead), count(behind)
 		}
 	}
+	if c.Changed > 0 {
+		if c.FiltersSkipped, err = t.filtered(ctx, top); err != nil {
+			return Checkout{}, err
+		}
+	}
 	// It names the default remote and contacts none. With no remote Git answers
 	// the name it would have used, or fails.
 	remote, err := t.run(ctx, top, "ls-remote", "--get-url")
@@ -116,6 +125,18 @@ func (s *Seam) Inspect(ctx context.Context, id session.ID, lim ReadLimits) (Chec
 		c.Remote = remote
 	}
 	return c, nil
+}
+
+// filtered reports whether a changed file of the checkout at top has a filter.
+// It asks the attributes and not the configuration: Git LFS puts its filter in
+// the user's own configuration, which run hides.
+func (g *git) filtered(ctx context.Context, top string) (bool, error) {
+	_, err := g.run(ctx, top, "--no-literal-pathspecs", "diff", "--quiet", "--no-ext-diff", "--ignore-submodules=all",
+		"--", ".", ":(exclude,attr:!filter)", ":(exclude,attr:-filter)")
+	if e := (*exitError)(nil); errors.As(err, &e) && e.code == 1 {
+		return true, nil
+	}
+	return false, err
 }
 
 // count is the number of a "+1" or "-2" of git status.

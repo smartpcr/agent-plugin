@@ -759,6 +759,9 @@ func TestOpenPanelFollows(t *testing.T) {
 		a.enter(h, t.TempDir())
 		wait("the checkout", `<span class="fg-branch">dsh-fix</span> <span class="fg-upstream" title="origin/dsh-fix">2 ahead, 1 behind</span>`)
 		wait("the count", `id="forge-changes-count" hx-swap-oob="true">Changed files: 3</span>`)
+		inspected(worktree.Checkout{Branch: "dsh-fix", Changed: 3, FiltersSkipped: true})
+		a.enter(h, t.TempDir())
+		wait("the note on skipped filters", `hx-swap-oob="true">Changed files: 3 <span class="fg-note">Filters skipped: `)
 		inspected(worktree.Checkout{Commit: "0123456789abcdef", Changed: 9, Truncated: true})
 		if err := os.WriteFile(head, []byte("0123456789abcdef"), 0o600); err != nil {
 			t.Fatal(err)

@@ -172,7 +172,7 @@ const (
 	checkout = `{{define "forge/checkout"}}<div class="sp-row" data-row="checkout" id="forge-checkout"{{if .OOB}} hx-swap-oob="true"{{end}}{{if not .Known}} hidden></div>{{else}}><dt>{{t "forge.checkout"}}</dt>` +
 		`<dd title="{{.Path}}">{{if .Branch}}<span class="fg-branch">{{.Branch}}</span>{{else}}{{t "forge.checkout.detached" .Short}}{{end}}` +
 		`{{if .Upstream}} <span class="fg-upstream" title="{{.Upstream}}">{{t "forge.checkout.distance" .Ahead .Behind}}</span>{{end}}</dd></div>{{end}}{{end}}` +
-		`{{define "forge/count"}}<span class="fg-count" id="forge-changes-count"{{if .OOB}} hx-swap-oob="true"{{end}}>{{if .Known}}{{if .Changed}}{{t "forge.changes.count" (more .Changed .Truncated)}}{{else}}{{t "forge.changes.none"}}{{end}}{{end}}</span>{{end}}` +
+		`{{define "forge/count"}}<span class="fg-count" id="forge-changes-count"{{if .OOB}} hx-swap-oob="true"{{end}}>{{if .Known}}{{if .Changed}}{{t "forge.changes.count" (more .Changed .Truncated)}}{{if .FiltersSkipped}} <span class="fg-note">{{t "forge.changes.filters-skipped"}}</span>{{end}}{{else}}{{t "forge.changes.none"}}{{end}}{{end}}</span>{{end}}` +
 		`{{define "forge/signin"}}<div class="sp-row" data-row="signin" id="forge-signin"{{if .OOB}} hx-swap-oob="true"{{end}}{{if not .SignIn}} hidden></div>{{else}}><dt>{{t "forge.signin"}}</dt><dd>{{t "forge.signin.text"}} <code>{{.SignIn}}</code></dd></div>{{end}}{{end}}` +
 		`{{define "forge/local"}}{{template "forge/checkout" .Checkout}}{{template "forge/signin" .Checkout}}{{template "forge/changes" .}}{{end}}`
 

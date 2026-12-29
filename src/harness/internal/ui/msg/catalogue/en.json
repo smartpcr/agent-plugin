@@ -246,6 +246,7 @@
   "forge.as-of": "As of %s",
   "forge.changes.none": "No changed files",
   "forge.changes.count": "Changed files: %s",
+  "forge.changes.filters-skipped": "Filters skipped: a file kept by Git LFS or another Git filter can count as changed.",
   "forge.checkout": "Checkout",
   "forge.checkout.detached": "Detached at %s",
   "forge.checkout.distance": "%d ahead, %d behind",

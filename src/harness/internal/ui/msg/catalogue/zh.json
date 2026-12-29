@@ -249,6 +249,7 @@
   "forge.as-of": "截至 %s",
   "forge.changes.none": "没有更改的文件",
   "forge.changes.count": "已更改的文件：%s",
+  "forge.changes.filters-skipped": "已跳过过滤器：由 Git LFS 或其他 Git 过滤器管理的文件可能会被计为已更改。",
   "forge.checkout": "检出",
   "forge.checkout.detached": "分离于 %s",
   "forge.checkout.distance": "领先 %d，落后 %d",

@@ -352,6 +352,7 @@ const (
 	ForgeAsOf                            Key = "forge.as-of"
 	ForgeChangesNone                     Key = "forge.changes.none"
 	ForgeChangesCount                    Key = "forge.changes.count"
+	ForgeChangesFiltersSkipped           Key = "forge.changes.filters-skipped"
 	ForgeCheckout                        Key = "forge.checkout"
 	ForgeCheckoutDetached                Key = "forge.checkout.detached"
 	ForgeCheckoutDistance                Key = "forge.checkout.distance"
@@ -1378,7 +1379,7 @@ var keys = []Key{
 	ForgeReviewNone, ForgeReviewRequired, ForgeReviewApproved, ForgeReviewChanges, ForgeMergeMergeable, ForgeMergeConflicting,
 	ForgeThreads, ForgeIssues, ForgeWorktree, ForgeWorktreeName, ForgeWorktreeFrom, ForgeWorktreeCreate,
 	ForgeWorktreeLeave, ForgeWorktreeRestore, ForgeWorktreeStarted, ForgeWorktreeBusy, ForgeWorktreeOff, ForgeCleanupRunning,
-	ForgeCleanupRetained, ForgeCleanupUncertain, ForgeCleanupRemoved, ForgeAsOf, ForgeChangesNone, ForgeChangesCount,
+	ForgeCleanupRetained, ForgeCleanupUncertain, ForgeCleanupRemoved, ForgeAsOf, ForgeChangesNone, ForgeChangesCount, ForgeChangesFiltersSkipped,
 	ForgeCheckout, ForgeCheckoutDetached, ForgeCheckoutDistance, ForgeWorktreeCreating, ForgeWorktreeFailed, ForgeWorktreeRetry,
 	ForgeWorktreeDismiss, ForgeWorktreeNone, ForgeSignIn, ForgeSignInText,
 	ForgeAdd, ForgeAddURL, ForgeRemove, ForgeRemoved, ForgeUndo, ForgeAddressUnknown, ForgeNotBound,
