@@ -189,14 +189,15 @@ const benchFrames = `(() => {
 // benchLong is the 5,000-turn session beside the 240-turn benchSession.
 const benchLong = "ses_00000000000000000000000000005000"
 
-// TestLaneS48LongSessions is DH-E-UICONV-7's long sessions (impl.md 48.15):
+// LaneS48LongSessions is the body of web/lanelong's TestLaneS48LongSessions,
+// DH-E-UICONV-7's long sessions (impl.md 48.15):
 // over a home holding the 240- and the 5,000-turn sessions of upstream's
 // long-session shape, each is opened, every older page is loaded back to its
 // first turn, and the trajectory is opened at its middle turn. The timings,
 // element counts, the open response's size and the host's CPU are recorded
 // and calibrated or checked; the open response does not grow with the
 // session's length.
-func TestLaneS48LongSessions(t *testing.T) {
+func LaneS48LongSessions(t *testing.T) {
 	seed := func(t *testing.T, root, wd string) {
 		for _, s := range []struct {
 			id    string
@@ -309,14 +310,15 @@ func benchWorkload(parts ...[]byte) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-// TestLaneS48ReasoningStream is DH-E-UICONV-7's long stream (impl.md 48.15):
+// LaneS48ReasoningStream is the body of web/lanelong's
+// TestLaneS48ReasoningStream, DH-E-UICONV-7's long stream (impl.md 48.15):
 // the replay answers with a reasoning block cut into bench.ReasoningChunks
 // chunks, sent as fast as the host takes them, and then a text. The frames
 // the session's live stream delivers, their bytes, the page's elements and
 // the host's CPU are recorded and calibrated or checked. The host folds the
 // chunks into far fewer frames, the live tail showed the reasoning, and the
 // turn ends with the text.
-func TestLaneS48ReasoningStream(t *testing.T) {
+func LaneS48ReasoningStream(t *testing.T) {
 	const answer = "The reasoning stream has ended."
 	var b strings.Builder
 	for i := range bench.ReasoningChunks {

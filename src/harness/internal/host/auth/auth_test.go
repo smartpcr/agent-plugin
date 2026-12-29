@@ -448,6 +448,80 @@ func TestTokenTTLNoticeAndRestart(t *testing.T) {
 	}
 }
 
+// A sign-in is Renewed only when its request presents a live owner session of this
+// audience. It still makes a session of its own and is written on the terminal.
+//
+//dsh:test DH-T-HOST-12
+func TestExchangeTellsARenewedSignIn(t *testing.T) {
+	db := openDB(t)
+	now := time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
+	var term strings.Builder
+	open := func(audience string) *auth.Auth {
+		t.Helper()
+		a, err := auth.New(bg, db, auth.Options{Audience: audience, Notice: &term, Now: func() time.Time { return now }})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = a.Close() })
+		return a
+	}
+	const audience, elsewhere = "http://127.0.0.1:3080", "http://127.0.0.1:3081"
+	a, b := open(audience), open(elsewhere)
+	var seen []auth.SignIn
+	t.Cleanup(a.OnSignIn(func(s auth.SignIn) { seen = append(seen, s) }))
+	exchange := func(a *auth.Auth, audience string, cookies ...*http.Cookie) *http.Cookie {
+		t.Helper()
+		link, err := a.Mint()
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := httptest.NewRequest("GET", "/", nil)
+		for _, ck := range cookies {
+			r.AddCookie(ck)
+		}
+		out, ok, err := a.Exchange(&listen.Credentials{Request: r, Token: strings.TrimPrefix(link, audience+"/?token="), Audience: audience})
+		if !ok || err != nil {
+			t.Fatalf("exchange: ok %v, err %v", ok, err)
+		}
+		return out[0]
+	}
+	check := func(what string, want bool, cookies ...*http.Cookie) *http.Cookie {
+		t.Helper()
+		seen = nil
+		term.Reset()
+		ck := exchange(a, audience, cookies...)
+		if len(seen) != 1 || seen[0].Renewed != want {
+			t.Errorf("%s: sign-ins %+v, want one with Renewed %v", what, seen, want)
+		}
+		if n := strings.Count(term.String(), "signed in as owner"); n != 1 {
+			t.Errorf("%s: %d terminal lines, want 1", what, n)
+		}
+		return ck
+	}
+
+	first := check("no cookie", false)
+	again := check("a live session", true, first)
+	if again.Value == first.Value {
+		t.Error("the renewed sign-in made no session of its own")
+	}
+	check("an unknown session", false, &http.Cookie{Name: first.Name, Value: strings.Repeat("A", 43)})
+	foreign := exchange(b, elsewhere)
+	check("another audience's cookie", false, foreign)
+	check("another audience's session under this name", false, &http.Cookie{Name: first.Name, Value: foreign.Value})
+	guest, err := a.Issue(bg, access.Principal{Kind: "guest", ID: "g1"}, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check("a guest's session", false, guest)
+	if err := a.RevokeAll(bg); err != nil {
+		t.Fatal(err)
+	}
+	check("a revoked session", false, again)
+	last := check("no cookie again", false)
+	now = now.Add(auth.DefaultCookieMaxAge)
+	check("an expired session", false, last)
+}
+
 // An issued principal signing out over HTTP gets its own cookie expired, not the
 // owner's, and that cookie is refused from then on.
 //

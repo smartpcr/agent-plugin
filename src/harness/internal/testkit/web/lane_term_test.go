@@ -5,7 +5,6 @@ package web
 import (
 	"context"
 	"runtime"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -50,8 +49,6 @@ func laneFullScreen() string {
 	// running its INT trap, and the trap's exit would end the session's shell.
 	return `(trap 'printf "\\033[?1049l"; exit' INT; printf '\\033[?1049h'; s=; while :; do n="$(tput cols)x$(tput lines)"; if [ "$n" != "$s" ]; then s=$n; printf '\\033[2J\\033[%d;1Hlane%s' "$(tput lines)" "full=$n"; fi; sleep 0.1; done)`
 }
-
-func itoa(n int) string { return strconv.Itoa(n) }
 
 // TestLaneTerminalSurvivesReload is DH-D-UISIDE-7 in the browser: the side
 // panel's "New terminal" opens a terminal of the session in a tab beside the

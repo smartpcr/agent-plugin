@@ -63,6 +63,9 @@ const (
 	HTMX        = "htmx/htmx.min.js"
 	HTMXLicence = "htmx/LICENSE"
 	Stream      = "stream.js"
+	// PageState is the page state script (P-266): the reload prompt and the
+	// dismissal of a pushed notice, at most 4 KiB.
+	PageState = "state.js"
 	// Glyphs is the sprite of the kit's product glyphs (C74, DH-ADR-UIKIT-6),
 	// one <symbol> per glyph and weight, drawn with <use> at its address.
 	Glyphs = "icons/glyphs.svg"
@@ -158,7 +161,8 @@ var manifest = []Row{
 	{Path: KitTabs, Hash: "8c38078b7af394537685753c64db5768b67b79601a8c6326c1701dd0ec782b73", Bytes: 1929, Source: "dsh", Version: "1", Licence: "MIT"},
 	{Path: KitTip, Hash: "1704ade807691d55cc688d6bee5b96322412ca06188744fbbde8cb80b6c670b1", Bytes: 1932, Source: "dsh", Version: "1", Licence: "MIT"},
 	{Path: Stream, Hash: "ac0722501322e3898eabe916ef1bf4706325a11eacf232b319ce521cb0898e15", Bytes: 16381, Source: "dsh", Version: "9", Licence: "MIT"},
-	{Path: Style, Hash: "a87f9377c304a3f25d2c07952774b3bebbebcf20ab4cdc8bbb14bbc6d1d0aff9", Bytes: 21736, Source: "dsh", Version: "4", Licence: "MIT"},
+	{Path: PageState, Hash: "5f1e670bbc1e358822b5ff80d5a89f77b03e1906b5b2dc040a549e5fab7f9c40", Bytes: 1186, Source: "dsh", Version: "1", Licence: "MIT"},
+	{Path: Style, Hash: "24e24f8f37431ca58cd81a29f8eea52d069ceef47cd21cebe9139c28807882ce", Bytes: 22113, Source: "dsh", Version: "5", Licence: "MIT"},
 	{Path: Filedrag, Hash: "6c152b44368d3ad0ff043f33e618e189c9b6a63e2c75d4e578ed2f7af3dc22c5", Bytes: 4923, Source: "dsh", Version: "1", Licence: "MIT"},
 	{Path: Upload, Hash: "69b6116d709488d8db1023e4afadff6f8911a13f935b7cd2e8e060cc3ad1d291", Bytes: 7480, Source: "dsh", Version: "2", Licence: "MIT"},
 }

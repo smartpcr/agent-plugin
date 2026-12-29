@@ -60,6 +60,7 @@ func media5Grants(t *testing.T, in cuaDsh, appID string) {
 		t.Helper()
 		g.settle(t)
 		m.script(calls...)
+		tcWait(t, g.tabA, "composer ready to type in", tcComposerReady)
 		if err := g.tabA.SendKeys("#composer-text", "media5 grants: "+step); err != nil {
 			t.Fatalf("typing the prompt: %v", err)
 		}

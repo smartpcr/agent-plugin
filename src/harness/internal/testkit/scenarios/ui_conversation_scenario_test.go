@@ -264,6 +264,7 @@ func runUIConv(t *testing.T) uiconvRun {
 	drive.openSession(t, origin, sid)
 	b := drive.active(t)
 	uiconvUntil(t, b, "the live stream", uiconvLive)
+	tcWait(t, b, "composer ready to type in", tcComposerReady)
 
 	if err := b.SendKeys("#composer-text", uiconvHostile); err != nil {
 		t.Fatalf("paste the hostile text: %v", err)

@@ -53,15 +53,6 @@ var Key = cordis.NewServiceKey[*Service]("ui.transcript")
 // host.stream, so host.routes.sessions finds Key in the assembled host.
 var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error {
 	t := &tree{ctx: ctx}
-	// The shell is composed before the transcript in the web bundle; a build
-	// without one declares no region and draws no settled reasoning.
-	sh, _ := shell.Key.Lookup(ctx)
-	if sh != nil {
-		if err := sh.Declare(ctx, shell.Region{Name: RegionReasoningBody, Kind: shell.Wrap,
-			Doc: "Each settled reasoning block's body; scope key <seq>:<block>, data transcript.ReasoningBlock, inner the reasoning partial."}); err != nil {
-			return err
-		}
-	}
 	fb := feedbackui.Deps{Service: func() (*feedback.Service, bool) { return feedback.Key.Lookup(ctx) },
 		Can: feedbackui.AccessCan(func() (access.Service, bool) { return access.Key.Lookup(ctx) }), Log: ctx.Logger().Warnf,
 		Uploads: func() (feedbackui.Uploads, bool) {
@@ -75,7 +66,6 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 			return ""
 		}}
 	s := New(Options{Query: t.query, DB: func() (kv.DB, bool) { return kv.DBKey.Lookup(ctx) }, Page: cfg.page(), Warn: ctx.Logger().Warnf, Known: t.known,
-		Shell: sh,
 		Footer: func(env ui.Req, sid string) func(int64) (ui.SafeHTML, error) {
 			return fb.Controls(context.Background(), env, sid)
 		},
@@ -85,6 +75,36 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 		Redraw: func(env ui.Req, sid string, ev event.Event) (ui.SafeHTML, error) {
 			return fb.Redraw(context.Background(), env, sid, ev)
 		}})
+	// The components load side by side, so the shell can come after the
+	// transcript; a build without one draws no feedback button and no settled
+	// reasoning.
+	header := feedbackui.Header(fb) // before the scope below, which runs beside this one
+	joined, err := ctx.Apply(Name, func(ctx *cordis.Context) error {
+		sh, err := shell.Key.Get(ctx)
+		if err != nil {
+			return err
+		}
+		if err := sh.Declare(ctx, shell.Region{Name: RegionReasoningBody, Kind: shell.Wrap,
+			Doc: "Each settled reasoning block's body; scope key <seq>:<block>, data transcript.ReasoningBlock, inner the reasoning partial."}); err != nil {
+			return err
+		}
+		if _, err := ctx.Effect("reasoning region", func() (cordis.Disposer, error) {
+			s.region.use(sh)
+			return func() error { s.region.use(nil); return nil }, nil
+		}); err != nil {
+			return err
+		}
+		return sh.Contribute(ctx, header)
+	}, shell.Key.Name())
+	if err != nil {
+		return err
+	}
+	// With the shell already there, the region is declared before Key is provided.
+	if _, ok := shell.Key.Lookup(ctx); ok {
+		if err := joined.Wait(); err != nil {
+			return err
+		}
+	}
 	if _, err := Key.Provide(ctx, s); err != nil {
 		return err
 	}
@@ -117,11 +137,6 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 	_, err = routes.Handle(ctx, feedbackui.SessionRoutes(fb)...)
 	if err != nil {
 		return err
-	}
-	if sh, ok := shell.Key.Lookup(ctx); ok && sh != nil {
-		if err := sh.Contribute(ctx, feedbackui.Header(fb)); err != nil {
-			return err
-		}
 	}
 	_, err = routes.Handle(ctx, s.Routes()...)
 	return err

@@ -299,6 +299,24 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 	if err := hub.Register(ctx, s.Source()); err != nil {
 		return err
 	}
+	signIns := NewSignIns(ctx.Logger().Warnf)
+	if err := hub.Register(ctx, signIns.Source()); err != nil {
+		return err
+	}
+	// host.auth is no hard dependency: a tree without it has no sign-ins.
+	if _, err := ctx.Inject([]string{auth.Key.Name()}, func(c *cordis.Context) error {
+		a, err := auth.Key.Get(c)
+		if err != nil {
+			return err
+		}
+		_, err = c.Effect("sign-in notice", func() (cordis.Disposer, error) {
+			cancel := a.OnSignIn(signIns.Announce)
+			return func() error { cancel(); return nil }, nil
+		})
+		return err
+	}); err != nil {
+		return err
+	}
 	if _, err := Key.Provide(ctx, s); err != nil {
 		return err
 	}

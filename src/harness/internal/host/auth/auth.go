@@ -70,6 +70,9 @@ type SignIn struct {
 	Principal access.Principal
 	Label     string
 	At        time.Time
+	// Renewed is whether the browser already held a live owner session of this
+	// audience, so no new browser signed in.
+	Renewed bool
 }
 
 // Service is host.auth's service under Key.
@@ -218,6 +221,7 @@ func (a *Auth) Exchange(c *listen.Credentials) ([]*http.Cookie, bool, error) {
 	if !ok || !a.opts.Now().Before(exp) {
 		return nil, false, nil
 	}
+	renewed := a.signedIn(c.Request)
 	label := label(c.Request)
 	cookie, r, err := a.create(c.Request.Context(), access.OwnerPrincipal(), label, a.opts.Config.CookieMaxAge, a.cookie)
 	if err != nil {
@@ -230,8 +234,19 @@ func (a *Auth) Exchange(c *listen.Credentials) ([]*http.Cookie, bool, error) {
 			out = append(out, &http.Cookie{Name: old.Name, Value: "", Path: "/", MaxAge: -1, HttpOnly: true, SameSite: http.SameSiteStrictMode, Secure: a.opts.Secure})
 		}
 	}
-	a.announce(SignIn{PeerID: r.ID, Principal: r.Principal, Label: label, At: r.Issued})
+	a.announce(SignIn{PeerID: r.ID, Principal: r.Principal, Label: label, At: r.Issued, Renewed: renewed})
 	return out, true, nil
+}
+
+// signedIn is whether r presents the cookie of a live owner session. A session
+// that cannot be read counts as none: the sign-in goes on, and is announced.
+func (a *Auth) signedIn(r *http.Request) bool {
+	own, err := r.Cookie(a.cookie)
+	if err != nil || a.ns.Fresh(r.Context()) != nil {
+		return false
+	}
+	p, err := a.admit(own.Value, access.KindOwner)
+	return err == nil && p != nil
 }
 
 var kindPattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)

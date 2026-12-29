@@ -15,6 +15,7 @@ import (
 // the toggle opens it as an overlay above the page, Escape closes it and
 // focus is back on the toggle. No tripwire fires.
 func TestLaneSessionPanelDocksAndCloses(t *testing.T) {
+	besideAnother(t)
 	r := startLane(t)
 	if err := r.b.Viewport(1440, 900); err != nil {
 		t.Fatal(err)
