@@ -1090,7 +1090,7 @@ func (h *handlers) attach(rq *web.Request) web.Response {
 	if bad != nil {
 		return bad
 	}
-	size, bad := verifyAttachment(rq, at, af.Ref)
+	size, bad := h.verifyAttachment(rq, at, af.Ref)
 	if bad != nil {
 		return bad
 	}
@@ -1103,9 +1103,8 @@ func (h *handlers) attach(rq *web.Request) web.Response {
 }
 
 // verifyAttachment reads the object ref names through once and answers its
-// size, or the refusal of a ref the session does not hold (404) or whose stored
-// bytes no longer verify (422).
-func verifyAttachment(rq *web.Request, at Attachments, ref string) (int64, web.Response) {
+// size, or storedProblem's answer when it cannot be read.
+func (h *handlers) verifyAttachment(rq *web.Request, at Attachments, ref string) (int64, web.Response) {
 	_, body, err := at.Open(rq.Context(), sessionOf(rq), ref)
 	var size int64
 	if err == nil {
@@ -1113,12 +1112,23 @@ func verifyAttachment(rq *web.Request, at Attachments, ref string) (int64, web.R
 		_ = body.Close()
 	}
 	if err != nil {
-		if p := attachmentProblem(err); p != nil {
-			return 0, p
-		}
-		return 0, &web.Problem{Status: http.StatusUnprocessableEntity, Code: web.CodeBadRequest, Detail: "the attachment cannot be read"}
+		return 0, h.storedProblem(rq, err)
 	}
 	return size, nil
+}
+
+// storedProblem is the answer to a failed read of a stored attachment: a ref
+// the session does not hold is 404 and stored bytes that no longer verify are
+// 422; any other error is the host's own and goes through fail, which logs it.
+// attachmentProblem is for upload bodies, whose read failures are the client's.
+func (h *handlers) storedProblem(rq *web.Request, err error) web.Response {
+	switch {
+	case herr.Has(err, blob.ReasonNotFound):
+		return &web.Problem{Status: http.StatusNotFound, Detail: "no such attachment"}
+	case herr.Has(err, blob.ReasonCorrupt):
+		return &web.Problem{Status: http.StatusUnprocessableEntity, Code: web.CodeBadRequest, Detail: "the attachment cannot be read"}
+	}
+	return h.fail(rq, err)
 }
 
 // attachment answers a stored attachment's bytes, only once they have verified:
@@ -1162,12 +1172,9 @@ func (h *handlers) attachment(rq *web.Request) web.Response {
 	}
 	_, body, err := at.Open(rq.Context(), sid, ref)
 	if err != nil {
-		if p := attachmentProblem(err); p != nil {
-			return p
-		}
-		return h.fail(rq, err)
+		return h.storedProblem(rq, err)
 	}
-	if _, bad := verifyAttachment(rq, at, rq.Param("ref")); bad != nil {
+	if _, bad := h.verifyAttachment(rq, at, ref); bad != nil {
 		_ = body.Close()
 		return bad
 	}

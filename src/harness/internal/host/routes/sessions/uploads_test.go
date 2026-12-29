@@ -4,10 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"image"
 	"image/color"
 	"image/jpeg"
 	"image/png"
+	"io"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -16,6 +19,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/iotest"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/access"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/host/conversation"
@@ -492,6 +496,69 @@ func TestDamagedAttachmentIsNeverSent(t *testing.T) {
 		if get.Code != http.StatusUnprocessableEntity || bytes.Contains(get.Body.Bytes(), c.data) || get.Header().Get("Content-Disposition") != "" {
 			t.Errorf("%s: %d %q %q, want 422 without the bytes", c.name, get.Code, get.Header().Get("Content-Disposition"), get.Body)
 		}
+	}
+}
+
+// faultyStore is an attachment store whose reads fail: Open with open when it
+// is set, else the opened body with read.
+type faultyStore struct {
+	sessions.Attachments
+	open, read error
+}
+
+func (s faultyStore) Open(context.Context, session.ID, string) (string, io.ReadCloser, error) {
+	if s.open != nil {
+		return "", nil, s.open
+	}
+	return "", io.NopCloser(iotest.ErrReader(s.read)), nil
+}
+
+// A host fault while a stored attachment is read is a logged server error, not
+// a malformed upload: neither session.attach nor session.attachment has an
+// upload body.
+//
+//dsh:test DH-T-UICHAT-17
+func TestStoredAttachmentReadFaultIsAServerError(t *testing.T) {
+	fault := errors.New("disk fault")
+	readFailed := herr.Wrap(blob.ReasonReadFailed, fault, "blob: read")
+	for _, c := range []struct {
+		name  string
+		store faultyStore
+	}{
+		{"open fails", faultyStore{open: readFailed}},
+		{"read fails", faultyStore{read: readFailed}},
+		{"ownership lookup fails", faultyStore{open: fault}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := root(t)
+			st, _ := seed(t, r, "reply")
+			q := query.New(st)
+			drafts := &recordingDrafts{}
+			var logged []string
+			d := sessions.Deps{
+				Query:       func() (*query.Service, bool) { return q, true },
+				Attachments: func() (sessions.Attachments, bool) { return c.store, true },
+				Drafts:      func() (sessions.Drafts, bool) { return drafts, true },
+				Log:         func(format string, args ...any) { logged = append(logged, fmt.Sprintf(format, args...)) },
+			}
+			routes := table(t, r, d, access.Stores{Sessions: q}, func() string { return uploadOrigin })
+			routes.SetActivator(sessions.Activator(d))
+			ref := "file:" + strings.Repeat("0", 64)
+
+			get := httptest.NewRecorder()
+			routes.ServeHTTP(get, httptest.NewRequest(http.MethodGet, "/sessions/s1/attachments/"+ref, nil))
+			for i, rec := range []*httptest.ResponseRecorder{get, postAttach(routes, ref, "x.txt")} {
+				if rec.Code != http.StatusInternalServerError || strings.Contains(rec.Body.String(), "upload") {
+					t.Errorf("%s: %d %s, want 500 that names no upload", []string{"get", "attach"}[i], rec.Code, rec.Body)
+				}
+			}
+			if len(logged) != 2 || !strings.Contains(logged[0], "disk fault") || !strings.Contains(logged[1], "disk fault") {
+				t.Errorf("logged %q, want the fault once for each request", logged)
+			}
+			if l := drafts.list(); len(l) != 0 {
+				t.Errorf("draft lists %q after a failed attach", l)
+			}
+		})
 	}
 }
 
