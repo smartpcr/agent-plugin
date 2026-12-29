@@ -84,6 +84,9 @@ const (
 	// Keys is the keymap dispatcher ui.keys adds to every page: a key performs
 	// the command #ui-keys binds it to in the focused element's scope.
 	Keys = "keys.js"
+	// Voice is the <dsh-voice> island (DH-D-XCUA-5): it records, posts the
+	// recording to speech.transcribe and inserts the text into an unchanged draft.
+	Voice = "voice.js"
 	// Frame is the framed island loader a Frame route's document loads.
 	Frame = "frame.js"
 	// Style is the one stylesheet (ui.theme, C73): the cascade layers reset,
@@ -108,9 +111,6 @@ const (
 	// Upload is the <dsh-upload> island (DH-D-UICORE-8): pick, drop and paste
 	// posted through session.upload, one file at a time.
 	Upload = "upload.js"
-	// Voice is the <dsh-voice> island (DH-D-XCUA-5): it records, posts the
-	// recording to speech.transcribe and inserts the text into an unchanged draft.
-	Voice = "voice.js"
 )
 
 // Sprites are the tree's sprite files.
@@ -145,6 +145,7 @@ var manifest = []Row{
 	{Path: Artwork, Hash: "066b618518842e5fadc42fb0032f1cd653df02674a458506a86b2667e4b1c1df", Bytes: 364, Source: drawn, Version: "1", Licence: "MIT"},
 	{Path: Glyphs, Hash: "bb386f4c1b27e2058112f93ec9f4bb50df75c6e8491f6b2e9e922f1c5f896e4a", Bytes: 1130, Source: drawn, Version: "1", Licence: "MIT"},
 	{Path: Keys, Hash: "ee6cb69e8bd9ccedc9db6d026d666942e6e0b481ae0edbb4f543950c615bb785", Bytes: 13528, Source: "dsh", Version: "2", Licence: "MIT"},
+	{Path: Voice, Hash: "ef59b72bc13a19b8d3d5453a1056a9c6d1d95d4ba26892276bd6340c8b834305", Bytes: 14861, Source: "dsh", Version: "1", Licence: "MIT"},
 	{Path: KitCombobox, Hash: "353c2dce3cd33e68853476add0685dd379ff0859a644201492b26dcd5dc53c61", Bytes: 3324, Source: "dsh", Version: "1", Licence: "MIT"},
 	{Path: KitContext, Hash: "e9e0b3ed474ac15830f503fcb9b1ea500e2b98588e61b8c7b604951634e8f86e", Bytes: 3985, Source: "dsh", Version: "3", Licence: "MIT"},
 	{Path: KitDialog, Hash: "7d6fa9fcdb1266a917017886dd86cb038735a3abaec11a1f9a461d521e3d7429", Bytes: 2019, Source: "dsh", Version: "1", Licence: "MIT"},
@@ -156,7 +157,6 @@ var manifest = []Row{
 	{Path: Stream, Hash: "ac0722501322e3898eabe916ef1bf4706325a11eacf232b319ce521cb0898e15", Bytes: 16381, Source: "dsh", Version: "9", Licence: "MIT"},
 	{Path: Style, Hash: "ea6707831c71fb9404ff4971a960e44900b72c8f237732a40c2051fb878379dc", Bytes: 20904, Source: "dsh", Version: "3", Licence: "MIT"},
 	{Path: Upload, Hash: "0d5b2bb8b9628928db29b37a87eb3df590e91b248c56fd60de312f948cc4c2d0", Bytes: 5364, Source: "dsh", Version: "1", Licence: "MIT"},
-	{Path: Voice, Hash: "ef59b72bc13a19b8d3d5453a1056a9c6d1d95d4ba26892276bd6340c8b834305", Bytes: 14861, Source: "dsh", Version: "1", Licence: "MIT"},
 }
 
 // integrity is each manifest file's subresource integrity, read once.
