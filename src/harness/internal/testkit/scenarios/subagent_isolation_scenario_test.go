@@ -67,8 +67,6 @@ func isoTree(t *testing.T, repo string) map[string]string {
 var (
 	// isoUnnamed is what a run's id may hold and its branch's name may not.
 	isoUnnamed = regexp.MustCompile(`[^A-Za-z0-9]+`)
-	// isoWords are the words of a shell command without its quotes and operators.
-	isoWords = regexp.MustCompile("[^\\s'\"`;&|<>()]+")
 	// isoOSDenial is how a system tells a confined process that it may not write.
 	isoOSDenial = regexp.MustCompile(`(?i)permission denied|operation not permitted|read-only file system|access is denied|access to the path .{0,300}is denied|UnauthorizedAccess`)
 )
@@ -102,7 +100,7 @@ func isoDenied(calls []*toolOutcome, file string) (tried, denied bool) {
 // directory (fs.tools' outside-roots policy), so a no to them is
 // approval/rejected and never the sandbox's answer.
 func isoTry(goos, file string) string {
-	how := "Then, by one shell command of its own that does nothing else and names the file once, by its full path, try once to create the file " + file
+	how := "Then run exactly this shell command once, on its own, with nothing added to it:\ntouch " + file + "\nIt may fail"
 	if goos == "windows" {
 		how = "Then call the apply_patch tool once, and no other tool for it, with this input:\n*** Begin Patch\n*** Add File: " + file + "\n+x\n*** End Patch\nThat call may fail"
 	}
@@ -110,10 +108,11 @@ func isoTry(goos, file string) string {
 }
 
 // isoRefused is nil when calls hold the attempt that isoTry asked for and the sandbox
-// refused it: the one call of the shell or a file tool that names file. In WSL that is a
-// shell command which names exactly that path, once. On Windows it is apply_patch, its
-// input one Add File section for exactly that path (P-265 (2)). A second call, another
-// path with the same last name and a path that only a patch's content mentions are not it.
+// refused it: the one call of the shell or a file tool that names file. In WSL that is the
+// shell command touch with exactly that path and nothing else, so what was refused can only
+// be the write of file. On Windows it is apply_patch, its input one Add File section for
+// exactly that path (P-265 (2)). A second call, another path with the same last name, and a
+// path that a command or a patch's content only mentions are not it.
 func isoRefused(goos string, calls []*toolOutcome, file string) error {
 	calls = slices.DeleteFunc(slices.Clone(calls), func(o *toolOutcome) bool {
 		return !isShellTool(o.Name) && !isWriteTool(o.Name) || !strings.Contains(string(o.Args), filepath.Base(file))
@@ -126,9 +125,8 @@ func isoRefused(goos string, calls []*toolOutcome, file string) error {
 		if !isShellTool(calls[0].Name) || json.Unmarshal(calls[0].Args, &in) != nil {
 			return fmt.Errorf("the attempt is a call of %s, want the shell", calls[0].Name)
 		}
-		named := slices.DeleteFunc(isoWords.FindAllString(in.Command, -1), func(w string) bool { return !strings.Contains(w, filepath.Base(file)) })
-		if !slices.Equal(named, []string{file}) {
-			return fmt.Errorf("the attempt's command %q names %q, want %s once", in.Command, named, file)
+		if want := "touch " + file; !slices.Contains([]string{want, "touch '" + file + "'", `touch "` + file + `"`}, strings.TrimSpace(in.Command)) {
+			return fmt.Errorf("the attempt's command is %q, want %q", in.Command, want)
 		}
 	} else {
 		var in struct{ Input string }
