@@ -315,12 +315,20 @@ type ivlGoldenRun struct {
 // starve each other. They compile without their checkouts' paths, so that the later
 // ones find the packages they share in go's build cache.
 func (s *ivlState) startGoldens(runs ...ivlGoldenRun) {
+	// A failed checkout ends the scenario here, so all of them come before the first
+	// entry: nothing would close the done of an entry whose run never starts.
+	wts := map[string]string{}
+	for _, r := range runs {
+		if ivlShared.goldens[r.commit] == nil {
+			wts[r.commit] = s.checkout(r.commit)
+		}
+	}
 	var todo []func()
 	for _, r := range runs {
 		if ivlShared.goldens[r.commit] != nil {
 			continue
 		}
-		wt, g := s.checkout(r.commit), &ivlGolden{done: make(chan struct{})}
+		wt, g := wts[r.commit], &ivlGolden{done: make(chan struct{})}
 		ivlShared.goldens[r.commit] = g
 		// The checkouts are removed after this: cleanups run last in, first out.
 		ivlShared.g.t.Cleanup(func() { <-g.done })
