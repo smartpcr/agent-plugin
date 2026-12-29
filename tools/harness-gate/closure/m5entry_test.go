@@ -203,7 +203,8 @@ func TestM5HeldOpenRegister(t *testing.T) {
 
 // m5Record is an in-memory M5 stage record: its status, run kind, a commit for each of
 // steps, empty manual tables, and the scenario rows given as "Scenario | Variant |
-// Venue | Environment | Commit | Result | Artifacts" cells.
+// Venue | Environment | Commit | Result | Artifacts | Preflight | Lane | Run kind |
+// Record" cells, of which a row may leave out the last ones.
 func m5Record(t *testing.T, stage, status, runKind string, steps []string, rows ...string) *Record {
 	t.Helper()
 	var b strings.Builder
@@ -215,7 +216,7 @@ func m5Record(t *testing.T, stage, status, runKind string, steps []string, rows 
 	for _, s := range steps {
 		fmt.Fprintf(&b, "| %s | -- | 0123abcd |\n", s)
 	}
-	fmt.Fprintf(&b, "\n%s\n\n| Scenario | Variant | Venue | Environment | Commit | Result | Artifacts |\n| --- | --- | --- | --- | --- | --- | --- |\n", ScenariosHeading)
+	fmt.Fprintf(&b, "\n%s\n\n| Scenario | Variant | Venue | Environment | Commit | Result | Artifacts | Preflight | Lane | Run kind | Record |\n|%s\n", ScenariosHeading, strings.Repeat(" --- |", 11))
 	for _, r := range rows {
 		fmt.Fprintf(&b, "| %s |\n", r)
 	}
@@ -228,6 +229,66 @@ func m5Record(t *testing.T, stage, status, runKind string, steps []string, rows 
 	return rec
 }
 
+const m5WSLRecord = "`docs/stories/harness-DSH-M5/evidence/runs/DH-S-50-guarded-wsl-0123abc.txt`"
+
+// updaterRow is a DH-E-ELECTRONUPDATER-2 row of lane, naming that lane's 50.9u record.
+func updaterRow(lane, runKind, result, preflight string) string {
+	return "DH-E-ELECTRONUPDATER-2 | " + lane + " | guarded | " + lane + " | 0123abcd | " + result + " | `run` | " + preflight + " | " + lane + " | " + runKind +
+		" | [run](runs/DH-S-50-guarded-50.9u-" + lane + "-0123abc.txt)"
+}
+
+// Scenario: Updater lanes need a pass or a permitted exclusion, never missing or
+// rehearsal-only evidence. A counted DH-S-50 record whose other rows count, and whose
+// DH-E-ELECTRONUPDATER-2 passed on wsl, completes batch 50.9 only with a counted
+// windows row that passed or is validly excluded and names that lane's 50.9u record.
+func TestM5UpdaterLanesNeedACountedRow(t *testing.T) {
+	const dropped = "dropped (environment unavailable: service:windows-host)"
+	const preflight = "`preflight-DH-E-ELECTRONUPDATER-2`"
+	others := []string{
+		"DH-E-STORE-3 | Linux (WSL) | guarded | wsl | 0123abcd | passed | `run` | -- | wsl | counted | " + m5WSLRecord,
+		"DH-E-STORE-4 | Linux (WSL) | guarded | -- | -- | open (credential policy) | -- | -- | wsl | counted | " + m5WSLRecord,
+		"DH-E-VIEW-4 | Linux (WSL) | guarded | wsl | 0123abcd | passed | `run` | -- | wsl | counted | " + m5WSLRecord,
+		"DH-E-WEBAPP-3 | Linux (WSL) | guarded | wsl | 0123abcd | passed | `run` | -- | wsl | counted | " + m5WSLRecord,
+		"DH-E-ELECTRONUPDATER-2 | macOS | guarded | -- | -- | not run (macos-return-stage) | -- | -- | macos | counted | [run](runs/DH-S-50-guarded-50.9u-wsl-0123abc.txt)",
+		updaterRow("wsl", "counted", "passed", "--"),
+	}
+	const missing = "guarded batch 50.9: DH-E-ELECTRONUPDATER-2 has no counted row on lane windows"
+	for _, tc := range []struct {
+		name, row string
+		want      []string // parts of one blocker; none: the batch is complete
+	}{
+		{"(a) no row", "", []string{missing}},
+		{"(b) rehearsal row", updaterRow("windows", "rehearsal", "passed", "--"), []string{"DH-E-ELECTRONUPDATER-2", "windows", "is a rehearsal row; a rehearsal never counts (D-M5-1)"}},
+		{"(c) counted pass", updaterRow("windows", "counted", "passed", "--"), nil},
+		{"(d) dropped with its preflight", updaterRow("windows", "counted", dropped, preflight), nil},
+		{"(e) dropped without its preflight", updaterRow("windows", "counted", dropped, "--"), []string{"DH-E-ELECTRONUPDATER-2", "preflight", "D-M5-5"}},
+		{"(f) failed", updaterRow("windows", "counted", "failed", "--"), []string{"DH-E-ELECTRONUPDATER-2", "failed"}},
+		{"no run kind", updaterRow("windows", "", "passed", "--"), []string{"DH-E-ELECTRONUPDATER-2", `run kind ""`}},
+		{"the wsl record", strings.Replace(updaterRow("windows", "counted", "passed", "--"), "50.9u-windows", "50.9u-wsl", 1), []string{"names no runner record of batch 50.9u"}},
+		{"the batch 50.9 record", strings.Replace(updaterRow("windows", "counted", "passed", "--"), "50.9u-windows", "windows", 1), []string{"names no runner record of batch 50.9u"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rows := others
+			if tc.row != "" {
+				rows = append(slices.Clone(others), tc.row)
+			}
+			st, why := GuardedBatchState(M5GuardedBatches["50.9"], m5Record(t, "DH-S-50", "open", "counted", nil, rows...), true)
+			if tc.want == nil {
+				if st != BatchComplete || len(why) != 0 {
+					t.Errorf("%s %q, want complete", st, why)
+				}
+				return
+			}
+			if st != BatchIncomplete || !slices.ContainsFunc(why, func(s string) bool { return containsAll(s, tc.want...) }) {
+				t.Errorf("%s %q, want incomplete with a blocker naming %q", st, why, tc.want)
+			}
+			if !slices.Contains(why, missing) {
+				t.Errorf("blockers %q lack %q", why, missing)
+			}
+		})
+	}
+}
+
 // Scenario: The held-open register is empty at M5 close. With DH-S-58 and DH-S-59
 // closed the milestone holds only once step 50.8 and step 52.13 are recorded built
 // and their batches counted: a step without its commit keeps H-16..H-18 open, a
@@ -238,10 +299,13 @@ func TestM5MilestoneNeedsTheRegisterEmpty(t *testing.T) {
 	batch := func(step string) []string {
 		var rows []string
 		for _, id := range M5GuardedBatches[step].Scenarios {
-			if id == "DH-E-STORE-4" {
-				rows = append(rows, id+" | Windows | guarded | -- | -- | open (credential policy) | --")
-			} else {
-				rows = append(rows, id+" | Windows | guarded | win | 0123abcd | passed | `run`")
+			switch id {
+			case "DH-E-STORE-4":
+				rows = append(rows, id+" | Linux (WSL) | guarded | -- | -- | open (credential policy) | -- | -- | wsl | counted | "+m5WSLRecord)
+			case "DH-E-ELECTRONUPDATER-2":
+				rows = append(rows, updaterRow("wsl", "counted", "passed", "--"), updaterRow("windows", "counted", "passed", "--"))
+			default:
+				rows = append(rows, id+" | Linux (WSL) | guarded | wsl | 0123abcd | passed | `run` | -- | wsl | counted | "+m5WSLRecord)
 			}
 		}
 		return rows

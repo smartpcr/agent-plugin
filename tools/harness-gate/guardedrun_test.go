@@ -952,10 +952,10 @@ func TestGuardedBatch5214Provided(t *testing.T) {
 		log, err  string
 	}{
 		{"unset", "", []string{"DH-E-BOOT-5", "DH-E-EXT-3"}, "is unset: nobody provided it; DH-E-CONNECT-3, DH-E-UISET-5 start nothing\n", ""},
-		{"served", srv.URL, b.IDs, "the discovery document of " + guarded.HostedMCPInput + " loads\n", ""},
+		{"served", srv.URL, b.IDs, guarded.HostedMCPInput + ": the discovery document loads\n", ""},
 		{"unreachable", gone.URL, nil, "", "no scenario is started: batch 52.14: fail (preflight: hosted-oauth-mcp)"},
 	} {
-		g := &guardedRun{story: closure.M5Story, stage: "DH-S-52", lane: guarded.WSL, batch: &b, record: "r.txt"}
+		g := &guardedRun{story: closure.M5Story, stage: "DH-S-52", lane: guarded.WSL, batch: &b, record: "r.txt", kind: closure.RunKindRehearsal}
 		var w bytes.Buffer
 		run, err := g.provided(t.Context(), b.IDs, func(string) (string, bool) { return tc.url, tc.url != "" }, &w)
 		if !slices.Equal(run, tc.run) || !strings.Contains(w.String(), tc.log) || (err != nil) != (tc.err != "") || err != nil && !strings.Contains(err.Error(), tc.err) {
@@ -969,7 +969,7 @@ func TestGuardedBatch5214Provided(t *testing.T) {
 		var want []string
 		got, ev := map[string]string{}, []string{"TestOther: versions: Other 9"}
 		row := func(id, cells string) {
-			want = append(want, "row: | "+id+" | 52.14 | "+guarded.WSL.Variant()+" | guarded | "+b.Environment+" | 0123456 | "+cells+" |\n")
+			want = append(want, "row: | "+id+" | 52.14 | "+guarded.WSL.Variant()+" | guarded | "+b.Environment+" | 0123456 | "+cells+" | wsl | rehearsal | r.txt |\n")
 		}
 		switch tc.name {
 		case "unset":
@@ -997,6 +997,54 @@ func TestGuardedBatch5214Provided(t *testing.T) {
 				t.Errorf("rows:\n%s\nwant %s", w.String(), want)
 			}
 		}
+	}
+}
+
+// With no service provided, batch 50.9 starts nothing: DH-E-STORE-4 is open by the
+// credential policy, not dropped, and each other ID is dropped naming its service. A
+// set input starts its scenario, which preflights the service itself.
+func TestGuardedBatch509Provided(t *testing.T) {
+	b := guarded.Batches["50.9"]
+	for _, tc := range []struct {
+		name string
+		set  []string
+		run  []string
+		rows map[string]string
+	}{
+		{"unset", nil, nil, map[string]string{
+			"DH-E-STORE-3":  "dropped (environment unavailable: upstream-sessions)",
+			"DH-E-STORE-4":  "open (credential policy)",
+			"DH-E-VIEW-4":   "dropped (environment unavailable: tls-proxy)",
+			"DH-E-WEBAPP-3": "dropped (environment unavailable: published-release)",
+		}},
+		{"sessions and half of the others", []string{guarded.UpstreamSessionsInput, guarded.TLSProxyInput, guarded.UpdateFeedInput}, []string{"DH-E-STORE-3"}, map[string]string{
+			"DH-E-STORE-4":  "open (credential policy)",
+			"DH-E-VIEW-4":   "dropped (environment unavailable: vendor-upload-endpoint)",
+			"DH-E-WEBAPP-3": "dropped (environment unavailable: second-machine-browser)",
+		}},
+	} {
+		g := &guardedRun{story: closure.M5Story, stage: "DH-S-50", lane: guarded.WSL, batch: &b, commit: "0123456789", record: "r.txt", kind: closure.RunKindRehearsal}
+		var w bytes.Buffer
+		run, err := g.provided(t.Context(), b.IDs, func(n string) (string, bool) {
+			return strings.Repeat("secret-value", strings.Count(strings.Join(tc.set, " "), n)), true
+		}, &w)
+		if err != nil || !slices.Equal(run, tc.run) || strings.Contains(w.String(), "secret-value") {
+			t.Errorf("%s: runs %v (%v), want %v\n%s", tc.name, run, err, tc.run, w.String())
+		}
+		w.Reset()
+		g.rows(&w, nil, nil)
+		for id, result := range tc.rows {
+			if want := "row: | " + id + " | 50.9 | " + guarded.WSL.Variant() + " | guarded | " + b.Environment + " | 0123456 | " + result + " | r.txt |  | none | wsl | rehearsal | r.txt |\n"; !strings.Contains(w.String(), want) {
+				t.Errorf("%s: rows:\n%s\nwant %s", tc.name, w.String(), want)
+			}
+		}
+	}
+	// 50.9u's rows are of step 50.9, its macOS row on the macos lane.
+	u := guarded.Batches["50.9u"]
+	var w bytes.Buffer
+	(&guardedRun{story: closure.M5Story, stage: "DH-S-50", lane: guarded.Windows, batch: &u, commit: "0123456", record: "r.txt", kind: closure.RunKindCounted}).rows(&w, nil, nil)
+	if want := "row: | DH-E-ELECTRONUPDATER-2 | 50.9 | macOS | guarded |  |  | not run (macos-return-stage) | r.txt |  | none | macos | counted | r.txt |\n"; w.String() != want {
+		t.Errorf("50.9u rows:\n%s\nwant %s", w.String(), want)
 	}
 }
 
@@ -1034,14 +1082,14 @@ func TestGuardedM5EntryIsARehearsal(t *testing.T) {
 		return root
 	}
 	var w bytes.Buffer
-	if err := guardedM5Entry(tree("DH-S-47"), "DH-S-52", "52.14", &w); err != nil {
-		t.Fatalf("%v\n%s", err, w.String())
+	if kind, err := guardedM5Entry(tree("DH-S-47"), "DH-S-52", "52.14", &w); err != nil || kind != closure.RunKindRehearsal {
+		t.Fatalf("%q %v\n%s", kind, err, w.String())
 	}
 	if !strings.HasSuffix(w.String(), "\nRun kind: rehearsal\n") || !strings.Contains(w.String(), "entry: not counted: ") {
 		t.Errorf("the entry prints:\n%s", w.String())
 	}
 	w.Reset()
-	err := guardedM5Entry(tree("DH-S-37"), "DH-S-52", "52.14", &w)
+	_, err := guardedM5Entry(tree("DH-S-37"), "DH-S-52", "52.14", &w)
 	if err != nil || !strings.Contains(w.String(), "entry: not counted: DH-S-52: entry needs DH-S-43 built") || !strings.HasSuffix(w.String(), "\nRun kind: rehearsal\n") {
 		t.Errorf("with DH-S-43 not built: %v\n%s", err, w.String())
 	}

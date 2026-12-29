@@ -232,6 +232,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			return runPublish(ctx, args[1:], stdout, stderr)
 		case "retire-draft":
 			return runRetireDraft(ctx, args[1:], stdout, stderr)
+		case "update-metadata":
+			return runUpdateMetadata(ctx, args[1:], stdout, stderr)
 		case "entry":
 			return runEntry(args[1:], stdout, stderr)
 		case "rc-preflight":

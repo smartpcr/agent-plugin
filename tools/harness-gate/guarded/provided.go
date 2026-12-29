@@ -22,6 +22,16 @@ type ProvidedService struct {
 	Input   string
 	IDs     []string
 	Account string
+	// Probe checks the service at the input's value before any scenario starts and
+	// says what it saw; neither that nor its error holds the value. Nil: the
+	// scenarios that need the service preflight it themselves.
+	Probe func(ctx context.Context, value string) (string, error)
+}
+
+// probeDiscovery is Discover as a Probe.
+func probeDiscovery(ctx context.Context, value string) (string, error) {
+	_, err := Discover(ctx, http.DefaultClient, value)
+	return "the discovery document loads", err
 }
 
 // HostedMCPInput names the hosted OAuth MCP service of the test account
@@ -37,6 +47,28 @@ const (
 	ListUnlinked      = "authorisations after unlink"
 )
 
+// The inputs of batches 50.9 and 50.9u (harness:DSH-M5 e2e-scenarios.md "DH-S-50"):
+// a directory of real upstream session files, the vendor's upload endpoint, the
+// capturing proxy in front of it, the second machine's browser and the private
+// test-key release feed.
+const (
+	UpstreamSessionsInput = "DSH_UPSTREAM_SESSIONS_DIR"
+	VendorUploadInput     = "DSH_VENDOR_UPLOAD_URL"
+	TLSProxyInput         = "DSH_TLS_PROXY_URL"
+	SecondBrowserInput    = "DSH_SECOND_BROWSER_URL"
+	UpdateFeedInput       = "DSH_UPDATE_FEED_URL"
+)
+
+// The listings of batches 50.9 and 50.9u, as their scenarios log them.
+const (
+	ListHomeBefore    = "home before import"
+	ListHomeAfter     = "home after import"
+	ListUploadsBefore = "uploads captured before consent"
+	ListUploadsAfter  = "uploads captured after consent"
+	ListBinaryBefore  = "binary sha256 before update"
+	ListBinaryAfter   = "binary sha256 after update"
+)
+
 // ListVersions is the evidence line that names the external programs of a run,
 // each as "<program> <version>": the Versions cell of its record row.
 const ListVersions = "versions"
@@ -48,7 +80,7 @@ func (b Batch) AccountClass(id string) string {
 		return "signed-in-route"
 	}
 	for _, svc := range b.Provided {
-		if slices.Contains(svc.IDs, id) {
+		if svc.Account != "" && slices.Contains(svc.IDs, id) {
 			return svc.Account
 		}
 	}

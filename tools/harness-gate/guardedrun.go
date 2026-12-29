@@ -14,7 +14,6 @@ import (
 	"io"
 	"io/fs"
 	"maps"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -84,7 +83,7 @@ func runGuarded(ctx context.Context, args []string, stdout, stderr io.Writer) in
 		f.StringVar(&stage, "stage", "", "the build stage whose guarded scenarios run (default DH-S-16, or the batch's stage)")
 		f.StringVar(&evidence, "evidence", "", "the evidence record to write (required)")
 		f.StringVar(&story, "story", "", "the story whose entry condition is checked first (default "+closure.DefaultStory+", or the batch's story)")
-		f.StringVar(&batchFlag, "batch", "", "harness:DSH-M4 and harness:DSH-M5: the guarded step to run, one of "+guarded.Known())
+		f.StringVar(&batchFlag, "batch", "", "harness:DSH-M4 and harness:DSH-M5: the guarded batch to run, one of "+guarded.Known())
 	})
 	if !ok {
 		return 2
@@ -117,6 +116,12 @@ func runGuarded(ctx context.Context, args []string, stdout, stderr io.Writer) in
 	if evidence == "" {
 		fmt.Fprintln(stderr, "harness-gate guarded: --evidence is required: a guarded run is recorded (impl.md sec. 7.3)")
 		return 2
+	}
+	if batch != nil {
+		if err := batch.RecordName(evidence, lane); err != nil {
+			fmt.Fprintf(stderr, "harness-gate guarded: --evidence: %v\n", err)
+			return 2
+		}
 	}
 	abs, err := filepath.Abs(root)
 	if err != nil {
@@ -204,10 +209,10 @@ func guardedScope(story, stage string, lane guarded.Lane, batch *guarded.Batch) 
 		return nil
 	}
 	if batch.Story != story || batch.Stage != stage {
-		return fmt.Errorf("batch %s is step %s of %s %s, not of %s %s", batch.Step, batch.Step, batch.Story, batch.Stage, story, stage)
+		return fmt.Errorf("batch %s is step %s of %s %s, not of %s %s", batch.Name(), batch.Step, batch.Story, batch.Stage, story, stage)
 	}
 	if !batch.RunsOn(lane) {
-		return fmt.Errorf("batch %s does not run on the %s lane (lanes %v)", batch.Step, lane, batch.Lanes)
+		return fmt.Errorf("batch %s does not run on the %s lane (lanes %v)", batch.Name(), lane, batch.Lanes)
 	}
 	return nil
 }
@@ -241,6 +246,9 @@ type guardedRun struct {
 	goTest func(ctx context.Context, c *Config, dir string, env, args []string, w io.Writer) (string, error)
 
 	plan acceptance.Plan
+	// kind is a harness:DSH-M5 run's kind, counted or rehearsal, set by the entry
+	// gate: the Run kind cell of its rows.
+	kind string
 	// index is the acceptance index the require gate read: a harness:DSH-M3
 	// run's rows take each ID's Evidence cell from its entry.
 	index *acceptance.Index
@@ -264,7 +272,9 @@ func (g *guardedRun) gates(c *Config) []Gate {
 				return guardedM4Entry(c.Root, g.stage, g.batchStep(), w)
 			}
 			if g.story == closure.M5Story {
-				return guardedM5Entry(c.Root, g.stage, g.batchStep(), w)
+				var err error
+				g.kind, err = guardedM5Entry(c.Root, g.stage, g.batchStep(), w)
+				return err
 			}
 			return guardedEntry(c.Root, g.story, w)
 		}},
@@ -327,32 +337,32 @@ func guardedM4Entry(root, stage, step string, w io.Writer) error {
 }
 
 // guardedM5Entry applies rule D-M5-1 to a guarded run of stage: counted once
-// DH-S-48 is closed, else a rehearsal, which never counts. It prints the run
-// kind the stage record must state.
-func guardedM5Entry(root, stage, step string, w io.Writer) error {
+// DH-S-48 is closed, else a rehearsal, which never counts. It prints and returns
+// the run kind the stage record must state.
+func guardedM5Entry(root, stage, step string, w io.Writer) (string, error) {
 	counted, err := closure.CheckM5StageEntryAt(root, stage, closure.M5GuardedCounted, m5Lint(root))
 	if err != nil {
-		return err
+		return "", err
 	}
 	if len(counted) == 0 {
 		fmt.Fprintf(w, "entry: %s: %s step %s admitted\nRun kind: %s\n", closure.M5Story, stage, step, closure.RunKindCounted)
-		return nil
+		return closure.RunKindCounted, nil
 	}
 	refused, err := closure.CheckM5StageEntryAt(root, stage, closure.M5GuardedRehearsal, m5Lint(root))
 	if err != nil {
-		return err
+		return "", err
 	}
 	for _, r := range refused {
 		fmt.Fprintf(w, "entry: blocker: %s\n", r)
 	}
 	if len(refused) > 0 {
-		return fmt.Errorf("%s: %s step %s refused; no scenario may start, %d blockers: %s", closure.M5Story, stage, step, len(refused), strings.Join(refused, "; "))
+		return "", fmt.Errorf("%s: %s step %s refused; no scenario may start, %d blockers: %s", closure.M5Story, stage, step, len(refused), strings.Join(refused, "; "))
 	}
 	for _, r := range counted {
 		fmt.Fprintf(w, "entry: not counted: %s\n", r)
 	}
 	fmt.Fprintf(w, "entry: %s: %s step %s admitted as a rehearsal, which never counts (D-M5-1)\nRun kind: %s\n", closure.M5Story, stage, step, closure.RunKindRehearsal)
-	return nil
+	return closure.RunKindRehearsal, nil
 }
 
 func (g *guardedRun) batchStep() string {
@@ -432,15 +442,24 @@ func (g *guardedRun) batchRun(ids []string, stageIDs func(string) ([]string, err
 			fmt.Fprintf(w, "require: %s runs on the %s lane only, not on the %s lane\n", id, g.batch.OnlyOn[id], g.lane)
 		}
 	}
-	fmt.Fprintf(w, "require: batch %s runs %s on the %s lane\n", g.batch.Step, strings.Join(run, ","), g.lane)
+	fmt.Fprintf(w, "require: batch %s runs %s on the %s lane\n", g.batch.Name(), strings.Join(run, ","), g.lane)
 	return run, nil
 }
 
-// provided is run less each ID whose outside service nobody provided, recorded
-// dropped (closure.DroppedEnvironment). A provided service must serve its
-// discovery document, else the batch starts nothing (TEC-5 rule 3). The
-// address is never printed: only its input's name is.
+// provided is run less each ID the credential policy withholds, recorded open
+// (closure.ResultCredentialPolicy), and each ID whose outside service nobody
+// provided, recorded dropped (closure.DroppedEnvironment). A provided service must
+// pass its Probe, else the batch starts nothing (TEC-5 rule 3). The input's value is
+// never printed: only its name is.
 func (g *guardedRun) provided(ctx context.Context, run []string, lookup func(string) (string, bool), w io.Writer) ([]string, error) {
+	run = slices.DeleteFunc(slices.Clone(run), func(id string) bool {
+		if !slices.Contains(g.batch.CredentialPolicy, id) {
+			return false
+		}
+		fmt.Fprintf(w, "preflight: %s needs a vendor credential the credential policy withholds; it starts nothing (D-M5-3)\n", id)
+		g.out = append(g.out, guarded.Excluded{ID: id, Row: closure.ResultCredentialPolicy})
+		return true
+	})
 	start, dropped := g.batch.Unprovided(run, lookup)
 	var errs []error
 	for _, name := range slices.Sorted(maps.Keys(g.batch.Provided)) {
@@ -453,11 +472,16 @@ func (g *guardedRun) provided(ctx context.Context, run []string, lookup func(str
 			continue
 		}
 		v, _ := lookup(svc.Input)
-		if _, err := guarded.Discover(ctx, http.DefaultClient, v); err != nil {
-			errs = append(errs, fmt.Errorf("batch %s: %s: %s: %w", g.batch.Step, closure.PreflightFailure(name), svc.Input, err))
+		if svc.Probe == nil {
+			fmt.Fprintf(w, "preflight: service:%s: %s is set; %s preflight it\n", name, svc.Input, strings.Join(svc.IDs, ", "))
 			continue
 		}
-		fmt.Fprintf(w, "preflight: service:%s: the discovery document of %s loads\n", name, svc.Input)
+		saw, err := svc.Probe(ctx, v)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("batch %s: %s: %s: %w", g.batch.Name(), closure.PreflightFailure(name), svc.Input, err))
+			continue
+		}
+		fmt.Fprintf(w, "preflight: service:%s: %s: %s\n", name, svc.Input, saw)
 	}
 	if err := errors.Join(errs...); err != nil {
 		return nil, fmt.Errorf("no scenario is started: %w", err)
@@ -626,17 +650,17 @@ func (g *guardedRun) batchPreflight(ctx context.Context, lookup func(string) (st
 		}
 		switch out, err := whoami(ctx); {
 		case err != nil:
-			errs = append(errs, fmt.Errorf("batch %s: %s: whoami /groups: %v", b.Step, closure.PreflightFailure("windows-host"), err))
+			errs = append(errs, fmt.Errorf("batch %s: %s: whoami /groups: %v", b.Name(), closure.PreflightFailure("windows-host"), err))
 		default:
 			if sid, elevated := guarded.Elevated(out); b.NonElevated && elevated {
-				errs = append(errs, fmt.Errorf("batch %s: %s: whoami /groups names %s, an elevated token; run it from a non-elevated shell of the scratch account", b.Step, closure.PreflightFailure("windows-host"), sid))
+				errs = append(errs, fmt.Errorf("batch %s: %s: whoami /groups names %s, an elevated token; run it from a non-elevated shell of the scratch account", b.Name(), closure.PreflightFailure("windows-host"), sid))
 			} else if b.NonElevated {
-				fmt.Fprintf(w, "inputs: batch %s: whoami /groups names no elevated label: the token is not elevated\n", b.Step)
+				fmt.Fprintf(w, "inputs: batch %s: whoami /groups names no elevated label: the token is not elevated\n", b.Name())
 			}
 			if b.StandardUser && guarded.Administrator(out) {
-				errs = append(errs, fmt.Errorf("batch %s: %s: whoami /groups lists BUILTIN\\Administrators; run it as a standard user", b.Step, closure.PreflightFailure("windows-host")))
+				errs = append(errs, fmt.Errorf("batch %s: %s: whoami /groups lists BUILTIN\\Administrators; run it as a standard user", b.Name(), closure.PreflightFailure("windows-host")))
 			} else if b.StandardUser {
-				fmt.Fprintf(w, "inputs: batch %s: whoami /groups lists no BUILTIN\\Administrators: a standard user\n", b.Step)
+				fmt.Fprintf(w, "inputs: batch %s: whoami /groups lists no BUILTIN\\Administrators: a standard user\n", b.Name())
 			}
 		}
 	}
@@ -644,24 +668,24 @@ func (g *guardedRun) batchPreflight(ctx context.Context, lookup func(string) (st
 		path, _ := lookup("PATH")
 		local, _ := lookup("LOCALAPPDATA")
 		if err := guarded.CleanMachine(path, local, pathExists); err != nil {
-			errs = append(errs, fmt.Errorf("batch %s: %s: %v (restore the VM snapshot)", b.Step, closure.PreflightFailure("clean-vm"), err))
+			errs = append(errs, fmt.Errorf("batch %s: %s: %v (restore the VM snapshot)", b.Name(), closure.PreflightFailure("clean-vm"), err))
 		} else {
-			fmt.Fprintf(w, "inputs: batch %s: no dsh on PATH and no %s: a clean machine\n", b.Step, guarded.InstallDir(local))
+			fmt.Fprintf(w, "inputs: batch %s: no dsh on PATH and no %s: a clean machine\n", b.Name(), guarded.InstallDir(local))
 		}
 	}
 	if b.ACLInput != "" {
 		v, _ := lookup(b.ACLInput)
 		dirs, err := b.ACLRoots(v)
 		if err != nil {
-			errs = append(errs, fmt.Errorf("batch %s: %s: %v (the lane's --inputs file exports it)", b.Step, closure.PreflightFailure("windows-host"), err))
+			errs = append(errs, fmt.Errorf("batch %s: %s: %v (the lane's --inputs file exports it)", b.Name(), closure.PreflightFailure("windows-host"), err))
 		}
 		for _, d := range dirs {
 			if fi, err := os.Stat(d); err != nil || !fi.IsDir() {
-				errs = append(errs, fmt.Errorf("batch %s: %s: %s=%s: %s is not a directory", b.Step, closure.PreflightFailure("windows-host"), b.ACLInput, v, d))
+				errs = append(errs, fmt.Errorf("batch %s: %s: %s=%s: %s is not a directory", b.Name(), closure.PreflightFailure("windows-host"), b.ACLInput, v, d))
 			}
 		}
 		g.aclDirs = dirs
-		fmt.Fprintf(w, "inputs: batch %s: ACL listed before and after the scenarios: %s\n", b.Step, strings.Join(dirs, ", "))
+		fmt.Fprintf(w, "inputs: batch %s: ACL listed before and after the scenarios: %s\n", b.Name(), strings.Join(dirs, ", "))
 	}
 	if b.SSHHostInput != "" {
 		v, _ := lookup(b.SSHHostInput)
@@ -670,19 +694,19 @@ func (g *guardedRun) batchPreflight(ctx context.Context, lookup func(string) (st
 			_, err = g.runSSH(ctx, alias, "true")
 		}
 		if err != nil {
-			errs = append(errs, fmt.Errorf("batch %s: %s: %v", b.Step, closure.PreflightFailure("ssh-scratch-account"), err))
+			errs = append(errs, fmt.Errorf("batch %s: %s: %v", b.Name(), closure.PreflightFailure("ssh-scratch-account"), err))
 		} else {
 			g.sshHost = alias
-			fmt.Fprintf(w, "inputs: batch %s: ssh %s answered with BatchMode and strict host keys; its home is listed before and after the scenarios\n", b.Step, alias)
+			fmt.Fprintf(w, "inputs: batch %s: ssh %s answered with BatchMode and strict host keys; its home is listed before and after the scenarios\n", b.Name(), alias)
 		}
 	}
 	if b.Keychain {
 		if g.keychain == nil {
-			errs = append(errs, fmt.Errorf("batch %s: %s: no keychain probe is configured", b.Step, closure.PreflightFailure("os-keychain")))
+			errs = append(errs, fmt.Errorf("batch %s: %s: no keychain probe is configured", b.Name(), closure.PreflightFailure("os-keychain")))
 		} else if err := g.keychain(ctx); err != nil {
-			errs = append(errs, fmt.Errorf("batch %s: %s: %v", b.Step, closure.PreflightFailure("os-keychain"), err))
+			errs = append(errs, fmt.Errorf("batch %s: %s: %v", b.Name(), closure.PreflightFailure("os-keychain"), err))
 		} else {
-			fmt.Fprintf(w, "inputs: batch %s: the OS keychain stored, read back, deleted and verified gone a probe item\n", b.Step)
+			fmt.Fprintf(w, "inputs: batch %s: the OS keychain stored, read back, deleted and verified gone a probe item\n", b.Name())
 		}
 	}
 	return errs
@@ -740,7 +764,7 @@ func (g *guardedRun) compareRemote(ctx context.Context, w io.Writer, before map[
 		for _, d := range diff {
 			fmt.Fprintln(w, "remote diff:", d)
 		}
-		return fmt.Errorf("batch %s: the scratch account's home after the run differs from before (cleanup left files): %s", g.batch.Step, strings.Join(diff, "; "))
+		return fmt.Errorf("batch %s: the scratch account's home after the run differs from before (cleanup left files): %s", g.batch.Name(), strings.Join(diff, "; "))
 	}
 	fmt.Fprintf(w, "remote: the scratch account's home after the run equals the listing before\n")
 	return nil
@@ -1037,7 +1061,7 @@ func (g *guardedRun) listings(ev []string) error {
 	var errs []error
 	for _, s := range g.plan.Scenarios {
 		if missing := g.batch.MissingListings(s.ID, s.Test, ev); len(missing) > 0 {
-			errs = append(errs, fmt.Errorf("batch %s: %s logged no listing %q", g.batch.Step, s.ID, missing))
+			errs = append(errs, fmt.Errorf("batch %s: %s logged no listing %q", g.batch.Name(), s.ID, missing))
 		}
 	}
 	return errors.Join(errs...)
@@ -1057,7 +1081,7 @@ func (g *guardedRun) compareACLs(ctx context.Context, w io.Writer, before map[st
 		for _, d := range diff {
 			fmt.Fprintln(w, "acl diff:", d)
 		}
-		return fmt.Errorf("batch %s: the ACL after the run differs from before on %d directories (cleanup left entries): %s", g.batch.Step, len(diff), strings.Join(diff, "; "))
+		return fmt.Errorf("batch %s: the ACL after the run differs from before on %d directories (cleanup left entries): %s", g.batch.Name(), len(diff), strings.Join(diff, "; "))
 	}
 	fmt.Fprintf(w, "acl: the listing after the run equals the listing before on all %d directories\n", len(g.aclDirs))
 	return nil
@@ -1077,7 +1101,8 @@ func (g *guardedRun) compareACLs(ctx context.Context, w io.Writer, before map[st
 //
 // A harness:DSH-M5 row of a scenario that ran names the external programs its
 // evidence line in ev lists (versions) and its account class; one that did not
-// run used neither, so its Versions cell is empty and its class none.
+// run used neither, so its Versions cell is empty and its class none. Its last cells
+// say where it came from: the lane, the run kind and this record.
 func (g *guardedRun) rows(w io.Writer, got map[string]string, ev []string) {
 	sha7 := g.commit
 	if len(sha7) > 7 {
@@ -1087,6 +1112,7 @@ func (g *guardedRun) rows(w io.Writer, got map[string]string, ev []string) {
 	if g.batch != nil && g.batch.Environment != "" {
 		env = g.batch.Environment
 	}
+	lane := string(g.lane)
 	row := func(id, variant, environment, commit, result string) {
 		if g.story == m3Story {
 			fmt.Fprintf(w, "row: | %s | %s | guarded | required | %s | %s | %s | %s | %s |\n", id, variant, g.evidence(id), environment, commit, result, g.record)
@@ -1100,7 +1126,7 @@ func (g *guardedRun) rows(w io.Writer, got map[string]string, ev []string) {
 					account = g.batch.AccountClass(id)
 				}
 			}
-			fmt.Fprintf(w, "row: | %s | %s | %s | guarded | %s | %s | %s | %s | %s | %s |\n", id, g.batchStep(), variant, environment, commit, result, g.record, programs, account)
+			fmt.Fprintf(w, "row: | %s | %s | %s | guarded | %s | %s | %s | %s | %s | %s | %s | %s | %s |\n", id, g.batchStep(), variant, environment, commit, result, g.record, programs, account, lane, g.kind, g.record)
 			return
 		}
 		fmt.Fprintf(w, "row: | %s | %s | guarded | required | %s | %s | %s | |\n", id, variant, environment, commit, result)
@@ -1116,6 +1142,7 @@ func (g *guardedRun) rows(w io.Writer, got map[string]string, ev []string) {
 		row(e.ID, g.lane.Variant(), env, sha7, e.Result())
 	}
 	if g.batch != nil && g.batch.MacOS {
+		lane = "macos"
 		for _, id := range g.batch.IDs {
 			row(id, "macOS", "", "", closure.ResultMacOSReturnStage)
 		}

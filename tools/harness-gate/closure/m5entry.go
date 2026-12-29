@@ -2,6 +2,7 @@ package closure
 
 import (
 	"fmt"
+	"path"
 	"slices"
 	"strings"
 
@@ -38,12 +39,32 @@ var M5StageEntries = map[string]StageEntry{
 type GuardedBatch struct {
 	Step      string
 	Scenarios []string
+	// Lanes maps a scenario to the lanes that must each have a counted row of it; the
+	// scenario counts only then. A scenario it lacks counts by any one counted row.
+	Lanes map[string][]string
+	// LaneBatch is the runner batch ("harness-gate guarded --batch") whose records the
+	// Lanes rows name (LaneRecord).
+	LaneBatch string
+}
+
+// LaneRecord is the infix of the file name of every runner record of a runner batch
+// with a key of its own, "-guarded-<batch>-<lane>-", so a row that names the record
+// also names the batch and lane that made it: DH-S-50-guarded-50.9u-wsl-<sha7>.txt.
+func LaneRecord(batch, lane string) string { return "-guarded-" + batch + "-" + lane + "-" }
+
+// namesLaneRecord reports whether cell holds the path of a runner record under
+// evidence/runs/, bare or as a Markdown link, that lane made of b's LaneBatch.
+func (b GuardedBatch) namesLaneRecord(cell, lane string) bool {
+	return slices.ContainsFunc(refTokens.Split(cell, -1), func(tok string) bool {
+		return path.Base(path.Dir(tok)) == "runs" && strings.HasPrefix(path.Base(tok), guardedStage(b.Step)+LaneRecord(b.LaneBatch, lane))
+	})
 }
 
 // M5GuardedBatches are the guarded batches of harness:DSH-M5 by step (impl.md 50.9,
 // 52.14, 54.7, 56.10); DH-S-58 starts only when each is complete.
 var M5GuardedBatches = map[string]GuardedBatch{
-	"50.9":  {Step: "50.9", Scenarios: []string{"DH-E-STORE-3", "DH-E-STORE-4", "DH-E-VIEW-4", "DH-E-ELECTRONUPDATER-2", "DH-E-WEBAPP-3"}},
+	"50.9": {Step: "50.9", Scenarios: []string{"DH-E-STORE-3", "DH-E-STORE-4", "DH-E-VIEW-4", "DH-E-ELECTRONUPDATER-2", "DH-E-WEBAPP-3"},
+		Lanes: map[string][]string{"DH-E-ELECTRONUPDATER-2": {"wsl", "windows"}}, LaneBatch: "50.9u"},
 	"52.14": {Step: "52.14", Scenarios: []string{"DH-E-BOOT-5", "DH-E-EXT-3", "DH-E-CONNECT-3", "DH-E-UISET-5"}},
 	"54.7":  {Step: "54.7", Scenarios: []string{"DH-E-XFORGE-1", "DH-E-XFORGE-2", "DH-E-XFORGE-4", "DH-E-SUBAGENT-7", "DH-E-XFORGE-3"}},
 	"56.10": {Step: "56.10", Scenarios: []string{"DH-E-XINSPECT-4"}},
@@ -158,7 +179,11 @@ const (
 // "rehearsed, not counted" whatever its rows; a record marked counted is complete
 // when DH-S-48 is closed and each scenario of the batch has a guarded row that ran and
 // counts or that the M5 vocabulary excludes (an excluded row still leaves its
-// deliverables built, not done, BuiltNotDone). The blockers say why it is not complete.
+// deliverables built, not done, BuiltNotDone). The rows may come from several runner
+// records, so where the table has a "run kind" column, or the batch has Lanes, a row
+// counts only when its own run kind reads counted, and a rehearsal row blocks the batch.
+// A scenario of the batch's Lanes needs such a row on each of its lanes, naming that
+// lane's runner record. The blockers say why it is not complete.
 func GuardedBatchState(b GuardedBatch, rec *Record, s48Closed bool) (BatchState, []string) {
 	if rec == nil {
 		return BatchMissing, []string{fmt.Sprintf("guarded batch %s: no guarded record", b.Step)}
@@ -174,16 +199,33 @@ func GuardedBatchState(b GuardedBatch, rec *Record, s48Closed bool) (BatchState,
 		return BatchIncomplete, []string{fmt.Sprintf("guarded batch %s: a guarded record marked counted is refused while %s has no closed ClosureRecord (D-M5-1)", b.Step, dm51Prior)}
 	}
 	rules := stageRules(guardedStage(b.Step))
-	counted := map[string]bool{}
+	rowKinds := len(b.Lanes) > 0 || rec.Scenarios.Has("run kind")
+	counted, onLane := map[string]bool{}, map[[2]string]bool{}
 	var out []string
 	for _, r := range rec.Scenarios.Rows {
 		id := r.Get("scenario")
 		if !slices.Contains(b.Scenarios, id) || (rec.Scenarios.Has("venue") && !strings.EqualFold(r.Get("venue"), "guarded")) {
 			continue
 		}
+		if kind := strings.ToLower(r.Get("run kind")); rowKinds && kind != RunKindCounted {
+			if kind == RunKindRehearsal {
+				out = append(out, fmt.Sprintf("guarded batch %s: %s is a rehearsal row; a rehearsal never counts (D-M5-1)", b.Step, rowName(r)))
+			} else {
+				out = append(out, fmt.Sprintf("guarded batch %s: %s has run kind %q; a guarded row reads %q or %q (D-M5-1)", b.Step, rowName(r), kind, RunKindCounted, RunKindRehearsal))
+			}
+			continue
+		}
 		switch v, why := judgeRow(acceptance.EvidenceUnstated, r, rowName(r), rules); {
 		case v == verdictExcluded, v == verdictRan && passedResult(r.Get("result")):
-			counted[id] = true
+			lane := strings.ToLower(r.Get("lane"))
+			switch {
+			case !slices.Contains(b.Lanes[id], lane):
+				counted[id] = true
+			case b.namesLaneRecord(r.Get("record"), lane):
+				onLane[[2]string{id, lane}] = true
+			default:
+				out = append(out, fmt.Sprintf("guarded batch %s: %s on lane %s: record %q names no runner record of batch %s on that lane (evidence/runs/%s%s<commit>.txt)", b.Step, rowName(r), lane, r.Get("record"), b.LaneBatch, guardedStage(b.Step), LaneRecord(b.LaneBatch, lane)))
+			}
 		case v == verdictRan:
 			// A recorded leg's failure counts as ran for a stage, never for a batch:
 			// every applicable row of a complete batch passed (tech-spec sec. 0.2).
@@ -193,7 +235,12 @@ func GuardedBatchState(b GuardedBatch, rec *Record, s48Closed bool) (BatchState,
 		}
 	}
 	for _, id := range b.Scenarios {
-		if !counted[id] {
+		for _, lane := range b.Lanes[id] {
+			if !onLane[[2]string{id, lane}] {
+				out = append(out, fmt.Sprintf("guarded batch %s: %s has no counted row on lane %s", b.Step, id, lane))
+			}
+		}
+		if len(b.Lanes[id]) == 0 && !counted[id] {
 			out = append(out, fmt.Sprintf("guarded batch %s: %s has no guarded row that ran and counts", b.Step, id))
 		}
 	}

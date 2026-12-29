@@ -512,6 +512,42 @@ func TestBatchOfDHS52(t *testing.T) {
 	}
 }
 
+// Step 50.9 is two runner batches that together run the IDs the closure gate asks
+// of it; the lanes that must each have a counted row are 50.9u's, and a 50.9u
+// record's file name names the batch and lane the closure reads from it.
+func TestBatchesOfDHS50(t *testing.T) {
+	b, u, want := Batches["50.9"], Batches["50.9u"], closure.M5GuardedBatches["50.9"]
+	ids := slices.Sorted(slices.Values(slices.Concat(b.IDs, u.IDs)))
+	if !slices.Equal(ids, slices.Sorted(slices.Values(want.Scenarios))) {
+		t.Errorf("50.9 and 50.9u run %v, the closure gate asks for %v", ids, want.Scenarios)
+	}
+	if b.Step != want.Step || u.Step != want.Step || b.Name() != "50.9" || u.Name() != want.LaneBatch {
+		t.Errorf("steps %s and %s, names %s and %s; want step %s and names 50.9 and %s", b.Step, u.Step, b.Name(), u.Name(), want.Step, want.LaneBatch)
+	}
+	var lanes []string
+	for _, l := range u.Lanes {
+		lanes = append(lanes, string(l))
+	}
+	if len(want.Lanes) != 1 || !slices.Equal(lanes, want.Lanes[u.IDs[0]]) || !u.MacOS || b.RunsOn(Windows) {
+		t.Errorf("50.9u runs on %v (macOS row %v), the closure gate asks for %v", lanes, u.MacOS, want.Lanes)
+	}
+	for name, ok := range map[string]bool{
+		"runs/DH-S-50-guarded-50.9u-windows-0123abc.txt": true,
+		"runs/DH-S-50-guarded-50.9u-wsl-0123abc.txt":     false,
+		"runs/DH-S-50-guarded-windows-0123abc.txt":       false,
+	} {
+		if err := u.RecordName(name, Windows); (err == nil) != ok {
+			t.Errorf("50.9u on windows writing %s: %v, want accepted=%v", name, err, ok)
+		}
+	}
+	if err := b.RecordName("any.txt", WSL); err != nil {
+		t.Errorf("50.9 has no key: %v", err)
+	}
+	if got := b.AccountClass("DH-E-VIEW-4"); got != "opted-in vendor test account" {
+		t.Errorf("DH-E-VIEW-4 runs on %q", got)
+	}
+}
+
 // Discover reads the protected-resource document of the server's own path, then
 // of its origin, and refuses an address that is not https or holds a credential
 // before it sends anything.

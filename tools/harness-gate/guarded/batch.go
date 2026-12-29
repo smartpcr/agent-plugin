@@ -1,6 +1,7 @@
 package guarded
 
 import (
+	"cmp"
 	"fmt"
 	"path/filepath"
 	"runtime"
@@ -12,8 +13,12 @@ import (
 
 // Batch is one guarded step of a harness:DSH-M4 or harness:DSH-M5 build stage (impl.md 27.8 to 52.14):
 // the scenarios it runs, the lanes that run it, and what its run checks besides
-// the scenarios' own verdicts. "harness-gate guarded --batch <step>" runs one.
+// the scenarios' own verdicts. "harness-gate guarded --batch <name>" runs one.
 type Batch struct {
+	// Key is the batch's --batch name when it is not its Step: a step whose
+	// scenarios need more than one runner batch has one entry per batch. The entry
+	// gate and the closure judge the Step, over the rows of all its batches.
+	Key string
 	// Step is the impl.md step, for example "27.8"; the entry gate checks the
 	// stage's entry line with this step (closure.CheckStageEntryAt).
 	Step  string
@@ -79,11 +84,29 @@ type Batch struct {
 	// for the run to the IDs that need it. While its input is unset those IDs are
 	// recorded dropped and start nothing; the others run (harness:DSH-M5 D-M5-5).
 	Provided map[string]ProvidedService
+	// CredentialPolicy are IDs of the batch that need a vendor credential the
+	// credential policy withholds: they start nothing and are recorded
+	// closure.ResultCredentialPolicy (harness:DSH-M5 D-M5-3).
+	CredentialPolicy []string
 	// Listings maps an ID to the listings its scenario logs as evidence lines
 	// ("evidence: <listing>: ..."): scratch plugin directories before and after,
 	// a hosted service's authorisations, or ListVersions. A planned ID without one
 	// fails.
 	Listings map[string][]string
+}
+
+// Name is the batch's --batch name: its Key, else its Step.
+func (b Batch) Name() string { return cmp.Or(b.Key, b.Step) }
+
+// RecordName fails when the base name of evidence, the record a batch with a Key
+// writes on lane, does not name that batch and lane (closure.LaneRecord): the
+// closure reads both from the record a row names.
+func (b Batch) RecordName(evidence string, lane Lane) error {
+	want := b.Stage + closure.LaneRecord(b.Key, string(lane))
+	if base := filepath.Base(evidence); b.Key != "" && !strings.HasPrefix(base, want) {
+		return fmt.Errorf("batch %s on lane %s writes %s<commit>.txt, not %s", b.Key, lane, want, base)
+	}
+	return nil
 }
 
 // ScratchListing is the remote command that lists the scratch account's home,
@@ -216,13 +239,52 @@ var Batches = map[string]Batch{
 		Environment: "scratch homes and plugin dirs, pinned Chrome and the signed-in Claude Code route",
 		SecretScan:  true,
 		Provided: map[string]ProvidedService{
-			"hosted-oauth-mcp": {Input: HostedMCPInput, IDs: []string{"DH-E-CONNECT-3", "DH-E-UISET-5"}, Account: "hosted test account"},
+			"hosted-oauth-mcp": {Input: HostedMCPInput, IDs: []string{"DH-E-CONNECT-3", "DH-E-UISET-5"}, Account: "hosted test account", Probe: probeDiscovery},
 		},
 		Listings: map[string][]string{
 			"DH-E-BOOT-5":    {ListPluginsBefore, ListPluginsAfter, ListCopiesAfter, ListVersions},
 			"DH-E-EXT-3":     {ListPluginsBefore, ListPluginsAfter, ListCopiesAfter, ListVersions},
 			"DH-E-CONNECT-3": {ListLinked, ListUnlinked, ListVersions},
 			"DH-E-UISET-5":   {ListLinked, ListUnlinked, ListVersions},
+		},
+	},
+	// harness:DSH-M5 Stage 3.8: real upstream sessions imported into a scratch home,
+	// a vendor upload seen by a capturing proxy, and a second device following a
+	// session across an update. Step 50.9's updater scenario is batch 50.9u.
+	"50.9": {
+		Step: "50.9", Story: closure.M5Story, Stage: "DH-S-50",
+		IDs:              []string{"DH-E-STORE-3", "DH-E-STORE-4", "DH-E-VIEW-4", "DH-E-WEBAPP-3"},
+		Lanes:            []Lane{WSL},
+		Environment:      "scratch homes, capturing proxy and second device",
+		SecretScan:       true,
+		CredentialPolicy: []string{"DH-E-STORE-4"},
+		Provided: map[string]ProvidedService{
+			"upstream-sessions":      {Input: UpstreamSessionsInput, IDs: []string{"DH-E-STORE-3"}},
+			"vendor-upload-endpoint": {Input: VendorUploadInput, IDs: []string{"DH-E-VIEW-4"}, Account: "opted-in vendor test account"},
+			"tls-proxy":              {Input: TLSProxyInput, IDs: []string{"DH-E-VIEW-4"}},
+			"second-machine-browser": {Input: SecondBrowserInput, IDs: []string{"DH-E-WEBAPP-3"}},
+			"published-release":      {Input: UpdateFeedInput, IDs: []string{"DH-E-WEBAPP-3"}},
+		},
+		Listings: map[string][]string{
+			"DH-E-STORE-3":  {ListHomeBefore, ListHomeAfter, ListVersions},
+			"DH-E-VIEW-4":   {ListUploadsBefore, ListUploadsAfter, ListVersions},
+			"DH-E-WEBAPP-3": {ListBinaryBefore, ListBinaryAfter, ListVersions},
+		},
+	},
+	// The updater third of step 50.9, on both lanes: WSL on the lane machine, Windows
+	// in the hosted updater2-windows job, which signs its candidates (P-32 (i)).
+	"50.9u": {
+		Key: "50.9u", Step: "50.9", Story: closure.M5Story, Stage: "DH-S-50",
+		IDs:         []string{"DH-E-ELECTRONUPDATER-2"},
+		Lanes:       []Lane{WSL, Windows},
+		Environment: "scratch home and private test-key feed of N and N+1",
+		MacOS:       true,
+		SecretScan:  true,
+		Provided: map[string]ProvidedService{
+			"published-release": {Input: UpdateFeedInput, IDs: []string{"DH-E-ELECTRONUPDATER-2"}},
+		},
+		Listings: map[string][]string{
+			"DH-E-ELECTRONUPDATER-2": {ListBinaryBefore, ListBinaryAfter, ListVersions},
 		},
 	},
 }
@@ -270,7 +332,7 @@ func Administrator(whoamiGroups string) bool {
 	return false
 }
 
-// Known lists the batch steps, sorted, for usage text.
+// Known lists the batch names, sorted, for usage text.
 func Known() string {
 	var known []string
 	for k := range Batches {
@@ -285,7 +347,7 @@ func Known() string {
 func (b Batch) SSHAlias(value string) (string, error) {
 	switch {
 	case value == "":
-		return "", fmt.Errorf("%s is unset; batch %s needs the scratch account's ssh alias", b.SSHHostInput, b.Step)
+		return "", fmt.Errorf("%s is unset; batch %s needs the scratch account's ssh alias", b.SSHHostInput, b.Name())
 	case strings.HasPrefix(value, "-"):
 		return "", fmt.Errorf("%s=%q starts with \"-\"; it must be an ssh alias", b.SSHHostInput, value)
 	case strings.ContainsFunc(value, func(r rune) bool { return r <= ' ' || r == 0x7f }):
@@ -317,11 +379,11 @@ func (b Batch) Select(indexed []string) ([]string, error) {
 		}
 	}
 	if len(missing) > 0 {
-		return nil, fmt.Errorf("batch %s runs %s, which %s does not index", b.Step, strings.Join(missing, ", "), b.Stage)
+		return nil, fmt.Errorf("batch %s runs %s, which %s does not index", b.Name(), strings.Join(missing, ", "), b.Stage)
 	}
 	for id, lane := range b.OnlyOn {
 		if !slices.Contains(b.IDs, id) || !b.RunsOn(lane) {
-			return nil, fmt.Errorf("batch %s runs %s on the %s lane alone, but its scenarios are %v on lanes %v", b.Step, id, lane, b.IDs, b.Lanes)
+			return nil, fmt.Errorf("batch %s runs %s on the %s lane alone, but its scenarios are %v on lanes %v", b.Name(), id, lane, b.IDs, b.Lanes)
 		}
 	}
 	return slices.Clone(b.IDs), nil
@@ -359,7 +421,7 @@ func (b Batch) Lend(stageIDs func(stage string) ([]string, error)) error {
 		}
 	}
 	if len(errs) > 0 {
-		return fmt.Errorf("batch %s %s", b.Step, strings.Join(errs, "; "))
+		return fmt.Errorf("batch %s %s", b.Name(), strings.Join(errs, "; "))
 	}
 	return nil
 }
@@ -371,7 +433,7 @@ func (b Batch) Lend(stageIDs func(stage string) ([]string, error)) error {
 func (b Batch) ACLRoots(value string) ([]string, error) {
 	dirs := filepath.SplitList(value)
 	if len(dirs) != b.ACLDirs {
-		return nil, fmt.Errorf("%s names %d directories; batch %s needs exactly the scratch account's %d user directories", b.ACLInput, len(dirs), b.Step, b.ACLDirs)
+		return nil, fmt.Errorf("%s names %d directories; batch %s needs exactly the scratch account's %d user directories", b.ACLInput, len(dirs), b.Name(), b.ACLDirs)
 	}
 	for i, d := range dirs {
 		if d == "" || strings.TrimSpace(d) != d {

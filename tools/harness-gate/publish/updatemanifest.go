@@ -188,9 +188,9 @@ func (u UpdateMetadata) Write(_ context.Context, dir string, c *Candidate) ([]As
 	}
 	files := map[string][]byte{
 		UpdateManifestFile:    m,
-		UpdateManifestSigFile: []byte(base64.StdEncoding.EncodeToString(ed25519.Sign(u.Key, m))),
+		UpdateManifestSigFile: detachedSig(u.Key, m),
 		UpdateSumsFile:        sums,
-		UpdateSumsSigFile:     []byte(base64.StdEncoding.EncodeToString(ed25519.Sign(u.Key, sums))),
+		UpdateSumsSigFile:     detachedSig(u.Key, sums),
 	}
 	var assets []Asset
 	for _, name := range UpdateMetadataFiles {
@@ -204,6 +204,11 @@ func (u UpdateMetadata) Write(_ context.Context, dir string, c *Candidate) ([]As
 		assets = append(assets, a)
 	}
 	return assets, nil
+}
+
+// detachedSig is the .sig file of data: base64 of its raw 64-byte signature.
+func detachedSig(k ed25519.PrivateKey, data []byte) []byte {
+	return []byte(base64.StdEncoding.EncodeToString(ed25519.Sign(k, data)))
 }
 
 // renderUpdate is update.json and SHA256SUMS of c's archives, each reread from disk

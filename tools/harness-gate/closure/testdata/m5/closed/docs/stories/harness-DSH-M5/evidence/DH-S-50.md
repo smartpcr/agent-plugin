@@ -21,13 +21,14 @@ Fixture of guarded batch 50.9 marked counted. Not a record of any run.
 
 ## Scenarios
 
-| Scenario | Variant | Venue | Environment | Commit | Result | Artifacts | Versions | Account class |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| DH-E-STORE-3 | Windows | guarded | win | 0123abcd | passed | `guarded-50.9-win` | fixture-tool 1.0.0 | test account |
-| DH-E-STORE-4 | Windows | guarded | -- | -- | open (credential policy) | -- | -- | -- |
-| DH-E-VIEW-4 | Windows | guarded | win | 0123abcd | passed | `guarded-50.9-win` | fixture-tool 1.0.0 | test account |
-| DH-E-ELECTRONUPDATER-2 | Windows | guarded | win | 0123abcd | passed | `guarded-50.9-win` | fixture-tool 1.0.0 | test account |
-| DH-E-WEBAPP-3 | Windows | guarded | win | 0123abcd | passed | `guarded-50.9-win` | fixture-tool 1.0.0 | test account |
+| Scenario | Variant | Venue | Environment | Commit | Result | Artifacts | Versions | Account class | Lane | Run kind | Record |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| DH-E-STORE-3 | Windows | guarded | win | 0123abcd | passed | `guarded-50.9-win` | fixture-tool 1.0.0 | test account | wsl | counted | runs/DH-S-50-guarded-wsl-0123abc.txt |
+| DH-E-STORE-4 | Windows | guarded | -- | -- | open (credential policy) | -- | -- | -- | wsl | counted | runs/DH-S-50-guarded-wsl-0123abc.txt |
+| DH-E-VIEW-4 | Windows | guarded | win | 0123abcd | passed | `guarded-50.9-win` | fixture-tool 1.0.0 | test account | wsl | counted | runs/DH-S-50-guarded-wsl-0123abc.txt |
+| DH-E-ELECTRONUPDATER-2 | Linux (WSL) | guarded | wsl | 0123abcd | passed | `guarded-50.9-wsl` | fixture-tool 1.0.0 | test account | wsl | counted | runs/DH-S-50-guarded-50.9u-wsl-0123abc.txt |
+| DH-E-ELECTRONUPDATER-2 | Windows | guarded | win | 0123abcd | passed | `guarded-50.9-win` | fixture-tool 1.0.0 | test account | windows | counted | runs/DH-S-50-guarded-50.9u-windows-0123abc.txt |
+| DH-E-WEBAPP-3 | Windows | guarded | win | 0123abcd | passed | `guarded-50.9-win` | fixture-tool 1.0.0 | test account | wsl | counted | runs/DH-S-50-guarded-wsl-0123abc.txt |
 
 ## Manual checks register
 

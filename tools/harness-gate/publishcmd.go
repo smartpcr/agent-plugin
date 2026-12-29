@@ -218,3 +218,48 @@ func runRetireDraft(ctx context.Context, args []string, stdout, stderr io.Writer
 	}
 	return 0
 }
+
+// runUpdateMetadata is "harness-gate update-metadata": the update-metadata step alone,
+// over the archives of one test-key version already in --dir, for the private feed of a
+// guarded run. It never runs for a public release: like a test-key publish it needs the
+// test key in DSH_UPDATE_KEY and a build with dsh_testupdatekey (D-M5-6). --tampered and
+// --foreign also write the two copies of the feed an updater must refuse.
+func runUpdateMetadata(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	var version, dir, channel, tampered, foreign string
+	if _, ok := subcommandFlags("update-metadata", args, stderr, func(f *flag.FlagSet) {
+		f.StringVar(&version, "version", "", "the version X.Y.Z[-pre] of the archives, without the v")
+		f.StringVar(&dir, "dir", "", "the feed directory: holds the archives, and gets the four update-metadata files")
+		f.StringVar(&channel, "channel", publish.DefaultUpdateChannel, "the update channel of update.json")
+		f.StringVar(&tampered, "tampered", "", "also write a copy of the feed whose archives are altered into this directory")
+		f.StringVar(&foreign, "foreign", "", "also write a copy of the feed signed by a key no build trusts into this directory")
+	}); !ok {
+		return 2
+	}
+	if version == "" || dir == "" {
+		fmt.Fprintln(stderr, "harness-gate update-metadata: --version and --dir are required")
+		return 2
+	}
+	files, err := func() ([]publish.Asset, error) {
+		key, err := publish.ParseUpdateKey(os.Getenv(publish.UpdateKeyEnv))
+		if err != nil {
+			return nil, err
+		}
+		um := publish.UpdateMetadata{Kind: publish.ReleaseTestKey, Key: key, Channel: channel, PublishedAt: publishNow(), TestKeyBuild: publish.TestUpdateKeyBuild}
+		files, err := um.WriteFeed(ctx, dir, version)
+		if err == nil && tampered != "" {
+			err = publish.CopyTampered(files, tampered)
+		}
+		if err == nil && foreign != "" {
+			err = publish.CopyForeign(files, foreign)
+		}
+		return files, err
+	}()
+	if err != nil {
+		fmt.Fprintf(stdout, "harness-gate update-metadata: FAILED: %v\n", err)
+		return 1
+	}
+	for _, a := range files {
+		fmt.Fprintf(stdout, "update-metadata: %s %s\n", a.SHA256, a.Name)
+	}
+	return 0
+}
