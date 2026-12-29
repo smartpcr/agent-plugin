@@ -343,24 +343,54 @@ func (s *upsState) dispatchedOn(d, w, blob string) {
 // signedRecords: record (d) is committed; J3's is only in its run's artifact.
 func (s *upsState) signedRecords() {
 	s.must(upsRecord(s.show(upsSquash, s.recordFile(upsSquash)), upsE))
-	_, rec := s.artifact(upsJ3Run)
+	_, rec := s.artifact(upsJ3Run, upsJ3)
 	s.must(upsRecord(rec, upsJ3))
 }
 
-// artifact is the one record that a testsign run uploaded, with its file name.
-func (s *upsState) artifact(run int64) (name, rec string) {
+// artifact is the record that the testsign run on d made, with its file name.
+func (s *upsState) artifact(run int64, d string) (name, rec string) {
 	dir := s.tb.TempDir()
 	hrdMust(s.repo().gh("run", "download", strconv.FormatInt(run, 10), "--repo", mcrSlug, "--name", "testsign-win", "--dir", dir))
-	files := hrdMust(filepath.Glob(filepath.Join(dir, "*")))
-	if len(files) != 1 || !strings.HasPrefix(filepath.Base(files[0]), "testsign-win-") {
-		s.tb.Fatalf("run %d uploaded %q, want one record", run, files)
+	uploaded, committed := map[string]string{}, map[string]string{}
+	for _, f := range hrdMust(filepath.Glob(filepath.Join(dir, "*"))) {
+		uploaded[filepath.Base(f)] = string(hrdMust(os.ReadFile(f)))
 	}
-	return filepath.Base(files[0]), string(hrdMust(os.ReadFile(files[0])))
+	for _, f := range s.recordFiles(d) {
+		committed[path.Base(f)] = s.show(d, f)
+	}
+	name, err := upsOwnRecord(uploaded, committed)
+	if err != nil {
+		s.tb.Fatalf("run %d on %s: %v", run, d, err)
+	}
+	return name, uploaded[name]
+}
+
+// upsOwnRecord names the record that a run made. The workflow uploads every testsign record in
+// the checkout, so each other file must be one committed at the run's D, with the same bytes.
+func upsOwnRecord(uploaded, committed map[string]string) (string, error) {
+	var own []string
+	for name, rec := range uploaded {
+		if old, ok := committed[name]; !ok || old != rec {
+			own = append(own, name)
+		}
+	}
+	slices.Sort(own)
+	if len(own) != 1 || !strings.HasPrefix(own[0], "testsign-win-") {
+		return "", fmt.Errorf("the uploaded files that are not committed records are %q, want one testsign record", own)
+	}
+	if _, ok := committed[own[0]]; ok {
+		return "", fmt.Errorf("the uploaded %s differs from the committed one", own[0])
+	}
+	return own[0], nil
+}
+
+func (s *upsState) recordFiles(at string) []string {
+	return slices.DeleteFunc(upsLines(hrdMust(s.repo().git("ls-tree", "--name-only", at, upsRunsM5))),
+		func(f string) bool { return !strings.HasPrefix(path.Base(f), "testsign-win-") })
 }
 
 func (s *upsState) recordFile(at string) string {
-	files := slices.DeleteFunc(upsLines(hrdMust(s.repo().git("ls-tree", "--name-only", at, upsRunsM5))),
-		func(f string) bool { return !strings.HasPrefix(path.Base(f), "testsign-win-") })
+	files := s.recordFiles(at)
 	if len(files) != 1 {
 		s.tb.Fatalf("%s holds the testsign records %q, want one", at, files)
 	}

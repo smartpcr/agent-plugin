@@ -1276,7 +1276,7 @@ func (s *upsState) readD() {
 		s.tb.Fatalf("#%d adds the testsign records %q, want one", s.after.Number, files)
 	}
 	s.file, s.record = files[0], s.show(x, files[0])
-	name, artifact := s.artifact(c.run)
+	name, artifact := s.artifact(c.run, c.d)
 	s.must(upsSameRecord(s.file, s.record, name, artifact))
 }
 

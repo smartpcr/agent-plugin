@@ -79,6 +79,30 @@ func TestUpsEvidenceRun(t *testing.T) {
 	wctVerdict(t, "another file name", upsSameRecord(file, "a", "testsign-win-ddddddd-y.txt", "a"), false)
 }
 
+func TestUpsEvidenceOwnRecord(t *testing.T) {
+	const own, old = "testsign-win-ddddddd-x.txt", "testsign-win-eeeeeee-x.txt"
+	type files = map[string]string
+	for name, k := range map[string]struct {
+		uploaded, committed files
+		ok                  bool
+	}{
+		"its record alone":                    {files{own: "new"}, nil, true},
+		"its record and a committed one":      {files{own: "new", old: "old"}, files{old: "old"}, true},
+		"the committed one has other bytes":   {files{own: "new", old: "old\r\n"}, files{old: "old\n"}, false},
+		"the other one is not committed":      {files{own: "new", old: "old"}, nil, false},
+		"only the committed one":              {files{old: "old"}, files{old: "old"}, false},
+		"only the committed one, and changed": {files{old: "new"}, files{old: "old"}, false},
+		"another kind of file":                {files{"win-ddddddd-x.txt": "new"}, nil, false},
+		"no file":                             {nil, files{old: "old"}, false},
+	} {
+		got, err := upsOwnRecord(k.uploaded, k.committed)
+		wctVerdict(t, name, err, k.ok)
+		if k.ok && got != own {
+			t.Errorf("%s: the run's record is %q", name, got)
+		}
+	}
+}
+
 func TestUpsEvidenceDispatches(t *testing.T) {
 	c := upsCounted{run: 52000000003, d: upsFixD, w: upsFixW}
 	runs := []upsDispatch{
