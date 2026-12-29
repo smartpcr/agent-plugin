@@ -1,0 +1,72 @@
+<section class="sp-section forge-panel" id="sp-forge" aria-label="Change requests">
+<h3 class="sp-section-title">Change requests</h3>
+<div class="fg-cards" id="forge-cards">
+<ul class="fg-list">
+<li class="fg-card" data-ref="github:github.com/o/r#7" data-state="open" data-checks="pending">
+<a class="fg-link" href="https://github.com/o/r/pull/7" target="_blank" rel="noopener noreferrer">o/r#7</a> <span class="fg-title">Fix &lt;the&gt; parser</span>
+<ul class="fg-status">
+<li class="fg-state">Open</li>
+<li class="fg-checks">Checks pending</li>
+<li class="fg-review">Approved</li>
+<li class="fg-merge">Can be merged</li>
+<li class="fg-size">+12 -3</li>
+<li class="fg-threads">Unresolved threads: 2&#43;</li>
+<li class="fg-issues">Linked issues: <span>#3</span>
+</li>
+</ul>
+<p class="fg-as-of">
+<time datetime="STAMP">As of MINUTE</time>
+</p>
+<button type="button" class="k-button fg-remove" data-size="sm" hx-delete="/sessions/s1/forge/bindings?url=https%3A%2F%2Fgithub.com%2Fo%2Fr%2Fpull%2F7" hx-swap="none">
+<span class="k-button-label">Remove</span>
+</button>
+</li>
+</ul>
+<form class="fg-refresh" method="post" action="/sessions/s1/forge/refresh" hx-post="/sessions/s1/forge/refresh" hx-swap="none">
+<input type="hidden" name="_token" value="form-">
+<button type="submit" id="forge-refresh" class="k-button" data-size="sm">
+<span class="k-button-label">Refresh</span>
+</button>
+</form>
+</div>
+<form class="fg-add" id="forge-add" method="post" action="/sessions/s1/forge/bindings" hx-post="/sessions/s1/forge/bindings" hx-target="this" hx-swap="outerHTML">
+<input type="hidden" name="_token" value="form-">
+<div class="k-field">
+<label class="k-field-label" for="forge-add-url">Add by link</label>
+<input class="k-input" type="url" id="forge-add-url" name="url" required autocomplete="off">
+</div>
+<button type="submit" class="k-button" data-size="sm">
+<span class="k-button-label">Add</span>
+</button>
+</form>
+<div class="fg-worktree" id="forge-worktree">
+<h4 class="fg-worktree-title">Git worktree</h4>
+<p class="fg-current" data-worktree="/repo/wt">
+<span class="fg-branch">dsh-fix</span> <code>/repo/wt</code>
+</p>
+<form class="fg-leave" method="post" action="/sessions/s1/worktree/leave" hx-post="/sessions/s1/worktree/leave" hx-swap="none">
+<input type="hidden" name="_token" value="form-">
+<button type="submit" id="forge-worktree-leave" class="k-button" data-size="sm">
+<span class="k-button-label">Leave the worktree</span>
+</button>
+</form>
+</div>
+</section>
+<div class="sp-row" data-row="checkout" id="forge-checkout" hidden>
+</div>
+<div class="sp-row" data-row="signin" id="forge-signin" hidden>
+</div>
+<div class="sp-row" data-row="changes" id="forge-changes">
+<dt>Local changes</dt>
+<dd>
+<span class="fg-count" id="forge-changes-count">
+</span>
+<form class="fg-ask" method="post" action="/sessions/s1/forge/ask-create" hx-post="/sessions/s1/forge/ask-create" hx-target="#forge-changes" hx-swap="outerHTML">
+<input type="hidden" name="_token" value="form-">
+<input type="hidden" name="requestId" value="REQUEST">
+<button type="submit" id="forge-ask" class="k-button" data-size="sm">
+<span class="k-button-label">Ask the agent to create a change request</span>
+</button>
+</form>
+</dd>
+</div>

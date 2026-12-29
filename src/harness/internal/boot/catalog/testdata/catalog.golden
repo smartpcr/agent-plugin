@@ -184,6 +184,11 @@ x.browser.cdp               X     browsercdp.Config         -                   
 x.browser.mcp               X     browsermcp.Config         -                                                                   -     all
 x.computer.mcp              X     computermcp.Config        -                                                                   -     all
 x.feature-guide             X     featureguide.Config       -                                                                   -     all
+x.forge.bind                X     bind.Config               forge.bind                                                          -     all
+x.forge.github              X     cli.Config                -                                                                   -     all
+x.forge.gitlab              X     cli.Config                -                                                                   -     all
+x.forge.registry            X     forge.Config              forge                                                               -     all
+x.forge.ui                  X     forgeui.Config            -                                                                   -     all
 x.hooks                     X     hooks.Config              x.hooks                                                             -     all
 x.oar                       X     oar.Config                -                                                                   -     all
 x.ralph                     X     ralph.Config              -                                                                   -     all

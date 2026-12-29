@@ -85,6 +85,7 @@ type Service struct {
 	running sync.WaitGroup
 	failed  map[session.ID]map[push]error
 	lookups chan struct{} // one is held by each lookup of a pushed branch
+	family  family
 }
 
 // maxLookups bounds the lookups of pushed branches open at once, over all
@@ -421,29 +422,12 @@ func (s *Service) act(ctx context.Context, id session.ID, url string, a Action) 
 // its subagents' bindings too; a subagent's dismissal hides only its own.
 func (s *Service) ChangeRequests(ctx context.Context, id session.ID) (List, error) {
 	var l List
-	var hidden []string // the addresses id dismissed; id is read first
 	children, err := s.children(ctx, id)
 	if err != nil {
 		return l, err
 	}
-	for _, from := range append([]session.ID{id}, children...) {
-		bs, err := s.bindings(ctx, from)
-		if err != nil {
-			return List{}, fmt.Errorf("bindings of session %s: %w", from, err)
-		}
-		for _, b := range bs {
-			if b.Dismissed && from == id {
-				hidden = append(hidden, b.URL)
-			}
-			if b.Dismissed || slices.Contains(hidden, b.URL) || slices.ContainsFunc(l.Items, func(i Item) bool { return i.URL == b.URL }) {
-				continue
-			}
-			it := Item{Binding: b, Session: from}
-			if it.Ref, it.Known = s.forge.Resolve(b.URL); it.Known {
-				it.Update, _ = s.forge.Latest(it.Ref)
-			}
-			l.Items = append(l.Items, it)
-		}
+	if l.Items, err = s.items(id, children, func(from session.ID) (Bindings, error) { return s.bindings(ctx, from) }); err != nil {
+		return List{}, err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -456,30 +440,72 @@ func (s *Service) ChangeRequests(ctx context.Context, id session.ID) (List, erro
 	return l, nil
 }
 
+// items are the change requests id and its children work on, by the bindings
+// read gives of each.
+func (s *Service) items(id session.ID, children []session.ID, read func(session.ID) (Bindings, error)) ([]Item, error) {
+	var out []Item
+	var hidden []string // the addresses id dismissed; id is read first
+	for _, from := range append([]session.ID{id}, children...) {
+		bs, err := read(from)
+		if err != nil {
+			return nil, fmt.Errorf("bindings of session %s: %w", from, err)
+		}
+		for _, b := range bs {
+			if b.Dismissed && from == id {
+				hidden = append(hidden, b.URL)
+			}
+			if b.Dismissed || slices.Contains(hidden, b.URL) || slices.ContainsFunc(out, func(i Item) bool { return i.URL == b.URL }) {
+				continue
+			}
+			it := Item{Binding: b, Session: from}
+			if it.Ref, it.Known = s.forge.Resolve(b.URL); it.Known {
+				it.Update, _ = s.forge.Latest(it.Ref)
+			}
+			out = append(out, it)
+		}
+	}
+	return out, nil
+}
+
 // children are the subagent sessions id created: stored, or live and not stored
 // yet.
 func (s *Service) children(ctx context.Context, id session.ID) ([]session.ID, error) {
 	var out []session.ID
-	if st, ok := session.StoreKey.Lookup(s.ctx); ok {
-		for q := (store.Query{Creator: string(id), Limit: store.MaxPage}); ; {
-			page, err := st.List(ctx, q)
-			if err != nil {
-				return nil, err
-			}
-			for _, sum := range page.Summaries {
-				out = append(out, session.ID(sum.Header.ID))
-			}
-			if q.Cursor = page.Next; q.Cursor == "" {
-				break
-			}
+	if err := s.stored(ctx, store.Query{Creator: string(id)}, func(h session.Header) { out = append(out, session.ID(h.ID)) }); err != nil {
+		return nil, err
+	}
+	return s.withLive(id, out), nil
+}
+
+// stored gives fn the header of every stored session q matches.
+func (s *Service) stored(ctx context.Context, q store.Query, fn func(session.Header)) error {
+	st, ok := session.StoreKey.Lookup(s.ctx)
+	if !ok {
+		return nil
+	}
+	for q.Limit = store.MaxPage; ; {
+		page, err := st.List(ctx, q)
+		if err != nil {
+			return err
+		}
+		for _, sum := range page.Summaries {
+			fn(sum.Header)
+		}
+		if q.Cursor = page.Next; q.Cursor == "" {
+			return nil
 		}
 	}
+}
+
+// withLive is the stored children of id and its live ones not among them.
+func (s *Service) withLive(id session.ID, stored []session.ID) []session.ID {
+	out := slices.Clone(stored)
 	for _, live := range s.sessions.Live() {
 		if live.Header().Creator == string(id) && !slices.Contains(out, live.ID()) {
 			out = append(out, live.ID())
 		}
 	}
-	return out, nil
+	return out
 }
 
 // Watch keeps the status of what the session lists fresh until owner unloads,
