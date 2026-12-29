@@ -101,23 +101,36 @@ func (s *Service) assistantMessage(ctx context.Context, sid session.ID, seq even
 // region tells whether anything contributes to RegionReasoningBody, read once
 // per shell epoch so a page of nodes does not list the contributions per node.
 type region struct {
-	sh shell.Shell
-
 	mu    sync.Mutex
+	sh    shell.Shell // nil while the tree has no shell
 	known bool
 	epoch uint64
 	on    bool
 }
 
-func (r *region) active() bool {
-	if r == nil || r.sh == nil {
-		return false
-	}
-	e := r.sh.Epoch()
+// use makes sh the shell the region is drawn on; nil is none.
+func (r *region) use(sh shell.Shell) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.sh, r.known = sh, false
+}
+
+// active is the shell to draw the region on, nil while nothing contributes to it.
+func (r *region) active() shell.Shell {
+	if r == nil {
+		return nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.sh == nil {
+		return nil
+	}
+	e := r.sh.Epoch()
 	if r.known && r.epoch == e {
-		return r.on
+		if r.on {
+			return r.sh
+		}
+		return nil
 	}
 	on := false
 	for _, p := range r.sh.Contributions() {
@@ -127,7 +140,10 @@ func (r *region) active() bool {
 		}
 	}
 	r.known, r.epoch, r.on = true, e, on
-	return on
+	if !on {
+		return nil
+	}
+	return r.sh
 }
 
 // reasoning draws the settled reasoning blocks of the assistant node r, each
@@ -137,7 +153,11 @@ func (r *region) active() bool {
 // cannot be read is reported and the node is drawn as without the region. ctx
 // is the render's, passed to each contribution through RenderRegion.
 func (s *Service) reasoning(ctx context.Context, env ui.Req, r Row, st textState) ui.SafeHTML {
-	if len(st.Reasoning) == 0 || !s.region.active() {
+	if len(st.Reasoning) == 0 {
+		return ui.SafeHTML{}
+	}
+	sh := s.region.active()
+	if sh == nil {
 		return ui.SafeHTML{}
 	}
 	m, err := s.assistantMessage(ctx, session.ID(r.Session), r.Seq)
@@ -158,7 +178,7 @@ func (s *Service) reasoning(ctx context.Context, env ui.Req, r Row, st textState
 		inner := viewOf(Reasoning(env, t))
 		sc := shell.Scope{Session: r.Session, Key: strconv.FormatUint(uint64(r.Seq), 10) + ":" + strconv.Itoa(i),
 			Data: ReasoningBlock{Session: r.Session, Seq: int64(r.Seq), Block: i, Text: t}}
-		body := s.region.sh.RenderRegion(ctx, env, RegionReasoningBody, sc, inner)
+		body := sh.RenderRegion(ctx, env, RegionReasoningBody, sc, inner)
 		parts = append(parts, viewOf(settledView.HTML(env, settledData{Block: i, Body: body})))
 	}
 	return ui.Join(parts...)

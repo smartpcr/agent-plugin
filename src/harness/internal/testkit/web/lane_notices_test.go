@@ -206,7 +206,10 @@ func TestLaneFeedbackDialogFitsItsWindow(t *testing.T) {
 			t.Fatalf("%s: %v", what, err)
 		}
 	}
+	// A click waits without a bound for its element, so each wait here names what is missing.
+	r.waitFor(t, "the feedback button in the header", `!!document.querySelector('#feedback-open')`)
 	do("open the feedback form", r.b.Click("#feedback-open"))
+	r.waitFor(t, "the open feedback form", `document.querySelector('#feedback-dialog').matches(':popover-open')`)
 	do("write the feedback", r.b.SendKeys("#feedback-text", "lane feedback"))
 	do("attach the session", r.b.Click("#feedback-attach"))
 	do("submit the feedback", r.b.Click("#feedback-submit"))
