@@ -406,6 +406,20 @@ func (s *ivlState) golden(commit string, isBase bool) map[string]string {
 
 type ivlMap struct{ Imports, Integrity map[string]string }
 
+// ivlReadMap reads an import map and fails on any member ivlPolicy does not
+// compare, such as scopes, which can repoint a module.
+func ivlReadMap(text string) (m ivlMap, err error) {
+	dec := json.NewDecoder(strings.NewReader(text))
+	dec.DisallowUnknownFields()
+	if err = dec.Decode(&m); err != nil {
+		return m, err
+	}
+	if _, err = dec.Token(); err != io.EOF {
+		return m, fmt.Errorf("the import map has data after its object: %v", err)
+	}
+	return m, nil
+}
+
 func ivlSHA(b []byte) string {
 	sum := sha512.Sum384(b)
 	return "sha384-" + base64.StdEncoding.EncodeToString(sum[:])
@@ -445,8 +459,10 @@ func (s *ivlState) side(commit string, isBase bool, changed []string) ivlSide {
 		if m == nil {
 			s.tb.Fatalf("%s at %s has no import map", n, commit)
 		}
-		var im ivlMap
-		s.must(json.Unmarshal([]byte(m[1]), &im))
+		im, err := ivlReadMap(m[1])
+		if err != nil {
+			s.tb.Fatalf("the import map of %s at %s: %v", n, commit, err)
+		}
 		p.maps, p.owned[ivlSHA([]byte(m[1]))] = append(p.maps, im), "import map"
 	}
 	return p
