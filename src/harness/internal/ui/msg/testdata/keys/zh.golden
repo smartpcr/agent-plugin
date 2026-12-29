@@ -1,4 +1,4 @@
-# zh: 44 namespaces, 1001 keys
+# zh: 45 namespaces, 1065 keys
 
 [attention] 3
 attention.approval
@@ -103,7 +103,7 @@ docks.tasks
 docks.tasks.none
 docks.title
 
-[feature-guide] 20
+[feature-guide] 22
 feature-guide.autoreview
 feature-guide.autoreview.description
 feature-guide.browser
@@ -112,6 +112,8 @@ feature-guide.computermcp
 feature-guide.computermcp.description
 feature-guide.feature-guide
 feature-guide.feature-guide.description
+feature-guide.forge
+feature-guide.forge.description
 feature-guide.hooks
 feature-guide.hooks.description
 feature-guide.ralph
@@ -156,6 +158,70 @@ feedback.upload-ended
 feedback.upload-replaced
 feedback.upload-unrecorded
 feedback.uploading
+
+[forge] 62
+forge.add
+forge.add.url
+forge.address-unknown
+forge.as-of
+forge.ask
+forge.ask.off
+forge.ask.text
+forge.changes
+forge.changes.count
+forge.changes.filters-skipped
+forge.changes.none
+forge.checkout
+forge.checkout.detached
+forge.checkout.distance
+forge.checks.failing
+forge.checks.none
+forge.checks.passing
+forge.checks.pending
+forge.cleanup.removed
+forge.cleanup.retained
+forge.cleanup.running
+forge.cleanup.uncertain
+forge.empty
+forge.issues
+forge.loading
+forge.lookup-failed
+forge.merge.conflicting
+forge.merge.mergeable
+forge.no-provider
+forge.not-bound
+forge.read-failed
+forge.refresh
+forge.remove
+forge.removed
+forge.review.approved
+forge.review.changes-requested
+forge.review.none
+forge.review.required
+forge.signin
+forge.signin.text
+forge.state.closed
+forge.state.draft
+forge.state.merged
+forge.state.open
+forge.threads
+forge.title
+forge.undo
+forge.unknown
+forge.worktree
+forge.worktree.busy
+forge.worktree.create
+forge.worktree.creating
+forge.worktree.dismiss
+forge.worktree.failed
+forge.worktree.from
+forge.worktree.leave
+forge.worktree.name
+forge.worktree.none
+forge.worktree.off
+forge.worktree.restore
+forge.worktree.retry
+forge.worktree.started
 
 [gallery] 13
 gallery.described
