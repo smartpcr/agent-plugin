@@ -1005,6 +1005,25 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   `GOWORK=off go -C src/harness test -v -count=1 -timeout 20m -tags e2e -run '^TestE2E_worktrees_and_code_host_status_forge_registry_providers_and_bindings$' ./test/e2e/harness-DSH-M5/`.
   The recorded run is the same command with `./...` and `-timeout 30m` (P-209 (7)). Its output is not committed
   (P-195 (3)): it is quoted in the body of #948 under *Filtered e2e command (P-195)*.
+- `worktrees_and_code_host_status_forge_status_panel` (prefix `fsp`) proves Stage 7.4 (P-259). Six rows mount
+  `x/forge/ui` in the test's process over the host's route pipeline, a store on disk and `stubforge`'s `gh` and `glab`
+  or a provider that counts its reads, and check answers, the session's log and the drawn panel. Each row but
+  *Panel render* also runs the plan's named test and wants its PASS line. The mounted panel's `refreshThrottle` is an
+  hour, so a slow machine ends no period between two presses; `TestRefreshReadsThroughTheThrottle` has the shipped
+  10 s. *A peer with a grant* passes the host's access rules, so only the panel's own owner check can refuse it.
+  The Chrome row runs `TestLaneForgePanelUpdatesWithoutReload` here, so it needs Chrome (`DSH_BROWSER`, or the
+  installed one). A run whose only failure is `browser/start-timeout` is made again, at most three times in all, each
+  printed (as P-89 has it for the lane). No row runs a real `gh` or `glab`, needs a token or asks GitHub. For the two
+  hosted lanes, `testdata/fsp/` holds the artifacts of browser run 52449537594, as downloaded, and `run.json`, what
+  GitHub's API recorded of the run. The row wants the run, the head and each archive's SHA-256 to match that record
+  before it reads a `lane.json`. #1015's head `7d72af93` and its squash commit `1c7db67ba` have the same tree. Until the
+  artifacts expire on 2027-03-29, `gh api repos/smartpcr/agent-plugin/actions/runs/52449537594/artifacts` shows the same
+  digests. The row judges that test only: the run's Windows job is red for `TestLaneAttentionOverlappingDeliveryNotifiesOnce`,
+  `TestLaneOpenInAndCreatePlugin` and `TestLaneTerminalSurvivesReload`. `TestFsp*` holds what the suite's judges refuse. The suite
+  uses the `wte`, `mcr`, `mapc`, `ldr` and `blr` suites' helpers and takes 2 to 6 minutes:
+  `GOWORK=off go -C src/harness test -v -count=1 -timeout 20m -tags e2e -run '^TestE2E_worktrees_and_code_host_status_forge_status_panel$' ./test/e2e/harness-DSH-M5/`.
+  The recorded run is the same command with `./...` and `-timeout 30m` (P-209 (7)). Its output is not committed
+  (P-195 (3)): it is quoted in the body of #1015 under *Filtered e2e command (P-195)*.
 - `hooks_review_webhooks_loops_oar_and_agent_terminals_hook_runner_and_hook_file_dialects` (prefix `hrd`)
   proves Stage 8.1: `x.hooks` over the real tools, driver and session log, with Claude Code hook files whose
   hooks are real `stubhook` processes and a scripted model. The hung-hook rows wait out the product's own 2 s
