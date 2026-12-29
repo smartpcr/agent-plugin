@@ -8,6 +8,34 @@
 // event (P-35). The control is a contribution to composer.controls, after the
 // model picker. It never writes into the textarea and never sends: the user
 // does.
+//
+// The island's rules (x-cua-browser-voice.md §6.1), kept here because every
+// byte of voice.js counts against the first-party-script-bytes cap:
+//
+//   - A click asks for the microphone and records with a level meter, Cancel
+//     and Stop. A recording is cut at max-seconds, so an automatic stop is
+//     never over it. Stop resamples the capture to the canonical recording
+//     (16 kHz mono 16-bit WAV) and posts it as the part "audio".
+//   - Escape, hiding the page or removing the element discards the recording, a
+//     microphone still being opened and a transcription in flight: none of them
+//     starts or inserts later. A microphone that ends by itself discards too,
+//     and the control says so, for what was heard is incomplete.
+//   - The text goes to the composer only while its form carries the revision
+//     and the text it held when recording began; an edit not yet saved counts
+//     as a change.
+//   - The composer island takes the event at its caret as one undo step. With
+//     no island to take it, the text is appended to the stored draft through
+//     composer.draft at that revision and the composer is redrawn through
+//     composer.view, its field read-only meanwhile.
+//   - A moved draft (a 409) keeps the text in the control with Insert and
+//     Discard. Without the composer island, Insert appends to the stored draft
+//     at its revision or, when the page holds text not yet stored, to that text
+//     at the form's revision, so neither is overwritten.
+//   - A draft stored but not redrawn is only announced: the text is not
+//     offered, for Insert would append it again. The form keeps the revision it
+//     was drawn at, so a later save from it is refused and overwrites nothing.
+//   - One recording is handled at a time: Record is off from Stop until its
+//     text is in the draft, discarded or failed, and while a text is offered.
 package voiceinput
 
 import (

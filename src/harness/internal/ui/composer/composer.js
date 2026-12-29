@@ -82,17 +82,13 @@ export default class Composer extends HTMLElement {
     this.form = null;
   }
 
-  // insertText takes a dsh:insert-text event (ui-chat.md §6.1, P-35): its
-  // detail.text goes in at the caret as one undo step, and preventDefault tells
-  // the sender the composer took it. The edit saves the draft as typing does.
+  // insertText takes a dsh:insert-text event (ui-chat.md §6.1): its text goes in
+  // at the caret as one undo step; preventDefault tells the sender it was taken.
   insertText(e) {
     const text = e.detail && e.detail.text;
     if (typeof text !== 'string' || text === '' || !this.form) return;
     e.preventDefault();
-    if (this.editor) {
-      this.editor.insertText(text);
-      return;
-    }
+    if (this.editor) return this.editor.insertText(text);
     const t = this.text;
     t.focus();
     if (t.offsetParent === null || !document.execCommand('insertText', false, text)) {
