@@ -1099,13 +1099,23 @@ func TestComposerHoldsSendWhileAReferenceStages(t *testing.T) {
 		t.Fatalf("a send submitted while the reference staged posted %v, want nothing", got)
 	}
 
+	// The same file dropped again is listed once, as on the draft.
+	drop("att-r1", "shot.png")
+	if !within(t, 15*time.Second, func() bool {
+		return eval(released + ` && JSON.stringify(window.busyEvents) === '[true,false,true,false]'`)
+	}) {
+		h, _ := scenario.Eval[string](b, `document.querySelector('#composer').outerHTML`)
+		t.Fatalf("the reference dropped twice is not listed once: %s", h)
+	}
+	staged = draft(func(d composer.Draft) bool { return len(d.Attachments) == 1 && d.Rev > staged.Rev })
+
 	drop("att-gone", "old.png")
 	refused := `(() => Array.from(document.querySelectorAll('dsh-upload .upload-error'), (s) => s.textContent).some((s) => s.includes('422')) && !document.querySelector('dsh-upload').hasAttribute('busy') && !document.querySelector('#composer-send').disabled)()`
 	if !within(t, 15*time.Second, func() bool { return eval(refused) }) {
 		h, _ := scenario.Eval[string](b, `document.querySelector('#composer').outerHTML`)
 		t.Fatalf("the unverifiable reference was not refused in its row: %s", h)
 	}
-	if !eval(`JSON.stringify(window.busyEvents) === '[true,false,true,false]' && document.querySelectorAll('#composer-attachments li[data-ref]').length === 1`) {
+	if !eval(`JSON.stringify(window.busyEvents) === '[true,false,true,false,true,false]' && document.querySelectorAll('#composer-attachments li[data-ref]').length === 1`) {
 		v, _ := scenario.Eval[string](b, `JSON.stringify(window.busyEvents)`)
 		t.Fatalf("the refused reference listed a chip or left the queue busy (busy events %s)", v)
 	}
@@ -1124,6 +1134,45 @@ func TestComposerHoldsSendWhileAReferenceStages(t *testing.T) {
 	if err := b.WaitVisible(`dsh-composer[data-ready="yes"] textarea`); err != nil {
 		t.Fatal(err)
 	}
+	if err := b.Err(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A gallery file dropped again while it is staged (DH-ADR-UICHAT-9) stays one
+// attachment: the page lists its ref once and the text holds one chip, as the
+// draft does. Dropped again after its chip was deleted, before the autosave
+// took it off the draft, it gets its chip back and stays staged.
+func TestComposerStagesAReferenceOnce(t *testing.T) {
+	const chip = "[a.txt](dsh-attachment:att-a.txt)"
+	b, _, rg, holds, chips, store := chipRig(t, "hi "+chip)
+	close(rg.release)
+	holds("upload island", `!!(customElements.get('dsh-upload') && document.querySelector('dsh-upload').wired)`)
+	drop := `(() => { const d = new DataTransfer(); d.setData('application/x-dsh-attachment', JSON.stringify({ref: 'att-a.txt', name: 'a.txt'})); ` +
+		`return !document.querySelector('#composer').dispatchEvent(new DragEvent('drop', { dataTransfer: d, bubbles: true, cancelable: true })); })()`
+	once := chips(chip) + ` && document.querySelectorAll('#composer-attachments li').length === 1 && document.querySelector('#composer-attachments li').dataset.ref === 'att-a.txt'`
+	settled := ` && (() => { const c = document.querySelector('dsh-composer'); return !c.dirty && !c.saving && !c.syncing && !c.unsynced && !document.querySelector('dsh-upload').hasAttribute('busy') && !document.querySelector('dsh-upload .upload-queue li'); })()`
+	again := func(what, js string) {
+		t.Helper()
+		if ok, err := scenario.Eval[bool](b, js); err != nil || !ok {
+			t.Fatalf("%s: the drop was not taken (%v)", what, err)
+		}
+		select {
+		case <-rg.uploaded:
+		case <-time.After(15 * time.Second):
+			t.Fatalf("%s: the drop was not posted to session.attach", what)
+		}
+		holds(what, once+settled)
+		d, err := store.Get(context.Background(), access.OwnerPrincipal(), "s1")
+		if err != nil || len(d.Attachments) != 1 || strings.Count(d.Text, chip) != 1 {
+			t.Fatalf("%s: stored draft %+v, %v; want one attachment and one chip", what, d, err)
+		}
+	}
+	again("dropped again", drop)
+
+	// Delete the chip and drop in one step, so no autosave runs in between.
+	holds("caret", `(() => { const e = document.querySelector('#composer-editor'); e.focus(); const s = getSelection(); s.selectAllChildren(e); s.collapseToEnd(); return true; })()`)
+	again("dropped after its chip was deleted", `(() => { const t = document.querySelector('#composer-text'); t.value = 'hi '; t.dispatchEvent(new Event('input', { bubbles: true })); return `+drop+`; })()`)
 	if err := b.Err(); err != nil {
 		t.Fatal(err)
 	}

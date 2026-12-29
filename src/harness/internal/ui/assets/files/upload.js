@@ -208,12 +208,20 @@ export default class extends HTMLElement {
     job.act.onclick = () => this.enqueue(job);
   }
 
+  // chips lists each stored file once, as the draft does: a ref already listed
+  // keeps its place and name, its item replaced by a copy so that the composer
+  // sees it staged again and can put back a chip taken out of the text.
   chips(list) {
     const ul = document.querySelector(this.getAttribute('chips'));
     if (!ul) {
       return;
     }
     for (const a of list) {
+      const old = Array.from(ul.children).find((li) => li.dataset.ref === a.ref);
+      if (old) {
+        old.replaceWith(old.cloneNode(true));
+        continue;
+      }
       const li = document.createElement('li');
       li.dataset.ref = a.ref;
       li.textContent = a.name || a.ref;
