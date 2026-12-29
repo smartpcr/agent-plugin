@@ -211,13 +211,14 @@ var Programs = map[string]string{
 // (e2e-scenarios.md Phase 7, WSL lane: claude signed in). Its index entry reads
 // credential none: the keyless scenario workflow never plans it.
 var SignIn = map[string]acceptance.Credential{
-	"DH-E-BOOT-3":    acceptance.CredentialClaude,
-	"DH-E-STORE-2":   acceptance.CredentialClaude,
-	"DH-E-STORAGE-1": acceptance.CredentialClaude,
-	"DH-E-STORAGE-2": acceptance.CredentialClaude,
-	"DH-E-BOOT-5":    acceptance.CredentialClaude,
-	"DH-E-EXT-3":     acceptance.CredentialClaude,
-	"DH-E-XFORGE-4":  acceptance.CredentialClaude,
+	"DH-E-BOOT-3":     acceptance.CredentialClaude,
+	"DH-E-STORE-2":    acceptance.CredentialClaude,
+	"DH-E-STORAGE-1":  acceptance.CredentialClaude,
+	"DH-E-STORAGE-2":  acceptance.CredentialClaude,
+	"DH-E-BOOT-5":     acceptance.CredentialClaude,
+	"DH-E-EXT-3":      acceptance.CredentialClaude,
+	"DH-E-XFORGE-4":   acceptance.CredentialClaude,
+	"DH-E-SUBAGENT-7": acceptance.CredentialClaude,
 }
 
 // NoReplay maps a guarded scenario whose contract counts only a signed-in
@@ -259,15 +260,16 @@ func Replays(inputs []string, lookup func(string) (string, bool)) []string {
 // then the signed-in preflight, then the scenario). A sign-in probe only shows
 // the client signed in; the preflight shows the route answers.
 var RoutePreflight = map[string]string{
-	"DH-E-BOOT-3":    "claude-code",
-	"DH-E-STORAGE-1": "claude-code",
-	"DH-E-STORAGE-2": "claude-code",
-	"DH-E-HUMAN-2":   "claude-code",
-	"DH-E-JOBS-2":    "claude-code",
-	"DH-E-BOOT-5":    "claude-code",
-	"DH-E-EXT-3":     "claude-code",
-	"DH-E-XFORGE-1":  "claude-code",
-	"DH-E-XFORGE-4":  "claude-code",
+	"DH-E-BOOT-3":     "claude-code",
+	"DH-E-STORAGE-1":  "claude-code",
+	"DH-E-STORAGE-2":  "claude-code",
+	"DH-E-HUMAN-2":    "claude-code",
+	"DH-E-JOBS-2":     "claude-code",
+	"DH-E-BOOT-5":     "claude-code",
+	"DH-E-EXT-3":      "claude-code",
+	"DH-E-XFORGE-1":   "claude-code",
+	"DH-E-XFORGE-4":   "claude-code",
+	"DH-E-SUBAGENT-7": "claude-code",
 }
 
 // The signed-in route preflight: the test, its file, and the variable that

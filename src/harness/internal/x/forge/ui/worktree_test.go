@@ -457,7 +457,8 @@ func TestControlsOfAStoredSession(t *testing.T) {
 
 // TestRestoreOfAWorktreeRemovedByHand: with the real worktree service, the panel
 // offers Restore once the directory is gone, before and after the session leaves,
-// and the press checks the branch out again (DH-E-XFORGE-4).
+// and the press checks the branch out again (DH-E-XFORGE-4). Until the user chose,
+// a turn is blocked and the session stays where it is.
 func TestRestoreOfAWorktreeRemovedByHand(t *testing.T) {
 	l, repo := home.New(t.TempDir()), t.TempDir()
 	if err := home.Ensure(l); err != nil {
@@ -474,7 +475,8 @@ func TestRestoreOfAWorktreeRemovedByHand(t *testing.T) {
 	git(t, repo, "add", "-A")
 	git(t, repo, "commit", "-q", "-m", "first")
 
-	a := mountLive(t, setup{home: &l}, model.NewTransport(t))
+	tr := model.NewTransport(t, model.Reply("done"))
+	a := mountLive(t, setup{home: &l}, tr)
 	id := a.start(repo)
 	path := "/sessions/" + id + "/worktree"
 	post := func(path string, form url.Values) {
@@ -497,8 +499,20 @@ func TestRestoreOfAWorktreeRemovedByHand(t *testing.T) {
 	if err := os.RemoveAll(tree); err != nil {
 		t.Fatal(err)
 	}
+	prompt := func(rq, ends string) {
+		t.Helper()
+		must(a.cmds.Prompt(bg, conversation.PromptRequest{Session: session.ID(id), RequestID: rq, Text: "go", By: a.who.ID}))
+		procwait.Until(bg, t, func() bool { return a.ends(id) == ends })
+	}
+	prompt("r1", event.ReasonBlocked)
+	if n := len(tr.Requests()); n != 0 {
+		t.Errorf("the turn without its worktree sent %d model requests", n)
+	}
 	has(t, a.draw(a.who, id), `id="forge-worktree-leave"`, "Removed: <code>", restore)
+	a.idle(id)
 	post(path+"/leave", nil)
+	prompt("r2", event.ReasonBlocked+" "+event.ReasonCompleted)
+	a.idle(id)
 	s := a.draw(a.who, id)
 	has(t, s, "Removed: <code>", restore)
 	if strings.Contains(s, `id="forge-worktree-leave"`) {

@@ -105,16 +105,83 @@ func Logged(line, test string) (string, bool) {
 	return ev, ok && (by == test || strings.HasPrefix(by, test+"/"))
 }
 
+// perRepository pairs the listings a scenario logs once for each scratch
+// repository, "<listing>: <repository>: <what it lists>", before and after.
+var perRepository = [][2]string{{ListWorktreesBefore, ListWorktreesAfter}, {ListBranchesBefore, ListBranchesAfter}}
+
 // MissingListings names the listings of id absent from lines, the evidence
-// lines of a run; test is id's scenario test.
+// lines of a run; test is id's scenario test. Each route's subtest that logged
+// any listing owes them all, and each repository it lists before or after owes
+// both listings of both pairs (perRepository), the after ones equal to the before
+// ones: one repository's cleanup never stands for another's.
 func (b Batch) MissingListings(id, test string, lines []string) []string {
+	want := b.Listings[id]
+	got := map[string]map[string][]string{} // what each test logged, by listing
+	for _, s := range lines {
+		ev, ok := Logged(s, test)
+		if !ok {
+			continue
+		}
+		l, v, ok := strings.Cut(ev, ": ")
+		if !ok || !slices.Contains(want, l) {
+			continue
+		}
+		by, _, _ := strings.Cut(s, ": ")
+		if got[by] == nil {
+			got[by] = map[string][]string{}
+		}
+		got[by][l] = append(got[by][l], v)
+	}
+	if len(got) == 0 {
+		return slices.Clone(want)
+	}
 	var missing []string
-	for _, l := range b.Listings[id] {
-		if !slices.ContainsFunc(lines, func(s string) bool {
-			ev, ok := Logged(s, test)
-			return ok && strings.HasPrefix(ev, l+": ")
-		}) {
-			missing = append(missing, l)
+	for _, by := range slices.Sorted(maps.Keys(got)) {
+		of := ""
+		if by != test {
+			of = " of " + strings.TrimPrefix(by, test+"/")
+		}
+		for _, l := range want {
+			if len(got[by][l]) == 0 {
+				missing = append(missing, l+of)
+			}
+		}
+		missing = append(missing, unpaired(want, got[by], of)...)
+	}
+	return missing
+}
+
+// unpaired names the per-repository listings of want that logged, one test's
+// listings, lacks for a repository it names, and the after listings that differ
+// from the before ones.
+func unpaired(want []string, logged map[string][]string, of string) []string {
+	repos := map[string]bool{}
+	listed := map[string]map[string]string{}
+	for _, pair := range perRepository {
+		for _, l := range pair {
+			listed[l] = map[string]string{}
+			for _, v := range logged[l] {
+				if repo, what, ok := strings.Cut(v, ": "); ok && slices.Contains(want, l) {
+					repos[repo], listed[l][repo] = true, what
+				}
+			}
+		}
+	}
+	var missing []string
+	for _, repo := range slices.Sorted(maps.Keys(repos)) {
+		for _, pair := range perRepository {
+			before, was := listed[pair[0]][repo]
+			after, is := listed[pair[1]][repo]
+			// A listing no repository has is named once, by the caller.
+			if !was && len(logged[pair[0]]) > 0 {
+				missing = append(missing, pair[0]+": "+repo+of)
+			}
+			if !is && len(logged[pair[1]]) > 0 {
+				missing = append(missing, pair[1]+": "+repo+of)
+			}
+			if was && is && before != after {
+				missing = append(missing, pair[1]+": "+repo+of+" (differs from before)")
+			}
 		}
 	}
 	return missing

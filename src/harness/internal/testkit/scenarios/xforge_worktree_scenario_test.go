@@ -3,15 +3,18 @@
 package scenarios
 
 import (
+	"context"
 	"fmt"
 	"io/fs"
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -23,11 +26,11 @@ import (
 // "evidence: <listing>:" lines are the listings the batch requires
 // (tools/harness-gate/guarded).
 
-// xfEntries are the entries of the default-off bundles x.worktree and x.forge,
-// which no shipped profile stacks, and a writable workspace. A confined start gets
+// xfWorktreeEntries are the entries of the default-off bundle x.worktree, which no
+// shipped profile stacks, and a writable workspace. A confined start gets
 // a minute (in nanoseconds), as an operator may set: a create is some twenty of
 // them, and on a loaded Windows machine one can pass the 5 s default.
-const xfEntries = `- id: sandbox.local
+const xfWorktreeEntries = `- id: sandbox.local
   merge:
     probeTimeout: 60000000000
     launchTimeout: 60000000000
@@ -37,6 +40,10 @@ const xfEntries = `- id: sandbox.local
 - insert:
     - {id: worktree.service, name: x.worktree.service}
     - {id: worktree.tools, name: x.worktree.tools}
+`
+
+// xfEntries adds the default-off bundle x.forge, whose panel needs the web host.
+const xfEntries = xfWorktreeEntries + `- insert:
     - {id: forge.registry, name: x.forge.registry}
     - {id: forge.github, name: x.forge.github}
     - {id: forge.gitlab, name: x.forge.gitlab}
@@ -44,32 +51,109 @@ const xfEntries = `- id: sandbox.local
     - {id: forge.ui, name: x.forge.ui}
 `
 
-// xfRepo is a scratch repository with its worktrees and branches as they were
-// before the scenario.
-type xfRepo struct {
-	dir      string
-	trees    string
-	branches []string
+// xfRepos lists the worktrees and branches of dirs now, logs them as the batch's
+// before listings, and registers with cleanup, one for each repository, what takes
+// away what the scenario left there, logs the after listings and requires them to
+// equal the before ones. cleanup is s.Cleanup, or t.Cleanup in a route's subtest,
+// which must log its own listings.
+func xfRepos(t *testing.T, cleanup func(func()), dirs ...string) {
+	t.Helper()
+	for _, d := range dirs {
+		trees, branches := isoGit(t, d, "worktree", "list"), isoBranches(t, d)
+		cleanup(func() { isoClean(t, d, trees, branches) })
+		t.Logf("evidence: worktrees before: %s: %q", filepath.Base(d), trees)
+		t.Logf("evidence: branches before: %s: %q", filepath.Base(d), branches)
+	}
 }
 
-// xfRepos lists the worktrees and branches of dirs now, logs them as the batch's
-// before listings, and registers the cleanup that takes away what the scenario
-// left, logs the after listings and requires them to equal the before ones.
-func xfRepos(t *testing.T, s *scenario.S, dirs ...string) []xfRepo {
+// xfVersionText is a version in what a program prints for --version.
+var xfVersionText = regexp.MustCompile(`\d+(\.\d+)+[^\s,()]*`)
+
+// xfVersions logs the versions line of the batch: what each program answers for
+// --version, as "<name> <version>"; programs holds a name and its executable in turn.
+func xfVersions(t *testing.T, programs ...string) {
 	t.Helper()
-	repos := make([]xfRepo, len(dirs))
-	for i, d := range dirs {
-		repos[i] = xfRepo{dir: d, trees: isoGit(t, d, "worktree", "list"), branches: isoBranches(t, d)}
-		t.Logf("evidence: worktrees before: %s: %q", filepath.Base(d), repos[i].trees)
-		t.Logf("evidence: branches before: %s: %q", filepath.Base(d), repos[i].branches)
-	}
-	t.Logf("evidence: versions: %s", isoGit(t, dirs[0], "--version"))
-	s.Cleanup(func() {
-		for _, r := range repos {
-			isoClean(t, r.dir, r.trees, r.branches)
+	var all []string
+	for i := 0; i+1 < len(programs); i += 2 {
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		out, err := exec.CommandContext(ctx, programs[i+1], "--version").Output()
+		cancel()
+		v := xfVersionText.FindString(string(out))
+		if err != nil || v == "" {
+			t.Fatalf("%s --version printed %q (%v), no version", programs[i], out, err)
 		}
-	})
-	return repos
+		all = append(all, programs[i]+" "+v)
+	}
+	t.Logf("evidence: versions: %s", strings.Join(all, ", "))
+}
+
+// xfByHand are the commands line, a log line of x.worktree, names after
+// "By hand: ", each as its words. The log writes the list quoted, and the message
+// that holds it quoted again where its format asks for that.
+func xfByHand(t *testing.T, line string) [][]string {
+	t.Helper()
+	_, list, ok := strings.Cut(line, "By hand: ")
+	if strings.HasPrefix(list, `[\"`) {
+		var err error
+		if list, err = strconv.Unquote(`"` + list + `"`); err != nil {
+			t.Fatalf("reading the commands of %s: %v", line, err)
+		}
+	}
+	words := func(s string) []string {
+		var out []string
+		for s = strings.TrimSpace(s); s != ""; s = strings.TrimSpace(s) {
+			w, _, _ := strings.Cut(s, " ")
+			if q, err := strconv.QuotedPrefix(s); err == nil {
+				s = s[len(q):]
+				w, _ = strconv.Unquote(q)
+			} else {
+				s = s[len(w):]
+			}
+			out = append(out, w)
+		}
+		return out
+	}
+	var cmds [][]string
+	for _, c := range words(strings.TrimSuffix(strings.TrimPrefix(list, "["), "]")) {
+		cmds = append(cmds, words(c))
+	}
+	if !ok || len(cmds) == 0 {
+		t.Fatalf("no command to run by hand in %s", line)
+	}
+	return cmds
+}
+
+// xfReported requires cmds, the commands a log line reported, to be the removal
+// of the checkout path of repo and the deletion of branch there, and returns what
+// runs each as a person would: its exact words, and nothing added.
+func xfReported(t *testing.T, cmds [][]string, repo, path, branch string) (remove, unbranch func() (string, error)) {
+	t.Helper()
+	same := func(a, b string) bool {
+		x, errA := os.Stat(a)
+		y, errB := os.Stat(b)
+		return errA == nil && errB == nil && os.SameFile(x, y)
+	}
+	if len(cmds) != 2 || len(cmds[0]) != 6 || len(cmds[1]) != 6 ||
+		!slices.Equal(cmds[0][:2], []string{"git", "-C"}) || !same(cmds[0][2], repo) || !slices.Equal(cmds[0][3:5], []string{"worktree", "remove"}) || !same(cmds[0][5], path) ||
+		!slices.Equal(cmds[1][:2], []string{"git", "-C"}) || !same(cmds[1][2], repo) || !slices.Equal(cmds[1][3:], []string{"branch", "-d", branch}) {
+		t.Fatalf("the reported commands are %q; want the removal of %s and of branch %s in %s", cmds, path, branch, repo)
+	}
+	run := func(argv []string) func() (string, error) {
+		return func() (string, error) {
+			cmd := exec.CommandContext(t.Context(), argv[0], argv[1:]...)
+			cmd.Env = append(os.Environ(), "LC_ALL=C")
+			out, err := cmd.CombinedOutput()
+			t.Logf("evidence: DH-E-XFORGE-2 the reported %q answered %q (%v)", argv, strings.TrimSpace(string(out)), err)
+			return string(out), err
+		}
+	}
+	return run(cmds[0]), run(cmds[1])
+}
+
+// xfHasBranch reports whether repo has the local branch name.
+func xfHasBranch(t *testing.T, repo, name string) bool {
+	t.Helper()
+	return slices.ContainsFunc(isoBranches(t, repo), func(b string) bool { return strings.HasPrefix(b, name+" ") })
 }
 
 // xfPrepare grants the sandbox dirs on Windows, where a write root needs its
@@ -168,9 +252,14 @@ func xfWideBase(t *testing.T, repo, base string) {
 // uncertain with its path and the two commands, its session's panel shows it as
 // uncertain, and its directory, registration and branch are all still there.
 //
-// Cleanup: the reported commands run as a person would run them, and what they
-// refuse is named; the checkouts and branches left are removed, after which git
-// worktree list and the branches equal those from before.
+// The two commands the log reports for each name its repository, checkout and
+// branch. Run word for word, those of the second refuse while the file is there and
+// remove the checkout and the branch once the user took the file away; those of the
+// third refuse, because the files Git never wrote count as changes, and remove
+// nothing.
+//
+// Cleanup: the checkouts and branches left are removed, repository by repository,
+// after which git worktree list and the branches equal those from before.
 //
 //dsh:scenario DH-E-XFORGE-2
 func TestWorktreesOutliveArchiveDeleteAndCrash(t *testing.T) {
@@ -187,7 +276,8 @@ func TestWorktreesOutliveArchiveDeleteAndCrash(t *testing.T) {
 			dirs = append(dirs, d)
 		}
 		xfWideBase(t, dirs[2], "wide")
-		repos := xfRepos(t, s, dirs...)
+		xfRepos(t, s.Cleanup, dirs...)
+		xfVersions(t, "git", "git")
 		xfPrepare(t, s, s.Home, dirs...)
 
 		layer := writeLayer(t, s19NoOpen+xfEntries)
@@ -235,15 +325,22 @@ func TestWorktreesOutliveArchiveDeleteAndCrash(t *testing.T) {
 
 		lostPath, lostBranch := xfCheckout(dirs[2], "killed")
 		// The answer never comes: the host dies first.
-		req, err := http.NewRequestWithContext(s.Context(), http.MethodPost, c.origin+"/sessions/"+sids[2]+"/worktree", strings.NewReader(url.Values{"name": {"killed"}, "from": {"wide"}}.Encode()))
+		reqCtx, cancel := context.WithCancel(s.Context())
+		answered := make(chan struct{})
+		req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, c.origin+"/sessions/"+sids[2]+"/worktree", strings.NewReader(url.Values{"name": {"killed"}, "from": {"wide"}}.Encode()))
 		if err != nil {
+			cancel()
 			t.Fatal(err)
 		}
 		req.Header.Set("Origin", c.origin)
 		req.Header.Set("X-DSH-Token", c.token)
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		client := c.http
+		release := func() { cancel(); <-answered }
+		t.Cleanup(release)
 		go func() {
-			if resp, err := c.http.Do(req); err == nil {
+			defer close(answered)
+			if resp, err := client.Do(req); err == nil {
 				resp.Body.Close()
 			}
 		}()
@@ -252,6 +349,7 @@ func TestWorktreesOutliveArchiveDeleteAndCrash(t *testing.T) {
 			t.Fatalf("Git never held %s:\n%s", lock, host.h.output())
 		}
 		rcCrash(t, host.h, s.Home)
+		release()
 		n := xfCount(lostPath)
 		t.Logf("evidence: DH-E-XFORGE-2 killed with %d of %d files checked out", n, xfFiles)
 		if n >= xfFiles {
@@ -261,11 +359,12 @@ func TestWorktreesOutliveArchiveDeleteAndCrash(t *testing.T) {
 		again := uisetWeb(t, s.Home, env, s.Bin, layer)
 		s.Cleanup(again.stop)
 		c = xfClient(t, s, again)
-		uncertain := regexp.MustCompile(`create of worktree [^\n]{0,400}killed is uncertain: [^\n]{0,1000}nothing was removed\. By hand: ([^\n]*worktree remove[^\n]*` + lostBranch + `)`)
+		uncertain := regexp.MustCompile(`create of worktree [^\n]{0,400}killed is uncertain: [^\n]{0,1000}nothing was removed\. By hand: \[[^\]\n]*\]`)
 		waitUntil(t, 2*time.Minute, "the new host's log to name the uncertain worktree", func() bool { return uncertain.MatchString(xfHostLog(t, again.h, s.Home)) })
-		t.Logf("evidence: DH-E-XFORGE-2 uncertain: %s", uncertain.FindString(xfHostLog(t, again.h, s.Home)))
+		lost := uncertain.FindString(xfHostLog(t, again.h, s.Home))
+		t.Logf("evidence: DH-E-XFORGE-2 uncertain: %s", lost)
 		waitUntil(t, time.Minute, "the panel to show the uncertain worktree", func() bool { return strings.Contains(xfPanel(c, sids[2]), `data-state="uncertain"`) })
-		if !xcExists(lostPath) || !isoListed(t, dirs[2], lostPath) || !slices.ContainsFunc(isoBranches(t, dirs[2]), func(b string) bool { return strings.HasPrefix(b, lostBranch+" ") }) {
+		if !xcExists(lostPath) || !isoListed(t, dirs[2], lostPath) || !xfHasBranch(t, dirs[2], lostBranch) {
 			t.Errorf("after the restart: directory %v, listed %v, branches %q; want nothing removed", xcExists(lostPath), isoListed(t, dirs[2], lostPath), isoBranches(t, dirs[2]))
 		}
 		// Here, and not before the kill: the notice of its move into the worktree
@@ -275,20 +374,38 @@ func TestWorktreesOutliveArchiveDeleteAndCrash(t *testing.T) {
 		if code, body := c.send(http.MethodDelete, "/sessions/"+sids[1], url.Values{}, "application/json"); code/100 != 2 {
 			t.Fatalf("deleting the second session answered %d: %s", code, body)
 		}
-		kept := regexp.MustCompile(`worktree [^\n]{0,400}dirty of session ` + sids[1] + ` is kept: it has uncommitted files \[\\?"` + regexp.QuoteMeta(draft) + `\\?"\]\. By hand: ([^\n]*worktree remove[^\n]*` + dirtyBranch + `)`)
+		kept := regexp.MustCompile(`worktree [^\n]{0,400}dirty of session ` + sids[1] + ` is kept: it has uncommitted files \[\\?"` + regexp.QuoteMeta(draft) + `\\?"\]\. By hand: \[[^\]\n]*\]`)
 		waitUntil(t, 2*time.Minute, "the host's log to name the uncommitted file", func() bool { return kept.MatchString(xfHostLog(t, again.h, s.Home)) })
-		t.Logf("evidence: DH-E-XFORGE-2 retained: %s", kept.FindString(xfHostLog(t, again.h, s.Home)))
+		retained := kept.FindString(xfHostLog(t, again.h, s.Home))
+		t.Logf("evidence: DH-E-XFORGE-2 retained: %s", retained)
 		if b, err := os.ReadFile(filepath.Join(dirtyPath, draft)); err != nil || string(b) != "not committed\n" || !isoListed(t, dirs[1], dirtyPath) {
 			t.Errorf("the deleted session's checkout: its file is %q (%v), listed %v; want both as they were", b, err, isoListed(t, dirs[1], dirtyPath))
 		}
 		again.stop()
 
-		for _, x := range []struct{ repo, path, branch string }{{repos[1].dir, dirtyPath, dirtyBranch}, {repos[2].dir, lostPath, lostBranch}} {
-			for _, args := range [][]string{{"worktree", "remove", x.path}, {"branch", "-d", x.branch}} {
-				if out, err := isoCommand(t, x.repo, args...).CombinedOutput(); err != nil {
-					t.Logf("evidence: DH-E-XFORGE-2 the reported git %s %s of %s refused: %q", args[0], args[1], filepath.Base(x.path), strings.TrimSpace(string(out)))
-				}
-			}
+		remove, unbranch := xfReported(t, xfByHand(t, retained), dirs[1], dirtyPath, dirtyBranch)
+		if out, err := remove(); err == nil || !strings.Contains(out, "modified or untracked") || !xcExists(filepath.Join(dirtyPath, draft)) {
+			t.Errorf("removing the dirty checkout by hand: %q (%v); want Git to refuse for the user's file and keep it", out, err)
+		}
+		if out, err := unbranch(); err == nil || !xfHasBranch(t, dirs[1], dirtyBranch) {
+			t.Errorf("deleting the branch of the dirty checkout: %q (%v); want a refusal while it is checked out", out, err)
+		}
+		if err := os.Remove(filepath.Join(dirtyPath, draft)); err != nil {
+			t.Fatal(err)
+		}
+		if out, err := remove(); err != nil || xcExists(dirtyPath) || isoListed(t, dirs[1], dirtyPath) {
+			t.Errorf("removing the checkout once the file is gone: %q (%v); want it removed", out, err)
+		}
+		if out, err := unbranch(); err != nil || xfHasBranch(t, dirs[1], dirtyBranch) {
+			t.Errorf("deleting its branch: %q (%v); want it deleted", out, err)
+		}
+
+		remove, unbranch = xfReported(t, xfByHand(t, lost), dirs[2], lostPath, lostBranch)
+		if out, err := remove(); err == nil || !strings.Contains(out, "modified or untracked") || !isoListed(t, dirs[2], lostPath) {
+			t.Errorf("removing the half-made checkout by hand: %q (%v); want Git to refuse for the files it never wrote", out, err)
+		}
+		if out, err := unbranch(); err == nil || !xfHasBranch(t, dirs[2], lostBranch) {
+			t.Errorf("deleting the branch of the half-made checkout: %q (%v); want a refusal while it is checked out", out, err)
 		}
 	})
 }

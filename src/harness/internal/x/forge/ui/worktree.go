@@ -5,6 +5,7 @@ import (
 	"context"
 	"net/http"
 	"os"
+	"slices"
 	"sync"
 	"time"
 
@@ -157,10 +158,33 @@ func (p *panel) create(rq *web.Request, ws worktree.Service, a agent.Agent, sid 
 func (p *panel) preStep(_ *cordis.Context, req agent.PreStepRequest, next func(agent.PreStepRequest) (agent.PreStepDecision, error)) (agent.PreStepDecision, error) {
 	m, ok := p.makings.get(req.Agent.Session)
 	if !ok || !m.Failed {
+		if gone, err := p.gone(req.Agent.Session); err != nil {
+			return nil, err
+		} else if gone != "" {
+			return agent.Reject{By: Name, Reason: "the worktree of this session was removed: " + gone + "; restore it or leave it"}, nil
+		}
 		// A first creation that still waits for this turn's end finds the turn, and is refused.
 		return next(req)
 	}
 	return agent.Reject{By: Name, Reason: "the worktree of this session could not be created; retry it or continue in the project" + prefixed(": ", m.Error)}, nil
+}
+
+// gone is the worktree id is in when somebody removed it and Restore can bring it
+// back, else "". The next tool call would move the session to its project.
+func (p *panel) gone(id session.ID) (string, error) {
+	ws, ok := p.worktrees()
+	if !ok {
+		return "", nil
+	}
+	st, err := ws.Of(p.life, id)
+	if err != nil || st.Current == nil {
+		return "", err
+	}
+	removed, err := ws.Removed(p.life, id)
+	if slices.ContainsFunc(removed, func(o worktree.Op) bool { return o.Path == st.Current.Path }) {
+		return st.Current.Path, err
+	}
+	return "", err
 }
 
 func prefixed(p, s string) string {

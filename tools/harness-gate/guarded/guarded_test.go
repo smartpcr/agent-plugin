@@ -544,6 +544,47 @@ func TestBatchOfDHS54(t *testing.T) {
 	}
 }
 
+// Every scratch repository and every route owes its own listings: one's never
+// stand for another's, and an after listing that differs from before is no proof
+// of a cleanup.
+func TestMissingListingsPerRepository(t *testing.T) {
+	b := Batches["54.7"]
+	repo := func(by, name string) []string {
+		return []string{
+			by + ": worktrees before: " + name + `: "` + name + ` main"`, by + ": branches before: " + name + `: ["main 1"]`,
+			by + ": worktrees after: " + name + `: "` + name + ` main"`, by + ": branches after: " + name + `: ["main 1"]`,
+		}
+	}
+	cc, cp := "TestIt/claude-code", "TestIt/copilot-cli"
+	both := append(append(repo("TestIt", "a"), repo("TestIt", "b")...), "TestIt: versions: git 2")
+	routes := append(append(repo(cc, "a"), repo(cp, "a")...), cc+": versions: git 2", cp+": versions: git 2")
+	for _, tc := range []struct {
+		name  string
+		lines []string
+		want  []string
+	}{
+		{"nothing", nil, worktreeListings},
+		{"both repositories", both, nil},
+		{"one repository's after listing is missing", slices.Delete(slices.Clone(both), 6, 7), []string{"worktrees after: b"}},
+		{"one repository was never listed after", append(slices.Clone(both[:6]), both[8]), []string{"worktrees after: b", "branches after: b"}},
+		{"the after listings are another repository's", append(append(slices.Clone(both[:2]), repo("TestIt", "c")[2:]...), both[8]),
+			[]string{"worktrees after: a", "branches after: a", "worktrees before: c", "branches before: c"}},
+		{"a branch is left", append(slices.Clone(both[:7]), `TestIt: branches after: b: ["dsh-x 2" "main 1"]`, both[8]), []string{"branches after: b (differs from before)"}},
+		{"both routes", routes, nil},
+		{"one route's after listing is missing", slices.Delete(slices.Clone(routes), 7, 8), []string{"branches after of copilot-cli"}},
+		{"one route names no version", routes[:9], []string{"versions of copilot-cli"}},
+	} {
+		if got := b.MissingListings("DH-E-XFORGE-2", "TestIt", tc.lines); !slices.Equal(got, tc.want) && len(got)+len(tc.want) > 0 {
+			t.Errorf("%s: missing %q, want %q", tc.name, got, tc.want)
+		}
+	}
+	for _, id := range []string{"DH-E-XFORGE-1", "DH-E-XFORGE-4", "DH-E-SUBAGENT-7"} {
+		if got := b.AccountClass(id); got != "signed-in-route" {
+			t.Errorf("%s runs on account class %q, want the signed-in route", id, got)
+		}
+	}
+}
+
 // CodeHost asks the client about its sign-in, then about the repository, tells
 // neither the repository nor more than how the client ended, and asks nothing of
 // a name that is no repository.

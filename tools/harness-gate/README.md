@@ -860,9 +860,12 @@ judges it per stage and run kind, so `m5stage.go` dispatches its commands first.
   `docs/harness/areas` and `docs/harness/libs`). DH-S-58 is the acceptance stage.
 - `guarded --batch 54.7` runs `DH-E-XFORGE-1`, `-2`, `-4`, `DH-E-SUBAGENT-7` and
   `-XFORGE-3`. Each worktree scenario logs `worktrees before`, `branches before`,
-  `worktrees after` and `branches after`, XFORGE-3 `pull request after` and
-  `merge request after`, as `evidence: <listing>: ...`; a line logged in a subtest
-  (one per route) counts for its scenario. XFORGE-3 needs `DSH_GITHUB_TEST_REPO`
+  `worktrees after` and `branches after`, each as `evidence: <listing>: <repository>:
+  ...`, XFORGE-3 `pull request after` and `merge request after`, as `evidence:
+  <listing>: ...`. The listings are owed for each repository a scenario names and by
+  each route's subtest that logs one. On Linux the scratch directory (`TMPDIR`) must
+  lie outside `/tmp`, which bubblewrap hides from the Git that removes a checkout.
+  XFORGE-3 needs `DSH_GITHUB_TEST_REPO`
   and `DSH_GITLAB_TEST_REPO`: with one unset it ends `dropped (environment
   unavailable: <service>)` and no code host is asked. When both are set the runner
   first asks `gh auth status` and `glab auth status`.
