@@ -9,8 +9,8 @@ import (
 	"testing"
 )
 
-// The good texts here are written from the plan's words, as Stage 22.10 has no pull request
-// yet; the Dispatches table is Stage 22.8's (#993).
+// The good texts here are written from the plan's words, from before Stage 22.10 had a pull
+// request; the Dispatches table is Stage 22.8's (#993), and the gate check is Stage 22.10's (#1020).
 
 var (
 	upsFixD = strings.Repeat("d", 40)
@@ -620,35 +620,67 @@ func TestUpsEvidenceRunsOnD(t *testing.T) {
 }
 
 func TestUpsEvidenceGateCheck(t *testing.T) {
-	good := "### Gate check after the merge (P-252)\nT " + upsC + ", squash " + upsSquash + ". These runs are Stage 22.10's agent's own, not Forge's gate.\n" +
-		"| `" + upsGateA + "` | exit code 0 |\n| `" + strings.ReplaceAll(upsGateB, "|", `\|`) + "` | exit code 0 |\n```\nok  \tgithub.com/smartpcr/agent-plugin/tools/harness-gate\t600.1s\n```\n### Other\nsecond gate log: not kept\n"
-	const gateOK = "ok  \t" + upsRoot + "tools/harness-gate\t600.1s\n"
+	const (
+		ackRow  = "| `TestAckProbeJoinsTheSender` | 4.41 s, 4.91 s, 3.11 s | `ok`, 12.709 s | 0 | `TestAckProbeJoinsTheSender.txt`, `26c33fa8395c3c08134ba18aa50b40bcc9e2751258f12d02cfdc08c6b9a45f72` |\n"
+		laneRow = "| `TestLaneQueueLapsesUnclaimedWindows` | 14.65 s, 14.07 s, 15.29 s | `ok`, 44.239 s | 0 | `TestLaneQueueLapsesUnclaimedWindows.txt`, `ba7da10313ede2baa988d73d5f9d38f011ccac18fdd832008d082c75847d5239` |\n"
+		lane    = "--- FAIL: TestLaneQueueLapsesUnclaimedWindows (29.90s)\n"
+		pkg     = "FAIL\t" + upsRoot + "tools/harness-gate\t729.876s\n"
+		settled = "`The second command exited 1. Its two failed tests are outside #906's diff and pass 3 of 3 alone on <s>; settled by P-264.`\n"
+	)
+	rowB := "| `" + strings.ReplaceAll(upsGateB, "|", `\|`) + "` | **1** | `4-s-test-gate.txt`, `37219dfd6e71ffd9596a2da9bab158825f36feef251831e1e2f1346999a29a06` |\n"
+	// The layout and the lines are #1020's.
+	good := "### Gate check after the merge (P-252)\n\n" + settled +
+		"\nStage 22.10's agent ran Forge's two gate commands on `<s>` = `" + upsSquash + "`, the code of T = `" + upsC + "`. The runs are this stage's agent's own and not Forge's gate.\n\n" +
+		"| Command | Exit code | Whole output (kept outside the repository), SHA-256 |\n| --- | --- | --- |\n" +
+		"| `" + upsGateA + "` | 0 (gofmt, vet and staticcheck pass) | `3-s-build-gate.txt`, `e65981a548c2c300f75ac54a4f756402bd095b3ff0d61d8e2f3a6310641f7ed0` |\n" + rowB +
+		"\nThe second command without the table's escapes:\n\n```\n" + upsGateB + "\n```\n\nThe second command's failures:\n\n```\n" +
+		"--- FAIL: TestAckProbeJoinsTheSender (11.58s)\n    --- FAIL: TestAckProbeJoinsTheSender/sends_and_exits (3.42s)\n" +
+		"        ackprobe_test.go:157: got \"\", no acknowledgment holding \"tok-1\" arrived at 127.0.0.1:54987\n" + lane +
+		"    lanequeue_test.go:613: C after A's window: exit 0, want 124:\n" + pkg + "```\n\n" +
+		"- `tools/harness-gate` therefore has no `ok` line to quote.\n" +
+		"- The exit code stays 1: P-264 (1) settles this run, and it does not count as a pass of the test gate on `<s>`.\n" +
+		"- `second gate log: not kept`\n\n" +
+		"Each failed test alone: `GOWORK=off go -C tools/harness-gate test -count=3 -v -timeout 30m -p=8 -run '^<Test>$' .`\n\n" +
+		"| Test | Its three top-level passes | Package line | Exit | Log, SHA-256 |\n| --- | --- | --- | --- | --- |\n" + ackRow + laneRow +
+		"\n### Other\n"
 	for name, k := range map[string]upsCase{
-		"both exit 0":                {ok: true},
-		"the first fails":            {"staticcheck` | exit code 0", "staticcheck` | exit code 1", false},
-		"the second fails":           {"./...` | exit code 0", "./...` | exit code 1", false},
-		"another skip list":          {"^(TestBudget", "^(TestLanediag", false},
-		"a run on another commit":    {upsSquash, upsFixO, false},
-		"T is not named":             {upsC, upsFixO, false},
-		"no ok line of the module":   {"tools/harness-gate\t", "tools/harness-gate/closure\t", false},
-		"presented as Forge's gate":  {", not Forge's gate", "", false},
-		"the lost log is not named":  {"second gate log: not kept", "", false},
-		"a failure below a heading":  {"600.1s\n```\n", "600.1s\n```\n#### Output\nFAIL\n", false},
-		"a package fails below one":  {"600.1s\n```\n", "600.1s\n```\n#### Output\n```\nFAIL\texample.com/closure\t1.0s\n```\n", false},
-		"a build error below one":    {"600.1s\n```\n", "600.1s\n```\n#### Output\nFAIL\texample.com/closure [build failed]\n", false},
-		"a package fails above them": {"| `GOWORK", "FAIL\texample.com/closure\t1.0s\n| `GOWORK", false},
-		"text below a heading":       {"600.1s\n```\n", "600.1s\n```\n#### Output\nIt stays on the machine.\n", true},
-		"the ok line repeated above": {"| `GOWORK", gateOK + "| `GOWORK", true},
-		"the ok line moved above":    {good[strings.Index(good, "| `GOWORK"):strings.Index(good, "### Other")], gateOK + strings.Replace(good[strings.Index(good, "| `GOWORK"):strings.Index(good, "### Other")], gateOK, "", 1), false},
-		"another module":             {upsRoot + "tools/harness-gate\t", "example.com/tools/harness-gate\t", false},
-		"another module beside it":   {gateOK, gateOK + "ok  \texample.com/tools/harness-gate\t1.0s\n", false},
-		"a fork of the module":       {"github.com/smartpcr/agent-plugin/tools", "github.com/other/agent-plugin/tools", false},
-		"the module's name in front": {upsRoot, "x" + upsRoot, false},
-		"another folder":             {"plugin/tools/", "plugin/src/tools/", false},
-		"a cached ok line":           {"600.1s", "(cached)", false},
-		"a cached package beside it": {gateOK, gateOK + "ok  \t" + upsRoot + "tools/harness-gate/closure\t(cached)\n", false},
-		"a second package beside it": {gateOK, gateOK + "ok  \t" + upsRoot + "tools/harness-gate/closure\t1.0s\n", true},
-		"a failure quoted beside it": {"```\nok", "```\n--- FAIL: TestLanediag\nok", false},
+		"as #1020 has it":               {ok: true},
+		"the first fails":               {"| 0 (gofmt", "| 1 (gofmt", false},
+		"the second passes":             {"| **1** |", "| 0 |", false},
+		"the second exits 2":            {"| **1** |", "| 2 |", false},
+		"the second exits 1, plain":     {"| **1** |", "| 1 |", true},
+		"no exit code":                  {"| **1** |", "| |", false},
+		"no row of the second":          {rowB, "", false},
+		"two rows of the second":        {rowB, rowB + rowB, false},
+		"another skip list":             {"^(TestBudget", "^(TestLanediag", false},
+		"another log":                   {"37219dfd", "37219dfe", false},
+		"a third failed test":           {lane, lane + "--- FAIL: TestLanediag (1.00s)\n", false},
+		"a third one's subtest":         {lane, lane + "    --- FAIL: TestLanediag/x (1.00s)\n", false},
+		"one of the two is missing":     {lane, "", false},
+		"one of the two is there twice": {lane, lane + lane, false},
+		"no FAIL line of the package":   {pkg, "", false},
+		"an ok line of the package":     {pkg, "ok  \t" + upsRoot + "tools/harness-gate\t729.876s\n", false},
+		"both lines of the package":     {pkg, pkg + "ok  \t" + upsRoot + "tools/harness-gate\t729.876s\n", false},
+		"a second failed package":       {pkg, pkg + "FAIL\t" + upsRoot + "tools/harness-gate/closure\t1.0s\n", false},
+		"the package of a fork":         {pkg, strings.Replace(pkg, "smartpcr", "other", 1), false},
+		"a build error":                 {pkg, pkg + "FAIL\t" + upsRoot + "tools/harness-gate/closure [build failed]\n", false},
+		"a panic":                       {pkg, "panic: x\n" + pkg, false},
+		"the command's last lines":      {pkg, "FAIL\n" + pkg + "FAIL\nexit status 1\n", true},
+		"an ok line of another":         {pkg, pkg + "ok  \t" + upsRoot + "tools/harness-gate/closure\t1.0s\n", true},
+		"a cached one of another":       {pkg, pkg + "ok  \t" + upsRoot + "tools/harness-gate/closure\t(cached)\n", false},
+		"an ok line of another module":  {pkg, pkg + "ok  \texample.com/closure\t1.0s\n", false},
+		"a failure below a heading":     {"\n### Other", "\n#### Output\n--- FAIL: TestLanediag (1.00s)\n### Other", false},
+		"no result alone of one":        {laneRow, "", false},
+		"one failed alone":              {"`ok`, 12.709 s | 0 |", "`FAIL`, 12.709 s | 1 |", false},
+		"another log of one alone":      {"26c33fa8", "26c33fa9", false},
+		"P-264 is not named":            {"; settled by P-264", "", false},
+		"the merged commit in full":     {"alone on <s>", "alone on " + upsSquash, true},
+		"settled on another commit":     {"alone on <s>", "alone on " + upsFixO, false},
+		"called passed":                 {"\n### Other", "\nThe test gate passed on `<s>`.\n### Other", false},
+		"a run on another commit":       {upsSquash, upsFixO, false},
+		"T is not named":                {upsC, upsFixO, false},
+		"presented as Forge's gate":     {" and not Forge's gate", "", false},
+		"the lost log is not named":     {"second gate log: not kept", "", false},
 	} {
 		wctVerdict(t, name, upsGateCheck(k.of(t, good)), k.ok)
 	}

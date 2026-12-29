@@ -948,35 +948,103 @@ func upsSelfChecks(src string) bool {
 	})
 }
 
-// upsGateCheck: Stage 22.10's agent ran Forge's two gate commands on the merged code.
+// upsGateAlone are the only two tests that may have failed in upsGateB, each with the cells of
+// its row for the runs alone on the merged code (P-264, Facts).
+var upsGateAlone = map[string][]string{
+	"TestAckProbeJoinsTheSender": {"4.41 s, 4.91 s, 3.11 s", "`ok`, 12.709 s", "0",
+		"`TestAckProbeJoinsTheSender.txt`, `26c33fa8395c3c08134ba18aa50b40bcc9e2751258f12d02cfdc08c6b9a45f72`"},
+	"TestLaneQueueLapsesUnclaimedWindows": {"14.65 s, 14.07 s, 15.29 s", "`ok`, 44.239 s", "0",
+		"`TestLaneQueueLapsesUnclaimedWindows.txt`, `ba7da10313ede2baa988d73d5f9d38f011ccac18fdd832008d082c75847d5239`"},
+}
+
+const upsGateLog = "`4-s-test-gate.txt`, `37219dfd6e71ffd9596a2da9bab158825f36feef251831e1e2f1346999a29a06`" // of upsGateB
+
+var (
+	upsGateSettled = regexp.MustCompile("The second command exited 1\\. Its two failed tests are outside #906's diff and pass 3 of 3 alone on (?:<s>|`?" + upsSquash + "`?); settled by P-264\\.")
+	upsGateClaimed = regexp.MustCompile(`(?i)\b(?:second command|test gate)\W+(?:(?:has|is|was)\s+)?(?:pass(?:ed|es)|green|exit(?:s|ed)? 0)\b`)
+)
+
+// upsGateRow has the cells after the first of the one table row whose first cell is that code.
+func upsGateRow(block, code string) ([]string, error) {
+	var rows [][]string
+	for _, l := range upsLines(block) {
+		if !strings.HasPrefix(l, "|") {
+			continue
+		}
+		cells := upsCells(strings.ReplaceAll(l, `\|`, "\x00")) // a pipe in a cell
+		if strings.ReplaceAll(cells[0], "\x00", "|") == "`"+code+"`" {
+			rows = append(rows, cells[1:])
+		}
+	}
+	if len(rows) != 1 {
+		return nil, fmt.Errorf("%s has %d table rows, want 1", code, len(rows))
+	}
+	return rows[0], nil
+}
+
+// upsGateCheck: Stage 22.10's agent ran Forge's two gate commands on the merged code. The first
+// exits 0. The second exits 1, and P-264 settles its two failed tests; it never counts as passed.
 func upsGateCheck(text string) error {
 	block, err := upsTitled(text, "Gate check after the merge (P-252)")
 	if err != nil {
 		return err
 	}
-	tries, rest, err := upsQuotedRuns(block)
-	if err != nil {
-		return err
-	}
-	for _, cmd := range []string{upsGateA, upsGateB} {
-		tries := slices.DeleteFunc(slices.Clone(tries), func(a upsAttempt) bool { return !strings.Contains(a.cmd, cmd) })
-		if len(tries) != 1 || tries[0].cmd != cmd || tries[0].exit != 0 {
-			return fmt.Errorf("%s is quoted %d times, want once, whole and with exit code 0", cmd, len(tries))
+	for cmd, exit := range map[string]string{upsGateA: "0", upsGateB: "1"} {
+		row, err := upsGateRow(block, cmd)
+		if err != nil {
+			return err
 		}
-		if cmd == upsGateB && !slices.ContainsFunc(tries[0].lines, func(l upsLine) bool { return l.of("tools/harness-gate") && l.how == "ok" }) {
-			return errors.New("the ok line of tools/harness-gate does not stand below the command that prints it")
+		if len(row) != 2 || !regexp.MustCompile(`^(?:\*\*`+exit+`\*\*|`+exit+`)(?: \(.*\))?$`).MatchString(row[0]) {
+			return fmt.Errorf("the row of %s does not give the exit code %s and then the log", cmd, exit)
+		}
+		if cmd == upsGateB && row[1] != upsGateLog {
+			return errors.New("the second command's row has not the log of P-264 with its SHA-256")
 		}
 	}
-	if i := slices.IndexFunc(rest, upsLine.red); i >= 0 {
-		return fmt.Errorf("line %d of those outside the runs shows a failure", i+1)
+	for test, want := range upsGateAlone {
+		if row, err := upsGateRow(block, test); err != nil {
+			return err
+		} else if !slices.Equal(row, want) {
+			return fmt.Errorf("the row of %s is not its result alone in P-264", test)
+		}
+	}
+	failed, packages := map[string]int{}, 0
+	for n, text := range upsLines(block) {
+		l := upsLineOf(text)
+		switch {
+		case l.kind == "result" && l.how == "FAIL" && upsGateAlone[l.test] != nil:
+			if l.sub == "" {
+				failed[l.test]++
+			}
+		case l.how == "FAIL" && l.of("tools/harness-gate"):
+			packages++
+		case l.kind == "verdict" && l.how == "FAIL", l.kind == "status": // of the whole command
+		case l.red():
+			return fmt.Errorf("line %d of the block shows a failure that P-264 does not settle", n+1)
+		case l.kind == "package" && (l.of("tools/harness-gate") || !upsNames(upsGateB, l.pkg) || strings.Contains(text, "(cached)")):
+			return fmt.Errorf("the ok line %d of the block is none that the second command printed", n+1)
+		case upsGateClaimed.MatchString(text):
+			return fmt.Errorf("line %d of the block says that the second command passed", n+1)
+		}
+	}
+	for test := range upsGateAlone {
+		if failed[test] != 1 {
+			return fmt.Errorf("%s has %d failing lines of its own, want 1", test, failed[test])
+		}
+	}
+	if packages != 1 {
+		return fmt.Errorf("the block has %d FAIL lines of tools/harness-gate, want 1", packages)
+	}
+	if !upsGateSettled.MatchString(block) {
+		return errors.New("the block does not say that P-264 settles the second command's two failed tests")
 	}
 	for _, re := range []string{upsC, upsSquash, `Stage 22\.10's agent`, `(?i)not Forge's gate`} {
 		if !regexp.MustCompile(re).MatchString(block) {
 			return fmt.Errorf("the block has no %s", re)
 		}
 	}
-	if !strings.Contains(text, "second gate log: not kept") || strings.Contains(block, "--- FAIL") {
-		return errors.New("the second gate log is not named as not kept, or a failure is quoted")
+	if !strings.Contains(text, "second gate log: not kept") {
+		return errors.New("the second gate log is not named as not kept")
 	}
 	return nil
 }

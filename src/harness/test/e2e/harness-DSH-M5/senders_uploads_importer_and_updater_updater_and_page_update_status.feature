@@ -120,7 +120,7 @@ Feature: Updater and Page Update Status (Stage 3.6)
     Given H and the squash commit of #906
     Then #906 changed none of the five lane files, and its block names the failure, its two lines and Stage 22.7 as its owner
     And Stage 22.10's pull request has merged, and its head is fetched
-    And Stage 22.10 quotes the two commands of P-252 (6) on 9e943710, each with exit code 0
+    And Stage 22.10 quotes the two commands of P-252 (6) on 9e943710, the first with exit code 0 and the second with exit code 1, whose two failed tests P-264 settles
 
   @proof:service:windows-host @venue:gate
   Scenario: Hosted signing job records the dispatched branch head (P-32 (i), P-39)

@@ -1204,8 +1204,12 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   checks its own output; in the other runs none may. Only whole lines in the forms of `upsForms` are free of that limit, results of subtests
   among them, and the entries
   after the runs may hold only the words of `upsPlainWord`. A refusal names a place and a count and never the
-  text, so look the line up in the pull request. In the block *Gate check after the merge (P-252)* the `ok` line of
-  `tools/harness-gate` stands below the command that prints it. When two runs have the same D, the *Dispatches* rows decide which one counts. The suite uses
+  text, so look the line up in the pull request. In the block *Gate check after the merge (P-252)* the suite
+  reads the exit codes from the table's rows: 0 for the first command and 1 for the second, whose run P-264 settles
+  and nobody calls passed. That run has the log of P-264 with its SHA-256, exactly two top-level `--- FAIL:` lines
+  (`TestAckProbeJoinsTheSender` and `TestLaneQueueLapsesUnclaimedWindows`), the `FAIL` line of `tools/harness-gate`
+  and so no `ok` line of it, P-264's row for each of the two tests alone, and the sentence that ends in
+  `settled by P-264.` When two runs have the same D, the *Dispatches* rows decide which one counts. The suite uses
   the `wte`, `hrd`, `mcr`, `mapc`, `blr`, `sab`, `dbc`, `wct` and `pts` suites' helpers:
   `GOWORK=off go -C src/harness test -v -timeout 30m -tags e2e -run '^TestE2E_senders_uploads_importer_and_updater_updater_and_page_update_status$' ./test/e2e/harness-DSH-M5/`.
 

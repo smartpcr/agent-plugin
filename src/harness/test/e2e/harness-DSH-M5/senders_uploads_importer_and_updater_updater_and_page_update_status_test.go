@@ -931,7 +931,7 @@ func InitializeScenario_senders_uploads_importer_and_updater_updater_and_page_up
 		s.must(upsRunsOnD(hrdMust(upsTitled(s.evidence, "Runs on D (P-252)")), s.d, upsSelfChecks(s.show(s.d, upsKeyFile))))
 	})
 	step("the records, sessionshare, ui/msg and ui/settings commands exit 0 on D", s.commandsOnD)
-	step("Stage 22.10 quotes the two commands of P-252 (6) on 9e943710, each with exit code 0", func() { s.readEvidence(); s.must(upsGateCheck(s.evidence)) })
+	step("Stage 22.10 quotes the two commands of P-252 (6) on 9e943710, the first with exit code 0 and the second with exit code 1, whose two failed tests P-264 settles", func() { s.readEvidence(); s.must(upsGateCheck(s.evidence)) })
 	step("the workflow is the same at D and at W, is started by hand only, reads contents only and names no secret", func() {
 		s.readD() // which compares the file at D with W's
 		s.must(upsHandStarted(s.show(s.d, upsWorkflow)))
