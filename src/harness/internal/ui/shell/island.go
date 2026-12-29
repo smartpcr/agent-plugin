@@ -51,12 +51,13 @@ type PlacedIsland struct {
 }
 
 // PageScripts are the classic scripts every full page loads: htmx and the stream
-// script with the island loader. Component registers them on the route table so
-// the page policy admits their hashes.
+// script with the island loader, and the page state script. Component registers
+// them on the route table so the page policy admits their hashes.
 func PageScripts() []web.Script {
 	return []web.Script{
 		{URL: assets.URL(assets.HTMX), Integrity: assets.Integrity(assets.HTMX)},
 		{URL: assets.URL(assets.Stream), Integrity: assets.Integrity(assets.Stream)},
+		{URL: assets.URL(assets.PageState), Integrity: assets.Integrity(assets.PageState)},
 	}
 }
 

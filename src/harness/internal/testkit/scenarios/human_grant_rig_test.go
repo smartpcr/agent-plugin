@@ -170,6 +170,7 @@ func (g *grantRig) write(t *testing.T, dir, name string) string {
 		}
 	}
 	g.denied = kept
+	tcWait(t, g.tabA, "composer ready to type in", tcComposerReady)
 	if err := g.tabA.SendKeys("#composer-text", expand(g.prompt, map[string]string{"path": path})); err != nil {
 		t.Fatalf("typing the prompt: %v", err)
 	}

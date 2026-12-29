@@ -5,6 +5,7 @@ package shell_test
 import (
 	"context"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -87,6 +88,7 @@ type faults struct {
 	partial int           // refetches of #main so far; the first draws snap old, later ones new
 	// refetched is closed at the first refetch of #main.
 	refetched chan struct{}
+	stop      func() // ends the host, its open streams included
 }
 
 func (f *faults) partials() int {
@@ -228,7 +230,20 @@ func (scenarioOwner) FormToken() string           { return "form-p1" }
 
 // serve is the page of session s1 (two records, so its cursor is 2) behind
 // faults, and the handle that appends to s1.
-func serve(t *testing.T) (*httptest.Server, *faults, session.Handle) {
+func serve(t *testing.T) (*httptest.Server, *faults, session.Handle) { return serveRelease(t, "", "") }
+
+// stop ends the host as a restart does: it takes no new connection, every open
+// stream ends with cut, and srv closes once the last request is over.
+func stop(srv *httptest.Server, cut context.CancelFunc) {
+	_ = srv.Listener.Close()
+	cut()
+	srv.CloseClientConnections()
+	srv.Close()
+}
+
+// serveRelease is serve on addr, or on a free port when it is empty, with the
+// shell of release and its reload prompt.
+func serveRelease(t *testing.T, addr, release string) (*httptest.Server, *faults, session.Handle) {
 	bg := context.Background()
 	root := scenario.Tree(t)
 	st, err := sqlite.Open(bg, filepath.Join(t.TempDir(), "dsh.db"))
@@ -280,12 +295,15 @@ func serve(t *testing.T) (*httptest.Server, *faults, session.Handle) {
 	}
 	// The shell as ui.shell builds it, drawn with the table's reconnect settings.
 	cfg := routes.Config()
-	s := shell.New(shell.WithReconnectGiveUp(cfg.ReconnectGiveUp))
+	s := shell.New(shell.WithReconnectGiveUp(cfg.ReconnectGiveUp), shell.WithRelease(release))
 	sf, err := root.Apply("shell", func(ctx *cordis.Context) error {
 		for _, name := range []string{shell.RegionNotices, shell.RegionNav, shell.RegionHeader} {
 			if err := s.Declare(ctx, shell.Region{Name: name, Kind: shell.List}); err != nil {
 				return err
 			}
+		}
+		if err := s.Contribute(ctx, shell.ReleaseNotice(release)); err != nil {
+			return err
 		}
 		return hub.Register(ctx, shell.Source(s))
 	})
@@ -294,8 +312,22 @@ func serve(t *testing.T) (*httptest.Server, *faults, session.Handle) {
 	}
 	routes.SetLayout(s.Render)
 	fl := &faults{next: routes, mode: "pass", kick: make(chan struct{}), refetched: make(chan struct{})}
-	srv := httptest.NewServer(fl)
-	t.Cleanup(srv.Close)
+	srv := httptest.NewUnstartedServer(fl)
+	// Every request ends with base, so stop leaves no stream for Close to wait on.
+	base, cut := context.WithCancel(bg)
+	srv.Config.BaseContext = func(net.Listener) context.Context { return base }
+	fl.stop = func() { stop(srv, cut) }
+	if addr != "" {
+		l, err := net.Listen("tcp", addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = l.Close() })
+		_ = srv.Listener.Close()
+		srv.Listener = l
+	}
+	srv.Start()
+	t.Cleanup(func() { stop(srv, cut) })
 	origin = srv.URL
 	return srv, fl, h
 }

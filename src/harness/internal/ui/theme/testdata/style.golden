@@ -350,6 +350,15 @@ body:has(#ui-state[data-state="reconnecting"], #ui-state[data-state="stalled"]) 
   .fa-stage[data-view="fit"] .fa-full { display: block; max-inline-size: 90vw; max-block-size: 80vh; object-fit: contain; }
   .fa-stage[data-view="actual"] .fa-full { display: block; max-inline-size: none; max-block-size: none; }
   .fa-bar { display: flex; gap: var(--ui-space-2); align-items: center; }
+  /* The feedback dialog holds an upload preview of any size: it stays inside
+     the window and scrolls, so its Send button can always be reached (P-266). */
+  #feedback-dialog {
+    box-sizing: border-box;
+    max-inline-size: calc(100vw - 2 * var(--ui-space-5));
+    max-block-size: calc(100vh - 2 * var(--ui-space-5));
+    overflow: auto;
+    overflow-wrap: anywhere;
+  }
 }
 
 @layer user {
