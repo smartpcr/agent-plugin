@@ -1,0 +1,46 @@
+{
+  "run": {
+    "id": 52449537594,
+    "run_attempt": 1,
+    "path": ".github/workflows/harness-browser-lane.yml",
+    "event": "pull_request",
+    "head_sha": "7d72af93859c432833a1257a4f9c8edb65fa2983",
+    "status": "completed",
+    "conclusion": "failure",
+    "html_url": "https://github.com/smartpcr/agent-plugin/actions/runs/52449537594"
+  },
+  "jobs": [
+    {
+      "id": 162251971904,
+      "name": "browser lane (ubuntu-latest)",
+      "conclusion": "success"
+    },
+    {
+      "id": 162251972196,
+      "name": "browser lane (windows-latest)",
+      "conclusion": "failure"
+    }
+  ],
+  "artifacts": [
+    {
+      "id": 18114619348,
+      "name": "browser-lane-linux",
+      "digest": "sha256:dd77f474c45e7940ff304bdefd5febb1e856c502c2a47ce25f091796976340fd",
+      "expires_at": "2027-03-29T04:32:59Z",
+      "workflow_run": {
+        "id": 52449537594,
+        "head_sha": "7d72af93859c432833a1257a4f9c8edb65fa2983"
+      }
+    },
+    {
+      "id": 18114669661,
+      "name": "browser-lane-windows",
+      "digest": "sha256:edf88b6e93d151feec8566654c6e509aeb40a64f0eb96c614b5ad04c6cfa4adb",
+      "expires_at": "2027-03-29T04:32:59Z",
+      "workflow_run": {
+        "id": 52449537594,
+        "head_sha": "7d72af93859c432833a1257a4f9c8edb65fa2983"
+      }
+    }
+  ]
+}
