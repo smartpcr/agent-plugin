@@ -915,6 +915,21 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   `GOWORK=off go -C src/harness test -v -count=1 -timeout 30m -tags e2e -run '^TestE2E_evidence_record_repair_recovery_concurrent_ssh_child_coverage_repair_on_main$' ./test/e2e/harness-DSH-M5/`.
   The recorded run is the same command with `./...` (P-209 (7)). Its output is not committed (P-195 (3)): it is
   quoted in the body of #1010 under *Filtered e2e command (P-195)*.
+- `evidence_record_repair_recovery_sandbox_start_limits_in_tests_on_main` (prefix `ssl`) proves Stage 22.14 (P-260):
+  the tests in ten files start their sandbox stages with one-minute limits. Scenarios 1 and 4 run P-260 (2)'s (s3) on
+  the Windows lane host and (s4) in its WSL distribution, each live and word for word at merged #1011's head and at its
+  merge base, with an overlay that starts every stage 8 s late: the merge base must fail and the head must pass.
+  Scenario 2 reads the change in git, and scenario 3 checks #1011's *Sandbox start limit repair (P-260)* block, whose
+  quoted runs the same judges read; only it needs a signed-in `gh`. All need a full-history clone and fetch
+  `origin/main`. (s4) takes 560 s at the head, nearly all of it the overlay's sleeps, so it starts with scenario 1 and
+  scenario 4 waits for it. The suite then ends within go test's default ten minutes, but with seconds to spare, so
+  **keep `-timeout 30m`** (P-195 (7)). A run filtered to one scenario runs only that one. The suite uses `mcr`'s `gh`
+  reads and step trace, `pts`'s worktree and `tcr`'s overlay and go runner. `TestSsl*` hold the negative cases. Its
+  evaluator asked for the run over `./...` (P-209 (7)):
+  `GOWORK=off go -C src/harness test -v -count=1 -timeout 30m -tags e2e -run '^TestE2E_evidence_record_repair_recovery_sandbox_start_limits_in_tests_on_main$' ./...`.
+  Its output is not committed (P-195 (3)): *Filtered e2e command (P-195)* in the body of #1011 names the evidence
+  comment that quotes it. A second comment, named there too, quotes the same command without `-timeout 30m`, which its
+  evaluator asked for.
 - `external_children_client_tools_connectors_and_authored_plugins_plugin_and_connector_guarded_rehearsal`
   (prefix `pcg`) proves Stage 5.10 (DH-S-52, P-213, P-214). The sign-out scenarios run `mcp.fleet`, the
   connections page's routes and a stored session in process, on the kit's stub MCP servers and fake issuer.
