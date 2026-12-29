@@ -107,12 +107,6 @@ func startLaneTree(t *testing.T, insert string, seed func(t *testing.T, root, wd
 // entries ("- id: ...\n  merge: ...\n") of the profile's own items.
 func startLaneEdits(t *testing.T, insert, edits string, seed func(t *testing.T, root, wd string), children [][]vocab.Message, replies ...vocab.Message) *laneRun {
 	t.Helper()
-	return startLaneFlags(t, insert, edits, seed, children, nil, replies...)
-}
-
-// startLaneFlags is startLaneEdits whose Chromium runs with flags added.
-func startLaneFlags(t *testing.T, insert, edits string, seed func(t *testing.T, root, wd string), children [][]vocab.Message, flags []scenario.BrowserFlag, replies ...vocab.Message) *laneRun {
-	t.Helper()
 	short := shortT{t}
 	work := short.TempDir()
 	wd, lock := filepath.Join(work, "workspace"), filepath.Join(work, "lock")
@@ -161,12 +155,11 @@ func startLaneFlags(t *testing.T, insert, edits string, seed func(t *testing.T, 
 		t.Fatal(err)
 	}
 	in := Start(t, Options{
-		Binary:       laneLogBin(t, bin),
-		Home:         root,
-		Replay:       laneRecording(t, work, replies, children...),
-		Layers:       []string{layer},
-		Env:          []string{"DSH_TEST_RECONNECT_SCALE=0.05"},
-		BrowserFlags: flags,
+		Binary: laneLogBin(t, bin),
+		Home:   root,
+		Replay: laneRecording(t, work, replies, children...),
+		Layers: []string{layer},
+		Env:    []string{"DSH_TEST_RECONNECT_SCALE=0.05"},
 	})
 	r := &laneRun{in: in, b: in.Browser, proxy: newLaneProxy(t, in.URL), work: wd, home: root, bin: bin}
 	// Stop (idempotent) before the proxy closes: the browser must not see the
@@ -727,6 +720,14 @@ func (r *laneRun) reloadEquals(t *testing.T, before []string) {
 	if after := r.transcript(t); !slices.Equal(after, before) {
 		t.Errorf("the transcript after the reload differs:\nbefore: %q\nafter:  %q", before, after)
 	}
+}
+
+// startLaneFlags stands in for the helper of that name while main's lane_run.go
+// is merged: a lane whose Chromium takes flags starts again once it is back there.
+func startLaneFlags(t *testing.T, _, _ string, _ func(t *testing.T, root, wd string), _ []any, flags []scenario.BrowserFlag) *laneRun {
+	t.Helper()
+	t.Fatalf("the lane cannot start Chromium with %d added flags before startLaneFlags is in lane_run.go", len(flags))
+	return nil
 }
 
 // approvalWaits is the expression true when the one pending approval is call's

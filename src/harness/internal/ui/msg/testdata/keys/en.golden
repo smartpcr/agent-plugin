@@ -1,4 +1,4 @@
-# en: 47 namespaces, 1095 keys
+# en: 45 namespaces, 1065 keys
 
 [attention] 3
 attention.approval
@@ -497,7 +497,7 @@ sessionpanel.world.ssh
 sessions.title.home
 sessions.title.session
 
-[settings] 218
+[settings] 214
 settings.connections
 settings.connections.account
 settings.connections.account.done
@@ -557,10 +557,6 @@ settings.field.web.service.config.searchProvider
 settings.field.web.service.config.searchProvider.help
 settings.field.x.hooks.config.trusted
 settings.field.x.hooks.config.trusted.help
-settings.field.x.speech.config.defaultProvider
-settings.field.x.speech.config.defaultProvider.help
-settings.field.x.speech.config.language
-settings.field.x.speech.config.language.help
 settings.general
 settings.general.keys
 settings.general.keys.open
@@ -789,23 +785,6 @@ side.split
 side.title
 side.unsplit
 
-[speech] 15
-speech.busy
-speech.confinement
-speech.failed
-speech.invalid-audio
-speech.languages
-speech.location
-speech.none
-speech.providers
-speech.selected
-speech.sharing-off
-speech.timeout
-speech.too-large
-speech.unavailable
-speech.unknown-provider
-speech.unsupported-language
-
 [stream] 4
 stream.bad-cursor
 stream.reconnect-too-fast
@@ -903,19 +882,6 @@ upload.too-large
 
 [usertext] 1
 usertext.masked
-
-[voice] 11
-voice.cancel
-voice.changed
-voice.denied
-voice.discard
-voice.failed
-voice.insert
-voice.lost
-voice.record
-voice.saved
-voice.setup
-voice.stop
 
 [web] 57
 web.access.denied
