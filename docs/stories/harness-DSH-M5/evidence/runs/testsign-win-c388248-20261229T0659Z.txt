@@ -1,0 +1,11 @@
+commit: c38824892d50da4a72dad203f9e3a7bf4b72d494
+tree: clean
+go: downloading mvdan.cc/sh/v3 v3.14.1
+=== RUN   TestWindowsSignedSwapKeepsTheHostImage
+    update_process_signed_windows_test.go:46: build id before the update: 0.50.7 (restart pending false, program sha256 5ac79ecb6ee413d2e888fcbddfec962a82c9e90ea0c7bb47287402684f09f5f0)
+    update_process_signed_windows_test.go:46: build id after the update: 0.50.7 (restart pending true, program sha256 ea0014e00ed4520814803c3f9d7fbf63ee515203e5ef7198f148c7f09bc6798a)
+    update_process_signed_windows_test.go:46: build id after the restart: 0.50.8 (restart pending false)
+--- PASS: TestWindowsSignedSwapKeepsTheHostImage (24.94s)
+PASS
+ok  	github.com/smartpcr/agent-plugin/src/harness/internal/cli	25.148s
+exit: 0
