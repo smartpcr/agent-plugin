@@ -1115,6 +1115,21 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   suite uses the `mcr`, `pts` and `sab` suites' helpers:
   `GOWORK=off go -C src/harness test -v -count=1 -timeout 30m -tags e2e -run '^TestE2E_senders_uploads_importer_and_updater_operator_test_gate_lane_proof_on_main$' ./test/e2e/harness-DSH-M5/`.
   The recorded run is the same command with `./...` (P-209 (7)). Its output is not committed (P-195 (3)).
+- `live_sharing_translation_and_remaining_ui_image_viewer_file_drag_restart_preview_and_six_languages` (Stage
+  10.4, prefix `ivl`). `_test.go` holds the product scenarios: the restart preview and apply over a temp home with
+  load-counting probes, the refused fields, the revision, the catalogue key snapshots, the language match, and the
+  image viewer and file drag in Chrome. `_stage_record_test.go` holds the record of the merged #907: P-206's
+  security review and policy check at the completion head and at the squash commit, the snapshots after the final
+  evidence commit (P-221), P-228's and P-229's browser start tests on an old and a new commit, the chain of H
+  (P-247), the proof runs (P-256) and the gates (P-262, P-263). The scenarios after the merge read this stage's own pull
+  request on GitHub, its *Security review after the merge (P-206)* block, its `Late gates (P-262)` line and the
+  replacing review, so they fail while it does not exist. Commits after the completion head are Forge's review crew's
+  and are judged apart (P-202 (12)). The suite needs `gh` signed in, the hosted image's Chrome and the full history:
+  run `git fetch origin main refs/pull/907/head` first. The policy check runs `TestWebappShellGolden` in worktrees of
+  its own, one after another, which is most of the suite's time (P-206 (5)). It fits go test's default timeout:
+  `GOWORK=off go -C src/harness test -v -count=1 -tags e2e -run '^TestE2E_live_sharing_translation_and_remaining_ui_image_viewer_file_drag_restart_preview_and_six_languages$' ./test/e2e/harness-DSH-M5/`.
+  The recorded run is the same command with `./...` and `-timeout 30m` (P-209 (7)). Its output is not committed
+  (P-195 (3)): it is quoted in the body of #1017 under *Filtered e2e command (P-195)*.
 
 Each later stage adds its `<feature>.feature` and `<feature>_test.go` pair here. No other file declares a
 `TestMain`. The scenarios a suite exercises against real external programs are the indexed `DH-E-*`
