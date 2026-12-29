@@ -942,6 +942,21 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   `GOWORK=off go -C src/harness test -v -count=1 -timeout 30m -tags e2e -run '^TestE2E_evidence_record_repair_recovery_test_signing_thumbprint_mask_on_main$' ./test/e2e/harness-DSH-M5/`.
   The recorded run is the same command with `./...` (P-209 (7)). Its output is not committed (P-195 (3)): it is
   quoted in the body of #993 under *Filtered e2e command (P-195)*.
+- `evidence_record_repair_recovery_updater_post_merge_evidence_on_main` (prefix `upe`) proves Stage 22.10 (P-252,
+  P-264): the evidence that #906 left open when it merged. It takes D, W and the run id from merged #1020's blocks.
+  Scenario 1 holds the signed run, its log and the *Dispatches* table to git and GitHub; a failure names the log's line
+  numbers, never the text. Scenario 2 reads the change in git, compares the record with the run's artifact and runs the
+  `records` check in a clean checkout of the PR's head. Scenario 3 judges the *Runs on D* and *Gate check after the
+  merge* blocks: the gate run on the merged code failed and P-264 settles it, so calling it passed is refused. Both
+  commands on D exited 0; the rules of P-252 (8) and (9) for a failure there are proven by `TestUpe*` on drafts alone,
+  as are those for a superseded review, because #1020 has neither. Scenario 4 judges the reviewer agent's review and the
+  block that links it. All need a signed-in `gh`, a full-history clone and
+  a fetch of `origin/main`, and fail without them. GitHub deletes a run's log and artifact when their retention ends
+  (the artifact on 2027-03-29), and scenarios 1 and 2 then fail. The suite starts no signing run and no gate. It uses
+  `mcr`'s command runner, `gh` reads and step trace, and `ttm`'s block and log judges. `TestUpe*` hold the negative cases:
+  `GOWORK=off go -C src/harness test -v -count=1 -timeout 30m -tags e2e -run '^TestE2E_evidence_record_repair_recovery_updater_post_merge_evidence_on_main$' ./test/e2e/harness-DSH-M5/`.
+  The recorded run is the same command with `./...` (P-209 (7)). Its output is not committed (P-195 (3)): it is
+  quoted in the body of #1020 under *Filtered e2e command (P-195)*, which the suite leaves out of what it judges.
 - `external_children_client_tools_connectors_and_authored_plugins_plugin_and_connector_guarded_rehearsal`
   (prefix `pcg`) proves Stage 5.10 (DH-S-52, P-213, P-214). The sign-out scenarios run `mcp.fleet`, the
   connections page's routes and a stored session in process, on the kit's stub MCP servers and fake issuer.
