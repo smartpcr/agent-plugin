@@ -7,8 +7,8 @@ Feature: Updater and Page Update Status (Stage 3.6)
 
   The stage merged as #906. C is its final code commit, e71b1615, and H its head, f511c9cd. The
   signed run, the evidence rows and the review that the merge left open are Stage 22.10's (P-252),
-  so the rows that read them need Stage 22.10's merged pull request. Four of them judge first what
-  #906 itself shows. Until Stage 22.10 has merged all fail at the step that says so, never skipped.
+  so the eight rows that read them need Stage 22.10's pull request, which merged as #1020. Four of
+  them judge first what #906 itself shows. No row is expected to fail, and none is ever skipped.
 
   @proof:service:repo-files @venue:gate
   Scenario: One test key pair across publisher and updater (P-14)

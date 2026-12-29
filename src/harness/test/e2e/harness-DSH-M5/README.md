@@ -1172,14 +1172,16 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   suite's or that git can't remove is there, that folder stays for you to look at and a new one is used. go test's default 10-minute limit can be too short on a shared machine. The other rows read
   #906's description, comments, commits, records and test-signing runs with `git` and `gh`, after a `gh auth status`
   preflight; `..._proof_test.go` holds their judges and `..._unit_test.go` what each takes and refuses, and
-  `..._evidence_test.go` and `..._evidence_unit_test.go` the same for Stage 22.10's pull request. Two rows
-  read artifacts that GitHub deletes: the Chrome row the `lane.json` of the `harness-browser-lane` run on #906's
-  head (90 days), and the P-201 history row the `testsign-win` record of run 51934227237 (2027-03-26). **The suite
-  fails today, on purpose.** Eight rows need the merged pull request of Stage 22.10 (P-252 (1)) and fail until
-  there is one; four of them judge first what #906 shows by itself. The judges of the steps after that point have run on
-  fixtures written from the plan's text, so a first failure there can be the judge's reading of a block's
-  layout: compare it with P-252 before you call it a failure of the evidence. Run this first: `git fetch origin main refs/pull/906/head refs/pull/913/head`, and once Stage 22.10 has its pull
-  request add `refs/pull/<its number>/head`: the suite reads that head and doesn't fetch it. In that request's block
+  `..._evidence_test.go` and `..._evidence_unit_test.go` the same for Stage 22.10's pull request. Nine rows
+  read artifacts that GitHub deletes, and fail once they are gone: the Chrome row the `lane.json` of the
+  `harness-browser-lane` run on #906's head (90 days), the P-201 history row the `testsign-win` record of run
+  51934227237 (2027-03-26), and seven rows that of run 52468683327, the testsign run on D (2027-03-29).
+  Eight rows need the merged pull request of Stage 22.10 (P-252 (1)), which is #1020 (`f6ed8f59c`): those seven and the
+  lanediag row. Four of the eight judge first what #906 shows by itself. **No row is expected to fail:** on
+  2026-12-29 all 22 scenarios passed at `82674bc6b`, on the Windows host with WSL, against the merged #1020. Before the
+  artifacts expire, a failure is a defect of the product, the evidence or a judge, or a fault of the host or of GitHub.
+  Run this first: `git fetch origin main refs/pull/906/head refs/pull/913/head refs/pull/1020/head`: the suite reads
+  the head of #1020 and doesn't fetch it. In that request's block
   *Runs on D (P-252)* the suite reads one entry for each run, in the order they ran. An entry quotes the whole
   command in one code span with its exit code beside it, or in a table row with the number in the column headed
   *Exit code* and, if the row has them, the output file and its SHA-256 in cells of their own (#1020's layout; a run with
