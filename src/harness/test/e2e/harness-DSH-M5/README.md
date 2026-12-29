@@ -942,6 +942,21 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   `GOWORK=off go -C src/harness test -v -count=1 -timeout 30m -tags e2e -run '^TestE2E_evidence_record_repair_recovery_test_signing_thumbprint_mask_on_main$' ./test/e2e/harness-DSH-M5/`.
   The recorded run is the same command with `./...` (P-209 (7)). Its output is not committed (P-195 (3)): it is
   quoted in the body of #993 under *Filtered e2e command (P-195)*.
+- `evidence_record_repair_recovery_updater_post_merge_evidence_on_main` (prefix `upe`) proves Stage 22.10 (P-252,
+  P-264): the evidence that #906 left open when it merged. It takes D, W and the run id from merged #1020's blocks.
+  Scenario 1 holds the signed run, its log and the *Dispatches* table to git and GitHub; a failure names the log's line
+  numbers, never the text. Scenario 2 reads the change in git, compares the record with the run's artifact and runs the
+  `records` check in a clean checkout of the PR's head. Scenario 3 judges the *Runs on D* and *Gate check after the
+  merge* blocks: the gate run on the merged code failed and P-264 settles it, so calling it passed is refused. Both
+  commands on D exited 0; the rules of P-252 (8) and (9) for a failure there are proven by `TestUpe*` on drafts alone,
+  as are those for a superseded review, because #1020 has neither. Scenario 4 judges the reviewer agent's review and the
+  block that links it. All need a signed-in `gh`, a full-history clone and
+  a fetch of `origin/main`, and fail without them. GitHub deletes a run's log and artifact when their retention ends
+  (the artifact on 2027-03-29), and scenarios 1 and 2 then fail. The suite starts no signing run and no gate. It uses
+  `mcr`'s command runner, `gh` reads and step trace, and `ttm`'s block and log judges. `TestUpe*` hold the negative cases:
+  `GOWORK=off go -C src/harness test -v -count=1 -timeout 30m -tags e2e -run '^TestE2E_evidence_record_repair_recovery_updater_post_merge_evidence_on_main$' ./test/e2e/harness-DSH-M5/`.
+  The recorded run is the same command with `./...` (P-209 (7)). Its output is not committed (P-195 (3)): it is
+  quoted in the body of #1020 under *Filtered e2e command (P-195)*, which the suite leaves out of what it judges.
 - `external_children_client_tools_connectors_and_authored_plugins_plugin_and_connector_guarded_rehearsal`
   (prefix `pcg`) proves Stage 5.10 (DH-S-52, P-213, P-214). The sign-out scenarios run `mcp.fleet`, the
   connections page's routes and a stored session in process, on the kit's stub MCP servers and fake issuer.
@@ -1161,6 +1176,61 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   `GOWORK=off go -C src/harness test -v -count=1 -tags e2e -run '^TestE2E_live_sharing_translation_and_remaining_ui_image_viewer_file_drag_restart_preview_and_six_languages$' ./test/e2e/harness-DSH-M5/`.
   The recorded run is the same command with `./...` and `-timeout 30m` (P-209 (7)). Its output is not committed
   (P-195 (3)): it is quoted in the body of #1017 under *Filtered e2e command (P-195)*.
+- `senders_uploads_importer_and_updater_updater_and_page_update_status` (Stage 3.6), prefix `ups`. The key, feed,
+  install, signing-preflight, public-build and sender rows use this checkout: `dsh` built by `testkit/dshbin`,
+  `testkit/updatefeed`, and `update.Install` and `update.NewComponent` called directly. The process rows run the
+  product's own tests by name on the Windows host and in WSL (`Ubuntu-24.04`). The openpath, `dsh_testsign` and
+  `win.ps1 -TestSign` rows run in worktrees of #906's commits; the last runs only the script's two refusals, which
+  start no lane, and needs `DSH_TEST_SIGN_THUMBPRINT` unset. The worktree is `dsh-e2e-ups/wt` in the user's cache
+  folder, so that go's build cache serves the next run. The suite removes it only when the file `owner` beside it
+  says that the suite made it, and only through git; when a second suite holds it, or a folder that is not the
+  suite's or that git can't remove is there, that folder stays for you to look at and a new one is used. go test's default 10-minute limit can be too short on a shared machine. The other rows read
+  #906's description, comments, commits, records and test-signing runs with `git` and `gh`, after a `gh auth status`
+  preflight; `..._proof_test.go` holds their judges and `..._unit_test.go` what each takes and refuses, and
+  `..._evidence_test.go` and `..._evidence_unit_test.go` the same for Stage 22.10's pull request. Nine rows
+  read artifacts that GitHub deletes, and fail once they are gone: the Chrome row the `lane.json` of the
+  `harness-browser-lane` run on #906's head (90 days), the P-201 history row the `testsign-win` record of run
+  51934227237 (2027-03-26), and seven rows that of run 52468683327, the testsign run on D (2027-03-29).
+  Eight rows need the merged pull request of Stage 22.10 (P-252 (1)), which is #1020 (`f6ed8f59c`): those seven and the
+  lanediag row. Four of the eight judge first what #906 shows by itself. **No row is expected to fail:** on
+  2026-12-29 all 22 scenarios passed at `82674bc6b`, on the Windows host with WSL, against the merged #1020. Before the
+  artifacts expire, a failure is a defect of the product, the evidence or a judge, or a fault of the host or of GitHub.
+  Run this first: `git fetch origin main refs/pull/906/head refs/pull/913/head refs/pull/1020/head`: the suite reads
+  the head of #1020 and doesn't fetch it. In that request's block
+  *Runs on D (P-252)* the suite reads one entry for each run, in the order they ran. An entry quotes the whole
+  command in one code span with its exit code beside it, or in a table row with the number in the column headed
+  *Exit code* and, if the row has them, the output file and its SHA-256 in cells of their own (#1020's layout; a run with
+  evidence below it is the last row of its table), and for a run alone or in WSL also `on <D's short hash>`
+  (and `WSL`). A run counts as one on Windows unless its line, the line of its exit code or the nearest heading above
+  it that names a host says WSL, in any case. Linux or a distribution may stand beside WSL and never in place of it: a
+  run that says only that is refused, as are lines that name two hosts, another host or another commit for one run,
+  and a run that names no host below a heading for both. Below it, indented, stands that run's own evidence and no other run's: a `--- FAIL:` line for each
+  failed test; for a test that Defender blocked its event and failure text, with the temporary directory; for the
+  keychain test its one error line, its key line, and its output file with the SHA-256. A Defender test's package
+  runs alone without `-run` and passes with its `ok` line; the keychain test's pass and every pass in WSL need the
+  `--- PASS:` line, and so `-v` in the command. The keychain test alone is `-run '^TestReleaseKeychainKeyNeverReachesAShellChild$'` on
+  `./internal/boot/builtin/`; a run of that package counts neither as its pass nor as one of its ten runs. A result
+  (`--- PASS:`, `--- FAIL:`, `--- SKIP:`) stands alone on its line, the word "skipped" stands in no other line of a
+  run, and the command's line says only where it ran and how it ended. A run that skips a test proves nothing for
+  it, and a pass in WSL counts only below the third blocked run alone. No failure may stand below a command that
+  exits 0, under a heading or not: no result, no `FAIL` line of a package or of the whole command, no
+  `exit status 1`. A package's `ok` or `FAIL` line has to fit the tests that failed in its run, give the package's
+  full path (`github.com/smartpcr/agent-plugin/...`), one that the command names (with a slash at the end of its argument or without), and a duration: `(cached)` is refused,
+  because the commands have `-count=1`. A heading ends no run: evidence below one is
+  refused, and other text there still counts as the output of the run above it. After the runs, each settled test has one list entry that starts with its name and gives its
+  owner as `owner Stage <number>` (the keychain test's is Stage 22.9). Where the keychain test failed, every other
+  line of that run counts as its output, a list entry too: none may stand there, or 20 at most when the test at D
+  checks its own output; in the other runs none may. Only whole lines in the forms of `upsForms` are free of that limit, results of subtests
+  among them, and the entries
+  after the runs may hold only the words of `upsPlainWord`. A refusal names a place and a count and never the
+  text, so look the line up in the pull request. In the block *Gate check after the merge (P-252)* the suite
+  reads the exit codes from the table's rows: 0 for the first command and 1 for the second, whose run P-264 settles
+  and nobody calls passed. That run has the log of P-264 with its SHA-256, exactly two top-level `--- FAIL:` lines
+  (`TestAckProbeJoinsTheSender` and `TestLaneQueueLapsesUnclaimedWindows`), the `FAIL` line of `tools/harness-gate`
+  and so no `ok` line of it, P-264's row for each of the two tests alone, and the sentence that ends in
+  `settled by P-264.` When two runs have the same D, the *Dispatches* rows decide which one counts. The suite uses
+  the `wte`, `hrd`, `mcr`, `mapc`, `blr`, `sab`, `dbc`, `wct` and `pts` suites' helpers:
+  `GOWORK=off go -C src/harness test -v -timeout 30m -tags e2e -run '^TestE2E_senders_uploads_importer_and_updater_updater_and_page_update_status$' ./test/e2e/harness-DSH-M5/`.
 
 Each later stage adds its `<feature>.feature` and `<feature>_test.go` pair here. No other file declares a
 `TestMain`. The scenarios a suite exercises against real external programs are the indexed `DH-E-*`
