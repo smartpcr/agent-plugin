@@ -1128,6 +1128,8 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   run `git fetch origin main refs/pull/907/head` first. The policy check runs `TestWebappShellGolden` in worktrees of
   its own, one after another, which is most of the suite's time (P-206 (5)). It fits go test's default timeout:
   `GOWORK=off go -C src/harness test -v -count=1 -tags e2e -run '^TestE2E_live_sharing_translation_and_remaining_ui_image_viewer_file_drag_restart_preview_and_six_languages$' ./test/e2e/harness-DSH-M5/`.
+  The recorded run is the same command with `./...` and `-timeout 30m` (P-209 (7)). Its output is not committed
+  (P-195 (3)): it is quoted in the body of #1017 under *Filtered e2e command (P-195)*.
 
 Each later stage adds its `<feature>.feature` and `<feature>_test.go` pair here. No other file declares a
 `TestMain`. The scenarios a suite exercises against real external programs are the indexed `DH-E-*`
