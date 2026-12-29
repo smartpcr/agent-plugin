@@ -1125,6 +1125,42 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   `GOWORK=off go -C src/harness test -v -count=1 -timeout 30m -tags e2e -run '^TestE2E_hooks_review_webhooks_loops_oar_and_agent_terminals_fresh_agent_loop_and_oar_runner$' ./test/e2e/harness-DSH-M5/`.
   The recorded run is the same command with `./...` (P-209 (7)). Its output is not committed (P-195 (3)): it is
   quoted in the body of #987 under *Filtered e2e command (P-195)*.
+- `senders_uploads_importer_and_updater_operator_test_gate_lane_proof_on_main` (Stage 3.13), prefix `glp`. The stage
+  claims no lane proof (P-258), and no row starts a lane. The rows judge its evidence: the body, edit history and
+  comments of #752 read live with `gh`, the lane files under `docs/stories/harness-DSH-M1/evidence/runs/`, and the
+  diffs of the squash commits `3c1706b6` and `23bb9fd1`. Three rows run code. The loader row runs 36 copies of the
+  `-race` test binary, 12 at a time, so on Windows the suite puts the folder of `gcc` first on `PATH` (P-251 (1)). The
+  failures row runs the three repaired tests three times each in a clean worktree of `origin/main`, which takes two to
+  four minutes. The lock row runs `lanediag --check`, built from `origin/main`, which must hold Stage 22.13's
+  repair of the seal of `win-c9a00a2-20261225T1255Z.txt` (P-258 (4), merged as #1006). The loader row runs tests with 5 s
+  deadlines of their own; it failed once with "did not finish within 5s" while other lanes ran on the host.
+  `TestGlp*` hold what the judges take and refuse, on made-up records: a failure is answered only as its alone runs
+  bear out, a pending budget only by its p95 lines, a report counts as moved only whole and unchanged, each refusal
+  counts by its disposition, a record has only the final mark of its own row, a repair needs an entry with its files and
+  its reason, a `gatetest-` log needs P-52's exact command and the verdict its lines bear out, an alone run needs its
+  entry in the block P-78 allows for it, `lanediag --check` may print no line but the expected ones, and the P-254
+  outcome line, its updates applied in order, must agree with the alone runs.
+  No live evidence reaches the `R254 needed` branch of the last P-254 row; only
+  `TestGlpARunLeftStandingAfterR254IsRefused` covers it, and in part. The checkout must have its full
+  history, `origin/main` and the head of #752, so run this first: `git fetch origin main refs/pull/752/head`. The
+  suite uses the `mcr`, `pts` and `sab` suites' helpers:
+  `GOWORK=off go -C src/harness test -v -count=1 -timeout 30m -tags e2e -run '^TestE2E_senders_uploads_importer_and_updater_operator_test_gate_lane_proof_on_main$' ./test/e2e/harness-DSH-M5/`.
+  The recorded run is the same command with `./...` (P-209 (7)). Its output is not committed (P-195 (3)).
+- `live_sharing_translation_and_remaining_ui_image_viewer_file_drag_restart_preview_and_six_languages` (Stage
+  10.4, prefix `ivl`). `_test.go` holds the product scenarios: the restart preview and apply over a temp home with
+  load-counting probes, the refused fields, the revision, the catalogue key snapshots, the language match, and the
+  image viewer and file drag in Chrome. `_stage_record_test.go` holds the record of the merged #907: P-206's
+  security review and policy check at the completion head and at the squash commit, the snapshots after the final
+  evidence commit (P-221), P-228's and P-229's browser start tests on an old and a new commit, the chain of H
+  (P-247), the proof runs (P-256) and the gates (P-262, P-263). The scenarios after the merge read this stage's own pull
+  request on GitHub, its *Security review after the merge (P-206)* block, its `Late gates (P-262)` line and the
+  replacing review, so they fail while it does not exist. Commits after the completion head are Forge's review crew's
+  and are judged apart (P-202 (12)). The suite needs `gh` signed in, the hosted image's Chrome and the full history:
+  run `git fetch origin main refs/pull/907/head` first. The policy check runs `TestWebappShellGolden` in worktrees of
+  its own, one after another, which is most of the suite's time (P-206 (5)). It fits go test's default timeout:
+  `GOWORK=off go -C src/harness test -v -count=1 -tags e2e -run '^TestE2E_live_sharing_translation_and_remaining_ui_image_viewer_file_drag_restart_preview_and_six_languages$' ./test/e2e/harness-DSH-M5/`.
+  The recorded run is the same command with `./...` and `-timeout 30m` (P-209 (7)). Its output is not committed
+  (P-195 (3)): it is quoted in the body of #1017 under *Filtered e2e command (P-195)*.
 - `senders_uploads_importer_and_updater_updater_and_page_update_status` (Stage 3.6), prefix `ups`. The key, feed,
   install, signing-preflight, public-build and sender rows use this checkout: `dsh` built by `testkit/dshbin`,
   `testkit/updatefeed`, and `update.Install` and `update.NewComponent` called directly. The process rows run the
