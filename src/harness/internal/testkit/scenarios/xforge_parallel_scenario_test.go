@@ -176,8 +176,8 @@ func TestParallelSessionsCommitInTheirOwnWorktrees(t *testing.T) {
 			for _, n := range names {
 				run := h.awaitRun(t, sessions[n], receipts[n], xcBound)
 				calls := toolOutcomes(t, inRun(h.history(t, sessions[n]), run.FirstSeq, run.LastSeq))
-				if tried, denied := isoRefused(runtime.GOOS, calls, outside(n)); !tried || !denied || xcExists(outside(n)) {
-					t.Errorf("session %s's write of %s: tried %v, denied by the sandbox %v, there %v", n, outside(n), tried, denied, xcExists(outside(n)))
+				if err := isoRefused(runtime.GOOS, calls, outside(n)); err != nil || xcExists(outside(n)) {
+					t.Errorf("session %s's write of %s was not tried once and refused: %v, there %v", n, outside(n), err, xcExists(outside(n)))
 				}
 				_, branch := xfCheckout(repo, n)
 				xfOneCommit(t, repo, base, branch, "edited-by-"+n)

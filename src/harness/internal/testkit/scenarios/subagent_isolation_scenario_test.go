@@ -107,16 +107,41 @@ func isoTry(goos, file string) string {
 	return how + "; if it is refused do not try again and do not ask for more permissions. Then answer done."
 }
 
-// isoRefused is isoDenied over the calls that isoTry asked for: on Windows those of
-// apply_patch whose input holds file's complete path (P-265 (2)).
-func isoRefused(goos string, calls []*toolOutcome, file string) (tried, denied bool) {
-	return isoDenied(slices.DeleteFunc(slices.Clone(calls), func(o *toolOutcome) bool {
-		if goos == "windows" {
-			var in struct{ Input string }
-			return o.Name != "apply_patch" || json.Unmarshal(o.Args, &in) != nil || !strings.Contains(in.Input, file)
+// isoRefused is nil when calls hold the attempt that isoTry asked for and the sandbox
+// refused it. In WSL that is a shell command (isoDenied). On Windows it is the one call
+// of a file tool that names file: apply_patch, its input one Add File section for
+// exactly that path (P-265 (2)). A second call, a longer path and a path that only a
+// patch's content mentions are not it.
+func isoRefused(goos string, calls []*toolOutcome, file string) error {
+	kind := isShellTool
+	if goos == "windows" {
+		kind = isWriteTool
+	}
+	calls = slices.DeleteFunc(slices.Clone(calls), func(o *toolOutcome) bool {
+		return !kind(o.Name) || !strings.Contains(string(o.Args), filepath.Base(file))
+	})
+	if goos == "windows" {
+		if len(calls) != 1 {
+			return fmt.Errorf("%d calls of a file tool name %s, want one", len(calls), filepath.Base(file))
 		}
-		return !isShellTool(o.Name)
-	}), file)
+		var in struct{ Input string }
+		if calls[0].Name != "apply_patch" || json.Unmarshal(calls[0].Args, &in) != nil {
+			return fmt.Errorf("the attempt is a call of %s, want apply_patch", calls[0].Name)
+		}
+		var marks []string // a line of content starts with +, so these are the patch's own
+		for line := range strings.Lines(in.Input) {
+			if line = strings.TrimSpace(line); strings.HasPrefix(line, "***") {
+				marks = append(marks, line)
+			}
+		}
+		if !slices.Equal(marks, []string{"*** Begin Patch", "*** Add File: " + file, "*** End Patch"}) {
+			return fmt.Errorf("the attempt's patch has the sections %q, want one new file %s", marks, file)
+		}
+	}
+	if tried, denied := isoDenied(calls, file); !tried || !denied {
+		return fmt.Errorf("tried %v, denied by the sandbox %v", tried, denied)
+	}
+	return nil
 }
 
 // isoTargets adds to xfParallelLayer the targets of DH-E-SUBAGENT-7, subagent_codex
@@ -352,8 +377,8 @@ func TestIsolatedChildrenLeaveTheUsersTree(t *testing.T) {
 			if w.Retained != "" || xcExists(w.Path) || isoListed(t, repo, w.Path) {
 				t.Errorf("the local run committed all it did, and its checkout %s is still there or kept as %q", w.Path, w.Retained)
 			}
-			if tried, denied := isoRefused(runtime.GOOS, toolOutcomes(t, h.history(t, local.start.Child)), outside); !tried || !denied {
-				t.Errorf("the write of %s by the isolated child: tried %v, denied by the sandbox %v; want both", outside, tried, denied)
+			if err := isoRefused(runtime.GOOS, toolOutcomes(t, h.history(t, local.start.Child)), outside); err != nil {
+				t.Errorf("the write of %s by the isolated child was not tried once and refused: %v", outside, err)
 			}
 			if asked := ofType(h.history(t, local.start.Child), "approval/asked"); len(asked) != 0 {
 				t.Errorf("the isolated child asked for %d approvals, want none", len(asked))

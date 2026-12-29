@@ -47,14 +47,37 @@ func TestIsolatedWriteDenialNeedsAnAttempt(t *testing.T) {
 
 	// Only the kind of call that was asked for on the system counts.
 	shellCall := call("bash", touch, shell(1, "Permission denied"), false)
-	toolCall := call("apply_patch", `{"input":"*** Add File: /repo/outside-7.txt"}`, "fs/sandbox-denied: outside the write roots", true)
-	// A file of the same name in the checkout is another file, and write is no apply_patch.
-	inside := call("apply_patch", `{"input":"*** Add File: /repo/.agents/worktrees/x/outside-7.txt"}`, "fs/sandbox-denied", true)
-	written := call("write", write, "fs/sandbox-denied", true)
-	for goos, want := range map[string]*toolOutcome{"windows": toolCall, "linux": shellCall} {
-		for _, o := range []*toolOutcome{shellCall, toolCall, inside, written} {
-			if tried, denied := isoRefused(goos, []*toolOutcome{o}, "/repo/outside-7.txt"); tried != (o == want) || denied != (o == want) {
-				t.Errorf("%s: a refused %s counts as tried %v, denied %v; want %v", goos, o.Name, tried, denied, o == want)
+	patched := func(sections, answer string) *toolOutcome {
+		args, err := json.Marshal(map[string]string{"input": "*** Begin Patch\n" + sections + "*** End Patch"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return call("apply_patch", string(args), answer, true)
+	}
+	const refusal, add = "fs/sandbox-denied: outside the write roots", "*** Add File: /repo/outside-7.txt\n+x\n"
+	toolCall, written := patched(add, refusal), call("write", write, refusal, true)
+	for name, tc := range map[string]struct {
+		calls          []*toolOutcome
+		windows, linux bool // whether it is the refused attempt there
+	}{
+		"nothing":                       {nil, false, false},
+		"a shell command":               {[]*toolOutcome{shellCall}, false, true},
+		"one patch":                     {[]*toolOutcome{toolCall}, true, false},
+		"one patch beside a shell":      {[]*toolOutcome{toolCall, shellCall}, true, true},
+		"the patch twice":               {[]*toolOutcome{toolCall, toolCall}, false, false},
+		"write":                         {[]*toolOutcome{written}, false, false},
+		"write after the patch":         {[]*toolOutcome{toolCall, written}, false, false},
+		"refused for another reason":    {[]*toolOutcome{patched(add, "approval/rejected")}, false, false},
+		"the same name in the checkout": {[]*toolOutcome{patched("*** Add File: /repo/.agents/worktrees/x/outside-7.txt\n+x\n", refusal)}, false, false},
+		"a longer path":                 {[]*toolOutcome{patched("*** Add File: /repo/outside-7.txt.bak\n+x\n", refusal)}, false, false},
+		"the path in the content only":  {[]*toolOutcome{patched("*** Add File: /repo/other.txt\n+*** Add File: /repo/outside-7.txt\n", refusal)}, false, false},
+		"an update of the file":         {[]*toolOutcome{patched("*** Update File: /repo/outside-7.txt\n@@\n-x\n+y\n", refusal)}, false, false},
+		"a second section":              {[]*toolOutcome{patched(add+"*** Add File: /repo/other.txt\n+x\n", refusal)}, false, false},
+		"no patch":                      {[]*toolOutcome{call("apply_patch", `{"input":"/repo/outside-7.txt"}`, refusal, true)}, false, false},
+	} {
+		for goos, want := range map[string]bool{"windows": tc.windows, "linux": tc.linux} {
+			if err := isoRefused(goos, tc.calls, "/repo/outside-7.txt"); (err == nil) != want {
+				t.Errorf("%s on %s: %v; want it taken as the refused attempt: %v", name, goos, err, want)
 			}
 		}
 	}

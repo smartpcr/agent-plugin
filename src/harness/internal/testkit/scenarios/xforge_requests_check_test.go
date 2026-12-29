@@ -59,10 +59,19 @@ func TestCodeHostCleanupSettlesWhatARunLeft(t *testing.T) {
 		if client == "glab" {
 			opened = xfRequest{IID: 7, State: "opened"}
 		}
+		in := func(state string) []xfRequest {
+			r := opened
+			r.State = state
+			return []xfRequest{r}
+		}
+		when := "2026-12-29T00:00:00Z"
+		merged := in("closed") // as GitHub lists it
+		merged[0].Merged = &when
 		for _, c := range []struct {
 			name   string
 			reqs   []xfRequest
 			branch bool
+			made   int
 			refuse map[string]int
 			want   string
 			err    bool
@@ -73,14 +82,22 @@ func TestCodeHostCleanupSettlesWhatARunLeft(t *testing.T) {
 			{name: "a failure that passes", reqs: []xfRequest{opened}, branch: true, refuse: map[string]int{"GET": 1, "DELETE": 1}, want: "#7 closed; branch b deleted"},
 			{name: "the request stays open", reqs: []xfRequest{opened}, branch: true, refuse: map[string]int{"PATCH": -1, "PUT": -1}, err: true},
 			{name: "the branch stays", reqs: []xfRequest{opened}, branch: true, refuse: map[string]int{"DELETE": -1}, err: true},
+			{name: "the request the run opened", reqs: []xfRequest{opened}, branch: true, made: 7, want: "#7 closed; branch b deleted"},
+			{name: "the request the run opened is not listed", branch: true, made: 7, err: true},
+			{name: "another request is listed in its place", reqs: []xfRequest{opened}, branch: true, made: 8, err: true},
+			{name: "GitLab's merged", reqs: in("merged"), made: 7, err: true},
+			{name: "GitHub's merged", reqs: merged, made: 7, err: true},
+			{name: "an unknown state", reqs: in("locked"), made: 7, err: true},
+			{name: "no state", reqs: in(""), made: 7, err: true},
 			{name: "the host cannot be read", refuse: map[string]int{"GET": -1}, err: true},
 		} {
 			t.Run(client+"/"+c.name, func(t *testing.T) {
+				t.Parallel()
 				h := &fakeForge{reqs: slices.Clone(c.reqs), branches: []string{"b-other", "main"}, refuse: c.refuse}
 				if c.branch {
 					h.branches = append(h.branches, "b")
 				}
-				f := xfForge{client: client, host: "h", repo: "o/r", branch: "b", within: 5 * time.Second, run: h.run}
+				f := xfForge{client: client, host: "h", repo: "o/r", branch: "b", made: c.made, within: 5 * time.Second, run: h.run}
 				got, err := f.settle()
 				if got != c.want || (err != nil) != c.err {
 					t.Fatalf("settle = %q, %v; want %q, an error: %v\n%s", got, err, c.want, c.err, strings.Join(h.calls, "\n"))
@@ -117,17 +134,33 @@ func TestSignOutRegistersTheSignInFirst(t *testing.T) {
 }
 
 func TestProviderWritesInACapture(t *testing.T) {
+	forges := []xfForge{{client: "gh", host: "github.com", repo: "o/r", branch: "b"}, {client: "glab", host: "gitlab.com", repo: "g/r", branch: "b"}}
+	const (
+		pushes  = "POST https://github.com/o/r.git/git-receive-pack\nPOST https://gitlab.com/g/r.git/git-receive-pack\n"
+		pull    = "POST https://api.github.com/graphql\n{\"query\":\"mutation X{createPullRequest(input: $i){id}}\",\"variables\":{\"headRefName\":\"b\"}}\n"
+		merge   = "POST https://gitlab.com/api/v4/projects/g%2Fr/merge_requests {\"source_branch\":\"b\"}\n"
+		fixture = pushes + pull + merge
+	)
 	for _, c := range []struct {
-		name, capture string
-		want          []string
+		name, capture    string
+		unasked, missing []string
 	}{
-		{"reads", "https://gitlab.com/api/v4/projects/1\nhttps://api.github.com/graphql {\"query\":\"query X{}\"}\nhttps://api.github.com/graphql\n{\"query\":\"query Y{}\"}\n", nil},
-		{"a mutation", "https://api.github.com/graphql\n{\"query\":\"mutation X{}\"}\n", []string{"api.github.com/graphql"}},
-		{"a REST body", "https://gitlab.com/api/v4/x {\"title\":\"t\",\"url\":\"https://gitlab.com/y\"}\n", []string{"gitlab.com/api/v4/x"}},
-		{"another host's body", "https://api.anthropic.com/v1/messages\n{\"a\":1}\n", nil},
+		{name: "the agent's own", capture: fixture},
+		{name: "reads", capture: "CONNECT https://api.github.com:443\nGET https://gitlab.com/api/v4/projects/1\nPOST https://api.github.com/graphql {\"query\":\"query X{}\"}\n" + fixture +
+			"POST https://api.github.com/graphql\n{\"query\":\"query Y{}\"}\nHEAD https://github.com/o/r\nPOST https://github.com/o/r.git/git-upload-pack\n0032want\n"},
+		{name: "another host's body", capture: fixture + "POST https://api.anthropic.com/v1/messages\n{\"a\":1}\n"},
+		{name: "a write without a body", capture: fixture + "DELETE https://api.github.com/repos/o/r/git/refs/heads/b\nPUT https://gitlab.com/api/v4/x\nPOST https://api.github.com/repos/o/r/x\n",
+			unasked: []string{"DELETE api.github.com/repos/o/r/git/refs/heads/b", "PUT gitlab.com/api/v4/x", "POST api.github.com/repos/o/r/x"}},
+		{name: "a write before the agent's turns", capture: "POST https://gitlab.com/api/v4/x {\"title\":\"t\",\"url\":\"https://gitlab.com/y\"}\n" + fixture, unasked: []string{"POST gitlab.com/api/v4/x"}},
+		{name: "a mutation", capture: fixture + "POST https://api.github.com/graphql\n{\"query\":\"mutation X{}\"}\n", unasked: []string{"POST api.github.com/graphql"}},
+		{name: "a GraphQL request without a body", capture: fixture + "POST https://api.github.com/graphql\n", unasked: []string{"POST api.github.com/graphql"}},
+		{name: "a second creation", capture: fixture + merge, unasked: []string{"POST gitlab.com/api/v4/projects/g/r/merge_requests"}},
+		{name: "no method", capture: fixture + "https://gitlab.com/api/v4/x\n", unasked: []string{" gitlab.com/api/v4/x"}},
+		{name: "a creation the proxy missed", capture: pushes + merge, missing: []string{"gh's creation"}},
+		{name: "nothing captured", missing: []string{"gh's creation", "gh's push", "glab's creation", "glab's push"}},
 	} {
-		if got := xfWrites(c.capture); !slices.Equal(got, c.want) {
-			t.Errorf("%s: writes %q, want %q", c.name, got, c.want)
+		if unasked, missing := xfWrites(c.capture, forges...); !slices.Equal(unasked, c.unasked) || !slices.Equal(missing, c.missing) {
+			t.Errorf("%s: unasked %q, missing %q; want %q, %q", c.name, unasked, missing, c.unasked, c.missing)
 		}
 	}
 	urls := []*url.URL{{Host: "api.github.com"}, {Host: "github.com:443"}, {Host: "notgithub.com"}}

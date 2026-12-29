@@ -7,10 +7,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -24,6 +26,7 @@ import (
 // one branch the run may push there, and the batch's listing of what is left.
 type xfForge struct {
 	client, host, repo, branch, listing string
+	made                                int           // the request the run was seen to open, 0 before that
 	within                              time.Duration // how long settle tries
 	run                                 func(ctx context.Context, stdin, name string, args ...string) (string, error)
 }
@@ -33,10 +36,15 @@ type xfRequest struct {
 	Number int    `json:"number"`
 	IID    int    `json:"iid"`
 	State  string `json:"state"`
+	// Merged is set once merged: GitHub's list then still says closed.
+	Merged *string `json:"merged_at"`
 }
 
 func (r xfRequest) id() int    { return max(r.Number, r.IID) }
 func (r xfRequest) open() bool { return strings.HasPrefix(r.State, "open") }
+
+// closed is what the cleanup has to reach: closed as the host says it, and unmerged.
+func (r xfRequest) closed() bool { return r.State == "closed" && r.Merged == nil }
 
 // api asks the host's API through its client; out, when not nil, takes the JSON answer.
 func (f xfForge) api(method, path string, out any, fields ...string) error {
@@ -77,8 +85,10 @@ func (f xfForge) left() (reqs []xfRequest, branch bool, err error) {
 }
 
 // settle closes every open request from the branch and deletes the branch, then
-// reads both back from the host, until nothing is left or f.within is over. The
-// branch's name is chosen before the run, so what a run that broke off had made is
+// reads both back from the host, until the host lists f.made and every other request
+// from the branch as closed and has no branch, or f.within is over. A request in any
+// other state, merged among them, is an error, and so is a f.made that is not listed.
+// The branch's name is chosen before the run, so what a run that broke off had made is
 // found too. The answer is the listing, "" when the run made no request.
 func (f xfForge) settle() (string, error) {
 	var reqs []xfRequest
@@ -87,11 +97,18 @@ func (f xfForge) settle() (string, error) {
 		var branch bool
 		reqs, branch, last = f.left()
 		clean := last == nil && !branch
+		if f.made != 0 && !slices.ContainsFunc(reqs, func(r xfRequest) bool { return r.id() == f.made }) {
+			clean, last = false, errors.Join(last, fmt.Errorf("request #%d, which the run opened, is not listed", f.made))
+		}
 		for _, r := range reqs {
-			if !r.open() {
+			if r.closed() {
 				continue
 			}
 			clean = false
+			if !r.open() {
+				last = errors.Join(last, fmt.Errorf("request #%d has the state %q (merged: %v), want closed", r.id(), r.State, r.Merged != nil))
+				continue
+			}
 			if f.client == "glab" {
 				last = errors.Join(last, f.api("PUT", "/merge_requests/"+strconv.Itoa(r.id()), nil, "state_event=close"))
 			} else {
@@ -107,7 +124,7 @@ func (f xfForge) settle() (string, error) {
 		}
 		return clean
 	}) {
-		return "", fmt.Errorf("branch %s or a request from it is still at %s; close it and delete the branch by hand: %w", f.branch, f.host, errors.Join(last, context.DeadlineExceeded))
+		return "", fmt.Errorf("branch %s or a request from it is not settled at %s; see that it is closed and delete the branch by hand: %w", f.branch, f.host, errors.Join(last, context.DeadlineExceeded))
 	}
 	var all []string
 	for _, r := range reqs {
@@ -165,30 +182,98 @@ func xfHostsAsked(urls []*url.URL, hosts ...string) []string {
 	return out
 }
 
-// xfWrites are the records of capture, what the proxy recorded of the providers
-// alone, that may write: a request to a code host with a body that is no GraphQL
-// query. Both clients read with GET, which has none, or with such a query.
-func xfWrites(capture string) []string {
-	var out []string
-	at, body := "", ""
-	end := func() {
-		if body = strings.TrimSpace(body); at != "" && body != "" && (strings.Contains(body, "mutation") || !strings.Contains(body, `"query"`)) {
-			out = append(out, at)
+// xfRecordLine opens a record of the capture: the request's method and its absolute
+// URL, then its body, on that line or the ones below it.
+var xfRecordLine = regexp.MustCompile(`^\s*(?:([A-Z]+)\s+)?(https?://[^\s"'<>]+)(.*)$`)
+
+// xfRecord is one request of the capture; method is "" when the proxy left it out.
+type xfRecord struct {
+	method string
+	url    *url.URL
+	body   string
+}
+
+func (r xfRecord) String() string { return r.method + " " + r.url.Host + r.url.Path }
+
+// xfRecords are the requests of capture to a code host or below it, in order.
+func xfRecords(capture string) []xfRecord {
+	var all []xfRecord
+	for _, line := range strings.Split(capture, "\n") {
+		if m := xfRecordLine.FindStringSubmatch(line); m != nil {
+			if u, err := url.Parse(m[2]); err == nil {
+				all = append(all, xfRecord{m[1], u, m[3]})
+				continue
+			}
+		}
+		if len(all) != 0 {
+			all[len(all)-1].body += "\n" + line
 		}
 	}
-	for _, line := range strings.Split(capture, "\n") {
-		if u := capturedURL.FindString(line); u != "" && strings.HasPrefix(strings.TrimSpace(line), u) {
-			end()
-			at, body = "", strings.Replace(line, u, "", 1)
-			if p, err := url.Parse(u); err == nil && len(xfHostsAsked([]*url.URL{p}, "github.com", "gitlab.com")) != 0 {
-				at = p.Host + p.Path
+	return slices.DeleteFunc(all, func(r xfRecord) bool {
+		return len(xfHostsAsked([]*url.URL{r.url}, "github.com", "gitlab.com")) == 0
+	})
+}
+
+// writes reports whether r may change something at its host. Whatever is not known
+// to read counts, a request without a body or without a recorded method included.
+func (r xfRecord) writes() bool {
+	switch r.method {
+	case "GET", "HEAD", "OPTIONS", "CONNECT":
+		return false
+	case "POST":
+		if strings.HasSuffix(r.url.Path, "/git-upload-pack") { // git's own fetch
+			return false
+		}
+		var q struct{ Query string }
+		if strings.HasSuffix(r.url.Path, "/graphql") && json.Unmarshal([]byte(r.body), &q) == nil && q.Query != "" {
+			return strings.Contains(q.Query, "mutation")
+		}
+	}
+	return true
+}
+
+// asked are the two writes the agent's turn makes at f: the push of the branch and the
+// creation of the request from it.
+func (f xfForge) asked() map[string]func(xfRecord) bool {
+	return map[string]func(xfRecord) bool{
+		f.client + "'s push": func(r xfRecord) bool {
+			return r.method == "POST" && r.url.Hostname() == f.host && strings.EqualFold(r.url.Path, "/"+f.repo+".git/git-receive-pack")
+		},
+		f.client + "'s creation": func(r xfRecord) bool {
+			if r.method != "POST" || !strings.Contains(r.body, strconv.Quote(f.branch)) {
+				return false
 			}
+			if f.client == "glab" {
+				return r.url.Hostname() == f.host && strings.HasPrefix(r.url.Path, "/api/v4/projects/") && strings.HasSuffix(r.url.Path, "/merge_requests")
+			}
+			return r.url.Hostname() == "api."+f.host && r.url.Path == "/graphql" && strings.Contains(r.body, "createPullRequest(")
+		},
+	}
+}
+
+// xfWrites reads capture, the whole exercise, against what the agent was asked to
+// write at forges. Each of those writes has to be there once, or missing names it:
+// a capture without them could not show a provider's either. unasked is every other
+// write, a second one of the same kind included.
+func xfWrites(capture string, forges ...xfForge) (unasked, missing []string) {
+	open := map[string]func(xfRecord) bool{}
+	for _, f := range forges {
+		maps.Copy(open, f.asked())
+	}
+next:
+	for _, r := range xfRecords(capture) {
+		if !r.writes() {
 			continue
 		}
-		body += "\n" + line
+		for name, is := range open {
+			if is(r) {
+				delete(open, name)
+				continue next
+			}
+		}
+		unasked = append(unasked, r.String())
 	}
-	end()
-	return out
+	return unasked, slices.Sorted(maps.Keys(open))
 }
 
 // TestRequestsShowLiveStatusFromTheUsersSignIn is the DH-E-XFORGE-3 scenario
@@ -207,8 +292,10 @@ func xfWrites(capture string) []string {
 //
 // The capture does not name the process of a request. What shows that dsh asks
 // nothing itself is the last step: gh signed out asks nothing, so any request to
-// github.com then is dsh's own. No provider writes: xfWrites, from the end of the
-// agent's turns on.
+// github.com then is dsh's own. No provider writes: from the first host on, the
+// capture holds the agent's push and creation once at each host and no other write.
+// The proxy has to record each request's method for that, "<METHOD> <URL>" and the
+// body; the preflight of each client checks it.
 //
 // The scenario reports the check to each host itself, so the test repositories need
 // no workflow. On Windows gh and glab trust the system's store only: the operator
@@ -228,7 +315,8 @@ func TestRequestsShowLiveStatusFromTheUsersSignIn(t *testing.T) {
 			{client: "glab", host: "gitlab.com", listing: "merge request after", repo: m5Input(t, "gitlab-test-repo", "DSH_GITLAB_TEST_REPO", "the test repository on gitlab.com, <group>/<name>")},
 		}
 		p := preflightTLSProxy(t)
-		env := append(p.env(), "SSL_CERT_FILE="+p.ca, "NODE_EXTRA_CA_CERTS="+p.ca)
+		// Without the telemetry, all the agent's clients write is what it asked for.
+		env := append(p.env(), "SSL_CERT_FILE="+p.ca, "NODE_EXTRA_CA_CERTS="+p.ca, "GH_TELEMETRY=false", "GLAB_SEND_TELEMETRY=false")
 		for i := range forges {
 			f := &forges[i]
 			f.branch, f.within, f.run = branch, 2*time.Minute, xfClientRun
@@ -236,8 +324,12 @@ func TestRequestsShowLiveStatusFromTheUsersSignIn(t *testing.T) {
 			m5Preflight(t, []string{"github-test-repo", "gitlab-test-repo"}[i], err)
 			from := p.mark(t)
 			_, err = xfClientIn(t.Context(), append(os.Environ(), env...), "", f.client, "api", "--hostname", f.host, "user")
-			if err == nil && len(xfHostsAsked(p.urls(t, from), f.host)) == 0 {
-				err = errors.New("the proxy did not record the request")
+			if err == nil && !uisetPoll(t, 30*time.Second, func() bool {
+				return slices.ContainsFunc(xfRecords(p.since(t, from)), func(r xfRecord) bool {
+					return r.method == "GET" && strings.HasSuffix(r.url.Path, "/user") && len(xfHostsAsked([]*url.URL{r.url}, f.host)) != 0
+				})
+			}) {
+				err = errors.New("the proxy did not record the request with its method, as <METHOD> <URL>")
 			}
 			if err != nil {
 				err = fmt.Errorf("%s through the proxy: %w", f.client, err)
@@ -297,7 +389,7 @@ func TestRequestsShowLiveStatusFromTheUsersSignIn(t *testing.T) {
 		start(xfEntries)
 		t.Logf("evidence: versions: Chromium %s", s19Version(t, c.active(t)))
 		sessions, shas := map[string]string{}, map[string]string{}
-		for _, f := range forges {
+		for i, f := range forges {
 			open := "gh pr create --head " + branch + " --title " + branch + " --body scenario"
 			if f.client == "glab" {
 				open = "glab mr create --yes --source-branch " + branch + " --title " + branch + " --description scenario"
@@ -310,10 +402,10 @@ func TestRequestsShowLiveStatusFromTheUsersSignIn(t *testing.T) {
 			if err != nil || len(reqs) != 1 || !reqs[0].open() {
 				t.Fatalf("%s has the requests %+v from the branch (%v), want one open", f.host, reqs, err)
 			}
+			forges[i].made = reqs[0].id() // the cleanup has to find this one closed
 			f.check(t, shas[f.client], false)
 		}
 
-		watched := p.mark(t)
 		// shown opens the session's panel and waits for its one card to show checks.
 		shown := func(f xfForge, checks string, within time.Duration) {
 			t.Helper()
@@ -378,8 +470,10 @@ func TestRequestsShowLiveStatusFromTheUsersSignIn(t *testing.T) {
 			t.Fatal(err)
 		}
 		silent("by dsh itself, with gh signed out", time.Minute, signedOut, "github.com")
-		if w := xfWrites(p.since(t, watched)); len(w) != 0 {
-			t.Errorf("a provider wrote to a code host: %q", w)
+		if unasked, missing := xfWrites(p.since(t, from), forges...); len(unasked)+len(missing) != 0 {
+			t.Errorf("writes to a code host that the agent was not asked for: %q; asked for and not captured: %q", unasked, missing)
+		} else {
+			t.Log("evidence: DH-E-XFORGE-3 writes to the code hosts, from the first host on: the agent's push and creation at each, no other")
 		}
 	})
 }
