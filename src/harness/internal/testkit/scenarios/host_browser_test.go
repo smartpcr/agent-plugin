@@ -574,10 +574,13 @@ func (c *chromium) openSession(t *testing.T, origin, sid string) {
 	}
 }
 
-// prompt types text into the session page's composer and sends it.
+// prompt types text into the session page's composer and sends it. It waits
+// for the composer to be ready first: text typed before the island upgrades is
+// lost with the plain field, and the click then sends nothing (P-266).
 func (c *chromium) prompt(t *testing.T, text string) {
 	t.Helper()
 	b := c.active(t)
+	tcWait(t, b, "composer ready to type in", tcComposerReady)
 	if err := b.SendKeys("#composer-text", text); err != nil {
 		t.Fatalf("typing the prompt: %v", err)
 	}
