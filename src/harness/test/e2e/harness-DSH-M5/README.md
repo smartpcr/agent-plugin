@@ -930,6 +930,18 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   Its output is not committed (P-195 (3)): *Filtered e2e command (P-195)* in the body of #1011 names the evidence
   comment that quotes it. A second comment, named there too, quotes the same command without `-timeout 30m`, which its
   evaluator asked for.
+- `evidence_record_repair_recovery_test_signing_thumbprint_mask_on_main` (prefix `ttm`) proves Stage 22.8 (P-252 (7),
+  P-257, P-260): `harness-testsign.yml` masks the test certificate's thumbprint on the line before it is written.
+  Scenario 1 reads merged #993's change in git and parses the workflow. Scenario 2 finds the signing run through #993's
+  *Dispatches* table and *Thumbprint mask (P-252)* block and searches its log on GitHub; a failure names line numbers,
+  never the text. GitHub deletes a run's log when its retention ends, and the scenario then fails. Scenario 3 holds #993's
+  two gate blocks to git: Forge's green result is on N2, which holds the four repairs, and N's red one stands. Scenarios
+  2 and 3 need a signed-in `gh` and fail without one. All need a full-history clone and fetch `origin/main`. The suite
+  starts no signing run and no gate. It uses `mcr`'s command runner, `gh` reads and step trace. `TestTtm*` hold the
+  negative cases:
+  `GOWORK=off go -C src/harness test -v -count=1 -timeout 30m -tags e2e -run '^TestE2E_evidence_record_repair_recovery_test_signing_thumbprint_mask_on_main$' ./test/e2e/harness-DSH-M5/`.
+  The recorded run is the same command with `./...` (P-209 (7)). Its output is not committed (P-195 (3)): it is
+  quoted in the body of #993 under *Filtered e2e command (P-195)*.
 - `external_children_client_tools_connectors_and_authored_plugins_plugin_and_connector_guarded_rehearsal`
   (prefix `pcg`) proves Stage 5.10 (DH-S-52, P-213, P-214). The sign-out scenarios run `mcp.fleet`, the
   connections page's routes and a stored session in process, on the kit's stub MCP servers and fake issuer.
