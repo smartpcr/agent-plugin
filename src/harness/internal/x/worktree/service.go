@@ -51,13 +51,23 @@ type Service interface {
 	// moved out of the worktree stays where it is, and is Payload.From then.
 	Exit(ctx context.Context, id session.ID) (Payload, error)
 	// Restore finishes an uncertain operation of the session, or brings back a
-	// removed worktree; it removes nothing but a branch the operation made.
+	// worktree that Removed lists; it removes nothing but a branch the operation
+	// made.
 	Restore(ctx context.Context, id session.ID, op string) (Restored, error)
 	// Of is the session's worktree fold.
 	Of(ctx context.Context, id session.ID) (State, error)
 	// Pending is the session's journal rows that need attention: running,
 	// retained and uncertain. The session need not exist any more.
 	Pending(ctx context.Context, id session.ID) ([]Op, error)
+	// Removed is the session's operations whose checkout a cleanup removed, or
+	// somebody by hand (still Done): each is one Restore can put back.
+	Removed(ctx context.Context, id session.ID) ([]Op, error)
+	// Inspect reads the checkout a live session works in. It changes nothing, so
+	// a read-only session's is read too.
+	Inspect(ctx context.Context, id session.ID, lim ReadLimits) (Checkout, error)
+	// Bases is at most limit branches of the session's repository, local and
+	// remote, whose name holds query, the last committed first.
+	Bases(ctx context.Context, id session.ID, query string, limit int, lim ReadLimits) ([]string, error)
 	// Cleanup removes the session's own worktrees that are clean and unused.
 	Cleanup(ctx context.Context, id session.ID, cause Cause) error
 	// Unarchived waits for a cleanup that is removing a worktree of the session,
@@ -228,8 +238,19 @@ type site struct {
 	roots []sandbox.WriteRoot
 }
 
-// site opens the repository of dir for session id; "" is its working directory.
+// site opens the repository of dir for session id to change it; "" is its
+// working directory.
 func (s *Seam) site(ctx context.Context, id session.ID, dir string) (*site, error) {
+	t, err := s.reach(ctx, id, dir, s.cfg)
+	if err == nil && t.policy.Mode() != sandbox.DangerFullAccess && t.policy.Mode() != sandbox.WorkspaceWrite {
+		return nil, herr.New(CodeOutsideRoots, "the session is read-only: it has no write root a worktree could be in")
+	}
+	return t, err
+}
+
+// reach is site for a caller that only reads: a read-only session has no write
+// root and is served. cfg bounds its Git runs.
+func (s *Seam) reach(ctx context.Context, id session.ID, dir string, cfg Config) (*site, error) {
 	x, err := s.live(id)
 	if err != nil {
 		return nil, err
@@ -245,14 +266,10 @@ func (s *Seam) site(ctx context.Context, id session.ID, dir string) (*site, erro
 	if err != nil {
 		return nil, err
 	}
-	t := &site{git: &git{cfg: s.cfg, sb: s.d.Sandbox, policy: p}, s: x, from: dir}
-	t.shell = runtime.GOOS == "windows" && p.Mode() == sandbox.WorkspaceWrite
-	switch p.Mode() {
-	case sandbox.DangerFullAccess:
-	case sandbox.WorkspaceWrite:
+	t := &site{git: &git{cfg: cfg, sb: s.d.Sandbox, policy: p}, s: x, from: dir}
+	t.shell = runtime.GOOS == "windows" && p.Mode() != sandbox.DangerFullAccess
+	if p.Mode() != sandbox.DangerFullAccess {
 		t.roots = append([]sandbox.WriteRoot{}, p.WriteRoots()...)
-	default:
-		return nil, herr.New(CodeOutsideRoots, "the session is read-only: it has no write root a worktree could be in")
 	}
 	t.repository, err = t.open(ctx, dir)
 	return t, err
@@ -740,7 +757,7 @@ func (s *Seam) Restore(ctx context.Context, id session.ID, opID string) (Restore
 	s.ops.Lock()
 	defer s.ops.Unlock()
 	rows, err := s.j.rows(ctx, func(o Op) bool {
-		return o.ID == opID && o.Session == id && (o.State == Uncertain || o.State == Removed)
+		return o.ID == opID && o.Session == id && (o.State == Uncertain || o.removed())
 	})
 	if err != nil {
 		return Restored{}, err
@@ -749,6 +766,7 @@ func (s *Seam) Restore(ctx context.Context, id session.ID, opID string) (Restore
 		return Restored{}, herr.Newf(CodeNotFound, "session %s has no worktree operation %s to restore", id, opID)
 	}
 	was := rows[0]
+	removed := was.State != Uncertain
 	t, err := s.site(ctx, id, was.Repository)
 	if err != nil {
 		return Restored{}, err
@@ -756,7 +774,7 @@ func (s *Seam) Restore(ctx context.Context, id session.ID, opID string) (Restore
 	if !same(t.root, was.Repository) || !t.writable(was.Path) {
 		return Restored{}, herr.Newf(CodeOutsideRoots, "%s is outside this session's write roots", was.Path)
 	}
-	if _, err := os.Lstat(was.Path); err == nil && was.State == Removed {
+	if _, err := os.Lstat(was.Path); err == nil && removed {
 		return Restored{}, herr.Newf(CodeAlreadyExists, "%s was made again since it was removed; it is not this session's", was.Path)
 	}
 	op, ok, _, err := s.j.claim(ctx, was, KindRestore, id, nil)
@@ -767,12 +785,12 @@ func (s *Seam) Restore(ctx context.Context, id session.ID, opID string) (Restore
 		return Restored{}, herr.Newf(CodeUncertain, "operation %s changed meanwhile", opID)
 	}
 	// A removed row had settled, and so had the row a cleanup was cut short on.
-	done, touched, err := s.restore(ctx, t, op, was.State == Removed || was.Kind == KindCleanup)
+	done, touched, err := s.restore(ctx, t, op, removed || was.Kind == KindCleanup)
 	ctx = context.WithoutCancel(ctx)
 	switch {
 	case err != nil:
 		op.State = Uncertain
-		if _, gone := os.Lstat(was.Path); !touched || was.State == Removed && errors.Is(gone, os.ErrNotExist) {
+		if _, gone := os.Lstat(was.Path); !touched || removed && errors.Is(gone, os.ErrNotExist) {
 			op = was // still as it was: a removed checkout whose branch is the session's
 		}
 		op.Error = err.Error()

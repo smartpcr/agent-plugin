@@ -114,8 +114,11 @@ func (g *git) open(ctx context.Context, dir string) (repository, error) {
 		return repository{}, herr.Newf(CodeGit, "%s is too old: worktrees need Git 2.31 or newer", v)
 	}
 	common, err := g.run(ctx, dir, "rev-parse", "--path-format=absolute", "--git-common-dir")
-	if err != nil {
+	if e := (*exitError)(nil); errors.As(err, &e) && strings.Contains(e.stderr, "not a git repository") {
 		return repository{}, herr.Newf(CodeNotRepository, "%s is in no Git repository: %v", dir, err)
+	}
+	if err != nil {
+		return repository{}, err
 	}
 	es, err := g.list(ctx, dir)
 	if err != nil {

@@ -1,0 +1,23 @@
+# x.forge: the optional bundle of the change-request registry, its GitHub and GitLab
+# providers, the session bindings and the panel (DH-D-XFORGE-3 to DH-D-XFORGE-6, C209
+# to C212, x-forge-worktree.md §6.2), off by default (M5-OPT-1): no shipped profile
+# stacks it. The status is read through the operator's own gh and glab, which sign in
+# from their own store; the harness holds no code-host credential and writes nothing
+# to a code host (DH-ADR-38, DH-ADR-XFORGE-2). A self-hosted server is read only when
+# its host is named under hosts. The panel's worktree controls also need the x.worktree
+# bundle on; without it only the status cards are drawn.
+- insert:
+    - id: x.forge
+      group: true
+      disabled: true
+      children:
+        - id: registry
+          name: x.forge.registry
+        - id: github
+          name: x.forge.github
+        - id: gitlab
+          name: x.forge.gitlab
+        - id: bind
+          name: x.forge.bind
+        - id: ui
+          name: x.forge.ui
