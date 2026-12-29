@@ -5,7 +5,7 @@
   "shell.aside": "Painel lateral",
   "shell.notices": "Avisos",
   "shell.unavailable": "Não foi possível mostrar esta parte.",
-  "shell.release.changed": "O host agora executa outra versão. Recarregue esta página para usá-la.",
+  "shell.release.changed": "Recarregue esta página para usar a versão que o host executa agora.",
   "shell.release.reload": "Recarregar",
   "product.sign-in": "Outro navegador entrou neste host.",
   "product.sign-out-all": "Encerrar todas as sessões",

@@ -123,7 +123,7 @@
   "shell.aside": "侧边栏",
   "shell.notices": "通知",
   "shell.unavailable": "此部分无法显示。",
-  "shell.release.changed": "主机现在运行另一个版本。重新加载此页面即可使用。",
+  "shell.release.changed": "重新加载此页面即可使用主机现在运行的版本。",
   "shell.release.reload": "重新加载",
   "sessions.title.home": "会话",
   "sessions.title.session": "会话 %s",

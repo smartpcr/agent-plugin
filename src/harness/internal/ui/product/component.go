@@ -299,7 +299,7 @@ var Component = cordis.Define(Name, func(ctx *cordis.Context, cfg Config) error 
 	if err := hub.Register(ctx, s.Source()); err != nil {
 		return err
 	}
-	signIns := NewSignIns()
+	signIns := NewSignIns(ctx.Logger().Warnf)
 	if err := hub.Register(ctx, signIns.Source()); err != nil {
 		return err
 	}

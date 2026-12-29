@@ -10,11 +10,11 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
 )
 
-// restart stops srv, cutting its open streams, and serves release on its address.
-func restart(t *testing.T, srv *httptest.Server, release string) {
+// restart stops srv, which f stands before, and serves release on its address.
+func restart(t *testing.T, srv *httptest.Server, f *faults, release string) {
 	t.Helper()
 	addr := srv.Listener.Addr().String()
-	stop(t, srv)
+	f.stop()
 	serveRelease(t, addr, release)
 }
 
@@ -36,13 +36,13 @@ func TestReloadPromptAfterAnotherRelease(t *testing.T) {
 	t.Setenv("DSH_TEST_RECONNECT_SCALE", "0.2")
 
 	t.Run("another release", func(t *testing.T) {
-		srv, _, _ := serveRelease(t, "", "r1")
+		srv, f, _ := serveRelease(t, "", "r1")
 		b := open(t, srv)
 		await(t, "the page to go live", 20*time.Second, func() bool { return state(t, b) == "live" })
 		if !eval[bool](t, b, `(() => { window.__mark = true; return `+releaseHidden+`; })()`) {
 			t.Fatal("the page offers a reload on its own release")
 		}
-		restart(t, srv, "r2")
+		restart(t, srv, f, "r2")
 		await(t, "the reload prompt", 40*time.Second, holds(b, `!`+releaseHidden+` && document.getElementById('ui-state').dataset.state === 'live'`))
 		if got := eval[string](t, b, `document.getElementById('ui-state').dataset.release`); got != "r1" {
 			t.Fatalf("the page's own release reads %q, want r1", got)
@@ -64,11 +64,11 @@ func TestReloadPromptAfterAnotherRelease(t *testing.T) {
 		{"host release unknown", "r1", ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			srv, _, _ := serveRelease(t, "", c.page)
+			srv, f, _ := serveRelease(t, "", c.page)
 			b := open(t, srv)
 			await(t, "the page to go live", 20*time.Second, func() bool { return state(t, b) == "live" })
 			eval[bool](t, b, `document.getElementById('release-notice').__old = true`)
-			restart(t, srv, c.host)
+			restart(t, srv, f, c.host)
 			await(t, "the redrawn notices region", 40*time.Second, holds(b, `!document.getElementById('release-notice').__old && document.getElementById('ui-state').dataset.state === 'live'`))
 			broke(t, time.Second, func() bool { return !eval[bool](t, b, releaseHidden) })
 			if !eval[bool](t, b, releaseHidden+` && document.getElementById('release-notice').dataset.release === '`+c.host+`'`) {

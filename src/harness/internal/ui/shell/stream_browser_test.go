@@ -88,6 +88,7 @@ type faults struct {
 	partial int           // refetches of #main so far; the first draws snap old, later ones new
 	// refetched is closed at the first refetch of #main.
 	refetched chan struct{}
+	stop      func() // ends the host, its open streams included
 }
 
 func (f *faults) partials() int {
@@ -231,26 +232,13 @@ func (scenarioOwner) FormToken() string           { return "form-p1" }
 // faults, and the handle that appends to s1.
 func serve(t *testing.T) (*httptest.Server, *faults, session.Handle) { return serveRelease(t, "", "") }
 
-// stop closes srv. Close waits for every open stream, and a page reconnects at
-// once, so the connections are cut until it returns. It runs in cleanups too,
-// where t.Context is over, so it keeps its own deadline.
-func stop(t *testing.T, srv *httptest.Server) {
-	t.Helper()
-	closed := make(chan struct{})
-	go func() { srv.Close(); close(closed) }()
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-	if scenario.Poll(ctx, func() bool {
-		srv.CloseClientConnections()
-		select {
-		case <-closed:
-			return true
-		default:
-			return false
-		}
-	}) != nil {
-		t.Errorf("the host at %s did not stop within 20 s", srv.URL)
-	}
+// stop ends the host as a restart does: it takes no new connection, every open
+// stream ends with cut, and srv closes once the last request is over.
+func stop(srv *httptest.Server, cut context.CancelFunc) {
+	_ = srv.Listener.Close()
+	cut()
+	srv.CloseClientConnections()
+	srv.Close()
 }
 
 // serveRelease is serve on addr, or on a free port when it is empty, with the
@@ -325,16 +313,21 @@ func serveRelease(t *testing.T, addr, release string) (*httptest.Server, *faults
 	routes.SetLayout(s.Render)
 	fl := &faults{next: routes, mode: "pass", kick: make(chan struct{}), refetched: make(chan struct{})}
 	srv := httptest.NewUnstartedServer(fl)
+	// Every request ends with base, so stop leaves no stream for Close to wait on.
+	base, cut := context.WithCancel(bg)
+	srv.Config.BaseContext = func(net.Listener) context.Context { return base }
+	fl.stop = func() { stop(srv, cut) }
 	if addr != "" {
 		l, err := net.Listen("tcp", addr)
 		if err != nil {
 			t.Fatal(err)
 		}
+		t.Cleanup(func() { _ = l.Close() })
 		_ = srv.Listener.Close()
 		srv.Listener = l
 	}
 	srv.Start()
-	t.Cleanup(func() { stop(t, srv) })
+	t.Cleanup(func() { stop(srv, cut) })
 	origin = srv.URL
 	return srv, fl, h
 }

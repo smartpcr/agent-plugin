@@ -5,7 +5,7 @@
   "shell.aside": "사이드 패널",
   "shell.notices": "알림",
   "shell.unavailable": "이 부분을 표시할 수 없습니다.",
-  "shell.release.changed": "호스트가 이제 다른 릴리스를 실행합니다. 사용하려면 이 페이지를 새로 고치세요.",
+  "shell.release.changed": "호스트가 현재 실행하는 릴리스를 사용하려면 이 페이지를 새로 고치세요.",
   "shell.release.reload": "새로 고침",
   "product.sign-in": "다른 브라우저가 이 호스트에 로그인했습니다.",
   "product.sign-out-all": "모두 로그아웃",

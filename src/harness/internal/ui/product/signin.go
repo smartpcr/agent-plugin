@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"html/template"
+	"strings"
 	"sync"
 	"time"
 
@@ -36,12 +37,18 @@ var signInView = ui.Register[signInData]("product.signin", template.Must(ui.Temp
 
 // SignIns holds the open owner streams a sign-in is announced on.
 type SignIns struct {
+	log    func(format string, args ...any)
+	render func(ui.Req, signInData) (ui.SafeHTML, error)
+
 	mu   sync.Mutex
 	subs map[stream.Subscription]struct{}
 }
 
-// NewSignIns is a SignIns with no stream open.
-func NewSignIns() *SignIns { return &SignIns{subs: map[stream.Subscription]struct{}{}} }
+// NewSignIns is a SignIns with no stream open. log takes a notice that could not
+// be drawn.
+func NewSignIns(log func(format string, args ...any)) *SignIns {
+	return &SignIns{log: log, render: signInView.HTML, subs: map[stream.Subscription]struct{}{}}
+}
 
 // Source keeps each stream's always-on subscription while it is open. The
 // attention stream has no page to draw a notice on.
@@ -64,7 +71,8 @@ func (n *SignIns) Source() stream.Source {
 }
 
 // Announce sends every open stream one notice of s. The new browser's own page
-// opens its stream only after the sign-in, so it gets none.
+// opens its stream only after the sign-in, so it gets none. A page whose notice
+// cannot be drawn is logged, without its form token, and the others still get theirs.
 func (n *SignIns) Announce(s auth.SignIn) {
 	n.mu.Lock()
 	subs := make([]stream.Subscription, 0, len(n.subs))
@@ -78,8 +86,15 @@ func (n *SignIns) Announce(s auth.SignIn) {
 			continue
 		}
 		rq := sub.Env()
-		if html, err := signInView.HTML(rq, signInData{ID: id, At: s.At, RevokeAll: auth.RevokeAllPath, Token: rq.FormToken}); err == nil {
-			sub.Notify(stream.Event{Data: html})
+		html, err := n.render(rq, signInData{ID: id, At: s.At, RevokeAll: auth.RevokeAllPath, Token: rq.FormToken})
+		if err != nil {
+			reason := err.Error()
+			if rq.FormToken != "" {
+				reason = strings.ReplaceAll(reason, rq.FormToken, "[form token]")
+			}
+			n.log("ui.product: draw the sign-in notice of an open page: %s", reason)
+			continue
 		}
+		sub.Notify(stream.Event{Data: html})
 	}
 }

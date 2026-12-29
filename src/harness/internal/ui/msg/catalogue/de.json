@@ -5,7 +5,7 @@
   "shell.aside": "Seitenleiste",
   "shell.notices": "Hinweise",
   "shell.unavailable": "Dieser Teil konnte nicht angezeigt werden.",
-  "shell.release.changed": "Der Host läuft jetzt mit einer anderen Version. Laden Sie diese Seite neu, um sie zu verwenden.",
+  "shell.release.changed": "Laden Sie diese Seite neu, um die Version zu verwenden, die der Host jetzt ausführt.",
   "shell.release.reload": "Neu laden",
   "product.sign-in": "Ein anderer Browser hat sich bei diesem Host angemeldet.",
   "product.sign-out-all": "Überall abmelden",

@@ -120,7 +120,7 @@
   "shell.aside": "Side panel",
   "shell.notices": "Notices",
   "shell.unavailable": "This part could not be shown.",
-  "shell.release.changed": "The host now runs another release. Reload this page to use it.",
+  "shell.release.changed": "Reload this page to use the release the host now runs.",
   "shell.release.reload": "Reload",
   "sessions.title.home": "Sessions",
   "sessions.title.session": "Session %s",

@@ -5,7 +5,9 @@ package web
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"path/filepath"
 	"strconv"
@@ -14,7 +16,6 @@ import (
 	"time"
 
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/scenario"
-	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/uploadsink"
 )
 
 const (
@@ -75,8 +76,9 @@ func TestLaneSignInNotice(t *testing.T) {
 	for name, run := range map[string]*laneRun{"first": r, "second": tab2} {
 		run.waitFor(t, "the notice in the "+name+" tab", signInNotices+`.length === 1`)
 		run.waitFor(t, "its time and action", `(() => { const n = `+signInNotices+`[0];
+  const pageToken = JSON.parse(document.body.getAttribute('hx-headers') || '{}')['X-DSH-Token'] || '';
   return !isNaN(Date.parse(n.querySelector('time').dateTime)) && !!n.querySelector('form[hx-post="/auth/revoke-all"] button[type=submit]') &&
-    document.body.getAttribute('hx-headers').includes(n.querySelector('input[name="_token"]').value); })()`)
+    pageToken !== '' && n.querySelector('input[name="_token"]').value === pageToken; })()`)
 		html, err := scenario.Eval[string](run.b, signInNotices+`[0].outerHTML`)
 		if err != nil {
 			t.Fatal(err)
@@ -173,10 +175,18 @@ const dialogProbe = `(() => {
 // stays inside it and scrolls, so a mouse reaches "Send". Without the style
 // sheet's rule it fails with "Send is not reachable by mouse".
 func TestLaneFeedbackDialogFitsItsWindow(t *testing.T) {
-	sink := uploadsink.New(t)
+	// Every upload the host makes, answered as a collector does.
+	uploads := make(chan string, 16)
+	sink := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, rq *http.Request) {
+		_, _ = io.Copy(io.Discard, rq.Body)
+		uploads <- rq.Method + " " + rq.URL.Path
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, "{}")
+	}))
+	t.Cleanup(sink.Close)
 	long := strings.Repeat("unbroken-", 400) + "\n\n" + strings.Repeat("A line of the session's upload preview.\n\n", 60)
 	r := startLaneEdits(t, "    - id: otlplog\n      name: host.otlplog\n    - id: upload\n      name: session.upload\n",
-		"- id: sharing\n  merge:\n    kinds:\n      session-upload:\n        enabled: true\n        endpoint: "+strconv.Quote(sink.Endpoint("session-upload"))+"\n",
+		"- id: sharing\n  merge:\n    kinds:\n      session-upload:\n        enabled: true\n        endpoint: "+strconv.Quote(sink.URL+"/session-upload")+"\n",
 		nil, nil, laneText("m1", long))
 	r.open(t)
 	r.send(t, "Write a long answer.")
@@ -213,12 +223,17 @@ func TestLaneFeedbackDialogFitsItsWindow(t *testing.T) {
 	if at.Scroll <= at.Client {
 		t.Errorf("the preview does not overflow the dialog: scroll height %.0f, client height %.0f", at.Scroll, at.Client)
 	}
-	if n := sink.Count(); n != 0 {
+	if n := len(uploads); n != 0 {
 		t.Fatalf("%d uploads before Send", n)
 	}
 	from := len(r.b.Evidence().Requests)
 	do("click Send", r.b.Click(feedbackSend))
-	if !sink.Wait(laneWait, func(rs []uploadsink.Request) bool { return len(rs) > 0 }) {
+	select {
+	case got := <-uploads:
+		if got != "POST /session-upload" {
+			t.Errorf("the upload is %q", got)
+		}
+	case <-time.After(laneWait):
 		t.Fatal("no upload arrived after Send")
 	}
 	r.waitFor(t, "the upload's end", `document.querySelector('#feedback-result')?.dataset.sent === 'true'`)

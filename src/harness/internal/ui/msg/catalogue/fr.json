@@ -5,7 +5,7 @@
   "shell.aside": "Panneau latéral",
   "shell.notices": "Notifications",
   "shell.unavailable": "Cette partie n'a pas pu être affichée.",
-  "shell.release.changed": "L'hôte exécute maintenant une autre version. Rechargez cette page pour l'utiliser.",
+  "shell.release.changed": "Rechargez cette page pour utiliser la version que l'hôte exécute maintenant.",
   "shell.release.reload": "Recharger",
   "product.sign-in": "Un autre navigateur s'est connecté à cet hôte.",
   "product.sign-out-all": "Tout déconnecter",
