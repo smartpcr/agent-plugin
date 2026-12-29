@@ -87,23 +87,22 @@ func (b Batch) AccountClass(id string) string {
 	return "none"
 }
 
-// Unprovided splits run into what starts and, by service name, the IDs whose
-// service nobody provided: its input is unset in lookup.
-func (b Batch) Unprovided(run []string, lookup func(string) (string, bool)) (start []string, dropped map[string][]string) {
-	start, dropped = slices.Clone(run), map[string][]string{}
+// Unprovided names, for each ID of run that cannot start, every service it needs that
+// nobody provided, sorted: the service's input is unset in lookup.
+func (b Batch) Unprovided(run []string, lookup func(string) (string, bool)) map[string][]string {
+	missing := map[string][]string{}
 	for _, name := range slices.Sorted(maps.Keys(b.Provided)) {
 		svc := b.Provided[name]
 		if v, _ := lookup(svc.Input); strings.TrimSpace(v) != "" {
 			continue
 		}
 		for _, id := range svc.IDs {
-			if i := slices.Index(start, id); i >= 0 {
-				start = slices.Delete(start, i, i+1)
-				dropped[name] = append(dropped[name], id)
+			if slices.Contains(run, id) {
+				missing[id] = append(missing[id], name)
 			}
 		}
 	}
-	return start, dropped
+	return missing
 }
 
 // MissingListings names the listings of id absent from lines, the evidence

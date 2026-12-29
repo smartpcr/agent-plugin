@@ -2,6 +2,7 @@ package guarded
 
 import (
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -486,16 +487,15 @@ func TestBatchOfDHS52(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name, url string
-		start     []string
 		dropped   []string
 	}{
-		{"unset", "", []string{"DH-E-BOOT-5", "DH-E-EXT-3"}, []string{"DH-E-CONNECT-3", "DH-E-UISET-5"}},
-		{"blank", "  ", []string{"DH-E-BOOT-5", "DH-E-EXT-3"}, []string{"DH-E-CONNECT-3", "DH-E-UISET-5"}},
-		{"provided", "https://mcp.example", b.IDs, nil},
+		{"unset", "", []string{"DH-E-CONNECT-3", "DH-E-UISET-5"}},
+		{"blank", "  ", []string{"DH-E-CONNECT-3", "DH-E-UISET-5"}},
+		{"provided", "https://mcp.example", nil},
 	} {
-		start, dropped := b.Unprovided(b.IDs, func(n string) (string, bool) { return tc.url, n == HostedMCPInput })
-		if !slices.Equal(start, tc.start) || !slices.Equal(dropped["hosted-oauth-mcp"], tc.dropped) {
-			t.Errorf("%s: starts %v and drops %v, want %v and %v", tc.name, start, dropped, tc.start, tc.dropped)
+		missing := b.Unprovided(b.IDs, func(n string) (string, bool) { return tc.url, n == HostedMCPInput })
+		if !slices.Equal(slices.Sorted(maps.Keys(missing)), slices.Sorted(slices.Values(tc.dropped))) {
+			t.Errorf("%s: drops %v, want %v", tc.name, missing, tc.dropped)
 		}
 	}
 	for _, id := range b.IDs {
@@ -531,16 +531,20 @@ func TestBatchesOfDHS50(t *testing.T) {
 	if len(want.Lanes) != 1 || !slices.Equal(lanes, want.Lanes[u.IDs[0]]) || !u.MacOS || b.RunsOn(Windows) {
 		t.Errorf("50.9u runs on %v (macOS row %v), the closure gate asks for %v", lanes, u.MacOS, want.Lanes)
 	}
+	root := t.TempDir()
 	for name, ok := range map[string]bool{
-		"runs/DH-S-50-guarded-50.9u-windows-0123abc.txt": true,
-		"runs/DH-S-50-guarded-50.9u-wsl-0123abc.txt":     false,
-		"runs/DH-S-50-guarded-windows-0123abc.txt":       false,
+		closure.M5RunsDir + "/DH-S-50-guarded-50.9u-windows-0123abc.txt": true,
+		closure.M5RunsDir + "/DH-S-50-guarded-50.9u-wsl-0123abc.txt":     false,
+		closure.M5RunsDir + "/DH-S-50-guarded-windows-0123abc.txt":       false,
+		closure.M5RunsDir + "/DH-S-50-guarded-50.9u-windows-latest.txt":  false,
+		closure.M5RunsDir + "/DH-S-50-guarded-50.9u-windows-0123abc.log": false,
+		"artifacts/runs/DH-S-50-guarded-50.9u-windows-0123abc.txt":       false,
 	} {
-		if err := u.RecordName(name, Windows); (err == nil) != ok {
+		if err := u.RecordName(root, filepath.Join(root, filepath.FromSlash(name)), Windows); (err == nil) != ok {
 			t.Errorf("50.9u on windows writing %s: %v, want accepted=%v", name, err, ok)
 		}
 	}
-	if err := b.RecordName("any.txt", WSL); err != nil {
+	if err := b.RecordName(root, "any.txt", WSL); err != nil {
 		t.Errorf("50.9 has no key: %v", err)
 	}
 	if got := b.AccountClass("DH-E-VIEW-4"); got != "opted-in vendor test account" {

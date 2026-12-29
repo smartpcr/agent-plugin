@@ -117,24 +117,24 @@ func runGuarded(ctx context.Context, args []string, stdout, stderr io.Writer) in
 		fmt.Fprintln(stderr, "harness-gate guarded: --evidence is required: a guarded run is recorded (impl.md sec. 7.3)")
 		return 2
 	}
-	if batch != nil {
-		if err := batch.RecordName(evidence, lane); err != nil {
-			fmt.Fprintf(stderr, "harness-gate guarded: --evidence: %v\n", err)
-			return 2
-		}
-	}
 	abs, err := filepath.Abs(root)
 	if err != nil {
 		fmt.Fprintf(stderr, "harness-gate guarded: %v\n", err)
 		return 2
 	}
+	if evidence, err = filepath.Abs(evidence); err != nil {
+		fmt.Fprintf(stderr, "harness-gate guarded: %v\n", err)
+		return 2
+	}
+	if batch != nil {
+		if err := batch.RecordName(abs, evidence, lane); err != nil {
+			fmt.Fprintf(stderr, "harness-gate guarded: --evidence: %v\n", err)
+			return 2
+		}
+	}
 	commit, err := CleanCommit(ctx, abs)
 	if err != nil {
 		fmt.Fprintf(stderr, "harness-gate guarded: --evidence: %v\n", err)
-		return 2
-	}
-	if evidence, err = filepath.Abs(evidence); err != nil {
-		fmt.Fprintf(stderr, "harness-gate guarded: %v\n", err)
 		return 2
 	}
 	cfg, err := NewConfig(abs)
@@ -460,20 +460,22 @@ func (g *guardedRun) provided(ctx context.Context, run []string, lookup func(str
 		g.out = append(g.out, guarded.Excluded{ID: id, Row: closure.ResultCredentialPolicy})
 		return true
 	})
-	start, dropped := g.batch.Unprovided(run, lookup)
+	missing := g.batch.Unprovided(run, lookup)
+	start := slices.DeleteFunc(slices.Clone(run), func(id string) bool { return len(missing[id]) > 0 })
 	var errs []error
 	for _, name := range slices.Sorted(maps.Keys(g.batch.Provided)) {
 		svc := g.batch.Provided[name]
-		if ids := dropped[name]; len(ids) > 0 {
-			fmt.Fprintf(w, "preflight: service:%s: %s is unset: nobody provided it; %s start nothing\n", name, svc.Input, strings.Join(ids, ", "))
-			for _, id := range ids {
-				g.out = append(g.out, guarded.Excluded{ID: id, Row: closure.DroppedEnvironment(name)})
-			}
+		v, _ := lookup(svc.Input)
+		if strings.TrimSpace(v) == "" {
+			fmt.Fprintf(w, "preflight: service:%s: %s is unset: nobody provided it; %s start nothing\n", name, svc.Input, strings.Join(svc.IDs, ", "))
 			continue
 		}
-		v, _ := lookup(svc.Input)
 		if svc.Probe == nil {
-			fmt.Fprintf(w, "preflight: service:%s: %s is set; %s preflight it\n", name, svc.Input, strings.Join(svc.IDs, ", "))
+			checked := strings.Join(slices.DeleteFunc(slices.Clone(svc.IDs), func(id string) bool { return !slices.Contains(start, id) }), ", ")
+			if checked == "" {
+				checked = "no scenario that needs it starts, so none"
+			}
+			fmt.Fprintf(w, "preflight: service:%s: %s is set; %s preflight it\n", name, svc.Input, checked)
 			continue
 		}
 		saw, err := svc.Probe(ctx, v)
@@ -485,6 +487,14 @@ func (g *guardedRun) provided(ctx context.Context, run []string, lookup func(str
 	}
 	if err := errors.Join(errs...); err != nil {
 		return nil, fmt.Errorf("no scenario is started: %w", err)
+	}
+	// One row per scenario: it names the first service the scenario lacks, and the
+	// preflight line names them all.
+	for _, id := range run {
+		if lacks := missing[id]; len(lacks) > 0 {
+			fmt.Fprintf(w, "preflight: %s is dropped: not provided: %s\n", id, strings.Join(lacks, ", "))
+			g.out = append(g.out, guarded.Excluded{ID: id, Row: closure.DroppedEnvironment(lacks[0])})
+		}
 	}
 	return start, nil
 }
@@ -1102,7 +1112,8 @@ func (g *guardedRun) compareACLs(ctx context.Context, w io.Writer, before map[st
 // A harness:DSH-M5 row of a scenario that ran names the external programs its
 // evidence line in ev lists (versions) and its account class; one that did not
 // run used neither, so its Versions cell is empty and its class none. Its last cells
-// say where it came from: the lane, the run kind and this record.
+// say where it came from: the lane, the run kind and this record. A dropped row's
+// Artifacts cell links the preflight lines of this record (D-M5-5).
 func (g *guardedRun) rows(w io.Writer, got map[string]string, ev []string) {
 	sha7 := g.commit
 	if len(sha7) > 7 {
@@ -1119,14 +1130,17 @@ func (g *guardedRun) rows(w io.Writer, got map[string]string, ev []string) {
 			return
 		}
 		if g.story == closure.M5Story {
-			programs, account := "", "none"
+			programs, account, artifacts := "", "none", g.record
+			if strings.HasPrefix(result, "dropped") {
+				artifacts = preflightLink(g.record)
+			}
 			if result == "passed" || result == "failed" {
 				programs = g.versions(id, ev)
 				if g.batch != nil {
 					account = g.batch.AccountClass(id)
 				}
 			}
-			fmt.Fprintf(w, "row: | %s | %s | %s | guarded | %s | %s | %s | %s | %s | %s | %s | %s | %s |\n", id, g.batchStep(), variant, environment, commit, result, g.record, programs, account, lane, g.kind, g.record)
+			fmt.Fprintf(w, "row: | %s | %s | %s | guarded | %s | %s | %s | %s | %s | %s | %s | %s | %s |\n", id, g.batchStep(), variant, environment, commit, result, artifacts, programs, account, lane, g.kind, g.record)
 			return
 		}
 		fmt.Fprintf(w, "row: | %s | %s | guarded | required | %s | %s | %s | |\n", id, variant, environment, commit, result)
@@ -1189,6 +1203,15 @@ func citeRecord(root, path string) string {
 		path = r
 	}
 	return strings.ReplaceAll(filepath.ToSlash(path), "|", `\|`)
+}
+
+// preflightLink links the preflight lines of record from a harness:DSH-M5 stage
+// record, which stands beside the runs directory its runner records are in.
+func preflightLink(record string) string {
+	if file, ok := strings.CutPrefix(record, closure.M5RunsDir+"/"); ok {
+		record = "runs/" + file
+	}
+	return "[preflight record](" + record + "#preflight)"
 }
 
 // evidenceLines picks the scenarios' "evidence:" log lines out of `go test -v`

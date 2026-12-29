@@ -98,13 +98,16 @@ type Batch struct {
 // Name is the batch's --batch name: its Key, else its Step.
 func (b Batch) Name() string { return cmp.Or(b.Key, b.Step) }
 
-// RecordName fails when the base name of evidence, the record a batch with a Key
-// writes on lane, does not name that batch and lane (closure.LaneRecord): the
-// closure reads both from the record a row names.
-func (b Batch) RecordName(evidence string, lane Lane) error {
-	want := b.Stage + closure.LaneRecord(b.Key, string(lane))
-	if base := filepath.Base(evidence); b.Key != "" && !strings.HasPrefix(base, want) {
-		return fmt.Errorf("batch %s on lane %s writes %s<commit>.txt, not %s", b.Key, lane, want, base)
+// RecordName fails when evidence, the absolute path under root of the record a batch
+// with a Key writes on lane, is not a record a row may name (closure.IsLaneRecord):
+// the closure reads the batch and lane from it.
+func (b Batch) RecordName(root, evidence string, lane Lane) error {
+	if b.Key == "" {
+		return nil
+	}
+	rel, err := filepath.Rel(root, evidence)
+	if err != nil || !closure.IsLaneRecord(filepath.ToSlash(rel), b.Stage, b.Key, string(lane)) {
+		return fmt.Errorf("batch %s on lane %s writes %s/%s, not %s", b.Key, lane, closure.M5RunsDir, closure.LaneRecord(b.Stage, b.Key, string(lane)), evidence)
 	}
 	return nil
 }

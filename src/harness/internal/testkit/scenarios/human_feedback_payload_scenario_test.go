@@ -168,11 +168,17 @@ func TestTheFeedbackFormShowsItsPayloadBeforeAnythingIsSent(t *testing.T) {
 // endpoint input parses and the operator's authenticated no-op probe exits 0.
 func human5Preflight(t *testing.T) *url.URL {
 	t.Helper()
-	raw := m5Input(t, svcVendorUpload, "DSH_SCENARIO_HUMAN5_ENDPOINT", "the vendor's upload endpoint URL")
-	probe := m5Input(t, svcVendorUpload, "DSH_SCENARIO_HUMAN5_PROBE", "an authenticated no-op probe of the endpoint with the opted-in test account")
+	return vendorUploadPreflight(t, "DSH_SCENARIO_HUMAN5_ENDPOINT", "DSH_SCENARIO_HUMAN5_PROBE")
+}
+
+// vendorUploadPreflight is human5Preflight over the inputs endpoint and probe.
+func vendorUploadPreflight(t *testing.T, endpoint, probeInput string) *url.URL {
+	t.Helper()
+	raw := m5Input(t, svcVendorUpload, endpoint, "the vendor's upload endpoint URL")
+	probe := m5Input(t, svcVendorUpload, probeInput, "an authenticated no-op probe of the endpoint with the opted-in test account")
 	u, err := url.Parse(raw)
 	if err != nil || u.Scheme != "https" || u.Host == "" {
-		m5Preflight(t, svcVendorUpload, fmt.Errorf("DSH_SCENARIO_HUMAN5_ENDPOINT %q is not an https URL: %v", raw, err))
+		m5Preflight(t, svcVendorUpload, fmt.Errorf("%s %q is not an https URL: %v", endpoint, raw, err))
 	}
 	h, err := shellTree(t, probe, time.Minute)
 	if err != nil {
@@ -245,20 +251,19 @@ func human5Digest(lines []string) string {
 // (after its method, when the proxy writes one), then the body's start.
 var human5Header = regexp.MustCompile(`^\s*(?:[A-Z]+\s+)?(https?://[^\s"'<>]+)\s*(.*)$`)
 
-// human5Received is, in capture order, every OTLP log record body of the
-// requests in capture sent to endpoint (its host and path); other requests
-// are ignored. A request to endpoint whose body is not an OTLP/JSON logs
-// document, raw or as a JSON string, is an error, never silence.
-func human5Received(capture string, endpoint *url.URL) ([]string, error) {
-	type request struct {
-		u    *url.URL
-		body strings.Builder
-	}
-	var reqs []*request
+// capturedRequest is one request of a capture: its URL and its body.
+type capturedRequest struct {
+	u    *url.URL
+	body strings.Builder
+}
+
+// capturedRequests are the requests in capture, in order.
+func capturedRequests(capture string) []*capturedRequest {
+	var reqs []*capturedRequest
 	for _, line := range strings.Split(capture, "\n") {
 		if m := human5Header.FindStringSubmatch(line); m != nil && !strings.HasPrefix(strings.TrimSpace(line), "{") {
 			if u, err := url.Parse(m[1]); err == nil && u.Host != "" {
-				r := &request{u: u}
+				r := &capturedRequest{u: u}
 				r.body.WriteString(m[2])
 				reqs = append(reqs, r)
 				continue
@@ -268,8 +273,16 @@ func human5Received(capture string, endpoint *url.URL) ([]string, error) {
 			reqs[len(reqs)-1].body.WriteString("\n" + line)
 		}
 	}
+	return reqs
+}
+
+// human5Received is, in capture order, every OTLP log record body of the
+// requests in capture sent to endpoint (its host and path); other requests
+// are ignored. A request to endpoint whose body is not an OTLP/JSON logs
+// document, raw or as a JSON string, is an error, never silence.
+func human5Received(capture string, endpoint *url.URL) ([]string, error) {
 	var out []string
-	for _, r := range reqs {
+	for _, r := range capturedRequests(capture) {
 		if r.u.Hostname() != endpoint.Hostname() || strings.TrimSuffix(r.u.Path, "/") != strings.TrimSuffix(endpoint.Path, "/") {
 			continue
 		}

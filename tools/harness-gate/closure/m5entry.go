@@ -3,6 +3,7 @@ package closure
 import (
 	"fmt"
 	"path"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -47,17 +48,55 @@ type GuardedBatch struct {
 	LaneBatch string
 }
 
-// LaneRecord is the infix of the file name of every runner record of a runner batch
-// with a key of its own, "-guarded-<batch>-<lane>-", so a row that names the record
-// also names the batch and lane that made it: DH-S-50-guarded-50.9u-wsl-<sha7>.txt.
-func LaneRecord(batch, lane string) string { return "-guarded-" + batch + "-" + lane + "-" }
+// LaneRecord is the file name every runner record of a runner batch with a key of its
+// own takes on lane, so a row that names the record also names the batch and lane that
+// made it: DH-S-50-guarded-50.9u-wsl-<commit>.txt.
+func LaneRecord(stage, batch, lane string) string {
+	return stage + "-guarded-" + batch + "-" + lane + "-<commit>.txt"
+}
 
-// namesLaneRecord reports whether cell holds the path of a runner record under
-// evidence/runs/, bare or as a Markdown link, that lane made of b's LaneBatch.
+// M5RunsDir is where the runner records of harness:DSH-M5 are committed.
+const M5RunsDir = "docs/stories/harness-DSH-M5/evidence/runs"
+
+var recordCommit = regexp.MustCompile(`^[0-9a-f]{7,40}$`)
+
+// IsLaneRecord reports whether ref, a slash path with an optional #anchor, is
+// LaneRecord(stage, batch, lane) of some commit under M5RunsDir, written from the
+// repository root or from the evidence directory a stage record links from.
+func IsLaneRecord(ref, stage, batch, lane string) bool {
+	file, _, _ := strings.Cut(ref, "#")
+	dir, base := path.Split(file)
+	if dir != "runs/" && dir != M5RunsDir+"/" {
+		return false
+	}
+	pre, post, _ := strings.Cut(LaneRecord(stage, batch, lane), "<commit>")
+	commit, okPre := strings.CutPrefix(base, pre)
+	commit, okPost := strings.CutSuffix(commit, post)
+	return okPre && okPost && recordCommit.MatchString(commit)
+}
+
+// namesLaneRecord reports whether cell holds the path of a runner record, bare or as
+// a Markdown link, that lane made of b's LaneBatch (IsLaneRecord).
 func (b GuardedBatch) namesLaneRecord(cell, lane string) bool {
 	return slices.ContainsFunc(refTokens.Split(cell, -1), func(tok string) bool {
-		return path.Base(path.Dir(tok)) == "runs" && strings.HasPrefix(path.Base(tok), guardedStage(b.Step)+LaneRecord(b.LaneBatch, lane))
+		return IsLaneRecord(tok, guardedStage(b.Step), b.LaneBatch, lane)
 	})
+}
+
+// offLane reports whether r names a platform other than lane's: a macOS or Safari row
+// (rowRules.mac) belongs to lane macos only, a Windows one to windows, a Linux or WSL
+// one to wsl. A row that names no platform is on whatever lane it says.
+func offLane(rules rowRules, r Row, lane string) bool {
+	if rules.mac(r) {
+		return lane != "macos"
+	}
+	named := strings.ToLower(r.Get("variant") + " " + r.Get("os") + " " + r.Get("platform"))
+	for name, on := range map[string]string{"windows": "windows", "linux": "wsl", "wsl": "wsl"} {
+		if strings.Contains(named, name) && lane != on {
+			return true
+		}
+	}
+	return false
 }
 
 // M5GuardedBatches are the guarded batches of harness:DSH-M5 by step (impl.md 50.9,
@@ -215,16 +254,20 @@ func GuardedBatchState(b GuardedBatch, rec *Record, s48Closed bool) (BatchState,
 			}
 			continue
 		}
+		lane := strings.ToLower(strings.TrimSpace(r.Get("lane")))
+		if len(b.Lanes[id]) > 0 && offLane(rules, r, lane) {
+			out = append(out, fmt.Sprintf("guarded batch %s: %s is recorded on lane %q, which is not its platform's lane", b.Step, rowName(r), lane))
+			continue
+		}
 		switch v, why := judgeRow(acceptance.EvidenceUnstated, r, rowName(r), rules); {
 		case v == verdictExcluded, v == verdictRan && passedResult(r.Get("result")):
-			lane := strings.ToLower(r.Get("lane"))
 			switch {
 			case !slices.Contains(b.Lanes[id], lane):
 				counted[id] = true
 			case b.namesLaneRecord(r.Get("record"), lane):
 				onLane[[2]string{id, lane}] = true
 			default:
-				out = append(out, fmt.Sprintf("guarded batch %s: %s on lane %s: record %q names no runner record of batch %s on that lane (evidence/runs/%s%s<commit>.txt)", b.Step, rowName(r), lane, r.Get("record"), b.LaneBatch, guardedStage(b.Step), LaneRecord(b.LaneBatch, lane)))
+				out = append(out, fmt.Sprintf("guarded batch %s: %s on lane %s: record %q names no runner record of batch %s on that lane (%s/%s)", b.Step, rowName(r), lane, r.Get("record"), b.LaneBatch, M5RunsDir, LaneRecord(guardedStage(b.Step), b.LaneBatch, lane)))
 			}
 		case v == verdictRan:
 			// A recorded leg's failure counts as ran for a stage, never for a batch:

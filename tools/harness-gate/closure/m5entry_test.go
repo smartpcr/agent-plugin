@@ -265,6 +265,10 @@ func TestM5UpdaterLanesNeedACountedRow(t *testing.T) {
 		{"(f) failed", updaterRow("windows", "counted", "failed", "--"), []string{"DH-E-ELECTRONUPDATER-2", "failed"}},
 		{"no run kind", updaterRow("windows", "", "passed", "--"), []string{"DH-E-ELECTRONUPDATER-2", `run kind ""`}},
 		{"the wsl record", strings.Replace(updaterRow("windows", "counted", "passed", "--"), "50.9u-windows", "50.9u-wsl", 1), []string{"names no runner record of batch 50.9u"}},
+		{"another directory's runs", strings.Replace(updaterRow("windows", "counted", "passed", "--"), "](runs/", "](artifacts/runs/", 1), []string{"names no runner record of batch 50.9u"}},
+		{"no commit", strings.Replace(updaterRow("windows", "counted", "passed", "--"), "0123abc.txt", ".txt", 1), []string{"names no runner record of batch 50.9u"}},
+		{"a macOS row on the windows lane", strings.Replace(updaterRow("windows", "counted", "not run (macos-return-stage)", "--"), "| windows |", "| macOS |", 1), []string{"DH-E-ELECTRONUPDATER-2", `on lane "windows", which is not its platform's lane`}},
+		{"a Linux row on the windows lane", strings.Replace(updaterRow("windows", "counted", "passed", "--"), "| windows |", "| Linux (WSL) |", 1), []string{`on lane "windows", which is not its platform's lane`}},
 		{"the batch 50.9 record", strings.Replace(updaterRow("windows", "counted", "passed", "--"), "50.9u-windows", "windows", 1), []string{"names no runner record of batch 50.9u"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -286,6 +290,32 @@ func TestM5UpdaterLanesNeedACountedRow(t *testing.T) {
 				t.Errorf("blockers %q lack %q", why, missing)
 			}
 		})
+	}
+}
+
+// A runner record is named by its exact file name under the evidence runs directory.
+func TestIsLaneRecord(t *testing.T) {
+	const file = "DH-S-50-guarded-50.9u-windows-0123abc.txt"
+	for ref, want := range map[string]bool{
+		"runs/" + file:                                     true,
+		"runs/" + file + "#preflight":                      true,
+		M5RunsDir + "/" + file:                             true,
+		file:                                               false,
+		"other/runs/" + file:                               false,
+		"../runs/" + file:                                  false,
+		"/" + M5RunsDir + "/" + file:                       false,
+		"runs/" + file + ".bak":                            false,
+		"runs/" + file[:len(file)-4]:                       false,
+		"runs/" + file[:len(file)-5] + "g.txt":             false,
+		"runs/DH-S-50-guarded-50.9u-windows-0123ab.txt":    false,
+		"runs/DH-S-50-guarded-50.9u-windows-x-0123abc.txt": false,
+		"runs/DH-S-50-guarded-50.9u-wsl-0123abc.txt":       false,
+		"runs/DH-S-52-guarded-50.9u-windows-0123abc.txt":   false,
+		"runs/DH-S-50-guarded-50.9u-windows-0123abc.txt/other-notes.txt": false,
+	} {
+		if got := IsLaneRecord(ref, "DH-S-50", "50.9u", "windows"); got != want {
+			t.Errorf("IsLaneRecord(%q) = %v, want %v", ref, got, want)
+		}
 	}
 }
 
