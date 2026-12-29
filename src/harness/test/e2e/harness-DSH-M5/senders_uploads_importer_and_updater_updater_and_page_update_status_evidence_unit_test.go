@@ -879,6 +879,8 @@ func TestUpsEvidenceReview(t *testing.T) {
 		"an independent agent":   {ok: true},
 		"it does not say so":     {"an independent reviewer agent", "a reviewer", false},
 		"the words of #906's":    {"Made by an independent reviewer agent, which wrote none of the files.", "I am an independent reviewer agent, started by Stage 3.6's agent. I wrote none of the files reviewed here and changed none.", true},
+		"the words of #1020's":   {"Made by an independent reviewer agent, which wrote none of the files.", "An independent reviewer agent made this review. It wrote none of the files under review and changed none.", true},
+		"#1020's words, denied":  {"Made by an independent reviewer agent, which wrote none of the files.", "It is not true that an independent reviewer agent made this review. It wrote none of the files under review and changed none.", false},
 		"it denies it":           {"Made by an", "Not made by an", false},
 		"it denies it, short":    {"Made by an", "This isn't by an", false},
 		"it denies the files":    {"which wrote none", "but it is not true that it wrote none", false},

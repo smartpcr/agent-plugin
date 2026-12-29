@@ -1302,7 +1302,7 @@ func upsReviewBlock(block string, notes []upsNote, now upsNote, m string, paths 
 // none of the files; nothing calls it a person's; and its pull request changes none of them.
 func upsIndependent(review, block string, changed []string) error {
 	clauses := regexp.MustCompile(`[.,;\n]|\bbut\b`).Split(review, -1)
-	for _, says := range []string{`\b(I am|by|is) an independent reviewer agent\b`, `\b(wrote|written) none of (the|these|those) (\w+ )?files\b`} {
+	for _, says := range []string{`\b((I am|by|is) an independent reviewer agent|an independent reviewer agent made this review)\b`, `\b(wrote|written) none of (the|these|those) (\w+ )?files\b`} {
 		said := slices.DeleteFunc(slices.Clone(clauses), func(c string) bool { return !regexp.MustCompile(`(?i)` + says).MatchString(c) })
 		if len(said) == 0 || slices.ContainsFunc(said, regexp.MustCompile(`(?i)\b(not|no|never|neither|nor|cannot|false|untrue)\b|n't\b`).MatchString) {
 			return fmt.Errorf("the review does not affirm %s: %q", says, said)
