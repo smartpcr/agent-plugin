@@ -25,6 +25,7 @@ import (
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/testkit/temphome"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui"
+	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/mask"
 	"github.com/smartpcr/agent-plugin/src/harness/internal/ui/work/trajectory"
 )
 
@@ -742,5 +743,48 @@ func TestRowsDrawTheGallery(t *testing.T) {
 		if !strings.Contains(row, "<dsh-filedrag ") {
 			t.Errorf("the %s row holds no gallery:\n%s", kind, row)
 		}
+	}
+}
+
+// TestGalleryMasksCredentialsInNames: a file whose name holds a credential, a
+// value the secret store released or a key of the format table, keeps its place
+// in the gallery under a masked name, as in the transcript, in a message and in
+// a tool result; a file a call and its result both name is drawn once.
+func TestGalleryMasksCredentialsInNames(t *testing.T) {
+	apiKey := "sk-proj-" + strings.Repeat("Ab3x", 8)
+	q, put := open(t)
+	msg := must[vocab.Message](t)
+	put(event.TurnStartType.Draft(event.TurnStart{Turn: 1}))
+	put(event.UserMessage.Draft(event.Append(), event.UserMessagePayload{Message: msg(vocab.NewMessage(vocab.RoleUser,
+		vocab.TextBlock("see ["+apiKey+".png](dsh-attachment:image:aa) and [hunter2 notes.txt](dsh-attachment:file:bb)")))}))
+	put(event.StepStartType.Draft(event.StepStart{Turn: 1, Step: 1}))
+	put(event.AssistantMessage.Draft(event.Append(), event.AssistantMessagePayload{
+		Message: msg(vocab.NewMessage(vocab.RoleAssistant, vocab.ToolUseBlock("c1", "plot", []byte(`{}`))))}))
+	put(event.ToolCall.Draft(event.ToolCallPayload{CallID: "c1", Name: "plot", Arguments: `{"in":"[hunter2 in.txt](dsh-attachment:file:cc)"}`}))
+	put(result(t, "c1", "read [hunter2 in.txt](dsh-attachment:file:cc), drew [hunter2.png](dsh-attachment:image:dd)", false))
+	put(event.StepEndType.Draft(event.StepEnd{Turn: 1, Step: 1}))
+
+	r := reader(q, 50)
+	r.Mask = func(s string) string { return strings.ReplaceAll(s, "hunter2", mask.Redacted) }
+	code, page := serve(t, r)("/sessions/s1/trajectory")
+	if code != http.StatusOK {
+		t.Fatalf("trajectory page: %d\n%s", code, page)
+	}
+	if strings.Contains(page, "hunter2") || strings.Contains(page, `data-name="`+apiKey) {
+		t.Errorf("a credential in a file's name is drawn:\n%s", page)
+	}
+	for _, want := range []string{
+		`data-name="` + mask.Redacted + `.png" data-ref="image:aa"`,
+		`data-name="` + mask.Redacted + ` notes.txt" data-ref="file:bb"`,
+		`data-name="` + mask.Redacted + ` in.txt" data-ref="file:cc"`,
+		`data-name="` + mask.Redacted + `.png" data-ref="image:dd"`,
+		`src="/sessions/s1/attachments/image:dd"`,
+	} {
+		if !strings.Contains(page, want) {
+			t.Errorf("the page lacks %s:\n%s", want, page)
+		}
+	}
+	if n := strings.Count(page, `data-ref="file:cc"`); n != 1 {
+		t.Errorf("a file the call and its result name is drawn %d times, want 1:\n%s", n, page)
 	}
 }

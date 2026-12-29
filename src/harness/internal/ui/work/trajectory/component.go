@@ -6,6 +6,7 @@ import (
 	"html/template"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"sync"
 	"unicode/utf8"
@@ -67,7 +68,7 @@ type row struct {
 	Record
 	Link, Inspect string
 	Focus         bool
-	// Files is the gallery partial of the files the record's text names.
+	// Files is the gallery partial of the record's Attached files.
 	Files template.HTML
 }
 
@@ -189,12 +190,13 @@ func rows(env ui.Req, sid session.ID, recs []Record, focus string) ([]row, error
 	out := make([]row, len(recs))
 	for i, r := range recs {
 		out[i] = row{Record: r, Link: RecordLink(sid, r), Inspect: inspectPath(sid, r.ID), Focus: r.ID == focus}
-		if !galleried[r.Kind] {
-			continue
-		}
 		// Every address is the session.attachment byte route of sid, which
 		// answers only a ref the session holds.
-		g, err := fileactions.Gallery(env, r.Anchor()+"-files", fileactions.Attached(string(sid), r.Text))
+		files := slices.Clone(r.Attached)
+		for j := range files {
+			files[j].Session = string(sid)
+		}
+		g, err := fileactions.Gallery(env, r.Anchor()+"-files", files)
 		if err != nil {
 			return nil, err
 		}
