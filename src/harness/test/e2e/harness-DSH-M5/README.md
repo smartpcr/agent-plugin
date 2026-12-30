@@ -1268,6 +1268,23 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   `GOWORK=off go -C src/harness test -v -count=1 -timeout 30m -tags e2e -run '^TestE2E_evidence_record_repair_recovery_browser_lane_open_in_click_repair_on_main$' ./test/e2e/harness-DSH-M5/`.
   The recorded run is the same command with `./...` (P-209 (7)). Its output is not committed (P-195 (3)): it is
   quoted in the body of #1034 under *Filtered e2e command (P-195)*.
+- `browser_use_computer_use_and_voice_speech_transcription_and_dictation` (prefix `spd`) proves Stage 6.5: speech
+  transcription, dictation in the page, and the evidence its pull request #913 merged with. The product scenarios run
+  the real routes, providers and `speechstub`; three of them drive the composer and voice islands in Chrome with the
+  fake media device. In the stale one the draft moves to revision 5 without its text differing from the one recorded
+  over, so only the island's own revision check can hold the transcript back, and a watch on the prompt route shows
+  that nothing is sent, then sees the test's own press of Send. The evidence scenarios read git and #913 with a
+  signed-in `gh` and rerun the plan's commands in clean worktrees; the dictation one also needs the lane's WSL
+  distribution. All need Chrome, the Windows lane machine and a full-history clone, and fail elsewhere rather than
+  skip. The lane record scenarios judge #913's own committed records, launcher logs and evidence comments (P-237,
+  P-241, P-275) and run no lane: each launch's heading is held to its ticket, its checkout and the command its filed
+  log gives. The merge commit is GitHub's own answer, and the block on it counts only in the evidence comment its
+  pointer line names. The suite redacts the launch tokens in the output and errors of the commands it runs, keeps a copy of
+  what it prints, and fails when that still holds one. `TestSpeechEvidenceJudgesRefuse` holds the evidence judges'
+  negative cases; `TestSpeechOutputIsKept` and `TestSpeechStepErrorsHoldNoToken` check the copy and the errors. The recorded run is this command, with `DSH_BROWSER` set to the installed Chrome (P-209 (7)):
+  `GOWORK=off go -C src/harness test -v -count=1 -timeout 30m -tags e2e -run '^TestE2E_browser_use_computer_use_and_voice_speech_transcription_and_dictation$' ./...`.
+  Its output is not committed (P-195 (3)): it is quoted in an evidence comment on #913, under *Filtered e2e command
+  (P-195)*. For this suite alone, put `./test/e2e/harness-DSH-M5/` in place of `./...`.
 
 Each later stage adds its `<feature>.feature` and `<feature>_test.go` pair here. No other file declares a
 `TestMain`. The scenarios a suite exercises against real external programs are the indexed `DH-E-*`
