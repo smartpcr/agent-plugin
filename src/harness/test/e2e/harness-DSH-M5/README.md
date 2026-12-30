@@ -1286,6 +1286,17 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   `GOWORK=off go -C src/harness test -v -count=1 -timeout 30m -tags e2e -run '^TestE2E_browser_use_computer_use_and_voice_speech_transcription_and_dictation$' ./...`.
   Its output is not committed (P-195 (3)): it is quoted in an evidence comment on #913, under *Filtered e2e command
   (P-195)*. For this suite alone, put `./test/e2e/harness-DSH-M5/` in place of `./...`.
+- `rehearsal_finding_repair_recovery_speech_suite_captured_output_check_repair_on_main` (prefix `soc`) proves Stage 23.5
+  (P-278): the `spd` row that reads its own output finds its title at the start of that output too, so it passes when
+  it runs alone. Scenario 1 judges the two runs of that row quoted in #1049's *Speech suite output check (P-278)*
+  block and holds the block to git. It never runs the row, and checks that this suite started only `git` and `gh`.
+  Scenario 2 runs `TestSpeechOwnTitleIsFound` in this process and needs no service. Scenario 3 reads the change in git
+  and holds comment 8219345545 on #913 to the block. Scenarios 1 and 3 need a signed-in `gh` and a full-history clone,
+  fetch `origin/main`, and fail elsewhere rather than skip. The suite uses `mcr`'s command runner, `gh` reads and step
+  trace, `spd`'s output copy and `tcr`'s source reader. `TestSoc*` hold the negative cases. It takes about ten seconds:
+  `GOWORK=off go -C src/harness test -v -count=1 -timeout 30m -tags e2e -run '^TestE2E_rehearsal_finding_repair_recovery_speech_suite_captured_output_check_repair_on_main$' ./test/e2e/harness-DSH-M5/`.
+  The recorded run is the same command with `./...` (P-209 (7)). Its output is not committed (P-195 (3)): it is
+  quoted in the body of #1049 under *Filtered e2e command (P-195)*.
 
 Each later stage adds its `<feature>.feature` and `<feature>_test.go` pair here. No other file declares a
 `TestMain`. The scenarios a suite exercises against real external programs are the indexed `DH-E-*`
