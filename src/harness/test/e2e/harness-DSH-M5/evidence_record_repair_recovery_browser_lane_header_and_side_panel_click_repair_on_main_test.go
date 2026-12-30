@@ -828,6 +828,7 @@ func (b hscBlock) owned(statement func(file string, line int) (string, error)) e
 		if len(o) == 0 || r[4] != strconv.Itoa(len(o)) || !strings.HasPrefix(o[0], r[3]) {
 			return fmt.Errorf("the line %q does not go with the sessions: %q", r[0], o)
 		}
+		delete(open, r[1]+" "+r[2]) // a second copy would hide a missing line
 		machine := !slices.ContainsFunc(o, func(m string) bool { return !strings.Contains(m, hscNoSpace) })
 		if len(o) > 1 && !machine && !regexp.MustCompile(`plan gap \S*\d`).MatchString(r[0]) {
 			return fmt.Errorf("%s failed %d times at C and its line names no plan gap: %s", r[2], len(o), r[0])
@@ -1591,6 +1592,40 @@ func TestHscSessionIsRunAgainOnlyForARunInFrontOfAClick(t *testing.T) {
 		}
 		if n != c.runs || (err == nil) != c.pass {
 			t.Errorf("%s: %d sessions, %v; want %d and a pass: %t", c.name, n, err, c.runs, c.pass)
+		}
+	}
+}
+
+func TestHscFailureWithoutAnOwnerThatHasNoLineIsRefused(t *testing.T) {
+	const file, test, source = "lane_s48_term_test.go", "TestLaneS48TerminalRows", "t.Fatal(err)"
+	s := hscSession{log: "proof-1", commit: "C", kind: "plain", test: test, n: 1}
+	named := ""
+	for i, line := range []int{136, 249} {
+		s.runs = append(s.runs, hscRun{result: "FAIL", test: test, said: []lorLine{{file, line, "no row"}}})
+		named += fmt.Sprintf("proof-1, session 1, run %d: %s:%d: no row\n  statement: %s\n  owner: none, see the next list\n", i+1, file, line, source)
+	}
+	row := func(line, runs int) string {
+		return fmt.Sprintf("- `%s`, `%s:%d`: ``no row``. At C %d run (proof-1).\n", test, file, line, runs)
+	}
+	for _, c := range []struct {
+		name, rows string
+		pass       bool
+	}{
+		{"a line for each", row(136, 1) + row(249, 1), true},
+		{"one line twice and the other missing", row(136, 1) + row(136, 1), false},
+		{"one line missing", row(136, 1), false},
+		{"a line for each and one of them twice", row(136, 1) + row(249, 1) + row(249, 1), false},
+		{"a line that no session has", row(136, 1) + row(250, 1), false},
+		{"a wrong number of runs", row(136, 1) + row(249, 2), false},
+	} {
+		b := hscBlock{
+			parts:    map[string]string{hscProof: c.rows},
+			fences:   []lorFence{{hscProof, hscBehind, named}},
+			sessions: []hscSession{s},
+		}
+		err := b.owned(func(string, int) (string, error) { return source, nil })
+		if (err == nil) != c.pass {
+			t.Errorf("%s: %v, want a pass: %t", c.name, err, c.pass)
 		}
 	}
 }
