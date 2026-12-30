@@ -1127,6 +1127,13 @@ func (w *hscWorld) live() error {
 		return err
 	}
 	fmt.Printf("    | B %s, C %s, %d sessions\n", w.block.b, w.block.c, len(w.block.sessions))
+	base, err := w.s.git("merge-base", w.block.c, "origin/main")
+	if err != nil {
+		return err
+	}
+	if base = strings.TrimSpace(base); base != w.block.b {
+		return fmt.Errorf("the block's B is %s, the merge base of C and origin/main %s", w.block.b, base)
+	}
 	if w.clicks, err = w.block.clicks(); err != nil {
 		return err
 	}
