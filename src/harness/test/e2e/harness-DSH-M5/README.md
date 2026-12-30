@@ -1256,6 +1256,18 @@ go -C src/harness test -tags e2e ./test/e2e/harness-DSH-M5/
   `settled by P-264.` When two runs have the same D, the *Dispatches* rows decide which one counts. The suite uses
   the `wte`, `hrd`, `mcr`, `mapc`, `blr`, `sab`, `dbc`, `wct` and `pts` suites' helpers:
   `GOWORK=off go -C src/harness test -v -timeout 30m -tags e2e -run '^TestE2E_senders_uploads_importer_and_updater_updater_and_page_update_status$' ./test/e2e/harness-DSH-M5/`.
+- `evidence_record_repair_recovery_browser_lane_open_in_click_repair_on_main` (prefix `lor`) proves Stage 22.19
+  (P-270): both openings of the session panel in `TestLaneOpenInAndCreatePlugin`, and the board's turn-on press, are one
+  wait each that no redraw can part. Scenario 1 runs the repaired tests in a clean worktree of merged #1034's head, ten
+  times per site, while an overlay redraws `#shell-header` through `htmx.swap`; it needs the Windows lane machine with
+  Chrome and Go 1.27.5 and fails elsewhere. The probe is `testdata/lor/forced_probe.txt`, byte for byte the one the PR
+  quotes. Scenarios 2 to 4 check git and #1034's *Lane click repair (P-270)* block: the audit's verdicts by the plan's
+  rule, no weakened check, and the quoted sessions, which the same judges read as scenario 1's. Scenarios 2 and 4 need a
+  signed-in `gh`; all need a full-history clone, and 2 to 4 fetch `origin/main`. The suite uses `mcr`'s command runner,
+  `gh` reads and step trace, `pts`'s worktree and `tcr`'s source reader. `TestLor*` hold the negative cases:
+  `GOWORK=off go -C src/harness test -v -count=1 -timeout 30m -tags e2e -run '^TestE2E_evidence_record_repair_recovery_browser_lane_open_in_click_repair_on_main$' ./test/e2e/harness-DSH-M5/`.
+  The recorded run is the same command with `./...` (P-209 (7)). Its output is not committed (P-195 (3)): it is
+  quoted in the body of #1034 under *Filtered e2e command (P-195)*.
 
 Each later stage adds its `<feature>.feature` and `<feature>_test.go` pair here. No other file declares a
 `TestMain`. The scenarios a suite exercises against real external programs are the indexed `DH-E-*`
