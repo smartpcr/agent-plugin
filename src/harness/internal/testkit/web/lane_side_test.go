@@ -40,17 +40,17 @@ func TestLaneSidePanesSplit(t *testing.T) {
 		t.Fatal(err)
 	}
 	var ids []string
-	for i := range 3 {
+	side := "t1"
+	for range 3 {
 		r.waitFor(t, "the side panel's New terminal button", laneReady+`!!document.querySelector('#aside form.side-new button')`)
-		if err := r.b.Click("#aside form.side-new button"); err != nil {
-			t.Fatalf("new terminal %d: %v", i, err)
-		}
+		r.waitFor(t, "New terminal pressed", laneNewTerm(side))
 		r.waitFor(t, "the new terminal's tab", `/[?&]side=term(%3A|:)/.test(location.search) && !`+jsQuote(ids)+`.includes(new URLSearchParams(location.search).get('side'))`)
 		id, err := scenario.Eval[string](r.b, `new URLSearchParams(location.search).get('side')`)
 		if err != nil {
 			t.Fatal(err)
 		}
 		ids = append(ids, id)
+		side = id
 	}
 	r.waitFor(t, "the loaded page", laneReady+`true`)
 	if err := r.b.Click(`#side > form.side-layout button`); err != nil {

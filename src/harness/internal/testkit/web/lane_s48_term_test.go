@@ -90,18 +90,18 @@ func TestLaneS48TerminalRows(t *testing.T) {
 		t.Fatal(err)
 	}
 	var ids []string
+	side := "t1"
 	newTerm := func(b *scenario.Browser) string {
 		t.Helper()
 		r.waitFor(t, "the side panel's New terminal button", laneReady+`!!document.querySelector('#aside form.side-new button')`)
-		if err := b.Click("#aside form.side-new button"); err != nil {
-			t.Fatalf("new terminal: %v", err)
-		}
+		r.waitFor(t, "New terminal pressed", laneNewTerm(side))
 		r.waitFor(t, "the new terminal attached", `/[?&]side=term(%3A|:)/.test(location.search) && !`+jsQuote(ids)+`.includes(new URLSearchParams(location.search).get('side')) && !!`+laneTermFrame)
 		id, err := scenario.Eval[string](b, `new URLSearchParams(location.search).get('side')`)
 		if err != nil || id == "" {
 			t.Fatalf("the new terminal's id: %q %v", id, err)
 		}
 		ids = append(ids, id)
+		side = id
 		return id
 	}
 	pidOf := func() int {
